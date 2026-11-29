@@ -350,6 +350,8 @@ export const CHROME_FLAGS = ['--headless=new', '--no-sandbox', '--disable-gpu', 
  * Headless Chrome's own window is 780 by about 440; Chrome for Testing 144 drops a wheel over a point
  * of the set screen outside that window, so nothing scrolls (branded Chrome 144 and Chrome for
  * Testing 158 deliver it). With this window every point of the set screen is inside it.
+ * A test that drags up or down by touch needs it too: Chrome for Testing 144 and 148 take such a drag
+ * down there for panning but scroll nothing, on a plain page as well (branded Chrome 144 scrolls).
  */
 export const WHEEL_WINDOW = ['--window-size=1600,1600'];
 

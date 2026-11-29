@@ -9,7 +9,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { sleep, startFixture, type Fixture } from '../harness.ts';
-import { launchChrome, TEST_MS, type Browser, type Tab } from '../browser.ts';
+import { launchChrome, TEST_MS, WHEEL_WINDOW, type Browser, type Tab } from '../browser.ts';
 /** The ticket's numbers, written here as they are: a quarter of the width, 0.3px/ms. */
 const QUARTER = 0.25;
 const FLICK = 0.3;
@@ -51,8 +51,8 @@ afterEach(async () => {
 	browser = undefined;
 });
 
-async function visit() {
-	browser = await launchChrome({ screen: `document.querySelector('.detail')?.innerText ?? ''` });
+async function visit(args: string[] = []) {
+	browser = await launchChrome({ screen: `document.querySelector('.detail')?.innerText ?? ''`, args });
 	tab = browser.tab;
 	const [name, value] = cookie.split('=');
 	await tab.send('Network.setCookie', { name, value, url: fixture.url });
@@ -271,7 +271,8 @@ const watchTouch = (finger: { x: number; y: number }) =>
 const touchSeen = () => tab.eval(`(() => { const { look, ...seen } = window.touchSeen; return { ...seen, after: look() }; })()`);
 
 test('long text still scrolls up and down in the box', async () => {
-	await visit();
+	// The drag is up and down, low on the set screen: Chrome's own window has to reach it.
+	await visit(WHEEL_WINDOW);
 	for (const focused of [false, true]) {
 		await fill(LONG, focused);
 		await tab.eval(`document.querySelector('.dock textarea').scrollTop = 0`);
