@@ -823,7 +823,14 @@ function createBoard(): Board {
 		const limited = { ...config, hcomListTimeoutMs: config.statusPollTimeoutMs, herdrTimeoutMs: config.statusPollTimeoutMs };
 		try {
 			const [agents, herdrAgents] = await Promise.all([listAgents(limited), listHerdrAgents(limited)]);
-			if (closed || !sources || (!agents.ok && !herdrAgents.ok)) return;
+			if (closed || !sources) return;
+			// Whether a controller is back cannot be told now, so no stop says it has been gone since: until
+			// the next full read. The roster keeps its last result.
+			if (!newer(agents, began, newest.agents).ok && sources.stoppedAt?.size) {
+				sources = { ...sources, stoppedAt: new Map() };
+				publish(sources);
+			}
+			if (!agents.ok && !herdrAgents.ok) return;
 			keepNewest(began, agents, herdrAgents);
 			// Without Herdr's pane check, which is outside this read's time limit: the full read ends a pause that only that check can.
 			const hookless = await hookWatch.update(limited, herdrAgents, agents);

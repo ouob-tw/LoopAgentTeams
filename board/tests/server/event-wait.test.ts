@@ -331,3 +331,43 @@ test('a recorded answer is not said to be read on return by a stop or an hcom li
 	ctrlClosed(s);
 	expect(await keys()).toEqual(['q:session-ctrl:LATER']);
 });
+
+test('a status poll that cannot read hcom, with Herdr or with neither, or that sees the controller back, takes back that a recorded answer is read on return; the roster keeps its last result', async () => {
+	// Polls come often; no full read but those the test asks for.
+	const s = await setup({ ...QUICK, LAT_BOARD_STATUS_POLL_SECONDS: '0.1', LAT_BOARD_FALLBACK_SECONDS: '60' });
+	const task = await closedForTask(s);
+	const answered = question({ id: 'FIRST', kind: 'single', options: [{ letter: 'A', label: '甲', impact: '', recommended: true }], status: 'recorded', answer: 'A. 甲', asked_at: new Date(T0).toISOString(), recorded_at: new Date().toISOString() });
+	s.board.list([s.board.bound('ctrl', 'grp-ctrl', { session_id: 'session-ctrl', workspace: s.ctrl.folder, questions: [answered], notification_pending: true })]);
+	const KEY = 'q:session-ctrl:FIRST';
+	const herdrFile = join(s.board.dir, 'herdr.json');
+	const herdr = readFileSync(herdrFile, 'utf8');
+	const locked = { exit: 1, stderr: 'hcom: database is locked' };
+	expect((await snap(s)).readOnReturnKeys).toEqual([KEY]);
+	const page = s.board.watch(s.cookie);
+	try {
+		const shown = (keys: string[], what: string) => eventually(async () => JSON.stringify(page.latest()?.readOnReturnKeys) === JSON.stringify(keys), what);
+		await shown([KEY], 'the first snapshot');
+		for (const neither of [false, true]) {
+			ctrlClosed(s, { listFail: locked });
+			if (neither) writeFileSync(herdrFile, JSON.stringify({ ...JSON.parse(herdr), fail: { 'agent list': { exit: 1, stderr: 'no herdr' } } }));
+			await shown([], neither ? 'neither list read' : 'no hcom list');
+			expect(page.latest()!.controllers.find((controller) => controller.id === 'session-ctrl')).toMatchObject({ status: 'closed', eventWait: { taskId: task } });
+			expect(page.latest()!.errors).toEqual([]);
+			writeFileSync(herdrFile, herdr);
+			ctrlClosed(s);
+			// A poll that reads them again does not bring it back; a full read does.
+			await sleep(400);
+			expect(page.latest()!.readOnReturnKeys).toEqual([]);
+			expect((await snap(s)).readOnReturnKeys).toEqual([KEY]);
+			await shown([KEY], 'the full read');
+		}
+		// Seen back by a poll, then gone again before any full read: the old stop says nothing.
+		s.board.setHcom({ agents: [ctrlListed(s), listed(s.luna)] });
+		await eventually(async () => page.latest()!.controllers.some((controller) => controller.id === 'session-ctrl' && controller.running), 'ctrl seen back');
+		ctrlClosed(s);
+		await eventually(async () => page.latest()!.controllers.some((controller) => controller.id === 'session-ctrl' && controller.eventWait), 'ctrl gone again');
+		expect(page.latest()!.readOnReturnKeys).toEqual([]);
+	} finally {
+		page.close();
+	}
+});

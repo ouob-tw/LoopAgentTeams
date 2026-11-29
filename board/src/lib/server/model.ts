@@ -72,7 +72,8 @@ export interface Sources {
 	 *  each waits for. One of them may not be closed yet, or run again: `eventWaitOf` tells. */
 	aways?: Map<string, EventWaiting>;
 	/** When hcom last recorded each session's stop (milliseconds), by this read; empty when its
-	 *  stops could not be read, and without one seen running again since. */
+	 *  stops could not be read or a status poll since could not read hcom's list, and without one
+	 *  seen running again since. */
 	stoppedAt?: Map<string, number>;
 }
 
