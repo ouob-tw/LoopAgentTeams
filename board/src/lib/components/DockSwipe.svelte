@@ -3,8 +3,8 @@
 	// panel to its right, and a swipe sideways moves between them. Left shows the keys, right the command
 	// line again; the panel follows the finger one to one, and lets go to the nearer one, or to the
 	// one the finger was heading for when it was quick (`swipe.ts` has the numbers). Typing is left
-	// alone: a drag that starts in the box while it has the focus is the text's, and any swipe that
-	// starts elsewhere is the dock's. The panel takes the command line's place and height, so the
+	// alone: a drag that starts in the box while it has the focus and the on-screen keyboard is up is the
+	// text's, and any other swipe is the dock's, whatever the box holds. The panel takes the command line's place and height, so the
 	// screen is not covered. Otherwise this only passes the command line through.
 	import type { Snippet } from 'svelte';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
@@ -15,7 +15,7 @@
 	/** How long after a swipe a click is taken for its end. */
 	const CLICK_AFTER_SWIPE_MS = 50;
 
-	let { children }: { children: Snippet } = $props();
+	let { children, keyboardUp }: { children: Snippet; keyboardUp: boolean } = $props();
 
 	/** A touch device with a 終端分頁 open; the layout's phone width is the page's own business. */
 	const active = $derived(screenView.agentId !== null && screenView.phone);
@@ -42,7 +42,7 @@
 		// With the command line put away there is only its round button.
 		if (root.querySelector('.reopen')) return;
 		const target = event.target as Element;
-		const typing = target.closest('textarea, input') && document.activeElement === target;
+		const typing = keyboardUp && target.closest('textarea, input') && document.activeElement === target;
 		if (typing) return;
 		gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, from: showing, mode: 'pending', samples: [{ time: event.timeStamp, x: event.clientX }], dx: 0 };
 	}
@@ -106,6 +106,7 @@
 	bind:this={root}
 	class="swipe"
 	class:active
+	class:keyboard-up={keyboardUp}
 	class:dragging={dragging !== null}
 	style:--across={progress}
 	role="presentation"
@@ -157,6 +158,14 @@
 	.swipe.active {
 		overflow-x: clip;
 		touch-action: pan-y;
+	}
+	/* A box with text scrolls, so it does not take the dock's touch-action: without its own, the browser
+	   takes a sideways drag in it for panning and cancels the swipe. While it is typed in, its drags are its own. */
+	.swipe.active :global(textarea) {
+		touch-action: pan-y;
+	}
+	.swipe.active.keyboard-up :global(textarea:focus) {
+		touch-action: auto;
 	}
 	.swipe.active .track {
 		display: flex;
