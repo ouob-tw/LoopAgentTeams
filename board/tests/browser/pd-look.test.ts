@@ -83,43 +83,75 @@ test.skipIf(!CHROME)('查看對話 opens the caller\'s conversation at its pd ru
 	expect(tab.errors).toEqual([]);
 }, TEST_MS);
 
-test.skipIf(!CHROME)('the step stays open and where it is on screen when a question placed by its time splits its operations', async () => {
-	const mina = fixture.bound('desk', 'mina', {
-		session_id: 's-mina',
-		questions: [question({ id: 'SQ-1', title: '漏寫題號的題目', asked_at: iso(95) })]
-	});
-	const filler = (from: number) =>
-		Array.from({ length: 10 }, (_, index) => ({ kind: 'assistant', text: `第 ${from}-${index} 段。\n\n${'很長的一段話。'.repeat(40)}`, time: iso(from - index) }));
-	// The question was asked between two operations shown as one line; the step is after it.
-	talk('s-mina', [...filler(300), tool(100, 'Bash', 'ls /home/u/tools'), tool(90, 'Bash', 'pd run --item npm-s1 -- python3 /home/u/tools/npm_login.py'), ...filler(60)]);
-	fixture.list([mina]);
+const filler = (from: number, count = 10) =>
+	Array.from({ length: count }, (_, index) => ({ kind: 'assistant', text: `第 ${from}-${index} 段。\n\n${'很長的一段話。'.repeat(40)}`, time: iso(from - index) }));
+const LS = (ago: number) => tool(ago, 'Bash', 'ls /home/u/tools');
+const PD_RUN = tool(90, 'Bash', 'pd run --item npm-s1 -- python3 /home/u/tools/npm_login.py');
+const STEP = `document.querySelector('section.detail [data-pd-hit]')`;
+
+/** A new Chrome at the `pd run` of `name`, whose conversation is `items`, in the middle of a turn that
+ *  asked a question `asked` s ago in no message. `endTurn` ends it: the question's card comes among
+ *  the operations that are shown as one line with the step. */
+async function atStep(id: number, name: string, asked: number, items: Record<string, unknown>[]) {
+	const session = `s-${name}`;
+	const controller = fixture.bound(`desk-${name}`, name, { session_id: session, questions: [question({ id: 'SQ-1', title: '漏寫題號的題目', asked_at: iso(asked) })] });
+	talk(session, items);
+	fixture.list([controller]);
 	await fixture.refresh(cookie);
-	setPd([request(7, 90, 'mina', { caller_info: checked('mina', 'claude', true) })]);
+	setPd([request(id, 90, name, { caller_info: checked(name, 'claude', true) })]);
 	await browser?.close();
 	browser = await launchChrome({ screen: SCREEN });
 	const tab = browser.tab;
-	const [name, value] = cookie.split('=');
-	await tab.send('Network.setCookie', { name, value, url: fixture.url });
+	const [cookieName, value] = cookie.split('=');
+	await tab.send('Network.setCookie', { name: cookieName, value, url: fixture.url });
 	await tab.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 	await tab.navigate(`${fixture.url}/`);
 	await tab.started();
-	const look = `.pd [data-pd-request="7"] button.look`;
+	const look = `.pd [data-pd-request="${id}"] button.look`;
 	await tab.until(`!!document.querySelector('${look}')`, 'the pd card');
 	await tab.pointerClick(look);
-	const hit = `document.querySelector('section.detail [data-pd-hit]')`;
-	await tab.until(`!!${hit}`, 'the pd run marked');
-	// Its scroll is done.
-	await tab.until(`new Promise((resolve) => { const top = ${hit}.getBoundingClientRect().top; setTimeout(() => resolve(${hit}.getBoundingClientRect().top === top && top > 0 && top < innerHeight), 500); })`, 'the step scrolled to');
-	const top = () => tab.eval<number>(`${hit}.getBoundingClientRect().top`);
-	const was = await top();
-	const card = `document.querySelector('.history li.asking [data-content="q:s-mina:SQ-1"]')`;
+	await tab.until(`!!${STEP}`, 'the pd run marked');
+	const still = `new Promise((resolve) => { const top = ${STEP}.getBoundingClientRect().top; setTimeout(() => resolve(${STEP}.getBoundingClientRect().top === top && top > 0 && top < innerHeight), 500); })`;
+	await tab.until(still, 'the step scrolled to');
+	const card = `document.querySelector('.history li.asking [data-content="q:${session}:SQ-1"]')`;
 	expect(await tab.eval(`!!${card}`)).toBe(false);
+	return {
+		tab,
+		top: (element: string) => tab.eval<number>(`${element}.getBoundingClientRect().top`),
+		async endTurn() {
+			fixture.report(session, { tag: 'NO REPLY', summary: '漏寫題號', message: '漏寫題號。', time: iso(0), hcom_name: name, workspace: controller.workspace });
+			await fixture.refresh(cookie);
+			await tab.until(`!!${card}`, 'the card by its time');
+			await tab.until(`!!${STEP}`, 'the step still shown');
+		}
+	};
+}
 
-	// The turn ends with no message that asked the question.
-	fixture.report('s-mina', { tag: 'NO REPLY', summary: '漏寫題號', message: '漏寫題號。', time: iso(0), hcom_name: 'mina', workspace: mina.workspace });
-	await fixture.refresh(cookie);
-	await tab.until(`!!${card}`, 'the card by its time');
-	await tab.until(`!!${hit}`, 'the step still shown');
-	expect(Math.abs((await top()) - was)).toBeLessThanOrEqual(1);
+for (const [id, name, asked, items, part] of [
+	[7, 'mina', 95, [...filler(300), LS(100), PD_RUN, ...filler(60)], 'later'],
+	// The conversation's top is in view, where what is read is not kept in place.
+	[8, 'nora', 85, [...filler(300), PD_RUN, LS(80), { kind: 'assistant', text: '好了。', time: iso(60) }], 'earlier']
+] as const) {
+	test.skipIf(!CHROME)(`a step in the ${part} part of the operations a question's card splits stays open and where it is on screen`, async () => {
+		const { tab, top, endTurn } = await atStep(id, name, asked, [...items]);
+		if (part === 'earlier') expect(await top(`document.querySelector('.history')`)).toBeGreaterThanOrEqual(0);
+		const was = await top(STEP);
+		await endTurn();
+		expect(Math.abs((await top(STEP)) - was)).toBeLessThanOrEqual(1);
+		expect(tab.errors).toEqual([]);
+	}, TEST_MS);
+}
+
+test.skipIf(!CHROME)('scrolled on from the step, what is read stays where it is when the card comes, and the step stays open', async () => {
+	const { tab, top, endTurn } = await atStep(9, 'olga', 95, [...filler(300), LS(100), PD_RUN, ...filler(60)]);
+	const from = await top(STEP);
+	await tab.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 1000, y: 400, deltaX: 0, deltaY: Math.round(from) - 40 });
+	// Still in view, at the top edge.
+	await tab.until(`new Promise((resolve) => { const top = ${STEP}.getBoundingClientRect().top; setTimeout(() => resolve(top < 120 && top >= 0 && ${STEP}.getBoundingClientRect().top === top), 500); })`, 'the step at the top edge');
+	await tab.eval(`window.reading = [...document.querySelectorAll('.history li.said')].find((li) => { const r = li.getBoundingClientRect(); return r.top <= 400 && r.bottom > 400; })`);
+	expect(await tab.eval(`!!window.reading`)).toBe(true);
+	const was = await top('window.reading');
+	await endTurn();
+	expect(Math.abs((await top('window.reading')) - was)).toBeLessThanOrEqual(1);
 	expect(tab.errors).toEqual([]);
 }, TEST_MS);

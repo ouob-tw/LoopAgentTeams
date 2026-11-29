@@ -627,6 +627,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		await tick();
 		list?.querySelector('[data-pd-hit]')?.scrollIntoView({ block: 'center' });
 		readingPlace?.retake();
+		atStep = true;
 	}
 
 	/** The step marked and the operations shown as one line that it is in. */
@@ -636,15 +637,26 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		return seq === undefined || key === undefined ? null : { seq, key };
 	});
 	let pdHitBefore: typeof pdHitIn = null;
-	// A card shown by its time among those operations splits them: the step's part is another line
-	// then, open as the one before was, with the step kept where it is on screen.
+	/** Whether the step was jumped to and the user has not scrolled, clicked or typed since. */
+	let atStep = false;
+	$effect(() => {
+		const leave = () => (atStep = false);
+		for (const type of USER_SCROLL) addEventListener(type, leave, { capture: true, passive: true });
+		return () => {
+			for (const type of USER_SCROLL) removeEventListener(type, leave, true);
+		};
+	});
+	// Until then, the step stays where it is on screen whatever comes around it. A card shown by its
+	// time among those operations splits them: the step's part may be another line then, open as
+	// the one before was.
 	$effect.pre(() => {
+		void shown;
 		const before = pdHitBefore;
 		const now = (pdHitBefore = pdHitIn);
-		if (!before || !now || before.seq !== now.seq || before.key === now.key) return;
+		if (!before || !now || before.seq !== now.seq) return;
 		untrack(() => {
-			void keepInPlace(() => list?.querySelector<HTMLElement>('[data-pd-hit]'));
-			opened[now.key] = opened[before.key];
+			if (atStep) void keepInPlace(() => list?.querySelector<HTMLElement>('[data-pd-hit]'));
+			if (before.key !== now.key) opened[now.key] = opened[before.key];
 		});
 	});
 
