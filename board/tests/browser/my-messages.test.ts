@@ -120,15 +120,15 @@ async function tapBar() {
 	const bar = await barBox();
 	await tab.swipe(bar.x, bar.y, 0, { steps: 1, ms: 50 });
 }
-/** From now on every frame drawing the open list is noted in `window.__frames`: the list's right edge and the
- *  bar's left edge, read in a task of its own once that frame is handed on for drawing. `late` says the next
- *  frame had begun by then, so what was read may not be that frame's. In the first such frame `opening` runs
- *  before it is drawn and `drawn` after it has been read. */
-const recordFrames = (opening = '', drawn = '') => `(() => {
+/** From now on every rendering step with the list open adds a layout read to `window.__reads`: the list's
+ *  right edge and the bar's left edge, read in a task of its own after the step. These are not pictures of what
+ *  was painted. `late` says the next step had begun by then. In the first such step `opening` runs inside it
+ *  and `after` follows its read. */
+const recordReads = (opening = '', after = '') => `(() => {
 	const list = document.querySelector('${BLOCK}');
 	const bar = document.querySelector('${BAR}');
 	const run = (window.__run = {});
-	window.__frames = [];
+	window.__reads = [];
 	let steps = 0;
 	let opened = false;
 	const look = () => {
@@ -139,24 +139,24 @@ const recordFrames = (opening = '', drawn = '') => `(() => {
 		const first = !opened;
 		opened = true;
 		if (first) { ${opening} }
-		// Ahead of timers, so that a busy host runs it before the next frame.
+		// Ahead of timers, so that a busy host runs it before the next step.
 		scheduler.postTask(() => {
 			if (window.__run !== run) return;
-			window.__frames.push({ listRight: list.getBoundingClientRect().right, barLeft: bar.getBoundingClientRect().left, late: steps !== step });
-			if (first) { ${drawn} }
+			window.__reads.push({ listRight: list.getBoundingClientRect().right, barLeft: bar.getBoundingClientRect().left, late: steps !== step });
+			if (first) { ${after} }
 		}, { priority: 'user-blocking' });
 	};
 	requestAnimationFrame(look);
 })()`;
-interface Frame {
+interface Edges {
 	listRight: number;
 	barLeft: number;
 	late: boolean;
 }
-/** The first frame that drew the list since `recordFrames`. */
-async function firstFrame() {
-	await tab.until(`window.__frames.length > 0`, 'a frame with the list');
-	return tab.eval<Frame>(`window.__frames[0]`);
+/** The first layout read with the list open since `recordReads`. */
+async function firstRead() {
+	await tab.until(`window.__reads.length > 0`, 'a read with the list open');
+	return tab.eval<Edges>(`window.__reads[0]`);
 }
 const GRIP = `${BLOCK} .grip`;
 const gripBox = () => tab.eval<{ left: number; right: number; top: number; bottom: number; x: number; y: number }>(`(() => { const r = document.querySelector('${GRIP}').getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
@@ -420,9 +420,9 @@ for (const [page, path] of PAGES) {
 		expect(bar.right).toBe(390);
 		expect(Math.abs(bar.right - bar.left - 22)).toBeLessThanOrEqual(1);
 
-		await tab.eval(recordFrames());
+		await tab.eval(recordReads());
 		await tapBar();
-		expect(await firstFrame()).toEqual({ listRight: bar.right - 12, barLeft: bar.right - 12, late: false });
+		expect(await firstRead()).toEqual({ listRight: bar.right - 12, barLeft: bar.right - 12, late: false });
 		await tab.until(`${SHOWN} && document.querySelectorAll('${ROWS}').length === 130`, 'the list');
 		const box = await boxOf();
 		expect(box.right).toBe(bar.right - 12);
@@ -451,10 +451,10 @@ test.skipIf(!CHROME)('390px: the bar is 22px wide to a finger; a tap 30px left o
 	await tab.swipe(bar.right - 30, bar.y, 0, { steps: 1, ms: 50 });
 	await sleep(300);
 	expect(await tab.eval(`!(${SHOWN})`)).toBe(true);
-	await tab.eval(recordFrames());
+	await tab.eval(recordReads());
 	await tab.swipe(bar.right - 10, bar.y, 0, { steps: 1, ms: 50 });
 	await tab.until(`${SHOWN}`, 'the list opened by a tap 10px in');
-	expect(await firstFrame()).toEqual({ listRight: bar.right - 12, barLeft: bar.right - 12, late: false });
+	expect(await firstRead()).toEqual({ listRight: bar.right - 12, barLeft: bar.right - 12, late: false });
 	const listed = await boxOf();
 	expect(listed.right).toBe(bar.right - 12);
 	expect((await barBox()).left).toBe(listed.right);
@@ -1000,13 +1000,13 @@ test.skipIf(!CHROME)('1280px: storage that throws or holds rubbish draws no reme
 	expect(tab.errors).toEqual([]);
 }, 60_000);
 
-// #755: the open list is flush against the bar from the first frame that shows it. A layout read inside
-// requestAnimationFrame is not what is shown: the bar's new width reaches the list later in the same frame. So
-// the page's script is stopped (`debugger`) right after the frame that first draws the list, before it can draw
-// another, and a screenshot of that frame is judged. The list and the handle get colours of their own, so the
-// list is found by its pixels wherever it is. A square in the corner turns from 0 to 1 in that same frame, and
-// `late` false says no other frame began before the stop. Every frame, that one and the later ones, is also
-// read in the page once it is handed on for drawing (`recordFrames`).
+// #755: the open list is flush against the bar when it opens, and stays. A layout read inside
+// requestAnimationFrame comes before the bar's new width has reached the list, so two other things are judged:
+// a screenshot taken with the script stopped (`debugger`) after the step that opens the list, and a layout read
+// after each rendering step (`recordReads`). Known limit: taking the screenshot may itself render, so it is not
+// proof of the first frame painted in normal running, and an offset that lasts one frame may be missed.
+// The list and the handle get colours of their own, so the list is found by its pixels wherever it is; a square
+// in the corner turns from 0 to 1 in the opening step and to 2 once the script goes on.
 const PAINT = `(() => {
 	const style = document.createElement('style');
 	style.textContent = '${BLOCK} { background: rgb(255, 230, 255) !important; border-color: rgb(150, 0, 150) !important; box-shadow: none !important } ${BAR}::after { background: rgb(220, 255, 220) !important; border-color: rgb(0, 110, 0) !important }';
@@ -1017,12 +1017,11 @@ const PAINT = `(() => {
 	document.head.append(style);
 	document.body.append(square);
 })()`;
-/** As `recordFrames`, turning the corner square to 1 in the first frame with the list and stopping the script
- *  once that frame is on its way, then to 2. With `off`, the list is drawn `off` px left of its place in that
- *  first frame only: the control's wrong first frame. */
+/** As `recordReads`, marking the opening step and stopping the script after its read. With `off`, the control:
+ *  the list is drawn `off` px left of its place from that step until the script goes on. */
 const watchOpening = (off: number) =>
-	`window.__mark(0); ${recordFrames(`window.__mark(1); list.style.translate = '${-off}px';`, `debugger; window.__mark(2); list.style.translate = '';`)}`;
-interface Painted {
+	`window.__mark(0); ${recordReads(`window.__mark(1); list.style.translate = '${-off}px';`, `debugger; window.__mark(2); list.style.translate = '';`)}`;
+interface Picture {
 	/** The number in the corner square; -1 when the picture has none. */
 	n: number;
 	/** Whether any pixel of the list is in the picture. */
@@ -1060,7 +1059,7 @@ function pixels(png: Buffer) {
 	return { width, height, size, data };
 }
 /** What a screenshot shows, on the row `y` through the bar's middle. */
-function readFrame(png: string, y: number): Painted {
+function readPicture(png: string, y: number): Picture {
 	const { width, height, size, data } = pixels(Buffer.from(png, 'base64'));
 	const is = (at: number, r: number, g: number, b: number) => Math.abs(data[at] - r) <= 2 && Math.abs(data[at + 1] - g) <= 2 && Math.abs(data[at + 2] - b) <= 2;
 	const list = (at: number) => is(at, 255, 230, 255) || is(at, 150, 0, 150);
@@ -1078,9 +1077,9 @@ function readFrame(png: string, y: number): Painted {
 	const n = Math.abs(data[corner] - 200) <= 2 && Math.abs(data[corner + 1] - 100) <= 2 ? Math.round(data[corner + 2] / 20) : -1;
 	return { n, shown, listRight, barLeft, png };
 }
-/** Screenshots before `open`, of the frame that first draws the list (taken with the script stopped after
- *  it) and at rest with every row; and what the page read of every frame in between. */
-async function paintedOpening(open: () => Promise<unknown>, y: number, off = 0) {
+/** Screenshots before `open`, with the script stopped after the opening step, and at rest with every row;
+ *  and the layout reads taken meanwhile. */
+async function stoppedOpening(open: () => Promise<unknown>, y: number, off = 0) {
 	const pages = (await (await fetch(`http://127.0.0.1:${browser!.debugPort}/json/list`)).json()) as { type: string; url: string; webSocketDebuggerUrl: string }[];
 	// A second connection to the same tab: the debugger says by an event that it stopped, which `Tab` does not hand on.
 	const socket = new WebSocket(pages.find((page) => page.type === 'page' && page.url.startsWith(fixture.url))!.webSocketDebuggerUrl);
@@ -1094,7 +1093,7 @@ async function paintedOpening(open: () => Promise<unknown>, y: number, off = 0) 
 	socket.addEventListener('message', (event) => {
 		if (JSON.parse(String(event.data)).method === 'Debugger.paused') stopped = true;
 	});
-	const picture = async () => readFrame(((await tab.send('Page.captureScreenshot', { format: 'png' })) as { data: string }).data, y);
+	const picture = async () => readPicture(((await tab.send('Page.captureScreenshot', { format: 'png' })) as { data: string }).data, y);
 	try {
 		send('Debugger.enable');
 		await tab.eval(watchOpening(off));
@@ -1104,32 +1103,34 @@ async function paintedOpening(open: () => Promise<unknown>, y: number, off = 0) 
 		opening.catch(() => {});
 		const deadline = Date.now() + 10_000;
 		while (!stopped) {
-			if (Date.now() > deadline) throw new Error('the script did not stop after the frame that opened the list');
+			if (Date.now() > deadline) throw new Error('the script did not stop after the step that opened the list');
 			await sleep(20);
 		}
-		const first = await picture();
+		const halted = await picture();
 		send('Debugger.resume');
 		await opening;
 		await tab.until(`document.querySelectorAll('${ROWS}').length === 130`, 'the whole list');
-		const listed = await tab.eval<number>(`window.__frames.length`);
-		await tab.until(`window.__frames.length >= ${listed + 5}`, 'frames after the whole list');
+		const listed = await tab.eval<number>(`window.__reads.length`);
+		await tab.until(`window.__reads.length >= ${listed + 5}`, 'reads after the whole list');
 		const resting = await picture();
-		return { before, first, resting, frames: await tab.eval<Frame[]>(`window.__frames`) };
+		return { before, halted, resting, reads: await tab.eval<Edges[]>(`window.__reads`) };
 	} finally {
 		// Closing the connection also lets a stopped script go on.
 		socket.close();
 	}
 }
 
+/** A mouse as the only pointer; the scrollbar stays. */
+const FINE_WITH_MOUSE = ['--blink-settings=primaryPointerType=4,primaryHoverType=2,availablePointerTypes=4,availableHoverTypes=2'];
 const OPENINGS = [
 	{ name: '390px, a finger tap', width: 390, args: [] as string[], coarse: true, finger: true, scale: 100 },
 	{ name: '1280px, coarse pointer, mouse hover', width: 1280, args: COARSE_WITH_MOUSE, coarse: true, finger: false, scale: 100 },
 	{ name: '1280px, coarse pointer, mouse hover, overall size 150%', width: 1280, args: COARSE_WITH_MOUSE, coarse: true, finger: false, scale: 150 },
-	{ name: '1280px, fine pointer, mouse hover, beside a scrollbar', width: 1280, args: [] as string[], coarse: false, finger: false, scale: 100 }
+	{ name: '1280px, fine pointer, mouse hover, beside a scrollbar', width: 1280, args: FINE_WITH_MOUSE, coarse: false, finger: false, scale: 100 }
 ];
 
 for (const { name, width, args, coarse, finger, scale } of OPENINGS) {
-	test.skipIf(!CHROME)(`${name}: the list is flush against the bar from the first painted frame that shows it, and stays`, async () => {
+	test.skipIf(!CHROME)(`${name}: the list is flush against the bar in the stopped-page screenshot and the layout reads, and stays`, async () => {
 		await visit(width, undefined, 800, args);
 		if (scale !== 100) {
 			await tab.eval(`localStorage.setItem('lat-board-scale', '${scale}')`);
@@ -1139,6 +1140,7 @@ for (const { name, width, args, coarse, finger, scale } of OPENINGS) {
 		// What the closed list has read: it opens with rows, not with a turning "loading" mark.
 		await tab.until(`${DOTS_H} === 96`, 'twelve dots');
 		expect(await tab.eval(`matchMedia('(pointer: coarse)').matches`)).toBe(coarse);
+		expect(await tab.eval(`matchMedia('(pointer: fine)').matches`)).toBe(!coarse);
 		const closed = await barBox();
 		expect(closed.right - closed.left).toBeCloseTo(coarse ? (22 * scale) / 100 : 12, 0);
 		if (!coarse) {
@@ -1155,27 +1157,27 @@ for (const { name, width, args, coarse, finger, scale } of OPENINGS) {
 			await tab.until(`!(${SHOWN})`, 'the list closed');
 		};
 		for (const off of [0, 10]) {
-			const { before, first, resting, frames } = await paintedOpening(open, Math.round(closed.y), off);
+			const { before, halted, resting, reads } = await stoppedOpening(open, Math.round(closed.y), off);
 			const bar = await barBox();
 			expect(bar.right - bar.left).toBe(12);
 			expect((await boxOf()).right).toBe(bar.left);
-			// Nothing of the list before; the picture of the stop is of the frame that first drew it.
+			// Nothing of the list before; the picture taken at the stop shows it, marked by the opening step.
 			expect({ n: before.n, shown: before.shown }).toEqual({ n: 0, shown: false });
-			// Flush in the pixels, or, for the control, the gap it drew.
-			expect({ n: first.n, shown: first.shown, listRight: first.listRight, barLeft: first.barLeft }).toEqual({ n: 1, shown: true, listRight: bar.left - off, barLeft: bar.left });
+			// Flush in the pixels, or, for the control, the gap it holds over the stop.
+			expect({ n: halted.n, shown: halted.shown, listRight: halted.listRight, barLeft: halted.barLeft }).toEqual({ n: 1, shown: true, listRight: bar.left - off, barLeft: bar.left });
 			expect({ n: resting.n, listRight: resting.listRight, barLeft: resting.barLeft }).toEqual({ n: 2, listRight: bar.left, barLeft: bar.left });
-			// Every frame the page drew, each read before the next one began: neither edge moves.
-			expect(frames).toEqual(frames.map((_, index) => ({ listRight: bar.left - (index === 0 ? off : 0), barLeft: bar.left, late: false })));
+			// Every layout read, each before the next rendering step began: neither edge moves.
+			expect(reads).toEqual(reads.map((_, index) => ({ listRight: bar.left - (index === 0 ? off : 0), barLeft: bar.left, late: false })));
 			if (process.env.LAT_BOARD_SHOTS) {
 				mkdirSync(process.env.LAT_BOARD_SHOTS, { recursive: true });
-				const file = (what: string, frame: Painted) => writeFileSync(join(process.env.LAT_BOARD_SHOTS!, `755 ${name} - ${what}.png`), Buffer.from(frame.png, 'base64'));
-				if (off) file('control first frame', first);
+				const file = (what: string, picture: Picture) => writeFileSync(join(process.env.LAT_BOARD_SHOTS!, `755 ${name} - ${what}.png`), Buffer.from(picture.png, 'base64'));
+				if (off) file('control stopped-page screenshot', halted);
 				else {
-					file('first visible frame', first);
+					file('stopped-page screenshot', halted);
 					file('resting', resting);
 				}
-				const edges = (frame: Painted) => `${frame.listRight}/${frame.barLeft}`;
-				console.log(`${name}, ${off ? 'control' : 'product'} (list right/handle left): first picture ${edges(first)}, resting ${edges(resting)}; ${frames.length} frames read in the page, first ${frames[0].listRight}/${frames[0].barLeft}, others ${JSON.stringify([...new Set(frames.slice(1).map((frame) => `${frame.listRight}/${frame.barLeft}`))])}`);
+				const edges = (picture: Picture) => `${picture.listRight}/${picture.barLeft}`;
+				console.log(`${name}, ${off ? 'control' : 'product'} (list right/handle left): stopped-page screenshot ${edges(halted)}, resting ${edges(resting)}; ${reads.length} layout reads, first ${reads[0].listRight}/${reads[0].barLeft}, others ${JSON.stringify([...new Set(reads.slice(1).map((read) => `${read.listRight}/${read.barLeft}`))])}`);
 			}
 			await close();
 		}
