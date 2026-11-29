@@ -33,8 +33,9 @@ const OPTIONS = [
 ];
 
 /** ctrl closed for its task days after its last report, with a question open; two others bound:
+ *  (`records`: its answer is recorded at once, as the real panel helper does);
  *  one that waits for the user, and one closed that reported now (by the page's clock, the real one). */
-async function waitingBoard() {
+async function waitingBoard(records = false) {
 	const s = await setup({ LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS: '0.1' });
 	mkdirSync(join(s.board.dir, 'transcripts'), { recursive: true });
 	writeFileSync(join(s.board.dir, 'transcripts/session-ctrl.jsonl'), JSON.stringify({ kind: 'user', time: null, text: '開始' }) + '\n');
@@ -44,7 +45,7 @@ async function waitingBoard() {
 	const gone = s.board.bound('LoopAgentTeams', 'vasuno', { session_id: 's-vasuno' });
 	s.board.report('session-ctrl', { tag: 'DONE', summary: '三天前的回報', hcom_name: 'grp-ctrl', workspace: ctrl.workspace, time: new Date(T0 - 3 * 86_400_000).toISOString() });
 	s.board.report('s-vasuno', { tag: 'DONE', summary: '已完成', hcom_name: 'vasuno', workspace: gone.workspace, time: new Date().toISOString() });
-	s.board.setHelper({ output: { controllers: [ctrl, asks, gone] }, notifyFails: 'hcom 上找不到 grp-ctrl' });
+	s.board.setHelper({ output: { controllers: [ctrl, asks, gone] }, notifyFails: 'hcom 上找不到 grp-ctrl', recordOnAnswer: records });
 	ctrlClosed(s, { agents: [{ name: 'rana', session_id: 's-rana', status: 'listening' }] });
 	await eventually(async () => {
 		const board = await (await call(s.board, 'POST', '/api/refresh', { cookie: s.cookie })).json();
@@ -141,6 +142,7 @@ async function answerQuestion(width: number) {
 	await tab.eval(`document.querySelector('.content[data-kind="question"] form.answer button.primary').click()`);
 	await tab.until(`(document.querySelector('.content[data-kind="question"]')?.innerText ?? '').includes('它回來後才會讀到')`, 'when it is read');
 	const card = await text('.content[data-kind="question"]');
+	expect(card).not.toContain('主控已記錄');
 	expect(card).not.toContain('通知主控失敗');
 	expect(card).not.toContain('重新通知');
 	expect(await text('.questions')).not.toContain('通知主控失敗');
@@ -211,7 +213,7 @@ test.skipIf(!CHROME)(
 test.skipIf(!CHROME)(
 	'390px: ◇ on the phone roster; its page, a refused message, the answer and the link to 立即觸發, nothing cut off or scrolled sideways',
 	async () => {
-		const { s } = await waitingBoard();
+		const { s, task } = await waitingBoard(true);
 		await visit(s, 390);
 		await tab.until(`document.querySelectorAll('.people [data-controller]').length === 3`, 'the roster');
 		expect((await roster()).slice(1).sort()).toEqual(['grp-ctrl closed', 'vasuno closed']);
@@ -228,6 +230,16 @@ test.skipIf(!CHROME)(
 		await answerQuestion(390);
 		await toTask(`${NOTE} a`);
 		await frames('event-wait-390-task');
+
+		// Read again from the board, the recorded answer still says so, until its controller is back.
+		const CARD_TEXT = `(document.querySelector('.content[data-content="q:session-ctrl:RF-24"]')?.innerText ?? '')`;
+		await tab.send('Page.navigate', { url: `${s.board.url}/?item=${encodeURIComponent('q:session-ctrl:RF-24')}` });
+		await tab.boardStarted();
+		await tab.until(`${CARD_TEXT}.includes('已回答') && ${CARD_TEXT}.includes('它回來後才會讀到')`, 'the recorded answer, read on return');
+		await tab.eval(`document.querySelector('.content[data-content="q:session-ctrl:RF-24"] .state').scrollIntoView({ block: 'center' })`);
+		await frames('event-wait-390-recorded');
+		expect((await call(s.board, 'POST', `/api/automation/${task}/trigger`, { cookie: s.cookie })).status).toBe(202);
+		await tab.until(`${CARD_TEXT}.includes('已回答') && !${CARD_TEXT}.includes('它回來後才會讀到')`, 'the line gone once it is back');
 	},
 	TEST_MS * 2
 );

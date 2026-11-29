@@ -30,7 +30,7 @@ function controller(hcomName: string, status: ControllerStatus, lastReportAt: st
 }
 
 test('one closed for its event task stays among the closed ones, however long ago it reported, if ever', () => {
-	const waits = (name: string, lastReportAt: string | null) => ({ ...controller(name, 'closed', lastReportAt), eventWait: { taskId: 't', taskName: '任務' } });
+	const waits = (name: string, lastReportAt: string | null) => ({ ...controller(name, 'closed', lastReportAt), eventWait: { taskId: 't', taskName: '任務', since: ago(6) } });
 	const { groups, older } = splitRoster([controller('c1', 'closed', ago(0.2)), waits('old', ago(6)), controller('c-old', 'closed', ago(3)), waits('none', null)], NOW);
 	expect(groups.map(names)).toEqual([['c1', 'old', 'none']]);
 	expect(names(older)).toEqual(['c-old']);

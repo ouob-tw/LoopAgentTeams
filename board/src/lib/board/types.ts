@@ -113,6 +113,8 @@ export interface HelperController {
 export interface EventWaiting {
 	taskId: string;
 	taskName: string;
+	/** When its 事件等待 record was written. */
+	since: string;
 }
 
 export interface Controller {
@@ -239,6 +241,9 @@ export interface BoardSnapshot {
 	/** The answer and note each of `recordedKeys` was recorded with, by key: a question that has
 	 *  just left the inbox shows them before the answered list is read again. */
 	recordedAnswers: Record<string, { answer: string; note: string }>;
+	/** Keys of the answered questions whose controller, closed for its event task, reads the answer
+	 *  once it is back, as far as the board's data shows (`readOnReturnKeys` in `model.ts`). */
+	readOnReturnKeys: string[];
 	/** How many items are processed: read or archived reports and answered questions. They are
 	 *  fetched separately. */
 	processedCount: number;

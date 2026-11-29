@@ -2120,7 +2120,7 @@ export function createAutomation(options: {
 			for (const away of awayCache.values()) {
 				const task = tasks.get(away.taskId);
 				const record = records.get(away.sessionId);
-				if (task && isEventWait(record) && record.task_id === task.id) found.set(away.sessionId, { taskId: task.id, taskName: task.name });
+				if (task && isEventWait(record) && record.task_id === task.id) found.set(away.sessionId, { taskId: task.id, taskName: task.name, since: away.pausedAt });
 			}
 			return found;
 		},

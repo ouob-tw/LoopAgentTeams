@@ -71,6 +71,8 @@ export interface Sources {
 	/** Controllers with a 事件等待 record of their 接回原主控 event task (#764), by session: the task
 	 *  each waits for. One of them may not be closed yet, or run again: `eventWaitOf` tells. */
 	aways?: Map<string, EventWaiting>;
+	/** When hcom last recorded each session's stop (milliseconds): the last list that could be read. */
+	stoppedAt?: Map<string, number>;
 }
 
 /** The controllers with every question that the answered list of the same read already has
@@ -459,6 +461,32 @@ function endedController(file: ReportFile, sources: Pick<Sources, 'running' | 'p
 	};
 }
 
+/**
+ * The keys of the answered questions that a controller closed for its event task cannot have read:
+ * sent and not recorded, or recorded by the panel helper, which does so at once. A recorded one
+ * counts only when the data shows it: recorded after hcom recorded this wait's stop of the
+ * controller, with a notification of its question file still not delivered (the helper keeps one
+ * mark for the whole file). The 事件等待 record's own time is not enough: the controller runs on
+ * for seconds after it. Answered lists count too: the helper moves a recorded question out of its
+ * file after a few minutes.
+ */
+function readOnReturnKeys(sources: Sources, now: number): string[] {
+	const keys = new Set<string>();
+	const waiting = sources.active.filter((binding) => eventWaitOf(sources, binding.session_id));
+	const answered = waiting.length ? answeredItems(sources, now) : [];
+	for (const binding of waiting) {
+		const id = binding.session_id;
+		const stoppedAt = sources.stoppedAt?.get(id) ?? NaN;
+		const stopIsThisWaits = stoppedAt >= Date.parse(eventWaitOf(sources, id)!.since);
+		const unread = (question: HelperQuestion) =>
+			question.status === 'submitted' ||
+			(question.status === 'recorded' && binding.notification_pending === true && stopIsThisWaits && Date.parse(question.recorded_at ?? '') >= stoppedAt);
+		for (const question of binding.questions) if (unread(question)) keys.add(questionKey(binding, question));
+		for (const item of answered) if (item.controllerId === id && unread(item.question)) keys.add(item.key);
+	}
+	return [...keys];
+}
+
 /** `state` must already have had `archiveDue` applied for `now`. When it is null nothing is known
  *  about which reports are read or archived, so no report is listed at all. */
 export function buildSnapshot(sources: Sources, state: InboxState | null, now: number): Omit<BoardSnapshot, 'revision' | 'asks' | 'launching' | 'demoShareRequests'> {
@@ -563,6 +591,7 @@ export function buildSnapshot(sources: Sources, state: InboxState | null, now: n
 					.map((question) => [questionKey(binding, question), { answer: question.answer, note: question.note }])
 			)
 		),
+		readOnReturnKeys: readOnReturnKeys(sources, now),
 		processedCount: (state ? processedItems(sources, state, now) : answeredItems(sources, now)).length,
 		// A controller on the roster or off it is one on the Herdr tab too: bound, as the agent list
 		// already tells, or ended with a report not yet archived.

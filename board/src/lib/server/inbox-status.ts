@@ -88,7 +88,7 @@ export async function readInboxStatus(config: BoardConfig): Promise<InboxStatus>
 		unattended: new Map(),
 		unattendedError: null,
 		// Only whether each waits counts here, not its task's name.
-		aways: new Map([...pauses].flatMap(([id, record]) => (isEventWait(record) ? [[id, { taskId: record.task_id, taskName: record.task_id }] as const] : [])))
+		aways: new Map([...pauses].flatMap(([id, record]) => (isEventWait(record) ? [[id, { taskId: record.task_id, taskName: record.task_id, since: record.paused_at }] as const] : [])))
 	};
 	if (state) archiveDue(sources, state, now);
 	const snapshot = buildSnapshot(sources, state, now);

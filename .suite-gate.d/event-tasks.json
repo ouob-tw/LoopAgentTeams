@@ -134,10 +134,30 @@
         "board/src/routes/+page.svelte",
         "board/tests/event-task-fixture.ts",
         "board/tests/event-away-fixture.ts",
-        "board/tests/browser/event-wait-page.test.ts"
+        "board/tests/browser/event-wait-page.test.ts",
+        "board/src/lib/components/ControllerPage.svelte"
       ],
       "tests": [
         "board/tests/browser/event-wait-page.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/tests/browser/event-wait-real-answer-page.test.ts",
+        "board/src/lib/server/model.ts",
+        "board/src/lib/server/answer.ts",
+        "board/src/lib/server/closed-agents.ts",
+        "board/src/lib/server/board.ts",
+        "board/src/lib/components/ItemContent.svelte",
+        "board/src/lib/components/ControllerPage.svelte",
+        "board/src/routes/+page.svelte",
+        "board/tests/event-away-fixture.ts",
+        "board/tests/event-task-fixture.ts",
+        "board/tests/fake-hcom.mjs",
+        "skills/local/lat/herdr-panel/*.py"
+      ],
+      "tests": [
+        "board/tests/browser/event-wait-real-answer-page.test.ts"
       ]
     }
   ]

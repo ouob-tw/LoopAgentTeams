@@ -256,3 +256,34 @@ test('at its deadline with no event, the closed controller is resumed once and t
 	expect(back).toMatchObject({ status: 'waiting', running: true, paused: false });
 	expect(back.eventWait ?? null).toBeNull();
 });
+
+test('an answer the helper records at once is read on return too, also once its question left the file; one recorded before the wait is not; back, none is', async () => {
+	const s = await setup(QUICK);
+	const task = await closedForTask(s);
+	const choice = { kind: 'single' as const, options: [{ letter: 'A', label: '甲', impact: '', recommended: true }] };
+	const read = question({ id: 'OLD', ...choice, status: 'recorded', answer: 'A. 甲', asked_at: new Date(T0 - 2 * MINUTE).toISOString(), recorded_at: new Date(T0 - MINUTE).toISOString() });
+	const bound = s.board.bound('ctrl', 'grp-ctrl', { session_id: 'session-ctrl', workspace: s.ctrl.folder, questions: [read, question({ id: 'RF-24', ...choice, asked_at: new Date(T0).toISOString() })] });
+	s.board.setHelper({ output: { controllers: [bound] }, recordOnAnswer: true, notifyFails: 'hcom 上找不到 grp-ctrl' });
+	expect((await snap(s)).readOnReturnKeys).toEqual([]);
+	const asked = bound.questions[1];
+	const answer = await post(s, '/api/answers', { controllerId: 'session-ctrl', questionId: 'RF-24', revision: asked.revision, sectionSha256: asked.section_sha256, select: [1], text: '', note: '' });
+	expect(answer).toMatchObject({ status: 200, body: { status: 'submitted', notified: false, readOnReturn: true } });
+	const answered = await snap(s);
+	expect(answered.recordedKeys).toContain('q:session-ctrl:RF-24');
+	expect(answered.readOnReturnKeys).toEqual(['q:session-ctrl:RF-24']);
+
+	// Minutes later the helper has moved it to the file's archive.
+	const [old, recorded] = s.board.listed()[0].questions;
+	expect(recorded.status).toBe('recorded');
+	const left = { ...bound, questions: [old], notification_pending: true };
+	s.board.setHelper({ output: { controllers: [left] }, archives: { [bound.questions_path]: [recorded] } });
+	expect((await snap(s)).readOnReturnKeys).toEqual(['q:session-ctrl:RF-24']);
+	// Still after the board restarts: none of it is kept from the answer's own request.
+	await s.board.stop();
+	await s.board.start();
+	expect((await snap(s)).readOnReturnKeys).toEqual(['q:session-ctrl:RF-24']);
+
+	expect((await call(s.board, 'POST', `/api/automation/${task}/trigger`, { cookie: s.cookie })).status).toBe(202);
+	await inState(s, task, 'done');
+	expect((await snap(s)).readOnReturnKeys).toEqual([]);
+});

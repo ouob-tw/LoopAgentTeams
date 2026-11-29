@@ -1013,6 +1013,7 @@
 							{item}
 							{listed}
 							recorded={board.snapshot.recordedKeys.includes(item.key)}
+							readOnReturn={board.snapshot.readOnReturnKeys.includes(item.key)}
 							onunread={(key) => board.mark(key, false)}
 						/>
 					{/key}
@@ -1025,7 +1026,7 @@
 			     to be read meanwhile, and the card is placed where it is read. -->
 			<div class="placeholder" aria-hidden="true" bind:this={copy}>
 				<div inert>
-					<ItemContent {item} {listed} recorded={board.snapshot.recordedKeys.includes(item.key)} handle={item.hcomName} onunread={async () => {}} />
+					<ItemContent {item} {listed} recorded={board.snapshot.recordedKeys.includes(item.key)} readOnReturn={board.snapshot.readOnReturnKeys.includes(item.key)} handle={item.hcomName} onunread={async () => {}} />
 				</div>
 			</div>
 		{/if}

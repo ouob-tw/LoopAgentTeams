@@ -133,6 +133,8 @@ const resumes = new Map<string, ClosedResume>();
 
 interface ClosedRoster {
 	readStops(): Promise<StopList>;
+	/** When hcom last recorded each session's stop (milliseconds), as the last list read and kept has it. */
+	stoppedAt(): Map<string, number>;
 	/** Record the agents Herdr lists now and work out the closed ones. `agents` is null while no
 	 *  Herdr list has been read, `running` while no hcom list has: then none is listed. */
 	update(input: {
@@ -216,6 +218,7 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 	}
 
 	return {
+		stoppedAt: () => new Map([...lastStops(lastStopList ?? [])].map(([id, stop]) => [id, stop.time])),
 		readStops: () => listStops(config, latestStopTime === null ? config.now() - CLOSED_KEEP_MS : latestStopTime - 1000),
 		async update({ agents, controllers = [], running, stops, switching, now }) {
 			if (agents && remember(agents, now)) unsaved = true;

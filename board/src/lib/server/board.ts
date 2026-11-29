@@ -650,7 +650,8 @@ function createBoard(): Board {
 			ledgersError: ledgers.ok ? null : ledgers.reason,
 			unattended: unattended.ok ? keptUnattended(listedAt, new Map([...unattended.views].map(([id, read]) => [id, read.view]))) : new Map(),
 			unattendedError: unattended.ok ? null : unattended.reason,
-			aways
+			aways,
+			stoppedAt: closedRoster.stoppedAt()
 		};
 
 		if (!closed) sourceWatcher.sync(watchTargets());
@@ -916,6 +917,7 @@ function createBoard(): Board {
 					inbox: [],
 					recordedKeys: [],
 					recordedAnswers: {},
+					readOnReturnKeys: [],
 					processedCount: 0,
 					agents: [],
 					workspaces: [],

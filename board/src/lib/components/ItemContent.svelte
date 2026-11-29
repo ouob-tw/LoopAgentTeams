@@ -22,6 +22,7 @@
 		item: current,
 		listed,
 		recorded = false,
+		readOnReturn = false,
 		handle,
 		translation = null,
 		note,
@@ -34,6 +35,9 @@
 		listed: boolean;
 		/** The question left the inbox because its controller recorded the answer. */
 		recorded?: boolean;
+		/** Answered, and its controller reads the answer once it is back from its event task
+		 *  (`readOnReturnKeys`, never the item's own copy, which may be from before it was back). */
+		readOnReturn?: boolean;
 		/** The controller's name, shown before the time where the item stands among its messages. */
 		handle?: string;
 		/** A report's message translated, as Transcript has it: shown in place of the message. */
@@ -184,7 +188,9 @@
 		{@const question = item.question}
 		{@const single = question.kind === 'single'}
 		{@const choice = question.kind !== 'text'}
-		{#if recorded && !isAnswered(item)}
+		{#if readOnReturn}
+			<!-- Said under the answer. -->
+		{:else if recorded && !isAnswered(item)}
 			<p class="notice recorded" role="status">✓ {ANSWER_STATE_TEXT.recorded}：主控已記錄這一題的答覆。</p>
 		{:else if !listed}
 			<p class="notice" role="status">這一題已經不在待辦：主控已停用 LAT 或已關閉，或題目已被移除。不能再作答。</p>
@@ -310,10 +316,10 @@
 					<button class="primary" disabled={sending || !complete(question, draft) || testDevice.view !== null}>{sending ? '送出中…' : '送出答覆'}</button>
 				</div>
 			</form>
+		{:else if readOnReturn}
+			<p class="state">{READ_ON_RETURN_TEXT}。</p>
 		{:else if listed && !isAnswered(item)}
-			{#if item.readOnReturn}
-				<p class="state">{READ_ON_RETURN_TEXT}。</p>
-			{:else if item.notifyFailed || submitted?.notifyFailed}
+			{#if item.notifyFailed || submitted?.notifyFailed}
 				<p class="state failed" role="alert">
 					已送出，但通知主控失敗{submitted?.notifyFailed && submitted.reason ? `：${submitted.reason}` : ''}。{item.notifyFailed
 						? '答覆已經寫入，主控還不知道。'
@@ -322,7 +328,7 @@
 			{:else}
 				<p class="state">{ANSWER_STATE_TEXT.waiting}。</p>
 			{/if}
-			{#if !item.readOnReturn && (item.notifyFailed || submitted?.notifyFailed || notice)}
+			{#if item.notifyFailed || submitted?.notifyFailed || notice}
 				<div class="actions">
 					<button onclick={notify} disabled={notifying || testDevice.view !== null}>{notifying ? '通知中…' : '重新通知'}</button>
 				</div>
