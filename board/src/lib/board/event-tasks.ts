@@ -145,6 +145,11 @@ export interface EventAway {
 /** The roster's words for a controller waiting on its event task. */
 export const awayText = (taskName: string) => `等待事件任務：${taskName}`;
 
+/** Why nothing reaches a controller closed for its event task, and how to have it back sooner (#783). */
+export const EVENT_WAIT_REASON = '主控在等事件任務；要提早叫回，到該任務按「立即觸發」。';
+/** When such a controller reads an answer sent to it. */
+export const READ_ON_RETURN_TEXT = '已送出，它回來後才會讀到';
+
 /** Why an event task has no edit: the board refuses it and its page says so. */
 export const EVENT_UNCHANGEABLE = '事件任務建立後不能修改；要改請刪除，讓主控重新提案，再用 passkey 核准';
 

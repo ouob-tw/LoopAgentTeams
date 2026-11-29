@@ -174,6 +174,8 @@ export interface AgentHost {
 	/** 接回原主控 (#764): resume the closed controller's conversation in its Herdr workspace with this
 	 *  first message, as hcom reports it: `started` (its HCOM name when hcom printed one), `pending`
 	 *  (not known: hcom still starting it, or its command ran out of time), `failed`. */
+	/** Run it in turn with everything else sent to this session, one at a time. */
+	inTurn<T>(sessionId: string, run: () => Promise<T>): Promise<T>;
 	resumeController(sessionId: string, workspace: string | null, prompt: string): Promise<{ outcome: 'started' | 'pending' | 'failed'; name: string | null; reason: string | null }>;
 	/** 接回原主控 to a controller hcom lists on its link: one HCOM message to that exact name, with
 	 *  hcom's message ID; `unsure` when the send ran out of time and may have gone out. */

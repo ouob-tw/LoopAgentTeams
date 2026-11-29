@@ -1,0 +1,197 @@
+// A controller the board closed for its event task (#783), on the built board with the fake hcom,
+// Herdr and helper: it is closed on the roster, its questions stay open, and nothing but its event
+// task reaches it or brings it back. Before its close and once it is back it is any other running
+// controller; once the task is gone, any other closed one.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, expect, test } from 'bun:test';
+import { away, closedForTask, ctrlClosed, ctrlListed, ctrlRunning, hcomCalls, pauseFile, resumes, resumeTask, seenInHerdr, sends } from '../event-away-fixture.ts';
+import { call, cleanupEventBoard, eventually, inState, injected, setup, type Board } from '../event-task-fixture.ts';
+import { jsonLines, question } from '../harness.ts';
+import { listed } from '../task-proposal-fixture.ts';
+
+afterEach(cleanupEventBoard);
+
+const QUICK = { LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS: '0.1' };
+/** The refusal says what it waits for and how to have it back sooner. */
+const WAITS = expect.stringMatching(/等事件任務.*立即觸發/);
+
+const snap = async (s: Board) => (await call(s.board, 'POST', '/api/refresh', { cookie: s.cookie })).json();
+const ctrlOf = (board: { controllers: { id: string }[] }) => board.controllers.find((entry) => entry.id === 'session-ctrl') as Record<string, unknown> | undefined;
+const post = async (s: Board, path: string, body: object) => {
+	const answer = await call(s.board, 'POST', path, { cookie: s.cookie, body });
+	return { status: answer.status, body: await answer.json() };
+};
+/** What went into any window: hcom's input command, and Herdr's commands that type. */
+const typed = (s: Board) => [
+	...injected(),
+	...(existsSync(join(s.board.dir, 'herdr-calls.jsonl')) ? (jsonLines(join(s.board.dir, 'herdr-calls.jsonl')) as string[][]) : []).filter((args) =>
+		['agent prompt', 'agent send-keys', 'pane send-text', 'pane send-keys'].includes(args.slice(0, 2).join(' '))
+	)
+];
+
+/** ctrl as the helper binds it, with one question open. */
+function bind(s: Board) {
+	const bound = s.board.bound('ctrl', 'grp-ctrl', { session_id: 'session-ctrl', workspace: s.ctrl.folder, herdr_pane: 'wW:p-ctrl', questions: [question({ id: 'RF-24' })] });
+	s.board.list([bound]);
+	return bound;
+}
+/** The 事件等待 record and the away file, as they are on the disk. */
+const kept = (s: Board, task: string) =>
+	[pauseFile(s.board), join(s.board.dir, 'board-state/automation/away', `${task}.json`)].map((file) => (existsSync(file) ? readFileSync(file, 'utf8') : null));
+
+test('closed for its event task: closed on the roster with its task and its questions, with no report; an unreadable hcom list changes nothing; an answer is written and read once it is back', async () => {
+	const s = await setup(QUICK);
+	const task = await closedForTask(s);
+	const bound = bind(s);
+	const before = kept(s, task);
+	const board = await snap(s);
+	expect(ctrlOf(board)).toMatchObject({ status: 'closed', running: false, paused: false, herdr: null, pendingCount: 1, lastReportAt: null, eventWait: { taskId: task, taskName: '收 Log 後整理' } });
+	expect(board.offRoster).toEqual([]);
+	expect(board.inbox.filter((item: { controllerId: string }) => item.controllerId === 'session-ctrl')).toMatchObject([{ kind: 'question', unsent: true }]);
+
+	// The last list read stands.
+	ctrlClosed(s, { listFail: { exit: 1, stderr: 'hcom: database is locked' } });
+	expect(ctrlOf(await snap(s))).toMatchObject({ status: 'closed', eventWait: { taskId: task } });
+	ctrlClosed(s);
+
+	// hcom has no such name to notify.
+	s.board.setHelper({ output: { controllers: [bound] }, notifyFails: 'hcom 上找不到 grp-ctrl' });
+	const asked = bound.questions[0];
+	const answer = await post(s, '/api/answers', { controllerId: 'session-ctrl', questionId: 'RF-24', revision: asked.revision, sectionSha256: asked.section_sha256, select: asked.kind === 'text' ? [] : [1], text: asked.kind === 'text' ? '好' : '', note: '' });
+	expect(answer).toMatchObject({ status: 200, body: { status: 'submitted', notified: false, pendingListed: false, readOnReturn: true } });
+	const answered = await snap(s);
+	expect(answered.inbox.find((item: { controllerId: string }) => item.controllerId === 'session-ctrl')).toMatchObject({ unsent: false, notifyFailed: false, readOnReturn: true });
+	expect(ctrlOf(answered)).toMatchObject({ status: 'closed', pendingCount: 0, eventWait: { taskId: task } });
+	expect(await post(s, '/api/answers/notify', { controllerId: 'session-ctrl' })).toMatchObject({ status: 409, body: { reason: WAITS } });
+	expect(s.board.helperArgs('notify')).toEqual([]);
+	expect(kept(s, task)).toEqual(before);
+});
+
+test('closed for its event task: a message is refused and nothing is typed anywhere, also into a pane Herdr still lists', async () => {
+	const s = await setup(QUICK);
+	const task = await closedForTask(s);
+	bind(s);
+	const before = kept(s, task);
+	const typedBefore = typed(s).length;
+	expect(await post(s, '/api/messages', { controllerId: 'session-ctrl', text: '你好' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
+	// Herdr goes on listing it in its old pane for a while.
+	ctrlRunning(s);
+	ctrlClosed(s);
+	expect(await post(s, '/api/messages', { controllerId: 'session-ctrl', text: '你好' })).toMatchObject({ status: 409, body: { reason: WAITS } });
+	expect(await post(s, '/api/agents/send', { session: 'session-ctrl', text: '你好' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
+	expect(await post(s, '/api/agents/pause', { session: 'session-ctrl' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
+	expect(await post(s, '/api/agents/unpause', { session: 'session-ctrl' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
+	expect(await post(s, '/api/agents/model', { session: 'session-ctrl', model: null, effort: 'high' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
+	expect(typed(s)).toHaveLength(typedBefore);
+	expect(kept(s, task)).toEqual(before);
+});
+
+test('closed for its event task: a wake, 接回 from 已關閉 and a model switch are refused, its records unchanged; with the task deleted it is woken like any closed controller', async () => {
+	const s = await setup(QUICK);
+	// Saved before it stops: only a conversation to bring back is listed as closed.
+	mkdirSync(join(s.board.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(s.board.dir, 'transcripts/session-ctrl.jsonl'), JSON.stringify({ kind: 'user', time: null, text: 'hi' }) + '\n');
+	const task = await closedForTask(s);
+	bind(s);
+	const before = kept(s, task);
+
+	const inClosed = (board: { closed: { agents: { id: string }[] } }) => board.closed.agents.find((agent) => agent.id === 'session-ctrl');
+	expect(await eventually(async () => inClosed(await snap(s)), 'ctrl in 已關閉')).toMatchObject({ controller: true, eventWait: { taskId: task } });
+	const wake = () => post(s, '/api/wake', { controllerId: 'session-ctrl', text: '回來', model: null, effort: null });
+	expect(await wake()).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
+	expect(await post(s, '/api/agents/closed/resume', { session: 'session-ctrl' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
+	expect(await post(s, '/api/model', { controllerId: 'session-ctrl', model: null, effort: 'high' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
+	expect(resumes(s.board)).toEqual([]);
+	expect(kept(s, task)).toEqual(before);
+
+	expect((await call(s.board, 'DELETE', `/api/automation/${task}`, { cookie: s.cookie })).status).toBe(204);
+	expect(kept(s, task)).toEqual([null, null]);
+	const after = await snap(s);
+	expect(inClosed(after)).not.toHaveProperty('eventWait');
+	expect(after.inbox.filter((item: { controllerId: string }) => item.controllerId === 'session-ctrl')).toEqual([]);
+	expect(await post(s, '/api/messages', { controllerId: 'session-ctrl', text: '你好' })).toMatchObject({ status: 409, body: { reason: '這個主控已關閉，無法傳話。' } });
+	expect(await wake()).toMatchObject({ status: 200, body: { ok: true, entry: { route: 'resume' } } });
+	expect(resumes(s.board)).toHaveLength(1);
+});
+
+test('立即觸發 brings it back while a wake and a message at the same moment start no second one; back, the roster shows it running with no refresh asked for', async () => {
+	const s = await setup(QUICK);
+	const task = await closedForTask(s);
+	bind(s);
+	await snap(s);
+	// The resume takes a while before anything of it shows.
+	ctrlClosed(s, { resumeDelayMs: 800 });
+	expect((await call(s.board, 'POST', `/api/automation/${task}/trigger`, { cookie: s.cookie })).status).toBe(202);
+	const [wake, sent] = await Promise.all([
+		post(s, '/api/wake', { controllerId: 'session-ctrl', text: '回來', model: null, effort: null }),
+		post(s, '/api/messages', { controllerId: 'session-ctrl', text: '你好' })
+	]);
+	await inState(s, task, 'done');
+	expect(resumes(s.board)).toHaveLength(1);
+	// Each waited its turn: it was back by then, and the words were typed in.
+	expect(wake).toMatchObject({ status: 200, body: { ok: true, entry: { route: 'inject' } } });
+	expect(sent).toMatchObject({ status: 200, body: { ok: true } });
+	expect(kept(s, task)).toEqual([null, null]);
+	const back = await eventually(async () => {
+		const ctrl = ctrlOf(await (await call(s.board, 'GET', '/api/board', { cookie: s.cookie })).json());
+		return ctrl?.running && ctrl;
+	}, 'ctrl running on the roster');
+	expect(back).toMatchObject({ status: 'waiting', running: true, paused: false, pendingCount: 1 });
+	expect(back.eventWait ?? null).toBeNull();
+	expect(sends(s.board)).toHaveLength(0);
+});
+
+test('not closed yet, or running again with its record still there, it is a running controller: shown and messaged as one, never resumed; only a pause, which would replace the record, is refused', async () => {
+	const s = await setup({ LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS: '60' });
+	ctrlRunning(s);
+	await seenInHerdr(s);
+	bind(s);
+	const task = await resumeTask(s, { type: 'file', path: join(s.work, 'out.txt') });
+	expect(await away(s, task)).toMatchObject({ ok: true });
+	const before = kept(s, task);
+	const runsAsUsual = async () => {
+		const ctrl = ctrlOf(await snap(s))!;
+		expect(ctrl).toMatchObject({ status: 'waiting', running: true, paused: false });
+		expect(ctrl.eventWait ?? null).toBeNull();
+		const typedBefore = typed(s).length;
+		expect(await post(s, '/api/messages', { controllerId: 'session-ctrl', text: '你好' })).toMatchObject({ status: 200, body: { ok: true } });
+		expect(await post(s, '/api/wake', { controllerId: 'session-ctrl', text: '你好', model: null, effort: null })).toMatchObject({ status: 200, body: { entry: { route: 'inject' } } });
+		expect(typed(s)).toHaveLength(typedBefore + 2);
+	};
+	await runsAsUsual();
+	const paused = await post(s, '/api/agents/pause', { session: 'session-ctrl' });
+	expect(paused).toMatchObject({ status: 409, body: { ok: false, reason: expect.stringContaining('等待紀錄') } });
+	expect(hcomCalls(s.board).filter((entry) => entry.args[0] === 'stop')).toEqual([]);
+
+	// Gone from hcom's list, which the last read shows; then back by hand, which no read has seen yet.
+	const herdr = readFileSync(join(s.board.dir, 'herdr.json'), 'utf8');
+	s.board.setHcom({ agents: [listed(s.luna)] });
+	expect(ctrlOf(await snap(s))).toMatchObject({ status: 'closed', eventWait: { taskId: task } });
+	writeFileSync(join(s.board.dir, 'herdr.json'), herdr);
+	s.board.setHcom({ agents: [ctrlListed(s), listed(s.luna)] });
+	expect(await post(s, '/api/messages', { controllerId: 'session-ctrl', text: '回來了' })).toMatchObject({ status: 200, body: { ok: true } });
+	await runsAsUsual();
+	// Listed while it starts: not on its link yet, and not a paused one.
+	s.board.setHcom({ agents: [ctrlListed(s, { status: 'launching' }), listed(s.luna)] });
+	const starting = ctrlOf(await snap(s))!;
+	expect(starting).toMatchObject({ status: 'waiting', paused: false });
+	expect(starting.eventWait ?? null).toBeNull();
+	expect(resumes(s.board)).toEqual([]);
+	expect(kept(s, task)).toEqual(before);
+});
+
+test('a model switch of one still running with its record goes on from its own stop to its resume, and leaves the record', async () => {
+	const s = await setup({ LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS: '60' });
+	mkdirSync(join(s.board.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(s.board.dir, 'transcripts/session-ctrl.jsonl'), JSON.stringify({ kind: 'user', time: null, text: 'hi' }) + '\n');
+	ctrlRunning(s, { agents: [ctrlListed(s, { status: 'listening' }), listed(s.luna)] });
+	await seenInHerdr(s);
+	bind(s);
+	const task = await resumeTask(s, { type: 'file', path: join(s.work, 'out.txt') });
+	expect(await away(s, task)).toMatchObject({ ok: true });
+	const before = kept(s, task);
+	expect(await post(s, '/api/model', { controllerId: 'session-ctrl', model: null, effort: 'high' })).toMatchObject({ status: 200, body: { ok: true } });
+	expect(resumes(s.board)).toHaveLength(1);
+	expect(kept(s, task)).toEqual(before);
+});

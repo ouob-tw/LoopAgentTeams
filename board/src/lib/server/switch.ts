@@ -14,7 +14,12 @@
 // settings, in its folder and workspace, its new tab named and placed like the old one. It comes
 // back under a new HCOM name and session ID; nothing was in the old conversation to lose. That
 // flow is in `relaunch.ts`.
+//
+// A controller closed for its event task is neither switched nor has an open switch continued
+// (`event-wait.ts`). One with a 事件等待 record that still runs is switched as any other: its own
+// stop does not make it one closed for its task, so the switch goes on to its resume.
 import { randomUUID } from 'node:crypto';
+import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { isLaunchClient, type LaunchClient } from '../board/launch.ts';
 import { UNKNOWN_CONTROLLER_REASON } from '../board/messages.ts';
 import {
@@ -45,6 +50,7 @@ import { addHcomDir, withoutPermissionFlags } from '../board/permissions.ts';
 import type { Controller } from '../board/types.ts';
 import { WAKE_UNKNOWN_REASON, type SentWake } from '../board/wake.ts';
 import type { Board } from './board.ts';
+import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { isOwnPane } from './config.ts';
 import { modelLock, readCurrent, readLaunchArgs, readTranscript } from './helper.ts';
 import { hasHoldTerminal, killAgent, listAgents, storedLaunchArgs, type HcomAgent } from './hcom.ts';
@@ -172,6 +178,7 @@ export function newEntry(board: Board, controllerId: string, controller: SwitchT
 export async function startSwitch(board: Board, controller: SwitchTarget, entry: SentSwitch): Promise<Result<SwitchResponse>> {
 	const refused = (reason: string) => finish(board, entry, { reason });
 	if (!chose(entry.to)) return refused('沒有選要改的模型或思考強度。');
+	if (await eventWaitNow(board, controller.id)) return refused(EVENT_WAIT_REASON);
 	const list = await listAgents(board.config);
 	if (!list.ok) return refused(`${WAKE_UNKNOWN_REASON}：${list.reason}`);
 	const agent = list.agents.find((candidate) => candidate.sessionId === controller.id);
@@ -324,7 +331,7 @@ async function stopThenResume(board: Board, controller: SwitchTarget, switchId: 
 	const logError = step(board, switchId, { state: stopped.state, error: stopped.error });
 	if (stopped.state !== 'stopped') return respondLogged(board, switchId, { reason: stopped.error, status: 502 }, logError);
 	if (logError) return respondLogged(board, switchId, { reason: `寫不進送出紀錄，沒有接回：${logError}`, status: 500 }, logError);
-	return resumeSwitch(board, controller, switchId, NO_CHOICE);
+	return resumeSwitch(board, controller, switchId, NO_CHOICE, true);
 }
 
 /** A shell held in the client's tab for the stop: `pane`, split off beside `beside` (null for one
@@ -392,6 +399,7 @@ async function isGone(board: Board, target: SwitchTarget, pane: string | null): 
  * same checks as a second wake.
  */
 export async function continueSwitch(board: Board, controller: SwitchTarget, open: SwitchView, choice: ModelChoice): Promise<Result<SwitchResponse>> {
+	if (await eventWaitNow(board, controller.id)) return respondLogged(board, open.id, { reason: EVENT_WAIT_REASON, status: 409 }, null);
 	if (controller.client === 'codex' && choice.model !== null && (await modelLock(board.config, controller.id)).lock === 'fixed') {
 		return respondLogged(board, open.id, { reason: fixedModelReason(controller), status: 409 }, null);
 	}
@@ -442,13 +450,15 @@ export async function continueSwitch(board: Board, controller: SwitchTarget, ope
  * Resume a stopped switch, after the checks a second wake goes through. A session already
  * running again ends the switch; new settings chosen then start a switch of their own, so the
  * page never takes settings that were not sent for ones that were. Otherwise new settings replace
- * the switch's own before the resume.
+ * the switch's own before the resume. Without this request's own stop (`stopped`), one that has a
+ * 事件等待 record by now was closed for its event task, which brings it back.
  */
-async function resumeSwitch(board: Board, controller: SwitchTarget, switchId: string, choice: ModelChoice): Promise<Result<SwitchResponse>> {
+async function resumeSwitch(board: Board, controller: SwitchTarget, switchId: string, choice: ModelChoice, stopped = false): Promise<Result<SwitchResponse>> {
 	const { stateDir } = board.config;
 	// A relaunch has nothing to resume, and its old session never comes back: none of a resume's checks apply.
 	const relaunched = currentSwitch(board, switchId);
-	if (relaunched?.relaunch) return relaunchSwitch(board, controller, relaunched);
+	const left = () => (!stopped && eventRecordNow(board, controller.id) ? respondLogged(board, switchId, { reason: EVENT_WAIT_REASON, status: 409 }, null) : null);
+	if (relaunched?.relaunch) return left() ?? relaunchSwitch(board, controller, relaunched);
 	const plan = await check(board, controller.id, true).catch((error: Error) => ({ refuse: `寫不進送出紀錄，沒有接回：${error.message}` }));
 	if ('refuse' in plan) {
 		const abandon = 'abandon' in plan ? (plan.abandon ?? null) : null;
@@ -490,6 +500,8 @@ async function resumeSwitch(board: Board, controller: SwitchTarget, switchId: st
 	// Back in the shell the stop left in its tab, in that tab's workspace, while it is still open.
 	const held = await heldPane(board.config, view.holdPane);
 	if (held) wake.holdPane = held.pane;
+	const waits = left();
+	if (waits) return waits;
 	const delivered = await resume(board, controller, wake, held?.workspace ?? (controller.onAgentTab ? controller.agent?.workspace : undefined));
 	let logError = delivered.logError;
 	if (!delivered.logged && !logError) {

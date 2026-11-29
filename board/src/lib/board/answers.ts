@@ -67,6 +67,8 @@ export interface AnswerResponse {
 	/** After a failed notification: whether the board's data now shows it as waiting to be resent.
 	 *  When it does, every device shows the failure from that data, this page included. */
 	pendingListed: boolean;
+	/** Not notified because the controller is closed for its event task: it reads the answer once back. */
+	readOnReturn?: boolean;
 	reason: string | null;
 	entry: SentAnswer | null;
 	/** Set when a submitted answer could not be written to the sent log. */

@@ -78,6 +78,7 @@ import { appendSent, readLines, type AutomationTaskSave } from './sent-log.ts';
 import { createFolderTrust, type TrustFiles } from './folder-trust.ts';
 import { FIX_CONTINUE_MESSAGE, fixMessage, judgeReview, REVIEW_CONTINUE_MESSAGE, reviewBrief, reviewMessage, reviewTag } from './automation-review.ts';
 import { closingOf, deadlineOf, EVENT_STATE_TEXT, EVENT_UNCHANGEABLE, eventState, latestHandoff, type EventEnd, type EventOccurrence, type EventTaskState, type EventTaskView, type EventWait, type EventAway, type RunHandoff } from '../board/event-tasks.ts';
+import type { EventWaiting } from '../board/types.ts';
 import { clearPause, EVENT_TASK_REASON, isConnected, isEventWait, readPauses, writePause } from './paused.ts';
 import { checkEvent, handoffNote, lookAt, resumeNote, startWait, taipeiText } from './event-tasks.ts';
 import { log } from './log.ts';
@@ -180,8 +181,9 @@ export interface Automation {
 	 *  already: `existed`). `where.close` closes its client `closeAfterMs` later, unless by then it is
 	 *  no longer away or its event is already being handed to it; a delivery waits for that close. */
 	away(controller: AwayController, taskId: unknown, where: AwayPlace): Away;
-	/** The controllers away now, by session: the task each waits for. */
-	aways(): Map<string, { taskId: string; taskName: string }>;
+	/** The controllers with a 事件等待 record now, by session: the task each waits for, whether its
+	 *  client is closed already, or still. */
+	aways(): Map<string, EventWaiting>;
 	/** The kept output of one run; null when there is none. */
 	output(taskId: string, runId: string): string | null;
 	/** Resolves once every run started so far has ended (tests and closing). */
@@ -1644,6 +1646,14 @@ export function createAutomation(options: {
 			await closings.get(task.id);
 			const sessionId = task.source?.proposer.sessionId;
 			if (!sessionId) return fail('不知道原主控的 session，沒辦法接回');
+			// In turn with the user's sends, wakes and switches of it, from the list read to the record
+			// gone: a wake at the same moment never resumes it a second time.
+			await host.inTurn(sessionId, () => handBack(sessionId));
+		} catch (error) {
+			// What broke may have sent it already.
+			return unsure(`看板接回時出錯：${(error as Error).message}`);
+		}
+		async function handBack(sessionId: string): Promise<void> {
 			const text = resumeNote(task, handoffOf().event);
 			const listed = await host.list();
 			if (!listed.ok) return fail(`讀不到 hcom 的 Agent 清單，不確定原主控是否還開著，沒有接回也沒有傳訊：${listed.reason}`);
@@ -1663,9 +1673,6 @@ export function createAutomation(options: {
 			if (resumed.outcome === 'started') return handed({ sessionId, resumed: { name: resumed.name } });
 			if (resumed.outcome === 'pending') return unsure(`接回還沒確定：${resumed.reason ?? '原因不明'}`);
 			return fail(`接回失敗：${resumed.reason ?? '原因不明'}`);
-		} catch (error) {
-			// What broke may have sent it already.
-			return unsure(`看板接回時出錯：${(error as Error).message}`);
 		}
 	}
 
@@ -2107,10 +2114,13 @@ export function createAutomation(options: {
 			return { ok: true, task, away, existed: before !== null };
 		},
 		aways() {
-			const found = new Map<string, { taskId: string; taskName: string }>();
+			const found = new Map<string, EventWaiting>();
+			if (!awayCache.size || !options.pausedDir) return found;
+			const records = readPauses(options.pausedDir);
 			for (const away of awayCache.values()) {
 				const task = tasks.get(away.taskId);
-				if (task) found.set(away.sessionId, { taskId: task.id, taskName: task.name });
+				const record = records.get(away.sessionId);
+				if (task && isEventWait(record) && record.task_id === task.id) found.set(away.sessionId, { taskId: task.id, taskName: task.name });
 			}
 			return found;
 		},

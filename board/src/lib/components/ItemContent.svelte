@@ -4,6 +4,7 @@
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
 	import TestDenied from './TestDenied.svelte';
 	import { lastSegment } from '#lib/board/agents.ts';
+	import { READ_ON_RETURN_TEXT } from '#lib/board/event-tasks.ts';
 	import { ANSWER_STATE_TEXT, chosenIn } from '#lib/board/answers.ts';
 	import { answering, complete } from '#lib/board/answering.svelte.ts';
 	import { clock } from '#lib/board/clock.svelte.ts';
@@ -310,7 +311,9 @@
 				</div>
 			</form>
 		{:else if listed && !isAnswered(item)}
-			{#if item.notifyFailed || submitted?.notifyFailed}
+			{#if item.readOnReturn}
+				<p class="state">{READ_ON_RETURN_TEXT}。</p>
+			{:else if item.notifyFailed || submitted?.notifyFailed}
 				<p class="state failed" role="alert">
 					已送出，但通知主控失敗{submitted?.notifyFailed && submitted.reason ? `：${submitted.reason}` : ''}。{item.notifyFailed
 						? '答覆已經寫入，主控還不知道。'
@@ -319,7 +322,7 @@
 			{:else}
 				<p class="state">{ANSWER_STATE_TEXT.waiting}。</p>
 			{/if}
-			{#if item.notifyFailed || submitted?.notifyFailed || notice}
+			{#if !item.readOnReturn && (item.notifyFailed || submitted?.notifyFailed || notice)}
 				<div class="actions">
 					<button onclick={notify} disabled={notifying || testDevice.view !== null}>{notifying ? '通知中…' : '重新通知'}</button>
 				</div>

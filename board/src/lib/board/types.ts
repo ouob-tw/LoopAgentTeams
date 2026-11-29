@@ -31,10 +31,14 @@ export function isInactive(status: ControllerStatus): boolean {
 
 /** Whether the board wakes the controller instead of typing into it: its LAT round is over (no
  *  pane of LAT's own) or its client is gone. An ended one whose agent is at work shows 工作中, and
- *  is still woken. */
-export function needsWake(controller: Pick<Controller, 'status' | 'herdr'>): boolean {
+ *  is still woken. One closed for its event task is not: only the task brings it back. */
+export function needsWake(controller: Pick<Controller, 'status' | 'herdr' | 'eventWait'>): boolean {
+	if (controller.eventWait) return false;
 	return isInactive(controller.status) || controller.herdr === null;
 }
+
+/** Whether the controller's questions can be answered: it runs, or will again after its event task. */
+export const takesAnswers = (controller: Pick<Controller, 'status' | 'eventWait'>): boolean => !isInactive(controller.status) || !!controller.eventWait;
 
 /** What the roster shows as a controller's current phase. */
 export function phaseText(controller: Pick<Controller, 'phase' | 'eventWait'>): string {
@@ -105,6 +109,12 @@ export interface HelperController {
 	questions: HelperQuestion[];
 }
 
+/** The event task a controller waits for. */
+export interface EventWaiting {
+	taskId: string;
+	taskName: string;
+}
+
 export interface Controller {
 	/** The controller's session ID. */
 	id: string;
@@ -123,8 +133,9 @@ export interface Controller {
 	running: boolean;
 	/** Its HCOM link is paused from the board: still a running controller, reached through Herdr. */
 	paused: boolean;
-	/** Closed to wait for its 接回原主控 event task (事件等待, #764): the task it waits for. */
-	eventWait?: { taskId: string; taskName: string } | null;
+	/** Closed for its 接回原主控 event task (事件等待, #764, #783): the task it waits for. Only while
+	 *  its client is gone, as the server's `eventWaitOf` tells; its status is then `closed`. */
+	eventWait?: EventWaiting | null;
 	/** Where the controller runs in Herdr; null once it is idle or closed. */
 	herdr: { workspace: string; tab: string; pane: string } | null;
 	/** Herdr location from the same roster read; a string explains a failed read. */
@@ -176,6 +187,8 @@ export interface InboxQuestion extends ItemOwner {
 	unsent: boolean;
 	/** The answer is sent, but the notification to the controller has not been delivered. */
 	notifyFailed: boolean;
+	/** The answer is sent, and its controller, closed for its event task, reads it once it is back. */
+	readOnReturn?: boolean;
 	question: HelperQuestion;
 	/** The chat message (report) that asked this revision; null when none is found. */
 	askedIn: AskingMessage | null;

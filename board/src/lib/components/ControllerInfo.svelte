@@ -21,7 +21,7 @@
 	import { withAnswered } from '#lib/board/question-message.ts';
 	import { answering } from '#lib/board/answering.svelte.ts';
 	import { pendingBars } from '#lib/board/pending-bars.ts';
-	import { isInactive, STATUS_LABEL, type Controller, type InboxItem, type InboxQuestion, type InboxReport, type KnownAgent } from '#lib/board/types.ts';
+	import { STATUS_LABEL, takesAnswers, type Controller, type InboxItem, type InboxQuestion, type InboxReport, type KnownAgent } from '#lib/board/types.ts';
 	import type { Translation } from '#lib/board/translate.ts';
 	import type { PlacedTarget } from '#lib/board/transcript.ts';
 	import type { Usage } from '#lib/board/usage.ts';
@@ -127,7 +127,7 @@
 	const tabs = $derived([
 		{ id: 'transcript', label: '對話紀錄', count: null },
 		// A failed read keeps the tab, so a slow poll never throws the user off it.
-		...(reviewSummary?.state === 'ok' || reviewSummary?.state === 'error' ? [{ id: 'review', label: '回顧', count: reviewTabCount(controller, isInactive(controller.status)) } as const] : []),
+		...(reviewSummary?.state === 'ok' || reviewSummary?.state === 'error' ? [{ id: 'review', label: '回顧', count: reviewTabCount(controller, !takesAnswers(controller)) } as const] : []),
 		{ id: 'screen', label: '終端', count: null },
 		{ id: 'reports', label: '回報', count: reports.length },
 		{ id: 'ledger', label: '工作總表', count: controller.ledger.state === 'ok' ? controller.ledger.tickets.length : null },
@@ -195,7 +195,7 @@
 {/if}
 
 <!-- Another controller opened in the same place starts with no room left by this one's bars. -->
-{#key controller.id}<PendingQuestions status={controller.status} {questions} {onopen} />{/key}
+{#key controller.id}<PendingQuestions status={controller.status} answerable={takesAnswers(controller)} {questions} {onopen} />{/key}
 <DelegatedCards {controller} />
 
 {#if agent}

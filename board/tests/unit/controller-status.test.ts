@@ -3,9 +3,9 @@
 // conversation is gone.
 import { expect, test } from 'bun:test';
 import { EMPTY_CLOSED } from '../../src/lib/board/closed-agents.ts';
-import { needsWake, type Agent, type ControllerStatus, type HelperController, type Report } from '../../src/lib/board/types.ts';
+import { needsWake, takesAnswers, type Agent, type ControllerStatus, type HelperController, type Report } from '../../src/lib/board/types.ts';
 import { question } from '../harness.ts';
-import { buildSnapshot, type Sources } from '../../src/lib/server/model.ts';
+import { buildSnapshot, eventWaitOf, isClosed, type Sources } from '../../src/lib/server/model.ts';
 import type { ReportFile } from '../../src/lib/server/reports.ts';
 
 const NOW = Date.parse('2026-10-20T12:00:00Z');
@@ -180,4 +180,28 @@ test('a delivered controller sorts among the delivered ones, then ahead of them 
 	expect(order([])).toEqual([['asking', 'waiting'], ['newer', 'delivered'], ['bound-on', 'delivered'], ...rest]);
 	expect(order([live('bound-on', 'working')])).toEqual([['asking', 'waiting'], ['bound-on', 'working'], ['newer', 'delivered'], ...rest]);
 	expect(order([live('bound-on', 'idle')])).toEqual([['asking', 'waiting'], ['newer', 'delivered'], ['bound-on', 'delivered'], ...rest]);
+});
+
+test('a 事件等待 record makes a controller closed for its event task only while its client is gone, bound or not', () => {
+	const task = { taskId: 'task-1', taskName: '等 Log' };
+	const all = ['bound-on', 'bound-off', 'done-on', 'done-off'];
+	const base = sources(new Set(['bound-on', 'done-on']));
+	const from: Sources = { ...base, active: base.active.map((binding) => ({ ...binding, questions: [question({ id: 'Q-1' })] })), aways: new Map(all.map((id) => [id, task])) };
+	expect(all.filter((id) => eventWaitOf(from, id))).toEqual(['bound-off', 'done-off']);
+	expect(isClosed(from, 'bound-off')).toBe(false);
+	// Long after its last report was archived, or with none, it is still listed.
+	const snapshot = buildSnapshot({ ...from, reportFiles: from.reportFiles.map((entry) => ({ ...entry, reports: entry.reports.map((report) => ({ ...report, time: '2026-10-01T00:00:00Z' })) })) }, { read: {}, archived: { 'bound-off#0': 'x', 'done-off#0': 'x', 'done-on#0': 'x', 'bound-on#0': 'x' } }, NOW);
+	const closed = snapshot.controllers.filter((controller) => controller.status === 'closed');
+	expect(closed.map((controller) => controller.id).sort()).toEqual(['bound-off', 'done-off']);
+	for (const controller of closed) {
+		expect(controller).toMatchObject({ running: false, paused: false, herdr: null, eventWait: task });
+		expect(needsWake(controller)).toBe(false);
+		expect(takesAnswers(controller)).toBe(true);
+	}
+	expect(closed.find((controller) => controller.id === 'bound-off')?.pendingCount).toBe(1);
+	expect(snapshot.inbox.filter((item) => item.kind === 'question').map((item) => item.controllerId)).toEqual(['bound-on', 'bound-off']);
+	expect(snapshot.controllers.find((controller) => controller.id === 'bound-on')).toMatchObject({ status: 'waiting' });
+	// Nothing is closed before any list was read, and an ordinary pause stays one.
+	expect(all.filter((id) => eventWaitOf({ ...from, running: null }, id))).toEqual([]);
+	expect(eventWaitOf({ ...from, paused: new Set(['bound-off']) }, 'bound-off')).toBeNull();
 });

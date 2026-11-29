@@ -36,6 +36,7 @@
 	import ControllerPage from '#lib/components/ControllerPage.svelte';
 	import Inbox from '#lib/components/Inbox.svelte';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
+	import { OPEN_TASK_CONTEXT } from '#lib/components/EventTaskLink.svelte';
 	import { BACK_CONTEXT } from '#lib/board/back-context.ts';
 	import ItemContent from '#lib/components/ItemContent.svelte';
 	import NewController from '#lib/components/NewController.svelte';
@@ -224,6 +225,7 @@
 	);
 	// The folded status card's "←" on a phone does what the top bar's does.
 	setContext(BACK_CONTEXT, () => navigation.back());
+	setContext(OPEN_TASK_CONTEXT, (id: string) => openTask(id));
 	onMount(() => navigation.restoreMiddle());
 	afterNavigate(({ type }) => {
 		if (type === 'enter') navigation.enter();

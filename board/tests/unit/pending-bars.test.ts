@@ -28,6 +28,12 @@ test('a sent answer whose notification failed brings its bar back, saying so', (
 	expect(shown(pendingBars([item('A', true)], { ...none, submitted: { 'q:s1:A': sent(1, true) } }))).toEqual([['A', '已送出，但通知主控失敗']]);
 });
 
+test('an answer its controller reads once back from its event task is not a failed notification', () => {
+	const waits = { ...item('A', false), readOnReturn: true };
+	expect(shown(pendingBars([waits], none))).toEqual([]);
+	expect(shown(pendingBars([waits], { ...none, submitted: { 'q:s1:A': sent(1, true) } }))).toEqual([]);
+});
+
 test('an answer refused keeps the bar and says why', () => {
 	const refused = (status: AnswerOutcome['status']) =>
 		shown(pendingBars([item('A', true)], { ...none, outcomes: { 'q:s1:A': { status, reason: null } } }));

@@ -16,9 +16,11 @@ import {
 	type AgentActionResponse,
 	type PermissionSwitch
 } from '../board/agent-actions.ts';
+import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import type { Agent } from '../board/types.ts';
 import type { Board } from './board.ts';
 import { isOwnPane } from './config.ts';
+import { eventRecordNow, eventWaitRead } from './event-wait.ts';
 import type { ExternalResult } from './external.ts';
 import { killAgent, listAgents, stopAgent } from './hcom.ts';
 import { countKeys, type KeyCounts, type KeyInput, type KeyResult, type KeysResponse } from '../board/screen.ts';
@@ -30,6 +32,9 @@ import { inject, queued, typedText } from './send.ts';
 import { appendSent } from './sent-log.ts';
 
 export const AGENT_GONE_REASON = '這個 Agent 已不在 Herdr 的清單上，沒有執行。';
+
+/** Why a controller still running with a 事件等待 record is not paused. */
+const EVENT_WAIT_PAUSE_REASON = '它有等待中的事件任務，暫停會蓋掉等待紀錄，沒有暫停通訊。';
 
 /** How many times, and how far apart, the board looks for a closed agent's pane to be gone. */
 const CLOSE_CHECKS = 5;
@@ -151,6 +156,7 @@ export function relayToAgent(board: Board, agentId: string, action: AgentActionK
 	const text = typedText(rawText);
 	return queued(agentId, async () => {
 		const done = await attempt(board, agentId, action, text, async (agent) => {
+			if (await eventWaitRead(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
 			// A paused one is typed into through Herdr, whether or not hcom's list can be read now.
 			const paused = agent.hcom === 'paused' || (agent.hcom === 'unknown' && readPauses(board.config.pausedDir).has(agent.id!));
 			if (agent.hcom === 'unknown' && !paused) return { route: null, reason: AGENT_HCOM_UNKNOWN_REASON };
@@ -338,6 +344,7 @@ export function pauseAgent(board: Board, agentId: string) {
 	return queued(agentId, () =>
 		attempt(board, agentId, 'pause', null, async (agent) => {
 			const { config } = board;
+			if (await eventWaitRead(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
 			if (isOwnPane(config, agent.herdr.pane)) return { route: null, reason: AGENT_OWN_PANE_PAUSE_REASON };
 			if (agent.noHooks) return { route: null, reason: AGENT_NO_HOOKS_PAUSE_REASON };
 			if (agent.hcom !== 'linked') {
@@ -353,6 +360,9 @@ export function pauseAgent(board: Board, agentId: string) {
 			// hcom's pane for it may not be the one Herdr lists it in; one hcom does not know is not the board's.
 			if (isOwnPane(config, target.pane)) return { route: null, reason: AGENT_OWN_PANE_PAUSE_REASON };
 			const record: PauseRecord = { session_id: agent.id!, hcom_name: name, client: agent.client, pane: agent.herdr.pane, paused_at: new Date().toISOString() };
+			// One record per session: a pause's would take the place of its 事件等待 record, closed or
+			// still running, and its event task would no longer bring it back.
+			if (eventRecordNow(board, record.session_id)) return { route: null, reason: EVENT_WAIT_PAUSE_REASON };
 			pausing.add(record.session_id);
 			try {
 				try {
@@ -392,6 +402,7 @@ export function unpauseAgent(board: Board, agentId: string) {
 	return queued(agentId, () =>
 		attempt(board, agentId, 'unpause', null, async (agent) => {
 			const { config } = board;
+			if (await eventWaitRead(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
 			if (agent.hcom !== 'paused') {
 				const why = { linked: '它已經接著 HCOM', none: '它沒有暫停通訊', unknown: 'hcom 的清單讀不到，無法確認它是否仍暫停通訊' }[agent.hcom];
 				return { route: null, reason: `${why}，沒有送出接回指令。` };

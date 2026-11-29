@@ -15,7 +15,7 @@ import { listAgents } from './hcom.ts';
 import { listControllers, readAnswered } from './helper.ts';
 import { loadInboxState, type InboxState } from './inbox-state.ts';
 import { answeredSources, archiveDue, buildSnapshot, withRecorded, type Sources } from './model.ts';
-import { linkedAgain, readPauses } from './paused.ts';
+import { isEventWait, linkedAgain, ordinaryPauses, readPauses } from './paused.ts';
 import { createReportReader } from './reports.ts';
 
 export interface InboxStatus {
@@ -74,7 +74,7 @@ export async function readInboxStatus(config: BoardConfig): Promise<InboxStatus>
 		duties: reports.duties,
 		reportsError: reports.error,
 		running: listed.ok ? new Set(listed.agents.flatMap((agent) => (agent.sessionId ? [agent.sessionId] : []))) : null,
-		paused: new Set([...pauses.keys()].filter((id) => !(listed.ok && linkedAgain(listed.agents, id)))),
+		paused: new Set([...ordinaryPauses(pauses).keys()].filter((id) => !(listed.ok && linkedAgain(listed.agents, id)))),
 		hcomError: listed.ok ? null : listed.reason,
 		agents: [],
 		herdrError: null,
@@ -86,7 +86,9 @@ export async function readInboxStatus(config: BoardConfig): Promise<InboxStatus>
 		ledgers: new Map(),
 		ledgersError: null,
 		unattended: new Map(),
-		unattendedError: null
+		unattendedError: null,
+		// Only whether each waits counts here, not its task's name.
+		aways: new Map([...pauses].flatMap(([id, record]) => (isEventWait(record) ? [[id, { taskId: record.task_id, taskName: record.task_id }] as const] : [])))
 	};
 	if (state) archiveDue(sources, state, now);
 	const snapshot = buildSnapshot(sources, state, now);

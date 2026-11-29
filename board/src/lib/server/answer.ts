@@ -14,8 +14,10 @@ import {
 	type NotifyStatus,
 	type SentAnswer
 } from '../board/answers.ts';
+import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import type { HelperController, HelperQuestion } from '../board/types.ts';
 import type { Board } from './board.ts';
+import { eventWaitNow, eventWaitRead } from './event-wait.ts';
 import { answerQuestion, listControllers, notifyController } from './helper.ts';
 import { isClosed } from './model.ts';
 import { appendSent, type AnswerMark, type SentLog, type StoredAnswer } from './sent-log.ts';
@@ -32,7 +34,7 @@ const NOTIFY_HTTP: Record<string, number> = { delivered: 200, no_pending: 200 };
 type Bound = { binding: HelperController } | { binding: null; reason: string; status: 'ended' | 'error' };
 
 /** Ask the binding registry now: only a controller that is bound at this moment, and not closed
- *  by hcom's last list, can be answered, whatever the board's last snapshot says. A registry that cannot be read confirms nothing. */
+ *  by hcom's last list (one closed for its event task is not: it reads the answer once back), can be answered, whatever the board's last snapshot says. A registry that cannot be read confirms nothing. */
 async function boundNow(board: Board, controllerId: string): Promise<Bound> {
 	const registry = await listControllers(board.config);
 	if (!registry.ok) {
@@ -109,6 +111,7 @@ export async function submitAnswer(board: Board, request: AnswerRequest): Promis
 			item.question.id === request.questionId &&
 			item.notifyFailed
 	);
+	body.readOnReturn = body.status === 'submitted' && !body.notified && (await eventWaitRead(board, request.controllerId)) !== null;
 	return { status: ANSWER_HTTP[body.status] ?? 502, body };
 }
 
@@ -116,6 +119,7 @@ export async function submitAnswer(board: Board, request: AnswerRequest): Promis
 export async function resendNotification(board: Board, controllerId: string): Promise<{ status: number; body: NotifyResponse }> {
 	const bound = await boundNow(board, controllerId);
 	if (!bound.binding) return { status: 409, body: { status: bound.status, reason: bound.reason } };
+	if (await eventWaitNow(board, controllerId)) return { status: 409, body: { status: 'ended', reason: EVENT_WAIT_REASON } };
 
 	const result = await notifyController(board.config, bound.binding.questions_path);
 	const known = ['delivered', 'no_pending', 'failed'].includes(result.status);

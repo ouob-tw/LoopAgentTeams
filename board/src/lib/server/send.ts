@@ -2,10 +2,13 @@
 // submitted, the way the stall watcher nudges an agent. Never an HCOM message, so the controller
 // treats it as the user typing in that tab. One attempt, no retry, no other channel. A controller
 // whose HCOM link is paused is typed into through Herdr instead, as an agent hcom does not reach.
+// One closed for its event task gets nothing (`event-wait.ts`).
 import { randomUUID } from 'node:crypto';
+import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { CLOSED_REASON, ENDED_REASON, UNKNOWN_CONTROLLER_REASON, type SendResponse, type SentMessage } from '../board/messages.ts';
 import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
+import { eventWaitNow } from './event-wait.ts';
 import { runCommand } from './external.ts';
 import { listControllers } from './helper.ts';
 import { findAgent, listAgents } from './hcom.ts';
@@ -122,6 +125,8 @@ async function attempt(board: Board, controllerId: string, rawText: string) {
 		const known = (await board.refresh()).controllers.find((candidate) => candidate.id === controllerId);
 		hcomName = known?.hcomName ?? '';
 		reason = known ? ENDED_REASON : UNKNOWN_CONTROLLER_REASON;
+	} else if (await eventWaitNow(board, controllerId)) {
+		reason = EVENT_WAIT_REASON;
 	} else if (await closedNow(board, controllerId)) {
 		// Its client is gone from hcom's list: there is no input box to type into; the page wakes it.
 		reason = CLOSED_REASON;

@@ -27,7 +27,7 @@ import { settleRelaunches } from './relaunch.ts';
 import { settleResumes } from './wake.ts';
 import { createAgentRoster, LAG_CONFIRM_MS, type HerdrAgentList } from './agents.ts';
 import { createClosedRoster } from './closed-agents.ts';
-import { linkedAgain, settlePauses } from './paused.ts';
+import { linkedAgain, ordinaryPauses, settlePauses } from './paused.ts';
 import { createHookWatch, relinking } from './process-hooks.ts';
 import { EMPTY_CLOSED } from '../board/closed-agents.ts';
 import { helperDirectories } from './sources.ts';
@@ -347,6 +347,9 @@ function createBoard(): Board {
 		}
 	}
 
+	/** The 事件等待 records the last read took in. */
+	let awaysRead = '';
+
 	const automation = createAutomation({
 		dir: join(config.stateDir, 'automation'),
 		stateDir: config.stateDir,
@@ -360,6 +363,8 @@ function createBoard(): Board {
 		tickMs: config.automationTickMs,
 		publish: (snapshot) => {
 			for (const stream of streams) stream.send('automation', JSON.stringify(snapshot));
+			// One written or gone: the roster shows the controller as hcom's list says now, so that is read too.
+			if (sources && !closed && JSON.stringify([...automation.aways()]) !== awaysRead) void refresh();
 		},
 		// A run that ended badly, or periods found missed, make a red card and a push.
 		notify: (event) => {
@@ -534,6 +539,7 @@ function createBoard(): Board {
 		const listedAt = Date.now();
 		// The board's clock, which the sent log's times are in.
 		const listedNow = config.now();
+		const awaysBefore = automation.aways();
 		const [[helper, reports, answered, settled, log, ledgers, unattended], listedAgents, listedHerdr, stops] = await Promise.all([
 			Promise.all([listControllers(config), readReports()]).then(async ([helper, reports]) => {
 				// Read after the list: the files are those of the controllers bound now, and of the
@@ -596,7 +602,7 @@ function createBoard(): Board {
 		const hookless = await hookWatch.update(config, herdrAgents, agents);
 		const paused = await settlePauses(config, agents, herdrAgents, listedAt, true, hookless);
 		// Pausing and the sent log took time too: the newest lists as of now go into the roster.
-		const rosterNow = () => agentRoster.update(newer(herdrAgents, listedAt, newest.herdr), newer(agents, listedAt, newest.agents), new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, paused, hookless);
+		const rosterNow = () => agentRoster.update(newer(herdrAgents, listedAt, newest.herdr), newer(agents, listedAt, newest.agents), new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, ordinaryPauses(paused), hookless);
 		const allAgents = rosterNow();
 		settleAsks(config, allAgents.agents);
 		lastAsks = readAsks(config.asksDir, { executionWaitMs: config.askExecutionWaitMs });
@@ -620,6 +626,9 @@ function createBoard(): Board {
 		});
 		// Closing took time too: the statuses as of now, with no await before they are published.
 		const finalAgents = rosterNow();
+		// Those there when the lists were asked for too: one gone since is a controller the lists may not have back yet.
+		const aways = new Map([...awaysBefore, ...automation.aways()]);
+		awaysRead = JSON.stringify([...aways]);
 		sources = {
 			active: lastActive,
 			helperError: helper.ok ? null : helper.reason,
@@ -628,7 +637,7 @@ function createBoard(): Board {
 			reportsError: reports.error,
 			running: lastRunning,
 			// Listed but not on its link (a half-done reconnect) is still paused; without a list a record says so.
-			paused: new Set([...paused.keys()].filter((id) => !(agents.ok && linkedAgain(agents.agents, id)))),
+			paused: new Set([...ordinaryPauses(paused).keys()].filter((id) => !(agents.ok && linkedAgain(agents.agents, id)))),
 			hcomError: agents.ok ? null : agents.reason,
 			agents: finalAgents.agents,
 			herdrError: finalAgents.herdrError,
@@ -641,7 +650,7 @@ function createBoard(): Board {
 			ledgersError: ledgers.ok ? null : ledgers.reason,
 			unattended: unattended.ok ? keptUnattended(listedAt, new Map([...unattended.views].map(([id, read]) => [id, read.view]))) : new Map(),
 			unattendedError: unattended.ok ? null : unattended.reason,
-			aways: automation.aways()
+			aways
 		};
 
 		if (!closed) sourceWatcher.sync(watchTargets());
@@ -823,8 +832,10 @@ function createBoard(): Board {
 			if (useHerdr.ok) herdrPlaces = useHerdr;
 			herdrPlaceError = useHerdr.ok ? null : useHerdr.reason;
 			if (useAgents.ok) lastRunning = new Set(useAgents.agents.flatMap((agent) => (agent.sessionId ? [agent.sessionId] : [])));
-			const rostered = agentRoster.update(useHerdr, useAgents, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, paused, hookless);
-			sources = { ...sources, agents: rostered.agents, workspaces: rostered.workspaces, running: lastRunning };
+			const rostered = agentRoster.update(useHerdr, useAgents, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, ordinaryPauses(paused), hookless);
+			// With a 事件等待 record written since the last full read; one gone is that read's to take out, with lists that have its controller back.
+			const aways = new Map([...(sources.aways ?? []), ...automation.aways()]);
+			sources = { ...sources, agents: rostered.agents, workspaces: rostered.workspaces, running: lastRunning, aways };
 			publish(sources);
 			confirmLater();
 		} catch {
