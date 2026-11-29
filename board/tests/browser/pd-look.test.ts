@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { question, startFixture, type Fixture } from '../harness.ts';
-import { CHROME, launchChrome, TEST_MS, type Browser } from '../browser.ts';
+import { CHROME, launchChrome, TEST_MS, WHEEL_WINDOW, type Browser } from '../browser.ts';
 
 const SCREEN = `({ search: location.search, pd: document.querySelector('.inbox .pd')?.innerText ?? '' })`;
 
@@ -100,7 +100,7 @@ async function atStep(id: number, name: string, asked: number, items: Record<str
 	await fixture.refresh(cookie);
 	setPd([request(id, 90, name, { caller_info: checked(name, 'claude', true) })]);
 	await browser?.close();
-	browser = await launchChrome({ screen: SCREEN });
+	browser = await launchChrome({ screen: SCREEN, args: WHEEL_WINDOW });
 	const tab = browser.tab;
 	const [cookieName, value] = cookie.split('=');
 	await tab.send('Network.setCookie', { name: cookieName, value, url: fixture.url });
