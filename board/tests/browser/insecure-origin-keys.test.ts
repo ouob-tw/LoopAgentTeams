@@ -56,7 +56,7 @@ test('phone on a non-secure http origin: a key press reaches the pane', async ()
 	await tab.swipeOn('.dock textarea', -200);
 	const KEYS = `[...document.querySelectorAll('.dock .keys-pane button.key')]`;
 	const pane = `document.querySelector('.dock .keys-pane')`;
-	await tab.until(`${KEYS}.length === 13 && ${KEYS}.every((button) => !button.disabled) && ${pane}.getBoundingClientRect().left <= document.querySelector('.dock').getBoundingClientRect().left + 2`, 'the 按鍵面板 shown');
+	await tab.until(`${KEYS}.length === 14 && ${KEYS}.every((button) => !button.disabled) && ${pane}.getBoundingClientRect().left <= document.querySelector('.dock').getBoundingClientRect().left + 2`, 'the 按鍵面板 shown');
 	await tab.eval(`${KEYS}.find((button) => button.innerText === 'Esc').click()`);
 	const deadline = Date.now() + 5_000;
 	while (jsonLines(join(fixture.dir, 'herdr-calls.jsonl')).length < 1 && Date.now() < deadline) await sleep(50);

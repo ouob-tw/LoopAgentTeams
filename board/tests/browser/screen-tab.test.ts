@@ -116,7 +116,7 @@ const BESIDE = `${MENU}.getBoundingClientRect().left >= document.querySelector('
 const openMenu = async () => {
 	await tab.until(`!!${MENU}`, 'the 按鍵面板');
 	await tab.swipeOn('.dock textarea', -200);
-	await tab.until(`${KEYS}.length === 13 && ${SHOWN}`, 'the 按鍵面板');
+	await tab.until(`${KEYS}.length === 14 && ${SHOWN}`, 'the 按鍵面板');
 };
 const press = (label: string) => tab.eval(`${KEYS}.find((button) => button.innerText === ${JSON.stringify(label)}).click()`);
 const keysEnabled = () => tab.eval<boolean>(`${KEYS}.length > 0 && ${KEYS}.every((button) => !button.disabled)`);
@@ -169,7 +169,7 @@ test('phone: a swipe left on the command line, only on the 終端 tab, shows eve
 	await shot('phone-screen-tab-line');
 	await openMenu();
 	await tab.until(`${KEYS}.every((button) => !button.disabled)`, 'the keys enabled');
-	expect(await tab.eval<string[]>(`${KEYS}.map((button) => button.innerText)`)).toEqual(['Esc', 'Tab', '⇧Tab', '1', '2', 'Enter', 'Ctrl+C', '3', '4', '↑', '←', '↓', '→']);
+	expect(await tab.eval<string[]>(`${KEYS}.map((button) => button.ariaLabel ?? button.innerText)`)).toEqual(['Esc', 'Tab', '⇧Tab', '1', '2', 'Enter', 'Ctrl+C', '3', '4', 'Shift', '↑', '←', '↓', '→']);
 	await shot('phone-screen-tab-keys');
 
 	await press('↓');
@@ -298,7 +298,7 @@ test('phone: a press made offline stays refused after the connection comes back,
 	await shot('phone-offline-press-recovered');
 }, TEST_MS);
 
-test('phone on its side (844x390, touch): every one of the 13 keys is whole inside the screen and tappable, the page does not scroll and the screen box is still above the dock', async () => {
+test('phone on its side (844x390, touch): every one of the 14 keys is whole inside the screen and tappable, the page does not scroll and the screen box is still above the dock', async () => {
 	await visit({ width: 844, height: 390, phone: true });
 	await openScreen();
 	await tab.until(`!!${MENU}`, 'the key panel');
@@ -311,7 +311,7 @@ test('phone on its side (844x390, touch): every one of the 13 keys is whole insi
 	const at = await tab.eval<{ hidden: string[]; outside: string[]; tall: number; inner: number; boxBottom: number; dockTop: number; boxHeight: number }>(`(() => {
 		const keys = ${KEYS};
 		const outside = keys.filter((key) => { const r = key.getBoundingClientRect(); return r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth; }).map((key) => key.innerText);
-		const hidden = keys.filter((key) => { const r = key.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) !== key; }).map((key) => key.innerText);
+		const hidden = keys.filter((key) => { const r = key.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('button') !== key; }).map((key) => key.innerText);
 		const box = document.querySelector('.screen-panel .box').getBoundingClientRect();
 		return { hidden, outside, tall: document.documentElement.scrollHeight, inner: innerHeight, boxBottom: box.bottom, dockTop: document.querySelector('.dock').getBoundingClientRect().top, boxHeight: box.height };
 	})()`);
@@ -327,3 +327,156 @@ test('phone on its side (844x390, touch): every one of the 13 keys is whole insi
 	while (herdrCalls().length < 1 && Date.now() < deadline) await sleep(50);
 	expect(herdrCalls().at(-1)).toEqual(['pane', 'send-keys', PANE, 'enter']);
 });
+
+const SHIFT = `document.querySelector('.dock .keys-pane button.shift')`;
+const lit = () => tab.eval<boolean>(`${SHIFT}.getAttribute('aria-pressed') === 'true'`);
+const light = async () => {
+	await tab.eval(`${SHIFT}.click()`);
+	await tab.until(`${SHIFT}.getAttribute('aria-pressed') === 'true'`, 'Shift lit');
+};
+const UNLIT = `${SHIFT}?.getAttribute('aria-pressed') === 'false'`;
+const calls = async (count: number) => {
+	const deadline = Date.now() + 5_000;
+	while (herdrCalls().length < count && Date.now() < deadline) await sleep(50);
+	// Long enough for one more than expected to show.
+	await sleep(200);
+	return herdrCalls();
+};
+
+test('phone: Shift sends nothing itself, goes with the one next key, and is cancelled by another press; keys without a pair send nothing', async () => {
+	await visit({ width: 390, height: 844, phone: true });
+	await openScreen();
+	await openMenu();
+	await tab.until(`${KEYS}.every((button) => !button.disabled)`, 'the keys enabled');
+	expect(await lit()).toBe(false);
+	// Twice: lit, then cancelled; nothing sent, and the next key goes as itself.
+	await light();
+	expect(await tab.eval(`${KEYS}.filter((button) => button.disabled).map((button) => button.innerText)`)).toEqual(['Esc', '⇧Tab', '1', '2', 'Ctrl+C', '3', '4']);
+	expect(await tab.eval(`${SHIFT}.querySelector('svg').getAttribute('fill')`)).toBe('currentColor');
+	for (const label of ['Esc', '⇧Tab', '1', '2', 'Ctrl+C', '3', '4']) await press(label);
+	expect(await lit()).toBe(true);
+	await tab.eval(`${SHIFT}.click()`);
+	await tab.until(UNLIT, 'Shift cancelled');
+	expect(await tab.eval(`${SHIFT}.querySelector('svg').getAttribute('fill')`)).toBe('none');
+	expect(await calls(0)).toEqual([]);
+	await press('Enter');
+	const expected: string[][] = [['pane', 'send-keys', PANE, 'enter']];
+	expect(await calls(1)).toEqual(expected);
+	// Each pair, then the same key again at once, which goes plain.
+	for (const [label, pair, plain] of [
+		['Tab', ['send-keys', 'shift+tab'], 'tab'],
+		['Enter', ['send-text', '\x1b[13;2u'], 'enter'],
+		['↑', ['send-keys', 'shift+up'], 'up'],
+		['↓', ['send-keys', 'shift+down'], 'down'],
+		['←', ['send-keys', 'shift+left'], 'left'],
+		['→', ['send-keys', 'shift+right'], 'right']
+	] as const) {
+		await light();
+		await tab.eval(`(() => { const key = ${KEYS}.find((button) => button.innerText === ${JSON.stringify(label)}); key.click(); key.click(); })()`);
+		await tab.until(UNLIT, 'Shift off after one key');
+		expected.push(['pane', pair[0], PANE, pair[1]], ['pane', 'send-keys', PANE, plain]);
+		expect(await calls(expected.length)).toEqual(expected);
+	}
+}, TEST_MS);
+
+test('phone: Shift goes off on swiping back to the line, on another tab, on another agent, and when the keys are disabled; a failed pair is not sent again', async () => {
+	await visit({ width: 390, height: 844, phone: true });
+	await openScreen();
+	await openMenu();
+	await tab.until(`${KEYS}.every((button) => !button.disabled)`, 'the keys enabled');
+	// A swipe back, begun on a key that Shift has disabled.
+	await light();
+	await tab.swipeOn('.dock .keys-pane button.key:disabled', 250);
+	await tab.until(`${BESIDE} && ${UNLIT}`, 'the line, Shift off');
+	await openMenu();
+	expect(await lit()).toBe(false);
+	// Another tab and back.
+	await light();
+	await tab.eval(`[...document.querySelectorAll('.detail [role=tab]')].find((tab) => tab.firstChild.textContent.trim() === '對話紀錄').click()`);
+	await tab.until(`${MENU} === null`, 'the key panel gone');
+	await openScreen();
+	await openMenu();
+	expect(await lit()).toBe(false);
+	// The pair fails: off, every key disabled, and nothing sent again once the screen is read.
+	await light();
+	setHerdr({ fail: { 'pane send-keys': { exit: 1, stderr: JSON.stringify({ error: { code: 'x', message: 'pane is busy' } }) }, 'pane read': { exit: 1, stderr: 'herdr is down' } } });
+	await press('↑');
+	await tab.until(`${KEYS}.every((button) => button.disabled) && ${UNLIT}`, 'the keys disabled, Shift off');
+	setHerdr();
+	await tab.until(`${KEYS}.every((button) => !button.disabled)`, 'the keys enabled again');
+	expect(await calls(1)).toEqual([['pane', 'send-keys', PANE, 'shift+up']]);
+	// Lit, and then the screen cannot be read: off, and it stays off when it can.
+	await light();
+	setHerdr({ screens: {} });
+	await tab.until(`${KEYS}.every((button) => button.disabled) && ${UNLIT}`, 'the keys disabled, Shift off');
+	setHerdr();
+	await tab.until(`${KEYS}.every((button) => !button.disabled)`, 'the keys enabled again');
+	expect(await lit()).toBe(false);
+}, TEST_MS);
+
+for (const [width, height] of [[360, 740], [390, 844], [844, 390]]) {
+	for (const [size, settings] of [
+		['usual', {}],
+		['min24', { 'lat-board-min-font': '24' }],
+		['scale150', { 'lat-board-scale': '150' }],
+		['both', { 'lat-board-min-font': '24', 'lat-board-scale': '150' }]
+	] as const) {
+		test(`phone ${width}x${height}, ${size}: every key is whole, its label inside it, and tappable; nothing overflows sideways and the panel does not cover the screen`, async () => {
+			await visit({ width, height, phone: true });
+			await tab.eval(`Object.entries(${JSON.stringify(settings)}).forEach(([key, value]) => localStorage.setItem(key, value))`);
+			await tab.reload();
+			await openScreen();
+			await tab.until(`!!${MENU}`, 'the key panel');
+			const line = await tab.eval<number>(`document.querySelector('.dock').getBoundingClientRect().height`);
+			await shot(`keys-${width}-${size}-line`);
+			// Half way across, the finger still down, the line's box is where it was: the dock grows upward only.
+			const boxBottom = () => tab.eval<number>(`document.querySelector('.dock textarea').getBoundingClientRect().bottom`);
+			const before = await boxBottom();
+			const at = await tab.eval<{ x: number; y: number; across: number }>(`(() => { const r = document.querySelector('.dock textarea').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, across: document.querySelector('.dock').getBoundingClientRect().width }; })()`);
+			await tab.swipe(at.x, at.y, -Math.min(at.across / 2, at.x - 5), { ms: 300, hold: true });
+			await shot(`motion-${width}-${size}-1`);
+			await sleep(300);
+			await shot(`motion-${width}-${size}-2`);
+			expect(Math.abs((await boxBottom()) - before)).toBeLessThan(1);
+			await tab.liftFinger();
+			await shot(`motion-${width}-${size}-3`);
+			await tab.until(SHOWN, 'the 按鍵面板');
+			await tab.until(`${KEYS}.every((button) => !button.disabled) && document.querySelector('.dock .track').getAnimations({ subtree: true }).length === 0`, 'the panel at rest');
+			for (const theme of ['dark', 'light']) {
+				await tab.eval(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}`);
+				for (const on of [false, true]) {
+					if (on) await light();
+					const at = await tab.eval<{ outside: string[]; cut: string[]; covered: string[]; small: string[]; page: number; width: number; boxBottom: number; dockTop: number }>(`(() => {
+						const name = (key) => key.ariaLabel ?? key.innerText;
+						const dock = document.querySelector('.dock').getBoundingClientRect();
+						const keys = ${KEYS};
+						// Beside the lists the content scrolls in its own column, which cuts the box off.
+						const seenBottom = (box) => {
+							let bottom = box.getBoundingClientRect().bottom;
+							for (let parent = box.parentElement; parent; parent = parent.parentElement) if (getComputedStyle(parent).overflowY !== 'visible') bottom = Math.min(bottom, parent.getBoundingClientRect().bottom);
+							return bottom;
+						};
+						const textBox = (key) => { const range = document.createRange(); range.selectNodeContents(key); return range.getBoundingClientRect(); };
+						return {
+							outside: keys.filter((key) => { const r = key.getBoundingClientRect(); return r.top < dock.top || r.bottom > innerHeight || r.left < dock.left || r.right > Math.min(dock.right, innerWidth) + 0.5; }).map(name),
+							cut: keys.filter((key) => { const r = key.getBoundingClientRect(); const t = textBox(key); return t.left < r.left + 1 || t.right > r.right - 1 || t.top < r.top || t.bottom > r.bottom; }).map(name),
+							covered: keys.filter((key) => !key.disabled).filter((key) => { const r = key.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('button') !== key; }).map(name),
+							small: keys.filter((key) => { const r = key.getBoundingClientRect(); return r.width < 24 || r.height < 34; }).map(name),
+							page: document.documentElement.scrollWidth, width: innerWidth,
+							boxBottom: seenBottom(document.querySelector('.screen-panel .box')), dockTop: dock.top
+						};
+					})()`);
+					await shot(`keys-${width}-${size}-${theme}-${on ? 'lit' : 'off'}`);
+					expect(at).toMatchObject({ outside: [], cut: [], covered: [], small: [] });
+					expect(at.page).toBeLessThanOrEqual(at.width);
+					expect(at.boxBottom).toBeLessThanOrEqual(at.dockTop + 2);
+				}
+				await tab.eval(`${SHIFT}.click()`);
+				await tab.until(UNLIT, 'Shift off');
+			}
+			// Back on the line the dock is as tall as it was: no gap is left above it.
+			await tab.swipeOn('.dock .keys-pane button.up', 250);
+			await tab.until(`${BESIDE} && Math.abs(document.querySelector('.dock').getBoundingClientRect().height - ${line}) < 1`, 'the line as it was');
+		}, TEST_MS);
+	}
+}

@@ -11,7 +11,7 @@ export type ScreenUpdate = ({ ok: true; text: string } | { ok: false; reason: st
 export type KeyInput = { key: string } | { text: string };
 
 /** The named keys the server takes, as Herdr's `send-keys` names them. */
-export const NAMED_KEY = /^(?:enter|esc|up|down|left|right|tab|shift\+tab|backspace|space|ctrl\+[a-z]|alt\+[a-z])$/;
+export const NAMED_KEY = /^(?:enter|esc|up|down|left|right|tab|shift\+(?:tab|up|down|left|right)|backspace|space|ctrl\+[a-z]|alt\+[a-z])$/;
 
 /** How one key press or text fared: `sent`; `failed`, not typed in; `uncertain`, it may have been
  *  (Herdr did not answer in time); `skipped`, not tried after an earlier one failed or was uncertain. */
@@ -29,7 +29,8 @@ export const SCREEN_NOT_LISTED_TEXT = 'Herdr 的清單上找不到它的窗格�
 /** What a closed agent's 終端分頁 shows. */
 export const SCREEN_CLOSED_TEXT = '已關閉，先接回才能看畫面';
 
-/** The 按鍵面板's keys: two rows at the left, the four arrows as a cross at the right. */
+/** The 按鍵面板's keys: two rows at the left, the four arrows as a cross at the right.
+ *  Its Shift, which sends nothing itself, is in the cross's corner (DockSwipe). */
 export const KEY_PANEL: { rows: { label: string; input: KeyInput; size?: 'wide' | 'narrow' }[][]; arrows: { up: KeyInput; left: KeyInput; down: KeyInput; right: KeyInput } } = {
 	rows: [
 		[
@@ -59,6 +60,24 @@ export const ESCAPE_KEYS: Record<string, string> = {
 	PageUp: '\x1b[5~',
 	PageDown: '\x1b[6~'
 };
+
+/** Shift+Enter, typed as its escape sequence (CSI u). Herdr 0.9.5 does take the name `shift+enter`, but a
+ *  program that has not asked for enhanced keys gets a plain Enter for it, so it is never sent. */
+export const SHIFT_ENTER = '\x1b[13;2u';
+
+const SHIFTED: Record<string, KeyInput> = {
+	tab: { key: 'shift+tab' },
+	enter: { text: SHIFT_ENTER },
+	up: { key: 'shift+up' },
+	down: { key: 'shift+down' },
+	left: { key: 'shift+left' },
+	right: { key: 'shift+right' }
+};
+
+/** What a key of the 按鍵面板 sends with its Shift lit; null for one that has no Shift pair. */
+export function shiftInput(input: KeyInput): KeyInput | null {
+	return 'key' in input ? (SHIFTED[input.key] ?? null) : null;
+}
 
 /** The ⋯ menu's 組合鍵: keys the browser keeps for itself, so a page never gets them pressed.
  *  Esc is here for a browser or extension that keeps it as "leave the focus". */
@@ -98,13 +117,13 @@ export function pressInput(press: KeyPress): KeyInput | 'unsupported' | null {
 	return 'unsupported';
 }
 
-const KEY_LABEL: Record<string, string> = { enter: 'Enter', esc: 'Esc', up: '↑', down: '↓', left: '←', right: '→', tab: 'Tab', 'shift+tab': 'Shift+Tab', backspace: 'Backspace', space: 'Space' };
+const KEY_LABEL: Record<string, string> = { enter: 'Enter', esc: 'Esc', up: '↑', down: '↓', left: '←', right: '→', tab: 'Tab', 'shift+tab': 'Shift+Tab', 'shift+up': 'Shift+↑', 'shift+down': 'Shift+↓', 'shift+left': 'Shift+←', 'shift+right': 'Shift+→', backspace: 'Backspace', space: 'Space' };
 /** Text in the operation record: only that it was text and how many characters, never the text. */
 export const TEXT_KIND = '文字';
 
-const ESCAPE_NAME = new Map(Object.entries(ESCAPE_KEYS).map(([name, sequence]) => [sequence, name]));
+const ESCAPE_NAME = new Map([...Object.entries(ESCAPE_KEYS).map(([name, sequence]) => [sequence, name] as const), [SHIFT_ENTER, 'Shift+Enter'] as const]);
 
-/** How the operation record names a key; text is `TEXT_KIND`, unless it is one of `ESCAPE_KEYS`. */
+/** How the operation record names a key; text is `TEXT_KIND`, unless it is one of `ESCAPE_KEYS` or `SHIFT_ENTER`. */
 export function keyKind(input: KeyInput): string {
 	if ('text' in input) return ESCAPE_NAME.get(input.text) ?? TEXT_KIND;
 	const modified = /^(ctrl|alt)\+([a-z])$/.exec(input.key);

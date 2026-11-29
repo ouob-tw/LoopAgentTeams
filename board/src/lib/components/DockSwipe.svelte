@@ -4,11 +4,13 @@
 	// line again; the panel follows the finger one to one, and lets go to the nearer one, or to the
 	// one the finger was heading for when it was quick (`swipe.ts` has the numbers). Typing is left
 	// alone: a drag that starts in the box while it has the focus and the on-screen keyboard is up is the
-	// text's, and any other swipe is the dock's, whatever the box holds. The panel takes the command line's place and height, so the
-	// screen is not covered. Otherwise this only passes the command line through.
+	// text's, and any other swipe is the dock's, whatever the box holds. The panel takes the command
+	// line's place and height, so the screen is not covered; at large text sizes the dock grows to hold
+	// the keys while they show. Otherwise this only passes the command line through.
 	import type { Snippet } from 'svelte';
+	import ArrowBigUp from '@lucide/svelte/icons/arrow-big-up';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
-	import { KEY_PANEL } from '#lib/board/screen.ts';
+	import { KEY_PANEL, shiftInput } from '#lib/board/screen.ts';
 	import { SWIPE, settledPane, swipeDirection, swipeProgress, type Pane } from '#lib/board/swipe.ts';
 	import type { KeyInput } from '#lib/board/screen.ts';
 
@@ -95,11 +97,25 @@
 	const blocked = $derived(screenView.blocked);
 	/** A press never takes the focus: the on-screen keyboard stays as it is. */
 	const keep = (event: Event) => event.preventDefault();
-	const press = (input: KeyInput) => screenView.press(input);
+	/** Shift is lit: the next key goes as its Shift pair, then it is off again. */
+	let shift = $state(false);
+	// It never outlives what it was lit for: this agent's panel, shown, with keys that can be sent.
+	$effect(() => {
+		void [screenView.agentId, active, showing, blocked];
+		shift = false;
+	});
+	function press(input: KeyInput) {
+		const sent = shift ? shiftInput(input) : input;
+		// A key without a Shift pair is disabled while Shift is lit: never sent as a plain one.
+		if (!sent) return;
+		shift = false;
+		screenView.press(sent);
+	}
 </script>
 
 {#snippet key(label: string, input: KeyInput, extra = '')}
-	<button type="button" class="key {extra}" disabled={blocked !== null} title={blocked ?? undefined} onpointerdown={keep} onclick={() => press(input)}>{label}</button>
+	{@const unpaired = shift && shiftInput(input) === null}
+	<button type="button" class="key {extra}" disabled={blocked !== null || unpaired} title={blocked ?? (unpaired ? '沒有 Shift 組合' : undefined)} onpointerdown={keep} onclick={() => press(input)}>{label}</button>
 {/snippet}
 
 <div
@@ -108,6 +124,7 @@
 	class:active
 	class:keyboard-up={keyboardUp}
 	class:dragging={dragging !== null}
+	class:keys-seen={dragging !== null || showing === 'keys'}
 	style:--across={progress}
 	role="presentation"
 	onpointerdown={pressed}
@@ -121,21 +138,26 @@
 			{@render children()}
 		</div>
 		{#if active}
-			<div class="pane keys-pane" role="group" aria-label="按鍵面板" inert={showing === 'bar'}>
-				<div class="rows">
-					{#each KEY_PANEL.rows as row, index (index)}
-						<div class="row">
-							{#each row as entry (entry.label)}
-								{@render key(entry.label, entry.input, entry.size ?? '')}
-							{/each}
-						</div>
-					{/each}
-				</div>
-				<div class="cross">
-					{@render key('↑', KEY_PANEL.arrows.up, 'up')}
-					{@render key('←', KEY_PANEL.arrows.left, 'arrow-left')}
-					{@render key('↓', KEY_PANEL.arrows.down, 'down')}
-					{@render key('→', KEY_PANEL.arrows.right, 'right')}
+			<div class="pane keys-side">
+				<div class="keys-pane" role="group" aria-label="按鍵面板" inert={showing === 'bar'}>
+					<div class="rows">
+						{#each KEY_PANEL.rows as row, index (index)}
+							<div class="row">
+								{#each row as entry (entry.label)}
+									{@render key(entry.label, entry.input, entry.size ?? '')}
+								{/each}
+							</div>
+						{/each}
+					</div>
+					<div class="cross">
+						<button type="button" class="key shift" aria-label="Shift" aria-pressed={shift} disabled={blocked !== null} title={blocked ?? 'Shift'} onpointerdown={keep} onclick={() => (shift = !shift)}>
+							<ArrowBigUp size="1.4em" fill={shift ? 'currentColor' : 'none'} aria-hidden="true" />
+						</button>
+						{@render key('↑', KEY_PANEL.arrows.up, 'up')}
+						{@render key('←', KEY_PANEL.arrows.left, 'arrow-left')}
+						{@render key('↓', KEY_PANEL.arrows.down, 'down')}
+						{@render key('→', KEY_PANEL.arrows.right, 'right')}
+					</div>
 				</div>
 			</div>
 		{/if}
@@ -185,14 +207,20 @@
 		width: 50%;
 		min-width: 0;
 	}
-	.swipe.active .keys-pane {
-		flex-direction: row;
-		justify-content: normal;
+	/* Measured in the keys' own text size, which grows with 整體大小 and 最小字體. */
+	.swipe.active .keys-side {
+		container-type: inline-size;
+		font-size: max(0.95rem, var(--min-font, 0px));
+	}
+	.keys-pane {
+		display: flex;
+		flex: 1;
 		/* Its height is the command line's, whatever that is: the keys fill it, never grow the dock. */
 		contain: size;
+		--key-h: max(2.2rem, 1.6em);
 		/* Two rows of keys at their least, however short the line is (the wide layout's is one row): the dock
 		   grows to hold them rather than cutting the second row off. */
-		min-height: calc(2 * 2.2rem + 0.4rem + 1rem + 1px + env(safe-area-inset-bottom, 0px));
+		min-height: calc(2 * var(--key-h) + 0.4rem + 1rem + 1px + env(safe-area-inset-bottom, 0px));
 		gap: 0.4rem;
 		box-sizing: border-box;
 		/* As the command line's own padding: the row of keys sits where the line's box does. */
@@ -219,7 +247,7 @@
 		display: flex;
 		flex: 1;
 		gap: 0.4rem;
-		min-height: 2.2rem;
+		min-height: var(--key-h);
 	}
 	.key {
 		flex: 1 1 0;
@@ -229,7 +257,7 @@
 		border-radius: 0.6rem;
 		background: var(--bg);
 		color: var(--text);
-		font-size: max(0.95rem, var(--min-font, 0px));
+		font-size: inherit;
 		white-space: nowrap;
 		touch-action: pan-y;
 		user-select: none;
@@ -245,14 +273,29 @@
 		background: color-mix(in srgb, var(--accent) 25%, var(--bg));
 		border-color: var(--accent);
 	}
+	/* A touch on a disabled key is the panel's, so a swipe can start on it in every browser. */
 	.key:disabled {
 		opacity: 0.4;
+		pointer-events: none;
+	}
+	.shift {
+		display: flex;
+		grid-column: 1;
+		grid-row: 1;
+		align-items: center;
+		justify-content: center;
+	}
+	/* Lit: the whole key filled and its arrow solid, not outlined. */
+	.shift[aria-pressed='true'] {
+		background: var(--text);
+		border-color: var(--text);
+		color: var(--bg);
 	}
 	.cross {
 		display: grid;
 		flex: none;
 		grid-template-columns: repeat(3, 2.75rem);
-		grid-template-rows: 1fr 1fr;
+		grid-template-rows: repeat(2, minmax(var(--key-h), 1fr));
 		gap: 0.4rem;
 	}
 	.up {
@@ -270,6 +313,23 @@
 	.right {
 		grid-column: 3;
 		grid-row: 2;
+	}
+	/* Too narrow for its text size to hold all the keys side by side: the cross goes under the rows, as wide
+	   as they are. The dock grows for that only while keys show, so the line has no gap above it. */
+	@container (max-width: 23.5em) {
+		.keys-pane {
+			--key-h: max(2.2rem, 1.6em, 44px);
+			flex-direction: column;
+			min-height: 0;
+			transition: min-height 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+		}
+		.keys-seen .keys-pane {
+			min-height: calc(4 * var(--key-h) + 3 * 0.4rem + 1rem + 1px + env(safe-area-inset-bottom, 0px));
+		}
+		.cross {
+			flex: 1;
+			grid-template-columns: repeat(3, 1fr);
+		}
 	}
 	/* Two small dots on the dock's top edge, the lit one the panel that shows. */
 	.dots {
