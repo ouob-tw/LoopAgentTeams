@@ -265,7 +265,7 @@ test.skipIf(!CHROME)('a question shown alone as its conversation has no record g
 }, 30_000);
 
 for (const minFont of [null, 24]) {
-	test.skipIf(!CHROME)(`390px, smallest font ${minFont ?? 'not set'}: what is opened from the inbox is clear of the folded pd and proposal strips`, async () => {
+	test.skipIf(!CHROME)(`390px, smallest font ${minFont ?? 'not set'}: what is opened from the inbox or the Herdr tab is clear of the folded pd and proposal strips`, async () => {
 		const { board, agents } = await withAgents([{ name: 'zomona', client: 'codex' }], { env: { LAT_BOARD_PD_SECONDS: '1' } });
 		let chrome: Browser | undefined;
 		try {
@@ -290,7 +290,16 @@ for (const minFont of [null, 24]) {
 			report('DECIDE', '有題號的題目', asked);
 			done.forEach((said, count) => report('DONE', `交付 ${count}`, said));
 			board.list([luna]);
-			board.setHcom({ agents: [...agents.map((agent) => listed(agent)), { name: 'luna', session_id: luna.session_id, status: 'listening' }] });
+			board.setHcom({ agents: [...agents.map((agent) => listed(agent)), { name: 'luna', session_id: luna.session_id, status: 'listening', launch_context: { pane_id: 'wA:p1' } }] });
+			writeFileSync(
+				join(board.dir, 'herdr.json'),
+				JSON.stringify({
+					agents: [{ agent: 'claude', agent_session: { kind: 'id', value: luna.session_id }, agent_status: 'idle', cwd: luna.workspace, pane_id: 'wA:p1', tab_id: 'wA:t1', workspace_id: 'wA' }],
+					panes: [{ pane_id: 'wA:p1', workspace_id: 'wA', cwd: luna.workspace }],
+					workspaces: [{ workspace_id: 'wA', number: 1, label: 'Alpha' }],
+					tabs: [{ tab_id: 'wA:t1', workspace_id: 'wA', label: 'lat' }]
+				})
+			);
 			const login = await board.login('strips');
 			await board.refresh(login);
 
@@ -303,7 +312,9 @@ for (const minFont of [null, 24]) {
 			for (const count of [0, 1, 2]) {
 				if (count === 1) writeFileSync(join(board.dir, 'pd.json'), JSON.stringify({ pending: [{ id: 3, waiting: 30, remaining: 600, caller: 'luna', item: 'item', item_id: 'item-3', fields: ['password'], argv: ['true'], cwd: '/' }] }));
 				if (count === 2) expect(parsed(await submit(board, agents[0], commandTask(agents[0].folder)))).toMatchObject({ ok: true });
-				for (const title of ['有題號的題目', '漏寫題號的題目', `交付 ${count}`]) {
+				// The Herdr tab shows no copy before the card: placed by its scroll margin alone.
+				const ways = [['有題號的題目', 'inbox'], ['漏寫題號的題目', 'inbox'], [`交付 ${count}`, 'inbox'], ['漏寫題號的題目', 'herdr']] as const;
+				for (const [title, way] of ways) {
 					await tab.navigate(`${board.url}/`);
 					await tab.boardStarted();
 					for (const sheet of ['.inbox .pd', '.inbox .tp'].slice(0, count)) {
@@ -311,9 +322,21 @@ for (const minFont of [null, 24]) {
 						await tab.eval(`document.querySelector('${sheet} button.later').click()`);
 						await tab.until(`!document.querySelector('${sheet} button.later')`, `${sheet} folded`);
 					}
-					const row = `[...document.querySelectorAll('.inbox .row[data-item]')].find((row) => row.innerText.includes('${title}'))`;
-					await tab.until(`!!${row}`, `the row of ${title}`);
-					await tab.eval(`(${row}.matches('button') ? ${row} : ${row}.querySelector('button')).click()`);
+					if (way === 'inbox') {
+						// The board keeps the tab last picked.
+						await tab.eval(`document.querySelector('[data-middle="inbox"]').click()`);
+						const row = `[...document.querySelectorAll('.inbox .row[data-item]')].find((row) => row.innerText.includes('${title}'))`;
+						await tab.until(`!!${row}`, `the row of ${title}`);
+						await tab.eval(`${row}.querySelector('button').click()`);
+					} else {
+						const agent = `document.querySelector('.inbox button.agent[data-agent="${luna.session_id}"]')`;
+						await tab.eval(`document.querySelector('[data-middle="agents"]').click()`);
+						await tab.until(`!!${agent}`, 'the controller on the Herdr tab');
+						await tab.eval(`${agent}.click()`);
+						const bar = `[...document.querySelectorAll('.detail .questions .question')].find((bar) => bar.innerText.includes('${title}'))`;
+						await tab.until(`!!${bar} && !!document.querySelector('.history li.said')`, `the bar of ${title}`);
+						await tab.eval(`${bar}.click()`);
+					}
 					const opened = `(document.querySelector('.history .placed [data-opened]') ?? document.querySelector('.history .placed'))`;
 					await tab.until(`!document.querySelector('.placeholder') && !!${opened}?.innerText.includes('${title}')`, `${title} placed`);
 					// Past the moment it is kept in place.
@@ -329,7 +352,7 @@ for (const minFont of [null, 24]) {
 					})()`);
 					expect([strips, font]).toEqual([count, minFont ? `${minFont}px` : '']);
 					// Clear of them but for a part of a pixel, and not far below.
-					if (top < under - 1 || top > under + 40) problems.push(`${count} strips, ${title}: top ${top}, strips end at ${under}`);
+					if (top < under - 1 || top > under + 40) problems.push(`${count} strips, ${title} (${way}): top ${top}, strips end at ${under}`);
 				}
 			}
 			expect(problems).toEqual([]);
@@ -337,5 +360,5 @@ for (const minFont of [null, 24]) {
 			await chrome?.close();
 			await board.cleanup();
 		}
-	}, 90_000);
+	}, 120_000);
 }
