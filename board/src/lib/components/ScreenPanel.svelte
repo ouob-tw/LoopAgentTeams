@@ -149,8 +149,9 @@
 		if (event.data && own) screenView.press({ text: event.data });
 		if (catcher) catcher.value = '';
 	}
-	// Another agent or tab, or a text box that went away: given up before the blur ends it, so its
-	// text does not go to the agent shown now.
+	// A composition still under way when another agent or tab shows, or the text box goes away, is
+	// given up before the blur ends it, so its text does not go to the agent shown now. A click that
+	// changes them takes the focus first: that end goes to the composition's own agent.
 	$effect(() => {
 		const [agent, operable] = [following, directable];
 		if (composingFor === null || (composingFor === agent && operable)) return;

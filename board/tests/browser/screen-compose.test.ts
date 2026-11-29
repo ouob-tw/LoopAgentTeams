@@ -58,23 +58,25 @@ beforeEach(() => {
 	setHerdr();
 });
 afterEach(async () => {
-	const problems = browser && (await tab.eval<string[]>(`window.problems`));
-	await browser?.close();
-	browser = undefined;
-	expect(problems ?? []).toEqual([]);
+	if (!browser) return;
+	try {
+		expect({ errors: tab.errors, warnings: await tab.eval(`window.warnings`) }).toEqual({ errors: [], warnings: [] });
+	} finally {
+		await browser.close();
+		browser = undefined;
+	}
 });
 
 const resize = (width: number, height: number) => tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-/** Keeps what the page reports as wrong: `console.error`, `console.warn` and uncaught errors. */
-const PROBLEMS = `(() => {
-	window.problems = [];
-	for (const kind of ['error', 'warn']) { const real = console[kind]; console[kind] = (...args) => { problems.push(args.map(String).join(' ')); real(...args); }; }
-	addEventListener('error', (event) => problems.push(String(event.message)));
-	addEventListener('unhandledrejection', (event) => problems.push(String(event.reason)));
+/** Keeps what the page warns of; `tab.errors` has its errors. */
+const WARNINGS = `(() => {
+	window.warnings = [];
+	const real = console.warn;
+	console.warn = (...args) => { warnings.push(args.map(String).join(' ')); real(...args); };
 })()`;
 /** The page with the 終端分頁 open and direct operation started. */
 async function operate() {
-	browser = await launchChrome({ scripts: [PROBLEMS], screen: `document.querySelector('.detail')?.innerText ?? ''`, args: [MOUSE] });
+	browser = await launchChrome({ scripts: [WARNINGS], screen: `document.querySelector('.detail')?.innerText ?? ''`, args: [MOUSE] });
 	tab = browser.tab;
 	const [name, value] = cookie.split('=');
 	await tab.send('Network.setCookie', { name, value, url: fixture.url });
@@ -169,8 +171,8 @@ const LEAVE: Record<string, () => Promise<unknown>> = {
 	'another agent': () => tab.eval(`document.querySelector('.inbox [data-agent="s-other"]').click()`),
 	'the focus taken away': () => tab.eval(`document.activeElement.blur()`)
 };
-/** The ways that take the focus while the agent's 終端分頁 is still shown. */
-const SAME_AGENT = ['a click elsewhere', 'a click on the screen', 'another tab', 'the focus taken away'];
+/** The ways that take the focus before anything else changes, so the composition ends on its own agent. */
+const FOCUS_LEAVES_FIRST = ['a click elsewhere', 'a click on the screen', 'another tab', 'the focus taken away'];
 /** Direct operation with ㄋㄧˇ being composed, and the agent list beside it. */
 async function midway() {
 	await operate();
@@ -189,11 +191,12 @@ for (const [way, leave] of Object.entries(LEAVE)) {
 		await shot(`8-leaving-${way.replaceAll(' ', '-')}-2-during`);
 		if (way === 'another agent') await tab.until(`location.search.includes('s-other')`, 'the other agent');
 		await tab.until(`(() => { const catcher = document.querySelector('.screen-panel .box textarea'); return !catcher || (${HIDDEN}); })()`, 'nothing left');
+		if (FOCUS_LEAVES_FIRST.includes(way)) await callsReach(1);
 		await sleep(400);
 		await shot(`8-leaving-${way.replaceAll(' ', '-')}-3-after`);
-		// A known limit: on the same agent the browser ends the composition as if chosen, and that goes.
-		expect(herdrCalls()).toEqual(SAME_AGENT.includes(way) ? [['pane', 'send-text', PANE, 'ㄋㄧˇ']] : []);
-		if (SAME_AGENT.includes(way) && way !== 'another tab') expect((await look()).layout).toEqual(layout);
+		// A known limit: when the focus goes first, the browser ends the composition as if chosen, and that goes.
+		expect(herdrCalls()).toEqual(FOCUS_LEAVES_FIRST.includes(way) ? [['pane', 'send-text', PANE, 'ㄋㄧˇ']] : []);
+		if (FOCUS_LEAVES_FIRST.includes(way) && way !== 'another tab') expect((await look()).layout).toEqual(layout);
 	}, TEST_MS);
 
 	// The same text too, one way: the input method's own choice may be what it already showed.
@@ -208,6 +211,23 @@ for (const [way, leave] of Object.entries(LEAVE)) {
 		}, TEST_MS);
 	}
 }
+
+test('a composition given up for another agent stays given up on coming back; the next one goes', async () => {
+	await midway();
+	await LEAVE['another agent']();
+	await tab.until(`location.search.includes('s-other')`, 'the other agent');
+	await tab.eval(`document.querySelector('.inbox [data-agent="s-plain"]').click()`);
+	await tab.until(`location.search.includes('s-plain') && !!document.querySelector('.screen-panel pre')`, 'the first agent again');
+	await sleep(400);
+	expect(herdrCalls()).toEqual([]);
+	await tab.pointerClick('.screen-panel .box pre');
+	await tab.until(`document.activeElement === document.querySelector('.screen-panel .box textarea')`, 'direct operation again');
+	await compose('ㄏㄠˇ');
+	await tab.send('Input.insertText', { text: '好' });
+	await callsReach(1);
+	await sleep(300);
+	expect(herdrCalls()).toEqual([['pane', 'send-text', PANE, '好']]);
+}, TEST_MS);
 
 test('no key goes while composing; the text chosen goes once, ahead of the keys typed right after it', async () => {
 	await operate();
