@@ -281,7 +281,7 @@ test('long text still scrolls up and down in the box', async () => {
 		await watchTouch(finger);
 		await tab.swipe(finger.x, finger.y, 0, { dy: -80, ms: 400 });
 		await tab.until(`document.querySelector('.dock textarea').scrollTop > 20`, 'the text to scroll').catch(async (error) => {
-			throw new Error(`${focused ? 'focused' : 'unfocused'}: ${JSON.stringify(await touchSeen())}`, { cause: error });
+			throw new Error(`${focused ? 'focused' : 'unfocused'}: ${JSON.stringify(await touchSeen().catch(String))}`, { cause: error });
 		});
 		await settle();
 		expect(await showing()).toBe('bar');
