@@ -8,7 +8,7 @@ import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { CLOSED_REASON, ENDED_REASON, UNKNOWN_CONTROLLER_REASON, type SendResponse, type SentMessage } from '../board/messages.ts';
 import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
-import { eventWaitNow } from './event-wait.ts';
+import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { runCommand } from './external.ts';
 import { listControllers } from './helper.ts';
 import { findAgent, listAgents } from './hcom.ts';
@@ -141,9 +141,17 @@ async function attempt(board: Board, controllerId: string, rawText: string) {
 	} else {
 		// A session that rejoined hcom is listed under a new name; the bound one only stands in
 		// when the list has no entry for the session, or cannot be read.
-		hcomName = (list.ok && findAgent(list.agents, controllerId, [])?.name) || hcomName;
-		reason = await inject(board.config, hcomName, text);
-		status = reason ? 502 : 200;
+		// One with a 事件等待 record may have gone or come back since the first list: it is asked again,
+		// for whether to send and under which name.
+		const waits = eventRecordNow(board, controllerId) !== null;
+		const now = waits ? await listAgents(board.config) : list;
+		const listed = now.ok ? findAgent(now.agents, controllerId, []) : undefined;
+		if (waits && now.ok && !listed) reason = EVENT_WAIT_REASON;
+		else {
+			hcomName = listed?.name || hcomName;
+			reason = await inject(board.config, hcomName, text);
+			status = reason ? 502 : 200;
+		}
 	}
 
 	const entry: SentMessage = {

@@ -21,6 +21,7 @@
 	import { withAnswered } from '#lib/board/question-message.ts';
 	import { answering } from '#lib/board/answering.svelte.ts';
 	import { pendingBars } from '#lib/board/pending-bars.ts';
+	import { EVENT_WAIT_REASON } from '#lib/board/event-tasks.ts';
 	import { STATUS_LABEL, takesAnswers, type Controller, type InboxItem, type InboxQuestion, type InboxReport, type KnownAgent } from '#lib/board/types.ts';
 	import type { Translation } from '#lib/board/translate.ts';
 	import type { PlacedTarget } from '#lib/board/transcript.ts';
@@ -100,8 +101,9 @@
 	const questions = $derived(sorted.filter((item): item is InboxQuestion => item.kind === 'question'));
 	const reports = $derived(sorted.filter((item): item is InboxReport => item.kind === 'report'));
 
-	/** The agent whose Herdr pane the 終端分頁 shows. */
-	const paneAgent = $derived(agent ?? idleAgent);
+	/** The agent whose Herdr pane the 終端分頁 shows; none for one closed for its event task, whose
+	 *  old pane Herdr may list a while longer. */
+	const paneAgent = $derived(controller.eventWait ? undefined : (agent ?? idleAgent));
 
 	/** As the conversation's live feed last told; shown only while the client runs. */
 	let usage = $state<Usage | null>(null);
@@ -210,7 +212,7 @@
 		{:else if id === 'review'}
 			{#key controller.id}<ReviewPanel {controller} {questions} {onopen} />{/key}
 		{:else if id === 'screen'}
-			<ScreenPanel agentId={paneAgent?.id ?? controller.id} active={tab === 'screen'} unavailable={paneAgent?.inHerdr ? null : controller.status === 'closed' ? SCREEN_CLOSED_TEXT : SCREEN_NOT_LISTED_TEXT} />
+			<ScreenPanel agentId={paneAgent?.id ?? controller.id} active={tab === 'screen'} unavailable={paneAgent?.inHerdr ? null : controller.eventWait ? EVENT_WAIT_REASON : controller.status === 'closed' ? SCREEN_CLOSED_TEXT : SCREEN_NOT_LISTED_TEXT} />
 		{:else if id === 'reports'}
 			<ReportList {reports} {onopen} />
 		{:else if id === 'ledger'}

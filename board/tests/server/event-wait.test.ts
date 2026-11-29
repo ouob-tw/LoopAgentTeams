@@ -13,6 +13,7 @@ import { listed } from '../task-proposal-fixture.ts';
 afterEach(cleanupEventBoard);
 
 const QUICK = { LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS: '0.1' };
+const KEYS = { session: 'session-ctrl', keys: [{ text: '你好' }, { key: 'enter' }], recovery: 'r' };
 /** The refusal says what it waits for and how to have it back sooner. */
 const WAITS = expect.stringMatching(/等事件任務.*立即觸發/);
 
@@ -80,6 +81,8 @@ test('closed for its event task: a message is refused and nothing is typed anywh
 	ctrlClosed(s);
 	expect(await post(s, '/api/messages', { controllerId: 'session-ctrl', text: '你好' })).toMatchObject({ status: 409, body: { reason: WAITS } });
 	expect(await post(s, '/api/agents/send', { session: 'session-ctrl', text: '你好' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
+	expect(await post(s, '/api/agents/interrupt', { session: 'session-ctrl' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
+	expect(await post(s, '/api/agents/keys', KEYS)).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
 	expect(await post(s, '/api/agents/pause', { session: 'session-ctrl' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
 	expect(await post(s, '/api/agents/unpause', { session: 'session-ctrl' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
 	expect(await post(s, '/api/agents/model', { session: 'session-ctrl', model: null, effort: 'high' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
@@ -172,6 +175,16 @@ test('not closed yet, or running again with its record still there, it is a runn
 	s.board.setHcom({ agents: [ctrlListed(s), listed(s.luna)] });
 	expect(await post(s, '/api/messages', { controllerId: 'session-ctrl', text: '回來了' })).toMatchObject({ status: 200, body: { ok: true } });
 	await runsAsUsual();
+	// Back under another name between a send's first list and its check: sent to the new name. Gone
+	// after its check: refused.
+	const renamed = ctrlListed(s, { name: 'grp-back', base_name: 'back' });
+	s.board.setHcom({ agents: [renamed, listed(s.luna)], listSeries: [[listed(s.luna)]] });
+	expect(await post(s, '/api/messages', { controllerId: 'session-ctrl', text: '換了名稱' })).toMatchObject({ status: 200, body: { ok: true } });
+	expect(injected().at(-1)).toEqual(['grp-back', '換了名稱', '--enter']);
+	const sentSoFar = injected().length;
+	s.board.setHcom({ agents: [listed(s.luna)], listSeries: [[renamed, listed(s.luna)], [renamed, listed(s.luna)]] });
+	expect(await post(s, '/api/messages', { controllerId: 'session-ctrl', text: '剛好關掉' })).toMatchObject({ status: 409, body: { ok: false, reason: WAITS } });
+	expect(injected()).toHaveLength(sentSoFar);
 	// Listed while it starts: not on its link yet, and not a paused one.
 	s.board.setHcom({ agents: [ctrlListed(s, { status: 'launching' }), listed(s.luna)] });
 	const starting = ctrlOf(await snap(s))!;

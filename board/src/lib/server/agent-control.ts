@@ -20,7 +20,7 @@ import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import type { Agent } from '../board/types.ts';
 import type { Board } from './board.ts';
 import { isOwnPane } from './config.ts';
-import { eventRecordNow, eventWaitRead } from './event-wait.ts';
+import { eventRecordNow, eventWaitNow, eventWaitRead } from './event-wait.ts';
 import type { ExternalResult } from './external.ts';
 import { killAgent, listAgents, stopAgent } from './hcom.ts';
 import { countKeys, type KeyCounts, type KeyInput, type KeyResult, type KeysResponse } from '../board/screen.ts';
@@ -181,6 +181,7 @@ export async function sendToAgent(board: Board, agentId: string, rawText: string
 export function interruptAgent(board: Board, agentId: string) {
 	return queued(agentId, () =>
 		attempt(board, agentId, 'interrupt', null, async (agent) => {
+			if (await eventWaitRead(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
 			const act = await agentCommand(board.config, ['send-keys', agent.herdr.pane, 'esc']);
 			return { route: 'herdr', reason: act.ok ? null : herdrReason(act, 'interrupt') };
 		})
@@ -201,6 +202,7 @@ export async function sendKeysToAgent(board: Board, agentId: string, inputs: Key
 		attempt(board, agentId, 'keys', null, async (agent) => {
 			const pane = agent.herdr.pane;
 			if (isOwnPane(board.config, pane)) return { route: null, reason: AGENT_OWN_PANE_KEYS_REASON };
+			if (await eventWaitNow(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
 			for (const [index, input] of inputs.entries()) {
 				const act = await sendPaneInput(board.config, pane, input);
 				if (act.ok) {
