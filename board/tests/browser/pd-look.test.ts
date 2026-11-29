@@ -7,7 +7,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { startFixture, type Fixture } from '../harness.ts';
+import { question, startFixture, type Fixture } from '../harness.ts';
 import { CHROME, launchChrome, TEST_MS, type Browser } from '../browser.ts';
 
 const SCREEN = `({ search: location.search, pd: document.querySelector('.inbox .pd')?.innerText ?? '' })`;
@@ -80,5 +80,46 @@ test.skipIf(!CHROME)('查看對話 opens the caller\'s conversation at its pd ru
 	await tab.pointerClick(look(6));
 	await tab.until(`[...document.querySelectorAll('.toast')].some((toast) => toast.innerText.includes('找不到這次 pd 請求的那一步：這份對話在請求送出前後 5 分鐘內沒有執行 pd 的步驟。先顯示最新的部分。'))`, 'the notice');
 	expect(await tab.eval(`!!document.querySelector('section.detail [data-pd-hit]')`)).toBe(false);
+	expect(tab.errors).toEqual([]);
+}, TEST_MS);
+
+test.skipIf(!CHROME)('the step stays open and where it is on screen when a question placed by its time splits its operations', async () => {
+	const mina = fixture.bound('desk', 'mina', {
+		session_id: 's-mina',
+		questions: [question({ id: 'SQ-1', title: '漏寫題號的題目', asked_at: iso(95) })]
+	});
+	const filler = (from: number) =>
+		Array.from({ length: 10 }, (_, index) => ({ kind: 'assistant', text: `第 ${from}-${index} 段。\n\n${'很長的一段話。'.repeat(40)}`, time: iso(from - index) }));
+	// The question was asked between two operations shown as one line; the step is after it.
+	talk('s-mina', [...filler(300), tool(100, 'Bash', 'ls /home/u/tools'), tool(90, 'Bash', 'pd run --item npm-s1 -- python3 /home/u/tools/npm_login.py'), ...filler(60)]);
+	fixture.list([mina]);
+	await fixture.refresh(cookie);
+	setPd([request(7, 90, 'mina', { caller_info: checked('mina', 'claude', true) })]);
+	await browser?.close();
+	browser = await launchChrome({ screen: SCREEN });
+	const tab = browser.tab;
+	const [name, value] = cookie.split('=');
+	await tab.send('Network.setCookie', { name, value, url: fixture.url });
+	await tab.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+	await tab.navigate(`${fixture.url}/`);
+	await tab.started();
+	const look = `.pd [data-pd-request="7"] button.look`;
+	await tab.until(`!!document.querySelector('${look}')`, 'the pd card');
+	await tab.pointerClick(look);
+	const hit = `document.querySelector('section.detail [data-pd-hit]')`;
+	await tab.until(`!!${hit}`, 'the pd run marked');
+	// Its scroll is done.
+	await tab.until(`new Promise((resolve) => { const top = ${hit}.getBoundingClientRect().top; setTimeout(() => resolve(${hit}.getBoundingClientRect().top === top && top > 0 && top < innerHeight), 500); })`, 'the step scrolled to');
+	const top = () => tab.eval<number>(`${hit}.getBoundingClientRect().top`);
+	const was = await top();
+	const card = `document.querySelector('.history li.asking [data-content="q:s-mina:SQ-1"]')`;
+	expect(await tab.eval(`!!${card}`)).toBe(false);
+
+	// The turn ends with no message that asked the question.
+	fixture.report('s-mina', { tag: 'NO REPLY', summary: '漏寫題號', message: '漏寫題號。', time: iso(0), hcom_name: 'mina', workspace: mina.workspace });
+	await fixture.refresh(cookie);
+	await tab.until(`!!${card}`, 'the card by its time');
+	await tab.until(`!!${hit}`, 'the step still shown');
+	expect(Math.abs((await top()) - was)).toBeLessThanOrEqual(1);
 	expect(tab.errors).toEqual([]);
 }, TEST_MS);

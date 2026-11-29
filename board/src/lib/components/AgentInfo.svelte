@@ -5,6 +5,7 @@
 	// from the command line; keys from the 按鍵面板 of its dock on a phone. The status is hcom's when hcom reaches it and Herdr's otherwise (ADR
 	// 0003), or 等你回答 while a board ask of its waits; its board asks show in its conversation,
 	// where they were asked.
+	import { pdLooking } from '#lib/board/pd-look.svelte.ts';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import { onMount } from 'svelte';
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
@@ -52,6 +53,10 @@
 	let tab = $state<Tab>('transcript');
 	const logCount = $derived(agentControl.logCount(agent.id));
 	/** On a 終端分頁 with a screen, the status card and its buttons fold into one line. */
+	// A step to look for in this conversation (pd's or a task proposal's) shows its tab.
+	$effect.pre(() => {
+		if (pdLooking.target?.id === agent.id) tab = 'transcript';
+	});
 	const folded = $derived(tab === 'screen' && agent.inHerdr);
 	let unfolded = $state(false);
 	$effect(() => {

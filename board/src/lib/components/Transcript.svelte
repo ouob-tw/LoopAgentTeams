@@ -31,9 +31,10 @@
 	import type { BoardAsk } from '#lib/board/board-asks.ts';
 	import {
 		datedPlaces,
-		PD_NEAR_MS,
+		type PdLook,
+		stepMissText,
+		stepPlace,
 		isQuestion,
-		pdRunPlace,
 		askingInView,
 		questionPlace,
 		reportPlace,
@@ -370,10 +371,11 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		const before = placeBefore;
 		placeBefore = { id: targetId || undefined, place };
 		if (!before || before.id !== placeBefore.id || before.place === place || (before.place !== 'timed' && place !== 'timed')) return;
-		untrack(() => void keepOpened());
+		untrack(() => void keepInPlace(() => list && placedIn(list)));
 	});
-	async function keepOpened() {
-		const element = list && placedIn(list);
+	/** Keep what `find` gives where it is on screen through the update under way, if it is in view. */
+	async function keepInPlace(find: () => HTMLElement | null | undefined) {
+		const element = find();
 		if (!element || aligning || holding) return;
 		const { top, bottom } = element.getBoundingClientRect();
 		const scroller = scrollerOf(element);
@@ -381,7 +383,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		if (bottom <= port.top || top >= port.bottom) return;
 		const focused = document.activeElement;
 		await tick();
-		const moved = list && placedIn(list);
+		const moved = find();
 		if (!moved) return;
 		makeRoom(moved, top);
 		(scroller ?? window).scrollBy(0, moved.getBoundingClientRect().top - top);
@@ -589,15 +591,15 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		const margin = at === undefined ? parseFloat(getComputedStyle(element).scrollMarginTop) || 0 : at - portTop;
 		tail.style.height = `${Math.max(0, Math.ceil(port - margin - below))}px`;
 	}
-	/** The pd request the pd window's 查看對話 asked for in this conversation, until it is placed. */
+	/** The step a pd request or a task proposal asked for in this conversation, until it is placed. */
 	const pdTarget = $derived(pdLooking.target?.id === id ? pdLooking.target : null);
 	/** Whose conversation `view` holds: for a moment after another is opened, still the last one's. */
 	let viewOf = $state<string | null>(null);
 	const pdView = $derived(viewOf === id ? view : null);
-	const pdFound = $derived(pdTarget && pdView ? pdRunPlace(pdView, pdTarget) : undefined);
-	/** Its `pd run`, marked once found; `unsure` when pd could not vouch for the caller. */
-	let pdHit = $state<{ seq: number; unsure: boolean } | null>(null);
-	// Earlier parts until its `pd run` is found or lies too far back; then it is shown, or, when
+	const pdFound = $derived(pdTarget && pdView ? stepPlace(pdView, pdTarget) : undefined);
+	/** The step, marked once found; `unsure` when the conversation may not be the right one. */
+	let pdHit = $state<{ seq: number; unsure: boolean; proposal: boolean } | null>(null);
+	// Earlier parts until the step is found or lies too far back; then it is shown, or, when
 	// none fits or the earlier parts cannot be read, the newest part with a word why.
 	$effect(() => {
 		if (pdTarget && pdView && pdFound === undefined && !loadingEarlier && !earlierFailed) untrack(() => void loadEarlier());
@@ -606,28 +608,45 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		if (!pdTarget || !pdView) return;
 		const seq = pdFound === undefined && earlierFailed ? null : pdFound;
 		if (seq === undefined) return;
-		const { unsure } = pdTarget;
+		const look = pdTarget;
 		const unreadable = pdFound === undefined ? earlierFailed : null;
 		pdLooking.done();
-		untrack(() => void showPdRun(seq, unsure, unreadable !== null));
+		untrack(() => void showPdRun(seq, look, unreadable !== null));
 	});
-	async function showPdRun(seq: number | null, unsure: boolean, unreadable: boolean) {
+	async function showPdRun(seq: number | null, look: PdLook, unreadable: boolean) {
 		if (seq === null) {
 			pdHit = null;
 			list?.scrollIntoView({ block: 'start' });
 			readingPlace?.retake();
-			// Why: the earlier part could not be read, else nothing in the conversation ran pd near the request.
-			const why = unreadable ? '更早的對話讀不到' : `這份對話在請求送出前後 ${PD_NEAR_MS / 60_000} 分鐘內沒有執行 pd 的步驟`;
-			toasts.show('failed', `找不到這次 pd 請求的那一步：${why}${unsure ? '；pd 也沒查證呼叫者，可能開錯了對話' : ''}。先顯示最新的部分。`);
+			toasts.show('failed', stepMissText(look, unreadable));
 			return;
 		}
 		const group = shown.find((row) => row.kind === 'tools' && row.items.some((tool) => tool.seq === seq));
 		if (group) opened[group.key] = true;
-		pdHit = { seq, unsure };
+		pdHit = { seq, unsure: look.unsure, proposal: look.command === null };
 		await tick();
 		list?.querySelector('[data-pd-hit]')?.scrollIntoView({ block: 'center' });
 		readingPlace?.retake();
 	}
+
+	/** The step marked and the operations shown as one line that it is in. */
+	const pdHitIn = $derived.by(() => {
+		const seq = pdHit?.seq;
+		const key = shown.find((row) => row.kind === 'tools' && row.items.some((tool) => tool.seq === seq))?.key;
+		return seq === undefined || key === undefined ? null : { seq, key };
+	});
+	let pdHitBefore: typeof pdHitIn = null;
+	// A card shown by its time among those operations splits them: the step's part is another line
+	// then, open as the one before was, with the step kept where it is on screen.
+	$effect.pre(() => {
+		const before = pdHitBefore;
+		const now = (pdHitBefore = pdHitIn);
+		if (!before || !now || before.seq !== now.seq || before.key === now.key) return;
+		untrack(() => {
+			void keepInPlace(() => list?.querySelector<HTMLElement>('[data-pd-hit]'));
+			opened[now.key] = opened[before.key];
+		});
+	});
 
 	// A sent-log entry's text: earlier parts until it is found or lies too far back, then it is
 	// marked as a pick in 「我說過的話」 is; when it is not there, the newest part with a word why.
@@ -947,7 +966,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 								<ul>
 									{#each segment.items as tool (tool.seq)}
 										<li class:failed={tool.error} class:pd-hit={pdHit?.seq === tool.seq} data-pd-hit={pdHit?.seq === tool.seq || undefined}
-											>{toolLine(tool)}{#if pdHit?.seq === tool.seq && pdHit.unsure}<span class="unsure" title="pd 沒有查證呼叫者，這一步可能不是那個請求的"
+											>{toolLine(tool)}{#if pdHit?.seq === tool.seq && pdHit.unsure}<span class="unsure" title={pdHit.proposal ? '看板認不出提案者是哪一段對話，這一步可能不是那次送出' : 'pd 沒有查證呼叫者，這一步可能不是那個請求的'}
 													>可能不準</span
 												>{/if}</li
 										>

@@ -1,0 +1,35 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/board/proposer-look.ts",
+        "board/src/lib/board/pd-look.svelte.ts",
+        "board/src/lib/board/transcript.ts",
+        "board/tests/unit/proposal-look.test.ts"
+      ],
+      "tests": ["board/tests/unit/proposal-look.test.ts"]
+    },
+    {
+      "paths": [
+        "board/src/lib/board/proposer-look.ts",
+        "board/src/lib/board/pd-look.svelte.ts",
+        "board/src/lib/board/transcript.ts",
+        "board/src/lib/components/Transcript.svelte",
+        "board/src/lib/components/ControllerInfo.svelte",
+        "board/src/lib/components/AgentInfo.svelte",
+        "board/src/lib/components/ClosedAgentInfo.svelte"
+      ],
+      "tests": ["board/tests/browser/task-proposals-page.test.ts", "board/tests/browser/pd-look.test.ts"]
+    },
+    {
+      "paths": [
+        "board/src/lib/board/countdown.ts",
+        "board/src/lib/board/toasts.svelte.ts",
+        "board/src/lib/components/CountdownClose.svelte",
+        "board/src/lib/components/Toasts.svelte",
+        "board/tests/browser/notice-countdown.test.ts"
+      ],
+      "tests": ["board/tests/browser/notice-countdown.test.ts", "board/tests/browser/task-proposals-page.test.ts"]
+    }
+  ]
+}

@@ -1,16 +1,18 @@
-// Notices that float above the page instead of pushing its content around. A success fades on
-// its own; a failure stays until it is closed, so it cannot be missed. A standing notice lasts as
+// Notices that float above the page instead of pushing its content around. A success closes on
+// its own, counted down on its close button; a failure stays until it is closed, so it cannot be missed. A standing notice lasts as
 // long as its condition: whoever shows it also takes it away.
+import { CLOSE_MS } from './countdown.ts';
+
 export type ToastKind = 'ok' | 'failed' | 'info';
 export interface Toast {
 	id: number;
 	kind: ToastKind;
 	text: string;
+	/** When it closes by itself, on performance.now()'s clock; none for one that stays. */
+	until?: number;
 	/** Something the page did by itself that failed: goes when the link turns out to be down. */
 	read?: boolean;
 }
-
-const OK_MS = 4_000;
 
 class Toasts {
 	list = $state<Toast[]>([]);
@@ -53,8 +55,9 @@ class Toasts {
 	show(kind: ToastKind, text: string): void {
 		const id = ++this.#next;
 		// The same notice twice in a row is one notice.
-		this.list = [...this.list.filter((toast) => toast.text !== text), { id, kind, text }];
-		if (kind !== 'failed') setTimeout(() => this.close(id), OK_MS);
+		const until = kind === 'failed' ? undefined : performance.now() + CLOSE_MS;
+		this.list = [...this.list.filter((toast) => toast.text !== text), { id, kind, text, until }];
+		if (until !== undefined) setTimeout(() => this.close(id), CLOSE_MS);
 	}
 
 	close(id: number): void {

@@ -43,6 +43,9 @@
 	import TaskProposals from '#lib/components/TaskProposals.svelte';
 	import { WIDE_QUERY } from '#lib/board/floating-box.svelte.ts';
 	import { pdLooking } from '#lib/board/pd-look.svelte.ts';
+	import { proposerPlace } from '#lib/board/proposer-look.ts';
+	import type { PendingProposal } from '#lib/board/task-proposals.ts';
+	import type { PdLook } from '#lib/board/transcript.ts';
 	import { pdNotice, type PdRequest } from '#lib/board/pd.ts';
 	import QuotaList from '#lib/components/QuotaList.svelte';
 	import ResourceList from '#lib/components/ResourceList.svelte';
@@ -266,14 +269,29 @@
 		const id = agents.find((candidate) => candidate.hcomName === name && candidate.id)?.id;
 		return id ? { place: { kind: 'agent', id }, id } : null;
 	}
+	/** Open a conversation and then ask it for a step: opening a screen, the open one too, starts it at
+	 *  its top, which would undo a scroll to the step made before. */
+	async function lookAt(place: Place, step: PdLook) {
+		navigation.go(place);
+		await navigation.settled();
+		pdLooking.look(step);
+	}
 	/** 查看對話: the caller's conversation at the request's `pd run`, from when pd says it was made. A
 	 *  phone folds the sheet, which would cover it. */
 	function lookAtCaller(item: PdRequest) {
 		const caller = pdCaller(item);
 		if (!caller || !board.pd) return;
-		pdLooking.look({ id: caller.id, at: board.pd.at - item.waiting * 1000, command: item.command, unsure: !item.callerInfo?.verified });
-		navigation.go(caller.place);
+		void lookAt(caller.place, { id: caller.id, at: board.pd.at - item.waiting * 1000, command: item.command, unsure: !item.callerInfo?.verified });
 		if (!matchMedia('(min-width: 761px)').matches) pdOpen = false;
+	}
+	const proposerAt = (proposal: PendingProposal) => proposerPlace(proposal.proposer, { controllers, agents, closed: closed.agents });
+	/** A proposer's conversation at the step that sent the proposal; the proposal stays as it is.
+	 *  A phone folds the sheet, as for pd's. */
+	function lookAtProposer(proposal: PendingProposal) {
+		const found = proposerAt(proposal);
+		if (!found) return;
+		void lookAt(found.place, { id: found.id, at: Date.parse(proposal.createdAt), command: null, unsure: found.unsure });
+		if (!matchMedia(WIDE_QUERY).matches) proposalsOpen = false;
 	}
 
 	const openKey = $derived(view?.kind === 'item' ? view.item.key : null);
@@ -732,6 +750,8 @@
 			<TaskProposals
 				bind:this={taskProposals}
 				bind:open={proposalsOpen}
+				lookable={proposerAt}
+				onlook={lookAtProposer}
 				proposals={board.proposals}
 				onaway={() => (proposalsBanner ?? detail).focus({ preventScroll: true })}
 				onopentask={(id) => {
