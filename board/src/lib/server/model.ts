@@ -219,7 +219,8 @@ export function unattendedSources(active: HelperController[], files: ReportFile[
 /**
  * Every answered question asked less than 30 days before `now` (recorded then, when the time it was
  * asked is not known), as an item of the session that asked it: the one whose report asked it, else
- * the session that reported first since it was asked, as its turn asked it, else the controller
+ * the session that reported first since it was recorded, which had it when it was answered (its
+ * item in the inbox was that session's, so its key stays the same), else the controller
  * bound to its file, else the session that reported last of those using the file.
  */
 function answeredItems(sources: Sources, now: number): InboxQuestion[] {
@@ -252,7 +253,7 @@ function answeredItems(sources: Sources, now: number): InboxQuestion[] {
 				const report = askingReport(file.sessionId, question, file.reports);
 				if (report && (!asked || Date.parse(report.time) > Date.parse(asked.report.time))) asked = { file, report };
 			}
-			const sessionId = asked?.file.sessionId ?? reportedSince(files, question.asked_at) ?? binding?.session_id ?? lastReporting?.sessionId;
+			const sessionId = asked?.file.sessionId ?? firstToReportSince(files, question.recorded_at) ?? binding?.session_id ?? lastReporting?.sessionId;
 			if (!sessionId) continue;
 			const latest = files.find((file) => file.sessionId === sessionId)?.reports.at(-1);
 			const owner =
@@ -280,7 +281,7 @@ function answeredItems(sources: Sources, now: number): InboxQuestion[] {
 }
 
 /** The session that reported first at or after `time`; none when the time is not known. */
-function reportedSince(files: ReportFile[], time: string | null): string | undefined {
+function firstToReportSince(files: ReportFile[], time: string | null): string | undefined {
 	if (!time) return undefined;
 	const since = files.flatMap(({ sessionId, reports }) =>
 		reports.map((report) => ({ sessionId, at: Date.parse(report.time) })).filter(({ at }) => at >= Date.parse(time))

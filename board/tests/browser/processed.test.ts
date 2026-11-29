@@ -105,7 +105,8 @@ test('answered questions of the question files and their archives are processed,
 			[fileOf(beta, 'vega')]: [
 				answered({ id: 'V-1', title: '舊 vega 的題目', answer: 'A. 第一個', options: SINGLE, asked_at: ago(3 * DAY + 1000) }),
 				answered({ id: 'V-2', title: '新 vega 的題目', answer: 'C. 第三個', options: SINGLE, asked_at: ago(DAY + 1000) }),
-				answered({ id: 'V-4', title: '舊 vega 漏寫題號的題目', answer: 'C. 第三個', options: SINGLE, asked_at: ago(3 * DAY + 2000) }),
+				answered({ id: 'V-4', title: '舊 vega 漏寫題號的題目', answer: 'C. 第三個', options: SINGLE, asked_at: ago(3 * DAY + 2000), recorded_at: ago(3 * DAY + 1000) }),
+				answered({ id: 'V-5', title: '換手後才答的題目', answer: 'C. 第三個', options: SINGLE, asked_at: ago(3 * DAY + 2000), recorded_at: ago(2 * DAY) }),
 				answered({ id: 'V-3', title: '沒有原訊息的題目', answer: 'C. 第三個', options: SINGLE, asked_at: ago(DAY / 2) })
 			]
 		}
@@ -129,8 +130,10 @@ test('answered questions of the question files and their archives are processed,
 	expect(byKey(items, questionKey(luna.session_id, 'Q-OLD'))).toMatchObject({ title: '封存的題目', askedIn: null });
 	expect(byKey(items, questionKey('session-vega-old', 'V-1'))).toMatchObject({ hcomName: 'vega', project: 'beta' });
 	expect(byKey(items, questionKey('session-vega-new', 'V-2'))).toBeDefined();
-	// Asked in no message found: the session that reported first since, as its turn asked it.
+	// Asked in no message found: the session that reported first since it was recorded, which had
+	// it when it was answered, also when another had asked it.
 	expect(byKey(items, questionKey('session-vega-old', 'V-4'))).toMatchObject({ askedIn: null });
+	expect(byKey(items, questionKey('session-vega-new', 'V-5'))).toMatchObject({ askedIn: null });
 	// None has reported since: the session that reported last.
 	expect(byKey(items, questionKey('session-vega-new', 'V-3'))).toBeDefined();
 	expect(snapshot.processedCount).toBe(items.length);
