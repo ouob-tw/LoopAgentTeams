@@ -220,7 +220,8 @@ def check_demo_visuals(links):
         versions = _versions(text)
         if len(versions) < 2:
             continue
-        error = _mismatch(link.option, name, versions, unquote(parts.fragment))
+        # As written: the page's switch compares the address's # text without decoding it.
+        error = _mismatch(link.option, name, versions, parts.fragment)
         if error:
             raise ValueError(f"demo link refused: {error} Nothing was changed.")
     return unchecked

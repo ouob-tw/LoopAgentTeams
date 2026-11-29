@@ -99,7 +99,7 @@ class RefusalTests(DemoVisualCase):
 
     def test_a_missing_or_unknown_version_is_refused_with_the_one_to_link(self):
         self.example("A 直打開關")
-        for url in (BOARD, BOARD + "#", BOARD + "#z", LAN + "#z"):
+        for url in (BOARD, BOARD + "#", BOARD + "#z", LAN + "#z", BOARD + "#%63"):
             with self.subTest(url=url.replace(KEY, "<key>")):
                 self.assert_refused(self.ask_link(url), "option A", "#c", "A 直打開關")
         # A key written after # is part of the version, which is never echoed.
