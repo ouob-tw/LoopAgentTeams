@@ -15,8 +15,8 @@
 	// pressed go into the pane (`pressInput`), Esc too, until a click elsewhere takes the focus away.
 	// The focus goes to a text box, so an input method composes in it. It shows only while one does,
 	// at the screen's bottom left (Herdr does not tell where the terminal's cursor is), and the input
-	// method places its own window by it. Only the text the user chose is sent, not what leaving cut
-	// short. A click that leaves text selected ends direct operation instead, so the text can be copied.
+	// method places its own window by it. Only the text the composition ends with is sent, and only to
+	// the agent it began for; leaving in the middle ends it too. A click that leaves text selected ends direct operation instead, so the text can be copied.
 	import { page } from '$app/state';
 	import Lock from '@lucide/svelte/icons/lock';
 	import { TEST_DEVICE_NOT_OWNED } from '#lib/board/test-device.ts';
@@ -126,8 +126,6 @@
 		else direct = false;
 	}
 	function keydown(event: KeyboardEvent) {
-		// Before the key, so both arrive in the order typed.
-		sendEnded();
 		if (!direct || event.isComposing || event.keyCode === 229) return;
 		const input = pressInput(event);
 		if (input === null) return;
@@ -136,54 +134,29 @@
 		else screenView.press(input);
 	}
 
-	/** How long the text a composition ended with waits for the text box to lose the focus. */
-	const LEAVING_MS = 50;
 	/** Whether an input method is composing in the text box, which then shows. */
 	let composing = $state(false);
-	/** Whether the text box has the focus. */
-	let catcherFocused = false;
-	// Choosing updates the composition and ends it in one go (Chrome, even when the text stays the
-	// same): that text goes at once. An end without that update may be the user leaving: Chrome on a
-	// computer ends the composition before the page hears of the click, and the focus goes after. Its
-	// text waits here that long, or until the next key, and leaving drops it.
-	let updatedNow = false;
-	let ended = '';
-	let endedTimer: ReturnType<typeof setTimeout> | undefined;
-	function sendEnded() {
-		clearTimeout(endedTimer);
-		const text = ended;
-		ended = '';
-		if (text) screenView.press({ text });
-	}
-	function compositionUpdated() {
+	/** The agent the composition under way began for; null while none is, or once it is given up. */
+	let composingFor: string | null = null;
+	function compositionStarted() {
 		composing = true;
-		updatedNow = true;
-		setTimeout(() => (updatedNow = false));
+		composingFor = screenView.agentId;
 	}
 	function composed(event: CompositionEvent) {
+		const own = composingFor !== null && composingFor === screenView.agentId;
 		composing = false;
-		if (catcher) catcher.value = '';
-		if (!catcherFocused) return;
-		clearTimeout(endedTimer);
-		ended += event.data;
-		if (updatedNow) sendEnded();
-		else endedTimer = setTimeout(sendEnded, LEAVING_MS);
-	}
-	function dropComposition() {
-		clearTimeout(endedTimer);
-		ended = '';
-		catcherFocused = false;
-		composing = false;
+		composingFor = null;
+		if (event.data && own) screenView.press({ text: event.data });
 		if (catcher) catcher.value = '';
 	}
-	// Another agent or tab, or a text box that went away: what was typed was not meant for it.
+	// Another agent or tab, or a text box that went away: given up before the blur ends it, so its
+	// text does not go to the agent shown now.
 	$effect(() => {
-		void [following, directable];
-		return () => {
-			if (!composing && !ended) return;
-			catcher?.blur();
-			dropComposition();
-		};
+		const [agent, operable] = [following, directable];
+		if (composingFor === null || (composingFor === agent && operable)) return;
+		composingFor = null;
+		composing = false;
+		catcher?.blur();
 	});
 
 	const status = $derived(screenView.agentId !== agentId ? null : screenView.waiting ? 'waiting' : !update ? 'loading' : update.ok ? 'live' : 'failed');
@@ -227,10 +200,9 @@
 					autocomplete="off"
 					autocapitalize="off"
 					spellcheck="false"
-					onfocus={() => (catcherFocused = true)}
-					onblur={dropComposition}
-					oncompositionstart={() => (composing = true)}
-					oncompositionupdate={compositionUpdated}
+					onblur={() => (composing = false)}
+					oncompositionstart={compositionStarted}
+					oncompositionupdate={() => (composing = true)}
 					oncompositionend={composed}
 					oninput={(event) => {
 						if (!(event instanceof InputEvent && event.isComposing)) event.currentTarget.value = '';
