@@ -6,6 +6,7 @@ import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { question, startFixture, type Fixture } from '../harness.ts';
+import { commandTask, listed, parsed, submit, withAgents } from '../task-proposal-fixture.ts';
 import { CHROME, launchChrome, type Browser } from '../browser.ts';
 
 let fixture: Fixture;
@@ -262,3 +263,79 @@ test.skipIf(!CHROME)('a question shown alone as its conversation has no record g
 	await untilOrder(['漏寫題號。', 'Q-1', '之前的話。'], 'the card by its time');
 	expect(await detail()).not.toContain(NOT_FOUND);
 }, 30_000);
+
+for (const minFont of [null, 24]) {
+	test.skipIf(!CHROME)(`390px, smallest font ${minFont ?? 'not set'}: what is opened from the inbox is clear of the folded pd and proposal strips`, async () => {
+		const { board, agents } = await withAgents([{ name: 'zomona', client: 'codex' }], { env: { LAT_BOARD_PD_SECONDS: '1' } });
+		let chrome: Browser | undefined;
+		try {
+			const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+			const luna = board.bound('lat', 'luna', {
+				questions: [
+					question({ id: 'TAG-1', title: '有題號的題目', kind: 'single', options, asked_at: ago(500) }),
+					question({ id: 'UN-1', title: '漏寫題號的題目', kind: 'single', options, asked_at: ago(250), section_sha256: 'b'.repeat(64) })
+				]
+			});
+			const filler = (from: number) => Array.from({ length: 8 }, (_, index) => ({ kind: 'assistant', time: ago(from - index), text: '很長的一段話。'.repeat(60) }));
+			const asked = { kind: 'assistant', time: ago(490), text: '說明。\n\nDECIDE: TAG-1 r1 · 有題號的題目' };
+			// One report for each count of strips: opened, it is read and leaves the inbox.
+			const done = [0, 1, 2].map((count) => ({ kind: 'assistant', time: ago(300 - count), text: `做完第 ${count} 件。\n\nDONE: 交付 ${count}` }));
+			mkdirSync(join(board.dir, 'transcripts'), { recursive: true });
+			writeFileSync(
+				join(board.dir, 'transcripts', `${luna.session_id}.jsonl`),
+				[...filler(600), asked, ...filler(400), ...done, ...filler(200)].map((line) => JSON.stringify(line) + '\n').join('')
+			);
+			const report = (tag: 'DECIDE' | 'DONE', summary: string, { text, time }: { text: string; time: string }) =>
+				board.report(luna.session_id, { tag, summary, message: text, time, hcom_name: 'luna', workspace: luna.workspace });
+			report('DECIDE', '有題號的題目', asked);
+			done.forEach((said, count) => report('DONE', `交付 ${count}`, said));
+			board.list([luna]);
+			board.setHcom({ agents: [...agents.map((agent) => listed(agent)), { name: 'luna', session_id: luna.session_id, status: 'listening' }] });
+			const login = await board.login('strips');
+			await board.refresh(login);
+
+			chrome = await launchChrome({ scripts: minFont ? [`localStorage.setItem('lat-board-min-font', '${minFont}')`] : [] });
+			const { tab } = chrome;
+			const [name, value] = login.split('=');
+			await tab.send('Network.setCookie', { name, value, url: board.url });
+			await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+			const problems: string[] = [];
+			for (const count of [0, 1, 2]) {
+				if (count === 1) writeFileSync(join(board.dir, 'pd.json'), JSON.stringify({ pending: [{ id: 3, waiting: 30, remaining: 600, caller: 'luna', item: 'item', item_id: 'item-3', fields: ['password'], argv: ['true'], cwd: '/' }] }));
+				if (count === 2) expect(parsed(await submit(board, agents[0], commandTask(agents[0].folder)))).toMatchObject({ ok: true });
+				for (const title of ['有題號的題目', '漏寫題號的題目', `交付 ${count}`]) {
+					await tab.navigate(`${board.url}/`);
+					await tab.boardStarted();
+					for (const sheet of ['.inbox .pd', '.inbox .tp'].slice(0, count)) {
+						await tab.until(`!!document.querySelector('${sheet} button.later')`, `${sheet} open`);
+						await tab.eval(`document.querySelector('${sheet} button.later').click()`);
+						await tab.until(`!document.querySelector('${sheet} button.later')`, `${sheet} folded`);
+					}
+					const row = `[...document.querySelectorAll('.inbox .row[data-item]')].find((row) => row.innerText.includes('${title}'))`;
+					await tab.until(`!!${row}`, `the row of ${title}`);
+					await tab.eval(`(${row}.matches('button') ? ${row} : ${row}.querySelector('button')).click()`);
+					const opened = `(document.querySelector('.history .placed [data-opened]') ?? document.querySelector('.history .placed'))`;
+					await tab.until(`!document.querySelector('.placeholder') && !!${opened}?.innerText.includes('${title}')`, `${title} placed`);
+					// Past the moment it is kept in place.
+					await new Promise((resolve) => setTimeout(resolve, 2800));
+					const { top, under, strips, font } = await tab.eval<{ top: number; under: number; strips: number; font: string }>(`(() => {
+						const strips = [...document.querySelectorAll('.pd-banner')].filter((strip) => strip.offsetParent);
+						return {
+							top: ${opened}.getBoundingClientRect().top,
+							under: Math.max(document.querySelector('.topbar').getBoundingClientRect().bottom, ...strips.map((strip) => strip.getBoundingClientRect().bottom)),
+							strips: strips.length,
+							font: document.documentElement.style.getPropertyValue('--min-font')
+						};
+					})()`);
+					expect([strips, font]).toEqual([count, minFont ? `${minFont}px` : '']);
+					// Clear of them but for a part of a pixel, and not far below.
+					if (top < under - 1 || top > under + 40) problems.push(`${count} strips, ${title}: top ${top}, strips end at ${under}`);
+				}
+			}
+			expect(problems).toEqual([]);
+		} finally {
+			await chrome?.close();
+			await board.cleanup();
+		}
+	}, 90_000);
+}

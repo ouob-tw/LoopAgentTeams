@@ -1082,8 +1082,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	li.placed:first-child {
 		margin-top: 1.7rem;
 	}
-	/* Some room around it when scrolled to, below the phone's fixed bar too; what is above it
-	   stays just out of view. */
+	/* Some room around it when scrolled to, below the phone's fixed bar and the strips under it too;
+	   what is above it stays just out of view. The copy of its card starts as low (+page.svelte). */
 	.placed,
 	.placed :global([data-opened]) {
 		scroll-margin-block: 1rem;
@@ -1091,7 +1091,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	@media (max-width: 760px) {
 		.placed,
 		.placed :global([data-opened]) {
-			scroll-margin-top: 5rem;
+			scroll-margin-top: calc(5rem + var(--pd-banners-h, 0px));
 		}
 	}
 	.said {
