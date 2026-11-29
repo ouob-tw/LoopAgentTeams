@@ -248,6 +248,9 @@ for (const bar of ['right', 'bottom'] as const) {
 		const [dx, dy] = bar === 'right' ? [0, -10] : [8, 0];
 		await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
 		await tab.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+		// On the thumb: a press on the track would slide the screen by itself.
+		await sleep(200);
+		expect(await tab.eval<number[]>(`(() => { const s = document.querySelector('.screen-panel .scroller'); return [s.scrollLeft, s.scrollTop]; })()`)).toEqual([0, 0]);
 		for (let step = 1; step <= 10; step++) await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + step * dx, y: y + step * dy, button: 'left', buttons: 1 });
 		await tab.until(`(() => { const s = document.querySelector('.screen-panel .scroller'); return ${bar === 'right' ? 's.scrollTop < -20' : 's.scrollLeft > 20'}; })()`, 'the screen slid');
 		await shot(`9-bar-${bar}-during`);

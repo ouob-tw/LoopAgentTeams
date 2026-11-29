@@ -161,7 +161,8 @@
 	});
 
 	// A press on the screen's own scroll bars would move the focus to the box, which ends a composition.
-	// Without that it still slides the screen. Other presses are left as they are.
+	// Without that it still slides the screen. Only bars that take room are known from the text; other
+	// presses are left as they are.
 	function scrollBarPressed(event: MouseEvent) {
 		if (!composing || !scroller || event.target !== scroller) return;
 		const { left, top } = scroller.getBoundingClientRect();
