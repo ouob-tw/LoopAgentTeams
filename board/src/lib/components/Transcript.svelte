@@ -401,6 +401,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		let frame = 0;
 		let last: number | undefined;
 		keptAt = undefined;
+		openedAt = undefined;
 		const stop = (event?: Event) => {
 			if (event?.target instanceof Node && copy?.contains(event.target)) return;
 			aligning = false;
@@ -421,6 +422,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 				if (keptAt !== undefined) (scrollerOf(element) ?? window).scrollBy(0, element.getBoundingClientRect().top - keptAt);
 				if (last === undefined) onplaced?.();
 				last = element.getBoundingClientRect().top;
+				openedAt = last - stripsHeight();
 			}
 			if (performance.now() < until) frame = requestAnimationFrame(step);
 			else stop();
@@ -431,6 +433,57 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		stopAligning = stop;
 	}
 	$effect(() => () => stopAligning());
+
+	/** As high as a phone's folded strips are together. */
+	let strips = $state<HTMLElement>();
+	const stripsHeight = () => strips?.offsetHeight ?? 0;
+	/** How far below the strips on screen the opened card was placed; none until it was. */
+	let openedAt: number | undefined;
+	/** How far, in CSS pixels, a card may be from a place and still be at it. */
+	const AT_PLACE = 2;
+	// Strips coming or going under the phone's bar would cover the opened card, or leave it too low,
+	// as the browser keeps what is read where it is. The card goes with them while it is where it
+	// was placed; where the user has scrolled it, the view stays. Told by where the card is, so what
+	// has already moved it, such as the room the bar keeps for them, is not added to.
+	$effect(() => {
+		if (!strips) return;
+		const sensor = strips;
+		let height = sensor.offsetHeight;
+		let frame = 0;
+		const observer = new ResizeObserver(() => {
+			// Another tab of the page is shown: no height to go by.
+			if (!sensor.getClientRects().length || sensor.offsetHeight === height) return;
+			const from = height;
+			height = sensor.offsetHeight;
+			cancelAnimationFrame(frame);
+			const card = list && placedIn(list);
+			if (!card || openedAt === undefined) return;
+			// What places the view meanwhile decides where the card is.
+			if (aligning || holding || atStep) {
+				openedAt = card.getBoundingClientRect().top - height;
+				return;
+			}
+			const [was, at] = [openedAt + from, openedAt + height];
+			const follow = () => {
+				const card = list && placedIn(list);
+				const top = card?.getBoundingClientRect().top;
+				if (!card || top === undefined || (Math.abs(top - was) > AT_PLACE && Math.abs(top - at) > AT_PLACE)) return;
+				if (Math.abs(top - at) > AT_PLACE) {
+					makeRoom(card, at);
+					(scrollerOf(card) ?? window).scrollBy(0, top - at);
+				}
+				readingPlace?.retake(card);
+			};
+			follow();
+			// The browser may keep what is read where it was only after this.
+			frame = requestAnimationFrame(follow);
+		});
+		observer.observe(sensor);
+		return () => {
+			observer.disconnect();
+			cancelAnimationFrame(frame);
+		};
+	});
 
 	/** Empty space after the conversation, only while a report is shown in it, or once an answered
 	 *  card was kept in place. */
@@ -880,6 +933,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 
 <div class="frame">
 <section class="history" data-block="transcript" bind:this={list} onsubmitcapture={hold}>
+	<div class="strips" bind:this={strips} aria-hidden="true"></div>
 	{#if held}<div class="head" bind:this={head} aria-hidden="true"></div>{/if}
 	<!-- Until the conversation is read, where they were asked is not known: newest first, above it. -->
 	{#if !view}
@@ -1035,6 +1089,16 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		outline: 2px solid var(--accent);
 		outline-offset: 2px;
 		background: color-mix(in srgb, var(--accent) 18%, transparent);
+	}
+	/* Only measured: takes no room and is never seen. The height is set on a phone alone (+page.svelte). */
+	.strips {
+		position: fixed;
+		top: 0;
+		left: 0;
+		width: 1px;
+		height: var(--pd-banners-h, 0px);
+		visibility: hidden;
+		pointer-events: none;
 	}
 	/* Takes no room until it is given some: the list's gap after it is taken back. */
 	.head {

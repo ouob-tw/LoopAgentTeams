@@ -6,8 +6,8 @@ import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { question, startFixture, type Fixture } from '../harness.ts';
-import { commandTask, listed, parsed, submit, withAgents } from '../task-proposal-fixture.ts';
-import { CHROME, launchChrome, type Browser } from '../browser.ts';
+import { asAgent, commandTask, listed, parsed, submit, withAgents } from '../task-proposal-fixture.ts';
+import { CHROME, launchChrome, WHEEL_WINDOW, type Browser } from '../browser.ts';
 
 let fixture: Fixture;
 let cookie: string;
@@ -264,92 +264,137 @@ test.skipIf(!CHROME)('a question shown alone as its conversation has no record g
 	expect(await detail()).not.toContain(NOT_FOUND);
 }, 30_000);
 
+/** A phone on a board of its own, whose folded pd and proposal strips come and go: a controller with
+ *  a question asked in a message, one asked in none and a DONE report for each of `reports`. */
+async function stripsBoard(minFont: number | null, reports: string[]) {
+	const { board, agents } = await withAgents([{ name: 'zomona', client: 'codex' }], { env: { LAT_BOARD_PD_SECONDS: '1' } });
+	let chrome: Browser | undefined;
+	const close = async () => {
+		await chrome?.close();
+		await board.cleanup();
+	};
+	try {
+		const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+		const luna = board.bound('lat', 'luna', {
+			questions: [
+				question({ id: 'TAG-1', title: '有題號的題目', kind: 'single', options, asked_at: ago(500) }),
+				question({ id: 'UN-1', title: '漏寫題號的題目', kind: 'single', options, asked_at: ago(250), section_sha256: 'b'.repeat(64) })
+			]
+		});
+		const filler = (from: number) => Array.from({ length: 8 }, (_, index) => ({ kind: 'assistant', time: ago(from - index), text: '很長的一段話。'.repeat(60) }));
+		const asked = { kind: 'assistant', time: ago(490), text: '說明。\n\nDECIDE: TAG-1 r1 · 有題號的題目' };
+		// Opened, a report is read and leaves the inbox.
+		const done = reports.map((title, index) => ({ kind: 'assistant', time: ago(300 - index), text: `做完了。\n\nDONE: ${title}` }));
+		mkdirSync(join(board.dir, 'transcripts'), { recursive: true });
+		writeFileSync(
+			join(board.dir, 'transcripts', `${luna.session_id}.jsonl`),
+			[...filler(600), asked, ...filler(400), ...done, ...filler(200)].map((line) => JSON.stringify(line) + '\n').join('')
+		);
+		const report = (tag: 'DECIDE' | 'DONE', summary: string, { text, time }: { text: string; time: string }) =>
+			board.report(luna.session_id, { tag, summary, message: text, time, hcom_name: 'luna', workspace: luna.workspace });
+		report('DECIDE', '有題號的題目', asked);
+		done.forEach((said, index) => report('DONE', reports[index]!, said));
+		board.list([luna]);
+		board.setHcom({ agents: [...agents.map((agent) => listed(agent)), { name: 'luna', session_id: luna.session_id, status: 'listening', launch_context: { pane_id: 'wA:p1' } }] });
+		writeFileSync(
+			join(board.dir, 'herdr.json'),
+			JSON.stringify({
+				agents: [{ agent: 'claude', agent_session: { kind: 'id', value: luna.session_id }, agent_status: 'idle', cwd: luna.workspace, pane_id: 'wA:p1', tab_id: 'wA:t1', workspace_id: 'wA' }],
+				panes: [{ pane_id: 'wA:p1', workspace_id: 'wA', cwd: luna.workspace }],
+				workspaces: [{ workspace_id: 'wA', number: 1, label: 'Alpha' }],
+				tabs: [{ tab_id: 'wA:t1', workspace_id: 'wA', label: 'lat' }]
+			})
+		);
+		const login = await board.login('strips');
+		await board.refresh(login);
+
+		chrome = await launchChrome({ scripts: minFont ? [`localStorage.setItem('lat-board-min-font', '${minFont}')`] : [], args: WHEEL_WINDOW });
+		const { tab } = chrome;
+		const [name, value] = login.split('=');
+		await tab.send('Network.setCookie', { name, value, url: board.url });
+		await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+		const opened = `(document.querySelector('.history .placed [data-opened]') ?? document.querySelector('.history .placed'))`;
+		const strips = `[...document.querySelectorAll('.pd-banner')].filter((strip) => strip.offsetParent)`;
+		return {
+			tab,
+			close,
+			opened,
+			setPd: (waits: boolean) =>
+				writeFileSync(
+					join(board.dir, 'pd.json'),
+					JSON.stringify({ pending: waits ? [{ id: 3, waiting: 30, remaining: 600, caller: 'luna', item: 'item', item_id: 'item-3', fields: ['password'], argv: ['true'], cwd: '/' }] : [] })
+				),
+			async propose(): Promise<string> {
+				const reply = parsed(await submit(board, agents[0]!, commandTask(agents[0]!.folder)));
+				expect(reply).toMatchObject({ ok: true });
+				return reply.id;
+			},
+			withdraw: async (id: string) => expect(parsed(await asAgent(board, agents[0]!, ['--json', 'withdraw', id]))).toMatchObject({ ok: true }),
+			/** Fold a sheet, as 稍後 does. */
+			async fold(sheet: '.pd' | '.tp') {
+				await tab.until(`!!document.querySelector('.inbox ${sheet} button.later')`, `${sheet} open`);
+				await tab.eval(`document.querySelector('.inbox ${sheet} button.later').click()`);
+				await tab.until(`!document.querySelector('.inbox ${sheet} button.later')`, `${sheet} folded`);
+			},
+			async start() {
+				await tab.navigate(`${board.url}/`);
+				await tab.boardStarted();
+			},
+			async open(title: string, way: 'inbox' | 'herdr' = 'inbox') {
+				if (way === 'inbox') {
+					// The board keeps the tab last picked.
+					await tab.eval(`document.querySelector('[data-middle="inbox"]').click()`);
+					const row = `[...document.querySelectorAll('.inbox .row[data-item]')].find((row) => row.innerText.includes('${title}'))`;
+					await tab.until(`!!${row}`, `the row of ${title}`);
+					await tab.eval(`${row}.querySelector('button').click()`);
+				} else {
+					const agent = `document.querySelector('.inbox button.agent[data-agent="${luna.session_id}"]')`;
+					await tab.eval(`document.querySelector('[data-middle="agents"]').click()`);
+					await tab.until(`!!${agent}`, 'the controller on the Herdr tab');
+					await tab.eval(`${agent}.click()`);
+					const bar = `[...document.querySelectorAll('.detail .questions .question')].find((bar) => bar.innerText.includes('${title}'))`;
+					await tab.until(`!!${bar} && !!document.querySelector('.history li.said')`, `the bar of ${title}`);
+					await tab.eval(`${bar}.click()`);
+				}
+				await tab.until(`!document.querySelector('.placeholder') && !!${opened}?.innerText.includes('${title}')`, `${title} placed`);
+				// Past the moment it is kept in place.
+				await new Promise((resolve) => setTimeout(resolve, 2800));
+			},
+			/** Wait for this many strips, and for what follows them to be done. */
+			async shown(count: number) {
+				await tab.until(`${strips}.length === ${count}`, `${count} strips`);
+				await new Promise((resolve) => setTimeout(resolve, 400));
+			},
+			/** Where the opened card starts and the bar with its strips ends. */
+			where: () =>
+				tab.eval<{ top: number; under: number; strips: number; font: string }>(`({
+					top: ${opened}.getBoundingClientRect().top,
+					under: Math.max(document.querySelector('.topbar').getBoundingClientRect().bottom, ...${strips}.map((strip) => strip.getBoundingClientRect().bottom)),
+					strips: ${strips}.length,
+					font: document.documentElement.style.getPropertyValue('--min-font')
+				})`)
+		};
+	} catch (error) {
+		await close();
+		throw error;
+	}
+}
+
 for (const minFont of [null, 24]) {
 	test.skipIf(!CHROME)(`390px, smallest font ${minFont ?? 'not set'}: what is opened from the inbox or the Herdr tab is clear of the folded pd and proposal strips`, async () => {
-		const { board, agents } = await withAgents([{ name: 'zomona', client: 'codex' }], { env: { LAT_BOARD_PD_SECONDS: '1' } });
-		let chrome: Browser | undefined;
+		const phone = await stripsBoard(minFont, ['交付 0', '交付 1', '交付 2']);
 		try {
-			const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
-			const luna = board.bound('lat', 'luna', {
-				questions: [
-					question({ id: 'TAG-1', title: '有題號的題目', kind: 'single', options, asked_at: ago(500) }),
-					question({ id: 'UN-1', title: '漏寫題號的題目', kind: 'single', options, asked_at: ago(250), section_sha256: 'b'.repeat(64) })
-				]
-			});
-			const filler = (from: number) => Array.from({ length: 8 }, (_, index) => ({ kind: 'assistant', time: ago(from - index), text: '很長的一段話。'.repeat(60) }));
-			const asked = { kind: 'assistant', time: ago(490), text: '說明。\n\nDECIDE: TAG-1 r1 · 有題號的題目' };
-			// One report for each count of strips: opened, it is read and leaves the inbox.
-			const done = [0, 1, 2].map((count) => ({ kind: 'assistant', time: ago(300 - count), text: `做完第 ${count} 件。\n\nDONE: 交付 ${count}` }));
-			mkdirSync(join(board.dir, 'transcripts'), { recursive: true });
-			writeFileSync(
-				join(board.dir, 'transcripts', `${luna.session_id}.jsonl`),
-				[...filler(600), asked, ...filler(400), ...done, ...filler(200)].map((line) => JSON.stringify(line) + '\n').join('')
-			);
-			const report = (tag: 'DECIDE' | 'DONE', summary: string, { text, time }: { text: string; time: string }) =>
-				board.report(luna.session_id, { tag, summary, message: text, time, hcom_name: 'luna', workspace: luna.workspace });
-			report('DECIDE', '有題號的題目', asked);
-			done.forEach((said, count) => report('DONE', `交付 ${count}`, said));
-			board.list([luna]);
-			board.setHcom({ agents: [...agents.map((agent) => listed(agent)), { name: 'luna', session_id: luna.session_id, status: 'listening', launch_context: { pane_id: 'wA:p1' } }] });
-			writeFileSync(
-				join(board.dir, 'herdr.json'),
-				JSON.stringify({
-					agents: [{ agent: 'claude', agent_session: { kind: 'id', value: luna.session_id }, agent_status: 'idle', cwd: luna.workspace, pane_id: 'wA:p1', tab_id: 'wA:t1', workspace_id: 'wA' }],
-					panes: [{ pane_id: 'wA:p1', workspace_id: 'wA', cwd: luna.workspace }],
-					workspaces: [{ workspace_id: 'wA', number: 1, label: 'Alpha' }],
-					tabs: [{ tab_id: 'wA:t1', workspace_id: 'wA', label: 'lat' }]
-				})
-			);
-			const login = await board.login('strips');
-			await board.refresh(login);
-
-			chrome = await launchChrome({ scripts: minFont ? [`localStorage.setItem('lat-board-min-font', '${minFont}')`] : [] });
-			const { tab } = chrome;
-			const [name, value] = login.split('=');
-			await tab.send('Network.setCookie', { name, value, url: board.url });
-			await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
 			const problems: string[] = [];
 			for (const count of [0, 1, 2]) {
-				if (count === 1) writeFileSync(join(board.dir, 'pd.json'), JSON.stringify({ pending: [{ id: 3, waiting: 30, remaining: 600, caller: 'luna', item: 'item', item_id: 'item-3', fields: ['password'], argv: ['true'], cwd: '/' }] }));
-				if (count === 2) expect(parsed(await submit(board, agents[0], commandTask(agents[0].folder)))).toMatchObject({ ok: true });
+				if (count === 1) phone.setPd(true);
+				if (count === 2) await phone.propose();
 				// The Herdr tab shows no copy before the card: placed by its scroll margin alone.
 				const ways = [['有題號的題目', 'inbox'], ['漏寫題號的題目', 'inbox'], [`交付 ${count}`, 'inbox'], ['漏寫題號的題目', 'herdr']] as const;
 				for (const [title, way] of ways) {
-					await tab.navigate(`${board.url}/`);
-					await tab.boardStarted();
-					for (const sheet of ['.inbox .pd', '.inbox .tp'].slice(0, count)) {
-						await tab.until(`!!document.querySelector('${sheet} button.later')`, `${sheet} open`);
-						await tab.eval(`document.querySelector('${sheet} button.later').click()`);
-						await tab.until(`!document.querySelector('${sheet} button.later')`, `${sheet} folded`);
-					}
-					if (way === 'inbox') {
-						// The board keeps the tab last picked.
-						await tab.eval(`document.querySelector('[data-middle="inbox"]').click()`);
-						const row = `[...document.querySelectorAll('.inbox .row[data-item]')].find((row) => row.innerText.includes('${title}'))`;
-						await tab.until(`!!${row}`, `the row of ${title}`);
-						await tab.eval(`${row}.querySelector('button').click()`);
-					} else {
-						const agent = `document.querySelector('.inbox button.agent[data-agent="${luna.session_id}"]')`;
-						await tab.eval(`document.querySelector('[data-middle="agents"]').click()`);
-						await tab.until(`!!${agent}`, 'the controller on the Herdr tab');
-						await tab.eval(`${agent}.click()`);
-						const bar = `[...document.querySelectorAll('.detail .questions .question')].find((bar) => bar.innerText.includes('${title}'))`;
-						await tab.until(`!!${bar} && !!document.querySelector('.history li.said')`, `the bar of ${title}`);
-						await tab.eval(`${bar}.click()`);
-					}
-					const opened = `(document.querySelector('.history .placed [data-opened]') ?? document.querySelector('.history .placed'))`;
-					await tab.until(`!document.querySelector('.placeholder') && !!${opened}?.innerText.includes('${title}')`, `${title} placed`);
-					// Past the moment it is kept in place.
-					await new Promise((resolve) => setTimeout(resolve, 2800));
-					const { top, under, strips, font } = await tab.eval<{ top: number; under: number; strips: number; font: string }>(`(() => {
-						const strips = [...document.querySelectorAll('.pd-banner')].filter((strip) => strip.offsetParent);
-						return {
-							top: ${opened}.getBoundingClientRect().top,
-							under: Math.max(document.querySelector('.topbar').getBoundingClientRect().bottom, ...strips.map((strip) => strip.getBoundingClientRect().bottom)),
-							strips: strips.length,
-							font: document.documentElement.style.getPropertyValue('--min-font')
-						};
-					})()`);
+					await phone.start();
+					for (const sheet of (['.pd', '.tp'] as const).slice(0, count)) await phone.fold(sheet);
+					await phone.open(title, way);
+					const { top, under, strips, font } = await phone.where();
 					expect([strips, font]).toEqual([count, minFont ? `${minFont}px` : '']);
 					// Clear of them but for a part of a pixel, and not far below.
 					if (top < under - 1 || top > under + 40) problems.push(`${count} strips, ${title} (${way}): top ${top}, strips end at ${under}`);
@@ -357,8 +402,122 @@ for (const minFont of [null, 24]) {
 			}
 			expect(problems).toEqual([]);
 		} finally {
-			await chrome?.close();
-			await board.cleanup();
+			await phone.close();
+		}
+	}, 120_000);
+
+	test.skipIf(!CHROME)(`390px, smallest font ${minFont ?? 'not set'}: an opened card stays as far below the strips as they come and go, its draft and focus kept`, async () => {
+		const phone = await stripsBoard(minFont, ['交付']);
+		const { tab, opened } = phone;
+		try {
+			const problems: string[] = [];
+			for (const [title, way] of [['漏寫題號的題目', 'inbox'], ['有題號的題目', 'inbox'], ['交付', 'inbox'], ['漏寫題號的題目', 'herdr']] as const) {
+				await phone.start();
+				await phone.open(title, way);
+				await phone.shown(0);
+				const start = await phone.where();
+				const gap = start.top - start.under;
+				// Every scroll the page makes itself: one for each change, none of them taken back.
+				await tab.eval(`(() => {
+					window.moves = [];
+					const scrollBy = window.scrollBy.bind(window);
+					window.scrollBy = (x, y) => { if (Math.abs(y) >= 0.5) window.moves.push(y); scrollBy(x, y); };
+				})()`);
+				const check = async (step: string, moves = 1) => {
+					const { top, under } = await phone.where();
+					const made = await tab.eval<number[]>(`window.moves.splice(0)`);
+					if (made.length > moves) problems.push(`${title} (${way}), ${step}: scrolled by ${made.join(', ')}`);
+					// The first strip covers the bar's border: a pixel less.
+					if (Math.abs(top - under - gap) > 1.5) problems.push(`${title} (${way}), ${step}: ${top - under} below the strips, not ${gap}`);
+				};
+				const note = `${opened}.querySelector('textarea')`;
+				const asks = title !== '交付';
+				const draft = `草稿 ${title} ${way}`;
+				if (asks) {
+					await tab.eval(`${note}.focus({ preventScroll: true })`);
+					await tab.send('Input.insertText', { text: draft });
+				}
+				await phone.shown(0);
+				await check('before any strip');
+				phone.setPd(true);
+				await phone.fold('.pd');
+				await phone.shown(1);
+				await check('pd folded');
+				const proposal = await phone.propose();
+				await phone.fold('.tp');
+				await phone.shown(2);
+				await check('both folded');
+				// Scrolling a little and back, as a finger does, tells what keeps the reading place.
+				await tab.eval(`scrollBy(0, 3)`);
+				await phone.shown(2);
+				await tab.eval(`scrollBy(0, -3)`);
+				await phone.shown(2);
+				await check('both folded, scrolled a little and back', 2);
+				// Decided elsewhere, they go without a click here.
+				if (asks) await tab.eval(`${note}.focus({ preventScroll: true }); window.typedIn = document.activeElement`);
+				phone.setPd(false);
+				await phone.shown(1);
+				await check('pd gone');
+				await phone.withdraw(proposal);
+				await phone.shown(0);
+				await check('both gone');
+				if (asks) {
+					const kept = await tab.eval(`[document.activeElement === window.typedIn, window.typedIn === ${note}, ${note}.value.includes('${draft}')]`);
+					if (JSON.stringify(kept) !== '[true,true,true]') problems.push(`${title} (${way}): focus, box and draft kept: ${JSON.stringify(kept)}`);
+				}
+			}
+			expect(problems).toEqual([]);
+		} finally {
+			await phone.close();
 		}
 	}, 120_000);
 }
+
+test.skipIf(!CHROME)('390px: scrolled away from the opened card, or at the top of the page, the view is not moved as the strips come and go', async () => {
+	const phone = await stripsBoard(null, []);
+	const { tab } = phone;
+	const bothComeAndGo = async (check: (step: string) => Promise<void>) => {
+		phone.setPd(true);
+		await phone.fold('.pd');
+		await phone.shown(1);
+		await check('one strip');
+		const proposal = await phone.propose();
+		await phone.fold('.tp');
+		await phone.shown(2);
+		await check('two strips');
+		phone.setPd(false);
+		await phone.shown(1);
+		await check('one strip again');
+		await phone.withdraw(proposal);
+		await phone.shown(0);
+		await check('no strip again');
+	};
+	try {
+		const problems: string[] = [];
+		await phone.start();
+		await phone.open('漏寫題號的題目');
+		await tab.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 200, y: 500, deltaX: 0, deltaY: 150 });
+		await phone.shown(0);
+		await tab.eval(`window.reading = [...document.querySelectorAll('.history li.said')].find((li) => li.getBoundingClientRect().bottom > 500)`);
+		const reading = () => tab.eval<number>(`window.reading.getBoundingClientRect().top`);
+		const was = await reading();
+		expect((await phone.where()).top).toBeLessThan(0);
+		await bothComeAndGo(async (step) => {
+			const top = await reading();
+			if (Math.abs(top - was) > 1) problems.push(`scrolled away, ${step}: at ${top}, not ${was}`);
+		});
+
+		// At the top, the room the bar keeps moves what follows it, once.
+		await tab.eval(`scrollTo(0, 0)`);
+		await phone.shown(0);
+		const below = () => tab.eval<number>(`document.querySelector('.topbar').nextElementSibling.getBoundingClientRect().top - Math.max(document.querySelector('.topbar').getBoundingClientRect().bottom, ...[...document.querySelectorAll('.pd-banner')].map((strip) => strip.getBoundingClientRect().bottom))`);
+		const gap = await below();
+		await bothComeAndGo(async (step) => {
+			const [now, scrolled] = [await below(), await tab.eval<number>('scrollY')];
+			if (Math.abs(now - gap) > 1.5 || scrolled !== 0) problems.push(`at the top, ${step}: ${now} below the strips, not ${gap}; scrolled ${scrolled}`);
+		});
+		expect(problems).toEqual([]);
+	} finally {
+		await phone.close();
+	}
+}, 90_000);
