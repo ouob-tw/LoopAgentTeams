@@ -1,0 +1,240 @@
+// Composing with an input method in a computer's direct operation on the 終端分頁, in headless Chrome
+// on the built board with fake Herdr and hcom: the text being composed shows at the screen's bottom
+// left, in the text box the input method itself uses, and only text the user chose goes into the pane.
+// `SCREEN_COMPOSE_SHOTS` names a folder to save each step's screenshot in.
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
+import { jsonLines, sleep, startFixture, type Fixture } from '../harness.ts';
+import { launchChrome, type Browser, type Tab } from '../browser.ts';
+
+const SHOTS = process.env.SCREEN_COMPOSE_SHOTS;
+const MOUSE = '--blink-settings=primaryPointerType=4,primaryHoverType=2,availablePointerTypes=4,availableHoverTypes=2';
+const IDS = ['s-plain', 's-other'];
+const pane = (id: string) => `wA:p-${id}`;
+const PANE = pane('s-plain');
+const SCREEN = Array.from({ length: 60 }, (_, row) => `line ${row} of what the agent wrote`).join('\r\n');
+const LONG = 'ㄓㄨㄥㄨㄣˊ選字中的文字很長'.repeat(30);
+
+let fixture: Fixture;
+let cookie: string;
+let browser: Browser | undefined;
+let tab: Tab;
+
+function setHerdr(screen = SCREEN) {
+	const agents = IDS.map((id) => ({ agent: 'claude', agent_session: { kind: 'id', value: id }, agent_status: 'idle', cwd: `/home/someone/projects/${id}`, pane_id: pane(id), tab_id: `wA:t-${id}`, workspace_id: 'wA' }));
+	writeFileSync(
+		join(fixture.dir, 'herdr.json'),
+		JSON.stringify({
+			agents,
+			panes: agents.map(({ pane_id, cwd, tab_id }) => ({ pane_id, workspace_id: 'wA', cwd, tab_id })),
+			workspaces: [{ workspace_id: 'wA', number: 1, label: 'Alpha' }],
+			tabs: agents.map(({ tab_id }) => ({ tab_id, workspace_id: 'wA', label: tab_id })),
+			screens: Object.fromEntries(IDS.map((id) => [pane(id), [screen]]))
+		})
+	);
+}
+const herdrCalls = (): string[][] => jsonLines(join(fixture.dir, 'herdr-calls.jsonl'));
+async function callsReach(count: number) {
+	const deadline = Date.now() + 5_000;
+	while (herdrCalls().length < count && Date.now() < deadline) await sleep(50);
+}
+
+beforeAll(async () => {
+	fixture = await startFixture({ env: { LAT_BOARD_HERDR_TIMEOUT_SECONDS: '2' } });
+	cookie = await fixture.login('screen-compose');
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	for (const id of IDS) writeFileSync(join(fixture.dir, 'transcripts', `${id}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: '改一下這行' }) + '\n');
+	fixture.setHcom({ agents: [] });
+	setHerdr();
+	await fixture.refresh(cookie);
+	if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+}, 30_000);
+afterAll(async () => {
+	await fixture?.cleanup();
+});
+beforeEach(() => {
+	rmSync(join(fixture.dir, 'herdr-calls.jsonl'), { force: true });
+	setHerdr();
+});
+afterEach(async () => {
+	await browser?.close();
+	browser = undefined;
+});
+
+const resize = (width: number, height: number) => tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+/** The page with the 終端分頁 open and direct operation started. */
+async function operate() {
+	browser = await launchChrome({ screen: `document.querySelector('.detail')?.innerText ?? ''`, args: [MOUSE] });
+	tab = browser.tab;
+	const [name, value] = cookie.split('=');
+	await tab.send('Network.setCookie', { name, value, url: fixture.url });
+	await resize(1280, 800);
+	await tab.send('Page.navigate', { url: `${fixture.url}/?agent=s-plain` });
+	await tab.boardStarted();
+	await tab.until(`[...document.querySelectorAll('.detail [role=tab]')].length === 3`, 'the tabs');
+	await tab.eval(`document.querySelector('[data-tab=screen]').click()`);
+	await tab.until(`!!document.querySelector('.screen-panel pre')`, 'the screen');
+	await tab.pointerClick('.screen-panel .box pre');
+	await tab.until(`document.querySelector('.screen-panel .box').classList.contains('direct')`, 'direct operation');
+}
+async function shot(name: string) {
+	if (!SHOTS) return;
+	const { data } = (await tab.send('Page.captureScreenshot', { format: 'png' })) as { data: string };
+	writeFileSync(join(SHOTS, `${name}.png`), Buffer.from(data, 'base64'));
+}
+/** Once the page has drawn what changed. */
+const drawn = () => tab.eval(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`);
+const compose = (text: string) => tab.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+async function key(name: string, code: string, vk: number, text?: string) {
+	await tab.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key: name, code, windowsVirtualKeyCode: vk, ...(text && { text, unmodifiedText: text }) });
+	await tab.send('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code, windowsVirtualKeyCode: vk });
+}
+/** Chrome's background behind text being composed when the input method names none. */
+const MARKED = 'rgb(255, 221, 85)';
+/** How far the text's colour stands out (WCAG contrast) from its box and from `MARKED`, whichever is less. */
+const contrast = () =>
+	tab.eval<number>(`(() => {
+		const style = getComputedStyle(document.querySelector('.screen-panel .box textarea'));
+		const canvas = document.createElement('canvas').getContext('2d');
+		const light = (colour) => {
+			canvas.fillStyle = colour;
+			canvas.fillRect(0, 0, 1, 1);
+			const [r, g, b] = [...canvas.getImageData(0, 0, 1, 1).data].map((part) => (part /= 255) <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4);
+			return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05;
+		};
+		return Math.min(...[style.backgroundColor, '${MARKED}'].map((behind) => { const pair = [light(style.color), light(behind)]; return Math.max(...pair) / Math.min(...pair); }));
+	})()`);
+interface Look { value: string; seen: boolean; font: number; overflow: boolean; fromLeft: number; fromBottom: number; inside: boolean; focused: boolean; layout: number[] }
+/** The text box the input method composes in, against the screen's box, and where the page's parts lie. */
+const look = () =>
+	tab.eval<Look>(`(() => {
+		const box = document.querySelector('.screen-panel .box'), catcher = box.querySelector('textarea');
+		const b = box.getBoundingClientRect(), c = catcher.getBoundingClientRect(), style = getComputedStyle(catcher);
+		return {
+			value: catcher.value,
+			seen: style.opacity === '1' && style.visibility === 'visible' && c.width > 8 && c.height >= parseFloat(style.fontSize),
+			font: parseFloat(style.fontSize),
+			overflow: catcher.scrollWidth > catcher.clientWidth || catcher.scrollHeight > catcher.clientHeight,
+			fromLeft: Math.round(c.left - b.left),
+			fromBottom: Math.round(b.bottom - c.bottom),
+			inside: c.left >= b.left && c.top >= b.top && c.right <= b.right && c.bottom <= b.bottom && c.right <= innerWidth && c.bottom <= innerHeight,
+			focused: document.activeElement === catcher,
+			layout: [box, box.querySelector('pre'), document.querySelector('.dock')].flatMap((part) => { const r = part.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); })
+		};
+	})()`);
+const SEEN = `getComputedStyle(document.querySelector('.screen-panel .box textarea')).opacity === '1'`;
+const HIDDEN = `!(${SEEN}) && document.querySelector('.screen-panel .box textarea').value === ''`;
+
+test('the text being composed shows whole at the bottom left, follows each update, and goes once chosen or cancelled', async () => {
+	await operate();
+	const before = await look();
+	expect(before.seen).toBe(false);
+	await shot('1-before');
+	for (const text of ['ㄋ', 'ㄋㄧˇ', '你ㄏㄠˇ']) {
+		await compose(text);
+		await tab.until(SEEN, 'the text being composed');
+		expect(await look()).toMatchObject({ value: text, seen: true, overflow: false, fromLeft: 0, fromBottom: 0, inside: true, layout: before.layout });
+		await shot(`2-composing-${text.length}`);
+	}
+	expect(herdrCalls()).toEqual([]);
+	await tab.send('Input.insertText', { text: '你好' });
+	await tab.until(HIDDEN, 'nothing left once chosen');
+	expect((await look()).layout).toEqual(before.layout);
+	await callsReach(1);
+	await shot('3-chosen');
+	await compose('ㄅㄨ');
+	await tab.until(SEEN, 'the text being composed');
+	await compose('');
+	await tab.until(HIDDEN, 'nothing left once cancelled');
+	await shot('4-cancelled');
+	await sleep(300);
+	expect(herdrCalls()).toEqual([['pane', 'send-text', PANE, '你好']]);
+});
+
+test('leaving in the middle of a composition leaves no text and sends nothing: a click elsewhere or on the screen, another tab, another agent', async () => {
+	const ways: Record<string, () => Promise<unknown>> = {
+		'a click elsewhere': () => tab.pointerClick('.detail .screen-bar b'),
+		'a click on the screen': () => tab.pointerClick('.screen-panel .box pre'),
+		'another tab': () => tab.pointerClick('.detail [role=tab]:not([data-tab=screen])'),
+		'the tab changed without a click': () => tab.eval(`document.querySelector('.detail [role=tab]:not([data-tab=screen])').click()`),
+		'another agent': () => tab.eval(`document.querySelector('.inbox [data-agent="s-other"]').click()`),
+		'the focus taken away': () => tab.eval(`document.activeElement.blur()`)
+	};
+	for (const [way, leave] of Object.entries(ways)) {
+		await operate();
+		if (way === 'another agent') await tab.until(`(document.querySelector('[data-middle="agents"]').click(), !!document.querySelector('.inbox [data-agent="s-other"]'))`, 'the agent list');
+		if (way === 'another agent') await tab.pointerClick('.screen-panel .box pre');
+		await compose('ㄋㄧˇ');
+		await tab.until(SEEN, `the text being composed before ${way}`);
+		await leave();
+		if (way === 'another agent') await tab.until(`location.search.includes('s-other')`, 'the other agent');
+		await tab.until(`(() => { const catcher = document.querySelector('.screen-panel .box textarea'); return !catcher || (${HIDDEN}); })()`, `nothing left after ${way}`);
+		await sleep(400);
+		expect({ way, calls: herdrCalls() }).toEqual({ way, calls: [] });
+		await browser!.close();
+		browser = undefined;
+	}
+}, 120_000);
+
+test('no key goes while composing; the text chosen goes once, ahead of the keys typed right after it', async () => {
+	await operate();
+	await compose('ㄋㄧˇ');
+	for (const [name, code] of [['Enter', 'Enter'], ['Escape', 'Escape'], ['Backspace', 'Backspace'], ['ArrowDown', 'ArrowDown'], ['ArrowLeft', 'ArrowLeft']]) await key(name, code, 229);
+	await sleep(300);
+	expect(herdrCalls()).toEqual([]);
+	await tab.send('Input.insertText', { text: '你' });
+	await key('a', 'KeyA', 65, 'a');
+	await key('Enter', 'Enter', 13, '\r');
+	await callsReach(3);
+	await sleep(300);
+	expect(herdrCalls()).toEqual([
+		['pane', 'send-text', PANE, '你'],
+		['pane', 'send-text', PANE, 'a'],
+		['pane', 'send-keys', PANE, 'enter']
+	]);
+});
+
+test('a screen update, a slide and a new window size do not cut a composition short, and long text stays on the screen at every font size and theme', async () => {
+	await operate();
+	for (const font of [10, 16, 28]) {
+		for (const theme of ['dark', 'light']) {
+			await tab.eval(`(document.documentElement.style.setProperty('--screen-font', '${font}px'), document.documentElement.dataset.theme = '${theme}')`);
+			for (const [width, height] of [[1280, 800], [800, 600]]) {
+				await resize(width, height);
+				await drawn();
+				const { layout } = await look();
+				for (const [name, text] of [['short', '你ㄏㄠˇ'], ['long', LONG]]) {
+					await compose(text);
+					await tab.until(SEEN, 'the text being composed');
+					const now = await look();
+					expect({ ...now, at: { font, theme, width, name } }).toMatchObject({ font: Math.max(16, font), value: text, seen: true, fromLeft: 0, fromBottom: 0, inside: true, focused: true, layout });
+					expect(await contrast()).toBeGreaterThanOrEqual(4.5);
+					if (name === 'short') expect(now.overflow).toBe(false);
+					await shot(`5-${name}-${font}px-${theme}-${width}`);
+				}
+				await compose('');
+				await tab.until(HIDDEN, 'nothing left once cancelled');
+			}
+		}
+	}
+	await tab.eval(`document.documentElement.style.setProperty('--screen-font', '16px')`);
+	await compose('ㄋㄧˇ');
+	await tab.until(SEEN, 'the text being composed');
+	setHerdr(`${SCREEN}\r\nthe agent wrote more`);
+	await tab.until(`document.querySelector('.screen-panel pre').innerText.includes('the agent wrote more')`, 'the updated screen');
+	const slid = () => tab.eval<number>(`document.querySelector('.screen-panel .scroller').scrollTop`);
+	await tab.eval(`document.querySelector('.screen-panel .scroller').scrollTop = -100`);
+	await drawn();
+	expect(await slid()).toBe(-100);
+	expect(await look()).toMatchObject({ value: 'ㄋㄧˇ', seen: true, fromLeft: 0, fromBottom: 0, inside: true, focused: true });
+	await shot('6-after-update-slide');
+	await resize(1000, 700);
+	await drawn();
+	expect(await look()).toMatchObject({ value: 'ㄋㄧˇ', seen: true, fromLeft: 0, fromBottom: 0, inside: true, focused: true });
+	await shot('7-after-resize');
+	expect(herdrCalls()).toEqual([]);
+	await tab.send('Input.insertText', { text: '你' });
+	await callsReach(1);
+	expect(herdrCalls()).toEqual([['pane', 'send-text', PANE, '你']]);
+}, 90_000);

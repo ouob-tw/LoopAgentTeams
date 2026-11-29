@@ -13,8 +13,10 @@
 	// On a computer a click on the screen starts direct operation: a thin line shows along the top and
 	// the 終端 tab takes the accent colour (the page reads `screenView.direct`), and keys
 	// pressed go into the pane (`pressInput`), Esc too, until a click elsewhere takes the focus away.
-	// The focus goes to a hidden text box, so an input method composes in it; only the text it ends
-	// with is sent. A click that leaves text selected ends it instead, so the text can be copied.
+	// The focus goes to a text box, so an input method composes in it. It shows only while one does,
+	// at the screen's bottom left (Herdr does not tell where the terminal's cursor is), and the input
+	// method places its own window by it. Only the text the user chose is sent, not what leaving cut
+	// short. A click that leaves text selected ends direct operation instead, so the text can be copied.
 	import { page } from '$app/state';
 	import Lock from '@lucide/svelte/icons/lock';
 	import { TEST_DEVICE_NOT_OWNED } from '#lib/board/test-device.ts';
@@ -106,7 +108,7 @@
 		sliding = false;
 		keepWidth();
 	}
-	/** Whether keys pressed now go into the pane: on a computer, the hidden text box took the focus,
+	/** Whether keys pressed now go into the pane: on a computer, the text box took the focus,
 	 *  and it stays in the box (a click inside moves it to the box for a moment). */
 	let direct = $state(false);
 	$effect(() => {
@@ -124,6 +126,8 @@
 		else direct = false;
 	}
 	function keydown(event: KeyboardEvent) {
+		// Before the key, so both arrive in the order typed.
+		sendEnded();
 		if (!direct || event.isComposing || event.keyCode === 229) return;
 		const input = pressInput(event);
 		if (input === null) return;
@@ -131,10 +135,47 @@
 		if (input === 'unsupported') toasts.show('info', KEY_UNSUPPORTED_TEXT);
 		else screenView.press(input);
 	}
+
+	/** How long the text a composition ended with waits for the text box to lose the focus. */
+	const LEAVING_MS = 50;
+	/** Whether an input method is composing in the text box, which then shows. */
+	let composing = $state(false);
+	/** Whether the text box has the focus. */
+	let caught = false;
+	// Leaving in the middle ends a composition as choosing does, and only then takes the focus away:
+	// the text it ended with waits here that long, or until the next key, and leaving drops it.
+	let ended = '';
+	let endedTimer: ReturnType<typeof setTimeout> | undefined;
+	function sendEnded() {
+		clearTimeout(endedTimer);
+		const text = ended;
+		ended = '';
+		if (text) screenView.press({ text });
+	}
 	function composed(event: CompositionEvent) {
-		if (event.data) screenView.press({ text: event.data });
+		composing = false;
+		if (catcher) catcher.value = '';
+		if (!caught) return;
+		clearTimeout(endedTimer);
+		ended += event.data;
+		endedTimer = setTimeout(sendEnded, LEAVING_MS);
+	}
+	function dropComposition() {
+		clearTimeout(endedTimer);
+		ended = '';
+		caught = false;
+		composing = false;
 		if (catcher) catcher.value = '';
 	}
+	// Another agent or tab, or a text box that went away: what was typed was not meant for it.
+	$effect(() => {
+		void [following, directable];
+		return () => {
+			if (!composing && !ended) return;
+			catcher?.blur();
+			dropComposition();
+		};
+	});
 
 	const status = $derived(screenView.agentId !== agentId ? null : screenView.waiting ? 'waiting' : !update ? 'loading' : update.ok ? 'live' : 'failed');
 </script>
@@ -158,6 +199,7 @@
 		<div
 			class="box"
 			class:direct
+			style={colours}
 			bind:this={box}
 			tabindex={directable ? -1 : undefined}
 			onclick={enter}
@@ -170,11 +212,16 @@
 			{#if directable}
 				<textarea
 					class="catcher"
+					class:composing
 					bind:this={catcher}
 					aria-label="直接操作"
 					autocomplete="off"
 					autocapitalize="off"
 					spellcheck="false"
+					onfocus={() => (caught = true)}
+					onblur={dropComposition}
+					oncompositionstart={() => (composing = true)}
+					oncompositionupdate={() => (composing = true)}
 					oncompositionend={composed}
 					oninput={(event) => {
 						if (!(event instanceof InputEvent && event.isComposing)) event.currentTarget.value = '';
@@ -184,7 +231,6 @@
 			{/if}
 			<div
 				class="scroller"
-				style={colours}
 				bind:this={scroller}
 				ontouchstart={() => (sliding = true)}
 				ontouchend={(event) => {
@@ -266,7 +312,7 @@
 	/* Takes the keys, out of sight and taking no room. */
 	.catcher {
 		position: absolute;
-		top: 0;
+		bottom: 0;
 		left: 0;
 		width: 1px;
 		height: 1px;
@@ -277,14 +323,49 @@
 		overflow: hidden;
 		pointer-events: none;
 	}
+	/* Over the screen, as wide as its text up to the screen's width, then on more lines. Clicks go to
+	   the screen under it. */
+	.catcher.composing {
+		box-sizing: border-box;
+		width: auto;
+		max-width: 100%;
+		height: auto;
+		max-height: 100%;
+		padding: 0.2rem 0.5ch;
+		border: 1px solid var(--accent);
+		opacity: 1;
+		overflow: auto;
+		overflow-wrap: anywhere;
+		/* The light theme's colours in both themes: Chrome marks the text yellow when the input method
+		   names no colour of its own, and light text cannot be read on it. */
+		color-scheme: light;
+		background: var(--screen-bg);
+		color: var(--screen-fg);
+		/* Small phonetic marks need more size than the screen's smallest text. */
+		font-size: max(16px, var(--screen-font, 16px));
+		line-height: 1.4;
+		field-sizing: content;
+	}
+	.catcher:focus {
+		outline: none;
+	}
+	@supports not (field-sizing: content) {
+		.catcher.composing {
+			width: 100%;
+			height: 5lh;
+		}
+	}
 	/* Latin monospace fonts first: under the page's zh-Hant, the generic monospace may be a CJK font
-	   that draws box lines and arrows twice as wide, which breaks the terminal's columns. Lines closer
-	   than the board's text, so box lines join. */
+	   that draws box lines and arrows twice as wide, which breaks the terminal's columns. */
+	.catcher,
+	pre {
+		font-family: ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono', 'Roboto Mono', 'Droid Sans Mono', monospace;
+	}
+	/* Lines closer than the board's text, so box lines join. */
 	pre {
 		flex: none;
 		margin: 0;
 		padding: 0.4rem 0.5ch;
-		font-family: ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono', 'Roboto Mono', 'Droid Sans Mono', monospace;
 		font-size: var(--screen-font, 16px);
 		line-height: 1.2;
 		white-space: pre;

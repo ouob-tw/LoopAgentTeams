@@ -63,6 +63,7 @@
         "board/tests/unit/screen-lines.test.ts",
         "board/tests/browser/screen-tab.test.ts",
         "board/tests/browser/screen-direct.test.ts",
+        "board/tests/browser/screen-compose.test.ts",
         "board/tests/browser/screen-layout.test.ts",
         "board/tests/browser/screen-nav-bar.test.ts",
         "board/tests/unit/swipe.test.ts",
