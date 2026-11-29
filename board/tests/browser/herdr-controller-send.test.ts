@@ -850,7 +850,7 @@ for (const width of [1280, 390]) {
 			}
 			await type('第二次');
 			await tab.eval(`(() => { const d = new DataTransfer(); d.items.add(new File(['kept'], 'keep.txt')); document.querySelector(${JSON.stringify(BOX)}).dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); })()`);
-			await tab.until(`document.querySelector('.dock .tray')?.innerText.includes('keep.txt') && !document.querySelector('.dock .tray').innerText.includes('上傳中')`, 'the attachment uploaded');
+			await tab.until(`document.querySelector('.dock .tray')?.innerText.includes('4 B')`, 'the attachment uploaded');
 			await send();
 			await tab.until(`!!document.querySelector(${JSON.stringify(POPUP)})?.innerText.includes('放棄前一次接回')`, 'the offer to give up');
 
