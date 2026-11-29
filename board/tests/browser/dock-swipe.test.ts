@@ -288,6 +288,30 @@ test('long text still scrolls up and down in the box', async () => {
 	}
 }, TEST_MS);
 
+for (const focused of [false, true]) {
+	test(`long text part way down scrolls back when dragged down, ${focused ? 'the focus in the box' : 'no focus'}`, async () => {
+		await visit(WHEEL_WINDOW);
+		await fill(LONG, focused);
+		// Part way down before the finger goes down; from then on only the drag moves it.
+		const from = await tab.eval<number>(`new Promise((done) => {
+			const box = document.querySelector('.dock textarea');
+			box.scrollTop = 300;
+			requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => done(box.scrollTop), 200)));
+		})`);
+		expect(from).toBe(300);
+		expect(await boxFocused()).toBe(focused);
+		const start = await box();
+		const finger = { x: start.x, y: start.y - 40 };
+		await watchTouch(finger);
+		await tab.swipe(finger.x, finger.y, 0, { dy: 80, ms: 400 });
+		await tab.until(`document.querySelector('.dock textarea').scrollTop < ${from - 20}`, 'the text to scroll back').catch(async (error) => {
+			throw new Error(`${focused ? 'focused' : 'unfocused'}: ${JSON.stringify(await touchSeen().catch(String))}`, { cause: error });
+		});
+		await settle();
+		expect(await showing()).toBe('bar');
+	}, TEST_MS);
+}
+
 test('while the box has the focus and the keyboard is up its drags are the text\'s; from the rest of the line, or with the keyboard down, a swipe switches', async () => {
 	await visit();
 	const width = await dockWidth();
