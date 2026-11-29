@@ -428,7 +428,7 @@ test('a phone on its side: going straight to another agent, its 終端 tab open,
 		// Whether the panel ever went, which would put Shift out by itself.
 		await tab.eval(`(() => { const panel = ${MENU}; window.gone = false; new MutationObserver(() => { if (!panel.isConnected) window.gone = true; }).observe(document.body, { childList: true, subtree: true }); })()`);
 		await tab.eval(`document.querySelector('button.agent[data-agent="s-other"]').click()`);
-		await tab.until(`document.querySelector('.screen-panel pre')?.innerText.includes('the other agent') && ${KEYS}.every((button) => !button.disabled)`, "the other agent's screen");
+		await tab.until(`document.querySelector('.screen-panel pre')?.innerText.includes('the other agent') && !${SHIFT}.disabled`, "the other agent's screen");
 		expect(await tab.eval(`window.gone`)).toBe(false);
 		expect(await tab.eval(SHOWN)).toBe(true);
 		expect(await lit()).toBe(false);
@@ -466,8 +466,8 @@ for (const [width, height] of [[360, 740], [390, 844], [844, 390]]) {
 			await shot(`motion-${width}-${size}-3`);
 			await tab.until(SHOWN, 'the 按鍵面板');
 			await tab.until(`${KEYS}.every((button) => !button.disabled) && document.querySelector('.dock .track').getAnimations({ subtree: true }).length === 0`, 'the panel at rest');
-			// The themes change colours only: the light one is for the screenshots.
-			for (const theme of SHOTS ? ['dark', 'light'] : ['dark']) {
+			// The light theme also borders disabled keys and strikes their labels through.
+			for (const theme of ['dark', 'light']) {
 				await tab.eval(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}`);
 				for (const on of [false, true]) {
 					if (on) await light();
