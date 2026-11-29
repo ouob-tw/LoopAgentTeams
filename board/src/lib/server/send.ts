@@ -142,13 +142,19 @@ async function attempt(board: Board, controllerId: string, rawText: string) {
 		// A session that rejoined hcom is listed under a new name; the bound one only stands in
 		// when the list has no entry for the session, or cannot be read.
 		// One with a 事件等待 record may have gone or come back since the first list: it is asked again,
-		// for whether to send and under which name.
+		// for whether to send and under which name. A list that cannot be read leaves the name the
+		// board's read just now has for it, or the first list's; without either nothing is sent.
 		const waits = eventRecordNow(board, controllerId) !== null;
 		const now = waits ? await listAgents(board.config) : list;
-		const listed = now.ok ? findAgent(now.agents, controllerId, []) : undefined;
+		const listed = now.ok ? findAgent(now.agents, controllerId, [])?.name : undefined;
+		const known =
+			waits && !now.ok
+				? (await board.sources()).agents.find((agent) => agent.id === controllerId)?.hcomName || (list.ok ? findAgent(list.agents, controllerId, [])?.name : undefined)
+				: listed;
 		if (waits && now.ok && !listed) reason = EVENT_WAIT_REASON;
+		else if (waits && !now.ok && !known) reason = `無法確認主控現在的 HCOM 名稱，沒有送出：${now.reason}`;
 		else {
-			hcomName = listed?.name || hcomName;
+			hcomName = known || hcomName;
 			reason = await inject(board.config, hcomName, text);
 			status = reason ? 502 : 200;
 		}
