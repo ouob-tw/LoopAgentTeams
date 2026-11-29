@@ -235,14 +235,17 @@ export function questionPlace(
 	return reached ? null : undefined;
 }
 
-/** A pd request looked for in its caller's conversation: when it was made and the command it runs. */
+/** A step looked for in a conversation: a pd request in its caller's, when it was made and the
+ *  command it runs, or a task proposal in its proposer's, when the board received it. */
 export interface PdLook {
 	/** The conversation, by the ID its feed is read with: a controller's, or an agent's session. */
 	id: string;
-	/** When the request was made, in ms. */
+	/** When the request or the proposal was made, in ms. */
 	at: number;
-	command: string[];
-	/** Whether pd could not vouch for the caller, so the conversation may not be the right one. */
+	/** The command the pd request runs; null for a task proposal. */
+	command: string[] | null;
+	/** Whether the conversation may not be the right one: pd could not vouch for the caller, or the
+	 *  board knows the proposer by name alone. */
 	unsure: boolean;
 }
 
@@ -266,7 +269,7 @@ const hidden = (item: TranscriptTool) => SHELL_TOOLS.includes(item.name) && (ite
  * `pd run` too, after every one shown as pd. Undefined while the pages loaded do not reach that
  * far back; null once they do and nothing fits.
  */
-export function pdRunPlace(view: TranscriptView, look: Pick<PdLook, 'at' | 'command'>): number | null | undefined {
+export function pdRunPlace(view: TranscriptView, look: { at: number; command: string[] }): number | null | undefined {
 	const near = view.items.filter(
 		(item): item is TranscriptTool =>
 			item.kind === 'tool' && (showsPd(item) || hidden(item)) && !!item.time && Math.abs(Date.parse(item.time) - look.at) <= PD_NEAR_MS
@@ -285,4 +288,50 @@ export function pdRunPlace(view: TranscriptView, look: Pick<PdLook, 'at' | 'comm
 	const first = view.items[0]?.time;
 	if (view.before !== null && !(first && Date.parse(first) < look.at - PD_NEAR_MS)) return undefined;
 	return null;
+}
+
+/** How long after the board received a proposal its sending step may be recorded. */
+export const PROPOSAL_AFTER_MS = 60_000;
+
+/**
+ * Where the step that sent a task proposal is, as pdRunPlace finds a `pd run`: a shell operation
+ * from a few minutes before the board received it, one showing `task-proposal … submit` first, then
+ * one cut off after `task-proposal`, then one whose command is hidden or cut off; the nearest in
+ * time of the best kind. Undefined while the pages loaded do not reach that far back, unless a
+ * shown submit is already in them: an earlier page may hold a better kind than the one found.
+ */
+export function proposalPlace(view: TranscriptView, at: number): number | null | undefined {
+	const rank = (detail: string) => {
+		const cut = detail === '' || detail.endsWith('…');
+		if (detail.includes('task-proposal')) return /\bsubmit\b/.test(detail) ? 0 : cut ? 1 : null;
+		return cut ? 2 : null;
+	};
+	let best: { seq: number; rank: number; distance: number } | null = null;
+	for (const item of view.items) {
+		if (item.kind !== 'tool' || !SHELL_TOOLS.includes(item.name) || !item.time) continue;
+		const after = Date.parse(item.time) - at;
+		const kind = rank(item.detail);
+		if (kind === null || after < -PD_NEAR_MS || after > PROPOSAL_AFTER_MS) continue;
+		const distance = Math.abs(after);
+		if (!best || kind < best.rank || (kind === best.rank && distance < best.distance)) best = { seq: item.seq, rank: kind, distance };
+	}
+	if (best?.rank === 0) return best.seq;
+	const first = view.items[0]?.time;
+	if (view.before !== null && !(first && Date.parse(first) < at - PD_NEAR_MS)) return undefined;
+	return best?.seq ?? null;
+}
+
+/** Where a look's step is: a `pd run`, or a proposal's sending. */
+export const stepPlace = (view: TranscriptView, look: Pick<PdLook, 'at' | 'command'>) =>
+	look.command === null ? proposalPlace(view, look.at) : pdRunPlace(view, { at: look.at, command: look.command });
+
+/** The notice for a look whose step was not found; `unreadable` when an earlier part could not be read. */
+export function stepMissText(look: Pick<PdLook, 'command' | 'unsure'>, unreadable: boolean): string {
+	const minutes = PD_NEAR_MS / 60_000;
+	if (look.command === null) {
+		const why = unreadable ? '更早的對話讀不到' : `這份對話在提案送出前 ${minutes} 分鐘內沒有送出提案的步驟`;
+		return `找不到送出提案的那一步：${why}${look.unsure ? '；看板認不出提案者是哪一段對話，可能開錯了' : ''}。先顯示最新的部分。`;
+	}
+	const why = unreadable ? '更早的對話讀不到' : `這份對話在請求送出前後 ${minutes} 分鐘內沒有執行 pd 的步驟`;
+	return `找不到這次 pd 請求的那一步：${why}${look.unsure ? '；pd 也沒查證呼叫者，可能開錯了對話' : ''}。先顯示最新的部分。`;
 }

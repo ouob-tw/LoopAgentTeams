@@ -1,6 +1,6 @@
-// A pd request the user asked to see in its caller's conversation (the pd window's 查看對話): the
-// page opens the conversation, whose transcript finds the request's `pd run`, scrolls to it and
-// marks it, then lets the request go.
+// A step the user asked to see in a conversation: a pd request in its caller's (the pd window's
+// 查看對話), or a task proposal in its proposer's (the 任務提案 window). The page opens the
+// conversation, whose transcript finds the step, scrolls to it and marks it, then lets it go.
 import type { PdLook } from './transcript.ts';
 
 class PdLooking {

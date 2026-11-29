@@ -5,6 +5,7 @@
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
 	import X from '@lucide/svelte/icons/x';
 	import { toasts, type ToastKind } from '#lib/board/toasts.svelte.ts';
+	import CountdownClose from './CountdownClose.svelte';
 
 	let { standing = [] }: { standing?: { kind: ToastKind; text: string }[] } = $props();
 
@@ -27,11 +28,15 @@
 		</div>
 	{/each}
 	{#each toasts.list as toast (toast.id)}
-		<div class="toast" data-kind={toast.kind} role={toast.kind === 'failed' ? 'alert' : 'status'}>
+		<div class="toast" class:counting={toast.until !== undefined} data-kind={toast.kind} role={toast.kind === 'failed' ? 'alert' : 'status'}>
 			<!-- A failure leads with a circled "!", not an "✗" that reads as a second close. -->
 			{#if toast.kind === 'failed'}<span class="lead" aria-hidden="true"><CircleAlert size="1.15em" /></span>{/if}
 			<p>{toast.kind === 'ok' ? '✓ ' : ''}{toast.text}</p>
-			<button aria-label="關閉" title="關閉" onclick={() => toasts.close(toast.id)}><X size="1em" /></button>
+			{#if toast.until !== undefined}
+				<CountdownClose until={toast.until} onclick={() => toasts.close(toast.id)} />
+			{:else}
+				<button aria-label="關閉" title="關閉" onclick={() => toasts.close(toast.id)}><X size="1em" /></button>
+			{/if}
 		</div>
 	{/each}
 </div>
@@ -61,6 +66,11 @@
 		box-shadow: 0 4px 16px rgb(0 0 0 / 0.35);
 		pointer-events: auto;
 	}
+	.toast.counting {
+		align-items: center;
+		padding-block: 0.3rem;
+		padding-right: 0.3rem;
+	}
 	.toast[data-kind='ok'] {
 		border-left-color: var(--ok);
 	}
@@ -85,7 +95,7 @@
 		font-size: max(0.85rem, var(--min-font, 0px));
 		color: var(--danger);
 	}
-	button {
+	.toast > button {
 		display: flex;
 		flex: none;
 		padding: 0.2rem;

@@ -9,11 +9,11 @@
 // set, each state is saved as a frame, light and dark.
 import { afterEach, expect, test } from 'bun:test';
 import { join } from 'node:path';
-import { rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { sleep, type Fixture } from '../harness.ts';
-import { BOARD_STARTED, CHROME, holdRequests, launchChrome, shot, type Browser, type Tab } from '../browser.ts';
+import { BOARD_STARTED, CHROME, holdRequests, launchChrome, shot, TEST_MS, type Browser, type Tab } from '../browser.ts';
 import { httpsProxy, PROXY_CHROME_ARGS } from '../https-proxy.ts';
-import { agentTask, commandTask, parsed, submit, withAgents, type AgentDouble } from '../task-proposal-fixture.ts';
+import { agentTask, commandTask, listed, parsed, submit, withAgents, type AgentDouble } from '../task-proposal-fixture.ts';
 import { proposal as eventProposal } from '../event-task-fixture.ts';
 
 const SIZES = [
@@ -232,6 +232,22 @@ for (const size of SIZES) {
 		expect(await tab.eval(LAYOUT)).toEqual([]);
 		await frames(`${size.width}-3-approved`);
 
+		// 打開任務, pressed while the card counts down: the task page names where it came from.
+		await press(`[data-proposal="${grantId}"] button.link`);
+		await tab.until(`document.querySelector('[data-task="proposal-${grantId}"] [data-source]') !== null`, 'the task page');
+		expect(await tab.eval(`document.querySelector('[data-task="proposal-${grantId}"] [data-source]').textContent.trim()`)).toMatch(/^由 grp-vasuno 提出、\d\d\/\d\d \d\d:\d\d 以 passkey 核准$/);
+		// Its brief is the board's copy as approved, and says so.
+		await press('.detail .task header button.more');
+		await tab.until(`document.querySelector('.detail .task .approved-copy') !== null`, 'the settings open');
+		expect(await tab.eval(`document.querySelector('.detail .task .approved-copy').textContent`)).toBe('（核准時的版本）');
+		await frames(`${size.width}-5-task-source`);
+
+		// The 已建立任務 card goes by itself; a phone folded the window to open the task.
+		await tab.until(`document.querySelector('section.tp') === null || ${card(grantId)} === null`, 'the approved card gone', 8_000);
+		await tab.eval(`document.querySelector('.proposals-banner')?.offsetParent && document.querySelector('.proposals-banner').click()`);
+		await tab.until(`document.querySelector('section.tp') !== null && ${card(grantId)} === null`, 'the window without it', 8_000);
+
+
 		// 拒絕 with a reason.
 		await press(`[data-proposal="${plainId}"] button.deny`);
 		await tab.until(`${card(plainId)}.querySelector('textarea') !== null`, 'the reason box');
@@ -244,16 +260,6 @@ for (const size of SIZES) {
 		expect(await tab.eval(`document.title`)).toBe('(1) LAT 看板');
 		const rejected = await (await fixture!.fetch(`/api/task-proposals/${plainId}`, { cookie })).json();
 		expect(rejected.result).toMatchObject({ status: 'rejected', reason: '改成每週一次' });
-
-		// 打開任務: the task page names where it came from.
-		await press(`[data-proposal="${grantId}"] button.link`);
-		await tab.until(`document.querySelector('[data-task="proposal-${grantId}"] [data-source]') !== null`, 'the task page');
-		expect(await tab.eval(`document.querySelector('[data-task="proposal-${grantId}"] [data-source]').textContent.trim()`)).toMatch(/^由 grp-vasuno 提出、\d\d\/\d\d \d\d:\d\d 以 passkey 核准$/);
-		// Its brief is the board's copy as approved, and says so.
-		await press('.detail .task header button.more');
-		await tab.until(`document.querySelector('.detail .task .approved-copy') !== null`, 'the settings open');
-		expect(await tab.eval(`document.querySelector('.detail .task .approved-copy').textContent`)).toBe('（核准時的版本）');
-		await frames(`${size.width}-5-task-source`);
 
 		// 稍後 folds it to a badge (a strip under the bar on a phone) that opens it again.
 		if (await tab.eval(`document.querySelector('section.tp') === null`)) {
@@ -348,3 +354,161 @@ test.skipIf(!CHROME)('a test login sees the buttons off with its note; an addres
 	expect(await tab.eval(`document.getElementById('tp-no-passkey').textContent`)).toBe('passkey 只能在 https://lat.ouob.net 用。');
 	await frames('1280-7-test-device');
 });
+
+for (const size of SIZES) {
+	test.skipIf(!CHROME)(`the proposer opens its conversation at the sending step without deciding anything, and 已建立任務 counts down 5 seconds (${size.width})`, async () => {
+		proxy = httpsProxy(() => fixture!.url);
+		const origin = proxy.origin;
+		const started = await withAgents(
+			[
+				{ name: 'vasuno', client: 'claude' },
+				{ name: 'zomona', client: 'codex' },
+				{ name: 'bemita', client: 'claude' },
+				{ name: 'kilora', client: 'claude' }
+			],
+			{ env: { LAT_BOARD_URL: origin, LAT_BOARD_TRUSTED_PROXIES: '127.0.0.1' } },
+			(board) => (fixture = board)
+		);
+		const [vasuno, zomona, bemita, kilora] = started.agents;
+		controller(vasuno);
+		// vasuno is a roster controller, zomona an agent in Herdr, bemita a closed one, kilora none of these.
+		const sessions = join(fixture!.dir, 'transcripts');
+		mkdirSync(sessions, { recursive: true });
+		const talk = (who: AgentDouble, items: Record<string, unknown>[]) =>
+			writeFileSync(join(sessions, `session-${who.name}.jsonl`), items.map((item) => JSON.stringify({ time: new Date(Date.now() - 2_000).toISOString(), ...item }) + '\n').join(''));
+		const ran = (detail: string) => ({ kind: 'tool', name: 'Bash', label: '執行指令', detail, error: false });
+		const filler = Array.from({ length: 40 }, (_, index) => ({ kind: 'assistant', text: `之後的回覆 ${index + 1}` }));
+		talk(vasuno, [{ kind: 'user', text: '幫我登記事件任務' }, ran('uv run --no-project python /x/task-proposal.py submit task.json'), ...filler]);
+		talk(zomona, [{ kind: 'user', text: '查一下' }, ran('ls /home/u'), { kind: 'assistant', text: '看完了' }]);
+		talk(bemita, [{ kind: 'user', text: '每天備份' }, ran('cd …'), { kind: 'assistant', text: '送出了' }]);
+		fixture!.list([{ ...fixture!.bound('lat', vasuno.name), hcom_name: 'grp-vasuno', session_id: 'session-vasuno' }]);
+		const herdr = (...who: AgentDouble[]) => {
+			const place = (each: AgentDouble) => ({ pane_id: `wA:p-${each.name}`, tab_id: `wA:t-${each.name}`, workspace_id: 'wA', cwd: each.folder });
+			writeFileSync(
+				join(fixture!.dir, 'herdr.json'),
+				JSON.stringify({
+					agents: who.map((each) => ({ agent: each.client, agent_session: { kind: 'id', value: `session-${each.name}` }, agent_status: 'idle', ...place(each) })),
+					workspaces: [{ workspace_id: 'wA', number: 1, label: 'Alpha' }],
+					panes: who.map(place),
+					tabs: who.map((each) => ({ tab_id: `wA:t-${each.name}`, workspace_id: 'wA', label: `分頁-${each.name}` }))
+				})
+			);
+		};
+		// The board sees bemita in Herdr before it closes, as the 已關閉 section needs.
+		herdr(zomona, bemita);
+		writeFileSync(join(vasuno.folder, 'brief.md'), BRIEF);
+		const log = join(vasuno.folder, 'suite.log');
+		writeFileSync(log, '');
+		const ids: string[] = [];
+		for (const [who, task] of [
+			[vasuno, eventProposal(vasuno.folder, { type: 'log', path: log, text: 'DONE' }, { name: '測試跑完後收尾' })],
+			[zomona, commandTask(zomona.folder)],
+			[bemita, commandTask(bemita.folder, { name: '每晚清暫存' })],
+			[kilora, commandTask(kilora.folder, { name: '找不到提案者' })]
+		] as const) {
+			const reply = parsed(await submit(fixture!, who, task));
+			expect(reply).toMatchObject({ ok: true, status: 'pending' });
+			ids.push(reply.id);
+			await sleep(20);
+		}
+		const [eventId, zomonaId, bemitaId, kiloraId] = ids;
+		const cookie = await fixture!.login(`proposal-look-${size.width}`);
+		await fixture!.refresh(cookie);
+		// bemita closed since: gone from Herdr, and hcom stopped it.
+		herdr(zomona);
+		fixture!.setHcom({ agents: [listed(vasuno), listed(zomona)] });
+		writeFileSync(
+			join(fixture!.dir, 'hcom-events.jsonl'),
+			JSON.stringify({ id: 2, instance: 'grp-bemita', type: 'life', ts: new Date().toISOString(), data: { action: 'stopped', by: 'cli', reason: 'killed', snapshot: { name: 'grp-bemita', session_id: 'session-bemita', tool: 'claude', directory: bemita.folder } } }) + '\n'
+		);
+
+		await fixture!.refresh(cookie);
+		await launch(size);
+		const [name, value] = cookie.split('=');
+		await tab.send('Network.setCookie', { name, value, url: origin });
+		await tab.navigate(`${origin}/`);
+		await tab.boardStarted({ started: BOARD_STARTED, what: 'the board' });
+		await registerPasskey();
+		const wide = size.width >= 761;
+		/** The window, opened again where a phone folded it. */
+		const window = async () => {
+			await tab.eval(`document.querySelector('.proposals-banner')?.offsetParent && document.querySelector('.proposals-banner').click()`);
+			await tab.until(`document.querySelector('section.tp') !== null`, 'the window');
+		};
+		await window();
+		await tab.until(`document.querySelectorAll('section.tp [data-proposal]').length === 4`, 'four cards');
+		for (const id of [eventId, zomonaId, bemitaId]) await tab.until(`${card(id)}.querySelector('button.look') !== null`, `the proposer of ${id} to open`);
+		// A proposer the board cannot open is not a button.
+		expect(await tab.eval(`${card(kiloraId)}.querySelector('button.look')`)).toBe(null);
+		expect(await tab.eval(`${card(kiloraId)}.querySelector('.who').innerText`)).toContain('grp-kilora');
+		await tab.until(`${LAYOUT}.length === 0`, 'the window laid out', 3_000).catch(() => {});
+		expect(await tab.eval(LAYOUT)).toEqual([]);
+		await frames(`${size.width}-look-1-pending`);
+
+		const HIT = `(() => { const hit = [...document.querySelectorAll('[data-pd-hit]')].find((each) => each.checkVisibility()); if (!hit) return null; const r = hit.getBoundingClientRect(); return { text: hit.textContent, inView: r.top >= 0 && r.bottom <= innerHeight }; })()`;
+		const look = async (id: string) => {
+			await window();
+			await press(`[data-proposal="${id}"] button.look`);
+		};
+		await look(eventId);
+		await tab.until(`location.search.includes('controller=session-vasuno') && ${HIT} !== null`, 'the sending step');
+		await tab.until(`${HIT}?.inView === true`, 'the step in view');
+		expect(await tab.eval(HIT)).toMatchObject({ text: expect.stringContaining('task-proposal.py submit task.json') });
+		expect(await tab.eval(`document.querySelector('section.tp') === null`)).toBe(!wide);
+		await frames(`${size.width}-look-2-step`);
+		// Nothing was decided.
+		expect(await (await fixture!.fetch(`/api/task-proposals/${eventId}`, { cookie })).json()).toMatchObject({ status: 'pending' });
+
+		// Again on the page already open, scrolled away from the step: back to it, not to the page's top.
+		for (let again = 0; again < 2; again++) {
+			await tab.eval(`(() => { scrollTo(0, 0); document.querySelector('.detail').scrollTop = 0; })()`);
+			await tab.until(`${HIT}?.inView === false`, 'scrolled away');
+			await look(eventId);
+			await sleep(700);
+			expect(await tab.eval(HIT)).toMatchObject({ inView: true });
+		}
+
+		// Also from another tab of that page.
+		await tab.eval(`document.querySelector('#tab-screen').click()`);
+		await look(eventId);
+		await tab.until(`document.querySelector('#tab-transcript').getAttribute('aria-selected') === 'true' && ${HIT} !== null`, 'the conversation tab again');
+
+		// No such step: the conversation at its newest part, with why.
+		await look(zomonaId);
+		await tab.until(`location.search.includes('agent=session-zomona') && [...document.querySelectorAll('.toast')].some((toast) => toast.innerText.includes('找不到送出提案的那一步：這份對話在提案送出前 5 分鐘內沒有送出提案的步驟。先顯示最新的部分。'))`, 'the miss');
+		expect(await tab.eval(HIT)).toBe(null);
+		await frames(`${size.width}-look-3-missing`);
+
+		// A closed proposer's conversation still opens, at its hidden command.
+		await look(bemitaId);
+		await tab.until(`location.search.includes('agent=session-bemita') && ${HIT} !== null`, 'the closed agent\'s step');
+		expect(await tab.eval(HIT)).toMatchObject({ text: expect.stringContaining('cd …') });
+
+		// Back to the waiting proposal: it can still be approved.
+		await window();
+		await press(`[data-proposal="${eventId}"] button.approve`);
+		await tab.until(`${card(eventId)}?.dataset.state === 'approved'`, 'the card approved');
+		const shown = Date.now();
+		// A rejected card beside it stays.
+		await press(`[data-proposal="${kiloraId}"] button.deny`);
+		await tab.until(`${card(kiloraId)}.querySelector('button.reject-yes') !== null`, 'the reason box');
+		await press(`[data-proposal="${kiloraId}"] button.reject-yes`);
+		await tab.until(`${card(kiloraId)}?.dataset.state === 'rejected'`, 'the card rejected');
+		expect(await tab.eval(`${card(kiloraId)}.querySelector('.countdown')`)).toBe(null);
+		await tab.eval(`${card(eventId)}.scrollIntoView({ block: 'center', behavior: 'instant' })`);
+		expect(await tab.eval(`${card(eventId)}.querySelector('.countdown .seconds').textContent`)).toMatch(/^[1-5]$/);
+		expect(await tab.eval(LAYOUT)).toEqual([]);
+		// The earlier failure would cover the card in the picture.
+		await tab.eval(`document.querySelector('.toast[data-kind="failed"] button')?.click()`);
+		await frames(`${size.width}-look-4-approved`);
+		// Its proposer opens from here too.
+		await press(`[data-proposal="${eventId}"] button.look`);
+		await tab.until(`location.search.includes('controller=session-vasuno') && ${HIT} !== null`, 'the step from the approved card');
+		await tab.until(`document.querySelector('section.tp') === null || ${card(eventId)} === null`, 'the approved card gone', 8_000);
+		await sleep(Math.max(0, 6_000 - (Date.now() - shown)));
+		await window();
+		expect(await tab.eval(`${card(eventId)}`)).toBe(null);
+		expect(await tab.eval(`${card(kiloraId)}.dataset.state`)).toBe('rejected');
+		expect(tab.errors).toEqual([]);
+	}, TEST_MS * 2);
+}

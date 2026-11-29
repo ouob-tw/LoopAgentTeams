@@ -10,6 +10,7 @@
 	// questions still in the inbox, or answered ones, shows their cards in its place.
 	// Opened from the Herdr tab, the page is also the agent's: its close, and what was done to it
 	// as a last tab. Its permission requests on the board show in its conversation, where they were asked.
+	import { pdLooking } from '#lib/board/pd-look.svelte.ts';
 	import { untrack, type Snippet } from 'svelte';
 	import type { BoardAsk } from '#lib/board/board-asks.ts';
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
@@ -152,6 +153,10 @@
 	$effect.pre(() => {
 		void controller.id;
 		sentLook = null;
+	});
+	// A step to look for in this conversation (pd's or a task proposal's) shows its tab.
+	$effect.pre(() => {
+		if (pdLooking.target?.id === controller.id) tab = 'transcript';
 	});
 	function jump(look: SentLook) {
 		sentLook = look;
