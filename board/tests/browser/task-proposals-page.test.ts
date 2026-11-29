@@ -459,6 +459,15 @@ for (const size of SIZES) {
 		// Nothing was decided.
 		expect(await (await fixture!.fetch(`/api/task-proposals/${eventId}`, { cookie })).json()).toMatchObject({ status: 'pending' });
 
+		// Again on the page already open, scrolled away from the step: back to it, not to the page's top.
+		for (let again = 0; again < 2; again++) {
+			await tab.eval(`(() => { scrollTo(0, 0); document.querySelector('.detail').scrollTop = 0; })()`);
+			await tab.until(`${HIT}?.inView === false`, 'scrolled away');
+			await look(eventId);
+			await sleep(700);
+			expect(await tab.eval(HIT)).toMatchObject({ inView: true });
+		}
+
 		// Also from another tab of that page.
 		await tab.eval(`document.querySelector('#tab-screen').click()`);
 		await look(eventId);
