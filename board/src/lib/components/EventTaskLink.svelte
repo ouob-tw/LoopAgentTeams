@@ -25,13 +25,14 @@
 <style>
 	a {
 		color: var(--accent);
-		font-weight: 700;
 	}
 	@media (max-width: 760px) {
 		a {
 			display: inline-flex;
 			align-items: center;
 			min-height: 44px;
+			/* A finger's size in little more than the room of a line of text. */
+			margin-block: -0.4rem;
 		}
 	}
 </style>

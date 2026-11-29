@@ -20,7 +20,8 @@
         "board/src/lib/server/automation-agent.ts",
         "board/src/lib/server/hcom.ts",
         "board/hooks/task-proposal-acceptor.py",
-        "skills/local/task-proposal/scripts/task-proposal.py"
+        "skills/local/task-proposal/scripts/task-proposal.py",
+        "board/tests/event-away-fixture.ts"
       ],
       "tests": [
         "board/tests/server/event-tasks.test.ts",
@@ -69,6 +70,74 @@
         "board/tests/unit/event-task-view.test.ts",
         "board/tests/unit/navigation.test.ts",
         "board/tests/browser/event-tasks-page.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/event-wait.ts",
+        "board/src/lib/server/model.ts",
+        "board/src/lib/server/send.ts",
+        "board/src/lib/server/wake.ts",
+        "board/src/lib/server/answer.ts",
+        "board/src/lib/server/switch.ts",
+        "board/src/lib/server/agent-switch.ts",
+        "board/src/lib/server/agent-control.ts",
+        "board/src/lib/server/closed-agents.ts",
+        "board/src/lib/server/paused.ts",
+        "board/src/lib/server/automation.ts",
+        "board/src/lib/server/automation-host.ts",
+        "board/src/lib/server/board.ts",
+        "board/src/lib/board/event-tasks.ts",
+        "board/src/lib/board/types.ts",
+        "board/tests/event-task-fixture.ts",
+        "board/tests/event-away-fixture.ts",
+        "board/tests/server/event-wait.test.ts"
+      ],
+      "tests": [
+        "board/tests/server/event-wait.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/model.ts",
+        "board/src/lib/server/inbox-status.ts",
+        "board/src/lib/board/types.ts",
+        "board/src/lib/board/roster.ts",
+        "board/src/lib/board/pending-bars.ts"
+      ],
+      "tests": [
+        "board/tests/unit/controller-status.test.ts",
+        "board/tests/unit/inbox-status.test.ts",
+        "board/tests/unit/roster-split.test.ts",
+        "board/tests/unit/pending-bars.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/components/EventTaskLink.svelte",
+        "board/src/lib/components/EventWaitNote.svelte",
+        "board/src/lib/components/ClosedResume.svelte",
+        "board/src/lib/components/CommandLine.svelte",
+        "board/src/lib/components/ControllerExplain.svelte",
+        "board/src/lib/components/ControllerHeader.svelte",
+        "board/src/lib/components/ControllerInfo.svelte",
+        "board/src/lib/components/ItemContent.svelte",
+        "board/src/lib/components/ModelPicker.svelte",
+        "board/src/lib/components/PendingQuestions.svelte",
+        "board/src/lib/components/RosterCard.svelte",
+        "board/src/lib/components/RosterRail.svelte",
+        "board/src/lib/server/event-wait.ts",
+        "board/src/lib/server/model.ts",
+        "board/src/lib/board/types.ts",
+        "board/src/lib/board/roster.ts",
+        "board/src/lib/board/answering.svelte.ts",
+        "board/src/routes/+page.svelte",
+        "board/tests/event-task-fixture.ts",
+        "board/tests/event-away-fixture.ts",
+        "board/tests/browser/event-wait-page.test.ts"
+      ],
+      "tests": [
+        "board/tests/browser/event-wait-page.test.ts"
       ]
     }
   ]

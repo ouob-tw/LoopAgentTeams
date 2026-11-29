@@ -8,16 +8,12 @@
 </script>
 
 <p role="status" data-note="event-wait">
-	<span>{EVENT_WAIT_REASON}</span>
+	{EVENT_WAIT_REASON}
 	<EventTaskLink {task} text="前往事件任務 ›" />
 </p>
 
 <style>
 	p {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0 0.8rem;
-		align-items: center;
 		margin: 0;
 		font-size: max(1rem, var(--min-font, 0px));
 		line-height: 1.6;

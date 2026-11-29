@@ -50,7 +50,7 @@ import { addHcomDir, withoutPermissionFlags } from '../board/permissions.ts';
 import type { Controller } from '../board/types.ts';
 import { WAKE_UNKNOWN_REASON, type SentWake } from '../board/wake.ts';
 import type { Board } from './board.ts';
-import { eventRecordNow, eventWaitNow } from './event-wait.ts';
+import { eventWaitNow } from './event-wait.ts';
 import { isOwnPane } from './config.ts';
 import { modelLock, readCurrent, readLaunchArgs, readTranscript } from './helper.ts';
 import { hasHoldTerminal, killAgent, listAgents, storedLaunchArgs, type HcomAgent } from './hcom.ts';
@@ -450,15 +450,14 @@ export async function continueSwitch(board: Board, controller: SwitchTarget, ope
  * Resume a stopped switch, after the checks a second wake goes through. A session already
  * running again ends the switch; new settings chosen then start a switch of their own, so the
  * page never takes settings that were not sent for ones that were. Otherwise new settings replace
- * the switch's own before the resume. Without this request's own stop (`stopped`), one that has a
- * 事件等待 record by now was closed for its event task, which brings it back.
+ * the switch's own before the resume. Without this request's own stop (`stopped`), `resume`
+ * leaves one with a 事件等待 record to its event task.
  */
 async function resumeSwitch(board: Board, controller: SwitchTarget, switchId: string, choice: ModelChoice, stopped = false): Promise<Result<SwitchResponse>> {
 	const { stateDir } = board.config;
 	// A relaunch has nothing to resume, and its old session never comes back: none of a resume's checks apply.
 	const relaunched = currentSwitch(board, switchId);
-	const left = () => (!stopped && eventRecordNow(board, controller.id) ? respondLogged(board, switchId, { reason: EVENT_WAIT_REASON, status: 409 }, null) : null);
-	if (relaunched?.relaunch) return left() ?? relaunchSwitch(board, controller, relaunched);
+	if (relaunched?.relaunch) return relaunchSwitch(board, controller, relaunched);
 	const plan = await check(board, controller.id, true).catch((error: Error) => ({ refuse: `寫不進送出紀錄，沒有接回：${error.message}` }));
 	if ('refuse' in plan) {
 		const abandon = 'abandon' in plan ? (plan.abandon ?? null) : null;
@@ -500,9 +499,7 @@ async function resumeSwitch(board: Board, controller: SwitchTarget, switchId: st
 	// Back in the shell the stop left in its tab, in that tab's workspace, while it is still open.
 	const held = await heldPane(board.config, view.holdPane);
 	if (held) wake.holdPane = held.pane;
-	const waits = left();
-	if (waits) return waits;
-	const delivered = await resume(board, controller, wake, held?.workspace ?? (controller.onAgentTab ? controller.agent?.workspace : undefined));
+	const delivered = await resume(board, controller, wake, held?.workspace ?? (controller.onAgentTab ? controller.agent?.workspace : undefined), stopped);
 	let logError = delivered.logError;
 	if (!delivered.logged && !logError) {
 		// The resume did not get as far as hcom: kept in the log so the switch shows why.

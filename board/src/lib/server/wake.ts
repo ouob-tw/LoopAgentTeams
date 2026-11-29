@@ -242,9 +242,9 @@ export async function check(board: Board, controllerId: string, confirm = false)
  * while hcom starts the client, or a result that cannot be written, leaves it open for the next
  * wake to check. Nothing else would stop that wake from resuming the conversation a second time.
  * A controller that wrote its 事件等待 record since the checks (it was found gone, so it has been
- * closed for its event task) is left to the task; a model switch checks this itself.
+ * closed for its event task) is left to the task, unless this request stopped it itself (`stopped`).
  */
-export async function resume(board: Board, controller: Pick<Controller, 'workspace' | 'client'>, entry: SentWake, prefer?: string): Promise<Delivery> {
+export async function resume(board: Board, controller: Pick<Controller, 'workspace' | 'client'>, entry: SentWake, prefer?: string, stopped = false): Promise<Delivery> {
 	const { stateDir } = board.config;
 	entry.route = 'resume';
 	entry.outcome = 'failed';
@@ -262,7 +262,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 	const before = await listHerdrAgents(board.config);
 	const earlier = before.ok ? before.agents.filter((agent) => agent.sessionId === entry.controllerId).map((agent) => agent.pane) : [];
 	if (earlier.length) entry.earlierPanes = earlier;
-	if (!entry.switchId && eventRecordNow(board, entry.controllerId)) {
+	if (!stopped && eventRecordNow(board, entry.controllerId)) {
 		entry.route = null;
 		entry.outcome = 'refused';
 		entry.error = EVENT_WAIT_REASON;
