@@ -84,6 +84,7 @@
 	let agentSending = $state<Record<string, boolean>>({});
 	let sent = $state(0);
 	let optionsOpen = $state(false);
+	let optionsPopup = $state<HTMLElement>();
 	/** The send button's width, kept clear at the right of the box's text. */
 	let sendWidth = $state(0);
 	/** Put away on a phone; the wide layout ignores it. */
@@ -245,6 +246,18 @@
 	// Nothing left behind the button (an `@name` line typed on an agent's page) closes it too.
 	$effect.pre(() => {
 		if (!hasOptions) optionsOpen = false;
+	});
+	// A press anywhere but the pop-up and its button closes it; what was pressed still gets the press.
+	// Decided at the press, before anything is redrawn; the button is looked up then, as a phone's
+	// width rebuilds it.
+	$effect(() => {
+		if (!optionsOpen) return;
+		const outside = (event: PointerEvent) => {
+			const at = event.target as Node;
+			if (!optionsPopup?.contains(at) && !form.querySelector('button.options')?.contains(at)) optionsOpen = false;
+		};
+		addEventListener('pointerdown', outside, true);
+		return () => removeEventListener('pointerdown', outside, true);
 	});
 
 	async function submit() {
@@ -451,7 +464,7 @@
 		<p class="closed-note" role="status">{CLOSED_SEND_TEXT}</p>
 	{/if}
 	{#if optionsOpen && hasOptions}
-		<div class="popup" role="group" aria-label="選項">
+		<div bind:this={optionsPopup} class="popup" role="group" aria-label="選項">
 			{#if permissionAgent}<AgentPermissionModes agent={permissionAgent} />{/if}
 			{#if unattendedOf}
 				{#if permissionAgent}<hr />{/if}

@@ -88,6 +88,20 @@ async function shot(name: string) {
 	writeFileSync(join(SHOTS, `${name}.png`), Buffer.from(data, 'base64'));
 }
 
+/** A press, by mouse or finger, near the top of the screen, above the options pop-up over its lower part. */
+async function pressTopOfScreen(touch = false) {
+	const { x, y, onScreen } = await tab.eval<{ x: number; y: number; onScreen: boolean }>(
+		`(() => { const r = document.querySelector('.screen-panel .box').getBoundingClientRect(); const x = r.x + r.width / 2, y = r.y + 10; return { x, y, onScreen: !!document.elementFromPoint(x, y)?.closest('.screen-panel .box') }; })()`
+	);
+	expect(onScreen).toBe(true);
+	if (touch) {
+		await tab.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+		await tab.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+	} else {
+		for (const type of ['mousePressed', 'mouseReleased']) await tab.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+	}
+}
+
 const MODIFIER = { alt: 1, ctrl: 2, meta: 4, shift: 8 } as const;
 /** One key pressed and let go, as Chrome gets it from the keyboard. */
 async function key(name: string, { code = '', vk = 0, text, modifiers = [] }: { code?: string; vk?: number; text?: string; modifiers?: (keyof typeof MODIFIER)[] } = {}) {
@@ -369,6 +383,26 @@ test('computer: the ⋯ menu has 組合鍵 that go to the pane on screen, also w
 	await callsReach(4);
 	expect(herdrCalls().at(-1)).toEqual(['pane', 'send-text', PANE, '1']);
 	expect(await tab.eval(`document.querySelector('.dock textarea').value`)).toBe('@someone hello');
+});
+
+test('computer: 組合鍵 pressed one after another keep the pop-up open; a press on the screen closes it and starts direct operation', async () => {
+	await visit();
+	await tab.pointerClick('.dock button.options');
+	await tab.until(`!!document.querySelector('.popup [aria-label=組合鍵] button:not([disabled])')`, 'the 組合鍵');
+	for (let i = 1; i <= 3; i++) await tab.pointerClick(`.popup [aria-label=組合鍵] button:nth-of-type(${i})`);
+	await callsReach(3);
+	expect(herdrCalls().map((call) => call.at(-1))).toEqual(['esc', 'ctrl+w', 'ctrl+t']);
+	expect(await tab.eval(`!!document.querySelector('.popup')`)).toBe(true);
+	await pressTopOfScreen();
+	await tab.until(`!document.querySelector('.popup') && document.querySelector('.screen-panel .box').classList.contains('direct')`, 'the pop-up closed and direct operation');
+});
+
+test('phone: a tap on the screen closes the options pop-up', async () => {
+	await visit({ phone: true, width: 390, height: 844 });
+	await tab.pointerClick('.dock button.options');
+	await tab.until(`!!document.querySelector('.popup')`, 'the menu');
+	await pressTopOfScreen(true);
+	await tab.until(`!document.querySelector('.popup')`, 'the menu closed');
 });
 
 test('phone: a tap on the screen starts no direct operation, and the ⋯ menu has no 組合鍵', async () => {
