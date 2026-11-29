@@ -249,14 +249,39 @@ test('attached files stay through a swipe there and back, and a phone held sidew
 	}
 }, TEST_MS);
 
+/** Note where a touch about to start at this point will land, the box as it is, and every pointer, touch and scroll event after. */
+const watchTouch = (finger: { x: number; y: number }) =>
+	tab.eval(`(() => {
+		const name = (node) => node === document ? 'document' : node.tagName + '.' + (node.getAttribute?.('class') ?? '');
+		const look = () => {
+			const box = document.querySelector('.dock textarea');
+			const { x, y, width, height } = box.getBoundingClientRect();
+			const style = getComputedStyle(box);
+			return { rect: { x, y, width, height }, scrollHeight: box.scrollHeight, clientHeight: box.clientHeight, scrollTop: box.scrollTop, font: style.font, lineHeight: style.lineHeight, overflow: style.overflow, touchAction: style.touchAction, window: [innerWidth, innerHeight, devicePixelRatio], view: [visualViewport.height, visualViewport.offsetTop, visualViewport.scale] };
+		};
+		window.touchSeen = { finger: ${JSON.stringify(finger)}, hit: document.elementsFromPoint(${finger.x}, ${finger.y}).slice(0, 4).map(name), before: look(), events: [], look };
+		if (window.watching) return;
+		window.watching = true;
+		for (const type of ['pointerdown', 'pointermove', 'pointercancel', 'pointerup', 'touchstart', 'touchmove', 'touchend', 'touchcancel', 'scroll'])
+			document.addEventListener(type, (event) => {
+				const at = event.touches?.[0] ?? event;
+				window.touchSeen.events.push([type, name(event.target), at.clientX === undefined ? '' : Math.round(at.clientX) + ',' + Math.round(at.clientY)].join(' '));
+			}, { capture: true, passive: true });
+	})()`);
+const touchSeen = () => tab.eval(`(() => { const { look, ...seen } = window.touchSeen; return { ...seen, after: look() }; })()`);
+
 test('long text still scrolls up and down in the box', async () => {
 	await visit();
 	for (const focused of [false, true]) {
 		await fill(LONG, focused);
 		await tab.eval(`document.querySelector('.dock textarea').scrollTop = 0`);
 		const start = await box();
-		await tab.swipe(start.x, start.y + 40, 0, { dy: -80, ms: 400 });
-		await tab.until(`document.querySelector('.dock textarea').scrollTop > 20`, 'the text to scroll');
+		const finger = { x: start.x, y: start.y + 40 };
+		await watchTouch(finger);
+		await tab.swipe(finger.x, finger.y, 0, { dy: -80, ms: 400 });
+		await tab.until(`document.querySelector('.dock textarea').scrollTop > 20`, 'the text to scroll').catch(async (error) => {
+			throw new Error(`${focused ? 'focused' : 'unfocused'}: ${JSON.stringify(await touchSeen())}`, { cause: error });
+		});
 		await settle();
 		expect(await showing()).toBe('bar');
 	}
