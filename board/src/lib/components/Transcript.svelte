@@ -271,8 +271,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	const timed = $derived.by(() => {
 		if (!view || !questionCards) return [];
 		const others = allQuestions.filter((question) => question !== openedQuestion);
-		const found = timedQuestions(view, others, asking, reportAtLastPage);
-		return openedQuestion && place === 'timed' ? [openedQuestion, ...found] : found;
+		const timedOthers = timedQuestions(view, others, asking, reportAtLastPage);
+		return openedQuestion && place === 'timed' ? [openedQuestion, ...timedOthers] : timedOthers;
 	});
 	/** What each text that asked questions says above its tag line, by `seq`; left out when nothing. */
 	const askingNotes = $derived.by(() => {
@@ -857,6 +857,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		{/each}
 	{/if}
 	{#if unplaced && card}
+		<!-- With `onunplaced`, the page shows the question alone instead, and says so. -->
+		{#if target && isQuestion(target) && !onunplaced}<p class="empty">找不到提出這題的原訊息。</p>{/if}
 		<div class="placed">{@render card(placedTranslation)}</div>
 	{/if}
 	{#if view}
@@ -871,15 +873,15 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 						{#if index > 0}
 							<li class="guide"><ArrowUp size="1em" />較新的訊息</li>
 						{/if}
+						<!-- `cards` is one list wherever they go, so what is being typed in one keeps the focus. -->
 						<!-- The opened report is watched too: marked unread on it, it counts again only after leaving the screen.
 						     Question cards shown there are not a report, whatever their message is. -->
+						{@const cards = segment.questions ?? placedQuestions}
 						{@const placedReport = segment.seq === null || (questionCards && placedQuestions.length) ? undefined : reported.get(segment.seq)}
 						<li class="placed" data-seq={segment.seq ?? undefined} data-report-key={placedReport?.key} data-unread={placedReport ? placedReport.readAt === null && !placedReport.archived : undefined}>
-							{#if questionCards && segment.questions}
-								{@render questionCards(segment.questions, undefined)}
-							{:else if questionCards && placedQuestions.length}
+							{#if questionCards && cards.length}
 								{#snippet placedNote()}{@render askingNoteFold(segment.seq!)}{/snippet}
-								{@render questionCards(placedQuestions, segment.seq !== null && askingNotes.has(segment.seq) ? placedNote : undefined)}
+								{@render questionCards(cards, segment.seq !== null && askingNotes.has(segment.seq) ? placedNote : undefined)}
 							{:else}{@render card?.(placedTranslation)}{/if}
 						</li>
 						{#if index < shown.length - 1 || view.before !== null}

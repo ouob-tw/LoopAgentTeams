@@ -765,3 +765,23 @@ for (const width of [1280, 390]) {
 		await tab.until(inOrder, "the same on the controller's page");
 	}, 30_000);
 }
+
+test.skipIf(!CHROME)('a question with neither a message nor a time says so here too, and can be answered', async () => {
+	const nell = fixture.bound('moon', 'nell', {
+		session_id: 's-nell',
+		questions: [question({ id: 'NT-1', title: '沒有時間的題目', kind: 'single', options: OPTIONS, asked_at: null })]
+	});
+	fixture.report('s-nell', { tag: 'NO REPLY', summary: '漏寫題號', message: '漏寫題號。', time: minutesAgo(5), hcom_name: 'nell', workspace: nell.workspace });
+	record('s-nell', [{ kind: 'assistant', minutes: 5, text: '漏寫題號。' }]);
+	fixture.list([lead, sol, nell]);
+	fixture.setHcom({ agents: [...HCOM_AGENTS, hcomAgent('nell', 's-nell')] });
+	setHerdr([...LISTED, 's-nell']);
+	await fixture.refresh(cookie);
+	await visit(390);
+	await openAgent('s-nell');
+	await tab.until(`!!document.querySelector('.detail .questions .question')`, 'its bar');
+	await tab.eval(`document.querySelector('.detail .questions .question').click()`);
+	await tab.until(`document.querySelector('.history > .placed')?.innerText.includes('沒有時間的題目')`, 'its card above the conversation');
+	expect(await tab.eval<string>(`document.querySelector('.history').innerText`)).toContain('找不到提出這題的原訊息');
+	expect(await tab.eval(`!!document.querySelector('.history > .placed form.answer')`)).toBe(true);
+}, 30_000);

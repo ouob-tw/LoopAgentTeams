@@ -600,7 +600,7 @@ test.skipIf(!CHROME)('對話紀錄讀不到的題目: there is no conversation t
 /** Time for the conversation the page watches to have been read once: the
  *  server watches the record only after its first read, so a line written during that read is
  *  seen only at the fallback interval. */
-const LOST_WATCH_READ = 1000;
+const WATCH_READ = 1000;
 
 for (const width of [390, 1400]) {
 	test.skipIf(!CHROME)(`${width}px: a question whose asking message reaches the conversation after its report is found there without reopening it`, async () => {
@@ -614,7 +614,7 @@ for (const width of [390, 1400]) {
 		await tab.eval(click('.inbox', `原訊息晚到的題目 ${width}`));
 		await openedAt(SOL_QUESTION(id), `原訊息晚到的題目 ${width}`);
 		expect(await tab.eval(`${PLACED}.dataset.seq`)).toBeUndefined();
-		await sleep(LOST_WATCH_READ);
+		await sleep(WATCH_READ);
 		appendFileSync(solTranscript(), JSON.stringify({ kind: 'assistant', time: minutesAgo(0), text: message }) + '\n');
 		await tab.until(`${PLACED}?.dataset.seq !== undefined`, 'the card at the message');
 		await placedAt(SOL_QUESTION(id), `原訊息晚到的題目 ${width}`);
@@ -636,7 +636,7 @@ test.skipIf(!CHROME)('phone: a question placed by its time is found at its revis
 
 	// The r2 message reaches the conversation, and only then the board's data has r2.
 	const r2 = `第二版。\n\nDECIDE: ${id} r2 · 第二版 · 回答面板上的題目`;
-	await sleep(LOST_WATCH_READ);
+	await sleep(WATCH_READ);
 	appendFileSync(solTranscript(), JSON.stringify({ kind: 'assistant', time: minutesAgo(0), text: r2 }) + '\n');
 	await sleep(1000);
 	fixture.report(sol.session_id, { tag: 'DECIDE', summary: '第二版', message: r2, time: minutesAgo(0), hcom_name: 'sol', workspace: sol.workspace });
@@ -811,7 +811,7 @@ for (const width of [390, 1400]) {
 		expect(await tab.eval(saidIncludes('DQ-1 r1'))).toBe(true);
 
 		await tab.eval(watchText(`先到的提問 ${width}。`));
-		await sleep(LOST_WATCH_READ);
+		await sleep(WATCH_READ);
 		say(`先到的提問 ${width}。\n\nDECIDE: ${id} r1 · 先到的題目 · 回答面板上的題目`);
 		await tab.until(asking(title), `${title} as its card`);
 		expect(await tab.eval('window.shownAsText')).toBe(false);
@@ -829,7 +829,7 @@ test.skipIf(!CHROME)('phone: a message whose question is not in the inbox stays 
 	await visit(390, `?controller=${sol.session_id}`);
 	await tab.until(`!!document.querySelector('.history .said')`, 'the conversation');
 	const askedAt = minutesAgo(0.1);
-	await sleep(LOST_WATCH_READ);
+	await sleep(WATCH_READ);
 	say(`題目還沒到。\n\nDECIDE: ${id} r1 · 後到的題目 · 回答面板上的題目`);
 	await tab.until(saidIncludes('題目還沒到。'), 'the message as text');
 	await sleep(500);
@@ -861,7 +861,7 @@ test.skipIf(!CHROME)('1400px: opened at a question, its conversation shows the o
 	await fixture.refresh(cookie);
 	await tab.until(`document.querySelector('.detail').innerText.includes(${JSON.stringify(title)})`, `${title} on the page`);
 	await tab.eval(watchText('打開時新問的提問。'));
-	await sleep(LOST_WATCH_READ);
+	await sleep(WATCH_READ);
 	say(`打開時新問的提問。\n\nDECIDE: ${id} r1 · 打開時新問 · 回答面板上的題目`);
 	await tab.until(asking(title), `${title} as its card`);
 	expect(await tab.eval('window.shownAsText')).toBe(false);
@@ -897,7 +897,7 @@ for (const width of [390, 1400]) {
 			};
 			new MutationObserver(seen).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
 		})()`);
-		await sleep(LOST_WATCH_READ);
+		await sleep(WATCH_READ);
 		say(message);
 		await tab.until(`${PLACED}.dataset.seq !== undefined`, 'the card at the message');
 		expect(await tab.eval(saidIncludes(`先打開再到的提問 ${width}。`))).toBe(false);
@@ -923,7 +923,7 @@ test.skipIf(!CHROME)('phone: a question opened before its message, whose turn th
 	await tab.eval(click('.inbox', title));
 	await placedAt(SOL_QUESTION(id), title);
 	// The turn's report reaches the board, its text not the conversation.
-	await sleep(LOST_WATCH_READ);
+	await sleep(WATCH_READ);
 	fixture.report(sol.session_id, { tag: 'DECIDE', summary: '回報先到', message, time: minutesAgo(0), hcom_name: 'sol', workspace: sol.workspace });
 	await fixture.refresh(cookie);
 	// Kept where the message will come for a moment, as it may still reach the conversation.
@@ -950,7 +950,7 @@ test.skipIf(!CHROME)('phone: a question at its message stays there when its turn
 	await visit(390);
 	await tab.eval(click('.inbox', title));
 	await placedAt(SOL_QUESTION(id), title);
-	await sleep(LOST_WATCH_READ);
+	await sleep(WATCH_READ);
 	say(`中途的提問。\n\nDECIDE: ${id} r1 · 中途 · 回答面板上的題目`);
 	await tab.until(`${PLACED}.dataset.seq !== undefined`, 'the card at the message');
 	// The turn goes on and ends with another text, which is its report.

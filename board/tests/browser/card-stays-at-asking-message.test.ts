@@ -2,7 +2,7 @@
 // before the answer, once it is sent, once it is recorded, after a reload, and when later messages
 // name the question again, as a controller's tag line does while it still waits. The pages in a
 // real browser, on the built board with fake data.
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { question, startFixture, type Fixture } from '../harness.ts';
@@ -220,10 +220,14 @@ test.skipIf(!CHROME)('a question opened during its turn, its tag line left out, 
 	await new Promise((resolve) => setTimeout(resolve, 3000));
 	const top = () => evaluate<number>(`${cardOf(key('Q-1'))}.getBoundingClientRect().top`);
 	const was = await top();
+	// The user is typing in it when it goes there.
+	await evaluate(`${cardOf(key('Q-1'))}.querySelector('textarea').focus({ preventScroll: true })`);
+	await evaluate(`window.typedIn = document.activeElement`);
 	fixture.report(controller.session_id, { tag: 'NO REPLY', summary: '漏寫題號', message: '漏寫題號。', hcom_name: 'rana', workspace: controller.workspace, time: minute(6) });
 	await fixture.refresh(cookie);
 	await untilOrder(['漏寫題號。', 'Q-1', '更早的回報。', '之前的話。'], 'the card by its time');
 	expect(Math.abs((await top()) - was)).toBeLessThanOrEqual(1);
+	expect(await evaluate<boolean>(`window.typedIn.matches('textarea') && document.activeElement === window.typedIn`)).toBe(true);
 	expect(await detail()).not.toContain(NOT_FOUND);
 }, 30_000);
 
@@ -246,4 +250,15 @@ test.skipIf(!CHROME)('a question with neither a time nor an asking message is sh
 	await open(`/?item=${encodeURIComponent(key('Q-1'))}`);
 	await until(`document.querySelector('.detail').innerText.includes('${NOT_FOUND}')`, 'the not-found note');
 	expect(await evaluate<boolean>(`!!document.querySelector('.detail form.answer')`)).toBe(true);
+}, 30_000);
+
+test.skipIf(!CHROME)('a question shown alone as its conversation has no record goes into it once the record is there', async () => {
+	const { controller, key } = await untagged('unrecorded', ['Q-1'], []);
+	const file = join(fixture.dir, 'transcripts', `${controller.session_id}.jsonl`);
+	rmSync(file);
+	await open(`/?item=${encodeURIComponent(key('Q-1'))}`);
+	await until(`document.querySelector('.detail').innerText.includes('${NOT_FOUND}')`, 'the not-found note');
+	writeFileSync(file, [said('之前的話。', -1), said('漏寫題號。', 1)].map((line) => JSON.stringify(line) + '\n').join(''));
+	await untilOrder(['漏寫題號。', 'Q-1', '之前的話。'], 'the card by its time');
+	expect(await detail()).not.toContain(NOT_FOUND);
 }, 30_000);
