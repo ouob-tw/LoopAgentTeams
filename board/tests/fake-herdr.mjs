@@ -196,7 +196,7 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		} else if (!plan.screens?.[args[2]] && !plan.paneScroll?.[args[2]]) {
 			stderr += JSON.stringify({ error: { code: 'pane_not_found', message: `pane ${args[2]} not found` }, id: `cli:pane:${args[1]}` });
 			code = 1;
-		} else if (command === 'pane send-keys' && !/^(?:enter|esc|escape|up|down|left|right|tab|shift\+tab|backspace|space|(?:ctrl|alt)\+[a-z])$/.test(args[3])) {
+		} else if (command === 'pane send-keys' && !/^(?:enter|esc|escape|up|down|left|right|tab|shift\+(?:tab|enter|up|down|left|right)|backspace|space|(?:ctrl|alt)\+[a-z])$/.test(args[3])) {
 			stderr += JSON.stringify({ error: { code: 'invalid_key', message: `unsupported key ${args[3]}` }, id: 'cli:request' });
 			code = 1;
 		} else stdout += JSON.stringify({ id: `cli:pane:${args[1]}`, result: { type: 'ok' } });

@@ -1,7 +1,7 @@
 // The numbers of the dock swipe: when a movement is a swipe or a scroll, how far or how fast lets go
 // switch the panel, and that the panel follows the finger one to one.
 import { expect, test } from 'bun:test';
-import { SWIPE, settledPane, swipeDirection, swipeProgress } from '../../src/lib/board/swipe.ts';
+import { KEYBOARD_MIN_PX, SWIPE, keyboardUp, settledPane, swipeDirection, swipeProgress } from '../../src/lib/board/swipe.ts';
 
 test('the numbers are the ones the ticket names', () => {
 	expect(SWIPE.directionPx).toBe(10);
@@ -48,4 +48,17 @@ test('letting go past a quarter of the width, or quickly, switches; otherwise th
 	// The wrong way does nothing, far or fast.
 	expect(settledPane('bar', 300, width, 2)).toBe('bar');
 	expect(settledPane('keys', -300, width, -2)).toBe('keys');
+});
+
+test('the keyboard is up when it covers part of the window, not for a small bar or zooming in', () => {
+	expect(keyboardUp(844, { height: 844, scale: 1 })).toBe(false);
+	expect(keyboardUp(844, { height: 504, scale: 1 })).toBe(true);
+	// Held sideways, where the keyboard is short too.
+	expect(keyboardUp(390, { height: 200, scale: 1 })).toBe(true);
+	// The bar over a physical keyboard.
+	expect(keyboardUp(844, { height: 844 - 55, scale: 1 })).toBe(false);
+	expect(keyboardUp(844, { height: 844 - KEYBOARD_MIN_PX, scale: 1 })).toBe(false);
+	// Zoomed in twice, without and with the keyboard.
+	expect(keyboardUp(844, { height: 422, scale: 2 })).toBe(false);
+	expect(keyboardUp(844, { height: 252, scale: 2 })).toBe(true);
 });

@@ -1,7 +1,7 @@
 // A computer's key presses in direct operation turned into the inputs sent to the pane, and how the
 // operation record names them.
 import { expect, test } from 'bun:test';
-import { countKeys, pressInput, type KeyPress } from '../../src/lib/board/screen.ts';
+import { KEY_PANEL, NAMED_KEY, countKeys, pressInput, shiftInput, type KeyPress } from '../../src/lib/board/screen.ts';
 
 const press = (key: string, more: Partial<KeyPress> = {}): KeyPress => ({ key, code: '', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...more });
 
@@ -48,4 +48,20 @@ test('the operation record names the escape-sequence keys and counts each as one
 		{ kind: 'Delete', count: 2 },
 		{ kind: '文字', count: 2 }
 	]);
+});
+
+test("the 按鍵面板's Shift: Tab, Enter and the arrows have a pair, named in the operation record; no other key has", () => {
+	const keys = [...KEY_PANEL.rows.flat().map((entry) => entry.input), ...Object.values(KEY_PANEL.arrows)];
+	expect(keys.map(shiftInput).filter((pair) => pair !== null)).toEqual([
+		{ key: 'shift+tab' },
+		{ text: '\x1b[13;2u' },
+		{ key: 'shift+up' },
+		{ key: 'shift+left' },
+		{ key: 'shift+down' },
+		{ key: 'shift+right' }
+	]);
+	expect(countKeys(keys.map(shiftInput).filter((pair) => pair !== null)).map(({ kind, count }) => `${kind} ${count}`)).toEqual(['Shift+Tab 1', 'Shift+Enter 1', 'Shift+↑ 1', 'Shift+← 1', 'Shift+↓ 1', 'Shift+→ 1']);
+	for (const key of ['shift+tab', 'shift+up', 'shift+down', 'shift+left', 'shift+right']) expect(NAMED_KEY.test(key)).toBe(true);
+	// Herdr gives some programs a plain Enter for it.
+	for (const key of ['shift+enter', 'shift+esc', 'shift+a', 'shift+', 'shift+ctrl+c']) expect(NAMED_KEY.test(key)).toBe(false);
 });

@@ -66,6 +66,7 @@
 	import UnattendedDrawer from '#lib/components/UnattendedDrawer.svelte';
 	import Toasts from '#lib/components/Toasts.svelte';
 	import DockSwipe from '#lib/components/DockSwipe.svelte';
+	import { keyboardUp } from '#lib/board/swipe.ts';
 	import FlaskConical from '@lucide/svelte/icons/flask-conical';
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
 	import { TEST_DEVICE_RULE } from '#lib/board/test-device.ts';
@@ -361,6 +362,8 @@
 	let folderFocused = $state(false);
 	/** How far the on-screen keyboard reaches over the page; the phone's command line sits above it. */
 	let keyboard = $state(0);
+	/** Whether it is up at all, wherever the visible part of the page has moved to. */
+	let keyboardShown = $state(false);
 	/** A phone's command line, fixed above the keyboard, would cover a box being typed in elsewhere on
 	 *  the page: while one has the focus with the keyboard up the line steps aside, and comes back when
 	 *  the focus leaves the box or the keyboard goes down. */
@@ -391,7 +394,10 @@
 	onMount(() => {
 		const viewport = window.visualViewport;
 		if (!viewport) return;
-		const place = () => (keyboard = Math.max(0, Math.round(window.innerHeight - viewport.height - viewport.offsetTop)));
+		const place = () => {
+			keyboard = Math.max(0, Math.round(window.innerHeight - viewport.height - viewport.offsetTop));
+			keyboardShown = keyboardUp(window.innerHeight, viewport);
+		};
 		viewport.addEventListener('resize', place);
 		viewport.addEventListener('scroll', place);
 		place();
@@ -1036,7 +1042,7 @@
 				standing={board.snapshot.errors.map((error) => ({ kind: 'failed' as const, text: `⚠ ${error}` }))}
 			/>
 			<!-- A controller's page on the Herdr tab is written to as on its information page. -->
-			<DockSwipe>
+			<DockSwipe keyboardUp={keyboardShown}>
 				<CommandLine
 					controllers={herdrControllers}
 					target={controller ?? agentController}

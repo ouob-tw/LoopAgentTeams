@@ -1,14 +1,15 @@
 // The phone's dock while a 終端分頁 is open: a swipe left on the command line brings the 按鍵面板 in
 // its place, a swipe right brings the line back. In a real browser with touch emulated, finger moves
 // sent as touch events: the panel follows one to one, goes past a quarter of the width or a quick
-// flick (the ticket's numbers, also pinned in unit/swipe), a mostly vertical drag does nothing, the box while it has the
-// focus keeps its own drags, a swipe over the screen scrolls it and never switches, the dots show
+// flick (the ticket's numbers, also pinned in unit/swipe), a mostly vertical drag does nothing, the box keeps its own
+// drags while it has the focus and the on-screen keyboard is up (a shrunken visual viewport stands in for
+// one), and only then, whatever text it holds, a swipe over the screen scrolls it and never switches, the dots show
 // the panel that shows. `SCREEN_TAB_SHOTS` names a folder for screenshots.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { sleep, startFixture, type Fixture } from '../harness.ts';
-import { launchChrome, TEST_MS, type Browser, type Tab } from '../browser.ts';
+import { launchChrome, TEST_MS, WHEEL_WINDOW, type Browser, type Tab } from '../browser.ts';
 /** The ticket's numbers, written here as they are: a quarter of the width, 0.3px/ms. */
 const QUARTER = 0.25;
 const FLICK = 0.3;
@@ -50,13 +51,15 @@ afterEach(async () => {
 	browser = undefined;
 });
 
-async function visit() {
-	browser = await launchChrome({ screen: `document.querySelector('.detail')?.innerText ?? ''` });
+async function visit(args: string[] = []) {
+	browser = await launchChrome({ screen: `document.querySelector('.detail')?.innerText ?? ''`, args });
 	tab = browser.tab;
 	const [name, value] = cookie.split('=');
 	await tab.send('Network.setCookie', { name, value, url: fixture.url });
 	await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
 	await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+	// As the page a phone shows: without it the box is the active element but never matches :focus.
+	await tab.send('Emulation.setFocusEmulationEnabled', { enabled: true });
 	await tab.send('Page.navigate', { url: `${fixture.url}/?agent=s-plain` });
 	// A tap before the page has started does nothing.
 	await tab.started();
@@ -161,24 +164,190 @@ test('a drag that is mostly vertical does nothing, and no key panel appears', as
 	expect(await showing()).toBe('bar');
 }, TEST_MS);
 
-test('while the box has the focus its drags are the text\'s; from the rest of the line, or with no focus, a swipe switches', async () => {
+/** The phone's on-screen keyboard, `px` tall, as the visual viewport shows it (Chrome shows none here); 0 takes it away.
+ *  `pannedTo` is how far the visible part has moved down the page, as iOS moves it to show the box. */
+const keyboard = (px: number, pannedTo = 0) =>
+	tab.eval(`(() => {
+		const proto = VisualViewport.prototype;
+		window.realHeight ??= Object.getOwnPropertyDescriptor(proto, 'height');
+		window.realTop ??= Object.getOwnPropertyDescriptor(proto, 'offsetTop');
+		Object.defineProperty(proto, 'height', ${px} ? { configurable: true, get: () => innerHeight - ${px} } : window.realHeight);
+		Object.defineProperty(proto, 'offsetTop', ${pannedTo} ? { configurable: true, get: () => ${pannedTo} } : window.realTop);
+		visualViewport.dispatchEvent(new Event('resize'));
+		return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))));
+	})()`);
+/** Put this text in the box as typing would, with or without the focus left in it. */
+const fill = (text: string, focused: boolean) =>
+	tab.eval(`(() => {
+		const box = document.querySelector('.dock textarea');
+		box.value = ${JSON.stringify(text)};
+		box.dispatchEvent(new Event('input', { bubbles: true }));
+		box[${JSON.stringify(focused ? 'focus' : 'blur')}]();
+		return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))));
+	})()`);
+const boxValue = () => tab.eval<string>(`document.querySelector('.dock textarea').value`);
+const boxFocused = () => tab.eval<boolean>(`document.activeElement === document.querySelector('.dock textarea')`);
+
+const LONG = Array.from({ length: 30 }, (_, index) => `第 ${index + 1} 行`).join('\n');
+for (const [name, text] of [['no text', ''], ['one line', '跑一下測試'], ['several lines', '一\n二\n三'], ['more than the box shows', LONG]] as const) {
+	for (const focused of [false, true]) {
+		test(`keyboard down, ${name}, ${focused ? 'the focus left in the box' : 'no focus'}: a swipe from the box shows the keys, one back the line, the text kept`, async () => {
+			await visit();
+			const width = await dockWidth();
+			await fill(text, focused);
+			if (text === LONG) expect(await tab.eval(`(() => { const box = document.querySelector('.dock textarea'); return box.scrollHeight > box.clientHeight; })()`)).toBe(true);
+			const start = await box();
+			await tab.eval(`(() => { window.sent = 0; document.querySelector('.dock form').addEventListener('submit', () => window.sent++, true); })()`);
+			const prefix = `box-${name.replaceAll(' ', '-')}-${focused ? 'focused' : 'unfocused'}`;
+			await shot(`${prefix}-1-before`);
+			await tab.swipe(start.x, start.y, -(width / 2), { ms: 400, hold: true });
+			await sleep(100);
+			expect(await offset()).toBeCloseTo(width / 2, 0);
+			await shot(`${prefix}-2-mid`);
+			await tab.liftFinger();
+			await settle();
+			expect(await showing()).toBe('keys');
+			expect(await boxFocused()).toBe(false);
+			await shot(`${prefix}-3-keys`);
+			await tab.swipe(60, start.y, width / 2, { ms: 400 });
+			await settle();
+			expect(await showing()).toBe('bar');
+			// Nothing sent, nothing lost, and no focus, which would bring up the keyboard.
+			expect(await boxValue()).toBe(text);
+			expect(await boxFocused()).toBe(false);
+			expect(await tab.eval<number>('window.sent')).toBe(0);
+			await shot(`${prefix}-4-back`);
+		}, TEST_MS);
+	}
+}
+
+test('attached files stay through a swipe there and back, and a phone held sideways swipes from a box with text too', async () => {
+	await visit();
+	await tab.eval(`(() => {
+		const data = new DataTransfer();
+		data.items.add(new File(['notes'], 'notes.txt'));
+		document.querySelector('.dock textarea').dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+	})()`);
+	await tab.until(`document.querySelector('.dock .tray .name')?.textContent === 'notes.txt'`, 'the attached file');
+	for (const [width, height] of [[390, 844], [844, 390]]) {
+		await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
+		await tab.until(`innerWidth === ${width}`, 'the new size');
+		await fill('跑一下測試', true);
+		const across = await dockWidth();
+		const start = await box();
+		await tab.swipe(start.x, start.y, -across * 0.4, { ms: 400 });
+		await settle();
+		expect(await showing()).toBe('keys');
+		await shot(`attached-${width}-keys`);
+		// The dock does not start at the page's left edge beside the roster.
+		await tab.swipe(start.x - across * 0.2, start.y, across * 0.4, { ms: 400 });
+		await settle();
+		expect(await showing()).toBe('bar');
+		expect(await boxValue()).toBe('跑一下測試');
+		expect(await tab.eval(`document.querySelector('.dock .tray .name')?.textContent`)).toBe('notes.txt');
+		await shot(`attached-${width}-back`);
+	}
+}, TEST_MS);
+
+/** Note where a touch about to start at this point will land, the box as it is, and every pointer, touch and scroll event after. */
+const watchTouch = (finger: { x: number; y: number }) =>
+	tab.eval(`(() => {
+		const name = (node) => node === document ? 'document' : node.tagName + '.' + (node.getAttribute?.('class') ?? '');
+		const look = () => {
+			const box = document.querySelector('.dock textarea');
+			const { x, y, width, height } = box.getBoundingClientRect();
+			const style = getComputedStyle(box);
+			return { rect: { x, y, width, height }, scrollHeight: box.scrollHeight, clientHeight: box.clientHeight, scrollTop: box.scrollTop, font: style.font, lineHeight: style.lineHeight, overflow: style.overflow, touchAction: style.touchAction, window: [innerWidth, innerHeight, devicePixelRatio], view: [visualViewport.height, visualViewport.offsetTop, visualViewport.scale] };
+		};
+		window.touchSeen = { finger: ${JSON.stringify(finger)}, hit: document.elementsFromPoint(${finger.x}, ${finger.y}).slice(0, 4).map(name), before: look(), events: [], look };
+		if (window.watching) return;
+		window.watching = true;
+		for (const type of ['pointerdown', 'pointermove', 'pointercancel', 'pointerup', 'touchstart', 'touchmove', 'touchend', 'touchcancel', 'scroll'])
+			document.addEventListener(type, (event) => {
+				const at = event.touches?.[0] ?? event;
+				window.touchSeen.events.push([type, name(event.target), at.clientX === undefined ? '' : Math.round(at.clientX) + ',' + Math.round(at.clientY)].join(' '));
+			}, { capture: true, passive: true });
+	})()`);
+const touchSeen = () => tab.eval(`(() => { const { look, ...seen } = window.touchSeen; return { ...seen, after: look() }; })()`);
+
+test('long text still scrolls up and down in the box', async () => {
+	// The drag is up and down, low on the set screen: Chrome's own window has to reach it.
+	await visit(WHEEL_WINDOW);
+	for (const focused of [false, true]) {
+		await fill(LONG, focused);
+		await tab.eval(`document.querySelector('.dock textarea').scrollTop = 0`);
+		const start = await box();
+		const finger = { x: start.x, y: start.y + 40 };
+		await watchTouch(finger);
+		await tab.swipe(finger.x, finger.y, 0, { dy: -80, ms: 400 });
+		await tab.until(`document.querySelector('.dock textarea').scrollTop > 20`, 'the text to scroll').catch(async (error) => {
+			throw new Error(`${focused ? 'focused' : 'unfocused'}: ${JSON.stringify(await touchSeen().catch(String))}`, { cause: error });
+		});
+		await settle();
+		expect(await showing()).toBe('bar');
+	}
+}, TEST_MS);
+
+for (const focused of [false, true]) {
+	test(`long text part way down scrolls back when dragged down, ${focused ? 'the focus in the box' : 'no focus'}`, async () => {
+		await visit(WHEEL_WINDOW);
+		await fill(LONG, focused);
+		// Part way down before the finger goes down; from then on only the drag moves it.
+		const from = await tab.eval<number>(`new Promise((done) => {
+			const box = document.querySelector('.dock textarea');
+			box.scrollTop = 300;
+			requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => done(box.scrollTop), 200)));
+		})`);
+		expect(from).toBe(300);
+		expect(await boxFocused()).toBe(focused);
+		const start = await box();
+		const finger = { x: start.x, y: start.y - 40 };
+		await watchTouch(finger);
+		await tab.swipe(finger.x, finger.y, 0, { dy: 80, ms: 400 });
+		await tab.until(`document.querySelector('.dock textarea').scrollTop < ${from - 20}`, 'the text to scroll back').catch(async (error) => {
+			throw new Error(`${focused ? 'focused' : 'unfocused'}: ${JSON.stringify(await touchSeen().catch(String))}`, { cause: error });
+		});
+		await settle();
+		expect(await showing()).toBe('bar');
+	}, TEST_MS);
+}
+
+test('while the box has the focus and the keyboard is up its drags are the text\'s; from the rest of the line, or with the keyboard down, a swipe switches', async () => {
 	await visit();
 	const width = await dockWidth();
-	const start = await box();
-	await tab.eval(`document.querySelector('.dock textarea').focus()`);
-	await tab.swipe(start.x, start.y, -(width / 2), { ms: 400 });
-	await settle();
-	expect(await showing()).toBe('bar');
-	expect(await tab.eval(`document.activeElement === document.querySelector('.dock textarea')`)).toBe(true);
+	// The second keyboard is one iOS has moved the visible part down for, all the way to the page's bottom.
+	for (const pannedTo of [0, 340]) {
+		for (const text of ['', '跑一下測試', LONG]) {
+			await fill(text, true);
+			await keyboard(340, pannedTo);
+			const start = await box();
+			expect(await tab.eval(`getComputedStyle(document.querySelector('.dock textarea')).touchAction`)).toBe('auto');
+			for (const dx of [-(width / 2), width / 2]) {
+				await tab.swipe(start.x, start.y, dx * 0.8, { ms: 400 });
+				await settle();
+				expect(await showing()).toBe('bar');
+			}
+			expect(await boxFocused()).toBe(true);
+			expect(await boxValue()).toBe(text);
+			await keyboard(0);
+		}
+	}
 	// Another part of the line still switches, with the keyboard up.
+	await fill('跑一下測試', true);
+	await keyboard(340);
 	const rest = await edge();
 	await tab.swipe(rest.x, rest.y, -(width / 2), { ms: 400 });
 	await settle();
 	expect(await showing()).toBe('keys');
-	await tab.swipe(width / 2, rest.y, width / 2, { ms: 400 });
+	await keyboard(0);
+	await tab.swipe(width / 2, (await edge()).y, width / 2, { ms: 400 });
 	await settle();
-	// With the box unfocused a swipe that starts on it switches.
-	await tab.eval(`document.activeElement.blur()`);
+	// The keyboard put away with the focus still in the box (a phone's back key): a swipe from it switches.
+	await fill('跑一下測試', true);
+	await keyboard(340);
+	await keyboard(0);
+	expect(await boxFocused()).toBe(true);
+	const start = await box();
 	await tab.swipe(start.x, start.y, -(width / 2), { ms: 400 });
 	await settle();
 	expect(await showing()).toBe('keys');
