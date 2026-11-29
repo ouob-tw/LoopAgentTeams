@@ -6,7 +6,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { jsonLines, sleep, startFixture, type Fixture } from '../harness.ts';
-import { launchChrome, type Browser, type Tab } from '../browser.ts';
+import { launchChrome, TEST_MS, type Browser, type Tab } from '../browser.ts';
 
 const SHOTS = process.env.SCREEN_COMPOSE_SHOTS;
 const MOUSE = '--blink-settings=primaryPointerType=4,primaryHoverType=2,availablePointerTypes=4,availableHoverTypes=2';
@@ -152,30 +152,57 @@ test('the text being composed shows whole at the bottom left, follows each updat
 	expect(herdrCalls()).toEqual([['pane', 'send-text', PANE, '你好']]);
 });
 
-test('leaving in the middle of a composition leaves no text and sends nothing: a click elsewhere or on the screen, another tab, another agent', async () => {
-	const ways: Record<string, () => Promise<unknown>> = {
-		'a click elsewhere': () => tab.pointerClick('.detail .screen-bar b'),
-		'a click on the screen': () => tab.pointerClick('.screen-panel .box pre'),
-		'another tab': () => tab.pointerClick('.detail [role=tab]:not([data-tab=screen])'),
-		'the tab changed without a click': () => tab.eval(`document.querySelector('.detail [role=tab]:not([data-tab=screen])').click()`),
-		'another agent': () => tab.eval(`document.querySelector('.inbox [data-agent="s-other"]').click()`),
-		'the focus taken away': () => tab.eval(`document.activeElement.blur()`)
-	};
-	for (const [way, leave] of Object.entries(ways)) {
-		await operate();
-		if (way === 'another agent') await tab.until(`(document.querySelector('[data-middle="agents"]').click(), !!document.querySelector('.inbox [data-agent="s-other"]'))`, 'the agent list');
-		if (way === 'another agent') await tab.pointerClick('.screen-panel .box pre');
-		await compose('ㄋㄧˇ');
-		await tab.until(SEEN, `the text being composed before ${way}`);
+const LEAVE: Record<string, () => Promise<unknown>> = {
+	'a click elsewhere': () => tab.pointerClick('.detail .screen-bar b'),
+	'a click on the screen': () => tab.pointerClick('.screen-panel .box pre'),
+	'another tab': () => tab.pointerClick('.detail [role=tab]:not([data-tab=screen])'),
+	'the tab changed without a click': () => tab.eval(`document.querySelector('.detail [role=tab]:not([data-tab=screen])').click()`),
+	'another agent': () => tab.eval(`document.querySelector('.inbox [data-agent="s-other"]').click()`),
+	'the focus taken away': () => tab.eval(`document.activeElement.blur()`)
+};
+/** Direct operation with ㄋㄧˇ being composed, and the agent list beside it. */
+async function midway() {
+	await operate();
+	await tab.until(`(document.querySelector('[data-middle="agents"]').click(), !!document.querySelector('.inbox [data-agent="s-other"]'))`, 'the agent list');
+	await tab.pointerClick('.screen-panel .box pre');
+	await compose('ㄋㄧˇ');
+	await tab.until(SEEN, 'the text being composed');
+}
+
+for (const [way, leave] of Object.entries(LEAVE)) {
+	test(`leaving in the middle of a composition leaves no text and sends nothing: ${way}`, async () => {
+		await midway();
 		await leave();
 		if (way === 'another agent') await tab.until(`location.search.includes('s-other')`, 'the other agent');
-		await tab.until(`(() => { const catcher = document.querySelector('.screen-panel .box textarea'); return !catcher || (${HIDDEN}); })()`, `nothing left after ${way}`);
+		await tab.until(`(() => { const catcher = document.querySelector('.screen-panel .box textarea'); return !catcher || (${HIDDEN}); })()`, 'nothing left');
 		await sleep(400);
-		expect({ way, calls: herdrCalls() }).toEqual({ way, calls: [] });
-		await browser!.close();
-		browser = undefined;
+		expect(herdrCalls()).toEqual([]);
+	}, TEST_MS);
+
+	// The same text too: the input method's own choice may be what it already showed.
+	for (const chosen of ['你', 'ㄋㄧˇ']) {
+		test(`text chosen just before leaving still goes, once, to its own agent: ${chosen}, ${way}`, async () => {
+			await midway();
+			await Promise.all([tab.send('Input.insertText', { text: chosen }), leave()]);
+			await callsReach(1);
+			await sleep(300);
+			expect(herdrCalls()).toEqual([['pane', 'send-text', PANE, chosen]]);
+		}, TEST_MS);
 	}
-}, 120_000);
+}
+
+// Chrome on a computer ends the composition before it hands the page the click, which the
+// simulated clicks above do not: the end comes alone, then the focus goes.
+test('a composition ended ahead of the click that leaves sends nothing', async () => {
+	await midway();
+	await tab.eval(`new Promise((done) => {
+		const catcher = document.querySelector('.screen-panel .box textarea');
+		catcher.dispatchEvent(new CompositionEvent('compositionend', { data: 'ㄋㄧˇ', bubbles: true }));
+		setTimeout(() => { catcher.blur(); done(true); });
+	})`);
+	await sleep(400);
+	expect(herdrCalls()).toEqual([]);
+});
 
 test('no key goes while composing; the text chosen goes once, ahead of the keys typed right after it', async () => {
 	await operate();
@@ -183,8 +210,7 @@ test('no key goes while composing; the text chosen goes once, ahead of the keys 
 	for (const [name, code] of [['Enter', 'Enter'], ['Escape', 'Escape'], ['Backspace', 'Backspace'], ['ArrowDown', 'ArrowDown'], ['ArrowLeft', 'ArrowLeft']]) await key(name, code, 229);
 	await sleep(300);
 	expect(herdrCalls()).toEqual([]);
-	await tab.send('Input.insertText', { text: '你' });
-	await key('a', 'KeyA', 65, 'a');
+	await Promise.all([tab.send('Input.insertText', { text: '你' }), key('a', 'KeyA', 65, 'a')]);
 	await key('Enter', 'Enter', 13, '\r');
 	await callsReach(3);
 	await sleep(300);
@@ -210,6 +236,13 @@ test('a screen update, a slide and a new window size do not cut a composition sh
 					const now = await look();
 					expect({ ...now, at: { font, theme, width, name } }).toMatchObject({ font: Math.max(16, font), value: text, seen: true, fromLeft: 0, fromBottom: 0, inside: true, focused: true, layout });
 					expect(await contrast()).toBeGreaterThanOrEqual(4.5);
+					if (name === 'long') {
+						// On several lines, none cut at the side; what is above the top slides off, the end in view.
+						const wrap = await tab.eval<{ lines: number; wide: boolean; below: number }>(`(() => { const c = document.querySelector('.screen-panel .box textarea'); return { lines: c.clientHeight / parseFloat(getComputedStyle(c).lineHeight), wide: c.scrollWidth > c.clientWidth, below: c.scrollHeight - c.clientHeight - c.scrollTop }; })()`);
+						expect(wrap.lines).toBeGreaterThan(3);
+						expect(wrap.wide).toBe(false);
+						expect(wrap.below).toBeLessThan(8);
+					}
 					if (name === 'short') expect(now.overflow).toBe(false);
 					await shot(`5-${name}-${font}px-${theme}-${width}`);
 				}
@@ -224,9 +257,11 @@ test('a screen update, a slide and a new window size do not cut a composition sh
 	setHerdr(`${SCREEN}\r\nthe agent wrote more`);
 	await tab.until(`document.querySelector('.screen-panel pre').innerText.includes('the agent wrote more')`, 'the updated screen');
 	const slid = () => tab.eval<number>(`document.querySelector('.screen-panel .scroller').scrollTop`);
-	await tab.eval(`document.querySelector('.screen-panel .scroller').scrollTop = -100`);
+	const at = await tab.eval<{ x: number; y: number }>(`(() => { const r = document.querySelector('.screen-panel .box').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+	await tab.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...at, deltaX: 0, deltaY: -100 });
+	await tab.until(`document.querySelector('.screen-panel .scroller').scrollTop < 0`, 'the screen slid up');
 	await drawn();
-	expect(await slid()).toBe(-100);
+	expect(await slid()).toBeLessThan(0);
 	expect(await look()).toMatchObject({ value: 'ㄋㄧˇ', seen: true, fromLeft: 0, fromBottom: 0, inside: true, focused: true });
 	await shot('6-after-update-slide');
 	await resize(1000, 700);

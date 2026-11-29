@@ -27,6 +27,7 @@
         "board/tests/browser/screen-tab.test.ts",
         "board/tests/unit/key-press.test.ts",
         "board/tests/browser/screen-direct.test.ts",
+        "board/tests/browser/screen-compose.test.ts",
         "board/tests/browser/screen-layout.test.ts",
         "board/tests/browser/screen-nav-bar.test.ts",
         "board/tests/browser/screen-font.test.ts"

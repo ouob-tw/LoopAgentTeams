@@ -141,9 +141,12 @@
 	/** Whether an input method is composing in the text box, which then shows. */
 	let composing = $state(false);
 	/** Whether the text box has the focus. */
-	let caught = false;
-	// Leaving in the middle ends a composition as choosing does, and only then takes the focus away:
-	// the text it ended with waits here that long, or until the next key, and leaving drops it.
+	let catcherFocused = false;
+	// Choosing updates the composition and ends it in one go (Chrome, even when the text stays the
+	// same): that text goes at once. An end without that update may be the user leaving: Chrome on a
+	// computer ends the composition before the page hears of the click, and the focus goes after. Its
+	// text waits here that long, or until the next key, and leaving drops it.
+	let updatedNow = false;
 	let ended = '';
 	let endedTimer: ReturnType<typeof setTimeout> | undefined;
 	function sendEnded() {
@@ -152,18 +155,24 @@
 		ended = '';
 		if (text) screenView.press({ text });
 	}
+	function compositionUpdated() {
+		composing = true;
+		updatedNow = true;
+		setTimeout(() => (updatedNow = false));
+	}
 	function composed(event: CompositionEvent) {
 		composing = false;
 		if (catcher) catcher.value = '';
-		if (!caught) return;
+		if (!catcherFocused) return;
 		clearTimeout(endedTimer);
 		ended += event.data;
-		endedTimer = setTimeout(sendEnded, LEAVING_MS);
+		if (updatedNow) sendEnded();
+		else endedTimer = setTimeout(sendEnded, LEAVING_MS);
 	}
 	function dropComposition() {
 		clearTimeout(endedTimer);
 		ended = '';
-		caught = false;
+		catcherFocused = false;
 		composing = false;
 		if (catcher) catcher.value = '';
 	}
@@ -218,10 +227,10 @@
 					autocomplete="off"
 					autocapitalize="off"
 					spellcheck="false"
-					onfocus={() => (caught = true)}
+					onfocus={() => (catcherFocused = true)}
 					onblur={dropComposition}
 					oncompositionstart={() => (composing = true)}
-					oncompositionupdate={() => (composing = true)}
+					oncompositionupdate={compositionUpdated}
 					oncompositionend={composed}
 					oninput={(event) => {
 						if (!(event instanceof InputEvent && event.isComposing)) event.currentTarget.value = '';
