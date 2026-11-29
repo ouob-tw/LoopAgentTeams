@@ -56,6 +56,8 @@ for (const width of [260, 390]) {
 			})()`)
 		).toBe(true);
 		await tab().until(`!!document.querySelector('form.answer') || ([...document.querySelectorAll('a,button')].find((element) => element.textContent.includes('作答'))?.click(), false)`, 'the answer form');
+		// The copy of the card shown while its conversation loads has the same form.
+		await tab().until(`!document.querySelector('.placeholder') && !!document.querySelector('form.answer')`, 'the card in its conversation');
 		await tab().eval(`[...document.querySelectorAll('label')].find((label) => label.textContent.trim() === '其他')?.querySelector('input')?.click()`);
 		await tab().until(`!!document.querySelector('textarea[aria-label="其他的內容"]')`, 'the 其他 box');
 		const fit = await tab().eval<{ widths: number[]; low: boolean[]; fits: boolean }>(`(() => {
