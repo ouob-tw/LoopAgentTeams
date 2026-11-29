@@ -124,7 +124,7 @@
 	class:active
 	class:keyboard-up={keyboardUp}
 	class:dragging={dragging !== null}
-	class:keys-seen={dragging !== null || showing === 'keys'}
+	class:keys-seen={progress > 0}
 	style:--across={progress}
 	role="presentation"
 	onpointerdown={pressed}
@@ -215,7 +215,8 @@
 	.keys-pane {
 		display: flex;
 		flex: 1;
-		/* Its height is the command line's, whatever that is: the keys fill it, never grow the dock. */
+		/* What its keys would take never decides its height: they fill the command line's, down to the
+		   least below. */
 		contain: size;
 		--key-h: max(2.2rem, 1.6em);
 		/* Two rows of keys at their least, however short the line is (the wide layout's is one row): the dock

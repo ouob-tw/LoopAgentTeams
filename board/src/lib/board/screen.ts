@@ -117,7 +117,7 @@ export function pressInput(press: KeyPress): KeyInput | 'unsupported' | null {
 	return 'unsupported';
 }
 
-const KEY_LABEL: Record<string, string> = { enter: 'Enter', esc: 'Esc', up: '↑', down: '↓', left: '←', right: '→', tab: 'Tab', 'shift+tab': 'Shift+Tab', 'shift+up': 'Shift+↑', 'shift+down': 'Shift+↓', 'shift+left': 'Shift+←', 'shift+right': 'Shift+→', backspace: 'Backspace', space: 'Space' };
+const KEY_LABEL: Record<string, string> = { enter: 'Enter', esc: 'Esc', up: '↑', down: '↓', left: '←', right: '→', tab: 'Tab', backspace: 'Backspace', space: 'Space' };
 /** Text in the operation record: only that it was text and how many characters, never the text. */
 export const TEXT_KIND = '文字';
 
@@ -128,6 +128,8 @@ export function keyKind(input: KeyInput): string {
 	if ('text' in input) return ESCAPE_NAME.get(input.text) ?? TEXT_KIND;
 	const modified = /^(ctrl|alt)\+([a-z])$/.exec(input.key);
 	if (modified) return `${modified[1] === 'ctrl' ? 'Ctrl' : 'Alt'}+${modified[2].toUpperCase()}`;
+	const shifted = /^shift\+(.+)$/.exec(input.key);
+	if (shifted) return `Shift+${KEY_LABEL[shifted[1]] ?? shifted[1]}`;
 	return KEY_LABEL[input.key] ?? input.key;
 }
 

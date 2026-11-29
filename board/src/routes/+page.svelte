@@ -363,7 +363,7 @@
 	/** How far the on-screen keyboard reaches over the page; the phone's command line sits above it. */
 	let keyboard = $state(0);
 	/** Whether it is up at all, wherever the visible part of the page has moved to. */
-	let typingUp = $state(false);
+	let keyboardShown = $state(false);
 	/** A phone's command line, fixed above the keyboard, would cover a box being typed in elsewhere on
 	 *  the page: while one has the focus with the keyboard up the line steps aside, and comes back when
 	 *  the focus leaves the box or the keyboard goes down. */
@@ -396,7 +396,7 @@
 		if (!viewport) return;
 		const place = () => {
 			keyboard = Math.max(0, Math.round(window.innerHeight - viewport.height - viewport.offsetTop));
-			typingUp = keyboardUp(window.innerHeight, viewport);
+			keyboardShown = keyboardUp(window.innerHeight, viewport);
 		};
 		viewport.addEventListener('resize', place);
 		viewport.addEventListener('scroll', place);
@@ -1042,7 +1042,7 @@
 				standing={board.snapshot.errors.map((error) => ({ kind: 'failed' as const, text: `⚠ ${error}` }))}
 			/>
 			<!-- A controller's page on the Herdr tab is written to as on its information page. -->
-			<DockSwipe keyboardUp={typingUp}>
+			<DockSwipe keyboardUp={keyboardShown}>
 				<CommandLine
 					controllers={herdrControllers}
 					target={controller ?? agentController}

@@ -379,7 +379,7 @@ test('phone: Shift sends nothing itself, goes with the one next key, and is canc
 	}
 }, TEST_MS);
 
-test('phone: Shift goes off on swiping back to the line, on another tab, on another agent, and when the keys are disabled; a failed pair is not sent again', async () => {
+test('phone: Shift goes off on swiping back to the line, on another tab, and when the keys are disabled; a failed pair is not sent again', async () => {
 	await visit({ width: 390, height: 844, phone: true });
 	await openScreen();
 	await openMenu();
@@ -397,11 +397,12 @@ test('phone: Shift goes off on swiping back to the line, on another tab, on anot
 	await openScreen();
 	await openMenu();
 	expect(await lit()).toBe(false);
-	// The pair fails: off, every key disabled, and nothing sent again once the screen is read.
+	// The pair fails: off, and nothing sent again once the screen is read.
 	await light();
-	setHerdr({ fail: { 'pane send-keys': { exit: 1, stderr: JSON.stringify({ error: { code: 'x', message: 'pane is busy' } }) }, 'pane read': { exit: 1, stderr: 'herdr is down' } } });
+	// Only the key fails: were reads failing too, one before the press would disable it.
+	setHerdr({ fail: { 'pane send-keys': { exit: 1, stderr: JSON.stringify({ error: { code: 'x', message: 'pane is busy' } }) } } });
 	await press('↑');
-	await tab.until(`${KEYS}.every((button) => button.disabled) && ${UNLIT}`, 'the keys disabled, Shift off');
+	await tab.until(`document.querySelector('.dock')?.innerText.includes('按鍵可能沒送到，請看畫面確認') && ${UNLIT}`, 'the notice, Shift off');
 	setHerdr();
 	await tab.until(`${KEYS}.every((button) => !button.disabled)`, 'the keys enabled again');
 	expect(await calls(1)).toEqual([['pane', 'send-keys', PANE, 'shift+up']]);
@@ -412,6 +413,29 @@ test('phone: Shift goes off on swiping back to the line, on another tab, on anot
 	setHerdr();
 	await tab.until(`${KEYS}.every((button) => !button.disabled)`, 'the keys enabled again');
 	expect(await lit()).toBe(false);
+}, TEST_MS);
+
+test('a phone on its side: going straight to another agent, its 終端 tab open, puts Shift out', async () => {
+	const both = ['s-plain', 's-other'];
+	setHerdr({ screens: { [PANE]: [SCREEN], 'wA:p-s-other': ['$ the other agent'] } }, both);
+	await fixture.refresh(cookie);
+	try {
+		await visit({ width: 844, height: 390, phone: true });
+		await openScreen();
+		await openMenu();
+		await tab.until(`${KEYS}.every((button) => !button.disabled)`, 'the keys enabled');
+		await light();
+		// Whether the panel ever went, which would put Shift out by itself.
+		await tab.eval(`(() => { const panel = ${MENU}; window.gone = false; new MutationObserver(() => { if (!panel.isConnected) window.gone = true; }).observe(document.body, { childList: true, subtree: true }); })()`);
+		await tab.eval(`document.querySelector('button.agent[data-agent="s-other"]').click()`);
+		await tab.until(`document.querySelector('.screen-panel pre')?.innerText.includes('the other agent') && ${KEYS}.every((button) => !button.disabled)`, "the other agent's screen");
+		expect(await tab.eval(`window.gone`)).toBe(false);
+		expect(await tab.eval(SHOWN)).toBe(true);
+		expect(await lit()).toBe(false);
+	} finally {
+		setHerdr();
+		await fixture.refresh(cookie);
+	}
 }, TEST_MS);
 
 for (const [width, height] of [[360, 740], [390, 844], [844, 390]]) {
@@ -442,7 +466,8 @@ for (const [width, height] of [[360, 740], [390, 844], [844, 390]]) {
 			await shot(`motion-${width}-${size}-3`);
 			await tab.until(SHOWN, 'the 按鍵面板');
 			await tab.until(`${KEYS}.every((button) => !button.disabled) && document.querySelector('.dock .track').getAnimations({ subtree: true }).length === 0`, 'the panel at rest');
-			for (const theme of ['dark', 'light']) {
+			// The themes change colours only: the light one is for the screenshots.
+			for (const theme of SHOTS ? ['dark', 'light'] : ['dark']) {
 				await tab.eval(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}`);
 				for (const on of [false, true]) {
 					if (on) await light();
