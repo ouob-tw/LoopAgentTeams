@@ -121,42 +121,67 @@ async function tapBar() {
 	await tab.swipe(bar.x, bar.y, 0, { steps: 1, ms: 50 });
 }
 /** From now on every rendering step with the list open adds a layout read to `window.__reads`: the list's
- *  right edge and the bar's left edge, read in a task of its own after the step. These are not pictures of what
- *  was painted. `late` says the next step had begun by then. In the first such step `opening` runs inside it
- *  and `after` follows its read. */
+ *  right edge and the bar's left edge, read inside that step just before paint. They are layout values, not
+ *  pictures of what was painted. A probe resized in each step's requestAnimationFrame makes a ResizeObserver
+ *  call back in that step; made after the page's own observers, it is called after the component has applied
+ *  its width. `window.__calls` keeps the step of every call. In the first step with the list `opening` runs
+ *  before the read and `after` follows it. */
 const recordReads = (opening = '', after = '') => `(() => {
 	const list = document.querySelector('${BLOCK}');
 	const bar = document.querySelector('${BAR}');
-	const run = (window.__run = {});
+	window.__stop?.();
+	const probe = document.createElement('div');
+	probe.style.cssText = 'position: fixed; left: 0; top: 0; width: 1px; height: 1px; visibility: hidden; pointer-events: none';
+	document.body.append(probe);
+	window.__steps = 0;
+	window.__calls = [];
 	window.__reads = [];
-	let steps = 0;
+	window.__errors = [];
+	const failed = (event) => window.__errors.push(event.message);
+	addEventListener('error', failed);
 	let opened = false;
-	const look = () => {
-		if (window.__run !== run) return;
-		const step = ++steps;
-		requestAnimationFrame(look);
+	const observer = new ResizeObserver(() => {
+		window.__calls.push(window.__steps);
 		if (getComputedStyle(list).display === 'none') return;
 		const first = !opened;
 		opened = true;
 		if (first) { ${opening} }
-		// Ahead of timers, so that a busy host runs it before the next step.
-		scheduler.postTask(() => {
-			if (window.__run !== run) return;
-			window.__reads.push({ listRight: list.getBoundingClientRect().right, barLeft: bar.getBoundingClientRect().left, late: steps !== step });
-			if (first) { ${after} }
-		}, { priority: 'user-blocking' });
+		window.__reads.push({ step: window.__steps, held: !window.__resumed, listRight: list.getBoundingClientRect().right, barLeft: bar.getBoundingClientRect().left });
+		if (first) { ${after} }
+	});
+	observer.observe(probe);
+	let next = requestAnimationFrame(function step() {
+		probe.style.width = (++window.__steps % 2) + 1 + 'px';
+		next = requestAnimationFrame(step);
+	});
+	window.__stop = () => {
+		cancelAnimationFrame(next);
+		observer.disconnect();
+		removeEventListener('error', failed);
+		probe.remove();
 	};
-	requestAnimationFrame(look);
 })()`;
-interface Edges {
+interface Read {
+	step: number;
+	/** Whether the script had yet to be stopped and go on (only `watchOpening` ends this). */
+	held: boolean;
 	listRight: number;
 	barLeft: number;
-	late: boolean;
 }
-/** The first layout read with the list open since `recordReads`. */
+/** The reads since `recordReads`, once there are `least`, after checking that every rendering step was read
+ *  exactly once and, from the first with the list, none is missing from them. */
+async function readsSoFar(least: number) {
+	await tab.until(`window.__reads.length >= ${least}`, `${least} reads with the list open`);
+	const { steps, calls, reads, errors } = await tab.eval<{ steps: number; calls: number[]; reads: Read[]; errors: string[] }>(`({ steps: window.__steps, calls: window.__calls, reads: window.__reads, errors: window.__errors })`);
+	expect(errors).toEqual([]);
+	expect(calls).toEqual(Array.from({ length: steps }, (_, index) => index + 1));
+	expect(reads.map((read) => read.step)).toEqual(reads.map((_, index) => reads[0].step + index));
+	return reads;
+}
+/** The edges read in the first step with the list open since `recordReads`. */
 async function firstRead() {
-	await tab.until(`window.__reads.length > 0`, 'a read with the list open');
-	return tab.eval<Edges>(`window.__reads[0]`);
+	const [{ listRight, barLeft }] = await readsSoFar(1);
+	return { listRight, barLeft };
 }
 const GRIP = `${BLOCK} .grip`;
 const gripBox = () => tab.eval<{ left: number; right: number; top: number; bottom: number; x: number; y: number }>(`(() => { const r = document.querySelector('${GRIP}').getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
@@ -422,7 +447,7 @@ for (const [page, path] of PAGES) {
 
 		await tab.eval(recordReads());
 		await tapBar();
-		expect(await firstRead()).toEqual({ listRight: bar.right - 12, barLeft: bar.right - 12, late: false });
+		expect(await firstRead()).toEqual({ listRight: bar.right - 12, barLeft: bar.right - 12 });
 		await tab.until(`${SHOWN} && document.querySelectorAll('${ROWS}').length === 130`, 'the list');
 		const box = await boxOf();
 		expect(box.right).toBe(bar.right - 12);
@@ -454,7 +479,7 @@ test.skipIf(!CHROME)('390px: the bar is 22px wide to a finger; a tap 30px left o
 	await tab.eval(recordReads());
 	await tab.swipe(bar.right - 10, bar.y, 0, { steps: 1, ms: 50 });
 	await tab.until(`${SHOWN}`, 'the list opened by a tap 10px in');
-	expect(await firstRead()).toEqual({ listRight: bar.right - 12, barLeft: bar.right - 12, late: false });
+	expect(await firstRead()).toEqual({ listRight: bar.right - 12, barLeft: bar.right - 12 });
 	const listed = await boxOf();
 	expect(listed.right).toBe(bar.right - 12);
 	expect((await barBox()).left).toBe(listed.right);
@@ -1002,8 +1027,8 @@ test.skipIf(!CHROME)('1280px: storage that throws or holds rubbish draws no reme
 
 // #755: the open list is flush against the bar when it opens, and stays. A layout read inside
 // requestAnimationFrame comes before the bar's new width has reached the list, so two other things are judged:
-// a screenshot taken with the script stopped (`debugger`) after the step that opens the list, and a layout read
-// after each rendering step (`recordReads`). Known limit: taking the screenshot may itself render, so it is not
+// a screenshot taken with the script stopped (`debugger`) soon after the step that opens the list, and a layout
+// read inside every rendering step, just before paint (`recordReads`). Known limit: taking the screenshot may itself render, so it is not
 // proof of the first frame painted in normal running, and an offset that lasts one frame may be missed.
 // The list and the handle get colours of their own, so the list is found by its pixels wherever it is; a square
 // in the corner turns from 0 to 1 in the opening step and to 2 once the script goes on.
@@ -1017,10 +1042,13 @@ const PAINT = `(() => {
 	document.head.append(style);
 	document.body.append(square);
 })()`;
-/** As `recordReads`, marking the opening step and stopping the script after its read. With `off`, the control:
- *  the list is drawn `off` px left of its place from that step until the script goes on. */
+/** As `recordReads`, marking the opening step and then stopping the script in a task of its own. With `off`,
+ *  the control: the list is drawn `off` px left of its place from that step until the script goes on. */
 const watchOpening = (off: number) =>
-	`window.__mark(0); ${recordReads(`window.__mark(1); list.style.translate = '${-off}px';`, `debugger; window.__mark(2); list.style.translate = '';`)}`;
+	`window.__mark(0); window.__resumed = false; ${recordReads(
+		`window.__mark(1); list.style.translate = '${-off}px';`,
+		`scheduler.postTask(() => { debugger; window.__mark(2); list.style.translate = ''; window.__resumed = true; }, { priority: 'user-blocking' });`
+	)}`;
 interface Picture {
 	/** The number in the corner square; -1 when the picture has none. */
 	n: number;
@@ -1110,10 +1138,11 @@ async function stoppedOpening(open: () => Promise<unknown>, y: number, off = 0) 
 		send('Debugger.resume');
 		await opening;
 		await tab.until(`document.querySelectorAll('${ROWS}').length === 130`, 'the whole list');
+		await tab.until(`window.__resumed`, 'the script going on');
 		const listed = await tab.eval<number>(`window.__reads.length`);
-		await tab.until(`window.__reads.length >= ${listed + 5}`, 'reads after the whole list');
+		await readsSoFar(listed + 5);
 		const resting = await picture();
-		return { before, halted, resting, reads: await tab.eval<Edges[]>(`window.__reads`) };
+		return { before, halted, resting, reads: await readsSoFar(1) };
 	} finally {
 		// Closing the connection also lets a stopped script go on.
 		socket.close();
@@ -1166,8 +1195,9 @@ for (const { name, width, args, coarse, finger, scale } of OPENINGS) {
 			// Flush in the pixels, or, for the control, the gap it holds over the stop.
 			expect({ n: halted.n, shown: halted.shown, listRight: halted.listRight, barLeft: halted.barLeft }).toEqual({ n: 1, shown: true, listRight: bar.left - off, barLeft: bar.left });
 			expect({ n: resting.n, listRight: resting.listRight, barLeft: resting.barLeft }).toEqual({ n: 2, listRight: bar.left, barLeft: bar.left });
-			// Every layout read, each before the next rendering step began: neither edge moves.
-			expect(reads).toEqual(reads.map((_, index) => ({ listRight: bar.left - (index === 0 ? off : 0), barLeft: bar.left, late: false })));
+			// The read in every rendering step: neither edge moves (the control's holds until the script goes on).
+			expect(reads[0].held).toBe(true);
+			expect(reads).toEqual(reads.map(({ step, held }) => ({ step, held, listRight: bar.left - (held ? off : 0), barLeft: bar.left })));
 			if (process.env.LAT_BOARD_SHOTS) {
 				mkdirSync(process.env.LAT_BOARD_SHOTS, { recursive: true });
 				const file = (what: string, picture: Picture) => writeFileSync(join(process.env.LAT_BOARD_SHOTS!, `755 ${name} - ${what}.png`), Buffer.from(picture.png, 'base64'));
