@@ -120,8 +120,44 @@ async function tapBar() {
 	const bar = await barBox();
 	await tab.swipe(bar.x, bar.y, 0, { steps: 1, ms: 50 });
 }
-/** Past the next frame's drawing: what is read then is what that frame showed (see the #755 tests). */
-const painted = () => tab.eval(`new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)))`);
+/** From now on every frame drawing the open list is noted in `window.__frames`: the list's right edge and the
+ *  bar's left edge, read in a task of its own once that frame is handed on for drawing. `late` says the next
+ *  frame had begun by then, so what was read may not be that frame's. In the first such frame `opening` runs
+ *  before it is drawn and `drawn` after it has been read. */
+const recordFrames = (opening = '', drawn = '') => `(() => {
+	const list = document.querySelector('${BLOCK}');
+	const bar = document.querySelector('${BAR}');
+	const run = (window.__run = {});
+	window.__frames = [];
+	let steps = 0;
+	let opened = false;
+	const look = () => {
+		if (window.__run !== run) return;
+		const step = ++steps;
+		requestAnimationFrame(look);
+		if (getComputedStyle(list).display === 'none') return;
+		const first = !opened;
+		opened = true;
+		if (first) { ${opening} }
+		// Ahead of timers, so that a busy host runs it before the next frame.
+		scheduler.postTask(() => {
+			if (window.__run !== run) return;
+			window.__frames.push({ listRight: list.getBoundingClientRect().right, barLeft: bar.getBoundingClientRect().left, late: steps !== step });
+			if (first) { ${drawn} }
+		}, { priority: 'user-blocking' });
+	};
+	requestAnimationFrame(look);
+})()`;
+interface Frame {
+	listRight: number;
+	barLeft: number;
+	late: boolean;
+}
+/** The first frame that drew the list since `recordFrames`. */
+async function firstFrame() {
+	await tab.until(`window.__frames.length > 0`, 'a frame with the list');
+	return tab.eval<Frame>(`window.__frames[0]`);
+}
 const GRIP = `${BLOCK} .grip`;
 const gripBox = () => tab.eval<{ left: number; right: number; top: number; bottom: number; x: number; y: number }>(`(() => { const r = document.querySelector('${GRIP}').getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
 /** The list opened by the mouse over the bar, the grip pressed at once and moved so the bar's centre ends at `y`; left pressed when `release` is false. */
@@ -384,9 +420,10 @@ for (const [page, path] of PAGES) {
 		expect(bar.right).toBe(390);
 		expect(Math.abs(bar.right - bar.left - 22)).toBeLessThanOrEqual(1);
 
+		await tab.eval(recordFrames());
 		await tapBar();
+		expect(await firstFrame()).toEqual({ listRight: bar.right - 12, barLeft: bar.right - 12, late: false });
 		await tab.until(`${SHOWN} && document.querySelectorAll('${ROWS}').length === 130`, 'the list');
-		await painted();
 		const box = await boxOf();
 		expect(box.right).toBe(bar.right - 12);
 		expect(box.left).toBeGreaterThan(30);
@@ -414,9 +451,10 @@ test.skipIf(!CHROME)('390px: the bar is 22px wide to a finger; a tap 30px left o
 	await tab.swipe(bar.right - 30, bar.y, 0, { steps: 1, ms: 50 });
 	await sleep(300);
 	expect(await tab.eval(`!(${SHOWN})`)).toBe(true);
+	await tab.eval(recordFrames());
 	await tab.swipe(bar.right - 10, bar.y, 0, { steps: 1, ms: 50 });
 	await tab.until(`${SHOWN}`, 'the list opened by a tap 10px in');
-	await painted();
+	expect(await firstFrame()).toEqual({ listRight: bar.right - 12, barLeft: bar.right - 12, late: false });
 	const listed = await boxOf();
 	expect(listed.right).toBe(bar.right - 12);
 	expect((await barBox()).left).toBe(listed.right);
@@ -962,14 +1000,13 @@ test.skipIf(!CHROME)('1280px: storage that throws or holds rubbish draws no reme
 	expect(tab.errors).toEqual([]);
 }, 60_000);
 
-// #755: the open list is flush against the bar from the first frame that shows it. Judged on painted frames
-// (DevTools screencast): a layout read inside requestAnimationFrame comes before the bar's new width reaches
-// the list in the same frame, so it is not what is shown. The list and the handle get colours of their own,
-// so the first visible frame is the first with a list pixel anywhere in it. A square in the corner carries a
-// number set in requestAnimationFrame: 1 in the frame that first draws the list, so a capture that missed
-// that frame cannot pass. Once that frame is on its way the page's script is stopped until the capture has
-// it, so a newer frame cannot replace it first. Chrome still leaves a frame out of a screencast now and then:
-// such an opening proves nothing and is done again.
+// #755: the open list is flush against the bar from the first frame that shows it. A layout read inside
+// requestAnimationFrame is not what is shown: the bar's new width reaches the list later in the same frame. So
+// the page's script is stopped (`debugger`) right after the frame that first draws the list, before it can draw
+// another, and a screenshot of that frame is judged. The list and the handle get colours of their own, so the
+// list is found by its pixels wherever it is. A square in the corner turns from 0 to 1 in that same frame, and
+// `late` false says no other frame began before the stop. Every frame, that one and the later ones, is also
+// read in the page once it is handed on for drawing (`recordFrames`).
 const PAINT = `(() => {
 	const style = document.createElement('style');
 	style.textContent = '${BLOCK} { background: rgb(255, 230, 255) !important; border-color: rgb(150, 0, 150) !important; box-shadow: none !important } ${BAR}::after { background: rgb(220, 255, 220) !important; border-color: rgb(0, 110, 0) !important }';
@@ -980,38 +1017,22 @@ const PAINT = `(() => {
 	document.head.append(style);
 	document.body.append(square);
 })()`;
-/** From now on: the first frame with the list shown is numbered 1, then the script stops (`debugger`); the
- *  frames after it are numbered 2 and up. With `off`, the list is drawn `off` px left of its place in frame 1 only: the
- *  control's wrong first frame. */
-const watchOpening = (off: number) => `(() => {
-	const list = document.querySelector('${BLOCK}');
-	window.__second = false;
-	window.__mark(0);
-	const look = () => {
-		if (getComputedStyle(list).display === 'none') return requestAnimationFrame(look);
-		window.__mark(1);
-		list.style.translate = '${-off}px';
-		// A task of its own, which runs once this frame has been handed on for drawing.
-		setTimeout(() => {
-			debugger;
-			window.__mark(2);
-			list.style.translate = '';
-			window.__second = true;
-		});
-	};
-	requestAnimationFrame(look);
-})()`;
+/** As `recordFrames`, turning the corner square to 1 in the first frame with the list and stopping the script
+ *  once that frame is on its way, then to 2. With `off`, the list is drawn `off` px left of its place in that
+ *  first frame only: the control's wrong first frame. */
+const watchOpening = (off: number) =>
+	`window.__mark(0); ${recordFrames(`window.__mark(1); list.style.translate = '${-off}px';`, `debugger; window.__mark(2); list.style.translate = '';`)}`;
 interface Painted {
-	/** The number in the corner square; -1 when the frame has none. */
+	/** The number in the corner square; -1 when the picture has none. */
 	n: number;
-	/** Whether any pixel of the list is in the frame. */
+	/** Whether any pixel of the list is in the picture. */
 	shown: boolean;
 	/** The list's right edge and the handle's left edge on the row through the bar's middle. */
 	listRight: number | null;
 	barLeft: number | null;
 	png: string;
 }
-/** The pixels of a screencast PNG: 8 bits a channel, RGB or RGBA, not interlaced, as Chrome writes them. */
+/** The pixels of a screenshot's PNG: 8 bits a channel, RGB or RGBA, not interlaced, as Chrome writes them. */
 function pixels(png: Buffer) {
 	const width = png.readUInt32BE(16);
 	const height = png.readUInt32BE(20);
@@ -1038,7 +1059,7 @@ function pixels(png: Buffer) {
 	}
 	return { width, height, size, data };
 }
-/** What a captured frame shows, on the row `y` through the bar's middle. */
+/** What a screenshot shows, on the row `y` through the bar's middle. */
 function readFrame(png: string, y: number): Painted {
 	const { width, height, size, data } = pixels(Buffer.from(png, 'base64'));
 	const is = (at: number, r: number, g: number, b: number) => Math.abs(data[at] - r) <= 2 && Math.abs(data[at + 1] - g) <= 2 && Math.abs(data[at + 2] - b) <= 2;
@@ -1057,50 +1078,27 @@ function readFrame(png: string, y: number): Painted {
 	const n = Math.abs(data[corner] - 200) <= 2 && Math.abs(data[corner + 1] - 100) <= 2 ? Math.round(data[corner + 2] / 20) : -1;
 	return { n, shown, listRight, barLeft, png };
 }
-/** The captured frames while `open` brings the list up and while it stays open, the rows arriving too; null
- *  when the capture left out the frame numbered 1. */
-async function paintedOpening(open: () => Promise<unknown>, y: number, off = 0): Promise<Painted[] | null> {
+/** Screenshots before `open`, of the frame that first draws the list (taken with the script stopped after
+ *  it) and at rest with every row; and what the page read of every frame in between. */
+async function paintedOpening(open: () => Promise<unknown>, y: number, off = 0) {
 	const pages = (await (await fetch(`http://127.0.0.1:${browser!.debugPort}/json/list`)).json()) as { type: string; url: string; webSocketDebuggerUrl: string }[];
-	// A second connection to the same tab: the screencast sends events, which `Tab` does not hand on.
+	// A second connection to the same tab: the debugger says by an event that it stopped, which `Tab` does not hand on.
 	const socket = new WebSocket(pages.find((page) => page.type === 'page' && page.url.startsWith(fixture.url))!.webSocketDebuggerUrl);
 	await new Promise((resolve, reject) => {
 		socket.addEventListener('open', resolve, { once: true });
-		socket.addEventListener('error', () => reject(new Error('the screencast connection did not open')), { once: true });
+		socket.addEventListener('error', () => reject(new Error('the debugger connection did not open')), { once: true });
 	});
-	const captured: string[] = [];
-	const frames: Painted[] = [];
 	let sent = 0;
 	let stopped = false;
-	const send = (method: string, params: object = {}) => socket.send(JSON.stringify({ id: ++sent, method, params }));
+	const send = (method: string) => socket.send(JSON.stringify({ id: ++sent, method }));
 	socket.addEventListener('message', (event) => {
-		const message = JSON.parse(String(event.data));
-		if (message.method === 'Debugger.paused') stopped = true;
-		if (message.method !== 'Page.screencastFrame') return;
-		captured.push(message.params.data);
-		send('Page.screencastFrameAck', { sessionId: message.params.sessionId });
+		if (JSON.parse(String(event.data)).method === 'Debugger.paused') stopped = true;
 	});
-	/** Whether a frame numbered `n`, captured after the first `from`, arrives within `ms`. */
-	const arrives = async (n: number, ms: number, from = 0) => {
-		const deadline = Date.now() + ms;
-		while (!frames.some((frame, index) => index >= from && frame.n === n)) {
-			if (frames.length < captured.length) frames.push(readFrame(captured[frames.length], y));
-			else if (Date.now() > deadline) return false;
-			else await sleep(20);
-		}
-		return true;
-	};
-	const until = async (n: number) => {
-		if (!(await arrives(n, 10_000))) throw new Error(`the capture has no frame numbered ${n}; it has ${JSON.stringify(frames.map((frame) => frame.n))}`);
-	};
-	/** Draw the corner square numbered `n` in a frame of its own. */
-	const number = (n: number) => tab.eval(`new Promise((resolve) => requestAnimationFrame(() => resolve(window.__mark(${n}))))`);
+	const picture = async () => readFrame(((await tab.send('Page.captureScreenshot', { format: 'png' })) as { data: string }).data, y);
 	try {
 		send('Debugger.enable');
-		await tab.eval(`window.__mark(7)`);
-		send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
-		await until(7);
 		await tab.eval(watchOpening(off));
-		await until(0);
+		const before = await picture();
 		// Not awaited yet: input to a page whose script is stopped may not be answered until it goes on.
 		const opening = open();
 		opening.catch(() => {});
@@ -1109,30 +1107,19 @@ async function paintedOpening(open: () => Promise<unknown>, y: number, off = 0):
 			if (Date.now() > deadline) throw new Error('the script did not stop after the frame that opened the list');
 			await sleep(20);
 		}
-		const got = await arrives(1, 3_000);
+		const first = await picture();
 		send('Debugger.resume');
 		await opening;
-		if (!got) return null;
-		await tab.until(`window.__second && document.querySelectorAll('${ROWS}').length === 130`, 'the whole list');
-		// Frames well after the opening, one at a time, each captured before the next is drawn.
-		for (let n = 3; n <= 6; n++) {
-			const from = captured.length;
-			let tries = 0;
-			// Left out of the screencast: blanked and drawn again, so there is a new frame to capture.
-			do {
-				if (tries) await number(0);
-				await number(n);
-			} while (!(await arrives(n, 500, from)) && ++tries < 10);
-			if (tries === 10) throw new Error(`the capture has no frame numbered ${n}`);
-		}
-		return frames;
+		await tab.until(`document.querySelectorAll('${ROWS}').length === 130`, 'the whole list');
+		const listed = await tab.eval<number>(`window.__frames.length`);
+		await tab.until(`window.__frames.length >= ${listed + 5}`, 'frames after the whole list');
+		const resting = await picture();
+		return { before, first, resting, frames: await tab.eval<Frame[]>(`window.__frames`) };
 	} finally {
+		// Closing the connection also lets a stopped script go on.
 		socket.close();
 	}
 }
-
-/** How far each frame that shows the list has it from the handle, in px: 0 is flush, below 0 a gap. */
-const offsets = (frames: Painted[]) => frames.map((frame) => ({ n: frame.n, off: frame.listRight! - frame.barLeft! }));
 
 const OPENINGS = [
 	{ name: '390px, a finger tap', width: 390, args: [] as string[], coarse: true, finger: true, scale: 100 },
@@ -1142,7 +1129,7 @@ const OPENINGS = [
 ];
 
 for (const { name, width, args, coarse, finger, scale } of OPENINGS) {
-	test.skipIf(!CHROME)(`${name}: the list is flush against the bar in every painted frame, from the first that shows it`, async () => {
+	test.skipIf(!CHROME)(`${name}: the list is flush against the bar from the first painted frame that shows it, and stays`, async () => {
 		await visit(width, undefined, 800, args);
 		if (scale !== 100) {
 			await tab.eval(`localStorage.setItem('lat-board-scale', '${scale}')`);
@@ -1161,42 +1148,34 @@ for (const { name, width, args, coarse, finger, scale } of OPENINGS) {
 		await tab.eval(PAINT);
 		const open = () => (finger ? tapBar() : mouse(closed.x, closed.y));
 
-		/** Closed again, for the next opening. */
+		/** Closed again, for the control. */
 		const close = async () => {
 			if (finger) await tab.swipe(40, 300, 0, { steps: 1 });
 			else await mouse(100, closed.y);
 			await tab.until(`!(${SHOWN})`, 'the list closed');
 		};
 		for (const off of [0, 10]) {
-			let frames: Painted[] | null = null;
-			for (let tries = 1; !frames; tries++) {
-				frames = await paintedOpening(open, Math.round(closed.y), off);
-				if (!frames) {
-					console.log(`${name}: the capture left out the opening frame (try ${tries})`);
-					if (tries === 5) throw new Error('five openings in a row whose first frame the capture left out: nothing is proven');
-					await close();
-				}
-			}
-			const first = frames.findIndex((frame) => frame.shown);
-			// Frames without the list came before, and the first with it is the frame that first drew it: none was missed.
-			expect(first).toBeGreaterThan(0);
-			expect(frames[first].n, 'the first captured frame with the list is the first that drew it').toBe(1);
-			const seen = frames.slice(first);
-			const resting = await barBox();
-			expect(resting.right - resting.left).toBe(12);
-			expect((await boxOf()).right).toBe(resting.left);
-			// Neither edge moves, and the one gap is the control's, in the frames numbered 1: the one it was drawn in.
-			expect(offsets(seen)).toEqual(seen.map((frame) => ({ n: frame.n, off: frame.n === 1 && off ? -off : 0 })));
-			expect([...new Set(seen.map((frame) => frame.barLeft))]).toEqual([resting.left]);
+			const { before, first, resting, frames } = await paintedOpening(open, Math.round(closed.y), off);
+			const bar = await barBox();
+			expect(bar.right - bar.left).toBe(12);
+			expect((await boxOf()).right).toBe(bar.left);
+			// Nothing of the list before; the picture of the stop is of the frame that first drew it.
+			expect({ n: before.n, shown: before.shown }).toEqual({ n: 0, shown: false });
+			// Flush in the pixels, or, for the control, the gap it drew.
+			expect({ n: first.n, shown: first.shown, listRight: first.listRight, barLeft: first.barLeft }).toEqual({ n: 1, shown: true, listRight: bar.left - off, barLeft: bar.left });
+			expect({ n: resting.n, listRight: resting.listRight, barLeft: resting.barLeft }).toEqual({ n: 2, listRight: bar.left, barLeft: bar.left });
+			// Every frame the page drew, each read before the next one began: neither edge moves.
+			expect(frames).toEqual(frames.map((_, index) => ({ listRight: bar.left - (index === 0 ? off : 0), barLeft: bar.left, late: false })));
 			if (process.env.LAT_BOARD_SHOTS) {
 				mkdirSync(process.env.LAT_BOARD_SHOTS, { recursive: true });
 				const file = (what: string, frame: Painted) => writeFileSync(join(process.env.LAT_BOARD_SHOTS!, `755 ${name} - ${what}.png`), Buffer.from(frame.png, 'base64'));
-				if (off) file('control first frame', seen[0]);
+				if (off) file('control first frame', first);
 				else {
-					file('first visible frame', seen[0]);
-					file('resting', seen.at(-1)!);
+					file('first visible frame', first);
+					file('resting', resting);
 				}
-				console.log(`${name}, ${off ? 'control' : 'product'}: ${JSON.stringify(offsets(seen))}, handle left ${resting.left}`);
+				const edges = (frame: Painted) => `${frame.listRight}/${frame.barLeft}`;
+				console.log(`${name}, ${off ? 'control' : 'product'} (list right/handle left): first picture ${edges(first)}, resting ${edges(resting)}; ${frames.length} frames read in the page, first ${frames[0].listRight}/${frames[0].barLeft}, others ${JSON.stringify([...new Set(frames.slice(1).map((frame) => `${frame.listRight}/${frame.barLeft}`))])}`);
 			}
 			await close();
 		}
