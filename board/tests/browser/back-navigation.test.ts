@@ -94,7 +94,7 @@ beforeAll(async () => {
 				asked_at: minutesAgo(50)
 			}),
 			question({ id: 'HQ-1', revision: 1, title: '有原訊息的求助題', kind: 'single', options: OPTIONS, asked_at: minutesAgo(30) }),
-			question({ id: 'NQ-1', revision: 1, title: '沒有原訊息的題目', context: '只在面板上問', asked_at: minutesAgo(20) }),
+			question({ id: 'NQ-1', revision: 1, title: '沒有原訊息的題目', context: '只在面板上問', asked_at: minutesAgo(19) }),
 			question({ id: 'MQ-1', revision: 1, title: '原訊息不在對話紀錄裡的題目', context: '對話紀錄裡沒有原訊息', asked_at: minutesAgo(12) }),
 			question({ id: 'GQ-A', revision: 1, title: '一起問的甲題', kind: 'single', options: OPTIONS, asked_at: minutesAgo(36) }),
 			question({ id: 'GQ-B', revision: 1, title: '一起問的乙題', kind: 'single', options: OPTIONS, asked_at: minutesAgo(36) })
@@ -484,6 +484,14 @@ async function placedAt(search: string, title: string) {
 	// Scrolled to: its top near the top of the content, under the phone's bar.
 	await tab.until(`(() => { const top = ${PLACED}.getBoundingClientRect().top; return top >= 0 && top < 160; })()`, `${title} scrolled to`);
 }
+/** Placed as `placedAt` does, when its card may be one of several there. */
+async function openedAt(search: string, title: string) {
+	const opened = `document.querySelector('.history .placed [data-opened]')`;
+	await shows(search, title);
+	await tab.until(`document.querySelector('.placeholder') === null && ${opened}?.innerText.includes(${JSON.stringify(title)})`, `${title} placed in the conversation`);
+	await tab.until(`(() => { const top = ${opened}.getBoundingClientRect().top; return top >= 0 && top < 160; })()`, `${title} scrolled to`);
+	expect((await screen()).text).not.toContain('找不到提出這題的原訊息');
+}
 const placedText = () => tab.eval<string>(`${PLACED}.innerText`);
 
 for (const width of [390, 1400]) {
@@ -553,32 +561,43 @@ for (const [width, opened] of [[390, '一起問的甲題'], [1400, '一起問的
 	}, TEST_MS);
 }
 
-test.skipIf(!CHROME)('a question no message asked shows only its card, saying the message is not found', async () => {
-	await visit(390);
-	await tab.eval(click('.inbox', '沒有原訊息的題目'));
-	await shows(SOL_QUESTION('NQ-1'), '找不到提出這題的原訊息');
-	const text = (await screen()).text;
-	expect(text).toContain('只在面板上問');
-	expect(await tab.eval(`document.querySelector('.history')`)).toBeNull();
-}, TEST_MS);
-
-for (const [title, context] of [
-	['對話紀錄讀不到的題目', '紀錄讀不到時的說明'],
-	['原訊息不在對話紀錄裡的題目', '對話紀錄裡沒有原訊息']
+for (const [id, title, context] of [
+	['NQ-1', '沒有原訊息的題目', '只在面板上問'],
+	['MQ-1', '原訊息不在對話紀錄裡的題目', '對話紀錄裡沒有原訊息']
 ]) {
-	test.skipIf(!CHROME)(`${title}: its asking message is matched but not found in the conversation, so only its card shows, saying so`, async () => {
+	test.skipIf(!CHROME)(`${title}: no message in the conversation asked it, so it is between the messages around the time it was asked`, async () => {
 		await visit(390);
 		await tab.eval(click('.inbox', title));
-		await tab.until(`document.querySelector('.detail').innerText.includes('找不到提出這題的原訊息')`, 'the not-found notice');
-		await tab.until(`document.querySelector('.placeholder') === null`, 'the placeholder gone');
-		expect((await screen()).text).toContain(context);
-		expect(await tab.eval(`document.querySelector('.history')`)).toBeNull();
+		await openedAt(SOL_QUESTION(id), title);
+		// Asked 19 and 12 minutes ago, with no message in between: together, the later on top.
+		const cards = await tab.eval<string[]>(`[...document.querySelectorAll('.history .placed > .asked')].map((card) => card.innerText)`);
+		expect(cards.map((text) => text.match(/[NM]Q-1/)?.[0])).toEqual(['MQ-1', 'NQ-1']);
+		expect(cards.find((text) => text.includes(id))).toContain(context);
+		const around = await tab.eval<string[]>(`(() => {
+			const said = [...document.querySelectorAll('.history li.said')];
+			const placed = document.querySelector('.history .placed');
+			const after = said.findIndex((li) => placed.compareDocumentPosition(li) & Node.DOCUMENT_POSITION_FOLLOWING);
+			return [said[after - 1].innerText, said[after].innerText];
+		})()`);
+		expect(around[0]).toContain('剛好在 MQ-1 之前的另一則回覆');
+		expect(around[1]).toContain('第 20 分鐘前的訊息。');
 		await reload();
-		await tab.until(`document.querySelector('.detail').innerText.includes('找不到提出這題的原訊息')`, 'the not-found notice after a reload');
+		await openedAt(SOL_QUESTION(id), title);
 	}, TEST_MS);
 }
 
-/** Time for the conversation the page watches while a question is lost to have been read once: the
+test.skipIf(!CHROME)('對話紀錄讀不到的題目: there is no conversation to place it in, so only its card shows, saying so', async () => {
+	await visit(390);
+	await tab.eval(click('.inbox', '對話紀錄讀不到的題目'));
+	await tab.until(`document.querySelector('.detail').innerText.includes('找不到提出這題的原訊息')`, 'the not-found notice');
+	await tab.until(`document.querySelector('.placeholder') === null`, 'the placeholder gone');
+	expect((await screen()).text).toContain('紀錄讀不到時的說明');
+	expect(await tab.eval(`document.querySelector('.history')`)).toBeNull();
+	await reload();
+	await tab.until(`document.querySelector('.detail').innerText.includes('找不到提出這題的原訊息')`, 'the not-found notice after a reload');
+}, TEST_MS);
+
+/** Time for the conversation the page watches to have been read once: the
  *  server watches the record only after its first read, so a line written during that read is
  *  seen only at the fallback interval. */
 const LOST_WATCH_READ = 1000;
@@ -593,17 +612,18 @@ for (const width of [390, 1400]) {
 		await fixture.refresh(cookie);
 		await visit(width);
 		await tab.eval(click('.inbox', `原訊息晚到的題目 ${width}`));
-		await tab.until(`document.querySelector('.detail').innerText.includes('找不到提出這題的原訊息')`, 'the not-found notice');
-		await tab.until(`document.querySelector('.placeholder') === null`, 'the placeholder gone');
+		await openedAt(SOL_QUESTION(id), `原訊息晚到的題目 ${width}`);
+		expect(await tab.eval(`${PLACED}.dataset.seq`)).toBeUndefined();
 		await sleep(LOST_WATCH_READ);
 		appendFileSync(solTranscript(), JSON.stringify({ kind: 'assistant', time: minutesAgo(0), text: message }) + '\n');
+		await tab.until(`${PLACED}?.dataset.seq !== undefined`, 'the card at the message');
 		await placedAt(SOL_QUESTION(id), `原訊息晚到的題目 ${width}`);
 		expect(await placedText()).toContain(`${id} r1`);
 		expect((await screen()).text).not.toContain('找不到提出這題的原訊息');
 	}, TEST_MS);
 }
 
-test.skipIf(!CHROME)('phone: a lost question is found at its revision\'s message that reached the conversation before the revision reached the page', async () => {
+test.skipIf(!CHROME)('phone: a question placed by its time is found at its revision\'s message that reached the conversation before the revision reached the page', async () => {
 	const id = 'RQ-1';
 	const asked = (revision: number) => question({ id, revision, title: '改版前就收到原訊息的題目', kind: 'single', options: OPTIONS, asked_at: minutesAgo(0.1) });
 	const r1 = `DECIDE: ${id} r1 · 第一版 · 回答面板上的題目`;
@@ -612,8 +632,7 @@ test.skipIf(!CHROME)('phone: a lost question is found at its revision\'s message
 	await fixture.refresh(cookie);
 	await visit(390);
 	await tab.eval(click('.inbox', '改版前就收到原訊息的題目'));
-	await tab.until(`document.querySelector('.detail').innerText.includes('找不到提出這題的原訊息')`, 'the not-found notice');
-	await tab.until(`document.querySelector('.placeholder') === null`, 'the placeholder gone');
+	await openedAt(SOL_QUESTION(id), '改版前就收到原訊息的題目');
 
 	// The r2 message reaches the conversation, and only then the board's data has r2.
 	const r2 = `第二版。\n\nDECIDE: ${id} r2 · 第二版 · 回答面板上的題目`;
@@ -623,21 +642,18 @@ test.skipIf(!CHROME)('phone: a lost question is found at its revision\'s message
 	fixture.report(sol.session_id, { tag: 'DECIDE', summary: '第二版', message: r2, time: minutesAgo(0), hcom_name: 'sol', workspace: sol.workspace });
 	fixture.list([luna, { ...sol, questions: [...sol.questions, asked(2)] }]);
 	await fixture.refresh(cookie);
-	await placedAt(SOL_QUESTION(id), '改版前就收到原訊息的題目');
-	expect(await placedText()).toContain(`${id} r2`);
+	await tab.until(`${PLACED}?.dataset.seq !== undefined && ${PLACED}.innerText.includes('${id} r2')`, 'the card at the r2 message');
 }, TEST_MS);
 
 for (const width of [390, 1400]) {
-	test.skipIf(!CHROME)(`${width}px: a question opened from another of the same controller, its asking message not in the conversation, says it is not found`, async () => {
+	test.skipIf(!CHROME)(`${width}px: a question opened from another of the same controller, its asking message not in the conversation, is placed by its time`, async () => {
 		await visit(width);
 		await tab.eval(click('.inbox', '有原訊息的求助題'));
 		await placedAt(SOL_QUESTION('HQ-1'), '有原訊息的求助題');
 		// From the controller's own list, so its conversation stays open as it is: judged on what
 		// has been read of it.
 		await tab.eval(click('.detail', '原訊息不在對話紀錄裡的題目'));
-		await tab.until(`document.querySelector('.detail').innerText.includes('找不到提出這題的原訊息')`, 'the not-found notice');
-		expect((await screen()).text).toContain('對話紀錄裡沒有原訊息');
-		expect(await tab.eval(`document.querySelector('.history')`)).toBeNull();
+		await openedAt(SOL_QUESTION('MQ-1'), '原訊息不在對話紀錄裡的題目');
 	}, TEST_MS);
 }
 
@@ -896,7 +912,7 @@ for (const width of [390, 1400]) {
 	}, TEST_MS);
 }
 
-test.skipIf(!CHROME)('phone: a question opened before its message, whose turn then ends without the message in the conversation, is not found after a while, and found once it comes', async () => {
+test.skipIf(!CHROME)('phone: a question opened before its message, whose turn then ends without the message in the conversation, stays in it by its time, and is at the message once it comes', async () => {
 	const id = 'XQ-1';
 	const title = '回合結束仍沒有訊息的題目';
 	const message = `回報先到的提問。\n\nDECIDE: ${id} r1 · 回報先到 · 回答面板上的題目`;
@@ -914,10 +930,12 @@ test.skipIf(!CHROME)('phone: a question opened before its message, whose turn th
 	await sleep(2000);
 	expect((await screen()).text).not.toContain('找不到提出這題的原訊息');
 	expect(await tab.eval(`${PLACED}.innerText`)).toContain(title);
-	await tab.until(`document.querySelector('.detail').innerText.includes('找不到提出這題的原訊息')`, 'the not-found notice');
-	expect(await tab.eval(`document.querySelector('.history')`)).toBeNull();
-	await sleep(LOST_WATCH_READ);
+	// Past the wait for a missing message.
+	await sleep(4000);
+	expect((await screen()).text).not.toContain('找不到提出這題的原訊息');
+	expect(await tab.eval(`${PLACED}.innerText`)).toContain(title);
 	say(message);
+	await tab.until(`${PLACED}?.dataset.seq !== undefined`, 'the card at the message');
 	await placedAt(SOL_QUESTION(id), title);
 	expect((await screen()).text).not.toContain('找不到提出這題的原訊息');
 	fixture.list([luna, sol]);

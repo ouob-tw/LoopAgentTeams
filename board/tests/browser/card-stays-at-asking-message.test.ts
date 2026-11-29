@@ -41,15 +41,16 @@ const said = (text: string, at: number) => ({ kind: 'assistant', time: minute(at
 const named = (id: string, at: number) => said(`收到，還在等。\n\nDECIDE: ${id} r1 · 再提一次`, at);
 
 /** A controller whose conversation holds `lines` (their `seq` is their index), with the questions
- *  asked at `ASKED_AT`. `records`: the answer is recorded the moment it is written. */
-async function controllerWith(project: string, ids: string[], lines: object[], records = false) {
+ *  asked at `ASKED_AT`. `records`: the answer is recorded the moment it is written. `reported`:
+ *  the message its turn was reported with. */
+async function controllerWith(project: string, ids: string[], lines: object[], records = false, reported = asks(...ids).text) {
 	const controller = fixture.bound(project, 'rana', {
 		questions: ids.map((id, index) => question({ id, title: `題目 ${id}`, kind: 'single', options, asked_at: ASKED_AT, section_sha256: String(index).repeat(64) }))
 	});
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
 	const file = join(fixture.dir, 'transcripts', `${controller.session_id}.jsonl`);
 	writeFileSync(file, lines.map((line) => JSON.stringify(line) + '\n').join(''));
-	fixture.report(controller.session_id, { tag: 'DECIDE', summary: '等你決定', message: asks(...ids).text, hcom_name: 'rana', workspace: controller.workspace, time: minute(1) });
+	fixture.report(controller.session_id, { tag: 'DECIDE', summary: '等你決定', message: reported, hcom_name: 'rana', workspace: controller.workspace, time: minute(1) });
 	fixture.setHelper({ output: { controllers: [controller] }, recordOnAnswer: records });
 	await fixture.refresh(cookie);
 	return {
@@ -135,13 +136,114 @@ test.skipIf(!CHROME)('with its asking message in an earlier page, the card is no
 	expect(await seqOf(key('Q-1'))).toBe('1');
 }, 30_000);
 
-test.skipIf(!CHROME)('a question not found in a long conversation goes to its asking message once that comes', async () => {
-	const lines = [said('之前的話。', -5), ...Array.from({ length: 60 }, (_, index) => said(`中間的話 ${index}。`, 2))];
-	const { key, add } = await controllerWith('lost', ['Q-1'], lines);
+/** A controller that left the tag line out, so no message or report names its questions. */
+const untagged = (project: string, ids: string[], lines: object[]) => controllerWith(project, ids, lines, false, '漏寫題號。');
+/** What the conversation shows, newest first: each message's first line, each card's question ID. */
+const ORDER = `[...document.querySelectorAll('.history ol > li')].flatMap((row) => {
+	const cards = [...row.querySelectorAll('[data-content]')].map((card) => card.dataset.content.split(':').at(-1));
+	if (cards.length) return cards;
+	return row.matches('.said') ? [row.querySelector('.text').innerText.trim().split('\\n')[0]] : [];
+})`;
+const order = () => evaluate<string[]>(ORDER);
+const untilOrder = (expected: string[], what: string) => until(`JSON.stringify(${ORDER}) === ${JSON.stringify(JSON.stringify(expected))}`, what);
+const NOT_FOUND = '找不到提出這題的原訊息';
+const detail = () => evaluate<string>(`document.querySelector('.detail').innerText`);
+const size = (width: number) =>
+	browser!.tab.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+
+for (const width of [390, 1280]) {
+	test.skipIf(!CHROME)(`${width}px: questions whose tag line was left out are where they were asked by their time, and stay there`, async () => {
+		await size(width);
+		const { controller, key, add } = await untagged(`untagged-${width}`, ['Q-1', 'Q-2'], [said('之前的話。', -1), said('漏寫題號。', 1), said('之後的話。', 3)]);
+		const expected = ['之後的話。', '漏寫題號。', 'Q-2', 'Q-1', '之前的話。'];
+		await open(`/?item=${encodeURIComponent(key('Q-1'))}`);
+		await until(`!!${cardOf(key('Q-1'))} && !document.querySelector('.placeholder')`, 'the card in the conversation');
+		expect(await order()).toEqual(expected);
+		expect(await detail()).not.toContain(NOT_FOUND);
+		await until(`(() => { const top = ${cardOf(key('Q-1'))}.getBoundingClientRect().top; return top >= 0 && top < 200; })()`, 'the card scrolled to');
+
+		await answer(key('Q-1'));
+		expect(await order()).toEqual(expected);
+		const recorded = question({ id: 'Q-1', title: '題目 Q-1', kind: 'single', options, asked_at: ASKED_AT, status: 'recorded', answer: 'A. 甲', recorded_at: minute(5), section_sha256: 'e'.repeat(64) });
+		fixture.setHelper({ output: { controllers: [{ ...controller, questions: [recorded, controller.questions[1]] }] } });
+		await add(said('新的話。', 6));
+		await untilOrder(['新的話。', ...expected], 'the new message, with the cards where they were');
+		await open(`/?controller=${encodeURIComponent(controller.session_id)}`);
+		await untilOrder(['新的話。', ...expected], "the same on the controller's page after a reload");
+		await size(1280);
+	}, 30_000);
+}
+
+test.skipIf(!CHROME)('asked in a part not loaded yet, a question is placed by its time once that part is read', async () => {
+	const between = Array.from({ length: 60 }, (_, index) => said(`中間的話 ${index}。`, 2));
+	const { key, controller } = await untagged('untagged-pages', ['Q-1'], [said('之前的話。', -1), ...between]);
+	await open(`/?controller=${encodeURIComponent(controller.session_id)}`);
+	await until(shown('中間的話 59。'), 'the newest messages');
+	expect(await evaluate<boolean>(`!!${cardOf(key('Q-1'))}`)).toBe(false);
 	await open(`/?item=${encodeURIComponent(key('Q-1'))}`);
-	await until(`document.querySelector('.detail').innerText.includes('找不到提出這題的原訊息')`, 'the not-found note');
+	await until(`!!${cardOf(key('Q-1'))}?.closest('.history ol')`, 'the card in the conversation');
+	expect((await order()).slice(-3)).toEqual(['中間的話 0。', 'Q-1', '之前的話。']);
+}, 30_000);
+
+test.skipIf(!CHROME)('asked before the whole conversation or after it, a question is at that end', async () => {
+	const before = await untagged('untagged-first', ['Q-1'], [said('第一句。', 1), said('第二句。', 2)]);
+	await open(`/?item=${encodeURIComponent(before.key('Q-1'))}`);
+	await untilOrder(['第二句。', '第一句。', 'Q-1'], 'the card at the start');
+	const after = await untagged('untagged-last', ['Q-1'], [said('第一句。', -2), said('第二句。', -1)]);
+	await open(`/?item=${encodeURIComponent(after.key('Q-1'))}`);
+	await untilOrder(['Q-1', '第二句。', '第一句。'], 'the card at the end');
+	await after.add(said('後來的話。', 5));
+	await untilOrder(['後來的話。', 'Q-1', '第二句。', '第一句。'], 'the card under the later message');
+}, 30_000);
+
+test.skipIf(!CHROME)('a revised question is placed by the time of its new revision', async () => {
+	const { controller, key } = await untagged('untagged-revised', ['Q-1'], [said('之前的話。', -1), said('漏寫題號。', 1), said('改版的話。', 10)]);
+	await open(`/?item=${encodeURIComponent(key('Q-1'))}`);
+	await untilOrder(['改版的話。', '漏寫題號。', 'Q-1', '之前的話。'], 'the card by its first time');
+	fixture.report(controller.session_id, { tag: 'NO REPLY', summary: '改版', message: '改版的話。', hcom_name: 'rana', workspace: controller.workspace, time: minute(10) });
+	fixture.setHelper({ output: { controllers: [{ ...controller, questions: [{ ...controller.questions[0], revision: 2, asked_at: minute(5), section_sha256: 'f'.repeat(64) }] }] } });
+	await fixture.refresh(cookie);
+	await untilOrder(['改版的話。', 'Q-1', '漏寫題號。', '之前的話。'], 'the card by its new time');
+}, 30_000);
+
+test.skipIf(!CHROME)('a question opened during its turn, its tag line left out, stays still on screen when the turn ends and it goes to its time', async () => {
+	const long = Array.from({ length: 30 }, () => '很長的一段話。').join('\n\n');
+	const { controller, key, add } = await untagged('untagged-turn', ['Q-1'], [said('之前的話。', -1), said('更早的回報。', -1)]);
+	const asked = { ...controller.questions[0], revision: 2, asked_at: minute(4) };
+	fixture.setHelper({ output: { controllers: [{ ...controller, questions: [asked] }] } });
+	await fixture.refresh(cookie);
+	await open(`/?item=${encodeURIComponent(key('Q-1'))}`);
+	await untilOrder(['Q-1', '更早的回報。', '之前的話。'], 'the card where its message will come');
+	await add(said(`漏寫題號。\n\n${long}`, 5));
+	await untilOrder(['Q-1', '漏寫題號。', '更早的回報。', '之前的話。'], 'the card still above the new message');
+	// Past the moment it is kept in place after opening.
+	await new Promise((resolve) => setTimeout(resolve, 3000));
+	const top = () => evaluate<number>(`${cardOf(key('Q-1'))}.getBoundingClientRect().top`);
+	const was = await top();
+	fixture.report(controller.session_id, { tag: 'NO REPLY', summary: '漏寫題號', message: '漏寫題號。', hcom_name: 'rana', workspace: controller.workspace, time: minute(6) });
+	await fixture.refresh(cookie);
+	await untilOrder(['漏寫題號。', 'Q-1', '更早的回報。', '之前的話。'], 'the card by its time');
+	expect(Math.abs((await top()) - was)).toBeLessThanOrEqual(1);
+	expect(await detail()).not.toContain(NOT_FOUND);
+}, 30_000);
+
+test.skipIf(!CHROME)('in a long conversation, a question placed by its time goes to its asking message once that comes', async () => {
+	const between = Array.from({ length: 60 }, (_, index) => said(`中間的話 ${index}。`, 2));
+	const { key, add } = await untagged('late', ['Q-1'], [said('之前的話。', -5), ...between]);
+	await open(`/?item=${encodeURIComponent(key('Q-1'))}`);
+	await until(`!!${cardOf(key('Q-1'))}?.closest('.history ol')`, 'the card by its time');
+	expect((await order()).slice(-2)).toEqual(['Q-1', '之前的話。']);
 	await add({ ...asks('Q-1'), time: minute(30) });
 	await until(`!!${cardOf(key('Q-1'))}?.closest('[data-seq]')`, 'the card at the message');
 	expect(await seqOf(key('Q-1'))).toBe('61');
-	expect(await evaluate<string>(`document.querySelector('.detail').innerText`)).not.toContain('找不到提出這題的原訊息');
+	expect((await order()).filter((shown) => shown === 'Q-1')).toHaveLength(1);
+}, 30_000);
+
+test.skipIf(!CHROME)('a question with neither a time nor an asking message is shown alone, saying so, and can be answered', async () => {
+	const { controller, key } = await untagged('untimed', ['Q-1'], [said('之前的話。', 0)]);
+	fixture.setHelper({ output: { controllers: [{ ...controller, questions: [{ ...controller.questions[0], asked_at: null }] }] } });
+	await fixture.refresh(cookie);
+	await open(`/?item=${encodeURIComponent(key('Q-1'))}`);
+	await until(`document.querySelector('.detail').innerText.includes('${NOT_FOUND}')`, 'the not-found note');
+	expect(await evaluate<boolean>(`!!document.querySelector('.detail form.answer')`)).toBe(true);
 }, 30_000);

@@ -48,7 +48,7 @@ beforeAll(async () => {
 			question({ id: 'Q-1', title: '第一題', kind: 'single', options: options(['甲', '乙']), asked_at: ASKED_AT }),
 			question({ id: 'Q-2', title: '第二題', kind: 'single', options: options(['丙', '丁']), asked_at: ASKED_AT, section_sha256: 'b'.repeat(64) }),
 			question({ id: 'Q-3', title: '第三題', kind: 'single', options: options(['戊', '己']), asked_at: ASKED_AT, section_sha256: 'c'.repeat(64) }),
-			// Asked before the controller's last report, in no message: its message is not found.
+			// Asked before the controller's last report, in no message: placed by its time.
 			question({ id: 'Q-5', title: '沒有原訊息', kind: 'single', options: options(['庚', '辛']), asked_at: '2026-10-20T01:02:00.000Z', section_sha256: 'e'.repeat(64) }),
 			// Asked after it, its turn not over yet: placed where its message will come.
 			question({ id: 'Q-4', title: '訊息還沒來', kind: 'single', options: options(['壬', '癸']), asked_at: '2026-10-20T01:04:00.000Z', section_sha256: 'd'.repeat(64) })
@@ -72,7 +72,7 @@ beforeAll(async () => {
 	await tab.send('Network.setCookie', { name, value, url: fixture.url });
 	await tab.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 	await tab.navigate(`${fixture.url}/?controller=${encodeURIComponent(controller.session_id)}`);
-	await tab.until(`document.querySelectorAll('.history form.answer').length === 3`, 'the three asked cards');
+	await tab.until(`document.querySelectorAll('.history form.answer').length === 4`, 'the three asked cards and the one placed by its time');
 }, 30_000);
 
 afterAll(async () => {
@@ -144,11 +144,10 @@ test.skipIf(!CHROME)('with 中文 on, English words are translated as a reply is
 	await tab.until(`${body}.querySelector('.original')?.innerText.includes('I compared both layouts.')`, 'the original');
 }, 30_000);
 
-test.skipIf(!CHROME)('a card whose message is not found has no row; one placed before its message comes gets the row, closed, once it comes', async () => {
+test.skipIf(!CHROME)('a card no message asked, placed by its time, has no row; one placed before its message comes gets the row, closed, once it comes', async () => {
 	await tab.navigate(`${fixture.url}/?item=${encodeURIComponent(key('Q-5'))}`);
-	await tab.until(`document.querySelector('.detail').innerText.includes('找不到提出這題的原訊息')`, 'the not-found notice');
-	expect(await tab.eval(`!!document.querySelector('.detail [data-content="${key('Q-5')}"]')`)).toBe(true);
-	expect(await tab.eval(`!!document.querySelector('.detail .asking-note')`)).toBe(false);
+	await tab.until(`!!document.querySelector('.history .placed:not([data-seq]) [data-content="${key('Q-5')}"]')`, 'the card by its time');
+	expect(await tab.eval(`!!${fold('Q-5')}`)).toBe(false);
 
 	await tab.navigate(`${fixture.url}/?item=${encodeURIComponent(key('Q-4'))}`);
 	await tab.until(`!!document.querySelector('.history .placed:not([data-seq]) [data-content="${key('Q-4')}"]')`, 'the card where its message will come');

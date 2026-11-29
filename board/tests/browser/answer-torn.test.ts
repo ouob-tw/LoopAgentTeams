@@ -47,19 +47,21 @@ const second = () => question({ id: 'Q-2', title: '第二題', kind: 'single', o
 const MESSAGE = '請決定。\n\nDECIDE: Q-1 r1 · 第一題；Q-2 r1 · 第二題';
 
 /** A bound controller that asked Q-1 and Q-2 in one DECIDE message, in its report and, unless
- *  `inConversation` is false, in its conversation too. */
+ *  `inConversation` is false, in its conversation, whose record is then missing. */
 function asking(project: string, name: string, inConversation = true): HelperController {
 	const controller = fixture.bound(project, name, { questions: [first(), second()] });
-	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
-	writeFileSync(
-		join(fixture.dir, 'transcripts', `${controller.session_id}.jsonl`),
-		[
-			{ kind: 'user', time: '2026-10-20T00:59:00.000Z', text: '開始' },
-			{ kind: 'assistant', time: '2026-10-20T01:00:30.000Z', text: inConversation ? MESSAGE : '先看一下。' }
-		]
-			.map((line) => JSON.stringify(line) + '\n')
-			.join('')
-	);
+	if (inConversation) {
+		mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+		writeFileSync(
+			join(fixture.dir, 'transcripts', `${controller.session_id}.jsonl`),
+			[
+				{ kind: 'user', time: '2026-10-20T00:59:00.000Z', text: '開始' },
+				{ kind: 'assistant', time: '2026-10-20T01:00:30.000Z', text: MESSAGE }
+			]
+				.map((line) => JSON.stringify(line) + '\n')
+				.join('')
+		);
+	}
 	fixture.report(controller.session_id, { tag: 'DECIDE', summary: '等你決定', message: MESSAGE, hcom_name: name, workspace: controller.workspace, time: '2026-10-20T01:00:31.000Z' });
 	return controller;
 }
@@ -198,7 +200,7 @@ new MutationObserver((records) => {
 	}
 }).observe(document, { subtree: true, childList: true });`;
 
-/** Open Q-2, whose asking message is not in the conversation: its cards and Q-1's are shown above
+/** Open Q-2, whose conversation's record is missing: its cards and Q-1's are shown above
  *  the conversation until the message is judged missing, then the question alone. */
 async function openUnplaced(controller: HelperController) {
 	const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: FALLBACK_LOG });

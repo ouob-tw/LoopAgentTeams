@@ -727,3 +727,41 @@ for (const [width, name] of [[1280, 'vera'], [390, 'wren']] as const) {
 		}
 	}, 60_000);
 }
+
+for (const width of [1280, 390]) {
+	test.skipIf(!CHROME)(`${width}px: a Codex controller's question no message asked is at its time here and on the controller's page alike`, async () => {
+		const name = `mira${width}`;
+		const session = `s-${name}`;
+		const mira = fixture.bound(`star-${width}`, name, {
+			session_id: session,
+			client: 'codex',
+			questions: [question({ id: 'UQ-1', title: '漏寫題號的題目', kind: 'single', options: OPTIONS, asked_at: minutesAgo(30) })]
+		});
+		fixture.report(session, { tag: 'NO REPLY', summary: '漏寫題號', message: '提問，但漏寫題號。', time: minutesAgo(28), hcom_name: name, workspace: mira.workspace });
+		record(session, [
+			{ kind: 'user', minutes: 40, text: '開始吧。' },
+			{ kind: 'assistant', minutes: 29, text: '提問，但漏寫題號。' },
+			{ kind: 'user', minutes: 5, text: '之後的話。' }
+		]);
+		fixture.list([lead, sol, mira]);
+		fixture.setHcom({ agents: [...HCOM_AGENTS, hcomAgent(name, session)] });
+		setHerdr([...LISTED, session]);
+		await fixture.refresh(cookie);
+		const order = `[...document.querySelectorAll('.history ol > li')].flatMap((li) => li.innerText.includes('漏寫題號的題目') ? ['card'] : li.matches('.said') ? [li.querySelector('.text').innerText.trim()] : [])`;
+		const expected = ['之後的話。', '提問，但漏寫題號。', 'card', '開始吧。'];
+		const inOrder = `JSON.stringify(${order}) === ${JSON.stringify(JSON.stringify(expected))}`;
+
+		await visit(width);
+		await openAgent(session);
+		await tab.until(inOrder, 'the card at its time on the Herdr tab');
+		await tab.eval(`[...document.querySelectorAll('.detail .questions .question')].find((bar) => bar.innerText.includes('漏寫題號的題目')).click()`);
+		await tab.until(`document.querySelector('.history .placed [data-opened]')?.innerText.includes('漏寫題號的題目')`, 'the question opened there');
+		await tab.until(`(() => { const top = document.querySelector('.history .placed [data-opened]').getBoundingClientRect().top; return top >= 0 && top < 200; })()`, 'scrolled to');
+		expect(await tab.eval(order)).toEqual(expected);
+		expect(await tab.eval(`!!document.querySelector('.history .placed form.answer')`)).toBe(true);
+		expect(await tab.eval(FITS)).toBe(true);
+
+		await tab.navigate(`${fixture.url}/?controller=${session}`);
+		await tab.until(inOrder, "the same on the controller's page");
+	}, 30_000);
+}

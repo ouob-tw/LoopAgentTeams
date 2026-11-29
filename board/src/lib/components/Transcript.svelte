@@ -4,7 +4,8 @@
 	// first and kept up to date while the page is open; earlier parts load when the end of the list
 	// scrolls into view, or with the button. Opened for a report, it shows the report in place of
 	// the text it carries and scrolls to it, loading earlier parts until it is found; opened for a
-	// question, its card where the message that asked it is, or where that message will come. A
+	// question, its card where the message that asked it is, or where that message will come; one
+	// no message asked is between the messages around the time it was asked. A
 	// message that asked questions still in the inbox, or answered ones, shows their cards in its
 	// place; a message whose questions the board has no data for stays text. Given a report card, a
 	// DONE report of the inbox shows its card in place of its text. An unread report seen for 6 s is
@@ -29,7 +30,7 @@
 		import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { BoardAsk } from '#lib/board/board-asks.ts';
 	import {
-		askPlaces,
+		datedPlaces,
 		PD_NEAR_MS,
 		isQuestion,
 		pdRunPlace,
@@ -37,6 +38,7 @@
 		questionPlace,
 		reportPlace,
 		segments,
+		timedQuestions,
 		turnEnded,
 		toolLine,
 		toolsSummary,
@@ -135,7 +137,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	const earlier = new EarlierReads();
 
 	let list = $state<HTMLElement>();
-	/** The target's text by `seq`; 'pending' for a question whose message is still to come;
+	/** The target's text by `seq`; 'pending' for a question whose message is still to come, 'timed'
+	 *  for one no message asked, shown by its time;
 	 *  undefined while still searched for, null when not found. */
 	const found = $derived.by(() => {
 		if (!target || !view) return undefined;
@@ -151,10 +154,20 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	 *  the message of a turn that just ended, may only be in the next page. */
 	let targetAtLastPage = $state<string | null>(null);
 	/** Until then, a question not found stays where its message will come. */
-	const place = $derived(found === null && target && isQuestion(target) && targetAtLastPage !== judgedId ? 'pending' : found);
+	const missing = $derived(found === null || found === 'timed');
+	const place = $derived(missing && target && isQuestion(target) && targetAtLastPage !== judgedId ? 'pending' : found);
+	/** The controller's latest report as of the last page: the other questions are judged by it, as
+	 *  the message of a turn that just ended may only be in the next page. */
+	let reportAtLastPage = $state<string | null>(null);
+	$effect(() => {
+		const at = controller.lastReportAt;
+		if (reportAtLastPage === at) return;
+		const timer = setTimeout(() => (reportAtLastPage = at), JUDGE_WITHOUT_PAGE_MS);
+		return () => clearTimeout(timer);
+	});
 	// No next page may come when the message is missing: judged after a while without one.
 	$effect(() => {
-		if (found !== null || targetAtLastPage === judgedId) return;
+		if (!missing || targetAtLastPage === judgedId) return;
 		const judged = judgedId;
 		const timer = setTimeout(() => (targetAtLastPage = judged ?? null), JUDGE_WITHOUT_PAGE_MS);
 		return () => clearTimeout(timer);
@@ -199,24 +212,47 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	const questionList = $derived(steadyQuestions(questions));
 	const openedQuestion = $derived(steadyOpened(target && isQuestion(target) ? target : null));
 
-	type Row = Segment | { kind: 'placed'; key: 'placed'; seq: number | null } | { kind: 'ask'; key: string; ask: BoardAsk };
+	/** With the opened one as it was opened. */
+	const allQuestions = $derived.by(() => {
+		const opened = openedQuestion;
+		return opened ? [opened, ...questionList.filter((question) => question.key !== opened.key)] : questionList;
+	});
+
+	type Row =
+		| Segment
+		/** `questions`: the cards shown there by their time, the target's among them. */
+		| { kind: 'placed'; key: 'placed'; seq: number | null; questions?: InboxQuestion[] }
+		| { kind: 'timed'; key: string; questions: InboxQuestion[] }
+		| { kind: 'ask'; key: string; ask: BoardAsk };
 	const steadyAsks = steady<BoardAsk[]>();
 	const askList = $derived(steadyAsks(asks));
 	/** The segments as shown, newest first. The target's text, or the newest place for a question
 	 *  whose message is still to come, is one item, so its card stays put when the message comes.
-	 *  Each board ask is shown under the segment that starts after it was asked, or first. */
+	 *  Each board ask, and each question no message asked, is shown under the segment that starts
+	 *  after it was asked, or first. */
 	const shown = $derived.by((): Row[] => {
 		if (!view) return [];
-		const places = askPlaces(view.items, askList);
+		const places = datedPlaces(view.items, askList, timed);
 		const breaks = new Set([...places.keys()].filter((seq) => seq !== null));
 		let rows: Row[] = segments(view.items, breaks).toReversed();
+		const datedRows = (seq: number | null): Row[] =>
+			(places.get(seq) ?? []).map((row) => {
+				if (row.kind === 'ask') return { kind: 'ask', key: `a${row.ask.id}`, ask: row.ask };
+				const { questions } = row;
+				if (questions.some((question) => question.key === target?.key)) return { kind: 'placed', key: 'placed', seq: null, questions };
+				// Keyed by its oldest question, so one more asked there leaves the cards as they are.
+				return { kind: 'timed', key: `q${questions.at(-1)!.key}`, questions };
+			});
+		const newest = datedRows(null);
 		if (card || questionCards) {
-			if (place === 'pending') rows = [{ kind: 'placed', key: 'placed', seq: null }, ...rows];
-			else rows = rows.map((row) => (row.kind === 'text' && row.item.seq === place ? { kind: 'placed', key: 'placed', seq: place } : row));
+			if (place === 'pending') {
+				// Asked since the controller's last report, so after every question shown by its time.
+				const older = newest.findIndex((row) => row.kind === 'timed');
+				newest.splice(older < 0 ? newest.length : older, 0, { kind: 'placed', key: 'placed', seq: null });
+			} else rows = rows.map((row) => (row.kind === 'text' && row.item.seq === place ? { kind: 'placed', key: 'placed', seq: place } : row));
 		}
-		const askRows = (seq: number | null): Row[] => (places.get(seq) ?? []).toReversed().map((ask) => ({ kind: 'ask', key: `a${ask.id}`, ask }));
 		const first = (row: Row) => (row.kind === 'placed' ? row.seq : row.kind === 'text' ? row.item.seq : row.kind === 'tools' ? row.items[0].seq : null);
-		return [...askRows(null), ...rows.flatMap((row) => (row.kind === 'placed' && row.seq === null ? [row] : [row, ...askRows(first(row))]))];
+		return [...newest, ...rows.flatMap((row) => [row, ...datedRows(first(row))])];
 	});
 	/** The texts the inbox's reports carry, by `seq`, framed as the reports they are. */
 	const reported = $derived.by(() => {
@@ -230,10 +266,13 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	});
 	/** The inbox questions a text asked, by `seq`, shown as their cards in its place; an opened
 	 *  question as it was opened. */
-	const asking = $derived.by(() => {
-		if (!view || !questionCards) return new Map<number, InboxQuestion[]>();
-		const opened = openedQuestion;
-		return askingInView(view, opened ? [opened, ...questionList.filter((question) => question.key !== opened.key)] : questionList);
+	const asking = $derived(view && questionCards ? askingInView(view, allQuestions) : new Map<number, InboxQuestion[]>());
+	/** The questions no text asked, shown by their time; the opened one once it is judged so. */
+	const timed = $derived.by(() => {
+		if (!view || !questionCards) return [];
+		const others = allQuestions.filter((question) => question !== openedQuestion);
+		const found = timedQuestions(view, others, asking, reportAtLastPage);
+		return openedQuestion && place === 'timed' ? [openedQuestion, ...found] : found;
 	});
 	/** What each text that asked questions says above its tag line, by `seq`; left out when nothing. */
 	const askingNotes = $derived.by(() => {
@@ -302,7 +341,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		const opening = targetId && `${targetId}:${opens}`;
 		// A question's card above the conversation is only for the moment until it is lost: not
 		// scrolled to.
-		const due = typeof place === 'number' || place === 'pending' || (unplaced && !isQuestion(target!));
+		const due = typeof place === 'number' || place === 'pending' || place === 'timed' || (unplaced && !isQuestion(target!));
 		if (!opening || !list || scrolledFor === opening || !due) return;
 		scrolledFor = opening;
 		align(list);
@@ -322,6 +361,33 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	function placedIn(within: HTMLElement): HTMLElement | null {
 		const placed = within.querySelector<HTMLElement>('.placed');
 		return placed?.querySelector<HTMLElement>('[data-opened]') ?? placed;
+	}
+
+	// The opened question's card going elsewhere by itself (to its time, its turn over without a
+	// message, or to a message that came after all) stays where it is on screen, if it is in view.
+	let placeBefore: { id: string | undefined; place: typeof place } | undefined;
+	$effect.pre(() => {
+		const before = placeBefore;
+		placeBefore = { id: targetId || undefined, place };
+		if (!before || before.id !== placeBefore.id || before.place === place || (before.place !== 'timed' && place !== 'timed')) return;
+		untrack(() => void keepOpened());
+	});
+	async function keepOpened() {
+		const element = list && placedIn(list);
+		if (!element || aligning || holding) return;
+		const { top, bottom } = element.getBoundingClientRect();
+		const scroller = scrollerOf(element);
+		const port = scroller?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
+		if (bottom <= port.top || top >= port.bottom) return;
+		const focused = document.activeElement;
+		await tick();
+		const moved = list && placedIn(list);
+		if (!moved) return;
+		makeRoom(moved, top);
+		(scroller ?? window).scrollBy(0, moved.getBoundingClientRect().top - top);
+		// Put elsewhere in the page, a text box being typed in loses the focus.
+		if (focused instanceof HTMLElement && focused !== document.activeElement && moved.contains(focused)) focused.focus({ preventScroll: true });
+		readingPlace?.retake(moved);
 	}
 
 	/** Scroll to the report and keep it there for a moment, as parts above it may still change
@@ -628,6 +694,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 				view = withLatest(view, update.page);
 				viewOf = controllerId;
 				targetAtLastPage = untrack(() => judgedId) ?? null;
+				reportAtLastPage = untrack(() => controller.lastReportAt);
 				// The command line's label shows what the latest turn used.
 				switching.current[controllerId] = update.page.current ?? null;
 				usage = update.page.usage ?? null;
@@ -808,7 +875,9 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 						     Question cards shown there are not a report, whatever their message is. -->
 						{@const placedReport = segment.seq === null || (questionCards && placedQuestions.length) ? undefined : reported.get(segment.seq)}
 						<li class="placed" data-seq={segment.seq ?? undefined} data-report-key={placedReport?.key} data-unread={placedReport ? placedReport.readAt === null && !placedReport.archived : undefined}>
-							{#if questionCards && placedQuestions.length}
+							{#if questionCards && segment.questions}
+								{@render questionCards(segment.questions, undefined)}
+							{:else if questionCards && placedQuestions.length}
 								{#snippet placedNote()}{@render askingNoteFold(segment.seq!)}{/snippet}
 								{@render questionCards(placedQuestions, segment.seq !== null && askingNotes.has(segment.seq) ? placedNote : undefined)}
 							{:else}{@render card?.(placedTranslation)}{/if}
@@ -816,6 +885,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 						{#if index < shown.length - 1 || view.before !== null}
 							<li class="guide"><ArrowDown size="1em" />較早的訊息</li>
 						{/if}
+					{:else if segment.kind === 'timed'}
+						<li class="asking">{@render questionCards?.(segment.questions, undefined)}</li>
 					{:else if segment.kind === 'ask'}
 						<li class="ask"><BoardAskCard ask={segment.ask} /></li>
 					{:else if segment.kind === 'text' && questionCards && asking.has(segment.item.seq)}
