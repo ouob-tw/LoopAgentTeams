@@ -265,8 +265,10 @@ test.skipIf(!CHROME)('a question shown alone as its conversation has no record g
 }, 30_000);
 
 /** A phone on a board of its own, whose folded pd and proposal strips come and go: a controller with
- *  a question asked in a message, one asked in none and a DONE report for each of `reports`. */
-async function stripsBoard(minFont: number | null, reports: string[]) {
+ *  a question asked in a message, one asked in none and a DONE report for each of `reports`.
+ *  `short`: the conversation has one line before both questions, which are then asked in none, and
+ *  the screen is taller, so that line and a card do not fill it. */
+async function stripsBoard(minFont: number | null, reports: string[], short = false) {
 	const { board, agents } = await withAgents([{ name: 'zomona', client: 'codex' }], { env: { LAT_BOARD_PD_SECONDS: '1' } });
 	let chrome: Browser | undefined;
 	const close = async () => {
@@ -286,13 +288,12 @@ async function stripsBoard(minFont: number | null, reports: string[]) {
 		// Opened, a report is read and leaves the inbox.
 		const done = reports.map((title, index) => ({ kind: 'assistant', time: ago(300 - index), text: `做完了。\n\nDONE: ${title}` }));
 		mkdirSync(join(board.dir, 'transcripts'), { recursive: true });
-		writeFileSync(
-			join(board.dir, 'transcripts', `${luna.session_id}.jsonl`),
-			[...filler(600), asked, ...filler(400), ...done, ...filler(200)].map((line) => JSON.stringify(line) + '\n').join('')
-		);
+		const record = join(board.dir, 'transcripts', `${luna.session_id}.jsonl`);
+		const talk = short ? [{ kind: 'assistant', time: ago(600), text: '開始。' }, ...filler(200)] : [...filler(600), asked, ...filler(400), ...done, ...filler(200)];
+		writeFileSync(record, talk.map((line) => JSON.stringify(line) + '\n').join(''));
 		const report = (tag: 'DECIDE' | 'DONE', summary: string, { text, time }: { text: string; time: string }) =>
 			board.report(luna.session_id, { tag, summary, message: text, time, hcom_name: 'luna', workspace: luna.workspace });
-		report('DECIDE', '有題號的題目', asked);
+		report('DECIDE', '有題號的題目', short ? { ...asked, text: '漏寫題號。' } : asked);
 		done.forEach((said, index) => report('DONE', reports[index]!, said));
 		board.list([luna]);
 		board.setHcom({ agents: [...agents.map((agent) => listed(agent)), { name: 'luna', session_id: luna.session_id, status: 'listening', launch_context: { pane_id: 'wA:p1' } }] });
@@ -312,7 +313,7 @@ async function stripsBoard(minFont: number | null, reports: string[]) {
 		const { tab } = chrome;
 		const [name, value] = login.split('=');
 		await tab.send('Network.setCookie', { name, value, url: board.url });
-		await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+		await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: short ? 1300 : 844, deviceScaleFactor: 1, mobile: true });
 		const opened = `(document.querySelector('.history .placed [data-opened]') ?? document.querySelector('.history .placed'))`;
 		const strips = `[...document.querySelectorAll('.pd-banner')].filter((strip) => strip.offsetParent)`;
 		return {
@@ -330,10 +331,18 @@ async function stripsBoard(minFont: number | null, reports: string[]) {
 				return reply.id;
 			},
 			withdraw: async (id: string) => expect(parsed(await asAgent(board, agents[0]!, ['--json', 'withdraw', id]))).toMatchObject({ ok: true }),
-			/** Fold a sheet, as 稍後 does. */
-			async fold(sheet: '.pd' | '.tp') {
+			/** A new message at the top of the conversation. */
+			async say(text: string) {
+				appendFileSync(record, JSON.stringify({ kind: 'assistant', time: ago(0), text }) + '\n');
+				await board.refresh(login);
+				await tab.until(shown(text), text);
+				await new Promise((resolve) => setTimeout(resolve, 400));
+			},
+			/** Fold a sheet, as 稍後 does; `press`: with a real pointer. */
+			async fold(sheet: '.pd' | '.tp', press = false) {
 				await tab.until(`!!document.querySelector('.inbox ${sheet} button.later')`, `${sheet} open`);
-				await tab.eval(`document.querySelector('.inbox ${sheet} button.later').click()`);
+				if (press) await tab.pointerClick(`.inbox ${sheet} button.later`);
+				else await tab.eval(`document.querySelector('.inbox ${sheet} button.later').click()`);
 				await tab.until(`!document.querySelector('.inbox ${sheet} button.later')`, `${sheet} folded`);
 			},
 			async start() {
@@ -521,3 +530,58 @@ test.skipIf(!CHROME)('390px: scrolled away from the opened card, or at the top o
 		await phone.close();
 	}
 }, 90_000);
+
+for (const anchoring of [true, false]) {
+	for (const minFont of [null, 24]) {
+		const how = `smallest font ${minFont ?? 'not set'}, ${anchoring ? 'with' : 'without'} the browser keeping what is read in place`;
+		test.skipIf(!CHROME)(`390px, ${how}: near the conversation's start, an opened card follows the strips by their height, and a new message does not move it`, async () => {
+			const phone = await stripsBoard(minFont, [], true);
+			const { tab, opened } = phone;
+			try {
+				const problems: string[] = [];
+				// Opened with no strip, then with both.
+				for (const first of [0, 2]) {
+					await phone.start();
+					if (!anchoring) await tab.eval(`document.head.append(Object.assign(document.createElement('style'), { textContent: '* { overflow-anchor: none !important; }' }))`);
+					let proposal = '';
+					const come = async () => {
+						phone.setPd(true);
+						await phone.fold('.pd', true);
+						proposal = await phone.propose();
+						await phone.fold('.tp', true);
+					};
+					if (first) await come();
+					await phone.open('有題號的題目');
+					await phone.shown(first);
+					// The space after the conversation is what lets the card up there.
+					expect(await tab.eval<number>(`document.querySelector('.history > .tail').offsetHeight`)).toBeGreaterThan(140);
+					const start = await phone.where();
+					const gap = start.top - start.under;
+					const check = async (step: string) => {
+						const { top, under } = await phone.where();
+						if (Math.abs(top - under - gap) > 1.5) problems.push(`opened with ${first}, ${step}: ${top - under} below the strips, not ${gap}`);
+					};
+					if (!first) {
+						await come();
+						await phone.shown(2);
+						await check('both come');
+						await phone.say(`新的話 ${first}-1。`);
+						await check('both come, then a message');
+					}
+					phone.setPd(false);
+					await phone.shown(1);
+					await check('one gone');
+					await phone.withdraw(proposal);
+					await phone.shown(0);
+					await check('both gone');
+					await phone.say(`新的話 ${first}-2。`);
+					await check('both gone, then a message');
+					expect(await tab.eval(`!!${opened}`)).toBe(true);
+				}
+				expect(problems).toEqual([]);
+			} finally {
+				await phone.close();
+			}
+		}, 90_000);
+	}
+}

@@ -354,7 +354,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	 *  reading place is not kept meanwhile. */
 	let aligning = false;
 	let holding = false;
-	/** Where on screen the report's card was placed: where its copy was, if one was shown. */
+	/** Where on screen the report's card was placed: where its copy was, if one was shown, moved with
+	 *  a phone's folded strips since. */
 	let keptAt: number | undefined;
 	const USER_SCROLL = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const;
 
@@ -468,9 +469,12 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 				const card = list && placedIn(list);
 				const top = card?.getBoundingClientRect().top;
 				if (!card || top === undefined || (Math.abs(top - was) > AT_PLACE && Math.abs(top - at) > AT_PLACE)) return;
+				// The room for it there from now on too, as parts of the conversation come.
+				if (keptAt !== undefined) keptAt = at;
 				if (Math.abs(top - at) > AT_PLACE) {
 					makeRoom(card, at);
-					(scrollerOf(card) ?? window).scrollBy(0, top - at);
+					// Measured again: the page may have scrolled back with less room.
+					(scrollerOf(card) ?? window).scrollBy(0, card.getBoundingClientRect().top - at);
 				}
 				readingPlace?.retake(card);
 			};
