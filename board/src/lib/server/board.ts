@@ -651,7 +651,8 @@ function createBoard(): Board {
 			unattended: unattended.ok ? keptUnattended(listedAt, new Map([...unattended.views].map(([id, read]) => [id, read.view]))) : new Map(),
 			unattendedError: unattended.ok ? null : unattended.reason,
 			aways,
-			stoppedAt: closedRoster.stoppedAt()
+			// None from earlier reads: since then it may have been back, told of an answer and stopped again.
+			stoppedAt: stops.ok ? closedRoster.stoppedAt() : new Map()
 		};
 
 		if (!closed) sourceWatcher.sync(watchTargets());
@@ -836,7 +837,10 @@ function createBoard(): Board {
 			const rostered = agentRoster.update(useHerdr, useAgents, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, ordinaryPauses(paused), hookless);
 			// With a 事件等待 record written since the last full read; one gone is that read's to take out, with lists that have its controller back.
 			const aways = new Map([...(sources.aways ?? []), ...automation.aways()]);
-			sources = { ...sources, agents: rostered.agents, workspaces: rostered.workspaces, running: lastRunning, aways };
+			// A stop from before it was seen back says nothing once it is gone again: the next full read has the new one.
+			const back = lastRunning ?? new Set<string>();
+			const stoppedAt = new Map([...(sources.stoppedAt ?? [])].filter(([id]) => !back.has(id)));
+			sources = { ...sources, agents: rostered.agents, workspaces: rostered.workspaces, running: lastRunning, aways, stoppedAt };
 			publish(sources);
 			confirmLater();
 		} catch {

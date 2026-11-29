@@ -2,12 +2,12 @@
 // Herdr and helper: it is closed on the roster, its questions stay open, and nothing but its event
 // task reaches it or brings it back. Before its close and once it is back it is any other running
 // controller; once the task is gone, any other closed one.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
 import { away, closedForTask, promptOf, ctrlClosed, ctrlListed, ctrlRunning, hcomCalls, pauseFile, resumes, resumeTask, seenInHerdr, sends } from '../event-away-fixture.ts';
 import { call, cleanupEventBoard, eventually, handoffRuns, inState, injected, MINUTE, setup, T0, type Board } from '../event-task-fixture.ts';
-import { jsonLines, question } from '../harness.ts';
+import { jsonLines, question, sleep } from '../harness.ts';
 import { listed } from '../task-proposal-fixture.ts';
 
 afterEach(cleanupEventBoard);
@@ -286,4 +286,48 @@ test('an answer the helper records at once is read on return too, also once its 
 	expect((await call(s.board, 'POST', `/api/automation/${task}/trigger`, { cookie: s.cookie })).status).toBe(202);
 	await inState(s, task, 'done');
 	expect((await snap(s)).readOnReturnKeys).toEqual([]);
+});
+
+test('a recorded answer is not said to be read on return by a stop or an hcom list that cannot be read now: one it was told of while back by hand never is', async () => {
+	const s = await setup(QUICK);
+	const task = await closedForTask(s);
+	const choice = { kind: 'single' as const, options: [{ letter: 'A', label: '甲', impact: '', recommended: true }] };
+	const at = () => new Date().toISOString();
+	const answer = (id: string) => question({ id, ...choice, status: 'recorded', answer: 'A. 甲', asked_at: new Date(T0).toISOString(), recorded_at: at() });
+	const list = (questions: ReturnType<typeof answer>[]) =>
+		s.board.list([s.board.bound('ctrl', 'grp-ctrl', { session_id: 'session-ctrl', workspace: s.ctrl.folder, questions, notification_pending: true })]);
+	const stop = () => {
+		const file = join(s.board.dir, 'hcom-events.jsonl');
+		const id = readFileSync(file, 'utf8').trim().split('\n').length + 1;
+		appendFileSync(file, JSON.stringify({ id, instance: 'grp-ctrl', ts: at(), type: 'life', data: { action: 'stopped', by: 'cli', reason: 'killed', snapshot: { name: 'grp-ctrl', session_id: 'session-ctrl', tool: 'claude', directory: s.ctrl.folder } } }) + '\n');
+	};
+	const keys = async () => (await snap(s)).readOnReturnKeys;
+	const first = answer('FIRST');
+	list([first]);
+	expect(await keys()).toEqual(['q:session-ctrl:FIRST']);
+
+	// Not known now: the stops, then hcom's list. The roster itself keeps its last result.
+	ctrlClosed(s, { eventsFail: { exit: 1, stderr: 'hcom: database is locked' } });
+	expect(await keys()).toEqual([]);
+	ctrlClosed(s, { listFail: { exit: 1, stderr: 'hcom: database is locked' } });
+	const unread = await snap(s);
+	expect(ctrlOf(unread)).toMatchObject({ status: 'closed', eventWait: { taskId: task } });
+	expect(unread.readOnReturnKeys).toEqual([]);
+	ctrlClosed(s);
+	expect(await keys()).toEqual(['q:session-ctrl:FIRST']);
+
+	// Back by hand, told of TOLD, stopped again; LATER keeps the file's notification undelivered.
+	s.board.setHcom({ agents: [ctrlListed(s), listed(s.luna)] });
+	expect(await keys()).toEqual([]);
+	const told = answer('TOLD');
+	list([first, told]);
+	await sleep(20);
+	stop();
+	await sleep(20);
+	const later = answer('LATER');
+	list([first, told, later]);
+	ctrlClosed(s, { eventsFail: { exit: 1, stderr: 'hcom: database is locked' } });
+	expect(await keys()).toEqual([]);
+	ctrlClosed(s);
+	expect(await keys()).toEqual(['q:session-ctrl:LATER']);
 });

@@ -71,7 +71,8 @@ export interface Sources {
 	/** Controllers with a 事件等待 record of their 接回原主控 event task (#764), by session: the task
 	 *  each waits for. One of them may not be closed yet, or run again: `eventWaitOf` tells. */
 	aways?: Map<string, EventWaiting>;
-	/** When hcom last recorded each session's stop (milliseconds): the last list that could be read. */
+	/** When hcom last recorded each session's stop (milliseconds), by this read; empty when its
+	 *  stops could not be read, and without one seen running again since. */
 	stoppedAt?: Map<string, number>;
 }
 
@@ -466,7 +467,8 @@ function endedController(file: ReportFile, sources: Pick<Sources, 'running' | 'p
  * sent and not recorded, or recorded by the panel helper, which does so at once. A recorded one
  * counts only when the data shows it: recorded after hcom recorded this wait's stop of the
  * controller, with a notification of its question file still not delivered (the helper keeps one
- * mark for the whole file). The 事件等待 record's own time is not enough: the controller runs on
+ * mark for the whole file), all of it read now, hcom's list too: the last ones read could be from
+ * before it was back. The 事件等待 record's own time is not enough: the controller runs on
  * for seconds after it. Answered lists count too: the helper moves a recorded question out of its
  * file after a few minutes.
  */
@@ -477,7 +479,7 @@ function readOnReturnKeys(sources: Sources, now: number): string[] {
 	for (const binding of waiting) {
 		const id = binding.session_id;
 		const stoppedAt = sources.stoppedAt?.get(id) ?? NaN;
-		const stopIsThisWaits = stoppedAt >= Date.parse(eventWaitOf(sources, id)!.since);
+		const stopIsThisWaits = sources.hcomError === null && stoppedAt >= Date.parse(eventWaitOf(sources, id)!.since);
 		const unread = (question: HelperQuestion) =>
 			question.status === 'submitted' ||
 			(question.status === 'recorded' && binding.notification_pending === true && stopIsThisWaits && Date.parse(question.recorded_at ?? '') >= stoppedAt);

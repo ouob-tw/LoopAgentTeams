@@ -226,6 +226,7 @@ test('a recorded answer is read on return only when recorded after this wait\'s 
 	// The stop is not known, or is one from before this wait.
 	expect(keys({ stoppedAt: new Map() })).toEqual(['sent']);
 	expect(keys({ stoppedAt: new Map([['bound-off', Date.parse(since) - 1]]) })).toEqual(['sent']);
+	expect(keys({ hcomError: 'hcom: database is locked' })).toEqual(['sent']);
 	// Running, paused by the user, with no list read yet, or waiting for nothing.
 	expect(keys({ running: new Set(['bound-off']) })).toEqual([]);
 	expect(keys({ paused: new Set(['bound-off']) })).toEqual([]);
