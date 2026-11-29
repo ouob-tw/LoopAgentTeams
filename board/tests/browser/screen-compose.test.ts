@@ -229,6 +229,41 @@ test('a composition given up for another agent stays given up on coming back; th
 	expect(herdrCalls()).toEqual([['pane', 'send-text', PANE, '好']]);
 }, TEST_MS);
 
+for (const bar of ['right', 'bottom'] as const) {
+	test(`dragging the screen's own scroll bar slides it and does not cut a composition short: ${bar}`, async () => {
+		// Wider than the screen, so both scroll bars show.
+		setHerdr(Array.from({ length: 60 }, (_, row) => `line ${row} of what the agent wrote `.repeat(3)).join('\r\n'));
+		await operate();
+		await tab.until(`(() => { const s = document.querySelector('.screen-panel .scroller'); return s.offsetWidth > s.clientWidth && s.offsetHeight > s.clientHeight; })()`, 'both scroll bars');
+		await compose('你ㄏㄠˇ');
+		await tab.until(SEEN, 'the text being composed');
+		const { layout: [boxX, boxY, boxWidth, boxHeight] } = await look();
+		// The middle of the thumb: along the bottom it starts at the left, upright it ends at the bottom.
+		const { x, y } = await tab.eval<{ x: number; y: number }>(`(() => {
+			const s = document.querySelector('.screen-panel .scroller'), r = s.getBoundingClientRect();
+			return ${bar === 'right'}
+				? { x: r.right - 3, y: r.top + s.clientHeight - (s.clientHeight * s.clientHeight) / s.scrollHeight / 2 }
+				: { x: r.left + (s.clientWidth * s.clientWidth) / s.scrollWidth / 2, y: r.bottom - 3 };
+		})()`);
+		const [dx, dy] = bar === 'right' ? [0, -10] : [8, 0];
+		await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+		await tab.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+		for (let step = 1; step <= 10; step++) await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + step * dx, y: y + step * dy, button: 'left', buttons: 1 });
+		await tab.until(`(() => { const s = document.querySelector('.screen-panel .scroller'); return ${bar === 'right' ? 's.scrollTop < -20' : 's.scrollLeft > 20'}; })()`, 'the screen slid');
+		await shot(`9-bar-${bar}-during`);
+		await tab.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x + 10 * dx, y: y + 10 * dy, button: 'left', clickCount: 1 });
+		await drawn();
+		const after = await look();
+		expect(after).toMatchObject({ value: '你ㄏㄠˇ', seen: true, inside: true, focused: true });
+		expect(after.layout.slice(0, 4)).toEqual([boxX, boxY, boxWidth, boxHeight]);
+		expect(herdrCalls()).toEqual([]);
+		await tab.send('Input.insertText', { text: '你好' });
+		await callsReach(1);
+		await sleep(300);
+		expect(herdrCalls()).toEqual([['pane', 'send-text', PANE, '你好']]);
+	}, TEST_MS);
+}
+
 test('no key goes while composing; the text chosen goes once, ahead of the keys typed right after it', async () => {
 	await operate();
 	await compose('ㄋㄧˇ');

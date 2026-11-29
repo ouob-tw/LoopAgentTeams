@@ -160,6 +160,14 @@
 		catcher?.blur();
 	});
 
+	// A press on the screen's own scroll bars would move the focus to the box, which ends a composition.
+	// Without that it still slides the screen. Other presses are left as they are.
+	function scrollBarPressed(event: MouseEvent) {
+		if (!composing || !scroller || event.target !== scroller) return;
+		const { left, top } = scroller.getBoundingClientRect();
+		if (event.clientX - left >= scroller.clientWidth || event.clientY - top >= scroller.clientHeight) event.preventDefault();
+	}
+
 	const status = $derived(screenView.agentId !== agentId ? null : screenView.waiting ? 'waiting' : !update ? 'loading' : update.ok ? 'live' : 'failed');
 </script>
 
@@ -214,6 +222,7 @@
 			<div
 				class="scroller"
 				bind:this={scroller}
+				onmousedown={scrollBarPressed}
 				ontouchstart={() => (sliding = true)}
 				ontouchend={(event) => {
 					// Another finger still down slides on.
