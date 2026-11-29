@@ -1,8 +1,9 @@
 <script lang="ts">
 	// A controller's page in the content column: its information page; one of its items opened in
 	// its conversation; or, opened from the Herdr tab, the agent's page, whose bars and report list
-	// open their question or report in the conversation without leaving the tab. A question whose
-	// asking message is not found is shown alone, and its conversation is watched for that message.
+	// open their question or report in the conversation without leaving the tab. A question with no
+	// place there (neither an asking message nor a time, or it cannot be read) is shown alone, and
+	// its conversation is watched until it has one.
 	import { lastSegment } from '#lib/board/agents.ts';
 	import { askedTogether, withAnswered } from '#lib/board/question-message.ts';
 	import type { LiveBoard } from '#lib/board/live.svelte.ts';
@@ -55,8 +56,8 @@
 		copy?: HTMLElement | null;
 		/** Called once the item is placed, or when it will not be. */
 		onplaced?: () => void;
-		/** The question whose asking message is not found in its conversation, or the conversation
-		 *  cannot be read, at this opening: it is shown as if no message had asked it. */
+		/** The question with no place in its conversation, or whose conversation cannot be read, at
+		 *  this opening: it is shown alone. */
 		lost?: string | null;
 	} = $props();
 
@@ -82,8 +83,8 @@
 	let lostSeen = $state.raw<TranscriptView | null>(null);
 	const lostController = $derived(lost && item?.key === lost ? item.controllerId : null);
 	// Lost is not for good: a turn's text may reach the conversation a moment after its report,
-	// so its later pages are still watched, and the question is shown at its asking message once
-	// one has it.
+	// so its later pages are still watched, and the question is shown in the conversation once it
+	// has a place there.
 	$effect(() => {
 		if (!lostController) return;
 		const source = new EventSource(`/api/transcript/events?controller=${encodeURIComponent(lostController)}`);
@@ -100,7 +101,8 @@
 	// which may have come before the revision did.
 	$effect(() => {
 		if (!lostController || item?.kind !== 'question' || !lostSeen) return;
-		if (askedInLoaded(lostSeen, item) || questionPlace(lostSeen, item, controller.lastReportAt ?? null) === 'pending') lost = null;
+		const place = questionPlace(lostSeen, item, controller.lastReportAt ?? null);
+		if (askedInLoaded(lostSeen, item) || place === 'pending' || place === 'timed') lost = null;
 	});
 </script>
 

@@ -106,24 +106,59 @@ export function segments(items: TranscriptItem[], breaks: ReadonlySet<number> = 
 }
 
 /**
- * Where each ask goes in the conversation: after the items from before it was asked. Keyed by the
+ * Where each entry goes in the conversation: after the items from before its time. Keyed by the
  * `seq` of the first item after it, or null when it came after every item; in the order given.
  * An item without a time counts as from the time of the one before it.
  */
-export function askPlaces<T extends { createdAt: string }>(items: TranscriptItem[], asks: T[]): Map<number | null, T[]> {
+export function placesByTime<T extends { createdAt: string }>(items: TranscriptItem[], entries: T[]): Map<number | null, T[]> {
 	const places = new Map<number | null, T[]>();
-	for (const ask of asks) {
-		const asked = Date.parse(ask.createdAt);
+	for (const entry of entries) {
+		const created = Date.parse(entry.createdAt);
 		let time = -Infinity;
 		let after: number | null = null;
 		for (const item of items) {
 			if (item.time) time = Date.parse(item.time);
-			if (time > asked) {
+			if (time > created) {
 				after = item.seq;
 				break;
 			}
 		}
-		places.set(after, [...(places.get(after) ?? []), ask]);
+		places.set(after, [...(places.get(after) ?? []), entry]);
+	}
+	return places;
+}
+
+/** What is shown between two items of the conversation by its own time. */
+export type Dated<A> = { kind: 'ask'; ask: A } | { kind: 'timed'; questions: InboxQuestion[] };
+
+/**
+ * Where the board asks and the questions placed by their time go, by `seq` as in `placesByTime`,
+ * newest first. Questions next to each other are one entry, as those of one message are; of
+ * several asked at once, the last by ID is on top, whatever order they are given in.
+ */
+export function datedPlaces<A extends { createdAt: string }>(
+	items: TranscriptItem[],
+	asks: A[],
+	questions: InboxQuestion[]
+): Map<number | null, Dated<A>[]> {
+	type Entry = { createdAt: string } & ({ kind: 'ask'; ask: A } | { kind: 'question'; question: InboxQuestion });
+	const entries: Entry[] = [
+		...asks.map((ask): Entry => ({ createdAt: ask.createdAt, kind: 'ask', ask })),
+		...questions
+			.toSorted((a, b) => a.question.id.localeCompare(b.question.id, 'en', { numeric: true }))
+			.map((question): Entry => ({ createdAt: question.time!, kind: 'question', question }))
+	];
+	entries.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+	const places = new Map<number | null, Dated<A>[]>();
+	for (const [seq, placed] of placesByTime(items, entries)) {
+		const rows: Dated<A>[] = [];
+		for (const entry of placed.toReversed()) {
+			const last = rows.at(-1);
+			if (entry.kind === 'ask') rows.push({ kind: 'ask', ask: entry.ask });
+			else if (last?.kind === 'timed') last.questions.push(entry.question);
+			else rows.push({ kind: 'timed', questions: [entry.question] });
+		}
+		places.set(seq, rows);
 	}
 	return places;
 }
@@ -186,6 +221,11 @@ export function turnEnded(question: InboxQuestion, lastReportAt: string | null):
 
 const assistantTexts = (view: TranscriptView) => view.items.filter((item): item is TranscriptText => item.kind === 'assistant');
 
+/** Whether the question can be placed by its time: it is known when it was asked, and the
+ *  conversation has times. One whose record is missing is read as an empty one. */
+const placeable = (view: TranscriptView, question: InboxQuestion) =>
+	!!question.time && !Number.isNaN(Date.parse(question.time)) && view.items.some((item) => item.time);
+
 /** When the question was asked, or its asking report's time; undefined when neither is known. */
 const askedSince = (question: InboxQuestion) => question.time ?? question.askedIn?.time;
 
@@ -209,6 +249,28 @@ export function askingInView(view: TranscriptView, questions: InboxQuestion[]): 
 	);
 }
 
+/**
+ * Where a question that no text loaded asked is: see `questionPlace`. One not known to have been
+ * asked when, or in a conversation without times, is never 'timed'.
+ */
+function unaskedPlace(view: TranscriptView, question: InboxQuestion, lastReportAt: string | null): 'pending' | 'timed' | null | undefined {
+	if (!turnEnded(question, lastReportAt)) return 'pending';
+	if (!reachesAsked(view, question)) return undefined;
+	return placeable(view, question) ? 'timed' : null;
+}
+
+/** The questions shown by their time: no text asked them, as none is among those `asking` holds
+ *  (see `askingInView`). */
+export function timedQuestions(
+	view: TranscriptView,
+	questions: InboxQuestion[],
+	asking: Map<number, InboxQuestion[]>,
+	lastReportAt: string | null
+): InboxQuestion[] {
+	const asked = new Set([...asking.values()].flat().map((question) => question.key));
+	return questions.filter((question) => !asked.has(question.key) && unaskedPlace(view, question, lastReportAt) === 'timed');
+}
+
 /** Whether a text loaded asked the question, whether or not an earlier page may hold the first. */
 export function askedInLoaded(view: TranscriptView, question: InboxQuestion): boolean {
 	return askingTexts(assistantTexts(view), [question]).size > 0;
@@ -216,23 +278,22 @@ export function askedInLoaded(view: TranscriptView, question: InboxQuestion): bo
 
 /**
  * Where an opened question is in the conversation, as the `seq` of the first text that asked it
- * (see `askingTexts`), once the pages loaded reach back to when it was asked; undefined until then;
- * never a near guess. With no text loaded that asked it, 'pending' while the turn that asked it
- * has not ended, as the controller has no report since the question was asked: its message is
- * still to come, after everything loaded. Otherwise undefined while the pages loaded do not reach
- * back to when it was asked (or to its asking report's time, or to the start when neither is
- * known), and null once they do and no text asked it.
+ * (see `askingTexts`), once the pages loaded reach back to when it was asked; undefined until
+ * then. With no text loaded that asked it, 'pending' while the turn that asked it has not ended,
+ * as the controller has no report since the question was asked: its message is still to come,
+ * after everything loaded. Otherwise undefined while the pages loaded do not reach back to when it
+ * was asked (or to its asking report's time, or to the start when neither is known); once they do
+ * and no text asked it, 'timed', as it is shown by its time (see `datedPlaces`), or null when it
+ * cannot be.
  */
 export function questionPlace(
 	view: TranscriptView,
 	question: InboxQuestion,
 	lastReportAt: string | null
-): number | 'pending' | null | undefined {
+): number | 'pending' | 'timed' | null | undefined {
 	const [found] = askingTexts(assistantTexts(view), [question]).keys();
-	const reached = reachesAsked(view, question);
-	if (found !== undefined) return reached ? found : undefined;
-	if (!turnEnded(question, lastReportAt)) return 'pending';
-	return reached ? null : undefined;
+	if (found !== undefined) return reachesAsked(view, question) ? found : undefined;
+	return unaskedPlace(view, question, lastReportAt);
 }
 
 /** A step looked for in a conversation: a pd request in its caller's, when it was made and the

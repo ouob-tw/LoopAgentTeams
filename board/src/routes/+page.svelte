@@ -1570,7 +1570,7 @@
 	}
 	/* The strip under a phone's bar while pd requests wait folded: it hangs from the sticky bar so it
 	   stays with it, and the bar keeps room for it below so it covers nothing. Shown on a phone only. */
-	.topbar {
+	.page {
 		--pd-banner-h: max(44px, calc(2.75 * max(1rem, var(--min-font, 0px))));
 	}
 	.pd-banner {
@@ -1809,7 +1809,7 @@
 			overflow-y: auto;
 			scrollbar-gutter: auto;
 			/* Its end clear of the command line, like the page's. */
-			padding: 5rem calc(3px + 0.6rem) var(--dock-h, 0px);
+			padding: calc(5rem + var(--pd-banners-h, 0px)) calc(3px + 0.6rem) var(--dock-h, 0px);
 		}
 		.pd-banner {
 			display: flex;
@@ -1833,12 +1833,16 @@
 		.viewing .inbox:has(> :global(:is(.pd, .tp))) > :global(:not(.pd, .tp)) {
 			display: none;
 		}
-		/* Room under the bar for the strips that hang from it. */
-		.topbar:has(.pd-banner) {
-			margin-bottom: var(--pd-banner-h);
+		/* The height of the strips shown: the bar keeps that much room below, and what is opened in a
+		   conversation, and the copy of its card before, starts that much lower. */
+		.page:has(.pd-banner) {
+			--pd-banners-h: var(--pd-banner-h);
 		}
-		.topbar:has(.pd-banner.second) {
-			margin-bottom: calc(2 * var(--pd-banner-h));
+		.page:has(.pd-banner.second) {
+			--pd-banners-h: calc(2 * var(--pd-banner-h));
+		}
+		.topbar:has(.pd-banner) {
+			margin-bottom: var(--pd-banners-h);
 		}
 		/* Under the test device's band, which stays on top. */
 		.testing .topbar {

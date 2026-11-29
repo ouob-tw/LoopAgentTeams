@@ -4,7 +4,8 @@
 	// first and kept up to date while the page is open; earlier parts load when the end of the list
 	// scrolls into view, or with the button. Opened for a report, it shows the report in place of
 	// the text it carries and scrolls to it, loading earlier parts until it is found; opened for a
-	// question, its card where the message that asked it is, or where that message will come. A
+	// question, its card where the message that asked it is, or where that message will come; one
+	// no message asked is between the messages around the time it was asked. A
 	// message that asked questions still in the inbox, or answered ones, shows their cards in its
 	// place; a message whose questions the board has no data for stays text. Given a report card, a
 	// DONE report of the inbox shows its card in place of its text. An unread report seen for 6 s is
@@ -29,7 +30,7 @@
 		import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { BoardAsk } from '#lib/board/board-asks.ts';
 	import {
-		askPlaces,
+		datedPlaces,
 		type PdLook,
 		stepMissText,
 		stepPlace,
@@ -38,6 +39,7 @@
 		questionPlace,
 		reportPlace,
 		segments,
+		timedQuestions,
 		turnEnded,
 		toolLine,
 		toolsSummary,
@@ -136,7 +138,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	const earlier = new EarlierReads();
 
 	let list = $state<HTMLElement>();
-	/** The target's text by `seq`; 'pending' for a question whose message is still to come;
+	/** The target's text by `seq`; 'pending' for a question whose message is still to come, 'timed'
+	 *  for one no message asked, shown by its time;
 	 *  undefined while still searched for, null when not found. */
 	const found = $derived.by(() => {
 		if (!target || !view) return undefined;
@@ -152,10 +155,20 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	 *  the message of a turn that just ended, may only be in the next page. */
 	let targetAtLastPage = $state<string | null>(null);
 	/** Until then, a question not found stays where its message will come. */
-	const place = $derived(found === null && target && isQuestion(target) && targetAtLastPage !== judgedId ? 'pending' : found);
+	const missing = $derived(found === null || found === 'timed');
+	const place = $derived(missing && target && isQuestion(target) && targetAtLastPage !== judgedId ? 'pending' : found);
+	/** The controller's latest report as of the last page: the other questions are judged by it, as
+	 *  the message of a turn that just ended may only be in the next page. */
+	let reportAtLastPage = $state<string | null>(null);
+	$effect(() => {
+		const at = controller.lastReportAt;
+		if (reportAtLastPage === at) return;
+		const timer = setTimeout(() => (reportAtLastPage = at), JUDGE_WITHOUT_PAGE_MS);
+		return () => clearTimeout(timer);
+	});
 	// No next page may come when the message is missing: judged after a while without one.
 	$effect(() => {
-		if (found !== null || targetAtLastPage === judgedId) return;
+		if (!missing || targetAtLastPage === judgedId) return;
 		const judged = judgedId;
 		const timer = setTimeout(() => (targetAtLastPage = judged ?? null), JUDGE_WITHOUT_PAGE_MS);
 		return () => clearTimeout(timer);
@@ -200,24 +213,47 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	const questionList = $derived(steadyQuestions(questions));
 	const openedQuestion = $derived(steadyOpened(target && isQuestion(target) ? target : null));
 
-	type Row = Segment | { kind: 'placed'; key: 'placed'; seq: number | null } | { kind: 'ask'; key: string; ask: BoardAsk };
+	/** With the opened one as it was opened. */
+	const allQuestions = $derived.by(() => {
+		const opened = openedQuestion;
+		return opened ? [opened, ...questionList.filter((question) => question.key !== opened.key)] : questionList;
+	});
+
+	type Row =
+		| Segment
+		/** `questions`: the cards shown there by their time, the target's among them. */
+		| { kind: 'placed'; key: 'placed'; seq: number | null; questions?: InboxQuestion[] }
+		| { kind: 'timed'; key: string; questions: InboxQuestion[] }
+		| { kind: 'ask'; key: string; ask: BoardAsk };
 	const steadyAsks = steady<BoardAsk[]>();
 	const askList = $derived(steadyAsks(asks));
 	/** The segments as shown, newest first. The target's text, or the newest place for a question
 	 *  whose message is still to come, is one item, so its card stays put when the message comes.
-	 *  Each board ask is shown under the segment that starts after it was asked, or first. */
+	 *  Each board ask, and each question no message asked, is shown under the segment that starts
+	 *  after it was asked, or first. */
 	const shown = $derived.by((): Row[] => {
 		if (!view) return [];
-		const places = askPlaces(view.items, askList);
+		const places = datedPlaces(view.items, askList, timed);
 		const breaks = new Set([...places.keys()].filter((seq) => seq !== null));
 		let rows: Row[] = segments(view.items, breaks).toReversed();
+		const datedRows = (seq: number | null): Row[] =>
+			(places.get(seq) ?? []).map((row) => {
+				if (row.kind === 'ask') return { kind: 'ask', key: `a${row.ask.id}`, ask: row.ask };
+				const { questions } = row;
+				if (questions.some((question) => question.key === target?.key)) return { kind: 'placed', key: 'placed', seq: null, questions };
+				// Keyed by its oldest question, so one more asked there leaves the cards as they are.
+				return { kind: 'timed', key: `q${questions.at(-1)!.key}`, questions };
+			});
+		const newest = datedRows(null);
 		if (card || questionCards) {
-			if (place === 'pending') rows = [{ kind: 'placed', key: 'placed', seq: null }, ...rows];
-			else rows = rows.map((row) => (row.kind === 'text' && row.item.seq === place ? { kind: 'placed', key: 'placed', seq: place } : row));
+			if (place === 'pending') {
+				// Asked since the controller's last report, so after every question shown by its time.
+				const older = newest.findIndex((row) => row.kind === 'timed');
+				newest.splice(older < 0 ? newest.length : older, 0, { kind: 'placed', key: 'placed', seq: null });
+			} else rows = rows.map((row) => (row.kind === 'text' && row.item.seq === place ? { kind: 'placed', key: 'placed', seq: place } : row));
 		}
-		const askRows = (seq: number | null): Row[] => (places.get(seq) ?? []).toReversed().map((ask) => ({ kind: 'ask', key: `a${ask.id}`, ask }));
 		const first = (row: Row) => (row.kind === 'placed' ? row.seq : row.kind === 'text' ? row.item.seq : row.kind === 'tools' ? row.items[0].seq : null);
-		return [...askRows(null), ...rows.flatMap((row) => (row.kind === 'placed' && row.seq === null ? [row] : [row, ...askRows(first(row))]))];
+		return [...newest, ...rows.flatMap((row) => [row, ...datedRows(first(row))])];
 	});
 	/** The texts the inbox's reports carry, by `seq`, framed as the reports they are. */
 	const reported = $derived.by(() => {
@@ -231,10 +267,13 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	});
 	/** The inbox questions a text asked, by `seq`, shown as their cards in its place; an opened
 	 *  question as it was opened. */
-	const asking = $derived.by(() => {
-		if (!view || !questionCards) return new Map<number, InboxQuestion[]>();
-		const opened = openedQuestion;
-		return askingInView(view, opened ? [opened, ...questionList.filter((question) => question.key !== opened.key)] : questionList);
+	const asking = $derived(view && questionCards ? askingInView(view, allQuestions) : new Map<number, InboxQuestion[]>());
+	/** The questions no text asked, shown by their time; the opened one once it is judged so. */
+	const timed = $derived.by(() => {
+		if (!view || !questionCards) return [];
+		const others = allQuestions.filter((question) => question !== openedQuestion);
+		const timedOthers = timedQuestions(view, others, asking, reportAtLastPage);
+		return openedQuestion && place === 'timed' ? [openedQuestion, ...timedOthers] : timedOthers;
 	});
 	/** What each text that asked questions says above its tag line, by `seq`; left out when nothing. */
 	const askingNotes = $derived.by(() => {
@@ -303,7 +342,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		const opening = targetId && `${targetId}:${opens}`;
 		// A question's card above the conversation is only for the moment until it is lost: not
 		// scrolled to.
-		const due = typeof place === 'number' || place === 'pending' || (unplaced && !isQuestion(target!));
+		const due = typeof place === 'number' || place === 'pending' || place === 'timed' || (unplaced && !isQuestion(target!));
 		if (!opening || !list || scrolledFor === opening || !due) return;
 		scrolledFor = opening;
 		align(list);
@@ -315,7 +354,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	 *  reading place is not kept meanwhile. */
 	let aligning = false;
 	let holding = false;
-	/** Where on screen the report's card was placed: where its copy was, if one was shown. */
+	/** Where on screen the report's card was placed: where its copy was, if one was shown, moved with
+	 *  a phone's folded strips since. */
 	let keptAt: number | undefined;
 	const USER_SCROLL = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const;
 
@@ -323,6 +363,34 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	function placedIn(within: HTMLElement): HTMLElement | null {
 		const placed = within.querySelector<HTMLElement>('.placed');
 		return placed?.querySelector<HTMLElement>('[data-opened]') ?? placed;
+	}
+
+	// The opened question's card going elsewhere by itself (to its time, its turn over without a
+	// message, or to a message that came after all) stays where it is on screen, if it is in view.
+	let placeBefore: { id: string | undefined; place: typeof place } | undefined;
+	$effect.pre(() => {
+		const before = placeBefore;
+		placeBefore = { id: targetId || undefined, place };
+		if (!before || before.id !== placeBefore.id || before.place === place || (before.place !== 'timed' && place !== 'timed')) return;
+		untrack(() => void keepInPlace(() => list && placedIn(list)));
+	});
+	/** Keep what `find` gives where it is on screen through the update under way, if it is in view. */
+	async function keepInPlace(find: () => HTMLElement | null | undefined) {
+		const element = find();
+		if (!element || aligning || holding) return;
+		const { top, bottom } = element.getBoundingClientRect();
+		const scroller = scrollerOf(element);
+		const port = scroller?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
+		if (bottom <= port.top || top >= port.bottom) return;
+		const focused = document.activeElement;
+		await tick();
+		const moved = find();
+		if (!moved) return;
+		makeRoom(moved, top);
+		(scroller ?? window).scrollBy(0, moved.getBoundingClientRect().top - top);
+		// Put elsewhere in the page, a text box being typed in loses the focus.
+		if (focused instanceof HTMLElement && focused !== document.activeElement && moved.contains(focused)) focused.focus({ preventScroll: true });
+		readingPlace?.retake(moved);
 	}
 
 	/** Scroll to the report and keep it there for a moment, as parts above it may still change
@@ -334,6 +402,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		let frame = 0;
 		let last: number | undefined;
 		keptAt = undefined;
+		openedAt = undefined;
 		const stop = (event?: Event) => {
 			if (event?.target instanceof Node && copy?.contains(event.target)) return;
 			aligning = false;
@@ -354,6 +423,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 				if (keptAt !== undefined) (scrollerOf(element) ?? window).scrollBy(0, element.getBoundingClientRect().top - keptAt);
 				if (last === undefined) onplaced?.();
 				last = element.getBoundingClientRect().top;
+				openedAt = last - stripsHeight();
 			}
 			if (performance.now() < until) frame = requestAnimationFrame(step);
 			else stop();
@@ -364,6 +434,60 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		stopAligning = stop;
 	}
 	$effect(() => () => stopAligning());
+
+	/** As high as a phone's folded strips are together. */
+	let strips = $state<HTMLElement>();
+	const stripsHeight = () => strips?.offsetHeight ?? 0;
+	/** How far below the strips on screen the opened card was placed; none until it was. */
+	let openedAt: number | undefined;
+	/** How far, in CSS pixels, a card may be from a place and still be at it. */
+	const AT_PLACE = 2;
+	// Strips coming or going under the phone's bar would cover the opened card, or leave it too low,
+	// as the browser keeps what is read where it is. The card goes with them while it is where it
+	// was placed; where the user has scrolled it, the view stays. Told by where the card is, so what
+	// has already moved it, such as the room the bar keeps for them, is not added to.
+	$effect(() => {
+		if (!strips) return;
+		const sensor = strips;
+		let height = sensor.offsetHeight;
+		let frame = 0;
+		const observer = new ResizeObserver(() => {
+			// Another tab of the page is shown: no height to go by.
+			if (!sensor.getClientRects().length || sensor.offsetHeight === height) return;
+			const from = height;
+			height = sensor.offsetHeight;
+			cancelAnimationFrame(frame);
+			const card = list && placedIn(list);
+			if (!card || openedAt === undefined) return;
+			// What places the view meanwhile decides where the card is.
+			if (aligning || holding || atStep) {
+				openedAt = card.getBoundingClientRect().top - height;
+				return;
+			}
+			const [was, at] = [openedAt + from, openedAt + height];
+			const follow = () => {
+				const card = list && placedIn(list);
+				const top = card?.getBoundingClientRect().top;
+				if (!card || top === undefined || (Math.abs(top - was) > AT_PLACE && Math.abs(top - at) > AT_PLACE)) return;
+				// The room for it there from now on too, as parts of the conversation come.
+				if (keptAt !== undefined) keptAt = at;
+				if (Math.abs(top - at) > AT_PLACE) {
+					makeRoom(card, at);
+					// Measured again: the page may have scrolled back with less room.
+					(scrollerOf(card) ?? window).scrollBy(0, card.getBoundingClientRect().top - at);
+				}
+				readingPlace?.retake(card);
+			};
+			follow();
+			// The browser may keep what is read where it was only after this.
+			frame = requestAnimationFrame(follow);
+		});
+		observer.observe(sensor);
+		return () => {
+			observer.disconnect();
+			cancelAnimationFrame(frame);
+		};
+	});
 
 	/** Empty space after the conversation, only while a report is shown in it, or once an answered
 	 *  card was kept in place. */
@@ -560,7 +684,38 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		await tick();
 		list?.querySelector('[data-pd-hit]')?.scrollIntoView({ block: 'center' });
 		readingPlace?.retake();
+		atStep = true;
 	}
+
+	/** The step marked and the operations shown as one line that it is in. */
+	const pdHitIn = $derived.by(() => {
+		const seq = pdHit?.seq;
+		const key = shown.find((row) => row.kind === 'tools' && row.items.some((tool) => tool.seq === seq))?.key;
+		return seq === undefined || key === undefined ? null : { seq, key };
+	});
+	let pdHitBefore: typeof pdHitIn = null;
+	/** Whether the step was jumped to and the user has not scrolled, clicked or typed since. */
+	let atStep = false;
+	$effect(() => {
+		const leave = () => (atStep = false);
+		for (const type of USER_SCROLL) addEventListener(type, leave, { capture: true, passive: true });
+		return () => {
+			for (const type of USER_SCROLL) removeEventListener(type, leave, true);
+		};
+	});
+	// Until then, the step stays where it is on screen whatever comes around it. A card shown by its
+	// time among those operations splits them: the step's part may be another line then, open as
+	// the one before was.
+	$effect.pre(() => {
+		void shown;
+		const before = pdHitBefore;
+		const now = (pdHitBefore = pdHitIn);
+		if (!before || !now || before.seq !== now.seq) return;
+		untrack(() => {
+			if (atStep) void keepInPlace(() => list?.querySelector<HTMLElement>('[data-pd-hit]'));
+			if (before.key !== now.key) opened[now.key] = opened[before.key];
+		});
+	});
 
 	// A sent-log entry's text: earlier parts until it is found or lies too far back, then it is
 	// marked as a pick in 「我說過的話」 is; when it is not there, the newest part with a word why.
@@ -627,6 +782,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 				view = withLatest(view, update.page);
 				viewOf = controllerId;
 				targetAtLastPage = untrack(() => judgedId) ?? null;
+				reportAtLastPage = untrack(() => controller.lastReportAt);
 				// The command line's label shows what the latest turn used.
 				switching.current[controllerId] = update.page.current ?? null;
 				usage = update.page.usage ?? null;
@@ -781,6 +937,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 
 <div class="frame">
 <section class="history" data-block="transcript" bind:this={list} onsubmitcapture={hold}>
+	<div class="strips" bind:this={strips} aria-hidden="true"></div>
 	{#if held}<div class="head" bind:this={head} aria-hidden="true"></div>{/if}
 	<!-- Until the conversation is read, where they were asked is not known: newest first, above it. -->
 	{#if !view}
@@ -789,6 +946,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		{/each}
 	{/if}
 	{#if unplaced && card}
+		<!-- With `onunplaced`, the page shows the question alone instead, and says so. -->
+		{#if target && isQuestion(target) && !onunplaced}<p class="empty">找不到提出這題的原訊息。</p>{/if}
 		<div class="placed">{@render card(placedTranslation)}</div>
 	{/if}
 	{#if view}
@@ -803,18 +962,22 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 						{#if index > 0}
 							<li class="guide"><ArrowUp size="1em" />較新的訊息</li>
 						{/if}
+						<!-- `cards` is one list wherever they go, so what is being typed in one keeps the focus. -->
 						<!-- The opened report is watched too: marked unread on it, it counts again only after leaving the screen.
 						     Question cards shown there are not a report, whatever their message is. -->
+						{@const cards = segment.questions ?? placedQuestions}
 						{@const placedReport = segment.seq === null || (questionCards && placedQuestions.length) ? undefined : reported.get(segment.seq)}
 						<li class="placed" data-seq={segment.seq ?? undefined} data-report-key={placedReport?.key} data-unread={placedReport ? placedReport.readAt === null && !placedReport.archived : undefined}>
-							{#if questionCards && placedQuestions.length}
+							{#if questionCards && cards.length}
 								{#snippet placedNote()}{@render askingNoteFold(segment.seq!)}{/snippet}
-								{@render questionCards(placedQuestions, segment.seq !== null && askingNotes.has(segment.seq) ? placedNote : undefined)}
+								{@render questionCards(cards, segment.seq !== null && askingNotes.has(segment.seq) ? placedNote : undefined)}
 							{:else}{@render card?.(placedTranslation)}{/if}
 						</li>
 						{#if index < shown.length - 1 || view.before !== null}
 							<li class="guide"><ArrowDown size="1em" />較早的訊息</li>
 						{/if}
+					{:else if segment.kind === 'timed'}
+						<li class="asking">{@render questionCards?.(segment.questions, undefined)}</li>
 					{:else if segment.kind === 'ask'}
 						<li class="ask"><BoardAskCard ask={segment.ask} /></li>
 					{:else if segment.kind === 'text' && questionCards && asking.has(segment.item.seq)}
@@ -931,6 +1094,16 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		outline-offset: 2px;
 		background: color-mix(in srgb, var(--accent) 18%, transparent);
 	}
+	/* Only measured: takes no room and is never seen. The height is set on a phone alone (+page.svelte). */
+	.strips {
+		position: fixed;
+		top: 0;
+		left: 0;
+		width: 1px;
+		height: var(--pd-banners-h, 0px);
+		visibility: hidden;
+		pointer-events: none;
+	}
 	/* Takes no room until it is given some: the list's gap after it is taken back. */
 	.head {
 		flex: none;
@@ -977,8 +1150,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	li.placed:first-child {
 		margin-top: 1.7rem;
 	}
-	/* Some room around it when scrolled to, below the phone's fixed bar too; what is above it
-	   stays just out of view. */
+	/* Some room around it when scrolled to, below the phone's fixed bar and the strips under it too;
+	   what is above it stays just out of view. The copy of its card starts as low (+page.svelte). */
 	.placed,
 	.placed :global([data-opened]) {
 		scroll-margin-block: 1rem;
@@ -986,7 +1159,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	@media (max-width: 760px) {
 		.placed,
 		.placed :global([data-opened]) {
-			scroll-margin-top: 5rem;
+			scroll-margin-top: calc(5rem + var(--pd-banners-h, 0px));
 		}
 	}
 	.said {
