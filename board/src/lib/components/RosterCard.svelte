@@ -1,6 +1,7 @@
 <script lang="ts">
 	// One controller as the roster shows it: project, status and name, its current phase, and the
-	// duty it recorded, each cut to one line with an ellipsis. Hovering the card, or pressing and
+	// duty it recorded, each cut to one line with an ellipsis, but for the event task it waits for,
+	// shown whole. Hovering the card, or pressing and
 	// holding it on a touch screen, explains it with all of them.
 	import { lastSegment } from '#lib/board/agents.ts';
 	import { summaryPlain } from '#lib/board/summary-links.ts';
@@ -64,7 +65,7 @@
 			{/if}
 		</span>
 	</span>
-	<span class="phase" class:event-wait={!!controller.eventWait} title={controller.eventWait ? phaseText(controller) : undefined}>{summaryPlain(phaseText(controller))}</span>
+	<span class="phase" class:event-wait={!!controller.eventWait}>{summaryPlain(phaseText(controller))}</span>
 	{#if controller.duty}
 		<span class="duty">{summaryPlain(controller.duty.text)}</span>
 	{/if}
@@ -165,6 +166,11 @@
 	.phase {
 		font-size: max(0.8rem, var(--min-font, 0px));
 		color: var(--muted);
+	}
+	/* The name of the task it waits for: whole, on as many lines as it takes. */
+	.phase.event-wait {
+		white-space: normal;
+		overflow-wrap: anywhere;
 	}
 	.duty {
 		font-size: max(0.8rem, var(--min-font, 0px));

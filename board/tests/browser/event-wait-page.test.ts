@@ -82,6 +82,16 @@ const NOTE_FITS = `(() => {
 	return box.left >= line.left && box.right <= line.right + 0.5 && box.bottom <= field.top + 0.5 && note.scrollWidth <= note.clientWidth + 1 && parseFloat(getComputedStyle(note).fontSize) >= 16;
 })()`;
 
+/** The card shows its whole task name, inside its box, at no less than its own line's height. */
+const NAME_WHOLE = `(() => {
+	const phase = document.querySelector('${CARD} .phase');
+	const card = document.querySelector('${CARD}').getBoundingClientRect();
+	const range = document.createRange();
+	range.selectNodeContents(phase);
+	const box = range.getBoundingClientRect();
+	return phase.innerText === '${WAITING}' && phase.scrollWidth <= phase.clientWidth + 1 && phase.scrollHeight <= phase.clientHeight + 1 && box.left >= card.left && box.right <= card.right + 0.5 && box.bottom <= card.bottom + 0.5;
+})()`;
+
 /** Type into the command line and press its send button. */
 async function say(words: string) {
 	await tab.eval(`document.querySelector('.cmd textarea').focus()`);
@@ -144,6 +154,7 @@ test.skipIf(!CHROME)(
 		expect((await roster())[0]).toBe('rana waiting');
 		expect((await roster()).slice(1).sort()).toEqual(['grp-ctrl closed', 'vasuno closed']);
 		expect(await text(`${CARD} .phase`)).toBe(WAITING);
+		expect(await tab.eval(NAME_WHOLE)).toBe(true);
 		expect(await text(`${CARD} .badge`)).toBe('1');
 		expect(await text(CARD)).not.toContain('暫停通訊');
 		const card = await tab.eval<{ x: number; y: number }>(`(() => { const box = document.querySelector('${CARD}').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
@@ -197,7 +208,7 @@ test.skipIf(!CHROME)(
 		await tab.until(`document.querySelectorAll('.people [data-controller]').length === 3`, 'the roster');
 		expect((await roster()).slice(1).sort()).toEqual(['grp-ctrl closed', 'vasuno closed']);
 		await tab.eval(`document.querySelector('${CARD}').scrollIntoView({ block: 'nearest', inline: 'center' })`);
-		expect(await text(CARD)).toContain('等待事件任務');
+		expect(await tab.eval(NAME_WHOLE)).toBe(true);
 		expect(await text(CARD)).not.toContain('暫停通訊');
 		expect(await text(`${CARD} .badge`)).toBe('1');
 		expect(await noSidewaysScroll()).toBe(true);
