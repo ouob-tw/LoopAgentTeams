@@ -127,6 +127,7 @@ from lat_decision_status import (advisor_error, exempt_basis_category, read_advi
 from _lat_common import plugin_directory, run_cli, write_text_atomic as _replace_locked
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import questions
+from demo_visuals import check_demo_visuals
 from questions import (
     add_visual_links,
     approve_answer,
@@ -764,6 +765,13 @@ def _input_section(args):
     return add_visual_links(text, args.visual)
 
 
+def _check_demo_pages(incoming):
+    """Refuse a lettered demo link that opens another version; warn about one left unchecked."""
+    for reason in check_demo_visuals(question_visuals(incoming)):
+        print(f"lat-panel: demo link not checked, compare its version title yourself: {reason}",
+              file=sys.stderr)
+
+
 def _session_paths(args):
     """Fill an omitted --questions or --decisions from this client session's LAT record."""
     omitted = [name for name in ("questions", "decisions")
@@ -847,6 +855,7 @@ def _ask(args):
     path = Path(args.decisions) / f"{args.id}.md"
     if not Path(args.decisions).is_dir():
         raise ValueError(f"decisions directory does not exist: {args.decisions}")
+    _check_demo_pages(incoming)
     given = [field for field in ASK_RECORD_FIELDS if field != "--question"
              and getattr(args, field[2:].replace("-", "_")) is not None]
     found = read_decision_action(path) if path.exists() else None
@@ -985,6 +994,7 @@ def main(argv=None):
             _session_paths(args)
         if args.command == "question" and args.question_command == "upsert":
             text = _input_section(args)
+            _check_demo_pages(_question_input(text))
             code, revision, written = _upsert(args.questions, args.decisions, args.id, text)
             if not code and written:
                 _sync_upserted_record(Path(args.decisions) / f"{args.id}.md", args.id,
