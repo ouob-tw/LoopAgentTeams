@@ -30,9 +30,10 @@
 	import type { BoardAsk } from '#lib/board/board-asks.ts';
 	import {
 		askPlaces,
-		PD_NEAR_MS,
+		type PdLook,
+		stepMissText,
+		stepPlace,
 		isQuestion,
-		pdRunPlace,
 		askingInView,
 		questionPlace,
 		reportPlace,
@@ -523,15 +524,15 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		const margin = at === undefined ? parseFloat(getComputedStyle(element).scrollMarginTop) || 0 : at - portTop;
 		tail.style.height = `${Math.max(0, Math.ceil(port - margin - below))}px`;
 	}
-	/** The pd request the pd window's 查看對話 asked for in this conversation, until it is placed. */
+	/** The step a pd request or a task proposal asked for in this conversation, until it is placed. */
 	const pdTarget = $derived(pdLooking.target?.id === id ? pdLooking.target : null);
 	/** Whose conversation `view` holds: for a moment after another is opened, still the last one's. */
 	let viewOf = $state<string | null>(null);
 	const pdView = $derived(viewOf === id ? view : null);
-	const pdFound = $derived(pdTarget && pdView ? pdRunPlace(pdView, pdTarget) : undefined);
-	/** Its `pd run`, marked once found; `unsure` when pd could not vouch for the caller. */
-	let pdHit = $state<{ seq: number; unsure: boolean } | null>(null);
-	// Earlier parts until its `pd run` is found or lies too far back; then it is shown, or, when
+	const pdFound = $derived(pdTarget && pdView ? stepPlace(pdView, pdTarget) : undefined);
+	/** The step, marked once found; `unsure` when the conversation may not be the right one. */
+	let pdHit = $state<{ seq: number; unsure: boolean; proposal: boolean } | null>(null);
+	// Earlier parts until the step is found or lies too far back; then it is shown, or, when
 	// none fits or the earlier parts cannot be read, the newest part with a word why.
 	$effect(() => {
 		if (pdTarget && pdView && pdFound === undefined && !loadingEarlier && !earlierFailed) untrack(() => void loadEarlier());
@@ -540,24 +541,22 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		if (!pdTarget || !pdView) return;
 		const seq = pdFound === undefined && earlierFailed ? null : pdFound;
 		if (seq === undefined) return;
-		const { unsure } = pdTarget;
+		const look = pdTarget;
 		const unreadable = pdFound === undefined ? earlierFailed : null;
 		pdLooking.done();
-		untrack(() => void showPdRun(seq, unsure, unreadable !== null));
+		untrack(() => void showPdRun(seq, look, unreadable !== null));
 	});
-	async function showPdRun(seq: number | null, unsure: boolean, unreadable: boolean) {
+	async function showPdRun(seq: number | null, look: PdLook, unreadable: boolean) {
 		if (seq === null) {
 			pdHit = null;
 			list?.scrollIntoView({ block: 'start' });
 			readingPlace?.retake();
-			// Why: the earlier part could not be read, else nothing in the conversation ran pd near the request.
-			const why = unreadable ? '更早的對話讀不到' : `這份對話在請求送出前後 ${PD_NEAR_MS / 60_000} 分鐘內沒有執行 pd 的步驟`;
-			toasts.show('failed', `找不到這次 pd 請求的那一步：${why}${unsure ? '；pd 也沒查證呼叫者，可能開錯了對話' : ''}。先顯示最新的部分。`);
+			toasts.show('failed', stepMissText(look, unreadable));
 			return;
 		}
 		const group = shown.find((row) => row.kind === 'tools' && row.items.some((tool) => tool.seq === seq));
 		if (group) opened[group.key] = true;
-		pdHit = { seq, unsure };
+		pdHit = { seq, unsure: look.unsure, proposal: look.command === null };
 		await tick();
 		list?.querySelector('[data-pd-hit]')?.scrollIntoView({ block: 'center' });
 		readingPlace?.retake();
@@ -874,7 +873,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 								<ul>
 									{#each segment.items as tool (tool.seq)}
 										<li class:failed={tool.error} class:pd-hit={pdHit?.seq === tool.seq} data-pd-hit={pdHit?.seq === tool.seq || undefined}
-											>{toolLine(tool)}{#if pdHit?.seq === tool.seq && pdHit.unsure}<span class="unsure" title="pd 沒有查證呼叫者，這一步可能不是那個請求的"
+											>{toolLine(tool)}{#if pdHit?.seq === tool.seq && pdHit.unsure}<span class="unsure" title={pdHit.proposal ? '看板認不出提案者是哪一段對話，這一步可能不是那次送出' : 'pd 沒有查證呼叫者，這一步可能不是那個請求的'}
 													>可能不準</span
 												>{/if}</li
 										>

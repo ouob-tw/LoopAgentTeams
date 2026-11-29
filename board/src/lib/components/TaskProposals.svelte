@@ -5,8 +5,9 @@
 	// the task may do (an unattended grant, a checking agent, fixed checks) stands out above the rest.
 	// 核准 signs a one-time challenge for the version the card shows with the board's own passkey;
 	// 拒絕 takes an optional reason. A decided card says what came of it (with the new task's link)
-	// until the user closes it or folds the window. On a wide screen it floats over the middle
-	// column, its heading drags it and its corner resizes it, kept in this browser; on a phone it is
+	// until the user closes it or folds the window; 已建立任務 counts down on its close button and
+	// closes itself. The proposer on a waiting card and on that one opens its conversation. On a
+	// wide screen it floats over the middle column, its heading drags it and its corner resizes it, kept in this browser; on a phone it is
 	// a sheet from the bottom. 稍後 folds it to a badge; a new proposal opens it again, and the
 	// board's push for it (a set sentence and the proposer only) comes back to it when clicked.
 	import { onMount, tick } from 'svelte';
@@ -17,6 +18,7 @@
 	import { clientName, EFFORT_TEXT, grantHours, scheduleText, timeFormat, TIME_ZONE } from '#lib/board/automation.ts';
 	import { eventRows, repeatText } from '#lib/board/event-tasks.ts';
 	import { clock } from '#lib/board/clock.svelte.ts';
+	import { CLOSE_MS } from '#lib/board/countdown.ts';
 	import { Explainer } from '#lib/board/explain.svelte.ts';
 	import { passkeyBlocked, passkeyRefusal } from '#lib/board/passkey-here.ts';
 	import { FloatingBox } from '#lib/board/floating-box.svelte.ts';
@@ -35,26 +37,33 @@
 		type ProposalsSnapshot,
 		type ResultStatus
 	} from '#lib/board/task-proposals.ts';
+	import CountdownClose from './CountdownClose.svelte';
 	import ExplainTip from './ExplainTip.svelte';
 	import TestDenied from './TestDenied.svelte';
 
 	/** `open`: shown rather than folded to its badge. `onaway` takes the focus when folding leaves no
-	 *  badge on screen (a phone showing a content screen). `onopentask` opens a task made here. */
+	 *  badge on screen (a phone showing a content screen). `onopentask` opens a task made here.
+	 *  `onlook` opens a proposer's conversation at the step that sent the proposal, for one
+	 *  `lookable` says the board can open: `unsure` when it may be another conversation. */
 	let {
 		proposals,
 		open = $bindable(true),
 		onaway,
-		onopentask
+		onopentask,
+		lookable,
+		onlook
 	}: {
 		proposals: ProposalsSnapshot | null;
 		open?: boolean;
 		onaway?: () => void;
 		onopentask: (taskId: string) => void;
+		lookable?: (proposal: PendingProposal) => { unsure: boolean } | null;
+		onlook?: (proposal: PendingProposal) => void;
 	} = $props();
 
 	/** A card this page decided, or tried to and found decided: what came of it, kept after the
 	 *  proposal leaves the waiting list so the card can say so. */
-	type Outcome = { proposal: PendingProposal; status: ResultStatus; taskId?: string; reason?: string };
+	type Outcome = { proposal: PendingProposal; status: ResultStatus; taskId?: string; reason?: string; /** When a 已建立任務 card closes itself. */ until?: number };
 	let outcomes = $state<Outcome[]>([]);
 	const waiting = $derived((proposals?.proposals ?? []).filter((proposal) => !outcomes.some((outcome) => outcome.proposal.id === proposal.id)));
 	/** The proposals being approved or rejected here, kept on screen while the board answers: the
@@ -139,7 +148,10 @@
 
 	/** Record a card's end: the board decided it, here or elsewhere. */
 	function settle(proposal: PendingProposal, status: ResultStatus, more: { taskId?: string; reason?: string } = {}) {
-		outcomes = [...outcomes.filter((outcome) => outcome.proposal.id !== proposal.id), { proposal, status, ...more }];
+		const until = status === 'approved' ? performance.now() + CLOSE_MS : undefined;
+		outcomes = [...outcomes.filter((outcome) => outcome.proposal.id !== proposal.id), { proposal, status, ...more, until }];
+		// A card shown again since then keeps its own time.
+		if (until !== undefined) setTimeout(() => (outcomes = outcomes.filter((outcome) => outcome.proposal.id !== proposal.id || outcome.until !== until)), CLOSE_MS);
 	}
 
 	/** What the board's refusal means on this card; a proposal it finds decided already ends the card. */
@@ -217,6 +229,21 @@
 	<dd class:mono>{value}</dd>
 {/snippet}
 
+<!-- The proposer as a card names them; where the board can open their conversation, a button. -->
+{#snippet proposerLine(proposal: PendingProposal)}
+	{@const can = lookable?.(proposal)}
+	{#snippet name()}
+		{VERIFIED}<span class="nw">{proposerName(proposal.proposer)}</span>{#if proposal.proposer.role !== 'agent'}<span class="role" class:boss={proposal.proposer.role === 'controller'}>{ROLE_LABELS[proposal.proposer.role]}</span>{/if}
+	{/snippet}
+	{#if can}
+		<button type="button" class="who look" title={can.unsure ? '可能不準：看板認不出提案者是哪一段對話' : undefined} onclick={() => onlook?.(proposal)}
+			><span class="label">{@render name()}</span><span class="go">對話 <span aria-hidden="true">›</span></span></button
+		>
+	{:else}
+		<span class="who">{@render name()}</span>
+	{/if}
+{/snippet}
+
 {#if cards.length}
 	{#if open}
 		<section class="tp" class:moving={floating.gesture} style={floating.place} aria-label="任務提案待核准" tabindex="-1" bind:this={panel}>
@@ -250,7 +277,11 @@
 							{@const said = outcomeText(outcome)}
 							<p class="ended-head">
 								<b class="name">{task.name}</b>
-								<button type="button" class="close" aria-label="關閉這張卡" onclick={() => dismiss(proposal.id)}><X size="1.1em" aria-hidden="true" /></button>
+								{#if outcome.until !== undefined}
+									<CountdownClose until={outcome.until} label="關閉這張卡" onclick={() => dismiss(proposal.id)} />
+								{:else}
+									<button type="button" class="close" aria-label="關閉這張卡" onclick={() => dismiss(proposal.id)}><X size="1.1em" aria-hidden="true" /></button>
+								{/if}
 							</p>
 							<p class="outcome" class:good={said.good} role="status">
 								<span aria-hidden="true">{said.good ? '✓' : '✕'}</span><span class="said">{said.text}</span>
@@ -258,6 +289,7 @@
 									<button type="button" class="link" onclick={() => onopentask(outcome.taskId!)}>打開任務 ›</button>
 								{/if}
 							</p>
+							{#if outcome.status === 'approved'}{@render proposerLine(proposal)}{/if}
 						{:else}
 							<p class="head">
 								<span class="kind">新增任務</span>
@@ -339,11 +371,7 @@
 								{/if}
 								<dt class="proposer-label">提案者</dt>
 								<dd class="proposer">
-									<span class="who"
-										>{VERIFIED}<span class="nw">{proposerName(proposal.proposer)}</span>{#if proposal.proposer.role !== 'agent'}<span class="role" class:boss={proposal.proposer.role === 'controller'}
-												>{ROLE_LABELS[proposal.proposer.role]}</span
-											>{/if}</span
-									>
+									{@render proposerLine(proposal)}
 									<span class="note">已查證送出的程序，非防竄改</span>
 									<span class="mono">{proposal.proposer.folder}</span>
 								</dd>
@@ -642,6 +670,31 @@
 		border-color: var(--accent);
 		color: var(--accent);
 	}
+	/* The whole line opens the conversation; the name stays readable as text. */
+	.who.look {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		width: 100%;
+		min-height: 44px;
+		padding: 0.2rem 0.4rem;
+		border-color: var(--line);
+		background: none;
+		text-align: left;
+		cursor: pointer;
+	}
+	.who.look:hover {
+		border-color: var(--accent);
+	}
+	.label {
+		flex: 1;
+		min-width: 0;
+	}
+	.go {
+		flex: none;
+		color: var(--accent);
+		font-weight: 700;
+	}
 	.note {
 		color: var(--muted);
 	}
@@ -742,7 +795,9 @@
 		font-weight: 700;
 		overflow-wrap: anywhere;
 	}
+	/* One row, in the middle of the box the task's link makes 44px high. */
 	.outcome.good {
+		align-items: center;
 		border-color: var(--ok);
 		color: var(--ok);
 	}

@@ -43,6 +43,8 @@
 	import TaskProposals from '#lib/components/TaskProposals.svelte';
 	import { WIDE_QUERY } from '#lib/board/floating-box.svelte.ts';
 	import { pdLooking } from '#lib/board/pd-look.svelte.ts';
+	import { proposerPlace } from '#lib/board/proposer-look.ts';
+	import type { PendingProposal } from '#lib/board/task-proposals.ts';
 	import { pdNotice, type PdRequest } from '#lib/board/pd.ts';
 	import QuotaList from '#lib/components/QuotaList.svelte';
 	import ResourceList from '#lib/components/ResourceList.svelte';
@@ -274,6 +276,16 @@
 		pdLooking.look({ id: caller.id, at: board.pd.at - item.waiting * 1000, command: item.command, unsure: !item.callerInfo?.verified });
 		navigation.go(caller.place);
 		if (!matchMedia('(min-width: 761px)').matches) pdOpen = false;
+	}
+	const proposerAt = (proposal: PendingProposal) => proposerPlace(proposal.proposer, { controllers, agents, closed: closed.agents });
+	/** A proposer's conversation at the step that sent the proposal; the proposal stays as it is.
+	 *  A phone folds the sheet, as for pd's. */
+	function lookAtProposer(proposal: PendingProposal) {
+		const found = proposerAt(proposal);
+		if (!found) return;
+		pdLooking.look({ id: found.id, at: Date.parse(proposal.createdAt), command: null, unsure: found.unsure });
+		navigation.go(found.place);
+		if (!matchMedia(WIDE_QUERY).matches) proposalsOpen = false;
 	}
 
 	const openKey = $derived(view?.kind === 'item' ? view.item.key : null);
@@ -732,6 +744,8 @@
 			<TaskProposals
 				bind:this={taskProposals}
 				bind:open={proposalsOpen}
+				lookable={proposerAt}
+				onlook={lookAtProposer}
 				proposals={board.proposals}
 				onaway={() => (proposalsBanner ?? detail).focus({ preventScroll: true })}
 				onopentask={(id) => {

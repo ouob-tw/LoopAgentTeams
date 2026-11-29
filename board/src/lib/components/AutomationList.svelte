@@ -15,7 +15,6 @@
 
 <div class="automation">
 	<div class="head">
-		<p class="lead">看板自己排時間，不用另外設排程。</p>
 		<button type="button" class="add" onclick={onnew}><Plus size="1.1em" />新增任務</button>
 	</div>
 	{#each automation.broken as broken (broken.file)}
@@ -63,12 +62,8 @@
 	}
 	.head {
 		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.4rem 0.6rem;
+		justify-content: flex-end;
 	}
-	.lead,
 	.none {
 		margin: 0;
 		color: var(--muted);
