@@ -135,7 +135,7 @@ test('立即觸發 brings it back while a wake and a message at the same moment 
 	expect(kept(s, task)).toEqual([null, null]);
 	const back = await eventually(async () => {
 		const ctrl = ctrlOf(await (await call(s.board, 'GET', '/api/board', { cookie: s.cookie })).json());
-		return ctrl?.running && ctrl;
+		return ctrl?.running ? ctrl : null;
 	}, 'ctrl running on the roster');
 	expect(back).toMatchObject({ status: 'waiting', running: true, paused: false, pendingCount: 1 });
 	expect(back.eventWait ?? null).toBeNull();
