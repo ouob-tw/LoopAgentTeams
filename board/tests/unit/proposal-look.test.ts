@@ -31,4 +31,9 @@ test('a shown submit wins over a nearer hidden command; a status or a safe comma
 	expect(proposalPlace(view([[600, 'tp task-proposal submit'], [-120, 'task-proposal submit']]), AT)).toBeNull();
 	// Not reaching back that far yet: earlier parts are wanted.
 	expect(proposalPlace(view([[10, 'ls']], 5), AT)).toBeUndefined();
+	// A guess waits for the earlier page, which may hold the shown submit; a shown submit does not.
+	expect(proposalPlace(view([[10, 'cd …']], 5), AT)).toBeUndefined();
+	expect(proposalPlace(view([[10, 'task-proposal.py submit t.json']], 5), AT)).toBe(0);
+	// Reaching back far enough, the guess stands.
+	expect(proposalPlace(view([[600, 'ls'], [10, 'cd …']], 5), AT)).toBe(1);
 });

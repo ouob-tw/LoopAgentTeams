@@ -297,7 +297,8 @@ export const PROPOSAL_AFTER_MS = 60_000;
  * Where the step that sent a task proposal is, as pdRunPlace finds a `pd run`: a shell operation
  * from a few minutes before the board received it, one showing `task-proposal … submit` first, then
  * one cut off after `task-proposal`, then one whose command is hidden or cut off; the nearest in
- * time of the best kind. Undefined while the pages loaded do not reach that far back.
+ * time of the best kind. Undefined while the pages loaded do not reach that far back, unless a
+ * shown submit is already in them: an earlier page may hold a better kind than the one found.
  */
 export function proposalPlace(view: TranscriptView, at: number): number | null | undefined {
 	const rank = (detail: string) => {
@@ -314,10 +315,10 @@ export function proposalPlace(view: TranscriptView, at: number): number | null |
 		const distance = Math.abs(after);
 		if (!best || kind < best.rank || (kind === best.rank && distance < best.distance)) best = { seq: item.seq, rank: kind, distance };
 	}
-	if (best) return best.seq;
+	if (best?.rank === 0) return best.seq;
 	const first = view.items[0]?.time;
 	if (view.before !== null && !(first && Date.parse(first) < at - PD_NEAR_MS)) return undefined;
-	return null;
+	return best?.seq ?? null;
 }
 
 /** Where a look's step is: a `pd run`, or a proposal's sending. */
