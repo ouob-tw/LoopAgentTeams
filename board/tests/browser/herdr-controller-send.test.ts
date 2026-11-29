@@ -527,8 +527,9 @@ for (const { width, kind, value, flags } of [
 	}, 60_000);
 }
 
-// With the wake's options open the model and effort menus are on top of them, so a real click on a
-// choice reaches the choice (an element's own click() would not show it).
+// With the wake's options open (a menu opened without a press, as by the keyboard) the model and
+// effort menus are on top of them, so a real click on a choice reaches the choice (an element's own
+// click() would not show it).
 for (const width of [1280, 390]) {
 	for (const [page, search] of [['Herdr tab', '?agent=s-gone'], ['information page', '?controller=s-gone']]) {
 		test.skipIf(!CHROME)(`${width}px: the ${page}'s effort menu is clickable over the open wake options`, async () => {
@@ -544,8 +545,8 @@ for (const width of [1280, 390]) {
 			expect(await tab.eval(hit)).toBe(true);
 			await tab.pointerClick('[data-test-high]');
 			await tab.until(`document.querySelector('.dock .pill-slot .part[aria-label^="思考強度："]').getAttribute('aria-label').includes('high')`, 'the effort chosen');
-			// The wake options stay open.
-			expect(await tab.eval(`!!document.querySelector(${JSON.stringify(POPUP_ANY)})`)).toBe(true);
+			// That click was outside the wake options, so they closed.
+			await tab.until(`!document.querySelector(${JSON.stringify(POPUP_ANY)})`, 'the options closed');
 			expect(await tab.eval(FITS)).toBe(true);
 		}, 60_000);
 	}
@@ -742,4 +743,155 @@ test.skipIf(!CHROME)("opened from the list, each controller's old draft is taken
 	expect(await boxText()).toBe('別人的話');
 	expect(injects()).toEqual([]);
 	expect(resumes()).toEqual([]);
+}, 60_000);
+
+// The options pop-up closes on a press outside it and its button. Real presses only: a script's
+// click() fires no pointerdown. A phone is tapped, as a finger does it.
+const OPTIONS_SHOTS = process.env.OPTIONS_SHOTS;
+async function shot(name: string) {
+	if (!OPTIONS_SHOTS) return;
+	mkdirSync(OPTIONS_SHOTS, { recursive: true });
+	const { data } = (await tab.send('Page.captureScreenshot', { format: 'png' })) as { data: string };
+	writeFileSync(join(OPTIONS_SHOTS, `${name}.png`), Buffer.from(data, 'base64'));
+}
+/** Press the first shown element matching `selector` whose text includes `text`, at its centre, by
+ *  mouse or (at a phone's width) by finger; it must be what lies on top there. */
+async function pressReal(width: number, selector: string, text = '') {
+	const find = `[...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.getClientRects().length && e.innerText.includes(${JSON.stringify(text)}))`;
+	await tab.until(`!!${find}`, `${selector} ${text}`);
+	const { x, y, top } = await tab.eval<{ x: number; y: number; top: boolean }>(
+		`(() => { const e = ${find}; e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); const x = r.x + r.width / 2, y = r.y + r.height / 2; return { x, y, top: e.contains(document.elementFromPoint(x, y)) }; })()`
+	);
+	expect({ selector, text, top }).toEqual({ selector, text, top: true });
+	if (width > 760) {
+		for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await tab.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+	} else {
+		await tab.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+		await tab.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+	}
+}
+const popupOpen = () => tab.eval<boolean>(`!!document.querySelector(${JSON.stringify(POPUP_ANY)})`);
+const closed = () => tab.until(`!document.querySelector(${JSON.stringify(POPUP_ANY)})`, 'the pop-up closed');
+/** Whether the pop-up is open once the page has had time to answer a press. */
+async function settled() {
+	await sleep(300);
+	return popupOpen();
+}
+async function visitTouch(width: number, search: string) {
+	await visit(width, search);
+	if (width <= 760) await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+}
+
+for (const width of [1280, 390]) {
+	test.skipIf(!CHROME)(`${width}px: a press outside the options pop-up closes it and still works; a press inside it or on its button does not`, async () => {
+		const modes = ['⏵⏵ bypass permissions on (shift+tab to cycle)', '⏵⏵ auto mode on (shift+tab to cycle)', '⏸ manual mode on'];
+		setHerdr({ screens: { 'wA:p-s-lead': modes.map((line) => ['Claude Code', '─'.repeat(40), '❯ ', '─'.repeat(40), `  ${line}`].join('\n')) } });
+		try {
+			await visitTouch(width, '?agent=s-lead');
+			await tab.until(`${pageOf('lat')} && document.querySelector(${JSON.stringify(OPTIONS)})?.disabled === false`, "the controller's page");
+			await type('寫到一半');
+			const openIt = async () => {
+				await pressReal(width, OPTIONS);
+				await tab.until(`!!document.querySelector('${MODES} button[data-mode]')`, 'the permission modes');
+			};
+
+			// The button opens it, closes it without opening it again, and opens it once more.
+			await openIt();
+			await shot(`${width}-open`);
+			await pressReal(width, OPTIONS);
+			await closed();
+			expect(await settled()).toBe(false);
+			await openIt();
+
+			// Inside: its heading, the current mode, and another mode, which switches and redraws the modes.
+			await pressReal(width, `${MODES} h3`);
+			await pressReal(width, `${MODES} button[aria-current="true"]`);
+			await pressReal(width, `${MODES} button[data-mode="manual"][aria-disabled="false"]`);
+			await tab.until(`document.querySelector('${MODES} button[data-mode="manual"]')?.getAttribute('aria-current') === 'true'`, 'the mode switched');
+			expect(await settled()).toBe(true);
+			// The switch's notice floats over the pop-up on a phone; a script's click closes it without a press.
+			await tab.eval(`document.querySelectorAll('.toast button').forEach((button) => button.click())`);
+			await shot(`${width}-after-inside`);
+
+			// Outside: the box, which takes the focus; the conversation; the top bar; a tab, which opens.
+			await pressReal(width, BOX);
+			await closed();
+			expect(await tab.eval(`document.activeElement === document.querySelector(${JSON.stringify(BOX)})`)).toBe(true);
+			await shot(`${width}-after-outside`);
+			for (const outside of ['.detail .profile h2', width > 760 ? '.unfolded header.summary .stats' : '.topbar .whose']) {
+				await openIt();
+				await pressReal(width, outside);
+				await closed();
+			}
+			await openIt();
+			await pressReal(width, '.detail [role="tablist"] button', '送出紀錄');
+			await tab.until(`!!document.querySelector('#panel-sent:not([hidden])')`, 'the tab pressed');
+			await closed();
+			expect(await boxText()).toBe('寫到一半');
+			expect(tab.errors).toEqual([]);
+		} finally {
+			setHerdr();
+		}
+	}, 60_000);
+
+	test.skipIf(!CHROME)(`${width}px: the pop-up a refused wake opened stays through giving up and cancelling, and closes on an outside press with the text and attachment kept`, async () => {
+		fixture.setHcom({ agents: HCOM_AGENTS, sleepMs: 2_000 });
+		try {
+			await visitTouch(width, '?agent=s-gone');
+			await tab.until(`${pageOf('dusk')} && document.querySelector(${JSON.stringify(SEND)})?.innerText.trim() === '喚醒'`, "the closed controller's page");
+			// Setup, not what is tested: a script's click, as the button moves while the model label loads.
+			const send = () => tab.eval(`document.querySelector(${JSON.stringify(SEND)}).click()`);
+			// A wake the other width left open would refuse the first one here.
+			const left = (await sentLog('s-gone')).find((entry) => entry.kind === 'wake' && entry.open);
+			if (!left) {
+				await type('第一次');
+				await send();
+				await tab.until(`document.querySelector(${JSON.stringify(BOX)}).value === ''`, 'the first wake');
+			}
+			await type('第二次');
+			await tab.eval(`(() => { const d = new DataTransfer(); d.items.add(new File(['kept'], 'keep.txt')); document.querySelector(${JSON.stringify(BOX)}).dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); })()`);
+			await tab.until(`document.querySelector('.dock .tray')?.innerText.includes('4 B')`, 'the attachment uploaded');
+			await send();
+			await tab.until(`!!document.querySelector(${JSON.stringify(POPUP)})?.innerText.includes('放棄前一次接回')`, 'the offer to give up');
+
+			// The refusal's notice floats over the pop-up; a script's click closes it without a press.
+			await tab.eval(`document.querySelectorAll('.toast button').forEach((button) => button.click())`);
+			await shot(`${width}-wake-refused`);
+			// Each of these redraws the button pressed.
+			await pressReal(width, `${POPUP} button`, '放棄前一次接回');
+			await tab.until(`!!document.querySelector(${JSON.stringify(POPUP)})?.innerText.includes('確認放棄')`, 'the confirmation');
+			expect(await settled()).toBe(true);
+			await pressReal(width, `${POPUP} button`, '取消');
+			await tab.until(`!document.querySelector(${JSON.stringify(POPUP)})?.innerText.includes('確認放棄')`, 'cancelled');
+			expect(await settled()).toBe(true);
+
+			await pressReal(width, '.detail .profile h2');
+			await closed();
+			expect(await boxText()).toBe('第二次');
+			expect(await tab.eval<string>(`document.querySelector('.dock .tray').innerText`)).toContain('keep.txt');
+
+			await pressReal(width, OPTIONS);
+			await pressReal(width, `${POPUP} button`, '放棄前一次接回');
+			await pressReal(width, `${POPUP} button`, '確認放棄');
+			await tab.until(`document.querySelector('.dock').innerText.includes('已放棄前一次接回')`, 'given up');
+			expect(await settled()).toBe(true);
+		} finally {
+			fixture.setHcom({ agents: HCOM_AGENTS });
+		}
+	}, 60_000);
+}
+
+test.skipIf(!CHROME)('across the phone width the options button is rebuilt, and pressing it still closes the pop-up', async () => {
+	await visit(1280, '?agent=s-lead');
+	await tab.until(`${pageOf('lat')} && document.querySelector(${JSON.stringify(OPTIONS)})?.disabled === false`, "the controller's page");
+	for (const width of [390, 1280]) {
+		await pressReal(1280, OPTIONS);
+		await tab.until(`!!document.querySelector(${JSON.stringify(POPUP_ANY)})`, 'the pop-up');
+		await tab.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
+		await tab.until(`!!document.querySelector('.dock .controls button.options') === ${width <= 760}`, 'the button rebuilt');
+		expect(await popupOpen()).toBe(true);
+		await pressReal(1280, OPTIONS);
+		await closed();
+		expect({ width, open: await settled() }).toEqual({ width, open: false });
+	}
 }, 60_000);

@@ -422,7 +422,7 @@
       {"paths": ["board/src/lib/components/PickerMenu.svelte"],
        "tests": ["board/tests/browser/model*.test.ts", "board/tests/browser/agents-page.test.ts"]},
       {"paths": ["board/src/lib/components/CommandLine.svelte"],
-       "tests": ["board/tests/browser/command-line-layout.test.ts", "board/tests/browser/page-navigation.test.ts", "board/tests/browser/attachments-qa.test.ts", "board/tests/browser/skill-hints-page.test.ts", "board/tests/browser/herdr-controller-send.test.ts"]},
+       "tests": ["board/tests/browser/command-line-layout.test.ts", "board/tests/browser/page-navigation.test.ts", "board/tests/browser/attachments-qa.test.ts", "board/tests/browser/skill-hints-page.test.ts", "board/tests/browser/herdr-controller-send.test.ts", "board/tests/browser/screen-direct.test.ts"]},
       {"paths": ["board/src/lib/components/Settings.svelte"],
        "tests": ["board/tests/browser/usage-style-page.test.ts", "board/tests/browser/translate-mode-page.test.ts", "board/tests/browser/controller-page.test.ts", "board/tests/server/appearance.test.ts"]},
       {"paths": ["board/src/lib/components/ControllerPage.svelte"],
