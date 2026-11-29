@@ -115,10 +115,18 @@ async function controllerPage(s: Board, width: number) {
 	expect(await tab.eval(`document.querySelector('.cmd button.send').innerText.includes('喚醒')`)).toBe(false);
 	await frames(`event-wait-${width}-page`);
 
-	// Refused: the words stay, nothing is typed anywhere, the way to 立即觸發 is there.
+	// Refused: the words and the file stay, nothing is typed anywhere, the way to 立即觸發 is there.
+	const file = join(s.board.dir, 'note.txt');
+	writeFileSync(file, 'attached');
+	const { root } = await tab.send('DOM.getDocument');
+	const { nodeId } = await tab.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.cmd input[type=file]' });
+	await tab.send('DOM.setFileInputFiles', { nodeId, files: [file] });
+	// Uploaded: a send before that is stopped on the page, for another reason.
+	await tab.until(`((tray) => tray.includes('note.txt') && !tray.includes('上傳中'))(document.querySelector('.cmd .tray-slot')?.innerText ?? '')`, 'the file uploaded');
 	await say('你好，先別等了');
 	await tab.until(`[...document.querySelectorAll('[role="status"], [role="alert"], .toast')].some((node) => node.innerText.includes('文字還在輸入框裡'))`, 'the refusal');
 	expect(await tab.eval(`document.querySelector('.cmd textarea').value`)).toBe('你好，先別等了');
+	expect(await text('.cmd .tray-slot')).toContain('note.txt');
 	expect(injected()).toEqual([]);
 	expect(resumes(s.board)).toEqual([]);
 	await frames(`event-wait-${width}-refused`);

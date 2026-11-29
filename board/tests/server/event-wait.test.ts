@@ -5,8 +5,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
-import { away, closedForTask, ctrlClosed, ctrlListed, ctrlRunning, hcomCalls, pauseFile, resumes, resumeTask, seenInHerdr, sends } from '../event-away-fixture.ts';
-import { call, cleanupEventBoard, eventually, inState, injected, setup, type Board } from '../event-task-fixture.ts';
+import { away, closedForTask, promptOf, ctrlClosed, ctrlListed, ctrlRunning, hcomCalls, pauseFile, resumes, resumeTask, seenInHerdr, sends } from '../event-away-fixture.ts';
+import { call, cleanupEventBoard, eventually, handoffRuns, inState, injected, MINUTE, setup, T0, type Board } from '../event-task-fixture.ts';
 import { jsonLines, question } from '../harness.ts';
 import { listed } from '../task-proposal-fixture.ts';
 
@@ -219,4 +219,40 @@ test('a model switch of one still running with its record goes on from its own s
 	expect(await post(s, '/api/model', { controllerId: 'session-ctrl', model: null, effort: 'high' })).toMatchObject({ status: 200, body: { ok: true } });
 	expect(resumes(s.board)).toHaveLength(1);
 	expect(kept(s, task)).toEqual(before);
+});
+
+test('繼續切換 of a switch whose resume failed is refused once the controller is closed for its event task: the switch stays open, nothing is resumed, the records stay', async () => {
+	const s = await setup({ LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS: '60' });
+	mkdirSync(join(s.board.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(s.board.dir, 'transcripts/session-ctrl.jsonl'), JSON.stringify({ kind: 'user', time: null, text: 'hi' }) + '\n');
+	// The resume fails and, with no `resumed`, lists nothing: the switch's stop leaves the client gone.
+	ctrlRunning(s, { agents: [ctrlListed(s, { status: 'listening' }), listed(s.luna)], resumed: null, exit: 1, stderr: 'hcom: cannot resume' });
+	await seenInHerdr(s);
+	bind(s);
+	const task = await resumeTask(s, { type: 'file', path: join(s.work, 'out.txt') });
+	expect(await away(s, task)).toMatchObject({ ok: true });
+	const before = kept(s, task);
+	const change = (effort: string | null) => post(s, '/api/model', { controllerId: 'session-ctrl', model: null, effort });
+	expect(await change('high')).toMatchObject({ status: 502, body: { entry: { state: 'resume-failed', open: true } } });
+	expect(ctrlOf(await snap(s))).toMatchObject({ status: 'closed', eventWait: { taskId: task } });
+	const calls = hcomCalls(s.board).length;
+	expect(await change(null)).toMatchObject({ status: 409, body: { ok: false, reason: WAITS, entry: { state: 'resume-failed', open: true } } });
+	expect(hcomCalls(s.board)).toHaveLength(calls);
+	expect(kept(s, task)).toEqual(before);
+});
+
+test('at its deadline with no event, the closed controller is resumed once and told so, its records go and the roster shows it running', async () => {
+	const s = await setup(QUICK);
+	const task = await closedForTask(s, { deadlineMinutes: 30 });
+	bind(s);
+	expect(ctrlOf(await snap(s))).toMatchObject({ status: 'closed', eventWait: { taskId: task } });
+	s.board.setClock(T0 + 31 * MINUTE);
+	const done = await inState(s, task, 'done');
+	expect(handoffRuns(done)[0]).toMatchObject({ status: 'success', handoff: { status: 'handed', event: { cause: 'deadline' } } });
+	expect(resumes(s.board)).toHaveLength(1);
+	expect(promptOf(resumes(s.board)[0])).toContain('事件沒有發生');
+	expect(kept(s, task)).toEqual([null, null]);
+	const back = ctrlOf(await snap(s))!;
+	expect(back).toMatchObject({ status: 'waiting', running: true, paused: false });
+	expect(back.eventWait ?? null).toBeNull();
 });
