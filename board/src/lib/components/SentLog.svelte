@@ -50,7 +50,6 @@
 			{#each entries as entry (entry.id)}
 				{@const look = sentLook(entry)}
 				<li data-kind={entry.kind} data-entry={entry.id}>
-					<div class="body">
 					{#if entry.kind === 'answer'}
 						<p class="meta">
 							<time datetime={entry.time}>{formatTime(entry.time)}</time>
@@ -128,7 +127,6 @@
 						</p>
 						<SentText text={entry.text} />
 					{/if}
-					</div>
 					{#if look}
 						<button class="jump" title="跳到對話紀錄裡的這句話" onclick={() => onjump?.(look)}>
 							<MessageSquareShare size="1.1em" aria-hidden="true" />查看對話
@@ -155,22 +153,34 @@
 		padding: 0;
 		list-style: none;
 	}
-	/* What was sent, then at the right end the jump to it in the conversation. */
+	/* The jump to it in the conversation sits at the top right, beside the first line only (time
+	   and state); everything else takes the row's whole width under the two. */
 	li {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto;
-		align-items: start;
-		gap: 0.5rem;
+		align-content: start;
+		column-gap: 0.5rem;
 		border: 1px solid var(--line);
 		border-radius: var(--radius);
 		padding: 0.5rem 0.7rem;
 	}
-	.body {
-		grid-column: 1;
+	/* The other components' paragraphs and lists too. */
+	li > :global(*) {
+		grid-column: 1 / -1;
 		min-width: 0;
 	}
-	.jump {
+	li > .meta {
+		grid-row: 1;
+	}
+	li:has(> .jump) > .meta {
+		grid-column: 1;
+		align-self: center;
+	}
+	li > .jump {
 		grid-column: 2;
+		grid-row: 1;
+		align-self: start;
+		margin-bottom: 0.2rem;
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
