@@ -5,11 +5,12 @@
 // of the list's title row drags bar and list at once and its place is kept in localStorage; holding
 // the bar itself drags nothing. A pick scrolls to the
 // message and marks it, loading earlier parts first. LAT_BOARD_SHOTS names a folder for frames.
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
-import { sleep, startFixture, type Fixture } from '../harness.ts';
+import { NODE, sleep, startFixture, type Fixture } from '../harness.ts';
 import { CHROME, holdRequests, launchChrome, shot, TEST_MS, type Browser, type Tab } from '../browser.ts';
 
 const BLOCK = '[data-block="my-messages"]';
@@ -26,6 +27,8 @@ const said = (seq: number) => `document.querySelector('[data-block="transcript"]
 const inView = (seq: number) => `(() => { const r = ${said(seq)}?.getBoundingClientRect(); return !!r && r.top >= 0 && r.bottom <= window.innerHeight; })()`;
 
 let fixture: Fixture;
+/** Where the fake for `hcom term inject` writes; the board's default is the real one. */
+let injectDir: string | undefined;
 let cookie: string;
 let browser: Browser | undefined;
 let tab: Tab;
@@ -68,7 +71,8 @@ function setHerdr(agents: { session: string }[]) {
 
 beforeAll(async () => {
 	if (!CHROME) return;
-	fixture = await startFixture();
+	injectDir = mkdtempSync(join(tmpdir(), 'my-messages-inject-'));
+	fixture = await startFixture({ env: { LAT_BOARD_INJECT_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-inject.mjs'), injectDir]) } });
 	cookie = await fixture.login('my-messages');
 	luna = fixture.bound('alpha', 'luna', { client: 'codex' });
 	fixture.list([luna]);
@@ -88,6 +92,7 @@ afterEach(async () => {
 });
 afterAll(async () => {
 	await fixture?.cleanup();
+	if (injectDir) rmSync(injectDir, { recursive: true, force: true });
 });
 
 /** A new Chrome, logged in, on the board at `path` `width` wide. */
