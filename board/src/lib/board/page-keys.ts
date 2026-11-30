@@ -169,7 +169,7 @@ function linesIn(box: HTMLElement, from: number, to: number): Line[] {
 				// A box of no height may still hold what shows.
 				if (rect.height > 0 && (rect.bottom <= from || rect.top >= to || rect.width <= 1)) continue;
 				// Fixed over the page, it does not scroll with it.
-				if (getComputedStyle(child).position === 'fixed') continue;
+				if (style.position === 'fixed') continue;
 				const own = display === 'inline' ? block : child;
 				// A drawing's and a form box's own text are not lines of the page.
 				if (child.matches(WHOLE)) {

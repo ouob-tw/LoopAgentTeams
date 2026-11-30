@@ -75,7 +75,7 @@ async function press(key: Key) {
 	await settle();
 }
 
-type Look = { at: number; seen: number; full: number[] };
+type Look = { at: number; seen: number; full: number[]; down: number[]; up: number[] };
 /** The conversation's text lines wholly in sight, as places in what scrolls: below every bar at
  *  the top and above the command line on a narrow screen, inside the column on a wide one. */
 const CONVERSATION = `(() => {
@@ -460,7 +460,8 @@ test.skipIf(!CHROME)('wide: the conversation pages as before, and the folded rai
 		const column = document.querySelector('.roster');
 		const bottom = column.querySelector('.folded .tools').getBoundingClientRect().top;
 		const top = column.getBoundingClientRect().top;
-		return { at: column.scrollTop, seen: bottom - top, full: [...column.querySelectorAll('.folded .entry')].map((mark) => mark.getBoundingClientRect()).filter((r) => r.top >= top - 0.5 && r.bottom <= bottom + 0.5).map((r) => Math.round(r.top + column.scrollTop)) };
+		const marks = [...column.querySelectorAll('.folded .entry')].map((mark) => mark.getBoundingClientRect());
+		return { at: column.scrollTop, seen: bottom - top, down: marks.filter((r) => r.bottom > bottom + 0.5).map((r) => r.top - top), up: marks.filter((r) => r.top < top - 0.5).map((r) => bottom - r.bottom), full: [...column.querySelectorAll('.folded .entry')].map((mark) => mark.getBoundingClientRect()).filter((r) => r.top >= top - 0.5 && r.bottom <= bottom + 0.5).map((r) => Math.round(r.top + column.scrollTop)) };
 	})()`;
 	await tab.until(`document.querySelectorAll('.roster .folded .entry').length > 30`, 'the marks');
 	for (const key of ALL) {
@@ -480,9 +481,9 @@ test.skipIf(!CHROME)('wide: the conversation pages as before, and the folded rai
 		const down = key === 'PageDown' || key === 'Space';
 		const edge = down ? before.full.at(-1)! : before.full[0];
 		expect({ key, edge, kept: after.full.includes(edge) }).toEqual({ key, edge, kept: true });
-		// Marks with no text are no lines: half of what is in sight, or less up to the next one.
-		expect((after.at - before.at) * (down ? 1 : -1)).toBeGreaterThan(before.seen * 0.3);
-		expect((after.at - before.at) * (down ? 1 : -1)).toBeLessThanOrEqual(before.seen);
+		// Marks with no text are no lines: half of what is in sight, or less up to where the first mark
+		// not wholly in sight starts.
+		expect(Math.abs((after.at - before.at) * (down ? 1 : -1) - Math.min(before.seen / 2, ...(down ? before.down : before.up)))).toBeLessThanOrEqual(1);
 	}
 	await evaluate(`localStorage.clear()`);
 	expect(tab.errors).toEqual([]);

@@ -2,7 +2,8 @@
 // ZEZU-794-STEP). Pure: positions are in CSS pixels from the top of that part, as it will be when
 // the scroll under way ends.
 
-/** A line box of text, or (`whole`) something else that does not break: a picture, a button. */
+/** A line box of text, or (`whole`) something else that does not break: a picture, a control with no
+ *  text. */
 export type Line = { top: number; bottom: number; whole?: boolean };
 
 /** The share of what is in sight a press moves at most, as Chrome's own paging. */
