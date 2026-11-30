@@ -14,6 +14,8 @@
 	// A controller in a turn in a Herdr pane is interrupted the same way, while nothing is typed; its
 	// turn is read from the Herdr tab's list of agents, not from its LAT status.
 	// Files attached to a draft go with it, their paths in a block at the end of the message.
+	// 直打 (a phone's 終端分頁) puts a box of its own in the place of this one, which stays as it is
+	// underneath with its draft and files; what 直打 did not send goes to its own agent's draft.
 	// The box hints the skills of whoever the line goes to, by its client and the folder it works in.
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -41,9 +43,12 @@
 	import { ABANDON_CONFIRM_TEXT } from '#lib/board/wake.ts';
 	import { voice } from '#lib/board/voice.svelte.ts';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
+	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
 	import AttachButton from './AttachButton.svelte';
 	import ComboKeys from './ComboKeys.svelte';
 	import AttachmentTray from './AttachmentTray.svelte';
+	import DirectBox from './DirectBox.svelte';
+	import DirectSwitch from './DirectSwitch.svelte';
 	import MessageBox from './MessageBox.svelte';
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
 	import VoiceButton from './VoiceButton.svelte';
@@ -140,6 +145,7 @@
 
 	async function setHidden(next: boolean) {
 		hidden = next;
+		if (next) directTyping.stop();
 		optionsOpen = false;
 		remember(COMMAND_HIDDEN_KEY, next ? '1' : '0');
 		if (next) return;
@@ -154,6 +160,17 @@
 	}
 	const owner = $derived(agent?.id ?? closed?.id ?? null);
 	const draft = $derived(read(owner));
+	// What 直打 did not send goes to the end of its own agent's draft, once that agent's page is the
+	// one open: the controllers share a draft, so it must not be there while another one's is.
+	$effect(() => {
+		const id = owner ?? target?.id;
+		const kept = id === undefined || directTyping.on ? undefined : directTyping.kept[id];
+		if (id === undefined || !kept) return;
+		untrack(() => {
+			delete directTyping.kept[id];
+			write(owner, draft ? `${draft}\n${kept}` : kept);
+		});
+	});
 	/** Whose attachments the box holds: the open agent's, or the controllers' draft's. */
 	const attachOwner = $derived(owner === null ? 'controllers' : `agent:${owner}`);
 	let messageBox = $state<MessageBox>();
@@ -385,6 +402,7 @@
 	class="cmd"
 	class:hidden
 	class:away
+	class:direct={directTyping.on}
 	onsubmit={(event) => {
 		event.preventDefault();
 		void submit();
@@ -398,6 +416,7 @@
 		<div class="field-row">
 			{#if !narrow.current}{@render attachAndVoice()}{/if}
 			<div class="box" style:--send-w="{sendWidth}px">
+				{#if directTyping.on}<DirectBox />{/if}
 				<MessageBox
 					bind:this={messageBox}
 					bind:value={() => draft, (value) => write(owner, value)}
@@ -447,11 +466,13 @@
 		<!-- One line that scrolls sideways when the controls do not fit; the button that puts the line away
 		     stays outside it, at the right. Its menus are placed against the line, so it does not cut them. -->
 		<div class="controls">
+			<DirectSwitch />
 			{@render picker()}
 			{@render attachAndVoice()}
 			{@render optionsButton()}
 		</div>
 	{:else}
+		<DirectSwitch />
 		{@render picker()}
 		{@render optionsButton()}
 	{/if}
@@ -639,6 +660,17 @@
 		color: var(--bg);
 	}
 	.cmd.away {
+		display: none;
+	}
+	/* 直打: its own box in place of this one, and nothing to send with. */
+	.cmd.direct {
+		background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+	}
+	.cmd.direct .box :global(.message-box),
+	.cmd.direct .box :global(.send:not(.stop)),
+	.cmd.direct .tray-slot,
+	.cmd.direct .attach-slot,
+	.cmd.direct .voice-slot {
 		display: none;
 	}
 	/* Only a phone puts the line away behind a floating button. */

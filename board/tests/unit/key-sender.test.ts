@@ -1,7 +1,7 @@
 // The 按鍵面板's sending on one page: order kept, presses during a request sent together next, and after
 // a failure nothing sent until the 恢復畫面 for that request, whichever of it and the answer comes first.
 import { expect, test } from 'bun:test';
-import { KeySender, type KeysAnswer } from '../../src/lib/board/key-sender.ts';
+import { KeySender, MAX_INPUTS, type KeysAnswer } from '../../src/lib/board/key-sender.ts';
 import type { KeyInput, ScreenUpdate } from '../../src/lib/board/screen.ts';
 
 const screen = (recovered: string[] = [], text = 'same'): ScreenUpdate => ({ ok: true, text, recovered });
@@ -189,4 +189,45 @@ test('a request that throws is treated as unanswered and does not leave sending 
 	expect(asked).toEqual(['r1']);
 	sender.screen({ ok: true, text: 'x', recovered: ['r1'] });
 	expect(sender.waiting).toBe(false);
+});
+
+/** A sender whose second request, of four texts with one more queued behind it, gets this answer. */
+async function unsentAfter(answer: KeysAnswer): Promise<KeyInput[]> {
+	const posts: ((value: KeysAnswer) => void)[] = [];
+	let unsent: KeyInput[] = [];
+	const sender = new KeySender({
+		post: () => new Promise((resolve) => posts.push(resolve)),
+		askRecovery: async () => true,
+		failed: (_reason, inputs) => (unsent = inputs),
+		changed: () => {},
+		newId: () => `r${posts.length}`
+	});
+	sender.press({ key: 'esc' });
+	for (const text of ['a', 'b', 'c', 'd']) sender.press({ text });
+	posts[0]({ kind: 'answered', ok: true, reason: null });
+	await tick();
+	sender.press({ text: 'queued' });
+	posts[1](answer);
+	await tick();
+	expect(posts).toHaveLength(2);
+	return unsent;
+}
+
+test('a failure hands back only what certainly was not typed in, in order, and sends none of it again', async () => {
+	expect(await unsentAfter({ kind: 'answered', ok: false, reason: '逾時', results: ['sent', 'uncertain', 'skipped', 'skipped'] })).toEqual([{ text: 'c' }, { text: 'd' }, { text: 'queued' }]);
+	expect(await unsentAfter({ kind: 'answered', ok: false, reason: '失敗', results: ['sent', 'failed', 'skipped', 'skipped'] })).toEqual([{ text: 'b' }, { text: 'c' }, { text: 'd' }, { text: 'queued' }]);
+	// No answer: the whole request may have arrived, and only the queue behind it did not.
+	expect(await unsentAfter({ kind: 'network' })).toEqual([{ text: 'queued' }]);
+});
+
+test('a long queue goes in requests no larger than the server takes, in order', async () => {
+	const { sender, posts } = harness();
+	sender.press({ text: 'first' });
+	for (let press = 0; press <= MAX_INPUTS; press++) sender.press({ key: 'backspace' });
+	posts[0].answer({ kind: 'answered', ok: true, reason: null });
+	await tick();
+	expect(posts[1].inputs).toHaveLength(MAX_INPUTS);
+	posts[1].answer({ kind: 'answered', ok: true, reason: null });
+	await tick();
+	expect(posts[2].inputs).toEqual([{ key: 'backspace' }]);
 });

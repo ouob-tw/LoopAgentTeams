@@ -1,0 +1,302 @@
+// 直打 on a phone's 終端分頁: headless Chrome with touch on the built board, with fake Herdr, hcom and
+// inject commands. What the box types reaches the pane once and in order, what cannot be sent stays, and
+// only the agent it was typed for ever gets it. Text goes in as a phone's keyboard puts it in (inserted,
+// or composed), never as key presses. `DIRECT_TYPING_SHOTS` names a folder for screenshots.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
+import { jsonLines, NODE, sleep, startFixture, type Fixture } from '../harness.ts';
+import { launchChrome, TEST_MS, type Browser, type Tab } from '../browser.ts';
+
+const SHOTS = process.env.DIRECT_TYPING_SHOTS;
+const IDS = ['s-plain', 's-other'];
+const pane = (id: string) => `wA:p-${id}`;
+const PANE = pane('s-plain');
+const injectDir = mkdtempSync(join(tmpdir(), 'lat-board-inject-'));
+
+let fixture: Fixture;
+let cookie: string;
+let browser: Browser | undefined;
+let tab: Tab;
+
+function setHerdr(extra: object = {}) {
+	const agents = IDS.map((id) => ({ agent: 'claude', agent_session: { kind: 'id', value: id }, agent_status: 'idle', cwd: `/home/someone/projects/${id}`, pane_id: pane(id), tab_id: `wA:t-${id}`, workspace_id: 'wA' }));
+	writeFileSync(
+		join(fixture.dir, 'herdr.json'),
+		JSON.stringify({
+			agents,
+			panes: agents.map(({ pane_id, cwd, tab_id }) => ({ pane_id, workspace_id: 'wA', cwd, tab_id })),
+			workspaces: [{ workspace_id: 'wA', number: 1, label: 'Alpha' }],
+			tabs: agents.map(({ tab_id }) => ({ tab_id, workspace_id: 'wA', label: tab_id })),
+			screens: Object.fromEntries(IDS.map((id) => [pane(id), [Array.from({ length: 40 }, (_, row) => `line ${row}`).join('\r\n')]])),
+			...extra
+		})
+	);
+}
+const herdrCalls = (): string[][] => jsonLines(join(fixture.dir, 'herdr-calls.jsonl'));
+/** Exactly these calls, and no more a moment later. */
+async function expectCalls(calls: string[][]) {
+	const deadline = Date.now() + 5_000;
+	while (herdrCalls().length < calls.length && Date.now() < deadline) await sleep(50);
+	await sleep(300);
+	expect(herdrCalls()).toEqual(calls);
+}
+
+beforeAll(async () => {
+	fixture = await startFixture({ env: { LAT_BOARD_HERDR_TIMEOUT_SECONDS: '2', LAT_BOARD_INJECT_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-inject.mjs'), injectDir]) } });
+	cookie = await fixture.login('direct-typing');
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	for (const id of IDS) writeFileSync(join(fixture.dir, 'transcripts', `${id}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: '改一下這行' }) + '\n');
+	fixture.setHcom({ agents: [] });
+	setHerdr();
+	await fixture.refresh(cookie);
+	if (SHOTS) mkdirSync(SHOTS, { recursive: true });
+}, 30_000);
+afterAll(async () => {
+	await fixture?.cleanup();
+	rmSync(injectDir, { recursive: true, force: true });
+});
+beforeEach(() => {
+	rmSync(join(fixture.dir, 'herdr-calls.jsonl'), { force: true });
+	setHerdr();
+});
+afterEach(async () => {
+	await browser?.close();
+	browser = undefined;
+});
+
+/** Holds the answers to the page's key requests while `window.holding`, until `window.release()`. */
+const HOLD = `(() => {
+	const real = fetch;
+	const held = [];
+	window.release = () => { window.holding = false; for (const go of held.splice(0)) go(); };
+	window.fetch = async (...args) => {
+		const answer = await real(...args);
+		if (window.holding && String(args[0]).includes('/api/agents/keys')) await new Promise((go) => held.push(go));
+		return answer;
+	};
+})()`;
+
+async function visit({ width = 390, height = 844, scripts = [] as string[] } = {}) {
+	browser = await launchChrome({ scripts: [HOLD, ...scripts], screen: `document.querySelector('.dock')?.innerText ?? ''` });
+	tab = browser.tab;
+	const [name, value] = cookie.split('=');
+	await tab.send('Network.setCookie', { name, value, url: fixture.url });
+	await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
+	await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+	await tab.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+	await tab.send('Page.navigate', { url: `${fixture.url}/?agent=s-plain` });
+	await tab.started();
+	await openScreen();
+}
+async function openScreen() {
+	await tab.until(`!!document.querySelector('[data-tab=screen]')`, 'the 終端 tab');
+	await tab.eval(`document.querySelector('[data-tab=screen]').click()`);
+	await tab.until(`!!document.querySelector('.screen-panel pre') && !!document.querySelector('.direct-switch')`, 'the screen');
+}
+async function shot(name: string) {
+	if (!SHOTS) return;
+	const { data } = (await tab.send('Page.captureScreenshot', { format: 'png' })) as { data: string };
+	writeFileSync(join(SHOTS, `${name}.png`), Buffer.from(data, 'base64'));
+}
+const drawn = () => tab.eval(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`);
+const toggle = () => tab.pointerClick('.direct-switch');
+async function turnOn() {
+	await toggle();
+	await tab.until(`document.activeElement?.className.includes('direct-box')`, 'its box with the focus');
+}
+const insert = (text: string) => tab.send('Input.insertText', { text });
+const compose = (text: string) => tab.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+const enter = () => tab.eval(`document.execCommand('insertLineBreak')`);
+/** As Gboard tells of a Backspace in an empty box. */
+const backspace = () => tab.eval(`document.querySelector('.direct-box').dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }))`);
+const value = () => tab.eval<string | undefined>(`document.querySelector('.direct-box')?.value`);
+const draft = () => tab.eval<string>(`document.querySelector('.dock .message-box textarea').value`);
+const focused = () => tab.eval<boolean>(`document.activeElement === document.querySelector('.direct-box')`);
+const isOn = () => tab.eval<boolean>(`document.querySelector('.direct-switch')?.getAttribute('aria-checked') === 'true'`);
+const paused = () => tab.until(`!!document.querySelector('.direct-note.paused')`, 'the pause');
+/** The phone's on-screen keyboard, as the visual viewport shows it: headless Chrome has none. */
+const keyboard = (px: number) =>
+	tab.eval(`(() => {
+		Object.defineProperty(VisualViewport.prototype, 'height', { configurable: true, get: () => innerHeight - ${px} });
+		visualViewport.dispatchEvent(new Event('resize'));
+	})()`);
+const text = (what: string, to = PANE) => ['pane', 'send-text', to, what];
+const pressed = (key: string) => ['pane', 'send-keys', PANE, key];
+
+test('off at first; on, text, Enter and Backspace go in order and the box empties; off again, the draft is as it was', async () => {
+	await visit();
+	expect(await isOn()).toBe(false);
+	await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
+	await insert('草稿');
+	await turnOn();
+	expect(await tab.eval(`getComputedStyle(document.querySelector('.dock .send:not(.stop)')).display`)).toBe('none');
+	expect(await tab.eval(`document.querySelector('.direct-note').innerText`)).toContain('打的字會直接進終端');
+	await insert('今');
+	await insert('row ');
+	await enter();
+	await backspace();
+	await backspace();
+	await insert('x');
+	expect(await value()).toBe('');
+	await expectCalls([text('今'), text('row '), pressed('enter'), pressed('backspace'), pressed('backspace'), text('x')]);
+	await toggle();
+	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
+	expect(await draft()).toBe('草稿');
+	expect(await tab.eval(`document.activeElement === document.querySelector('.dock .message-box textarea')`)).toBe(true);
+	// Leaving the 終端分頁 ends it, and it is off on coming back.
+	await turnOn();
+	await tab.eval(`document.querySelector('.detail [role=tab]:not([data-tab=screen])').click()`);
+	await tab.until(`!document.querySelector('.direct-box')`, 'it off with the tab');
+	await openScreen();
+	expect(await isOn()).toBe(false);
+}, TEST_MS);
+
+test('what is being composed shows and does not go; the text chosen goes once', async () => {
+	await visit();
+	await turnOn();
+	await compose('ㄋㄧˇ');
+	expect(await value()).toBe('ㄋㄧˇ');
+	await expectCalls([]);
+	await insert('你');
+	await expectCalls([text('你')]);
+	expect(await value()).toBe('');
+}, TEST_MS);
+
+test('a refused request pauses with one notice: what was not sent and what is typed next stay, and nothing goes again', async () => {
+	await visit();
+	await turnOn();
+	setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: 'refused' } } });
+	await insert('一');
+	await paused();
+	await insert('二');
+	await enter();
+	await insert('三');
+	expect(await value()).toBe('一二\n三');
+	expect(await tab.eval(`[...document.querySelectorAll('.dock *')].filter((part) => !part.children.length && part.textContent.includes('按鍵可能沒送到')).length`)).toBe(1);
+	// Sending works again: 直打 still waits for the user, and gives its text to the draft.
+	setHerdr();
+	await sleep(1_000);
+	await expectCalls([text('一')]);
+	await toggle();
+	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
+	await drawn();
+	expect(await draft()).toBe('一二\n三');
+	await expectCalls([text('一')]);
+}, TEST_MS);
+
+test('with no answer, the text under way is not put back, as it may have arrived; what was queued behind it is', async () => {
+	await visit({ scripts: [`(() => { const real = fetch; window.fetch = async (...args) => { if (!String(args[0]).includes('/api/agents/keys')) return real(...args); await new Promise((go) => (window.drop = go)); throw new TypeError('Failed to fetch'); }; })()`] });
+	await turnOn();
+	await insert('a');
+	await insert('b');
+	await tab.until(`!!window.drop`, 'the request');
+	await tab.eval(`window.drop()`);
+	await paused();
+	expect(await value()).toBe('b');
+	await expectCalls([]);
+}, TEST_MS);
+
+test('switching agents with a request under way: nothing typed for the first reaches the second', async () => {
+	await visit();
+	await turnOn();
+	await tab.eval(`window.holding = true`);
+	await insert('a');
+	await expectCalls([text('a')]);
+	await insert('b');
+	await compose('ㄋㄧ');
+	await tab.eval(`document.querySelector('.inbox [data-agent="s-other"]').click()`);
+	await tab.until(`location.search.includes('s-other')`, 'the other agent');
+	await openScreen();
+	expect(await isOn()).toBe(false);
+	expect(await draft()).toBe('');
+	await tab.eval(`window.release()`);
+	// What was queued was typed for the first, and goes only there; what was being composed goes nowhere.
+	await expectCalls([text('a'), text('b')]);
+	await turnOn();
+	await insert('c');
+	await expectCalls([text('a'), text('b'), text('c', pane('s-other'))]);
+}, TEST_MS);
+
+test('with the keyboard up, a swipe in its box shows the keys and back: the focus stays and nothing goes', async () => {
+	await visit();
+	await turnOn();
+	await keyboard(300);
+	await drawn();
+	const keysShown = `(() => { const dock = document.querySelector('.dock').getBoundingClientRect(); return Math.abs(document.querySelector('.keys-pane').getBoundingClientRect().left - dock.left) < 2; })()`;
+	await shot('swipe-1-before');
+	await tab.swipeOn('.direct-box', -160, { ms: 300, hold: true });
+	await drawn();
+	await shot('swipe-2-during');
+	await tab.liftFinger();
+	await tab.until(keysShown, 'the keys');
+	await shot('swipe-3-keys');
+	expect(await focused()).toBe(true);
+	await tab.swipeOn('.keys-pane', 160, { ms: 300 });
+	await tab.until(`!${keysShown} && document.querySelector('.track').getAnimations().length === 0`, 'the line');
+	expect(await focused()).toBe(true);
+	await expectCalls([]);
+	// Shift is for the keys alone: text typed while it is lit goes as it is.
+	await tab.swipeOn('.direct-box', -160, { ms: 300 });
+	await tab.until(keysShown, 'the keys again');
+	await tab.pointerClick('.keys-pane .shift');
+	await insert('a');
+	await expectCalls([text('a')]);
+}, TEST_MS);
+
+/** Usual text, the board's largest, and about 1.3 times the system's. */
+const SIZES: [string, string[]][] = [
+	['usual', []],
+	['largest', [`localStorage.setItem('lat-board-min-font', '24')`, `localStorage.setItem('lat-board-scale', '150')`]],
+	['system130', [`localStorage.setItem('lat-board-scale', '130')`]]
+];
+for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
+	test(`${width} wide: the switch, the note and the box fit at every text size and theme`, async () => {
+		for (const [size, scripts] of SIZES) {
+			await visit({ width, height, scripts });
+			for (const theme of ['dark', 'light']) {
+				const name = `${width}-${size}-${theme}`;
+				setHerdr();
+				await tab.eval(`(() => { document.documentElement.dataset.theme = '${theme}'; return true; })()`);
+				await drawn();
+				await shot(`${name}-1-off`);
+				const check = async () => {
+					const look = await tab.eval<{ wide: boolean; cut: string[]; button: number[] }>(`(() => {
+						const parts = [...document.querySelectorAll('.direct-switch, .direct-note, .direct-note span, .direct-box')];
+						const out = (part) => { const r = part.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth || r.bottom > innerHeight || part.scrollWidth > part.clientWidth + 1 && getComputedStyle(part).display !== 'inline'; };
+						const r = document.querySelector('.direct-switch').getBoundingClientRect();
+						return { wide: document.documentElement.scrollWidth > innerWidth, cut: parts.filter(out).map((part) => part.className), button: [r.width, r.height] };
+					})()`);
+					expect({ name, ...look }).toMatchObject({ name, wide: false, cut: [] });
+					expect(Math.min(...look.button)).toBeGreaterThanOrEqual(44);
+				};
+				await check();
+				await turnOn();
+				await drawn();
+				await check();
+				await shot(`${name}-2-on`);
+				await compose('ㄋㄧˇㄏㄠˇ');
+				await drawn();
+				await shot(`${name}-3-composing`);
+				setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: 'refused' } } });
+				await insert('你好');
+				await paused();
+				await drawn();
+				await check();
+				await shot(`${name}-4-refused`);
+				setHerdr();
+				await tab.until(`!document.querySelector('.screen-panel [role=status]')`, 'sending again');
+				await tab.eval(`document.querySelectorAll('.dock .toast button, .dock [aria-label="關閉"]').forEach((button) => button.click())`);
+				await drawn();
+				await check();
+				await shot(`${name}-5-paused`);
+				await toggle();
+				await tab.until(`!document.querySelector('.direct-box')`, 'it off');
+				await tab.eval(`(() => { const box = document.querySelector('.dock .message-box textarea'); box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true })); box.blur(); })()`);
+			}
+			await browser!.close();
+			browser = undefined;
+		}
+	}, TEST_MS * 3);
+}

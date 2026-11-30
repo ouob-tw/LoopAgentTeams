@@ -5,11 +5,12 @@
 // When no answer came back, the server is asked for that 恢復畫面 again and again until it takes
 // the request, as the connection may be down; until then nothing else lets sending go on.
 import { newId } from './new-id.ts';
-import type { KeyInput, ScreenUpdate } from './screen.ts';
+import type { KeyInput, KeyResult, ScreenUpdate } from './screen.ts';
 
 /** How a request ended: answered, all typed in or not and why; or no answer came back that can be
- *  read (`network`), so the server may not know it should read the screen again. */
-export type KeysAnswer = { kind: 'answered'; ok: boolean; reason: string | null } | { kind: 'network' };
+ *  read (`network`), so the server may not know it should read the screen again. `results` says how
+ *  each input fared, in order. */
+export type KeysAnswer = { kind: 'answered'; ok: boolean; reason: string | null; results?: KeyResult[] } | { kind: 'network' };
 
 export interface KeySenderHooks {
 	/** Send the inputs, naming the request's recovery ID. */
@@ -18,14 +19,18 @@ export interface KeySenderHooks {
 	askRecovery: (recovery: string) => Promise<boolean>;
 	/** How long after a try that did not get through to ask again. */
 	retryMs?: number;
-	/** A request failed or may not have arrived; `reason` is the server's, null when none came. */
-	failed: (reason: string | null) => void;
+	/** A request failed or may not have arrived; `reason` is the server's, null when none came.
+	 *  `unsent` are the inputs certain not to have been typed in, in order: those the server says it
+	 *  did not type, and the queue behind them. One that may have arrived is never among them. */
+	failed: (reason: string | null, unsent: KeyInput[]) => void;
 	/** Something the page shows changed. */
 	changed: () => void;
 	newId?: () => string;
 }
 
 const RETRY_MS = 2_000;
+/** The most inputs the server takes in one request. */
+export const MAX_INPUTS = 200;
 
 export class KeySender {
 	#queue: KeyInput[] = [];
@@ -85,13 +90,13 @@ export class KeySender {
 		this.#sending = true;
 		try {
 			while (this.#queue.length && this.#waiting === null) {
-				const batch = this.#queue.splice(0);
+				const batch = this.#queue.splice(0, MAX_INPUTS);
 				let id: string;
 				try {
 					id = (this.#hooks.newId ?? newId)();
 				} catch (error) {
 					// Nothing was sent: say so, and let the next press try again.
-					this.#fail(error);
+					this.#fail(error, batch);
 					continue;
 				}
 				let answer: KeysAnswer;
@@ -102,14 +107,15 @@ export class KeySender {
 					answer = { kind: 'network' };
 				}
 				if (answer.kind === 'answered' && answer.ok) continue;
-				this.#queue.length = 0;
+				const results = answer.kind === 'answered' ? answer.results : undefined;
+				const unsent = [...batch.filter((_, index) => results?.[index] === 'failed' || results?.[index] === 'skipped'), ...this.#queue.splice(0)];
 				// Its 恢復畫面 may have come before the answer.
 				if (!this.#recovered.has(id)) this.#waiting = id;
 				if (answer.kind === 'network' && this.#waiting === id) {
 					this.#unasked = id;
 					void this.#ask();
 				}
-				this.#hooks.failed(answer.kind === 'answered' ? answer.reason : null);
+				this.#hooks.failed(answer.kind === 'answered' ? answer.reason : null, unsent);
 				this.#hooks.changed();
 			}
 		} finally {
@@ -118,9 +124,9 @@ export class KeySender {
 	}
 
 	/** The request was never made, so there is no 恢復畫面 to wait for: the queue goes and the next press tries again. */
-	#fail(error: unknown): void {
-		this.#queue.length = 0;
-		this.#hooks.failed(`按鍵沒有送出（${error instanceof Error ? error.message : String(error)}）`);
+	#fail(error: unknown, batch: KeyInput[]): void {
+		const unsent = [...batch, ...this.#queue.splice(0)];
+		this.#hooks.failed(`按鍵沒有送出（${error instanceof Error ? error.message : String(error)}）`, unsent);
 		this.#hooks.changed();
 	}
 }

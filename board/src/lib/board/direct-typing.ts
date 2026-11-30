@@ -1,0 +1,159 @@
+// 直打: what the box's input events type into one agent's pane. No Svelte and no DOM: events in,
+// operations out, each with the agent it was typed for, and what the box must hold afterwards.
+// Nothing is decided on a key press: a phone's keyboard reports nearly every key as 229, and may
+// commit a Zhuyin character as plain `insertText` without composition events (Gboard, #784). So the
+// box's own text is what is sent, once nothing is being composed, and the box is emptied; a
+// Backspace is a delete asked for while the box is empty, which comes as `beforeinput` alone.
+// While paused the box is an ordinary one: nothing is sent, and what is typed stays in it.
+import type { KeyInput } from './screen.ts';
+
+export interface BoxEvent {
+	type: 'compositionstart' | 'compositionend' | 'beforeinput' | 'input';
+	/** What the box holds as the event comes: for `beforeinput`, before the change. */
+	value: string;
+	inputType?: string;
+	data?: string | null;
+	isComposing?: boolean;
+	/** A composition ended by leaving the box, so its text may not be what the user would choose. */
+	interrupted?: boolean;
+}
+
+export type Operation = { kind: 'type'; agent: string; input: KeyInput } | { kind: 'pause'; agent: string };
+
+export interface Step {
+	operations: Operation[];
+	/** What the box must hold now; null to leave it alone, as while an input method composes in it. */
+	box: string | null;
+}
+
+/** The longest text the server takes as one input. */
+export const MAX_TEXT = 10_000;
+
+const BACKSPACE = /^delete(?:Content|Word|SoftLine|HardLine)Backward$/;
+const isNewline = (event: BoxEvent) => /^insert(?:LineBreak|Paragraph)$/.test(event.inputType ?? '') || (event.inputType === 'insertText' && event.data === '\n');
+/** Control characters a paste may carry, which a terminal would take as commands; not tab or newline. */
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/g;
+
+/** The text as inputs the server takes, never cutting a character in two. */
+function textInputs(text: string): KeyInput[] {
+	const inputs: KeyInput[] = [];
+	let rest = text.replace(CONTROL, '');
+	while (rest) {
+		let end = Math.min(MAX_TEXT, rest.length);
+		if (end < rest.length && /[\ud800-\udbff]/.test(rest[end - 1])) end--;
+		inputs.push({ text: rest.slice(0, end) });
+		rest = rest.slice(end);
+	}
+	return inputs;
+}
+
+/** Inputs that were never typed in, as the text they would have made, to go back into the box. */
+export function unsentText(inputs: KeyInput[]): string {
+	let text = '';
+	for (const input of inputs) {
+		if ('text' in input) text += input.text;
+		else if (input.key === 'enter') text += '\n';
+		// One with nothing before it was for the terminal's own text: nothing to show for it.
+		else if (input.key === 'backspace') text = [...text].slice(0, -1).join('');
+	}
+	return text;
+}
+
+export class DirectInput {
+	readonly agent: string;
+	#paused = false;
+	#composing = false;
+	/** A newline came while composing: the Enter that chose the text, never sent as one. */
+	#newline = false;
+	/** The `beforeinput` just before was sent as a Backspace: its `input`, if one comes, is the same one. */
+	#deleted = false;
+	/** What the box holds. */
+	#value = '';
+	/** Text to go back before what is being composed, once that ends. */
+	#returned = '';
+
+	constructor(agent: string) {
+		this.agent = agent;
+	}
+
+	get paused(): boolean {
+		return this.#paused;
+	}
+
+	event(event: BoxEvent): Step {
+		const before = this.#value;
+		this.#value = event.value;
+		switch (event.type) {
+			case 'compositionstart':
+				this.#composing = true;
+				this.#newline = false;
+				this.#deleted = false;
+				return this.#nothing();
+			case 'beforeinput':
+				this.#deleted = false;
+				if (this.#composing || event.isComposing || this.#paused) return this.#nothing();
+				if (!BACKSPACE.test(event.inputType ?? '') || event.value) return this.#nothing();
+				this.#deleted = true;
+				return this.#type([{ key: 'backspace' }], null);
+			case 'input': {
+				const deleted = this.#deleted;
+				this.#deleted = false;
+				if (this.#composing || event.isComposing) {
+					if (isNewline(event)) this.#newline = true;
+					return this.#nothing();
+				}
+				if (this.#paused) return this.#nothing();
+				if (BACKSPACE.test(event.inputType ?? '') && !event.value) return before || deleted ? this.#nothing() : this.#type([{ key: 'backspace' }], null);
+				return this.#take(isNewline(event));
+			}
+			case 'compositionend': {
+				this.#composing = false;
+				if (this.#newline) this.#value = this.#value.replaceAll('\n', '');
+				this.#newline = false;
+				if (this.#paused || (event.interrupted && this.#value)) {
+					const pause: Operation[] = this.#paused ? [] : [{ kind: 'pause', agent: this.agent }];
+					this.#paused = true;
+					this.#value = this.#returned + this.#value;
+					this.#returned = '';
+					return { operations: pause, box: this.#value };
+				}
+				return this.#take(false);
+			}
+		}
+	}
+
+	/** Send nothing more. `returned`, never typed in, goes back into the box: before what it holds,
+	 *  typed since, or `after` it. Returns what the box must hold now; null to leave it alone. */
+	pause(returned = '', after = false): string | null {
+		this.#paused = true;
+		if (!returned) return null;
+		if (this.#composing) {
+			this.#returned = after ? this.#returned + returned : returned + this.#returned;
+			return null;
+		}
+		this.#value = after ? this.#value + returned : returned + this.#value;
+		return this.#value;
+	}
+
+	/** Everything typed and not sent, when it ends. */
+	get unsent(): string {
+		return this.#returned + this.#value;
+	}
+
+	#nothing(): Step {
+		return { operations: [], box: null };
+	}
+
+	#type(inputs: KeyInput[], box: string | null): Step {
+		return { operations: inputs.map((input) => ({ kind: 'type', agent: this.agent, input })), box };
+	}
+
+	/** Send the box's text and empty it; only a newline that was typed is an Enter, not one pasted. */
+	#take(newline: boolean): Step {
+		const text = this.#value;
+		if (!text) return this.#nothing();
+		this.#value = '';
+		const parts = newline ? text.split('\n') : [text];
+		return this.#type(parts.flatMap((part, index): KeyInput[] => [...(index ? [{ key: 'enter' }] : []), ...textInputs(part)]), '');
+	}
+}

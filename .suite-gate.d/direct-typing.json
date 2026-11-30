@@ -1,0 +1,28 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/board/direct-typing.ts",
+        "board/src/lib/board/direct-typing.svelte.ts",
+        "board/src/lib/board/key-sender.ts",
+        "board/src/lib/board/screen-view.svelte.ts",
+        "board/src/lib/components/DirectBox.svelte",
+        "board/src/lib/components/DirectNote.svelte",
+        "board/src/lib/components/DirectSwitch.svelte",
+        "board/src/lib/components/CommandLine.svelte",
+        "board/src/lib/components/DockSwipe.svelte",
+        "board/src/lib/components/ScreenPanel.svelte",
+        "board/src/lib/components/MessageBox.svelte",
+        "board/tests/unit/direct-typing.test.ts",
+        "board/tests/browser/direct-typing.test.ts"
+      ],
+      "tests": [
+        "board/tests/unit/direct-typing.test.ts",
+        "board/tests/unit/key-sender.test.ts",
+        "board/tests/browser/direct-typing.test.ts",
+        "board/tests/browser/dock-swipe.test.ts",
+        "board/tests/browser/command-line-layout.test.ts"
+      ]
+    }
+  ]
+}

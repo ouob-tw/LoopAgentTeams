@@ -23,6 +23,9 @@ class ScreenView {
 	phone = $state(false);
 	/** Whether keys pressed now go straight into the pane (a computer's direct operation). */
 	direct = $state(false);
+	/** Told when a request to an agent failed or may not have arrived, with the inputs certain not to
+	 *  have been typed in (直打 puts its own back into its box). */
+	onfailed: ((agentId: string, unsent: KeyInput[]) => void) | null = null;
 	#senders = new Map<string, KeySender>();
 
 	constructor() {
@@ -64,7 +67,8 @@ class ScreenView {
 				const result = await request('/api/agents/screen/recover', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: agentId, recovery }) });
 				return result.ok || (result.status !== undefined && result.status < 500);
 			},
-			failed: (reason) => {
+			failed: (reason, unsent) => {
+				this.onfailed?.(agentId, unsent);
 				toasts.show('failed', `${KEYS_UNSURE_TEXT}：${reason ?? '沒有收到看板伺服器的回應。'}`);
 			},
 			changed: () => {
@@ -94,6 +98,13 @@ class ScreenView {
 		if (blocked) toasts.show('info', `按鍵沒有送出：${blocked}`);
 		else this.#sender?.press(input);
 	}
+
+	/** Send what was typed for `agentId`; false, and nothing queued or said, when another agent is
+	 *  shown by now or keys cannot be sent: whoever typed it keeps it. */
+	type(agentId: string, input: KeyInput): boolean {
+		if (agentId !== this.agentId || this.blocked !== null) return false;
+		return this.#sender?.press(input) ?? false;
+	}
 }
 
 async function postKeys(agentId: string, inputs: KeyInput[], recovery: string): Promise<KeysAnswer> {
@@ -107,7 +118,7 @@ async function postKeys(agentId: string, inputs: KeyInput[], recovery: string): 
 	const answer = (result.ok ? result.value : result.body) as Partial<KeysResponse> | null | undefined;
 	// An answer that cannot be read says nothing of what was typed: as if none came back.
 	if (typeof answer?.ok !== 'boolean') return { kind: 'network' };
-	return { kind: 'answered', ok: answer.ok, reason: answer.reason ?? null };
+	return { kind: 'answered', ok: answer.ok, reason: answer.reason ?? null, results: answer.results };
 }
 
 export const screenView = new ScreenView();
