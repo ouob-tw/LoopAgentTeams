@@ -30,6 +30,9 @@
 // `pane.process_info` answer, as Herdr prints them; a pane not in it fails. `exitOnPrompt: { <pane>: true }`
 // has `agent prompt <pane> /exit` end the client: its agent leaves the list and only its shell is left,
 // or what the value gives instead of `true`: `{ foreground: [...] }`, processes left in the foreground.
+// `exitOnPrompt: { <pane>: { foreground, ends: <pid> } }` also ends that process (one the test started)
+// and keeps the agent in `agent list`, as `working`, until its pane closes: Herdr 0.9.5 goes on
+// listing an ended client for seconds (seen with a disposable agent).
 // `slowMs: { <command>: ms }` makes a command wait that long before it answers.
 // `failSeries: { <command>: [...] }` gives that command's next calls in turn: an entry `{ exit, stderr }`
 // acts out a failure, null answers as usual; once the series is used up, `fail` applies again.
@@ -50,6 +53,8 @@ export function closePanes(/** @type {any} */ plan, /** @type {string[]} */ ids)
 	const closed = (plan.panes ?? []).filter((/** @type {any} */ pane) => ids.includes(pane.pane_id));
 	plan.panes = (plan.panes ?? []).filter((/** @type {any} */ pane) => !ids.includes(pane.pane_id));
 	plan.agents = (plan.agents ?? []).filter((/** @type {any} */ agent) => !ids.includes(agent.pane_id));
+	// A closed pane has no processes to tell: `pane.process_info` answers that it is not found.
+	for (const id of ids) if (plan.processes) delete plan.processes[id];
 	const emptied = (/** @type {string} */ field) =>
 		closed.map((/** @type {any} */ pane) => pane[field]).filter((/** @type {any} */ id) => id && !plan.panes.some((/** @type {any} */ pane) => pane[field] === id));
 	const tabs = emptied('tab_id');
@@ -224,7 +229,11 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 	} else if (command === 'agent prompt' || command === 'agent send-keys') {
 		if (command === 'agent prompt' && args[3] === '/exit' && plan.exitOnPrompt?.[args[2]]) {
 			const info = plan.processes[args[2]];
-			plan.agents = plan.agents.filter((/** @type {any} */ agent) => agent.pane_id !== args[2]);
+			const ends = plan.exitOnPrompt[args[2]].ends;
+			if (ends) process.kill(ends, 'SIGTERM');
+			plan.agents = ends
+				? plan.agents.map((/** @type {any} */ agent) => (agent.pane_id === args[2] ? { ...agent, agent_status: 'working' } : agent))
+				: plan.agents.filter((/** @type {any} */ agent) => agent.pane_id !== args[2]);
 			const left = plan.exitOnPrompt[args[2]].foreground ?? [{ pid: info.shell_pid, name: 'bash', argv: ['bash'] }];
 			plan.processes[args[2]] = { ...info, foreground_process_group_id: left[0].pid, foreground_processes: left };
 			write(planFile, JSON.stringify(plan));

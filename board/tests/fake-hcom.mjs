@@ -47,6 +47,12 @@
 // `kill`, but takes the agent off the list only, and before it sleeps (so a stop that runs out of time
 // has still stopped it): its pane and Herdr agent stay, as `hcom stop` leaves them. `breaksList:
 // { exit, stderr }` makes every list after it fail that way, as `listFail` does.
+// An agent with `untracked: true` (never printed by `list`) is one `hcom start --as` registered again
+// (hcom 0.7.31, seen with a disposable agent): hcom has no PID, launch arguments or launch context for
+// it. `kill` refuses it with hcom's own words, which name it without its tag, and changes nothing;
+// `stop` takes it off the list and adds a `stopped` event by `cli`, reason `external`, with null arguments.
+// `mustBeGone: [pid]`: `r` and a launch fail while one of these processes (the test's own) still runs,
+// so no test passes with two clients on a session.
 // `send` (the board's 任務提案 result messages) is logged to <dir>/hcom-send-calls.jsonl with its
 // arguments, the text it read from standard input and the names of any HCOM_* variables (but
 // HCOM_DIR) it got; `send: { exit, stderr, sleepMs }` makes it fail or wait before exiting. With
@@ -120,7 +126,7 @@ if (args[0] === 'list') {
 		}
 	}
 	if (plan.listDelayMs) await new Promise((resolve) => setTimeout(resolve, plan.listDelayMs));
-	process.stdout.write(JSON.stringify([...listed, ...added()]));
+	process.stdout.write(JSON.stringify([...listed, ...added()].map(({ untracked: _, ...agent }) => agent)));
 	process.exit(0);
 }
 
@@ -209,6 +215,12 @@ if (args[0] === 'stop') {
 		const event = { id: 99, instance: args[1], ts: new Date().toISOString(), type: 'life', data: { action: 'stopped', by: 'cli', reason: 'stop', snapshot: { name: args[1], session_id: session, tool: 'codex', launch_args: JSON.stringify(stop.launchArgs) } } };
 		appendFileSync(join(dir, 'hcom-events.jsonl'), JSON.stringify(event) + '\n');
 	}
+	const unknown = (plan.agents ?? []).find((/** @type {any} */ agent) => agent.name === args[1] && agent.untracked);
+	if (unknown && !stop.exit && !stop.stays) {
+		const snapshot = { name: unknown.base_name ?? unknown.name, session_id: unknown.session_id, tool: unknown.tool ?? 'claude', directory: '/', tag: unknown.tag ?? null, pid: null, launch_args: null };
+		const event = { id: 100, instance: snapshot.name, ts: new Date().toISOString(), type: 'life', data: { action: 'stopped', by: 'cli', reason: 'external', snapshot } };
+		appendFileSync(join(dir, 'hcom-events.jsonl'), JSON.stringify(event) + '\n');
+	}
 	if (!stop.exit && !stop.stays) {
 		plan.agents = (plan.agents ?? []).filter((/** @type {any} */ agent) => agent.name !== args[1]);
 		write(addedFile, JSON.stringify(added().filter((/** @type {any} */ agent) => agent.name !== args[1])));
@@ -220,7 +232,9 @@ if (args[0] === 'stop') {
 		process.exitCode = stop.exit ?? 0;
 	}, stop.sleepMs ?? 0);
 } else if (args[0] === 'kill') {
-	const kill = plan.kill ?? {};
+	const untracked = [...(plan.agents ?? []), ...added()].find((/** @type {any} */ agent) => agent.name === args[1] && agent.untracked);
+	const base = untracked?.tag && args[1].startsWith(`${untracked.tag}-`) ? args[1].slice(untracked.tag.length + 1) : args[1];
+	const kill = plan.kill ?? (untracked ? { exit: 1, stderr: `Error: No tracked PID for '${base}' — use 'hcom stop ${base}' instead\n` } : {});
 	setTimeout(() => {
 		if (!kill.exit && !kill.stays) {
 			const gone = [...(plan.agents ?? []), ...added()].filter((/** @type {any} */ agent) => agent.name === args[1]);
@@ -251,6 +265,9 @@ if (args[0] === 'stop') {
 		process.stderr.write(kill.stderr ?? '');
 		process.exitCode = kill.exit ?? 0;
 	}, kill.sleepMs ?? 0);
+} else if ((plan.mustBeGone ?? []).some((/** @type {number} */ pid) => existsSync(`/proc/${pid}`) && !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8')))) {
+	process.stderr.write('fake hcom: the old client still runs\n');
+	process.exitCode = 1;
 } else if (reusing && !(plan.holdTerminal && heldPaneListed())) {
 	process.stderr.write(`herdr-reuse: no pane ${process.env.HCOM_REUSE_PANE ?? '(HCOM_REUSE_PANE not set)'}\n`);
 	process.exitCode = 1;

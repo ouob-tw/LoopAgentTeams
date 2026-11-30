@@ -1,0 +1,504 @@
+// Switching and closing an agent hcom has no PID for (`hcom start --as` registered it again, #776).
+// Herdr, hcom and the helper are fakes that behave as hcom 0.7.31 and Herdr 0.9.5 were seen to with
+// disposable agents: the refusal's exact words, which leave out the tag; the pane's foreground,
+// `hcom pty` with the client as its child on another terminal; the launch script turned into
+// `bash -l` under the same PID after `/exit`; Herdr still listing the ended client. The processes
+// are real children of this test, so "gone" is read from /proc; what the fakes stand in for was
+// checked with real agents by hand. Nothing here touches a real agent.
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
+import type { SwitchResponse } from '../../src/lib/board/models.ts';
+import { startFixture, until, type Fixture } from '../harness.ts';
+
+let fixture: Fixture;
+let cookie: string;
+const OWN_PANE = 'wA:p-board';
+
+const SESSION = '00000000-0000-4000-8000-000000000776';
+const PANE = 'wA:p1';
+const HOLD = `${PANE}-split`;
+const SHELL = 4242;
+const NAME = 'lat-clio';
+const REFUSAL = "Error: No tracked PID for 'clio' — use 'hcom stop clio' instead";
+
+beforeAll(async () => {
+	fixture = await startFixture({
+		env: {
+			HERDR_PANE_ID: OWN_PANE,
+			LAT_BOARD_HERDR_TIMEOUT_SECONDS: '2',
+			LAT_BOARD_HCOM_TIMEOUT_SECONDS: '2',
+			LAT_BOARD_HCOM_LIST_TIMEOUT_SECONDS: '2'
+		}
+	});
+	cookie = await fixture.login();
+	mkdirSync(join(fixture.dir, 'bin'));
+	// Named as the real programs, so the board tells them by their command lines.
+	for (const client of ['claude', 'codex']) writeFileSync(join(fixture.dir, 'bin', client), 'setInterval(() => {}, 1e6);');
+	writeFileSync(
+		join(fixture.dir, 'bin', 'hcom'),
+		`const child = require('node:child_process').spawn(process.execPath, [require('node:path').join(__dirname, process.argv[3]), ...process.argv.slice(4)], { stdio: 'ignore' });
+		child.on('exit', () => process.exit());
+		process.on('SIGTERM', () => child.kill());
+		console.log(child.pid);`
+	);
+});
+afterAll(() => fixture.cleanup());
+
+const integrations = () => join(fixture.dir, 'home', '.hcom', 'integrations');
+let ptys: ChildProcess[] = [];
+/** A client under `hcom pty`, as hcom starts one: their PIDs. */
+async function startClient(client: string, args: string[]): Promise<{ pty: number; client: number }> {
+	const pty = spawn('node', [join(fixture.dir, 'bin', 'hcom'), 'pty', client, ...args], {
+		env: { PATH: process.env.PATH ?? '', HCOM_PROCESS_ID: 'some-process' },
+		stdio: ['ignore', 'pipe', 'ignore']
+	});
+	ptys.push(pty);
+	let printed = '';
+	pty.stdout!.on('data', (chunk) => (printed += chunk));
+	await until(() => printed.includes('\n'), 5_000, 'the stand-in client');
+	const pid = Number(printed);
+	await until(() => readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(`/bin/${client}`), 5_000, 'its command line');
+	return { pty: pty.pid!, client: pid };
+}
+const alive = (pid: number) => existsSync(`/proc/${pid}`) && !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'));
+
+/** What hcom adds after a Claude's own arguments; `merged` is a `--settings` value it took in. */
+function claudeTail(merged: object = {}) {
+	mkdirSync(join(integrations(), 'claude', 'abc'), { recursive: true });
+	const settings = join(integrations(), 'claude', 'abc', 'settings.json');
+	writeFileSync(
+		settings,
+		JSON.stringify({
+			env: { HCOM_PROCESS_ID: 'some-process', CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '0' },
+			hooks: { Stop: [{ hooks: [{ type: 'command', command: 'hcom', args: ['poll'] }] }] },
+			...merged
+		})
+	);
+	return ['--plugin-dir', join(integrations(), 'claude-mod', 'x'), '--settings', settings];
+}
+const CODEX_TAIL = ['-c', 'features.hooks=true', '-c', 'hooks.Stop=[{ "hooks" = [{ "command" = "hcom codex-stop" }] }]', 'Reply OK', '-c', 'developer_instructions="x"'];
+
+const claudeScreen = (draft = '') => ['╭', '─'.repeat(40), `❯ ${draft}`, '─'.repeat(40), '  ⏸ manual mode on'].join('\n');
+const codexScreen = () => ['• OK', '', '› Ask Codex to do anything', '', '  GPT 6.1 Terra low · ~/x'].join('\n');
+const rule = '─'.repeat(40);
+const dialogScreen = [rule, '  Do you want to proceed?', '  ❯ 1. Yes', '    2. No'].join('\n');
+
+let running: { pty: number; client: number };
+let clientName: 'claude' | 'codex';
+const herdrAgent = (fields: object = {}) => ({
+	agent: clientName,
+	agent_session: { kind: 'id', value: SESSION },
+	agent_status: 'idle',
+	cwd: '/projects/a',
+	pane_id: PANE,
+	tab_id: 'wA:t1',
+	workspace_id: 'wA',
+	...fields
+});
+const untracked = (fields: object = {}) => ({
+	name: NAME,
+	base_name: 'clio',
+	tag: 'lat',
+	session_id: SESSION,
+	status: 'listening',
+	tool: clientName,
+	process_bound: true,
+	launch_context: {},
+	untracked: true,
+	...fields
+});
+const plainPane = (id: string) => ({ pane_id: id, tab_id: 'wA:t1', workspace_id: 'wA', cwd: '/projects/a' });
+function setHerdr(fields: object = {}) {
+	const script = running.pty + 100_000_000;
+	writeFileSync(
+		join(fixture.dir, 'herdr.json'),
+		JSON.stringify({
+			agents: [herdrAgent()],
+			panes: [plainPane(PANE), { ...plainPane('wA:p9'), tab_id: 'wA:t9' }],
+			workspaces: [{ workspace_id: 'wA', number: 1, label: 'Alpha' }],
+			tabs: [{ tab_id: 'wA:t1', workspace_id: 'wA', label: 'one' }, { tab_id: 'wA:t9', workspace_id: 'wA', label: 'nine' }],
+			processes: {
+				[PANE]: {
+					pane_id: PANE,
+					shell_pid: SHELL,
+					foreground_process_group_id: script,
+					foreground_processes: [
+						{ pid: script, name: 'bash', argv: ['bash', '/x/launch/hcom_1.sh'] },
+						{ pid: running.pty, name: 'hcom', argv: ['/x/bin/hcom', 'pty', clientName, '--hcom-tool-path', `/x/${clientName}`] }
+					]
+				}
+			},
+			screens: { [PANE]: [clientName === 'claude' ? claudeScreen() : codexScreen()] },
+			exitOnPrompt: { [PANE]: { ends: running.client, foreground: [{ pid: script, name: 'bash', argv: ['bash', '-l'] }] } },
+			...fields
+		})
+	);
+}
+const setHcom = (fields: object = {}) =>
+	fixture.setHcom({
+		holdTerminal: true,
+		agents: [untracked()],
+		mustBeGone: [running.client],
+		resumed: { name: NAME, tag: 'lat', session_id: SESSION, status: 'listening', process_bound: true, launch_context: { pane_id: HOLD } },
+		resumedHerdr: herdrAgent({ pane_id: HOLD }),
+		names: ['clio'],
+		...fields
+	});
+async function agent(client: 'claude' | 'codex', args: string[]) {
+	clientName = client;
+	running = await startClient(client, args);
+	setHerdr();
+	setHcom();
+	const transcripts = join(fixture.dir, 'transcripts');
+	mkdirSync(transcripts, { recursive: true });
+	writeFileSync(join(transcripts, `${SESSION}.jsonl`), JSON.stringify({ kind: 'user', text: 'hi', time: '2026-01-01T00:00:00Z' }) + '\n');
+	writeFileSync(join(transcripts, `${SESSION}.current.json`), JSON.stringify({ model: 'the-model', effort: 'medium', time: '2026-01-01T00:00:00Z' }));
+	await fixture.refresh(cookie);
+}
+const claude = (args = ['--model', 'claude-sonnet-5-5', '--effort', 'low', '--append-system-prompt', 'Be brief.'], merged = {}) =>
+	agent('claude', [...args, '--resume', SESSION, ...claudeTail(merged)]);
+const codex = () => agent('codex', ['resume', SESSION, '--no-daemon', '--add-dir', '/shared', ...CODEX_TAIL]);
+
+beforeEach(async () => {
+	for (const file of ['herdr-calls.jsonl', 'hcom.json', 'hcom-calls.jsonl', 'hcom-added.json', 'hcom-events.jsonl']) rmSync(join(fixture.dir, file), { force: true });
+	rmSync(join(fixture.dir, 'board-state', 'sent-log.jsonl'), { force: true });
+	rmSync(join(fixture.dir, 'hcom-paused'), { recursive: true, force: true });
+	// hcom keeps no launch arguments for an agent registered again.
+	writeFileSync(join(fixture.dir, 'launch-args.json'), JSON.stringify({ [SESSION]: [] }));
+	fixture.list([]);
+});
+afterEach(() => {
+	// By PID: only what this test started.
+	for (const pty of ptys) pty.kill();
+	ptys = [];
+});
+
+const lines = (file: string): any[] => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
+const hcomCalls = (): string[][] => lines(join(fixture.dir, 'hcom-calls.jsonl')).map((call: { args: string[] }) => call.args);
+const resumes = () => hcomCalls().filter((args) => args[0] === 'r');
+const herdrActs = (): string[][] => lines(join(fixture.dir, 'herdr-calls.jsonl')).filter((call: string[]) => !['pane list', 'workspace list'].includes(call.slice(0, 2).join(' ')));
+const exits = () => herdrActs().filter((call) => call[1] === 'prompt');
+const herdrPlan = () => JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+const panes = (): string[] => herdrPlan().panes.map((pane: { pane_id: string }) => pane.pane_id);
+const pauseKept = () => existsSync(join(fixture.dir, 'hcom-paused', `${SESSION}.json`));
+
+async function post<T>(path: string, body: object): Promise<{ status: number; body: T }> {
+	const response = await fixture.fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: SESSION, ...body }), cookie });
+	return { status: response.status, body: await response.json() };
+}
+const change = (model: string | null, effort: string | null) => post<SwitchResponse>('/api/agents/model', { model, effort });
+const carryOn = () => change(null, null);
+const close = () => post<AgentActionResponse>('/api/agents/close', {});
+
+/** The switch went through: stopped in order, its old pane closed, one resume with these arguments. */
+function expectSwitched(args: string[]) {
+	expect(alive(running.client)).toBe(false);
+	expect(hcomCalls().map((call) => call[0])).toEqual(['kill', 'stop', 'r']);
+	expect(exits()).toEqual([['agent', 'prompt', PANE, '/exit']]);
+	expect(resumes()).toEqual([['r', SESSION, '--terminal', 'herdr-reuse', '--no-run-here', '--go', ...args]]);
+	expect(panes()).not.toContain(PANE);
+	expect(panes()).toContain(HOLD);
+	expect(pauseKept()).toBe(false);
+}
+/** Nothing was done to the agent, and the reason does not send the user to a bare `hcom stop`. */
+function expectUntouched(reason: string | null) {
+	expect(alive(running.client)).toBe(true);
+	expect(hcomCalls()).toEqual([['kill', NAME]]);
+	expect(exits()).toEqual([]);
+	expect(panes()).toEqual([PANE, 'wA:p9']);
+	expect(pauseKept()).toBe(false);
+	expect(reason).not.toContain('hcom stop');
+}
+
+for (const [what, model, effort, args] of [
+	['effort', null, 'high', ['--effort', 'high']],
+	['model', 'claude-opus-5-5', null, ['--model', 'claude-opus-5-5', '--effort', 'medium']],
+	['model and effort', 'claude-opus-5-5', 'high', ['--model', 'claude-opus-5-5', '--effort', 'high']]
+] as const) {
+	test(`a Claude agent with no tracked PID: switching its ${what} ends it first, then resumes it once with its own arguments and the new ones`, async () => {
+		await claude();
+		const { status, body } = await change(model, effort);
+		expect(body.reason).toBeNull();
+		expect(status).toBe(200);
+		expectSwitched(['--model', 'claude-sonnet-5-5', '--effort', 'low', '--append-system-prompt', 'Be brief.', ...args]);
+	}, 20_000);
+}
+
+test('a Codex agent with no tracked PID keeps its own arguments when its effort is switched', async () => {
+	await codex();
+	const { status, body } = await change(null, 'high');
+	expect(body.reason).toBeNull();
+	expect(status).toBe(200);
+	expectSwitched(['--no-daemon', '--add-dir', '/shared', '-c', 'model_reasoning_effort="high"']);
+}, 20_000);
+
+test('switching to bypass permissions restarts it with bypass on, though its own settings turned it off', async () => {
+	await claude(['--model', 'claude-sonnet-5-5', '--permission-mode', 'default'], { permissions: { disableBypassPermissionsMode: 'disable' } });
+	// Its screen never reaches bypass permissions: a whole round of Shift+Tab leads to the restart.
+	setHerdr({ screens: { [PANE]: [claudeScreen(), claudeScreen().replace('⏸ manual mode', '⏵⏵ auto mode')] } });
+	const { status, body } = await post<SwitchResponse>('/api/agents/permission', { mode: 'bypassPermissions' });
+	expect(body.reason).toBeNull();
+	expect(status).toBe(200);
+	expectSwitched([
+		...['--model', 'claude-sonnet-5-5', '--permission-mode', 'default', '--settings', '{"permissions":{"disableBypassPermissionsMode":"disable"}}'],
+		...['--settings', '{"permissions":{}}', '--dangerously-skip-permissions']
+	]);
+}, 30_000);
+
+test('a Codex permission switch launches its conversation afresh with its own arguments, which hcom lost', async () => {
+	await codex();
+	setHcom({ launched: [null, null, { name: 'clio', session_id: null, status: 'listening', launch_context: { pane_id: HOLD } }], names: [null, null, 'clio'] });
+	const { body } = await post<SwitchResponse>('/api/agents/permission', { mode: 'full-access' });
+	expect(body.reason).toBeNull();
+	expect(alive(running.client)).toBe(false);
+	const launch = hcomCalls().at(-1)!;
+	expect(hcomCalls().map((call) => call[0])).toEqual(['kill', 'stop', 'codex']);
+	expect(launch.slice(launch.indexOf('resume'))).toEqual([
+		...['resume', SESSION, '--no-daemon', '--add-dir', '/shared'],
+		...['-c', 'model="the-model"', '-c', 'model_reasoning_effort="medium"'],
+		...launch.slice(launch.indexOf('model_reasoning_effort="medium"') + 1)
+	]);
+}, 20_000);
+
+test('an agent with no conversation yet starts afresh with its own arguments, which hcom lost', async () => {
+	await claude();
+	for (const file of [`${SESSION}.jsonl`, `${SESSION}.current.json`]) rmSync(join(fixture.dir, 'transcripts', file));
+	setHcom({ launched: [null, null, { name: 'nova', session_id: 'new', status: 'listening', launch_context: { pane_id: HOLD } }], names: [null, null, 'nova'] });
+	const { body } = await change(null, 'high');
+	expect(body.reason).toBeNull();
+	expect(alive(running.client)).toBe(false);
+	expect(hcomCalls().map((call) => call[0])).toEqual(['kill', 'stop', 'claude']);
+	expect(hcomCalls().at(-1)!.slice(-8)).toEqual(['--model', 'claude-sonnet-5-5', '--effort', 'low', '--append-system-prompt', 'Be brief.', '--effort', 'high']);
+}, 20_000);
+
+test('a Codex started with --model, which hcom forgot, is not ended for a model it could not take', async () => {
+	await agent('codex', ['--model', 'gpt-6.1-terra', ...CODEX_TAIL]);
+	const { status, body } = await change('gpt-6.1-sol', null);
+	expect(status).toBe(409);
+	expect(body.reason).toContain('只能改思考強度');
+	expectUntouched(body.reason);
+}, 20_000);
+
+/** The log line of a switch the board left `stop-failed` before this fix. */
+function oldFailure(fields: object = {}) {
+	mkdirSync(join(fixture.dir, 'board-state'), { recursive: true });
+	const entry = {
+		id: 'ada44c6f', kind: 'switch', time: new Date().toISOString(), controllerId: SESSION, hcomName: NAME, client: clientName, from: null,
+		to: { model: null, effort: 'high' }, route: 'restart', state: 'stop-failed', error: `停止失敗，沒有接回：${REFUSAL}`, pane: PANE,
+		agent: { name: NAME, folder: '/projects/a', workspace: 'wA', workspaceLabel: 'Alpha', workspaceNumber: 1 }, ...fields
+	};
+	writeFileSync(join(fixture.dir, 'board-state', 'sent-log.jsonl'), JSON.stringify(entry) + '\n');
+}
+
+test('繼續切換 recovers a switch an earlier board left stop-failed, also after a restart', async () => {
+	await claude();
+	oldFailure();
+	await fixture.stop();
+	await fixture.start();
+	cookie = await fixture.login();
+	const { status, body } = await carryOn();
+	expect(body.reason).toBeNull();
+	expect(status).toBe(200);
+	expect(body.entry).toMatchObject({ id: 'ada44c6f' });
+	expectSwitched(['--model', 'claude-sonnet-5-5', '--effort', 'low', '--append-system-prompt', 'Be brief.', '--effort', 'high']);
+}, 30_000);
+
+test('繼續切換 after the user ran hcom stop by hand ends the client still running, and only then resumes', async () => {
+	await claude();
+	oldFailure();
+	setHcom({ agents: [] });
+	const { status, body } = await carryOn();
+	expect(body.reason).toBeNull();
+	expect(status).toBe(200);
+	expect(alive(running.client)).toBe(false);
+	expect(hcomCalls().map((call) => call[0])).toEqual(['r']);
+	expect(exits()).toHaveLength(1);
+	expect(panes()).not.toContain(PANE);
+}, 20_000);
+
+test('繼續切換 after the client ended but its pane stayed resumes without typing /exit; while Herdr still lists it, it waits', async () => {
+	await claude();
+	oldFailure();
+	setHcom({ agents: [] });
+	process.kill(running.client, 'SIGTERM');
+	await until(() => !alive(running.client), 5_000, 'the client to end');
+	const shellOnly = { [PANE]: { pane_id: PANE, shell_pid: SHELL, foreground_process_group_id: 7, foreground_processes: [{ pid: 7, name: 'bash', argv: ['bash', '-l'] }] } };
+	setHerdr({ processes: shellOnly });
+	const early = await carryOn();
+	expect(early.status).toBe(409);
+	expect(early.body.entry).toMatchObject({ state: 'stop-failed', open: true });
+	expect(hcomCalls()).toEqual([]);
+
+	setHerdr({ processes: shellOnly, agents: [] });
+	const { status, body } = await carryOn();
+	expect(body.reason).toBeNull();
+	expect(status).toBe(200);
+	expect(exits()).toEqual([]);
+	expect(resumes()).toHaveLength(1);
+}, 20_000);
+
+const REFUSALS: [string, () => void, string][] = [
+	['it works, by Herdr', () => setHerdr({ agents: [herdrAgent({ agent_status: 'working' })] }), '正在工作'],
+	['it waits at a confirmation, by Herdr', () => setHerdr({ agents: [herdrAgent({ agent_status: 'blocked' })] }), '確認畫面'],
+	['a dialog is open', () => setHerdr({ screens: { [PANE]: [dialogScreen] } }), '對話框'],
+	['a draft is in its input box', () => setHerdr({ screens: { [PANE]: [claudeScreen('half a thought')] } }), '還沒送出的文字'],
+	['its screen cannot be read', () => setHerdr({ screens: {} }), '畫面'],
+	['two panes have the session', () => setHerdr({ agents: [herdrAgent(), herdrAgent({ pane_id: 'wA:p9', tab_id: 'wA:t9' })] }), '窗格'],
+	['another agent shares its pane', () => setHerdr({ agents: [herdrAgent(), herdrAgent({ agent_session: { kind: 'id', value: 'other' } })] }), '窗格'],
+	['hcom has another session in its pane', () => setHcom({ agents: [untracked(), { name: 'kasu', session_id: 'other', status: 'listening', launch_context: { pane_id: PANE } }] }), '窗格'],
+	['its pane runs no such client', () => setHerdr({ processes: { [PANE]: { pane_id: PANE, shell_pid: SHELL, foreground_process_group_id: 7, foreground_processes: [{ pid: 7, name: 'vim', argv: ['vim'] }] } } }), '程序']
+];
+for (const [what, arrange, why] of REFUSALS) {
+	test(`no tracked PID and ${what}: neither a switch nor a close changes anything, and both say why`, async () => {
+		await claude();
+		arrange();
+		const switched = await change(null, 'high');
+		expect(switched.status).toBe(409);
+		expect(switched.body.reason).toContain(why);
+		// Over, not left unfinished: nothing is blocked by it.
+		expect(switched.body.entry).toMatchObject({ state: 'refused', open: false });
+		expectUntouched(switched.body.reason);
+
+		rmSync(join(fixture.dir, 'hcom-calls.jsonl'), { force: true });
+		const closed = await close();
+		expect(closed.status).toBe(409);
+		expect(closed.body.reason).toContain(why);
+		expectUntouched(closed.body.reason);
+	}, 20_000);
+}
+
+test('a switch whose running arguments cannot be told from hcom\'s own changes nothing', async () => {
+	await agent('claude', ['--model', 'claude-sonnet-5-5']);
+	const { status, body } = await change(null, 'high');
+	expect(status).toBe(409);
+	expect(body.reason).toContain('啟動參數');
+	expectUntouched(body.reason);
+}, 20_000);
+
+test('繼續切換 that is refused leaves the switch open to continue again', async () => {
+	await claude();
+	oldFailure();
+	setHerdr({ screens: { [PANE]: [claudeScreen('half a thought')] } });
+	const refused = await carryOn();
+	expect(refused.status).toBe(409);
+	expect(refused.body.entry).toMatchObject({ state: 'stop-failed', open: true });
+	expect(refused.body.reason).not.toContain('hcom stop');
+	expect(alive(running.client)).toBe(true);
+	expect(exits()).toEqual([]);
+});
+
+test('an agent that starts working while hcom takes it off is not ended; the switch says so and 繼續切換 goes on once it stops', async () => {
+	await claude();
+	setHcom({ stop: { herdrStatus: 'working' } });
+	const first = await change(null, 'high');
+	expect(first.status).toBe(502);
+	expect(first.body.reason).toContain('正在工作');
+	expect(first.body.entry).toMatchObject({ state: 'stop-failed', open: true });
+	expect(alive(running.client)).toBe(true);
+	expect(exits()).toEqual([]);
+	expect(resumes()).toEqual([]);
+	// The way back to its name, if the switch is given up instead.
+	expect(pauseKept()).toBe(true);
+
+	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...herdrPlan(), agents: [herdrAgent()] }));
+	const { status, body } = await carryOn();
+	expect(body.reason).toBeNull();
+	expect(status).toBe(200);
+	expectSwitched(['--model', 'claude-sonnet-5-5', '--effort', 'low', '--append-system-prompt', 'Be brief.', '--effort', 'high']);
+}, 20_000);
+
+test('a client that does not end after /exit is never joined by a second one', async () => {
+	await claude();
+	setHerdr({ exitOnPrompt: {} });
+	const { status, body } = await change(null, 'high');
+	expect(status).toBe(502);
+	expect(body.entry).toMatchObject({ state: 'stop-unknown', open: true });
+	expect(exits()).toHaveLength(1);
+	expect(resumes()).toEqual([]);
+	expect(panes()).toContain(PANE);
+}, 40_000);
+
+test('a pane back at a shell while the client itself still runs does not count as ended', async () => {
+	await claude();
+	const { exitOnPrompt } = herdrPlan();
+	// The pane looks done, but the process `/exit` ends is another one.
+	const other = await startClient('claude', []);
+	setHerdr({ exitOnPrompt: { [PANE]: { ...exitOnPrompt[PANE], ends: other.client } } });
+	const { body } = await change(null, 'high');
+	expect(body.entry).toMatchObject({ state: 'stop-unknown', open: true });
+	expect(alive(running.client)).toBe(true);
+	expect(resumes()).toEqual([]);
+	expect(panes()).toContain(PANE);
+}, 40_000);
+
+test('something else started in the pane after the client ended: the pane is left alone and nothing is resumed', async () => {
+	await claude();
+	const { exitOnPrompt } = herdrPlan();
+	setHerdr({ exitOnPrompt: { [PANE]: { ...exitOnPrompt[PANE], foreground: [{ pid: 9, name: 'claude', argv: ['claude', '--resume', SESSION] }] } } });
+	const { body } = await change(null, 'high');
+	expect(body.entry).toMatchObject({ state: 'stop-unknown', open: true });
+	expect(panes()).toContain(PANE);
+	expect(resumes()).toEqual([]);
+}, 40_000);
+
+for (const [what, kill] of [
+	['another failure', { exit: 1, stderr: "Error: No agent named 'lat-clio'\n" }],
+	['the same words for another agent', { exit: 1, stderr: "Error: No tracked PID for 'mira' — use 'hcom stop mira' instead\n" }],
+	['the same words with a time-out', { sleepMs: 4_000, exit: 1, stderr: `${REFUSAL}\n` }]
+] as const) {
+	test(`hcom kill answering with ${what} starts no fallback, for a switch or a close`, async () => {
+		await claude();
+		setHcom({ kill });
+		const switched = await change(null, 'high');
+		expect(switched.status).toBe(502);
+		expect(switched.body.entry!.open).toBe(true);
+		rmSync(join(fixture.dir, 'board-state', 'sent-log.jsonl'));
+		const closed = await close();
+		expect(closed.status).toBe(502);
+		expect(hcomCalls()).toEqual([['kill', NAME], ['kill', NAME]]);
+		expect(exits()).toEqual([]);
+		expect(alive(running.client)).toBe(true);
+	}, 30_000);
+}
+
+test('closing an agent with no tracked PID ends its own client and closes its own pane only', async () => {
+	await claude();
+	const { status, body } = await close();
+	expect(body.reason).toBeNull();
+	expect(status).toBe(200);
+	expect(alive(running.client)).toBe(false);
+	expect(hcomCalls()).toEqual([['kill', NAME], ['stop', NAME]]);
+	expect(herdrActs()).toEqual([['agent', 'prompt', PANE, '/exit'], ['pane', 'close', PANE]]);
+	expect(panes()).toEqual(['wA:p9']);
+	expect(pauseKept()).toBe(false);
+}, 20_000);
+
+test('a refused close of a workspace\'s last pane takes back the CMD tab it opened', async () => {
+	await claude();
+	setHerdr({ panes: [plainPane(PANE)], tabs: [{ tab_id: 'wA:t1', workspace_id: 'wA', label: 'one' }], screens: { [PANE]: [claudeScreen('half a thought')] } });
+	const { status, body } = await close();
+	expect(status).toBe(409);
+	expect(body.reason).not.toContain('CMD');
+	expect(panes()).toEqual([PANE]);
+	expect(alive(running.client)).toBe(true);
+}, 20_000);
+
+test('an agent in the board\'s own pane is never ended, whatever hcom says', async () => {
+	await claude();
+	setHerdr({ agents: [herdrAgent({ pane_id: OWN_PANE })], panes: [plainPane(OWN_PANE)] });
+	expect((await change(null, 'high')).status).toBe(409);
+	expect((await close()).status).toBe(409);
+	expect(exits()).toEqual([]);
+	expect(alive(running.client)).toBe(true);
+});
+
+test('a switch and a close sent together end the client once, and never leave two', async () => {
+	await claude();
+	await Promise.all([change(null, 'high'), close()]);
+	expect(exits()).toHaveLength(1);
+	expect(resumes().length).toBeLessThanOrEqual(1);
+	expect(alive(running.client)).toBe(false);
+}, 30_000);

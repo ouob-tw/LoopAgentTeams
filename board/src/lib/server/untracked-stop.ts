@@ -1,0 +1,277 @@
+// Ending a client hcom has no PID for, for a switch or a close. `hcom start --as` (a resumed link,
+// or an agent that took its name back) registers the agent again without its PID, launch arguments
+// and pane; `hcom kill` then refuses it, and changes nothing. `hcom stop` alone would leave the
+// client running, and a resume after it would be a second one on the same session. So the client is
+// ended as the board's restart does (`relink.ts`, the same checks in `client-exit.ts`): `hcom stop`,
+// `/exit` in its input box, and it counts as ended only once its own processes are, by PID and start
+// time, and its pane is closed or back at a waiting shell. Herdr's list does not tell: it has an ended
+// client for seconds. The pane is then closed, as `hcom kill` does, so what follows is the same.
+// Everything that can refuse is asked before the first step and again just before `/exit`.
+import { readdirSync, readFileSync } from 'node:fs';
+import type { Board } from './board.ts';
+import { afterStop, EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS, startTicks, whyBusy, whyClaudeNotAtInput, whyNotEmpty } from './client-exit.ts';
+import { isOwnPane } from './config.ts';
+import type { ExternalResult } from './external.ts';
+import { readTranscript } from './helper.ts';
+import { listAgents, stopAgent, type HcomAgent } from './hcom.ts';
+import { agentCommand, closePane, listHerdrAgents, paneProcess, type PaneProcess } from './herdr.ts';
+import { clearOrdinaryPause, clearPause, isConnected, pausing, readPauses, writePause } from './paused.ts';
+import { clientGone, isClient, isIdleShell, judgeHooks, relinkable } from './process-hooks.ts';
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Whether `hcom kill` refused this agent because it has no PID for it (hcom 0.7.31): its exact
+ *  words, which name the agent without its tag. Any other failure, or a time-out, is not this. */
+export function noTrackedPid(run: ExternalResult, agent: Pick<HcomAgent, 'name' | 'tag'>): boolean {
+	const base = agent.tag && agent.name.startsWith(`${agent.tag}-`) ? agent.name.slice(agent.tag.length + 1) : agent.name;
+	return run.ended === 'exit' && run.code === 1 && [agent.name, base].some((name) => run.failure === `Error: No tracked PID for '${name}' — use 'hcom stop ${name}' instead`);
+}
+
+/** The same in the error of a switch an earlier board left `stop-failed`. */
+export const saysNoTrackedPid = (error: string | null) => /Error: No tracked PID for '[^']+' — use 'hcom stop [^']+' instead$/.test(error ?? '');
+
+/** What is being done, as the reasons name it: `again` is how to try once more, `byHand` what to do
+ *  when the board cannot do it. Never a bare `hcom stop`. */
+export interface Act {
+	name: '切換' | '關閉';
+	again: string;
+	byHand: string;
+}
+
+/** One run of a process: its PID can be given to another process later, with another start. */
+export interface ProcessRun {
+	pid: number;
+	ticks: number;
+}
+
+/** What has to be gone before the client counts as ended, and which pane is closed then. */
+export interface Ending {
+	shellPid: number | null;
+	processes: ProcessRun[];
+}
+
+export interface UntrackedClient extends Ending {
+	id: string;
+	client: string;
+	pane: string;
+	/** Its session log, to see its background subagents; null when it has none yet. */
+	log: string | null;
+	/** The command line of the client itself. */
+	argv: string[];
+}
+
+/** Whether this run of the process still runs. One that cannot be told counts as running. */
+export function stillRuns({ pid, ticks }: ProcessRun): boolean {
+	try {
+		const now = startTicks(pid);
+		return now.ticks === ticks && now.state !== 'Z' && now.state !== 'X';
+	} catch (error) {
+		return !['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '');
+	}
+}
+
+const argvOf = (pid: number) => readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').slice(0, -1);
+
+/** A process and all under it. `hcom pty` starts its client from a thread, so every one is asked. */
+function tree(pid: number): number[] {
+	const children = readdirSync(`/proc/${pid}/task`).flatMap((thread) => readFileSync(`/proc/${pid}/task/${thread}/children`, 'utf8').split(' ').filter(Boolean).map(Number));
+	return [pid, ...children.flatMap((child) => {
+		try {
+			return tree(child);
+		} catch {
+			// Ended meanwhile; the client itself is looked for below.
+			return [];
+		}
+	})];
+}
+
+/** The client's processes in the pane, its own first: `hcom pty` runs it on a terminal of its own, so
+ *  the pane's foreground does not list it; Codex is one under Node and one under that. */
+function clientsIn(info: PaneProcess, client: string): { pid: number; ticks: number; argv: string[] }[] {
+	const pids = [...new Set(info.foreground.flatMap(({ pid }) => {
+		try {
+			return tree(pid);
+		} catch {
+			return [];
+		}
+	}))];
+	return pids.flatMap((pid) => {
+		try {
+			const argv = argvOf(pid);
+			return isClient(argv, client) ? [{ pid, ticks: startTicks(pid).ticks, argv }] : [];
+		} catch {
+			return [];
+		}
+	});
+}
+
+/** The one pane Herdr runs this session in, with nothing else of hcom's or Herdr's in it; or why
+ *  that cannot be told. `stopped`: hcom must not list the session any more. */
+async function soleSpot(board: Board, id: string, client: string, hcomPane: string | null, stopped: boolean): Promise<{ pane: string } | { why: string }> {
+	const [herdr, hcom] = await Promise.all([listHerdrAgents(board.config), listAgents(board.config)]);
+	if (!herdr.ok) return { why: herdr.reason };
+	if (!hcom.ok) return { why: hcom.reason };
+	const found = herdr.agents.filter((agent) => agent.sessionId === id);
+	if (!found.length) return { why: 'Herdr 的清單上沒有這段對話，找不到它的窗格' };
+	if (found.length > 1) return { why: `Herdr 有 ${found.length} 個窗格在跑這段對話` };
+	const { pane } = found[0];
+	if (found[0].client !== client) return { why: `Herdr 說它的窗格跑的是 ${found[0].client}` };
+	if (hcomPane !== null && hcomPane !== pane) return { why: 'hcom 和 Herdr 說的窗格不一樣' };
+	const shared = herdr.agents.some((agent) => agent !== found[0] && agent.pane === pane) || hcom.agents.some((agent) => agent.pane === pane && agent.sessionId !== id && isConnected(agent));
+	if (shared) return { why: '它的窗格裡還有別的 Agent' };
+	if (stopped && hcom.agents.some((agent) => agent.sessionId === id)) return { why: '它剛剛又接上 hcom，窗格裡的程序可能換了' };
+	return { pane };
+}
+
+/** Why `/exit` must not be typed into its input box now; null when it may be. */
+async function whyNotExit(board: Board, client: UntrackedClient, act: Act): Promise<string | null> {
+	const [busy, input, draft] = await Promise.all([
+		whyBusy(board, client.id, client.pane),
+		client.client === 'claude' ? whyClaudeNotAtInput(board, client.pane, client.log, () => client.processes[0].pid, act.name) : null,
+		whyNotEmpty(board, client.client, client.pane)
+	]);
+	if (busy) return `${busy}，沒有${act.name}；等它停下${act.again}。`;
+	return input ?? (draft ? `${draft}，沒有${act.name}；清空輸入框${act.again}。` : null);
+}
+
+/**
+ * The client to end, with every check that can refuse made and nothing done yet; or why not.
+ * `listed` is its entry in hcom's list, null once it is off it.
+ */
+export async function findUntracked(board: Board, target: { id: string; client: string }, listed: HcomAgent | null, act: Act): Promise<UntrackedClient | { refuse: string }> {
+	const { config } = board;
+	const { id, client } = target;
+	const unsure = (why: string) => ({ refuse: `hcom 沒有記到它的程序，看板要自己結束它，但${why}，沒有${act.name}；${act.byHand}。` });
+	if (!relinkable(client)) return unsure(`看板不會結束 ${client || '這個 client'}`);
+	if (listed && listed.sessionId !== id) return unsure('hcom 記的是另一段對話');
+	if (listed && !ONE_AGENT_NAME.test(listed.name)) return unsure(`HCOM 名稱 ${listed.name} 會被 hcom 當成多個 Agent`);
+	if (listed && listed.status !== 'listening') return { refuse: `它正在工作或狀態不明，沒有${act.name}；等它停下${act.again}。` };
+	const spot = await soleSpot(board, id, client, listed?.pane ?? null, listed === null);
+	if ('why' in spot) return unsure(spot.why);
+	const { pane } = spot;
+	if (isOwnPane(config, pane)) return unsure('它的窗格就是看板自己所在的窗格');
+	const info = await paneProcess(config, pane);
+	if ('reason' in info) return unsure(info.reason);
+	const hooks = judgeHooks(info, client);
+	if (hooks === 'none') return { refuse: `它的程序不是經 hcom 啟動的，沒有${act.name}；請先在 Herdr 分頁按它的「重新啟動並接回 HCOM」。` };
+	const processes = clientsIn(info, client);
+	if (hooks === 'unknown' || !processes.length) return unsure('它的窗格裡找不到它的程序');
+	const read = await readTranscript(config, client, id);
+	if (!read.ok && !read.missing) return unsure(`讀不到它的對話紀錄（${read.reason}）`);
+	const found: UntrackedClient = {
+		id,
+		client,
+		pane,
+		log: read.ok ? read.path : null,
+		argv: processes[0].argv,
+		shellPid: info.shellPid,
+		processes: processes.map(({ pid, ticks }) => ({ pid, ticks }))
+	};
+	const why = await whyNotExit(board, found, act);
+	return why ? { refuse: why } : found;
+}
+
+/** Why the client found is not what runs in its pane now, or may not be ended now; null when it may.
+ *  The reads run together and the last look, at its processes, waits for nothing. */
+async function whyNotNow(board: Board, found: UntrackedClient, act: Act): Promise<string | null> {
+	const [spot, info, why] = await Promise.all([
+		soleSpot(board, found.id, found.client, null, true),
+		paneProcess(board.config, found.pane),
+		whyNotExit(board, found, act)
+	]);
+	const changed = (reason: string) => `${reason}，沒有${act.name}；${act.byHand}。`;
+	if ('why' in spot) return changed(spot.why);
+	if (spot.pane !== found.pane) return changed('它換到另一個窗格了');
+	if ('reason' in info) return changed(info.reason);
+	if (why) return why;
+	const same = info.shellPid === found.shellPid && clientsIn(info, found.client)[0]?.pid === found.processes[0].pid && found.processes.every(stillRuns);
+	return same ? null : changed('它的程序剛剛換了');
+}
+
+/** Close the pane an ended client left, when its shell is the one the client ran under and nothing
+ *  but a waiting shell is in front; null once asked to (or closed already), otherwise why not. */
+async function closeLeftPane(board: Board, pane: string, shellPid: number | null): Promise<string | null> {
+	const info = await paneProcess(board.config, pane);
+	if ('reason' in info) return info.missing ? null : info.reason;
+	if (isOwnPane(board.config, pane) || info.shellPid !== shellPid || !info.foreground.length || !info.foreground.every((running) => isIdleShell(running.argv))) {
+		return '原本的窗格裡已經在跑別的程式';
+	}
+	const closed = await closePane(board.config, pane);
+	return closed.ok ? null : `原本的窗格沒有關掉：${closed.reason}`;
+}
+
+/** How ending the client went. `untouched`: nothing was done, not even `hcom stop`. `unsure`: it
+ *  cannot be told whether the client ended. */
+export type Ended = { ended: true } | { ended: false; untouched?: boolean; unsure?: boolean; reason: string };
+
+/**
+ * End the client: take it off hcom under `name` (null when it already is off), then `/exit`, then
+ * wait until it is gone, then close its pane. A pause record is kept from before the stop until its
+ * pane is closed, as a pause does: it is the way back to its name if the client is left running.
+ */
+export async function endUntracked(board: Board, found: UntrackedClient, name: string | null, act: Act): Promise<Ended> {
+	const { config } = board;
+	const { id, pane } = found;
+	if (name !== null) {
+		const recorded = readPauses(config.pausedDir).has(id);
+		pausing.add(id);
+		try {
+			if (!recorded) {
+				try {
+					writePause(config.pausedDir, { session_id: id, hcom_name: name, client: found.client, pane, paused_at: new Date().toISOString() });
+				} catch (error) {
+					return { ended: false, untouched: true, reason: `暫停紀錄寫不進去，沒有${act.name}：${(error as Error).message}` };
+				}
+			}
+			const stop = await stopAgent(config, name);
+			const after = await afterStop(board, id, stop);
+			if (after === 'linked') {
+				try {
+					if (!recorded) clearPause(config.pausedDir, id);
+				} catch {
+					// Still on its link, so a later read removes it.
+				}
+				return { ended: false, untouched: true, reason: `沒辦法讓它離開 hcom${stop.failure ? `（${stop.failure}）` : ''}，它的程序和連線都沒有動，沒有${act.name}；請${act.again.replace(/^再/, '稍後再')}。` };
+			}
+			if (after !== 'stopped') {
+				return { ended: false, unsure: true, reason: `無法確認它有沒有離開 hcom（${after.reason}），它的程序沒有動，沒有${act.name}；等 hcom 的清單讀得到${act.again}。` };
+			}
+		} finally {
+			pausing.delete(id);
+		}
+	}
+	const why = await whyNotNow(board, found, act);
+	if (why) return { ended: false, reason: `${why}它已經離開 hcom、收不到別的 Agent 的訊息，但還在原窗格執行。` };
+	const exit = await agentCommand(config, ['prompt', pane, '/exit']);
+	if (!exit.ok && !exit.timedOut) {
+		return { ended: false, reason: `Herdr 沒有送出 /exit（${exit.reason}），沒有${act.name}。它已經離開 hcom，但還在原窗格執行；請到 Herdr 看它的畫面${act.again}。` };
+	}
+	const until = Date.now() + EXIT_WAIT_MS;
+	while (found.processes.some(stillRuns) || !(await clientGone(config, pane))) {
+		if (Date.now() >= until) {
+			const left = found.processes.some(stillRuns) ? '它的程序還在' : '它的程序已經結束，但原窗格在跑別的程式';
+			return { ended: false, unsure: true, reason: `送出 /exit 後等了 ${EXIT_WAIT_MS / 1000} 秒，${left}，沒有啟動新程序；請到 Herdr 看那個窗格，確定它結束後${act.again}。` };
+		}
+		await sleep(POLL_MS);
+	}
+	const left = await closeLeftPane(board, pane, found.shellPid);
+	if (left) return { ended: false, unsure: true, reason: `它已經結束，但${left}，沒有啟動新程序；請到 Herdr 確認那個窗格沒有在跑它、把窗格關掉後${act.again}。` };
+	try {
+		clearOrdinaryPause(config.pausedDir, id);
+	} catch {
+		// Its pane is gone, so a later read removes it.
+	}
+	return { ended: true };
+}
+
+/**
+ * Whether a client that is off hcom's list, and not shown by Herdr, has ended though its pane was
+ * never closed (the board stopped halfway, or the user ended it by hand): its recorded processes are
+ * gone, and only a waiting shell is in its pane. The pane itself is closed only when it is the one the
+ * board was ending it in (`ending`); another is the user's. True, or why that cannot be told.
+ */
+export async function endedByNow(board: Board, pane: string, ending: Ending | undefined): Promise<true | string> {
+	if (ending?.processes.some(stillRuns)) return '它的舊程序還在執行';
+	if (!(await clientGone(board.config, pane))) return '原本的窗格還在跑別的程式，或看不出在跑什麼';
+	return ending ? ((await closeLeftPane(board, pane, ending.shellPid)) ?? true) : true;
+}

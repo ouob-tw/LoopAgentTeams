@@ -36,7 +36,7 @@ import {
 } from '../board/wake.ts';
 import type { Board } from './board.ts';
 import { eventRecordNow, eventWaitNow } from './event-wait.ts';
-import { findAgent, listAgents, resumeAgent, type HcomAgent } from './hcom.ts';
+import { findAgent, listAgents, resumeAgent, type HcomAgent, storedLaunchArgs } from './hcom.ts';
 import { runningIn } from './appear.ts';
 import { chooseWorkspace, listHerdrAgents, paneExists, tabToFront, type HerdrAgent } from './herdr.ts';
 import { moveToFront } from './launch.ts';
@@ -243,8 +243,10 @@ export async function check(board: Board, controllerId: string, confirm = false)
  * wake to check. Nothing else would stop that wake from resuming the conversation a second time.
  * A controller that wrote its 事件等待 record since the checks (it was found gone, so it has been
  * closed for its event task) is left to the task, unless this request stopped it itself (`stopped`).
+ * `keptArgs`: the client's own launch arguments when hcom lost them (`running-args.ts`), given
+ * first unless hcom has some to repeat by now (an earlier resume gave them to it).
  */
-export async function resume(board: Board, controller: Pick<Controller, 'workspace' | 'client'>, entry: SentWake, prefer?: string, stopped = false): Promise<Delivery> {
+export async function resume(board: Board, controller: Pick<Controller, 'workspace' | 'client'>, entry: SentWake, prefer?: string, stopped = false, keptArgs: string[] = []): Promise<Delivery> {
 	const { stateDir } = board.config;
 	entry.route = 'resume';
 	entry.outcome = 'failed';
@@ -255,8 +257,10 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 	}
 	// A switch to Claude's bypass permissions adds what turns it on instead of keeping the mode.
 	const bypass = controller.client === 'claude' && entry.choice?.permission === 'bypassPermissions';
+	const given = keptArgs.length && !(await storedLaunchArgs(board.config, entry.controllerId))?.length ? keptArgs : [];
 	entry.extraArgs = [
-		...(bypass ? await bypassResumeArgs(board.config, entry.controllerId) : await keepPermission(board.config, controller.client, entry.controllerId)),
+		...given,
+		...(bypass ? await bypassResumeArgs(board.config, entry.controllerId, given) : await keepPermission(board.config, controller.client, entry.controllerId, given)),
 		...entry.extraArgs
 	];
 	const before = await listHerdrAgents(board.config);
