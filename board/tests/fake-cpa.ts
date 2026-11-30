@@ -137,6 +137,14 @@ export function spentAccount(authIndex: string, retryAt: number, models = { 'gpt
 	};
 }
 
+/** An account whose one model is cooling and nothing else. `quota` is what CPA v8.1.2 gives any plain
+ *  429 of that model, such as `rate_limit_exceeded`; `transient_rate_limit` is one for capacity (both
+ *  from its source, not seen in a real answer, ouob-tw/LoopAgentTeams-work#795). */
+export function limitedAccount(authIndex: string, retryAt: number, reason = 'quota'): FakeCpaAccount {
+	const limited = { scope: 'model', model_key: 'gpt-6-luna', reason, retry_at: new Date(retryAt).toISOString(), remaining_seconds: 30, backoff_level: 0, http_status: 429 };
+	return { ...spentAccount(authIndex, retryAt), quotaBlocked: false, cooldowns: [limited] satisfies FakeCooldown[] };
+}
+
 async function bodyOf(request: IncomingMessage): Promise<string> {
 	const chunks: Buffer[] = [];
 	for await (const chunk of request) chunks.push(chunk as Buffer);

@@ -12,7 +12,7 @@ import { loadConfig, type BoardConfig } from '../../src/lib/server/config.ts';
 import { HAIKU_HOLD_MS } from '../../src/lib/server/luna-fallback.ts';
 import { createTranslator } from '../../src/lib/server/translate.ts';
 import { tidy } from '../../src/lib/server/voice.ts';
-import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, spentAccount, startFakeCpa, type FakeCpa } from '../fake-cpa.ts';
+import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, limitedAccount, spentAccount, startFakeCpa, type FakeCpa } from '../fake-cpa.ts';
 import { NODE } from '../harness.ts';
 
 const TOKEN = 'secret-asr-token-should-stay-out-of-journal';
@@ -343,6 +343,31 @@ test("a 429 CPA does not confirm as the quota leaves the turn alone: Codex's lat
 	expect(lines.filter((line) => line.startsWith('[luna-fallback]'))).toEqual([]);
 	journalIsClean();
 }, 30_000);
+
+const SOON = START + 60_000;
+for (const [name, accounts] of [
+	['every account has only its model limited', () => [limitedAccount('a1', SOON), limitedAccount('b2', SOON)]],
+	['one account is out of quota and the other has only its model limited', () => [spentAccount('a1', SOON), limitedAccount('b2', SOON)]],
+	['every account is limited for capacity', () => [limitedAccount('a1', SOON, 'transient_rate_limit'), limitedAccount('b2', SOON, 'transient_rate_limit')]]
+] as const) {
+	for (const [ending, plan, expected] of [
+		['a later success', { delayMs: 300, reply: '整理好了。' }, { ok: true, value: '整理好了。', by: 'Codex' }],
+		['a timeout', { hang: true }, { ok: false, reason: 'Codex 逾時（1 秒）', by: 'Codex' }]
+	] as const) {
+		test(`a 429 while ${name} is not a spent quota: no switch and no hold, with ${ending}`, async () => {
+			cpa.accounts = accounts();
+			codexPlan({ reconnect: [429], ...plan });
+			const config = board('1', cpa);
+			expect(await tidy(config, SPEECH)).toEqual(expected);
+			expect(cpa.calls).toHaveLength(1);
+			// The next turn asks Codex again.
+			codexPlan({ reply: '下一次。' });
+			expect((await tidy(config, SPEECH)).by).toBe('Codex');
+			expect(claudeCalls()).toEqual([]);
+			expect(lines.filter((line) => line.startsWith('[luna-fallback]'))).toEqual([]);
+		});
+	}
+}
 
 test("CPA's late answer neither extends the turn nor changes one that has ended, by success or timeout, nor starts the 30 minutes", async () => {
 	const config = board('1', cpa);

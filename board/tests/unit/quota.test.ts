@@ -21,7 +21,7 @@ import {
 	type QuotaSnapshot
 } from '../../src/lib/board/quota.ts';
 import { codexQuotaSpent, CODEX_USAGE_INTERVAL_MS, CPA_REASONS, cpaState, createCodexQuotaReader, createQuotaPoller, parseClaudeList } from '../../src/lib/server/quota.ts';
-import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, spentAccount, startFakeCpa, usageBody, type FakeCpa, type FakeCpaAccount } from '../fake-cpa.ts';
+import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, limitedAccount, spentAccount, startFakeCpa, usageBody, type FakeCpa, type FakeCpaAccount } from '../fake-cpa.ts';
 
 const NOW = Date.parse('2026-10-21T08:00:00Z');
 const MIN = 60_000;
@@ -294,26 +294,37 @@ const LATER = NOW + 41 * 60 * MIN;
 /** A cooldown as CPA lists it; `undefined` leaves a field out. */
 const cooldown = (fields: object) => ({ scope: 'model', model_key: MODEL, reason: 'quota', retry_at: new Date(LATER).toISOString(), remaining_seconds: 100, ...fields });
 
-test('the quota is spent only when every Codex account in use is cooling for its quota, for the account or that model', async () => {
+/** The account itself out of quota: the one cooldown that says so. */
+const ACCOUNT = cooldown({ scope: 'credential', model_key: undefined, reason: 'credential_quota' });
+
+test('the quota is spent only when every Codex account in use is itself cooling for its quota', async () => {
 	const fake = await cpa([]);
 	const settings = { url: fake.url, keyFile: keyFile() };
 	const spent = spentAccount('a', LATER);
 	const cooling = (...cooldowns: unknown[]): FakeCpaAccount => ({ ...spent, cooldowns });
-	const account = cooldown({ scope: 'credential', model_key: undefined, reason: 'credential_quota' });
+	const account = ACCOUNT;
 	const free = ready('b', 'free@example.com');
 	const cases: [string, FakeCpaAccount[], boolean][] = [
 		['every account spent', [spent, spentAccount('b', LATER)], true],
 		['the account alone', [cooling(account)], true],
-		['the model alone, the account still available for others', [{ ...cooling(cooldown({})), status: 'active', unavailable: false, quotaBlocked: false }], true],
+		// A plain rate limit of the model has the reason `quota` too (CPA v8.1.2).
+		['only the model limited, on every account', [limitedAccount('a', LATER), limitedAccount('b', LATER)], false],
+		['only the model limited, the account still available for others', [{ ...limitedAccount('a', LATER), status: 'active', unavailable: false }], false],
+		['one spent, the other with only its model limited', [spent, limitedAccount('b', LATER)], false],
+		['only the model, with the reason of the account', [cooling(cooldown({ reason: 'credential_quota' }))], false],
+		['the account, with the reason of a model', [cooling({ ...account, reason: 'quota' })], false],
+		['limited for capacity', [limitedAccount('a', LATER, 'transient_rate_limit')], false],
+		['spent, and its model limited for capacity', [cooling(account, cooldown({ reason: 'transient_rate_limit' }))], false],
+		['spent over, its model still limited', [cooling({ ...account, retry_at: new Date(NOW - MIN).toISOString() }, cooldown({}))], false],
 		['a disabled account does not count, by its field or its status', [spent, { ...free, disabled: true }, { ...free, status: 'disabled' }], true],
 		['no account', [], false],
 		['only disabled accounts', [{ ...spent, disabled: true }], false],
 		['one can serve it', [spent, free], false],
-		['another model', [cooling(cooldown({ model_key: 'gpt-6-astra' }))], false],
-		['a model whose name starts the same', [cooling(cooldown({ model_key: `${MODEL}-mini` }))], false],
-		['over, for the model', [cooling(cooldown({ retry_at: new Date(NOW).toISOString() }))], false],
+		['another model only', [cooling(cooldown({ model_key: 'gpt-6-astra', reason: 'credential_quota' }))], false],
+		['spent; another model, its name starting the same, cooling for another reason', [cooling(account, cooldown({ model_key: `${MODEL}-mini`, reason: 'unauthorized' }))], true],
+		['over right now, for the account', [cooling({ ...account, retry_at: new Date(NOW).toISOString() })], false],
 		['over, for the account', [spentAccount('a', NOW - MIN)], false],
-		['another reason', [cooling(cooldown({ reason: 'rate_limit' }))], false],
+		['the account for another reason', [cooling({ ...account, reason: 'unauthorized' })], false],
 		['one account for another reason', [spent, cooling(cooldown({ reason: 'unauthorized' }))], false],
 		['the quota and another reason at once', [cooling(account, cooldown({ reason: 'rate_limit' }))], false],
 		['another reason that is over', [cooling(account, cooldown({ reason: 'rate_limit', retry_at: new Date(NOW - MIN).toISOString() }))], true],
@@ -326,9 +337,9 @@ test('the quota is spent only when every Codex account in use is cooling for its
 		['a cooldown that is not one', [cooling(account, 'x')], false],
 		['an unknown scope', [cooling(account, cooldown({ scope: 'project' }))], false],
 		['a model cooldown without its model', [cooling(account, cooldown({ model_key: undefined }))], false],
-		['no end', [cooling(cooldown({ retry_at: undefined }))], false],
-		['an end that is not a time', [cooling(cooldown({ retry_at: 'soon' }))], false],
-		['no reason', [cooling(cooldown({ reason: undefined }))], false]
+		['no end', [cooling(account, cooldown({ retry_at: undefined }))], false],
+		['an end that is not a time', [cooling(account, cooldown({ retry_at: 'soon' }))], false],
+		['no reason', [cooling(account, cooldown({ reason: undefined }))], false]
 	];
 	for (const [name, accounts, expected] of cases) {
 		fake.accounts = accounts;
@@ -341,7 +352,7 @@ test('the quota is spent only when every Codex account in use is cooling for its
 test('a list that makes no sense, or that CPA does not give, is never a spent quota', async () => {
 	const fake = await cpa([spentAccount('a', LATER)]);
 	const settings = { url: fake.url, keyFile: keyFile() };
-	const spent = { provider: 'codex', type: 'codex', status: 'error', disabled: false, unavailable: true, requires_sign_in: false, cooldowns: [cooldown({})] };
+	const spent = { provider: 'codex', type: 'codex', status: 'error', disabled: false, unavailable: true, requires_sign_in: false, cooldowns: [ACCOUNT] };
 	const check = () => codexQuotaSpent(settings, MODEL, () => NOW);
 	const answers: [unknown, boolean, number?][] = [
 		[{ files: [spent] }, true],

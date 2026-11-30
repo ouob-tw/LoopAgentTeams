@@ -220,16 +220,20 @@ async function fetchCredentials(settings: CpaSettings, memory: CpaMemory): Promi
 
 const isCodex = (row: Json) => row.provider === 'codex' || row.type === 'codex';
 
-/** The reasons CPA gives a cooldown for a spent quota: the account's own, and one model's. */
+/** The cooldown reasons a spent account may have. Only the account's own `credential_quota` proves
+ *  it: CPA v8.1.2 gives a model `quota` for any plain 429 too, such as a short rate limit, and a
+ *  spent account always gets its own unless `model-level-cooling` is on for Codex
+ *  (ouob-tw/LoopAgentTeams-work#795). */
 const QUOTA_REASONS = new Set<unknown>(['credential_quota', 'quota']);
 
-/** Whether the list says this account cannot serve the model now for its quota and nothing else. */
+/** Whether the list says this account is out of quota now, with no other reason keeping it from
+ *  serving the model. */
 function quotaCooling(row: Json, model: string, now: number): boolean {
 	const status = text(row.status)?.toLowerCase() ?? '';
 	// A spent account is listed as `error`. Any other state, or a login to redo, is a reason of its own.
 	if (row.disabled !== false || row.requires_sign_in !== false || !(status === 'error' || CPA_READY_STATUSES.has(status))) return false;
 	if (!Array.isArray(row.cooldowns)) return false;
-	let cooling = false;
+	let spent = false;
 	for (const cooldown of row.cooldowns) {
 		if (!isRecord(cooldown)) return false;
 		if (cooldown.scope === 'model') {
@@ -240,15 +244,15 @@ function quotaCooling(row: Json, model: string, now: number): boolean {
 		if (until === null) return false;
 		if (until <= now) continue;
 		if (!QUOTA_REASONS.has(cooldown.reason)) return false;
-		cooling = true;
+		if (cooldown.scope === 'credential' && cooldown.reason === 'credential_quota') spent = true;
 	}
-	return cooling;
+	return spent;
 }
 
-/** Whether CPA says every Codex account in use is cooling for its quota, so none can serve the
- *  model. Anything short of that is no: CPA not set or unreadable, data that makes no sense, no
- *  account in use, one that can serve it, or one cooling for another reason. Asks CPA only for its
- *  list, never ChatGPT. */
+/** Whether CPA says every Codex account in use is itself out of quota, so none can serve the model.
+ *  Anything short of that is no: CPA not set or unreadable, data that makes no sense, no account in
+ *  use, one that can serve it, one with only the model limited, or one cooling for another reason.
+ *  Asks CPA only for its list, never ChatGPT. */
 export async function codexQuotaSpent(settings: CpaSettings, model: string, now: () => number): Promise<boolean> {
 	const list = await readCredentials(settings);
 	if (!list.ok) return false;
