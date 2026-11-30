@@ -370,4 +370,8 @@
 		background: var(--text);
 		opacity: 1;
 	}
+	/* On 直打's note, as its text is. */
+	.swipe:has(:global(.direct-note)) .dots i {
+		background: var(--bg);
+	}
 </style>

@@ -601,6 +601,48 @@ test('with the keyboard up, a swipe in its box shows the keys and back: the focu
 	await expectCalls([text('a')]);
 }, TEST_MS);
 
+/** What looks wrong now, each found by eye on a frame first. */
+const wrong = () =>
+	tab.eval<string[]>(`(() => {
+		const found = [];
+		const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+		const light = (colour) => {
+			canvas.fillStyle = colour;
+			canvas.fillRect(0, 0, 1, 1);
+			const [r, g, b] = [...canvas.getImageData(0, 0, 1, 1).data].map((part) => (part /= 255) <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4);
+			return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05;
+		};
+		const contrast = (a, b) => { const pair = [light(a), light(b)]; return Math.max(...pair) / Math.min(...pair); };
+		const rect = (selector) => document.querySelector(selector)?.getBoundingClientRect();
+		const direct = document.querySelector('.direct-box');
+		const box = direct ?? document.querySelector('.dock .message-box textarea');
+		const own = box.getBoundingClientRect();
+		const beside = rect('.direct-switch');
+		if (own.left < beside.right && beside.left < own.right && own.top < beside.bottom && beside.top < own.bottom) found.push('the switch overlaps the box');
+		const send = direct ? 0 : (rect('.dock .send:not(.stop)')?.width ?? 0);
+		const room = (own.width - send) / parseFloat(getComputedStyle(box).fontSize);
+		if (room < 5) found.push('room for ' + room.toFixed(1) + ' characters in the box');
+		const note = document.querySelector('.direct-note');
+		if (note) {
+			const gap = rect('.dock .cmd').top - note.getBoundingClientRect().bottom;
+			if (gap > 1) found.push('a gap of ' + gap + 'px under the note');
+			const dot = contrast(getComputedStyle(document.querySelector('.dots i.on')).backgroundColor, getComputedStyle(note).backgroundColor);
+			if (dot < 3) found.push('the lit dot has a contrast of ' + dot.toFixed(1) + ' on the note');
+		}
+		// Chrome's background behind text being composed when the input method names none.
+		if (direct?.value) {
+			const text = contrast(getComputedStyle(direct).color, 'rgb(255, 221, 85)');
+			if (text < 4.5) found.push('text being composed has a contrast of ' + text.toFixed(1));
+		}
+		return found;
+	})()`);
+
+test('a tablet: the command line still steps aside when it is to, with the switch in it', async () => {
+	await visit({ width: 820, height: 1180 });
+	expect(await tab.eval(`getComputedStyle(document.querySelector('.dock .cmd')).display`)).not.toBe('none');
+	expect(await tab.eval(`(() => { const line = document.querySelector('.dock .cmd'); line.classList.add('away'); return getComputedStyle(line).display; })()`)).toBe('none');
+}, TEST_MS);
+
 /** Usual text, the board's largest, and about 1.3 times the system's. */
 const SIZES: [string, string[]][] = [
 	['usual', []],
@@ -609,6 +651,7 @@ const SIZES: [string, string[]][] = [
 ];
 for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
 	test(`${width} wide: the switch, the note and the box fit at every text size and theme`, async () => {
+		const problems: string[] = [];
 		for (const [size, scripts] of SIZES) {
 			await visit({ width, height, scripts });
 			for (const theme of ['dark', 'light']) {
@@ -626,6 +669,8 @@ for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
 					})()`);
 					expect({ name, ...look }).toMatchObject({ name, wide: false, cut: [] });
 					expect(Math.min(...look.button)).toBeGreaterThanOrEqual(44);
+					const now = await wrong();
+					if (now.length) problems.push(`${name} ${await isOn() ? 'on' : 'off'}: ${now.join(', ')}`);
 				};
 				await check();
 				await turnOn();
@@ -634,6 +679,8 @@ for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
 				await shot(`${name}-2-on`);
 				await compose('ㄋㄧˇㄏㄠˇ');
 				await drawn();
+				const composing = await wrong();
+				if (composing.length) problems.push(`${name} composing: ${composing.join(', ')}`);
 				await shot(`${name}-3-composing`);
 				setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: 'refused' } } });
 				await insert('你好');
@@ -654,5 +701,6 @@ for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
 			await browser!.close();
 			browser = undefined;
 		}
+		expect([...new Set(problems)]).toEqual([]);
 	}, TEST_MS * 3);
 }

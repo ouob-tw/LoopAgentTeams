@@ -7,7 +7,7 @@
 	import type { BoxEvent } from '#lib/board/direct-typing.ts';
 
 	let box: HTMLTextAreaElement;
-	let composing = false;
+	let composing = $state(false);
 	/** A press outside the dock while composing: the composition it ends was not the user's choice. */
 	let interrupted = false;
 
@@ -28,6 +28,7 @@
 <textarea
 	bind:this={box}
 	class="direct-box"
+	class:composing
 	data-kept
 	rows="1"
 	aria-label="直打"
@@ -65,5 +66,11 @@
 		font-size: max(1rem, 16px, var(--min-font, 0px));
 		resize: none;
 		field-sizing: content;
+	}
+	/* Chrome puts a light yellow behind text being composed when the input method names no colour:
+	   dark text on white is read in both themes. */
+	textarea.composing {
+		background: #fff;
+		color: #000;
 	}
 </style>

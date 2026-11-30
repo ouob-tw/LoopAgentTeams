@@ -686,7 +686,21 @@
 	}
 	/* 直打: its own box in place of this one, and nothing to send with. */
 	.cmd.direct {
+		/* Up to the note, where the keys' height makes its place taller than it is. */
+		flex: 1;
+		align-content: center;
 		background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+	}
+	/* A tablet, with the 直打 switch beside the box: where the text is too large for both on one
+	   line, the box takes a line of its own. */
+	@media (min-width: 761px) {
+		.cmd:not(.away):has(:global(.direct-switch)) {
+			display: flex;
+			flex-wrap: wrap;
+		}
+		.cmd:has(:global(.direct-switch)) .field {
+			flex: 1 1 14rem;
+		}
 	}
 	.cmd.direct .box :global(.message-box),
 	.cmd.direct .box :global(.send:not(.stop)),
