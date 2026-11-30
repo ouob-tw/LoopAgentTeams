@@ -4,7 +4,7 @@
 import { reloadingForLogin } from './api.ts';
 import { holdsUnsent } from './build-update.ts';
 import { DirectInput, unsentOf, type BoxEvent, type Unsent } from './direct-typing.ts';
-import { saveUnsent, takeUnsent } from './direct-unsent.ts';
+import { saveUnsent, takeUnsent, UNSENT_LIFE_MS } from './direct-unsent.ts';
 import { holdsLoose } from './link-open.ts';
 import { screenView } from './screen-view.svelte.ts';
 import type { KeyInput } from './screen.ts';
@@ -26,12 +26,17 @@ class DirectTyping {
 	readonly on = $derived(this.agentId !== null && this.agentId === screenView.agentId && screenView.phone);
 	#input: DirectInput | null = null;
 	#box: HTMLTextAreaElement | null = null;
+	/** When unsent text last came back. */
+	#since = 0;
 
 	constructor() {
 		screenView.onfailed = (agentId, unsent) => this.#failed(agentId, unsent);
+		// Deleting too little, and saying so, is safe; going on after the key was let go is not.
+		screenView.onlate = (agentId) => this.#failed(agentId, screenView.withdraw(agentId));
 		// Only in memory: the page does not load itself again while there is any, and asks before leaving.
 		const unsent = () => !!this.#input?.unsent || this.keys.length > 0 || Object.keys(this.kept).length > 0 || Object.keys(this.drafts).length > 0;
-		holdsUnsent(unsent);
+		// Not forever, as an agent's page may never be opened again.
+		holdsUnsent(() => unsent() && Date.now() - this.#since < UNSENT_LIFE_MS);
 		holdsLoose({ label: '直打沒送出的字', present: unsent, discard: () => true });
 	}
 
@@ -117,6 +122,7 @@ class DirectTyping {
 
 	#pause(unsent: Unsent, place: 'before' | 'after'): void {
 		if (!this.#input) return;
+		this.#since = Date.now();
 		this.#show(this.#input.pause(unsent.text, place === 'after'));
 		this.keys = place === 'after' ? [...this.keys, ...unsent.keys] : [...unsent.keys, ...this.keys];
 		this.paused = true;
@@ -124,6 +130,7 @@ class DirectTyping {
 
 	#keep(agentId: string, unsent: Unsent, place: 'before' | 'after'): void {
 		if (!unsent.text && !unsent.keys.length) return;
+		this.#since = Date.now();
 		const old = this.kept[agentId] ?? { text: '', keys: [] };
 		const [first, second] = place === 'before' ? [unsent, old] : [old, unsent];
 		this.kept[agentId] = { text: first.text + second.text, keys: [...first.keys, ...second.keys] };

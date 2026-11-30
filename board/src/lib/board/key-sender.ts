@@ -6,6 +6,7 @@
 // the request, as the connection may be down; until then nothing else lets sending go on.
 import { newId } from './new-id.ts';
 import type { KeyInput, ScreenUpdate } from './screen.ts';
+import type { Trip } from './typed-pace.ts';
 
 /** How a request ended: answered, all typed in or not and why; or no answer came back that can be
  *  read (`network`), so the server may not know it should read the screen again. `notTyped` are
@@ -26,8 +27,11 @@ export interface KeySenderHooks {
 	/** Something the page shows changed. */
 	changed: () => void;
 	newId?: () => string;
-	/** How many of the queued inputs the next request may carry; `MAX_INPUTS` without it. */
-	limit?: (queue: readonly KeyInput[]) => number;
+	/** How many of the queued inputs the next request may carry, given how the last one that was
+	 *  answered went; `MAX_INPUTS` without it. */
+	limit?: (queue: readonly KeyInput[], last: Trip | null) => number;
+	/** Called before each request: what is taken back from the queue then is not in it. */
+	ready?: () => void;
 }
 
 const RETRY_MS = 2_000;
@@ -37,6 +41,7 @@ export const MAX_INPUTS = 200;
 export class KeySender {
 	#queue: KeyInput[] = [];
 	#sending = false;
+	#last: Trip | null = null;
 	/** The recovery ID sending waits for; null while it may send. */
 	#waiting: string | null = null;
 	/** The awaited recovery ID the server has not taken yet; null when it has, or none is awaited. */
@@ -62,6 +67,11 @@ export class KeySender {
 		this.#queue.push(input);
 		void this.#pump();
 		return true;
+	}
+
+	/** What no request carries yet. */
+	get queued(): readonly KeyInput[] {
+		return this.#queue;
 	}
 
 	/** Take the queue back from the first input `own` names on, presses after it included, as they
@@ -98,8 +108,11 @@ export class KeySender {
 		if (this.#sending) return;
 		this.#sending = true;
 		try {
-			while (this.#queue.length && this.#waiting === null) {
-				const batch = this.#queue.splice(0, this.#hooks.limit?.(this.#queue) ?? MAX_INPUTS);
+			for (;;) {
+				this.#hooks.ready?.();
+				if (!this.#queue.length || this.#waiting !== null) break;
+				const batch = this.#queue.splice(0, this.#hooks.limit?.(this.#queue, this.#last) ?? MAX_INPUTS);
+				const begun = performance.now();
 				let id: string;
 				try {
 					id = (this.#hooks.newId ?? newId)();
@@ -115,6 +128,7 @@ export class KeySender {
 					// As if no answer came back: the server may or may not have the request.
 					answer = { kind: 'network' };
 				}
+				if (answer.kind === 'answered') this.#last = { sent: batch.length, ms: performance.now() - begun };
 				if (answer.kind === 'answered' && answer.ok) continue;
 				const unsent = [...(answer.notTyped ?? []), ...this.#queue.splice(0)];
 				// Its 恢復畫面 may have come before the answer.

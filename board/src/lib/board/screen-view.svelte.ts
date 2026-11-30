@@ -8,11 +8,9 @@ import { createRequest, request } from './api.ts';
 import { notTyped } from './keys-answer.ts';
 import { KeySender, MAX_INPUTS, type KeysAnswer } from './key-sender.ts';
 import { KEYS_UNSURE_TEXT, type KeyInput, type KeysResponse, type ScreenUpdate } from './screen.ts';
+import { hasLate, LATE_MS, typedLimit } from './typed-pace.ts';
 import { toasts } from './toasts.svelte.ts';
 import { agentControl } from './agent-control.svelte.ts';
-
-/** 直打's requests are short, so that little still goes in once it is turned off. */
-const TYPED_INPUTS = 20;
 
 const DESKTOP = '(pointer: fine) and (hover: hover)';
 
@@ -30,8 +28,10 @@ class ScreenView {
 	/** Told when a request to an agent failed or may not have arrived, with the inputs certain not to
 	 *  have been typed in (直打 puts its own back into its box). */
 	onfailed: ((agentId: string, unsent: KeyInput[]) => void) | null = null;
-	/** The inputs sent by `type`, as against presses. */
-	readonly typed = new WeakSet<KeyInput>();
+	/** Told that Backspaces typed for an agent have waited too long to be sent. */
+	onlate: ((agentId: string) => void) | null = null;
+	/** The inputs sent by `type`, as against presses, and when each was typed. */
+	readonly typed = new WeakMap<KeyInput, number>();
 	#senders = new Map<string, KeySender>();
 
 	constructor() {
@@ -67,7 +67,8 @@ class ScreenView {
 
 	#newSender(agentId: string): KeySender {
 		const sender: KeySender = new KeySender({
-			limit: (queue) => (queue.some((input) => this.typed.has(input)) ? TYPED_INPUTS : MAX_INPUTS),
+			limit: (queue, last) => (queue.some((input) => this.typed.has(input)) ? typedLimit(last) : MAX_INPUTS),
+			ready: () => this.#checkLate(agentId),
 			post: (inputs, recovery) => postKeys(agentId, inputs, recovery),
 			// Any answer but a server error means the server heard it.
 			askRecovery: async (recovery) => {
@@ -111,8 +112,15 @@ class ScreenView {
 	type(agentId: string, input: KeyInput): boolean {
 		if (agentId !== this.agentId || this.blocked !== null) return false;
 		// Known as typed first: a request that cannot even be made fails inside `press`.
-		this.typed.add(input);
+		this.typed.set(input, performance.now());
+		// Also while a request is under way, which may take long.
+		if ('key' in input && input.key === 'backspace') setTimeout(() => this.#checkLate(agentId), LATE_MS + 1);
 		return this.#sender?.press(input) ?? false;
+	}
+
+	#checkLate(agentId: string): void {
+		const sender = this.#senders.get(agentId);
+		if (sender && hasLate(sender.queued, this.typed, performance.now())) this.onlate?.(agentId);
 	}
 
 	/** What was typed for `agentId` and no request carries yet, taken back with what followed it. */

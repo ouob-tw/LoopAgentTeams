@@ -255,6 +255,32 @@ test('the queue is taken back from the first input named on; what a request carr
 	expect(posts.map((post) => post.inputs)).toEqual([[{ key: 'esc' }], [{ key: 'up' }]]);
 });
 
+test('what is taken back just before a request is not in it; the limit is told how the last one went', async () => {
+	const posts: KeyInput[][] = [];
+	const trips: (number | undefined)[] = [];
+	let answer = () => {};
+	let late = false;
+	const sender: KeySender = new KeySender({
+		post: (inputs) => new Promise((resolve) => (posts.push(inputs), (answer = () => resolve({ kind: 'answered', ok: true, reason: null })))),
+		askRecovery: async () => true,
+		failed: () => {},
+		changed: () => {},
+		newId: () => `r${posts.length}`,
+		limit: (_queue, last) => (trips.push(last?.sent), 200),
+		ready: () => void (late && sender.withdraw(() => true))
+	});
+	sender.press({ text: 'a' });
+	sender.press({ key: 'backspace' });
+	late = true;
+	answer();
+	await tick();
+	expect(posts).toEqual([[{ text: 'a' }]]);
+	late = false;
+	sender.press({ text: 'b' });
+	expect(posts).toEqual([[{ text: 'a' }], [{ text: 'b' }]]);
+	expect(trips).toEqual([undefined, 1]);
+});
+
 test('a limit of its own makes a request shorter', async () => {
 	const posts: KeyInput[][] = [];
 	const answers: (() => void)[] = [];
