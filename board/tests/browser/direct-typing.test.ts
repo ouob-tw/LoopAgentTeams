@@ -1083,8 +1083,8 @@ test('360 wide, the largest text: how many characters the box shows beside each 
 		await fixture.refresh(cookie);
 	}
 	console.log('CHARACTERS', JSON.stringify(found));
-	// As measured (7.93, 6.68, 5.51 and 4.26), so that it gets no worse unnoticed. At least 6 is wanted;
-	// less was accepted only while the stop shows (#792).
+	// Measured: 7.93, 6.68, 5.51 and 4.26 characters of the text's size, in this order. Each limit is
+	// that number cut to one decimal, so a narrower box fails.
 	const least: Record<string, number> = { 'idle, send': 7.9, 'idle, wake': 6.6, 'working, send': 5.5, 'working, wake': 4.2 };
 	expect(Object.keys(found).filter((name) => found[name] < least[name])).toEqual([]);
 }, TEST_MS);

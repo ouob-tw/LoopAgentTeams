@@ -116,16 +116,22 @@ async function turnOn() {
 	await tab.until(`document.activeElement?.className.includes('direct-box')`, 'its box with the focus');
 }
 
+/** luna's 終端分頁, with a line to ctrl, which waits for its task: the note shows. */
+async function lineToWaiting(width: number) {
+	const { s, task } = await start();
+	await closeForTask(s, task, false);
+	await eventually(async () => (await snapshot(s)).controllers.some((controller: { eventWait?: unknown }) => controller.eventWait), 'ctrl waiting');
+	await visit(s, 'session-luna', width);
+	await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
+	await insert('@grp-ctrl 你好');
+	await tab.until(`!!document.querySelector('${NOTE}')`, 'the note');
+	await drawn();
+	return s;
+}
+
 for (const width of [360, 820]) {
-	test(`${width} wide: the note about another controller is a line of its own over the box; gone while 直打 is on or paused, back when off; nothing moves under a second press`, async () => {
-		const { s, task } = await start();
-		await closeForTask(s, task, false);
-		await eventually(async () => (await snapshot(s)).controllers.some((controller: { eventWait?: unknown }) => controller.eventWait), 'ctrl waiting');
-		await visit(s, 'session-luna', width);
-		await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
-		await insert('@grp-ctrl 你好');
-		await tab.until(`!!document.querySelector('${NOTE}')`, 'the note');
-		await drawn();
+	test(`${width} wide: the note about another controller is a line of its own over the box, also once 直打 was on`, async () => {
+		await lineToWaiting(width);
 		const place = () => tab.eval<string[]>(`(() => {
 			const found = [], line = document.querySelector('.cmd').getBoundingClientRect(), style = getComputedStyle(document.querySelector('.cmd'));
 			const note = document.querySelector('.cmd .event-wait').getBoundingClientRect();
@@ -138,6 +144,15 @@ for (const width of [360, 820]) {
 			return found;
 		})()`);
 		expect(await place()).toEqual([]);
+		await turnOn();
+		await tab.pointerClick('.direct-switch');
+		await tab.until(`!document.querySelector('.direct-box') && !!document.querySelector('${NOTE}')`, 'it off and the note back');
+		await drawn();
+		expect(await place()).toEqual([]);
+	}, TEST_MS);
+
+	test(`${width} wide: the note about another controller is gone while 直打 is on or paused, and back when off; nothing moves under a second press`, async () => {
+		const s = await lineToWaiting(width);
 		await shot(`wait-other-${width}-1-off`);
 		const at = await switchAt();
 		expect(Math.min(at.width, at.height)).toBeGreaterThanOrEqual(44);
@@ -151,7 +166,6 @@ for (const width of [360, 820]) {
 				expect({ noted: await noted(), at: await switchAt() }).toEqual({ noted: !on, at });
 			}
 		}
-		expect(await place()).toEqual([]);
 		await turnOn();
 		await drawn();
 		await shot(`wait-other-${width}-2-on`);
