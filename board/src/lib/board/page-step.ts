@@ -17,15 +17,13 @@ const AT = 0.5;
  * goes past (never more than `visible`, nor past the start of what was not wholly in sight and fits
  * in it); a press moves by at least half of it where that allows; the line read last (the last one
  * wholly in sight going down, the first going up) stays wholly in sight unless that would take the
- * press under half; else it moves by MOST of it. Where there is no text at all, as on the folded
- * rail, what does not break counts as the lines.
+ * press under half; else it moves by MOST of it.
  */
 export function pageStep(visible: number, lines: Line[], direction: 'up' | 'down'): number {
 	// Counted toward where the press goes, so both directions read the same.
 	const ahead = direction === 'down' ? lines : lines.map((line) => ({ ...line, top: visible - line.bottom, bottom: visible - line.top }));
 	const unread = ahead.filter((line) => line.bottom > visible + AT && line.bottom - line.top <= visible + AT);
-	const text = ahead.filter((line) => !line.whole);
-	const full = (text.length ? text : ahead).filter((line) => line.top >= -AT && line.bottom <= visible + AT);
+	const full = ahead.filter((line) => !line.whole && line.top >= -AT && line.bottom <= visible + AT);
 	const keeps = full.length ? Math.max(...full.map((line) => line.top)) : -Infinity;
 	return Math.min(keeps >= visible * LEAST ? Math.min(visible * MOST, keeps) : visible * LEAST, ...unread.map((line) => line.top));
 }

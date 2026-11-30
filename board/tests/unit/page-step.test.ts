@@ -44,13 +44,13 @@ test('a block taller than what is in sight does not hold the press back, which n
 	expect(step([line(350), line(380, 900)])).toBe(350);
 });
 
-test('a button or picture counts as unread, but is not the line read last where there is text', () => {
+test('a button or picture counts as unread, but is not a line', () => {
 	const button = (top: number): Line => ({ ...line(top), whole: true });
 	expect(step([line(200), button(360)])).toBe(200);
 	// A box that starts before the line read last and ends out of sight holds the press to its start.
 	expect(step([line(300), { top: 250, bottom: 450, whole: true }])).toBe(250);
-	// No text at all: the marks are the lines.
-	expect(step([button(0), button(300), button(390)])).toBe(300);
+	// A picture alone is no line to keep: half.
+	expect(step([button(0), button(300)])).toBe(200);
 });
 
 test('text side by side makes one line box; lines under each other stay apart', () => {

@@ -158,20 +158,39 @@ test.skipIf(!CHROME)('a window the command line covers altogether still pages', 
 
 test.skipIf(!CHROME)('with little in sight and the line read last high up, a press moves by half of it', async () => {
 	await visit(390, 844);
-	await type(Array.from({ length: 6 }, () => '行').join('\\n'));
+	await type(Array.from({ length: 6 }, () => '行').join('\n'));
 	const covered = await evaluate<number>(`document.querySelector('.detail .topbar').getBoundingClientRect().bottom + document.querySelector('.dock').getBoundingClientRect().height`);
-	await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: Math.ceil(covered) + 36, deviceScaleFactor: 1, mobile: true });
-	for (const from of [1500, 1510, 1520, 1530]) {
-		await evaluate(`document.activeElement.blur(); scrollTo(0, ${from})`);
-		await settle();
-		const seen = (await evaluate<Look>(CONVERSATION)).seen;
-		expect(seen).toBeLessThan(48);
-		await press('PageDown');
-		const moved = (await evaluate<number>('scrollY')) - from;
-		expect(moved).toBeGreaterThan(0);
-		expect(moved).toBeLessThanOrEqual(seen);
-	}
+	await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: Math.ceil(covered) + 44, deviceScaleFactor: 1, mobile: true });
+	// A line just in sight at the top: keeping it would hardly move the page.
+	await evaluate(`(() => {
+		document.activeElement.blur();
+		const top = document.querySelector('.detail .topbar').getBoundingClientRect().bottom;
+		scrollTo(0, 1500);
+		const line = [...document.querySelectorAll('.history li p')].find((p) => p.textContent.endsWith('-2 行內容。') && p.getBoundingClientRect().top > top);
+		scrollBy(0, line.getBoundingClientRect().top - top - 2);
+	})()`);
+	await settle();
+	const before = await evaluate<Look>(CONVERSATION);
+	// That line alone is wholly in sight, at the very top.
+	expect(before.full.length).toBe(1);
+	await press('PageDown');
+	expect(Math.abs((await evaluate<number>('scrollY')) - before.at - before.seen / 2)).toBeLessThanOrEqual(1);
 	await evaluate(`localStorage.clear()`);
+});
+
+test.skipIf(!CHROME)('a press back before the page has moved goes back from where the first was going', async () => {
+	await visit(390, 844);
+	await evaluate(`document.activeElement.blur(); scrollTo(0, 0)`);
+	await settle();
+	for (const key of ['PageDown', 'PageDown', 'PageUp'] as const) {
+		await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', ...KEYS[key] });
+		await tab.send('Input.dispatchKeyEvent', { type: 'keyUp', ...KEYS[key] });
+	}
+	await settle();
+	// Down twice and up once from the top: one press' worth is left.
+	const left = await evaluate<number>('scrollY');
+	expect(left).toBeGreaterThan(300);
+	expect(left).toBeLessThan(900);
 });
 
 test.skipIf(!CHROME)('narrow: no line is skipped under the strip that hangs from the top bar', async () => {
@@ -258,9 +277,14 @@ test.skipIf(!CHROME)('wide: the conversation pages as before, and the folded rai
 	await tab.until(`document.querySelectorAll('.roster .folded .entry').length > 30`, 'the marks');
 	for (const key of ALL) {
 		await evaluate(`(() => { const column = document.querySelector('.roster'); column.querySelector('.folded .entry').focus({ preventScroll: true }); column.scrollTop = 500; })()`);
-		// Space on a mark would press it: the focus goes, and the column keeps taking the keys.
-		if (key.endsWith('Space')) await evaluate(`document.activeElement.blur()`);
-		if (key.endsWith('Space')) await tab.pointerClick('.roster .folded .tools');
+		// Space on a mark would press it: pressed beside the rail's buttons, so nothing has the focus and
+		// the column keeps taking the keys.
+		if (key.endsWith('Space')) {
+			await evaluate(`document.activeElement.blur()`);
+			const point = await evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector('.roster .folded .tools').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 2 }; })()`);
+			for (const type of ['mousePressed', 'mouseReleased']) await tab.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+			expect(await evaluate(`document.activeElement === document.body`)).toBe(true);
+		}
 		await settle();
 		const before = await evaluate<Look>(rail);
 		await press(key);
