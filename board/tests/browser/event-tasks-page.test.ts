@@ -25,6 +25,8 @@ const TABS = `[...document.querySelectorAll('.middle-tabs button')].map((b) => b
 const PICKED_SHOWN = `(() => { const row = document.querySelector('.middle-tabs').getBoundingClientRect(); const b = document.querySelector('.middle-tabs [aria-pressed="true"]').getBoundingClientRect(); return b.left >= row.left - 0.5 && b.right <= row.right + 0.5; })()`;
 /** Nothing reaches past the window, and nothing in the list or the task page past its own box. */
 const FITS = `document.documentElement.scrollWidth <= window.innerWidth && [...document.querySelectorAll('.events *, .detail [data-event-task] *')].filter((node) => !node.closest('.pill, .ell')).every((node) => node.scrollWidth <= node.clientWidth + 1)`;
+/** The arrow on the task page's 詳細資料 button. */
+const ARROW = `document.querySelector('.detail [data-event-task] header .more .chevron')`;
 const text = (selector: string) => tab.eval<string>(`document.querySelector(${JSON.stringify(selector)})?.innerText ?? ''`);
 
 async function visit(s: Board, width: number, path: string) {
@@ -114,6 +116,12 @@ test.skipIf(!CHROME)(
 		await frames('event-task-390-waiting');
 		await tab.pointerClick('.detail [data-event-task] header .more');
 		await tab.until(`!!document.querySelector('[data-details]')`, '詳細資料 open');
+		// A turning arrow adds to its button's scroll width, so FITS reads the layout once it has turned
+		// (#793). getAnimations() applies pending styles first: with the open class on, a transition due
+		// is already listed, delayed or not. One cancelled or replaced is looked up again each time.
+		await tab.until(`${ARROW}.classList.contains('open') && ${ARROW}.getAnimations().length === 0`, 'the 詳細資料 arrow to finish turning open');
+		// Turned half round: the matrix [a b c d], in thousandths (`+ 0` turns -0 into 0).
+		expect(await tab.eval(`(() => { const { a, b, c, d } = new DOMMatrix(getComputedStyle(${ARROW}).transform); return [a, b, c, d].map((v) => Math.round(v * 1000) + 0); })()`)).toEqual([-1000, 0, 0, -1000]);
 		const details = await text('[data-details]');
 		for (const label of ['觸發條件', 'Log 檔出現文字', '期限', '次數', '可重複', '接手方式', '開新 Agent', '註冊者', '已查證：', 'LAT 主控', '核准', '以 passkey 核准於']) expect(details).toContain(label);
 		expect(details).not.toContain('無人模式');
