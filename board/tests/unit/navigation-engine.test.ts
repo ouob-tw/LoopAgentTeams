@@ -529,14 +529,20 @@ test('a last screen that could not be read opens the list, with the device\'s ta
 });
 
 test('a screen opened or a list picked while the last one is read is what shows in the end', async () => {
-	for (const [act, search] of [
-		[(navigation: InstanceType<typeof Navigation>) => navigation.go({ kind: 'controller', id: 'c-2' }), '?controller=c-2'],
-		[(navigation: InstanceType<typeof Navigation>) => navigation.setMiddle('quota'), '?tab=quota']
+	const go = (navigation: InstanceType<typeof Navigation>) => navigation.go({ kind: 'controller', id: 'c-2' });
+	const pick = (navigation: InstanceType<typeof Navigation>) => navigation.setMiddle('quota');
+	for (const [act, search, waiting] of [
+		[go, '?controller=c-2', false],
+		[pick, '?tab=quota', false],
+		[go, '?controller=c-2', true],
+		[pick, '?tab=quota', true]
 	] as const) {
 		const fake = fakeBrowser();
 		let release = (_: string) => {};
 		const last = memory('?controller=c-1', { reading: () => new Promise((resolve) => (release = resolve)) });
 		const { navigation } = start(fake, noArchive, new Set(), last);
+		// The start is by then waiting for the read; without this it has not begun to.
+		if (waiting) await new Promise((resolve) => setTimeout(resolve, 0));
 		act(navigation);
 		release('?controller=c-1');
 		await settle(navigation);

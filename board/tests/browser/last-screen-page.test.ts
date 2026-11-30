@@ -209,21 +209,29 @@ test.skipIf(!CHROME)('a screen opened by a tap is kept at once, and shown again 
 	await onList();
 }, TEST_MS);
 
-test.skipIf(!CHROME)('the whole browser killed half a second after a tap, the next one shows that screen', async () => {
+test.skipIf(!CHROME)('the whole browser killed once a tapped screen is written, the next one shows that screen', async () => {
 	await openAppWindow('');
 	await tab.eval(`document.querySelector('.roster .unfolded [data-controller="luna"]').click()`);
 	await shows('.topbar', controllerSearch());
-	// Far longer than the write takes, far shorter than Chrome waits to write a localStorage change.
-	await sleep(500);
+	// Once the write is complete: a read made after it waits for it. The localStorage record is the one
+	// kept before the database, which Chrome has not written to disk yet: with it the next browser
+	// shows the list.
+	const search = controllerSearch();
+	const deadline = Date.now() + 10_000;
+	while ((await kept()) !== search && (await tab.eval(`localStorage.getItem('lat-board-last-screen')`)) !== `/${search}`) {
+		if (Date.now() > deadline) throw new Error('timed out waiting for the screen to be written');
+		await sleep(20);
+	}
 	const killed = browser!;
 	const started = startTime(killed.pid);
 	process.kill(killed.pid, 'SIGKILL');
 	while (startTime(killed.pid) === started) await sleep(20);
 	try {
 		await openAppWindow('', killed.profile);
-		await sleep(500);
-		expect(await tab.eval('location.search')).toBe(controllerSearch());
-		await shows('.topbar', controllerSearch());
+		// Out of cover: the last screen, or the list when there is none, is shown by then.
+		await tab.until(`document.documentElement.dataset.resuming === undefined`, 'the start to be over');
+		expect(await tab.eval('location.search')).toBe(search);
+		await shows('.topbar', search);
 	} finally {
 		// The profile is the new browser's now, which removes it as it ends.
 		await browser!.close();

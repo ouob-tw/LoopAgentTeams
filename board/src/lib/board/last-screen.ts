@@ -5,9 +5,10 @@
 //
 // In IndexedDB, not localStorage: Chrome writes a localStorage change to disk only 5 seconds later,
 // or more when there are many, and one made less than that before its process is ended is lost. A
-// `strict` transaction is on the disk once it is complete, usually within a few milliseconds. It is
-// the only store, so there are no two to disagree. It is read after the page has started: until
-// then the startup script in `src/app.html` keeps the server's list out of sight.
+// transaction is kept through that once it is complete, usually within a few milliseconds; `strict`
+// also asks the browser to write past the system's buffers, which is only a hint. It is the only
+// store, so there are no two to disagree. It is read after the page has started: until then the
+// startup script in `src/app.html` keeps the server's list out of sight.
 import type { AutomationAlert } from './alerts.ts';
 import type { AutomationTaskView } from './automation.ts';
 import { isEventView } from './event-task-view.ts';
@@ -61,7 +62,7 @@ export function readLastScreen(wait = READ_MS): Promise<string | null | undefine
 	return Promise.race([read().catch(() => undefined), late]).finally(() => clearTimeout(timer));
 }
 
-/** Writes are made in the order asked for. Resolves once this one is on the disk, or cannot be made:
+/** Writes are made in the order asked for. Resolves once this one is complete, or cannot be made:
  *  the board works the same, it just does not remember. */
 export async function writeLastScreen(search: string): Promise<void> {
 	if (!inInstalledApp()) return;
