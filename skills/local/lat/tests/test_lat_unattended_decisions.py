@@ -162,18 +162,17 @@ class UnattendedStopCase(unittest.TestCase):
 
 
 class QuestionTagTests(UnattendedStopCase):
-    def test_decide_and_help_pass_while_the_grant_is_in_effect(self):
-        """#661: unattended mode asks like attended mode; the grant never holds DECIDE/HELP."""
+    def test_decide_passes_while_the_grant_is_in_effect(self):
+        """#661: unattended mode asks like attended mode; the grant never holds DECIDE."""
         (self.decisions / 'LAT-A.md').write_text(
             f'- status: pending\n- advisor: needs-human\n- session: {SESSION}\n')
         for grant in (False, True):
             if grant:
                 self.grant()
-            for tag in ('DECIDE', 'HELP'):
-                with self.subTest(grant=grant, tag=tag):
-                    output = json.dumps(self.stop(f'題目\n{tag}: LAT-A r1'), ensure_ascii=False)
-                    self.assertNotIn('無人模式', output)
-                    self.assertNotIn('parked', output)
+            with self.subTest(grant=grant):
+                output = json.dumps(self.stop('題目\nDECIDE: LAT-A r1'), ensure_ascii=False)
+                self.assertNotIn('無人模式', output)
+                self.assertNotIn('parked', output)
 
     def test_a_question_asked_under_the_grant_names_it_and_one_asked_without_does_not(self):
         questions = self.lat / 'questions/orch.md'

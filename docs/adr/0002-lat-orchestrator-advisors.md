@@ -4,6 +4,8 @@ status: accepted
 
 # LAT 主控參謀：兩家模型各一位，先過參謀才問使用者，參謀不能放寬授權
 
+> 註（2026-11，ouob-tw/LoopAgentTeams-work#786）：`HELP` 標籤已取消，本文的 `HELP` 提問現在一律用 `DECIDE`。
+
 主控有了問題面板後，常把已授權範圍內的事也丟給使用者決定（需求見 ouob-tw/LoopAgentTeams-work#67）。我們因此決定：每個主控配兩位參謀，主控要發 DECIDE 或 HELP 前先交給參謀判斷，參謀認定需要真人才問使用者。細節做法見 `skills/local/lat/references/advisors.md`，本文只記錄不看脈絡會覺得奇怪的取捨。
 
 ## 決定

@@ -94,6 +94,27 @@ test('a question carries the DECIDE message that asked its revision, and none wh
 	expect((titled(snapshot, '沒有原訊息的題目') as InboxQuestion).askedIn).toBeNull();
 });
 
+test('a help question is in the inbox once: alone when asked with DECIDE, and beside its old report when asked with HELP (#786)', async () => {
+	const ask = (name: string, tag: 'DECIDE' | 'HELP') => {
+		const controller = fixture.bound('alpha', name);
+		const message = `請登入。\n\n${tag}: ${name.toUpperCase()}-1 r1 · 請登入`;
+		fixture.report(controller.session_id, { tag, summary: `${name.toUpperCase()}-1 r1 · 請登入`, message, hcom_name: name, workspace: controller.workspace });
+		const options = [{ letter: 'A', label: '已完成', impact: '', recommended: false }];
+		const asked = question({ id: `${name.toUpperCase()}-1`, revision: 1, title: `${name} 請登入`, kind: 'single', options, asked_at: new Date(Date.now() - 60_000).toISOString() });
+		return { message, controller: { ...controller, questions: [asked] } };
+	};
+	const now = ask('luna', 'DECIDE');
+	const old = ask('rana', 'HELP');
+	fixture.list([now.controller, old.controller]);
+
+	const snapshot = await fixture.refresh(cookie);
+
+	const items = (id: string) => snapshot.inbox.filter((item) => item.controllerId === id);
+	expect(items(now.controller.session_id)).toMatchObject([{ kind: 'question', askedIn: { message: now.message } }]);
+	expect(items(old.controller.session_id).map((item) => item.kind).sort()).toEqual(['question', 'report']);
+	expect(items(old.controller.session_id).find((item) => item.kind === 'question')).toMatchObject({ askedIn: { message: old.message } });
+});
+
 test('only DONE and HELP reports become inbox items', async () => {
 	const luna = fixture.bound('alpha', 'luna');
 	fixture.list([luna]);

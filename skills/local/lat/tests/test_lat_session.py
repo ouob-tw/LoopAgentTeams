@@ -524,7 +524,7 @@ class SessionTests(unittest.TestCase):
                     '- status: pending\n- advisor: exempt requirement-discussion\n')
                 self.decisions.joinpath('LAT-H.md').write_text(
                     '- status: pending\n- advisor: needs-human\n- kind: help\n- tried: 看過畫面\n')
-                messages = [('DECIDE', 'LAT-A r1'), ('HELP', 'LAT-H r1 need assistance'),
+                messages = [('DECIDE', 'LAT-A r1'), ('DECIDE', 'LAT-H r1 need assistance'),
                             ('DONE', 'delivered'), ('NO REPLY', 'waiting'), ('', '')]
                 for tag, summary in messages:
                     message = f'Full message\n{tag}: {summary}\n\n' if tag else 'Plain message\n'
@@ -957,10 +957,8 @@ class SessionTests(unittest.TestCase):
             questions = self.bind_stop_panel(client)
             questions.write_text('## Question\nLAT-H · r1 · 待答\n')
             path = self.decisions / 'LAT-H.md'
-            for message in ('HELP: LAT-H r1', 'DECIDE: LAT-H r1'):
-                with self.subTest(client=client, message=message):
-                    path.write_text('- status: pending\n- advisor: exempt user-account\n- kind: help\n- tried: 看過畫面\n')
-                    self.assert_stop_pass(self.stop_hook(message, client), 'LAT-H r1 - Question')
+            path.write_text('- status: pending\n- advisor: exempt user-account\n- kind: help\n- tried: 看過畫面\n')
+            self.assert_stop_pass(self.stop_hook('DECIDE: LAT-H r1', client), 'LAT-H r1 - Question')
             for kind in ('', '- kind: decide\n'):
                 with self.subTest(client=client, kind=kind):
                     path.write_text(f'- status: pending\n- advisor: exempt user-account\n{kind}')
@@ -1005,7 +1003,7 @@ class SessionTests(unittest.TestCase):
         return questions
 
     def assert_stop_pass(self, result, *headings):
-        """A passing DECIDE/HELP Stop: silent when unbound, else only the shown question headings."""
+        """A passing DECIDE Stop: silent when unbound, else only the shown question headings."""
         if not headings:
             self.assert_silent(result)
             return
@@ -1156,7 +1154,7 @@ class SessionTests(unittest.TestCase):
             '--authority-gap', '要使用者登入', '--blocked-work', '驗收',
             '--help-question', '--tried', '看過畫面')
         assert_pass('DECIDE: LAT-A r1', 'LAT-A r1 - 要合併嗎？')
-        assert_pass('HELP: LAT-H r1', 'LAT-H r1 - 請登入')
+        assert_pass('DECIDE: LAT-H r1', 'LAT-H r1 - 請登入')
         ask('LAT-A', '## 要合併嗎？\n\n背景改了。\n\n- A. 合併\n- B. 不合併\n')
         assert_pass('DECIDE: LAT-A r2', 'LAT-A r2 - 要合併嗎？')
 
@@ -1176,9 +1174,7 @@ class SessionTests(unittest.TestCase):
         other.write_text('## Done\nB-REC · r1 · 已記錄 · 2026-10-19T00:00:00+00:00\n')
         other.with_name(f'{other.stem}-archive.md').write_text('## Old\nB-ARCH · r1 · 已記錄\n')
         self.decisions.joinpath('B-BROKEN.md').write_text(f'# no status\n- session: {OTHER}\n')
-        for tag in ('DECIDE', 'HELP'):
-            self.assert_stop_pass(self.stop_hook(f'Question\n{tag}: LAT-A r1'),
-                                  'LAT-A r1 - Question')
+        self.assert_stop_pass(self.stop_hook('Question\nDECIDE: LAT-A r1'), 'LAT-A r1 - Question')
         # A record with no owner evidence still counts as ours.
         unowned = self.decisions.joinpath('U-MISS.md')
         unowned.write_text('- status: pending\n- advisor: needs-human\n')
@@ -1193,13 +1189,12 @@ class SessionTests(unittest.TestCase):
                              '\n## Done\nA-REC · r1 · 已記錄 · 2026-10-19T00:00:00+00:00\n')
         questions.with_name(f'{questions.stem}-archive.md').write_text('## Old\nA-ARCH · r1 · 已記錄\n')
         self.decisions.joinpath('A-BROKEN.md').write_text(f'# no status\n- session: {SESSION}\n')
-        for tag in ('DECIDE', 'HELP'):
-            result = self.stop_hook(f'Question\n{tag}: LAT-A r1')
-            self.assert_stop_block(result, 'A-MISS：遺漏檢查缺少面板題目',
-                                   'A-REC：遺漏檢查不一致（問題檔已記錄）',
-                                   'A-ARCH：遺漏檢查不一致（問題已歸檔）',
-                                   'A-BROKEN.md：讀不出狀態')
-            self.assertNotIn('B-', json.loads(result.stdout)['reason'])
+        result = self.stop_hook('Question\nDECIDE: LAT-A r1')
+        self.assert_stop_block(result, 'A-MISS：遺漏檢查缺少面板題目',
+                               'A-REC：遺漏檢查不一致（問題檔已記錄）',
+                               'A-ARCH：遺漏檢查不一致（問題已歸檔）',
+                               'A-BROKEN.md：讀不出狀態')
+        self.assertNotIn('B-', json.loads(result.stdout)['reason'])
 
     QUESTION_A = (
         '## **要不要**合併？\nLAT-A · r1 · 待答\n\n審查通過 ✅，見 `dev`。\n\n'
@@ -1248,14 +1243,14 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(self.shown(ask(
                     '❓ **LAT-B r2** 題\n❓ **LAT-A r1** 題\nDECIDE: 請選')),
                     self.SHOWN_B + SEPARATOR + self.SHOWN_A)
-                # HELP is shown the same way.
+                # A help question is shown the same way.
                 self.decisions.joinpath('LAT-A.md').write_text(
                     '- status: pending\n- advisor: needs-human\n- kind: help\n- tried: 看過畫面\n')
-                self.assertEqual(self.shown(ask('HELP: LAT-A r1')), self.SHOWN_A)
+                self.assertEqual(self.shown(ask('DECIDE: LAT-A r1')), self.SHOWN_A)
                 # Unbound: nothing shown and no chat copy compared, as before.
                 (self.root / 'plugin-config/bindings.json').write_text(
                     '{"version": 2, "bindings": {}}')
-                self.assert_silent(ask('HELP: LAT-A r1'))
+                self.assert_silent(ask('DECIDE: LAT-A r1'))
                 self.record.unlink()
                 reports.unlink()
 
@@ -3299,9 +3294,9 @@ class SessionTests(unittest.TestCase):
                     '❓ **LAT-B r1** 新題\nDECIDE: LAT-A r1', client).stdout)['reason'])
                 self.assert_silent(self.stop_hook('DECIDE: LAT-A r1, LAT-B r1', client))
                 self.assert_silent(self.stop_hook('DECIDE: LAT-A r2 改版', client))
-                self.assert_silent(self.stop_hook('請登入\nHELP: LAT-H r1', client))
+                self.assert_silent(self.stop_hook('請登入\nDECIDE: LAT-H r1', client))
                 self.assertIn('已在先前訊息',
-                              json.loads(self.stop_hook('HELP: LAT-H r1', client).stdout)['reason'])
+                              json.loads(self.stop_hook('DECIDE: LAT-H r1', client).stdout)['reason'])
                 # A blocked Stop is not reported, so it does not count as asked.
                 self.decisions.joinpath('LAT-C.md').write_text('- status: pending\n')
                 self.assert_stop_block(self.stop_hook('DECIDE: LAT-C r1', client), '沒有參謀行')
@@ -3320,14 +3315,12 @@ class SessionTests(unittest.TestCase):
                 for missing in ('', '- tried:   \n', '- tried:\n- tried: 晚來的一行\n'):
                     with self.subTest(missing=missing):
                         path.write_text(base + missing)
-                        self.assert_stop_block(self.stop_hook('HELP: LAT-H r1', client), '- tried:')
-                        # The kind line decides, not the tag.
                         self.assert_stop_block(self.stop_hook('DECIDE: LAT-H r1', client), '- tried:')
                 path.write_text('- status: pending\n- advisor: exempt user-account\n- kind: help\n')
-                self.assert_stop_block(self.stop_hook('HELP: LAT-H r1', client), '- tried:')
+                self.assert_stop_block(self.stop_hook('DECIDE: LAT-H r1', client), '- tried:')
                 path.write_text('- status: pending\n- advisor: exempt user-account\n- kind: help\n'
                                 '- tried: 2FA 核准只在使用者手機上\n')
-                self.assert_silent(self.stop_hook('請核准\nHELP: LAT-H r1', client))
+                self.assert_silent(self.stop_hook('請核准\nDECIDE: LAT-H r1', client))
                 self.record.unlink()
                 (self.root / 'reports' / f'{SESSION}.jsonl').unlink()
 
@@ -3345,49 +3338,91 @@ class SessionTests(unittest.TestCase):
         self.assert_silent(self.stop_hook('請選\nDECIDE: LAT-D r1', 'claude'))
         # Written by another session: the line is not required of it.
         write('LAT-O', help_record + '- session: older-session\n')
-        self.assert_silent(self.stop_hook('請登入\nHELP: LAT-O r1', 'claude'))
+        self.assert_silent(self.stop_hook('請登入\nDECIDE: LAT-O r1', 'claude'))
         # Pending and not cited: never looked at.
         write('LAT-P', help_record)
         write('LAT-Q', tried)
-        self.assert_silent(self.stop_hook('請登入\nHELP: LAT-Q r1', 'claude'))
+        self.assert_silent(self.stop_hook('請登入\nDECIDE: LAT-Q r1', 'claude'))
         # Already asked at this version: passes beside a new question ...
         write('LAT-R', tried)
-        self.assert_silent(self.stop_hook('請登入\nHELP: LAT-R r1', 'claude'))
+        self.assert_silent(self.stop_hook('請登入\nDECIDE: LAT-R r1', 'claude'))
         write('LAT-R', own)
         write('LAT-S', tried)
-        self.assert_silent(self.stop_hook('請登入\nHELP: LAT-R r1, LAT-S r1', 'claude'))
+        self.assert_silent(self.stop_hook('請登入\nDECIDE: LAT-R r1, LAT-S r1', 'claude'))
         # ... but a new version of it is a new ask and needs the line.
-        self.assert_stop_block(self.stop_hook('HELP: LAT-R r2', 'claude'), '- tried:')
+        self.assert_stop_block(self.stop_hook('DECIDE: LAT-R r2', 'claude'), '- tried:')
 
-    def test_stop_help_gets_the_same_id_status_and_panel_checks(self):
+    def test_stop_help_question_gets_the_same_id_status_and_panel_checks(self):
         for client in ('codex', 'claude'):
             with self.subTest(client=client):
                 self.write_legacy_record(client=client)
                 path = self.decisions / 'LAT-H.md'
-                self.assert_stop_block(self.stop_hook('HELP: 請登入', client), '沒有寫出題號')
-                self.assert_stop_block(self.stop_hook('HELP: LAT-H r1', client), '沒有待決紀錄')
-                path.write_text('- status: pending\n- advisor: needs-human\n')
-                self.assert_stop_block(self.stop_hook('HELP: LAT-H r1', client), '- kind: help')
+                self.assert_stop_block(self.stop_hook('DECIDE: 請登入', client), '沒有寫出題號')
+                self.assert_stop_block(self.stop_hook('DECIDE: LAT-H r1', client), '沒有待決紀錄')
                 path.write_text('- status: answered\n- advisor: needs-human\n- kind: help\n- tried: 看過畫面\n')
-                self.assert_stop_block(self.stop_hook('HELP: LAT-H r1', client), '不是 pending')
+                self.assert_stop_block(self.stop_hook('DECIDE: LAT-H r1', client), '不是 pending')
                 path.write_text('- status: pending\n- kind: help\n- tried: 看過畫面\n')
-                self.assert_stop_block(self.stop_hook('HELP: LAT-H r1', client), '沒有參謀行')
+                self.assert_stop_block(self.stop_hook('DECIDE: LAT-H r1', client), '沒有參謀行')
                 path.write_text('- status: pending\n- advisor: needs-human\n- Kind: Help\n- tried: 看過畫面\n')
-                self.assert_silent(self.stop_hook('請登入\nHELP: LAT-H r1', client))
-                self.assertIn('LAT HELP 檢查未通過',
-                              json.loads(self.stop_hook('HELP: X r1', client).stdout)['reason'])
+                self.assert_silent(self.stop_hook('請登入\nDECIDE: LAT-H r1', client))
+                self.assertIn('LAT DECIDE 檢查未通過',
+                              json.loads(self.stop_hook('DECIDE: X r1', client).stdout)['reason'])
                 questions = self.bind_stop_panel(client)
-                self.assert_stop_block(self.stop_hook('HELP: LAT-H r1', client), '自己的面板')
+                self.assert_stop_block(self.stop_hook('DECIDE: LAT-H r1', client), '自己的面板')
                 questions.write_text('## 請登入\nLAT-H · r1 · 待答\n')
-                self.assert_stop_pass(self.stop_hook('請登入\nHELP: LAT-H r1', client),
+                self.assert_stop_pass(self.stop_hook('請登入\nDECIDE: LAT-H r1', client),
                                       'LAT-H r1 - 請登入')
                 (self.root / 'plugin-config/bindings.json').write_text(
                     '{"version": 2, "bindings": {}}')
                 path.write_bytes(b'\xff')
-                warning = json.loads(self.stop_hook('HELP: LAT-H r1', client).stdout)
-                self.assertIn('LAT HELP 檢查發生錯誤，未攔下', warning['systemMessage'])
+                warning = json.loads(self.stop_hook('DECIDE: LAT-H r1', client).stdout)
+                self.assertIn('LAT DECIDE 檢查發生錯誤，未攔下', warning['systemMessage'])
                 path.unlink()
                 questions.unlink()
+
+    RETIRED = '`HELP:` 標籤已取消'
+
+    def test_stop_holds_the_retired_help_tag_once_then_warns_and_records_it(self):
+        for client in ('codex', 'claude'):
+            with self.subTest(client=client):
+                self.activate_as(client)
+                path = self.decisions / 'LAT-H.md'
+                path.write_text('- status: pending\n- advisor: needs-human\n- kind: help\n'
+                                '- tried: 看過畫面\n')
+                message = '請登入\nHELP: LAT-H r1 登入'
+                held = json.loads(self.stop_hook(message, client).stdout)
+                self.assertEqual(held['decision'], 'block')
+                self.assertIn(self.RETIRED, held['reason'])
+                self.assertIn('`DECIDE:`', held['reason'])
+                # Nothing else is wrong with this question, so nothing else is named.
+                self.assertNotIn('補做順序', held['reason'])
+                self.assertEqual(self.reports(), [])
+                # Held, so not asked yet: the same version passes with DECIDE.
+                self.assert_silent(self.stop_hook('請登入\nDECIDE: LAT-H r1 登入', client))
+                (self.root / 'reports' / f'{SESSION}.jsonl').unlink()
+                released = json.loads(self.stop_hook(message, client, stop_hook_active=True).stdout)
+                self.assertEqual(set(released), {'systemMessage'})
+                self.assertIn(self.RETIRED, released['systemMessage'])
+                self.assertIn('不再攔下', released['systemMessage'])
+                self.assertEqual([(report['tag'], report['summary'], report['message'])
+                                  for report in self.reports()],
+                                 [('HELP', 'LAT-H r1 登入', message)])
+                # The version asked with HELP counts as asked; a new one does not.
+                repeat = json.loads(self.stop_hook('DECIDE: LAT-H r1', client).stdout)
+                self.assertIn('已在先前訊息', repeat['reason'])
+                self.assert_silent(self.stop_hook('DECIDE: LAT-H r2', client))
+                self.record.unlink()
+                (self.root / 'reports' / f'{SESSION}.jsonl').unlink()
+
+    def test_stop_holds_the_retired_help_tag_whatever_else_is_wrong(self):
+        self.activate()
+        held = self.stop_hook('HELP: 請登入')
+        self.assert_stop_block(held, self.RETIRED, '沒有寫出題號')
+        # A question check that cannot run does not let the tag through.
+        self.decisions.rmdir()
+        held = json.loads(self.stop_hook('HELP: LAT-H r1').stdout)
+        self.assertEqual(held['decision'], 'block')
+        self.assertIn(self.RETIRED, held['reason'])
 
     def sidebar_env(self):
         """Fake herdr: panel enabled; other calls succeed and are logged one per line."""
