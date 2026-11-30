@@ -196,7 +196,7 @@ export interface InboxQuestion extends ItemOwner {
 	askedIn: AskingMessage | null;
 }
 
-/** A DONE or HELP report. */
+/** A DONE report, or an old one tagged HELP (#786). */
 export interface InboxReport extends ItemOwner {
 	kind: 'report';
 	tag: 'DONE' | 'HELP';

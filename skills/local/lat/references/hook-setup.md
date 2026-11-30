@@ -29,7 +29,7 @@ uv run --no-project python "$lat_dir/scripts/lat-session.py" uninstall \
 
 移除五個事件中的 LAT command，保留其他 handlers／未知欄位；不刪 session 紀錄、備份或信任設定。
 
-Stop 在主控訊息顯示後才執行；未通過 DECIDE／HELP 檢查會要求主控繼續補做，原訊息仍在。再次未通過與工具錯誤只留使用者可見的警告；判斷範圍與補做順序見 [回合結束檢查](recovery.md#回合結束檢查)。
+Stop 在主控訊息顯示後才執行；未通過 DECIDE 檢查會要求主控繼續補做，原訊息仍在。再次未通過與工具錯誤只留使用者可見的警告；判斷範圍與補做順序見 [回合結束檢查](recovery.md#回合結束檢查)。
 
 UserPromptSubmit 在主控收到使用者訊息時列出自己仍待答的題目，提示撤回或改版；只附加內容、不擋訊息，見 [撤回過時題目](question-panel.md#撤回過時題目)。新增此事件後，已安裝的使用者須重跑 install，Codex 另到 `/hooks` 信任新項目，Claude 與 Codex 主控重開後才生效。
 

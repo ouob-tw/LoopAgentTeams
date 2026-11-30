@@ -39,8 +39,8 @@ export function firstMessage(brief: string, report = ''): string {
 }
 
 /** How a run's LAT controller in unattended mode (#625) ends: DONE only once its round is over;
- *  with no grant to decide, DECIDE:/HELP: waits for the user (#665). */
-export const CONTROLLER_ENDING = '這一輪做完並 deactivate 之後，最後一行只回覆 DONE；失敗回覆 FAILED: <原因>。中途等其他 Agent 時照 LAT 規則以 NO REPLY: 結尾。需要使用者決定或補資料時，最後一行回覆 DECIDE: <問題>（卡住要人幫忙用 HELP: <問題>）並等待回覆，收到後接著做；不要回覆 ASK:';
+ *  with no grant to decide, DECIDE: waits for the user (#665). */
+export const CONTROLLER_ENDING = '這一輪做完並 deactivate 之後，最後一行只回覆 DONE；失敗回覆 FAILED: <原因>。中途等其他 Agent 時照 LAT 規則以 NO REPLY: 結尾。需要使用者決定或補資料時，最後一行回覆 DECIDE: <問題> 並等待回覆，收到後接著做；不要回覆 ASK:';
 
 /** What an unattended controller gets, once, after a usage limit. */
 export const CONTROLLER_CONTINUE = `剛才額度用完，請接著這一輪做完。${CONTROLLER_ENDING}`;
@@ -76,7 +76,7 @@ export const CPA_POOL_SPENT = 'CPA 池內帳號都用完';
 export const NOT_THROUGH_CPA = '額度用完；這次執行沒有走 CPA，未判定池內帳號用完';
 
 /** The question of a reply whose last line is `ASK: <question>` (or another of `tags`, as an
- *  unattended controller's DECIDE:/HELP:); null otherwise. */
+ *  unattended controller's DECIDE:); null otherwise. */
 export function askOf(reply: string, tags: readonly string[] = ['ASK']): string | null {
 	const last = reply.trimEnd().split('\n').at(-1)?.trim() ?? '';
 	const asked = new RegExp(`^(?:${tags.join('|')})\\s*[:：]\\s*(.*)$`).exec(last);
@@ -228,7 +228,7 @@ export interface Watched {
 
 /** What the watcher does with a task agent's questions, through the automation. */
 export interface Asking {
-	/** The last-line tags that ask; ASK by default, DECIDE and HELP for an unattended controller. */
+	/** The last-line tags that ask; ASK by default, DECIDE and the retired HELP for an unattended controller. */
 	tags?: readonly string[];
 	/** Whether the run waits on a question now (the record says so). */
 	waiting(): boolean;

@@ -114,31 +114,30 @@ class StatusDisplayTests(unittest.TestCase):
         self.decision("H1", kind="help")
         self.assertEqual(self.upsert("H1", HELP_SECTION).returncode, 0)
         self.assertEqual(self.displays(), [["--display-agent", "zono ⚠待答1"],
-                                           ["--display-agent", "zono ⚠待答1求助1"]])
+                                           ["--display-agent", "zono ⚠待答2"]])
         self.assertEqual(self.notifications(), [["zono ⚠待答1", "--sound", "none"],
-                                                ["zono ⚠待答1求助1", "--sound", "none"]])
+                                                ["zono ⚠待答2", "--sound", "none"]])
         # Same content: the sidebar is refreshed but no new notification.
         self.assertEqual(self.upsert("D1", DECIDE_SECTION).stdout, "D1 r1\n")
         self.assertEqual(len(self.notifications()), 2)
-        self.assertEqual(self.displays()[-1], ["--display-agent", "zono ⚠待答1求助1"])
+        self.assertEqual(self.displays()[-1], ["--display-agent", "zono ⚠待答2"])
         self.assertEqual(self.upsert("D1", DECIDE_SECTION + "\n補充。\n").stdout, "D1 r2\n")
         self.assertEqual(len(self.notifications()), 3)
 
-    def test_status_text_uses_the_short_name_and_leaves_out_zero_counts(self):
+    def test_status_text_uses_the_short_name_and_is_empty_at_zero(self):
         panel = load_module()
-        for name, decide, help_count, text in (
-                ("zono-qa-kave-claude-tene", 1, 0, "tene ⚠待答1"),
-                ("team-task-orch", 0, 2, "orch ⚠求助2"),
-                ("zono", 1, 2, "zono ⚠待答1求助2"),
-                ("zono-impl-sezo", 0, 0, "")):
+        for name, waiting, text in (
+                ("zono-qa-kave-claude-tene", 1, "tene ⚠待答1"),
+                ("zono", 3, "zono ⚠待答3"),
+                ("zono-impl-sezo", 0, "")):
             with self.subTest(name=name):
-                self.assertEqual(panel.status_text(name, decide, help_count), text)
+                self.assertEqual(panel.status_text(name, waiting), text)
 
-    def test_only_help_waiting_shows_the_help_count_alone(self):
+    def test_a_help_question_alone_is_counted_as_waiting(self):
         self.decision("H1", kind="help")
         self.upsert("H1", HELP_SECTION)
-        self.assertEqual(self.displays(), [["--display-agent", "zono ⚠求助1"]])
-        self.assertEqual(self.notifications(), [["zono ⚠求助1", "--sound", "none"]])
+        self.assertEqual(self.displays(), [["--display-agent", "zono ⚠待答1"]])
+        self.assertEqual(self.notifications(), [["zono ⚠待答1", "--sound", "none"]])
 
     def test_sequence_numbers_increase_so_herdr_keeps_the_latest_count(self):
         self.decision("D1")
@@ -195,8 +194,8 @@ class StatusDisplayTests(unittest.TestCase):
         other = self.questions.with_name("other.md")
         other.write_text("## x\nD9 · r1 · 待答\n\n答覆：\n\n- [ ] 送出\n")
         self.decision("D9")
-        self.assertEqual(panel.status_counts(self.questions, self.decisions), (2, 1))
-        self.assertEqual(panel.status_counts(self.root / "missing.md", self.decisions), (0, 0))
+        self.assertEqual(panel.waiting_count(self.questions, self.decisions), 3)
+        self.assertEqual(panel.waiting_count(self.root / "missing.md", self.decisions), 0)
 
     def test_help_question_requires_a_single_choice_done_option(self):
         self.decision("H1", kind="help")
@@ -271,7 +270,7 @@ class StatusDisplayTests(unittest.TestCase):
         self.decision("H1", kind="help")
         self.upsert("D1", DECIDE_SECTION)
         self.upsert("H1", HELP_SECTION)
-        self.assertEqual(self.displays()[-1], ["--display-agent", "zono ⚠待答1求助1"])
+        self.assertEqual(self.displays()[-1], ["--display-agent", "zono ⚠待答2"])
         source = "使用者聊天原文：「合併那題不用了」\nsession cf5bf88b"
         result = self.withdraw("D1", "--reason", " 需求改了，題目前提不成立 ", "--source", source)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -289,7 +288,7 @@ class StatusDisplayTests(unittest.TestCase):
             self.questions)], ["H1"])
         self.assertIn("D1 · r1", self.questions.with_name(
             f"{self.questions.stem}-archive.md").read_text())
-        self.assertEqual(self.displays()[-1], ["--display-agent", "zono ⚠求助1"])
+        self.assertEqual(self.displays()[-1], ["--display-agent", "zono ⚠待答1"])
         # A help question is withdrawn the same way; nothing left clears the sidebar.
         self.assertEqual(self.withdraw("H1", "--reason", "已不需要", "--source", "FURE-X r2")
                          .returncode, 0)

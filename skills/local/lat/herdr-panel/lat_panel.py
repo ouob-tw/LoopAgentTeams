@@ -10,7 +10,7 @@ Public API used by the Textual panel and LAT controller:
   and update natural-language question sections without touching other sections.
 * V2 selector UI flow: ``parse_question_options``, ``question_context``,
   ``question_details``, ``question_recommendation``, ``question_plain_text``
-  (what the turn-end hook shows after a DECIDE/HELP), and
+  (what the turn-end hook shows after a DECIDE), and
   ``parse_question_answer`` read one ``parse_questions`` result;
   ``question_section_sha256`` captures its guarded-write identity;
   ``write_question_answer`` saves (or, with ``None``, clears) a draft while
@@ -284,9 +284,9 @@ from bindings import (
     resolve_binding,
     resolve_session_binding,
     send_pending_notification,
-    status_counts,
     status_text,
     unbind_controller,
+    waiting_count,
 )
 import transcript
 from transcript import (

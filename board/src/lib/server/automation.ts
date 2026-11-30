@@ -1192,9 +1192,9 @@ export function createAutomation(options: {
 			note: (fields) => noted(task, run, fields),
 			closing: () => closed,
 			adopted,
-			// An unattended controller's turn waiting on its agents goes on; one ending DECIDE:/HELP:
+			// An unattended controller's turn waiting on its agents goes on; one ending DECIDE: (or the old HELP:)
 			// waits for the user like a manual run's ASK: (#665).
-			...(task.agent!.unattended ? { goesOn: controllerGoesOn, ending: 'DONE、FAILED、DECIDE 或 HELP', continueMessage: CONTROLLER_CONTINUE } : {}),
+			...(task.agent!.unattended ? { goesOn: controllerGoesOn, ending: 'DONE、FAILED 或 DECIDE', continueMessage: CONTROLLER_CONTINUE } : {}),
 			asking: {
 				tags: task.agent!.unattended ? ['DECIDE', 'HELP'] : undefined,
 				waiting: () => openAsk(latest(run)) !== undefined,

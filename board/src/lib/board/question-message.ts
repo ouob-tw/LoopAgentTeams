@@ -1,5 +1,5 @@
-// Which chat message asked a panel question. LAT asks a question with a DECIDE or HELP message
-// whose last line names it as `<ID> r<N>`, and the turn-end hook records that message as a
+// Which chat message asked a panel question. LAT asks a question with a DECIDE message (HELP in
+// old ones) whose last line names it as `<ID> r<N>`, and the turn-end hook records that message as a
 // report; the conversation reads the same line from the message itself, before any report is
 // written. The cases are shared with the Herdr side panel: tests/fixtures/question-message-match.json.
 import type { InboxItem, InboxQuestion } from './types.ts';

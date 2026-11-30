@@ -243,9 +243,9 @@ uv run --no-project python "$lat_dir/scripts/lat-preauth.py" report
 
 要問的是上面六種動作之一時，待決紀錄加一行 `- action: <動作> [分支] [版本]`：`merge`、`push` 先寫分支再寫版本，例如 `- action: push dev`；其他四種沒有分支，第二個字就是版本，例如 `- action: deploy-test` 或 `- action: install-host 1a2b3c4`；外觀選擇題寫 `- action: appearance`。版本可省略，意思同 `check` 不給 `--commit`。 `merge`、`push` 沒寫分支時，`question ask` 拒絕、不改任何檔，並印出正確寫法 `- action: push <分支> [版本]`，因為少了分支一定查不出結果。
 
-面板寫題（`question ask`）與回合結束的 DECIDE／HELP 檢查遇到有 `- action:` 的紀錄，一律依當下設定與當下時間重跑 `check`，不採用紀錄裡先前寫的結論：
+面板寫題（`question ask`）與回合結束的 DECIDE 檢查遇到有 `- action:` 的紀錄，一律依當下設定與當下時間重跑 `check`，不採用紀錄裡先前寫的結論：
 
-- **已送出**：題號曾在主控自己的問題檔或其歸檔出現，或曾出現在本 session 主控回報紀錄的 `DECIDE:`／`HELP:` 訊息（聊天提問）；任一成立即算，不論版本。
+- **已送出**：題號曾在主控自己的問題檔或其歸檔出現，或曾出現在本 session 主控回報紀錄的 `DECIDE:` 或舊的 `HELP:` 訊息（聊天提問）；任一成立即算，不論版本。
 - **未送出且 `allow`**：`question ask` 拒絕寫入（結束碼 1，不改任何檔）；回合結束檢查首次擋下，同回合第二次只警告。不要提問：直接用 `do` 做，並在待決紀錄寫明改依預先授權處理；`appearance` 改交兩位參謀定案。
 - **已送出且 `allow`**：照常寫入與放行，只附一行提醒「此題目前已預先授權，可由使用者決定撤回」；送到使用者面前的題目仍只由真人解除。
 - **`ask`**：照常寫入與放行。
