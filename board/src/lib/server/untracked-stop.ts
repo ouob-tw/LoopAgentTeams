@@ -7,7 +7,7 @@
 // time, and its pane is closed or back at a waiting shell. Herdr's list does not tell: it has an ended
 // client for seconds. The pane is then closed, as `hcom kill` does, so what follows is the same.
 // Everything that can refuse is asked before the first step and again just before `/exit`.
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import type { Board } from './board.ts';
 import { afterStop, EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS, startTicks, whyBusy, whyClaudeNotAtInput, whyNotEmpty } from './client-exit.ts';
 import { isOwnPane } from './config.ts';
@@ -87,11 +87,23 @@ function tree(pid: number): number[] {
 	})];
 }
 
+/** Whether this environment is of another Herdr server than `socket`'s: pane IDs are one server's
+ *  own. Only when both sockets are there and are not the same one; otherwise it may be this one's. */
+function otherServer(env: string[], socket: string): boolean {
+	const given = env.find((entry) => entry.startsWith('HERDR_SOCKET_PATH='))?.slice('HERDR_SOCKET_PATH='.length);
+	if (!given) return false;
+	try {
+		return realpathSync(given) !== realpathSync(socket);
+	} catch {
+		return false;
+	}
+}
+
 /** Whether a client is left that may be this session's: under the pane's shell, background jobs
  *  included, or anywhere on the host when it was started in this pane or names the session (one whose
  *  launcher ended is no longer under the shell). This has to show that there is none, so anything
  *  that cannot be read throws, but for a process that ended and another user's. */
-function clientLeft(target: { id: string; client: string }, pane: string, shellPid: number): boolean {
+function clientLeft(target: { id: string; client: string }, pane: string, shellPid: number, socket: string): boolean {
 	const under = (pid: number): boolean =>
 		isClient(argvOf(pid), target.client) ||
 		readdirSync(`/proc/${pid}/task`).some((thread) => readFileSync(`/proc/${pid}/task/${thread}/children`, 'utf8').split(' ').filter(Boolean).some((child) => under(Number(child))));
@@ -100,7 +112,9 @@ function clientLeft(target: { id: string; client: string }, pane: string, shellP
 		try {
 			const argv = argvOf(Number(pid));
 			if (!isClient(argv, target.client)) return false;
-			return argv.includes(target.id) || readFileSync(`/proc/${pid}/environ`, 'latin1').split('\0').includes(`HERDR_PANE_ID=${pane}`);
+			if (argv.includes(target.id)) return true;
+			const env = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0');
+			return env.includes(`HERDR_PANE_ID=${pane}`) && !otherServer(env, socket);
 		} catch (error) {
 			if (['ENOENT', 'ESRCH', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
 			throw error;
@@ -323,7 +337,7 @@ export async function endedByNow(board: Board, target: { id: string; client: str
 	if ('reason' in info) return info.missing ? true : info.reason;
 	if (!ending) {
 		try {
-			if (info.shellPid === null || clientLeft(target, pane, info.shellPid)) return '原本的窗格裡還有 client 的程序（可能在背景）';
+			if (info.shellPid === null || clientLeft(target, pane, info.shellPid, board.config.herdrSocket)) return '原本的窗格裡還有 client 的程序（可能在背景）';
 		} catch (error) {
 			return `看不出原本的窗格裡還有什麼程序：${(error as Error).message}`;
 		}

@@ -372,6 +372,12 @@ test('繼續切換 after the client ended but its pane stayed resumes without ty
 	}
 	orphan.kill();
 	await until(() => !alive(orphan.pid!), 5_000, 'the orphan client to end');
+	// The same pane ID on another Herdr server is another pane: it does not stand in the way below.
+	const elsewhere = join(fixture.dir, 'other-herdr.sock');
+	writeFileSync(elsewhere, '');
+	const unrelated = spawn('node', [join(fixture.dir, 'bin', 'claude')], { env: { PATH: process.env.PATH ?? '', HERDR_PANE_ID: PANE, HERDR_SOCKET_PATH: elsewhere }, stdio: 'ignore' });
+	ptys.push(unrelated);
+	await until(() => readFileSync(`/proc/${unrelated.pid}/cmdline`, 'utf8').includes('/bin/claude'), 5_000, 'the unrelated client');
 
 	// A shell whose processes cannot be read shows nothing.
 	setHerdr({ processes: { [PANE]: { ...shellOnly[PANE], shell_pid: 2 ** 30 } }, agents: [] });
