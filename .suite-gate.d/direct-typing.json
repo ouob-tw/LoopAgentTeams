@@ -38,7 +38,12 @@
         "board/src/lib/board/navigation.svelte.ts",
         "board/src/app.html",
         "board/src/app.css",
-        "board/tests/browser/direct-typing-last-screen.test.ts"
+        "board/tests/browser/direct-typing-last-screen.test.ts",
+        "board/src/lib/board/server-clock.ts",
+        "board/src/routes/api/server-clock/**",
+        "board/src/lib/server/typing-limits.ts",
+        "board/tests/unit/typed-link.ts",
+        "board/tests/server/screen-keys.test.ts"
       ],
       "tests": [
         "board/tests/unit/direct-typing.test.ts",

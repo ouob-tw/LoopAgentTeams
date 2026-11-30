@@ -65,6 +65,7 @@ class DirectTyping {
 		if (screenView.agentId === null || !screenView.phone || screenView.blocked !== null) return;
 		this.agentId = screenView.agentId;
 		this.#input = new DirectInput(this.agentId);
+		void screenView.askClock();
 	}
 
 	/** End it; what was not sent is kept for the agent it was typed for. */

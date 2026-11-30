@@ -760,6 +760,70 @@ const COUNTING = `(() => {
 		}
 	};
 })()`;
+/** A key request leaves the page only `window.way` ms after it was made; what each says of its times is kept. */
+const SLOW_WAY = `(() => {
+	window.way = 0;
+	window.limits = [];
+	window.clocks = 0;
+	const real = fetch;
+	window.fetch = async (...args) => {
+		if (String(args[0]).includes('/api/server-clock')) {
+			if (window.noClock) throw new TypeError('no connection');
+			const answer = await real(...args);
+			window.clocks++;
+			return answer;
+		}
+		if (!String(args[0]).includes('/api/agents/keys')) return real(...args);
+		const { limits } = JSON.parse(args[1].body);
+		window.limits.push(limits ? limits.until.map((time) => time !== null) : null);
+		if (window.way) await new Promise((go) => setTimeout(go, window.way));
+		return real(...args);
+	};
+})()`;
+test('a Backspace that reaches the board more than a second late is not typed: it pauses and is named; text as late still is', async () => {
+	await visit({ scripts: [SLOW_WAY] });
+	await turnOn();
+	await tab.until(`window.clocks > 0`, 'the clock');
+	await sleep(200);
+	await tab.eval(`window.way = 1_500`);
+	await insert('a');
+	await expectCalls([text('a')]);
+	await backspace();
+	await paused();
+	expect(await noteText()).toContain('Backspace');
+	await sleep(500);
+	expect(herdrCalls()).toEqual([text('a')]);
+	expect(await tab.eval(`window.limits`)).toEqual([[true], [true]]);
+}, TEST_MS);
+
+test('without the clock it types all the same: one input with no time, which tells the clock, then each has one; the key panel has none', async () => {
+	await visit({ scripts: [SLOW_WAY, `window.noClock = true`] });
+	await turnOn();
+	await insert('a');
+	await expectCalls([text('a')]);
+	await tab.until(`window.limits.length === 1`, 'the first');
+	await sleep(300);
+	await insert('b');
+	await expectCalls([text('a'), text('b')]);
+	await sleep(300);
+	await showKeys();
+	await panelKey('Enter');
+	await expectCalls([text('a'), text('b'), pressed('enter')]);
+	expect(await tab.eval(`window.limits`)).toEqual([null, [true], null]);
+	expect(await isOn()).toBe(true);
+}, TEST_MS);
+
+test('the clock is asked for when it is turned on, and again when the page is seen again', async () => {
+	await visit({ scripts: [SLOW_WAY] });
+	expect(await tab.eval(`window.clocks`)).toBe(0);
+	await turnOn();
+	await tab.until(`window.clocks === 1`, 'the clock');
+	await hide(true);
+	await hide(false);
+	await tab.until(`window.clocks === 2`, 'the clock again');
+	await expectCalls([]);
+}, TEST_MS);
+
 const ENDS = {
 	'it pauses': async () => {},
 	'it is turned off': async () => {
