@@ -469,8 +469,8 @@ test("turned off or left with a request under way: the rest is taken back, and a
 	await areaWith('secret');
 	expect(await area()).toEqual({ title: '直打沒送出', text: 'secret', keys: '沒送出的按鍵：Enter', why: '', add: 'on' });
 	// Screen readers are told of it, never of the text.
-	expect(await tab.eval(`[...document.querySelectorAll('.dock [role=status], .dock [role=alert]')].map((part) => part.textContent).join('|')`)).not.toContain('secret');
-	expect(await tab.eval(`document.querySelector('.said').textContent`)).toBe('直打有沒送出的內容');
+	expect(await tab.eval(`[...document.querySelectorAll('.dock [role=status], .dock [role=alert], .dock [aria-live]')].map((part) => part.textContent).join('|')`)).not.toContain('secret');
+	expect(await tab.eval(`(({ textContent, ariaLive, ariaAtomic }) => [textContent, ariaLive, ariaAtomic])(document.querySelector('.said'))`)).toEqual(['直打有沒送出的內容', 'polite', 'true']);
 	expect(await draft()).toBe('');
 	await drawn();
 	expect(await stored()).not.toContain('secret');

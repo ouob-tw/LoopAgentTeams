@@ -105,8 +105,9 @@
 
 {#snippet lead(name: string, what: string)}<span class="name">{name}</span> <span class="what">{what} ›</span>{/snippet}
 
-<!-- Always there, so that it is read out when it changes; never the text itself. -->
-<p class="said" role="status">{hidden || !shown.length ? '' : '直打有沒送出的內容'}</p>
+<!-- Always there, so that it is read out when it changes; never the text itself. As a status, but
+     without the role: it is on every page, ahead of what a page says as one. -->
+<p class="said" aria-live="polite" aria-atomic="true">{hidden || !shown.length ? '' : '直打有沒送出的內容'}</p>
 {#if !hidden && ids.length}
 	<div class="kept-frame">
 		<div class="kept" class:pinned bind:this={list} bind:clientHeight={height} onscroll={measure}>
