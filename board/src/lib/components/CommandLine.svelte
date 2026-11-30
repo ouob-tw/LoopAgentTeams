@@ -221,14 +221,14 @@
 	export function adding(unsent: string): { names: string | null } | { reason: string } {
 		return withUnsent(unsent);
 	}
-	/** Put it there, by the user's press: from then on it is what the user typed. */
-	export async function addUnsent(unsent: string) {
+	/** Put it there, by the user's press: from then on it is what the user typed. False when it cannot be. */
+	export function addUnsent(unsent: string): boolean {
 		const made = withUnsent(unsent);
-		if ('reason' in made) return;
+		if ('reason' in made) return false;
 		write(owner, made.line);
-		if (hidden) return setHidden(false);
-		await tick();
-		form.querySelector<HTMLTextAreaElement>('.message-box textarea')?.focus();
+		if (hidden) setHidden(false);
+		else void tick().then(() => form.querySelector<HTMLTextAreaElement>('.message-box textarea')?.focus());
+		return true;
 	}
 	const waking = $derived(recipient !== undefined && needsWake(recipient));
 	const skillsFor = $derived(

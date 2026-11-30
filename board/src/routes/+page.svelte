@@ -1073,9 +1073,10 @@
 				pageOf={keptPage}
 				adding={(text) => commandLine?.adding(text) ?? { reason: '輸入列還沒準備好' }}
 				onadd={(text) => {
+					if (!commandLine?.addUnsent(text)) return false;
 					// Where the user sees it.
 					dockSwipe?.showBar();
-					void commandLine?.addUnsent(text);
+					return true;
 				}}
 				away={lineAway}
 			/>

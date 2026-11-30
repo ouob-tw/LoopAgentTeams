@@ -1,8 +1,8 @@
 <script lang="ts">
 	// What 直打 did not send, once it ended, over the command line and the 按鍵面板: only on the page of
 	// the agent it was typed for, and it goes into the box only by the user's press. Other pages have
-	// one line that leads there; text of an agent with no page left opens from that line. Nothing here
-	// moves what is below it, and its buttons do nothing just after it appeared or changed under a finger.
+	// a line for each that leads there; text of an agent with no page left opens from its line, beside
+	// the page's own. Nothing here moves what is below it, and its buttons do nothing just after it appeared or changed under a finger.
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
 	import { countKeys, countsText } from '#lib/board/screen.ts';
 
@@ -19,7 +19,8 @@
 		pageOf: (id: string) => { name: string; href: string; open: () => void } | null;
 		/** What adding this text to the box would make of it, or why it cannot be added. */
 		adding: (text: string) => { names: string | null } | { reason: string };
-		onadd: (text: string) => void;
+		/** Adds it; false when it cannot be. */
+		onadd: (text: string) => boolean;
 		/** As for the command line: no room for now. */
 		away: boolean;
 	} = $props();
@@ -44,29 +45,29 @@
 			if (name && directTyping.names[id] !== name) directTyping.names[id] = name;
 		}
 	});
-	const shown = $derived(
-		opened !== null && ids.includes(opened) && !pageOf(opened) ? opened : pageId !== undefined && ids.includes(pageId) ? pageId : undefined
-	);
-	const others = $derived(ids.filter((id) => id !== shown && id !== pageId));
-	const unsent = $derived(shown === undefined ? undefined : directTyping.kept[shown]);
-	const add = $derived(!unsent?.text ? null : shown === pageId ? adding(unsent.text) : { reason: '它的頁面已經不在，只能複製' });
-	const why = $derived(!add ? null : 'reason' in add ? add.reason : add.names ? `會在開頭加上 ${add.names}` : null);
+	/** Whose text shows: one opened here, then the page's own, the nearer to the command line. */
+	const shown = $derived(ids.filter((id) => id === pageId || (id === opened && !pageOf(id))).sort((a, b) => Number(a === pageId) - Number(b === pageId)));
+	/** As one value, which is the same when the page's data is read again. */
+	const shownIds = $derived(shown.join('\n'));
+	const others = $derived(ids.filter((id) => id !== pageId && !shown.includes(id)));
+	const addOf = (id: string) => {
+		const text = directTyping.kept[id]?.text;
+		return !text ? null : id === pageId ? adding(text) : { reason: '它的頁面已經不在，只能複製' };
+	};
+	const whyOf = (add: ReturnType<typeof addOf>) => (!add ? null : 'reason' in add ? add.reason : add.names ? `會在開頭加上 ${add.names}` : null);
 
 	let since = 0;
 	$effect.pre(() => {
-		// `unsent` is another object whenever its text or keys change.
-		void [shown, hidden, unsent];
+		// What is kept for an agent is another object whenever its text or keys change.
+		void [hidden, ...(shownIds ? shownIds.split('\n').map((id) => directTyping.kept[id]) : [])];
 		since = performance.now();
 	});
 	const settling = () => performance.now() - since < SETTLE_MS;
-	function discard() {
-		if (shown !== undefined && !settling()) directTyping.drop(shown);
+	function discard(id: string) {
+		if (!settling()) directTyping.drop(id);
 	}
-	function put() {
-		if (shown === undefined || !unsent || !add || 'reason' in add || settling()) return;
-		const { text } = unsent;
-		directTyping.drop(shown);
-		onadd(text);
+	function put(id: string) {
+		if (id === pageId && !settling() && onadd(directTyping.kept[id].text)) directTyping.drop(id);
 	}
 	function go(event: MouseEvent, open: () => void) {
 		// A click that asks for another tab or window stays the browser's.
@@ -79,22 +80,23 @@
 {#snippet lead(name: string, what: string)}<span class="name">{name}</span> <span class="what">{what} ›</span>{/snippet}
 
 <!-- Always there, so that it is read out when it changes; never the text itself. -->
-<p class="said" role="status">{hidden ? '' : unsent ? '直打有沒送出的內容' : ''}</p>
+<p class="said" role="status">{hidden || !shown.length ? '' : '直打有沒送出的內容'}</p>
 {#if !hidden && ids.length}
 	<div class="kept">
-		{#if others.length}
-			{@const first = others[0]}
-			{@const page = pageOf(first)}
-			{@const what = `${others.length > 1 ? `等 ${others.length} 個 Agent ` : ''}還有直打沒送出的字`}
+		{#each others as id (id)}
+			{@const page = pageOf(id)}
 			{#if page}
-				<a class="elsewhere" href={page.href} onclick={(event) => go(event, page.open)}>{@render lead(nameOf(first), what)}</a>
+				<a class="elsewhere" href={page.href} onclick={(event) => go(event, page.open)}>{@render lead(nameOf(id), '還有直打沒送出的字')}</a>
 			{:else}
-				<button type="button" class="elsewhere" onclick={() => (opened = first)}>{@render lead(nameOf(first), what)}</button>
+				<button type="button" class="elsewhere" onclick={() => (opened = id)}>{@render lead(nameOf(id), '還有直打沒送出的字')}</button>
 			{/if}
-		{/if}
-		{#if unsent}
-			<section aria-labelledby="direct-kept-title">
-				<p id="direct-kept-title" class="title">直打沒送出{shown === pageId ? '' : `：${nameOf(shown!)}`}</p>
+		{/each}
+		{#each shown as id, index (id)}
+			{@const unsent = directTyping.kept[id] ?? { text: '', keys: [] }}
+			{@const add = addOf(id)}
+			{@const why = whyOf(add)}
+			<section aria-labelledby="direct-kept-title-{index}">
+				<p id="direct-kept-title-{index}" class="title">直打沒送出{id === pageId ? '' : `：${nameOf(id)}`}</p>
 				{#if unsent.text}
 					<!-- It scrolls, so the keyboard must reach it. -->
 					<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -102,17 +104,17 @@
 				{/if}
 				{#if unsent.keys.length}<p class="keys">沒送出的按鍵：{countsText(countKeys(unsent.keys))}</p>{/if}
 				<div class="end">
-					{#if why}<p id="direct-kept-why" class="why">{why}</p>{/if}
+					{#if why}<p id="direct-kept-why-{index}" class="why">{why}</p>{/if}
 					<!-- 丟掉 is at the far side of the send button and 加到輸入框. -->
 					<div class="buttons">
-						<button type="button" class="discard" onclick={discard}>丟掉</button>
+						<button type="button" class="discard" onclick={() => discard(id)}>丟掉</button>
 						{#if add}
-							<button type="button" class="add" disabled={'reason' in add} aria-describedby={why ? 'direct-kept-why' : undefined} onclick={put}>加到輸入框</button>
+							<button type="button" class="add" disabled={'reason' in add} aria-describedby={why ? `direct-kept-why-${index}` : undefined} onclick={() => put(id)}>加到輸入框</button>
 						{/if}
 					</div>
 				</div>
 			</section>
-		{/if}
+		{/each}
 	</div>
 {/if}
 
