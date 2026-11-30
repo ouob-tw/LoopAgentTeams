@@ -1,63 +1,54 @@
-// The installed app's last screen: what is kept on the device, and whether a kept screen is still
-// there. No server and no browser; navigation-engine.test.ts has when it is kept and shown again,
-// last-screen-page.test.ts the same in a real browser.
+// The installed app's last screen: the device's database missing, blocked, slow or left alone, and
+// whether a kept screen is still there. No server and no browser: what the database keeps, a kill of
+// the browser included, is in last-screen-page.test.ts, in a real one; navigation-engine.test.ts has
+// when a screen is kept and shown again.
 import { afterEach, expect, test } from 'bun:test';
 import { nothingToShow, readLastScreen, sourcesRead, writeLastScreen } from '../../src/lib/board/last-screen.ts';
 import type { AutomationTaskView } from '../../src/lib/board/automation.ts';
 import type { Place, View } from '../../src/lib/board/navigation.ts';
-import { LAST_SCREEN_KEY } from '../../src/lib/board/prefs.ts';
 
-const globals = globalThis as { window?: unknown; localStorage?: unknown };
-/** A page on this device: as the installed app or in a browser tab, with its storage. */
-function page(installed: boolean, storage: () => unknown) {
+const globals = globalThis as { window?: unknown; indexedDB?: unknown };
+/** A page on this device: as the installed app or in a browser tab, with its database. */
+function page(installed: boolean, database: () => unknown) {
 	Object.defineProperty(globals, 'window', { configurable: true, value: { __latStandalone: installed } });
-	Object.defineProperty(globals, 'localStorage', { configurable: true, get: storage });
-}
-function stored(initial: Record<string, string> = {}) {
-	const values = new Map(Object.entries(initial));
-	const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => void values.set(key, value) };
-	return { values, storage: () => storage };
+	Object.defineProperty(globals, 'indexedDB', { configurable: true, get: database });
 }
 afterEach(() => {
 	delete globals.window;
-	delete globals.localStorage;
+	delete globals.indexedDB;
 });
 
-test('the app gets back what it wrote, the list on the inbox too', () => {
-	const { storage } = stored();
-	page(true, storage);
+test('a browser tab neither reads nor writes it: the database is not even opened', async () => {
+	let used = 0;
+	page(false, () => void used++);
 	expect(readLastScreen()).toBeNull();
-	for (const search of ['?controller=c-1&tab=quota', '']) {
-		writeLastScreen(search);
-		expect(readLastScreen()).toBe(search);
-	}
+	await writeLastScreen('?controller=c-2');
+	expect(used).toBe(0);
 });
 
-test('a browser tab neither reads nor writes it', () => {
-	const { values, storage } = stored({ [LAST_SCREEN_KEY]: '/?controller=c-1' });
-	page(false, storage);
-	expect(readLastScreen()).toBeNull();
-	writeLastScreen('?controller=c-2');
-	expect(values.get(LAST_SCREEN_KEY)).toBe('/?controller=c-1');
-});
-
-test('anything else in the storage reads as nothing kept', () => {
-	for (const value of ['', 'controller=c-1', '?controller=c-1', '//elsewhere.example/?item=x', '{"broken":']) {
-		page(true, stored({ [LAST_SCREEN_KEY]: value }).storage);
-		expect(readLastScreen()).toBeNull();
-	}
-});
-
-test('without storage nothing is kept and nothing fails', () => {
+test('without a database, or with one that fails, the last screen cannot be told and a write is let go', async () => {
 	const blocked = () => {
 		throw new Error('storage is blocked');
 	};
-	const full = () => ({ getItem: blocked, setItem: blocked });
-	for (const storage of [blocked, full, () => undefined]) {
-		page(true, storage);
-		expect(() => writeLastScreen('?launch')).not.toThrow();
-		expect(readLastScreen()).toBeNull();
+	const failing = () => ({
+		open() {
+			const request: { error: Error; onerror?: () => void } = { error: new Error('broken') };
+			queueMicrotask(() => request.onerror?.());
+			return request;
+		}
+	});
+	for (const database of [() => undefined, blocked, () => ({ open: blocked }), failing]) {
+		page(true, database);
+		expect(await readLastScreen()).toBeUndefined();
+		expect(await writeLastScreen('?launch')).toBeUndefined();
 	}
+});
+
+test('a database that does not answer is waited for only a moment', async () => {
+	page(true, () => ({ open: () => ({}) }));
+	const begun = performance.now();
+	expect(await readLastScreen(50)).toBeUndefined();
+	expect(performance.now() - begun).toBeLessThan(1_000);
 });
 
 const task = (id: string, event = false) => ({ task: { id, ...(event ? { event: {} } : {}) }, ...(event ? { event: {} } : {}) }) as unknown as AutomationTaskView;
