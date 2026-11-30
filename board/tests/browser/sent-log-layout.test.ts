@@ -18,7 +18,7 @@ let tab: Tab;
 const LONG = '為什麼在 PWA 應用程式打開 demo 頁面，然後再返回這個看板，頁面會被刷新一次，然後再回到剛剛訊息的位置？';
 const URL_TEXT = `https://example.com/${'a-very-long-path-without-any-break'.repeat(5)}`;
 const TYPED = `${LONG}\n第二行\n\n空一行之後\n${URL_TEXT}`;
-const MESSAGE = `${TYPED}\n\n附件：\n/tmp/lat-uploads/0123456789abcdef-a-file-with-a-rather-long-name-that-has-to-wrap-somewhere-${'x'.repeat(60)}.docx`;
+const MESSAGE = `${TYPED}\n\n附件：\n/home/someone/lat-uploads/0123456789abcdef-a-file-with-a-rather-long-name-that-has-to-wrap-somewhere-${'x'.repeat(60)}.docx`;
 
 const start = Date.now() - 60 * 60_000;
 const at = (minute: number) => new Date(start + minute * 60_000).toISOString();
