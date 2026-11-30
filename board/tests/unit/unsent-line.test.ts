@@ -30,6 +30,16 @@ test("a controller's: its full name first unless the draft names it, and the lin
 	}
 });
 
+test("a controller's: blank text alone is not added, and says that", () => {
+	for (const text of [' ', '\n', '　']) {
+		for (const draft of ['', ' ', '@grp-luna', '@luna ']) expect({ draft, text, ...own(draft, text) }).toEqual({ draft, text, reason: '只有空白，不能加' });
+		expect(own('草稿', text)).toHaveProperty('line');
+		// What else keeps it out is said first.
+		expect(own('@nova 你好', text)).toEqual({ reason: '要先改掉輸入列開頭的 @' });
+		expect(own('', text, [{ ...luna, status: 'closed' } as never, { ...nova, hcomName: 'grp-luna' }])).toEqual({ reason: '@grp-luna 現在是別人的名稱，不能加' });
+	}
+});
+
 test("a controller's: not where the draft names another, no one, or more than one", () => {
 	expect(own('@nova 你好', 'ls')).toHaveProperty('reason');
 	expect(own('@nobody 你好', 'ls')).toHaveProperty('reason');

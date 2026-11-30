@@ -21,7 +21,12 @@ export function unsentLine(draft: string, text: string, { controller, controller
 	if (!controller) return line.trimStart().startsWith('@') ? elsewhere : { line, names: null };
 	const names = draftNamed ? null : `@${controller.hcomName}`;
 	const whole = names ? `${names} ${line}` : line;
-	const parsed = parseCommand(whole, controllers, undefined, true);
-	if (parsed.ok && parsed.controller.id === controller.id) return { line: whole, names };
+	const arrives = (said: string) => {
+		const parsed = parseCommand(said, controllers, undefined, true);
+		return parsed.ok && parsed.controller.id === controller.id;
+	};
+	if (arrives(whole)) return { line: whole, names };
+	// With a word in it, it would.
+	if (!text.trim() && arrives(`${whole}x`)) return { reason: '只有空白，不能加' };
 	return draftNamed ? elsewhere : { reason: `${names} 現在是別人的名稱，不能加` };
 }
