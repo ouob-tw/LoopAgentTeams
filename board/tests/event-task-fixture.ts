@@ -3,11 +3,11 @@
 // and its minute check every 0.1 s, the fake hcom and Herdr, and processes looked up in a folder of
 // the test's own, never the host's /proc. Helpers propose and approve an event task, and read the
 // task, its runs, the launches and the pushes back.
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect } from 'bun:test';
-import { jsonLines, logged, sleep, type Fixture } from './harness.ts';
+import { jsonLines, logged, NODE, sleep, type Fixture } from './harness.ts';
 import { SoftPasskey } from './soft-passkey.ts';
 import { listed, parsed, submit, withAgents, type AgentDouble } from './task-proposal-fixture.ts';
 import type { AutomationRun, AutomationSnapshot, AutomationTaskView } from '../src/lib/board/automation.ts';
@@ -20,13 +20,20 @@ export const MINUTE = 60_000;
 let fixture: Fixture | undefined;
 /** The processes the board looks up: a folder of the test's own, never the host's /proc. */
 let proc = '';
-/** The test's board and process folder gone: each test file calls it after each test. */
+/** What the board types into a controller goes to the fake input command, logged here: the harness
+ *  sets none, and without one the board would run the host's own `hcom`. */
+let inject = '';
+/** The test's board and its folders gone: each test file calls it after each test. */
 export async function cleanupEventBoard() {
 	await fixture?.cleanup();
 	fixture = undefined;
 	if (proc) rmSync(proc, { recursive: true, force: true });
 	proc = '';
+	if (inject) rmSync(inject, { recursive: true, force: true });
+	inject = '';
 }
+/** Each call of the fake input command so far: its arguments. */
+export const injected = () => (existsSync(join(inject, 'inject-calls.jsonl')) ? (jsonLines(join(inject, 'inject-calls.jsonl')) as string[][]) : []);
 /** The test's own process folder. */
 export const procDir = () => proc;
 
@@ -43,12 +50,13 @@ export interface Board {
  *  device with the board passkey, and a work folder with the handoff's brief. */
 export async function setup(env: Record<string, string> = {}): Promise<Board> {
 	proc = mkdtempSync(join(tmpdir(), 'lat-board-event-proc-'));
+	inject = mkdtempSync(join(tmpdir(), 'lat-board-event-inject-'));
 	const { board, agents } = await withAgents(
 		[
 			{ name: 'ctrl', client: 'claude' },
 			{ name: 'luna', client: 'codex' }
 		],
-		{ clock: T0, env: { LAT_BOARD_PROC_ROOT: proc, LAT_BOARD_URL: ORIGIN, LAT_BOARD_TRUSTED_PROXIES: '127.0.0.1', TZ: 'UTC', LAT_BOARD_AUTOMATION_TICK_SECONDS: '0.1', LAT_BOARD_AUTOMATION_AGENT_POLL_SECONDS: '0.1', LAT_BOARD_LAUNCH_WAIT_SECONDS: '3', LAT_BOARD_HCOM_TIMEOUT_SECONDS: '3', ...env } },
+		{ clock: T0, env: { LAT_BOARD_PROC_ROOT: proc, LAT_BOARD_INJECT_COMMAND: JSON.stringify([NODE, join(import.meta.dir, 'fake-inject.mjs'), inject]), LAT_BOARD_URL: ORIGIN, LAT_BOARD_TRUSTED_PROXIES: '127.0.0.1', TZ: 'UTC', LAT_BOARD_AUTOMATION_TICK_SECONDS: '0.1', LAT_BOARD_AUTOMATION_AGENT_POLL_SECONDS: '0.1', LAT_BOARD_LAUNCH_WAIT_SECONDS: '3', LAT_BOARD_HCOM_TIMEOUT_SECONDS: '3', ...env } },
 		(started) => (fixture = started)
 	);
 	const [ctrl, luna] = agents;

@@ -7,53 +7,12 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
-import { jsonLines, logged, sleep, type Fixture } from '../harness.ts';
+import { logged, sleep } from '../harness.ts';
 import { asAgent, listed, parsed } from '../task-proposal-fixture.ts';
+import { away, closedOnce, ctrlClosed, ctrlListed, ctrlRunning, hcomCalls, pauseFile, pauseRecord, promptOf, resumes, resumeTask, seenInHerdr, sends } from '../event-away-fixture.ts';
 import { approved, call, cleanupEventBoard, eventually, handoffRuns, inState, MINUTE, pushes, setup, T0, touchAt, viewOf, type Board } from '../event-task-fixture.ts';
 
 afterEach(cleanupEventBoard);
-
-const pausedDir = (board: Fixture) => board.serverEnv().LAT_HCOM_PAUSED_DIR;
-const pauseFile = (board: Fixture) => join(pausedDir(board), 'session-ctrl.json');
-const pauseRecord = (board: Fixture) => (existsSync(pauseFile(board)) ? JSON.parse(readFileSync(pauseFile(board), 'utf8')) : null);
-const hcomCalls = (board: Fixture) => jsonLines(join(board.dir, 'hcom-calls.jsonl')) as { args: string[] }[];
-const resumes = (board: Fixture) => hcomCalls(board).filter((entry) => entry.args[0] === 'r');
-/** The board's sends to the controller; the 任務提案 result messages to it are not among them. */
-const sends = (board: Fixture) => ((existsSync(join(board.dir, 'hcom-send-calls.jsonl')) ? jsonLines(join(board.dir, 'hcom-send-calls.jsonl')) : []) as { args: string[]; text: string }[]).filter((entry) => entry.args.includes('--json'));
-const promptOf = (entry: { args: string[] }) => entry.args[entry.args.indexOf('--hcom-prompt') + 1];
-
-/** ctrl as hcom lists it on its link, in its Herdr pane. */
-const ctrlListed = (s: Board, overrides: Record<string, unknown> = {}) => listed(s.ctrl, { launch_context: { process_id: s.ctrl.processId, pane_id: 'wW:p-ctrl' }, ...overrides });
-
-/** ctrl running in a pane of the Work workspace, listed by hcom; `resumed` is what `hcom r` brings back. */
-function ctrlRunning(s: Board, extra: object = {}) {
-	const herdr = JSON.parse(readFileSync(join(s.board.dir, 'herdr.json'), 'utf8'));
-	herdr.tabs.push({ tab_id: 'wW:t-ctrl', label: 'ctrl', workspace_id: 'wW' });
-	herdr.panes.push({ pane_id: 'wW:p-ctrl', workspace_id: 'wW', cwd: s.ctrl.folder, tab_id: 'wW:t-ctrl' });
-	herdr.agents.push({ agent: 'claude', agent_status: 'idle', cwd: s.ctrl.folder, pane_id: 'wW:p-ctrl', tab_id: 'wW:t-ctrl', workspace_id: 'wW', agent_session: { value: 'session-ctrl' } });
-	writeFileSync(join(s.board.dir, 'herdr.json'), JSON.stringify(herdr));
-	s.board.setHcom({ agents: [ctrlListed(s), listed(s.luna)], resumed: ctrlListed(s, { launch_context: { process_id: s.ctrl.processId, pane_id: 'wW:p-back' } }), ...extra });
-}
-
-/** The fake hcom's plan with ctrl gone (closed) and `resumed` as the session it brings back. */
-function ctrlClosed(s: Board, extra: object = {}) {
-	s.board.setHcom({ agents: [listed(s.luna)], resumed: ctrlListed(s, { launch_context: { process_id: s.ctrl.processId, pane_id: 'wW:p-back' } }), ...extra });
-}
-
-const resumeTask = (s: Board, event: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
-	approved(s, event, { kind: undefined, agent: undefined, limitMinutes: undefined, handoff: 'resume', ...extra });
-
-/** The board's read has ctrl in Herdr, so it knows its pane and can close it. */
-const seenInHerdr = (s: Board) =>
-	eventually(async () => {
-		const read = await (await call(s.board, 'POST', '/api/refresh', { cookie: s.cookie })).json();
-		return read.agents?.some((agent: { id: string }) => agent.id === 'session-ctrl');
-	}, 'the board to see ctrl in Herdr');
-
-/** The board closed ctrl: after this the fake hcom's plan is the test's again (a kill rewrites it). */
-const closedOnce = (s: Board, count = 1) => eventually(async () => logged(s.board.serverOutput(), 'event_task_away_closed').length >= count, 'ctrl to be closed');
-
-const away = async (s: Board, task: string) => parsed(await asAgent(s.board, s.ctrl, ['--json', 'away', task]));
 
 test('暫停並關閉自己 closes the controller and leaves its LAT session, a 事件等待 record that refreshes keep and the roster text; on the event its session is resumed with the event message and the record goes; a later event while it runs is one HCOM message', async () => {
 	const s = await setup({ LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS: '0.2' });
@@ -88,8 +47,7 @@ test('暫停並關閉自己 closes the controller and leaves its LAT session, a 
 	board.list([board.bound('ctrl', 'grp-ctrl', { session_id: 'session-ctrl', workspace: s.ctrl.folder })]);
 	await call(board, 'POST', '/api/refresh', { cookie: s.cookie });
 	const roster = await eventually(async () => (await (await call(board, 'GET', '/api/board', { cookie: s.cookie })).json()).controllers?.find((entry: { id: string }) => entry.id === 'session-ctrl'), 'ctrl on the roster');
-	expect(roster).toMatchObject({ paused: true, eventWait: { taskId: task, taskName: '收 Log 後整理' } });
-	expect(roster.status).not.toBe('closed');
+	expect(roster).toMatchObject({ status: 'closed', running: false, paused: false, eventWait: { taskId: task, taskName: '收 Log 後整理' } });
 
 	// The event: the closed session resumed in its workspace with the event message.
 	ctrlClosed(s);
@@ -274,7 +232,8 @@ test('暫停並關閉自己 is refused while the board cannot place the controll
 	expect(pauseRecord(board)).toBeNull();
 
 	// Its link paused from the board (an ordinary record) and hcom no longer listing it: still running, so no `hcom r`.
-	writeFileSync(pauseFile(board), JSON.stringify({ session_id: 'session-ctrl', hcom_name: 'grp-ctrl', client: 'claude', pane: 'wW:p-ctrl', paused_at: new Date(T0).toISOString() }));
+	// Newer than any read's lists, so no read (one follows the away record's end) takes it for a pause that is over.
+	writeFileSync(pauseFile(board), JSON.stringify({ session_id: 'session-ctrl', hcom_name: 'grp-ctrl', client: 'claude', pane: 'wW:p-ctrl', paused_at: new Date(Date.now() + 60_000).toISOString() }));
 	expect(await away(s, second)).toMatchObject({ ok: false, error: 'other-wait' });
 	board.setHcom({ agents: [listed(s.luna)] });
 	writeFileSync(join(work, 'b.txt'), 'x');

@@ -112,6 +112,7 @@
 		{note}
 		listed={item.key === openKey ? listed : known.some((entry) => entry.key === item.key)}
 		recorded={board.snapshot.recordedKeys.includes(item.key)}
+		readOnReturn={board.snapshot.readOnReturnKeys.includes(item.key)}
 		handle={item.hcomName}
 		{translation}
 		onunread={(key) => board.mark(key, false)}
@@ -191,7 +192,7 @@
 {:else if item}
 	<p class="empty">找不到提出這題的原訊息。</p>
 	{#key item.key}
-		<ItemContent {item} {listed} recorded={board.snapshot.recordedKeys.includes(item.key)} onunread={(key) => board.mark(key, false)} />
+		<ItemContent {item} {listed} recorded={board.snapshot.recordedKeys.includes(item.key)} readOnReturn={board.snapshot.readOnReturnKeys.includes(item.key)} onunread={(key) => board.mark(key, false)} />
 	{/key}
 	<button class="context" onclick={() => oncontroller(controller.id)}>
 		{item.project} · <span title="@{item.hcomName}">@{lastSegment(item.hcomName)}</span>　看主控資訊 →

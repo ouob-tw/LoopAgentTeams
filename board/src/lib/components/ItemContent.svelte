@@ -4,6 +4,7 @@
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
 	import TestDenied from './TestDenied.svelte';
 	import { lastSegment } from '#lib/board/agents.ts';
+	import { READ_ON_RETURN_TEXT } from '#lib/board/event-tasks.ts';
 	import { ANSWER_STATE_TEXT, chosenIn } from '#lib/board/answers.ts';
 	import { answering, complete } from '#lib/board/answering.svelte.ts';
 	import { clock } from '#lib/board/clock.svelte.ts';
@@ -21,6 +22,7 @@
 		item: current,
 		listed,
 		recorded = false,
+		readOnReturn = false,
 		handle,
 		translation = null,
 		note,
@@ -33,6 +35,9 @@
 		listed: boolean;
 		/** The question left the inbox because its controller recorded the answer. */
 		recorded?: boolean;
+		/** Answered, and its controller reads the answer once it is back from its event task
+		 *  (`readOnReturnKeys`, never the item's own copy, which may be from before it was back). */
+		readOnReturn?: boolean;
 		/** The controller's name, shown before the time where the item stands among its messages. */
 		handle?: string;
 		/** A report's message translated, as Transcript has it: shown in place of the message. */
@@ -183,7 +188,9 @@
 		{@const question = item.question}
 		{@const single = question.kind === 'single'}
 		{@const choice = question.kind !== 'text'}
-		{#if recorded && !isAnswered(item)}
+		{#if readOnReturn}
+			<!-- Said under the answer. -->
+		{:else if recorded && !isAnswered(item)}
 			<p class="notice recorded" role="status">✓ {ANSWER_STATE_TEXT.recorded}：主控已記錄這一題的答覆。</p>
 		{:else if !listed}
 			<p class="notice" role="status">這一題已經不在待辦：主控已停用 LAT 或已關閉，或題目已被移除。不能再作答。</p>
@@ -309,6 +316,8 @@
 					<button class="primary" disabled={sending || !complete(question, draft) || testDevice.view !== null}>{sending ? '送出中…' : '送出答覆'}</button>
 				</div>
 			</form>
+		{:else if readOnReturn}
+			<p class="state">{READ_ON_RETURN_TEXT}。</p>
 		{:else if listed && !isAnswered(item)}
 			{#if item.notifyFailed || submitted?.notifyFailed}
 				<p class="state failed" role="alert">

@@ -12,17 +12,24 @@ import { startFixture, until, type Fixture } from '../harness.ts';
 import { CHROME, launchChrome, type Browser, type Tab } from '../browser.ts';
 
 // Where the page stands is set from the test (`__front`), and every notification it asks its
-// service worker to show is recorded (`__shown`) before it goes on to the real one.
+// service worker to show is recorded (`__shown`) before it goes on to the real one, whose outcome is
+// noted once it settles (`__outcomes`); the page gets the real one's own promise.
 const STAGE = `(() => {
 	window.__front = { visible: true, focus: true };
 	Object.defineProperty(Document.prototype, 'visibilityState', { configurable: true, get() { return window.__front.visible ? 'visible' : 'hidden'; } });
 	Document.prototype.hasFocus = function () { return window.__front.focus; };
 	window.__shown = [];
+	window.__outcomes = {};
 	if (!window.ServiceWorkerRegistration) return;
 	const show = ServiceWorkerRegistration.prototype.showNotification;
 	ServiceWorkerRegistration.prototype.showNotification = function (title, options) {
 		window.__shown.push({ title, body: options.body, tag: options.tag });
-		return show.call(this, title, options);
+		const result = show.call(this, title, options);
+		result.then(
+			() => { window.__outcomes[options.tag] = 'fulfilled'; },
+			(error) => { window.__outcomes[options.tag] = 'rejected: ' + error; }
+		);
+		return result;
 	};
 })()`;
 /** Ways a browser cannot notify, each run in a page of its own. */
@@ -107,6 +114,9 @@ test.skipIf(!CHROME)('in front: no notification, the panel opens; in the backgro
 		{ title: 'pd 請求 #5（讀取）等你核准', body: 'npm publish token：gh api user', tag: 'pd-5' },
 		{ title: 'pd 請求 #6（讀取）等你核准', body: 'deploy key：gh api user', tag: 'pd-6' }
 	]);
+	// Chrome may still be showing them: both calls have settled, neither refused, before its list is read.
+	await tab.until(`['pd-5', 'pd-6'].every((tag) => tag in window.__outcomes)`, 'both notifications settled');
+	expect(await tab.eval(`window.__outcomes`)).toEqual({ 'pd-5': 'fulfilled', 'pd-6': 'fulfilled' });
 	// Shown by the worker for real, as Chrome keeps them.
 	expect(await tab.eval(`navigator.serviceWorker.ready.then((r) => r.getNotifications()).then((list) => list.map((n) => n.tag).sort())`)).toEqual(['pd-5', 'pd-6']);
 

@@ -167,7 +167,7 @@ class Answering {
 				revision: request.revision,
 				answer: answerText(question, draft.select, text),
 				note: draft.note.trim(),
-				notifyFailed: body.notified !== true && !body.pendingListed,
+				notifyFailed: body.notified !== true && !body.pendingListed && !body.readOnReturn,
 				reason: body.reason,
 				logError: body.logError
 			};
