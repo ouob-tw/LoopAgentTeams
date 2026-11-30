@@ -3,8 +3,9 @@
 // come from CPA (CLIProxyAPI), which pools the Codex accounts: its management API lists them, and
 // asks ChatGPT for each one's usage with the token it holds, so the board sends CPA its management
 // key and nothing else, and no token ever reaches the board. Only the fields of board/quota.ts are
-// kept from either source: no key, token, host path or upstream text leaves this module, and
-// nothing here writes a log.
+// kept from either source, and a Codex turn answered 429 learns from CPA's list only whether every
+// account's quota is spent (`codexQuotaSpent`): no key, token, host path or upstream text leaves
+// this module, and nothing here writes a log.
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import type { QuotaAccount, QuotaGroup, QuotaSnapshot, QuotaState, QuotaWindow } from '../board/quota.ts';
@@ -145,34 +146,128 @@ interface CpaSettings {
 
 type Answer = { ok: true; status: number; body: unknown } | { ok: false };
 
-/** The Codex group from CPA. Keeps each account's last good usage, so a failed read shows it with
- *  its time; asks ChatGPT for an account at most every CODEX_USAGE_INTERVAL_MS. A key CPA refused
- *  is not sent again until the key file changes: five refusals in a row ban the host for 30 minutes. */
-export function createCodexQuotaReader(settings: CpaSettings, options: { now(): number; fetch?: typeof fetch }): () => Promise<QuotaGroup> {
-	const send = options.fetch ?? fetch;
-	const usage = new Map<string, UsageMemory>();
-	let refused: string | null = null;
-
-	async function ask(base: string, key: string, path: string, body?: unknown): Promise<Answer> {
+async function ask(base: string, key: string, path: string, body?: unknown): Promise<Answer> {
+	try {
+		const response = await fetch(base + path, {
+			method: body === undefined ? 'GET' : 'POST',
+			headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+			body: body === undefined ? undefined : JSON.stringify(body),
+			signal: AbortSignal.timeout(CPA_TIMEOUT_MS)
+		});
+		const raw = await response.text();
+		let parsed: unknown = null;
 		try {
-			const response = await send(base + path, {
-				method: body === undefined ? 'GET' : 'POST',
-				headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
-				body: body === undefined ? undefined : JSON.stringify(body),
-				signal: AbortSignal.timeout(CPA_TIMEOUT_MS)
-			});
-			const raw = await response.text();
-			let parsed: unknown = null;
-			try {
-				parsed = JSON.parse(raw);
-			} catch {
-				// Left null: only the status counts.
-			}
-			return { ok: true, status: response.status, body: parsed };
+			parsed = JSON.parse(raw);
 		} catch {
-			return { ok: false };
+			// Left null: only the status counts.
 		}
+		return { ok: true, status: response.status, body: parsed };
+	} catch {
+		return { ok: false };
 	}
+}
+
+/** What is kept for each CPA the board is set up with, by its settings object: the 額度 tab and the
+ *  turns that ask whether the quota is spent share it. */
+interface CpaMemory {
+	/** The hash of a key CPA refused; it is not sent again until the key file changes: five refusals
+	 *  in a row ban the host for 30 minutes. */
+	refused: string | null;
+	/** The credentials list being read. Whoever asks meanwhile gets that one, so reads side by side
+	 *  send a wrong key once. */
+	reading: Promise<Credentials> | null;
+}
+const cpaMemories = new WeakMap<CpaSettings, CpaMemory>();
+function cpaMemory(settings: CpaSettings): CpaMemory {
+	let memory = cpaMemories.get(settings);
+	if (!memory) cpaMemories.set(settings, (memory = { refused: null, reading: null }));
+	return memory;
+}
+
+/** CPA's credentials list, with what further requests need; or why it cannot be read. */
+type Credentials = { ok: true; base: string; key: string; keyHash: string; files: unknown[] } | { ok: false; reason: string };
+
+function readCredentials(settings: CpaSettings): Promise<Credentials> {
+	const memory = cpaMemory(settings);
+	return (memory.reading ??= fetchCredentials(settings, memory).finally(() => (memory.reading = null)));
+}
+
+async function fetchCredentials(settings: CpaSettings, memory: CpaMemory): Promise<Credentials> {
+	if (!settings.url || !settings.keyFile) return { ok: false, reason: CPA_REASONS.unset };
+	let key: string;
+	try {
+		key = (await readFile(settings.keyFile, 'utf8')).split('\n')[0].trim();
+	} catch {
+		return { ok: false, reason: CPA_REASONS.keyFile };
+	}
+	if (!key) return { ok: false, reason: CPA_REASONS.keyFile };
+	const keyHash = createHash('sha256').update(key).digest('hex');
+	if (memory.refused === keyHash) return { ok: false, reason: CPA_REASONS.rejected };
+	const base = settings.url.replace(/\/+$/, '');
+	const list = await ask(base, key, CREDENTIALS_PATH);
+	if (!list.ok) return { ok: false, reason: CPA_REASONS.unreachable };
+	if (list.status === 401) {
+		memory.refused = keyHash;
+		return { ok: false, reason: CPA_REASONS.rejected };
+	}
+	// Not counted toward CPA's ban: tried again at the next read.
+	if (list.status === 403) return { ok: false, reason: forbidden(list.body) };
+	if (list.status !== 200 || !isRecord(list.body) || !Array.isArray(list.body.files)) return { ok: false, reason: CPA_REASONS.garbled };
+	// Another request may have had this very key refused while the list was on its way: that stands.
+	if (memory.refused !== keyHash) memory.refused = null;
+	return { ok: true, base, key, keyHash, files: list.body.files };
+}
+
+const isCodex = (row: Json) => row.provider === 'codex' || row.type === 'codex';
+
+/** The cooldown reasons a spent account may have. Only the account's own `credential_quota` proves
+ *  it: CPA v8.1.2 gives a model `quota` for any plain 429 too, such as a short rate limit, and a
+ *  spent account always gets its own unless `model-level-cooling` is on for Codex
+ *  (ouob-tw/LoopAgentTeams-work#795). */
+const QUOTA_REASONS = new Set<unknown>(['credential_quota', 'quota']);
+
+/** Whether the list says this account is out of quota now, with no other reason keeping it from
+ *  serving the model. */
+function quotaCooling(row: Json, model: string, now: number): boolean {
+	const status = text(row.status)?.toLowerCase() ?? '';
+	// A spent account is listed as `error`. Any other state, or a login to redo, is a reason of its own.
+	if (row.disabled !== false || row.requires_sign_in !== false || !(status === 'error' || CPA_READY_STATUSES.has(status))) return false;
+	if (!Array.isArray(row.cooldowns)) return false;
+	let spent = false;
+	for (const cooldown of row.cooldowns) {
+		if (!isRecord(cooldown)) return false;
+		if (cooldown.scope === 'model') {
+			if (text(cooldown.model_key) === null) return false;
+			if (cooldown.model_key !== model) continue;
+		} else if (cooldown.scope !== 'credential') return false;
+		const until = time(cooldown.retry_at);
+		if (until === null) return false;
+		if (until <= now) continue;
+		if (!QUOTA_REASONS.has(cooldown.reason)) return false;
+		if (cooldown.scope === 'credential' && cooldown.reason === 'credential_quota') spent = true;
+	}
+	return spent;
+}
+
+/** Whether CPA says every Codex account in use is itself out of quota, so none can serve the model.
+ *  Anything short of that is no: CPA not set or unreadable, data that makes no sense, no account in
+ *  use, one that can serve it, one with only the model limited, or one cooling for another reason.
+ *  Asks CPA only for its list, never ChatGPT. */
+export async function codexQuotaSpent(settings: CpaSettings, model: string, now: () => number): Promise<boolean> {
+	const list = await readCredentials(settings);
+	if (!list.ok) return false;
+	const rows = list.files.filter(isRecord);
+	// A row that cannot be told from a Codex account may be one.
+	if (rows.length < list.files.length || rows.some((row) => text(row.provider) === null && text(row.type) === null)) return false;
+	const inUse = rows.filter((row) => isCodex(row) && cpaState(row).kind !== 'disabled');
+	return inUse.length > 0 && inUse.every((row) => quotaCooling(row, model, now()));
+}
+
+/** The Codex group from CPA. Keeps each account's last good usage, so a failed read shows it with
+ *  its time; asks ChatGPT for an account at most every CODEX_USAGE_INTERVAL_MS. */
+export function createCodexQuotaReader(settings: CpaSettings, options: { now(): number }): () => Promise<QuotaGroup> {
+	const usage = new Map<string, UsageMemory>();
+	const cpa = cpaMemory(settings);
 
 	/** One account's usage through CPA's api-call. CPA refusing the management request itself
 	 *  (401, 403) stops the group; 401 also marks the key refused. ChatGPT's own status is the
@@ -189,7 +284,7 @@ export function createCodexQuotaReader(settings: CpaSettings, options: { now(): 
 		});
 		if (!answer.ok) return { ok: false };
 		if (answer.status === 401) {
-			refused = keyHash;
+			cpa.refused = keyHash;
 			return { ok: false, refusal: CPA_REASONS.rejected };
 		}
 		if (answer.status === 403) return { ok: false, refusal: forbidden(answer.body) };
@@ -204,28 +299,10 @@ export function createCodexQuotaReader(settings: CpaSettings, options: { now(): 
 	}
 
 	return async function readCodex(): Promise<QuotaGroup> {
-		if (!settings.url || !settings.keyFile) return { ok: false, reason: CPA_REASONS.unset };
-		let key: string;
-		try {
-			key = (await readFile(settings.keyFile, 'utf8')).split('\n')[0].trim();
-		} catch {
-			return { ok: false, reason: CPA_REASONS.keyFile };
-		}
-		if (!key) return { ok: false, reason: CPA_REASONS.keyFile };
-		const keyHash = createHash('sha256').update(key).digest('hex');
-		if (refused === keyHash) return { ok: false, reason: CPA_REASONS.rejected };
-		const base = settings.url.replace(/\/+$/, '');
-		const list = await ask(base, key, CREDENTIALS_PATH);
-		if (!list.ok) return { ok: false, reason: CPA_REASONS.unreachable };
-		if (list.status === 401) {
-			refused = keyHash;
-			return { ok: false, reason: CPA_REASONS.rejected };
-		}
-		// Not counted toward CPA's ban: tried again at the next read.
-		if (list.status === 403) return { ok: false, reason: forbidden(list.body) };
-		if (list.status !== 200 || !isRecord(list.body) || !Array.isArray(list.body.files)) return { ok: false, reason: CPA_REASONS.garbled };
-		refused = null;
-		const rows = list.body.files.filter((row): row is Json => isRecord(row) && (row.provider === 'codex' || row.type === 'codex'));
+		const list = await readCredentials(settings);
+		if (!list.ok) return list;
+		const { base, key, keyHash } = list;
+		const rows = list.files.filter((row): row is Json => isRecord(row) && isCodex(row));
 		const now = options.now();
 		const accounts: QuotaAccount[] = [];
 		for (const row of rows) {

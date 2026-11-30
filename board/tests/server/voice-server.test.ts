@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { FAKE_CPA_SECRETS, spentAccount, startFakeCpa, type FakeCpa } from '../fake-cpa.ts';
 import { BUILD_DIR, NODE, startFixture, type Fixture } from '../harness.ts';
 
 const TOKEN = 'secret-asr-token-should-stay-on-server';
@@ -46,9 +47,12 @@ const transcript = (text: string) => () => Response.json({ object: 'transcriptio
 
 let fixture: Fixture;
 let cookie: string;
+let cpa: FakeCpa;
 
 beforeAll(async () => {
+	cpa = await startFakeCpa();
 	fixture = await startFixture({
+		cpa,
 		env: {
 			LAT_BOARD_ASR_URL: `http://127.0.0.1:${asr.port}/`,
 			LAT_BOARD_ASR_TOKEN: TOKEN,
@@ -61,6 +65,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await fixture.cleanup();
+	await cpa.close();
 	asr.stop(true);
 	rmSync(codexDir, { recursive: true, force: true });
 });
@@ -194,7 +199,7 @@ test('without a configured service, voice input says so', async () => {
 	}
 });
 
-// Last in the file: it leaves the board on Haiku for 30 minutes.
+// The last two in the file: each leaves the board on Haiku for 30 minutes.
 test('luna out of quota: Haiku tidies the speech, and no Codex failure notice comes back', async () => {
 	answer = transcript('嗯,那个,我想要请你帮我看一下,这个这个登录页面的问题');
 	codexPlan({ usageLimit: true });
@@ -208,4 +213,18 @@ test('luna out of quota: Haiku tidies the speech, and no Codex failure notice co
 	expect(codexCalls()).toHaveLength(1);
 	expect(fixture.serverOutput()).toContain('[voice] Haiku tidy failed: Haiku 沒有完成：API Error: 529 overloaded (exit 1)');
 	expect(fixture.serverOutput()).not.toContain('登錄頁面');
+});
+
+test('Codex stuck after CPA\'s 429 with every account out of quota: Haiku tidies before the timeout, with nothing of CPA sent or logged', async () => {
+	// Past the hold of the test before.
+	const now = Date.now() + 31 * 60_000;
+	fixture.setClock(now);
+	cpa.accounts = [spentAccount('a1', now + 60 * 60_000), spentAccount('b2', now + 41 * 60 * 60_000)];
+	answer = transcript('嗯,那个,我想要请你帮我看一下,这个这个登录页面的问题');
+	codexPlan({ reconnect: [429], hang: true });
+	writeFileSync(join(fixture.dir, 'claude.json'), JSON.stringify({ reply: '我想请你帮我看一下这个登录页面的问题。' }));
+	expect(await speak()).toEqual({ status: 200, body: { text: '我想請你幫我看一下這個登錄頁面的問題。', notice: null } });
+	expect(codexCalls()).toHaveLength(1);
+	expect(fixture.serverOutput()).toContain(`[luna-fallback] Codex usage limit at ${new Date(now).toISOString()}`);
+	for (const secret of [...FAKE_CPA_SECRETS, '@example.com', '登錄頁面']) expect(fixture.serverOutput()).not.toContain(secret);
 });

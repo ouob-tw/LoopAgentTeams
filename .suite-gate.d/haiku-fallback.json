@@ -7,6 +7,10 @@
     {
       "paths": ["board/src/lib/server/codex-turn.ts", "board/src/lib/server/translate.ts", "board/src/lib/server/voice.ts", "board/tests/fake-codex.mjs"],
       "tests": ["board/tests/unit/luna-fallback.test.ts"]
+    },
+    {
+      "paths": ["board/src/lib/server/quota.ts", "board/tests/fake-cpa.ts"],
+      "tests": ["board/tests/unit/luna-fallback.test.ts", "board/tests/server/translate-server.test.ts", "board/tests/server/voice-server.test.ts"]
     }
   ]
 }
