@@ -2,7 +2,8 @@
 // beside the first line only (time and state), and everything under it uses the row's whole width;
 // a sent text has no paragraph margins around it, here and in the 操作紀錄. Measured on phones and
 // a desktop, light and dark, with the default text and with the board's largest text on a system
-// font 1.3 times the usual. Fails when the host has no Chrome. LAT_BOARD_SHOTS names a folder for
+// font 1.3 times the usual. An attached file's icon keeps its size beside an unbroken name, there
+// and in the conversation. Fails when the host has no Chrome. LAT_BOARD_SHOTS names a folder for
 // frames of every look.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,7 +19,9 @@ let tab: Tab;
 const LONG = '為什麼在 PWA 應用程式打開 demo 頁面，然後再返回這個看板，頁面會被刷新一次，然後再回到剛剛訊息的位置？';
 const URL_TEXT = `https://example.com/${'a-very-long-path-without-any-break'.repeat(5)}`;
 const TYPED = `${LONG}\n第二行\n\n空一行之後\n${URL_TEXT}`;
-const MESSAGE = `${TYPED}\n\n附件：\n/home/someone/lat-uploads/0123456789abcdef-a-file-with-a-rather-long-name-that-has-to-wrap-somewhere-${'x'.repeat(60)}.docx`;
+/** A file no longer on the host, then one the board still has, its name unbroken. */
+const message = (present: string) =>
+	`${TYPED}\n\n附件：\n/home/someone/lat-uploads/0123456789abcdef-a-file-with-a-rather-long-name-that-has-to-wrap-somewhere-${'x'.repeat(60)}.docx\n${present}`;
 
 const start = Date.now() - 60 * 60_000;
 const at = (minute: number) => new Date(start + minute * 60_000).toISOString();
@@ -40,8 +43,12 @@ beforeAll(async () => {
 			tabs: [{ tab_id: 'wA:t1', workspace_id: 'wA', label: '主控' }]
 		})
 	);
+	const present = join(fixture.dir, 'uploads', `0123456789abcdef-${'x'.repeat(80)}.docx`);
+	mkdirSync(join(fixture.dir, 'uploads'), { recursive: true });
+	writeFileSync(present, 'fixture');
+	const MESSAGE = message(present);
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
-	writeFileSync(join(fixture.dir, 'transcripts', 's-lead.jsonl'), JSON.stringify({ kind: 'user', time: at(0), text: '請開始。' }) + '\n');
+	writeFileSync(join(fixture.dir, 'transcripts', 's-lead.jsonl'), JSON.stringify({ kind: 'user', time: at(0), text: MESSAGE }) + '\n');
 	const base = { controllerId: 's-lead', hcomName: 'lead' };
 	const action = { agentId: 's-lead', name: 'lead', route: 'hcom', pane: null, ok: true, error: null };
 	const entries = [
@@ -78,7 +85,7 @@ async function visit(width: number, scheme: 'light' | 'dark', largest: boolean) 
 	if (largest) await tab.send('Page.setFontSizes', { fontSizes: { standard: 21 } });
 	await tab.navigate(`${fixture.url}/?agent=s-lead`);
 	await tab.until(`(document.querySelector('#tab-sent')?.click(), document.querySelectorAll('#panel-sent li[data-entry]').length === 5)`, 'the sent log');
-	await tab.until(`!!document.querySelector('#panel-sent .attached .file, #panel-sent .attached .gone')`, 'the attachments');
+	await tab.until(`!!document.querySelector('#panel-sent .attached .file') && !!document.querySelector('#panel-sent .attached .gone')`, 'the attachments');
 }
 
 type Row = {
@@ -120,6 +127,17 @@ const rows = (panel: string) =>
 	})`);
 
 const FITS = `document.documentElement.scrollWidth <= window.innerWidth`;
+
+/** Each attached file's icon in `panel`: how far its size is from the 1.1em it is drawn at, and its
+ *  place: at the link's left, the name to its right, the link inside its list. */
+const icons = (panel: string) =>
+	tab.eval<{ off: number; placed: boolean }[]>(`[...document.querySelectorAll('${panel} .attached .file > svg')].map((icon) => {
+		const link = icon.parentElement, i = icon.getBoundingClientRect(), l = link.getBoundingClientRect(), list = link.closest('.attached').getBoundingClientRect();
+		const name = document.createRange();
+		name.selectNodeContents(link.lastChild);
+		const size = 1.1 * parseFloat(getComputedStyle(link).fontSize);
+		return { off: Math.max(Math.abs(i.width - size), Math.abs(i.height - size)), placed: Math.abs(i.left - l.left) <= 0.5 && [...name.getClientRects()].every((r) => r.left >= i.right) && l.left >= list.left - 0.5 && l.right <= list.right + 0.5 };
+	})`);
 
 /** What every row of either log holds to. */
 function plain(row: Row) {
@@ -165,6 +183,8 @@ for (const width of [360, 390, 1280]) {
 				await tab.eval(`(() => { const row = document.querySelector('#panel-sent li[data-entry="sent"]'); row.style.scrollMarginTop = '220px'; row.scrollIntoView({ block: 'start' }); })()`);
 				await shot(tab, `${frame}-sent`);
 
+				const sentIcons = await icons('#panel-sent');
+
 				await tab.eval(`document.querySelector('#tab-log').click()`);
 				await tab.until(`!!document.querySelector('#panel-log:not([hidden]) li p.text')`, 'the action log');
 				const actions = await rows('#panel-log');
@@ -175,6 +195,16 @@ for (const width of [360, 390, 1280]) {
 				}
 				expect(await tab.eval(FITS)).toBe(true);
 				await shot(tab, `${frame}-actions`);
+				const logIcons = await icons('#panel-log');
+
+				await tab.eval(`document.querySelector('#tab-transcript').click()`);
+				await tab.until(`!!document.querySelector('#panel-transcript li.said .attached .file')`, 'the attachment in the conversation');
+				await tab.eval(`document.querySelector('#panel-transcript li.said .attached').scrollIntoView({ block: 'center' })`);
+				await shot(tab, `${frame}-transcript`);
+				expect(await tab.eval(FITS)).toBe(true);
+				for (const [panel, found] of [['sent', sentIcons], ['log', logIcons], ['transcript', await icons('#panel-transcript')]] as const) {
+					expect({ panel, icons: found.map((icon) => ({ full: icon.off <= 0.5, placed: icon.placed })) }).toEqual({ panel, icons: [{ full: true, placed: true }] });
+				}
 				expect(tab.errors).toEqual([]);
 			}, 60_000);
 		}

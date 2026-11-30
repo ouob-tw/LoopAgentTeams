@@ -24,7 +24,8 @@
     {
       "paths": [
         "board/src/lib/components/SentText.svelte",
-        "board/src/lib/components/AgentLog.svelte"
+        "board/src/lib/components/AgentLog.svelte",
+        "board/src/lib/components/AttachmentList.svelte"
       ],
       "tests": [
         "board/tests/browser/sent-log-layout.test.ts"
