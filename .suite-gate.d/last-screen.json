@@ -1,0 +1,27 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/board/last-screen.ts",
+        "board/src/lib/board/navigation.ts",
+        "board/src/lib/board/navigation.svelte.ts",
+        "board/src/lib/board/prefs.ts",
+        "board/src/lib/board/link-open.ts",
+        "board/src/app.html",
+        "board/src/app.css",
+        "board/src/routes/+page.svelte",
+        "board/tests/unit/last-screen.test.ts",
+        "board/tests/browser/last-screen-page.test.ts"
+      ],
+      "tests": [
+        "board/tests/unit/last-screen.test.ts",
+        "board/tests/unit/navigation-engine.test.ts",
+        "board/tests/browser/last-screen-page.test.ts",
+        "board/tests/browser/back-navigation.test.ts",
+        "board/tests/browser/link-open-app.test.ts",
+        "board/tests/browser/link-open-place.test.ts",
+        "board/tests/browser/outside-open.test.ts"
+      ]
+    }
+  ]
+}

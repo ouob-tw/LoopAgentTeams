@@ -45,6 +45,9 @@ export const AGENT_DRAFTS_KEY = 'lat-board-agent-drafts';
 /** Which list the middle column shows: the inbox, or the Herdr 分頁. */
 export const MIDDLE_TAB_KEY = 'lat-board-middle-tab';
 
+/** The screen and list last shown in the installed app; see last-screen.ts. */
+export const LAST_SCREEN_KEY = 'lat-board-last-screen';
+
 /** How an opened ticket draws its stage times: one line per segment, or three lanes. */
 export const STAGE_VIEW_KEY = 'lat-board-stage-view';
 
