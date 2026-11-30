@@ -7,6 +7,7 @@
 // checked with real agents by hand. Nothing here touches a real agent.
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
@@ -17,8 +18,10 @@ let fixture: Fixture;
 let cookie: string;
 const OWN_PANE = 'wA:p-board';
 
-const SESSION = '00000000-0000-4000-8000-000000000776';
-const PANE = 'wA:p1';
+// Each run's own: the board looks on the whole host for a client of this session or pane, so one
+// another run started must not count as this run's.
+const SESSION = randomUUID();
+const PANE = `wA:p1${process.pid}`;
 const HOLD = `${PANE}-split`;
 const SHELL = 4242;
 const NAME = 'lat-clio';
