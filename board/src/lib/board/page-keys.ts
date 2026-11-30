@@ -170,10 +170,10 @@ function linesIn(box: HTMLElement, from: number, to: number): Line[] {
 	return [...lines, ...[...text.values()].flatMap(lineBoxes)];
 }
 
-/** A box being scrolled for a press: by `left` pixels more from `since`, of which it has moved
- *  `done`. `at` is where the last frame left it; `anchor` something it showed then, `held` that far
- *  down its content. */
-type Glide = { box: HTMLElement; left: number; since: number; done: number; at: number; anchor: Element | null; held: number };
+/** A box being scrolled for a press: from `start`, by `left` pixels more from `since`; `wrote` is
+ *  how far these frames have scrolled it. `anchor` is something it showed at the press: `held` that
+ *  far down its content then, and `seen` that far down its visible part. */
+type Glide = { box: HTMLElement; start: number; left: number; since: number; wrote: number; anchor: Element | null; held: number; seen: number; ending: boolean };
 
 /** Where to look for something the box shows, as shares of its width and height: the middle first,
  *  as the reading-place keeper does. */
@@ -193,8 +193,12 @@ function shownIn(box: HTMLElement): Element | null {
 	return null;
 }
 
-/** How far down the box's content the element is. */
-const downContent = (box: HTMLElement, element: Element) => element.getBoundingClientRect().top - (box === page() ? 0 : box.getBoundingClientRect().top) + box.scrollTop;
+/** How far down the box's visible part the element is, and how far down its content. */
+const downSight = (box: HTMLElement, element: Element) => element.getBoundingClientRect().top - (box === page() ? 0 : box.getBoundingClientRect().top);
+const downContent = (box: HTMLElement, element: Element) => downSight(box, element) + box.scrollTop;
+/** How far the box still has to scroll to have moved what it shows by the whole press: by where its
+ *  anchor shows, whatever has scrolled or changed it meanwhile; without one, by what was written. */
+const stillToGo = ({ box, left, wrote, anchor, seen }: Glide) => (anchor?.isConnected ? downSight(box, anchor) - (seen - left) : left - wrote);
 
 /** Scroll the paging keys' presses where something covers an edge; returns what stops it. A 終端分頁
  *  (`.screen-open`) is left to the browser. */
@@ -209,35 +213,34 @@ export function pageUnderCovers(): () => void {
 		cancelAnimationFrame(frame);
 		under = null;
 	};
-	/** Whether the box is where the press left it, or has moved only as far as what it showed moved
-	 *  within the content: kept in place while something above it changed. Anything else is another
-	 *  scroll, such as a jump, which the press gives way to. */
-	const stillOurs = ({ box, at, anchor, held }: Glide) => {
-		const moved = box.scrollTop - at;
-		if (Math.abs(moved) <= 1.5) return true;
-		return !!anchor?.isConnected && Math.abs(moved - (downContent(box, anchor) - held)) <= 1.5;
+	/** Whether the box is where these frames brought it, or off by no more than what changed it can
+	 *  account for: what it showed having moved within the content, which the browser or the reading
+	 *  place's keeper makes up for, undoing a frame's own scrolling too and perhaps a frame later.
+	 *  Anything else is another scroll, such as a jump, which the press gives way to. */
+	const stillOurs = ({ box, start, wrote, anchor, held }: Glide) => {
+		const others = box.scrollTop - start - wrote;
+		if (Math.abs(others) <= 1.5) return true;
+		if (!anchor?.isConnected) return false;
+		const shifted = downContent(box, anchor) - held;
+		if (Math.abs(shifted) <= 1.5) return false;
+		return others >= Math.min(0, shifted) + Math.min(0, -wrote) - 1.5 && others <= Math.max(0, shifted) + Math.max(0, -wrote) + 1.5;
 	};
-	/** Take note of where the box is now, and of something it shows. */
-	const note = (glide: Glide) => {
-		glide.anchor = shownIn(glide.box);
-		glide.held = glide.anchor ? downContent(glide.box, glide.anchor) : 0;
-		glide.at = glide.box.scrollTop;
-	};
-	/** Move on by this frame's share. Each step is counted from where the box is, so what moves it to
-	 *  keep content in place meanwhile does not shorten or lengthen the press over that content. */
+	/** Move on to this frame's share of the press. After the last, one more frame puts right what
+	 *  changed the box behind it. */
 	const glide = (now: number) => {
 		if (!under) return;
 		if (!stillOurs(under)) return stop();
 		const share = matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : Math.min(1, Math.max(0, now - under.since) / GLIDE_MS);
-		// Fast at first, easing into place.
-		const due = share === 1 ? under.left : Math.round(under.left * (1 - (1 - share) ** 2));
+		// Fast at first, easing into place: what is to remain after this frame.
+		const remain = Math.round(under.left * (1 - share) ** 2);
 		const before = under.box.scrollTop;
-		under.box.scrollTo({ top: before + due - under.done, behavior: 'instant' });
-		// What the box really moved, so that its rounding to the screen's pixels does not add up.
-		under.done += under.box.scrollTop - before;
-		note(under);
-		if (share === 1) under = null;
-		else frame = requestAnimationFrame(glide);
+		under.box.scrollTo({ top: before + stillToGo(under) - remain, behavior: 'instant' });
+		under.wrote += under.box.scrollTop - before;
+		if (under.ending) under = null;
+		else {
+			under.ending = share === 1;
+			frame = requestAnimationFrame(glide);
+		}
 	};
 
 	const press = (event: KeyboardEvent) => {
@@ -246,7 +249,7 @@ export function pageUnderCovers(): () => void {
 		if (!direction && /^(Home|End|Arrow(Up|Down))$/.test(event.key)) stop();
 		if (!direction || document.querySelector('.screen-open')) return;
 		if (under && !stillOurs(under)) stop();
-		const place: Place = (box) => box.scrollTop + (under?.box === box ? under.left - under.done : 0);
+		const place: Place = (box) => box.scrollTop + (under?.box === box ? stillToGo(under) : 0);
 		const focused = document.activeElement;
 		const focus = focused && focused !== document.body && focused !== page() ? focused : null;
 		const start = focus ?? pressed.find((element) => element.isConnected) ?? null;
@@ -268,8 +271,8 @@ export function pageUnderCovers(): () => void {
 		const to = Math.min(Math.max(from + (direction === 'down' ? whole : -whole), 0), box.scrollHeight - box.clientHeight);
 		event.preventDefault();
 		stop();
-		under = { box, left: to - box.scrollTop, since: performance.now(), done: 0, at: box.scrollTop, anchor: null, held: 0 };
-		note(under);
+		const anchor = shownIn(box);
+		under = { box, start: box.scrollTop, left: to - box.scrollTop, since: performance.now(), wrote: 0, anchor, held: anchor ? downContent(box, anchor) : 0, seen: anchor ? downSight(box, anchor) : 0, ending: false };
 		if (matchMedia('(prefers-reduced-motion: reduce)').matches) glide(under.since);
 		else frame = requestAnimationFrame(glide);
 	};
