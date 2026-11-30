@@ -237,6 +237,78 @@ test.skipIf(!CHROME)('a badge set in a line is part of that line, kept whole wit
 	await evaluate(`localStorage.clear()`);
 });
 
+test.skipIf(!CHROME)('content arriving above during a press, which the reading place makes up for, leaves the press its whole length', async () => {
+	await visit(390, 844);
+	// The conversation's cards come and go above what is read while the press scrolls.
+	for (const key of ['PageDown', 'PageUp'] as const) {
+		const start = async () => {
+			await evaluate(`(() => { document.querySelectorAll('.arrived').forEach((card) => card.remove()); document.activeElement.blur(); scrollTo(0, 2500); })()`);
+			await settle();
+			return evaluate<number>(`(() => { window.mark = [...document.querySelectorAll('.history li')].find((card) => card.getBoundingClientRect().bottom > 300); return mark.getBoundingClientRect().top; })()`);
+		};
+		const over = async (from: number) => (from - (await evaluate<number>('mark.getBoundingClientRect().top'))) * (key === 'PageDown' ? 1 : -1);
+		const undisturbed = await start();
+		await press(key);
+		const whole = await over(undisturbed);
+		expect(whole).toBeGreaterThan(300);
+		for (const after of [20, 70]) {
+			const from = await start();
+			await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', ...KEYS[key] });
+			await tab.send('Input.dispatchKeyEvent', { type: 'keyUp', ...KEYS[key] });
+			await sleep(after);
+			await evaluate(`(() => { const card = document.createElement('li'); card.className = 'arrived'; card.style.height = '400px'; card.textContent = '新訊息'; document.querySelector('.history ol').prepend(card); })()`);
+			await settle();
+			expect({ key, after, off: Math.abs((await over(from)) - whole) <= 2 ? 0 : (await over(from)) - whole }).toEqual({ key, after, off: 0 });
+		}
+	}
+});
+
+test.skipIf(!CHROME)('a card that is one button is read line by line; a control with no text is a whole', async () => {
+	await visit(390, 844);
+	const covered = await evaluate<number>(`document.querySelector('.detail .topbar').getBoundingClientRect().bottom + document.querySelector('.dock').getBoundingClientRect().height`);
+	await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: Math.ceil(covered) + 300, deviceScaleFactor: 1, mobile: true });
+	const distances: number[] = [];
+	for (const withText of [true, false]) {
+		// A tall button reaching under the command line from just below the middle of what is in sight.
+		await evaluate(`(() => {
+			document.getElementById('card')?.remove();
+			document.activeElement.blur();
+			const card = document.createElement('button');
+			card.id = 'card';
+			card.style.cssText = 'display:block;width:100%;height:150px;padding:0;border:0;line-height:30px;text-align:left;vertical-align:top';
+			card.innerHTML = ${withText} ? '<div>一</div><div>二</div><div>三</div><div>四</div><div>五</div>' : '';
+			document.querySelectorAll('.history li')[12].append(card);
+			scrollTo(0, 1500);
+			const top = document.querySelector('.detail .topbar').getBoundingClientRect().bottom;
+			scrollBy(0, card.getBoundingClientRect().top - top - 200);
+		})()`);
+		await settle();
+		const at = await evaluate<number>('scrollY');
+		await press('PageDown');
+		const moved = (await evaluate<number>('scrollY')) - at;
+		distances.push(moved);
+	}
+	// With text, the lines wholly in sight reach 290 px down and the last of them is kept; without, the
+	// press goes no further than where the button starts, 200 px down.
+	expect(distances[0]).toBeGreaterThan(230);
+	expect(distances[1]).toBeLessThanOrEqual(201);
+	await evaluate(`localStorage.clear()`);
+});
+
+test.skipIf(!CHROME)('a jump during a press takes the page where it goes, and the press gives way', async () => {
+	await visit(390, 844);
+	for (const [key, after] of [['PageDown', 20], ['PageUp', 70]] as const) {
+		await evaluate(`(() => { document.activeElement.blur(); scrollTo(0, 2500); })()`);
+		await settle();
+		await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', ...KEYS[key] });
+		await tab.send('Input.dispatchKeyEvent', { type: 'keyUp', ...KEYS[key] });
+		await sleep(after);
+		const placed = await evaluate<number>(`(() => { const card = document.querySelectorAll('.history li')[20]; card.scrollIntoView({ block: 'start' }); return card.getBoundingClientRect().top; })()`);
+		await settle();
+		expect(Math.abs((await evaluate<number>(`document.querySelectorAll('.history li')[20].getBoundingClientRect().top`)) - placed)).toBeLessThanOrEqual(1);
+	}
+});
+
 test.skipIf(!CHROME)('a press back before the page has moved goes back from where the first was going', async () => {
 	await visit(390, 844);
 	await evaluate(`document.activeElement.blur(); scrollTo(0, 0)`);
@@ -369,7 +441,9 @@ test.skipIf(!CHROME)('wide: the conversation pages as before, and the folded rai
 		const down = key === 'PageDown' || key === 'Space';
 		const edge = down ? before.full.at(-1)! : before.full[0];
 		expect({ key, edge, kept: after.full.includes(edge) }).toEqual({ key, edge, kept: true });
-		expect((after.at - before.at) * (down ? 1 : -1)).toBeGreaterThan(before.seen * 0.7);
+		// Marks with no text are no lines: half of what is in sight, or less up to the next one.
+		expect((after.at - before.at) * (down ? 1 : -1)).toBeGreaterThan(before.seen * 0.3);
+		expect((after.at - before.at) * (down ? 1 : -1)).toBeLessThanOrEqual(before.seen);
 	}
 	await evaluate(`localStorage.clear()`);
 	expect(tab.errors).toEqual([]);

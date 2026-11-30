@@ -4,8 +4,7 @@
 // scrolls under one without holding it (the copy shown while a report is found) is marked
 // `data-covered`. A press that would page a box with a covered edge is scrolled here, by how much
 // of it is in sight and what is read there (`page-step.ts`); every other press stays the browser's,
-// as does one whose box cannot be told (#794). A control that is read as one line though it holds no
-// text, as a mark on the folded rail, is marked `data-line`.
+// as does one whose box cannot be told (#794).
 import { lineBoxes, pageStep, type Line } from './page-step.ts';
 
 /** What takes Space for itself: boxes typed in, and controls it presses or opens. */
@@ -16,8 +15,30 @@ const TAKES_PAGES = 'select, video, audio, input[type="range"], input[type="date
 const LINE_BOXES = 'input:not([type]), input[type="text"], input[type="search"], input[type="password"], input[type="email"], input[type="tel"], input[type="url"], input[type="number"]';
 /** Windows over the page: which box the browser would page from inside one is left to it. */
 const WINDOWS = 'dialog, [popover], [role="dialog"], [role="menu"], [role="listbox"]';
-/** What does not break. */
-const WHOLE = 'img, svg, canvas, video, input, textarea, select, button';
+/** Pictures and form boxes: each is seen as a whole, never read in parts. */
+const WHOLE = 'img, svg, canvas, video, input, textarea, select';
+/** Controls: one whose text shows is read by its lines; one with none, as an icon alone, is a whole. */
+const CONTROLS = 'button, [role="button"]';
+
+/** Whether any text of the element's own shows in it. */
+function showsText(element: Element): boolean {
+	const texts = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+	const range = document.createRange();
+	for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+		const parent = node.parentElement;
+		if (!node.textContent?.trim() || !parent || parent.closest('svg') || !parent.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+		range.selectNodeContents(node);
+		// Text kept for screen readers alone takes a pixel.
+		if (parent.getBoundingClientRect().width !== 1 && [...range.getClientRects()].some((rect) => rect.width > 1)) return true;
+	}
+	return false;
+}
+
+/** Whether an element holding nothing is itself something seen, such as a status dot. */
+function paintsAlone(element: Element, style: CSSStyleDeclaration): boolean {
+	if (element.childElementCount || element.textContent?.trim()) return false;
+	return style.backgroundImage !== 'none' || !/^(transparent|rgba\(.*, 0\))$/.test(style.backgroundColor) || parseFloat(style.borderTopWidth) + parseFloat(style.borderLeftWidth) > 0;
+}
 /** How long a press takes to scroll, about as Chrome's own paging does. */
 const GLIDE_MS = 160;
 
@@ -122,7 +143,8 @@ function within(inner: DOMRect, outer: DOMRect | null): DOMRect {
 }
 
 /** What is read in `box` between `from` and `to` on screen: its line boxes, and what does not
- *  break. What a box inside it cuts off is not read. */
+ *  break (pictures, form boxes, dots, controls with no text), which text in a control is not. What a
+ *  box inside it cuts off is not read. */
 function linesIn(box: HTMLElement, from: number, to: number): Line[] {
 	const lines: Line[] = [];
 	/** Parts of text, by the block whose lines they are: those of blocks side by side, as a table's
@@ -142,7 +164,8 @@ function linesIn(box: HTMLElement, from: number, to: number): Line[] {
 				for (const rect of range.getClientRects()) add(rect, partsOf(block), clip);
 			} else if (child instanceof Element && !child.matches('[data-covers]')) {
 				// No box of its own (`display: contents`): what it holds still shows.
-				const { display, overflowY } = getComputedStyle(child);
+				const style = getComputedStyle(child);
+				const { display, overflowY } = style;
 				if (display === 'contents') walk(child, clip, block);
 				if (!child.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
 				const rect = child.getBoundingClientRect();
@@ -151,16 +174,21 @@ function linesIn(box: HTMLElement, from: number, to: number): Line[] {
 				// Fixed over the page, it does not scroll with it.
 				if (getComputedStyle(child).position === 'fixed') continue;
 				const own = display === 'inline' ? block : child;
-				// A line by itself, never part of another's.
-				if (child.matches('[data-line]')) add(rect, partsOf(child), clip);
-				else if (child.matches(WHOLE)) add(rect, lines, clip);
-				// A drawing's and a box's own text are not lines of the page.
-				if (!child.matches('svg, textarea, select, [data-line]')) walk(child, overflowY === 'visible' ? clip : within(rect, clip), own);
-				// A box set in a line, such as a badge, holding one line of its own is part of that line.
-				const set = own === child && display.startsWith('inline') ? text.get(child) : undefined;
-				if (set && lineBoxes(set).length === 1) {
+				// A drawing's and a form box's own text are not lines of the page.
+				if (child.matches(WHOLE) || paintsAlone(child, style)) {
+					add(rect, lines, clip);
+					continue;
+				}
+				if (child.matches(CONTROLS) && !showsText(child)) add(rect, lines, clip);
+				walk(child, overflowY === 'visible' ? clip : within(rect, clip), own);
+				// A box set in a line, such as a badge, holding one line of its own, however deep its text
+				// lies, is part of that line.
+				if (own !== child || !display.startsWith('inline')) continue;
+				const inside = [...text.keys()].filter((key) => child.contains(key));
+				const set = inside.flatMap((key) => text.get(key)!);
+				if (set.length && lineBoxes(set).length === 1 && rect.height < 2 * Math.max(...set.map((part) => part.bottom - part.top))) {
+					inside.forEach((key) => text.delete(key));
 					partsOf(block).push(...set);
-					text.delete(child);
 				}
 			}
 		}
@@ -170,35 +198,55 @@ function linesIn(box: HTMLElement, from: number, to: number): Line[] {
 	return [...lines, ...[...text.values()].flatMap(lineBoxes)];
 }
 
+/** Whether a press is scrolling now: what keeps the reading place waits meanwhile, so that it does
+ *  not undo the press as the content changes. */
+export const paging = { under: false };
+/** Something the box showed at a press: `held` that far down its content then, and `seen` that far
+ *  down its visible part. */
+type Anchor = { element: Element; held: number; seen: number };
 /** A box being scrolled for a press: from `start`, by `left` pixels more from `since`; `wrote` is
- *  how far these frames have scrolled it. `anchor` is something it showed at the press: `held` that
- *  far down its content then, and `seen` that far down its visible part. */
-type Glide = { box: HTMLElement; start: number; left: number; since: number; wrote: number; anchor: Element | null; held: number; seen: number; ending: boolean };
+ *  how far these frames have scrolled it, `others` how far anything else has, as last accepted.
+ *  `anchors` are two things it showed at the press, which tell what its content has done since, or
+ *  none where it showed no two. */
+type Glide = { box: HTMLElement; start: number; left: number; since: number; wrote: number; others: number; anchors: Anchor[]; ending: boolean };
 
 /** Where to look for something the box shows, as shares of its width and height: the middle first,
  *  as the reading-place keeper does. */
 const LOOKS = [0.5, 0.35, 0.65, 0.2, 0.8].flatMap((down) => [0.5, 0.15].map((across) => ({ across, down })));
 
-/** Something of the box's content on screen that moves as its content does: an element with text of
- *  its own, not a box around others, which stays put as they grow, nor anything fixed or stuck. */
-function shownIn(box: HTMLElement): Element | null {
+/** Two things of the box's content on screen that move as its content does: elements with text of
+ *  their own, not boxes around others, which stay put as those grow, nor anything fixed or stuck. */
+function shownIn(box: HTMLElement): Element[] {
 	const rect = box === page() ? { left: 0, width: window.innerWidth, top: 0, height: window.innerHeight } : box.getBoundingClientRect();
+	const shown: Element[] = [];
 	for (const { across, down } of LOOKS) {
 		const found = document.elementFromPoint(rect.left + rect.width * across, rect.top + rect.height * down);
 		if (!found || found === box || !box.contains(found) || ![...found.childNodes].some((node) => node instanceof Text && node.data.trim())) continue;
+		if (shown.some((other) => other.contains(found) || found.contains(other))) continue;
 		let stays = false;
-		for (let at: Element | null = found; at && at !== box && !stays; at = at.parentElement) stays = /fixed|sticky/.test(getComputedStyle(at).position);
-		if (!stays) return found;
+		// Nor anything in a box of its own that scrolls: that box's scrolling moves it too.
+		for (let at: Element | null = found; at && at !== box && !stays; at = at.parentElement) stays = /fixed|sticky/.test(getComputedStyle(at).position) || (at !== document.body && at !== page() && scrolls(at));
+		if (!stays && shown.push(found) === 2) return shown;
 	}
-	return null;
+	return [];
 }
 
 /** How far down the box's visible part the element is, and how far down its content. */
 const downSight = (box: HTMLElement, element: Element) => element.getBoundingClientRect().top - (box === page() ? 0 : box.getBoundingClientRect().top);
 const downContent = (box: HTMLElement, element: Element) => downSight(box, element) + box.scrollTop;
+/** How far the content has moved under the anchors since the press, or null where they no longer
+ *  tell: one gone or no longer drawn, or the two moved differently, as when one alone is moved. */
+function shiftOf({ box, anchors }: Glide): number | null {
+	if (!anchors.every(({ element }) => shows(element))) return null;
+	const [first, second] = anchors.map(({ element, held }) => downContent(box, element) - held);
+	return Math.abs(first - second) <= 1.5 ? first : null;
+}
 /** How far the box still has to scroll to have moved what it shows by the whole press: by where its
- *  anchor shows, whatever has scrolled or changed it meanwhile; without one, by what was written. */
-const stillToGo = ({ box, left, wrote, anchor, seen }: Glide) => (anchor?.isConnected ? downSight(box, anchor) - (seen - left) : left - wrote);
+ *  first anchor shows, whatever has scrolled or changed it meanwhile; without one, by what was
+ *  written. */
+const stillToGo = ({ box, left, wrote, anchors }: Glide) => (anchors.length ? downSight(box, anchors[0].element) - (anchors[0].seen - left) : left - wrote);
+/** Whether the element is still on the page and drawn. */
+const shows = (element: Element) => element.isConnected && element.getClientRects().length > 0;
 
 /** Scroll the paging keys' presses where something covers an edge; returns what stops it. A 終端分頁
  *  (`.screen-open`) is left to the browser. */
@@ -212,18 +260,19 @@ export function pageUnderCovers(): () => void {
 	const stop = () => {
 		cancelAnimationFrame(frame);
 		under = null;
+		paging.under = false;
 	};
-	/** Whether the box is where these frames brought it, or off by no more than what changed it can
-	 *  account for: what it showed having moved within the content, which the browser or the reading
-	 *  place's keeper makes up for, undoing a frame's own scrolling too and perhaps a frame later.
-	 *  Anything else is another scroll, such as a jump, which the press gives way to. */
-	const stillOurs = ({ box, start, wrote, anchor, held }: Glide) => {
-		const others = box.scrollTop - start - wrote;
-		if (Math.abs(others) <= 1.5) return true;
-		if (!anchor?.isConnected) return false;
-		const shifted = downContent(box, anchor) - held;
-		if (Math.abs(shifted) <= 1.5) return false;
-		return others >= Math.min(0, shifted) + Math.min(0, -wrote) - 1.5 && others <= Math.max(0, shifted) + Math.max(0, -wrote) + 1.5;
+	/** Whether the press can go on: its anchors still tell what the content has done, and nothing else
+	 *  has scrolled the box but the browser keeping what is read in place, by as much as the content
+	 *  moved, perhaps a frame later. Anything else is another scroll, such as a jump, which the press
+	 *  gives way to. */
+	const stillOurs = (glide: Glide) => {
+		const others = glide.box.scrollTop - glide.start - glide.wrote;
+		const shifted = glide.anchors.length ? shiftOf(glide) : 0;
+		if (shifted === null) return false;
+		if (Math.abs(others - glide.others) > 1.5 && Math.abs(others - shifted) > 1.5) return false;
+		glide.others = others;
+		return true;
 	};
 	/** Move on to this frame's share of the press. After the last, one more frame puts right what
 	 *  changed the box behind it. */
@@ -236,7 +285,7 @@ export function pageUnderCovers(): () => void {
 		const before = under.box.scrollTop;
 		under.box.scrollTo({ top: before + stillToGo(under) - remain, behavior: 'instant' });
 		under.wrote += under.box.scrollTop - before;
-		if (under.ending) under = null;
+		if (under.ending) stop();
 		else {
 			under.ending = share === 1;
 			frame = requestAnimationFrame(glide);
@@ -254,7 +303,7 @@ export function pageUnderCovers(): () => void {
 		const focus = focused && focused !== document.body && focused !== page() ? focused : null;
 		const start = focus ?? pressed.find((element) => element.isConnected) ?? null;
 		// Already on its way to the end of the box it pages: let it get there.
-		if (under && pagedFrom(start, direction, (box) => box.scrollTop) === under.box && !roomIn(under.box, direction, place) && under.left > 0 === (direction === 'down')) return event.preventDefault();
+		if (under && pagedFrom(start, direction, (box) => box.scrollTop) === under.box && !roomIn(under.box, direction, place) && (under.left > 0) === (direction === 'down')) return event.preventDefault();
 		const box = pagedFrom(start, direction, place);
 		const sight = box && inSight(box, direction);
 		// Nothing covers it, or all of it: the browser pages as it does.
@@ -271,8 +320,9 @@ export function pageUnderCovers(): () => void {
 		const to = Math.min(Math.max(from + (direction === 'down' ? whole : -whole), 0), box.scrollHeight - box.clientHeight);
 		event.preventDefault();
 		stop();
-		const anchor = shownIn(box);
-		under = { box, start: box.scrollTop, left: to - box.scrollTop, since: performance.now(), wrote: 0, anchor, held: anchor ? downContent(box, anchor) : 0, seen: anchor ? downSight(box, anchor) : 0, ending: false };
+		const anchors = shownIn(box).map((element) => ({ element, held: downContent(box, element), seen: downSight(box, element) }));
+		under = { box, start: box.scrollTop, left: to - box.scrollTop, since: performance.now(), wrote: 0, others: 0, anchors, ending: false };
+		paging.under = true;
 		if (matchMedia('(prefers-reduced-motion: reduce)').matches) glide(under.since);
 		else frame = requestAnimationFrame(glide);
 	};

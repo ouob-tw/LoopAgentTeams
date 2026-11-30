@@ -24,6 +24,7 @@
 	import { answering } from '#lib/board/answering.svelte.ts';
 	import { RenderedMarkdown } from '#lib/board/markdown.ts';
 	import { watchSeen } from '#lib/board/seen-reports.ts';
+	import { paging } from '#lib/board/page-keys.ts';
 	import { keepReadingPlace, type ReadingPlace } from '#lib/board/reading-place.ts';
 	import { pdLooking } from '#lib/board/pd-look.svelte.ts';
 	import { sentMissText, sentPlace, type SentLook } from '#lib/board/sent-jump.ts';
@@ -590,7 +591,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	$effect(() => {
 		if (!list) return;
 		const conversation = list;
-		readingPlace = keepReadingPlace(conversation, () => scrollerOf(conversation), () => aligning || holding);
+		readingPlace = keepReadingPlace(conversation, () => scrollerOf(conversation), () => aligning || holding || paging.under);
 		return () => readingPlace?.stop();
 	});
 

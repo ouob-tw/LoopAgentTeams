@@ -71,7 +71,6 @@
 	{#each launches as launch (launch.id)}
 		<button
 			class="entry"
-			data-line
 			data-launch={launch.id}
 			aria-label={launchLabel(launch)}
 			title={launch.state === 'starting' ? launchLabel(launch) : `${launchLabel(launch)}（按右鍵可關閉）`}
@@ -98,7 +97,6 @@
 		{#each group as controller (controller.id)}
 			<button
 				class="entry"
-				data-line
 				class:current={controller.id === currentId}
 				data-controller={controller.hcomName}
 				aria-label={label(controller)}
