@@ -147,6 +147,8 @@ const WATCH = `(() => {
 	addEventListener('click', () => window.__clicks++, true);
 	addEventListener('contextmenu', (event) => { if (!event.defaultPrevented) window.__menus++; });
 })()`;
+/** The copy buttons away: the browser gives a touch near one to it before the bar, and these presses are on text. */
+const HIDE_COPY = `document.head.append(Object.assign(document.createElement('style'), { textContent: '.copy { visibility: hidden }' }))`;
 /** The list closed with Escape, or opened with the keyboard, whatever a press left it as. */
 async function setOpen(open: boolean) {
 	if ((await tab.eval<boolean>(SHOWN)) === open) return;
@@ -523,11 +525,11 @@ for (const width of [360, 390, 820]) {
 	test.skipIf(!CHROME)(`${width}px, touch: a press at every px from 12px left of the area to the edge, of any size, toggles the list or leaves the bar as drawn; a second one in the area closes it and picks nothing`, async () => {
 		await visit(width, undefined, 800, [], true);
 		expect(await tab.eval(`matchMedia('(pointer: coarse)').matches`)).toBe(true);
-		// The copy buttons just left of the area would change how the picture looks by themselves.
-		await tab.eval(`document.head.append(Object.assign(document.createElement('style'), { textContent: '.copy { visibility: hidden }' }))`);
 		const bar = await barBox();
 		const area = bar.right - 40;
-		const clip = { x: area, y: bar.top, width: 40, height: bar.bottom - bar.top, scale: 1 };
+		await tab.eval(HIDE_COPY);
+		// The handle alone: what is beside it in the area is the conversation.
+		const clip = { x: bar.right - 12, y: bar.top, width: 12, height: bar.bottom - bar.top, scale: 1 };
 		const picture = async () => ((await tab.send('Page.captureScreenshot', { format: 'png', clip })) as { data: string }).data;
 		await tab.eval(WATCH);
 		await drawn();
@@ -570,6 +572,33 @@ for (const width of [360, 390, 820]) {
 		expect(tab.errors).toEqual([]);
 	}, 180_000);
 }
+
+// #789: the user's recording: the bar lit up and no list came. The browser gave the bar the press and the page
+// dropped it. An emulated touch never draws the highlight (nor sets :hover), so this checks what led to it: a press
+// the bar gets opens the list, and the browser may not draw its own highlight on the bar.
+test.skipIf(!CHROME)('360px: a press just left of the old 22px that the browser gives the bar opens the list, and the bar has no tap highlight', async () => {
+	await visit(360);
+	await tab.eval(HIDE_COPY);
+	await tab.eval(WATCH);
+	const bar = await barBox();
+	const given: object[] = [];
+	for (const radius of [8, 12, 20]) {
+		for (const inset of [24, 27, 30]) {
+			await setOpen(false);
+			await tab.eval(`window.__onBar = null`);
+			await finger.down(bar.right - inset, bar.y, radius);
+			await sleep(150);
+			await finger.up();
+			await sleep(100);
+			given.push({ radius, inset, ...(await tab.eval<object>(`({ onBar: window.__onBar, open: ${SHOWN} })`)) });
+		}
+	}
+	expect({ given, highlight: await tab.eval(`getComputedStyle(document.querySelector('${BAR}')).webkitTapHighlightColor`) }).toEqual({
+		given: [8, 12, 20].flatMap((radius) => [24, 27, 30].map((inset) => ({ radius, inset, onBar: true, open: true }))),
+		highlight: 'rgba(0, 0, 0, 0)'
+	});
+	expect(tab.errors).toEqual([]);
+}, 60_000);
 
 // #789: the press itself toggles the list; nothing that comes after it does anything more.
 test.skipIf(!CHROME)('390px: a press toggles the list once, as the finger goes down: held, moved, cancelled or lifted, it does nothing more', async () => {
