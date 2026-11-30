@@ -686,9 +686,10 @@
 	/* 直打: its own box in place of this one, and nothing to send with. The paperclip and the mic stay
 	   in their places, disabled: were they gone, another button would come under the finger. */
 	.cmd.direct {
-		/* Up to the note, where the keys' height makes its place taller than it is. */
+		/* Up to the note, where the keys' height makes its place taller than it is; its controls stay
+		   at the bottom, where they are when it is off. */
 		flex: 1;
-		align-content: center;
+		align-content: end;
 		background: color-mix(in srgb, var(--accent) 18%, var(--surface));
 	}
 	/* A tablet, with the 直打 switch beside the box: where the text is too large for both on one

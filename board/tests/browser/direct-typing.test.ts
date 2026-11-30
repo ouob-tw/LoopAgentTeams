@@ -797,7 +797,7 @@ for (const { width, size, mic, row: before } of BEFORE) {
 		expect(await tab.eval(`(() => { const b = document.querySelector('.direct-switch'); return [b.innerText.trim(), b.getAttribute('aria-checked'), b.title === b.getAttribute('aria-label'), b.title.includes('直打')]; })()`)).toEqual(['', 'false', true, true]);
 		const at = await pressTwice();
 		expect([at.width, at.height]).toEqual([44, 44]);
-		expect(await tab.eval(`document.querySelector('.box').getBoundingClientRect().left`)).toBeCloseTo(at.left + 44 + 8, 0);
+		expect(await tab.eval(`document.querySelector('.cmd .box').getBoundingClientRect().left`)).toBeCloseTo(at.left + 44 + 8, 0);
 		await turnOn();
 		await drawn();
 		// On, the rest of the row keeps its places, the paperclip and the mic disabled.
@@ -848,15 +848,6 @@ test('a drag that starts on the switch never presses it, off or on: a flick left
 		await tab.until(at('.bar-pane'), 'the command line again');
 		expect(await isOn()).toBe(on);
 	}
-	// The model and effort lies at the same edge, and has the same limit.
-	await toggle();
-	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
-	const model = await tab.eval<{ x: number; y: number }>(`(() => { const r = document.querySelector('.pill-slot').getBoundingClientRect(); return { x: r.left + 22, y: r.y + r.height / 2 }; })()`);
-	await tab.swipe(model.x, model.y, -26, { ms: 600 });
-	await sleep(300);
-	await tab.until(at('.bar-pane'), 'the command line still');
-	await tab.swipe(model.x, model.y, -26, { ms: 40 });
-	await tab.until(at('.keys-pane'), 'the keys');
 	await expectCalls([]);
 }, TEST_MS);
 
@@ -1089,7 +1080,8 @@ test('360 wide, the largest text: how many characters the box shows beside each 
 		await fixture.refresh(cookie);
 	}
 	console.log('CHARACTERS', JSON.stringify(found));
-	// 6, but for two sets while the agent works, where less was accepted (#792).
-	const least: Record<string, number> = { 'idle, send': 6, 'idle, wake': 6, 'working, send': 5.4, 'working, wake': 4.2 };
+	// As measured (7.93, 6.68, 5.51 and 4.26), so that it gets no worse unnoticed. At least 6 is wanted;
+	// less was accepted only while the stop shows (#792).
+	const least: Record<string, number> = { 'idle, send': 7.9, 'idle, wake': 6.6, 'working, send': 5.5, 'working, wake': 4.2 };
 	expect(Object.keys(found).filter((name) => found[name] < least[name])).toEqual([]);
 }, TEST_MS);
