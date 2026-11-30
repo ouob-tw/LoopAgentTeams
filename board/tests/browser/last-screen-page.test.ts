@@ -2,16 +2,27 @@
 // (#797), in a real browser (headless Chrome, the built board, fake data). `__latStandalone` stands in
 // for running as an app, as in the other installed-app tests; where what can be seen at the start matters the page
 // is in an app window of Chrome's own (`--app`), which is `display-mode: standalone`. The app ended by the system is its tab closed and
-// another opened in the same profile: a new sessionStorage and history, the same localStorage.
+// another opened in the same profile: a new sessionStorage and history, the same database. Ended with
+// the whole browser, its process is killed by its PID and the profile opened by a new one.
 // Whether the e-reader ends the app or loads `/` in it is for the user to see on the device.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { DAY, question, sleep, startFixture, type Fixture } from '../harness.ts';
-import { CHROME, launchChrome, shot, Tab, TEST_MS, type Browser } from '../browser.ts';
+import { CHROME, launchChrome, shot, startTime, Tab, TEST_MS, type Browser } from '../browser.ts';
 
-const KEY = 'lat-board-last-screen';
-const SCREEN = `({ path: location.pathname, search: location.search, kept: localStorage.getItem('${KEY}'), detail: document.querySelector('.detail')?.innerText.slice(0, 300) ?? '' })`;
+const SCREEN = `({ path: location.pathname, search: location.search, detail: document.querySelector('.detail')?.innerText.slice(0, 300) ?? '' })`;
+/** Run `use` on the board's record of the last screen, in its database, made here as the board makes it. */
+const record = (mode: string, use: string) => `new Promise((resolve, reject) => {
+	const open = indexedDB.open('lat-board-last-screen', 1);
+	open.onupgradeneeded = () => open.result.createObjectStore('screen');
+	open.onerror = () => reject(open.error);
+	open.onsuccess = () => {
+		const using = open.result.transaction('screen', '${mode}');
+		const request = using.objectStore('screen').${use};
+		using.oncomplete = () => (open.result.close(), resolve(request.result ?? null));
+	};
+})`;
 /** The page's own state at each animation frame, not the pixels painted: whether the list would be
  *  in sight (a phone's width shows either the list or a screen), and whether anything would. */
 const FRAMES = `(() => {
@@ -100,9 +111,9 @@ async function load(search: string) {
 	await tab.boardStarted();
 }
 /** Chrome's own app window, on the board at `search`. */
-async function openAppWindow(search: string) {
+async function openAppWindow(search: string, profile?: string) {
 	const mark = 'data:text/html,app';
-	browser = await launchChrome({ args: [`--app=${mark}`] });
+	browser = await launchChrome({ args: [`--app=${mark}`], profile });
 	const targets: { type: string; url: string; webSocketDebuggerUrl: string }[] = await (await fetch(`http://127.0.0.1:${browser.debugPort}/json/list`)).json();
 	const socket = new WebSocket(targets.find((target) => target.type === 'page' && target.url === mark)!.webSocketDebuggerUrl);
 	await new Promise((resolve, reject) => {
@@ -132,7 +143,16 @@ async function reopen(search = '', { app = true } = {}) {
 	await load(search);
 	expect(await tab.eval(`sessionStorage.getItem('lat-board:kept-place')`)).toBeNull();
 }
-const kept = () => tab.eval<string | null>(`localStorage.getItem('${KEY}')`);
+const kept = () => tab.eval<string | null>(record('readonly', `get('last')`));
+const keep = (value: unknown) => tab.eval(record('readwrite', `put(${JSON.stringify(value)}, 'last')`));
+/** Wait until `search` is kept: a screen's write is under way when it shows. */
+async function keeps(search: string) {
+	const deadline = Date.now() + 10_000;
+	while ((await kept()) !== search) {
+		if (Date.now() > deadline) throw new Error(`timed out waiting for ${search || 'the list'} to be kept; kept: ${await kept()}`);
+		await sleep(50);
+	}
+}
 const at = (search: string) => tab.until(`location.search === ${JSON.stringify(search)}`, `the address ${search || '/'}`);
 const onList = (search = '') => tab.until(`location.pathname === '/' && location.search === ${JSON.stringify(search)} && !document.querySelector('.shell.viewing')`, 'the list');
 const shows = (selector: string, search: string) =>
@@ -159,6 +179,7 @@ test.skipIf(!CHROME)('the app ended and opened again shows the same screen and l
 		await load(search);
 		await shows('.topbar', await tab.eval('location.search'));
 		const shown = await tab.eval<string>('location.search');
+		await keeps(shown);
 		await reopen();
 		await shows('.topbar', shown);
 		expect(await pressed(middle)).toBe(true);
@@ -176,20 +197,52 @@ test.skipIf(!CHROME)('a screen opened by a tap is kept at once, and shown again 
 	await tab.eval(`document.querySelector('.roster .unfolded [data-controller]').click()`);
 	await tab.until(`location.search.startsWith('?controller=')`, 'the controller page');
 	const search = await tab.eval<string>('location.search');
-	await tab.until(`localStorage.getItem('${KEY}') === ${JSON.stringify(`/${search}`)}`, 'the screen kept');
+	await keeps(search);
 	await load('');
 	await shows('.topbar', search);
 	// The phone's own back.
 	await tab.eval('history.back()');
 	await onList();
-	await tab.until(`localStorage.getItem('${KEY}') === '/'`, 'the list kept');
+	await keeps('');
 	await reopen();
 	await sleep(500);
 	await onList();
 }, TEST_MS);
 
+test.skipIf(!CHROME)('the whole browser killed once a tapped screen is written, the next one shows that screen', async () => {
+	await openAppWindow('');
+	await tab.eval(`document.querySelector('.roster .unfolded [data-controller="luna"]').click()`);
+	await shows('.topbar', controllerSearch());
+	// Once the write is complete: a read made after it waits for it. The localStorage record is the one
+	// kept before the database, which Chrome has not written to disk yet: with it the next browser
+	// shows the list.
+	const search = controllerSearch();
+	const deadline = Date.now() + 10_000;
+	while ((await kept()) !== search && (await tab.eval(`localStorage.getItem('lat-board-last-screen')`)) !== `/${search}`) {
+		if (Date.now() > deadline) throw new Error('timed out waiting for the screen to be written');
+		await sleep(20);
+	}
+	const killed = browser!;
+	const started = startTime(killed.pid);
+	process.kill(killed.pid, 'SIGKILL');
+	while (startTime(killed.pid) === started) await sleep(20);
+	try {
+		await openAppWindow('', killed.profile);
+		// Out of cover: the last screen, or the list when there is none, is shown by then.
+		await tab.until(`document.documentElement.dataset.resuming === undefined`, 'the start to be over');
+		expect(await tab.eval('location.search')).toBe(search);
+		await shows('.topbar', search);
+	} finally {
+		// The profile is the new browser's now, which removes it as it ends.
+		await browser!.close();
+		if (browser !== killed) await killed.close();
+		browser = undefined;
+	}
+}, TEST_MS);
+
 test.skipIf(!CHROME)('at no animation frame is the list in sight before the last screen', async () => {
 	await openAppWindow(controllerSearch());
+	await keeps(controllerSearch());
 	await tab.eval('sessionStorage.clear()');
 	await load('');
 	await shows('.topbar', controllerSearch());
@@ -211,16 +264,18 @@ test.skipIf(!CHROME)('the page comes into sight by itself when its own scripts n
 
 test.skipIf(!CHROME)('an address that names a screen wins over the last one', async () => {
 	await open(controllerSearch());
+	await keeps(controllerSearch());
 	const other = `?controller=${encodeURIComponent(sol.session_id)}`;
 	await reopen(other);
 	await shows('.topbar', other);
-	expect(await kept()).toBe(`/${other}`);
+	await keeps(other);
 }, TEST_MS);
 
 test.skipIf(!CHROME)('a last item only the archive holds is shown again', async () => {
 	const search = `?item=${encodeURIComponent(archivedKey)}`;
 	await open(search);
 	await tab.until(`document.querySelector('.detail').innerText.includes('很久以前的回報')`, 'the archived report');
+	await keeps(search);
 	await reopen();
 	await tab.until(`document.querySelector('.detail').innerText.includes('很久以前的回報')`, 'the archived report again');
 	await tab.eval('history.back()');
@@ -229,16 +284,17 @@ test.skipIf(!CHROME)('a last item only the archive holds is shown again', async 
 
 test.skipIf(!CHROME)('a last screen that is gone, or a broken value, opens the list, and so does the next start', async () => {
 	await open('');
-	for (const gone of ['?controller=gone', '?agent=gone', '?item=gone', '?automation=gone', '?automation-edit=gone', '?alert=gone', '?new-agent=gone']) {
-		await tab.eval(`localStorage.setItem('${KEY}', ${JSON.stringify(`/${gone}`)})`);
+	for (const gone of ['?controller=gone', '?agent=gone', '?item=gone', '?agent=s-plain&item=gone', '?automation=gone', '?automation-edit=gone', '?alert=gone', '?new-agent=gone']) {
+		await keep(gone);
 		await reopen();
-		await tab.until(`(localStorage.getItem('${KEY}') ?? '').startsWith('/') && !localStorage.getItem('${KEY}').includes('gone')`, `${gone} forgotten`);
+		// The list, on the tab the screen was beside: an item on an agent's page leaves the page too.
+		await keeps(/agent/.test(gone) ? '?tab=agents' : /automation/.test(gone) ? '?tab=automation' : '');
 		await tab.until(`!location.search.includes('gone') && !document.querySelector('.shell.viewing')`, `the list instead of ${gone}`);
 		await reopen();
 		expect(await tab.eval(`location.search.includes('gone') || !!document.querySelector('.shell.viewing')`)).toBe(false);
 	}
-	for (const broken of ['', '{"x":', 'https://elsewhere.example/', '/?%E0%A4%A']) {
-		await tab.eval(`localStorage.setItem('${KEY}', ${JSON.stringify(broken)})`);
+	for (const broken of ['{"x":', 'https://elsewhere.example/', '?%E0%A4%A', 7, { search: '?launch' }]) {
+		await keep(broken);
 		await reopen();
 		expect(await tab.eval(`location.pathname === '/' && !document.querySelector('.shell.viewing')`)).toBe(true);
 	}
@@ -246,7 +302,7 @@ test.skipIf(!CHROME)('a last screen that is gone, or a broken value, opens the l
 
 test.skipIf(!CHROME)('without storage the board opens and works as before', async () => {
 	browser = await launchChrome({
-		scripts: ['window.__latStandalone = true', `Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('blocked', 'SecurityError'); } })`]
+		scripts: ['window.__latStandalone = true', `for (const name of ['localStorage', 'indexedDB']) Object.defineProperty(window, name, { get() { throw new DOMException('blocked', 'SecurityError'); } })`]
 	});
 	await setUp(browser.tab);
 	tab.screen = undefined;
@@ -267,7 +323,7 @@ for (const [on, behind] of [
 	test.skipIf(!CHROME)(`a last item whose archive cannot be read is kept, also when ${behind ? "the agent's page" : 'the list'} shown instead is loaded again, and shown at the next start that can`, async () => {
 		const search = `?${on}item=${encodeURIComponent(archivedKey)}`;
 		await open('');
-		await tab.eval(`localStorage.setItem('${KEY}', ${JSON.stringify(`/${search}`)})`);
+		await keep(search);
 		const ended = tab;
 		// Every request for the archive fails, as when the connection is lost.
 		const next = await Tab.open(browser!.debugPort, [
@@ -279,22 +335,23 @@ for (const [on, behind] of [
 		await load('');
 		const standsIn = `history.state?.boardStandsIn === true && !location.search.includes('item=') && location.search.startsWith('${behind}') && !!document.querySelector('.shell.viewing') === ${behind !== ''}`;
 		await tab.until(standsIn, 'the screen behind the item');
-		expect(await kept()).toBe(`/${search}`);
+		expect(await kept()).toBe(search);
 		await tab.reload();
 		await tab.boardStarted();
 		await sleep(500);
 		expect(await tab.eval(standsIn)).toBe(true);
-		expect(await kept()).toBe(`/${search}`);
+		expect(await kept()).toBe(search);
 		await reopen();
 		await tab.until(`location.search.includes('item=') && !!document.querySelector('.shell.viewing')`, 'the item');
 		await sleep(500);
 		expect(await tab.eval(`location.search.includes('item=')`)).toBe(true);
-		expect(await kept()).toBe(`/${search}`);
+		expect(await kept()).toBe(search);
 	}, TEST_MS);
 }
 
 test.skipIf(!CHROME)('logged out, the login screen comes first, and the last screen after the login', async () => {
 	await open(controllerSearch());
+	await keeps(controllerSearch());
 	await tab.send('Network.clearBrowserCookies');
 	const ended = tab;
 	const next = await Tab.open(browser!.debugPort, scripts);
@@ -313,6 +370,7 @@ test.skipIf(!CHROME)('logged out, the login screen comes first, and the last scr
 
 test.skipIf(!CHROME)('opened from outside, the one extra load of the same address (#647) still ends at the last screen', async () => {
 	await open(controllerSearch());
+	await keeps(controllerSearch());
 	const [name, value] = cookie.split('=');
 	await tab.send('Network.clearBrowserCookies');
 	await tab.send('Network.setCookie', { name, value, url: fixture.url, httpOnly: true, sameSite: 'Strict' });
@@ -327,6 +385,7 @@ test.skipIf(!CHROME)('opened from outside, the one extra load of the same addres
 
 test.skipIf(!CHROME)("a browser tab of the same device opens the list, in sight from the start, and leaves the app's screen alone", async () => {
 	await open(controllerSearch());
+	await keeps(controllerSearch());
 	const app = await kept();
 	await reopen('', { app: false });
 	await onList();

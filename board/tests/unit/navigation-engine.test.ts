@@ -86,9 +86,10 @@ function viewAt(archived: Set<string>) {
 }
 const noArchive: Archive = { archive: { items: [], before: null }, archiveEarlier: 'idle', earlierFrom: null, loadArchive: async () => {}, loadEarlier: async () => {} };
 
-/** This device's memory of the last screen, and what the board's data says of it. */
-function memory(saved: string | null, { gone = false, sure = true } = {}) {
-	const last = { saved, read: () => last.saved, write: (search: string) => void (last.saved = search), gone: () => gone, sure: () => sure };
+/** This device's memory of the last screen, and what the board's data says of it. Read later, as
+ *  from the browser's database; `reading` replaces that read. */
+function memory(saved: string | null, { gone = false, sure = true, reading }: { gone?: boolean; sure?: boolean; reading?: () => Promise<string | null | undefined> } = {}) {
+	const last: { saved: string | null; read(): Promise<string | null | undefined>; write(search: string): void; gone(): boolean; sure(): boolean } = { saved, read: reading ?? (async () => last.saved), write: (search: string) => void (last.saved = search), gone: () => gone, sure: () => sure };
 	return last;
 }
 
@@ -495,18 +496,59 @@ test('a last item not found while something could not be read shows the list, an
 	}
 });
 
-test("a last item on an agent's page leaves the page when it is gone, and is kept when that is not sure", async () => {
-	for (const [read, kept] of [
-		[{ items: [], before: null }, '?agent=a-1'],
-		['failed', '?agent=a-1&item=r-1']
+test("a last item on an agent's page gives way to the list when it is gone, and to the page, kept, when that is not sure", async () => {
+	for (const [read, kept, at, view] of [
+		// The list, on the tab the agent's page was beside.
+		[{ items: [], before: null }, '?tab=agents', 0, null],
+		['failed', '?agent=a-1&item=r-1', 1, { kind: 'agent', id: 'a-1' }]
 	] as const) {
 		const fake = fakeBrowser();
 		const last = memory('?agent=a-1&item=r-1');
 		const { navigation } = start(fake, unread((archive) => void (archive.archive = read as Archive['archive'])), new Set(), last);
 		await settle(navigation);
-		expect(navigation.view).toEqual({ kind: 'agent', id: 'a-1' });
-		expect(fake.at).toBe(1);
+		expect(navigation.view).toEqual(view);
+		expect(fake.at).toBe(at);
+		expect(fake.left).toBe(false);
 		expect(last.saved).toBe(kept);
+	}
+});
+
+test('a last screen that could not be read opens the list, with the device\'s tab, and stays kept', async () => {
+	for (const reading of [async () => undefined, () => Promise.reject(new Error('blocked'))]) {
+		const fake = fakeBrowser();
+		const last = memory('?controller=c-1', { reading });
+		const { navigation } = start(fake, noArchive, new Set(), last);
+		await settle(navigation);
+		expect(navigation.view).toBeNull();
+		expect(entriesOf(fake)).toEqual([['', 0]]);
+		expect(last.saved).toBe('?controller=c-1');
+		navigation.go({ kind: 'controller', id: 'c-2' });
+		await settle(navigation);
+		expect(last.saved).toBe('?controller=c-2');
+	}
+});
+
+test('a screen opened or a list picked while the last one is read is what shows in the end', async () => {
+	const go = (navigation: InstanceType<typeof Navigation>) => navigation.go({ kind: 'controller', id: 'c-2' });
+	const pick = (navigation: InstanceType<typeof Navigation>) => navigation.setMiddle('quota');
+	for (const [act, search, waiting] of [
+		[go, '?controller=c-2', false],
+		[pick, '?tab=quota', false],
+		[go, '?controller=c-2', true],
+		[pick, '?tab=quota', true]
+	] as const) {
+		const fake = fakeBrowser();
+		let release = (_: string) => {};
+		const last = memory('?controller=c-1', { reading: () => new Promise((resolve) => (release = resolve)) });
+		const { navigation } = start(fake, noArchive, new Set(), last);
+		// The start is by then waiting for the read; without this it has not begun to.
+		if (waiting) await new Promise((resolve) => setTimeout(resolve, 0));
+		act(navigation);
+		release('?controller=c-1');
+		await settle(navigation);
+		expect(fake.entries[fake.at].search).toBe(search);
+		expect(last.saved).toBe(search);
+		expect(fake.entries[0].state).toMatchObject({ depth: 0 });
 	}
 });
 
