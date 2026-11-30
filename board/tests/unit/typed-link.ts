@@ -12,7 +12,8 @@ import { heldBack } from '../../src/lib/server/typing-limits.ts';
 const PAGE_AT = 5_000_000;
 const SERVER_AT = 70_000;
 
-export type Kind = 'backspace' | 'enter' | 'text';
+/** `panel` is a press of the 按鍵面板's, which a pause does not refuse. */
+export type Kind = 'backspace' | 'enter' | 'text' | 'panel';
 export interface Press {
 	at: number;
 	kind: Kind;
@@ -68,9 +69,9 @@ export async function run(presses: Press[], link: Link, { asked = true, untimed 
 		back.push(...inputs.flatMap(idsOf));
 	};
 	const check = () => {
-		if (paused) return;
+		// As the page: each timer looks, and only the first pause takes the queue back.
 		const stalled = hasStalled(sender.pending, typed, page());
-		if (stalled || hasLate(sender.queued, typed, page())) pause(stalled ? 'stalled' : 'late', sender.withdraw());
+		if (stalled || hasLate(sender.queued, typed, page())) pause(stalled ? 'stalled' : 'late', paused ? [] : sender.withdraw());
 	};
 	const sender: KeySender = new KeySender({
 		newId: () => 'id',
@@ -124,6 +125,12 @@ export async function run(presses: Press[], link: Link, { asked = true, untimed 
 		}
 		for (const [id, { at, kind }] of presses.entries()) {
 			on(at, () => {
+				if (kind === 'panel') {
+					const press: KeyInput = { key: 'up' };
+					ids.set(press, id);
+					if (!sender.press(press)) back.push(id);
+					return;
+				}
 				if (paused) return void back.push(id);
 				const input: KeyInput = kind === 'text' ? { text: String.fromCodePoint(0x4e00 + id) } : { key: kind };
 				if (sender.extend((last) => joinTyped(last, input, typed))) return;
@@ -156,7 +163,7 @@ export async function run(presses: Press[], link: Link, { asked = true, untimed 
 		/** How long after the last press the last input was started. */
 		after: Math.max(0, ...started.map((one) => one.start - end)),
 		/** Started after its time, though it had one. */
-		overdue: started.filter((one) => (one.timed || untimed) && one.start - one.at > (one.kind === 'backspace' ? START_MS.backspace : START_MS.other) + 1e-6),
+		overdue: started.filter((one) => one.kind !== 'panel' && (one.timed || untimed) && one.start - one.at > (one.kind === 'backspace' ? START_MS.backspace : START_MS.other) + 1e-6),
 		/** Every press went in once and in order, or came back once. */
 		whole: typedIn.every((id, index) => !index || typedIn[index - 1] < id) && [...typedIn, ...back].sort((a, b) => a - b).join() === presses.map((_, id) => id).join()
 	};

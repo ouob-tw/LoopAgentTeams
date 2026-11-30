@@ -88,6 +88,19 @@ test('until the clock is known a request carries one input with no time, however
 	expect((await run(hold(1_000), steady(20, 2), { asked: true })).started.every((one) => one.timed)).toBe(true);
 });
 
+test('a press made once it has paused goes in, whenever a timer of what was typed earlier looks again', async () => {
+	// "a" hangs and pauses it after 3 s; the timer of "b" looks 1 s later, "a" still without its answer.
+	for (const pressedAt of [3_500, 4_500]) {
+		const presses: Press[] = [
+			{ at: 0, kind: 'text' },
+			{ at: 1_000, kind: 'text' },
+			{ at: pressedAt, kind: 'panel' }
+		];
+		const { paused, started, whole } = await run(presses, { ...steady(6_000, 2), each: () => 2 }, { untimed: true });
+		expect({ pressedAt, paused: paused?.why, started: started.map((one) => one.ids), whole }).toEqual({ pressedAt, paused: 'stalled', started: [[0], [2]], whole: true });
+	}
+});
+
 test("the server's clock is told by what cannot be otherwise, and never too late", () => {
 	const clock = new ServerClock();
 	expect(clock.known).toBe(false);

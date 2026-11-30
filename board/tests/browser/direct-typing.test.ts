@@ -1150,6 +1150,33 @@ for (const [way, end] of Object.entries<() => Promise<unknown>>({
 	}, TEST_MS);
 }
 
+for (const [side, after] of [
+	['before', 500],
+	['after', 1_500]
+] as const) {
+	test(`a key pressed on the panel once it has paused goes in when the request ends, pressed ${side} the timer of what was typed later`, async () => {
+		await visit();
+		await turnOn();
+		await tab.eval(`window.holding = true`);
+		await insert('a');
+		await expectCalls([text('a')]);
+		// Its own timer comes a second after that of "a", which pauses it.
+		await sleep(1_000);
+		await insert('b');
+		await tab.until(`document.querySelector('.direct-note').innerText.includes('太久沒有回應')`, 'the stall');
+		expect(await value()).toBe('b');
+		await showKeys();
+		const note = await noteText();
+		await sleep(Math.max(0, after - 400));
+		await panelKey('Enter');
+		await sleep(2_000);
+		expect(await noteText()).toBe(note);
+		await tab.eval(`window.release()`);
+		await expectCalls([text('a'), pressed('enter')]);
+		expect(await value()).toBe('b');
+	}, TEST_MS);
+}
+
 test("keys pressed on the panel after it was turned off go in, though what it had under way hangs for long", async () => {
 	await visit();
 	await turnOn();

@@ -187,7 +187,8 @@ class DirectTyping {
 		if (!this.#input) return;
 		// In the order typed: what failed, what no request carries yet, what is held, what the box
 		// holds by now, and what was refused just now.
-		const queued = [unsentOf(screenView.withdraw(this.#input.agent), isTyped), unsentOf(this.#takeHeld())];
+		// Once it has paused nothing typed is queued: what is, is pressed since, and goes.
+		const queued = this.paused ? [] : [unsentOf(screenView.withdraw(this.#input.agent), isTyped), unsentOf(this.#takeHeld())];
 		const before = place === 'before' ? [unsent, ...queued] : queued;
 		const after = place === 'after' ? unsent : { text: '', keys: [] };
 		this.#show(this.#input.pause(before.map(({ text }) => text).join('')));
