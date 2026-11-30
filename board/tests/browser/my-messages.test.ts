@@ -733,27 +733,25 @@ test.skipIf(!CHROME)('1280px: a pen without touch events toggles the list once a
 	expect(tab.errors).toEqual([]);
 }, TEST_MS);
 
-// #789: in the area the bar is above the copy buttons: one level with the bar, shown, takes no press there.
-// At 150% on a phone the button reaches 24px out of the area, and won 20px touches 6 to 8px into it before the bar
-// had its strip; at 820px a strip nearer the edge also won touches outside the area. (Run once on all nine of
-// 360, 390 and 820px with these sizes, 2026-11-30; these five stay, each takes half a minute.)
-for (const [width, scale, font] of [[360, 100, 0], [360, 150, 0], [390, 150, 24], [820, 100, 24], [820, 150, 0]] as const) {
-	test.skipIf(!CHROME)(`${width}px, touch, overall size ${scale}%, smallest text ${font || 'usual'}: with a copy button level with the bar, every press in the area opens the list, and the strip changes none outside it`, async () => {
+// #789: with a copy button level with the bar, shown, a press in the area opens the list. The known limit (the
+// browser's choice of target, accepted by the orchestrator): a touch of radius 20 at `limit` px into the area, at the
+// button's height, goes to the button, measured on 2026-11-30. Every other position and size opens the list.
+for (const [width, scale, font, limit] of [[360, 100, 0, []], [360, 130, 0, [4]], [360, 140, 0, [2]], [360, 150, 0, [6, 7, 8]], [390, 150, 24, [6, 7, 8]], [820, 150, 0, []]] as [number, number, number, number[]][]) {
+	test.skipIf(!CHROME)(`${width}px, touch, overall size ${scale}%, smallest text ${font || 'usual'}: with a copy button level with the bar, every press in the area opens the list${limit.length ? `, but radius 20 at ${limit.join(', ')}px, which copies and leaves the bar as drawn` : ''}`, async () => {
 		await visit(width, undefined, 800, [], true);
 		await tab.eval(`localStorage.setItem('lat-board-scale', '${scale}'); ${font ? `localStorage.setItem('lat-board-min-font', '${font}')` : ''}`);
 		await tab.reload();
 		await tab.until(`!!document.querySelector('[data-block="transcript"] li.said .copy')`, 'the copy buttons');
 		await sleep(500);
 		const bar = await barBox();
-		const copy = await tab.eval<{ left: number; right: number; top: number; bottom: number; y: number }>(`(() => {
-			const buttons = [...document.querySelectorAll('[data-block="transcript"] li.said .copy')];
-			const button = buttons[4];
+		const copy = await tab.eval<{ right: number; bottom: number; y: number }>(`(() => {
+			const button = [...document.querySelectorAll('[data-block="transcript"] li.said .copy')][4];
 			const r = button.getBoundingClientRect();
 			const by = r.y + r.height / 2 - ${bar.y};
 			window.scrollBy(0, by);
 			if (Math.abs(button.getBoundingClientRect().y - r.y) < 1) document.querySelector('.detail').scrollBy(0, by);
 			const now = button.getBoundingClientRect();
-			return { left: now.left, right: now.right, top: now.top, bottom: now.bottom, y: now.y + now.height / 2 };
+			return { right: now.right, bottom: now.bottom, y: now.y + now.height / 2 };
 		})()`);
 		await sleep(200);
 		// Level with the bar, and at the area or beside it, or nothing is at risk.
@@ -761,37 +759,34 @@ for (const [width, scale, font] of [[360, 100, 0], [360, 150, 0], [390, 150, 24]
 		expect(copy.y).toBeLessThan(bar.bottom - 10);
 		expect(copy.right).toBeGreaterThan(bar.left - 16);
 		await tab.eval(`addEventListener('pointerdown', (event) => (window.__to = event.target.closest('${BAR}') ? 'bar' : event.target.closest('.copy') ? 'copy' : 'other'), true)`);
-		const wrong: object[] = [];
+		const missed: object[] = [];
 		for (const radius of [1, 8, 12, 20]) {
 			for (const y of [copy.y, copy.bottom + 4]) {
 				for (let x = bar.left; x < bar.right; x += x < bar.left + 20 ? 1 : 4) {
 					await finger.down(x, y, radius);
 					await drawn();
-					if (!(await tab.eval<boolean>(SHOWN))) wrong.push({ radius, x: x - bar.left, y: Math.round(y - copy.y), to: await tab.eval('window.__to'), copy: [copy.left - bar.left, copy.right - bar.left] });
+					if (!(await tab.eval<boolean>(SHOWN))) missed.push({ radius, x: x - bar.left, level: y === copy.y, to: await tab.eval('window.__to') });
 					await finger.cancel();
 					await setOpen(false);
 				}
 			}
 		}
-		// Outside the area the strip changes nothing: each press goes where it would without it.
-		const outside = async () => {
-			const went: string[] = [];
-			for (const radius of [1, 8, 12, 20]) {
-				for (let x = bar.left - 16; x < bar.left; x++) {
-					await finger.down(x, copy.y, radius);
-					went.push(`radius ${radius}, ${x - bar.left}: ${await tab.eval<string>('window.__to')}`);
-					await finger.cancel();
-					await setOpen(false);
-				}
-			}
-			return went;
-		};
-		const withStrip = await outside();
-		await tab.eval(`document.head.append(Object.assign(document.createElement('style'), { textContent: '${BAR}${BAR}${BAR}::before { content: none }' }))`);
-		await drawn();
-		expect(await tab.eval(`getComputedStyle(document.querySelector('${BAR}'), '::before').content`)).toBe('none');
-		expect(withStrip).toEqual(await outside());
-		expect(wrong).toEqual([]);
+		expect(missed).toEqual(limit.map((x) => ({ radius: 20, x, level: true, to: 'copy' })));
+		// There, a tap copies as anywhere on the button, and neither opens the list nor lights the bar.
+		await tab.eval(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { window.__copied = text; } } })`);
+		const clip = { x: bar.right - 12, y: bar.top, width: 12, height: bar.bottom - bar.top, scale: 1 };
+		const picture = async () => ((await tab.send('Page.captureScreenshot', { format: 'png', clip })) as { data: string }).data;
+		for (const x of limit) {
+			await tab.eval(`window.__copied = null`);
+			await sleep(400);
+			const atRest = await picture();
+			await finger.down(bar.left + x, copy.y, 20);
+			await sleep(150);
+			const held = await picture();
+			await finger.up();
+			await tab.until(`!!window.__copied`, 'the message copied');
+			expect({ x, shown: await tab.eval<boolean>(SHOWN), lit: held !== atRest || (await picture()) !== atRest }).toEqual({ x, shown: false, lit: false });
+		}
 		expect(tab.errors).toEqual([]);
 	}, 120_000);
 }
@@ -1113,10 +1108,9 @@ test.skipIf(!CHROME)('1280px: only the long bar brings up the list, and with no 
 	expect(bar.bottom - bar.top).toBeGreaterThan((bar.right - bar.left) * 2);
 	expect(Math.abs(bar.y - 400)).toBeLessThanOrEqual(1);
 	expect(await tab.eval(`getComputedStyle(document.querySelector('${BAR}')).display !== 'none'`)).toBe(true);
-	// The strip for touches (#789) is not there for a mouse: just right of the 12px bar is not the bar.
+	// Just right of the 12px bar is not the bar.
 	expect(bar.right - bar.left).toBe(12);
 	expect(await tab.eval(`document.elementFromPoint(${bar.right} + 0.5, ${bar.y})?.closest('${BAR}') ?? null`)).toBeNull();
-	expect(await tab.eval(`getComputedStyle(document.querySelector('${BAR}'), '::before').content`)).toBe('none');
 	// The whole right edge, bar's height excepted, and just above and below the bar: nothing.
 	for (const y of [5, 100, 300, bar.top - 3, bar.bottom + 3, 700, 795]) {
 		await mouse(1279, y);

@@ -366,7 +366,7 @@
 	}}
 	onmousedown={(event) => event.preventDefault()}
 	oncontextmenu={(event) => event.preventDefault()}
-><span class="dots" aria-hidden="true"></span></div>
+></div>
 
 <aside class="mine" bind:this={aside} class:open style:right="{gap + HANDLE}px" style:top={held ? `${anchor}px` : `${place * 100}%`} style:transform={held ? 'none' : `translateY(-${place * 100}%)`} style:max-height={held ? `max(${LIST_MIN}px, calc(100dvh - ${anchor}px))` : null} aria-label="我說過的話" data-block="my-messages">
 	{#if open}
@@ -484,8 +484,8 @@
 		background-color: var(--surface);
 	}
 	/* One dot per message, centred on the handle. */
-	.dots {
-		pointer-events: none;
+	.bar::before {
+		content: '';
 		position: absolute;
 		z-index: 1;
 		right: 0;
@@ -507,17 +507,6 @@
 	@media (pointer: coarse) {
 		.bar {
 			--bar-w: 40px;
-		}
-		/* Nothing to see: the browser gives a wide touch to what it covers best of what is under it, each box on
-		   its own. Without this narrow strip near the bar's left edge, a copy button there could win a touch whose
-		   centre is in the 40px area. Nearer the edge it would also win touches outside the area, farther in it
-		   would miss some inside (both measured, in the test with a copy button level with the bar). Not an
-		   element: that would have touches of its own (see fingerDown). */
-		.bar::before {
-			content: '';
-			position: absolute;
-			inset: 0 auto 0 9px;
-			width: 4px;
 		}
 	}
 	/* Flush right beside the bar's handle, as tall as its rows need and no taller than the window, lined up
