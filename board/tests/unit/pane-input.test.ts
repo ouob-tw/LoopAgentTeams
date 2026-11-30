@@ -77,28 +77,28 @@ for (const [code, reason] of [['pane_not_found', '找不到這個窗格'], ['inv
 	});
 }
 
-for (const [code, logged] of [
-	['something_new', 'something_new'],
-	['a'.repeat(40), 'a'.repeat(40)],
-	['a'.repeat(41), null],
-	[SECRET, null],
-	['cannot type', null],
-	['new\n', null],
-	['', null],
-	[5, null],
-	[['something_new'], null],
-	[undefined, null]
+for (const [text, code] of [
+	[SECRET, 'something_new'],
+	[SECRET, SECRET],
+	// Looks like one of Herdr's codes: all of what was typed, a piece of it, and more than it.
+	['correcthorse', 'correcthorse'],
+	['correcthorse_battery', 'battery'],
+	['horse', 'correcthorse'],
+	// Typed in an earlier request, of which this one knows nothing.
+	['y', 'correcthorse'],
+	[SECRET, 5],
+	[SECRET, undefined]
 ] as const) {
-	test(`an error with the unknown code ${JSON.stringify(code)}: it may have been typed, and the log has ${logged ? 'the code' : 'no code'}, never Herdr's words`, async () => {
+	test(`an error with the unknown code ${JSON.stringify(code)} for ${JSON.stringify(text)}: it may have been typed, and the log says only that it was unknown`, async () => {
 		const written = spyOn(process.stderr, 'write').mockImplementation(() => true);
 		try {
-			await listen((socket, id) => socket.end(line({ id, error: { code, message: `cannot type ${SECRET}` } })));
-			expect(await sendPaneInput(config(), 'w:p', { text: SECRET })).toEqual({ ok: false, unsure: true, reason: '回了不認得的錯誤' });
+			await listen((socket, id) => socket.end(line({ id, error: { code, message: `cannot type ${text}` } })));
+			expect(await sendPaneInput(config(), 'w:p', { text })).toEqual({ ok: false, unsure: true, reason: '回了不認得的錯誤' });
 			const lines = written.mock.calls.map(([said]) => String(said));
 			expect(lines).toHaveLength(1);
-			expect(JSON.parse(lines[0])).toMatchObject({ level: 'WARNING', code: logged });
-			expect(lines[0]).not.toContain(SECRET);
-			expect(lines[0]).not.toContain('cannot type');
+			const { ts, ...said } = JSON.parse(lines[0]);
+			expect(Date.parse(ts)).toBeGreaterThan(0);
+			expect(said).toEqual({ level: 'WARNING', logger: 'board.herdr', layer: 'lat-board', message: 'pane_input_unknown_error' });
 			expect(asked).toHaveLength(1);
 		} finally {
 			written.mockRestore();

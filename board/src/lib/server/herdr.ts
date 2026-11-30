@@ -430,8 +430,6 @@ const REFUSED = new Map([
 	['invalid_key', 'Herdr 不認得這個按鍵'],
 	['invalid_request', 'Herdr 看不懂這個請求']
 ]);
-/** What an error code may look like to be logged: nothing typed could be told by it but such a word. */
-const CODE = /^[a-z_]{1,40}$/;
 
 /**
  * Type one key press or piece of text into the pane over Herdr's socket, text as it is (a terminal
@@ -482,7 +480,8 @@ export function sendPaneInput(config: BoardConfig, pane: string, input: KeyInput
 					const { code } = body.error;
 					const reason = REFUSED.get(code);
 					if (reason) return finish({ ok: false, unsure: false, reason });
-					log('WARNING', 'board.herdr', 'pane_input_unknown_error', { code: typeof code === 'string' && CODE.test(code) ? code : null });
+					// Not the code: it may be what was typed, or a piece of it from an earlier request.
+					log('WARNING', 'board.herdr', 'pane_input_unknown_error');
 					return finish({ ok: false, unsure: true, reason: '回了不認得的錯誤' });
 				}
 				return body.result ? finish({ ok: true }) : lost();
