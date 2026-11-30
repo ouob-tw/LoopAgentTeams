@@ -15,8 +15,10 @@ const TAKES_PAGES = 'select, video, audio, input[type="range"], input[type="date
 const LINE_BOXES = 'input:not([type]), input[type="text"], input[type="search"], input[type="password"], input[type="email"], input[type="tel"], input[type="url"], input[type="number"]';
 /** Windows over the page: which box the browser would page from inside one is left to it. */
 const WINDOWS = 'dialog, [popover], [role="dialog"], [role="menu"], [role="listbox"]';
-/** Pictures and form boxes: each is seen as a whole, never read in parts. */
-const WHOLE = 'img, svg, canvas, video, input, textarea, select';
+/** Pictures, form boxes and marks that say something without text (`data-whole`, as a status mark):
+ *  each is seen as a whole, never read in parts. Anything else painted with no text, as an empty
+ *  table cell, a rule or a bar, holds nothing to read. */
+const WHOLE = 'img, svg, canvas, video, input, textarea, select, [data-whole]';
 /** Controls: one whose text shows is read by its lines; one with none, as an icon alone, is a whole. */
 const CONTROLS = 'button, [role="button"]';
 
@@ -34,11 +36,6 @@ function showsText(element: Element): boolean {
 	return false;
 }
 
-/** Whether an element holding nothing is itself something seen, such as a status dot. */
-function paintsAlone(element: Element, style: CSSStyleDeclaration): boolean {
-	if (element.childElementCount || element.textContent?.trim()) return false;
-	return style.backgroundImage !== 'none' || !/^(transparent|rgba\(.*, 0\))$/.test(style.backgroundColor) || parseFloat(style.borderTopWidth) + parseFloat(style.borderLeftWidth) > 0;
-}
 /** How long a press takes to scroll, about as Chrome's own paging does. */
 const GLIDE_MS = 160;
 
@@ -143,7 +140,7 @@ function within(inner: DOMRect, outer: DOMRect | null): DOMRect {
 }
 
 /** What is read in `box` between `from` and `to` on screen: its line boxes, and what does not
- *  break (pictures, form boxes, dots, controls with no text), which text in a control is not. What a
+ *  break (pictures, form boxes, marks, controls with no text), which text in a control is not. What a
  *  box inside it cuts off is not read. */
 function linesIn(box: HTMLElement, from: number, to: number): Line[] {
 	const lines: Line[] = [];
@@ -175,7 +172,7 @@ function linesIn(box: HTMLElement, from: number, to: number): Line[] {
 				if (getComputedStyle(child).position === 'fixed') continue;
 				const own = display === 'inline' ? block : child;
 				// A drawing's and a form box's own text are not lines of the page.
-				if (child.matches(WHOLE) || paintsAlone(child, style)) {
+				if (child.matches(WHOLE)) {
 					add(rect, lines, clip);
 					continue;
 				}

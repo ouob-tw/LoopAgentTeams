@@ -295,6 +295,45 @@ test.skipIf(!CHROME)('a card that is one button is read line by line; a control 
 	await evaluate(`localStorage.clear()`);
 });
 
+test.skipIf(!CHROME)('an empty table cell, a separator or another box with nothing to read does not hold a press back', async () => {
+	await visit(390, 844);
+	const covered = await evaluate<number>(`document.querySelector('.detail .topbar').getBoundingClientRect().bottom + document.querySelector('.dock').getBoundingClientRect().height`);
+	await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: Math.ceil(covered) + 300, deviceScaleFactor: 1, mobile: true });
+	const lines = Array.from({ length: 8 }, (_, index) => `<div>第 ${index} 行</div>`).join('');
+	// Each starts (paging down; ends, paging up) 110 px from the edge the press leaves behind, under half
+	// of the 300 in sight, and reaches past the other edge or near it, a line of text on both sides.
+	const boxes = {
+		'a row with an empty cell beside a tall one': `<table style="border-collapse:collapse"><tr><td style="padding:0">${lines}</td><td style="border:1px solid;width:5em"></td></tr></table>`,
+		'a row of empty cells': '<table style="border-collapse:collapse;width:100%"><tr><td style="border:1px solid;height:250px"></td></tr></table>',
+		'a separator': '<hr style="height:250px;margin:0;border:1px solid">',
+		'a painted bar': '<div style="height:250px;background:gray"></div>'
+	};
+	for (const [what, html] of Object.entries(boxes)) {
+		for (const key of ['PageDown', 'PageUp'] as const) {
+			await evaluate(`(() => {
+				document.getElementById('empty')?.remove();
+				document.activeElement.blur();
+				const block = document.createElement('div');
+				block.id = 'empty';
+				block.style.lineHeight = '31px';
+				block.innerHTML = ${JSON.stringify(`<div>之前一行</div>${html}<div>之後一行</div>`)};
+				document.querySelectorAll('.history li')[12].append(block);
+				scrollTo(0, 1500);
+				const box = block.children[1].getBoundingClientRect();
+				const top = document.querySelector('.detail .topbar').getBoundingClientRect().bottom;
+				scrollBy(0, ${key === 'PageDown'} ? box.top - top - 110 : box.bottom - (document.querySelector('.dock form.cmd').getBoundingClientRect().top - 110));
+			})()`);
+			await settle();
+			const at = await evaluate<number>('scrollY');
+			await press(key);
+			const moved = Math.abs((await evaluate<number>('scrollY')) - at);
+			// Half of what is in sight at least; with lines to read beside the empty cell, up to the last of them.
+			expect({ what, key, moved: moved >= (what.includes('tall') ? 230 : 149) ? 'enough' : moved }).toEqual({ what, key, moved: 'enough' });
+		}
+	}
+	await evaluate(`localStorage.clear()`);
+});
+
 test.skipIf(!CHROME)('a jump during a press takes the page where it goes, and the press gives way', async () => {
 	await visit(390, 844);
 	for (const [key, after] of [['PageDown', 20], ['PageUp', 70]] as const) {
