@@ -361,6 +361,23 @@ test('繼續切換 after the client ended but its pane stayed resumes without ty
 	expect(background.body.reason).toContain('背景');
 	expect(resumes()).toEqual([]);
 
+	// One whose launcher ended is not under the shell any more: told by the pane it was started in.
+	const orphan = spawn('node', [join(fixture.dir, 'bin', 'claude')], { env: { PATH: process.env.PATH ?? '', HERDR_PANE_ID: PANE }, stdio: 'ignore' });
+	ptys.push(orphan);
+	await until(() => readFileSync(`/proc/${orphan.pid}/cmdline`, 'utf8').includes('/bin/claude'), 5_000, 'the orphan client');
+	setHerdr({ processes: shellOnly, agents: [] });
+	for (let press = 0; press < 2; press++) {
+		expect((await carryOn()).status).toBe(409);
+		expect(resumes()).toEqual([]);
+	}
+	orphan.kill();
+	await until(() => !alive(orphan.pid!), 5_000, 'the orphan client to end');
+
+	// A shell whose processes cannot be read shows nothing.
+	setHerdr({ processes: { [PANE]: { ...shellOnly[PANE], shell_pid: 2 ** 30 } }, agents: [] });
+	expect((await carryOn()).status).toBe(409);
+	expect(resumes()).toEqual([]);
+
 	setHerdr({ processes: shellOnly, agents: [] });
 	const { status, body } = await carryOn();
 	expect(body.reason).toBeNull();

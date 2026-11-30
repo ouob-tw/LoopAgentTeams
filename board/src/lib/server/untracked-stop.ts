@@ -87,6 +87,27 @@ function tree(pid: number): number[] {
 	})];
 }
 
+/** Whether a client is left that may be this session's: under the pane's shell, background jobs
+ *  included, or anywhere on the host when it was started in this pane or names the session (one whose
+ *  launcher ended is no longer under the shell). This has to show that there is none, so anything
+ *  that cannot be read throws, but for a process that ended and another user's. */
+function clientLeft(target: { id: string; client: string }, pane: string, shellPid: number): boolean {
+	const under = (pid: number): boolean =>
+		isClient(argvOf(pid), target.client) ||
+		readdirSync(`/proc/${pid}/task`).some((thread) => readFileSync(`/proc/${pid}/task/${thread}/children`, 'utf8').split(' ').filter(Boolean).some((child) => under(Number(child))));
+	if (under(shellPid)) return true;
+	return readdirSync('/proc').filter((name) => /^\d+$/.test(name)).some((pid) => {
+		try {
+			const argv = argvOf(Number(pid));
+			if (!isClient(argv, target.client)) return false;
+			return argv.includes(target.id) || readFileSync(`/proc/${pid}/environ`, 'latin1').split('\0').includes(`HERDR_PANE_ID=${pane}`);
+		} catch (error) {
+			if (['ENOENT', 'ESRCH', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
+			throw error;
+		}
+	});
+}
+
 /** The client's processes in the pane, its own first: `hcom pty` runs it on a terminal of its own, so
  *  the pane's foreground does not list it; Codex is one under Node and one under that. */
 function clientsIn(info: PaneProcess, client: string): { pid: number; ticks: number; argv: string[] }[] {
@@ -291,10 +312,10 @@ export async function endUntracked(board: Board, found: UntrackedClient, name: s
  * never closed (the board stopped halfway, or the user ended it by hand). With the processes the
  * board recorded (`ending`) they must be gone; the pane is then closed if it is still that shell's,
  * and left alone when another session runs there, by Herdr (`other`). Without them nothing tells a
- * client put in the background from one that ended, so nothing may be under the pane's shell, and
- * another session there is refused. True, or why that cannot be told.
+ * client put in the background from one that ended, so none may be left (`clientLeft`), and another
+ * session there is refused. True, or why that cannot be told.
  */
-export async function endedByNow(board: Board, target: { client: string }, pane: string, ending: Ending | undefined, other: boolean): Promise<true | string> {
+export async function endedByNow(board: Board, target: { id: string; client: string }, pane: string, ending: Ending | undefined, other: boolean): Promise<true | string> {
 	if (ending?.processes.some(stillRuns)) return '它的舊程序還在執行';
 	if (ending && other) return true;
 	if (other) return '原本的窗格現在跑的是另一段對話，看板也沒有記下它的舊程序，無法確認它已經結束；確定這段對話沒有在別處執行後，按「放棄切換」，再從看板接回';
@@ -302,8 +323,7 @@ export async function endedByNow(board: Board, target: { client: string }, pane:
 	if ('reason' in info) return info.missing ? true : info.reason;
 	if (!ending) {
 		try {
-			// Background jobs are under the shell, not in the foreground.
-			if (info.shellPid === null || tree(info.shellPid).some((pid) => isClient(argvOf(pid), target.client))) return '原本的窗格裡還有 client 的程序（可能在背景）';
+			if (info.shellPid === null || clientLeft(target, pane, info.shellPid)) return '原本的窗格裡還有 client 的程序（可能在背景）';
 		} catch (error) {
 			return `看不出原本的窗格裡還有什麼程序：${(error as Error).message}`;
 		}
