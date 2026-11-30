@@ -33,6 +33,8 @@
 // `exitOnPrompt: { <pane>: { foreground, ends: <pid> } }` also ends that process (one the test started)
 // and keeps the agent in `agent list`, as `working`, until its pane closes: Herdr 0.9.5 goes on
 // listing an ended client for seconds (seen with a disposable agent).
+// `onClose: { <pane>: [agent, ...] }` lists these agents once that pane is closed, as when someone
+// resumes a session by hand at that moment.
 // `slowMs: { <command>: ms }` makes a command wait that long before it answers.
 // `failSeries: { <command>: [...] }` gives that command's next calls in turn: an entry `{ exit, stderr }`
 // acts out a failure, null answers as usual; once the series is used up, `fail` applies again.
@@ -101,6 +103,7 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		stdout += JSON.stringify({ id: 'cli:workspace:create', result: { workspace, tab: { tab_id: `${id}:t1` }, root_pane: { pane_id: `${id}:p1` } } });
 	} else if (command === 'pane close') {
 		closePanes(plan, [args[2]]);
+		plan.agents = [...(plan.agents ?? []), ...(plan.onClose?.[args[2]] ?? [])];
 		write(planFile, JSON.stringify(plan));
 		stdout += JSON.stringify({ id: 'cli:pane:close', result: { type: 'ok' } });
 	} else if (command === 'pane split') {

@@ -235,6 +235,16 @@ export async function check(board: Board, controllerId: string, confirm = false)
 	return { agent: running };
 }
 
+/** Why a session the board ended may run again by now, by both lists read now (someone may have
+ *  resumed it meanwhile); null when neither has it. One that cannot be read counts as running. */
+export async function whyRunsAgain(config: Board['config'], sessionId: string): Promise<string | null> {
+	const [hcom, herdr] = await Promise.all([listAgents(config), listHerdrAgents(config)]);
+	if (!hcom.ok) return `無法確認這段對話沒有在別處執行，沒有接回：${hcom.reason}`;
+	if (!herdr.ok) return `無法確認這段對話沒有在別處執行，沒有接回：${herdr.reason}`;
+	const runs = hcom.agents.some((agent) => agent.sessionId === sessionId) || herdr.agents.some((agent) => agent.sessionId === sessionId);
+	return runs ? '這段對話剛剛又在執行了，沒有再接回一次；請按「繼續切換」再查一次' : null;
+}
+
 /**
  * Resume the conversation in the Herdr workspace of the controller's project, or in the `prefer`red
  * one while Herdr still lists it (an agent of the Herdr 分頁). The attempt is in
@@ -243,10 +253,11 @@ export async function check(board: Board, controllerId: string, confirm = false)
  * wake to check. Nothing else would stop that wake from resuming the conversation a second time.
  * A controller that wrote its 事件等待 record since the checks (it was found gone, so it has been
  * closed for its event task) is left to the task, unless this request stopped it itself (`stopped`).
- * `keptArgs`: the client's own launch arguments when hcom lost them (`running-args.ts`), given
- * first unless hcom has some to repeat by now (an earlier resume gave them to it).
+ * `ended`: the board ended the client itself (`untracked-stop.ts`). Its own launch arguments
+ * (`keptArgs`), which hcom lost, are given first unless hcom has some to repeat by now (an earlier
+ * resume gave them to it). Right before hcom runs the session must not run anywhere.
  */
-export async function resume(board: Board, controller: Pick<Controller, 'workspace' | 'client'>, entry: SentWake, prefer?: string, stopped = false, keptArgs: string[] = []): Promise<Delivery> {
+export async function resume(board: Board, controller: Pick<Controller, 'workspace' | 'client'>, entry: SentWake, prefer?: string, stopped = false, ended?: { keptArgs: string[] }): Promise<Delivery> {
 	const { stateDir } = board.config;
 	entry.route = 'resume';
 	entry.outcome = 'failed';
@@ -257,13 +268,18 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 	}
 	// A switch to Claude's bypass permissions adds what turns it on instead of keeping the mode.
 	const bypass = controller.client === 'claude' && entry.choice?.permission === 'bypassPermissions';
+	const keptArgs = ended?.keptArgs ?? [];
 	const given = keptArgs.length && !(await storedLaunchArgs(board.config, entry.controllerId))?.length ? keptArgs : [];
 	entry.extraArgs = [
 		...given,
 		...(bypass ? await bypassResumeArgs(board.config, entry.controllerId, given) : await keepPermission(board.config, controller.client, entry.controllerId, given)),
 		...entry.extraArgs
 	];
-	const before = await listHerdrAgents(board.config);
+	const [before, again] = await Promise.all([listHerdrAgents(board.config), ended ? whyRunsAgain(board.config, entry.controllerId) : null]);
+	if (again) {
+		entry.error = again;
+		return { abandon: null, logged: false, logError: null };
+	}
 	const earlier = before.ok ? before.agents.filter((agent) => agent.sessionId === entry.controllerId).map((agent) => agent.pane) : [];
 	if (earlier.length) entry.earlierPanes = earlier;
 	if (!stopped && eventRecordNow(board, entry.controllerId)) {

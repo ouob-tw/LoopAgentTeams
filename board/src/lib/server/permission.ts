@@ -92,6 +92,17 @@ export function codexKeepArgs(permission: Usage['permission'], stored: readonly 
 	return [...codexPermissionArgs(mode), ...addHcomDir(stored, hcomDir)];
 }
 
+/** These arguments with the settings that turn bypass permissions off put into `own`, the settings
+ *  given before them: Claude takes the last `--settings` alone, which would drop the others. */
+function withOwnSettings(added: string[], own: string | null): string[] {
+	const at = added.indexOf(DISABLE_BYPASS);
+	if (at < 0 || own === null) return added;
+	// `running-args.ts` gives them as JSON, read from hcom's own file.
+	const settings = JSON.parse(own) as { permissions?: object };
+	const merged = { ...settings, permissions: { ...settings.permissions, ...JSON.parse(DISABLE_BYPASS).permissions } };
+	return added.with(at, JSON.stringify(merged));
+}
+
 /** What a resume adds so a Claude session comes back in bypass permissions (`bypassArgs`), read
  *  from what hcom holds now; when that refuses, which the switch checked before the stop, what keeps
  *  its mode instead, so the conversation still comes back. `given`: arguments the resume gives before these. */
@@ -110,5 +121,6 @@ export async function keepPermission(config: BoardConfig, client: string, sessio
 	if (client === 'codex') return codexKeepArgs(permission ?? null, [...((await storedLaunchArgs(config, sessionId)) ?? []), ...given], config.hcomDir);
 	const mode = permission && 'mode' in permission ? permission.mode : null;
 	if (mode === null) return [];
-	return permissionArgs([...((await storedLaunchArgs(config, sessionId)) ?? []), ...given], mode);
+	const added = permissionArgs([...((await storedLaunchArgs(config, sessionId)) ?? []), ...given], mode);
+	return withOwnSettings(added, lastValue(given, '--settings'));
 }

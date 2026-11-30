@@ -403,7 +403,8 @@ async function endThenResume(board: Board, controller: SwitchTarget, switchId: s
 		await first?.();
 		return respondLogged(board, switchId, { reason: `寫不進送出紀錄，沒有停止：${logError}`, status: 500 }, logError);
 	}
-	const ended = await endUntracked(board, found, agent?.name ?? null, CONTINUE_ACT);
+	const ended = await endUntracked(board, found, agent?.name ?? null, first ? FIRST_ACT : CONTINUE_ACT, CONTINUE_ACT);
+	if (!ended.ended && ended.untouched) return refused(ended.reason);
 	const stopped = ended.ended
 		? await untilGone(board, controller, found.pane)
 		: { state: ended.unsure ? ('stop-unknown' as const) : ('stop-failed' as const), error: ended.reason };
@@ -413,8 +414,8 @@ async function endThenResume(board: Board, controller: SwitchTarget, switchId: s
 	return resumeSwitch(board, controller, switchId, NO_CHOICE, true);
 }
 
-const FIRST_ACT: Act = { name: '切換', again: '再切換一次', byHand: '請到 Herdr 在它的輸入框輸入 /exit 結束它，再從看板接回' };
-const CONTINUE_ACT: Act = { name: '切換', again: '再按「繼續切換」', byHand: '請到 Herdr 在它的輸入框輸入 /exit 結束它，等 Herdr 不再列出它，再按「繼續切換」' };
+const FIRST_ACT: Act = { name: '切換', again: '再切換一次', byHand: '請到 Herdr 在它的輸入框輸入 /exit 結束它，再從看板接回', onceEnded: '再按「繼續切換」' };
+const CONTINUE_ACT: Act = { name: '切換', again: '再按「繼續切換」', byHand: '請到 Herdr 在它的輸入框輸入 /exit 結束它，等 Herdr 不再列出它，再按「繼續切換」', onceEnded: '再按「繼續切換」' };
 
 /** The client's own arguments as this switch gives them again: to its resume, or in place of a
  *  relaunch's, which were read from hcom and are missing there. Or why they rule the switch out. */
@@ -520,7 +521,10 @@ export async function continueSwitch(board: Board, controller: SwitchTarget, ope
 	if (gone !== true) {
 		return respondLogged(board, open.id, { reason: `無法確認前一次停止已完成，請到 Herdr 查看：${gone}`, status: 409 }, null);
 	}
-	const logError = step(board, open.id, { state: 'stopped', error: null });
+	// Ended by hand, its command line can no longer be read: what its record tells is kept.
+	const told = untracked && !open.keptArgs && !open.relaunch && isLaunchClient(controller.client) ? await readCurrent(board.config, controller.client, controller.id) : null;
+	const keptArgs = told && modelArgs(controller.client as LaunchClient, { model: told.model, effort: told.effort });
+	const logError = step(board, open.id, { state: 'stopped', error: null, ...(untracked && { untracked }), ...(keptArgs && { keptArgs }) });
 	if (logError) return respondLogged(board, open.id, { reason: `寫不進送出紀錄，沒有接回：${logError}`, status: 500 }, logError);
 	return resumeSwitch(board, controller, open.id, NO_CHOICE);
 }
@@ -578,7 +582,7 @@ async function resumeSwitch(board: Board, controller: SwitchTarget, switchId: st
 	// Back in the shell the stop left in its tab, in that tab's workspace, while it is still open.
 	const held = await heldPane(board.config, view.holdPane);
 	if (held) wake.holdPane = held.pane;
-	const delivered = await resume(board, controller, wake, held?.workspace ?? (controller.onAgentTab ? controller.agent?.workspace : undefined), stopped, view.keptArgs);
+	const delivered = await resume(board, controller, wake, held?.workspace ?? (controller.onAgentTab ? controller.agent?.workspace : undefined), stopped, view.untracked && { keptArgs: view.keptArgs ?? [] });
 	let logError = delivered.logError;
 	if (!delivered.logged && !logError) {
 		// The resume did not get as far as hcom: kept in the log so the switch shows why.

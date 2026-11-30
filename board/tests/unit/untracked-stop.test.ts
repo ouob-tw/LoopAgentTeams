@@ -83,15 +83,33 @@ describe('ownLaunchArgs', () => {
 		expect(claude(...tail({ ...hcomOwn, env: { ...hcomOwn.env, MY_SETTING: '1' } }))).toEqual(refused);
 		expect(claude(...tail({ ...hcomOwn, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'my-hook' }] }] } }))).toEqual(refused);
 		expect(claude(...tail('not json'))).toEqual(refused);
+		expect(claude('--settings', '/x/settings.json', ...tail())).toEqual(refused);
+		// Something hcom does not add by itself, after its part begins.
+		expect(claude('--model', 'x', ...tail(), '--append-system-prompt', 'merged')).toEqual(refused);
 		expect(claude(...plugin, '--settings', join(hcomDir, 'integrations/claude/none/settings.json'))).toEqual(refused);
 		expect(ownLaunchArgs('claude', ['node', '/x/other', ...tail()], hcomDir)).toEqual(refused);
 		expect(ownLaunchArgs('gemini', ['gemini'], hcomDir)).toEqual(refused);
 	});
 	test("gives Codex's, run by Node, launched or resumed", () => {
-		const added = ['-c', 'features.hooks=true', '-c', 'hooks.Interrupt=[{ "hooks" = [{ "command" = "hcom codex-interrupt" }] }]', 'Reply OK', '-c', 'sandbox_workspace_write.network_access=true', '-c', 'developer_instructions="""x"""'];
+		const context = '\n<hcom_system_context>\n[HCOM SESSION]\n</hcom_system_context>';
+		const resumedLine = "\n---\nYOUR SESSION HAS BEEN RESUMED! You are still 'risa'.";
+		const start = ['-c', 'features.hooks=true', '-c', 'hooks.Interrupt=[{ "hooks" = [{ "command" = "hcom codex-interrupt", "type" = "command" }] }]'];
+		const roots = `sandbox_workspace_write.writable_roots=["${hcomDir}"]`;
+		const added = [...start, 'Reply OK', '-c', roots, '-c', 'sandbox_workspace_write.network_access=true', '-c', `developer_instructions="""${context}"""`];
+		const resumed = [...start, '-c', roots, '-c', `developer_instructions="""${context}${resumedLine}"""`];
 		const own = ['--no-daemon', '--model', 'gpt-6.1-terra', '-c', 'model_reasoning_effort="low"', '--yolo'];
 		expect(ownLaunchArgs('codex', ['node', '/home/user/.bun/bin/codex', ...own, ...added], hcomDir)).toEqual({ args: own });
-		expect(ownLaunchArgs('codex', ['/x/bin/codex', 'resume', SESSION, '-c', 'model_reasoning_effort="low"', ...added], hcomDir)).toEqual({ args: ['-c', 'model_reasoning_effort="low"'] });
+		expect(ownLaunchArgs('codex', ['/x/bin/codex', 'resume', SESSION, '-c', 'model_reasoning_effort="low"', ...resumed], hcomDir)).toEqual({ args: ['-c', 'model_reasoning_effort="low"'] });
+		// What hcom merged of the agent's own into its part cannot be given back.
+		for (const merged of [
+			`sandbox_workspace_write.writable_roots=["${hcomDir}","/shared"]`,
+			`developer_instructions="""mine${context}"""`,
+			`developer_instructions="""${context}\nmine"""`,
+			'hooks.Stop=[{ "hooks" = [{ "command" = "my-hook", "type" = "command" }] }]',
+			'model="x"'
+		]) {
+			expect(ownLaunchArgs('codex', ['codex', ...own, ...start, '-c', merged], hcomDir)).toEqual({ refuse: expect.stringContaining('看不出它自己的啟動參數') });
+		}
 		expect(ownLaunchArgs('codex', ['codex', ...own], hcomDir)).toEqual({ refuse: expect.stringContaining('看不出它自己的啟動參數') });
 	});
 });

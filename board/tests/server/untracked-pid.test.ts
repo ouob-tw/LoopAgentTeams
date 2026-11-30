@@ -79,7 +79,10 @@ function claudeTail(merged: object = {}) {
 	);
 	return ['--plugin-dir', join(integrations(), 'claude-mod', 'x'), '--settings', settings];
 }
-const CODEX_TAIL = ['-c', 'features.hooks=true', '-c', 'hooks.Stop=[{ "hooks" = [{ "command" = "hcom codex-stop" }] }]', 'Reply OK', '-c', 'developer_instructions="x"'];
+const CODEX_TAIL = [
+	...['-c', 'features.hooks=true', '-c', 'hooks.Stop=[{ "hooks" = [{ "command" = "hcom codex-stop", "type" = "command" }] }]', 'Reply OK'],
+	...['-c', 'developer_instructions="""\n<hcom_system_context>\nx\n</hcom_system_context>"""']
+];
 
 const claudeScreen = (draft = '') => ['╭', '─'.repeat(40), `❯ ${draft}`, '─'.repeat(40), '  ⏸ manual mode on'].join('\n');
 const codexScreen = () => ['• OK', '', '› Ask Codex to do anything', '', '  GPT 6.1 Terra low · ~/x'].join('\n');
@@ -337,7 +340,57 @@ test('繼續切換 after the client ended but its pane stayed resumes without ty
 	expect(body.reason).toBeNull();
 	expect(status).toBe(200);
 	expect(exits()).toEqual([]);
-	expect(resumes()).toHaveLength(1);
+	// Its command line is gone with it: the latest turn's model and effort are kept, not the defaults.
+	expect(resumes().map((args) => args.slice(6))).toEqual([['--model', 'the-model', '--effort', 'medium', '--effort', 'high']]);
+}, 20_000);
+
+test('a session resumed by hand right after its client ended is not resumed a second time', async () => {
+	await claude();
+	setHerdr({ onClose: { [PANE]: [herdrAgent({ pane_id: 'wA:p9', tab_id: 'wA:t9' })] } });
+	const { status, body } = await change(null, 'high');
+	expect(status).toBe(502);
+	expect(body.reason).toContain('又在執行');
+	expect(body.entry).toMatchObject({ state: 'resume-failed', open: true });
+	expect(alive(running.client)).toBe(false);
+	expect(resumes()).toEqual([]);
+}, 20_000);
+
+test('a name another session took meanwhile is not stopped, for a switch or a close', async () => {
+	const taken = [{ name: NAME, tag: 'lat', session_id: 'other', status: 'listening', launch_context: { pane_id: 'wA:p9' } }];
+	await claude();
+	for (const act of [() => change(null, 'high'), close]) {
+		setHcom({ kill: { exit: 1, stderr: `${REFUSAL}\n`, then: taken } });
+		rmSync(join(fixture.dir, 'hcom-calls.jsonl'), { force: true });
+		const { status, body } = await act();
+		expect(status).toBe(409);
+		expectUntouched(body.reason);
+	}
+}, 20_000);
+
+test('keeping a mode that is not bypass permissions keeps the settings hcom merged too', async () => {
+	await claude(['--dangerously-skip-permissions'], { permissions: { allow: ['Read'] }, model: 'x' });
+	writeFileSync(join(fixture.dir, 'transcripts', `${SESSION}.permission.json`), JSON.stringify({ mode: 'auto' }));
+	try {
+		expect((await change(null, 'high')).body.reason).toBeNull();
+	} finally {
+		rmSync(join(fixture.dir, 'transcripts', `${SESSION}.permission.json`));
+	}
+	const args = resumes()[0];
+	// Claude takes the last one alone.
+	expect(JSON.parse(args[args.lastIndexOf('--settings') + 1])).toEqual({ permissions: { allow: ['Read'], disableBypassPermissionsMode: 'disable' }, model: 'x' });
+	expect(args.slice(-4)).toEqual(['--permission-mode', 'auto', '--effort', 'high']);
+}, 20_000);
+
+test('a close that finds it working once it is off hcom leaves it running, and sends the user back through the checks', async () => {
+	await claude();
+	setHcom({ stop: { herdrStatus: 'working' } });
+	const { status, body } = await close();
+	expect(status).toBe(502);
+	expect(body.reason).toContain('正在工作');
+	expect(body.reason).toContain('「恢復通訊」');
+	expect(alive(running.client)).toBe(true);
+	expect(panes()).toEqual([PANE, 'wA:p9']);
+	expect(pauseKept()).toBe(true);
 }, 20_000);
 
 const REFUSALS: [string, () => void, string][] = [
@@ -478,7 +531,9 @@ test('closing an agent with no tracked PID ends its own client and closes its ow
 
 test('a refused close of a workspace\'s last pane takes back the CMD tab it opened', async () => {
 	await claude();
-	setHerdr({ panes: [plainPane(PANE)], tabs: [{ tab_id: 'wA:t1', workspace_id: 'wA', label: 'one' }], screens: { [PANE]: [claudeScreen('half a thought')] } });
+	const cmd = { pane_id: 'wA:p-new2', shell_pid: 5, foreground_process_group_id: 5, foreground_processes: [{ pid: 5, name: 'bash', argv: ['/bin/bash'] }] };
+	const { processes } = herdrPlan();
+	setHerdr({ processes: { ...processes, 'wA:p-new2': cmd }, panes: [plainPane(PANE)], tabs: [{ tab_id: 'wA:t1', workspace_id: 'wA', label: 'one' }], screens: { [PANE]: [claudeScreen('half a thought')] } });
 	const { status, body } = await close();
 	expect(status).toBe(409);
 	expect(body.reason).not.toContain('CMD');

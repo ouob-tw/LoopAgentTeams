@@ -36,6 +36,8 @@ export interface Act {
 	name: '切換' | '關閉';
 	again: string;
 	byHand: string;
+	/** What to do once the user has seen that it ended. */
+	onceEnded: string;
 }
 
 /** One run of a process: its PID can be given to another process later, with another start. */
@@ -123,13 +125,11 @@ async function soleSpot(board: Board, id: string, client: string, hcomPane: stri
 	return { pane };
 }
 
-/** Why `/exit` must not be typed into its input box now; null when it may be. */
+/** Why `/exit` must not be typed into its input box now; null when it may be. The session log, the
+ *  slow one, is read first: its state and its input box are the last things looked at. */
 async function whyNotExit(board: Board, client: UntrackedClient, act: Act): Promise<string | null> {
-	const [busy, input, draft] = await Promise.all([
-		whyBusy(board, client.id, client.pane),
-		client.client === 'claude' ? whyClaudeNotAtInput(board, client.pane, client.log, () => client.processes[0].pid, act.name) : null,
-		whyNotEmpty(board, client.client, client.pane)
-	]);
+	const input = client.client === 'claude' ? await whyClaudeNotAtInput(board, client.pane, client.log, () => client.processes[0].pid, act.name) : null;
+	const [busy, draft] = await Promise.all([whyBusy(board, client.id, client.pane), whyNotEmpty(board, client.client, client.pane)]);
 	if (busy) return `${busy}，沒有${act.name}；等它停下${act.again}。`;
 	return input ?? (draft ? `${draft}，沒有${act.name}；清空輸入框${act.again}。` : null);
 }
@@ -172,13 +172,11 @@ export async function findUntracked(board: Board, target: { id: string; client: 
 }
 
 /** Why the client found is not what runs in its pane now, or may not be ended now; null when it may.
- *  The reads run together and the last look, at its processes, waits for nothing. */
+ *  Where it runs comes first, then its state and input box (`whyNotExit`), and the last look, at its
+ *  processes, waits for nothing: what could change soonest is checked last. */
 async function whyNotNow(board: Board, found: UntrackedClient, act: Act): Promise<string | null> {
-	const [spot, info, why] = await Promise.all([
-		soleSpot(board, found.id, found.client, null, true),
-		paneProcess(board.config, found.pane),
-		whyNotExit(board, found, act)
-	]);
+	const [spot, info] = await Promise.all([soleSpot(board, found.id, found.client, null, true), paneProcess(board.config, found.pane)]);
+	const why = await whyNotExit(board, found, act);
 	const changed = (reason: string) => `${reason}，沒有${act.name}；${act.byHand}。`;
 	if ('why' in spot) return changed(spot.why);
 	if (spot.pane !== found.pane) return changed('它換到另一個窗格了');
@@ -200,6 +198,14 @@ async function closeLeftPane(board: Board, pane: string, shellPid: number | null
 	return closed.ok ? null : `原本的窗格沒有關掉：${closed.reason}`;
 }
 
+/** Close a pane the board opened itself a moment ago, while nothing but a waiting shell is in it.
+ *  Whether it was closed. */
+export async function closeOpened(board: Board, pane: string): Promise<boolean> {
+	const info = await paneProcess(board.config, pane);
+	if ('reason' in info || !info.foreground.length || !info.foreground.every((running) => isIdleShell(running.argv))) return false;
+	return (await closePane(board.config, pane)).ok;
+}
+
 /** How ending the client went. `untouched`: nothing was done, not even `hcom stop`. `unsure`: it
  *  cannot be told whether the client ended. */
 export type Ended = { ended: true } | { ended: false; untouched?: boolean; unsure?: boolean; reason: string };
@@ -208,8 +214,9 @@ export type Ended = { ended: true } | { ended: false; untouched?: boolean; unsur
  * End the client: take it off hcom under `name` (null when it already is off), then `/exit`, then
  * wait until it is gone, then close its pane. A pause record is kept from before the stop until its
  * pane is closed, as a pause does: it is the way back to its name if the client is left running.
+ * `left` takes the place of `act` in the reasons once it is off hcom.
  */
-export async function endUntracked(board: Board, found: UntrackedClient, name: string | null, act: Act): Promise<Ended> {
+export async function endUntracked(board: Board, found: UntrackedClient, name: string | null, act: Act, left: Act): Promise<Ended> {
 	const { config } = board;
 	const { id, pane } = found;
 	if (name !== null) {
@@ -223,6 +230,18 @@ export async function endUntracked(board: Board, found: UntrackedClient, name: s
 					return { ended: false, untouched: true, reason: `暫停紀錄寫不進去，沒有${act.name}：${(error as Error).message}` };
 				}
 			}
+			// Right before the stop: the checks took time, and the name may be another session's by now.
+			const list = await listAgents(config);
+			const listed = list.ok ? list.agents.find((agent) => agent.name === name) : undefined;
+			if (listed?.sessionId !== id || listed.status !== 'listening') {
+				try {
+					if (!recorded) clearPause(config.pausedDir, id);
+				} catch {
+					// A later read removes it, as it is still on its link.
+				}
+				const why = !list.ok ? `讀不到 hcom 的 Agent 清單（${list.reason}）` : listed?.sessionId === id ? '它剛剛開始工作' : `@${name} 剛剛不是這段對話了`;
+				return { ended: false, untouched: true, reason: `${why}，沒有${act.name}，它的程序和連線都沒有動；等它停下${act.again}。` };
+			}
 			const stop = await stopAgent(config, name);
 			const after = await afterStop(board, id, stop);
 			if (after === 'linked') {
@@ -234,28 +253,28 @@ export async function endUntracked(board: Board, found: UntrackedClient, name: s
 				return { ended: false, untouched: true, reason: `沒辦法讓它離開 hcom${stop.failure ? `（${stop.failure}）` : ''}，它的程序和連線都沒有動，沒有${act.name}；請${act.again.replace(/^再/, '稍後再')}。` };
 			}
 			if (after !== 'stopped') {
-				return { ended: false, unsure: true, reason: `無法確認它有沒有離開 hcom（${after.reason}），它的程序沒有動，沒有${act.name}；等 hcom 的清單讀得到${act.again}。` };
+				return { ended: false, unsure: true, reason: `無法確認它有沒有離開 hcom（${after.reason}），它的程序沒有動，沒有${act.name}；等 hcom 的清單讀得到${left.again}。` };
 			}
 		} finally {
 			pausing.delete(id);
 		}
 	}
-	const why = await whyNotNow(board, found, act);
+	const why = await whyNotNow(board, found, left);
 	if (why) return { ended: false, reason: `${why}它已經離開 hcom、收不到別的 Agent 的訊息，但還在原窗格執行。` };
 	const exit = await agentCommand(config, ['prompt', pane, '/exit']);
 	if (!exit.ok && !exit.timedOut) {
-		return { ended: false, reason: `Herdr 沒有送出 /exit（${exit.reason}），沒有${act.name}。它已經離開 hcom，但還在原窗格執行；請到 Herdr 看它的畫面${act.again}。` };
+		return { ended: false, reason: `Herdr 沒有送出 /exit（${exit.reason}），沒有${act.name}。它已經離開 hcom，但還在原窗格執行；請到 Herdr 看它的畫面，等它停在空的輸入框${left.again}。` };
 	}
 	const until = Date.now() + EXIT_WAIT_MS;
 	while (found.processes.some(stillRuns) || !(await clientGone(config, pane))) {
 		if (Date.now() >= until) {
-			const left = found.processes.some(stillRuns) ? '它的程序還在' : '它的程序已經結束，但原窗格在跑別的程式';
-			return { ended: false, unsure: true, reason: `送出 /exit 後等了 ${EXIT_WAIT_MS / 1000} 秒，${left}，沒有啟動新程序；請到 Herdr 看那個窗格，確定它結束後${act.again}。` };
+			const seen = found.processes.some(stillRuns) ? '它的程序還在' : '它的程序已經結束，但原窗格在跑別的程式';
+			return { ended: false, unsure: true, reason: `送出 /exit 後等了 ${EXIT_WAIT_MS / 1000} 秒，${seen}，沒有啟動新程序；請到 Herdr 看那個窗格，確定它結束後${left.onceEnded}。` };
 		}
 		await sleep(POLL_MS);
 	}
-	const left = await closeLeftPane(board, pane, found.shellPid);
-	if (left) return { ended: false, unsure: true, reason: `它已經結束，但${left}，沒有啟動新程序；請到 Herdr 確認那個窗格沒有在跑它、把窗格關掉後${act.again}。` };
+	const kept = await closeLeftPane(board, pane, found.shellPid);
+	if (kept) return { ended: false, unsure: true, reason: `它已經結束，但${kept}，沒有啟動新程序；請到 Herdr 確認那個窗格沒有在跑它，${left.onceEnded}。` };
 	try {
 		clearOrdinaryPause(config.pausedDir, id);
 	} catch {

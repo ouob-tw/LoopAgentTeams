@@ -18,6 +18,7 @@ import { queued } from './send.ts';
 import type { SentLog } from './sent-log.ts';
 import { switchView } from './sent-views.ts';
 import { currentSwitch, heldPane, respondLogged, step, type Result, type SwitchTarget } from './switch.ts';
+import { whyRunsAgain } from './wake.ts';
 
 /** Relaunches whose client is being waited for by this board process. One the board does not
  *  wait for (it restarted meanwhile) is settled by its reads (`settleRelaunches`). */
@@ -93,6 +94,9 @@ export async function relaunchSwitch(board: Board, controller: SwitchTarget, vie
 	const held = await heldPane(config, view.holdPane);
 	const workspace = await chooseWorkspace(config, controller.workspace, held?.workspace ?? view.agent?.workspace);
 	if (!workspace.ok) return fail(`沒有重新啟動：${workspace.reason}`);
+	// The board ended the old client itself: a conversation resumed meanwhile must not run twice.
+	const again = view.untracked && relaunch.session ? await whyRunsAgain(config, relaunch.session) : null;
+	if (again) return fail(again, 409);
 	// In the log before hcom runs, with no name yet: a board stopped meanwhile waits out the launch
 	// wait before it launches again.
 	const logError = step(board, view.id, { state: 'resuming', error: null, relaunchedName: '' });

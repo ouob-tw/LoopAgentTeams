@@ -51,6 +51,7 @@
 // (hcom 0.7.31, seen with a disposable agent): hcom has no PID, launch arguments or launch context for
 // it. `kill` refuses it with hcom's own words, which name it without its tag, and changes nothing;
 // `stop` takes it off the list and adds a `stopped` event by `cli`, reason `external`, with null arguments.
+// `kill.then`: the agents listed once a kill failed, as when a name is taken by another session then.
 // `mustBeGone: [pid]`: `r` and a launch fail while one of these processes (the test's own) still runs,
 // so no test passes with two clients on a session.
 // `send` (the board's 任務提案 result messages) is logged to <dir>/hcom-send-calls.jsonl with its
@@ -262,6 +263,7 @@ if (args[0] === 'stop') {
 				write(herdrFile, JSON.stringify(herdr));
 			}
 		}
+		if (kill.then) write(planFile, JSON.stringify({ ...plan, agents: kill.then }));
 		process.stderr.write(kill.stderr ?? '');
 		process.exitCode = kill.exit ?? 0;
 	}, kill.sleepMs ?? 0);
