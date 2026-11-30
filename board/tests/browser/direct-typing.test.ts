@@ -748,6 +748,8 @@ for (const [way, stopIt, back] of [
 		await paused();
 		expect(await value()).toBe(back);
 		expect(await noteText()).toContain('沒有送出：Enter');
+		// By this, not by the stall that would come later.
+		expect(await noteText()).not.toContain('太久沒有回應');
 		setHerdr();
 		await tab.eval(`window.release()`);
 		await sleep(1_000);
