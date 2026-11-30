@@ -31,6 +31,7 @@
 // has `agent prompt <pane> /exit` end the client: its agent leaves the list and only its shell is left,
 // or what the value gives instead of `true`: `{ foreground: [...] }`, processes left in the foreground.
 // `slowMs: { <command>: ms }` makes a command wait that long before it answers.
+// `fail: { <command>: { signal } }` has the command killed by that signal instead.
 // `failSeries: { <command>: [...] }` gives that command's next calls in turn: an entry `{ exit, stderr }`
 // acts out a failure, null answers as usual; once the series is used up, `fail` applies again.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -72,6 +73,10 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 	if (plan.slowMs?.[command]) await new Promise((resolve) => setTimeout(resolve, plan.slowMs[command]));
 	if (plan.raw?.[command] !== undefined) {
 		stdout += plan.raw[command];
+	} else if (failure?.signal && transport === 'cli') {
+		// Killed from outside without a word. Never over the socket, which the test process itself answers.
+		process.kill(process.pid, failure.signal);
+		await new Promise((resolve) => setTimeout(resolve, 10_000));
 	} else if (failure) {
 		stderr += failure.stderr ?? '';
 		code = failure.exit ?? 1;

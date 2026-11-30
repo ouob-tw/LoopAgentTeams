@@ -96,7 +96,7 @@ test('stdout-first gives the first line of standard output, else the last of sta
 
 test('a command that says nothing, cannot start or cannot take an argument still says why', async () => {
 	const silent = await runCommand(node('process.exit(4)'), ['an-arg'], { timeoutMs: 10_000 });
-	expect(silent.failure).toBe(`Command failed: ${NODE} -e process.exit(4) an-arg\n`);
+	expect(silent.failure).toBe('指令沒有說明原因就結束（結束碼 4）');
 	const missing = await runCommand(['/nonexistent/lat-command'], [], { timeoutMs: 10_000 });
 	expect(missing).toMatchObject({ code: null, ended: 'not-started', timedOut: false });
 	// Node and Bun word it differently; both name the missing file.
@@ -104,6 +104,20 @@ test('a command that says nothing, cannot start or cannot take an argument still
 	const nul = await runCommand(node(''), ['a\0b'], { timeoutMs: 10_000 });
 	expect(nul).toMatchObject({ code: null, ended: 'not-started', timedOut: false });
 	expect(nul.failure).toContain('null bytes');
+});
+
+test("no reason of the board's own repeats an argument, which may be text the user typed", async () => {
+	const secret = 'made-up-secret-792';
+	const silent = await runCommand(node('process.exit(4)'), [secret], { timeoutMs: 10_000 });
+	const killed = await runCommand(node(`process.kill(process.pid, 'SIGKILL'); setTimeout(() => {}, 60000)`), [secret], { timeoutMs: 10_000 });
+	const nul = await runCommand(node(''), [`${secret}\0`], { timeoutMs: 10_000 });
+	const missing = await runCommand(['/nonexistent/lat-command'], [secret], { timeoutMs: 10_000 });
+	const late = await runCommand(node('setTimeout(() => {}, 60000)'), [secret], { timeoutMs: 200 });
+	expect(killed.failure).toContain('SIGKILL');
+	for (const run of [silent, killed, nul, missing, late]) {
+		expect(run.failure).toBeTruthy();
+		expect(run.failure).not.toContain(secret);
+	}
 });
 
 test('a command that succeeds gives its output and no failure', async () => {

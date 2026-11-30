@@ -23,7 +23,7 @@ const ESC = '\x1b';
 const KEY = ['gh', 'p_', '0123456789abcdefABCDEF0123456789abcd'].join('');
 
 beforeAll(async () => {
-	fixture = await startFixture({ env: { HERDR_PANE_ID: OWN, LAT_BOARD_HERDR_TIMEOUT_SECONDS: '1' } });
+	fixture = await startFixture({ env: { HERDR_PANE_ID: OWN, LAT_BOARD_HERDR_TIMEOUT_SECONDS: '1', LAT_BOARD_INJECT_COMMAND: JSON.stringify(['/nonexistent/inject']) } });
 	cookie = await fixture.login();
 });
 afterAll(async () => {
@@ -204,6 +204,33 @@ test('a key Herdr does not answer in time may have arrived: reported as uncertai
 		['pane', 'send-text', PANE, '3']
 	]);
 });
+
+for (const [name, failure] of [
+	['exits without a word', { exit: 1, stderr: '' }],
+	['is killed', { signal: 'SIGKILL' }]
+] as const) {
+	test(`typed text is in no answer, log or record when its Herdr command ${name}`, async () => {
+		const secret = 'made-up-secret-792';
+		setHerdr({ fail: { 'pane send-text': failure, 'agent prompt': failure } });
+		const before = fixture.serverOutput().length;
+		const failed = await keys({ session: 's-plain', keys: [{ text: secret }], recovery: 'secret' });
+		expect(failed.status).toBe(502);
+		expect(failed.body.results).toEqual(['failed']);
+		// Text sent from the agent's page goes through Herdr too; its own record keeps it, its reason must not.
+		const sent = await fixture.fetch('/api/agents/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: 's-plain', text: `${secret}-sent` }), cookie });
+		expect(sent.status).toBe(502);
+		const reason = String((await sent.json()).reason);
+		expect(reason).toBeTruthy();
+		expect(reason).not.toContain(secret);
+		expect(herdrCalls().some((call) => call[3] === secret)).toBe(true);
+		expect(JSON.stringify(failed.body)).not.toContain(secret);
+		const records = jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl'));
+		expect(records.filter((entry) => entry.action === 'keys')).toHaveLength(1);
+		for (const entry of records) expect(JSON.stringify({ ...entry, text: null })).not.toContain(secret);
+		await until(() => fixture.serverOutput().slice(before).split('"http_error"').length > 2, 5_000, 'both error lines');
+		expect(fixture.serverOutput().slice(before)).not.toContain(secret);
+	});
+}
 
 test("the board's own pane takes no keys", async () => {
 	const refused = await keys({ session: 's-board', keys: [{ key: 'enter' }], recovery: 'r4' });

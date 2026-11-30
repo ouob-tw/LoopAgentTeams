@@ -9,7 +9,8 @@ export interface ExternalResult {
 	stdout: string;
 	stderr: string;
 	timedOut: boolean;
-	/** Why it did not succeed, in the command's own words where it gave any; null when it exited 0. */
+	/** Why it did not succeed, in the command's own words where it gave any, and without its
+	 *  arguments where it gave none; null when it exited 0. */
 	failure: string | null;
 	/** How it ended when it did not succeed: it exited (by itself or by a signal from outside), ran
 	 *  out of time, was aborted, printed too much, or could not start. Null when it exited 0. */
@@ -61,7 +62,8 @@ export function runCommand(command: string[], args: string[], options: RunOption
 			});
 		} catch (error) {
 			// An argument that cannot be passed to a command at all, such as one holding a NUL character.
-			const failure = (error as Error).message;
+			// Node quotes it after "Received"; it may be text the user typed.
+			const failure = (error as Error).message.replace(/\. Received [\s\S]*$/, '');
 			return resolve({ code: null, stdout: '', stderr: '', timedOut: false, failure, ended: 'not-started', signal: null });
 		}
 		const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
@@ -118,8 +120,8 @@ export function runCommand(command: string[], args: string[], options: RunOption
 			if (stopped) return finish({ ...base, timedOut: stopped.ended === 'timeout', failure: stopped.failure, ended: stopped.ended });
 			if (code === 0) return finish({ ...base, timedOut: false, failure: null, ended: null });
 			const said = options.failureFrom === 'stdout-first' ? firstLine(stdout) || lastLine(stderr) : lastLine(stderr) || firstLine(stdout);
-			// As `execFile` words a command that failed without a word of its own.
-			const failure = said || `Command failed: ${[program, ...argv].join(' ')}\n${stderr}`;
+			// Never the arguments: they may be text the user typed, and reasons are shown, kept and logged.
+			const failure = said || `指令沒有說明原因就結束（${killedBy ? `訊號 ${killedBy}` : `結束碼 ${code}`}）`;
 			finish({ ...base, timedOut: false, failure, ended: 'exit' });
 		});
 		if (!signal || child.pid === undefined) return;

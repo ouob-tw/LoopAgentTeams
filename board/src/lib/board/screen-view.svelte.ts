@@ -121,10 +121,6 @@ class ScreenView {
 	}
 }
 
-/** The reason without the whole command, the text typed included, which the server names for one
- *  that failed without a word of its own. */
-const shownReason = (reason: string | null | undefined) => reason?.replace(/Command failed:[\s\S]*/, 'Herdr 指令失敗。') ?? null;
-
 async function postKeys(agentId: string, inputs: KeyInput[], recovery: string): Promise<KeysAnswer> {
 	// A 401's body, which `request` leaves out: it alone tells the board's own from a proxy's.
 	let refusal: unknown = null;
@@ -146,7 +142,7 @@ async function postKeys(agentId: string, inputs: KeyInput[], recovery: string): 
 	const unsent = result.ok ? notTyped(inputs, 200, answer) : notTyped(inputs, result.status, answer ?? refusal);
 	// An answer that cannot be read says nothing of what was typed: as if none came back.
 	if (typeof answer?.ok !== 'boolean') return { kind: 'network', notTyped: unsent };
-	return { kind: 'answered', ok: answer.ok, reason: shownReason(answer.reason), notTyped: unsent };
+	return { kind: 'answered', ok: answer.ok, reason: answer.reason ?? null, notTyped: unsent };
 }
 
 export const screenView = new ScreenView();

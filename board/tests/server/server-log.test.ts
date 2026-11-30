@@ -105,7 +105,8 @@ test('a message that cannot be passed to the input command is logged without its
 	expect(response.status).toBe(502);
 	const [line] = await waitLines('http_error');
 	expect(line).toMatchObject({ path: '/api/messages', status: 502 });
-	expect(String(line.reason)).toContain('Received [omitted]');
+	expect(String(line.reason)).toContain('null bytes');
+	expect(JSON.stringify(await response.json().then(({ reason }) => reason))).not.toContain('訊息內文');
 	expect(output()).not.toContain('訊息內文');
 	expect(output()).not.toContain('絕不記錄');
 });
