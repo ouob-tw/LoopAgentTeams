@@ -511,7 +511,7 @@ test('a line for someone else takes no unsent text: the button is off and says w
 	await paused();
 	await toggle();
 	await areaWith('secret');
-	expect(await area()).toMatchObject({ add: 'off', why: '輸入列開頭的 @ 不是給它的，改掉才能加' });
+	expect(await area()).toMatchObject({ add: 'off', why: '要先改掉輸入列開頭的 @' });
 	expect(await tab.eval(`document.getElementById(document.querySelector('.kept button.add').getAttribute('aria-describedby')).textContent`)).toContain('輸入列開頭的 @');
 	await pressArea('add');
 	expect(await draft()).toBe('@someone 你好');
@@ -1155,7 +1155,7 @@ const wrong = () =>
 			if (dot < 3) found.push('the lit dot has a contrast of ' + dot.toFixed(1) + ' on the note');
 		}
 		// Chrome's background behind text being composed when the input method names none.
-		if (direct?.value) {
+		if (direct?.value && (direct.classList.contains('composing') || !document.querySelector('.direct-note.paused'))) {
 			const text = contrast(getComputedStyle(direct).color, 'rgb(255, 221, 85)');
 			if (text < 4.5) found.push('text being composed has a contrast of ' + text.toFixed(1));
 		}
@@ -1394,6 +1394,80 @@ for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
 				await tab.until(`!document.querySelector('.direct-box')`, 'it off');
 				await tab.eval(`(() => { const box = document.querySelector('.dock .message-box textarea'); box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true })); box.blur(); })()`);
 			}
+			await browser!.close();
+			browser = undefined;
+		}
+		expect([...new Set(problems)]).toEqual([]);
+	}, TEST_MS * 3);
+}
+
+/** What is wrong with the area or the line of unsent text, and where its buttons are. */
+const keptLook = () =>
+	tab.eval<string[]>(`(() => {
+		const found = [];
+		const kept = document.querySelector('.kept').getBoundingClientRect();
+		const top = visualViewport.offsetTop, bottom = top + visualViewport.height;
+		if (document.documentElement.scrollWidth > innerWidth) found.push('the page is too wide');
+		if (kept.left < 0 || kept.right > innerWidth + 0.5 || kept.top < top) found.push('it leaves the screen: ' + [kept.left, kept.top, kept.right, kept.bottom].map(Math.round));
+		const line = document.querySelector('.direct-switch').getBoundingClientRect();
+		if (line.bottom > bottom || kept.bottom > line.top) found.push('it covers the switch, or that is off the screen');
+		for (const part of document.querySelectorAll('.kept p, .kept .text, .kept button, .kept .elsewhere')) {
+			const r = part.getBoundingClientRect(), name = part.className || part.tagName;
+			if (parseFloat(getComputedStyle(part).fontSize) < 16) found.push(name + ' is too small');
+			if (r.left < kept.left || r.right > kept.right + 0.5) found.push(name + ' is cut');
+			if (part.matches('button, .elsewhere') && Math.min(r.width, r.height) < 43.9) found.push(name + ' is hard to press: ' + r.width + 'x' + r.height);
+			if (part.matches('button') && part.scrollWidth > part.clientWidth + 1) found.push(name + ' has its words cut');
+			if (part.matches('button') && !part.disabled && !part.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))) found.push(name + ' is covered');
+		}
+		const what = document.querySelector('.kept .elsewhere .what');
+		if (what && (what.scrollWidth > what.clientWidth + 1 || what.getBoundingClientRect().right > kept.right)) found.push('what the line says is cut');
+		const at = (selector) => document.querySelector(selector)?.getBoundingClientRect();
+		const meets = (a, b) => a && b && a.width && b.width && a.left < b.right && b.left < a.right;
+		// One above the other would come under a finger as the box grows or shrinks.
+		for (const other of ['.kept .add', '.dock .send']) if (meets(at('.kept .discard'), at(other))) found.push('丟掉 is above or below ' + other);
+		return found;
+	})()`);
+
+for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
+	test(`${width} wide: a stall, the unsent text's area and its line fit at every text size and theme, the keyboard up too`, async () => {
+		const problems: string[] = [];
+		const long = '這是一段還沒送出的字 unsent-text-without-a-break-0123456789-0123456789 '.repeat(6);
+		for (const [size, scripts] of SIZES) {
+			await visit({ width, height, scripts: [...scripts, answering(`new Response('', { status: 502 })`)] });
+			await turnOn();
+			await insert('a');
+			await insert(long);
+			await enter();
+			await backspace();
+			await paused();
+			const look = async (name: string) => {
+				for (const theme of ['dark', 'light']) {
+					await tab.eval(`(document.documentElement.dataset.theme = '${theme}', true)`);
+					await drawn();
+					for (const what of [...(await tab.eval(`!!document.querySelector('.kept')`) ? await keptLook() : []), ...(await wrong())]) problems.push(`${width}-${size}-${theme} ${name}: ${what}`);
+					await shot(`kept-${width}-${size}-${theme}-${name}`);
+				}
+			};
+			// Paused by the Backspace's own clock first; the stall adds its words.
+			await tab.until(`document.querySelector('.direct-note').innerText.includes('太久沒有回應')`, 'the stall');
+			await look('1-stall');
+			await toggle();
+			await areaWith(long);
+			await look('2-area');
+			await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
+			await insert('@someone 你好');
+			await tab.until(`document.querySelector('.kept button.add').disabled`, 'the button off');
+			await look('3-off');
+			// A tablet's layout, as before, does not move for the keyboard.
+			if (width < 761) {
+				await keyboard(280);
+				await look('4-off-keyboard');
+				await keyboard(0);
+			}
+			await tab.eval(`(document.querySelector('.dock .message-box textarea').select(), document.execCommand('delete'), document.activeElement.blur())`);
+			await open('s-other');
+			await openScreen();
+			await look('5-elsewhere');
 			await browser!.close();
 			browser = undefined;
 		}

@@ -16,7 +16,7 @@ export interface LineOwner {
 export function unsentLine(draft: string, text: string, { controller, controllers }: LineOwner): { line: string; names: string | null } | { reason: string } {
 	const line = draft.trim() ? `${draft}\n${text}` : text;
 	const draftNamed = draft.trimStart().startsWith('@');
-	const elsewhere = { reason: draftNamed ? '輸入列開頭的 @ 不是給它的，改掉才能加' : '這段字開頭是 @，加了會傳給別人' };
+	const elsewhere = { reason: draftNamed ? '要先改掉輸入列開頭的 @' : '這段字開頭是 @，加了會傳給別人' };
 	// A line that names someone never goes to the agent whose page is open.
 	if (!controller) return line.trimStart().startsWith('@') ? elsewhere : { line, names: null };
 	const names = draftNamed ? null : `@${controller.hcomName}`;

@@ -74,6 +74,8 @@
 	}
 </script>
 
+{#snippet lead(name: string, what: string)}<span class="name">{name}</span> <span class="what">{what} ›</span>{/snippet}
+
 <!-- Always there, so that it is read out when it changes; never the text itself. -->
 <p class="said" role="status">{hidden ? '' : unsent ? '直打有沒送出的內容' : ''}</p>
 {#if !hidden && ids.length}
@@ -81,11 +83,11 @@
 		{#if others.length}
 			{@const first = others[0]}
 			{@const page = pageOf(first)}
-			{@const line = `${nameOf(first)}${others.length > 1 ? ` 等 ${others.length} 個 Agent` : ''} 還有直打沒送出的字`}
+			{@const what = `${others.length > 1 ? `等 ${others.length} 個 Agent ` : ''}還有直打沒送出的字`}
 			{#if page}
-				<a class="elsewhere" href={page.href} onclick={(event) => go(event, page.open)}><span>{line}</span> ›</a>
+				<a class="elsewhere" href={page.href} onclick={(event) => go(event, page.open)}>{@render lead(nameOf(first), what)}</a>
 			{:else}
-				<button type="button" class="elsewhere" onclick={() => (opened = first)}><span>{line}</span> ›</button>
+				<button type="button" class="elsewhere" onclick={() => (opened = first)}>{@render lead(nameOf(first), what)}</button>
 			{/if}
 		{/if}
 		{#if unsent}
@@ -97,13 +99,15 @@
 					<div class="text" role="group" aria-label="沒送出的字" tabindex="0">{unsent.text}</div>
 				{/if}
 				{#if unsent.keys.length}<p class="keys">沒送出的按鍵：{countsText(countKeys(unsent.keys))}</p>{/if}
-				{#if why}<p id="direct-kept-why" class="why">{why}</p>{/if}
-				<!-- 丟掉 is at the far side of the send button and 加到輸入框. -->
-				<div class="buttons">
-					<button type="button" class="discard" onclick={discard}>丟掉</button>
-					{#if add}
-						<button type="button" class="add" disabled={'reason' in add} aria-describedby={why ? 'direct-kept-why' : undefined} onclick={put}>加到輸入框</button>
-					{/if}
+				<div class="end">
+					{#if why}<p id="direct-kept-why" class="why">{why}</p>{/if}
+					<!-- 丟掉 is at the far side of the send button and 加到輸入框. -->
+					<div class="buttons">
+						<button type="button" class="discard" onclick={discard}>丟掉</button>
+						{#if add}
+							<button type="button" class="add" disabled={'reason' in add} aria-describedby={why ? 'direct-kept-why' : undefined} onclick={put}>加到輸入框</button>
+						{/if}
+					</div>
 				</div>
 			</section>
 		{/if}
@@ -124,7 +128,13 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.4rem;
-		padding: 0.5rem 1rem;
+		/* Where there is no room for all of it, it scrolls; a phone's dock says how tall it may be. */
+		box-sizing: border-box;
+		min-height: 0;
+		max-height: 45dvh;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		padding: 0.5rem 1rem 0;
 		border-top: 1px solid var(--line);
 		background: var(--surface);
 		font-size: max(1rem, 16px, var(--min-font, 0px));
@@ -160,6 +170,21 @@
 		user-select: text;
 		-webkit-user-select: text;
 	}
+	/* The reason and the buttons stay in sight, and where they are, however much is over them. */
+	.end {
+		position: sticky;
+		bottom: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.4rem;
+		margin-top: -0.4rem;
+		padding: 0.4rem 0 0.5rem;
+		background: var(--surface);
+	}
+	.elsewhere,
+	section {
+		flex: none;
+	}
 	.buttons {
 		display: flex;
 		justify-content: space-between;
@@ -181,7 +206,15 @@
 		color: var(--accent);
 		text-align: start;
 	}
-	.elsewhere span {
+	.elsewhere:last-child {
+		margin-bottom: 0.5rem;
+	}
+	.elsewhere .what {
+		flex: none;
+		max-width: 100%;
+	}
+	/* A long name is cut, never what is said of it. */
+	.elsewhere .name {
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -192,7 +225,8 @@
 	}
 	@media (max-width: 760px) {
 		.kept {
-			padding: 0.5rem 0.6rem;
+			max-height: none;
+			padding: 0.5rem 0.6rem 0;
 		}
 	}
 </style>

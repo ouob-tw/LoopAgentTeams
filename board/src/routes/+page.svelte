@@ -1730,6 +1730,15 @@
 			/* Only what it shows takes touches: the floating button's row lets the page through. */
 			pointer-events: none;
 		}
+		/* With 直打's unsent text it is never taller than what the keyboard leaves: that text scrolls. */
+		.dock:has(:global(.kept)) {
+			display: flex;
+			flex-direction: column;
+			max-height: calc(100dvh - var(--keyboard, 0px));
+		}
+		.dock:has(:global(.kept)) > :global(.swipe) {
+			flex: none;
+		}
 		.shell {
 			display: block;
 		}

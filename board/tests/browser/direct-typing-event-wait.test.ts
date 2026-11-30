@@ -228,7 +228,7 @@ test("a controller's unsent text goes into the shared draft only with its full n
 	await tab.eval(`${box}.focus()`);
 	await insert('@someone 你好');
 	await tab.until(`document.querySelector('.kept button.add').disabled`, 'the button off');
-	expect((await add())[1]).toBe('輸入列開頭的 @ 不是給它的，改掉才能加');
+	expect((await add())[1]).toBe('要先改掉輸入列開頭的 @');
 	await shot('kept-controller-off-360');
 	await tab.eval(`(${box}.select(), document.execCommand('delete'))`);
 	await insert('草稿');
