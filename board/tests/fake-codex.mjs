@@ -8,7 +8,11 @@
 // `junk` answers with that text on a line of its own, which is not JSON; `prefix` answers with it
 // followed by what the input holds inside its tags, as a translation that keeps every marker would;
 // `omitReply` drops that numbered translation, `dropMarkers` takes the markers out of that one;
-// `delayMs` waits that long before ending the turn.
+// `delayMs` waits that long before ending the turn. `reconnect` lists the HTTP statuses of the
+// `error` notifications sent first, each as Codex 0.164.0 sends one when its provider answers with
+// that status and it will retry (seen with CPA's 429, ouob-tw/LoopAgentTeams-work#795); the turn then
+// goes on as the rest says, `hang` as seen there. An entry that is not a number is sent as the
+// notification's whole params.
 // `stderr` is written to standard error first, as Codex does with its own complaints.
 // The agent message also comes as deltas before the turn ends, one per numbered reply; with
 // `holdUntil` the rest waits after the first reply until that file exists in <dir>. `mcpServers`
@@ -49,6 +53,14 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
 		write({ id: message.id, result: { turn: { id: 'turn-1', status: 'inProgress', items: [] } } });
 		if (plan.junk) return process.stdout.write(plan.junk + '\n');
 		if (plan.exit) process.exit(1);
+		for (const [index, status] of (plan.reconnect ?? []).entries()) {
+			const error = {
+				message: `Reconnecting... ${index + 1}/5`,
+				codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: status } },
+				additionalDetails: `exceeded retry limit, last status: ${status}${status === 429 ? ' Too Many Requests' : ''}`
+			};
+			write({ method: 'error', params: typeof status === 'number' ? { error, willRetry: true, threadId: 'thread-1', turnId: 'turn-1' } : status });
+		}
 		if (plan.hang) return;
 		if (plan.garbled) return write({ method: 'turn/completed', params: { threadId: 'thread-1' } });
 		// The quota is checked before anything is written.

@@ -115,7 +115,8 @@ export interface BoardConfig {
 	cswapTimeoutMs: number;
 	/** CPA's management API, whose Codex accounts the 額度 tab shows: its base URL
 	 *  (`LAT_BOARD_CPA_URL`) and the file holding the management key alone
-	 *  (`LAT_BOARD_CPA_MANAGEMENT_KEY_FILE`); either unset shows the Codex group as not set up. */
+	 *  (`LAT_BOARD_CPA_MANAGEMENT_KEY_FILE`); either unset shows the Codex group as not set up.
+	 *  Translation and tidy ask it too, when Codex is answered 429 (luna-fallback.ts). */
 	cpa: { url: string | null; keyFile: string | null };
 	/** How often the 額度 tab's sources are read. */
 	quotaIntervalMs: number;

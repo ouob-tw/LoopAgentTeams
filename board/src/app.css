@@ -75,6 +75,16 @@ html {
 	font-size: calc(100% * var(--ui-scale, 1));
 }
 
+/* The installed app has yet to read its last screen, which may take the place of the list drawn by
+   the server (last-screen.ts). Transparent rather than hidden, so the screen can take the focus. A
+   browser tab never waits. */
+@media (display-mode: standalone) {
+	:root[data-resuming] body {
+		opacity: 0;
+		pointer-events: none;
+	}
+}
+
 /* Scrollbars over a transparent track, so the columns' own background shows through. */
 * {
 	scrollbar-color: var(--muted) transparent;

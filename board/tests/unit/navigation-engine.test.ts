@@ -4,7 +4,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { compileModule } from 'svelte/compiler';
-import type { Place, View } from '../../src/lib/board/navigation.ts';
+import { tabIn, type Place, type View } from '../../src/lib/board/navigation.ts';
 
 // The engine keeps its state in runes: compiled as SvelteKit would.
 Bun.plugin({
@@ -86,14 +86,23 @@ function viewAt(archived: Set<string>) {
 }
 const noArchive: Archive = { archive: { items: [], before: null }, archiveEarlier: 'idle', earlierFrom: null, loadArchive: async () => {}, loadEarlier: async () => {} };
 
-function start(fake: ReturnType<typeof fakeBrowser>, archive = noArchive, archived = new Set<string>()) {
+/** This device's memory of the last screen, and what the board's data says of it. Read later, as
+ *  from the browser's database; `reading` replaces that read. */
+function memory(saved: string | null, { gone = false, sure = true, reading }: { gone?: boolean; sure?: boolean; reading?: () => Promise<string | null | undefined> } = {}) {
+	const last: { saved: string | null; read(): Promise<string | null | undefined>; write(search: string): void; gone(): boolean; sure(): boolean } = { saved, read: reading ?? (async () => last.saved), write: (search: string) => void (last.saved = search), gone: () => gone, sure: () => sure };
+	return last;
+}
+
+function start(fake: ReturnType<typeof fakeBrowser>, archive = noArchive, archived = new Set<string>(), last?: ReturnType<typeof memory>) {
 	const shown: { view: View; scrollY: number }[] = [];
 	const at = viewAt(archived);
 	const navigation = new Navigation(
-		{ browser: fake.browser, viewAt: at, archive, shown: (view, scrollY) => void shown.push({ view, scrollY }) },
-		{ view: at(placeIn(fake.browser.search())), middle: 'inbox' }
+		{ browser: fake.browser, viewAt: at, archive, last, shown: (view, scrollY) => void shown.push({ view, scrollY }) },
+		{ view: at(placeIn(fake.browser.search())), middle: tabIn(new URLSearchParams(fake.browser.search())) ?? 'inbox' }
 	);
 	fake.listen((state) => navigation.popped(state));
+	// As the page does when it starts.
+	if (last) navigation.restoreMiddle();
 	navigation.enter();
 	return { navigation, shown };
 }
@@ -343,4 +352,277 @@ test('a reload at a report that left the inbox reads the archive for it, seeking
 	expect(navigation.seeking).toBe(false);
 	expect(navigation.view).toMatchObject({ kind: 'item', item: { key: 'r-old' } });
 	expect(navigation.opens).toBe(1);
+});
+
+test('the last screen is remembered at every change of screen or list, with nothing told at the end', async () => {
+	const fake = fakeBrowser();
+	const last = memory(null);
+	const { navigation } = start(fake, noArchive, new Set(['r-1']), last);
+	await settle(navigation);
+	expect(last.saved).toBe('');
+	navigation.go({ kind: 'controller', id: 'c-1' });
+	await settle(navigation);
+	expect(last.saved).toBe('?controller=c-1');
+	navigation.setMiddle('quota');
+	expect(last.saved).toBe('?controller=c-1&tab=quota');
+	navigation.go({ kind: 'item', key: 'r-1' });
+	await settle(navigation);
+	expect(last.saved).toBe('?item=r-1&tab=quota');
+	navigation.back();
+	await settle(navigation);
+	expect(last.saved).toBe('?controller=c-1&tab=quota');
+	navigation.back();
+	await settle(navigation);
+	expect(navigation.view).toBeNull();
+	expect(last.saved).toBe('');
+});
+
+test('a new load that names no screen shows the last one and its list, with the list behind it', async () => {
+	const fake = fakeBrowser();
+	const last = memory('?controller=c-1&tab=quota');
+	const { navigation } = start(fake, noArchive, new Set(), last);
+	await settle(navigation);
+	expect(navigation.view).toEqual({ kind: 'controller', id: 'c-1' });
+	expect(navigation.middle).toBe('quota');
+	expect(entriesOf(fake)).toEqual([
+		['?tab=quota', 0],
+		['?controller=c-1&tab=quota', 1]
+	]);
+	navigation.back();
+	await settle(navigation);
+	expect(navigation.view).toBeNull();
+	expect(fake.left).toBe(false);
+	expect(last.saved).toBe('?tab=quota');
+});
+
+test('a load that names a screen or a list, or one of an entry the board wrote, is left as it is', async () => {
+	for (const [search, state, view, saved] of [
+		['?controller=c-2', null, { kind: 'controller', id: 'c-2' }, '?controller=c-2'],
+		['?tab=quota', null, null, '?tab=quota'],
+		['', { depth: 0 }, null, '']
+	] as const) {
+		const fake = fakeBrowser();
+		fake.entries[0] = { search, state };
+		const last = memory('?controller=c-1');
+		const { navigation } = start(fake, noArchive, new Set(), last);
+		await settle(navigation);
+		expect(navigation.view).toEqual(view);
+		expect(last.saved).toBe(saved);
+	}
+});
+
+test('the list as the last screen comes back as the list, on the tab shown', async () => {
+	const fake = fakeBrowser();
+	const { navigation } = start(fake, noArchive, new Set(), memory('?tab=agents'));
+	await settle(navigation);
+	expect(navigation.view).toBeNull();
+	expect(navigation.middle).toBe('agents');
+	expect(entriesOf(fake)).toEqual([['?tab=agents', 0]]);
+});
+
+test('a last screen that is gone shows the list and is forgotten; one that is not surely gone is kept', async () => {
+	for (const [sure, kept] of [[true, ''], [false, '?controller=c-9']] as const) {
+		const fake = fakeBrowser();
+		const last = memory('?controller=c-9', { gone: true, sure });
+		const { navigation, shown } = start(fake, noArchive, new Set(), last);
+		await settle(navigation);
+		expect(navigation.view).toBeNull();
+		expect(shown).toEqual([]);
+		expect(entriesOf(fake)).toEqual([['', 0]]);
+		expect(last.saved).toBe(kept);
+		// The next screen the user opens is remembered as ever.
+		navigation.go({ kind: 'controller', id: 'c-1' });
+		await settle(navigation);
+		expect(last.saved).toBe('?controller=c-1');
+	}
+});
+
+/** An archive still to be read: `outcome` says what the first read brings. */
+function unread(outcome: (archive: { -readonly [K in keyof Archive]: Archive[K] }) => void): Archive {
+	const archive: Archive = { archive: null, archiveEarlier: 'idle', earlierFrom: null, loadArchive: async () => outcome(archive), loadEarlier: async () => {} };
+	return archive;
+}
+
+test('a last item only the archive holds is found there', async () => {
+	const fake = fakeBrowser();
+	const archived = new Set<string>();
+	const last = memory('?item=r-old');
+	const archive = unread((read) => {
+		archived.add('r-old');
+		read.archive = { items: [], before: null };
+	});
+	const { navigation, shown } = start(fake, archive, archived, last);
+	await settle(navigation);
+	expect(navigation.view).toMatchObject({ kind: 'item', item: { key: 'r-old' } });
+	expect(shown).toHaveLength(1);
+	expect(entriesOf(fake)).toEqual([
+		['', 0],
+		['?item=r-old', 1]
+	]);
+	expect(last.saved).toBe('?item=r-old');
+});
+
+test('a last item the whole archive does not hold gives way to the list without being called missing', async () => {
+	const fake = fakeBrowser();
+	const last = memory('?item=r-gone');
+	const { navigation, shown } = start(fake, unread((read) => void (read.archive = { items: [], before: null })), new Set(), last);
+	await settle(navigation);
+	expect(navigation.view).toBeNull();
+	expect(fake.at).toBe(0);
+	expect(fake.left).toBe(false);
+	expect(shown.map((entry) => entry.view)).toEqual([null]);
+	expect(last.saved).toBe('');
+});
+
+test('a last item not found while something could not be read shows the list, and is kept for the next start', async () => {
+	const whole = { items: [], before: null };
+	for (const [sure, read] of [
+		[true, { archive: 'failed' }],
+		// Its first page came, an earlier one did not.
+		[true, { archive: { items: [], before: 'x' }, earlierFrom: 'x', archiveEarlier: 'failed' }],
+		// The whole archive came, but a source of the inbox did not.
+		[false, { archive: whole }]
+	] as [boolean, Partial<Archive>][]) {
+		const fake = fakeBrowser();
+		const last = memory('?item=r-1', { sure });
+		const { navigation } = start(fake, unread((archive) => void Object.assign(archive, read)), new Set(), last);
+		await settle(navigation);
+		expect(navigation.view).toBeNull();
+		expect(fake.at).toBe(0);
+		expect(last.saved).toBe('?item=r-1');
+		navigation.go({ kind: 'controller', id: 'c-1' });
+		await settle(navigation);
+		expect(last.saved).toBe('?controller=c-1');
+	}
+});
+
+test("a last item on an agent's page gives way to the list when it is gone, and to the page, kept, when that is not sure", async () => {
+	for (const [read, kept, at, view] of [
+		// The list, on the tab the agent's page was beside.
+		[{ items: [], before: null }, '?tab=agents', 0, null],
+		['failed', '?agent=a-1&item=r-1', 1, { kind: 'agent', id: 'a-1' }]
+	] as const) {
+		const fake = fakeBrowser();
+		const last = memory('?agent=a-1&item=r-1');
+		const { navigation } = start(fake, unread((archive) => void (archive.archive = read as Archive['archive'])), new Set(), last);
+		await settle(navigation);
+		expect(navigation.view).toEqual(view);
+		expect(fake.at).toBe(at);
+		expect(fake.left).toBe(false);
+		expect(last.saved).toBe(kept);
+	}
+});
+
+test('a last screen that could not be read opens the list, with the device\'s tab, and stays kept', async () => {
+	for (const reading of [async () => undefined, () => Promise.reject(new Error('blocked'))]) {
+		const fake = fakeBrowser();
+		const last = memory('?controller=c-1', { reading });
+		const { navigation } = start(fake, noArchive, new Set(), last);
+		await settle(navigation);
+		expect(navigation.view).toBeNull();
+		expect(entriesOf(fake)).toEqual([['', 0]]);
+		expect(last.saved).toBe('?controller=c-1');
+		navigation.go({ kind: 'controller', id: 'c-2' });
+		await settle(navigation);
+		expect(last.saved).toBe('?controller=c-2');
+	}
+});
+
+test('a screen opened or a list picked while the last one is read is what shows in the end', async () => {
+	const go = (navigation: InstanceType<typeof Navigation>) => navigation.go({ kind: 'controller', id: 'c-2' });
+	const pick = (navigation: InstanceType<typeof Navigation>) => navigation.setMiddle('quota');
+	for (const [act, search, waiting] of [
+		[go, '?controller=c-2', false],
+		[pick, '?tab=quota', false],
+		[go, '?controller=c-2', true],
+		[pick, '?tab=quota', true]
+	] as const) {
+		const fake = fakeBrowser();
+		let release = (_: string) => {};
+		const last = memory('?controller=c-1', { reading: () => new Promise((resolve) => (release = resolve)) });
+		const { navigation } = start(fake, noArchive, new Set(), last);
+		// The start is by then waiting for the read; without this it has not begun to.
+		if (waiting) await new Promise((resolve) => setTimeout(resolve, 0));
+		act(navigation);
+		release('?controller=c-1');
+		await settle(navigation);
+		expect(fake.entries[fake.at].search).toBe(search);
+		expect(last.saved).toBe(search);
+		expect(fake.entries[0].state).toMatchObject({ depth: 0 });
+	}
+});
+
+test('a screen opened before the page has started is not replaced by the last one', async () => {
+	const fake = fakeBrowser();
+	const last = memory('?controller=c-1');
+	const navigation = new Navigation({ browser: fake.browser, viewAt: viewAt(new Set()), archive: noArchive, last }, { view: null, middle: 'inbox' });
+	fake.listen((state) => navigation.popped(state));
+	navigation.restoreMiddle();
+	navigation.go({ kind: 'controller', id: 'c-2' });
+	navigation.enter();
+	await settle(navigation);
+	expect(navigation.view).toEqual({ kind: 'controller', id: 'c-2' });
+	expect(last.saved).toBe('?controller=c-2');
+});
+
+test('loading the list again after a failed read does not forget the last screen', async () => {
+	const fake = fakeBrowser();
+	const last = memory('?controller=c-9', { gone: true, sure: false });
+	await settle(start(fake, noArchive, new Set(), last).navigation);
+	fake.reload();
+	const { navigation } = start(fake, noArchive, new Set(), last);
+	await settle(navigation);
+	expect(navigation.view).toBeNull();
+	expect(last.saved).toBe('?controller=c-9');
+});
+
+test("loading an agent's page again that stands in for an unread item keeps the item, which a later start shows", async () => {
+	const fake = fakeBrowser();
+	const last = memory('?agent=a-1&item=r-1');
+	const failed = () => unread((archive) => void (archive.archive = 'failed'));
+	await settle(start(fake, failed(), new Set(), last).navigation);
+	for (let reloads = 0; reloads < 2; reloads++) {
+		fake.reload();
+		const { navigation } = start(fake, failed(), new Set(), last);
+		await settle(navigation);
+		expect(navigation.view).toEqual({ kind: 'agent', id: 'a-1' });
+		expect(last.saved).toBe('?agent=a-1&item=r-1');
+	}
+	const { navigation } = start(fakeBrowser(), noArchive, new Set(['r-1']), last);
+	await settle(navigation);
+	expect(navigation.view).toEqual({ kind: 'agent', id: 'a-1', item: 'r-1' });
+});
+
+test('a page that stands in and is itself missing after a reload still keeps the last screen', async () => {
+	const fake = fakeBrowser();
+	const last = memory('?agent=a-1&item=r-1');
+	await settle(start(fake, unread((archive) => void (archive.archive = 'failed')), new Set(), last).navigation);
+	fake.reload();
+	const missing = (): View => ({ kind: 'missing', what: 'agent' });
+	const navigation = new Navigation({ browser: fake.browser, viewAt: missing, archive: noArchive, last }, { view: missing(), middle: 'agents' });
+	navigation.restoreMiddle();
+	navigation.enter();
+	await settle(navigation);
+	expect(last.saved).toBe('?agent=a-1&item=r-1');
+});
+
+test("what the user does on a page that stands in is remembered, and so is the page once gone back to", async () => {
+	const fake = fakeBrowser();
+	const last = memory('?agent=a-1&item=r-1');
+	const failed = unread((archive) => void (archive.archive = 'failed'));
+	await settle(start(fake, failed, new Set(), last).navigation);
+	fake.reload();
+	const { navigation } = start(fake, failed, new Set(['r-2']), last);
+	await settle(navigation);
+	navigation.go({ kind: 'agent', id: 'a-1', item: 'r-2' });
+	await settle(navigation);
+	expect(last.saved).toBe('?agent=a-1&item=r-2');
+	navigation.back();
+	await settle(navigation);
+	expect(last.saved).toBe('?agent=a-1');
+	// No longer a stand-in: loaded again, it is the last screen whatever was kept meanwhile.
+	last.saved = '?controller=c-1';
+	fake.reload();
+	await settle(start(fake, failed, new Set(), last).navigation);
+	expect(last.saved).toBe('?agent=a-1');
 });
