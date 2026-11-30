@@ -1,6 +1,6 @@
 // 「我說過的話」 in a real browser (headless Chrome over its DevTools protocol, on the built board
 // with fake data): nothing of it shows until a mouse is over the long upright bar at the window's right edge
-// (1280px) or a finger taps it (390px); open, it sits flush right beside the bar with no times and
+// (1280px) or a finger presses it (390px); open, it sits flush right beside the bar's handle with no times and
 // no overlay, and stays steady while the mouse moves around its boundary. The grip at the right end
 // of the list's title row drags bar and list at once and its place is kept in localStorage; holding
 // the bar itself drags nothing. A pick scrolls to the
@@ -658,9 +658,10 @@ test.skipIf(!CHROME)('390px: a press toggles the list once, as the finger goes d
 }, 120_000);
 
 // #789: a wide contact can be reported as two touch points: while one is on the bar, another there toggles
-// nothing. One elsewhere (the hand that holds the phone) does not stop the bar, and nothing is left over after a cancel.
+// nothing. Chrome's own test input sends each point in an event of its own; both in one event are made below.
+// One elsewhere (the hand that holds the phone) does not stop the bar, and nothing is left over after a cancel.
 for (const [name, start] of [
-	['two points on the bar at the same time', async (on: Point, also: Point) => touches('touchStart', [on, also])],
+	['two points on the bar sent together', async (on: Point, also: Point) => touches('touchStart', [on, also])],
 	['a second point on the bar a few ms after the first', async (on: Point, also: Point) => {
 		await touches('touchStart', [on]);
 		await sleep(8);
@@ -671,7 +672,7 @@ for (const [name, start] of [
 		await sleep(30);
 		await touches('touchStart', [away, on]);
 	}],
-	['a finger elsewhere and one on the bar at the same time', async (on: Point, _also: Point, away: Point) => touches('touchStart', [away, on])]
+	['a finger elsewhere and one on the bar sent together', async (on: Point, _also: Point, away: Point) => touches('touchStart', [away, on])]
 ] as [string, (on: Point, also: Point, away: Point) => Promise<unknown>][]) {
 	for (const end of ['touchEnd', 'touchCancel']) {
 		test.skipIf(!CHROME)(`390px: ${name} (${end}) toggle the list once, and the next press toggles it again`, async () => {
@@ -694,6 +695,30 @@ for (const [name, start] of [
 	}
 }
 
+// #789: the same with both points in one event, as a phone may send them.
+test.skipIf(!CHROME)('390px: one touchstart with two points on the bar, or with one there and one elsewhere, toggles the list once; a later point beside one on the bar does not', async () => {
+	await visit(390);
+	await tab.eval(WATCH);
+	const send = (changed: string, onBar: string, all: string) => tab.eval(`(() => {
+		const bar = document.querySelector('${BAR}');
+		const touch = (identifier, target) => new Touch({ identifier, target });
+		const points = { a: touch(1, bar), b: touch(2, bar), away: touch(3, document.body) };
+		const pick = (names) => names.split(',').map((one) => points[one]);
+		const event = new TouchEvent('touchstart', { bubbles: true, cancelable: true, changedTouches: pick('${changed}'), targetTouches: pick('${onBar}'), touches: pick('${all}') });
+		bar.dispatchEvent(event);
+		return event.defaultPrevented;
+	})()`);
+	const flips = async () => {
+		await drawn();
+		return tab.eval<boolean[]>('[...window.__flips]');
+	};
+	expect([await send('a,b', 'a,b', 'a,b'), await flips()]).toEqual([true, [true]]);
+	expect([await send('b', 'a,b', 'a,b'), await flips()]).toEqual([true, [true]]);
+	expect([await send('a,away', 'a', 'a,away'), await flips()]).toEqual([true, [true, false]]);
+	expect([await send('a', 'a', 'away,a'), await flips()]).toEqual([true, [true, false, true]]);
+	expect(tab.errors).toEqual([]);
+}, TEST_MS);
+
 // #789: a pen that comes without touch events (as from a tablet plugged into a computer).
 test.skipIf(!CHROME)('1280px: a pen without touch events toggles the list once a press', async () => {
 	await visit(1280);
@@ -709,9 +734,10 @@ test.skipIf(!CHROME)('1280px: a pen without touch events toggles the list once a
 }, TEST_MS);
 
 // #789: in the area the bar is above the copy buttons: one level with the bar, shown, takes no press there.
-// Not in this list, measured on 2026-11-30: 360px and 390px at overall size 150%, where a 20px touch 6 to 8px into
-// the area still goes to a copy button that reaches 24px out of it (the browser's choice, before the page is told).
-for (const [width, scale, font] of [[360, 100, 0], [360, 100, 24], [390, 100, 0], [390, 100, 24], [820, 100, 0], [820, 100, 24], [820, 150, 0]] as const) {
+// At 150% on a phone the button reaches 24px out of the area, and won 20px touches 6 to 8px into it before the bar
+// had its strip; at 820px a strip nearer the edge also won touches outside the area. (Run once on all nine of
+// 360, 390 and 820px with these sizes, 2026-11-30; these five stay, each takes half a minute.)
+for (const [width, scale, font] of [[360, 100, 0], [360, 150, 0], [390, 150, 24], [820, 100, 24], [820, 150, 0]] as const) {
 	test.skipIf(!CHROME)(`${width}px, touch, overall size ${scale}%, smallest text ${font || 'usual'}: with a copy button level with the bar, every press in the area opens the list`, async () => {
 		await visit(width, undefined, 800, [], true);
 		await tab.eval(`localStorage.setItem('lat-board-scale', '${scale}'); ${font ? `localStorage.setItem('lat-board-min-font', '${font}')` : ''}`);
@@ -747,6 +773,24 @@ for (const [width, scale, font] of [[360, 100, 0], [360, 100, 24], [390, 100, 0]
 				}
 			}
 		}
+		// Outside the area the strip changes nothing: each press goes where it would without it.
+		const outside = async () => {
+			const went: string[] = [];
+			for (const radius of [1, 8, 12, 20]) {
+				for (let x = bar.left - 16; x < bar.left; x++) {
+					await finger.down(x, copy.y, radius);
+					went.push(`radius ${radius}, ${x - bar.left}: ${await tab.eval<string>('window.__to')}`);
+					await finger.cancel();
+					await setOpen(false);
+				}
+			}
+			return went;
+		};
+		const withStrip = await outside();
+		await tab.eval(`document.head.append(Object.assign(document.createElement('style'), { textContent: '${BAR}${BAR}${BAR}::before { content: none }' }))`);
+		await drawn();
+		expect(await tab.eval(`getComputedStyle(document.querySelector('${BAR}'), '::before').content`)).toBe('none');
+		expect(withStrip).toEqual(await outside());
 		expect(wrong).toEqual([]);
 		expect(tab.errors).toEqual([]);
 	}, 120_000);
@@ -1392,7 +1436,7 @@ test.skipIf(!CHROME)('1280px, coarse pointer with a mouse: when the bar gets sho
 	expect(await tab.eval(`({ shown: ${SHOWN}, focused: !!document.activeElement?.closest('${BLOCK}'), marked: !!document.querySelector('[data-block="transcript"] li.flashed') })`)).toEqual({ shown: true, focused: false, marked: false });
 	await mouse(x - 1, y);
 	await press(x - 1, y);
-	await tab.until(`!(${SHOWN})`, 'the list closed by the pick after a move');
+	await tab.until(`!(${SHOWN}) && !!document.querySelector('[data-block="transcript"] li.flashed')`, 'the row picked after a move');
 	expect(tab.errors).toEqual([]);
 }, 60_000);
 

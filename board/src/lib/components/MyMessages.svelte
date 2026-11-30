@@ -6,7 +6,7 @@
 	// or on a pick or a touch outside. The grip at the right end of the list's title row drags the bar
 	// and the list together up and down the edge, from the moment it is pressed, the list hanging from where
 	// it is and staying
-	// open; where it was let go is kept in this browser. A pick is handed to the conversation, which
+	// open, unless another finger presses the bar; where it was let go is kept in this browser. A pick is handed to the conversation, which
 	// scrolls to it, loading earlier parts first when it is not there yet.
 	import { createRequest } from '#lib/board/api.ts';
 	import type { MyMessage, MyMessagesUpdate } from '#lib/board/my-messages.ts';
@@ -207,7 +207,7 @@
 		onpick(seq);
 	}
 	function keys(event: KeyboardEvent) {
-		// Not while the grip is held: its button would go with the list and the drag could not end.
+		// Not while the grip is held: the drag would end in the middle.
 		if (event.key === 'Escape' && !grab) open = false;
 	}
 	// Open at the very edge; once open, stay open while the mouse is within the list plus a margin
@@ -236,7 +236,7 @@
 	function touched(event: TouchEvent) {
 		// A finger elsewhere does not undo what one on the bar just did.
 		if ([...event.touches].some((touch) => touch.target === bar)) return;
-		if (open && !aside?.contains(event.target as Node) && !(event.target as Element).closest?.('.bar')) open = false;
+		if (open && !aside?.contains(event.target as Node)) open = false;
 	}
 
 	function toggle() {
@@ -326,6 +326,7 @@
 		grab = null;
 		dragging = false;
 		try {
+			// Untracked: the effect above ends a drag too, and is not run again as the bar moves.
 			localStorage.setItem(BAR_KEY, String(untrack(() => place)));
 		} catch {
 			// Not kept; the bar stays where it was let go until the page is closed.
@@ -365,7 +366,7 @@
 	}}
 	onmousedown={(event) => event.preventDefault()}
 	oncontextmenu={(event) => event.preventDefault()}
-></div>
+><span class="dots" aria-hidden="true"></span></div>
 
 <aside class="mine" bind:this={aside} class:open style:right="{gap + HANDLE}px" style:top={held ? `${anchor}px` : `${place * 100}%`} style:transform={held ? 'none' : `translateY(-${place * 100}%)`} style:max-height={held ? `max(${LIST_MIN}px, calc(100dvh - ${anchor}px))` : null} aria-label="我說過的話" data-block="my-messages">
 	{#if open}
@@ -482,9 +483,20 @@
 		border-radius: 6px 0 0 6px;
 		background-color: var(--surface);
 	}
-	/* One dot per message, centred on the handle. */
+	/* Nothing to see: the browser gives a wide touch to what it covers best of what is under it, each box on its
+	   own. Without this narrow strip near the bar's left edge, a copy button there could win a touch whose centre
+	   is in the 40px area. Nearer the edge it would also win touches outside the area, farther in it would
+	   miss some inside (both measured, in the test with a copy button level with the bar). Not an element: that
+	   would have touches of its own (see fingerDown). */
 	.bar::before {
 		content: '';
+		position: absolute;
+		inset: 0 auto 0 9px;
+		width: 4px;
+	}
+	/* One dot per message, centred on the handle. */
+	.dots {
+		pointer-events: none;
 		position: absolute;
 		z-index: 1;
 		right: 0;
@@ -508,7 +520,7 @@
 			--bar-w: 40px;
 		}
 	}
-	/* Flush right beside the bar, as tall as its rows need and no taller than the window, lined up
+	/* Flush right beside the bar's handle, as tall as its rows need and no taller than the window, lined up
 	   with the bar's height (the top edge at the window's top when the bar is, the bottom edge at
 	   the bottom when it is); no overlay, no animation. Shown only while open. */
 	.mine {
