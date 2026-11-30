@@ -23,6 +23,8 @@ type Key = keyof typeof KEYS;
 const ALL = Object.keys(KEYS) as Key[];
 
 const LINE = '.dock textarea';
+/** The long report's row in the inbox. */
+const ROW = `[...document.querySelectorAll('.inbox button')].find((button) => button.innerText.includes('長回報'))`;
 const evaluate = <T>(expression: string) => tab.eval<T>(expression);
 
 beforeAll(async () => {
@@ -34,7 +36,7 @@ beforeAll(async () => {
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
 	const said = (n: number) => JSON.stringify({ kind: 'assistant', time: new Date(Date.parse('2026-10-20T01:00:00Z') + n * 1000).toISOString(), text: Array.from({ length: 6 }, (_, i) => `第 ${n}-${i} 行內容。`).join('\n\n') });
 	writeFileSync(join(fixture.dir, 'transcripts', `${controller.session_id}.jsonl`), Array.from({ length: 30 }, (_, n) => said(n)).join('\n') + '\n');
-	fixture.report(controller.session_id, { tag: 'DONE', summary: '好了', hcom_name: 'rana', workspace: controller.workspace });
+	fixture.report(controller.session_id, { tag: 'DONE', summary: '長回報', message: Array.from({ length: 80 }, (_, i) => `回報第 ${i} 行。`).join('\n\n'), hcom_name: 'rana', workspace: controller.workspace });
 	fixture.list([controller]);
 	await fixture.refresh(cookie);
 	page = `?controller=${controller.session_id}`;
@@ -142,6 +144,20 @@ for (const [width, height] of [[390, 844], [760, 700]]) {
 	});
 }
 
+test.skipIf(!CHROME)('a window the command line covers altogether still pages', async () => {
+	await visit(390, 300);
+	await type(Array.from({ length: 12 }, () => '行').join('\n'));
+	expect(await dockHeight()).toBeGreaterThan(250);
+	for (const key of ALL) {
+		await evaluate(`document.activeElement.blur(); scrollTo(0, 1500)`);
+		await settle();
+		await press(key);
+		const moved = (await evaluate<number>('scrollY')) - 1500;
+		expect(moved * (key === 'PageDown' || key === 'Space' ? 1 : -1)).toBeGreaterThan(150);
+	}
+	await evaluate(`localStorage.clear()`);
+});
+
 test.skipIf(!CHROME)('narrow: no line is skipped under the strip that hangs from the top bar', async () => {
 	writeFileSync(join(fixture.dir, 'pd.json'), JSON.stringify({ pending: [{ id: 1, item: 'npm token', fields: ['password'], status: 'pending', created: 0, caller: 'codex', cwd: '/tmp', argv: ['true'], remaining: 600 }] }));
 	await visit(390, 844);
@@ -150,6 +166,55 @@ test.skipIf(!CHROME)('narrow: no line is skipped under the strip that hangs from
 	await tab.until(`!!document.querySelector('.pd-banner')?.getClientRects().length`, 'the strip');
 	for (const key of ALL) await pages(key);
 	writeFileSync(join(fixture.dir, 'pd.json'), JSON.stringify({ pending: [] }));
+	// Gone from the board too, or its sheet comes up over the next test's page.
+	await tab.until(`!document.querySelector('.pd-banner')`, 'the request gone');
+});
+
+test.skipIf(!CHROME)('narrow: the copy shown while a report is found, which scrolls under the command line and the bar, skips no line', async () => {
+	// The conversation never comes, so the copy stays.
+	const { identifier } = await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.EventSource = class extends EventSource { constructor(url) { super(String(url).includes('transcript') ? 'data:text/event-stream,' : url); } }` });
+	try {
+		await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+		await tab.navigate(`${fixture.url}/`);
+		await tab.boardStarted();
+		await tab.until(`!!${ROW}`, 'the report in the inbox');
+		await evaluate(`${ROW}.click()`);
+		await tab.until(`!!document.querySelector('.placeholder p')`, 'the copy');
+		await type(Array.from({ length: 6 }, () => '行').join('\n'));
+		const copy = `(() => {
+			const box = document.querySelector('.placeholder');
+			const top = document.querySelector('.detail .topbar').getBoundingClientRect().bottom;
+			const bottom = document.querySelector('.dock form.cmd').getBoundingClientRect().top;
+			return { at: box.scrollTop, seen: bottom - top, full: [...box.querySelectorAll('p')].map((p) => p.getBoundingClientRect()).filter((r) => r.top >= top - 0.5 && r.bottom <= bottom + 0.5).map((r) => Math.round(r.top + box.scrollTop)) };
+		})()`;
+		await evaluate(`document.activeElement.blur()`);
+		await tab.pointerClick('.placeholder');
+		for (const key of ['PageDown', 'PageUp'] as const) {
+			await evaluate(`document.querySelector('.placeholder').scrollTop = 600`);
+			await settle();
+			const before = await evaluate<Look>(copy);
+			await press(key);
+			const after = await evaluate<Look>(copy);
+			const edge = key === 'PageDown' ? before.full.at(-1)! : before.full[0];
+			expect({ key, edge, kept: after.full.includes(edge) }).toEqual({ key, edge, kept: true });
+			expect(Math.abs(after.at - before.at)).toBeGreaterThan(before.seen * 0.7);
+		}
+	} finally {
+		await tab.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+		await evaluate(`localStorage.clear()`);
+	}
+}, 30_000);
+
+test.skipIf(!CHROME)('WebKit, which does not page by scroll padding, is given none', async () => {
+	const { identifier } = await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(Navigator.prototype, 'vendor', { get: () => 'Apple Computer, Inc.' })` });
+	try {
+		await visit(390, 844);
+		await evaluate(`addEventListener('keydown', () => (window.padded = document.documentElement.style.cssText))`);
+		await press('PageDown');
+		expect(await evaluate('window.padded')).toBe('');
+	} finally {
+		await tab.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+	}
 });
 
 test.skipIf(!CHROME)('narrow: typing is as it was, and Page keys in a long text move its cursor, not the page', async () => {

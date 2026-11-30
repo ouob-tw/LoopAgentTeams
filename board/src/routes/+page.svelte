@@ -1030,7 +1030,7 @@
 		{#if locating && item}
 			<!-- Where the report's card will be once its conversation is scrolled to it. It scrolls
 			     to be read meanwhile, and the card is placed where it is read. -->
-			<div class="placeholder" aria-hidden="true" bind:this={copy}>
+			<div class="placeholder" data-covered aria-hidden="true" bind:this={copy}>
 				<div inert>
 					<ItemContent {item} {listed} recorded={board.snapshot.recordedKeys.includes(item.key)} handle={item.hcomName} onunread={async () => {}} />
 				</div>

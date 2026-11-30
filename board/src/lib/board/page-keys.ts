@@ -3,7 +3,14 @@
 // the folded rail's buttons. The browser pages, by what its scroll padding leaves in sight, so each
 // such part is marked `data-covers="top"` or `"bottom"` and its size is given as that padding for
 // the key press only. Left on the page for good it would also move where cards, jumps and focused
-// boxes are scrolled to, which all count from the window's own edges (#794).
+// boxes are scrolled to, which all count from the window's own edges (#794). A box that scrolls
+// under such a part without holding it (the copy shown while a report is found) is marked
+// `data-covered`. WebKit pages without looking at scroll padding, and padding set during its key
+// press can stop the press from scrolling at all, so nothing is padded there.
+
+/** The least of a box, in CSS pixels, that must stay in sight for it to be padded: two lines. With
+ *  less the browser would barely move, or not at all, where a command line is taller than the window. */
+const LEAST_IN_SIGHT = 48;
 
 /** The nearest box the element scrolls in, else the page. */
 function scrollerOf(element: Element): HTMLElement {
@@ -16,17 +23,25 @@ function scrollerOf(element: Element): HTMLElement {
 /** Give every box with a covered edge its scroll padding; returns what takes it away again. */
 function padCovered(): () => void {
 	const padded = new Map<HTMLElement, { top: number; bottom: number }>();
+	const under = [...document.querySelectorAll<HTMLElement>('[data-covered]')];
 	for (const cover of document.querySelectorAll<HTMLElement>('[data-covers]')) {
 		if (!cover.getClientRects().length) continue;
-		const box = scrollerOf(cover);
-		const port = box === document.documentElement ? { top: 0, bottom: window.innerHeight } : box.getBoundingClientRect();
-		const { top, bottom } = cover.getBoundingClientRect();
-		const padding = padded.get(box) ?? { top: 0, bottom: 0 };
-		if (cover.dataset.covers === 'top') padding.top = Math.max(padding.top, bottom - port.top);
-		else padding.bottom = Math.max(padding.bottom, port.bottom - top);
-		padded.set(box, padding);
+		const rect = cover.getBoundingClientRect();
+		const overlapped = under.filter((box) => {
+			const other = box.getBoundingClientRect();
+			return rect.left < other.right && rect.right > other.left && rect.top < other.bottom && rect.bottom > other.top;
+		});
+		for (const box of [scrollerOf(cover), ...overlapped]) {
+			const port = box === document.documentElement ? { top: 0, bottom: window.innerHeight } : box.getBoundingClientRect();
+			const padding = padded.get(box) ?? { top: 0, bottom: 0 };
+			if (cover.dataset.covers === 'top') padding.top = Math.max(padding.top, rect.bottom - port.top);
+			else padding.bottom = Math.max(padding.bottom, port.bottom - rect.top);
+			padded.set(box, padding);
+		}
 	}
 	for (const [box, { top, bottom }] of padded) {
+		const height = box === document.documentElement ? window.innerHeight : box.clientHeight;
+		if (height - top - bottom < LEAST_IN_SIGHT) continue;
 		box.style.scrollPaddingTop = `${top}px`;
 		box.style.scrollPaddingBottom = `${bottom}px`;
 	}
@@ -40,6 +55,7 @@ const typedInto = (target: EventTarget | null) => target instanceof HTMLElement 
 /** Pad what is covered while a paging key scrolls; returns what stops it. A 終端分頁 (`.screen-open`)
  *  is left as it is. */
 export function padPagingKeys(): () => void {
+	if (navigator.vendor.startsWith('Apple')) return () => {};
 	let undo: (() => void) | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const clear = () => {
