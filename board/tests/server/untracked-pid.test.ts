@@ -266,6 +266,29 @@ test('a Codex agent with no tracked PID keeps its own arguments when its effort 
 	expectSwitched(['--no-daemon', '--add-dir', '/shared', '-c', 'model_reasoning_effort="high"']);
 }, 20_000);
 
+for (const [what, model, effort, given] of [
+	['its model', 'gpt-6-astra', null, ['-c', 'model="gpt-6-astra"', '-c', 'model_reasoning_effort="medium"']],
+	['its model and effort', 'gpt-6-astra', 'high', ['-c', 'model="gpt-6-astra"', '-c', 'model_reasoning_effort="high"']]
+] as const) {
+	test(`a Codex agent with no tracked PID, started without --model, has ${what} switched: one resume, after its old process is gone`, async () => {
+		// As a real one was seen after `hcom r` (codex-cli 0.164.0): its session, then its own arguments.
+		// What hcom adds after them is as recorded from another Codex (`hcom-codex-command-line.json`).
+		const { codex: real } = JSON.parse(readFileSync(join(import.meta.dir, '../fixtures/hcom-codex-command-line.json'), 'utf8')) as { codex: string[] };
+		const added = recorded(real, join(fixture.dir, 'home', '.hcom'), (words) => words.slice(words.indexOf('features.hooks=true') - 1));
+		await agent('codex', ['resume', SESSION, '-c', 'model_reasoning_effort="low"', ...added]);
+		const { status, body } = await change(model, effort);
+		expect(body.reason).toBeNull();
+		expect(status).toBe(200);
+		// The fake refuses a resume while the old client runs (`mustBeGone`), so it was gone by then.
+		expectSwitched(['-c', 'model_reasoning_effort="low"', ...given]);
+		const [resume] = resumes();
+		expect(resume.filter((word) => word === SESSION)).toHaveLength(1);
+		expect(resume.filter((word) => word === 'resume' || word === 'model_reasoning_effort="low"')).toEqual(['model_reasoning_effort="low"']);
+		expect(resume.filter((word) => word === 'model="gpt-6-astra"')).toHaveLength(1);
+		expect(resume.join(' ')).not.toMatch(/features\.hooks|hooks\.|projects=|writable_roots|developer_instructions|Reply OK/);
+	}, 20_000);
+}
+
 test('a Codex relaunched by a permission switch, in a mode the board does not know, gives its session once', async () => {
 	// As seen live: hcom's default option comes before the conversation such a launch resumes.
 	await agent('codex', ['--no-daemon', 'resume', SESSION, '--add-dir', '/shared', ...CODEX_TAIL]);
