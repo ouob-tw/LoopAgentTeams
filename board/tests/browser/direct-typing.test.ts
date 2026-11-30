@@ -405,6 +405,64 @@ test('a held Backspace that is turned off goes on for no more than the request u
 	expect(herdrCalls().length - gone).toBeLessThanOrEqual(1);
 }, TEST_MS);
 
+/** Keeps each key request's inputs, and how many are still under way. */
+const COUNTING = `(() => {
+	window.requests = [];
+	window.open = 0;
+	const real = fetch;
+	window.fetch = async (...args) => {
+		if (!String(args[0]).includes('/api/agents/keys')) return real(...args);
+		window.requests.push(JSON.parse(args[1].body).keys.length);
+		window.open++;
+		try {
+			return await real(...args);
+		} finally {
+			window.open--;
+		}
+	};
+})()`;
+const ENDS = {
+	'it pauses': async () => {},
+	'it is turned off': async () => {
+		await toggle();
+		await tab.until(`!document.querySelector('.direct-box')`, 'it off');
+	},
+	'the agent is switched': async () => {
+		await tab.eval(`document.querySelector('.inbox [data-agent="s-other"]').click()`);
+		await tab.until(`location.search.includes('s-other') && !document.querySelector('.direct-box')`, 'the other agent');
+	}
+};
+for (const [way, end] of Object.entries(ENDS)) {
+	test(`commands that slow down in a request already sized, then ${way}: that request alone still goes in, whole; nothing behind it does, then or when it ends`, async () => {
+		await visit({ scripts: [COUNTING] });
+		await turnOn();
+		setHerdr({ slowMs: { 'pane send-keys': 500 } });
+		// In one task, so all wait in the queue: three texts answered quickly let the next request hold more.
+		await tab.eval(`(() => {
+			const box = document.querySelector('.direct-box');
+			for (const text of ['a', 'b', 'c']) {
+				box.value = text;
+				box.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: text, bubbles: true }));
+			}
+			for (let press = 0; press < 10; press++) box.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }));
+		})()`);
+		await tab.until(`window.requests.length === 3 && window.open === 1`, 'the request with Backspaces under way');
+		await end();
+		if (way === 'it pauses') await paused();
+		const sizes = await tab.eval<number[]>(`window.requests`);
+		const carried = sizes[2];
+		// More than one, or this shows nothing a request of one would not; never more than four.
+		expect(sizes.slice(0, 2)).toEqual([1, 2]);
+		expect(carried).toBeGreaterThan(1);
+		expect(carried).toBeLessThanOrEqual(4);
+		await tab.until(`window.open === 0`, 'the request to end');
+		await sleep(1_500);
+		expect(await tab.eval<number[]>(`window.requests`)).toEqual(sizes);
+		expect(herdrCalls()).toEqual([text('a'), text('b'), text('c'), ...Array.from({ length: carried }, () => pressed('backspace'))]);
+		if (way === 'it pauses') expect(await tab.eval(`document.querySelector('.direct-note').innerText`)).toContain(`Backspace ×${10 - carried}`);
+	}, TEST_MS);
+}
+
 test('single presses at a quick, usual speed do not pause it, and none is lost', async () => {
 	await visit();
 	await turnOn();
