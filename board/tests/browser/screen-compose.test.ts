@@ -86,7 +86,7 @@ async function operate() {
 	await tab.until(`[...document.querySelectorAll('.detail [role=tab]')].length === 3`, 'the tabs');
 	await tab.eval(`document.querySelector('[data-tab=screen]').click()`);
 	await tab.until(`!!document.querySelector('.screen-panel pre')`, 'the screen');
-	await tab.pointerClick('.screen-panel .box pre');
+	await tab.pointerClick('.screen-panel .box');
 	await tab.until(`document.querySelector('.screen-panel .box').classList.contains('direct')`, 'direct operation');
 }
 async function shot(name: string) {
@@ -165,7 +165,7 @@ test('the text being composed shows whole at the bottom left, follows each updat
 
 const LEAVE: Record<string, () => Promise<unknown>> = {
 	'a click elsewhere': () => tab.pointerClick('.detail .screen-bar b'),
-	'a click on the screen': () => tab.pointerClick('.screen-panel .box pre'),
+	'a click on the screen': () => tab.pointerClick('.screen-panel .box'),
 	'another tab': () => tab.pointerClick('.detail [role=tab]:not([data-tab=screen])'),
 	'the tab changed without a click': () => tab.eval(`document.querySelector('.detail [role=tab]:not([data-tab=screen])').click()`),
 	'another agent': () => tab.eval(`document.querySelector('.inbox [data-agent="s-other"]').click()`),
@@ -177,7 +177,7 @@ const FOCUS_LEAVES_FIRST = ['a click elsewhere', 'a click on the screen', 'anoth
 async function midway() {
 	await operate();
 	await tab.until(`(document.querySelector('[data-middle="agents"]').click(), !!document.querySelector('.inbox [data-agent="s-other"]'))`, 'the agent list');
-	await tab.pointerClick('.screen-panel .box pre');
+	await tab.pointerClick('.screen-panel .box');
 	await compose('ㄋㄧˇ');
 	await tab.until(SEEN, 'the text being composed');
 }
@@ -220,7 +220,7 @@ test('a composition given up for another agent stays given up on coming back; th
 	await tab.until(`location.search.includes('s-plain') && !!document.querySelector('.screen-panel pre')`, 'the first agent again');
 	await sleep(400);
 	expect(herdrCalls()).toEqual([]);
-	await tab.pointerClick('.screen-panel .box pre');
+	await tab.pointerClick('.screen-panel .box');
 	await tab.until(`document.activeElement === document.querySelector('.screen-panel .box textarea')`, 'direct operation again');
 	await compose('ㄏㄠˇ');
 	await tab.send('Input.insertText', { text: '好' });

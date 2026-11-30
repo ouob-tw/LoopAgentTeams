@@ -136,7 +136,7 @@ for (const [device, size] of [
 		expect(at.firstTop).toBeLessThan(at.boxTop);
 		expect(at.pageWide).toBeLessThanOrEqual(at.viewport);
 		expect(at.pageTall).toBeLessThanOrEqual(at.viewHeight);
-		expect(at.lineHeight).toBeCloseTo(19.2, 1);
+		expect(at.lineHeight).toBeCloseTo(21.6, 1);
 		await shot(`${device}-fills-dark`);
 		if (SHOTS) {
 			await tab.eval(`document.documentElement.dataset.theme = 'light'`);
