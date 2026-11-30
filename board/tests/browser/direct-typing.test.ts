@@ -781,6 +781,25 @@ for (const { width, size, mic, row: before } of BEFORE) {
 	}, TEST_MS);
 }
 
+for (const [size, scripts] of SIZES) {
+	test(`a tablet, ${size} text: turning it on and off moves none of the other controls, and puts none under the finger`, async () => {
+		await visit({ width: 820, height: 1180, scripts });
+		const places = () => tab.eval<Record<string, number[]>>(`Object.fromEntries(['.attach-slot', '.pill-slot', '.options', '.direct-switch'].map((selector) => { const r = document.querySelector('.cmd ' + selector).getBoundingClientRect(); return [selector, [Math.round(r.left), Math.round(r.right), Math.round(r.top - document.querySelector('.cmd .attach-slot').getBoundingClientRect().top)]]; }))`);
+		const at = () => tab.eval<{ left: number; right: number; y: number }>(`(() => { const r = document.querySelector('.direct-switch').getBoundingClientRect(); return { left: r.left, right: r.right, y: r.y + r.height / 2 }; })()`);
+		const off = await places();
+		expect(await tab.eval(`document.querySelector('.direct-switch').innerText.trim()`)).toBe('直打：關');
+		await turnOn();
+		await drawn();
+		expect(await places()).toEqual(off);
+		const on = await at();
+		await toggle();
+		await tab.until(`!document.querySelector('.direct-box')`, 'it off');
+		await drawn();
+		expect(await places()).toEqual(off);
+		expect(await under(on)).toEqual([]);
+	}, TEST_MS);
+}
+
 test('a tablet: the command line still steps aside when it is to, with the switch in it', async () => {
 	await visit({ width: 820, height: 1180 });
 	expect(await tab.eval(`getComputedStyle(document.querySelector('.dock .cmd')).display`)).not.toBe('none');

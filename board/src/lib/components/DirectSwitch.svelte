@@ -1,8 +1,8 @@
 <script lang="ts">
 	// The command line's 直打 switch, on a phone while a 終端分頁 is shown. A press keeps the on-screen
-	// keyboard: the focus goes straight from one box to the other. Off it is an icon alone. On a phone,
-	// where it ends a row that slides, its place is always as wide as it is when on: the row keeps its
-	// length, so nothing slides under the finger that pressed it.
+	// keyboard: the focus goes straight from one box to the other. A tablet has room for its
+	// state in words, off as on. On a phone it ends a row that slides: off it is an icon alone, in a
+	// place always as wide as it is when on, so nothing slides under the finger that pressed it.
 	import Keyboard from '@lucide/svelte/icons/keyboard';
 	import { flushSync } from 'svelte';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
@@ -26,7 +26,7 @@
 {#if shown}
 	<span class="place">
 		<button type="button" class="direct-switch" role="switch" aria-label={NAME} aria-checked={directTyping.on} disabled={blocked !== null} title={blocked ?? NAME} onpointerdown={(event) => event.preventDefault()} onclick={toggle}>
-			<Keyboard size="1.1em" aria-hidden="true" />{#if directTyping.on}直打：開{/if}
+			<Keyboard size="1.1em" aria-hidden="true" /><span class:off={!directTyping.on}>直打：{directTyping.on ? '開' : '關'}</span>
 		</button>
 		<span class="width" aria-hidden="true"><Keyboard size="1.1em" />直打：開</span>
 	</span>
@@ -57,8 +57,12 @@
 		font-weight: 700;
 		visibility: hidden;
 	}
-	@media (min-width: 761px) {
-		.width {
+	/* As wide in both states, where it is in words in both. */
+	button {
+		font-weight: 700;
+	}
+	@media (max-width: 760px) {
+		.off {
 			display: none;
 		}
 	}
