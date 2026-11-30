@@ -1,8 +1,9 @@
 <script lang="ts">
 	// The command line's 直打 switch, on a phone while a 終端分頁 is shown. A press keeps the on-screen
-	// keyboard: the focus goes straight from one box to the other. A tablet has room for its
-	// state in words, off as on. On a phone it ends a row that slides: off it is an icon alone, in a
-	// place always as wide as it is when on, so nothing slides under the finger that pressed it.
+	// keyboard: the focus goes straight from one box to the other. It keeps its place and
+	// size, off and on, so a second press finds it again and never another button. On a phone it is an
+	// icon alone at the left of the box, away from the send button at its right; a tablet has room for
+	// its state in words.
 	import Keyboard from '@lucide/svelte/icons/keyboard';
 	import { flushSync } from 'svelte';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
@@ -24,24 +25,15 @@
 </script>
 
 {#if shown}
-	<span class="place">
-		<button type="button" class="direct-switch" role="switch" aria-label={NAME} aria-checked={directTyping.on} disabled={blocked !== null} title={blocked ?? NAME} onpointerdown={(event) => event.preventDefault()} onclick={toggle}>
-			<Keyboard size="1.1em" aria-hidden="true" /><span class:off={!directTyping.on}>直打：{directTyping.on ? '開' : '關'}</span>
-		</button>
-		<span class="width" aria-hidden="true"><Keyboard size="1.1em" />直打：開</span>
-	</span>
+	<button type="button" class="direct-switch" role="switch" aria-label={NAME} aria-checked={directTyping.on} disabled={blocked !== null} title={blocked ?? NAME} onpointerdown={(event) => event.preventDefault()} onclick={toggle}>
+		<Keyboard size="1.1em" aria-hidden="true" /><span>直打：{directTyping.on ? '開' : '關'}</span>
+	</button>
 {/if}
 
 <style>
-	.place {
-		display: grid;
-		flex: none;
-		justify-items: start;
-	}
-	button,
-	.width {
+	button {
 		display: inline-flex;
-		grid-area: 1 / 1;
+		flex: none;
 		align-items: center;
 		justify-content: center;
 		gap: 0.3rem;
@@ -49,20 +41,19 @@
 		min-height: 44px;
 		padding: 0 0.6rem;
 		font-size: max(1rem, 16px, var(--min-font, 0px));
+		/* The same when off, so it is as wide. */
+		font-weight: 700;
 		white-space: nowrap;
 	}
-	/* As wide as the switch when on, and never seen. */
-	.width {
-		border: 1px solid transparent;
-		font-weight: 700;
-		visibility: hidden;
-	}
-	/* As wide in both states, where it is in words in both. */
-	button {
-		font-weight: 700;
-	}
 	@media (max-width: 760px) {
-		.off {
+		button {
+			width: 44px;
+			height: 44px;
+			/* Level with a one-line box, and adding nothing to its row's height. */
+			margin-block: calc((1.5 * max(1rem, var(--min-font, 0px)) + 1rem + 2px - 44px) / 2);
+			padding: 0;
+		}
+		span {
 			display: none;
 		}
 	}
@@ -70,6 +61,5 @@
 		border-color: var(--selected-bg);
 		background: var(--selected-bg);
 		color: var(--selected-text);
-		font-weight: 700;
 	}
 </style>

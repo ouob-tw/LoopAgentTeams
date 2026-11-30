@@ -16,12 +16,14 @@ const PANE = pane('s-plain');
 const programs = standIns();
 
 let fixture: Fixture;
+/** What Herdr says the page's agent is doing. */
+let status = 'idle';
 let cookie: string;
 let browser: Browser | undefined;
 let tab: Tab;
 
 function setHerdr(extra: object = {}) {
-	const agents = IDS.map((id) => ({ agent: 'claude', agent_session: { kind: 'id', value: id }, agent_status: 'idle', cwd: `/home/someone/projects/${id}`, pane_id: pane(id), tab_id: `wA:t-${id}`, workspace_id: 'wA' }));
+	const agents = IDS.map((id) => ({ agent: 'claude', agent_session: { kind: 'id', value: id }, agent_status: id === 's-plain' ? status : 'idle', cwd: `/home/someone/projects/${id}`, pane_id: pane(id), tab_id: `wA:t-${id}`, workspace_id: 'wA' }));
 	writeFileSync(
 		join(fixture.dir, 'herdr.json'),
 		JSON.stringify({
@@ -61,6 +63,7 @@ afterAll(async () => {
 });
 beforeEach(() => {
 	rmSync(join(fixture.dir, 'herdr-calls.jsonl'), { force: true });
+	status = 'idle';
 	setHerdr();
 });
 afterEach(async () => {
@@ -108,11 +111,7 @@ async function shot(name: string) {
 	writeFileSync(join(SHOTS, `${name}.png`), Buffer.from(data, 'base64'));
 }
 const drawn = () => tab.eval(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`);
-/** As a user would, sliding the row to the switch first where it is out of sight. */
-const toggle = async () => {
-	await tab.eval(`document.querySelector('.direct-switch').scrollIntoView({ block: 'nearest', inline: 'nearest' })`);
-	await tab.pointerClick('.direct-switch');
-};
+const toggle = () => tab.pointerClick('.direct-switch');
 async function turnOn() {
 	await toggle();
 	await tab.until(`document.activeElement?.className.includes('direct-box')`, 'its box with the focus');
@@ -736,69 +735,121 @@ const row = () =>
 	tab.eval<Record<string, [number, number]>>(`(() => {
 		const clip = document.querySelector('.controls').getBoundingClientRect();
 		const tenth = (value) => Math.round(value * 10) / 10;
-		return Object.fromEntries(Object.entries({ picker: '.pill-slot', attach: '.attach-slot', mic: '.voice-slot', options: '.options', switch: '.direct-switch' }).flatMap(([name, selector]) => {
+		return Object.fromEntries(Object.entries({ picker: '.pill-slot', attach: '.attach-slot', mic: '.voice-slot', options: '.options' }).flatMap(([name, selector]) => {
 			const part = document.querySelector('.controls ' + selector);
 			if (!part || !part.getClientRects().length) return [];
 			const r = part.getBoundingClientRect();
 			return [[name, [tenth(r.left), tenth(Math.max(0, Math.min(r.right, clip.right) - Math.max(r.left, clip.left)))]]];
 		}));
 	})()`);
-/** Which buttons lie along the switch as it was, once it has been pressed: only it, or none. */
-const under = (at: { left: number; right: number; y: number }) =>
-	tab.eval<string[]>(`[${at.left} + 2, (${at.left} + ${at.right}) / 2, ${at.right} - 2].map((x) => document.elementFromPoint(x, ${at.y})?.closest('button')).filter((button) => button && !button.matches('.direct-switch')).map((button) => button.getAttribute('aria-label') ?? button.innerText)`);
-const switchAt = () => tab.eval<{ left: number; right: number; y: number }>(`(() => { const r = document.querySelector('.direct-switch').getBoundingClientRect(), clip = document.querySelector('.controls').getBoundingClientRect(); return { left: Math.max(r.left, clip.left), right: Math.min(r.right, clip.right), y: r.y + r.height / 2 }; })()`);
+type Place = { left: number; top: number; width: number; height: number };
+const switchAt = () => tab.eval<Place>(`(() => { const r = document.querySelector('.direct-switch').getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; })()`);
+/** What is wrong under a place of the switch, looked at all over: another button anywhere, or not the
+ *  switch itself within its rounded corners. */
+const under = (at: Place) =>
+	tab.eval<string[]>(`(() => {
+		const at = ${JSON.stringify(at)}, found = [];
+		for (let x = 1; x < at.width; x += 3) for (let y = 1; y < at.height; y += 3) {
+			const button = document.elementFromPoint(at.left + x, at.top + y)?.closest('button');
+			if (button?.matches('.direct-switch')) continue;
+			const inside = Math.min(x, y, at.width - x, at.height - y) >= 8;
+			if (button || inside) found.push(x + ',' + y + ': ' + (button ? (button.getAttribute('aria-label') ?? button.innerText) : 'nothing'));
+		}
+		return found;
+	})()`);
+/** Two presses at one place, with a draft waiting to be sent: on, then off, and nothing sent. The
+ *  switch lies in sight, in one place and size, all the while. */
+async function pressTwice() {
+	await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
+	await insert('一\n二\n三');
+	await drawn();
+	const at = await switchAt();
+	const screen = await tab.eval<{ width: number; height: number }>(`({ width: innerWidth, height: innerHeight })`);
+	expect(at.left >= 0 && at.top >= 0 && at.left + at.width <= screen.width && at.top + at.height <= screen.height).toBe(true);
+	expect(await under(at)).toEqual([]);
+	const x = at.left + at.width - 6;
+	const y = at.top + at.height / 2;
+	for (const on of [true, false]) {
+		for (const type of ['mousePressed', 'mouseReleased']) await tab.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+		await tab.until(`!!document.querySelector('.direct-box') === ${on}`, on ? 'it on' : 'it off');
+		await drawn();
+		expect(await switchAt()).toEqual(at);
+		expect(await under(at)).toEqual([]);
+	}
+	expect(await draft()).toBe('一\n二\n三');
+	await expectCalls([]);
+	return at;
+}
 
 for (const { width, size, mic, row: before } of BEFORE) {
-	test(`${width} wide, ${size} text, ${mic ? 'with' : 'without'} the mic: every control shows as much as before the switch was there, and pressing it puts no other button under the finger`, async () => {
+	test(`${width} wide, ${size} text, ${mic ? 'with' : 'without'} the mic: the row is as it was before the switch, which is all in sight beside the box; a second press finds it again`, async () => {
 		const scripts = [...SIZES.find(([name]) => name === size)![1], `localStorage.setItem('lat-board-voice', '${mic ? 1 : 0}')`];
 		await visit({ width, height: width === 360 ? 780 : 844, scripts });
 		await sleep(300);
-		const { switch: own, ...now } = await row();
-		expect(Object.keys(now)).toEqual(Object.keys(before));
-		for (const [name, [left, seen]] of Object.entries(before)) {
-			expect({ name, left: Math.abs(now[name][0] - left) <= 0.5, seen: now[name][1] >= seen - 0.5, now: now[name] }).toMatchObject({ name, left: true, seen: true });
-		}
-		console.log(`switch off, ${width} ${size} ${mic ? 'mic' : 'no mic'}: ${own[1]}px of it shows`);
+		const asBefore = async () => {
+			const now = await row();
+			expect(Object.keys(now)).toEqual(Object.keys(before));
+			for (const [name, [left, seen]] of Object.entries(before)) {
+				expect({ name, same: Math.abs(now[name][0] - left) <= 0.5 && Math.abs(now[name][1] - seen) <= 0.5, now: now[name] }).toMatchObject({ name, same: true });
+			}
+		};
+		await asBefore();
 		expect(await tab.eval(`(() => { const b = document.querySelector('.direct-switch'); return [b.innerText.trim(), b.getAttribute('aria-checked'), b.title === b.getAttribute('aria-label'), b.title.includes('直打')]; })()`)).toEqual(['', 'false', true, true]);
-		await tab.eval(`document.querySelector('.direct-switch').scrollIntoView({ block: 'nearest', inline: 'nearest' })`);
-		const off = await row();
-		const offAt = await switchAt();
+		const at = await pressTwice();
+		expect([at.width, at.height]).toEqual([44, 44]);
+		expect(await tab.eval(`document.querySelector('.box').getBoundingClientRect().left`)).toBeCloseTo(at.left + 44 + 8, 0);
 		await turnOn();
 		await drawn();
-		expect(await under(offAt)).toEqual([]);
-		const lefts = (all: Record<string, [number, number]>) => Object.fromEntries(Object.entries(all).map(([name, [left]]) => [name, left]));
-		expect(lefts(await row())).toEqual(lefts(off));
+		// On, the rest of the row keeps its places, the paperclip and the mic disabled.
+		await asBefore();
 		expect(await tab.eval(`[...document.querySelectorAll('.controls .attach-slot button, .controls .voice-slot button:first-child')].every((button) => button.disabled)`)).toBe(true);
-		// On, its text can be slid into sight; then off again from there.
-		await tab.eval(`document.querySelector('.controls').scrollLeft = 10_000`);
-		const on = await row();
-		const onAt = await switchAt();
+		if (mic) await shot(`mic-${width}-${size}-on`);
 		await toggle();
 		await tab.until(`!document.querySelector('.direct-box')`, 'it off');
+		await tab.eval(`document.activeElement.blur()`);
 		await drawn();
-		expect(await under(onAt)).toEqual([]);
-		expect(lefts(await row())).toEqual(lefts(on));
+		await asBefore();
+		if (mic) await shot(`mic-${width}-${size}-off`);
 	}, TEST_MS);
 }
 
 for (const [size, scripts] of SIZES) {
-	test(`a tablet, ${size} text: turning it on and off moves none of the other controls, and puts none under the finger`, async () => {
+	test(`a tablet, ${size} text: turning it on and off moves none of the other controls, and a second press finds it again`, async () => {
 		await visit({ width: 820, height: 1180, scripts });
 		const places = () => tab.eval<Record<string, number[]>>(`Object.fromEntries(['.attach-slot', '.pill-slot', '.options', '.direct-switch'].map((selector) => { const r = document.querySelector('.cmd ' + selector).getBoundingClientRect(); return [selector, [Math.round(r.left), Math.round(r.right), Math.round(r.top - document.querySelector('.cmd .attach-slot').getBoundingClientRect().top)]]; }))`);
-		const at = () => tab.eval<{ left: number; right: number; y: number }>(`(() => { const r = document.querySelector('.direct-switch').getBoundingClientRect(); return { left: r.left, right: r.right, y: r.y + r.height / 2 }; })()`);
 		const off = await places();
 		expect(await tab.eval(`document.querySelector('.direct-switch').innerText.trim()`)).toBe('直打：關');
 		await turnOn();
 		await drawn();
 		expect(await places()).toEqual(off);
-		const on = await at();
 		await toggle();
 		await tab.until(`!document.querySelector('.direct-box')`, 'it off');
-		await drawn();
-		expect(await places()).toEqual(off);
-		expect(await under(on)).toEqual([]);
+		await pressTwice();
 	}, TEST_MS);
 }
+
+test('a drag that starts on the switch never presses it, off or on: a flick left shows the keys, anything less nothing', async () => {
+	await visit();
+	const at = (pane: string) => `(() => { const dock = document.querySelector('.dock').getBoundingClientRect(); return Math.abs(document.querySelector('${pane}').getBoundingClientRect().left - dock.left) < 2 && document.querySelector('.track').getAnimations().length === 0; })()`;
+	for (const on of [false, true]) {
+		if (on) await turnOn();
+		for (const [dx, ms] of [[-20, 600], [120, 300]]) {
+			await tab.swipeOn('.direct-switch', dx, { ms });
+			await sleep(300);
+			await tab.until(at('.bar-pane'), 'the command line still');
+			expect(await isOn()).toBe(on);
+		}
+		// It lies at the left edge: a finger has only this far to go.
+		await tab.swipeOn('.direct-switch', -26, { ms: 40 });
+		await tab.until(at('.keys-pane'), 'the keys');
+		expect(await isOn()).toBe(on);
+		if (on) expect(await focused()).toBe(true);
+		await tab.swipeOn('.keys-pane', 250);
+		await tab.until(at('.bar-pane'), 'the command line again');
+		expect(await isOn()).toBe(on);
+	}
+	await expectCalls([]);
+}, TEST_MS);
 
 test('a tablet: the command line still steps aside when it is to, with the switch in it', async () => {
 	await visit({ width: 820, height: 1180 });
@@ -818,7 +869,6 @@ for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
 				await drawn();
 				await shot(`${name}-1-off`);
 				const check = async () => {
-					await tab.eval(`document.querySelector('.direct-switch').scrollIntoView({ block: 'nearest', inline: 'nearest' })`);
 					const look = await tab.eval<{ wide: boolean; cut: string[]; button: number[] }>(`(() => {
 						const parts = [...document.querySelectorAll('.direct-switch, .direct-note, .direct-note span, .direct-box')];
 						const out = (part) => { const r = part.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth || r.bottom > innerHeight || part.scrollWidth > part.clientWidth + 1 && getComputedStyle(part).display !== 'inline'; };
@@ -862,3 +912,92 @@ for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
 		expect([...new Set(problems)]).toEqual([]);
 	}, TEST_MS * 3);
 }
+
+/** How many characters wide the text in the message box can be. */
+const characters = () =>
+	tab.eval<number>(`(() => {
+		const box = document.querySelector('.dock .message-box textarea'), style = getComputedStyle(box);
+		return (box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) / parseFloat(style.fontSize);
+	})()`);
+const STOP = '.dock [data-action="interrupt"]';
+const stopReached = () => tab.eval<boolean>(`(() => { const stop = document.querySelector('${STOP}'), r = stop.getBoundingClientRect(); return stop.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })()`);
+
+for (const [width, height] of [[360, 780], [390, 844]] as const) {
+	for (const [size, scripts] of SIZES.slice(0, 2)) {
+		test(`${width} wide, ${size} text, the agent at work: the stop button can be pressed off, on and paused, and the box still wraps and grows`, async () => {
+			status = 'working';
+			setHerdr();
+			await fixture.refresh(cookie);
+			try {
+				await visit({ width, height, scripts });
+				await tab.until(`!!document.querySelector('${STOP}')`, 'the stop');
+				await drawn();
+				expect(await stopReached()).toBe(true);
+				await shot(`stop-${width}-${size}-1-off`);
+				const box = () => tab.eval<{ height: number; wide: boolean }>(`(() => { const box = document.querySelector('.dock .message-box textarea'); return { height: box.getBoundingClientRect().height, wide: box.scrollWidth > box.clientWidth }; })()`);
+				const heights = [(await box()).height];
+				await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
+				for (const more of [40, 400]) {
+					await insert('字'.repeat(more));
+					await drawn();
+					const now = await box();
+					expect(now.wide).toBe(false);
+					heights.push(now.height);
+				}
+				expect(heights[1]).toBeGreaterThan(heights[0]);
+				// As tall as it gets, it scrolls instead.
+				expect(heights[2]).toBeGreaterThanOrEqual(heights[1]);
+				expect(await tab.eval(`(() => { const box = document.querySelector('.dock .message-box textarea'); return box.scrollHeight > box.clientHeight; })()`)).toBe(true);
+				await tab.eval(`document.querySelector('.dock .message-box textarea').select()`);
+				await tab.eval(`document.execCommand('delete')`);
+				await turnOn();
+				await drawn();
+				expect(await stopReached()).toBe(true);
+				await shot(`stop-${width}-${size}-2-on`);
+				setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: 'refused' } } });
+				await insert('x');
+				await paused();
+				await drawn();
+				expect(await stopReached()).toBe(true);
+				await shot(`stop-${width}-${size}-3-paused`);
+			} finally {
+				status = 'idle';
+				setHerdr();
+				await fixture.refresh(cookie);
+			}
+		}, TEST_MS);
+	}
+}
+
+test('360 wide, the largest text: how many characters the box shows beside each set of buttons, with the switch there', async () => {
+	// A controller whose round is over: a line to it is a wake, and the stop stays the open agent's.
+	fixture.report('s-ended', { tag: 'DONE', summary: '交付', message: '交付了。', time: new Date().toISOString(), hcom_name: 'ended', workspace: '/home/someone/projects/ended' });
+	const found: Record<string, number> = {};
+	try {
+		for (const at of ['idle', 'working']) {
+			status = at;
+			setHerdr();
+			await fixture.refresh(cookie);
+			await visit({ width: 360, height: 780, scripts: SIZES[1][1] });
+			await tab.until(`!!document.querySelector('${STOP}') === ${at === 'working'}`, 'the stop or none');
+			await drawn();
+			found[`${at}, send`] = await characters();
+			await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
+			await insert('@ended 在嗎');
+			await tab.until(`document.querySelector('.dock .send-slot button:not([data-action])').innerText.trim() === '喚醒'`, 'the wake');
+			await drawn();
+			found[`${at}, wake`] = await characters();
+			await shot(`wake-360-largest-${at}`);
+			await browser!.close();
+			browser = undefined;
+		}
+	} finally {
+		status = 'idle';
+		setHerdr();
+		await fixture.refresh(cookie);
+	}
+	console.log('CHARACTERS', JSON.stringify(found));
+	// 6, but for two sets while the agent works, where less was accepted (#792).
+	const least: Record<string, number> = { 'idle, send': 6, 'idle, wake': 6, 'working, send': 5.4, 'working, wake': 4.2 };
+	expect(Object.keys(found).filter((name) => found[name] < least[name])).toEqual([]);
+}, TEST_MS);

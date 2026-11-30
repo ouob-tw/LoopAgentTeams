@@ -435,7 +435,7 @@
 	<div class="field">
 		<div class="tray-slot"><AttachmentTray owner={attachOwner} /></div>
 		<div class="field-row">
-			{#if !narrow.current}{@render attachAndVoice()}{/if}
+			{#if narrow.current}<DirectSwitch />{:else}{@render attachAndVoice()}{/if}
 			<div class="box" style:--send-w="{sendWidth}px">
 				{#if directTyping.on}<DirectBox />{/if}
 				<MessageBox
@@ -491,8 +491,6 @@
 			{@render picker()}
 			{@render attachAndVoice()}
 			{@render optionsButton()}
-			<!-- Last, so what shows of the others is what showed before there was a switch. -->
-			<DirectSwitch />
 		</div>
 	{:else}
 		<DirectSwitch />
@@ -779,6 +777,18 @@
 		.box {
 			order: -1;
 			flex-basis: 100%;
+		}
+		/* The 直打 switch at the left of the box, in its row. In px: the gap keeps a slip off the box, and
+		   at large text more of it would only take room from the box. */
+		.field-row:has(:global(.direct-switch)) {
+			display: flex;
+			order: -1;
+			flex: 1 0 100%;
+			gap: 8px;
+			min-width: 0;
+		}
+		.field-row:has(:global(.direct-switch)) .box {
+			order: 0;
 		}
 		/* Everything under the box but the put-away button: one line, scrolling sideways when it is too
 		   much. Not positioned, so the pickers' menus (placed against the line) are not cut by it. */
