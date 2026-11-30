@@ -17,6 +17,7 @@
 	import { holdsUnsent } from '#lib/board/build-update.ts';
 	import { depthIn, placeIn, tabIn, viewOf, withDepth, type Place } from '#lib/board/navigation.ts';
 	import { Navigation } from '#lib/board/navigation.svelte.ts';
+	import { nothingToShow, readLastScreen, sourcesRead, uncover, writeLastScreen } from '#lib/board/last-screen.ts';
 	import { appearance } from '#lib/board/appearance.svelte.ts';
 	import { voice } from '#lib/board/voice.svelte.ts';
 	import { folderName, lastSegment, shortName, workspaceFolders } from '#lib/board/agents.ts';
@@ -203,6 +204,12 @@
 				},
 				scrollY: () => window.scrollY
 			},
+			last: {
+				read: readLastScreen,
+				write: writeLastScreen,
+				gone: (place) => nothingToShow(place, viewAt(place), { tasks: board.automation.tasks, alerts: board.alerts.alerts }),
+				sure: (place) => sourcesRead(place, { errors: board.snapshot.errors, controllers, broken: board.automation.broken })
+			},
 			viewAt,
 			archive: board,
 			showing(next) {
@@ -229,7 +236,9 @@
 	setContext(OPEN_TASK_CONTEXT, (id: string) => openTask(id));
 	onMount(() => navigation.restoreMiddle());
 	afterNavigate(({ type }) => {
-		if (type === 'enter') navigation.enter();
+		if (type !== 'enter') return;
+		navigation.enter();
+		void navigation.settled().then(uncover);
 	});
 	onMount(() => {
 		const popped = (event: PopStateEvent) => navigation.popped(event.state);

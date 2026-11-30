@@ -445,6 +445,8 @@ Agent 用 `skills/local/task-proposal/scripts/task-proposal.py` 提出新的自�
 - 設定裡的字級都寫成 `max(<大小>, var(--min-font, 0px))`，新加的字級也要照這個寫法。
 - 主控資訊頁的 Herdr 位置（在「詳細資料」裡）以工作區與分頁的名稱和第幾個顯示，由 `GET /api/herdr-place?controller=<ID>`（要登入）讀 `herdr workspace list` 與 `herdr tab list`；分頁的第幾個依清單順序計算，每次看板資料更新時重讀；看板移動接回分頁不會改變看板資料，所以移動成功後另外推送 `tab-moved` 事件，開著的頁面收到就重讀。
 - 開著的畫面寫在網址裡（`?item=<key>`、`?controller=<ID>`、`?launch`、`?agent=<session ID>`），瀏覽器歷史紀錄照層級記，最多三筆：列表、Agent 或主控頁（含兩個新增表單）、從它們打開的項目（`src/lib/board/navigation.ts`）。主控的 Agent 頁就地打開項目時，網址是 `?agent=<session ID>&item=<key>`，也算項目那一層；不在待辦時先往前讀已處理的項目，都找不到才退到 Agent 頁。從中間欄打開項目，或跳到另一個 Agent、主控時，先退回列表那一筆再加一筆，所以前面還留著的紀錄會一起清掉，往前也回不到舊的順序；中間那一下不會顯示列表。退到待辦列表時的捲動位置記在列表那一筆歷史紀錄裡，重新整理後也找得回來；不在待辦的項目會在「已處理」往前讀更早的頁找到為止；從別處直接開帶畫面的網址時，在它前面補一筆待辦列表。只為重新整理與返回使用，不保證網址拿到其他裝置的行為。
+- 以 App 方式開啟時（`inInstalledApp`），最後的畫面與中間欄分頁以同一種查詢字串存在 `localStorage`（`lat-board-last-screen`，讀寫與「還在不在」的判斷在 `src/lib/board/last-screen.ts`）。每次換畫面或分頁就寫，不靠頁面離開的事件。網址是 `/`、沒有查詢字串、歷史項目也沒有看板寫過的深度，才算新的載入；這時由 `navigation.svelte.ts` 還原：伺服器照舊畫列表，頁面啟動後以 `arrive` 補列表再放上次的畫面，所以不會與伺服器的內容不一致，返回順序也和直接開那個網址相同。不在待辦的項目照樣往前讀已處理的項目。確定不存在才改存列表；畫面所用的來源或已處理的項目沒有讀完整時，先顯示它後面的列表或 Agent 頁但保留紀錄，並在那一筆歷史項目標上 `boardStandsIn`，重新載入也不會清掉；使用者之後換畫面或分頁就照常記下。
+- 還原前不閃出列表：`src/app.html` 的啟動腳本在第一次繪製前標上 `data-resuming`，`app.css` 只在 `display-mode: standalone` 時讓頁面透明；還原後由頁面拿掉，頁面程式沒啟動時 4 秒後自動拿掉。
 - 從別的網頁以整頁載入來到看板、再按「上一頁」回來時頁面會重新載入，不瞬間還原：瀏覽器暫存的離開頁面會一直占著即時連線，純 HTTP/1.1 下同一主機最多 6 條，幾頁暫存頁就會讓目前這頁的請求（翻譯、傳話、載入更早）一直卡住，所以離開時暫存頁面就結束連線（`src/hooks.client.ts`）。看板內點擊切換不受影響。
 - 舊分頁要載入的程式檔已不存在（重新建置後）或下載中斷時，頁面自動重新整理一次（`src/lib/board/module-reload.ts`）；重新整理後 60 秒內又失敗就停在錯誤畫面，不會一直重新整理。
 - SvelteKit 3.0.1 在「上一頁／下一頁」進到它沒記錄的歷史項目後會丟 `cannot set a property of undefined` 並卡住換頁（[sveltejs/kit#17500](https://github.com/sveltejs/kit/issues/17500)，修正 [#17671](https://github.com/sveltejs/kit/pull/17671) 尚未合併）。看板在建置瀏覽器端程式時套上同樣的一行修正（`vite.config.ts` 的 `fixKitHistory`），用 Bun 或 npm 安裝都一樣；SvelteKit 那段程式改了就讓建置失敗，這時確認新版是否已含修正，有就拿掉這個 plugin。
@@ -524,6 +526,8 @@ bun run repro:hydration --serve none       # 只啟動已登入的假資料看�
 需要本機有 Chrome 或 Chromium（可用 `CHROME` 指定），使用測試連接埠起點加 12 與加 13 的兩個連接埠。
 
 `tests/browser/back-navigation.test.ts` 也用無頭 Chrome（同樣可用 `CHROME` 指定，使用起點加 29 與加 30）在真的瀏覽器裡走返回與重新整理。
+
+`tests/browser/last-screen-page.test.ts` 在同一個 Chrome 設定檔讓分頁當掉、再開新分頁（`sessionStorage` 與歷史紀錄是新的，`localStorage` 還在），確認 App 回到最後的畫面；不閃出列表的測試用 Chrome 的 App 視窗（`--app`），在每個 animation frame 檢查頁面的透明度與顯示的是列表或畫面，不是擷取實際畫面。
 
 `tests/browser/page-navigation.test.ts` 也用無頭 Chrome（使用起點加 72 與加 73）在同一分頁以整頁載入輪流開主控頁、Herdr Agent 頁與已關閉 Agent 頁（桌機與手機寬度各三輪），確認暫存的頁面不占住連線、翻譯照常完成；並確認從別的頁面按上一頁回到看板時重新載入、即時更新照常、指令列草稿仍在。
 

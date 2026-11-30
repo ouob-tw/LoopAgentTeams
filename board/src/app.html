@@ -40,6 +40,21 @@
 				}
 				if (!store) return;
 				try {
+					// The installed app's start, with a last screen to show (last-screen.ts): the server
+					// draws the list, which app.css keeps out of sight until the page shows that screen.
+					// Never for long, whatever happens to the page's own scripts.
+					var last = store.getItem('lat-board-last-screen');
+					var entry = history.state;
+					if (location.pathname === '/' && !location.search && last && last.indexOf('/?') === 0 && !(entry && 'boardDepth' in entry)) {
+						root.dataset.resuming = '';
+						setTimeout(function () {
+							delete root.dataset.resuming;
+						}, 4000);
+					}
+				} catch (error) {
+					// Storage is blocked: there is no last screen to show.
+				}
+				try {
 					var number = function (key, min, max) {
 						var saved = store.getItem(key);
 						var value = Number(saved);
