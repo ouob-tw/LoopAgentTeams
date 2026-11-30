@@ -6,7 +6,7 @@ import { lineBoxes, pageStep, type Line } from '../../src/lib/board/page-step.ts
 const line = (top: number, height = 20): Line => ({ top, bottom: top + height });
 /** Lines of 20 px every `gap` px from `from`. */
 const lines = (from: number, gap: number, count: number) => Array.from({ length: count }, (_, index) => line(from + index * gap));
-const mirrored = (visible: number, all: Line[]) => all.map(({ top, bottom }) => ({ top: visible - bottom, bottom: visible - top }));
+const mirrored = (visible: number, all: Line[]) => all.map((found) => ({ ...found, top: visible - found.bottom, bottom: visible - found.top }));
 /** The step over 400 px, the same for the mirrored page going up. */
 function step(all: Line[], visible = 400) {
 	const down = pageStep(visible, all, 'down');
@@ -42,6 +42,15 @@ test('a block taller than what is in sight does not hold the press back, which n
 	const moved = step([line(0), line(30, 900)]);
 	expect(moved).toBe(200);
 	expect(step([line(350), line(380, 900)])).toBe(350);
+});
+
+test('a button or picture counts as unread, but is not the line read last where there is text', () => {
+	const button = (top: number): Line => ({ ...line(top), whole: true });
+	expect(step([line(200), button(360)])).toBe(200);
+	// A box that starts before the line read last and ends out of sight holds the press to its start.
+	expect(step([line(300), { top: 250, bottom: 450, whole: true }])).toBe(250);
+	// No text at all: the marks are the lines.
+	expect(step([button(0), button(300), button(390)])).toBe(300);
 });
 
 test('text side by side makes one line box; lines under each other stay apart', () => {

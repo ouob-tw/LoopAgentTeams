@@ -86,7 +86,7 @@ function linesIn(box: HTMLElement, from: number, to: number): Line[] {
 	const text: Line[] = [];
 	const range = document.createRange();
 	const add = (rect: DOMRect, into: Line[]) => {
-		if (rect.width > 1 && rect.height > 1 && rect.bottom > from && rect.top < to) into.push({ top: rect.top, bottom: rect.bottom });
+		if (rect.width > 1 && rect.height > 1 && rect.bottom > from && rect.top < to) into.push({ top: rect.top, bottom: rect.bottom, whole: into === lines });
 	};
 	const walk = (element: Element) => {
 		for (const child of element.childNodes) {
@@ -103,8 +103,9 @@ function linesIn(box: HTMLElement, from: number, to: number): Line[] {
 				if (rect.height > 0 && (rect.bottom <= from || rect.top >= to || rect.width <= 1)) continue;
 				// Fixed over the page, it does not scroll with it.
 				if (getComputedStyle(child).position === 'fixed') continue;
+				// Its text goes with it.
 				if (child.matches(WHOLE)) add(rect, lines);
-				if (!child.matches('svg, textarea, select')) walk(child);
+				else walk(child);
 			}
 		}
 	};
