@@ -41,10 +41,12 @@ function harness(agent = 's-a') {
 }
 
 test('Gboard: chosen Zhuyin characters, a suggestion and a paste each go once, and the box is emptied', () => {
-	const { box, insert, typed } = harness();
+	const { box, input, insert, typed } = harness();
 	for (const text of ['今', '天', 't', 'row ']) {
 		insert(text);
 		expect(box.value).toBe('');
+		// What was sent is not unsent: it must not come back when 直打 ends.
+		expect(input.unsent).toBe('');
 	}
 	insert('測試 paste\n123', 'insertFromPaste');
 	// A pasted newline is part of the text: no Enter is sent for it.
@@ -130,6 +132,17 @@ test('paused, text, Enter and Backspace stay in the box, after what came back un
 	expect(typed()).toEqual([]);
 	expect(box.value).toBe('later\nx');
 	expect(input.unsent).toBe('later\nx');
+});
+
+test('text that comes back goes before what was typed since, or after it when it was typed later', () => {
+	const { box, input, insert } = harness();
+	input.pause();
+	insert('since');
+	box.value = input.pause('earlier ')!;
+	expect(box.value).toBe('earlier since');
+	box.value = input.pause(' later', true)!;
+	expect(box.value).toBe('earlier since later');
+	expect(input.unsent).toBe('earlier since later');
 });
 
 test('text that comes back while composing waits for the composition to end, then goes before it', () => {

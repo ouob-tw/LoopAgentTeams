@@ -473,6 +473,41 @@ test('single presses at a quick, usual speed do not pause it, and none is lost',
 	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
 }, TEST_MS);
 
+test('text that comes back while the user composes in the normal draft waits for that to end, then goes on its own line', async () => {
+	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+	await turnOn();
+	await insert('secret');
+	await tab.until(`!!window.answer`, 'the request');
+	await toggle();
+	await tab.until(`document.activeElement === document.querySelector('.dock .message-box textarea')`, 'the draft with the focus');
+	await compose('ㄋㄧ');
+	await tab.eval(`window.answer()`);
+	await tab.until(`document.body.innerText.includes('按鍵可能沒送到')`, 'the failure');
+	await drawn();
+	expect(await draft()).toBe('ㄋㄧ');
+	await compose('ㄋㄧˇ');
+	expect(await draft()).toBe('ㄋㄧˇ');
+	await insert('你');
+	await tab.until(`document.querySelector('.dock .message-box textarea').value === '你\\nsecret'`, 'the text after the draft');
+}, TEST_MS);
+
+test('a reload that is not for login writes nothing down: the text kept for an agent is gone', async () => {
+	// What the tab's storage holds as the old page goes, kept for the new one to tell.
+	const LAST = `addEventListener('load', () => addEventListener('pagehide', () => sessionStorage.setItem('test-last', JSON.stringify({ ...sessionStorage }))))`;
+	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`), LAST] });
+	await turnOn();
+	await insert('secret');
+	await tab.until(`!!window.answer`, 'the request');
+	await tab.eval(`window.answer()`);
+	await paused();
+	await tab.reload();
+	expect(await tab.eval<string | null>(`sessionStorage.getItem('test-last')`)).not.toBeNull();
+	expect(await tab.eval<string>(`sessionStorage.getItem('test-last')`)).not.toContain('secret');
+	await sleep(500);
+	expect(await draft()).toBe('');
+	expect(await stored()).not.toContain('secret');
+}, TEST_MS);
+
 /** A newer build at the server as the page sees it, a clock that can be moved on, and how often the page loaded. */
 const NEWER = `(() => {
 	sessionStorage.setItem('test-loads', String(Number(sessionStorage.getItem('test-loads') ?? 0) + 1));
