@@ -252,6 +252,14 @@ test('a Codex agent with no tracked PID keeps its own arguments when its effort 
 	expectSwitched(['--no-daemon', '--add-dir', '/shared', '-c', 'model_reasoning_effort="high"']);
 }, 20_000);
 
+test('a Codex relaunched by a permission switch, in a mode the board does not know, gives its session once', async () => {
+	// As seen live: hcom's default option comes before the conversation such a launch resumes.
+	await agent('codex', ['--no-daemon', 'resume', SESSION, '--add-dir', '/shared', ...CODEX_TAIL]);
+	const { body } = await change(null, 'high');
+	expect(body.reason).toBeNull();
+	expectSwitched(['--no-daemon', '--add-dir', '/shared', '-c', 'model_reasoning_effort="high"']);
+}, 20_000);
+
 test('switching to bypass permissions restarts it with bypass on, though its own settings turned it off', async () => {
 	await claude(['--model', 'claude-sonnet-5-5', '--permission-mode', 'default'], { permissions: { disableBypassPermissionsMode: 'disable' } });
 	// Its screen never reaches bypass permissions: a whole round of Shift+Tab leads to the restart.

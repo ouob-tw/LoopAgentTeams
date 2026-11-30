@@ -100,6 +100,10 @@ describe('ownLaunchArgs', () => {
 		const own = ['--no-daemon', '--model', 'gpt-6.1-terra', '-c', 'model_reasoning_effort="low"', '--yolo'];
 		expect(ownLaunchArgs('codex', ['node', '/home/user/.bun/bin/codex', ...own, ...added], hcomDir)).toEqual({ args: own });
 		expect(ownLaunchArgs('codex', ['/x/bin/codex', 'resume', SESSION, '-c', 'model_reasoning_effort="low"', ...resumed], hcomDir)).toEqual({ args: ['-c', 'model_reasoning_effort="low"'] });
+		// A launch that resumes the conversation (the board's Codex permission switch): hcom's default option comes first.
+		const relaunched = ['node', '/x/bin/codex', '--no-daemon', 'resume', SESSION, '-c', 'model="gpt-6-astra"', '--add-dir', hcomDir, ...added];
+		expect(ownLaunchArgs('codex', relaunched, hcomDir)).toEqual({ args: ['--no-daemon', '-c', 'model="gpt-6-astra"', '--add-dir', hcomDir] });
+		expect(ownLaunchArgs('codex', ['codex', 'resume', '--last', ...added], hcomDir)).toEqual({ refuse: expect.stringContaining('看不出它自己的啟動參數') });
 		// What hcom merged of the agent's own into its part cannot be given back.
 		for (const merged of [
 			`sandbox_workspace_write.writable_roots=["${hcomDir}","/shared"]`,

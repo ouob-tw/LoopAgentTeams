@@ -75,6 +75,9 @@ function codexAdded(value: string, hcomDir: string): boolean {
 	return CODEX_INSTRUCTIONS.test(value);
 }
 
+/** The conversation after `resume` or `fork`, as hcom and the board give it. */
+const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 function codexArgs(args: string[], hcomDir: string): OwnArgs {
 	const end = args.findIndex((arg, at) => arg === '-c' && args[at + 1] === 'features.hooks=true' && args[at + 2] === '-c' && !!args[at + 3]?.startsWith('hooks.'));
 	if (end < 0) return unknown('找不到 hcom 加上的部分');
@@ -86,7 +89,10 @@ function codexArgs(args: string[], hcomDir: string): OwnArgs {
 	}
 	const own = args.slice(0, end);
 	if (own.includes('--')) return unknown('有直接寫在命令列的訊息');
-	return { args: own[0] === 'resume' || own[0] === 'fork' ? own.slice(2) : own };
+	// After the options hcom puts first (`--no-daemon`) when a launch resumes the conversation.
+	const at = own.findIndex((arg) => arg === 'resume' || arg === 'fork');
+	if (at < 0) return { args: own };
+	return SESSION_ID.test(own[at + 1] ?? '') ? { args: [...own.slice(0, at), ...own.slice(at + 2)] } : unknown('看不出它接的是哪段對話');
 }
 
 /** The client's own launch arguments, in their order, from its command line. */
