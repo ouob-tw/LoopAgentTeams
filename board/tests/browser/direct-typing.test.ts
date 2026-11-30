@@ -2,7 +2,7 @@
 // inject commands. What the box types reaches the pane once and in order, what cannot be sent stays, and
 // only the agent it was typed for ever gets it. Text goes in as a phone's keyboard puts it in (inserted,
 // or composed), never as key presses. `DIRECT_TYPING_SHOTS` names a folder for screenshots.
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { jsonLines, sleep, startFixture, type Fixture } from '../harness.ts';
@@ -123,6 +123,25 @@ const enter = () => tab.eval(`document.execCommand('insertLineBreak')`);
 const backspace = () => tab.eval(`document.querySelector('.direct-box').dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }))`);
 const value = () => tab.eval<string | undefined>(`document.querySelector('.direct-box')?.value`);
 const draft = () => tab.eval<string>(`document.querySelector('.dock .message-box textarea').value`);
+/** What the area of unsent text shows; null without it. */
+const area = () =>
+	tab.eval<{ title: string; text: string; keys: string; why: string; add: 'on' | 'off' | 'none' } | null>(`(() => {
+		const part = document.querySelector('.kept section');
+		if (!part) return null;
+		const said = (selector) => part.querySelector(selector)?.textContent ?? '';
+		const add = part.querySelector('button.add');
+		return { title: said('.title'), text: said('.text'), keys: said('.keys'), why: said('.why'), add: !add ? 'none' : add.disabled ? 'off' : 'on' };
+	})()`);
+const areaWith = (what: string) => tab.until(`document.querySelector('.kept section .text')?.textContent === ${JSON.stringify(what)}`, `the area with ${JSON.stringify(what)}`);
+/** The line on other pages. */
+const elsewhere = () => tab.eval<string>(`document.querySelector('.kept .elsewhere')?.innerText ?? ''`);
+const open = async (id: string) => {
+	await tab.eval(`document.querySelector('.inbox [data-agent="${id}"]').click()`);
+	await tab.until(`location.search.includes('${id}')`, id);
+};
+const pressArea = (button: 'add' | 'discard') => tab.eval(`document.querySelector('.kept button.${button}').click()`);
+/** 丟掉 does nothing just after the area appeared. */
+const settled = () => sleep(700);
 const focused = () => tab.eval<boolean>(`document.activeElement === document.querySelector('.direct-box')`);
 const isOn = () => tab.eval<boolean>(`document.querySelector('.direct-switch')?.getAttribute('aria-checked') === 'true'`);
 const paused = () => tab.until(`!!document.querySelector('.direct-note.paused')`, 'the pause');
@@ -299,14 +318,14 @@ test('a failed request pauses with one notice: its text may have arrived and is 
 	await insert('三');
 	expect(await value()).toBe('二\n三');
 	expect(await tab.eval(`[...document.querySelectorAll('.dock *')].filter((part) => !part.children.length && part.textContent.includes('按鍵可能沒送到')).length`)).toBe(1);
-	// Sending works again: 直打 still waits for the user, and gives its text to the draft.
+	// Sending works again: 直打 still waits for the user, and its text then shows, not in the draft.
 	setHerdr();
 	await sleep(1_000);
 	await expectCalls([text('一')]);
 	await toggle();
 	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
-	await drawn();
-	expect(await draft()).toBe('二\n三');
+	await areaWith('二\n三');
+	expect(await draft()).toBe('');
 	await expectCalls([text('一')]);
 }, TEST_MS);
 
@@ -384,12 +403,12 @@ test("turned off or left with a request under way: the rest is taken back, and a
 	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
 	expect(await draft()).toBe('');
 	await tab.eval(`document.querySelector('.inbox [data-agent="s-plain"]').click()`);
-	await tab.until(`document.querySelector('.dock .message-box textarea').value === 'secret'`, 'the text on its own page');
-	// One notice says it was added and names the key, without the text.
-	const notice = await tab.eval<string>(`[...document.querySelectorAll('.dock *')].filter((part) => !part.children.length && part.textContent.includes('直打沒送出的字已加到草稿最後')).map((part) => part.textContent).join('|')`);
-	expect(notice).toContain('直打沒有送出：Enter');
-	expect(notice).not.toContain('|');
-	expect(notice).not.toContain('secret');
+	await areaWith('secret');
+	expect(await area()).toEqual({ title: '直打沒送出', text: 'secret', keys: '沒送出的按鍵：Enter', why: '', add: 'on' });
+	// Screen readers are told of it, never of the text.
+	expect(await tab.eval(`[...document.querySelectorAll('.dock [role=status], .dock [role=alert]')].map((part) => part.textContent).join('|')`)).not.toContain('secret');
+	expect(await tab.eval(`document.querySelector('.said').textContent`)).toBe('直打有沒送出的內容');
+	expect(await draft()).toBe('');
 	await drawn();
 	expect(await stored()).not.toContain('secret');
 	await expectCalls([]);
@@ -413,11 +432,12 @@ test('switching agents with a request under way: each pane gets only what was ty
 	await insert('c');
 	await expectCalls([text('a'), text('c', pane('s-other'))]);
 	await tab.eval(`document.querySelector('.inbox [data-agent="s-plain"]').click()`);
-	await tab.until(`document.querySelector('.dock .message-box textarea').value === 'bㄋㄧ'`, 'the rest on its own page');
+	await areaWith('bㄋㄧ');
+	expect(await draft()).toBe('');
 	await expectCalls([text('a'), text('c', pane('s-other'))]);
 }, TEST_MS);
 
-test('unsent text goes on a line of its own after the draft; of that draft only what it was before is saved, until it is sent or emptied', async () => {
+test('unsent text goes into the draft only by the press, on a line of its own; from then on it is what the user typed', async () => {
 	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
 	await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
 	await insert('草稿');
@@ -429,18 +449,132 @@ test('unsent text goes on a line of its own after the draft; of that draft only 
 	expect(await value()).toBe('secret');
 	expect(await stored()).not.toContain('secret');
 	await toggle();
-	await tab.until(`document.querySelector('.dock .message-box textarea').value === '草稿\\nsecret'`, 'the text in the draft');
+	await areaWith('secret');
+	// The user's own edits are saved meanwhile, and the text is in none of it.
 	await insert('!');
 	await drawn();
+	expect(await draft()).toBe('草稿!');
+	expect(await stored()).toContain('草稿!');
 	expect(await stored()).not.toContain('secret');
-	expect(await stored()).toContain('草稿');
-	expect(await tab.eval(`document.querySelector('.dock .message-box textarea').hasAttribute('data-kept')`)).toBe(true);
-	await tab.eval(`document.querySelector('.dock .message-box textarea').select()`);
-	await tab.eval(`document.execCommand('delete')`);
-	await insert('之後');
+	await pressArea('add');
+	await tab.until(`document.querySelector('.dock .message-box textarea').value === '草稿!\\nsecret' && !document.querySelector('.kept')`, 'the text in the draft');
+	await tab.until(`document.activeElement === document.querySelector('.dock .message-box textarea')`, 'the box with the focus');
+	await insert('?');
 	await drawn();
-	expect(await stored()).toContain('之後');
-	expect(await stored()).not.toContain('secret');
+	expect(await stored()).toContain('secret?');
+	await expectCalls([]);
+}, TEST_MS);
+
+test('unsent text stays while 直打 is on again and types nothing; 丟掉 does nothing just after the area appeared, then ends it', async () => {
+	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+	await turnOn();
+	await insert('secret');
+	await tab.until(`!!window.answer`, 'the request');
+	await tab.eval(`window.answer()`);
+	await paused();
+	const at = await switchAt();
+	await toggle();
+	await areaWith('secret');
+	expect(await switchAt()).toEqual(at);
+	await pressArea('discard');
+	await drawn();
+	expect((await area())?.text).toBe('secret');
+	await tab.until(`!document.querySelector('.direct-switch').disabled`, 'the switch');
+	await turnOn();
+	expect(await area()).toBeNull();
+	expect(await switchAt()).toEqual(at);
+	expect(await value()).toBe('');
+	await toggle();
+	await areaWith('secret');
+	await settled();
+	await pressArea('discard');
+	await tab.until(`!document.querySelector('.kept')`, 'it gone');
+	expect(await switchAt()).toEqual(at);
+	expect(await draft()).toBe('');
+	await expectCalls([]);
+}, TEST_MS);
+
+test('a line for someone else takes no unsent text: the button is off and says why, until the name is gone', async () => {
+	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+	// Also as the first line of a draft saved before.
+	await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
+	await insert('@someone 你好');
+	await drawn();
+	await tab.reload();
+	await openScreen();
+	expect(await draft()).toBe('@someone 你好');
+	await turnOn();
+	await insert('secret');
+	await tab.until(`!!window.answer`, 'the request');
+	await tab.eval(`window.answer()`);
+	await paused();
+	await toggle();
+	await areaWith('secret');
+	expect(await area()).toMatchObject({ add: 'off', why: '輸入列開頭的 @ 不是給它的，改掉才能加' });
+	expect(await tab.eval(`document.getElementById(document.querySelector('.kept button.add').getAttribute('aria-describedby')).textContent`)).toContain('輸入列開頭的 @');
+	await pressArea('add');
+	expect(await draft()).toBe('@someone 你好');
+	await tab.eval(`(() => { const box = document.querySelector('.dock .message-box textarea'); box.focus(); box.select(); document.execCommand('delete'); })()`);
+	await tab.until(`!document.querySelector('.kept button.add').disabled`, 'the button');
+	expect(await area()).toMatchObject({ why: '' });
+}, TEST_MS);
+
+test('text that starts with @ is not added where it would go to that name', async () => {
+	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+	await turnOn();
+	await insert('@someone x');
+	await tab.until(`!!window.answer`, 'the request');
+	await tab.eval(`window.answer()`);
+	await paused();
+	await toggle();
+	await areaWith('@someone x');
+	expect(await area()).toMatchObject({ add: 'off', why: '這段字開頭是 @，加了會傳給別人' });
+}, TEST_MS);
+
+test('on other pages one line leads to it, without the text, and moves nothing below; with no page left it opens there, to read or copy', async () => {
+	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+	try {
+		await turnOn();
+		await insert('secret');
+		await tab.until(`!!window.answer`, 'the request');
+		await tab.eval(`window.answer()`);
+		await paused();
+		await open('s-other');
+		await openScreen();
+		const at = await switchAt();
+		expect(await elsewhere()).toContain('還有直打沒送出的字');
+		expect(await tab.eval(`document.querySelector('.dock').innerText.includes('secret')`)).toBe(false);
+		expect(await area()).toBeNull();
+		await tab.eval(`document.querySelector('.kept a.elsewhere').click()`);
+		await tab.until(`location.search.includes('s-plain')`, 'its page');
+		await areaWith('secret');
+		await open('s-other');
+		await openScreen();
+		// Its agent goes, from Herdr and the board.
+		const plan = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+		const others = (list: { pane_id: string }[]) => list.filter((one) => one.pane_id !== PANE);
+		writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...plan, agents: others(plan.agents), panes: others(plan.panes) }));
+		await fixture.refresh(cookie);
+		await tab.until(`!!document.querySelector('.kept button.elsewhere, .kept a.elsewhere') && !document.querySelector('.inbox [data-agent="s-plain"]')`, 'the agent gone');
+		if (await tab.eval(`!!document.querySelector('.kept button.elsewhere')`)) {
+			await tab.eval(`document.querySelector('.kept button.elsewhere').click()`);
+			await areaWith('secret');
+			expect(await area()).toMatchObject({ add: 'off', why: '它的頁面已經不在，只能複製' });
+			expect((await area())!.title).toContain('直打沒送出：');
+			expect(await tab.eval(`getComputedStyle(document.querySelector('.kept .text')).userSelect`)).toBe('text');
+			await shot('kept-no-page');
+			expect(await switchAt()).toEqual(at);
+			await settled();
+			await pressArea('discard');
+			await tab.until(`!document.querySelector('.kept')`, 'it gone');
+			expect(await switchAt()).toEqual(at);
+		} else throw new Error('the agent still has a page');
+		expect(await draft()).toBe('');
+		await expectCalls([]);
+	} finally {
+		setHerdr();
+		await fixture.refresh(cookie);
+	}
 }, TEST_MS);
 
 test('a login that is over: the text is written down for the reload alone, put back once, and deleted as it is read', async () => {
@@ -452,11 +586,13 @@ test('a login that is over: the text is written down for the reload alone, put b
 	// The fake refuses without ending the real login, so the reload is back on the board at once.
 	await tab.eval(`(delete document.body.dataset.hydrated, window.old = true, window.answer())`);
 	await tab.until(`!window.old && document.body.dataset.hydrated !== undefined`, 'the page again');
-	await tab.until(`document.querySelector('.dock .message-box textarea')?.value === 'secret'`, 'the text back');
+	await areaWith('secret');
 	await drawn();
+	expect(await draft()).toBe('');
 	expect(await stored()).not.toContain('secret');
 	await tab.reload();
-	expect(await draft()).toBe('');
+	await drawn();
+	expect(await area()).toBeNull();
 	await expectCalls([]);
 }, TEST_MS);
 
@@ -694,7 +830,7 @@ test('single presses at a quick, usual speed do not pause it, and none is lost',
 	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
 }, TEST_MS);
 
-test('text that comes back while the user composes in the normal draft waits for that to end, then goes on its own line', async () => {
+test('text that comes back while the user composes in the normal draft leaves that alone', async () => {
 	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
 	await turnOn();
 	await insert('secret');
@@ -708,8 +844,9 @@ test('text that comes back while the user composes in the normal draft waits for
 	expect(await draft()).toBe('ㄋㄧ');
 	await compose('ㄋㄧˇ');
 	expect(await draft()).toBe('ㄋㄧˇ');
+	await areaWith('secret');
 	await insert('你');
-	await tab.until(`document.querySelector('.dock .message-box textarea').value === '你\\nsecret'`, 'the text after the draft');
+	expect(await draft()).toBe('你');
 }, TEST_MS);
 
 test('a reload that is not for login writes nothing down: the text kept for an agent is gone', async () => {
@@ -752,14 +889,29 @@ test('an automatic reload for a new build waits for unsent text, and goes on onc
 	await sleep(2_500);
 	expect(await tab.eval<number>(LOADS)).toBe(1);
 	await toggle();
-	await tab.until(`document.querySelector('.dock .message-box textarea').value === 'secret'`, 'the text in the draft');
+	await areaWith('secret');
 	await sleep(1_500);
 	expect(await tab.eval<number>(LOADS)).toBe(1);
-	await tab.eval(`(() => { const box = document.querySelector('.dock .message-box textarea'); box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+	await pressArea('discard');
 	await tab.until(`${LOADS} === 2`, 'the reload');
 }, TEST_MS);
 
-test('text kept for an agent whose page is never opened does not hold the reload forever', async () => {
+test('a reload for a new build waits while what was typed has no answer, 直打 off too: it may still come back', async () => {
+	await visit({ scripts: [NEWER, answering(`Response.json({ ok: true, reason: null, results: ['sent'] })`)] });
+	await turnOn();
+	await insert('a');
+	await tab.until(`!!window.answer`, 'the request');
+	await toggle();
+	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
+	await newBuild();
+	await sleep(2_500);
+	expect(await tab.eval<number>(LOADS)).toBe(1);
+	expect(await area()).toBeNull();
+	await tab.eval(`window.answer()`);
+	await tab.until(`${LOADS} === 2`, 'the reload');
+}, TEST_MS);
+
+test('text of an agent whose page is not open holds the reload however long, and the line says where it is', async () => {
 	await visit({ scripts: [NEWER, answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
 	await turnOn();
 	await insert('secret');
@@ -772,7 +924,9 @@ test('text kept for an agent whose page is never opened does not hold the reload
 	await sleep(2_500);
 	expect(await tab.eval<number>(LOADS)).toBe(1);
 	await tab.eval(`window.skew = 11 * 60_000`);
-	await tab.until(`${LOADS} === 2`, 'the reload');
+	await sleep(2_500);
+	expect(await tab.eval<number>(LOADS)).toBe(1);
+	expect(await elsewhere()).toContain('還有直打沒送出的字');
 }, TEST_MS);
 
 test('installed app: a link to the board itself asks first only while there is unsent text', async () => {
@@ -789,8 +943,16 @@ test('installed app: a link to the board itself asks first only while there is u
 	await tab.eval(`document.querySelector('dialog[open] button.stay').click()`);
 	expect(await value()).toBe('secret');
 	await toggle();
-	await tab.until(`document.querySelector('.dock .message-box textarea').value === 'secret'`, 'the text in the draft');
-	await tab.eval(`(() => { const box = document.querySelector('.dock .message-box textarea'); box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+	await areaWith('secret');
+	await settled();
+	// The prompt says whose it is.
+	const whose = await tab.eval<string>(`document.querySelector('.inbox [data-agent="s-plain"]').innerText`);
+	await tab.eval(`document.getElementById('own').click()`);
+	await tab.until(`document.querySelector('dialog[open]')?.innerText.includes('直打沒送出的字（')`, 'the prompt');
+	const named = /直打沒送出的字（([^）]+)）/.exec(await tab.eval<string>(`document.querySelector('dialog[open]').innerText`))![1];
+	expect(whose).toContain(named);
+	await tab.eval(`document.querySelector('dialog[open] button.stay').click()`);
+	await pressArea('discard');
 	await drawn();
 	await tab.eval(`document.getElementById('own').click()`);
 	await tab.until(`location.pathname === '/manifest.webmanifest'`, 'the link opened without asking');

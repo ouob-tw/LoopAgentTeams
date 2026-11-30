@@ -203,11 +203,41 @@ for (const width of [360, 820]) {
 			await drawn();
 			await shot(`wait-own-${width}-${keeps ? 'listed' : 'gone'}`);
 			expect(typed(s)).toEqual([['pane', 'send-text', 'wW:p-ctrl', 'a']]);
-			expect(await tab.eval(`document.querySelector('.dock .message-box textarea').value`)).toBe('bc');
+			// On its page, beside the reason, never in the draft the controllers share.
+			expect(await tab.eval(`document.querySelector('.kept section .text')?.textContent`)).toBe('bc');
+			expect(await tab.eval(`document.querySelector('.dock .message-box textarea').value`)).toBe('');
 			expect(await tab.eval(`document.documentElement.scrollWidth > innerWidth`)).toBe(false);
 		}, TEST_MS);
 	}
 }
+
+test("a controller's unsent text goes into the shared draft only with its full name first, which the area says; a draft for another controller takes none", async () => {
+	const { s } = await start();
+	await visit(s, 'session-ctrl', 360);
+	await turnOn();
+	await tab.eval(`window.holding = true`);
+	await insert('a');
+	await eventually(async () => typed(s).length === 1, 'the first text');
+	await insert('b');
+	await tab.pointerClick('.direct-switch');
+	await tab.until(`document.querySelector('.kept section .text')?.textContent === 'b'`, 'the area');
+	const add = () => tab.eval<[boolean, string]>(`[document.querySelector('.kept button.add').disabled, document.querySelector('.kept .why')?.textContent ?? '']`);
+	expect(await add()).toEqual([false, '會在開頭加上 @grp-ctrl']);
+	await shot('kept-controller-360');
+	const box = `document.querySelector('.dock .message-box textarea')`;
+	await tab.eval(`${box}.focus()`);
+	await insert('@someone 你好');
+	await tab.until(`document.querySelector('.kept button.add').disabled`, 'the button off');
+	expect((await add())[1]).toBe('輸入列開頭的 @ 不是給它的，改掉才能加');
+	await shot('kept-controller-off-360');
+	await tab.eval(`(${box}.select(), document.execCommand('delete'))`);
+	await insert('草稿');
+	await tab.until(`!document.querySelector('.kept button.add').disabled`, 'the button on');
+	await tab.eval(`document.querySelector('.kept button.add').click()`);
+	await tab.until(`${box}.value === '@grp-ctrl 草稿\\nb' && !document.querySelector('.kept')`, 'the line for it');
+	await tab.eval(`window.release()`);
+	expect(typed(s)).toEqual([['pane', 'send-text', 'wW:p-ctrl', 'a']]);
+}, TEST_MS);
 
 test('a waiting one the page cannot tell of, neither bound nor with a report, its pane still listed: the server types nothing, and 直打 pauses with the reason and the text back', async () => {
 	const { s, task } = await start(false);

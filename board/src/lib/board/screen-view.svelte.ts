@@ -141,6 +141,11 @@ class ScreenView {
 		if (stalled || hasLate(sender.queued, this.typed, now)) this.onlate?.(agentId, stalled);
 	}
 
+	/** Whether anything typed, for any agent, has no answer yet. */
+	get typedPending(): boolean {
+		return [...this.#senders.values()].some((sender) => sender.pending.some((input) => this.typed.has(input)));
+	}
+
 	/** What was typed for `agentId` and no request carries yet, taken back with what followed it. */
 	withdraw(agentId: string): KeyInput[] {
 		return this.#senders.get(agentId)?.withdraw((input) => this.typed.has(input)) ?? [];

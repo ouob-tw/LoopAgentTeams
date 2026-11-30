@@ -4,7 +4,7 @@
 import { reloadingForLogin } from './api.ts';
 import { holdsUnsent } from './build-update.ts';
 import { DirectInput, unsentOf, type BoxEvent, type Unsent } from './direct-typing.ts';
-import { saveUnsent, takeUnsent, UNSENT_LIFE_MS } from './direct-unsent.ts';
+import { saveUnsent, takeUnsent } from './direct-unsent.ts';
 import { holdsLoose } from './link-open.ts';
 import { screenView } from './screen-view.svelte.ts';
 import type { KeyInput } from './screen.ts';
@@ -27,9 +27,8 @@ class DirectTyping {
 	keys = $state.raw<KeyInput[]>([]);
 	/** What was typed for an agent and not sent, by agent, once 直打 ended: only for its own page. */
 	kept = $state<Record<string, Unsent>>({});
-	/** The drafts unsent text was added to, and what each held before: that is what may be saved of
-	 *  it until it is sent or emptied. By agent; '' is the controllers'. */
-	drafts = $state<Record<string, string>>({});
+	/** What those agents are called, as their pages last said. */
+	names = $state<Record<string, string>>({});
 	/** On, for the agent whose 終端分頁 this phone shows now. */
 	readonly on = $derived(this.agentId !== null && this.agentId === screenView.agentId && screenView.phone);
 	#input: DirectInput | null = null;
@@ -37,8 +36,6 @@ class DirectTyping {
 	/** What a composition just ended with and what was typed since, in order, until `CHOSEN_MS` are over. */
 	#held: KeyInput[] = [];
 	#chosen: ReturnType<typeof setTimeout> | undefined;
-	/** When unsent text last came back. */
-	#since = 0;
 
 	constructor() {
 		screenView.onfailed = (agentId, unsent) => this.#failed(agentId, unsent);
@@ -50,10 +47,17 @@ class DirectTyping {
 			this.stalled ||= stalled;
 		};
 		// Only in memory: the page does not load itself again while there is any, and asks before leaving.
-		const unsent = () => !!this.#input?.unsent || this.#held.length > 0 || this.keys.length > 0 || Object.keys(this.kept).length > 0 || Object.keys(this.drafts).length > 0;
-		// Not forever, as an agent's page may never be opened again.
-		holdsUnsent(() => unsent() && Date.now() - this.#since < UNSENT_LIFE_MS);
-		holdsLoose({ label: '直打沒送出的字', present: unsent, discard: () => true });
+		const unsent = () => !!this.#input?.unsent || this.#held.length > 0 || this.keys.length > 0 || Object.keys(this.kept).length > 0 || screenView.typedPending;
+		// What was typed may still come back while it has no answer.
+		holdsUnsent(unsent);
+		const names = () => Object.keys(this.kept).map((id) => this.names[id]).filter(Boolean).join('、');
+		holdsLoose({
+			get label() {
+				return `直打沒送出的字${names() ? `（${names()}）` : ''}`;
+			},
+			present: unsent,
+			discard: () => true
+		});
 	}
 
 	start(): void {
@@ -63,11 +67,10 @@ class DirectTyping {
 		this.#input = new DirectInput(this.agentId);
 	}
 
-	/** End it; what was not sent is kept for the agent it was typed for. `seen`: the user ended it
-	 *  here, with the keys that were not sent named in front of them. */
-	stop(seen = false): void {
+	/** End it; what was not sent is kept for the agent it was typed for. */
+	stop(): void {
 		const input = this.#input;
-		const keys = seen ? [] : this.keys;
+		const keys = this.keys;
 		this.#input = null;
 		this.#box = null;
 		this.agentId = null;
@@ -75,10 +78,9 @@ class DirectTyping {
 		this.stalled = false;
 		this.keys = [];
 		if (!input) return;
-		this.#keep(input.agent, { text: input.unsent, keys }, 'after');
-		this.#keep(input.agent, unsentOf(this.#takeHeld()), 'before');
 		// Nothing typed goes on being sent afterwards but what a request already carries.
-		this.#keep(input.agent, unsentOf(screenView.withdraw(input.agent), isTyped), 'before');
+		const rest = [unsentOf(screenView.withdraw(input.agent), isTyped), unsentOf(this.#takeHeld()), { text: input.unsent, keys }];
+		this.#keep(input.agent, { text: rest.map(({ text }) => text).join(''), keys: rest.flatMap((one) => one.keys) }, 'after');
 	}
 
 	/** The page goes: written down only when it is for the login screen. */
@@ -96,11 +98,10 @@ class DirectTyping {
 		this.#pause({ text: '', keys: [] }, 'before');
 	}
 
-	/** What was kept for this agent, handed over once. */
-	take(agentId: string): Unsent {
-		const kept = this.kept[agentId] ?? { text: '', keys: [] };
+	/** The user put what was kept for this agent into the box, or wants it gone. */
+	drop(agentId: string): void {
 		delete this.kept[agentId];
-		return kept;
+		delete this.names[agentId];
 	}
 
 	/** The box, as it appears. */
@@ -165,7 +166,6 @@ class DirectTyping {
 
 	#pause(unsent: Unsent, place: 'before' | 'after'): void {
 		if (!this.#input) return;
-		this.#since = Date.now();
 		// In the order typed: what failed, what no request carries yet, what is held, what the box
 		// holds by now, and what was refused just now.
 		const queued = [unsentOf(screenView.withdraw(this.#input.agent), isTyped), unsentOf(this.#takeHeld())];
@@ -179,7 +179,6 @@ class DirectTyping {
 
 	#keep(agentId: string, unsent: Unsent, place: 'before' | 'after'): void {
 		if (!unsent.text && !unsent.keys.length) return;
-		this.#since = Date.now();
 		const old = this.kept[agentId] ?? { text: '', keys: [] };
 		const [first, second] = place === 'before' ? [unsent, old] : [old, unsent];
 		this.kept[agentId] = { text: first.text + second.text, keys: [...first.keys, ...second.keys] };

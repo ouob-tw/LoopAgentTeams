@@ -17,7 +17,8 @@
 	// turn is read from the Herdr tab's list of agents, not from its LAT status.
 	// Files attached to a draft go with it, their paths in a block at the end of the message.
 	// 直打 (a phone's 終端分頁) puts a box of its own in the place of this one, which stays as it is
-	// underneath with its draft and files; what 直打 did not send goes to its own agent's draft.
+	// underneath with its draft and files; what 直打 did not send shows over it (DirectKept.svelte)
+	// until the user adds it here.
 	// The box hints the skills of whoever the line goes to, by its client and the folder it works in.
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -38,6 +39,7 @@
 	import { EVENT_WAIT_REASON } from '#lib/board/event-tasks.ts';
 	import { AGENT_DRAFTS_KEY, COMMAND_DRAFT_KEY, COMMAND_HIDDEN_KEY, forget, remember, remembered, rememberedText } from '#lib/board/prefs.ts';
 	import { parseCommand } from '#lib/board/messages.ts';
+	import { unsentLine } from '#lib/board/unsent-line.ts';
 	import { enterMakesNewline, messaging } from '#lib/board/messaging.svelte.ts';
 	import { switching } from '#lib/board/switching.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
@@ -46,7 +48,6 @@
 	import { ABANDON_CONFIRM_TEXT } from '#lib/board/wake.ts';
 	import { voice } from '#lib/board/voice.svelte.ts';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
-	import { countKeys, countsText } from '#lib/board/screen.ts';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
 	import AttachButton from './AttachButton.svelte';
 	import ComboKeys from './ComboKeys.svelte';
@@ -114,23 +115,17 @@
 		if (id) untrack(() => adoptDraft(id));
 	});
 	$effect(() => {
-		const draft = stored('', text);
+		const draft = text;
 		if (!restored) return;
 		if (draft) remember(COMMAND_DRAFT_KEY, draft);
 		else forget(COMMAND_DRAFT_KEY);
 	});
 	$effect(() => {
 		// Only agents with something typed are kept, so the saved drafts do not grow with every agent opened.
-		const kept = Object.entries(agentDrafts).map(([id, draft]) => [id, stored(id, draft)]).filter(([, draft]) => draft);
+		const kept = Object.entries(agentDrafts).filter(([, draft]) => draft);
 		if (!restored) return;
 		if (kept.length) remember(AGENT_DRAFTS_KEY, JSON.stringify(Object.fromEntries(kept)));
 		else forget(AGENT_DRAFTS_KEY);
-	});
-
-	/** What to save of a draft: one that 直打's unsent text was added to, as it was before. */
-	const stored = (key: string, value: string) => (value && key in directTyping.drafts ? directTyping.drafts[key] : value);
-	$effect(() => {
-		for (const key of Object.keys(directTyping.drafts)) if (!read(key || null)) delete directTyping.drafts[key];
 	});
 
 	/** The agents' saved drafts; whatever is not a map of text is dropped. */
@@ -150,17 +145,13 @@
 		if (!restored) return;
 		const old = agentDrafts[id];
 		if (old === undefined) return;
-		if (id in directTyping.drafts) {
-			directTyping.drafts[''] = [directTyping.drafts[''] ?? text, directTyping.drafts[id]].filter(Boolean).join('\n\n');
-			delete directTyping.drafts[id];
-		} else if ('' in directTyping.drafts && old) directTyping.drafts[''] = [directTyping.drafts[''], old].filter(Boolean).join('\n\n');
 		if (old) text = text ? `${text}\n\n${old}` : old;
 		delete agentDrafts[id];
 	}
 
 	async function setHidden(next: boolean) {
 		hidden = next;
-		if (next) directTyping.stop(true);
+		if (next) directTyping.stop();
 		optionsOpen = false;
 		remember(COMMAND_HIDDEN_KEY, next ? '1' : '0');
 		if (next) return;
@@ -175,25 +166,6 @@
 	}
 	const owner = $derived(agent?.id ?? closed?.id ?? null);
 	const draft = $derived(read(owner));
-	/** An input method is composing in this box: its text must not change now. */
-	let composing = $state(false);
-	const inBox = (event: Event) => (event.target as Element).closest('.message-box') !== null;
-	// What 直打 did not send goes to the end of its own agent's draft, once that agent's page is the
-	// one open: the controllers share a draft, so it must not be there while another one's is.
-	$effect(() => {
-		const id = owner ?? target?.id;
-		if (id === undefined || composing || directTyping.on || !directTyping.kept[id]) return;
-		untrack(() => {
-			const { text: kept, keys } = directTyping.take(id);
-			if (kept) {
-				directTyping.drafts[owner ?? ''] ??= draft;
-				write(owner, draft ? `${draft}\n${kept}` : kept);
-			}
-			// Never the text itself.
-			const named = keys.length ? `直打沒有送出：${countsText(countKeys(keys))}` : '';
-			toasts.show('failed', [kept && '直打沒送出的字已加到草稿最後，送出前請先看過', named].filter(Boolean).join('；'));
-		});
-	});
 	/** Whose attachments the box holds: the open agent's, or the controllers' draft's. */
 	const attachOwner = $derived(owner === null ? 'controllers' : `agent:${owner}`);
 	let messageBox = $state<MessageBox>();
@@ -241,6 +213,23 @@
 	const eventWaitShown = $derived(!directTyping.on || recipient?.id === directTyping.agentId);
 	/** Why a closed agent whose page is open gets nothing; with an event task, its page has the link. */
 	const closedText = $derived(closed?.eventWait ? EVENT_WAIT_REASON : CLOSED_SEND_TEXT);
+	/** The line with 直打's unsent text, which is the page's own agent's, at its end; or why not. */
+	const withUnsent = (unsent: string) => {
+		const reason = toClosed || closed ? closedText : (testLocked ?? (toAgent ? agentBlocked : null));
+		return reason ? { reason } : unsentLine(draft, unsent, { controller: agent ? undefined : target, controllers });
+	};
+	export function adding(unsent: string): { names: string | null } | { reason: string } {
+		return withUnsent(unsent);
+	}
+	/** Put it there, by the user's press: from then on it is what the user typed. */
+	export async function addUnsent(unsent: string) {
+		const made = withUnsent(unsent);
+		if ('reason' in made) return;
+		write(owner, made.line);
+		if (hidden) return setHidden(false);
+		await tick();
+		form.querySelector<HTMLTextAreaElement>('.message-box textarea')?.focus();
+	}
 	const waking = $derived(recipient !== undefined && needsWake(recipient));
 	const skillsFor = $derived(
 		toAgent && agent ? { client: agent.client, folder: agent.folder } : recipient ? { client: recipient.client, folder: recipient.workspace } : null
@@ -433,8 +422,6 @@
 	class:hidden
 	class:away
 	class:direct={directTyping.on}
-	oncompositionstart={(event) => (composing = inBox(event))}
-	oncompositionend={() => (composing = false)}
 	onsubmit={(event) => {
 		event.preventDefault();
 		void submit();
@@ -464,7 +451,6 @@
 					disabled={boxDisabled}
 					attachTo={attachOwner}
 					tools={false}
-					memoryOnly={(owner ?? '') in directTyping.drafts}
 					{skillsFor}
 					onsend={submit}
 				/>
