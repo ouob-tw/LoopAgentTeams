@@ -2,7 +2,7 @@
 // recorded for #784: nearly every key is 229, a chosen Zhuyin character is a plain `insertText`
 // with no composition events, and a Backspace in the empty box is a `beforeinput` alone.
 import { expect, test } from 'bun:test';
-import { DirectInput, MAX_TEXT, unsentText, type BoxEvent, type Operation } from '../../src/lib/board/direct-typing.ts';
+import { DirectInput, MAX_TEXT, unsentOf, type BoxEvent, type Operation } from '../../src/lib/board/direct-typing.ts';
 
 /** A box as the browser keeps it, its events fed to the handling. */
 function harness(agent = 's-a') {
@@ -145,8 +145,8 @@ test('text that comes back while composing waits for the composition to end, the
 	expect(typed()).toEqual([]);
 });
 
-test('inputs that were not sent read as the text they would have made', () => {
-	expect(unsentText([{ key: 'backspace' }, { text: 'ab😀' }, { key: 'backspace' }, { key: 'enter' }, { text: 'c' }])).toBe('ab\nc');
+test('of what was not sent, the text comes back whole and in order, its keys apart and never applied to it', () => {
+	expect(unsentOf([{ key: 'backspace' }, { text: 'ab' }, { key: 'backspace' }, { key: 'enter' }, { text: 'c' }])).toEqual({ text: 'abc', keys: [{ key: 'backspace' }, { key: 'backspace' }, { key: 'enter' }] });
 });
 
 test('a long paste is cut to what the server takes, no character in two, and without control characters', () => {

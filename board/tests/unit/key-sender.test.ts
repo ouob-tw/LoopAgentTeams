@@ -213,11 +213,23 @@ async function unsentAfter(answer: KeysAnswer): Promise<KeyInput[]> {
 	return unsent;
 }
 
-test('a failure hands back only what certainly was not typed in, in order, and sends none of it again', async () => {
-	expect(await unsentAfter({ kind: 'answered', ok: false, reason: '逾時', results: ['sent', 'uncertain', 'skipped', 'skipped'] })).toEqual([{ text: 'c' }, { text: 'd' }, { text: 'queued' }]);
-	expect(await unsentAfter({ kind: 'answered', ok: false, reason: '失敗', results: ['sent', 'failed', 'skipped', 'skipped'] })).toEqual([{ text: 'b' }, { text: 'c' }, { text: 'd' }, { text: 'queued' }]);
-	// No answer: the whole request may have arrived, and only the queue behind it did not.
+test('a failure hands back what is proven not typed and the queue behind it, in order, and sends none of it again', async () => {
+	expect(await unsentAfter({ kind: 'answered', ok: false, reason: '逾時', notTyped: [{ text: 'c' }, { text: 'd' }] })).toEqual([{ text: 'c' }, { text: 'd' }, { text: 'queued' }]);
+	expect(await unsentAfter({ kind: 'network', notTyped: [{ text: 'a' }] })).toEqual([{ text: 'a' }, { text: 'queued' }]);
+	// Nothing proven: the whole request may have arrived, and only the queue behind it did not.
+	expect(await unsentAfter({ kind: 'answered', ok: false, reason: '失敗' })).toEqual([{ text: 'queued' }]);
 	expect(await unsentAfter({ kind: 'network' })).toEqual([{ text: 'queued' }]);
+});
+
+test('a queue of as many as the server takes still goes in one request', async () => {
+	const { sender, posts } = harness();
+	sender.press({ text: 'first' });
+	const held: KeyInput[] = Array.from({ length: MAX_INPUTS }, () => ({ key: 'down' }));
+	for (const input of held) sender.press(input);
+	posts[0].answer({ kind: 'answered', ok: true, reason: null });
+	await tick();
+	expect(posts).toHaveLength(2);
+	expect(posts[1].inputs).toEqual(held);
 });
 
 test('a long queue goes in requests no larger than the server takes, in order', async () => {

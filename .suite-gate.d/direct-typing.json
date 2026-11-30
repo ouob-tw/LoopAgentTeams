@@ -5,6 +5,9 @@
         "board/src/lib/board/direct-typing.ts",
         "board/src/lib/board/direct-typing.svelte.ts",
         "board/src/lib/board/key-sender.ts",
+        "board/src/lib/board/keys-answer.ts",
+        "board/src/routes/api/agents/keys/**",
+        "board/tests/unit/keys-answer.test.ts",
         "board/src/lib/board/screen-view.svelte.ts",
         "board/src/lib/components/DirectBox.svelte",
         "board/src/lib/components/DirectNote.svelte",
@@ -19,6 +22,7 @@
       "tests": [
         "board/tests/unit/direct-typing.test.ts",
         "board/tests/unit/key-sender.test.ts",
+        "board/tests/unit/keys-answer.test.ts",
         "board/tests/browser/direct-typing.test.ts",
         "board/tests/browser/dock-swipe.test.ts",
         "board/tests/browser/command-line-layout.test.ts"

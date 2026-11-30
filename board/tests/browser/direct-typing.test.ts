@@ -164,7 +164,7 @@ test('what is being composed shows and does not go; the text chosen goes once', 
 	expect(await value()).toBe('');
 }, TEST_MS);
 
-test('a refused request pauses with one notice: what was not sent and what is typed next stay, and nothing goes again', async () => {
+test('a failed request pauses with one notice: its text may have arrived and is not put back, what is typed next stays, and nothing goes again', async () => {
 	await visit();
 	await turnOn();
 	setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: 'refused' } } });
@@ -173,7 +173,7 @@ test('a refused request pauses with one notice: what was not sent and what is ty
 	await insert('二');
 	await enter();
 	await insert('三');
-	expect(await value()).toBe('一二\n三');
+	expect(await value()).toBe('二\n三');
 	expect(await tab.eval(`[...document.querySelectorAll('.dock *')].filter((part) => !part.children.length && part.textContent.includes('按鍵可能沒送到')).length`)).toBe(1);
 	// Sending works again: 直打 still waits for the user, and gives its text to the draft.
 	setHerdr();
@@ -182,7 +182,7 @@ test('a refused request pauses with one notice: what was not sent and what is ty
 	await toggle();
 	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
 	await drawn();
-	expect(await draft()).toBe('一二\n三');
+	expect(await draft()).toBe('二\n三');
 	await expectCalls([text('一')]);
 }, TEST_MS);
 
@@ -195,6 +195,70 @@ test('with no answer, the text under way is not put back, as it may have arrived
 	await tab.eval(`window.drop()`);
 	await paused();
 	expect(await value()).toBe('b');
+	await expectCalls([]);
+}, TEST_MS);
+
+/** Answers the page's key requests itself, once `window.answer()` is called, as `answered` says; none reaches the board. */
+const answering = (answered: string) => `(() => {
+	const real = fetch;
+	window.fetch = async (...args) => {
+		if (!String(args[0]).includes('/api/agents/keys')) return real(...args);
+		await new Promise((go) => (window.answer = go));
+		return ${answered};
+	};
+})()`;
+for (const [name, answered, back] of [
+	['the board refuses it whole', `new Response('{"error":"invalid_keys"}', { status: 400 })`, 'abc'],
+	['a proxy answers', `new Response('Bad Gateway', { status: 502 })`, 'bc']
+] as const) {
+	test(`${name}: what is proven not sent comes back once, before what is being composed, which goes on; its keys are named, not sent`, async () => {
+		await visit({ scripts: [answering(answered)] });
+		await turnOn();
+		await insert('a');
+		await insert('b');
+		await enter();
+		await insert('c');
+		await backspace();
+		await tab.until(`!!window.answer`, 'the request');
+		await compose('ㄋㄧ');
+		await tab.eval(`window.answer()`);
+		await paused();
+		expect(await value()).toBe('ㄋㄧ');
+		expect(await tab.eval(`document.querySelector('.direct-note').innerText`)).toContain('沒有送出：Enter、Backspace');
+		await compose('ㄋㄧˇ');
+		expect(await value()).toBe('ㄋㄧˇ');
+		await insert('你');
+		expect(await value()).toBe(`${back}你`);
+		await insert('later');
+		expect(await value()).toBe(`${back}你later`);
+		await expectCalls([]);
+	}, TEST_MS);
+}
+
+test("a failure after a switch of agent leaves the other's 直打 alone; the text waits, across a reload, for its own page", async () => {
+	await visit({ scripts: [answering(`new Response('', { status: 502 })`)] });
+	await turnOn();
+	await insert('a');
+	await insert('b');
+	await enter();
+	await tab.until(`!!window.answer`, 'the request');
+	await tab.eval(`document.querySelector('.inbox [data-agent="s-other"]').click()`);
+	await tab.until(`location.search.includes('s-other')`, 'the other agent');
+	await openScreen();
+	await turnOn();
+	await compose('ㄏㄠ');
+	await tab.eval(`window.answer()`);
+	await tab.until(`(sessionStorage.getItem('lat-board-direct-unsent') ?? '').includes('s-plain')`, 'the text kept');
+	expect(await value()).toBe('ㄏㄠ');
+	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
+	await compose('');
+	await tab.reload();
+	expect(await draft()).toBe('');
+	await tab.eval(`document.querySelector('.inbox [data-agent="s-plain"]').click()`);
+	await tab.until(`document.querySelector('.dock .message-box textarea').value === 'b'`, 'the text on its own page');
+	await tab.until(`document.body.innerText.includes('直打沒有送出：Enter')`, 'the key named');
+	await tab.reload();
+	expect(await draft()).toBe('b');
 	await expectCalls([]);
 }, TEST_MS);
 

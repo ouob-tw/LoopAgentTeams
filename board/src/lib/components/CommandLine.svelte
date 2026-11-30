@@ -43,6 +43,7 @@
 	import { ABANDON_CONFIRM_TEXT } from '#lib/board/wake.ts';
 	import { voice } from '#lib/board/voice.svelte.ts';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
+	import { countKeys, countsText } from '#lib/board/screen.ts';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
 	import AttachButton from './AttachButton.svelte';
 	import ComboKeys from './ComboKeys.svelte';
@@ -145,7 +146,7 @@
 
 	async function setHidden(next: boolean) {
 		hidden = next;
-		if (next) directTyping.stop();
+		if (next) directTyping.stop(true);
 		optionsOpen = false;
 		remember(COMMAND_HIDDEN_KEY, next ? '1' : '0');
 		if (next) return;
@@ -164,11 +165,11 @@
 	// one open: the controllers share a draft, so it must not be there while another one's is.
 	$effect(() => {
 		const id = owner ?? target?.id;
-		const kept = id === undefined || directTyping.on ? undefined : directTyping.kept[id];
-		if (id === undefined || !kept) return;
+		if (id === undefined || directTyping.on || !directTyping.kept[id]) return;
 		untrack(() => {
-			delete directTyping.kept[id];
-			write(owner, draft ? `${draft}\n${kept}` : kept);
+			const { text: kept, keys } = directTyping.take(id);
+			if (kept) write(owner, draft ? `${draft}\n${kept}` : kept);
+			if (keys.length) toasts.show('failed', `直打沒有送出：${countsText(countKeys(keys))}`);
 		});
 	});
 	/** Whose attachments the box holds: the open agent's, or the controllers' draft's. */

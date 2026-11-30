@@ -13,7 +13,7 @@
 		const form = (event.currentTarget as HTMLElement).closest('form');
 		const typing = document.activeElement instanceof HTMLTextAreaElement;
 		const starting = !directTyping.on;
-		flushSync(() => (starting ? directTyping.start() : directTyping.stop()));
+		flushSync(() => (starting ? directTyping.start() : directTyping.stop(true)));
 		if (directTyping.on) form?.querySelector<HTMLTextAreaElement>('.direct-box')?.focus();
 		else if (typing) form?.querySelector<HTMLTextAreaElement>('.message-box textarea')?.focus();
 	}

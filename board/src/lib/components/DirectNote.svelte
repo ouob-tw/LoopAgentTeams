@@ -4,12 +4,13 @@
 	import Keyboard from '@lucide/svelte/icons/keyboard';
 	import Pause from '@lucide/svelte/icons/pause';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
+	import { countKeys, countsText } from '#lib/board/screen.ts';
 </script>
 
 {#if directTyping.on}
 	<p class="direct-note" class:paused={directTyping.paused} role="status">
 		{#if directTyping.paused}
-			<Pause size="1.1em" aria-hidden="true" /><span>直打已暫停，請看畫面確認，再關掉重開</span>
+			<Pause size="1.1em" aria-hidden="true" /><span>直打已暫停，請看畫面確認，再關掉重開{#if directTyping.keys.length}。沒有送出：{countsText(countKeys(directTyping.keys))}{/if}</span>
 		{:else}
 			<Keyboard size="1.1em" aria-hidden="true" /><span>打的字會直接進終端</span>
 		{/if}

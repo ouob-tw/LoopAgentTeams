@@ -5,12 +5,12 @@
 // When no answer came back, the server is asked for that 恢復畫面 again and again until it takes
 // the request, as the connection may be down; until then nothing else lets sending go on.
 import { newId } from './new-id.ts';
-import type { KeyInput, KeyResult, ScreenUpdate } from './screen.ts';
+import type { KeyInput, ScreenUpdate } from './screen.ts';
 
 /** How a request ended: answered, all typed in or not and why; or no answer came back that can be
- *  read (`network`), so the server may not know it should read the screen again. `results` says how
- *  each input fared, in order. */
-export type KeysAnswer = { kind: 'answered'; ok: boolean; reason: string | null; results?: KeyResult[] } | { kind: 'network' };
+ *  read (`network`), so the server may not know it should read the screen again. `notTyped` are
+ *  the request's inputs proven never typed in, in order; without it none are. */
+export type KeysAnswer = ({ kind: 'answered'; ok: boolean; reason: string | null } | { kind: 'network' }) & { notTyped?: KeyInput[] };
 
 export interface KeySenderHooks {
 	/** Send the inputs, naming the request's recovery ID. */
@@ -20,8 +20,8 @@ export interface KeySenderHooks {
 	/** How long after a try that did not get through to ask again. */
 	retryMs?: number;
 	/** A request failed or may not have arrived; `reason` is the server's, null when none came.
-	 *  `unsent` are the inputs certain not to have been typed in, in order: those the server says it
-	 *  did not type, and the queue behind them. One that may have arrived is never among them. */
+	 *  `unsent` are the inputs certain not to have been typed in, in order: its own `notTyped`, and
+	 *  the queue behind them. One that may have arrived is never among them. */
 	failed: (reason: string | null, unsent: KeyInput[]) => void;
 	/** Something the page shows changed. */
 	changed: () => void;
@@ -107,8 +107,7 @@ export class KeySender {
 					answer = { kind: 'network' };
 				}
 				if (answer.kind === 'answered' && answer.ok) continue;
-				const results = answer.kind === 'answered' ? answer.results : undefined;
-				const unsent = [...batch.filter((_, index) => results?.[index] === 'failed' || results?.[index] === 'skipped'), ...this.#queue.splice(0)];
+				const unsent = [...(answer.notTyped ?? []), ...this.#queue.splice(0)];
 				// Its 恢復畫面 may have come before the answer.
 				if (!this.#recovered.has(id)) this.#waiting = id;
 				if (answer.kind === 'network' && this.#waiting === id) {

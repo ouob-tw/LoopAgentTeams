@@ -47,16 +47,18 @@ function textInputs(text: string): KeyInput[] {
 	return inputs;
 }
 
-/** Inputs that were never typed in, as the text they would have made, to go back into the box. */
-export function unsentText(inputs: KeyInput[]): string {
-	let text = '';
-	for (const input of inputs) {
-		if ('text' in input) text += input.text;
-		else if (input.key === 'enter') text += '\n';
-		// One with nothing before it was for the terminal's own text: nothing to show for it.
-		else if (input.key === 'backspace') text = [...text].slice(0, -1).join('');
-	}
-	return text;
+/** What was typed and not sent: the text, to go back into the box, and the Enters and Backspaces,
+ *  which a box cannot show: they are only named to the user, never applied to the text or sent. */
+export interface Unsent {
+	text: string;
+	keys: KeyInput[];
+}
+
+export function unsentOf(inputs: KeyInput[]): Unsent {
+	return {
+		text: inputs.map((input) => ('text' in input ? input.text : '')).join(''),
+		keys: inputs.filter((input) => 'key' in input)
+	};
 }
 
 export class DirectInput {
@@ -99,6 +101,8 @@ export class DirectInput {
 				const deleted = this.#deleted;
 				this.#deleted = false;
 				if (this.#composing || event.isComposing) {
+					// One that began before its `compositionstart` could be heard.
+					this.#composing = true;
 					if (isNewline(event)) this.#newline = true;
 					return this.#nothing();
 				}

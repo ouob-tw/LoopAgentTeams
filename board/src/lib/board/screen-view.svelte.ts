@@ -4,7 +4,8 @@
 // the width of its screen. Each agent keeps its sender while the page is open, so a press waiting for
 // its 恢復畫面 still waits when the panel is shown again, after a reconnect for one.
 import { testDevice } from './test-device.svelte.ts';
-import { request } from './api.ts';
+import { createRequest, request } from './api.ts';
+import { notTyped } from './keys-answer.ts';
 import { KeySender, type KeysAnswer } from './key-sender.ts';
 import { KEYS_UNSURE_TEXT, type KeyInput, type KeysResponse, type ScreenUpdate } from './screen.ts';
 import { toasts } from './toasts.svelte.ts';
@@ -108,7 +109,16 @@ class ScreenView {
 }
 
 async function postKeys(agentId: string, inputs: KeyInput[], recovery: string): Promise<KeysAnswer> {
-	const result = await request<KeysResponse>('/api/agents/keys', {
+	// A 401's body, which `request` leaves out: it alone tells the board's own from a proxy's.
+	let refusal: unknown = null;
+	const post = createRequest({
+		fetch: async (path, init) => {
+			const response = await fetch(path, init);
+			if (response.status === 401) refusal = await response.clone().json().catch(() => null);
+			return response;
+		}
+	});
+	const result = await post<KeysResponse>('/api/agents/keys', {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
 		body: JSON.stringify({ session: agentId, keys: inputs, recovery })
@@ -116,9 +126,10 @@ async function postKeys(agentId: string, inputs: KeyInput[], recovery: string): 
 	void agentControl.load(agentId);
 	if (!result.ok && result.kind === 'network') return { kind: 'network' };
 	const answer = (result.ok ? result.value : result.body) as Partial<KeysResponse> | null | undefined;
+	const unsent = result.ok ? notTyped(inputs, 200, answer) : notTyped(inputs, result.status, answer ?? refusal);
 	// An answer that cannot be read says nothing of what was typed: as if none came back.
-	if (typeof answer?.ok !== 'boolean') return { kind: 'network' };
-	return { kind: 'answered', ok: answer.ok, reason: answer.reason ?? null, results: answer.results };
+	if (typeof answer?.ok !== 'boolean') return { kind: 'network', notTyped: unsent };
+	return { kind: 'answered', ok: answer.ok, reason: answer.reason ?? null, notTyped: unsent };
 }
 
 export const screenView = new ScreenView();
