@@ -26,22 +26,6 @@ export interface KeysResponse extends AgentActionResponse {
 	results: KeyResult[];
 	/** How long typing them took, once it began. */
 	typingMs?: number;
-	/** To 直打's requests only. */
-	clock?: ServerTimes;
-}
-
-/** The server's clock: its process time, in ms, when the request arrived and when its answer was
- *  made, and an ID made at its start, as each start has its own. */
-export interface ServerTimes {
-	id: string;
-	arrived: number;
-	answered: number;
-}
-
-/** Until when, by the server's clock with this ID, each input may be started; null for any time. */
-export interface TypingLimits {
-	clock: string;
-	until: (number | null)[];
 }
 
 /** What a page shows when a press failed or may not have arrived. */

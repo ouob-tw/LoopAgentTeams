@@ -30,7 +30,6 @@ import { clearOrdinaryPause, clearPause, isConnected, linkedAgain, pausing, read
 import { judgeHooks, relinkable } from './process-hooks.ts';
 import { inject, queued, typedText } from './send.ts';
 import { appendSent } from './sent-log.ts';
-import { heldBack, type Limits } from './typing-limits.ts';
 
 export const AGENT_GONE_REASON = '這個 Agent 已不在 Herdr 的清單上，沒有執行。';
 
@@ -196,10 +195,10 @@ export function interruptAgent(board: Board, agentId: string) {
  * for the board's own pane. Queued like a send, and logged with how many of each kind were typed in,
  * never the text. The pane's screen is read again at once for the pages that show it; whenever not
  * all were typed in, the read that succeeds recovers `recovery` (see `recover`).
- * No input is started that `limits` hold back (`heldBack`), nor any behind it; without them all
+ * With `stopAfterMs`, no further input is started once typing has taken that long; without it all
  * are. The answer says how long typing took.
  */
-export async function sendKeysToAgent(board: Board, agentId: string, inputs: KeyInput[], recovery: string, limits: Limits = { stopAfterMs: null, until: null }): Promise<{ status: number; body: KeysResponse }> {
+export async function sendKeysToAgent(board: Board, agentId: string, inputs: KeyInput[], recovery: string, stopAfterMs: number | null = null): Promise<{ status: number; body: KeysResponse }> {
 	const results: KeyResult[] = inputs.map(() => 'skipped');
 	let typingMs: number | undefined;
 	const done = await queued(agentId, () =>
@@ -209,11 +208,8 @@ export async function sendKeysToAgent(board: Board, agentId: string, inputs: Key
 			if (await eventWaitNow(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
 			const begun = performance.now();
 			for (const [index, input] of inputs.entries()) {
-				const now = performance.now();
-				const held = heldBack(index, now - begun, now, limits);
-				if (held) {
-					const reason = `${held === 'slow' ? 'Herdr 打得太慢' : '等太久'}，後面 ${inputs.length - index} 個沒有送。`;
-					return index ? { route: 'herdr', reason, keys: countKeys(inputs.slice(0, index)) } : { route: null, reason };
+				if (stopAfterMs !== null && index && performance.now() - begun >= stopAfterMs) {
+					return { route: 'herdr', reason: `Herdr 打得太慢，後面 ${inputs.length - index} 個沒有送。`, keys: countKeys(inputs.slice(0, index)) };
 				}
 				const act = await sendPaneInput(board.config, pane, input);
 				typingMs = performance.now() - begun;

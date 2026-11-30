@@ -244,85 +244,26 @@ test('the time asked for is a whole number of milliseconds, and one second at mo
 	expect(limited.body.results).toEqual(['sent', 'sent', 'skipped']);
 });
 
-const clock = async () => {
-	const response = await fixture.fetch('/api/server-clock', { cookie });
-	expect(response.headers.get('cache-control')).toBe('no-store');
-	return (await response.json()) as { id: string; arrived: number; answered: number };
-};
-
-test("the server's clock goes on at its own pace, needs the login, types and records nothing, and tells nothing else", async () => {
-	const records = () => jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl')).length;
-	const before = records();
-	const first = await clock();
-	await sleep(300);
-	const second = await clock();
-	expect(Object.keys(first).sort()).toEqual(['answered', 'arrived', 'id']);
-	expect(second.id).toBe(first.id);
-	expect(second.arrived - first.answered).toBeGreaterThanOrEqual(290);
-	expect(second.arrived - first.answered).toBeLessThan(2_000);
-	// Its process time, not the time of day.
-	expect(second.answered).toBeLessThan(86_400_000);
-	expect((await fixture.fetch('/api/server-clock')).status).toBe(401);
-	expect(records()).toBe(before);
-	expect(herdrCalls()).toEqual([]);
-});
-
-test('an input is not started after its time, nor is anything behind it: none of it was tried', async () => {
-	const { id, answered } = await clock();
-	const inputs = ['a', 'b', 'c'].map((text) => ({ text }));
-	const none = await keys({ session: 's-plain', keys: inputs, recovery: 'late-1', stopAfterMs: 500, limits: { clock: id, until: [answered - 1, answered + 60_000, null] } });
-	expect(none.body).toMatchObject({ ok: false, results: ['skipped', 'skipped', 'skipped'] });
-	expect(none.body.reason).toContain('等太久');
-	expect(none.body.reason).toContain('後面 3 個沒有送');
-	expect(none.body.typingMs).toBeUndefined();
-	expect(herdrCalls()).toEqual([]);
-	setHerdr({ slowMs: { 'pane send-text': 300 } });
-	const now = (await clock()).answered;
-	const some = await keys({ session: 's-plain', keys: inputs, recovery: 'late-2', stopAfterMs: 1_000, limits: { clock: id, until: [now + 60_000, now + 150, now + 60_000] } });
-	expect(some.body.results).toEqual(['sent', 'skipped', 'skipped']);
-	expect(some.body.reason).toContain('等太久');
-	await sleep(700);
-	expect(herdrCalls().map((call) => call[3])).toEqual(['a']);
-	const times = some.body.clock!;
-	expect(times.id).toBe(id);
-	expect(times.arrived).toBeGreaterThanOrEqual(now);
-	expect(times.answered - times.arrived).toBeGreaterThanOrEqual(290);
-});
-
-test('the time runs on while a request waits its turn behind another', async () => {
-	setHerdr({ slowMs: { 'pane send-text': 600 } });
-	const { id, answered } = await clock();
-	const first = keys({ session: 's-plain', keys: [{ text: 'a' }], recovery: 'turn-1' });
-	await sleep(100);
-	const second = await keys({ session: 's-plain', keys: [{ text: 'b' }], recovery: 'turn-2', stopAfterMs: 500, limits: { clock: id, until: [answered + 400] } });
-	expect((await first).body.results).toEqual(['sent']);
-	expect(second.body.results).toEqual(['skipped']);
-	expect(herdrCalls().map((call) => call[3])).toEqual(['a']);
-});
-
-test("times by another start of the server's clock let nothing typed in; a press without a time has none", async () => {
-	const { answered } = await clock();
-	const other = await keys({ session: 's-plain', keys: [{ text: 'a' }], recovery: 'other', stopAfterMs: 500, limits: { clock: 'another-start', until: [answered + 60_000] } });
-	expect(other.body).toMatchObject({ ok: false, results: ['skipped'] });
-	const pressed = await keys({ session: 's-plain', keys: [{ key: 'up' }, { text: 'a' }], recovery: 'other-2', stopAfterMs: 500, limits: { clock: 'another-start', until: [null, answered + 60_000] } });
-	expect(pressed.body.results).toEqual(['sent', 'skipped']);
-	expect(herdrCalls()).toHaveLength(1);
-});
-
-test('odd times are refused whole; a request without any is as before, and only one of 直打 is told the time', async () => {
-	const { id, answered } = await clock();
-	for (const limits of [null, 5, {}, { clock: id }, { clock: '', until: [answered] }, { clock: 'x'.repeat(101), until: [answered] }, { clock: id, until: [] }, { clock: id, until: [answered, answered] }, { clock: id, until: ['5'] }]) {
-		const refused = await keys({ session: 's-plain', keys: [{ text: 'a' }], recovery: 'odd', stopAfterMs: 500, limits });
-		expect({ limits, status: refused.status, body: refused.body }).toMatchObject({ limits, status: 400, body: { error: 'invalid_keys' } });
-	}
-	// Only with the other limit of 直打's requests.
-	expect((await keys({ session: 's-plain', keys: [{ text: 'a' }], recovery: 'odd', limits: { clock: id, until: [answered + 60_000] } })).status).toBe(400);
-	expect(herdrCalls()).toEqual([]);
-	const plain = await keys({ session: 's-plain', keys: [{ text: 'a' }], recovery: 'plain' });
-	expect(plain.body).toMatchObject({ ok: true, results: ['sent'] });
-	expect('clock' in plain.body).toBe(false);
+test('the server has no clock to ask for, and tells none', async () => {
+	expect((await fixture.fetch('/api/server-clock', { cookie })).status).toBe(404);
 	const typed = await keys({ session: 's-plain', keys: [{ text: 'a' }], recovery: 'typed', stopAfterMs: 500 });
-	expect(typed.body).toMatchObject({ ok: true, results: ['sent'], clock: { id } });
+	expect(typed.body).toMatchObject({ ok: true, results: ['sent'] });
+	expect('clock' in typed.body).toBe(false);
+});
+
+test('nothing is refused for its time: what a page from before still says of it is not looked at', async () => {
+	for (const limits of [{ clock: 'another-start', until: [-1, 0] }, { clock: 'x', until: [] }, null, 5]) {
+		const typed = await keys({ session: 's-plain', keys: [{ text: 'a' }, { key: 'backspace' }], recovery: 'late', stopAfterMs: 500, limits });
+		expect({ limits, status: typed.status, results: typed.body.results }).toEqual({ limits, status: 200, results: ['sent', 'sent'] });
+	}
+	expect(herdrCalls()).toHaveLength(8);
+	// Behind another request for longer than any time it used to have.
+	setHerdr({ slowMs: { 'pane send-text': 600 } });
+	const first = keys({ session: 's-plain', keys: [{ text: 'b' }, { text: 'c' }], recovery: 'turn-1' });
+	await sleep(100);
+	const second = await keys({ session: 's-plain', keys: [{ key: 'backspace' }], recovery: 'turn-2', stopAfterMs: 500 });
+	expect((await first).body.results).toEqual(['sent', 'sent']);
+	expect(second.body.results).toEqual(['sent']);
 });
 
 for (const [name, failure, result] of [

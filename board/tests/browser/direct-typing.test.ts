@@ -1006,110 +1006,54 @@ const COUNTING = `(() => {
 		}
 	};
 })()`;
-/** A key request leaves the page only `window.way` ms after it was made; what each says of its times is kept. */
+/** A key request leaves the page only `window.way` ms after it was made; the fields of each, and what else the page asks the board for, are kept. */
 const SLOW_WAY = `(() => {
 	window.way = 0;
-	window.limits = [];
-	window.clocks = 0;
+	window.fields = [];
+	window.asked = [];
 	const real = fetch;
 	window.fetch = async (...args) => {
-		if (String(args[0]).includes('/api/server-clock')) {
-			if (window.noClock) throw new TypeError('no connection');
-			const answer = await real(...args);
-			window.clocks++;
-			return answer;
+		const path = new URL(args[0]?.url ?? args[0], location.href).pathname;
+		if (path !== '/api/agents/keys') {
+			window.asked.push(path);
+			return real(...args);
 		}
-		if (!String(args[0]).includes('/api/agents/keys')) return real(...args);
-		const { limits } = JSON.parse(args[1].body);
-		window.limits.push(limits ? limits.until.map((time) => time !== null) : null);
+		window.fields.push(Object.keys(JSON.parse(args[1].body)).sort());
 		if (window.way) await new Promise((go) => setTimeout(go, window.way));
 		return real(...args);
 	};
 })()`;
-test('a Backspace that reaches the board more than a second late is not typed: it pauses and is named; text as late still is', async () => {
+test('a Backspace and text whose request takes more than a second to reach the board are typed, with no times in it', async () => {
 	await visit({ scripts: [SLOW_WAY] });
 	await turnOn();
-	await tab.until(`window.clocks > 0`, 'the clock');
-	await sleep(200);
 	await tab.eval(`window.way = 1_500`);
-	await insert('a');
-	await expectCalls([text('a')]);
 	await backspace();
-	await paused();
-	expect(await noteText()).toContain('Backspace');
-	await sleep(500);
-	expect(herdrCalls()).toEqual([text('a')]);
-	expect(await tab.eval(`window.limits`)).toEqual([[true], [true]]);
-}, TEST_MS);
-
-test('without the clock it types all the same: one input with no time, which tells the clock, then each has one; the key panel has none', async () => {
-	await visit({ scripts: [SLOW_WAY, `window.noClock = true`] });
-	await turnOn();
+	await expectCalls([pressed('backspace')]);
 	await insert('a');
-	await expectCalls([text('a')]);
-	await tab.until(`window.limits.length === 1`, 'the first');
-	await sleep(300);
-	await insert('b');
-	await expectCalls([text('a'), text('b')]);
-	await sleep(300);
-	await showKeys();
-	await panelKey('Enter');
-	await expectCalls([text('a'), text('b'), pressed('enter')]);
-	expect(await tab.eval(`window.limits`)).toEqual([null, [true], null]);
+	await expectCalls([pressed('backspace'), text('a')]);
 	expect(await isOn()).toBe(true);
+	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
+	expect(await tab.eval(`window.fields`)).toEqual(Array(2).fill(['keys', 'recovery', 'session', 'stopAfterMs']));
 }, TEST_MS);
 
-test('the clock is asked for when it is turned on, and again when the page is seen again', async () => {
+test('nothing asks the board for its clock, when it is turned on or the page is seen again', async () => {
 	await visit({ scripts: [SLOW_WAY] });
-	expect(await tab.eval(`window.clocks`)).toBe(0);
+	await sleep(1_000);
+	await tab.eval(`window.asked = []`);
 	await turnOn();
-	await tab.until(`window.clocks === 1`, 'the clock');
+	await sleep(500);
+	expect(await tab.eval<string[]>(`window.asked`)).toEqual([]);
 	await compose('ㄋㄧ');
 	await tab.eval(`window.moves = [], addEventListener('focusin', (event) => window.moves.push(event.target.className)), addEventListener('focusout', (event) => window.moves.push(event.target.className))`);
 	await hide(true);
 	await hide(false);
-	await tab.until(`window.clocks === 2`, 'the clock again');
-	// Once each time, and nothing else happens.
 	await sleep(1_000);
-	expect(await tab.eval(`[window.clocks, window.moves]`)).toEqual([2, []]);
+	expect((await tab.eval<string[]>(`window.asked`)).filter((path) => path.startsWith('/api/'))).toEqual([]);
+	expect(await tab.eval(`window.moves`)).toEqual([]);
 	expect(await focused()).toBe(true);
 	expect(await value()).toBe('ㄋㄧ');
-	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
 	await expectCalls([]);
 }, TEST_MS);
-
-for (const [when, ask] of [
-	['when it is turned on', async () => void (await toggle())],
-	['when the page is seen again', async () => void (await hide(true), await hide(false))]
-] as const) {
-	test(`a login that is over is told by the request for the clock ${when}: what is unsent is kept as for any other request, and it is not asked for again`, async () => {
-		await visit({ scripts: [
-			answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`),
-			`(() => { const real = fetch; window.asked = 0; window.fetch = (...args) => String(args[0]).includes('/api/server-clock') ? (window.asked++, Promise.resolve(window.over ? new Response('{"error":"unpaired"}', { status: 401 }) : new Response('{}'))) : real(...args); })()`
-		] });
-		await turnOn();
-		await insert('secret');
-		await tab.until(`!!window.answer`, 'the request');
-		await tab.eval(`window.answer()`);
-		await paused();
-		if (when === 'when it is turned on') {
-			await toggle();
-			await areaWith('secret');
-			await tab.until(`!document.querySelector('.direct-switch').disabled`, 'the switch');
-		}
-		expect(await stored()).not.toContain('secret');
-		await tab.eval(`(delete document.body.dataset.hydrated, window.old = true, window.over = true)`);
-		await ask();
-		await tab.until(`!window.old && document.body.dataset.hydrated !== undefined`, 'the page again');
-		await areaWith('secret');
-		expect(await draft()).toBe('');
-		expect(await stored()).not.toContain('secret');
-		await sleep(500);
-		expect(await tab.eval(`window.asked`)).toBe(0);
-		expect(await isOn()).toBe(false);
-		await expectCalls([]);
-	}, TEST_MS);
-}
 
 const ENDS = {
 	'it pauses': async () => {},

@@ -4,7 +4,6 @@
 	// typed, growing with it. `data-kept`: text put back into it by `link-open.ts` would be typed.
 	import { onMount } from 'svelte';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
-	import { screenView } from '#lib/board/screen-view.svelte.ts';
 	import type { BoxEvent } from '#lib/board/direct-typing.ts';
 
 	let box: HTMLTextAreaElement;
@@ -29,8 +28,6 @@
 		};
 		const hidden = () => {
 			if (document.hidden) directTyping.left();
-			// The page's clock may have stood still meanwhile: until told again, its times are too early.
-			else void screenView.askClock();
 		};
 		const PRESSES = ['pointerdown', 'pointerup', 'pointercancel', 'touchend', 'click'];
 		for (const type of PRESSES) addEventListener(type, pressed, true);

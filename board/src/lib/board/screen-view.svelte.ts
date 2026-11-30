@@ -7,9 +7,8 @@ import { testDevice } from './test-device.svelte.ts';
 import { createRequest, request } from './api.ts';
 import { notTyped } from './keys-answer.ts';
 import { KeySender, type KeysAnswer } from './key-sender.ts';
-import { KEYS_UNSURE_TEXT, MAX_INPUTS, type KeyInput, type KeysResponse, type ScreenUpdate, type ServerTimes, type TypingLimits } from './screen.ts';
-import { ServerClock } from './server-clock.ts';
-import { hasLate, hasStalled, joinTyped, LATE_MS, STALL_MS, STOP_MS, typedLimit, typingLimits } from './typed-pace.ts';
+import { KEYS_UNSURE_TEXT, MAX_INPUTS, type KeyInput, type KeysResponse, type ScreenUpdate } from './screen.ts';
+import { hasLate, hasStalled, joinTyped, LATE_MS, STALL_MS, STOP_MS, typedLimit } from './typed-pace.ts';
 import { toasts } from './toasts.svelte.ts';
 import { agentControl } from './agent-control.svelte.ts';
 
@@ -35,7 +34,6 @@ class ScreenView {
 	/** The inputs sent by `type`, as against presses, and when each was typed. */
 	readonly typed = new WeakMap<KeyInput, number>();
 	#senders = new Map<string, KeySender>();
-	#clock = new ServerClock();
 
 	constructor() {
 		if (typeof matchMedia !== 'function') return;
@@ -70,13 +68,9 @@ class ScreenView {
 
 	#newSender(agentId: string): KeySender {
 		const sender: KeySender = new KeySender({
-			limit: (queue, last) => (queue.some((input) => this.typed.has(input)) ? typedLimit(last, this.#clock.known) : MAX_INPUTS),
+			limit: (queue, last) => (queue.some((input) => this.typed.has(input)) ? typedLimit(last) : MAX_INPUTS),
 			ready: () => this.#checkLate(agentId),
-			post: async (inputs, recovery) => {
-				const sent = performance.now();
-				const limits = inputs.some((input) => this.typed.has(input)) ? { stopAfterMs: STOP_MS, limits: typingLimits(inputs, this.typed, this.#clock, sent) ?? undefined } : {};
-				return postKeys(agentId, inputs, recovery, limits, (times) => this.#clock.learn(times, sent, performance.now()));
-			},
+			post: (inputs, recovery) => postKeys(agentId, inputs, recovery, inputs.some((input) => this.typed.has(input))),
 			// Any answer but a server error means the server heard it.
 			askRecovery: async (recovery) => {
 				const result = await request('/api/agents/screen/recover', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: agentId, recovery }) });
@@ -129,13 +123,6 @@ class ScreenView {
 		return sender?.press(input) ?? false;
 	}
 
-	/** Ask for the server's clock; typing goes on without its answer. */
-	async askClock(): Promise<void> {
-		const sent = performance.now();
-		const result = await request<ServerTimes>('/api/server-clock', { cache: 'no-store' });
-		if (result.ok) this.#clock.learn(result.value, sent, performance.now());
-	}
-
 	#checkLate(agentId: string): void {
 		const sender = this.#senders.get(agentId);
 		if (!sender) return;
@@ -155,14 +142,8 @@ class ScreenView {
 	}
 }
 
-/** `limits` are for what was typed (直打), and have the answer say the server's clock: `told`. */
-async function postKeys(
-	agentId: string,
-	inputs: KeyInput[],
-	recovery: string,
-	limits: { stopAfterMs?: number; limits?: TypingLimits },
-	told: (times: unknown) => void
-): Promise<KeysAnswer> {
+/** `typed`: some of it was typed (直打), so the server is to stop once typing takes long. */
+async function postKeys(agentId: string, inputs: KeyInput[], recovery: string, typed: boolean): Promise<KeysAnswer> {
 	// A 401's body, which `request` leaves out: it alone tells the board's own from a proxy's.
 	let refusal: unknown = null;
 	const post = createRequest({
@@ -175,12 +156,11 @@ async function postKeys(
 	const result = await post<KeysResponse>('/api/agents/keys', {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ session: agentId, keys: inputs, recovery, ...limits })
+		body: JSON.stringify({ session: agentId, keys: inputs, recovery, ...(typed && { stopAfterMs: STOP_MS }) })
 	});
 	void agentControl.load(agentId);
 	if (!result.ok && result.kind === 'network') return { kind: 'network' };
 	const answer = (result.ok ? result.value : result.body) as Partial<KeysResponse> | null | undefined;
-	told(answer?.clock);
 	const unsent = result.ok ? notTyped(inputs, 200, answer) : notTyped(inputs, result.status, answer ?? refusal);
 	// An answer that cannot be read says nothing of what was typed: as if none came back.
 	if (typeof answer?.ok !== 'boolean') return { kind: 'network', notTyped: unsent };

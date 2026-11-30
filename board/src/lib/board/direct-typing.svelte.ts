@@ -70,7 +70,6 @@ class DirectTyping {
 		this.agentId = screenView.agentId;
 		this.#input = new DirectInput(this.agentId);
 		(this.#begun[this.agentId] ??= []).push(performance.now());
-		void screenView.askClock();
 	}
 
 	/** End it; what was not sent is kept for the agent it was typed for. */
