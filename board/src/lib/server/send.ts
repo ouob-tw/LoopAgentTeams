@@ -7,13 +7,14 @@ import { randomUUID } from 'node:crypto';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { CLOSED_REASON, ENDED_REASON, UNKNOWN_CONTROLLER_REASON, type SendResponse, type SentMessage } from '../board/messages.ts';
 import type { Board } from './board.ts';
+import { closedNow } from './closed-now.ts';
 import type { BoardConfig } from './config.ts';
 import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { runCommand } from './external.ts';
 import { listControllers } from './helper.ts';
 import { findAgent, listAgents } from './hcom.ts';
 import { agentCommand } from './herdr.ts';
-import { isClosed, isPaused, runsWithoutHooks } from './model.ts';
+import { isPaused, runsWithoutHooks } from './model.ts';
 import { appendSent } from './sent-log.ts';
 
 /**
@@ -95,14 +96,6 @@ export function sendMessage(
 	rawText: string
 ): Promise<{ status: number; body: SendResponse }> {
 	return queued(controllerId, () => attempt(board, controllerId, rawText));
-}
-
-/** Whether the controller's client is gone from hcom's list. The last read may have listed hcom
- *  before the controller was bound or came back, so it is refused only on a read begun now. */
-async function closedNow(board: Board, controllerId: string): Promise<boolean> {
-	if (!isClosed(await board.sources(), controllerId)) return false;
-	await board.refresh();
-	return isClosed(await board.sources(), controllerId);
 }
 
 async function attempt(board: Board, controllerId: string, rawText: string) {

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { CLOSED_ANSWER_REASON } from '../../src/lib/board/answers.ts';
 import { CLOSED_REASON } from '../../src/lib/board/messages.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
-import { named, NODE, question, startFixture, titled, type Fixture } from '../harness.ts';
+import { named, NODE, question, sleep, startFixture, titled, type Fixture } from '../harness.ts';
 
 // Herdr and the input command log outside the fixture directory: their command lines have to be
 // known before the fixture exists. hcom is the harness's own fake, in the fixture directory.
@@ -211,3 +211,130 @@ test('the bindings are never changed: the helper is only asked to list them', as
 	expect(fixture.helperArgs('notify')).toEqual([]);
 	expect(fixture.listed()).toEqual([luna, orin]);
 });
+
+// An answer and a resent notification are judged by the last read too (#783): closed there, they are
+// refused only on a read begun for them. Each test has a board of its own on which nothing but the
+// test and its requests starts a read: the report, the ask folder and the other watched folders are
+// there before it starts, so no file event asks for one. `reads` counts them.
+async function closedAtTheLastRead(overrides: Partial<HelperController>) {
+	const board = await startFixture({ env: commandEnv });
+	try {
+		const orin = board.bound('alpha', 'orin', overrides);
+		board.report(orin.session_id, { tag: 'DONE', summary: '交付後關掉了', hcom_name: 'orin', workspace: orin.workspace });
+		board.list([orin]);
+		board.setHcom({ agents: [] });
+		await board.stop();
+		await board.start({ anyPort: true });
+		const device = await board.login();
+		expect(named(await board.refresh(device), 'orin')).toMatchObject({ status: 'closed', running: false });
+		const reads = () => readLog(board.dir, 'hcom-list-calls.jsonl').length;
+		const send = async (path: string, body: object) => {
+			const response = await board.fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), cookie: device });
+			return { status: response.status, body: await response.json() };
+		};
+		const asked = orin.questions[0];
+		return {
+			board,
+			orin,
+			reads,
+			before: reads(),
+			answer: () => send('/api/answers', { controllerId: orin.session_id, questionId: asked.id, revision: asked.revision, sectionSha256: asked.section_sha256, select: [], text: '好', note: '' }),
+			notify: () => send('/api/answers/notify', { controllerId: orin.session_id }),
+			cleanup: () => board.cleanup()
+		};
+	} catch (error) {
+		await board.cleanup();
+		throw error;
+	}
+}
+const pending = () => ({ questions: [question({ id: 'Q-1', title: '待決的題目' })] });
+const unnotified = () => ({ notification_pending: true, questions: [question({ id: 'Q-1', title: '沒通知到的題目', status: 'submitted', answer: '好' })] });
+const REFUSED = { status: 409, body: { status: 'ended', reason: CLOSED_ANSWER_REASON } };
+
+test('an answer to a controller the last read saw closed is written once when hcom lists it again by now', async () => {
+	const s = await closedAtTheLastRead(pending());
+	try {
+		// Back in hcom's list before the board read it again: the last read still says closed.
+		s.board.setHcom({ agents: running(s.orin) });
+		expect(s.reads()).toBe(s.before);
+
+		const answered = await s.answer();
+
+		expect({ ...answered, calls: s.board.helperArgs('answer').length }).toMatchObject({ status: 200, body: { status: 'submitted' }, calls: 1 });
+		expect(s.board.listed()[0].questions[0]).toMatchObject({ status: 'submitted', answer: '好' });
+	} finally {
+		await s.cleanup();
+	}
+}, 30_000);
+
+test('a notification of a controller the last read saw closed is resent once when hcom lists it again by now', async () => {
+	const s = await closedAtTheLastRead(unnotified());
+	try {
+		s.board.setHcom({ agents: running(s.orin) });
+		expect(s.reads()).toBe(s.before);
+
+		const resent = await s.notify();
+
+		expect({ ...resent, calls: s.board.helperArgs('notify').length }).toEqual({ status: 200, body: { status: 'delivered', reason: null }, calls: 1 });
+		expect(s.board.helperArgs('answer')).toEqual([]);
+	} finally {
+		await s.cleanup();
+	}
+}, 30_000);
+
+test('a controller that is still closed is refused an answer and a resend, each on one more read, and the helper writes nothing', async () => {
+	const s = await closedAtTheLastRead(unnotified());
+	try {
+		expect(s.reads()).toBe(s.before);
+		expect(await s.answer()).toMatchObject(REFUSED);
+		expect(s.reads() - s.before).toBe(1);
+		expect(await s.notify()).toMatchObject(REFUSED);
+		expect(s.reads() - s.before).toBe(2);
+		expect(s.board.helperArgs('answer')).toEqual([]);
+		expect(s.board.helperArgs('notify')).toEqual([]);
+	} finally {
+		await s.cleanup();
+	}
+}, 30_000);
+
+test('a read begun for an answer or a resend that cannot read hcom leaves the controller closed: both are refused and nothing is written', async () => {
+	const s = await closedAtTheLastRead(unnotified());
+	try {
+		// It may be back, but nothing read now says so.
+		s.board.setHcom({ agents: running(s.orin), listFail: { exit: 1, stderr: 'hcom broke' } });
+		expect(s.reads()).toBe(s.before);
+		expect(await s.answer()).toMatchObject(REFUSED);
+		expect(await s.notify()).toMatchObject(REFUSED);
+		expect(s.reads() - s.before).toBe(2);
+		expect(s.board.helperArgs('answer')).toEqual([]);
+		expect(s.board.helperArgs('notify')).toEqual([]);
+	} finally {
+		await s.cleanup();
+	}
+}, 30_000);
+
+test('a read begun for an answer or a resend whose helper list fails leaves a controller hcom does not list closed: both are refused and nothing is written', async () => {
+	const s = await closedAtTheLastRead(unnotified());
+	try {
+		for (const [name, request] of [['answer', s.answer], ['notify', s.notify]] as const) {
+			// The request's own list is held with its binding in it; every list after that one fails.
+			const barrier = { ready: join(s.board.dir, `${name}-ready`), release: join(s.board.dir, `${name}-release`) };
+			s.board.setHelper({ output: { controllers: [s.orin] }, barrier });
+			const reads = s.reads();
+			const refused = request();
+			while (!existsSync(barrier.ready)) await sleep(10);
+			expect(s.reads()).toBe(reads);
+			s.board.setHelper({ output: { status: 'error', reason: 'invalid bindings file' }, exit: 1 });
+			const lists = s.board.helperArgs('list').length;
+			writeFileSync(barrier.release, '');
+
+			expect(await refused).toMatchObject(REFUSED);
+			expect(s.reads() - reads).toBe(1);
+			expect(s.board.helperArgs('list').length - lists).toBe(1);
+		}
+		expect(s.board.helperArgs('answer')).toEqual([]);
+		expect(s.board.helperArgs('notify')).toEqual([]);
+	} finally {
+		await s.cleanup();
+	}
+}, 30_000);
