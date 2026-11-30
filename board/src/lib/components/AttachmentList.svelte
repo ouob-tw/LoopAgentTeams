@@ -125,6 +125,10 @@
 		gap: 0.3rem;
 		overflow-wrap: anywhere;
 	}
+	/* A long name wraps; the icon keeps its size. */
+	.file :global(svg) {
+		flex: none;
+	}
 	.gone {
 		font-size: max(0.8rem, var(--min-font, 0px));
 		color: var(--muted);
