@@ -420,10 +420,10 @@ async function endThenResume(board: Board, controller: SwitchTarget, switchId: s
  *  `--settings` is in the file hcom merged it into, which its command line names. hcom lost them, so
  *  the board's own resume would too. `hcom r` with arguments only previews without `--go`. */
 function byHand(id: string, open: boolean, { pane, processes }: { pane: string; processes: { pid: number }[] }): string {
-	const giveUp = open ? '，按「放棄切換」' : '';
+	const [orGiveUp, thenGiveUp] = open ? ['，並按「放棄切換」', '，再按「放棄切換」'] : ['', ''];
 	return (
-		`先用 herdr pane process-info --pane ${pane} 找齊它自己的啟動參數（Claude 的 --settings 在命令列上 --settings 指的檔案裡），有一項找不齊就不要結束它${giveUp}。` +
-		`找齊了才在它的輸入框輸入 /exit，用 ps -p ${processes.map(({ pid }) => pid).join(',')} 確認它結束、也沒有別的窗格在跑這段對話，再到窗格 ${pane} 執行 hcom r ${id} --go，後面加上那些參數（值用引號包好）和新設定${giveUp}`
+		`先用 herdr pane process-info --pane ${pane} 找齊它自己的啟動參數（Claude 的 --settings 在命令列上 --settings 指的檔案裡），有一項找不齊就不要結束它${orGiveUp}。` +
+		`找齊了才在它的輸入框輸入 /exit，用 ps -p ${processes.map(({ pid }) => pid).join(',')} 確認它結束、也沒有別的窗格在跑這段對話，再到窗格 ${pane} 執行 hcom r ${id} --go，後面加上那些參數（值用引號包好）和新設定${thenGiveUp}`
 	);
 }
 

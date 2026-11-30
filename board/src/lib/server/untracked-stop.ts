@@ -173,13 +173,14 @@ interface Unsure {
 	panes?: string[];
 }
 
-/** The reason when the board's own pane is, or may be, the one: whatever is ended or closed there
- *  ends the board too, so it never says to. */
-const ownPaneReason = (why: string, act: Act) => `${why}，沒有${act.name}；不要結束它或關掉看板的窗格，看板會一起停。請先把看板改到別的窗格執行，${act.again}。`;
+/** The steps when the board's own pane is, or may be, the one: whatever is ended or closed there ends
+ *  the board too. While it is not sure, that goes for every pane. */
+const OWN_PANE: NextStep = (again) => `不要結束它或關掉看板的窗格，看板會一起停。請先把看板改到別的窗格執行，${again}`;
+const OWN_PANE_AMONG: NextStep = (again) => `先不要輸入，也不要結束或關閉任何窗格，看板可能會一起停。請先把看板改到別的窗格執行，${again}`;
 
 /** The reason for what cannot be told: the board's own pane among its panes comes first. */
 const tellUnsure = (board: Board, { why, next, panes = [] }: Unsure, act: Act) =>
-	panes.some((pane) => isOwnPane(board.config, pane)) ? ownPaneReason(`${why}，而且牽涉到看板自己的窗格`, act) : tell(why, act, next);
+	panes.some((pane) => isOwnPane(board.config, pane)) ? tell(`${why}，而且牽涉到看板自己的窗格`, act, OWN_PANE_AMONG) : tell(why, act, next);
 
 /** The one pane Herdr runs this session in, with nothing else of hcom's or Herdr's in it; or why
  *  that cannot be told. `stopped`: hcom must not list the session any more. */
@@ -231,7 +232,7 @@ export async function findUntracked(board: Board, target: { id: string; client: 
 	const spot = await soleSpot(board, id, client, listed?.pane ?? null, listed === null);
 	if ('why' in spot) return { refuse: tellUnsure(board, spot, act) };
 	const { pane } = spot;
-	if (isOwnPane(config, pane)) return { refuse: ownPaneReason('它在看板自己所在的窗格裡', act) };
+	if (isOwnPane(config, pane)) return { refuse: tell('它在看板自己所在的窗格裡', act, OWN_PANE) };
 	const info = await paneProcess(config, pane);
 	if ('reason' in info) return unsure(info.reason, RETRY);
 	const hooks = judgeHooks(info, client);

@@ -853,12 +853,12 @@ for (const [what, arrange, why] of REFUSALS) {
 
 test('arguments that cannot be told: a switch and 繼續切換 give the steps only for the pane and processes they found, and first not to end it', async () => {
 	await agent('claude', ['--model', 'claude-sonnet-5-5']);
-	const steps = (giveUp: string) =>
-		`沒有切換；先用 herdr pane process-info --pane ${PANE} 找齊它自己的啟動參數（Claude 的 --settings 在命令列上 --settings 指的檔案裡），有一項找不齊就不要結束它${giveUp}。` +
-		`找齊了才在它的輸入框輸入 /exit，用 ps -p ${running.client} 確認它結束、也沒有別的窗格在跑這段對話，再到窗格 ${PANE} 執行 hcom r ${SESSION} --go，後面加上那些參數（值用引號包好）和新設定${giveUp}。`;
-	expect((await change(null, 'high')).body.reason).toEndWith(`，${steps('')}`);
+	const steps = (orGiveUp = '', thenGiveUp = '') =>
+		`沒有切換；先用 herdr pane process-info --pane ${PANE} 找齊它自己的啟動參數（Claude 的 --settings 在命令列上 --settings 指的檔案裡），有一項找不齊就不要結束它${orGiveUp}。` +
+		`找齊了才在它的輸入框輸入 /exit，用 ps -p ${running.client} 確認它結束、也沒有別的窗格在跑這段對話，再到窗格 ${PANE} 執行 hcom r ${SESSION} --go，後面加上那些參數（值用引號包好）和新設定${thenGiveUp}。`;
+	expect((await change(null, 'high')).body.reason).toEndWith(`，${steps()}`);
 	oldFailure();
-	expect((await carryOn()).body.reason).toEndWith(`，${steps('，按「放棄切換」')}`);
+	expect((await carryOn()).body.reason).toEndWith(`，${steps('，並按「放棄切換」', '，再按「放棄切換」')}`);
 	expect(alive(running.client)).toBe(true);
 	expect(exits()).toEqual([]);
 }, 20_000);
@@ -992,7 +992,8 @@ async function whileKilling<T>(act: () => Promise<T>, change_: () => void): Prom
 const intoOwnPane = () => setHerdr({ agents: [herdrAgent({ pane_id: OWN_PANE })], panes: [plainPane(PANE), plainPane(OWN_PANE), { ...plainPane('wA:p9'), tab_id: 'wA:t9' }] });
 
 const IN_OWN = '它在看板自己所在的窗格裡';
-const ownReason = (why: string, name: string, again: string) => `${why}，沒有${name}；不要結束它或關掉看板的窗格，看板會一起停。請先把看板改到別的窗格執行，${again}。`;
+const ownReason = (why: string, name: string, again: string) =>
+	`${why}，沒有${name}；${why === IN_OWN ? '不要結束它或關掉看板的窗格，看板會一起停' : '先不要輸入，也不要結束或關閉任何窗格，看板可能會一起停'}。請先把看板改到別的窗格執行，${again}。`;
 for (const [what, act, why, name, again] of [
 	// The pane Herdr had for it before the kill stands for hcom's, which has none.
 	['a first switch', () => whileKilling(() => change(null, 'high'), intoOwnPane), `查到的窗格不一致（${PANE}、${OWN_PANE}），而且牽涉到看板自己的窗格`, '切換', '再切換一次'],
