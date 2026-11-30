@@ -390,24 +390,21 @@ async function endThenResume(board: Board, controller: SwitchTarget, switchId: s
 		const logError = step(board, switchId, { state: first ? 'refused' : 'stop-failed', error: reason, untracked: true });
 		return respondLogged(board, switchId, { reason, status: 409 }, logError);
 	};
-	const act = first ? firstAct(controller.id) : continueAct(controller.id);
+	const act = first ? FIRST_ACT : CONTINUE_ACT;
 	const found = await findUntracked(board, controller, agent, act);
 	if ('refuse' in found) return refused(found.refuse);
 	const own = ownLaunchArgs(controller.client, found.argv, board.config.hcomDir);
-	if ('refuse' in own) {
-		const seen = { pane: found.pane, pids: found.processes.map(({ pid }) => pid) };
-		return refused(`${own.refuse}，沒有切換；${byHand(controller.id, !first, seen)}。`);
-	}
+	if ('refuse' in own) return refused(`${own.refuse}，沒有切換；${byHand(controller.id, !first, found)}。`);
 	const args = await argsToKeep(board, controller, view, own.args);
-	if ('refuse' in args) return refused(args.refuse);
+	if ('refuse' in args) return refused(`${args.refuse}${first ? '請' : '請按「放棄切換」，再'}${args.next}。`);
 	// In the log before anything is done: a board stopped halfway knows what must be gone.
 	const ending = { shellPid: found.shellPid, processes: found.processes };
 	const logError = step(board, switchId, { state: 'stopping', error: null, untracked: true, pane: found.pane, ending, ...args });
 	if (logError) {
 		await first?.();
-		return respondLogged(board, switchId, { reason: `寫不進送出紀錄，沒有停止：${logError}`, status: 500 }, logError);
+		return respondLogged(board, switchId, { reason: `寫不進送出紀錄（${logError}），沒有切換；先不要結束它，修好後${act.again}。`, status: 500 }, logError);
 	}
-	const ended = await endUntracked(board, found, agent?.name ?? null, act, continueAct(controller.id));
+	const ended = await endUntracked(board, found, agent?.name ?? null, act, CONTINUE_ACT);
 	if (!ended.ended && ended.untouched) return refused(ended.reason);
 	const stopped = ended.ended
 		? await untilGone(board, controller, found.pane)
@@ -418,31 +415,31 @@ async function endThenResume(board: Board, controller: SwitchTarget, switchId: s
 	return resumeSwitch(board, controller, switchId, NO_CHOICE, true);
 }
 
-/** How the user switches it without the board. The board's own resume would lose its launch
- *  arguments, as hcom has none: only the running client still shows them, so one whose arguments
- *  cannot all be found is left running. A Claude's own `--settings` is in the file hcom merged it
- *  into, which its command line names. `hcom r` with arguments only previews without `--go`. */
-function byHand(id: string, open: boolean, seen?: { pane: string; pids: number[] }): string {
-	const gone = seen ? `用 ps -p ${seen.pids.join(',')} 確認它已經結束` : '確認它的程序已經結束';
+/** How the user switches a client the board found, when its arguments cannot all be told: only while
+ *  it runs are they to be seen, so it is left running unless every one is found. A Claude's own
+ *  `--settings` is in the file hcom merged it into, which its command line names. hcom lost them, so
+ *  the board's own resume would too. `hcom r` with arguments only previews without `--go`. */
+function byHand(id: string, open: boolean, { pane, processes }: { pane: string; processes: { pid: number }[] }): string {
 	const giveUp = open ? '，按「放棄切換」' : '';
 	return (
-		`請到 Herdr 找到它的窗格，趁它還在執行，用 herdr pane process-info --pane ${seen?.pane ?? '<窗格編號>'} 找齊它自己的啟動參數（hcom 加的不用；Claude 自己的 --settings 併在命令列上 --settings 指的檔案裡）；有一項找不齊就不要結束它${giveUp}。` +
-		`找齊了才在它的輸入框輸入 /exit，${gone}、也沒有別的窗格在跑這段對話，再在那個窗格執行 hcom r ${id} --go，後面加上那些參數（每個值都用引號包好）和要換的設定${giveUp}`
+		`先用 herdr pane process-info --pane ${pane} 找齊它自己的啟動參數（Claude 的 --settings 在命令列上 --settings 指的檔案裡），有一項找不齊就不要結束它${giveUp}。` +
+		`找齊了才在它的輸入框輸入 /exit，用 ps -p ${processes.map(({ pid }) => pid).join(',')} 確認它結束、也沒有別的窗格在跑這段對話，再到窗格 ${pane} 執行 hcom r ${id} --go，後面加上那些參數（值用引號包好）和新設定${giveUp}`
 	);
 }
 
-const firstAct = (id: string): Act => ({ name: '切換', again: '再切換一次', byHand: byHand(id, false), onceEnded: '再按「繼續切換」' });
-const continueAct = (id: string): Act => ({ name: '切換', again: '再按「繼續切換」', byHand: byHand(id, true), onceEnded: '再按「繼續切換」' });
+const FIRST_ACT: Act = { name: '切換', again: '再切換一次', onceEnded: '再按「繼續切換」' };
+const CONTINUE_ACT: Act = { name: '切換', again: '再按「繼續切換」', onceEnded: '再按「繼續切換」' };
 
 /** The client's own arguments as this switch gives them again: to its resume, or in place of a
  *  relaunch's, which were read from hcom and are missing there. Or why they rule the switch out. */
-async function argsToKeep(board: Board, controller: SwitchTarget, view: SwitchView, own: string[]): Promise<{ keptArgs: string[] } | { relaunchArgs: string[] } | { refuse: string }> {
+async function argsToKeep(board: Board, controller: SwitchTarget, view: SwitchView, own: string[]): Promise<{ keptArgs: string[] } | { relaunchArgs: string[] } | { refuse: string; next: string }> {
 	const codex = controller.client === 'codex';
-	if (codex && view.to.model !== null && fixedModel(own)) return { refuse: fixedModelReason(controller) };
+	if (codex && view.to.model !== null && fixedModel(own)) return { refuse: `${fixedModelReason(controller)}，沒有切換；`, next: '改成只換思考強度' };
 	if (view.relaunch) return { relaunchArgs: view.relaunch.session ? permissionRelaunchArgs(board, view, own) : own };
 	if (!codex && view.to.permission) {
 		const added = bypassArgs(own);
-		if ('refuse' in added) return { refuse: added.refuse };
+		// These are its own, read from it now: hcom has none.
+		if ('refuse' in added) return { refuse: added.refuse.replace('hcom 記著它舊的啟動參數', '它現在的啟動參數有').replace(/。$/, '；'), next: '改選別的權限模式' };
 	}
 	if (!codex) return { keptArgs: own };
 	// The resume gives its mode itself (`keepPermission`); these would beat that. Not known, they stay.
@@ -528,17 +525,24 @@ export async function continueSwitch(board: Board, controller: SwitchTarget, ope
 		return stopThenResume(board, controller, open.id, ready.agent);
 	}
 	let gone = await isGone(board, controller, open.pane);
+	let other = false;
 	if (untracked && (gone !== true || open.ending)) {
 		// `hcom stop` took it off the list, the board's or the user's own: that does not end it.
 		const herdr = await listHerdrAgents(board.config);
-		if (!herdr.ok) return respondLogged(board, open.id, { reason: `無法確認它有沒有在執行，沒有繼續切換：${herdr.reason}`, status: 409 }, null);
+		if (!herdr.ok) return respondLogged(board, open.id, { reason: `無法確認它有沒有在執行（${herdr.reason}），沒有切換；先不要結束它，稍後${CONTINUE_ACT.again}。`, status: 409 }, null);
 		if (herdr.agents.some((candidate) => candidate.sessionId === controller.id)) return endThenResume(board, controller, open.id, null);
 		// Another session in its old pane: the pane is someone else's by now, and is not touched.
-		const other = herdr.agents.some((candidate) => candidate.pane === open.pane && candidate.sessionId !== null);
+		other = herdr.agents.some((candidate) => candidate.pane === open.pane && candidate.sessionId !== null);
 		if (open.pane) gone = await endedByNow(board, controller, open.pane, open.ending, other);
 	}
 	if (gone !== true) {
-		return respondLogged(board, open.id, { reason: `無法確認前一次停止已完成，請到 Herdr 查看：${gone}`, status: 409 }, null);
+		// Without its recorded processes, another session in its old pane never lets this go on.
+		const next =
+			other && !open.ending
+				? '不要關那個窗格；確定這段對話沒有在別處執行後，按「放棄切換」，再從看板接回（原本的啟動參數已經找不到，不會保留）'
+				: '先不要結束或關閉任何窗格，到 Herdr 確認它結束後再按「繼續切換」';
+		const reason = untracked ? `無法確認它已經結束（${gone}），沒有切換；${next}。` : `無法確認前一次停止已完成，請到 Herdr 查看：${gone}`;
+		return respondLogged(board, open.id, { reason, status: 409 }, null);
 	}
 	// Ended by hand, its command line can no longer be read: what its record tells is kept.
 	const told = untracked && !open.keptArgs && !open.relaunch && isLaunchClient(controller.client) ? await readCurrent(board.config, controller.client, controller.id) : null;

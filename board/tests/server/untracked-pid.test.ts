@@ -380,7 +380,7 @@ test('繼續切換 after the client ended but its pane stayed resumes without ty
 	setHerdr({ processes: { [PANE]: { ...shellOnly[PANE], shell_pid: job.pid } }, agents: [] });
 	const background = await carryOn();
 	expect(background.status).toBe(409);
-	expect(background.body.reason).toContain('背景');
+	expect(background.body.reason).toBe('無法確認它已經結束（原本的窗格裡還有 client 的程序（可能在背景）），沒有切換；先不要結束或關閉任何窗格，到 Herdr 確認它結束後再按「繼續切換」。');
 	expect(resumes()).toEqual([]);
 
 	// One whose launcher ended is not under the shell any more: told by the pane it was started in.
@@ -443,7 +443,9 @@ test('繼續切換 when another session runs in its old pane needs its recorded 
 	oldFailure();
 	const old = await carryOn();
 	expect(old.status).toBe(409);
-	expect(old.body.reason).toContain('「放棄切換」');
+	expect(old.body.reason).toBe(
+		'無法確認它已經結束（原本的窗格現在跑的是另一段對話，看板也沒有記下它的舊程序），沒有切換；不要關那個窗格；確定這段對話沒有在別處執行後，按「放棄切換」，再從看板接回（原本的啟動參數已經找不到，不會保留）。'
+	);
 	// Recorded, and still running.
 	writeSwitch({ ...oldEntry(), state: 'stop-unknown', untracked: true, ending, keptArgs: ['--model', 'x'] });
 	expect((await carryOn()).status).toBe(409);
@@ -679,6 +681,121 @@ test('no tracked PID and something changed right before hcom stop: a switch and 
 	}
 }, 30_000);
 
+const unsurePlace: Next = (again) => `先不要結束或關閉任何窗格；稍後${again}，還是一樣就到 Herdr 比對對話內容，分不出來就都留著`;
+const twoPlaces: Next = (again) => `先不要輸入，也不要結束或關閉任何一個；稍後${again}，還是一樣就到 Herdr 比對對話內容，分不出來就都留著`;
+const other = { agent_session: { kind: 'id', value: 'other' } };
+const PLACES: [string, () => void, string, Next][] = [
+	['two panes have the session', () => setHerdr({ agents: [herdrAgent(), herdrAgent({ pane_id: 'wA:p9', tab_id: 'wA:t9' })] }), `Herdr 有 2 個窗格在跑這段對話（${PANE}、wA:p9）`, twoPlaces],
+	['Herdr has another agent in its pane', () => setHerdr({ agents: [herdrAgent(), herdrAgent(other)] }), `Herdr 說這段對話在窗格 ${PANE}，但那裡還有別的 Agent`, unsurePlace],
+	[
+		'hcom has another session in its pane',
+		() => setHcom({ agents: [untracked(), { name: 'kasu', session_id: 'other', status: 'listening', launch_context: { pane_id: PANE } }] }),
+		`Herdr 說這段對話在窗格 ${PANE}，但那裡還有別的 Agent`,
+		unsurePlace
+	],
+	[
+		'its pane runs no such client',
+		() => setHerdr({ processes: { [PANE]: { pane_id: PANE, shell_pid: SHELL, foreground_process_group_id: 7, foreground_processes: [{ pid: 7, name: 'vim', argv: ['vim'] }] } } }),
+		`Herdr 說這段對話在窗格 ${PANE}，但那裡找不到它的程序`,
+		unsurePlace
+	]
+];
+for (const [what, arrange, why, next] of PLACES) {
+	test(`no tracked PID and ${what}: each action names the panes it knows, none as the one, and has nothing ended or closed`, async () => {
+		await claude();
+		arrange();
+		await eachRefusesWith(why, next);
+		harmless(why + next('再關閉一次'));
+	}, 30_000);
+}
+
+test('no tracked PID and where it runs changes while hcom kill refuses: each action has nothing ended or closed', async () => {
+	const acts = [
+		[() => change(null, 'high'), '切換', '再切換一次'],
+		[() => (oldFailure(), carryOn()), '切換', '再按「繼續切換」'],
+		[close, '關閉', '再關閉一次']
+	] as const;
+	for (const [arrange, why, whyMoved, next] of [
+		[() => setHerdr({ agents: [] }), 'Herdr 的清單上沒有這段對話，找不到它的窗格', null, unsurePlace],
+		[() => setHerdr({ agents: [herdrAgent({ agent: 'codex' })] }), `Herdr 說這段對話在窗格 ${PANE}，但那裡跑的是 codex`, null, unsurePlace],
+		[() => setHerdr({ processes: {} }), null, null, retry]
+	] as [() => void, string | null, null, Next][]) {
+		for (const [act, name, again] of acts) {
+			await claude();
+			rmSync(join(fixture.dir, 'hcom-calls.jsonl'), { force: true });
+			const { status, body } = await whileKilling<{ status: number; body: { reason: string | null } }>(act, arrange);
+			expect(status).toBe(409);
+			if (why !== null) expect(body.reason).toBe(`${why}，沒有${name}；${next(again)}。`);
+			else expect(body.reason).toEndWith(`，沒有${name}；${next(again)}。`);
+			expect(whyMoved).toBeNull();
+			harmless(body.reason!);
+			expect(exits()).toEqual([]);
+			expect(alive(running.client)).toBe(true);
+			rmSync(join(fixture.dir, 'board-state', 'sent-log.jsonl'), { force: true });
+		}
+	}
+}, 60_000);
+
+test('no tracked PID, off hcom by then, and where it runs or its state is not as it was: the reason says what to do and no more than is known', async () => {
+	const off = '它已經離開 hcom，收不到別的 Agent 的訊息。';
+	const moved = () => setHerdr({ agents: [herdrAgent({ pane_id: 'wA:p9' })] });
+	for (const [arrange, why, next] of [
+		[moved, `查到的窗格剛剛變了（${PANE}、wA:p9）`, unsurePlace],
+		[PLACES[0][1], PLACES[0][2], twoPlaces],
+		[atStatus('blocked'), '它停在需要核准的確認畫面', decide],
+		[atScreen(dialogScreen), '畫面正在顯示選項（確認視窗或選單）', decide]
+	] as [() => void, string, Next][]) {
+		for (const [act, name, again] of [[() => change(null, 'high'), '切換', '再按「繼續切換」'], [close, '關閉', '再關閉一次']] as const) {
+			await claude();
+			rmSync(join(fixture.dir, 'hcom-calls.jsonl'), { force: true });
+			setHcom({ stop: { sleepMs: 1_500 } });
+			const acting: Promise<{ status: number; body: { reason: string | null } }> = act();
+			await until(() => hcomCalls().some((call) => call[0] === 'stop'), 5_000, 'hcom stop');
+			arrange();
+			const { status, body } = await acting;
+			expect(status).toBe(502);
+			expect(body.reason).toBe(`${why}，沒有${name}；${next(again)}。${off}`);
+			harmless(body.reason!);
+			expect(exits()).toEqual([]);
+			expect(alive(running.client)).toBe(true);
+			rmSync(join(fixture.dir, 'board-state', 'sent-log.jsonl'), { force: true });
+			rmSync(join(fixture.dir, 'hcom-paused'), { recursive: true, force: true });
+		}
+	}
+}, 90_000);
+
+test('a close whose client did not end, or left something else in its pane, says when that pane may be closed', async () => {
+	const ending = `請到 Herdr 看窗格 ${PANE}，確定它結束後，裡面沒有別的程式才把它關掉，有就留著。`;
+	await claude();
+	setHerdr({ exitOnPrompt: {} });
+	const { status, body } = await close();
+	expect(status).toBe(502);
+	expect(body.reason).toEndWith(`它的程序還在，沒有啟動新程序；${ending}`);
+	expect(panes()).toContain(PANE);
+}, 40_000);
+
+test('a model Codex was started with, and bypass its own arguments rule out, say what to choose instead, also on 繼續切換', async () => {
+	await agent('codex', ['resume', SESSION, '--model', 'gpt-6.1-terra', ...CODEX_TAIL]);
+	const fixed = '只能改思考強度，沒有切換；';
+	expect((await change('gpt-6.1-sol', null)).body.reason).toEndWith(`${fixed}請改成只換思考強度。`);
+	writeSwitch({ ...oldEntry(), client: 'codex', to: { model: 'gpt-6.1-sol', effort: null } });
+	expect((await carryOn()).body.reason).toEndWith(`${fixed}請按「放棄切換」，再改成只換思考強度。`);
+	expect(alive(running.client)).toBe(true);
+	rmSync(join(fixture.dir, 'board-state', 'sent-log.jsonl'));
+	rmSync(join(fixture.dir, 'hcom-calls.jsonl'));
+
+	await claude(['--restricted']);
+	// Its screen never reaches bypass permissions: a whole round of Shift+Tab leads to the restart.
+	setHerdr({ screens: { [PANE]: [claudeScreen(), claudeScreen().replace('⏸ manual mode', '⏵⏵ auto mode')] } });
+	const first = await post<SwitchResponse>('/api/agents/permission', { mode: 'bypassPermissions' });
+	const told = '它現在的啟動參數有 --restricted，Claude 在這個模式下不允許 bypass permissions，沒有重新啟動；';
+	expect(first.body.reason).toBe(`${told}請改選別的權限模式。`);
+	writeSwitch({ ...oldEntry(), to: { model: null, effort: null, permission: 'bypassPermissions' } });
+	expect((await carryOn()).body.reason).toBe(`${told}請按「放棄切換」，再改選別的權限模式。`);
+	expect(alive(running.client)).toBe(true);
+	expect(exits()).toEqual([]);
+}, 30_000);
+
 const REFUSALS: [string, () => void, string][] = [
 	['it works, by Herdr', () => setHerdr({ agents: [herdrAgent({ agent_status: 'working' })] }), '正在工作'],
 	['it waits at a confirmation, by Herdr', () => setHerdr({ agents: [herdrAgent({ agent_status: 'blocked' })] }), '確認畫面'],
@@ -710,6 +827,18 @@ for (const [what, arrange, why] of REFUSALS) {
 		expectUntouched(closed.body.reason);
 	}, 20_000);
 }
+
+test('arguments that cannot be told: a switch and 繼續切換 give the steps only for the pane and processes they found, and first not to end it', async () => {
+	await agent('claude', ['--model', 'claude-sonnet-5-5']);
+	const steps = (giveUp: string) =>
+		`沒有切換；先用 herdr pane process-info --pane ${PANE} 找齊它自己的啟動參數（Claude 的 --settings 在命令列上 --settings 指的檔案裡），有一項找不齊就不要結束它${giveUp}。` +
+		`找齊了才在它的輸入框輸入 /exit，用 ps -p ${running.client} 確認它結束、也沒有別的窗格在跑這段對話，再到窗格 ${PANE} 執行 hcom r ${SESSION} --go，後面加上那些參數（值用引號包好）和新設定${giveUp}。`;
+	expect((await change(null, 'high')).body.reason).toEndWith(`，${steps('')}`);
+	oldFailure();
+	expect((await carryOn()).body.reason).toEndWith(`，${steps('，按「放棄切換」')}`);
+	expect(alive(running.client)).toBe(true);
+	expect(exits()).toEqual([]);
+}, 20_000);
 
 test('a switch whose running arguments cannot be told from hcom\'s own changes nothing', async () => {
 	await agent('claude', ['--model', 'claude-sonnet-5-5']);
@@ -843,13 +972,13 @@ const IN_OWN = '它在看板自己所在的窗格裡';
 const ownReason = (why: string, name: string, again: string) => `${why}，沒有${name}；不要結束它或關掉看板的窗格，看板會一起停。請先把看板改到別的窗格執行，${again}。`;
 for (const [what, act, why, name, again] of [
 	// The pane Herdr had for it before the kill stands for hcom's, which has none.
-	['a first switch', () => whileKilling(() => change(null, 'high'), intoOwnPane), 'hcom 和 Herdr 說的窗格不一樣，而且牽涉到看板自己的窗格', '切換', '再切換一次'],
+	['a first switch', () => whileKilling(() => change(null, 'high'), intoOwnPane), `查到的窗格不一致（${PANE}、${OWN_PANE}），而且牽涉到看板自己的窗格`, '切換', '再切換一次'],
 	['繼續切換', () => (oldFailure(), setHcom({ agents: [] }), intoOwnPane(), carryOn()), IN_OWN, '切換', '再按「繼續切換」'],
 	['a close', () => whileKilling(close, intoOwnPane), IN_OWN, '關閉', '再關閉一次'],
 	[
 		'a close with a second pane for the session',
 		() => whileKilling(close, () => setHerdr({ agents: [herdrAgent(), herdrAgent({ pane_id: OWN_PANE })], panes: [plainPane(PANE), plainPane(OWN_PANE)] })),
-		'Herdr 有 2 個窗格在跑這段對話，而且牽涉到看板自己的窗格',
+		`Herdr 有 2 個窗格在跑這段對話（${PANE}、${OWN_PANE}），而且牽涉到看板自己的窗格`,
 		'關閉',
 		'再關閉一次'
 	]
@@ -875,7 +1004,7 @@ test('an agent that moves into the board\'s own pane once it is off hcom: the re
 		intoOwnPane();
 		const { status, body } = await acting;
 		expect(status).toBe(502);
-		expect(body.reason).toStartWith(ownReason('它換到另一個窗格了，而且牽涉到看板自己的窗格', name, again));
+		expect(body.reason).toStartWith(ownReason(`查到的窗格剛剛變了（${PANE}、${OWN_PANE}），而且牽涉到看板自己的窗格`, name, again));
 		expect(alive(running.client)).toBe(true);
 		expect(exits()).toEqual([]);
 		expect(herdrActs().filter((call) => call[1] === 'close' && call[2] === OWN_PANE)).toEqual([]);

@@ -38,7 +38,7 @@ export const AGENT_GONE_REASON = '這個 Agent 已不在 Herdr 的清單上，�
 const EVENT_WAIT_PAUSE_REASON = '它有等待中的事件任務，暫停會蓋掉等待紀錄，沒有暫停通訊。';
 
 /** Closing, as the reasons of ending one hcom has no PID for name it. */
-const CLOSE_ACT: Act = { name: '關閉', again: '再關閉一次', byHand: '請到 Herdr 在它的輸入框輸入 /exit 結束它，再關掉它的窗格', onceEnded: '把那個窗格關掉' };
+const CLOSE_ACT: Act = { name: '關閉', again: '再關閉一次', onceEnded: '，裡面沒有別的程式才把它關掉，有就留著' };
 
 /** How many times, and how far apart, the board looks for a closed agent's pane to be gone. */
 const CLOSE_CHECKS = 5;
@@ -276,7 +276,7 @@ export function closeAgent(board: Board, agentId: string) {
 					};
 					const found = await findUntracked(board, { id: agentId, client: agent.client }, listed, CLOSE_ACT);
 					if ('refuse' in found) return refused(found.refuse);
-					if (found.pane !== pane) return refused(`它換到另一個窗格了，沒有關閉；請${CLOSE_ACT.again}。`);
+					if (found.pane !== pane) return refused(`查到的窗格剛剛變了（${pane}、${found.pane}），沒有關閉；先不要結束或關閉任何窗格，重新整理後${CLOSE_ACT.again}。`);
 					const ended = await endUntracked(board, found, listed?.name ?? null, CLOSE_ACT, CLOSE_ACT);
 					if (ended.ended) return null;
 					return ended.untouched ? refused(ended.reason) : { route: listed ? 'hcom' : 'herdr', reason: ended.reason + cmdTabNote };
