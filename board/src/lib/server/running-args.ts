@@ -103,8 +103,9 @@ function afterProgram(client: string, argv: string[]): string[] | null {
 	return at < 0 ? null : argv.slice(at + 1);
 }
 
-/** The permission rules hcom adds to a Claude by itself, all of them (its `auto_approve` setting):
- *  given back, they would stay after that is turned off. */
+/** The permission rules seen in one settings file hcom 0.7.31 wrote with its `auto_approve` on, for a
+ *  Claude given none (`tests/fixtures/hcom-claude-settings.json`). Another version may have others,
+ *  which is refused. Given back, they would stay after `auto_approve` is turned off. */
 export const HCOM_RULES = new Set([
 	...['send:*', 'start:*', 'help:*', '--help', '-h', 'list:*', 'events:*', 'listen:*', 'relay:*', 'config:*', 'transcript:*', 'archive:*', 'bundle:*']
 		.concat('status:*', 'term:*', 'hooks:*', '--version', '-v', '--new-terminal')

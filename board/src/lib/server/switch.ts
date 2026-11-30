@@ -390,13 +390,13 @@ async function endThenResume(board: Board, controller: SwitchTarget, switchId: s
 		const logError = step(board, switchId, { state: first ? 'refused' : 'stop-failed', error: reason, untracked: true });
 		return respondLogged(board, switchId, { reason, status: 409 }, logError);
 	};
-	const found = await findUntracked(board, controller, agent, first ? FIRST_ACT : CONTINUE_ACT);
+	const act = first ? firstAct(controller.id) : continueAct(controller.id);
+	const found = await findUntracked(board, controller, agent, act);
 	if ('refuse' in found) return refused(found.refuse);
 	const own = ownLaunchArgs(controller.client, found.argv, board.config.hcomDir);
 	if ('refuse' in own) {
-		// The board's own resume would lose them too: the user gives them again.
-		const then = first ? '' : '，再按「放棄切換」';
-		return refused(`${own.refuse}，沒有切換；請到 Herdr 在它的輸入框輸入 /exit 結束它，再在那個窗格執行 hcom r ${controller.id}，後面加上它原本的啟動參數和要換的設定${then}。`);
+		const seen = { pane: found.pane, pids: found.processes.map(({ pid }) => pid) };
+		return refused(`${own.refuse}，沒有切換；${byHand(controller.id, !first, seen)}。`);
 	}
 	const args = await argsToKeep(board, controller, view, own.args);
 	if ('refuse' in args) return refused(args.refuse);
@@ -407,7 +407,7 @@ async function endThenResume(board: Board, controller: SwitchTarget, switchId: s
 		await first?.();
 		return respondLogged(board, switchId, { reason: `寫不進送出紀錄，沒有停止：${logError}`, status: 500 }, logError);
 	}
-	const ended = await endUntracked(board, found, agent?.name ?? null, first ? FIRST_ACT : CONTINUE_ACT, CONTINUE_ACT);
+	const ended = await endUntracked(board, found, agent?.name ?? null, act, continueAct(controller.id));
 	if (!ended.ended && ended.untouched) return refused(ended.reason);
 	const stopped = ended.ended
 		? await untilGone(board, controller, found.pane)
@@ -418,8 +418,19 @@ async function endThenResume(board: Board, controller: SwitchTarget, switchId: s
 	return resumeSwitch(board, controller, switchId, NO_CHOICE, true);
 }
 
-const FIRST_ACT: Act = { name: '切換', again: '再切換一次', byHand: '請到 Herdr 在它的輸入框輸入 /exit 結束它，再從看板接回', onceEnded: '再按「繼續切換」' };
-const CONTINUE_ACT: Act = { name: '切換', again: '再按「繼續切換」', byHand: '請到 Herdr 在它的輸入框輸入 /exit 結束它，等 Herdr 不再列出它，再按「繼續切換」', onceEnded: '再按「繼續切換」' };
+/** How the user switches it without the board. The board's own resume would lose its launch
+ *  arguments, as hcom has none: only the running client still shows them, but for a `--settings`
+ *  hcom took into its own file. `hcom r` with arguments only previews without `--go`. */
+function byHand(id: string, open: boolean, seen?: { pane: string; pids: number[] }): string {
+	const gone = seen ? `用 ps -p ${seen.pids.join(',')} 確認它已經結束` : '確認它的程序已經結束';
+	return (
+		`請到 Herdr 找到它的窗格，趁它還在執行，先用 herdr pane process-info --pane ${seen?.pane ?? '<窗格編號>'} 記下啟動參數（hcom 加的不用；可能找不回全部，例如原本的 --settings），` +
+		`再在它的輸入框輸入 /exit，${gone}、也沒有別的窗格在跑這段對話，才在那個窗格執行 hcom r ${id} --go，後面加上那些參數和要換的設定${open ? '，再按「放棄切換」' : ''}`
+	);
+}
+
+const firstAct = (id: string): Act => ({ name: '切換', again: '再切換一次', byHand: byHand(id, false), onceEnded: '再按「繼續切換」' });
+const continueAct = (id: string): Act => ({ name: '切換', again: '再按「繼續切換」', byHand: byHand(id, true), onceEnded: '再按「繼續切換」' });
 
 /** The client's own arguments as this switch gives them again: to its resume, or in place of a
  *  relaunch's, which were read from hcom and are missing there. Or why they rule the switch out. */

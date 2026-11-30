@@ -332,7 +332,7 @@ export async function endUntracked(board: Board, found: UntrackedClient, name: s
 export async function endedByNow(board: Board, target: { id: string; client: string }, pane: string, ending: Ending | undefined, other: boolean): Promise<true | string> {
 	if (ending?.processes.some(stillRuns)) return '它的舊程序還在執行';
 	if (ending && other) return true;
-	if (other) return '原本的窗格現在跑的是另一段對話，看板也沒有記下它的舊程序，無法確認它已經結束；確定這段對話沒有在別處執行後，按「放棄切換」，再從看板接回';
+	if (other) return '原本的窗格現在跑的是另一段對話，看板也沒有記下它的舊程序，無法確認它已經結束；確定這段對話沒有在別處執行後，按「放棄切換」，再從看板接回（原本的啟動參數已經找不到，不會保留）';
 	const info = await paneProcess(board.config, pane);
 	if ('reason' in info) return info.missing ? true : info.reason;
 	if (!ending) {

@@ -11,7 +11,6 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
 import type { SwitchResponse } from '../../src/lib/board/models.ts';
-import { HCOM_RULES } from '../../src/lib/server/running-args.ts';
 import { startFixture, until, type Fixture } from '../harness.ts';
 
 let fixture: Fixture;
@@ -83,6 +82,8 @@ const recorded = (real: string[], hcomDir: string, by: (words: string[]) => stri
 	by(real.slice(real.indexOf('/usr/bin/codex') + 1).map((word) => word.replaceAll('/hcom-dir', hcomDir)));
 const alive = (pid: number) => existsSync(`/proc/${pid}`) && !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'));
 
+/** The settings file hcom writes for an ordinary Claude, as recorded (see its `about`). */
+const { settings: recordedSettings } = JSON.parse(readFileSync(join(import.meta.dir, '../fixtures/hcom-claude-settings.json'), 'utf8')) as { settings: { permissions: { allow: string[] } } };
 /** What hcom adds after a Claude's own arguments; `merged` is a `--settings` value it took in. */
 function claudeTail(merged: object = {}) {
 	mkdirSync(join(integrations(), 'claude', 'abc'), { recursive: true });
@@ -90,13 +91,12 @@ function claudeTail(merged: object = {}) {
 	writeFileSync(
 		settings,
 		JSON.stringify({
-			env: { HCOM_PROCESS_ID: 'some-process', CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '0' },
-			hooks: { Stop: [{ hooks: [{ type: 'command', command: 'hcom', args: ['poll'] }] }] },
+			...recordedSettings,
 			...merged,
 			// hcom's own rules with its usual settings (`auto_approve`), next to the agent's.
 			permissions: {
 				...(merged as { permissions?: object }).permissions,
-				allow: [...((merged as { permissions?: { allow?: string[] } }).permissions?.allow ?? []), ...HCOM_RULES]
+				allow: [...((merged as { permissions?: { allow?: string[] } }).permissions?.allow ?? []), ...recordedSettings.permissions.allow]
 			}
 		})
 	);
@@ -507,7 +507,12 @@ test('a form of hcom\'s own part that a newer hcom changed is refused before any
 		const { status, body } = await change(null, 'high');
 		expect(status).toBe(409);
 		expect(body.reason).toContain(`hcom r ${SESSION}`);
-		expect(body.reason).toContain('原本的啟動參數');
+		// What to write down while it still runs, what may be missing, and to see it gone before the resume.
+		expect(body.reason).toContain(`herdr pane process-info --pane ${PANE} `);
+		expect(body.reason).toContain('可能找不回全部');
+		expect(body.reason!.indexOf(`ps -p ${running.client} `)).toBeGreaterThan(body.reason!.indexOf('/exit'));
+		// Without `--go`, hcom only previews a resume with arguments.
+		expect(body.reason!.indexOf(`hcom r ${SESSION} --go`)).toBeGreaterThan(body.reason!.indexOf(`ps -p ${running.client} `));
 		expectUntouched(body.reason);
 		rmSync(join(fixture.dir, 'hcom-calls.jsonl'));
 	}
@@ -588,6 +593,8 @@ for (const [what, arrange, why] of REFUSALS) {
 		const switched = await change(null, 'high');
 		expect(switched.status).toBe(409);
 		expect(switched.body.reason).toContain(why);
+		// Never the board's own resume, which would lose the launch arguments.
+		expect(switched.body.reason).not.toContain('從看板接回');
 		// Over, not left unfinished: nothing is blocked by it.
 		expect(switched.body.entry).toMatchObject({ state: 'refused', open: false });
 		expectUntouched(switched.body.reason);

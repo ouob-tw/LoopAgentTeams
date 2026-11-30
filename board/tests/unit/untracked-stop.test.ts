@@ -79,8 +79,10 @@ describe('ownLaunchArgs', () => {
 		});
 	});
 	test("leaves out the permission rules hcom adds by itself, and keeps the agent's", () => {
-		const rules = [...HCOM_RULES];
-		expect(rules).toHaveLength(41);
+		const { settings: recorded } = JSON.parse(readFileSync(join(import.meta.dir, '../fixtures/hcom-claude-settings.json'), 'utf8'));
+		const rules: string[] = recorded.permissions.allow;
+		expect(new Set(rules)).toEqual(HCOM_RULES);
+		expect(claude('--model', 'x', ...tail(recorded))).toEqual({ args: ['--model', 'x'] });
 		const settings = (permissions: object) => ({ ...hcomOwn, permissions });
 		expect(claude('--model', 'x', ...tail(settings({ allow: rules })))).toEqual({ args: ['--model', 'x'] });
 		expect(claude(...tail(settings({ allow: ['Read', ...rules], deny: ['Bash(rm:*)'] })))).toEqual({ args: ['--settings', '{"permissions":{"deny":["Bash(rm:*)"],"allow":["Read"]}}'] });
