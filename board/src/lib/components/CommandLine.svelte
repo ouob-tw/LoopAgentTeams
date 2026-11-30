@@ -707,6 +707,18 @@
 	.cmd.direct .tray-slot {
 		display: none;
 	}
+	/* While the stop shows, the send button's place beside it stays, empty, so the stop does not move
+	   under a press meant for it. A press there reaches the box. */
+	.cmd.direct .box :global(.stop + .send) {
+		display: inline-flex;
+		visibility: hidden;
+	}
+	.cmd.direct .send-slot {
+		pointer-events: none;
+	}
+	.cmd.direct .stop {
+		pointer-events: auto;
+	}
 	/* Only a phone puts the line away behind a floating button. */
 	.hide,
 	.reopen {

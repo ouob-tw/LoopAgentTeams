@@ -848,6 +848,15 @@ test('a drag that starts on the switch never presses it, off or on: a flick left
 		await tab.until(at('.bar-pane'), 'the command line again');
 		expect(await isOn()).toBe(on);
 	}
+	// The model and effort lies at the same edge, and has the same limit.
+	await toggle();
+	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
+	const model = await tab.eval<{ x: number; y: number }>(`(() => { const r = document.querySelector('.pill-slot').getBoundingClientRect(); return { x: r.left + 22, y: r.y + r.height / 2 }; })()`);
+	await tab.swipe(model.x, model.y, -26, { ms: 600 });
+	await sleep(300);
+	await tab.until(at('.bar-pane'), 'the command line still');
+	await tab.swipe(model.x, model.y, -26, { ms: 40 });
+	await tab.until(at('.keys-pane'), 'the keys');
 	await expectCalls([]);
 }, TEST_MS);
 
@@ -920,6 +929,15 @@ const characters = () =>
 		return (box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) / parseFloat(style.fontSize);
 	})()`);
 const STOP = '.dock [data-action="interrupt"]';
+const placeOf = (selector: string) => tab.eval<Place>(`(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; })()`);
+/** Says what the page's agent is doing, and waits until its page shows or drops the stop. */
+async function agentIs(now: 'idle' | 'working') {
+	status = now;
+	setHerdr();
+	await fixture.refresh(cookie);
+	await tab.until(`!!document.querySelector('${STOP}') === ${now === 'working'}`, now === 'working' ? 'the stop' : 'no stop');
+	await drawn();
+}
 const stopReached = () => tab.eval<boolean>(`(() => { const stop = document.querySelector('${STOP}'), r = stop.getBoundingClientRect(); return stop.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })()`);
 
 for (const [width, height] of [[360, 780], [390, 844]] as const) {
@@ -950,16 +968,42 @@ for (const [width, height] of [[360, 780], [390, 844]] as const) {
 				expect(await tab.eval(`(() => { const box = document.querySelector('.dock .message-box textarea'); return box.scrollHeight > box.clientHeight; })()`)).toBe(true);
 				await tab.eval(`document.querySelector('.dock .message-box textarea').select()`);
 				await tab.eval(`document.execCommand('delete')`);
+				// A draft to send, so that a press on the send button would send it.
+				await insert('草稿');
+				await drawn();
+				const stopAt = await placeOf(STOP);
+				const sendAt = await placeOf('.dock .send:not(.stop)');
 				await turnOn();
 				await drawn();
+				expect(await placeOf(STOP)).toEqual(stopAt);
 				expect(await stopReached()).toBe(true);
 				await shot(`stop-${width}-${size}-2-on`);
+				// Where the send button was there is only the box: a press gives it the focus, no more.
+				expect(
+					await tab.eval(`(() => {
+						const at = ${JSON.stringify(sendAt)}, found = new Set();
+						for (let x = 2; x < at.width; x += 4) for (let y = 2; y < at.height; y += 4) found.add(document.elementFromPoint(at.left + x, at.top + y)?.className.split(' ')[0]);
+						return [...found];
+					})()`)
+				).toEqual(['direct-box']);
+				expect(await tab.eval(`(() => { const send = document.querySelector('.dock .send:not(.stop)'); send.focus(); return document.activeElement === send; })()`)).toBe(false);
+				await tab.eval(`document.activeElement.blur()`);
+				for (const type of ['mousePressed', 'mouseReleased']) await tab.send('Input.dispatchMouseEvent', { type, x: sendAt.left + sendAt.width / 2, y: sendAt.top + sendAt.height / 2, button: 'left', clickCount: 1 });
+				expect(await focused()).toBe(true);
+				expect(await isOn()).toBe(true);
+				expect(await draft()).toBe('草稿');
+				await expectCalls([]);
 				setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: 'refused' } } });
 				await insert('x');
 				await paused();
 				await drawn();
+				expect(await placeOf(STOP)).toEqual(stopAt);
 				expect(await stopReached()).toBe(true);
 				await shot(`stop-${width}-${size}-3-paused`);
+				await toggle();
+				await tab.until(`!document.querySelector('.direct-box')`, 'it off');
+				await drawn();
+				expect(await placeOf(STOP)).toEqual(stopAt);
 			} finally {
 				status = 'idle';
 				setHerdr();
@@ -968,6 +1012,54 @@ for (const [width, height] of [[360, 780], [390, 844]] as const) {
 		}, TEST_MS);
 	}
 }
+
+test('the stop appears and goes while text is being composed in 直打: the text, the caret and the composition stay, and what is chosen goes once', async () => {
+	await visit();
+	try {
+		await turnOn();
+		await tab.eval(`(() => { window.ended = 0; document.querySelector('.direct-box').addEventListener('compositionend', () => window.ended++); })()`);
+		await compose('ㄋㄧˇ');
+		const now = () => tab.eval(`(() => { const box = document.querySelector('.direct-box'); return [box.value, box.selectionStart, box.selectionEnd, box.classList.contains('composing'), document.activeElement === box, window.ended]; })()`);
+		const before = await now();
+		expect(before).toEqual(['ㄋㄧˇ', 3, 3, true, true, 0]);
+		await agentIs('working');
+		expect(await now()).toEqual(before);
+		await agentIs('idle');
+		expect(await now()).toEqual(before);
+		await agentIs('working');
+		await insert('你');
+		await expectCalls([text('你')]);
+		expect(await value()).toBe('');
+	} finally {
+		status = 'idle';
+		setHerdr();
+		await fixture.refresh(cookie);
+	}
+}, TEST_MS);
+
+test('the stop appears and goes in 直打 where it does with it off, and moves nothing else but the width of the box', async () => {
+	await visit();
+	try {
+		await agentIs('working');
+		const off = await placeOf(STOP);
+		await agentIs('idle');
+		await turnOn();
+		await drawn();
+		const others = async () => [await switchAt(), await row()];
+		const idle = await others();
+		await agentIs('working');
+		expect(await placeOf(STOP)).toEqual(off);
+		expect(await others()).toEqual(idle);
+		await agentIs('idle');
+		expect(await others()).toEqual(idle);
+		// No stop, no empty place.
+		expect(await tab.eval(`getComputedStyle(document.querySelector('.dock .send:not(.stop)')).display`)).toBe('none');
+	} finally {
+		status = 'idle';
+		setHerdr();
+		await fixture.refresh(cookie);
+	}
+}, TEST_MS);
 
 test('360 wide, the largest text: how many characters the box shows beside each set of buttons, with the switch there', async () => {
 	// A controller whose round is over: a line to it is a wake, and the stop stays the open agent's.
