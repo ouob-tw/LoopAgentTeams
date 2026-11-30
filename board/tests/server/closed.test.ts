@@ -508,6 +508,33 @@ for (const { action, overrides, kept } of ACTIONS) {
 			await s.cleanup();
 		}
 	}, 30_000);
+
+	test(`${action}: a controller a read finds closed while the bindings are listed again is refused`, async () => {
+		const s = await heldRequests(overrides());
+		try {
+			const first = s.hold('first', [s.orin]);
+			const request = s[action]();
+			await first.taken(request);
+			// The read begun for the request lists it as running and bound, so the bindings are listed again.
+			s.board.setHcom({ agents: running(s.orin) });
+			const confirming = s.hold('confirming', [s.orin]);
+			first.release();
+			await confirming.taken(request);
+			const again = s.hold('again', [s.orin]);
+			confirming.release();
+			await again.taken(request);
+			// That list has the binding; a read that ends before it does finds its client gone.
+			s.board.list([s.orin]);
+			s.board.setHcom({ agents: [] });
+			expect(named(await s.refresh(), 'orin')).toMatchObject({ status: 'closed', running: false });
+			again.release();
+
+			const refused = await request;
+			expect({ ...refused, ...s.outcome() }).toMatchObject({ ...REFUSED, ...kept });
+		} finally {
+			await s.cleanup();
+		}
+	}, 30_000);
 }
 
 test('an answer to a controller the last read saw running lists the bindings once and starts no read before the helper is asked', async () => {
