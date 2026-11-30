@@ -1,8 +1,8 @@
 <script lang="ts">
 	// 「我說過的話」: what the user said in the whole conversation, newest first. It never shows on
 	// its own: a mouse over the upright bar at the window's right edge (a dot on it for each thing said, 44 to
-	// 110px tall), or a tap on it, brings it up
-	// flush right beside the bar, over nothing but the page; it goes away when the mouse leaves it,
+	// 110px tall), or a finger's press on it, brings it up
+	// flush right beside the bar's handle, over nothing but the page; it goes away when the mouse leaves it,
 	// or on a pick or a touch outside. The grip at the right end of the list's title row drags the bar
 	// and the list together up and down the edge, from the moment it is pressed, the list hanging from where
 	// it is and staying
@@ -194,8 +194,8 @@
 	});
 	$effect(() => () => void reads++);
 
-	// Where the mouse opened the list, until it moves: a row that lies under it there (the bar moves
-	// left when a scrollbar is first seen) is one the user did not choose (#754).
+	// Where the mouse opened the list, until it moves: a row that comes to lie under it there (the bar gets
+	// shorter when it was drawn for more messages than there are) is one the user did not choose (#754).
 	let still: { x: number; y: number } | null = null;
 	/** The latest press on a row was the mouse's, still where it opened the list: it picks and focuses nothing. */
 	let unchosen = false;
@@ -234,18 +234,33 @@
 		if (event.clientX < box.left - MARGIN || event.clientY < box.top - MARGIN || event.clientY > box.bottom + MARGIN) open = false;
 	}
 	function touched(event: TouchEvent) {
+		// A finger elsewhere does not undo what one on the bar just did.
+		if ([...event.touches].some((touch) => touch.target === bar)) return;
 		if (open && !aside?.contains(event.target as Node) && !(event.target as Element).closest?.('.bar')) open = false;
 	}
 
-	// The bar: the mouse over it opens the list. A finger or a pen toggles the list the moment it is down,
-	// whenever the browser gives the press to the bar: where exactly it is, how far it moves, how long it
-	// stays and whether it is cancelled do not matter, as the user asked (no protection against accidental
-	// touches, ouob-tw/LoopAgentTeams-work#789). Nothing more comes of that press: its touchstart is
-	// cancelled, so the browser sends no click (one landed on a row and picked it, #747), selects no text,
-	// brings up no menu and draws no highlight.
+	function toggle() {
+		measure();
+		still = null;
+		open = !open;
+	}
+	// The bar: the mouse over it opens the list. A finger toggles the list the moment it is down, whenever
+	// the browser gives the press to the bar: where exactly it is, how far it moves, how long it stays and
+	// whether it is cancelled do not matter, as the user asked (no protection against accidental touches,
+	// ouob-tw/LoopAgentTeams-work#789). Nothing more comes of that press: its touchstart is cancelled, so
+	// the browser sends no click (one landed on a row and picked it, #747), selects no text, brings up no
+	// menu and draws no highlight.
+	function fingerDown(event: TouchEvent) {
+		event.preventDefault();
+		// A wide contact can be two touch points: one press, so only the first on the bar toggles. The
+		// browser's lists tell, so nothing of ours can be left over. Those that began just now are in
+		// `changedTouches`, with the ones elsewhere on the screen.
+		const begun = [...event.changedTouches].map((touch) => touch.identifier);
+		if ([...event.targetTouches].every((touch) => begun.includes(touch.identifier))) toggle();
+	}
 	$effect(() => {
 		// Not `ontouchstart`, which Svelte makes passive: it could not be cancelled.
-		if (bar) return on(bar, 'touchstart', (event) => event.preventDefault(), { passive: false });
+		if (bar) return on(bar, 'touchstart', fingerDown, { passive: false });
 	});
 	let press: { x: number; y: number; wasOpen: boolean } | null = null;
 	function enter(event: PointerEvent) {
@@ -257,15 +272,7 @@
 		open = true;
 	}
 	function down(event: PointerEvent) {
-		if (event.button !== 0) return;
-		if (event.pointerType !== 'mouse') {
-			if (!open) {
-				measure();
-				still = null;
-			}
-			open = !open;
-			return;
-		}
+		if (event.button !== 0 || event.pointerType !== 'mouse') return;
 		press = { x: event.clientX, y: event.clientY, wasOpen: open };
 	}
 	function up(event: PointerEvent) {
@@ -288,7 +295,10 @@
 	let held = $state(false);
 	let anchor = $state(0);
 	$effect(() => {
-		if (!open) held = false;
+		if (open) return;
+		held = false;
+		// Closed by another finger on the bar during a drag: the grip is gone and cannot end it.
+		endDrag();
 	});
 	let grab: { id: number; y: number; anchor: number; place: number; room: number } | null = null;
 	function gripDown(event: PointerEvent) {
@@ -309,11 +319,14 @@
 		place = Math.min(1 - barH / 2 / innerHeight, Math.max(barH / 2 / innerHeight, grab.place + moved / innerHeight));
 	}
 	function gripUp(event: PointerEvent) {
-		if (!grab || event.pointerId !== grab.id) return;
+		if (grab && event.pointerId === grab.id) endDrag();
+	}
+	function endDrag() {
+		if (!grab) return;
 		grab = null;
 		dragging = false;
 		try {
-			localStorage.setItem(BAR_KEY, String(place));
+			localStorage.setItem(BAR_KEY, String(untrack(() => place)));
 		} catch {
 			// Not kept; the bar stays where it was let go until the page is closed.
 		}
@@ -332,9 +345,7 @@
 	onkeydown={(event) => {
 		if (event.key !== 'Enter' && event.key !== ' ') return;
 		event.preventDefault();
-		measure();
-		still = null;
-		open = !open;
+		toggle();
 	}}
 	class:dragging
 	class:hovered
@@ -348,7 +359,10 @@
 	onpointerdown={down}
 	onpointerup={up}
 	onpointercancel={up}
-	ontouchend={(event) => event.preventDefault()}
+	onclick={(event) => {
+		// A pen that comes without touch events; after a touchstart, cancelled above, there is no click.
+		if (event instanceof PointerEvent && event.pointerType === 'pen') toggle();
+	}}
 	onmousedown={(event) => event.preventDefault()}
 	oncontextmenu={(event) => event.preventDefault()}
 ></div>
@@ -533,6 +547,12 @@
 		font-size: max(1rem, var(--min-font, 0px));
 		font-weight: 700;
 	}
+	/* Room for the title on one line beside the moved grip, at 360px and the largest overall size. */
+	@media (pointer: coarse) {
+		h3 {
+			padding-right: 0;
+		}
+	}
 	/* The drag handle at the title row's right end: a 44px hit area, a grab hand, a finger drags it too. */
 	.grip {
 		display: inline-flex;
@@ -650,6 +670,7 @@
 		line-height: 1.7;
 		overflow-wrap: anywhere;
 	}
+	/* Where a finger is the pointer it keeps the place it had beside the old 22px bar (#652). */
 	@media (pointer: coarse) {
 		.chip {
 			right: calc(var(--edge) + 1.375rem);
