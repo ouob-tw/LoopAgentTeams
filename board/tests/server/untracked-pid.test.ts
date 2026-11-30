@@ -88,13 +88,20 @@ function claudeTail(merged: object = {}) {
 		JSON.stringify({
 			env: { HCOM_PROCESS_ID: 'some-process', CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '0' },
 			hooks: { Stop: [{ hooks: [{ type: 'command', command: 'hcom', args: ['poll'] }] }] },
-			...merged
+			...merged,
+			// hcom's own rules with its usual settings (`auto_approve`), next to the agent's.
+			permissions: {
+				...(merged as { permissions?: object }).permissions,
+				allow: [...((merged as { permissions?: { allow?: string[] } }).permissions?.allow ?? []), 'Bash(hcom send:*)', 'PowerShell(hcom list:*)', 'Bash(export HCOM_CLAUDE_ACTOR=* HCOM_CLAUDE_ACTOR_SESSION=*)']
+			}
 		})
 	);
 	return ['--plugin-dir', join(integrations(), 'claude-mod', 'x'), '--settings', settings];
 }
 const CODEX_TAIL = [
-	...['-c', 'features.hooks=true', '-c', 'hooks.Stop=[{ "hooks" = [{ "command" = "hcom codex-stop", "type" = "command" }] }]', 'Reply OK'],
+	...['-c', 'features.hooks=true', '-c', 'hooks.Stop=[{ "hooks" = [{ "command" = "hcom codex-stop", "type" = "command" }] }]'],
+	// With hcom's usual settings (`auto_trust_workspace`).
+	...['-c', 'projects={ "/projects/a" = { trust_level = "trusted" } }', 'Reply OK'],
 	...['-c', 'developer_instructions="""\n<hcom_system_context>\nx\n</hcom_system_context>"""']
 ];
 
@@ -467,6 +474,21 @@ test('a name another session took meanwhile is not stopped, for a switch or a cl
 		expect(status).toBe(409);
 		expectUntouched(body.reason);
 	}
+}, 20_000);
+
+test('arguments the board cannot fully account for are refused before anything is done, for both clients', async () => {
+	await claude(['--model', 'x', 'a message']);
+	const first = await change(null, 'high');
+	expect(first.status).toBe(409);
+	expect(first.body.reason).toContain('啟動參數');
+	expectUntouched(first.body.reason);
+
+	rmSync(join(fixture.dir, 'hcom-calls.jsonl'));
+	await agent('codex', ['-sread-only', 'resume', SESSION, ...CODEX_TAIL]);
+	const second = await change(null, 'high');
+	expect(second.status).toBe(409);
+	expect(second.body.reason).toContain('啟動參數');
+	expectUntouched(second.body.reason);
 }, 20_000);
 
 test('keeping a mode that is not bypass permissions keeps the settings hcom merged too', async () => {

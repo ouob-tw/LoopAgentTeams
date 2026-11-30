@@ -75,6 +75,14 @@ describe('ownLaunchArgs', () => {
 			args: ['--effort', 'medium', '--settings', '{"permissions":{"disableBypassPermissionsMode":"disable"}}']
 		});
 	});
+	test("leaves out the permission rules hcom adds by itself, and keeps the agent's", () => {
+		const rules = ['Bash(hcom send:*)', 'PowerShell(hcom send:*)', 'Bash(hcom --new-terminal)', 'Bash(export HCOM_CLAUDE_ACTOR=* HCOM_CLAUDE_ACTOR_SESSION=*)', 'PowerShell($env:HCOM_CLAUDE_ACTOR = *)'];
+		const settings = (permissions: object) => ({ ...hcomOwn, permissions });
+		expect(claude('--model', 'x', ...tail(settings({ allow: rules })))).toEqual({ args: ['--model', 'x'] });
+		expect(claude(...tail(settings({ allow: ['Read', ...rules], deny: ['Bash(rm:*)'] })))).toEqual({ args: ['--settings', '{"permissions":{"deny":["Bash(rm:*)"],"allow":["Read"]}}'] });
+		// The user's, or a newer hcom's: cannot be told.
+		expect(claude(...tail(settings({ allow: [...rules, 'Bash(hcom kill:*)'] })))).toEqual({ refuse: expect.stringContaining('hcom 權限規則') });
+	});
 	test('refuses what it cannot tell apart', () => {
 		const refused = { refuse: expect.stringContaining('看不出它自己的啟動參數') };
 		expect(claude('--model', 'x')).toEqual(refused);
@@ -90,10 +98,40 @@ describe('ownLaunchArgs', () => {
 		expect(ownLaunchArgs('claude', ['node', '/x/other', ...tail()], hcomDir)).toEqual(refused);
 		expect(ownLaunchArgs('gemini', ['gemini'], hcomDir)).toEqual(refused);
 	});
+	test('accounts for each Claude argument as Claude reads it', () => {
+		const kept = [
+			['--model=x', '--effort=low', '--model', 'y'],
+			['--add-dir', '/a', '/b', '--allowedTools', 'Read', 'Bash(git *)', '--verbose'],
+			['--append-system-prompt', '- a list', '--append-system-prompt=--resume x'],
+			['--add-dir', 'resume', '--name', 'fork', '-n', '--resume'],
+			['--debug', '--mcp-config', 'a.json', 'b.json'],
+			['--debug', 'api', '--restricted']
+		];
+		for (const own of kept) expect(claude(...own, ...tail())).toEqual({ args: own });
+		expect(claude('--add-dir', '/a', '--resume', SESSION, '--add-dir', '/b', '-r', '--model', 'x', ...tail())).toEqual({ args: ['--add-dir', '/a', '--add-dir', '/b', '--model', 'x'] });
+		for (const own of [
+			['a prompt'],
+			['--model', 'x', 'a prompt'],
+			['--verbose', 'a prompt'],
+			['--unknown', 'x'],
+			['--unknown=x'],
+			['--verbose=x'],
+			['--add-dir=/a', '/b'],
+			['-nname'],
+			['-dr'],
+			['--print'],
+			['--worktree', 'x'],
+			['--from-pr', '1'],
+			['--model']
+		]) {
+			expect(claude(...own, ...tail())).toEqual({ refuse: expect.stringContaining('看不出它自己的啟動參數') });
+		}
+	});
 	test("gives Codex's, run by Node, launched or resumed", () => {
 		const context = '\n<hcom_system_context>\n[HCOM SESSION]\n</hcom_system_context>';
 		const resumedLine = "\n---\nYOUR SESSION HAS BEEN RESUMED! You are still 'risa'.";
-		const start = ['-c', 'features.hooks=true', '-c', 'hooks.Interrupt=[{ "hooks" = [{ "command" = "hcom codex-interrupt", "type" = "command" }] }]'];
+		// With hcom's usual settings, which trust the agent's folder.
+		const start = ['-c', 'features.hooks=true', '-c', 'hooks.Interrupt=[{ "hooks" = [{ "command" = "hcom codex-interrupt", "type" = "command" }] }]', '-c', 'projects={ "/projects/a" = { trust_level = "trusted" } }'];
 		const roots = `sandbox_workspace_write.writable_roots=["${hcomDir}"]`;
 		const added = [...start, 'Reply OK', '-c', roots, '-c', 'sandbox_workspace_write.network_access=true', '-c', `developer_instructions="""${context}"""`];
 		const resumed = [...start, '-c', roots, '-c', `developer_instructions="""${context}${resumedLine}"""`];
@@ -103,13 +141,39 @@ describe('ownLaunchArgs', () => {
 		// A launch that resumes the conversation (the board's Codex permission switch): hcom's default option comes first.
 		const relaunched = ['node', '/x/bin/codex', '--no-daemon', 'resume', SESSION, '-c', 'model="gpt-6-astra"', '--add-dir', hcomDir, ...added];
 		expect(ownLaunchArgs('codex', relaunched, hcomDir)).toEqual({ args: ['--no-daemon', '-c', 'model="gpt-6-astra"', '--add-dir', hcomDir] });
-		expect(ownLaunchArgs('codex', ['codex', 'resume', '--last', ...added], hcomDir)).toEqual({ refuse: expect.stringContaining('看不出它自己的啟動參數') });
+		// A value is not a subcommand, and options may come between it and the conversation.
+		const values = ['--add-dir', 'resume', '--profile', 'fork', '-m', 'resume', '--model=x', '-c', 'a="resume"', '-c', 'a="b"'];
+		expect(ownLaunchArgs('codex', ['codex', ...values, ...added], hcomDir)).toEqual({ args: values });
+		expect(ownLaunchArgs('codex', ['codex', '--add-dir', 'resume', 'resume', '--no-daemon', SESSION, '--search', ...added], hcomDir)).toEqual({ args: ['--add-dir', 'resume', '--no-daemon', '--search'] });
+		expect(ownLaunchArgs('codex', ['codex', 'fork', SESSION, ...added], hcomDir)).toEqual({ args: [] });
+		for (const words of [
+			['resume'],
+			['resume', '--last'],
+			['resume', 'a-name'],
+			['resume', SESSION, 'a prompt'],
+			['resume', SESSION, 'resume', SESSION],
+			['a prompt'],
+			['--yolo', 'a prompt'],
+			['--', 'a prompt'],
+			['exec', 'x'],
+			['-sread-only'],
+			['-s=read-only'],
+			['-mx'],
+			['--yolo=x'],
+			['--image', 'a.png'],
+			['--worktree'],
+			['--unknown']
+		]) {
+			expect(ownLaunchArgs('codex', ['codex', ...words, ...added], hcomDir)).toEqual({ refuse: expect.stringContaining('看不出它自己的啟動參數') });
+		}
 		// What hcom merged of the agent's own into its part cannot be given back.
 		for (const merged of [
 			`sandbox_workspace_write.writable_roots=["${hcomDir}","/shared"]`,
 			`developer_instructions="""mine${context}"""`,
 			`developer_instructions="""${context}\nmine"""`,
 			'hooks.Stop=[{ "hooks" = [{ "command" = "my-hook", "type" = "command" }] }]',
+			'projects={ "/a" = { trust_level = "trusted" }, "/b" = { trust_level = "trusted" } }',
+			'projects={ "/a" = { trust_level = "untrusted" } }',
 			'model="x"'
 		]) {
 			expect(ownLaunchArgs('codex', ['codex', ...own, ...start, '-c', merged], hcomDir)).toEqual({ refuse: expect.stringContaining('看不出它自己的啟動參數') });
