@@ -665,6 +665,9 @@ const wrong = () =>
 			const under = note ? note.getBoundingClientRect().top : own.top;
 			if (shown > under) found.push('a notice reaches ' + Math.round(shown - under) + 'px over the note or the box');
 			const bar = rect('.screen-bar'), top = notice.getBoundingClientRect();
+			// Its shadow (4px down, 16px of blur) is cut by what it slides in, but for the screen's edges.
+			const clip = notices.getBoundingClientRect();
+			if (clip.left > 0 && top.left - clip.left < 16 || clip.right < innerWidth && clip.right - top.right < 16 || notices.scrollHeight <= notices.clientHeight && clip.bottom - top.bottom < 20) found.push('a cut shadow');
 			for (const button of document.querySelectorAll('.screen-bar button')) {
 				const r = button.getBoundingClientRect();
 				if (top.left < r.right && r.left < top.right && top.top < r.bottom && r.top < top.bottom) found.push('a notice covers ' + button.innerText.trim());

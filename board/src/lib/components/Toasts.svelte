@@ -122,15 +122,15 @@
 			/* Nothing where there is room, and more than any place below where there is not. */
 			--short: clamp(0px, (var(--needed) - var(--room)) * 1000, 100vw);
 			--top: min(0.3rem + var(--short), max(3.1rem, 1.7 * var(--bar-text) + 1.1rem));
-			/* Kept around them for their shadows, as they slide inside. */
-			--shade: 0.5rem;
 			top: var(--top);
-			left: calc(max(0.6rem, 3.7 * var(--bar-text) - var(--short)) - var(--shade));
-			right: calc(max(0.6rem, 7.4 * var(--bar-text) - var(--short)) - var(--shade));
+			left: 0;
+			right: 0;
 			width: auto;
 			/* However many and long they are, they end above the dock and the on-screen keyboard. */
 			max-height: calc(100dvh - var(--keyboard, 0px) - var(--dock-h, 0px) - var(--top));
-			padding: 0 var(--shade) var(--shade);
+			/* As they slide inside, room for their shadows: as wide as the screen, and 20px below. A press
+			   there goes through. */
+			padding: 0 max(0.6rem, 7.4 * var(--bar-text) - var(--short)) 20px max(0.6rem, 3.7 * var(--bar-text) - var(--short));
 			overflow-y: auto;
 		}
 		:global(.screen-phone:has(.screen-bar)) .toast {
