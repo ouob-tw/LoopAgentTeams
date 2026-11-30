@@ -67,7 +67,7 @@
 	import Toasts from '#lib/components/Toasts.svelte';
 	import DockSwipe from '#lib/components/DockSwipe.svelte';
 	import { keyboardUp } from '#lib/board/swipe.ts';
-	import { padPagingKeys } from '#lib/board/page-keys.ts';
+	import { pageUnderCovers } from '#lib/board/page-keys.ts';
 	import FlaskConical from '@lucide/svelte/icons/flask-conical';
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
 	import { TEST_DEVICE_RULE } from '#lib/board/test-device.ts';
@@ -227,7 +227,7 @@
 	// The folded status card's "←" on a phone does what the top bar's does.
 	setContext(BACK_CONTEXT, () => navigation.back());
 	onMount(() => navigation.restoreMiddle());
-	onMount(padPagingKeys);
+	onMount(pageUnderCovers);
 	afterNavigate(({ type }) => {
 		if (type === 'enter') navigation.enter();
 	});

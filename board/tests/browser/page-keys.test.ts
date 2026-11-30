@@ -1,6 +1,6 @@
 // Page Up, Page Down, Space and Shift+Space where the command line or a sticky bar covers what
 // scrolls: one press never skips a line (#794). Real key presses in headless Chrome over its
-// DevTools protocol, the browser doing the paging, on the built board with fake data.
+// DevTools protocol on the built board with fake data.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
@@ -109,8 +109,6 @@ async function pages(key: Key) {
 	const edge = down ? before.full.at(-1)! : before.full[0];
 	expect({ key, edge, kept: after.full.includes(edge) }).toEqual({ key, edge, kept: true });
 	expect((after.at - before.at) * (down ? 1 : -1)).toBeGreaterThan(before.seen * 0.7);
-	// Nothing is left on the page that would move a later scroll to a card or a box.
-	expect(await evaluate(`[document.documentElement, ...document.querySelectorAll('.roster, .detail')].map((box) => box.style.cssText.includes('scroll-padding')).includes(true)`)).toBe(false);
 }
 
 async function type(text: string) {
@@ -155,6 +153,24 @@ test.skipIf(!CHROME)('a window the command line covers altogether still pages', 
 		const moved = (await evaluate<number>('scrollY')) - 1500;
 		expect(moved * (key === 'PageDown' || key === 'Space' ? 1 : -1)).toBeGreaterThan(150);
 	}
+	await evaluate(`localStorage.clear()`);
+});
+
+test.skipIf(!CHROME)('with about a line left in sight a press moves by no more than that', async () => {
+	await visit(390, 844);
+	await type(Array.from({ length: 6 }, () => '行').join('\n'));
+	const covered = await evaluate<number>(`document.querySelector('.detail .topbar').getBoundingClientRect().bottom + document.querySelector('.dock').getBoundingClientRect().height`);
+	const height = Math.ceil(covered) + 36;
+	await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height, deviceScaleFactor: 1, mobile: true });
+	await evaluate(`document.activeElement.blur(); scrollTo(0, 1500)`);
+	await settle();
+	const seen = (await evaluate<Look>(CONVERSATION)).seen;
+	expect(seen).toBeGreaterThanOrEqual(24);
+	expect(seen).toBeLessThan(48);
+	await press('PageDown');
+	const moved = (await evaluate<number>('scrollY')) - 1500;
+	expect(moved).toBeGreaterThan(0);
+	expect(moved).toBeLessThanOrEqual(seen);
 	await evaluate(`localStorage.clear()`);
 });
 
@@ -204,18 +220,6 @@ test.skipIf(!CHROME)('narrow: the copy shown while a report is found, which scro
 		await evaluate(`localStorage.clear()`);
 	}
 }, 30_000);
-
-test.skipIf(!CHROME)('WebKit, which does not page by scroll padding, is given none', async () => {
-	const { identifier } = await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `Object.defineProperty(Navigator.prototype, 'vendor', { get: () => 'Apple Computer, Inc.' })` });
-	try {
-		await visit(390, 844);
-		await evaluate(`addEventListener('keydown', () => (window.padded = document.documentElement.style.cssText))`);
-		await press('PageDown');
-		expect(await evaluate('window.padded')).toBe('');
-	} finally {
-		await tab.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
-	}
-});
 
 test.skipIf(!CHROME)('narrow: typing is as it was, and Page keys in a long text move its cursor, not the page', async () => {
 	await visit(390, 844);
