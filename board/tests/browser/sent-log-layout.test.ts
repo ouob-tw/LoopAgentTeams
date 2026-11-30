@@ -50,6 +50,7 @@ beforeAll(async () => {
 		{ id: 'esc', kind: 'agent-action', action: 'interrupt', time: at(3), ...action, text: null },
 		{ ...base, id: 'answer', kind: 'answer', time: at(4), questionId: 'ASK-1', revision: 1, title: LONG, answer: LONG, note: LONG, state: 'recorded' },
 		{ ...base, id: 'launch', kind: 'launch', time: at(5), client: 'claude', folder: `/home/someone/projects/${'long-folder-name-'.repeat(8)}`, text: LONG, state: 'active' },
+		{ id: 'bound', kind: 'launch-bound', time: at(5), launchId: 'launch', controllerId: 's-lead' },
 		{ id: 'log', kind: 'agent-action', action: 'send', time: at(6), ...action, text: MESSAGE }
 	];
 	mkdirSync(join(fixture.dir, 'board-state'), { recursive: true });
@@ -75,8 +76,8 @@ async function visit(width: number, scheme: 'light' | 'dark', largest: boolean) 
 	await tab.send('Emulation.setDeviceMetricsOverride', { width, height: width > 760 ? 900 : 800, deviceScaleFactor: 1, mobile: width <= 760 });
 	await tab.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
 	if (largest) await tab.send('Page.setFontSizes', { fontSizes: { standard: 21 } });
-	await tab.navigate(`${fixture.url}/?controller=s-lead`);
-	await tab.until(`(document.querySelector('#tab-sent')?.click(), document.querySelectorAll('#panel-sent li[data-entry]').length === 6)`, 'the sent log');
+	await tab.navigate(`${fixture.url}/?agent=s-lead`);
+	await tab.until(`(document.querySelector('#tab-sent')?.click(), document.querySelectorAll('#panel-sent li[data-entry]').length === 5)`, 'the sent log');
 	await tab.until(`!!document.querySelector('#panel-sent .attached .file, #panel-sent .attached .gone')`, 'the attachments');
 }
 
@@ -100,7 +101,7 @@ const rows = (panel: string) =>
 		const style = getComputedStyle(row), r = row.getBoundingClientRect(), px = (name) => parseFloat(style[name]);
 		const inner = { left: r.left + px('borderLeftWidth') + px('paddingLeft'), right: r.right - px('borderRightWidth') - px('paddingRight'), top: r.top + px('borderTopWidth') + px('paddingTop'), bottom: r.bottom - px('borderBottomWidth') - px('paddingBottom') };
 		const meta = row.querySelector('.meta'), button = row.querySelector('button.jump');
-		const shown = [...row.querySelectorAll('.meta, .meta ~ p, .title, .text, .attached')].filter((node, i, all) => all.indexOf(node) === i && node.tagName !== 'BUTTON');
+		const shown = [...row.querySelectorAll('.meta, .meta ~ p, .title, .text, .attached')].filter((node, i, all) => all.indexOf(node) === i && node.tagName !== 'BUTTON' && !node.closest('dialog'));
 		const under = shown.filter((node) => node !== meta);
 		const b = button?.getBoundingClientRect();
 		const range = document.createRange();
@@ -111,8 +112,8 @@ const rows = (panel: string) =>
 			id: row.dataset.entry ?? row.dataset.action,
 			blocks: under.map((node) => { const n = node.getBoundingClientRect(); return { name: node.className, short: Math.max(n.left - inner.left, inner.right - n.right), below: !b || n.top >= b.bottom - 0.5 }; }),
 			button: b ? { width: b.width, height: b.height, top: b.top - inner.top, right: inner.right - b.right, over: lines.some((l) => l.right > b.left + 0.5 && l.left < b.right && l.bottom > b.top && l.top < b.bottom), beside: m.top < b.bottom && m.bottom > b.top && m.right <= b.left + 0.5 } : null,
-			margins: [...row.querySelectorAll('p')].map((p) => getComputedStyle(p).marginTop + ' ' + getComputedStyle(p).marginBottom),
-			above: [...row.querySelectorAll('p.text')].map((p) => { const before = [...row.querySelectorAll('*')].filter((node) => node !== p && !node.contains(p) && !p.contains(node) && node.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING && node.getBoundingClientRect().height); const edge = Math.max(inner.top, ...before.map((node) => node.getBoundingClientRect().bottom), b ? b.bottom : 0); return p.getBoundingClientRect().top - edge; }),
+			margins: [...row.querySelectorAll('p')].filter((p) => !p.closest('dialog')).map((p) => getComputedStyle(p).marginTop + ' ' + getComputedStyle(p).marginBottom),
+			above: [...row.querySelectorAll('p.text')].filter((p) => !p.closest('dialog')).map((p) => { const before = [...row.querySelectorAll('*')].filter((node) => node !== p && !node.contains(p) && !p.contains(node) && node.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING && node.getBoundingClientRect().height); const edge = Math.max(inner.top, ...before.map((node) => node.getBoundingClientRect().bottom), b ? b.bottom : 0); return p.getBoundingClientRect().top - edge; }),
 			under: inner.bottom - Math.max(...shown.map((node) => node.getBoundingClientRect().bottom), b ? b.bottom : 0),
 			out: [...row.querySelectorAll('*')].filter((node) => { const n = node.getBoundingClientRect(); if (!n.width || node.closest('dialog, svg')) return false; return n.left < inner.left - 0.5 || n.right > inner.right + 0.5 || (node.clientWidth && node.scrollWidth > node.clientWidth + 1); }).map((node) => node.tagName + '.' + node.className)
 		};
@@ -139,7 +140,6 @@ for (const width of [360, 390, 1280]) {
 				await shot(tab, frame);
 				const measured = await rows('#panel-sent');
 				expect(measured.map((row) => [row.id, !!row.button])).toEqual([
-					['log', false],
 					['launch', true],
 					['answer', false],
 					['esc', false],
@@ -159,8 +159,10 @@ for (const width of [360, 390, 1280]) {
 				expect(await tab.eval<string>(`document.querySelector('#panel-sent li[data-entry="sent"] p.text').innerText`)).toBe(TYPED);
 				expect(await tab.eval(`getComputedStyle(document.querySelector('#panel-sent li[data-entry="sent"] p.text')).whiteSpace`)).toBe('pre-wrap');
 				expect(await tab.eval(FITS)).toBe(true);
-				// The oldest row, the one of the user's screenshot, whole in view.
-				await tab.eval(`document.querySelector('#panel-sent li[data-entry="sent"]').scrollIntoView({ block: 'start' })`);
+				// A frame of the oldest row, a message with a button, from its top: on a tall screen, as the
+				// largest text leaves little of the log under the page's header.
+				await tab.send('Emulation.setDeviceMetricsOverride', { width, height: 2000, deviceScaleFactor: 1, mobile: width <= 760 });
+				await tab.eval(`(() => { const row = document.querySelector('#panel-sent li[data-entry="sent"]'); row.style.scrollMarginTop = '220px'; row.scrollIntoView({ block: 'start' }); })()`);
 				await shot(tab, `${frame}-sent`);
 
 				await tab.eval(`document.querySelector('#tab-log').click()`);

@@ -3,13 +3,31 @@
     {
       "paths": [
         "board/src/lib/board/sent-jump.ts",
-        "board/src/lib/components/SentLog.svelte",
         "board/src/lib/components/ControllerInfo.svelte",
         "board/src/lib/components/Transcript.svelte"
       ],
       "tests": [
         "board/tests/unit/sent-jump.test.ts",
         "board/tests/browser/sent-jump.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/components/SentLog.svelte"
+      ],
+      "tests": [
+        "board/tests/unit/sent-jump.test.ts",
+        "board/tests/browser/sent-jump.test.ts",
+        "board/tests/browser/sent-log-layout.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/components/SentText.svelte",
+        "board/src/lib/components/AgentLog.svelte"
+      ],
+      "tests": [
+        "board/tests/browser/sent-log-layout.test.ts"
       ]
     }
   ]
