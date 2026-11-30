@@ -186,6 +186,10 @@ test('what comes back is told apart by the round it was typed in; a press goes w
 	at(a, 150), at(b, 200), at(c, 450);
 	const rounds = (inputs: KeyInput[], begun: number[]) => byRound(inputs, begun, (input) => typed.get(input));
 	expect(rounds([a, pressed, b, c, pressed], [100, 300])).toEqual([{ since: 100, inputs: [a, pressed, b] }, { since: 300, inputs: [c, pressed] }]);
+	// With nothing before it, a press goes with what follows it, however many there are.
+	expect(rounds([pressed, a, c], [100, 300])).toEqual([{ since: 100, inputs: [pressed, a] }, { since: 300, inputs: [c] }]);
+	const first: KeyInput = { key: 'up' };
+	expect(rounds([first, pressed, b], [100, 300])).toEqual([{ since: 100, inputs: [first, pressed, b] }]);
 	// At the very moment it began; a press alone is the latest round's.
 	expect(rounds([b], [100, 200])).toEqual([{ since: 200, inputs: [b] }]);
 	expect(rounds([pressed], [100, 300])).toEqual([{ since: 300, inputs: [pressed] }]);

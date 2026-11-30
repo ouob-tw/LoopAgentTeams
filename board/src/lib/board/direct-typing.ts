@@ -70,11 +70,12 @@ export interface Round extends Unsent {
 }
 
 /** Inputs in order, by the round each was typed in: the last begun by then. A press, which was not
- *  typed, goes with the input before it. */
+ *  typed, goes with the input before it, or at the front with the first that was typed. */
 export function byRound(inputs: KeyInput[], begun: readonly number[], typedAt: (input: KeyInput) => number | undefined): { since: number; inputs: KeyInput[] }[] {
 	const rounds: { since: number; inputs: KeyInput[] }[] = [];
+	const first = inputs.map(typedAt).find((at) => at !== undefined);
 	for (const input of inputs) {
-		const at = typedAt(input);
+		const at = typedAt(input) ?? (rounds.length ? undefined : first);
 		const since = at === undefined ? rounds.at(-1)?.since : begun.findLast((start) => start <= at);
 		const round = rounds.at(-1);
 		if (round && (since === undefined || since === round.since)) round.inputs.push(input);
