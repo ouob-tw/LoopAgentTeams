@@ -244,15 +244,15 @@ test('a long queue goes in requests no larger than the server takes, in order', 
 	expect(posts[2].inputs).toEqual([{ key: 'backspace' }]);
 });
 
-test('the queue is taken back from the first input named on; what a request carries and what came before it goes', async () => {
+test('the whole queue is taken back, in order; what a request carries goes', async () => {
 	const { sender, posts } = harness();
 	const typed: KeyInput[] = [{ text: 'a' }, { key: 'enter' }];
 	for (const input of [{ key: 'esc' }, { key: 'up' }, typed[0], { key: 'down' }, typed[1]]) sender.press(input);
-	expect(sender.withdraw((input) => typed.includes(input))).toEqual([{ text: 'a' }, { key: 'down' }, { key: 'enter' }]);
-	expect(sender.withdraw((input) => typed.includes(input))).toEqual([]);
+	expect(sender.withdraw()).toEqual([{ key: 'up' }, { text: 'a' }, { key: 'down' }, { key: 'enter' }]);
+	expect(sender.withdraw()).toEqual([]);
 	posts[0].answer({ kind: 'answered', ok: true, reason: null });
 	await tick();
-	expect(posts.map((post) => post.inputs)).toEqual([[{ key: 'esc' }], [{ key: 'up' }]]);
+	expect(posts.map((post) => post.inputs)).toEqual([[{ key: 'esc' }]]);
 });
 
 test('what is taken back just before a request is not in it; the limit is told how the last one went', async () => {
@@ -267,7 +267,7 @@ test('what is taken back just before a request is not in it; the limit is told h
 		changed: () => {},
 		newId: () => `r${posts.length}`,
 		limit: (_queue, last) => (trips.push(last?.sent), 200),
-		ready: () => void (late && sender.withdraw(() => true))
+		ready: () => void (late && sender.withdraw())
 	});
 	sender.press({ text: 'a' });
 	sender.press({ key: 'backspace' });

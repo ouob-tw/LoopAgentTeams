@@ -146,9 +146,9 @@ class ScreenView {
 		return [...this.#senders.values()].some((sender) => sender.pending.some((input) => this.typed.has(input)));
 	}
 
-	/** What was typed for `agentId` and no request carries yet, taken back with what followed it. */
+	/** All that is to go to `agentId` and no request carries yet, presses too, taken back. */
 	withdraw(agentId: string): KeyInput[] {
-		return this.#senders.get(agentId)?.withdraw((input) => this.typed.has(input)) ?? [];
+		return this.#senders.get(agentId)?.withdraw() ?? [];
 	}
 }
 

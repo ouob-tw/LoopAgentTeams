@@ -41,7 +41,7 @@ class DirectTyping {
 		screenView.onfailed = (agentId, unsent) => this.#failed(agentId, unsent);
 		// Deleting too little, and saying so, is safe; going on after the key was let go is not.
 		screenView.onlate = (agentId, stalled) => {
-			this.#failed(agentId, screenView.withdraw(agentId));
+			// Once it has ended nothing typed is queued any more: what is, is pressed since, and goes.
 			if (this.#input?.agent !== agentId) return;
 			this.pause();
 			this.stalled ||= stalled;
@@ -78,7 +78,7 @@ class DirectTyping {
 		this.stalled = false;
 		this.keys = [];
 		if (!input) return;
-		// Nothing typed goes on being sent afterwards but what a request already carries.
+		// Nothing goes on being sent afterwards, a press either, but what a request already carries.
 		const rest = [unsentOf(screenView.withdraw(input.agent), isTyped), unsentOf(this.#takeHeld()), { text: input.unsent, keys }];
 		this.#keep(input.agent, { text: rest.map(({ text }) => text).join(''), keys: rest.flatMap((one) => one.keys) }, 'after');
 	}

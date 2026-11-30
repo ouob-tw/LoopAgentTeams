@@ -792,6 +792,57 @@ test('a request that hangs, then fails: what it proves not typed comes back once
 
 for (const [way, end] of Object.entries<() => Promise<unknown>>({
 	'a stall': () => Promise.resolve(),
+	'a screen that cannot be read': () => (setHerdr({ fail: { 'pane read': { exit: 1, stderr: 'herdr is down' } } }), Promise.resolve()),
+	'turning it off': () => tab.eval(`document.querySelector('.direct-switch').click()`)
+})) {
+	test(`keys pressed on the panel ahead of what is typed, or with nothing typed behind a request, are taken back and named by ${way}; none goes in later`, async () => {
+		for (const behind of ['', 'b']) {
+			rmSync(join(fixture.dir, 'herdr-calls.jsonl'), { force: true });
+			setHerdr();
+			await visit();
+			await turnOn();
+			await tab.eval(`window.holding = true`);
+			await insert('a');
+			await expectCalls([text('a')]);
+			await showKeys();
+			for (const label of ['Enter', '1']) await panelKey(label);
+			if (behind) await insert(behind);
+			await end();
+			if (way === 'turning it off') await tab.until(`!!document.querySelector('.kept section')`, 'the area');
+			else await paused();
+			const said = way === 'turning it off' ? (await area())!.keys : await noteText();
+			expect({ behind, said }).toMatchObject({ said: expect.stringContaining('Enter、1') });
+			expect(way === 'turning it off' ? (await area())!.text : await value()).toBe(behind);
+			setHerdr();
+			await tab.eval(`window.release()`);
+			await sleep(1_000);
+			await expectCalls([text('a')]);
+			await browser!.close();
+			browser = undefined;
+		}
+	}, TEST_MS);
+}
+
+test("keys pressed on the panel after it was turned off go in, though what it had under way hangs for long", async () => {
+	await visit();
+	await turnOn();
+	await tab.eval(`window.holding = true`);
+	await insert('a');
+	await expectCalls([text('a')]);
+	await toggle();
+	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
+	await tab.swipeOn('.dock .message-box textarea', -200);
+	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the key panel');
+	await panelKey('Enter');
+	// Past the stall's time, with the press still queued.
+	await sleep(3_500);
+	expect(await area()).toBeNull();
+	await tab.eval(`window.release()`);
+	await expectCalls([text('a'), pressed('enter')]);
+}, TEST_MS);
+
+for (const [way, end] of Object.entries<() => Promise<unknown>>({
+	'a stall': () => Promise.resolve(),
 	'a failure': () => tab.eval(`window.answer()`)
 })) {
 	test(`keys pressed on the panel behind what is typed and taken back by ${way} are named, its 1 too, and are never text`, async () => {

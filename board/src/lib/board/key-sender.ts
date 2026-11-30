@@ -90,11 +90,9 @@ export class KeySender {
 		return [...this.#carried, ...this.#queue];
 	}
 
-	/** Take the queue back from the first input `own` names on, presses after it included, as they
-	 *  were to follow it; what a request already carries is not touched. */
-	withdraw(own: (input: KeyInput) => boolean): KeyInput[] {
-		const from = this.#queue.findIndex(own);
-		return from < 0 ? [] : this.#queue.splice(from);
+	/** Take the whole queue back; what a request already carries is not touched. */
+	withdraw(): KeyInput[] {
+		return this.#queue.splice(0);
 	}
 
 	/** Every screen update the page gets: one listing the awaited recovery ID lets sending go on. */
