@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { jsonLines, sleep, startFixture, type Fixture } from '../harness.ts';
+import { addOwned } from '../../src/lib/server/devices.ts';
 import { standIns } from '../stand-ins.ts';
 import { launchChrome, TEST_MS, type Browser, type Tab } from '../browser.ts';
 
@@ -849,9 +850,104 @@ test('text that comes back while the user composes in the normal draft leaves th
 	expect(await draft()).toBe('你');
 }, TEST_MS);
 
+/** Everything written into the tab's storage, by this page and the ones before it. */
+const LAST = `(() => {
+	const real = Storage.prototype.setItem;
+	if (sessionStorage.getItem('test-last') === null) real.call(sessionStorage, 'test-last', 'writes:');
+	Storage.prototype.setItem = function (key, value) {
+		real.call(sessionStorage, 'test-last', sessionStorage.getItem('test-last') + '|' + key + '=' + value);
+		real.call(this, key, value);
+	};
+})()`;
+
+for (const [who, testLogin] of [['a test login', true], ['a usual login', false]] as const) {
+	test(`${who} that is over ${testLogin ? 'writes nothing down' : 'does, which is how the other is told apart'}`, async () => {
+		const own = cookie;
+		if (testLogin) {
+			const issued = await fixture.cli('test-login', '--label', 'direct-typing', '--url', fixture.url);
+			const redeemed = await fixture.fetch('/api/login/test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: issued.stdout.match(/login\/test#(\S+)/)![1] }) });
+			cookie = redeemed.headers.getSetCookie()[0].split(';')[0];
+			addOwned(join(fixture.dir, 'board-state'), issued.stdout.match(/裝置 ([0-9a-f]{8})/)![1], 's-plain');
+		}
+		try {
+			await visit({ scripts: [answering(`new Response('{"error":"unpaired"}', { status: 401 })`), LAST] });
+			await turnOn();
+			await insert('secret');
+			await tab.until(`!!window.answer`, 'the request');
+			await tab.eval(`(delete document.body.dataset.hydrated, window.old = true, window.answer())`);
+			await tab.until(`!window.old && document.body.dataset.hydrated !== undefined`, 'the page again');
+			expect((await tab.eval<string>(`sessionStorage.getItem('test-last')`)).includes('secret')).toBe(!testLogin);
+		} finally {
+			cookie = own;
+		}
+	}, TEST_MS);
+}
+
+test('the login screen deletes what was written down too long ago', async () => {
+	await visit({ scripts: [`if (location.pathname === '/login') sessionStorage.setItem('lat-board:direct-unsent', JSON.stringify({ at: Date.now() - 11 * 60_000, kept: { 's-plain': { text: 'secret', keys: [] } } }))`] });
+	await tab.send('Network.clearBrowserCookies');
+	await tab.send('Page.navigate', { url: `${fixture.url}/login` });
+	await tab.until(`location.pathname === '/login' && sessionStorage.getItem('lat-board:direct-unsent') === null`, 'it deleted');
+}, TEST_MS);
+
+test('putting the line away ends 直打: nothing more is typed, and what was not sent shows', async () => {
+	await visit();
+	await turnOn();
+	await tab.eval(`window.holding = true`);
+	await insert('a');
+	await expectCalls([text('a')]);
+	await insert('b');
+	await tap('.cmd button.hide');
+	await tab.until(`!!document.querySelector('.reopen')?.getClientRects().length`, 'the line away');
+	await areaWith('b');
+	await tab.eval(`window.release()`);
+	await tab.eval(`document.querySelector('.reopen').click()`);
+	await tab.until(`!!document.querySelector('.direct-switch')?.getClientRects().length`, 'the line back');
+	expect(await isOn()).toBe(false);
+	await expectCalls([text('a')]);
+}, TEST_MS);
+
+/** A computer's pointer: headless Chrome has none. */
+const MOUSE = '--blink-settings=primaryPointerType=4,primaryHoverType=2,availablePointerTypes=4,availableHoverTypes=2';
+test('a computer has no switch', async () => {
+	browser = await launchChrome({ args: [MOUSE], screen: `document.querySelector('.dock')?.innerText ?? ''` });
+	tab = browser.tab;
+	const [name, value] = cookie.split('=');
+	await tab.send('Network.setCookie', { name, value, url: fixture.url });
+	await tab.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+	await tab.send('Page.navigate', { url: `${fixture.url}/?agent=s-plain` });
+	await tab.started();
+	expect(await tab.eval(`matchMedia('(pointer: fine) and (hover: hover)').matches`)).toBe(true);
+	await tab.until(`!!document.querySelector('[data-tab=screen]')`, 'the 終端 tab');
+	await tab.eval(`document.querySelector('[data-tab=screen]').click()`);
+	await tab.until(`!!document.querySelector('.screen-panel pre')`, 'the screen');
+	await drawn();
+	expect(await tab.eval(`!!document.querySelector('.direct-switch')`)).toBe(false);
+}, TEST_MS);
+
+test('a Backspace behind a request that hangs pauses by its own clock, well before a stall', async () => {
+	await visit();
+	await turnOn();
+	await tab.eval(`window.holding = true`);
+	await insert('a');
+	await expectCalls([text('a')]);
+	await tab.eval(`(() => {
+		const begun = performance.now();
+		new MutationObserver(() => {
+			if (document.querySelector('.direct-note.paused')) window.pausedAfter ??= performance.now() - begun;
+		}).observe(document.body, { subtree: true, childList: true, attributes: true });
+		document.querySelector('.direct-box').dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }));
+	})()`);
+	await tab.until(`window.pausedAfter !== undefined`, 'the pause');
+	const after = await tab.eval<number>(`window.pausedAfter`);
+	expect(after).toBeGreaterThanOrEqual(590);
+	expect(after).toBeLessThan(2_000);
+	expect(await noteText()).toContain('沒有送出：Backspace');
+	await tab.eval(`window.release()`);
+	await expectCalls([text('a')]);
+}, TEST_MS);
+
 test('a reload that is not for login writes nothing down: the text kept for an agent is gone', async () => {
-	// What the tab's storage holds as the old page goes, kept for the new one to tell.
-	const LAST = `addEventListener('load', () => addEventListener('pagehide', () => sessionStorage.setItem('test-last', JSON.stringify({ ...sessionStorage }))))`;
 	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`), LAST] });
 	await turnOn();
 	await insert('secret');
