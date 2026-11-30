@@ -139,6 +139,9 @@ interface Point {
 }
 /** Several touch points at once: all of those down, for a start, or none, for an end or a cancel. */
 const touches = (type: string, points: Point[]) => tab.send('Input.dispatchTouchEvent', { type, touchPoints: points.map((point) => ({ ...point, radiusX: 8, radiusY: 8, force: 1 })) });
+/** A picture of the bar's handle alone: what is beside it in the area is the conversation. */
+const handlePicture = async (bar: { right: number; top: number; bottom: number }) =>
+	((await tab.send('Page.captureScreenshot', { format: 'png', clip: { x: bar.right - 12, y: bar.top, width: 12, height: bar.bottom - bar.top, scale: 1 } })) as { data: string }).data;
 /** Two frames drawn: what a press changed shows. */
 const drawn = () => tab.eval(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`);
 /** From now on: whether the latest press went to the bar, each change of the list between open and closed,
@@ -538,9 +541,7 @@ for (const width of [360, 390, 820]) {
 		const bar = await barBox();
 		const area = bar.right - 40;
 		await tab.eval(HIDE_COPY);
-		// The handle alone: what is beside it in the area is the conversation.
-		const clip = { x: bar.right - 12, y: bar.top, width: 12, height: bar.bottom - bar.top, scale: 1 };
-		const picture = async () => ((await tab.send('Page.captureScreenshot', { format: 'png', clip })) as { data: string }).data;
+		const picture = () => handlePicture(bar);
 		await tab.eval(WATCH);
 		await drawn();
 		const atRest = await picture();
@@ -733,11 +734,12 @@ test.skipIf(!CHROME)('1280px: a pen without touch events toggles the list once a
 	expect(tab.errors).toEqual([]);
 }, TEST_MS);
 
-// #789: with a copy button level with the bar, shown, a press in the area opens the list. The known limit (the
-// browser's choice of target, accepted by the orchestrator): a touch of radius 20 at `limit` px into the area, at the
-// button's height, goes to the button, measured on 2026-11-30. Every other position and size opens the list.
-for (const [width, scale, font, limit] of [[360, 100, 0, []], [360, 130, 0, [4]], [360, 140, 0, [2]], [360, 150, 0, [6, 7, 8]], [390, 150, 24, [6, 7, 8]], [820, 150, 0, []]] as [number, number, number, number[]][]) {
-	test.skipIf(!CHROME)(`${width}px, touch, overall size ${scale}%, smallest text ${font || 'usual'}: with a copy button level with the bar, every press in the area opens the list${limit.length ? `, but radius 20 at ${limit.join(', ')}px, which copies and leaves the bar as drawn` : ''}`, async () => {
+// #789: with a copy button level with the bar, shown, a press in the area opens the list, at each position and
+// size tried here. The exceptions, which are the browser's choice of target, measured on 2026-11-30: a touch of
+// radius 20 at `copyAt` px into the area, at the button's height, goes to the button. Tried are four radii, at the
+// button's height and just below it, every px of the area's first 20 and every fourth after that.
+for (const [width, scale, font, copyAt] of [[360, 100, 0, []], [360, 130, 0, [4]], [360, 140, 0, [2]], [360, 150, 0, [6, 7, 8]], [390, 150, 24, [6, 7, 8]], [820, 150, 0, []]] as [number, number, number, number[]][]) {
+	test.skipIf(!CHROME)(`${width}px, touch, overall size ${scale}%, smallest text ${font || 'usual'}: with a copy button level with the bar, each press tried in the area opens the list${copyAt.length ? `, but radius 20 at ${copyAt.join(', ')}px, which copies and leaves the bar as drawn` : ''}`, async () => {
 		await visit(width, undefined, 800, [], true);
 		await tab.eval(`localStorage.setItem('lat-board-scale', '${scale}'); ${font ? `localStorage.setItem('lat-board-min-font', '${font}')` : ''}`);
 		await tab.reload();
@@ -771,12 +773,11 @@ for (const [width, scale, font, limit] of [[360, 100, 0, []], [360, 130, 0, [4]]
 				}
 			}
 		}
-		expect(missed).toEqual(limit.map((x) => ({ radius: 20, x, level: true, to: 'copy' })));
+		expect(missed).toEqual(copyAt.map((x) => ({ radius: 20, x, level: true, to: 'copy' })));
 		// There, a tap copies as anywhere on the button, and neither opens the list nor lights the bar.
 		await tab.eval(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { window.__copied = text; } } })`);
-		const clip = { x: bar.right - 12, y: bar.top, width: 12, height: bar.bottom - bar.top, scale: 1 };
-		const picture = async () => ((await tab.send('Page.captureScreenshot', { format: 'png', clip })) as { data: string }).data;
-		for (const x of limit) {
+		const picture = () => handlePicture(bar);
+		for (const x of copyAt) {
 			await tab.eval(`window.__copied = null`);
 			await sleep(400);
 			const atRest = await picture();
@@ -1339,7 +1340,7 @@ test.skipIf(!CHROME)('1280px: a stored place that is not a number from 0 to 1 pu
 	expect(Math.abs((await barBox()).y - 300)).toBeLessThanOrEqual(2);
 }, 60_000);
 
-test.skipIf(!CHROME)('390px: a finger drags the bar and the list by the grip and keeps the place; a tap on the bar opens the list and a second tap closes it', async () => {
+test.skipIf(!CHROME)('390px: a finger drags the bar and the list by the grip and keeps the place; a press on the bar opens the list and a second one closes it', async () => {
 	await visit(390);
 	const bar = await barBox();
 	expect(Math.abs(bar.y - 400)).toBeLessThanOrEqual(1);
@@ -1372,7 +1373,7 @@ test.skipIf(!CHROME)('390px: a finger drags the bar and the list by the grip and
 	await tab.until(`!!document.querySelector('${BAR}')`, 'the bar');
 	expect(Math.abs((await barBox()).y - kept * 800)).toBeLessThanOrEqual(2);
 	await shot(tab, 'my-messages-390-bar-after-reload');
-	// Tapped: opens, beside the bar and inside the window; tapped again: closes.
+	// Pressed: opens, beside the handle and inside the window; pressed again: closes.
 	await tapBar();
 	await tab.until(SHOWN, 'the list');
 	const box = await boxOf();
