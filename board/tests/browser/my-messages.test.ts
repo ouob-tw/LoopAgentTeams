@@ -737,7 +737,8 @@ test.skipIf(!CHROME)('1280px: a pen without touch events toggles the list once a
 // #789: with a copy button level with the bar, shown, a press in the area opens the list, at each position and
 // size tried here. The exceptions, which are the browser's choice of target, measured on 2026-11-30: a touch of
 // radius 20 at `copyAt` px into the area, at the button's height, goes to the button. Tried are four radii, at the
-// button's height and just below it, every px of the area's first 20 and every fourth after that.
+// button's height and just below it, every px of the area's first 20 and every fourth after that. The exceptions
+// are with the button's usual icon: for 1.5s after a copy it is a check, and a press there can go to the bar.
 for (const [width, scale, font, copyAt] of [[360, 100, 0, []], [360, 130, 0, [4]], [360, 140, 0, [2]], [360, 150, 0, [6, 7, 8]], [390, 150, 24, [6, 7, 8]], [820, 150, 0, []]] as [number, number, number, number[]][]) {
 	test.skipIf(!CHROME)(`${width}px, touch, overall size ${scale}%, smallest text ${font || 'usual'}: with a copy button level with the bar, each press tried in the area opens the list${copyAt.length ? `, but radius 20 at ${copyAt.join(', ')}px, which copies and leaves the bar as drawn` : ''}`, async () => {
 		await visit(width, undefined, 800, [], true);
@@ -779,7 +780,8 @@ for (const [width, scale, font, copyAt] of [[360, 100, 0, []], [360, 130, 0, [4]
 		const picture = () => handlePicture(bar);
 		for (const x of copyAt) {
 			await tab.eval(`window.__copied = null`);
-			await sleep(400);
+			await tab.until(`!document.querySelector('[data-block="transcript"] li.said .copy .lucide-check')`, 'the usual icon again');
+			await drawn();
 			const atRest = await picture();
 			await finger.down(bar.left + x, copy.y, 20);
 			await sleep(150);

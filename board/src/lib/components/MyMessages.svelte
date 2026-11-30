@@ -247,9 +247,10 @@
 	// The bar: the mouse over it opens the list. A finger toggles the list the moment it is down, whenever
 	// the browser gives the press to the bar: where exactly it is, how far it moves, how long it stays and
 	// whether it is cancelled do not matter, as the user asked (no protection against accidental touches,
-	// ouob-tw/LoopAgentTeams-work#789). Nothing more comes of that press: its touchstart is cancelled, so
-	// the browser sends no click (one landed on a row and picked it, #747), selects no text, brings up no
-	// menu and draws no highlight.
+	// ouob-tw/LoopAgentTeams-work#789). Nothing more comes of that press: its touchstart and touchend are
+	// cancelled, so the browser sends no click (one landed on a row and picked it, #747). Both are needed:
+	// the touchstart of a touch that lands outside the bar's box, which the browser gives to the bar, cannot
+	// be cancelled. Inside it, that also keeps the browser from selecting text or bringing up a menu.
 	function fingerDown(event: TouchEvent) {
 		event.preventDefault();
 		// A wide contact can be two touch points: one press, so only the first on the bar toggles. The
@@ -360,8 +361,9 @@
 	onpointerdown={down}
 	onpointerup={up}
 	onpointercancel={up}
+	ontouchend={(event) => event.preventDefault()}
 	onclick={(event) => {
-		// A pen that comes without touch events; after a touchstart, cancelled above, there is no click.
+		// A pen that comes without touch events; with them there is no click, as both are cancelled (see fingerDown).
 		if (event instanceof PointerEvent && event.pointerType === 'pen') toggle();
 	}}
 	onmousedown={(event) => event.preventDefault()}
