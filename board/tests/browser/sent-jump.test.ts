@@ -77,12 +77,12 @@ async function visit(width: number, height: number) {
 	await tab.until(`document.querySelectorAll('#panel-sent li').length === 5`, 'the sent log');
 }
 
-/** Each row's button: at the row's right end, beside the text and not over it, at least 44px square. */
+/** Each row's button: at the row's top right, beside the first line and not over it, at least 44px square. */
 const PLACES = `[...document.querySelectorAll('#panel-sent li')].map((row) => {
 	const button = row.querySelector('button.jump');
 	if (!button) return { id: row.dataset.entry, button: false };
-	const b = button.getBoundingClientRect(), r = row.getBoundingClientRect(), body = row.querySelector('.body').getBoundingClientRect();
-	return { id: row.dataset.entry, button: true, right: r.right - b.right < 16, beside: body.right <= b.left, size: b.width >= 44 && b.height >= 44 };
+	const b = button.getBoundingClientRect(), r = row.getBoundingClientRect(), meta = row.querySelector('.meta').getBoundingClientRect();
+	return { id: row.dataset.entry, button: true, right: r.right - b.right < 16, beside: meta.right <= b.left && meta.top < b.bottom, size: b.width >= 44 && b.height >= 44 };
 })`;
 
 for (const [width, height] of [

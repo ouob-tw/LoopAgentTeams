@@ -17,6 +17,10 @@ const SWITCH = `document.querySelector('.detail button.translate')`;
 /** How far the text being read may move, in CSS pixels. */
 const STILL = 3;
 
+/** Where `card` (an expression) is in the conversation now; null when it is not there. */
+const placeOf = (card: string) =>
+	`(() => { const c = ${card}; if (!c?.closest('[data-seq]')) return null; const { top, bottom } = c.getBoundingClientRect(); return { top, bottom }; })()`;
+
 let fixture: Fixture;
 let cookie: string;
 let browser: Browser | undefined;
@@ -168,10 +172,14 @@ test.skipIf(!CHROME)("an opened question's card stays where it was placed after 
 	const card = `document.querySelector('.history [data-content="${key}"]')`;
 	// Tall enough that the middle of the screen is under the card, among the replies that grow.
 	await visit(1280, `/?item=${encodeURIComponent(key)}`, `!!${card}?.closest('[data-seq]')`, 1400);
-	expect(await tab.eval<number>(`${card}.getBoundingClientRect().bottom`)).toBeLessThan(700);
-	// Past the moment the page keeps it in place by itself.
+	// Past the moment the page keeps it in place by itself. This does not check how soon it was placed.
 	await sleep(3_000);
-	const before = await tab.eval<number>(`${card}.getBoundingClientRect().top`);
+	// One live geometry reading supplies both the setup check and the retention baseline.
+	const place = await tab.eval<{ top: number | null; bottom: number | null } | null>(placeOf(card));
+	if (!place || !Number.isFinite(place.top) || !Number.isFinite(place.bottom)) throw new Error(`the opened card is not in the conversation: ${JSON.stringify(place)}`);
+	const { top: before, bottom } = place as { top: number; bottom: number };
+	expect(bottom).toBeGreaterThan(before);
+	expect(bottom).toBeLessThan(700);
 	await tab.eval(`(() => {
 		window.moved = 0;
 		new ResizeObserver(() => {

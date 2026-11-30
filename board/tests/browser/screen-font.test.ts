@@ -10,7 +10,8 @@ import { launchChrome, type Browser, type Tab } from '../browser.ts';
 const SHOTS = process.env.SCREEN_TAB_SHOTS;
 const PANE = 'wA:p-s-plain';
 const MOUSE = '--blink-settings=primaryPointerType=4,primaryHoverType=2,availablePointerTypes=4,availableHoverTypes=2';
-const SCREEN = Array.from({ length: 60 }, (_, index) => `row ${index + 1} ${'─'.repeat(30)}`).join('\r\n');
+/** English, Chinese and box-drawing rows by turns. */
+const SCREEN = Array.from({ length: 60 }, (_, index) => [`row ${index + 1} ${'─'.repeat(30)}`, `第 ${index + 1} 列中文內容，欄位對齊`, `│ ${index + 1} ├──┼──┤ ▇▇▇ │`][index % 3]).join('\r\n');
 
 let fixture: Fixture;
 let cookie: string;
@@ -81,15 +82,33 @@ const reset = () => settings(`[...dialog.querySelectorAll('[aria-label="終端�
 const shown = () => tab.eval<string>(`document.querySelector('dialog [aria-label="終端字體"] output').textContent`);
 const closeSettings = () => tab.eval(`document.querySelector('dialog').close()`);
 
-/** Rows still line up: each row is one line tall, 1.2 × the size. */
+/** Rows are spaced evenly: from each row to the next of the same kind (every third, so the same
+ *  font) is one line a row, and each row is placed by the middle of its first character. */
 const lines = () =>
-	tab.eval<{ pitch: number }>(`(() => {
-		const pre = document.querySelector('.screen-panel pre');
-		const range = document.createRange(); range.selectNodeContents(pre);
-		const rows = [...range.getClientRects()].filter((rect) => rect.width > 0).map((rect) => rect.top);
-		const gaps = rows.slice(1).map((top, index) => top - rows[index]).filter((gap) => gap > 1);
-		return { pitch: Math.min(...gaps) };
+	tab.eval<{ least: number; most: number; rows: number }>(`(() => {
+		const walker = document.createTreeWalker(document.querySelector('.screen-panel pre'), NodeFilter.SHOW_TEXT);
+		const middles = [];
+		let starting = true;
+		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+			for (let at = 0; at < node.data.length; at++) {
+				if (node.data.charCodeAt(at) === 10) { starting = true; continue; }
+				if (!starting) continue;
+				starting = false;
+				const range = document.createRange(); range.setStart(node, at); range.setEnd(node, at + 1);
+				const rect = range.getBoundingClientRect();
+				middles.push((rect.top + rect.bottom) / 2);
+			}
+		}
+		const gaps = middles.slice(3).map((middle, index) => (middle - middles[index]) / 3);
+		return { least: Math.min(...gaps), most: Math.max(...gaps), rows: middles.length };
 	})()`);
+/** Every row is spaced 1.35 × the size from the next. */
+const evenlySpaced = async (size: number) => {
+	const at = await lines();
+	expect(at.rows).toBe(60);
+	expect(at.least).toBeCloseTo(size * 1.35, 1);
+	expect(at.most).toBeCloseTo(size * 1.35, 1);
+};
 
 test('computer: 10, 16 and 28px apply at once beside 整體大小 and 最小字體, and 還原預設 goes back to 16px', async () => {
 	await visit({ width: 1280, height: 800, phone: false, scripts: [`localStorage.setItem('lat-board-min-font', '24')`, `localStorage.setItem('lat-board-scale', '150')`] });
@@ -103,7 +122,7 @@ test('computer: 10, 16 and 28px apply at once beside 整體大小 and 最小字�
 	await sleep(100);
 	expect(await shown()).toBe('10px');
 	expect(await font()).toBe(10);
-	expect((await lines()).pitch).toBeCloseTo(12, 0);
+	await evenlySpaced(10);
 	await closeSettings();
 	await shot('computer-font-10');
 	await reset();
@@ -113,7 +132,7 @@ test('computer: 10, 16 and 28px apply at once beside 整體大小 and 最小字�
 	await sleep(100);
 	expect(await shown()).toBe('28px');
 	expect(await font()).toBe(28);
-	expect((await lines()).pitch).toBeCloseTo(33.6, 0);
+	await evenlySpaced(28);
 	// At the end of its range the button stops.
 	expect(await tab.eval<boolean>(`document.querySelector('dialog [aria-label="終端字調大"]').disabled`)).toBe(true);
 	await closeSettings();
@@ -141,7 +160,7 @@ test('computer: the box still fills the height, slides sideways and the bottom r
 		const scroller = document.querySelector('.screen-panel .scroller');
 		const range = document.createRange(); range.selectNodeContents(document.querySelector('.screen-panel pre'));
 		const rows = [...range.getClientRects()].filter((rect) => rect.width > 0);
-		return { boxBottom: box.bottom, dockTop: document.querySelector('.dock').getBoundingClientRect().top, scrollerBottom: scroller.getBoundingClientRect().top + scroller.clientHeight, lastBottom: Math.max(...rows.map((rect) => rect.bottom)), lineHeight: 28 * 1.2, wide: scroller.scrollWidth, client: scroller.clientWidth, pageWide: document.documentElement.scrollWidth, viewport: innerWidth };
+		return { boxBottom: box.bottom, dockTop: document.querySelector('.dock').getBoundingClientRect().top, scrollerBottom: scroller.getBoundingClientRect().top + scroller.clientHeight, lastBottom: Math.max(...rows.map((rect) => rect.bottom)), lineHeight: 28 * 1.35, wide: scroller.scrollWidth, client: scroller.clientWidth, pageWide: document.documentElement.scrollWidth, viewport: innerWidth };
 	})()`);
 	expect(Math.abs(at.boxBottom - at.dockTop)).toBeLessThan(2);
 	expect(at.scrollerBottom - at.lastBottom).toBeLessThan(at.lineHeight);

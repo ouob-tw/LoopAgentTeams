@@ -12,7 +12,9 @@
 <AttachmentList paths={parts.paths} />
 
 <style>
+	/* No paragraph margins: the log around it spaces its rows itself. */
 	.text {
+		margin: 0;
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 	}

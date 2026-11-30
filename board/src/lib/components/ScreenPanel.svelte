@@ -353,13 +353,13 @@
 	pre {
 		font-family: ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono', 'Roboto Mono', 'Droid Sans Mono', monospace;
 	}
-	/* Lines closer than the board's text, so box lines join. */
+	/* Between close and loose: rows apart enough to read, box lines broken by small gaps only. */
 	pre {
 		flex: none;
 		margin: 0;
 		padding: 0.4rem 0.5ch;
 		font-size: var(--screen-font, 16px);
-		line-height: 1.2;
+		line-height: 1.35;
 		white-space: pre;
 		width: max-content;
 		min-width: 100%;
