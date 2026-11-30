@@ -603,7 +603,7 @@ test.skipIf(!CHROME)('390px: a press toggles the list once, as the finger goes d
 				expect({ ...at, flips: await tab.eval<boolean[]>('window.__flips') }).toEqual({ ...at, flips: [opens] });
 				await end(x);
 				await sleep(150);
-				expect({ ...at, ...(await tab.eval<object>(WATCHED)) }).toEqual({ ...at, flips: [opens], clicks: 0, menus: 0, selected: '', picked: false, scrolled });
+				expect<object>({ ...at, ...(await tab.eval<object>(WATCHED)) }).toEqual({ ...at, flips: [opens], clicks: 0, menus: 0, selected: '', picked: false, scrolled });
 			}
 		}
 	}
