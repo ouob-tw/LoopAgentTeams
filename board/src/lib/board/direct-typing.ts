@@ -14,7 +14,7 @@ export interface BoxEvent {
 	inputType?: string;
 	data?: string | null;
 	isComposing?: boolean;
-	/** A composition ended by leaving the box, so its text may not be what the user would choose. */
+	/** A composition ended by something else than choosing, so its text may not be what the user would choose. */
 	interrupted?: boolean;
 }
 

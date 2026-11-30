@@ -132,6 +132,7 @@ const keyboard = (px: number) =>
 		Object.defineProperty(VisualViewport.prototype, 'height', { configurable: true, get: () => innerHeight - ${px} });
 		visualViewport.dispatchEvent(new Event('resize'));
 	})()`);
+const STOP = '.dock [data-action="interrupt"]';
 const text = (what: string, to = PANE) => ['pane', 'send-text', to, what];
 const pressed = (key: string) => ['pane', 'send-keys', PANE, key];
 
@@ -173,6 +174,119 @@ test('what is being composed shows and does not go; the text chosen goes once', 
 	await expectCalls([text('你')]);
 	expect(await value()).toBe('');
 }, TEST_MS);
+
+/** A real tap, as a finger makes it. */
+async function tap(selector: string) {
+	const at = await tab.eval<{ x: number; y: number; hit: boolean } | null>(`(() => {
+		const part = [...document.querySelectorAll(${JSON.stringify(selector)})].find((one) => one.getClientRects().length);
+		if (!part) return null;
+		const { left, top, width, height } = part.getBoundingClientRect();
+		const [x, y] = [left + width / 2, top + height / 2];
+		const hit = document.elementFromPoint(x, y);
+		return { x, y, hit: part.contains(hit) };
+	})()`);
+	expect({ selector, hit: at?.hit }).toEqual({ selector, hit: true });
+	await tab.swipe(at!.x, at!.y, 0, { ms: 60, steps: 1 });
+}
+/** Counts the compositions that end, from now. */
+const countEnds = () => tab.eval(`(() => { window.ended = 0; document.addEventListener('compositionend', () => window.ended++, true); })()`);
+/** The keyboard ends the composition with its text as it stands, the focus staying; nothing when it has ended. */
+const commit = async () => {
+	if (!(await tab.eval(`window.ended`))) await insert('ㄋㄧ');
+};
+const hide = (hidden: boolean) =>
+	tab.eval(`(() => {
+		Object.defineProperty(document, 'hidden', { configurable: true, get: () => ${hidden} });
+		document.dispatchEvent(new Event('visibilitychange'));
+	})()`);
+/** Ways a composition ends without its text being chosen. Headless Chrome ends it by itself only
+ *  when the box loses the focus; where a phone's keyboard would, `commit` does. */
+const UNCHOSEN: Record<string, () => Promise<unknown>> = {
+	'a tap on the model control': () => tap('.cmd .pill-slot button').then(commit),
+	'a tap on 選項': () => tap('.cmd button.options').then(commit),
+	'a tap on 收起': () => tap('.cmd button.hide'),
+	'a tap on the screen': () => tap('.screen-panel pre'),
+	'a tap in the box': () => tap('.direct-box').then(commit),
+	'the focus moved by the page': () => tab.eval(`document.querySelector('.detail [role=tab]').focus()`),
+	'the box losing the focus right after': () => tab.eval(`document.querySelector('.direct-box').blur()`),
+	'the page already hidden': () => hide(true).then(commit),
+	'the page hidden right after': () =>
+		tab.eval(`document.querySelector('.direct-box').addEventListener('compositionend', () => queueMicrotask(() => {
+			Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+			document.dispatchEvent(new Event('visibilitychange'));
+		}))`).then(commit)
+};
+for (const [way, end] of Object.entries(UNCHOSEN)) {
+	test(`what is being composed is not typed when ${way} ends it`, async () => {
+		await visit();
+		await turnOn();
+		await countEnds();
+		await compose('ㄋㄧ');
+		await end();
+		await sleep(700);
+		await expectCalls([]);
+		// It did end, or this shows nothing: its text is in the paused box, unless 直打 ended too.
+		expect(await tab.eval(`window.ended`)).toBe(1);
+		if (await isOn()) {
+			await paused();
+			expect(await value()).toBe('ㄋㄧ');
+		}
+	}, TEST_MS);
+}
+
+for (const [way, end] of [
+	['stop', STOP],
+	["a notice's close button", '.toast button']
+] as const) {
+	test(`what is being composed is not typed when a tap on ${way} ends it`, async () => {
+		await visit();
+		try {
+			if (way === 'stop') await agentIs('working');
+			else {
+				setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: 'refused' } } });
+				await turnOn();
+				await insert('x');
+				await paused();
+				setHerdr();
+				await toggle();
+				await tab.until(`!document.querySelector('.direct-box') && !document.querySelector('.direct-switch').disabled`, 'it off');
+			}
+			await turnOn();
+			const before = herdrCalls().filter((call) => call[1] === 'send-text').length;
+			await countEnds();
+			await compose('ㄋㄧ');
+			await tap(end);
+			await commit();
+			await sleep(700);
+			expect(herdrCalls().filter((call) => call[1] === 'send-text').length).toBe(before);
+			await paused();
+			expect(await value()).toBe('ㄋㄧ');
+		} finally {
+			status = 'idle';
+			setHerdr();
+			await fixture.refresh(cookie);
+		}
+	}, TEST_MS);
+}
+
+for (const [way, press] of Object.entries<() => Promise<unknown>>({
+	'a swipe on the screen': () => tab.swipeOn('.screen-panel pre', 0, { dy: -80 }),
+	'a tap in the box': () => tap('.direct-box')
+})) {
+	test(`${way} that the composition outlives does not stop what is chosen later: it goes once`, async () => {
+		await visit();
+		await turnOn();
+		await compose('ㄋㄧ');
+		await press();
+		await sleep(800);
+		expect(await value()).toBe('ㄋㄧ');
+		await insert('你');
+		await insert('x');
+		await expectCalls([text('你'), text('x')]);
+		expect(await value()).toBe('');
+		expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
+	}, TEST_MS);
+}
 
 test('a failed request pauses with one notice: its text may have arrived and is not put back, what is typed next stays, and nothing goes again', async () => {
 	await visit();
@@ -950,7 +1064,6 @@ const characters = () =>
 		const box = document.querySelector('.dock .message-box textarea'), style = getComputedStyle(box);
 		return (box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) / parseFloat(style.fontSize);
 	})()`);
-const STOP = '.dock [data-action="interrupt"]';
 const placeOf = (selector: string) => tab.eval<Place>(`(() => { const r = document.querySelector('${selector}').getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; })()`);
 /** Says what the page's agent is doing, and waits until its page shows or drops the stop. */
 async function agentIs(now: 'idle' | 'working') {

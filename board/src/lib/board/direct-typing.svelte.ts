@@ -10,6 +10,10 @@ import { screenView } from './screen-view.svelte.ts';
 import type { KeyInput } from './screen.ts';
 import { testDevice } from './test-device.svelte.ts';
 
+/** How long what a composition ended with waits. Its end comes before the box's `blur`, and may
+ *  come before the page is hidden: either within this time means that it was not chosen. */
+const CHOSEN_MS = 50;
+
 class DirectTyping {
 	/** The agent it was turned on for; null while off. */
 	agentId = $state<string | null>(null);
@@ -26,6 +30,9 @@ class DirectTyping {
 	readonly on = $derived(this.agentId !== null && this.agentId === screenView.agentId && screenView.phone);
 	#input: DirectInput | null = null;
 	#box: HTMLTextAreaElement | null = null;
+	/** What a composition just ended with and what was typed since, in order, until `CHOSEN_MS` are over. */
+	#held: KeyInput[] = [];
+	#chosen: ReturnType<typeof setTimeout> | undefined;
 	/** When unsent text last came back. */
 	#since = 0;
 
@@ -34,7 +41,7 @@ class DirectTyping {
 		// Deleting too little, and saying so, is safe; going on after the key was let go is not.
 		screenView.onlate = (agentId) => this.#failed(agentId, screenView.withdraw(agentId));
 		// Only in memory: the page does not load itself again while there is any, and asks before leaving.
-		const unsent = () => !!this.#input?.unsent || this.keys.length > 0 || Object.keys(this.kept).length > 0 || Object.keys(this.drafts).length > 0;
+		const unsent = () => !!this.#input?.unsent || this.#held.length > 0 || this.keys.length > 0 || Object.keys(this.kept).length > 0 || Object.keys(this.drafts).length > 0;
 		// Not forever, as an agent's page may never be opened again.
 		holdsUnsent(() => unsent() && Date.now() - this.#since < UNSENT_LIFE_MS);
 		holdsLoose({ label: '直打沒送出的字', present: unsent, discard: () => true });
@@ -59,6 +66,7 @@ class DirectTyping {
 		this.keys = [];
 		if (!input) return;
 		this.#keep(input.agent, { text: input.unsent, keys }, 'after');
+		this.#keep(input.agent, unsentOf(this.#takeHeld()), 'before');
 		// Nothing typed goes on being sent afterwards but what a request already carries.
 		this.#keep(input.agent, unsentOf(screenView.withdraw(input.agent)), 'before');
 	}
@@ -104,12 +112,35 @@ class DirectTyping {
 		const refused: KeyInput[] = [];
 		for (const operation of step.operations) {
 			if (operation.kind === 'pause') {
-				this.paused = true;
+				this.pause();
 				continue;
 			}
-			if (input.paused || !screenView.type(operation.agent, operation.input)) refused.push(operation.input);
+			if (!input.paused && (event.type === 'compositionend' || this.#held.length)) {
+				this.#held.push(operation.input);
+				this.#chosen ??= setTimeout(() => this.#sendHeld(), CHOSEN_MS);
+			} else if (input.paused || !screenView.type(operation.agent, operation.input)) refused.push(operation.input);
 		}
 		if (refused.length) this.#pause(unsentOf(refused), 'after');
+	}
+
+	/** The box lost the focus or the page was hidden: what a composition just ended with was not chosen. */
+	left(): void {
+		// As in `handle`: removing the box takes its focus too.
+		if (this.on && this.#held.length) this.pause();
+	}
+
+	#takeHeld(): KeyInput[] {
+		clearTimeout(this.#chosen);
+		this.#chosen = undefined;
+		return this.#held.splice(0);
+	}
+
+	#sendHeld(): void {
+		if (document.hidden) return this.pause();
+		const agent = this.#input!.agent;
+		const held = this.#takeHeld();
+		const refused = held.findIndex((input) => !screenView.type(agent, input));
+		if (refused >= 0) this.#pause(unsentOf(held.slice(refused)), 'before');
 	}
 
 	/** A request to `agentId` failed: its own 直打 pauses, and gets back what certainly was not sent. */
@@ -123,6 +154,12 @@ class DirectTyping {
 	#pause(unsent: Unsent, place: 'before' | 'after'): void {
 		if (!this.#input) return;
 		this.#since = Date.now();
+		// Held after all that was queued or sent, and before what the box holds by now.
+		const held = unsentOf(this.#takeHeld());
+		if (held.text || held.keys.length) {
+			this.#show(this.#input.pause(held.text));
+			this.keys = [...held.keys, ...this.keys];
+		}
 		this.#show(this.#input.pause(unsent.text, place === 'after'));
 		this.keys = place === 'after' ? [...this.keys, ...unsent.keys] : [...unsent.keys, ...this.keys];
 		this.paused = true;

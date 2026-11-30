@@ -8,20 +8,34 @@
 
 	let box: HTMLTextAreaElement;
 	let composing = $state(false);
-	/** A press outside the dock while composing: the composition it ends was not the user's choice. */
-	let interrupted = false;
+	/** A press on the page may end the composition, also a moment later, when the keyboard is told of
+	 *  it: an end then was not the user's choice. Choosing on the keyboard presses nothing here. */
+	const PRESS_MS = 500;
+	let down = false;
+	let pressedAt = -Infinity;
+	const interrupted = () => down || performance.now() - pressedAt < PRESS_MS || document.hidden || !document.hasFocus() || document.activeElement !== box;
 
 	function handle(event: Event) {
 		const { inputType, data, isComposing } = event as InputEvent;
-		directTyping.handle({ type: event.type as BoxEvent['type'], value: box.value, inputType, data, isComposing, interrupted });
+		directTyping.handle({ type: event.type as BoxEvent['type'], value: box.value, inputType, data, isComposing, interrupted: event.type === 'compositionend' && interrupted() });
 	}
 	onMount(() => {
 		directTyping.attach(box);
-		const pressed = (event: PointerEvent) => {
-			if (composing && !(event.target as Element).closest('.dock')) interrupted = true;
+		const pressed = (event: Event) => {
+			if (event.type === 'pointerdown') down = true;
+			else if (event.type !== 'click') down = false;
+			pressedAt = performance.now();
 		};
-		addEventListener('pointerdown', pressed, true);
-		return () => removeEventListener('pointerdown', pressed, true);
+		const hidden = () => {
+			if (document.hidden) directTyping.left();
+		};
+		const PRESSES = ['pointerdown', 'pointerup', 'pointercancel', 'touchend', 'click'];
+		for (const type of PRESSES) addEventListener(type, pressed, true);
+		document.addEventListener('visibilitychange', hidden);
+		return () => {
+			for (const type of PRESSES) removeEventListener(type, pressed, true);
+			document.removeEventListener('visibilitychange', hidden);
+		};
 	});
 </script>
 
@@ -40,15 +54,15 @@
 	oninput={handle}
 	oncompositionstart={(event) => {
 		composing = true;
-		interrupted = false;
+		// A press before it, such as the one into the box, does not end it.
+		pressedAt = -Infinity;
 		handle(event);
 	}}
-	oncompositionupdate={() => (interrupted = false)}
 	oncompositionend={(event) => {
 		composing = false;
 		handle(event);
-		interrupted = false;
 	}}
+	onblur={() => directTyping.left()}
 ></textarea>
 
 <style>
