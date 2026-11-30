@@ -20,6 +20,7 @@ import type { Board } from './board.ts';
 import { closedNow } from './closed-now.ts';
 import { eventWaitNow, eventWaitRead } from './event-wait.ts';
 import { answerQuestion, listControllers, notifyController } from './helper.ts';
+import { isClosed } from './model.ts';
 import { appendSent, type AnswerMark, type SentLog, type StoredAnswer } from './sent-log.ts';
 import { marksOf } from './sent-views.ts';
 
@@ -33,15 +34,27 @@ const NOTIFY_HTTP: Record<string, number> = { delivered: 200, no_pending: 200 };
 
 type Bound = { binding: HelperController } | { binding: null; reason: string; status: 'ended' | 'error' };
 
-/** Ask the binding registry now: only a controller that is bound at this moment, and not closed
- *  (`closedNow`; one closed for its event task is not: it reads the answer once back), can be answered, whatever the board's last snapshot says. A registry that cannot be read confirms nothing. */
+/** Ask the binding registry now: only a controller in its last list asked for here, and not closed
+ *  (`closedNow`; one closed for its event task is not: it reads the answer once back), can be answered, whatever the board's last snapshot says. A registry that cannot be read confirms nothing.
+ *  Its binding can still go between that list and what is done with it. */
 async function boundNow(board: Board, controllerId: string): Promise<Bound> {
+	const unread = (reason: string): Bound => ({ binding: null, status: 'error', reason: `無法確認主控是否仍啟用，沒有送出：${reason}` });
+	const closed: Bound = { binding: null, status: 'ended', reason: CLOSED_ANSWER_REASON };
 	const registry = await listControllers(board.config);
-	if (!registry.ok) {
-		return { binding: null, status: 'error', reason: `無法確認主控是否仍啟用，沒有送出：${registry.reason}` };
+	if (!registry.ok) return unread(registry.reason);
+	let binding = registry.controllers.find((candidate) => candidate.session_id === controllerId);
+	if (binding && isClosed(await board.sources(), controllerId)) {
+		if (await closedNow(board, controllerId)) return closed;
+		// The binding may have gone during that read, which then does not call it closed, and the
+		// helper writes an answer without asking for it: it has to be in that read and in a list
+		// made after it. That read may have kept the bindings of one before it; the list may not.
+		const { active } = await board.sources();
+		const again = await listControllers(board.config);
+		if (!again.ok) return unread(again.reason);
+		binding = active.some((candidate) => candidate.session_id === controllerId) ? again.controllers.find((candidate) => candidate.session_id === controllerId) : undefined;
+		// As after the first list: a read that ended meanwhile may have found it closed.
+		if (binding && isClosed(await board.sources(), controllerId)) return closed;
 	}
-	const binding = registry.controllers.find((candidate) => candidate.session_id === controllerId);
-	if (binding && (await closedNow(board, controllerId))) return { binding: null, status: 'ended', reason: CLOSED_ANSWER_REASON };
 	if (binding) return { binding };
 	// The pages may still show it as running; the re-read also tells them otherwise.
 	const known = (await board.refresh()).controllers.some((candidate) => candidate.id === controllerId);
