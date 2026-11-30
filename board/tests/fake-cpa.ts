@@ -67,6 +67,8 @@ export interface FakeCpa {
 	list: { status: number; body: unknown } | null;
 	/** Hold the answer to the credentials list until this is done. */
 	listGate: Promise<void> | null;
+	/** The same for api-call. */
+	apiCallGate: Promise<void> | null;
 	calls: FakeCpaCall[];
 	/** The usage asks so far for one account. */
 	usageCalls(authIndex: string): number;
@@ -149,6 +151,7 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 		apiCallStatus: null,
 		list: null,
 		listGate: null,
+		apiCallGate: null,
 		calls: [],
 		usageCalls: (authIndex) => fake.calls.filter((call) => call.authIndex === authIndex).length
 	};
@@ -171,6 +174,7 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 		if (request.method === 'POST' && path === '/v8/management/requests/api-call') {
 			const asked = JSON.parse(raw) as { auth_index: string; url: string; header: Record<string, string> };
 			Object.assign(call, { authIndex: asked.auth_index, header: asked.header, url: asked.url });
+			await fake.apiCallGate;
 			if (fake.apiCallStatus !== null) return send(fake.apiCallStatus, { error: 'IP banned due to too many failed attempts. Try again in 29m' });
 			const account = fake.accounts.find((one) => one.authIndex === asked.auth_index);
 			if (!account) return send(404, { error: 'auth not found' });

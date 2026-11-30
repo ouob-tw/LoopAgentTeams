@@ -379,6 +379,36 @@ test('the 額度 tab and the quota checks send a wrong key once between them, si
 	expect((await read()).ok).toBe(true);
 });
 
+test('a list that comes back after the same key was refused elsewhere does not make the key usable again', async () => {
+	const fake = await cpa([ready('a', 'one@example.com')]);
+	const settings = { url: fake.url, keyFile: keyFile() };
+	const read = createCodexQuotaReader(settings, { now: () => NOW });
+	const check = () => codexQuotaSpent(settings, MODEL, () => NOW);
+	const gate = () => {
+		let open!: () => void;
+		return { done: new Promise<void>((resolve) => (open = resolve)), open };
+	};
+	const calls = async (count: number) => {
+		for (let tries = 0; fake.calls.length < count && tries < 300; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(fake.calls.length).toBe(count);
+	};
+	const [usage, list] = [gate(), gate()];
+	fake.apiCallStatus = 401;
+	fake.apiCallGate = usage.done;
+	// The tab has its list and waits for the usage; a check then waits for a list of its own.
+	const tab = read();
+	await calls(2);
+	fake.listGate = list.done;
+	const checked = check();
+	await calls(3);
+	usage.open();
+	expect(await tab).toEqual({ ok: false, reason: CPA_REASONS.rejected });
+	list.open();
+	expect(await checked).toBe(false);
+	expect(await read()).toEqual({ ok: false, reason: CPA_REASONS.rejected });
+	expect(fake.calls.length).toBe(3);
+});
+
 const iso = (time: number) => new Date(time).toISOString();
 const claudeList = (accounts: object[]) => JSON.stringify({ schemaVersion: 1, activeAccountNumber: 1, accounts, cachedOnly: true, generatedAt: iso(NOW) });
 const plan = (id: string, label: string, observedAt: number | null) => ({ id, label, multiplier: 5, observedAt: observedAt === null ? null : iso(observedAt) });

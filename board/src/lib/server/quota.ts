@@ -213,7 +213,8 @@ async function fetchCredentials(settings: CpaSettings, memory: CpaMemory): Promi
 	// Not counted toward CPA's ban: tried again at the next read.
 	if (list.status === 403) return { ok: false, reason: forbidden(list.body) };
 	if (list.status !== 200 || !isRecord(list.body) || !Array.isArray(list.body.files)) return { ok: false, reason: CPA_REASONS.garbled };
-	memory.refused = null;
+	// Another request may have had this very key refused while the list was on its way: that stands.
+	if (memory.refused !== keyHash) memory.refused = null;
 	return { ok: true, base, key, keyHash, files: list.body.files };
 }
 
