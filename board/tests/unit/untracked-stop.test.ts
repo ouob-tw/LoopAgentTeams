@@ -3,12 +3,15 @@
 // Claude Code 2.1.332 and codex-cli 0.164.0 agents (paths and IDs replaced).
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { modelArgs } from '../../src/lib/board/models.ts';
+import { addHcomDir, CODEX_MODES } from '../../src/lib/board/permissions.ts';
+import { permissionArgs } from '../../src/lib/server/permission.ts';
 import { startTicks } from '../../src/lib/server/client-exit.ts';
 import type { ExternalResult } from '../../src/lib/server/external.ts';
-import { ownLaunchArgs } from '../../src/lib/server/running-args.ts';
+import { HCOM_RULES, ownLaunchArgs } from '../../src/lib/server/running-args.ts';
 import { noTrackedPid, saysNoTrackedPid, stillRuns } from '../../src/lib/server/untracked-stop.ts';
 
 const REFUSAL = "Error: No tracked PID for 'hula' — use 'hcom stop hula' instead";
@@ -76,12 +79,16 @@ describe('ownLaunchArgs', () => {
 		});
 	});
 	test("leaves out the permission rules hcom adds by itself, and keeps the agent's", () => {
-		const rules = ['Bash(hcom send:*)', 'PowerShell(hcom send:*)', 'Bash(hcom --new-terminal)', 'Bash(export HCOM_CLAUDE_ACTOR=* HCOM_CLAUDE_ACTOR_SESSION=*)', 'PowerShell($env:HCOM_CLAUDE_ACTOR = *)'];
+		const rules = [...HCOM_RULES];
+		expect(rules).toHaveLength(41);
 		const settings = (permissions: object) => ({ ...hcomOwn, permissions });
 		expect(claude('--model', 'x', ...tail(settings({ allow: rules })))).toEqual({ args: ['--model', 'x'] });
 		expect(claude(...tail(settings({ allow: ['Read', ...rules], deny: ['Bash(rm:*)'] })))).toEqual({ args: ['--settings', '{"permissions":{"deny":["Bash(rm:*)"],"allow":["Read"]}}'] });
-		// The user's, or a newer hcom's: cannot be told.
-		expect(claude(...tail(settings({ allow: [...rules, 'Bash(hcom kill:*)'] })))).toEqual({ refuse: expect.stringContaining('hcom 權限規則') });
+		// The user's, or a newer or older hcom's: cannot be told. One of hcom's rules alone is the
+		// user's own when `auto_approve` is off, and one given twice is.
+		for (const allow of [[...rules, 'Bash(hcom kill:*)'], ['Bash(hcom send:*)'], rules.slice(1), [...rules, rules[0]], [...rules.slice(1), rules[1]]]) {
+			expect(claude(...tail(settings({ allow })))).toEqual({ refuse: expect.stringContaining('hcom 權限規則') });
+		}
 	});
 	test('refuses what it cannot tell apart', () => {
 		const refused = { refuse: expect.stringContaining('看不出它自己的啟動參數') };
@@ -97,6 +104,25 @@ describe('ownLaunchArgs', () => {
 		expect(claude(...plugin, '--settings', join(hcomDir, 'integrations/claude/none/settings.json'))).toEqual(refused);
 		expect(ownLaunchArgs('claude', ['node', '/x/other', ...tail()], hcomDir)).toEqual(refused);
 		expect(ownLaunchArgs('gemini', ['gemini'], hcomDir)).toEqual(refused);
+	});
+	test('tells the arguments of the launches the board, hcom and the agents that start others make', () => {
+		const added = (words: string[]) => [...words, ...tail()];
+		for (const own of [
+			['--dangerously-skip-permissions', ...modelArgs('claude', { model: 'claude-opus-5-5', effort: 'high' })],
+			['--model', 'claude-opus-5-5', '--effort', 'medium', '--dangerously-skip-permissions'],
+			[...permissionArgs(['--dangerously-skip-permissions'], 'auto').slice(2)]
+		]) {
+			expect(claude(...added(own))).toEqual({ args: own });
+		}
+		const { codex } = JSON.parse(readFileSync(join(import.meta.dir, '../fixtures/hcom-codex-command-line.json'), 'utf8')) as { codex: string[] };
+		const at = codex.indexOf('features.hooks=true') - 1;
+		for (const own of [
+			codex.slice(2, at),
+			['--no-daemon', ...modelArgs('codex', { model: 'gpt-6-astra', effort: 'low' })],
+			...CODEX_MODES.map((mode) => [...modelArgs('codex', { model: null, effort: null, permission: mode }), ...addHcomDir([], '/hcom-dir')])
+		]) {
+			expect(ownLaunchArgs('codex', [...codex.slice(0, 2), ...own, ...codex.slice(at)], '/hcom-dir')).toEqual({ args: own });
+		}
 	});
 	test('accounts for each Claude argument as Claude reads it', () => {
 		const kept = [

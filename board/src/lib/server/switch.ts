@@ -393,7 +393,11 @@ async function endThenResume(board: Board, controller: SwitchTarget, switchId: s
 	const found = await findUntracked(board, controller, agent, first ? FIRST_ACT : CONTINUE_ACT);
 	if ('refuse' in found) return refused(found.refuse);
 	const own = ownLaunchArgs(controller.client, found.argv, board.config.hcomDir);
-	if ('refuse' in own) return refused(`${own.refuse}，接回後會掉設定，沒有切換；${(first ? FIRST_ACT : CONTINUE_ACT).byHand}。`);
+	if ('refuse' in own) {
+		// The board's own resume would lose them too: the user gives them again.
+		const then = first ? '' : '，再按「放棄切換」';
+		return refused(`${own.refuse}，沒有切換；請到 Herdr 在它的輸入框輸入 /exit 結束它，再在那個窗格執行 hcom r ${controller.id}，後面加上它原本的啟動參數和要換的設定${then}。`);
+	}
 	const args = await argsToKeep(board, controller, view, own.args);
 	if ('refuse' in args) return refused(args.refuse);
 	// In the log before anything is done: a board stopped halfway knows what must be gone.

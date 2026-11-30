@@ -103,9 +103,9 @@ function afterProgram(client: string, argv: string[]): string[] | null {
 	return at < 0 ? null : argv.slice(at + 1);
 }
 
-/** The permission rules hcom adds to a Claude by itself (its `auto_approve` setting, on by default):
+/** The permission rules hcom adds to a Claude by itself, all of them (its `auto_approve` setting):
  *  given back, they would stay after that is turned off. */
-const HCOM_RULES = new Set([
+export const HCOM_RULES = new Set([
 	...['send:*', 'start:*', 'help:*', '--help', '-h', 'list:*', 'events:*', 'listen:*', 'relay:*', 'config:*', 'transcript:*', 'archive:*', 'bundle:*']
 		.concat('status:*', 'term:*', 'hooks:*', '--version', '-v', '--new-terminal')
 		.flatMap((command) => [`Bash(hcom ${command})`, `PowerShell(hcom ${command})`]),
@@ -114,13 +114,16 @@ const HCOM_RULES = new Set([
 	'PowerShell($env:HCOM_CLAUDE_ACTOR_SESSION = *)'
 ]);
 
-/** Permission settings without hcom's own rules; undefined when nothing else is left. Throws on
- *  another rule about hcom: it could be the user's or a newer hcom's. */
+/** Permission settings without hcom's own rules; undefined when nothing else is left. A rule alone
+ *  does not tell who gave it: the user may have the same one. Only the whole set, each once, is
+ *  hcom's. Throws on any other rule about hcom: it could be the user's or a newer hcom's. */
 function withoutHcomRules(permissions: unknown): unknown {
 	if (!permissions || typeof permissions !== 'object' || !Array.isArray((permissions as { allow?: unknown }).allow)) return permissions;
 	const { allow, ...rest } = permissions as { allow: unknown[] };
 	const own = allow.filter((rule) => !HCOM_RULES.has(rule as string));
-	if (own.some((rule) => /hcom/i.test(String(rule)))) throw new Error('設定裡有看板不認得的 hcom 權限規則');
+	const matching = allow.length - own.length;
+	const whole = matching === HCOM_RULES.size && [...HCOM_RULES].every((rule) => allow.includes(rule));
+	if ((matching && !whole) || own.some((rule) => /hcom/i.test(String(rule)))) throw new Error('設定裡有分不出是誰加的 hcom 權限規則');
 	const left = own.length ? { ...rest, allow: own } : rest;
 	return Object.keys(left).length ? left : undefined;
 }

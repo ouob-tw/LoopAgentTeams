@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
 import type { SwitchResponse } from '../../src/lib/board/models.ts';
+import { HCOM_RULES } from '../../src/lib/server/running-args.ts';
 import { startFixture, until, type Fixture } from '../harness.ts';
 
 let fixture: Fixture;
@@ -77,6 +78,9 @@ async function startShell(job = false): Promise<{ pid: number }> {
 	}
 	return { pid: shell.pid! };
 }
+/** The recorded command line after the program, with this fixture's hcom folder, changed by `by`. */
+const recorded = (real: string[], hcomDir: string, by: (words: string[]) => string[]) =>
+	by(real.slice(real.indexOf('/usr/bin/codex') + 1).map((word) => word.replaceAll('/hcom-dir', hcomDir)));
 const alive = (pid: number) => existsSync(`/proc/${pid}`) && !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'));
 
 /** What hcom adds after a Claude's own arguments; `merged` is a `--settings` value it took in. */
@@ -92,7 +96,7 @@ function claudeTail(merged: object = {}) {
 			// hcom's own rules with its usual settings (`auto_approve`), next to the agent's.
 			permissions: {
 				...(merged as { permissions?: object }).permissions,
-				allow: [...((merged as { permissions?: { allow?: string[] } }).permissions?.allow ?? []), 'Bash(hcom send:*)', 'PowerShell(hcom list:*)', 'Bash(export HCOM_CLAUDE_ACTOR=* HCOM_CLAUDE_ACTOR_SESSION=*)']
+				allow: [...((merged as { permissions?: { allow?: string[] } }).permissions?.allow ?? []), ...HCOM_RULES]
 			}
 		})
 	);
@@ -490,6 +494,28 @@ test('arguments the board cannot fully account for are refused before anything i
 	expect(second.body.reason).toContain('啟動參數');
 	expectUntouched(second.body.reason);
 }, 20_000);
+
+test('a form of hcom\'s own part that a newer hcom changed is refused before anything is done, with a way that keeps the settings', async () => {
+	const { codex: real } = JSON.parse(readFileSync(join(import.meta.dir, '../fixtures/hcom-codex-command-line.json'), 'utf8')) as { codex: string[] };
+	const hcomDir = join(fixture.dir, 'home', '.hcom');
+	const changed = [
+		(words: string[]) => words.map((word) => (word.startsWith('projects=') ? word.replace('trust_level', 'trust') : word)),
+		(words: string[]) => [...words, '-c', 'hcom_new_option=true']
+	];
+	for (const by of changed) {
+		await agent('codex', recorded(real, hcomDir, by));
+		const { status, body } = await change(null, 'high');
+		expect(status).toBe(409);
+		expect(body.reason).toContain(`hcom r ${SESSION}`);
+		expect(body.reason).toContain('原本的啟動參數');
+		expectUntouched(body.reason);
+		rmSync(join(fixture.dir, 'hcom-calls.jsonl'));
+	}
+	// The same command line as it is goes through, with its own arguments kept.
+	await agent('codex', recorded(real, hcomDir, (words) => words));
+	expect((await change(null, 'high')).body.reason).toBeNull();
+	expectSwitched(['--no-daemon', '--model', 'gpt-6.1-sol', '-c', 'model_reasoning_effort="medium"', '--yolo', '-c', 'model_reasoning_effort="high"']);
+}, 30_000);
 
 test('keeping a mode that is not bypass permissions keeps the settings hcom merged too', async () => {
 	await claude(['--dangerously-skip-permissions'], { permissions: { allow: ['Read'] }, model: 'x' });

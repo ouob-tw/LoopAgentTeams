@@ -32,6 +32,10 @@
         "board/tests/fake-herdr.mjs"
       ],
       "tests": ["board/tests/server/untracked-pid.test.ts"]
+    },
+    {
+      "paths": ["board/tests/fixtures/hcom-codex-command-line.json"],
+      "tests": ["board/tests/unit/untracked-stop.test.ts", "board/tests/server/untracked-pid.test.ts"]
     }
   ]
 }
