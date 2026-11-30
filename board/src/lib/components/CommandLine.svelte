@@ -373,9 +373,9 @@
 </script>
 
 {#snippet attachAndVoice()}
-	<span class="attach-slot"><AttachButton owner={attachOwner} disabled={boxDisabled} /></span>
+	<span class="attach-slot"><AttachButton owner={attachOwner} disabled={boxDisabled || directTyping.on} /></span>
 	{#if voice.unlocked}
-		<span class="voice-slot"><VoiceButton picker disabled={boxDisabled} key="command-line" oninsert={(text) => messageBox?.insert(text)} /></span>
+		<span class="voice-slot"><VoiceButton picker disabled={boxDisabled || directTyping.on} key="command-line" oninsert={(text) => messageBox?.insert(text)} /></span>
 	{/if}
 {/snippet}
 
@@ -488,10 +488,11 @@
 		<!-- One line that scrolls sideways when the controls do not fit; the button that puts the line away
 		     stays outside it, at the right. Its menus are placed against the line, so it does not cut them. -->
 		<div class="controls">
-			<DirectSwitch />
 			{@render picker()}
 			{@render attachAndVoice()}
 			{@render optionsButton()}
+			<!-- Last, so what shows of the others is what showed before there was a switch. -->
+			<DirectSwitch />
 		</div>
 	{:else}
 		<DirectSwitch />
@@ -684,7 +685,8 @@
 	.cmd.away {
 		display: none;
 	}
-	/* 直打: its own box in place of this one, and nothing to send with. */
+	/* 直打: its own box in place of this one, and nothing to send with. The paperclip and the mic stay
+	   in their places, disabled: were they gone, another button would come under the finger. */
 	.cmd.direct {
 		/* Up to the note, where the keys' height makes its place taller than it is. */
 		flex: 1;
@@ -704,9 +706,7 @@
 	}
 	.cmd.direct .box :global(.message-box),
 	.cmd.direct .box :global(.send:not(.stop)),
-	.cmd.direct .tray-slot,
-	.cmd.direct .attach-slot,
-	.cmd.direct .voice-slot {
+	.cmd.direct .tray-slot {
 		display: none;
 	}
 	/* Only a phone puts the line away behind a floating button. */

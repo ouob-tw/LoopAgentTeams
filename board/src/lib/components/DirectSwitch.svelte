@@ -1,6 +1,8 @@
 <script lang="ts">
 	// The command line's 直打 switch, on a phone while a 終端分頁 is shown. A press keeps the on-screen
-	// keyboard: the focus goes straight from one box to the other.
+	// keyboard: the focus goes straight from one box to the other. Off it is an icon alone. On a phone,
+	// where it ends a row that slides, its place is always as wide as it is when on: the row keeps its
+	// length, so nothing slides under the finger that pressed it.
 	import Keyboard from '@lucide/svelte/icons/keyboard';
 	import { flushSync } from 'svelte';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
@@ -8,6 +10,8 @@
 
 	const shown = $derived(screenView.agentId !== null && screenView.phone);
 	const blocked = $derived(directTyping.on ? null : screenView.blocked);
+
+	const NAME = '直打：打的字直接進終端';
 
 	function toggle(event: MouseEvent) {
 		const form = (event.currentTarget as HTMLElement).closest('form');
@@ -20,22 +24,43 @@
 </script>
 
 {#if shown}
-	<button type="button" class="direct-switch" role="switch" aria-label="直打" aria-checked={directTyping.on} disabled={blocked !== null} title={blocked ?? undefined} onpointerdown={(event) => event.preventDefault()} onclick={toggle}>
-		<Keyboard size="1.1em" aria-hidden="true" />直打：{directTyping.on ? '開' : '關'}
-	</button>
+	<span class="place">
+		<button type="button" class="direct-switch" role="switch" aria-label={NAME} aria-checked={directTyping.on} disabled={blocked !== null} title={blocked ?? NAME} onpointerdown={(event) => event.preventDefault()} onclick={toggle}>
+			<Keyboard size="1.1em" aria-hidden="true" />{#if directTyping.on}直打：開{/if}
+		</button>
+		<span class="width" aria-hidden="true"><Keyboard size="1.1em" />直打：開</span>
+	</span>
 {/if}
 
 <style>
-	button {
-		display: inline-flex;
+	.place {
+		display: grid;
 		flex: none;
+		justify-items: start;
+	}
+	button,
+	.width {
+		display: inline-flex;
+		grid-area: 1 / 1;
 		align-items: center;
+		justify-content: center;
 		gap: 0.3rem;
 		min-width: 44px;
 		min-height: 44px;
 		padding: 0 0.6rem;
 		font-size: max(1rem, 16px, var(--min-font, 0px));
 		white-space: nowrap;
+	}
+	/* As wide as the switch when on, and never seen. */
+	.width {
+		border: 1px solid transparent;
+		font-weight: 700;
+		visibility: hidden;
+	}
+	@media (min-width: 761px) {
+		.width {
+			display: none;
+		}
 	}
 	button[aria-checked='true'] {
 		border-color: var(--selected-bg);

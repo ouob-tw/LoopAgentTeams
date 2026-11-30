@@ -2,18 +2,18 @@
 // inject commands. What the box types reaches the pane once and in order, what cannot be sent stays, and
 // only the agent it was typed for ever gets it. Text goes in as a phone's keyboard puts it in (inserted,
 // or composed), never as key presses. `DIRECT_TYPING_SHOTS` names a folder for screenshots.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
-import { jsonLines, NODE, sleep, startFixture, type Fixture } from '../harness.ts';
+import { jsonLines, sleep, startFixture, type Fixture } from '../harness.ts';
+import { standIns } from '../stand-ins.ts';
 import { launchChrome, TEST_MS, type Browser, type Tab } from '../browser.ts';
 
 const SHOTS = process.env.DIRECT_TYPING_SHOTS;
 const IDS = ['s-plain', 's-other'];
 const pane = (id: string) => `wA:p-${id}`;
 const PANE = pane('s-plain');
-const injectDir = mkdtempSync(join(tmpdir(), 'lat-board-inject-'));
+const programs = standIns();
 
 let fixture: Fixture;
 let cookie: string;
@@ -44,7 +44,7 @@ async function expectCalls(calls: string[][]) {
 }
 
 beforeAll(async () => {
-	fixture = await startFixture({ env: { LAT_BOARD_HERDR_TIMEOUT_SECONDS: '2', LAT_BOARD_INJECT_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-inject.mjs'), injectDir]) } });
+	fixture = await startFixture({ env: { LAT_BOARD_HERDR_TIMEOUT_SECONDS: '2', ...programs.env } });
 	cookie = await fixture.login('direct-typing');
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
 	for (const id of IDS) writeFileSync(join(fixture.dir, 'transcripts', `${id}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: '改一下這行' }) + '\n');
@@ -55,7 +55,9 @@ beforeAll(async () => {
 }, 30_000);
 afterAll(async () => {
 	await fixture?.cleanup();
-	rmSync(injectDir, { recursive: true, force: true });
+	const called = programs.calls();
+	programs.remove();
+	expect(called).toEqual([]);
 });
 beforeEach(() => {
 	rmSync(join(fixture.dir, 'herdr-calls.jsonl'), { force: true });
@@ -106,7 +108,11 @@ async function shot(name: string) {
 	writeFileSync(join(SHOTS, `${name}.png`), Buffer.from(data, 'base64'));
 }
 const drawn = () => tab.eval(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`);
-const toggle = () => tab.pointerClick('.direct-switch');
+/** As a user would, sliding the row to the switch first where it is out of sight. */
+const toggle = async () => {
+	await tab.eval(`document.querySelector('.direct-switch').scrollIntoView({ block: 'nearest', inline: 'nearest' })`);
+	await tab.pointerClick('.direct-switch');
+};
 async function turnOn() {
 	await toggle();
 	await tab.until(`document.activeElement?.className.includes('direct-box')`, 'its box with the focus');
@@ -236,6 +242,7 @@ for (const [name, answered, back] of [
 		expect(await value()).toBe(`${back}你`);
 		await insert('later');
 		expect(await value()).toBe(`${back}你later`);
+		await shot(`paused-text-keys-${back}`);
 		await expectCalls([]);
 	}, TEST_MS);
 }
@@ -601,6 +608,33 @@ test('with the keyboard up, a swipe in its box shows the keys and back: the focu
 	await expectCalls([text('a')]);
 }, TEST_MS);
 
+for (const [size, scripts] of [['usual', []], ['largest', [`localStorage.setItem('lat-board-min-font', '24')`, `localStorage.setItem('lat-board-scale', '150')`]]] as [string, string[]][]) {
+	test(`the swipe in the dark theme at ${size} text: the note stays over both panels, and the focus in the box`, async () => {
+		await visit({ scripts });
+		await tab.eval(`(document.documentElement.dataset.theme = 'dark', true)`);
+		await turnOn();
+		await keyboard(300);
+		await drawn();
+		await tab.swipeOn('.direct-box', -160, { ms: 300, hold: true });
+		await drawn();
+		await shot(`swipe-dark-${size}-1-during`);
+		await tab.liftFinger();
+		await tab.until(`(() => { const dock = document.querySelector('.dock').getBoundingClientRect(); return Math.abs(document.querySelector('.keys-pane').getBoundingClientRect().left - dock.left) < 2 && document.querySelector('.track').getAnimations().length === 0; })()`, 'the keys');
+		await drawn();
+		await shot(`swipe-dark-${size}-2-keys`);
+		expect(await focused()).toBe(true);
+		expect(await tab.eval(`(() => { const r = document.querySelector('.direct-note').getBoundingClientRect(); return r.top >= 0 && r.width === innerWidth; })()`)).toBe(true);
+		await expectCalls([]);
+	}, TEST_MS);
+}
+
+/** Usual text, the board's largest, and about 1.3 times the system's. */
+const SIZES: [string, string[]][] = [
+	['usual', []],
+	['largest', [`localStorage.setItem('lat-board-min-font', '24')`, `localStorage.setItem('lat-board-scale', '150')`]],
+	['system130', [`localStorage.setItem('lat-board-scale', '130')`]]
+];
+
 /** What looks wrong now, each found by eye on a frame first. */
 const wrong = () =>
 	tab.eval<string[]>(`(() => {
@@ -623,6 +657,20 @@ const wrong = () =>
 		const room = (own.width - send) / parseFloat(getComputedStyle(box).fontSize);
 		if (room < 5) found.push('room for ' + room.toFixed(1) + ' characters in the box');
 		const note = document.querySelector('.direct-note');
+		const notices = document.querySelector('.toasts');
+		if (innerWidth <= 760) for (const notice of notices.querySelectorAll('.toast')) {
+			const p = notice.querySelector('p');
+			const line = p.clientWidth / parseFloat(getComputedStyle(p).fontSize);
+			if (line < 8) found.push('a notice with ' + line.toFixed(1) + ' characters a line');
+			const shown = Math.min(notice.getBoundingClientRect().bottom, getComputedStyle(notices).overflowY === 'visible' ? Infinity : notices.getBoundingClientRect().bottom);
+			const under = note ? note.getBoundingClientRect().top : own.top;
+			if (shown > under) found.push('a notice reaches ' + Math.round(shown - under) + 'px over the note or the box');
+			const bar = rect('.screen-bar'), top = notice.getBoundingClientRect();
+			for (const button of document.querySelectorAll('.screen-bar button')) {
+				const r = button.getBoundingClientRect();
+				if (top.left < r.right && r.left < top.right && top.top < r.bottom && r.top < top.bottom) found.push('a notice covers ' + button.innerText.trim());
+			}
+		}
 		if (note) {
 			const gap = rect('.dock .cmd').top - note.getBoundingClientRect().bottom;
 			if (gap > 1) found.push('a gap of ' + gap + 'px under the note');
@@ -637,18 +685,108 @@ const wrong = () =>
 		return found;
 	})()`);
 
+test('360 wide, the largest text, the keyboard up: notices with long reasons stay off the note and the box, and each can be closed', async () => {
+	await visit({ width: 360, height: 780, scripts: SIZES[1][1] });
+	await keyboard(280);
+	for (const letter of ['a', 'b']) {
+		setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: `reason ${letter} `.repeat(40) } } });
+		await tab.until(`!document.querySelector('.direct-switch').disabled`, 'the switch');
+		await turnOn();
+		await insert(letter);
+		await paused();
+		await drawn();
+		expect(await wrong()).toEqual([]);
+		await shot(`notices-${letter}`);
+		await toggle();
+		await tab.until(`!document.querySelector('.direct-box')`, 'it off');
+	}
+	for (const left of [1, 0]) {
+		const found = await tab.eval<{ x: number; y: number; hit: boolean }>(`(() => {
+			const button = document.querySelector('.toasts .toast button[aria-label="關閉"]');
+			button.scrollIntoView({ block: 'nearest' });
+			const r = button.getBoundingClientRect();
+			const x = r.x + r.width / 2, y = r.y + r.height / 2;
+			return { x, y, hit: button.contains(document.elementFromPoint(x, y)) };
+		})()`);
+		expect(found.hit).toBe(true);
+		for (const type of ['mousePressed', 'mouseReleased']) await tab.send('Input.dispatchMouseEvent', { type, x: found.x, y: found.y, button: 'left', clickCount: 1 });
+		await tab.until(`document.querySelectorAll('.toasts .toast').length === ${left}`, 'the notice closed');
+	}
+}, TEST_MS);
+
+/** Where each control lay, and how many px of it showed, with the row not slid: measured on dev
+ *  727eb3a2cf83f2deeb5a4517ca0c6099492fce34, before there was a switch (#792, B), by the same
+ *  reading as `row` below, on an idle Claude agent's page with the fixture here. */
+const BEFORE: { width: number; size: string; mic: boolean; row: Record<string, [number, number]> }[] = [
+	{ width: 360, size: 'usual', mic: false, row: { picker: [9.6, 95.2], attach: [112.8, 42], options: [162.8, 38.8] } },
+	{ width: 360, size: 'usual', mic: true, row: { picker: [9.6, 95.2], attach: [112.8, 42], mic: [162.8, 83], options: [253.8, 38.8] } },
+	{ width: 360, size: 'system130', mic: false, row: { picker: [12.5, 110.5], attach: [133.4, 54], options: [197.8, 49.8] } },
+	{ width: 360, size: 'system130', mic: true, row: { picker: [12.5, 110.5], attach: [133.4, 54], mic: [197.8, 107], options: [315.1, 0] } },
+	{ width: 360, size: 'largest', mic: false, row: { picker: [14.4, 140], attach: [166.4, 62], options: [240.4, 56.5] } },
+	{ width: 360, size: 'largest', mic: true, row: { picker: [14.4, 140], attach: [166.4, 62], mic: [240.4, 56.5], options: [375.4, 0] } },
+	{ width: 390, size: 'usual', mic: false, row: { picker: [9.6, 95.2], attach: [112.8, 42], options: [162.8, 38.8] } },
+	{ width: 390, size: 'usual', mic: true, row: { picker: [9.6, 95.2], attach: [112.8, 42], mic: [162.8, 83], options: [253.8, 38.8] } },
+	{ width: 390, size: 'system130', mic: false, row: { picker: [12.5, 110.5], attach: [133.4, 54], options: [197.8, 49.8] } },
+	{ width: 390, size: 'system130', mic: true, row: { picker: [12.5, 110.5], attach: [133.4, 54], mic: [197.8, 107], options: [315.1, 20.7] } },
+	{ width: 390, size: 'largest', mic: false, row: { picker: [14.4, 140], attach: [166.4, 62], options: [240.4, 57.2] } },
+	{ width: 390, size: 'largest', mic: true, row: { picker: [14.4, 140], attach: [166.4, 62], mic: [240.4, 86.5], options: [375.4, 0] } }
+];
+/** Each control's left edge and how much of it shows. */
+const row = () =>
+	tab.eval<Record<string, [number, number]>>(`(() => {
+		const clip = document.querySelector('.controls').getBoundingClientRect();
+		const tenth = (value) => Math.round(value * 10) / 10;
+		return Object.fromEntries(Object.entries({ picker: '.pill-slot', attach: '.attach-slot', mic: '.voice-slot', options: '.options', switch: '.direct-switch' }).flatMap(([name, selector]) => {
+			const part = document.querySelector('.controls ' + selector);
+			if (!part || !part.getClientRects().length) return [];
+			const r = part.getBoundingClientRect();
+			return [[name, [tenth(r.left), tenth(Math.max(0, Math.min(r.right, clip.right) - Math.max(r.left, clip.left)))]]];
+		}));
+	})()`);
+/** Which buttons lie along the switch as it was, once it has been pressed: only it, or none. */
+const under = (at: { left: number; right: number; y: number }) =>
+	tab.eval<string[]>(`[${at.left} + 2, (${at.left} + ${at.right}) / 2, ${at.right} - 2].map((x) => document.elementFromPoint(x, ${at.y})?.closest('button')).filter((button) => button && !button.matches('.direct-switch')).map((button) => button.getAttribute('aria-label') ?? button.innerText)`);
+const switchAt = () => tab.eval<{ left: number; right: number; y: number }>(`(() => { const r = document.querySelector('.direct-switch').getBoundingClientRect(), clip = document.querySelector('.controls').getBoundingClientRect(); return { left: Math.max(r.left, clip.left), right: Math.min(r.right, clip.right), y: r.y + r.height / 2 }; })()`);
+
+for (const { width, size, mic, row: before } of BEFORE) {
+	test(`${width} wide, ${size} text, ${mic ? 'with' : 'without'} the mic: every control shows as much as before the switch was there, and pressing it puts no other button under the finger`, async () => {
+		const scripts = [...SIZES.find(([name]) => name === size)![1], `localStorage.setItem('lat-board-voice', '${mic ? 1 : 0}')`];
+		await visit({ width, height: width === 360 ? 780 : 844, scripts });
+		await sleep(300);
+		const { switch: own, ...now } = await row();
+		expect(Object.keys(now)).toEqual(Object.keys(before));
+		for (const [name, [left, seen]] of Object.entries(before)) {
+			expect({ name, left: Math.abs(now[name][0] - left) <= 0.5, seen: now[name][1] >= seen - 0.5, now: now[name] }).toMatchObject({ name, left: true, seen: true });
+		}
+		console.log(`switch off, ${width} ${size} ${mic ? 'mic' : 'no mic'}: ${own[1]}px of it shows`);
+		expect(await tab.eval(`(() => { const b = document.querySelector('.direct-switch'); return [b.innerText.trim(), b.getAttribute('aria-checked'), b.title === b.getAttribute('aria-label'), b.title.includes('直打')]; })()`)).toEqual(['', 'false', true, true]);
+		await tab.eval(`document.querySelector('.direct-switch').scrollIntoView({ block: 'nearest', inline: 'nearest' })`);
+		const off = await row();
+		const offAt = await switchAt();
+		await turnOn();
+		await drawn();
+		expect(await under(offAt)).toEqual([]);
+		const lefts = (all: Record<string, [number, number]>) => Object.fromEntries(Object.entries(all).map(([name, [left]]) => [name, left]));
+		expect(lefts(await row())).toEqual(lefts(off));
+		expect(await tab.eval(`[...document.querySelectorAll('.controls .attach-slot button, .controls .voice-slot button:first-child')].every((button) => button.disabled)`)).toBe(true);
+		// On, its text can be slid into sight; then off again from there.
+		await tab.eval(`document.querySelector('.controls').scrollLeft = 10_000`);
+		const on = await row();
+		const onAt = await switchAt();
+		await toggle();
+		await tab.until(`!document.querySelector('.direct-box')`, 'it off');
+		await drawn();
+		expect(await under(onAt)).toEqual([]);
+		expect(lefts(await row())).toEqual(lefts(on));
+	}, TEST_MS);
+}
+
 test('a tablet: the command line still steps aside when it is to, with the switch in it', async () => {
 	await visit({ width: 820, height: 1180 });
 	expect(await tab.eval(`getComputedStyle(document.querySelector('.dock .cmd')).display`)).not.toBe('none');
 	expect(await tab.eval(`(() => { const line = document.querySelector('.dock .cmd'); line.classList.add('away'); return getComputedStyle(line).display; })()`)).toBe('none');
 }, TEST_MS);
 
-/** Usual text, the board's largest, and about 1.3 times the system's. */
-const SIZES: [string, string[]][] = [
-	['usual', []],
-	['largest', [`localStorage.setItem('lat-board-min-font', '24')`, `localStorage.setItem('lat-board-scale', '150')`]],
-	['system130', [`localStorage.setItem('lat-board-scale', '130')`]]
-];
 for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
 	test(`${width} wide: the switch, the note and the box fit at every text size and theme`, async () => {
 		const problems: string[] = [];
@@ -657,10 +795,11 @@ for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
 			for (const theme of ['dark', 'light']) {
 				const name = `${width}-${size}-${theme}`;
 				setHerdr();
-				await tab.eval(`(() => { document.documentElement.dataset.theme = '${theme}'; return true; })()`);
+				await tab.eval(`(() => { document.documentElement.dataset.theme = '${theme}'; const row = document.querySelector('.controls'); if (row) row.scrollLeft = 0; return true; })()`);
 				await drawn();
 				await shot(`${name}-1-off`);
 				const check = async () => {
+					await tab.eval(`document.querySelector('.direct-switch').scrollIntoView({ block: 'nearest', inline: 'nearest' })`);
 					const look = await tab.eval<{ wide: boolean; cut: string[]; button: number[] }>(`(() => {
 						const parts = [...document.querySelectorAll('.direct-switch, .direct-note, .direct-note span, .direct-box')];
 						const out = (part) => { const r = part.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth || r.bottom > innerHeight || part.scrollWidth > part.clientWidth + 1 && getComputedStyle(part).display !== 'inline'; };

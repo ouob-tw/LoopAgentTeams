@@ -12,7 +12,9 @@ import { join } from 'node:path';
 import type { AgentAction } from '../../src/lib/board/agent-actions.ts';
 import type { KeysResponse, ScreenUpdate } from '../../src/lib/board/screen.ts';
 import { jsonLines, sleep, startFixture, until, type Fixture } from '../harness.ts';
+import { standIns } from '../stand-ins.ts';
 
+const programs = standIns();
 let fixture: Fixture;
 let cookie: string;
 
@@ -23,11 +25,14 @@ const ESC = '\x1b';
 const KEY = ['gh', 'p_', '0123456789abcdefABCDEF0123456789abcd'].join('');
 
 beforeAll(async () => {
-	fixture = await startFixture({ env: { HERDR_PANE_ID: OWN, LAT_BOARD_HERDR_TIMEOUT_SECONDS: '1', LAT_BOARD_INJECT_COMMAND: JSON.stringify(['/nonexistent/inject']) } });
+	fixture = await startFixture({ env: { HERDR_PANE_ID: OWN, LAT_BOARD_HERDR_TIMEOUT_SECONDS: '1', ...programs.env } });
 	cookie = await fixture.login();
 });
 afterAll(async () => {
 	await fixture.cleanup();
+	const called = programs.calls();
+	programs.remove();
+	expect(called).toEqual([]);
 });
 beforeEach(async () => {
 	for (const file of ['herdr-calls.jsonl', 'herdr-list-calls.jsonl', 'herdr-socket-calls.jsonl']) rmSync(join(fixture.dir, file), { force: true });

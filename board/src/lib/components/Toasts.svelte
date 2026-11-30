@@ -111,13 +111,35 @@
 			bottom: auto;
 		}
 		/* With the bar hidden on a phone's 終端分頁 they sit at the very top, the folded card's "←" and
-		   "展開" at its two ends kept clear. */
+		   "展開" at its two ends kept clear. Where that leaves a notice too little room for 8 characters
+		   a line beside its icon and button, they go below the card, nearly as wide as the screen. */
 		:global(.screen-phone:has(.screen-bar)) .toasts {
-			top: 0.3rem;
 			/* The folded card's text size: "←" and "展開" at its ends grow with it. */
-			left: calc(3.7 * max(0.875rem, var(--min-font, 0px)));
-			right: calc(7.4 * max(0.875rem, var(--min-font, 0px)));
+			--bar-text: max(0.875rem, var(--min-font, 0px));
+			--notice-text: max(0.85rem, var(--min-font, 0px));
+			--room: calc(100vw - 11.1 * var(--bar-text));
+			--needed: calc(9.15 * var(--notice-text) + 3.7rem + 6px);
+			/* Nothing where there is room, and more than any place below where there is not. */
+			--short: clamp(0px, (var(--needed) - var(--room)) * 1000, 100vw);
+			--top: min(0.3rem + var(--short), max(3.1rem, 1.7 * var(--bar-text) + 1.1rem));
+			/* Kept around them for their shadows, as they slide inside. */
+			--shade: 0.5rem;
+			top: var(--top);
+			left: calc(max(0.6rem, 3.7 * var(--bar-text) - var(--short)) - var(--shade));
+			right: calc(max(0.6rem, 7.4 * var(--bar-text) - var(--short)) - var(--shade));
 			width: auto;
+			/* However many and long they are, they end above the dock and the on-screen keyboard. */
+			max-height: calc(100dvh - var(--keyboard, 0px) - var(--dock-h, 0px) - var(--top));
+			padding: 0 var(--shade) var(--shade);
+			overflow-y: auto;
+		}
+		:global(.screen-phone:has(.screen-bar)) .toast {
+			flex: none;
+		}
+		/* In sight for as much of a long notice as is. */
+		:global(.screen-phone:has(.screen-bar)) .toast > button {
+			position: sticky;
+			top: 0;
 		}
 	}
 </style>

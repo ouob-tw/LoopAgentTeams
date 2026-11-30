@@ -24,6 +24,7 @@
         "board/src/lib/components/DockSwipe.svelte",
         "board/src/lib/components/ScreenPanel.svelte",
         "board/src/lib/components/MessageBox.svelte",
+        "board/tests/stand-ins.ts",
         "board/tests/unit/direct-typing.test.ts",
         "board/tests/browser/direct-typing.test.ts"
       ],
@@ -34,6 +35,7 @@
         "board/tests/unit/key-sender.test.ts",
         "board/tests/unit/keys-answer.test.ts",
         "board/tests/browser/direct-typing.test.ts",
+        "board/tests/server/screen-keys.test.ts",
         "board/tests/browser/dock-swipe.test.ts",
         "board/tests/browser/command-line-layout.test.ts"
       ]
