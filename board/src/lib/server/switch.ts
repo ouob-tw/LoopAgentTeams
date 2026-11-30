@@ -516,7 +516,9 @@ export async function continueSwitch(board: Board, controller: SwitchTarget, ope
 		const herdr = await listHerdrAgents(board.config);
 		if (!herdr.ok) return respondLogged(board, open.id, { reason: `無法確認它有沒有在執行，沒有繼續切換：${herdr.reason}`, status: 409 }, null);
 		if (herdr.agents.some((candidate) => candidate.sessionId === controller.id)) return endThenResume(board, controller, open.id, null);
-		if (open.pane) gone = await endedByNow(board, open.pane, open.ending);
+		// Another session in its old pane: the pane is someone else's by now, and is not touched.
+		const other = herdr.agents.some((candidate) => candidate.pane === open.pane && candidate.sessionId !== null);
+		if (open.pane) gone = await endedByNow(board, controller, open.pane, open.ending, other);
 	}
 	if (gone !== true) {
 		return respondLogged(board, open.id, { reason: `無法確認前一次停止已完成，請到 Herdr 查看：${gone}`, status: 409 }, null);

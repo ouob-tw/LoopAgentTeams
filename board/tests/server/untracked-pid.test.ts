@@ -286,15 +286,18 @@ test('a Codex started with --model, which hcom forgot, is not ended for a model 
 }, 20_000);
 
 /** The log line of a switch the board left `stop-failed` before this fix. */
-function oldFailure(fields: object = {}) {
-	mkdirSync(join(fixture.dir, 'board-state'), { recursive: true });
-	const entry = {
+function oldEntry() {
+	return {
 		id: 'ada44c6f', kind: 'switch', time: new Date().toISOString(), controllerId: SESSION, hcomName: NAME, client: clientName, from: null,
 		to: { model: null, effort: 'high' }, route: 'restart', state: 'stop-failed', error: `停止失敗，沒有接回：${REFUSAL}`, pane: PANE,
-		agent: { name: NAME, folder: '/projects/a', workspace: 'wA', workspaceLabel: 'Alpha', workspaceNumber: 1 }, ...fields
+		agent: { name: NAME, folder: '/projects/a', workspace: 'wA', workspaceLabel: 'Alpha', workspaceNumber: 1 }
 	};
+}
+function writeSwitch(entry: object) {
+	mkdirSync(join(fixture.dir, 'board-state'), { recursive: true });
 	writeFileSync(join(fixture.dir, 'board-state', 'sent-log.jsonl'), JSON.stringify(entry) + '\n');
 }
+const oldFailure = () => writeSwitch(oldEntry());
 
 test('繼續切換 recovers a switch an earlier board left stop-failed, also after a restart', async () => {
 	await claude();
@@ -342,6 +345,47 @@ test('繼續切換 after the client ended but its pane stayed resumes without ty
 	expect(exits()).toEqual([]);
 	// Its command line is gone with it: the latest turn's model and effort are kept, not the defaults.
 	expect(resumes().map((args) => args.slice(6))).toEqual([['--model', 'the-model', '--effort', 'medium', '--effort', 'high']]);
+}, 20_000);
+
+test('繼續切換 from the controller page after hcom stop by hand, as in the incident, ends the client and resumes it once', async () => {
+	await claude();
+	const { agent: _, ...controllerSwitch } = oldEntry();
+	writeSwitch(controllerSwitch);
+	fixture.list([fixture.bound('alpha', NAME, { session_id: SESSION })]);
+	setHcom({ agents: [] });
+	await fixture.refresh(cookie);
+	const response = await fixture.fetch('/api/model', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ controllerId: SESSION, model: null, effort: null }), cookie });
+	const body: SwitchResponse = await response.json();
+	expect(body.reason).toBeNull();
+	expect(response.status).toBe(200);
+	expect(alive(running.client)).toBe(false);
+	expect(exits()).toHaveLength(1);
+	expect(resumes()).toHaveLength(1);
+}, 20_000);
+
+test('繼續切換 when another session now runs in its old pane resumes it elsewhere and never touches that pane', async () => {
+	await claude(['--model', 'x']);
+	oldFailure();
+	setHcom({ agents: [{ name: 'kasu', session_id: 'other', status: 'listening', launch_context: { pane_id: PANE } }], mustBeGone: [] });
+	const someoneElse = { agents: [herdrAgent({ agent_session: { kind: 'id', value: 'other' } })] };
+	// Its client was started with this very session: it may be the one that is still there.
+	setHerdr(someoneElse);
+	const unsure = await carryOn();
+	expect(unsure.status).toBe(409);
+	expect(resumes()).toEqual([]);
+
+	for (const pty of ptys) pty.kill();
+	await until(() => !alive(running.client), 5_000, 'the old client to end');
+	running = await startClient('claude', ['--model', 'y', ...claudeTail()]);
+	setHerdr(someoneElse);
+	const { status, body } = await carryOn();
+	expect(body.reason).toBeNull();
+	expect(status).toBe(200);
+	expect(resumes()).toHaveLength(1);
+	expect(exits()).toEqual([]);
+	expect(herdrActs().filter((call) => call[1] === 'close')).toEqual([]);
+	expect(panes()).toContain(PANE);
+	expect(alive(running.client)).toBe(true);
 }, 20_000);
 
 test('a session resumed by hand right after its client ended is not resumed a second time', async () => {

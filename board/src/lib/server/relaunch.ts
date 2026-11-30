@@ -95,7 +95,8 @@ export async function relaunchSwitch(board: Board, controller: SwitchTarget, vie
 	const workspace = await chooseWorkspace(config, controller.workspace, held?.workspace ?? view.agent?.workspace);
 	if (!workspace.ok) return fail(`沒有重新啟動：${workspace.reason}`);
 	// The board ended the old client itself: a conversation resumed meanwhile must not run twice.
-	const again = view.untracked && relaunch.session ? await whyRunsAgain(config, relaunch.session) : null;
+	const lists = view.untracked && relaunch.session ? await Promise.all([listAgents(config), listHerdrAgents(config)]) : null;
+	const again = lists && whyRunsAgain(relaunch.session!, ...lists);
 	if (again) return fail(again, 409);
 	// In the log before hcom runs, with no name yet: a board stopped meanwhile waits out the launch
 	// wait before it launches again.

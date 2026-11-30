@@ -126,12 +126,14 @@ async function soleSpot(board: Board, id: string, client: string, hcomPane: stri
 }
 
 /** Why `/exit` must not be typed into its input box now; null when it may be. The session log, the
- *  slow one, is read first: its state and its input box are the last things looked at. */
+ *  slow one, is read first and its input box last: a draft typed meanwhile must not be sent. */
 async function whyNotExit(board: Board, client: UntrackedClient, act: Act): Promise<string | null> {
 	const input = client.client === 'claude' ? await whyClaudeNotAtInput(board, client.pane, client.log, () => client.processes[0].pid, act.name) : null;
-	const [busy, draft] = await Promise.all([whyBusy(board, client.id, client.pane), whyNotEmpty(board, client.client, client.pane)]);
+	if (input) return input;
+	const busy = await whyBusy(board, client.id, client.pane);
 	if (busy) return `${busy}，沒有${act.name}；等它停下${act.again}。`;
-	return input ?? (draft ? `${draft}，沒有${act.name}；清空輸入框${act.again}。` : null);
+	const draft = await whyNotEmpty(board, client.client, client.pane);
+	return draft ? `${draft}，沒有${act.name}；清空輸入框${act.again}。` : null;
 }
 
 /**
@@ -286,11 +288,18 @@ export async function endUntracked(board: Board, found: UntrackedClient, name: s
 /**
  * Whether a client that is off hcom's list, and not shown by Herdr, has ended though its pane was
  * never closed (the board stopped halfway, or the user ended it by hand): its recorded processes are
- * gone, and only a waiting shell is in its pane. The pane itself is closed only when it is the one the
- * board was ending it in (`ending`); another is the user's. True, or why that cannot be told.
+ * gone, and only a waiting shell is in its pane, or another session is, by Herdr (`other`), whose
+ * client was not started for this one: that pane is left alone. A pane is closed only when it is the
+ * one the board was ending it in (`ending`); another is the user's. True, or why that cannot be told.
  */
-export async function endedByNow(board: Board, pane: string, ending: Ending | undefined): Promise<true | string> {
+export async function endedByNow(board: Board, target: { id: string; client: string }, pane: string, ending: Ending | undefined, other: boolean): Promise<true | string> {
 	if (ending?.processes.some(stillRuns)) return '它的舊程序還在執行';
+	if (other) {
+		const info = await paneProcess(board.config, pane);
+		if ('reason' in info) return info.reason;
+		const clients = clientsIn(info, target.client);
+		return clients.some(({ argv }) => argv.includes(target.id)) ? '原本的窗格裡的程序是用這段對話啟動的' : true;
+	}
 	if (!(await clientGone(board.config, pane))) return '原本的窗格還在跑別的程式，或看不出在跑什麼';
 	return ending ? ((await closeLeftPane(board, pane, ending.shellPid)) ?? true) : true;
 }

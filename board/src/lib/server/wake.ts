@@ -36,7 +36,7 @@ import {
 } from '../board/wake.ts';
 import type { Board } from './board.ts';
 import { eventRecordNow, eventWaitNow } from './event-wait.ts';
-import { findAgent, listAgents, resumeAgent, type HcomAgent, storedLaunchArgs } from './hcom.ts';
+import { findAgent, listAgents, resumeAgent, storedLaunchArgs, type AgentList, type HcomAgent } from './hcom.ts';
 import { runningIn } from './appear.ts';
 import { chooseWorkspace, listHerdrAgents, paneExists, tabToFront, type HerdrAgent } from './herdr.ts';
 import { moveToFront } from './launch.ts';
@@ -235,10 +235,10 @@ export async function check(board: Board, controllerId: string, confirm = false)
 	return { agent: running };
 }
 
-/** Why a session the board ended may run again by now, by both lists read now (someone may have
- *  resumed it meanwhile); null when neither has it. One that cannot be read counts as running. */
-export async function whyRunsAgain(config: Board['config'], sessionId: string): Promise<string | null> {
-	const [hcom, herdr] = await Promise.all([listAgents(config), listHerdrAgents(config)]);
+/** Why a session the board ended may run again by now, by these lists just read (someone may have
+ *  resumed it meanwhile); null when neither has it. One that cannot be read counts as running. Reads
+ *  nothing itself: the resume must follow it directly. */
+export function whyRunsAgain(sessionId: string, hcom: AgentList, herdr: Awaited<ReturnType<typeof listHerdrAgents>>): string | null {
 	if (!hcom.ok) return `無法確認這段對話沒有在別處執行，沒有接回：${hcom.reason}`;
 	if (!herdr.ok) return `無法確認這段對話沒有在別處執行，沒有接回：${herdr.reason}`;
 	const runs = hcom.agents.some((agent) => agent.sessionId === sessionId) || herdr.agents.some((agent) => agent.sessionId === sessionId);
@@ -275,7 +275,8 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 		...(bypass ? await bypassResumeArgs(board.config, entry.controllerId, given) : await keepPermission(board.config, controller.client, entry.controllerId, given)),
 		...entry.extraArgs
 	];
-	const [before, again] = await Promise.all([listHerdrAgents(board.config), ended ? whyRunsAgain(board.config, entry.controllerId) : null]);
+	const [before, hcom] = await Promise.all([listHerdrAgents(board.config), ended ? listAgents(board.config) : null]);
+	const again = hcom && whyRunsAgain(entry.controllerId, hcom, before);
 	if (again) {
 		entry.error = again;
 		return { abandon: null, logged: false, logError: null };
