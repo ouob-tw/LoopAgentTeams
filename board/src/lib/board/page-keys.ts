@@ -208,7 +208,7 @@ export function pageUnderCovers(): () => void {
 		// Nothing covers it, or all of it: the browser pages as it does.
 		if (!box || !sight || sight.bottom <= sight.top) return;
 		// What keeps the reading place first puts back what changed content has moved.
-		dispatchEvent(new CustomEvent(PAGING, { detail: { box, done: false } }));
+		dispatchEvent(new CustomEvent(PAGING, { detail: { box, done: false, key: event } }));
 		sight = inSight(box, direction)!;
 		const from = box.scrollTop;
 		const { top, bottom } = sight;

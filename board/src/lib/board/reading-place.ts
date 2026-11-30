@@ -18,7 +18,8 @@ const USER_INPUT = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 /** Elements from a card down to the innermost one kept, each with its top on screen. */
 type Chain = { element: Element; top: number }[];
 
-/** Told by what pages a box itself, before it measures and, with `done`, after it has moved. */
+/** Told by what pages a box itself, before it measures, with the key's own event, and, with `done`,
+ *  after it has moved. */
 export const PAGING = 'board:paging';
 
 export interface ReadingPlace {
@@ -38,6 +39,9 @@ export function keepReadingPlace(list: HTMLElement, scroller: () => HTMLElement 
 	let pinned: Element | null = null;
 	/** How far the conversation was scrolled when the place was taken. */
 	let takenAt = 0;
+	/** The place held before the present key took one where it was pressed, for a paging press of
+	 *  that same key to settle against; every other input replaces or clears it. */
+	let before: { key: Event; chains: Chain[]; takenAt: number } | undefined;
 	const position = () => scroller()?.scrollTop ?? window.scrollY;
 
 	/** The visible area: its top on screen and its height. */
@@ -119,16 +123,21 @@ export function keepReadingPlace(list: HTMLElement, scroller: () => HTMLElement 
 	/** A paging press in the conversation's box: what is due is put back before it measures, unless
 	 *  something else is placing the conversation, and where it lands is the place to keep. */
 	const paged = (event: Event) => {
-		const { box, done } = (event as CustomEvent<{ box: Element; done: boolean }>).detail;
+		const { box, done, key } = (event as CustomEvent<{ box: Element; done: boolean; key?: Event }>).detail;
 		if (box !== (scroller() ?? document.scrollingElement)) return;
 		if (done) take();
-		else if (!paused()) settle();
+		else if (!paused()) {
+			if (before && before.key === key) ({ chains, takenAt } = before);
+			settle();
+		}
+		before = undefined;
 	};
 	addEventListener(PAGING, paged);
 	/** The user scrolling, clicking or typing ends keeping a card scrolled to on purpose. A click or
 	 *  key in a card keeps what it was on in place until the next change: an opened fold opens
 	 *  downwards. */
 	const acted = (event: Event) => {
+		before = event.type === 'keydown' ? { key: event, chains, takenAt } : undefined;
 		pinned = null;
 		// Not inside a window over the page: it is hidden again once closed, and a card kept there
 		// would then be taken for one that moved.
