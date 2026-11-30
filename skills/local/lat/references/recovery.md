@@ -58,11 +58,11 @@ activate 也在紀錄中保存技能文字指紋；active 紀錄已有指紋時�
 
 ## 回合結束檢查
 
-Stop hook 與恢復 hook 共用主控身分比對；Claude 與 Codex 的 DECIDE／HELP 檢查只看 active、client／session／角色／工作區相符的紀錄。最後一則訊息的最後一個非空行以 `DECIDE:` 或 `HELP:` 開頭時，擷取每個 `❓ **<ID> r<版本>**` 標題行，以及標籤後的 `<ID> r<數字>`；兩種標籤做相同的檢查。ID 由英數字與 `-_.` 組成；其他位置提到的題號及沒接版本的字詞不算。
+Stop hook 與恢復 hook 共用主控身分比對；Claude 與 Codex 的 DECIDE 檢查只看 active、client／session／角色／工作區相符的紀錄。最後一則訊息的最後一個非空行以 `DECIDE:` 開頭時，擷取每個 `❓ **<ID> r<版本>**` 標題行，以及標籤後的 `<ID> r<數字>`。`HELP:` 標籤已取消：以它結尾會被擋下，要求改用 `DECIDE:`，其他檢查照做；同一回合再次結束時只警告並照常記錄。ID 由英數字與 `-_.` 組成；其他位置提到的題號及沒接版本的字詞不算。
 
-沒寫題號、任一題號沒有同名待決紀錄或狀態不是 pending、任何決策紀錄讀不出狀態，都會不通過；確定屬於其他主控的紀錄（題目不在自己的問題檔與其歸檔，且 `- session:` 是別的 session，或題目在其他主控的問題檔或歸檔中；未綁定面板時只看 `- session:`）不列入讀不出狀態與遺漏檢查，本則提問寫出的題號除外；看不出屬於誰的紀錄照常檢查。`HELP:` 列出的題號紀錄另須有 `- kind: help`。寫出的題號只要紀錄是 `- kind: help`（不論標籤），第一行 `- tried:` 就須有值，缺行或值空白逐題列出原因；非求助紀錄不查。舊紀錄不追溯：本 session 先前已用 `DECIDE:`／`HELP:` 問過同一版本，或紀錄的 `- session:` 是別的 session 時不查，未被寫出的紀錄也不查；沒有 `- session:` 或是本 session 的紀錄改版重問算新提問，要補這行。`question ask` 不看 session，紀錄缺這行一律拒絕。以上都通過、但最後一行列出的題號與版本（沒列時改看標題行）全都已在本 session 先前的 `DECIDE:`／`HELP:` 回報（見下方「主控回報紀錄」）出現過時，同樣擋下，要求把新題號寫進最後一行，或改以 `NO REPLY:` 結尾；有任一新題或新版本就通過。回報紀錄讀不到時視為沒問過。狀態使用遺漏檢查的共用讀法；缺狀態行、空值、純空白、第一字不是 pending 但後面含 pending，都算讀不出狀態。已有自己的 session 面板綁定時，另逐題核對自己的問題檔中有同版本「待答」題目，並要求遺漏檢查通過；不比對聊天裡有沒有題目全文。未綁定時不要求面板。
+沒寫題號、任一題號沒有同名待決紀錄或狀態不是 pending、任何決策紀錄讀不出狀態，都會不通過；確定屬於其他主控的紀錄（題目不在自己的問題檔與其歸檔，且 `- session:` 是別的 session，或題目在其他主控的問題檔或歸檔中；未綁定面板時只看 `- session:`）不列入讀不出狀態與遺漏檢查，本則提問寫出的題號除外；看不出屬於誰的紀錄照常檢查。寫出的題號只要紀錄是 `- kind: help`，第一行 `- tried:` 就須有值，缺行或值空白逐題列出原因；非求助紀錄不查。舊紀錄不追溯：本 session 先前已用 `DECIDE:`（或舊的 `HELP:`）問過同一版本，或紀錄的 `- session:` 是別的 session 時不查，未被寫出的紀錄也不查；沒有 `- session:` 或是本 session 的紀錄改版重問算新提問，要補這行。`question ask` 不看 session，紀錄缺這行一律拒絕。以上都通過、但最後一行列出的題號與版本（沒列時改看標題行）全都已在本 session 先前的 `DECIDE:`（或舊的 `HELP:`）回報（見下方「主控回報紀錄」）出現過時，同樣擋下，要求把新題號寫進最後一行，或改以 `NO REPLY:` 結尾；有任一新題或新版本就通過。回報紀錄讀不到時視為沒問過。狀態使用遺漏檢查的共用讀法；缺狀態行、空值、純空白、第一字不是 pending 但後面含 pending，都算讀不出狀態。已有自己的 session 面板綁定時，另逐題核對自己的問題檔中有同版本「待答」題目，並要求遺漏檢查通過；不比對聊天裡有沒有題目全文。未綁定時不要求面板。
 
-每個寫出的題號還須有參謀行，取第一行以 `- advisor:` 開頭的行，鍵名不分大小寫，值去除前後空白並以空白分詞。第一字接受 `needs-human`；`exempt` 的第二字限 `spec-confirmation`、`ticket-confirmation`、`requirement-discussion`、`account-quota`、`preauth-ask`、`user-account`、`prior-promise`、`must-ask`；`late` 的第二字限 `needs-human`、`resolved`、`self-check`。`exempt user-account` 只收 `- kind: help` 的紀錄，其他紀錄逐題列出原因。後續字詞可加註記（如 `same-family-degraded`）。缺行、空值、未知第一字或缺少／未知第二字，都逐題列出原因。未被 DECIDE／HELP 引用的 `advising`／`advisor-resolved` 紀錄不算面板漏題；被引用仍須符合 pending 與面板版本檢查。
+每個寫出的題號還須有參謀行，取第一行以 `- advisor:` 開頭的行，鍵名不分大小寫，值去除前後空白並以空白分詞。第一字接受 `needs-human`；`exempt` 的第二字限 `spec-confirmation`、`ticket-confirmation`、`requirement-discussion`、`account-quota`、`preauth-ask`、`user-account`、`prior-promise`、`must-ask`；`late` 的第二字限 `needs-human`、`resolved`、`self-check`。`exempt user-account` 只收 `- kind: help` 的紀錄，其他紀錄逐題列出原因。後續字詞可加註記（如 `same-family-degraded`）。缺行、空值、未知第一字或缺少／未知第二字，都逐題列出原因。未被 DECIDE 引用的 `advising`／`advisor-resolved` 紀錄不算面板漏題；被引用仍須符合 pending 與面板版本檢查。
 
 參謀行為 `exempt spec-confirmation` 時，另要求唯一一行格式正確的 `- consensus: v<N> <64 位小寫十六進位 sha256>`，且最後一則訊息出現相同版本的 `共識 v<N>`；缺共識行、格式錯、訊息沒寫版本、版本不同或出現多個不同版本，皆逐題列出原因。其他類別不要求共識。舊紀錄重新提問也適用；[Spec 共識](consensus.md) 說明適用範圍。
 
@@ -89,15 +89,15 @@ Stop hook 與恢復 hook 共用主控身分比對；Claude 與 Codex 的 DECIDE�
 
 **啟用檢查**：工作區沒有本 session 的 `.lat/sessions/<session-id>.json` 時，Stop hook 改查對話紀錄。紀錄裡有叫出 LAT 技能就擋下並要求依本程序 activate：Claude 是使用者訊息含 `<command-name>/lat</command-name>`，或主控用 Skill 工具叫出 `lat`／`<命名空間>:lat`；Codex 是使用者打 `$lat` 時注入、`<name>lat</name>` 的 `<skill>` 區塊。用讀檔或指令看 SKILL.md 不算，所以 Codex 自行讀技能檔不會被擋。只是閱讀或審查技能而被擋時，在回覆說明原因即可結束。
 
-以下情況不擋：紀錄檔存在（不論狀態或內容能否辨識，照舊只做上方的身分比對與 DECIDE／HELP 檢查）、不在 Git 專案內、`HCOM_LAUNCHED_BY` 不是空值或 `user`（被其他 Agent 派出的執行 Agent）、`stop_hook_active` 為 true（同一回合只擋一次，下一回合結束會再擋）。對話紀錄優先用 payload 的 `transcript_path`，沒有時依 session ID 找 `CLAUDE_CONFIG_DIR`（預設 `~/.claude`）的 `projects/*/<session>.jsonl` 或 `CODEX_HOME`（預設 `~/.codex`）的 `sessions/`、`archived_sessions/`；找不到、讀不出或沒有一行符合該 client 的紀錄格式時不擋，只在標準錯誤留一則 `LAT activation check warning:`。
+以下情況不擋：紀錄檔存在（不論狀態或內容能否辨識，照舊只做上方的身分比對與 DECIDE 檢查）、不在 Git 專案內、`HCOM_LAUNCHED_BY` 不是空值或 `user`（被其他 Agent 派出的執行 Agent）、`stop_hook_active` 為 true（同一回合只擋一次，下一回合結束會再擋）。對話紀錄優先用 payload 的 `transcript_path`，沒有時依 session ID 找 `CLAUDE_CONFIG_DIR`（預設 `~/.claude`）的 `projects/*/<session>.jsonl` 或 `CODEX_HOME`（預設 `~/.codex`）的 `sessions/`、`archived_sessions/`；找不到、讀不出或沒有一行符合該 client 的紀錄格式時不擋，只在標準錯誤留一則 `LAT activation check warning:`。
 
-Stop 在訊息已顯示後才執行，無法撤回原訊息。DECIDE／HELP 檢查不連網、不讀對話紀錄（重複標籤只看回報紀錄），無法發現工具通過後 tracker 上的 Spec 又被修改；每次修改 Spec 都須重跑工具。檢查只核對寫出的題號，無法判斷提問內容是否真的對應該題；寫了既有待答題號卻問別的事仍會通過。
+Stop 在訊息已顯示後才執行，無法撤回原訊息。DECIDE 檢查不連網、不讀對話紀錄（重複標籤只看回報紀錄），無法發現工具通過後 tracker 上的 Spec 又被修改；每次修改 Spec 都須重跑工具。檢查只核對寫出的題號，無法判斷提問內容是否真的對應該題；寫了既有待答題號卻問別的事仍會通過。
 
 ## 主控回報紀錄
 
 Claude 與 Codex 主控的既有 Stop hook 會在回合真正結束時自動追加回報，不需主控另跑指令。回報放在使用者層級的 `$XDG_STATE_HOME/lat/reports/`；未設定 XDG_STATE_HOME 或其值不是絕對路徑時，使用 `~/.local/state/lat/reports/`。不放在專案 `.lat/`。`LAT_REPORTS_DIR` 可指定另一個絕對目錄（測試必須指定暫存目錄）。
 
-每個對話一份 `<session-id>.jsonl`，每行是一個 JSON 物件：`time`（UTC 時間）、`session_id`、`hcom_name`、`client`、`workspace`、`round`（第幾輪，從 1 開始）、`tag`、`summary`、`message`（最後一則訊息全文）、`final`（是否為本輪停用後最後一筆）；強制停用後的最後一筆另有 `force_unfinished_reason`、`force_unfinished_saved_in`（`ledger` 或 `session`）與 `force_unfinished_check`（當時的核對輸出）。最後一個非空行符合 `DECIDE:`、`HELP:`、`DONE:` 或 `NO REPLY:` 時，`tag` 記錄該標籤，`summary` 記錄冒號後去除開頭空白的文字；不符合時兩欄都是空字串，全文照存。空訊息也照存。
+每個對話一份 `<session-id>.jsonl`，每行是一個 JSON 物件：`time`（UTC 時間）、`session_id`、`hcom_name`、`client`、`workspace`、`round`（第幾輪，從 1 開始）、`tag`、`summary`、`message`（最後一則訊息全文）、`final`（是否為本輪停用後最後一筆）；強制停用後的最後一筆另有 `force_unfinished_reason`、`force_unfinished_saved_in`（`ledger` 或 `session`）與 `force_unfinished_check`（當時的核對輸出）。最後一個非空行符合 `DECIDE:`、`DONE:`、`NO REPLY:` 或已取消的 `HELP:` 時，`tag` 記錄該標籤，`summary` 記錄冒號後去除開頭空白的文字；不符合時兩欄都是空字串，全文照存。空訊息也照存。
 
 待決檢查攔下並要求繼續的 Stop 不寫回報；通過、只警告放行或檢查工具出錯放行的 Stop 才追加一筆。寫入失敗只在標準錯誤輸出留一則警告，不改變原本檢查結果。hook 只追加回報，不改寫；同目錄的 `<session-id>.lock` 防止同時追加互相干擾。LAT 看板會刪除最新一筆有效紀錄已發出滿 30 天的回報檔（在同一把鎖內再確認後才刪，鎖檔保留），之後同一對話再追加時重新建立檔案。
 

@@ -105,7 +105,7 @@ uv run --no-project python "$lat_dir/scripts/lat-watch.py" wait --workspace "$wo
 
 ### 聊天提問格式
 
-**已綁定面板**：聊天不照抄題目。訊息只寫必要的背景說明（可省略）與最後一行 `DECIDE: <ID> r<版本> …` 或 `HELP: …`；多題依想呈現的順序列在同一行。Spec 確認題仍須在訊息裡寫 `共識 v<N>`。回合結束檢查通過或只警告放行時，hook 依最後一行的順序從自己的問題檔讀出各題目前版本，在訊息之後以純文字顯示（灰字、不套 Markdown；模型下一回合看不到這段）：
+**已綁定面板**：聊天不照抄題目。訊息只寫必要的背景說明（可省略）與最後一行 `DECIDE: <ID> r<版本> …`；多題依想呈現的順序列在同一行。Spec 確認題仍須在訊息裡寫 `共識 v<N>`。回合結束檢查通過或只警告放行時，hook 依最後一行的順序從自己的問題檔讀出各題目前版本，在訊息之後以純文字顯示（灰字、不套 Markdown；模型下一回合看不到這段）：
 
 ```text
 ❓ <ID> r<版本> - <標題>
@@ -162,7 +162,7 @@ B. <選項>
 uv run --no-project python "$lat_dir/herdr-panel/lat_panel.py" question check-pending --session-id "$session_id"
 ```
 
-帶 `--session-id` 時略過確定屬於其他主控的決策紀錄：題號不在 `--questions` 指定的問題檔或它的歸檔檔，且紀錄的 `- session:` 是別的 session ID，或題號出現在其他主控的問題檔或歸檔檔。`- session:` 等於這個 session ID、題號在自己的問題檔，或看不出屬於誰的紀錄都照常檢查。不帶時檢查目錄內全部紀錄。檢查會搜尋 `.lat` 根目錄的 `questions-*.md`（舊位置）與 `.lat/questions/*.md`（新位置），以及兩處的 `-archive.md` 歸檔檔；在 Git 專案中另含各 worktree 自己 `.lat` 根目錄的舊問題檔，確認 pending 決策都有待答題；反向檢查只看 `--questions` 指定的問題檔，列出待答題的決策已非 pending 或找不到決策紀錄。回合結束的 DECIDE／HELP 檢查沿用帶自己 session ID 的結果。有問題時以非零結束，不印「沒有遺漏」；依輸出處理後重跑：
+帶 `--session-id` 時略過確定屬於其他主控的決策紀錄：題號不在 `--questions` 指定的問題檔或它的歸檔檔，且紀錄的 `- session:` 是別的 session ID，或題號出現在其他主控的問題檔或歸檔檔。`- session:` 等於這個 session ID、題號在自己的問題檔，或看不出屬於誰的紀錄都照常檢查。不帶時檢查目錄內全部紀錄。檢查會搜尋 `.lat` 根目錄的 `questions-*.md`（舊位置）與 `.lat/questions/*.md`（新位置），以及兩處的 `-archive.md` 歸檔檔；在 Git 專案中另含各 worktree 自己 `.lat` 根目錄的舊問題檔，確認 pending 決策都有待答題；反向檢查只看 `--questions` 指定的問題檔，列出待答題的決策已非 pending 或找不到決策紀錄。回合結束的 DECIDE 檢查沿用帶自己 session ID 的結果。有問題時以非零結束，不印「沒有遺漏」；依輸出處理後重跑：
 
 | 輸出 | 處理 |
 | --- | --- |
@@ -179,13 +179,13 @@ uv run --no-project python "$lat_dir/herdr-panel/lat_panel.py" question check-pe
 - 值的第一個字不分大小寫：`pending` 是待決，其餘視為已處理。
 - 沒有狀態行、值為空或只有空白，或第一個字不是 `pending` 但後面含有 `pending`，均為「讀不出狀態」。停住監控將其視為仍在待決，並在監控紀錄留說明。
 
-參謀諮詢中的 `advising` 與參謀結案的 `advisor-resolved` 都不是 `pending`，不寫面板；`pending` 紀錄發出 `DECIDE:`／`HELP:` 前須先有參謀行，見 [參謀](advisors.md#待決紀錄的狀態與參謀行)。
+參謀諮詢中的 `advising` 與參謀結案的 `advisor-resolved` 都不是 `pending`，不寫面板；`pending` 紀錄發出 `DECIDE:` 前須先有參謀行，見 [參謀](advisors.md#待決紀錄的狀態與參謀行)。
 
 ## 側欄與通知
 
 `question ask`、`set-status`、`cleanup`、`resolve-help`、`withdraw`，以及 activate、恢復時重綁與 deactivate，都會自動更新綁定窗格在 Herdr 側欄的名稱，主控不需另外執行：
 
-- 有待答時顯示 `<短名> ⚠待答{n}求助{n}`，短名是 HCOM 名稱最後一個連字號後的部分（與分頁名稱 `lat-<短名>` 相同，沒有連字號時用全名）；數字是自己問題檔中狀態為「待答」、決策紀錄仍未結案的題目，依 `- kind: help` 分成求助與其他，數字為 0 的那一項不顯示（例：`tene ⚠待答1`、`tene ⚠求助2`）；兩者都是 0 或 deactivate 後恢復原名。
+- 有待答時顯示 `<短名> ⚠待答{n}`，短名是 HCOM 名稱最後一個連字號後的部分（與分頁名稱 `lat-<短名>` 相同，沒有連字號時用全名）；數字是自己問題檔中狀態為「待答」、決策紀錄仍未結案的題目，包含求助題（例：`tene ⚠待答3`）；數字是 0 或 deactivate 後恢復原名。
 - `question ask` 寫入新題或升版時，另發一則同樣文字的 Herdr 內建通知；Herdr 因發太快或忙碌沒顯示時不重試。
 - 問題檔沒有綁定，或 shell 不在 Herdr workspace、`lat.panel` 未啟用時略過；改綁到新窗格時，舊窗格先恢復原名；Herdr 呼叫失敗只在標準錯誤留一行 `lat-panel: sidebar not updated: …`，題目照常寫入。
 
@@ -211,7 +211,7 @@ uv run --no-project python "$lat_dir/herdr-panel/lat_panel.py" question withdraw
   --reason "<為何不再需要>" --source "<可查證的依據>"
 ```
 
-`--source` 寫可查證的出處，例如使用者聊天原文與 session ID，或取代它的決策紀錄 ID 與版本；執行時間由工具另記，不能當成依據。`--reason`、`--source` 去除空白後不可為空，否則拒絕且不改任何檔案。DECIDE 與 HELP 題都適用。
+`--source` 寫可查證的出處，例如使用者聊天原文與 session ID，或取代它的決策紀錄 ID 與版本；執行時間由工具另記，不能當成依據。`--reason`、`--source` 去除空白後不可為空，否則拒絕且不改任何檔案。一般待決題與求助題都適用。
 
 只接受仍為 `pending` 的紀錄：狀態改為 `withdrawn`，在紀錄末尾加 `## 撤回`（原因、依據、時間），再清理問題檔（題目歸檔）並更新側欄；看板待辦因題目離開問題檔而消失。非 pending 時拒絕並說明目前狀態。使用者已送出答覆、還沒記錄的題目也照樣撤回並歸檔，答覆隨題目原文留在歸檔檔；撤回前先確認那份答覆確實不再需要。清理失敗時紀錄已撤回、指令以非零結束，依錯誤重跑 `question cleanup`。題目只是前提改變、仍要問時改版重問，不要撤回。
 

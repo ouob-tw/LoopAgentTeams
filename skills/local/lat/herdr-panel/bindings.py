@@ -11,7 +11,6 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from lat_decision_status import read_decision_kind
 from _lat_common import (
     plugin_directory, run_cli, shared_lat_dir, write_text_atomic as _replace_locked,
 )
@@ -252,36 +251,28 @@ def resolve_binding(herdr_workspace=None, *, config_dir=None):
 STATUS_SOURCE = "lat.panel.status"
 
 
-def status_counts(questions_path, decisions_path):
-    """Count waiting questions in one file whose decision is still open: ``(decide, help)``."""
+def waiting_count(questions_path, decisions_path):
+    """Count waiting questions, help questions included, whose decision is still open."""
     try:
         document = _read_text_exact(Path(questions_path))
     except FileNotFoundError:
-        return 0, 0
-    counts = {"decide": 0, "help": 0}
+        return 0
+    count = 0
     for question in parse_questions(document):
         if question["status_label"] != "待答":
             continue
         decision = Path(decisions_path) / f"{question['id']}.md"
-        if _decision_state(decision) == "decision-not-pending":
-            continue
-        try:
-            kind = read_decision_kind(decision)
-        except (OSError, UnicodeError):
-            kind = "decide"
-        counts[kind] += 1
-    return counts["decide"], counts["help"]
+        if _decision_state(decision) != "decision-not-pending":
+            count += 1
+    return count
 
 
-def status_text(hcom_name, decide, help_count):
+def status_text(hcom_name, waiting):
     """Sidebar text such as ``tene ⚠待答1``; empty when nothing is waiting.
 
-    The name is the part after the last hyphen, as in the ``lat-<name>`` tab
-    label, and a count of 0 is left out so the text fits the sidebar.
+    The name is the part after the last hyphen, as in the ``lat-<name>`` tab label.
     """
-    parts = "".join(f"{label}{count}" for label, count in (("待答", decide), ("求助", help_count))
-                    if count)
-    return f"{hcom_name.rsplit('-', 1)[-1]} ⚠{parts}" if parts else ""
+    return f"{hcom_name.rsplit('-', 1)[-1]} ⚠待答{waiting}" if waiting else ""
 
 
 def _run_herdr(arguments, env=None, timeout=5):
@@ -348,7 +339,7 @@ def _bound_decisions_path(questions_path, config_dir=None):
 
 
 def refresh_status_display(questions_path, *, notify=False, config_dir=None, env=None):
-    """Show the bound controller's waiting counts on its Herdr sidebar row; never raise.
+    """Show the bound controller's waiting count on its Herdr sidebar row; never raise.
 
     Returns ``status`` ``unbound`` (no binding owns this file), ``disabled`` (no
     Herdr workspace or ``lat.panel`` not enabled), ``shown``, ``cleared`` or
@@ -369,13 +360,13 @@ def refresh_status_display(questions_path, *, notify=False, config_dir=None, env
         decisions_path = _binding_decisions_path(binding)
         # Count under the file lock; the sequence number lets Herdr drop an older count.
         with _path_lock(Path(questions_path)):
-            decide, help_count = status_counts(questions_path, decisions_path)
+            waiting = waiting_count(questions_path, decisions_path)
             seq = time.time_ns()
         pane = binding["herdr_pane"]
         name = binding["hcom_name"]
     except (OSError, ValueError, KeyError, TypeError) as error:
         return {"status": "failed", "reason": str(error)}
-    text = status_text(name, decide, help_count)
+    text = status_text(name, waiting)
     ok, output = _report_display(pane, text, seq, env)
     result = {"status": ("shown" if text else "cleared") if ok else "failed", "text": text}
     if not ok:
