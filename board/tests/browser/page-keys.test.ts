@@ -334,6 +334,72 @@ test.skipIf(!CHROME)('an empty table cell, a separator or another box with nothi
 	await evaluate(`localStorage.clear()`);
 });
 
+/** A 400 px card at the top of the conversation: the reading place makes up for it a moment later. */
+const ARRIVE = `() => { const card = document.createElement('li'); card.className = 'arrived'; card.style.height = '400px'; card.textContent = '新訊息'; document.querySelector('.history ol').prepend(card); }`;
+/** The conversation at `at`, without the cards added before, `mark` the card read there; its place on screen. */
+async function reading(at: number): Promise<number> {
+	await evaluate(`(() => { document.querySelectorAll('.arrived').forEach((card) => card.remove()); document.activeElement.blur(); })()`);
+	await settle();
+	await evaluate(`scrollTo(0, ${at})`);
+	await settle();
+	expect(Math.abs((await evaluate<number>('scrollY')) - at)).toBeLessThanOrEqual(1);
+	return evaluate<number>(`(() => { window.mark = [...document.querySelectorAll('.history li')].find((card) => card.getBoundingClientRect().bottom > 300); return mark.getBoundingClientRect().top; })()`);
+}
+/** How far what was read has moved that way since. */
+const readOn = async (from: number, key: 'PageDown' | 'PageUp') => (from - (await evaluate<number>('mark.getBoundingClientRect().top'))) * (key === 'PageDown' ? 1 : -1);
+
+test.skipIf(!CHROME)('content changed above in the same turn as the key, before the reading place has put it back, leaves the press its whole length', async () => {
+	await visit(390, 844);
+	for (const key of ['PageDown', 'PageUp'] as const) {
+		const undisturbed = await reading(2500);
+		await press(key);
+		const whole = await readOn(undisturbed, key);
+		expect(whole).toBeGreaterThan(300);
+		for (const change of ['added', 'removed'] as const) {
+			// Before the board takes the key, and after it has scrolled.
+			for (const capture of [true, false]) {
+				await reading(2500);
+				if (change === 'removed') await evaluate(`(${ARRIVE})()`);
+				await settle();
+				const from = await evaluate<number>(`(() => { window.mark = [...document.querySelectorAll('.history li:not(.arrived)')].find((card) => card.getBoundingClientRect().bottom > 300); return mark.getBoundingClientRect().top; })()`);
+				const act = change === 'added' ? ARRIVE : `() => document.querySelector('.arrived').remove()`;
+				await evaluate(`addEventListener('keydown', ${act}, { once: true, capture: ${capture} })`);
+				await press(key);
+				const moved = await readOn(from, key);
+				expect({ key, change, capture, off: Math.abs(moved - whole) <= 2 ? 0 : moved - whole }).toEqual({ key, change, capture, off: 0 });
+			}
+		}
+	}
+});
+
+test.skipIf(!CHROME)('content arriving during a held key or quick presses loses none of them', async () => {
+	await visit(390, 844);
+	const height = await evaluate<number>('document.documentElement.scrollHeight - innerHeight');
+	for (const key of ['PageDown', 'PageUp'] as const) {
+		for (const { presses, held } of [{ presses: 7, held: true }, { presses: 3, held: false }]) {
+			const at = key === 'PageDown' ? 1200 : 6500;
+			expect(height).toBeGreaterThan(6500);
+			// The same presses, each let end.
+			const alone = await reading(at);
+			for (let index = 0; index < presses; index++) await press(key);
+			const whole = await readOn(alone, key);
+			expect(whole).toBeGreaterThan(presses * 300);
+			const from = await reading(at);
+			// The card arrives as the third key goes down, before anything else hears of it.
+			await evaluate(`(() => { let count = 0; const third = () => { if (++count === 3) { (${ARRIVE})(); removeEventListener('keydown', third, true); } }; addEventListener('keydown', third, true); })()`);
+			for (let index = 0; index < presses; index++) {
+				await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', ...KEYS[key], autoRepeat: held && index > 0 });
+				if (!held) await tab.send('Input.dispatchKeyEvent', { type: 'keyUp', ...KEYS[key] });
+				else await sleep(33);
+			}
+			if (held) await tab.send('Input.dispatchKeyEvent', { type: 'keyUp', ...KEYS[key] });
+			await settle();
+			const moved = await readOn(from, key);
+			expect({ key, presses, off: Math.abs(moved - whole) <= 3 ? 0 : moved - whole }).toEqual({ key, presses, off: 0 });
+		}
+	}
+});
+
 test.skipIf(!CHROME)('a jump during a press takes the page where it goes, and the press gives way', async () => {
 	await visit(390, 844);
 	for (const [key, after] of [['PageDown', 20], ['PageUp', 70]] as const) {

@@ -18,6 +18,9 @@ const USER_INPUT = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 /** Elements from a card down to the innermost one kept, each with its top on screen. */
 type Chain = { element: Element; top: number }[];
 
+/** Told by what pages a box itself, before it measures and, with `done`, after it has moved. */
+export const PAGING = 'board:paging';
+
 export interface ReadingPlace {
 	/** Take what is on screen now as the place to keep, after scrolling there on purpose: `card`
 	 *  when given, else what is at the middle. */
@@ -100,17 +103,28 @@ export function keepReadingPlace(list: HTMLElement, scroller: () => HTMLElement 
 		take();
 	}
 
-	/** A scroll by the user is a new place to keep. One told after the page changed, before its
+	/** After a scroll: a scroll by the user is a new place to keep. One told after the page changed, before its
 	 *  size change is (the browser keeping what is at the top in place, or this scrolling back
 	 *  before another change came), is not: the kept element moved within the conversation, and is
 	 *  scrolled back instead. */
-	const scrolled = (event: Event) => {
-		if (event.target !== (scroller() ?? document)) return;
+	const settle = () => {
 		const place = kept();
 		const shifted = place ? place.element.getBoundingClientRect().top + position() - (place.top + takenAt) : 0;
 		if (Math.abs(shifted) >= 0.5) restore();
 		else take();
 	};
+	const scrolled = (event: Event) => {
+		if (event.target === (scroller() ?? document)) settle();
+	};
+	/** A paging press in the conversation's box: what is due is put back before it measures, unless
+	 *  something else is placing the conversation, and where it lands is the place to keep. */
+	const paged = (event: Event) => {
+		const { box, done } = (event as CustomEvent<{ box: Element; done: boolean }>).detail;
+		if (box !== (scroller() ?? document.scrollingElement)) return;
+		if (done) take();
+		else if (!paused()) settle();
+	};
+	addEventListener(PAGING, paged);
 	/** The user scrolling, clicking or typing ends keeping a card scrolled to on purpose. A click or
 	 *  key in a card keeps what it was on in place until the next change: an opened fold opens
 	 *  downwards. */
@@ -135,6 +149,7 @@ export function keepReadingPlace(list: HTMLElement, scroller: () => HTMLElement 
 		stop() {
 			observer.disconnect();
 			removeEventListener('scroll', scrolled, true);
+			removeEventListener(PAGING, paged);
 			for (const type of USER_INPUT) removeEventListener(type, acted, true);
 		}
 	};

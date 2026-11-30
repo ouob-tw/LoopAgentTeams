@@ -3,9 +3,10 @@
 // the folded rail's buttons. Each such part is marked `data-covers="top"` or `"bottom"`; a box that
 // scrolls under one without holding it (the copy shown while a report is found) is marked
 // `data-covered`. A press that would page a box with a covered edge is scrolled here, by how much
-// of it is in sight and what is read there (`page-step.ts`); every other press stays the browser's,
-// as does one whose box cannot be told (#794).
+// of it is in sight and what is read there (`page-step.ts`), at once; every other press stays the
+// browser's, as does one whose box cannot be told (#794).
 import { lineBoxes, pageStep, type Line } from './page-step.ts';
+import { PAGING } from './reading-place.ts';
 
 /** What takes Space for itself: boxes typed in, and controls it presses or opens. */
 const TAKES_SPACE = 'input, textarea, select, button, summary, video, audio, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="slider"]';
@@ -36,9 +37,6 @@ function showsText(element: Element): boolean {
 	return false;
 }
 
-/** How long a press takes to scroll, about as Chrome's own paging does. */
-const GLIDE_MS = 160;
-
 const page = () => document.documentElement;
 
 /** Whether the focused element does something of its own with Page Up or Page Down, so that the
@@ -53,7 +51,7 @@ function keptByControl(target: Element, direction: 'up' | 'down'): boolean {
 	if (!navigator.vendor.startsWith('Google') || !navigator.userAgent.includes('Chrome/')) return true;
 	if (!(target instanceof HTMLTextAreaElement)) return false;
 	const edge = direction === 'up' ? 0 : target.value.length;
-	return target.selectionStart !== edge || target.selectionEnd !== edge || roomIn(target, direction, (box) => box.scrollTop);
+	return target.selectionStart !== edge || target.selectionEnd !== edge || roomIn(target, direction);
 }
 
 /** Whether a press of this key is one that pages, and which way. */
@@ -67,21 +65,19 @@ function directionOf(event: KeyboardEvent): 'up' | 'down' | null {
 }
 
 const scrolls = (box: Element) => /(auto|scroll)/.test(getComputedStyle(box).overflowY) && box.scrollHeight > box.clientHeight + 1;
-/** Whether `box` has room that way from where `place` says it stands. */
-const roomIn = (box: HTMLElement, direction: 'up' | 'down', place: Place) => (direction === 'up' ? place(box) > 0.5 : place(box) < box.scrollHeight - box.clientHeight - 0.5);
-/** Where a box stands for the next press: where the scroll under way will end, else where it is. */
-type Place = (box: HTMLElement) => number;
+/** Whether `box` has room that way. */
+const roomIn = (box: Element, direction: 'up' | 'down') => (direction === 'up' ? box.scrollTop > 0.5 : box.scrollTop < box.scrollHeight - box.clientHeight - 0.5);
 
 /** The box the browser pages from `start`: the nearest one that scrolls and has room that way, or
  *  holds the scroll to itself, else the page. Null where that cannot be told, or none has room. */
-function pagedFrom(start: Element | null, direction: 'up' | 'down', place: Place): HTMLElement | null {
+function pagedFrom(start: Element | null, direction: 'up' | 'down'): HTMLElement | null {
 	if (start?.closest(WINDOWS)) return null;
 	for (let box = start; box && box !== document.body && box !== page(); box = box.parentElement) {
 		if (!(box instanceof HTMLElement) || !scrolls(box)) continue;
-		if (roomIn(box, direction, place)) return box;
+		if (roomIn(box, direction)) return box;
 		if (getComputedStyle(box).overscrollBehaviorY !== 'auto') return null;
 	}
-	return roomIn(page(), direction, place) ? page() : null;
+	return roomIn(page(), direction) ? page() : null;
 }
 
 /** The nearest box the element scrolls in, else the page. */
@@ -195,150 +191,44 @@ function linesIn(box: HTMLElement, from: number, to: number): Line[] {
 	return [...lines, ...[...text.values()].flatMap(lineBoxes)];
 }
 
-/** Whether a press is scrolling now: what keeps the reading place waits meanwhile, so that it does
- *  not undo the press as the content changes. */
-export const paging = { under: false };
-/** Something the box showed at a press: `held` that far down its content then, and `seen` that far
- *  down its visible part. */
-type Anchor = { element: Element; held: number; seen: number };
-/** A box being scrolled for a press: from `start`, by `left` pixels more from `since`; `wrote` is
- *  how far these frames have scrolled it, `others` how far anything else has, as last accepted.
- *  `anchors` are two things it showed at the press, which tell what its content has done since, or
- *  none where it showed no two. */
-type Glide = { box: HTMLElement; start: number; left: number; since: number; wrote: number; others: number; anchors: Anchor[]; ending: boolean };
-
-/** Where to look for something the box shows, as shares of its width and height: the middle first,
- *  as the reading-place keeper does. */
-const LOOKS = [0.5, 0.35, 0.65, 0.2, 0.8].flatMap((down) => [0.5, 0.15].map((across) => ({ across, down })));
-
-/** Two things of the box's content on screen that move as its content does: elements with text of
- *  their own, not boxes around others, which stay put as those grow, nor anything fixed or stuck. */
-function shownIn(box: HTMLElement): Element[] {
-	const rect = box === page() ? { left: 0, width: window.innerWidth, top: 0, height: window.innerHeight } : box.getBoundingClientRect();
-	const shown: Element[] = [];
-	for (const { across, down } of LOOKS) {
-		const found = document.elementFromPoint(rect.left + rect.width * across, rect.top + rect.height * down);
-		if (!found || found === box || !box.contains(found) || ![...found.childNodes].some((node) => node instanceof Text && node.data.trim())) continue;
-		if (shown.some((other) => other.contains(found) || found.contains(other))) continue;
-		let stays = false;
-		// Nor anything in a box of its own that scrolls: that box's scrolling moves it too.
-		for (let at: Element | null = found; at && at !== box && !stays; at = at.parentElement) stays = /fixed|sticky/.test(getComputedStyle(at).position) || (at !== document.body && at !== page() && scrolls(at));
-		if (!stays && shown.push(found) === 2) return shown;
-	}
-	return [];
-}
-
-/** How far down the box's visible part the element is, and how far down its content. */
-const downSight = (box: HTMLElement, element: Element) => element.getBoundingClientRect().top - (box === page() ? 0 : box.getBoundingClientRect().top);
-const downContent = (box: HTMLElement, element: Element) => downSight(box, element) + box.scrollTop;
-/** How far the content has moved under the anchors since the press, or null where they no longer
- *  tell: one gone or no longer drawn, or the two moved differently, as when one alone is moved. */
-function shiftOf({ box, anchors }: Glide): number | null {
-	if (!anchors.every(({ element }) => shows(element))) return null;
-	const [first, second] = anchors.map(({ element, held }) => downContent(box, element) - held);
-	return Math.abs(first - second) <= 1.5 ? first : null;
-}
-/** How far the box still has to scroll to have moved what it shows by the whole press: by where its
- *  first anchor shows, whatever has scrolled or changed it meanwhile; without one, by what was
- *  written. */
-const stillToGo = ({ box, left, wrote, anchors }: Glide) => (anchors.length ? downSight(box, anchors[0].element) - (anchors[0].seen - left) : left - wrote);
-/** Whether the element is still on the page and drawn. */
-const shows = (element: Element) => element.isConnected && element.getClientRects().length > 0;
-
 /** Scroll the paging keys' presses where something covers an edge; returns what stops it. A 終端分頁
  *  (`.screen-open`) is left to the browser. */
 export function pageUnderCovers(): () => void {
 	/** The element last pressed on and those around it: where the keys scroll from while nothing has
 	 *  the focus, as the browser's do, from what is left of them once the element has gone. */
 	let pressed: Element[] = [];
-	/** The scroll under way from a press here: a further press goes on from where it will end. */
-	let under: Glide | null = null;
-	let frame = 0;
-	const stop = () => {
-		cancelAnimationFrame(frame);
-		under = null;
-		paging.under = false;
-	};
-	/** Whether the press can go on: its anchors still tell what the content has done, and nothing else
-	 *  has scrolled the box but the browser keeping what is read in place, by as much as the content
-	 *  moved, perhaps a frame later. Anything else is another scroll, such as a jump, which the press
-	 *  gives way to. */
-	const stillOurs = (glide: Glide) => {
-		const others = glide.box.scrollTop - glide.start - glide.wrote;
-		const shifted = glide.anchors.length ? shiftOf(glide) : 0;
-		if (shifted === null) return false;
-		if (Math.abs(others - glide.others) > 1.5 && Math.abs(others - shifted) > 1.5) return false;
-		glide.others = others;
-		return true;
-	};
-	/** Move on to this frame's share of the press. After the last, one more frame puts right what
-	 *  changed the box behind it. */
-	const glide = (now: number) => {
-		if (!under) return;
-		if (!stillOurs(under)) return stop();
-		const share = matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : Math.min(1, Math.max(0, now - under.since) / GLIDE_MS);
-		// Fast at first, easing into place: what is to remain after this frame.
-		const remain = Math.round(under.left * (1 - share) ** 2);
-		const before = under.box.scrollTop;
-		under.box.scrollTo({ top: before + stillToGo(under) - remain, behavior: 'instant' });
-		under.wrote += under.box.scrollTop - before;
-		if (under.ending) stop();
-		else {
-			under.ending = share === 1;
-			frame = requestAnimationFrame(glide);
-		}
-	};
 
 	const press = (event: KeyboardEvent) => {
 		const direction = directionOf(event);
-		// Another key that scrolls takes over.
-		if (!direction && /^(Home|End|Arrow(Up|Down))$/.test(event.key)) stop();
 		if (!direction || document.querySelector('.screen-open')) return;
-		if (under && !stillOurs(under)) stop();
-		const place: Place = (box) => box.scrollTop + (under?.box === box ? stillToGo(under) : 0);
 		const focused = document.activeElement;
 		const focus = focused && focused !== document.body && focused !== page() ? focused : null;
-		const start = focus ?? pressed.find((element) => element.isConnected) ?? null;
-		// Already on its way to the end of the box it pages: let it get there.
-		if (under && pagedFrom(start, direction, (box) => box.scrollTop) === under.box && !roomIn(under.box, direction, place) && (under.left > 0) === (direction === 'down')) return event.preventDefault();
-		const box = pagedFrom(start, direction, place);
-		const sight = box && inSight(box, direction);
+		const box = pagedFrom(focus ?? pressed.find((element) => element.isConnected) ?? null, direction);
+		let sight = box && inSight(box, direction);
 		// Nothing covers it, or all of it: the browser pages as it does.
 		if (!box || !sight || sight.bottom <= sight.top) return;
-		const from = place(box);
-		// Read where the scroll under way will leave things.
-		const ahead = from - box.scrollTop;
-		const top = sight.top + ahead;
-		const bottom = sight.bottom + ahead;
+		// What keeps the reading place first puts back what changed content has moved.
+		dispatchEvent(new CustomEvent(PAGING, { detail: { box, done: false } }));
+		sight = inSight(box, direction)!;
+		const from = box.scrollTop;
+		const { top, bottom } = sight;
 		const lines = linesIn(box, top, bottom).map((line) => ({ ...line, top: line.top - top, bottom: line.bottom - top }));
-		const step = pageStep(bottom - top, lines, direction);
 		// Whole pixels, and never none while there is more that way.
-		const whole = Math.max(1, Math.round(step));
-		const to = Math.min(Math.max(from + (direction === 'down' ? whole : -whole), 0), box.scrollHeight - box.clientHeight);
+		const whole = Math.max(1, Math.round(pageStep(bottom - top, lines, direction)));
 		event.preventDefault();
-		stop();
-		const anchors = shownIn(box).map((element) => ({ element, held: downContent(box, element), seen: downSight(box, element) }));
-		under = { box, start: box.scrollTop, left: to - box.scrollTop, since: performance.now(), wrote: 0, others: 0, anchors, ending: false };
-		paging.under = true;
-		if (matchMedia('(prefers-reduced-motion: reduce)').matches) glide(under.since);
-		else frame = requestAnimationFrame(glide);
+		box.scrollTo({ top: from + (direction === 'down' ? whole : -whole), behavior: 'instant' });
+		dispatchEvent(new CustomEvent(PAGING, { detail: { box, done: true } }));
 	};
 	const pointer = (event: Event) => {
 		pressed = [];
 		for (let at = event.target instanceof Element ? event.target : null; at; at = at.parentElement) pressed.push(at);
-		stop();
 	};
 
 	const capture = { capture: true, passive: true };
 	addEventListener('keydown', press);
 	addEventListener('pointerdown', pointer, capture);
-	addEventListener('wheel', stop, capture);
-	addEventListener('touchstart', stop, capture);
 	return () => {
 		removeEventListener('keydown', press);
 		removeEventListener('pointerdown', pointer, true);
-		removeEventListener('wheel', stop, true);
-		removeEventListener('touchstart', stop, true);
-		stop();
 	};
 }
