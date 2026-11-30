@@ -28,7 +28,8 @@ export function pageStep(visible: number, lines: Line[], direction: 'up' | 'down
 	return Math.min(keeps >= visible * LEAST ? Math.min(visible * MOST, keeps) : visible * LEAST, ...unread.map((line) => line.top));
 }
 
-/** Parts of text drawn side by side, such as inline code in a sentence, as the line boxes they make. */
+/** The parts of one block's text drawn side by side, such as inline code in a sentence, as the line
+ *  boxes they make. */
 export function lineBoxes(parts: Line[]): Line[] {
 	const boxes: Line[] = [];
 	const middle = (line: Line) => (line.top + line.bottom) / 2;

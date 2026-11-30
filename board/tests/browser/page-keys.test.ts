@@ -178,6 +178,37 @@ test.skipIf(!CHROME)('with little in sight and the line read last high up, a pre
 	await evaluate(`localStorage.clear()`);
 });
 
+test.skipIf(!CHROME)('lines of table cells side by side are separate lines, though they overlap', async () => {
+	await visit(390, 844);
+	// So little in sight that a line near the bottom edge shortens the move.
+	const covered = await evaluate<number>(`document.querySelector('.detail .topbar').getBoundingClientRect().bottom + document.querySelector('.dock').getBoundingClientRect().height`);
+	await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: Math.ceil(covered) + 200, deviceScaleFactor: 1, mobile: true });
+	// A label in the middle of two lines beside it, the second of which is cut by the command line.
+	await evaluate(`(() => {
+		document.activeElement.blur();
+		const table = document.createElement('table');
+		table.style.cssText = 'border-collapse:collapse;line-height:24px';
+		table.innerHTML = '<tr><td id="label" style="vertical-align:middle;padding:0 1rem 0 0">二</td><td style="padding:0"><div>甲甲甲</div><div id="cut">乙乙乙</div></td></tr>';
+		document.querySelectorAll('.history li')[12].append(table);
+		scrollTo(0, 1500);
+		const bottom = document.querySelector('.dock form.cmd').getBoundingClientRect().top;
+		scrollBy(0, document.getElementById('cut').getBoundingClientRect().bottom - bottom - 4);
+	})()`);
+	await settle();
+	const { at, label, seen } = await evaluate<{ at: number; label: number; seen: number }>(`(() => {
+		const range = document.createRange();
+		range.selectNodeContents(document.getElementById('label'));
+		const top = document.querySelector('.detail .topbar').getBoundingClientRect().bottom;
+		return { at: scrollY, label: range.getClientRects()[0].top - top, seen: document.querySelector('.dock form.cmd').getBoundingClientRect().top - top };
+	})()`);
+	expect(label).toBeGreaterThan(seen / 2);
+	expect(label).toBeLessThan(seen * 0.875);
+	await press('PageDown');
+	// The label's line is the last one wholly in sight: it goes to the top and no further.
+	expect(Math.abs((await evaluate<number>('scrollY')) - at - label)).toBeLessThanOrEqual(1);
+	await evaluate(`localStorage.clear()`);
+});
+
 test.skipIf(!CHROME)('a press back before the page has moved goes back from where the first was going', async () => {
 	await visit(390, 844);
 	await evaluate(`document.activeElement.blur(); scrollTo(0, 0)`);

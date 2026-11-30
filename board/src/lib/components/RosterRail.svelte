@@ -71,7 +71,7 @@
 	{#each launches as launch (launch.id)}
 		<button
 			class="entry"
-				data-line
+			data-line
 			data-launch={launch.id}
 			aria-label={launchLabel(launch)}
 			title={launch.state === 'starting' ? launchLabel(launch) : `${launchLabel(launch)}（按右鍵可關閉）`}

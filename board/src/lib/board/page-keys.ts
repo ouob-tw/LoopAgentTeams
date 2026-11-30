@@ -25,12 +25,14 @@ const page = () => document.documentElement;
 
 /** Whether the focused element does something of its own with Page Up or Page Down, so that the
  *  browser leaves the page where it is; every other control lets the page be paged. A box of text
- *  keeps the keys in WebKit. In Chrome a box of one line never does, and one of several lines only
- *  while its cursor or its text can still go that way. Browsers not tried are taken to keep them. */
+ *  keeps the keys in WebKit and every browser not built on Chromium. In Chromium (tried: Chrome on
+ *  Linux) a box of one line never does, and one of several lines only while its cursor or its text
+ *  can still go that way. */
 function keptByControl(target: Element, direction: 'up' | 'down'): boolean {
 	if (target.closest(TAKES_PAGES)) return true;
 	if (!target.matches(`textarea, ${LINE_BOXES}`)) return false;
-	if (!navigator.vendor.startsWith('Google')) return true;
+	// Both: an iPhone's or iPad's Chrome is WebKit inside, whatever it says its vendor is.
+	if (!navigator.vendor.startsWith('Google') || !navigator.userAgent.includes('Chrome/')) return true;
 	if (!(target instanceof HTMLTextAreaElement)) return false;
 	const edge = direction === 'up' ? 0 : target.value.length;
 	return target.selectionStart !== edge || target.selectionEnd !== edge || roomIn(target, direction, (box) => box.scrollTop);
@@ -112,45 +114,63 @@ function inSight(box: HTMLElement, direction: 'up' | 'down'): { top: number; bot
 	return top > port.top || bottom < port.bottom ? { top, bottom } : null;
 }
 
+/** What of `inner` shows inside the box `outer` cuts it off at too. */
+function within(inner: DOMRect, outer: DOMRect | null): DOMRect {
+	if (!outer) return inner;
+	const top = Math.max(inner.top, outer.top);
+	return new DOMRect(inner.x, top, inner.width, Math.max(0, Math.min(inner.bottom, outer.bottom) - top));
+}
+
 /** What is read in `box` between `from` and `to` on screen: its line boxes, and what does not
  *  break. What a box inside it cuts off is not read. */
 function linesIn(box: HTMLElement, from: number, to: number): Line[] {
 	const lines: Line[] = [];
-	const text: Line[] = [];
+	/** Parts of text, by the block whose lines they are: those of blocks side by side, as a table's
+	 *  cells, are separate lines though they overlap. */
+	const text = new Map<Element, Line[]>();
+	const partsOf = (block: Element) => text.get(block) ?? text.set(block, []).get(block)!;
 	const range = document.createRange();
 	const add = (rect: DOMRect, into: Line[], clip: DOMRect | null) => {
 		const cut = clip && (rect.top < clip.top - 1 || rect.bottom > clip.bottom + 1);
 		if (!cut && rect.width > 1 && rect.height > 1 && rect.bottom > from && rect.top < to) into.push({ top: rect.top, bottom: rect.bottom, whole: into === lines });
 	};
-	const walk = (element: Element, clip: DOMRect | null) => {
+	const walk = (element: Element, clip: DOMRect | null, block: Element) => {
 		for (const child of element.childNodes) {
 			if (child instanceof Text) {
 				if (!child.data.trim()) continue;
 				range.selectNodeContents(child);
-				for (const rect of range.getClientRects()) add(rect, text, clip);
+				for (const rect of range.getClientRects()) add(rect, partsOf(block), clip);
 			} else if (child instanceof Element && !child.matches('[data-covers]')) {
 				// No box of its own (`display: contents`): what it holds still shows.
-				if (getComputedStyle(child).display === 'contents') walk(child, clip);
+				const { display, overflowY } = getComputedStyle(child);
+				if (display === 'contents') walk(child, clip, block);
 				if (!child.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
 				const rect = child.getBoundingClientRect();
 				// A box of no height may still hold what shows.
 				if (rect.height > 0 && (rect.bottom <= from || rect.top >= to || rect.width <= 1)) continue;
 				// Fixed over the page, it does not scroll with it.
 				if (getComputedStyle(child).position === 'fixed') continue;
-				if (child.matches('[data-line]')) add(rect, text, clip);
+				const own = display === 'inline' ? block : child;
+				// A line by itself, never part of another's.
+				if (child.matches('[data-line]')) add(rect, partsOf(child), clip);
 				else if (child.matches(WHOLE)) add(rect, lines, clip);
 				// A drawing's and a box's own text are not lines of the page.
-				if (!child.matches('svg, textarea, select, [data-line]')) walk(child, getComputedStyle(child).overflowY === 'visible' ? clip : rect);
+				if (!child.matches('svg, textarea, select, [data-line]')) walk(child, overflowY === 'visible' ? clip : within(rect, clip), own);
 			}
 		}
 	};
-	walk(box === page() ? document.body : box, null);
-	return [...lines, ...lineBoxes(text)];
+	const root = box === page() ? document.body : box;
+	walk(root, null, root);
+	return [...lines, ...[...text.values()].flatMap(lineBoxes)];
 }
 
-/** A box being scrolled for a press: by `left` pixels more from `since`, `at` where the last frame
- *  left it and `height` what it scrolled over then. */
-type Glide = { box: HTMLElement; left: number; since: number; done: number; at: number; height: number };
+/** A box being scrolled for a press: by `left` pixels more from `since`, of which it has moved
+ *  `done`. `at` is where the last frame left it; `anchor` something it showed then, `held` that far
+ *  down its content. */
+type Glide = { box: HTMLElement; left: number; since: number; done: number; at: number; anchor: Element | null; held: number };
+
+/** How far down the box's content the element is. */
+const downContent = (box: HTMLElement, element: Element) => element.getBoundingClientRect().top - (box === page() ? 0 : box.getBoundingClientRect().top) + box.scrollTop;
 
 /** Scroll the paging keys' presses where something covers an edge; returns what stops it. A 終端分頁
  *  (`.screen-open`) is left to the browser. */
@@ -165,8 +185,22 @@ export function pageUnderCovers(): () => void {
 		cancelAnimationFrame(frame);
 		under = null;
 	};
-	/** Whether the box is where the press left it, or only moved along with content that changed. */
-	const stillOurs = (glide: Glide) => glide.box.scrollHeight !== glide.height || Math.abs(glide.box.scrollTop - glide.at) <= 1.5;
+	/** Whether the box is where the press left it, or has moved only as far as what it showed moved
+	 *  within the content: kept in place while something above it changed. Anything else is another
+	 *  scroll, such as a jump, which the press gives way to. */
+	const stillOurs = ({ box, at, anchor, held }: Glide) => {
+		const moved = box.scrollTop - at;
+		if (Math.abs(moved) <= 1.5) return true;
+		return !!anchor?.isConnected && Math.abs(moved - (downContent(box, anchor) - held)) <= 1.5;
+	};
+	/** Take note of where the box is now, and of what shows in the middle of it. */
+	const note = (glide: Glide) => {
+		const rect = glide.box === page() ? { left: 0, width: window.innerWidth, top: 0, height: window.innerHeight } : glide.box.getBoundingClientRect();
+		const found = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 3);
+		glide.anchor = found && glide.box.contains(found) && found !== glide.box ? found : null;
+		glide.held = glide.anchor ? downContent(glide.box, glide.anchor) : 0;
+		glide.at = glide.box.scrollTop;
+	};
 	/** Move on by this frame's share. Each step is counted from where the box is, so what moves it to
 	 *  keep content in place meanwhile does not shorten or lengthen the press over that content. */
 	const glide = (now: number) => {
@@ -175,22 +209,27 @@ export function pageUnderCovers(): () => void {
 		const share = matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : Math.min(1, Math.max(0, now - under.since) / GLIDE_MS);
 		// Fast at first, easing into place.
 		const due = share === 1 ? under.left : Math.round(under.left * (1 - (1 - share) ** 2));
-		under.box.scrollTo({ top: under.box.scrollTop + due - under.done, behavior: 'instant' });
-		under.done = due;
-		under.at = under.box.scrollTop;
-		under.height = under.box.scrollHeight;
+		const before = under.box.scrollTop;
+		under.box.scrollTo({ top: before + due - under.done, behavior: 'instant' });
+		// What the box really moved, so that its rounding to the screen's pixels does not add up.
+		under.done += under.box.scrollTop - before;
+		note(under);
 		if (share === 1) under = null;
 		else frame = requestAnimationFrame(glide);
 	};
 
 	const press = (event: KeyboardEvent) => {
 		const direction = directionOf(event);
+		// Another key that scrolls takes over.
+		if (!direction && /^(Home|End|Arrow(Up|Down))$/.test(event.key)) stop();
 		if (!direction || document.querySelector('.screen-open')) return;
 		if (under && !stillOurs(under)) stop();
 		const place: Place = (box) => box.scrollTop + (under?.box === box ? under.left - under.done : 0);
 		const focused = document.activeElement;
 		const focus = focused && focused !== document.body && focused !== page() ? focused : null;
 		const start = focus ?? pressed.find((element) => element.isConnected) ?? null;
+		// Already on its way to the end of the box it pages: let it get there.
+		if (under && pagedFrom(start, direction, (box) => box.scrollTop) === under.box && !roomIn(under.box, direction, place) && under.left > 0 === (direction === 'down')) return event.preventDefault();
 		const box = pagedFrom(start, direction, place);
 		const sight = box && inSight(box, direction);
 		// Nothing covers it, or all of it: the browser pages as it does.
@@ -207,7 +246,8 @@ export function pageUnderCovers(): () => void {
 		const to = Math.min(Math.max(from + (direction === 'down' ? whole : -whole), 0), box.scrollHeight - box.clientHeight);
 		event.preventDefault();
 		stop();
-		under = { box, left: to - box.scrollTop, since: performance.now(), done: 0, at: box.scrollTop, height: box.scrollHeight };
+		under = { box, left: to - box.scrollTop, since: performance.now(), done: 0, at: box.scrollTop, anchor: null, held: 0 };
+		note(under);
 		if (matchMedia('(prefers-reduced-motion: reduce)').matches) glide(under.since);
 		else frame = requestAnimationFrame(glide);
 	};
