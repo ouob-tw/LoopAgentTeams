@@ -243,16 +243,23 @@
 	// touch to a button or link beside the bar too. How far it moves, how long it stays and whether it is
 	// cancelled do not matter, as the user asked (no protection against accidental touches,
 	// ouob-tw/LoopAgentTeams-work#789).
-	/** The touches on the bar that the browser gave to something else, by identifier; those no longer down go at the next touch. */
-	const strays = new Set<number>();
+	/** The touches on the bar that the browser gave to something else, by identifier, each with what takes its
+	 *  touchend's listener away; those no longer down go at the next touch. */
+	const strays = new Map<number, () => void>();
 	const onBar = (touch: Touch) => touch.target === bar || strays.has(touch.identifier);
 	/** Every touch that begins, the bar's or not. Passive, so it holds up no scrolling. */
 	function touched(event: TouchEvent) {
 		const begun = [...event.changedTouches];
 		const before = [...event.touches].filter((touch) => !begun.some(({ identifier }) => identifier === touch.identifier));
-		for (const id of strays) if (!before.some((touch) => touch.identifier === id)) strays.delete(id);
+		// In this order: the strays no longer down go first, as an identifier is used again. Then what began is
+		// marked, before the return below, or the touchend of a second touch on the bar would not be cancelled.
+		for (const [id, forget] of strays) {
+			if (before.some((touch) => touch.identifier === id)) continue;
+			forget();
+			strays.delete(id);
+		}
 		for (const touch of begun) {
-			if (touch.target !== bar && bar && document.elementFromPoint(touch.clientX, touch.clientY) === bar) strays.add(touch.identifier);
+			if (touch.target !== bar && bar && document.elementFromPoint(touch.clientX, touch.clientY) === bar) strays.set(touch.identifier, quiet(touch));
 		}
 		// A wide contact can be two touch points: one press, so only the first on the bar toggles. Begun
 		// together on two things, they come as an event for each: the first one's event toggles.
@@ -271,9 +278,15 @@
 		// be makes the browser log an error.
 		if (bar) return on(bar, 'touchstart', (event) => event.cancelable && event.preventDefault(), { passive: false });
 	});
-	function lifted(event: TouchEvent) {
-		if (event.cancelable && [...event.changedTouches].some((touch) => strays.has(touch.identifier))) event.preventDefault();
+	/** Cancels the touchend of a stray, so that no click follows; what it returns stops that. On its own target and
+	 *  not on the window, which a touchend does not reach when its target was removed during the touch: the
+	 *  click then landed on a row of the list just opened. */
+	function quiet({ identifier, target }: Touch): () => void {
+		return on(target as HTMLElement, 'touchend', (event) => {
+			if (event.cancelable && [...event.changedTouches].some((touch) => touch.identifier === identifier)) event.preventDefault();
+		}, { passive: false });
 	}
+	$effect(() => () => strays.forEach((forget) => forget()));
 	function menu(event: MouseEvent) {
 		if (strays.size && event instanceof PointerEvent && event.pointerType === 'touch') event.preventDefault();
 	}
@@ -349,7 +362,7 @@
 	}
 </script>
 
-<svelte:window onkeydown={keys} onpointermove={moved} onresize={measure} ontouchstart={touched} ontouchend={lifted} oncontextmenu={menu} />
+<svelte:window onkeydown={keys} onpointermove={moved} onresize={measure} ontouchstart={touched} oncontextmenu={menu} />
 
 <div
 	class="bar"

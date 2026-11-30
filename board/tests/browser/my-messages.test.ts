@@ -818,7 +818,8 @@ for (const [width, scale, font] of [[360, 130, 0], [360, 150, 0], [390, 150, 24]
 	}, 120_000);
 }
 
-// #789: the other tests press at the bar's middle; here near its ends, where a row starts elsewhere, opening and closing.
+// #789: most other tests press at the bar's middle. These press near its top and bottom, where they are at other
+// heights of the open list's rows, and both open and close the list.
 test.skipIf(!CHROME)('360px, touch: near the top and the bottom of the bar each tap tried toggles the list once, opening and closing', async () => {
 	await visit(360, undefined, 800, [], true);
 	await tab.eval(`${WATCH}; ${COUNT}`);
@@ -895,38 +896,108 @@ test.skipIf(!CHROME)('360px, touch: what is on top of the bar, a dialog or a lay
 	expect(tab.errors).toEqual([]);
 }, 60_000);
 
-test.skipIf(!CHROME)('360px, touch: a touch the browser gave to the copy button and one on the bar toggle the list once, and a lost end leaves nothing', async () => {
+/** Whether a touchend listener is left on what `expression` gives. */
+async function quieted(expression: string) {
+	const { result } = await tab.send('Runtime.evaluate', { expression });
+	const { listeners } = (await tab.send('DOMDebugger.getEventListeners', { objectId: result.objectId })) as { listeners: { type: string }[] };
+	return listeners.some((one) => one.type === 'touchend');
+}
+// Made-up events, one for each thing touched with the same changedTouches: Chrome 144 sends touches that began
+// together on two things so (touch_event_manager.cc, lines 443 to 448 and 472 to 478, at tag 144.0.7559.109). A
+// browser whose events hold only their own target's points is not covered.
+test.skipIf(!CHROME)('360px, touch: a touch the browser gave to the copy button and one on the bar toggle the list once; after a lost end, the same identifier elsewhere is not the bar\'s, and no listener is left', async () => {
 	await visit(360, undefined, 800, [], true);
-	await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
 	const bar = await barBox();
 	const copy = await levelCopy(bar);
-	await tab.eval(`${WATCH}; ${COUNT}`);
-	// One event for each thing touched, as the browser sends what began together on two things, and one by one.
-	const send = (changed: string, at: string, all = changed) => tab.eval(`(() => {
-		const button = [...document.querySelectorAll('[data-block="transcript"] li.said .copy')][4];
-		const touch = (identifier, target, clientX, clientY) => new Touch({ identifier, target, clientX, clientY });
-		const points = { bar: touch(1, document.querySelector('${BAR}'), ${bar.right - 8}, ${bar.y}), copy: touch(2, button, ${bar.left + 7}, ${copy.y}), again: touch(3, button, ${bar.left + 7}, ${copy.y}) };
-		const pick = (names) => names.split(',').filter(Boolean).map((one) => points[one]);
-		for (const name of '${at}'.split(',')) points[name].target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, changedTouches: pick('${changed}'), targetTouches: [points[name]], touches: pick('${all}') }));
-	})()`);
-	const flips = async () => {
+	await tab.eval(`${WATCH}; ${COUNT}; window.__button = [...document.querySelectorAll('[data-block="transcript"] li.said .copy')][4]`);
+	/** What began (`changed`), on which of them an event goes out (`at`), and what is down (`all`); then the list's changes. */
+	const start = async (changed: string, at = changed, all = changed) => {
+		await tab.eval(`(() => {
+			window.__flips.length = 0;
+			const touch = (identifier, target, clientX, clientY) => new Touch({ identifier, target, clientX, clientY });
+			const points = { bar: touch(1, document.querySelector('${BAR}'), ${bar.right - 8}, ${bar.y}), copy: touch(2, window.__button, ${bar.left + 7}, ${copy.y}), again: touch(3, window.__button, ${bar.left + 7}, ${copy.y}), beside: touch(2, window.__button, ${bar.left - 30}, ${copy.y}) };
+			const pick = (names) => names.split(',').map((one) => points[one]);
+			for (const name of '${at}'.split(',')) points[name].target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, changedTouches: pick('${changed}'), targetTouches: [points[name]], touches: pick('${all}') }));
+		})()`);
 		await drawn();
-		const got = await tab.eval<boolean[]>('[...window.__flips]');
-		await tab.eval('window.__flips.length = 0');
-		return got;
+		return tab.eval<boolean[]>('[...window.__flips]');
 	};
-	expect([await send('copy,bar', 'copy,bar'), await flips()]).toEqual([undefined, [true]]);
-	// Those two never ended: a new press still toggles.
-	expect([await send('again', 'again'), await flips()]).toEqual([undefined, [false]]);
-	expect([await send('bar,copy', 'bar,copy'), await flips()]).toEqual([undefined, [true]]);
-	expect([await send('bar', 'bar', 'bar'), await flips()]).toEqual([undefined, [false]]);
-	expect([await send('copy', 'copy', 'bar,copy'), await flips()]).toEqual([undefined, []]);
-	expect([await send('copy', 'copy', 'copy'), await flips()]).toEqual([undefined, [true]]);
-	expect([await send('bar', 'bar', 'copy,bar'), await flips()]).toEqual([undefined, []]);
+	/** Whether the touchend of identifier 2 on the copy button is cancelled. */
+	const endCancelled = () => tab.eval<boolean>(`!window.__button.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, changedTouches: [new Touch({ identifier: 2, target: window.__button })] }))`);
+	expect(await start('copy,bar')).toEqual([true]);
+	expect(await endCancelled()).toBe(true);
+	// Those two never ended, as far as the page knows: the next press still toggles.
+	expect(await start('again')).toEqual([false]);
+	expect(await start('bar,copy')).toEqual([true]);
+	// A press while the other is down does nothing; begun alone, each toggles.
+	expect(await start('copy', 'copy', 'bar,copy')).toEqual([]);
+	expect(await start('bar')).toEqual([false]);
+	expect(await start('copy')).toEqual([true]);
+	expect(await start('bar', 'bar', 'copy,bar')).toEqual([]);
+	// The copy button's identifier again, its end lost, for a touch on the same button left of the area: it is
+	// the button's, so its touchend is not cancelled, and the bar's listener on the button is gone.
+	await setOpen(false);
+	expect(await quieted('window.__button')).toBe(true);
+	expect(await start('beside')).toEqual([]);
+	expect(await endCancelled()).toBe(false);
+	expect(await quieted('window.__button')).toBe(false);
 	expect(tab.errors).toEqual([]);
 }, TEST_MS);
 
-test.skipIf(!CHROME)('360px, touch: the only listener for touchstart or touchmove that can hold up scrolling is the bar\'s own', async () => {
+// #789: the browser sends the touchend of a removed element to that element alone; the click after it landed on a
+// row of the list just opened, which was picked.
+for (const replaced of [false, true]) {
+	test.skipIf(!CHROME)(`360px, touch: a link that is ${replaced ? 'replaced' : 'removed'} while a touch on the bar that was given to it is down: the list opens once, and nothing is clicked or picked`, async () => {
+		await visit(360);
+		await tab.eval(`${HIDE_COPY}; ${WATCH}; ${COUNT}`);
+		const bar = await barBox();
+		const { scrolled } = await tab.eval<{ scrolled: number[] }>(WATCHED);
+		for (const x of [0, 1, 2]) {
+			await setOpen(false);
+			await probe('a', bar, 0);
+			await tab.eval(`window.__probed = window.__clicks = window.__flips.length = 0; document.querySelector('#probe').addEventListener('touchstart', () => (window.__given = true)); window.__given = false`);
+			await finger.down(bar.left + x, bar.y, 20);
+			await drawn();
+			// Given to the link, or nothing here was at risk.
+			expect(await tab.eval('window.__given')).toBe(true);
+			if (replaced) await probe('a', bar, 0);
+			else await tab.eval(`document.querySelector('#probe').remove()`);
+			await drawn();
+			await finger.up();
+			await sleep(500);
+			expect<object>({ x, probed: await tab.eval('window.__probed'), ...(await tab.eval<object>(WATCHED)) }).toEqual({ x, probed: 0, flips: [true], clicks: 0, menus: 0, selected: '', picked: false, scrolled });
+		}
+		expect(tab.errors).toEqual([]);
+	}, TEST_MS);
+}
+
+test.skipIf(!CHROME)('360px, touch: the listener on what a touch on the bar was given to goes with the next touch, after a lift and a cancel, and with the bar', async () => {
+	await visit(360);
+	await tab.eval(`${HIDE_COPY}; ${WATCH}; ${COUNT}`);
+	const bar = await barBox();
+	await probe('a', bar, 0);
+	for (const end of [() => finger.up(), () => finger.cancel()]) {
+		await setOpen(false);
+		await finger.down(bar.left + 1, bar.y, 20);
+		expect(await quieted(`document.querySelector('#probe')`)).toBe(true);
+		await end();
+		await finger.down(40, 300, 1);
+		await finger.up();
+		expect(await quieted(`document.querySelector('#probe')`)).toBe(false);
+	}
+	// The bar goes away while it is down: the link, moved out of the conversation, stays.
+	await setOpen(false);
+	await finger.down(bar.left + 1, bar.y, 20);
+	await tab.eval(`window.__probe = document.querySelector('#probe'); document.body.append(window.__probe)`);
+	expect(await quieted('window.__probe')).toBe(true);
+	await tab.eval(`document.querySelector('.topbar button, .topbar a').click()`);
+	await tab.until(`!document.querySelector('${BAR}')`, 'the bar gone');
+	expect(await quieted('window.__probe')).toBe(false);
+	await finger.up();
+	expect(tab.errors).toEqual([]);
+}, TEST_MS);
+
+test.skipIf(!CHROME)('360px, touch: of the touchstart and touchmove listeners on the window, the document, its body and the bar, only the bar\'s own can hold up scrolling', async () => {
 	await visit(360);
 	const found: string[] = [];
 	for (const what of ['window', 'document', 'document.body', `document.querySelector('${BAR}')`]) {
