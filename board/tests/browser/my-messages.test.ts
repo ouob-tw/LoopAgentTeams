@@ -1148,7 +1148,7 @@ test.skipIf(!CHROME)('390px: a finger drags the bar and the list by the grip and
 	await visit(390);
 	const bar = await barBox();
 	expect(Math.abs(bar.y - 400)).toBeLessThanOrEqual(1);
-	// Held on the bar itself and moved: nothing drags.
+	// Held on the bar itself and moved: nothing drags; the press opened the list as it went down, once (#789).
 	await tab.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: bar.x, y: bar.y }] });
 	await sleep(650);
 	for (let step = 1; step <= 5; step++) await tab.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: bar.x, y: bar.y - step * 40 }] });
@@ -1156,9 +1156,8 @@ test.skipIf(!CHROME)('390px: a finger drags the bar and the list by the grip and
 	await sleep(100);
 	expect(Math.abs((await barBox()).y - bar.y)).toBeLessThanOrEqual(1);
 	expect(await stored()).toBeNull();
-	// Tapped: the list opens; its grip, touched and moved up, takes bar and list along with the list open.
-	await tapBar();
-	await tab.until(SHOWN, 'the list');
+	// Its grip, touched and moved up, takes bar and list along with the list open.
+	expect(await tab.eval(SHOWN)).toBe(true);
 	await tab.until(`!!document.querySelector('${ROWS}')`, 'the rows');
 	await sleep(100);
 	const grip = await gripBox();
@@ -1440,9 +1439,11 @@ for (const { name, width, args, coarse, finger, scale } of OPENINGS) {
 		};
 		for (const off of [0, 10]) {
 			const { before, halted, resting, reads } = await stoppedOpening(open, Math.round(closed.y), off);
-			// As wide as it was closed; the list is flush against the 12px handle at its right.
-			expect(await barBox()).toEqual(closed);
-			const bar = { left: closed.right - 12 };
+			// As wide as it was closed, wherever it is now (left of a scrollbar first seen as it opens); the
+			// list is flush against the 12px handle at its right.
+			const box = await barBox();
+			expect(box.right - box.left).toBe(closed.right - closed.left);
+			const bar = { left: box.right - 12 };
 			expect((await boxOf()).right).toBe(bar.left);
 			// Nothing of the list before; the picture taken at the stop shows it, marked by the opening step.
 			expect({ n: before.n, shown: before.shown }).toEqual({ n: 0, shown: false });
