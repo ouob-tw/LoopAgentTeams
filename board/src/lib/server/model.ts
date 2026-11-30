@@ -10,6 +10,7 @@ import type {
 	Controller,
 	ControllerStatus,
 	Duty,
+	EventWaiting,
 	HelperController,
 	HelperQuestion,
 	HerdrWorkspace,
@@ -39,7 +40,7 @@ export interface Sources {
 	reportsError: string | null;
 	/** Session IDs in hcom's last list that could be read; null until one could. */
 	running: Set<string> | null;
-	/** Session IDs with a pause record whose session hcom's list does not have on its link: a
+	/** Session IDs with an ordinary pause record whose session hcom's list does not have on its link: a
 	 *  controller among them is still running, though hcom does not reach it. */
 	paused: Set<string>;
 	/** Set when `running` is not from this read: why hcom's list could not be read. */
@@ -67,8 +68,13 @@ export interface Sources {
 	unattended: Map<string, UnattendedView>;
 	/** Why it could not be read at this read; `unattended` is empty then. */
 	unattendedError: string | null;
-	/** Controllers away for their 接回原主控 event task (#764), by session: the task each waits for. */
-	aways?: Map<string, { taskId: string; taskName: string }>;
+	/** Controllers with a 事件等待 record of their 接回原主控 event task (#764), by session: the task
+	 *  each waits for. One of them may not be closed yet, or run again: `eventWaitOf` tells. */
+	aways?: Map<string, EventWaiting>;
+	/** When hcom last recorded each session's stop (milliseconds), by this read; empty when its
+	 *  stops could not be read or a status poll since could not read hcom's list, and without one
+	 *  seen running again since. */
+	stoppedAt?: Map<string, number>;
 }
 
 /** The controllers with every question that the answered list of the same read already has
@@ -88,17 +94,23 @@ export function withRecorded(controllers: HelperController[], answered: Answered
 /** Whether Herdr runs this session in a process with no hcom hooks: hcom's list cannot tell that it is running. */
 export const runsWithoutHooks = (sources: Pick<Sources, 'agents'>, sessionId: string): boolean => sources.agents.some((agent) => agent.id === sessionId && agent.noHooks);
 
-/** Whether this controller was bound at the last read and its client is gone from hcom's list.
- *  Without any list read yet nothing is closed, nor is a controller bound since the last read. */
+/** Whether this session's client is gone: not in hcom's list, and nothing says it runs all the
+ *  same. Without any list read yet none is. */
+const isGone = (sources: Pick<Sources, 'running' | 'paused' | 'agents'>, sessionId: string): boolean =>
+	sources.running !== null && !sources.running.has(sessionId) && !sources.paused.has(sessionId) && !runsWithoutHooks(sources, sessionId) && !relinking.has(sessionId);
+
+/**
+ * The event task this controller is closed for (#783); null when it is not: no 事件等待 record, or
+ * its client is not gone (not closed yet, or back). The one place that says so: pages get it as
+ * the controller's `eventWait`, and an action decides on it with fresh data (`event-wait.ts`).
+ */
+export const eventWaitOf = (sources: Pick<Sources, 'running' | 'paused' | 'agents' | 'aways'>, sessionId: string): EventWaiting | null =>
+	(isGone(sources, sessionId) && sources.aways?.get(sessionId)) || null;
+
+/** Whether this controller was bound at the last read and its client is gone for good, not for an
+ *  event task. A controller bound since the last read is not closed. */
 export function isClosed(sources: Sources, sessionId: string): boolean {
-	return (
-		sources.running !== null &&
-		!sources.running.has(sessionId) &&
-		!sources.paused.has(sessionId) &&
-		!runsWithoutHooks(sources, sessionId) &&
-		!relinking.has(sessionId) &&
-		sources.active.some((binding) => binding.session_id === sessionId)
-	);
+	return isGone(sources, sessionId) && !eventWaitOf(sources, sessionId) && sources.active.some((binding) => binding.session_id === sessionId);
 }
 
 /** Whether this controller's HCOM link is paused. */
@@ -325,7 +337,7 @@ const toAskingMessage = (report: Report | null): AskingMessage | null => report 
 
 const questionKey = (binding: Pick<HelperController, 'session_id'>, question: HelperQuestion) => `q:${binding.session_id}:${question.id}`;
 
-function questionItems(binding: HelperController, file: ReportFile | undefined): InboxQuestion[] {
+function questionItems(binding: HelperController, file: ReportFile | undefined, eventWait: EventWaiting | null): InboxQuestion[] {
 	const workspace = binding.workspace;
 	return binding.questions
 		.filter((question) => question.status !== 'recorded')
@@ -340,7 +352,8 @@ function questionItems(binding: HelperController, file: ReportFile | undefined):
 			title: question.title,
 			unsent: question.status === 'pending',
 			// The pending notification belongs to the question file, so to every answer sent from it.
-			notifyFailed: question.status === 'submitted' && binding.notification_pending === true,
+			notifyFailed: question.status === 'submitted' && binding.notification_pending === true && !eventWait,
+			...(question.status === 'submitted' && eventWait && { readOnReturn: true }),
 			question,
 			askedIn: toAskingMessage(askingReport(binding.session_id, question, file?.reports ?? []))
 		}));
@@ -416,9 +429,15 @@ function closedController(binding: HelperController, file: ReportFile | undefine
 	return { ...activeController(binding, file, duty, ledger, unattended), status: 'closed', running: false, pendingCount: 0, herdr: null, error: reportError(file) };
 }
 
+/** A bound controller closed for its event task: closed, its questions still waiting for answers. */
+function eventWaitController(binding: HelperController, file: ReportFile | undefined, duty: RecordedDuty | undefined, ledger: LedgerView, unattended: UnattendedView, eventWait: EventWaiting): Controller {
+	const controller = activeController(binding, file, duty, ledger, unattended);
+	return { ...controller, status: 'closed', running: false, herdr: null, eventWait };
+}
+
 /** A controller whose LAT round is no longer bound: 閒置 while its conversation is in hcom's list
  *  or paused, or before any list was read; 已關閉 once it is gone from it. */
-function endedController(file: ReportFile, sources: Pick<Sources, 'running' | 'paused' | 'agents' | 'ledgers' | 'ledgersError' | 'unattended'>, duty: RecordedDuty | undefined): Controller {
+function endedController(file: ReportFile, sources: Pick<Sources, 'running' | 'paused' | 'agents' | 'aways' | 'ledgers' | 'ledgersError' | 'unattended'>, duty: RecordedDuty | undefined): Controller {
 	const latest = file.reports.at(-1)!;
 	const running = sources.running;
 	const paused = isPaused(sources, file.sessionId);
@@ -432,6 +451,7 @@ function endedController(file: ReportFile, sources: Pick<Sources, 'running' | 'p
 		status: running === null || running.has(file.sessionId) || paused || noHooks ? 'idle' : 'closed',
 		running: (running?.has(file.sessionId) ?? false) || paused || noHooks,
 		paused,
+		eventWait: eventWaitOf(sources, file.sessionId),
 		phase: latest.summary,
 		pendingCount: 0,
 		herdr: null,
@@ -441,6 +461,33 @@ function endedController(file: ReportFile, sources: Pick<Sources, 'running' | 'p
 		unattended: endedUnattended(sources, file.sessionId),
 		error: reportError(file)
 	};
+}
+
+/**
+ * The keys of the answered questions that a controller closed for its event task cannot have read:
+ * sent and not recorded, or recorded by the panel helper, which does so at once. A recorded one
+ * counts only when the data shows it: recorded after hcom recorded this wait's stop of the
+ * controller, with a notification of its question file still not delivered (the helper keeps one
+ * mark for the whole file), all of it read now, hcom's list too: the last ones read could be from
+ * before it was back. The 事件等待 record's own time is not enough: the controller runs on
+ * for seconds after it. Answered lists count too: the helper moves a recorded question out of its
+ * file after a few minutes.
+ */
+function readOnReturnKeys(sources: Sources, now: number): string[] {
+	const keys = new Set<string>();
+	const waiting = sources.active.filter((binding) => eventWaitOf(sources, binding.session_id));
+	const answered = waiting.length ? answeredItems(sources, now) : [];
+	for (const binding of waiting) {
+		const id = binding.session_id;
+		const stoppedAt = sources.stoppedAt?.get(id) ?? NaN;
+		const stopIsThisWaits = sources.hcomError === null && stoppedAt >= Date.parse(eventWaitOf(sources, id)!.since);
+		const unread = (question: HelperQuestion) =>
+			question.status === 'submitted' ||
+			(question.status === 'recorded' && binding.notification_pending === true && stopIsThisWaits && Date.parse(question.recorded_at ?? '') >= stoppedAt);
+		for (const question of binding.questions) if (unread(question)) keys.add(questionKey(binding, question));
+		for (const item of answered) if (item.controllerId === id && unread(item.question)) keys.add(item.key);
+	}
+	return [...keys];
 }
 
 /** `state` must already have had `archiveDue` applied for `now`. When it is null nothing is known
@@ -461,11 +508,15 @@ export function buildSnapshot(sources: Sources, state: InboxState | null, now: n
 		// A closed controller stays on the roster only while one of its reports is not yet archived
 		// (read ones count), like an unbound one; still bound, it is a controller on the Herdr tab.
 		const closed = isClosed(sources, binding.session_id);
+		// One closed for its event task stays on it until the task is over.
+		const eventWait = eventWaitOf(sources, binding.session_id);
 		const duty = sources.duties.get(binding.session_id);
 		const ledger = ledgerOf(sources, binding.session_id);
-		const controller = closed
-			? closedController(binding, file, duty, ledger, endedUnattended(sources, binding.session_id))
-			: { ...activeController(binding, file, duty, ledger, unattendedOf(sources, binding.session_id)), paused: isPaused(sources, binding.session_id), eventWait: sources.aways?.get(binding.session_id) ?? null };
+		const controller = eventWait
+			? eventWaitController(binding, file, duty, ledger, endedUnattended(sources, binding.session_id), eventWait)
+			: closed
+				? closedController(binding, file, duty, ledger, endedUnattended(sources, binding.session_id))
+				: { ...activeController(binding, file, duty, ledger, unattendedOf(sources, binding.session_id)), paused: isPaused(sources, binding.session_id) };
 		if (sources.helperError) {
 			controller.error = joinErrors(`資料可能過期，輔助工具失敗：${sources.helperError}`, controller.error);
 		}
@@ -487,9 +538,10 @@ export function buildSnapshot(sources: Sources, state: InboxState | null, now: n
 	if (unreadable.length) errors.push(`答過的題目讀不出來：${unreadable.join('；')}`);
 
 	// Whatever is left belongs to controllers that are no longer bound: they are idle or closed, and stay
-	// on the roster only while one of their reports is not yet archived (read ones count).
+	// on the roster only while one of their reports is not yet archived (read ones count) or they
+	// are closed for their event task.
 	for (const file of files.values()) {
-		if (withInboxReport.has(file.sessionId)) {
+		if (withInboxReport.has(file.sessionId) || (file.reports.length && eventWaitOf(sources, file.sessionId))) {
 			const controller = endedController(file, sources, sources.duties.get(file.sessionId));
 			if (sources.helperError) {
 				// Without the registry there is no telling whether it has really ended.
@@ -526,10 +578,10 @@ export function buildSnapshot(sources: Sources, state: InboxState | null, now: n
 		generatedAt: new Date(now).toISOString(),
 		controllers,
 		offRoster,
-		// An idle or closed controller's questions cannot be answered any more, so only running
-		// bound ones are listed.
+		// An idle or closed controller's questions cannot be answered any more, so only those of bound
+		// ones that run, or will again once their event task hands back, are listed.
 		inbox: [
-			...live.flatMap((binding) => questionItems(binding, sources.reportFiles.find((file) => file.sessionId === binding.session_id))),
+			...live.flatMap((binding) => questionItems(binding, sources.reportFiles.find((file) => file.sessionId === binding.session_id), eventWaitOf(sources, binding.session_id))),
 			...inboxReports
 		],
 		recordedKeys: live.flatMap((binding) =>
@@ -542,6 +594,7 @@ export function buildSnapshot(sources: Sources, state: InboxState | null, now: n
 					.map((question) => [questionKey(binding, question), { answer: question.answer, note: question.note }])
 			)
 		),
+		readOnReturnKeys: readOnReturnKeys(sources, now),
 		processedCount: (state ? processedItems(sources, state, now) : answeredItems(sources, now)).length,
 		// A controller on the roster or off it is one on the Herdr tab too: bound, as the agent list
 		// already tells, or ended with a report not yet archived.
@@ -550,7 +603,10 @@ export function buildSnapshot(sources: Sources, state: InboxState | null, now: n
 		),
 		workspaces: sources.workspaces,
 		// On the roster or off it: woken like a controller.
-		closed: { ...sources.closed, agents: sources.closed.agents.map((agent) => ({ ...agent, controller: isController(agent.id) })) },
+		closed: { ...sources.closed, agents: sources.closed.agents.map((agent) => {
+				const eventWait = eventWaitOf(sources, agent.id);
+				return { ...agent, controller: isController(agent.id), ...(eventWait && { eventWait }) };
+			}) },
 		errors
 	};
 }

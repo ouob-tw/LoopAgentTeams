@@ -139,3 +139,16 @@ test('a question title shows only the text of its Markdown web links', () => {
 	expect(result.stdout).toContain('見 #533 與 [壞](javascript:alert(1))');
 	expect(result.stdout).not.toContain('example.com');
 });
+
+test('the questions of a controller closed for its event task stay in 待辦; a closed one without its record has none', () => {
+	plan([controller({ session_id: 's-away', questions: [{ id: 'q3', revision: 1, status: 'pending', title: 'Asked before the wait?' }] })]);
+	const record = join(dir, 'paused', 's-away.json');
+	writeFileSync(record, JSON.stringify({ session_id: 's-away', hcom_name: 'luna', client: 'claude', pane: null, paused_at: hoursAgo(1), reason: 'event-task', task_id: 't1' }));
+	const waiting = inbox();
+	rmSync(record);
+	const closed = inbox();
+	plan([]);
+	expect(waiting.status).toBe(0);
+	expect(waiting.stdout).toContain('Asked before the wait?');
+	expect(closed.stdout).not.toContain('Asked before the wait?');
+});

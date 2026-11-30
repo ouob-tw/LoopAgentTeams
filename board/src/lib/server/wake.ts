@@ -3,7 +3,8 @@
 // message; otherwise hcom resumes the conversation in a new Herdr tab, with the text as its first
 // message, sent that once. A resume whose result is not settled stays open in the sent log, and
 // every later wake checks it again before anything runs, so one conversation is never resumed
-// twice. Wakes share the per-controller queue of messages.
+// twice. Wakes share the per-controller queue of messages, and an event task's hand-back is in it
+// too; a controller closed for its event task is not woken (`event-wait.ts`).
 import { randomUUID } from 'node:crypto';
 import { isLaunchClient } from '../board/launch.ts';
 import {
@@ -19,6 +20,7 @@ import {
 	type SwitchState
 } from '../board/models.ts';
 import { UNKNOWN_CONTROLLER_REASON } from '../board/messages.ts';
+import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { AGENT_NO_HOOKS_WAKE_REASON, AGENT_RUNNING_WAKE_REASON } from '../board/agent-actions.ts';
 import { everyController, type Controller } from '../board/types.ts';
 import {
@@ -33,6 +35,7 @@ import {
 	type WakeView
 } from '../board/wake.ts';
 import type { Board } from './board.ts';
+import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { findAgent, listAgents, resumeAgent, type HcomAgent } from './hcom.ts';
 import { runningIn } from './appear.ts';
 import { chooseWorkspace, listHerdrAgents, paneExists, tabToFront, type HerdrAgent } from './herdr.ts';
@@ -101,6 +104,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 		if (!isLaunchClient(client)) return refuse(`不知道怎麼替 ${client || '這個 client'} 選模型與思考強度，沒有送出。`);
 		if (!offered(board.config.modelOptions[client], choice)) return refuse(NOT_OFFERED_REASON);
 	}
+	if (await eventWaitNow(board, controller.id)) return refuse(EVENT_WAIT_REASON);
 	const plan: Plan = await check(board, entry.controllerId).catch((error: Error) => ({ refuse: `寫不進送出紀錄，沒有送出：${error.message}` }));
 	if ('refuse' in plan) return refuse(plan.refuse, plan.abandon);
 	// hcom's list cannot tell that it runs, so a resume would make a second process, and its input does not reach it.
@@ -237,8 +241,10 @@ export async function check(board: Board, controllerId: string, confirm = false)
  * the sent log, still open, before hcom runs, and hcom does not run unless it is: a board stopped
  * while hcom starts the client, or a result that cannot be written, leaves it open for the next
  * wake to check. Nothing else would stop that wake from resuming the conversation a second time.
+ * A controller that wrote its 事件等待 record since the checks (it was found gone, so it has been
+ * closed for its event task) is left to the task, unless this request stopped it itself (`stopped`).
  */
-export async function resume(board: Board, controller: Pick<Controller, 'workspace' | 'client'>, entry: SentWake, prefer?: string): Promise<Delivery> {
+export async function resume(board: Board, controller: Pick<Controller, 'workspace' | 'client'>, entry: SentWake, prefer?: string, stopped = false): Promise<Delivery> {
 	const { stateDir } = board.config;
 	entry.route = 'resume';
 	entry.outcome = 'failed';
@@ -256,6 +262,12 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 	const before = await listHerdrAgents(board.config);
 	const earlier = before.ok ? before.agents.filter((agent) => agent.sessionId === entry.controllerId).map((agent) => agent.pane) : [];
 	if (earlier.length) entry.earlierPanes = earlier;
+	if (!stopped && eventRecordNow(board, entry.controllerId)) {
+		entry.route = null;
+		entry.outcome = 'refused';
+		entry.error = EVENT_WAIT_REASON;
+		return { abandon: null, logged: false, logError: null };
+	}
 	entry.herdrWorkspace = workspace.id;
 	entry.herdrWorkspaceLabel = workspace.label;
 	entry.workspaceCreated = workspace.created;

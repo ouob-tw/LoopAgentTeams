@@ -13,7 +13,7 @@
 	import { delegatedOf, seenKey, type DelegatedCard } from '#lib/board/delegated.ts';
 	import { askedLabel, reviewGroups, settledLabel, type AskedQuestion, type Review, type ReviewGoal } from '#lib/board/review.ts';
 	import { summaryPlain } from '#lib/board/summary-links.ts';
-	import { isInactive, needsWake, type Controller, type InboxItem, type InboxQuestion } from '#lib/board/types.ts';
+	import { needsWake, takesAnswers, type Controller, type InboxItem, type InboxQuestion } from '#lib/board/types.ts';
 	import DelegatedRow from './DelegatedRow.svelte';
 	import EvidenceWindow from './EvidenceWindow.svelte';
 	import ReviewItem from './ReviewItem.svelte';
@@ -70,7 +70,7 @@
 	const current = $derived(review?.goals.at(-1) ?? null);
 	const earlier = $derived(review ? review.goals.slice(0, -1).reverse() : []);
 	const nothing = $derived(!!groups && !groups.unseen.length && !groups.settled.length && !groups.asked.length && !groups.parked.length);
-	const inactive = $derived(isInactive(controller.status));
+	const inactive = $derived(!takesAnswers(controller));
 
 	function toggle(card: DelegatedCard, unseen: boolean) {
 		if (shown === card.id) {

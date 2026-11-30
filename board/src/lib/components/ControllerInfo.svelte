@@ -21,7 +21,8 @@
 	import { withAnswered } from '#lib/board/question-message.ts';
 	import { answering } from '#lib/board/answering.svelte.ts';
 	import { pendingBars } from '#lib/board/pending-bars.ts';
-	import { isInactive, STATUS_LABEL, type Controller, type InboxItem, type InboxQuestion, type InboxReport, type KnownAgent } from '#lib/board/types.ts';
+	import { EVENT_WAIT_REASON } from '#lib/board/event-tasks.ts';
+	import { STATUS_LABEL, takesAnswers, type Controller, type InboxItem, type InboxQuestion, type InboxReport, type KnownAgent } from '#lib/board/types.ts';
 	import type { Translation } from '#lib/board/translate.ts';
 	import type { PlacedTarget } from '#lib/board/transcript.ts';
 	import type { Usage } from '#lib/board/usage.ts';
@@ -100,8 +101,9 @@
 	const questions = $derived(sorted.filter((item): item is InboxQuestion => item.kind === 'question'));
 	const reports = $derived(sorted.filter((item): item is InboxReport => item.kind === 'report'));
 
-	/** The agent whose Herdr pane the 終端分頁 shows. */
-	const paneAgent = $derived(agent ?? idleAgent);
+	/** The agent whose Herdr pane the 終端分頁 shows; none for one closed for its event task, whose
+	 *  old pane Herdr may list a while longer. */
+	const paneAgent = $derived(controller.eventWait ? undefined : (agent ?? idleAgent));
 
 	/** As the conversation's live feed last told; shown only while the client runs. */
 	let usage = $state<Usage | null>(null);
@@ -127,7 +129,7 @@
 	const tabs = $derived([
 		{ id: 'transcript', label: '對話紀錄', count: null },
 		// A failed read keeps the tab, so a slow poll never throws the user off it.
-		...(reviewSummary?.state === 'ok' || reviewSummary?.state === 'error' ? [{ id: 'review', label: '回顧', count: reviewTabCount(controller, isInactive(controller.status)) } as const] : []),
+		...(reviewSummary?.state === 'ok' || reviewSummary?.state === 'error' ? [{ id: 'review', label: '回顧', count: reviewTabCount(controller, !takesAnswers(controller)) } as const] : []),
 		{ id: 'screen', label: '終端', count: null },
 		{ id: 'reports', label: '回報', count: reports.length },
 		{ id: 'ledger', label: '工作總表', count: controller.ledger.state === 'ok' ? controller.ledger.tickets.length : null },
@@ -195,7 +197,7 @@
 {/if}
 
 <!-- Another controller opened in the same place starts with no room left by this one's bars. -->
-{#key controller.id}<PendingQuestions status={controller.status} {questions} {onopen} />{/key}
+{#key controller.id}<PendingQuestions status={controller.status} answerable={takesAnswers(controller)} {questions} {onopen} />{/key}
 <DelegatedCards {controller} />
 
 {#if agent}
@@ -210,7 +212,7 @@
 		{:else if id === 'review'}
 			{#key controller.id}<ReviewPanel {controller} {questions} {onopen} />{/key}
 		{:else if id === 'screen'}
-			<ScreenPanel agentId={paneAgent?.id ?? controller.id} active={tab === 'screen'} unavailable={paneAgent?.inHerdr ? null : controller.status === 'closed' ? SCREEN_CLOSED_TEXT : SCREEN_NOT_LISTED_TEXT} />
+			<ScreenPanel agentId={paneAgent?.id ?? controller.id} active={tab === 'screen'} unavailable={paneAgent?.inHerdr ? null : controller.eventWait ? EVENT_WAIT_REASON : controller.status === 'closed' ? SCREEN_CLOSED_TEXT : SCREEN_NOT_LISTED_TEXT} />
 		{:else if id === 'reports'}
 			<ReportList {reports} {onopen} />
 		{:else if id === 'ledger'}

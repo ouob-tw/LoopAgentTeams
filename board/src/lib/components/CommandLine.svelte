@@ -9,6 +9,8 @@
 	// stays, also across a reload. While an agent's page is open, a line without a name goes to that
 	// agent instead, from a draft of its own, also kept across a reload; while it works, a stop button
 	// sits beside the send button, whether or not anything is typed.
+	// A controller closed for its event task is sent to as a running one, so one back by then gets it;
+	// the server refuses while it is closed, which a line over the box says beforehand, with the task's link.
 	// A closed agent's page, from the 已關閉 section, says it must be brought back first.
 	// A controller's page on the Herdr tab is written to as the controller it is, from the controllers' draft.
 	// A controller in a turn in a Herdr pane is interrupted the same way, while nothing is typed; its
@@ -31,6 +33,7 @@
 	import { withAttachments } from '#lib/board/attachments.ts';
 	import { lastSegment, shortName } from '#lib/board/agents.ts';
 	import { CLOSED_SEND_TEXT, type ClosedAgent } from '#lib/board/closed-agents.ts';
+	import { EVENT_WAIT_REASON } from '#lib/board/event-tasks.ts';
 	import { AGENT_DRAFTS_KEY, COMMAND_DRAFT_KEY, COMMAND_HIDDEN_KEY, forget, remember, remembered, rememberedText } from '#lib/board/prefs.ts';
 	import { parseCommand } from '#lib/board/messages.ts';
 	import { enterMakesNewline, messaging } from '#lib/board/messaging.svelte.ts';
@@ -50,6 +53,7 @@
 	import AgentModelPicker from './AgentModelPicker.svelte';
 	import AgentPermissionModes from './AgentPermissionModes.svelte';
 	import ModelPicker from './ModelPicker.svelte';
+	import EventWaitNote from './EventWaitNote.svelte';
 	import SendButton from './SendButton.svelte';
 	import UnattendedMenu from './UnattendedMenu.svelte';
 
@@ -66,7 +70,7 @@
 		target: Controller | undefined;
 		agent?: KnownAgent;
 		/** The closed agent whose page is open: a line without a name would go to it, so none is sent. */
-		closed?: Pick<ClosedAgent, 'id' | 'hcomName'>;
+		closed?: Pick<ClosedAgent, 'id' | 'hcomName' | 'eventWait'>;
 		/** Every agent Herdr lists: whether a controller is in a turn is read from its own. */
 		agents: Agent[];
 		/** The controller whose page is open on the Herdr tab: what was typed to it as an agent, before
@@ -194,6 +198,10 @@
 				? { id: target.id, name: `@${lastSegment(target.hcomName)}` }
 				: null
 	);
+	/** The event task whom the line goes to is closed for. */
+	const eventWait = $derived(recipient?.eventWait);
+	/** Why a closed agent whose page is open gets nothing; with an event task, its page has the link. */
+	const closedText = $derived(closed?.eventWait ? EVENT_WAIT_REASON : CLOSED_SEND_TEXT);
 	const waking = $derived(recipient !== undefined && needsWake(recipient));
 	const skillsFor = $derived(
 		toAgent && agent ? { client: agent.client, folder: agent.folder } : recipient ? { client: recipient.client, folder: recipient.workspace } : null
@@ -393,6 +401,7 @@
 	<!-- The paperclip and the mic sit before the box as they do in a message box of its own, and the
 	     files above both; placed here so a phone can move them to the row under the box. The send
 	     button sits inside the box at its right edge; the box keeps its text clear of it. -->
+	{#if eventWait}<div class="event-wait"><EventWaitNote task={eventWait} /></div>{/if}
 	<div class="field">
 		<div class="tray-slot"><AttachmentTray owner={attachOwner} /></div>
 		<div class="field-row">
@@ -407,7 +416,7 @@
 						: toAgent && agentBlocked
 						? agentBlocked
 						: toClosed
-							? CLOSED_SEND_TEXT
+							? closedText
 							: `${agent ? `傳話給 ${agentName}` : '@名稱 指定主控'}・${enterMakesNewline.current ? 'Enter 換行・按鈕送出' : 'Enter 送出・Shift+Enter 換行'}`}
 					disabled={boxDisabled}
 					attachTo={attachOwner}
@@ -461,7 +470,7 @@
 
 	<!-- Said here too, as a draft kept from before hides the placeholder. -->
 	{#if toClosed && draft.trim()}
-		<p class="closed-note" role="status">{CLOSED_SEND_TEXT}</p>
+		<p class="closed-note" role="status">{closedText}</p>
 	{/if}
 	{#if optionsOpen && hasOptions}
 		<div bind:this={optionsPopup} class="popup" role="group" aria-label="選項">
@@ -530,6 +539,16 @@
 		align-items: center;
 		height: calc(1.5 * max(1rem, var(--min-font, 0px)) + 1rem + 2px);
 		padding: 0 0.6rem;
+	}
+	/* A row of its own over the box and its controls. */
+	.event-wait {
+		grid-column: 1 / -1;
+		grid-row: 1;
+	}
+	.event-wait ~ .field,
+	.event-wait ~ .pill-slot,
+	.event-wait ~ .options {
+		grid-row: 2;
 	}
 	/* Floats above the line; opening it moves nothing. */
 	.closed-note {
@@ -700,6 +719,10 @@
 		.field,
 		.field-row {
 			display: contents;
+		}
+		.event-wait {
+			order: -3;
+			flex-basis: 100%;
 		}
 		.tray-slot {
 			order: -2;
