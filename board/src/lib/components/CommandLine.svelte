@@ -236,6 +236,9 @@
 	);
 	/** The event task whom the line goes to is closed for. */
 	const eventWait = $derived(recipient?.eventWait);
+	/** It is about whom a message goes to: out of the way while 直打 types to someone else, but never
+	 *  while it says why the agent typed to gets nothing. */
+	const eventWaitShown = $derived(!directTyping.on || recipient?.id === directTyping.agentId);
 	/** Why a closed agent whose page is open gets nothing; with an event task, its page has the link. */
 	const closedText = $derived(closed?.eventWait ? EVENT_WAIT_REASON : CLOSED_SEND_TEXT);
 	const waking = $derived(recipient !== undefined && needsWake(recipient));
@@ -440,7 +443,7 @@
 	<!-- The paperclip and the mic sit before the box as they do in a message box of its own, and the
 	     files above both; placed here so a phone can move them to the row under the box. The send
 	     button sits inside the box at its right edge; the box keeps its text clear of it. -->
-	{#if eventWait}<div class="event-wait"><EventWaitNote task={eventWait} /></div>{/if}
+	{#if eventWait && eventWaitShown}<div class="event-wait"><EventWaitNote task={eventWait} /></div>{/if}
 	<div class="field">
 		<div class="tray-slot"><AttachmentTray owner={attachOwner} /></div>
 		<div class="field-row">
@@ -720,6 +723,9 @@
 		}
 		.cmd:has(:global(.direct-switch)) .field {
 			flex: 1 1 14rem;
+		}
+		.cmd:has(:global(.direct-switch)) .event-wait {
+			flex: 0 0 100%;
 		}
 	}
 	.cmd.direct .box :global(.message-box),
