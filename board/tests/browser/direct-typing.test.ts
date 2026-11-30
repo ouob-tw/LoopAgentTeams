@@ -572,6 +572,109 @@ for (const button of ['add', 'discard'] as const) {
 	}, TEST_MS);
 }
 
+/** In the page: `cause`, then a press of 丟掉 two frames later, and how far its button had moved. */
+const pressAfter = (cause: string) =>
+	tab.eval<{ moved: number; left: boolean }>(`(async () => {
+		const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+		const top = () => document.querySelector('.kept .discard').getBoundingClientRect().top;
+		const before = top();
+		${cause};
+		await frame();
+		const moved = Math.abs(top() - before);
+		document.querySelector('.kept .discard').click();
+		await frame();
+		return { moved, left: !!document.querySelector('.kept') };
+	})()`);
+const MOVES: Record<string, string> = {
+	'a notice closes': `document.querySelector('.toasts .toast button').click()`,
+	'the keyboard goes down': `(Object.defineProperty(VisualViewport.prototype, 'height', { configurable: true, get: () => innerHeight }), visualViewport.dispatchEvent(new Event('resize')))`,
+	'the draft gets another line': `(() => { const box = document.querySelector('.dock .message-box textarea'); box.focus(); document.execCommand('insertText', false, '一\\n二\\n三'); })()`,
+	'the text gets larger': `(document.documentElement.style.fontSize = '22px')`
+};
+for (const [cause, script] of Object.entries(MOVES)) {
+	test(`丟掉 does nothing just after its button moved as ${cause}, then works`, async () => {
+		// With the largest text and the keyboard there is little room, so that a notice takes some of it.
+		await visit({ width: 360, height: 780, scripts: [...(cause === 'a notice closes' ? SIZES[1][1] : []), answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+		await turnOn();
+		await insert('secret '.repeat(20));
+		await enter();
+		await tab.until(`!!window.answer`, 'the request');
+		await tab.eval(`window.answer()`);
+		await paused();
+		await toggle();
+		await tab.until(`!!document.querySelector('.kept section .text') && !!document.querySelector('.toasts .toast')`, 'the area and the notice');
+		if (cause !== 'a notice closes') await tab.eval(`document.querySelector('.toasts .toast button').click()`);
+		await keyboard(cause === 'a notice closes' || cause === 'the keyboard goes down' ? 300 : 0);
+		await settled();
+		await settled();
+		const { moved, left } = await pressAfter(script);
+		expect(moved).toBeGreaterThan(5);
+		expect(left).toBe(true);
+		await settled();
+		await pressArea('discard');
+		await tab.until(`!document.querySelector('.kept')`, 'it gone');
+	}, TEST_MS);
+}
+
+test('its buttons work again after 3 s although they go on moving', async () => {
+	await visit({ width: 360, height: 780, scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+	await turnOn();
+	await insert('secret');
+	await tab.until(`!!window.answer`, 'the request');
+	await tab.eval(`window.answer()`);
+	await paused();
+	await toggle();
+	await tab.until(`!!document.querySelector('.kept section .text')`, 'the area');
+	await settled();
+	await settled();
+	// The keyboard goes up and down by a little each 200 ms, with a press each time: when one works.
+	const worked = await tab.eval<number>(`(async () => {
+		const begun = performance.now();
+		let px = 0;
+		Object.defineProperty(VisualViewport.prototype, 'height', { configurable: true, get: () => innerHeight - px });
+		while (performance.now() - begun < 6000) {
+			px = px ? 0 : 40;
+			visualViewport.dispatchEvent(new Event('resize'));
+			await new Promise((done) => setTimeout(done, 200));
+			document.querySelector('.kept .discard').click();
+			await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+			if (!document.querySelector('.kept')) return performance.now() - begun;
+		}
+		return -1;
+	})()`);
+	expect(worked).toBeGreaterThan(2_900);
+	expect(worked).toBeLessThan(4_000);
+}, TEST_MS);
+
+test('what moves no button does not make them wait again: data read again, events, a scroll', async () => {
+	await visit({ width: 360, height: 780, scripts: [...SIZES[1][1], answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+	await turnOn();
+	await insert('secret '.repeat(20));
+	await enter();
+	await tab.until(`!!window.answer`, 'the request');
+	await tab.eval(`window.answer()`);
+	await paused();
+	await toggle();
+	await tab.until(`!!document.querySelector('.kept section .text')`, 'the area');
+	await keyboard(300);
+	await settled();
+	await settled();
+	for (let n = 0; n < 3; n++) {
+		await fixture.refresh(cookie);
+		await tab.eval(`(visualViewport.dispatchEvent(new Event('resize')), dispatchEvent(new Event('resize')), true)`);
+		await sleep(150);
+	}
+	expect(await tab.eval(`(async () => {
+		const kept = document.querySelector('.kept');
+		const scrolls = kept.scrollHeight > kept.clientHeight + 1;
+		kept.scrollTop = kept.scrollHeight;
+		await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+		kept.querySelector('.discard').click();
+		await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+		return [scrolls, !!document.querySelector('.kept')];
+	})()`)).toEqual([true, false]);
+}, TEST_MS);
+
 test('added while the key panel shows, the box comes back with the text and the focus, and nothing is typed', async () => {
 	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
 	await turnOn();

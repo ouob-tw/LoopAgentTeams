@@ -7,6 +7,7 @@
 	// a finger.
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import ChevronUp from '@lucide/svelte/icons/chevron-up';
+	import { tick } from 'svelte';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
 	import { countKeys, countsText } from '#lib/board/screen.ts';
 
@@ -29,8 +30,11 @@
 		away: boolean;
 	} = $props();
 
-	/** How long its buttons do nothing after the area appears, or shows another's or other text or keys. */
+	/** How long its buttons do nothing after the area appears, shows another's or other text or keys,
+	 *  or after one of them moved other than by its own scroll. */
 	const SETTLE_MS = 600;
+	/** However long they go on moving, they work again after this. */
+	const SETTLE_MOST_MS = 3_000;
 	const GONE = '已經不在的 Agent';
 
 	const ids = $derived(Object.keys(directTyping.kept));
@@ -61,12 +65,22 @@
 	const whyOf = (add: ReturnType<typeof addOf>) => (!add ? null : 'reason' in add ? add.reason : add.names ? `會在開頭加上 ${add.names}` : null);
 
 	let since = 0;
+	/** When the present wait began, however often it was started again. */
+	let first = 0;
+	function wait() {
+		const now = performance.now();
+		if (now - since >= SETTLE_MS) first = now;
+		since = now;
+	}
 	$effect.pre(() => {
 		// What is kept for an agent is another object whenever its text or keys change.
 		void [hidden, ...(shownIds ? shownIds.split('\n').map((id) => directTyping.kept[id]) : [])];
-		since = performance.now();
+		wait();
 	});
-	const settling = () => performance.now() - since < SETTLE_MS;
+	const settling = () => {
+		const now = performance.now();
+		return now - since < SETTLE_MS && now - first < SETTLE_MOST_MS;
+	};
 	let list = $state<HTMLElement>();
 	let height = $state(0);
 	let endHeight = $state(0);
@@ -82,14 +96,54 @@
 		all = list.scrollHeight;
 		scrolled = list.scrollTop;
 	}
+	/** Where its buttons were last, and the sizes that only a move other than a scroll changes. */
+	let places = '';
+	let sizes = '';
+	function look() {
+		if (!list) return;
+		const size = `${list.clientHeight} ${list.scrollHeight}`;
+		const place = [...list.querySelectorAll('button')].map((button) => {
+			const { left, top } = button.getBoundingClientRect();
+			return `${Math.round(left)} ${Math.round(top)}`;
+		}).join();
+		return { size, place };
+	}
+	function moved() {
+		const now = look();
+		if (!now) return;
+		if (now.place !== places) wait();
+		({ place: places, size: sizes } = now);
+	}
+	function scroll() {
+		measure();
+		const now = look();
+		// The user's own scroll; one that comes of another size is a move like any other.
+		if (now && now.size === sizes) places = now.place;
+		else moved();
+	}
 	// Whatever of it grows, shrinks, comes or goes.
 	$effect(() => {
 		if (!list) return;
 		void [shownIds, others.length, pinned, height];
-		const observer = new ResizeObserver(measure);
+		const observer = new ResizeObserver(() => {
+			measure();
+			moved();
+		});
 		for (const part of list.children) observer.observe(part);
+		// What is below it in the dock, and the on-screen keyboard, move it as a whole.
+		const dock = list.closest('.dock');
+		if (dock) observer.observe(dock);
+		// Once the page has taken the new height over.
+		const later = () => void tick().then(moved);
+		const viewport = window.visualViewport;
+		viewport?.addEventListener('resize', later);
+		viewport?.addEventListener('scroll', later);
 		measure();
-		return () => observer.disconnect();
+		return () => {
+			observer.disconnect();
+			viewport?.removeEventListener('resize', later);
+			viewport?.removeEventListener('scroll', later);
+		};
 	});
 	function discard(id: string) {
 		if (!settling()) directTyping.drop(id);
@@ -112,7 +166,7 @@
 <p class="said" aria-live="polite" aria-atomic="true">{hidden || !shown.length ? '' : '直打有沒送出的內容'}</p>
 {#if !hidden && ids.length}
 	<div class="kept-frame">
-		<div class="kept" class:pinned bind:this={list} bind:clientHeight={height} onscroll={measure}>
+		<div class="kept" class:pinned bind:this={list} bind:clientHeight={height} onscroll={scroll}>
 			{#each others as id (id)}
 				{@const page = pageOf(id)}
 				{#if page}
