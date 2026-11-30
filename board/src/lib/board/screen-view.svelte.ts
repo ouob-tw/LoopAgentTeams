@@ -6,9 +6,9 @@
 import { testDevice } from './test-device.svelte.ts';
 import { createRequest, request } from './api.ts';
 import { notTyped } from './keys-answer.ts';
-import { KeySender, MAX_INPUTS, type KeysAnswer } from './key-sender.ts';
-import { KEYS_UNSURE_TEXT, type KeyInput, type KeysResponse, type ScreenUpdate } from './screen.ts';
-import { hasLate, LATE_MS, typedLimit } from './typed-pace.ts';
+import { KeySender, type KeysAnswer } from './key-sender.ts';
+import { KEYS_UNSURE_TEXT, MAX_INPUTS, MAX_TEXT, type KeyInput, type KeysResponse, type ScreenUpdate } from './screen.ts';
+import { hasLate, LATE_MS, STOP_MS, typedLimit } from './typed-pace.ts';
 import { toasts } from './toasts.svelte.ts';
 import { agentControl } from './agent-control.svelte.ts';
 
@@ -69,7 +69,7 @@ class ScreenView {
 		const sender: KeySender = new KeySender({
 			limit: (queue, last) => (queue.some((input) => this.typed.has(input)) ? typedLimit(last) : MAX_INPUTS),
 			ready: () => this.#checkLate(agentId),
-			post: (inputs, recovery) => postKeys(agentId, inputs, recovery),
+			post: (inputs, recovery) => postKeys(agentId, inputs, recovery, inputs.some((input) => this.typed.has(input))),
 			// Any answer but a server error means the server heard it.
 			askRecovery: async (recovery) => {
 				const result = await request('/api/agents/screen/recover', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: agentId, recovery }) });
@@ -111,11 +111,24 @@ class ScreenView {
 	 *  shown by now or keys cannot be sent: whoever typed it keeps it. */
 	type(agentId: string, input: KeyInput): boolean {
 		if (agentId !== this.agentId || this.blocked !== null) return false;
+		// Text that waits is one input with the text before it, however much there is.
+		const sender = this.#sender;
+		if (
+			'text' in input &&
+			sender?.extend((last) => {
+				const at = this.typed.get(last);
+				if (at === undefined || !('text' in last) || last.text.length + input.text.length > MAX_TEXT) return null;
+				const joined = { text: last.text + input.text };
+				this.typed.set(joined, at);
+				return joined;
+			})
+		)
+			return true;
 		// Known as typed first: a request that cannot even be made fails inside `press`.
 		this.typed.set(input, performance.now());
 		// Also while a request is under way, which may take long.
 		if ('key' in input && input.key === 'backspace') setTimeout(() => this.#checkLate(agentId), LATE_MS + 1);
-		return this.#sender?.press(input) ?? false;
+		return sender?.press(input) ?? false;
 	}
 
 	#checkLate(agentId: string): void {
@@ -129,7 +142,8 @@ class ScreenView {
 	}
 }
 
-async function postKeys(agentId: string, inputs: KeyInput[], recovery: string): Promise<KeysAnswer> {
+/** `typed`: some of it was typed (直打), so the server is to stop once typing takes long. */
+async function postKeys(agentId: string, inputs: KeyInput[], recovery: string, typed: boolean): Promise<KeysAnswer> {
 	// A 401's body, which `request` leaves out: it alone tells the board's own from a proxy's.
 	let refusal: unknown = null;
 	const post = createRequest({
@@ -142,7 +156,7 @@ async function postKeys(agentId: string, inputs: KeyInput[], recovery: string): 
 	const result = await post<KeysResponse>('/api/agents/keys', {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ session: agentId, keys: inputs, recovery })
+		body: JSON.stringify({ session: agentId, keys: inputs, recovery, ...(typed && { stopAfterMs: STOP_MS }) })
 	});
 	void agentControl.load(agentId);
 	if (!result.ok && result.kind === 'network') return { kind: 'network' };
@@ -150,7 +164,7 @@ async function postKeys(agentId: string, inputs: KeyInput[], recovery: string): 
 	const unsent = result.ok ? notTyped(inputs, 200, answer) : notTyped(inputs, result.status, answer ?? refusal);
 	// An answer that cannot be read says nothing of what was typed: as if none came back.
 	if (typeof answer?.ok !== 'boolean') return { kind: 'network', notTyped: unsent };
-	return { kind: 'answered', ok: answer.ok, reason: answer.reason ?? null, notTyped: unsent };
+	return { kind: 'answered', ok: answer.ok, reason: answer.reason ?? null, notTyped: unsent, ...(typeof answer.typingMs === 'number' && { typingMs: answer.typingMs }) };
 }
 
 export const screenView = new ScreenView();

@@ -2,7 +2,8 @@
 // recorded for #784: nearly every key is 229, a chosen Zhuyin character is a plain `insertText`
 // with no composition events, and a Backspace in the empty box is a `beforeinput` alone.
 import { expect, test } from 'bun:test';
-import { DirectInput, MAX_TEXT, unsentOf, type BoxEvent, type Operation } from '../../src/lib/board/direct-typing.ts';
+import { DirectInput, unsentOf, type BoxEvent, type Operation } from '../../src/lib/board/direct-typing.ts';
+import { MAX_TEXT } from '../../src/lib/board/screen.ts';
 
 /** A box as the browser keeps it, its events fed to the handling. */
 function harness(agent = 's-a') {

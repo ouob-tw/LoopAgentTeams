@@ -13,6 +13,10 @@ export type KeyInput = { key: string } | { text: string };
 /** The named keys the server takes, as Herdr's `send-keys` names them. */
 export const NAMED_KEY = /^(?:enter|esc|up|down|left|right|tab|shift\+(?:tab|up|down|left|right)|backspace|space|ctrl\+[a-z]|alt\+[a-z])$/;
 
+/** The most inputs the server takes in one request, and the longest text in one. */
+export const MAX_INPUTS = 200;
+export const MAX_TEXT = 10_000;
+
 /** How one key press or text fared: `sent`; `failed`, not typed in; `uncertain`, it may have been
  *  (Herdr did not answer in time); `skipped`, not tried after an earlier one failed or was uncertain. */
 export type KeyResult = 'sent' | 'failed' | 'uncertain' | 'skipped';
@@ -20,6 +24,8 @@ export type KeyResult = 'sent' | 'failed' | 'uncertain' | 'skipped';
 /** What the key endpoint answers: the operation record's entry, and how each input fared, in order. */
 export interface KeysResponse extends AgentActionResponse {
 	results: KeyResult[];
+	/** How long typing them took, once it began. */
+	typingMs?: number;
 }
 
 /** What a page shows when a press failed or may not have arrived. */

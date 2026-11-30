@@ -5,13 +5,14 @@
 // When no answer came back, the server is asked for that 恢復畫面 again and again until it takes
 // the request, as the connection may be down; until then nothing else lets sending go on.
 import { newId } from './new-id.ts';
-import type { KeyInput, ScreenUpdate } from './screen.ts';
+import { MAX_INPUTS, type KeyInput, type ScreenUpdate } from './screen.ts';
 import type { Trip } from './typed-pace.ts';
 
 /** How a request ended: answered, all typed in or not and why; or no answer came back that can be
  *  read (`network`), so the server may not know it should read the screen again. `notTyped` are
- *  the request's inputs proven never typed in, in order; without it none are. */
-export type KeysAnswer = ({ kind: 'answered'; ok: boolean; reason: string | null } | { kind: 'network' }) & { notTyped?: KeyInput[] };
+ *  the request's inputs proven never typed in, in order; without it none are. `typingMs` is how
+ *  long typing took, where the server says. */
+export type KeysAnswer = ({ kind: 'answered'; ok: boolean; reason: string | null; typingMs?: number } | { kind: 'network' }) & { notTyped?: KeyInput[] };
 
 export interface KeySenderHooks {
 	/** Send the inputs, naming the request's recovery ID. */
@@ -35,8 +36,6 @@ export interface KeySenderHooks {
 }
 
 const RETRY_MS = 2_000;
-/** The most inputs the server takes in one request. */
-export const MAX_INPUTS = 200;
 
 export class KeySender {
 	#queue: KeyInput[] = [];
@@ -66,6 +65,16 @@ export class KeySender {
 		if (this.#waiting !== null) return false;
 		this.#queue.push(input);
 		void this.#pump();
+		return true;
+	}
+
+	/** Have the queue's last input take more in: `joined` gives what it becomes, or null to leave it.
+	 *  False when nothing changed. */
+	extend(joined: (last: KeyInput) => KeyInput | null): boolean {
+		const last = this.#queue.at(-1);
+		const input = last && joined(last);
+		if (!input) return false;
+		this.#queue[this.#queue.length - 1] = input;
 		return true;
 	}
 
@@ -128,7 +137,7 @@ export class KeySender {
 					// As if no answer came back: the server may or may not have the request.
 					answer = { kind: 'network' };
 				}
-				if (answer.kind === 'answered') this.#last = { sent: batch.length, ms: performance.now() - begun };
+				if (answer.kind === 'answered') this.#last = { sent: batch.length, ms: performance.now() - begun, typingMs: answer.typingMs ?? null };
 				if (answer.kind === 'answered' && answer.ok) continue;
 				const unsent = [...(answer.notTyped ?? []), ...this.#queue.splice(0)];
 				// Its 恢復畫面 may have come before the answer.

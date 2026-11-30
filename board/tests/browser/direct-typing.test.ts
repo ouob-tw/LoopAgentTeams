@@ -411,14 +411,17 @@ test('a held Backspace that is turned off goes on for no more than the request u
 	expect(herdrCalls().length - gone).toBeLessThanOrEqual(1);
 }, TEST_MS);
 
-/** Keeps each key request's inputs, and how many are still under way. */
+/** Keeps each key request's inputs and how long it lets typing take, and how many are still under way. */
 const COUNTING = `(() => {
 	window.requests = [];
+	window.bodies = [];
 	window.open = 0;
 	const real = fetch;
 	window.fetch = async (...args) => {
 		if (!String(args[0]).includes('/api/agents/keys')) return real(...args);
-		window.requests.push(JSON.parse(args[1].body).keys.length);
+		const body = JSON.parse(args[1].body);
+		window.bodies.push([body.keys, body.stopAfterMs ?? null]);
+		window.requests.push(body.keys.length);
 		window.open++;
 		try {
 			return await real(...args);
@@ -439,11 +442,12 @@ const ENDS = {
 	}
 };
 for (const [way, end] of Object.entries(ENDS)) {
-	test(`commands that slow down in a request already sized, then ${way}: that request alone still goes in, whole; nothing behind it does, then or when it ends`, async () => {
+	test(`commands that slow down in a request already sized, then ${way}: of that request only the input under way still goes in, and nothing behind it, then or when it ends`, async () => {
 		await visit({ scripts: [COUNTING] });
 		await turnOn();
-		setHerdr({ slowMs: { 'pane send-keys': 500 } });
-		// In one task, so all wait in the queue: three texts answered quickly let the next request hold more.
+		setHerdr({ slowMs: { 'pane send-keys': 900 } });
+		// In one task, so all wait in the queue: a text answered quickly lets the next request hold more,
+		// and the other two texts are one input there.
 		await tab.eval(`(() => {
 			const box = document.querySelector('.direct-box');
 			for (const text of ['a', 'b', 'c']) {
@@ -452,22 +456,36 @@ for (const [way, end] of Object.entries(ENDS)) {
 			}
 			for (let press = 0; press < 10; press++) box.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }));
 		})()`);
-		await tab.until(`window.requests.length === 3 && window.open === 1`, 'the request with Backspaces under way');
+		await tab.until(`window.requests.length === 2 && window.open === 1`, 'the request with Backspaces under way');
 		await end();
 		if (way === 'it pauses') await paused();
 		const sizes = await tab.eval<number[]>(`window.requests`);
-		const carried = sizes[2];
-		// More than one, or this shows nothing a request of one would not; never more than four.
-		expect(sizes.slice(0, 2)).toEqual([1, 2]);
-		expect(carried).toBeGreaterThan(1);
-		expect(carried).toBeLessThanOrEqual(4);
+		// More than the text and one Backspace, or this shows nothing a shorter request would not.
+		expect(sizes[0]).toBe(1);
+		expect(sizes[1]).toBeGreaterThan(2);
+		expect(sizes[1]).toBeLessThanOrEqual(9);
 		await tab.until(`window.open === 0`, 'the request to end');
 		await sleep(1_500);
 		expect(await tab.eval<number[]>(`window.requests`)).toEqual(sizes);
-		expect(herdrCalls()).toEqual([text('a'), text('b'), text('c'), ...Array.from({ length: carried }, () => pressed('backspace'))]);
-		if (way === 'it pauses') expect(await tab.eval(`document.querySelector('.direct-note').innerText`)).toContain(`Backspace ×${10 - carried}`);
+		expect(herdrCalls()).toEqual([text('a'), text('bc'), pressed('backspace')]);
+		// The rest of that request was never tried, so it comes back with what was behind it.
+		if (way === 'it pauses') expect(await tab.eval(`document.querySelector('.direct-note').innerText`)).toContain('Backspace ×9');
 	}, TEST_MS);
 }
+
+test('only what 直打 types asks for typing to stop once it is slow: the key panel does not', async () => {
+	await visit({ scripts: [COUNTING] });
+	await tab.swipeOn('.dock textarea', -200);
+	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the key panel');
+	await tab.eval(`[...document.querySelectorAll('.dock .keys-pane button.key')].find((key) => key.innerText.trim() === 'Esc').click()`);
+	await expectCalls([pressed('esc')]);
+	await tab.swipeOn('.dock .keys-pane', 250);
+	await tab.until(`Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2`, 'the command line');
+	await turnOn();
+	await insert('x');
+	await expectCalls([pressed('esc'), text('x')]);
+	expect(await tab.eval(`window.bodies`)).toEqual([[[{ key: 'esc' }], null], [[{ text: 'x' }], 500]]);
+}, TEST_MS);
 
 test('single presses at a quick, usual speed do not pause it, and none is lost', async () => {
 	await visit();

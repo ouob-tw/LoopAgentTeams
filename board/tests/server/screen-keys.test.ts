@@ -212,6 +212,38 @@ test('a key Herdr does not answer in time may have arrived: reported as uncertai
 	]);
 });
 
+test('a request that asks for it starts no further input once typing has taken that long; the rest was never tried', async () => {
+	setHerdr({ slowMs: { 'pane send-text': 300 } });
+	const texts = ['a', 'b', 'c', 'd'].map((text) => ({ text }));
+	const stopped = await keys({ session: 's-plain', keys: texts, recovery: 'stop', stopAfterMs: 500 });
+	expect(stopped.body.results).toEqual(['sent', 'sent', 'skipped', 'skipped']);
+	expect(stopped.body.ok).toBe(false);
+	expect(stopped.body.reason).toContain('後面 2 個沒有送');
+	expect(stopped.body.typingMs).toBeGreaterThanOrEqual(550);
+	expect(stopped.body.typingMs).toBeLessThan(3_000);
+	await sleep(700);
+	expect(herdrCalls().map((call) => call[3])).toEqual(['a', 'b']);
+});
+
+test('a request that does not ask is typed in whole, however long it takes, and says how long that was', async () => {
+	setHerdr({ slowMs: { 'pane send-text': 300 } });
+	const whole = await keys({ session: 's-plain', keys: ['a', 'b', 'c', 'd'].map((text) => ({ text })), recovery: 'whole' });
+	expect(whole.body.results).toEqual(['sent', 'sent', 'sent', 'sent']);
+	expect(whole.body.typingMs).toBeGreaterThanOrEqual(1_150);
+	expect(herdrCalls()).toHaveLength(4);
+});
+
+test('the time asked for is a whole number of milliseconds, and one second at most', async () => {
+	for (const stopAfterMs of [0, -1, 1.5, '500', null, {}]) {
+		const refused = await keys({ session: 's-plain', keys: [{ text: 'a' }], recovery: 'odd', stopAfterMs });
+		expect({ stopAfterMs, status: refused.status, body: refused.body }).toMatchObject({ stopAfterMs, status: 400, body: { error: 'invalid_keys' } });
+	}
+	expect(herdrCalls()).toEqual([]);
+	setHerdr({ slowMs: { 'pane send-text': 600 } });
+	const limited = await keys({ session: 's-plain', keys: ['a', 'b', 'c'].map((text) => ({ text })), recovery: 'limited', stopAfterMs: 60_000 });
+	expect(limited.body.results).toEqual(['sent', 'sent', 'skipped']);
+});
+
 for (const [name, failure, result] of [
 	['exits without a word', { exit: 1, stderr: '' }, 'failed'],
 	// Over the socket its answer is what is lost, so the text may have been typed.

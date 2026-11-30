@@ -1,8 +1,8 @@
 // The 按鍵面板's sending on one page: order kept, presses during a request sent together next, and after
 // a failure nothing sent until the 恢復畫面 for that request, whichever of it and the answer comes first.
 import { expect, test } from 'bun:test';
-import { KeySender, MAX_INPUTS, type KeysAnswer } from '../../src/lib/board/key-sender.ts';
-import type { KeyInput, ScreenUpdate } from '../../src/lib/board/screen.ts';
+import { KeySender, type KeysAnswer } from '../../src/lib/board/key-sender.ts';
+import { MAX_INPUTS, type KeyInput, type ScreenUpdate } from '../../src/lib/board/screen.ts';
 
 const screen = (recovered: string[] = [], text = 'same'): ScreenUpdate => ({ ok: true, text, recovered });
 
@@ -298,4 +298,33 @@ test('a limit of its own makes a request shorter', async () => {
 	answers[1]();
 	await tick();
 	expect(posts).toEqual([[{ text: 'a' }], [{ text: 'b' }, { text: 'c' }], [{ text: 'd' }]]);
+});
+
+test("the limit is told how long typing took, or that the server did not say; only the queue's last input can be extended, never one a request carries", async () => {
+	const posts: KeyInput[][] = [];
+	const answers: ((typingMs?: number) => void)[] = [];
+	const told: (number | null | undefined)[] = [];
+	const sender = new KeySender({
+		post: (inputs) => new Promise((resolve) => (posts.push(inputs), answers.push((typingMs) => resolve({ kind: 'answered', ok: true, reason: null, ...(typingMs !== undefined && { typingMs }) })))),
+		askRecovery: async () => true,
+		failed: () => {},
+		changed: () => {},
+		newId: () => `r${posts.length}`,
+		limit: (_queue, last) => (told.push(last && last.typingMs), 200)
+	});
+	const add = (text: string) => sender.extend((last) => ('text' in last ? { text: last.text + text } : null));
+	sender.press({ text: 'a' });
+	expect(add('b')).toBe(false);
+	sender.press({ text: 'b' });
+	expect(add('c')).toBe(true);
+	sender.press({ key: 'enter' });
+	expect(add('d')).toBe(false);
+	expect(sender.queued).toEqual([{ text: 'bc' }, { key: 'enter' }]);
+	answers[0](12.5);
+	await tick();
+	sender.press({ text: 'e' });
+	answers[1]();
+	await tick();
+	expect(posts).toEqual([[{ text: 'a' }], [{ text: 'bc' }, { key: 'enter' }], [{ text: 'e' }]]);
+	expect(told).toEqual([null, 12.5, null]);
 });

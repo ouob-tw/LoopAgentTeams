@@ -5,7 +5,7 @@
 // box's own text is what is sent, once nothing is being composed, and the box is emptied; a
 // Backspace is a delete asked for while the box is empty, which comes as `beforeinput` alone.
 // While paused the box is an ordinary one: nothing is sent, and what is typed stays in it.
-import type { KeyInput } from './screen.ts';
+import { MAX_TEXT, type KeyInput } from './screen.ts';
 
 export interface BoxEvent {
 	type: 'compositionstart' | 'compositionend' | 'beforeinput' | 'input';
@@ -26,8 +26,6 @@ export interface Step {
 	box: string | null;
 }
 
-/** The longest text the server takes as one input. */
-export const MAX_TEXT = 10_000;
 
 const BACKSPACE = /^delete(?:Content|Word|SoftLine|HardLine)Backward$/;
 const isNewline = (event: BoxEvent) => /^insert(?:LineBreak|Paragraph)$/.test(event.inputType ?? '') || (event.inputType === 'insertText' && event.data === '\n');
