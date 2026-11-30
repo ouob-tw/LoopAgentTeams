@@ -44,6 +44,18 @@
         "board/tests/browser/dock-swipe.test.ts",
         "board/tests/browser/command-line-layout.test.ts"
       ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/herdr.ts",
+        "board/src/lib/server/redact.ts",
+        "board/tests/unit/pane-input.test.ts"
+      ],
+      "tests": [
+        "board/tests/unit/pane-input.test.ts",
+        "board/tests/unit/log.test.ts",
+        "board/tests/server/screen-keys.test.ts"
+      ]
     }
   ]
 }

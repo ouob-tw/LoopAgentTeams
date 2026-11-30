@@ -36,8 +36,21 @@ export function hcomStartedProcess(pane: string) {
 
 /** Answer list and scroll requests from the exact same plan and failure controls as the fake CLI. */
 export async function answerHerdrList(dir: string, request: { id: string; method: string; params?: { tab_id?: string; insert_index?: number; pane_id?: string; offset_from_bottom?: number } }, moves = false): Promise<string | null> {
-	if (!['agent.list', 'workspace.list', 'tab.list', 'pane.scroll', 'pane.process_info', 'pane.get', 'pane.read', ...(moves ? ['tab.move'] : [])].includes(request.method)) return null;
-	const params = request.params as { pane_id?: string; source?: string; format?: string; lines?: number } | undefined;
+	if (!['agent.list', 'workspace.list', 'tab.list', 'pane.scroll', 'pane.process_info', 'pane.get', 'pane.read', 'pane.send_text', 'pane.send_keys', ...(moves ? ['tab.move'] : [])].includes(request.method)) return null;
+	const params = request.params as { pane_id?: string; source?: string; format?: string; lines?: number; text?: string; keys?: string[] } | undefined;
+	if (request.method === 'pane.send_text' || request.method === 'pane.send_keys') {
+		// Logged with the CLI's calls, as the same call, and answered as the CLI fares.
+		const run = await runHerdr(dir, request.method === 'pane.send_text' ? ['pane', 'send-text', params?.pane_id ?? '', params?.text ?? ''] : ['pane', 'send-keys', params?.pane_id ?? '', ...(params?.keys ?? [])], 'input');
+		// Killed: the connection ends without an answer.
+		if (run.code === 137) return '';
+		let error = run.code ? { message: run.stderr.trim() } : undefined;
+		try {
+			if (run.code) error = JSON.parse(run.stderr).error ?? error;
+		} catch {
+			// Not Herdr's own words: the text is the message.
+		}
+		return JSON.stringify({ id: request.id, ...(error ? { error } : { result: { type: 'ok' } }) }) + '\n';
+	}
 	// A screen read is logged as the CLI's words for it, and answered with the text the CLI prints.
 	const readArgs = () => ['pane', 'read', params?.pane_id ?? '', '--source', (params?.source ?? '').replace('_', '-'), ...(params?.lines === undefined ? [] : ['--lines', String(params.lines)]), ...(params?.format === 'ansi' ? ['--format', 'ansi'] : [])];
 	// As Herdr's socket: a pane is named, and a read names its source and a known format.

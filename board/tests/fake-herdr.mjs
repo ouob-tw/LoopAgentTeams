@@ -31,7 +31,8 @@
 // has `agent prompt <pane> /exit` end the client: its agent leaves the list and only its shell is left,
 // or what the value gives instead of `true`: `{ foreground: [...] }`, processes left in the foreground.
 // `slowMs: { <command>: ms }` makes a command wait that long before it answers.
-// `fail: { <command>: { signal } }` has the command killed by that signal instead.
+// `fail: { <command>: { signal } }` has the command killed by that signal instead; an input over the
+// socket (`pane send-text`, `pane send-keys`, logged as the command's call) then gets no answer.
 // `failSeries: { <command>: [...] }` gives that command's next calls in turn: an entry `{ exit, stderr }`
 // acts out a failure, null answers as usual; once the series is used up, `fail` applies again.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -79,7 +80,7 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		await new Promise((resolve) => setTimeout(resolve, 10_000));
 	} else if (failure) {
 		stderr += failure.stderr ?? '';
-		code = failure.exit ?? 1;
+		code = failure.exit ?? (failure.signal ? 137 : 1);
 	} else if (command === 'pane list') {
 		stdout += JSON.stringify({ id: 'cli:pane:list', result: { panes: plan.panes ?? [] } });
 	} else if (command === 'workspace list') {

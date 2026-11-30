@@ -190,8 +190,8 @@ export function interruptAgent(board: Board, agentId: string) {
 
 /**
  * Type key presses and text from the 終端分頁 into the agent's pane, one by one in the order given:
- * a named key through `pane send-keys`, text through `pane send-text`. The first that fails or may
- * not have arrived (Herdr did not answer in time) stops the rest, and nothing is tried again. Refused
+ * through Herdr's socket (`sendPaneInput`). The first that fails or may not have arrived (no whole
+ * answer, or none in time) stops the rest, and nothing is tried again. Refused
  * for the board's own pane. Queued like a send, and logged with how many of each kind were typed in,
  * never the text. The pane's screen is read again at once for the pages that show it; whenever not
  * all were typed in, the read that succeeds recovers `recovery` (see `recover`).
@@ -209,10 +209,10 @@ export async function sendKeysToAgent(board: Board, agentId: string, inputs: Key
 					results[index] = 'sent';
 					continue;
 				}
-				results[index] = act.timedOut ? 'uncertain' : 'failed';
+				results[index] = act.unsure ? 'uncertain' : 'failed';
 				const typed = inputs.slice(0, index);
 				const left = inputs.length - index - 1;
-				const why = act.timedOut ? `Herdr 的按鍵指令${act.reason}，可能已經送進去` : `Herdr 沒有送出：${act.reason}`;
+				const why = act.unsure ? `Herdr 的按鍵指令${act.reason}，可能已經送進去` : `Herdr 沒有送出：${act.reason}`;
 				return {
 					route: 'herdr',
 					reason: `第 ${index + 1} 個按鍵${why}${left ? `；後面 ${left} 個沒有送` : ''}。`,

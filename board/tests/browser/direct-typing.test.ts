@@ -690,8 +690,18 @@ const wrong = () =>
 test('360 wide, the largest text, the keyboard up: notices with long reasons stay off the note and the box, and each can be closed', async () => {
 	await visit({ width: 360, height: 780, scripts: SIZES[1][1] });
 	await keyboard(280);
+	// Herdr's own words never reach a notice, so the long reason is put in the answer the page gets.
+	await tab.eval(`(() => {
+		const real = fetch;
+		window.fetch = async (...args) => {
+			const answer = await real(...args);
+			if (!String(args[0]).includes('/api/agents/keys')) return answer;
+			return new Response(JSON.stringify({ ...(await answer.json()), reason: window.longReason }), { status: answer.status, headers: { 'content-type': 'application/json' } });
+		};
+	})()`);
 	for (const letter of ['a', 'b']) {
-		setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: `reason ${letter} `.repeat(40) } } });
+		setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: 'refused' } } });
+		await tab.eval(`(window.longReason = ${JSON.stringify(`reason ${letter} `.repeat(40))}, true)`);
 		await tab.until(`!document.querySelector('.direct-switch').disabled`, 'the switch');
 		await turnOn();
 		await insert(letter);

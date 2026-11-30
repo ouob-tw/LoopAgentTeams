@@ -187,7 +187,9 @@ test('the first key that fails stops the rest; nothing is sent again', async () 
 	expect(failed.status).toBe(502);
 	expect(failed.body.ok).toBe(false);
 	expect(failed.body.results).toEqual(['sent', 'failed', 'skipped', 'skipped']);
-	expect(failed.body.reason).toContain('pane is gone');
+	// The board's own words for Herdr's error code, not Herdr's message.
+	expect(failed.body.reason).toContain('Herdr 不認得這個按鍵');
+	expect(failed.body.reason).not.toContain('pane is gone');
 	expect(failed.body.reason).toContain('後面 2 個沒有送');
 	expect(herdrCalls()).toEqual([
 		['pane', 'send-keys', PANE, 'down'],
@@ -210,9 +212,10 @@ test('a key Herdr does not answer in time may have arrived: reported as uncertai
 	]);
 });
 
-for (const [name, failure] of [
-	['exits without a word', { exit: 1, stderr: '' }],
-	['is killed', { signal: 'SIGKILL' }]
+for (const [name, failure, result] of [
+	['exits without a word', { exit: 1, stderr: '' }, 'failed'],
+	// Over the socket its answer is what is lost, so the text may have been typed.
+	['is killed', { signal: 'SIGKILL' }, 'uncertain']
 ] as const) {
 	test(`typed text is in no answer, log or record when its Herdr command ${name}`, async () => {
 		const secret = 'made-up-secret-792';
@@ -220,7 +223,7 @@ for (const [name, failure] of [
 		const before = fixture.serverOutput().length;
 		const failed = await keys({ session: 's-plain', keys: [{ text: secret }], recovery: 'secret' });
 		expect(failed.status).toBe(502);
-		expect(failed.body.results).toEqual(['failed']);
+		expect(failed.body.results).toEqual([result]);
 		// Text sent from the agent's page goes through Herdr too; its own record keeps it, its reason must not.
 		const sent = await fixture.fetch('/api/agents/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: 's-plain', text: `${secret}-sent` }), cookie });
 		expect(sent.status).toBe(502);
@@ -233,6 +236,26 @@ for (const [name, failure] of [
 		expect(records.filter((entry) => entry.action === 'keys')).toHaveLength(1);
 		for (const entry of records) expect(JSON.stringify({ ...entry, text: null })).not.toContain(secret);
 		await until(() => fixture.serverOutput().slice(before).split('"http_error"').length > 2, 5_000, 'both error lines');
+		expect(fixture.serverOutput().slice(before)).not.toContain(secret);
+	});
+}
+
+for (const [name, stderr] of [
+	['in its message', (said: string) => JSON.stringify({ error: { code: 'invalid_request', message: said } })],
+	['in an error code', (said: string) => JSON.stringify({ error: { code: said, message: 'no' } })],
+	['in words of its own', (said: string) => said]
+] as const) {
+	test(`typed text that Herdr repeats ${name} is in no answer, log or record`, async () => {
+		const secret = 'made-up-echo-792';
+		setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: stderr(`cannot type ${secret}`) } } });
+		const before = fixture.serverOutput().length;
+		const failed = await keys({ session: 's-plain', keys: [{ text: secret }], recovery: 'echo' });
+		expect(failed.status).toBe(502);
+		expect(failed.body.results).toEqual(['failed']);
+		expect(herdrCalls().at(-1)).toEqual(['pane', 'send-text', PANE, secret]);
+		expect(JSON.stringify(failed.body)).not.toContain(secret);
+		expect(JSON.stringify(jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl')))).not.toContain(secret);
+		await until(() => fixture.serverOutput().slice(before).includes('"http_error"'), 5_000, 'the error line');
 		expect(fixture.serverOutput().slice(before)).not.toContain(secret);
 	});
 }
