@@ -1,24 +1,14 @@
 // 直打 on this page: for which agent it is on, whether it is paused, and what was typed and not
 // sent. `DirectInput` says what the box's events type; this sends it through the 終端分頁's own
 // sender, and only while the agent it was typed for is the one shown.
+import { reloadingForLogin } from './api.ts';
+import { holdsUnsent } from './build-update.ts';
 import { DirectInput, unsentOf, type BoxEvent, type Unsent } from './direct-typing.ts';
+import { saveUnsent, takeUnsent } from './direct-unsent.ts';
+import { holdsLoose } from './link-open.ts';
 import { screenView } from './screen-view.svelte.ts';
 import type { KeyInput } from './screen.ts';
-
-/** What is kept, for this browser tab alone, across a reload (a login that ran out makes one):
- *  another tab must not put it into its draft too. */
-const KEPT_KEY = 'lat-board-direct-unsent';
-
-function savedKept(): Record<string, Unsent> {
-	try {
-		const saved: unknown = JSON.parse(sessionStorage.getItem(KEPT_KEY) ?? '{}');
-		if (!saved || typeof saved !== 'object') return {};
-		return Object.fromEntries(Object.entries(saved).filter(([, one]) => typeof one?.text === 'string' && Array.isArray(one.keys)));
-	} catch {
-		// The server has none, and a browser may block it.
-		return {};
-	}
-}
+import { testDevice } from './test-device.svelte.ts';
 
 class DirectTyping {
 	/** The agent it was turned on for; null while off. */
@@ -28,16 +18,21 @@ class DirectTyping {
 	/** The Enters and Backspaces that were not sent, named while it is paused. */
 	keys = $state.raw<KeyInput[]>([]);
 	/** What was typed for an agent and not sent, by agent, once 直打 ended: only for its own page. */
-	kept = $state<Record<string, Unsent>>(savedKept());
+	kept = $state<Record<string, Unsent>>({});
+	/** The drafts unsent text was added to, and what each held before: that is what may be saved of
+	 *  it until it is sent or emptied. By agent; '' is the controllers'. */
+	drafts = $state<Record<string, string>>({});
 	/** On, for the agent whose 終端分頁 this phone shows now. */
 	readonly on = $derived(this.agentId !== null && this.agentId === screenView.agentId && screenView.phone);
 	#input: DirectInput | null = null;
 	#box: HTMLTextAreaElement | null = null;
-	/** The inputs typed here and not pressed on the 按鍵面板, which share the sender's queue. */
-	#typed = new WeakSet<KeyInput>();
 
 	constructor() {
 		screenView.onfailed = (agentId, unsent) => this.#failed(agentId, unsent);
+		// Only in memory: the page does not load itself again while there is any, and asks before leaving.
+		const unsent = () => !!this.#input?.unsent || this.keys.length > 0 || Object.keys(this.kept).length > 0 || Object.keys(this.drafts).length > 0;
+		holdsUnsent(unsent);
+		holdsLoose({ label: '直打沒送出的字', present: unsent, discard: () => true });
 	}
 
 	start(): void {
@@ -57,7 +52,21 @@ class DirectTyping {
 		this.agentId = null;
 		this.paused = false;
 		this.keys = [];
-		if (input) this.#keep(input.agent, { text: input.unsent, keys }, 'after');
+		if (!input) return;
+		this.#keep(input.agent, { text: input.unsent, keys }, 'after');
+		// Nothing typed goes on being sent afterwards but what a request already carries.
+		this.#keep(input.agent, unsentOf(screenView.withdraw(input.agent)), 'before');
+	}
+
+	/** The page goes: written down only when it is for the login screen. */
+	leave(): void {
+		this.stop();
+		if (reloadingForLogin() && testDevice.view === null) saveUnsent($state.snapshot(this.kept), performance.timeOrigin);
+	}
+
+	/** The page has started: what was written down before the login screen, once. */
+	restore(): void {
+		for (const [agentId, unsent] of Object.entries(takeUnsent(testDevice.view !== null))) this.#keep(agentId, unsent, 'before');
 	}
 
 	pause(): void {
@@ -68,7 +77,6 @@ class DirectTyping {
 	take(agentId: string): Unsent {
 		const kept = this.kept[agentId] ?? { text: '', keys: [] };
 		delete this.kept[agentId];
-		this.#save();
 		return kept;
 	}
 
@@ -94,8 +102,6 @@ class DirectTyping {
 				this.paused = true;
 				continue;
 			}
-			// Known as typed first: a request that cannot even be made fails inside `type`.
-			this.#typed.add(operation.input);
 			if (input.paused || !screenView.type(operation.agent, operation.input)) refused.push(operation.input);
 		}
 		if (refused.length) this.#pause(unsentOf(refused), 'after');
@@ -103,7 +109,7 @@ class DirectTyping {
 
 	/** A request to `agentId` failed: its own 直打 pauses, and gets back what certainly was not sent. */
 	#failed(agentId: string, inputs: KeyInput[]): void {
-		const unsent = unsentOf(inputs.filter((input) => this.#typed.has(input)));
+		const unsent = unsentOf(inputs.filter((input) => screenView.typed.has(input)));
 		// Typed before whatever the box, or what is kept, holds by now.
 		if (this.#input?.agent === agentId) this.#pause(unsent, 'before');
 		else this.#keep(agentId, unsent, 'before');
@@ -121,15 +127,6 @@ class DirectTyping {
 		const old = this.kept[agentId] ?? { text: '', keys: [] };
 		const [first, second] = place === 'before' ? [unsent, old] : [old, unsent];
 		this.kept[agentId] = { text: first.text + second.text, keys: [...first.keys, ...second.keys] };
-		this.#save();
-	}
-
-	#save(): void {
-		try {
-			sessionStorage.setItem(KEPT_KEY, JSON.stringify(this.kept));
-		} catch {
-			// Blocked storage: kept until the page goes.
-		}
 	}
 
 	/** At once: the next event must find the box as `DirectInput` has it. The cursor stays by the

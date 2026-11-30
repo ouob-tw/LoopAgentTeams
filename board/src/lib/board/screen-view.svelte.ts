@@ -6,10 +6,13 @@
 import { testDevice } from './test-device.svelte.ts';
 import { createRequest, request } from './api.ts';
 import { notTyped } from './keys-answer.ts';
-import { KeySender, type KeysAnswer } from './key-sender.ts';
+import { KeySender, MAX_INPUTS, type KeysAnswer } from './key-sender.ts';
 import { KEYS_UNSURE_TEXT, type KeyInput, type KeysResponse, type ScreenUpdate } from './screen.ts';
 import { toasts } from './toasts.svelte.ts';
 import { agentControl } from './agent-control.svelte.ts';
+
+/** 直打's requests are short, so that little still goes in once it is turned off. */
+const TYPED_INPUTS = 20;
 
 const DESKTOP = '(pointer: fine) and (hover: hover)';
 
@@ -27,6 +30,8 @@ class ScreenView {
 	/** Told when a request to an agent failed or may not have arrived, with the inputs certain not to
 	 *  have been typed in (直打 puts its own back into its box). */
 	onfailed: ((agentId: string, unsent: KeyInput[]) => void) | null = null;
+	/** The inputs sent by `type`, as against presses. */
+	readonly typed = new WeakSet<KeyInput>();
 	#senders = new Map<string, KeySender>();
 
 	constructor() {
@@ -62,6 +67,7 @@ class ScreenView {
 
 	#newSender(agentId: string): KeySender {
 		const sender: KeySender = new KeySender({
+			limit: (queue) => (queue.some((input) => this.typed.has(input)) ? TYPED_INPUTS : MAX_INPUTS),
 			post: (inputs, recovery) => postKeys(agentId, inputs, recovery),
 			// Any answer but a server error means the server heard it.
 			askRecovery: async (recovery) => {
@@ -104,9 +110,20 @@ class ScreenView {
 	 *  shown by now or keys cannot be sent: whoever typed it keeps it. */
 	type(agentId: string, input: KeyInput): boolean {
 		if (agentId !== this.agentId || this.blocked !== null) return false;
+		// Known as typed first: a request that cannot even be made fails inside `press`.
+		this.typed.add(input);
 		return this.#sender?.press(input) ?? false;
 	}
+
+	/** What was typed for `agentId` and no request carries yet, taken back with what followed it. */
+	withdraw(agentId: string): KeyInput[] {
+		return this.#senders.get(agentId)?.withdraw((input) => this.typed.has(input)) ?? [];
+	}
 }
+
+/** The reason without the whole command, the text typed included, which the server names for one
+ *  that failed without a word of its own. */
+const shownReason = (reason: string | null | undefined) => reason?.replace(/Command failed:[\s\S]*/, 'Herdr 指令失敗。') ?? null;
 
 async function postKeys(agentId: string, inputs: KeyInput[], recovery: string): Promise<KeysAnswer> {
 	// A 401's body, which `request` leaves out: it alone tells the board's own from a proxy's.
@@ -129,7 +146,7 @@ async function postKeys(agentId: string, inputs: KeyInput[], recovery: string): 
 	const unsent = result.ok ? notTyped(inputs, 200, answer) : notTyped(inputs, result.status, answer ?? refusal);
 	// An answer that cannot be read says nothing of what was typed: as if none came back.
 	if (typeof answer?.ok !== 'boolean') return { kind: 'network', notTyped: unsent };
-	return { kind: 'answered', ok: answer.ok, reason: answer.reason ?? null, notTyped: unsent };
+	return { kind: 'answered', ok: answer.ok, reason: shownReason(answer.reason), notTyped: unsent };
 }
 
 export const screenView = new ScreenView();

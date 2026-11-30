@@ -28,6 +28,7 @@
 		attachTo,
 		skillsFor = null,
 		tools = true,
+		memoryOnly = false,
 		onsend
 	}: {
 		value: string;
@@ -40,6 +41,8 @@
 		skillsFor?: { client: string; folder: string } | null;
 		/** Whether the paperclip, the mic and the attached files are shown by the box itself. */
 		tools?: boolean;
+		/** What it holds must not be written down anywhere (`link-open.ts` leaves it out). */
+		memoryOnly?: boolean;
 		onsend: () => void;
 	} = $props();
 	const id = $props.id();
@@ -230,6 +233,7 @@
 		aria-label={label}
 		{placeholder}
 		{disabled}
+		data-kept={memoryOnly ? '' : undefined}
 		inputmode={quiet ? 'none' : undefined}
 		aria-autocomplete={trigger ? 'list' : undefined}
 		aria-controls={hinting ? `${id}-skills` : undefined}

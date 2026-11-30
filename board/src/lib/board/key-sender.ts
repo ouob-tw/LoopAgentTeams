@@ -26,6 +26,8 @@ export interface KeySenderHooks {
 	/** Something the page shows changed. */
 	changed: () => void;
 	newId?: () => string;
+	/** How many of the queued inputs the next request may carry; `MAX_INPUTS` without it. */
+	limit?: (queue: readonly KeyInput[]) => number;
 }
 
 const RETRY_MS = 2_000;
@@ -62,6 +64,13 @@ export class KeySender {
 		return true;
 	}
 
+	/** Take the queue back from the first input `own` names on, presses after it included, as they
+	 *  were to follow it; what a request already carries is not touched. */
+	withdraw(own: (input: KeyInput) => boolean): KeyInput[] {
+		const from = this.#queue.findIndex(own);
+		return from < 0 ? [] : this.#queue.splice(from);
+	}
+
 	/** Every screen update the page gets: one listing the awaited recovery ID lets sending go on. */
 	screen(update: ScreenUpdate): void {
 		for (const id of update.recovered) this.#recovered.add(id);
@@ -90,7 +99,7 @@ export class KeySender {
 		this.#sending = true;
 		try {
 			while (this.#queue.length && this.#waiting === null) {
-				const batch = this.#queue.splice(0, MAX_INPUTS);
+				const batch = this.#queue.splice(0, this.#hooks.limit?.(this.#queue) ?? MAX_INPUTS);
 				let id: string;
 				try {
 					id = (this.#hooks.newId ?? newId)();

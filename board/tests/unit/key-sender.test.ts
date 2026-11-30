@@ -243,3 +243,33 @@ test('a long queue goes in requests no larger than the server takes, in order', 
 	await tick();
 	expect(posts[2].inputs).toEqual([{ key: 'backspace' }]);
 });
+
+test('the queue is taken back from the first input named on; what a request carries and what came before it goes', async () => {
+	const { sender, posts } = harness();
+	const typed: KeyInput[] = [{ text: 'a' }, { key: 'enter' }];
+	for (const input of [{ key: 'esc' }, { key: 'up' }, typed[0], { key: 'down' }, typed[1]]) sender.press(input);
+	expect(sender.withdraw((input) => typed.includes(input))).toEqual([{ text: 'a' }, { key: 'down' }, { key: 'enter' }]);
+	expect(sender.withdraw((input) => typed.includes(input))).toEqual([]);
+	posts[0].answer({ kind: 'answered', ok: true, reason: null });
+	await tick();
+	expect(posts.map((post) => post.inputs)).toEqual([[{ key: 'esc' }], [{ key: 'up' }]]);
+});
+
+test('a limit of its own makes a request shorter', async () => {
+	const posts: KeyInput[][] = [];
+	const answers: (() => void)[] = [];
+	const sender = new KeySender({
+		post: (inputs) => new Promise((resolve) => (posts.push(inputs), answers.push(() => resolve({ kind: 'answered', ok: true, reason: null })))),
+		askRecovery: async () => true,
+		failed: () => {},
+		changed: () => {},
+		newId: () => `r${posts.length}`,
+		limit: () => 2
+	});
+	for (const text of ['a', 'b', 'c', 'd']) sender.press({ text });
+	answers[0]();
+	await tick();
+	answers[1]();
+	await tick();
+	expect(posts).toEqual([[{ text: 'a' }], [{ text: 'b' }, { text: 'c' }], [{ text: 'd' }]]);
+});

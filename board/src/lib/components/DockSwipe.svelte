@@ -8,7 +8,7 @@
 	// line's place and height, so the screen is not covered; at large text sizes the dock grows to hold
 	// the keys while they show. While 直打 is on a drag in its box is the dock's too, and the keyboard
 	// stays up beside the keys. Otherwise this only passes the command line through.
-	import type { Snippet } from 'svelte';
+	import { onMount, type Snippet } from 'svelte';
 	import ArrowBigUp from '@lucide/svelte/icons/arrow-big-up';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
@@ -98,6 +98,7 @@
 	}
 
 	const blocked = $derived(screenView.blocked);
+	onMount(() => directTyping.restore());
 	// 直打 ends with the 終端分頁 or agent it was turned on for, and pauses when keys cannot be sent.
 	$effect(() => {
 		if (directTyping.agentId === null) return;
@@ -127,7 +128,7 @@
 	<button type="button" class="key {extra}" disabled={blocked !== null || unpaired} title={blocked ?? (unpaired ? '沒有 Shift 組合' : undefined)} onpointerdown={keep} onclick={() => press(input)}>{label}</button>
 {/snippet}
 
-<svelte:window onpagehide={() => directTyping.stop()} />
+<svelte:window onpagehide={() => directTyping.leave()} />
 <div
 	bind:this={root}
 	class="swipe"

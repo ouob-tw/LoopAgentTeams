@@ -7,11 +7,14 @@ import { version } from '$app/env';
 import { page } from '$app/state';
 import type { HandleClientError } from '@sveltejs/kit/hooks';
 import { claimReloadForFailure, watchBuild } from '#lib/board/build-update.ts';
+import { watchUnsent } from '#lib/board/direct-unsent.ts';
 import { watchLinks } from '#lib/board/link-open.ts';
 import { claimModuleReload, isModuleLoadFailure } from '#lib/board/module-reload.ts';
 
 // A page left open across a deploy loads the new build once it is safe (build-update.ts).
 watchBuild({ own: version });
+// What 直打 wrote down for a login that was over does not outlast its few minutes (direct-unsent.ts).
+watchUnsent();
 // Links to the board's own address open in this window when installed as an app (link-open.ts).
 watchLinks();
 

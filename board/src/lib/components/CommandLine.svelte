@@ -110,17 +110,23 @@
 		if (id) untrack(() => adoptDraft(id));
 	});
 	$effect(() => {
-		const draft = text;
+		const draft = stored('', text);
 		if (!restored) return;
 		if (draft) remember(COMMAND_DRAFT_KEY, draft);
 		else forget(COMMAND_DRAFT_KEY);
 	});
 	$effect(() => {
 		// Only agents with something typed are kept, so the saved drafts do not grow with every agent opened.
-		const kept = Object.entries(agentDrafts).filter(([, draft]) => draft);
+		const kept = Object.entries(agentDrafts).map(([id, draft]) => [id, stored(id, draft)]).filter(([, draft]) => draft);
 		if (!restored) return;
 		if (kept.length) remember(AGENT_DRAFTS_KEY, JSON.stringify(Object.fromEntries(kept)));
 		else forget(AGENT_DRAFTS_KEY);
+	});
+
+	/** What to save of a draft: one that 直打's unsent text was added to, as it was before. */
+	const stored = (key: string, value: string) => (value && key in directTyping.drafts ? directTyping.drafts[key] : value);
+	$effect(() => {
+		for (const key of Object.keys(directTyping.drafts)) if (!read(key || null)) delete directTyping.drafts[key];
 	});
 
 	/** The agents' saved drafts; whatever is not a map of text is dropped. */
@@ -140,6 +146,10 @@
 		if (!restored) return;
 		const old = agentDrafts[id];
 		if (old === undefined) return;
+		if (id in directTyping.drafts) {
+			directTyping.drafts[''] = [directTyping.drafts[''] ?? text, directTyping.drafts[id]].filter(Boolean).join('\n\n');
+			delete directTyping.drafts[id];
+		} else if ('' in directTyping.drafts && old) directTyping.drafts[''] = [directTyping.drafts[''], old].filter(Boolean).join('\n\n');
 		if (old) text = text ? `${text}\n\n${old}` : old;
 		delete agentDrafts[id];
 	}
@@ -161,15 +171,23 @@
 	}
 	const owner = $derived(agent?.id ?? closed?.id ?? null);
 	const draft = $derived(read(owner));
+	/** An input method is composing in this box: its text must not change now. */
+	let composing = $state(false);
+	const inBox = (event: Event) => (event.target as Element).closest('.message-box') !== null;
 	// What 直打 did not send goes to the end of its own agent's draft, once that agent's page is the
 	// one open: the controllers share a draft, so it must not be there while another one's is.
 	$effect(() => {
 		const id = owner ?? target?.id;
-		if (id === undefined || directTyping.on || !directTyping.kept[id]) return;
+		if (id === undefined || composing || directTyping.on || !directTyping.kept[id]) return;
 		untrack(() => {
 			const { text: kept, keys } = directTyping.take(id);
-			if (kept) write(owner, draft ? `${draft}\n${kept}` : kept);
-			if (keys.length) toasts.show('failed', `直打沒有送出：${countsText(countKeys(keys))}`);
+			if (kept) {
+				directTyping.drafts[owner ?? ''] ??= draft;
+				write(owner, draft ? `${draft}\n${kept}` : kept);
+			}
+			// Never the text itself.
+			const named = keys.length ? `直打沒有送出：${countsText(countKeys(keys))}` : '';
+			toasts.show('failed', [kept && '直打沒送出的字已加到草稿最後，送出前請先看過', named].filter(Boolean).join('；'));
 		});
 	});
 	/** Whose attachments the box holds: the open agent's, or the controllers' draft's. */
@@ -404,6 +422,8 @@
 	class:hidden
 	class:away
 	class:direct={directTyping.on}
+	oncompositionstart={(event) => (composing = inBox(event))}
+	oncompositionend={() => (composing = false)}
 	onsubmit={(event) => {
 		event.preventDefault();
 		void submit();
@@ -432,6 +452,7 @@
 					disabled={boxDisabled}
 					attachTo={attachOwner}
 					tools={false}
+					memoryOnly={(owner ?? '') in directTyping.drafts}
 					{skillsFor}
 					onsend={submit}
 				/>

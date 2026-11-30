@@ -1,7 +1,7 @@
 <script lang="ts">
 	// The box 直打 types in, in the command line's place for its own box: what is being composed shows
 	// in it, and it is emptied as its text is sent (`direct-typing.ts`). While paused it keeps what is
-	// typed, growing with it.
+	// typed, growing with it. `data-kept`: text put back into it by `link-open.ts` would be typed.
 	import { onMount } from 'svelte';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
 	import type { BoxEvent } from '#lib/board/direct-typing.ts';
@@ -28,6 +28,7 @@
 <textarea
 	bind:this={box}
 	class="direct-box"
+	data-kept
 	rows="1"
 	aria-label="直打"
 	autocomplete="off"

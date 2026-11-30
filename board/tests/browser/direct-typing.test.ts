@@ -235,11 +235,14 @@ for (const [name, answered, back] of [
 	}, TEST_MS);
 }
 
-test("a failure after a switch of agent leaves the other's 直打 alone; the text waits, across a reload, for its own page", async () => {
+/** Everything both storages hold. */
+const stored = () => tab.eval<string>(`JSON.stringify([{ ...sessionStorage }, { ...localStorage }])`);
+
+test("turned off or left with a request under way: the rest is taken back, and a failure then leaves the other agent's 直打 alone; none of it is written down", async () => {
 	await visit({ scripts: [answering(`new Response('', { status: 502 })`)] });
 	await turnOn();
-	await insert('a');
-	await insert('b');
+	await insert('aaa');
+	await insert('secret');
 	await enter();
 	await tab.until(`!!window.answer`, 'the request');
 	await tab.eval(`document.querySelector('.inbox [data-agent="s-other"]').click()`);
@@ -248,21 +251,26 @@ test("a failure after a switch of agent leaves the other's 直打 alone; the tex
 	await turnOn();
 	await compose('ㄏㄠ');
 	await tab.eval(`window.answer()`);
-	await tab.until(`(sessionStorage.getItem('lat-board-direct-unsent') ?? '').includes('s-plain')`, 'the text kept');
+	await tab.until(`document.body.innerText.includes('按鍵可能沒送到')`, 'the failure');
 	expect(await value()).toBe('ㄏㄠ');
 	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
 	await compose('');
-	await tab.reload();
+	await toggle();
+	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
 	expect(await draft()).toBe('');
 	await tab.eval(`document.querySelector('.inbox [data-agent="s-plain"]').click()`);
-	await tab.until(`document.querySelector('.dock .message-box textarea').value === 'b'`, 'the text on its own page');
-	await tab.until(`document.body.innerText.includes('直打沒有送出：Enter')`, 'the key named');
-	await tab.reload();
-	expect(await draft()).toBe('b');
+	await tab.until(`document.querySelector('.dock .message-box textarea').value === 'secret'`, 'the text on its own page');
+	// One notice says it was added and names the key, without the text.
+	const notice = await tab.eval<string>(`[...document.querySelectorAll('.dock *')].filter((part) => !part.children.length && part.textContent.includes('直打沒送出的字已加到草稿最後')).map((part) => part.textContent).join('|')`);
+	expect(notice).toContain('直打沒有送出：Enter');
+	expect(notice).not.toContain('|');
+	expect(notice).not.toContain('secret');
+	await drawn();
+	expect(await stored()).not.toContain('secret');
 	await expectCalls([]);
 }, TEST_MS);
 
-test('switching agents with a request under way: nothing typed for the first reaches the second', async () => {
+test('switching agents with a request under way: each pane gets only what was typed for it, and what was queued goes nowhere', async () => {
 	await visit();
 	await turnOn();
 	await tab.eval(`window.holding = true`);
@@ -276,11 +284,73 @@ test('switching agents with a request under way: nothing typed for the first rea
 	expect(await isOn()).toBe(false);
 	expect(await draft()).toBe('');
 	await tab.eval(`window.release()`);
-	// What was queued was typed for the first, and goes only there; what was being composed goes nowhere.
-	await expectCalls([text('a'), text('b')]);
 	await turnOn();
 	await insert('c');
-	await expectCalls([text('a'), text('b'), text('c', pane('s-other'))]);
+	await expectCalls([text('a'), text('c', pane('s-other'))]);
+	await tab.eval(`document.querySelector('.inbox [data-agent="s-plain"]').click()`);
+	await tab.until(`document.querySelector('.dock .message-box textarea').value === 'bㄋㄧ'`, 'the rest on its own page');
+	await expectCalls([text('a'), text('c', pane('s-other'))]);
+}, TEST_MS);
+
+test('unsent text goes on a line of its own after the draft; of that draft only what it was before is saved, until it is sent or emptied', async () => {
+	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+	await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
+	await insert('草稿');
+	await turnOn();
+	await insert('secret');
+	await tab.until(`!!window.answer`, 'the request');
+	await tab.eval(`window.answer()`);
+	await paused();
+	expect(await value()).toBe('secret');
+	expect(await stored()).not.toContain('secret');
+	await toggle();
+	await tab.until(`document.querySelector('.dock .message-box textarea').value === '草稿\\nsecret'`, 'the text in the draft');
+	await insert('!');
+	await drawn();
+	expect(await stored()).not.toContain('secret');
+	expect(await stored()).toContain('草稿');
+	expect(await tab.eval(`document.querySelector('.dock .message-box textarea').hasAttribute('data-kept')`)).toBe(true);
+	await tab.eval(`document.querySelector('.dock .message-box textarea').select()`);
+	await tab.eval(`document.execCommand('delete')`);
+	await insert('之後');
+	await drawn();
+	expect(await stored()).toContain('之後');
+	expect(await stored()).not.toContain('secret');
+}, TEST_MS);
+
+test('a login that is over: the text is written down for the reload alone, put back once, and deleted as it is read', async () => {
+	await visit({ scripts: [answering(`new Response('{"error":"unpaired"}', { status: 401 })`)] });
+	await turnOn();
+	await insert('secret');
+	await tab.until(`!!window.answer`, 'the request');
+	expect(await stored()).not.toContain('secret');
+	// The fake refuses without ending the real login, so the reload is back on the board at once.
+	await tab.eval(`(delete document.body.dataset.hydrated, window.old = true, window.answer())`);
+	await tab.until(`!window.old && document.body.dataset.hydrated !== undefined`, 'the page again');
+	await tab.until(`document.querySelector('.dock .message-box textarea')?.value === 'secret'`, 'the text back');
+	await drawn();
+	expect(await stored()).not.toContain('secret');
+	await tab.reload();
+	expect(await draft()).toBe('');
+	await expectCalls([]);
+}, TEST_MS);
+
+test("登出 deletes it, and text written down for the page's boxes is never put into 直打's, which would type it", async () => {
+	const own = cookie;
+	cookie = await fixture.login('direct-typing-logout');
+	try {
+		await visit({ scripts: [`window.__latStandalone = true`, `sessionStorage.setItem('lat-board:kept-text', JSON.stringify({ at: Date.now(), texts: { 'textarea|直打|0': 'rm' }, states: {} }))`] });
+		await turnOn();
+		await sleep(500);
+		expect(await value()).toBe('');
+		await expectCalls([]);
+		await tab.eval(`sessionStorage.setItem('lat-board:direct-unsent', JSON.stringify({ at: Date.now(), kept: {} }))`);
+		await tab.eval(`document.querySelector('button.logout').click()`);
+		await tab.until(`location.pathname === '/login'`, 'the login screen');
+		expect(await tab.eval(`sessionStorage.getItem('lat-board:direct-unsent')`)).toBeNull();
+	} finally {
+		cookie = own;
+	}
 }, TEST_MS);
 
 test('with the keyboard up, a swipe in its box shows the keys and back: the focus stays and nothing goes', async () => {

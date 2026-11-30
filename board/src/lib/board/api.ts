@@ -21,8 +21,13 @@ export type ApiResult<T> =
 
 export type Request = <T = unknown>(path: string, init?: RequestInit, read?: (response: Response) => Promise<T>) => Promise<ApiResult<T>>;
 
+let loginOver = false;
+/** Whether the page is being loaded again because the login is over. */
+export const reloadingForLogin = () => loginOver;
+
 /** Load the page again: the server sends a browser that is not logged in to the login screen. */
 export function reloadPage(): void {
+	loginOver = true;
 	location.reload();
 }
 

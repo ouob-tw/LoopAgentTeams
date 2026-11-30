@@ -4,6 +4,12 @@
       "paths": [
         "board/src/lib/board/direct-typing.ts",
         "board/src/lib/board/direct-typing.svelte.ts",
+        "board/src/lib/board/direct-unsent.ts",
+        "board/src/lib/board/api.ts",
+        "board/src/lib/board/link-open.ts",
+        "board/src/hooks.client.ts",
+        "board/src/lib/components/Settings.svelte",
+        "board/tests/unit/direct-unsent.test.ts",
         "board/src/lib/board/key-sender.ts",
         "board/src/lib/board/keys-answer.ts",
         "board/src/routes/api/agents/keys/**",
@@ -21,6 +27,7 @@
       ],
       "tests": [
         "board/tests/unit/direct-typing.test.ts",
+        "board/tests/unit/direct-unsent.test.ts",
         "board/tests/unit/key-sender.test.ts",
         "board/tests/unit/keys-answer.test.ts",
         "board/tests/browser/direct-typing.test.ts",
