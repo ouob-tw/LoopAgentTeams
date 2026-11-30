@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Codex/Claude LAT controller records, recovery and DECIDE/HELP checks (stdlib only)."""
+"""Codex/Claude LAT controller records, recovery and DECIDE checks (stdlib only)."""
 import argparse
 import copy
 import difflib
@@ -51,8 +51,11 @@ LEDGER_HEADING = '\n\nWork ledger (authority for item state, times and evidence)
 HCOM_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
 # Older records stored 'completed' or 'cancelled'; all three mean the round ended.
 ENDED = ('ended', 'completed', 'cancelled')
-# A last line with one of these tags asks the user a recorded question.
+# A last line with one of these tags asks the user a recorded question. HELP is retired (#786):
+# a turn ending with it is held, but reports already written with it still count as asked.
 QUESTION_TAGS = ('DECIDE:', 'HELP:')
+RETIRED_HELP = ('LAT 標籤檢查未通過：`HELP:` 標籤已取消，所有提問（包含求助題）的最後一行'
+                '都以 `DECIDE:` 開頭。')
 # A last line with one of these tags needs the controller's duty on record first.
 DUTY_TAGS = QUESTION_TAGS + ('DONE:',)
 DUTY_LIMIT = 40
@@ -1090,7 +1093,7 @@ def duty_reminder(decisions, question_id):
 
 
 def missing_duty(record, message):
-    """Why this DECIDE/HELP/DONE Stop should be held for a duty not on record, or None."""
+    """Why this question or DONE Stop should be held for a duty not on record, or None."""
     lines = [line for line in message.splitlines() if line.strip()]
     if legacy_record(record) or not lines or not lines[-1].startswith(DUTY_TAGS):
         return None
@@ -1219,13 +1222,13 @@ def is_lat_command(handler):
 
 
 def question_tag(message):
-    """The DECIDE/HELP tag that starts the last nonblank line, or None."""
+    """The question tag (DECIDE, or the retired HELP) that starts the last nonblank line, or None."""
     lines = [line for line in message.splitlines() if line.strip()]
     return next((tag[:-1] for tag in QUESTION_TAGS if lines and lines[-1].startswith(tag)), None)
 
 
 def tag_line_questions(message):
-    """`(ID, N)` for each `<ID> r<N>` after the last line's DECIDE/HELP tag, in order, once each."""
+    """`(ID, N)` for each `<ID> r<N>` after the last line's question tag, in order, once each."""
     last = [line for line in message.splitlines() if line.strip()][-1]
     return list(dict.fromkeys(re.findall(
         r'(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)[ \t]+r([0-9]+)(?![A-Za-z0-9_])',
@@ -1233,7 +1236,7 @@ def tag_line_questions(message):
 
 
 def tag_line_identifiers(message):
-    """`<ID> r<N>` written after the last line's DECIDE/HELP tag."""
+    """`<ID> r<N>` written after the last line's question tag."""
     return set(tag_line_questions(message))
 
 
@@ -1243,7 +1246,7 @@ def question_identifiers(message):
 
 
 def listed_questions(message):
-    """The questions a DECIDE/HELP asks, in order: the tag line's, else the `❓` headings'."""
+    """The questions a message asks, in order: the tag line's, else the `❓` headings'."""
     return tag_line_questions(message) or list(dict.fromkeys(QUESTION_HEADING.findall(message)))
 
 
@@ -1296,7 +1299,7 @@ def question_delivery(record, message):
 
 
 def announced_questions(record):
-    """Question IDs and revisions this session already asked in a reported DECIDE/HELP.
+    """Question IDs and revisions this session already asked in a reported DECIDE or old HELP.
 
     An unreadable report log counts as nothing asked; the report write warns about it.
     """
@@ -1524,7 +1527,7 @@ def question_sent(session_id, questions_paths, identifier):
     """Whether a question already reached the user, in any revision.
 
     It did when it is in one of the controller's own question files or their archives,
-    or when a DECIDE/HELP this session reported named it.
+    or when a DECIDE or old HELP this session reported named it.
     """
     archive = panel_module('questions')._archive_path
     for questions_path in questions_paths:
@@ -1670,7 +1673,7 @@ def owes_tried(path, record, already_asked):
 
 
 def stop_check(record, payload):
-    """Why this DECIDE/HELP Stop should be held, or None when it passes."""
+    """Why the questions this Stop asks should hold it, or None when they pass."""
     message = payload['last_assistant_message']
     tag = question_tag(message)
     identifiers = question_identifiers(message)
@@ -1699,9 +1702,6 @@ def stop_check(record, payload):
             problems.append(f'{identifier} r{revision}：沒有待決紀錄')
         elif status.error is None and status.status != 'pending':
             problems.append(f'{identifier} r{revision}：紀錄不是 pending')
-        if status is not None and tag == 'HELP' and read_decision_kind(
-                decisions / f'{identifier}.md') != 'help':
-            problems.append(f'{identifier} r{revision}：HELP 題的紀錄沒有 `- kind: help`')
         if status is not None and owes_tried(decisions / f'{identifier}.md', record,
                                              (identifier, revision) in announced):
             problems.append(f'{identifier} r{revision}：求助題的紀錄缺 `- tried:` 行或值為空；'
@@ -1736,7 +1736,7 @@ def stop_check(record, payload):
             names = '、'.join(f'{identifier} r{revision}'
                               for identifier, revision in sorted(listed))
             return (
-                f'LAT {tag} 檢查未通過：最後一行只列出 {names}，已在先前訊息以 DECIDE／HELP 問過，版本沒變。'
+                f'LAT {tag} 檢查未通過：最後一行只列出 {names}，已在先前訊息問過，版本沒變。'
                 '這則有新題或改版時，把它的題號寫進最後一行；沒有時改以 `NO REPLY: ` 開頭，'
                 '題目仍待答，側欄會持續顯示。')
         return None
@@ -1865,14 +1865,14 @@ def parked_stop_check(record):
             # not make it look new.
             written = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
         except (OSError, UnicodeDecodeError):
-            continue  # the DECIDE/HELP check and the omission check report unreadable records
+            continue  # the DECIDE check and the omission check report unreadable records
         if written >= started:
             found.append(path.stem)
     if not found:
         return None
     return (f'LAT 擱置紀錄檢查未通過：{"、".join(found)} 是無人授權期間新寫的 `- status: parked`。'
             '要使用者決定的事改用 `question ask` 發待決題（狀態 pending，參謀行沿用原本的參謀結論或例外類別），'
-            '以 `DECIDE:`／`HELP:` 提問，只停住相依的工作；做法見 references/unattended.md「要問使用者的事」。')
+            '以 `DECIDE:` 提問，只停住相依的工作；做法見 references/unattended.md「要問使用者的事」。')
 
 
 def delegated_seen_path(record):
@@ -1916,7 +1916,7 @@ def delegated_stop_check(record):
         try:
             status = read_decision_status(path).status
         except (OSError, UnicodeDecodeError):
-            continue  # the DECIDE/HELP check and the omission check report unreadable records
+            continue  # the DECIDE check and the omission check report unreadable records
         if status not in DELEGATED or read_decision_session(path) not in (
                 None, record['session_id']):
             continue
@@ -2393,6 +2393,8 @@ def report_stop(record, payload):
         else:
             if delegated:
                 reasons.append(delegated)
+        if tag == 'HELP':
+            reasons.append(RETIRED_HELP)
         if tag:
             try:
                 reason = stop_check(record, payload)
@@ -2431,7 +2433,7 @@ def report_stop(record, payload):
                              ensure_ascii=False))
             return
         notes += [reason + ' 本回合已繼續過，不再攔下。' for reason in reasons]
-        # A passing or released DECIDE/HELP shows its questions after the message.
+        # A passing or released question message shows its questions after the message.
         shown, warning = question_delivery(record, message) if tag else ('', '')
         text = '\n\n'.join(part for part in (shown, warning, *notes) if part)
         if text:

@@ -8,21 +8,24 @@
 	import { answering } from '#lib/board/answering.svelte.ts';
 	import { pendingBars } from '#lib/board/pending-bars.ts';
 	import { summaryPlain } from '#lib/board/summary-links.ts';
-	import { isInactive, STATUS_LABEL, type Controller, type InboxItem, type InboxQuestion } from '#lib/board/types.ts';
+	import { STATUS_LABEL, type Controller, type InboxItem, type InboxQuestion } from '#lib/board/types.ts';
 	import VisualLinks from './VisualLinks.svelte';
 
 	let {
 		status,
+		answerable,
 		questions,
 		onopen
 	}: {
 		status: Controller['status'];
+		/** Whether they can be answered (`takesAnswers`). */
+		answerable: boolean;
 		/** The controller's questions in the inbox, in the order shown. */
 		questions: InboxQuestion[];
 		onopen: (item: InboxItem) => void;
 	} = $props();
 
-	const inactive = $derived(isInactive(status));
+	const inactive = $derived(!answerable);
 	const bars = $derived(pendingBars(questions, answering));
 
 	/** Each bar's height as last drawn, by key: what its empty room keeps. */

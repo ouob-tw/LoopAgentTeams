@@ -2,15 +2,19 @@
 // submitted, the way the stall watcher nudges an agent. Never an HCOM message, so the controller
 // treats it as the user typing in that tab. One attempt, no retry, no other channel. A controller
 // whose HCOM link is paused is typed into through Herdr instead, as an agent hcom does not reach.
+// One closed for its event task gets nothing (`event-wait.ts`).
 import { randomUUID } from 'node:crypto';
+import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { CLOSED_REASON, ENDED_REASON, UNKNOWN_CONTROLLER_REASON, type SendResponse, type SentMessage } from '../board/messages.ts';
 import type { Board } from './board.ts';
+import { closedNow } from './closed-now.ts';
 import type { BoardConfig } from './config.ts';
+import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { runCommand } from './external.ts';
 import { listControllers } from './helper.ts';
 import { findAgent, listAgents } from './hcom.ts';
 import { agentCommand } from './herdr.ts';
-import { isClosed, isPaused, runsWithoutHooks } from './model.ts';
+import { isPaused, runsWithoutHooks } from './model.ts';
 import { appendSent } from './sent-log.ts';
 
 /**
@@ -94,14 +98,6 @@ export function sendMessage(
 	return queued(controllerId, () => attempt(board, controllerId, rawText));
 }
 
-/** Whether the controller's client is gone from hcom's list. The last read may have listed hcom
- *  before the controller was bound or came back, so it is refused only on a read begun now. */
-async function closedNow(board: Board, controllerId: string): Promise<boolean> {
-	if (!isClosed(await board.sources(), controllerId)) return false;
-	await board.refresh();
-	return isClosed(await board.sources(), controllerId);
-}
-
 async function attempt(board: Board, controllerId: string, rawText: string) {
 	// Read first, so the slow list adds no wait between the checks below and the typing.
 	const list = await listAgents(board.config);
@@ -122,6 +118,8 @@ async function attempt(board: Board, controllerId: string, rawText: string) {
 		const known = (await board.refresh()).controllers.find((candidate) => candidate.id === controllerId);
 		hcomName = known?.hcomName ?? '';
 		reason = known ? ENDED_REASON : UNKNOWN_CONTROLLER_REASON;
+	} else if (await eventWaitNow(board, controllerId)) {
+		reason = EVENT_WAIT_REASON;
 	} else if (await closedNow(board, controllerId)) {
 		// Its client is gone from hcom's list: there is no input box to type into; the page wakes it.
 		reason = CLOSED_REASON;
@@ -136,9 +134,23 @@ async function attempt(board: Board, controllerId: string, rawText: string) {
 	} else {
 		// A session that rejoined hcom is listed under a new name; the bound one only stands in
 		// when the list has no entry for the session, or cannot be read.
-		hcomName = (list.ok && findAgent(list.agents, controllerId, [])?.name) || hcomName;
-		reason = await inject(board.config, hcomName, text);
-		status = reason ? 502 : 200;
+		// One with a 事件等待 record may have gone or come back since the first list: it is asked again,
+		// for whether to send and under which name. A list that cannot be read leaves the name the
+		// board's read just now has for it, or the first list's; without either nothing is sent.
+		const waits = eventRecordNow(board, controllerId) !== null;
+		const now = waits ? await listAgents(board.config) : list;
+		const listed = now.ok ? findAgent(now.agents, controllerId, [])?.name : undefined;
+		const known =
+			waits && !now.ok
+				? (await board.sources()).agents.find((agent) => agent.id === controllerId)?.hcomName || (list.ok ? findAgent(list.agents, controllerId, [])?.name : undefined)
+				: listed;
+		if (waits && now.ok && !listed) reason = EVENT_WAIT_REASON;
+		else if (waits && !now.ok && !known) reason = `無法確認主控現在的 HCOM 名稱，沒有送出：${now.reason}`;
+		else {
+			hcomName = known || hcomName;
+			reason = await inject(board.config, hcomName, text);
+			status = reason ? 502 : 200;
+		}
 	}
 
 	const entry: SentMessage = {

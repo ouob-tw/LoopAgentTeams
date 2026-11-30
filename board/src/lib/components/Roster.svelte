@@ -112,11 +112,15 @@
 			font-size: max(0.9rem, var(--min-font, 0px));
 		}
 		/* The phone's row keeps only a controller waiting closed for its event task (#765): its
-		   card would otherwise read as merely paused. */
+		   card would otherwise read as merely closed. */
 		.people > :global(.person) :global(.phase:not(.event-wait)) {
 			display: none;
 		}
-		/* At the 16px floor: cut with … in the narrow card, whole in its title. */
+		/* Wider than the other tags, so the whole name takes few lines. */
+		.people > :global(.person:has(.phase.event-wait)) {
+			max-width: 17rem;
+		}
+		/* At the 16px floor. */
 		.people > :global(.person) :global(.phase.event-wait) {
 			font-size: max(1rem, var(--min-font, 0px));
 		}

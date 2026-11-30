@@ -13,17 +13,20 @@
 // 接回 of a plain agent resumes the same conversation with `hcom r` in a new tab of its old Herdr
 // workspace, or of the one its folder picks when that is gone, and moves the tab to the front once
 // Herdr runs it. Its hcom run waits its turn in the queue of new agents. A controller's is a controller wake,
-// with the wake's options and an optional first message.
+// with the wake's options and an optional first message. One closed for its event task is listed
+// without a 接回: only the task brings it back (`event-wait.ts`).
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentAction } from '../board/agent-actions.ts';
 import { CLOSED_KEEP_MS, type ClosedAgent, type ClosedList, type ClosedResume, type ClosedResumeResponse } from '../board/closed-agents.ts';
+import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import type { Agent } from '../board/types.ts';
 import type { WakeRequest } from '../board/wake.ts';
 import { waitToAppear } from './appear.ts';
 import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
+import { eventRecordNow, eventWaitRead } from './event-wait.ts';
 import { listStops, resumeAgent, type HcomStop, type StopList } from './hcom.ts';
 import { readTranscript } from './helper.ts';
 import { chooseWorkspace } from './herdr.ts';
@@ -130,6 +133,8 @@ const resumes = new Map<string, ClosedResume>();
 
 interface ClosedRoster {
 	readStops(): Promise<StopList>;
+	/** When hcom last recorded each session's stop (milliseconds), as the last list read and kept has it. */
+	stoppedAt(): Map<string, number>;
 	/** Record the agents Herdr lists now and work out the closed ones. `agents` is null while no
 	 *  Herdr list has been read, `running` while no hcom list has: then none is listed. */
 	update(input: {
@@ -213,6 +218,7 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 	}
 
 	return {
+		stoppedAt: () => new Map([...lastStops(lastStopList ?? [])].map(([id, stop]) => [id, stop.time])),
 		readStops: () => listStops(config, latestStopTime === null ? config.now() - CLOSED_KEEP_MS : latestStopTime - 1000),
 		async update({ agents, controllers = [], running, stops, switching, now }) {
 			if (agents && remember(agents, now)) unsaved = true;
@@ -317,6 +323,7 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 		return { value: { status: 409, body: { ok: false, reason, logError, abandon: null } } };
 	};
 	if (!row) return refuse(CLOSED_GONE_REASON);
+	if (await eventWaitRead(board, sessionId)) return refuse(EVENT_WAIT_REASON);
 	// A row kept from earlier lists does not show it is not running again, or was not stopped
 	// since by someone else.
 	const { hcomError, herdrError } = await board.sources();
@@ -370,6 +377,8 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 	if (!workspace.ok) return { value: fail(`沒有接回：${workspace.reason}`) };
 	const extraArgs = await keepPermission(config, row.client, sessionId);
 	const front = frontTab(config, workspace.id, await tabsBefore(config, workspace.id));
+	// Written since the checks above: it is left to its event task.
+	if (eventRecordNow(board, sessionId)) return { value: fail(EVENT_WAIT_REASON) };
 	const resuming = resumeAgent(config, { sessionId, herdrWorkspace: workspace.id, prompt: '', extraArgs });
 	// hcom's command waits until the client is ready; its tab goes first before that.
 	const early = frontWhileLaunching(config, () => ({ sessionId }), front, resuming);

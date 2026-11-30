@@ -1,6 +1,6 @@
 # Nightly unattended round: triage and fix known tickets
 
-Brief for the LAT controller the board's automation task 「每晚處理已知問題」 opens every day at 03:00 (Asia/Taipei). The board has already told you to turn on the unattended grant from the task settings (`create --source board-task`); do that first. The grant's goal and done conditions are the round's goal; this file says how to reach them. Run the round by the LAT skill as usual, in unattended mode (`references/unattended.md`): the advisors decide what the grant lets them; anything else that needs the user goes out as a question card (`DECIDE:`/`HELP:`) as in manual mode, and you keep working on what does not depend on it. The board shows such a run as waiting for the user's answer, not as failed.
+Brief for the LAT controller the board's automation task 「每晚處理已知問題」 opens every day at 03:00 (Asia/Taipei). The board has already told you to turn on the unattended grant from the task settings (`create --source board-task`); do that first. The grant's goal and done conditions are the round's goal; this file says how to reach them. Run the round by the LAT skill as usual, in unattended mode (`references/unattended.md`): the advisors decide what the grant lets them; anything else that needs the user goes out as a question card (`DECIDE:`) as in manual mode, and you keep working on what does not depend on it. The board shows such a run as waiting for the user's answer, not as failed.
 
 Tracker: `ouob-tw/LoopAgentTeams-work` (see `docs/agents/issue-tracker.md`). Labels: `docs/agents/triage-labels.md`.
 

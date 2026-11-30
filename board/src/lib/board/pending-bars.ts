@@ -24,6 +24,8 @@ export function pendingBars(
 ): PendingBar[] {
 	return questions.flatMap((item): PendingBar[] => {
 		const sent = page.submitted[item.key];
+		// Read once its controller is back from its event task: not a failed notification.
+		if (item.readOnReturn) return [];
 		// Known here as soon as the reply comes, before the board's data says the answer is in.
 		if (sent?.notifyFailed && sent.revision === item.question.revision) return [{ item, problem: '已送出，但通知主控失敗' }];
 		if (item.unsent) {

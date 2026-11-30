@@ -122,7 +122,7 @@ lat-unattended.py close --reason <off|quota|delivered|cancelled|handover>
 
 **要問使用者的事**照人工模式處理：
 
-- 用 `question ask` 寫成一般待決題，以 `DECIDE:`／`HELP:` 提問；題目、授權缺口、受阻工作的寫法與人工模式相同，參謀行寫諮詢結論或例外類別。回合結束檢查不因無人授權攔下 `DECIDE:`／`HELP:`。
+- 用 `question ask` 寫成一般待決題，以 `DECIDE:` 提問；題目、授權缺口、受阻工作的寫法與人工模式相同，參謀行寫諮詢結論或例外類別。回合結束檢查不因無人授權攔下 `DECIDE:`。
 - 無人授權有效時，`question ask` 自動在待決紀錄加 `- grant: r<輪> v<版本>`，回顧據此認定它屬哪一輪；人工確認時不加。
 - 提問後只停住相依的工作，其他工作照做；只剩等待時照常用 `lat-watch wait`。
 - 不再新寫 `- status: parked`：本輪授權開始後寫出的 `parked` 紀錄會被回合結束檢查攔下，改用 `question ask` 重發。

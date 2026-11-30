@@ -1,6 +1,6 @@
 // How the roster lays out the controllers it is given: in runs of one status each, in the server's
 // order; the idle and closed ones that last reported over a day ago are kept apart, by how long ago
-// that was.
+// that was, except one closed for its event task.
 import { DAY_MS } from './archive.ts';
 import { isInactive, type Controller } from './types.ts';
 
@@ -13,7 +13,7 @@ export function splitRoster(controllers: readonly Controller[], now: number): { 
 	const groups: Controller[][] = [];
 	const older: Controller[] = [];
 	for (const controller of controllers) {
-		if (isInactive(controller.status) && now - reportedAt(controller) > DAY_MS) {
+		if (isInactive(controller.status) && !controller.eventWait && now - reportedAt(controller) > DAY_MS) {
 			older.push(controller);
 			continue;
 		}

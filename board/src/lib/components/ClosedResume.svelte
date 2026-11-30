@@ -14,6 +14,7 @@
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { Controller } from '#lib/board/types.ts';
 	import { ABANDON_CONFIRM_TEXT } from '#lib/board/wake.ts';
+	import EventWaitNote from './EventWaitNote.svelte';
 	import ModelPicker from './ModelPicker.svelte';
 	import VoiceField from './VoiceField.svelte';
 
@@ -85,6 +86,10 @@
 	{:else if agent.resume?.state === 'resuming'}
 		<p class="progress">接回中，等它出現在 Herdr…</p>
 	{/if}
+	{#if agent.eventWait}
+		<!-- Only its event task brings it back; the server refuses the rest too. -->
+		<EventWaitNote task={agent.eventWait} />
+	{:else}
 	<TestDenied />
 	<div class="actions">
 		<button
@@ -115,6 +120,7 @@
 			{/if}
 			<button type="button" class="primary" data-action="wake" disabled={busy} onclick={() => void resume(agent)}>{busy ? '接回中…' : '喚醒接回'}</button>
 		</div>
+	{/if}
 	{/if}
 </section>
 

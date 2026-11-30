@@ -143,7 +143,8 @@ test('the message that sends a failed run back lists only the failed items with 
 	expect(text).toEndWith('最後一行只回覆 DONE，失敗回覆 FAILED: <原因>');
 	expect(text).not.toContain('lat-unattended.py');
 	expect(fixMessage({ items: failedItems, reason: '總結寫 PASS，但有條目沒過或沒判定' })).toContain('；總結：總結寫 PASS，但有條目沒過或沒判定。');
-	expect(fixMessage({ items: failedItems }, { unattended: true })).toContain('不要重新建立或延長無人授權（不要跑 lat-unattended.py），不要回覆 DECIDE: 或 HELP:');
+	expect(fixMessage({ items: failedItems }, { unattended: true })).toContain('不要重新建立或延長無人授權（不要跑 lat-unattended.py），不要回覆 DECIDE:');
+	expect(fixMessage({ items: failedItems }, { unattended: true })).not.toContain('HELP');
 });
 
 test('the second check\'s brief carries the first verdict and the agent\'s reply; the first check\'s has neither', () => {

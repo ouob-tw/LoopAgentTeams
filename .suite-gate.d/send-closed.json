@@ -1,3 +1,16 @@
 {"map": [
-  {"paths": ["board/src/lib/server/send.ts"], "tests": ["board/tests/server/closed.test.ts"]}
+  {"paths": ["board/src/lib/server/send.ts", "board/src/lib/server/answer.ts"], "tests": ["board/tests/server/closed.test.ts"]},
+  {
+    "paths": ["board/src/lib/server/closed-now.ts"],
+    "tests": [
+      "board/tests/server/closed.test.ts",
+      "board/tests/server/send.test.ts",
+      "board/tests/server/answers.test.ts",
+      "board/tests/server/server-log.test.ts",
+      "board/tests/server/event-wait.test.ts",
+      "board/tests/server/event-resume.test.ts",
+      "board/tests/browser/event-wait-page.test.ts",
+      "board/tests/browser/event-wait-real-answer-page.test.ts"
+    ]
+  }
 ]}

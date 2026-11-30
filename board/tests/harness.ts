@@ -4,6 +4,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { runHerdr } from './fake-herdr.mjs';
+import { freshFetch } from './fresh-fetch.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ArchivePage } from '../src/lib/board/archive.ts';
@@ -631,7 +632,7 @@ export async function startFixture(
 			const { cookie, ...rest } = init;
 			const headers = new Headers(rest.headers);
 			if (cookie) headers.set('cookie', cookie);
-			return fetch(url + path, { redirect: 'manual', ...rest, headers });
+			return freshFetch(url + path, { redirect: 'manual', ...rest, headers });
 		},
 		board: async (cookie) => (await fixture.fetch('/api/board', { cookie })).json(),
 		refresh: async (cookie) => (await fixture.fetch('/api/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, cookie })).json(),
@@ -729,7 +730,7 @@ export async function startFixture(
 			const deadline = Date.now() + 10_000;
 			for (;;) {
 				try {
-					await fetch(`${url}/login`);
+					await freshFetch(`${url}/login`);
 					return;
 				} catch {
 					if (server.exitCode !== null) throw new Error(`board server exited with ${server.exitCode}`);

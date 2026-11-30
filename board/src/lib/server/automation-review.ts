@@ -136,7 +136,7 @@ export function fixMessage(review: Pick<RunReview, 'items' | 'reason'>, { unatte
 		`看板的檢查 Agent 判這次執行沒過。沒過的條目：${failed.join('；') || '（沒有逐條結果）'}${review.reason ? `；總結：${review.reason}` : ''}。`,
 		'請逐條處理並在回覆裡每條寫一行：「N. 已補做：<做了什麼>」或「N. 反駁：<理由與證據>」。',
 		'補做只限原任務授權內、不需要新授權的事；需要使用者決定或新授權的，寫成「N. 沒補做：<原因>」，不要問使用者，也不要發新的待決題。',
-		unattended ? '這是無人模式那一輪結束後的修正：不要重新建立或延長無人授權（不要跑 lat-unattended.py），不要回覆 DECIDE: 或 HELP:；中途等其他 Agent 時照 LAT 規則以 NO REPLY: 結尾。' : '',
+		unattended ? '這是無人模式那一輪結束後的修正：不要重新建立或延長無人授權（不要跑 lat-unattended.py），不要回覆 DECIDE:；中途等其他 Agent 時照 LAT 規則以 NO REPLY: 結尾。' : '',
 		'回覆後會再派一次檢查 Agent，它的判定就是最終結果。',
 		FIX_ENDING
 	].join('');

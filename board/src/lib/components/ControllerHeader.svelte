@@ -10,6 +10,7 @@
 	import { phaseText, STATUS_LABEL, type Controller } from '#lib/board/types.ts';
 	import type { Usage } from '#lib/board/usage.ts';
 	import HcomBadge from './HcomBadge.svelte';
+	import EventTaskLink from './EventTaskLink.svelte';
 	import DutyText from './DutyText.svelte';
 	import StatusMark from './StatusMark.svelte';
 	import SummaryText from './SummaryText.svelte';
@@ -50,7 +51,9 @@
 			詳細資料<span class="chevron" class:open={details}><ChevronDown size="1em" /></span>
 		</button>
 	</header>
-	<p class="phase"><SummaryText text={phaseText(controller)} /></p>
+	<p class="phase">
+		{#if controller.eventWait}<EventTaskLink task={controller.eventWait} text={phaseText(controller)} />{:else}<SummaryText text={phaseText(controller)} />{/if}
+	</p>
 	<UnattendedCard controllerId={controller.id} view={controller.unattended} />
 	<UsageLine {usage} />
 	{#if controller.error}
