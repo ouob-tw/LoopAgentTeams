@@ -33,7 +33,12 @@
         "board/tests/browser/direct-typing.test.ts",
         "board/tests/browser/direct-typing-event-wait.test.ts",
         "board/src/lib/components/EventWaitNote.svelte",
-        "board/src/lib/components/Toasts.svelte"
+        "board/src/lib/components/Toasts.svelte",
+        "board/src/lib/board/last-screen.ts",
+        "board/src/lib/board/navigation.svelte.ts",
+        "board/src/app.html",
+        "board/src/app.css",
+        "board/tests/browser/direct-typing-last-screen.test.ts"
       ],
       "tests": [
         "board/tests/unit/direct-typing.test.ts",
@@ -47,7 +52,8 @@
         "board/tests/browser/screen-nav-bar.test.ts",
         "board/tests/server/screen-keys.test.ts",
         "board/tests/browser/dock-swipe.test.ts",
-        "board/tests/browser/command-line-layout.test.ts"
+        "board/tests/browser/command-line-layout.test.ts",
+        "board/tests/browser/direct-typing-last-screen.test.ts"
       ]
     },
     {
@@ -60,6 +66,16 @@
         "board/tests/unit/pane-input.test.ts",
         "board/tests/unit/log.test.ts",
         "board/tests/server/screen-keys.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/routes/+page.svelte"
+      ],
+      "tests": [
+        "board/tests/browser/direct-typing.test.ts",
+        "board/tests/browser/direct-typing-event-wait.test.ts",
+        "board/tests/browser/direct-typing-last-screen.test.ts"
       ]
     }
   ]
