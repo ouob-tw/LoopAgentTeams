@@ -136,6 +136,11 @@ class ScreenView {
 		return [...this.#senders.values()].some((sender) => sender.pending.some((input) => this.typed.has(input)));
 	}
 
+	/** Whether anything is to go to `agentId` that no request carries yet, presses too. */
+	waitsFor(agentId: string): boolean {
+		return !!this.#senders.get(agentId)?.queued.length;
+	}
+
 	/** All that is to go to `agentId` and no request carries yet, presses too, taken back. */
 	withdraw(agentId: string): KeyInput[] {
 		return this.#senders.get(agentId)?.withdraw() ?? [];

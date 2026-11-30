@@ -27,7 +27,7 @@
 			pressedAt = performance.now();
 		};
 		const hidden = () => {
-			if (document.hidden) directTyping.left();
+			if (document.hidden) directTyping.hidden();
 		};
 		const PRESSES = ['pointerdown', 'pointerup', 'pointercancel', 'touchend', 'click'];
 		for (const type of PRESSES) addEventListener(type, pressed, true);

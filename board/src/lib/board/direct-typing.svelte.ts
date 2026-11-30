@@ -146,6 +146,12 @@ class DirectTyping {
 		if (this.on && this.#held.length) this.pause();
 	}
 
+	/** The page was hidden: it may sleep, and what no request carries yet would go in after that. */
+	hidden(): void {
+		this.left();
+		if (this.on && screenView.waitsFor(this.#input!.agent)) this.pause();
+	}
+
 	#takeHeld(): KeyInput[] {
 		clearTimeout(this.#chosen);
 		this.#chosen = undefined;

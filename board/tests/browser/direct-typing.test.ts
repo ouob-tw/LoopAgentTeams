@@ -244,6 +244,14 @@ const UNCHOSEN: Record<string, () => Promise<unknown>> = {
 		tab.eval(`document.querySelector('.direct-box').addEventListener('compositionend', () => queueMicrotask(() => {
 			Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
 			document.dispatchEvent(new Event('visibilitychange'));
+		}))`).then(commit),
+	// Seen again before what was held is sent: only being told that it was hidden says so.
+	'the page hidden right after, and seen again at once,': () =>
+		tab.eval(`document.querySelector('.direct-box').addEventListener('compositionend', () => queueMicrotask(() => {
+			for (const hidden of [true, false]) {
+				Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+				document.dispatchEvent(new Event('visibilitychange'));
+			}
 		}))`).then(commit)
 };
 for (const [way, end] of Object.entries(UNCHOSEN)) {
@@ -1034,6 +1042,83 @@ test('a Backspace and text whose request takes more than a second to reach the b
 	expect(await isOn()).toBe(true);
 	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
 	expect(await tab.eval(`window.fields`)).toEqual(Array(2).fill(['keys', 'recovery', 'session', 'stopAfterMs']));
+}, TEST_MS);
+
+test('hidden while a request is under way: what waits behind it comes back, its keys named, and never goes; what is under way does', async () => {
+	await visit();
+	await turnOn();
+	await tab.eval(`window.holding = true`);
+	await insert('a');
+	await expectCalls([text('a')]);
+	await insert('b');
+	await enter();
+	await showKeys();
+	await panelKey('Esc');
+	// Last, and hidden at once: well before its own 0.6 s, or the 3 s of the others.
+	await backspace();
+	await hide(true);
+	await drawn();
+	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(true);
+	expect(await value()).toBe('b');
+	for (const key of ['Enter', 'Backspace', 'Esc']) expect(await noteText()).toContain(key);
+	expect(await noteText()).not.toContain('太久沒有回應');
+	await hide(false);
+	await tab.eval(`window.release()`);
+	await expectCalls([text('a')]);
+	expect(await value()).toBe('b');
+}, TEST_MS);
+
+test('hidden with nothing waiting, it goes on, also with a request under way; a panel key alone that waits comes back', async () => {
+	await visit();
+	await turnOn();
+	await hide(true);
+	await hide(false);
+	expect(await isOn()).toBe(true);
+	await tab.eval(`window.holding = true`);
+	await insert('a');
+	await expectCalls([text('a')]);
+	await hide(true);
+	await hide(false);
+	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
+	await tab.eval(`window.release()`);
+	await sleep(300);
+	await insert('b');
+	await expectCalls([text('a'), text('b')]);
+	await sleep(300);
+	await tab.eval(`window.holding = true`);
+	await insert('c');
+	await expectCalls([text('a'), text('b'), text('c')]);
+	await showKeys();
+	await panelKey('Esc');
+	await hide(true);
+	await drawn();
+	// Not by the 3 s of what is under way.
+	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(true);
+	expect(await noteText()).toContain('Esc');
+	expect(await noteText()).not.toContain('太久沒有回應');
+	expect(await value()).toBe('');
+	await hide(false);
+	await tab.eval(`window.release()`);
+	await expectCalls([text('a'), text('b'), text('c')]);
+}, TEST_MS);
+
+test('hidden once it has paused, a key pressed on the panel since then still goes in', async () => {
+	await visit();
+	await turnOn();
+	await tab.eval(`window.holding = true`);
+	await insert('a');
+	await expectCalls([text('a')]);
+	await insert('b');
+	await tab.until(`document.querySelector('.direct-note').innerText.includes('太久沒有回應')`, 'the stall');
+	await showKeys();
+	await panelKey('Enter');
+	const note = await noteText();
+	await hide(true);
+	await hide(false);
+	expect(await noteText()).toBe(note);
+	await tab.eval(`window.release()`);
+	await expectCalls([text('a'), pressed('enter')]);
+	expect(await value()).toBe('b');
 }, TEST_MS);
 
 test('nothing asks the board for its clock, when it is turned on or the page is seen again', async () => {
