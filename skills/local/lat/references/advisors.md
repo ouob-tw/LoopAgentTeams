@@ -1,10 +1,10 @@
 # 參謀
 
-每個 LAT 主控配兩位參謀（一位 Claude、一位 Codex）。主控要對使用者發出 `DECIDE:` 或 `HELP:` 前，先交給兩位參謀各自判斷：在既有授權內可以定案的事由參謀定案、主控照辦；確實超出授權或只有使用者能提供的事，才照 SKILL.md「使用者待決事項」問使用者。參謀不能放寬授權。
+每個 LAT 主控配兩位參謀（一位 Claude、一位 Codex）。主控要對使用者發出 `DECIDE:` 前，先交給兩位參謀各自判斷：在既有授權內可以定案的事由參謀定案、主控照辦；確實超出授權或只有使用者能提供的事，才照 SKILL.md「使用者待決事項」問使用者。參謀不能放寬授權。
 
 ## 適用範圍
 
-- 主控準備對使用者發出的 DECIDE 與 HELP 都先諮詢參謀。
+- 主控準備對使用者發出的 DECIDE（含求助題）都先諮詢參謀。
 - 以下例外直接問使用者，不諮詢；待決紀錄照常狀態 `pending`，並寫參謀行 `- advisor: exempt <類別>`：
 
   | 類別 | 適用 |
@@ -35,7 +35,7 @@
 
 - 無人模式另有三種代決狀態 `proxy-confirmed`、`assumed`、`prototype-decided`（參謀行 `- advisor: proxy <範圍>`），格式與檢查見 [代決與提問](unattended.md#代決與提問)；改版前寫的 `parked`（擱置）紀錄照舊可讀，不再新寫。
 - 參謀行讀法比照狀態行：取第一行以 `- advisor:` 開頭的行，鍵名與值都不分大小寫；第一個字決定結論，`exempt`、`late` 的第二個字決定類別或結論，其後可接註記。同家降級時在結論後加 `same-family-degraded`，例如 `- advisor: needs-human same-family-degraded`。依據行同樣只取第一行，值去除前後空白後比對原文。
-- 結束回合的 DECIDE／HELP 檢查要求每個寫出的題號都有 `needs-human`、`exempt <spec-confirmation｜ticket-confirmation｜requirement-discussion｜account-quota｜preauth-ask｜user-account｜prior-promise｜must-ask>` 或 `late <needs-human｜resolved｜self-check>` 參謀行；缺少或寫錯就攔下，補做順序見 [主控恢復程序](recovery.md) 的「回合結束檢查」。`exempt preauth-ask` 另依當下設定重跑 `check` 核對上表條件，不符就逐題攔下；設定讀不出等 `check` 無法判斷的原因（類別 `error`）只警告。`exempt prior-promise`、`exempt must-ask` 另核對依據行，不符就逐題攔下，只有全域設定讀不出時才警告；`question ask` 也做同樣的核對，不符就拒絕寫題。求助題另須有 `- tried:` 行，規則見 [主控恢復程序](recovery.md) 的「回合結束檢查」。
+- 結束回合的 DECIDE 檢查要求每個寫出的題號都有 `needs-human`、`exempt <spec-confirmation｜ticket-confirmation｜requirement-discussion｜account-quota｜preauth-ask｜user-account｜prior-promise｜must-ask>` 或 `late <needs-human｜resolved｜self-check>` 參謀行；缺少或寫錯就攔下，補做順序見 [主控恢復程序](recovery.md) 的「回合結束檢查」。`exempt preauth-ask` 另依當下設定重跑 `check` 核對上表條件，不符就逐題攔下；設定讀不出等 `check` 無法判斷的原因（類別 `error`）只警告。`exempt prior-promise`、`exempt must-ask` 另核對依據行，不符就逐題攔下，只有全域設定讀不出時才警告；`question ask` 也做同樣的核對，不符就拒絕寫題。求助題另須有 `- tried:` 行，規則見 [主控恢復程序](recovery.md) 的「回合結束檢查」。
 
 `## 參謀意見` 每位參謀一行：`<HCOM 名稱>（<client> <模型>）：<結論>；<理由與引用>`；再議時另起一行寫第二輪。`advisor-resolved` 紀錄另寫 `- authority:` 行，列出引用的授權來源。
 
@@ -74,32 +74,32 @@
 - **`resolved`（定案）**：選某個選項或明確做法，並引用授權來源：已確認 Spec 的具體段落，或含真人答覆證據的待決紀錄 ID 與版本，或預先授權設定（實驗，見 [預先授權](preauth.md)）。引用不到就不能定案，只能判 `needs-human`。
   預先授權的 `- authority:` 寫 `預先授權 <層>：<段落>`，內容是 `show` 印出的設定。全域設定的 `[advisor]` 段取代使用者私人全域說明檔裡的參謀擴權實驗文字作為授權來源：`may_settle` 列參謀可定案的範圍，`must_ask` 列仍要問的範圍；引用時寫明為何屬於可定案範圍。專案層的 `[advisor]` 不生效，不能引用。動作段（如 `[actions.merge]`）只在 `check` 結果為 `allow` 時才能引用。只關於外觀的選擇題，`check --action appearance` 為 `allow` 時可以定案，`- authority:` 寫它印的那行，並把結果網址交主控附進下一次回報，見 [外觀修改](preauth.md#外觀修改)。
 - **`needs-human`（需要真人）**：寫明超出授權之處，或為何只有使用者能提供。花錢、動帳號額度、刪使用者資料一律屬此；改需求、擴大範圍（含改驗收、開新票）也屬此，除非落在全域預先授權 `[advisor]` 段的 `may_settle` 內且不屬 `must_ask`，這時可以定案。這與動作查詢是兩回事：`check --action change-acceptance`、`check --action new-ticket` 仍一律回 `ask`，也不能寫成動作設定。
-- **`self-check`（可以自己查，主要針對 HELP）**：寫明去哪裡查。求助題核對 `- tried:` 行：主控用手上的遠端能力做得到卻沒試，就回這個結論。
+- **`self-check`（可以自己查，主要針對求助題）**：寫明去哪裡查。求助題核對 `- tried:` 行：主控用手上的遠端能力做得到卻沒試，就回這個結論。
 
 ## 意見合併
 
 | 兩位結論 | 處理 |
 |---|---|
 | 都 `resolved` 同一做法 | 狀態改 `advisor-resolved`，參謀行 `- advisor: resolved`，寫 `- authority:` 與兩位意見，主控照辦。 |
-| 都 `needs-human` | 狀態改 `pending`，參謀行 `- advisor: needs-human`，附兩位意見，依「使用者待決事項」寫面板、發 DECIDE／HELP。 |
+| 都 `needs-human` | 狀態改 `pending`，參謀行 `- advisor: needs-human`，附兩位意見，依「使用者待決事項」寫面板、發 DECIDE。 |
 | 都 `self-check` | 主控查證。查到 → 狀態改 `advisor-resolved`，參謀行 `- advisor: self-check`，寫明「自行查證」、查到的內容與位置；查不到 → 在紀錄寫明查證過程，再諮詢一次，參謀不能再回同一處 `self-check`。 |
 | 不一致（含都 `resolved` 但選項不同） | 把另一位的完整理由轉給對方，再議一輪。仍不一致 → 視為需要真人，參謀行 `- advisor: needs-human`，附雙方說法交給使用者。 |
 
 ### 無人授權有效時
 
 - 例外類別：`ticket-confirmation` 在授權勾選短流程票代確認時照常諮詢、可代確認；其他類別照人工模式直接發題問使用者，見 [代決與提問](unattended.md#代決與提問)。
-- 合併依該段的表：兩位都 `agree` 同一種代決才寫代決紀錄，`## 參謀意見` 每位一行 `<名稱>（<client> <模型>）：agree；<理由>`；任一位 `disagree`、再議一輪仍不一致，或結論是 `needs-human`，都照上表寫成 `pending` 待決題、發 DECIDE／HELP，只停住相依的工作。
+- 合併依該段的表：兩位都 `agree` 同一種代決才寫代決紀錄，`## 參謀意見` 每位一行 `<名稱>（<client> <模型>）：agree；<理由>`；任一位 `disagree`、再議一輪仍不一致，或結論是 `needs-human`，都照上表寫成 `pending` 待決題、發 DECIDE，只停住相依的工作。
 - 參謀不能放寬授權：代決只在授權勾選的範圍內，參謀不自行擴充固定清單。
 
 ## 與真人授權的關係
 
 - 參謀定案不是真人核准，而是「這件事已在既有真人授權內」的判斷；`advisor-resolved` 的效力完全來自它引用的授權來源。
 - 主控與執行 Agent 的「雙方核對」：引用的是已確認 Spec 段落，或確有真人答覆證據的待決紀錄，或引用預先授權（`預先授權 <層>：<段落>` 並寫明可定案理由），就視為既有授權內，可以放行。引用缺失、引用的紀錄沒有真人答覆，或該事項先前已是送交真人的 `pending`，都停止相依工作並回報。
-- `advising` 只用於還沒問過使用者的事。已寫進面板，或已用 DECIDE／HELP 問過使用者的 `pending` 事項，只有真人答覆能解除；參謀意見不能把它改成 `advisor-resolved` 或其他狀態。例外是求助題由主控自行查證完成，依 [待答問題面板](question-panel.md#求助題結案) 結案。
+- `advising` 只用於還沒問過使用者的事。已寫進面板，或已用 DECIDE 問過使用者的 `pending` 事項，只有真人答覆能解除；參謀意見不能把它改成 `advisor-resolved` 或其他狀態。例外是求助題由主控自行查證完成，依 [待答問題面板](question-panel.md#求助題結案) 結案。
 
 ### 補做諮詢
 
-主控漏了參謀就先寫面板或發出 DECIDE／HELP（例如被回合結束檢查攔下）時，仍須補做諮詢，但題目維持 `pending`，參謀行寫 `- advisor: late <結論>`：
+主控漏了參謀就先寫面板或發出 DECIDE（例如被回合結束檢查攔下）時，仍須補做諮詢，但題目維持 `pending`，參謀行寫 `- advisor: late <結論>`：
 
 - `late needs-human`：照常重列題目。
 - `late resolved`／`late self-check`：題目不撤回；重列時在 `➡️` 行附參謀的建議做法與引用的授權來源，讓使用者可以直接採納，仍以真人答覆為準。
