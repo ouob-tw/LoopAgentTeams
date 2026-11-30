@@ -509,7 +509,8 @@ test('a form of hcom\'s own part that a newer hcom changed is refused before any
 		expect(body.reason).toContain(`hcom r ${SESSION}`);
 		// What to write down while it still runs, what may be missing, and to see it gone before the resume.
 		expect(body.reason).toContain(`herdr pane process-info --pane ${PANE} `);
-		expect(body.reason).toContain('可能找不回全部');
+		expect(body.reason).toContain('有一項找不齊就不要結束它');
+		expect(body.reason!.indexOf('/exit')).toBeGreaterThan(body.reason!.indexOf('不要結束它'));
 		expect(body.reason!.indexOf(`ps -p ${running.client} `)).toBeGreaterThan(body.reason!.indexOf('/exit'));
 		// Without `--go`, hcom only previews a resume with arguments.
 		expect(body.reason!.indexOf(`hcom r ${SESSION} --go`)).toBeGreaterThan(body.reason!.indexOf(`ps -p ${running.client} `));

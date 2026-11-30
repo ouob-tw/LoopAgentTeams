@@ -419,13 +419,15 @@ async function endThenResume(board: Board, controller: SwitchTarget, switchId: s
 }
 
 /** How the user switches it without the board. The board's own resume would lose its launch
- *  arguments, as hcom has none: only the running client still shows them, but for a `--settings`
- *  hcom took into its own file. `hcom r` with arguments only previews without `--go`. */
+ *  arguments, as hcom has none: only the running client still shows them, so one whose arguments
+ *  cannot all be found is left running. A Claude's own `--settings` is in the file hcom merged it
+ *  into, which its command line names. `hcom r` with arguments only previews without `--go`. */
 function byHand(id: string, open: boolean, seen?: { pane: string; pids: number[] }): string {
 	const gone = seen ? `用 ps -p ${seen.pids.join(',')} 確認它已經結束` : '確認它的程序已經結束';
+	const giveUp = open ? '，按「放棄切換」' : '';
 	return (
-		`請到 Herdr 找到它的窗格，趁它還在執行，先用 herdr pane process-info --pane ${seen?.pane ?? '<窗格編號>'} 記下啟動參數（hcom 加的不用；可能找不回全部，例如原本的 --settings），` +
-		`再在它的輸入框輸入 /exit，${gone}、也沒有別的窗格在跑這段對話，才在那個窗格執行 hcom r ${id} --go，後面加上那些參數和要換的設定${open ? '，再按「放棄切換」' : ''}`
+		`請到 Herdr 找到它的窗格，趁它還在執行，用 herdr pane process-info --pane ${seen?.pane ?? '<窗格編號>'} 找齊它自己的啟動參數（hcom 加的不用；Claude 自己的 --settings 併在命令列上 --settings 指的檔案裡）；有一項找不齊就不要結束它${giveUp}。` +
+		`找齊了才在它的輸入框輸入 /exit，${gone}、也沒有別的窗格在跑這段對話，再在那個窗格執行 hcom r ${id} --go，後面加上那些參數（每個值都用引號包好）和要換的設定${giveUp}`
 	);
 }
 
