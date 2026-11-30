@@ -26,7 +26,6 @@ export interface Step {
 	box: string | null;
 }
 
-
 const BACKSPACE = /^delete(?:Content|Word|SoftLine|HardLine)Backward$/;
 const isNewline = (event: BoxEvent) => /^insert(?:LineBreak|Paragraph)$/.test(event.inputType ?? '') || (event.inputType === 'insertText' && event.data === '\n');
 /** Control characters a paste may carry, which a terminal would take as commands; not tab or newline. */
@@ -63,6 +62,38 @@ export function unsentOf(inputs: KeyInput[], typed: (input: KeyInput) => boolean
 		else unsent.keys.push(keyKind(input) === TEXT_KIND ? { key: input.text } : input);
 	}
 	return unsent;
+}
+
+/** What was not sent of one round of 直打 (from when it was turned on to when it ended), begun at `since`. */
+export interface Round extends Unsent {
+	since: number;
+}
+
+/** Inputs in order, by the round each was typed in: the last begun by then. A press, which was not
+ *  typed, goes with the input before it. */
+export function byRound(inputs: KeyInput[], begun: readonly number[], typedAt: (input: KeyInput) => number | undefined): { since: number; inputs: KeyInput[] }[] {
+	const rounds: { since: number; inputs: KeyInput[] }[] = [];
+	for (const input of inputs) {
+		const at = typedAt(input);
+		const since = at === undefined ? rounds.at(-1)?.since : begun.findLast((start) => start <= at);
+		const round = rounds.at(-1);
+		if (round && (since === undefined || since === round.since)) round.inputs.push(input);
+		else rounds.push({ since: since ?? begun.at(-1) ?? -Infinity, inputs: [input] });
+	}
+	return rounds;
+}
+
+/** Put what was not sent into its round, `before` or `after` what that holds, the rounds in the order begun. */
+export function addToRound(rounds: readonly Round[], since: number, { text, keys }: Unsent, place: 'before' | 'after'): Round[] {
+	const own = rounds.find((round) => round.since === since) ?? { since, text: '', keys: [] };
+	const [first, second] = place === 'before' ? [{ text, keys }, own] : [own, { text, keys }];
+	const joined = { since, text: first.text + second.text, keys: [...first.keys, ...second.keys] };
+	return [...rounds.filter((round) => round.since !== since), joined].sort((a, b) => a.since - b.since);
+}
+
+/** All rounds as one, each one's text on a line of its own. */
+export function wholeOf(rounds: readonly Round[]): Unsent {
+	return { text: rounds.map(({ text }) => text).filter(Boolean).join('\n'), keys: rounds.flatMap(({ keys }) => keys) };
 }
 
 export class DirectInput {

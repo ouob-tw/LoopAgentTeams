@@ -545,6 +545,95 @@ test('added while the key panel shows, the box comes back with the text and the 
 	await expectCalls([]);
 }, TEST_MS);
 
+test('what comes back late goes to its own round, before what that round has, with a line break between rounds; nothing is doubled', async () => {
+	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+	const on = async () => {
+		await tab.until(`!document.querySelector('.direct-switch').disabled`, 'the switch');
+		await turnOn();
+	};
+	const fail = () => tab.eval(`(() => { const answer = window.answer; window.answer = null; answer(); })()`);
+	const sending = () => tab.until(`!!window.answer`, 'the request');
+	await on();
+	await insert('x');
+	await sending();
+	await fail();
+	await paused();
+	await toggle();
+	await areaWith('x');
+	// The next round, off with one under way, which fails only now.
+	await on();
+	await insert('a');
+	await sending();
+	await insert('b');
+	await toggle();
+	await areaWith('x\nb');
+	await fail();
+	await areaWith('x\nab');
+	// Again, but it fails with another round on, which has text behind it.
+	await on();
+	await enter();
+	await sending();
+	await insert('d');
+	await toggle();
+	await areaWith('x\nab\nd');
+	await on();
+	await insert('e');
+	await fail();
+	await paused();
+	expect(await value()).toBe('e');
+	await toggle();
+	await areaWith('x\nab\nd\ne');
+	expect((await area())!.keys).toContain('Enter');
+	await on();
+	await insert('f');
+	await sending();
+	await insert('g');
+	await toggle();
+	await areaWith('x\nab\nd\ne\ng');
+	await on();
+	await insert('h');
+	await fail();
+	await paused();
+	expect(await value()).toBe('h');
+	await toggle();
+	await areaWith('x\nab\nd\ne\nfg\nh');
+	await expectCalls([]);
+}, TEST_MS);
+
+test("each agent's unsent text can be reached, and the page's own stays while another's is open", async () => {
+	const ids = ['s-plain', 's-other', 's-gone-1', 's-gone-2'];
+	await visit({ scripts: [`if (!sessionStorage.getItem('test-written')) {
+		sessionStorage.setItem('test-written', '1');
+		sessionStorage.setItem('lat-board:direct-unsent', JSON.stringify({ at: Date.now(), kept: Object.fromEntries(` + JSON.stringify(ids) + `.map((id) => [id, { text: 'text of ' + id, keys: [] }])) }));
+	}`] });
+	await areaWith('text of s-plain');
+	const shown = () => tab.eval<string[]>(`[...document.querySelectorAll('.kept section .text')].map((one) => one.textContent)`);
+	const lines = () => tab.eval<string[]>(`[...document.querySelectorAll('.kept .elsewhere')].map((one) => one.tagName)`);
+	expect(await lines()).toEqual(['A', 'BUTTON', 'BUTTON']);
+	const at = await switchAt();
+	// One that is open has no line, and the next takes its place.
+	for (const [line, text] of [[1, 'text of s-gone-1'], [1, 'text of s-gone-2']] as const) {
+		await tab.eval(`document.querySelectorAll('.kept .elsewhere')[${line}].click()`);
+		await tab.until(`[...document.querySelectorAll('.kept section .text')].some((one) => one.textContent === ${JSON.stringify(text)})`, text);
+		expect((await shown()).sort()).toEqual([text, 'text of s-plain']);
+		expect(await lines()).toEqual(['A', 'BUTTON']);
+		expect(await switchAt()).toEqual(at);
+	}
+	// Each has its own buttons, and a name that says whose it is.
+	expect(await tab.eval(`[...document.querySelectorAll('.kept section')].map((part) => [document.getElementById(part.getAttribute('aria-labelledby')).closest('section') === part, part.querySelectorAll('button.discard').length])`)).toEqual([[true, 1], [true, 1]]);
+	await settled();
+	await tab.eval(`[...document.querySelectorAll('.kept section')].find((part) => part.innerText.includes('s-gone-2')).querySelector('button.discard').click()`);
+	await tab.until(`document.querySelectorAll('.kept section').length === 1`, 'one left');
+	expect(await shown()).toEqual(['text of s-plain']);
+	expect(await lines()).toEqual(['A', 'BUTTON']);
+	await tab.eval(`document.querySelector('.kept a.elsewhere').click()`);
+	await tab.until(`location.search.includes('s-other')`, 'its page');
+	await areaWith('text of s-other');
+	expect(await shown()).toEqual(['text of s-other']);
+	expect(await lines()).toEqual(['A', 'BUTTON']);
+	await expectCalls([]);
+}, TEST_MS);
+
 test('unsent text stays while 直打 is on again and types nothing; 丟掉 does nothing just after the area appeared, then ends it', async () => {
 	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
 	await turnOn();

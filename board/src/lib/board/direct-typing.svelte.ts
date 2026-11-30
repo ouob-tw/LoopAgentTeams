@@ -3,7 +3,7 @@
 // sender, and only while the agent it was typed for is the one shown.
 import { reloadingForLogin } from './api.ts';
 import { holdsUnsent } from './build-update.ts';
-import { DirectInput, unsentOf, type BoxEvent, type Unsent } from './direct-typing.ts';
+import { addToRound, byRound, DirectInput, unsentOf, wholeOf, type BoxEvent, type Round, type Unsent } from './direct-typing.ts';
 import { saveUnsent, takeUnsent } from './direct-unsent.ts';
 import { holdsLoose } from './link-open.ts';
 import { screenView } from './screen-view.svelte.ts';
@@ -31,6 +31,10 @@ class DirectTyping {
 	names = $state<Record<string, string>>({});
 	/** On, for the agent whose 終端分頁 this phone shows now. */
 	readonly on = $derived(this.agentId !== null && this.agentId === screenView.agentId && screenView.phone);
+	/** What `kept` is made of. */
+	#rounds: Record<string, Round[]> = {};
+	/** When each round began, by agent, by the page's clock; the last one's is also the one that is on. */
+	#begun: Record<string, number[]> = {};
 	#input: DirectInput | null = null;
 	#box: HTMLTextAreaElement | null = null;
 	/** What a composition just ended with and what was typed since, in order, until `CHOSEN_MS` are over. */
@@ -65,6 +69,7 @@ class DirectTyping {
 		if (screenView.agentId === null || !screenView.phone || screenView.blocked !== null) return;
 		this.agentId = screenView.agentId;
 		this.#input = new DirectInput(this.agentId);
+		(this.#begun[this.agentId] ??= []).push(performance.now());
 		void screenView.askClock();
 	}
 
@@ -81,7 +86,7 @@ class DirectTyping {
 		if (!input) return;
 		// Nothing goes on being sent afterwards, a press either, but what a request already carries.
 		const rest = [unsentOf(screenView.withdraw(input.agent), isTyped), unsentOf(this.#takeHeld()), { text: input.unsent, keys }];
-		this.#keep(input.agent, { text: rest.map(({ text }) => text).join(''), keys: rest.flatMap((one) => one.keys) }, 'after');
+		this.#keep(input.agent, { text: rest.map(({ text }) => text).join(''), keys: rest.flatMap((one) => one.keys) }, 'after', this.#latest(input.agent));
 	}
 
 	/** The page goes: written down only when it is for the login screen. */
@@ -92,7 +97,7 @@ class DirectTyping {
 
 	/** The page has started: what was written down before the login screen, once. */
 	restore(): void {
-		for (const [agentId, unsent] of Object.entries(takeUnsent(testDevice.view !== null))) this.#keep(agentId, unsent, 'before');
+		for (const [agentId, unsent] of Object.entries(takeUnsent(testDevice.view !== null))) this.#keep(agentId, unsent, 'before', -Infinity);
 	}
 
 	pause(): void {
@@ -102,6 +107,7 @@ class DirectTyping {
 	/** The user put what was kept for this agent into the box, or wants it gone. */
 	drop(agentId: string): void {
 		delete this.kept[agentId];
+		delete this.#rounds[agentId];
 		delete this.names[agentId];
 	}
 
@@ -155,14 +161,26 @@ class DirectTyping {
 		if (refused >= 0) this.#pause(unsentOf(held.slice(refused)), 'before');
 	}
 
-	/** A request to `agentId` failed: its own 直打 pauses, and gets back what certainly was not sent. */
+	/** When the agent's latest round began. */
+	#latest(agentId: string): number {
+		return this.#begun[agentId]?.at(-1) ?? -Infinity;
+	}
+
+	/** A request to `agentId` failed: its own 直打 pauses, and gets back what certainly was not sent
+	 *  of what was typed since it was turned on; the rest is kept, with its own round. */
 	#failed(agentId: string, inputs: KeyInput[]): void {
 		// Presses alone are the 按鍵面板's or the computer's own, and its notice says enough.
 		if (this.#input?.agent !== agentId && !inputs.some(isTyped)) return;
-		const unsent = unsentOf(inputs, isTyped);
-		// Typed before whatever the box, or what is kept, holds by now.
-		if (this.#input?.agent === agentId) this.#pause(unsent, 'before');
-		else this.#keep(agentId, unsent, 'before');
+		const on = this.#input?.agent === agentId ? this.#latest(agentId) : null;
+		let own: Unsent = { text: '', keys: [] };
+		// One request is under way at a time, and none once its round has ended: each round's was
+		// typed before whatever the box, or what is kept of that round, holds by now.
+		for (const round of byRound(inputs, this.#begun[agentId] ?? [], (input) => screenView.typed.get(input))) {
+			const unsent = unsentOf(round.inputs, isTyped);
+			if (round.since === on) own = unsent;
+			else this.#keep(agentId, unsent, 'before', round.since);
+		}
+		if (on !== null) this.#pause(own, 'before');
 	}
 
 	#pause(unsent: Unsent, place: 'before' | 'after'): void {
@@ -178,11 +196,10 @@ class DirectTyping {
 		this.paused = true;
 	}
 
-	#keep(agentId: string, unsent: Unsent, place: 'before' | 'after'): void {
+	#keep(agentId: string, unsent: Unsent, place: 'before' | 'after', since: number): void {
 		if (!unsent.text && !unsent.keys.length) return;
-		const old = this.kept[agentId] ?? { text: '', keys: [] };
-		const [first, second] = place === 'before' ? [unsent, old] : [old, unsent];
-		this.kept[agentId] = { text: first.text + second.text, keys: [...first.keys, ...second.keys] };
+		this.#rounds[agentId] = addToRound(this.#rounds[agentId] ?? [], since, unsent, place);
+		this.kept[agentId] = wholeOf(this.#rounds[agentId]);
 	}
 
 	/** At once: the next event must find the box as `DirectInput` has it. The cursor stays by the

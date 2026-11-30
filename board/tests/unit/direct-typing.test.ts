@@ -2,7 +2,7 @@
 // recorded for #784: nearly every key is 229, a chosen Zhuyin character is a plain `insertText`
 // with no composition events, and a Backspace in the empty box is a `beforeinput` alone.
 import { expect, test } from 'bun:test';
-import { DirectInput, unsentOf, type BoxEvent, type Operation } from '../../src/lib/board/direct-typing.ts';
+import { addToRound, byRound, DirectInput, unsentOf, wholeOf, type BoxEvent, type Operation, type Round } from '../../src/lib/board/direct-typing.ts';
 import { countKeys, countsText, MAX_TEXT, SHIFT_ENTER, type KeyInput } from '../../src/lib/board/screen.ts';
 
 /** A box as the browser keeps it, its events fed to the handling. */
@@ -176,4 +176,34 @@ test('a long paste is cut to what the server takes, no character in two, and wit
 	const text = `${'a'.repeat(MAX_TEXT - 1)}😀b`;
 	insert(`\x1b${text}`, 'insertFromPaste');
 	expect(typed()).toEqual([{ text: 'a'.repeat(MAX_TEXT - 1) }, { text: '😀b' }]);
+});
+
+test('what comes back is told apart by the round it was typed in; a press goes with what is before it', () => {
+	const typed = new Map<KeyInput, number>();
+	const at = (input: KeyInput, time: number) => (typed.set(input, time), input);
+	const [a, b, c]: KeyInput[] = [{ text: 'a' }, { text: 'b' }, { key: 'enter' }];
+	const pressed: KeyInput = { key: 'up' };
+	at(a, 150), at(b, 200), at(c, 450);
+	const rounds = (inputs: KeyInput[], begun: number[]) => byRound(inputs, begun, (input) => typed.get(input));
+	expect(rounds([a, pressed, b, c, pressed], [100, 300])).toEqual([{ since: 100, inputs: [a, pressed, b] }, { since: 300, inputs: [c, pressed] }]);
+	// At the very moment it began; a press alone is the latest round's.
+	expect(rounds([b], [100, 200])).toEqual([{ since: 200, inputs: [b] }]);
+	expect(rounds([pressed], [100, 300])).toEqual([{ since: 300, inputs: [pressed] }]);
+	expect(rounds([pressed], [])).toEqual([{ since: -Infinity, inputs: [pressed] }]);
+	expect(rounds([], [100])).toEqual([]);
+});
+
+test('rounds are in the order they began, whenever their text comes back, each on a line of its own, and nothing is doubled', () => {
+	let rounds: Round[] = [];
+	const add = (since: number, text: string, place: 'before' | 'after', keys: KeyInput[] = []) => (rounds = addToRound(rounds, since, { text, keys }, place));
+	add(300, 'd', 'after');
+	add(100, 'b', 'after', [{ key: 'enter' }]);
+	add(200, '', 'after', [{ key: 'backspace' }]);
+	expect(wholeOf(rounds)).toEqual({ text: 'b\nd', keys: [{ key: 'enter' }, { key: 'backspace' }] });
+	add(100, 'a', 'before', [{ key: 'up' }]);
+	add(300, 'e', 'after');
+	add(-Infinity, 'before the reload', 'before');
+	expect(wholeOf(rounds)).toEqual({ text: 'before the reload\nab\nde', keys: [{ key: 'up' }, { key: 'enter' }, { key: 'backspace' }] });
+	expect(rounds).toHaveLength(4);
+	expect(wholeOf([])).toEqual({ text: '', keys: [] });
 });
