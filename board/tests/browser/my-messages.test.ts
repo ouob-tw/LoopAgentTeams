@@ -154,7 +154,7 @@ const WATCH = `(() => {
 	addEventListener('click', () => window.__clicks++, true);
 	addEventListener('contextmenu', (event) => { if (!event.defaultPrevented) window.__menus++; });
 })()`;
-/** The copy buttons away: the browser gives a touch near one to it before the bar, and these presses are on text. */
+/** The copy buttons away: the browser gives a touch outside the area near one to it before the bar, and these presses are on text. */
 const HIDE_COPY = `document.head.append(Object.assign(document.createElement('style'), { textContent: '.copy { visibility: hidden }' }))`;
 /** The list closed with Escape, or opened with the keyboard, whatever a press left it as. */
 async function setOpen(open: boolean) {
@@ -604,7 +604,7 @@ test.skipIf(!CHROME)('360px: a press just left of the old 22px that the browser 
 		}
 	}
 	// No style of the bar depends on :hover, which a touch can leave on.
-	expect(await tab.eval(`[...document.styleSheets].flatMap((sheet) => [...sheet.cssRules]).filter((rule) => rule.selectorText?.split(',').some((one) => one.includes(':hover') && document.querySelector('${BAR}').matches(one.replaceAll(':hover', '').replace(/::?(before|after)/g, '').trim() || 'none'))).map((rule) => rule.selectorText)`)).toEqual([]);
+	expect(await tab.eval(`[...document.styleSheets].flatMap(function all(from) { return [...from.cssRules].flatMap((rule) => [rule, ...(rule.cssRules ? all(rule) : [])]); }).filter((rule) => rule.selectorText?.split(',').some((one) => one.includes(':hover') && document.querySelector('${BAR}').matches(one.replaceAll(':hover', '').replace(/::?(before|after)/g, '').trim() || 'none'))).map((rule) => rule.selectorText)`)).toEqual([]);
 	expect({ given, highlight: await tab.eval(`getComputedStyle(document.querySelector('${BAR}')).webkitTapHighlightColor`) }).toEqual({
 		given: [8, 12, 20].flatMap((radius) => [24, 27, 30].map((inset) => ({ radius, inset, onBar: true, open: true }))),
 		highlight: 'rgba(0, 0, 0, 0)'
@@ -738,7 +738,7 @@ test.skipIf(!CHROME)('1280px: a pen without touch events toggles the list once a
 // had its strip; at 820px a strip nearer the edge also won touches outside the area. (Run once on all nine of
 // 360, 390 and 820px with these sizes, 2026-11-30; these five stay, each takes half a minute.)
 for (const [width, scale, font] of [[360, 100, 0], [360, 150, 0], [390, 150, 24], [820, 100, 24], [820, 150, 0]] as const) {
-	test.skipIf(!CHROME)(`${width}px, touch, overall size ${scale}%, smallest text ${font || 'usual'}: with a copy button level with the bar, every press in the area opens the list`, async () => {
+	test.skipIf(!CHROME)(`${width}px, touch, overall size ${scale}%, smallest text ${font || 'usual'}: with a copy button level with the bar, every press in the area opens the list, and the strip changes none outside it`, async () => {
 		await visit(width, undefined, 800, [], true);
 		await tab.eval(`localStorage.setItem('lat-board-scale', '${scale}'); ${font ? `localStorage.setItem('lat-board-min-font', '${font}')` : ''}`);
 		await tab.reload();
@@ -1113,6 +1113,10 @@ test.skipIf(!CHROME)('1280px: only the long bar brings up the list, and with no 
 	expect(bar.bottom - bar.top).toBeGreaterThan((bar.right - bar.left) * 2);
 	expect(Math.abs(bar.y - 400)).toBeLessThanOrEqual(1);
 	expect(await tab.eval(`getComputedStyle(document.querySelector('${BAR}')).display !== 'none'`)).toBe(true);
+	// The strip for touches (#789) is not there for a mouse: just right of the 12px bar is not the bar.
+	expect(bar.right - bar.left).toBe(12);
+	expect(await tab.eval(`document.elementFromPoint(${bar.right} + 0.5, ${bar.y})?.closest('${BAR}') ?? null`)).toBeNull();
+	expect(await tab.eval(`getComputedStyle(document.querySelector('${BAR}'), '::before').content`)).toBe('none');
 	// The whole right edge, bar's height excepted, and just above and below the bar: nothing.
 	for (const y of [5, 100, 300, bar.top - 3, bar.bottom + 3, 700, 795]) {
 		await mouse(1279, y);

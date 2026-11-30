@@ -483,17 +483,6 @@
 		border-radius: 6px 0 0 6px;
 		background-color: var(--surface);
 	}
-	/* Nothing to see: the browser gives a wide touch to what it covers best of what is under it, each box on its
-	   own. Without this narrow strip near the bar's left edge, a copy button there could win a touch whose centre
-	   is in the 40px area. Nearer the edge it would also win touches outside the area, farther in it would
-	   miss some inside (both measured, in the test with a copy button level with the bar). Not an element: that
-	   would have touches of its own (see fingerDown). */
-	.bar::before {
-		content: '';
-		position: absolute;
-		inset: 0 auto 0 9px;
-		width: 4px;
-	}
 	/* One dot per message, centred on the handle. */
 	.dots {
 		pointer-events: none;
@@ -518,6 +507,17 @@
 	@media (pointer: coarse) {
 		.bar {
 			--bar-w: 40px;
+		}
+		/* Nothing to see: the browser gives a wide touch to what it covers best of what is under it, each box on
+		   its own. Without this narrow strip near the bar's left edge, a copy button there could win a touch whose
+		   centre is in the 40px area. Nearer the edge it would also win touches outside the area, farther in it
+		   would miss some inside (both measured, in the test with a copy button level with the bar). Not an
+		   element: that would have touches of its own (see fingerDown). */
+		.bar::before {
+			content: '';
+			position: absolute;
+			inset: 0 auto 0 9px;
+			width: 4px;
 		}
 	}
 	/* Flush right beside the bar's handle, as tall as its rows need and no taller than the window, lined up
