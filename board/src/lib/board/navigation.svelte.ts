@@ -10,8 +10,10 @@ import {
 	placeIn,
 	samePlace,
 	searchOf,
+	standsInIn,
 	tabIn,
 	withListScroll,
+	withStandsIn,
 	type MiddleTab,
 	type Place,
 	type Trail,
@@ -157,7 +159,15 @@ export class Navigation {
 	/** Remember the screen and list shown now. At every change, not when the page goes away: the
 	 *  system may end the app without telling it. */
 	#remember(): void {
-		this.#host.last?.write(searchOf(this.addressed(), this.middle));
+		const { browser, last } = this.#host;
+		last?.write(searchOf(this.addressed(), this.middle));
+		if (standsInIn(browser.state())) browser.replaceState(withStandsIn(browser.state(), false));
+	}
+
+	/** This entry stands in for the last screen, which stays remembered, after a reload too. */
+	#standIn(): void {
+		const { browser } = this.#host;
+		browser.replaceState(withStandsIn(browser.state(), true));
 	}
 
 	/** On loading the page: an address typed or opened from elsewhere gets the list behind it, and so
@@ -178,13 +188,12 @@ export class Navigation {
 			});
 			return;
 		}
-		// The list loaded again was remembered when it was shown, unless it stands in for a screen
-		// that could not be read.
-		const again = this.addressed() === null && this.#host.browser.depth() !== undefined;
+		// An entry loaded again may be one that stands in.
+		const standsIn = standsInIn(this.#host.browser.state()) || (gone && !last!.sure(resume));
 		this.#move((trail, depth) => arrive(this.addressed(), depth, trail));
-		if (!again && (!gone || last!.sure(resume))) this.#queue(() => this.#remember());
+		this.#queue(() => (standsIn ? this.#standIn() : this.#remember()));
 		// After the first writes, which may put the list in front of the address for a moment.
-		if (this.view?.kind === 'missing' || this.#itemNotLoaded(this.addressed())) this.#queue(() => void this.restore(this.addressed()));
+		if (this.view?.kind === 'missing' || this.#itemNotLoaded(this.addressed())) this.#queue(() => void this.restore(this.addressed(), standsIn));
 	}
 
 	/** Gone back or forward to another of the board's entries. */
@@ -222,8 +231,8 @@ export class Navigation {
 
 	/** The screen of an address arrived at by going back or forward, or by a reload. A report not
 	 *  in the inbox may be in the archive, which is read first, page after page until it is found
-	 *  or the archive ends. */
-	async restore(place: Place): Promise<void> {
+	 *  or the archive ends. `standsIn` when the entry stands in for the last screen. */
+	async restore(place: Place, standsIn?: boolean): Promise<void> {
 		const { archive, viewAt } = this.#host;
 		const own = ++this.#restores;
 		const sought = () => (viewAt(place)?.kind === 'missing' && place?.kind === 'item') || this.#itemNotLoaded(place);
@@ -254,7 +263,7 @@ export class Navigation {
 			});
 			return;
 		}
-		await this.#present(viewAt(place));
+		await this.#present(viewAt(place), standsIn);
 	}
 
 	/** The place is an item on an agent's page that the board has not loaded. */
@@ -263,14 +272,15 @@ export class Navigation {
 		return place?.kind === 'agent' && place.item !== undefined && shown?.kind === 'agent' && shown.item === undefined;
 	}
 
-	async #present(next: View): Promise<void> {
+	async #present(next: View, standsIn = this.#standsIn): Promise<void> {
 		if (next?.kind === 'item' || (next?.kind === 'agent' && next.item)) this.opens++;
 		this.#host.showing?.(next);
 		if (this.view === null) this.#listScroll = this.#host.browser.scrollY();
 		this.view = next;
 		this.#resuming = false;
-		if (!this.#standsIn) this.#remember();
 		this.#standsIn = false;
+		if (standsIn) this.#standIn();
+		else this.#remember();
 		await tick();
 		// New content starts at its top; going back returns to the same place in the list.
 		this.#host.shown?.(next, next === null ? this.#listScroll : 0);

@@ -398,8 +398,7 @@ test('a load that names a screen or a list, or one of an entry the board wrote, 
 	for (const [search, state, view, saved] of [
 		['?controller=c-2', null, { kind: 'controller', id: 'c-2' }, '?controller=c-2'],
 		['?tab=quota', null, null, '?tab=quota'],
-		// Remembered when it was shown: loading it again changes nothing.
-		['', { depth: 0 }, null, '?controller=c-1']
+		['', { depth: 0 }, null, '']
 	] as const) {
 		const fake = fakeBrowser();
 		fake.entries[0] = { search, state };
@@ -533,4 +532,55 @@ test('loading the list again after a failed read does not forget the last screen
 	await settle(navigation);
 	expect(navigation.view).toBeNull();
 	expect(last.saved).toBe('?controller=c-9');
+});
+
+test("loading an agent's page again that stands in for an unread item keeps the item, which a later start shows", async () => {
+	const fake = fakeBrowser();
+	const last = memory('?agent=a-1&item=r-1');
+	const failed = () => unread((archive) => void (archive.archive = 'failed'));
+	await settle(start(fake, failed(), new Set(), last).navigation);
+	for (let reloads = 0; reloads < 2; reloads++) {
+		fake.reload();
+		const { navigation } = start(fake, failed(), new Set(), last);
+		await settle(navigation);
+		expect(navigation.view).toEqual({ kind: 'agent', id: 'a-1' });
+		expect(last.saved).toBe('?agent=a-1&item=r-1');
+	}
+	const { navigation } = start(fakeBrowser(), noArchive, new Set(['r-1']), last);
+	await settle(navigation);
+	expect(navigation.view).toEqual({ kind: 'agent', id: 'a-1', item: 'r-1' });
+});
+
+test('a page that stands in and is itself missing after a reload still keeps the last screen', async () => {
+	const fake = fakeBrowser();
+	const last = memory('?agent=a-1&item=r-1');
+	await settle(start(fake, unread((archive) => void (archive.archive = 'failed')), new Set(), last).navigation);
+	fake.reload();
+	const missing = (): View => ({ kind: 'missing', what: 'agent' });
+	const navigation = new Navigation({ browser: fake.browser, viewAt: missing, archive: noArchive, last }, { view: missing(), middle: 'agents' });
+	navigation.restoreMiddle();
+	navigation.enter();
+	await settle(navigation);
+	expect(last.saved).toBe('?agent=a-1&item=r-1');
+});
+
+test("what the user does on a page that stands in is remembered, and so is the page once gone back to", async () => {
+	const fake = fakeBrowser();
+	const last = memory('?agent=a-1&item=r-1');
+	const failed = unread((archive) => void (archive.archive = 'failed'));
+	await settle(start(fake, failed, new Set(), last).navigation);
+	fake.reload();
+	const { navigation } = start(fake, failed, new Set(['r-2']), last);
+	await settle(navigation);
+	navigation.go({ kind: 'agent', id: 'a-1', item: 'r-2' });
+	await settle(navigation);
+	expect(last.saved).toBe('?agent=a-1&item=r-2');
+	navigation.back();
+	await settle(navigation);
+	expect(last.saved).toBe('?agent=a-1');
+	// No longer a stand-in: loaded again, it is the last screen whatever was kept meanwhile.
+	last.saved = '?controller=c-1';
+	fake.reload();
+	await settle(start(fake, failed, new Set(), last).navigation);
+	expect(last.saved).toBe('?agent=a-1');
 });

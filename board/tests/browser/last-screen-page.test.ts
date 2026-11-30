@@ -1,6 +1,6 @@
 // The installed app opened again at its start address (`/`) shows the screen and list it last showed
 // (#797), in a real browser (headless Chrome, the built board, fake data). `__latStandalone` stands in
-// for running as an app, as in the other installed-app tests; where the first paint matters the page
+// for running as an app, as in the other installed-app tests; where what can be seen at the start matters the page
 // is in an app window of Chrome's own (`--app`), which is `display-mode: standalone`. The app ended by the system is its tab closed and
 // another opened in the same profile: a new sessionStorage and history, the same localStorage.
 // Whether the e-reader ends the app or loads `/` in it is for the user to see on the device.
@@ -12,8 +12,8 @@ import { CHROME, launchChrome, shot, Tab, TEST_MS, type Browser } from '../brows
 
 const KEY = 'lat-board-last-screen';
 const SCREEN = `({ path: location.pathname, search: location.search, kept: localStorage.getItem('${KEY}'), detail: document.querySelector('.detail')?.innerText.slice(0, 300) ?? '' })`;
-/** Every frame painted until the page has started: whether the list could be seen (a phone's width
- *  shows either the list or a screen), and whether anything could. */
+/** The page's own state at each animation frame, not the pixels painted: whether the list would be
+ *  in sight (a phone's width shows either the list or a screen), and whether anything would. */
 const FRAMES = `(() => {
 	window.frames_ = [];
 	const look = () => {
@@ -188,12 +188,12 @@ test.skipIf(!CHROME)('a screen opened by a tap is kept at once, and shown again 
 	await onList();
 }, TEST_MS);
 
-test.skipIf(!CHROME)('the list is never painted before the last screen', async () => {
+test.skipIf(!CHROME)('at no animation frame is the list in sight before the last screen', async () => {
 	await openAppWindow(controllerSearch());
 	await tab.eval('sessionStorage.clear()');
 	await load('');
 	await shows('.topbar', controllerSearch());
-	await tab.until(`window.frames_.at(-1) === 'screen'`, 'the screen painted');
+	await tab.until(`window.frames_.at(-1) === 'screen'`, 'the screen in sight');
 	expect(await tab.eval<string[]>(`[...new Set(window.frames_)]`)).not.toContain('list');
 	expect(await tab.eval(`document.activeElement === document.querySelector('.detail')`)).toBe(true);
 	await shot(tab, 'last-screen-reopened');
@@ -260,23 +260,38 @@ test.skipIf(!CHROME)('without storage the board opens and works as before', asyn
 	await tab.until(`!document.querySelector('.shell.viewing')`, 'the list');
 }, TEST_MS);
 
-test.skipIf(!CHROME)('a last item whose archive cannot be read is kept, and shown at the next start that can', async () => {
-	const search = `?item=${encodeURIComponent(archivedKey)}`;
-	await open('');
-	await tab.eval(`localStorage.setItem('${KEY}', ${JSON.stringify(`/${search}`)})`);
-	const ended = tab;
-	const next = await Tab.open(browser!.debugPort, [
-		...scripts,
-		`(() => { const real = window.fetch; window.fetch = (input, init) => (String(input?.url ?? input).includes('/api/archive') ? Promise.reject(new TypeError('offline')) : real(input, init)); })()`
-	]);
-	crash(ended);
-	await setUp(next);
-	await load('');
-	await tab.until(`(performance.getEntriesByType('navigation'), !location.search.includes('item=') && !document.querySelector('.shell.viewing'))`, 'the list');
-	expect(await kept()).toBe(`/${search}`);
-	await reopen();
-	await tab.until(`document.querySelector('.detail').innerText.includes('很久以前的回報')`, 'the archived report');
-}, TEST_MS);
+for (const [on, behind] of [
+	['', ''],
+	['agent=s-plain&', '?agent=s-plain']
+] as const) {
+	test.skipIf(!CHROME)(`a last item whose archive cannot be read is kept, also when ${behind ? "the agent's page" : 'the list'} shown instead is loaded again, and shown at the next start that can`, async () => {
+		const search = `?${on}item=${encodeURIComponent(archivedKey)}`;
+		await open('');
+		await tab.eval(`localStorage.setItem('${KEY}', ${JSON.stringify(`/${search}`)})`);
+		const ended = tab;
+		// Every request for the archive fails, as when the connection is lost.
+		const next = await Tab.open(browser!.debugPort, [
+			...scripts,
+			`(() => { const real = window.fetch; window.fetch = (input, init) => (String(input?.url ?? input).includes('/api/archive') ? Promise.reject(new TypeError('offline')) : real(input, init)); })()`
+		]);
+		crash(ended);
+		await setUp(next);
+		await load('');
+		const standsIn = `history.state?.boardStandsIn === true && !location.search.includes('item=') && location.search.startsWith('${behind}') && !!document.querySelector('.shell.viewing') === ${behind !== ''}`;
+		await tab.until(standsIn, 'the screen behind the item');
+		expect(await kept()).toBe(`/${search}`);
+		await tab.reload();
+		await tab.boardStarted();
+		await sleep(500);
+		expect(await tab.eval(standsIn)).toBe(true);
+		expect(await kept()).toBe(`/${search}`);
+		await reopen();
+		await tab.until(`location.search.includes('item=') && !!document.querySelector('.shell.viewing')`, 'the item');
+		await sleep(500);
+		expect(await tab.eval(`location.search.includes('item=')`)).toBe(true);
+		expect(await kept()).toBe(`/${search}`);
+	}, TEST_MS);
+}
 
 test.skipIf(!CHROME)('logged out, the login screen comes first, and the last screen after the login', async () => {
 	await open(controllerSearch());

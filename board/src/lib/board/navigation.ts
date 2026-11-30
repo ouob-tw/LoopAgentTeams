@@ -166,6 +166,16 @@ export function depthIn(state: unknown): number | undefined {
 	return typeof depth === 'number' ? depth : undefined;
 }
 
+/** An entry shown only in place of the last screen, which could not be read (#797): kept in the
+ *  entry, so loading it again does not take it for a screen the user chose. */
+const STANDS_IN = 'boardStandsIn';
+export function withStandsIn(state: unknown, standsIn: boolean): object {
+	return { ...(state as object | null), [STANDS_IN]: standsIn };
+}
+export function standsInIn(state: unknown): boolean {
+	return (state as Record<string, unknown> | null)?.[STANDS_IN] === true;
+}
+
 /** The browser's history as the board writes it. `depth` is how many of the board's own entries
  *  lie behind this one: 0 for the list, which is always the first. */
 export interface Trail {
