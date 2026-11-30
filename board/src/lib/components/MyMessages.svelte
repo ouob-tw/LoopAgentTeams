@@ -14,6 +14,7 @@
 	import GripVertical from '@lucide/svelte/icons/grip-vertical';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { untrack } from 'svelte';
+	import { on } from 'svelte/events';
 
 	let {
 		feed,
@@ -41,7 +42,9 @@
 	const MORE_MS = 600;
 	/** The strip at the window's right edge that keeps the open list open, in px. */
 	const EDGE = 8;
-	/** How far a finger may wander during a tap on the bar before it is not a tap, in px. */
+	/** The width of the handle, the part of the bar that shows, which the open list leaves free, in px. */
+	const HANDLE = 12;
+	/** How far the mouse may wander during a click on the bar before it is not a click, in px. */
 	const WANDER = 10;
 	/** One dot per message, this far apart, in px; the bar is this tall at most and at least, and has this much room above and below its dots. */
 	const PITCH = 8;
@@ -73,8 +76,10 @@
 	}
 	let place = $state(stored());
 	let dragging = $state(false);
-	/** The bar's width in px, which the open list leaves free; its height is `--bar-h` in the style. */
-	let barW = $state(0);
+	let bar = $state<HTMLElement>();
+	/** The mouse is over the bar. Not `:hover`, which a finger's tap can leave on. */
+	let hovered = $state(false);
+	/** The bar's height in px, `--bar-h` in the style. */
 	let barH = $state(0);
 
 	/** How many conversations' last dot counts this browser keeps; the one longest unseen goes first. */
@@ -189,8 +194,8 @@
 	});
 	$effect(() => () => void reads++);
 
-	// Where the mouse opened the list, until it moves: a row may lie under it there (the
-	// 22px bar has shrunk and the list took the strip), one the user did not choose (#754).
+	// Where the mouse opened the list, until it moves: a row that lies under it there (the bar moves
+	// left when a scrollbar is first seen) is one the user did not choose (#754).
 	let still: { x: number; y: number } | null = null;
 	/** The latest press on a row was the mouse's, still where it opened the list: it picks and focuses nothing. */
 	let unchosen = false;
@@ -223,8 +228,8 @@
 	function moved(event: PointerEvent) {
 		if (event.pointerType === 'mouse' && (event.clientX !== still?.x || event.clientY !== still.y)) still = null;
 		if (event.pointerType !== 'mouse' || !open || dragging) return;
-		// The whole scrollbar and the bar's column count as the edge, not only its outer EDGE px.
-		if (event.clientX >= innerWidth - EDGE || event.clientX >= innerWidth - gap - barW || !aside) return;
+		// The whole scrollbar and the handle's column count as the edge, not only its outer EDGE px.
+		if (event.clientX >= innerWidth - EDGE || event.clientX >= innerWidth - gap - HANDLE || !aside) return;
 		const box = aside.getBoundingClientRect();
 		if (event.clientX < box.left - MARGIN || event.clientY < box.top - MARGIN || event.clientY > box.bottom + MARGIN) open = false;
 	}
@@ -232,11 +237,19 @@
 		if (open && !aside?.contains(event.target as Node) && !(event.target as Element).closest?.('.bar')) open = false;
 	}
 
-	// The bar: the mouse over it opens the list; a tap on it toggles the list. The tap's touchend is cancelled
-	// (on the bar, in the markup): opening shrinks a finger's 22px bar to its 12px handle and the list takes the
-	// strip freed, so the click the browser sends after the tap would land on a row there and pick it (#747).
+	// The bar: the mouse over it opens the list. A finger or a pen toggles the list the moment it is down,
+	// whenever the browser gives the press to the bar: where exactly it is, how far it moves, how long it
+	// stays and whether it is cancelled do not matter, as the user asked (no protection against accidental
+	// touches, ouob-tw/LoopAgentTeams-work#789). Nothing more comes of that press: its touchstart is
+	// cancelled, so the browser sends no click (one landed on a row and picked it, #747), selects no text,
+	// brings up no menu and draws no highlight.
+	$effect(() => {
+		// Not `ontouchstart`, which Svelte makes passive: it could not be cancelled.
+		if (bar) return on(bar, 'touchstart', (event) => event.preventDefault(), { passive: false });
+	});
 	let press: { x: number; y: number; wasOpen: boolean } | null = null;
 	function enter(event: PointerEvent) {
+		if (event.pointerType === 'mouse') hovered = true;
 		// A button held is a drag, of the scrollbar for one: it never brings the list up.
 		if (event.pointerType !== 'mouse' || event.buttons !== 0 || dragging || open) return;
 		measure();
@@ -245,19 +258,24 @@
 	}
 	function down(event: PointerEvent) {
 		if (event.button !== 0) return;
-		// The browser snaps a touch up to ~8px outside the bar onto it; the touch itself landed off the bar, so it opens nothing.
-		if (event.pointerType !== 'mouse' && event.clientX < (event.currentTarget as HTMLElement).getBoundingClientRect().left) return;
+		if (event.pointerType !== 'mouse') {
+			if (!open) {
+				measure();
+				still = null;
+			}
+			open = !open;
+			return;
+		}
 		press = { x: event.clientX, y: event.clientY, wasOpen: open };
 	}
 	function up(event: PointerEvent) {
 		const start = press;
 		press = null;
 		if (!start || event.type !== 'pointerup' || Math.hypot(event.clientX - start.x, event.clientY - start.y) > WANDER) return;
-		// A tap: a finger toggles the list; the mouse, already over the bar, only brings it up when it is closed.
-		if (start.wasOpen && event.pointerType !== 'mouse') open = false;
-		else if (!start.wasOpen) {
+		// The mouse, already over the bar, only brings the list up when it is closed.
+		if (!start.wasOpen) {
 			measure();
-			still = event.pointerType === 'mouse' ? { x: event.clientX, y: event.clientY } : null;
+			still = { x: event.clientX, y: event.clientY };
 			open = true;
 		}
 	}
@@ -306,7 +324,7 @@
 
 <div
 	class="bar"
-	bind:offsetWidth={barW}
+	bind:this={bar}
 	bind:offsetHeight={barH}
 	role="button"
 	tabindex="0"
@@ -319,13 +337,14 @@
 		open = !open;
 	}}
 	class:dragging
-	class:open
+	class:hovered
 	style:right="{gap}px"
 	style:--bar-h="{height}px"
 	style:--dots-h="{dotsH}px"
 	style:top="clamp(var(--bar-h) / 2, {place * 100}%, 100% - var(--bar-h) / 2)"
 	data-block="my-messages-bar"
 	onpointerenter={enter}
+	onpointerleave={() => (hovered = false)}
 	onpointerdown={down}
 	onpointerup={up}
 	onpointercancel={up}
@@ -334,7 +353,7 @@
 	oncontextmenu={(event) => event.preventDefault()}
 ></div>
 
-<aside class="mine" bind:this={aside} class:open style:right="{gap + barW}px" style:top={held ? `${anchor}px` : `${place * 100}%`} style:transform={held ? 'none' : `translateY(-${place * 100}%)`} style:max-height={held ? `max(${LIST_MIN}px, calc(100dvh - ${anchor}px))` : null} aria-label="我說過的話" data-block="my-messages">
+<aside class="mine" bind:this={aside} class:open style:right="{gap + HANDLE}px" style:top={held ? `${anchor}px` : `${place * 100}%`} style:transform={held ? 'none' : `translateY(-${place * 100}%)`} style:max-height={held ? `max(${LIST_MIN}px, calc(100dvh - ${anchor}px))` : null} aria-label="我說過的話" data-block="my-messages">
 	{#if open}
 	<div class="head">
 		<h3>我說過的話</h3>
@@ -407,7 +426,7 @@
 </aside>
 {#if !open && jumping !== null}
 	<!-- The list is closed by the pick: where the jump is, and why it stopped, shows at the edge. -->
-	<p class="chip" role="status" style:right="{gap + barW}px">
+	<p class="chip" role="status" style:--edge="{gap}px">
 		{#if failure}
 			更早的紀錄載入失敗：{failure}
 			<button type="button" class="retry" onclick={onretry}>重試</button>
@@ -420,7 +439,7 @@
 <style>
 	/* The long upright bar at the window's right edge, like a scrollbar: the only place that brings
 	   the list up. --bar-w by --bar-h, taller than wide, flush with the right edge; where a finger is
-	   the pointer it is 22px wide (half a fingertip, as asked), drawn as the same 12px handle at its right. */
+	   the pointer it is 40px wide, drawn as the same 12px handle at its right. */
 	.bar {
 		--bar-w: 12px;
 		--bar-h: 110px;
@@ -435,6 +454,7 @@
 		-webkit-user-select: none;
 		-webkit-touch-callout: none;
 		touch-action: none;
+		-webkit-tap-highlight-color: transparent;
 	}
 	/* The handle: 12px wide, rounded on the left; its dots are one for each message. */
 	.bar::after {
@@ -460,20 +480,18 @@
 		background-image: radial-gradient(circle, var(--muted) 1.4px, transparent 1.6px);
 		background-size: 12px 8px;
 	}
-	.bar:hover::after,
+	.bar.hovered::after,
 	.bar.dragging::after {
 		border-color: var(--accent);
 	}
-	/* Where a finger is the pointer the hit area is 1.375rem (22px), half the 2.75rem it was, so a scroll or
-	   a tap beside the handle opens nothing by mistake. Under the 44px touch minimum on purpose: the user
-	   asked for exactly this (ouob-tw/LoopAgentTeams-work#652). */
+	/* Where a finger is the pointer the hit area is 40px wide, open or closed: the user asked for it to be
+	   larger than the 22px of #652, with the handle's look and the conversation's width kept and no
+	   protection against accidental touches (ouob-tw/LoopAgentTeams-work#789). It lies over the
+	   conversation and over the open list's right 28px, whose presses and scrolling are the bar's there;
+	   it stays under the 44px touch minimum so that it covers no more of them. */
 	@media (pointer: coarse) {
 		.bar {
-			--bar-w: 1.375rem;
-		}
-		/* Open, the list sits flush against the handle: the bar is only the handle wide so nothing overlaps. */
-		.bar.open {
-			--bar-w: 12px;
+			--bar-w: 40px;
 		}
 	}
 	/* Flush right beside the bar, as tall as its rows need and no taller than the window, lined up
@@ -502,6 +520,12 @@
 		align-items: center;
 		justify-content: space-between;
 		border-bottom: 1px solid var(--line);
+	}
+	/* The grip keeps clear of the 40px bar, which covers the title row's end when they are level. */
+	@media (pointer: coarse) {
+		.head {
+			padding-right: 28px;
+		}
 	}
 	h3 {
 		margin: 0;
@@ -612,6 +636,7 @@
 	/* While a pick is loading earlier parts, only this note stays at the edge, centred like the list: no toast or bar at the top or bottom covers it. */
 	.chip {
 		position: fixed;
+		right: calc(var(--edge) + 12px);
 		top: 50%;
 		transform: translateY(-50%);
 		z-index: 40;
@@ -624,5 +649,10 @@
 		font-size: max(0.9rem, var(--min-font, 0px));
 		line-height: 1.7;
 		overflow-wrap: anywhere;
+	}
+	@media (pointer: coarse) {
+		.chip {
+			right: calc(var(--edge) + 1.375rem);
+		}
 	}
 </style>
