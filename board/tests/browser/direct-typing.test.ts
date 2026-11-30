@@ -818,11 +818,52 @@ test('the clock is asked for when it is turned on, and again when the page is se
 	expect(await tab.eval(`window.clocks`)).toBe(0);
 	await turnOn();
 	await tab.until(`window.clocks === 1`, 'the clock');
+	await compose('ㄋㄧ');
+	await tab.eval(`window.moves = [], addEventListener('focusin', (event) => window.moves.push(event.target.className)), addEventListener('focusout', (event) => window.moves.push(event.target.className))`);
 	await hide(true);
 	await hide(false);
 	await tab.until(`window.clocks === 2`, 'the clock again');
+	// Once each time, and nothing else happens.
+	await sleep(1_000);
+	expect(await tab.eval(`[window.clocks, window.moves]`)).toEqual([2, []]);
+	expect(await focused()).toBe(true);
+	expect(await value()).toBe('ㄋㄧ');
+	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
 	await expectCalls([]);
 }, TEST_MS);
+
+for (const [when, ask] of [
+	['when it is turned on', async () => void (await toggle())],
+	['when the page is seen again', async () => void (await hide(true), await hide(false))]
+] as const) {
+	test(`a login that is over is told by the request for the clock ${when}: what is unsent is kept as for any other request, and it is not asked for again`, async () => {
+		await visit({ scripts: [
+			answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`),
+			`(() => { const real = fetch; window.asked = 0; window.fetch = (...args) => String(args[0]).includes('/api/server-clock') ? (window.asked++, Promise.resolve(window.over ? new Response('{"error":"unpaired"}', { status: 401 }) : new Response('{}'))) : real(...args); })()`
+		] });
+		await turnOn();
+		await insert('secret');
+		await tab.until(`!!window.answer`, 'the request');
+		await tab.eval(`window.answer()`);
+		await paused();
+		if (when === 'when it is turned on') {
+			await toggle();
+			await areaWith('secret');
+			await tab.until(`!document.querySelector('.direct-switch').disabled`, 'the switch');
+		}
+		expect(await stored()).not.toContain('secret');
+		await tab.eval(`(delete document.body.dataset.hydrated, window.old = true, window.over = true)`);
+		await ask();
+		await tab.until(`!window.old && document.body.dataset.hydrated !== undefined`, 'the page again');
+		await areaWith('secret');
+		expect(await draft()).toBe('');
+		expect(await stored()).not.toContain('secret');
+		await sleep(500);
+		expect(await tab.eval(`window.asked`)).toBe(0);
+		expect(await isOn()).toBe(false);
+		await expectCalls([]);
+	}, TEST_MS);
+}
 
 const ENDS = {
 	'it pauses': async () => {},

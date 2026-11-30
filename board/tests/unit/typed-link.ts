@@ -20,8 +20,8 @@ export interface Press {
 export interface Link {
 	/** A request's two ways together, for one leaving at `now`. */
 	trip: (now: number) => number;
-	/** The share of them that is the way there. */
-	there: number;
+	/** The share of them that is the way there, for each. */
+	there: () => number;
 	/** How long Herdr takes for an input started at `now`. */
 	each: (now: number) => number;
 }
@@ -82,7 +82,8 @@ export async function run(presses: Press[], link: Link, { asked = true, untimed 
 				most = Math.max(most, inputs.length);
 				const until: TypingLimits | null = untimed ? null : typingLimits(inputs, typed, clock, sent);
 				const trip = link.trip(now);
-				on(now + trip * link.there, () => {
+				const there = trip * link.there();
+				on(now + there, () => {
 					const arrived = SERVER_AT + now;
 					const begun = now;
 					const results: KeyResult[] = inputs.map(() => 'skipped');
@@ -92,7 +93,7 @@ export async function run(presses: Press[], link: Link, { asked = true, untimed 
 						const held = next < inputs.length ? heldBack(next, now - begun, SERVER_AT + now, { stopAfterMs: STOP_MS, until }, 'this start') : null;
 						if (next === inputs.length || held) {
 							const times = { id: 'this start', arrived, answered: SERVER_AT + now };
-							return on(now + trip * (1 - link.there), () => {
+							return on(now + trip - there, () => {
 								if (!untimed) clock.learn(times, sent, page());
 								resolve({ kind: 'answered', ok: !held, reason: held, typingMs, notTyped: notTyped(inputs, 200, { results }) });
 							});
@@ -118,7 +119,7 @@ export async function run(presses: Press[], link: Link, { asked = true, untimed 
 	try {
 		if (asked && !untimed) {
 			const trip = link.trip(0);
-			const answered = SERVER_AT - trip * (1 - link.there);
+			const answered = SERVER_AT - trip * (1 - link.there());
 			clock.learn({ id: 'this start', arrived: answered, answered }, PAGE_AT - trip, PAGE_AT);
 		}
 		for (const [id, { at, kind }] of presses.entries()) {
@@ -165,4 +166,4 @@ export async function run(presses: Press[], link: Link, { asked = true, untimed 
 export const hold = (ms: number, every = 52): Press[] => Array.from({ length: Math.floor(ms / every) + 1 }, (_, n) => ({ at: n * every, kind: 'backspace' }));
 /** Letters `gap` ms apart, one of them a Backspace instead. */
 export const letters = (gap: number, count: number): Press[] => Array.from({ length: count }, (_, n) => ({ at: n * gap, kind: n === count >> 1 ? 'backspace' : 'text' }));
-export const steady = (trip: number, each: number, there = 0.5): Link => ({ trip: () => trip, there, each: () => each });
+export const steady = (trip: number, each: number, there = 0.5): Link => ({ trip: () => trip, there: () => there, each: () => each });

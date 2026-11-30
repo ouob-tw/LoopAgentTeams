@@ -22,6 +22,20 @@ test('up to 300 ms of connection and 20 ms an input, however its ways divide, a 
 	expect(bad).toEqual([]);
 }, 60_000);
 
+test('nor when the share that is the way there is another for each request', async () => {
+	const bad: object[] = [];
+	for (let connection = 20; connection <= 300; connection += 20)
+		for (const each of [0.4, 10, 20])
+			for (const asked of [true, false])
+				for (const shares of [[0.9, 0.1], [0.05, 0.95, 0.5], [0.95, 0.95, 0.95, 0.05]]) {
+					let request = 0;
+					const link = { ...steady(connection, each), there: () => shares[request++ % shares.length] };
+					const { paused, after, overdue, whole } = await run(hold(5_000), link, { asked });
+					if (paused || after > 1_000 || overdue.length || !whole) bad.push({ connection, each, asked, shares, paused, after, overdue, whole });
+				}
+	expect(bad).toEqual([]);
+}, 60_000);
+
 test('nor does one Backspace among quick letters', async () => {
 	const bad: object[] = [];
 	for (let connection = 0; connection <= 300; connection += 50)
