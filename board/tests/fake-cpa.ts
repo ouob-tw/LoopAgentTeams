@@ -17,6 +17,19 @@ export interface FakeUsage {
 	body?: unknown;
 }
 
+/** One entry of a credential's `cooldowns`, as CPA v8.1.2 lists them (field names and reasons as
+ *  seen, ouob-tw/LoopAgentTeams-work#795; the values are made up): the account itself cooling
+ *  (`credential`), or one model of it (`model`, the bare model name in `model_key`). */
+export interface FakeCooldown {
+	scope: string;
+	model_key?: string;
+	reason: string;
+	retry_at: string;
+	remaining_seconds: number;
+	backoff_level?: number;
+	http_status?: number;
+}
+
 export interface FakeCpaAccount {
 	authIndex: string;
 	email?: string;
@@ -27,6 +40,8 @@ export interface FakeCpaAccount {
 	unavailable?: boolean;
 	quotaBlocked?: boolean;
 	requiresSignIn?: boolean;
+	/** None by default, as a credential that is not cooling has it: `[]`. */
+	cooldowns?: unknown;
 	usage: FakeUsage;
 }
 
@@ -48,6 +63,10 @@ export interface FakeCpa {
 	remoteOff: boolean;
 	/** Answer api-call itself (not ChatGPT) with this management status, as a ban's 403. */
 	apiCallStatus: number | null;
+	/** Answer the credentials list with this instead. */
+	list: { status: number; body: unknown } | null;
+	/** Hold the answer to the credentials list until this is done. */
+	listGate: Promise<void> | null;
 	calls: FakeCpaCall[];
 	/** The usage asks so far for one account. */
 	usageCalls(authIndex: string): number;
@@ -90,7 +109,29 @@ function entry(account: FakeCpaAccount) {
 		...(account.quotaBlocked === undefined ? {} : { quota_blocked: account.quotaBlocked }),
 		...(account.requiresSignIn === undefined ? {} : { requires_sign_in: account.requiresSignIn }),
 		id_token: { chatgpt_account_id: 'acct-SECRET-id', ...(account.plan ? { plan_type: account.plan } : {}) },
-		cooldowns: []
+		cooldowns: account.cooldowns ?? []
+	};
+}
+
+/** An account out of quota, as the list has it: the account cooling for its quota, and each model
+ *  with it; the model whose request used it up has the reason `quota`. */
+export function spentAccount(authIndex: string, retryAt: number, models = { 'gpt-6-astra': 'quota', 'gpt-6-luna': 'credential_quota' }): FakeCpaAccount {
+	// Nanoseconds, as CPA writes its times.
+	const until = { retry_at: new Date(retryAt).toISOString().replace('Z', '206499Z'), remaining_seconds: 148_478 };
+	return {
+		authIndex,
+		email: `${authIndex}@example.com`,
+		plan: 'plus',
+		status: 'error',
+		disabled: false,
+		unavailable: true,
+		quotaBlocked: true,
+		requiresSignIn: false,
+		cooldowns: [
+			{ scope: 'credential', reason: 'credential_quota', ...until },
+			...Object.entries(models).map(([model_key, reason]) => ({ scope: 'model', model_key, reason, ...until, ...(reason === 'quota' ? { backoff_level: 0, http_status: 429 } : {}) }))
+		] satisfies FakeCooldown[],
+		usage: {}
 	};
 }
 
@@ -106,6 +147,8 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 		key: FAKE_CPA_KEY,
 		remoteOff: false,
 		apiCallStatus: null,
+		list: null,
+		listGate: null,
 		calls: [],
 		usageCalls: (authIndex) => fake.calls.filter((call) => call.authIndex === authIndex).length
 	};
@@ -121,7 +164,10 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 		fake.calls.push(call);
 		if (fake.remoteOff) return send(403, { error: 'remote management disabled' });
 		if (authorization !== `Bearer ${fake.key}`) return send(401, { error: 'invalid management key' });
-		if (request.method === 'GET' && path === '/v8/management/credentials') return send(200, { files: fake.accounts.map(entry) });
+		if (request.method === 'GET' && path === '/v8/management/credentials') {
+			await fake.listGate;
+			return fake.list ? send(fake.list.status, fake.list.body) : send(200, { files: fake.accounts.map(entry), observed_at: new Date().toISOString() });
+		}
 		if (request.method === 'POST' && path === '/v8/management/requests/api-call') {
 			const asked = JSON.parse(raw) as { auth_index: string; url: string; header: Record<string, string> };
 			Object.assign(call, { authIndex: asked.auth_index, header: asked.header, url: asked.url });

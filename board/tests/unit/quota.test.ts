@@ -20,8 +20,8 @@ import {
 	type QuotaGroup,
 	type QuotaSnapshot
 } from '../../src/lib/board/quota.ts';
-import { CODEX_USAGE_INTERVAL_MS, CPA_REASONS, cpaState, createCodexQuotaReader, createQuotaPoller, parseClaudeList } from '../../src/lib/server/quota.ts';
-import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, startFakeCpa, usageBody, type FakeCpa, type FakeCpaAccount } from '../fake-cpa.ts';
+import { codexQuotaSpent, CODEX_USAGE_INTERVAL_MS, CPA_REASONS, cpaState, createCodexQuotaReader, createQuotaPoller, parseClaudeList } from '../../src/lib/server/quota.ts';
+import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, spentAccount, startFakeCpa, usageBody, type FakeCpa, type FakeCpaAccount } from '../fake-cpa.ts';
 
 const NOW = Date.parse('2026-10-21T08:00:00Z');
 const MIN = 60_000;
@@ -287,6 +287,96 @@ test('CPA refusing the usage ask itself stops the group; ChatGPT refusing it is 
 	const calls = fake.calls.length;
 	expect(await read()).toEqual({ ok: false, reason: CPA_REASONS.rejected });
 	expect(fake.calls.length).toBe(calls);
+});
+
+const MODEL = 'gpt-6-luna';
+const LATER = NOW + 41 * 60 * MIN;
+/** A cooldown as CPA lists it; `undefined` leaves a field out. */
+const cooldown = (fields: object) => ({ scope: 'model', model_key: MODEL, reason: 'quota', retry_at: new Date(LATER).toISOString(), remaining_seconds: 100, ...fields });
+
+test('the quota is spent only when every Codex account in use is cooling for its quota, for the account or that model', async () => {
+	const fake = await cpa([]);
+	const settings = { url: fake.url, keyFile: keyFile() };
+	const spent = spentAccount('a', LATER);
+	const cooling = (...cooldowns: unknown[]): FakeCpaAccount => ({ ...spent, cooldowns });
+	const account = cooldown({ scope: 'credential', model_key: undefined, reason: 'credential_quota' });
+	const free = ready('b', 'free@example.com');
+	const cases: [string, FakeCpaAccount[], boolean][] = [
+		['every account spent', [spent, spentAccount('b', LATER)], true],
+		['the account alone', [cooling(account)], true],
+		['the model alone, the account still available for others', [{ ...cooling(cooldown({})), status: 'active', unavailable: false, quotaBlocked: false }], true],
+		['a disabled account does not count, by its field or its status', [spent, { ...free, disabled: true }, { ...free, status: 'disabled' }], true],
+		['no account', [], false],
+		['only disabled accounts', [{ ...spent, disabled: true }], false],
+		['one can serve it', [spent, free], false],
+		['another model', [cooling(cooldown({ model_key: 'gpt-6-astra' }))], false],
+		['a model whose name starts the same', [cooling(cooldown({ model_key: `${MODEL}-mini` }))], false],
+		['over, for the model', [cooling(cooldown({ retry_at: new Date(NOW).toISOString() }))], false],
+		['over, for the account', [spentAccount('a', NOW - MIN)], false],
+		['another reason', [cooling(cooldown({ reason: 'rate_limit' }))], false],
+		['one account for another reason', [spent, cooling(cooldown({ reason: 'unauthorized' }))], false],
+		['the quota and another reason at once', [cooling(account, cooldown({ reason: 'rate_limit' }))], false],
+		['another reason that is over', [cooling(account, cooldown({ reason: 'rate_limit', retry_at: new Date(NOW - MIN).toISOString() }))], true],
+		['a login to redo', [{ ...spent, requiresSignIn: true }], false],
+		['another state', [{ ...spent, status: 'refreshing' }], false],
+		['no status', [{ ...spent, status: null }], false],
+		['no disabled field', [{ ...spent, disabled: undefined }], false],
+		['no login field', [{ ...spent, requiresSignIn: undefined }], false],
+		['cooldowns not a list', [{ ...spent, cooldowns: 'x' }], false],
+		['a cooldown that is not one', [cooling(account, 'x')], false],
+		['an unknown scope', [cooling(account, cooldown({ scope: 'project' }))], false],
+		['a model cooldown without its model', [cooling(account, cooldown({ model_key: undefined }))], false],
+		['no end', [cooling(cooldown({ retry_at: undefined }))], false],
+		['an end that is not a time', [cooling(cooldown({ retry_at: 'soon' }))], false],
+		['no reason', [cooling(cooldown({ reason: undefined }))], false]
+	];
+	for (const [name, accounts, expected] of cases) {
+		fake.accounts = accounts;
+		expect([name, await codexQuotaSpent(settings, MODEL, () => NOW)]).toEqual([name, expected]);
+	}
+	// The list alone, once each: ChatGPT is never asked.
+	expect(fake.calls.map((call) => call.path)).toEqual(cases.map(() => '/v8/management/credentials'));
+});
+
+test('a list that makes no sense, or that CPA does not give, is never a spent quota', async () => {
+	const fake = await cpa([spentAccount('a', LATER)]);
+	const settings = { url: fake.url, keyFile: keyFile() };
+	const spent = { provider: 'codex', type: 'codex', status: 'error', disabled: false, unavailable: true, requires_sign_in: false, cooldowns: [cooldown({})] };
+	const check = () => codexQuotaSpent(settings, MODEL, () => NOW);
+	const answers: [unknown, boolean, number?][] = [
+		[{ files: [spent] }, true],
+		// Another provider's account does not serve Codex's model.
+		[{ files: [spent, { provider: 'claude', type: 'claude', status: 'active' }] }, true],
+		[{ files: [spent, 'x'] }, false],
+		[{ files: [spent, { status: 'active' }] }, false],
+		[{ files: [] }, false],
+		[{ files: {} }, false],
+		[null, false],
+		[{ files: [spent] }, false, 500]
+	];
+	for (const [body, expected, status = 200] of answers) {
+		fake.list = { status, body };
+		expect([body, await check()]).toEqual([body, expected]);
+	}
+	fake.remoteOff = true;
+	expect(await check()).toBe(false);
+	expect(await codexQuotaSpent({ url: null, keyFile: settings.keyFile }, MODEL, () => NOW)).toBe(false);
+	expect(await codexQuotaSpent({ url: fake.url, keyFile: null }, MODEL, () => NOW)).toBe(false);
+});
+
+test('the 額度 tab and the quota checks send a wrong key once between them, side by side or in turn', async () => {
+	const fake = await cpa([spentAccount('a', LATER)]);
+	const settings = { url: fake.url, keyFile: keyFile('wrong-key-SECRET\n') };
+	const read = createCodexQuotaReader(settings, { now: () => NOW });
+	const check = () => codexQuotaSpent(settings, MODEL, () => NOW);
+	expect(await Promise.all([check(), check(), read(), check()])).toEqual([false, false, { ok: false, reason: CPA_REASONS.rejected }, false]);
+	expect(await check()).toBe(false);
+	expect(await read()).toEqual({ ok: false, reason: CPA_REASONS.rejected });
+	expect(fake.calls.length).toBe(1);
+	// A mended key is used by both.
+	writeFileSync(settings.keyFile, `${FAKE_CPA_KEY}\n`);
+	expect(await check()).toBe(true);
+	expect((await read()).ok).toBe(true);
 });
 
 const iso = (time: number) => new Date(time).toISOString();

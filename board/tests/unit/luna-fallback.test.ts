@@ -1,6 +1,7 @@
 // Haiku standing in for Codex luna in translation and tidy (luna-fallback.ts), with a fake Codex app
 // server and a fake Claude CLI: only Codex's usage limit switches; the next 30 minutes go straight
-// to Haiku for both, whatever Haiku answers; then luna is tried again. Haiku's failures say so and
+// to Haiku for both, whatever Haiku answers; then luna is tried again. A 429 counts as that limit
+// only when a fake CPA says every account's quota is spent (which data says so: quota.test.ts). Haiku's failures say so and
 // keep the conversation out of the journal. No server, no real Codex or Claude.
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,6 +12,7 @@ import { loadConfig, type BoardConfig } from '../../src/lib/server/config.ts';
 import { HAIKU_HOLD_MS } from '../../src/lib/server/luna-fallback.ts';
 import { createTranslator } from '../../src/lib/server/translate.ts';
 import { tidy } from '../../src/lib/server/voice.ts';
+import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, spentAccount, startFakeCpa, type FakeCpa } from '../fake-cpa.ts';
 import { NODE } from '../harness.ts';
 
 const TOKEN = 'secret-asr-token-should-stay-out-of-journal';
@@ -19,11 +21,14 @@ const ENGLISH = 'Private reply about the deploy that must stay out of the journa
 const START = Date.parse('2026-11-18T02:00:00Z');
 const dir = mkdtempSync(join(tmpdir(), 'lat-board-luna-fallback-'));
 const clockFile = join(dir, 'clock');
+const keyFile = join(dir, 'cpa-key');
+writeFileSync(keyFile, `${FAKE_CPA_KEY}\n`, { mode: 0o600 });
 const setClock = (time: number) => writeFileSync(clockFile, new Date(time).toISOString());
 
-/** A fresh board: what a restart gives. */
-const board = (seconds = '2'): BoardConfig =>
+/** A fresh board: what a restart gives. Without a fake CPA none is set; never the real one. */
+const board = (seconds = '2', cpa?: { url: string; keyFile?: string }): BoardConfig =>
 	loadConfig({
+		...(cpa ? { LAT_BOARD_CPA_URL: cpa.url, LAT_BOARD_CPA_MANAGEMENT_KEY_FILE: cpa.keyFile ?? keyFile } : {}),
 		LAT_BOARD_STATE_DIR: mkdtempSync(join(dir, 'state-')),
 		LAT_BOARD_CLOCK_FILE: clockFile,
 		LAT_BOARD_ASR_URL: 'http://127.0.0.1:1',
@@ -60,14 +65,21 @@ beforeEach(() => {
 	codexPlan({ usageLimit: true });
 	claudePlan({ prefix: '譯：' });
 });
-afterEach(() => spy.mockRestore());
+let cpa: FakeCpa;
+beforeEach(async () => {
+	cpa = await startFakeCpa([spentAccount('a1', START + 60_000), spentAccount('b2', START + 41 * 3_600_000)]);
+});
+afterEach(async () => {
+	spy.mockRestore();
+	await cpa.close();
+});
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 /** Nothing of the conversation, the speech or the token in any journal line. */
 function journalIsClean(): void {
 	for (const line of lines) {
 		expect(line).not.toContain('\n');
-		for (const secret of [SPEECH, '這是一段不該出現在日誌裡', ENGLISH, 'Private reply', TOKEN]) expect(line).not.toContain(secret);
+		for (const secret of [...FAKE_CPA_SECRETS, '@example.com', keyFile, SPEECH, '這是一段不該出現在日誌裡', ENGLISH, 'Private reply', TOKEN]) expect(line).not.toContain(secret);
 	}
 }
 
@@ -269,3 +281,106 @@ test('the default Haiku command is one text-only Claude CLI turn: no tools, MCP,
 	expect(loadConfig({ LAT_BOARD_HAIKU_COMMAND: '["my-claude","-p"]' }).haikuCommand).toEqual(['my-claude', '-p']);
 	expect(() => loadConfig({ LAT_BOARD_HAIKU_COMMAND: '"claude"' })).toThrow('LAT_BOARD_HAIKU_COMMAND must be a JSON array of strings');
 });
+
+test('tidy: Codex stuck after CPA\'s 429, every account cooling for its quota: Haiku tidies at once, and the 30 minutes start', async () => {
+	codexPlan({ reconnect: [429], hang: true });
+	const config = board('30', cpa);
+	const started = Date.now();
+	expect(await tidy(config, SPEECH)).toEqual({ ok: true, value: '譯：這是一段不該出現在日誌裡的語音辨識結果請整理', by: 'Haiku' });
+	expect(Date.now() - started).toBeLessThan(5_000);
+	expect(cpa.calls).toEqual([{ path: '/v8/management/credentials', authorization: `Bearer ${FAKE_CPA_KEY}` }]);
+	expect(lines.filter((line) => line.startsWith('[luna-fallback]'))).toEqual([
+		'[luna-fallback] Codex usage limit at 2026-11-18T02:00:00.000Z: translation and tidy use Haiku until 2026-11-18T02:30:00.000Z'
+	]);
+	journalIsClean();
+	// Within the 30 minutes neither Codex nor CPA is asked, for translation too.
+	setClock(START + HAIKU_HOLD_MS - 1);
+	expect(await translate(config, [ENGLISH])).toEqual([{ ok: true, value: `譯：${ENGLISH}` }]);
+	expect(codexCalls()).toHaveLength(1);
+	expect(cpa.calls).toHaveLength(1);
+}, 40_000);
+
+test('translation: the same 429 and CPA answer, and Haiku translates the batch; several 429s in one turn ask CPA once', async () => {
+	codexPlan({ reconnect: [429, 429], hang: true });
+	const config = board('30', cpa);
+	expect(await translate(config, [`See \`code\` here. ${ENGLISH}`, 'Second reply of the batch.'])).toEqual([
+		{ ok: true, value: `譯：See \`code\` here. ${ENGLISH}` },
+		{ ok: true, value: '譯：Second reply of the batch.' }
+	]);
+	expect(claudeCalls()).toHaveLength(1);
+	expect(claudeCalls()[0].input).toBe(codexCalls()[0].text);
+	expect(cpa.calls).toHaveLength(1);
+	expect((await tidy(config, SPEECH)).by).toBe('Haiku');
+	expect(codexCalls()).toHaveLength(1);
+	journalIsClean();
+}, 40_000);
+
+test("a 429 CPA does not confirm as the quota leaves the turn alone: Codex's later answer is used, or the turn times out; no hold", async () => {
+	const wrongKey = join(dir, 'wrong-key');
+	writeFileSync(wrongKey, 'wrong-key\n');
+	const closed = await startFakeCpa();
+	await closed.close();
+	const spent = spentAccount('a1', START + 60_000);
+	const free = { ...spentAccount('b2', START), status: 'active', unavailable: false, quotaBlocked: false, cooldowns: [] };
+	const cases: [string, () => BoardConfig][] = [
+		['not set', () => board('1')],
+		['key file missing', () => board('1', { url: cpa.url, keyFile: join(dir, 'no-such-key') })],
+		['key refused', () => board('1', { url: cpa.url, keyFile: wrongKey })],
+		['unreachable', () => board('1', closed)],
+		['garbled', () => ((cpa.list = { status: 200, body: 'not a list' }), board('1', cpa))],
+		['one account can serve it', () => ((cpa.list = null), (cpa.accounts = [spent, free]), board('1', cpa))]
+	];
+	for (const [name, make] of cases) {
+		const config = make();
+		codexPlan({ reconnect: [429], delayMs: 300, reply: '整理好了。' });
+		expect([name, await tidy(config, SPEECH)]).toEqual([name, { ok: true, value: '整理好了。', by: 'Codex' }]);
+		codexPlan({ reconnect: [429], hang: true });
+		expect([name, await tidy(config, SPEECH)]).toEqual([name, { ok: false, reason: 'Codex 逾時（1 秒）', by: 'Codex' }]);
+	}
+	// Every turn asked Codex: no hold.
+	expect(codexCalls()).toHaveLength(cases.length * 2);
+	expect(claudeCalls()).toEqual([]);
+	expect(lines.filter((line) => line.startsWith('[luna-fallback]'))).toEqual([]);
+	journalIsClean();
+}, 30_000);
+
+test("CPA's late answer neither extends the turn nor changes one that has ended, by success or timeout, nor starts the 30 minutes", async () => {
+	const config = board('1', cpa);
+	for (const [plan, expected] of [
+		[{ reconnect: [429], reply: '整理好了。', delayMs: 200 }, { ok: true, value: '整理好了。', by: 'Codex' }],
+		[{ reconnect: [429], hang: true }, { ok: false, reason: 'Codex 逾時（1 秒）', by: 'Codex' }]
+	] as const) {
+		let open!: () => void;
+		cpa.listGate = new Promise((resolve) => (open = resolve));
+		const asked = cpa.calls.length;
+		codexPlan(plan);
+		const started = Date.now();
+		expect(await tidy(config, SPEECH)).toEqual(expected);
+		expect(Date.now() - started).toBeLessThan(2_500);
+		expect(cpa.calls).toHaveLength(asked + 1);
+		// The whole pool spent, said too late.
+		open();
+		cpa.listGate = null;
+		await new Promise((resolve) => setTimeout(resolve, 200));
+	}
+	expect(claudeCalls()).toEqual([]);
+	expect(lines.filter((line) => line.startsWith('[luna-fallback]'))).toEqual([]);
+	codexPlan({ reply: '下一次。' });
+	expect((await tidy(config, SPEECH)).by).toBe('Codex');
+	expect(codexCalls()).toHaveLength(3);
+}, 30_000);
+
+test('without a 429 CPA is not asked: other statuses, notifications that make no sense, timeouts and failures are as before', async () => {
+	const config = board('1', cpa);
+	const odd = [null, {}, { error: null }, { error: 'text' }, { error: { codexErrorInfo: null } }, { error: { codexErrorInfo: 'other' } }, { error: { codexErrorInfo: { responseStreamDisconnected: null } } }];
+	codexPlan({ reconnect: [503, ...odd], reply: '整理好了。' });
+	expect(await tidy(config, SPEECH)).toEqual({ ok: true, value: '整理好了。', by: 'Codex' });
+	codexPlan({ reconnect: [503], hang: true });
+	expect(await tidy(config, SPEECH)).toEqual({ ok: false, reason: 'Codex 逾時（1 秒）', by: 'Codex' });
+	codexPlan({ hang: true });
+	expect(await tidy(config, SPEECH)).toEqual({ ok: false, reason: 'Codex 逾時（1 秒）', by: 'Codex' });
+	codexPlan({ fail: true });
+	expect(await tidy(config, SPEECH)).toEqual({ ok: false, reason: 'Codex 沒有完成：usage limit reached', by: 'Codex' });
+	expect(cpa.calls).toEqual([]);
+	expect(claudeCalls()).toEqual([]);
+}, 30_000);
