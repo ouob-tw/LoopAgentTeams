@@ -147,6 +147,14 @@ const WATCH = `(() => {
 	addEventListener('click', () => window.__clicks++, true);
 	addEventListener('contextmenu', (event) => { if (!event.defaultPrevented) window.__menus++; });
 })()`;
+/** The list closed with Escape, or opened with the keyboard, whatever a press left it as. */
+async function setOpen(open: boolean) {
+	if ((await tab.eval<boolean>(SHOWN)) === open) return;
+	if (open) await tab.eval(`document.querySelector('${BAR}').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+	else await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+	await tab.until(`${SHOWN} === ${open}`, open ? 'the list open' : 'the list closed');
+	await drawn();
+}
 const WATCHED = `({ flips: window.__flips, clicks: window.__clicks, menus: window.__menus, selected: getSelection().toString(), picked: !!document.querySelector('${CHIP}, [data-block="transcript"] li.flashed') || !!document.activeElement?.closest('${BLOCK}'), scrolled: [scrollY, document.querySelector('.detail').scrollTop] })`;
 /** From now on every rendering step with the list open adds a layout read to `window.__reads`: the list's
  *  right edge and the handle's left edge, read inside that step just before paint. They are layout values, not
@@ -533,7 +541,7 @@ for (const width of [360, 390, 820]) {
 				await finger.down(x, bar.y, radius);
 				await drawn();
 				const onBar = await tab.eval<boolean>('window.__onBar');
-				let shown = await tab.eval<boolean>(SHOWN);
+				const shown = await tab.eval<boolean>(SHOWN);
 				if (shown !== onBar || (x >= area && !shown)) wrong.push({ radius, x: x - area, onBar, shown });
 				if (!shown) {
 					// Long enough for the browser to draw its own highlight.
@@ -544,7 +552,6 @@ for (const width of [360, 390, 820]) {
 				await drawn();
 				if (x < area) {
 					if (onBar) beside++;
-					if (await tab.eval<boolean>(SHOWN)) await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
 				} else {
 					await finger.down(x, bar.y, radius);
 					await finger.up();
@@ -552,7 +559,7 @@ for (const width of [360, 390, 820]) {
 					const flips = await tab.eval<boolean[]>('window.__flips');
 					if (flips.join() !== 'true,false') wrong.push({ radius, x: x - area, flips });
 				}
-				await tab.until(`!(${SHOWN})`, 'the list closed for the next press');
+				await setOpen(false);
 			}
 		}
 		expect(wrong).toEqual([]);
@@ -586,27 +593,26 @@ test.skipIf(!CHROME)('390px: a press toggles the list once, as the finger goes d
 		},
 		cancelled: () => finger.cancel()
 	};
+	// Each way on its own, so that what fails names it: what the press did as it went down, and after it ended.
+	const wrong: object[] = [];
 	for (const [how, end] of Object.entries(after)) {
-		// Beside the area too, where the browser gives the touch to the bar.
+		// Beside the area too, where the browser gives the touch to the bar; with the list open, a press there is a row's.
 		for (const x of [bar.left - 3, bar.left + 2, bar.x, bar.right - 13, bar.right - 2]) {
-			for (const opens of [true, false]) {
-				// With the list open, a press beside the area is a row's.
-				if (x < bar.left && !opens) {
-					await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-					await tab.until(`!(${SHOWN})`, 'the list closed by Escape');
-					continue;
-				}
-				const at = { how, x: x - bar.left, opens };
-				await tab.eval(`window.__flips.length = 0`);
+			for (const opens of x < bar.left ? [true] : [true, false]) {
+				await setOpen(!opens);
+				await tab.eval(`window.__flips.length = 0; window.__clicks = 0; window.__menus = 0`);
 				await finger.down(x, bar.y, 12);
 				await drawn();
-				expect({ ...at, flips: await tab.eval<boolean[]>('window.__flips') }).toEqual({ ...at, flips: [opens] });
+				const down = await tab.eval<boolean[]>('[...window.__flips]');
 				await end(x);
 				await sleep(150);
-				expect<object>({ ...at, ...(await tab.eval<object>(WATCHED)) }).toEqual({ ...at, flips: [opens], clicks: 0, menus: 0, selected: '', picked: false, scrolled });
+				const got = { down, ...(await tab.eval<object>(WATCHED)) };
+				const right = { down: [opens], flips: [opens], clicks: 0, menus: 0, selected: '', picked: false, scrolled };
+				if (!Bun.deepEquals(got, right)) wrong.push({ how, x: x - bar.left, opens, ...got });
 			}
 		}
 	}
+	expect(wrong).toEqual([]);
 	expect(tab.errors).toEqual([]);
 }, 120_000);
 
@@ -648,6 +654,8 @@ for (const width of [360, 390]) {
 		expect((await barBox()).y).toBeGreaterThan(bar.y + 50);
 		expect(Number(await stored())).toBeGreaterThan(0);
 		const row = await tab.eval<number>(`(() => { const r = document.querySelector('${ROWS}').getBoundingClientRect(); return r.y + r.height / 2; })()`);
+		// Chrome sends no click for a tap right after this drag (before #789 too); a second later it does.
+		await sleep(1_000);
 		await tab.swipe(bar.left - 30, row, 0, { steps: 1, ms: 50 });
 		await tab.until(`!(${SHOWN}) && !!document.querySelector('[data-block="transcript"] li.flashed')`, 'the row picked');
 		expect(tab.errors).toEqual([]);
