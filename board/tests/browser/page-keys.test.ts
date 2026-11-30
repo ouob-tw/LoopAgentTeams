@@ -372,6 +372,24 @@ test.skipIf(!CHROME)('content changed above in the same turn as the key, before 
 	}
 });
 
+test.skipIf(!CHROME)('where the browser keeps nothing in place, what the reading place still has to put back is put back before the press is measured', async () => {
+	await visit(390, 844);
+	// As in a browser without scroll anchoring: content arriving above stays pushed down until the
+	// reading place moves it back, which at the key's own turn it has not done yet.
+	await evaluate(`document.documentElement.style.overflowAnchor = 'none'`);
+	for (const key of ['PageDown', 'PageUp'] as const) {
+		const undisturbed = await reading(2500);
+		await press(key);
+		const whole = await readOn(undisturbed, key);
+		expect(whole).toBeGreaterThan(300);
+		const from = await reading(2500);
+		await evaluate(`addEventListener('keydown', ${ARRIVE}, { once: true, capture: true })`);
+		await press(key);
+		const moved = await readOn(from, key);
+		expect({ key, off: Math.abs(moved - whole) <= 2 ? 0 : moved - whole }).toEqual({ key, off: 0 });
+	}
+});
+
 test.skipIf(!CHROME)('content arriving during a held key or quick presses loses none of them', async () => {
 	await visit(390, 844);
 	const height = await evaluate<number>('document.documentElement.scrollHeight - innerHeight');
