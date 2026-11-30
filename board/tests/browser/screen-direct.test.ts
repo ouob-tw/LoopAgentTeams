@@ -124,7 +124,7 @@ test('computer: a click draws the top line and colours the tab, and keys go into
 	const tabBefore = await tabLook();
 	await shot('desktop-direct-before');
 
-	await tab.pointerClick('.screen-panel .box pre');
+	await tab.pointerClick('.screen-panel .box');
 	await tab.until(`document.querySelector('.screen-panel .box').classList.contains('direct')`, 'direct operation');
 	const during = await look();
 	expect(during.focus).toContain('catcher');
@@ -226,7 +226,7 @@ test('computer: a click draws the top line and colours the tab, and keys go into
 
 test('computer: an input method composes without sending; only the text it ends with goes', async () => {
 	await visit();
-	await tab.pointerClick('.screen-panel .box pre');
+	await tab.pointerClick('.screen-panel .box');
 	await tab.until(`document.querySelector('.screen-panel .box').classList.contains('direct')`, 'direct operation');
 	await tab.send('Input.imeSetComposition', { text: 'ㄋㄧˇ', selectionStart: 3, selectionEnd: 3 });
 	await key('Process', { code: 'KeyS', vk: 229 });
@@ -252,7 +252,7 @@ test('computer: dragging over the text selects it without starting direct operat
 	expect(await state()).toEqual({ direct: false, selected: expect.stringContaining('edit this line') });
 	await key('a', { code: 'KeyA', vk: 65, text: 'a' });
 	// In direct operation, a drag ends it and leaves the text selected.
-	await tab.pointerClick('.screen-panel .box pre');
+	await tab.pointerClick('.screen-panel .box');
 	await tab.until(`document.querySelector('.screen-panel .box').classList.contains('direct')`, 'direct operation');
 	await drag();
 	await sleep(200);
@@ -264,7 +264,7 @@ test('computer: dragging over the text selects it without starting direct operat
 
 test('computer: a key that fails stops the keys typed after it until the screen is read again; nothing is sent again', async () => {
 	await visit();
-	await tab.pointerClick('.screen-panel .box pre');
+	await tab.pointerClick('.screen-panel .box');
 	await tab.until(`document.querySelector('.screen-panel .box').classList.contains('direct')`, 'direct operation');
 	setHerdr({ fail: { 'pane send-keys': { exit: 1, stderr: JSON.stringify({ error: { code: 'x', message: 'pane is busy' } }) }, 'pane read': { exit: 1, stderr: 'herdr is down' } } });
 	await key('Escape', { code: 'Escape', vk: 27 });
@@ -377,7 +377,7 @@ test('computer: the ⋯ menu has 組合鍵 that go to the pane on screen, also w
 	// Direct operation still works beside the command line; the menu, over the screen's lower part, closed first.
 	await tab.pointerClick('.dock button.options');
 	await tab.until(`!document.querySelector('.popup')`, 'the menu closed');
-	await tab.pointerClick('.screen-panel .box pre');
+	await tab.pointerClick('.screen-panel .box');
 	await tab.until(`document.querySelector('.screen-panel .box').classList.contains('direct')`, 'direct operation');
 	await key('1', { code: 'Digit1', vk: 49, text: '1' });
 	await callsReach(4);
@@ -407,7 +407,7 @@ test('phone: a tap on the screen closes the options pop-up', async () => {
 
 test('phone: a tap on the screen starts no direct operation, and the ⋯ menu has no 組合鍵', async () => {
 	await visit({ phone: true, width: 390, height: 844 });
-	await tab.pointerClick('.screen-panel .box pre');
+	await tab.pointerClick('.screen-panel .box');
 	await sleep(300);
 	expect(await tab.eval(`document.querySelectorAll('.screen-panel .box.direct, .screen-panel .catcher').length`)).toBe(0);
 	await tab.pointerClick('.dock button.options');
