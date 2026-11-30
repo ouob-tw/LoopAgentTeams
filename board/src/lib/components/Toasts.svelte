@@ -113,7 +113,7 @@
 		/* With the bar hidden on a phone's 終端分頁 they sit at the very top, the folded card's "←" and
 		   "展開" at its two ends kept clear. Where that leaves a notice too little room for 8 characters
 		   a line beside its icon and button, they go below the card, nearly as wide as the screen. */
-		:global(.screen-phone:has(.screen-bar)) .toasts {
+		:global(.screen-phone:has(.screen-bar) .dock) {
 			/* The folded card's text size: "←" and "展開" at its ends grow with it. */
 			--bar-text: max(0.875rem, var(--min-font, 0px));
 			--notice-text: max(0.85rem, var(--min-font, 0px));
@@ -122,6 +122,12 @@
 			/* Nothing where there is room, and more than any place below where there is not. */
 			--short: clamp(0px, (var(--needed) - var(--room)) * 1000, 100vw);
 			--top: min(0.3rem + var(--short), max(3.1rem, 1.7 * var(--bar-text) + 1.1rem));
+		}
+		/* With 直打's unsent text, which scrolls, the dock leaves a notice two lines and its button. */
+		:global(.screen-phone:has(.screen-bar) .dock:has(.kept):has(.toast)) {
+			--notice-room: calc(var(--top) + 3.2 * var(--notice-text) + 0.55rem + 24px);
+		}
+		:global(.screen-phone:has(.screen-bar)) .toasts {
 			top: var(--top);
 			left: 0;
 			right: 0;

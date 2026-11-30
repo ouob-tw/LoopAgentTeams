@@ -1801,6 +1801,110 @@ for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
 	}, TEST_MS * 3);
 }
 
+/** With the keyboard up: how much of the first notice shows, and whether what does not fit in the
+ *  area can be reached and is seen to be there. */
+const crowded = () =>
+	tab.eval<{ found: string[]; sizes: Record<string, number> }>(`(async () => {
+		const found = [];
+		const at = (part) => part.getBoundingClientRect();
+		const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+		const hit = (part) => { const r = at(part); return part.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); };
+		const list = document.querySelector('.toasts'), notice = list.querySelector('.toast'), kept = document.querySelector('.kept');
+		const sizes = { kept: Math.round(at(kept).height), keptAll: kept.scrollHeight, dock: Math.round(at(document.querySelector('.dock')).height), box: Math.round(at(document.querySelector('.dock .message-box textarea')).height) };
+		if (!notice) found.push('no notice');
+		else {
+			list.scrollTop = 0;
+			await frame();
+			const p = notice.querySelector('p'), close = notice.querySelector('button');
+			const line = parseFloat(getComputedStyle(p).lineHeight) || at(p).height / Math.round(at(p).height / (parseFloat(getComputedStyle(p).fontSize) * 1.5));
+			const clip = getComputedStyle(list).overflowY === 'visible' ? Infinity : at(list).top + list.clientHeight;
+			const seen = Math.max(0, Math.min(at(p).bottom, clip, at(kept).top) - at(p).top);
+			sizes.notice = Math.round(seen);
+			sizes.line = Math.round(line);
+			if (seen < Math.min(at(p).height, 2 * line) - 1) found.push('only ' + Math.round(seen) + 'px of a notice of ' + Math.round(at(p).height) + ' with lines of ' + Math.round(line));
+			if (!hit(close)) found.push('the button that closes the notice cannot be pressed');
+		}
+		if (kept.scrollHeight > kept.clientHeight + 1) {
+			// Something must show that there is more: above, and once it is at the top, below.
+			const sign = (side) => { const part = document.querySelector('.kept-frame .more.' + side); return part && at(part).height >= 14 && at(part).width > 100 && at(part).top >= at(kept).top - 3 && at(part).bottom <= at(kept).bottom + 3 ? '1' : ''; };
+			kept.scrollTop = kept.scrollHeight;
+			await frame();
+			if (sign('above') !== '1') found.push('no sign of more above');
+			if (sign('below')) found.push('a sign of more below at the end');
+			kept.scrollTop = 0;
+			await frame();
+			if (kept.scrollTop !== 0) found.push('it does not scroll to its top');
+			if (sign('below') !== '1') found.push('no sign of more below');
+			if (sign('above')) found.push('a sign of more above at the top');
+		}
+		for (const part of kept.querySelectorAll('.title, .text, .keys, button, .elsewhere')) {
+			part.scrollIntoView({ block: 'center' });
+			await frame();
+			if (part.matches('button, .elsewhere') && !hit(part) && !part.disabled) found.push((part.className || part.tagName) + ' cannot be reached');
+			const r = at(part), k = at(kept);
+			const end = part.closest('section')?.querySelector('.end');
+			const under = end && !end.contains(part) ? Math.min(k.bottom, at(end).top) : k.bottom;
+			if (Math.min(r.bottom, under) - Math.max(r.top, k.top) < Math.min(r.height, 24)) found.push((part.className || part.tagName) + ' cannot be seen');
+		}
+		return { found, sizes };
+	})()`);
+
+for (const [width, height] of [[360, 780], [390, 844]] as const) {
+	test(`${width} wide: with a notice, the area, a long draft and the keyboard up, the notice can be read and closed, and all of the area reached, at every text size`, async () => {
+		const problems: string[] = [];
+		const measured: Record<string, unknown> = {};
+		for (const [size, scripts] of SIZES) {
+			await visit({ width, height, scripts: [...scripts, answering(`new Response('', { status: 502 })`)] });
+			await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
+			await insert('這是草稿。'.repeat(40));
+			await turnOn();
+			await insert('a');
+			await insert('這是一段還沒送出的字 unsent-text-0123456789 '.repeat(6));
+			await enter();
+			await backspace();
+			await tab.until(`!!window.answer`, 'the request');
+			await tab.eval(`window.answer()`);
+			await paused();
+			await toggle();
+			await tab.until(`!!document.querySelector('.kept section .text')`, 'the area');
+			await tab.until(`!!document.querySelector('.toasts .toast')`, 'the notice');
+			for (const up of [0, 280, 320]) {
+				await keyboard(up);
+				await drawn();
+				await sleep(200);
+				await shot(`crowded-${width}-${size}-${up}`);
+				const { found, sizes } = await crowded();
+				// By a finger too, from what it says first to its buttons.
+				if (sizes.keptAll > sizes.kept + 1) {
+					await tab.eval(`document.querySelector('.kept').scrollTop = 0`);
+					await drawn();
+					// Each drag starts in its middle, on whatever is there: the text, which scrolls too, for most of them.
+					const under: string[] = [];
+					for (let drag = 0; drag < 30; drag++) {
+						const at = await tab.eval<{ x: number; y: number; on: string; left: number }>(`(() => { const kept = document.querySelector('.kept'), r = kept.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2; return { x, y, on: document.elementFromPoint(x, y).className.split(' ')[0], left: kept.scrollHeight - kept.clientHeight - kept.scrollTop }; })()`);
+						if (at.left <= 1) break;
+						under.push(at.on);
+						await tab.swipe(at.x, at.y, 0, { dy: -45, ms: 120 });
+						await sleep(150);
+					}
+					if (size === 'largest' && !under.includes('text')) found.push('no drag started on the text: ' + under);
+					const end = await tab.eval<{ left: number; hit: boolean; below: boolean; above: boolean }>(`(() => {
+						const kept = document.querySelector('.kept'), add = kept.querySelector('button.add'), r = add.getBoundingClientRect();
+						return { left: kept.scrollHeight - kept.clientHeight - kept.scrollTop, hit: add.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), below: !!document.querySelector('.more.below'), above: !!document.querySelector('.more.above') };
+					})()`);
+					if (end.left > 1 || !end.hit || end.below || !end.above) found.push('a finger does not scroll it to its buttons: ' + JSON.stringify(end));
+				}
+				measured[`${size}-${up}`] = sizes;
+				problems.push(...found.map((what) => `${width}-${size}-${up}: ${what}`));
+			}
+			await browser!.close();
+			browser = undefined;
+		}
+		if (process.env.DIRECT_TYPING_SHOTS) console.log('MEASURED', width, JSON.stringify(measured));
+		expect(problems).toEqual([]);
+	}, TEST_MS * 3);
+}
+
 /** How many characters wide the text in the message box can be. */
 const characters = () =>
 	tab.eval<number>(`(() => {

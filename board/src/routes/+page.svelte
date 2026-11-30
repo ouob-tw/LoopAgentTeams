@@ -1749,7 +1749,11 @@
 		.dock:has(:global(.kept)) {
 			display: flex;
 			flex-direction: column;
-			max-height: calc(100dvh - var(--keyboard, 0px));
+			max-height: calc(100dvh - var(--keyboard, 0px) - var(--notice-room, 0px));
+		}
+		/* A long draft scrolls in fewer lines meanwhile. */
+		.dock:has(:global(.kept)) :global(.message-box textarea) {
+			max-height: max(1lh + 1.3rem, (100dvh - var(--keyboard, 0px)) * 0.12);
 		}
 		.dock:has(:global(.kept)) > :global(.swipe) {
 			flex: none;

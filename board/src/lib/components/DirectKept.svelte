@@ -3,6 +3,8 @@
 	// the agent it was typed for, and it goes into the box only by the user's press. Other pages have
 	// a line for each that leads there; text of an agent with no page left opens from its line, beside
 	// the page's own. Nothing here moves what is below it, and its buttons do nothing just after it appeared or changed under a finger.
+	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import ChevronUp from '@lucide/svelte/icons/chevron-up';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
 	import { countKeys, countsText } from '#lib/board/screen.ts';
 
@@ -63,6 +65,30 @@
 		since = performance.now();
 	});
 	const settling = () => performance.now() - since < SETTLE_MS;
+	let list = $state<HTMLElement>();
+	let height = $state(0);
+	let endHeight = $state(0);
+	let all = $state(0);
+	let scrolled = $state(0);
+	/** One text's reason and buttons stay in sight, unless that leaves too little of it to see. */
+	const pinned = $derived(shown.length === 1 && height >= 2.5 * endHeight);
+	/** How much is out of sight each way. */
+	const above = $derived(scrolled > 1);
+	const below = $derived(all - height - scrolled > 1);
+	function measure() {
+		if (!list) return;
+		all = list.scrollHeight;
+		scrolled = list.scrollTop;
+	}
+	// Whatever of it grows, shrinks, comes or goes.
+	$effect(() => {
+		if (!list) return;
+		void [shownIds, others.length, pinned, height];
+		const observer = new ResizeObserver(measure);
+		for (const part of list.children) observer.observe(part);
+		measure();
+		return () => observer.disconnect();
+	});
 	function discard(id: string) {
 		if (!settling()) directTyping.drop(id);
 	}
@@ -82,39 +108,44 @@
 <!-- Always there, so that it is read out when it changes; never the text itself. -->
 <p class="said" role="status">{hidden || !shown.length ? '' : '直打有沒送出的內容'}</p>
 {#if !hidden && ids.length}
-	<div class="kept">
-		{#each others as id (id)}
-			{@const page = pageOf(id)}
-			{#if page}
-				<a class="elsewhere" href={page.href} onclick={(event) => go(event, page.open)}>{@render lead(nameOf(id), '還有直打沒送出的字')}</a>
-			{:else}
-				<button type="button" class="elsewhere" onclick={() => (opened = id)}>{@render lead(nameOf(id), '還有直打沒送出的字')}</button>
-			{/if}
-		{/each}
-		{#each shown as id, index (id)}
-			{@const unsent = directTyping.kept[id] ?? { text: '', keys: [] }}
-			{@const add = addOf(id)}
-			{@const why = whyOf(add)}
-			<section aria-labelledby="direct-kept-title-{index}">
-				<p id="direct-kept-title-{index}" class="title">直打沒送出{id === pageId ? '' : `：${nameOf(id)}`}</p>
-				{#if unsent.text}
-					<!-- It scrolls, so the keyboard must reach it. -->
-					<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-					<div class="text" role="group" aria-label="沒送出的字" tabindex="0">{unsent.text}</div>
+	<div class="kept-frame">
+		<div class="kept" class:pinned bind:this={list} bind:clientHeight={height} onscroll={measure}>
+			{#each others as id (id)}
+				{@const page = pageOf(id)}
+				{#if page}
+					<a class="elsewhere" href={page.href} onclick={(event) => go(event, page.open)}>{@render lead(nameOf(id), '還有直打沒送出的字')}</a>
+				{:else}
+					<button type="button" class="elsewhere" onclick={() => (opened = id)}>{@render lead(nameOf(id), '還有直打沒送出的字')}</button>
 				{/if}
-				{#if unsent.keys.length}<p class="keys">沒送出的按鍵：{countsText(countKeys(unsent.keys))}</p>{/if}
-				<div class="end">
-					{#if why}<p id="direct-kept-why-{index}" class="why">{why}</p>{/if}
-					<!-- 丟掉 is at the far side of the send button and 加到輸入框. -->
-					<div class="buttons">
-						<button type="button" class="discard" onclick={() => discard(id)}>丟掉</button>
-						{#if add}
-							<button type="button" class="add" disabled={'reason' in add} aria-describedby={why ? `direct-kept-why-${index}` : undefined} onclick={() => put(id)}>加到輸入框</button>
-						{/if}
+			{/each}
+			{#each shown as id, index (id)}
+				{@const unsent = directTyping.kept[id] ?? { text: '', keys: [] }}
+				{@const add = addOf(id)}
+				{@const why = whyOf(add)}
+				<section aria-labelledby="direct-kept-title-{index}">
+					<p id="direct-kept-title-{index}" class="title">直打沒送出{id === pageId ? '' : `：${nameOf(id)}`}</p>
+					{#if unsent.text}
+						<!-- It scrolls, so the keyboard must reach it. -->
+						<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+						<div class="text" role="group" aria-label="沒送出的字" tabindex="0">{unsent.text}</div>
+					{/if}
+					{#if unsent.keys.length}<p class="keys">沒送出的按鍵：{countsText(countKeys(unsent.keys))}</p>{/if}
+					<div class="end" bind:clientHeight={endHeight}>
+						{#if why}<p id="direct-kept-why-{index}" class="why">{why}</p>{/if}
+						<!-- 丟掉 is at the far side of the send button and 加到輸入框. -->
+						<div class="buttons">
+							<button type="button" class="discard" onclick={() => discard(id)}>丟掉</button>
+							{#if add}
+								<button type="button" class="add" disabled={'reason' in add} aria-describedby={why ? `direct-kept-why-${index}` : undefined} onclick={() => put(id)}>加到輸入框</button>
+							{/if}
+						</div>
 					</div>
-				</div>
-			</section>
-		{/each}
+				</section>
+			{/each}
+		</div>
+		<!-- It scrolls on its own; this only shows that there is more. -->
+		{#if above}<div class="more above" aria-hidden="true"><ChevronUp size="1em" /></div>{/if}
+		{#if below}<div class="more below" style:bottom="{pinned ? endHeight : 0}px" aria-hidden="true"><ChevronDown size="1em" /></div>{/if}
 	</div>
 {/if}
 
@@ -127,6 +158,33 @@
 		overflow: hidden;
 		clip-path: inset(50%);
 		white-space: nowrap;
+	}
+	.kept-frame {
+		position: relative;
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+	}
+	.more {
+		position: absolute;
+		right: 0;
+		left: 0;
+		display: flex;
+		justify-content: center;
+		color: var(--muted);
+		font-size: max(1rem, 16px, var(--min-font, 0px));
+		line-height: 1;
+		pointer-events: none;
+	}
+	/* A line too, as a fade alone is hardly seen on an e-reader. */
+	.more.above {
+		top: 0;
+		border-top: 2px solid var(--muted);
+		background: linear-gradient(var(--surface) 40%, transparent);
+	}
+	.more.below {
+		border-bottom: 2px solid var(--muted);
+		background: linear-gradient(transparent, var(--surface) 60%);
 	}
 	.kept {
 		display: flex;
@@ -161,12 +219,12 @@
 	.why {
 		color: var(--muted);
 	}
-	/* Three lines, then it scrolls. */
+	/* Three lines, then it scrolls, and at its end what it is in does: it may be all that a finger can
+	   start on. */
 	.text {
 		max-height: calc(3 * 1.6em + 0.6rem);
 		padding: 0.3rem 0.6rem;
 		overflow-y: auto;
-		overscroll-behavior: contain;
 		border-left: 3px solid var(--warn);
 		background: var(--bg);
 		white-space: pre-wrap;
@@ -174,10 +232,11 @@
 		user-select: text;
 		-webkit-user-select: text;
 	}
-	/* The reason and the buttons stay in sight, and where they are, however much is over them. */
-	.end {
+	.pinned .end {
 		position: sticky;
 		bottom: 0;
+	}
+	.end {
 		display: flex;
 		flex-direction: column;
 		gap: 0.4rem;
