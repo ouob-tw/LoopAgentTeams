@@ -209,6 +209,34 @@ test.skipIf(!CHROME)('lines of table cells side by side are separate lines, thou
 	await evaluate(`localStorage.clear()`);
 });
 
+test.skipIf(!CHROME)('a badge set in a line is part of that line, kept whole with it', async () => {
+	await visit(390, 844);
+	const covered = await evaluate<number>(`document.querySelector('.detail .topbar').getBoundingClientRect().bottom + document.querySelector('.dock').getBoundingClientRect().height`);
+	await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: Math.ceil(covered) + 200, deviceScaleFactor: 1, mobile: true });
+	// A small badge leading a larger title, the title's line the last one wholly in sight.
+	await evaluate(`(() => {
+		document.activeElement.blur();
+		const block = document.createElement('div');
+		block.innerHTML = '<div id="titled" style="font-size:24px;line-height:36px"><span style="display:inline-block;font-size:10px;line-height:12px">標</span> 標題</div><div style="height:30px;line-height:30px">下一行</div>';
+		document.querySelectorAll('.history li')[12].append(block);
+		scrollTo(0, 1500);
+		const bottom = document.querySelector('.dock form.cmd').getBoundingClientRect().top;
+		scrollBy(0, block.getBoundingClientRect().bottom - bottom - 8);
+	})()`);
+	await settle();
+	const { at, title, seen } = await evaluate<{ at: number; title: number; seen: number }>(`(() => {
+		const top = document.querySelector('.detail .topbar').getBoundingClientRect().bottom;
+		const range = document.createRange();
+		range.selectNodeContents(document.getElementById('titled'));
+		return { at: scrollY, title: Math.min(...[...range.getClientRects()].map((r) => r.top)) - top, seen: document.querySelector('.dock form.cmd').getBoundingClientRect().top - top };
+	})()`);
+	expect(title).toBeGreaterThan(seen / 2);
+	expect(title).toBeLessThan(seen * 0.875);
+	await press('PageDown');
+	expect(Math.abs((await evaluate<number>('scrollY')) - at - title)).toBeLessThanOrEqual(1);
+	await evaluate(`localStorage.clear()`);
+});
+
 test.skipIf(!CHROME)('a press back before the page has moved goes back from where the first was going', async () => {
 	await visit(390, 844);
 	await evaluate(`document.activeElement.blur(); scrollTo(0, 0)`);

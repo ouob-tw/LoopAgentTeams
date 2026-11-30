@@ -156,6 +156,12 @@ function linesIn(box: HTMLElement, from: number, to: number): Line[] {
 				else if (child.matches(WHOLE)) add(rect, lines, clip);
 				// A drawing's and a box's own text are not lines of the page.
 				if (!child.matches('svg, textarea, select, [data-line]')) walk(child, overflowY === 'visible' ? clip : within(rect, clip), own);
+				// A box set in a line, such as a badge, holding one line of its own is part of that line.
+				const set = own === child && display.startsWith('inline') ? text.get(child) : undefined;
+				if (set && lineBoxes(set).length === 1) {
+					partsOf(block).push(...set);
+					text.delete(child);
+				}
 			}
 		}
 	};
@@ -168,6 +174,24 @@ function linesIn(box: HTMLElement, from: number, to: number): Line[] {
  *  `done`. `at` is where the last frame left it; `anchor` something it showed then, `held` that far
  *  down its content. */
 type Glide = { box: HTMLElement; left: number; since: number; done: number; at: number; anchor: Element | null; held: number };
+
+/** Where to look for something the box shows, as shares of its width and height: the middle first,
+ *  as the reading-place keeper does. */
+const LOOKS = [0.5, 0.35, 0.65, 0.2, 0.8].flatMap((down) => [0.5, 0.15].map((across) => ({ across, down })));
+
+/** Something of the box's content on screen that moves as its content does: an element with text of
+ *  its own, not a box around others, which stays put as they grow, nor anything fixed or stuck. */
+function shownIn(box: HTMLElement): Element | null {
+	const rect = box === page() ? { left: 0, width: window.innerWidth, top: 0, height: window.innerHeight } : box.getBoundingClientRect();
+	for (const { across, down } of LOOKS) {
+		const found = document.elementFromPoint(rect.left + rect.width * across, rect.top + rect.height * down);
+		if (!found || found === box || !box.contains(found) || ![...found.childNodes].some((node) => node instanceof Text && node.data.trim())) continue;
+		let stays = false;
+		for (let at: Element | null = found; at && at !== box && !stays; at = at.parentElement) stays = /fixed|sticky/.test(getComputedStyle(at).position);
+		if (!stays) return found;
+	}
+	return null;
+}
 
 /** How far down the box's content the element is. */
 const downContent = (box: HTMLElement, element: Element) => element.getBoundingClientRect().top - (box === page() ? 0 : box.getBoundingClientRect().top) + box.scrollTop;
@@ -193,11 +217,9 @@ export function pageUnderCovers(): () => void {
 		if (Math.abs(moved) <= 1.5) return true;
 		return !!anchor?.isConnected && Math.abs(moved - (downContent(box, anchor) - held)) <= 1.5;
 	};
-	/** Take note of where the box is now, and of what shows in the middle of it. */
+	/** Take note of where the box is now, and of something it shows. */
 	const note = (glide: Glide) => {
-		const rect = glide.box === page() ? { left: 0, width: window.innerWidth, top: 0, height: window.innerHeight } : glide.box.getBoundingClientRect();
-		const found = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 3);
-		glide.anchor = found && glide.box.contains(found) && found !== glide.box ? found : null;
+		glide.anchor = shownIn(glide.box);
 		glide.held = glide.anchor ? downContent(glide.box, glide.anchor) : 0;
 		glide.at = glide.box.scrollTop;
 	};
