@@ -662,6 +662,7 @@ test("each agent's unsent text can be reached, and the page's own stays while an
 	const shown = () => tab.eval<string[]>(`[...document.querySelectorAll('.kept section .text')].map((one) => one.textContent)`);
 	const lines = () => tab.eval<string[]>(`[...document.querySelectorAll('.kept .elsewhere')].map((one) => one.tagName)`);
 	expect(await lines()).toEqual(['A', 'BUTTON', 'BUTTON']);
+	await shot('kept-several-1-lines');
 	const at = await switchAt();
 	// One that is open has no line, and the next takes its place.
 	for (const [line, text] of [[1, 'text of s-gone-1'], [1, 'text of s-gone-2']] as const) {
@@ -671,6 +672,7 @@ test("each agent's unsent text can be reached, and the page's own stays while an
 		expect(await lines()).toEqual(['A', 'BUTTON']);
 		expect(await switchAt()).toEqual(at);
 	}
+	await shot('kept-several-2-two');
 	// Each has its own buttons, and a name that says whose it is.
 	expect(await tab.eval(`[...document.querySelectorAll('.kept section')].map((part) => [document.getElementById(part.getAttribute('aria-labelledby')).closest('section') === part, part.querySelectorAll('button.discard').length])`)).toEqual([[true, 1], [true, 1]]);
 	await settled();
