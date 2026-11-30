@@ -233,6 +233,8 @@ test("a controller's unsent text goes into the shared draft only with its full n
 	await tab.eval(`(${box}.select(), document.execCommand('delete'))`);
 	await insert('草稿');
 	await tab.until(`!document.querySelector('.kept button.add').disabled`, 'the button on');
+	// It does nothing just after the area appeared.
+	await sleep(700);
 	await tab.eval(`document.querySelector('.kept button.add').click()`);
 	await tab.until(`${box}.value === '@grp-ctrl 草稿\\nb' && !document.querySelector('.kept')`, 'the line for it');
 	await tab.eval(`window.release()`);
