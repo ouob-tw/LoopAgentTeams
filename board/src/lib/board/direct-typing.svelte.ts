@@ -180,7 +180,7 @@ class DirectTyping {
 		let own: Unsent = { text: '', keys: [] };
 		// One request is under way at a time, and none once its round has ended: each round's was
 		// typed before whatever the box, or what is kept of that round, holds by now.
-		for (const round of byRound(inputs, this.#begun[agentId] ?? [], (input) => screenView.typed.get(input))) {
+		for (const round of byRound(inputs, this.#begun[agentId] ?? [], (input) => screenView.typed.get(input)?.page)) {
 			const unsent = unsentOf(round.inputs, isTyped);
 			if (round.since === on) own = unsent;
 			else this.#keep(agentId, unsent, 'before', round.since);

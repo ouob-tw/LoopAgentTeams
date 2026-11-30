@@ -1044,6 +1044,65 @@ test('a Backspace and text whose request takes more than a second to reach the b
 	expect(await tab.eval(`window.fields`)).toEqual(Array(2).fill(['keys', 'recovery', 'session', 'stopAfterMs']));
 }, TEST_MS);
 
+/** The wall clock may jump by `window.wallBy` ms: forward, as when only the page's stood still in a sleep. */
+const WALL = `(() => {
+	const real = Date.now.bind(Date);
+	window.wallBy = 0;
+	Date.now = () => real() + window.wallBy;
+})()`;
+for (const [what, type, left, keys] of [
+	['text and Enter', async () => (await insert('b'), await enter()), 'b', ['Enter']],
+	// Its first part is from before the sleep, the second from after it.
+	['text joined since', async () => (await insert('b'), await tab.eval(`window.wallBy = 60_000`), await insert('c')), 'bc', []],
+	['a Backspace', async () => await backspace(), '', ['Backspace']]
+] as const) {
+	test(`the page's clock stood still in a sleep, and nothing told the page: ${what} that waited comes back as the request ends`, async () => {
+		await visit({ scripts: [WALL] });
+		await turnOn();
+		await tab.eval(`window.holding = true`);
+		await insert('a');
+		await expectCalls([text('a')]);
+		await type();
+		await tab.eval(`(window.wallBy = 60_000, window.release(), true)`);
+		await drawn();
+		await sleep(100);
+		expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(true);
+		expect(await value()).toBe(left);
+		for (const key of keys) expect(await noteText()).toContain(key);
+		await expectCalls([text('a')]);
+	}, TEST_MS);
+}
+
+test('a request without an answer, and a sleep only the wall clock saw: the timer of something typed before it pauses, without the 3 s of its own', async () => {
+	await visit({ scripts: [WALL] });
+	await turnOn();
+	await insert('a');
+	await expectCalls([text('a')]);
+	await sleep(1_500);
+	await tab.eval(`window.holding = true`);
+	await insert('b');
+	await expectCalls([text('a'), text('b')]);
+	const typed = Date.now();
+	await tab.eval(`window.wallBy = 60_000`);
+	await tab.until(`document.querySelector('.direct-note').innerText.includes('太久沒有回應')`, 'the stall');
+	expect(Date.now() - typed).toBeLessThan(1_800);
+	await tab.eval(`window.release()`);
+}, TEST_MS);
+
+test("the wall clock set back while a Backspace waits: the page's own still pauses it, and it is not sent", async () => {
+	await visit({ scripts: [WALL] });
+	await turnOn();
+	await tab.eval(`window.holding = true`);
+	await insert('a');
+	await expectCalls([text('a')]);
+	await backspace();
+	await tab.eval(`window.wallBy = -60_000`);
+	await paused();
+	expect(await noteText()).toContain('Backspace');
+	await tab.eval(`window.release()`);
+	await expectCalls([text('a')]);
+}, TEST_MS);
+
 test('hidden while a request is under way: what waits behind it comes back, its keys named, and never goes; what is under way does', async () => {
 	await visit();
 	await turnOn();

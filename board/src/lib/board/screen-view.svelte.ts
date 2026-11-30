@@ -8,7 +8,7 @@ import { createRequest, request } from './api.ts';
 import { notTyped } from './keys-answer.ts';
 import { KeySender, type KeysAnswer } from './key-sender.ts';
 import { KEYS_UNSURE_TEXT, MAX_INPUTS, type KeyInput, type KeysResponse, type ScreenUpdate } from './screen.ts';
-import { hasLate, hasStalled, joinTyped, LATE_MS, STALL_MS, STOP_MS, typedLimit } from './typed-pace.ts';
+import { hasLate, hasStalled, joinTyped, LATE_MS, readCheck, readTyped, STALL_MS, STOP_MS, typedLimit, type Moment } from './typed-pace.ts';
 import { toasts } from './toasts.svelte.ts';
 import { agentControl } from './agent-control.svelte.ts';
 
@@ -32,7 +32,7 @@ class ScreenView {
 	 *  something typed has gone too long without its answer. */
 	onlate: ((agentId: string, stalled: boolean) => void) | null = null;
 	/** The inputs sent by `type`, as against presses, and when each was typed. */
-	readonly typed = new WeakMap<KeyInput, number>();
+	readonly typed = new WeakMap<KeyInput, Moment>();
 	#senders = new Map<string, KeySender>();
 
 	constructor() {
@@ -116,7 +116,7 @@ class ScreenView {
 		const sender = this.#sender;
 		if (sender?.extend((last) => joinTyped(last, input, this.typed))) return true;
 		// Known as typed first: a request that cannot even be made fails inside `press`.
-		this.typed.set(input, performance.now());
+		this.typed.set(input, readTyped());
 		// Also while a request is under way, which may take long.
 		if ('key' in input && input.key === 'backspace') setTimeout(() => this.#checkLate(agentId), LATE_MS + 1);
 		setTimeout(() => this.#checkLate(agentId), STALL_MS + 1);
@@ -126,7 +126,7 @@ class ScreenView {
 	#checkLate(agentId: string): void {
 		const sender = this.#senders.get(agentId);
 		if (!sender) return;
-		const now = performance.now();
+		const now = readCheck();
 		const stalled = hasStalled(sender.pending, this.typed, now);
 		if (stalled || hasLate(sender.queued, this.typed, now)) this.onlate?.(agentId, stalled);
 	}

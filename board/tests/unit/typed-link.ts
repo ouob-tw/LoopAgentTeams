@@ -4,9 +4,10 @@
 import { KeySender, type KeysAnswer } from '../../src/lib/board/key-sender.ts';
 import { notTyped } from '../../src/lib/board/keys-answer.ts';
 import type { KeyInput, KeyResult } from '../../src/lib/board/screen.ts';
-import { hasLate, hasStalled, joinTyped, LATE_MS, STALL_MS, STOP_MS, typedLimit } from '../../src/lib/board/typed-pace.ts';
+import { hasLate, hasStalled, joinTyped, LATE_MS, STALL_MS, STOP_MS, typedLimit, type Moment } from '../../src/lib/board/typed-pace.ts';
 
 const PAGE_AT = 5_000_000;
+const WALL_AT = 1_700_000_000_000.4;
 /** What counts as late here: this long after its press. The code has no such limit. */
 const LATE_START_MS = { backspace: 1_000, other: 3_000 };
 
@@ -44,7 +45,9 @@ export async function run(presses: Press[], link: Link) {
 		events.splice(place, 0, { at, n: n++, go });
 	};
 	const page = () => PAGE_AT + now;
-	const typed = new WeakMap<KeyInput, number>();
+	/** Both clocks run alike; the wall clock has whole milliseconds. */
+	const moment = (): Moment => ({ page: page(), wall: Math.floor(WALL_AT + now) });
+	const typed = new WeakMap<KeyInput, Moment>();
 	/** Each press's own mark, which joining keeps: a text's is its character. */
 	const ids = new WeakMap<KeyInput, number>();
 	const idsOf = (input: KeyInput) => ('text' in input ? [...input.text].map((mark) => mark.codePointAt(0)! - 0x4e00) : [ids.get(input)!]);
@@ -59,8 +62,9 @@ export async function run(presses: Press[], link: Link) {
 	};
 	const check = () => {
 		// As the page: each timer looks, and only the first pause takes the queue back.
-		const stalled = hasStalled(sender.pending, typed, page());
-		if (stalled || hasLate(sender.queued, typed, page())) pause(stalled ? 'stalled' : 'late', paused ? [] : sender.withdraw());
+		const at = moment();
+		const stalled = hasStalled(sender.pending, typed, at);
+		if (stalled || hasLate(sender.queued, typed, at)) pause(stalled ? 'stalled' : 'late', paused ? [] : sender.withdraw());
 	};
 	const sender: KeySender = new KeySender({
 		newId: () => 'id',
@@ -114,7 +118,7 @@ export async function run(presses: Press[], link: Link) {
 				const input: KeyInput = kind === 'text' ? { text: String.fromCodePoint(0x4e00 + id) } : { key: kind };
 				if (sender.extend((last) => joinTyped(last, input, typed))) return;
 				ids.set(input, id);
-				typed.set(input, page());
+				typed.set(input, moment());
 				if (kind === 'backspace') on(now + LATE_MS + 1, check);
 				on(now + STALL_MS + 1, check);
 				sender.press(input);
