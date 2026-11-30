@@ -1,0 +1,206 @@
+// Page Up, Page Down, Space and Shift+Space where the command line or a sticky bar covers what
+// scrolls: one press never skips a line (#794). Real key presses in headless Chrome over its
+// DevTools protocol, the browser doing the paging, on the built board with fake data.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { sleep, startFixture, type Fixture } from '../harness.ts';
+import { CHROME, launchChrome, shot, type Browser, type Tab } from '../browser.ts';
+
+let fixture: Fixture;
+let cookie: string;
+let browser: Browser | undefined;
+let tab: Tab;
+let page = '';
+
+const KEYS = {
+	PageDown: { key: 'PageDown', code: 'PageDown', windowsVirtualKeyCode: 34 },
+	PageUp: { key: 'PageUp', code: 'PageUp', windowsVirtualKeyCode: 33 },
+	Space: { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' },
+	'Shift+Space': { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ', modifiers: 8 }
+};
+type Key = keyof typeof KEYS;
+const ALL = Object.keys(KEYS) as Key[];
+
+const LINE = '.dock textarea';
+const evaluate = <T>(expression: string) => tab.eval<T>(expression);
+
+beforeAll(async () => {
+	if (!CHROME) return;
+	fixture = await startFixture({ env: { LAT_BOARD_PD_SECONDS: '1' } });
+	fixture.setClock(Date.parse('2026-10-20T02:00:00.000Z'));
+	cookie = await fixture.login('page-keys');
+	const controller = fixture.bound('paging', 'rana');
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	const said = (n: number) => JSON.stringify({ kind: 'assistant', time: new Date(Date.parse('2026-10-20T01:00:00Z') + n * 1000).toISOString(), text: Array.from({ length: 6 }, (_, i) => `第 ${n}-${i} 行內容。`).join('\n\n') });
+	writeFileSync(join(fixture.dir, 'transcripts', `${controller.session_id}.jsonl`), Array.from({ length: 30 }, (_, n) => said(n)).join('\n') + '\n');
+	fixture.report(controller.session_id, { tag: 'DONE', summary: '好了', hcom_name: 'rana', workspace: controller.workspace });
+	fixture.list([controller]);
+	await fixture.refresh(cookie);
+	page = `?controller=${controller.session_id}`;
+	browser = await launchChrome();
+	tab = browser.tab;
+	const [name, value] = cookie.split('=');
+	await tab.send('Network.setCookie', { name, value, url: fixture.url });
+}, 30_000);
+
+afterAll(async () => {
+	await browser?.close();
+	await fixture?.cleanup();
+});
+
+async function visit(width: number, height: number, search = page) {
+	await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 761 });
+	await tab.navigate(`${fixture.url}/${search}`);
+	await tab.boardStarted();
+	await tab.until(`document.querySelectorAll('.history li p').length > 20 && !!document.querySelector('${LINE}')`, 'the conversation and the command line');
+}
+
+/** Waits until nothing that scrolls here has moved for a while: paging is animated. */
+async function settle() {
+	let last = '';
+	for (let same = 0, tries = 0; same < 6; tries++) {
+		if (tries > 150) throw new Error('the page kept scrolling');
+		await sleep(50);
+		const now = await evaluate<string>(`[scrollY, ...[...document.querySelectorAll('.roster, .detail')].map((box) => box.scrollTop)].join()`);
+		same = now === last ? same + 1 : 0;
+		last = now;
+	}
+}
+async function press(key: Key) {
+	await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', ...KEYS[key] });
+	await tab.send('Input.dispatchKeyEvent', { type: 'keyUp', ...KEYS[key], text: undefined });
+	await settle();
+}
+
+type Look = { at: number; seen: number; full: number[] };
+/** The conversation's text lines wholly in sight, as places in what scrolls: below every bar at
+ *  the top and above the command line on a narrow screen, inside the column on a wide one. */
+const CONVERSATION = `(() => {
+	const narrow = innerWidth <= 760;
+	const detail = document.querySelector('.detail');
+	const at = narrow ? scrollY : detail.scrollTop;
+	const shown = (selector) => [...document.querySelectorAll(selector)].filter((element) => element.getClientRects().length).map((element) => element.getBoundingClientRect());
+	const column = detail.getBoundingClientRect();
+	const top = narrow ? Math.max(0, ...shown('.test-band, .detail .topbar, .pd-banner').map((r) => r.bottom)) : column.top;
+	// The command line's own controls: its box, or the round button it is folded into.
+	const bottom = narrow ? Math.min(innerHeight, ...shown('.dock form.cmd, .dock button.reopen').map((r) => r.top)) : column.bottom;
+	const full = [...detail.querySelectorAll('.history li p')].flatMap((p) => {
+		const range = document.createRange();
+		range.selectNodeContents(p);
+		return [...range.getClientRects()].filter((r) => r.top >= top - 0.5 && r.bottom <= bottom + 0.5).map((r) => Math.round(r.top + at));
+	}).sort((a, b) => a - b);
+	return { at, seen: bottom - top, full };
+})()`;
+
+/** One press of `key` from the middle of the conversation: the line at the edge it pages away from
+ *  stays wholly in sight, and the press still moves by most of what is in sight. */
+async function pages(key: Key) {
+	// A wide screen's keys scroll the column the focus is in; a narrow one's, the page.
+	await evaluate(`(() => { const column = document.querySelector('.detail'); document.activeElement.blur(); if (innerWidth <= 760) return scrollTo(0, 1500); column.focus({ preventScroll: true }); column.scrollTop = 1500; })()`);
+	await settle();
+	const before = await evaluate<Look>(CONVERSATION);
+	expect(before.full.length).toBeGreaterThan(3);
+	await press(key);
+	const after = await evaluate<Look>(CONVERSATION);
+	const down = key === 'PageDown' || key === 'Space';
+	const edge = down ? before.full.at(-1)! : before.full[0];
+	expect({ key, edge, kept: after.full.includes(edge) }).toEqual({ key, edge, kept: true });
+	expect((after.at - before.at) * (down ? 1 : -1)).toBeGreaterThan(before.seen * 0.7);
+	// Nothing is left on the page that would move a later scroll to a card or a box.
+	expect(await evaluate(`[document.documentElement, ...document.querySelectorAll('.roster, .detail')].map((box) => box.style.cssText.includes('scroll-padding')).includes(true)`)).toBe(false);
+}
+
+async function type(text: string) {
+	await evaluate(`(() => { const box = document.querySelector('${LINE}'); box.focus(); box.select(); })()`);
+	await tab.send('Input.insertText', { text });
+}
+const dockHeight = () => evaluate<number>(`document.querySelector('.dock').getBoundingClientRect().height`);
+
+for (const [width, height] of [[390, 844], [760, 700]]) {
+	test.skipIf(!CHROME)(`${width}px: no line is skipped under the command line, as it grows after the page loaded and as it is folded`, async () => {
+		await visit(width, height);
+		await type('');
+		for (const key of ALL) await pages(key);
+		await shot(tab, `page-keys-${width}`);
+
+		const short = await dockHeight();
+		await type(Array.from({ length: 6 }, (_, line) => `第 ${line} 行`).join('\n'));
+		const file = join(fixture.dir, 'note.txt');
+		writeFileSync(file, '附件');
+		const { root } = await tab.send('DOM.getDocument');
+		const { nodeId } = await tab.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.dock input[type=file]' });
+		await tab.send('DOM.setFileInputFiles', { nodeId, files: [file] });
+		await tab.until(`document.querySelector('.dock').innerText.includes('note.txt')`, 'the attachment');
+		expect(await dockHeight()).toBeGreaterThan(short + 100);
+		for (const key of ALL) await pages(key);
+
+		await evaluate(`document.querySelector('.dock .hide').click()`);
+		await tab.until(`!!document.querySelector('.dock button.reopen')?.getClientRects().length`, 'the command line folded');
+		for (const key of ALL) await pages(key);
+		await evaluate(`localStorage.clear()`);
+	});
+}
+
+test.skipIf(!CHROME)('narrow: no line is skipped under the strip that hangs from the top bar', async () => {
+	writeFileSync(join(fixture.dir, 'pd.json'), JSON.stringify({ pending: [{ id: 1, item: 'npm token', fields: ['password'], status: 'pending', created: 0, caller: 'codex', cwd: '/tmp', argv: ['true'], remaining: 600 }] }));
+	await visit(390, 844);
+	await tab.until(`!!document.querySelector('.pd button.later')`, 'the pd sheet');
+	await evaluate(`document.querySelector('.pd button.later').click()`);
+	await tab.until(`!!document.querySelector('.pd-banner')?.getClientRects().length`, 'the strip');
+	for (const key of ALL) await pages(key);
+	writeFileSync(join(fixture.dir, 'pd.json'), JSON.stringify({ pending: [] }));
+});
+
+test.skipIf(!CHROME)('narrow: typing is as it was, and Page keys in a long text move its cursor, not the page', async () => {
+	await visit(390, 844);
+	await evaluate(`scrollTo(0, 1500)`);
+	await type('');
+	await settle();
+	await press('Space');
+	await press('Shift+Space');
+	expect(await evaluate(`[document.querySelector('${LINE}').value, scrollY]`)).toEqual(['  ', 1500]);
+	await type(Array.from({ length: 40 }, () => '行').join('\n'));
+	const cursor = () => evaluate<number>(`document.querySelector('${LINE}').selectionStart`);
+	const end = await cursor();
+	await settle();
+	await press('PageUp');
+	expect(await cursor()).toBeLessThan(end);
+	await press('PageDown');
+	expect(await evaluate('scrollY')).toBe(1500);
+	await evaluate(`localStorage.clear()`);
+});
+
+test.skipIf(!CHROME)('wide: the conversation pages as before, and the folded rail loses no mark under its buttons', async () => {
+	await visit(1280, 800);
+	for (const key of ALL) await pages(key);
+
+	const many = Array.from({ length: 40 }, (_, index) => fixture.bound(`proj${index}`, `name${index}`));
+	fixture.list([fixture.bound('paging', 'rana'), ...many]);
+	await fixture.refresh(cookie);
+	await evaluate(`localStorage.setItem('lat-board-roster-folded', '1')`);
+	await visit(1280, 600);
+	const rail = `(() => {
+		const column = document.querySelector('.roster');
+		const bottom = column.querySelector('.folded .tools').getBoundingClientRect().top;
+		const top = column.getBoundingClientRect().top;
+		return { at: column.scrollTop, seen: bottom - top, full: [...column.querySelectorAll('.folded .entry')].map((mark) => mark.getBoundingClientRect()).filter((r) => r.top >= top - 0.5 && r.bottom <= bottom + 0.5).map((r) => Math.round(r.top + column.scrollTop)) };
+	})()`;
+	await tab.until(`document.querySelectorAll('.roster .folded .entry').length > 30`, 'the marks');
+	for (const key of ALL) {
+		await evaluate(`(() => { const column = document.querySelector('.roster'); column.querySelector('.folded .entry').focus({ preventScroll: true }); column.scrollTop = 500; })()`);
+		// Space on a mark would press it: the focus goes, and the column keeps taking the keys.
+		if (key.endsWith('Space')) await evaluate(`document.activeElement.blur()`);
+		if (key.endsWith('Space')) await tab.pointerClick('.roster .folded .tools');
+		await settle();
+		const before = await evaluate<Look>(rail);
+		await press(key);
+		const after = await evaluate<Look>(rail);
+		const down = key === 'PageDown' || key === 'Space';
+		const edge = down ? before.full.at(-1)! : before.full[0];
+		expect({ key, edge, kept: after.full.includes(edge) }).toEqual({ key, edge, kept: true });
+		expect((after.at - before.at) * (down ? 1 : -1)).toBeGreaterThan(before.seen * 0.7);
+	}
+	await evaluate(`localStorage.clear()`);
+	expect(tab.errors).toEqual([]);
+});

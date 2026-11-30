@@ -1,0 +1,8 @@
+{
+  "map": [
+    {
+      "paths": ["board/src/lib/board/page-keys.ts", "board/src/routes/+page.svelte", "board/src/lib/components/RosterRail.svelte", "board/tests/browser/page-keys.test.ts"],
+      "tests": ["board/tests/browser/page-keys.test.ts"]
+    }
+  ]
+}
