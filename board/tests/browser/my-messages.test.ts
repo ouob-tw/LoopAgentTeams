@@ -557,7 +557,8 @@ for (const width of [360, 390, 820]) {
 				const shown = await tab.eval<boolean>(SHOWN);
 				if (shown !== onBar || (x >= area && !shown)) wrong.push({ radius, x: x - area, onBar, shown });
 				if (!shown) {
-					// Long enough for the browser to draw its own highlight.
+					// Nothing else lights the bar. An emulated touch never draws the browser's own highlight: the
+					// test of the bar's styles below stands for that.
 					await sleep(150);
 					if ((await picture()) !== atRest) wrong.push({ radius, x: x - area, lit: true });
 				}
@@ -613,11 +614,14 @@ test.skipIf(!CHROME)('360px: a press just left of the old 22px that the browser 
 	expect(tab.errors).toEqual([]);
 }, 60_000);
 
-// #789: the press itself toggles the list; nothing that comes after it does anything more.
+// #789: the press itself toggles the list; nothing that comes after it does anything more. The 0.7s hold shows
+// that the time does not matter, not what a long press does: an emulated touch held for up to 3s on ordinary
+// text selected nothing and brought up no menu (measured on 2026-11-30), so that is for a real phone.
 test.skipIf(!CHROME)('390px: a press toggles the list once, as the finger goes down: held, moved, cancelled or lifted, it does nothing more', async () => {
 	await visit(390);
 	const bar = await barBox();
 	await tab.eval(WATCH);
+	await tab.eval(`window.__reports = []; new ReportingObserver((list) => window.__reports.push(...list.map((one) => one.body?.message)), { buffered: true }).observe()`);
 	const { scrolled } = await tab.eval<{ scrolled: number[] }>(WATCHED);
 	const after: Record<string, (x: number) => Promise<unknown>> = {
 		lifted: () => finger.up(),
@@ -655,6 +659,9 @@ test.skipIf(!CHROME)('390px: a press toggles the list once, as the finger goes d
 		}
 	}
 	expect(wrong).toEqual([]);
+	// No touch that cannot be cancelled was cancelled, which the browser reports as an error.
+	await sleep(500);
+	expect(await tab.eval<string[]>('window.__reports')).toEqual([]);
 	expect(tab.errors).toEqual([]);
 }, 120_000);
 
@@ -810,6 +817,16 @@ for (const [width, scale, font] of [[360, 130, 0], [360, 150, 0], [390, 150, 24]
 		expect(tab.errors).toEqual([]);
 	}, 120_000);
 }
+
+// #789: the other tests press at the bar's middle; here near its ends, where a row starts elsewhere, opening and closing.
+test.skipIf(!CHROME)('360px, touch: near the top and the bottom of the bar each tap tried toggles the list once, opening and closing', async () => {
+	await visit(360, undefined, 800, [], true);
+	await tab.eval(`${WATCH}; ${COUNT}`);
+	const bar = await barBox();
+	const places = [1, 12, 20].flatMap((radius) => [bar.top + 1, bar.top + 17, bar.bottom - 19, bar.bottom - 2].flatMap((y) => [1, 8, 20, 38].map((x) => ({ x: bar.left + x, y, radius }))));
+	for (const opens of [true, false]) expect({ opens, wrong: (await taps(places, opens)).wrong }).toEqual({ opens, wrong: [] });
+	expect(tab.errors).toEqual([]);
+}, 60_000);
 
 /** A small link or fold button of made-up text that ends `ends` px into the area, level with the bar. */
 const probe = (kind: 'a' | 'button', bar: { left: number; y: number }, ends: number) =>

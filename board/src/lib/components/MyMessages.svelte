@@ -1,12 +1,12 @@
 <script lang="ts">
-	// 「我說過的話」: what the user said in the whole conversation, newest first. It never shows on
-	// its own: a mouse over the upright bar at the window's right edge (a dot on it for each thing said, 44 to
-	// 110px tall), or a finger's press on it, brings it up
-	// flush right beside the bar's handle, over nothing but the page; it goes away when the mouse leaves it,
-	// or on a pick or a touch outside. The grip at the right end of the list's title row drags the bar
-	// and the list together up and down the edge, from the moment it is pressed, the list hanging from where
-	// it is and staying
-	// open, unless another finger presses the bar; where it was let go is kept in this browser. A pick is handed to the conversation, which
+	// 「我說過的話」: what the user said in the whole conversation, newest first. It never shows on its own: a
+	// mouse over the upright bar at the window's right edge (a dot on it for each thing said, 44 to 110px
+	// tall), or a finger's press on it, brings it up flush right beside the bar's handle, over nothing but the
+	// page; it goes away when the mouse leaves it, or on a pick or a touch outside. The grip at the right end
+	// of the list's title row drags the bar and the list together up and down the edge, from the moment it is
+	// pressed, the list hanging from where it is. It stays open while it is dragged, unless another finger
+	// touches the bar or outside the list, or Enter or Space is pressed on the bar: that closes it and ends
+	// the drag. Where it was let go is kept in this browser. A pick is handed to the conversation, which
 	// scrolls to it, loading earlier parts first when it is not there yet.
 	import { createRequest } from '#lib/board/api.ts';
 	import type { MyMessage, MyMessagesUpdate } from '#lib/board/my-messages.ts';
@@ -267,8 +267,9 @@
 	// touchend is cancelled too (in the markup): a touch from outside the bar's box, which the browser gives
 	// to the bar, has a touchstart that cannot be cancelled. A stray has only its touchend and its menu cancelled.
 	$effect(() => {
-		// Not `ontouchstart`, which Svelte makes passive: it could not be cancelled.
-		if (bar) return on(bar, 'touchstart', (event) => event.preventDefault(), { passive: false });
+		// Not `ontouchstart`, which Svelte makes passive: it could not be cancelled. Cancelling one that cannot
+		// be makes the browser log an error.
+		if (bar) return on(bar, 'touchstart', (event) => event.cancelable && event.preventDefault(), { passive: false });
 	});
 	function lifted(event: TouchEvent) {
 		if (event.cancelable && [...event.changedTouches].some((touch) => strays.has(touch.identifier))) event.preventDefault();
@@ -311,7 +312,7 @@
 	$effect(() => {
 		if (open) return;
 		held = false;
-		// Closed by another finger on the bar during a drag: the grip is gone and cannot end it.
+		// Closed during a drag, by another finger or the keyboard: the grip is gone and cannot end it.
 		endDrag();
 	});
 	let grab: { id: number; y: number; anchor: number; place: number; room: number } | null = null;
@@ -374,7 +375,7 @@
 	onpointerdown={down}
 	onpointerup={up}
 	onpointercancel={up}
-	ontouchend={(event) => event.preventDefault()}
+	ontouchend={(event) => event.cancelable && event.preventDefault() /* See the touchstart above. */}
 	onclick={(event) => {
 		// A pen that comes without touch events; with them there is no click, as its touchstart or touchend is cancelled.
 		if (event instanceof PointerEvent && event.pointerType === 'pen') toggle();
