@@ -8,7 +8,7 @@
 	// line's place and height, so the screen is not covered; at large text sizes the dock grows to hold
 	// the keys while they show. While 直打 is on a drag in its box is the dock's too, and the keyboard
 	// stays up beside the keys. Otherwise this only passes the command line through.
-	import { onMount, type Snippet } from 'svelte';
+	import { onMount, untrack, type Snippet } from 'svelte';
 	import ArrowBigUp from '@lucide/svelte/icons/arrow-big-up';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
@@ -102,8 +102,9 @@
 	// 直打 ends with the 終端分頁 or agent it was turned on for, and pauses when keys cannot be sent.
 	$effect(() => {
 		if (directTyping.agentId === null) return;
-		if (!directTyping.on) directTyping.stop();
-		else if (blocked !== null) directTyping.pause();
+		// What these change must not run this again.
+		if (!directTyping.on) untrack(() => directTyping.stop());
+		else if (blocked !== null) untrack(() => directTyping.pause());
 	});
 	/** A press never takes the focus: the on-screen keyboard stays as it is. */
 	const keep = (event: Event) => event.preventDefault();

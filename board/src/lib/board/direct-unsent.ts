@@ -69,10 +69,10 @@ export function loggingOut(storages: Storages = BROWSER, now = Date.now()): void
 }
 
 /** On every page, the login screen too: delete it once it is too old, or another tab logs out. */
-export function watchUnsent(win: Window = window): void {
-	const found = valid(BROWSER, Date.now());
-	if (found) win.setTimeout(() => valid(BROWSER, Date.now()), found.at + UNSENT_LIFE_MS - Date.now());
+export function watchUnsent(win: Window = window, storages: Storages = BROWSER, now: () => number = Date.now): void {
+	const found = valid(storages, now());
+	if (found) win.setTimeout(() => valid(storages, now()), found.at + UNSENT_LIFE_MS - now());
 	win.addEventListener('storage', (event) => {
-		if (event.key === LOGOUT_KEY) dropUnsent();
+		if (event.key === LOGOUT_KEY) dropUnsent(storages);
 	});
 }

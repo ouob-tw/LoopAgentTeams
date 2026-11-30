@@ -62,8 +62,13 @@ beforeEach(() => {
 	setHerdr();
 });
 afterEach(async () => {
-	await browser?.close();
-	browser = undefined;
+	if (!browser) return;
+	try {
+		expect(tab.errors).toEqual([]);
+	} finally {
+		await browser.close();
+		browser = undefined;
+	}
 });
 
 /** Holds the answers to the page's key requests while `window.holding`, until `window.release()`. */
@@ -351,6 +356,130 @@ test("登出 deletes it, and text written down for the page's boxes is never put
 	} finally {
 		cookie = own;
 	}
+}, TEST_MS);
+
+/** Gboard's held Backspace: one delete about every 50 ms in the empty box, for `ms` or until it
+ *  pauses. How many came before the pause. */
+const holdBackspace = (ms: number, every = 50) => tab.eval<number>(`new Promise((done) => {
+	const box = document.querySelector('.direct-box');
+	const begun = performance.now();
+	let sent = 0;
+	const timer = setInterval(() => {
+		if (performance.now() - begun > ${ms} || document.querySelector('.direct-note.paused')) return clearInterval(timer), done(sent);
+		sent++;
+		box.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }));
+	}, ${every});
+})`, 20_000);
+/** The most that may pass between the last press and the last Backspace going in. */
+const BOUND_MS = 1_000;
+/** How late a busy host may make what a test sees. */
+const SLACK_MS = 400;
+
+test('a held Backspace that Herdr cannot keep up with: soon after the release none goes in, those left are named, and text typed next stays', async () => {
+	await visit();
+	await turnOn();
+	setHerdr({ slowMs: { 'pane send-keys': 300 } });
+	const sent = await holdBackspace(2_500);
+	await sleep(BOUND_MS + SLACK_MS);
+	const gone = herdrCalls().length;
+	await insert('later');
+	await sleep(2_000);
+	expect(herdrCalls().length).toBe(gone);
+	await paused();
+	const note = await tab.eval<string>(`document.querySelector('.direct-note').innerText`);
+	const named = Number(/Backspace ×(\d+)/.exec(note)?.[1]);
+	expect({ sent, gone, named, sum: gone + named }).toMatchObject({ sum: sent });
+	expect(herdrCalls().every((call) => call[1] === 'send-keys')).toBe(true);
+	expect(await value()).toBe('later');
+}, TEST_MS);
+
+test('a held Backspace that is turned off goes on for no more than the request under way', async () => {
+	await visit();
+	await turnOn();
+	setHerdr({ slowMs: { 'pane send-keys': 300 } });
+	await holdBackspace(500);
+	await toggle();
+	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
+	const gone = herdrCalls().length;
+	await sleep(2_500);
+	expect(herdrCalls().length - gone).toBeLessThanOrEqual(1);
+}, TEST_MS);
+
+test('single presses at a quick, usual speed do not pause it, and none is lost', async () => {
+	await visit();
+	await turnOn();
+	const sent = await holdBackspace(2_000, 150);
+	expect(sent).toBeGreaterThan(8);
+	await insert('x');
+	await expectCalls([...Array.from({ length: sent }, () => pressed('backspace')), text('x')]);
+	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
+}, TEST_MS);
+
+/** A newer build at the server as the page sees it, a clock that can be moved on, and how often the page loaded. */
+const NEWER = `(() => {
+	sessionStorage.setItem('test-loads', String(Number(sessionStorage.getItem('test-loads') ?? 0) + 1));
+	window.skew = 0;
+	const now = Date.now;
+	Date.now = () => now() + window.skew;
+	const real = fetch;
+	window.fetch = (...args) => (window.newer && String(args[0]).includes('version.json') ? Promise.resolve(Response.json({ version: 'newer' })) : real(...args));
+})()`;
+const LOADS = `Number(sessionStorage.getItem('test-loads'))`;
+const newBuild = () => tab.eval(`(window.newer = true, document.dispatchEvent(new Event('visibilitychange')))`);
+
+test('an automatic reload for a new build waits for unsent text, and goes on once it is gone', async () => {
+	await visit({ scripts: [NEWER, answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+	await turnOn();
+	await insert('secret');
+	await tab.until(`!!window.answer`, 'the request');
+	await tab.eval(`window.answer()`);
+	await paused();
+	await newBuild();
+	await sleep(2_500);
+	expect(await tab.eval<number>(LOADS)).toBe(1);
+	await toggle();
+	await tab.until(`document.querySelector('.dock .message-box textarea').value === 'secret'`, 'the text in the draft');
+	await sleep(1_500);
+	expect(await tab.eval<number>(LOADS)).toBe(1);
+	await tab.eval(`(() => { const box = document.querySelector('.dock .message-box textarea'); box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+	await tab.until(`${LOADS} === 2`, 'the reload');
+}, TEST_MS);
+
+test('text kept for an agent whose page is never opened does not hold the reload forever', async () => {
+	await visit({ scripts: [NEWER, answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+	await turnOn();
+	await insert('secret');
+	await tab.until(`!!window.answer`, 'the request');
+	await tab.eval(`window.answer()`);
+	await paused();
+	await tab.eval(`document.querySelector('.inbox [data-agent="s-other"]').click()`);
+	await tab.until(`location.search.includes('s-other')`, 'the other agent');
+	await newBuild();
+	await sleep(2_500);
+	expect(await tab.eval<number>(LOADS)).toBe(1);
+	await tab.eval(`window.skew = 11 * 60_000`);
+	await tab.until(`${LOADS} === 2`, 'the reload');
+}, TEST_MS);
+
+test('installed app: a link to the board itself asks first only while there is unsent text', async () => {
+	await visit({ scripts: [`window.__latStandalone = true`, answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+	await tab.eval(`(() => { const link = document.createElement('a'); link.id = 'own'; link.href = '/manifest.webmanifest'; link.target = '_blank'; link.textContent = 'own'; document.body.append(link); })()`);
+	await turnOn();
+	await insert('secret');
+	await tab.until(`!!window.answer`, 'the request');
+	await tab.eval(`window.answer()`);
+	await paused();
+	await tab.eval(`document.getElementById('own').click()`);
+	await tab.until(`document.querySelector('dialog[open]')?.innerText.includes('直打沒送出的字')`, 'the prompt');
+	expect(await tab.eval(`document.querySelector('dialog[open]').innerText.includes('secret')`)).toBe(false);
+	await tab.eval(`document.querySelector('dialog[open] button.stay').click()`);
+	expect(await value()).toBe('secret');
+	await toggle();
+	await tab.until(`document.querySelector('.dock .message-box textarea').value === 'secret'`, 'the text in the draft');
+	await tab.eval(`(() => { const box = document.querySelector('.dock .message-box textarea'); box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+	await drawn();
+	await tab.eval(`document.getElementById('own').click()`);
+	await tab.until(`location.pathname === '/manifest.webmanifest'`, 'the link opened without asking');
 }, TEST_MS);
 
 test('with the keyboard up, a swipe in its box shows the keys and back: the focus stays and nothing goes', async () => {
