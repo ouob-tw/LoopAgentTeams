@@ -156,21 +156,21 @@ test.skipIf(!CHROME)('a window the command line covers altogether still pages', 
 	await evaluate(`localStorage.clear()`);
 });
 
-test.skipIf(!CHROME)('with about a line left in sight a press moves by no more than that', async () => {
+test.skipIf(!CHROME)('with little in sight and the line read last high up, a press moves by half of it', async () => {
 	await visit(390, 844);
-	await type(Array.from({ length: 6 }, () => '行').join('\n'));
+	await type(Array.from({ length: 6 }, () => '行').join('\\n'));
 	const covered = await evaluate<number>(`document.querySelector('.detail .topbar').getBoundingClientRect().bottom + document.querySelector('.dock').getBoundingClientRect().height`);
-	const height = Math.ceil(covered) + 36;
-	await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height, deviceScaleFactor: 1, mobile: true });
-	await evaluate(`document.activeElement.blur(); scrollTo(0, 1500)`);
-	await settle();
-	const seen = (await evaluate<Look>(CONVERSATION)).seen;
-	expect(seen).toBeGreaterThanOrEqual(24);
-	expect(seen).toBeLessThan(48);
-	await press('PageDown');
-	const moved = (await evaluate<number>('scrollY')) - 1500;
-	expect(moved).toBeGreaterThan(0);
-	expect(moved).toBeLessThanOrEqual(seen);
+	await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: Math.ceil(covered) + 36, deviceScaleFactor: 1, mobile: true });
+	for (const from of [1500, 1510, 1520, 1530]) {
+		await evaluate(`document.activeElement.blur(); scrollTo(0, ${from})`);
+		await settle();
+		const seen = (await evaluate<Look>(CONVERSATION)).seen;
+		expect(seen).toBeLessThan(48);
+		await press('PageDown');
+		const moved = (await evaluate<number>('scrollY')) - from;
+		expect(moved).toBeGreaterThan(0);
+		expect(moved).toBeLessThanOrEqual(seen);
+	}
 	await evaluate(`localStorage.clear()`);
 });
 

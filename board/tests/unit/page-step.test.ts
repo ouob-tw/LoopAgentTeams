@@ -1,29 +1,53 @@
-// How far one paging press goes (#794): never more than is in sight, and no further than keeps the
-// line at the edge it moves from.
+// How far one paging press goes (#794, ZEZU-794-STEP): nothing unread goes past, at least half of
+// what is in sight, the line read last kept where that allows, else seven eighths.
 import { expect, test } from 'bun:test';
-import { pageStep, type Line } from '../../src/lib/board/page-step.ts';
+import { lineBoxes, pageStep, type Line } from '../../src/lib/board/page-step.ts';
 
+const line = (top: number, height = 20): Line => ({ top, bottom: top + height });
 /** Lines of 20 px every `gap` px from `from`. */
-const lines = (from: number, gap: number, count: number): Line[] => Array.from({ length: count }, (_, index) => ({ top: from + index * gap, bottom: from + index * gap + 20 }));
-const mirrored = (visible: number, all: Line[]) => all.map((line) => ({ top: visible - line.bottom, bottom: visible - line.top }));
+const lines = (from: number, gap: number, count: number) => Array.from({ length: count }, (_, index) => line(from + index * gap));
+const mirrored = (visible: number, all: Line[]) => all.map(({ top, bottom }) => ({ top: visible - bottom, bottom: visible - top }));
+/** The step over 400 px, the same for the mirrored page going up. */
+function step(all: Line[], visible = 400) {
+	const down = pageStep(visible, all, 'down');
+	expect(pageStep(visible, mirrored(visible, all), 'up')).toBe(down);
+	return down;
+}
 
-test('with the edge line near the edge it moves most of what is in sight', () => {
-	expect(pageStep(400, lines(0, 20, 20), 'down')).toBe(350);
-	expect(pageStep(400, lines(0, 20, 20), 'up')).toBe(350);
+test('with the line read last far enough ahead, seven eighths of what is in sight', () => {
+	expect(step(lines(0, 20, 25))).toBe(350);
 });
 
-test('a gap under the last full line shortens the move so that line stays in sight, either way', () => {
-	// The last full line starts at 300; what follows is cut by the edge.
-	const read = [...lines(0, 100, 4), { top: 390, bottom: 410 }];
-	expect(pageStep(400, read, 'down')).toBe(300);
-	expect(pageStep(400, mirrored(400, read), 'up')).toBe(300);
+test('a gap under the line read last shortens the move so that it stays in sight', () => {
+	expect(step([...lines(0, 100, 4), line(390)])).toBe(300);
+	expect(step([line(200), line(390)])).toBe(200);
 });
 
-test('a taller part of the edge line is kept with it', () => {
-	expect(pageStep(400, [{ top: 332, bottom: 362 }, { top: 336, bottom: 356 }], 'down')).toBe(332);
+test('where keeping it would move under half, half is moved and the read line may go', () => {
+	expect(step([line(100), line(390)])).toBe(200);
 });
 
-test('with no line wholly in sight there is none to keep', () => {
-	expect(pageStep(400, [{ top: -10, bottom: 500 }], 'down')).toBe(350);
-	expect(pageStep(40, [], 'up')).toBe(35);
+test('the half is cut so what was not wholly in sight, and fits, starts in sight', () => {
+	// A block from 150 to 500, which fits in the 400 px: moved no further than its top.
+	expect(step([line(0), line(150, 350)])).toBe(150);
+});
+
+test('with no line wholly in sight, half, or less up to the start of the first that fits', () => {
+	expect(step([line(-10, 600)])).toBe(200);
+	expect(step([])).toBe(200);
+	expect(step([line(60, 380)])).toBe(60);
+});
+
+test('a block taller than what is in sight does not hold the press back, which never passes it', () => {
+	const moved = step([line(0), line(30, 900)]);
+	expect(moved).toBe(200);
+	expect(step([line(350), line(380, 900)])).toBe(350);
+});
+
+test('text side by side makes one line box; lines under each other stay apart', () => {
+	expect(lineBoxes([{ top: 22, bottom: 40 }, { top: 20, bottom: 44 }, { top: 50, bottom: 70 }, { top: 0, bottom: 18 }])).toEqual([
+		{ top: 0, bottom: 18 },
+		{ top: 20, bottom: 44 },
+		{ top: 50, bottom: 70 }
+	]);
 });

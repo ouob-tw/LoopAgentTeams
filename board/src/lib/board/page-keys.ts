@@ -5,7 +5,7 @@
 // `data-covered`. A press that would page a box with a covered edge is scrolled here, by how much
 // of it is in sight and what is read there (`page-step.ts`); every other press stays the browser's,
 // as does one whose box cannot be told (#794).
-import { pageStep, type Line } from './page-step.ts';
+import { lineBoxes, pageStep, type Line } from './page-step.ts';
 
 /** What takes Space for itself: boxes typed in, and controls it presses or opens. */
 const TAKES_SPACE = 'input, textarea, select, button, summary, video, audio, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="slider"]';
@@ -13,7 +13,7 @@ const TAKES_SPACE = 'input, textarea, select, button, summary, video, audio, [co
 const TAKES_PAGES = 'input, textarea, select, video, audio, [contenteditable]:not([contenteditable="false"])';
 /** Windows over the page: which box the browser would page from inside one is left to it. */
 const WINDOWS = 'dialog, [popover], [role="dialog"], [role="menu"], [role="listbox"]';
-/** Read as one line each, whatever text they hold. */
+/** What does not break. */
 const WHOLE = 'img, svg, canvas, video, input, textarea, select, button';
 /** Without `scrollend`, how long after its last move a scroll is taken to be over. */
 const OVER_MS = 200;
@@ -52,8 +52,19 @@ function scrollerOf(element: Element): HTMLElement {
 	return page();
 }
 
-/** The part of `box` on screen that nothing covers; null where nothing covers any of it. */
-function inSight(box: HTMLElement): { top: number; bottom: number } | null {
+/** How far a bar stuck to the top, or what hangs from it, is still above its place: scrolling down
+ *  brings it there. */
+function yetToStick(cover: Element): number {
+	for (let element: Element | null = cover; element; element = element.parentElement) {
+		const style = getComputedStyle(element);
+		if (style.position === 'sticky') return Math.max(0, element.getBoundingClientRect().top - (parseFloat(style.top) || 0));
+	}
+	return 0;
+}
+
+/** The part of `box` on screen that nothing covers once a press that way has moved it; null where
+ *  nothing covers any of it. */
+function inSight(box: HTMLElement, direction: 'up' | 'down'): { top: number; bottom: number } | null {
 	const rect = box.getBoundingClientRect();
 	const port = box === page() ? { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth } : { top: rect.top, bottom: rect.top + box.clientHeight, left: rect.left, right: rect.right };
 	let { top, bottom } = port;
@@ -62,25 +73,27 @@ function inSight(box: HTMLElement): { top: number; bottom: number } | null {
 		const over = cover.getBoundingClientRect();
 		const overlaps = over.left < port.right && over.right > port.left && over.top < port.bottom && over.bottom > port.top;
 		if (scrollerOf(cover) !== box && !(box.hasAttribute('data-covered') && overlaps)) continue;
-		if (cover.dataset.covers === 'top') top = Math.max(top, over.bottom);
+		if (cover.dataset.covers === 'top') top = Math.max(top, over.bottom - (direction === 'down' ? yetToStick(cover) : 0));
 		else bottom = Math.min(bottom, over.top);
 	}
 	return top > port.top || bottom < port.bottom ? { top, bottom } : null;
 }
 
-/** What is read in `box` between `from` and `to` on screen. */
+/** What is read in `box` between `from` and `to` on screen: its line boxes, and what does not
+ *  break. */
 function linesIn(box: HTMLElement, from: number, to: number): Line[] {
 	const lines: Line[] = [];
+	const text: Line[] = [];
 	const range = document.createRange();
-	const add = (rect: DOMRect) => {
-		if (rect.width > 1 && rect.height > 1 && rect.bottom > from && rect.top < to) lines.push({ top: rect.top, bottom: rect.bottom });
+	const add = (rect: DOMRect, into: Line[]) => {
+		if (rect.width > 1 && rect.height > 1 && rect.bottom > from && rect.top < to) into.push({ top: rect.top, bottom: rect.bottom });
 	};
 	const walk = (element: Element) => {
 		for (const child of element.childNodes) {
 			if (child instanceof Text) {
 				if (!child.data.trim()) continue;
 				range.selectNodeContents(child);
-				for (const rect of range.getClientRects()) add(rect);
+				for (const rect of range.getClientRects()) add(rect, text);
 			} else if (child instanceof Element && !child.matches('[data-covers]')) {
 				// No box of its own (`display: contents`): what it holds still shows.
 				if (getComputedStyle(child).display === 'contents') walk(child);
@@ -90,13 +103,13 @@ function linesIn(box: HTMLElement, from: number, to: number): Line[] {
 				if (rect.height > 0 && (rect.bottom <= from || rect.top >= to || rect.width <= 1)) continue;
 				// Fixed over the page, it does not scroll with it.
 				if (getComputedStyle(child).position === 'fixed') continue;
-				if (child.matches(WHOLE)) add(rect);
+				if (child.matches(WHOLE)) add(rect, lines);
 				if (!child.matches('svg, textarea, select')) walk(child);
 			}
 		}
 	};
 	walk(box === page() ? document.body : box);
-	return lines;
+	return [...lines, ...lineBoxes(text)];
 }
 
 /** Scroll the paging keys' presses where something covers an edge; returns what stops it. A 終端分頁
@@ -122,9 +135,9 @@ export function pageUnderCovers(): () => void {
 		const focused = document.activeElement;
 		const start = focused && focused !== document.body && focused !== page() ? focused : pressed?.isConnected ? pressed : null;
 		const box = pagedFrom(start, direction);
-		const sight = box && inSight(box);
+		const sight = box && inSight(box, direction);
 		// Nothing covers it, or all of it: the browser pages as it does.
-		if (!box || !sight || sight.bottom - sight.top < 1) return;
+		if (!box || !sight || sight.bottom <= sight.top) return;
 		const from = under?.box === box ? under.to : box.scrollTop;
 		// Read where the scroll under way will leave things.
 		const ahead = from - box.scrollTop;
@@ -132,7 +145,9 @@ export function pageUnderCovers(): () => void {
 		const bottom = sight.bottom + ahead;
 		const lines = linesIn(box, top, bottom).map((line) => ({ top: line.top - top, bottom: line.bottom - top }));
 		const step = pageStep(bottom - top, lines, direction);
-		const to = Math.min(Math.max(from + (direction === 'down' ? step : -step), 0), box.scrollHeight - box.clientHeight);
+		// Whole pixels, and never none while there is more that way.
+		const whole = Math.max(1, Math.round(step));
+		const to = Math.min(Math.max(from + (direction === 'down' ? whole : -whole), 0), box.scrollHeight - box.clientHeight);
 		event.preventDefault();
 		under = { box, to, at: box.scrollTop };
 		waitForEnd();

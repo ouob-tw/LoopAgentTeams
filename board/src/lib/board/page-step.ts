@@ -1,29 +1,44 @@
-// How far one paging press goes, from what is wholly in sight (#794). Pure: positions are in CSS
-// pixels from the top of the part nothing covers, as it will be when the scroll under way ends.
+// How far one paging press goes, from what is read in the part nothing covers (#794,
+// ZEZU-794-STEP). Pure: positions are in CSS pixels from the top of that part, as it will be when
+// the scroll under way ends.
 
-/** A line of text, or something else read as one (a picture, a mark on the folded rail). */
+/** A line box of text, or something that does not break (a picture, a mark on the folded rail). */
 export type Line = { top: number; bottom: number };
 
-/** The share of what is in sight a press moves when nothing asks for less, as Chrome's own paging. */
-const PAGE_SHARE = 0.875;
-/** UNDECIDED (ZEZU-794-STEP): the least share a press moves where keeping the line at the edge
- *  would take it under this. */
-const LEAST_SHARE = 0.5;
+/** The share of what is in sight a press moves at most, as Chrome's own paging. */
+const MOST = 0.875;
+/** The share it moves at least, unless something unread or the end of the box asks for less. */
+const LEAST = 0.5;
+/** How far, in CSS pixels, an edge may be past another and still count as at it. */
+const AT = 0.5;
 
 /**
- * The distance for one press over `visible` pixels in sight: at most PAGE_SHARE of it, and no
- * further than keeps the line at the edge wholly in sight (the last one going down, the first one
- * going up). Never more than `visible`, so nothing unread goes past. With no line wholly in sight
- * there is none to keep.
+ * The distance of one press over `visible` (> 0) pixels in sight, in this order:
+ * nothing unread goes past (never more than `visible`); a press moves by at least half of it; the
+ * line read last (the last one wholly in sight going down, the first going up) stays wholly in
+ * sight unless that would take the press under half; else it moves by MOST of it. Where half is
+ * moved, it is cut short enough that what was not wholly in sight, and fits in it, keeps its start
+ * in sight.
  */
 export function pageStep(visible: number, lines: Line[], direction: 'up' | 'down'): number {
-	const most = visible * PAGE_SHARE;
-	const full = lines.filter((line) => line.top >= -0.5 && line.bottom <= visible + 0.5);
-	if (!full.length) return most;
-	// Counted from the edge the press moves toward, so both directions read the same.
-	const ahead = direction === 'down' ? full : full.map((line) => ({ top: visible - line.bottom, bottom: visible - line.top }));
-	const edge = ahead.reduce((found, line) => (line.top > found.top ? line : found));
-	// Parts of the same line, such as taller inline code, are kept with it.
-	const keeps = Math.min(...ahead.filter((line) => (line.top + line.bottom) / 2 >= edge.top && (line.top + line.bottom) / 2 <= edge.bottom).map((line) => line.top), edge.top);
-	return Math.min(most, Math.max(Math.floor(keeps), visible * LEAST_SHARE));
+	// Counted toward where the press goes, so both directions read the same.
+	const ahead = direction === 'down' ? lines : lines.map((line) => ({ top: visible - line.bottom, bottom: visible - line.top }));
+	const full = ahead.filter((line) => line.top >= -AT && line.bottom <= visible + AT);
+	const keeps = full.length ? Math.max(...full.map((line) => line.top)) : -Infinity;
+	if (keeps >= visible * LEAST) return Math.min(visible * MOST, keeps);
+	const unread = ahead.filter((line) => line.bottom > visible + AT && line.bottom - line.top <= visible + AT);
+	return Math.min(visible * LEAST, ...unread.map((line) => line.top));
+}
+
+/** Parts of text drawn side by side, such as inline code in a sentence, as the line boxes they make. */
+export function lineBoxes(parts: Line[]): Line[] {
+	const boxes: Line[] = [];
+	const middle = (line: Line) => (line.top + line.bottom) / 2;
+	const holds = (line: Line, at: number) => at >= line.top && at <= line.bottom;
+	for (const part of [...parts].sort((a, b) => a.top - b.top)) {
+		const box = boxes.findLast((found) => holds(found, middle(part)) || holds(part, middle(found)));
+		if (box) box.bottom = Math.max(box.bottom, part.bottom);
+		else boxes.push({ top: part.top, bottom: part.bottom });
+	}
+	return boxes;
 }
