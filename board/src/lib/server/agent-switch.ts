@@ -2,6 +2,7 @@
 // way a controller's is switched (ADR 0004 decision 2, `switch.ts`), keyed by its session ID. An
 // open switch keeps the agent listed while Herdr does not list it (`agents.ts`); from there it is
 // only continued or given up. Giving it up writes the sent log and runs nothing.
+import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import { isLaunchClient } from '../board/launch.ts';
 import {
 	AGENT_HCOM_UNKNOWN_SWITCH_REASON,
@@ -20,6 +21,7 @@ import {
 import type { Agent } from '../board/types.ts';
 import { AGENT_GONE_REASON, listedNow } from './agent-control.ts';
 import type { Board } from './board.ts';
+import { eventWaitRead } from './event-wait.ts';
 import { isOwnPane } from './config.ts';
 import { switchPlace } from './agents.ts';
 import { modelLock } from './helper.ts';
@@ -103,6 +105,7 @@ async function attempt(board: Board, agentId: string, choice: ModelChoice): Prom
 
 	const entry = newEntry(board, agentId, agent && targetOf(agent), choice);
 	const refused = (reason: string) => finish(board, entry, { reason });
+	if (await eventWaitRead(board, agentId)) return refused(EVENT_WAIT_REASON);
 	if (!agent) return refused('reason' in listed ? listed.reason : AGENT_GONE_REASON);
 	if (agent.hcom === 'unknown') return refused(AGENT_HCOM_UNKNOWN_SWITCH_REASON);
 	if (agent.hcom === 'none') return refused(AGENT_NOT_LINKED_SWITCH_REASON);

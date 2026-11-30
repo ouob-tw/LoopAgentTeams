@@ -12,6 +12,7 @@ import { killAgent, launchBlocked, listAgents, resumeAgent, sendMessage, stopAge
 import { readProvider, readTranscript } from './helper.ts';
 import { automationWorkspace, readScreen } from './herdr.ts';
 import { startLaunch } from './launch.ts';
+import { queued } from './send.ts';
 
 /** The sender an event task's message to its controller carries (#764). */
 export const EVENT_SENDER = 'lat-board';
@@ -179,6 +180,7 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 			const killed = await killAgent(config, name);
 			return killed.failure ? `關不掉這個 Agent：${why ? `${why}；` : ''}hcom kill ${killed.failure}` : null;
 		},
+		inTurn: queued,
 		async resumeController(sessionId, workspace, prompt) {
 			if (!workspace) return { outcome: 'failed', name: null, reason: '不知道原主控開在哪個 Herdr 工作區' };
 			const resumed = await resumeAgent(config, { sessionId, herdrWorkspace: workspace, prompt, extraArgs: [] });

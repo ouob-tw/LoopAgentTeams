@@ -12,6 +12,7 @@
 	import RecordTabs from './RecordTabs.svelte';
 	import ScreenPanel from './ScreenPanel.svelte';
 	import Transcript from './Transcript.svelte';
+	import { EVENT_WAIT_REASON } from '#lib/board/event-tasks.ts';
 	import { SCREEN_CLOSED_TEXT } from '#lib/board/screen.ts';
 
 	let {
@@ -79,7 +80,7 @@
 		{#if id === 'transcript'}
 			<Transcript controller={speaker} feed="agent" />
 		{:else}
-			<ScreenPanel agentId={agent.id} active={false} unavailable={SCREEN_CLOSED_TEXT} />
+			<ScreenPanel agentId={agent.id} active={false} unavailable={agent.eventWait ? EVENT_WAIT_REASON : SCREEN_CLOSED_TEXT} />
 		{/if}
 	{/snippet}
 </RecordTabs>

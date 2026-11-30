@@ -2,6 +2,8 @@
 // or the client itself closed within the last 7 days, with a saved conversation to bring back. The
 // shapes the server and the page share, and how the page groups them by the host's calendar days.
 
+import type { EventWaiting } from './types.ts';
+
 /** How long a closed agent stays listed, from when it stopped: 7×24 hours. */
 export const CLOSED_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -23,6 +25,8 @@ export interface ClosedAgent {
 	stoppedAt: string;
 	/** On the controller roster: 接回 wakes it like a controller. */
 	controller: boolean;
+	/** The event task it is closed for: only that brings it back. */
+	eventWait?: EventWaiting | null;
 	resume: ClosedResume | null;
 }
 

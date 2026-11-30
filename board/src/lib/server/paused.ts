@@ -6,7 +6,8 @@
 //
 // 事件等待 (#764) is a second kind in the same folder and format, with `reason: "event-task"` and the
 // event task's `task_id`: a 接回原主控 task's controller the board closed until its event. The
-// watcher reads it as any pause. The reads' cleanup here (the session on its link again, its pane
+// watcher reads it as any pause. The board does not (#783): its controller is closed for its event
+// task (`eventWaitOf` in `model.ts`), not a running one with its link paused. The reads' cleanup here (the session on its link again, its pane
 // gone) leaves it alone, and so does closing the agent: only the event task removes it.
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -31,6 +32,9 @@ export const EVENT_TASK_REASON = 'event-task';
 /** A 事件等待 record: removed by its event task alone. */
 export const isEventWait = (record: PauseRecord | undefined): record is PauseRecord & { reason: typeof EVENT_TASK_REASON; task_id: string } =>
 	record?.reason === EVENT_TASK_REASON && typeof record.task_id === 'string';
+
+/** The records of links paused from the board: a 事件等待 record pauses none. */
+export const ordinaryPauses = (records: Map<string, PauseRecord>): Map<string, PauseRecord> => new Map([...records].filter(([, record]) => !isEventWait(record)));
 
 /** A session ID as a file name: nothing that leaves the folder. */
 const safeId = (sessionId: string) => /^[\w-]+$/.test(sessionId);
