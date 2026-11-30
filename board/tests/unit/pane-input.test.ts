@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import type { BoardConfig } from '../../src/lib/server/config.ts';
 import { sendPaneInput } from '../../src/lib/server/herdr.ts';
 
@@ -70,10 +70,39 @@ test('an answer in pieces, after a line for another request, is read', async () 
 	expect(await sendPaneInput(config(), 'w:p', { text: 'x' })).toEqual({ ok: true });
 });
 
-for (const [code, reason] of [['pane_not_found', '找不到這個窗格'], ['invalid_key', 'Herdr 不認得這個按鍵'], ['invalid_request', 'Herdr 看不懂這個請求'], ['something_new', 'Herdr 拒絕了這次輸入'], [undefined, 'Herdr 拒絕了這次輸入']] as const) {
+for (const [code, reason] of [['pane_not_found', '找不到這個窗格'], ['invalid_key', 'Herdr 不認得這個按鍵'], ['invalid_request', 'Herdr 看不懂這個請求']] as const) {
 	test(`refused with ${code}: not sent, in our own words, never Herdr's`, async () => {
 		await listen((socket, id) => socket.end(line({ id, error: { code, message: `cannot type ${SECRET}` } })));
 		expect(await sendPaneInput(config(), 'w:p', { text: SECRET })).toEqual({ ok: false, unsure: false, reason });
+	});
+}
+
+for (const [code, logged] of [
+	['something_new', 'something_new'],
+	['a'.repeat(40), 'a'.repeat(40)],
+	['a'.repeat(41), null],
+	[SECRET, null],
+	['cannot type', null],
+	['new\n', null],
+	['', null],
+	[5, null],
+	[['something_new'], null],
+	[undefined, null]
+] as const) {
+	test(`an error with the unknown code ${JSON.stringify(code)}: it may have been typed, and the log has ${logged ? 'the code' : 'no code'}, never Herdr's words`, async () => {
+		const written = spyOn(process.stderr, 'write').mockImplementation(() => true);
+		try {
+			await listen((socket, id) => socket.end(line({ id, error: { code, message: `cannot type ${SECRET}` } })));
+			expect(await sendPaneInput(config(), 'w:p', { text: SECRET })).toEqual({ ok: false, unsure: true, reason: '回了不認得的錯誤' });
+			const lines = written.mock.calls.map(([said]) => String(said));
+			expect(lines).toHaveLength(1);
+			expect(JSON.parse(lines[0])).toMatchObject({ level: 'WARNING', code: logged });
+			expect(lines[0]).not.toContain(SECRET);
+			expect(lines[0]).not.toContain('cannot type');
+			expect(asked).toHaveLength(1);
+		} finally {
+			written.mockRestore();
+		}
 	});
 }
 

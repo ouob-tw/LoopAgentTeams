@@ -10,6 +10,7 @@ import type { KeyInput } from '../board/screen.ts';
 import type { HerdrWorkspace } from '../board/types.ts';
 import type { BoardConfig } from './config.ts';
 import { parseJsonOutput, runCommand } from './external.ts';
+import { log } from './log.ts';
 
 export type WorkspaceChoice =
 	| { ok: true; id: string; label: string; created: boolean }
@@ -429,12 +430,15 @@ const REFUSED = new Map([
 	['invalid_key', 'Herdr 不認得這個按鍵'],
 	['invalid_request', 'Herdr 看不懂這個請求']
 ]);
+/** What an error code may look like to be logged: nothing typed could be told by it but such a word. */
+const CODE = /^[a-z_]{1,40}$/;
 
 /**
  * Type one key press or piece of text into the pane over Herdr's socket, text as it is (a terminal
  * escape sequence too): as a command's argument, other processes on the host could read it. Herdr
  * 0.9.5's `pane send-text` and `pane send-keys` type the same bytes. Sent once, never again. Only
- * Herdr's answer to this very request says whether it was typed; without one it may have been.
+ * Herdr's answer to this very request says whether it was typed; without one, or with an error
+ * that is none of `REFUSED`, it may have been.
  */
 export function sendPaneInput(config: BoardConfig, pane: string, input: KeyInput): Promise<PaneInputAct> {
 	// As a command, which cannot carry one.
@@ -474,7 +478,13 @@ export function sendPaneInput(config: BoardConfig, pane: string, input: KeyInput
 					return lost();
 				}
 				if (body?.id !== id) continue;
-				if (body.error) return finish({ ok: false, unsure: false, reason: REFUSED.get(body.error.code) ?? 'Herdr 拒絕了這次輸入' });
+				if (body.error) {
+					const { code } = body.error;
+					const reason = REFUSED.get(code);
+					if (reason) return finish({ ok: false, unsure: false, reason });
+					log('WARNING', 'board.herdr', 'pane_input_unknown_error', { code: typeof code === 'string' && CODE.test(code) ? code : null });
+					return finish({ ok: false, unsure: true, reason: '回了不認得的錯誤' });
+				}
 				return body.result ? finish({ ok: true }) : lost();
 			}
 		});

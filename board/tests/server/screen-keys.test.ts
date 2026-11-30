@@ -326,7 +326,7 @@ test('odd times are refused whole; a request without any is as before, and only 
 });
 
 for (const [name, failure, result] of [
-	['exits without a word', { exit: 1, stderr: '' }, 'failed'],
+	['exits without a word', { exit: 1, stderr: '' }, 'uncertain'],
 	// Over the socket its answer is what is lost, so the text may have been typed.
 	['is killed', { signal: 'SIGKILL' }, 'uncertain']
 ] as const) {
@@ -353,10 +353,10 @@ for (const [name, failure, result] of [
 	});
 }
 
-for (const [name, stderr] of [
-	['in its message', (said: string) => JSON.stringify({ error: { code: 'invalid_request', message: said } })],
-	['in an error code', (said: string) => JSON.stringify({ error: { code: said, message: 'no' } })],
-	['in words of its own', (said: string) => said]
+for (const [name, stderr, result] of [
+	['in its message', (said: string) => JSON.stringify({ error: { code: 'invalid_request', message: said } }), 'failed'],
+	['in an error code', (said: string) => JSON.stringify({ error: { code: said, message: 'no' } }), 'uncertain'],
+	['in words of its own', (said: string) => said, 'uncertain']
 ] as const) {
 	test(`typed text that Herdr repeats ${name} is in no answer, log or record`, async () => {
 		const secret = 'made-up-echo-792';
@@ -364,7 +364,7 @@ for (const [name, stderr] of [
 		const before = fixture.serverOutput().length;
 		const failed = await keys({ session: 's-plain', keys: [{ text: secret }], recovery: 'echo' });
 		expect(failed.status).toBe(502);
-		expect(failed.body.results).toEqual(['failed']);
+		expect(failed.body.results).toEqual([result]);
 		expect(herdrCalls().at(-1)).toEqual(['pane', 'send-text', PANE, secret]);
 		expect(JSON.stringify(failed.body)).not.toContain(secret);
 		expect(JSON.stringify(jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl')))).not.toContain(secret);
@@ -552,7 +552,7 @@ test('a key request may carry up to 200 inputs, text up to 10000 characters and 
 	expect(most.status).toBe(502);
 	expect(most.body.results).toHaveLength(200);
 	const longest = await keys({ session: 's-plain', keys: [{ text: 'y'.repeat(10_000) }], recovery: 'bound-text' });
-	expect(longest.body.results).toEqual(['failed']);
+	expect(longest.body.results).toEqual(['uncertain']);
 	expect(herdrCalls().map((call) => [call[1], call[3].length])).toEqual([
 		['send-text', 1],
 		['send-text', 10_000]
