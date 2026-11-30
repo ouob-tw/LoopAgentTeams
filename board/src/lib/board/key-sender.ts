@@ -39,6 +39,8 @@ const RETRY_MS = 2_000;
 
 export class KeySender {
 	#queue: KeyInput[] = [];
+	/** What the request under way carries. */
+	#carried: KeyInput[] = [];
 	#sending = false;
 	#last: Trip | null = null;
 	/** The recovery ID sending waits for; null while it may send. */
@@ -81,6 +83,11 @@ export class KeySender {
 	/** What no request carries yet. */
 	get queued(): readonly KeyInput[] {
 		return this.#queue;
+	}
+
+	/** What has no answer yet: what the request under way carries, then the queue. */
+	get pending(): readonly KeyInput[] {
+		return [...this.#carried, ...this.#queue];
 	}
 
 	/** Take the queue back from the first input `own` names on, presses after it included, as they
@@ -131,12 +138,14 @@ export class KeySender {
 					continue;
 				}
 				let answer: KeysAnswer;
+				this.#carried = batch;
 				try {
 					answer = await this.#hooks.post(batch, id);
 				} catch {
 					// As if no answer came back: the server may or may not have the request.
 					answer = { kind: 'network' };
 				}
+				this.#carried = [];
 				if (answer.kind === 'answered') this.#last = { sent: batch.length, ms: performance.now() - begun, typingMs: answer.typingMs ?? null };
 				if (answer.kind === 'answered' && answer.ok) continue;
 				const unsent = [...(answer.notTyped ?? []), ...this.#queue.splice(0)];

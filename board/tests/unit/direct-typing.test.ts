@@ -3,7 +3,7 @@
 // with no composition events, and a Backspace in the empty box is a `beforeinput` alone.
 import { expect, test } from 'bun:test';
 import { DirectInput, unsentOf, type BoxEvent, type Operation } from '../../src/lib/board/direct-typing.ts';
-import { MAX_TEXT } from '../../src/lib/board/screen.ts';
+import { countKeys, countsText, MAX_TEXT, SHIFT_ENTER, type KeyInput } from '../../src/lib/board/screen.ts';
 
 /** A box as the browser keeps it, its events fed to the handling. */
 function harness(agent = 's-a') {
@@ -161,6 +161,14 @@ test('text that comes back while composing waits for the composition to end, the
 
 test('of what was not sent, the text comes back whole and in order, its keys apart and never applied to it', () => {
 	expect(unsentOf([{ key: 'backspace' }, { text: 'ab' }, { key: 'backspace' }, { key: 'enter' }, { text: 'c' }])).toEqual({ text: 'abc', keys: [{ key: 'backspace' }, { key: 'backspace' }, { key: 'enter' }] });
+});
+
+test('a key pressed on the panel is never text: one that sends a character is named by it', () => {
+	const typed: KeyInput[] = [{ text: 'a' }, { text: 'b' }];
+	const inputs: KeyInput[] = [typed[0], { text: '1' }, { text: SHIFT_ENTER }, { key: 'esc' }, typed[1]];
+	const { text, keys } = unsentOf(inputs, (input) => typed.includes(input));
+	expect(text).toBe('ab');
+	expect(countsText(countKeys(keys))).toBe('1、Shift+Enter、Esc');
 });
 
 test('a long paste is cut to what the server takes, no character in two, and without control characters', () => {

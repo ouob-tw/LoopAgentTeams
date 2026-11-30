@@ -2,7 +2,7 @@
 // sends them, run with made-up times (nothing waits).
 import { expect, test } from 'bun:test';
 import type { KeyInput } from '../../src/lib/board/screen.ts';
-import { hasLate, LATE_MS, TYPED_MAX, typedLimit, type Trip } from '../../src/lib/board/typed-pace.ts';
+import { hasLate, hasStalled, LATE_MS, STALL_MS, TYPED_MAX, typedLimit, type Trip } from '../../src/lib/board/typed-pace.ts';
 
 type Press = { at: number; input: KeyInput };
 const BACKSPACE = 52;
@@ -99,4 +99,13 @@ test('only a typed Backspace that has waited its time is late', () => {
 	expect(hasLate([text, backspace, pressed], typed, 1_000 + LATE_MS - 1)).toBe(false);
 	expect(hasLate([text, backspace, pressed], typed, 1_000 + LATE_MS)).toBe(true);
 	expect(hasLate([text, pressed], typed, 99_000)).toBe(false);
+});
+
+test('anything typed that has waited its time is stalled, a press is not', () => {
+	const typed = new WeakMap<KeyInput, number>();
+	const text: KeyInput = { text: 'a' };
+	typed.set(text, 1_000);
+	expect(hasStalled([{ key: 'esc' }, text], typed, 1_000 + STALL_MS - 1)).toBe(false);
+	expect(hasStalled([{ key: 'esc' }, text], typed, 1_000 + STALL_MS)).toBe(true);
+	expect(hasStalled([{ key: 'esc' }], typed, 99_000)).toBe(false);
 });

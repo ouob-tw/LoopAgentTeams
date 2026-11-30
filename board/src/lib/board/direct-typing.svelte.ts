@@ -10,6 +10,8 @@ import { screenView } from './screen-view.svelte.ts';
 import type { KeyInput } from './screen.ts';
 import { testDevice } from './test-device.svelte.ts';
 
+const isTyped = (input: KeyInput) => screenView.typed.has(input);
+
 /** How long what a composition ended with waits. Its end comes before the box's `blur`, and may
  *  come before the page is hidden: either within this time means that it was not chosen. */
 const CHOSEN_MS = 50;
@@ -19,7 +21,9 @@ class DirectTyping {
 	agentId = $state<string | null>(null);
 	/** Nothing is sent until it is turned off and on again. */
 	paused = $state(false);
-	/** The Enters and Backspaces that were not sent, named while it is paused. */
+	/** It paused while something typed had gone too long without its answer: that may still arrive. */
+	stalled = $state(false);
+	/** The keys that were not sent, named while it is paused. */
 	keys = $state.raw<KeyInput[]>([]);
 	/** What was typed for an agent and not sent, by agent, once 直打 ended: only for its own page. */
 	kept = $state<Record<string, Unsent>>({});
@@ -39,7 +43,12 @@ class DirectTyping {
 	constructor() {
 		screenView.onfailed = (agentId, unsent) => this.#failed(agentId, unsent);
 		// Deleting too little, and saying so, is safe; going on after the key was let go is not.
-		screenView.onlate = (agentId) => this.#failed(agentId, screenView.withdraw(agentId));
+		screenView.onlate = (agentId, stalled) => {
+			this.#failed(agentId, screenView.withdraw(agentId));
+			if (this.#input?.agent !== agentId) return;
+			this.pause();
+			this.stalled ||= stalled;
+		};
 		// Only in memory: the page does not load itself again while there is any, and asks before leaving.
 		const unsent = () => !!this.#input?.unsent || this.#held.length > 0 || this.keys.length > 0 || Object.keys(this.kept).length > 0 || Object.keys(this.drafts).length > 0;
 		// Not forever, as an agent's page may never be opened again.
@@ -63,12 +72,13 @@ class DirectTyping {
 		this.#box = null;
 		this.agentId = null;
 		this.paused = false;
+		this.stalled = false;
 		this.keys = [];
 		if (!input) return;
 		this.#keep(input.agent, { text: input.unsent, keys }, 'after');
 		this.#keep(input.agent, unsentOf(this.#takeHeld()), 'before');
 		// Nothing typed goes on being sent afterwards but what a request already carries.
-		this.#keep(input.agent, unsentOf(screenView.withdraw(input.agent)), 'before');
+		this.#keep(input.agent, unsentOf(screenView.withdraw(input.agent), isTyped), 'before');
 	}
 
 	/** The page goes: written down only when it is for the login screen. */
@@ -145,7 +155,9 @@ class DirectTyping {
 
 	/** A request to `agentId` failed: its own 直打 pauses, and gets back what certainly was not sent. */
 	#failed(agentId: string, inputs: KeyInput[]): void {
-		const unsent = unsentOf(inputs.filter((input) => screenView.typed.has(input)));
+		// Presses alone are the 按鍵面板's or the computer's own, and its notice says enough.
+		if (this.#input?.agent !== agentId && !inputs.some(isTyped)) return;
+		const unsent = unsentOf(inputs, isTyped);
 		// Typed before whatever the box, or what is kept, holds by now.
 		if (this.#input?.agent === agentId) this.#pause(unsent, 'before');
 		else this.#keep(agentId, unsent, 'before');
@@ -154,14 +166,14 @@ class DirectTyping {
 	#pause(unsent: Unsent, place: 'before' | 'after'): void {
 		if (!this.#input) return;
 		this.#since = Date.now();
-		// Held after all that was queued or sent, and before what the box holds by now.
-		const held = unsentOf(this.#takeHeld());
-		if (held.text || held.keys.length) {
-			this.#show(this.#input.pause(held.text));
-			this.keys = [...held.keys, ...this.keys];
-		}
-		this.#show(this.#input.pause(unsent.text, place === 'after'));
-		this.keys = place === 'after' ? [...this.keys, ...unsent.keys] : [...unsent.keys, ...this.keys];
+		// In the order typed: what failed, what no request carries yet, what is held, what the box
+		// holds by now, and what was refused just now.
+		const queued = [unsentOf(screenView.withdraw(this.#input.agent), isTyped), unsentOf(this.#takeHeld())];
+		const before = place === 'before' ? [unsent, ...queued] : queued;
+		const after = place === 'after' ? unsent : { text: '', keys: [] };
+		this.#show(this.#input.pause(before.map(({ text }) => text).join('')));
+		this.#show(this.#input.pause(after.text, true));
+		this.keys = [...before.flatMap(({ keys }) => keys), ...this.keys, ...after.keys];
 		this.paused = true;
 	}
 

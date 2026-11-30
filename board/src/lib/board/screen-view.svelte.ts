@@ -8,7 +8,7 @@ import { createRequest, request } from './api.ts';
 import { notTyped } from './keys-answer.ts';
 import { KeySender, type KeysAnswer } from './key-sender.ts';
 import { KEYS_UNSURE_TEXT, MAX_INPUTS, MAX_TEXT, type KeyInput, type KeysResponse, type ScreenUpdate } from './screen.ts';
-import { hasLate, LATE_MS, STOP_MS, typedLimit } from './typed-pace.ts';
+import { hasLate, hasStalled, LATE_MS, STALL_MS, STOP_MS, typedLimit } from './typed-pace.ts';
 import { toasts } from './toasts.svelte.ts';
 import { agentControl } from './agent-control.svelte.ts';
 
@@ -28,8 +28,9 @@ class ScreenView {
 	/** Told when a request to an agent failed or may not have arrived, with the inputs certain not to
 	 *  have been typed in (直打 puts its own back into its box). */
 	onfailed: ((agentId: string, unsent: KeyInput[]) => void) | null = null;
-	/** Told that Backspaces typed for an agent have waited too long to be sent. */
-	onlate: ((agentId: string) => void) | null = null;
+	/** Told that Backspaces typed for an agent have waited too long to be sent, or (`stalled`) that
+	 *  something typed has gone too long without its answer. */
+	onlate: ((agentId: string, stalled: boolean) => void) | null = null;
 	/** The inputs sent by `type`, as against presses, and when each was typed. */
 	readonly typed = new WeakMap<KeyInput, number>();
 	#senders = new Map<string, KeySender>();
@@ -128,12 +129,16 @@ class ScreenView {
 		this.typed.set(input, performance.now());
 		// Also while a request is under way, which may take long.
 		if ('key' in input && input.key === 'backspace') setTimeout(() => this.#checkLate(agentId), LATE_MS + 1);
+		setTimeout(() => this.#checkLate(agentId), STALL_MS + 1);
 		return sender?.press(input) ?? false;
 	}
 
 	#checkLate(agentId: string): void {
 		const sender = this.#senders.get(agentId);
-		if (sender && hasLate(sender.queued, this.typed, performance.now())) this.onlate?.(agentId);
+		if (!sender) return;
+		const now = performance.now();
+		const stalled = hasStalled(sender.pending, this.typed, now);
+		if (stalled || hasLate(sender.queued, this.typed, now)) this.onlate?.(agentId, stalled);
 	}
 
 	/** What was typed for `agentId` and no request carries yet, taken back with what followed it. */

@@ -587,6 +587,89 @@ for (const [way, end] of Object.entries(ENDS)) {
 	}, TEST_MS);
 }
 
+const noteText = () => tab.eval<string>(`document.querySelector('.direct-note').innerText`);
+const showKeys = async () => {
+	await tab.swipeOn('.dock .direct-box', -200);
+	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the key panel');
+};
+const panelKey = (label: string) => tab.eval(`[...document.querySelectorAll('.dock .keys-pane button.key')].find((key) => key.innerText.trim() === ${JSON.stringify(label)}).click()`);
+
+for (const [way, stopIt, back] of [
+	['the screen cannot be read', () => (setHerdr({ fail: { 'pane read': { exit: 1, stderr: 'herdr is down' } } }), Promise.resolve()), 'bc'],
+	['a composition is interrupted', () => compose('ㄋㄧ').then(() => tap('.screen-panel pre')), 'bcㄋㄧ']
+] as const) {
+	test(`paused as ${way}: what no request carries comes back, its Enter named, and none of it goes when the request ends`, async () => {
+		await visit();
+		await turnOn();
+		await tab.eval(`window.holding = true`);
+		await insert('a');
+		await expectCalls([text('a')]);
+		await insert('b');
+		await enter();
+		await insert('c');
+		await stopIt();
+		await paused();
+		expect(await value()).toBe(back);
+		expect(await noteText()).toContain('沒有送出：Enter');
+		setHerdr();
+		await tab.eval(`window.release()`);
+		await sleep(1_000);
+		await expectCalls([text('a')]);
+		expect(await value()).toBe(back);
+	}, TEST_MS);
+}
+
+test('a request that hangs, then succeeds: after 3 s it pauses, says that what is under way may still arrive, and only that does', async () => {
+	await visit();
+	await turnOn();
+	await tab.eval(`window.holding = true`);
+	await insert('a');
+	await insert('b');
+	await enter();
+	await sleep(2_000);
+	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
+	await paused();
+	expect(await value()).toBe('b');
+	expect(await noteText()).toContain('送出中的可能還會打進去');
+	expect(await noteText()).toContain('沒有送出：Enter');
+	await tab.eval(`window.release()`);
+	await sleep(1_000);
+	await expectCalls([text('a')]);
+	expect(await value()).toBe('b');
+}, TEST_MS);
+
+test('a request that hangs, then fails: what it proves not typed comes back once, before what came back when it paused', async () => {
+	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+	await turnOn();
+	await insert('a');
+	await insert('b');
+	await paused();
+	expect(await value()).toBe('b');
+	await insert('c');
+	await tab.eval(`window.answer()`);
+	await tab.until(`document.querySelector('.direct-box').value === 'abc'`, 'all of it, in order');
+	await expectCalls([]);
+}, TEST_MS);
+
+for (const [way, end] of Object.entries<() => Promise<unknown>>({
+	'a stall': () => Promise.resolve(),
+	'a failure': () => tab.eval(`window.answer()`)
+})) {
+	test(`keys pressed on the panel behind what is typed and taken back by ${way} are named, its 1 too, and are never text`, async () => {
+		await visit({ scripts: [answering(`new Response('', { status: 502 })`)] });
+		await turnOn();
+		await insert('a');
+		await insert('b');
+		await showKeys();
+		for (const label of ['1', 'Esc', '1']) await panelKey(label);
+		await end();
+		await paused();
+		expect(await noteText()).toContain('沒有送出：1 ×2、Esc');
+		expect(await value()).toBe('b');
+		await expectCalls([]);
+	}, TEST_MS);
+}
+
 test('only what 直打 types asks for typing to stop once it is slow: the key panel does not', async () => {
 	await visit({ scripts: [COUNTING] });
 	await tab.swipeOn('.dock textarea', -200);

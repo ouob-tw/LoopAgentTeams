@@ -10,7 +10,7 @@
 {#if directTyping.on}
 	<p class="direct-note" class:paused={directTyping.paused} role="status">
 		{#if directTyping.paused}
-			<Pause size="1.1em" aria-hidden="true" /><span>直打已暫停，請看畫面確認，再關掉重開{#if directTyping.keys.length}。沒有送出：{countsText(countKeys(directTyping.keys))}{/if}</span>
+			<Pause size="1.1em" aria-hidden="true" /><span>直打已暫停{#if directTyping.stalled}：太久沒有回應，送出中的可能還會打進去{/if}，請看畫面確認，再關掉重開{#if directTyping.keys.length}。沒有送出：{countsText(countKeys(directTyping.keys))}{/if}</span>
 		{:else}
 			<Keyboard size="1.1em" aria-hidden="true" /><span>打的字會直接進終端</span>
 		{/if}

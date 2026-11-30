@@ -14,6 +14,9 @@ export const REQUEST_MS = 400;
  *  an input. */
 export const TYPED_MAX = 9;
 export const STOP_MS = 500;
+/** How long anything typed may go without its answer before 直打 pauses: ten times the 300 ms of
+ *  connection above, so a slow moment is not a stall, and short enough that little is typed unseen. */
+export const STALL_MS = 3_000;
 
 /** How a request went: how many inputs it carried, how long its answer took, and how much of that
  *  was typing; null when the server did not say. */
@@ -37,4 +40,9 @@ export function hasLate(queue: readonly KeyInput[], typed: { get(input: KeyInput
 		const at = 'key' in input && input.key === 'backspace' ? typed.get(input) : undefined;
 		return at !== undefined && now - at >= LATE_MS;
 	});
+}
+
+/** Whether anything typed among `pending`, under way or queued, has gone too long without its answer. */
+export function hasStalled(pending: readonly KeyInput[], typed: { get(input: KeyInput): number | undefined }, now: number): boolean {
+	return pending.some((input) => now - (typed.get(input) ?? now) >= STALL_MS);
 }

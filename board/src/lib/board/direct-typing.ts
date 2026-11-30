@@ -5,7 +5,7 @@
 // box's own text is what is sent, once nothing is being composed, and the box is emptied; a
 // Backspace is a delete asked for while the box is empty, which comes as `beforeinput` alone.
 // While paused the box is an ordinary one: nothing is sent, and what is typed stays in it.
-import { MAX_TEXT, type KeyInput } from './screen.ts';
+import { keyKind, MAX_TEXT, TEXT_KIND, type KeyInput } from './screen.ts';
 
 export interface BoxEvent {
 	type: 'compositionstart' | 'compositionend' | 'beforeinput' | 'input';
@@ -45,18 +45,24 @@ function textInputs(text: string): KeyInput[] {
 	return inputs;
 }
 
-/** What was typed and not sent: the text, to go back into the box, and the Enters and Backspaces,
- *  which a box cannot show: they are only named to the user, never applied to the text or sent. */
+/** What was typed and not sent: the text, to go back into the box, and the keys (Enters, Backspaces
+ *  and the 按鍵面板's behind them), which a box cannot show: they are only named to the user, never
+ *  applied to the text or sent. */
 export interface Unsent {
 	text: string;
 	keys: KeyInput[];
 }
 
-export function unsentOf(inputs: KeyInput[]): Unsent {
-	return {
-		text: inputs.map((input) => ('text' in input ? input.text : '')).join(''),
-		keys: inputs.filter((input) => 'key' in input)
-	};
+/** `typed` tells what was typed from the 按鍵面板's presses, of which 1 to 4 are sent as text too:
+ *  such a press is a key with that name. */
+export function unsentOf(inputs: KeyInput[], typed: (input: KeyInput) => boolean = () => true): Unsent {
+	const unsent: Unsent = { text: '', keys: [] };
+	for (const input of inputs) {
+		if (!('text' in input)) unsent.keys.push(input);
+		else if (typed(input)) unsent.text += input.text;
+		else unsent.keys.push(keyKind(input) === TEXT_KIND ? { key: input.text } : input);
+	}
+	return unsent;
 }
 
 export class DirectInput {
