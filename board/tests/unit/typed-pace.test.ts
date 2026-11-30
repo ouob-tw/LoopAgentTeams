@@ -1,7 +1,7 @@
 // How far behind 直打 may fall, how many inputs its requests carry and until when each may be
 // started: the page's real sender and the server's real rule, over a made-up connection.
 import { expect, test } from 'bun:test';
-import type { KeyInput } from '../../src/lib/board/screen.ts';
+import { MAX_TEXT, type KeyInput } from '../../src/lib/board/screen.ts';
 import { ServerClock } from '../../src/lib/board/server-clock.ts';
 import { hasLate, hasStalled, joinTyped, LATE_MS, STALL_MS, START_MS, TYPED_MAX, typedLimit, typingLimits } from '../../src/lib/board/typed-pace.ts';
 import { heldBack } from '../../src/lib/server/typing-limits.ts';
@@ -129,6 +129,10 @@ test('each input has its own time: a Backspace a second, text and Enter three, j
 	expect(joinTyped({ text: 'x' }, { text: 'b' }, typed)).toBeNull();
 	expect(joinTyped(backspace, { text: 'b' }, typed)).toBeNull();
 	expect(joinTyped(first, { key: 'enter' }, typed)).toBeNull();
+	const long: KeyInput = { text: 'x'.repeat(MAX_TEXT - 1) };
+	typed.set(long, 50);
+	expect(joinTyped(long, { text: 'y' }, typed)).toEqual({ text: 'x'.repeat(MAX_TEXT - 1) + 'y' });
+	expect(joinTyped(long, { text: 'yy' }, typed)).toBeNull();
 	expect(typingLimits([joined], typed, clock, 0)).toBeNull();
 	clock.learn({ id: 'a', arrived: 1_000, answered: 1_000 }, 0, 0);
 	expect(typingLimits([joined, backspace, pressed, enter], typed, clock, 0)).toEqual({ clock: 'a', until: [4_100, 2_200, null, 4_300] });

@@ -264,6 +264,58 @@ for (const [way, end] of Object.entries(UNCHOSEN)) {
 	}, TEST_MS);
 }
 
+/** Each alone: nothing else that tells of an interruption happens. */
+const ALONE: Record<string, () => Promise<unknown>> = {
+	'a finger still down after a long press': async () => {
+		const { x, y } = await tab.eval<{ x: number; y: number }>(`(() => { const r = document.querySelector('.direct-box').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+		await tab.eval(`(window.presses = [], ['pointerdown', 'pointerup', 'pointercancel', 'touchend', 'click', 'blur'].forEach((type) => addEventListener(type, (event) => window.presses.push(type), true)))`);
+		await tab.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+		await sleep(1_000);
+		expect(await tab.eval(`window.presses`)).toEqual(['pointerdown']);
+		expect(await focused()).toBe(true);
+		await commit();
+	},
+	'a page without the focus': () => tab.eval(`(document.hasFocus = () => false, true)`).then(commit),
+	'another element with the focus': () => tab.eval(`(Object.defineProperty(document, 'activeElement', { configurable: true, get: () => document.body }), true)`).then(commit)
+};
+for (const [way, end] of Object.entries(ALONE)) {
+	test(`what is being composed is not typed when it ends with ${way}, and nothing else says so`, async () => {
+		await visit();
+		await turnOn();
+		await countEnds();
+		await compose('ㄋㄧ');
+		await end();
+		await sleep(700);
+		await expectCalls([]);
+		expect(await tab.eval(`window.ended`)).toBe(1);
+		await paused();
+		expect(await value()).toBe('ㄋㄧ');
+		if (way.includes('finger')) await tab.liftFinger();
+	}, TEST_MS);
+}
+
+test('text that waits is not joined onto a digit pressed on the panel, nor past what one input may hold', async () => {
+	await visit();
+	await turnOn();
+	await tab.eval(`window.holding = true`);
+	await insert('a');
+	await expectCalls([text('a')]);
+	await showKeys();
+	await panelKey('1');
+	await insert('b');
+	await insert('c');
+	await tab.eval(`window.release()`);
+	await expectCalls([text('a'), text('1'), text('bc')]);
+	await tab.eval(`window.holding = true`);
+	await insert('d');
+	await expectCalls([text('a'), text('1'), text('bc'), text('d')]);
+	await insert('x'.repeat(6_000));
+	await insert('y'.repeat(6_000));
+	await tab.eval(`window.release()`);
+	await expectCalls([text('a'), text('1'), text('bc'), text('d'), text('x'.repeat(6_000)), text('y'.repeat(6_000))]);
+	expect(await isOn()).toBe(true);
+}, TEST_MS);
+
 for (const [way, end] of [
 	['stop', STOP],
 	["a notice's close button", '.toast button']
