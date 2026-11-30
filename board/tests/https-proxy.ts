@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { freshFetch } from './fresh-fetch.ts';
 
 /** The Chrome flags that send lat.ouob.net to this host and accept the test certificate. */
 export const PROXY_CHROME_ARGS = ['--host-resolver-rules=MAP lat.ouob.net 127.0.0.1', '--ignore-certificate-errors'];
@@ -35,7 +36,7 @@ export function httpsProxy(target: () => string, names = ['lat.ouob.net']) {
 			// Read whole: passed on as a stream next to its own content-length, Node now and then
 			// refused it with a bare 400.
 			const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer();
-			return fetch(`${target()}${url.pathname}${url.search}`, { method: request.method, headers, body, redirect: 'manual' });
+			return freshFetch(`${target()}${url.pathname}${url.search}`, { method: request.method, headers, body, redirect: 'manual' });
 		}
 	});
 	return {

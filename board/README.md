@@ -490,7 +490,7 @@ bun run test:browser   # 先建置到 build-test/，再跑 tests/browser/：伺�
 bun run test:all       # 先建置到 build-test/，再跑以上三層
 ```
 
-測試分三層放在 `tests/unit/`、`tests/server/`、`tests/browser/`；共用的 `harness.ts`、`browser.ts`、`fake-*.mjs` 與 `fixtures/` 在 `tests/` 底下。後三個腳本的建置輸出到 `build-test/`（不進版控），測試伺服器只從那裡啟動，不會改寫常駐看板正在用的 `build/`；正式的 `bun run build` 仍輸出到 `build/`。`test:server`、`test:browser`、`test:all` 是整套測試，Agent 要經整套測試閘門執行（登記在 repo 根目錄的 `.suite-gate.json`）。
+測試分三層放在 `tests/unit/`、`tests/server/`、`tests/browser/`；共用的 `harness.ts`、`browser.ts`、`fake-*.mjs` 與 `fixtures/` 在 `tests/` 底下。後三個腳本的建置輸出到 `build-test/`（不進版控），測試伺服器只從那裡啟動，不會改寫常駐看板正在用的 `build/`；正式的 `bun run build` 仍輸出到 `build/`。`harness.ts`（`fixture.fetch` 與等待啟動）和 `https-proxy.ts` 送到測試看板的每個請求都經 `tests/fresh-fetch.ts` 開新連線，失敗時不重送；真實瀏覽器會重複使用連線，所以這些請求測不到重複使用連線時的行為（`tests/server/harness-requests.test.ts`）。`test:server`、`test:browser`、`test:all` 是整套測試，Agent 要經整套測試閘門執行（登記在 repo 根目錄的 `.suite-gate.json`）。
 
 ## 看板示意
 

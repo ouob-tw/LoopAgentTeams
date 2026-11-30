@@ -71,6 +71,16 @@
       "tests": [
         "board/tests/server/harness-output.test.ts"
       ]
+    },
+    {
+      "paths": [
+        "board/tests/https-proxy.ts",
+        "board/tests/stand-in-board.mjs",
+        "board/tests/server/harness-requests.test.ts"
+      ],
+      "tests": [
+        "board/tests/server/harness-requests.test.ts"
+      ]
     }
   ]
 }
