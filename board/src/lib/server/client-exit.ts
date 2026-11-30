@@ -3,7 +3,7 @@
 // input box is empty, and a Claude shows that box, not a dialog, with no background subagents left.
 import { readFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { inputBoxEmpty, readClaudeScreen } from '../board/permissions.ts';
+import { inputBoxEmpty, readClaudeScreen, SCREEN_DIALOG_REASON } from '../board/permissions.ts';
 import type { Board } from './board.ts';
 import type { ExternalResult } from './external.ts';
 import { listAgents } from './hcom.ts';
@@ -85,36 +85,67 @@ function startedAt(pid: number): number {
  *  run, or its screen cannot be read or has a dialog open, which `/exit` could answer. `log` is its
  *  session log, null when it has none yet; `act` is what is not done then, as the reason says. */
 export async function whyClaudeNotAtInput(board: Board, pane: string, log: string | null, pid: () => number, act: string): Promise<string | null> {
+	const found = await claudeNotAtInput(board, pane, log, pid);
+	if (!found) return null;
+	switch (found.kind) {
+		case 'uncounted':
+			return `讀不到它的對話紀錄，不知道有沒有背景 subagent 在跑，沒有${act}：${found.why}`;
+		case 'subagents':
+			return `${found.why}，沒有${act}；等它們跑完再按。`;
+		case 'unread':
+			return `${found.why}，不知道它是不是停在輸入框，沒有${act}。`;
+		default:
+			return `讀不出它的畫面是不是停在輸入框（可能開著對話框，/exit 會答到它），沒有${act}：${found.why}。`;
+	}
+}
+
+/** The same, by kind, for what the user can do about it: `dialog` shows choices to answer, `unknown`
+ *  no input box the board knows; `unread` could not be read, `uncounted` not the subagents. */
+export async function claudeNotAtInput(
+	board: Board,
+	pane: string,
+	log: string | null,
+	pid: () => number
+): Promise<{ kind: 'uncounted' | 'subagents' | 'unread' | 'dialog' | 'unknown'; why: string } | null> {
 	let pending: number;
 	try {
 		pending = log === null ? 0 : await pendingBackgroundAgents(log, startedAt(pid()));
 	} catch (error) {
-		return `讀不到它的對話紀錄，不知道有沒有背景 subagent 在跑，沒有${act}：${(error as Error).message}`;
+		return { kind: 'uncounted', why: (error as Error).message };
 	}
-	if (pending > 0) return `它還有 ${pending} 個背景 subagent 在跑，沒有${act}；等它們跑完再按。`;
+	if (pending > 0) return { kind: 'subagents', why: `它還有 ${pending} 個背景 subagent 在跑` };
 	const screen = await readScreen(board.config, pane, 'detection');
-	if ('reason' in screen) return `${screen.reason}，不知道它是不是停在輸入框，沒有${act}。`;
+	if ('reason' in screen) return { kind: 'unread', why: screen.reason };
 	const shown = readClaudeScreen(screen.text);
-	if (shown.mode === null) return `讀不出它的畫面是不是停在輸入框（可能開著對話框，/exit 會答到它），沒有${act}：${shown.reason.replace(/，沒有按鍵$/, '')}。`;
-	return null;
+	if (shown.mode !== null) return null;
+	return { kind: shown.reason === SCREEN_DIALOG_REASON ? 'dialog' : 'unknown', why: shown.reason.replace(/，沒有按鍵$/, '') };
 }
 
 /** Why Herdr's list read now does not have it stopped; null when it does. */
-export async function whyBusy(board: Board, sessionId: string, pane: string): Promise<string | null> {
+export const whyBusy = async (board: Board, sessionId: string, pane: string): Promise<string | null> => (await busyNow(board, sessionId, pane))?.why ?? null;
+
+/** The same, by kind: only `working` ends by itself; `blocked` waits for the user. */
+export async function busyNow(board: Board, sessionId: string, pane: string): Promise<{ kind: 'unread' | 'working' | 'blocked' | 'unknown'; why: string } | null> {
 	const herdr = await listHerdrAgents(board.config);
-	if (!herdr.ok) return `${herdr.reason}，不知道它在不在工作`;
+	if (!herdr.ok) return { kind: 'unread', why: `${herdr.reason}，不知道它在不在工作` };
 	const status = herdr.agents.find((candidate) => candidate.sessionId === sessionId && candidate.pane === pane)?.status;
-	if (status === 'working') return '它正在工作';
-	if (status === 'blocked') return '它停在需要核准的確認畫面';
-	return status === 'idle' || status === 'done' ? null : 'Herdr 說不出它現在的狀態，不確定它有沒有在工作';
+	if (status === 'working') return { kind: 'working', why: '它正在工作' };
+	if (status === 'blocked') return { kind: 'blocked', why: '它停在需要核准的確認畫面' };
+	return status === 'idle' || status === 'done' ? null : { kind: 'unknown', why: 'Herdr 說不出它現在的狀態，不確定它有沒有在工作' };
 }
 
 /** Why `/exit` must not be typed now: `herdr agent prompt` would submit a draft with it. Null when
  *  the input box is seen to be empty. */
-export async function whyNotEmpty(board: Board, client: string, pane: string): Promise<string | null> {
+export const whyNotEmpty = async (board: Board, client: string, pane: string): Promise<string | null> => (await notEmptyNow(board, client, pane))?.why ?? null;
+
+/** The same, by kind. `draft` only for a Claude at its input box; a Codex with a dialog open cannot be
+ *  told from one with a draft, so it is `unknown`. */
+export async function notEmptyNow(board: Board, client: string, pane: string): Promise<{ kind: 'unread' | 'draft' | 'unknown'; why: string } | null> {
 	const screen = await readScreen(board.config, pane, 'detection');
-	if ('reason' in screen) return `${screen.reason}，不知道它的輸入框是不是空的`;
-	return inputBoxEmpty(client, screen.text) ? null : '它的輸入框裡有還沒送出的文字，或讀不出輸入框是不是空的；這些字不能被送出去';
+	if ('reason' in screen) return { kind: 'unread', why: `${screen.reason}，不知道它的輸入框是不是空的` };
+	if (inputBoxEmpty(client, screen.text)) return null;
+	const atInput = client === 'claude' && readClaudeScreen(screen.text).mode !== null;
+	return { kind: atInput ? 'draft' : 'unknown', why: '它的輸入框裡有還沒送出的文字，或讀不出輸入框是不是空的；這些字不能被送出去' };
 }
 
 /** What hcom's list says after `hcom stop`: off its link, still on it, or why that is not known. A

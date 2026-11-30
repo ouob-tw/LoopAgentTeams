@@ -9,7 +9,7 @@
 // Everything that can refuse is asked before the first step and again just before `/exit`.
 import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import type { Board } from './board.ts';
-import { afterStop, EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS, startTicks, whyBusy, whyClaudeNotAtInput, whyNotEmpty } from './client-exit.ts';
+import { afterStop, busyNow, claudeNotAtInput, EXIT_WAIT_MS, notEmptyNow, ONE_AGENT_NAME, POLL_MS, startTicks } from './client-exit.ts';
 import { isOwnPane } from './config.ts';
 import type { ExternalResult } from './external.ts';
 import { readTranscript } from './helper.ts';
@@ -142,6 +142,25 @@ function clientsIn(info: PaneProcess, client: string): { pid: number; ticks: num
 	});
 }
 
+/** What the user can do next, by what it takes; each ends with how to try again (`Act.again`). Only
+ *  what ends by itself is waited for, and a question to the user is theirs to answer. */
+type NextStep = (again: string) => string;
+const WAIT: NextStep = (again) => `等它停下${again}`;
+const DECIDE: NextStep = (again) => `請到 Herdr 看它在等什麼，由你決定並回應，等它閒置後${again}`;
+const LOOK_FIRST: NextStep = (again) => `先不要輸入或結束它；請到 Herdr 看它的畫面，需要你決定就自己處理，等它閒置後${again}`;
+const RETRY: NextStep = (again) => `先不要結束它，稍後${again}`;
+
+/** One reason, what was not done, then the next step. */
+const tell = (why: string, act: Act, next: NextStep) => `${why}，沒有${act.name}；${next(act.again)}。`;
+
+/** The reason when hcom has it as anything but `listening`. */
+const notListening = (status: string | null, act: Act, done = '') =>
+	status === 'active'
+		? tell(`它正在工作${done}`, act, WAIT)
+		: status === 'blocked'
+			? tell(`它停在需要核准的確認畫面${done}`, act, DECIDE)
+			: tell(`hcom 說不出它現在的狀態，不確定它有沒有在工作${done}`, act, LOOK_FIRST);
+
 /** Why something cannot be told, and the panes it is about. */
 interface Unsure {
 	why: string;
@@ -177,12 +196,15 @@ async function soleSpot(board: Board, id: string, client: string, hcomPane: stri
 /** Why `/exit` must not be typed into its input box now; null when it may be. The session log, the
  *  slow one, is read first and its input box last: a draft typed meanwhile must not be sent. */
 async function whyNotExit(board: Board, client: UntrackedClient, act: Act): Promise<string | null> {
-	const input = client.client === 'claude' ? await whyClaudeNotAtInput(board, client.pane, client.log, () => client.processes[0].pid, act.name) : null;
-	if (input) return input;
-	const busy = await whyBusy(board, client.id, client.pane);
-	if (busy) return `${busy}，沒有${act.name}；等它停下${act.again}。`;
-	const draft = await whyNotEmpty(board, client.client, client.pane);
-	return draft ? `${draft}，沒有${act.name}；清空輸入框${act.again}。` : null;
+	const input = client.client === 'claude' ? await claudeNotAtInput(board, client.pane, client.log, () => client.processes[0].pid) : null;
+	if (input?.kind === 'uncounted') return tell(`讀不到它的對話紀錄（${input.why}），不知道有沒有背景 subagent 在跑`, act, RETRY);
+	if (input?.kind === 'unread') return tell(`${input.why}，不知道它是不是停在輸入框`, act, RETRY);
+	if (input) return tell(input.why, act, { subagents: () => '等它們跑完再按', dialog: DECIDE, unknown: LOOK_FIRST }[input.kind]);
+	const busy = await busyNow(board, client.id, client.pane);
+	if (busy) return tell(busy.why, act, { unread: RETRY, working: WAIT, blocked: DECIDE, unknown: LOOK_FIRST }[busy.kind]);
+	const box = await notEmptyNow(board, client.client, client.pane);
+	if (box?.kind === 'unknown') return tell('看不出它的輸入框是不是空的（可能有草稿，也可能在等你決定）', act, (again) => `先不要輸入；請到 Herdr 看它的畫面，在等你決定就自己處理，有草稿就先存好再清空，然後${again}`);
+	return box && tell(box.why, act, box.kind === 'unread' ? RETRY : (again) => `清空輸入框${again}`);
 }
 
 /**
@@ -196,7 +218,7 @@ export async function findUntracked(board: Board, target: { id: string; client: 
 	if (!relinkable(client)) return unsure(`看板不會結束 ${client || '這個 client'}`);
 	if (listed && listed.sessionId !== id) return unsure('hcom 記的是另一段對話');
 	if (listed && !ONE_AGENT_NAME.test(listed.name)) return unsure(`HCOM 名稱 ${listed.name} 會被 hcom 當成多個 Agent`);
-	if (listed && listed.status !== 'listening') return { refuse: `它正在工作或狀態不明，沒有${act.name}；等它停下${act.again}。` };
+	if (listed && listed.status !== 'listening') return { refuse: notListening(listed.status, act) };
 	const spot = await soleSpot(board, id, client, listed?.pane ?? null, listed === null);
 	if ('why' in spot) {
 		const own = ownPaneAmong(board, spot, act);
@@ -294,8 +316,13 @@ export async function endUntracked(board: Board, found: UntrackedClient, name: s
 				} catch {
 					// A later read removes it, as it is still on its link.
 				}
-				const why = !list.ok ? `讀不到 hcom 的 Agent 清單（${list.reason}）` : listed?.sessionId === id ? '它剛剛開始工作' : `@${name} 剛剛不是這段對話了`;
-				return { ended: false, untouched: true, reason: `${why}，沒有${act.name}，它的程序和連線都沒有動；等它停下${act.again}。` };
+				const kept = '（它的程序和連線都沒有動）';
+				const reason = !list.ok
+					? tell(`讀不到 hcom 的 Agent 清單（${list.reason}）${kept}`, act, RETRY)
+					: listed?.sessionId === id
+						? notListening(listed.status, act, kept)
+						: tell(`@${name} 剛剛不是這段對話了${kept}`, act, (again) => `先不要結束它，重新整理後${again}`);
+				return { ended: false, untouched: true, reason };
 			}
 			const stop = await stopAgent(config, name);
 			const after = await afterStop(board, id, stop);
@@ -318,7 +345,7 @@ export async function endUntracked(board: Board, found: UntrackedClient, name: s
 	if (why) return { ended: false, reason: `${why}它已經離開 hcom、收不到別的 Agent 的訊息，但還在原窗格執行。` };
 	const exit = await agentCommand(config, ['prompt', pane, '/exit']);
 	if (!exit.ok && !exit.timedOut) {
-		return { ended: false, reason: `Herdr 沒有送出 /exit（${exit.reason}），沒有${act.name}。它已經離開 hcom，但還在原窗格執行；請到 Herdr 看它的畫面，等它停在空的輸入框${left.again}。` };
+		return { ended: false, reason: `Herdr 沒有送出 /exit（${exit.reason}），沒有${act.name}。它已經離開 hcom，但還在原窗格執行；請到 Herdr 看它的畫面，需要你決定就自己處理，等它停在空的輸入框${left.again}。` };
 	}
 	const until = Date.now() + EXIT_WAIT_MS;
 	while (found.processes.some(stillRuns) || !(await clientGone(config, pane))) {

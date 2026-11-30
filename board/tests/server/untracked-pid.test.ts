@@ -579,10 +579,110 @@ test('an agent paused by hand is closed with its pane, as before', async () => {
 	expect(herdrActs()).toEqual([['pane', 'close', PANE]]);
 });
 
+/** The whole reason of one state, as each action gives it: why, what was not done, the next step. */
+type Next = (again: string) => string;
+const wait: Next = (again) => `等它停下${again}`;
+const decide: Next = (again) => `請到 Herdr 看它在等什麼，由你決定並回應，等它閒置後${again}`;
+const lookFirst: Next = (again) => `先不要輸入或結束它；請到 Herdr 看它的畫面，需要你決定就自己處理，等它閒置後${again}`;
+const retry: Next = (again) => `先不要結束它，稍後${again}`;
+/** Nothing in it may answer for the user, end it by a bare `hcom stop`, or end or close anything. */
+const harmless = (reason: string) => expect(reason).not.toMatch(/hcom stop|\/exit|hcom r |再關掉|按 ?(Enter|Esc|[yn1-9]\b)|選(是|否|允許|拒絕)/i);
+
+/** `act` refused with nothing done to the agent, and with this reason in full. */
+async function refusesWith(act: () => Promise<{ status: number; body: { reason: string | null } }>, expected: string) {
+	const { status, body } = await act();
+	expect(body.reason).toBe(expected);
+	expect(status).toBe(409);
+	expect(alive(running.client)).toBe(true);
+	expect(hcomCalls().filter((call) => call[0] !== 'kill')).toEqual([]);
+	expect(exits()).toEqual([]);
+	expect(pauseKept()).toBe(false);
+	rmSync(join(fixture.dir, 'board-state', 'sent-log.jsonl'), { force: true });
+}
+/** The same for a first switch, 繼續切換 and a close. */
+async function eachRefusesWith(why: string, next: Next) {
+	await refusesWith(() => change(null, 'high'), `${why}，沒有切換；${next('再切換一次')}。`);
+	oldFailure();
+	await refusesWith(carryOn, `${why}，沒有切換；${next('再按「繼續切換」')}。`);
+	await refusesWith(close, `${why}，沒有關閉；${next('再關閉一次')}。`);
+}
+
+/** Codex's screens here are written by hand, not recorded: none of a real Codex dialog is at hand. */
+const codexBox = (...box: string[]) => ['• OK', '', ...box].join('\n');
+const UNSURE_BOX = '看不出它的輸入框是不是空的（可能有草稿，也可能在等你決定）';
+const unsureBox: Next = (again) => `先不要輸入；請到 Herdr 看它的畫面，在等你決定就自己處理，有草稿就先存好再清空，然後${again}`;
+const atScreen = (screen: string) => () => setHerdr({ screens: { [PANE]: [screen] } });
+const atStatus = (agent_status: string) => () => setHerdr({ agents: [herdrAgent({ agent_status })] });
+const NO_BOX = '畫面上沒有 Claude 的輸入框，可能正在顯示確認視窗或選單';
+const STATES: [string, 'claude' | 'codex', () => void, string, Next][] = [
+	['it works', 'codex', atStatus('working'), '它正在工作', wait],
+	['it waits for an approval, by Herdr', 'claude', atStatus('blocked'), '它停在需要核准的確認畫面', decide],
+	['it waits for an approval, by Herdr', 'codex', atStatus('blocked'), '它停在需要核准的確認畫面', decide],
+	['its state is unknown to Herdr', 'codex', atStatus('unknown'), 'Herdr 說不出它現在的狀態，不確定它有沒有在工作', lookFirst],
+	['a dialog is on its screen (written by hand)', 'claude', atScreen(dialogScreen), '畫面正在顯示選項（確認視窗或選單）', decide],
+	['no input box is on its screen', 'claude', atScreen('loading'), NO_BOX, lookFirst],
+	['a draft is in its input box', 'claude', atScreen(claudeScreen('half a thought')), '它的輸入框裡有還沒送出的文字，或讀不出輸入框是不是空的；這些字不能被送出去', (again) => `清空輸入框${again}`],
+	['choices are on its screen though Herdr has it idle (written by hand)', 'codex', atScreen(codexBox('  Would you like to run this?', '› 1. Yes', '  2. No')), UNSURE_BOX, unsureBox],
+	['text is in its input box', 'codex', atScreen(codexBox('› half a thought', '', '  GPT 6.1 Terra low · ~/x')), UNSURE_BOX, unsureBox]
+];
+for (const [what, client, arrange, why, next] of STATES) {
+	test(`no tracked PID, ${client}, ${what}: each action says what can be done about it`, async () => {
+		await (client === 'claude' ? claude() : codex());
+		arrange();
+		await eachRefusesWith(why, next);
+		for (const again of ['再切換一次', '再按「繼續切換」', '再關閉一次']) harmless(next(again));
+	}, 30_000);
+}
+
+test('no tracked PID and a screen that cannot be read: each action says to try again and not to end it', async () => {
+	for (const start of [claude, codex]) {
+		await start();
+		setHerdr({ screens: {} });
+		for (const [act, name, again] of [[() => change(null, 'high'), '切換', '再切換一次'], [() => (oldFailure(), carryOn()), '切換', '再按「繼續切換」'], [close, '關閉', '再關閉一次']] as const) {
+			const { status, body } = await act();
+			expect(status).toBe(409);
+			const unsure = start === claude ? '不知道它是不是停在輸入框' : '不知道它的輸入框是不是空的';
+			expect(body.reason).toEndWith(`，${unsure}，沒有${name}；先不要結束它，稍後${again}。`);
+			harmless(body.reason!);
+			expect(alive(running.client)).toBe(true);
+			expect(exits()).toEqual([]);
+			rmSync(join(fixture.dir, 'board-state', 'sent-log.jsonl'), { force: true });
+		}
+	}
+}, 30_000);
+
+test('no tracked PID and hcom no longer has it waiting: a close says what its state needs', async () => {
+	for (const [status, why, next] of [
+		['active', '它正在工作', wait],
+		['blocked', '它停在需要核准的確認畫面', decide],
+		['inactive', 'hcom 說不出它現在的狀態，不確定它有沒有在工作', lookFirst]
+	] as const) {
+		await claude();
+		setHcom({ agents: [untracked({ status })] });
+		await refusesWith(close, `${why}，沒有關閉；${next('再關閉一次')}。`);
+	}
+}, 30_000);
+
+test('no tracked PID and something changed right before hcom stop: a switch and a close say what it needs, with nothing done', async () => {
+	const kept = '（它的程序和連線都沒有動）';
+	const taken = { name: NAME, tag: 'lat', session_id: 'other', status: 'listening', launch_context: { pane_id: 'wA:p9' } };
+	for (const [listed, why, next] of [
+		[{ status: 'active' }, '它正在工作', wait],
+		[{ status: 'blocked' }, '它停在需要核准的確認畫面', decide],
+		[taken, `@${NAME} 剛剛不是這段對話了`, (again: string) => `先不要結束它，重新整理後${again}`]
+	] as [object, string, Next][]) {
+		await claude();
+		for (const [act, name, again] of [[() => change(null, 'high'), '切換', '再切換一次'], [close, '關閉', '再關閉一次']] as const) {
+			setHcom({ kill: { exit: 1, stderr: `${REFUSAL}\n`, then: [untracked(listed)] } });
+			await refusesWith(act, `${why}${kept}，沒有${name}；${next(again)}。`);
+		}
+	}
+}, 30_000);
+
 const REFUSALS: [string, () => void, string][] = [
 	['it works, by Herdr', () => setHerdr({ agents: [herdrAgent({ agent_status: 'working' })] }), '正在工作'],
 	['it waits at a confirmation, by Herdr', () => setHerdr({ agents: [herdrAgent({ agent_status: 'blocked' })] }), '確認畫面'],
-	['a dialog is open', () => setHerdr({ screens: { [PANE]: [dialogScreen] } }), '對話框'],
+	['a dialog is open', () => setHerdr({ screens: { [PANE]: [dialogScreen] } }), '確認視窗'],
 	['a draft is in its input box', () => setHerdr({ screens: { [PANE]: [claudeScreen('half a thought')] } }), '還沒送出的文字'],
 	['its screen cannot be read', () => setHerdr({ screens: {} }), '畫面'],
 	['two panes have the session', () => setHerdr({ agents: [herdrAgent(), herdrAgent({ pane_id: 'wA:p9', tab_id: 'wA:t9' })] }), '窗格'],
