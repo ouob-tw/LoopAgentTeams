@@ -240,6 +240,24 @@ test.skipIf(!CHROME)('narrow: the copy shown while a report is found, which scro
 	}
 }, 30_000);
 
+test.skipIf(!CHROME)('narrow: from the command line the page pages where its box has nothing to do with the key, the cursor staying', async () => {
+	await visit(390, 844);
+	const state = () => evaluate<[number, number]>(`[scrollY, document.querySelector('${LINE}').selectionStart]`);
+	for (const text of ['', Array.from({ length: 40 }, () => '行').join('\n')]) {
+		await type(text);
+		// The cursor and the box at the end, then both at the start.
+		for (const [key, at] of [['PageDown', text.length], ['PageUp', 0]] as const) {
+			await evaluate(`(() => { const box = document.querySelector('${LINE}'); box.setSelectionRange(${at}, ${at}); box.scrollTop = ${at ? 'box.scrollHeight' : 0}; scrollTo(0, 1500); })()`);
+			await settle();
+			await press(key);
+			const [moved, cursor] = await state();
+			expect(Math.abs(moved - 1500)).toBeGreaterThan(200);
+			expect(cursor).toBe(at);
+		}
+	}
+	await evaluate(`localStorage.clear()`);
+});
+
 test.skipIf(!CHROME)('narrow: typing is as it was, and Page keys in a long text move its cursor, not the page', async () => {
 	await visit(390, 844);
 	await evaluate(`scrollTo(0, 1500)`);

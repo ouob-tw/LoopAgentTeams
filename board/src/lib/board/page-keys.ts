@@ -10,8 +10,10 @@ import { lineBoxes, pageStep, type Line } from './page-step.ts';
 
 /** What takes Space for itself: boxes typed in, and controls it presses or opens. */
 const TAKES_SPACE = 'input, textarea, select, button, summary, video, audio, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="slider"]';
-/** What takes Page Up and Page Down for itself. */
-const TAKES_PAGES = 'input, textarea, select, video, audio, [contenteditable]:not([contenteditable="false"])';
+/** What takes Page Up and Page Down for itself, whatever it holds. */
+const TAKES_PAGES = 'select, video, audio, input[type="range"], input[type="date"], input[type="time"], input[type="datetime-local"], input[type="month"], input[type="week"], [contenteditable]:not([contenteditable="false"])';
+/** Boxes of one line, from which Chrome pages the page and WebKit does not. */
+const LINE_BOXES = 'input:not([type]), input[type="text"], input[type="search"], input[type="password"], input[type="email"], input[type="tel"], input[type="url"], input[type="number"]';
 /** Windows over the page: which box the browser would page from inside one is left to it. */
 const WINDOWS = 'dialog, [popover], [role="dialog"], [role="menu"], [role="listbox"]';
 /** What does not break. */
@@ -21,13 +23,27 @@ const GLIDE_MS = 160;
 
 const page = () => document.documentElement;
 
+/** Whether the focused element does something of its own with Page Up or Page Down, so that the
+ *  browser leaves the page where it is; every other control lets the page be paged. A box of text
+ *  keeps the keys in WebKit. In Chrome a box of one line never does, and one of several lines only
+ *  while its cursor or its text can still go that way. Browsers not tried are taken to keep them. */
+function keptByControl(target: Element, direction: 'up' | 'down'): boolean {
+	if (target.closest(TAKES_PAGES)) return true;
+	if (!target.matches(`textarea, ${LINE_BOXES}`)) return false;
+	if (!navigator.vendor.startsWith('Google')) return true;
+	if (!(target instanceof HTMLTextAreaElement)) return false;
+	const edge = direction === 'up' ? 0 : target.value.length;
+	return target.selectionStart !== edge || target.selectionEnd !== edge || roomIn(target, direction, (box) => box.scrollTop);
+}
+
 /** Whether a press of this key is one that pages, and which way. */
 function directionOf(event: KeyboardEvent): 'up' | 'down' | null {
 	if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return null;
 	const target = event.target instanceof Element ? event.target : null;
 	if (event.key === ' ') return target?.closest(TAKES_SPACE) ? null : event.shiftKey ? 'up' : 'down';
-	if (event.shiftKey || (event.key !== 'PageUp' && event.key !== 'PageDown') || target?.closest(TAKES_PAGES)) return null;
-	return event.key === 'PageUp' ? 'up' : 'down';
+	if (event.shiftKey || (event.key !== 'PageUp' && event.key !== 'PageDown')) return null;
+	const direction = event.key === 'PageUp' ? 'up' : 'down';
+	return target && keptByControl(target, direction) ? null : direction;
 }
 
 const scrolls = (box: Element) => /(auto|scroll)/.test(getComputedStyle(box).overflowY) && box.scrollHeight > box.clientHeight + 1;
@@ -86,7 +102,8 @@ function inSight(box: HTMLElement, direction: 'up' | 'down'): { top: number; bot
 	for (const cover of document.querySelectorAll<HTMLElement>('[data-covers]')) {
 		if (!cover.getClientRects().length) continue;
 		const over = cover.getBoundingClientRect();
-		const overlaps = over.left < port.right && over.right > port.left && over.top < port.bottom && over.bottom > port.top;
+		// By more than a pixel: a bar that only touches the box's edge covers none of it.
+		const overlaps = over.left < port.right - 1 && over.right > port.left + 1 && over.top < port.bottom - 1 && over.bottom > port.top + 1;
 		const holder = scrollerOf(cover);
 		if (holder !== box && !(overlaps && (box.hasAttribute('data-covered') || (holder.contains(box) && !fixedOnPage(box))))) continue;
 		if (cover.dataset.covers === 'top') top = Math.max(top, over.bottom - (direction === 'down' ? yetToStick(cover) : 0));
@@ -138,10 +155,9 @@ type Glide = { box: HTMLElement; left: number; since: number; done: number; at: 
 /** Scroll the paging keys' presses where something covers an edge; returns what stops it. A 終端分頁
  *  (`.screen-open`) is left to the browser. */
 export function pageUnderCovers(): () => void {
-	/** The element last pressed on: where the keys scroll from while nothing has the focus. */
-	let pressed: Element | null = null;
-	/** Whether that was in a window over the page, which may since have drawn it anew. */
-	let pressedInWindow = false;
+	/** The element last pressed on and those around it: where the keys scroll from while nothing has
+	 *  the focus, as the browser's do, from what is left of them once the element has gone. */
+	let pressed: Element[] = [];
 	/** The scroll under way from a press here: a further press goes on from where it will end. */
 	let under: Glide | null = null;
 	let frame = 0;
@@ -174,9 +190,7 @@ export function pageUnderCovers(): () => void {
 		const place: Place = (box) => box.scrollTop + (under?.box === box ? under.left - under.done : 0);
 		const focused = document.activeElement;
 		const focus = focused && focused !== document.body && focused !== page() ? focused : null;
-		// Which box the browser would page cannot be told.
-		if (!focus && pressedInWindow && !pressed?.isConnected) return;
-		const start = focus ?? (pressed?.isConnected ? pressed : null);
+		const start = focus ?? pressed.find((element) => element.isConnected) ?? null;
 		const box = pagedFrom(start, direction, place);
 		const sight = box && inSight(box, direction);
 		// Nothing covers it, or all of it: the browser pages as it does.
@@ -198,8 +212,8 @@ export function pageUnderCovers(): () => void {
 		else frame = requestAnimationFrame(glide);
 	};
 	const pointer = (event: Event) => {
-		pressed = event.target instanceof Element ? event.target : null;
-		pressedInWindow = !!pressed?.closest(WINDOWS);
+		pressed = [];
+		for (let at = event.target instanceof Element ? event.target : null; at; at = at.parentElement) pressed.push(at);
 		stop();
 	};
 
