@@ -189,3 +189,15 @@ test('a response below 500 logs nothing', async () => {
 	expect(await loggedFor(Response.json({ reason: '密碼錯誤' }, { status: 401 }))).toEqual([]);
 	expect(await loggedFor(Response.json({ reason: '已改版' }, { status: 409 }))).toEqual([]);
 });
+
+test("what a key request types is taken out, in its pieces and when they are one text, but no piece too short to tell", () => {
+	const secrets = (keys: unknown) => secretsOf(JSON.stringify({ session: 's', keys, recovery: 'r' }), undefined);
+	expect(redact('cannot type hunter2-long here', secrets([{ key: 'enter' }, { text: 'hunter2-long' }]))).toBe('cannot type [omitted] here');
+	// Typed a letter at a time.
+	const letters = [...'pass-792'].map((text) => ({ text }));
+	expect(redact('cannot type pass-792: press a key', secrets(letters))).toBe('cannot type [omitted]: press a key');
+	// With Enter between, each side on its own.
+	expect(redact('user-1 and pass-792', secrets([...[...'user-1'].map((text) => ({ text })), { key: 'enter' }, ...letters]))).toBe('[omitted] and [omitted]');
+	expect(redact('press a key', secrets([{ text: 'a' }, { key: 'up' }, { text: 'key' }]))).toBe('press a key');
+	for (const keys of [null, 'x', [null, 1, {}, { text: 1 }], {}]) expect(secrets(keys)).toEqual([]);
+});
