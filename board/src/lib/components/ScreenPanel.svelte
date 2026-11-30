@@ -13,8 +13,10 @@
 	// On a computer a click on the screen starts direct operation: a thin line shows along the top and
 	// the 終端 tab takes the accent colour (the page reads `screenView.direct`), and keys
 	// pressed go into the pane (`pressInput`), Esc too, until a click elsewhere takes the focus away.
-	// The focus goes to a hidden text box, so an input method composes in it; only the text it ends
-	// with is sent. A click that leaves text selected ends it instead, so the text can be copied.
+	// The focus goes to a text box, so an input method composes in it. It shows only while one does,
+	// at the screen's bottom left (Herdr does not tell where the terminal's cursor is), and the input
+	// method places its own window by it. Only the text the composition ends with is sent, and only to
+	// the agent it began for; leaving in the middle ends it too. A click that leaves text selected ends direct operation instead, so the text can be copied.
 	import { page } from '$app/state';
 	import Lock from '@lucide/svelte/icons/lock';
 	import { TEST_DEVICE_NOT_OWNED } from '#lib/board/test-device.ts';
@@ -106,7 +108,7 @@
 		sliding = false;
 		keepWidth();
 	}
-	/** Whether keys pressed now go into the pane: on a computer, the hidden text box took the focus,
+	/** Whether keys pressed now go into the pane: on a computer, the text box took the focus,
 	 *  and it stays in the box (a click inside moves it to the box for a moment). */
 	let direct = $state(false);
 	$effect(() => {
@@ -131,9 +133,40 @@
 		if (input === 'unsupported') toasts.show('info', KEY_UNSUPPORTED_TEXT);
 		else screenView.press(input);
 	}
+
+	/** Whether an input method is composing in the text box, which then shows. */
+	let composing = $state(false);
+	/** The agent the composition under way began for; null while none is, or once it is given up. */
+	let composingFor: string | null = null;
+	function compositionStarted() {
+		composing = true;
+		composingFor = screenView.agentId;
+	}
 	function composed(event: CompositionEvent) {
-		if (event.data) screenView.press({ text: event.data });
+		const own = composingFor !== null && composingFor === screenView.agentId;
+		composing = false;
+		composingFor = null;
+		if (event.data && own) screenView.press({ text: event.data });
 		if (catcher) catcher.value = '';
+	}
+	// A composition still under way when another agent or tab shows, or the text box goes away, is
+	// given up before the blur ends it, so its text does not go to the agent shown now. A click that
+	// changes them takes the focus first: that end goes to the composition's own agent.
+	$effect(() => {
+		const [agent, operable] = [following, directable];
+		if (composingFor === null || (composingFor === agent && operable)) return;
+		composingFor = null;
+		composing = false;
+		catcher?.blur();
+	});
+
+	// A press on the screen's own scroll bars would move the focus to the box, which ends a composition.
+	// Without that it still slides the screen. Only bars that take room are known from the text; other
+	// presses are left as they are.
+	function scrollBarPressed(event: MouseEvent) {
+		if (!composing || !scroller || event.target !== scroller) return;
+		const { left, top } = scroller.getBoundingClientRect();
+		if (event.clientX - left >= scroller.clientWidth || event.clientY - top >= scroller.clientHeight) event.preventDefault();
 	}
 
 	const status = $derived(screenView.agentId !== agentId ? null : screenView.waiting ? 'waiting' : !update ? 'loading' : update.ok ? 'live' : 'failed');
@@ -158,6 +191,7 @@
 		<div
 			class="box"
 			class:direct
+			style={colours}
 			bind:this={box}
 			tabindex={directable ? -1 : undefined}
 			onclick={enter}
@@ -170,11 +204,15 @@
 			{#if directable}
 				<textarea
 					class="catcher"
+					class:composing
 					bind:this={catcher}
 					aria-label="直接操作"
 					autocomplete="off"
 					autocapitalize="off"
 					spellcheck="false"
+					onblur={() => (composing = false)}
+					oncompositionstart={compositionStarted}
+					oncompositionupdate={() => (composing = true)}
 					oncompositionend={composed}
 					oninput={(event) => {
 						if (!(event instanceof InputEvent && event.isComposing)) event.currentTarget.value = '';
@@ -184,8 +222,8 @@
 			{/if}
 			<div
 				class="scroller"
-				style={colours}
 				bind:this={scroller}
+				onmousedown={scrollBarPressed}
 				ontouchstart={() => (sliding = true)}
 				ontouchend={(event) => {
 					// Another finger still down slides on.
@@ -266,7 +304,7 @@
 	/* Takes the keys, out of sight and taking no room. */
 	.catcher {
 		position: absolute;
-		top: 0;
+		bottom: 0;
 		left: 0;
 		width: 1px;
 		height: 1px;
@@ -277,16 +315,51 @@
 		overflow: hidden;
 		pointer-events: none;
 	}
+	/* Over the screen, as wide as its text up to the screen's width, then on more lines. Clicks go to
+	   the screen under it. */
+	.catcher.composing {
+		box-sizing: border-box;
+		width: auto;
+		max-width: 100%;
+		height: auto;
+		max-height: 100%;
+		padding: 0.2rem 0.5ch;
+		border: 1px solid var(--accent);
+		opacity: 1;
+		overflow: auto;
+		overflow-wrap: anywhere;
+		/* The light theme's colours in both themes: Chrome marks the text yellow when the input method
+		   names no colour of its own, and light text cannot be read on it. */
+		color-scheme: light;
+		background: var(--screen-bg);
+		color: var(--screen-fg);
+		/* Small phonetic marks need more size than the screen's smallest text. */
+		font-size: max(16px, var(--screen-font, 16px));
+		line-height: 1.4;
+		field-sizing: content;
+	}
+	.catcher:focus {
+		outline: none;
+	}
+	@supports not (field-sizing: content) {
+		.catcher.composing {
+			width: 100%;
+			height: 5lh;
+		}
+	}
 	/* Latin monospace fonts first: under the page's zh-Hant, the generic monospace may be a CJK font
-	   that draws box lines and arrows twice as wide, which breaks the terminal's columns. Lines closer
-	   than the board's text, so box lines join. */
+	   that draws box lines and arrows twice as wide, which breaks the terminal's columns. */
+	.catcher,
+	pre {
+		font-family: ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono', 'Roboto Mono', 'Droid Sans Mono', monospace;
+	}
+	/* Between close and loose: rows apart enough to read, box lines broken by small gaps only. */
 	pre {
 		flex: none;
 		margin: 0;
 		padding: 0.4rem 0.5ch;
-		font-family: ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono', 'Roboto Mono', 'Droid Sans Mono', monospace;
 		font-size: var(--screen-font, 16px);
-		line-height: 1.2;
+		line-height: 1.35;
 		white-space: pre;
 		width: max-content;
 		min-width: 100%;

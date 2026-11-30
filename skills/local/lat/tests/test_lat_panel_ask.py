@@ -50,7 +50,14 @@ class AskTestCase(unittest.TestCase):
                         HERDR_WORKSPACE_ID="herdr-workspace",
                         HERDR_PLUGIN_CONFIG_DIR=str(self.root / "plugin-config"),
                         HERDR_PLUGIN_STATE_DIR=str(self.root / "plugin-state"),
-                        CODEX_THREAD_ID=SESSION, CLAUDE_CODE_SESSION_ID="")
+                        CODEX_THREAD_ID=SESSION, CLAUDE_CODE_SESSION_ID="",
+                        # Demo links are checked against published pages: never the host's.
+                        DEMO_CONFIG=str(self.root / "demo.json"),
+                        DEMO_DATA=str(self.root / "demo-data"),
+                        XDG_CONFIG_HOME=str(self.root / "xdg"))
+        for name in ("DEMO_HOST", "DEMO_PORT", "DEMO_BOARD", "LAT_BOARD_URL",
+                     "LAT_BOARD_DEMO_URL"):
+            self.env.pop(name, None)
 
     def cli(self, *args):
         return subprocess.run(

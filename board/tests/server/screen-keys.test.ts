@@ -145,6 +145,23 @@ test('named keys go through send-keys and text through send-text, one by one in 
 	expect(readFileSync(join(fixture.dir, 'board-state', 'sent-log.jsonl'), 'utf8')).not.toContain('秘密');
 });
 
+test("the Shift pairs go in as the arrows' names and Shift+Enter's sequence, and are named in the record; the name shift+enter is refused", async () => {
+	const pairs = [{ key: 'shift+up' }, { key: 'shift+down' }, { key: 'shift+left' }, { key: 'shift+right' }, { text: `${ESC}[13;2u` }];
+	const sent = await keys({ session: 's-plain', keys: pairs, recovery: 'shift' });
+	expect(sent.body.results).toEqual(pairs.map(() => 'sent' as const));
+	const expected = [
+		['pane', 'send-keys', PANE, 'shift+up'],
+		['pane', 'send-keys', PANE, 'shift+down'],
+		['pane', 'send-keys', PANE, 'shift+left'],
+		['pane', 'send-keys', PANE, 'shift+right'],
+		['pane', 'send-text', PANE, `${ESC}[13;2u`]
+	];
+	expect(herdrCalls()).toEqual(expected);
+	expect(sent.body.entry.keys).toEqual(['Shift+↑', 'Shift+↓', 'Shift+←', 'Shift+→', 'Shift+Enter'].map((kind) => ({ kind, count: 1 })));
+	expect((await keys({ session: 's-plain', keys: [{ key: 'shift+enter' }], recovery: 'refused' })).status).toBe(400);
+	expect(herdrCalls()).toEqual(expected);
+});
+
 test('presses a few seconds apart show as one entry in the operation record; a failed one stands apart', async () => {
 	await keys({ session: 's-plain', keys: [{ key: 'down' }], recovery: 'a' });
 	await keys({ session: 's-plain', keys: [{ key: 'down' }, { key: 'enter' }], recovery: 'b' });
