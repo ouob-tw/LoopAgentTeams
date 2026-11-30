@@ -726,6 +726,61 @@ test('a refused close of a workspace\'s last pane takes back the CMD tab it open
 	expect(alive(running.client)).toBe(true);
 }, 20_000);
 
+/** `hcom kill` refuses slowly; `change_` is made while it does, so only the checks after it see it. */
+async function whileKilling<T>(act: () => Promise<T>, change_: () => void): Promise<T> {
+	setHcom({ kill: { sleepMs: 1_500, exit: 1, stderr: `${REFUSAL}\n` } });
+	const acting = act();
+	await until(() => hcomCalls().some((call) => call[0] === 'kill'), 5_000, 'hcom kill');
+	change_();
+	return acting;
+}
+const intoOwnPane = () => setHerdr({ agents: [herdrAgent({ pane_id: OWN_PANE })], panes: [plainPane(PANE), plainPane(OWN_PANE), { ...plainPane('wA:p9'), tab_id: 'wA:t9' }] });
+
+const IN_OWN = '它在看板自己所在的窗格裡';
+const ownReason = (why: string, name: string, again: string) => `${why}，沒有${name}；不要結束它或關掉看板的窗格，看板會一起停。請先把看板改到別的窗格執行，${again}。`;
+for (const [what, act, why, name, again] of [
+	// The pane Herdr had for it before the kill stands for hcom's, which has none.
+	['a first switch', () => whileKilling(() => change(null, 'high'), intoOwnPane), 'hcom 和 Herdr 說的窗格不一樣，而且牽涉到看板自己的窗格', '切換', '再切換一次'],
+	['繼續切換', () => (oldFailure(), setHcom({ agents: [] }), intoOwnPane(), carryOn()), IN_OWN, '切換', '再按「繼續切換」'],
+	['a close', () => whileKilling(close, intoOwnPane), IN_OWN, '關閉', '再關閉一次'],
+	[
+		'a close with a second pane for the session',
+		() => whileKilling(close, () => setHerdr({ agents: [herdrAgent(), herdrAgent({ pane_id: OWN_PANE })], panes: [plainPane(PANE), plainPane(OWN_PANE)] })),
+		'Herdr 有 2 個窗格在跑這段對話，而且牽涉到看板自己的窗格',
+		'關閉',
+		'再關閉一次'
+	]
+] as [string, () => Promise<{ status: number; body: { reason: string | null } }>, string, string, string][]) {
+	test(`${what} that finds the agent in the board's own pane never says to end it or close that pane`, async () => {
+		await claude();
+		const { status, body } = await act();
+		expect(status).toBe(409);
+		expect(body.reason).toBe(ownReason(why, name, again));
+		expect(alive(running.client)).toBe(true);
+		expect(exits()).toEqual([]);
+		expect(hcomCalls().filter((call) => call[0] === 'stop' || call[0] === 'r')).toEqual([]);
+		expect(herdrActs().filter((call) => call[1] === 'close' && call[2] === OWN_PANE)).toEqual([]);
+	}, 20_000);
+}
+
+test('an agent that moves into the board\'s own pane once it is off hcom: the reason never says to end it or close that pane', async () => {
+	for (const [act, name, again] of [[() => change(null, 'high'), '切換', '再按「繼續切換」'], [close, '關閉', '再關閉一次']] as const) {
+		await claude();
+		setHcom({ stop: { sleepMs: 1_500 } });
+		const acting = act();
+		await until(() => hcomCalls().some((call) => call[0] === 'stop'), 5_000, 'hcom stop');
+		intoOwnPane();
+		const { status, body } = await acting;
+		expect(status).toBe(502);
+		expect(body.reason).toStartWith(ownReason('它換到另一個窗格了，而且牽涉到看板自己的窗格', name, again));
+		expect(alive(running.client)).toBe(true);
+		expect(exits()).toEqual([]);
+		expect(herdrActs().filter((call) => call[1] === 'close' && call[2] === OWN_PANE)).toEqual([]);
+		for (const file of ['hcom-calls.jsonl', 'herdr-calls.jsonl', 'board-state/sent-log.jsonl']) rmSync(join(fixture.dir, file), { force: true });
+		rmSync(join(fixture.dir, 'hcom-paused'), { recursive: true, force: true });
+	}
+}, 30_000);
+
 test('an agent in the board\'s own pane is never ended, whatever hcom says', async () => {
 	await claude();
 	setHerdr({ agents: [herdrAgent({ pane_id: OWN_PANE })], panes: [plainPane(OWN_PANE)] });

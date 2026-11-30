@@ -142,21 +142,35 @@ function clientsIn(info: PaneProcess, client: string): { pid: number; ticks: num
 	});
 }
 
+/** Why something cannot be told, and the panes it is about. */
+interface Unsure {
+	why: string;
+	panes?: string[];
+}
+
+/** The reason when the board's own pane is, or may be, the one: whatever is ended or closed there
+ *  ends the board too, so it never says to. */
+const ownPaneReason = (why: string, act: Act) => `${why}，沒有${act.name}；不要結束它或關掉看板的窗格，看板會一起停。請先把看板改到別的窗格執行，${act.again}。`;
+
+/** The reason for what cannot be told when one of its panes is the board's own; null otherwise. */
+const ownPaneAmong = (board: Board, { why, panes = [] }: Unsure, act: Act) =>
+	panes.some((pane) => isOwnPane(board.config, pane)) ? ownPaneReason(`${why}，而且牽涉到看板自己的窗格`, act) : null;
+
 /** The one pane Herdr runs this session in, with nothing else of hcom's or Herdr's in it; or why
  *  that cannot be told. `stopped`: hcom must not list the session any more. */
-async function soleSpot(board: Board, id: string, client: string, hcomPane: string | null, stopped: boolean): Promise<{ pane: string } | { why: string }> {
+async function soleSpot(board: Board, id: string, client: string, hcomPane: string | null, stopped: boolean): Promise<{ pane: string } | Unsure> {
 	const [herdr, hcom] = await Promise.all([listHerdrAgents(board.config), listAgents(board.config)]);
 	if (!herdr.ok) return { why: herdr.reason };
 	if (!hcom.ok) return { why: hcom.reason };
 	const found = herdr.agents.filter((agent) => agent.sessionId === id);
 	if (!found.length) return { why: 'Herdr 的清單上沒有這段對話，找不到它的窗格' };
-	if (found.length > 1) return { why: `Herdr 有 ${found.length} 個窗格在跑這段對話` };
+	if (found.length > 1) return { why: `Herdr 有 ${found.length} 個窗格在跑這段對話`, panes: found.map((agent) => agent.pane) };
 	const { pane } = found[0];
-	if (found[0].client !== client) return { why: `Herdr 說它的窗格跑的是 ${found[0].client}` };
-	if (hcomPane !== null && hcomPane !== pane) return { why: 'hcom 和 Herdr 說的窗格不一樣' };
+	if (found[0].client !== client) return { why: `Herdr 說它的窗格跑的是 ${found[0].client}`, panes: [pane] };
+	if (hcomPane !== null && hcomPane !== pane) return { why: 'hcom 和 Herdr 說的窗格不一樣', panes: [hcomPane, pane] };
 	const shared = herdr.agents.some((agent) => agent !== found[0] && agent.pane === pane) || hcom.agents.some((agent) => agent.pane === pane && agent.sessionId !== id && isConnected(agent));
-	if (shared) return { why: '它的窗格裡還有別的 Agent' };
-	if (stopped && hcom.agents.some((agent) => agent.sessionId === id)) return { why: '它剛剛又接上 hcom，窗格裡的程序可能換了' };
+	if (shared) return { why: '它的窗格裡還有別的 Agent', panes: [pane] };
+	if (stopped && hcom.agents.some((agent) => agent.sessionId === id)) return { why: '它剛剛又接上 hcom，窗格裡的程序可能換了', panes: [pane] };
 	return { pane };
 }
 
@@ -184,9 +198,12 @@ export async function findUntracked(board: Board, target: { id: string; client: 
 	if (listed && !ONE_AGENT_NAME.test(listed.name)) return unsure(`HCOM 名稱 ${listed.name} 會被 hcom 當成多個 Agent`);
 	if (listed && listed.status !== 'listening') return { refuse: `它正在工作或狀態不明，沒有${act.name}；等它停下${act.again}。` };
 	const spot = await soleSpot(board, id, client, listed?.pane ?? null, listed === null);
-	if ('why' in spot) return unsure(spot.why);
+	if ('why' in spot) {
+		const own = ownPaneAmong(board, spot, act);
+		return own ? { refuse: own } : unsure(spot.why);
+	}
 	const { pane } = spot;
-	if (isOwnPane(config, pane)) return unsure('它的窗格就是看板自己所在的窗格');
+	if (isOwnPane(config, pane)) return { refuse: ownPaneReason('它在看板自己所在的窗格裡', act) };
 	const info = await paneProcess(config, pane);
 	if ('reason' in info) return unsure(info.reason);
 	const hooks = judgeHooks(info, client);
@@ -214,9 +231,9 @@ export async function findUntracked(board: Board, target: { id: string; client: 
 async function whyNotNow(board: Board, found: UntrackedClient, act: Act): Promise<string | null> {
 	const [spot, info] = await Promise.all([soleSpot(board, found.id, found.client, null, true), paneProcess(board.config, found.pane)]);
 	const why = await whyNotExit(board, found, act);
-	const changed = (reason: string) => `${reason}，沒有${act.name}；${act.byHand}。`;
-	if ('why' in spot) return changed(spot.why);
-	if (spot.pane !== found.pane) return changed('它換到另一個窗格了');
+	const changed = (reason: string, panes?: string[]) => ownPaneAmong(board, { why: reason, panes }, act) ?? `${reason}，沒有${act.name}；${act.byHand}。`;
+	if ('why' in spot) return changed(spot.why, spot.panes);
+	if (spot.pane !== found.pane) return changed('它換到另一個窗格了', [found.pane, spot.pane]);
 	if ('reason' in info) return changed(info.reason);
 	if (why) return why;
 	const same = info.shellPid === found.shellPid && clientsIn(info, found.client)[0]?.pid === found.processes[0].pid && found.processes.every(stillRuns);
