@@ -63,6 +63,20 @@ async function startClient(client: string, args: string[]): Promise<{ pty: numbe
 	await until(() => readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(`/bin/${client}`), 5_000, 'its command line');
 	return { pty: pty.pid!, client: pid };
 }
+/** A real process to stand in for a pane's shell; with a stand-in client under it when `job`. */
+async function startShell(job = false): Promise<{ pid: number }> {
+	const shell = job
+		? spawn('node', [join(fixture.dir, 'bin', 'hcom'), 'pty', 'claude'], { env: { PATH: process.env.PATH ?? '' }, stdio: ['ignore', 'pipe', 'ignore'] })
+		: spawn('sleep', ['600'], { stdio: 'ignore' });
+	ptys.push(shell);
+	if (job) {
+		let printed = '';
+		shell.stdout!.on('data', (chunk) => (printed += chunk));
+		await until(() => printed.includes('\n'), 5_000, 'the background client');
+		await until(() => readFileSync(`/proc/${Number(printed)}/cmdline`, 'utf8').includes('/bin/claude'), 5_000, 'its command line');
+	}
+	return { pid: shell.pid! };
+}
 const alive = (pid: number) => existsSync(`/proc/${pid}`) && !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'));
 
 /** What hcom adds after a Claude's own arguments; `merged` is a `--settings` value it took in. */
@@ -331,12 +345,21 @@ test('繼續切換 after the client ended but its pane stayed resumes without ty
 	setHcom({ agents: [] });
 	process.kill(running.client, 'SIGTERM');
 	await until(() => !alive(running.client), 5_000, 'the client to end');
-	const shellOnly = { [PANE]: { pane_id: PANE, shell_pid: SHELL, foreground_process_group_id: 7, foreground_processes: [{ pid: 7, name: 'bash', argv: ['bash', '-l'] }] } };
+	const shell = await startShell();
+	const shellOnly = { [PANE]: { pane_id: PANE, shell_pid: shell.pid, foreground_process_group_id: 7, foreground_processes: [{ pid: 7, name: 'bash', argv: ['bash', '-l'] }] } };
 	setHerdr({ processes: shellOnly });
 	const early = await carryOn();
 	expect(early.status).toBe(409);
 	expect(early.body.entry).toMatchObject({ state: 'stop-failed', open: true });
 	expect(hcomCalls()).toEqual([]);
+
+	// A client put in the background is under the pane's shell, not in front: not taken for ended.
+	const job = await startShell(true);
+	setHerdr({ processes: { [PANE]: { ...shellOnly[PANE], shell_pid: job.pid } }, agents: [] });
+	const background = await carryOn();
+	expect(background.status).toBe(409);
+	expect(background.body.reason).toContain('背景');
+	expect(resumes()).toEqual([]);
 
 	setHerdr({ processes: shellOnly, agents: [] });
 	const { status, body } = await carryOn();
@@ -363,21 +386,26 @@ test('繼續切換 from the controller page after hcom stop by hand, as in the i
 	expect(resumes()).toHaveLength(1);
 }, 20_000);
 
-test('繼續切換 when another session now runs in its old pane resumes it elsewhere and never touches that pane', async () => {
+test('繼續切換 when another session runs in its old pane needs its recorded processes gone, and never touches that pane', async () => {
 	await claude(['--model', 'x']);
-	oldFailure();
-	setHcom({ agents: [{ name: 'kasu', session_id: 'other', status: 'listening', launch_context: { pane_id: PANE } }], mustBeGone: [] });
+	const { startTicks } = await import('../../src/lib/server/client-exit.ts');
+	const ending = { shellPid: SHELL, processes: [{ pid: running.client, ticks: startTicks(running.client).ticks }] };
 	const someoneElse = { agents: [herdrAgent({ agent_session: { kind: 'id', value: 'other' } })] };
-	// Its client was started with this very session: it may be the one that is still there.
+	const off = { agents: [{ name: 'kasu', session_id: 'other', status: 'listening', launch_context: { pane_id: PANE } }] };
+	setHcom(off);
 	setHerdr(someoneElse);
-	const unsure = await carryOn();
-	expect(unsure.status).toBe(409);
+	// As in the incident: an old entry recorded no process, so it cannot be told from a background job.
+	oldFailure();
+	const old = await carryOn();
+	expect(old.status).toBe(409);
+	expect(old.body.reason).toContain('「放棄切換」');
+	// Recorded, and still running.
+	writeSwitch({ ...oldEntry(), state: 'stop-unknown', untracked: true, ending, keptArgs: ['--model', 'x'] });
+	expect((await carryOn()).status).toBe(409);
 	expect(resumes()).toEqual([]);
 
-	for (const pty of ptys) pty.kill();
+	process.kill(running.client, 'SIGTERM');
 	await until(() => !alive(running.client), 5_000, 'the old client to end');
-	running = await startClient('claude', ['--model', 'y', ...claudeTail()]);
-	setHerdr(someoneElse);
 	const { status, body } = await carryOn();
 	expect(body.reason).toBeNull();
 	expect(status).toBe(200);
@@ -385,7 +413,6 @@ test('繼續切換 when another session now runs in its old pane resumes it else
 	expect(exits()).toEqual([]);
 	expect(herdrActs().filter((call) => call[1] === 'close')).toEqual([]);
 	expect(panes()).toContain(PANE);
-	expect(alive(running.client)).toBe(true);
 }, 20_000);
 
 test('a session resumed by hand right after its client ended is not resumed a second time', async () => {
@@ -425,17 +452,44 @@ test('keeping a mode that is not bypass permissions keeps the settings hcom merg
 	expect(args.slice(-4)).toEqual(['--permission-mode', 'auto', '--effort', 'high']);
 }, 20_000);
 
-test('a close that finds it working once it is off hcom leaves it running, and sends the user back through the checks', async () => {
+test('a close that finds it working once it is off hcom leaves it running, and a close pressed again makes the same checks', async () => {
 	await claude();
 	setHcom({ stop: { herdrStatus: 'working' } });
 	const { status, body } = await close();
 	expect(status).toBe(502);
 	expect(body.reason).toContain('正在工作');
-	expect(body.reason).toContain('「恢復通訊」');
 	expect(alive(running.client)).toBe(true);
 	expect(panes()).toEqual([PANE, 'wA:p9']);
 	expect(pauseKept()).toBe(true);
-}, 20_000);
+
+	// Pressed again, it is paused: the same checks, also after a restart, not its pane closed at once.
+	await fixture.stop();
+	await fixture.start();
+	cookie = await fixture.login();
+	const again = await close();
+	expect(again.status).toBe(409);
+	expect(again.body.reason).toContain('正在工作');
+	expect(alive(running.client)).toBe(true);
+	expect(panes()).toEqual([PANE, 'wA:p9']);
+	expect(exits()).toEqual([]);
+
+	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...herdrPlan(), agents: [herdrAgent()] }));
+	const done = await close();
+	expect(done.body.reason).toBeNull();
+	expect(alive(running.client)).toBe(false);
+	expect(panes()).toEqual(['wA:p9']);
+	expect(pauseKept()).toBe(false);
+}, 30_000);
+
+test('an agent paused by hand is closed with its pane, as before', async () => {
+	await claude();
+	setHcom({ agents: [] });
+	mkdirSync(join(fixture.dir, 'hcom-paused'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'hcom-paused', `${SESSION}.json`), JSON.stringify({ session_id: SESSION, hcom_name: NAME, client: 'claude', pane: PANE, paused_at: new Date().toISOString() }));
+	const { status } = await close();
+	expect(status).toBe(200);
+	expect(herdrActs()).toEqual([['pane', 'close', PANE]]);
+});
 
 const REFUSALS: [string, () => void, string][] = [
 	['it works, by Herdr', () => setHerdr({ agents: [herdrAgent({ agent_status: 'working' })] }), '正在工作'],

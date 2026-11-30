@@ -15,7 +15,7 @@ import type { ExternalResult } from './external.ts';
 import { readTranscript } from './helper.ts';
 import { listAgents, stopAgent, type HcomAgent } from './hcom.ts';
 import { agentCommand, closePane, listHerdrAgents, paneProcess, type PaneProcess } from './herdr.ts';
-import { clearOrdinaryPause, clearPause, isConnected, pausing, readPauses, writePause } from './paused.ts';
+import { clearOrdinaryPause, clearPause, isConnected, isEventWait, pausing, readPauses, writePause } from './paused.ts';
 import { clientGone, isClient, isIdleShell, judgeHooks, relinkable } from './process-hooks.ts';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -222,12 +222,13 @@ export async function endUntracked(board: Board, found: UntrackedClient, name: s
 	const { config } = board;
 	const { id, pane } = found;
 	if (name !== null) {
-		const recorded = readPauses(config.pausedDir).has(id);
+		const before = readPauses(config.pausedDir).get(id);
+		const recorded = before !== undefined;
 		pausing.add(id);
 		try {
-			if (!recorded) {
+			if (!isEventWait(before)) {
 				try {
-					writePause(config.pausedDir, { session_id: id, hcom_name: name, client: found.client, pane, paused_at: new Date().toISOString() });
+					writePause(config.pausedDir, { session_id: id, hcom_name: name, client: found.client, pane, paused_at: new Date().toISOString(), untracked: true });
 				} catch (error) {
 					return { ended: false, untouched: true, reason: `暫停紀錄寫不進去，沒有${act.name}：${(error as Error).message}` };
 				}
@@ -287,19 +288,26 @@ export async function endUntracked(board: Board, found: UntrackedClient, name: s
 
 /**
  * Whether a client that is off hcom's list, and not shown by Herdr, has ended though its pane was
- * never closed (the board stopped halfway, or the user ended it by hand): its recorded processes are
- * gone, and only a waiting shell is in its pane, or another session is, by Herdr (`other`), whose
- * client was not started for this one: that pane is left alone. A pane is closed only when it is the
- * one the board was ending it in (`ending`); another is the user's. True, or why that cannot be told.
+ * never closed (the board stopped halfway, or the user ended it by hand). With the processes the
+ * board recorded (`ending`) they must be gone; the pane is then closed if it is still that shell's,
+ * and left alone when another session runs there, by Herdr (`other`). Without them nothing tells a
+ * client put in the background from one that ended, so nothing may be under the pane's shell, and
+ * another session there is refused. True, or why that cannot be told.
  */
-export async function endedByNow(board: Board, target: { id: string; client: string }, pane: string, ending: Ending | undefined, other: boolean): Promise<true | string> {
+export async function endedByNow(board: Board, target: { client: string }, pane: string, ending: Ending | undefined, other: boolean): Promise<true | string> {
 	if (ending?.processes.some(stillRuns)) return '它的舊程序還在執行';
-	if (other) {
-		const info = await paneProcess(board.config, pane);
-		if ('reason' in info) return info.reason;
-		const clients = clientsIn(info, target.client);
-		return clients.some(({ argv }) => argv.includes(target.id)) ? '原本的窗格裡的程序是用這段對話啟動的' : true;
+	if (ending && other) return true;
+	if (other) return '原本的窗格現在跑的是另一段對話，看板也沒有記下它的舊程序，無法確認它已經結束；確定這段對話沒有在別處執行後，按「放棄切換」，再從看板接回';
+	const info = await paneProcess(board.config, pane);
+	if ('reason' in info) return info.missing ? true : info.reason;
+	if (!ending) {
+		try {
+			// Background jobs are under the shell, not in the foreground.
+			if (info.shellPid === null || tree(info.shellPid).some((pid) => isClient(argvOf(pid), target.client))) return '原本的窗格裡還有 client 的程序（可能在背景）';
+		} catch (error) {
+			return `看不出原本的窗格裡還有什麼程序：${(error as Error).message}`;
+		}
 	}
-	if (!(await clientGone(board.config, pane))) return '原本的窗格還在跑別的程式，或看不出在跑什麼';
+	if (!info.foreground.length || !info.foreground.every((running) => isIdleShell(running.argv))) return '原本的窗格還在跑別的程式，或看不出在跑什麼';
 	return ending ? ((await closeLeftPane(board, pane, ending.shellPid)) ?? true) : true;
 }

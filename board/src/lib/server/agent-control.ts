@@ -39,9 +39,6 @@ const EVENT_WAIT_PAUSE_REASON = '它有等待中的事件任務，暫停會蓋�
 
 /** Closing, as the reasons of ending one hcom has no PID for name it. */
 const CLOSE_ACT: Act = { name: '關閉', again: '再關閉一次', byHand: '請到 Herdr 在它的輸入框輸入 /exit 結束它，再關掉它的窗格', onceEnded: '把那個窗格關掉' };
-/** The same once it is off hcom: closing it then closes its pane with none of these checks, so it goes
- *  back on its link first. */
-const CLOSE_LEFT_ACT: Act = { ...CLOSE_ACT, again: '按「恢復通訊」接回它，再關閉一次' };
 
 /** How many times, and how far apart, the board looks for a closed agent's pane to be gone. */
 const CLOSE_CHECKS = 5;
@@ -270,6 +267,20 @@ export function closeAgent(board: Board, agentId: string) {
 				// A failure after the CMD tab was opened leaves it there: say so.
 				const cmdTabNote = kept.opened ? '（已先開好 CMD 分頁，它會留在工作區裡）' : '';
 				let route: AgentAction['route'];
+				/** End one hcom has no PID for, and close its pane (`listed` null: off hcom's list already);
+				 *  null once done. Refused with nothing done, the tab opened for its close goes too. */
+				const endHere = async (listed: HcomAgent | null): Promise<{ route: AgentAction['route']; reason: string } | null> => {
+					const refused = async (why: string) => {
+						const tookBack = kept.pane ? await closeOpened(board, kept.pane) : !kept.opened;
+						return { route: null, reason: why + (tookBack ? '' : cmdTabNote) };
+					};
+					const found = await findUntracked(board, { id: agentId, client: agent.client }, listed, CLOSE_ACT);
+					if ('refuse' in found) return refused(found.refuse);
+					if (found.pane !== pane) return refused(`它換到另一個窗格了，沒有關閉；請${CLOSE_ACT.again}。`);
+					const ended = await endUntracked(board, found, listed?.name ?? null, CLOSE_ACT, CLOSE_ACT);
+					if (ended.ended) return null;
+					return ended.untouched ? refused(ended.reason) : { route: listed ? 'hcom' : 'herdr', reason: ended.reason + cmdTabNote };
+				};
 				if (name !== null) {
 					route = 'hcom';
 					const target = await hcomTarget(board, name, pane);
@@ -277,19 +288,15 @@ export function closeAgent(board: Board, agentId: string) {
 					if (target.pane !== closing.pane) return { route: null, reason: `hcom 給 @${name} 的窗格在確認期間變了，沒有關閉。${cmdTabNote}` };
 					const run = await killAgent(board.config, name);
 					if (noTrackedPid(run, target.agent)) {
-						const refused = async (why: string) => {
-							// Nothing was done to it: the tab opened for its close goes too.
-							const tookBack = kept.pane ? await closeOpened(board, kept.pane) : !kept.opened;
-							return { route: null, reason: why + (tookBack ? '' : cmdTabNote) };
-						};
-						const found = await findUntracked(board, { id: agentId, client: agent.client }, target.agent, CLOSE_ACT);
-						if ('refuse' in found) return refused(found.refuse);
-						if (found.pane !== pane) return refused(`它換到另一個窗格了，沒有關閉；請${CLOSE_ACT.again}。`);
-						const ended = await endUntracked(board, found, name, CLOSE_ACT, CLOSE_LEFT_ACT);
-						if (!ended.ended && ended.untouched) return refused(ended.reason);
-						if (!ended.ended) return { route, reason: ended.reason + cmdTabNote };
+						const failed = await endHere(target.agent);
+						if (failed) return failed;
 					} else if (run.timedOut) return { route, reason: `hcom kill ${run.failure}，結果不明；請到 Herdr 查看。${cmdTabNote}` };
 					else if (run.failure) return { route, reason: `hcom kill 失敗：${run.failure}${cmdTabNote}` };
+				} else if (readPauses(board.config.pausedDir).get(agentId)?.untracked) {
+					// Taken off hcom by an ending that did not finish: the same checks again.
+					route = 'herdr';
+					const failed = await endHere(null);
+					if (failed) return failed;
 				} else {
 					route = 'herdr';
 					const act = await closePane(board.config, pane);
