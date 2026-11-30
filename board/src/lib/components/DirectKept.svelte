@@ -2,7 +2,9 @@
 	// What 直打 did not send, once it ended, over the command line and the 按鍵面板: only on the page of
 	// the agent it was typed for, and it goes into the box only by the user's press. Other pages have
 	// a line for each that leads there; text of an agent with no page left opens from its line, beside
-	// the page's own. Nothing here moves what is below it, and its buttons do nothing just after it appeared or changed under a finger.
+	// the page's own. It grows upwards: the send button stays, but a long draft's box is lower on a
+	// phone meanwhile (+page.svelte). Its buttons do nothing just after it appeared or changed under
+	// a finger.
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import ChevronUp from '@lucide/svelte/icons/chevron-up';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
