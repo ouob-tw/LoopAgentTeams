@@ -1411,6 +1411,8 @@ const keptLook = () =>
 		if (kept.left < 0 || kept.right > innerWidth + 0.5 || kept.top < top) found.push('it leaves the screen: ' + [kept.left, kept.top, kept.right, kept.bottom].map(Math.round));
 		const line = document.querySelector('.direct-switch').getBoundingClientRect();
 		if (line.bottom > bottom || kept.bottom > line.top) found.push('it covers the switch, or that is off the screen');
+		const gap = document.querySelector('.dock .cmd').getBoundingClientRect().top - kept.bottom;
+		if (gap > 1) found.push('a gap of ' + gap + 'px under it');
 		for (const part of document.querySelectorAll('.kept p, .kept .text, .kept button, .kept .elsewhere')) {
 			const r = part.getBoundingClientRect(), name = part.className || part.tagName;
 			if (parseFloat(getComputedStyle(part).fontSize) < 16) found.push(name + ' is too small');

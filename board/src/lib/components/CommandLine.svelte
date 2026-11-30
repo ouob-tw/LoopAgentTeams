@@ -700,6 +700,11 @@
 		align-content: end;
 		background: color-mix(in srgb, var(--accent) 18%, var(--surface));
 	}
+	/* Up to 直打's unsent text too, its controls staying at the bottom. */
+	:global(.dock:has(.kept)) .cmd {
+		flex: 1;
+		align-content: end;
+	}
 	/* A tablet, with the 直打 switch beside the box: where the text is too large for both on one
 	   line, the box takes a line of its own. */
 	@media (min-width: 761px) {
