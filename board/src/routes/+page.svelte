@@ -495,6 +495,7 @@
 	const openLaunch = () => navigation.go({ kind: 'launch' });
 	const openAgent = (id: string) => navigation.go({ kind: 'agent', id });
 	let commandLine = $state<CommandLine>();
+	let dockSwipe = $state<DockSwipe>();
 	const lineTarget = $derived(controller ?? agentController);
 	const lineAgent = $derived(view?.kind === 'agent' && !agentController ? agent : undefined);
 	const lineClosed = $derived(view?.kind === 'agent' ? closedAgent : undefined);
@@ -1071,11 +1072,15 @@
 				pageId={lineAgent?.id ?? lineClosed?.id ?? lineTarget?.id}
 				pageOf={keptPage}
 				adding={(text) => commandLine?.adding(text) ?? { reason: '輸入列還沒準備好' }}
-				onadd={(text) => void commandLine?.addUnsent(text)}
+				onadd={(text) => {
+					// Where the user sees it.
+					dockSwipe?.showBar();
+					void commandLine?.addUnsent(text);
+				}}
 				away={lineAway}
 			/>
 			<!-- A controller's page on the Herdr tab is written to as on its information page. -->
-			<DockSwipe keyboardUp={keyboardShown}>
+			<DockSwipe bind:this={dockSwipe} keyboardUp={keyboardShown}>
 				<CommandLine
 					bind:this={commandLine}
 					controllers={herdrControllers}

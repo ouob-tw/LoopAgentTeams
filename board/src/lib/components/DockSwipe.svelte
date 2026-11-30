@@ -90,6 +90,10 @@
 		showing = next;
 		if (next === 'keys' && !directTyping.on && document.activeElement instanceof HTMLElement) document.activeElement.blur();
 	}
+	/** Back from the 按鍵面板 to the command line. */
+	export function showBar() {
+		showing = 'bar';
+	}
 	/** The click that ends a swipe is not a press on whatever the finger ended on. */
 	function click(event: MouseEvent) {
 		if (!suppressClick) return;

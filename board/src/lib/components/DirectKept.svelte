@@ -2,7 +2,7 @@
 	// What 直打 did not send, once it ended, over the command line and the 按鍵面板: only on the page of
 	// the agent it was typed for, and it goes into the box only by the user's press. Other pages have
 	// one line that leads there; text of an agent with no page left opens from that line. Nothing here
-	// moves what is below it, and 丟掉 does nothing just after it appeared under a finger.
+	// moves what is below it, and its buttons do nothing just after it appeared or changed under a finger.
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
 	import { countKeys, countsText } from '#lib/board/screen.ts';
 
@@ -24,7 +24,7 @@
 		away: boolean;
 	} = $props();
 
-	/** How long after the area appears or shows another's text 丟掉 does nothing. */
+	/** How long its buttons do nothing after the area appears, or shows another's or other text or keys. */
 	const SETTLE_MS = 600;
 	const GONE = '已經不在的 Agent';
 
@@ -54,14 +54,16 @@
 
 	let since = 0;
 	$effect.pre(() => {
-		void [shown, hidden];
+		// `unsent` is another object whenever its text or keys change.
+		void [shown, hidden, unsent];
 		since = performance.now();
 	});
+	const settling = () => performance.now() - since < SETTLE_MS;
 	function discard() {
-		if (shown !== undefined && performance.now() - since >= SETTLE_MS) directTyping.drop(shown);
+		if (shown !== undefined && !settling()) directTyping.drop(shown);
 	}
 	function put() {
-		if (shown === undefined || !unsent || !add || 'reason' in add) return;
+		if (shown === undefined || !unsent || !add || 'reason' in add || settling()) return;
 		const { text } = unsent;
 		directTyping.drop(shown);
 		onadd(text);

@@ -141,7 +141,17 @@ const open = async (id: string) => {
 	await tab.until(`location.search.includes('${id}')`, id);
 };
 const pressArea = (button: 'add' | 'discard') => tab.eval(`document.querySelector('.kept button.${button}').click()`);
-/** 丟掉 does nothing just after the area appeared. */
+/** Press a button of the area in the frame in which its shown words first hold `what`. */
+const pressAtOnce = (what: string, button: 'add' | 'discard') =>
+	tab.eval(`new Promise((done) => {
+		const look = () => {
+			if (!document.querySelector('.kept section')?.innerText.includes(${JSON.stringify(what)})) return requestAnimationFrame(look);
+			document.querySelector('.kept button.${button}').click();
+			done();
+		};
+		look();
+	})`);
+/** Neither of its buttons does anything just after the area appeared or changed. */
 const settled = () => sleep(700);
 const focused = () => tab.eval<boolean>(`document.activeElement === document.querySelector('.direct-box')`);
 const isOn = () => tab.eval<boolean>(`document.querySelector('.direct-switch')?.getAttribute('aria-checked') === 'true'`);
@@ -457,12 +467,81 @@ test('unsent text goes into the draft only by the press, on a line of its own; f
 	expect(await draft()).toBe('草稿!');
 	expect(await stored()).toContain('草稿!');
 	expect(await stored()).not.toContain('secret');
+	await settled();
 	await pressArea('add');
 	await tab.until(`document.querySelector('.dock .message-box textarea').value === '草稿!\\nsecret' && !document.querySelector('.kept')`, 'the text in the draft');
 	await tab.until(`document.activeElement === document.querySelector('.dock .message-box textarea')`, 'the box with the focus');
 	await insert('?');
 	await drawn();
 	expect(await stored()).toContain('secret?');
+	await expectCalls([]);
+}, TEST_MS);
+
+for (const button of ['add', 'discard'] as const) {
+	test(`${button} does nothing just after the area appears, its text or its keys change, or a line opens it; then it works`, async () => {
+		const stays = async (what: string) => {
+			await drawn();
+			expect((await area())?.text).toBe(what);
+			expect(await draft()).toBe('');
+		};
+		for (const [late, after, seen] of [
+			['text', 'ab', 'ab'],
+			['key', 'b', 'Enter']
+		] as const) {
+			await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+			await turnOn();
+			if (late === 'text') await insert('a');
+			else await enter();
+			await tab.until(`!!window.answer`, 'the request');
+			await insert('b');
+			await toggle();
+			await pressAtOnce('b', button);
+			await stays('b');
+			await settled();
+			// What was under way fails only now.
+			await tab.eval(`window.answer()`);
+			await pressAtOnce(seen, button);
+			await stays(after);
+			if (late === 'text') {
+				await open('s-other');
+				await tab.until(`!!document.querySelector('.kept a.elsewhere')`, 'the line');
+				await settled();
+				await tab.eval(`document.querySelector('.kept a.elsewhere').click()`);
+				await pressAtOnce(after, button);
+				await stays(after);
+			}
+			await settled();
+			await pressArea(button);
+			await tab.until(`!document.querySelector('.kept')`, 'it gone');
+			expect(await draft()).toBe(button === 'add' ? after : '');
+			await browser!.close();
+			browser = undefined;
+		}
+	}, TEST_MS);
+}
+
+test('added while the key panel shows, the box comes back with the text and the focus, and nothing is typed', async () => {
+	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+	await turnOn();
+	await insert('secret');
+	await tab.until(`!!window.answer`, 'the request');
+	await tab.eval(`window.answer()`);
+	await paused();
+	await toggle();
+	await areaWith('secret');
+	await tab.swipeOn('.dock .message-box textarea', -200);
+	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the key panel');
+	expect(await tab.eval(`document.querySelector('.dock .bar-pane').inert`)).toBe(true);
+	await settled();
+	await tab.pointerClick('.kept button.add');
+	await tab.until(`Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2`, 'the box');
+	expect(await draft()).toBe('secret');
+	expect(await tab.eval(`(() => {
+		const box = document.querySelector('.dock .message-box textarea');
+		const at = box.getBoundingClientRect();
+		return { inert: !!box.closest('[inert]'), focus: document.activeElement === box, seen: document.elementFromPoint(at.left + 10, at.top + 10) === box };
+	})()`)).toEqual({ inert: false, focus: true, seen: true });
+	expect(await tab.eval(`document.querySelector('.dock .keys-pane').inert`)).toBe(true);
 	await expectCalls([]);
 }, TEST_MS);
 
