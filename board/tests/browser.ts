@@ -470,14 +470,17 @@ export interface Started {
  * own systemd scope instead of asking systemd for one of its own, and a run killed by its scope
  * takes it too; it then also has no system colour preference and draws light unless a test emulates
  * one. Its profile records whose it is (`OWNER_FILE`), and the first start in a process sweeps what
- * gone test processes left (see `sweepLeftovers`).
+ * gone test processes left (see `sweepLeftovers`). `profile` is one to open again, of a Chrome
+ * already killed (not closed, which removes it).
  */
-export function startChrome(flags: string[], { dbus = false }: { dbus?: boolean } = {}): Started {
+export function startChrome(flags: string[], { dbus = false, profile: kept }: { dbus?: boolean; profile?: string } = {}): Started {
 	if (!swept) {
 		swept = true;
 		sweepLeftovers();
 	}
-	const profile = mkdtempSync(join(tmpdir(), PROFILE_PREFIX));
+	const profile = kept ?? mkdtempSync(join(tmpdir(), PROFILE_PREFIX));
+	// The port the killed Chrome listened on would be taken for the new one's.
+	if (kept) rmSync(join(profile, 'DevToolsActivePort'), { force: true });
 	const marker = join(profile, OWNER_FILE);
 	const mark = (record: Owner) => {
 		writeFileSync(`${marker}.new`, JSON.stringify(record));
@@ -510,10 +513,11 @@ export function startChrome(flags: string[], { dbus = false }: { dbus?: boolean 
  * Start a headless Chrome with a profile of its own and a tab on it. Chrome picks the debugging
  * port itself (`--remote-debugging-port=0`) and says which in the profile's `DevToolsActivePort`.
  * A failure while starting ends the Chrome before it throws. `scripts` run first in every document;
- * `screen` is what `Tab.until` reports when a wait times out; `args` are more Chrome flags.
+ * `screen` is what `Tab.until` reports when a wait times out; `args` are more Chrome flags;
+ * `profile` as in `startChrome`.
  */
-export async function launchChrome(options: { scripts?: string[]; screen?: string; args?: string[] } = {}): Promise<Browser> {
-	const { chrome, profile, tail, end } = startChrome([...CHROME_FLAGS, ...(options.args ?? [])]);
+export async function launchChrome(options: { scripts?: string[]; screen?: string; args?: string[]; profile?: string } = {}): Promise<Browser> {
+	const { chrome, profile, tail, end } = startChrome([...CHROME_FLAGS, ...(options.args ?? [])], { profile: options.profile });
 	const exited = new Promise<void>((resolve) => chrome.once('exit', () => resolve()));
 	const ended = async () => {
 		await Promise.race([exited, sleep(EXIT_MS)]);

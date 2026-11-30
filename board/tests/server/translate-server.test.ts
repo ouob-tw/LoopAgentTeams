@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { FAKE_CPA_SECRETS, spentAccount, startFakeCpa, type FakeCpa } from '../fake-cpa.ts';
 import { DAY, NODE, startFixture, until, type Fixture } from '../harness.ts';
 
 const ROOT = join(import.meta.dir, '../..');
@@ -13,9 +14,12 @@ const START = Date.parse('2026-10-21T00:00:00Z');
 
 let fixture: Fixture;
 let cookie: string;
+let cpa: FakeCpa;
 
 beforeAll(async () => {
+	cpa = await startFakeCpa();
 	fixture = await startFixture({
+		cpa,
 		env: {
 			LAT_BOARD_TRANSLATE_TIMEOUT_SECONDS: '2',
 			LAT_BOARD_TRANSLATE_CONCURRENCY: '1',
@@ -28,6 +32,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await fixture.cleanup();
+	await cpa.close();
 	rmSync(codexDir, { recursive: true, force: true });
 });
 
@@ -224,7 +229,7 @@ test('Codex failing or timing out gives a reason for that text, and nothing is s
 	expect(fixture.serverOutput()).not.toContain('This one hangs');
 });
 
-// Last in the file: it leaves the board on Haiku for 30 minutes.
+// The last two in the file: each leaves the board on Haiku for 30 minutes.
 test('luna out of quota: the same batch is translated by Haiku, sent and saved, with the switch logged without the text', async () => {
 	codexPlan({ usageLimit: true });
 	writeFileSync(join(fixture.dir, 'claude.json'), JSON.stringify({ prefix: '譯：' }));
@@ -241,4 +246,20 @@ test('luna out of quota: the same batch is translated by Haiku, sent and saved, 
 	expect(codexCalls()).toHaveLength(1);
 	expect(fixture.serverOutput()).toMatch(/\[luna-fallback\] Codex usage limit at \d{4}-\d\d-\d\dT[\d:.]+Z: translation and tidy use Haiku until/);
 	expect(fixture.serverOutput()).not.toContain('Quota one');
+});
+
+test('Codex stuck after CPA\'s 429 with every account out of quota: Haiku translates the batch before the timeout, with nothing of CPA sent or logged', async () => {
+	// Well past the hold of the test before, whatever the clock was left at.
+	const now = START + 400 * DAY;
+	fixture.setClock(now);
+	cookie = await fixture.login();
+	cpa.accounts = [spentAccount('a1', now + 60 * 60_000), spentAccount('b2', now + 41 * 60 * 60_000)];
+	codexPlan({ reconnect: [429], hang: true });
+	expect(await lines(['Stuck one is translated.', 'Stuck two is translated.'])).toEqual({
+		0: { text: '譯：Stuck one is translated.' },
+		1: { text: '譯：Stuck two is translated.' }
+	});
+	expect(codexCalls()).toHaveLength(1);
+	expect(fixture.serverOutput()).toContain(`[luna-fallback] Codex usage limit at ${new Date(now).toISOString()}`);
+	for (const secret of [...FAKE_CPA_SECRETS, '@example.com', 'Stuck one']) expect(fixture.serverOutput()).not.toContain(secret);
 });

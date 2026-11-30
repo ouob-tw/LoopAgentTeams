@@ -21,6 +21,10 @@ export interface CodexTurn {
 	baseInstructions?: string;
 	/** Told the agent message so far each time Codex adds to it, before the turn ends. */
 	onText?: (text: string) => void;
+	/** Asked once a turn, when Codex says a request was answered 429 and goes on retrying: whether
+	 *  that is the quota, spent for this model. Only `true` ends the turn, on the usage limit; until
+	 *  then, and after any other answer, the turn goes on within its own timeout. */
+	quotaSpent?: () => Promise<boolean>;
 	/** The user message. */
 	input: string;
 	/** Taken out of the journal line should the child or an error message repeat them. */
@@ -74,6 +78,13 @@ function logFailure(turn: CodexTurn, reason: string, ended: string | null, stder
  *  (`codexErrorInfo: "usageLimitExceeded"`), or the words Codex shows for it. */
 function usageLimit(error: { message?: string; codexErrorInfo?: unknown } | null): boolean {
 	return error?.codexErrorInfo === 'usageLimitExceeded' || CODEX_USAGE_LIMIT.test(error?.message ?? '');
+}
+
+/** Whether an `error` notification says a request was answered 429. Codex through CPA sends one and
+ *  then nothing more for a long time, with no word on why (ouob-tw/LoopAgentTeams-work#795):
+ *  `codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } }`. */
+function tooManyRequests(info: unknown): boolean {
+	return typeof info === 'object' && info !== null && Object.values(info).some((detail) => detail?.httpStatusCode === 429);
 }
 
 /** Codex's last agent message of the turn, as it wrote it. */
@@ -168,6 +179,7 @@ export function codexTurn(turn: CodexTurn): Promise<Outcome<string>> {
 		let reply: string | undefined;
 		/** The agent message being written, as its deltas came. */
 		let streaming = { item: '', text: '' };
+		let quotaAsked = false;
 		const read = (line: string) => {
 			// Lines after the end, read from the same chunk, change nothing.
 			if (settled) return;
@@ -175,6 +187,16 @@ export function codexTurn(turn: CodexTurn): Promise<Outcome<string>> {
 			if (message.method === undefined && message.id !== undefined) return waiting.get(message.id)?.(message);
 			// A request of its own, such as an approval; nothing here can answer one.
 			if (message.id !== undefined) return void write({ id: message.id, error: { code: -32601, message: 'not supported' } });
+			if (message.method === 'error' && turn.quotaSpent && !quotaAsked && tooManyRequests(message.params?.error?.codexErrorInfo)) {
+				quotaAsked = true;
+				// An answer after the turn's end changes nothing: the turn is settled.
+				turn.quotaSpent().then(
+					(spent) => spent && finish({ ok: false, reason: 'Codex 額度用完（CPA 的帳號都在冷卻）', usageLimit: true }),
+					() => {
+						// Not known: the turn goes on.
+					}
+				);
+			}
 			if (message.method === 'item/agentMessage/delta' && turn.onText) {
 				if (message.params?.itemId !== streaming.item) streaming = { item: message.params?.itemId, text: '' };
 				streaming.text += message.params?.delta ?? '';

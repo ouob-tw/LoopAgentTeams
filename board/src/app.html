@@ -38,6 +38,20 @@
 				} catch (error) {
 					// No way to ask the system: the default theme stays.
 				}
+				try {
+					// The installed app's start: the server draws the list, which app.css keeps out of sight
+					// until the page has read and shown the last screen (last-screen.ts). Never for long,
+					// whatever happens to the page's own scripts.
+					var entry = history.state;
+					if (location.pathname === '/' && !location.search && !(entry && 'boardDepth' in entry)) {
+						root.dataset.resuming = '';
+						setTimeout(function () {
+							delete root.dataset.resuming;
+						}, 4000);
+					}
+				} catch (error) {
+					// The list drawn by the server shows first.
+				}
 				if (!store) return;
 				try {
 					var number = function (key, min, max) {
