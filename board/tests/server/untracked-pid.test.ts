@@ -8,7 +8,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
 import type { SwitchResponse } from '../../src/lib/board/models.ts';
@@ -818,6 +818,213 @@ test('a model Codex was started with, and bypass its own arguments rule out, say
 	expect(alive(running.client)).toBe(true);
 	expect(exits()).toEqual([]);
 }, 30_000);
+
+type Acted = { status: number; body: { reason: string | null } };
+const byUser: Next = () => '先不要結束或關閉任何窗格；到 Herdr 比對對話內容，確認是它才自己處理，分不出來就留著';
+const ACTS: [() => Promise<Acted>, string, string][] = [
+	[() => change(null, 'high'), '切換', '再切換一次'],
+	[() => (oldFailure(), carryOn()), '切換', '再按「繼續切換」'],
+	[close, '關閉', '再關閉一次']
+];
+function clean() {
+	for (const file of ['hcom-calls.jsonl', 'herdr-calls.jsonl', 'board-state/sent-log.jsonl']) rmSync(join(fixture.dir, file), { force: true });
+	rmSync(join(fixture.dir, 'hcom-paused'), { recursive: true, force: true });
+}
+/** The client still runs, and nothing was typed or resumed. */
+function stillThere() {
+	expect(alive(running.client)).toBe(true);
+	expect(resumes()).toEqual([]);
+}
+
+test('no tracked PID and something cannot be read once hcom kill refused: each action says to try again and not to end it', async () => {
+	const failed = { exit: 1, stderr: 'read failed' };
+	const noRecord = join(fixture.dir, 'transcripts', `${SESSION}.fail`);
+	for (const [arrange, told] of [
+		[() => setHcom({ listFail: failed }), 'hcom 的 Agent 清單讀不到'],
+		[() => setHerdr({ fail: { 'agent list': failed } }), 'read failed'],
+		[() => writeFileSync(noRecord, 'record failed'), '讀不到它的對話紀錄（']
+	] as [() => void, string][]) {
+		for (const [act, name, again] of ACTS) {
+			await claude();
+			clean();
+			const { status, body } = await whileKilling(act, arrange);
+			rmSync(noRecord, { force: true });
+			expect(status).toBe(409);
+			expect(body.reason).toContain(told);
+			expect(body.reason).toEndWith(`，沒有${name}；${retry(again)}。`);
+			harmless(body.reason!);
+			expect(exits()).toEqual([]);
+			stillThere();
+		}
+	}
+}, 90_000);
+
+test('no tracked PID and background subagents that cannot be counted: each action says to try again and not to end it', async () => {
+	for (const [act, name, again] of ACTS) {
+		await claude();
+		clean();
+		let removed: Promise<void> | undefined;
+		// The helper has read the record and answers late: it is gone when the board opens it itself.
+		const { status, body } = await whileKilling(act, () => {
+			const before = fixture.helperArgs('transcript').length;
+			fixture.setHelper({ output: { controllers: fixture.listed() }, transcriptDelayMs: 1_500 } as never);
+			removed = until(() => fixture.helperArgs('transcript').length > before, 10_000, 'the record read')
+				.then(() => new Promise((resolve) => setTimeout(resolve, 700)))
+				.then(() => rmSync(join(fixture.dir, 'transcripts', `${SESSION}.jsonl`)));
+		});
+		await removed;
+		fixture.list([]);
+		expect(status).toBe(409);
+		expect(body.reason).toStartWith('讀不到它的對話紀錄（ENOENT');
+		expect(body.reason).toEndWith(`），不知道有沒有背景 subagent 在跑，沒有${name}；${retry(again)}。`);
+		harmless(body.reason!);
+		expect(exits()).toEqual([]);
+		stillThere();
+	}
+}, 60_000);
+
+test('no tracked PID and a client, name or session the board does not end: the reason leaves it to the user, with nothing ended', async () => {
+	await claude();
+	setHerdr({ agents: [herdrAgent({ agent: 'gemini' })] });
+	await fixture.refresh(cookie);
+	await refusesWith(close, `看板不會結束 gemini，沒有關閉；${byUser('')}。`);
+
+	const odd = { name: 'lat.clio', base_name: 'lat.clio', tag: null };
+	for (const [act, name] of ACTS) {
+		await claude();
+		clean();
+		setHcom({ agents: [untracked(odd)], kill: { exit: 1, stderr: "Error: No tracked PID for 'lat.clio' — use 'hcom stop lat.clio' instead\n" } });
+		await fixture.refresh(cookie);
+		await refusesWith(act, `HCOM 名稱 lat.clio 會被 hcom 當成多個 Agent，沒有${name}；${byUser('')}。`);
+	}
+	harmless(byUser(''));
+}, 40_000);
+
+test('no tracked PID and hcom has another session under its name right before a close: nothing is ended or closed', async () => {
+	await claude();
+	// Its own in the lists up to the one right before the kill.
+	setHcom({ listSeries: [[untracked()], [untracked()]], agents: [untracked({ session_id: 'other' })] });
+	await refusesWith(close, `hcom 記的是另一段對話，沒有關閉；${unsurePlace('再關閉一次')}。`);
+	expect(panes()).toEqual([PANE, 'wA:p9']);
+});
+
+test('繼續切換 of one off hcom that is back on it, or whose state cannot be read, has nothing ended or closed', async () => {
+	await claude();
+	oldFailure();
+	let body: Acted['body'] | undefined;
+	// Off hcom for the first lists, back for the one its pane is checked with.
+	for (let off = 1; off <= 5 && !body?.reason?.includes('又接上 hcom'); off++) {
+		oldFailure();
+		setHcom({ listSeries: Array.from({ length: off }, () => []), agents: [untracked()], kill: { sleepMs: 0, exit: 1, stderr: 'not this one\n' } });
+		({ body } = await carryOn());
+		expect(exits()).toEqual([]);
+		stillThere();
+	}
+	expect(body!.reason).toBe(`它剛剛又接上 hcom，程序可能換了，沒有切換；${unsurePlace('再按「繼續切換」')}。`);
+
+	clean();
+	oldFailure();
+	setHcom({ agents: [] });
+	setHerdr({ fail: { 'agent list': { exit: 1, stderr: 'read failed' } } });
+	const unread = await carryOn();
+	expect(unread.status).toBe(409);
+	expect(unread.body.reason).toStartWith('無法確認它有沒有在執行（');
+	expect(unread.body.reason).toEndWith('），沒有切換；先不要結束它，稍後再按「繼續切換」。');
+	stillThere();
+}, 30_000);
+
+test('no tracked PID, off hcom, and its process changed: the reason has nothing ended or closed', async () => {
+	for (const [act, name, again] of [[() => change(null, 'high'), '切換', '再按「繼續切換」'], [close, '關閉', '再關閉一次']] as const) {
+		await claude();
+		clean();
+		const newer = await startClient('claude', []);
+		setHcom({ stop: { sleepMs: 1_500 } });
+		const acting: Promise<Acted> = act();
+		await until(() => hcomCalls().some((call) => call[0] === 'stop'), 5_000, 'hcom stop');
+		const plan = herdrPlan();
+		plan.processes[PANE].foreground_processes[1].pid = newer.pty;
+		writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify(plan));
+		const { status, body } = await acting;
+		expect(status).toBe(502);
+		expect(body.reason).toBe(`它的程序剛剛換了，沒有${name}；${unsurePlace(again)}。它已經離開 hcom，收不到別的 Agent 的訊息。`);
+		expect(exits()).toEqual([]);
+		stillThere();
+	}
+}, 30_000);
+
+test('a close that finds it in another pane than the one it was asked for ends nothing', async () => {
+	await claude();
+	const info = herdrPlan().processes[PANE];
+	const { status, body } = await whileKilling(close, () =>
+		setHerdr({ agents: [herdrAgent({ pane_id: 'wA:p9' })], processes: { 'wA:p9': { ...info, pane_id: 'wA:p9' } }, screens: { 'wA:p9': [claudeScreen()] } })
+	);
+	expect(status).toBe(409);
+	expect(body.reason).toBe(`查到的窗格剛剛變了（${PANE}、wA:p9），沒有關閉；先不要結束或關閉任何窗格，重新整理後再關閉一次。`);
+	expect(exits()).toEqual([]);
+	stillThere();
+}, 20_000);
+
+test('a pause record or a switch log that cannot be written: the reason says to put that right first, with nothing done', async () => {
+	for (const [act, name, again] of ACTS) {
+		await claude();
+		clean();
+		// A file where the folder would be.
+		const { status, body } = await whileKilling(act, () => writeFileSync(join(fixture.dir, 'hcom-paused'), ''));
+		expect(status).toBe(409);
+		expect(body.reason).toStartWith('暫停紀錄寫不進去（');
+		expect(body.reason).toEndWith(`），沒有${name}；先不要結束它，修好後${again}。`);
+		expect(hcomCalls().map((call) => call[0])).toEqual(['kill']);
+		stillThere();
+	}
+	for (const [act, name, again] of ACTS.slice(0, 2)) {
+		await claude();
+		clean();
+		const log = join(fixture.dir, 'board-state', 'sent-log.jsonl');
+		const { status, body } = await whileKilling(act, () => chmodSync(log, 0o444));
+		chmodSync(log, 0o644);
+		expect(status).toBe(500);
+		expect(body.reason).toStartWith('寫不進送出紀錄（');
+		expect(body.reason).toEndWith(`），沒有${name}；先不要結束它，修好後${again}。`);
+		expect(hcomCalls().map((call) => call[0])).toEqual(['kill']);
+		stillThere();
+	}
+}, 60_000);
+
+test('no tracked PID and an ending that stops halfway: each reason has a next step, and none ends or closes what is not sure', async () => {
+	const failed = { exit: 1, stderr: 'not now' };
+	for (const [act, name, again, closing] of [
+		[() => change(null, 'high'), '切換', '再按「繼續切換」', '再按「繼續切換」'],
+		[close, '關閉', '再關閉一次', '，裡面沒有別的程式才把它關掉，有就留著']
+	] as const) {
+		await claude();
+		clean();
+		setHcom({ stop: { breaksList: failed } });
+		const left: Acted = await act();
+		expect(left.status).toBe(502);
+		expect(left.body.reason).toStartWith('無法確認它有沒有離開 hcom（');
+		expect(left.body.reason).toEndWith(`），它的程序沒有動，沒有${name}；先不要結束它，等 hcom 的清單讀得到${again}。`);
+		stillThere();
+
+		await claude();
+		clean();
+		setHerdr({ fail: { 'agent prompt': failed } });
+		const unsent: Acted = await act();
+		expect(unsent.status).toBe(502);
+		expect(unsent.body.reason).toStartWith('Herdr 沒有送出 /exit（');
+		expect(unsent.body.reason).toEndWith(`），沒有${name}。它已經離開 hcom，但還在原窗格執行；請到 Herdr 看它的畫面，需要你決定就自己處理，等它停在空的輸入框${again}。`);
+		stillThere();
+
+		await claude();
+		clean();
+		setHerdr({ fail: { 'pane close': failed } });
+		const kept: Acted = await act();
+		expect(kept.status).toBe(502);
+		expect(kept.body.reason).toStartWith('它已經結束，但原本的窗格沒有關掉：');
+		expect(kept.body.reason).toEndWith(`，沒有啟動新程序；請到 Herdr 看窗格 ${PANE}，確定沒有在跑它後${closing}。`);
+		expect(resumes()).toEqual([]);
+		expect(panes()).toContain(PANE);
+	}
+}, 60_000);
 
 const REFUSALS: [string, () => void, string][] = [
 	['it works, by Herdr', () => setHerdr({ agents: [herdrAgent({ agent_status: 'working' })] }), '正在工作'],
