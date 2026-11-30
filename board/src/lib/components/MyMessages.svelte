@@ -233,36 +233,49 @@
 		const box = aside.getBoundingClientRect();
 		if (event.clientX < box.left - MARGIN || event.clientY < box.top - MARGIN || event.clientY > box.bottom + MARGIN) open = false;
 	}
-	function touched(event: TouchEvent) {
-		// A finger elsewhere does not undo what one on the bar just did.
-		if ([...event.touches].some((touch) => touch.target === bar)) return;
-		if (open && !aside?.contains(event.target as Node)) open = false;
-	}
-
 	function toggle() {
 		measure();
 		still = null;
 		open = !open;
 	}
-	// The bar: the mouse over it opens the list. A finger toggles the list the moment it is down, whenever
-	// the browser gives the press to the bar: where exactly it is, how far it moves, how long it stays and
-	// whether it is cancelled do not matter, as the user asked (no protection against accidental touches,
-	// ouob-tw/LoopAgentTeams-work#789). Nothing more comes of that press: its touchstart and touchend are
-	// cancelled, so the browser sends no click (one landed on a row and picked it, #747). Both are needed:
-	// the touchstart of a touch that lands outside the bar's box, which the browser gives to the bar, cannot
-	// be cancelled. Inside it, that also keeps the browser from selecting text or bringing up a menu.
-	function fingerDown(event: TouchEvent) {
-		event.preventDefault();
-		// A wide contact can be two touch points: one press, so only the first on the bar toggles. The
-		// browser's lists tell, so nothing of ours can be left over. Those that began just now are in
-		// `changedTouches`, with the ones elsewhere on the screen.
-		const begun = [...event.changedTouches].map((touch) => touch.identifier);
-		if ([...event.targetTouches].every((touch) => begun.includes(touch.identifier))) toggle();
+	// The bar: the mouse over it opens the list. A finger toggles the list the moment it is down, when the
+	// browser gives the press to the bar or the bar is what is on top under it: the browser gives a wide
+	// touch to a button or link beside the bar too. How far it moves, how long it stays and whether it is
+	// cancelled do not matter, as the user asked (no protection against accidental touches,
+	// ouob-tw/LoopAgentTeams-work#789).
+	/** The touches on the bar that the browser gave to something else, by identifier; those no longer down go at the next touch. */
+	const strays = new Set<number>();
+	const onBar = (touch: Touch) => touch.target === bar || strays.has(touch.identifier);
+	/** Every touch that begins, the bar's or not. Passive, so it holds up no scrolling. */
+	function touched(event: TouchEvent) {
+		const begun = [...event.changedTouches];
+		const before = [...event.touches].filter((touch) => !begun.some(({ identifier }) => identifier === touch.identifier));
+		for (const id of strays) if (!before.some((touch) => touch.identifier === id)) strays.delete(id);
+		for (const touch of begun) {
+			if (touch.target !== bar && bar && document.elementFromPoint(touch.clientX, touch.clientY) === bar) strays.add(touch.identifier);
+		}
+		// A wide contact can be two touch points: one press, so only the first on the bar toggles. Begun
+		// together on two things, they come as an event for each: the first one's event toggles.
+		const presses = begun.filter(onBar);
+		if (before.some(onBar)) return;
+		if (presses.length) {
+			if (presses[0].target === event.target) toggle();
+		} else if (open && !aside?.contains(event.target as Node)) open = false;
 	}
+	// Nothing more comes of a finger's press: no click (one landed on a row and picked it, #747), and no menu.
+	// The bar's own touchstart is cancelled, so the browser also selects no text and draws no highlight. Its
+	// touchend is cancelled too (in the markup): a touch from outside the bar's box, which the browser gives
+	// to the bar, has a touchstart that cannot be cancelled. A stray has only its touchend and its menu cancelled.
 	$effect(() => {
 		// Not `ontouchstart`, which Svelte makes passive: it could not be cancelled.
-		if (bar) return on(bar, 'touchstart', fingerDown, { passive: false });
+		if (bar) return on(bar, 'touchstart', (event) => event.preventDefault(), { passive: false });
 	});
+	function lifted(event: TouchEvent) {
+		if (event.cancelable && [...event.changedTouches].some((touch) => strays.has(touch.identifier))) event.preventDefault();
+	}
+	function menu(event: MouseEvent) {
+		if (strays.size && event instanceof PointerEvent && event.pointerType === 'touch') event.preventDefault();
+	}
 	let press: { x: number; y: number; wasOpen: boolean } | null = null;
 	function enter(event: PointerEvent) {
 		if (event.pointerType === 'mouse') hovered = true;
@@ -335,7 +348,7 @@
 	}
 </script>
 
-<svelte:window onkeydown={keys} onpointermove={moved} onresize={measure} ontouchstart={touched} />
+<svelte:window onkeydown={keys} onpointermove={moved} onresize={measure} ontouchstart={touched} ontouchend={lifted} oncontextmenu={menu} />
 
 <div
 	class="bar"
@@ -363,7 +376,7 @@
 	onpointercancel={up}
 	ontouchend={(event) => event.preventDefault()}
 	onclick={(event) => {
-		// A pen that comes without touch events; with them there is no click, as both are cancelled (see fingerDown).
+		// A pen that comes without touch events; with them there is no click, as its touchstart or touchend is cancelled.
 		if (event instanceof PointerEvent && event.pointerType === 'pen') toggle();
 	}}
 	onmousedown={(event) => event.preventDefault()}

@@ -734,65 +734,192 @@ test.skipIf(!CHROME)('1280px: a pen without touch events toggles the list once a
 	expect(tab.errors).toEqual([]);
 }, TEST_MS);
 
-// #789: with a copy button level with the bar, shown, a press in the area opens the list, at each position and
-// size tried here. The exceptions, which are the browser's choice of target, measured on 2026-11-30: a touch of
-// radius 20 at `copyAt` px into the area, at the button's height, goes to the button. Tried are four radii, at the
-// button's height and just below it, every px of the area's first 20 and every fourth after that. The exceptions
-// are with the button's usual icon: for 1.5s after a copy it is a check, and a press there can go to the bar.
-for (const [width, scale, font, copyAt] of [[360, 100, 0, []], [360, 130, 0, [4]], [360, 140, 0, [2]], [360, 150, 0, [6, 7, 8]], [390, 150, 24, [6, 7, 8]], [820, 150, 0, []]] as [number, number, number, number[]][]) {
-	test.skipIf(!CHROME)(`${width}px, touch, overall size ${scale}%, smallest text ${font || 'usual'}: with a copy button level with the bar, each press tried in the area opens the list${copyAt.length ? `, but radius 20 at ${copyAt.join(', ')}px, which copies and leaves the bar as drawn` : ''}`, async () => {
+// #789: the browser gives a wide touch on the bar to a button or link beside it (radius 20, a few px into the area).
+// The bar is what is on top there, so the press is the bar's: it toggles the list once, and nothing else comes of it.
+// Tried are four radii, at the button's height and just below it, every px of the area's first 20 and every fourth
+// after that.
+/** From now on `window.__copied` counts copies (a stand-in clipboard) and `window.__probed` clicks on what `probe` puts beside the area. */
+const COUNT = `window.__copied = window.__probed = 0; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { window.__copied++; } } })`;
+/** The fifth copy button level with the bar's middle. */
+const levelCopy = async (bar: { y: number; top: number; bottom: number; left: number }) => {
+	const copy = await tab.eval<{ left: number; right: number; bottom: number; y: number }>(`(() => {
+		const button = [...document.querySelectorAll('[data-block="transcript"] li.said .copy')][4];
+		const r = button.getBoundingClientRect();
+		const by = r.y + r.height / 2 - ${bar.y};
+		window.scrollBy(0, by);
+		if (Math.abs(button.getBoundingClientRect().y - r.y) < 1) document.querySelector('.detail').scrollBy(0, by);
+		const now = button.getBoundingClientRect();
+		return { left: now.left, right: now.right, bottom: now.bottom, y: now.y + now.height / 2 };
+	})()`);
+	await sleep(200);
+	// Level with the bar, and at the area or beside it, or nothing is at risk.
+	expect(copy.y).toBeGreaterThan(bar.top + 10);
+	expect(copy.y).toBeLessThan(bar.bottom - 10);
+	expect(copy.right).toBeGreaterThan(bar.left - 16);
+	return copy;
+};
+/** A tap at each place; those that did not toggle the list once, or did anything else, and how many the browser gave to something else. */
+async function taps(places: { x: number; y: number; radius: number }[], opens = true) {
+	const wrong: object[] = [];
+	let strays = 0;
+	await tab.eval(`window.__to = ''; if (!window.__listening) { window.__listening = true; addEventListener('pointerdown', (event) => (window.__to = event.target.closest('${BAR}') ? 'bar' : 'other'), true); }`);
+	const { scrolled } = await tab.eval<{ scrolled: number[] }>(WATCHED);
+	for (const { x, y, radius } of places) {
+		await setOpen(!opens);
+		await tab.eval(`window.__flips.length = 0; window.__copied = window.__probed = window.__clicks = window.__menus = 0`);
+		await finger.down(x, y, radius);
+		await drawn();
+		const down = await tab.eval<boolean[]>('[...window.__flips]');
+		const to = await tab.eval<string>('window.__to');
+		if (to !== 'bar') strays++;
+		await finger.up();
+		await drawn();
+		const got = { down, ...(await tab.eval<object>(WATCHED)), copied: await tab.eval('window.__copied'), probed: await tab.eval('window.__probed') };
+		const right = { down: [opens], flips: [opens], clicks: 0, menus: 0, selected: '', picked: false, scrolled, copied: 0, probed: 0 };
+		if (!Bun.deepEquals(got, right)) wrong.push({ x, y, radius, to, ...got });
+	}
+	return { wrong, strays };
+}
+for (const [width, scale, font] of [[360, 130, 0], [360, 150, 0], [390, 150, 24]] as const) {
+	test.skipIf(!CHROME)(`${width}px, touch, overall size ${scale}%, smallest text ${font || 'usual'}: with a copy button level with the bar, each tap tried in the area toggles the list once and copies nothing`, async () => {
 		await visit(width, undefined, 800, [], true);
 		await tab.eval(`localStorage.setItem('lat-board-scale', '${scale}'); ${font ? `localStorage.setItem('lat-board-min-font', '${font}')` : ''}`);
 		await tab.reload();
 		await tab.until(`!!document.querySelector('[data-block="transcript"] li.said .copy')`, 'the copy buttons');
 		await sleep(500);
 		const bar = await barBox();
-		const copy = await tab.eval<{ right: number; bottom: number; y: number }>(`(() => {
-			const button = [...document.querySelectorAll('[data-block="transcript"] li.said .copy')][4];
-			const r = button.getBoundingClientRect();
-			const by = r.y + r.height / 2 - ${bar.y};
-			window.scrollBy(0, by);
-			if (Math.abs(button.getBoundingClientRect().y - r.y) < 1) document.querySelector('.detail').scrollBy(0, by);
-			const now = button.getBoundingClientRect();
-			return { right: now.right, bottom: now.bottom, y: now.y + now.height / 2 };
-		})()`);
-		await sleep(200);
-		// Level with the bar, and at the area or beside it, or nothing is at risk.
-		expect(copy.y).toBeGreaterThan(bar.top + 10);
-		expect(copy.y).toBeLessThan(bar.bottom - 10);
-		expect(copy.right).toBeGreaterThan(bar.left - 16);
-		await tab.eval(`addEventListener('pointerdown', (event) => (window.__to = event.target.closest('${BAR}') ? 'bar' : event.target.closest('.copy') ? 'copy' : 'other'), true)`);
-		const missed: object[] = [];
-		for (const radius of [1, 8, 12, 20]) {
-			for (const y of [copy.y, copy.bottom + 4]) {
-				for (let x = bar.left; x < bar.right; x += x < bar.left + 20 ? 1 : 4) {
-					await finger.down(x, y, radius);
-					await drawn();
-					if (!(await tab.eval<boolean>(SHOWN))) missed.push({ radius, x: x - bar.left, level: y === copy.y, to: await tab.eval('window.__to') });
-					await finger.cancel();
-					await setOpen(false);
-				}
-			}
-		}
-		expect(missed).toEqual(copyAt.map((x) => ({ radius: 20, x, level: true, to: 'copy' })));
-		// There, a tap copies as anywhere on the button, and neither opens the list nor lights the bar.
-		await tab.eval(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text) => { window.__copied = text; } } })`);
-		const picture = () => handlePicture(bar);
-		for (const x of copyAt) {
-			await tab.eval(`window.__copied = null`);
-			await tab.until(`!document.querySelector('[data-block="transcript"] li.said .copy .lucide-check')`, 'the usual icon again');
-			await drawn();
-			const atRest = await picture();
-			await finger.down(bar.left + x, copy.y, 20);
-			await sleep(150);
-			const held = await picture();
+		const copy = await levelCopy(bar);
+		await tab.eval(`${WATCH}; ${COUNT}`);
+		const xs = Array.from({ length: 25 }, (_, i) => bar.left + (i < 20 ? i : 20 + (i - 20) * 4));
+		const places = [1, 8, 12, 20].flatMap((radius) => [copy.y, copy.bottom + 4].flatMap((y) => xs.map((x) => ({ x, y, radius }))));
+		const { wrong, strays } = await taps(places);
+		expect(wrong).toEqual([]);
+		// Some went to the button, or nothing here was at risk.
+		expect(strays).toBeGreaterThan(0);
+		// Held 0.7s there, or moved, as anywhere on the bar.
+		for (const move of [0, 60]) {
+			await setOpen(false);
+			await tab.eval(`window.__flips.length = window.__copied = window.__menus = 0`);
+			await finger.down(bar.left + (scale === 130 ? 4 : 7), copy.y, 20);
+			if (move) for (let step = 1; step <= 6; step++) await finger.move(bar.left + 7, copy.y - step * 10, 20);
+			else await sleep(700);
 			await finger.up();
-			await tab.until(`!!window.__copied`, 'the message copied');
-			expect({ x, shown: await tab.eval<boolean>(SHOWN), lit: held !== atRest || (await picture()) !== atRest }).toEqual({ x, shown: false, lit: false });
+			await sleep(150);
+			expect<object>({ move, ...(await tab.eval<object>(`({ flips: window.__flips, copied: window.__copied, menus: window.__menus, selected: getSelection().toString() })`)) }).toEqual({ move, flips: [true], copied: 0, menus: 0, selected: '' });
 		}
 		expect(tab.errors).toEqual([]);
 	}, 120_000);
 }
+
+/** A small link or fold button of made-up text that ends `ends` px into the area, level with the bar. */
+const probe = (kind: 'a' | 'button', bar: { left: number; y: number }, ends: number) =>
+	tab.eval(`(() => {
+		document.querySelector('#probe')?.remove();
+		const e = document.createElement('${kind}');
+		e.id = 'probe';
+		e.textContent = '測試';
+		if (e.tagName === 'A') e.href = '#made-up';
+		e.addEventListener('click', () => window.__probed++);
+		e.style.cssText = 'position:absolute;margin:0;padding:0;border:0;box-sizing:border-box;display:block;overflow:hidden;width:24px;height:18px;left:' + (${bar.left + ends - 24} + scrollX) + 'px;top:' + (${bar.y - 9} + scrollY) + 'px';
+		document.querySelector('[data-block="transcript"]').append(e);
+	})()`);
+for (const kind of ['a', 'button'] as const) {
+	test.skipIf(!CHROME)(`360px, touch: with a ${kind === 'a' ? 'link' : 'fold button'} that ends at the area or in it, each tap tried there toggles the list once and does not click it`, async () => {
+		await visit(360);
+		await tab.eval(`${HIDE_COPY}; ${WATCH}; ${COUNT}`);
+		const bar = await barBox();
+		let given = 0;
+		for (const ends of [0, 4, 8]) {
+			await probe(kind, bar, ends);
+			const places = [0, 13].flatMap((dy) => Array.from({ length: 9 }, (_, x) => ({ x: bar.left + x, y: bar.y + dy, radius: 20 })));
+			const { wrong, strays } = await taps(places);
+			expect({ ends, wrong }).toEqual({ ends, wrong: [] });
+			given += strays;
+		}
+		// Some went to it, or nothing here was at risk. Left of the area, its own taps stay its own.
+		expect(given).toBeGreaterThan(0);
+		await setOpen(false);
+		await probe(kind, bar, 0);
+		await tab.eval(`window.__flips.length = 0; window.__probed = 0`);
+		await finger.down(bar.left - 14, bar.y, 8);
+		await finger.up();
+		await tab.until('window.__probed === 1', 'its own click');
+		expect(await tab.eval(`window.__flips`)).toEqual([]);
+		expect(await tab.eval('location.hash')).toBe(kind === 'a' ? '#made-up' : '');
+		expect(tab.errors).toEqual([]);
+	}, 60_000);
+}
+
+test.skipIf(!CHROME)('360px, touch: what is on top of the bar, a dialog or a layer above it, keeps its presses, and the list stays as it is', async () => {
+	await visit(360);
+	await tab.eval(`${WATCH}; ${COUNT}`);
+	const bar = await barBox();
+	for (const cover of [
+		`const e = document.createElement('dialog'); document.body.append(e); e.showModal();`,
+		`const e = document.createElement('div'); document.body.append(e); e.style.zIndex = '50';`
+	]) {
+		await tab.eval(`(() => { ${cover} e.id = 'cover'; e.style.cssText += ';position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;opacity:0.5'; e.addEventListener('click', () => window.__probed++); })()`);
+		await drawn();
+		for (const x of [bar.left + 2, bar.x, bar.right - 6]) {
+			await tab.eval(`window.__flips.length = 0; window.__probed = 0`);
+			await finger.down(x, bar.y, 20);
+			await finger.up();
+			await tab.until('window.__probed === 1', 'the click on what is on top');
+			expect(await tab.eval('window.__flips')).toEqual([]);
+		}
+		await tab.eval(`document.querySelector('#cover').remove()`);
+		await drawn();
+		// Gone, the next press is the bar's again.
+		await finger.down(bar.x, bar.y, 12);
+		await finger.up();
+		await tab.until(SHOWN, 'the list');
+		await setOpen(false);
+	}
+	expect(tab.errors).toEqual([]);
+}, 60_000);
+
+test.skipIf(!CHROME)('360px, touch: a touch the browser gave to the copy button and one on the bar toggle the list once, and a lost end leaves nothing', async () => {
+	await visit(360, undefined, 800, [], true);
+	await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+	const bar = await barBox();
+	const copy = await levelCopy(bar);
+	await tab.eval(`${WATCH}; ${COUNT}`);
+	// One event for each thing touched, as the browser sends what began together on two things, and one by one.
+	const send = (changed: string, at: string, all = changed) => tab.eval(`(() => {
+		const button = [...document.querySelectorAll('[data-block="transcript"] li.said .copy')][4];
+		const touch = (identifier, target, clientX, clientY) => new Touch({ identifier, target, clientX, clientY });
+		const points = { bar: touch(1, document.querySelector('${BAR}'), ${bar.right - 8}, ${bar.y}), copy: touch(2, button, ${bar.left + 7}, ${copy.y}), again: touch(3, button, ${bar.left + 7}, ${copy.y}) };
+		const pick = (names) => names.split(',').filter(Boolean).map((one) => points[one]);
+		for (const name of '${at}'.split(',')) points[name].target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, changedTouches: pick('${changed}'), targetTouches: [points[name]], touches: pick('${all}') }));
+	})()`);
+	const flips = async () => {
+		await drawn();
+		const got = await tab.eval<boolean[]>('[...window.__flips]');
+		await tab.eval('window.__flips.length = 0');
+		return got;
+	};
+	expect([await send('copy,bar', 'copy,bar'), await flips()]).toEqual([undefined, [true]]);
+	// Those two never ended: a new press still toggles.
+	expect([await send('again', 'again'), await flips()]).toEqual([undefined, [false]]);
+	expect([await send('bar,copy', 'bar,copy'), await flips()]).toEqual([undefined, [true]]);
+	expect([await send('bar', 'bar', 'bar'), await flips()]).toEqual([undefined, [false]]);
+	expect([await send('copy', 'copy', 'bar,copy'), await flips()]).toEqual([undefined, []]);
+	expect([await send('copy', 'copy', 'copy'), await flips()]).toEqual([undefined, [true]]);
+	expect([await send('bar', 'bar', 'copy,bar'), await flips()]).toEqual([undefined, []]);
+	expect(tab.errors).toEqual([]);
+}, TEST_MS);
+
+test.skipIf(!CHROME)('360px, touch: the only listener for touchstart or touchmove that can hold up scrolling is the bar\'s own', async () => {
+	await visit(360);
+	const found: string[] = [];
+	for (const what of ['window', 'document', 'document.body', `document.querySelector('${BAR}')`]) {
+		const { result } = await tab.send('Runtime.evaluate', { expression: what });
+		const { listeners } = (await tab.send('DOMDebugger.getEventListeners', { objectId: result.objectId })) as { listeners: { type: string; passive: boolean }[] };
+		for (const one of listeners) if (/^touch(start|move)$/.test(one.type)) found.push(`${what.includes('query') ? 'the bar' : what} ${one.type} ${one.passive ? 'passive' : 'blocking'}`);
+	}
+	expect(found.filter((one) => one.endsWith('blocking'))).toEqual(['the bar touchstart blocking']);
+	expect(found.filter((one) => one.startsWith('window touchstart')).length).toBeGreaterThan(0);
+}, TEST_MS);
 
 test.skipIf(!CHROME)('390px: the bar pressed by another finger during a grip drag closes the list and ends the drag, and the next ones work', async () => {
 	await visit(390);
