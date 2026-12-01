@@ -248,7 +248,8 @@ function transcript() {
 		// No permission mode recorded.
 	}
 	return {
-		output: { status: 'ok', path, items: items.slice(start, end), before: start || null, skipped, current, usage, permission },
+		output: { status: 'ok', path, items: items.slice(start, end), before: start || null, skipped, current, usage, permission,
+			...(existsSync(`${path}.revision`) && { revision: readFileSync(`${path}.revision`, 'utf8') }) },
 		sleepMs: plan.transcriptDelayMs ?? 0
 	};
 }

@@ -1,6 +1,6 @@
 // A live conversation switches to the rewritten branch, including across date directories.
 import { expect, test } from 'bun:test';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { withEarlier, withLatest, type TranscriptView } from '../../src/lib/board/transcript.ts';
@@ -8,6 +8,8 @@ import type { Board } from '../../src/lib/server/board.ts';
 import { loadConfig } from '../../src/lib/server/config.ts';
 import { readTranscript } from '../../src/lib/server/helper.ts';
 import { followTranscript } from '../../src/lib/server/transcript.ts';
+import { readMyMessages } from '../../src/lib/server/my-messages.ts';
+import type { MyMessagesUpdate } from '../../src/lib/board/my-messages.ts';
 
 const sessionId = '01a13a73-0000-7000-8000-00000000c0de';
 const lines = (records: unknown[]) => records.map((record) => JSON.stringify(record) + '\n').join('');
@@ -21,12 +23,91 @@ function segment(path: string, texts: string[], base?: string, keep?: number): v
 	} : undefined;
 	writeFileSync(path, lines([
 		{ type: 'session_meta', ordinal: start, payload: { id: sessionId, history_mode: 'paginated', history_base } },
-		...texts.map((text, index) => message(text, start + index + 1))
+		...texts.map((text, index) => message(text, start + index + 1, index % 2 ? 'AgentMessage' : 'UserMessage'))
 	]));
 }
-const message = (text: string, ordinal: number) => ({
+const message = (text: string, ordinal: number, type = 'AgentMessage') => ({
 	type: 'event_msg', ordinal, timestamp: '2026-10-14T10:00:00.000Z',
-	payload: { type: 'item_completed', item: { type: 'AgentMessage', content: [{ type: 'text', text }] } }
+	payload: { type: 'item_completed', item: { type, content: [{ type: 'text', text }] } }
+});
+
+for (const restarted of [false, true]) test(`my messages discard an unchanged-looking latest page's retired prefix (${restarted ? 'persisted cache' : 'memory cache'})`, async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'lat-my-messages-rewind-'));
+	const folder = join(dir, 'sessions/2026/10/14');
+	mkdirSync(folder, { recursive: true });
+	const original = join(folder, `rollout-2026-10-14T09-00-00-${sessionId}.jsonl`);
+	const rewritten = join(folder, `rollout-2026-10-14T10-00-00-${sessionId}_01a13a74-0000-7000-8000-00000000c0de.jsonl`);
+	const texts = Array.from({ length: 80 }, (_, i) => `original ${i}`);
+	segment(original, texts);
+	const config = loadConfig({
+		LAT_BOARD_STATE_DIR: join(dir, 'state'),
+		LAT_BOARD_HELPER_COMMAND: JSON.stringify(['env', `CODEX_HOME=${dir}`, 'uv', 'run', '--no-project', 'python', resolve(import.meta.dir, '../../../skills/local/lat/herdr-panel/lat_panel.py')])
+	});
+	async function complete(): Promise<MyMessagesUpdate> {
+		for (let attempt = 0; attempt < 100; attempt++) {
+			const update = await readMyMessages(config, 'codex', sessionId);
+			if (!update.ok || update.complete) return update;
+			await Bun.sleep(10);
+		}
+		throw new Error('my messages did not complete');
+	}
+	try {
+		const old = await complete();
+		expect(old.ok && old.messages.at(-1)?.line).toBe('original 0');
+		const cacheDir = join(dir, 'state/my-messages');
+		for (let tries = 0; tries < 100 && (!existsSync(cacheDir) || !readdirSync(cacheDir).some((name) => name.endsWith('.json'))); tries++) await Bun.sleep(10);
+		const revised = texts.map((text, i) => i < 30 ? `edited ${i}` : text);
+		segment(rewritten, revised);
+		let update: MyMessagesUpdate;
+		if (restarted) {
+			const module = resolve(import.meta.dir, '../../src/lib/server/my-messages.ts');
+			const child = Bun.spawnSync([process.execPath, '-e', `import { readMyMessages } from ${JSON.stringify(module)}; let r; do { r = await readMyMessages(${JSON.stringify(config)}, 'codex', '${sessionId}'); if (r.ok && !r.complete) await Bun.sleep(10); } while (r.ok && !r.complete); console.log(JSON.stringify(r));`]);
+			expect(child.exitCode).toBe(0);
+			update = JSON.parse(child.stdout.toString());
+		} else update = await complete();
+		expect(update.ok && update.messages.at(-1)?.line).toBe('edited 0');
+		expect(update.ok && update.messages.map((message) => message.line)).toEqual(revised.filter((_, i) => i % 2 === 0).reverse());
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test('a blocked old pagination job identifies its snapshot, then restarts coherently on rewind', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'lat-my-messages-inflight-'));
+	const folder = join(dir, 'sessions/2026/10/14');
+	mkdirSync(folder, { recursive: true });
+	const original = join(folder, `rollout-2026-10-14T09-00-00-${sessionId}.jsonl`);
+	const rewritten = join(folder, `rollout-2026-10-14T10-00-00-${sessionId}_01a13a74-0000-7000-8000-00000000c0de.jsonl`);
+	segment(original, Array.from({ length: 80 }, (_, i) => `withdrawn ${i}`));
+	const helper = resolve(import.meta.dir, '../../../skills/local/lat/herdr-panel/lat_panel.py');
+	const wrapper = join(dir, 'held-helper.py');
+	writeFileSync(wrapper, `import pathlib, subprocess, sys, time\nroot = pathlib.Path(${JSON.stringify(dir)})\nif any(arg.startswith('--before=') for arg in sys.argv) and not (root / 'claimed').exists():\n (root / 'claimed').touch()\n deadline = time.monotonic() + 10\n while not (root / 'release').exists() and time.monotonic() < deadline: time.sleep(0.01)\nsys.exit(subprocess.call([sys.executable, ${JSON.stringify(helper)}, *sys.argv[1:]]))\n`);
+	const config = loadConfig({ LAT_BOARD_STATE_DIR: join(dir, 'state'), LAT_BOARD_HELPER_COMMAND: JSON.stringify(['env', `CODEX_HOME=${dir}`, 'uv', 'run', '--no-project', 'python', wrapper]) });
+	try {
+		const first = await readMyMessages(config, 'codex', sessionId);
+		expect(first.ok && first.revision).toBe(sessionId);
+		for (let tries = 0; tries < 100 && !existsSync(join(dir, 'claimed')); tries++) await Bun.sleep(10);
+		expect(existsSync(join(dir, 'claimed'))).toBe(true);
+		segment(rewritten, Array.from({ length: 80 }, (_, i) => `edited ${i}`));
+		const joined = await readMyMessages(config, 'codex', sessionId);
+		// Clients compare this identity to the new main transcript and never adopt it.
+		expect(joined.ok && joined.revision).toBe(sessionId);
+		expect(joined.ok && joined.complete).toBe(false);
+		writeFileSync(join(dir, 'release'), '');
+		for (let tries = 0; tries < 100; tries++) {
+			const latest = await readMyMessages(config, 'codex', sessionId);
+			if (latest.ok && latest.complete) {
+				expect(latest.revision).toBe('01a13a74-0000-7000-8000-00000000c0de');
+				expect(latest.messages.every((item) => item.line.startsWith('edited '))).toBe(true);
+				break;
+			}
+			if (tries === 99) throw new Error('rewritten pagination never completed');
+			await Bun.sleep(10);
+		}
+	} finally {
+		writeFileSync(join(dir, 'release'), '');
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test('an already-open conversation replaces rewound history within five seconds, including nested rewind', async () => {

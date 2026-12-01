@@ -43,6 +43,55 @@ function conversation(count: number): string {
 }
 const seqOf = (index: number) => index * 3;
 
+for (const width of [1280, 375]) test.skipIf(!CHROME)(`${width}px: an equal-count rewind updates my messages while open and after closing/reopening`, async () => {
+	const agent = fixture.bound('alpha', `rewind-list-${width}`, { client: 'codex' });
+	fixture.list([...fixture.listed(), agent]);
+	const record = join(fixture.dir, 'transcripts', `${agent.session_id}.jsonl`);
+	const write = (revision: string, prompt: string) => {
+		recordOf(agent.session_id, line('user', prompt) + line('assistant', `回答：${prompt}`));
+		writeFileSync(`${record}.revision`, revision);
+		// The record watch catches this write with its updated revision sidecar already available.
+		writeFileSync(record, line('user', prompt) + line('assistant', `回答：${prompt}`));
+	};
+	write('original', '撤回的提問');
+	await fixture.refresh(cookie);
+	await visit(width, `/?controller=${agent.session_id}`);
+	const openList = () => width < 761 ? tapBar() : openByEdge();
+	await openList();
+	await tab.until(`document.querySelector('${ROWS} .line')?.textContent === '撤回的提問'`, 'original prompt in my messages');
+	write('edited', '改寫的提問');
+	await tab.until(`document.querySelector('[data-block="transcript"]')?.textContent.includes('改寫的提問')`, 'rewritten main dialogue');
+	await tab.until(`document.querySelector('${ROWS} .line')?.textContent === '改寫的提問'`, 'rewritten open my messages', 5_000);
+	expect(await rows()).toEqual(['改寫的提問']);
+	await shot(tab, `my-messages-rewind-${width}-open`);
+	if (width < 761) await tab.swipe(20, 100, 0, { steps: 1, ms: 50 });
+	else await mouse(20, 100);
+	await tab.until(`!(${SHOWN})`, 'my messages closed');
+	write('edited-again', '再次改寫的提問');
+	await tab.until(`document.querySelector('[data-block="transcript"]')?.textContent.includes('再次改寫的提問')`, 'second rewritten dialogue');
+	await openList();
+	await tab.until(`document.querySelector('${ROWS} .line')?.textContent === '再次改寫的提問'`, 'fresh my messages after reopening', 5_000);
+	expect(await rows()).toEqual(['再次改寫的提問']);
+	await shot(tab, `my-messages-rewind-${width}-reopened`);
+	// A shared old pagination job can answer a new request with its old snapshot.
+	await tab.eval(`(() => {
+		window.__staleDelivered = false; window.__withdrawnShown = [];
+		const check = () => { if (document.querySelector('${BLOCK}')?.textContent.includes('撤回的提問')) window.__withdrawnShown.push(true); };
+		new MutationObserver(check).observe(document.querySelector('${BLOCK}'), { childList: true, subtree: true, characterData: true });
+		const originalFetch = window.fetch;
+		window.fetch = async (...args) => {
+			const response = await originalFetch(...args);
+			if (!String(args[0]).includes('/transcript/mine') || window.__staleDelivered) return response;
+			window.__staleDelivered = true;
+			return new Response(JSON.stringify({ ok: true, complete: false, revision: 'original', messages: [{ seq: 0, time: null, line: '撤回的提問' }] }), { headers: { 'content-type': 'application/json' } });
+		};
+	})()`);
+	write('after-blocked-job', '分頁後的正確提問');
+	await tab.until(`document.querySelector('${ROWS} .line')?.textContent === '分頁後的正確提問'`, 'old revision snapshot refused and new list received', 5_000);
+	expect(await tab.eval('window.__staleDelivered')).toBe(true);
+	expect(await tab.eval('window.__withdrawnShown')).toEqual([]);
+}, TEST_MS);
+
 function recordOf(session: string, text: string) {
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
 	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), text);

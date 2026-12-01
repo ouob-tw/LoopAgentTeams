@@ -19,6 +19,7 @@
 		feed,
 		id,
 		version,
+		revision,
 		jumping,
 		failure,
 		onpick,
@@ -29,6 +30,8 @@
 		id: string;
 		/** Changes whenever the conversation got something new, so the list is read again. */
 		version: number;
+		/** A rewind replaces the branch even when its item count stays the same. */
+		revision?: string;
 		/** The `seq` being looked for in earlier parts, if any. */
 		jumping: number | null;
 		/** Why the earlier parts could not be loaded while looking; null when they could. */
@@ -120,10 +123,18 @@
 	let readAt = -1;
 	async function read(forId: string) {
 		const mine = ++reads;
+		const forRevision = revision;
 		// Closed, only as much of the newest part is read as it takes to fill the bar: it needs a count, not all of it.
 		const path = (feed === 'agent' ? `/api/agents/transcript/mine?session=${encodeURIComponent(forId)}` : `/api/transcript/mine?controller=${encodeURIComponent(forId)}`) + (open ? '' : `&newest=${FIT}`);
 		const result = await request<MyMessagesUpdate>(path);
 		if (mine !== reads) return;
+		if (result.ok && result.value.ok && result.value.revision !== forRevision) {
+			// An older pagination job may still answer while it discovers the replacement branch.
+			// Keep its withdrawn text out, including while the bar is closed, and try at our normal cadence.
+			await new Promise((resolve) => setTimeout(resolve, MORE_MS));
+			if (mine === reads) void read(forId);
+			return;
+		}
 		// A read that failed is asked again when the list is next opened.
 		if (!result.ok || !result.value.ok) behind = true;
 		if (!result.ok) {
@@ -153,17 +164,22 @@
 	});
 
 	let readFor: string | undefined;
+	let readRevision: string | undefined;
 	// Read on load, shown or not (the bar's dots count the messages), and again after each change of the
 	// conversation, a moment later so a burst is one read. Closed, only enough of the newest part is read, and not
 	// at all once the count fills the bar (it only grows); opened, the rest is read.
 	$effect(() => {
 		const forId = id;
 		const now = version;
+		const branch = revision;
 		const shown = open;
 		// Not tracked: the read itself sets them.
 		const state = untrack(() => {
-			if (readFor !== forId) {
+			if (readFor !== forId || readRevision !== branch) {
 				readFor = forId;
+				readRevision = branch;
+				reads++;
+				readAt = -1;
 				recalled = recall(forId);
 				messages = null;
 				problem = null;
