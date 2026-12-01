@@ -60,6 +60,91 @@ class TranscriptTestCase(unittest.TestCase):
         return path
 
 
+class CodexResumeTests(TranscriptTestCase):
+    def write_segment(self, path, texts, *, session=CODEX_SESSION, provider="openai"):
+        records = [{"type": "session_meta", "payload": {"id": session, "model_provider": provider}}]
+        for index, text in enumerate(texts):
+            records.append({"timestamp": f"2026-10-14T09:{index:02}:00.000Z", "type": "event_msg",
+                            "payload": {"type": "item_completed", "item": {
+                                "type": "UserMessage" if index % 2 == 0 else "AgentMessage",
+                                "content": [{"type": "text", "text": text}]}}})
+        path.write_text("".join(json.dumps(record) + "\n" for record in records))
+
+    def resumed_file(self):
+        original = self.codex_file()
+        return original.with_name(original.stem.replace("09-00-00", "10-00-00") +
+                                  "_01a13a74-0000-7000-8000-00000000c0de.jsonl")
+
+    def test_resumed_latest_messages_keep_original_history_and_page_cursors(self):
+        original = self.codex_file()
+        self.write_segment(original, ["original user", "original reply"])
+        self.assertEqual([item["text"] for item in self.transcript("codex", CODEX_SESSION)["items"]],
+                         ["original user", "original reply"])
+        resumed = self.resumed_file()
+        resumed_texts = [f"resumed history {index}" for index in range(48)] + ["resumed user", "resumed reply"]
+        self.write_segment(resumed, resumed_texts)
+        page = self.transcript("codex", CODEX_SESSION)
+        self.assertEqual([item["text"] for item in page["items"]], resumed_texts)
+        self.assertEqual(page["path"], str(resumed))
+        self.assertEqual(page["before"], 2)
+        earlier = self.transcript("codex", CODEX_SESSION, "--before", page["before"])
+        self.assertEqual([item["text"] for item in earlier["items"]], ["original user", "original reply"])
+        self.assertEqual([item["seq"] for item in earlier["items"] + page["items"]], list(range(52)))
+
+    def test_resumed_metadata_must_match_even_when_the_filename_matches(self):
+        self.write_segment(self.codex_file(), ["original"])
+        resumed = self.resumed_file()
+        self.write_segment(resumed, ["other session"], session=CLAUDE_SESSION)
+        self.assertEqual([item["text"] for item in self.transcript("codex", CODEX_SESSION)["items"]], ["original"])
+        resumed.write_text('{"type":"session_meta","payload":')
+        self.assertEqual([item["text"] for item in self.transcript("codex", CODEX_SESSION)["items"]], ["original"])
+
+    def test_suffixed_only_and_archived_segments_remain_readable(self):
+        resumed = self.resumed_file()
+        self.write_segment(resumed, ["resumed user", "resumed reply"])
+        self.assertEqual([item["text"] for item in self.transcript("codex", CODEX_SESSION)["items"]],
+                         ["resumed user", "resumed reply"])
+        archived = self.codex_file(folder="archived_sessions")
+        self.write_segment(archived, ["archived user", "archived reply"])
+        # Touching an old segment must not reorder conversation history.
+        os.utime(resumed, (1, 1))
+        self.assertEqual([item["text"] for item in self.transcript("codex", CODEX_SESSION)["items"]],
+                         ["archived user", "archived reply", "resumed user", "resumed reply"])
+        archived_resume = archived.with_name(resumed.name)
+        resumed.rename(archived_resume)
+        self.assertEqual(self.transcript("codex", CODEX_SESSION)["path"], str(archived_resume))
+
+    def test_latest_provider_comes_from_the_resumed_segment(self):
+        self.write_segment(self.codex_file(), ["original"], provider="openai")
+        self.write_segment(self.resumed_file(), ["resumed"], provider="cpa")
+        result = subprocess.run(
+            [sys.executable, str(MODULE), "board", "provider", "--client", "codex",
+             "--session-id", CODEX_SESSION], text=True, capture_output=True, env=self.env,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"status": "ok", "provider": "cpa"})
+
+    def test_resumed_model_usage_and_permission_override_original_settings(self):
+        for path, model, approval, tokens in (
+            (self.codex_file(), "old-model", "on-request", 100),
+            (self.resumed_file(), "resumed-model", "never", 200),
+        ):
+            self.write_segment(path, [model])
+            records = [
+                {"type": "turn_context", "timestamp": "2026-10-14T10:00:00Z", "payload": {
+                    "model": model, "effort": "high", "approval_policy": approval,
+                    "sandbox_policy": {"type": "workspace-write"}}},
+                {"type": "event_msg", "payload": {"type": "token_count", "info": {
+                    "model_context_window": 1000, "last_token_usage": {"input_tokens": tokens}}}},
+            ]
+            with path.open("a") as output:
+                output.write("".join(json.dumps(record) + "\n" for record in records))
+        page = self.transcript("codex", CODEX_SESSION)
+        self.assertEqual(page["current"]["model"], "resumed-model")
+        self.assertEqual(page["usage"]["context"], 20)
+        self.assertEqual(page["permission"]["approval"], "never")
+
+
 class ClaudeSampleTests(TranscriptTestCase):
     def setUp(self):
         super().setUp()

@@ -47,13 +47,14 @@ def _transcript_root(env, name, default):
     return Path(value) if value else Path.home() / default
 
 
-def transcript_path(client, session_id, *, env=None):
-    """Find the client's own record of one session, or raise ``FileNotFoundError``.
+def _transcript_paths(client, session_id, *, env=None):
+    """Find one session's record segments, oldest first, or raise ``FileNotFoundError``.
 
     Claude keeps ``projects/<project>/<session>.jsonl`` under ``CLAUDE_CONFIG_DIR``
     (default ``~/.claude``); Codex keeps ``sessions/YYYY/MM/DD/rollout-*-<session>.jsonl``
     under ``CODEX_HOME`` (default ``~/.codex``), and moves old ones to
-    ``archived_sessions``.
+    ``archived_sessions``. A Codex resume appends ``_<UUID>`` before ``.jsonl``;
+    those segments must identify this session in their opening ``session_meta``.
     """
     env = os.environ if env is None else env
     if not _SESSION_ID.fullmatch(session_id or ""):
@@ -61,19 +62,48 @@ def transcript_path(client, session_id, *, env=None):
     if client == "claude":
         root = _transcript_root(env, "CLAUDE_CONFIG_DIR", ".claude")
         found = sorted(root.glob(f"projects/*/{session_id}.jsonl"))
+        found = sorted(found, key=lambda path: path.stat().st_mtime)
         label = "Claude 的 session 紀錄檔"
     elif client == "codex":
         root = _transcript_root(env, "CODEX_HOME", ".codex")
-        found = sorted(root.glob(f"sessions/*/*/*/rollout-*-{session_id}.jsonl")) or sorted(
-            root.glob(f"archived_sessions/rollout-*-{session_id}.jsonl")
-        )
+        candidates = {}
+        for folder in ("archived_sessions", "sessions/*/*/*"):
+            for suffix in ("", "_*"):
+                for path in root.glob(f"{folder}/rollout-*-{session_id}{suffix}.jsonl"):
+                    candidates[path.name] = path
+        found = [path for _, path in sorted(candidates.items())
+                 if _codex_session_matches(path, session_id)]
         label = "Codex 的 rollout 紀錄檔"
     else:
         raise ValueError(f"對話紀錄只支援 Claude 與 Codex，這個主控的 client 是 {client}")
     if not found:
         raise FileNotFoundError(f"在 {root} 找不到 session {session_id} 的{label}")
-    # A session the client wrote more than once keeps growing in its newest file.
-    return max(found, key=lambda path: path.stat().st_mtime)
+    # Claude's duplicate project records keep the existing newest-file behavior.
+    return found[-1:] if client == "claude" else found
+
+
+def _codex_session_matches(path, session_id):
+    """Filename candidates are not identity proof for a resumed rollout.
+
+    Legacy unsuffixed records without metadata remain readable, but an explicit
+    different session ID is never accepted. Only inspect the opening complete line.
+    """
+    with path.open("rb") as source:
+        line = source.readline()
+    try:
+        record = json.loads(line) if line.endswith(b"\n") else None
+    except ValueError:
+        record = None
+    if isinstance(record, dict) and record.get("type") == "session_meta":
+        payload = record.get("payload")
+        if isinstance(payload, dict) and "id" in payload:
+            return payload["id"] == session_id
+    return path.name.endswith(f"-{session_id}.jsonl")
+
+
+def transcript_path(client, session_id, *, env=None):
+    """The latest record segment, also the file the board follows for new writes."""
+    return _transcript_paths(client, session_id, env=env)[-1]
 
 
 def _read_records(path):
@@ -564,8 +594,12 @@ def board_transcript(client, session_id, *, before=None, limit=TRANSCRIPT_PAGE_T
     ``permission`` is the latest turn's permission mode: ``{"mode"}`` for Claude,
     ``{"approval", "sandbox", "reviewer"}`` for Codex; None when the record has none.
     """
-    path = transcript_path(client, session_id, env=env)
-    records, skipped = _read_records(path)
+    paths = _transcript_paths(client, session_id, env=env)
+    records, skipped = [], 0
+    for path in paths:
+        segment, unusable = _read_records(path)
+        records.extend(segment)
+        skipped += unusable
     items, dropped = _claude_items(records) if client == "claude" else _codex_items(records)
     skipped += dropped
     for seq, item in enumerate(items):
