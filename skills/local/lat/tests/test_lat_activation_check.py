@@ -205,7 +205,11 @@ class ActivationCheckTests(unittest.TestCase):
         claude.write_text(FIXTURES.joinpath('claude-lat-command.jsonl').read_text())
         codex = self.codex_home / f'sessions/2026/10/16/rollout-2026-10-16T18-12-03-{SESSION}.jsonl'
         codex.parent.mkdir(parents=True)
-        codex.write_text(FIXTURES.joinpath('codex-lat-skill.jsonl').read_text())
+        records = self.fixture_records('codex-lat-skill.jsonl')
+        metadata = json.loads(records[0])
+        metadata['payload'].update(id=SESSION, session_id=SESSION)
+        records[0] = json.dumps(metadata)
+        codex.write_text('\n'.join(records) + '\n')
         self.assert_blocked(self.run_hook('claude', self.payload('claude')))
         self.assert_blocked(self.run_hook('codex', self.payload('codex')))
 
