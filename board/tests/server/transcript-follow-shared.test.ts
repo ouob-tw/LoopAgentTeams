@@ -60,7 +60,8 @@ function follow(controllerId: string) {
 }
 
 async function bind(project: string, name: string) {
-	const controller = fixture.bound(project, name, { client: 'codex' });
+	// Isolate exact watch/read-sharing counts from Codex's required replacement-rollout polling.
+	const controller = fixture.bound(project, name, { client: 'claude' });
 	fixture.list([...fixture.listed(), controller]);
 	await fixture.refresh(cookie);
 	return controller.session_id;
