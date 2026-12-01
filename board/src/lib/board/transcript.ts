@@ -32,6 +32,8 @@ export type TranscriptItem = TranscriptText | TranscriptTool;
  *  whole conversation, so pages join without overlap. */
 export interface TranscriptPage {
 	items: TranscriptItem[];
+	/** Physical Codex branch identity; a rewind changes it even when item positions repeat. */
+	revision?: string;
 	/** Cursor for the page just earlier; null when this one starts the conversation. */
 	before: number | null;
 	/** Lines of the record that could not be read and were left out. */
@@ -48,6 +50,7 @@ export type TranscriptUpdate = { ok: true; page: TranscriptPage } | { ok: false;
 /** What the page holds: everything loaded so far, oldest first. */
 export interface TranscriptView {
 	items: TranscriptItem[];
+	revision?: string;
 	before: number | null;
 	skipped: number;
 }
@@ -61,11 +64,12 @@ const startOf = (page: Pick<TranscriptPage, 'items' | 'before'>) => page.items[0
  * alone) gives back the same view, so nothing worked out from it is worked out again.
  */
 export function withLatest(view: TranscriptView | null, page: TranscriptPage): TranscriptView {
+	if (view?.revision !== page.revision) view = null;
 	const start = startOf(page);
 	const last = view?.items.at(-1)?.seq;
-	if (!view) return { items: page.items, before: page.before, skipped: page.skipped };
+	if (!view) return { items: page.items, before: page.before, skipped: page.skipped, ...(page.revision !== undefined && { revision: page.revision }) };
 	const kept = last === undefined || start > last + 1 ? [] : view.items.filter((item) => item.seq < start);
-	const next = { items: [...kept, ...page.items], before: kept.length ? view.before : page.before, skipped: page.skipped };
+	const next = { ...view, items: [...kept, ...page.items], before: kept.length ? view.before : page.before, skipped: page.skipped };
 	return sameView(view, next) ? view : next;
 }
 
@@ -81,7 +85,7 @@ function sameView(a: TranscriptView, b: TranscriptView): boolean {
 /** Put a page loaded with the cursor `requested` in front of the view. A page that answers an
  *  older cursor is dropped: the view has moved since, and joining it would leave a gap. */
 export function withEarlier(view: TranscriptView, page: TranscriptPage, requested: number): TranscriptView {
-	if (view.before !== requested) return view;
+	if (view.before !== requested || view.revision !== page.revision) return view;
 	const first = view.items[0]?.seq ?? Infinity;
 	return { ...view, items: [...page.items.filter((item) => item.seq < first), ...view.items], before: page.before };
 }
