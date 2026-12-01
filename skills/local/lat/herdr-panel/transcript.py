@@ -112,8 +112,12 @@ def _read_records(path):
     A last line without its newline may still be being written, so it is neither
     used nor counted until it is complete.
     """
+    return _parse_records(path.read_bytes())
+
+
+def _parse_records(data):
     records, skipped = [], 0
-    lines = path.read_bytes().split(b"\n")
+    lines = data.split(b"\n")
     for line in lines[:-1]:
         if not line.strip():
             continue
@@ -127,6 +131,60 @@ def _read_records(path):
         else:
             skipped += 1
     return records, skipped
+
+
+def _codex_rollout_id(path, session_id):
+    """Reverts keep the session ID but append a new physical rollout ID."""
+    return path.stem.rsplit("_", 1)[1] if "_" in path.stem else session_id
+
+
+def _codex_history(paths, session_id):
+    """Reconstruct only the latest branch's inherited prefixes and local records.
+
+    Codex HistoryPosition.thread_id names a *rollout ID*, including on nested
+    reverts. Its byte offset ends after the final included JSONL line; ordinals
+    continue across the inherited prefix and the new physical file's metadata.
+    Never guess a prefix when either boundary or its identity is inconsistent.
+    """
+    by_id = {_codex_rollout_id(path, session_id): path for path in paths}
+
+    def read(path, seen, boundary=None):
+        if path in seen:
+            raise ValueError("Codex 的歷史來源形成循環")
+        if boundary is None:
+            data = path.read_bytes()
+        else:
+            offset, end = boundary
+            if offset > path.stat().st_size:
+                raise ValueError("Codex 的歷史位元組邊界超出來源")
+            with path.open("rb") as source:
+                data = source.read(offset)
+            if len(data) != offset or (data and not data.endswith(b"\n")):
+                raise ValueError("Codex 的歷史位元組邊界不完整")
+        records, skipped = _parse_records(data)
+        meta = records[0].get("payload", {}) if records and records[0].get("type") == "session_meta" else {}
+        base = meta.get("history_base") if isinstance(meta, dict) else None
+        if boundary is not None:
+            # Prefixes are immutable, complete paginated records, not best-effort text.
+            start = records[0].get("ordinal") if records else 0
+            if (skipped or type(start) is not int or start < 0 or start + len(records) != end
+                    or any(type(record.get("ordinal")) is not int or record["ordinal"] != start + index
+                           for index, record in enumerate(records))):
+                raise ValueError("Codex 的歷史序號與位元組邊界不一致")
+        if base is None:
+            return records, skipped
+        if not isinstance(base, dict):
+            raise ValueError("Codex 的歷史來源格式不正確")
+        parent_id = base.get("thread_id")
+        offset, end = base.get("end_byte_offset"), base.get("end_ordinal_exclusive")
+        if (not isinstance(parent_id, str) or parent_id not in by_id
+                or type(offset) is not int or offset < 0 or type(end) is not int or end < 0
+                or not records or records[0].get("ordinal") != end):
+            raise ValueError("Codex 的歷史來源或邊界無法核對")
+        inherited, unusable = read(by_id[parent_id], seen | {path}, (offset, end))
+        return inherited + records, unusable + skipped
+
+    return read(paths[-1], set())
 
 
 class _RecordError(Exception):
@@ -595,11 +653,8 @@ def board_transcript(client, session_id, *, before=None, limit=TRANSCRIPT_PAGE_T
     ``{"approval", "sandbox", "reviewer"}`` for Codex; None when the record has none.
     """
     paths = _transcript_paths(client, session_id, env=env)
-    records, skipped = [], 0
-    for path in paths:
-        segment, unusable = _read_records(path)
-        records.extend(segment)
-        skipped += unusable
+    path = paths[-1]
+    records, skipped = _codex_history(paths, session_id) if client == "codex" else _read_records(path)
     items, dropped = _claude_items(records) if client == "claude" else _codex_items(records)
     skipped += dropped
     for seq, item in enumerate(items):
@@ -616,6 +671,7 @@ def board_transcript(client, session_id, *, before=None, limit=TRANSCRIPT_PAGE_T
         "current": current_settings(client, records),
         "usage": _codex_usage(records) if client == "codex" else None,
         "permission": _claude_permission(records) if client == "claude" else _codex_permission(records),
+        **({"revision": _codex_rollout_id(path, session_id)} if client == "codex" else {}),
     }
 
 

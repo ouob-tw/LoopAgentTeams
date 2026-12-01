@@ -271,6 +271,7 @@ export async function readTranscript(
 		path: payload.path,
 		page: {
 			items: payload.items,
+			...(typeof payload.revision === 'string' && { revision: payload.revision }),
 			before: typeof payload.before === 'number' ? payload.before : null,
 			skipped: typeof payload.skipped === 'number' ? payload.skipped : 0,
 			current: currentFrom(payload.current),
