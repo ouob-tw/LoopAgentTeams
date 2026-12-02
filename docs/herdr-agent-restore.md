@@ -14,7 +14,7 @@ HCOM 管理的 Agent 透過 `hcom r NAME --go --run-here --dir CWD` 接回原身
 - 切換權限後尚未產生紀錄或鉤子事件，最後紀錄可能仍是舊模式。安裝後及驗收時必須由另一人查看原生畫面的實際權限；參數測試不代表客戶端實際模式已通過。
 - 舊會話不會因安裝而自動變成 BYPASS。無法確認資料、程序歸屬或權限時拒絕復原。此時 Herdr 顯示工具錯誤，必須先補齊證據；工具不改用目前預設權限啟動。
 
-Claude 正常退出的 `SessionEnd` 使該會話不再符合復原條件。實際 Claude 2.1.334 在 Herdr 0.9.5 關閉伺服器時回報 `reason=other`；此情況暫留候選，但復原前必須確認原 Herdr socket 對端程序的啟動身分已消失。HCOM 已清除的資料只接受內容完全吻合的最新停止快照，且原因為 `system/process_exit`，或該次 `other` 事件對應的 `session/exit:other`；明確終止與不明原因一律拒絕。Codex 不安裝未確認支援的 `SessionEnd`，正常結束的窗格由 Herdr 原生程序追蹤移除復原資料，仍須完整隔離驗收確認。
+Claude 正常退出的 `SessionEnd` 使該會話不再符合復原條件。實際 Claude 2.1.334 在 Herdr 0.9.5 關閉伺服器時回報 `reason=other`；此情況暫留候選，但復原前必須確認原 Herdr socket 對端程序的啟動身分已消失。HCOM 已清除的資料只接受內容完全吻合的最新停止快照，且原因為 `system/process_exit`，或該次 `other` 事件對應、同一啟動批次已有 HCOM ready 紀錄的 `session/exit:other`；明確終止與不明原因一律拒絕。Codex 0.164.0 的 `/hooks` 已確認支援 `SessionEnd`，亦安裝相同鉤子；實際關機與正常退出事件仍須隔離驗收確認。
 
 仍在執行的原程序、HCOM 程序、其他正在復原的同一會話，以及已變更的 HCOM 身分／工作目錄／啟動資料都會被拒絕。原 Herdr 仍在運作時不能手動使用此工具重新開啟另一份會話。
 
@@ -27,7 +27,7 @@ uv run --no-project python scripts/install-agent-restore.py install --client cla
 uv run --no-project python scripts/install-agent-restore.py install --client codex --config ~/.codex/hooks.json --bin-dir ~/.local/bin
 ```
 
-若客戶端使用 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME`，請明確指定該目錄的 `settings.json` 或 `hooks.json`。安裝器保留其他設定與鉤子，增加 `SessionStart`、`UserPromptSubmit`、`Stop`，Claude 另加 `SessionEnd`；再次執行不會重複增加。已被修改或指向另一個 checkout 的同名鉤子、非本工具的同名執行檔都會被拒絕。每個設定檔以原子替換寫入，寫入前再次比對，發現中途被修改就停止。一次只處理一個客戶端。
+若客戶端使用 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME`，請明確指定該目錄的 `settings.json` 或 `hooks.json`。安裝器保留其他設定與鉤子，增加 `SessionStart`、`UserPromptSubmit`、`Stop`、`SessionEnd`；再次執行不會重複增加。已被修改或指向另一個 checkout 的同名鉤子、非本工具的同名執行檔都會被拒絕。每個設定檔以原子替換寫入，寫入前再次比對，發現中途被修改就停止。一次只處理一個客戶端。
 
 `~/.local/bin` 必須出現在 **Herdr 伺服器啟動時**的 PATH，且可找到 `uv`、`hcom`、對應客戶端。安裝器建立指向 repo 程式的同名連結；Herdr 的復原命令不允許使用絕對執行檔路徑。Codex 若要求信任新鉤子，先在客戶端完成信任；未信任不能算已啟用。
 

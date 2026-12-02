@@ -198,10 +198,9 @@ class RestoreTests(unittest.TestCase):
                 restore.resume('claude', 'session')
             run.assert_not_called()
 
-    def test_codex_installer_uses_only_supported_adjacent_events(self):
+    def test_codex_installer_includes_verified_session_end_event(self):
         changed = install.configure({}, 'codex')
-        self.assertNotIn('SessionEnd', changed['hooks'])
-        self.assertEqual(set(changed['hooks']), {'SessionStart', 'UserPromptSubmit', 'Stop'})
+        self.assertEqual(set(changed['hooks']), {'SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd'})
 
     def test_duplicate_restore_lock_prevents_launch(self):
         import fcntl

@@ -8,9 +8,8 @@ import tempfile
 
 
 def events(client):
-    # Only Claude provides SessionEnd. Codex's native Herdr process lifecycle
-    # clears normally exited panes; do not install an unsupported hook event.
-    return ('SessionStart', 'UserPromptSubmit', 'Stop') + (('SessionEnd',) if client == 'claude' else ())
+    # Verified in installed Claude 2.1.334 and Codex 0.164.0 /hooks.
+    return ('SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd')
 SCRIPT = Path(__file__).with_name('lat-agent-restore').resolve()
 
 

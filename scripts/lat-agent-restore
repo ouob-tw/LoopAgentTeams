@@ -146,7 +146,7 @@ def permission_args(client, mode, stored=()):
     return args
 
 
-def hcom_row(directory, name, allow_reaped=False, shutdown_end=False):
+def hcom_row(directory, name, allow_reaped=False, shutdown_end=False, shutdown_batch=None):
     database = Path(directory) / 'hcom.db'
     require(database.is_file(), 'HCOM database missing')
     with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as db:
@@ -158,7 +158,10 @@ def hcom_row(directory, name, allow_reaped=False, shutdown_end=False):
             require(event is not None, 'HCOM stopped ownership unavailable')
             data = json.loads(event['data'])
             system_exit = data.get('by') == 'system' and data.get('reason') == 'process_exit'
-            shutdown_exit = shutdown_end and data.get('by') == 'session' and data.get('reason') == 'exit:other'
+            ready = shutdown_batch and db.execute("SELECT 1 FROM events WHERE type='life' AND instance=? "
+                "AND json_extract(data, '$.action')='ready' AND json_extract(data, '$.batch_id')=? LIMIT 1",
+                (name, shutdown_batch)).fetchone()
+            shutdown_exit = shutdown_end and ready and data.get('by') == 'session' and data.get('reason') == 'exit:other'
             require(system_exit or shutdown_exit,
                     'HCOM intentional or ambiguous stop refused')
             row = data.get('snapshot')
@@ -264,7 +267,8 @@ def capture_locked(client, payload, registered_pid=None):
         stored = json.loads(row['launch_args'])
         require(isinstance(stored, list) and all(isinstance(a, str) for a in stored), 'invalid HCOM launch arguments')
         permission_args(client, mode, stored)
-        record['hcom'] = {'directory': directory, 'name': hcom_name, 'created_at': row['created_at'], 'launch_args': stored}
+        record['hcom'] = {'directory': directory, 'name': hcom_name, 'created_at': row['created_at'], 'launch_args': stored,
+                          'batch': os.environ.get('HCOM_LAUNCH_BATCH_ID')}
     write_record(path, record)
     # Do not claim pane state authority. Herdr must see a matching native process.
     server = report(record)
@@ -292,7 +296,7 @@ def register_live(name):
     require(inherited.get('HERDR_PANE_ID') == context.get('pane_id') and context.get('pane_id'), 'client pane mismatch')
     require(proc.joinpath('cwd').resolve() == Path(row['directory']).resolve(), 'client cwd changed')
     # Use the client's own integration environment, not the installer's pane/socket/homes.
-    names = ('HERDR_ENV', 'HERDR_PANE_ID', 'HERDR_SOCKET_PATH', 'HCOM_INSTANCE_NAME', 'HCOM_DIR', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR')
+    names = ('HERDR_ENV', 'HERDR_PANE_ID', 'HERDR_SOCKET_PATH', 'HCOM_INSTANCE_NAME', 'HCOM_DIR', 'HCOM_LAUNCH_BATCH_ID', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR')
     for variable in names:
         os.environ.pop(variable, None)
         if variable in inherited:
@@ -332,7 +336,7 @@ def resume(client, session):
         if record['hcom']:
             saved = record['hcom']
             row = hcom_row(saved['directory'], saved['name'], allow_reaped=True,
-                           shutdown_end=record.get('end_reason') == 'other')
+                           shutdown_end=record.get('end_reason') == 'other', shutdown_batch=saved.get('batch'))
             require(row['tool'] == client and row['session_id'] == session and row['created_at'] == saved['created_at']
                     and Path(row['directory']).resolve() == Path(record['cwd'])
                     and json.loads(row['launch_args']) == saved['launch_args'], 'HCOM ownership or launch changed')
