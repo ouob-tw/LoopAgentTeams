@@ -1,13 +1,28 @@
 // Board settings, read from the environment. No SvelteKit imports: the host command uses this too.
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { parseModelOptions, type ModelOptions } from '../board/models.ts';
 import { ASK_EXECUTION_WAIT_MS } from '../board/board-asks.ts';
 import { connectionSettings, type AddressList } from './client-address.ts';
 import { demoAddress, type DemoSite } from './demo-address.ts';
 
 type Env = Record<string, string | undefined>;
+
+/** Background services may omit Bun's global bin directory from PATH. Keep PATH precedence. */
+function defaultSkillsCommand(env: Env): string[] {
+	const executable = (path: string) => {
+		try {
+			accessSync(path, constants.X_OK);
+			return statSync(path).isFile();
+		} catch {
+			return false;
+		}
+	};
+	const onPath = (env.PATH ?? '').split(delimiter).some((dir) => executable(join(dir, 'codex')));
+	const bunCodex = join(env.HOME || homedir(), '.bun/bin/codex');
+	return [!onPath && executable(bunCodex) ? bunCodex : 'codex', 'app-server'];
+}
 
 export interface BoardConfig {
 	/** Where the board keeps its own state (logged-in devices, password hash, sent log). */
@@ -381,7 +396,7 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		translateCommand: commandFrom(env, 'LAT_BOARD_TRANSLATE_COMMAND') ?? [...TEXT_ONLY_CODEX],
 		translateTimeoutMs: seconds(env.LAT_BOARD_TRANSLATE_TIMEOUT_SECONDS, 60_000),
 		haikuCommand: commandFrom(env, 'LAT_BOARD_HAIKU_COMMAND') ?? [...TEXT_ONLY_CLAUDE],
-		skillsCommand: commandFrom(env, 'LAT_BOARD_SKILLS_COMMAND') ?? ['codex', 'app-server'],
+		skillsCommand: commandFrom(env, 'LAT_BOARD_SKILLS_COMMAND') ?? defaultSkillsCommand(env),
 		skillsTimeoutMs: seconds(env.LAT_BOARD_SKILLS_TIMEOUT_SECONDS, 15_000),
 		translateConcurrency: Math.max(1, Math.floor(Number(env.LAT_BOARD_TRANSLATE_CONCURRENCY)) || 3),
 		// Days: read as seconds, then a second becomes a day.

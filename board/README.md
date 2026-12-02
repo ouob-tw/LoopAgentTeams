@@ -65,7 +65,7 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 | `LAT_BOARD_TIDY_TIMEOUT_SECONDS` | Codex（luna 額度用完時是 Haiku）整理多久沒完成就改放原始辨識文字並提示 | `30` |
 | `LAT_BOARD_TRANSLATE_COMMAND` | 翻譯對話紀錄英文回覆用的 Codex app server 指令（JSON 字串陣列），每段翻譯啟動一個、用完即結束；模型固定為 `gpt-6-luna`、思考強度 `low`（見「對話翻譯」）；預設指令與自訂時的做法同上 | 同上 |
 | `LAT_BOARD_HAIKU_COMMAND` | luna 額度用完時代替 Codex 翻譯與整理語音的 Claude CLI 指令（JSON 字串陣列），每次啟動一個、跑一回合就結束；看板在後面加上 `--system-prompt <提示>`，文字從標準輸入送進去，讀它最後印出的 JSON 的 `result`。預設是 Haiku（`claude-haiku-5-5`）的純文字回合：`--safe-mode`（不載入 CLAUDE.md、skills、plugins、hooks 與 MCP）、`--tools ""`（不開工具）、`--strict-mcp-config`、`--disable-slash-commands`、`--no-session-persistence`、`--output-format json`（`config.ts` 的 `TEXT_ONLY_CLAUDE`）；自訂時照用所設的值、不會自動補上。逾時沿用 `LAT_BOARD_TRANSLATE_TIMEOUT_SECONDS` 與 `LAT_BOARD_TIDY_TIMEOUT_SECONDS`（見「對話翻譯」的 Haiku 備援） | `["claude","-p","--model","claude-haiku-5-5","--safe-mode",…]` |
-| `LAT_BOARD_SKILLS_COMMAND` | 列出 Codex 在某資料夾能用的 skill 時啟動的 Codex app server 指令（JSON 字串陣列），以 `skills/list` 詢問，用完即結束（見「傳話給主控」的 skill 名稱提示） | `["codex","app-server"]` |
+| `LAT_BOARD_SKILLS_COMMAND` | 列出 Codex 在某資料夾能用的 skill 時啟動的 Codex app server 指令（JSON 字串陣列），以 `skills/list` 詢問，用完即結束（見「傳話給主控」的 skill 名稱提示）；未設定時先用 PATH 上的 Codex，找不到才用可執行的 `~/.bun/bin/codex`，背景服務也能讀取同一份技能 | `["codex","app-server"]` |
 | `LAT_BOARD_SKILLS_TIMEOUT_SECONDS` | 等 Codex 回 skill 清單多久，逾時就不提示 | `15` |
 | `LAT_BOARD_TRANSLATE_TIMEOUT_SECONDS` | 一段翻譯（Codex，或 luna 額度用完時的 Haiku）多久沒完成就算失敗，該段留著原文並小字註明 | `60` |
 | `LAT_BOARD_TRANSLATE_CONCURRENCY` | 同時最多幾個 Codex 在翻譯，其餘排隊；所有頁面共用 | `3` |
