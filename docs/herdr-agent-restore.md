@@ -6,6 +6,8 @@
 
 HCOM 管理的 Agent 透過 `hcom r NAME --go --run-here --dir CWD` 接回原身分，沿用 HCOM 保存的啟動資料，另明確指定原權限。獨立啟動的客戶端則使用原會話的原生 resume。兩者都在 Herdr 復原的原窗格內啟動。
 
+HCOM 接回後，監督程序最多等待 30 秒，驗證自己啟動的原生子程序、確切身分／會話／資料夾／窗格、HCOM 程序識別碼、程序啟動身分及同批次 ready 紀錄，再直接重綁新的伺服器、PID、啟動參數與批次。不需要再次送出提示，也不依賴閒置 Codex 再觸發鉤子；下一次重啟仍使用完整歸屬核對。驗證逾時或失敗會明確顯示錯誤，監督程序繼續等待客戶端結束並保留重複啟動鎖，不會放寬原核對或偷偷停止已接回的客戶端。
+
 ## 權限來源與限制
 
 - Claude 採鉤子的 `permission_mode`；沒有時讀該會話最近一筆主對話使用者紀錄的 `permissionMode`。受限模式會明確停用 BYPASS，以免舊的 `--dangerously-skip-permissions` 優先於 `--permission-mode`。

@@ -108,12 +108,103 @@ class RestoreTests(unittest.TestCase):
         restore.write_record(self.state / f"{restore.key('codex', 'session')}.json", record)
         row = {'session_id': 'session', 'tool': 'codex', 'directory': str(self.directory),
                'created_at': 1, 'launch_args': json.dumps(record['hcom']['launch_args']), 'pid': 123}
-        with mock.patch.object(restore, 'hcom_row', return_value=row), mock.patch.object(restore, 'identity', return_value=None), mock.patch.object(restore.subprocess, 'run') as run:
-            run.return_value.returncode = 0
+        with mock.patch.object(restore, 'hcom_row', return_value=row), mock.patch.object(restore, 'identity', return_value=None), mock.patch.object(restore, 'run_hcom', return_value=0) as run:
             restore.resume('codex', 'session')
         self.assertEqual(run.call_args.args[0][:7], ['hcom', 'r', 'test', '--go', '--run-here', '--dir', str(self.directory)])
         self.assertIn('sandbox_mode="read-only"', run.call_args.args[0])
         self.assertIn('approval_policy="on-request"', run.call_args.args[0])
+
+    def test_idle_codex_second_cold_resume_uses_rebound_process_and_launch(self):
+        class ColdShutdown(BaseException):
+            pass
+
+        _, record = self.record()
+        record['client'] = 'codex'
+        record['mode'] = record['transcript_mode'] = self.codex_mode()
+        original_args = ['--dangerously-bypass-approvals-and-sandbox']
+        record['hcom'] = {'directory': str(self.directory), 'name': 'test', 'created_at': 1,
+                          'launch_args': original_args, 'batch': 'old-batch'}
+        path = self.state / f"{restore.key('codex', 'session')}.json"
+        restore.write_record(path, record)
+        self.transcript.write_text('\n'.join(json.dumps(item) for item in [
+            {'type': 'session_meta', 'payload': {'id': 'session'}},
+            {'type': 'turn_context', 'payload': {'approval_policy': 'never', 'sandbox_policy': {'type': 'danger-full-access'}, 'approvals_reviewer': 'user'}}
+        ]) + '\n')
+        database = self.directory / 'hcom.db'
+        with closing(sqlite3.connect(database)) as db:
+            db.execute('CREATE TABLE instances (name, session_id, tool, directory, created_at, launch_args, pid, launch_context, transcript_path)')
+            db.execute('CREATE TABLE events (type, instance, data)')
+            db.execute('INSERT INTO instances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                       ('test', 'session', 'codex', str(self.directory), 1, json.dumps(original_args), 123, '{}', str(self.transcript)))
+            db.commit()
+        proc = self.directory / 'proc/789'
+        proc.mkdir(parents=True)
+        proc.joinpath('cmdline').write_bytes(b'codex\0')
+        proc.joinpath('cwd').symlink_to(self.directory, target_is_directory=True)
+        inherited = {'HERDR_ENV': '1', 'HERDR_PANE_ID': 'w1:p1', 'HERDR_SOCKET_PATH': '/owned/new/socket',
+                     'HCOM_INSTANCE_NAME': 'test', 'HCOM_DIR': str(self.directory),
+                     'HCOM_PROCESS_ID': 'new-process', 'HCOM_LAUNCH_BATCH_ID': 'new-batch'}
+        proc.joinpath('environ').write_text('\0'.join(f'{name}={value}' for name, value in inherited.items()))
+        new_args = original_args + restore.permission_args('codex', record['mode'])
+        child = mock.MagicMock(pid=789)
+        child.poll.return_value = None  # idle native client: no prompts and no hooks
+        child.wait.side_effect = ColdShutdown
+
+        def launch(*args, **kwargs):
+            with closing(sqlite3.connect(database)) as db:
+                db.execute('UPDATE instances SET created_at=?, launch_args=?, pid=?, launch_context=?',
+                           (2, json.dumps(new_args), 789, json.dumps({'pid_identity': 'new-client', 'pane_id': 'w1:p1', 'process_id': 'new-process'})))
+                db.execute('INSERT INTO events VALUES (?, ?, ?)', ('life', 'test', json.dumps({'action': 'ready', 'batch_id': 'new-batch'})))
+                db.commit()
+            context = mock.MagicMock()
+            context.__enter__.return_value = child
+            return context
+
+        def fixture_path(value):
+            value = str(value)
+            return self.directory / value.lstrip('/') if value.startswith('/proc/') else Path(value)
+
+        fixture_path.home = Path.home
+        with mock.patch.object(restore, 'Path', fixture_path), mock.patch.object(restore, 'identity', side_effect=lambda pid: 'new-client' if pid == 789 else None), mock.patch.object(restore.subprocess, 'Popen', side_effect=launch), mock.patch.object(restore.subprocess, 'run', side_effect=ColdShutdown), mock.patch.object(restore, 'report', return_value={'pid': 999, 'identity': 'new-server'}):
+            with self.assertRaises(ColdShutdown):
+                restore.resume('codex', 'session')
+        rebound = restore.read_record(path)
+        self.assertEqual(rebound['pid'], 789)
+        self.assertEqual(rebound['pid_identity'], 'new-client')
+        self.assertEqual(rebound['server'], {'pid': 999, 'identity': 'new-server'})
+        self.assertEqual(rebound['hcom']['launch_args'], new_args)
+        self.assertEqual(rebound['hcom']['created_at'], 2)
+        self.assertEqual(rebound['hcom']['batch'], 'new-batch')
+        self.assertEqual(rebound['mode'], record['mode'])
+        self.assertTrue(rebound['eligible'])
+        # The next cold resume runs the unchanged strict ownership/argv guard.
+        with mock.patch.object(restore, 'identity', return_value=None), mock.patch.object(restore, 'run_hcom', return_value=0) as run:
+            self.assertEqual(restore.resume('codex', 'session'), 0)
+        self.assertEqual(run.call_count, 1)
+
+    def test_rebind_rejects_changed_session_before_capture(self):
+        _, record = self.record()
+        record['hcom'] = {'directory': str(self.directory), 'name': 'test'}
+        row = {'tool': 'claude', 'session_id': 'different-session', 'directory': str(self.directory)}
+        with mock.patch.object(restore, 'hcom_row', return_value=row), mock.patch.object(restore, 'capture') as capture:
+            with self.assertRaisesRegex(restore.Refuse, 'session/client/cwd changed'):
+                restore.register_live('test', expected=record, resume_pid=789, restored_mode='default')
+        capture.assert_not_called()
+
+    def test_idle_rebind_timeout_is_visible_and_preserves_lifetime_wait(self):
+        import io
+        _, record = self.record()
+        record['hcom'] = {'name': 'test'}
+        child = mock.MagicMock(pid=789)
+        child.poll.return_value = None
+        child.wait.return_value = 0
+        error = io.StringIO()
+        with mock.patch.object(restore.subprocess, 'Popen') as launch, mock.patch.object(restore, 'register_live', side_effect=restore.NotReady('pending readiness')), mock.patch.object(restore.time, 'monotonic', side_effect=[0, 31]), mock.patch.object(restore.time, 'sleep') as pause, mock.patch.object(restore.sys, 'stderr', error):
+            launch.return_value.__enter__.return_value = child
+            self.assertEqual(restore.run_hcom(['hcom', 'r', 'test'], record, 'default', {}, 9), 1)
+        child.wait.assert_called_once()
+        pause.assert_not_called()
+        self.assertIn('registration failed: pending readiness', error.getvalue())
 
     def test_transcript_requires_exact_session_and_latest_mode(self):
         self.transcript.write_text('\n'.join(json.dumps(v) for v in [
@@ -163,12 +254,11 @@ class RestoreTests(unittest.TestCase):
         restore.write_record(path, record)
         row = {'session_id': 'session', 'tool': 'claude', 'directory': str(self.directory),
                'created_at': 1, 'launch_args': json.dumps(record['hcom']['launch_args']), 'pid': 123}
-        with mock.patch.object(restore, 'hcom_row', return_value=row), mock.patch.object(restore, 'identity', return_value=None), mock.patch.object(restore.subprocess, 'run') as run:
-            run.return_value.returncode = 0
+        with mock.patch.object(restore, 'hcom_row', return_value=row), mock.patch.object(restore, 'identity', return_value=None), mock.patch.object(restore, 'run_hcom', return_value=0) as run:
             restore.resume('claude', 'session')
         self.assertEqual(run.call_args.args[0][:7], ['hcom', 'r', 'test', '--go', '--run-here', '--dir', str(self.directory)])
         self.assertIn(restore.DISABLE, run.call_args.args[0])
-        self.assertEqual(run.call_args.kwargs['env']['HCOM_DIR'], str(self.directory))
+        self.assertEqual(run.call_args.args[3]['HCOM_DIR'], str(self.directory))
 
     def test_custom_report_never_takes_state_authority(self):
         _, record = self.record()

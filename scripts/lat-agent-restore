@@ -25,6 +25,10 @@ class DetectionPending(Refuse):
     pass
 
 
+class NotReady(Refuse):
+    pass
+
+
 MODES = {'default', 'manual', 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions'}
 DISABLE = '{"permissions":{"disableBypassPermissionsMode":"disable"}}'
 
@@ -316,14 +320,21 @@ def capture_locked(client, payload, registered_pid=None):
     require(isinstance(server, dict), 'Herdr server ownership not observed')
     record['server'] = server
     write_record(path, record)
+    return record
 
 
-def register_live(name):
+def register_live(name, expected=None, resume_pid=None, restored_mode=None):
     """Backfill a single HCOM agent without restarting or sending it a prompt."""
-    directory = str(Path(os.environ.get('HCOM_DIR', str(Path.home() / '.hcom'))).resolve())
+    directory = (expected['hcom']['directory'] if expected is not None else
+                 str(Path(os.environ.get('HCOM_DIR', str(Path.home() / '.hcom'))).resolve()))
     row = hcom_row(directory, name)
     client = row['tool']
     require(client in {'claude', 'codex'}, 'only Claude and Codex are supported')
+    if expected is not None:
+        require(client == expected['client'] and row['session_id'] == expected['session']
+                and Path(row['directory']).resolve() == Path(expected['cwd'])
+                and directory == expected['hcom']['directory'] and name == expected['hcom']['name'],
+                'resumed HCOM session/client/cwd changed')
     pid = row['pid']
     require(isinstance(pid, int) and pid > 1, 'HCOM PID unavailable')
     context = json.loads(row['launch_context'])
@@ -336,6 +347,28 @@ def register_live(name):
     require(inherited.get('HCOM_INSTANCE_NAME') == name, 'client HCOM name mismatch')
     require(inherited.get('HERDR_PANE_ID') == context.get('pane_id') and context.get('pane_id'), 'client pane mismatch')
     require(proc.joinpath('cwd').resolve() == Path(row['directory']).resolve(), 'client cwd changed')
+    if expected is not None:
+        require(inherited.get('HERDR_PANE_ID') == os.environ.get('HERDR_PANE_ID'), 'resumed client moved to another pane')
+        require(context.get('process_id') and inherited.get('HCOM_PROCESS_ID') == context['process_id'],
+                'resumed HCOM process token mismatch')
+        current = pid
+        for _ in range(16):
+            if current == resume_pid:
+                break
+            require(current > 1, 'resumed client is not owned by this supervisor')
+            current = int(Path(f'/proc/{current}/stat').read_text().rsplit(') ', 1)[1].split()[1])
+        require(current == resume_pid, 'resumed client is not owned by this supervisor')
+        batch = inherited.get('HCOM_LAUNCH_BATCH_ID')
+        with closing(sqlite3.connect((Path(directory) / 'hcom.db').as_uri() + '?mode=ro', uri=True)) as db:
+            ready = batch and db.execute("SELECT 1 FROM events WHERE type='life' AND instance=? "
+                "AND json_extract(data, '$.action')='ready' AND json_extract(data, '$.batch_id')=? LIMIT 1",
+                (name, batch)).fetchone()
+        if not ready:
+            raise NotReady('resumed HCOM launch has not reached readiness')
+        require(identity(pid) == context['pid_identity'], 'resumed client changed during validation')
+        if client == 'codex':
+            require(transcript_mode(client, row['session_id'], row['transcript_path']) == restored_mode,
+                    'resumed Codex effective policy changed before registration')
     # Use the client's own integration environment, not the installer's pane/socket/homes.
     names = ('HERDR_ENV', 'HERDR_PANE_ID', 'HERDR_SOCKET_PATH', 'HCOM_INSTANCE_NAME', 'HCOM_DIR', 'HCOM_LAUNCH_BATCH_ID', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR')
     for variable in names:
@@ -344,9 +377,36 @@ def register_live(name):
             os.environ[variable] = inherited[variable]
     require(str(Path(os.environ.get('HCOM_DIR', str(Path.home() / '.hcom'))).resolve()) == directory,
             'client HCOM directory mismatch')
-    capture(client, {'hook_event_name': 'Stop', 'session_id': row['session_id'],
-                     'transcript_path': row['transcript_path'], 'cwd': row['directory']}, registered_pid=pid)
-    print(f'{name}: registered latest recorded effective mode; independently verify current terminal mode')
+    payload = {'hook_event_name': 'Stop', 'session_id': row['session_id'],
+               'transcript_path': row['transcript_path'], 'cwd': row['directory']}
+    if client == 'claude' and restored_mode is not None:
+        payload['permission_mode'] = restored_mode
+    captured = capture(client, payload, registered_pid=pid)
+    if expected is None:
+        print(f'{name}: registered latest recorded effective mode; independently verify current terminal mode')
+    return captured
+
+
+def run_hcom(command, record, mode, env, lock_fd):
+    """Rebind an idle resumed client before waiting for its lifetime to finish."""
+    with subprocess.Popen(command, cwd=record['cwd'], env=env, pass_fds=(lock_fd,)) as child:
+        deadline = time.monotonic() + 30
+        failure = None
+        while child.poll() is None:
+            try:
+                register_live(record['hcom']['name'], expected=record, resume_pid=child.pid, restored_mode=mode)
+                failure = None
+                break
+            except (Refuse, OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
+                # The pre-launch record or provisional launcher can remain visible
+                # until SessionStart binds the native PID. Keep all checks intact.
+                failure = error
+                if time.monotonic() >= deadline:
+                    print(f'lat-agent-restore: resumed client registration failed: {error}', file=sys.stderr)
+                    break
+                time.sleep(0.2)
+        code = child.wait()
+        return code if code else (1 if failure is not None else 0)
 
 
 def resume(client, session):
@@ -392,11 +452,14 @@ def resume(client, session):
             args = permission_args(client, mode)
             command = [client, '--resume', session] + args if client == 'claude' else [client, 'resume', session] + args
         # Keep the lock in this supervisor and its child throughout the client's lifetime.
-        result = subprocess.run(command, cwd=record['cwd'], env=env, pass_fds=(lock.fileno(),))
+        if record['hcom']:
+            code = run_hcom(command, record, mode, env, lock.fileno())
+        else:
+            code = subprocess.run(command, cwd=record['cwd'], env=env, pass_fds=(lock.fileno(),)).returncode
         record = read_record(path)
         record['eligible'] = False
         write_record(path, record)
-        return result.returncode
+        return code
 
 
 def main():
