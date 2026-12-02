@@ -114,21 +114,30 @@ class RestoreTests(unittest.TestCase):
         self.assertIn('sandbox_mode="read-only"', run.call_args.args[0])
         self.assertIn('approval_policy="on-request"', run.call_args.args[0])
 
-    def test_idle_codex_second_cold_resume_uses_rebound_process_and_launch(self):
+    def test_idle_codex_bypass_empty_row_second_cold_resume(self):
+        self.assert_idle_codex_second_cold_resume(self.codex_mode())
+
+    def test_idle_codex_restricted_empty_row_second_cold_resume(self):
+        mode = self.codex_mode('read-only')
+        mode['approval'] = 'on-request'
+        self.assert_idle_codex_second_cold_resume(mode)
+
+    def assert_idle_codex_second_cold_resume(self, mode):
         class ColdShutdown(BaseException):
             pass
 
         _, record = self.record()
         record['client'] = 'codex'
-        record['mode'] = record['transcript_mode'] = self.codex_mode()
-        original_args = ['--dangerously-bypass-approvals-and-sandbox']
+        record['mode'] = record['transcript_mode'] = mode
+        original_args = (['--dangerously-bypass-approvals-and-sandbox'] if mode['sandbox']['type'] == 'danger-full-access'
+                         else ['--sandbox', 'read-only', '--ask-for-approval', 'on-request'])
         record['hcom'] = {'directory': str(self.directory), 'name': 'test', 'created_at': 1,
                           'launch_args': original_args, 'batch': 'old-batch'}
         path = self.state / f"{restore.key('codex', 'session')}.json"
         restore.write_record(path, record)
         self.transcript.write_text('\n'.join(json.dumps(item) for item in [
-            {'type': 'session_meta', 'payload': {'id': 'session'}},
-            {'type': 'turn_context', 'payload': {'approval_policy': 'never', 'sandbox_policy': {'type': 'danger-full-access'}, 'approvals_reviewer': 'user'}}
+            {'type': 'session_meta', 'payload': {'id': 'session', 'cwd': str(self.directory)}},
+            {'type': 'turn_context', 'payload': {'approval_policy': mode['approval'], 'sandbox_policy': mode['sandbox'], 'approvals_reviewer': mode['reviewer']}}
         ]) + '\n')
         database = self.directory / 'hcom.db'
         with closing(sqlite3.connect(database)) as db:
@@ -152,7 +161,7 @@ class RestoreTests(unittest.TestCase):
 
         def launch(*args, **kwargs):
             with closing(sqlite3.connect(database)) as db:
-                db.execute('UPDATE instances SET created_at=?, launch_args=?, pid=?, launch_context=?',
+                db.execute("UPDATE instances SET created_at=?, launch_args=?, pid=?, launch_context=?, transcript_path=''",
                            (2, json.dumps(new_args), 789, json.dumps({'pid_identity': 'new-client', 'pane_id': 'w1:p1', 'process_id': 'new-process'})))
                 db.execute('INSERT INTO events VALUES (?, ?, ?)', ('life', 'test', json.dumps({'action': 'ready', 'batch_id': 'new-batch'})))
                 db.commit()
@@ -165,7 +174,7 @@ class RestoreTests(unittest.TestCase):
             return self.directory / value.lstrip('/') if value.startswith('/proc/') else Path(value)
 
         fixture_path.home = Path.home
-        with mock.patch.object(restore, 'Path', fixture_path), mock.patch.object(restore, 'identity', side_effect=lambda pid: 'new-client' if pid == 789 else None), mock.patch.object(restore.subprocess, 'Popen', side_effect=launch), mock.patch.object(restore.subprocess, 'run', side_effect=ColdShutdown), mock.patch.object(restore, 'report', return_value={'pid': 999, 'identity': 'new-server'}):
+        with mock.patch.object(restore, 'Path', fixture_path), mock.patch.object(restore, 'identity', side_effect=lambda pid: 'new-client' if pid == 789 else None), mock.patch.object(restore.subprocess, 'Popen', side_effect=launch), mock.patch.object(restore.subprocess, 'run', side_effect=ColdShutdown), mock.patch.object(restore, 'report', return_value={'pid': 999, 'identity': 'new-server'}), mock.patch.object(restore.time, 'monotonic', side_effect=[0, 31]):
             with self.assertRaises(ColdShutdown):
                 restore.resume('codex', 'session')
         rebound = restore.read_record(path)
@@ -176,6 +185,7 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(rebound['hcom']['created_at'], 2)
         self.assertEqual(rebound['hcom']['batch'], 'new-batch')
         self.assertEqual(rebound['mode'], record['mode'])
+        self.assertEqual(rebound['transcript'], str(self.transcript))
         self.assertTrue(rebound['eligible'])
         # The next cold resume runs the unchanged strict ownership/argv guard.
         with mock.patch.object(restore, 'identity', return_value=None), mock.patch.object(restore, 'run_hcom', return_value=0) as run:
@@ -190,6 +200,62 @@ class RestoreTests(unittest.TestCase):
             with self.assertRaisesRegex(restore.Refuse, 'session/client/cwd changed'):
                 restore.register_live('test', expected=record, resume_pid=789, restored_mode='default')
         capture.assert_not_called()
+
+    def test_codex_rebind_uses_saved_transcript_only_for_absent_path(self):
+        mode = self.codex_mode()
+        self.transcript.write_text('\n'.join(json.dumps(item) for item in [
+            {'type': 'session_meta', 'payload': {'id': 'session', 'cwd': str(self.directory)}},
+            {'type': 'turn_context', 'payload': {'approval_policy': mode['approval'], 'sandbox_policy': mode['sandbox'], 'approvals_reviewer': mode['reviewer']}}
+        ]) + '\n')
+        expected = {'transcript': str(self.transcript), 'cwd': str(self.directory)}
+        for row in [{'session_id': 'session'}, {'session_id': 'session', 'transcript_path': None},
+                    {'session_id': 'session', 'transcript_path': ''}]:
+            with self.subTest(row=row):
+                original = dict(row)
+                self.assertEqual(restore.codex_rebind_transcript(row, expected, mode), str(self.transcript))
+                self.assertEqual(row, original)  # HCOM row itself is not backfilled
+        with self.assertRaises(restore.Refuse):
+            restore.codex_rebind_transcript({'session_id': 'session', 'transcript_path': ''}, None, mode)
+
+    def test_codex_rebind_never_falls_back_from_nonempty_bad_path(self):
+        mode = self.codex_mode()
+        self.transcript.write_text('\n'.join(json.dumps(item) for item in [
+            {'type': 'session_meta', 'payload': {'id': 'session'}},
+            {'type': 'turn_context', 'payload': {'approval_policy': 'never', 'sandbox_policy': {'type': 'danger-full-access'}, 'approvals_reviewer': 'user'}}
+        ]) + '\n')
+        expected = {'transcript': str(self.transcript), 'cwd': str(self.directory)}
+        wrong = self.directory / 'wrong-session.jsonl'
+        wrong.write_text(json.dumps({'type': 'session_meta', 'payload': {'id': 'another-session'}}) + '\n')
+        for path in [str(wrong), str(self.directory), str(self.directory / 'missing.jsonl'), ' ']:
+            with self.subTest(path=path), self.assertRaises((restore.Refuse, OSError)):
+                restore.codex_rebind_transcript({'session_id': 'session', 'transcript_path': path}, expected, mode)
+        with mock.patch.object(Path, 'open', side_effect=PermissionError('unreadable')) as read:
+            with self.assertRaises(PermissionError):
+                restore.codex_rebind_transcript({'session_id': 'session', 'transcript_path': str(wrong)}, expected, mode)
+        self.assertEqual(read.call_count, 1)
+
+    def test_codex_saved_fallback_rejects_bad_header_cwd_or_policy(self):
+        mode = self.codex_mode()
+        expected = {'transcript': str(self.transcript), 'cwd': str(self.directory)}
+        row = {'session_id': 'session', 'transcript_path': ''}
+        header = {'type': 'session_meta', 'payload': {'id': 'session', 'cwd': str(self.directory)}}
+        context = {'type': 'turn_context', 'payload': {'approval_policy': 'never', 'sandbox_policy': {'type': 'danger-full-access'}, 'approvals_reviewer': 'user'}}
+        bad_records = [
+            [context],
+            [dict(header, payload={'id': 'other'}), context],
+            [dict(header, payload={'id': 'session', 'cwd': '/other'}), context],
+            [header],
+            [header, dict(context, payload={'approval_policy': 'unknown'})],
+            [header, context, dict(header, payload={'id': 'other'})],
+        ]
+        for records in bad_records:
+            with self.subTest(records=records):
+                self.transcript.write_text('\n'.join(json.dumps(item) for item in records) + '\n')
+                with self.assertRaises(restore.Refuse):
+                    restore.codex_rebind_transcript(row, expected, mode)
+        for path in [str(self.directory / 'missing.jsonl'), str(self.directory), 'relative.jsonl']:
+            with self.subTest(path=path), self.assertRaises(restore.Refuse):
+                restore.codex_rebind_transcript(row, dict(expected, transcript=path), mode)
 
     def test_idle_rebind_timeout_is_visible_and_preserves_lifetime_wait(self):
         import io

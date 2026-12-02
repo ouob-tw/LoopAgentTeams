@@ -84,7 +84,7 @@ def read_record(path):
     return record
 
 
-def transcript_mode(client, session, transcript):
+def transcript_mode(client, session, transcript, expected_cwd=None):
     """Read only an exact-session transcript; never guess a default mode."""
     mode = None
     matched = False
@@ -101,6 +101,10 @@ def transcript_mode(client, session, transcript):
                         mode = item['permissionMode']
             elif item.get('type') == 'session_meta':
                 require(item.get('payload', {}).get('id') == session, 'transcript belongs to another session')
+                if expected_cwd is not None and 'cwd' in item['payload']:
+                    cwd = item['payload']['cwd']
+                    require(isinstance(cwd, str) and Path(cwd).resolve() == Path(expected_cwd).resolve(),
+                            'saved transcript cwd does not match resumed session')
                 matched = True
             elif item.get('type') == 'turn_context' and matched:
                 payload = item.get('payload', {})
@@ -108,6 +112,22 @@ def transcript_mode(client, session, transcript):
                         'reviewer': payload.get('approvals_reviewer')}
     require(matched, 'transcript has no matching session identity')
     return mode
+
+
+def codex_rebind_transcript(row, expected, restored_mode):
+    """An idle resume may not yet publish a new transcript path in HCOM."""
+    transcript = row.get('transcript_path')
+    fallback = transcript is None or transcript == ''
+    if fallback:
+        require(expected is not None, 'saved transcript fallback requires the verified original session')
+        transcript = expected['transcript']
+        path = Path(transcript)
+        require(path.is_absolute() and path.is_file(), 'saved transcript must be an existing absolute regular file')
+        transcript = str(path.resolve(strict=True))
+    mode = transcript_mode('codex', row['session_id'], transcript,
+                           expected_cwd=expected['cwd'] if fallback else None)
+    require(mode == restored_mode, 'resumed Codex effective policy changed before registration')
+    return transcript
 
 
 def permission_args(client, mode, stored=()):
@@ -328,6 +348,7 @@ def register_live(name, expected=None, resume_pid=None, restored_mode=None):
     directory = (expected['hcom']['directory'] if expected is not None else
                  str(Path(os.environ.get('HCOM_DIR', str(Path.home() / '.hcom'))).resolve()))
     row = hcom_row(directory, name)
+    transcript = row.get('transcript_path')
     client = row['tool']
     require(client in {'claude', 'codex'}, 'only Claude and Codex are supported')
     if expected is not None:
@@ -367,8 +388,7 @@ def register_live(name, expected=None, resume_pid=None, restored_mode=None):
             raise NotReady('resumed HCOM launch has not reached readiness')
         require(identity(pid) == context['pid_identity'], 'resumed client changed during validation')
         if client == 'codex':
-            require(transcript_mode(client, row['session_id'], row['transcript_path']) == restored_mode,
-                    'resumed Codex effective policy changed before registration')
+            transcript = codex_rebind_transcript(row, expected, restored_mode)
     # Use the client's own integration environment, not the installer's pane/socket/homes.
     names = ('HERDR_ENV', 'HERDR_PANE_ID', 'HERDR_SOCKET_PATH', 'HCOM_INSTANCE_NAME', 'HCOM_DIR', 'HCOM_LAUNCH_BATCH_ID', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR')
     for variable in names:
@@ -378,7 +398,7 @@ def register_live(name, expected=None, resume_pid=None, restored_mode=None):
     require(str(Path(os.environ.get('HCOM_DIR', str(Path.home() / '.hcom'))).resolve()) == directory,
             'client HCOM directory mismatch')
     payload = {'hook_event_name': 'Stop', 'session_id': row['session_id'],
-               'transcript_path': row['transcript_path'], 'cwd': row['directory']}
+               'transcript_path': transcript, 'cwd': row['directory']}
     if client == 'claude' and restored_mode is not None:
         payload['permission_mode'] = restored_mode
     captured = capture(client, payload, registered_pid=pid)
