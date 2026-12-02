@@ -9,8 +9,8 @@
 	import { clock } from '#lib/board/clock.svelte.ts';
 	import { clientName, EFFORT_TEXT, isOpen, runLabel, runReason, timeFormat, workedText, type AutomationRun } from '#lib/board/automation.ts';
 	import { deleteTask, pauseTask, retryHandoff, stopTask, triggerTask } from '#lib/board/automation-actions.ts';
-	import { attemptText, controllerOf, eventLines, type EventTaskViewOf } from '#lib/board/event-task-view.ts';
-	import { attemptMark, CAUSE_TEXT, closingOf, eventRows, isEnded, repeatText, UNKNOWN_RETRY_WARNING, type RunHandoff } from '#lib/board/event-tasks.ts';
+	import { attemptText, controllerOf, eventHistory, eventLines, type EventTaskViewOf } from '#lib/board/event-task-view.ts';
+	import { attemptMark, CAUSE_TEXT, eventRows, isEnded, repeatText, UNKNOWN_RETRY_WARNING, type RunHandoff } from '#lib/board/event-tasks.ts';
 	import { proposerName, ROLE_LABELS, VERIFIED } from '#lib/board/task-proposals.ts';
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
 	import EventMark from './EventMark.svelte';
@@ -39,6 +39,7 @@
 	const ended = $derived(isEnded(phase));
 	const runningRun = $derived(view.runs.find(isOpen));
 	const handoffs = $derived(view.runs.filter((run): run is AutomationRun & { handoff: RunHandoff } => run.handoff !== undefined));
+	const history = $derived(eventHistory(view));
 	const lastAttempt = $derived(handoffs[0]);
 	const controller = $derived(controllerOf(view));
 	const testing = $derived(testDevice.view !== null);
@@ -97,9 +98,6 @@
 		if (run.handoff.status !== 'handed') return undefined;
 		return run.handoff.evidence?.sessionId ?? task.source?.proposer.sessionId ?? undefined;
 	}
-	/** A reusable task's attempt that was handed over and whose run is over: it waits again from there. */
-	const waitedAgain = (run: AutomationRun & { handoff: RunHandoff }) =>
-		settings.repeat && run.handoff.status === 'handed' && run.endedAt !== undefined && closingOf(settings, run.handoff, view.event.deadlineAt) === null;
 	const openAgent = (sessionId: string, event: MouseEvent) => {
 		event.preventDefault();
 		onopenagent(sessionId);
@@ -205,39 +203,41 @@
 	{#if handoffs.length === 0}
 		<p class="hint">還沒觸發過。</p>
 	{/if}
-	{#each handoffs as run (run.id)}
+	{#each history as entry (`${entry.run.id}-${entry.waiting}`)}
+		{@const run = entry.run}
 		{@const handoff = run.handoff}
 		{@const mark = attemptMark(handoff)}
 		{@const session = sessionOf(run)}
 		{@const live = run.status === 'running'}
-		{#if waitedAgain(run)}
+		{#if entry.waiting}
 			<section class="run idle" data-waited-again>
 				<div class="when"><b>{at.full(run.endedAt!)}</b></div>
 				<p>重新開始等待</p>
 			</section>
+		{:else}
+			<section class="run tone-{mark.tone}" data-run={run.id} data-handoff={handoff.status}>
+				<div class="when">
+					<b>{at.full(run.startedAt)}</b>
+					<EventMark {mark} state={handoff.status} />
+					{#if handoff.attempt > 1}<span class="chip">第 {handoff.attempt} 次</span>{/if}
+				</div>
+				<p>{CAUSE_TEXT[handoff.event.cause]}</p>
+				{#each handoff.event.details as detail, index (index)}
+					<p class="detail-line">{detail}</p>
+				{/each}
+				<p>{attemptText(view, handoff)}{handoff.reason ? `：${handoff.reason}` : ''}</p>
+				{#if settings.handoff === 'new-agent' && handoff.status === 'handed'}
+					<p class="agent-run">
+						{#if live}Agent {workedText(run, clock.now)}，上限 {task.limitMinutes} 分鐘{:else}Agent {runLabel(run).text.slice(2)}：{runReason(run)}{/if}
+					</p>
+				{/if}
+				{#if session}
+					<a class="agent-link" href={`?agent=${encodeURIComponent(session)}`} onclick={(event) => openAgent(session, event)}
+						>{settings.handoff === 'resume' ? '打開主控看對話' : live ? '打開 Agent 看即時畫面' : '打開 Agent 看對話'} ›</a
+					>
+				{/if}
+			</section>
 		{/if}
-		<section class="run tone-{mark.tone}" data-run={run.id} data-handoff={handoff.status}>
-			<div class="when">
-				<b>{at.full(run.startedAt)}</b>
-				<EventMark {mark} state={handoff.status} />
-				{#if handoff.attempt > 1}<span class="chip">第 {handoff.attempt} 次</span>{/if}
-			</div>
-			<p>{CAUSE_TEXT[handoff.event.cause]}</p>
-			{#each handoff.event.details as detail, index (index)}
-				<p class="detail-line">{detail}</p>
-			{/each}
-			<p>{attemptText(view, handoff)}{handoff.reason ? `：${handoff.reason}` : ''}</p>
-			{#if settings.handoff === 'new-agent' && handoff.status === 'handed'}
-				<p class="agent-run">
-					{#if live}Agent {workedText(run, clock.now)}，上限 {task.limitMinutes} 分鐘{:else}Agent {runLabel(run).text.slice(2)}：{runReason(run)}{/if}
-				</p>
-			{/if}
-			{#if session}
-				<a class="agent-link" href={`?agent=${encodeURIComponent(session)}`} onclick={(event) => openAgent(session, event)}
-					>{settings.handoff === 'resume' ? '打開主控看對話' : live ? '打開 Agent 看即時畫面' : '打開 Agent 看對話'} ›</a
-				>
-			{/if}
-		</section>
 	{/each}
 </div>
 
