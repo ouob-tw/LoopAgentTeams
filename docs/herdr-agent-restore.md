@@ -11,6 +11,7 @@ HCOM 管理的 Agent 透過 `hcom r NAME --go --run-here --dir CWD` 接回原身
 - Claude 採鉤子的 `permission_mode`；沒有時讀該會話最近一筆主對話使用者紀錄的 `permissionMode`。受限模式會明確停用 BYPASS，以免舊的 `--dangerously-skip-permissions` 優先於 `--permission-mode`。
 - Codex 只接受該會話 `session_meta` 驗證後的最新 `turn_context`，包含 `approval_policy`、`sandbox_policy` 與 `approvals_reviewer`。使用明確權限設定，避免之後修改全域預設而提高權限。工作區可寫模式必須有完整的可寫路徑、網路及暫存目錄設定；不支援或不完整的組合會停止。
 - Codex 尚無第一回合資料時，不宣稱已能保留權限。`UserPromptSubmit`、`Stop` 會刷新資料；`SessionStart` 也會嘗試，但不會從不存在的欄位推測模式。已有 BYPASS 啟動旗標、但最新紀錄已改成受限模式時，目前拒絕自動復原，因為 `hcom r` 不能安全移除舊旗標。
+- Codex 原啟動參數中的 `--sandbox`／`--ask-for-approval`（含短參數及等號寫法）與已確認模式相符時可正常保留；值衝突或缺少值時拒絕。`--approve-for-me` 只接受相符的工作區可寫、自動審查模式；不猜測舊版 `--full-auto` 的效果。
 - 切換權限後尚未產生紀錄或鉤子事件，最後紀錄可能仍是舊模式。安裝後及驗收時必須由另一人查看原生畫面的實際權限；參數測試不代表客戶端實際模式已通過。
 - 舊會話不會因安裝而自動變成 BYPASS。無法確認資料、程序歸屬或權限時拒絕復原。此時 Herdr 顯示工具錯誤，必須先補齊證據；工具不改用目前預設權限啟動。
 
@@ -38,6 +39,8 @@ HCOM_DIR=/absolute/hcom-directory uv run --no-project python scripts/lat-agent-r
 ```
 
 此命令驗證 HCOM 的 PID 啟動身分、原生程序、程序自己的 HCOM 身分、Herdr 窗格、資料夾與確切對話紀錄，再用該程序的 Herdr socket 登記。缺少 PID 身分或最新權限資料者會拒絕，不批次猜測。輸出的「已登記」只代表已送出附加資料，仍須讀取隔離 Herdr 保存的 `agent_resume` 確認確實接受，並獨立核對原生畫面的目前模式；Herdr 成功回覆本身不足以證明保存。
+
+Herdr 的原生程序偵測可能晚於 `SessionStart`。只有 `resume_not_accepted` 回覆會在確認原程序仍存在後重試，最多四次，間隔依序為 0.1、0.25、0.5 秒；其他錯誤立即停止。另一個來源已持有窗格也可能回覆同一錯誤，重試不會接管狀態，次數用完仍明確拒絕。
 
 ## 還原
 

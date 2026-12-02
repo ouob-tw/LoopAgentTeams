@@ -21,6 +21,10 @@ class Refuse(ValueError):
     pass
 
 
+class DetectionPending(Refuse):
+    pass
+
+
 MODES = {'default', 'manual', 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions'}
 DISABLE = '{"permissions":{"disableBypassPermissionsMode":"disable"}}'
 
@@ -118,19 +122,11 @@ def permission_args(client, mode, stored=()):
     require(isinstance(sandbox, dict), 'Codex sandbox policy unavailable')
     kind = sandbox.get('type')
     require(kind in {'read-only', 'workspace-write', 'danger-full-access'}, 'unsupported Codex sandbox policy')
-    if kind != 'danger-full-access' or approval != 'never':
-        require(not any(a in stored for a in ('--yolo', '--dangerously-bypass-approvals-and-sandbox', '--full-auto')),
-                'stored Codex bypass/auto flag conflicts with effective mode; cannot safely remove it')
     reviewer = mode.get('reviewer')
     require(reviewer in {'user', 'auto_review'}, 'Codex approvals reviewer unavailable')
     # Explicit profiles avoid ambient default_permissions overriding legacy sandbox_mode.
     profile = {'danger-full-access': ':danger-full-access', 'workspace-write': ':workspace', 'read-only': ':read-only'}[kind]
-    fixing = {'--yolo', '--dangerously-bypass-approvals-and-sandbox', '--full-auto', '--approve-for-me', '-s', '--sandbox', '-a', '--ask-for-approval'}
-    fixed = any(a in fixing or a.startswith(('--sandbox=', '--ask-for-approval=')) for a in stored)
-    require(not fixed or (kind == 'danger-full-access' and approval == 'never'
-                         and all(a not in stored for a in fixing - {'--yolo', '--dangerously-bypass-approvals-and-sandbox'})
-                         and not any(a.startswith(('--sandbox=', '--ask-for-approval=')) for a in stored)),
-            'stored Codex permission flags cannot be safely overridden')
+    validate_codex_flags(stored, kind, approval, reviewer)
     args = ['-c', f'approval_policy={json.dumps(approval)}', '-c', f'default_permissions={json.dumps(profile)}',
             '-c', f'sandbox_mode={json.dumps(kind)}', '-c', f'approvals_reviewer={json.dumps(reviewer)}']
     allowed = {'type'}
@@ -144,6 +140,35 @@ def permission_args(client, mode, stored=()):
             args += ['-c', f'sandbox_workspace_write.{name}={json.dumps(value)}']
     require(set(sandbox) <= allowed, 'unsupported Codex sandbox fields')
     return args
+
+
+def validate_codex_flags(stored, sandbox, approval, reviewer):
+    """HCOM retains these flags; accept matching values and refuse conflicting ones."""
+    expected = {'--sandbox': sandbox, '-s': sandbox, '--ask-for-approval': approval, '-a': approval}
+    args = iter(stored)
+    explicit = False
+    preset = False
+    for arg in args:
+        if arg == '--':
+            break
+        if arg in {'--yolo', '--dangerously-bypass-approvals-and-sandbox'}:
+            require(sandbox == 'danger-full-access' and approval == 'never', 'stored Codex bypass conflicts with effective mode')
+            preset = True
+        elif arg == '--approve-for-me':
+            require(sandbox == 'workspace-write' and approval == 'on-request' and reviewer == 'auto_review',
+                    'stored Codex automatic review conflicts with effective mode')
+            preset = True
+        elif arg == '--full-auto':
+            raise Refuse('unsupported stored Codex --full-auto permission preset')
+        else:
+            option = next((name for name in expected if arg == name or arg.startswith(name + '=')
+                           or (name.startswith('-') and not name.startswith('--') and arg.startswith(name))), None)
+            if option is None:
+                continue
+            value = next(args, None) if arg == option else arg[len(option):].removeprefix('=')
+            require(value == expected[option], f'stored Codex {option} conflicts with effective mode')
+            explicit = True
+    require(not (preset and explicit), 'stored Codex permission preset conflicts with explicit flags')
 
 
 def hcom_row(directory, name, allow_reaped=False, shutdown_end=False, shutdown_batch=None):
@@ -185,6 +210,20 @@ def ancestor(client):
 
 
 def report(record):
+    # Herdr's native process detector may lag SessionStart. Re-report only this
+    # refusal, with fresh sequences and no state ownership. A conflicting owner
+    # returns the same code, so exhaustion must remain a visible refusal.
+    for attempt in range(4):
+        try:
+            return report_once(record)
+        except DetectionPending:
+            if attempt == 3:
+                raise
+            require(identity(record['pid']) == record['pid_identity'], 'client exited while awaiting Herdr detection')
+            time.sleep((0.1, 0.25, 0.5)[attempt])
+
+
+def report_once(record):
     request = {'id': f'lat-restore-{time.time_ns()}', 'method': 'pane.report_agent_session', 'params': {
         'pane_id': os.environ['HERDR_PANE_ID'], 'source': 'lat:restore', 'agent': record['client'],
         'seq': time.time_ns(), 'resume_argv': ['lat-agent-restore', 'resume', record['client'], record['session']]}}
@@ -203,6 +242,8 @@ def report(record):
             data += chunk
             require(len(data) < 65536, 'oversize Herdr reply')
     reply = json.loads(data)
+    if isinstance(reply.get('error'), dict) and reply['error'].get('code') == 'resume_not_accepted':
+        raise DetectionPending('Herdr has not accepted native process ownership for resume_argv')
     require('error' not in reply, f"Herdr rejected restore report: {reply.get('error')}")
     return {'pid': server_pid, 'identity': server_identity}
 

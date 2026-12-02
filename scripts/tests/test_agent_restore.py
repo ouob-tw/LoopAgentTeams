@@ -71,6 +71,50 @@ class RestoreTests(unittest.TestCase):
             with self.subTest(stored=stored), self.assertRaises(restore.Refuse):
                 restore.permission_args('codex', restricted, stored)
 
+    def test_codex_compatible_explicit_permission_flags_are_preserved(self):
+        mode = self.codex_mode('read-only')
+        mode['approval'] = 'on-request'
+        for stored in [
+            ['--sandbox', 'read-only', '--ask-for-approval', 'on-request'],
+            ['--sandbox=read-only', '--ask-for-approval=on-request'],
+            ['-s', 'read-only', '-a', 'on-request'],
+            ['-s=read-only', '-a=on-request'],
+            ['-sread-only', '-aon-request'],
+        ]:
+            with self.subTest(stored=stored):
+                self.assertEqual(restore.permission_args('codex', mode, stored), restore.permission_args('codex', mode))
+
+    def test_codex_conflicting_or_missing_explicit_values_are_refused(self):
+        mode = self.codex_mode('read-only')
+        mode['approval'] = 'on-request'
+        for stored in [['--sandbox', 'danger-full-access'], ['--ask-for-approval=never'],
+                       ['-sworkspace-write'], ['-a=never'], ['--sandbox'], ['-a'],
+                       ['--sandbox', 'read-only', '--yolo']]:
+            with self.subTest(stored=stored), self.assertRaises(restore.Refuse):
+                restore.permission_args('codex', mode, stored)
+
+    def test_codex_hcom_resume_accepts_matching_saved_restrictions(self):
+        _, record = self.record()
+        record['client'] = 'codex'
+        mode = self.codex_mode('read-only')
+        mode['approval'] = 'on-request'
+        record['mode'] = record['transcript_mode'] = mode
+        record['hcom'] = {'directory': str(self.directory), 'name': 'test', 'created_at': 1,
+                          'launch_args': ['--sandbox', 'read-only', '--ask-for-approval', 'on-request']}
+        self.transcript.write_text('\n'.join(json.dumps(item) for item in [
+            {'type': 'session_meta', 'payload': {'id': 'session'}},
+            {'type': 'turn_context', 'payload': {'approval_policy': mode['approval'], 'sandbox_policy': mode['sandbox'], 'approvals_reviewer': mode['reviewer']}}
+        ]) + '\n')
+        restore.write_record(self.state / f"{restore.key('codex', 'session')}.json", record)
+        row = {'session_id': 'session', 'tool': 'codex', 'directory': str(self.directory),
+               'created_at': 1, 'launch_args': json.dumps(record['hcom']['launch_args']), 'pid': 123}
+        with mock.patch.object(restore, 'hcom_row', return_value=row), mock.patch.object(restore, 'identity', return_value=None), mock.patch.object(restore.subprocess, 'run') as run:
+            run.return_value.returncode = 0
+            restore.resume('codex', 'session')
+        self.assertEqual(run.call_args.args[0][:7], ['hcom', 'r', 'test', '--go', '--run-here', '--dir', str(self.directory)])
+        self.assertIn('sandbox_mode="read-only"', run.call_args.args[0])
+        self.assertIn('approval_policy="on-request"', run.call_args.args[0])
+
     def test_transcript_requires_exact_session_and_latest_mode(self):
         self.transcript.write_text('\n'.join(json.dumps(v) for v in [
             {'type': 'session_meta', 'payload': {'id': 'session'}},
@@ -140,6 +184,47 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(report['params']['source'], 'lat:restore')
         self.assertNotIn('state', report['params'])
         self.assertEqual(report['params']['resume_argv'], ['lat-agent-restore', 'resume', 'claude', 'session'])
+
+    def test_report_retries_only_pending_detection_with_live_original_process(self):
+        _, record = self.record()
+        server = {'pid': 456, 'identity': 'server'}
+        with mock.patch.object(restore, 'report_once', side_effect=[restore.DetectionPending('pending'), server]) as report, mock.patch.object(restore, 'identity', return_value=record['pid_identity']), mock.patch.object(restore.time, 'sleep') as pause:
+            self.assertEqual(restore.report(record), server)
+        self.assertEqual(report.call_count, 2)
+        pause.assert_called_once_with(0.1)
+        with mock.patch.object(restore, 'report_once', side_effect=restore.Refuse('different failure')) as report, mock.patch.object(restore.time, 'sleep') as pause:
+            with self.assertRaises(restore.Refuse):
+                restore.report(record)
+        self.assertEqual(report.call_count, 1)
+        pause.assert_not_called()
+
+    def test_pending_detection_is_bounded_and_stops_if_process_exits(self):
+        _, record = self.record()
+        with mock.patch.object(restore, 'report_once', side_effect=restore.DetectionPending('pending')) as report, mock.patch.object(restore, 'identity', return_value=record['pid_identity']), mock.patch.object(restore.time, 'sleep') as pause:
+            with self.assertRaises(restore.DetectionPending):
+                restore.report(record)
+        self.assertEqual(report.call_count, 4)
+        self.assertEqual([call.args[0] for call in pause.call_args_list], [0.1, 0.25, 0.5])
+        with mock.patch.object(restore, 'report_once', side_effect=restore.DetectionPending('pending')) as report, mock.patch.object(restore, 'identity', return_value=None), mock.patch.object(restore.time, 'sleep') as pause:
+            with self.assertRaisesRegex(restore.Refuse, 'client exited'):
+                restore.report(record)
+        self.assertEqual(report.call_count, 1)
+        pause.assert_not_called()
+
+    def test_only_resume_not_accepted_reply_is_retryable(self):
+        _, record = self.record()
+        reply = mock.MagicMock()
+        import struct
+        reply.getsockopt.return_value = struct.pack('3i', 456, os.getuid(), 0)
+        reply.recv.return_value = b'{"error":{"code":"resume_not_accepted"}}\n'
+        with mock.patch.dict(os.environ, {'HERDR_SOCKET_PATH': '/isolated/socket'}), mock.patch.object(restore.socket, 'socket') as sock, mock.patch.object(restore, 'identity', return_value='server'):
+            sock.return_value.__enter__.return_value = reply
+            with self.assertRaises(restore.DetectionPending):
+                restore.report_once(record)
+            reply.recv.return_value = b'{"error":{"code":"pane_not_found"}}\n'
+            with self.assertRaises(restore.Refuse) as error:
+                restore.report_once(record)
+            self.assertNotIsInstance(error.exception, restore.DetectionPending)
 
     def test_insecure_metadata_is_refused(self):
         path, _ = self.record()
