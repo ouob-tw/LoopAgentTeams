@@ -12,7 +12,8 @@
 // --label <label>` adds a tab `<w>:t-new<n>` with that label and one pane `<w>:p-new<n>` in that
 // workspace, and fails, as Herdr does, for a workspace it does not list; `workspace close <w>` takes the workspace and its tabs, panes and agents out, and fails
 // for one it does not list; `pane split <pane>` adds a pane
-// `<pane>-split` in that pane's tab and workspace, and fails for a pane it does not list. `reconnect: { <pane>: <agent> }` has an
+// `<pane>-split` in that pane's tab and workspace, with a waiting `bash -l` as its process when the plan
+// has `processes` (unless `splitBusy` gives other foreground processes), and fails for a pane it does not list. `reconnect: { <pane>: <agent> }` has an
 // `agent prompt` to that pane add the agent to the fake hcom's list (<dir>/hcom-added.json), the way
 // typing `hcom start --as` brings one back.
 // `screens: { <pane>: [<text>, ...] }` is what `pane read <pane>` prints, the entry `screenAt[<pane>]`
@@ -30,7 +31,14 @@
 // `pane.process_info` answer, as Herdr prints them; a pane not in it fails. `exitOnPrompt: { <pane>: true }`
 // has `agent prompt <pane> /exit` end the client: its agent leaves the list and only its shell is left,
 // or what the value gives instead of `true`: `{ foreground: [...] }`, processes left in the foreground.
+// `exitOnPrompt: { <pane>: { foreground, ends: <pid> } }` also ends that process (one the test started)
+// and keeps the agent in `agent list`, as `working`, until its pane closes: Herdr 0.9.5 goes on
+// listing an ended client for seconds (seen with a disposable agent).
+// `onClose: { <pane>: [agent, ...] }` lists these agents once that pane is closed, as when someone
+// resumes a session by hand at that moment.
 // `slowMs: { <command>: ms }` makes a command wait that long before it answers.
+// Every call is also logged, as `['herdr', ...args]` in the order they come, with the fake hcom's,
+// to <dir>/external-calls.jsonl.
 // `failSeries: { <command>: [...] }` gives that command's next calls in turn: an entry `{ exit, stderr }`
 // acts out a failure, null answers as usual; once the series is used up, `fail` applies again.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -50,6 +58,8 @@ export function closePanes(/** @type {any} */ plan, /** @type {string[]} */ ids)
 	const closed = (plan.panes ?? []).filter((/** @type {any} */ pane) => ids.includes(pane.pane_id));
 	plan.panes = (plan.panes ?? []).filter((/** @type {any} */ pane) => !ids.includes(pane.pane_id));
 	plan.agents = (plan.agents ?? []).filter((/** @type {any} */ agent) => !ids.includes(agent.pane_id));
+	// A closed pane has no processes to tell: `pane.process_info` answers that it is not found.
+	for (const id of ids) if (plan.processes) delete plan.processes[id];
 	const emptied = (/** @type {string} */ field) =>
 		closed.map((/** @type {any} */ pane) => pane[field]).filter((/** @type {any} */ id) => id && !plan.panes.some((/** @type {any} */ pane) => pane[field] === id));
 	const tabs = emptied('tab_id');
@@ -63,6 +73,7 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 	const command = args.slice(0, 2).join(' ');
 	const listing = ['agent list', 'workspace list', 'tab list', 'pane read', 'pane get'].includes(command);
 	appendFileSync(join(dir, transport === 'socket' ? 'herdr-socket-calls.jsonl' : listing ? 'herdr-list-calls.jsonl' : 'herdr-calls.jsonl'), JSON.stringify(args) + '\n');
+	appendFileSync(join(dir, 'external-calls.jsonl'), JSON.stringify(['herdr', ...args]) + '\n');
 	const planFile = join(dir, 'herdr.json');
 	const plan = existsSync(planFile) ? JSON.parse(readFileSync(planFile, 'utf8')) : {};
 
@@ -96,6 +107,7 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		stdout += JSON.stringify({ id: 'cli:workspace:create', result: { workspace, tab: { tab_id: `${id}:t1` }, root_pane: { pane_id: `${id}:p1` } } });
 	} else if (command === 'pane close') {
 		closePanes(plan, [args[2]]);
+		plan.agents = [...(plan.agents ?? []), ...(plan.onClose?.[args[2]] ?? [])];
 		write(planFile, JSON.stringify(plan));
 		stdout += JSON.stringify({ id: 'cli:pane:close', result: { type: 'ok' } });
 	} else if (command === 'pane split') {
@@ -103,6 +115,10 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		if (from) {
 			const pane = { ...from, pane_id: `${from.pane_id}-split` };
 			plan.panes = [...plan.panes, pane];
+			if (plan.processes) {
+				const foreground = plan.splitBusy ?? [{ pid: 1, name: 'bash', argv: ['bash', '-l'] }];
+				plan.processes[pane.pane_id] = { pane_id: pane.pane_id, shell_pid: 1, foreground_process_group_id: foreground[0].pid, foreground_processes: foreground };
+			}
 			write(planFile, JSON.stringify(plan));
 			stdout += JSON.stringify({ id: 'cli:pane:split', result: { pane, type: 'pane_info' } });
 		} else {
@@ -224,7 +240,11 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 	} else if (command === 'agent prompt' || command === 'agent send-keys') {
 		if (command === 'agent prompt' && args[3] === '/exit' && plan.exitOnPrompt?.[args[2]]) {
 			const info = plan.processes[args[2]];
-			plan.agents = plan.agents.filter((/** @type {any} */ agent) => agent.pane_id !== args[2]);
+			const ends = plan.exitOnPrompt[args[2]].ends;
+			if (ends) process.kill(ends, 'SIGTERM');
+			plan.agents = ends
+				? plan.agents.map((/** @type {any} */ agent) => (agent.pane_id === args[2] ? { ...agent, agent_status: 'working' } : agent))
+				: plan.agents.filter((/** @type {any} */ agent) => agent.pane_id !== args[2]);
 			const left = plan.exitOnPrompt[args[2]].foreground ?? [{ pid: info.shell_pid, name: 'bash', argv: ['bash'] }];
 			plan.processes[args[2]] = { ...info, foreground_process_group_id: left[0].pid, foreground_processes: left };
 			write(planFile, JSON.stringify(plan));

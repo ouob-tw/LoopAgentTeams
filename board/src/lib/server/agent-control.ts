@@ -19,10 +19,10 @@ import {
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import type { Agent } from '../board/types.ts';
 import type { Board } from './board.ts';
+import { afterStop, ONE_AGENT_NAME } from './client-exit.ts';
 import { isOwnPane } from './config.ts';
 import { eventRecordNow, eventWaitNow, eventWaitRead } from './event-wait.ts';
-import type { ExternalResult } from './external.ts';
-import { killAgent, listAgents, stopAgent } from './hcom.ts';
+import { killAgent, listAgents, stopAgent, type HcomAgent } from './hcom.ts';
 import { countKeys, type KeyCounts, type KeyInput, type KeyResult, type KeysResponse } from '../board/screen.ts';
 import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgents, paneExists, paneProcess, sendPaneInput, type HerdrAct } from './herdr.ts';
 import { recover, readScreenSoon } from './screen.ts';
@@ -30,21 +30,21 @@ import { clearOrdinaryPause, clearPause, isConnected, linkedAgain, pausing, read
 import { judgeHooks, relinkable } from './process-hooks.ts';
 import { inject, queued, typedText } from './send.ts';
 import { appendSent } from './sent-log.ts';
+import { closeOpened, endUntracked, findUntracked, noTrackedPid, pidLook, type Act, type BeforeClose } from './untracked-stop.ts';
 
 export const AGENT_GONE_REASON = '這個 Agent 已不在 Herdr 的清單上，沒有執行。';
 
 /** Why a controller still running with a 事件等待 record is not paused. */
 const EVENT_WAIT_PAUSE_REASON = '它有等待中的事件任務，暫停會蓋掉等待紀錄，沒有暫停通訊。';
 
+/** Closing, as the reasons of ending one hcom has no PID for name it. */
+const CLOSE_ACT: Act = { name: '關閉', again: '再關閉一次', onceEnded: '，裡面沒有別的程式才把它關掉，有就留著' };
+
 /** How many times, and how far apart, the board looks for a closed agent's pane to be gone. */
 const CLOSE_CHECKS = 5;
 const CLOSE_CHECK_MS = 400;
 /** How far apart the board reads hcom's list while it waits for a resumed link. */
 const UNPAUSE_CHECK_MS = 1_000;
-
-/** An HCOM name as one agent's: `hcom kill` and `hcom stop` read `all` and `tag:…` as many, and a
- *  resume types the name into a command line. */
-export const ONE_AGENT_NAME = /^(?!all$)[\w-]+$/;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -229,13 +229,13 @@ export async function sendKeysToAgent(board: Board, agentId: string, inputs: Key
 
 /** The pane `hcom kill` would close for this name, as hcom's list read now has it, or why it is
  *  not closed. hcom's pane may not be the one Herdr lists the agent in. */
-async function hcomTarget(board: Board, name: string, pane: string): Promise<{ pane: string } | { reason: string }> {
+async function hcomTarget(board: Board, name: string, pane: string): Promise<{ pane: string; agent: HcomAgent } | { reason: string }> {
 	const list = await listAgents(board.config);
 	if (!list.ok) return { reason: `讀不到 hcom 的 Agent 清單，無法確認 hcom kill 會關哪個窗格，沒有關閉：${list.reason}` };
 	const target = list.agents.find((candidate) => candidate.name === name);
 	if (!target) return { reason: `hcom 的 Agent 清單裡已經沒有 @${name}，沒有關閉。` };
 	if (isOwnPane(board.config, target.pane)) return { reason: AGENT_OWN_PANE_REASON };
-	return { pane: target.pane ?? pane };
+	return { pane: target.pane ?? pane, agent: target };
 }
 
 /**
@@ -243,8 +243,13 @@ async function hcomTarget(board: Board, name: string, pane: string): Promise<{ p
  * not. Refused for the pane the board itself runs in, Herdr's or hcom's, and while hcom cannot
  * tell which applies. When the pane is its workspace's last, a CMD tab is opened there first, so
  * the workspace stays (`keepWorkspaceOpen`); hcom's list is read again after that, right before
- * the kill. Done only once its pane is gone; the list is read again then, so it leaves the tab at
- * once. Queued like a send, and with every other close that may take a workspace's last pane.
+ * the kill. One hcom has no PID for is ended by the board instead (`untracked-stop.ts`). When hcom's
+ * record has no PID for it, every check that can refuse is made before the tab is opened, and a
+ * refusal while the record still has none opens nothing; only `hcom kill`'s own refusal ends it, its
+ * checks made again. One taken off hcom by such an ending that did not finish needs no kill: its tab
+ * is opened only once its client has ended, right before its pane is closed. Done only once its
+ * pane is gone; the list is read again then, so it leaves the tab at once. Queued like a send, and
+ * with every other close that may take a workspace's last pane.
  */
 export function closeAgent(board: Board, agentId: string) {
 	return queued(agentId, () =>
@@ -262,19 +267,53 @@ export function closeAgent(board: Board, agentId: string) {
 				// The pane that will close: hcom's for a linked one.
 				const closing = name !== null ? await hcomTarget(board, name, pane) : { pane };
 				if ('reason' in closing) return { route: null, reason: closing.reason };
-				const kept = await keepWorkspaceOpen(board.config, closing.pane, agent.folder);
+				if ('agent' in closing && (await pidLook(board, agentId, closing.agent)) === 'none') {
+					const early = await findUntracked(board, { id: agentId, client: agent.client }, closing.agent, CLOSE_ACT);
+					const why = 'refuse' in early ? early.refuse : early.pane !== pane ? paneChanged(pane, early.pane) : null;
+					if (why && (await pidLook(board, agentId, closing.agent)) === 'none') return { route: null, reason: why };
+				}
+				const unended = name === null && readPauses(board.config.pausedDir).get(agentId)?.untracked === true;
+				const kept = unended ? { opened: false } : await keepWorkspaceOpen(board.config, closing.pane, agent.folder);
 				if ('reason' in kept) return { route: null, reason: `${kept.reason}，沒有關閉，以免工作區跟著關掉。` };
 				// A failure after the CMD tab was opened leaves it there: say so.
-				const cmdTabNote = kept.opened ? '（已先開好 CMD 分頁，它會留在工作區裡）' : '';
+				let cmdTabNote = kept.opened ? '（已先開好 CMD 分頁，它會留在工作區裡）' : '';
 				let route: AgentAction['route'];
+				/** End one hcom has no PID for, and close its pane (`listed` null: off hcom's list already);
+				 *  null once done. Refused with nothing done, the tab opened for its close goes too. */
+				const endHere = async (listed: HcomAgent | null, beforeClose?: BeforeClose): Promise<{ route: AgentAction['route']; reason: string } | null> => {
+					const refused = async (why: string) => {
+						const tookBack = kept.pane ? await closeOpened(board, kept.pane) : !kept.opened;
+						return { route: null, reason: why + (tookBack ? '' : cmdTabNote) };
+					};
+					const found = await findUntracked(board, { id: agentId, client: agent.client }, listed, CLOSE_ACT);
+					if ('refuse' in found) return refused(found.refuse);
+					if (found.pane !== pane) return refused(paneChanged(pane, found.pane));
+					const ended = await endUntracked(board, found, listed?.name ?? null, CLOSE_ACT, CLOSE_ACT, beforeClose);
+					if (ended.ended) return null;
+					return ended.untouched ? refused(ended.reason) : { route: listed ? 'hcom' : 'herdr', reason: ended.reason + cmdTabNote };
+				};
 				if (name !== null) {
 					route = 'hcom';
 					const target = await hcomTarget(board, name, pane);
 					if ('reason' in target) return { route: null, reason: target.reason + cmdTabNote };
 					if (target.pane !== closing.pane) return { route: null, reason: `hcom 給 @${name} 的窗格在確認期間變了，沒有關閉。${cmdTabNote}` };
 					const run = await killAgent(board.config, name);
-					if (run.timedOut) return { route, reason: `hcom kill ${run.failure}，結果不明；請到 Herdr 查看。${cmdTabNote}` };
-					if (run.failure) return { route, reason: `hcom kill 失敗：${run.failure}${cmdTabNote}` };
+					if (noTrackedPid(run, target.agent)) {
+						const failed = await endHere(target.agent);
+						if (failed) return failed;
+					} else if (run.timedOut) return { route, reason: `hcom kill ${run.failure}，結果不明；請到 Herdr 查看。${cmdTabNote}` };
+					else if (run.failure) return { route, reason: `hcom kill 失敗：${run.failure}${cmdTabNote}` };
+				} else if (unended) {
+					// Taken off hcom by an ending that did not finish: the same checks again, and the CMD
+					// tab only once the client has ended, right before its pane is closed.
+					route = 'herdr';
+					const failed = await endHere(null, async () => {
+						const opened = await keepWorkspaceOpen(board.config, pane, agent.folder);
+						if ('reason' in opened) return opened.reason;
+						if (opened.opened) cmdTabNote = '（已先開好 CMD 分頁，它會留在工作區裡）';
+						return null;
+					});
+					if (failed) return failed;
 				} else {
 					route = 'herdr';
 					const act = await closePane(board.config, pane);
@@ -293,6 +332,9 @@ export function closeAgent(board: Board, agentId: string) {
 		})
 	);
 }
+
+/** Why a close of one hcom has no PID for stops when Herdr has it in another pane than it was asked for. */
+const paneChanged = (asked: string, found: string) => `查到的窗格剛剛變了（${asked}、${found}），沒有關閉；先不要結束或關閉任何窗格，重新整理後${CLOSE_ACT.again}。`;
 
 /** True once Herdr no longer has the pane; otherwise why that is not known. */
 async function paneGone(board: Board, pane: string): Promise<true | string> {
@@ -314,25 +356,6 @@ async function paneGone(board: Board, pane: string): Promise<true | string> {
 export function reconnectText(client: string, name: string): string {
 	const command = `hcom start --as ${name}`;
 	return client === 'claude' ? `!${command}` : `Run this shell command exactly and do nothing else: ${command}`;
-}
-
-/** What hcom's list says after `hcom stop`: off its link, still on it, or why that is not known. A
- *  stop that failed outright leaves it as it was; one that answered or ran out of time is given a
- *  few reads to show. */
-async function afterStop(board: Board, sessionId: string, stop: ExternalResult): Promise<'stopped' | 'linked' | { reason: string }> {
-	let seen: 'linked' | { reason: string } = { reason: '' };
-	for (let check = 0; check < CLOSE_CHECKS; check++) {
-		if (check) await sleep(CLOSE_CHECK_MS);
-		const list = await listAgents(board.config);
-		if (!list.ok) {
-			if (seen !== 'linked') seen = { reason: list.reason };
-			continue;
-		}
-		if (!linkedAgain(list.agents, sessionId)) return 'stopped';
-		if (stop.failure && !stop.timedOut) return 'linked';
-		seen = 'linked';
-	}
-	return seen;
 }
 
 /**

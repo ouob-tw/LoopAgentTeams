@@ -8,13 +8,12 @@
 // user chose that, #740: Herdr's own restore leaves it out), and its screen is read afterwards to
 // see that it did. A Codex session keeps its mode; one changed with `/permissions` since its last
 // turn cannot be seen. Only by the user's press, one agent at a time, queued like a send.
-import { readFileSync } from 'node:fs';
-import { open } from 'node:fs/promises';
-import { CLAUDE_MODE_LABEL, codexMode, inputBoxEmpty, permissionFixedBy, readClaudeScreen } from '../board/permissions.ts';
+import { CLAUDE_MODE_LABEL, codexMode, permissionFixedBy, readClaudeScreen } from '../board/permissions.ts';
 import { AGENT_OWN_PANE_RELINK_REASON, type AgentAction } from '../board/agent-actions.ts';
 import type { Agent } from '../board/types.ts';
-import { attempt, ONE_AGENT_NAME } from './agent-control.ts';
+import { attempt } from './agent-control.ts';
 import type { Board } from './board.ts';
+import { EXIT_WAIT_MS, ONE_AGENT_NAME, POLL_MS, whyBusy, whyClaudeNotAtInput, whyNotEmpty } from './client-exit.ts';
 import { isOwnPane } from './config.ts';
 import { readLaunchArgs, readTranscript } from './helper.ts';
 import { hasHoldTerminal, listAgents, resumeAgent, stopAgent, storedLaunchArgs } from './hcom.ts';
@@ -24,61 +23,7 @@ import { bypassArgs, codexKeepArgs } from './permission.ts';
 import { isClient, isIdleShell, judgeHooks, relinkable, relinking } from './process-hooks.ts';
 import { queued } from './send.ts';
 
-const EXIT_WAIT_MS = 15_000;
-const POLL_MS = 500;
-/** How much of a session log is read at a time, from its end, for its last finished turn. */
-const LOG_CHUNK = 4 * 1024 * 1024;
-
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/**
- * How many background subagents the last finished turn of a Claude session log left running. Herdr
- * shows such an agent as done. Claude writes `pendingBackgroundAgentCount` on the `turn_duration`
- * line while there are any and leaves it out otherwise (Claude Code 2.1.x); a subagent ending starts
- * a turn of its own, so the last line is the state now, unless it is older than this process
- * (`since`, board clock milliseconds): subagents do not outlive the process that ran them.
- */
-export async function pendingBackgroundAgents(path: string, since: number): Promise<number> {
-	const file = await open(path, 'r');
-	try {
-		let end = (await file.stat()).size;
-		let tail = '';
-		while (end > 0) {
-			const start = Math.max(0, end - LOG_CHUNK);
-			const { buffer } = await file.read(Buffer.alloc(end - start), 0, end - start, start);
-			tail = buffer.toString('utf8') + tail;
-			end = start;
-			const lines = tail.split('\n');
-			// The first line may start mid-way through a character or a record until the start is reached.
-			for (let at = lines.length - 1; at >= (end > 0 ? 1 : 0); at--) {
-				if (!lines[at].includes('"turn_duration"')) continue;
-				let record: { subtype?: unknown; timestamp?: unknown; pendingBackgroundAgentCount?: unknown };
-				try {
-					record = JSON.parse(lines[at]);
-				} catch {
-					continue;
-				}
-				if (record.subtype !== 'turn_duration') continue;
-				if (typeof record.timestamp === 'string' && Date.parse(record.timestamp) < since) return 0;
-				return typeof record.pendingBackgroundAgentCount === 'number' ? record.pendingBackgroundAgentCount : 0;
-			}
-			tail = lines[0];
-		}
-		return 0;
-	} finally {
-		await file.close();
-	}
-}
-
-/** When this process started, board clock milliseconds, from /proc (starttime is in ticks of 1/100 s
- *  since boot on Linux). Throws when that cannot be read. */
-function startedAt(pid: number): number {
-	const stat = readFileSync(`/proc/${pid}/stat`, 'latin1');
-	const ticks = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
-	const boot = Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'latin1'))?.[1]);
-	if (!Number.isFinite(ticks) || !Number.isFinite(boot)) throw new Error('/proc 的格式不是預期的');
-	return (boot + ticks / 100) * 1000;
-}
 
 /** The arguments that give the mode the restart starts in, given the arguments hcom holds after the
  *  stop; or why a restart with those would not start in it. */
@@ -87,18 +32,8 @@ type KeepMode = (stored: string[]) => string[] | { refuse: string };
 /** What brings a Claude session back in bypass permissions. Refuses while background subagents run,
  *  or while its screen cannot be read or has a dialog open, which `/exit` could answer. */
 async function claudeBypass(board: Board, agent: Agent, read: { path: string }, info: PaneProcess): Promise<KeepMode | { refuse: string }> {
-	let pending: number;
-	try {
-		const client = info.foreground.find((running) => isClient(running.argv, 'claude'))!;
-		pending = await pendingBackgroundAgents(read.path, startedAt(client.pid));
-	} catch (error) {
-		return { refuse: `讀不到它的對話紀錄，不知道有沒有背景 subagent 在跑，沒有重新啟動：${(error as Error).message}` };
-	}
-	if (pending > 0) return { refuse: `它還有 ${pending} 個背景 subagent 在跑，沒有重新啟動；等它們跑完再按。` };
-	const screen = await readScreen(board.config, agent.herdr.pane, 'detection');
-	if ('reason' in screen) return { refuse: `${screen.reason}，不知道它是不是停在輸入框，沒有重新啟動。` };
-	const shown = readClaudeScreen(screen.text);
-	if (shown.mode === null) return { refuse: `讀不出它的畫面是不是停在輸入框（可能開著對話框，/exit 會答到它），沒有重新啟動：${shown.reason.replace(/，沒有按鍵$/, '')}。` };
+	const why = await whyClaudeNotAtInput(board, agent.herdr.pane, read.path, () => info.foreground.find((running) => isClient(running.argv, 'claude'))!.pid, '重新啟動');
+	if (why) return { refuse: why };
 	return bypassArgs;
 }
 
@@ -115,24 +50,6 @@ function codexKeep(board: Board, permission: unknown, info: PaneProcess): KeepMo
 		const fixedBy = mode === 'full-access' ? null : permissionFixedBy(stored);
 		return fixedBy ? { refuse: `hcom 記著它舊的啟動參數 ${fixedBy}，重新啟動會蓋過它現在的權限模式，沒有重新啟動。` } : [...profile, ...codexKeepArgs(known, stored, board.config.hcomDir)];
 	};
-}
-
-/** Why Herdr's list read now does not have it stopped; null when it does. */
-async function whyBusy(board: Board, sessionId: string, pane: string): Promise<string | null> {
-	const herdr = await listHerdrAgents(board.config);
-	if (!herdr.ok) return `${herdr.reason}，不知道它在不在工作`;
-	const status = herdr.agents.find((candidate) => candidate.sessionId === sessionId && candidate.pane === pane)?.status;
-	if (status === 'working') return '它正在工作';
-	if (status === 'blocked') return '它停在需要核准的確認畫面';
-	return status === 'idle' || status === 'done' ? null : 'Herdr 說不出它現在的狀態，不確定它有沒有在工作';
-}
-
-/** Why `/exit` must not be typed now: `herdr agent prompt` would submit a draft with it. Null when
- *  the input box is seen to be empty. */
-async function whyNotEmpty(board: Board, client: string, pane: string): Promise<string | null> {
-	const screen = await readScreen(board.config, pane, 'detection');
-	if ('reason' in screen) return `${screen.reason}，不知道它的輸入框是不是空的`;
-	return inputBoxEmpty(client, screen.text) ? null : '它的輸入框裡有還沒送出的文字，或讀不出輸入框是不是空的；這些字不能被送出去';
 }
 
 /** Why it may not be restarted now, or what the restart needs. */

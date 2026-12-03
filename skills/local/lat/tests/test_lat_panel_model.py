@@ -1,6 +1,7 @@
-"""`board transcript` current settings, usage and permission mode, and `board launch-args`: what
-the LAT board shows as a controller's model and effort, its context use, quota and prompt cache,
-its permission mode, and whether a Codex controller was started with a fixed model.
+"""`board transcript` current settings, usage and permission mode, `board launch-args` and
+`board tracked-pid`: what the LAT board shows as a controller's model and effort, its context use,
+quota and prompt cache, its permission mode, whether a Codex controller was started with a fixed
+model, and whether hcom has a PID for an agent.
 
 Records keep the shapes of real Claude session and Codex rollout lines, cut down to the fields
 these commands read.
@@ -357,6 +358,103 @@ class LaunchArgsTests(ModelTestCase):
             connection.execute("insert into instances values ('dova', ?, '[\"--oss\"]')", (CODEX_SESSION,))
         connection.close()
         self.assertEqual(self.board("launch-args", "--session-id", CODEX_SESSION)["args"], ["--oss"])
+
+
+class TrackedPidTests(ModelTestCase):
+    """The rows are in the form recorded from hcom 0.7.31 (name without its tag, session, pid,
+    launch_args, launch_context): only these columns' values were recorded, not hcom's whole table,
+    so these tests cannot notice a newer hcom that changed what the column means."""
+
+    COLUMNS = ("name", "session_id", "pid", "launch_args", "launch_context")
+    # `hcom start --as` registered it again: no PID, and empty launch arguments and context.
+    STARTED_AS = ("hula", CLAUDE_SESSION, None, "", "")
+    # Started by hcom: its PID, arguments and context.
+    LAUNCHED = ("hula", CLAUDE_SESSION, 54450, '["--effort","medium"]', '{"pane_id":"w1:p2"}')
+
+    def database(self, rows, *, columns=COLUMNS):
+        path = self.root / "hcom/hcom.db"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.unlink(missing_ok=True)
+        with sqlite3.connect(path) as connection:
+            connection.execute(f"create table instances ({', '.join(columns)})")
+            connection.executemany(
+                f"insert into instances values ({', '.join('?' for _ in columns)})", rows)
+        connection.close()
+        return path
+
+    def look(self, *names, code=0):
+        names = names or ("lat-hula", "hula")
+        args = [arg for name in names for arg in ("--name", name)]
+        return self.board("tracked-pid", "--session-id", CLAUDE_SESSION, *args, code=code)
+
+    def test_no_pid_after_start_as_and_a_pid_after_a_launch(self):
+        self.database([self.STARTED_AS, ("seru", "other-session", 81003, "[]", "{}")])
+        self.assertEqual(self.look(), {"status": "ok", "pid": "none"})
+        self.database([self.LAUNCHED])
+        self.assertEqual(self.look(), {"status": "ok", "pid": "set"})
+
+    def test_the_pid_itself_is_never_printed(self):
+        self.database([self.LAUNCHED])
+        result = subprocess.run(
+            [sys.executable, str(MODULE), "board", "tracked-pid", "--session-id", CLAUDE_SESSION, "--name", "hula"],
+            text=True, capture_output=True, env=self.env,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("54450", result.stdout + result.stderr)
+
+    def test_the_database_is_only_read(self):
+        path = self.database([self.STARTED_AS])
+        before = path.read_bytes()
+        os.chmod(path, 0o444)
+        self.assertEqual(self.look()["pid"], "none")
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse((path.parent / "hcom.db-journal").exists())
+
+    def test_anything_else_is_unknown_with_a_reason(self):
+        cases = {
+            "no database": None,
+            "no row for the session": [("hula", "other-session", None, "", "")],
+            "two rows for the session": [self.STARTED_AS, ("hula", CLAUDE_SESSION, 54450, "", "")],
+            "another name": [("seru", CLAUDE_SESSION, None, "", "")],
+            "zero": [("hula", CLAUDE_SESSION, 0, "", "")],
+            "negative": [("hula", CLAUDE_SESSION, -4, "", "")],
+            "text": [("hula", CLAUDE_SESSION, "54450", "", "")],
+            "a fraction": [("hula", CLAUDE_SESSION, 54450.5, "", "")],
+            "bytes": [("hula", CLAUDE_SESSION, b"1", "", "")],
+        }
+        for case, rows in cases.items():
+            with self.subTest(case):
+                (self.root / "hcom/hcom.db").unlink(missing_ok=True)
+                if rows is not None:
+                    self.database(rows)
+                result = self.look(code=1)
+                self.assertEqual(result["status"], "unknown")
+                self.assertTrue(result["reason"])
+                self.assertNotIn("pid", result)
+
+    def test_a_table_or_column_that_is_not_there_is_unknown(self):
+        self.database([("hula", CLAUDE_SESSION, "", "")], columns=("name", "session_id", "launch_args", "launch_context"))
+        self.assertEqual(self.look(code=1)["status"], "unknown")
+        path = self.root / "hcom/hcom.db"
+        path.unlink()
+        with sqlite3.connect(path) as connection:
+            connection.execute("create table other (name)")
+        connection.close()
+        self.assertEqual(self.look(code=1)["status"], "unknown")
+
+    def test_a_locked_database_is_unknown_at_once(self):
+        path = self.database([self.STARTED_AS])
+        holder = sqlite3.connect(path, isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute("begin exclusive")
+        result = self.look(code=1)
+        self.assertEqual(result["status"], "unknown")
+        self.assertIn("locked", result["reason"])
+
+    def test_only_the_names_given_count(self):
+        self.database([self.STARTED_AS])
+        self.assertEqual(self.look("hula")["pid"], "none")
+        self.assertEqual(self.look("lat-hula", code=1)["status"], "unknown")
 
 
 if __name__ == "__main__":
