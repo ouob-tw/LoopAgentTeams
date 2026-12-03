@@ -125,7 +125,7 @@
 		{#if parts.groups.length}<hr class="sep" />{/if}
 		<EndedRoster ended={parts.older} {currentId} {onopen} rail />
 	{/if}
-	<div class="tools">{@render tools()}</div>
+	<div class="tools" data-covers="bottom">{@render tools()}</div>
 </div>
 
 {#if menu && menuLaunch}
