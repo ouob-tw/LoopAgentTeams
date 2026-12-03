@@ -110,7 +110,8 @@ export interface SwitchStep {
 	/** The HCOM name of the client a relaunch started; empty when a relaunch's hcom run begins. */
 	relaunchedName?: string;
 	/** The shell left beside the client's pane before the stop, which keeps its tab, and that tab's
-	 *  place, for the resumed or relaunched client to run in. */
+	 *  place, for the resumed or relaunched client to run in. Empty: none any more (the one split
+	 *  off for a stop that did not run was closed again). */
 	holdPane?: string;
 	/** hcom has no PID for the client: what the board ends instead, and the arguments it ran with,
 	 *  for a resume, or in place of a relaunch's, which hcom had none of. */

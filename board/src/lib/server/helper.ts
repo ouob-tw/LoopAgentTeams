@@ -23,13 +23,13 @@ const MAX_OUTPUT = 64 * 1024 * 1024;
 
 /** Run one `board` command. Aborting `signal` ends the helper and everything it started: the
  *  helper command is a wrapper (`uv run`) whose Python child would otherwise keep running. */
-async function run(config: BoardConfig, args: string[], signal?: AbortSignal, timeoutMs = config.helperTimeoutMs): Promise<{ stdout: string; failure: string | null }> {
+async function run(config: BoardConfig, args: string[], signal?: AbortSignal, timeoutMs = config.helperTimeoutMs, killGroup = signal !== undefined): Promise<{ stdout: string; failure: string | null }> {
 	const result = await runCommand(config.helperCommand, ['board', ...args], {
 		timeoutMs,
 		maxBuffer: MAX_OUTPUT,
 		signal,
-		// Only an abortable run leads its own process group, so the whole group can be ended.
-		killGroup: signal !== undefined
+		// Only an abortable run, or one that must end on time, leads its own process group, so the whole group can be ended.
+		killGroup
 	});
 	let failure = result.failure;
 	if (result.timedOut) failure = `輔助工具逾時（${timeoutMs / 1000} 秒）`;
@@ -324,7 +324,10 @@ const TRACKED_PID_MS = 3_000;
  *  `unknown` for anything else, an older helper without the command and a time-out included. It
  *  only tells which checks come first: `hcom kill` alone decides whether the client is tracked. */
 export async function readTrackedPid(config: BoardConfig, sessionId: string, names: string[]): Promise<'none' | 'set' | 'unknown'> {
-	const read = await run(config, ['tracked-pid', `--session-id=${sessionId}`, ...names.map((name) => `--name=${name}`)], undefined, Math.min(TRACKED_PID_MS, config.helperTimeoutMs));
+	// Its own process group: the wrapper's child is ended with it when the time is up.
+	const read = await run(config, ['tracked-pid', `--session-id=${sessionId}`, ...names.map((name) => `--name=${name}`)], undefined, Math.min(TRACKED_PID_MS, config.helperTimeoutMs), true);
+	// A run that failed or ran out of time tells nothing, whatever it printed first.
+	if (read.failure) return 'unknown';
 	const parsed = parseJsonOutput<{ status?: unknown; pid?: unknown } | null>(read, '輔助工具的輸出不是預期的格式');
 	if (!parsed.ok || parsed.value?.status !== 'ok') return 'unknown';
 	const { pid } = parsed.value;

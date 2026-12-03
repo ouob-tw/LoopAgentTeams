@@ -368,10 +368,13 @@ async function restartUntracked(board: Board, controller: SwitchTarget, entry: S
 const logUnwritable = (why: string, act: Act) => `寫不進送出紀錄（${why}），沒有切換；先不要結束它，修好後${act.again}。`;
 
 /** Take back the shell this request split off, while nothing but a waiting shell is in it; what the
- *  reason must add when it stays. */
-async function dropOpened(board: Board, pane: string | null): Promise<string> {
-	if (!pane || (await closeOpened(board, pane))) return '';
-	return `看板為這次切換開的窗格 ${pane} 沒有關掉，裡面可能有別的程式；確認裡面沒有在跑東西才關掉它，有就留著。`;
+ *  reason must add when it stays. Once it is closed, an open switch (`restore`) has its log name the
+ *  shell held before it again, or none, never the closed one. */
+async function dropOpened(board: Board, pane: string | null, restore?: { switchId: string; earlier: string | undefined }): Promise<string> {
+	if (!pane) return '';
+	if (!(await closeOpened(board, pane))) return `看板為這次切換開的窗格 ${pane} 沒有關掉，裡面可能有別的程式；確認裡面沒有在跑東西才關掉它，有就留著。`;
+	const logError = restore && step(board, restore.switchId, { holdPane: restore.earlier ?? '' });
+	return logError ? `（送出紀錄還記著已關掉的窗格 ${pane}：${logError}）` : '';
 }
 
 /** The client again just before it is stopped: still this session under the name it had a moment
@@ -413,8 +416,9 @@ async function withPane(board: Board, controller: SwitchTarget, agent: HcomAgent
 	return pane === null ? agent : { ...agent, pane };
 }
 
-/** A first switch, or 「繼續切換」, and the shell this request split off for it, if any. */
-type Held = { first: boolean; opened: string | null };
+/** A first switch, or 「繼續切換」, the shell this request split off for it, if any, and the one an
+ *  earlier try held, which the log names again once the new one is closed. */
+type Held = { first: boolean; opened: string | null; earlier?: string };
 
 /** Stop the client, log how that went and resume once it is gone. The switch is already logged. */
 async function stopThenResume(board: Board, controller: SwitchTarget, switchId: string, agent: HcomAgent, held: Held): Promise<Result<SwitchResponse>> {
@@ -496,10 +500,11 @@ async function untrackedChecks(
  * refused with nothing done ends a first switch and leaves a continued one open, and takes back the
  * shell this request split off. Once it is off hcom, that shell stays for 「繼續切換」.
  */
-async function endThenResume(board: Board, controller: SwitchTarget, switchId: string, agent: HcomAgent | null, { first, opened }: Held): Promise<Result<SwitchResponse>> {
+async function endThenResume(board: Board, controller: SwitchTarget, switchId: string, agent: HcomAgent | null, { first, opened, earlier }: Held): Promise<Result<SwitchResponse>> {
 	const view = currentSwitch(board, switchId)!;
+	const restore = first ? undefined : { switchId, earlier };
 	const refused = async (why: string) => {
-		const reason = why + (await dropOpened(board, opened));
+		const reason = why + (await dropOpened(board, opened, restore));
 		const logError = step(board, switchId, { state: first ? 'refused' : 'stop-failed', error: reason, untracked: true });
 		return respondLogged(board, switchId, { reason, status: 409 }, logError);
 	};
@@ -511,6 +516,7 @@ async function endThenResume(board: Board, controller: SwitchTarget, switchId: s
 	const ending = { shellPid: found.shellPid, processes: found.processes };
 	const logError = step(board, switchId, { state: 'stopping', error: null, untracked: true, pane: found.pane, ending, ...args });
 	if (logError) {
+		// The log cannot be written: it is not told that the shell is gone either.
 		const reason = logUnwritable(logError, act) + (await dropOpened(board, opened));
 		return respondLogged(board, switchId, { reason, status: 500 }, logError);
 	}
@@ -668,7 +674,7 @@ async function continueTracked(board: Board, controller: SwitchTarget, open: Swi
 		await dropHold(board, hold);
 		return respondLogged(board, open.id, { reason: `寫不進送出紀錄，沒有停止：${logError}`, status: 500 }, logError);
 	}
-	return stopThenResume(board, controller, open.id, ready.agent, { first: false, opened: hold?.fresh ? hold.pane : null });
+	return stopThenResume(board, controller, open.id, ready.agent, { first: false, opened: hold?.fresh ? hold.pane : null, earlier: open.holdPane });
 }
 
 /**
@@ -688,10 +694,11 @@ async function continueUntracked(board: Board, controller: SwitchTarget, open: S
 	if (hold && 'refuse' in hold) return respondLogged(board, open.id, { reason: hold.refuse, status: 409 }, null);
 	const opened = hold?.fresh ? hold.pane : null;
 	const ready = await recheck(board, controller, listed.name, hold?.beside ?? undefined, pane, CONTINUE_ACT);
+	// Not logged yet: the log still names the shell held before.
 	if ('refuse' in ready) return respondLogged(board, open.id, { reason: ready.refuse + (await dropOpened(board, opened)), status: 409 }, null);
 	const logError = step(board, open.id, { state: 'stopping', error: null, pane: ready.agent.pane, ...carry, ...(opened && { holdPane: opened }), ...(untracked && { untracked }) });
 	if (logError) return respondLogged(board, open.id, { reason: logUnwritable(logError, CONTINUE_ACT) + (await dropOpened(board, opened)), status: 500 }, logError);
-	return stopThenResume(board, controller, open.id, ready.agent, { first: false, opened });
+	return stopThenResume(board, controller, open.id, ready.agent, { first: false, opened, earlier: open.holdPane });
 }
 
 /**

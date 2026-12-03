@@ -1540,6 +1540,30 @@ test('a PID in hcom\'s record, or none known, while hcom kill refuses: the held 
 	}
 }, 30_000);
 
+const NONE_PRINTED = { output: { status: 'ok', pid: 'none' } };
+for (const [what, plan] of [
+	['exits with an error after printing no PID', { 'tracked-pid': { ...NONE_PRINTED, exit: 1 } }],
+	['runs out of time after printing no PID', { 'tracked-pid': { ...NONE_PRINTED, lingerMs: 10_000 } }],
+	['leaves a child holding its output', { trackedPidChildMs: 20_000 }]
+] as const) {
+	test(`a read of hcom's record that ${what} counts as unknown and ends on time`, async () => {
+		await claude();
+		setHerdr({ screens: { [PANE]: [claudeScreen('half a thought')] } });
+		fixture.setHelper({ output: { controllers: [] }, ...plan });
+		freshLogs();
+		const started = Date.now();
+		const { status, body } = await change(null, 'high');
+		// The read's own limit is 3 seconds; a child of the helper that holds its output is ended with it.
+		expect(Date.now() - started).toBeLessThan(9_000);
+		expect(status).toBe(409);
+		expect(body.reason).toContain('還沒送出的文字');
+		// As for a record not known: the pane held, hcom kill asked, then the pane taken back.
+		expect(herdrChanges()).toEqual([SPLIT, ['pane', 'close', HOLD]]);
+		expect(hcomCalls()).toEqual([['kill', NAME]]);
+		if ('trackedPidChildMs' in plan) expect(alive(Number(readFileSync(join(fixture.dir, 'tracked-pid-child.pid'), 'utf8')))).toBe(false);
+	}, 30_000);
+}
+
 /** The split for the hold answers slowly; `change_` is made while it does, so only what comes after the hold sees it. */
 async function whileHolding<T>(act: () => Promise<T>, change_: () => void): Promise<T> {
 	const plan = herdrPlan();
@@ -1573,6 +1597,9 @@ test('no PID in hcom\'s record and a change once the pane is held: the pane this
 		expect(status).toBe(409);
 		expect(body.reason).toContain('還沒送出的文字');
 		expect(herdrChanges()).toEqual(held ? [] : [SPLIT, ['pane', 'close', HOLD]]);
+		// The log names the pane held before again, never the one closed.
+		expect(body.entry).toMatchObject({ open: true });
+		expect(body.entry!.holdPane).toBe(held);
 		expect(panes()).toEqual([PANE, 'wA:p9']);
 		expect(hcomCalls()).toEqual([['kill', NAME]]);
 		expect(alive(running.client)).toBe(true);

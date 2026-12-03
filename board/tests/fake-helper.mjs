@@ -15,7 +15,10 @@
 // the child's PID to transcript-child.pid (`launchArgsChildMs` does the same for `board launch-args`). `board launch-args` prints what <dir>/launch-args.json holds for the
 // session: a list of arguments, or `{ "unknown": reason }`. `board tracked-pid` answers with the plan's
 // `trackedPid` entry for the session: `none`, `set`, `unknown`, or a list of these given out one per
-// call (the last one stays); without an entry it fails as an older helper without the command does. `board prune-reports` deletes nothing,
+// call (the last one stays); without an entry it fails as an older helper without the command does.
+// With `trackedPidChildMs` it leaves a child that holds its standard output open that long, writing the
+// child's PID to tracked-pid-child.pid, as a wrapper's child may. A fixed output's `lingerMs` keeps the
+// helper running that long after it printed. `board prune-reports` deletes nothing,
 // unless the plan sets `realPrune` to a Python interpreter: then that runs the real helper's command,
 // on the test's own reports directory that the board passes it; `realPreauth` does the same for
 // `board preauth-read` and `board preauth-write`, which otherwise fail. `board ledger` prints, for each
@@ -304,6 +307,11 @@ function launchArgs() {
 
 /** The plan's `trackedPid` entry for the session, as the real command prints it. */
 function trackedPid() {
+	if (plan.trackedPidChildMs) {
+		const child = spawn(process.execPath, ['-e', `setTimeout(() => {}, ${plan.trackedPidChildMs})`], { stdio: ['ignore', 'inherit', 'inherit'] });
+		writeFileSync(join(dir, 'tracked-pid-child.pid'), String(child.pid));
+		return { output: { status: 'ok', pid: 'none' }, sleepMs: plan.trackedPidChildMs };
+	}
 	const session = options()['session-id']?.[0] ?? '';
 	const entry = plan.trackedPid?.[session];
 	if (entry === undefined) return { output: null, raw: '', stderrText: "lat_panel.py board: error: argument board_command: invalid choice: 'tracked-pid'\n", exit: 2 };
@@ -426,4 +434,5 @@ setTimeout(() => {
 	if (result.stderrText) process.stderr.write(result.stderrText);
 	process.stdout.write(' '.repeat(result.padBytes ?? 0) + (result.raw ?? JSON.stringify(result.output)));
 	process.exitCode = result.exit ?? 0;
+	if (result.lingerMs) setTimeout(() => {}, result.lingerMs);
 }, result.sleepMs ?? 0);

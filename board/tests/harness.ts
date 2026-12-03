@@ -346,6 +346,9 @@ export interface HelperPlan extends FixedOutput {
 	 *  a list of these, one per call, the last one staying; a session not named gets the failure of an
 	 *  older helper without the command. */
 	trackedPid?: Record<string, 'none' | 'set' | 'unknown' | ('none' | 'set' | 'unknown')[]>;
+	/** `board tracked-pid` leaves a child holding its output open this long (see fake-helper.mjs). */
+	trackedPidChildMs?: number;
+	'tracked-pid'?: FixedOutput & { lingerMs?: number };
 }
 
 export interface Fixture {
