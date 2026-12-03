@@ -2264,3 +2264,16 @@ for (const [name, args, grey] of [['coarse pointer with a mouse', COARSE_WITH_MO
 		expect(tab.errors).toEqual([]);
 	}, TEST_MS);
 }
+
+// #789: a long press in the title row's empty space beside the grip selected text.
+for (const [name, width, args, coarse] of [['360px, touch', 360, [], true], ['1280px, fine pointer', 1280, FINE_WITH_MOUSE, false]] as const) {
+	test.skipIf(!CHROME)(`${name}: the title row ${coarse ? 'computes user-select none and its title computes text' : 'and its title compute user-select auto, neither rule applies'}`, async () => {
+		await visit(width, undefined, 800, [...args], coarse);
+		await setOpen(true);
+		const styles = await tab.eval<Record<string, unknown>>(`(() => { const head = getComputedStyle(document.querySelector('${BLOCK} .head')); const h3 = getComputedStyle(document.querySelector('${BLOCK} h3')); return { coarse: matchMedia('(pointer: coarse)').matches, head: head.userSelect, headWebkit: head.webkitUserSelect, h3: h3.userSelect, h3Webkit: h3.webkitUserSelect }; })()`);
+		expect(styles).toEqual(coarse
+			? { coarse: true, head: 'none', headWebkit: 'none', h3: 'text', h3Webkit: 'text' }
+			: { coarse: false, head: 'auto', headWebkit: 'auto', h3: 'auto', h3Webkit: 'auto' });
+		expect(tab.errors).toEqual([]);
+	}, TEST_MS);
+}

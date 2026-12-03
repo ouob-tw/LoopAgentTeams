@@ -630,9 +630,14 @@
 	/* The grip keeps clear of the 40px bar, which covers the title row's end when they are level. The gap between
 	   them is larger than their boxes need: a touch whose point is on the grip can be given to the bar, which
 	   then closes the list (#789). */
+	/* A long press in that gap, the row's own empty space, is given to the grip and then selected text (#789).
+	   Where a finger is the pointer the row selects nothing; the title's text still can be selected. */
 	@media (pointer: coarse) {
 		.head {
 			padding-right: 36px;
+			user-select: none;
+			-webkit-user-select: none;
+			-webkit-touch-callout: none;
 		}
 	}
 	h3 {
@@ -646,6 +651,8 @@
 		h3 {
 			padding-right: 0;
 			padding-left: 0.5rem;
+			user-select: text;
+			-webkit-user-select: text;
 		}
 	}
 	/* The drag handle at the title row's right end: a 44px hit area, a grab hand, a finger drags it too. */
