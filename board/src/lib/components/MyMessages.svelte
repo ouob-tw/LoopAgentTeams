@@ -279,7 +279,7 @@
 		}
 		// The same for the presses on the bar (a long press is stopped below).
 		for (const [id] of pressing) if (!before.some((touch) => touch.identifier === id)) release(id);
-		for (const touch of begun) if (onBar(touch) && !pressing.has(touch.identifier)) hold(touch); // Each target hears the touchstart.
+		for (const touch of begun) if (onBar(touch)) hold(touch);
 		// A wide contact can be two touch points: one press, so only the first on the bar toggles. Begun
 		// together on two things, they come as an event for each: the first one's event toggles.
 		const presses = begun.filter(onBar);
@@ -310,9 +310,9 @@
 	// focus and a menu, and the text under a list just closed was selected (seen on Android's Chrome, #789). So
 	// while a press on the bar is down (`pressing`), a selection starting anywhere and a touch menu are
 	// cancelled, and so is that press's pointerdown, after which the browser focuses nothing. It ends with the
-	// press. Until then a mouse or another finger cannot start a selection either, and another finger's touch
-	// menu is cancelled; their clicks, scrolling and drags work. An end that never comes is cleared by the next
-	// touch, a mouse or pen, a key, or the page being hidden or left.
+	// press. Until then another finger cannot start a selection or get a touch menu either; its taps, scrolling
+	// and drags work. A mouse or pen press ends the protection, so a mouse can still select. An end that never
+	// comes is cleared by the next touch, a mouse or pen press, a key, or the page being hidden or left.
 	/** The touches of presses on the bar still down, each with what takes its end's listeners away. */
 	const pressing = new Map<number, () => void>();
 	function release(id?: number) {
@@ -629,7 +629,7 @@
 	}
 	/* The grip keeps clear of the 40px bar, which covers the title row's end when they are level. The gap between
 	   them is larger than their boxes need: a touch whose point is on the grip can be given to the bar, which
-	   then closes the list (HEHE-789-GRIP). */
+	   then closes the list (#789). */
 	@media (pointer: coarse) {
 		.head {
 			padding-right: 36px;
@@ -667,7 +667,7 @@
 		touch-action: none;
 	}
 	/* Square where a finger is the pointer, its focus outline too. With the rounded corners, a drag that started
-	   at a corner did not move the bar in most sizes tested (HEHE-789-GRIP). A computer's outline stays as it is. */
+	   at a corner did not move the bar in most sizes tested (#789). A computer's outline stays as it is. */
 	@media (pointer: coarse) {
 		.grip {
 			border-radius: 0;

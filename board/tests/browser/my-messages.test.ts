@@ -1061,7 +1061,7 @@ test.skipIf(!CHROME)('360px, touch: of the touchstart and touchmove listeners on
 // #789: a long press looks again at what is under the finger after the list toggled: a row just opened got focus
 // and a menu, and the text under a list just closed was selected (Android's Chrome 124 on the emulator). An emulated
 // touch makes no long press, so these show the listeners: what they cancel while a press on the bar is down, what
-// they leave alone, and each end. The long press itself is shown only on the emulator (.lat/runs/issue-789/emu-out).
+// they leave alone, and each end. The long press itself was shown only on an Android emulator.
 /** On ordinary text: whether a selection, a touch menu and a mouse menu starting now would be cancelled. */
 const STOPPED = `(() => {
 	const text = document.querySelector('[data-block="transcript"] li.said p');
@@ -1160,6 +1160,41 @@ test.skipIf(!CHROME)('360px, touch: a finger\'s pointerdown that the browser wil
 	expect(tab.errors).toEqual([]);
 }, TEST_MS);
 
+/** How many listeners of `type` are on what `expression` gives. */
+async function listenersOf(expression: string, type: string) {
+	const { result } = await tab.send('Runtime.evaluate', { expression });
+	const { listeners } = (await tab.send('DOMDebugger.getEventListeners', { objectId: result.objectId })) as { listeners: { type: string }[] };
+	return listeners.filter((one) => one.type === type).length;
+}
+// Made-up events, as in the test of a touch given to the copy button above: two touches begun together, one on the
+// bar and one given to the copy button beside it, come as a touchstart on each with the same changedTouches.
+test.skipIf(!CHROME)('360px, touch: two presses begun together and heard on two targets are held once each, and both ends let them go', async () => {
+	await visit(360, undefined, 800, [], true);
+	const bar = await barBox();
+	const copy = await levelCopy(bar);
+	await tab.eval(`${WATCH}; window.__button = [...document.querySelectorAll('[data-block="transcript"] li.said .copy')][4]; window.__bar = document.querySelector('${BAR}')`);
+	const cancels = async () => [await listenersOf('window.__bar', 'touchcancel'), await listenersOf('window.__button', 'touchcancel')];
+	await tab.eval(`(() => {
+		window.__points = [new Touch({ identifier: 1, target: window.__bar, clientX: ${bar.right - 8}, clientY: ${bar.y} }), new Touch({ identifier: 2, target: window.__button, clientX: ${bar.left + 7}, clientY: ${copy.y} })];
+		for (const target of [window.__bar, window.__button]) target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, changedTouches: window.__points, touches: window.__points }));
+	})()`);
+	await drawn();
+	expect(await tab.eval<boolean[]>('window.__flips')).toEqual([true]);
+	expect(await cancels()).toEqual([1, 1]);
+	expect(await stopped()).toEqual(WHILE_DOWN);
+	await tab.eval(`window.__points.forEach((touch) => touch.target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, changedTouches: [touch] })))`);
+	await drawn();
+	expect(await cancels()).toEqual([0, 0]);
+	// The presses are over; the touch given to the copy button keeps its menu cancelled until the next touch, as a stray did before.
+	expect(await stopped()).toEqual({ ...NONE, touchMenu: true });
+	await finger.down(40, 300);
+	await finger.up();
+	await drawn();
+	expect(await stopped()).toEqual(NONE);
+	expect(tab.errors).toEqual([]);
+}, TEST_MS);
+
+
 test.skipIf(!CHROME)('390px: the bar pressed by another finger during a grip drag closes the list and ends the drag, and the next ones work', async () => {
 	await visit(390);
 	await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
@@ -1194,7 +1229,7 @@ test.skipIf(!CHROME)('390px: the bar pressed by another finger during a grip dra
 	expect(tab.errors).toEqual([]);
 }, 60_000);
 
-// HEHE-789-SAME: what a list closed during a drag leaves. The stuck state, if any, is the page's: Esc and the next
+// #789: what a list closed during a drag leaves. The stuck state, if any, is the page's: Esc and the next
 // drag are tried before a reload, the stored place after one.
 test.skipIf(!CHROME)('390px: a second finger outside the list during a grip drag closes it: the place shown is the one stored, also after a reload, and Esc and the next drag work', async () => {
 	await visit(390);
@@ -1301,7 +1336,7 @@ for (const width of [360, 390]) {
 	}, 60_000);
 }
 
-// HEHE-789-SAME: the grip moved left so that all of it can be dragged. The whole grip is beside the bar here, where the
+// #789: the grip moved left so that all of it can be dragged. The whole grip is beside the bar here, where the
 // area would cover its old place. Wide contacts too: near the area the browser may give one to the bar.
 for (const width of [360, 390, 820]) for (const [size, scale, font] of [['usual sizes', 100, 0], ['the largest text and overall size', 150, 24]] as const) {
 	test.skipIf(!CHROME)(`${width}px, touch, ${size}: level with the bar, the grip drags from its middle, and from near each edge and corner`, async () => {
@@ -1343,7 +1378,7 @@ for (const width of [360, 390, 820]) for (const [size, scale, font] of [['usual 
 	}, 120_000);
 }
 
-// HEHE-789-GRIP: overall sizes between those above, with the widest contacts tried. The 9px between the grip and the area:
+// #789: overall sizes between those above, with the widest contacts tried. The 9px between the grip and the area:
 // a touch there that the browser gives to the bar toggles the list once; any other does nothing to it.
 test.skipIf(!CHROME)('360px, touch, sizes in between: level with the bar, the grip drags from each corner', async () => {
 	await visit(360, '/?agent=s-agent', 800, [], true);
