@@ -12,7 +12,8 @@
 // --label <label>` adds a tab `<w>:t-new<n>` with that label and one pane `<w>:p-new<n>` in that
 // workspace, and fails, as Herdr does, for a workspace it does not list; `workspace close <w>` takes the workspace and its tabs, panes and agents out, and fails
 // for one it does not list; `pane split <pane>` adds a pane
-// `<pane>-split` in that pane's tab and workspace, and fails for a pane it does not list. `reconnect: { <pane>: <agent> }` has an
+// `<pane>-split` in that pane's tab and workspace, with a waiting `bash -l` as its process when the plan
+// has `processes` (unless `splitBusy` gives other foreground processes), and fails for a pane it does not list. `reconnect: { <pane>: <agent> }` has an
 // `agent prompt` to that pane add the agent to the fake hcom's list (<dir>/hcom-added.json), the way
 // typing `hcom start --as` brings one back.
 // `screens: { <pane>: [<text>, ...] }` is what `pane read <pane>` prints, the entry `screenAt[<pane>]`
@@ -36,6 +37,8 @@
 // `onClose: { <pane>: [agent, ...] }` lists these agents once that pane is closed, as when someone
 // resumes a session by hand at that moment.
 // `slowMs: { <command>: ms }` makes a command wait that long before it answers.
+// Every call is also logged, as `['herdr', ...args]` in the order they come, with the fake hcom's,
+// to <dir>/external-calls.jsonl.
 // `failSeries: { <command>: [...] }` gives that command's next calls in turn: an entry `{ exit, stderr }`
 // acts out a failure, null answers as usual; once the series is used up, `fail` applies again.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -70,6 +73,7 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 	const command = args.slice(0, 2).join(' ');
 	const listing = ['agent list', 'workspace list', 'tab list', 'pane read', 'pane get'].includes(command);
 	appendFileSync(join(dir, transport === 'socket' ? 'herdr-socket-calls.jsonl' : listing ? 'herdr-list-calls.jsonl' : 'herdr-calls.jsonl'), JSON.stringify(args) + '\n');
+	appendFileSync(join(dir, 'external-calls.jsonl'), JSON.stringify(['herdr', ...args]) + '\n');
 	const planFile = join(dir, 'herdr.json');
 	const plan = existsSync(planFile) ? JSON.parse(readFileSync(planFile, 'utf8')) : {};
 
@@ -111,6 +115,10 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		if (from) {
 			const pane = { ...from, pane_id: `${from.pane_id}-split` };
 			plan.panes = [...plan.panes, pane];
+			if (plan.processes) {
+				const foreground = plan.splitBusy ?? [{ pid: 1, name: 'bash', argv: ['bash', '-l'] }];
+				plan.processes[pane.pane_id] = { pane_id: pane.pane_id, shell_pid: 1, foreground_process_group_id: foreground[0].pid, foreground_processes: foreground };
+			}
 			write(planFile, JSON.stringify(plan));
 			stdout += JSON.stringify({ id: 'cli:pane:split', result: { pane, type: 'pane_info' } });
 		} else {

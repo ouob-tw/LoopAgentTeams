@@ -87,8 +87,14 @@ const terminalArgs = (intoPane?: string) => (intoPane ? ['--terminal', HOLD_TERM
 /** Whether hcom has the `HOLD_TERMINAL` preset, its program found: `hcom config terminal --info`
  *  lists it marked `[+]`. Not known counts as no. */
 export async function hasHoldTerminal(config: BoardConfig): Promise<boolean> {
+	return (await holdTerminal(config)) === true;
+}
+
+/** The same, telling a list that cannot be read from one without `HOLD_TERMINAL`. */
+export async function holdTerminal(config: BoardConfig): Promise<boolean | { reason: string }> {
 	const run = await runCommand(config.hcomCommand, ['config', 'terminal', '--info'], { timeoutMs: config.hcomListTimeoutMs });
-	return !run.failure && new RegExp(`^\\s*\\[\\+\\]\\s+${HOLD_TERMINAL}\\s`, 'm').test(run.stdout);
+	if (run.failure) return { reason: `讀不到 hcom 的終端設定（${run.failure}）` };
+	return new RegExp(`^\\s*\\[\\+\\]\\s+${HOLD_TERMINAL}\\s`, 'm').test(run.stdout);
 }
 
 /** Start one agent of this client in the folder, with this first message (none when it is

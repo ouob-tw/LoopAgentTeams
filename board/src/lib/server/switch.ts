@@ -55,7 +55,7 @@ import { eventWaitNow } from './event-wait.ts';
 import { isOwnPane } from './config.ts';
 import type { ExternalResult } from './external.ts';
 import { modelLock, readCurrent, readLaunchArgs, readTranscript } from './helper.ts';
-import { hasHoldTerminal, killAgent, listAgents, storedLaunchArgs, type HcomAgent } from './hcom.ts';
+import { hasHoldTerminal, holdTerminal, killAgent, listAgents, storedLaunchArgs, type HcomAgent } from './hcom.ts';
 import { bypassArgs } from './permission.ts';
 import { closePane, listHerdrAgents, paneExists, paneTab, splitPane } from './herdr.ts';
 import { switchPlace } from './agents.ts';
@@ -64,7 +64,21 @@ import { appendSent, readLines, type SwitchStep } from './sent-log.ts';
 import { openSwitch, switchView } from './sent-views.ts';
 import { relaunchSwitch } from './relaunch.ts';
 import { ownLaunchArgs } from './running-args.ts';
-import { endedByNow, endUntracked, findUntracked, noTrackedPid, saysNoTrackedPid, type Act } from './untracked-stop.ts';
+import {
+	closeOpened,
+	endedByNow,
+	endUntracked,
+	findUntracked,
+	noTrackedPid,
+	notListening,
+	pidLook,
+	RETRY,
+	saysNoTrackedPid,
+	tell,
+	UNSURE_PLACE,
+	type Act,
+	type UntrackedClient
+} from './untracked-stop.ts';
 import { check, findController, resume } from './wake.ts';
 
 export type Result<T> = { status: number; body: T };
@@ -187,7 +201,8 @@ export async function startSwitch(board: Board, controller: SwitchTarget, entry:
 	if (!list.ok) return refused(`${WAKE_UNKNOWN_REASON}：${list.reason}`);
 	const agent = list.agents.find((candidate) => candidate.sessionId === controller.id);
 	if (!agent) return refused(notRunningReason(controller));
-	if (agent.status !== 'listening') return refused(busyReason(controller));
+	// One hcom's record has no PID for is told what its state needs, as its own checks would.
+	if (agent.status !== 'listening') return refused((await pidLook(board, controller.id, agent)) === 'none' ? notListening(agent.status, FIRST_ACT) : busyReason(controller));
 	// Only Codex repeats an explicit model on every resume over any later choice.
 	if (controller.client === 'codex' && entry.to.model !== null && (await modelLock(board.config, controller.id)).lock === 'fixed') {
 		return refused(fixedModelReason(controller));
@@ -278,8 +293,15 @@ function permissionRelaunchArgs(board: Board, entry: Pick<SentSwitch, 'controlle
 }
 
 /** A first switch: check the client once more, log the switch, stop the client and, once it is
- *  seen to be gone, resume the conversation with the new settings. */
+ *  seen to be gone, resume the conversation with the new settings. hcom's record is read first: one
+ *  it has no PID for has every check that can refuse made before anything else (`restartUntracked`). */
 async function restartSwitch(board: Board, controller: SwitchTarget, entry: SentSwitch, listed: HcomAgent): Promise<Result<SwitchResponse>> {
+	if ((await pidLook(board, controller.id, listed)) === 'none') return restartUntracked(board, controller, entry, listed);
+	return restartTracked(board, controller, entry, listed);
+}
+
+/** A first switch as it always was: a shell held, the last check, the log, then the stop. */
+async function restartTracked(board: Board, controller: SwitchTarget, entry: SentSwitch, listed: HcomAgent): Promise<Result<SwitchResponse>> {
 	const seen = await withPane(board, controller, listed);
 	// Before the last check, so nothing is awaited between that check and the stop.
 	const hold = await holdShell(board, null, seen.pane);
@@ -302,12 +324,67 @@ async function restartSwitch(board: Board, controller: SwitchTarget, entry: Sent
 		entry.error = `寫不進送出紀錄，沒有切換：${(error as Error).message}`;
 		return respond(entry, { reason: entry.error, status: 500 }, (error as Error).message);
 	}
-	return stopThenResume(board, controller, entry.id, ready.agent, () => dropHold(board, hold));
+	return stopThenResume(board, controller, entry.id, ready.agent, { first: true, opened: hold?.fresh ? hold.pane : null });
+}
+
+/**
+ * A first switch of one hcom's record has no PID for (`hcom start --as`). Every check that can refuse
+ * is made before a shell is held; one that refuses, while the record still has no PID, ends the
+ * switch with nothing opened or stopped. The record may be wrong, so then as any switch: a shell
+ * held, the last check, `hcom kill`, whose own refusal alone ends the client (`endThenResume`), all
+ * its checks made again. The switch is logged before the shell is held, and the shell before the stop.
+ */
+async function restartUntracked(board: Board, controller: SwitchTarget, entry: SentSwitch, listed: HcomAgent): Promise<Result<SwitchResponse>> {
+	const early = await untrackedChecks(board, controller, entry, listed, true);
+	if ('refuse' in early) {
+		if ((await pidLook(board, controller.id, listed)) !== 'none') return restartTracked(board, controller, entry, listed);
+		return finish(board, entry, { reason: early.refuse });
+	}
+	const { pane } = early.found;
+	entry.route = 'restart';
+	entry.state = 'stopping';
+	entry.pane = pane;
+	try {
+		appendSent(board.config.stateDir, entry);
+	} catch (error) {
+		entry.route = null;
+		entry.state = 'refused';
+		entry.error = logUnwritable((error as Error).message, FIRST_ACT);
+		return respond(entry, { reason: entry.error, status: 500 }, (error as Error).message);
+	}
+	const hold = await holdShell(board, null, pane);
+	const opened = hold?.fresh ? hold.pane : null;
+	const ready = await recheck(board, controller, listed.name, hold?.beside, pane, FIRST_ACT);
+	const holdError = 'refuse' in ready || !hold ? null : step(board, entry.id, { holdPane: hold.pane });
+	if ('refuse' in ready || holdError) {
+		const reason = ('refuse' in ready ? ready.refuse : logUnwritable(holdError!, FIRST_ACT)) + (await dropOpened(board, opened));
+		const logError = step(board, entry.id, { state: 'refused', error: reason });
+		return respondLogged(board, entry.id, { reason, status: holdError ? 500 : 409 }, holdError ?? logError);
+	}
+	return stopThenResume(board, controller, entry.id, ready.agent, { first: true, opened });
+}
+
+/** Why a switch of one hcom has no PID for stopped at a log that cannot be written. */
+const logUnwritable = (why: string, act: Act) => `寫不進送出紀錄（${why}），沒有切換；先不要結束它，修好後${act.again}。`;
+
+/** Take back the shell this request split off, while nothing but a waiting shell is in it; what the
+ *  reason must add when it stays. */
+async function dropOpened(board: Board, pane: string | null): Promise<string> {
+	if (!pane || (await closeOpened(board, pane))) return '';
+	return `看板為這次切換開的窗格 ${pane} 沒有關掉，裡面可能有別的程式；確認裡面沒有在跑東西才關掉它，有就留著。`;
 }
 
 /** The client again just before it is stopped: still this session under the name it had a moment
- *  ago, still `listening`, and still in the pane a shell was held beside, when one was. */
-async function recheck(board: Board, controller: SwitchTarget, name: string, heldBeside?: string | null, knownPane: string | null = null): Promise<{ agent: HcomAgent } | { refuse: string }> {
+ *  ago, still `listening`, and still in the pane a shell was held beside, when one was. With `act`,
+ *  for one hcom's record has no PID for, the reasons say what its state needs. */
+async function recheck(
+	board: Board,
+	controller: SwitchTarget,
+	name: string,
+	heldBeside?: string | null,
+	knownPane: string | null = null,
+	act?: Act
+): Promise<{ agent: HcomAgent } | { refuse: string }> {
 	const list = await listAgents(board.config);
 	if (!list.ok) return { refuse: `${WAKE_UNKNOWN_REASON}：${list.reason}` };
 	const listed = list.agents.find((candidate) => candidate.sessionId === controller.id);
@@ -315,8 +392,10 @@ async function recheck(board: Board, controller: SwitchTarget, name: string, hel
 	// No external read here: the pane hcom lacks is the one read before this check (`withPane`), joined as nothing is awaited.
 	const agent = listed.pane === null && knownPane !== null ? { ...listed, pane: knownPane } : listed;
 	if (agent.name !== name) return { refuse: `${noun(controller)}的 HCOM 名稱剛剛變了（@${name} → @${agent.name}），沒有切換，請再試一次` };
-	if (agent.status !== 'listening') return { refuse: busyReason(controller) };
-	if (heldBeside !== undefined && agent.pane !== heldBeside) return { refuse: `${noun(controller)}的 Herdr 窗格剛剛變了，沒有切換，請再試一次` };
+	if (agent.status !== 'listening') return { refuse: act ? notListening(agent.status, act) : busyReason(controller) };
+	if (heldBeside !== undefined && agent.pane !== heldBeside) {
+		return { refuse: act ? tell(`${noun(controller)}的 Herdr 窗格剛剛變了`, act, UNSURE_PLACE) : `${noun(controller)}的 Herdr 窗格剛剛變了，沒有切換，請再試一次` };
+	}
 	// Stopping closes the pane hcom has for the client; never the one the board itself runs in.
 	if (isOwnPane(board.config, agent.pane)) return { refuse: OWN_PANE_REASON };
 	return { agent };
@@ -334,11 +413,13 @@ async function withPane(board: Board, controller: SwitchTarget, agent: HcomAgent
 	return pane === null ? agent : { ...agent, pane };
 }
 
-/** Stop the client, log how that went and resume once it is gone. The switch is already logged.
- *  `first` on a first switch: one refused with nothing done is over, and this takes its shell away. */
-async function stopThenResume(board: Board, controller: SwitchTarget, switchId: string, agent: HcomAgent, first?: () => Promise<void>): Promise<Result<SwitchResponse>> {
+/** A first switch, or 「繼續切換」, and the shell this request split off for it, if any. */
+type Held = { first: boolean; opened: string | null };
+
+/** Stop the client, log how that went and resume once it is gone. The switch is already logged. */
+async function stopThenResume(board: Board, controller: SwitchTarget, switchId: string, agent: HcomAgent, held: Held): Promise<Result<SwitchResponse>> {
 	const run = await killAgent(board.config, agent.name);
-	if (noTrackedPid(run, agent)) return endThenResume(board, controller, switchId, agent, first);
+	if (noTrackedPid(run, agent)) return endThenResume(board, controller, switchId, agent, held);
 	const stopped = await confirmStopped(board, controller, agent, run);
 	const logError = step(board, switchId, { state: stopped.state, error: stopped.error });
 	if (stopped.state !== 'stopped') return respondLogged(board, switchId, { reason: stopped.error, status: 502 }, logError);
@@ -370,6 +451,19 @@ async function dropHold(board: Board, hold: Hold | null): Promise<void> {
 	if (hold?.fresh) await closePane(board.config, hold.pane);
 }
 
+/** `holdShell` for one hcom's record has no PID for: when whether the shell an earlier try held is
+ *  still there cannot be read, nothing is split off and the log keeps naming it. Why, then. */
+async function holdAgain(board: Board, earlier: string | null | undefined, pane: string): Promise<Hold | null | { refuse: string }> {
+	if (!earlier) return holdShell(board, null, pane);
+	const [place, terminal] = await Promise.all([paneTab(board.config, earlier), holdTerminal(board.config)]);
+	const unread = place && 'reason' in place ? place.reason : typeof terminal === 'object' ? terminal.reason : null;
+	if (unread) return { refuse: tell(`${unread}，看不出前一次留下的窗格 ${earlier} 還能不能用`, CONTINUE_ACT, RETRY) };
+	if (!terminal) return null;
+	if (place) return { pane: earlier, beside: null, fresh: false };
+	const split = await splitPane(board.config, pane);
+	return 'reason' in split ? null : { pane: split.pane, beside: pane, fresh: true };
+}
+
 /** The held shell's workspace while Herdr still lists the pane and hcom still has
  *  `HOLD_TERMINAL` to run a client in it; null otherwise, or when that cannot be told. */
 export async function heldPane(config: Board['config'], pane: string | null | undefined): Promise<{ pane: string; workspace: string } | null> {
@@ -378,37 +472,54 @@ export async function heldPane(config: Board['config'], pane: string | null | un
 	return terminal && place && 'tab' in place ? { pane, workspace: place.workspace } : null;
 }
 
+/** Every check of one hcom has no PID for that can refuse a switch, nothing done yet: where it runs
+ *  and its state (`findUntracked`), then its own arguments and whether the switch can keep them. */
+async function untrackedChecks(
+	board: Board,
+	controller: SwitchTarget,
+	view: Pick<SwitchView, 'controllerId' | 'from' | 'to' | 'relaunch'>,
+	agent: HcomAgent | null,
+	first: boolean
+): Promise<{ found: UntrackedClient; args: Exclude<Awaited<ReturnType<typeof argsToKeep>>, { refuse: string }> } | { refuse: string }> {
+	const found = await findUntracked(board, controller, agent, first ? FIRST_ACT : CONTINUE_ACT);
+	if ('refuse' in found) return found;
+	const own = ownLaunchArgs(controller.client, found.argv, board.config.hcomDir);
+	if ('refuse' in own) return { refuse: `${own.refuse}，沒有切換；${byHand(controller.id, !first, found)}。` };
+	const args = await argsToKeep(board, controller, view, own.args);
+	if ('refuse' in args) return { refuse: `${args.refuse}${first ? '請' : '請按「放棄切換」，再'}${args.next}。` };
+	return { found, args };
+}
+
 /**
  * hcom has no PID for the client: end it as `untracked-stop.ts` does and resume it with its own
  * launch arguments, which hcom lost too. `agent` is null when it is off hcom's list already. What is
- * refused with nothing done ends a first switch and leaves a continued one open.
+ * refused with nothing done ends a first switch and leaves a continued one open, and takes back the
+ * shell this request split off. Once it is off hcom, that shell stays for 「繼續切換」.
  */
-async function endThenResume(board: Board, controller: SwitchTarget, switchId: string, agent: HcomAgent | null, first?: () => Promise<void>): Promise<Result<SwitchResponse>> {
+async function endThenResume(board: Board, controller: SwitchTarget, switchId: string, agent: HcomAgent | null, { first, opened }: Held): Promise<Result<SwitchResponse>> {
 	const view = currentSwitch(board, switchId)!;
-	const refused = async (reason: string) => {
-		await first?.();
+	const refused = async (why: string) => {
+		const reason = why + (await dropOpened(board, opened));
 		const logError = step(board, switchId, { state: first ? 'refused' : 'stop-failed', error: reason, untracked: true });
 		return respondLogged(board, switchId, { reason, status: 409 }, logError);
 	};
 	const act = first ? FIRST_ACT : CONTINUE_ACT;
-	const found = await findUntracked(board, controller, agent, act);
-	if ('refuse' in found) return refused(found.refuse);
-	const own = ownLaunchArgs(controller.client, found.argv, board.config.hcomDir);
-	if ('refuse' in own) return refused(`${own.refuse}，沒有切換；${byHand(controller.id, !first, found)}。`);
-	const args = await argsToKeep(board, controller, view, own.args);
-	if ('refuse' in args) return refused(`${args.refuse}${first ? '請' : '請按「放棄切換」，再'}${args.next}。`);
+	const checked = await untrackedChecks(board, controller, view, agent, first);
+	if ('refuse' in checked) return refused(checked.refuse);
+	const { found, args } = checked;
 	// In the log before anything is done: a board stopped halfway knows what must be gone.
 	const ending = { shellPid: found.shellPid, processes: found.processes };
 	const logError = step(board, switchId, { state: 'stopping', error: null, untracked: true, pane: found.pane, ending, ...args });
 	if (logError) {
-		await first?.();
-		return respondLogged(board, switchId, { reason: `寫不進送出紀錄（${logError}），沒有切換；先不要結束它，修好後${act.again}。`, status: 500 }, logError);
+		const reason = logUnwritable(logError, act) + (await dropOpened(board, opened));
+		return respondLogged(board, switchId, { reason, status: 500 }, logError);
 	}
 	const ended = await endUntracked(board, found, agent?.name ?? null, act, CONTINUE_ACT);
 	if (!ended.ended && ended.untouched) return refused(ended.reason);
+	const kept = opened ? `看板為切換開的窗格 ${opened} 先留著，「繼續切換」會用它。` : '';
 	const stopped = ended.ended
 		? await untilGone(board, controller, found.pane)
-		: { state: ended.unsure ? ('stop-unknown' as const) : ('stop-failed' as const), error: ended.reason };
+		: { state: ended.unsure ? ('stop-unknown' as const) : ('stop-failed' as const), error: ended.reason + kept };
 	const stepError = step(board, switchId, { state: stopped.state, error: stopped.error });
 	if (stopped.state !== 'stopped') return respondLogged(board, switchId, { reason: stopped.error, status: 502 }, stepError);
 	if (stepError) return respondLogged(board, switchId, { reason: `寫不進送出紀錄，沒有接回：${stepError}`, status: 500 }, stepError);
@@ -432,7 +543,7 @@ const CONTINUE_ACT: Act = { name: '切換', again: '再按「繼續切換」', o
 
 /** The client's own arguments as this switch gives them again: to its resume, or in place of a
  *  relaunch's, which were read from hcom and are missing there. Or why they rule the switch out. */
-async function argsToKeep(board: Board, controller: SwitchTarget, view: SwitchView, own: string[]): Promise<{ keptArgs: string[] } | { relaunchArgs: string[] } | { refuse: string; next: string }> {
+async function argsToKeep(board: Board, controller: SwitchTarget, view: Pick<SwitchView, 'controllerId' | 'from' | 'to' | 'relaunch'>, own: string[]): Promise<{ keptArgs: string[] } | { relaunchArgs: string[] } | { refuse: string; next: string }> {
 	const codex = controller.client === 'codex';
 	if (codex && view.to.model !== null && fixedModel(own)) return { refuse: `${fixedModelReason(controller)}，沒有切換；`, next: '改成只換思考強度' };
 	if (view.relaunch) return { relaunchArgs: view.relaunch.session ? permissionRelaunchArgs(board, view, own) : own };
@@ -502,27 +613,14 @@ export async function continueSwitch(board: Board, controller: SwitchTarget, ope
 	if (!list.ok) return respondLogged(board, open.id, { reason: `${WAKE_UNKNOWN_REASON}：${list.reason}`, status: 409 }, null);
 	const listedAgent = list.agents.find((candidate) => candidate.sessionId === controller.id);
 	if (listedAgent) {
+		const look = await pidLook(board, controller.id, listedAgent);
 		const agent = await withPane(board, controller, listedAgent);
 		if (agent.status !== 'listening') {
-			return respondLogged(board, open.id, { reason: `${noun(controller)}還在跑，而且不是等待狀態，沒有繼續切換。${busyReason(controller)}`, status: 409 }, null);
+			const reason = look === 'none' ? notListening(agent.status, CONTINUE_ACT) : `${noun(controller)}還在跑，而且不是等待狀態，沒有繼續切換。${busyReason(controller)}`;
+			return respondLogged(board, open.id, { reason, status: 409 }, null);
 		}
-		// Stopped again later than the settings were chosen: the effort to carry is the latest one.
-		// Read before the last check, so nothing is awaited between that check and the stop.
-		const carry = await carried(board, controller, to);
-		const hold = await holdShell(board, open.holdPane, agent.pane);
-		const ready = await recheck(board, controller, agent.name, hold?.beside ?? undefined, agent.pane);
-		if ('refuse' in ready) {
-			await dropHold(board, hold);
-			return respondLogged(board, open.id, { reason: ready.refuse, status: 409 }, null);
-		}
-		// In the log before the stop runs, like a first stop: a board stopped meanwhile, or a result
-		// that cannot be written, must leave this stop's pane to check, not the earlier one.
-		const logError = step(board, open.id, { state: 'stopping', error: null, pane: ready.agent.pane, ...carry, ...(hold?.fresh && { holdPane: hold.pane }), ...(untracked && { untracked }) });
-		if (logError) {
-			await dropHold(board, hold);
-			return respondLogged(board, open.id, { reason: `寫不進送出紀錄，沒有停止：${logError}`, status: 500 }, logError);
-		}
-		return stopThenResume(board, controller, open.id, ready.agent);
+		if (look === 'none') return continueUntracked(board, controller, open, to, agent, untracked);
+		return continueTracked(board, controller, open, to, agent, untracked);
 	}
 	let gone = await isGone(board, controller, open.pane);
 	let other = false;
@@ -530,7 +628,7 @@ export async function continueSwitch(board: Board, controller: SwitchTarget, ope
 		// `hcom stop` took it off the list, the board's or the user's own: that does not end it.
 		const herdr = await listHerdrAgents(board.config);
 		if (!herdr.ok) return respondLogged(board, open.id, { reason: `無法確認它有沒有在執行（${herdr.reason}），沒有切換；先不要結束它，稍後${CONTINUE_ACT.again}。`, status: 409 }, null);
-		if (herdr.agents.some((candidate) => candidate.sessionId === controller.id)) return endThenResume(board, controller, open.id, null);
+		if (herdr.agents.some((candidate) => candidate.sessionId === controller.id)) return endThenResume(board, controller, open.id, null, { first: false, opened: null });
 		// Another session in its old pane: the pane is someone else's by now, and is not touched.
 		other = herdr.agents.some((candidate) => candidate.pane === open.pane && candidate.sessionId !== null);
 		if (open.pane) gone = await endedByNow(board, controller, open.pane, open.ending, other);
@@ -550,6 +648,50 @@ export async function continueSwitch(board: Board, controller: SwitchTarget, ope
 	const logError = step(board, open.id, { state: 'stopped', error: null, ...(untracked && { untracked }), ...(keptArgs && { keptArgs }) });
 	if (logError) return respondLogged(board, open.id, { reason: `寫不進送出紀錄，沒有接回：${logError}`, status: 500 }, logError);
 	return resumeSwitch(board, controller, open.id, NO_CHOICE);
+}
+
+/** 「繼續切換」 of a client hcom lists, as it always was: a shell held, the last check, the log, the stop. */
+async function continueTracked(board: Board, controller: SwitchTarget, open: SwitchView, to: ModelChoice, agent: HcomAgent, untracked: boolean | undefined): Promise<Result<SwitchResponse>> {
+	// Stopped again later than the settings were chosen: the effort to carry is the latest one.
+	// Read before the last check, so nothing is awaited between that check and the stop.
+	const carry = await carried(board, controller, to);
+	const hold = await holdShell(board, open.holdPane, agent.pane);
+	const ready = await recheck(board, controller, agent.name, hold?.beside ?? undefined, agent.pane);
+	if ('refuse' in ready) {
+		await dropHold(board, hold);
+		return respondLogged(board, open.id, { reason: ready.refuse, status: 409 }, null);
+	}
+	// In the log before the stop runs, like a first stop: a board stopped meanwhile, or a result
+	// that cannot be written, must leave this stop's pane to check, not the earlier one.
+	const logError = step(board, open.id, { state: 'stopping', error: null, pane: ready.agent.pane, ...carry, ...(hold?.fresh && { holdPane: hold.pane }), ...(untracked && { untracked }) });
+	if (logError) {
+		await dropHold(board, hold);
+		return respondLogged(board, open.id, { reason: `寫不進送出紀錄，沒有停止：${logError}`, status: 500 }, logError);
+	}
+	return stopThenResume(board, controller, open.id, ready.agent, { first: false, opened: hold?.fresh ? hold.pane : null });
+}
+
+/**
+ * 「繼續切換」 of one hcom's record has no PID for: as a first switch (`restartUntracked`), every check
+ * that can refuse comes before a shell is held, and a refusal while the record still has no PID
+ * leaves the switch as it was. A shell an earlier try held is used again as it is (`holdAgain`).
+ */
+async function continueUntracked(board: Board, controller: SwitchTarget, open: SwitchView, to: ModelChoice, listed: HcomAgent, untracked: boolean | undefined): Promise<Result<SwitchResponse>> {
+	const early = await untrackedChecks(board, controller, { ...open, to }, listed, false);
+	if ('refuse' in early) {
+		if ((await pidLook(board, controller.id, listed)) !== 'none') return continueTracked(board, controller, open, to, listed, untracked);
+		return respondLogged(board, open.id, { reason: early.refuse, status: 409 }, null);
+	}
+	const { pane } = early.found;
+	const carry = await carried(board, controller, to);
+	const hold = await holdAgain(board, open.holdPane, pane);
+	if (hold && 'refuse' in hold) return respondLogged(board, open.id, { reason: hold.refuse, status: 409 }, null);
+	const opened = hold?.fresh ? hold.pane : null;
+	const ready = await recheck(board, controller, listed.name, hold?.beside ?? undefined, pane, CONTINUE_ACT);
+	if ('refuse' in ready) return respondLogged(board, open.id, { reason: ready.refuse + (await dropOpened(board, opened)), status: 409 }, null);
+	const logError = step(board, open.id, { state: 'stopping', error: null, pane: ready.agent.pane, ...carry, ...(opened && { holdPane: opened }), ...(untracked && { untracked }) });
+	if (logError) return respondLogged(board, open.id, { reason: logUnwritable(logError, CONTINUE_ACT) + (await dropOpened(board, opened)), status: 500 }, logError);
+	return stopThenResume(board, controller, open.id, ready.agent, { first: false, opened });
 }
 
 /**

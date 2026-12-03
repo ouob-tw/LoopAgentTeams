@@ -13,7 +13,9 @@
 // permission mode from <session>.permission.json when there are, and fails with the reason in
 // <session>.fail when there is one; with `transcriptChildMs` in the plan it instead waits that long on a child process, writing
 // the child's PID to transcript-child.pid (`launchArgsChildMs` does the same for `board launch-args`). `board launch-args` prints what <dir>/launch-args.json holds for the
-// session: a list of arguments, or `{ "unknown": reason }`. `board prune-reports` deletes nothing,
+// session: a list of arguments, or `{ "unknown": reason }`. `board tracked-pid` answers with the plan's
+// `trackedPid` entry for the session: `none`, `set`, `unknown`, or a list of these given out one per
+// call (the last one stays); without an entry it fails as an older helper without the command does. `board prune-reports` deletes nothing,
 // unless the plan sets `realPrune` to a Python interpreter: then that runs the real helper's command,
 // on the test's own reports directory that the board passes it; `realPreauth` does the same for
 // `board preauth-read` and `board preauth-write`, which otherwise fail. `board ledger` prints, for each
@@ -299,6 +301,19 @@ function launchArgs() {
 	return { output: { status: 'unknown', reason: stored?.unknown ?? `hcom 沒有 session ${session} 的 Agent` }, exit: 1 };
 }
 
+/** The plan's `trackedPid` entry for the session, as the real command prints it. */
+function trackedPid() {
+	const session = options()['session-id']?.[0] ?? '';
+	const entry = plan.trackedPid?.[session];
+	if (entry === undefined) return { output: null, raw: '', stderrText: "lat_panel.py board: error: argument board_command: invalid choice: 'tracked-pid'\n", exit: 2 };
+	let pid = entry;
+	if (Array.isArray(entry)) {
+		pid = entry.length > 1 ? entry.shift() : entry[0];
+		save();
+	}
+	return pid === 'unknown' ? { output: { status: 'unknown', reason: 'hcom 的資料庫讀不出來' }, exit: 1 } : { output: { status: 'ok', pid } };
+}
+
 /** Each session's planned ledger, as the real command prints it. */
 function ledger() {
 	const sessions = options()['session-id'] ?? [];
@@ -390,6 +405,8 @@ const act =
 						? provider
 					: command === 'launch-args'
 						? launchArgs
+					: command === 'tracked-pid'
+						? trackedPid
 						: command === 'prune-reports'
 							? prune
 							: command === 'ledger'
@@ -405,6 +422,7 @@ if (result.barrier) {
 setTimeout(() => {
 	// `stderrBytes` and `padBytes` make the output too large: spaces before the real output.
 	if (result.stderrBytes) process.stderr.write(' '.repeat(result.stderrBytes));
+	if (result.stderrText) process.stderr.write(result.stderrText);
 	process.stdout.write(' '.repeat(result.padBytes ?? 0) + (result.raw ?? JSON.stringify(result.output)));
 	process.exitCode = result.exit ?? 0;
 }, result.sleepMs ?? 0);

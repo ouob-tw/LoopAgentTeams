@@ -59,7 +59,9 @@
 // HCOM_DIR) it got; `send: { exit, stderr, sleepMs }` makes it fail or wait before exiting. With
 // `--json` it prints a receipt as hcom does, `{"delivered_to": [name], "event_id": 9000 + n}`.
 // `config terminal --info` is logged to <dir>/hcom-config-calls.jsonl and lists the presets, with
-// `herdr-reuse` among them only when `holdTerminal` is set. A launch or resume with
+// `herdr-reuse` among them only when `holdTerminal` is set; `configFail: [{ exit, stderr } | null, ...]`
+// gives its next calls in turn, a failure or as usual. Every call is also logged, in the order they
+// come, with the fake Herdr's, to <dir>/external-calls.jsonl. A launch or resume with
 // `--terminal herdr-reuse` runs in the pane HCOM_REUSE_PANE names, and its tab, of the fake
 // Herdr's <dir>/herdr.json instead of a new one; it fails, as the preset's `herdr pane run` would,
 // without `holdTerminal` or when the fake Herdr does not list that pane.
@@ -79,6 +81,7 @@ function write(/** @type {string} */ file, /** @type {string} */ text) {
 }
 
 const [dir, ...args] = process.argv.slice(2);
+appendFileSync(join(dir, 'external-calls.jsonl'), JSON.stringify(['hcom', ...args]) + '\n');
 const planFile = join(dir, 'hcom.json');
 const plan = existsSync(planFile) ? JSON.parse(readFileSync(planFile, 'utf8')) : {};
 const addedFile = join(dir, 'hcom-added.json');
@@ -133,6 +136,12 @@ if (args[0] === 'list') {
 
 if (args[0] === 'config') {
 	appendFileSync(join(dir, 'hcom-config-calls.jsonl'), JSON.stringify(args) + '\n');
+	const failure = plan.configFail?.length ? plan.configFail.shift() : null;
+	if (plan.configFail) write(planFile, JSON.stringify(plan));
+	if (failure) {
+		process.stderr.write(failure.stderr ?? '');
+		process.exit(failure.exit ?? 1);
+	}
 	process.stdout.write(`HCOM_TERMINAL\n\nManaged (open + close on kill):\n  [+] herdr          panes\n${plan.holdTerminal ? '  [+] herdr-reuse    (open + close)\n' : ''}`);
 	process.exit(0);
 }

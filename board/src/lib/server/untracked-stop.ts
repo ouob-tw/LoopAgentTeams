@@ -12,7 +12,7 @@ import type { Board } from './board.ts';
 import { afterStop, busyNow, claudeNotAtInput, EXIT_WAIT_MS, notEmptyNow, ONE_AGENT_NAME, POLL_MS, startTicks } from './client-exit.ts';
 import { isOwnPane } from './config.ts';
 import type { ExternalResult } from './external.ts';
-import { readTranscript } from './helper.ts';
+import { readTranscript, readTrackedPid } from './helper.ts';
 import { listAgents, stopAgent, type HcomAgent } from './hcom.ts';
 import { agentCommand, closePane, listHerdrAgents, paneProcess, type PaneProcess } from './herdr.ts';
 import { clearOrdinaryPause, clearPause, isConnected, isEventWait, pausing, readPauses, writePause } from './paused.ts';
@@ -20,12 +20,19 @@ import { clientGone, isClient, isIdleShell, judgeHooks, relinkable } from './pro
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** The agent's HCOM name, and the same without its tag, as hcom names it in its own data. */
+const namesOf = (agent: Pick<HcomAgent, 'name' | 'tag'>) => [agent.name, agent.tag && agent.name.startsWith(`${agent.tag}-`) ? agent.name.slice(agent.tag.length + 1) : agent.name];
+
 /** Whether `hcom kill` refused this agent because it has no PID for it (hcom 0.7.31): its exact
  *  words, which name the agent without its tag. Any other failure, or a time-out, is not this. */
 export function noTrackedPid(run: ExternalResult, agent: Pick<HcomAgent, 'name' | 'tag'>): boolean {
-	const base = agent.tag && agent.name.startsWith(`${agent.tag}-`) ? agent.name.slice(agent.tag.length + 1) : agent.name;
-	return run.ended === 'exit' && run.code === 1 && [agent.name, base].some((name) => run.failure === `Error: No tracked PID for '${name}' — use 'hcom stop ${name}' instead`);
+	return run.ended === 'exit' && run.code === 1 && namesOf(agent).some((name) => run.failure === `Error: No tracked PID for '${name}' — use 'hcom stop ${name}' instead`);
 }
+
+/** Whether hcom's own record has a PID for the agent (`readTrackedPid`), read-only. `none` lets every
+ *  check that can refuse come before anything changes the layout; it never starts the ending itself,
+ *  only `hcom kill`'s own refusal does. */
+export const pidLook = (board: Board, id: string, agent: Pick<HcomAgent, 'name' | 'tag'>) => readTrackedPid(board.config, id, [...new Set(namesOf(agent))]);
 
 /** The same in the error of a switch an earlier board left `stop-failed`. */
 export const saysNoTrackedPid = (error: string | null) => /Error: No tracked PID for '[^']+' — use 'hcom stop [^']+' instead$/.test(error ?? '');
@@ -146,20 +153,20 @@ type NextStep = (again: string) => string;
 const WAIT: NextStep = (again) => `等它停下${again}`;
 const DECIDE: NextStep = (again) => `請到 Herdr 看它在等什麼，由你決定並回應，等它閒置後${again}`;
 const LOOK_FIRST: NextStep = (again) => `先不要輸入或結束它；請到 Herdr 看它的畫面，需要你決定就自己處理，等它閒置後${again}`;
-const RETRY: NextStep = (again) => `先不要結束它，稍後${again}`;
+export const RETRY: NextStep = (again) => `先不要結束它，稍後${again}`;
 /** Where it runs is not sure, so nothing may be ended or closed. Herdr lists an ended client for a
  *  few seconds, so waiting may settle it. */
-const UNSURE_PLACE: NextStep = (again) => `先不要結束或關閉任何窗格；稍後${again}，還是一樣就到 Herdr 比對對話內容，分不出來就都留著`;
+export const UNSURE_PLACE: NextStep = (again) => `先不要結束或關閉任何窗格；稍後${again}，還是一樣就到 Herdr 比對對話內容，分不出來就都留著`;
 /** Two may be running: what is typed goes to one of them. */
 const TWO_PLACES: NextStep = (again) => `先不要輸入，也不要結束或關閉任何一個；稍後${again}，還是一樣就到 Herdr 比對對話內容，分不出來就都留著`;
 /** Trying again does not help. */
 const BY_USER: NextStep = () => '先不要結束或關閉任何窗格；到 Herdr 比對對話內容，確認是它才自己處理，分不出來就留著';
 
 /** One reason, what was not done, then the next step. */
-const tell = (why: string, act: Act, next: NextStep) => `${why}，沒有${act.name}；${next(act.again)}。`;
+export const tell = (why: string, act: Act, next: NextStep) => `${why}，沒有${act.name}；${next(act.again)}。`;
 
 /** The reason when hcom has it as anything but `listening`. */
-const notListening = (status: string | null, act: Act, done = '') =>
+export const notListening = (status: string | null, act: Act, done = '') =>
 	status === 'active'
 		? tell(`它正在工作${done}`, act, WAIT)
 		: status === 'blocked'
@@ -293,13 +300,17 @@ export async function closeOpened(board: Board, pane: string): Promise<boolean> 
  *  cannot be told whether the client ended. */
 export type Ended = { ended: true } | { ended: false; untouched?: boolean; unsure?: boolean; reason: string };
 
+/** What has to be done right before the ended client's pane is closed: a close opens the CMD tab
+ *  that keeps its workspace there. Why the pane must stay; null when it may be closed. */
+export type BeforeClose = () => Promise<string | null>;
+
 /**
  * End the client: take it off hcom under `name` (null when it already is off), then `/exit`, then
- * wait until it is gone, then close its pane. A pause record is kept from before the stop until its
- * pane is closed, as a pause does: it is the way back to its name if the client is left running.
- * `left` takes the place of `act` in the reasons once it is off hcom.
+ * wait until it is gone, then close its pane, after `beforeClose`. A pause record is kept from before
+ * the stop until its pane is closed, as a pause does: it is the way back to its name if the client is
+ * left running. `left` takes the place of `act` in the reasons once it is off hcom.
  */
-export async function endUntracked(board: Board, found: UntrackedClient, name: string | null, act: Act, left: Act): Promise<Ended> {
+export async function endUntracked(board: Board, found: UntrackedClient, name: string | null, act: Act, left: Act, beforeClose?: BeforeClose): Promise<Ended> {
 	const { config } = board;
 	const { id, pane } = found;
 	if (name !== null) {
@@ -362,6 +373,8 @@ export async function endUntracked(board: Board, found: UntrackedClient, name: s
 		}
 		await sleep(POLL_MS);
 	}
+	const stay = await beforeClose?.();
+	if (stay) return { ended: false, unsure: true, reason: `它已經結束，但${stay}，原本的窗格 ${pane} 沒有關，以免工作區跟著關掉；請到 Herdr 看那個窗格，要關就先在同一個工作區開好別的分頁。` };
 	const kept = await closeLeftPane(board, pane, found.shellPid);
 	if (kept) return { ended: false, unsure: true, reason: `它已經結束，但${kept}，沒有啟動新程序；請到 Herdr 看窗格 ${pane}，確定沒有在跑它後${left.onceEnded}。` };
 	try {
