@@ -261,6 +261,9 @@
 		for (const touch of begun) {
 			if (touch.target !== bar && bar && document.elementFromPoint(touch.clientX, touch.clientY) === bar) strays.set(touch.identifier, quiet(touch));
 		}
+		// The same for the presses on the bar (a long press is stopped below).
+		for (const [id] of pressing) if (!before.some((touch) => touch.identifier === id)) release(id);
+		for (const touch of begun) if (onBar(touch) && !pressing.has(touch.identifier)) hold(touch); // Each target hears the touchstart.
 		// A wide contact can be two touch points: one press, so only the first on the bar toggles. Begun
 		// together on two things, they come as an event for each: the first one's event toggles.
 		const presses = begun.filter(onBar);
@@ -269,10 +272,10 @@
 			if (presses[0].target === event.target) toggle();
 		} else if (open && !aside?.contains(event.target as Node)) open = false;
 	}
-	// Nothing more comes of a finger's press: no click (one landed on a row and picked it, #747), and no menu.
-	// The bar's own touchstart is cancelled, so the browser also selects no text and draws no highlight. Its
-	// touchend is cancelled too (in the markup): a touch from outside the bar's box, which the browser gives
-	// to the bar, has a touchstart that cannot be cancelled. A stray has only its touchend and its menu cancelled.
+	// Nothing more comes of a finger's press: no click (one landed on a row and picked it, #747). The bar's own
+	// touchstart is cancelled, so the browser draws no highlight there. Its touchend is cancelled too (in the
+	// markup): a touch from outside the bar's box, which the browser gives to the bar, has a touchstart that
+	// cannot be cancelled. A stray has only its touchend cancelled. What a long press would do is stopped below.
 	$effect(() => {
 		// Not `ontouchstart`, which Svelte makes passive: it could not be cancelled. Cancelling one that cannot
 		// be makes the browser log an error.
@@ -287,8 +290,51 @@
 		}, { passive: false });
 	}
 	$effect(() => () => strays.forEach((forget) => forget()));
+	// A long press looks again at what is under the finger once the list has toggled: a row just opened got
+	// focus and a menu, and the text under a list just closed was selected (seen on Android's Chrome, #789). So
+	// while a press on the bar is down (`pressing`), a selection starting anywhere and a touch menu are
+	// cancelled, and so is that press's pointerdown, after which the browser focuses nothing. It ends with the
+	// press. Until then a mouse or another finger cannot start a selection either, and another finger's touch
+	// menu is cancelled; their clicks, scrolling and drags work. An end that never comes is cleared by the next
+	// touch, a mouse or pen, a key, or the page being hidden or left.
+	/** The touches of presses on the bar still down, each with what takes its end's listeners away. */
+	const pressing = new Map<number, () => void>();
+	function release(id?: number) {
+		for (const [key, stop] of pressing) {
+			if (id !== undefined && key !== id) continue;
+			stop();
+			pressing.delete(key);
+		}
+	}
+	/** Ends with that touch's touchend or touchcancel, on its own target: a removed target's do not reach the window. */
+	function hold({ identifier, target }: Touch) {
+		const end = (event: TouchEvent) => {
+			if ([...event.changedTouches].some((touch) => touch.identifier === identifier)) release(identifier);
+		};
+		const stops = [on(target as HTMLElement, 'touchend', end), on(target as HTMLElement, 'touchcancel', end)];
+		pressing.set(identifier, () => stops.forEach((stop) => stop()));
+	}
+	/** A finger's pointerdown on the bar, or one the browser will give to the bar (a stray, as in `touched`). It
+	 *  comes before the touchstart, so the press is not marked yet. */
+	function pressDown(event: PointerEvent) {
+		if (event.pointerType !== 'touch') return release();
+		if (bar && (event.target === bar || document.elementFromPoint(event.clientX, event.clientY) === bar)) event.preventDefault();
+	}
+	$effect(() => {
+		const stops = [
+			on(window, 'pointerdown', pressDown, { capture: true }),
+			on(window, 'selectstart', (event) => pressing.size && event.preventDefault(), { capture: true }),
+			on(window, 'keydown', () => release(), { capture: true }),
+			on(document, 'visibilitychange', () => release()),
+			on(window, 'pagehide', () => release())
+		];
+		return () => {
+			stops.forEach((stop) => stop());
+			release();
+		};
+	});
 	function menu(event: MouseEvent) {
-		if (strays.size && event instanceof PointerEvent && event.pointerType === 'touch') event.preventDefault();
+		if ((strays.size || pressing.size) && event instanceof PointerEvent && event.pointerType === 'touch') event.preventDefault();
 	}
 	let press: { x: number; y: number; wasOpen: boolean } | null = null;
 	function enter(event: PointerEvent) {
@@ -565,10 +611,12 @@
 		justify-content: space-between;
 		border-bottom: 1px solid var(--line);
 	}
-	/* The grip keeps clear of the 40px bar, which covers the title row's end when they are level. */
+	/* The grip keeps clear of the 40px bar, which covers the title row's end when they are level. The gap between
+	   them is larger than their boxes need: a touch whose point is on the grip can be given to the bar, which
+	   then closes the list (HEHE-789-GRIP). */
 	@media (pointer: coarse) {
 		.head {
-			padding-right: 28px;
+			padding-right: 36px;
 		}
 	}
 	h3 {
@@ -581,6 +629,7 @@
 	@media (pointer: coarse) {
 		h3 {
 			padding-right: 0;
+			padding-left: 0.5rem;
 		}
 	}
 	/* The drag handle at the title row's right end: a 44px hit area, a grab hand, a finger drags it too. */
@@ -600,6 +649,13 @@
 		-webkit-user-select: none;
 		-webkit-touch-callout: none;
 		touch-action: none;
+	}
+	/* Square where a finger is the pointer, its focus outline too. With the rounded corners, a drag that started
+	   at a corner did not move the bar in most sizes tested (HEHE-789-GRIP). A computer's outline stays as it is. */
+	@media (pointer: coarse) {
+		.grip {
+			border-radius: 0;
+		}
 	}
 	.grip:hover,
 	.grip.dragging {
@@ -656,10 +712,15 @@
 		text-align: left;
 		cursor: pointer;
 	}
-	li button:hover,
 	li button:focus-visible,
 	li button.pending {
 		background: color-mix(in srgb, var(--text) 10%, var(--surface));
+	}
+	/* Not where the main pointer is a finger: a long press leaves the row it ended on :hover, grey (#789). */
+	@media (hover: hover) {
+		li button:hover {
+			background: color-mix(in srgb, var(--text) 10%, var(--surface));
+		}
 	}
 	.line {
 		display: block;

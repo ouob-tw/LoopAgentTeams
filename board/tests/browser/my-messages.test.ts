@@ -1009,6 +1009,108 @@ test.skipIf(!CHROME)('360px, touch: of the touchstart and touchmove listeners on
 	expect(found.filter((one) => one.startsWith('window touchstart')).length).toBeGreaterThan(0);
 }, TEST_MS);
 
+// #789: a long press looks again at what is under the finger after the list toggled: a row just opened got focus
+// and a menu, and the text under a list just closed was selected (Android's Chrome 124 on the emulator). An emulated
+// touch makes no long press, so these show the listeners: what they cancel while a press on the bar is down, what
+// they leave alone, and each end. The long press itself is shown only on the emulator (.lat/runs/issue-789/emu-out).
+/** On ordinary text: whether a selection, a touch menu and a mouse menu starting now would be cancelled. */
+const STOPPED = `(() => {
+	const text = document.querySelector('[data-block="transcript"] li.said p');
+	const stopped = (event) => !text.dispatchEvent(event);
+	return {
+		select: stopped(new Event('selectstart', { bubbles: true, cancelable: true })),
+		touchMenu: stopped(new PointerEvent('contextmenu', { bubbles: true, cancelable: true, pointerType: 'touch' })),
+		mouseMenu: stopped(new PointerEvent('contextmenu', { bubbles: true, cancelable: true, pointerType: 'mouse' }))
+	};
+})()`;
+type Stopped = { select: boolean; touchMenu: boolean; mouseMenu: boolean };
+const NONE: Stopped = { select: false, touchMenu: false, mouseMenu: false };
+const WHILE_DOWN: Stopped = { select: true, touchMenu: true, mouseMenu: false };
+const stopped = () => tab.eval<Stopped>(STOPPED);
+/** From now on, whether each pointerdown was cancelled, read after the page's own listeners. */
+const DOWNS = `window.__downs = []; addEventListener('pointerdown', (event) => window.__downs.push(event.pointerType + (event.defaultPrevented ? ' cancelled' : '')))`;
+const downs = async () => tab.eval<string[]>('window.__downs.splice(0)');
+
+test.skipIf(!CHROME)('360px, touch: while a press on the bar is down, a selection, a touch menu and its pointerdown are cancelled; after its lift or cancel they are not, and a press on text keeps them', async () => {
+	await visit(360, undefined, 800, [], true);
+	const bar = await barBox();
+	await tab.eval(`${WATCH}; ${DOWNS}`);
+	expect(await tab.eval(STOPPED)).toEqual(NONE);
+	for (const end of ['lift', 'cancel'] as const) {
+		await finger.down(bar.right - 6, bar.y);
+		await drawn();
+		expect(await downs()).toEqual(['touch cancelled']);
+		expect(await tab.eval(STOPPED)).toEqual(WHILE_DOWN);
+		await (end === 'lift' ? finger.up() : finger.cancel());
+		await drawn();
+		expect({ end, ...(await stopped()) }).toEqual({ end, ...NONE });
+	}
+	// Opened by the first press, closed by the second: one toggle each, and nothing else.
+	expect(await tab.eval<boolean[]>('window.__flips')).toEqual([true, false]);
+	// A press on ordinary text: its pointerdown, selection and menu are its own.
+	await finger.down(40, 300);
+	await drawn();
+	expect(await downs()).toEqual(['touch']);
+	expect(await tab.eval(STOPPED)).toEqual(NONE);
+	await finger.up();
+	// Another finger down beside a press on the bar is held back too; once the bar's press ends, it is not.
+	const bar2 = { x: bar.right - 6, y: bar.y, id: 1 };
+	const text = { x: 40, y: 300, id: 2 };
+	await tab.eval(`addEventListener('touchstart', (event) => { const t = [...event.touches].find((touch) => touch.target.closest?.('${BAR}')); if (t) window.__barTouch = t.identifier; }, true)`);
+	await touches('touchStart', [bar2]);
+	await touches('touchStart', [bar2, text]);
+	await drawn();
+	expect(await tab.eval(STOPPED)).toEqual(WHILE_DOWN);
+	// The bar's finger lifts and the other stays (the protocol lifts all fingers at once, so this end is made in the page).
+	await tab.eval(`(() => { const bar = document.querySelector('${BAR}'); const id = window.__barTouch; bar.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, changedTouches: [new Touch({ identifier: id, target: bar })] })); })()`);
+	await drawn();
+	expect(await tab.eval(STOPPED)).toEqual(NONE);
+	await touches('touchEnd', []);
+	expect(tab.errors).toEqual([]);
+}, TEST_MS);
+
+test.skipIf(!CHROME)('360px, touch: a press on the bar whose end never comes is let go by a key, a mouse, the page hidden or left, or the next touch', async () => {
+	await visit(360, undefined, 800, [], true);
+	const bar = await barBox();
+	await tab.eval(WATCH);
+	const ends: Record<string, () => Promise<unknown>> = {
+		key: () => tab.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16 }),
+		mouse: () => tab.eval(`document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse' }))`),
+		pen: () => tab.eval(`document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'pen' }))`),
+		hidden: () => tab.eval(`document.dispatchEvent(new Event('visibilitychange'))`),
+		left: () => tab.eval(`dispatchEvent(new PageTransitionEvent('pagehide'))`),
+		// A touchstart whose touches no longer hold the press: its end was lost.
+		touch: () => tab.eval(`(() => { const t = new Touch({ identifier: 7, target: document.body, clientX: 40, clientY: 300 }); document.body.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, changedTouches: [t], touches: [t] })); })()`)
+	};
+	for (const [name, end] of Object.entries(ends)) {
+		await finger.down(bar.right - 6, bar.y);
+		await drawn();
+		expect({ name, ...(await stopped()) }).toEqual({ name, ...WHILE_DOWN });
+		await end();
+		await drawn();
+		expect({ name, ...(await stopped()) }).toEqual({ name, ...NONE });
+		await finger.up();
+		await setOpen(false);
+	}
+	expect(tab.errors).toEqual([]);
+}, TEST_MS);
+
+test.skipIf(!CHROME)('360px, touch: a finger\'s pointerdown that the browser will give to the bar is cancelled, beside the area it is not, and a mouse\'s never', async () => {
+	await visit(360, undefined, 800, [], true);
+	const bar = await barBox();
+	const copy = await levelCopy(bar);
+	const cancelled = (pointerType: string, x: number) => tab.eval<string>(`(() => {
+		const button = [...document.querySelectorAll('[data-block="transcript"] li.said .copy')][4];
+		const under = document.elementFromPoint(${x}, ${copy.y})?.closest('${BAR}') ? 'bar' : 'other';
+		const event = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: '${pointerType}', clientX: ${x}, clientY: ${copy.y} });
+		return under + ' ' + !button.dispatchEvent(event);
+	})()`);
+	expect(await cancelled('touch', bar.left + 7)).toBe('bar true');
+	expect(await cancelled('touch', bar.left - 30)).toBe('other false');
+	expect(await cancelled('mouse', bar.left + 7)).toBe('bar false');
+	expect(tab.errors).toEqual([]);
+}, TEST_MS);
+
 test.skipIf(!CHROME)('390px: the bar pressed by another finger during a grip drag closes the list and ends the drag, and the next ones work', async () => {
 	await visit(390);
 	await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
@@ -1040,6 +1142,55 @@ test.skipIf(!CHROME)('390px: the bar pressed by another finger during a grip dra
 	await finger.up();
 	await drawn();
 	expect(Math.abs((await barBox()).y - from)).toBeGreaterThan(20);
+	expect(tab.errors).toEqual([]);
+}, 60_000);
+
+// HEHE-789-SAME: what a list closed during a drag leaves. The stuck state, if any, is the page's: Esc and the next
+// drag are tried before a reload, the stored place after one.
+test.skipIf(!CHROME)('390px: a second finger outside the list during a grip drag closes it: the place shown is the one stored, also after a reload, and Esc and the next drag work', async () => {
+	await visit(390);
+	await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+	/** The grip dragged by `by` with one finger, then the list closed by a second one outside it; both lifted. */
+	const closedInDrag = async (by: number) => {
+		await setOpen(true);
+		await tab.until(`!!document.querySelector('${ROWS}')`, 'the rows');
+		const grip = await gripBox();
+		const held = { x: grip.x, y: grip.y + by, id: 1 };
+		await touches('touchStart', [{ x: grip.x, y: grip.y, id: 1 }]);
+		await touches('touchMove', [held]);
+		await drawn();
+		const outside = { x: 20, y: 500, id: 2 };
+		expect(await tab.eval(`!!document.elementFromPoint(${outside.x}, ${outside.y})?.closest('${BLOCK}, ${BAR}')`)).toBe(false);
+		await touches('touchStart', [held, outside]);
+		await tab.until(`!(${SHOWN})`, 'the list closed by the second finger');
+		await touches('touchEnd', []);
+		await drawn();
+	};
+	const from = (await barBox()).y;
+	await closedInDrag(60);
+	const shown = (await barBox()).y;
+	expect(Math.abs(shown - from - 60)).toBeLessThanOrEqual(2);
+	expect(Math.abs(Number(await stored()) * 800 - shown)).toBeLessThanOrEqual(1);
+	expect(await tab.eval(`document.querySelector('${BAR}').classList.contains('dragging')`)).toBe(false);
+	// Before any reload: Esc closes the list, and the grip drags again.
+	await setOpen(true);
+	await setOpen(false);
+	await setOpen(true);
+	await tab.until(`!!document.querySelector('${ROWS}')`, 'the rows again');
+	const again = await gripBox();
+	await finger.down(again.x, again.y, 12);
+	for (let step = 1; step <= 4; step++) await finger.move(again.x, again.y - step * 10, 12);
+	await finger.up();
+	await drawn();
+	expect(Math.abs((await barBox()).y - shown + 40)).toBeLessThanOrEqual(2);
+	// Closed in a drag once more, then reloaded: the same place.
+	await setOpen(false);
+	await closedInDrag(30);
+	const last = (await barBox()).y;
+	await tab.reload();
+	await tab.until(`!!document.querySelector('${BAR}')`, 'the bar');
+	await sleep(300);
+	expect(Math.abs((await barBox()).y - last)).toBeLessThanOrEqual(1);
 	expect(tab.errors).toEqual([]);
 }, 60_000);
 
@@ -1100,6 +1251,106 @@ for (const width of [360, 390]) {
 		expect(tab.errors).toEqual([]);
 	}, 60_000);
 }
+
+// HEHE-789-SAME: the grip moved left so that all of it can be dragged. The whole grip is beside the bar here, where the
+// area would cover its old place. Wide contacts too: near the area the browser may give one to the bar.
+for (const width of [360, 390, 820]) for (const [size, scale, font] of [['usual sizes', 100, 0], ['the largest text and overall size', 150, 24]] as const) {
+	test.skipIf(!CHROME)(`${width}px, touch, ${size}: level with the bar, the grip drags from its middle, and from near each edge and corner`, async () => {
+		await visit(width, '/?agent=s-agent', 800, [], true);
+		await tab.eval(`localStorage.setItem('lat-board-scale', '${scale}'); ${font ? `localStorage.setItem('lat-board-min-font', '${font}')` : ''}`);
+		await placed(0.07);
+		await setOpen(true);
+		await tab.until(`document.querySelectorAll('${ROWS}').length === 130`, 'the rows');
+		await tab.eval(`addEventListener('touchstart', (event) => (window.__onGrip = !!event.target.closest('${GRIP}')), { capture: true, passive: true })`);
+		const bar = await barBox();
+		const grip = await gripBox();
+		expect([grip.top >= bar.top, grip.bottom <= bar.bottom, grip.right <= bar.left, Math.round(grip.right - grip.left)]).toEqual([true, true, true, scale * 0.44]);
+		const drag = async (x: number, y: number, by: number, radius: number) => {
+			await finger.down(x, y, radius);
+			const onGrip = await tab.eval<boolean>('window.__onGrip');
+			for (let step = 1; step <= 3; step++) await finger.move(x, y + (by * step) / 3, radius);
+			await finger.up();
+			await drawn();
+			return { onGrip, open: await tab.eval<boolean>(SHOWN), y: (await barBox()).y, kept: Number(await stored()) * 800 };
+		};
+		const wrong: object[] = [];
+		for (const radius of [1, 12, 20]) for (const x of [grip.left + 1, grip.x, grip.right - 1]) for (const y of [grip.top + 1, grip.y, grip.bottom - 1]) {
+			const got = await drag(x, y, 60, radius);
+			if (!got.onGrip || !got.open || Math.abs(got.y - bar.y - 60) > 2 || Math.abs(got.kept - got.y) > 1) wrong.push({ radius, fromLeft: x - grip.left, fromTop: y - grip.top, ...got });
+			// Back to where it was, from the grip's middle; a start that failed may have closed the list.
+			await setOpen(true);
+			const there = await gripBox();
+			await drag(there.x, there.y, bar.y - (await barBox()).y, 1);
+			const back = await gripBox();
+			if (Math.abs(back.x - grip.x) > 1 || Math.abs(back.y - grip.y) > 1) {
+				await placed(0.07);
+				await setOpen(true);
+				await tab.until(`document.querySelectorAll('${ROWS}').length === 130`, 'the rows again');
+				await tab.eval(`addEventListener('touchstart', (event) => (window.__onGrip = !!event.target.closest('${GRIP}')), { capture: true, passive: true })`);
+			}
+		}
+		expect(wrong).toEqual([]);
+		expect(tab.errors).toEqual([]);
+	}, 120_000);
+}
+
+// HEHE-789-GRIP: overall sizes between those above, with the widest contacts tried. The 9px between the grip and the area:
+// a touch there that the browser gives to the bar toggles the list once; any other does nothing to it.
+test.skipIf(!CHROME)('360px, touch, sizes in between: level with the bar, the grip drags from each corner', async () => {
+	await visit(360, '/?agent=s-agent', 800, [], true);
+	const wrong: object[] = [];
+	for (const [scale, font] of [[80, 0], [80, 24], [110, 0], [130, 0], [130, 24]]) {
+		await tab.eval(`localStorage.setItem('lat-board-scale', '${scale}'); localStorage.${font ? `setItem('lat-board-min-font', '${font}')` : `removeItem('lat-board-min-font')`}`);
+		for (const radius of [20, 24]) for (const corner of ['top left', 'top right', 'bottom left', 'bottom right']) {
+			await placed(0.07);
+			await setOpen(true);
+			await tab.until(`document.querySelectorAll('${ROWS}').length === 130`, 'the rows');
+			const bar = await barBox();
+			const grip = await gripBox();
+			expect([grip.top >= bar.top, grip.bottom <= bar.bottom, bar.left - grip.right]).toEqual([true, true, 9]);
+			const x = corner.includes('left') ? grip.left + 1 : grip.right - 1;
+			const y = corner.includes('top') ? grip.top + 1 : grip.bottom - 1;
+			await finger.down(x, y, radius);
+			for (let step = 1; step <= 3; step++) await finger.move(x, y + step * 20, radius);
+			await finger.up();
+			await drawn();
+			const got = { open: await tab.eval<boolean>(SHOWN), moved: Math.round((await barBox()).y - bar.y) };
+			if (!got.open || Math.abs(got.moved - 60) > 2) wrong.push({ scale, font, radius, corner, ...got });
+		}
+	}
+	expect(wrong).toEqual([]);
+	expect(tab.errors).toEqual([]);
+}, 120_000);
+
+test.skipIf(!CHROME)('360px, touch: in the 9px between the grip and the 40px area, a tap given to the bar toggles the list once, and any other leaves it as it is', async () => {
+	await visit(360, '/?agent=s-agent', 800, [], true);
+	await placed(0.07);
+	await setOpen(true);
+	await tab.until(`document.querySelectorAll('${ROWS}').length === 130`, 'the rows');
+	await tab.eval(`${WATCH}; addEventListener('touchstart', (event) => (window.__onBar = !!event.target.closest('${BAR}')), { capture: true, passive: true })`);
+	const bar = await barBox();
+	const grip = await gripBox();
+	expect([bar.right - bar.left, bar.left - grip.right]).toEqual([40, 9]);
+	const wrong: object[] = [];
+	let toBar = 0;
+	for (const radius of [1, 24]) for (const y of [grip.top + 1, grip.y, grip.bottom - 1]) for (let x = grip.right; x < bar.left + 2; x++) {
+		await setOpen(true);
+		await tab.eval('window.__flips.length = 0');
+		await finger.down(x, y, radius);
+		await drawn();
+		await finger.up();
+		await sleep(60);
+		const onBar = await tab.eval<boolean>('window.__onBar');
+		if (onBar) toBar++;
+		// Not `picked` of WATCHED: this page has another `.chip`.
+		const got = await tab.eval<{ flips: boolean[]; marked: boolean; selected: string }>(`({ flips: window.__flips, marked: !!document.querySelector('p.chip[role="status"], [data-block="transcript"] li.flashed'), selected: getSelection().toString() })`);
+		if (got.marked || got.selected || JSON.stringify(got.flips) !== (onBar ? '[false]' : '[]') || (x >= bar.left && !onBar)) wrong.push({ radius, y, x: x - bar.left, onBar, ...got });
+	}
+	expect(wrong).toEqual([]);
+	// Some taps in the gap go to the bar, beyond the 12 in the area.
+	expect(toBar).toBeGreaterThan(12);
+	expect(tab.errors).toEqual([]);
+}, 120_000);
 
 test.skipIf(!CHROME)('390px: level with the bar, the 重試 in the open list is pressed left of the 40px area', async () => {
 	await visit(390);
@@ -1907,4 +2158,24 @@ for (const { name, width, args, coarse, finger: byFinger, scale } of OPENINGS) {
 		}
 		expect(tab.errors).toEqual([]);
 	}, 90_000);
+}
+
+// #789: a long press left the row it ended on grey, as `:hover` stays on after a finger lifts.
+for (const [name, args, grey] of [['coarse pointer with a mouse', COARSE_WITH_MOUSE, false], ['fine pointer', FINE_WITH_MOUSE, true]] as const) {
+	test.skipIf(!CHROME)(`1280px, ${name}: a row under the mouse ${grey ? 'is' : 'is not'} grey, and one reached with the keyboard is`, async () => {
+		await visit(1280, undefined, 800, [...args], false);
+		await openByEdge();
+		await tab.until(`document.querySelectorAll('${ROWS}').length > 3`, 'rows');
+		const row = await tab.eval<{ x: number; y: number }>(`(() => { const r = document.querySelectorAll('${ROWS}')[2].getBoundingClientRect(); return { x: r.x + 40, y: r.y + r.height / 2 }; })()`);
+		await mouse(row.x, row.y);
+		await drawn();
+		const background = (index: number) => tab.eval<string>(`getComputedStyle(document.querySelectorAll('${ROWS}')[${index}]).backgroundColor`);
+		expect(await tab.eval<boolean>(`document.querySelectorAll('${ROWS}')[2].matches(':hover')`)).toBe(true);
+		expect((await background(2)) !== 'rgba(0, 0, 0, 0)').toBe(grey);
+		await tab.eval(`document.querySelectorAll('${ROWS}')[3].focus({ focusVisible: true })`);
+		await drawn();
+		expect(await tab.eval<boolean>(`document.querySelectorAll('${ROWS}')[3].matches(':focus-visible')`)).toBe(true);
+		expect(await background(3)).not.toBe('rgba(0, 0, 0, 0)');
+		expect(tab.errors).toEqual([]);
+	}, TEST_MS);
 }
