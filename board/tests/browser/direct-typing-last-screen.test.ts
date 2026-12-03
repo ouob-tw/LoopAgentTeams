@@ -157,22 +157,22 @@ test('unsent text, paused and then in its area, is in no storage and not in the 
 	await start('?agent=s-plain', [REFUSED]);
 	await openScreen();
 	await turnOn();
-	await insert('secret');
+	await insert('秘密');
 	await tab.until(`!!document.querySelector('.direct-note.paused')`, 'the pause');
 	await keeps('?agent=s-plain');
-	expect(await everything()).not.toContain('secret');
+	expect(await everything()).not.toContain('秘密');
 	await tab.pointerClick('.direct-switch');
-	await tab.until(`document.querySelector('.kept section .text')?.textContent === 'secret'`, 'the area');
+	await tab.until(`document.querySelector('.kept section .text')?.textContent === '秘密'`, 'the area');
 	await tab.eval(`document.querySelector('.inbox [data-agent="s-other"]').click()`);
 	await on('s-other');
 	await keeps('?agent=s-other');
 	expect(await area()).toBeNull();
-	expect(await everything()).not.toContain('secret');
+	expect(await everything()).not.toContain('秘密');
 	await reopen();
 	await on('s-other');
 	await sleep(500);
-	expect(await tab.eval(`document.body.innerText.includes('secret') || !!document.querySelector('.kept')`)).toBe(false);
-	expect(await everything()).not.toContain('secret');
+	expect(await tab.eval(`document.body.innerText.includes('秘密') || !!document.querySelector('.kept')`)).toBe(false);
+	expect(await everything()).not.toContain('秘密');
 	expect(typed()).toEqual([]);
 }, TEST_MS);
 

@@ -84,11 +84,10 @@ test('text, Enter and held Backspace typed fast keep their order, each once and 
 test('a word stays in the box, unsent, until it is finished; then it goes once, and the box is emptied', () => {
 	for (const [end, sent] of [
 		[' ', 'word '],
-		['.', 'word.'],
-		[',', 'word,'],
-		['?', 'word?'],
+		['\u3000', 'word\u3000'],
 		['」', 'word」'],
-		// A suggestion or a correction put in at once.
+		['，', 'word，'],
+		// A suggestion or a correction put in at once, with the space after it.
 		['s ', 'words '],
 		// A Chinese character, chosen by Zhuyin without composing.
 		['我', 'word我']
@@ -110,6 +109,55 @@ test('a word stays in the box, unsent, until it is finished; then it goes once, 
 	expect(typed()).toEqual([]);
 	insert('x y', 'insertFromPaste');
 	expect(typed()).toEqual([{ text: "don't-42éсловоx y" }]);
+});
+
+test('punctuation after a word, and several characters at once that end in a letter (a glided word), stay with it until a space', () => {
+	const { box, letters, insert, typed } = harness();
+	letters('ls');
+	for (const mark of ['.', ',', '?', ')', '…', '"']) insert(mark);
+	expect(typed()).toEqual([]);
+	expect(box.value).toBe('ls.,?)…"');
+	insert(' ');
+	expect(typed()).toEqual([{ text: 'ls.,?)…" ' }]);
+	// Gboard glides 'hello', then ' world' with the space before it, read from the box; nothing goes until a space.
+	insert('hello');
+	insert(' world');
+	expect(box.value).toBe('hello world');
+	expect(typed()).toEqual([{ text: 'ls.,?)…" ' }]);
+	insert(' ');
+	expect(typed()).toEqual([{ text: 'ls.,?)…" ' }, { text: 'hello world ' }]);
+	// A pick after a glide changes the word in the box, recorded as 'ks ' after 'world' lost its end.
+	const two = harness();
+	two.insert('world');
+	two.correct(2, 'ks ');
+	expect(two.typed()).toEqual([{ text: 'works ' }]);
+});
+
+test('Enter with the cursor inside a word sends the whole word, then one Enter', () => {
+	const { box, letters, feed, typed } = harness();
+	letters('world');
+	feed({ type: 'beforeinput', inputType: 'insertLineBreak', data: null });
+	box.value = 'wo\nrld';
+	feed({ type: 'input', inputType: 'insertLineBreak', data: null });
+	expect(typed()).toEqual([{ text: 'world' }, { key: 'enter' }]);
+	expect(box.value).toBe('');
+});
+
+test('a composition that ends with nothing chosen sends nothing: the word before it stays; one that chose goes with it', () => {
+	const { box, input, letters, feed, compose, typed } = harness();
+	letters('ab');
+	feed({ type: 'compositionstart', data: '' });
+	compose('abㄋ');
+	compose('ab');
+	feed({ type: 'compositionend', data: '' });
+	expect(typed()).toEqual([]);
+	expect(box.value).toBe('ab');
+	expect(input.unsent).toBe('ab');
+	feed({ type: 'compositionstart', data: '' });
+	compose('abㄋㄧ');
+	compose('ab你');
+	feed({ type: 'compositionend', data: '你' });
+	expect(typed()).toEqual([{ text: 'ab你' }]);
 });
 
 test('Gboard corrects a word in the box: the word goes once, corrected, and nothing of it before', () => {

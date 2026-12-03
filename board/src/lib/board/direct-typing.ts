@@ -29,10 +29,11 @@ export interface Step {
 }
 
 const BACKSPACE = /^delete(?:Content|Word|SoftLine|HardLine)Backward$/;
-/** What finishes a word: a space or a punctuation mark at the end of what was put in. */
-const FINISHING = /[\s.,;:!?)\]}"，。、！？；：」』）…]$/u;
-/** One character that a word written with spaces is made of; anything else, Chinese too, is sent at once. */
+/** One character that a word written with spaces is made of. */
 const WORDLY = /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Nd}'’-]$/u;
+/** Punctuation written with such words: it stays with the word until a space, as the keyboard may still put one
+ *  after it or correct the word. Chinese punctuation is not among it. */
+const WORD_PUNCTUATION = /^[!-/:-@[-`{-~\u00a1-\u00bf\u2010-\u2027\u2030-\u205e]$/u;
 const isNewline = (event: BoxEvent) => /^insert(?:LineBreak|Paragraph)$/.test(event.inputType ?? '') || (event.inputType === 'insertText' && event.data === '\n');
 /** Control characters a paste may carry, which a terminal would take as commands; not tab or newline. */
 const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/g;
@@ -103,14 +104,15 @@ export function wholeOf(rounds: readonly Round[]): Unsent {
 	return { text: rounds.map(({ text }) => text).filter(Boolean).join('\n'), keys: rounds.flatMap(({ keys }) => keys) };
 }
 
-/** Whether what was put into the box finishes the word in it: a space or punctuation at its end, a
- *  paste, more than one character at once (a suggestion or a correction the keyboard put in), or a
- *  character that is no letter of such a word (a Chinese one, chosen by Zhuyin without composing).
- *  A letter alone leaves the word in the box, where the keyboard may still correct it. */
+/** Whether what was put into the box finishes the word in it: a paste, or what ends with whitespace or with a
+ *  character that is neither a letter of such a word nor its punctuation (a Chinese one, chosen by Zhuyin without
+ *  composing). Anything else stays in the box with the word, also several characters at once: a glided word comes
+ *  without the space after it, which the keyboard puts before the next one, reading it from the box. */
 function finishes(event: BoxEvent): boolean {
 	if (/^insertFrom(?:Paste|Drop|PasteAsQuotation)$/.test(event.inputType ?? '')) return true;
 	if (event.inputType !== 'insertText' || !event.data) return false;
-	return [...event.data].length > 1 || FINISHING.test(event.data) || !WORDLY.test(event.data);
+	const last = [...event.data].at(-1)!;
+	return /\s/u.test(last) || !(WORDLY.test(last) || WORD_PUNCTUATION.test(last));
 }
 
 export class DirectInput {
@@ -125,6 +127,8 @@ export class DirectInput {
 	#value = '';
 	/** Text to go back before what is being composed, once that ends. */
 	#returned = '';
+	/** What the box held when the composition began. */
+	#atStart: string | null = null;
 
 	constructor(agent: string) {
 		this.agent = agent;
@@ -142,6 +146,7 @@ export class DirectInput {
 				this.#composing = true;
 				this.#newline = false;
 				this.#deleted = false;
+				this.#atStart = event.value;
 				return this.#nothing();
 			case 'beforeinput':
 				this.#deleted = false;
@@ -167,6 +172,8 @@ export class DirectInput {
 				this.#composing = false;
 				if (this.#newline) this.#value = this.#value.replaceAll('\n', '');
 				this.#newline = false;
+				const atStart = this.#atStart;
+				this.#atStart = null;
 				if (this.#paused || (event.interrupted && this.#value)) {
 					const pause: Operation[] = this.#paused ? [] : [{ kind: 'pause', agent: this.agent }];
 					this.#paused = true;
@@ -174,6 +181,8 @@ export class DirectInput {
 					this.#returned = '';
 					return { operations: pause, box: this.#value };
 				}
+				// Nothing was chosen: the word before it is no more finished than it was.
+				if (this.#value === atStart) return this.#nothing();
 				return this.#take(false);
 			}
 		}
@@ -211,12 +220,13 @@ export class DirectInput {
 		return { operations: inputs.map((input) => ({ kind: 'type', agent: this.agent, input })), box };
 	}
 
-	/** Send the box's text and empty it; only a newline that was typed is an Enter, not one pasted. */
+	/** Send the box's text and empty it; only a newline that was typed is an Enter, not one pasted. A typed one
+	 *  sends the word without it, then the Enter, wherever the cursor was in the word: the terminal takes the line. */
 	#take(newline: boolean): Step {
 		const text = this.#value;
 		if (!text) return this.#nothing();
 		this.#value = '';
-		const parts = newline ? text.split('\n') : [text];
-		return this.#type(parts.flatMap((part, index): KeyInput[] => [...(index ? [{ key: 'enter' }] : []), ...textInputs(part)]), '');
+		if (!newline) return this.#type(textInputs(text), '');
+		return this.#type([...textInputs(text.replace('\n', '')), { key: 'enter' }], '');
 	}
 }
