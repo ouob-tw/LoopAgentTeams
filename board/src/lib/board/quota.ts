@@ -49,7 +49,10 @@ export interface QuotaAccount {
 	unreadable?: true;
 }
 
-export type QuotaGroup = { ok: true; accounts: QuotaAccount[] } | { ok: false; reason: string };
+/** A group that cannot be read now says why. `accounts`, when given, are those of the last good
+ *  read, each with its own time, and are not current: kept only while CPA refuses the board's key
+ *  (ouob-tw/LoopAgentTeams-work#796), so the other accounts stay in sight. */
+export type QuotaGroup = { ok: true; accounts: QuotaAccount[] } | { ok: false; reason: string; accounts?: QuotaAccount[] };
 
 export interface QuotaSnapshot {
 	/** When the server read the sources. */

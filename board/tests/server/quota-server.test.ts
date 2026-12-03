@@ -185,7 +185,9 @@ test('not set up, key file unreadable, key refused, CPA unreachable: a fixed rea
 	rmSync(keyFile);
 	expect(await reasonOf('CPA 金鑰檔讀不到')).toEqual({ ok: false, reason: 'CPA 金鑰檔讀不到' });
 	writeFileSync(keyFile, 'wrong-key-SECRET\n', { mode: 0o600 });
-	expect(await reasonOf('CPA 金鑰被拒')).toEqual({ ok: false, reason: 'CPA 金鑰被拒' });
+	// The key refused after a good reading: the account read then stays, its CPA state unknown.
+	const refused = await reasonOf('CPA 金鑰被拒');
+	expect(!refused.ok && refused.accounts?.map((account) => [account.email, account.state?.kind])).toEqual([['one@example.com', 'unknown']]);
 	// A refused key is sent once, not on every poll.
 	const refusals = () => cpa!.calls.filter((call) => call.authorization === 'Bearer wrong-key-SECRET').length;
 	await Bun.sleep(2_500);
