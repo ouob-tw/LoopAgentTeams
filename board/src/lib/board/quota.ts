@@ -108,18 +108,31 @@ export const percentText = (used: number) => `${remaining(used)}%`;
 /** A window whose reset has passed: its number is the last window's, not this one's. */
 export const waiting = (window: QuotaWindow, now: number) => window.resetsAt !== null && window.resetsAt <= now;
 
-/** A moment on the clock: today's time alone, another day's with its date. */
-export function clockText(time: number, now: number): string {
-	const at = new Date(time);
-	const clock = at.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
-	return new Date(now).toDateString() === at.toDateString() ? clock : `${at.getMonth() + 1}/${at.getDate()} ${clock}`;
+/** When a window resets, on the clock: today's time alone, another day's with its date. In the
+ *  browser's own time zone, as before #796. */
+export function resetText(resetsAt: number, now: number): string {
+	const at = new Date(resetsAt);
+	const time = at.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
+	const sameDay = new Date(now).toDateString() === at.toDateString();
+	return `${sameDay ? time : `${at.getMonth() + 1}/${at.getDate()} ${time}`} 重置`;
 }
 
-/** When a window resets, on the clock. */
-export const resetText = (resetsAt: number, now: number) => `${clockText(resetsAt, now)} 重置`;
+const TAIPEI = 'Asia/Taipei';
+const taipeiParts = new Intl.DateTimeFormat('en-US', { timeZone: TAIPEI, year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+/** A moment's calendar day and clock time in Taiwan, whatever the browser's time zone. */
+function taipei(time: number) {
+	const part = Object.fromEntries(taipeiParts.formatToParts(time).map(({ type, value }) => [type, value]));
+	return { day: `${part.year}-${part.month}-${part.day}`, date: `${part.month}/${part.day}`, clock: `${part.hour}:${part.minute}` };
+}
 
-/** A group's header while it shows kept data: the clock time of the last good read, nothing that
- *  sounds fresh (ouob-tw/LoopAgentTeams-work#796, P1710). */
+/** A moment on Taiwan's clock: today's time alone, another day's with its date. */
+export function clockText(time: number, now: number): string {
+	const at = taipei(time);
+	return at.day === taipei(now).day ? at.clock : `${at.date} ${at.clock}`;
+}
+
+/** A group's header while it shows kept data: the clock time of the last good read in Taiwan's
+ *  time, nothing that sounds fresh (ouob-tw/LoopAgentTeams-work#796, P1710). */
 export const keptText = (at: number | null, now: number) => (at === null ? '沒有紀錄' : `資料停在 ${clockText(at, now)}`);
 
 /** The plan as the card shows it: faded with its age when only recorded; null (nothing shown) when unknown. */
