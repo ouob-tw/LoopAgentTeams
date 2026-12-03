@@ -4,6 +4,9 @@
 // DevTools protocol on the built board with fake data, with the browser's scroll anchoring off, as
 // in a browser that has none: with it on, the browser itself keeps what is read in place and hides
 // the difference.
+// How far a press may go is worked out here from the page, by the ticket's rule, not by the
+// product's code: no further than what is in sight (V) or than the first unread line or whole (N),
+// and no less than the rule's distance.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -16,6 +19,8 @@ let browser: Browser | undefined;
 let tab: Tab;
 let page = '';
 let asking = '';
+/** A controller whose question has choices, with as much of the conversation after it as before. */
+let choosing = '';
 
 const KEYS = {
 	PageDown: { key: 'PageDown', code: 'PageDown', windowsVirtualKeyCode: 34 },
@@ -57,11 +62,18 @@ beforeAll(async () => {
 	const asks = { kind: 'assistant', time: time(100), text: '請決定。\n\nDECIDE: Q-1 r1 · 要用哪個做法' };
 	written(asker.session_id, [...Array.from({ length: 30 }, (_, n) => said(n)).flat(), asks]);
 	fixture.report(asker.session_id, { tag: 'DECIDE', summary: '等你決定', message: asks.text, hcom_name: 'nilo', workspace: asker.workspace, time: time(100) });
-	fixture.list([controller, asker]);
-	fixture.setHelper({ output: { controllers: [controller, asker] } });
+	// A third one, whose question has choices and more of the conversation after it.
+	const options = [{ letter: 'A', label: '甲', impact: '', recommended: true }, { letter: 'B', label: '乙', impact: '', recommended: false }];
+	const chooser = fixture.bound('choosing', 'sora', { questions: [question({ id: 'Q-1', title: '要選哪一個', kind: 'single', options, asked_at: time(100) })] });
+	const choose = { kind: 'assistant', time: time(100), text: '請決定。\n\nDECIDE: Q-1 r1 · 要選哪一個' };
+	written(chooser.session_id, [...Array.from({ length: 15 }, (_, n) => said(n)).flat(), choose, ...Array.from({ length: 15 }, (_, n) => said(101 + n)).flat()]);
+	fixture.report(chooser.session_id, { tag: 'DECIDE', summary: '等你決定', message: choose.text, hcom_name: 'sora', workspace: chooser.workspace, time: time(100) });
+	fixture.list([controller, asker, chooser]);
+	fixture.setHelper({ output: { controllers: [controller, asker, chooser] } });
 	await fixture.refresh(cookie);
 	page = `?controller=${controller.session_id}`;
 	asking = `?controller=${asker.session_id}`;
+	choosing = `?controller=${chooser.session_id}`;
 	browser = await launchChrome({ scripts: [FIRST] });
 	tab = browser.tab;
 	const [name, value] = cookie.split('=');
@@ -128,7 +140,66 @@ async function press(key: Key) {
 	await settle();
 }
 /** Makes the change as the `nth` key goes down from now, before the board hears of that key. */
-const atKey = (change: Change, nth = 1) => evaluate(`(() => { let count = 0; window.first = (event) => { if (event.type === 'keydown' && ++count === ${nth}) (${change === 'added' ? ARRIVE : LEAVE})(); }; })()`);
+const atKey = (change: Change, nth = 1) => evaluate(`(() => { let count = 0; window.tops = []; window.first = (event) => { if (event.type !== 'keydown') return; tops.push(mark.getBoundingClientRect().top); if (++count === ${nth}) (${change === 'added' ? ARRIVE : LEAVE})(); }; })()`);
+
+/** V, D and N of the narrow page as it stands, for a press going down or up, and where the page is.
+ *  Read from the page alone. Definitions shared with the product, which agreement says nothing
+ *  about: which tags are wholes (pictures and form boxes), a control with no visible text, a box set
+ *  in a line holding one line, how parts make one line, what a box inside cuts off, that fixed
+ *  elements and covers are not read, that a line taller than V limits nothing, that text one pixel
+ *  wide is not read, and the status marks (found by their class here, by their marker there). */
+const LOOK = `(down) => {
+	const scope = document.querySelector('.shell.viewing') ? document.querySelector('.detail') : document.body;
+	const shown = (s) => [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect());
+	const top = Math.max(0, ...shown('.test-band, .detail .topbar, .pd-banner').map((r) => r.bottom));
+	const bottom = Math.min(innerHeight, ...shown('.dock form.cmd, .dock button.reopen').map((r) => r.top));
+	const at = scrollY, range = document.createRange(), parts = [], wholes = [];
+	const ok = (e) => { if (!e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || e.closest('.topbar, .placeholder, .dock, [data-covers]')) return false; for (let p = e; p && p !== document.body; p = p.parentElement) if (getComputedStyle(p).position === 'fixed' || p.getBoundingClientRect().width === 1) return false; return true; };
+	const cut = (e, r) => { for (let p = e; p && p !== scope && p !== document.body; p = p.parentElement) if (getComputedStyle(p).overflowY !== 'visible') { const c = p.getBoundingClientRect(); if (r.top < c.top - 1 || r.bottom > c.bottom + 1) return true; } return false; };
+	const walker = document.createTreeWalker(scope, NodeFilter.SHOW_ALL);
+	for (let n; (n = walker.nextNode()); ) {
+		if (n.nodeType === 3) { const e = n.parentElement; if (!n.data.trim() || e.closest('svg, select, textarea') || !ok(e)) continue; range.selectNodeContents(n); for (const r of range.getClientRects()) if (r.width > 1 && r.height > 1 && !cut(e, r)) parts.push([r.top + at, r.bottom + at, e]); continue; }
+		if (n.nodeType !== 1 || n.parentElement.closest('svg') || !ok(n)) continue;
+		const mute = n.matches('button, [role="button"]') && ![...n.querySelectorAll('*'), n].some((e) => !e.closest('svg') && ok(e) && [...e.childNodes].some((t) => { if (t.nodeType !== 3 || !t.data.trim()) return false; range.selectNodeContents(t); return [...range.getClientRects()].some((r) => r.width > 1); }));
+		if (mute || n.matches('img, svg, canvas, video, input, textarea, select, .mark[data-status]')) { const r = n.getBoundingClientRect(); if (r.width > 1 && r.height > 1 && !cut(n.parentElement, r)) wholes.push([r.top + at, r.bottom + at]); }
+	}
+	const oneLine = (e) => { const r = document.createRange(); r.selectNodeContents(e); const rects = [...r.getClientRects()]; const mids = rects.filter((c) => c.width > 1).map((c) => (c.top + c.bottom) / 2); return !mids.length || Math.max(...mids) - Math.min(...mids) < Math.min(...rects.filter((c) => c.height > 1).map((c) => c.height)) / 2 + 2; };
+	const blockOf = (e) => {
+		for (let a = e; a && a !== scope; a = a.parentElement) { const d = getComputedStyle(a).display; if (d.startsWith('inline') && d !== 'inline' && oneLine(a)) e = a.parentElement; }
+		while (e !== scope && e.parentElement) { const d = getComputedStyle(e).display; if (d === 'contents' || d === 'inline') e = e.parentElement; else break; }
+		return e;
+	};
+	const groups = new Map();
+	for (const part of parts) { const k = blockOf(part[2]); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(part); }
+	const lines = [];
+	for (const group of groups.values()) {
+		group.sort((a, b) => a[0] + a[1] - (b[0] + b[1]));
+		let l = null;
+		for (const p of group) {
+			if (l && Math.abs((p[0] + p[1]) / 2 - l[2]) < Math.min(p[1] - p[0], l[3]) / 2) { l[0] = Math.min(l[0], p[0]); l[1] = Math.max(l[1], p[1]); l[3] = Math.min(l[3], p[1] - p[0]); }
+			else { l = [p[0], p[1], (p[0] + p[1]) / 2, p[1] - p[0]]; lines.push(l); }
+		}
+	}
+	const V = bottom - top, A = at + top, B = at + bottom;
+	const full = lines.filter((l) => l[0] >= A - 0.5 && l[1] <= B + 0.5);
+	const D = !full.length ? null : down ? Math.max(...full.map((l) => l[0])) - A : B - Math.min(...full.map((l) => l[1]));
+	const unread = lines.concat(wholes).filter((l) => l[1] - l[0] <= V + 0.5 && (down ? l[1] > B + 0.5 : l[0] < A - 0.5)).map((l) => (down ? l[0] - A : B - l[1]));
+	return { V, D, N: unread.length ? Math.min(...unread) : V, room: down ? document.documentElement.scrollHeight - innerHeight - at : at, top, bottom };
+}`;
+type Look = { V: number; D: number | null; N: number; room: number; top: number; bottom: number; rule: number };
+const goesDown = (key: Key) => key === 'PageDown' || key === 'Space';
+/** What the page gives a press of `key` from where it stands, with the rule's distance. */
+async function look(key: Key): Promise<Look> {
+	const seen = await evaluate<Omit<Look, 'rule'>>(`(${LOOK})(${goesDown(key)})`);
+	const { V, D, N } = seen;
+	expect(V).toBeGreaterThan(0);
+	return { ...seen, rule: D !== null && D >= V / 2 ? Math.min(0.875 * V, D, N) : Math.min(V / 2, N) };
+}
+/** Whether a press that moved `moved` went past what was in sight or unread, or fell short of the
+ *  rule, by more than `by` pixels. */
+const against = (moved: number, seen: Look, by: number) => ({ past: moved > Math.min(seen.V, seen.N) + by ? moved : 0, short: moved < seen.rule - by ? moved : 0 });
+const WITHIN = { past: 0, short: 0 };
+const record = (what: object) => console.log(`READING ${JSON.stringify(what)}`);
 
 describe.skipIf(!CHROME)('content changed above just as the key arrives, the focus on a control in the conversation', () => {
 	const cases: { control: Control; key: Key }[] = [
@@ -142,44 +213,70 @@ describe.skipIf(!CHROME)('content changed above just as the key arrives, the foc
 			test(`${key} from a ${control}, 400 px ${change}: the press moves what is read by the rule's distance`, async () => {
 				await visit();
 				const alone = await reading(2500, control);
+				const seenAlone = await look(key);
 				await press(key);
-				// What the rule gives from here with nothing changing: never past what is in sight.
 				const whole = await readOn(alone, key);
-				expect(whole).toBeGreaterThan(300);
 				const from = await reading(2500, control, change === 'removed');
+				const seen = await look(key);
 				await atKey(change);
 				await press(key);
 				const moved = await readOn(from, key);
+				record({ test: `${key} ${control} ${change}`, alone: { ...seenAlone, moved: whole }, changed: { ...seen, moved } });
+				expect(seen.room).toBeGreaterThan(seen.V);
+				expect(against(moved, seen, 2)).toEqual(WITHIN);
+				expect(against(whole, seenAlone, 2)).toEqual(WITHIN);
+				// And as the same page without the change.
+				expect(whole).toBeGreaterThan(300);
 				expect({ off: Math.abs(moved - whole) <= 2 ? 0 : moved - whole }).toEqual({ off: 0 });
 			}, 30_000);
 		}
 	}
 	for (const key of ['PageDown', 'PageUp'] as const) {
 		for (const { presses, held } of [{ presses: 7, held: true }, { presses: 3, held: false }]) {
-			test(`${presses} ${held ? 'repeats of a held' : 'quick'} ${key} from a button, content arriving at the third: none is lost`, async () => {
-				await visit();
-				const at = key === 'PageDown' ? 1200 : 6000;
-				// Room above for the presses and the card that arrives.
-				if (key === 'PageUp') expect(at).toBeGreaterThanOrEqual(presses * 589 + 400);
-				const run = async () => {
-					for (let index = 0; index < presses; index++) {
-						await down(key, held && index > 0);
-						if (held) await sleep(33);
-						else await up(key);
+			for (const change of ['added', 'removed'] as const) {
+				const happens = change === 'added' ? 'arriving' : 'leaving';
+				test(`${presses} ${held ? 'repeats of a held' : 'quick'} ${key} from a button, content ${happens} at the third: none is lost`, async () => {
+					await visit();
+					const at = key === 'PageDown' ? 1200 : 6000;
+					// Room above for the presses and the card that arrives.
+					if (key === 'PageUp') expect(at).toBeGreaterThanOrEqual(presses * 589 + 400);
+					const run = async () => {
+						for (let index = 0; index < presses; index++) {
+							await down(key, held && index > 0);
+							if (held) await sleep(33);
+							else await up(key);
+						}
+						if (held) await up(key);
+						await settle();
+					};
+					// One by one with nothing changing: what the page gives each press.
+					const alone = await reading(at, 'button', change === 'removed');
+					const seen: Look[] = [];
+					const each: number[] = [];
+					for (let index = 0, before = 0; index < presses; index++) {
+						seen.push(await look(key));
+						await press(key);
+						const so = await readOn(alone, key);
+						each.push(so - before);
+						before = so;
 					}
-					if (held) await up(key);
-					await settle();
-				};
-				const alone = await reading(at, 'button');
-				for (let index = 0; index < presses; index++) await press(key);
-				const whole = await readOn(alone, key);
-				expect(whole).toBeGreaterThan(presses * 300);
-				const from = await reading(at, 'button');
-				await atKey('added', 3);
-				await run();
-				const moved = await readOn(from, key);
-				expect({ off: Math.abs(moved - whole) <= 3 ? 0 : moved - whole }).toEqual({ off: 0 });
-			}, 30_000);
+					const whole = await readOn(alone, key);
+					const from = await reading(at, 'button', change === 'removed');
+					await atKey(change, 3);
+					await run();
+					const moved = await readOn(from, key);
+					// Where the mark was as each key arrived, and at the end: each press's own distance.
+					const tops = [...(await evaluate<number[]>('tops')), await markTop()];
+					const pressed = tops.slice(1).map((top, index) => (tops[index] - top) * (goesDown(key) ? 1 : -1));
+					record({ test: `${presses} ${key} ${change}`, alone: seen.map((one, index) => ({ ...one, moved: each[index] })), changed: { each: pressed, moved } });
+					expect(pressed.length).toBe(presses);
+					expect(pressed.map((distance, index) => against(distance, seen[index], 3))).toEqual(seen.map(() => WITHIN));
+					expect(each.map((distance, index) => against(distance, seen[index], 3))).toEqual(seen.map(() => WITHIN));
+					// And as the same presses one by one without the change.
+					expect(whole).toBeGreaterThan(presses * 300);
+					expect({ off: Math.abs(moved - whole) <= 3 ? 0 : moved - whole }).toEqual({ off: 0 });
+				}, 30_000);
+			}
 		}
 	}
 });
@@ -272,8 +369,10 @@ describe.skipIf(!CHROME)('what the reading place and the browser did before stay
 		const placed = `document.querySelector('.history .placed')`;
 		await tab.until(`!!${placed} && !!document.querySelector('.dock form.cmd')`, 'the report’s card');
 		await sleep(150);
-		// Still being placed: a scroll that is no input of the user’s is undone, which only the
-		// placing does.
+		const seen = await look('PageUp');
+		// Still being placed right before the key: a scroll that is no input of the user’s is undone,
+		// which only the placing does. The key itself then ends the placing before the press asks the
+		// reading place to settle, so this does not reach the keeper’s paused branch.
 		const kept = await evaluate<number>(`${placed}.getBoundingClientRect().top`);
 		await evaluate(`scrollBy(0, 40)`);
 		await sleep(150);
@@ -281,10 +380,9 @@ describe.skipIf(!CHROME)('what the reading place and the browser did before stay
 		const at = await evaluate<number>('scrollY');
 		await press('PageUp');
 		const moved = at - (await evaluate<number>('scrollY'));
-		const top = await evaluate<number>(`document.querySelector('.detail .topbar').getBoundingClientRect().bottom`);
-		const seen = (await evaluate<number>(`document.querySelector('.dock form.cmd').getBoundingClientRect().top`)) - top;
-		expect(moved).toBeGreaterThan(Math.min(seen / 2, at) - 1);
-		expect(moved).toBeLessThanOrEqual(seen + 0.5);
+		record({ test: 'placing PageUp', ...seen, scrollY: at, moved });
+		// By the rule, or as far as the page's top allows.
+		expect(against(moved, { ...seen, rule: Math.min(seen.rule, at) }, 2)).toEqual(WITHIN);
 		await evaluate(`localStorage.clear()`);
 	}, 30_000);
 
@@ -319,6 +417,34 @@ describe.skipIf(!CHROME)('what the reading place and the browser did before stay
 				expect(Math.abs((await markTop()) - kept)).toBeLessThanOrEqual(1);
 			}, 30_000);
 		}
+	}
+
+	for (const key of ['PageDown', 'PageUp'] as const) {
+		// Nothing is answered here, so this shows nothing about a card the conversation keeps in place
+		// after an answer: that is not tested.
+		test(`${key} from a question card's choice, nothing answered, moves by the rule's distance (not about a card kept in place)`, async () => {
+			const choice = `document.querySelector('.history input[type=radio]')`;
+			await visit(390, choosing);
+			await tab.until(`!!${choice}`, 'the question card');
+			await settle();
+			await evaluate(`scrollBy(0, ${choice}.getBoundingClientRect().top - 400)`);
+			await settle();
+			await evaluate(`${choice}.focus({ preventScroll: true })`);
+			await settle();
+			const seen = await look(key);
+			const from = await evaluate<number>(`${choice}.getBoundingClientRect().top`);
+			expect(Math.abs(from - 400)).toBeLessThanOrEqual(1);
+			expect(await evaluate<boolean>(`document.activeElement === ${choice}`)).toBe(true);
+			expect(seen.room).toBeGreaterThan(seen.V);
+			await watch();
+			await press(key);
+			const moved = (from - (await evaluate<number>(`${choice}.getBoundingClientRect().top`))) * (goesDown(key) ? 1 : -1);
+			record({ test: `choice ${key}`, ...seen, moved });
+			expect({ off: Math.abs(moved - seen.rule) <= 2 ? 0 : moved - seen.rule }).toEqual({ off: 0 });
+			// And no further than what is in sight or unread, as every press with nothing changing.
+			expect(against(moved, seen, 2)).toEqual(WITHIN);
+			expect((await heard()).taken).toEqual([true]);
+		}, 30_000);
 	}
 
 	test('a jump made in the key’s own turn, after the board has paged, stays where it goes', async () => {
