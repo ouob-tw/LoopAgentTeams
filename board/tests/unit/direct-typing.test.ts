@@ -169,6 +169,33 @@ test("a paste from the keyboard's own clipboard, put in as typing, goes at once 
 	expect(box.value).toBe('hello');
 });
 
+test("one word put in at once waits, with an apostrophe, a hyphen or a combining mark in it, and glided words keep waiting", () => {
+	for (const word of ["don't", 'well-known', 'cafe\u0301', ' naïve']) {
+		const { box, insert, typed } = harness();
+		insert(word);
+		expect(typed()).toEqual([]);
+		expect(box.value).toBe(word);
+	}
+	const { box, insert, typed } = harness();
+	for (const glide of ['hello', ' world', ' again']) insert(glide);
+	expect(typed()).toEqual([]);
+	expect(box.value).toBe('hello world again');
+	insert(' ');
+	expect(typed()).toEqual([{ text: 'hello world again ' }]);
+});
+
+test('Enter typed before another newline the box holds takes out its own: the one before it in the box', () => {
+	// A keyboard's replacement may put a newline into the word the box holds, as it does not finish it.
+	const { box, feed, typed } = harness();
+	box.value = 'a\nb';
+	feed({ type: 'input', inputType: 'insertReplacementText', data: 'a\nb' });
+	expect(typed()).toEqual([]);
+	feed({ type: 'beforeinput', inputType: 'insertLineBreak', data: null });
+	box.value = '\na\nb';
+	feed({ type: 'input', inputType: 'insertLineBreak', data: null });
+	expect(typed()).toEqual([{ text: 'a\nb' }, { key: 'enter' }]);
+});
+
 test('Enter sends the text without the newline it put in, not another one the box held', () => {
 	const { box, feed, enter, typed } = harness();
 	box.value = 'a\nb';

@@ -109,10 +109,11 @@ export function wholeOf(rounds: readonly Round[]): Unsent {
 	return { text: rounds.map(({ text }) => text).filter(Boolean).join('\n'), keys: rounds.flatMap(({ keys }) => keys) };
 }
 
-/** Whether what was put into the box finishes the word in it: a paste, or what ends with whitespace or with a
- *  character that is neither a letter of such a word nor its punctuation (a Chinese one, chosen by Zhuyin without
- *  composing). Anything else stays in the box with the word, also several characters at once: a glided word comes
- *  without the space after it, which the keyboard puts before the next one, reading it from the box. */
+/** Whether what was put into the box finishes the word in it. A paste does. Several characters at once do, unless
+ *  they are one word of a spaced alphabet with at most one space before it (`ONE_WORD`): a glide or a completion,
+ *  which comes without the space after it, as the keyboard puts that before the next word, reading it from the box.
+ *  One character does when it is whitespace, or neither a letter of such a word (with its digits, ' ’ and -) nor
+ *  punctuation (a Chinese one, chosen by Zhuyin without composing); punctuation does as `WORD_PUNCTUATION` says. */
 function finishes(event: BoxEvent): boolean {
 	if (/^insertFrom(?:Paste|Drop|PasteAsQuotation)$/.test(event.inputType ?? '')) return true;
 	if (event.inputType !== 'insertText' || !event.data) return false;
