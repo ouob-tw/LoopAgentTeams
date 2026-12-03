@@ -1,6 +1,8 @@
 // 直打's handling of its box's events, without a page. The Gboard sequences are the ones a phone
 // recorded for #784: nearly every key is 229, a chosen Zhuyin character is a plain `insertText`
-// with no composition events, and a Backspace in the empty box is a `beforeinput` alone.
+// with no composition events, and a Backspace in the empty box is a `beforeinput` alone. Those of
+// #792 were recorded with Gboard 14.2 on an emulator: it corrects a word by deleting the part that
+// differs, selected, and putting in the rest with what ends the word.
 import { expect, test } from 'bun:test';
 import { addToRound, byRound, DirectInput, unsentOf, wholeOf, type BoxEvent, type Operation, type Round } from '../../src/lib/board/direct-typing.ts';
 import { countKeys, countsText, MAX_TEXT, SHIFT_ENTER, type KeyInput } from '../../src/lib/board/screen.ts';
@@ -37,13 +39,27 @@ function harness(agent = 's-a') {
 		box.value = text;
 		feed({ type: 'input', inputType: 'insertCompositionText', data: text, isComposing: true });
 	};
+	/** As Gboard corrects the word before the cursor: the last `count` characters selected and deleted
+	 *  with one `deleteContentBackward`, then `data` put in. */
+	const correct = (count: number, data: string) => {
+		if (count) {
+			feed({ type: 'beforeinput', inputType: 'deleteContentBackward', data: null });
+			box.value = [...box.value].slice(0, -count).join('');
+			feed({ type: 'input', inputType: 'deleteContentBackward', data: null });
+		}
+		insert(data);
+	};
+	/** A word typed letter by letter, as a phone's keyboard puts each in. */
+	const letters = (word: string) => {
+		for (const letter of word) insert(letter);
+	};
 	const typed = () => operations.flatMap((operation) => (operation.kind === 'type' ? [operation.input] : []));
-	return { input, box, operations, feed, insert, enter, backspace, compose, typed };
+	return { input, box, operations, feed, insert, enter, backspace, compose, correct, letters, typed };
 }
 
 test('Gboard: chosen Zhuyin characters, a suggestion and a paste each go once, and the box is emptied', () => {
 	const { box, input, insert, typed } = harness();
-	for (const text of ['今', '天', 't', 'row ']) {
+	for (const text of ['今', '天', 'row ']) {
 		insert(text);
 		expect(box.value).toBe('');
 		// What was sent is not unsent: it must not come back when 直打 ends.
@@ -51,7 +67,7 @@ test('Gboard: chosen Zhuyin characters, a suggestion and a paste each go once, a
 	}
 	insert('測試 paste\n123', 'insertFromPaste');
 	// A pasted newline is part of the text: no Enter is sent for it.
-	expect(typed()).toEqual([{ text: '今' }, { text: '天' }, { text: 't' }, { text: 'row ' }, { text: '測試 paste\n123' }]);
+	expect(typed()).toEqual([{ text: '今' }, { text: '天' }, { text: 'row ' }, { text: '測試 paste\n123' }]);
 });
 
 test('text, Enter and held Backspace typed fast keep their order, each once and for its agent', () => {
@@ -60,9 +76,109 @@ test('text, Enter and held Backspace typed fast keep their order, each once and 
 	insert('k ');
 	enter();
 	for (let press = 0; press < 12; press++) backspace();
-	insert('x');
-	expect(typed()).toEqual([{ text: 'o' }, { text: 'k ' }, { key: 'enter' }, ...Array.from({ length: 12 }, () => ({ key: 'backspace' })), { text: 'x' }]);
+	insert('x ');
+	expect(typed()).toEqual([{ text: 'ok ' }, { key: 'enter' }, ...Array.from({ length: 12 }, () => ({ key: 'backspace' })), { text: 'x ' }]);
 	expect(new Set(operations.map((operation) => operation.agent))).toEqual(new Set(['s-typed']));
+});
+
+test('a word stays in the box, unsent, until it is finished; then it goes once, and the box is emptied', () => {
+	for (const [end, sent] of [
+		[' ', 'word '],
+		['.', 'word.'],
+		[',', 'word,'],
+		['?', 'word?'],
+		['」', 'word」'],
+		// A suggestion or a correction put in at once.
+		['s ', 'words '],
+		// A Chinese character, chosen by Zhuyin without composing.
+		['我', 'word我']
+	]) {
+		const { box, input, letters, insert, typed } = harness();
+		letters('word');
+		expect(typed()).toEqual([]);
+		expect(box.value).toBe('word');
+		expect(input.unsent).toBe('word');
+		insert(end);
+		expect(typed()).toEqual([{ text: sent }]);
+		expect(box.value).toBe('');
+		expect(input.unsent).toBe('');
+	}
+	// A paste goes with the word before it; letters of other alphabets, digits, ' and - stay in it.
+	const { insert, letters, typed } = harness();
+	letters("don't-42é");
+	letters('слово');
+	expect(typed()).toEqual([]);
+	insert('x y', 'insertFromPaste');
+	expect(typed()).toEqual([{ text: "don't-42éсловоx y" }]);
+});
+
+test('Gboard corrects a word in the box: the word goes once, corrected, and nothing of it before', () => {
+	for (const [word, count, data, sent] of [
+		// Recorded: frined, then the suggestion 'friend' tapped; wrld then 'world'; thsi then space.
+		['frined', 3, 'end ', 'friend '],
+		['wrld', 3, 'orld ', 'world '],
+		['thsi', 2, 'is ', 'this '],
+		// A completion deletes nothing.
+		['hel', 0, 'lo ', 'hello ']
+	] as const) {
+		const { box, letters, correct, typed } = harness();
+		letters(word);
+		correct(count, data);
+		expect(typed()).toEqual([{ text: sent }]);
+		expect(box.value).toBe('');
+	}
+});
+
+test('a Backspace in a word only changes the box, down to nothing; then one in the empty box is one Backspace', () => {
+	const { box, input, letters, backspace, insert, typed } = harness();
+	letters('ab');
+	backspace();
+	expect(box.value).toBe('a');
+	expect(input.unsent).toBe('a');
+	backspace();
+	expect(box.value).toBe('');
+	expect(typed()).toEqual([]);
+	backspace();
+	expect(typed()).toEqual([{ key: 'backspace' }]);
+	letters('c');
+	insert(' ');
+	expect(typed()).toEqual([{ key: 'backspace' }, { text: 'c ' }]);
+});
+
+test('Enter after a word sends the word, then one Enter; in an empty box, the Enter alone', () => {
+	const { letters, enter, typed } = harness();
+	letters('ls');
+	enter();
+	expect(typed()).toEqual([{ text: 'ls' }, { key: 'enter' }]);
+	enter();
+	expect(typed()).toEqual([{ text: 'ls' }, { key: 'enter' }, { key: 'enter' }]);
+});
+
+test('a word not finished goes before a key of the 按鍵面板, and never while composing or paused', () => {
+	const { box, input, letters, feed, compose, typed } = harness();
+	letters('y');
+	expect(input.finish()).toEqual({ operations: [{ kind: 'type', agent: 's-a', input: { text: 'y' } }], box: '' });
+	expect(input.finish()).toEqual({ operations: [], box: null });
+	feed({ type: 'compositionstart', data: '' });
+	compose('ㄋ');
+	expect(input.finish()).toEqual({ operations: [], box: null });
+	feed({ type: 'compositionend', data: 'ㄋ', interrupted: true });
+	expect(input.paused).toBe(true);
+	box.value = 'ㄋ';
+	letters('q');
+	expect(input.finish()).toEqual({ operations: [], box: null });
+	expect(typed()).toEqual([]);
+	expect(input.unsent).toBe('ㄋq');
+});
+
+test('a word not finished is unsent text: a pause keeps it, after what comes back, and sends none of it', () => {
+	const { box, input, letters, insert, typed } = harness();
+	letters('ab');
+	box.value = input.pause('late ')!;
+	expect(box.value).toBe('late ab');
+	insert(' ');
+	expect(typed()).toEqual([]);
+	expect(input.unsent).toBe('late ab ');
 });
 
 test('a Backspace told of by both events, or by `input` alone, is one', () => {

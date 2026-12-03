@@ -2,8 +2,10 @@
 // operations out, each with the agent it was typed for, and what the box must hold afterwards.
 // Nothing is decided on a key press: a phone's keyboard reports nearly every key as 229, and may
 // commit a Zhuyin character as plain `insertText` without composition events (Gboard, #784). So the
-// box's own text is what is sent, once nothing is being composed, and the box is emptied; a
-// Backspace is a delete asked for while the box is empty, which comes as `beforeinput` alone.
+// box's own text is what is sent, once nothing is being composed and a word is finished, and the box
+// is emptied; a Backspace is a delete asked for while the box is empty, which comes as `beforeinput`
+// alone. A word stays in the box until it is finished because the keyboard corrects it there: it
+// deletes from its own copy of the text before the cursor, which the box must still hold (#792).
 // While paused the box is an ordinary one: nothing is sent, and what is typed stays in it.
 import { keyKind, MAX_TEXT, TEXT_KIND, type KeyInput } from './screen.ts';
 
@@ -27,6 +29,10 @@ export interface Step {
 }
 
 const BACKSPACE = /^delete(?:Content|Word|SoftLine|HardLine)Backward$/;
+/** What finishes a word: a space or a punctuation mark at the end of what was put in. */
+const FINISHING = /[\s.,;:!?)\]}"，。、！？；：」』）…]$/u;
+/** One character that a word written with spaces is made of; anything else, Chinese too, is sent at once. */
+const WORDLY = /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Nd}'’-]$/u;
 const isNewline = (event: BoxEvent) => /^insert(?:LineBreak|Paragraph)$/.test(event.inputType ?? '') || (event.inputType === 'insertText' && event.data === '\n');
 /** Control characters a paste may carry, which a terminal would take as commands; not tab or newline. */
 const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/g;
@@ -97,6 +103,16 @@ export function wholeOf(rounds: readonly Round[]): Unsent {
 	return { text: rounds.map(({ text }) => text).filter(Boolean).join('\n'), keys: rounds.flatMap(({ keys }) => keys) };
 }
 
+/** Whether what was put into the box finishes the word in it: a space or punctuation at its end, a
+ *  paste, more than one character at once (a suggestion or a correction the keyboard put in), or a
+ *  character that is no letter of such a word (a Chinese one, chosen by Zhuyin without composing).
+ *  A letter alone leaves the word in the box, where the keyboard may still correct it. */
+function finishes(event: BoxEvent): boolean {
+	if (/^insertFrom(?:Paste|Drop|PasteAsQuotation)$/.test(event.inputType ?? '')) return true;
+	if (event.inputType !== 'insertText' || !event.data) return false;
+	return [...event.data].length > 1 || FINISHING.test(event.data) || !WORDLY.test(event.data);
+}
+
 export class DirectInput {
 	readonly agent: string;
 	#paused = false;
@@ -143,8 +159,9 @@ export class DirectInput {
 					return this.#nothing();
 				}
 				if (this.#paused) return this.#nothing();
-				if (BACKSPACE.test(event.inputType ?? '') && !event.value) return before || deleted ? this.#nothing() : this.#type([{ key: 'backspace' }], null);
-				return this.#take(isNewline(event));
+				// A delete inside the word being typed changes only the box: the box held text before it.
+				if (BACKSPACE.test(event.inputType ?? '')) return before || deleted ? this.#nothing() : this.#type([{ key: 'backspace' }], null);
+				return isNewline(event) || finishes(event) ? this.#take(isNewline(event)) : this.#nothing();
 			}
 			case 'compositionend': {
 				this.#composing = false;
@@ -160,6 +177,12 @@ export class DirectInput {
 				return this.#take(false);
 			}
 		}
+	}
+
+	/** Send the word the box holds, unfinished, before a key of the 按鍵面板; nothing while composing or paused. */
+	finish(): Step {
+		if (this.#composing || this.#paused) return this.#nothing();
+		return this.#take(false);
 	}
 
 	/** Send nothing more. `returned`, never typed in, goes back into the box: before what it holds,

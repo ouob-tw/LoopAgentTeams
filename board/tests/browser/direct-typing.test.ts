@@ -179,9 +179,9 @@ test('off at first; on, text, Enter and Backspace go in order and the box emptie
 	await enter();
 	await backspace();
 	await backspace();
-	await insert('x');
+	await insert('地');
 	expect(await value()).toBe('');
-	await expectCalls([text('今'), text('row '), pressed('enter'), pressed('backspace'), pressed('backspace'), text('x')]);
+	await expectCalls([text('今'), text('row '), pressed('enter'), pressed('backspace'), pressed('backspace'), text('地')]);
 	await toggle();
 	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
 	expect(await draft()).toBe('草稿');
@@ -306,21 +306,21 @@ test('text that waits is not joined onto a digit pressed on the panel, nor past 
 	await visit();
 	await turnOn();
 	await tab.eval(`window.holding = true`);
-	await insert('a');
-	await expectCalls([text('a')]);
+	await insert('甲');
+	await expectCalls([text('甲')]);
 	await showKeys();
 	await panelKey('1');
-	await insert('b');
-	await insert('c');
+	await insert('乙');
+	await insert('丙');
 	await tab.eval(`window.release()`);
-	await expectCalls([text('a'), text('1'), text('bc')]);
+	await expectCalls([text('甲'), text('1'), text('乙丙')]);
 	await tab.eval(`window.holding = true`);
-	await insert('d');
-	await expectCalls([text('a'), text('1'), text('bc'), text('d')]);
+	await insert('丁');
+	await expectCalls([text('甲'), text('1'), text('乙丙'), text('丁')]);
 	await insert('x'.repeat(6_000));
 	await insert('y'.repeat(6_000));
 	await tab.eval(`window.release()`);
-	await expectCalls([text('a'), text('1'), text('bc'), text('d'), text('x'.repeat(6_000)), text('y'.repeat(6_000))]);
+	await expectCalls([text('甲'), text('1'), text('乙丙'), text('丁'), text('x'.repeat(6_000)), text('y'.repeat(6_000))]);
 	expect(await isOn()).toBe(true);
 }, TEST_MS);
 
@@ -335,7 +335,7 @@ for (const [way, end] of [
 			else {
 				setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: 'refused' } } });
 				await turnOn();
-				await insert('x');
+				await insert('地');
 				await paused();
 				setHerdr();
 				await toggle();
@@ -371,8 +371,8 @@ for (const [way, press] of Object.entries<() => Promise<unknown>>({
 		await sleep(800);
 		expect(await value()).toBe('ㄋㄧ');
 		await insert('你');
-		await insert('x');
-		await expectCalls([text('你'), text('x')]);
+		await insert('地');
+		await expectCalls([text('你'), text('地')]);
 		expect(await value()).toBe('');
 		expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
 	}, TEST_MS);
@@ -403,12 +403,12 @@ test('a failed request pauses with one notice: its text may have arrived and is 
 test('with no answer, the text under way is not put back, as it may have arrived; what was queued behind it is', async () => {
 	await visit({ scripts: [`(() => { const real = fetch; window.fetch = async (...args) => { if (!String(args[0]).includes('/api/agents/keys')) return real(...args); await new Promise((go) => (window.drop = go)); throw new TypeError('Failed to fetch'); }; })()`] });
 	await turnOn();
-	await insert('a');
-	await insert('b');
+	await insert('甲');
+	await insert('乙');
 	await tab.until(`!!window.drop`, 'the request');
 	await tab.eval(`window.drop()`);
 	await paused();
-	expect(await value()).toBe('b');
+	expect(await value()).toBe('乙');
 	await expectCalls([]);
 }, TEST_MS);
 
@@ -422,16 +422,16 @@ const answering = (answered: string) => `(() => {
 	};
 })()`;
 for (const [name, answered, back] of [
-	['the board refuses it whole', `new Response('{"error":"invalid_keys"}', { status: 400 })`, 'abc'],
-	['a proxy answers', `new Response('Bad Gateway', { status: 502 })`, 'bc']
+	['the board refuses it whole', `new Response('{"error":"invalid_keys"}', { status: 400 })`, '甲乙丙'],
+	['a proxy answers', `new Response('Bad Gateway', { status: 502 })`, '乙丙']
 ] as const) {
 	test(`${name}: what is proven not sent comes back once, before what is being composed, which goes on; its keys are named, not sent`, async () => {
 		await visit({ scripts: [answering(answered)] });
 		await turnOn();
-		await insert('a');
-		await insert('b');
+		await insert('甲');
+		await insert('乙');
 		await enter();
-		await insert('c');
+		await insert('丙');
 		await backspace();
 		await tab.until(`!!window.answer`, 'the request');
 		await compose('ㄋㄧ');
@@ -489,9 +489,9 @@ test('switching agents with a request under way: each pane gets only what was ty
 	await visit();
 	await turnOn();
 	await tab.eval(`window.holding = true`);
-	await insert('a');
-	await expectCalls([text('a')]);
-	await insert('b');
+	await insert('甲');
+	await expectCalls([text('甲')]);
+	await insert('乙');
 	await compose('ㄋㄧ');
 	await tab.eval(`document.querySelector('.inbox [data-agent="s-other"]').click()`);
 	await tab.until(`location.search.includes('s-other')`, 'the other agent');
@@ -500,12 +500,12 @@ test('switching agents with a request under way: each pane gets only what was ty
 	expect(await draft()).toBe('');
 	await tab.eval(`window.release()`);
 	await turnOn();
-	await insert('c');
-	await expectCalls([text('a'), text('c', pane('s-other'))]);
+	await insert('丙');
+	await expectCalls([text('甲'), text('丙', pane('s-other'))]);
 	await tab.eval(`document.querySelector('.inbox [data-agent="s-plain"]').click()`);
-	await areaWith('bㄋㄧ');
+	await areaWith('乙ㄋㄧ');
 	expect(await draft()).toBe('');
-	await expectCalls([text('a'), text('c', pane('s-other'))]);
+	await expectCalls([text('甲'), text('丙', pane('s-other'))]);
 }, TEST_MS);
 
 test('unsent text goes into the draft only by the press, on a line of its own; from then on it is what the user typed', async () => {
@@ -545,18 +545,18 @@ for (const button of ['add', 'discard'] as const) {
 			expect(await draft()).toBe('');
 		};
 		for (const [late, after, seen] of [
-			['text', 'ab', 'ab'],
-			['key', 'b', 'Enter']
+			['text', '甲乙', '甲乙'],
+			['key', '乙', 'Enter']
 		] as const) {
 			await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
 			await turnOn();
-			if (late === 'text') await insert('a');
+			if (late === 'text') await insert('甲');
 			else await enter();
 			await tab.until(`!!window.answer`, 'the request');
-			await insert('b');
+			await insert('乙');
 			await toggle();
-			await pressAtOnce('b', button);
-			await stays('b');
+			await pressAtOnce('乙', button);
+			await stays('乙');
 			await settled();
 			// What was under way fails only now.
 			await tab.eval(`window.answer()`);
@@ -715,49 +715,49 @@ test('what comes back late goes to its own round, before what that round has, wi
 	const fail = () => tab.eval(`(() => { const answer = window.answer; window.answer = null; answer(); })()`);
 	const sending = () => tab.until(`!!window.answer`, 'the request');
 	await on();
-	await insert('x');
+	await insert('地');
 	await sending();
 	await fail();
 	await paused();
 	await toggle();
-	await areaWith('x');
+	await areaWith('地');
 	// The next round, off with one under way, which fails only now.
 	await on();
-	await insert('a');
+	await insert('甲');
 	await sending();
-	await insert('b');
+	await insert('乙');
 	await toggle();
-	await areaWith('x\nb');
+	await areaWith('地\n乙');
 	await fail();
-	await areaWith('x\nab');
+	await areaWith('地\n甲乙');
 	// Again, but it fails with another round on, which has text behind it.
 	await on();
 	await enter();
 	await sending();
-	await insert('d');
+	await insert('丁');
 	await toggle();
-	await areaWith('x\nab\nd');
+	await areaWith('地\n甲乙\n丁');
 	await on();
-	await insert('e');
+	await insert('戊');
 	await fail();
 	await paused();
-	expect(await value()).toBe('e');
+	expect(await value()).toBe('戊');
 	await toggle();
-	await areaWith('x\nab\nd\ne');
+	await areaWith('地\n甲乙\n丁\n戊');
 	expect((await area())!.keys).toContain('Enter');
 	await on();
-	await insert('f');
+	await insert('己');
 	await sending();
-	await insert('g');
+	await insert('庚');
 	await toggle();
-	await areaWith('x\nab\nd\ne\ng');
+	await areaWith('地\n甲乙\n丁\n戊\n庚');
 	await on();
-	await insert('h');
+	await insert('辛');
 	await fail();
 	await paused();
-	expect(await value()).toBe('h');
+	expect(await value()).toBe('辛');
 	await toggle();
-	await areaWith('x\nab\nd\ne\nfg\nh');
+	await areaWith('地\n甲乙\n丁\n戊\n己庚\n辛');
 	await expectCalls([]);
 }, TEST_MS);
 
@@ -1035,8 +1035,8 @@ test('a Backspace and text whose request takes more than a second to reach the b
 	await tab.eval(`window.way = 1_500`);
 	await backspace();
 	await expectCalls([pressed('backspace')]);
-	await insert('a');
-	await expectCalls([pressed('backspace'), text('a')]);
+	await insert('甲');
+	await expectCalls([pressed('backspace'), text('甲')]);
 	expect(await isOn()).toBe(true);
 	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
 	expect(await tab.eval(`window.fields`)).toEqual(Array(2).fill(['keys', 'recovery', 'session', 'stopAfterMs']));
@@ -1049,17 +1049,17 @@ const WALL = `(() => {
 	Date.now = () => real() + window.wallBy;
 })()`;
 for (const [what, type, left, keys] of [
-	['text and Enter', async () => (await insert('b'), await enter()), 'b', ['Enter']],
+	['text and Enter', async () => (await insert('乙'), await enter()), '乙', ['Enter']],
 	// Its first part is from before the sleep, the second from after it.
-	['text joined since', async () => (await insert('b'), await tab.eval(`window.wallBy = 60_000`), await insert('c')), 'bc', []],
+	['text joined since', async () => (await insert('乙'), await tab.eval(`window.wallBy = 60_000`), await insert('丙')), '乙丙', []],
 	['a Backspace', async () => await backspace(), '', ['Backspace']]
 ] as const) {
 	test(`the page's clock stood still in a sleep, and nothing told the page: ${what} that waited comes back as the request ends`, async () => {
 		await visit({ scripts: [WALL] });
 		await turnOn();
 		await tab.eval(`window.holding = true`);
-		await insert('a');
-		await expectCalls([text('a')]);
+		await insert('甲');
+		await expectCalls([text('甲')]);
 		await type();
 		await tab.eval(`(window.wallBy = 60_000, window.release(), true)`);
 		await drawn();
@@ -1067,19 +1067,19 @@ for (const [what, type, left, keys] of [
 		expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(true);
 		expect(await value()).toBe(left);
 		for (const key of keys) expect(await noteText()).toContain(key);
-		await expectCalls([text('a')]);
+		await expectCalls([text('甲')]);
 	}, TEST_MS);
 }
 
 test('a request without an answer, and a sleep only the wall clock saw: the timer of something typed before it pauses, without the 3 s of its own', async () => {
 	await visit({ scripts: [WALL] });
 	await turnOn();
-	await insert('a');
-	await expectCalls([text('a')]);
+	await insert('甲');
+	await expectCalls([text('甲')]);
 	await sleep(1_500);
 	await tab.eval(`window.holding = true`);
-	await insert('b');
-	await expectCalls([text('a'), text('b')]);
+	await insert('乙');
+	await expectCalls([text('甲'), text('乙')]);
 	const typed = Date.now();
 	await tab.eval(`window.wallBy = 60_000`);
 	await tab.until(`document.querySelector('.direct-note').innerText.includes('太久沒有回應')`, 'the stall');
@@ -1091,23 +1091,23 @@ test("the wall clock set back while a Backspace waits: the page's own still paus
 	await visit({ scripts: [WALL] });
 	await turnOn();
 	await tab.eval(`window.holding = true`);
-	await insert('a');
-	await expectCalls([text('a')]);
+	await insert('甲');
+	await expectCalls([text('甲')]);
 	await backspace();
 	await tab.eval(`window.wallBy = -60_000`);
 	await paused();
 	expect(await noteText()).toContain('Backspace');
 	await tab.eval(`window.release()`);
-	await expectCalls([text('a')]);
+	await expectCalls([text('甲')]);
 }, TEST_MS);
 
 test('hidden while a request is under way: what waits behind it comes back, its keys named, and never goes; what is under way does', async () => {
 	await visit();
 	await turnOn();
 	await tab.eval(`window.holding = true`);
-	await insert('a');
-	await expectCalls([text('a')]);
-	await insert('b');
+	await insert('甲');
+	await expectCalls([text('甲')]);
+	await insert('乙');
 	await enter();
 	await showKeys();
 	await panelKey('Esc');
@@ -1116,13 +1116,13 @@ test('hidden while a request is under way: what waits behind it comes back, its 
 	await hide(true);
 	await drawn();
 	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(true);
-	expect(await value()).toBe('b');
+	expect(await value()).toBe('乙');
 	for (const key of ['Enter', 'Backspace', 'Esc']) expect(await noteText()).toContain(key);
 	expect(await noteText()).not.toContain('太久沒有回應');
 	await hide(false);
 	await tab.eval(`window.release()`);
-	await expectCalls([text('a')]);
-	expect(await value()).toBe('b');
+	await expectCalls([text('甲')]);
+	expect(await value()).toBe('乙');
 }, TEST_MS);
 
 test('hidden with nothing waiting, it goes on, also with a request under way; a panel key alone that waits comes back', async () => {
@@ -1132,19 +1132,19 @@ test('hidden with nothing waiting, it goes on, also with a request under way; a 
 	await hide(false);
 	expect(await isOn()).toBe(true);
 	await tab.eval(`window.holding = true`);
-	await insert('a');
-	await expectCalls([text('a')]);
+	await insert('甲');
+	await expectCalls([text('甲')]);
 	await hide(true);
 	await hide(false);
 	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
 	await tab.eval(`window.release()`);
 	await sleep(300);
-	await insert('b');
-	await expectCalls([text('a'), text('b')]);
+	await insert('乙');
+	await expectCalls([text('甲'), text('乙')]);
 	await sleep(300);
 	await tab.eval(`window.holding = true`);
-	await insert('c');
-	await expectCalls([text('a'), text('b'), text('c')]);
+	await insert('丙');
+	await expectCalls([text('甲'), text('乙'), text('丙')]);
 	await showKeys();
 	await panelKey('Esc');
 	await hide(true);
@@ -1156,16 +1156,16 @@ test('hidden with nothing waiting, it goes on, also with a request under way; a 
 	expect(await value()).toBe('');
 	await hide(false);
 	await tab.eval(`window.release()`);
-	await expectCalls([text('a'), text('b'), text('c')]);
+	await expectCalls([text('甲'), text('乙'), text('丙')]);
 }, TEST_MS);
 
 test('hidden once it has paused, a key pressed on the panel since then still goes in', async () => {
 	await visit();
 	await turnOn();
 	await tab.eval(`window.holding = true`);
-	await insert('a');
-	await expectCalls([text('a')]);
-	await insert('b');
+	await insert('甲');
+	await expectCalls([text('甲')]);
+	await insert('乙');
 	await tab.until(`document.querySelector('.direct-note').innerText.includes('太久沒有回應')`, 'the stall');
 	await showKeys();
 	await panelKey('Enter');
@@ -1174,8 +1174,8 @@ test('hidden once it has paused, a key pressed on the panel since then still goe
 	await hide(false);
 	expect(await noteText()).toBe(note);
 	await tab.eval(`window.release()`);
-	await expectCalls([text('a'), pressed('enter')]);
-	expect(await value()).toBe('b');
+	await expectCalls([text('甲'), pressed('enter')]);
+	expect(await value()).toBe('乙');
 }, TEST_MS);
 
 test('nothing asks the board for its clock, when it is turned on or the page is seen again', async () => {
@@ -1217,7 +1217,7 @@ for (const [way, end] of Object.entries(ENDS)) {
 		// and the other two texts are one input there.
 		await tab.eval(`(() => {
 			const box = document.querySelector('.direct-box');
-			for (const text of ['a', 'b', 'c']) {
+			for (const text of ['甲', '乙', '丙']) {
 				box.value = text;
 				box.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: text, bubbles: true }));
 			}
@@ -1234,7 +1234,7 @@ for (const [way, end] of Object.entries(ENDS)) {
 		await tab.until(`window.open === 0`, 'the request to end');
 		await sleep(1_500);
 		expect(await tab.eval<number[]>(`window.requests`)).toEqual(sizes);
-		expect(herdrCalls()).toEqual([text('a'), text('bc'), pressed('backspace')]);
+		expect(herdrCalls()).toEqual([text('甲'), text('乙丙'), pressed('backspace')]);
 		// The rest of that request was never tried, so it comes back with what was behind it.
 		if (way === 'it pauses') expect(await tab.eval(`document.querySelector('.direct-note').innerText`)).toContain('Backspace ×9');
 	}, TEST_MS);
@@ -1247,19 +1247,117 @@ const showKeys = async () => {
 };
 const panelKey = (label: string) => tab.eval(`[...document.querySelectorAll('.dock .keys-pane button.key')].find((key) => key.innerText.trim() === ${JSON.stringify(label)}).click()`);
 
+/** The box's own focus moves, from now: 'out' and 'in'. */
+const watchMoves = () =>
+	tab.eval(`(() => {
+		window.moves = [];
+		for (const [type, name] of [['focusout', 'out'], ['focusin', 'in']]) document.addEventListener(type, (event) => event.target.classList?.contains('direct-box') && window.moves.push(name), true);
+	})()`);
+const moves = () => tab.eval<string[]>(`window.moves`);
+/** A Backspace as a phone's keyboard asks for one: deleting what is selected, or the character before the cursor. */
+const deleteKey = () => tab.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 }).then(() => tab.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 }));
+
+test('a word stays in the box until it is finished and goes once; Gboard correcting it, as recorded, types it once, corrected (#792)', async () => {
+	await visit();
+	await turnOn();
+	for (const letter of 'frined') await insert(letter);
+	expect(await value()).toBe('frined');
+	await expectCalls([]);
+	// Gboard 14.2, the suggestion 'friend' tapped: the part that differs selected and deleted, then the rest and a space.
+	await tab.eval(`document.querySelector('.direct-box').setSelectionRange(3, 6)`);
+	await deleteKey();
+	expect(await value()).toBe('fri');
+	await insert('end ');
+	expect(await value()).toBe('');
+	await expectCalls([text('friend ')]);
+	// A Backspace inside a word only changes the box; Enter sends the word, then one Enter.
+	for (const letter of 'lsx') await insert(letter);
+	await deleteKey();
+	await enter();
+	await expectCalls([text('friend '), text('ls'), pressed('enter')]);
+	expect(await value()).toBe('');
+}, TEST_MS);
+
+test('after each send the page moves the focus out of the box and back, which is no leaving it: nothing pauses, comes back or is taken back (#792)', async () => {
+	await visit();
+	await turnOn();
+	await watchMoves();
+	for (const letter of 'cat') await insert(letter);
+	expect(await moves()).toEqual([]);
+	await insert(' ');
+	// The keyboard reads the box again only when the focus moves: its Backspaces then reach the box.
+	expect(await moves()).toEqual(['out', 'in']);
+	expect(await focused()).toBe(true);
+	// Nothing emptied, nothing moved: a Backspace in the empty box, and one in a word.
+	await backspace();
+	await insert('a');
+	await deleteKey();
+	expect(await moves()).toEqual(['out', 'in']);
+	// A chosen composition's text waits a moment, in which leaving the box would pause it as not chosen.
+	await compose('ㄋㄧˇ');
+	await insert('你');
+	expect(await moves()).toEqual(['out', 'in', 'out', 'in']);
+	await sleep(300);
+	await expectCalls([text('cat '), pressed('backspace'), text('你')]);
+	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
+	expect(await isOn()).toBe(true);
+	expect(await focused()).toBe(true);
+	expect(await area()).toBeNull();
+}, TEST_MS);
+
+test('a key of the 按鍵面板 goes after the word typed before it, which goes first (#792)', async () => {
+	await visit();
+	await turnOn();
+	await insert('y');
+	await expectCalls([]);
+	await showKeys();
+	await panelKey('1');
+	await expectCalls([text('y'), text('1')]);
+	expect(await value()).toBe('');
+	await panelKey('Esc');
+	await expectCalls([text('y'), text('1'), pressed('esc')]);
+}, TEST_MS);
+
+test('a word that fails comes back whole, before the word still in the box, and none of it goes later (#792)', async () => {
+	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+	await turnOn();
+	for (const letter of 'ok') await insert(letter);
+	await insert(' ');
+	await tab.until(`!!window.answer`, 'the request');
+	for (const letter of 'go') await insert(letter);
+	await tab.eval(`window.answer()`);
+	await paused();
+	expect(await value()).toBe('ok go');
+	await expectCalls([]);
+}, TEST_MS);
+
+test('a word in the box is never sent by hiding the page, turning 直打 off or another agent: it stays, or is kept unsent (#792)', async () => {
+	await visit();
+	await turnOn();
+	for (const letter of 'ab') await insert(letter);
+	await hide(true);
+	await hide(false);
+	expect(await value()).toBe('ab');
+	await toggle();
+	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
+	await areaWith('ab');
+	await sleep(300);
+	expect(herdrCalls()).toEqual([]);
+}, TEST_MS);
+
 for (const [way, stopIt, back] of [
-	['the screen cannot be read', () => (setHerdr({ fail: { 'pane read': { exit: 1, stderr: 'herdr is down' } } }), Promise.resolve()), 'bc'],
-	['a composition is interrupted', () => compose('ㄋㄧ').then(() => tap('.screen-panel pre')), 'bcㄋㄧ']
+	['the screen cannot be read', () => (setHerdr({ fail: { 'pane read': { exit: 1, stderr: 'herdr is down' } } }), Promise.resolve()), '乙丙'],
+	['a composition is interrupted', () => compose('ㄋㄧ').then(() => tap('.screen-panel pre')), '乙丙ㄋㄧ']
 ] as const) {
 	test(`paused as ${way}: what no request carries comes back, its Enter named, and none of it goes when the request ends`, async () => {
 		await visit();
 		await turnOn();
 		await tab.eval(`window.holding = true`);
-		await insert('a');
-		await expectCalls([text('a')]);
-		await insert('b');
+		await insert('甲');
+		await expectCalls([text('甲')]);
+		await insert('乙');
 		await enter();
-		await insert('c');
+		await insert('丙');
 		await stopIt();
 		await paused();
 		expect(await value()).toBe(back);
@@ -1269,7 +1367,7 @@ for (const [way, stopIt, back] of [
 		setHerdr();
 		await tab.eval(`window.release()`);
 		await sleep(1_000);
-		await expectCalls([text('a')]);
+		await expectCalls([text('甲')]);
 		expect(await value()).toBe(back);
 	}, TEST_MS);
 }
@@ -1278,31 +1376,31 @@ test('a request that hangs, then succeeds: after 3 s it pauses, says that what i
 	await visit();
 	await turnOn();
 	await tab.eval(`window.holding = true`);
-	await insert('a');
-	await insert('b');
+	await insert('甲');
+	await insert('乙');
 	await enter();
 	await sleep(2_000);
 	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
 	await paused();
-	expect(await value()).toBe('b');
+	expect(await value()).toBe('乙');
 	expect(await noteText()).toContain('送出中的可能還會打進去');
 	expect(await noteText()).toContain('沒有送出：Enter');
 	await tab.eval(`window.release()`);
 	await sleep(1_000);
-	await expectCalls([text('a')]);
-	expect(await value()).toBe('b');
+	await expectCalls([text('甲')]);
+	expect(await value()).toBe('乙');
 }, TEST_MS);
 
 test('a request that hangs, then fails: what it proves not typed comes back once, before what came back when it paused', async () => {
 	await visit({ scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
 	await turnOn();
-	await insert('a');
-	await insert('b');
+	await insert('甲');
+	await insert('乙');
 	await paused();
-	expect(await value()).toBe('b');
-	await insert('c');
+	expect(await value()).toBe('乙');
+	await insert('丙');
 	await tab.eval(`window.answer()`);
-	await tab.until(`document.querySelector('.direct-box').value === 'abc'`, 'all of it, in order');
+	await tab.until(`document.querySelector('.direct-box').value === '甲乙丙'`, 'all of it, in order');
 	await expectCalls([]);
 }, TEST_MS);
 
@@ -1318,8 +1416,8 @@ for (const [way, end] of Object.entries<() => Promise<unknown>>({
 			await visit();
 			await turnOn();
 			await tab.eval(`window.holding = true`);
-			await insert('a');
-			await expectCalls([text('a')]);
+			await insert('甲');
+			await expectCalls([text('甲')]);
 			await showKeys();
 			for (const label of ['Enter', '1']) await panelKey(label);
 			if (behind) await insert(behind);
@@ -1332,7 +1430,7 @@ for (const [way, end] of Object.entries<() => Promise<unknown>>({
 			setHerdr();
 			await tab.eval(`window.release()`);
 			await sleep(1_000);
-			await expectCalls([text('a')]);
+			await expectCalls([text('甲')]);
 			await browser!.close();
 			browser = undefined;
 		}
@@ -1347,13 +1445,13 @@ for (const [side, after] of [
 		await visit();
 		await turnOn();
 		await tab.eval(`window.holding = true`);
-		await insert('a');
-		await expectCalls([text('a')]);
+		await insert('甲');
+		await expectCalls([text('甲')]);
 		// Its own timer comes a second after that of "a", which pauses it.
 		await sleep(1_000);
-		await insert('b');
+		await insert('乙');
 		await tab.until(`document.querySelector('.direct-note').innerText.includes('太久沒有回應')`, 'the stall');
-		expect(await value()).toBe('b');
+		expect(await value()).toBe('乙');
 		await showKeys();
 		const note = await noteText();
 		await sleep(Math.max(0, after - 400));
@@ -1361,8 +1459,8 @@ for (const [side, after] of [
 		await sleep(2_000);
 		expect(await noteText()).toBe(note);
 		await tab.eval(`window.release()`);
-		await expectCalls([text('a'), pressed('enter')]);
-		expect(await value()).toBe('b');
+		await expectCalls([text('甲'), pressed('enter')]);
+		expect(await value()).toBe('乙');
 	}, TEST_MS);
 }
 
@@ -1370,8 +1468,8 @@ test("keys pressed on the panel after it was turned off go in, though what it ha
 	await visit();
 	await turnOn();
 	await tab.eval(`window.holding = true`);
-	await insert('a');
-	await expectCalls([text('a')]);
+	await insert('甲');
+	await expectCalls([text('甲')]);
 	await toggle();
 	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
 	await tab.swipeOn('.dock .message-box textarea', -200);
@@ -1381,7 +1479,7 @@ test("keys pressed on the panel after it was turned off go in, though what it ha
 	await sleep(3_500);
 	expect(await area()).toBeNull();
 	await tab.eval(`window.release()`);
-	await expectCalls([text('a'), pressed('enter')]);
+	await expectCalls([text('甲'), pressed('enter')]);
 }, TEST_MS);
 
 for (const [way, end] of Object.entries<() => Promise<unknown>>({
@@ -1391,14 +1489,14 @@ for (const [way, end] of Object.entries<() => Promise<unknown>>({
 	test(`keys pressed on the panel behind what is typed and taken back by ${way} are named, its 1 too, and are never text`, async () => {
 		await visit({ scripts: [answering(`new Response('', { status: 502 })`)] });
 		await turnOn();
-		await insert('a');
-		await insert('b');
+		await insert('甲');
+		await insert('乙');
 		await showKeys();
 		for (const label of ['1', 'Esc', '1']) await panelKey(label);
 		await end();
 		await paused();
 		expect(await noteText()).toContain('沒有送出：1 ×2、Esc');
-		expect(await value()).toBe('b');
+		expect(await value()).toBe('乙');
 		await expectCalls([]);
 	}, TEST_MS);
 }
@@ -1412,9 +1510,9 @@ test('only what 直打 types asks for typing to stop once it is slow: the key pa
 	await tab.swipeOn('.dock .keys-pane', 250);
 	await tab.until(`Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2`, 'the command line');
 	await turnOn();
-	await insert('x');
-	await expectCalls([pressed('esc'), text('x')]);
-	expect(await tab.eval(`window.bodies`)).toEqual([[[{ key: 'esc' }], null], [[{ text: 'x' }], 500]]);
+	await insert('地');
+	await expectCalls([pressed('esc'), text('地')]);
+	expect(await tab.eval(`window.bodies`)).toEqual([[[{ key: 'esc' }], null], [[{ text: '地' }], 500]]);
 }, TEST_MS);
 
 test('single presses at a quick, usual speed do not pause it, and none is lost', async () => {
@@ -1422,8 +1520,8 @@ test('single presses at a quick, usual speed do not pause it, and none is lost',
 	await turnOn();
 	const sent = await holdBackspace(2_000, 150);
 	expect(sent).toBeGreaterThan(8);
-	await insert('x');
-	await expectCalls([...Array.from({ length: sent }, () => pressed('backspace')), text('x')]);
+	await insert('地');
+	await expectCalls([...Array.from({ length: sent }, () => pressed('backspace')), text('地')]);
 	expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
 }, TEST_MS);
 
@@ -1490,17 +1588,17 @@ test('putting the line away ends 直打: nothing more is typed, and what was not
 	await visit();
 	await turnOn();
 	await tab.eval(`window.holding = true`);
-	await insert('a');
-	await expectCalls([text('a')]);
-	await insert('b');
+	await insert('甲');
+	await expectCalls([text('甲')]);
+	await insert('乙');
 	await tap('.cmd button.hide');
 	await tab.until(`!!document.querySelector('.reopen')?.getClientRects().length`, 'the line away');
-	await areaWith('b');
+	await areaWith('乙');
 	await tab.eval(`window.release()`);
 	await tab.eval(`document.querySelector('.reopen').click()`);
 	await tab.until(`!!document.querySelector('.direct-switch')?.getClientRects().length`, 'the line back');
 	expect(await isOn()).toBe(false);
-	await expectCalls([text('a')]);
+	await expectCalls([text('甲')]);
 }, TEST_MS);
 
 /** A computer's pointer: headless Chrome has none. */
@@ -1525,8 +1623,8 @@ test('a Backspace behind a request that hangs pauses by its own clock, well befo
 	await visit();
 	await turnOn();
 	await tab.eval(`window.holding = true`);
-	await insert('a');
-	await expectCalls([text('a')]);
+	await insert('甲');
+	await expectCalls([text('甲')]);
 	await tab.eval(`(() => {
 		const begun = performance.now();
 		new MutationObserver(() => {
@@ -1540,7 +1638,7 @@ test('a Backspace behind a request that hangs pauses by its own clock, well befo
 	expect(after).toBeLessThan(2_000);
 	expect(await noteText()).toContain('沒有送出：Backspace');
 	await tab.eval(`window.release()`);
-	await expectCalls([text('a')]);
+	await expectCalls([text('甲')]);
 }, TEST_MS);
 
 test('a reload that is not for login writes nothing down: the text kept for an agent is gone', async () => {
@@ -1591,7 +1689,7 @@ test('an automatic reload for a new build waits for unsent text, and goes on onc
 test('a reload for a new build waits while what was typed has no answer, 直打 off too: it may still come back', async () => {
 	await visit({ scripts: [NEWER, answering(`Response.json({ ok: true, reason: null, results: ['sent'] })`)] });
 	await turnOn();
-	await insert('a');
+	await insert('甲');
 	await tab.until(`!!window.answer`, 'the request');
 	await toggle();
 	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
@@ -1672,8 +1770,8 @@ test('with the keyboard up, a swipe in its box shows the keys and back: the focu
 	await tab.swipeOn('.direct-box', -160, { ms: 300 });
 	await tab.until(keysShown, 'the keys again');
 	await tab.pointerClick('.keys-pane .shift');
-	await insert('a');
-	await expectCalls([text('a')]);
+	await insert('甲');
+	await expectCalls([text('甲')]);
 }, TEST_MS);
 
 for (const [size, scripts] of [['usual', []], ['largest', [`localStorage.setItem('lat-board-min-font', '24')`, `localStorage.setItem('lat-board-scale', '150')`]]] as [string, string[]][]) {
@@ -1768,7 +1866,7 @@ test('360 wide, the largest text, the keyboard up: three notices with long reaso
 			return new Response(JSON.stringify({ ...(await answer.json()), reason: window.longReason }), { status: answer.status, headers: { 'content-type': 'application/json' } });
 		};
 	})()`);
-	for (const letter of ['a', 'b', 'c']) {
+	for (const letter of ['甲', '乙', '丙']) {
 		setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: 'refused' } } });
 		await tab.eval(`(window.longReason = ${JSON.stringify(`reason ${letter} `.repeat(40))}, true)`);
 		await tab.until(`!document.querySelector('.direct-switch').disabled`, 'the switch');
@@ -2031,7 +2129,7 @@ for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
 		for (const [size, scripts] of SIZES) {
 			await visit({ width, height, scripts: [...scripts, answering(`new Response('', { status: 502 })`)] });
 			await turnOn();
-			await insert('a');
+			await insert('甲');
 			await insert(long);
 			await enter();
 			await backspace();
@@ -2298,7 +2396,7 @@ for (const mode of ['on', 'paused'] as const) {
 		await turnOn();
 		if (mode === 'paused') {
 			await tab.eval(`window.holding = true`);
-			await insert('a');
+			await insert('甲');
 			await paused();
 			await tab.eval(`window.release()`);
 		}
@@ -2511,7 +2609,7 @@ for (const [width, height] of [[360, 780], [390, 844]] as const) {
 			await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
 			await insert('這是草稿。'.repeat(40));
 			await turnOn();
-			await insert('a');
+			await insert('甲');
 			await insert('這是一段還沒送出的字 unsent-text-0123456789 '.repeat(6));
 			await enter();
 			await backspace();
@@ -2630,7 +2728,7 @@ for (const [width, height] of [[360, 780], [390, 844]] as const) {
 				expect(await draft()).toBe('草稿');
 				await expectCalls([]);
 				setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: 'refused' } } });
-				await insert('x');
+				await insert('地');
 				await paused();
 				await drawn();
 				expect(await placeOf(STOP)).toEqual(stopAt);

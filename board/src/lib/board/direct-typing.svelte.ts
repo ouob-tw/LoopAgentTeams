@@ -3,7 +3,7 @@
 // sender, and only while the agent it was typed for is the one shown.
 import { reloadingForLogin } from './api.ts';
 import { holdsUnsent } from './build-update.ts';
-import { addToRound, byRound, DirectInput, unsentOf, wholeOf, type BoxEvent, type Round, type Unsent } from './direct-typing.ts';
+import { addToRound, byRound, DirectInput, unsentOf, wholeOf, type BoxEvent, type Round, type Step, type Unsent } from './direct-typing.ts';
 import { saveUnsent, takeUnsent } from './direct-unsent.ts';
 import { holdsLoose } from './link-open.ts';
 import { screenView } from './screen-view.svelte.ts';
@@ -40,9 +40,17 @@ class DirectTyping {
 	/** What a composition just ended with and what was typed since, in order, until `CHOSEN_MS` are over. */
 	#held: KeyInput[] = [];
 	#chosen: ReturnType<typeof setTimeout> | undefined;
+	#rereading = false;
 
 	constructor() {
 		screenView.onfailed = (agentId, unsent) => this.#failed(agentId, unsent);
+		// A press of the 按鍵面板 comes after the word typed before it, which the box still holds: only
+		// a press that is sent, not one that a swipe's end or a closed notice keeps from being one.
+		const press = screenView.press.bind(screenView);
+		screenView.press = (input) => {
+			this.finishWord();
+			press(input);
+		};
 		// Deleting too little, and saying so, is safe; going on after the key was let go is not.
 		screenView.onlate = (agentId, stalled) => {
 			// Once it has ended nothing typed is queued any more: what is, is pressed since, and goes.
@@ -124,7 +132,23 @@ class DirectTyping {
 		// the dock ends 直打 and not this.
 		if (!input || !this.on) return;
 		if (!input.paused && screenView.blocked !== null) this.pause();
-		const step = input.event(event);
+		this.#run(input, input.event(event), event.type === 'compositionend');
+	}
+
+	/** Before a key of the 按鍵面板: the word in the box goes first, so the two arrive in the order typed. */
+	finishWord(): void {
+		const input = this.#input;
+		if (!input || !this.on || input.paused) return;
+		this.#run(input, input.finish(), false);
+	}
+
+	/** Whether the box's focus is being moved out and back by the page itself (`#reread`). */
+	get rereading(): boolean {
+		return this.#rereading;
+	}
+
+	#run(input: DirectInput, step: Step, composed: boolean): void {
+		const emptied = !!this.#box?.value && step.box === '';
 		this.#show(step.box);
 		const refused: KeyInput[] = [];
 		for (const operation of step.operations) {
@@ -132,16 +156,34 @@ class DirectTyping {
 				this.pause();
 				continue;
 			}
-			if (!input.paused && (event.type === 'compositionend' || this.#held.length)) {
+			if (!input.paused && (composed || this.#held.length)) {
 				this.#held.push(operation.input);
 				this.#chosen ??= setTimeout(() => this.#sendHeld(), CHOSEN_MS);
 			} else if (input.paused || !screenView.type(operation.agent, operation.input)) refused.push(operation.input);
 		}
 		if (refused.length) this.#pause(unsentOf(refused), 'after');
+		if (emptied && this.#box?.value === '') this.#reread();
+	}
+
+	/** The keyboard keeps its own copy of the text before the cursor and does not read the box again
+	 *  when the page empties it: its corrections would be typed on top of what was sent, and its
+	 *  Backspaces spent on that copy (#792). Moving the focus out and back makes it read the box again;
+	 *  the keyboard stays up. That blur is the page's own: nothing that leaving the box starts follows. */
+	#reread(): void {
+		const box = this.#box;
+		if (!box || document.activeElement !== box) return;
+		this.#rereading = true;
+		try {
+			box.blur();
+			box.focus({ preventScroll: true });
+		} finally {
+			this.#rereading = false;
+		}
 	}
 
 	/** The box lost the focus or the page was hidden: what a composition just ended with was not chosen. */
 	left(): void {
+		if (this.#rereading) return;
 		// As in `handle`: removing the box takes its focus too.
 		if (this.on && this.#held.length) this.pause();
 	}

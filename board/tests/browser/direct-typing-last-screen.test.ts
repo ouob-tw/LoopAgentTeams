@@ -137,10 +137,10 @@ test('the app ended with 直打 on opens again on the agent, with 直打 off, al
 	await start('?agent=s-plain');
 	await openScreen();
 	await turnOn();
-	await insert('a');
+	await insert('甲');
 	await keeps('?agent=s-plain');
 	for (let wait = 0; wait < 50 && !typed().length; wait++) await sleep(100);
-	expect(typed()).toEqual([['pane', 'send-text', 'wA:p-s-plain', 'a']]);
+	expect(typed()).toEqual([['pane', 'send-text', 'wA:p-s-plain', '甲']]);
 	await reopen();
 	await on('s-plain');
 	expect(await tab.eval(`!!document.querySelector('.direct-box, .direct-note')`)).toBe(false);

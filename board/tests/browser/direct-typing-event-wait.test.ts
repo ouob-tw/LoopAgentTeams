@@ -170,7 +170,7 @@ for (const width of [360, 820]) {
 		await drawn();
 		await shot(`wait-other-${width}-2-on`);
 		herdr(s, (plan) => (plan.fail = { 'pane send-text': { exit: 1, stderr: 'refused' } }));
-		await insert('x');
+		await insert('地');
 		await tab.until(`!!document.querySelector('.direct-note.paused')`, 'the pause');
 		await drawn();
 		expect({ noted: await noted(), at: await switchAt() }).toEqual({ noted: false, at });
@@ -181,7 +181,7 @@ for (const width of [360, 820]) {
 		expect({ noted: await noted(), at: await switchAt() }).toEqual({ noted: true, at });
 		expect(await tab.eval(`document.querySelector('.dock .message-box textarea').value`)).toBe('@grp-ctrl 你好');
 		await shot(`wait-other-${width}-4-off-again`);
-		expect(typed(s)).toEqual([['pane', 'send-text', 'wW:p-luna', 'x']]);
+		expect(typed(s)).toEqual([['pane', 'send-text', 'wW:p-luna', '地']]);
 	}, TEST_MS);
 
 	for (const keeps of [true, false]) {
@@ -190,11 +190,11 @@ for (const width of [360, 820]) {
 			await visit(s, 'session-ctrl', width);
 			await turnOn();
 			await tab.eval(`window.holding = true`);
-			await insert('a');
+			await insert('甲');
 			await eventually(async () => typed(s).length === 1, 'the first text');
 			// Behind the one under way: never sent, so it must come back.
-			await insert('b');
-			await insert('c');
+			await insert('乙');
+			await insert('丙');
 			await closeForTask(s, task, keeps);
 			await tab.until(`!document.querySelector('.direct-box') && !document.querySelector('.direct-switch')`, '直打 and its switch gone');
 			await tab.eval(`window.release()`);
@@ -202,9 +202,9 @@ for (const width of [360, 820]) {
 			await sleep(500);
 			await drawn();
 			await shot(`wait-own-${width}-${keeps ? 'listed' : 'gone'}`);
-			expect(typed(s)).toEqual([['pane', 'send-text', 'wW:p-ctrl', 'a']]);
+			expect(typed(s)).toEqual([['pane', 'send-text', 'wW:p-ctrl', '甲']]);
 			// On its page, beside the reason, never in the draft the controllers share.
-			expect(await tab.eval(`document.querySelector('.kept section .text')?.textContent`)).toBe('bc');
+			expect(await tab.eval(`document.querySelector('.kept section .text')?.textContent`)).toBe('乙丙');
 			expect(await tab.eval(`document.querySelector('.dock .message-box textarea').value`)).toBe('');
 			expect(await tab.eval(`document.documentElement.scrollWidth > innerWidth`)).toBe(false);
 		}, TEST_MS);
@@ -216,11 +216,11 @@ test("a controller's unsent text goes into the shared draft only with its full n
 	await visit(s, 'session-ctrl', 360);
 	await turnOn();
 	await tab.eval(`window.holding = true`);
-	await insert('a');
+	await insert('甲');
 	await eventually(async () => typed(s).length === 1, 'the first text');
-	await insert('b');
+	await insert('乙');
 	await tab.pointerClick('.direct-switch');
-	await tab.until(`document.querySelector('.kept section .text')?.textContent === 'b'`, 'the area');
+	await tab.until(`document.querySelector('.kept section .text')?.textContent === '乙'`, 'the area');
 	const add = () => tab.eval<[boolean, string]>(`[document.querySelector('.kept button.add').disabled, document.querySelector('.kept .why')?.textContent ?? '']`);
 	expect(await add()).toEqual([false, '會在開頭加上 @grp-ctrl']);
 	await shot('kept-controller-360');
@@ -236,9 +236,9 @@ test("a controller's unsent text goes into the shared draft only with its full n
 	// It does nothing just after the area appeared.
 	await sleep(700);
 	await tab.eval(`document.querySelector('.kept button.add').click()`);
-	await tab.until(`${box}.value === '@grp-ctrl 草稿\\nb' && !document.querySelector('.kept')`, 'the line for it');
+	await tab.until(`${box}.value === '@grp-ctrl 草稿\\n乙' && !document.querySelector('.kept')`, 'the line for it');
 	await tab.eval(`window.release()`);
-	expect(typed(s)).toEqual([['pane', 'send-text', 'wW:p-ctrl', 'a']]);
+	expect(typed(s)).toEqual([['pane', 'send-text', 'wW:p-ctrl', '甲']]);
 }, TEST_MS);
 
 test('a waiting one the page cannot tell of, neither bound nor with a report, its pane still listed: the server types nothing, and 直打 pauses with the reason and the text back', async () => {
@@ -246,11 +246,11 @@ test('a waiting one the page cannot tell of, neither bound nor with a report, it
 	await closeForTask(s, task, true);
 	await visit(s, 'session-ctrl', 360);
 	await turnOn();
-	await insert('x');
+	await insert('地');
 	await tab.until(`!!document.querySelector('.direct-note.paused')`, 'the pause');
 	await drawn();
 	expect(await tab.eval(`document.querySelector('.toasts').innerText`)).toContain(REASON);
-	expect(await tab.eval(`document.querySelector('.direct-box').value`)).toBe('x');
+	expect(await tab.eval(`document.querySelector('.direct-box').value`)).toBe('地');
 	await shot('wait-unknown-360');
 	expect(typed(s)).toEqual([]);
 }, TEST_MS);
