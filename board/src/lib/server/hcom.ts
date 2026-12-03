@@ -84,11 +84,22 @@ export const HOLD_TERMINAL = 'herdr-reuse';
 /** Where hcom puts the agent: in this pane when one is given, else a new Herdr tab. */
 const terminalArgs = (intoPane?: string) => (intoPane ? ['--terminal', HOLD_TERMINAL, '--no-run-here'] : IN_A_HERDR_TAB);
 
+// Hcom places the initial prompt before its injected client flags. A leading
+// dash is parsed as a Codex option even when shell-quoted; a leading newline
+// keeps it positional without swallowing the flags after it (as `--` would).
+const promptArgs = (text: string): string[] => text ? ['--hcom-prompt', text.startsWith('-') ? `\n${text}` : text] : [];
+
 /** Whether hcom has the `HOLD_TERMINAL` preset, its program found: `hcom config terminal --info`
  *  lists it marked `[+]`. Not known counts as no. */
 export async function hasHoldTerminal(config: BoardConfig): Promise<boolean> {
+	return (await holdTerminal(config)) === true;
+}
+
+/** The same, telling a list that cannot be read from one without `HOLD_TERMINAL`. */
+export async function holdTerminal(config: BoardConfig): Promise<boolean | { reason: string }> {
 	const run = await runCommand(config.hcomCommand, ['config', 'terminal', '--info'], { timeoutMs: config.hcomListTimeoutMs });
-	return !run.failure && new RegExp(`^\\s*\\[\\+\\]\\s+${HOLD_TERMINAL}\\s`, 'm').test(run.stdout);
+	if (run.failure) return { reason: `讀不到 hcom 的終端設定（${run.failure}）` };
+	return new RegExp(`^\\s*\\[\\+\\]\\s+${HOLD_TERMINAL}\\s`, 'm').test(run.stdout);
 }
 
 /** Start one agent of this client in the folder, with this first message (none when it is
@@ -99,7 +110,7 @@ export async function launchAgent(
 	config: BoardConfig,
 	launch: { client: LaunchClient; folder: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; tag?: string; onName?: (name: string) => void }
 ): Promise<LaunchResult> {
-	const prompt = launch.prompt ? ['--hcom-prompt', launch.prompt] : [];
+	const prompt = promptArgs(launch.prompt);
 	const tag = launch.tag ? ['--tag', launch.tag] : [];
 	const args = [launch.client, '--dir', launch.folder, ...tag, ...terminalArgs(launch.intoPane), '--go', ...prompt, ...launch.extraArgs];
 	// hcom prints a tagged agent's own name, but lists it, and answers to it, as `<tag>-<name>`.
@@ -125,7 +136,7 @@ export async function resumeAgent(
 	config: BoardConfig,
 	resume: { sessionId: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string }
 ): Promise<LaunchResult> {
-	const prompt = resume.prompt ? ['--hcom-prompt', resume.prompt] : [];
+	const prompt = promptArgs(resume.prompt);
 	const args = ['r', resume.sessionId, ...terminalArgs(resume.intoPane), '--go', ...prompt, ...resume.extraArgs];
 	const run = await runCommand(config.hcomCommand, args, {
 		timeoutMs: config.hcomTimeoutMs,

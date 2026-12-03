@@ -47,13 +47,14 @@ def _transcript_root(env, name, default):
     return Path(value) if value else Path.home() / default
 
 
-def transcript_path(client, session_id, *, env=None):
-    """Find the client's own record of one session, or raise ``FileNotFoundError``.
+def _transcript_paths(client, session_id, *, env=None):
+    """Find one session's record segments, oldest first, or raise ``FileNotFoundError``.
 
     Claude keeps ``projects/<project>/<session>.jsonl`` under ``CLAUDE_CONFIG_DIR``
     (default ``~/.claude``); Codex keeps ``sessions/YYYY/MM/DD/rollout-*-<session>.jsonl``
     under ``CODEX_HOME`` (default ``~/.codex``), and moves old ones to
-    ``archived_sessions``.
+    ``archived_sessions``. A Codex resume appends ``_<UUID>`` before ``.jsonl``;
+    those segments must identify this session in their opening ``session_meta``.
     """
     env = os.environ if env is None else env
     if not _SESSION_ID.fullmatch(session_id or ""):
@@ -61,19 +62,48 @@ def transcript_path(client, session_id, *, env=None):
     if client == "claude":
         root = _transcript_root(env, "CLAUDE_CONFIG_DIR", ".claude")
         found = sorted(root.glob(f"projects/*/{session_id}.jsonl"))
+        found = sorted(found, key=lambda path: path.stat().st_mtime)
         label = "Claude 的 session 紀錄檔"
     elif client == "codex":
         root = _transcript_root(env, "CODEX_HOME", ".codex")
-        found = sorted(root.glob(f"sessions/*/*/*/rollout-*-{session_id}.jsonl")) or sorted(
-            root.glob(f"archived_sessions/rollout-*-{session_id}.jsonl")
-        )
+        candidates = {}
+        for folder in ("archived_sessions", "sessions/*/*/*"):
+            for suffix in ("", "_*"):
+                for path in root.glob(f"{folder}/rollout-*-{session_id}{suffix}.jsonl"):
+                    candidates[path.name] = path
+        found = [path for _, path in sorted(candidates.items())
+                 if _codex_session_matches(path, session_id)]
         label = "Codex 的 rollout 紀錄檔"
     else:
         raise ValueError(f"對話紀錄只支援 Claude 與 Codex，這個主控的 client 是 {client}")
     if not found:
         raise FileNotFoundError(f"在 {root} 找不到 session {session_id} 的{label}")
-    # A session the client wrote more than once keeps growing in its newest file.
-    return max(found, key=lambda path: path.stat().st_mtime)
+    # Claude's duplicate project records keep the existing newest-file behavior.
+    return found[-1:] if client == "claude" else found
+
+
+def _codex_session_matches(path, session_id):
+    """Filename candidates are not identity proof for a resumed rollout.
+
+    Legacy unsuffixed records without metadata remain readable, but an explicit
+    different session ID is never accepted. Only inspect the opening complete line.
+    """
+    with path.open("rb") as source:
+        line = source.readline()
+    try:
+        record = json.loads(line) if line.endswith(b"\n") else None
+    except ValueError:
+        record = None
+    if isinstance(record, dict) and record.get("type") == "session_meta":
+        payload = record.get("payload")
+        if isinstance(payload, dict) and "id" in payload:
+            return payload["id"] == session_id
+    return path.name.endswith(f"-{session_id}.jsonl")
+
+
+def transcript_path(client, session_id, *, env=None):
+    """The latest record segment, also the file the board follows for new writes."""
+    return _transcript_paths(client, session_id, env=env)[-1]
 
 
 def _read_records(path):
@@ -82,8 +112,12 @@ def _read_records(path):
     A last line without its newline may still be being written, so it is neither
     used nor counted until it is complete.
     """
+    return _parse_records(path.read_bytes())
+
+
+def _parse_records(data):
     records, skipped = [], 0
-    lines = path.read_bytes().split(b"\n")
+    lines = data.split(b"\n")
     for line in lines[:-1]:
         if not line.strip():
             continue
@@ -97,6 +131,60 @@ def _read_records(path):
         else:
             skipped += 1
     return records, skipped
+
+
+def _codex_rollout_id(path, session_id):
+    """Reverts keep the session ID but append a new physical rollout ID."""
+    return path.stem.rsplit("_", 1)[1] if "_" in path.stem else session_id
+
+
+def _codex_history(paths, session_id):
+    """Reconstruct only the latest branch's inherited prefixes and local records.
+
+    Codex HistoryPosition.thread_id names a *rollout ID*, including on nested
+    reverts. Its byte offset ends after the final included JSONL line; ordinals
+    continue across the inherited prefix and the new physical file's metadata.
+    Never guess a prefix when either boundary or its identity is inconsistent.
+    """
+    by_id = {_codex_rollout_id(path, session_id): path for path in paths}
+
+    def read(path, seen, boundary=None):
+        if path in seen:
+            raise ValueError("Codex 的歷史來源形成循環")
+        if boundary is None:
+            data = path.read_bytes()
+        else:
+            offset, end = boundary
+            if offset > path.stat().st_size:
+                raise ValueError("Codex 的歷史位元組邊界超出來源")
+            with path.open("rb") as source:
+                data = source.read(offset)
+            if len(data) != offset or (data and not data.endswith(b"\n")):
+                raise ValueError("Codex 的歷史位元組邊界不完整")
+        records, skipped = _parse_records(data)
+        meta = records[0].get("payload", {}) if records and records[0].get("type") == "session_meta" else {}
+        base = meta.get("history_base") if isinstance(meta, dict) else None
+        if boundary is not None:
+            # Prefixes are immutable, complete paginated records, not best-effort text.
+            start = records[0].get("ordinal") if records else 0
+            if (skipped or type(start) is not int or start < 0 or start + len(records) != end
+                    or any(type(record.get("ordinal")) is not int or record["ordinal"] != start + index
+                           for index, record in enumerate(records))):
+                raise ValueError("Codex 的歷史序號與位元組邊界不一致")
+        if base is None:
+            return records, skipped
+        if not isinstance(base, dict):
+            raise ValueError("Codex 的歷史來源格式不正確")
+        parent_id = base.get("thread_id")
+        offset, end = base.get("end_byte_offset"), base.get("end_ordinal_exclusive")
+        if (not isinstance(parent_id, str) or parent_id not in by_id
+                or type(offset) is not int or offset < 0 or type(end) is not int or end < 0
+                or not records or records[0].get("ordinal") != end):
+            raise ValueError("Codex 的歷史來源或邊界無法核對")
+        inherited, unusable = read(by_id[parent_id], seen | {path}, (offset, end))
+        return inherited + records, unusable + skipped
+
+    return read(paths[-1], set())
 
 
 class _RecordError(Exception):
@@ -564,8 +652,9 @@ def board_transcript(client, session_id, *, before=None, limit=TRANSCRIPT_PAGE_T
     ``permission`` is the latest turn's permission mode: ``{"mode"}`` for Claude,
     ``{"approval", "sandbox", "reviewer"}`` for Codex; None when the record has none.
     """
-    path = transcript_path(client, session_id, env=env)
-    records, skipped = _read_records(path)
+    paths = _transcript_paths(client, session_id, env=env)
+    path = paths[-1]
+    records, skipped = _codex_history(paths, session_id) if client == "codex" else _read_records(path)
     items, dropped = _claude_items(records) if client == "claude" else _codex_items(records)
     skipped += dropped
     for seq, item in enumerate(items):
@@ -582,6 +671,7 @@ def board_transcript(client, session_id, *, before=None, limit=TRANSCRIPT_PAGE_T
         "current": current_settings(client, records),
         "usage": _codex_usage(records) if client == "codex" else None,
         "permission": _claude_permission(records) if client == "claude" else _codex_permission(records),
+        **({"revision": _codex_rollout_id(path, session_id)} if client == "codex" else {}),
     }
 
 
@@ -656,3 +746,40 @@ def board_launch_args(session_id, *, env=None):
     if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
         return _unknown_args("hcom 記下的啟動參數不是預期的格式")
     return {"status": "ok", "args": args}
+
+
+def board_tracked_pid(session_id, names, *, env=None):
+    """Whether hcom has a PID for the agent with this session ID and one of these names.
+
+    hcom 0.7.31 keeps it in the ``pid`` column of its ``instances`` table, the same row as
+    ``launch_args``; ``hcom start --as`` leaves it NULL, and ``hcom kill`` then refuses the agent.
+    Read on its own, so that a later hcom without the column cannot break ``board launch-args``.
+    Opened read-only and given up at once when locked. The answer is ``none`` (NULL), ``set`` (a
+    positive whole number) or ``unknown`` with a reason: no row, more than one, another name, any
+    other value, or a database or table that cannot be read. The PID itself is never printed.
+    """
+    env = os.environ if env is None else env
+    root = Path(env["HCOM_DIR"]) if env.get("HCOM_DIR") else Path.home() / ".hcom"
+    path = root / "hcom.db"
+    if not path.is_file():
+        return _unknown_args("找不到 hcom 的資料庫")
+    try:
+        connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=0)
+        try:
+            rows = connection.execute(
+                "select name, pid from instances where session_id = ?", (session_id,)
+            ).fetchall()
+        finally:
+            connection.close()
+    except sqlite3.Error as error:
+        return _unknown_args(f"hcom 的資料庫讀不出來：{error}")
+    if len(rows) != 1:
+        return _unknown_args(f"hcom 有 {len(rows)} 筆這段對話的紀錄")
+    name, pid = rows[0]
+    if name not in names:
+        return _unknown_args("hcom 記的名稱不是這個 Agent 的")
+    if pid is None:
+        return {"status": "ok", "pid": "none"}
+    if type(pid) is int and pid > 0:
+        return {"status": "ok", "pid": "set"}
+    return _unknown_args("hcom 記的 PID 不是預期的格式")

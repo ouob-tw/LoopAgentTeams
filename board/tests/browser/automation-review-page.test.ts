@@ -29,11 +29,14 @@ const passedRun = 'mh0aaaab-9a55ed0001';
 const send = (path: string, method: string, body?: unknown) =>
 	fixture.fetch(path, { method, cookie, headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 const snapshot = async (): Promise<AutomationSnapshot> => (await fixture.fetch('/api/automation', { cookie })).json();
-const taipeiDay = new Date(Date.now() + 8 * 3_600_000).getUTCDate();
+/** When the file starts, and the board's clock until the last test moves it: a month that begins
+ *  while the tests run changes nothing. */
+const now = Date.now();
+const taipeiDay = new Date(now + 8 * 3_600_000).getUTCDate();
 const otherDay = (taipeiDay % 28) + 1 === taipeiDay ? 1 : (taipeiDay % 28) + 1;
 
 beforeAll(async () => {
-	fixture = await startFixture({ env: { LAT_BOARD_AUTOMATION_AGENT_POLL_SECONDS: '0.2', LAT_BOARD_LAUNCH_WAIT_SECONDS: '3', LAT_BOARD_HCOM_TIMEOUT_SECONDS: '3' } });
+	fixture = await startFixture({ clock: now, env: { LAT_BOARD_AUTOMATION_AGENT_POLL_SECONDS: '0.2', LAT_BOARD_LAUNCH_WAIT_SECONDS: '3', LAT_BOARD_HCOM_TIMEOUT_SECONDS: '3' } });
 	cookie = await fixture.login();
 	work = join(fixture.dir, 'work');
 	mkdirSync(work, { recursive: true });
@@ -49,8 +52,7 @@ beforeAll(async () => {
 			review: { enabled: true, checklist: CHECKLIST }
 		})
 	).json();
-	// Two runs the checker judged, as the record keeps them: last month passed, this one failed.
-	const now = Date.now();
+	// Two runs the checker judged, as the record keeps them: an earlier period passed, this one failed.
 	const review = { client: 'claude', model: 'claude-opus-5-5', effort: 'medium' };
 	const runs: AutomationRun[] = [
 		{
@@ -69,7 +71,8 @@ beforeAll(async () => {
 			id: failedRun,
 			taskId: task.id,
 			trigger: 'manual',
-			period: periodOf(task.schedule, now - 3 * 3_600_000),
+			// This period's even in a month's first 3 hours, when it started in the month before.
+			period: periodOf(task.schedule, now),
 			startedAt: now - 3 * 3_600_000,
 			endedAt: now - 3 * 3_600_000 + 41 * 60_000,
 			status: 'success',

@@ -183,3 +183,55 @@ test.skipIf(!CHROME)(
 	},
 	TEST_MS
 );
+
+for (const width of [375, 1280]) {
+	test(`event history ${width}px: execution and renewed waits descend by displayed time after updates and reload`, async () => {
+		const s = await setup();
+		const id = await approved(s, { type: 'file', path: join(s.work, 'never-created') }, { name: '事件訊息排序驗證', repeat: true, handoff: 'resume', kind: undefined, agent: undefined, limitMinutes: undefined });
+		const file = join(s.board.dir, 'board-state/automation/runs', `${id}.jsonl`);
+		const run = (name: string, minute: number, end: number) => ({
+			id: name, taskId: id, trigger: 'event', period: '2026-11-28', startedAt: T0 + minute * MINUTE, endedAt: T0 + end * MINUTE, status: 'success',
+			handoff: { occurrence: name, attempt: 1, status: 'handed', settledAt: T0 + minute * MINUTE, event: { cause: 'event', at: T0 + minute * MINUTE, details: [`排序內容 ${name}`] }, evidence: { messageId: name, to: 'ctrl' } }
+		});
+		const rows = () => tab.eval<string[]>(`[...document.querySelectorAll('.detail .run')].map((row) => row.querySelector('b').textContent)`);
+		const loadRuns = async (runs: object[]) => {
+			await s.board.stop();
+			writeFileSync(file, runs.map((run) => JSON.stringify(run)).join('\n') + '\n');
+			await s.board.start();
+		};
+		await visit(s, width, `/?automation=${id}`);
+		await tab.until(`document.querySelector('.detail')?.innerText.includes('還沒觸發過。')`, 'empty history');
+		await frames(`event-order-${width}-empty`);
+		const single = { ...run('single', 1, 1), handoff: { ...run('single', 1, 1).handoff, status: 'failed' } };
+		await loadRuns([single]);
+		await tab.send('Page.reload');
+		await tab.boardStarted();
+		await tab.until(`document.querySelectorAll('.detail .run').length === 1`, 'single history');
+		expect(await rows()).toEqual(['11/28 09:01']);
+		await frames(`event-order-${width}-single`);
+		const older = run('older', 2, 8);
+		const newer = run('newer', 4, 6);
+		await loadRuns([older, single, newer]);
+		await tab.send('Page.reload');
+		await tab.boardStarted();
+		await tab.until(`document.querySelectorAll('.detail .run').length === 5`, 'interleaved history');
+		expect(await rows()).toEqual(['11/28 09:08', '11/28 09:06', '11/28 09:04', '11/28 09:02', '11/28 09:01']);
+		expect(await text('.detail')).toContain('排序內容 older');
+		expect(await text('.detail')).toContain('排序內容 newer');
+		expect(await tab.eval(FITS)).toBe(true);
+		await frames(`event-order-${width}-multiple`);
+		// Restart the isolated fixture with an additional synthetic handoff. The open page receives
+		// the new snapshot after reconnect, before a browser reload.
+		await loadRuns([older, run('newest', 10, 12), single, newer]);
+		await tab.until(`document.querySelectorAll('.detail .run').length === 7`, 'new history via reconnect');
+		const expected = ['11/28 09:12', '11/28 09:10', '11/28 09:08', '11/28 09:06', '11/28 09:04', '11/28 09:02', '11/28 09:01'];
+		expect(await rows()).toEqual(expected);
+		await frames(`event-order-${width}-updated`);
+		await tab.send('Page.reload');
+		await tab.boardStarted();
+		await tab.until(`document.querySelectorAll('.detail .run').length === 7`, 'reloaded history');
+		expect(await rows()).toEqual(expected);
+		expect(await tab.eval(FITS)).toBe(true);
+		await frames(`event-order-${width}-reloaded`);
+	}, TEST_MS * 2);
+}

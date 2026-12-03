@@ -1,13 +1,28 @@
 // Board settings, read from the environment. No SvelteKit imports: the host command uses this too.
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { parseModelOptions, type ModelOptions } from '../board/models.ts';
 import { ASK_EXECUTION_WAIT_MS } from '../board/board-asks.ts';
 import { connectionSettings, type AddressList } from './client-address.ts';
 import { demoAddress, type DemoSite } from './demo-address.ts';
 
 type Env = Record<string, string | undefined>;
+
+/** Background services may omit Bun's global bin directory from PATH. Keep PATH precedence. */
+function defaultSkillsCommand(env: Env): string[] {
+	const executable = (path: string) => {
+		try {
+			accessSync(path, constants.X_OK);
+			return statSync(path).isFile();
+		} catch {
+			return false;
+		}
+	};
+	const onPath = (env.PATH ?? '').split(delimiter).some((dir) => executable(join(dir, 'codex')));
+	const bunCodex = join(env.HOME || homedir(), '.bun/bin/codex');
+	return [!onPath && executable(bunCodex) ? bunCodex : 'codex', 'app-server'];
+}
 
 export interface BoardConfig {
 	/** Where the board keeps its own state (logged-in devices, password hash, sent log). */
@@ -115,7 +130,8 @@ export interface BoardConfig {
 	cswapTimeoutMs: number;
 	/** CPA's management API, whose Codex accounts the 額度 tab shows: its base URL
 	 *  (`LAT_BOARD_CPA_URL`) and the file holding the management key alone
-	 *  (`LAT_BOARD_CPA_MANAGEMENT_KEY_FILE`); either unset shows the Codex group as not set up. */
+	 *  (`LAT_BOARD_CPA_MANAGEMENT_KEY_FILE`); either unset shows the Codex group as not set up.
+	 *  Translation and tidy ask it too, when Codex is answered 429 (luna-fallback.ts). */
 	cpa: { url: string | null; keyFile: string | null };
 	/** How often the 額度 tab's sources are read. */
 	quotaIntervalMs: number;
@@ -380,14 +396,19 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		translateCommand: commandFrom(env, 'LAT_BOARD_TRANSLATE_COMMAND') ?? [...TEXT_ONLY_CODEX],
 		translateTimeoutMs: seconds(env.LAT_BOARD_TRANSLATE_TIMEOUT_SECONDS, 60_000),
 		haikuCommand: commandFrom(env, 'LAT_BOARD_HAIKU_COMMAND') ?? [...TEXT_ONLY_CLAUDE],
-		skillsCommand: commandFrom(env, 'LAT_BOARD_SKILLS_COMMAND') ?? ['codex', 'app-server'],
+		skillsCommand: commandFrom(env, 'LAT_BOARD_SKILLS_COMMAND') ?? defaultSkillsCommand(env),
 		skillsTimeoutMs: seconds(env.LAT_BOARD_SKILLS_TIMEOUT_SECONDS, 15_000),
 		translateConcurrency: Math.max(1, Math.floor(Number(env.LAT_BOARD_TRANSLATE_CONCURRENCY)) || 3),
 		// Days: read as seconds, then a second becomes a day.
 		translateKeepMs: seconds(env.LAT_BOARD_TRANSLATE_KEEP_DAYS, 30_000) * DAY_SECONDS,
 		cswapCommand: commandFrom(env, 'LAT_BOARD_CSWAP_COMMAND') ?? ['cswap'],
 		cswapTimeoutMs: seconds(env.LAT_BOARD_CSWAP_TIMEOUT_SECONDS, 10_000),
-		cpa: { url: env.LAT_BOARD_CPA_URL?.trim() || null, keyFile: env.LAT_BOARD_CPA_MANAGEMENT_KEY_FILE?.trim() || null },
+		// Inside `bun test` (NODE_ENV=test, see createBoard) a board built from the shell's own settings
+		// never reaches a real CPA: the board writes to it now. Tests give a fake through an env of their own.
+		cpa:
+			env.NODE_ENV === 'test'
+				? { url: null, keyFile: null }
+				: { url: env.LAT_BOARD_CPA_URL?.trim() || null, keyFile: env.LAT_BOARD_CPA_MANAGEMENT_KEY_FILE?.trim() || null },
 		quotaIntervalMs: seconds(env.LAT_BOARD_QUOTA_SECONDS, 30_000),
 		pdCommand: commandFrom(env, 'LAT_BOARD_PD_COMMAND') ?? ['pd'],
 		pdTimeoutMs: seconds(env.LAT_BOARD_PD_TIMEOUT_SECONDS, 5_000),

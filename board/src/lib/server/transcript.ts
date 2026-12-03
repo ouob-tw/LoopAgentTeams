@@ -12,6 +12,8 @@ import { addFile, createSourceWatcher, type WatchTargets } from './watch.ts';
 
 /** How soon a record that could not be found or read is tried again. */
 const RETRY_MS = 4_000;
+/** A revert may create a rollout in another date directory, outside the current file watch. */
+const CODEX_DISCOVERY_MS = 1_000;
 
 /** The client and session of a controller the roster lists, active or ended, or a bound one off it;
  *  null for any other ID. */
@@ -175,7 +177,8 @@ function startFollower(
 		}
 		// A missed watch event is caught by the board's own fallback interval; a record not found or
 		// unreadable is retried sooner so it appears soon after the client writes it.
-		timer = setTimeout(() => void read(), result.ok ? config.fallbackMs : RETRY_MS);
+		const retryMs = result.ok ? config.fallbackMs : RETRY_MS;
+		timer = setTimeout(() => void read(), source.client === 'codex' ? Math.min(retryMs, CODEX_DISCOVERY_MS) : retryMs);
 		send();
 		if (again) {
 			again = false;

@@ -3,7 +3,7 @@
 // and Codex's from a fake Codex app server. The command line hints the skills of whoever the line
 // goes to; the new-controller and new-agent forms those of the chosen client. Skipped when the host
 // has no Chrome.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
@@ -110,7 +110,7 @@ afterAll(async () => {
 	rmSync(codexDir, { recursive: true, force: true });
 });
 
-test.skipIf(!CHROME)("the command line hints the recipient's own skills: `/` for Claude, `$` for Codex", async () => {
+test.skipIf(!CHROME)("the command line hints the recipient's own skills: `/` for Claude, `/` or `$` for Codex", async () => {
 	await tab().navigate(`${fixture.url}/?launch`);
 	await tab().boardStarted();
 	await until(`!!document.querySelector('#folder-box')?.value`, 'the page hydrated');
@@ -157,20 +157,49 @@ test.skipIf(!CHROME)("the command line hints the recipient's own skills: `/` for
 	expect(await valueOf(LINE)).toBe('@sol $tdd ');
 	await clear(LINE);
 	await type('@sol /');
-	await Bun.sleep(300);
+	await shows(['$codex-project', '$tdd']);
+	await type('co');
+	await shows(['$codex-project']);
+	await fits();
+	await shot(tab(), 'codex-slash-desktop-filtered');
+	await press('Enter');
+	await closed('Codex slash picked without sending');
+	expect(await valueOf(LINE)).toBe('@sol $codex-project ');
+	await shot(tab(), 'codex-slash-desktop-picked');
+	await clear(LINE);
+	await type('@sol /');
+	await shows(['$codex-project', '$tdd']);
+	await press('ArrowDown');
+	await press('Tab');
+	expect(await valueOf(LINE)).toBe('@sol $tdd ');
+	await clear(LINE);
+	await type('@sol /co');
+	await shows(['$codex-project']);
+	await press('Escape');
+	await type('d');
+	await Bun.sleep(200);
 	expect(await evaluate(SHOWN)).toBe('[]');
+	expect(await valueOf(LINE)).toBe('@sol /cod');
+	expect(existsSync(join(codexDir, 'inject-typed.jsonl'))).toBe(false);
+	for (const text of ['@sol a/b', '@sol /home/u', '@sol /no-match']) {
+		await clear(LINE);
+		await type(text);
+		await Bun.sleep(200);
+		expect(await evaluate(SHOWN)).toBe('[]');
+		expect(await valueOf(LINE)).toBe(text);
+	}
 }, TEST_MS);
 
 test.skipIf(!CHROME)('no list opens while an input method is composing', async () => {
 	await clear(LINE);
-	await type('@luna ');
+	await type('@sol ');
 	await tab().send('Input.imeSetComposition', { text: '/', selectionStart: 1, selectionEnd: 1 });
 	await Bun.sleep(300);
 	expect(await evaluate(SHOWN)).toBe('[]');
 	await tab().send('Input.insertText', { text: '／' });
 	await Bun.sleep(300);
 	expect(await evaluate(SHOWN)).toBe('[]');
-	expect(await valueOf(LINE)).toBe('@luna ／');
+	expect(await valueOf(LINE)).toBe('@sol ／');
 	// The Enter Safari sends to confirm a candidate (key code 229) is the input method's, not the list's.
 	await clear(LINE);
 	await type('@luna /');
@@ -269,8 +298,9 @@ test.skipIf(!CHROME)('on a phone the list fits the screen, above the line and in
 		document.querySelector('input[type=radio][value="codex"]').click();
 	})()`);
 	await clear(FIRST);
-	await type('$');
+	await type('/');
 	await shows(['$codex-project', '$tdd']);
+	await shot(tab(), 'codex-slash-phone-list');
 	const form = await evaluate<{ left: number; right: number; top: number }>(`(() => {
 		const r = document.querySelector('[role="listbox"][aria-label="Skill"]').getBoundingClientRect();
 		return { left: r.left, right: r.right, top: r.top };
@@ -281,6 +311,7 @@ test.skipIf(!CHROME)('on a phone the list fits the screen, above the line and in
 	await tab().pointerClick('[role="listbox"][aria-label="Skill"] li:nth-child(2) button');
 	await closed('the list closed by the tap');
 	expect(await valueOf(FIRST)).toBe('$tdd ');
+	await shot(tab(), 'codex-slash-phone-picked');
 	await evaluate(`document.querySelector('input[type=radio][value="claude"]').click()`);
 	await tab().send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
 }, TEST_MS);

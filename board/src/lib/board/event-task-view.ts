@@ -1,8 +1,8 @@
 // An event task's card and page lines (#765): what it waits for or how it ended, its deadline or
 // its latest handoff, and its last result, worded from the snapshot the server sent. Pure; every
 // time in Asia/Taipei.
-import { timeFormat, type AutomationTaskView } from './automation.ts';
-import { CAUSE_SHORT, eventMark, isEnded, latestHandoff, outcomeText, type EventSpec, type RunHandoff } from './event-tasks.ts';
+import { timeFormat, type AutomationRun, type AutomationTaskView } from './automation.ts';
+import { CAUSE_SHORT, closingOf, eventMark, isEnded, latestHandoff, outcomeText, type EventSpec, type RunHandoff } from './event-tasks.ts';
 
 /** A view known to be an event task's. */
 export type EventTaskViewOf = AutomationTaskView & { event: NonNullable<AutomationTaskView['event']>; task: AutomationTaskView['task'] & { event: NonNullable<AutomationTaskView['task']['event']> } };
@@ -14,6 +14,20 @@ export const controllerOf = (view: AutomationTaskView) => view.task.source?.prop
 
 /** An attempt's result in a few words: 已開新 Agent, 已接回主控 rivuta, 接手失敗. */
 export const attemptText = (view: EventTaskViewOf, handoff: Pick<RunHandoff, 'status' | 'evidence'>) => outcomeText(handoff, view.task.event.handoff, controllerOf(view));
+
+/** Execution and renewed-wait messages share one timeline, ordered by their displayed time. */
+export function eventHistory(view: EventTaskViewOf) {
+	const entries: { run: AutomationRun & { handoff: RunHandoff }; waiting: boolean; at: number }[] = [];
+	for (const run of view.runs) {
+		if (!run.handoff) continue;
+		const handoffRun = { ...run, handoff: run.handoff };
+		entries.push({ run: handoffRun, waiting: false, at: run.startedAt });
+		if (view.task.event.repeat && run.handoff.status === 'handed' && run.endedAt !== undefined && closingOf(view.task.event, run.handoff, view.event.deadlineAt) === null) {
+			entries.push({ run: handoffRun, waiting: true, at: run.endedAt });
+		}
+	}
+	return entries.sort((a, b) => b.at - a.at);
+}
 
 export interface EventLines {
 	mark: ReturnType<typeof eventMark>;

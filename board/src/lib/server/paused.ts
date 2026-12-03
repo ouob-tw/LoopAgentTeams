@@ -25,6 +25,9 @@ export interface PauseRecord {
 	/** Set on a 事件等待 record only. */
 	reason?: typeof EVENT_TASK_REASON;
 	task_id?: string;
+	/** Set when the board was ending a client hcom has no PID for (`untracked-stop.ts`): a close of it
+	 *  while paused makes the same checks, instead of closing its pane at once. */
+	untracked?: true;
 }
 
 export const EVENT_TASK_REASON = 'event-task';

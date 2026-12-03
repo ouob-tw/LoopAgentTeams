@@ -99,6 +99,8 @@
       "scripts/tests": "uv run --no-project python -m unittest {tests}"
     },
     "map": [
+      {"paths": ["board/src/lib/server/untracked-stop.ts", "board/src/lib/server/switch.ts", "board/src/lib/server/agent-control.ts", "board/src/lib/server/client-exit.ts", "board/src/lib/server/running-args.ts", "board/src/lib/server/helper.ts"],
+       "tests": ["board/tests/server/untracked-pid.test.ts"]},
       {"paths": ["board/src/lib/server/agents.ts"],
        "tests": ["board/tests/server/agents.test.ts", "board/tests/browser/agents-page.test.ts", "board/tests/unit/agent-groups.test.ts", "board/tests/unit/controller-interrupt.test.ts", "board/tests/unit/log.test.ts"]},
       {"paths": ["board/src/lib/board/agents.ts"],
@@ -493,6 +495,8 @@
        "tests": ["board/tests/browser/select-style.test.ts", "board/tests/unit/theme.test.ts", "board/tests/browser/model-defaults-page.test.ts", "board/tests/browser/workspace-picker-page.test.ts", "board/tests/browser/controller-page.test.ts", "board/tests/browser/herdr-controller-page.test.ts", "board/tests/browser/command-line-layout.test.ts"]},
       {"paths": ["scripts/install-skills.py"],
        "tests": ["scripts/tests/test_install_skills.py"]},
+      {"paths": ["scripts/lat-agent-restore", "scripts/install-agent-restore.py"],
+       "tests": ["scripts/tests/test_agent_restore.py"]},
       {"paths": ["**/*.md", "docs/**", "LICENSE", "scripts/install-matt-skills.py", "skills/matt/**", ".serena/**"],
        "tests": []}
     ],

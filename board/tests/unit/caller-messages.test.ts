@@ -19,6 +19,24 @@ import { inject } from '../../src/lib/server/send.ts';
 import { NODE } from '../harness.ts';
 
 const node = (script: string) => [NODE, '-e', script];
+
+// Hcom 0.7.31 puts the prompt before its own -c settings. Use the installed
+// Codex parser's help path, so this never starts a session or contacts a provider.
+test.skipIf(Bun.which('codex') === null)('launch and resume accept a Markdown checkbox as the first message', async () => {
+	const command = node(`
+		const { spawnSync } = require('node:child_process');
+		const args = process.argv.slice(1);
+		const prompt = args[args.indexOf('--hcom-prompt') + 1];
+		const result = spawnSync('codex', [prompt, '-c', 'model_reasoning_effort="high"', '--help'], { encoding: 'utf8' });
+		if (result.status !== 0) { process.stderr.write(result.stderr); process.exit(1); }
+		if (prompt.trimStart() !== '- [ ] test\\nsecond line') process.exit(1);
+		console.log('Names: test');
+	`);
+	const settings = config({ hcomCommand: command });
+	const prompt = '- [ ] test\nsecond line';
+	expect(await launchAgent(settings, { client: 'codex', folder: '/nonexistent', herdrWorkspace: 'w1', prompt, extraArgs: [] })).toEqual({ outcome: 'started', hcomName: 'test', reason: null });
+	expect(await resumeAgent(settings, { sessionId: 'session-1', herdrWorkspace: 'w1', prompt, extraArgs: [] })).toEqual({ outcome: 'started', hcomName: 'test', reason: null });
+});
 /** Says something on both streams and fails. */
 const FAILS = node(`process.stdout.write('out one\\nout two\\n'); process.stderr.write('notice\\nboom\\n'); process.exit(1)`);
 const HANGS = node('setTimeout(() => {}, 60000)');

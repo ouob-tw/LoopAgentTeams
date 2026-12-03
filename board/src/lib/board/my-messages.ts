@@ -12,7 +12,7 @@ export interface MyMessage {
 
 /** What the server answers for the list. `complete` is false while the older part of a long
  *  conversation is still being read: what is listed is the newest of it, and asking again gives more. */
-export type MyMessagesUpdate = { ok: true; messages: MyMessage[]; complete: boolean } | { ok: false; reason: string };
+export type MyMessagesUpdate = { ok: true; messages: MyMessage[]; complete: boolean; revision?: string } | { ok: false; reason: string };
 
 /** The longest first line kept; the page cuts it to its width. */
 export const LINE_LIMIT = 200;
