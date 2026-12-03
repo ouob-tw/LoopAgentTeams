@@ -276,16 +276,19 @@ test('CPA refusing the usage ask itself stops the group; ChatGPT refusing it is 
 	expect(upstream.ok && upstream.accounts.map((account) => account.unreadable ?? false)).toEqual([false, true]);
 	fake.apiCallStatus = 403;
 	clock.now += CODEX_USAGE_INTERVAL_MS;
-	expect(await read()).toEqual({ ok: false, reason: CPA_REASONS.rejected });
+	// A ban's 403 reads as the key refused: the accounts of the last good read stay, their CPA state unknown.
+	const kept = (group: QuotaGroup) => [group.ok, !group.ok && group.reason, !group.ok && group.accounts?.map((account) => [account.email, account.state?.kind])];
+	const last = [['one@example.com', 'unknown'], ['two@example.com', 'unknown']];
+	expect(kept(await read())).toEqual([false, CPA_REASONS.rejected, last]);
 	// A 403 is not a refusal of the key toward CPA's ban: the next read tries again.
 	fake.apiCallStatus = null;
 	clock.now += CODEX_USAGE_INTERVAL_MS;
 	expect((await read()).ok).toBe(true);
 	fake.apiCallStatus = 401;
 	clock.now += CODEX_USAGE_INTERVAL_MS;
-	expect(await read()).toEqual({ ok: false, reason: CPA_REASONS.rejected });
+	expect(kept(await read())).toEqual([false, CPA_REASONS.rejected, last]);
 	const calls = fake.calls.length;
-	expect(await read()).toEqual({ ok: false, reason: CPA_REASONS.rejected });
+	expect(kept(await read())).toEqual([false, CPA_REASONS.rejected, last]);
 	expect(fake.calls.length).toBe(calls);
 });
 

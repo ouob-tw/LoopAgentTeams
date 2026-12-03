@@ -438,9 +438,19 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 		return usage ? { ok: true, usage } : { ok: false };
 	}
 
+	/** The accounts of the last good read, shown while CPA refuses the key; null before any. */
+	let lastGood: QuotaAccount[] | null = null;
+	/** Why the group cannot be read. A refused key keeps the last good accounts in sight, each with
+	 *  its own time and its CPA state unknown, whether the list, a usage ask or a clear was refused:
+	 *  the same 401 for the same key. A ban's 403 is worded the same and kept the same way. Any other
+	 *  reason (not set, key file, unreachable, remote management off, garbled) shows alone, as before
+	 *  #796: a failed clear never leads to one of those. Never read well yet: the reason alone. */
+	const failed = (reason: string): QuotaGroup =>
+		reason === CPA_REASONS.rejected && lastGood ? { ok: false, reason, accounts: lastGood.map((account) => ({ ...account, state: { kind: 'unknown' } })) } : { ok: false, reason };
+
 	return async function readCodex(): Promise<QuotaGroup> {
 		const list = await readCredentials(settings);
-		if (!list.ok) return list;
+		if (!list.ok) return failed(list.reason);
 		const { base, key, keyHash } = list;
 		const rows = list.files.filter((row): row is Json => isRecord(row) && isCodex(row));
 		const now = options.now();
@@ -452,7 +462,7 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 			if (authIndex) {
 				if (!memory || now - memory.askedAt >= CODEX_USAGE_INTERVAL_MS) {
 					const read = await readUsage(base, key, row, authIndex, keyHash);
-					if (read.ok === false && read.refusal) return { ok: false, reason: read.refusal };
+					if (read.ok === false && read.refusal) return failed(read.refusal);
 					const good = read.ok ? { windows: read.usage.windows, plan: read.usage.plan, observedAt: now } : (memory?.good ?? null);
 					memory = { askedAt: now, failed: !read.ok, good, listedAt: now };
 					// Only an answer from this very read counts, never one remembered.
@@ -486,6 +496,7 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 			for (const { authIndex } of stale) clearing.add(authIndex);
 			void clearStale(stale);
 		}
+		lastGood = accounts;
 		return { ok: true, accounts };
 	};
 }
