@@ -151,6 +151,8 @@ assert not {{'questions', 'bindings', 'board', 'lat_panel'}} & sys.modules.keys(
                         b',unattended,review,unattended-settings,unattended-settings-write,unattended-grant', b'')
                     # `board provider` came after the split; test_lat_panel_model.py covers it (#710).
                     results[1].stdout = results[1].stdout.replace(b',provider', b'')
+                    # `board tracked-pid` came after the split; test_lat_panel_model.py covers it (#776).
+                    results[1].stdout = results[1].stdout.replace(b',tracked-pid', b'')
                 if args == ['question', '--help']:
                     # `question ask`, `approve` and `record-chat` came after the split; test_lat_panel_ask.py covers them.
                     results[1].stdout = results[1].stdout.replace(b',ask,approve,record-chat', b'')

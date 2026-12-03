@@ -656,3 +656,40 @@ def board_launch_args(session_id, *, env=None):
     if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
         return _unknown_args("hcom 記下的啟動參數不是預期的格式")
     return {"status": "ok", "args": args}
+
+
+def board_tracked_pid(session_id, names, *, env=None):
+    """Whether hcom has a PID for the agent with this session ID and one of these names.
+
+    hcom 0.7.31 keeps it in the ``pid`` column of its ``instances`` table, the same row as
+    ``launch_args``; ``hcom start --as`` leaves it NULL, and ``hcom kill`` then refuses the agent.
+    Read on its own, so that a later hcom without the column cannot break ``board launch-args``.
+    Opened read-only and given up at once when locked. The answer is ``none`` (NULL), ``set`` (a
+    positive whole number) or ``unknown`` with a reason: no row, more than one, another name, any
+    other value, or a database or table that cannot be read. The PID itself is never printed.
+    """
+    env = os.environ if env is None else env
+    root = Path(env["HCOM_DIR"]) if env.get("HCOM_DIR") else Path.home() / ".hcom"
+    path = root / "hcom.db"
+    if not path.is_file():
+        return _unknown_args("找不到 hcom 的資料庫")
+    try:
+        connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=0)
+        try:
+            rows = connection.execute(
+                "select name, pid from instances where session_id = ?", (session_id,)
+            ).fetchall()
+        finally:
+            connection.close()
+    except sqlite3.Error as error:
+        return _unknown_args(f"hcom 的資料庫讀不出來：{error}")
+    if len(rows) != 1:
+        return _unknown_args(f"hcom 有 {len(rows)} 筆這段對話的紀錄")
+    name, pid = rows[0]
+    if name not in names:
+        return _unknown_args("hcom 記的名稱不是這個 Agent 的")
+    if pid is None:
+        return {"status": "ok", "pid": "none"}
+    if type(pid) is int and pid > 0:
+        return {"status": "ok", "pid": "set"}
+    return _unknown_args("hcom 記的 PID 不是預期的格式")
