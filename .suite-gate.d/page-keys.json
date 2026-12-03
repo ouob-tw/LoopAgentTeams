@@ -1,0 +1,8 @@
+{
+  "map": [
+    {
+      "paths": ["board/src/lib/board/page-keys.ts", "board/src/lib/board/page-step.ts", "board/src/lib/board/reading-place.ts", "board/src/routes/+page.svelte", "board/src/lib/components/RosterRail.svelte", "board/src/lib/components/StatusMark.svelte", "board/tests/browser/page-keys.test.ts", "board/tests/browser/page-keys-focus.test.ts", "board/tests/unit/page-step.test.ts"],
+      "tests": ["board/tests/unit/page-step.test.ts", "board/tests/browser/page-keys.test.ts", "board/tests/browser/page-keys-focus.test.ts"]
+    }
+  ]
+}
