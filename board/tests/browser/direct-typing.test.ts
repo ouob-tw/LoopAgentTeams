@@ -2436,6 +2436,36 @@ for (const mode of ['on', 'paused'] as const) {
 	}, TEST_MS);
 }
 
+test('a word in the box stays when a key is held back just after a notice closed, or by a swipe; it goes before the key that then acts (#792)', async () => {
+	await visit({ scripts: [FAIL_FIRST] });
+	await failNotice();
+	await turnOn();
+	await insert('y');
+	await showKeys();
+	await tab.until(KEYS_IN, 'the key panel');
+	await sleep(300);
+	const before = herdrCalls().length;
+	await timeClicks();
+	await tapOn(CLOSE);
+	await tapOn(keyOf('Esc'));
+	expect(await apart()).toBeLessThan(700);
+	await sleep(900);
+	expect(herdrCalls().slice(before)).toEqual([]);
+	expect(await value()).toBe('y');
+	// A swipe from a key back to the box is no press either.
+	await tab.swipeOn('.dock .keys-pane button.up', 200, { ms: 100 });
+	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left > 100`, 'the box again');
+	await sleep(300);
+	expect(herdrCalls().slice(before)).toEqual([]);
+	expect(await value()).toBe('y');
+	await showKeys();
+	await tab.until(KEYS_IN, 'the key panel');
+	await sleep(300);
+	await tapOn(keyOf('Esc'));
+	await sleep(300);
+	expect(herdrCalls().slice(before)).toEqual([text('y'), pressed('esc')]);
+}, TEST_MS);
+
 test('nothing is held back by a notice closed with the keyboard, nor with 直打 off; a swipe from a key works at once', async () => {
 	await visit({ scripts: [FAIL_FIRST] });
 	await failNotice();

@@ -111,21 +111,21 @@ test('a word stays in the box, unsent, until it is finished; then it goes once, 
 	expect(typed()).toEqual([{ text: "don't-42éсловоx y" }]);
 });
 
-test('punctuation after a word, and several characters at once that end in a letter (a glided word), stay with it until a space', () => {
+test('punctuation after a word, and one glided word at once (with a space before it), stay with it until a space', () => {
 	const { box, letters, insert, typed } = harness();
 	letters('ls');
-	for (const mark of ['.', ',', '?', ')', '…', '"']) insert(mark);
+	for (const mark of ['.', ',', '?', ')', '"']) insert(mark);
 	expect(typed()).toEqual([]);
-	expect(box.value).toBe('ls.,?)…"');
+	expect(box.value).toBe('ls.,?)"');
 	insert(' ');
-	expect(typed()).toEqual([{ text: 'ls.,?)…" ' }]);
+	expect(typed()).toEqual([{ text: 'ls.,?)" ' }]);
 	// Gboard glides 'hello', then ' world' with the space before it, read from the box; nothing goes until a space.
 	insert('hello');
 	insert(' world');
 	expect(box.value).toBe('hello world');
-	expect(typed()).toEqual([{ text: 'ls.,?)…" ' }]);
+	expect(typed()).toEqual([{ text: 'ls.,?)" ' }]);
 	insert(' ');
-	expect(typed()).toEqual([{ text: 'ls.,?)…" ' }, { text: 'hello world ' }]);
+	expect(typed()).toEqual([{ text: 'ls.,?)" ' }, { text: 'hello world ' }]);
 	// A pick after a glide changes the word in the box, recorded as 'ks ' after 'world' lost its end.
 	const two = harness();
 	two.insert('world');
@@ -143,6 +143,66 @@ test('a large Latin insert waits in the box, and a space sends all of it once, c
 	expect(sent.map((input) => ('text' in input ? input.text : '')).join('')).toBe('x'.repeat(12_000) + ' ');
 	expect(sent.every((input) => 'text' in input && input.text.length <= MAX_TEXT)).toBe(true);
 	expect(box.value).toBe('');
+});
+
+test("a paste from the keyboard's own clipboard, put in as typing, goes at once unless it is one plain word", () => {
+	for (const [held, paste, sent] of [
+		// Recorded: Gboard 14.2's clipboard chip.
+		['', '貼上 paste 123', '貼上 paste 123'],
+		['', 'hello there', 'hello there'],
+		['', 'line one\nline two', 'line one\nline two'],
+		['', 'x2', 'x2'],
+		// Chinese chosen several characters at once, as Zhuyin's phrases come.
+		['', '你好', '你好'],
+		['ab', 'abc 123', 'ababc 123']
+	]) {
+		const { box, letters, insert, typed } = harness();
+		letters(held);
+		insert(paste);
+		// A pasted newline is text, never an Enter.
+		expect(typed()).toEqual([{ text: sent }]);
+		expect(box.value).toBe('');
+	}
+	const { box, insert, typed } = harness();
+	insert('hello');
+	expect(typed()).toEqual([]);
+	expect(box.value).toBe('hello');
+});
+
+test('Enter sends the text without the newline it put in, not another one the box held', () => {
+	const { box, feed, enter, typed } = harness();
+	box.value = 'a\nb';
+	feed({ type: 'input', inputType: 'insertText', data: 'b' });
+	expect(typed()).toEqual([]);
+	enter();
+	expect(typed()).toEqual([{ text: 'a\nb' }, { key: 'enter' }]);
+});
+
+test("the marks Chinese shares go at once after Chinese or at the box's start, and wait after a Latin letter", () => {
+	const { box, letters, insert, typed } = harness();
+	insert('你');
+	insert('…');
+	insert('/');
+	expect(typed()).toEqual([{ text: '你' }, { text: '…' }, { text: '/' }]);
+	letters('wait');
+	insert('…');
+	expect(box.value).toBe('wait…');
+	expect(typed()).toHaveLength(3);
+	// After another such mark it goes, with what the box holds.
+	insert('—');
+	expect(typed()).toEqual([{ text: '你' }, { text: '…' }, { text: '/' }, { text: 'wait…—' }]);
+});
+
+test('a composition that ends interrupted, having changed nothing, neither pauses nor sends: the word stays', () => {
+	const { box, input, letters, feed, compose, operations } = harness();
+	letters('ab');
+	feed({ type: 'compositionstart', data: '' });
+	compose('abㄋ');
+	compose('ab');
+	feed({ type: 'compositionend', data: '', interrupted: true });
+	expect(operations).toEqual([]);
+	expect(input.paused).toBe(false);
+	expect(box.value).toBe('ab');
 });
 
 test('Enter with the cursor inside a word sends the whole word, then one Enter', () => {
