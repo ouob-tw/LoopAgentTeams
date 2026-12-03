@@ -5,11 +5,15 @@
 // key and nothing else, and no token ever reaches the board. Only the fields of board/quota.ts are
 // kept from either source, and a Codex turn answered 429 learns from CPA's list only whether every
 // account's quota is spent (`codexQuotaSpent`): no key, token, host path or upstream text leaves
-// this module, and nothing here writes a log.
+// this module. The one write to CPA: an account CPA still keeps cooling for its quota after the
+// usage just read says the quota is back has that cooldown cleared (`staleQuotaCooldowns`,
+// ouob-tw/LoopAgentTeams-work#796), a few times a day at most; each try writes one log line with
+// its time and result, and nothing else here writes a log.
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import type { QuotaAccount, QuotaGroup, QuotaSnapshot, QuotaState, QuotaWindow } from '../board/quota.ts';
 import { runCommand } from './external.ts';
+import { log } from './log.ts';
 
 type Env = Record<string, string | undefined>;
 type Json = Record<string, unknown>;
@@ -57,11 +61,24 @@ const planLabel = (value: unknown) => (typeof value === 'string' && Object.hasOw
 // `reset_at` in seconds; a plan with one window (Pro Lite: 7 days) has `secondary_window: null`.
 const CREDENTIALS_PATH = '/v8/management/credentials';
 const API_CALL_PATH = '/v8/management/requests/api-call';
+/** Clears every cooldown of one account: `POST {"auth_index"}`, answered 200
+ *  `{"status":"ok","auth_index","models"}`, 400, 404 `auth not found`, 500 or 503. Read from CPA
+ *  v8.1.2's source (`ResetQuota` in internal/api/handlers/management/quota.go, routed in
+ *  internal/api/server_management_v8.go; v0's `/reset-quota` is the same handler); never sent to
+ *  the real CPA by a test. */
+const RESET_PATH = '/v8/management/routing/cooldown/reset';
 const USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage';
 
 /** Each account's usage is asked of ChatGPT at most this often; between, its last answer stands. */
 export const CODEX_USAGE_INTERVAL_MS = 5 * 60_000;
 const CPA_TIMEOUT_MS = 15_000;
+
+/** How often the board may clear one account's cooldown: tries an hour apart at least, and at most
+ *  three in any 24 hours, a failed one counted too. Kept in memory by `auth_index`, so a restarted
+ *  board starts counting afresh. */
+export const RESET_SPACING_MS = 60 * 60_000;
+export const RESET_LIMIT = 3;
+export const RESET_WINDOW_MS = 24 * 60 * 60_000;
 
 /** What the Codex group says when CPA cannot be read: fixed words, never a path, key or CPA's text. */
 export const CPA_REASONS = {
@@ -109,15 +126,26 @@ function usageWindow(value: unknown): QuotaWindow | null {
 	return { label: windowLabel(seconds / 60), used, resetsAt: resetAt * 1000 };
 }
 
+interface Usage {
+	windows: QuotaWindow[];
+	plan: string | null;
+	/** ChatGPT says in full that the account may be used: `allowed` true, `limit_reached` false and
+	 *  every window from 0 to under 100%. Anything missing or odd is no. */
+	open: boolean;
+}
+
 /** The windows ChatGPT's usage answer has; null when it is not one. The second window may be
  *  `null` (a plan with one window); missing or malformed, the whole answer is unreadable. */
-function parseUsage(body: unknown): { windows: QuotaWindow[]; plan: string | null } | null {
+function parseUsage(body: unknown): Usage | null {
 	if (!isRecord(body) || !isRecord(body.rate_limit)) return null;
-	const primary = usageWindow(body.rate_limit.primary_window);
+	const limit = body.rate_limit;
+	const primary = usageWindow(limit.primary_window);
 	if (!primary) return null;
-	if (body.rate_limit.secondary_window === null) return { windows: [primary], plan: planLabel(body.plan_type) };
-	const secondary = usageWindow(body.rate_limit.secondary_window);
-	return secondary ? { windows: [primary, secondary], plan: planLabel(body.plan_type) } : null;
+	const secondary = limit.secondary_window === null ? null : usageWindow(limit.secondary_window);
+	if (limit.secondary_window !== null && !secondary) return null;
+	const windows = secondary ? [primary, secondary] : [primary];
+	const open = limit.allowed === true && limit.limit_reached === false && windows.every((window) => window.used !== null && window.used >= 0 && window.used < 100);
+	return { windows, plan: planLabel(body.plan_type), open };
 }
 
 interface UsageMemory {
@@ -135,7 +163,7 @@ const FORGET_AFTER_MS = 24 * 60 * 60_000;
 
 /** What one usage ask came to: the windows, a failure of that account alone, or a management
  *  refusal that stops the whole group. */
-type UsageRead = { ok: true; usage: { windows: QuotaWindow[]; plan: string | null } } | { ok: false; refusal?: string };
+type UsageRead = { ok: true; usage: Usage } | { ok: false; refusal?: string };
 
 interface CpaSettings {
 	/** The management API's base, as `http://127.0.0.1:8317`; null when not set. */
@@ -146,13 +174,13 @@ interface CpaSettings {
 
 type Answer = { ok: true; status: number; body: unknown } | { ok: false };
 
-async function ask(base: string, key: string, path: string, body?: unknown): Promise<Answer> {
+async function ask(base: string, key: string, path: string, body?: unknown, timeoutMs = CPA_TIMEOUT_MS): Promise<Answer> {
 	try {
 		const response = await fetch(base + path, {
 			method: body === undefined ? 'GET' : 'POST',
 			headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
 			body: body === undefined ? undefined : JSON.stringify(body),
-			signal: AbortSignal.timeout(CPA_TIMEOUT_MS)
+			signal: AbortSignal.timeout(timeoutMs)
 		});
 		const raw = await response.text();
 		let parsed: unknown = null;
@@ -176,20 +204,31 @@ interface CpaMemory {
 	/** The credentials list being read. Whoever asks meanwhile gets that one, so reads side by side
 	 *  send a wrong key once. */
 	reading: Promise<Credentials> | null;
+	/** How many list reads have started, and the number of the one under way. */
+	started: number;
+	readingId: number;
 }
 const cpaMemories = new WeakMap<CpaSettings, CpaMemory>();
 function cpaMemory(settings: CpaSettings): CpaMemory {
 	let memory = cpaMemories.get(settings);
-	if (!memory) cpaMemories.set(settings, (memory = { refused: null, reading: null }));
+	if (!memory) cpaMemories.set(settings, (memory = { refused: null, reading: null, started: 0, readingId: 0 }));
 	return memory;
 }
 
 /** CPA's credentials list, with what further requests need; or why it cannot be read. */
 type Credentials = { ok: true; base: string; key: string; keyHash: string; files: unknown[] } | { ok: false; reason: string };
 
-function readCredentials(settings: CpaSettings): Promise<Credentials> {
+/** CPA's credentials list, shared with a read already under way. With `after`, a read numbered
+ *  `after` or lower is waited out instead: the answer comes from a request started later. */
+async function readCredentials(settings: CpaSettings, after = -1): Promise<Credentials> {
 	const memory = cpaMemory(settings);
-	return (memory.reading ??= fetchCredentials(settings, memory).finally(() => (memory.reading = null)));
+	while (memory.reading && memory.readingId <= after) await memory.reading;
+	if (memory.reading) return memory.reading;
+	const id = ++memory.started;
+	memory.readingId = id;
+	return (memory.reading = fetchCredentials(settings, memory).finally(() => {
+		if (memory.readingId === id) memory.reading = null;
+	}));
 }
 
 async function fetchCredentials(settings: CpaSettings, memory: CpaMemory): Promise<Credentials> {
@@ -213,8 +252,10 @@ async function fetchCredentials(settings: CpaSettings, memory: CpaMemory): Promi
 	// Not counted toward CPA's ban: tried again at the next read.
 	if (list.status === 403) return { ok: false, reason: forbidden(list.body) };
 	if (list.status !== 200 || !isRecord(list.body) || !Array.isArray(list.body.files)) return { ok: false, reason: CPA_REASONS.garbled };
-	// Another request may have had this very key refused while the list was on its way: that stands.
-	if (memory.refused !== keyHash) memory.refused = null;
+	// Another request may have had this very key refused while the list was on its way: that stands,
+	// and the list is not used, so nothing sends the key again.
+	if (memory.refused === keyHash) return { ok: false, reason: CPA_REASONS.rejected };
+	memory.refused = null;
 	return { ok: true, base, key, keyHash, files: list.body.files };
 }
 
@@ -263,16 +304,115 @@ export async function codexQuotaSpent(settings: CpaSettings, model: string, now:
 	return inUse.length > 0 && inUse.every((row) => quotaCooling(row, model, now()));
 }
 
+/** An account CPA keeps from serving for its quota alone, as a fixed text to tell two reads of it
+ *  apart; null when the board must leave it be. All of: a Codex account in use that needs no new
+ *  login, in a state a spent account has; exactly one account-wide cooldown, `credential_quota`,
+ *  not over; every other one a model's, for `quota` or `credential_quota`, ending at the very same
+ *  `retry_at` as the account's. Anything missing, odd or else is null.
+ *
+ *  From CPA v8.1.2's source (ouob-tw/LoopAgentTeams-work#796): a spent account's cooldown is spread
+ *  to its models with its own end, and the model that used it up shows `quota`. A model ending
+ *  later has a limit of its own, whatever its label says. Accepted by the user
+ *  (ZAMIDA-COOLDOWN-LIMIT r1): the reset clears every cooldown of the account, also one of
+ *  another reason hidden under the quota one, which no field of the list shows. */
+export function staleQuotaCooldowns(row: Json, now: number): string | null {
+	const status = text(row.status)?.toLowerCase() ?? '';
+	if (!isCodex(row) || row.disabled !== false || row.requires_sign_in !== false || !(status === 'error' || CPA_READY_STATUSES.has(status))) return null;
+	if (!Array.isArray(row.cooldowns)) return null;
+	let accountEnd: string | null = null;
+	const seen: string[] = [];
+	for (const cooldown of row.cooldowns) {
+		if (!isRecord(cooldown) || typeof cooldown.retry_at !== 'string' || time(cooldown.retry_at) === null) return null;
+		if (cooldown.scope === 'credential') {
+			if (accountEnd !== null || cooldown.reason !== 'credential_quota' || cooldown.model_key !== undefined) return null;
+			accountEnd = cooldown.retry_at;
+		} else if (cooldown.scope !== 'model' || text(cooldown.model_key) === null || !QUOTA_REASONS.has(cooldown.reason)) return null;
+		seen.push(JSON.stringify([cooldown.scope, cooldown.model_key ?? null, cooldown.reason, cooldown.retry_at]));
+	}
+	if (accountEnd === null || (time(accountEnd) as number) <= now) return null;
+	for (const cooldown of row.cooldowns as Json[]) if (cooldown.retry_at !== accountEnd) return null;
+	return seen.sort().join('\n');
+}
+
+/** What a clear came to; the log has this word and CPA's status, nothing of CPA's text. */
+type ResetResult = 'ok' | 'refused' | 'forbidden' | 'not_found' | 'failed' | 'unreachable' | 'garbled';
+
+interface CodexReaderOptions {
+	now(): number;
+	/** Called once a clear went through, so the tab is read again at once. */
+	onReset?(): void;
+	/** Where each clear's line goes; the board's log by default. */
+	log?(level: 'INFO' | 'WARNING', message: string, fields: Record<string, unknown>): void;
+	/** How long the clear may take; CPA_TIMEOUT_MS by default. */
+	resetTimeoutMs?: number;
+}
+
 /** The Codex group from CPA. Keeps each account's last good usage, so a failed read shows it with
- *  its time; asks ChatGPT for an account at most every CODEX_USAGE_INTERVAL_MS. */
-export function createCodexQuotaReader(settings: CpaSettings, options: { now(): number }): () => Promise<QuotaGroup> {
+ *  its time; asks ChatGPT for an account at most every CODEX_USAGE_INTERVAL_MS. An account whose
+ *  usage this very read says is open while CPA keeps it cooling for its quota alone has the
+ *  cooldown cleared after the group is returned, so the clear never holds up the tab. */
+export function createCodexQuotaReader(settings: CpaSettings, options: CodexReaderOptions): () => Promise<QuotaGroup> {
 	const usage = new Map<string, UsageMemory>();
 	const cpa = cpaMemory(settings);
+	/** The times of each account's clears in the last RESET_WINDOW_MS, by `auth_index`. */
+	const tries = new Map<string, number[]>();
+	/** Accounts whose clear is under way. */
+	const clearing = new Set<string>();
+	const writeLog = options.log ?? ((level, message, fields) => log(level, 'board.quota', message, fields));
+
+	function mayTry(authIndex: string, now: number): boolean {
+		const recent = (tries.get(authIndex) ?? []).filter((at) => now - at < RESET_WINDOW_MS);
+		return recent.length < RESET_LIMIT && recent.every((at) => now - at >= RESET_SPACING_MS);
+	}
+
+	/** One account's clear; 401 marks the key refused for every reader, as a list read does. */
+	async function reset(list: Extract<Credentials, { ok: true }>, authIndex: string): Promise<{ result: ResetResult; status?: number }> {
+		const answer = await ask(list.base, list.key, RESET_PATH, { auth_index: authIndex }, options.resetTimeoutMs);
+		if (!answer.ok) return { result: 'unreachable' };
+		const { status } = answer;
+		if (status === 401) {
+			cpa.refused = list.keyHash;
+			return { result: 'refused', status };
+		}
+		if (status === 403) return { result: 'forbidden', status };
+		if (status === 404) return { result: 'not_found', status };
+		if (status !== 200) return { result: 'failed', status };
+		const done = isRecord(answer.body) && answer.body.status === 'ok' && answer.body.auth_index === authIndex;
+		return { result: done ? 'ok' : 'garbled', status };
+	}
+
+	/** Clears each account found stale in a read, one after another. Before each, CPA's list is read
+	 *  anew, by a request started after the usage answer: a cooldown that changed meanwhile (a new
+	 *  429, say) or a list that cannot be read is left be, untried. */
+	async function clearStale(found: { authIndex: string; cooldowns: string }[]): Promise<void> {
+		let cleared = false;
+		try {
+			for (const { authIndex, cooldowns } of found) {
+				const list = await readCredentials(settings, cpa.started);
+				if (!list.ok) return;
+				const row = list.files.find((each): each is Json => isRecord(each) && text(each.auth_index) === authIndex);
+				const now = options.now();
+				if (!row || staleQuotaCooldowns(row, now) !== cooldowns || !mayTry(authIndex, now)) continue;
+				// The key refused by another request since this list came back: not sent again.
+				if (cpa.refused === list.keyHash) return;
+				tries.set(authIndex, [...(tries.get(authIndex) ?? []), now]);
+				const { result, status } = await reset(list, authIndex);
+				writeLog(result === 'ok' ? 'INFO' : 'WARNING', 'cpa_cooldown_reset', { result, ...(status === undefined ? {} : { http_status: status }) });
+				if (result === 'ok') cleared = true;
+				if (result === 'refused') return;
+			}
+		} finally {
+			for (const { authIndex } of found) clearing.delete(authIndex);
+			if (cleared) options.onReset?.();
+		}
+	}
 
 	/** One account's usage through CPA's api-call. CPA refusing the management request itself
 	 *  (401, 403) stops the group; 401 also marks the key refused. ChatGPT's own status is the
 	 *  account's alone. */
 	async function readUsage(base: string, key: string, row: Json, authIndex: string, keyHash: string): Promise<UsageRead> {
+		// Refused meanwhile, by a clear or a quota check: not sent again.
+		if (cpa.refused === keyHash) return { ok: false, refusal: CPA_REASONS.rejected };
 		const idToken = isRecord(row.id_token) ? row.id_token : {};
 		const accountId = text(idToken.chatgpt_account_id);
 		const answer = await ask(base, key, API_CALL_PATH, {
@@ -305,6 +445,7 @@ export function createCodexQuotaReader(settings: CpaSettings, options: { now(): 
 		const rows = list.files.filter((row): row is Json => isRecord(row) && isCodex(row));
 		const now = options.now();
 		const accounts: QuotaAccount[] = [];
+		const stale: { authIndex: string; cooldowns: string }[] = [];
 		for (const row of rows) {
 			const authIndex = text(row.auth_index);
 			let memory = authIndex ? usage.get(authIndex) : undefined;
@@ -312,7 +453,11 @@ export function createCodexQuotaReader(settings: CpaSettings, options: { now(): 
 				if (!memory || now - memory.askedAt >= CODEX_USAGE_INTERVAL_MS) {
 					const read = await readUsage(base, key, row, authIndex, keyHash);
 					if (read.ok === false && read.refusal) return { ok: false, reason: read.refusal };
-					memory = { askedAt: now, failed: !read.ok, good: read.ok ? { ...read.usage, observedAt: now } : (memory?.good ?? null), listedAt: now };
+					const good = read.ok ? { windows: read.usage.windows, plan: read.usage.plan, observedAt: now } : (memory?.good ?? null);
+					memory = { askedAt: now, failed: !read.ok, good, listedAt: now };
+					// Only an answer from this very read counts, never one remembered.
+					const cooldowns = read.ok && read.usage.open ? staleQuotaCooldowns(row, now) : null;
+					if (cooldowns !== null && !clearing.has(authIndex) && mayTry(authIndex, now)) stale.push({ authIndex, cooldowns });
 				}
 				memory.listedAt = now;
 				usage.set(authIndex, memory);
@@ -332,6 +477,15 @@ export function createCodexQuotaReader(settings: CpaSettings, options: { now(): 
 			});
 		}
 		for (const [id, memory] of usage) if (now - memory.listedAt > FORGET_AFTER_MS) usage.delete(id);
+		for (const [id, times] of tries) {
+			const recent = times.filter((at) => now - at < RESET_WINDOW_MS);
+			if (recent.length) tries.set(id, recent);
+			else tries.delete(id);
+		}
+		if (stale.length) {
+			for (const { authIndex } of stale) clearing.add(authIndex);
+			void clearStale(stale);
+		}
 		return { ok: true, accounts };
 	};
 }
@@ -405,6 +559,8 @@ interface QuotaSources {
 interface QuotaPoller {
 	/** The last reading; null until the first one is done. */
 	current(): QuotaSnapshot | null;
+	/** Read again now, or right after the read under way. */
+	refresh(): void;
 	close(): void;
 }
 
@@ -413,6 +569,7 @@ interface QuotaPoller {
 export function createQuotaPoller(sources: QuotaSources, options: { intervalMs: number; now(): number; onChange(snapshot: QuotaSnapshot): void }): QuotaPoller {
 	let latest: QuotaSnapshot | null = null;
 	let reading = false;
+	let again = false;
 	let closed = false;
 	// The error's own words stay on the server, as a reason's do.
 	const settle = (read: () => Promise<QuotaGroup>) => read().catch((): QuotaGroup => ({ ok: false, reason: '讀取失敗（看板內部錯誤）' }));
@@ -427,12 +584,20 @@ export function createQuotaPoller(sources: QuotaSources, options: { intervalMs: 
 			if (changed && !closed) options.onChange(next);
 		} finally {
 			reading = false;
+			if (again && !closed) {
+				again = false;
+				void poll();
+			}
 		}
 	}
 	void poll();
 	const timer = setInterval(() => void poll(), options.intervalMs);
 	return {
 		current: () => latest,
+		refresh() {
+			if (reading) again = true;
+			else void poll();
+		},
 		close() {
 			closed = true;
 			clearInterval(timer);

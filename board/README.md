@@ -72,7 +72,7 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 | `LAT_BOARD_TRANSLATE_KEEP_DAYS` | 存下的譯文多久沒用到就清掉 | `30` |
 | `LAT_BOARD_CSWAP_COMMAND` | claude-swap 指令（JSON 字串陣列），「額度」分頁讀 Claude 帳號時在後面加上 `list --json --cached-only`（只讀 claude-swap 自己的檔案，不連網、不刷新登入）；看板不會執行其他 cswap 指令 | `["cswap"]` |
 | `LAT_BOARD_CSWAP_TIMEOUT_SECONDS` | 上一項多久沒結束就放棄 | `10` |
-| `LAT_BOARD_CPA_URL` | CPA（CLIProxyAPI）管理介面的位址，例如 `http://127.0.0.1:8317`；「額度」分頁的 Codex 帳號從這裡讀（v8 的 `credentials` 與 `requests/api-call`），翻譯與語音整理遇到 429 時也從這裡確認是不是額度用完（見「對話翻譯」）。沒設定時 Codex 那組寫「CPA 未設定」，遇到 429 不會改用 Haiku | 不設定 |
+| `LAT_BOARD_CPA_URL` | CPA（CLIProxyAPI）管理介面的位址，例如 `http://127.0.0.1:8317`；「額度」分頁的 Codex 帳號從這裡讀（v8 的 `credentials` 與 `requests/api-call`），額度已恢復卻還在冷卻的帳號也從這裡解除（`routing/cooldown/reset`，見「額度分頁：解除過期的冷卻」），翻譯與語音整理遇到 429 時也從這裡確認是不是額度用完（見「對話翻譯」）。沒設定時 Codex 那組寫「CPA 未設定」，遇到 429 不會改用 Haiku | 不設定 |
 | `LAT_BOARD_CPA_MANAGEMENT_KEY_FILE` | 只放 CPA 管理金鑰一行的檔案，權限 600、放在 repo 之外；看板只把這把金鑰送給 CPA，不讀帳號憑證。CPA 跑在 Docker 等不算本機連線的環境時，要在 CPA 設定開啟遠端管理（`management.allow-remote`，舊版設定叫 `remote-management.allow-remote`），否則寫「CPA 未開放遠端管理」。金鑰被拒後不再重送同一把，改好檔案內容才再試（CPA 連續 5 次拒絕會封鎖來源約 30 分鐘） | 不設定 |
 | `LAT_BOARD_COOKIE_NAME` | 登入 cookie 的名稱；同一個主機名稱下要並存的第二個看板（例如示意看板）才需要改 | `lat_board_device` |
 | `LAT_BOARD_QUOTA_SECONDS` | 「額度」分頁的資料多久讀一次，所有瀏覽器共用 | `30` |
@@ -189,6 +189,34 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 使用方式見[使用說明](../docs/lat-board.md#資料怎麼更新)。實作上：伺服器監看面板綁定登記、各主控的問題檔與回報紀錄目錄，有變動才重讀；保底重讀的間隔見設定表的 `LAT_BOARD_FALLBACK_SECONDS`，為什麼有固定間隔見 ADR 0003 決定 1 的補記。
 
 浮動通知分成一次性的（操作結果）與持續中的（讀取錯誤、送出紀錄讀寫失敗、作答途中題目被改版），後者在狀況解除後自動移除。連線中斷不發通知，刷新鈕變紅，恢復連線後變回原色；這段期間頁面自己的讀取失敗也不發（`toasts.standRead`、`toasts.readFailed`），連上後重讀讀不到的紀錄，仍失敗才顯示；刷新時圖示轉圈，至少一圈。回報內容、題目說明、選項內容與推薦、對話紀錄的 Markdown 顯示在 `src/lib/board/markdown.ts`：文字裡的 HTML 一律當成文字，不安全的連結與圖片不顯示。
+
+## 額度分頁：解除過期的冷卻
+
+使用方式見[使用說明](../docs/lat-board.md#額度分頁)。實作在 `src/lib/server/quota.ts`（`staleQuotaCooldowns` 與 `createCodexQuotaReader`），併在額度輪詢裡，沒開網頁也會執行（ouob-tw/LoopAgentTeams-work#796）。這是看板唯一會寫入 CPA 的動作。
+
+- **何時解除**：每個條件都要成立，任一項不符或看不懂就不動。
+  - 這一輪剛向 ChatGPT 查到的用量（不用記住的舊結果）寫明可用：`rate_limit.allowed` 是 `true`、`limit_reached` 是 `false`，而且每個期間都低於 100%。
+  - CPA 清單裡這個帳號是 Codex，`disabled` 是 `false`，`requires_sign_in` 是 `false`，狀態是 `error`、`active` 或 `ready`。
+  - 恰好有一筆帳號層級（`scope: credential`）的 `credential_quota`，而且還沒到期。
+  - 其餘每一筆都是模型冷卻，有 `model_key`，原因是 `quota` 或 `credential_quota`，而且 `retry_at` 和帳號那筆的字串完全相同。
+  - 依據 CPA v8.1.2 的原始碼：帳號額度用完時，冷卻會以同一個結束時間帶到各模型，回報的模型顯示 `quota`。模型比帳號晚結束，表示它另有自己的限制，所以不解除。
+- **解除前再讀一次**：清單查完用量後，再讀一次帳號清單。這次讀取一定是查完用量後才發出的新請求：還在進行、比較早發出的讀取會先等它結束，不沿用它的結果。冷卻和第一次讀到的不同（例如剛收到新的 429），或清單讀不到、帳號不見了，就不解除，也不算一次嘗試。第二次讀取和送出解除之間又收到 429 的情況無法排除；這時解除會把新的冷卻一起清掉，下一個請求再收到 429 時 CPA 會重新冷卻，而這次解除仍算一次嘗試。
+- **請求**：`POST /v8/management/routing/cooldown/reset`，內容是 `{"auth_index"}`，依據 CPA v8.1.2 原始碼的 `ResetQuota`（`internal/api/handlers/management/quota.go`；v0 的 `/reset-quota` 是同一個處理函式）。回 200、`status` 是 `ok`、`auth_index` 相同才算成功。逾時 15 秒。成功後看板立刻再讀一次，額度分頁顯示 CPA 的新狀態。
+- **次數與間隔**：同一個帳號（依 `auth_index`）兩次嘗試至少隔 60 分鐘，任何 24 小時內最多 3 次，失敗也算（`RESET_SPACING_MS`、`RESET_LIMIT`、`RESET_WINDOW_MS`）。所以「解除 → 429 → 再解除」不會一直重複：就算 ChatGPT 的用量一直說可用、CPA 卻一直收到額度用完的 429，一個帳號一天最多解除 3 次，每次只放行到下一個 429 為止。
+- **看板重啟後**：嘗試紀錄只存在記憶體，重啟就清空，從頭計算：重啟後第一輪查到用量時就可能再試，之後同樣隔 60 分鐘、24 小時內最多 3 次。所以每重啟一次，最多再多 3 次（例如 0、1、2 點各試一次，3 點重啟，3、4、5 點還能各試一次）。看板只在部署或主機重開時重啟。
+- **解除失敗**：解除在額度分頁的資料送出後才在背景進行，不會拖慢分頁，也不會讓同組其他帳號看不到。同一個帳號的解除還沒結束時，不會再試。
+  - 401：照現有規則把金鑰記成被拒，額度分頁和翻譯的 429 確認都不再送出，直到金鑰檔內容改變。在這之前已經發出、之後才回來的清單讀取也不採用；查用量與解除送出前都再確認一次金鑰沒被拒。被拒那一刻已經送出、還在路上的請求收不回來（可能同時有好幾個）；看板只保證知道被拒之後不再送出新的請求。
+  - 403：不記成被拒，下次照常讀取。
+  - 404、400、500、503、看不懂的回應或逾時：只記一行紀錄。CPA 回 500 時，冷卻可能已經清掉。
+- **紀錄**：每次嘗試寫一行 `board.quota` 的 `cpa_cooldown_reset`。成功是 INFO，失敗是 WARNING。欄位只有固定的時間、`result`（`ok`、`refused`、`forbidden`、`not_found`、`failed`、`unreachable`、`garbled`），以及 CPA 有回應時的 `http_status`。不寫金鑰、權杖、`auth_index`、email 或 CPA 的原文。
+- **已知限制**（使用者在 ZAMIDA-COOLDOWN-LIMIT r1 接受）：
+  - CPA v8.1.2 的解除會清掉帳號的所有冷卻，包括被額度冷卻蓋住、清單上看不到的短暫限流或其他原因的冷卻。
+  - CPA 處理解除時會走帳號檔的存檔流程，可能改寫該帳號的檔案。
+  - 看板本身不碰任何檔案，不使用重置券，不重啟 CPA，也不改 CPA 或 Codex 的設定。
+  - 依據是 CPA v8.1.2 原始碼裡的 `Manager.ResetQuota`、`resetModelState` 與 `clearCooldownStateForAuth`（`sdk/cliproxy/auth/conductor_cooldown.go`），以及管理介面沒有略過存檔的 `persistLocked`（`conductor_persistence.go`）。
+- **測試**：`tests/server/quota-reset.test.ts` 以 `tests/fake-cpa.ts` 代替 CPA，涵蓋上面每條路徑（不需建置）；`tests/unit/quota-reset.test.ts` 測輪詢在解除成功後立刻重讀，以及 `bun test` 裡不採用 CPA 設定；`tests/server/quota-server.test.ts` 的最後一個測試在沒開網頁的情況下，從實際啟動的看板走完整個流程。
+  - 假 CPA 的解除回應依原始碼寫成；為了不動到真的帳號，沒有向真的 CPA 送過解除請求，所以真的 CPA 會怎麼回應未經驗證。
+  - 在 `bun test` 裡（`NODE_ENV=test`），`loadConfig` 不採用 CPA 設定，測試不會碰到真的 CPA；測試要用 CPA 時，自己傳入指向假 CPA 的設定。
 
 ## 對話紀錄
 
