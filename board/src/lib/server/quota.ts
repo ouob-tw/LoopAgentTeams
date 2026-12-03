@@ -74,7 +74,8 @@ export const CODEX_USAGE_INTERVAL_MS = 5 * 60_000;
 const CPA_TIMEOUT_MS = 15_000;
 
 /** How often the board may clear one account's cooldown: tries an hour apart at least, and at most
- *  three in any 24 hours, a failed one counted too. Kept in memory by `auth_index`. */
+ *  three in any 24 hours, a failed one counted too. Kept in memory by `auth_index`, so a restarted
+ *  board starts counting afresh. */
 export const RESET_SPACING_MS = 60 * 60_000;
 export const RESET_LIMIT = 3;
 export const RESET_WINDOW_MS = 24 * 60 * 60_000;
@@ -129,7 +130,7 @@ interface Usage {
 	windows: QuotaWindow[];
 	plan: string | null;
 	/** ChatGPT says in full that the account may be used: `allowed` true, `limit_reached` false and
-	 *  every window under 100%. Anything missing or odd is no. */
+	 *  every window from 0 to under 100%. Anything missing or odd is no. */
 	open: boolean;
 }
 
@@ -143,7 +144,7 @@ function parseUsage(body: unknown): Usage | null {
 	const secondary = limit.secondary_window === null ? null : usageWindow(limit.secondary_window);
 	if (limit.secondary_window !== null && !secondary) return null;
 	const windows = secondary ? [primary, secondary] : [primary];
-	const open = limit.allowed === true && limit.limit_reached === false && windows.every((window) => window.used !== null && window.used < 100);
+	const open = limit.allowed === true && limit.limit_reached === false && windows.every((window) => window.used !== null && window.used >= 0 && window.used < 100);
 	return { windows, plan: planLabel(body.plan_type), open };
 }
 
@@ -251,8 +252,10 @@ async function fetchCredentials(settings: CpaSettings, memory: CpaMemory): Promi
 	// Not counted toward CPA's ban: tried again at the next read.
 	if (list.status === 403) return { ok: false, reason: forbidden(list.body) };
 	if (list.status !== 200 || !isRecord(list.body) || !Array.isArray(list.body.files)) return { ok: false, reason: CPA_REASONS.garbled };
-	// Another request may have had this very key refused while the list was on its way: that stands.
-	if (memory.refused !== keyHash) memory.refused = null;
+	// Another request may have had this very key refused while the list was on its way: that stands,
+	// and the list is not used, so nothing sends the key again.
+	if (memory.refused === keyHash) return { ok: false, reason: CPA_REASONS.rejected };
+	memory.refused = null;
 	return { ok: true, base, key, keyHash, files: list.body.files };
 }
 
@@ -390,6 +393,8 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 				const row = list.files.find((each): each is Json => isRecord(each) && text(each.auth_index) === authIndex);
 				const now = options.now();
 				if (!row || staleQuotaCooldowns(row, now) !== cooldowns || !mayTry(authIndex, now)) continue;
+				// The key refused by another request since this list came back: not sent again.
+				if (cpa.refused === list.keyHash) return;
 				tries.set(authIndex, [...(tries.get(authIndex) ?? []), now]);
 				const { result, status } = await reset(list, authIndex);
 				writeLog(result === 'ok' ? 'INFO' : 'WARNING', 'cpa_cooldown_reset', { result, ...(status === undefined ? {} : { http_status: status }) });
@@ -406,6 +411,8 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 	 *  (401, 403) stops the group; 401 also marks the key refused. ChatGPT's own status is the
 	 *  account's alone. */
 	async function readUsage(base: string, key: string, row: Json, authIndex: string, keyHash: string): Promise<UsageRead> {
+		// Refused meanwhile, by a clear or a quota check: not sent again.
+		if (cpa.refused === keyHash) return { ok: false, refusal: CPA_REASONS.rejected };
 		const idToken = isRecord(row.id_token) ? row.id_token : {};
 		const accountId = text(idToken.chatgpt_account_id);
 		const answer = await ask(base, key, API_CALL_PATH, {
