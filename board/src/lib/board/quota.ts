@@ -108,13 +108,19 @@ export const percentText = (used: number) => `${remaining(used)}%`;
 /** A window whose reset has passed: its number is the last window's, not this one's. */
 export const waiting = (window: QuotaWindow, now: number) => window.resetsAt !== null && window.resetsAt <= now;
 
-/** When a window resets, on the clock: today's time alone, another day's with its date. */
-export function resetText(resetsAt: number, now: number): string {
-	const at = new Date(resetsAt);
-	const time = at.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
-	const sameDay = new Date(now).toDateString() === at.toDateString();
-	return `${sameDay ? time : `${at.getMonth() + 1}/${at.getDate()} ${time}`} 重置`;
+/** A moment on the clock: today's time alone, another day's with its date. */
+export function clockText(time: number, now: number): string {
+	const at = new Date(time);
+	const clock = at.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
+	return new Date(now).toDateString() === at.toDateString() ? clock : `${at.getMonth() + 1}/${at.getDate()} ${clock}`;
 }
+
+/** When a window resets, on the clock. */
+export const resetText = (resetsAt: number, now: number) => `${clockText(resetsAt, now)} 重置`;
+
+/** A group's header while it shows kept data: the clock time of the last good read, nothing that
+ *  sounds fresh (ouob-tw/LoopAgentTeams-work#796, P1710). */
+export const keptText = (at: number | null, now: number) => (at === null ? '沒有紀錄' : `資料停在 ${clockText(at, now)}`);
 
 /** The plan as the card shows it: faded with its age when only recorded; null (nothing shown) when unknown. */
 export function planView(plan: QuotaPlan | null, now: number): { text: string; recorded: boolean; title?: string } | null {

@@ -14,6 +14,7 @@ import {
 	planView,
 	remaining,
 	resetText,
+	keptText,
 	updatedText,
 	waiting,
 	type QuotaAccount,
@@ -538,6 +539,10 @@ test('the tab: the account in use first, its reading the group\'s, the threshold
 	expect(waiting({ label: '', used: 50, resetsAt: null }, NOW)).toBe(false);
 	expect(resetText(NOW + 60 * MIN, NOW)).toMatch(/^\d\d:\d\d 重置$/);
 	expect(resetText(NOW + 3 * DAY, NOW)).toMatch(/^\d+\/\d+ \d\d:\d\d 重置$/);
+	// Kept data's header: the clock time of the last good read, never how fresh it sounds (P1710).
+	expect(keptText(NOW - 30_000, NOW)).toMatch(/^資料停在 \d\d:\d\d$/);
+	expect(keptText(NOW - 3 * DAY, NOW)).toMatch(/^資料停在 \d+\/\d+ \d\d:\d\d$/);
+	expect(keptText(null, NOW)).toBe('沒有紀錄');
 
 	expect(planView({ label: 'Max 5x', source: 'live', observedAt: NOW }, NOW)).toEqual({ text: 'Max 5x', recorded: false });
 	expect(planView({ label: 'Pro', source: 'recorded', observedAt: NOW - 3 * DAY - 1 }, NOW)).toEqual({ text: 'Pro', recorded: true, title: '上次使用時記錄（3 天前）' });
