@@ -92,22 +92,35 @@ export function codexKeepArgs(permission: Usage['permission'], stored: readonly 
 	return [...codexPermissionArgs(mode), ...addHcomDir(stored, hcomDir)];
 }
 
+/** These arguments with the settings that turn bypass permissions off put into `own`, the settings
+ *  given before them: Claude takes the last `--settings` alone, which would drop the others. */
+function withOwnSettings(added: string[], own: string | null): string[] {
+	const at = added.indexOf(DISABLE_BYPASS);
+	if (at < 0 || own === null) return added;
+	// `running-args.ts` gives them as JSON, read from hcom's own file.
+	const settings = JSON.parse(own) as { permissions?: object };
+	const merged = { ...settings, permissions: { ...settings.permissions, ...JSON.parse(DISABLE_BYPASS).permissions } };
+	return added.with(at, JSON.stringify(merged));
+}
+
 /** What a resume adds so a Claude session comes back in bypass permissions (`bypassArgs`), read
  *  from what hcom holds now; when that refuses, which the switch checked before the stop, what keeps
- *  its mode instead, so the conversation still comes back. */
-export async function bypassResumeArgs(config: BoardConfig, sessionId: string): Promise<string[]> {
-	const added = bypassArgs((await storedLaunchArgs(config, sessionId)) ?? []);
-	return 'refuse' in added ? keepPermission(config, 'claude', sessionId) : added;
+ *  its mode instead, so the conversation still comes back. `given`: arguments the resume gives before these. */
+export async function bypassResumeArgs(config: BoardConfig, sessionId: string, given: string[] = []): Promise<string[]> {
+	const added = bypassArgs([...((await storedLaunchArgs(config, sessionId)) ?? []), ...given]);
+	return 'refuse' in added ? keepPermission(config, 'claude', sessionId, given) : added;
 }
 
 /** The arguments that keep this session's permission mode on a resume: none but for Claude and Codex.
- *  Stored arguments that cannot be read count as none, which at worst repeats the mode they give. */
-export async function keepPermission(config: BoardConfig, client: string, sessionId: string): Promise<string[]> {
+ *  Stored arguments that cannot be read count as none, which at worst repeats the mode they give.
+ *  `given`: arguments the resume gives before these, which count as stored ones do. */
+export async function keepPermission(config: BoardConfig, client: string, sessionId: string, given: string[] = []): Promise<string[]> {
 	if (client !== 'claude' && client !== 'codex') return [];
 	const read = await readTranscript(config, client, sessionId);
 	const permission = read.ok ? read.page.usage?.permission : null;
-	if (client === 'codex') return codexKeepArgs(permission ?? null, (await storedLaunchArgs(config, sessionId)) ?? [], config.hcomDir);
+	if (client === 'codex') return codexKeepArgs(permission ?? null, [...((await storedLaunchArgs(config, sessionId)) ?? []), ...given], config.hcomDir);
 	const mode = permission && 'mode' in permission ? permission.mode : null;
 	if (mode === null) return [];
-	return permissionArgs((await storedLaunchArgs(config, sessionId)) ?? [], mode);
+	const added = permissionArgs([...((await storedLaunchArgs(config, sessionId)) ?? []), ...given], mode);
+	return withOwnSettings(added, lastValue(given, '--settings'));
 }

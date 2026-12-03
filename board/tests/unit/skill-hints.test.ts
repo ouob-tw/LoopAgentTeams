@@ -36,9 +36,11 @@ describe('what is being typed', () => {
 		expect(skillQuery('text', 4, '/')).toBeNull();
 		expect(skillQuery('', 0, '/')).toBeNull();
 	});
-	test("the other client's character opens nothing", () => {
+	test("Claude rejects dollar, Codex also accepts slash", () => {
 		expect(skillQuery('$tdd', 4, '/')).toBeNull();
-		expect(skillQuery('/tdd', 4, '$')).toBeNull();
+		expect(skillQuery('/tdd', 4, '$')).toEqual({ start: 0, query: 'tdd' });
+		expect(skillQuery('請 /co', 5, '$')).toEqual({ start: 2, query: 'co' });
+		for (const text of ['a/b', '/home/u', 'https://x', './tdd']) expect(skillQuery(text, text.length, '$')).toBeNull();
 	});
 });
 
@@ -58,6 +60,7 @@ describe('the matches', () => {
 
 describe('what goes in', () => {
 	test("the client's own form with a space after it, in place of what was typed", () => {
+		expect(insertSkill('/co', 0, 3, '$', 'codex-project')).toEqual({ value: '$codex-project ', caret: 15 });
 		expect(insertSkill('/la', 0, 3, '/', 'lat')).toEqual({ value: '/lat ', caret: 5 });
 		expect(insertSkill('@tose $t please', 6, 8, '$', 'tdd')).toEqual({ value: '@tose $tdd please', caret: 10 });
 		expect(insertSkill('/la\nnext', 0, 3, '/', 'lat')).toEqual({ value: '/lat\nnext', caret: 4 });

@@ -46,7 +46,8 @@ Public API used by the Textual panel and LAT controller:
   Claude or Codex session record that ``transcript_path`` finds, with the
   model and effort of the latest turn (``current_settings``).
   ``board_launch_args`` reads the arguments hcom stored for an agent's launch,
-  read-only from hcom's own database. ``board_ledger`` reads a controller's
+  read-only from hcom's own database; ``board_tracked_pid`` whether hcom has a
+  PID for it, from the same table, without printing the PID. ``board_ledger`` reads a controller's
   work ledger through ``lat-ledger show --json``, from the path in its session
   record; ``board_ledger_rounds`` its earlier rounds' ledgers, from the record's
   history. ``prune_reports`` deletes the named
@@ -91,6 +92,7 @@ LAT record; ``ask`` reads the section from standard input without ``--file``::
   board transcript --client (claude|codex) --session-id ID [--before SEQ]
   board provider --client (claude|codex) --session-id ID
   board launch-args --session-id ID
+  board tracked-pid --session-id ID --name NAME [--name NAME]...
   board ledger [--workspace ROOT --session-id ID]... [--seconds N]
   board ledger-rounds --workspace ROOT --session-id ID [--known PATH]... [--seconds N]
   board prune-reports --reports-dir DIR --now TIME --session-id ID...
@@ -331,6 +333,7 @@ from transcript import (
     _unknown_args,
     board_launch_args,
     board_provider,
+    board_tracked_pid,
     board_transcript,
     current_settings,
     transcript_path,
@@ -397,6 +400,9 @@ def _run_board(args):
                 result, code = {"status": "not_found", "reason": str(error)}, 1
         elif args.board_command == "launch-args":
             result = board_launch_args(args.session_id)
+            code = 0 if result["status"] == "ok" else 1
+        elif args.board_command == "tracked-pid":
+            result = board_tracked_pid(args.session_id, args.name)
             code = 0 if result["status"] == "ok" else 1
         elif args.board_command == "ledger":
             if len(args.workspace) != len(args.session_id):
@@ -580,6 +586,9 @@ def _build_parser():
     provider.add_argument("--session-id", required=True)
     launch_args = board_commands.add_parser("launch-args")
     launch_args.add_argument("--session-id", required=True)
+    tracked_pid = board_commands.add_parser("tracked-pid")
+    tracked_pid.add_argument("--session-id", required=True)
+    tracked_pid.add_argument("--name", required=True, action="append")
     ledger = board_commands.add_parser("ledger")
     ledger.add_argument("--workspace", type=Path, action="append", default=[])
     ledger.add_argument("--session-id", action="append", default=[])

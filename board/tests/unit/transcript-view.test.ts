@@ -11,10 +11,11 @@ import {
 	withLatest,
 	type TranscriptItem,
 	type TranscriptPage,
+	type TranscriptText,
 	type TranscriptTool
 } from '../../src/lib/board/transcript.ts';
 
-const say = (seq: number, kind: 'user' | 'assistant' = 'assistant'): TranscriptItem => ({ seq, kind, time: null, text: `第 ${seq} 段` });
+const say = (seq: number, kind: 'user' | 'assistant' = 'assistant'): TranscriptText => ({ seq, kind, time: null, text: `第 ${seq} 段` });
 const op = (seq: number, overrides: Partial<TranscriptTool> = {}): TranscriptTool => ({
 	seq,
 	kind: 'tool',
@@ -27,6 +28,19 @@ const op = (seq: number, overrides: Partial<TranscriptTool> = {}): TranscriptToo
 });
 const page = (items: TranscriptItem[], before: number | null = null): TranscriptPage => ({ items, before, skipped: 0 });
 const seqs = (items: TranscriptItem[]) => items.map((item) => item.seq);
+
+test('a rewind drops loaded old-branch history even when its page positions overlap', () => {
+	let view = withLatest(null, { ...page([say(0), say(1), say(2), say(3)]), revision: 'original' });
+	const oldEarlier = { ...page([say(0), say(1)]), revision: 'original' };
+	// A later branch grew beyond its first page. Its prefix must be reloaded from this branch.
+	view = withLatest(view, { ...page([{ ...say(2), text: 'edited input' }, { ...say(3), text: 'new answer' }], 2), revision: 'rewritten' });
+	expect(view.items.map((item) => item.kind !== 'tool' && item.text)).toEqual(['edited input', 'new answer']);
+	expect(view.before).toBe(2);
+	// An earlier request that was in flight before rewind must not revive its old text.
+	expect(withEarlier(view, oldEarlier, 2)).toBe(view);
+	view = withEarlier(view, { ...page([{ ...say(0), text: 'retained input' }, { ...say(1), text: 'retained answer' }]), revision: 'rewritten' }, 2);
+	expect(view.items.map((item) => item.kind !== 'tool' && item.text)).toEqual(['retained input', 'retained answer', 'edited input', 'new answer']);
+});
 
 test('the operations between two texts fold into one line that counts them', () => {
 	const shown = segments([say(0, 'user'), op(1), op(2), op(3), say(4), op(5), say(6)]);

@@ -193,6 +193,13 @@ export interface SentSwitch {
 	/** The shell split off beside the client's pane before the stop, which keeps its tab, and that
 	 *  tab's place, for the client to come back in; missing when none was. */
 	holdPane?: string;
+	/** Set once hcom said it has no PID for the client, so the board ends it itself (`untracked-stop.ts`). */
+	untracked?: true;
+	/** The processes that must be gone, and the shell whose pane is closed then, while the board ends it. */
+	ending?: { shellPid: number | null; processes: { pid: number; ticks: number }[] };
+	/** The client's own launch arguments, read from its command line before it was ended, for the
+	 *  resume to give again: hcom has none to repeat. */
+	keptArgs?: string[];
 }
 
 export interface SwitchRelaunch {

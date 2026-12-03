@@ -1,5 +1,5 @@
 // Skill-name hints in the command line and the new form: the rules the page and the server share.
-// Typing `/` for a Claude recipient, or `$` for a Codex one, at the start of the box, a line or after
+// Typing `/` for a Claude recipient, or `/` or `$` for a Codex one, at the start of the box, a line or after
 // a space lists the skills it can use; picking one puts it in as that client writes it.
 
 /** One skill a client can use: the name it is called by, and the first sentence of its description. */
@@ -21,12 +21,12 @@ export function skillTrigger(client: string): '/' | '$' | null {
 /** A character a skill's name may hold: a plugin's skill has its plugin's name and a colon first. */
 const NAME = /^[\p{L}\p{N}_.:-]*$/u;
 
-/** The skill name being typed before the cursor: where its trigger is and what follows it; null
+/** The skill name being typed before the cursor (Codex accepts `/` for its `$` form too): where its trigger is and what follows it; null
  *  when the cursor is not in one, as inside a word or a path (`a/b`, `/home/u`). */
 export function skillQuery(text: string, caret: number, trigger: string): { start: number; query: string } | null {
 	let start = caret;
 	while (start > 0 && !/\s/.test(text[start - 1]!)) start--;
-	if (text[start] !== trigger) return null;
+	if (text[start] !== trigger && !(trigger === '$' && text[start] === '/')) return null;
 	const query = text.slice(start + 1, caret);
 	return NAME.test(query) ? { start, query } : null;
 }

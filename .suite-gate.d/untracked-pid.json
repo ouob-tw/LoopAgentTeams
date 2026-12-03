@@ -1,0 +1,41 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/server/untracked-stop.ts",
+        "board/src/lib/server/running-args.ts",
+        "board/src/lib/server/client-exit.ts"
+      ],
+      "tests": [
+        "board/tests/unit/untracked-stop.test.ts",
+        "board/tests/server/untracked-pid.test.ts",
+        "board/tests/server/agent-relink.test.ts",
+        "board/tests/server/agent-pause.test.ts",
+        "board/tests/server/agent-close.test.ts",
+        "board/tests/server/agent-switch.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/switch.ts",
+        "board/src/lib/server/agent-control.ts",
+        "board/src/lib/server/process-hooks.ts",
+        "board/src/lib/server/paused.ts",
+        "board/src/lib/server/permission.ts",
+        "board/src/lib/server/permission-switch.ts",
+        "board/src/lib/server/relaunch.ts",
+        "board/src/lib/server/wake.ts",
+        "board/src/lib/server/hcom.ts",
+        "board/src/lib/server/herdr.ts",
+        "board/src/lib/server/sent-views.ts",
+        "board/tests/fake-hcom.mjs",
+        "board/tests/fake-herdr.mjs"
+      ],
+      "tests": ["board/tests/server/untracked-pid.test.ts"]
+    },
+    {
+      "paths": ["board/tests/fixtures/hcom-codex-command-line.json", "board/tests/fixtures/hcom-claude-settings.json"],
+      "tests": ["board/tests/unit/untracked-stop.test.ts", "board/tests/server/untracked-pid.test.ts"]
+    }
+  ]
+}

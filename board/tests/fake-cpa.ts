@@ -1,6 +1,6 @@
-// A stand-in for CPA's management API (v8 layout, as CPA v8.1.2 answers it): the credentials list
-// and api-call, which answers each account's ChatGPT usage request from `accounts`. It records every
-// request, so tests can count the usage asks per account. Never the real CPA. The answers carry
+// A stand-in for CPA's management API (v8 layout, as CPA v8.1.2 answers it): the credentials list,
+// api-call, which answers each account's ChatGPT usage request from `accounts`, and the cooldown
+// reset. It records every request, so tests can count the usage asks per account. Never the real CPA. The answers carry
 // stand-ins for what must never leave the board's server: host paths, account IDs, an upstream
 // cookie and CPA's own status text.
 import { createServer, type IncomingMessage } from 'node:http';
@@ -69,9 +69,15 @@ export interface FakeCpa {
 	listGate: Promise<void> | null;
 	/** The same for api-call. */
 	apiCallGate: Promise<void> | null;
+	/** Answer the cooldown reset with this management status and body instead of clearing. */
+	reset: { status: number; body: unknown } | null;
+	/** Hold the answer to the reset until this is done. */
+	resetGate: Promise<void> | null;
 	calls: FakeCpaCall[];
 	/** The usage asks so far for one account. */
 	usageCalls(authIndex: string): number;
+	/** The cooldown resets asked so far, by `auth_index` (null when the body had none). */
+	resets(): (string | null)[];
 	close(): Promise<void>;
 }
 
@@ -145,6 +151,8 @@ export function limitedAccount(authIndex: string, retryAt: number, reason = 'quo
 	return { ...spentAccount(authIndex, retryAt), quotaBlocked: false, cooldowns: [limited] satisfies FakeCooldown[] };
 }
 
+const RESET_PATH = '/v8/management/routing/cooldown/reset';
+
 async function bodyOf(request: IncomingMessage): Promise<string> {
 	const chunks: Buffer[] = [];
 	for await (const chunk of request) chunks.push(chunk as Buffer);
@@ -160,8 +168,11 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 		list: null,
 		listGate: null,
 		apiCallGate: null,
+		reset: null,
+		resetGate: null,
 		calls: [],
-		usageCalls: (authIndex) => fake.calls.filter((call) => call.authIndex === authIndex).length
+		usageCalls: (authIndex) => fake.calls.filter((call) => call.path === '/v8/management/requests/api-call' && call.authIndex === authIndex).length,
+		resets: () => fake.calls.filter((call) => call.path === RESET_PATH).map((call) => call.authIndex ?? null)
 	};
 	const server = createServer(async (request, response) => {
 		const send = (status: number, body: unknown) => {
@@ -191,6 +202,28 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 			const usage = account.usage;
 			const body = typeof usage.body === 'string' ? usage.body : JSON.stringify(usage.body ?? {});
 			return send(200, { status_code: usage.status ?? 200, header: { 'Set-Cookie': ['session=cookie-SECRET'] }, body });
+		}
+		// CPA v8.1.2's `ResetQuota` handler (internal/api/handlers/management/quota.go), read from its
+		// source: never seen from a real CPA, which tests must not reset. It clears every cooldown of
+		// the account; the routing state comes back as a healthy credential's.
+		if (request.method === 'POST' && path === RESET_PATH) {
+			let asked: unknown = null;
+			try {
+				asked = JSON.parse(raw);
+			} catch {
+				// Left null: CPA answers 400 invalid request body.
+			}
+			const authIndex = typeof asked === 'object' && asked !== null && typeof (asked as { auth_index?: unknown }).auth_index === 'string' ? (asked as { auth_index: string }).auth_index : null;
+			call.authIndex = authIndex ?? undefined;
+			await fake.resetGate;
+			if (fake.reset) return send(fake.reset.status, fake.reset.body);
+			if (asked === null) return send(400, { error: 'invalid request body' });
+			if (!authIndex?.trim()) return send(400, { error: 'auth_index is required' });
+			const account = fake.accounts.find((one) => one.authIndex === authIndex);
+			if (!account) return send(404, { error: 'auth not found' });
+			const models = Array.isArray(account.cooldowns) ? account.cooldowns.flatMap((one: { model_key?: string }) => (one.model_key ? [one.model_key] : [])) : [];
+			Object.assign(account, { cooldowns: [], status: 'active', unavailable: false, quotaBlocked: false });
+			return send(200, { status: 'ok', auth_index: authIndex, models });
 		}
 		send(404, { error: 'not found' });
 	});
