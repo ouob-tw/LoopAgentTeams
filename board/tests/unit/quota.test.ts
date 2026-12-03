@@ -14,6 +14,7 @@ import {
 	planView,
 	remaining,
 	resetText,
+	keptText,
 	updatedText,
 	waiting,
 	type QuotaAccount,
@@ -538,6 +539,16 @@ test('the tab: the account in use first, its reading the group\'s, the threshold
 	expect(waiting({ label: '', used: 50, resetsAt: null }, NOW)).toBe(false);
 	expect(resetText(NOW + 60 * MIN, NOW)).toMatch(/^\d\d:\d\d 重置$/);
 	expect(resetText(NOW + 3 * DAY, NOW)).toMatch(/^\d+\/\d+ \d\d:\d\d 重置$/);
+	// Kept data's header: the clock time of the last good read, never how fresh it sounds (P1710).
+	expect(keptText(NOW - 30_000, NOW)).toMatch(/^資料停在 \d\d:\d\d$/);
+	expect(keptText(NOW - 3 * DAY, NOW)).toMatch(/^資料停在 \d+\/\d+ \d\d:\d\d$/);
+	expect(keptText(null, NOW)).toBe('沒有紀錄');
+	// Shown in Taiwan's time whatever the browser's zone: 06:29 UTC is 14:29, and 23:50 the evening
+	// before is another day in Taipei though the same day in UTC.
+	const taipeiNoon = Date.parse('2026-12-03T06:29:00Z');
+	expect(keptText(taipeiNoon, taipeiNoon + 30_000)).toBe('資料停在 14:29');
+	expect(keptText(Date.parse('2026-12-02T15:50:00Z'), Date.parse('2026-12-02T16:10:00Z'))).toBe('資料停在 12/2 23:50');
+	expect(keptText(Date.parse('2026-12-02T16:10:00Z'), Date.parse('2026-12-03T15:50:00Z'))).toBe('資料停在 00:10');
 
 	expect(planView({ label: 'Max 5x', source: 'live', observedAt: NOW }, NOW)).toEqual({ text: 'Max 5x', recorded: false });
 	expect(planView({ label: 'Pro', source: 'recorded', observedAt: NOW - 3 * DAY - 1 }, NOW)).toEqual({ text: 'Pro', recorded: true, title: '上次使用時記錄（3 天前）' });

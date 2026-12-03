@@ -9,6 +9,7 @@
 		agoText,
 		groupObservedAt,
 		isStale,
+		keptText,
 		level,
 		ordered,
 		percentText,
@@ -100,7 +101,7 @@
 					</span>
 				{:else if group?.accounts?.length}
 					<!-- Kept from the last good read: never current, so always in the warning color. -->
-					<span class="updated stale">{updatedText(groupObservedAt(group.accounts), now)}</span>
+					<span class="updated stale">{keptText(groupObservedAt(group.accounts), now)}</span>
 				{/if}
 			</header>
 			{#if !quota}

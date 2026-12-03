@@ -48,6 +48,7 @@ afterAll(async () => {
 	await cpa?.close();
 });
 
+const header = () => tab.eval<string>(`document.querySelector('${CODEX} header').innerText.replace(/\\s+/g, ' ').trim()`);
 const cards = () => tab.eval<string[]>(`[...document.querySelectorAll('${CODEX} .card')].map((card) => card.innerText.replace(/\\s+/g, ' '))`);
 
 test.skipIf(!CHROME)('a reset refused with 401: the Codex group keeps the last read accounts with their times, marked 金鑰被拒 and not current, at 1280px and 390px; the key is sent no more', async () => {
@@ -63,6 +64,8 @@ test.skipIf(!CHROME)('a reset refused with 401: the Codex group keeps the last r
 	await tab.boardStarted();
 	await tab.until(`document.querySelectorAll('${CODEX} .card').length === 2`, 'both Codex accounts');
 	await until(() => cpa.resets().length === 1 || null, 10_000, 'the reset sent');
+	// Read well: the header says how fresh the reading is, as ever.
+	expect(await header()).toMatch(/^Codex (剛剛|\d+ 分鐘前)更新$/);
 
 	// CPA refuses the key: the next poll is refused too, and the page keeps both accounts.
 	releaseReset();
@@ -74,6 +77,8 @@ test.skipIf(!CHROME)('a reset refused with 401: the Codex group keeps the last r
 	expect(shown[1]).toContain('36%');
 	// What CPA says of them now is not known.
 	for (const card of shown) expect(card).toContain('狀態不明');
+	// Refused: the header gives the clock time of the last good read and claims nothing fresh (P1710).
+	expect(await header()).toMatch(/^Codex 資料停在 (\d+\/\d+ )?\d\d:\d\d$/);
 	const group = await tab.eval<string>(`document.querySelector('${CODEX}').innerText`);
 	expect(group).toContain('上次讀到');
 	expect(await tab.eval(`getComputedStyle(document.querySelector('${CODEX} .updated')).color`)).toBe(
