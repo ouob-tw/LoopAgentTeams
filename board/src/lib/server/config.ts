@@ -403,7 +403,12 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		translateKeepMs: seconds(env.LAT_BOARD_TRANSLATE_KEEP_DAYS, 30_000) * DAY_SECONDS,
 		cswapCommand: commandFrom(env, 'LAT_BOARD_CSWAP_COMMAND') ?? ['cswap'],
 		cswapTimeoutMs: seconds(env.LAT_BOARD_CSWAP_TIMEOUT_SECONDS, 10_000),
-		cpa: { url: env.LAT_BOARD_CPA_URL?.trim() || null, keyFile: env.LAT_BOARD_CPA_MANAGEMENT_KEY_FILE?.trim() || null },
+		// Inside `bun test` (NODE_ENV=test, see createBoard) a board built from the shell's own settings
+		// never reaches a real CPA: the board writes to it now. Tests give a fake through an env of their own.
+		cpa:
+			env.NODE_ENV === 'test'
+				? { url: null, keyFile: null }
+				: { url: env.LAT_BOARD_CPA_URL?.trim() || null, keyFile: env.LAT_BOARD_CPA_MANAGEMENT_KEY_FILE?.trim() || null },
 		quotaIntervalMs: seconds(env.LAT_BOARD_QUOTA_SECONDS, 30_000),
 		pdCommand: commandFrom(env, 'LAT_BOARD_PD_COMMAND') ?? ['pd'],
 		pdTimeoutMs: seconds(env.LAT_BOARD_PD_TIMEOUT_SECONDS, 5_000),

@@ -15,10 +15,10 @@
 </script>
 
 {#if decorative}
-	<i class="mark" data-status={status} aria-hidden="true"></i>
+	<i class="mark" data-status={status} data-whole aria-hidden="true"></i>
 {:else}
 	{@const label = status === 'unknown' ? '不明' : STATUS_LABEL[status]}
-	<i class="mark" data-status={status} role="img" aria-label={label} title={label}></i>
+	<i class="mark" data-status={status} data-whole role="img" aria-label={label} title={label}></i>
 {/if}
 
 <style>

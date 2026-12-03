@@ -1,0 +1,239 @@
+{
+	"about": "A settings file hcom 0.7.31 wrote for an ordinary Claude Code 2.1.332 agent with auto_approve on and no settings of its own. Every env value is replaced by x; the rest is as it was.",
+	"settings": {
+		"env": {
+			"CLAUDE_CODE_STOP_HOOK_BLOCK_CAP": "x",
+			"HCOM_CLAUDE_DELIVERY": "x",
+			"HCOM_DEV_ROOT": "x",
+			"HCOM_DIR": "x",
+			"HCOM_INSTANCE_NAME": "x",
+			"HCOM_IS_FORK": "x",
+			"HCOM_LAUNCHED": "x",
+			"HCOM_LAUNCHED_BY": "x",
+			"HCOM_LAUNCH_BATCH_ID": "x",
+			"HCOM_MOD_COMMAND": "x",
+			"HCOM_PROCESS_ID": "x",
+			"HCOM_PTY_MODE": "x"
+		},
+		"hooks": {
+			"Notification": [
+				{
+					"hooks": [
+						{
+							"args": [
+								"notify"
+							],
+							"command": "hcom",
+							"type": "command"
+						}
+					]
+				}
+			],
+			"PermissionDenied": [
+				{
+					"hooks": [
+						{
+							"args": [
+								"permission-denied"
+							],
+							"command": "hcom",
+							"type": "command"
+						}
+					]
+				}
+			],
+			"PermissionRequest": [
+				{
+					"hooks": [
+						{
+							"args": [
+								"permission-request"
+							],
+							"command": "hcom",
+							"type": "command"
+						}
+					]
+				}
+			],
+			"PostToolUse": [
+				{
+					"hooks": [
+						{
+							"args": [
+								"post"
+							],
+							"command": "hcom",
+							"timeout": 86400,
+							"type": "command"
+						}
+					]
+				}
+			],
+			"PostToolUseFailure": [
+				{
+					"hooks": [
+						{
+							"args": [
+								"post-failure"
+							],
+							"command": "hcom",
+							"type": "command"
+						}
+					]
+				}
+			],
+			"PreToolUse": [
+				{
+					"hooks": [
+						{
+							"args": [
+								"pre"
+							],
+							"command": "hcom",
+							"type": "command"
+						}
+					],
+					"matcher": "Bash|PowerShell|Agent|Task|Write|Edit"
+				}
+			],
+			"SessionEnd": [
+				{
+					"hooks": [
+						{
+							"args": [
+								"sessionend"
+							],
+							"command": "hcom",
+							"type": "command"
+						}
+					]
+				}
+			],
+			"SessionStart": [
+				{
+					"hooks": [
+						{
+							"args": [
+								"sessionstart"
+							],
+							"command": "hcom",
+							"type": "command"
+						}
+					]
+				}
+			],
+			"Stop": [
+				{
+					"hooks": [
+						{
+							"args": [
+								"poll"
+							],
+							"command": "hcom",
+							"timeout": 86400,
+							"type": "command"
+						}
+					]
+				}
+			],
+			"StopFailure": [
+				{
+					"hooks": [
+						{
+							"args": [
+								"stop-failure"
+							],
+							"command": "hcom",
+							"type": "command"
+						}
+					]
+				}
+			],
+			"SubagentStart": [
+				{
+					"hooks": [
+						{
+							"args": [
+								"subagent-start"
+							],
+							"command": "hcom",
+							"type": "command"
+						}
+					]
+				}
+			],
+			"SubagentStop": [
+				{
+					"hooks": [
+						{
+							"args": [
+								"subagent-stop"
+							],
+							"command": "hcom",
+							"timeout": 86400,
+							"type": "command"
+						}
+					]
+				}
+			],
+			"UserPromptSubmit": [
+				{
+					"hooks": [
+						{
+							"args": [
+								"userpromptsubmit"
+							],
+							"command": "hcom",
+							"type": "command"
+						}
+					]
+				}
+			]
+		},
+		"permissions": {
+			"allow": [
+				"Bash(hcom send:*)",
+				"Bash(hcom start:*)",
+				"Bash(hcom help:*)",
+				"Bash(hcom --help)",
+				"Bash(hcom -h)",
+				"Bash(hcom list:*)",
+				"Bash(hcom events:*)",
+				"Bash(hcom listen:*)",
+				"Bash(hcom relay:*)",
+				"Bash(hcom config:*)",
+				"Bash(hcom transcript:*)",
+				"Bash(hcom archive:*)",
+				"Bash(hcom bundle:*)",
+				"Bash(hcom status:*)",
+				"Bash(hcom term:*)",
+				"Bash(hcom hooks:*)",
+				"Bash(hcom --version)",
+				"Bash(hcom -v)",
+				"Bash(hcom --new-terminal)",
+				"PowerShell(hcom send:*)",
+				"PowerShell(hcom start:*)",
+				"PowerShell(hcom help:*)",
+				"PowerShell(hcom --help)",
+				"PowerShell(hcom -h)",
+				"PowerShell(hcom list:*)",
+				"PowerShell(hcom events:*)",
+				"PowerShell(hcom listen:*)",
+				"PowerShell(hcom relay:*)",
+				"PowerShell(hcom config:*)",
+				"PowerShell(hcom transcript:*)",
+				"PowerShell(hcom archive:*)",
+				"PowerShell(hcom bundle:*)",
+				"PowerShell(hcom status:*)",
+				"PowerShell(hcom term:*)",
+				"PowerShell(hcom hooks:*)",
+				"PowerShell(hcom --version)",
+				"PowerShell(hcom -v)",
+				"PowerShell(hcom --new-terminal)",
+				"Bash(export HCOM_CLAUDE_ACTOR=* HCOM_CLAUDE_ACTOR_SESSION=*)",
+				"PowerShell($env:HCOM_CLAUDE_ACTOR = *)",
+				"PowerShell($env:HCOM_CLAUDE_ACTOR_SESSION = *)"
+			]
+		}
+	}
+}

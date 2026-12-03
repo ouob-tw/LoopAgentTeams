@@ -528,15 +528,26 @@ async function paneWorkspace(config: BoardConfig, paneId: string): Promise<{ wor
  * Herdr closes a workspace with its last pane. Before that pane closes, open a plain terminal tab
  * labelled `CMD` in `cwd` there (Herdr uses the home folder when `cwd` is gone), without taking the
  * focus, so the workspace keeps its name and place. Nothing is opened while other panes stay, or
- * for a pane Herdr does not list. Returns whether it opened one, or why the workspace may not be kept.
+ * for a pane Herdr does not list. Returns whether it opened one, with its pane (null when Herdr's
+ * answer does not tell) so it can be taken back, or why the workspace may not be kept.
  */
-export async function keepWorkspaceOpen(config: BoardConfig, paneId: string, cwd: string): Promise<{ opened: boolean } | { reason: string }> {
+export async function keepWorkspaceOpen(config: BoardConfig, paneId: string, cwd: string): Promise<{ opened: boolean; pane?: string | null } | { reason: string }> {
 	const place = await paneWorkspace(config, paneId);
 	if (place === null) return { opened: false };
 	if ('reason' in place) return { reason: `${place.reason}，無法確認它是不是工作區最後一個窗格` };
 	if (place.panes > 1) return { opened: false };
 	const created = await herdrAct(config, ['tab', 'create', '--workspace', place.workspace, '--cwd', cwd, '--label', KEEP_TAB_LABEL, '--no-focus']);
-	return created.ok ? { opened: true } : { reason: `開 ${KEEP_TAB_LABEL} 分頁${created.timedOut ? created.reason : `失敗：${created.reason}`}` };
+	return created.ok ? { opened: true, pane: createdPane(created.stdout) } : { reason: `開 ${KEEP_TAB_LABEL} 分頁${created.timedOut ? created.reason : `失敗：${created.reason}`}` };
+}
+
+/** The pane of the tab a `tab create` made, from its answer; null when it does not tell. */
+function createdPane(stdout: string): string | null {
+	try {
+		const id = JSON.parse(stdout)?.result?.root_pane?.pane_id;
+		return typeof id === 'string' ? id : null;
+	} catch {
+		return null;
+	}
 }
 
 /** What closing a workspace takes with it: its label, how many agents Herdr detects in it and how
@@ -578,9 +589,9 @@ export function closeWorkspace(config: BoardConfig, workspaceId: string): Promis
  * Runs a Herdr command that acts on something. Herdr answers a request it refuses with JSON on
  * standard error, `{"error":{"code","message"}}`; its message is the reason given.
  */
-async function herdrAct(config: BoardConfig, args: string[]): Promise<HerdrAct> {
+async function herdrAct(config: BoardConfig, args: string[]): Promise<Exclude<HerdrAct, { ok: true }> | { ok: true; stdout: string }> {
 	const run = await runCommand(config.herdrCommand, args, { timeoutMs: config.herdrTimeoutMs });
-	if (!run.failure) return { ok: true };
+	if (!run.failure) return { ok: true, stdout: run.stdout };
 	let error: { code?: unknown; message?: unknown } | undefined;
 	try {
 		error = JSON.parse(run.stderr.trim())?.error;

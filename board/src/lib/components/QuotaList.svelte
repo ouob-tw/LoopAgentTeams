@@ -9,6 +9,7 @@
 		agoText,
 		groupObservedAt,
 		isStale,
+		keptText,
 		level,
 		ordered,
 		percentText,
@@ -98,10 +99,21 @@
 					<span class="updated" class:stale={isStale(at, now, client)}>
 						{updatedText(at, now)}
 					</span>
+				{:else if group?.accounts?.length}
+					<!-- Kept from the last good read: never current, so always in the warning color. -->
+					<span class="updated stale">{keptText(groupObservedAt(group.accounts), now)}</span>
 				{/if}
 			</header>
 			{#if !quota}
 				<p class="none">讀取中…</p>
+			{:else if !group?.ok && group?.accounts?.length}
+				{@const groupAt = groupObservedAt(group.accounts)}
+				<p class="failed">{group.reason}，以下是上次讀到的資料</p>
+				<ul class="cards">
+					{#each ordered(group.accounts) as account, index (index)}
+						{@render card(account, client, groupAt)}
+					{/each}
+				</ul>
 			{:else if !group?.ok}
 				<p class="failed">讀不出額度：{group?.reason}</p>
 			{:else if !group.accounts.length}

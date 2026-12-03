@@ -355,6 +355,13 @@ export interface HelperPlan extends FixedOutput {
 	 *  a session not named is in its first round. */
 	rounds?: Record<string, { current: { round: number; started_at: string | null }; earlier: Record<string, unknown>[] }>;
 	'ledger-rounds'?: FixedOutput;
+	/** What `board tracked-pid` answers for a session, by session ID: `none`, `set` or `unknown`, or
+	 *  a list of these, one per call, the last one staying; a session not named gets the failure of an
+	 *  older helper without the command. */
+	trackedPid?: Record<string, 'none' | 'set' | 'unknown' | ('none' | 'set' | 'unknown')[]>;
+	/** `board tracked-pid` leaves a child holding its output open this long (see fake-helper.mjs). */
+	trackedPidChildMs?: number;
+	'tracked-pid'?: FixedOutput & { lingerMs?: number };
 }
 
 export interface Fixture {
@@ -373,7 +380,7 @@ export interface Fixture {
 	listed(): HelperController[];
 	helperCalls(): number;
 	/** The argument list of every helper call so far that ran this `board` command. */
-	helperArgs(command: 'list' | 'questions' | 'answered' | 'answer' | 'notify' | 'transcript' | 'provider' | 'launch-args' | 'prune-reports' | 'ledger' | 'ledger-rounds' | 'unattended'): string[][];
+	helperArgs(command: 'list' | 'questions' | 'answered' | 'answer' | 'notify' | 'transcript' | 'provider' | 'launch-args' | 'tracked-pid' | 'prune-reports' | 'ledger' | 'ledger-rounds' | 'unattended'): string[][];
 	/** Rewrite the binding registry file, the way a controller binding or unbinding does. */
 	touchRegistry(): void;
 	report(sessionId: string, fields: Partial<Report> & { tag: Report['tag'] }): void;

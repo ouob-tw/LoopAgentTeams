@@ -70,6 +70,7 @@
 	import DirectKept from '#lib/components/DirectKept.svelte';
 	import DockSwipe from '#lib/components/DockSwipe.svelte';
 	import { keyboardUp } from '#lib/board/swipe.ts';
+	import { pageUnderCovers } from '#lib/board/page-keys.ts';
 	import FlaskConical from '@lucide/svelte/icons/flask-conical';
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
 	import { TEST_DEVICE_RULE } from '#lib/board/test-device.ts';
@@ -236,6 +237,7 @@
 	setContext(BACK_CONTEXT, () => navigation.back());
 	setContext(OPEN_TASK_CONTEXT, (id: string) => openTask(id));
 	onMount(() => navigation.restoreMiddle());
+	onMount(pageUnderCovers);
 	afterNavigate(({ type }) => {
 		if (type !== 'enter') return;
 		navigation.enter();
@@ -719,7 +721,7 @@
 
 <div class="page" class:testing={testDevice.view !== null} class:screen-open={screenView.agentId !== null} class:screen-phone={screenView.phone} class:screen-direct={screenView.direct} style:--dock-h="{dockHeight}px" style:--keyboard="{keyboard}px">
 	{#if testDevice.view}
-		<div class="test-band" role="status" title={TEST_DEVICE_RULE}>
+		<div class="test-band" data-covers="top" role="status" title={TEST_DEVICE_RULE}>
 			<span class="test-pill"><FlaskConical size="1.05em" aria-hidden="true" /><strong>測試裝置</strong><span class="test-label">{testDevice.view.label}</span><span class="test-until">{testUntil} 到期</span></span>
 		</div>
 	{/if}
@@ -876,7 +878,7 @@
 					{middle === 'agents' ? '從 Herdr 清單選一個 Agent，看它的對話紀錄。' : middle === 'automation' || middle === 'events' ? '從清單選一個任務看內容。' : '從待辦選一則，或點主控名稱看它的資訊。'}
 				</p>
 			{:else}
-				<div class="topbar">
+				<div class="topbar" data-covers="top">
 					<button onclick={() => navigation.back()} aria-label="返回">←</button>
 					{#if agent}
 						<button class="whose" title="{agent.folder} {agent.name}" onclick={scrollToTop}>
@@ -915,7 +917,7 @@
 					<!-- A phone hides the middle column, and the pd badge with it, behind a content screen: while
 					     the pd window is folded this strip under the bar says requests wait and opens it. -->
 					{#if (pdWaiting || pdTrouble) && !pdOpen}
-						<button type="button" class="pd-banner" bind:this={pdBanner} onclick={() => void pdPending?.reveal()}
+						<button type="button" class="pd-banner" data-covers="top" bind:this={pdBanner} onclick={() => void pdPending?.reveal()}
 							>{pdTrouble ?? 'pd 待核准'}{#if pdWaiting}{' '}<span class="count">{pdWaiting}</span>{/if}<span class="see">查看 ›</span></button
 						>
 					{/if}
@@ -923,6 +925,7 @@
 						<button
 							type="button"
 							class="pd-banner proposals-banner"
+							data-covers="top"
 							class:second={(pdWaiting || pdTrouble) && !pdOpen}
 							bind:this={proposalsBanner}
 							onclick={() => void taskProposals?.reveal()}>任務提案待核准 <span class="count">{proposalsWaiting}</span><span class="see">查看 ›</span></button
@@ -1054,7 +1057,7 @@
 		{#if locating && item}
 			<!-- Where the report's card will be once its conversation is scrolled to it. It scrolls
 			     to be read meanwhile, and the card is placed where it is read. -->
-			<div class="placeholder" aria-hidden="true" bind:this={copy}>
+			<div class="placeholder" data-covered aria-hidden="true" bind:this={copy}>
 				<div inert>
 					<ItemContent {item} {listed} recorded={board.snapshot.recordedKeys.includes(item.key)} readOnReturn={board.snapshot.readOnReturnKeys.includes(item.key)} handle={item.hcomName} onunread={async () => {}} />
 				</div>
@@ -1064,7 +1067,7 @@
 		<!-- Above 760px the command line is the grid's bottom row under the inbox and the content, the
 		     roster running the full height beside it; on a phone it is fixed to the bottom, above the
 		     on-screen keyboard. The notices float just above it, however tall its box has grown. -->
-		<div class="dock" bind:clientHeight={dockHeight}>
+		<div class="dock" data-covers="bottom" bind:clientHeight={dockHeight}>
 			<Toasts
 				standing={board.snapshot.errors.map((error) => ({ kind: 'failed' as const, text: `⚠ ${error}` }))}
 			/>
