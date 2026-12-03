@@ -1745,15 +1745,14 @@
 			/* Only what it shows takes touches: the floating button's row lets the page through. */
 			pointer-events: none;
 		}
-		/* With 直打's unsent text it is never taller than what the keyboard leaves: that text scrolls. */
+		/* With 直打's unsent text it is never taller than what the keyboard leaves: that text scrolls.
+		   Where the command line alone does not fit, the text yields: kept at the bottom, the command line
+		   stays where it is without the text, and what does not fit goes out above the screen. */
 		.dock:has(:global(.kept)) {
 			display: flex;
 			flex-direction: column;
-			max-height: calc(100dvh - var(--keyboard, 0px) - var(--notice-room, 0px));
-		}
-		/* A long draft scrolls in fewer lines meanwhile. */
-		.dock:has(:global(.kept)) :global(.message-box textarea) {
-			max-height: max(1lh + 1.3rem, (100dvh - var(--keyboard, 0px)) * 0.12);
+			justify-content: flex-end;
+			max-height: calc(100dvh - var(--keyboard, 0px));
 		}
 		.dock:has(:global(.kept)) > :global(.swipe) {
 			flex: none;

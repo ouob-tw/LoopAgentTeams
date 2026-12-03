@@ -34,6 +34,8 @@
         "board/tests/browser/direct-typing-event-wait.test.ts",
         "board/src/lib/components/EventWaitNote.svelte",
         "board/src/lib/components/Toasts.svelte",
+        "board/src/lib/components/CountdownClose.svelte",
+        "board/src/lib/board/toasts.svelte.ts",
         "board/src/lib/board/last-screen.ts",
         "board/src/lib/board/navigation.svelte.ts",
         "board/src/app.html",

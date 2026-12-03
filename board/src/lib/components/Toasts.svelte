@@ -24,7 +24,7 @@
 	{#each shown as notice (notice.text)}
 		<div class="toast" data-kind={notice.kind} role={notice.kind === 'failed' ? 'alert' : 'status'}>
 			<p>{notice.text}</p>
-			<button aria-label="關閉" title="關閉" onclick={() => (hidden = [...hidden, notice.text])}><X size="1em" /></button>
+			<button aria-label="關閉" title="關閉" onclick={(event) => (toasts.closedBy(event), (hidden = [...hidden, notice.text]))}><X size="1em" /></button>
 		</div>
 	{/each}
 	{#each toasts.list as toast (toast.id)}
@@ -33,9 +33,9 @@
 			{#if toast.kind === 'failed'}<span class="lead" aria-hidden="true"><CircleAlert size="1.15em" /></span>{/if}
 			<p>{toast.kind === 'ok' ? '✓ ' : ''}{toast.text}</p>
 			{#if toast.until !== undefined}
-				<CountdownClose until={toast.until} onclick={() => toasts.close(toast.id)} />
+				<CountdownClose until={toast.until} onclick={(event) => (toasts.closedBy(event), toasts.close(toast.id))} />
 			{:else}
-				<button aria-label="關閉" title="關閉" onclick={() => toasts.close(toast.id)}><X size="1em" /></button>
+				<button aria-label="關閉" title="關閉" onclick={(event) => (toasts.closedBy(event), toasts.close(toast.id))}><X size="1em" /></button>
 			{/if}
 		</div>
 	{/each}
@@ -123,17 +123,22 @@
 			--short: clamp(0px, (var(--needed) - var(--room)) * 1000, 100vw);
 			--top: min(0.3rem + var(--short), max(3.1rem, 1.7 * var(--bar-text) + 1.1rem));
 		}
-		/* With 直打's unsent text, which scrolls, the dock leaves a notice two lines and its button. */
-		:global(.screen-phone:has(.screen-bar) .dock:has(.kept):has(.toast)) {
-			--notice-room: calc(var(--top) + 3.2 * var(--notice-text) + 0.55rem + 24px);
-		}
 		:global(.screen-phone:has(.screen-bar)) .toasts {
 			top: var(--top);
 			left: 0;
 			right: 0;
 			width: auto;
-			/* However many and long they are, they end above the dock and the on-screen keyboard. */
-			max-height: calc(100dvh - var(--keyboard, 0px) - var(--dock-h, 0px) - var(--top));
+			/* However many and long they are, they end above the row of the send button, the stop and the
+			   直打 switch, the same whatever shows there, and slide inside; they may lie over what is above
+			   that row. How far its top is above the dock's bottom grows with both text settings. It is most
+			   with the smallest text at 24px, the largest the settings offer: 3rem + 72px, and up to 0.6px
+			   more below 87.5%, where the switch is the highest. That is at most 136.6px where 6.5rem is
+			   less than 140px, and less than 6.5rem where it is not. A taller row, or a larger smallest
+			   text, needs this worked out again. Never less than one line and the button. */
+			max-height: max(
+				2px + 0.55rem + max(1.5 * var(--notice-text), max(1rem, var(--min-font, 0px)) + 0.4rem),
+				100dvh - var(--keyboard, 0px) - var(--top) - max(140px, 6.5rem) - env(safe-area-inset-bottom, 0px)
+			);
 			/* As they slide inside, room for their shadows: as wide as the screen, and 20px below. A press
 			   there goes through. */
 			padding: 0 max(0.6rem, 7.4 * var(--bar-text) - var(--short)) 20px max(0.6rem, 3.7 * var(--bar-text) - var(--short));

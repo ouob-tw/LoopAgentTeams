@@ -594,15 +594,13 @@ const pressAfter = (cause: string) =>
 		return { moved, left: !!document.querySelector('.kept') };
 	})()`);
 const MOVES: Record<string, string> = {
-	'a notice closes': `document.querySelector('.toasts .toast button').click()`,
 	'the keyboard goes down': `(Object.defineProperty(VisualViewport.prototype, 'height', { configurable: true, get: () => innerHeight }), visualViewport.dispatchEvent(new Event('resize')))`,
 	'the draft gets another line': `(() => { const box = document.querySelector('.dock .message-box textarea'); box.focus(); document.execCommand('insertText', false, '一\\n二\\n三'); })()`,
 	'the text gets larger': `(document.documentElement.style.fontSize = '22px')`
 };
 for (const [cause, script] of Object.entries(MOVES)) {
 	test(`丟掉 does nothing just after its button moved as ${cause}, then works`, async () => {
-		// With the largest text and the keyboard there is little room, so that a notice takes some of it.
-		await visit({ width: 360, height: 780, scripts: [...(cause === 'a notice closes' ? SIZES[1][1] : []), answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
+		await visit({ width: 360, height: 780, scripts: [answering(`new Response('{"error":"invalid_keys"}', { status: 400 })`)] });
 		await turnOn();
 		await insert('secret '.repeat(20));
 		await enter();
@@ -611,8 +609,8 @@ for (const [cause, script] of Object.entries(MOVES)) {
 		await paused();
 		await toggle();
 		await tab.until(`!!document.querySelector('.kept section .text') && !!document.querySelector('.toasts .toast')`, 'the area and the notice');
-		if (cause !== 'a notice closes') await tab.eval(`document.querySelector('.toasts .toast button').click()`);
-		await keyboard(cause === 'a notice closes' || cause === 'the keyboard goes down' ? 300 : 0);
+		await tab.eval(`document.querySelector('.toasts .toast button').click()`);
+		await keyboard(cause === 'the keyboard goes down' ? 300 : 0);
 		await settled();
 		await settled();
 		const { moved, left } = await pressAfter(script);
@@ -1733,8 +1731,8 @@ const wrong = () =>
 			const line = p.clientWidth / parseFloat(getComputedStyle(p).fontSize);
 			if (line < 8) found.push('a notice with ' + line.toFixed(1) + ' characters a line');
 			const shown = Math.min(notice.getBoundingClientRect().bottom, getComputedStyle(notices).overflowY === 'visible' ? Infinity : notices.getBoundingClientRect().bottom);
-			const under = note ? note.getBoundingClientRect().top : own.top;
-			if (shown > under) found.push('a notice reaches ' + Math.round(shown - under) + 'px over the note or the box');
+			const under = Math.min(...[...document.querySelectorAll('.cmd .send, .cmd .direct-switch')].filter((part) => part.getClientRects().length && getComputedStyle(part).visibility !== 'hidden').map((part) => part.getBoundingClientRect().top));
+			if (shown > under) found.push('a notice reaches ' + Math.round(shown - under) + 'px over the send button, the stop or the switch');
 			const bar = rect('.screen-bar'), top = notice.getBoundingClientRect();
 			// Its shadow (4px down, 16px of blur) is cut by what it slides in, but for the screen's edges.
 			const clip = notices.getBoundingClientRect();
@@ -1758,7 +1756,7 @@ const wrong = () =>
 		return found;
 	})()`);
 
-test('360 wide, the largest text, the keyboard up: notices with long reasons stay off the note and the box, and each can be closed', async () => {
+test('360 wide, the largest text, the keyboard up: three notices with long reasons stay above the send button and the switch, and each can be closed', async () => {
 	await visit({ width: 360, height: 780, scripts: SIZES[1][1] });
 	await keyboard(280);
 	// Herdr's own words never reach a notice, so the long reason is put in the answer the page gets.
@@ -1770,7 +1768,7 @@ test('360 wide, the largest text, the keyboard up: notices with long reasons sta
 			return new Response(JSON.stringify({ ...(await answer.json()), reason: window.longReason }), { status: answer.status, headers: { 'content-type': 'application/json' } });
 		};
 	})()`);
-	for (const letter of ['a', 'b']) {
+	for (const letter of ['a', 'b', 'c']) {
 		setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: 'refused' } } });
 		await tab.eval(`(window.longReason = ${JSON.stringify(`reason ${letter} `.repeat(40))}, true)`);
 		await tab.until(`!document.querySelector('.direct-switch').disabled`, 'the switch');
@@ -1783,7 +1781,7 @@ test('360 wide, the largest text, the keyboard up: notices with long reasons sta
 		await toggle();
 		await tab.until(`!document.querySelector('.direct-box')`, 'it off');
 	}
-	for (const left of [1, 0]) {
+	for (const left of [2, 1, 0]) {
 		const found = await tab.eval<{ x: number; y: number; hit: boolean }>(`(() => {
 			const button = document.querySelector('.toasts .toast button[aria-label="關閉"]');
 			button.scrollIntoView({ block: 'nearest' });
@@ -2073,8 +2071,391 @@ for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
 	}, TEST_MS * 3);
 }
 
-/** With the keyboard up: how much of the first notice shows, and whether what does not fit in the
- *  area can be reached and is seen to be there. */
+/** The first key request of the page fails, with no answer that can be read; the others go as usual. */
+const FAIL_FIRST = `(() => {
+	const real = fetch;
+	let first = true;
+	window.fetch = async (...args) => {
+		if (!first || !String(args[0]).includes('/api/agents/keys')) return real(...args);
+		first = false;
+		return new Response('', { status: 502 });
+	};
+})()`;
+/** The server's own answer to the first key request, with a reason so long that its notice must slide. Herdr
+ *  must refuse the key (`REFUSE_KEYS`), so that the server answers a failure and then reads the screen again:
+ *  a made-up answer would leave the keys waiting for that reading for ever. */
+const LONG_REASON = `(() => {
+	const real = fetch;
+	let first = true;
+	window.fetch = async (...args) => {
+		const answer = await real(...args);
+		if (!first || !String(args[0]).includes('/api/agents/keys')) return answer;
+		first = false;
+		return new Response(JSON.stringify({ ...(await answer.json()), reason: '這是測試用的很長的原因。'.repeat(60) }), { status: answer.status, headers: { 'content-type': 'application/json' } });
+	};
+})()`;
+const REFUSE_KEYS = { fail: { 'pane send-keys': { exit: 1, stderr: 'refused' } } };
+/** Unsent text of these agents, as read back after a login. */
+const keptOf = (ids: string[]) => `if (!sessionStorage.getItem('test-written')) {
+	sessionStorage.setItem('test-written', '1');
+	sessionStorage.setItem('lat-board:direct-unsent', JSON.stringify({ at: Date.now(), kept: Object.fromEntries(${JSON.stringify(ids)}.map((id) => [id, { text: 'text of ' + id, keys: [] }])) }));
+}`;
+const CLOSE = `document.querySelector('.toasts .toast button')`;
+const KEYS_IN = `Math.abs(document.querySelector('.dock .keys-pane').getBoundingClientRect().left) < 2 && document.querySelector('.track').getAnimations().length === 0`;
+const LINE_IN = `Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2 && document.querySelector('.track').getAnimations().length === 0`;
+const keyOf = (label: string) => `[...document.querySelectorAll('.dock .keys-pane button.key')].find((key) => key.innerText.trim() === ${JSON.stringify(label)})`;
+/** A failure notice, with nothing typed, the command line showing and keys that can be sent again. */
+async function failNotice() {
+	await tab.swipeOn('.dock .message-box textarea', -200);
+	await tab.until(KEYS_IN, 'the key panel');
+	await panelKey('Esc');
+	await tab.until(`!!${CLOSE}`, 'the notice');
+	await tab.swipeOn('.dock .keys-pane', 250);
+	await tab.until(LINE_IN, 'the command line');
+	await tab.until(`!document.querySelector('.direct-switch').disabled`, 'keys that can be sent');
+}
+/** A tap with a finger on the middle of what `find` gives: a script's own click has no `detail`. */
+async function tapOn(find: string) {
+	const { x, y, on } = await tab.eval<{ x: number; y: number; on: boolean }>(`(() => {
+		const part = ${find}, r = part.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+		return { x, y, on: part.contains(document.elementFromPoint(x, y)) };
+	})()`);
+	expect(on).toBe(true);
+	await tab.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+	await tab.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+}
+/** When each click reached the page, from here on. */
+const timeClicks = () => tab.eval(`(window.clicks = [], window.timed ??= (addEventListener('click', (event) => window.clicks.push({ at: performance.now(), detail: event.detail }), true), true))`);
+/** How long after the first click the last one came. A finger's both, or this proves nothing. */
+async function apart() {
+	await tab.until(`window.clicks.length >= 2`, 'both clicks');
+	const clicks = await tab.eval<{ at: number; detail: number }[]>(`window.clicks`);
+	expect(clicks.every(({ detail }) => detail > 0)).toBe(true);
+	return clicks.at(-1)!.at - clicks[0].at;
+}
+
+// As P1664 was found (box2b, 48f3bd01): nothing unsent, but a long draft makes the dock tall.
+test('360 wide, the largest text, the keyboard at its highest, a long draft, nothing unsent: a notice can be closed (P1664)', async () => {
+	await visit({ width: 360, height: 780, scripts: [...SIZES[1][1], FAIL_FIRST] });
+	await failNotice();
+	await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
+	await insert('這是草稿。'.repeat(40));
+	await keyboard(320);
+	await drawn();
+	expect(
+		await tab.eval(`(() => {
+			const button = ${CLOSE}, r = button.getBoundingClientRect();
+			let hits = 0;
+			for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) hits += +button.contains(document.elementFromPoint(r.left + 3 + (r.width - 6) * i / 4, r.top + 3 + (r.height - 6) * j / 4));
+			return hits;
+		})()`)
+	).toBe(25);
+	await tapOn(CLOSE);
+	await tab.until(`!${CLOSE}`, 'the notice closed');
+}, TEST_MS);
+
+// Where the command line alone does not fit above the keyboard, the unsent text yields: the second row (the
+// attachment and the microphone) stays above the keyboard, where it is and as much in sight as without the text,
+// and nothing of the text lies over the command line. r6 pushed that row under the keyboard (HEHE-792-BOX r7).
+for (const [size, scripts] of SIZES.filter(([size]) => size !== 'usual')) {
+	test(`360x640, ${size} text, the keyboard at its highest, a long draft: with unsent text the second row is as without it`, async () => {
+		await visit({ width: 360, height: 640, scripts: [`localStorage.setItem('lat-board-voice', '1')`, ...scripts, keptOf(['s-plain'])] });
+		await areaWith('text of s-plain');
+		await keyboard(320);
+		await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
+		await insert('這是草稿。'.repeat(40));
+		await settled();
+		const look = () =>
+			tab.eval<{ row: [string, number[], number][]; box: number; over: number }>(`(() => {
+				const visible = innerHeight - 320;
+				const grid = (r) => { const out = []; for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) out.push([r.left + 3 + (r.width - 6) * i / 4, r.top + 3 + (r.height - 6) * j / 4]); return out; };
+				const hits = (el, points) => points.filter(([x, y]) => y < visible && el.contains(document.elementFromPoint(x, y))).length;
+				const row = [...document.querySelectorAll('.cmd .controls button')].filter((el) => el.getClientRects().length).map((el) => { const r = el.getBoundingClientRect(); return [el.getAttribute('aria-label') || el.innerText.trim(), [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 10) / 10), hits(el, grid(r))]; });
+				const box = document.querySelector('.dock .message-box textarea'), b = box.getBoundingClientRect();
+				const top = [0.1, 0.3, 0.5, 0.7, 0.9].map((f) => [b.left + b.width * f, Math.max(b.top, 0) + 2]);
+				return { row, box: hits(box, top), over: top.filter(([x, y]) => !!document.elementFromPoint(x, y)?.closest('.kept-frame')).length };
+			})()`);
+		const withText = await look();
+		expect(withText.row.length).toBeGreaterThan(0);
+		// Above the keyboard; a row wider than the screen slides sideways, without the text as with it.
+		expect(withText.row.filter(([, at]) => at[1] + at[3] > 320.5)).toEqual([]);
+		expect([withText.box, withText.over]).toEqual([5, 0]);
+		await pressArea('discard');
+		await tab.until(`!document.querySelector('.kept')`, 'nothing unsent');
+		await settled();
+		expect((await look()).row).toEqual(withText.row);
+	}, TEST_MS);
+}
+
+// A view so short that the cap leaves the notices nothing (120 px in sight, the cap 156 px at the largest
+// text): they still keep × and one line of text.
+test('a very short view, the largest text, the keyboard up: a notice still shows × whole and one line', async () => {
+	await visit({ width: 360, height: 400, scripts: [...SIZES[1][1], FAIL_FIRST] });
+	await failNotice();
+	await keyboard(280);
+	await drawn();
+	const seen = await tab.eval<{ hits: number; shown: number; line: number }>(`(() => {
+		const list = document.querySelector('.toasts'), button = ${CLOSE}, r = button.getBoundingClientRect();
+		let hits = 0;
+		for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) hits += +button.contains(document.elementFromPoint(r.left + 3 + (r.width - 6) * i / 4, r.top + 3 + (r.height - 6) * j / 4));
+		const walk = document.createTreeWalker(list.querySelector('.toast'), NodeFilter.SHOW_TEXT, (node) => (node.textContent.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP));
+		const range = document.createRange(), text = walk.nextNode();
+		range.setStart(text, 0);
+		range.setEnd(text, 1);
+		return { hits, shown: list.clientHeight, line: range.getClientRects()[0].height };
+	})()`);
+	expect(seen.hits).toBe(25);
+	expect(seen.shown).toBeGreaterThanOrEqual(seen.line);
+	await tapOn(CLOSE);
+	await tab.until(`!${CLOSE}`, 'the notice closed');
+}, TEST_MS);
+
+// How far the row's top is above the dock's bottom grows with both text settings; the notices' end does not
+// follow the smallest text. 100 % with 24px was 16px short with a first number of 104px, and 130 % with
+// 24px is the nearest with this one, among the sizes the settings offer.
+for (const [size, scale, floor] of [['100 %, smallest 24px', 100, 24], ['130 %, smallest 24px', 130, 24], ['usual', 100, 0], ['80 %', 80, 0], ['130 %', 130, 0], ['largest', 150, 24]] as const) {
+	test(`${size}: a long notice slides and ends at max(140px, 6.5rem) above the dock's bottom, never over the send button, the stop or the switch`, async () => {
+		status = 'working';
+		setHerdr(REFUSE_KEYS);
+		await fixture.refresh(cookie);
+		await visit({ width: 360, height: 640, scripts: [`localStorage.setItem('lat-board-scale', '${scale}')`, ...(floor ? [`localStorage.setItem('lat-board-min-font', '${floor}')`] : []), LONG_REASON] });
+		await tab.until(`!!document.querySelector('${STOP}')`, 'the stop');
+		await failNotice();
+		for (const up of [0, 320]) {
+			await keyboard(up);
+			await drawn();
+			const seen = await tab.eval<{ room: number; cap: number; end: number; slides: boolean; covered: string[]; close: boolean[] }>(`(async () => {
+				const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+				const list = document.querySelector('.toasts'), bottom = document.querySelector('.dock').getBoundingClientRect().bottom;
+				const parts = [...document.querySelectorAll('.cmd .send, .cmd .direct-switch, .cmd .controls button, .cmd .hide')].filter((part) => part.getClientRects().length && getComputedStyle(part).visibility !== 'hidden');
+				const row = Math.min(...parts.filter((part) => part.matches('.send, .direct-switch')).map((part) => part.getBoundingClientRect().top));
+				const end = list.getBoundingClientRect().bottom;
+				const close = [];
+				for (const place of [0, 0.5, 1]) {
+					list.scrollTop = place * (list.scrollHeight - list.clientHeight);
+					await frame();
+					const button = ${CLOSE}, r = button.getBoundingClientRect();
+					close.push(r.top >= list.getBoundingClientRect().top - 0.5 && r.bottom <= end + 0.5 && button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)));
+				}
+				const over = list.getBoundingClientRect();
+				const covered = parts.filter((part) => part.getBoundingClientRect().top < over.bottom - 0.5).map((part) => part.className);
+				return { room: bottom - row, cap: Math.max(140, 6.5 * parseFloat(getComputedStyle(document.documentElement).fontSize)), end: bottom - end, slides: list.scrollHeight > list.clientHeight + 1, covered, close };
+			})()`);
+			expect({ up, slides: seen.slides, covered: seen.covered, close: seen.close }).toEqual({ up, slides: true, covered: [], close: [true, true, true] });
+			expect(Math.abs(seen.end - seen.cap)).toBeLessThanOrEqual(1);
+			// The row itself, not only what the notice reaches: a taller one must not go unseen.
+			expect(seen.room).toBeLessThanOrEqual(seen.cap);
+		}
+	}, TEST_MS);
+}
+
+for (const [size, scripts] of SIZES) {
+	test(`${size} text, the keyboard up: neither the area nor a notice changes a long draft's box, and a notice does not move the area`, async () => {
+		await visit({ width: 390, height: 844, scripts: [...scripts, FAIL_FIRST, keptOf(['s-plain', 's-other'])] });
+		await areaWith('text of s-plain');
+		await failNotice();
+		await keyboard(280);
+		await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
+		await insert('這是草稿。'.repeat(40));
+		await tab.eval(`(document.querySelector('.dock .message-box textarea').setSelectionRange(100, 100), true)`);
+		await insert('字');
+		await settled();
+		const look = () =>
+			tab.eval<{ box: unknown; area: unknown }>(`(() => {
+				const at = (part) => { const r = part.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 10) / 10); };
+				const box = document.querySelector('.dock .message-box textarea'), kept = document.querySelector('.kept');
+				return { box: [at(box), box.scrollTop, box.selectionStart, document.activeElement === box], area: kept && [at(kept), kept.scrollTop] };
+			})()`);
+		const both = await look();
+		expect(both.area).not.toBeNull();
+		await tapOn(CLOSE);
+		await tab.until(`!${CLOSE}`, 'the notice closed');
+		await drawn();
+		expect((await look()).area).toEqual(both.area);
+		await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
+		expect((await look()).box).toEqual(both.box);
+		// Without the area too: nothing of it was taken from the box.
+		await sleep(800);
+		await pressArea('discard');
+		await open('s-other');
+		await openScreen();
+		await areaWith('text of s-other');
+		await settled();
+		await pressArea('discard');
+		await tab.until(`!document.querySelector('.kept')`, 'nothing unsent');
+		await open('s-plain');
+		await openScreen();
+		await keyboard(280);
+		await drawn();
+		expect(((await look()).box as [number[]])[0]).toEqual((both.box as [number[]])[0]);
+	}, TEST_MS);
+}
+
+for (const mode of ['on', 'paused'] as const) {
+	test(`直打 ${mode}: just after a finger closed a notice, no key of the panel acts, nor Shift; then they do, and a script's or the keyboard's click always does`, async () => {
+		await visit({ scripts: [FAIL_FIRST] });
+		await failNotice();
+		await turnOn();
+		if (mode === 'paused') {
+			await tab.eval(`window.holding = true`);
+			await insert('a');
+			await paused();
+			await tab.eval(`window.release()`);
+		}
+		await showKeys();
+		await tab.until(KEYS_IN, 'the key panel');
+		await sleep(300);
+		const before = herdrCalls().length;
+		await timeClicks();
+		await tapOn(CLOSE);
+		await tapOn(keyOf('Esc'));
+		expect(await apart()).toBeLessThan(700);
+		await tapOn(`document.querySelector('.keys-pane .shift')`);
+		await tab.until(`window.clicks.length >= 3`, 'the third click');
+		expect(await apart()).toBeLessThan(700);
+		expect(await tab.eval(`document.querySelector('.keys-pane .shift').getAttribute('aria-pressed')`)).toBe('false');
+		// As the keyboard's: its `detail` is 0.
+		await panelKey('Tab');
+		await sleep(900);
+		expect(herdrCalls().slice(before)).toEqual([pressed('tab')]);
+		await tapOn(keyOf('Esc'));
+		await sleep(300);
+		expect(herdrCalls().slice(before)).toEqual([pressed('tab'), pressed('esc')]);
+	}, TEST_MS);
+}
+
+test('nothing is held back by a notice closed with the keyboard, nor with 直打 off; a swipe from a key works at once', async () => {
+	await visit({ scripts: [FAIL_FIRST] });
+	await failNotice();
+	await turnOn();
+	await showKeys();
+	await tab.until(KEYS_IN, 'the key panel');
+	// A tap at once after the swipe only stops the swipe's motion, and the browser makes no click of it.
+	await sleep(300);
+	let before = herdrCalls().length;
+	// A key keeps the focus by stopping the browser's own press, so its click has the `detail` of the page's
+	// last ordinary press: 0 if there was none, as for the keyboard. A tap on the notice's words is one.
+	await tapOn(`document.querySelector('.toasts .toast p')`);
+	await tab.eval(`${CLOSE}.click()`);
+	await timeClicks();
+	await tapOn(keyOf('Esc'));
+	await tab.until(`window.clicks.length >= 1`, 'the click');
+	expect(await tab.eval(`window.clicks[0].detail`)).toBeGreaterThan(0);
+	await sleep(400);
+	expect(herdrCalls().slice(before)).toEqual([pressed('esc')]);
+	await browser!.close();
+
+	await visit({ scripts: [FAIL_FIRST] });
+	await failNotice();
+	await tab.swipeOn('.dock .message-box textarea', -200);
+	await tab.until(KEYS_IN, 'the key panel');
+	await sleep(300);
+	before = herdrCalls().length;
+	await timeClicks();
+	await tapOn(CLOSE);
+	await tapOn(keyOf('Esc'));
+	expect(await apart()).toBeLessThan(700);
+	await sleep(400);
+	expect(herdrCalls().slice(before)).toEqual([pressed('esc')]);
+	await browser!.close();
+
+	await visit({ scripts: [FAIL_FIRST] });
+	await failNotice();
+	await turnOn();
+	await showKeys();
+	await tab.until(KEYS_IN, 'the key panel');
+	await sleep(300);
+	before = herdrCalls().length;
+	await tapOn(CLOSE);
+	await tab.swipeOn('.dock .keys-pane button.up', 200, { ms: 100 });
+	await tab.until(LINE_IN, 'the command line');
+	expect(herdrCalls().slice(before)).toEqual([]);
+}, TEST_MS);
+
+test('a notice that closes by itself holds nothing back, one closed by its round button does', async () => {
+	status = 'working';
+	setHerdr();
+	await fixture.refresh(cookie);
+	for (const way of ['by itself', 'its round button'] as const) {
+		await visit();
+		await tab.until(`!!document.querySelector('${STOP}')`, 'the stop');
+		await turnOn();
+		await showKeys();
+		await tab.until(KEYS_IN, 'the key panel');
+		await sleep(300);
+		await tab.eval(`document.querySelector('${STOP}').click()`);
+		await tab.until(`!!document.querySelector('.toasts .toast.counting button')`, 'its notice');
+		const before = herdrCalls().length;
+		await timeClicks();
+		if (way === 'by itself') {
+			await tab.until(`!document.querySelector('.toasts .toast')`, 'it gone by itself', 8_000);
+			await tapOn(keyOf('Tab'));
+		} else {
+			await tapOn(`document.querySelector('.toasts .toast.counting button')`);
+			await tapOn(keyOf('Tab'));
+			expect(await apart()).toBeLessThan(700);
+		}
+		await sleep(400);
+		expect(herdrCalls().slice(before)).toEqual(way === 'by itself' ? [pressed('tab')] : []);
+		await browser!.close();
+		browser = undefined;
+	}
+}, TEST_MS);
+
+for (const [name, find, acts] of [
+	['加到輸入框', '.kept button.add', `document.querySelector('.dock .message-box textarea').value === 'text of s-plain'`],
+	['丟掉', '.kept button.discard', `!document.querySelector('.kept section')`],
+	["the link to another agent's page", '.kept a.elsewhere', `location.search.includes('s-other')`],
+	['the line of one that has no page', '.kept button.elsewhere', `document.querySelectorAll('.kept section').length === 2`]
+] as const) {
+	test(`just after a finger closed a notice, ${name} does nothing; then it does`, async () => {
+		await visit({ scripts: [FAIL_FIRST, keptOf(['s-plain', 's-other', 's-gone-1'])] });
+		await areaWith('text of s-plain');
+		await failNotice();
+		await settled();
+		await timeClicks();
+		await tapOn(CLOSE);
+		await tapOn(`document.querySelector('${find}')`);
+		expect(await apart()).toBeLessThan(700);
+		await sleep(150);
+		expect(await tab.eval(acts)).toBe(false);
+		await sleep(800);
+		await tapOn(`document.querySelector('${find}')`);
+		await tab.until(acts, 'what it does');
+	}, TEST_MS);
+}
+
+test('just after a finger closed a notice, its link opens nothing with Ctrl held either, and the area can still be scrolled; then the click is as usual', async () => {
+	// Three agents' text and the keyboard at its highest: the area must slide for the scroll to prove anything.
+	await visit({ width: 360, height: 640, scripts: [FAIL_FIRST, keptOf(['s-plain', 's-other', 's-gone-1'])] });
+	await areaWith('text of s-plain');
+	await failNotice();
+	await keyboard(320);
+	await settled();
+	// Where the browser would go on from: stopped there, so that no tab opens here.
+	await tab.eval(`(window.went = 0, addEventListener('click', (event) => { if (event.ctrlKey) { window.went++; event.preventDefault(); } }), true)`);
+	const ctrlClick = async () => {
+		const { x, y } = await tab.eval<{ x: number; y: number }>(`(() => { const link = document.querySelector('.kept a.elsewhere'); link.scrollIntoView({ block: 'nearest' }); const r = link.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+		for (const type of ['mousePressed', 'mouseReleased']) await tab.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1, modifiers: 2 });
+	};
+	await tab.eval(`(window.stopped = [], addEventListener('click', (event) => { if (event.ctrlKey) setTimeout(() => window.stopped.push(event.defaultPrevented)); }, true))`);
+	await tapOn(CLOSE);
+	await ctrlClick();
+	await tab.until(`window.stopped.length === 1`, 'the click');
+	expect(await tab.eval(`[window.went, window.stopped[0], location.search.includes('s-plain')]`)).toEqual([0, true, true]);
+	expect(await tab.eval(`document.querySelector('.kept').scrollHeight > document.querySelector('.kept').clientHeight + 10`)).toBe(true);
+	const at = await tab.eval<{ x: number; y: number }>(`(() => { const r = document.querySelector('.kept').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+	await tab.eval(`(document.querySelector('.kept').scrollTop = 0, true)`);
+	await tab.swipe(at.x, at.y, 0, { dy: -40, ms: 100 });
+	await tab.until(`document.querySelector('.kept').scrollTop > 5`, 'it scrolled');
+	await sleep(800);
+	await ctrlClick();
+	await tab.until(`window.went === 1`, 'the click as usual');
+	expect(await tab.eval(`location.search.includes('s-plain')`)).toBe(true);
+}, TEST_MS);
+
+/** With the keyboard up: with a notice, how much of it shows and whether it can be closed; without one,
+ *  whether what does not fit in the area can be reached and is seen to be there. */
 const crowded = () =>
 	tab.eval<{ found: string[]; sizes: Record<string, number> }>(`(async () => {
 		const found = [];
@@ -2083,18 +2464,18 @@ const crowded = () =>
 		const hit = (part) => { const r = at(part); return part.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); };
 		const list = document.querySelector('.toasts'), notice = list.querySelector('.toast'), kept = document.querySelector('.kept');
 		const sizes = { kept: Math.round(at(kept).height), keptAll: kept.scrollHeight, dock: Math.round(at(document.querySelector('.dock')).height), box: Math.round(at(document.querySelector('.dock .message-box textarea')).height) };
-		if (!notice) found.push('no notice');
-		else {
+		if (notice) {
 			list.scrollTop = 0;
 			await frame();
 			const p = notice.querySelector('p'), close = notice.querySelector('button');
 			const line = parseFloat(getComputedStyle(p).lineHeight) || at(p).height / Math.round(at(p).height / (parseFloat(getComputedStyle(p).fontSize) * 1.5));
 			const clip = getComputedStyle(list).overflowY === 'visible' ? Infinity : at(list).top + list.clientHeight;
-			const seen = Math.max(0, Math.min(at(p).bottom, clip, at(kept).top) - at(p).top);
+			const seen = Math.max(0, Math.min(at(p).bottom, clip) - at(p).top);
 			sizes.notice = Math.round(seen);
 			sizes.line = Math.round(line);
 			if (seen < Math.min(at(p).height, 2 * line) - 1) found.push('only ' + Math.round(seen) + 'px of a notice of ' + Math.round(at(p).height) + ' with lines of ' + Math.round(line));
 			if (!hit(close)) found.push('the button that closes the notice cannot be pressed');
+			return { found, sizes };
 		}
 		if (kept.scrollHeight > kept.clientHeight + 1) {
 			// Something must show that there is more: above, and once it is at the top, below.
@@ -2122,7 +2503,7 @@ const crowded = () =>
 	})()`);
 
 for (const [width, height] of [[360, 780], [390, 844]] as const) {
-	test(`${width} wide: with a notice, the area, a long draft and the keyboard up, the notice can be read and closed, and all of the area reached, at every text size`, async () => {
+	test(`${width} wide: with the area, a long draft and the keyboard up, a notice can be read and closed, and then all of the area reached, at every text size`, async () => {
 		const problems: string[] = [];
 		const measured: Record<string, unknown> = {};
 		for (const [size, scripts] of SIZES) {
@@ -2140,14 +2521,15 @@ for (const [width, height] of [[360, 780], [390, 844]] as const) {
 			await toggle();
 			await tab.until(`!!document.querySelector('.kept section .text')`, 'the area');
 			await tab.until(`!!document.querySelector('.toasts .toast')`, 'the notice');
-			for (const up of [0, 280, 320]) {
+			for (const [notice, up] of [true, false].flatMap((notice) => [0, 280, 320].map((up) => [notice, up] as const))) {
+				if (!notice) await tab.eval(`document.querySelector('.toasts .toast button')?.click()`);
 				await keyboard(up);
 				await drawn();
 				await sleep(200);
-				await shot(`crowded-${width}-${size}-${up}`);
+				await shot(`crowded-${width}-${size}-${up}-${notice ? 'notice' : 'closed'}`);
 				const { found, sizes } = await crowded();
 				// By a finger too, from what it says first to its buttons.
-				if (sizes.keptAll > sizes.kept + 1) {
+				if (!notice && sizes.keptAll > sizes.kept + 1) {
 					await tab.eval(`document.querySelector('.kept').scrollTop = 0`);
 					await drawn();
 					// Each drag starts in its middle, on whatever is there: the text, which scrolls too, for most of them.
@@ -2166,8 +2548,8 @@ for (const [width, height] of [[360, 780], [390, 844]] as const) {
 					})()`);
 					if (end.left > 1 || !end.hit || end.below || !end.above) found.push('a finger does not scroll it to its buttons: ' + JSON.stringify(end));
 				}
-				measured[`${size}-${up}`] = sizes;
-				problems.push(...found.map((what) => `${width}-${size}-${up}: ${what}`));
+				measured[`${size}-${up}-${notice}`] = sizes;
+				problems.push(...found.map((what) => `${width}-${size}-${up}, ${notice ? 'with the notice' : 'once it is closed'}: ${what}`));
 			}
 			await browser!.close();
 			browser = undefined;

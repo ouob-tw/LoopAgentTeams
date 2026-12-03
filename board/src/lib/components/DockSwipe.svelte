@@ -11,6 +11,7 @@
 	import { onMount, untrack, type Snippet } from 'svelte';
 	import ArrowBigUp from '@lucide/svelte/icons/arrow-big-up';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
+	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
 	import { KEY_PANEL, shiftInput } from '#lib/board/screen.ts';
 	import { SWIPE, settledPane, swipeDirection, swipeProgress, type Pane } from '#lib/board/swipe.ts';
@@ -94,9 +95,12 @@
 	export function showBar() {
 		showing = 'bar';
 	}
-	/** The click that ends a swipe is not a press on whatever the finger ended on. */
+	/** The click that ends a swipe is not a press on whatever the finger ended on. Nor, with 直打 on or
+	 *  paused, as the on-screen keyboard may be up beside the keys, is one on a key just after a notice
+	 *  was closed: what a key does cannot be taken back. */
 	function click(event: MouseEvent) {
-		if (!suppressClick) return;
+		const missed = directTyping.on && toasts.tooSoon(event) && !!(event.target as Element).closest('.keys-pane button');
+		if (!suppressClick && !missed) return;
 		event.stopPropagation();
 		event.preventDefault();
 	}

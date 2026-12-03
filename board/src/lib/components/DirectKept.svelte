@@ -9,6 +9,7 @@
 	import ChevronUp from '@lucide/svelte/icons/chevron-up';
 	import { tick } from 'svelte';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
+	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import { countKeys, countsText } from '#lib/board/screen.ts';
 
 	let {
@@ -151,6 +152,13 @@
 	function put(id: string) {
 		if (id === pageId && !settling() && onadd(directTyping.kept[id].text)) directTyping.drop(id);
 	}
+	/** A click on a button or a link, in whatever way the link would open, just after a notice was closed
+	 *  is not meant for it. The buttons' own wait is another. */
+	function click(event: MouseEvent) {
+		if (!toasts.tooSoon(event) || !(event.target as Element).closest('button, a')) return;
+		event.stopPropagation();
+		event.preventDefault();
+	}
 	function go(event: MouseEvent, open: () => void) {
 		// A click that asks for another tab or window stays the browser's.
 		if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -166,7 +174,7 @@
 <p class="said" aria-live="polite" aria-atomic="true">{hidden || !shown.length ? '' : '直打有沒送出的內容'}</p>
 {#if !hidden && ids.length}
 	<div class="kept-frame">
-		<div class="kept" class:pinned bind:this={list} bind:clientHeight={height} onscroll={scroll}>
+		<div class="kept" class:pinned bind:this={list} bind:clientHeight={height} onscroll={scroll} onclickcapture={click}>
 			{#each others as id (id)}
 				{@const page = pageOf(id)}
 				{#if page}
