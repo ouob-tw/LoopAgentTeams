@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { claudeSkills, skillDescription } from '../../src/lib/server/skills.ts';
+import { loadConfig } from '../../src/lib/server/config.ts';
 
 const base = mkdtempSync(join(tmpdir(), 'lat-board-skills-'));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -92,5 +93,24 @@ describe("Claude's skills", () => {
 	test('a missing folder or home gives what there is, without failing', () => {
 		expect(names(claudeSkills(join(base, 'missing'), home))).toContain('user-one');
 		expect(claudeSkills(join(base, 'missing'), join(base, 'no-home')).filter((entry) => entry.name !== 'above-repo')).toEqual([]);
+	});
+});
+
+describe('the default Codex skill command in a background service', () => {
+	const home = join(base, 'codex-home');
+	const bin = join(home, '.bun/bin');
+	const onPath = join(base, 'on-path');
+	mkdirSync(bin, { recursive: true });
+	mkdirSync(onPath, { recursive: true });
+	writeFileSync(join(bin, 'codex'), '#!/bin/sh\n', { mode: 0o755 });
+	writeFileSync(join(onPath, 'codex'), '#!/bin/sh\n', { mode: 0o755 });
+
+	test('finds the installed Bun executable when the service PATH omits it', () => {
+		expect(loadConfig({ HOME: home, PATH: onPath + '/missing' }).skillsCommand).toEqual([join(bin, 'codex'), 'app-server']);
+	});
+	test('keeps PATH precedence and explicit command overrides', () => {
+		expect(loadConfig({ HOME: home, PATH: onPath }).skillsCommand).toEqual(['codex', 'app-server']);
+		expect(loadConfig({ HOME: home, PATH: '', LAT_BOARD_SKILLS_COMMAND: '["codex","custom"]' }).skillsCommand).toEqual(['codex', 'custom']);
+		expect(loadConfig({ HOME: join(base, 'missing-home'), PATH: '' }).skillsCommand).toEqual(['codex', 'app-server']);
 	});
 });

@@ -1064,7 +1064,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	{/if}
 	{#if target || held}<div class="tail" bind:this={tail} aria-hidden="true"></div>{/if}
 </section>
-{#if mineReady}<MyMessages {feed} {id} version={latestSeq} {jumping} failure={jumping === null ? null : earlierFailed} onpick={(seq) => { earlierFailed = null; jumping = seq; }} onretry={() => void loadEarlier()} />{/if}
+{#if mineReady}<MyMessages {feed} {id} version={latestSeq} revision={view?.revision} {jumping} failure={jumping === null ? null : earlierFailed} onpick={(seq) => { earlierFailed = null; jumping = seq; }} onretry={() => void loadEarlier()} />{/if}
 </div>
 
 <style>

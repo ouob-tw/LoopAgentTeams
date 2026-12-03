@@ -1,7 +1,7 @@
 // The user's own messages of a whole conversation. The helper only pages through a record, one
 // process per page, so a long conversation takes a while to read through. The newest page is
 // answered at once (for the newest part only: once it holds as many messages as asked for) and the rest is read on behind it; the answer says whether it is complete yet.
-// A record only grows at its end, so what was read before is kept, and a later read goes back only
+// Within one branch a record grows at its end, so what was read before is kept, and a later read goes back only
 // as far as what is new. What a finished read holds is also kept in a file per conversation under
 // the board's state folder, so a restarted board does the same instead of reading it all again.
 import { createHash } from 'node:crypto';
@@ -15,11 +15,13 @@ import { readTranscript } from './helper.ts';
 interface Seen {
 	messages: Map<number, MyMessage>;
 	last: number;
+	revision?: string;
 }
 
 /** A read going back through a conversation, newest page first. */
 interface Job {
 	messages: Map<number, MyMessage>;
+	revision?: string;
 	/** What an earlier read holds; dropped when the record no longer matches it. */
 	before: Seen | undefined;
 	/** The first `seq` read so far: what lies below it is not read yet. */
@@ -62,7 +64,7 @@ function snapshot(job: Job): MyMessagesUpdate {
 	// What an earlier read holds below where this one has got to stands in until it gets there.
 	if ((!job.finished || job.stopped) && job.before) for (const [seq, message] of job.before.messages) if (seq < job.lowest) messages.set(seq, message);
 	const complete = job.finished && job.failure === null && !job.stopped;
-	return { ok: true, messages: [...messages.values()].sort((a, b) => b.seq - a.seq), complete };
+	return { ok: true, messages: [...messages.values()].sort((a, b) => b.seq - a.seq), complete, ...(job.revision !== undefined && { revision: job.revision }) };
 }
 
 /** Whether the page agrees with what the earlier read holds where both reach: the same user
@@ -70,7 +72,7 @@ function snapshot(job: Job): MyMessagesUpdate {
 function matches(before: Seen, page: Map<number, MyMessage>, first: number, last: number, newestPage: boolean): boolean {
 	if (newestPage && last < before.last) return false;
 	const top = Math.min(last, before.last);
-	for (const [seq, message] of page) if (seq <= top && before.messages.get(seq)?.line !== message.line) return false;
+	for (const [seq, message] of page) if (seq <= top && (before.messages.get(seq)?.line !== message.line || before.messages.get(seq)?.time !== message.time)) return false;
 	for (const seq of before.messages.keys()) if (seq >= first && seq <= top && !page.has(seq)) return false;
 	return true;
 }
@@ -95,9 +97,21 @@ function start(config: BoardConfig, client: string, sessionId: string, key: stri
 					if (answered) failures.set(key, read.reason);
 					return;
 				}
+				const newestPage = cursor === null;
+				if (newestPage) {
+					job.revision = read.page.revision;
+					if (job.before?.revision !== job.revision) job.before = undefined;
+				} else if (read.page.revision !== job.revision) {
+					// Rewound during pagination: restart at the new branch, never join two branches.
+					job.messages.clear();
+					job.before = undefined;
+					job.lowest = Infinity;
+					last = -1;
+					cursor = null;
+					continue;
+				}
 				const page = new Map(myMessages(read.page.items).map((message) => [message.seq, message]));
 				for (const [seq, message] of page) job.messages.set(seq, message);
-				const newestPage = cursor === null;
 				for (const item of read.page.items) last = Math.max(last, item.seq);
 				const first = read.page.items[0]?.seq ?? read.page.before ?? 0;
 				job.lowest = first;
@@ -122,7 +136,7 @@ function start(config: BoardConfig, client: string, sessionId: string, key: stri
 				if (read.page.before === null) break;
 				cursor = read.page.before;
 			}
-			const found: Seen = { messages: job.messages, last };
+			const found: Seen = { messages: job.messages, last, revision: job.revision };
 			seen.set(key, found);
 			// Answered before the file is written; askers meanwhile join this finished read.
 			job.finished = true;
@@ -141,7 +155,8 @@ function start(config: BoardConfig, client: string, sessionId: string, key: stri
 }
 
 /** Nothing new since the earlier read, which the file holds already. */
-const same = (before: Seen | undefined, found: Seen) => before !== undefined && before.last === found.last && before.messages.size === found.messages.size;
+const same = (before: Seen | undefined, found: Seen) => before !== undefined && before.revision === found.revision && before.last === found.last && before.messages.size === found.messages.size &&
+	[...found.messages].every(([seq, message]) => before.messages.get(seq)?.line === message.line && before.messages.get(seq)?.time === message.time);
 
 const cachePath = (config: BoardConfig, key: string) => join(config.stateDir, MY_MESSAGES_DIR, `${createHash('sha256').update(key).digest('hex')}.json`);
 
@@ -149,13 +164,13 @@ const cachePath = (config: BoardConfig, key: string) => join(config.stateDir, MY
 async function load(path: string): Promise<Seen | undefined> {
 	try {
 		const stored = JSON.parse(await readFile(path, 'utf8'));
-		if (stored?.version !== 1 || !Number.isInteger(stored.last) || !Array.isArray(stored.messages)) return undefined;
+		if (stored?.version !== 1 || !Number.isInteger(stored.last) || !Array.isArray(stored.messages) || (stored.revision !== undefined && typeof stored.revision !== 'string')) return undefined;
 		const messages = new Map<number, MyMessage>();
 		for (const message of stored.messages) {
 			if (!Number.isInteger(message?.seq) || message.seq < 0 || message.seq > stored.last || typeof message.line !== 'string' || (message.time !== null && typeof message.time !== 'string')) return undefined;
 			messages.set(message.seq, { seq: message.seq, time: message.time, line: message.line });
 		}
-		return { messages, last: stored.last };
+		return { messages, last: stored.last, revision: stored.revision };
 	} catch {
 		return undefined;
 	}
@@ -168,7 +183,7 @@ async function save(path: string, found: Seen): Promise<void> {
 	try {
 		await mkdir(dirname(path), { recursive: true, mode: 0o700 });
 		const messages = [...found.messages.values()].sort((a, b) => a.seq - b.seq);
-		await writeFile(temporary, JSON.stringify({ version: 1, last: found.last, messages }) + '\n', { mode: 0o600 });
+		await writeFile(temporary, JSON.stringify({ version: 1, last: found.last, revision: found.revision, messages }) + '\n', { mode: 0o600 });
 		await rename(temporary, path);
 	} catch (error) {
 		console.error(`my-messages: could not keep ${path}: ${error instanceof Error ? error.message : String(error)}`);

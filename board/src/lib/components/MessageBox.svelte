@@ -6,7 +6,7 @@
 	// dropped on it, and show above it while they upload. Without `tools` the parent places the
 	// paperclip, the mic (calling `insert`) and the files itself.
 	// A box that knows its recipient's client and folder lists that client's skills as one is typed:
-	// `/` for Claude, `$` for Codex, at the start or after a space (skills.ts), never while an input
+	// `/` for Claude, `/` or `$` for Codex, at the start or after a space (skills.ts), never while an input
 	// method is composing; arrows move, Enter or Tab puts the name in, Esc closes, a tap picks one.
 	import { tick } from 'svelte';
 	import { attaching } from '#lib/board/attaching.svelte.ts';
