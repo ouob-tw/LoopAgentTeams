@@ -92,6 +92,9 @@ const gate = () => {
 	let open!: () => void;
 	return { done: new Promise<void>((resolve) => (open = resolve)), open };
 };
+/** A refused group's kept accounts, each with its CPA state unknown; null for any other group. */
+const refusedKeeping = (group: QuotaGroup) =>
+	!group.ok && group.reason === CPA_REASONS.rejected && group.accounts?.every((account) => account.state?.kind === 'unknown') ? group.accounts.map((account) => account.email) : null;
 /** Nothing more happens: no clear is under way (none was started, or it has come back). */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 
@@ -355,7 +358,7 @@ test('a list read under way when a clear is refused with 401 is not used: the ke
 	await eventually(() => lines.length === 1, 'the refusal');
 	const calls = fake.calls.length;
 	list.open();
-	expect(await next).toEqual({ ok: false, reason: CPA_REASONS.rejected });
+	expect(refusedKeeping(await next)).toEqual([`${ID}@example.com`, 'b@example.com']);
 	expect(fake.calls.length).toBe(calls);
 });
 
@@ -376,7 +379,7 @@ test('a clear refused with 401 while a poll is asking for usage: that poll asks 
 	held.open();
 	await eventually(() => lines.length === 1, 'the refusal');
 	usage.open();
-	expect(await next).toEqual({ ok: false, reason: CPA_REASONS.rejected });
+	expect(refusedKeeping(await next)).toEqual([`${ID}@example.com`, 'b@example.com']);
 	expect(fake.usageCalls('b')).toBe(1);
 });
 
@@ -421,7 +424,7 @@ test('a clear refused with 401 marks the key refused for the tab and the quota c
 	expect(lines[0]).toEqual({ level: 'WARNING', message: 'cpa_cooldown_reset', fields: { result: 'refused', http_status: 401 } });
 	const calls = fake.calls.length;
 	clock.now += 30_000;
-	expect(await read()).toEqual({ ok: false, reason: CPA_REASONS.rejected });
+	expect(refusedKeeping(await read())).toEqual([`${ID}@example.com`, 'b@example.com']);
 	expect(await codexQuotaSpent(settings, 'gpt-6-luna', () => NOW)).toBe(false);
 	expect(fake.calls.length).toBe(calls);
 });
