@@ -459,3 +459,101 @@ describe.skipIf(!CHROME)('what the reading place and the browser did before stay
 		}
 	}, 30_000);
 });
+
+// Text selected in the command line. Chrome pages the window from a box of text only where the end
+// of the selection on the key's side (its end going down, its start going up) is at that edge of the
+// text and the box cannot scroll that way, whichever way the selection was made; there the board
+// pages by the rule instead. Anywhere else the box uses the key itself.
+const BOX = `document.querySelector('.dock textarea')`;
+const THREE = '第一行\n第二行\n第三行';
+const FORTY = Array.from({ length: 40 }, (_, n) => `第${n}行`).join('\n');
+type Paged = { PageDown: boolean; PageUp: boolean };
+const SELECTIONS: { what: string; text: string; from: number; to: number; scrolled: 'start' | 'end' | null; paged: Paged }[] = [
+	{ what: '3 lines, all selected', text: THREE, from: 0, to: THREE.length, scrolled: null, paged: { PageDown: true, PageUp: true } },
+	{ what: '3 lines, the middle selected', text: THREE, from: 2, to: 7, scrolled: null, paged: { PageDown: false, PageUp: false } },
+	{ what: '40 lines, selected to the end', text: FORTY, from: 100, to: FORTY.length, scrolled: 'end', paged: { PageDown: true, PageUp: false } },
+	{ what: '40 lines, selected from the start', text: FORTY, from: 0, to: 50, scrolled: 'start', paged: { PageDown: false, PageUp: true } },
+	{ what: '40 lines, the middle selected', text: FORTY, from: 80, to: 120, scrolled: 'start', paged: { PageDown: false, PageUp: false } }
+];
+type Held = { scrollY: number; box: number; from: number; to: number; direction: string; value: string; focused: boolean };
+const held = () => evaluate<Held>(`(() => { const t = ${BOX}; return { scrollY, box: t.scrollTop, from: t.selectionStart, to: t.selectionEnd, direction: t.selectionDirection, value: t.value, focused: document.activeElement === t }; })()`);
+
+/** The conversation at 2500 with `text` in the command line, which has the focus. */
+async function typed(text: string) {
+	await visit();
+	await evaluate(`(() => { const t = ${BOX}; t.value = ${JSON.stringify(text)}; t.dispatchEvent(new Event('input', { bubbles: true })); t.focus({ preventScroll: true }); })()`);
+	await settle();
+	await evaluate('scrollTo(0, 2500)');
+	await settle();
+}
+
+/** Presses `key` on the selection as it stands, and holds it to what Chrome would do with it. */
+async function pressedOn(name: string, key: 'PageDown' | 'PageUp', paged: boolean) {
+	const before = await held();
+	expect(before.focused).toBe(true);
+	expect(Math.abs(before.scrollY - 2500)).toBeLessThanOrEqual(1);
+	const seen = await look(key);
+	await watch();
+	await press(key);
+	const after = await held();
+	const moved = (after.scrollY - before.scrollY) * (key === 'PageDown' ? 1 : -1);
+	record({ test: name, ...seen, moved, before: { ...before, value: undefined }, after: { ...after, value: undefined } });
+	expect(after.value).toBe(before.value);
+	expect(after.focused).toBe(true);
+	if (paged) {
+		expect({ off: Math.abs(moved - seen.rule) <= 2 ? 0 : moved - seen.rule }).toEqual({ off: 0 });
+		expect(against(moved, seen, 2)).toEqual(WITHIN);
+		expect((await heard()).taken).toEqual([true]);
+		expect([after.box, after.from, after.to, after.direction]).toEqual([before.box, before.from, before.to, before.direction]);
+	} else {
+		expect((await heard()).taken).toEqual([false]);
+		expect(Math.abs(moved)).toBeLessThanOrEqual(1);
+		// The box used the key: its caret went.
+		expect(after.from).toBe(after.to);
+	}
+}
+
+describe.skipIf(!CHROME)('a page key with text selected in the command line', () => {
+	for (const { what, text, from, to, scrolled, paged } of SELECTIONS) {
+		for (const direction of ['forward', 'backward'] as const) {
+			for (const key of ['PageDown', 'PageUp'] as const) {
+				const name = `${key} with ${what}, ${direction}: ${paged[key] ? 'the board pages by the rule' : 'the box uses the key'}`;
+				test(name, async () => {
+					await typed(text);
+					await evaluate(`(() => { const t = ${BOX}; t.setSelectionRange(${from}, ${to}, '${direction}');${scrolled ? ` t.scrollTop = ${scrolled === 'start' ? 0 : 99999};` : ''} })()`);
+					await settle();
+					const set = await held();
+					expect([set.from, set.to, set.direction]).toEqual([from, to, direction]);
+					await pressedOn(name, key, paged[key]);
+				}, 30_000);
+			}
+		}
+	}
+
+	// A selection made backward by real keys: from the end of the text, Shift+ArrowUp.
+	for (const { lines, key, paged } of [
+		{ lines: 3, key: 'PageDown', paged: true },
+		{ lines: 3, key: 'PageUp', paged: true },
+		{ lines: 1, key: 'PageDown', paged: true },
+		{ lines: 1, key: 'PageUp', paged: false }
+	] as const) {
+		const name = `${key} after ${lines} Shift+ArrowUp from the end: ${paged ? 'the board pages by the rule' : 'the box uses the key'}`;
+		test(name, async () => {
+			await typed(THREE);
+			await evaluate(`${BOX}.setSelectionRange(${THREE.length}, ${THREE.length})`);
+			const arrow = { key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38, modifiers: 8 };
+			for (let n = 0; n < lines; n++) {
+				await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', ...arrow });
+				await tab.send('Input.dispatchKeyEvent', { type: 'keyUp', ...arrow });
+			}
+			await settle();
+			const made = await held();
+			expect(made.to).toBe(THREE.length);
+			expect(made.direction).toBe('backward');
+			// Three lines up from the end reaches the start of the text; one stops inside it.
+			expect(made.from === 0).toBe(lines === 3);
+			expect(made.from).toBeLessThan(made.to);
+			await pressedOn(name, key, paged);
+		}, 30_000);
+	}
+});

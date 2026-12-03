@@ -42,8 +42,8 @@ const page = () => document.documentElement;
 /** Whether the focused element does something of its own with Page Up or Page Down, so that the
  *  browser leaves the page where it is; every other control lets the page be paged. A box of text
  *  keeps the keys in WebKit and every browser not built on Chromium. In Chromium (tried: Chrome on
- *  Linux) a box of one line never does, and one of several lines only while its cursor or its text
- *  can still go that way. */
+ *  Linux) a box of one line never does, and one of several lines only while its text can still
+ *  scroll that way, or its cursor, or the end of its selection on that side, can still go. */
 function keptByControl(target: Element, direction: 'up' | 'down'): boolean {
 	if (target.closest(TAKES_PAGES)) return true;
 	if (!target.matches(`textarea, ${LINE_BOXES}`)) return false;
@@ -51,7 +51,7 @@ function keptByControl(target: Element, direction: 'up' | 'down'): boolean {
 	if (!navigator.vendor.startsWith('Google') || !navigator.userAgent.includes('Chrome/')) return true;
 	if (!(target instanceof HTMLTextAreaElement)) return false;
 	const edge = direction === 'up' ? 0 : target.value.length;
-	return target.selectionStart !== edge || target.selectionEnd !== edge || roomIn(target, direction);
+	return (direction === 'up' ? target.selectionStart : target.selectionEnd) !== edge || roomIn(target, direction);
 }
 
 /** Whether a press of this key is one that pages, and which way. */
