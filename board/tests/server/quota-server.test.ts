@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
 import type { QuotaSnapshot } from '../../src/lib/board/quota.ts';
-import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, startFakeCpa, usageBody, type FakeCpa, type FakeCpaAccount } from '../fake-cpa.ts';
+import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, spentAccount, startFakeCpa, usageBody, type FakeCpa, type FakeCpaAccount } from '../fake-cpa.ts';
 import { startFixture, until, type Fixture } from '../harness.ts';
 
 const MIN = 60_000;
@@ -200,4 +200,34 @@ test('not set up, key file unreadable, key refused, CPA unreachable: a fixed rea
 	for (const text of [JSON.stringify(watch.quotas), board.serverOutput()]) {
 		for (const secret of [...FAKE_CPA_SECRETS, 'wrong-key-SECRET', keyFile]) expect(text).not.toContain(secret);
 	}
+});
+
+test('a quota cooldown CPA kept after the quota came back is cleared with no page open; the tab then shows the account available, and the server log has the try without key, token, auth index or email', async () => {
+	const now = Date.now();
+	const id = 'idx-SECRET-9';
+	const open = usageBody('plus', { used: 2, seconds: 18_000, resetAt: now + 60 * MIN }, { used: 7, seconds: 604_800, resetAt: now + 5 * 24 * 60 * MIN });
+	const board = await start([{ ...spentAccount(id, now + 40 * 60 * MIN), usage: { body: open } }, pooled('b', 'other@example.com', 20, now)]);
+	setClaude(board, now);
+	// Nobody logged in: the board's own poll finds the account and clears it.
+	await until(() => cpa!.resets().length === 1 || null, 10_000, 'the clear');
+	expect(cpa!.resets()).toEqual([id]);
+	const cookie = await board.login();
+	const watch = board.watch(cookie);
+	const reading = await until(
+		() => watch.quotas.findLast((each) => each.codex.ok && each.codex.accounts.some((account) => account.email === `${id}@example.com` && account.state?.kind === 'ready')),
+		10_000,
+		'the account available on the tab'
+	);
+	expect(reading.codex.ok && reading.codex.accounts.map((account) => [account.email, account.state?.kind])).toEqual([
+		[`${id}@example.com`, 'ready'],
+		['other@example.com', 'ready']
+	]);
+	const line = await until(() => board.serverOutput().split('\n').find((each) => each.includes('cpa_cooldown_reset')) || null, 10_000, 'the log line');
+	expect(JSON.parse(line)).toMatchObject({ level: 'INFO', logger: 'board.quota', message: 'cpa_cooldown_reset', result: 'ok', http_status: 200 });
+	expect(Number.isNaN(Date.parse(JSON.parse(line).ts))).toBe(false);
+	for (const secret of [...FAKE_CPA_SECRETS, id, cpa!.url, join(board.dir, 'cpa-key')]) expect(board.serverOutput()).not.toContain(secret);
+	for (const email of [`${id}@example.com`, 'other@example.com']) expect(board.serverOutput()).not.toContain(email);
+	// Once, not on every poll: the account is available now.
+	await Bun.sleep(2_500);
+	expect(cpa!.resets().length).toBe(1);
 });

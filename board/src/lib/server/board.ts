@@ -300,7 +300,8 @@ function createBoard(): Board {
 	const quotaPoller = createQuotaPoller(
 		{
 			claude: () => readClaudeQuota(config.cswapCommand, config.cswapTimeoutMs),
-			codex: createCodexQuotaReader(config.cpa, { now: config.now })
+			// A stale quota cooldown cleared: the tab shows CPA's new state at once.
+			codex: createCodexQuotaReader(config.cpa, { now: config.now, onReset: () => quotaPoller.refresh() })
 		},
 		{
 			intervalMs: config.quotaIntervalMs,

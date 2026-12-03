@@ -3,7 +3,7 @@
 // the last result, the short event name, the trigger rows and what a handoff did.
 import { expect, test } from 'bun:test';
 import { TIME_ZONE, timeFormat, type AutomationRun, type AutomationTaskView } from '../../src/lib/board/automation.ts';
-import { eventLines, isEventView, type EventTaskViewOf } from '../../src/lib/board/event-task-view.ts';
+import { eventHistory, eventLines, isEventView, type EventTaskViewOf } from '../../src/lib/board/event-task-view.ts';
 import { eventMark, eventRows, eventShort, outcomeText, type EventSettings, type EventTaskState, type RunHandoff } from '../../src/lib/board/event-tasks.ts';
 
 const at = timeFormat(TIME_ZONE);
@@ -74,4 +74,18 @@ test('only a view with its event settings and wait counts as an event task', () 
 	expect(isEventView(view('waiting'))).toBe(true);
 	const periodic = { ...view('waiting'), event: undefined } as unknown as AutomationTaskView;
 	expect(isEventView(periodic)).toBe(false);
+});
+
+test('event history orders handoffs and renewed waits globally newest first without changing runs', () => {
+	const older = { id: 'old', startedAt: T, endedAt: T + 4_000, status: 'success' as const, handoff: handoff('handed') };
+	const newer = { id: 'new', startedAt: T + 2_000, endedAt: T + 3_000, status: 'success' as const, handoff: handoff('handed') };
+	const input = view('waiting', {}, [older, { id: 'no-handoff', startedAt: T + 9_000 }, newer]);
+	expect(eventHistory(input).map((entry) => [entry.run.id, entry.waiting, entry.at])).toEqual([
+		['old', true, T + 4_000], ['new', true, T + 3_000], ['new', false, T + 2_000], ['old', false, T]
+	]);
+	expect(input.runs.map((run) => run.id)).toEqual(['old', 'no-handoff', 'new']);
+	expect(eventHistory(view('waiting'))).toEqual([]);
+	expect(eventHistory(view('done', { repeat: false }, [older])).map((entry) => entry.run.id)).toEqual(['old']);
+	const failed = { ...newer, handoff: handoff('failed') };
+	expect(eventHistory(view('failed', {}, [failed])).map((entry) => entry.waiting)).toEqual([false]);
 });
