@@ -133,6 +133,18 @@ test('punctuation after a word, and several characters at once that end in a let
 	expect(two.typed()).toEqual([{ text: 'works ' }]);
 });
 
+test('a large Latin insert waits in the box, and a space sends all of it once, cut only where the server needs it', () => {
+	const { box, insert, typed } = harness();
+	insert('x'.repeat(12_000));
+	expect(typed()).toEqual([]);
+	expect(box.value).toHaveLength(12_000);
+	insert(' ');
+	const sent = typed();
+	expect(sent.map((input) => ('text' in input ? input.text : '')).join('')).toBe('x'.repeat(12_000) + ' ');
+	expect(sent.every((input) => 'text' in input && input.text.length <= MAX_TEXT)).toBe(true);
+	expect(box.value).toBe('');
+});
+
 test('Enter with the cursor inside a word sends the whole word, then one Enter', () => {
 	const { box, letters, feed, typed } = harness();
 	letters('world');

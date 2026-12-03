@@ -1331,25 +1331,30 @@ test('a word that fails comes back whole, before the word still in the box, and 
 	await expectCalls([]);
 }, TEST_MS);
 
-test('a word in the box is never sent by hiding the page, turning 直打 off or another agent: it stays, or is kept unsent (#792)', async () => {
+test('a Latin word typed letter by letter is never sent, written down or told by hiding the page, turning 直打 off or another agent: it stays, or reaches the area once (#792)', async () => {
 	await visit();
 	await turnOn();
-	for (const letter of 'ab') await insert(letter);
+	for (const letter of 'qz') await insert(letter);
 	await hide(true);
 	await hide(false);
-	expect(await value()).toBe('ab');
+	expect(await value()).toBe('qz');
+	expect(await stored()).not.toContain('qz');
 	await toggle();
 	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
-	await areaWith('ab');
+	await areaWith('qz');
+	// Once, in the area only; screen readers are told of it, never of the text; nothing written down.
+	expect(await tab.eval<number>(`document.body.innerText.split('qz').length - 1`)).toBe(1);
+	expect(await tab.eval(`[...document.querySelectorAll('[role=status], [role=alert], [aria-live]')].map((part) => part.textContent).join('|')`)).not.toContain('qz');
+	expect(await stored()).not.toContain('qz');
 	// Another word, then another agent: kept for this one, in its own round, and never typed into the other's pane.
 	await turnOn();
-	for (const letter of 'cd') await insert(letter);
+	for (const letter of 'vk') await insert(letter);
 	await tab.eval(`document.querySelector('.inbox [data-agent="s-other"]').click()`);
 	await tab.until(`location.search.includes('s-other')`, 'the other agent');
 	await openScreen();
 	expect(await isOn()).toBe(false);
 	await tab.eval(`document.querySelector('.inbox [data-agent="s-plain"]').click()`);
-	await areaWith('ab\ncd');
+	await areaWith('qz\nvk');
 	await sleep(300);
 	expect(herdrCalls()).toEqual([]);
 }, TEST_MS);
