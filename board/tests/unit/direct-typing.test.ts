@@ -185,7 +185,8 @@ test("one word put in at once waits, with an apostrophe, a hyphen or a combining
 });
 
 test('Enter typed before another newline the box holds takes out its own: the one before it in the box', () => {
-	// A keyboard's replacement may put a newline into the word the box holds, as it does not finish it.
+	// A state built for this test: no known keyboard puts a newline into the word the box holds (here by a
+	// replacement, which does not finish it). It tells the typed newline from the last one, as lastIndexOf would not.
 	const { box, feed, typed } = harness();
 	box.value = 'a\nb';
 	feed({ type: 'input', inputType: 'insertReplacementText', data: 'a\nb' });

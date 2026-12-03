@@ -33,7 +33,8 @@ const BACKSPACE = /^delete(?:Content|Word|SoftLine|HardLine)Backward$/;
 const WORDLY = /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Nd}'’-]$/u;
 /** Punctuation written with such words: after a letter or digit of one it stays with the word until a space, as
  *  the keyboard may still put one after it or correct the word. After anything else (Chinese, the start of the box)
- *  it goes at once. ASCII marks also stay after one another; the marks Chinese shares (… — “ ” ‘ ’ ·) do not. */
+ *  it goes at once. ASCII marks also stay after one another; the marks Chinese shares (… — “ ” ‘ ·) do not. ’ is no such mark:
+ *  `WORDLY` takes it as part of a word, so it always stays. */
 const WORD_PUNCTUATION = /^[!-/:-@[-`{-~\u00a1-\u00bf\u2010-\u2027\u2030-\u205e]$/u;
 const ASCII_PUNCTUATION = /^[!-/:-@[-`{-~]$/u;
 /** Several characters at once that are one word, with at most one space before it: what a glide or a completion
