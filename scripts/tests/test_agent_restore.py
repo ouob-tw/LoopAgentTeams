@@ -26,7 +26,8 @@ class RestoreTests(unittest.TestCase):
         self.directory = Path(self.temp.name)
         self.state = self.directory / 'state'
         self.env = mock.patch.dict(os.environ, {'LAT_RESTORE_STATE_DIR': str(self.state), 'HERDR_ENV': '1',
-                                                'HERDR_PANE_ID': 'w1:p1'}, clear=True)
+                                                'HERDR_PANE_ID': 'w1:p1',
+                                                'LAT_HCOM_PAUSED_DIR': str(self.directory / 'paused')}, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
         self.transcript = self.directory / 'session.jsonl'
@@ -488,6 +489,148 @@ class RestoreTests(unittest.TestCase):
             install.apply_file(path, b'{}', {})
         self.assertEqual(json.loads(path.read_text()), {'user': 'new'})
 
+
+class ShutdownStopTests(unittest.TestCase):
+    """Issue 805: Herdr shutdown stops that HCOM records as pty/killed or a board pause."""
+
+    setUp = RestoreTests.setUp
+    record = RestoreTests.record
+    codex_mode = RestoreTests.codex_mode
+
+    def shutdown_record(self, client, end_reason, launch_args=('--no-daemon',)):
+        path, record = self.record()
+        if client == 'codex':
+            path.unlink()
+            path = self.state / f"{restore.key('codex', 'session')}.json"
+            mode = self.codex_mode()
+            record.update(client='codex', mode=mode, transcript_mode=mode)
+            self.transcript.write_text('\n'.join(json.dumps(item) for item in [
+                {'type': 'session_meta', 'payload': {'id': 'session'}},
+                {'type': 'turn_context', 'payload': {'approval_policy': 'never', 'sandbox_policy': mode['sandbox'],
+                                                     'approvals_reviewer': 'user'}}]) + '\n')
+        record['end_reason'] = end_reason
+        record['hcom'] = {'directory': str(self.directory), 'name': 'test', 'created_at': 1,
+                          'launch_args': list(launch_args), 'batch': 'b1'}
+        restore.write_record(path, record)
+        return record
+
+    def hcom_events(self, client, *events):
+        """events: (instance, data) in id order; a matching stopped snapshot is filled in."""
+        database = self.directory / 'hcom.db'
+        if database.exists():
+            database.unlink()
+        with closing(sqlite3.connect(database)) as db:
+            db.execute('CREATE TABLE instances (name TEXT)')
+            db.execute('CREATE TABLE events (id INTEGER PRIMARY KEY, type TEXT, instance TEXT, data TEXT)')
+            for instance, data in events:
+                if data['action'] == 'stopped':
+                    data = dict(data, snapshot={'name': instance, 'session_id': 'session', 'tool': client,
+                                                'directory': str(self.directory), 'created_at': 1,
+                                                'launch_args': json.dumps(['--no-daemon'])})
+                db.execute('INSERT INTO events (type, instance, data) VALUES (?, ?, ?)', ('life', instance, json.dumps(data)))
+            db.commit()
+
+    def resume(self, client):
+        with mock.patch.object(restore, 'identity', return_value=None), \
+                mock.patch.object(restore, 'run_hcom', return_value=0) as hcom, \
+                mock.patch.object(restore.subprocess, 'run') as plain:
+            plain.return_value.returncode = 0
+            restore.resume(client, 'session')
+        return hcom, plain
+
+    def assert_refused(self, client):
+        with self.assertRaisesRegex(restore.Refuse, 'intentional or ambiguous stop refused'), \
+                mock.patch.object(restore, 'identity', return_value=None), \
+                mock.patch.object(restore, 'run_hcom') as hcom, mock.patch.object(restore.subprocess, 'run') as plain:
+            restore.resume(client, 'session')
+        hcom.assert_not_called()
+        plain.assert_not_called()
+
+    READY = ('test', {'action': 'ready', 'batch_id': 'b1'})
+    KILLED = ('test', {'action': 'stopped', 'by': 'pty', 'reason': 'killed'})
+    PAUSED = ('test', {'action': 'stopped', 'by': 'cli', 'reason': 'external'})
+
+    def test_pty_killed_with_batch_ready_resumes_through_hcom(self):
+        for client, end_reason in [('claude', 'other'), ('codex', None)]:
+            with self.subTest(client=client):
+                self.shutdown_record(client, end_reason)
+                self.hcom_events(client, self.READY, self.KILLED)
+                hcom, plain = self.resume(client)
+                self.assertEqual(hcom.call_args.args[0][:7], ['hcom', 'r', 'test', '--go', '--run-here', '--dir', str(self.directory)])
+                self.assertEqual(hcom.call_args.args[3]['HCOM_DIR'], str(self.directory))
+                plain.assert_not_called()
+
+    def test_pty_killed_without_batch_ready_is_refused(self):
+        for ready in [None, ('test', {'action': 'ready', 'batch_id': 'other-batch'}), ('other', {'action': 'ready', 'batch_id': 'b1'})]:
+            with self.subTest(ready=ready):
+                self.shutdown_record('codex', None)
+                self.hcom_events('codex', *([ready] if ready else []), self.KILLED)
+                self.assert_refused('codex')
+
+    def test_ready_under_recovered_previous_name_counts_only_for_same_session(self):
+        for session, ready_first, accepted in [('session', True, True), ('other-session', True, False), ('session', False, False)]:
+            with self.subTest(session=session, ready_first=ready_first):
+                self.shutdown_record('claude', 'other')
+                ready = ('old', {'action': 'ready', 'batch_id': 'b1'})
+                recovered = ('test', {'action': 'identity_recovered', 'previous_name': 'old', 'session_id': session})
+                self.hcom_events('claude', *([ready, recovered] if ready_first else [recovered, ready]), self.KILLED)
+                if accepted:
+                    hcom, _ = self.resume('claude')
+                    self.assertEqual(hcom.call_args.args[0][:3], ['hcom', 'r', 'test'])
+                else:
+                    self.assert_refused('claude')
+
+    def write_pause(self, **changes):
+        pause = {'session_id': 'session', 'hcom_name': 'plug-test', 'client': 'claude', 'pane': 'w1:p1',
+                 'paused_at': '2026-12-03T14:04:31.268Z'}
+        pause.update(changes)
+        directory = self.directory / 'paused'
+        directory.mkdir(mode=0o700, exist_ok=True)
+        path = directory / 'session.json'
+        path.write_text(json.dumps(pause))
+        path.chmod(0o600)
+        return path
+
+    def test_board_paused_agent_resumes_plain_client_without_hcom(self):
+        for client, expected in [('claude', ['claude', '--resume', 'session', *restore.permission_args('claude', 'default')]),
+                                 ('codex', ['codex', 'resume', 'session', *restore.permission_args('codex', self.codex_mode())])]:
+            with self.subTest(client=client), mock.patch.dict(os.environ, {'HCOM_INSTANCE_NAME': 'test', 'HCOM_DIR': '/x'}):
+                self.shutdown_record(client, 'other')
+                self.hcom_events(client, self.PAUSED)
+                pause = self.write_pause(client=client)
+                before = (pause.read_bytes(), pause.stat().st_mtime_ns)
+                hcom, plain = self.resume(client)
+                hcom.assert_not_called()
+                command = plain.call_args.args[0]
+                self.assertEqual(command, expected)
+                self.assertFalse([name for name in plain.call_args.kwargs['env'] if name.startswith('HCOM_')])
+                self.assertEqual((pause.read_bytes(), pause.stat().st_mtime_ns), before)
+                pause.unlink()
+
+    def test_pause_directory_follows_board_environment(self):
+        self.assertEqual(restore.paused_dir(), self.directory / 'paused')
+        with mock.patch.dict(os.environ, {'XDG_STATE_HOME': '/state'}):
+            del os.environ['LAT_HCOM_PAUSED_DIR']
+            self.assertEqual(restore.paused_dir(), Path('/state/lat/hcom-paused'))
+            del os.environ['XDG_STATE_HOME']
+            self.assertEqual(restore.paused_dir(), Path.home() / '.local/state/lat/hcom-paused')
+
+    def test_board_pause_mismatch_or_other_stops_are_refused(self):
+        cases = [('no pause record', {}, 'other', self.PAUSED),
+                 ('session differs', {'session_id': 'other-session'}, 'other', self.PAUSED),
+                 ('pane differs', {'pane': 'w9:p9'}, 'other', self.PAUSED),
+                 ('name differs', {'hcom_name': 'plug-other'}, 'other', self.PAUSED),
+                 ('client differs', {'client': 'codex'}, 'other', self.PAUSED),
+                 ('no SessionEnd other', {}, None, self.PAUSED),
+                 ('cli killed', {}, 'other', ('test', {'action': 'stopped', 'by': 'cli', 'reason': 'killed'}))]
+        for label, changes, end_reason, stop in cases:
+            with self.subTest(label):
+                self.shutdown_record('claude', end_reason)
+                self.hcom_events('claude', self.READY, stop)
+                pause = None if label == 'no pause record' else self.write_pause(**changes)
+                self.assert_refused('claude')
+                if pause:
+                    pause.unlink()
 
 if __name__ == '__main__':
     unittest.main()
