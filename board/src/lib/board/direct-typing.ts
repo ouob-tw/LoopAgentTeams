@@ -217,7 +217,8 @@ export class DirectInput {
 		}
 	}
 
-	/** Send the word the box holds, unfinished, before a key of the 按鍵面板; nothing while composing or paused. */
+	/** Send the word the box holds, unfinished, before a key of the 按鍵面板; nothing while composing or paused,
+	 *  and nothing while the box holds a pasted line break (`#take` leaves it for a typed Enter), so the key goes alone. */
 	finish(): Step {
 		if (this.#composing || this.#paused) return this.#nothing();
 		return this.#take(false);
