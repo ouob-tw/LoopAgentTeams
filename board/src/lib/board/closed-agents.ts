@@ -1,7 +1,8 @@
 // The 已關閉 section at the foot of the Herdr tab: agents the board saw in Herdr that the user, Herdr
 // or the client itself closed within the last 7 days, with a saved conversation to bring back. The
-// shapes the server and the page share, and how the page groups them by the host's calendar days.
+// shapes the server and the page share, and how the page groups them by Taiwan's calendar days.
 
+import { TIME_ZONE } from './automation.ts';
 import type { EventWaiting } from './types.ts';
 
 /** How long a closed agent stays listed, from when it stopped: 7×24 hours. */
@@ -35,14 +36,14 @@ export interface ClosedList {
 	agents: ClosedAgent[];
 	/** Why the list may be out of date or short; null when it is not. */
 	error: string | null;
-	/** The host's time zone: its calendar days make 今天 and 昨天. */
+	/** The zone times are shown in, always Asia/Taipei: its calendar days make 今天 and 昨天. */
 	timeZone: string;
 }
 
 /** Why nothing is sent to a closed agent from the command line while its page is open. */
 export const CLOSED_SEND_TEXT = '已關閉，先接回才能傳訊息。';
 
-export const EMPTY_CLOSED: ClosedList = { agents: [], error: null, timeZone: 'UTC' };
+export const EMPTY_CLOSED: ClosedList = { agents: [], error: null, timeZone: TIME_ZONE };
 
 export const CLOSED_GROUPS = ['今天', '昨天', '近 7 天'] as const;
 export type ClosedGroup = (typeof CLOSED_GROUPS)[number];
@@ -54,7 +55,7 @@ export function dayNumber(time: number, timeZone: string): number {
 	return Date.UTC(part('year'), part('month') - 1, part('day')) / 86_400_000;
 }
 
-/** The closed agents by when they stopped, by the host's calendar days: today, yesterday, and the
+/** The closed agents by when they stopped, by the zone's calendar days: today, yesterday, and the
  *  rest still kept. Newest first within each; empty groups are left out. */
 export function closedGroups(agents: ClosedAgent[], now: number, timeZone: string): { label: ClosedGroup; agents: ClosedAgent[] }[] {
 	const today = dayNumber(now, timeZone);

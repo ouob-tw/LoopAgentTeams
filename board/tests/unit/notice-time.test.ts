@@ -1,7 +1,7 @@
 // How a notification's and a last report's time is written: the time of day when it is today in the
 // board's time zone, the date too from yesterday on, by calendar day and not by 24 hours.
 import { expect, test } from 'bun:test';
-import { noticeTime } from '../../src/lib/board/format.ts';
+import { formatTime, noticeTime } from '../../src/lib/board/format.ts';
 
 const TAIPEI = 'Asia/Taipei';
 const at = (iso: string) => Date.parse(iso);
@@ -31,4 +31,10 @@ test('the board\'s calendar day decides, not the browser\'s zone or 24 hours', (
 
 test('an unknown time is written as such', () => {
 	expect(noticeTime(null, NOW, TAIPEI)).toBe('時間不明');
+});
+
+test("a message time is on Taiwan's clock, whatever the zone here", () => {
+	expect(formatTime('2026-10-15T05:06:07Z')).toBe('10/15 13:06:07');
+	expect(formatTime('2026-10-20T16:00:05Z')).toBe('10/21 00:00:05');
+	expect(formatTime(null)).toBe('時間不明');
 });

@@ -19,6 +19,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentAction } from '../board/agent-actions.ts';
+import { TIME_ZONE } from '../board/automation.ts';
 import { CLOSED_KEEP_MS, type ClosedAgent, type ClosedList, type ClosedResume, type ClosedResumeResponse } from '../board/closed-agents.ts';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import type { Agent } from '../board/types.ts';
@@ -163,7 +164,6 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 	let unsaved = false;
 	/** Whether a session has a saved conversation, by session and stop; `untold` until a time. */
 	const saved = new Map<string, boolean | { untold: number }>();
-	const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 	function save(): void {
 		const temporary = `${file}.${process.pid}`;
@@ -228,7 +228,7 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 			}
 			if (!agents || !running || !lastStopList) {
 				if (unsaved) save();
-				return { agents: [], error: errorText(stops), timeZone };
+				return { agents: [], error: errorText(stops), timeZone: TIME_ZONE };
 			}
 
 			const present: Present = { inHerdr: new Set(agents.flatMap((agent) => (agent.inHerdr && agent.id ? [agent.id] : []))), running, switching };
@@ -261,7 +261,7 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 					return row;
 				})
 				.sort((a, b) => Date.parse(b.stoppedAt) - Date.parse(a.stoppedAt));
-			return { agents: rows, error: errorText(stops), timeZone };
+			return { agents: rows, error: errorText(stops), timeZone: TIME_ZONE };
 		}
 	};
 }

@@ -1,3 +1,4 @@
+import { TIME_ZONE } from './automation.ts';
 import { dayNumber } from './closed-agents.ts';
 
 /** Where a Herdr workspace and tab sit, by name and by their place in its lists; one no longer in
@@ -11,10 +12,12 @@ export type HerdrPlace = {
 export const placeText = (place: HerdrPlace) =>
 	`${place.workspace ? `${place.workspace.label}（工作區#${place.workspace.number}）` : '工作區已不在 Herdr'}・${place.tab ? `${place.tab.label}（分頁#${place.tab.position}）` : '分頁已不在 Herdr'}`;
 
+/** A message's or record's time on Taiwan's clock, whatever the browser's zone. */
 export const formatTime = (iso: string | null) =>
 	iso === null
 		? '時間不明'
 		: new Date(iso).toLocaleString('zh-TW', {
+				timeZone: TIME_ZONE,
 				month: 'numeric',
 				day: 'numeric',
 				hour: '2-digit',
