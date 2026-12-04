@@ -19,7 +19,7 @@ HCOM 接回後，監督程序最多等待 30 秒，驗證自己啟動的原生�
 - 切換權限後尚未產生紀錄或鉤子事件，最後紀錄可能仍是舊模式。安裝後及驗收時必須由另一人查看原生畫面的實際權限；參數測試不代表客戶端實際模式已通過。
 - 舊會話不會因安裝而自動變成 BYPASS。無法確認資料、程序歸屬或權限時拒絕復原。此時 Herdr 顯示工具錯誤，必須先補齊證據；工具不改用目前預設權限啟動。
 
-Claude 正常退出的 `SessionEnd` 使該會話不再符合復原條件。實際 Claude 2.1.334 在 Herdr 0.9.5 關閉伺服器時回報 `reason=other`；此情況暫留候選，但復原前必須確認原 Herdr socket 對端程序的啟動身分已消失。HCOM 已清除的資料只接受內容完全吻合的最新停止快照，且原因為 `system/process_exit`，或該次 `other` 事件對應、同一啟動批次已有 HCOM ready 紀錄的 `session/exit:other`；明確終止與不明原因一律拒絕。Codex 0.164.0 的 `/hooks` 已確認支援 `SessionEnd`，亦安裝相同鉤子；實際關機與正常退出事件仍須隔離驗收確認。
+Claude 正常退出的 `SessionEnd` 使該會話不再符合復原條件。實際 Claude 2.1.334 在 Herdr 0.9.5 關閉伺服器時回報 `reason=other`；此情況暫留候選，但復原前必須確認原 Herdr socket 對端程序的啟動身分已消失。HCOM 已清除的資料只接受內容完全吻合的最新停止快照，且原因為下列之一：`system/process_exit`；同一啟動批次已有 HCOM ready 紀錄的 `session/exit:other`（需有該次 `other` 事件）或 `pty/killed`（Herdr 關閉時終止的 PTY client，Codex 沒有 SessionEnd，不要求 `other`）；ready 若記在 `identity_recovered` 改名前的名字（同一 session、改名前記錄）也算。看板暫停通訊留下的 `cli/external`，若暫停目錄（`LAT_HCOM_PAUSED_DIR`，預設 `$XDG_STATE_HOME/lat/hcom-paused`）有同 session、client、面板、名稱（去掉 tag 前綴）的暫停紀錄，且該次為 `other`，則不接 HCOM、直接以原 client 恢復，暫停紀錄不動。其餘明確終止與不明原因一律拒絕。Codex 0.164.0 的 `/hooks` 已確認支援 `SessionEnd`，亦安裝相同鉤子；實際關機與正常退出事件仍須隔離驗收確認。
 
 仍在執行的原程序、HCOM 程序、其他正在復原的同一會話，以及已變更的 HCOM 身分／工作目錄／啟動資料都會被拒絕。原 Herdr 仍在運作時不能手動使用此工具重新開啟另一份會話。
 

@@ -195,7 +195,20 @@ def validate_codex_flags(stored, sandbox, approval, reviewer):
     require(not (preset and explicit), 'stored Codex permission preset conflicts with explicit flags')
 
 
-def hcom_row(directory, name, allow_reaped=False, shutdown_end=False, shutdown_batch=None):
+READY_SQL = """SELECT 1 FROM events r WHERE r.type='life' AND json_extract(r.data, '$.action')='ready'
+    AND json_extract(r.data, '$.batch_id')=:batch AND (r.instance=:name OR EXISTS (
+        SELECT 1 FROM events i WHERE i.type='life' AND i.instance=:name AND i.id > r.id
+        AND json_extract(i.data, '$.action')='identity_recovered'
+        AND json_extract(i.data, '$.previous_name')=r.instance AND json_extract(i.data, '$.session_id')=:session))
+    LIMIT 1"""
+
+
+def batch_ready(db, name, batch, session):
+    """A ready event of the saved batch, also under a name HCOM later recovered for this same session."""
+    return bool(batch) and db.execute(READY_SQL, {'name': name, 'batch': batch, 'session': session}).fetchone() is not None
+
+
+def hcom_row(directory, name, allow_reaped=False, shutdown_end=False, shutdown_batch=None, session=None, paused=False):
     database = Path(directory) / 'hcom.db'
     require(database.is_file(), 'HCOM database missing')
     with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as db:
@@ -206,18 +219,46 @@ def hcom_row(directory, name, allow_reaped=False, shutdown_end=False, shutdown_b
                                "AND json_extract(data, '$.action')='stopped' ORDER BY id DESC LIMIT 1", (name,)).fetchone()
             require(event is not None, 'HCOM stopped ownership unavailable')
             data = json.loads(event['data'])
-            system_exit = data.get('by') == 'system' and data.get('reason') == 'process_exit'
-            ready = shutdown_batch and db.execute("SELECT 1 FROM events WHERE type='life' AND instance=? "
-                "AND json_extract(data, '$.action')='ready' AND json_extract(data, '$.batch_id')=? LIMIT 1",
-                (name, shutdown_batch)).fetchone()
-            shutdown_exit = shutdown_end and ready and data.get('by') == 'session' and data.get('reason') == 'exit:other'
-            require(system_exit or shutdown_exit,
+            stop = (data.get('by'), data.get('reason'))
+            system_exit = stop == ('system', 'process_exit')
+            # Herdr shutdown: Claude ends with SessionEnd "other"; PTY clients (all Codex) are killed
+            # without SessionEnd. Both need readiness evidence for the saved launch batch.
+            shutdown_stop = (shutdown_end and stop == ('session', 'exit:other')) or stop == ('pty', 'killed')
+            shutdown_exit = shutdown_stop and batch_ready(db, name, shutdown_batch, session)
+            # The board pauses communication with `hcom stop`; the caller verified the pause record.
+            paused_stop = paused and stop == ('cli', 'external')
+            require(system_exit or shutdown_exit or paused_stop,
                     'HCOM intentional or ambiguous stop refused')
             row = data.get('snapshot')
             require(isinstance(row, dict), 'HCOM stopped snapshot unavailable')
-            row = dict(row, reaped=True)
+            row = dict(row, reaped=True, paused=paused_stop)
     require(row is not None, 'HCOM instance stopped or ownership unavailable')
     return dict(row)
+
+
+def paused_dir():
+    configured = os.environ.get('LAT_HCOM_PAUSED_DIR')
+    if configured:
+        return Path(configured)
+    return Path(os.environ.get('XDG_STATE_HOME') or str(Path.home() / '.local/state')) / 'lat/hcom-paused'
+
+
+def board_paused(record):
+    """True only for the board's own pause record of exactly this session, client, pane and HCOM name."""
+    path = paused_dir() / f"{record['session']}.json"
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        st = path.stat()
+        if st.st_uid != os.getuid() or st.st_mode & 0o022:
+            return False
+        pause = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    name = pause.get('hcom_name') if isinstance(pause, dict) else None
+    return (isinstance(name, str) and name.rsplit('-', 1)[-1] == record['hcom']['name']
+            and pause.get('session_id') == record['session'] and pause.get('client') == record['client']
+            and pause.get('pane') == record['pane'])
 
 
 def ancestor(client):
@@ -454,10 +495,13 @@ def resume(client, session):
         for name in ('CODEX_HOME', 'CLAUDE_CONFIG_DIR'):
             env.pop(name, None)
         env.update(record['client_env'])
+        plain = [client, '--resume', session] if client == 'claude' else [client, 'resume', session]
         if record['hcom']:
             saved = record['hcom']
-            row = hcom_row(saved['directory'], saved['name'], allow_reaped=True,
-                           shutdown_end=record.get('end_reason') == 'other', shutdown_batch=saved.get('batch'))
+            shutdown_end = record.get('end_reason') == 'other'
+            row = hcom_row(saved['directory'], saved['name'], allow_reaped=True, shutdown_end=shutdown_end,
+                           shutdown_batch=saved.get('batch'), session=session,
+                           paused=shutdown_end and board_paused(record))
             require(row['tool'] == client and row['session_id'] == session and row['created_at'] == saved['created_at']
                     and Path(row['directory']).resolve() == Path(record['cwd'])
                     and json.loads(row['launch_args']) == saved['launch_args'], 'HCOM ownership or launch changed')
@@ -466,13 +510,15 @@ def resume(client, session):
                 require(isinstance(row['pid'], int) and row['pid'] > 1, 'HCOM process ownership unknown')
                 require(identity(row['pid']) is None, 'HCOM process is still running or PID was reused')
             args = permission_args(client, mode, saved['launch_args'])
-            command = ['hcom', 'r', saved['name'], '--go', '--run-here', '--dir', record['cwd']] + args
-            env['HCOM_DIR'] = saved['directory']
+            # Still paused on the board: resume the plain client, leave HCOM and the pause record alone.
+            command = plain + args
+            if not row.get('paused'):
+                command = ['hcom', 'r', saved['name'], '--go', '--run-here', '--dir', record['cwd']] + args
+                env['HCOM_DIR'] = saved['directory']
         else:
-            args = permission_args(client, mode)
-            command = [client, '--resume', session] + args if client == 'claude' else [client, 'resume', session] + args
+            command = plain + permission_args(client, mode)
         # Keep the lock in this supervisor and its child throughout the client's lifetime.
-        if record['hcom']:
+        if command[0] == 'hcom':
             code = run_hcom(command, record, mode, env, lock.fileno())
         else:
             code = subprocess.run(command, cwd=record['cwd'], env=env, pass_fds=(lock.fileno(),)).returncode
