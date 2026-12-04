@@ -65,9 +65,8 @@ test('Gboard: chosen Zhuyin characters, a suggestion and a paste each go once, a
 		// What was sent is not unsent: it must not come back when 直打 ends.
 		expect(input.unsent).toBe('');
 	}
-	insert('測試 paste\n123', 'insertFromPaste');
-	// A pasted newline is part of the text: no Enter is sent for it.
-	expect(typed()).toEqual([{ text: '今' }, { text: '天' }, { text: 'row ' }, { text: '測試 paste\n123' }]);
+	insert('測試 paste 123', 'insertFromPaste');
+	expect(typed()).toEqual([{ text: '今' }, { text: '天' }, { text: 'row ' }, { text: '測試 paste 123' }]);
 });
 
 test('text, Enter and held Backspace typed fast keep their order, each once and for its agent', () => {
@@ -150,7 +149,6 @@ test("a paste from the keyboard's own clipboard, put in as typing, goes at once 
 		// Recorded: Gboard 14.2's clipboard chip.
 		['', '貼上 paste 123', '貼上 paste 123'],
 		['', 'hello there', 'hello there'],
-		['', 'line one\nline two', 'line one\nline two'],
 		['', 'x2', 'x2'],
 		// Chinese chosen several characters at once, as Zhuyin's phrases come.
 		['', '你好', '你好'],
@@ -159,7 +157,6 @@ test("a paste from the keyboard's own clipboard, put in as typing, goes at once 
 		const { box, letters, insert, typed } = harness();
 		letters(held);
 		insert(paste);
-		// A pasted newline is text, never an Enter.
 		expect(typed()).toEqual([{ text: sent }]);
 		expect(box.value).toBe('');
 	}
@@ -182,6 +179,101 @@ test("one word put in at once waits, with an apostrophe, a hyphen or a combining
 	expect(box.value).toBe('hello world again');
 	insert(' ');
 	expect(typed()).toEqual([{ text: 'hello world again ' }]);
+});
+
+test("a paste from the keyboard's clipboard of several lines, as Chrome hands it over piece by piece", () => {
+	// Recorded (qa-emu/d1-A2-E3-r1.events.jsonl, Gboard's chip with Chrome 124): one `beforeinput` with the whole text
+	// while the box is still as it was, then one `input` for each line and a `null` one for each line break, all three
+	// after the box already holds the whole text. Only 'a\nb' was recorded; the lines below follow the same shape.
+	const chip = (held: string, text: string) => {
+		const { box, letters, feed, enter, typed } = harness();
+		letters(held);
+		feed({ type: 'beforeinput', inputType: 'insertText', data: text });
+		box.value += text;
+		const lines = text.split('\n');
+		lines.forEach((line, at) => {
+			if (at) feed({ type: 'input', inputType: 'insertText', data: null });
+			feed({ type: 'input', inputType: 'insertText', data: line });
+		});
+		return { box, enter, typed };
+	};
+	// Each line break would be an Enter in the terminal: the whole text stays in the box, in sight, with the word
+	// held before it, until the user presses Enter; then it goes once, as it is, and one Enter after it.
+	for (const [held, text] of [
+		['', 'a\nb'],
+		['', 'git status\nls -la'],
+		['', 'echo one two\necho three four\necho five'],
+		['', 'ls\ngit status'],
+		['', 'git status\n'],
+		['ab', 'cd ef\ngh']
+	]) {
+		const { box, typed, enter } = chip(held, text);
+		expect(typed()).toEqual([]);
+		expect(box.value).toBe(held + text);
+		enter();
+		expect(typed()).toEqual([{ text: held + text }, { key: 'enter' }]);
+		expect(box.value).toBe('');
+	}
+});
+
+test('a system paste with a line break stays in the box until Enter; one without goes at once', () => {
+	const { box, insert, enter, typed } = harness();
+	insert('one line', 'insertFromPaste');
+	expect(typed()).toEqual([{ text: 'one line' }]);
+	insert('git status\nls -la', 'insertFromPaste');
+	expect(typed()).toEqual([{ text: 'one line' }]);
+	expect(box.value).toBe('git status\nls -la');
+	enter();
+	expect(typed()).toEqual([{ text: 'one line' }, { text: 'git status\nls -la' }, { key: 'enter' }]);
+	expect(box.value).toBe('');
+});
+
+test('text with a pasted line break goes with nothing but Enter: not a space, a word, Chinese, a panel key or a chosen character', () => {
+	const { box, input, feed, insert, enter, typed } = harness();
+	insert('a\nb', 'insertFromPaste');
+	insert(' ');
+	insert('next ');
+	insert('好');
+	expect(input.finish().operations).toEqual([]);
+	feed({ type: 'compositionstart' });
+	box.value += 'ㄋ';
+	feed({ type: 'input', inputType: 'insertCompositionText', data: 'ㄋ', isComposing: true });
+	box.value = box.value.slice(0, -1) + '你';
+	feed({ type: 'compositionend', data: '你' });
+	expect(typed()).toEqual([]);
+	expect(box.value).toBe('a\nb next 好你');
+	enter();
+	expect(typed()).toEqual([{ text: 'a\nb next 好你' }, { key: 'enter' }]);
+});
+
+test('an Enter that ends a composition choosing nothing leaves the paste as it was, without that newline', () => {
+	const { box, feed, insert, enter, typed } = harness();
+	insert('a\nb', 'insertFromPaste');
+	feed({ type: 'compositionstart' });
+	box.value = 'a\nbㄋ';
+	feed({ type: 'input', inputType: 'insertCompositionText', data: 'ㄋ', isComposing: true });
+	box.value = 'a\nb\n';
+	feed({ type: 'input', inputType: 'insertLineBreak', data: null, isComposing: true });
+	feed({ type: 'compositionend', data: '' });
+	expect(typed()).toEqual([]);
+	expect(box.value).toBe('a\nb');
+	enter();
+	expect(typed()).toEqual([{ text: 'a\nb' }, { key: 'enter' }]);
+});
+
+test('an Enter that chooses characters takes out only its own newline, not one pasted before', () => {
+	const { box, feed, insert, enter, typed } = harness();
+	insert('a\nb', 'insertFromPaste');
+	feed({ type: 'compositionstart' });
+	box.value = 'a\nbㄋ';
+	feed({ type: 'input', inputType: 'insertCompositionText', data: 'ㄋ', isComposing: true });
+	box.value = 'a\nb你\n';
+	feed({ type: 'input', inputType: 'insertLineBreak', data: null, isComposing: true });
+	feed({ type: 'compositionend', data: '你' });
+	expect(typed()).toEqual([]);
+	expect(box.value).toBe('a\nb你');
+	enter();
+	expect(typed()).toEqual([{ text: 'a\nb你' }, { key: 'enter' }]);
 });
 
 test('Enter typed before another newline the box holds takes out its own: the one before it in the box', () => {

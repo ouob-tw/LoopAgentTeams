@@ -45,6 +45,15 @@ const isNewline = (event: BoxEvent) => /^insert(?:LineBreak|Paragraph)$/.test(ev
 const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/g;
 
 /** The text as inputs the server takes, never cutting a character in two. */
+/** `after` without the newlines that are not in `before`: those a composition put in, between what both share. */
+function withoutTyped(before: string, after: string): string {
+	let start = 0;
+	while (start < before.length && start < after.length && before[start] === after[start]) start++;
+	let end = 0;
+	while (end < before.length - start && end < after.length - start && before.at(-1 - end) === after.at(-1 - end)) end++;
+	return after.slice(0, start) + after.slice(start, after.length - end).replaceAll('\n', '') + after.slice(after.length - end);
+}
+
 function textInputs(text: string): KeyInput[] {
 	const inputs: KeyInput[] = [];
 	let rest = text.replace(CONTROL, '');
@@ -186,12 +195,15 @@ export class DirectInput {
 			}
 			case 'compositionend': {
 				this.#composing = false;
-				if (this.#newline) this.#value = this.#value.replaceAll('\n', '');
+				// The newline of an Enter that chose the characters is no line break; one pasted before stays.
+				if (this.#newline) this.#value = withoutTyped(this.#atStart ?? '', this.#value);
 				this.#newline = false;
 				const atStart = this.#atStart;
 				this.#atStart = null;
 				// Nothing was chosen: the word before it is no more finished than it was, also when it ended interrupted.
-				if (!this.#paused && this.#value === atStart) return this.#nothing();
+				// What stays in the box must be shown without that newline.
+				const kept: Step = { operations: [], box: this.#value === event.value ? null : this.#value };
+				if (!this.#paused && this.#value === atStart) return kept;
 				if (this.#paused || (event.interrupted && this.#value)) {
 					const pause: Operation[] = this.#paused ? [] : [{ kind: 'pause', agent: this.agent }];
 					this.#paused = true;
@@ -199,7 +211,8 @@ export class DirectInput {
 					this.#returned = '';
 					return { operations: pause, box: this.#value };
 				}
-				return this.#take(false);
+				const step = this.#take(false);
+				return step.box === null && !step.operations.length ? kept : step;
 			}
 		}
 	}
@@ -238,10 +251,12 @@ export class DirectInput {
 
 	/** Send the box's text and empty it; only a newline that was typed is an Enter, not one pasted. A typed one
 	 *  sends the text without it, then the Enter, wherever the cursor was: the terminal takes the line. `before` is
-	 *  the box before that newline went in, which tells where it is. */
+	 *  the box before that newline went in, which tells where it is. Text with a pasted line break goes only with
+	 *  an Enter: the terminal takes each line break as one, so it stays in the box, in sight, until then. */
 	#take(newline: boolean, before = ''): Step {
 		const text = this.#value;
 		if (!text) return this.#nothing();
+		if (!newline && text.includes('\n')) return this.#nothing();
 		this.#value = '';
 		if (!newline) return this.#type(textInputs(text), '');
 		let at = 0;
