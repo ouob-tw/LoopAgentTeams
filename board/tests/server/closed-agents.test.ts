@@ -6,7 +6,8 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CLOSED_KEEP_MS, type ClosedAgent } from '../../src/lib/board/closed-agents.ts';
+import { CLOSED_KEEP_MS, closedGroups, stoppedText, type ClosedAgent } from '../../src/lib/board/closed-agents.ts';
+import { noticeTime } from '../../src/lib/board/format.ts';
 import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
 import { CLOSED_GONE_REASON, CLOSED_LISTED_REASON } from '../../src/lib/server/closed-agents.ts';
 import { answerHerdrList, DAY, startFixture, until, type Fixture } from '../harness.ts';
@@ -98,7 +99,8 @@ beforeAll(async () => {
 		})
 	);
 	await new Promise<void>((resolve) => socket.listen(socketPath, resolve));
-	fixture = await startFixture({ env: { HERDR_SOCKET_PATH: socketPath, LAT_BOARD_LAUNCH_WAIT_SECONDS: '5' } });
+	// A host set to UTC: what the board shows must not follow it.
+	fixture = await startFixture({ env: { TZ: 'UTC', HERDR_SOCKET_PATH: socketPath, LAT_BOARD_LAUNCH_WAIT_SECONDS: '5' } });
 	cookie = await fixture.login();
 }, 30_000);
 afterAll(async () => {
@@ -146,7 +148,20 @@ test('one closed in its Herdr pane is listed with what the board saw of it and i
 		}
 	]);
 	expect(snapshot.closed.error).toBeNull();
-	expect(typeof snapshot.closed.timeZone).toBe('string');
+	expect(snapshot.closed.timeZone).toBe('Asia/Taipei');
+});
+
+test("on a UTC host the days and times still follow Taiwan's date", async () => {
+	record('s-night');
+	await seeThenGone('s-night');
+	// 01:30 on the 20th in Taipei, still the 19th in UTC.
+	stopEvent('s-night', 'pty', { ts: '2026-10-19T17:30:00' });
+	const now = Date.parse('2026-10-20T06:00:00Z');
+	fixture.setClock(now);
+	const { agents, timeZone } = (await fixture.refresh(cookie)).closed;
+	expect(closedGroups(agents, now, timeZone).map((group) => group.label)).toEqual(['今天']);
+	expect(stoppedText(agents[0].stoppedAt, now, timeZone)).toBe('01:30');
+	expect(noticeTime(agents[0].stoppedAt, now, timeZone)).toBe('01:30:00');
 });
 
 test('closed by the board, hcom kill, Herdr, the client or its process: listed, newest first', async () => {

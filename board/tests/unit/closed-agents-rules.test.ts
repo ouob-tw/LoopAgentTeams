@@ -1,7 +1,7 @@
 // The 已關閉 section's rules without a browser or a server: which seen agents are closed, how long
 // a record is kept, and how rows are grouped by the host's calendar days.
 import { expect, test } from 'bun:test';
-import { CLOSED_KEEP_MS, closedGroups, stoppedText, type ClosedAgent } from '../../src/lib/board/closed-agents.ts';
+import { EMPTY_CLOSED, CLOSED_KEEP_MS, closedGroups, stoppedText, type ClosedAgent } from '../../src/lib/board/closed-agents.ts';
 import { closedCandidates, kept, type Present, type SeenAgent } from '../../src/lib/server/closed-agents.ts';
 import type { HcomStop } from '../../src/lib/server/hcom.ts';
 
@@ -119,6 +119,10 @@ test('grouped into today, yesterday and the rest by calendar day, newest first, 
 	expect(grouped([row('two-days', '2026-10-18T23:59:59Z')], '2026-10-20T12:00:00Z', 'UTC')).toEqual([['近 7 天', ['two-days']]]);
 });
 
+test("before the first snapshot, the days are Taiwan's too", () => {
+	expect(EMPTY_CLOSED.timeZone).toBe('Asia/Taipei');
+});
+
 test('just past midnight, what stopped just before it is yesterday', () => {
 	const rows = [row('before', '2026-10-19T23:59:00Z'), row('after', '2026-10-20T00:00:30Z')];
 	expect(grouped(rows, '2026-10-20T00:01:00Z', 'UTC')).toEqual([
@@ -127,7 +131,7 @@ test('just past midnight, what stopped just before it is yesterday', () => {
 	]);
 });
 
-test("the host's time zone draws the days, not UTC", () => {
+test("the given time zone draws the days, not UTC", () => {
 	// 17:30 UTC on the 19th is already 01:30 on the 20th in Taipei (UTC+8), and still the 19th in
 	// New York; noon UTC on the 20th is the 20th in both.
 	const rows = [row('late', '2026-10-19T17:30:00Z'), row('early', '2026-10-19T15:00:00Z')];

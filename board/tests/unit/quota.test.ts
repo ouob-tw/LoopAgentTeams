@@ -555,6 +555,17 @@ test('the tab: the account in use first, its reading the group\'s, the threshold
 	expect(planView(null, NOW)).toBeNull();
 });
 
+test("a reset time is on Taiwan's clock, today judged by Taiwan's date, whatever the zone here", () => {
+	const at = (iso: string) => Date.parse(iso);
+	// Same day in both: 09:31 UTC is 17:31 in Taipei.
+	expect(resetText(at('2026-12-03T09:31:00Z'), at('2026-12-03T06:00:00Z'))).toBe('17:31 重置');
+	expect(resetText(at('2026-12-07T06:31:00Z'), at('2026-12-03T06:00:00Z'))).toBe('12/7 14:31 重置');
+	// The same day in UTC (the 2nd), another in Taiwan: now the 2nd at 23:50, the reset on the 3rd.
+	expect(resetText(at('2026-12-02T16:10:00Z'), at('2026-12-02T15:50:00Z'))).toBe('12/3 00:10 重置');
+	// Another day in UTC (now the 2nd, reset the 3rd), the same day in Taiwan.
+	expect(resetText(at('2026-12-03T01:00:00Z'), at('2026-12-02T17:00:00Z'))).toBe('09:00 重置');
+});
+
 test('the poller reads both sources, keeps one failing from the other, and tells only of changes', async () => {
 	let codex: QuotaGroup = { ok: true, accounts: [] };
 	const seen: QuotaSnapshot[] = [];
