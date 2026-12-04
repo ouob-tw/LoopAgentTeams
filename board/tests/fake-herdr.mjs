@@ -37,6 +37,8 @@
 // `onClose: { <pane>: [agent, ...] }` lists these agents once that pane is closed, as when someone
 // resumes a session by hand at that moment.
 // `slowMs: { <command>: ms }` makes a command wait that long before it answers.
+// `fail: { <command>: { signal } }` has the command killed by that signal instead; an input over the
+// socket (`pane send-text`, `pane send-keys`, logged as the command's call) then gets no answer.
 // Every call is also logged, as `['herdr', ...args]` in the order they come, with the fake hcom's,
 // to <dir>/external-calls.jsonl.
 // `failSeries: { <command>: [...] }` gives that command's next calls in turn: an entry `{ exit, stderr }`
@@ -83,9 +85,13 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 	if (plan.slowMs?.[command]) await new Promise((resolve) => setTimeout(resolve, plan.slowMs[command]));
 	if (plan.raw?.[command] !== undefined) {
 		stdout += plan.raw[command];
+	} else if (failure?.signal && transport === 'cli') {
+		// Killed from outside without a word. Never over the socket, which the test process itself answers.
+		process.kill(process.pid, failure.signal);
+		await new Promise((resolve) => setTimeout(resolve, 10_000));
 	} else if (failure) {
 		stderr += failure.stderr ?? '';
-		code = failure.exit ?? 1;
+		code = failure.exit ?? (failure.signal ? 137 : 1);
 	} else if (command === 'pane list') {
 		stdout += JSON.stringify({ id: 'cli:pane:list', result: { panes: plan.panes ?? [] } });
 	} else if (command === 'workspace list') {

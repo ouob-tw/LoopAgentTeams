@@ -16,6 +16,24 @@ function variants(value: string): string[] {
 	return [value, value.trim(), normalised, normalised.trim(), JSON.stringify(value).slice(1, -1), ...lines];
 }
 
+/** What a key request types (`keys[].text`): each piece, and pieces next to each other as the one
+ *  text they type. Too short a text would take out parts of other words, so it stays. */
+function typedTexts(keys: unknown): string[] {
+	if (!Array.isArray(keys)) return [];
+	const found: string[] = [];
+	let run = '';
+	for (const key of [...keys, null]) {
+		if (typeof key?.text === 'string') {
+			found.push(key.text);
+			run += key.text;
+		} else {
+			found.push(run);
+			run = '';
+		}
+	}
+	return found.filter((text) => text.trim().length >= MIN_LINE);
+}
+
 /** The texts to take out for one request: its body's user text (any content type) and its token. */
 export function secretsOf(body: string | null, token: string | undefined): string[] {
 	let parsed: Record<string, unknown> | null = null;
@@ -27,6 +45,7 @@ export function secretsOf(body: string | null, token: string | undefined): strin
 	const values = CONTENT_FIELDS.map((field) => (parsed && typeof parsed === 'object' ? parsed[field] : undefined)).filter(
 		(value): value is string => typeof value === 'string'
 	);
+	values.push(...typedTexts(parsed && typeof parsed === 'object' ? parsed.keys : undefined));
 	if (token) values.push(token);
 	const found = new Set(values.flatMap(variants).filter((value) => value.trim()));
 	// Longest first, so a value inside a longer one does not leave the rest of it behind.

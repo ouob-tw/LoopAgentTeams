@@ -12,7 +12,9 @@ import { join } from 'node:path';
 import type { AgentAction } from '../../src/lib/board/agent-actions.ts';
 import type { KeysResponse, ScreenUpdate } from '../../src/lib/board/screen.ts';
 import { jsonLines, sleep, startFixture, until, type Fixture } from '../harness.ts';
+import { standIns } from '../stand-ins.ts';
 
+const programs = standIns();
 let fixture: Fixture;
 let cookie: string;
 
@@ -23,11 +25,14 @@ const ESC = '\x1b';
 const KEY = ['gh', 'p_', '0123456789abcdefABCDEF0123456789abcd'].join('');
 
 beforeAll(async () => {
-	fixture = await startFixture({ env: { HERDR_PANE_ID: OWN, LAT_BOARD_HERDR_TIMEOUT_SECONDS: '1' } });
+	fixture = await startFixture({ env: { HERDR_PANE_ID: OWN, LAT_BOARD_HERDR_TIMEOUT_SECONDS: '1', ...programs.env } });
 	cookie = await fixture.login();
 });
 afterAll(async () => {
 	await fixture.cleanup();
+	const called = programs.calls();
+	programs.remove();
+	expect(called).toEqual([]);
 });
 beforeEach(async () => {
 	for (const file of ['herdr-calls.jsonl', 'herdr-list-calls.jsonl', 'herdr-socket-calls.jsonl']) rmSync(join(fixture.dir, file), { force: true });
@@ -182,7 +187,9 @@ test('the first key that fails stops the rest; nothing is sent again', async () 
 	expect(failed.status).toBe(502);
 	expect(failed.body.ok).toBe(false);
 	expect(failed.body.results).toEqual(['sent', 'failed', 'skipped', 'skipped']);
-	expect(failed.body.reason).toContain('pane is gone');
+	// The board's own words for Herdr's error code, not Herdr's message.
+	expect(failed.body.reason).toContain('Herdr 不認得這個按鍵');
+	expect(failed.body.reason).not.toContain('pane is gone');
 	expect(failed.body.reason).toContain('後面 2 個沒有送');
 	expect(herdrCalls()).toEqual([
 		['pane', 'send-keys', PANE, 'down'],
@@ -204,6 +211,108 @@ test('a key Herdr does not answer in time may have arrived: reported as uncertai
 		['pane', 'send-text', PANE, '3']
 	]);
 });
+
+test('a request that asks for it starts no further input once typing has taken that long; the rest was never tried', async () => {
+	setHerdr({ slowMs: { 'pane send-text': 300 } });
+	const texts = ['a', 'b', 'c', 'd'].map((text) => ({ text }));
+	const stopped = await keys({ session: 's-plain', keys: texts, recovery: 'stop', stopAfterMs: 500 });
+	expect(stopped.body.results).toEqual(['sent', 'sent', 'skipped', 'skipped']);
+	expect(stopped.body.ok).toBe(false);
+	expect(stopped.body.reason).toContain('後面 2 個沒有送');
+	expect(stopped.body.typingMs).toBeGreaterThanOrEqual(550);
+	expect(stopped.body.typingMs).toBeLessThan(3_000);
+	await sleep(700);
+	expect(herdrCalls().map((call) => call[3])).toEqual(['a', 'b']);
+});
+
+test('a request that does not ask is typed in whole, however long it takes, and says how long that was', async () => {
+	setHerdr({ slowMs: { 'pane send-text': 300 } });
+	const whole = await keys({ session: 's-plain', keys: ['a', 'b', 'c', 'd'].map((text) => ({ text })), recovery: 'whole' });
+	expect(whole.body.results).toEqual(['sent', 'sent', 'sent', 'sent']);
+	expect(whole.body.typingMs).toBeGreaterThanOrEqual(1_150);
+	expect(herdrCalls()).toHaveLength(4);
+});
+
+test('the time asked for is a whole number of milliseconds, and one second at most', async () => {
+	for (const stopAfterMs of [0, -1, 1.5, '500', null, {}]) {
+		const refused = await keys({ session: 's-plain', keys: [{ text: 'a' }], recovery: 'odd', stopAfterMs });
+		expect({ stopAfterMs, status: refused.status, body: refused.body }).toMatchObject({ stopAfterMs, status: 400, body: { error: 'invalid_keys' } });
+	}
+	expect(herdrCalls()).toEqual([]);
+	setHerdr({ slowMs: { 'pane send-text': 600 } });
+	const limited = await keys({ session: 's-plain', keys: ['a', 'b', 'c'].map((text) => ({ text })), recovery: 'limited', stopAfterMs: 60_000 });
+	expect(limited.body.results).toEqual(['sent', 'sent', 'skipped']);
+});
+
+test('the server has no clock to ask for, and tells none', async () => {
+	expect((await fixture.fetch('/api/server-clock', { cookie })).status).toBe(404);
+	const typed = await keys({ session: 's-plain', keys: [{ text: 'a' }], recovery: 'typed', stopAfterMs: 500 });
+	expect(typed.body).toMatchObject({ ok: true, results: ['sent'] });
+	expect('clock' in typed.body).toBe(false);
+});
+
+test('nothing is refused for its time: what a page from before still says of it is not looked at', async () => {
+	for (const limits of [{ clock: 'another-start', until: [-1, 0] }, { clock: 'x', until: [] }, null, 5]) {
+		const typed = await keys({ session: 's-plain', keys: [{ text: 'a' }, { key: 'backspace' }], recovery: 'late', stopAfterMs: 500, limits });
+		expect({ limits, status: typed.status, results: typed.body.results }).toEqual({ limits, status: 200, results: ['sent', 'sent'] });
+	}
+	expect(herdrCalls()).toHaveLength(8);
+	// Behind another request for longer than any time it used to have.
+	setHerdr({ slowMs: { 'pane send-text': 600 } });
+	const first = keys({ session: 's-plain', keys: [{ text: 'b' }, { text: 'c' }], recovery: 'turn-1' });
+	await sleep(100);
+	const second = await keys({ session: 's-plain', keys: [{ key: 'backspace' }], recovery: 'turn-2', stopAfterMs: 500 });
+	expect((await first).body.results).toEqual(['sent', 'sent']);
+	expect(second.body.results).toEqual(['sent']);
+});
+
+for (const [name, failure, result] of [
+	['exits without a word', { exit: 1, stderr: '' }, 'uncertain'],
+	// Over the socket its answer is what is lost, so the text may have been typed.
+	['is killed', { signal: 'SIGKILL' }, 'uncertain']
+] as const) {
+	test(`typed text is in no answer, log or record when its Herdr command ${name}`, async () => {
+		const secret = 'made-up-secret-792';
+		setHerdr({ fail: { 'pane send-text': failure, 'agent prompt': failure } });
+		const before = fixture.serverOutput().length;
+		const failed = await keys({ session: 's-plain', keys: [{ text: secret }], recovery: 'secret' });
+		expect(failed.status).toBe(502);
+		expect(failed.body.results).toEqual([result]);
+		// Text sent from the agent's page goes through Herdr too; its own record keeps it, its reason must not.
+		const sent = await fixture.fetch('/api/agents/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: 's-plain', text: `${secret}-sent` }), cookie });
+		expect(sent.status).toBe(502);
+		const reason = String((await sent.json()).reason);
+		expect(reason).toBeTruthy();
+		expect(reason).not.toContain(secret);
+		expect(herdrCalls().some((call) => call[3] === secret)).toBe(true);
+		expect(JSON.stringify(failed.body)).not.toContain(secret);
+		const records = jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl'));
+		expect(records.filter((entry) => entry.action === 'keys')).toHaveLength(1);
+		for (const entry of records) expect(JSON.stringify({ ...entry, text: null })).not.toContain(secret);
+		await until(() => fixture.serverOutput().slice(before).split('"http_error"').length > 2, 5_000, 'both error lines');
+		expect(fixture.serverOutput().slice(before)).not.toContain(secret);
+	});
+}
+
+for (const [name, stderr, result] of [
+	['in its message', (said: string) => JSON.stringify({ error: { code: 'invalid_request', message: said } }), 'failed'],
+	['in an error code', (said: string) => JSON.stringify({ error: { code: said, message: 'no' } }), 'uncertain'],
+	['in words of its own', (said: string) => said, 'uncertain']
+] as const) {
+	test(`typed text that Herdr repeats ${name} is in no answer, log or record`, async () => {
+		const secret = 'made-up-echo-792';
+		setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: stderr(`cannot type ${secret}`) } } });
+		const before = fixture.serverOutput().length;
+		const failed = await keys({ session: 's-plain', keys: [{ text: secret }], recovery: 'echo' });
+		expect(failed.status).toBe(502);
+		expect(failed.body.results).toEqual([result]);
+		expect(herdrCalls().at(-1)).toEqual(['pane', 'send-text', PANE, secret]);
+		expect(JSON.stringify(failed.body)).not.toContain(secret);
+		expect(JSON.stringify(jsonLines(join(fixture.dir, 'board-state', 'sent-log.jsonl')))).not.toContain(secret);
+		await until(() => fixture.serverOutput().slice(before).includes('"http_error"'), 5_000, 'the error line');
+		expect(fixture.serverOutput().slice(before)).not.toContain(secret);
+	});
+}
 
 test("the board's own pane takes no keys", async () => {
 	const refused = await keys({ session: 's-board', keys: [{ key: 'enter' }], recovery: 'r4' });
@@ -384,7 +493,7 @@ test('a key request may carry up to 200 inputs, text up to 10000 characters and 
 	expect(most.status).toBe(502);
 	expect(most.body.results).toHaveLength(200);
 	const longest = await keys({ session: 's-plain', keys: [{ text: 'y'.repeat(10_000) }], recovery: 'bound-text' });
-	expect(longest.body.results).toEqual(['failed']);
+	expect(longest.body.results).toEqual(['uncertain']);
 	expect(herdrCalls().map((call) => [call[1], call[3].length])).toEqual([
 		['send-text', 1],
 		['send-text', 10_000]

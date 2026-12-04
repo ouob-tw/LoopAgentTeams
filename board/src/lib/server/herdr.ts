@@ -1,6 +1,7 @@
 // Which Herdr workspace a controller's new tab opens in. Only where Herdr's panes are matters,
 // never the agent state Herdr shows for them. The Herdr 分頁 is the exception: it lists every
 // agent Herdr detects, and shows Herdr's state for those hcom does not reach (ADR 0003).
+import { randomUUID } from 'node:crypto';
 import { createConnection } from 'node:net';
 import { basename } from 'node:path';
 import type { WorkspaceContents } from '../board/agent-actions.ts';
@@ -9,6 +10,7 @@ import type { KeyInput } from '../board/screen.ts';
 import type { HerdrWorkspace } from '../board/types.ts';
 import type { BoardConfig } from './config.ts';
 import { parseJsonOutput, runCommand } from './external.ts';
+import { log } from './log.ts';
 
 export type WorkspaceChoice =
 	| { ok: true; id: string; label: string; created: boolean }
@@ -419,10 +421,73 @@ export function readUnwrapped(config: BoardConfig, pane: string, lines: number):
 	return paneRead(config, pane, { source: 'recent_unwrapped', format: 'text', lines });
 }
 
-/** Type one key press or piece of text into the pane: a named key through `pane send-keys`, text
- *  through `pane send-text` as it is (a terminal escape sequence too). */
-export function sendPaneInput(config: BoardConfig, pane: string, input: KeyInput): Promise<HerdrAct> {
-	return herdrAct(config, 'key' in input ? ['pane', 'send-keys', pane, input.key] : ['pane', 'send-text', pane, input.text]);
+/** How one input fared; `unsure` when it may have been typed. `reason` is always the board's own
+ *  words: what was typed may be a password, and a program's words could repeat it. */
+export type PaneInputAct = { ok: true } | { ok: false; unsure: boolean; reason: string };
+
+const REFUSED = new Map([
+	['pane_not_found', '找不到這個窗格'],
+	['invalid_key', 'Herdr 不認得這個按鍵'],
+	['invalid_request', 'Herdr 看不懂這個請求']
+]);
+
+/**
+ * Type one key press or piece of text into the pane over Herdr's socket, text as it is (a terminal
+ * escape sequence too): as a command's argument, other processes on the host could read it. Herdr
+ * 0.9.5's `pane send-text` and `pane send-keys` type the same bytes. Sent once, never again. Only
+ * Herdr's answer to this very request says whether it was typed; without one, or with an error
+ * that is none of `REFUSED`, it may have been.
+ */
+export function sendPaneInput(config: BoardConfig, pane: string, input: KeyInput): Promise<PaneInputAct> {
+	// As a command, which cannot carry one.
+	if ('text' in input && input.text.includes('\0')) return Promise.resolve({ ok: false, unsure: false, reason: '文字含有 NUL 字元' });
+	const id = randomUUID();
+	// Half a surrogate pair becomes U+FFFD, as in a command's argument.
+	const request = 'key' in input ? { id, method: 'pane.send_keys', params: { pane_id: pane, keys: [input.key] } } : { id, method: 'pane.send_text', params: { pane_id: pane, text: input.text.toWellFormed() } };
+	return new Promise((resolve) => {
+		const socket = createConnection(config.herdrSocket);
+		let connected = false;
+		let answer = '';
+		const finish = (act: PaneInputAct) => {
+			clearTimeout(timer);
+			socket.destroy();
+			resolve(act);
+		};
+		const lost = () => finish(connected ? { ok: false, unsure: true, reason: '沒有收到完整回應' } : { ok: false, unsure: false, reason: '連不到 Herdr' });
+		const timer = setTimeout(() => finish({ ok: false, unsure: true, reason: '逾時沒有回應' }), config.herdrTimeoutMs);
+		socket.setEncoding('utf8');
+		socket.on('error', lost);
+		socket.on('close', lost);
+		socket.on('connect', () => {
+			connected = true;
+			socket.write(JSON.stringify(request) + '\n');
+		});
+		// One JSON object per line; a line for another request says nothing about this one.
+		socket.on('data', (chunk) => {
+			answer += chunk;
+			let end: number;
+			while ((end = answer.indexOf('\n')) >= 0) {
+				const line = answer.slice(0, end);
+				answer = answer.slice(end + 1);
+				let body;
+				try {
+					body = JSON.parse(line);
+				} catch {
+					return lost();
+				}
+				if (body?.id !== id) continue;
+				if (body.error) {
+					const { code } = body.error;
+					const reason = REFUSED.get(code);
+					if (reason) return finish({ ok: false, unsure: false, reason });
+					// Not the code: it may be what was typed, or a piece of it from an earlier request.
+					log('WARNING', 'board.herdr', 'pane_input_unknown_error');
+					return finish({ ok: false, unsure: true, reason: '回了不認得的錯誤' });
+				}
+				return body.result ? finish({ ok: true }) : lost();
+			}
+		});
+	});
 }
 
 /** Scrolls the pane to its bottom over Herdr's socket, so no key reaches what runs in it (Herdr

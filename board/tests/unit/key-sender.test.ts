@@ -2,7 +2,7 @@
 // a failure nothing sent until the 恢復畫面 for that request, whichever of it and the answer comes first.
 import { expect, test } from 'bun:test';
 import { KeySender, type KeysAnswer } from '../../src/lib/board/key-sender.ts';
-import type { KeyInput, ScreenUpdate } from '../../src/lib/board/screen.ts';
+import { MAX_INPUTS, type KeyInput, type ScreenUpdate } from '../../src/lib/board/screen.ts';
 
 const screen = (recovered: string[] = [], text = 'same'): ScreenUpdate => ({ ok: true, text, recovered });
 
@@ -189,4 +189,142 @@ test('a request that throws is treated as unanswered and does not leave sending 
 	expect(asked).toEqual(['r1']);
 	sender.screen({ ok: true, text: 'x', recovered: ['r1'] });
 	expect(sender.waiting).toBe(false);
+});
+
+/** A sender whose second request, of four texts with one more queued behind it, gets this answer. */
+async function unsentAfter(answer: KeysAnswer): Promise<KeyInput[]> {
+	const posts: ((value: KeysAnswer) => void)[] = [];
+	let unsent: KeyInput[] = [];
+	const sender = new KeySender({
+		post: () => new Promise((resolve) => posts.push(resolve)),
+		askRecovery: async () => true,
+		failed: (_reason, inputs) => (unsent = inputs),
+		changed: () => {},
+		newId: () => `r${posts.length}`
+	});
+	sender.press({ key: 'esc' });
+	for (const text of ['a', 'b', 'c', 'd']) sender.press({ text });
+	posts[0]({ kind: 'answered', ok: true, reason: null });
+	await tick();
+	sender.press({ text: 'queued' });
+	posts[1](answer);
+	await tick();
+	expect(posts).toHaveLength(2);
+	return unsent;
+}
+
+test('a failure hands back what is proven not typed and the queue behind it, in order, and sends none of it again', async () => {
+	expect(await unsentAfter({ kind: 'answered', ok: false, reason: '逾時', notTyped: [{ text: 'c' }, { text: 'd' }] })).toEqual([{ text: 'c' }, { text: 'd' }, { text: 'queued' }]);
+	expect(await unsentAfter({ kind: 'network', notTyped: [{ text: 'a' }] })).toEqual([{ text: 'a' }, { text: 'queued' }]);
+	// Nothing proven: the whole request may have arrived, and only the queue behind it did not.
+	expect(await unsentAfter({ kind: 'answered', ok: false, reason: '失敗' })).toEqual([{ text: 'queued' }]);
+	expect(await unsentAfter({ kind: 'network' })).toEqual([{ text: 'queued' }]);
+});
+
+test('a queue of as many as the server takes still goes in one request', async () => {
+	const { sender, posts } = harness();
+	sender.press({ text: 'first' });
+	const held: KeyInput[] = Array.from({ length: MAX_INPUTS }, () => ({ key: 'down' }));
+	for (const input of held) sender.press(input);
+	posts[0].answer({ kind: 'answered', ok: true, reason: null });
+	await tick();
+	expect(posts).toHaveLength(2);
+	expect(posts[1].inputs).toEqual(held);
+});
+
+test('a long queue goes in requests no larger than the server takes, in order', async () => {
+	const { sender, posts } = harness();
+	sender.press({ text: 'first' });
+	for (let press = 0; press <= MAX_INPUTS; press++) sender.press({ key: 'backspace' });
+	posts[0].answer({ kind: 'answered', ok: true, reason: null });
+	await tick();
+	expect(posts[1].inputs).toHaveLength(MAX_INPUTS);
+	posts[1].answer({ kind: 'answered', ok: true, reason: null });
+	await tick();
+	expect(posts[2].inputs).toEqual([{ key: 'backspace' }]);
+});
+
+test('the whole queue is taken back, in order; what a request carries goes', async () => {
+	const { sender, posts } = harness();
+	const typed: KeyInput[] = [{ text: 'a' }, { key: 'enter' }];
+	for (const input of [{ key: 'esc' }, { key: 'up' }, typed[0], { key: 'down' }, typed[1]]) sender.press(input);
+	expect(sender.withdraw()).toEqual([{ key: 'up' }, { text: 'a' }, { key: 'down' }, { key: 'enter' }]);
+	expect(sender.withdraw()).toEqual([]);
+	posts[0].answer({ kind: 'answered', ok: true, reason: null });
+	await tick();
+	expect(posts.map((post) => post.inputs)).toEqual([[{ key: 'esc' }]]);
+});
+
+test('what is taken back just before a request is not in it; the limit is told how the last one went', async () => {
+	const posts: KeyInput[][] = [];
+	const trips: (number | undefined)[] = [];
+	let answer = () => {};
+	let late = false;
+	const sender: KeySender = new KeySender({
+		post: (inputs) => new Promise((resolve) => (posts.push(inputs), (answer = () => resolve({ kind: 'answered', ok: true, reason: null })))),
+		askRecovery: async () => true,
+		failed: () => {},
+		changed: () => {},
+		newId: () => `r${posts.length}`,
+		limit: (_queue, last) => (trips.push(last?.sent), 200),
+		ready: () => void (late && sender.withdraw())
+	});
+	sender.press({ text: 'a' });
+	sender.press({ key: 'backspace' });
+	late = true;
+	answer();
+	await tick();
+	expect(posts).toEqual([[{ text: 'a' }]]);
+	late = false;
+	sender.press({ text: 'b' });
+	expect(posts).toEqual([[{ text: 'a' }], [{ text: 'b' }]]);
+	expect(trips).toEqual([undefined, 1]);
+});
+
+test('a limit of its own makes a request shorter', async () => {
+	const posts: KeyInput[][] = [];
+	const answers: (() => void)[] = [];
+	const sender = new KeySender({
+		post: (inputs) => new Promise((resolve) => (posts.push(inputs), answers.push(() => resolve({ kind: 'answered', ok: true, reason: null })))),
+		askRecovery: async () => true,
+		failed: () => {},
+		changed: () => {},
+		newId: () => `r${posts.length}`,
+		limit: () => 2
+	});
+	for (const text of ['a', 'b', 'c', 'd']) sender.press({ text });
+	answers[0]();
+	await tick();
+	answers[1]();
+	await tick();
+	expect(posts).toEqual([[{ text: 'a' }], [{ text: 'b' }, { text: 'c' }], [{ text: 'd' }]]);
+});
+
+test("the limit is told how long typing took, or that the server did not say; only the queue's last input can be extended, never one a request carries", async () => {
+	const posts: KeyInput[][] = [];
+	const answers: ((typingMs?: number) => void)[] = [];
+	const told: (number | null | undefined)[] = [];
+	const sender = new KeySender({
+		post: (inputs) => new Promise((resolve) => (posts.push(inputs), answers.push((typingMs) => resolve({ kind: 'answered', ok: true, reason: null, ...(typingMs !== undefined && { typingMs }) })))),
+		askRecovery: async () => true,
+		failed: () => {},
+		changed: () => {},
+		newId: () => `r${posts.length}`,
+		limit: (_queue, last) => (told.push(last && last.typingMs), 200)
+	});
+	const add = (text: string) => sender.extend((last) => ('text' in last ? { text: last.text + text } : null));
+	sender.press({ text: 'a' });
+	expect(add('b')).toBe(false);
+	sender.press({ text: 'b' });
+	expect(add('c')).toBe(true);
+	sender.press({ key: 'enter' });
+	expect(add('d')).toBe(false);
+	expect(sender.queued).toEqual([{ text: 'bc' }, { key: 'enter' }]);
+	answers[0](12.5);
+	await tick();
+	sender.press({ text: 'e' });
+	answers[1]();
+	await tick();
+	expect(posts).toEqual([[{ text: 'a' }], [{ text: 'bc' }, { key: 'enter' }], [{ text: 'e' }]]);
+	expect(told).toEqual([null, 12.5, null]);
 });

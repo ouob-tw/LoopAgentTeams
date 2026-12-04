@@ -6,7 +6,7 @@
 	import { CLOSE_MS } from '#lib/board/countdown.ts';
 
 	/** `until`: when it closes, on performance.now()'s clock. */
-	let { until, label = '關閉', onclick }: { until: number; label?: string; onclick: () => void } = $props();
+	let { until, label = '關閉', onclick }: { until: number; label?: string; onclick: (event: MouseEvent) => void } = $props();
 
 	const remaining = () => Math.max(0, until - performance.now());
 	/** The ring starts as far along as the time already gone, as when a folded window shows it again. */

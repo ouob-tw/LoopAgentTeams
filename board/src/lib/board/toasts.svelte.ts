@@ -3,6 +3,9 @@
 // long as its condition: whoever shows it also takes it away.
 import { CLOSE_MS } from './countdown.ts';
 
+/** How long after the user closes a notice a click on what may have lain under it does nothing. */
+const CLOSED_MS = 700;
+
 export type ToastKind = 'ok' | 'failed' | 'info';
 export interface Toast {
 	id: number;
@@ -23,6 +26,8 @@ class Toasts {
 	/** The link to the server is down: the red refresh button says so, and reads that fail say nothing. */
 	linkDown = $state(false);
 	#next = 0;
+	/** When the user last closed a notice with a finger, a mouse or a pen. */
+	#closedAt = -Infinity;
 
 	/** Show a standing notice while `text` is set; null takes it away. */
 	stand(key: string, kind: ToastKind, text: string | null): void {
@@ -58,6 +63,17 @@ class Toasts {
 		const until = kind === 'failed' ? undefined : performance.now() + CLOSE_MS;
 		this.list = [...this.list.filter((toast) => toast.text !== text), { id, kind, text, until }];
 		if (until !== undefined) setTimeout(() => this.close(id), CLOSE_MS);
+	}
+
+	/** The user closes a notice with this click. One made with the keyboard (`detail` is 0) lands on
+	 *  nothing else, and starts nothing. */
+	closedBy(event: MouseEvent): void {
+		if (event.detail !== 0) this.#closedAt = performance.now();
+	}
+
+	/** Whether a click comes so soon after a notice was closed that it may have been meant for it. */
+	tooSoon(event: MouseEvent): boolean {
+		return event.detail !== 0 && performance.now() - this.#closedAt < CLOSED_MS;
 	}
 
 	close(id: number): void {

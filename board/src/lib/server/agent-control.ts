@@ -190,29 +190,37 @@ export function interruptAgent(board: Board, agentId: string) {
 
 /**
  * Type key presses and text from the 終端分頁 into the agent's pane, one by one in the order given:
- * a named key through `pane send-keys`, text through `pane send-text`. The first that fails or may
- * not have arrived (Herdr did not answer in time) stops the rest, and nothing is tried again. Refused
+ * through Herdr's socket (`sendPaneInput`). The first that fails or may not have arrived (no whole
+ * answer, or none in time) stops the rest, and nothing is tried again. Refused
  * for the board's own pane. Queued like a send, and logged with how many of each kind were typed in,
  * never the text. The pane's screen is read again at once for the pages that show it; whenever not
  * all were typed in, the read that succeeds recovers `recovery` (see `recover`).
+ * With `stopAfterMs`, no further input is started once typing has taken that long; without it all
+ * are. The answer says how long typing took.
  */
-export async function sendKeysToAgent(board: Board, agentId: string, inputs: KeyInput[], recovery: string): Promise<{ status: number; body: KeysResponse }> {
+export async function sendKeysToAgent(board: Board, agentId: string, inputs: KeyInput[], recovery: string, stopAfterMs: number | null = null): Promise<{ status: number; body: KeysResponse }> {
 	const results: KeyResult[] = inputs.map(() => 'skipped');
+	let typingMs: number | undefined;
 	const done = await queued(agentId, () =>
 		attempt(board, agentId, 'keys', null, async (agent) => {
 			const pane = agent.herdr.pane;
 			if (isOwnPane(board.config, pane)) return { route: null, reason: AGENT_OWN_PANE_KEYS_REASON };
 			if (await eventWaitNow(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
+			const begun = performance.now();
 			for (const [index, input] of inputs.entries()) {
+				if (stopAfterMs !== null && index && performance.now() - begun >= stopAfterMs) {
+					return { route: 'herdr', reason: `Herdr 打得太慢，後面 ${inputs.length - index} 個沒有送。`, keys: countKeys(inputs.slice(0, index)) };
+				}
 				const act = await sendPaneInput(board.config, pane, input);
+				typingMs = performance.now() - begun;
 				if (act.ok) {
 					results[index] = 'sent';
 					continue;
 				}
-				results[index] = act.timedOut ? 'uncertain' : 'failed';
+				results[index] = act.unsure ? 'uncertain' : 'failed';
 				const typed = inputs.slice(0, index);
 				const left = inputs.length - index - 1;
-				const why = act.timedOut ? `Herdr 的按鍵指令${act.reason}，可能已經送進去` : `Herdr 沒有送出：${act.reason}`;
+				const why = act.unsure ? `Herdr 的按鍵指令${act.reason}，可能已經送進去` : `Herdr 沒有送出：${act.reason}`;
 				return {
 					route: 'herdr',
 					reason: `第 ${index + 1} 個按鍵${why}${left ? `；後面 ${left} 個沒有送` : ''}。`,
@@ -224,7 +232,7 @@ export async function sendKeysToAgent(board: Board, agentId: string, inputs: Key
 	);
 	if (!done.body.ok) recover(board, agentId, recovery);
 	else readScreenSoon(board, agentId);
-	return { status: done.status, body: { ...done.body, results } };
+	return { status: done.status, body: { ...done.body, results, ...(typingMs !== undefined && { typingMs }) } };
 }
 
 /** The pane `hcom kill` would close for this name, as hcom's list read now has it, or why it is

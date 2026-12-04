@@ -16,6 +16,9 @@
 	// A controller in a turn in a Herdr pane is interrupted the same way, while nothing is typed; its
 	// turn is read from the Herdr tab's list of agents, not from its LAT status.
 	// Files attached to a draft go with it, their paths in a block at the end of the message.
+	// 直打 (a phone's 終端分頁) puts a box of its own in the place of this one, which stays as it is
+	// underneath with its draft and files; what 直打 did not send shows over it (DirectKept.svelte)
+	// until the user adds it here.
 	// The box hints the skills of whoever the line goes to, by its client and the folder it works in.
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
@@ -36,6 +39,7 @@
 	import { EVENT_WAIT_REASON } from '#lib/board/event-tasks.ts';
 	import { AGENT_DRAFTS_KEY, COMMAND_DRAFT_KEY, COMMAND_HIDDEN_KEY, forget, remember, remembered, rememberedText } from '#lib/board/prefs.ts';
 	import { parseCommand } from '#lib/board/messages.ts';
+	import { unsentLine } from '#lib/board/unsent-line.ts';
 	import { enterMakesNewline, messaging } from '#lib/board/messaging.svelte.ts';
 	import { switching } from '#lib/board/switching.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
@@ -44,9 +48,12 @@
 	import { ABANDON_CONFIRM_TEXT } from '#lib/board/wake.ts';
 	import { voice } from '#lib/board/voice.svelte.ts';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
+	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
 	import AttachButton from './AttachButton.svelte';
 	import ComboKeys from './ComboKeys.svelte';
 	import AttachmentTray from './AttachmentTray.svelte';
+	import DirectBox from './DirectBox.svelte';
+	import DirectSwitch from './DirectSwitch.svelte';
 	import MessageBox from './MessageBox.svelte';
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
 	import VoiceButton from './VoiceButton.svelte';
@@ -144,6 +151,7 @@
 
 	async function setHidden(next: boolean) {
 		hidden = next;
+		if (next) directTyping.stop();
 		optionsOpen = false;
 		remember(COMMAND_HIDDEN_KEY, next ? '1' : '0');
 		if (next) return;
@@ -200,8 +208,28 @@
 	);
 	/** The event task whom the line goes to is closed for. */
 	const eventWait = $derived(recipient?.eventWait);
+	/** It is about whom a message goes to: out of the way while 直打 types to someone else, but never
+	 *  while it says why the agent typed to gets nothing. */
+	const eventWaitShown = $derived(!directTyping.on || recipient?.id === directTyping.agentId);
 	/** Why a closed agent whose page is open gets nothing; with an event task, its page has the link. */
 	const closedText = $derived(closed?.eventWait ? EVENT_WAIT_REASON : CLOSED_SEND_TEXT);
+	/** The line with 直打's unsent text, which is the page's own agent's, at its end; or why not. */
+	const withUnsent = (unsent: string) => {
+		const reason = toClosed || closed ? closedText : (testLocked ?? (toAgent ? agentBlocked : null));
+		return reason ? { reason } : unsentLine(draft, unsent, { controller: agent ? undefined : target, controllers });
+	};
+	export function adding(unsent: string): { names: string | null } | { reason: string } {
+		return withUnsent(unsent);
+	}
+	/** Put it there, by the user's press: from then on it is what the user typed. False when it cannot be. */
+	export function addUnsent(unsent: string): boolean {
+		const made = withUnsent(unsent);
+		if ('reason' in made) return false;
+		write(owner, made.line);
+		if (hidden) setHidden(false);
+		else void tick().then(() => form.querySelector<HTMLTextAreaElement>('.message-box textarea')?.focus());
+		return true;
+	}
 	const waking = $derived(recipient !== undefined && needsWake(recipient));
 	const skillsFor = $derived(
 		toAgent && agent ? { client: agent.client, folder: agent.folder } : recipient ? { client: recipient.client, folder: recipient.workspace } : null
@@ -345,9 +373,9 @@
 </script>
 
 {#snippet attachAndVoice()}
-	<span class="attach-slot"><AttachButton owner={attachOwner} disabled={boxDisabled} /></span>
+	<span class="attach-slot"><AttachButton owner={attachOwner} disabled={boxDisabled || directTyping.on} /></span>
 	{#if voice.unlocked}
-		<span class="voice-slot"><VoiceButton picker disabled={boxDisabled} key="command-line" oninsert={(text) => messageBox?.insert(text)} /></span>
+		<span class="voice-slot"><VoiceButton picker disabled={boxDisabled || directTyping.on} key="command-line" oninsert={(text) => messageBox?.insert(text)} /></span>
 	{/if}
 {/snippet}
 
@@ -393,6 +421,7 @@
 	class="cmd"
 	class:hidden
 	class:away
+	class:direct={directTyping.on}
 	onsubmit={(event) => {
 		event.preventDefault();
 		void submit();
@@ -401,12 +430,13 @@
 	<!-- The paperclip and the mic sit before the box as they do in a message box of its own, and the
 	     files above both; placed here so a phone can move them to the row under the box. The send
 	     button sits inside the box at its right edge; the box keeps its text clear of it. -->
-	{#if eventWait}<div class="event-wait"><EventWaitNote task={eventWait} /></div>{/if}
+	{#if eventWait && eventWaitShown}<div class="event-wait"><EventWaitNote task={eventWait} /></div>{/if}
 	<div class="field">
 		<div class="tray-slot"><AttachmentTray owner={attachOwner} /></div>
 		<div class="field-row">
-			{#if !narrow.current}{@render attachAndVoice()}{/if}
+			{#if narrow.current}<DirectSwitch />{:else}{@render attachAndVoice()}{/if}
 			<div class="box" style:--send-w="{sendWidth}px">
+				{#if directTyping.on}<DirectBox />{/if}
 				<MessageBox
 					bind:this={messageBox}
 					bind:value={() => draft, (value) => write(owner, value)}
@@ -461,6 +491,7 @@
 			{@render optionsButton()}
 		</div>
 	{:else}
+		<DirectSwitch />
 		{@render picker()}
 		{@render optionsButton()}
 	{/if}
@@ -660,6 +691,51 @@
 	.cmd.away {
 		display: none;
 	}
+	/* 直打: its own box in place of this one, and nothing to send with. The paperclip and the mic stay
+	   in their places, disabled: were they gone, another button would come under the finger. */
+	.cmd.direct {
+		/* Up to the note, where the keys' height makes its place taller than it is; its controls stay
+		   at the bottom, where they are when it is off. */
+		flex: 1;
+		align-content: end;
+		background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+	}
+	/* Up to 直打's unsent text too, its controls staying at the bottom. */
+	:global(.dock:has(.kept)) .cmd {
+		flex: 1;
+		align-content: end;
+	}
+	/* A tablet, with the 直打 switch beside the box: where the text is too large for both on one
+	   line, the box takes a line of its own. */
+	@media (min-width: 761px) {
+		.cmd:not(.away):has(:global(.direct-switch)) {
+			display: flex;
+			flex-wrap: wrap;
+		}
+		.cmd:has(:global(.direct-switch)) .field {
+			flex: 1 1 14rem;
+		}
+		.cmd:has(:global(.direct-switch)) .event-wait {
+			flex: 0 0 100%;
+		}
+	}
+	.cmd.direct .box :global(.message-box),
+	.cmd.direct .box :global(.send:not(.stop)),
+	.cmd.direct .tray-slot {
+		display: none;
+	}
+	/* While the stop shows, the send button's place beside it stays, empty, so the stop does not move
+	   under a press meant for it. A press there reaches the box. */
+	.cmd.direct .box :global(.stop + .send) {
+		display: inline-flex;
+		visibility: hidden;
+	}
+	.cmd.direct .send-slot {
+		pointer-events: none;
+	}
+	.cmd.direct .stop {
+		pointer-events: auto;
+	}
 	/* Only a phone puts the line away behind a floating button. */
 	.hide,
 	.reopen {
@@ -734,6 +810,18 @@
 		.box {
 			order: -1;
 			flex-basis: 100%;
+		}
+		/* The 直打 switch at the left of the box, in its row. In px: the gap keeps a slip off the box, and
+		   at large text more of it would only take room from the box. */
+		.field-row:has(:global(.direct-switch)) {
+			display: flex;
+			order: -1;
+			flex: 1 0 100%;
+			gap: 8px;
+			min-width: 0;
+		}
+		.field-row:has(:global(.direct-switch)) .box {
+			order: 0;
 		}
 		/* Everything under the box but the put-away button: one line, scrolling sideways when it is too
 		   much. Not positioned, so the pickers' menus (placed against the line) are not cut by it. */

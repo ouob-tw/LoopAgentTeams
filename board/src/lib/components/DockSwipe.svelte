@@ -6,13 +6,17 @@
 	// alone: a drag that starts in the box while it has the focus and the on-screen keyboard is up is the
 	// text's, and any other swipe is the dock's, whatever the box holds. The panel takes the command
 	// line's place and height, so the screen is not covered; at large text sizes the dock grows to hold
-	// the keys while they show. Otherwise this only passes the command line through.
-	import type { Snippet } from 'svelte';
+	// the keys while they show. While 直打 is on a drag in its box is the dock's too, and the keyboard
+	// stays up beside the keys. Otherwise this only passes the command line through.
+	import { onMount, untrack, type Snippet } from 'svelte';
 	import ArrowBigUp from '@lucide/svelte/icons/arrow-big-up';
+	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
+	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
 	import { KEY_PANEL, shiftInput } from '#lib/board/screen.ts';
 	import { SWIPE, settledPane, swipeDirection, swipeProgress, type Pane } from '#lib/board/swipe.ts';
 	import type { KeyInput } from '#lib/board/screen.ts';
+	import DirectNote from './DirectNote.svelte';
 
 	/** How long after a swipe a click is taken for its end. */
 	const CLICK_AFTER_SWIPE_MS = 50;
@@ -44,7 +48,7 @@
 		// With the command line put away there is only its round button.
 		if (root.querySelector('.reopen')) return;
 		const target = event.target as Element;
-		const typing = keyboardUp && target.closest('textarea, input') && document.activeElement === target;
+		const typing = !directTyping.on && keyboardUp && target.closest('textarea, input') && document.activeElement === target;
 		if (typing) return;
 		gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, from: showing, mode: 'pending', samples: [{ time: event.timeStamp, x: event.clientX }], dx: 0 };
 	}
@@ -85,16 +89,31 @@
 		const next = event.type === 'pointercancel' ? done.from : settledPane(done.from, done.dx, root.clientWidth, speedOf(done.samples));
 		dragging = null;
 		showing = next;
-		if (next === 'keys' && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+		if (next === 'keys' && !directTyping.on && document.activeElement instanceof HTMLElement) document.activeElement.blur();
 	}
-	/** The click that ends a swipe is not a press on whatever the finger ended on. */
+	/** Back from the 按鍵面板 to the command line. */
+	export function showBar() {
+		showing = 'bar';
+	}
+	/** The click that ends a swipe is not a press on whatever the finger ended on. Nor, with 直打 on or
+	 *  paused, as the on-screen keyboard may be up beside the keys, is one on a key just after a notice
+	 *  was closed: what a key does cannot be taken back. */
 	function click(event: MouseEvent) {
-		if (!suppressClick) return;
+		const missed = directTyping.on && toasts.tooSoon(event) && !!(event.target as Element).closest('.keys-pane button');
+		if (!suppressClick && !missed) return;
 		event.stopPropagation();
 		event.preventDefault();
 	}
 
 	const blocked = $derived(screenView.blocked);
+	onMount(() => directTyping.restore());
+	// 直打 ends with the 終端分頁 or agent it was turned on for, and pauses when keys cannot be sent.
+	$effect(() => {
+		if (directTyping.agentId === null) return;
+		// What these change must not run this again.
+		if (!directTyping.on) untrack(() => directTyping.stop());
+		else if (blocked !== null) untrack(() => directTyping.pause());
+	});
 	/** A press never takes the focus: the on-screen keyboard stays as it is. */
 	const keep = (event: Event) => event.preventDefault();
 	/** Shift is lit: the next key goes as its Shift pair, then it is off again. */
@@ -118,11 +137,12 @@
 	<button type="button" class="key {extra}" disabled={blocked !== null || unpaired} title={blocked ?? (unpaired ? '沒有 Shift 組合' : undefined)} onpointerdown={keep} onclick={() => press(input)}>{label}</button>
 {/snippet}
 
+<svelte:window onpagehide={() => directTyping.leave()} />
 <div
 	bind:this={root}
 	class="swipe"
 	class:active
-	class:keyboard-up={keyboardUp}
+	class:keyboard-up={keyboardUp && !directTyping.on}
 	class:dragging={dragging !== null}
 	class:keys-seen={progress > 0}
 	style:--across={progress}
@@ -133,8 +153,10 @@
 	onpointercancel={released}
 	onclickcapture={click}
 >
+	{#if active}<DirectNote />{/if}
 	<div class="track">
-		<div class="pane bar-pane" inert={active && showing === 'keys'}>
+		<!-- Inert would take the focus from 直打's box, and the keyboard with it. -->
+		<div class="pane bar-pane" inert={active && showing === 'keys' && !directTyping.on}>
 			{@render children()}
 		</div>
 		{#if active}
@@ -355,5 +377,9 @@
 	.dots i.on {
 		background: var(--text);
 		opacity: 1;
+	}
+	/* On 直打's note, as its text is. */
+	.swipe:has(:global(.direct-note)) .dots i {
+		background: var(--bg);
 	}
 </style>

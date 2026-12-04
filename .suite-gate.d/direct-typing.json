@@ -1,0 +1,86 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/board/direct-typing.ts",
+        "board/src/lib/board/direct-typing.svelte.ts",
+        "board/src/lib/board/direct-unsent.ts",
+        "board/src/lib/board/unsent-line.ts",
+        "board/src/lib/board/messages.ts",
+        "board/tests/unit/unsent-line.test.ts",
+        "board/src/lib/board/typed-pace.ts",
+        "board/tests/unit/typed-pace.test.ts",
+        "board/src/lib/board/api.ts",
+        "board/src/lib/board/link-open.ts",
+        "board/src/hooks.client.ts",
+        "board/src/lib/components/Settings.svelte",
+        "board/tests/unit/direct-unsent.test.ts",
+        "board/src/lib/board/key-sender.ts",
+        "board/src/lib/board/keys-answer.ts",
+        "board/src/routes/api/agents/keys/**",
+        "board/tests/unit/keys-answer.test.ts",
+        "board/src/lib/board/screen-view.svelte.ts",
+        "board/src/lib/components/DirectBox.svelte",
+        "board/src/lib/components/DirectKept.svelte",
+        "board/src/lib/components/DirectNote.svelte",
+        "board/src/lib/components/DirectSwitch.svelte",
+        "board/src/lib/components/CommandLine.svelte",
+        "board/src/lib/components/DockSwipe.svelte",
+        "board/src/lib/components/ScreenPanel.svelte",
+        "board/src/lib/components/MessageBox.svelte",
+        "board/tests/stand-ins.ts",
+        "board/tests/unit/direct-typing.test.ts",
+        "board/tests/browser/direct-typing.test.ts",
+        "board/tests/browser/direct-typing-event-wait.test.ts",
+        "board/src/lib/components/EventWaitNote.svelte",
+        "board/src/lib/components/Toasts.svelte",
+        "board/src/lib/components/CountdownClose.svelte",
+        "board/src/lib/board/toasts.svelte.ts",
+        "board/src/lib/board/last-screen.ts",
+        "board/src/lib/board/navigation.svelte.ts",
+        "board/src/app.html",
+        "board/src/app.css",
+        "board/tests/browser/direct-typing-last-screen.test.ts",
+        "board/tests/unit/typed-link.ts",
+        "board/tests/server/screen-keys.test.ts"
+      ],
+      "tests": [
+        "board/tests/unit/direct-typing.test.ts",
+        "board/tests/unit/direct-unsent.test.ts",
+        "board/tests/unit/unsent-line.test.ts",
+        "board/tests/unit/typed-pace.test.ts",
+        "board/tests/unit/key-sender.test.ts",
+        "board/tests/unit/keys-answer.test.ts",
+        "board/tests/browser/direct-typing.test.ts",
+        "board/tests/browser/direct-typing-event-wait.test.ts",
+        "board/tests/browser/screen-nav-bar.test.ts",
+        "board/tests/server/screen-keys.test.ts",
+        "board/tests/browser/dock-swipe.test.ts",
+        "board/tests/browser/command-line-layout.test.ts",
+        "board/tests/browser/direct-typing-last-screen.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/herdr.ts",
+        "board/src/lib/server/redact.ts",
+        "board/tests/unit/pane-input.test.ts"
+      ],
+      "tests": [
+        "board/tests/unit/pane-input.test.ts",
+        "board/tests/unit/log.test.ts",
+        "board/tests/server/screen-keys.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/routes/+page.svelte"
+      ],
+      "tests": [
+        "board/tests/browser/direct-typing.test.ts",
+        "board/tests/browser/direct-typing-event-wait.test.ts",
+        "board/tests/browser/direct-typing-last-screen.test.ts"
+      ]
+    }
+  ]
+}

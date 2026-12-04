@@ -10,6 +10,7 @@
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import MonitorSmartphone from '@lucide/svelte/icons/monitor-smartphone';
 	import Smartphone from '@lucide/svelte/icons/smartphone';
+	import { loggingOut as forgetUnsent } from '#lib/board/direct-unsent.ts';
 	import { request } from '#lib/board/api.ts';
 	import { appearance } from '#lib/board/appearance.svelte.ts';
 	import { MIN_FONT, SCALE, SCREEN_FONT } from '#lib/board/prefs.ts';
@@ -96,6 +97,7 @@
 	async function logout() {
 		loggingOut = true;
 		logoutFailed = false;
+		forgetUnsent();
 		const result = await request('/api/device', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: '{}' });
 		if (result.ok) return location.replace('/login');
 		loggingOut = false;

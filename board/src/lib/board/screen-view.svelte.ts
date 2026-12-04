@@ -4,9 +4,11 @@
 // the width of its screen. Each agent keeps its sender while the page is open, so a press waiting for
 // its 恢復畫面 still waits when the panel is shown again, after a reconnect for one.
 import { testDevice } from './test-device.svelte.ts';
-import { request } from './api.ts';
+import { createRequest, request } from './api.ts';
+import { notTyped } from './keys-answer.ts';
 import { KeySender, type KeysAnswer } from './key-sender.ts';
-import { KEYS_UNSURE_TEXT, type KeyInput, type KeysResponse, type ScreenUpdate } from './screen.ts';
+import { KEYS_UNSURE_TEXT, MAX_INPUTS, type KeyInput, type KeysResponse, type ScreenUpdate } from './screen.ts';
+import { hasLate, hasStalled, joinTyped, LATE_MS, readCheck, readTyped, STALL_MS, STOP_MS, typedLimit, type Moment } from './typed-pace.ts';
 import { toasts } from './toasts.svelte.ts';
 import { agentControl } from './agent-control.svelte.ts';
 
@@ -23,6 +25,14 @@ class ScreenView {
 	phone = $state(false);
 	/** Whether keys pressed now go straight into the pane (a computer's direct operation). */
 	direct = $state(false);
+	/** Told when a request to an agent failed or may not have arrived, with the inputs certain not to
+	 *  have been typed in (直打 puts its own back into its box). */
+	onfailed: ((agentId: string, unsent: KeyInput[]) => void) | null = null;
+	/** Told that Backspaces typed for an agent have waited too long to be sent, or (`stalled`) that
+	 *  something typed has gone too long without its answer. */
+	onlate: ((agentId: string, stalled: boolean) => void) | null = null;
+	/** The inputs sent by `type`, as against presses, and when each was typed. */
+	readonly typed = new WeakMap<KeyInput, Moment>();
 	#senders = new Map<string, KeySender>();
 
 	constructor() {
@@ -58,13 +68,16 @@ class ScreenView {
 
 	#newSender(agentId: string): KeySender {
 		const sender: KeySender = new KeySender({
-			post: (inputs, recovery) => postKeys(agentId, inputs, recovery),
+			limit: (queue, last) => (queue.some((input) => this.typed.has(input)) ? typedLimit(last) : MAX_INPUTS),
+			ready: () => this.#checkLate(agentId),
+			post: (inputs, recovery) => postKeys(agentId, inputs, recovery, inputs.some((input) => this.typed.has(input))),
 			// Any answer but a server error means the server heard it.
 			askRecovery: async (recovery) => {
 				const result = await request('/api/agents/screen/recover', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: agentId, recovery }) });
 				return result.ok || (result.status !== undefined && result.status < 500);
 			},
-			failed: (reason) => {
+			failed: (reason, unsent) => {
+				this.onfailed?.(agentId, unsent);
 				toasts.show('failed', `${KEYS_UNSURE_TEXT}：${reason ?? '沒有收到看板伺服器的回應。'}`);
 			},
 			changed: () => {
@@ -94,20 +107,69 @@ class ScreenView {
 		if (blocked) toasts.show('info', `按鍵沒有送出：${blocked}`);
 		else this.#sender?.press(input);
 	}
+
+	/** Send what was typed for `agentId`; false, and nothing queued or said, when another agent is
+	 *  shown by now or keys cannot be sent: whoever typed it keeps it. */
+	type(agentId: string, input: KeyInput): boolean {
+		if (agentId !== this.agentId || this.blocked !== null) return false;
+		// Text that waits is one input with the text before it, however much there is.
+		const sender = this.#sender;
+		if (sender?.extend((last) => joinTyped(last, input, this.typed))) return true;
+		// Known as typed first: a request that cannot even be made fails inside `press`.
+		this.typed.set(input, readTyped());
+		// Also while a request is under way, which may take long.
+		if ('key' in input && input.key === 'backspace') setTimeout(() => this.#checkLate(agentId), LATE_MS + 1);
+		setTimeout(() => this.#checkLate(agentId), STALL_MS + 1);
+		return sender?.press(input) ?? false;
+	}
+
+	#checkLate(agentId: string): void {
+		const sender = this.#senders.get(agentId);
+		if (!sender) return;
+		const now = readCheck();
+		const stalled = hasStalled(sender.pending, this.typed, now);
+		if (stalled || hasLate(sender.queued, this.typed, now)) this.onlate?.(agentId, stalled);
+	}
+
+	/** Whether anything typed, for any agent, has no answer yet. */
+	get typedPending(): boolean {
+		return [...this.#senders.values()].some((sender) => sender.pending.some((input) => this.typed.has(input)));
+	}
+
+	/** Whether anything is to go to `agentId` that no request carries yet, presses too. */
+	waitsFor(agentId: string): boolean {
+		return !!this.#senders.get(agentId)?.queued.length;
+	}
+
+	/** All that is to go to `agentId` and no request carries yet, presses too, taken back. */
+	withdraw(agentId: string): KeyInput[] {
+		return this.#senders.get(agentId)?.withdraw() ?? [];
+	}
 }
 
-async function postKeys(agentId: string, inputs: KeyInput[], recovery: string): Promise<KeysAnswer> {
-	const result = await request<KeysResponse>('/api/agents/keys', {
+/** `typed`: some of it was typed (直打), so the server is to stop once typing takes long. */
+async function postKeys(agentId: string, inputs: KeyInput[], recovery: string, typed: boolean): Promise<KeysAnswer> {
+	// A 401's body, which `request` leaves out: it alone tells the board's own from a proxy's.
+	let refusal: unknown = null;
+	const post = createRequest({
+		fetch: async (path, init) => {
+			const response = await fetch(path, init);
+			if (response.status === 401) refusal = await response.clone().json().catch(() => null);
+			return response;
+		}
+	});
+	const result = await post<KeysResponse>('/api/agents/keys', {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ session: agentId, keys: inputs, recovery })
+		body: JSON.stringify({ session: agentId, keys: inputs, recovery, ...(typed && { stopAfterMs: STOP_MS }) })
 	});
 	void agentControl.load(agentId);
 	if (!result.ok && result.kind === 'network') return { kind: 'network' };
 	const answer = (result.ok ? result.value : result.body) as Partial<KeysResponse> | null | undefined;
+	const unsent = result.ok ? notTyped(inputs, 200, answer) : notTyped(inputs, result.status, answer ?? refusal);
 	// An answer that cannot be read says nothing of what was typed: as if none came back.
-	if (typeof answer?.ok !== 'boolean') return { kind: 'network' };
-	return { kind: 'answered', ok: answer.ok, reason: answer.reason ?? null };
+	if (typeof answer?.ok !== 'boolean') return { kind: 'network', notTyped: unsent };
+	return { kind: 'answered', ok: answer.ok, reason: answer.reason ?? null, notTyped: unsent, ...(typeof answer.typingMs === 'number' && { typingMs: answer.typingMs }) };
 }
 
 export const screenView = new ScreenView();

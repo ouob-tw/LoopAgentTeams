@@ -15,7 +15,7 @@
 	import { LiveBoard } from '#lib/board/live.svelte.ts';
 	import { answering } from '#lib/board/answering.svelte.ts';
 	import { holdsUnsent } from '#lib/board/build-update.ts';
-	import { depthIn, placeIn, tabIn, viewOf, withDepth, type Place } from '#lib/board/navigation.ts';
+	import { depthIn, placeIn, searchOf, tabIn, viewOf, withDepth, type Place } from '#lib/board/navigation.ts';
 	import { Navigation } from '#lib/board/navigation.svelte.ts';
 	import { nothingToShow, readLastScreen, sourcesRead, uncover, writeLastScreen } from '#lib/board/last-screen.ts';
 	import { appearance } from '#lib/board/appearance.svelte.ts';
@@ -67,6 +67,7 @@
 	import { demoShareIn } from '#lib/board/demo-share-link.ts';
 	import UnattendedDrawer from '#lib/components/UnattendedDrawer.svelte';
 	import Toasts from '#lib/components/Toasts.svelte';
+	import DirectKept from '#lib/components/DirectKept.svelte';
 	import DockSwipe from '#lib/components/DockSwipe.svelte';
 	import { keyboardUp } from '#lib/board/swipe.ts';
 	import { pageUnderCovers } from '#lib/board/page-keys.ts';
@@ -495,6 +496,20 @@
 	}
 	const openLaunch = () => navigation.go({ kind: 'launch' });
 	const openAgent = (id: string) => navigation.go({ kind: 'agent', id });
+	let commandLine = $state<CommandLine>();
+	let dockSwipe = $state<DockSwipe>();
+	const lineTarget = $derived(controller ?? agentController);
+	const lineAgent = $derived(view?.kind === 'agent' && !agentController ? agent : undefined);
+	const lineClosed = $derived(view?.kind === 'agent' ? closedAgent : undefined);
+	const lineAway = $derived(folderFocused || (phone.current && typingElsewhere && keyboard > 0));
+	/** Where 直打's unsent text of this agent is shown. */
+	function keptPage(id: string) {
+		const found = agents.find((candidate) => candidate.id === id);
+		const place = found || closed.agents.some((candidate) => candidate.id === id) ? ({ kind: 'agent', id } as const) : controllers.some((candidate) => candidate.id === id) ? ({ kind: 'controller', id } as const) : null;
+		if (!place) return null;
+		const hcomName = (found ?? closed.agents.find((candidate) => candidate.id === id) ?? controllers.find((candidate) => candidate.id === id))?.hcomName;
+		return { name: hcomName ? `@${lastSegment(hcomName)}` : (found?.name ?? ''), href: searchOf(place), open: () => navigation.go(place) };
+	}
 	/** The roster's starting mark or card: the launched agent's own page once the board can find it
 	 *  (listed in Herdr under the launch's HCOM name), until then the new-controller page. */
 	function openLaunchCard(card: LaunchCard) {
@@ -1056,16 +1071,29 @@
 			<Toasts
 				standing={board.snapshot.errors.map((error) => ({ kind: 'failed' as const, text: `⚠ ${error}` }))}
 			/>
+			<DirectKept
+				pageId={lineAgent?.id ?? lineClosed?.id ?? lineTarget?.id}
+				pageOf={keptPage}
+				adding={(text) => commandLine?.adding(text) ?? { reason: '輸入列還沒準備好' }}
+				onadd={(text) => {
+					if (!commandLine?.addUnsent(text)) return false;
+					// Where the user sees it.
+					dockSwipe?.showBar();
+					return true;
+				}}
+				away={lineAway}
+			/>
 			<!-- A controller's page on the Herdr tab is written to as on its information page. -->
-			<DockSwipe keyboardUp={keyboardShown}>
+			<DockSwipe bind:this={dockSwipe} keyboardUp={keyboardShown}>
 				<CommandLine
+					bind:this={commandLine}
 					controllers={herdrControllers}
-					target={controller ?? agentController}
-					agent={view?.kind === 'agent' && !agentController ? agent : undefined}
-					closed={view?.kind === 'agent' ? closedAgent : undefined}
+					target={lineTarget}
+					agent={lineAgent}
+					closed={lineClosed}
 					agents={board.snapshot.agents}
 					adopt={agentController?.id}
-					away={folderFocused || (phone.current && typingElsewhere && keyboard > 0)}
+					away={lineAway}
 				/>
 			</DockSwipe>
 		</div>
@@ -1719,6 +1747,18 @@
 			z-index: 30;
 			/* Only what it shows takes touches: the floating button's row lets the page through. */
 			pointer-events: none;
+		}
+		/* With 直打's unsent text it is never taller than what the keyboard leaves: that text scrolls.
+		   Where the command line alone does not fit, the text yields: kept at the bottom, the command line
+		   stays where it is without the text, and what does not fit goes out above the screen. */
+		.dock:has(:global(.kept)) {
+			display: flex;
+			flex-direction: column;
+			justify-content: flex-end;
+			max-height: calc(100dvh - var(--keyboard, 0px));
+		}
+		.dock:has(:global(.kept)) > :global(.swipe) {
+			flex: none;
 		}
 		.shell {
 			display: block;
