@@ -45,15 +45,6 @@ const isNewline = (event: BoxEvent) => /^insert(?:LineBreak|Paragraph)$/.test(ev
 const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/g;
 
 /** The text as inputs the server takes, never cutting a character in two. */
-/** `after` without the newlines that are not in `before`: those a composition put in, between what both share. */
-function withoutTyped(before: string, after: string): string {
-	let start = 0;
-	while (start < before.length && start < after.length && before[start] === after[start]) start++;
-	let end = 0;
-	while (end < before.length - start && end < after.length - start && before.at(-1 - end) === after.at(-1 - end)) end++;
-	return after.slice(0, start) + after.slice(start, after.length - end).replaceAll('\n', '') + after.slice(after.length - end);
-}
-
 function textInputs(text: string): KeyInput[] {
 	const inputs: KeyInput[] = [];
 	let rest = text.replace(CONTROL, '');
@@ -64,6 +55,15 @@ function textInputs(text: string): KeyInput[] {
 		rest = rest.slice(end);
 	}
 	return inputs;
+}
+
+/** `after` without the newlines that are not in `before`: those a composition put in, between what both share. */
+function withoutTyped(before: string, after: string): string {
+	let start = 0;
+	while (start < before.length && start < after.length && before[start] === after[start]) start++;
+	let end = 0;
+	while (end < before.length - start && end < after.length - start && before.at(-1 - end) === after.at(-1 - end)) end++;
+	return after.slice(0, start) + after.slice(start, after.length - end).replaceAll('\n', '') + after.slice(after.length - end);
 }
 
 /** What was typed and not sent: the text, to go back into the box, and the keys (Enters, Backspaces

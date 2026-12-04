@@ -276,6 +276,22 @@ test('an Enter that chooses characters takes out only its own newline, not one p
 	expect(typed()).toEqual([{ text: 'a\nb你' }, { key: 'enter' }]);
 });
 
+test('an Enter that chooses characters before a pasted line break takes out only its own newline, not the one after it', () => {
+	const { box, feed, insert, enter, typed } = harness();
+	insert('a\nb', 'insertFromPaste');
+	// Composed at the start of the box: the pasted text, with its line break, comes after what was chosen.
+	feed({ type: 'compositionstart' });
+	box.value = 'ㄋa\nb';
+	feed({ type: 'input', inputType: 'insertCompositionText', data: 'ㄋ', isComposing: true });
+	box.value = '你\na\nb';
+	feed({ type: 'input', inputType: 'insertLineBreak', data: null, isComposing: true });
+	feed({ type: 'compositionend', data: '你' });
+	expect(typed()).toEqual([]);
+	expect(box.value).toBe('你a\nb');
+	enter();
+	expect(typed()).toEqual([{ text: '你a\nb' }, { key: 'enter' }]);
+});
+
 test('Enter typed before another newline the box holds takes out its own: the one before it in the box', () => {
 	// A state built for this test: no known keyboard puts a newline into the word the box holds (here by a
 	// replacement, which does not finish it). It tells the typed newline from the last one, as lastIndexOf would not.
