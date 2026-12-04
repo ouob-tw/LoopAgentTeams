@@ -27,6 +27,8 @@ uv run --no-project python "$lat_dir/scripts/lat-session.py" activate --client "
 
 activate 直接讀取主控 shell 的 session ID（Codex：`CODEX_THREAD_ID`；Claude：`CLAUDE_CODE_SESSION_ID`），不接受指定 ID；缺少時停止並回報，不猜 ID、不用 HCOM 名稱替代。`--workspace` 須是 Git worktree 根目錄。`--hcom-name` 一律必填，只接受明確值，不讀 `HCOM_INSTANCE_NAME`；基本名稱會補成 HCOM 完整名稱後寫入紀錄，有歧義或找不到時拒絕並列出可用名稱，找不到時另附接回指令；缺少時不建立 session 紀錄，照錯誤中的完整指令補上名稱重跑。session 紀錄、監控 pid／log 與主控自己的等待聲明一律放在主工作區共用的 `.lat`；在 linked worktree 內 activate 也一樣，不在 worktree 內建 `.lat`（更新前已留在 worktree `.lat` 的紀錄照原位置讀取與停用，不搬移）。成功會印出 `.lat/sessions/<session-id>.json` 絕對路徑與「已開始第 N 輪」（沒有歷史的紀錄視為第 1 輪），紀錄 client、session、主控角色、工作區、active 狀態、HCOM 名稱與恢復路徑（含任務卡目錄），並在背景啟動停住監控 `lat-watch.py run`（pid 在 `.lat/watch/<session-id>.pid`，輸出在同名 `.log`）。activate 也在主工作區建立本輪工作總表 `.lat/ledgers/<session-id>-r<輪數>.json`，路徑寫入紀錄的 `ledger_path` 並印出；同輪重跑與 compact／resume 沿用同一份，新一輪建立新檔，上一輪的不動。active 紀錄內容不同時拒絕覆寫；相同內容可重跑。每個檢查點更新同一進度索引，保留 tracker 連結及下一步。
 
+   activate 同時在主控回報目錄（見下方「主控回報紀錄」）寫入 `<session-id>.workspace.json`：本 session 最新一輪的 client 與工作區，新一輪覆寫，deactivate 不刪。起始資料夾（hook 收到的 `cwd`）不在 `--workspace` 的 repo 時，hook 靠這份索引找到紀錄，activate 會印一行說明，不擋；索引寫不進去時照常啟用，改印「使用者層級索引未寫入」，修復後以相同參數重跑。
+
    同一對話在上一輪停用後，可在同一工作區用上方 activate 指令與本輪的路徑、HCOM 名稱開始新一輪。上一輪的狀態、結束時間、技能目錄、恢復路徑、HCOM 名稱與技能文字指紋依序保存在紀錄的 `history` 清單；目前欄位換成本輪內容（不帶結束時間），重新計算指紋，照常綁定面板、啟動監控與設定分頁名稱。deactivate、恢復 hook 與回合結束檢查只讀目前欄位；不清除或搬移共用的待決紀錄、任務卡、監控狀態與等待聲明。其他狀態或無法辨識的紀錄仍拒絕；不要刪除或手動重建 session 紀錄。
 
    新一輪開始後，加列與開任務卡一律改用 activate 印出的新總表路徑，不要沿用記憶中上一輪的路徑。`lat-ledger.py add` 與 `lat-dispatch.py card --ledger` 收到同一 session 舊一輪的總表時會拒絕、不改任何檔，並印出本輪總表路徑；確實要在舊一輪補列時才加 `--old-round`。舊總表上既有的列照常 `start`／`update`／`done`／`amend`。推送檢查因票號不在本輪總表而要問時，若這些票在同一 session 前一輪的總表上，原因會寫出那份總表路徑。
@@ -87,9 +89,9 @@ Stop hook 與恢復 hook 共用主控身分比對；Claude 與 Codex 的 DECIDE 
 
 **題目代送**：已綁定面板時，檢查通過或只警告放行（含上述 `stop_hook_active` 與工具錯誤）後，依最後一行列出的題號與版本（沒列時改看標題行）的順序，從自己的問題檔讀出同版本待答題目，套成純文字放進 `systemMessage`，格式見 [聊天提問格式](question-panel.md#聊天提問格式)。同一次 Stop 只輸出一個 JSON 物件：題目在前，警告接在後面。首次攔下時不代送；未綁定、主控已停用時也不代送。讀不到綁定或問題檔、綁定與紀錄不符、題目不在問題檔或套版出錯時，只附一行「LAT 題目代送失敗」警告，不改變檢查結果。回報紀錄只存模型寫的訊息，不含代送的題目。
 
-**啟用檢查**：工作區沒有本 session 的 `.lat/sessions/<session-id>.json` 時，Stop hook 改查對話紀錄。紀錄裡有叫出 LAT 技能就擋下並要求依本程序 activate：Claude 是使用者訊息含 `<command-name>/lat</command-name>`，或主控用 Skill 工具叫出 `lat`／`<命名空間>:lat`；Codex 是使用者打 `$lat` 時注入、`<name>lat</name>` 的 `<skill>` 區塊。用讀檔或指令看 SKILL.md 不算，所以 Codex 自行讀技能檔不會被擋。只是閱讀或審查技能而被擋時，在回覆說明原因即可結束。
+**啟用檢查**：起始資料夾的工作區沒有本 session 的 `.lat/sessions/<session-id>.json`、索引也找不到（見下方「邊界與限制」）時，Stop hook 改查對話紀錄。紀錄裡有叫出 LAT 技能就擋下並要求依本程序 activate：Claude 是使用者訊息含 `<command-name>/lat</command-name>`，或主控用 Skill 工具叫出 `lat`／`<命名空間>:lat`；Codex 是使用者打 `$lat` 時注入、`<name>lat</name>` 的 `<skill>` 區塊。用讀檔或指令看 SKILL.md 不算，所以 Codex 自行讀技能檔不會被擋。只是閱讀或審查技能而被擋時，在回覆說明原因即可結束。
 
-以下情況不擋：紀錄檔存在（不論狀態或內容能否辨識，照舊只做上方的身分比對與 DECIDE 檢查）、不在 Git 專案內、`HCOM_LAUNCHED_BY` 不是空值或 `user`（被其他 Agent 派出的執行 Agent）、`stop_hook_active` 為 true（同一回合只擋一次，下一回合結束會再擋）。對話紀錄優先用 payload 的 `transcript_path`，沒有時依 session ID 找 `CLAUDE_CONFIG_DIR`（預設 `~/.claude`）的 `projects/*/<session>.jsonl` 或 `CODEX_HOME`（預設 `~/.codex`）的 `sessions/`、`archived_sessions/`；找不到、讀不出或沒有一行符合該 client 的紀錄格式時不擋，只在標準錯誤留一則 `LAT activation check warning:`。
+以下情況不擋：起始資料夾的紀錄檔存在（不論狀態或內容能否辨識，照舊只做上方的身分比對與 DECIDE 檢查）、起始資料夾不在 Git 專案內、`HCOM_LAUNCHED_BY` 不是空值或 `user`（被其他 Agent 派出的執行 Agent）、`stop_hook_active` 為 true（同一回合只擋一次，下一回合結束會再擋）。對話紀錄優先用 payload 的 `transcript_path`，沒有時依 session ID 找 `CLAUDE_CONFIG_DIR`（預設 `~/.claude`）的 `projects/*/<session>.jsonl` 或 `CODEX_HOME`（預設 `~/.codex`）的 `sessions/`、`archived_sessions/`；找不到、讀不出或沒有一行符合該 client 的紀錄格式時不擋，只在標準錯誤留一則 `LAT activation check warning:`。
 
 Stop 在訊息已顯示後才執行，無法撤回原訊息。DECIDE 檢查不連網、不讀對話紀錄（重複標籤只看回報紀錄），無法發現工具通過後 tracker 上的 Spec 又被修改；每次修改 Spec 都須重跑工具。檢查只核對寫出的題號，無法判斷提問內容是否真的對應該題；寫了既有待答題號卻問別的事仍會通過。
 
@@ -111,9 +113,10 @@ deactivate 保留本輪最後回報的資格，停用後第一次 Stop 仍追加
 
 ## 邊界與限制
 
-- v1 僅支援 Git 工作區。activate 要求正規化後的 worktree 根目錄；子目錄 cwd 可恢復，但 hook 只查最近 `.git` 邊界的工作區，另一 worktree／巢狀 repo 不繼承。非 Git 的 activate 報錯，hook 靜默。
+- v1 僅支援 Git 工作區。activate 要求正規化後的 worktree 根目錄，非 Git 的 activate 報錯。
+- hook 找紀錄分兩步：先查 `cwd` 最近 `.git` 邊界的工作區（子目錄 cwd 可恢復；同一 repo 的 linked worktree 共用主工作區的 `.lat`）；那裡沒有本 session 的紀錄，或 `cwd` 不在 Git 專案內時，才讀本 session 的索引 `<session-id>.workspace.json`。索引的 session、client 與 hook 相同，且指向的紀錄 client、session、role=orchestrator、工作區都與索引相符才採用，之後所有檢查照常以那個工作區執行；索引不存在、讀不出或任一項不符，都當作沒有紀錄（Git 專案內的 Stop 照常做啟用檢查，非 Git 的 `cwd` 靜默）。`cwd` 的工作區有本 session 的紀錄時一律用它、不看索引，所以起始資料夾留有本 session 舊紀錄、新一輪改在別處 activate 時，hook 仍只看起始資料夾那份；activate 遇到這種情況會印出那份紀錄的路徑，請改在本輪工作區內開對話。
 - hook 使用 payload `session_id`（hook process 沒有主控的 session 環境變數），只匹配自己的紀錄。client 與 hook 的 `--client` 相同、role=orchestrator、workspace、session_id、active 全部相符才提示。這是流程提醒，不是防惡意 Agent 的安全門禁。
-- 沒有該 ID 的紀錄或已知條件不符：exit 0、零輸出。精確 ID 的紀錄損壞，或匹配後所需檔案缺失：輸出短恢復錯誤，不推定授權。
+- 沒有該 ID 的紀錄（起始資料夾與索引都找不到）或已知條件不符：exit 0、零輸出。精確 ID 的紀錄損壞，或匹配後所需檔案缺失：輸出短恢復錯誤，不推定授權。
 - `/clear` 與 fork／新 session 不繼承標記。`/clear` 不改舊紀錄；日後 resume 舊對話仍可恢復，直到明確停用。沒有 clear handler；SessionEnd 也不刪紀錄。SubagentStart／SubagentStop 不掛此 hook（其 payload ID 是父 session）；主控 Stop 使用上述回合結束檢查；UserPromptSubmit 以相同身分比對列出待答題目，見 [撤回過時題目](question-panel.md#撤回過時題目)。
 - 每次 compact／resume 都重新匹配，不設永久「已提示」旗標；恢復提示不累積全文、不呼叫模型、不掃 transcript、不連網、不觸發 compact。
 - 啟用前發生的壓縮無法恢復；遺漏停用可能留下 active。移動工作區、session 移交與 plugin 包裝不在 v1。

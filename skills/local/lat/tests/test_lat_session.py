@@ -101,7 +101,7 @@ class SessionTests(unittest.TestCase):
         self.hcom_list.write_text(json.dumps([dict(name=name) for name in names]) + '\n')
 
     def cli(self, *args, payload=None, session=SESSION, claude_session='', extra_env=None,
-            watch_args=True, script=SCRIPT):
+            watch_args=True, script=SCRIPT, cwd=None):
         args = list(args)
         if args and args[0] == 'activate' and watch_args:
             if '--hcom-name' not in args:
@@ -111,7 +111,7 @@ class SessionTests(unittest.TestCase):
         env = self.cli_environment(session, claude_session, extra_env)
         return subprocess.run(cached_script.command(script, *args),
                               input=json.dumps(payload) if payload is not None else '',
-                              text=True, capture_output=True, env=env, cwd=self.work)
+                              text=True, capture_output=True, env=env, cwd=cwd or self.work)
 
     def cli_environment(self, session=SESSION, claude_session='', extra_env=None):
         env = dict(os.environ, CODEX_THREAD_ID=session,
@@ -748,6 +748,9 @@ class SessionTests(unittest.TestCase):
         self.activate(duty=False)
         self.assertEqual(self.cli('deactivate', '--workspace', self.work).returncode, 0)
         destination = self.root / 'reports'
+        # activate wrote the session's index entry there; the hook finds the record from its
+        # own workspace without it.
+        shutil.rmtree(destination)
         destination.write_text('blocked')
         failed = self.stop_hook('DONE: delivery')
         self.assertEqual(failed.stdout, '')
@@ -2236,6 +2239,206 @@ class SessionTests(unittest.TestCase):
         self.assert_silent(self.stop_hook('Question\nDECIDE: check-pending', cwd=str(other)))
         self.assertEqual(len(self.reports()), count)
 
+    # ---- start folder outside the controller workspace (#807) ----------------------------
+
+    def start_folder(self, git=True):
+        """Repo A, where the conversation started; the controller works in repo B (self.work)."""
+        start = self.root / ('start' if git else 'plain')
+        start.mkdir(exist_ok=True)
+        if git:
+            (start / '.git').mkdir(exist_ok=True)
+        return start
+
+    FIXTURES = Path(__file__).resolve().parent / 'fixtures'
+
+    def lat_env(self, client):
+        """A conversation started with the LAT skill, with the activation check switched on."""
+        name = 'claude-lat-command.jsonl' if client == 'claude' else 'codex-lat-skill.jsonl'
+        transcript = self.root / f'{client}-transcript.jsonl'
+        transcript.write_text(self.FIXTURES.joinpath(name).read_text())
+        return transcript, dict(HCOM_LAUNCHED_BY='', XDG_STATE_HOME=str(self.root / 'state'),
+                                CLAUDE_CONFIG_DIR=str(self.root / 'claude-home'),
+                                CODEX_HOME=str(self.root / 'codex-home'))
+
+    def activate_client(self, client, workspace=None, cwd=None):
+        workspace = workspace or self.work
+        result = self.cli('activate', '--client', client, '--workspace', workspace,
+                          '--progress', self.progress, '--decisions', self.decisions,
+                          claude_session=SESSION if client == 'claude' else '', cwd=cwd)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.record_duty(client=client)
+        self.seed_draft()
+        return result
+
+    def outside_stop(self, message, client, start, transcript, env, session=SESSION, **extra):
+        payload = dict(hook_event_name='Stop', cwd=str(start), session_id=session,
+                       stop_hook_active=False, last_assistant_message=message,
+                       transcript_path=str(transcript))
+        payload.update(extra)
+        return self.cli('hook', '--client', client, payload=payload, session=OTHER,
+                        extra_env=env)
+
+    def assert_activation_block(self, result):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('LAT 啟用檢查未通過', json.loads(result.stdout)['reason'])
+
+    def test_stop_from_another_start_folder_runs_the_decide_check_and_shows_questions(self):
+        start = self.start_folder()
+        for client in ('codex', 'claude'):
+            with self.subTest(client=client):
+                self.record.unlink(missing_ok=True)
+                (self.root / 'reports' / f'{SESSION}.jsonl').unlink(missing_ok=True)
+                (self.root / 'plugin-config/bindings.json').unlink(missing_ok=True)
+                transcript, env = self.lat_env(client)
+                self.activate_client(client, cwd=start)
+                result = self.outside_stop('Question\nDECIDE: check-pending', client, start,
+                                           transcript, env)
+                self.assertNotIn('LAT 啟用檢查未通過', result.stdout)
+                self.assert_stop_block(result, '沒有寫出題號與版本')
+                self.decisions.joinpath('LAT-A.md').write_text(
+                    '- status: pending\n- advisor: needs-human\n')
+                self.bind_stop_panel(client).write_text(self.QUESTION_A)
+                self.assertEqual(self.shown(self.outside_stop(
+                    '背景說明。\nDECIDE: LAT-A r1', client, start, transcript, env)), self.SHOWN_A)
+                report = self.reports()[-1]
+                self.assertEqual((report['tag'], report['workspace'], report['client']),
+                                 ('DECIDE', str(self.work), client))
+
+    def test_recovery_prompt_and_prompt_reminder_from_another_start_folder(self):
+        start = self.start_folder()
+        self.activate()
+        for source in ('compact', 'resume'):
+            with self.subTest(source=source):
+                result = self.hook(source=source, cwd=str(start))
+                self.assertEqual((result.returncode, result.stderr), (0, ''))
+                context = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
+                self.assertIn(f'LAT recovery record: {self.record}', context)
+        self.ask('LAT-A', '要合併嗎？')
+        text = self.prompt_context(self.prompt_hook(cwd=str(start)))
+        self.assertIn('LAT-A r1「要合併嗎？」', text)
+
+    def test_close_check_runs_from_another_start_folder(self):
+        start = self.start_folder()
+        self.activate()
+        result = self.close_hook('gh issue close 458', '- [ ] 還沒測\n', cwd=start)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('issue 458 still has unchecked acceptance items', result.stderr)
+
+    def test_start_folder_outside_any_git_repository_finds_the_record(self):
+        start = self.start_folder(git=False)
+        self.activate()
+        self.assert_stop_block(self.stop_hook('Question\nDECIDE: check-pending', cwd=str(start)),
+                               '沒有寫出題號與版本')
+        result = self.hook(source='resume', cwd=str(start))
+        self.assertIn(f'LAT recovery record: {self.record}', result.stdout)
+        self.ask('LAT-A', '要合併嗎？')
+        self.assertIn('LAT-A r1', self.prompt_context(self.prompt_hook(cwd=str(start))))
+
+    def test_activate_says_when_hooks_from_the_start_folder_use_the_index(self):
+        start = self.start_folder()
+        outside = self.activate_client('codex', cwd=start)
+        self.assertIn('索引', outside.stdout)
+        self.assertIn(str(start), outside.stdout)
+        self.assertEqual(self.cli('deactivate', '--workspace', self.work).returncode, 0)
+        inside = self.activate_client('codex')
+        self.assertNotIn('索引', inside.stdout)
+        self.assertNotIn('起始資料夾', inside.stdout)
+        # A record of this session left in the start folder's workspace wins over the index.
+        self.assertEqual(self.cli('deactivate', '--workspace', self.work).returncode, 0)
+        old = start / '.lat/sessions' / f'{SESSION}.json'
+        old.parent.mkdir(parents=True)
+        old.write_text('{}')
+        shadowed = self.activate_client('codex', cwd=start)
+        self.assertIn(f'已有本 session 的另一份紀錄（{old}）', shadowed.stdout)
+
+    def test_index_never_hands_a_session_another_sessions_record(self):
+        start = self.start_folder()
+        transcript, env = self.lat_env('codex')
+        self.activate()
+        index = self.root / 'reports' / f'{SESSION}.workspace.json'
+        self.assertTrue(index.exists())
+        entry = json.loads(index.read_text())
+        decide = 'Question\nDECIDE: check-pending'
+        # Another session that never activated: no index entry of its own, so the activation
+        # check holds it as before, and SESSION's record is not used.
+        self.assert_activation_block(self.outside_stop(decide, 'codex', start, transcript, env,
+                                                       session=OTHER))
+        # Its own index entry pointing at a workspace that holds only SESSION's record.
+        other_index = index.with_name(f'{OTHER}.workspace.json')
+        other_index.write_text(json.dumps(dict(entry, session_id=OTHER)))
+        self.assert_activation_block(self.outside_stop(decide, 'codex', start, transcript, env,
+                                                       session=OTHER))
+        # A copy of SESSION's record under OTHER's name is not OTHER's record either.
+        copy = self.record.with_name(f'{OTHER}.json')
+        copy.write_text(self.record.read_text())
+        self.assert_activation_block(self.outside_stop(decide, 'codex', start, transcript, env,
+                                                       session=OTHER))
+        self.assert_silent(self.hook(cwd=str(start), session_id=OTHER))
+        copy.unlink()
+        other_index.unlink()
+        # SESSION's own entry that is broken, names another session or client, or points at a
+        # workspace without the record: the same as no record.
+        broken = (('not json', None), (json.dumps(dict(entry, session_id=OTHER)), None),
+                  (json.dumps(dict(entry, client='claude')), None),
+                  (json.dumps(dict(entry, workspace='relative/path')), None),
+                  (json.dumps(dict(entry, workspace=str(start))), None),
+                  (json.dumps([entry]), None), (None, None))
+        for text, _ in broken:
+            with self.subTest(entry=text):
+                if text is None:
+                    index.unlink()
+                else:
+                    index.write_text(text)
+                self.assert_activation_block(self.outside_stop(decide, 'codex', start,
+                                                               transcript, env))
+                self.assert_silent(self.hook(cwd=str(start)))
+                self.assert_silent(self.prompt_hook(cwd=str(start)))
+                plain = self.start_folder(git=False)
+                self.assert_silent(self.outside_stop(decide, 'codex', plain, transcript, env))
+        # The client of the hook must match the record's too.
+        index.write_text(json.dumps(entry))
+        transcript, env = self.lat_env('claude')
+        self.assert_activation_block(self.outside_stop(decide, 'claude', start, transcript, env))
+
+    def test_deactivate_and_new_rounds_through_the_index(self):
+        start = self.start_folder()
+        transcript, env = self.lat_env('codex')
+        self.activate()
+        self.assertEqual(self.cli('deactivate', '--workspace', self.work).returncode, 0)
+        self.assert_silent(self.outside_stop('DONE: delivery', 'codex', start, transcript, env))
+        self.assertEqual([(r['final'], r['round']) for r in self.reports()], [(True, 1)])
+        # Once the round is ended the hook follows the ended record: no report, no activation check.
+        self.assert_silent(self.outside_stop('DONE: later', 'codex', start, transcript, env))
+        self.assert_silent(self.hook(cwd=str(start)))
+        self.assertEqual(len(self.reports()), 1)
+        # A new round in the same workspace.
+        self.activate()
+        self.declare_wait()
+        self.assert_silent(self.outside_stop('NO REPLY: working', 'codex', start, transcript, env))
+        self.assertEqual([(r['final'], r['round']) for r in self.reports()][-1], (False, 2))
+        self.assertEqual(self.cli('deactivate', '--workspace', self.work).returncode, 0)
+        # A new round in another workspace moves the index there.
+        other = self.root / 'other-work'
+        (other / '.git').mkdir(parents=True)
+        (other / '.lat/tasks').mkdir(parents=True)
+        self.addCleanup(self.stop_watchers_in, other)
+        result = self.cli('activate', '--workspace', other, '--progress', self.progress,
+                          '--decisions', self.decisions, '--tasks', other / '.lat/tasks',
+                          cwd=start)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads((self.root / 'reports' / f'{SESSION}.workspace.json')
+                                    .read_text())['workspace'], str(other))
+        result = self.hook(cwd=str(start))
+        self.assertIn(str(other / '.lat/sessions' / f'{SESSION}.json'), result.stdout)
+        self.assertEqual(self.cli('deactivate', '--workspace', other).returncode, 0)
+
+    def stop_watchers_in(self, workspace):
+        for path in (workspace / '.lat/watch').glob('*.pid'):
+            try:
+                os.killpg(int(path.read_text()), 15)
+            except (FileNotFoundError, ProcessLookupError, ValueError):
+                pass
+
     def test_a_sibling_submodule_sharing_the_lat_folder_is_still_skipped(self):
         # Sibling submodules keep their git dirs side by side, so their .lat folder is shared.
         modules = self.root / 'super/.git/modules'
@@ -2804,6 +3007,10 @@ class SessionTests(unittest.TestCase):
         sibling = self.root / 'other'
         sibling.mkdir()
         (sibling / '.git').mkdir()
+        # #807: another repository holding no record reaches this one through the session's
+        # index entry; without the entry it is silent as before.
+        self.assertIn(f'LAT recovery record: {self.record}', self.hook(cwd=str(sibling)).stdout)
+        (self.root / 'reports' / f'{SESSION}.workspace.json').unlink()
         self.assert_silent(self.hook(cwd=str(sibling)))
 
     def test_record_identity_rejections_precede_dependency_errors(self):

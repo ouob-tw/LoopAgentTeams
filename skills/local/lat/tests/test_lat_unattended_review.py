@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_lat_unattended_decisions import (  # noqa: E402
-    OTHER, PREAUTH, SESSION, SESSION_SCRIPT, UnattendedStopCase)
+    OTHER, git, PREAUTH, SESSION, SESSION_SCRIPT, UnattendedStopCase)
 
 PARKED = '- status: parked\n- advisor: exempt spec-confirmation\n- session: {session}\n' \
          '- grant: r1 v1\n- version: r1\n- question: Spec 要不要加匯出\n' \
@@ -76,17 +76,17 @@ class CreationTests(ReviewCase):
         self.unattended('close', '--reason', 'off')
         self.assertIn('- 無人授權：已結束（第 2 版，使用者關掉', self.md.read_text())
 
-    def command(self, line='ls'):
+    def command(self, line='ls', cwd=None):
         """The controller's next shell command: the PreToolUse hook runs before it."""
-        payload = dict(hook_event_name='PreToolUse', cwd=str(self.work), session_id=SESSION,
+        payload = dict(hook_event_name='PreToolUse', cwd=str(cwd or self.work), session_id=SESSION,
                        tool_name='Bash', tool_input=dict(command=line))
         result = self.run_script(SESSION_SCRIPT, 'hook', '--client', 'codex',
                                  stdin=json.dumps(payload), session=OTHER)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
 
-    def edited(self, tool_name, tool_input):
+    def edited(self, tool_name, tool_input, cwd=None):
         """The controller's file tool just ran: the PostToolUse hook runs after it."""
-        payload = dict(hook_event_name='PostToolUse', cwd=str(self.work), session_id=SESSION,
+        payload = dict(hook_event_name='PostToolUse', cwd=str(cwd or self.work), session_id=SESSION,
                        tool_name=tool_name, tool_input=tool_input)
         result = self.run_script(SESSION_SCRIPT, 'hook', '--client', 'codex',
                                  stdin=json.dumps(payload), session=OTHER)
@@ -110,6 +110,23 @@ class CreationTests(ReviewCase):
         self.edited('apply_patch', dict(command='*** Begin Patch\n*** Delete File: '
                                         '.lat/decisions/LAT-Q.md\n*** End Patch\n'))
         self.assertEqual(self.item_ids(), ['LAT-P'])
+
+    def test_review_is_rebuilt_when_the_conversation_started_in_another_folder(self):
+        """#807: with the start folder in another repository, the hooks reach the record
+        through the session's index entry, which activate writes beside the reports."""
+        start = self.root / 'start'
+        start.mkdir()
+        git(start, 'init', '-q')
+        (self.reports / f'{SESSION}.workspace.json').write_text(json.dumps(dict(
+            session_id=SESSION, client='codex', workspace=str(self.work))))
+        self.grant()
+        self.parked()
+        self.edited('Write', dict(file_path=str(self.decisions / 'LAT-P.md'), content='...'),
+                    cwd=start)
+        self.assertEqual(self.item_ids(), ['LAT-P'])
+        self.parked('LAT-Q')
+        self.command(cwd=start)
+        self.assertEqual(self.item_ids(), ['LAT-P', 'LAT-Q'])
 
     def test_each_new_or_changed_item_is_in_the_review_before_the_turn_ends(self):
         """#568: a record written with the editor is in the review by the controller's next

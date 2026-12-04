@@ -198,6 +198,57 @@ def session_path(workspace, sid):
     return legacy if not path.exists() and legacy.exists() else path
 
 
+def index_path(sid):
+    """The session's entry in the user-level index (#807), beside its reports: hooks whose start
+    folder holds no record of the session find the workspace of its latest round here."""
+    return reports_directory() / f'{sid}.workspace.json'
+
+
+def write_index(record):
+    """Point the session at this round's workspace; a new round replaces the entry."""
+    path = index_path(record['session_id'])
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    write_json_atomic(path, {key: record[key] for key in ('session_id', 'client', 'workspace')},
+                      mode=0o600)
+
+
+def indexed_record(client, sid):
+    """`(record path, workspace)` the session's index entry leads to, or None when the entry is
+    missing or unreadable, or it or the record it leads to is not this client's controller
+    record of this session: the hook then behaves as if there were no record."""
+    try:
+        entry = read_json(index_path(sid))
+        workspace = entry.get('workspace')
+        if (entry.get('session_id') != sid or entry.get('client') != client
+                or not isinstance(workspace, str) or not Path(workspace).is_absolute()):
+            return None
+        path = session_path(workspace, sid)
+        record = read_json(path)
+    except (OSError, ValueError, TypeError):
+        return None
+    identity = dict(client=client, session_id=sid, role='orchestrator', workspace=workspace)
+    if any(record.get(key) != value for key, value in identity.items()):
+        return None
+    return path, Path(workspace)
+
+
+def start_folder_note(path, sid):
+    """A line for activate when hooks from this shell's folder would not find the record."""
+    cwd = Path.cwd()
+    try:
+        here = session_path(workspace_root(cwd.resolve(strict=True)), sid)
+    except (OSError, ValueError):
+        here = None
+    if here == path:
+        return None
+    if here is not None and here.exists():
+        # The hook takes the start folder's record first and never reaches the index.
+        return (f'起始資料夾（{cwd}）的工作區已有本 session 的另一份紀錄（{here}）；'
+                '從這裡觸發的 hook 會讀那份，不會找到本輪紀錄，請在本工作區內開對話。')
+    return (f'起始資料夾（{cwd}）找不到這份紀錄；從這裡觸發的 hook 會改用使用者層級索引'
+            f'（{index_path(sid)}）找到它。')
+
+
 def watcher_paths(record):
     root = session_path(record['workspace'], record['session_id']).parent.parent / 'watch'
     sid = record['session_id']
@@ -436,6 +487,16 @@ def activate(args):
     write_json_atomic(path, record, expected=original)
     print(path)
     print(f'已開始第 {round_number} 輪')
+    try:
+        write_index(record)
+    except (OSError, ValueError) as error:
+        # The record is already active; hooks from inside the workspace still find it.
+        print(f'使用者層級索引未寫入：{error}；起始資料夾不在本工作區的 hook 會找不到紀錄，'
+              f'修復後重跑同一個 activate。')
+    else:
+        note = start_folder_note(path, sid)
+        if note:
+            print(note)
     if launch_note:
         print(launch_note)
     print(round_mode_line(path.parent.parent, sid, workspace, record))
@@ -2733,12 +2794,19 @@ def hook(client):
         cwd = Path(payload['cwd'])
         if not cwd.is_absolute():
             return
-        root = workspace_root(cwd.resolve(strict=True))
-        path = session_path(root, sid)
-        if not path.exists():
-            if event == 'Stop':
-                activation_check(client, payload, sid)
-            return
+        try:
+            root = workspace_root(cwd.resolve(strict=True))
+        except ValueError:
+            root = None  # A start folder outside Git: only the index can lead to a record.
+        path = None if root is None else session_path(root, sid)
+        if path is None or not path.exists():
+            found = indexed_record(client, sid)
+            if found:
+                path, root = found
+            else:
+                if event == 'Stop' and root is not None:
+                    activation_check(client, payload, sid)
+                return
     except (OSError, ValueError, TypeError, KeyError):
         return
     try:
