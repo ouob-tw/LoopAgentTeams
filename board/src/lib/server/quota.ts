@@ -551,8 +551,9 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 	let resetKeys = new Map<string, string>();
 	/** Accounts whose redeem is under way. */
 	const redeeming = new Set<string>();
-	/** How many redeems were sent per account: a read on its way when one was sent has its answer
-	 *  shown but is asked again at the next read, so it never stands in for the read after the redeem. */
+	/** Counted per account when a redeem is sent and again when it ends: a read on its way at either
+	 *  moment has its answer shown but is asked again at the next read, so it never stands in for the
+	 *  read after the redeem. */
 	const redeemed = new Map<string, number>();
 
 	async function redeem(resetKey: string, creditKey: string): Promise<RedeemResult> {
@@ -587,6 +588,8 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 			} finally {
 				redeeming.delete(authIndex);
 				if (sent) {
+					// Counted again when it ends: a read that began after the send may still have answers from before the redeem.
+					redeemed.set(authIndex, (redeemed.get(authIndex) ?? 0) + 1);
 					// Read again at the next read, whatever came of it: a redeem that timed out may have gone through.
 					const memory = usage.get(authIndex);
 					if (memory) memory.askedAt = -Infinity;

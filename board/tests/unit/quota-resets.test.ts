@@ -274,3 +274,27 @@ test('an account with no CPA index says its credits cannot be read, never 讀取
 	expect(only.resets).toEqual({ ok: false, reason: CPA_REASONS.garbled });
 	expect(only.resetKey).toBeUndefined();
 });
+
+test('a read that began after the redeem was sent but answers after it ended is asked again too', async () => {
+	const fake = await cpa([account('a1', [resetCredit('id-x', NOW + DAY), resetCredit('id-y', NOW + 2 * DAY)])]);
+	const { read, clock } = reader(fake);
+	const seen = accounts(await read())[0];
+	clock.now += CODEX_USAGE_INTERVAL_MS;
+	let consumed!: () => void;
+	fake.consumeGate = new Promise((resolve) => (consumed = resolve));
+	const redeeming = read.redeem(seen.resetKey!, shown(seen));
+	await until(() => fake.consumes().length === 1 || null, 3_000, 'the redeem sent');
+	// The scheduled read starts now; its answer is held until the redeem is done.
+	let answered!: () => void;
+	fake.apiCallGate = new Promise((resolve) => (answered = resolve));
+	const reading = read();
+	await until(() => fake.usageCalls('a1') === 2 || null, 3_000, 'the scheduled usage ask held');
+	consumed();
+	expect(await redeeming).toEqual({ code: 'reset' });
+	fake.apiCallGate = null;
+	answered();
+	await reading;
+	const lists = fake.resetListCalls('a1');
+	await read();
+	expect(fake.resetListCalls('a1')).toBe(lists + 1);
+});
