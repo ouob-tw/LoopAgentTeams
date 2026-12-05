@@ -307,6 +307,8 @@ test('a LAT controller asking through the menu is denied: no card on the board a
 	const tab = await open();
 	await tab.eval(`document.querySelector('[data-agent="s-ask"]').click()`);
 	await tab.until(`document.querySelector('.detail .profile')`, 'the agent page');
+	// Counted once the conversation is read: until then the answered cards are not shown (#812).
+	await tab.until(`document.querySelector('.detail .history') && !document.querySelector('.detail .history .loading')`, 'the conversation read');
 	const cards = () => tab.eval(`document.querySelectorAll('${card}').length`);
 	const cardsBefore = await cards();
 
