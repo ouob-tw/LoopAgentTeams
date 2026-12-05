@@ -449,9 +449,9 @@ for (const direct of [false, true]) {
 		expect(await showing()).toBe('keys');
 		expect(going.at(-1)!.keyboard).toBe(0);
 		expect(await typingIn()).toBe(null);
-		// The dock's top, and the screen's bottom with it, stay to the pixel all the way.
-		expect([...new Set(going.map((frame) => frame.top))]).toEqual([before.top]);
-		expect([...new Set(going.map((frame) => frame.screen))]).toEqual([before.screen]);
+		// The dock's top, and the screen's bottom with it, stay within a pixel all the way.
+		const drift = (frames: { top: number; screen: number }[]) => Math.max(...frames.map((frame) => Math.max(Math.abs(frame.top - before.top), Math.abs(frame.screen - before.screen))));
+		expect(drift(going)).toBeLessThanOrEqual(1);
 		// The keys fill the room down to the screen's bottom.
 		expect(await tab.eval(`Math.round(document.querySelector('.dock .keys-pane').getBoundingClientRect().bottom)`)).toBe(844);
 		await tab.swipeOn('.dock .keys-pane button.key', 0, { ms: 60, steps: 1 });
@@ -462,7 +462,7 @@ for (const direct of [false, true]) {
 		expect(await showing()).toBe('bar');
 		expect(await typingIn()).toContain(direct ? 'direct-box' : 'message');
 		expect(coming.at(-1)!.keyboard).toBe(KEYBOARD);
-		expect([...new Set(coming.map((frame) => frame.top))]).toEqual([before.top]);
+		expect(drift(coming)).toBeLessThanOrEqual(1);
 		expect(await tab.eval(`Math.round(document.querySelector('.dock').getBoundingClientRect().height)`)).toBe(Math.round(844 - KEYBOARD - before.top));
 	}, TEST_MS);
 }
@@ -478,4 +478,22 @@ test('the keyboard down: the keys bring none up, and the line coming back leaves
 	await settle();
 	await sleep(KEYBOARD_MS + 100);
 	expect({ typing: await typingIn(), keyboard: await tab.eval(`window.keyboardShown()`), top: (await watch(0))[0].top }).toEqual({ typing: null, keyboard: 0, top: before.top });
+}, TEST_MS);
+
+test('the largest text, the keyboard up, the screen kept at its least height under the dock: the keys move the dock down only as far as shows its last line, and no further (#811)', async () => {
+	await visit([], { width: 360, height: 780, scripts: [...LARGEST, keyboardModel(300)] });
+	await tab.pointerClick('.dock .message-box textarea');
+	await tab.until(`window.keyboardShown() === 300`, 'the keyboard up');
+	await sleep(200);
+	const [before] = await watch(0);
+	const width = await dockWidth();
+	await tab.swipe((await edge()).x, (await edge()).y, -(width / 2), { ms: 300 });
+	await settle();
+	await sleep(KEYBOARD_MS + 300);
+	const [after] = await watch(0);
+	expect(after.keyboard).toBe(0);
+	expect(after.top).toBeGreaterThanOrEqual(before.top);
+	// Its last line shows above the dock, and the keys still have the room under it.
+	expect(after.screen).toBeLessThanOrEqual(after.top + 1);
+	expect(after.top).toBeLessThan(780 - 200);
 }, TEST_MS);

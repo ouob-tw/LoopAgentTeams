@@ -11,7 +11,7 @@
 	// where it was, and the line coming back brings back the focus and the keyboard. While 直打 is on a
 	// drag in its box is the dock's too; its note is at the top of the keys, as the box says it itself,
 	// and over both while it is paused. Otherwise this only passes the command line through.
-	import { onMount, tick, untrack, type Snippet } from 'svelte';
+	import { onMount, untrack, type Snippet } from 'svelte';
 	import ArrowBigUp from '@lucide/svelte/icons/arrow-big-up';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
@@ -26,7 +26,20 @@
 	/** How long the keys' room waits for the keyboard to come back up, once the line shows again. */
 	const ROOM_WAIT_MS = 1000;
 
-	let { children, keyboardUp, keyboard = 0, holding = $bindable(false) }: { children: Snippet; keyboardUp: boolean; keyboard?: number; holding?: boolean } = $props();
+	let {
+		children,
+		keyboardUp,
+		keyboard = 0,
+		holding = $bindable(false),
+		screenShort = () => 0
+	}: {
+		children: Snippet;
+		keyboardUp: boolean;
+		keyboard?: number;
+		holding?: boolean;
+		/** How far the screen above reaches under the dock, kept at its least height while the keyboard is up. */
+		screenShort?: () => number;
+	} = $props();
 
 	/** How far the panels reached up from the screen's bottom, the on-screen keyboard's height with
 	 *  them, when the keys took the keyboard's place; 0 when it was down. While it goes down, and comes
@@ -52,6 +65,14 @@
 	$effect(() => {
 		if (room > 0 && showing === 'bar' && keyboard >= roomKeyboard - 1) untrack(endRoom);
 	});
+	// Turned sideways, or otherwise as wide no more: what it held is for another layout.
+	let heldWidth = 0;
+	function resized() {
+		if (window.innerWidth !== heldWidth) endRoom();
+	}
+	$effect(() => {
+		if (room > 0) heldWidth = untrack(() => window.innerWidth);
+	});
 	/** The keys take the line's place: the focus leaves the box, and the keyboard with it. */
 	function toKeys() {
 		const at = document.activeElement;
@@ -63,8 +84,10 @@
 		roomTimer = undefined;
 		// Only where the dock sits on the keyboard (a phone's layout) is there room it leaves.
 		const onKeyboard = !!root && root.getBoundingClientRect().bottom <= window.innerHeight - keyboard + 1;
-		if (typing && onKeyboard && track && room === 0) {
-			room = keyboard + track.offsetHeight;
+		// The room the screen needed and did not have is the screen's again: its last lines show.
+		const short = typing && onKeyboard ? Math.min(keyboard, screenShort()) : 0;
+		if (typing && onKeyboard && track && room === 0 && short < keyboard) {
+			room = keyboard + track.offsetHeight - short;
 			roomKeyboard = keyboard;
 		} else if (!typing && !waiting) room = 0;
 		typedIn = typing || (waiting && inBox) ? (at as HTMLTextAreaElement) : null;
@@ -74,8 +97,13 @@
 	function toBar() {
 		const box = typedIn;
 		typedIn = null;
-		// Once the line is no longer inert.
-		if (box) void tick().then(() => box.isConnected && showing === 'bar' && box.focus({ preventScroll: true }));
+		// At once, in the touch that brought the line back, which a phone needs to bring up its keyboard;
+		// the line is no longer inert by then, ahead of the page's own update.
+		if (box?.isConnected) {
+			const pane = box.closest('[inert]');
+			if (pane instanceof HTMLElement && root?.contains(pane)) pane.inert = false;
+			box.focus({ preventScroll: true });
+		}
 		if (room === 0) return;
 		clearTimeout(roomTimer);
 		roomTimer = setTimeout(endRoom, ROOM_WAIT_MS);
@@ -204,7 +232,7 @@
 	<button type="button" class="key {extra}" disabled={blocked !== null || unpaired} title={blocked ?? (unpaired ? '沒有 Shift 組合' : undefined)} onpointerdown={keep} onclick={() => press(input)}>{label}</button>
 {/snippet}
 
-<svelte:window onpagehide={() => directTyping.leave()} />
+<svelte:window onpagehide={() => directTyping.leave()} onresize={resized} />
 <div
 	bind:this={root}
 	class="swipe"

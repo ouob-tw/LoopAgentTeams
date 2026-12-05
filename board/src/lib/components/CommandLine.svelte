@@ -253,12 +253,20 @@
 	function measureControls(row: HTMLElement) {
 		const read = () => (controlsAtEnd = row.scrollLeft + row.clientWidth >= row.scrollWidth - 1);
 		const sized = new ResizeObserver(read);
-		sized.observe(row);
-		for (const part of row.children) sized.observe(part);
+		const watch = () => {
+			sized.disconnect();
+			sized.observe(row);
+			for (const part of row.children) sized.observe(part);
+			read();
+		};
+		// A control that comes or goes (the mic once it may be used) changes how far the row scrolls.
+		const changed = new MutationObserver(watch);
+		changed.observe(row, { childList: true });
 		row.addEventListener('scroll', read, { passive: true });
-		read();
+		watch();
 		return () => {
 			sized.disconnect();
+			changed.disconnect();
 			row.removeEventListener('scroll', read);
 		};
 	}
