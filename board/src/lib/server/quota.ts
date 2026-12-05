@@ -186,8 +186,8 @@ export function parseResetCredits(body: unknown): { count: number; credits: Cred
 		const title = text(credit.title)?.replace(/\s+/g, ' ') ?? null;
 		credits.push({ id, key: hashKey('credit', id), title: title && title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1)}…` : title, expiresAt });
 	}
-	// Some left but none to redeem: the answer contradicts itself.
-	if (count > 0 && !credits.length) return null;
+	// A count that is not the number of credits listed as available: the answer contradicts itself.
+	if (count !== credits.length) return null;
 	credits.sort((a, b) => (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity));
 	return { count, credits };
 }
@@ -551,8 +551,8 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 	let resetKeys = new Map<string, string>();
 	/** Accounts whose redeem is under way. */
 	const redeeming = new Set<string>();
-	/** How many redeems were sent per account: a read that started before one ended has its answer
-	 *  kept but is asked again at the next read, so it never stands in for the read after the redeem. */
+	/** How many redeems were sent per account: a read on its way when one was sent has its answer
+	 *  shown but is asked again at the next read, so it never stands in for the read after the redeem. */
 	const redeemed = new Map<string, number>();
 
 	async function redeem(resetKey: string, creditKey: string): Promise<RedeemResult> {
@@ -564,26 +564,29 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 			if (redeeming.has(authIndex)) return (result = { code: 'busy' });
 			redeeming.add(authIndex);
 			try {
-				const memory = usage.get(authIndex);
-				const credit = memory?.credits[0];
-				if (!credit) return (result = { code: 'no_credit' });
-				if (credit.key !== creditKey) return (result = { code: 'changed' });
+				const offered = () => usage.get(authIndex)?.credits[0];
+				if (!offered()) return (result = { code: 'no_credit' });
+				if (offered()?.key !== creditKey) return (result = { code: 'changed' });
 				const list = await readCredentials(settings);
 				if (!list.ok) return (result = { code: 'failed', reason: list.reason });
 				const row = list.files.find((each): each is Json => isRecord(each) && isCodex(each) && text(each.auth_index) === authIndex);
 				if (!row) return (result = { code: 'gone' });
+				// A read may have come in while CPA's list was on its way: checked again right before sending.
+				const credit = offered();
+				if (!credit || credit.key !== creditKey) return (result = { code: 'changed' });
 				sent = true;
+				redeemed.set(authIndex, (redeemed.get(authIndex) ?? 0) + 1);
 				const call = await apiCall(list, row, authIndex, 'POST', RESET_CONSUME_URL, JSON.stringify({ redeem_request_id: randomUUID(), credit_id: credit.id }));
 				if (!call.ok) return (result = { code: 'failed', reason: call.refusal ?? (call.unreachable ? RESET_REASONS.unreachable : CPA_REASONS.garbled) });
 				if (call.status !== 200) return (result = { code: 'failed', reason: RESET_REASONS.upstream });
 				result = redeemAnswer(json(call.body));
 				// Used or gone upstream: not offered again before the account is read anew.
+				const memory = usage.get(authIndex);
 				if (memory && result.code !== 'nothing_to_reset' && result.code !== 'failed') memory.credits = memory.credits.filter((each) => each.id !== credit.id);
 				return result;
 			} finally {
 				redeeming.delete(authIndex);
 				if (sent) {
-					redeemed.set(authIndex, (redeemed.get(authIndex) ?? 0) + 1);
 					// Read again at the next read, whatever came of it: a redeem that timed out may have gone through.
 					const memory = usage.get(authIndex);
 					if (memory) memory.askedAt = -Infinity;
@@ -624,9 +627,12 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 					const good = read.ok ? { windows: read.usage.windows, plan: read.usage.plan, observedAt: now } : (memory?.good ?? null);
 					const resets = await readResets(list, row, authIndex);
 					if ('refusal' in resets) return failed(resets.refusal);
-					// A redeem sent while this read was on its way: its answers may be from before it.
-					const askedAt = (redeemed.get(authIndex) ?? 0) === redeems ? now : -Infinity;
-					memory = { askedAt, failed: !read.ok, good, resets: resets.resets, credits: resets.credits, listedAt: now };
+					// A redeem sent while this read was on its way: its answers may be from before it, so
+					// they are shown but asked again at the next read, and the credits it may redeem stay
+					// those it had (the redeem takes its own out of them).
+					const fresh = (redeemed.get(authIndex) ?? 0) === redeems;
+					const credits = fresh ? resets.credits : (usage.get(authIndex)?.credits ?? []);
+					memory = { askedAt: fresh ? now : -Infinity, failed: !read.ok, good, resets: resets.resets, credits, listedAt: now };
 					// Only an answer from this very read counts, never one remembered.
 					const cooldowns = read.ok && read.usage.open ? staleQuotaCooldowns(row, now) : null;
 					if (cooldowns !== null && !clearing.has(authIndex) && mayTry(authIndex, now)) stale.push({ authIndex, cooldowns });

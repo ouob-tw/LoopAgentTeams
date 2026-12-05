@@ -86,7 +86,7 @@ for (const [round, width] of [1280, 390].entries()) {
 	test.skipIf(!CHROME)(`${width}px: counts, expiries on Taiwan's clock soonest first, 0 and a failed read; 兌換 asks, 取消 sends nothing, 確定兌換 sends one and shows the result`, async () => {
 		// Two credits again, read anew: the board's clock past the usage interval.
 		cpa.accounts[0].resets = { body: resetsBody([resetCredit('c-late', LATE), resetCredit('c-soon', SOON)]) };
-		fixture.setClock(Date.now() + round * 10 * MIN);
+		fixture.setClock(Date.now() + round * 30 * MIN);
 		await visit(width);
 		await tab.until(`document.querySelector('${card(0)} .count')?.innerText.replace(/\\s+/g, ' ') === '2 次'`, 'two credits');
 		const before = cpa.consumes().length;
@@ -139,5 +139,23 @@ for (const [round, width] of [1280, 390].entries()) {
 		// The same in the other theme: every text and frame still seen.
 		await tab.eval(`document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'`);
 		await shot(tab, `resets-${width}-result-other-theme`, { box: '.resets' });
+		await tab.eval(`document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'`);
+
+		// The confirmation keeps the credit it offered: another device spends it and the board reads
+		// anew while it is open; the card's list moves on, the confirmation does not, and 確定兌換
+		// sends nothing.
+		await press(`${card(0)} .redeem`);
+		await tab.until(`!!document.querySelector('${card(0)} .confirm .primary')`, 'the confirmation for the last credit');
+		const NEW = Date.now() + 9 * DAY;
+		cpa.accounts[0].resets = { body: resetsBody([resetCredit('c-new', NEW)]) };
+		fixture.setClock(Date.now() + round * 30 * MIN + 10 * MIN);
+		await tab.until(`document.querySelector('${card(0)} .credits').innerText.includes(${JSON.stringify(taipei(NEW))})`, 'the new credit on the card');
+		const kept = await tab.eval<string>(`document.querySelector('${card(0)} .confirm').innerText.replace(/\\s+/g, ' ')`);
+		expect(kept).toContain(taipei(LATE));
+		expect(kept).not.toContain(taipei(NEW));
+		const sent = cpa.consumes().length;
+		await press(`${card(0)} .confirm .primary`);
+		await tab.until(`document.querySelector('${card(0)} .result')?.innerText.includes('可用的重置已經變了')`, 'the changed result');
+		expect(cpa.consumes().length).toBe(sent);
 	}, TEST_MS);
 }

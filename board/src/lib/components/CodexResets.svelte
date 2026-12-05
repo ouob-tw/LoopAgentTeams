@@ -13,13 +13,15 @@
 		waiting,
 		type QuotaAccount,
 		type QuotaGroup,
-		type RedeemResult
+		type RedeemResult,
+		type ResetCredit
 	} from '#lib/board/quota.ts';
 
 	let { group, now }: { group: QuotaGroup | undefined; now: number } = $props();
 
-	/** The account asking to confirm, by its reset key. */
-	let confirming = $state<string | null>(null);
+	/** The account asking to confirm, by its reset key, with the credit it offered when 兌換 was
+	 *  pressed: that one stays on screen and is the one sent, whatever reads come in meanwhile. */
+	let confirming = $state<{ key: string; credit: ResetCredit } | null>(null);
 	/** Accounts whose redeem is on its way. */
 	let sending = $state<Record<string, true>>({});
 	/** The last redeem's result per account. */
@@ -43,6 +45,11 @@
 		} finally {
 			delete sending[resetKey];
 		}
+	}
+
+	/** 確定兌換: the credit the confirmation showed, read when pressed; a second press finds none. */
+	function confirmRedeem() {
+		if (confirming) void redeem(confirming.key, confirming.credit.key);
 	}
 
 	/** The account's current usage as the confirmation shows it: each window's percent left; when
@@ -92,7 +99,7 @@
 							<span class="count" class:zero={resets.count === 0}><b>{resets.count}</b> 次</span>
 						{/if}
 						{#if canRedeem}
-							<button type="button" class="redeem" disabled={busy || confirming === key} onclick={() => (confirming = key!)}>{busy ? '兌換中…' : '兌換'}</button>
+							<button type="button" class="redeem" disabled={busy || confirming?.key === key} onclick={() => resets?.ok && (confirming = { key: key!, credit: resets.credits[0] })}>{busy ? '兌換中…' : '兌換'}</button>
 						{/if}
 					</div>
 					{#if !resets}
@@ -111,18 +118,18 @@
 							{/each}
 						</ol>
 					{/if}
-					{#if canRedeem && confirming === key && resets?.ok}
-						{@const credit = resets.credits[0]}
+					{#if canRedeem && confirming?.key === key}
+						{@const credit = confirming?.credit}
 						<div class="confirm" role="group" aria-label="確認兌換">
 							<p class="warning">用掉一次重置，這個帳號的 5 小時與每週額度會歸零，無法復原。</p>
 							<dl>
 								<dt>目前用量</dt>
 								<dd>{usageLine(account)}</dd>
 								<dt>會用掉</dt>
-								<dd>{credit.title ?? '重置'}<span class="nowrap">（{expiryText(credit.expiresAt, now)}）</span></dd>
+								<dd>{credit?.title ?? '重置'}<span class="nowrap">（{expiryText(credit?.expiresAt ?? null, now)}）</span></dd>
 							</dl>
 							<div class="actions">
-								<button type="button" class="primary" onclick={() => redeem(key!, credit.key)}>確定兌換</button>
+								<button type="button" class="primary" onclick={confirmRedeem}>確定兌換</button>
 								<button type="button" onclick={() => (confirming = null)}>取消</button>
 							</div>
 						</div>

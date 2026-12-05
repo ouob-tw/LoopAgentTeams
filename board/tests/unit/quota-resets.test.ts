@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
 import { expiryText, RESET_REASONS, redeemText, type QuotaAccount, type QuotaGroup } from '../../src/lib/board/quota.ts';
 import { CODEX_USAGE_INTERVAL_MS, CPA_REASONS, createCodexQuotaReader, parseResetCredits } from '../../src/lib/server/quota.ts';
+import { until } from '../harness.ts';
 import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, resetCredit, resetsBody, startFakeCpa, usageBody, type FakeCpa, type FakeCpaAccount } from '../fake-cpa.ts';
 
 const NOW = Date.parse('2026-12-05T08:00:00Z');
@@ -73,7 +74,7 @@ test('credits: count as ChatGPT gives it, the available ones soonest first, name
 	expect(parsed?.credits[2].title?.endsWith('…')).toBe(true);
 	expect(parsed?.credits[0].expiresAt).toBe(Date.parse(new Date(NOW + 7 * DAY).toISOString()));
 	// Not an answer: no list, no count or a bad one, an available credit without an ID or with a bad end.
-	for (const body of [null, 'x', { credits: [] }, { available_count: 1 }, { available_count: -1, credits: [] }, { available_count: 1.5, credits: [] }, { available_count: 1, credits: [{ status: 'available' }] }, { available_count: 1, credits: [{ id: 'a', status: 'available', expires_at: 'soon' }] }, { available_count: 1, credits: ['x'] }, resetsBody([used], 1)])
+	for (const body of [null, 'x', { credits: [] }, { available_count: 1 }, { available_count: -1, credits: [] }, { available_count: 1.5, credits: [] }, { available_count: 1, credits: [{ status: 'available' }] }, { available_count: 1, credits: [{ id: 'a', status: 'available', expires_at: 'soon' }] }, { available_count: 1, credits: ['x'] }, resetsBody([used], 1), resetsBody([later], 0), resetsBody([later], 2)])
 		expect(parseResetCredits(body)).toBeNull();
 });
 
@@ -253,7 +254,7 @@ test('a read that was on its way during a redeem does not stand in for the read 
 	let open!: () => void;
 	fake.apiCallGate = new Promise((resolve) => (open = resolve));
 	const reading = read();
-	await new Promise((resolve) => setTimeout(resolve, 20));
+	await until(() => fake.usageCalls('a1') === 2 || null, 3_000, 'the scheduled usage ask held');
 	fake.apiCallGate = null;
 	expect(await read.redeem(seen.resetKey!, shown(seen))).toEqual({ code: 'reset' });
 	open();
@@ -273,4 +274,3 @@ test('an account with no CPA index says its credits cannot be read, never 讀取
 	expect(only.resets).toEqual({ ok: false, reason: CPA_REASONS.garbled });
 	expect(only.resetKey).toBeUndefined();
 });
-
