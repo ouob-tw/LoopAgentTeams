@@ -194,7 +194,7 @@ test('off at first; on, text, Enter and Backspace go in order and the box emptie
 	expect(await isOn()).toBe(false);
 }, TEST_MS);
 
-/** Whether 直打's note takes room on the screen: the keys' own takes none while they are away. */
+/** Whether any 直打 note takes room on the screen. */
 const noteShows = () =>
 	tab.eval<boolean>(`[...document.querySelectorAll('.direct-note')].some((note) => { const r = note.getBoundingClientRect(); return r.height > 0 && r.left < innerWidth && r.right > 0; })`);
 const dockHeight = () => tab.eval<number>(`document.querySelector('.dock').getBoundingClientRect().height`);
@@ -224,28 +224,35 @@ test('on: the box itself says what it does, looks disabled and takes no row over
 	await expectCalls([]);
 }, TEST_MS);
 
-test('the key panel shows the note at its top, with the dots on it, only while it shows; a tap leaves the caret at the end of a word not yet sent; paused, the note stays over both (#810)', async () => {
+test('the key panel has no note and takes no more room than the line; a tap leaves the caret at the end of a word not yet sent; paused, the note stays over both (#810, #819)', async () => {
 	await visit();
+	await tab.eval(`(document.documentElement.dataset.theme = 'dark', true)`);
 	await keyboard(300);
 	await turnOn();
+	await drawn();
 	const on = await dockHeight();
 	await tab.swipeOn('.direct-box', -200);
-	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2 && document.querySelector('.track').getAnimations().length === 0 && document.querySelector('.direct-note.keys').getAnimations().length === 0`, 'the key panel and its note');
+	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2 && document.getAnimations().length === 0`, 'the key panel');
+	await drawn();
+	await shot('keys-on-dark');
+	expect(await noteShows()).toBe(false);
+	expect(await tab.eval(`document.querySelector('.dock .keys-side').innerText.includes('打的字會直接進終端')`)).toBe(false);
+	// The keys start at the dock's top, the lit dot on them in its usual colour.
 	expect(
 		await tab.eval(`(() => {
-			const note = document.querySelector('.direct-note.keys');
-			const r = note.getBoundingClientRect(), keys = document.querySelector('.keys-pane').getBoundingClientRect();
-			const dot = document.querySelector('.dots i.on').getBoundingClientRect();
-			const lit = getComputedStyle(document.querySelector('.dots i.on')).backgroundColor;
-			return { text: note.innerText.trim(), seen: r.height > 20 && r.left > -1 && r.right <= innerWidth + 1 && r.bottom <= keys.top + 1, dotOnIt: dot.top >= r.top && dot.bottom <= r.bottom, dotTold: lit !== getComputedStyle(note).backgroundColor };
+			const pane = document.querySelector('.dock .keys-pane').getBoundingClientRect(), side = document.querySelector('.dock .keys-side').getBoundingClientRect();
+			const probe = document.body.appendChild(document.createElement('i'));
+			probe.style.color = 'var(--text)';
+			const usual = getComputedStyle(probe).color;
+			probe.remove();
+			return { above: Math.round(pane.top - side.top), dot: getComputedStyle(document.querySelector('.dots i.on')).backgroundColor === usual };
 		})()`)
-	).toEqual({ text: '打的字會直接進終端', seen: true, dotOnIt: true, dotTold: true });
+	).toEqual({ above: 0, dot: true });
 	// The keys take the focus from the box, so no key brings up the keyboard (#811).
 	expect(await focused()).toBe(false);
 	await tab.swipeOn('.keys-pane', 200);
-	await tab.until(`Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2 && document.querySelector('.track').getAnimations().length === 0 && document.querySelector('.direct-note.keys').getAnimations().length === 0`, 'the box, the note put away');
+	await tab.until(`Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2 && document.querySelector('.track').getAnimations().length === 0`, 'the box');
 	expect(await noteShows()).toBe(false);
-	expect(await tab.eval(`getComputedStyle(document.querySelector('.direct-note.keys')).visibility`)).toBe('hidden');
 	expect(Math.abs((await dockHeight()) - on)).toBeLessThan(1);
 	await tab.eval(`document.querySelector('.direct-box').focus()`);
 	// A Latin word waits in the box for its space.
@@ -263,7 +270,7 @@ test('the key panel shows the note at its top, with the dots on it, only while i
 	expect(await tab.eval(`document.querySelector('.direct-box').placeholder`)).toBe('直打已暫停');
 	await tab.swipeOn('.direct-box', -200);
 	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the key panel');
-	expect(await tab.eval(`[...document.querySelectorAll('.direct-note')].filter((note) => note.getBoundingClientRect().height > 0).map((note) => note.className.includes('over') && note.innerText.includes('直打已暫停'))`)).toEqual([true]);
+	expect(await tab.eval(`[...document.querySelectorAll('.direct-note')].filter((note) => note.getBoundingClientRect().height > 0).map((note) => note.className.includes('paused') && note.innerText.includes('直打已暫停'))`)).toEqual([true]);
 	await expectCalls([text('abcdef '), text('一')]);
 }, TEST_MS);
 
@@ -1875,7 +1882,7 @@ test('with the keyboard up, a swipe in its box shows the keys, which take the fo
 }, TEST_MS);
 
 for (const [size, scripts] of [['usual', []], ['largest', [`localStorage.setItem('lat-board-min-font', '24')`, `localStorage.setItem('lat-board-scale', '150')`]]] as [string, string[]][]) {
-	test(`the swipe in the dark theme at ${size} text: the keys' own note shows over them, and the focus leaves the box`, async () => {
+	test(`the swipe in the dark theme at ${size} text: no note over the keys, and the focus leaves the box`, async () => {
 		await visit({ scripts });
 		await tab.eval(`(document.documentElement.dataset.theme = 'dark', true)`);
 		await turnOn();
@@ -1889,7 +1896,7 @@ for (const [size, scripts] of [['usual', []], ['largest', [`localStorage.setItem
 		await drawn();
 		await shot(`swipe-dark-${size}-2-keys`);
 		expect(await focused()).toBe(false);
-		expect(await tab.eval(`(() => { const r = document.querySelector('.direct-note').getBoundingClientRect(); return r.top >= 0 && r.width === innerWidth; })()`)).toBe(true);
+		expect(await noteShows()).toBe(false);
 		await expectCalls([]);
 	}, TEST_MS);
 }
@@ -1922,7 +1929,7 @@ const wrong = () =>
 		const send = direct ? 0 : (rect('.dock .send:not(.stop)')?.width ?? 0);
 		const room = (own.width - send) / parseFloat(getComputedStyle(box).fontSize);
 		if (room < 5) found.push('room for ' + room.toFixed(1) + ' characters in the box');
-		const note = document.querySelector('.direct-note.over');
+		const note = document.querySelector('.direct-note.paused');
 		if (direct?.matches(':placeholder-shown')) {
 			const shown = direct.offsetHeight, hint = direct.placeholder;
 			direct.placeholder = '';
@@ -2157,7 +2164,7 @@ for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
 				await shot(`${name}-1-off`);
 				const check = async () => {
 					const look = await tab.eval<{ wide: boolean; cut: string[]; button: number[] }>(`(() => {
-						const parts = [...document.querySelectorAll('.direct-switch, .direct-note.over, .direct-note.over span, .direct-box')];
+						const parts = [...document.querySelectorAll('.direct-switch, .direct-note.paused, .direct-note.paused span, .direct-box')];
 						const out = (part) => { const r = part.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth || r.bottom > innerHeight || part.scrollWidth > part.clientWidth + 1 && getComputedStyle(part).display !== 'inline'; };
 						const r = document.querySelector('.direct-switch').getBoundingClientRect();
 						return { wide: document.documentElement.scrollWidth > innerWidth, cut: parts.filter(out).map((part) => part.className), button: [r.width, r.height] };
