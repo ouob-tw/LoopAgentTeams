@@ -9,6 +9,7 @@
 		expiryText,
 		percentText,
 		redeemText,
+		UNREADABLE_TEXT,
 		waiting,
 		type QuotaAccount,
 		type QuotaGroup,
@@ -24,7 +25,7 @@
 	/** The last redeem's result per account. */
 	let results = $state<Record<string, RedeemResult>>({});
 
-	async function redeem(resetKey: string) {
+	async function redeem(resetKey: string, creditKey: string) {
 		if (sending[resetKey]) return;
 		confirming = null;
 		sending[resetKey] = true;
@@ -33,7 +34,7 @@
 			const response = await fetch('/api/quota/redeem', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ resetKey })
+				body: JSON.stringify({ resetKey, creditKey })
 			});
 			const body = response.ok ? ((await response.json()) as RedeemResult) : null;
 			results[resetKey] = body && typeof body.code === 'string' ? body : { code: 'failed', reason: '看板沒有回應' };
@@ -44,12 +45,16 @@
 		}
 	}
 
-	/** The account's current usage as the confirmation shows it: each window's percent left. */
-	const usageLine = (account: QuotaAccount) =>
-		account.windows
+	/** The account's current usage as the confirmation shows it: each window's percent left; when
+	 *  the latest read failed, the last numbers said to be those. */
+	function usageLine(account: QuotaAccount): string {
+		const line = account.windows
 			.filter((window) => window.used !== null && !waiting(window, now))
 			.map((window) => `${window.label} 剩 ${percentText(window.used!)}`)
-			.join('・') || '目前用量查不到';
+			.join('・');
+		if (!account.unreadable) return line || UNREADABLE_TEXT;
+		return line ? `${UNREADABLE_TEXT}（上次讀到：${line}）` : UNREADABLE_TEXT;
+	}
 
 	const RESULT_TONE: Record<RedeemResult['code'], 'ok' | 'warn' | 'danger'> = {
 		reset: 'ok',
@@ -58,6 +63,7 @@
 		already_redeemed: 'warn',
 		busy: 'warn',
 		gone: 'warn',
+		changed: 'warn',
 		failed: 'danger'
 	};
 	const RESULT_MARK = { ok: '✓', warn: '!', danger: '✕' } as const;
@@ -116,7 +122,7 @@
 								<dd>{credit.title ?? '重置'}<span class="nowrap">（{expiryText(credit.expiresAt, now)}）</span></dd>
 							</dl>
 							<div class="actions">
-								<button type="button" class="primary" onclick={() => redeem(key!)}>確定兌換</button>
+								<button type="button" class="primary" onclick={() => redeem(key!, credit.key)}>確定兌換</button>
 								<button type="button" onclick={() => (confirming = null)}>取消</button>
 							</div>
 						</div>

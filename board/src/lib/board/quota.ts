@@ -54,15 +54,17 @@ export interface QuotaAccount {
 	resetKey?: string;
 }
 
-/** One credit that can still be redeemed: its name as ChatGPT gives it, and when it expires. */
+/** One credit that can still be redeemed: its name as ChatGPT gives it, and when it expires.
+ *  `key` names it to a redeem: a hash of ChatGPT's ID, nothing it can be read from. */
 export interface ResetCredit {
+	key: string;
 	title: string | null;
 	expiresAt: number | null;
 }
 
 /** An account's reset credits: how many ChatGPT says are left, and those that can be redeemed,
  *  soonest to expire first; or why they cannot be read, in one of RESET_REASONS. */
-export type ResetCredits = { ok: true; count: number; credits: ResetCredit[]; observedAt: number } | { ok: false; reason: string };
+export type ResetCredits = { ok: true; count: number; credits: ResetCredit[] } | { ok: false; reason: string };
 
 /** Why an account's reset credits cannot be read: fixed words, never ChatGPT's or CPA's text. */
 export const RESET_REASONS = {
@@ -72,7 +74,7 @@ export const RESET_REASONS = {
 } as const;
 
 /** What a redeem came to: ChatGPT's four answers, or the board's own. */
-export type RedeemCode = 'reset' | 'nothing_to_reset' | 'no_credit' | 'already_redeemed' | 'busy' | 'gone' | 'failed';
+export type RedeemCode = 'reset' | 'nothing_to_reset' | 'no_credit' | 'already_redeemed' | 'busy' | 'gone' | 'changed' | 'failed';
 
 /** A redeem's answer to the page: the code, and with `failed` why, in fixed words. */
 export interface RedeemResult {
@@ -87,6 +89,7 @@ export const REDEEM_TEXT: Record<RedeemCode, string> = {
 	already_redeemed: '這一次已經兌換過了',
 	busy: '這個帳號正在兌換中',
 	gone: '找不到這個帳號，請等額度更新後再試',
+	changed: '可用的重置已經變了，沒有送出；請看過新的再按一次',
 	failed: '兌換失敗'
 };
 

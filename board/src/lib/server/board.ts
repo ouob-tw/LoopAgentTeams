@@ -105,9 +105,10 @@ export interface Board {
 	agentActed(agentId: string): void;
 	/** The 額度 tab's last reading; null until the first one is done. */
 	quota(): QuotaSnapshot | null;
-	/** Redeem one reset credit of the Codex account the 額度 tab names by its reset key; that
-	 *  account is read again at once (ouob-tw/LoopAgentTeams-work#822). */
-	redeemCodexReset(resetKey: string): Promise<RedeemResult>;
+	/** Redeem the reset credit `creditKey` of the Codex account `resetKey`, as the 額度 tab named
+	 *  them, if it is still the soonest to expire; that account is read again at once
+	 *  (ouob-tw/LoopAgentTeams-work#822). */
+	redeemCodexReset(resetKey: string, creditKey: string): Promise<RedeemResult>;
 	/** pd's waiting requests as last read; null until the first reading is done. */
 	pd(): PdSnapshot | null;
 	/** The 自動化 tab's tasks and runs; every change goes to the open pages as an `automation` event. */
@@ -1008,7 +1009,7 @@ function createBoard(): Board {
 			for (const stream of streams) stream.send('agent-action', JSON.stringify({ agentId }));
 		},
 		quota: () => quotaPoller.current(),
-		redeemCodexReset: (resetKey) => codexQuota.redeem(resetKey),
+		redeemCodexReset: (resetKey, creditKey) => codexQuota.redeem(resetKey, creditKey),
 		pd: () => pdPoller.current(),
 		automation,
 		taskProposals,

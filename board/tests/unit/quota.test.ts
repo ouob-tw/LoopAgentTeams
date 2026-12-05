@@ -19,7 +19,8 @@ import {
 	waiting,
 	type QuotaAccount,
 	type QuotaGroup,
-	type QuotaSnapshot
+	type QuotaSnapshot,
+	type ResetCredits
 } from '../../src/lib/board/quota.ts';
 import { codexQuotaSpent, CODEX_USAGE_INTERVAL_MS, CPA_REASONS, cpaState, createCodexQuotaReader, createQuotaPoller, parseClaudeList } from '../../src/lib/server/quota.ts';
 import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, limitedAccount, spentAccount, startFakeCpa, usageBody, type FakeCpa, type FakeCpaAccount } from '../fake-cpa.ts';
@@ -53,7 +54,7 @@ function reader(fake: { url: string }, file = keyFile()) {
 }
 const seconds = (time: number) => Math.floor(time / 1000) * 1000;
 /** What an account with no reset credits left shows, read at NOW. */
-const NO_RESETS = { ok: true, count: 0, credits: [], observedAt: NOW };
+const NO_RESETS: ResetCredits = { ok: true, count: 0, credits: [] };
 const plus = usageBody('plus', { used: 12, seconds: 18_000, resetAt: NOW + 4 * 60 * MIN }, { used: 18, seconds: 604_800, resetAt: NOW + 6 * DAY });
 const proLite = usageBody('prolite', { used: 76, seconds: 604_800, resetAt: NOW + DAY });
 const ready = (authIndex: string, email: string, body: unknown = plus, plan = 'plus'): FakeCpaAccount => ({
@@ -197,7 +198,7 @@ test('one account unreadable: the other as ever; it keeps its last numbers and t
 		windows: [{ label: '5 小時', used: 50, resetsAt: seconds(NOW + DAY) }],
 		observedAt: clock.now,
 		state: { kind: 'ready' },
-		resets: { ...NO_RESETS, observedAt: clock.now },
+		resets: NO_RESETS,
 		resetKey: expect.any(String)
 	});
 });

@@ -262,8 +262,11 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 				});
 			if (asked.url === RESETS_URL && asked.method === 'GET') return answer(account.resets ?? { body: resetsBody([]) });
 			if (asked.url === CONSUME_URL && asked.method === 'POST') {
+				const sent = JSON.parse(asked.data ?? '{}') as { credit_id?: string; redeem_request_id?: string };
+				// ChatGPT needs a request ID with each redeem (openai/codex types.rs); without one, a 400.
+				if (typeof sent.redeem_request_id !== 'string' || !sent.redeem_request_id) return answer({ status: 400, body: '{"detail":"redeem_request_id required"}' });
 				if (account.consume) return answer(account.consume);
-				const wanted = (JSON.parse(asked.data ?? '{}') as { credit_id?: string }).credit_id;
+				const wanted = sent.credit_id;
 				const list = (account.resets?.body ?? null) as ReturnType<typeof resetsBody> | null;
 				const credit = list?.credits?.find((one) => one.id === wanted && one.status === 'available');
 				if (!list || !credit) return answer({ body: { code: 'no_credit', windows_reset: 0 } });

@@ -164,6 +164,7 @@ function parseUsage(body: unknown): Usage | null {
 /** A credit as the server keeps it: the page gets all but the ID. */
 interface Credit {
 	id: string;
+	key: string;
 	title: string | null;
 	expiresAt: number | null;
 }
@@ -183,14 +184,16 @@ export function parseResetCredits(body: unknown): { count: number; credits: Cred
 		const expiresAt = credit.expires_at === undefined || credit.expires_at === null ? null : time(credit.expires_at);
 		if (expiresAt === null && credit.expires_at !== undefined && credit.expires_at !== null) return null;
 		const title = text(credit.title)?.replace(/\s+/g, ' ') ?? null;
-		credits.push({ id, title: title && title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1)}…` : title, expiresAt });
+		credits.push({ id, key: hashKey('credit', id), title: title && title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1)}…` : title, expiresAt });
 	}
+	// Some left but none to redeem: the answer contradicts itself.
+	if (count > 0 && !credits.length) return null;
 	credits.sort((a, b) => (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity));
 	return { count, credits };
 }
 
-/** The key the page names an account by to redeem: a hash of CPA's index, nothing it can be read from. */
-const resetKeyOf = (authIndex: string) => createHash('sha256').update(`lat-board-reset:${authIndex}`).digest('hex').slice(0, 16);
+/** A name the page may hold for an account (CPA's index) or a credit (ChatGPT's ID): a hash, nothing it can be read from. */
+const hashKey = (kind: 'account' | 'credit', value: string) => createHash('sha256').update(`lat-board-reset:${kind}:${value}`).digest('hex').slice(0, 16);
 
 interface UsageMemory {
 	/** When ChatGPT was last asked for this account's usage, whatever came of it. */
@@ -216,6 +219,9 @@ type UsageRead = { ok: true; usage: Usage } | { ok: false; refusal?: string };
 /** What one request through api-call came to: ChatGPT's status and body, CPA unreachable or its
  *  answer not one of api-call's, or a management refusal that stops the whole group. */
 type ApiCall = { ok: true; status: number; body: string } | { ok: false; refusal?: string; unreachable?: true };
+
+/** What a request through api-call needs of CPA's list read: where, the key and its hash. */
+type CpaSession = Pick<Extract<Credentials, { ok: true }>, 'base' | 'key' | 'keyHash'>;
 
 interface CpaSettings {
 	/** The management API's base, as `http://127.0.0.1:8317`; null when not set. */
@@ -404,9 +410,10 @@ interface CodexReaderOptions {
 /** The Codex group's reader, and the redeem of one account's reset credit. */
 export interface CodexQuotaReader {
 	(): Promise<QuotaGroup>;
-	/** Redeems the soonest-expiring credit of the last read of the account `resetKey` names. One at a
-	 *  time per account; its usage and credits are read again at the next read, which `onRedeem` asks for. */
-	redeem(resetKey: string): Promise<RedeemResult>;
+	/** Redeems the soonest-expiring credit of the last read of the account `resetKey` names, if it is
+	 *  still the one `creditKey` names (the one the page showed); else `changed`, nothing sent. One at
+	 *  a time per account; its usage and credits are read again at the next read, which `onRedeem` asks for. */
+	redeem(resetKey: string, creditKey: string): Promise<RedeemResult>;
 }
 
 /** The Codex group from CPA. Keeps each account's last good usage, so a failed read shows it with
@@ -472,7 +479,7 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 	/** One request for an account through CPA's api-call. CPA refusing the management request itself
 	 *  (401, 403) stops the group; 401 also marks the key refused. ChatGPT's own status is the
 	 *  account's alone. */
-	async function apiCall(base: string, key: string, row: Json, authIndex: string, keyHash: string, method: 'GET' | 'POST', url: string, data?: string): Promise<ApiCall> {
+	async function apiCall({ base, key, keyHash }: CpaSession, row: Json, authIndex: string, method: 'GET' | 'POST', url: string, data?: string): Promise<ApiCall> {
 		// Refused meanwhile, by a clear or a quota check: not sent again.
 		if (cpa.refused === keyHash) return { ok: false, refusal: CPA_REASONS.rejected };
 		const idToken = isRecord(row.id_token) ? row.id_token : {};
@@ -500,6 +507,14 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 		return { ok: true, status: answer.body.status_code, body: answer.body.body };
 	}
 
+	/** ChatGPT's answer to a redeem: one of its four codes, with `windows_reset` a count. */
+	const redeemAnswer = (body: unknown): RedeemResult => {
+		if (!isRecord(body) || typeof body.code !== 'string' || !REDEEM_CODES.has(body.code)) return { code: 'failed', reason: RESET_REASONS.garbled };
+		const windows = number(body.windows_reset);
+		if (windows === null || windows < 0 || !Number.isInteger(windows)) return { code: 'failed', reason: RESET_REASONS.garbled };
+		return { code: body.code as RedeemResult['code'] };
+	};
+
 	const json = (raw: string): unknown => {
 		try {
 			return JSON.parse(raw);
@@ -509,16 +524,16 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 	};
 
 	/** One account's usage. */
-	async function readUsage(base: string, key: string, row: Json, authIndex: string, keyHash: string): Promise<UsageRead> {
-		const call = await apiCall(base, key, row, authIndex, keyHash, 'GET', USAGE_URL);
+	async function readUsage(session: CpaSession, row: Json, authIndex: string): Promise<UsageRead> {
+		const call = await apiCall(session, row, authIndex, 'GET', USAGE_URL);
 		if (!call.ok) return call.refusal ? { ok: false, refusal: call.refusal } : { ok: false };
 		const usage = call.status === 200 ? parseUsage(json(call.body)) : null;
 		return usage ? { ok: true, usage } : { ok: false };
 	}
 
 	/** One account's reset credits, or why not in RESET_REASONS' words. */
-	async function readResets(base: string, key: string, row: Json, authIndex: string, keyHash: string, now: number): Promise<{ resets: ResetCredits; credits: Credit[] } | { refusal: string }> {
-		const call = await apiCall(base, key, row, authIndex, keyHash, 'GET', RESET_CREDITS_URL);
+	async function readResets(session: CpaSession, row: Json, authIndex: string): Promise<{ resets: ResetCredits; credits: Credit[] } | { refusal: string }> {
+		const call = await apiCall(session, row, authIndex, 'GET', RESET_CREDITS_URL);
 		if (!call.ok) {
 			if (call.refusal) return { refusal: call.refusal };
 			return { resets: { ok: false, reason: call.unreachable ? RESET_REASONS.unreachable : CPA_REASONS.garbled }, credits: [] };
@@ -527,7 +542,7 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 		const parsed = parseResetCredits(json(call.body));
 		if (!parsed) return { resets: { ok: false, reason: RESET_REASONS.garbled }, credits: [] };
 		return {
-			resets: { ok: true, count: parsed.count, credits: parsed.credits.map(({ title, expiresAt }) => ({ title, expiresAt })), observedAt: now },
+			resets: { ok: true, count: parsed.count, credits: parsed.credits.map(({ key, title, expiresAt }) => ({ key, title, expiresAt })) },
 			credits: parsed.credits
 		};
 	}
@@ -536,36 +551,46 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 	let resetKeys = new Map<string, string>();
 	/** Accounts whose redeem is under way. */
 	const redeeming = new Set<string>();
+	/** How many redeems were sent per account: a read that started before one ended has its answer
+	 *  kept but is asked again at the next read, so it never stands in for the read after the redeem. */
+	const redeemed = new Map<string, number>();
 
-	async function redeem(resetKey: string): Promise<RedeemResult> {
+	async function redeem(resetKey: string, creditKey: string): Promise<RedeemResult> {
 		const authIndex = resetKeys.get(resetKey);
-		if (authIndex === undefined) return { code: 'gone' };
-		if (redeeming.has(authIndex)) return { code: 'busy' };
-		redeeming.add(authIndex);
 		let result: RedeemResult = { code: 'failed' };
-		let status: number | undefined;
 		let sent = false;
 		try {
-			const credit = usage.get(authIndex)?.credits[0];
-			if (!credit) return (result = { code: 'no_credit' });
-			const list = await readCredentials(settings);
-			if (!list.ok) return (result = { code: 'failed', reason: list.reason });
-			const row = list.files.find((each): each is Json => isRecord(each) && isCodex(each) && text(each.auth_index) === authIndex);
-			if (!row) return (result = { code: 'gone' });
-			sent = true;
-			const call = await apiCall(list.base, list.key, row, authIndex, list.keyHash, 'POST', RESET_CONSUME_URL, JSON.stringify({ redeem_request_id: randomUUID(), credit_id: credit.id }));
-			if (!call.ok) return (result = { code: 'failed', reason: call.refusal ?? (call.unreachable ? RESET_REASONS.unreachable : CPA_REASONS.garbled) });
-			status = call.status;
-			if (call.status !== 200) return (result = { code: 'failed', reason: RESET_REASONS.upstream });
-			const body = json(call.body);
-			const code = isRecord(body) ? body.code : null;
-			return (result = typeof code === 'string' && REDEEM_CODES.has(code) ? { code: code as RedeemResult['code'] } : { code: 'failed', reason: RESET_REASONS.garbled });
+			if (authIndex === undefined) return (result = { code: 'gone' });
+			if (redeeming.has(authIndex)) return (result = { code: 'busy' });
+			redeeming.add(authIndex);
+			try {
+				const memory = usage.get(authIndex);
+				const credit = memory?.credits[0];
+				if (!credit) return (result = { code: 'no_credit' });
+				if (credit.key !== creditKey) return (result = { code: 'changed' });
+				const list = await readCredentials(settings);
+				if (!list.ok) return (result = { code: 'failed', reason: list.reason });
+				const row = list.files.find((each): each is Json => isRecord(each) && isCodex(each) && text(each.auth_index) === authIndex);
+				if (!row) return (result = { code: 'gone' });
+				sent = true;
+				const call = await apiCall(list, row, authIndex, 'POST', RESET_CONSUME_URL, JSON.stringify({ redeem_request_id: randomUUID(), credit_id: credit.id }));
+				if (!call.ok) return (result = { code: 'failed', reason: call.refusal ?? (call.unreachable ? RESET_REASONS.unreachable : CPA_REASONS.garbled) });
+				if (call.status !== 200) return (result = { code: 'failed', reason: RESET_REASONS.upstream });
+				result = redeemAnswer(json(call.body));
+				// Used or gone upstream: not offered again before the account is read anew.
+				if (memory && result.code !== 'nothing_to_reset' && result.code !== 'failed') memory.credits = memory.credits.filter((each) => each.id !== credit.id);
+				return result;
+			} finally {
+				redeeming.delete(authIndex);
+				if (sent) {
+					redeemed.set(authIndex, (redeemed.get(authIndex) ?? 0) + 1);
+					// Read again at the next read, whatever came of it: a redeem that timed out may have gone through.
+					const memory = usage.get(authIndex);
+					if (memory) memory.askedAt = -Infinity;
+				}
+			}
 		} finally {
-			redeeming.delete(authIndex);
-			const memory = usage.get(authIndex);
-			// Read again at the next read, whatever came of it: a redeem that timed out may have gone through.
-			if (memory && sent) memory.askedAt = -Infinity;
-			writeLog(result.code === 'failed' ? 'WARNING' : 'INFO', 'codex_reset_redeem', { result: result.code, sent, ...(status === undefined ? {} : { upstream_status: status }) });
+			writeLog(result.code === 'failed' ? 'WARNING' : 'INFO', 'codex_reset_redeem', { result: result.code });
 			if (sent) options.onRedeem?.();
 		}
 	}
@@ -583,7 +608,6 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 	async function readCodex(): Promise<QuotaGroup> {
 		const list = await readCredentials(settings);
 		if (!list.ok) return failed(list.reason);
-		const { base, key, keyHash } = list;
 		const rows = list.files.filter((row): row is Json => isRecord(row) && isCodex(row));
 		const now = options.now();
 		const accounts: QuotaAccount[] = [];
@@ -594,12 +618,15 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 			let memory = authIndex ? usage.get(authIndex) : undefined;
 			if (authIndex) {
 				if (!memory || now - memory.askedAt >= CODEX_USAGE_INTERVAL_MS) {
-					const read = await readUsage(base, key, row, authIndex, keyHash);
+					const redeems = redeemed.get(authIndex) ?? 0;
+					const read = await readUsage(list, row, authIndex);
 					if (read.ok === false && read.refusal) return failed(read.refusal);
 					const good = read.ok ? { windows: read.usage.windows, plan: read.usage.plan, observedAt: now } : (memory?.good ?? null);
-					const resets = await readResets(base, key, row, authIndex, keyHash, now);
+					const resets = await readResets(list, row, authIndex);
 					if ('refusal' in resets) return failed(resets.refusal);
-					memory = { askedAt: now, failed: !read.ok, good, resets: resets.resets, credits: resets.credits, listedAt: now };
+					// A redeem sent while this read was on its way: its answers may be from before it.
+					const askedAt = (redeemed.get(authIndex) ?? 0) === redeems ? now : -Infinity;
+					memory = { askedAt, failed: !read.ok, good, resets: resets.resets, credits: resets.credits, listedAt: now };
 					// Only an answer from this very read counts, never one remembered.
 					const cooldowns = read.ok && read.usage.open ? staleQuotaCooldowns(row, now) : null;
 					if (cooldowns !== null && !clearing.has(authIndex) && mayTry(authIndex, now)) stale.push({ authIndex, cooldowns });
@@ -619,10 +646,11 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 				observedAt: good?.observedAt ?? null,
 				state: cpaState(row),
 				...(!memory || memory.failed ? { unreadable: true as const } : {}),
-				...(memory?.resets ? { resets: memory.resets } : {}),
-				...(authIndex ? { resetKey: resetKeyOf(authIndex) } : {})
+				// Without CPA's index the account cannot be asked for its credits at all.
+				...(memory?.resets ? { resets: memory.resets } : authIndex ? {} : { resets: { ok: false as const, reason: CPA_REASONS.garbled } }),
+				...(authIndex ? { resetKey: hashKey('account', authIndex) } : {})
 			});
-			if (authIndex) keys.set(resetKeyOf(authIndex), authIndex);
+			if (authIndex) keys.set(hashKey('account', authIndex), authIndex);
 		}
 		resetKeys = keys;
 		for (const [id, memory] of usage) if (now - memory.listedAt > FORGET_AFTER_MS) usage.delete(id);

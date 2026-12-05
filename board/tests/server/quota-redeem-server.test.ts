@@ -39,16 +39,18 @@ test('only a logged-in device redeems; the soonest credit goes, the count comes 
 	const account = first.codex.ok ? first.codex.accounts[0] : null;
 	expect(account?.resets).toMatchObject({ ok: true, count: 2 });
 	const resetKey = account!.resetKey!;
+	const creditKey = account!.resets!.ok ? account!.resets!.credits[0].key : '';
 
 	const post = (body: unknown, withCookie = true) =>
 		fixture!.fetch('/api/quota/redeem', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), ...(withCookie ? { cookie } : {}) });
-	const refused = await post({ resetKey }, false);
+	const refused = await post({ resetKey, creditKey }, false);
 	expect(refused.ok).toBe(false);
 	expect([401, 403, 303, 302]).toContain(refused.status);
-	expect((await post({ resetKey: 'idx-a' })).status).toBe(400);
+	expect((await post({ resetKey: 'idx-a', creditKey })).status).toBe(400);
+	expect((await post({ resetKey })).status).toBe(400);
 	expect(cpa.consumes()).toHaveLength(0);
 
-	const answer = await post({ resetKey });
+	const answer = await post({ resetKey, creditKey });
 	expect(answer.status).toBe(200);
 	expect(await answer.json()).toEqual({ code: 'reset' });
 	expect(cpa.consumes().map((call) => (call.body as { credit_id: string }).credit_id)).toEqual(['credit-SECRET-soon']);
@@ -61,6 +63,9 @@ test('only a logged-in device redeems; the soonest credit goes, the count comes 
 	// The redeem's one log line: its time and result, no email.
 	const lines = fixture.serverOutput().split('\n').filter((line) => line.includes('codex_reset_redeem'));
 	expect(lines).toHaveLength(1);
-	expect(JSON.parse(lines[0])).toMatchObject({ level: 'INFO', logger: 'board.quota', result: 'reset', sent: true, upstream_status: 200 });
+	const line = JSON.parse(lines[0]);
+	expect(line).toMatchObject({ level: 'INFO', logger: 'board.quota', message: 'codex_reset_redeem', result: 'reset' });
+	// Besides the log's own fields (time, level, where, process, request), the result alone.
+	expect(Object.keys(line).filter((field) => !['ts', 'level', 'logger', 'layer', 'message', 'pid', 'request_id'].includes(field))).toEqual(['result']);
 	expect(fixture.serverOutput()).not.toContain('codex@example.com');
 });
