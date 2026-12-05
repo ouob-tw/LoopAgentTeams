@@ -1,0 +1,8 @@
+{
+  "map": [
+    {
+      "paths": ["board/src/lib/board/board-asks.ts", "board/src/lib/components/Transcript.svelte"],
+      "tests": ["board/tests/unit/board-ask-states.test.ts", "board/tests/browser/answered-ask-load.test.ts"]
+    }
+  ]
+}
