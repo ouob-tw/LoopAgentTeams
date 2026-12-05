@@ -9,8 +9,8 @@
 	// the keys while they show. The keys never bring up the on-screen keyboard: showing them takes the
 	// focus from the box. Were the keyboard up, the keys take its place too, the dock's top staying
 	// where it was, and the line coming back brings back the focus and the keyboard. While 直打 is on a
-	// drag in its box is the dock's too; its note is at the top of the keys, as the box says it itself,
-	// and over both while it is paused. Otherwise this only passes the command line through.
+	// drag in its box is the dock's too; while it is paused its note is over both.
+	// Otherwise this only passes the command line through.
 	import { onMount, untrack, type Snippet } from 'svelte';
 	import ArrowBigUp from '@lucide/svelte/icons/arrow-big-up';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
@@ -247,7 +247,6 @@
 	class:dragging={dragging !== null}
 	class:keys-seen={keysSeen}
 	class:roomy={room > 0}
-	class:keys-shown={progress >= 0.5}
 	style:--across={progress}
 	style:--room="{roomLeft}px"
 	role="presentation"
@@ -257,14 +256,13 @@
 	onpointercancel={released}
 	onclickcapture={click}
 >
-	{#if active}<DirectNote place="over" />{/if}
+	{#if active}<DirectNote />{/if}
 	<div class="track" bind:this={track}>
 		<div class="pane bar-pane" inert={active && showing === 'keys'}>
 			{@render children()}
 		</div>
 		{#if active}
 			<div class="pane keys-side">
-				<DirectNote place="keys" />
 				<div class="keys-pane" role="group" aria-label="按鍵面板" inert={showing === 'bar'}>
 					<div class="rows">
 						{#each KEY_PANEL.rows as row, index (index)}
@@ -462,27 +460,6 @@
 			grid-template-columns: repeat(3, 1fr);
 		}
 	}
-	/* 直打's note at the top of the keys takes room only while they show: the command line, which says
-	   it in its box, stays as low as it is when 直打 is off. */
-	.keys-side :global(.direct-note.keys) {
-		max-height: 0;
-		padding-block: 0;
-		overflow: hidden;
-		/* Nor is it read out while it is put away. */
-		visibility: hidden;
-		transition:
-			max-height 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
-			padding 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
-			visibility 0.22s;
-	}
-	.keys-seen .keys-side :global(.direct-note.keys) {
-		max-height: 12em;
-		padding-block: 0.6rem 0.25rem;
-		visibility: visible;
-		transition:
-			max-height 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
-			padding 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
-	}
 	/* In the keyboard's place there is room for all the keys one above the other, a little larger than
 	   usual and no more: what is left stays empty under them. */
 	.swipe.roomy .keys-pane {
@@ -527,9 +504,8 @@
 		background: var(--text);
 		opacity: 1;
 	}
-	/* On 直打's note, as its text is: the paused one over both, or the keys' own while they show. */
-	.swipe:has(:global(.direct-note.over)) .dots i,
-	.swipe.keys-shown:has(:global(.direct-note.keys)) .dots i {
+	/* On 直打's paused note, as its text is. */
+	.swipe:has(:global(.direct-note)) .dots i {
 		background: var(--bg);
 	}
 </style>
