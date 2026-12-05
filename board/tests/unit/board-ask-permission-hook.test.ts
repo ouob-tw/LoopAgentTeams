@@ -3,7 +3,7 @@
 // writes, the answer the board would write, and for Claude a transcript the test writes. Codex's
 // Stop and PostToolUse events are run the same way. What it prints, how it ends and what it leaves
 // in the folder are all that is checked.
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
@@ -213,48 +213,71 @@ const QUOTED = { command: `echo "it's here" >/dev/null`, description: 'Echo with
 const claudeRuns = (command: string) =>
 	Bun.spawn(['bash', '-c', `eval '${command.replaceAll("'", `'"'"'`)}' < /dev/null && sleep 30 && pwd -P >/dev/null`]);
 
-test('Claude allowed in its terminal: the ask says so once its command starts, long before the result', async () => {
-	writeFileSync(transcript, toolUse('toolu_now', QUOTED));
-	const run = hook(claudeInput({ tool_input: QUOTED }), { env: { LAT_BOARD_ASK_WAIT_SECONDS: '15' } });
-	const ask = await waitingAsk();
-	await Bun.sleep(1_200);
-	expect(existsSync(join(dir, `${ask.id}.result.json`))).toBe(false);
-	const command = claudeRuns(QUOTED.command);
-	try {
-		const started = Date.now();
-		expect(await run).toEqual({ code: 0, stdout: '' });
-		expect(Date.now() - started).toBeLessThan(3_000);
-		expect(result(ask.id)).toMatchObject({ kind: 'terminal', decision: 'allow' });
-		expect(stateOf(ask.id)).toMatchObject({ state: 'terminal', actual: 'allow' });
-		expect(takePermission(dir, ask.id, 'allow')).toBe(false);
-	} finally {
-		command.kill();
-	}
-}, 20_000);
+for (const [how, env] of [
+	['the nearest ancestor not running the hook', {}],
+	['CLAUDE_PID', { CLAUDE_PID: String(process.pid) }]
+] as const) {
+	test(`Claude allowed in its terminal: the ask says so once its command starts, long before the result (Claude found by ${how})`, async () => {
+		writeFileSync(transcript, toolUse('toolu_now', QUOTED));
+		const run = hook(claudeInput({ tool_input: QUOTED }), { env: { LAT_BOARD_ASK_WAIT_SECONDS: '15', ...env } });
+		const ask = await waitingAsk();
+		await Bun.sleep(1_200);
+		expect(existsSync(join(dir, `${ask.id}.result.json`))).toBe(false);
+		const command = claudeRuns(QUOTED.command);
+		try {
+			const started = Date.now();
+			expect(await run).toEqual({ code: 0, stdout: '' });
+			expect(Date.now() - started).toBeLessThan(3_000);
+			expect(result(ask.id)).toMatchObject({ kind: 'terminal', decision: 'allow' });
+			expect(stateOf(ask.id)).toMatchObject({ state: 'terminal', actual: 'allow' });
+			expect(takePermission(dir, ask.id, 'allow')).toBe(false);
+		} finally {
+			command.kill();
+		}
+	}, 20_000);
+}
 
-test('a run of the command that was there before the request, or with two such calls waiting, is not taken as the terminal allow', async () => {
+/** The request waits out a 2.5 s wait with the command started as `start` says: not taken as the terminal allow. */
+async function notTaken(start: () => void, lines: string) {
+	writeFileSync(transcript, lines);
+	const run = hook(claudeInput({ tool_input: QUOTED }), { env: { LAT_BOARD_ASK_WAIT_SECONDS: '2.5' } });
+	const ask = await waitingAsk();
+	start();
+	expect(JSON.parse((await run).stdout).hookSpecificOutput.decision.interrupt).toBe(true);
+	expect(result(ask.id).kind).toBe('timeout');
+}
+
+test('a run of the command already there when the request came is not the terminal allow', async () => {
 	const earlier = claudeRuns(QUOTED.command);
 	try {
-		writeFileSync(transcript, toolUse('toolu_now', QUOTED));
-		const run = hook(claudeInput({ tool_input: QUOTED }), { env: { LAT_BOARD_ASK_WAIT_SECONDS: '2.5' } });
-		const ask = await waitingAsk();
-		expect(JSON.parse((await run).stdout).hookSpecificOutput.decision.interrupt).toBe(true);
-		expect(result(ask.id).kind).toBe('timeout');
+		await notTaken(() => {}, toolUse('toolu_now', QUOTED));
 	} finally {
 		earlier.kill();
 	}
-	rmSync(dir, { recursive: true, force: true });
-	dir = mkdtempSync(join(tmpdir(), 'board-ask-perm-'));
-	writeFileSync(join(dir, 'heartbeat'), 'beat\n');
-	writeFileSync(transcript, toolUse('toolu_a', QUOTED) + toolUse('toolu_b', QUOTED));
-	const run = hook(claudeInput({ tool_input: QUOTED }), { env: { LAT_BOARD_ASK_WAIT_SECONDS: '2.5' } });
-	const ask = await waitingAsk();
-	const command = claudeRuns(QUOTED.command);
+}, 20_000);
+
+test('with two such calls waiting, a run of the command is not taken as either one\'s terminal allow', async () => {
+	let command: ReturnType<typeof claudeRuns> | undefined;
 	try {
-		expect(JSON.parse((await run).stdout).hookSpecificOutput.decision.interrupt).toBe(true);
-		expect(result(ask.id).kind).toBe('timeout');
+		await notTaken(() => (command = claudeRuns(QUOTED.command)), toolUse('toolu_a', QUOTED) + toolUse('toolu_b', QUOTED));
 	} finally {
-		command.kill();
+		command?.kill();
+	}
+}, 20_000);
+
+test('a sub-agent calling the same command meanwhile: its run is not taken as the terminal allow', async () => {
+	// Claude's sub-agents run their tools in its process and write their calls beside its transcript.
+	const subagents = join(panelConfig, 'transcript', 'subagents');
+	mkdirSync(subagents, { recursive: true });
+	writeFileSync(join(subagents, 'agent-old.jsonl'), toolUse('toolu_old_side', { command: 'ls' }));
+	let command: ReturnType<typeof claudeRuns> | undefined;
+	try {
+		await notTaken(() => {
+			appendFileSync(join(subagents, 'agent-old.jsonl'), toolUse('toolu_side', QUOTED));
+			command = claudeRuns(QUOTED.command);
+		}, toolUse('toolu_now', QUOTED));
+	} finally {
+		command?.kill();
 	}
 }, 20_000);
 

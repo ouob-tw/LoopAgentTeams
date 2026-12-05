@@ -398,10 +398,11 @@ class TranscriptWatch:
         return len(self.uses - self.results.keys()) == 1
 
 
-def proc_text(pid, name):
-    """A /proc file of the process, '' when it cannot be read (gone, or not Linux)."""
+def proc_text(where, name):
+    """A /proc file of a process (`where` its PID, or `<pid>/task/<tid>` for one of its threads),
+    '' when it cannot be read (gone, or not Linux)."""
     try:
-        return Path(f'/proc/{pid}/{name}').read_bytes().replace(b'\0', b' ').decode(errors='replace')
+        return Path(f'/proc/{where}/{name}').read_bytes().replace(b'\0', b' ').decode(errors='replace')
     except OSError:
         return ''
 
@@ -427,28 +428,89 @@ def claude_process(env):
     return next((pid for pid in ancestors if SCRIPT.name not in proc_text(pid, 'cmdline')), None)
 
 
+def sidechain_sizes(folder):
+    """Each sub-agent transcript in the folder with its size; none when it cannot be read."""
+    try:
+        files = sorted(folder.glob('*.jsonl'))
+    except OSError:
+        return []
+    sizes = []
+    for file in files:
+        try:
+            sizes.append((file, file.stat().st_size))
+        except OSError:
+            pass
+    return sizes
+
+
+def new_call(file, start, tool_name, tool_input):
+    """Whether the file's whole lines after `start` hold a tool use with this name and input, and
+    where those lines end (a line still being written is read next time)."""
+    try:
+        with file.open('rb') as handle:
+            handle.seek(start)
+            chunk = handle.read()
+    except OSError:
+        return False, start
+    whole = chunk.rfind(b'\n') + 1
+    for line in chunk[:whole].split(b'\n'):
+        if b'"tool_use"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        content = (entry.get('message') or {}).get('content') if isinstance(entry, dict) else None
+        for item in content if isinstance(content, list) else []:
+            if isinstance(item, dict) and item.get('type') == 'tool_use' and item.get('name') == tool_name \
+                    and item.get('input') == tool_input:
+                return True, start + whole
+    return False, start + whole
+
+
 class CommandRun:
     """Claude starting the Bash command a permission request is about, as its own child process.
 
     Answered in the terminal, the request ends with nothing written until the command's result
     (minutes, for a long command), but Claude starts the command at once: `bash -c` with the
     command in `eval` and single quotes (Claude Code 2.1.332, #818). Processes already running it
-    when the request came do not count."""
+    when the request came do not count, nor any once one of Claude's sub-agents (their tools run
+    in the same process, their calls in their own transcripts) has called the same command."""
 
-    def __init__(self, claude, command):
-        self.claude = claude
+    def __init__(self, claude_pid, command):
+        self.claude_pid = claude_pid
         self.text = "eval '" + command.replace("'", "'\"'\"'") + "'"
         self.before = self.running()
+        self.sidechains = None
+
+    def watch_sidechains(self, transcript, tool_name, tool_input):
+        """Watch the sub-agents' transcripts beside `transcript` for the same call from now on:
+        the files there now from their present size, new ones from their start."""
+        folder = Path(transcript).with_suffix('') / 'subagents'
+        self.sidechains = {'folder': folder, 'call': (tool_name, tool_input), 'called': False,
+                           'read': {file: size for file, size in sidechain_sizes(folder)}}
+
+    def sidechain_called(self):
+        """True once a sub-agent's transcript has the same call written since the watch began."""
+        side = self.sidechains
+        if side is None or side['called']:
+            return bool(side and side['called'])
+        for file, size in sidechain_sizes(side['folder']):
+            start = side['read'].get(file, 0)
+            if size > start:
+                found, side['read'][file] = new_call(file, start, *side['call'])
+                side['called'] = side['called'] or found
+        return side['called']
 
     def children(self):
-        tasks = Path(f'/proc/{self.claude}/task')
+        tasks = Path(f'/proc/{self.claude_pid}/task')
         try:
             names = [task.name for task in tasks.iterdir()]
         except OSError:
             return set()
         found = set()
         for name in names:
-            found.update(int(pid) for pid in proc_text(f'{self.claude}/task/{name}', 'children').split() if pid.isdigit())
+            found.update(int(pid) for pid in proc_text(f'{self.claude_pid}/task/{name}', 'children').split() if pid.isdigit())
         return found
 
     def running(self):
@@ -477,9 +539,13 @@ def ask_permission(payload, env, client, clock, sleep):
     transcript = payload.get('transcript_path')
     watch = TranscriptWatch(transcript, tool_name, tool_input) \
         if client == 'claude' and isinstance(transcript, str) and transcript else None
-    claude = claude_process(env) if watch is not None and tool_name == 'Bash' \
-        and isinstance(tool_input.get('command'), str) and tool_input['command'] else None
-    run = CommandRun(claude, tool_input['command']) if claude else None
+    run = None
+    if watch is not None and tool_name == 'Bash' and isinstance(tool_input.get('command'), str) \
+            and tool_input['command']:
+        claude_pid = claude_process(env)
+        if claude_pid:
+            run = CommandRun(claude_pid, tool_input['command'])
+            run.watch_sidechains(transcript, tool_name, tool_input)
     deadline = now + wait_seconds(env)
     ask = {**new_ask(payload, env, client, 'permission', tool_input, now, deadline),
            'tool_name': tool_name}
@@ -495,7 +561,8 @@ def ask_permission(payload, env, client, clock, sleep):
         """True once the transcript shows the call answered, or Claude started its command,
         and that took the ask."""
         seen = watch.decision() if watch is not None else None
-        if seen is None and run is not None and watch.one_waiting() and run.started():
+        if seen is None and run is not None and watch.one_waiting() and not run.sidechain_called() \
+                and run.started():
             seen = 'allow'
         if seen is None or not claim(result_path, {'kind': 'terminal', 'decision': seen,
                                                    'at': iso(clock())}):
