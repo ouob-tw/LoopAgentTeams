@@ -498,6 +498,13 @@
 	const openAgent = (id: string) => navigation.go({ kind: 'agent', id });
 	let commandLine = $state<CommandLine>();
 	let dockSwipe = $state<DockSwipe>();
+	/** The 按鍵面板 holds the on-screen keyboard's place (DockSwipe.svelte): the page ends where the dock's
+	 *  top was then, worked out from the keyboard alone, which the dock's own height follows a frame late. */
+	let dockHolding = $state(false);
+	let heldDock = $state(0);
+	$effect(() => {
+		if (dockHolding) heldDock = untrack(() => dockHeight + keyboard);
+	});
 	const lineTarget = $derived(controller ?? agentController);
 	const lineAgent = $derived(view?.kind === 'agent' && !agentController ? agent : undefined);
 	const lineClosed = $derived(view?.kind === 'agent' ? closedAgent : undefined);
@@ -719,7 +726,7 @@
 	></div>
 {/snippet}
 
-<div class="page" class:testing={testDevice.view !== null} class:screen-open={screenView.agentId !== null} class:screen-phone={screenView.phone} class:screen-direct={screenView.direct} style:--dock-h="{dockHeight}px" style:--keyboard="{keyboard}px">
+<div class="page" class:testing={testDevice.view !== null} class:screen-open={screenView.agentId !== null} class:screen-phone={screenView.phone} class:screen-direct={screenView.direct} style:--dock-h="{dockHeight}px" style:--dock-held={dockHolding ? `${Math.max(0, heldDock - keyboard)}px` : null} style:--keyboard="{keyboard}px">
 	{#if testDevice.view}
 		<div class="test-band" data-covers="top" role="status" title={TEST_DEVICE_RULE}>
 			<span class="test-pill"><FlaskConical size="1.05em" aria-hidden="true" /><strong>測試裝置</strong><span class="test-label">{testDevice.view.label}</span><span class="test-until">{testUntil} 到期</span></span>
@@ -1084,7 +1091,7 @@
 				away={lineAway}
 			/>
 			<!-- A controller's page on the Herdr tab is written to as on its information page. -->
-			<DockSwipe bind:this={dockSwipe} keyboardUp={keyboardShown}>
+			<DockSwipe bind:this={dockSwipe} keyboardUp={keyboardShown} {keyboard} bind:holding={dockHolding}>
 				<CommandLine
 					bind:this={commandLine}
 					controllers={herdrControllers}
@@ -1737,7 +1744,7 @@
 			display: block;
 			height: auto;
 			/* The end of every screen stays clear of the fixed command line. */
-			padding-bottom: var(--dock-h, 0px);
+			padding-bottom: var(--dock-held, var(--dock-h, 0px));
 		}
 		.dock {
 			position: fixed;

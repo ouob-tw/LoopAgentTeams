@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { sleep, startFixture, type Fixture } from '../harness.ts';
 import { launchChrome, TEST_MS, WHEEL_WINDOW, type Browser, type Tab } from '../browser.ts';
+import { keyboardModel, KEYBOARD_MS } from '../keyboard-model.ts';
 /** The ticket's numbers, written here as they are: a quarter of the width, 0.3px/ms. */
 const QUARTER = 0.25;
 const FLICK = 0.3;
@@ -51,12 +52,12 @@ afterEach(async () => {
 	browser = undefined;
 });
 
-async function visit(args: string[] = []) {
-	browser = await launchChrome({ screen: `document.querySelector('.detail')?.innerText ?? ''`, args });
+async function visit(args: string[] = [], { width = 390, height = 844, scripts = [] as string[] } = {}) {
+	browser = await launchChrome({ screen: `document.querySelector('.detail')?.innerText ?? ''`, args, scripts });
 	tab = browser.tab;
 	const [name, value] = cookie.split('=');
 	await tab.send('Network.setCookie', { name, value, url: fixture.url });
-	await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+	await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
 	await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
 	// As the page a phone shows: without it the box is the active element but never matches :focus.
 	await tab.send('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -380,4 +381,101 @@ test('the swipe ending on a key does not press it; another tab gives the line ba
 	await tab.eval(`[...document.querySelectorAll('.detail [role=tab]')].find((tab) => tab.firstChild.textContent.trim() === '對話紀錄').click()`);
 	await tab.until(`!document.querySelector('.dock .keys-pane')`, 'the panel gone');
 	expect(await tab.eval(`document.querySelector('.dock textarea').getBoundingClientRect().left >= 0`)).toBe(true);
+}, TEST_MS);
+
+const LARGEST = [`localStorage.setItem('lat-board-min-font', '24')`, `localStorage.setItem('lat-board-scale', '150')`];
+/** Where the second row's model button is, and whether the row can still scroll to the right. */
+const secondRow = () =>
+	tab.eval<{ x: number; y: number; more: boolean }>(`(() => {
+		const row = document.querySelector('.cmd .controls'), r = row.querySelector('button').getBoundingClientRect();
+		return { x: r.x + r.width / 2, y: r.y + r.height / 2, more: row.scrollLeft + row.clientWidth < row.scrollWidth - 1 };
+	})()`);
+
+for (const [width, size] of [[360, 'usual'], [390, 'usual'], [360, 'largest']] as const) {
+	test(`${width} wide, ${size} text: a swipe left on the second row, once it is scrolled to its end, shows the keys and presses nothing; right shows the line; a tap there still works (#811)`, async () => {
+		await visit([], { width, height: 780, scripts: size === 'largest' ? LARGEST : [] });
+		await tab.eval(`(window.clicked = [], document.addEventListener('click', (event) => event.target.closest?.('.cmd .controls button') && window.clicked.push(event.target.closest('button').className), true), true)`);
+		// A row too long for the screen scrolls first, as far as it goes.
+		for (let tries = 0; (await secondRow()).more; tries++) {
+			expect(tries).toBeLessThan(5);
+			const { x, y } = await secondRow();
+			await tab.swipe(Math.min(x + 40, width - 20), y, -(width / 2), { ms: 400 });
+			await settle();
+			expect(await showing()).toBe('bar');
+		}
+		const { x, y } = await secondRow();
+		await tab.swipe(Math.max(x, width / 2), y, -(width / 2), { ms: 400 });
+		await settle();
+		expect(await showing()).toBe('keys');
+		await tab.swipe(width / 2, y, width / 2, { ms: 400 });
+		await settle();
+		expect(await showing()).toBe('bar');
+		expect(await tab.eval(`window.clicked`)).toEqual([]);
+		// A tap on the model button opens its menu, as before.
+		await tab.swipe(x, y, 0, { ms: 60, steps: 1 });
+		await tab.until(`window.clicked.length === 1`, 'the tap');
+	}, TEST_MS);
+}
+
+/** Where the dock's top is, how far down the screen shows and how much keyboard is up, each frame for `ms`. */
+const watch = (ms: number) =>
+	tab.eval<{ top: number; screen: number; keyboard: number }[]>(`new Promise((done) => {
+		const seen = [], begun = performance.now();
+		const look = () => {
+			seen.push({ top: Math.round(document.querySelector('.dock').getBoundingClientRect().top), screen: Math.round(document.querySelector('.screen-panel').getBoundingClientRect().bottom), keyboard: window.keyboardShown() });
+			if (performance.now() - begun < ${ms}) requestAnimationFrame(look);
+			else done(seen);
+		};
+		look();
+	})`);
+/** Which box has the focus, if one that brings up the keyboard does. */
+const typingIn = () => tab.eval<string | null>(`(() => { const at = document.activeElement; return !['TEXTAREA', 'INPUT'].includes(at?.tagName) ? null : at.closest('.message-box') ? 'message' : at.className; })()`);
+
+for (const direct of [false, true]) {
+	test(`${direct ? '直打 on' : '直打 off'}, the keyboard up: the keys take its place with the dock's top where it was, a key brings no keyboard, and the line coming back brings the focus and the keyboard back (#811)`, async () => {
+		const KEYBOARD = 320;
+		await visit([], { scripts: [keyboardModel(KEYBOARD)] });
+		if (direct) {
+			await tab.pointerClick('.direct-switch');
+			await tab.until(`document.activeElement === document.querySelector('.direct-box')`, 'its box');
+		} else await tab.pointerClick('.dock .message-box textarea');
+		await tab.until(`window.keyboardShown() === ${KEYBOARD}`, 'the keyboard up');
+		await sleep(200);
+		const [before] = await watch(0);
+		const width = await dockWidth();
+		const rest = await edge();
+		await tab.swipe(rest.x, rest.y, -(width / 2), { ms: 300 });
+		const going = await watch(KEYBOARD_MS + 500);
+		expect(await showing()).toBe('keys');
+		expect(going.at(-1)!.keyboard).toBe(0);
+		expect(await typingIn()).toBe(null);
+		// The dock's top, and the screen's bottom with it, stay to the pixel all the way.
+		expect([...new Set(going.map((frame) => frame.top))]).toEqual([before.top]);
+		expect([...new Set(going.map((frame) => frame.screen))]).toEqual([before.screen]);
+		// The keys fill the room down to the screen's bottom.
+		expect(await tab.eval(`Math.round(document.querySelector('.dock .keys-pane').getBoundingClientRect().bottom)`)).toBe(844);
+		await tab.swipeOn('.dock .keys-pane button.key', 0, { ms: 60, steps: 1 });
+		await sleep(KEYBOARD_MS + 100);
+		expect({ typing: await typingIn(), keyboard: await tab.eval(`window.keyboardShown()`) }).toEqual({ typing: null, keyboard: 0 });
+		await tab.swipeOn('.dock .keys-pane', width / 2, { ms: 300 });
+		const coming = await watch(KEYBOARD_MS + 500);
+		expect(await showing()).toBe('bar');
+		expect(await typingIn()).toContain(direct ? 'direct-box' : 'message');
+		expect(coming.at(-1)!.keyboard).toBe(KEYBOARD);
+		expect([...new Set(coming.map((frame) => frame.top))]).toEqual([before.top]);
+		expect(await tab.eval(`Math.round(document.querySelector('.dock').getBoundingClientRect().height)`)).toBe(Math.round(844 - KEYBOARD - before.top));
+	}, TEST_MS);
+}
+
+test('the keyboard down: the keys bring none up, and the line coming back leaves it down (#811)', async () => {
+	await visit([], { scripts: [keyboardModel(320)] });
+	const [before] = await watch(0);
+	const width = await dockWidth();
+	await tab.swipe((await edge()).x, (await edge()).y, -(width / 2), { ms: 300 });
+	await settle();
+	await tab.swipeOn('.dock .keys-pane button.key', 0, { ms: 60, steps: 1 });
+	await tab.swipeOn('.dock .keys-pane', width / 2, { ms: 300 });
+	await settle();
+	await sleep(KEYBOARD_MS + 100);
+	expect({ typing: await typingIn(), keyboard: await tab.eval(`window.keyboardShown()`), top: (await watch(0))[0].top }).toEqual({ typing: null, keyboard: 0, top: before.top });
 }, TEST_MS);
