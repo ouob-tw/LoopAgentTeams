@@ -194,7 +194,7 @@ test('off at first; on, text, Enter and Backspace go in order and the box emptie
 	expect(await isOn()).toBe(false);
 }, TEST_MS);
 
-/** Whether 直打's note takes room on the screen: the keys' own takes none while they are away. */
+/** Whether any 直打 note takes room on the screen. */
 const noteShows = () =>
 	tab.eval<boolean>(`[...document.querySelectorAll('.direct-note')].some((note) => { const r = note.getBoundingClientRect(); return r.height > 0 && r.left < innerWidth && r.right > 0; })`);
 const dockHeight = () => tab.eval<number>(`document.querySelector('.dock').getBoundingClientRect().height`);
