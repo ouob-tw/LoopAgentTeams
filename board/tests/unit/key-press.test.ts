@@ -1,7 +1,7 @@
 // A computer's key presses in direct operation turned into the inputs sent to the pane, and how the
 // operation record names them.
 import { expect, test } from 'bun:test';
-import { KEY_PANEL, NAMED_KEY, countKeys, pressInput, shiftInput, type KeyPress } from '../../src/lib/board/screen.ts';
+import { KEY_PANEL, NAMED_KEY, countKeys, pressInput, shiftInput, type KeyInput, type KeyPress } from '../../src/lib/board/screen.ts';
 
 const press = (key: string, more: Partial<KeyPress> = {}): KeyPress => ({ key, code: '', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...more });
 
@@ -34,6 +34,13 @@ test('Home, End, Insert, Delete, PageUp and PageDown go as escape sequences', ()
 	expect(pressInput(press('Delete'))).toEqual({ text: '\x1b[3~' });
 	expect(pressInput(press('PageUp'))).toEqual({ text: '\x1b[5~' });
 	expect(pressInput(press('PageDown'))).toEqual({ text: '\x1b[6~' });
+});
+
+test('Shift+Esc sends a plain Esc, recorded as Esc; with Ctrl and Alt too it has no input', () => {
+	const sent = pressInput(press('Escape', { code: 'Escape', shiftKey: true }));
+	expect(sent).toEqual({ key: 'esc' });
+	expect(countKeys([sent as KeyInput])).toEqual([{ kind: 'Esc', count: 1 }]);
+	expect(pressInput(press('Escape', { code: 'Escape', shiftKey: true, ctrlKey: true, altKey: true }))).toBe('unsupported');
 });
 
 test('a key with no input is unsupported; a modifier alone, ⌘ and input-method keys are left to the browser', () => {
