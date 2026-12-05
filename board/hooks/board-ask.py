@@ -380,11 +380,14 @@ class TranscriptWatch:
                     self.results.setdefault(item['tool_use_id'], (item, line_at))
         self.position += end
 
+    def open_calls(self):
+        """The calls not answered before `start`: no result yet, or one written since."""
+        self.read()
+        return [use for use in self.uses if use not in self.results or self.results[use][1] >= self.start]
+
     def decision(self):
         """`allow` or `deny` once the call's result is written; None before, or when ambiguous."""
-        self.read()
-        calls = [use for use in self.uses
-                 if use not in self.results or self.results[use][1] >= self.start]
+        calls = self.open_calls()
         if len(calls) > 1:
             self.ambiguous = True
         if len(calls) != 1 or calls[0] not in self.results:
@@ -428,79 +431,40 @@ def claude_process(env):
     return next((pid for pid in ancestors if SCRIPT.name not in proc_text(pid, 'cmdline')), None)
 
 
-def sidechain_sizes(folder):
-    """Each sub-agent transcript in the folder with its size; none when it cannot be read."""
-    try:
-        files = sorted(folder.glob('*.jsonl'))
-    except OSError:
-        return []
-    sizes = []
-    for file in files:
-        try:
-            sizes.append((file, file.stat().st_size))
-        except OSError:
-            pass
-    return sizes
-
-
-def new_call(file, start, tool_name, tool_input):
-    """Whether the file's whole lines after `start` hold a tool use with this name and input, and
-    where those lines end (a line still being written is read next time)."""
-    try:
-        with file.open('rb') as handle:
-            handle.seek(start)
-            chunk = handle.read()
-    except OSError:
-        return False, start
-    whole = chunk.rfind(b'\n') + 1
-    for line in chunk[:whole].split(b'\n'):
-        if b'"tool_use"' not in line:
-            continue
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        content = (entry.get('message') or {}).get('content') if isinstance(entry, dict) else None
-        for item in content if isinstance(content, list) else []:
-            if isinstance(item, dict) and item.get('type') == 'tool_use' and item.get('name') == tool_name \
-                    and item.get('input') == tool_input:
-                return True, start + whole
-    return False, start + whole
-
-
 class CommandRun:
     """Claude starting the Bash command a permission request is about, as its own child process.
 
     Answered in the terminal, the request ends with nothing written until the command's result
     (minutes, for a long command), but Claude starts the command at once: `bash -c` with the
-    command in `eval` and single quotes (Claude Code 2.1.332, #818). Processes already running it
-    when the request came do not count, nor any once one of Claude's sub-agents (their tools run
-    in the same process, their calls in their own transcripts) has called the same command."""
+    command in `eval` and single quotes (Claude Code 2.1.332, #818). A run counts when it is
+    still there a look later (a sub-agent's call can be written just after its run starts) and
+    none of Claude's sub-agents, whose tools run in the same process and whose calls go to their
+    own transcripts beside Claude's, has the same call open. Processes already running it when the
+    request came never count."""
 
-    def __init__(self, claude_pid, command):
+    def __init__(self, claude_pid, command, transcript, tool_name, tool_input):
         self.claude_pid = claude_pid
         self.text = "eval '" + command.replace("'", "'\"'\"'") + "'"
+        self.call = (tool_name, tool_input)
+        self.sidechain_folder = Path(transcript).with_suffix('') / 'subagents'
+        # Calls already written count as well, read from the start; open ones block.
+        self.sidechains = {file: TranscriptWatch(file, tool_name, tool_input) for file in self.sidechain_files()}
         self.before = self.running()
-        self.sidechains = None
+        self.seen = False
 
-    def watch_sidechains(self, transcript, tool_name, tool_input):
-        """Watch the sub-agents' transcripts beside `transcript` for the same call from now on:
-        the files there now from their present size, new ones from their start."""
-        folder = Path(transcript).with_suffix('') / 'subagents'
-        self.sidechains = {'folder': folder, 'call': (tool_name, tool_input), 'called': False,
-                           'read': {file: size for file, size in sidechain_sizes(folder)}}
+    def sidechain_files(self):
+        try:
+            return sorted(self.sidechain_folder.glob('*.jsonl'))
+        except OSError:
+            return []
 
-    def sidechain_called(self):
-        """True once a sub-agent's transcript has the same call written since the watch began."""
-        side = self.sidechains
-        if side is None or side['called']:
-            return bool(side and side['called'])
-        for file, size in sidechain_sizes(side['folder']):
-            start = side['read'].get(file, 0)
-            if size > start:
-                found, side['read'][file] = new_call(file, start, *side['call'])
-                side['called'] = side['called'] or found
-        return side['called']
+    def sidechain_open(self):
+        """True while a sub-agent has the same call open: no result yet, or one written since the
+        request came (a transcript first seen since then counts from its start)."""
+        for file in self.sidechain_files():
+            if file not in self.sidechains:
+                self.sidechains[file] = TranscriptWatch(file, *self.call, start=0)
+        return any(watch.open_calls() for watch in self.sidechains.values())
 
     def children(self):
         tasks = Path(f'/proc/{self.claude_pid}/task')
@@ -517,8 +481,11 @@ class CommandRun:
         return {pid for pid in self.children() if self.text in proc_text(pid, 'cmdline')}
 
     def started(self):
-        """True once a new process runs the command."""
-        return bool(self.running() - self.before)
+        """True once a new process runs the command at two looks in a row and no sub-agent has
+        the same call open."""
+        new = bool(self.running() - self.before)
+        confirmed, self.seen = self.seen and new, new
+        return confirmed and not self.sidechain_open()
 
 
 def ask_permission(payload, env, client, clock, sleep):
@@ -544,8 +511,7 @@ def ask_permission(payload, env, client, clock, sleep):
             and tool_input['command']:
         claude_pid = claude_process(env)
         if claude_pid:
-            run = CommandRun(claude_pid, tool_input['command'])
-            run.watch_sidechains(transcript, tool_name, tool_input)
+            run = CommandRun(claude_pid, tool_input['command'], transcript, tool_name, tool_input)
     deadline = now + wait_seconds(env)
     ask = {**new_ask(payload, env, client, 'permission', tool_input, now, deadline),
            'tool_name': tool_name}
@@ -561,8 +527,7 @@ def ask_permission(payload, env, client, clock, sleep):
         """True once the transcript shows the call answered, or Claude started its command,
         and that took the ask."""
         seen = watch.decision() if watch is not None else None
-        if seen is None and run is not None and watch.one_waiting() and not run.sidechain_called() \
-                and run.started():
+        if seen is None and run is not None and watch.one_waiting() and run.started():
             seen = 'allow'
         if seen is None or not claim(result_path, {'kind': 'terminal', 'decision': seen,
                                                    'at': iso(clock())}):

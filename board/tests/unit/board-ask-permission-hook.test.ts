@@ -265,21 +265,26 @@ test('with two such calls waiting, a run of the command is not taken as either o
 	}
 }, 20_000);
 
-test('a sub-agent calling the same command meanwhile: its run is not taken as the terminal allow', async () => {
-	// Claude's sub-agents run their tools in its process and write their calls beside its transcript.
-	const subagents = join(panelConfig, 'transcript', 'subagents');
-	mkdirSync(subagents, { recursive: true });
-	writeFileSync(join(subagents, 'agent-old.jsonl'), toolUse('toolu_old_side', { command: 'ls' }));
-	let command: ReturnType<typeof claudeRuns> | undefined;
-	try {
-		await notTaken(() => {
-			appendFileSync(join(subagents, 'agent-old.jsonl'), toolUse('toolu_side', QUOTED));
-			command = claudeRuns(QUOTED.command);
-		}, toolUse('toolu_now', QUOTED));
-	} finally {
-		command?.kill();
-	}
-}, 20_000);
+// Claude's sub-agents run their tools in its process and write their calls beside its transcript:
+// one with the same call open, written before the request or during it, makes a run of the
+// command not count.
+for (const when of ['before the request came', 'while it waits'] as const) {
+	test(`a sub-agent calling the same command ${when}: its run is not taken as the terminal allow`, async () => {
+		const subagents = join(panelConfig, 'transcript', 'subagents');
+		mkdirSync(subagents, { recursive: true });
+		const side = join(subagents, 'agent-side.jsonl');
+		writeFileSync(side, toolUse('toolu_done_side', QUOTED) + toolResult('toolu_done_side', 'done') + (when === 'before the request came' ? toolUse('toolu_side', QUOTED) : ''));
+		let command: ReturnType<typeof claudeRuns> | undefined;
+		try {
+			await notTaken(() => {
+				command = claudeRuns(QUOTED.command);
+				if (when === 'while it waits') setTimeout(() => appendFileSync(side, toolUse('toolu_side', QUOTED)), 300);
+			}, toolUse('toolu_now', QUOTED));
+		} finally {
+			command?.kill();
+		}
+	}, 20_000);
+}
 
 test('two identical calls waiting cannot be told apart: the terminal answer is not claimed', async () => {
 	writeFileSync(transcript, toolUse('toolu_a') + toolUse('toolu_b'));
