@@ -22,6 +22,7 @@
 	// The box hints the skills of whoever the line goes to, by its client and the folder it works in.
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import Grid3x3 from '@lucide/svelte/icons/grid-3x3';
 	import MessageSquare from '@lucide/svelte/icons/message-square';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import Square from '@lucide/svelte/icons/square';
@@ -49,6 +50,7 @@
 	import { voice } from '#lib/board/voice.svelte.ts';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
+	import { keyPanel } from '#lib/board/key-panel.svelte.ts';
 	import AttachButton from './AttachButton.svelte';
 	import ComboKeys from './ComboKeys.svelte';
 	import AttachmentTray from './AttachmentTray.svelte';
@@ -98,6 +100,10 @@
 	let optionsPopup = $state<HTMLElement>();
 	/** The send button's width, kept clear at the right of the box's text. */
 	let sendWidth = $state(0);
+	// Put away while another box is typed in: the keys under it go too, as nothing would be over them.
+	$effect(() => {
+		if (away) untrack(() => keyPanel.close?.());
+	});
 	/** Put away on a phone; the wide layout ignores it. */
 	let hidden = $state(false);
 	let form: HTMLFormElement;
@@ -152,6 +158,7 @@
 	async function setHidden(next: boolean) {
 		hidden = next;
 		if (next) directTyping.stop();
+		if (next) keyPanel.close?.();
 		optionsOpen = false;
 		remember(COMMAND_HIDDEN_KEY, next ? '1' : '0');
 		if (next) return;
@@ -247,30 +254,6 @@
 	 *  Crossing it rebuilds those controls (an open menu closes; a recording goes on, see VoiceButton);
 	 *  the server renders the wide form, so a phone rebuilds them once on load too. */
 	const narrow = new MediaQuery('(max-width: 760px)', false);
-	/** That row scrolled to its right end, or with nothing to scroll: a swipe to the left on it is the
-	 *  dock's, which brings the 按鍵面板 (DockSwipe.svelte); before that it scrolls the row. */
-	let controlsAtEnd = $state(true);
-	function measureControls(row: HTMLElement) {
-		const read = () => (controlsAtEnd = row.scrollLeft + row.clientWidth >= row.scrollWidth - 1);
-		const sized = new ResizeObserver(read);
-		const watch = () => {
-			sized.disconnect();
-			sized.observe(row);
-			for (const part of row.children) sized.observe(part);
-			read();
-		};
-		// A control that comes or goes (the mic once it may be used) changes how far the row scrolls.
-		const changed = new MutationObserver(watch);
-		changed.observe(row, { childList: true });
-		row.addEventListener('scroll', read, { passive: true });
-		watch();
-		return () => {
-			sized.disconnect();
-			changed.disconnect();
-			row.removeEventListener('scroll', read);
-		};
-	}
-
 	const id = $derived(recipient?.id ?? '');
 	/** The page's own controller as Herdr lists it now, not another one an `@name` line names: its permission
 	 *  mode is switched as an agent's. */
@@ -437,6 +420,24 @@
 {/if}
 {/snippet}
 
+{#snippet keysToggle()}
+{#if keyPanel.toggle}
+	<!-- The 按鍵面板 under the line, where the on-screen keyboard was (DockKeys.svelte). A press keeps
+	     the focus where it is, so the box it was in is known, and gets it back. -->
+	<button
+		type="button"
+		class="keys-toggle"
+		aria-label="按鍵"
+		aria-pressed={keyPanel.shown}
+		title={keyPanel.shown ? '收起按鍵，回到打字' : '顯示按鍵'}
+		onpointerdown={(event) => event.preventDefault()}
+		onclick={() => keyPanel.toggle?.()}
+	>
+		<Grid3x3 size="1.2em" aria-hidden="true" />
+	</button>
+{/if}
+{/snippet}
+
 {#snippet sendIcon()}<ArrowUp size="1.2em" />{/snippet}
 
 <form
@@ -508,12 +509,15 @@
 	{#if narrow.current}
 		<!-- One line that scrolls sideways when the controls do not fit; the button that puts the line away
 		     stays outside it, at the right. Its menus are placed against the line, so it does not cut them. -->
-		<div class="controls" class:at-end={controlsAtEnd} {@attach measureControls}>
+		<div class="controls">
 			{@render picker()}
 			{@render attachAndVoice()}
 			{@render optionsButton()}
 		</div>
+		{@render keysToggle()}
 	{:else}
+		<!-- On a tablet next to the box, so where the row wraps, the box keeps its width. -->
+		{@render keysToggle()}
 		<DirectSwitch />
 		{@render picker()}
 		{@render optionsButton()}
@@ -759,6 +763,22 @@
 	.cmd.direct .stop {
 		pointer-events: auto;
 	}
+	/* Its icon alone, as large as a finger needs; lit while the keys show. On a phone it sits left of the
+	   put-away button, on a tablet right of the box. */
+	.keys-toggle {
+		display: inline-flex;
+		flex: none;
+		align-items: center;
+		justify-content: center;
+		width: 44px;
+		height: 44px;
+		padding: 0;
+	}
+	.keys-toggle[aria-pressed='true'] {
+		background: var(--text);
+		border-color: var(--text);
+		color: var(--bg);
+	}
 	/* Only a phone puts the line away behind a floating button. */
 	.hide,
 	.reopen {
@@ -863,10 +883,6 @@
 		.controls > :global(*) {
 			flex: none;
 		}
-		/* A finger moving left is left to the dock; moving right it still scrolls the row back. */
-		.controls.at-end {
-			touch-action: pan-y pan-left;
-		}
 		/* Near the left edge now, its menus float above the whole line from its left instead. */
 		.pill-slot :global(.picker) {
 			position: static;
@@ -879,6 +895,33 @@
 			flex: none;
 			margin-left: auto;
 		}
+		.controls + .keys-toggle {
+			margin-left: auto;
+		}
+		.keys-toggle + .hide {
+			margin-left: 0;
+		}
+	}
+	/* Large text on a phone, where the button would cover the row's last controls: the row's spaces in
+	   px, which grow no more with the text. */
+	@media (max-width: 760px) {
+		.cmd:has(.keys-toggle) {
+			container-type: inline-size;
+		}
+	}
+	@container (max-width: 20em) {
+		.controls {
+			gap: 6px;
+			margin-right: -6px;
+		}
+	}
+	/* Down to 6px beside the put-away button too; at 260px the row's spaces are already 4px. */
+	@media (min-width: 301px) {
+		@container (max-width: 20em) {
+			.keys-toggle + .hide {
+				margin-left: -6px;
+			}
+		}
 	}
 	/* A 390px phone at 150% zoom (260px): the model and effort, paperclip, mic with its picker and
 	   the put-away button share one line. The options button, when it has something to show,
@@ -887,6 +930,10 @@
 	@media (max-width: 300px) {
 		.cmd {
 			gap: 0.25rem;
+		}
+		/* With the 按鍵 button beside it, the put-away arrow's own padding is what fits them both. */
+		.keys-toggle + .hide {
+			padding-inline: 1px;
 		}
 		.controls {
 			display: contents;

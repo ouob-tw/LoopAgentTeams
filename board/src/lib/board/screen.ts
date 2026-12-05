@@ -36,7 +36,7 @@ export const SCREEN_NOT_LISTED_TEXT = 'Herdr 的清單上找不到它的窗格�
 export const SCREEN_CLOSED_TEXT = '已關閉，先接回才能看畫面';
 
 /** The 按鍵面板's keys: two rows at the left, the four arrows as a cross at the right.
- *  Its Shift, which sends nothing itself, is in the cross's corner (DockSwipe). */
+ *  Its Shift, which sends nothing itself, is in the cross's corner (DockKeys). */
 export const KEY_PANEL: { rows: { label: string; input: KeyInput; size?: 'wide' | 'narrow' }[][]; arrows: { up: KeyInput; left: KeyInput; down: KeyInput; right: KeyInput } } = {
 	rows: [
 		[

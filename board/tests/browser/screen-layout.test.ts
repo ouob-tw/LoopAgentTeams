@@ -253,26 +253,27 @@ test('the status card folds into one line on the 終端 tab, shows and folds aga
 	await tab.until(`!!document.querySelector('.detail .screen-bar') && !document.querySelector('.detail article.profile')`, 'folded on returning');
 });
 
-test('phone: the key panel takes the command line\'s place and height without moving or covering the screen box', async () => {
+test('phone: the key panel shows under the command line, the dock growing upward, and covers no part of the screen box', async () => {
 	await visit({ width: 390, height: 844, phone: true });
-	await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the key panel');
-	const place = () => tab.eval<{ boxTop: number; boxBottom: number; dockTop: number; dockBottom: number; barTop: number; barBottom: number; keysTop: number; keysBottom: number; tall: number; inner: number }>(`(() => {
+	await tab.until(`!!document.querySelector('.dock .keys-toggle')`, 'the 按鍵 button');
+	const place = () => tab.eval<{ boxTop: number; boxBottom: number; dockTop: number; dockBottom: number; barBottom: number; tall: number; inner: number }>(`(() => {
 		const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
-		return { boxTop: rect('.screen-panel .box').top, boxBottom: rect('.screen-panel .box').bottom, dockTop: rect('.dock').top, dockBottom: rect('.dock').bottom, barTop: rect('.dock .cmd').top, barBottom: rect('.dock .cmd').bottom, keysTop: rect('.dock .keys-pane').top, keysBottom: rect('.dock .keys-pane').bottom, tall: document.documentElement.scrollHeight, inner: innerHeight };
+		return { boxTop: rect('.screen-panel .box').top, boxBottom: rect('.screen-panel .box').bottom, dockTop: rect('.dock').top, dockBottom: rect('.dock').bottom, barBottom: rect('.dock .cmd').bottom, tall: document.documentElement.scrollHeight, inner: innerHeight };
 	})()`);
 	const line = await place();
-	// The keys wait beside the line, as tall as it, so the box above neither moves nor is covered.
-	expect(Math.abs(line.keysTop - line.barTop)).toBeLessThan(2);
-	expect(Math.abs(line.keysBottom - line.barBottom)).toBeLessThan(2);
 	expect(Math.abs(line.boxBottom - line.dockTop)).toBeLessThan(2);
 	await shot('phone-line-dark');
-	await tab.swipeOn('.dock textarea', -200);
-	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the keys');
+	await tab.eval(`document.querySelector('.dock .keys-toggle').click()`);
+	await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the keys');
 	await sleep(100);
 	const keys = await place();
+	const keysTop = await tab.eval<number>(`document.querySelector('.dock .keys-area').getBoundingClientRect().top`);
+	// The keys sit under the line; the box keeps its top and ends where the taller dock begins.
+	expect(Math.abs(keysTop - keys.barBottom)).toBeLessThan(2);
 	expect(keys.boxTop).toBe(line.boxTop);
-	expect(keys.boxBottom).toBe(line.boxBottom);
-	expect(keys.dockTop).toBe(line.dockTop);
+	expect(keys.dockTop).toBeLessThan(line.dockTop);
+	expect(keys.dockBottom).toBe(line.dockBottom);
+	expect(Math.abs(keys.boxBottom - keys.dockTop)).toBeLessThan(2);
 	expect(keys.tall).toBeLessThanOrEqual(keys.inner);
 	await shot('phone-keys-dark');
 });
@@ -300,6 +301,9 @@ test('the light theme has the board\'s white background whichever Herdr theme is
 
 test('the light theme draws the screen in the Herdr light theme\'s colours with no filter, at once when the theme changes; the key panel stays in the theme', async () => {
 	await visit({ width: 390, height: 844, phone: true, theme: 'light' });
+	await tab.until(`!!document.querySelector('.dock .keys-toggle')`, 'the 按鍵 button');
+	await shot('phone-line-light');
+	await tab.eval(`document.querySelector('.dock .keys-toggle').click()`);
 	await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the key panel');
 	const look = () => tab.eval<{ filter: string; theme: string; background: string; color: string; green: string; menu: string }>(`(() => {
 		const scroller = document.querySelector('.screen-panel .scroller');
@@ -309,11 +313,8 @@ test('the light theme draws the screen in the Herdr light theme\'s colours with 
 	})()`);
 	// The Herdr theme in this test's settings is the default, catppuccin-latte: #ffffff and #4c4f69, green #40a02b.
 	expect(await look()).toEqual({ filter: 'none', theme: 'light', background: 'rgb(255, 255, 255)', color: 'rgb(76, 79, 105)', green: 'rgb(64, 160, 43)', menu: 'none' });
-	await shot('phone-line-light');
 	await tab.eval(`document.documentElement.dataset.theme = 'dark'`);
 	expect(await look()).toMatchObject({ filter: 'none', background: 'rgb(11, 12, 14)', color: 'rgb(212, 212, 212)', green: 'rgb(13, 188, 121)' });
 	await tab.eval(`document.documentElement.dataset.theme = 'light'`);
-	await tab.swipeOn('.dock textarea', -200);
-	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the keys');
 	await shot('phone-keys-light');
 });

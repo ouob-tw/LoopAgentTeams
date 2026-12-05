@@ -45,7 +45,7 @@ class DirectTyping {
 	constructor() {
 		screenView.onfailed = (agentId, unsent) => this.#failed(agentId, unsent);
 		// A press of the 按鍵面板 comes after the word typed before it, which the box still holds: only
-		// a press that is sent, not one that a swipe's end or a closed notice keeps from being one.
+		// a press that is sent, not one that a closed notice keeps from being one.
 		const press = screenView.press.bind(screenView);
 		screenView.press = (input) => {
 			this.finishWord();

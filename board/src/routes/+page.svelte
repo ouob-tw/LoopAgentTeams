@@ -68,8 +68,8 @@
 	import UnattendedDrawer from '#lib/components/UnattendedDrawer.svelte';
 	import Toasts from '#lib/components/Toasts.svelte';
 	import DirectKept from '#lib/components/DirectKept.svelte';
-	import DockSwipe from '#lib/components/DockSwipe.svelte';
-	import { keyboardUp } from '#lib/board/swipe.ts';
+	import DockKeys from '#lib/components/DockKeys.svelte';
+	import { keyboardUp } from '#lib/board/keyboard.ts';
 	import { pageUnderCovers } from '#lib/board/page-keys.ts';
 	import FlaskConical from '@lucide/svelte/icons/flask-conical';
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
@@ -497,8 +497,8 @@
 	const openLaunch = () => navigation.go({ kind: 'launch' });
 	const openAgent = (id: string) => navigation.go({ kind: 'agent', id });
 	let commandLine = $state<CommandLine>();
-	let dockSwipe = $state<DockSwipe>();
-	/** The 按鍵面板 holds the on-screen keyboard's place (DockSwipe.svelte): the page ends where the dock's
+	let dockKeys = $state<DockKeys>();
+	/** The 按鍵面板 holds the on-screen keyboard's place (DockKeys.svelte): the page ends where the dock's
 	 *  top was then, worked out from the keyboard alone, which the dock's own height follows a frame late. */
 	let dockHeld = $state(0);
 	let heldDock = $state(0);
@@ -1106,13 +1106,13 @@
 				onadd={(text) => {
 					if (!commandLine?.addUnsent(text)) return false;
 					// Where the user sees it.
-					dockSwipe?.showBar();
+					dockKeys?.showBar();
 					return true;
 				}}
 				away={lineAway}
 			/>
 			<!-- A controller's page on the Herdr tab is written to as on its information page. -->
-			<DockSwipe bind:this={dockSwipe} keyboardUp={keyboardShown} {keyboard} bind:held={dockHeld} {screenShort}>
+			<DockKeys bind:this={dockKeys} {keyboardShown} {keyboard} bind:held={dockHeld} {screenShort}>
 				<CommandLine
 					bind:this={commandLine}
 					controllers={herdrControllers}
@@ -1123,7 +1123,7 @@
 					adopt={agentController?.id}
 					away={lineAway}
 				/>
-			</DockSwipe>
+			</DockKeys>
 		</div>
 	</div>
 </div>
@@ -1785,7 +1785,7 @@
 			justify-content: flex-end;
 			max-height: calc(100dvh - var(--keyboard, 0px));
 		}
-		.dock:has(:global(.kept)) > :global(.swipe) {
+		.dock:has(:global(.kept)) > :global(.dock-keys) {
 			flex: none;
 		}
 		.shell {

@@ -134,10 +134,11 @@
 			   with the smallest text at 24px, the largest the settings offer: 3rem + 72px, and up to 0.6px
 			   more below 87.5%, where the switch is the highest. That is at most 136.6px where 6.5rem is
 			   less than 140px, and less than 6.5rem where it is not. A taller row, or a larger smallest
-			   text, needs this worked out again. Never less than one line and the button. */
+			   text, needs this worked out again. While the 按鍵面板 shows under the line (`--dock-keys`), that
+			   much higher. Never less than one line and the button. */
 			max-height: max(
 				2px + 0.55rem + max(1.5 * var(--notice-text), max(1rem, var(--min-font, 0px)) + 0.4rem),
-				100dvh - var(--keyboard, 0px) - var(--top) - max(140px, 6.5rem) - env(safe-area-inset-bottom, 0px)
+				100dvh - var(--keyboard, 0px) - var(--top) - max(140px, 6.5rem) - var(--dock-keys, 0px) - env(safe-area-inset-bottom, 0px)
 			);
 			/* As they slide inside, room for their shadows: as wide as the screen, and 20px below. A press
 			   there goes through. */

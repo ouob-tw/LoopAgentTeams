@@ -116,8 +116,8 @@ for (const theme of ['dark', 'light'] as const) {
 test('phone: a notice sits at the very top and covers neither "←" nor "展開"', async () => {
 	await visit({ width: 390, height: 844, phone: true, theme: 'dark' });
 	await openScreen();
-	await tab.swipeOn('.dock textarea', -200);
-	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the key panel');
+	await tab.eval(`document.querySelector('.dock .keys-toggle').click()`);
+	await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the key panel');
 	setHerdr({ fail: { 'pane send-keys': { exit: 1, stderr: JSON.stringify({ error: { code: 'x', message: 'pane is busy' } }) } } });
 	await tab.eval(`document.querySelector('.dock .keys-pane button.key').click()`);
 	await tab.until(`!!document.querySelector('.toasts .toast')`, 'a notice');
@@ -141,7 +141,7 @@ test('computer: the top bar stays on the 終端 tab and the card has no "←"', 
 	expect(await tab.eval(`!!document.querySelector('.detail .screen-bar .back')`)).toBe(false);
 }, TEST_MS);
 
-test('phone: with the command line put away the box runs down to the bottom, no swipe brings the keys, and it all returns when reopened', async () => {
+test('phone: with the command line put away the box runs down to the bottom, no 按鍵 button is left to bring the keys, and it all returns when reopened', async () => {
 	await visit({ width: 390, height: 844, phone: true, theme: 'dark' });
 	await openScreen();
 	const edge = () => tab.eval<{ boxBottom: number; dockTop: number; inner: number; tall: number }>(`({ boxBottom: document.querySelector('.screen-panel .box').getBoundingClientRect().bottom, dockTop: document.querySelector('.dock').getBoundingClientRect().top, inner: innerHeight, tall: document.documentElement.scrollHeight })`);
@@ -152,10 +152,8 @@ test('phone: with the command line put away the box runs down to the bottom, no 
 	await tab.until(`Math.abs(document.querySelector('.screen-panel .box').getBoundingClientRect().bottom - innerHeight) < 2`, 'the box at the bottom');
 	expect((await edge()).tall).toBeLessThanOrEqual(open.inner);
 	await shot('phone-dark-bar-away');
-	// With only the round button there, a swipe along the dock brings no key panel.
-	await tab.swipe(60, 800, -250);
-	await new Promise((resolve) => setTimeout(resolve, 300));
-	expect(await tab.eval(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left >= document.querySelector('.dock').getBoundingClientRect().right - 2`)).toBe(true);
+	// With only the round button there, the 按鍵 button is put away with the line and no key panel shows.
+	expect(await tab.eval(`[!!document.querySelector('.dock .keys-toggle')?.checkVisibility({ visibilityProperty: true }), !!document.querySelector('.dock .keys-pane')]`)).toEqual([false, false]);
 	await tab.eval(`document.querySelector('.dock .reopen').click()`);
 	await tab.until(`!document.querySelector('.dock .reopen')`, 'the command line back');
 	await tab.until(`Math.abs(document.querySelector('.screen-panel .box').getBoundingClientRect().bottom - document.querySelector('.dock').getBoundingClientRect().top) < 2`, 'the box above it');

@@ -52,11 +52,10 @@ test('phone on a non-secure http origin: a key press reaches the pane', async ()
 	expect(await tab.eval(`[window.isSecureContext, typeof crypto.randomUUID]`)).toEqual([false, 'undefined']);
 	await tab.eval(`[...document.querySelectorAll('.detail [role=tab]')].find((tab) => tab.firstChild.textContent.trim() === '終端').click()`);
 	await tab.until(`!!document.querySelector('.screen-panel pre')`, 'the screen');
-	await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the 按鍵面板');
-	await tab.swipeOn('.dock textarea', -200);
+	await tab.until(`!!document.querySelector('.dock .keys-toggle')`, 'the 按鍵 button');
+	await tab.eval(`document.querySelector('.dock .keys-toggle').click()`);
 	const KEYS = `[...document.querySelectorAll('.dock .keys-pane button.key')]`;
-	const pane = `document.querySelector('.dock .keys-pane')`;
-	await tab.until(`${KEYS}.length === 14 && ${KEYS}.every((button) => !button.disabled) && ${pane}.getBoundingClientRect().left <= document.querySelector('.dock').getBoundingClientRect().left + 2`, 'the 按鍵面板 shown');
+	await tab.until(`${KEYS}.length === 14 && ${KEYS}.every((button) => !button.disabled)`, 'the 按鍵面板 shown');
 	await tab.eval(`${KEYS}.find((button) => button.innerText === 'Esc').click()`);
 	const deadline = Date.now() + 5_000;
 	while (jsonLines(join(fixture.dir, 'herdr-calls.jsonl')).length < 1 && Date.now() < deadline) await sleep(50);

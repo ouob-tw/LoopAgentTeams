@@ -224,34 +224,23 @@ test('on: the box itself says what it does, looks disabled and takes no row over
 	await expectCalls([]);
 }, TEST_MS);
 
-test('the key panel has no note and takes no more room than the line; a tap leaves the caret at the end of a word not yet sent; paused, the note stays over both (#810, #819)', async () => {
+test('the key panel has no note and shows under the line, which is as tall again once it goes; a tap leaves the caret at the end of a word not yet sent; paused, the note stays over both (#810, #819)', async () => {
 	await visit();
 	await tab.eval(`(document.documentElement.dataset.theme = 'dark', true)`);
 	await keyboard(300);
 	await turnOn();
 	await drawn();
 	const on = await dockHeight();
-	await tab.swipeOn('.direct-box', -200);
-	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2 && document.getAnimations().length === 0`, 'the key panel');
+	await showKeys();
 	await drawn();
 	await shot('keys-on-dark');
 	expect(await noteShows()).toBe(false);
-	expect(await tab.eval(`document.querySelector('.dock .keys-side').innerText.includes('打的字會直接進終端')`)).toBe(false);
-	// The keys start at the dock's top, the lit dot on them in its usual colour.
-	expect(
-		await tab.eval(`(() => {
-			const pane = document.querySelector('.dock .keys-pane').getBoundingClientRect(), side = document.querySelector('.dock .keys-side').getBoundingClientRect();
-			const probe = document.body.appendChild(document.createElement('i'));
-			probe.style.color = 'var(--text)';
-			const usual = getComputedStyle(probe).color;
-			probe.remove();
-			return { above: Math.round(pane.top - side.top), dot: getComputedStyle(document.querySelector('.dots i.on')).backgroundColor === usual };
-		})()`)
-	).toEqual({ above: 0, dot: true });
+	expect(await tab.eval(`document.querySelector('.dock .keys-area').innerText.includes('打的字會直接進終端')`)).toBe(false);
+	// The keys sit under the line.
+	expect(await tab.eval(`Math.round(document.querySelector('.dock .keys-area').getBoundingClientRect().top - document.querySelector('.dock .cmd').getBoundingClientRect().bottom)`)).toBe(0);
 	// The keys take the focus from the box, so no key brings up the keyboard (#811).
 	expect(await focused()).toBe(false);
-	await tab.swipeOn('.keys-pane', 200);
-	await tab.until(`Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2 && document.querySelector('.track').getAnimations().length === 0`, 'the box');
+	await hideKeys();
 	expect(await noteShows()).toBe(false);
 	expect(Math.abs((await dockHeight()) - on)).toBeLessThan(1);
 	await tab.eval(`document.querySelector('.direct-box').focus()`);
@@ -268,8 +257,7 @@ test('the key panel has no note and takes no more room than the line; a tap leav
 	await insert('一');
 	await paused();
 	expect(await tab.eval(`document.querySelector('.direct-box').placeholder`)).toBe('直打已暫停');
-	await tab.swipeOn('.direct-box', -200);
-	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the key panel');
+	await showKeys();
 	expect(await tab.eval(`[...document.querySelectorAll('.direct-note')].filter((note) => note.getBoundingClientRect().height > 0).map((note) => note.className.includes('paused') && note.innerText.includes('直打已暫停'))`)).toEqual([true]);
 	await expectCalls([text('abcdef '), text('一')]);
 }, TEST_MS);
@@ -772,19 +760,16 @@ test('added while the key panel shows, the box comes back with the text and the 
 	await paused();
 	await toggle();
 	await areaWith('秘密');
-	await tab.swipeOn('.dock .message-box textarea', -200);
-	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the key panel');
-	expect(await tab.eval(`document.querySelector('.dock .bar-pane').inert`)).toBe(true);
+	await showKeys();
 	await settled();
 	await tab.pointerClick('.kept button.add');
-	await tab.until(`Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2`, 'the box');
+	await tab.until(`!document.querySelector('.dock .keys-pane')`, 'the box');
 	expect(await draft()).toBe('秘密');
 	expect(await tab.eval(`(() => {
 		const box = document.querySelector('.dock .message-box textarea');
 		const at = box.getBoundingClientRect();
 		return { inert: !!box.closest('[inert]'), focus: document.activeElement === box, seen: document.elementFromPoint(at.left + 10, at.top + 10) === box };
 	})()`)).toEqual({ inert: false, focus: true, seen: true });
-	expect(await tab.eval(`document.querySelector('.dock .keys-pane').inert`)).toBe(true);
 	await expectCalls([]);
 }, TEST_MS);
 
@@ -1323,15 +1308,20 @@ for (const [way, end] of Object.entries(ENDS)) {
 }
 
 const noteText = () => tab.eval<string>(`document.querySelector('.direct-note').innerText`);
+/** The 按鍵 button on the command line's second row: the key panel shows under the line. */
 const showKeys = async () => {
-	await tab.swipeOn('.dock .direct-box', -200);
-	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the key panel');
+	await tab.swipeOn('.dock .keys-toggle', 0, { ms: 60, steps: 1 });
+	await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the key panel');
+};
+/** The 按鍵 button again: the key panel goes and the line is all the dock has. */
+const hideKeys = async () => {
+	await tab.swipeOn('.dock .keys-toggle', 0, { ms: 60, steps: 1 });
+	await tab.until(`!document.querySelector('.dock .keys-pane')`, 'the command line');
 };
 /** Back from the panel to the box, and into it as a tap would: with no keyboard up when the keys
  *  came, the focus does not come back by itself. */
 const backToBox = async () => {
-	await tab.swipeOn('.dock .keys-pane', 200);
-	await tab.until(`Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2`, 'the box');
+	await hideKeys();
 	await tab.eval(`document.querySelector('.direct-box').focus()`);
 };
 const panelKey = (label: string) => tab.eval(`[...document.querySelectorAll('.dock .keys-pane button.key')].find((key) => key.innerText.trim() === ${JSON.stringify(label)}).click()`);
@@ -1578,8 +1568,7 @@ test("keys pressed on the panel after it was turned off go in, though what it ha
 	await expectCalls([text('甲')]);
 	await toggle();
 	await tab.until(`!document.querySelector('.direct-box')`, 'it off');
-	await tab.swipeOn('.dock .message-box textarea', -200);
-	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the key panel');
+	await showKeys();
 	await panelKey('Enter');
 	// Past the stall's time, with the press still queued.
 	await sleep(3_500);
@@ -1609,12 +1598,10 @@ for (const [way, end] of Object.entries<() => Promise<unknown>>({
 
 test('only what 直打 types asks for typing to stop once it is slow: the key panel does not', async () => {
 	await visit({ scripts: [COUNTING] });
-	await tab.swipeOn('.dock textarea', -200);
-	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the key panel');
+	await showKeys();
 	await tab.eval(`[...document.querySelectorAll('.dock .keys-pane button.key')].find((key) => key.innerText.trim() === 'Esc').click()`);
 	await expectCalls([pressed('esc')]);
-	await tab.swipeOn('.dock .keys-pane', 250);
-	await tab.until(`Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2`, 'the command line');
+	await hideKeys();
 	await turnOn();
 	await insert('地');
 	await expectCalls([pressed('esc'), text('地')]);
@@ -1854,27 +1841,29 @@ test('installed app: a link to the board itself asks first only while there is u
 	await tab.until(`location.pathname === '/manifest.webmanifest'`, 'the link opened without asking');
 }, TEST_MS);
 
-test('with the keyboard up, a swipe in its box shows the keys, which take the focus, and back, which gives it back; a key pressed brings no focus to a box; nothing goes but the key (#811)', async () => {
+test('with the keyboard up, the 按鍵 button shows the keys, which take the focus, and again gives it back; a key pressed brings no focus to a box; nothing goes but the key (#811)', async () => {
 	await visit();
 	await turnOn();
 	await keyboard(300);
 	await drawn();
-	const keysShown = `(() => { const dock = document.querySelector('.dock').getBoundingClientRect(); return Math.abs(document.querySelector('.keys-pane').getBoundingClientRect().left - dock.left) < 2; })()`;
-	await shot('swipe-1-before');
-	await tab.swipeOn('.direct-box', -160, { ms: 300, hold: true });
-	await drawn();
-	await shot('swipe-2-during');
-	await tab.liftFinger();
+	const keysShown = `!!document.querySelector('.dock .keys-pane')`;
+	await shot('keys-1-before');
+	await tap('.dock .keys-toggle');
 	await tab.until(keysShown, 'the keys');
-	await shot('swipe-3-keys');
 	expect(await focused()).toBe(false);
-	await tab.swipeOn('.keys-pane', 160, { ms: 300 });
-	await tab.until(`!${keysShown} && document.querySelector('.track').getAnimations().length === 0`, 'the line');
+	// The keyboard goes with the focus, and the keys have its place.
+	await keyboard(0);
+	await drawn();
+	await shot('keys-2-keys');
+	await tap('.dock .keys-toggle');
+	await tab.until(`!${keysShown}`, 'the line');
 	await tab.until(`document.activeElement === document.querySelector('.direct-box')`, 'the focus back in the box');
+	await keyboard(300);
 	await expectCalls([]);
-	await tab.swipeOn('.direct-box', -160, { ms: 300 });
+	await tap('.dock .keys-toggle');
 	await tab.until(keysShown, 'the keys again');
-	await tab.until(`document.querySelector('.track').getAnimations().length === 0`, 'the keys at rest');
+	await keyboard(0);
+	await drawn();
 	await tap('.keys-pane button.key:not(.shift)');
 	await drawn();
 	expect(await tab.eval(`['TEXTAREA', 'INPUT'].includes(document.activeElement?.tagName)`)).toBe(false);
@@ -1882,19 +1871,16 @@ test('with the keyboard up, a swipe in its box shows the keys, which take the fo
 }, TEST_MS);
 
 for (const [size, scripts] of [['usual', []], ['largest', [`localStorage.setItem('lat-board-min-font', '24')`, `localStorage.setItem('lat-board-scale', '150')`]]] as [string, string[]][]) {
-	test(`the swipe in the dark theme at ${size} text: no note over the keys, and the focus leaves the box`, async () => {
+	test(`the 按鍵 button in the dark theme at ${size} text: no note over the keys, and the focus leaves the box`, async () => {
 		await visit({ scripts });
 		await tab.eval(`(document.documentElement.dataset.theme = 'dark', true)`);
 		await turnOn();
 		await keyboard(300);
 		await drawn();
-		await tab.swipeOn('.direct-box', -160, { ms: 300, hold: true });
+		await tap('.dock .keys-toggle');
+		await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the keys');
 		await drawn();
-		await shot(`swipe-dark-${size}-1-during`);
-		await tab.liftFinger();
-		await tab.until(`(() => { const dock = document.querySelector('.dock').getBoundingClientRect(); return Math.abs(document.querySelector('.keys-pane').getBoundingClientRect().left - dock.left) < 2 && document.querySelector('.track').getAnimations().length === 0; })()`, 'the keys');
-		await drawn();
-		await shot(`swipe-dark-${size}-2-keys`);
+		await shot(`keys-dark-${size}`);
 		expect(await focused()).toBe(false);
 		expect(await noteShows()).toBe(false);
 		await expectCalls([]);
@@ -1957,8 +1943,6 @@ const wrong = () =>
 		if (note) {
 			const gap = rect('.dock .cmd').top - note.getBoundingClientRect().bottom;
 			if (gap > 1) found.push('a gap of ' + gap + 'px under the note');
-			const dot = contrast(getComputedStyle(document.querySelector('.dots i.on')).backgroundColor, getComputedStyle(note).backgroundColor);
-			if (dot < 3) found.push('the lit dot has a contrast of ' + dot.toFixed(1) + ' on the note');
 		}
 		// Chrome's background behind text being composed when the input method names none.
 		if (direct?.value && (direct.classList.contains('composing') || !document.querySelector('.direct-note.paused'))) {
@@ -2007,22 +1991,23 @@ test('360 wide, the largest text, the keyboard up: three notices with long reaso
 	}
 }, TEST_MS);
 
-/** Where each control lay, and how many px of it showed, with the row not slid: measured on dev
- *  727eb3a2cf83f2deeb5a4517ca0c6099492fce34, before there was a switch (#792, B), by the same
- *  reading as `row` below, on an idle Claude agent's page with the fixture here. */
+/** Where each control lies, and how many px of it shows, with the row not slid, by the same reading as
+ *  `row` below, on an idle Claude agent's page with the fixture here. First measured before there was a
+ *  switch (#792, B); measured again with the 按鍵 button at the row's right (#820), which narrows it: what
+ *  does not fit scrolls into view. The switch, on or off, leaves the row as it is. */
 const BEFORE: { width: number; size: string; mic: boolean; row: Record<string, [number, number]> }[] = [
 	{ width: 360, size: 'usual', mic: false, row: { picker: [9.6, 95.2], attach: [112.8, 42], options: [162.8, 38.8] } },
-	{ width: 360, size: 'usual', mic: true, row: { picker: [9.6, 95.2], attach: [112.8, 42], mic: [162.8, 83], options: [253.8, 38.8] } },
-	{ width: 360, size: 'system130', mic: false, row: { picker: [12.5, 110.5], attach: [133.4, 54], options: [197.8, 49.8] } },
-	{ width: 360, size: 'system130', mic: true, row: { picker: [12.5, 110.5], attach: [133.4, 54], mic: [197.8, 107], options: [315.1, 0] } },
-	{ width: 360, size: 'largest', mic: false, row: { picker: [14.4, 140], attach: [166.4, 62], options: [240.4, 56.5] } },
-	{ width: 360, size: 'largest', mic: true, row: { picker: [14.4, 140], attach: [166.4, 62], mic: [240.4, 56.5], options: [375.4, 0] } },
+	{ width: 360, size: 'usual', mic: true, row: { picker: [9.6, 95.2], attach: [112.8, 42], mic: [162.8, 83], options: [253.8, 13.4] } },
+	{ width: 360, size: 'system130', mic: false, row: { picker: [12.5, 110.5], attach: [129, 54], options: [189, 49.8] } },
+	{ width: 360, size: 'system130', mic: true, row: { picker: [12.5, 110.5], attach: [129, 54], mic: [189, 70.4], options: [302, 0] } },
+	{ width: 360, size: 'largest', mic: false, row: { picker: [14.4, 140], attach: [160.4, 62], options: [228.4, 20.5] } },
+	{ width: 360, size: 'largest', mic: true, row: { picker: [14.4, 140], attach: [160.4, 62], mic: [228.4, 20.5], options: [357.4, 0] } },
 	{ width: 390, size: 'usual', mic: false, row: { picker: [9.6, 95.2], attach: [112.8, 42], options: [162.8, 38.8] } },
 	{ width: 390, size: 'usual', mic: true, row: { picker: [9.6, 95.2], attach: [112.8, 42], mic: [162.8, 83], options: [253.8, 38.8] } },
-	{ width: 390, size: 'system130', mic: false, row: { picker: [12.5, 110.5], attach: [133.4, 54], options: [197.8, 49.8] } },
-	{ width: 390, size: 'system130', mic: true, row: { picker: [12.5, 110.5], attach: [133.4, 54], mic: [197.8, 107], options: [315.1, 20.7] } },
-	{ width: 390, size: 'largest', mic: false, row: { picker: [14.4, 140], attach: [166.4, 62], options: [240.4, 57.2] } },
-	{ width: 390, size: 'largest', mic: true, row: { picker: [14.4, 140], attach: [166.4, 62], mic: [240.4, 86.5], options: [375.4, 0] } }
+	{ width: 390, size: 'system130', mic: false, row: { picker: [12.5, 110.5], attach: [129, 54], options: [189, 49.8] } },
+	{ width: 390, size: 'system130', mic: true, row: { picker: [12.5, 110.5], attach: [129, 54], mic: [189, 100.4], options: [302, 0] } },
+	{ width: 390, size: 'largest', mic: false, row: { picker: [14.4, 140], attach: [160.4, 62], options: [228.4, 50.5] } },
+	{ width: 390, size: 'largest', mic: true, row: { picker: [14.4, 140], attach: [160.4, 62], mic: [228.4, 50.5], options: [357.4, 0] } }
 ];
 /** Each control's left edge and how much of it shows. */
 const row = () =>
@@ -2122,25 +2107,16 @@ for (const [size, scripts] of SIZES) {
 	}, TEST_MS);
 }
 
-test('a drag that starts on the switch never presses it, off or on: a flick left shows the keys, anything less nothing', async () => {
+test('a drag that starts on the switch never presses it, off or on, and brings no keys', async () => {
 	await visit();
-	const at = (pane: string) => `(() => { const dock = document.querySelector('.dock').getBoundingClientRect(); return Math.abs(document.querySelector('${pane}').getBoundingClientRect().left - dock.left) < 2 && document.querySelector('.track').getAnimations().length === 0; })()`;
 	for (const on of [false, true]) {
 		if (on) await turnOn();
-		for (const [dx, ms] of [[-20, 600], [120, 300]]) {
+		for (const [dx, ms] of [[-20, 600], [120, 300], [-26, 40]]) {
 			await tab.swipeOn('.direct-switch', dx, { ms });
 			await sleep(300);
-			await tab.until(at('.bar-pane'), 'the command line still');
 			expect(await isOn()).toBe(on);
+			expect(await tab.eval(`!!document.querySelector('.dock .keys-pane')`)).toBe(false);
 		}
-		// It lies at the left edge: a finger has only this far to go.
-		await tab.swipeOn('.direct-switch', -26, { ms: 40 });
-		await tab.until(at('.keys-pane'), 'the keys');
-		expect(await isOn()).toBe(on);
-		if (on) expect(await focused()).toBe(false);
-		await tab.swipeOn('.keys-pane', 250);
-		await tab.until(at('.bar-pane'), 'the command line again');
-		expect(await isOn()).toBe(on);
 	}
 	await expectCalls([]);
 }, TEST_MS);
@@ -2313,17 +2289,18 @@ const keptOf = (ids: string[]) => `if (!sessionStorage.getItem('test-written')) 
 	sessionStorage.setItem('lat-board:direct-unsent', JSON.stringify({ at: Date.now(), kept: Object.fromEntries(${JSON.stringify(ids)}.map((id) => [id, { text: 'text of ' + id, keys: [] }])) }));
 }`;
 const CLOSE = `document.querySelector('.toasts .toast button')`;
-const KEYS_IN = `Math.abs(document.querySelector('.dock .keys-pane').getBoundingClientRect().left) < 2 && document.querySelector('.track').getAnimations().length === 0`;
-const LINE_IN = `Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2 && document.querySelector('.track').getAnimations().length === 0`;
+const KEYS_IN = `!!document.querySelector('.dock .keys-pane')`;
+const LINE_IN = `!document.querySelector('.dock .keys-pane')`;
 const keyOf = (label: string) => `[...document.querySelectorAll('.dock .keys-pane button.key')].find((key) => key.innerText.trim() === ${JSON.stringify(label)})`;
 /** A failure notice, with nothing typed, the command line showing and keys that can be sent again. */
 async function failNotice() {
-	await tab.swipeOn('.dock .message-box textarea', -200);
-	await tab.until(KEYS_IN, 'the key panel');
+	await showKeys();
 	await panelKey('Esc');
 	await tab.until(`!!${CLOSE}`, 'the notice');
-	await tab.swipeOn('.dock .keys-pane', 250);
-	await tab.until(LINE_IN, 'the command line');
+	// However long, the notice ends above the line while the keys show under it: the 按鍵 button stays free (#820).
+	await drawn();
+	expect(await tab.eval(`(() => { const button = document.querySelector('.dock .keys-toggle'), r = button.getBoundingClientRect(); return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })()`)).toBe(true);
+	await hideKeys();
 	await tab.until(`!document.querySelector('.direct-switch').disabled`, 'keys that can be sent');
 }
 /** A tap with a finger on the middle of what `find` gives: a script's own click has no `detail`. */
@@ -2439,7 +2416,7 @@ for (const [size, scale, floor] of [['100 %, smallest 24px', 100, 24], ['130 %, 
 			const seen = await tab.eval<{ room: number; cap: number; end: number; slides: boolean; covered: string[]; close: boolean[] }>(`(async () => {
 				const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
 				const list = document.querySelector('.toasts'), bottom = document.querySelector('.dock').getBoundingClientRect().bottom;
-				const parts = [...document.querySelectorAll('.cmd .send, .cmd .direct-switch, .cmd .controls button, .cmd .hide')].filter((part) => part.getClientRects().length && getComputedStyle(part).visibility !== 'hidden');
+				const parts = [...document.querySelectorAll('.cmd .send, .cmd .direct-switch, .cmd .controls button, .cmd .keys-toggle, .cmd .hide')].filter((part) => part.getClientRects().length && getComputedStyle(part).visibility !== 'hidden');
 				const row = Math.min(...parts.filter((part) => part.matches('.send, .direct-switch')).map((part) => part.getBoundingClientRect().top));
 				const end = list.getBoundingClientRect().bottom;
 				const close = [];
@@ -2536,7 +2513,7 @@ for (const mode of ['on', 'paused'] as const) {
 	}, TEST_MS);
 }
 
-test('a word in the box stays when a key is held back just after a notice closed, or by a swipe; it goes before the key that then acts (#792)', async () => {
+test('a word in the box stays when a key is held back just after a notice closed, or by going back to the line; it goes before the key that then acts (#792)', async () => {
 	await visit({ scripts: [FAIL_FIRST] });
 	await failNotice();
 	await turnOn();
@@ -2552,9 +2529,8 @@ test('a word in the box stays when a key is held back just after a notice closed
 	await sleep(900);
 	expect(herdrCalls().slice(before)).toEqual([]);
 	expect(await value()).toBe('y');
-	// A swipe from a key back to the box is no press either.
-	await tab.swipeOn('.dock .keys-pane button.up', 200, { ms: 100 });
-	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left > 100`, 'the box again');
+	// Going back to the line by the 按鍵 button sends nothing either.
+	await hideKeys();
 	await sleep(300);
 	expect(herdrCalls().slice(before)).toEqual([]);
 	expect(await value()).toBe('y');
@@ -2566,13 +2542,12 @@ test('a word in the box stays when a key is held back just after a notice closed
 	expect(herdrCalls().slice(before)).toEqual([text('y'), pressed('esc')]);
 }, TEST_MS);
 
-test('nothing is held back by a notice closed with the keyboard, nor with 直打 off; a swipe from a key works at once', async () => {
+test('nothing is held back by a notice closed with the keyboard, nor with 直打 off; the 按鍵 button works at once', async () => {
 	await visit({ scripts: [FAIL_FIRST] });
 	await failNotice();
 	await turnOn();
 	await showKeys();
 	await tab.until(KEYS_IN, 'the key panel');
-	// A tap at once after the swipe only stops the swipe's motion, and the browser makes no click of it.
 	await sleep(300);
 	let before = herdrCalls().length;
 	// A key keeps the focus by stopping the browser's own press, so its click has the `detail` of the page's
@@ -2589,8 +2564,7 @@ test('nothing is held back by a notice closed with the keyboard, nor with 直打
 
 	await visit({ scripts: [FAIL_FIRST] });
 	await failNotice();
-	await tab.swipeOn('.dock .message-box textarea', -200);
-	await tab.until(KEYS_IN, 'the key panel');
+	await showKeys();
 	await sleep(300);
 	before = herdrCalls().length;
 	await timeClicks();
@@ -2609,7 +2583,7 @@ test('nothing is held back by a notice closed with the keyboard, nor with 直打
 	await sleep(300);
 	before = herdrCalls().length;
 	await tapOn(CLOSE);
-	await tab.swipeOn('.dock .keys-pane button.up', 200, { ms: 100 });
+	await tapOn(`document.querySelector('.dock .keys-toggle')`);
 	await tab.until(LINE_IN, 'the command line');
 	expect(herdrCalls().slice(before)).toEqual([]);
 }, TEST_MS);
