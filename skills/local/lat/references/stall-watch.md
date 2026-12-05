@@ -103,7 +103,7 @@ uv run --no-project python "$lat_dir/scripts/lat-watch.py" wait --workspace "$wo
 
 - `--agent` 填完整 HCOM 名稱（含 tag）。`wait` 使用監控同一個 `hcom list --json` 清單：完整名稱原樣保留，短名解析為唯一以 `-<短名>` 結尾的完整名稱，等待紀錄以完整名稱儲存；撞名或查無名稱時以非零結束碼拒絕，stderr 說明原因，不寫入也不改動原聲明。清單讀取失敗時在 stderr 警告並沿用輸入。
 - `--workspace` 必須是主控 activate 時的工作區；執行 Agent 在自己的 worktree 工作時也填主控的路徑，否則監控讀不到聲明。
-- `--for` 填一個對象：先比對 `hcom list` 清單，是完整名稱或可唯一解析的短名就當 Agent 名稱（即使決策目錄有檔名以它開頭的紀錄）；不是 Agent 才當決策 ID，須與主控 activate 時 `--decisions` 目錄裡某個檔名（去掉 `.md`）完全相同，不比對開頭。每個 Agent 只保留最後一筆聲明。
+- `--for` 填一個對象：先比對 `hcom list` 清單，是完整名稱或可唯一解析的短名就當 Agent 名稱（即使決策目錄有檔名以它開頭的紀錄）；不是 Agent 才當決策 ID，須與主控 activate 時 `--decisions` 目錄裡某個檔名（去掉 `.md`）完全相同，不比對開頭。每個 Agent 只保留最後一筆聲明；自己有還沒響的鬧鐘時 `wait` 會拒絕，見 [鬧鐘](#鬧鐘等時間檔案或程序)。
 - 同時等多個對象時，用逗號分開（如 `--for D62,impl-sofe`）：全部回覆才失效，只回一位時聲明仍有效，`NO REPLY:` 不被攔下。每個對象都照本節規則解析與檢查，任一個不合格就整筆拒絕。主控加 `--for-pending` 另等 `- session:` 是自己的 pending 待決，加 `--for-my-agents` 另等自己任務卡目錄（不含 `done/`）裡未 `merged` 的 HCOM Agent（不含 `native agent：是`）；兩者可與 `--for` 併用，也可省略 `--for`，合起來沒有任何對象時拒絕。主控每回合用 `--for-pending --for-my-agents` 即可，不必手列名單。
 - `wait` 依工作區內 active 主控 session 紀錄，找出負責監控 `--agent` 的主控：主控本人，或其任務卡目錄（不含 `done/`）裡未 `merged` 且列名的 Agent。只查各自的決策目錄，不跨主控合併；找不到負責的主控時照常接受。若任一負責主控的該決策 ID 紀錄已非 `pending`，指令以非零結束碼拒絕，stderr 列出紀錄及狀態，不寫入也不改動原聲明。有任一待決紀錄或讀不出狀態時照常接受。要等使用者回覆或手動操作，先把它記成待決紀錄，再等那個 ID。
 - 聲明在下列情況失效：等待其他執行 Agent 的期限到期（附屬 Agent 等自己的主控除外），或下列條件成立：任何人（含等待對象）傳來 intent 不是 `inform`／`ack` 的訊息（`request` 或沒有 intent）、等待的決策不再是 `pending`、等待的 Agent 成功把非 `inform`／`ack` 的訊息傳給自己。任何人傳來的 `inform`、`ack`（含等待對象的）都不使聲明失效，停住監控也不因此催促重新聲明，留到下一回合再讀。監控以雙方在 `hcom list --json` 的確切 session 歸屬核對傳送成功；該 Agent 傳給其他人、可能撞名的短名或僅嘗試傳送都不算回報。失效後若仍在等，處理完新訊息再重新聲明。
@@ -133,7 +133,7 @@ uv run --no-project python "$lat_dir/scripts/lat-watch.py" alarm --workspace "$w
 
 `--workspace` 填主控路徑，`--agent` 可用唯一短名，與 `wait` 的解析相同。工作區必須有 active 主控監控這位 Agent（主控本人或未 merged 的任務卡 Agent），且該主控的監控程序正在執行、狀態有 `feature_versions.alarm=1`；否則指令以非零結束碼拒絕，說明請主控依下一節重啟監控。安裝新程式本身不會換掉舊監控。
 
-鬧鐘以 `kind=alarm` 存入等待聲明；每位 Agent 一次只有一份聲明，新 `wait` 或 `alarm` 取代舊聲明，取代還沒響的鬧鐘時 stderr 會印出它的原因與預定時間。有效期間視為正常等待，收到其他訊息仍保留。要同時等兩件事：多個 Agent 或決策用逗號列在同一個 `--for`；等 Agent 又要定時醒，用 `wait --minutes`；等時間、檔案或程序又在等 Agent 回覆，只登記鬧鐘，對方訊息照樣會送達叫醒你。計時保存 `due_at`；檔案與程序保存 `timeout_at`，第一次觀察到條件成立時保存 `due_at`，若未成立而逾時則以原 `timeout_at` 作為 `due_at`。條件已成立後不再重算時間或結果。
+鬧鐘以 `kind=alarm` 存入等待聲明；每位 Agent 一次只有一份聲明。自己有還沒響的鬧鐘時，`wait` 以非零結束碼拒絕、不改聲明，stderr 印出鬧鐘的原因與到期時間（檔案與程序是 `times out`）；鬧鐘本身就算有效的等待聲明，保留它直接結束回合即可。確定不要那個鬧鐘，才在同一個 `wait` 指令加 `--drop-alarm` 取代。新 `alarm` 照舊取代舊聲明。兩種取代還沒響的鬧鐘時，stderr 都會印出它的原因與預定時間。沒有鬧鐘或鬧鐘已響過時，`wait` 照常取代舊聲明。有效期間視為正常等待，收到其他訊息仍保留。要同時等兩件事：多個 Agent 或決策用逗號列在同一個 `--for`；等 Agent 又要定時醒，用 `wait --minutes`；等時間、檔案或程序又在等 Agent 回覆，只登記鬧鐘，對方訊息照樣會送達叫醒你。計時保存 `due_at`；檔案與程序保存 `timeout_at`，第一次觀察到條件成立時保存 `due_at`，若未成立而逾時則以原 `timeout_at` 作為 `due_at`。條件已成立後不再重算時間或結果。
 
 監控每分鐘檢查，該響後在空輸入框輸入 `[lat-watch] ` 開頭的英文，包含 `alarm`、`condition met` 或 `timed out` 與登記原因。視窗忙碌或輸入失敗時下輪再試，成功才標為已響。
 
