@@ -798,6 +798,17 @@ class LedgerCardTests(LedgerCase):
         self.assertEqual(marks[1], marks[0], 'a later row of the ticket carries the mark')
         self.assertIn('小改動', self.run_ledger('show', '--rows'))
 
+    def test_tiny_card_on_a_ticket_with_a_full_impl_row_leaves_no_card_and_no_row(self):
+        self.run_ledger('add', '--ticket', '#123', '--stage', 'impl', '--evidence', 'commit')
+        before = self.ledger.read_bytes()
+        result = self.run_script(*self.card_args(
+            '--ledger', str(self.ledger), '--ticket', '#123', '--stage', 'impl',
+            '--evidence', 'commit', '--tiny', '--no-feature', '--no-format-change'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('already has a full implementation', result.stderr)
+        self.assertEqual(list(self.tasks.iterdir()), [])
+        self.assertEqual(self.ledger.read_bytes(), before)
+
     def test_tiny_card_refusals_leave_no_card_and_no_row(self):
         for extra, words in ((('--ticket', '#123, #124', '--tiny', '--no-feature',
                                '--no-format-change'), 'exactly one numbered ticket'),
