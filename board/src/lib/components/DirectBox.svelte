@@ -28,7 +28,10 @@
 
 	function handle(event: Event) {
 		const { inputType, data, isComposing } = event as InputEvent;
-		directTyping.handle({ type: event.type as BoxEvent['type'], value: box.value, inputType, data, isComposing, interrupted: event.type === 'compositionend' && interrupted() });
+		const ended = event.type === 'compositionend';
+		// Ended by the 按鍵 button taking the focus, a word is as chosen (`leaveForKeys`).
+		const chosen = ended && directTyping.chosenForKeys(data);
+		directTyping.handle({ type: event.type as BoxEvent['type'], value: box.value, inputType, data, isComposing, interrupted: ended && !chosen && interrupted() });
 	}
 	onMount(() => {
 		directTyping.attach(box);

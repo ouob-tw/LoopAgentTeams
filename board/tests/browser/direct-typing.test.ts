@@ -9,6 +9,7 @@ import { jsonLines, sleep, startFixture, type Fixture } from '../harness.ts';
 import { addOwned } from '../../src/lib/server/devices.ts';
 import { standIns } from '../stand-ins.ts';
 import { launchChrome, TEST_MS, type Browser, type Tab } from '../browser.ts';
+import { keyboardModel } from '../keyboard-model.ts';
 
 const SHOTS = process.env.DIRECT_TYPING_SHOTS;
 const IDS = ['s-plain', 's-other'];
@@ -2097,7 +2098,15 @@ for (const [size, scripts] of SIZES) {
 		await visit({ width: 820, height: 1180, scripts });
 		const places = () => tab.eval<Record<string, number[]>>(`Object.fromEntries(['.attach-slot', '.pill-slot', '.options', '.direct-switch'].map((selector) => { const r = document.querySelector('.cmd ' + selector).getBoundingClientRect(); return [selector, [Math.round(r.left), Math.round(r.right), Math.round(r.top - document.querySelector('.cmd .attach-slot').getBoundingClientRect().top)]]; }))`);
 		const off = await places();
-		expect(await tab.eval(`document.querySelector('.direct-switch').innerText.trim()`)).toBe('直打：關');
+		// An icon alone at the left of the box, 44px square, its name and state read out (#820).
+		const at = await tab.eval<{ text: string; name: string | null; checked: string | null; width: number; height: number; gap: number }>(`(() => {
+			const button = document.querySelector('.direct-switch'), r = button.getBoundingClientRect(), box = document.querySelector('.cmd .box').getBoundingClientRect();
+			return { text: button.innerText.trim(), name: button.getAttribute('aria-label'), checked: button.getAttribute('aria-checked'), width: r.width, height: r.height, gap: Math.round(box.left - r.right) };
+		})()`);
+		expect(at).toMatchObject({ text: '', checked: 'false', width: 44, height: 44 });
+		expect(at.name).toContain('直打');
+		expect(at.gap).toBeGreaterThanOrEqual(0);
+		expect(at.gap).toBeLessThanOrEqual(10);
 		await turnOn();
 		await drawn();
 		expect(await places()).toEqual(off);
@@ -2946,3 +2955,54 @@ test('360 wide, the largest text: how many characters the box shows beside each 
 	const least: Record<string, number> = { 'idle, send': 7.9, 'idle, wake': 6.6, 'working, send': 5.5, 'working, wake': 4.2 };
 	expect(Object.keys(found).filter((name) => found[name] < least[name])).toEqual([]);
 }, TEST_MS);
+
+for (const way of ['the 按鍵 button', 'a tap in the box'] as const) {
+	test(`直打 on, back from the key panel by ${way}: what is typed goes straight into the pane again, Chinese and English, and the box is left empty (#820)`, async () => {
+		await visit({ scripts: [keyboardModel(300)] });
+		await turnOn();
+		await tab.until(`window.keyboardShown() === 300`, 'the keyboard up');
+		// Gboard composes an English word until a space: the 按鍵 button ends that, and the word was chosen,
+		// so it goes at once.
+		await compose('ls');
+		await showKeys();
+		await tab.until(`window.keyboardShown() === 0`, 'the keyboard down');
+		expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
+		expect(await value()).toBe('');
+		await panelKey('Esc');
+		await sleep(300);
+		expect(herdrCalls()).toEqual([text('ls'), pressed('esc')]);
+		if (way === 'the 按鍵 button') await hideKeys();
+		else {
+			await tap('.dock .direct-box');
+			await tab.until(`!document.querySelector('.dock .keys-pane')`, 'the command line');
+		}
+		await tab.until(`document.activeElement === document.querySelector('.direct-box') && window.keyboardShown() === 300`, 'its box typed in again');
+		await compose('ㄋㄧˇ');
+		await insert('你');
+		await insert('1');
+		await insert('2');
+		await insert('3');
+		await insert(' ');
+		await compose('ㄏㄠˇ');
+		await insert('好');
+		await settled();
+		expect(await value()).toBe('');
+		expect(await draft()).toBe('');
+		const typed = herdrCalls().slice(2).filter((call) => call[1] === 'send-text').map((call) => call[3]).join('');
+		expect(typed).toBe('你123 好');
+		expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
+	}, TEST_MS);
+}
+
+for (const composing of ['ㄋㄧˇ', '你ㄏㄠˇ', '你好']) {
+	test(`直打 on, ${JSON.stringify(composing)} still being chosen in the box when 按鍵 is pressed: it is not typed, as any composition the user did not choose (#820)`, async () => {
+		await visit({ scripts: [keyboardModel(300)] });
+		await turnOn();
+		await tab.until(`window.keyboardShown() === 300`, 'the keyboard up');
+		await compose(composing);
+		await showKeys();
+		await paused();
+		expect(await value()).toBe(composing);
+		await expectCalls([]);
+	}, TEST_MS);
+}

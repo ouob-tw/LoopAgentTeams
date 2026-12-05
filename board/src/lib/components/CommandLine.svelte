@@ -458,7 +458,7 @@
 	<div class="field">
 		<div class="tray-slot"><AttachmentTray owner={attachOwner} /></div>
 		<div class="field-row">
-			{#if narrow.current}<DirectSwitch />{:else}{@render attachAndVoice()}{/if}
+			{#if narrow.current}<DirectSwitch />{:else}{@render attachAndVoice()}<DirectSwitch />{/if}
 			<div class="box" style:--send-w="{sendWidth}px">
 				{#if directTyping.on}<DirectBox />{/if}
 				<MessageBox
@@ -516,9 +516,9 @@
 		</div>
 		{@render keysToggle()}
 	{:else}
-		<!-- On a tablet next to the box, so where the row wraps, the box keeps its width. -->
+		<!-- On a tablet the 按鍵 button right after the box (the 直打 switch is at its left), so where the row
+		     wraps, the box keeps its width. -->
 		{@render keysToggle()}
-		<DirectSwitch />
 		{@render picker()}
 		{@render optionsButton()}
 	{/if}
