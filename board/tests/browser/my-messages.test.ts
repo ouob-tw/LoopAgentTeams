@@ -795,7 +795,7 @@ test.skipIf(!CHROME)('1280px: a pen without touch events toggles the list once a
 
 // #789: the browser gives a wide touch on the bar to a button or link beside it (radius 20, a few px into the area).
 // The bar is what is on top there, so the press is the bar's: it toggles the list once, and nothing else comes of it.
-// Tried are four radii, at the button's height and just below it, every px of the area's first 20 and every fourth
+// Tried are four radii, at the button's height and just below it, every px of the area's first 20 and every second
 // after that.
 /** From now on `window.__copied` counts copies (a stand-in clipboard) and `window.__probed` clicks on what `probe` puts beside the area. */
 const COUNT = `window.__copied = window.__probed = 0; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { window.__copied++; } } })`;
@@ -1004,6 +1004,7 @@ for (const replaced of [false, true]) {
 		await tab.eval(`${HIDE_COPY}; ${WATCH}; ${COUNT}`);
 		const bar = await barBox();
 		const { scrolled } = await tab.eval<{ scrolled: number[] }>(WATCHED);
+		// 2px in and beyond, the browser keeps this touch for the bar (30px wide).
 		for (const x of [0, 1]) {
 			await setOpen(false);
 			await probe('a', bar, 0);
