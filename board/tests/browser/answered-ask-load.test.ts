@@ -1,5 +1,5 @@
 // A controller's page while its conversation is read (#812): until the conversation's first page
-// comes, only the board asks still waiting for the user show above it; the answered ones wait for
+// comes, only the board asks with a button for the user show above it; the answered ones wait for
 // their place by time, so none shows at the top and then drops away. Every [data-ask] the page
 // draws is written down from the first moment, the conversation's stream held back until the
 // waiting card is checked. Skipped when the host has no Chrome.
@@ -16,10 +16,10 @@ const iso = (at: number) => new Date(at).toISOString();
 const write = (name: string, record: object) => writeFileSync(join(asksDir, name), JSON.stringify(record), { mode: 0o600 });
 
 /** A permission ask of the controller as the hook writes it. */
-function putAsk(id: string, created: number, outcome: string | null) {
+function putAsk(id: string, created: number, outcome: string | null, client = 'claude') {
 	write(`${id}.json`, {
 		id,
-		client: 'claude',
+		client,
 		session_id: 's-lead',
 		hcom_name: null,
 		herdr_pane: 'wA:p-s-lead',
@@ -85,6 +85,9 @@ beforeAll(async () => {
 	write('terminal-old.result.json', { kind: 'terminal', decision: 'allow', at: iso(start + 51_000) });
 	putAsk('filled-new', start + 2_900_000, 'filled');
 	write('filled-new.result.json', { kind: 'answer', decision: 'allow', at: iso(start + 2_901_000) });
+	// Codex allowed after its turn ended: answered, its run not seen yet (`allowed_waiting`).
+	putAsk('allowed-codex', start + 1_500_000, 'allowed', 'codex');
+	write('allowed-codex.result.json', { kind: 'answer', decision: 'allow', at: iso(start + 1_501_000) });
 	putAsk('waiting', Date.now(), null);
 	await fixture.refresh(cookie);
 }, 30_000);
@@ -106,7 +109,7 @@ test.skipIf(!CHROME)('while a controller\'s conversation is read, answered permi
 		expect(await tab.eval(`[...${card('waiting')}.querySelectorAll('button')].map((b) => b.innerText)`)).toEqual(['允許', '拒絕']);
 		await shot(tab, 'answered-ask-load-reading');
 		await tab.eval('window.release()');
-		await tab.until(`!!document.querySelector('.history ol') && !!${card('terminal-old')} && !!${card('filled-new')}`, 'the conversation with every card in place');
+		await tab.until(`!!document.querySelector('.history ol') && !!${card('terminal-old')} && !!${card('filled-new')} && !!${card('allowed-codex')}`, 'the conversation with every card in place');
 		await shot(tab, 'answered-ask-load-read');
 
 		const drawn = await tab.eval<{ id: string; state: string; buttons: string[]; read: boolean }[]>('window.drawn');
@@ -114,6 +117,7 @@ test.skipIf(!CHROME)('while a controller\'s conversation is read, answered permi
 		expect([...new Set(drawn.filter((seen) => !seen.read).map((seen) => seen.id))]).toEqual(['waiting']);
 		// No answered card ever took an answer.
 		expect(drawn.filter((seen) => seen.id !== 'waiting' && seen.buttons.length)).toEqual([]);
+		expect(await tab.eval(`${card('allowed-codex')}.dataset.state`)).toBe('allowed_waiting');
 		// Once read: the waiting card still answerable, on top as the newest.
 		expect(await tab.eval(`[...${card('waiting')}.querySelectorAll('button')].map((b) => b.innerText)`)).toEqual(['允許', '拒絕']);
 		expect(await tab.eval(`document.querySelector('.history ol [data-ask]')?.dataset.ask`)).toBe('waiting');

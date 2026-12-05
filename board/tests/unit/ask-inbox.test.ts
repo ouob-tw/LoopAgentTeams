@@ -2,7 +2,7 @@
 // the two orders, and the processed list that joins the ended ones with the archive.
 import { expect, test } from 'bun:test';
 import { askLeft, askNote, askRows, askTitle, mergeProcessed } from '../../src/lib/board/ask-inbox.ts';
-import { askAwaitsUser, BOARD_ASK_STATE_TEXT, type BoardAsk, type BoardAskState } from '../../src/lib/board/board-asks.ts';
+import { BOARD_ASK_STATE_TEXT, type BoardAsk, type BoardAskState } from '../../src/lib/board/board-asks.ts';
 import { groupEntriesByProject, sortEntries } from '../../src/lib/board/inbox.ts';
 import type { Agent, InboxReport } from '../../src/lib/board/types.ts';
 
@@ -92,9 +92,4 @@ test('a permission ask that ended is processed; one allowed and not yet seen run
 	const open: BoardAskState[] = ['sent', 'allowed_waiting', 'executed'];
 	const rows = askRows([...ended, ...open].map((state, index) => ask(`p${index}`, { kind: 'permission', tool: 'Bash', state, endedAt: ended.includes(state) ? at('09:30') : null })), AGENTS);
 	expect(rows.filter((row) => row.open).map((row) => row.ask.state)).toEqual(open);
-});
-
-test('before its conversation is read, a page shows the asks still wanting the user, not the answered or over ones (#812)', () => {
-	const awaiting = (Object.keys(BOARD_ASK_STATE_TEXT) as BoardAskState[]).filter(askAwaitsUser).sort();
-	expect(awaiting).toEqual(['allowed_waiting', 'answered', 'executed', 'relay_unknown', 'sent', 'timed_out', 'waiting']);
 });
