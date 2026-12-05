@@ -79,6 +79,8 @@ async function press(selector: string) {
 }
 /** Every button in the section at least 44px each way. */
 const TAPPABLE = `[...document.querySelectorAll('.resets button')].every((button) => { const r = button.getBoundingClientRect(); return r.width >= 44 && r.height >= 44; })`;
+/** Every piece of text in the section at least 16px (ui-baseline); the smallest found otherwise. */
+const SMALLEST = `Math.min(...[...document.querySelectorAll('.resets *')].filter((node) => [...node.childNodes].some((child) => child.nodeType === 3 && child.textContent.trim())).map((node) => parseFloat(getComputedStyle(node).fontSize)))`;
 /** The section starts below the Codex quota group, overlapping nothing of it. */
 const BELOW = `document.querySelector('.resets').getBoundingClientRect().top >= document.querySelector('.quota [data-client="codex"]').getBoundingClientRect().bottom`;
 
@@ -103,6 +105,7 @@ for (const [round, width] of [1280, 390].entries()) {
 		expect(three).not.toContain('SECRET');
 		expect(await tab.eval(BELOW)).toBe(true);
 		expect(await tab.eval(TAPPABLE)).toBe(true);
+		expect(await tab.eval<number>(SMALLEST)).toBeGreaterThanOrEqual(16);
 		expect(await tab.eval(FITS)).toBe(true);
 		await shot(tab, `resets-${width}-counts`, { box: '.resets' });
 
@@ -113,6 +116,7 @@ for (const [round, width] of [1280, 390].entries()) {
 		expect(confirm).toContain('5 小時 剩 36%・7 天 剩 9%');
 		expect(confirm).toContain(`Full reset (Weekly + 5 hr)（${taipei(SOON)}）`);
 		expect(await tab.eval(TAPPABLE)).toBe(true);
+		expect(await tab.eval<number>(SMALLEST)).toBeGreaterThanOrEqual(16);
 		expect(await tab.eval(FITS)).toBe(true);
 		await shot(tab, `resets-${width}-confirm`, { box: `${card(0)}` });
 		await press(`${card(0)} .confirm button:not(.primary)`);
@@ -134,6 +138,7 @@ for (const [round, width] of [1280, 390].entries()) {
 		expect(cpa.consumes().length).toBe(before + 1);
 		expect((cpa.consumes().at(-1)!.body as { credit_id: string }).credit_id).toBe('c-soon');
 		await tab.until(`document.querySelector('${card(0)} .count')?.innerText.replace(/\\s+/g, ' ') === '1 次'`, 'the new count');
+		expect(await tab.eval<number>(SMALLEST)).toBeGreaterThanOrEqual(16);
 		expect(await tab.eval(FITS)).toBe(true);
 		await shot(tab, `resets-${width}-result`, { box: `${card(0)}` });
 		// The same in the other theme: every text and frame still seen.

@@ -159,7 +159,7 @@
 	}
 	h2 {
 		margin: 0;
-		font-size: max(0.95rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 	}
 	.cards,
 	.credits {
@@ -202,7 +202,7 @@
 		flex: none;
 		white-space: nowrap;
 		font-variant-numeric: tabular-nums;
-		font-size: max(0.85rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 	}
 	.count b {
 		font-size: max(1.1rem, var(--min-font, 0px));
@@ -215,7 +215,7 @@
 		min-height: 44px;
 		min-width: 44px;
 		border-radius: var(--radius);
-		font-size: max(0.9rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 	}
 	.redeem {
 		flex: none;
@@ -226,7 +226,7 @@
 		justify-content: space-between;
 		gap: 0 0.6rem;
 		padding: 0.15rem 0;
-		font-size: max(0.8rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 	}
 	.title {
 		min-width: 0;
@@ -257,14 +257,14 @@
 	.warning {
 		margin: 0;
 		color: var(--warn);
-		font-size: max(0.85rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 	}
 	dl {
 		display: grid;
 		grid-template-columns: auto 1fr;
 		gap: 0.2rem 0.6rem;
 		margin: 0;
-		font-size: max(0.8rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 	}
 	dt {
 		color: var(--muted);
@@ -290,7 +290,7 @@
 	}
 	.none {
 		color: var(--muted);
-		font-size: max(0.8rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 	}
 	.none.unreadable {
 		color: var(--warn);
@@ -300,7 +300,7 @@
 		overflow-wrap: anywhere;
 	}
 	.result {
-		font-size: max(0.85rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 		overflow-wrap: anywhere;
 	}
 	.result.ok {
