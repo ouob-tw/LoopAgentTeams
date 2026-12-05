@@ -298,6 +298,50 @@ class SessionTests(unittest.TestCase):
                     self.record.unlink()
                     (self.root / 'reports' / f'{SESSION}.jsonl').unlink()
 
+    def test_no_reply_asking_the_user_to_act_is_held_once_for_a_decide(self):
+        self.activate()
+        self.declare_wait()
+        for summary in ('請核准密碼庫申請 #18', '#121 查明了，請把 Endpoint Servers 改回 2',
+                        '檢閱頁已完成，請看過後告訴我要先修哪些', '兩題仍在等你回覆',
+                        '現在請你核准密碼庫申請 #18', '下一步請把 Endpoint Servers 改回 2'):
+            with self.subTest(summary=summary):
+                message = f'Done\nNO REPLY: {summary}'
+                held = json.loads(self.stop_hook(message).stdout)
+                self.assertEqual(held['decision'], 'block')
+                for part in ('LAT 求助檢查未通過', 'question ask', 'DECIDE:'):
+                    self.assertIn(part, held['reason'])
+                retry = json.loads(self.stop_hook(message, stop_hook_active=True).stdout)
+                self.assertNotIn('decision', retry)
+                self.assertIn('LAT 求助檢查未通過', retry['systemMessage'])
+
+    def test_no_reply_progress_lines_are_not_held_for_a_decide(self):
+        self.activate()
+        self.declare_wait()
+        for message in ('NO REPLY: 等 Agent，尚無新增結果', 'NO REPLY: 規格審查中，審完會請你確認',
+                        'NO REPLY: 已請實作者併入 dev', 'NO REPLY: 目前沒有待你回答的題目',
+                        'NO REPLY: hapi 會告訴我怎麼處理',
+                        'NO REPLY: hapi 已告訴我原因，實作繼續',
+                        'NO REPLY: 不需要等你確認，Agent 正在驗收',
+                        '請把設定改回 2\nNO REPLY: 驗收中'):
+            with self.subTest(message=message):
+                self.assert_silent(self.stop_hook(message))
+
+    def test_no_reply_naming_an_own_pending_question_is_not_held_for_a_decide(self):
+        self.activate()
+        self.declare_wait()
+        record = self.decisions / 'D12.md'
+        message = 'NO REPLY: 等你回覆（D12 r1 仍待答）'
+        record.write_text(f'- status: pending\n- session: {SESSION}\n')
+        self.assert_silent(self.stop_hook(message))
+        for text in ('- status: answered\n', f'- status: pending\n- session: {OTHER}\n'):
+            with self.subTest(text=text):
+                record.write_text(text)
+                self.assertIn('LAT 求助檢查未通過',
+                              json.loads(self.stop_hook(message).stdout)['reason'])
+        record.write_text('- status: pending\n')
+        self.assertIn('LAT 求助檢查未通過',
+                      json.loads(self.stop_hook('NO REPLY: 等你回覆 D120').stdout)['reason'])
+
     def activate_named(self, name, *agents):
         self.set_hcom_agents(*agents)
         return self.cli('activate', '--workspace', self.work, '--progress', self.progress,
