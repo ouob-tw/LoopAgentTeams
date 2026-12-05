@@ -72,7 +72,7 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 | `LAT_BOARD_TRANSLATE_KEEP_DAYS` | 存下的譯文多久沒用到就清掉 | `30` |
 | `LAT_BOARD_CSWAP_COMMAND` | claude-swap 指令（JSON 字串陣列），「額度」分頁讀 Claude 帳號時在後面加上 `list --json --cached-only`（只讀 claude-swap 自己的檔案，不連網、不刷新登入）；看板不會執行其他 cswap 指令 | `["cswap"]` |
 | `LAT_BOARD_CSWAP_TIMEOUT_SECONDS` | 上一項多久沒結束就放棄 | `10` |
-| `LAT_BOARD_CPA_URL` | CPA（CLIProxyAPI）管理介面的位址，例如 `http://127.0.0.1:8317`；「額度」分頁的 Codex 帳號從這裡讀（v8 的 `credentials` 與 `requests/api-call`），額度已恢復卻還在冷卻的帳號也從這裡解除（`routing/cooldown/reset`，見「額度分頁：解除過期的冷卻」），翻譯與語音整理遇到 429 時也從這裡確認是不是額度用完（見「對話翻譯」）。沒設定時 Codex 那組寫「CPA 未設定」，遇到 429 不會改用 Haiku | 不設定 |
+| `LAT_BOARD_CPA_URL` | CPA（CLIProxyAPI）管理介面的位址，例如 `http://127.0.0.1:8317`；「額度」分頁的 Codex 帳號從這裡讀（v8 的 `credentials` 與 `requests/api-call`），額度已恢復卻還在冷卻的帳號也從這裡解除（`routing/cooldown/reset`，見「額度分頁：解除過期的冷卻」），Codex 重置次數也經這裡讀取與兌換（見「額度分頁：Codex 重置次數」），翻譯與語音整理遇到 429 時也從這裡確認是不是額度用完（見「對話翻譯」）。沒設定時 Codex 那組寫「CPA 未設定」，遇到 429 不會改用 Haiku | 不設定 |
 | `LAT_BOARD_CPA_MANAGEMENT_KEY_FILE` | 只放 CPA 管理金鑰一行的檔案，權限 600、放在 repo 之外；看板只把這把金鑰送給 CPA，不讀帳號憑證。CPA 跑在 Docker 等不算本機連線的環境時，要在 CPA 設定開啟遠端管理（`management.allow-remote`，舊版設定叫 `remote-management.allow-remote`），否則寫「CPA 未開放遠端管理」。金鑰被拒後不再重送同一把，改好檔案內容才再試（CPA 連續 5 次拒絕會封鎖來源約 30 分鐘） | 不設定 |
 | `LAT_BOARD_COOKIE_NAME` | 登入 cookie 的名稱；同一個主機名稱下要並存的第二個看板（例如示意看板）才需要改 | `lat_board_device` |
 | `LAT_BOARD_QUOTA_SECONDS` | 「額度」分頁的資料多久讀一次，所有瀏覽器共用 | `30` |
@@ -192,7 +192,7 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 
 ## 額度分頁：解除過期的冷卻
 
-使用方式見[使用說明](../docs/lat-board.md#額度分頁)。實作在 `src/lib/server/quota.ts`（`staleQuotaCooldowns` 與 `createCodexQuotaReader`），併在額度輪詢裡，沒開網頁也會執行（ouob-tw/LoopAgentTeams-work#796）。這是看板唯一會寫入 CPA 的動作。
+使用方式見[使用說明](../docs/lat-board.md#額度分頁)。實作在 `src/lib/server/quota.ts`（`staleQuotaCooldowns` 與 `createCodexQuotaReader`），併在額度輪詢裡，沒開網頁也會執行（ouob-tw/LoopAgentTeams-work#796）。這是看板唯一自動寫入 CPA 的動作；另一個寫入動作是使用者在頁面上按的重置兌換（見「額度分頁：Codex 重置次數」）。
 
 - **何時解除**：每個條件都要成立，任一項不符或看不懂就不動。
   - 這一輪剛向 ChatGPT 查到的用量（不用記住的舊結果）寫明可用：`rate_limit.allowed` 是 `true`、`limit_reached` 是 `false`，而且每個期間都低於 100%。
@@ -217,6 +217,16 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 - **測試**：`tests/server/quota-reset.test.ts` 以 `tests/fake-cpa.ts` 代替 CPA，涵蓋上面每條路徑（不需建置）；`tests/unit/quota-reset.test.ts` 測輪詢在解除成功後立刻重讀，以及 `bun test` 裡不採用 CPA 設定；`tests/server/quota-server.test.ts` 的最後一個測試在沒開網頁的情況下，從實際啟動的看板走完整個流程。
   - 假 CPA 的解除回應依原始碼寫成；為了不動到真的帳號，沒有向真的 CPA 送過解除請求，所以真的 CPA 會怎麼回應未經驗證。
   - 在 `bun test` 裡（`NODE_ENV=test`），`loadConfig` 不採用 CPA 設定，測試不會碰到真的 CPA；測試要用 CPA 時，自己傳入指向假 CPA 的設定。
+
+## 額度分頁：Codex 重置次數
+
+使用方式見[使用說明](../docs/lat-board.md#額度分頁)（ouob-tw/LoopAgentTeams-work#822）。實作在 `src/lib/server/quota.ts`（`parseResetCredits`、`createCodexQuotaReader` 的 `readResets` 與 `redeem`）、`src/routes/api/quota/redeem/+server.ts` 與 `src/lib/components/CodexResets.svelte`。
+
+- **讀取**：查用量的同一輪、同樣透過 CPA 的 `requests/api-call`，對每個帳號 `GET https://chatgpt.com/backend-api/wham/rate-limit-reset-credits`，所以頻率和用量一樣（每帳號最多每 5 分鐘一次）。回應依 openai/codex 的 `codex-rs/backend-client/src/client/rate_limit_resets.rs` 與 `types.rs`，並對真實回應核對過：`{available_count, credits:[{id, reset_type, status, granted_at, expires_at, title, ...}]}`，時間是帶微秒的 RFC 3339。只列 `status` 是 `available` 的，依 `expires_at` 由早到晚。頁面只拿到次數、名稱與到期時間；重置的 ID 留在伺服器記憶體。帳號在頁面上以 `auth_index` 的雜湊（`resetKey`）指稱，不送 `auth_index` 本身。
+- **兌換**：`POST /api/quota/redeem`，內容 `{"resetKey", "creditKey"}`（`creditKey` 是確認畫面上那一次的 ID 雜湊）；登入檢查由 `hooks.server.ts` 統一處理（未登入就被擋）。伺服器取上一次讀到、最快到期那一次；它不是 `creditKey` 那一次（例如別台裝置剛兌換掉、伺服器已重讀）就回 `changed`、不送出。經 api-call 送 `POST .../rate-limit-reset-credits/consume`，`data` 是 `{"redeem_request_id": <新 UUID>, "credit_id": <ID>}`。ChatGPT 回 `code` 是 `reset`、`nothing_to_reset`、`no_credit`、`already_redeemed` 之一、而且 `windows_reset` 是非負整數才照回；其他狀況回 `failed` 加固定原因。看板自己的結果另有 `busy`（同帳號兌換進行中，不送出）、`gone`（帳號不在上一次讀取裡）與 `changed`。用掉或上游說沒有的那一次，在重讀前不再提供。不論結果，只要送出過，就把該帳號標成下一輪要重讀，並立刻觸發一輪讀取；兌換期間正在路上的那輪讀取，結果照用但不算數，下一輪仍會重讀。
+- **紀錄**：每次兌換（含 `busy`、`gone`、`changed` 這些沒送出的）寫一行 `board.quota` 的 `codex_reset_redeem`，除了紀錄本身的時間等固定欄位，只有 `result`。
+- **已知限制**：登入在請求進來時檢查一次；裝置在兌換送出前的幾秒內被登出或撤銷，這次兌換仍會送出。CPA 拒絕次數查詢本身（401、403）時，和查用量被拒一樣整組改顯示原因。
+- **測試**：`tests/unit/quota-resets.test.ts`（解析、頻率、失敗字樣、兌換的請求內容、四種結果、同帳號只送一次、確認的那一次已變、兌換時正在路上的讀取、紀錄）、`tests/server/quota-redeem-server.test.ts`（建置後的看板：未登入被擋、兌換後立刻重讀、頁面與紀錄沒有秘密）、`tests/browser/quota-resets-page.test.ts`（1280 與 390 寬的畫面、確認與取消、連按只送一次）。全部用 `tests/fake-cpa.ts`；從沒對真的 CPA 送過兌換，真的兌換回應未經驗證。
 
 ## 對話紀錄
 

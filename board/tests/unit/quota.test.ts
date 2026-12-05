@@ -19,7 +19,8 @@ import {
 	waiting,
 	type QuotaAccount,
 	type QuotaGroup,
-	type QuotaSnapshot
+	type QuotaSnapshot,
+	type ResetCredits
 } from '../../src/lib/board/quota.ts';
 import { codexQuotaSpent, CODEX_USAGE_INTERVAL_MS, CPA_REASONS, cpaState, createCodexQuotaReader, createQuotaPoller, parseClaudeList } from '../../src/lib/server/quota.ts';
 import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, limitedAccount, spentAccount, startFakeCpa, usageBody, type FakeCpa, type FakeCpaAccount } from '../fake-cpa.ts';
@@ -52,6 +53,8 @@ function reader(fake: { url: string }, file = keyFile()) {
 	return { clock, read: createCodexQuotaReader({ url: fake.url, keyFile: file }, { now: () => clock.now }) };
 }
 const seconds = (time: number) => Math.floor(time / 1000) * 1000;
+/** What an account with no reset credits left shows, read at NOW. */
+const NO_RESETS: ResetCredits = { ok: true, count: 0, credits: [] };
 const plus = usageBody('plus', { used: 12, seconds: 18_000, resetAt: NOW + 4 * 60 * MIN }, { used: 18, seconds: 604_800, resetAt: NOW + 6 * DAY });
 const proLite = usageBody('prolite', { used: 76, seconds: 604_800, resetAt: NOW + DAY });
 const ready = (authIndex: string, email: string, body: unknown = plus, plan = 'plus'): FakeCpaAccount => ({
@@ -81,7 +84,9 @@ test('codex accounts come from CPA: email, plan, state, 5 小時 and 7 天 used 
 					{ label: '7 天', used: 18, resetsAt: seconds(NOW + 6 * DAY) }
 				],
 				observedAt: NOW,
-				state: { kind: 'ready' }
+				state: { kind: 'ready' },
+				resets: NO_RESETS,
+				resetKey: expect.stringMatching(/^[0-9a-f]{16}$/)
 			},
 			{
 				email: 'lite@example.com',
@@ -90,7 +95,9 @@ test('codex accounts come from CPA: email, plan, state, 5 小時 and 7 天 used 
 				// A plan with one window: its 7 days alone.
 				windows: [{ label: '7 天', used: 76, resetsAt: seconds(NOW + DAY) }],
 				observedAt: NOW,
-				state: { kind: 'ready' }
+				state: { kind: 'ready' },
+				resets: NO_RESETS,
+				resetKey: expect.stringMatching(/^[0-9a-f]{16}$/)
 			}
 		]
 	});
@@ -99,9 +106,11 @@ test('codex accounts come from CPA: email, plan, state, 5 小時 and 7 天 used 
 	// Only the management key went out; each usage ask left the account's token to CPA.
 	expect(fake.calls.every((call) => call.authorization === `Bearer ${FAKE_CPA_KEY}`)).toBe(true);
 	const asks = fake.calls.filter((call) => call.authIndex);
-	expect(asks.map((call) => [call.authIndex, call.url, call.header?.Authorization])).toEqual([
-		['a1', 'https://chatgpt.com/backend-api/wham/usage', 'Bearer $TOKEN$'],
-		['b2', 'https://chatgpt.com/backend-api/wham/usage', 'Bearer $TOKEN$']
+	expect(asks.map((call) => [call.authIndex, call.method, call.url, call.header?.Authorization])).toEqual([
+		['a1', 'GET', 'https://chatgpt.com/backend-api/wham/usage', 'Bearer $TOKEN$'],
+		['a1', 'GET', 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits', 'Bearer $TOKEN$'],
+		['b2', 'GET', 'https://chatgpt.com/backend-api/wham/usage', 'Bearer $TOKEN$'],
+		['b2', 'GET', 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits', 'Bearer $TOKEN$']
 	]);
 });
 
@@ -188,7 +197,9 @@ test('one account unreadable: the other as ever; it keeps its last numbers and t
 		plan: { label: 'Plus', source: 'live', observedAt: clock.now },
 		windows: [{ label: '5 小時', used: 50, resetsAt: seconds(NOW + DAY) }],
 		observedAt: clock.now,
-		state: { kind: 'ready' }
+		state: { kind: 'ready' },
+		resets: NO_RESETS,
+		resetKey: expect.any(String)
 	});
 });
 
@@ -242,8 +253,8 @@ test('a refused key is not sent again until the key file changes: five refusals 
 	writeFileSync(file, `${FAKE_CPA_KEY}\n`);
 	const fixed = await read();
 	expect(fixed.ok && fixed.accounts.length).toBe(1);
-	// The list and the one usage ask.
-	expect(fake.calls.length).toBe(3);
+	// The list, the one usage ask and the one reset-credit ask.
+	expect(fake.calls.length).toBe(4);
 });
 
 test('a plan the board does not know is not shown: CPA\'s or ChatGPT\'s text never becomes the label', async () => {

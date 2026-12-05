@@ -1,4 +1,7 @@
 {"map": [
-  {"paths": ["board/tests/fake-cpa.ts"], "tests": ["board/tests/unit/quota.test.ts", "board/tests/server/quota-reset.test.ts", "board/tests/server/quota-server.test.ts", "board/tests/browser/quota-page.test.ts", "board/tests/unit/demo-board.test.ts", "board/tests/server/demo-board.test.ts"]},
-  {"paths": ["board/src/lib/server/config.ts"], "tests": ["board/tests/unit/quota-reset.test.ts"]}
+  {"paths": ["board/tests/fake-cpa.ts"], "tests": ["board/tests/unit/quota.test.ts", "board/tests/server/quota-reset.test.ts", "board/tests/server/quota-server.test.ts", "board/tests/browser/quota-page.test.ts", "board/tests/unit/demo-board.test.ts", "board/tests/server/demo-board.test.ts", "board/tests/unit/quota-resets.test.ts", "board/tests/server/quota-redeem-server.test.ts", "board/tests/browser/quota-resets-page.test.ts"]},
+  {"paths": ["board/src/lib/server/config.ts"], "tests": ["board/tests/unit/quota-reset.test.ts"]},
+  {"paths": ["board/src/lib/server/quota.ts", "board/src/lib/board/quota.ts"], "tests": ["board/tests/unit/quota-resets.test.ts", "board/tests/server/quota-redeem-server.test.ts", "board/tests/browser/quota-resets-page.test.ts"]},
+  {"paths": ["board/src/lib/components/CodexResets.svelte", "board/src/lib/components/QuotaList.svelte"], "tests": ["board/tests/browser/quota-resets-page.test.ts", "board/tests/browser/quota-page.test.ts"]},
+  {"paths": ["board/src/routes/api/quota/redeem/+server.ts"], "tests": ["board/tests/server/quota-redeem-server.test.ts", "board/tests/browser/quota-resets-page.test.ts", "board/tests/server/test-login.test.ts"]}
 ]}
