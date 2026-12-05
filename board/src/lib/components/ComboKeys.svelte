@@ -15,6 +15,7 @@
 			<button type="button" disabled={blocked !== null} title={blocked ?? undefined} onclick={() => screenView.press(combo.input)}>{combo.label}</button>
 		{/each}
 	</div>
+	<span class="label">Shift+Esc 也可以輸入 Esc</span>
 </div>
 
 <style>

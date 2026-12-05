@@ -157,6 +157,7 @@ test('computer: a click draws the top line and colours the tab, and keys go into
 	await key('B', { code: 'KeyB', vk: 66, text: 'B', modifiers: ['shift'] });
 	await key('Enter', { code: 'Enter', vk: 13, text: '\r' });
 	await key('Escape', { code: 'Escape', vk: 27 });
+	await key('Escape', { code: 'Escape', vk: 27, modifiers: ['shift'] });
 	await key('Tab', { code: 'Tab', vk: 9 });
 	await key('Tab', { code: 'Tab', vk: 9, modifiers: ['shift'] });
 	await key('Backspace', { code: 'Backspace', vk: 8 });
@@ -170,12 +171,13 @@ test('computer: a click draws the top line and colours the tab, and keys go into
 	await key('Delete', { code: 'Delete', vk: 46 });
 	await key('PageUp', { code: 'PageUp', vk: 33 });
 	await key('PageDown', { code: 'PageDown', vk: 34 });
-	await callsReach(18);
+	await callsReach(19);
 	expect(herdrCalls()).toEqual([
 		['pane', 'send-text', PANE, 'a'],
 		['pane', 'send-text', PANE, ' '],
 		['pane', 'send-text', PANE, 'B'],
 		['pane', 'send-keys', PANE, 'enter'],
+		['pane', 'send-keys', PANE, 'esc'],
 		['pane', 'send-keys', PANE, 'esc'],
 		['pane', 'send-keys', PANE, 'tab'],
 		['pane', 'send-keys', PANE, 'shift+tab'],
@@ -196,12 +198,14 @@ test('computer: a click draws the top line and colours the tab, and keys go into
 	const prevented = await tab.eval<[string, boolean][]>(`prevented`);
 	expect(prevented.filter(([, done]) => !done)).toEqual([]);
 	expect(prevented.map(([name]) => name)).toContain('Backspace');
+	// Shift+Esc went in as Esc: no notice for a key that cannot be sent.
+	expect(await tab.eval<boolean>(`!!document.querySelector('.dock')?.innerText.includes('這個鍵目前送不出')`)).toBe(false);
 
 	// A key with nothing to send: a short notice, nothing sent.
 	await key('F13', { code: 'F13', vk: 124 });
 	await tab.until(`document.querySelector('.dock')?.innerText.includes('這個鍵目前送不出')`, 'the notice');
 	await sleep(300);
-	expect(herdrCalls()).toHaveLength(18);
+	expect(herdrCalls()).toHaveLength(19);
 	await shot('desktop-direct-unsupported');
 
 	// A click elsewhere leaves; keys then go nowhere.
@@ -213,7 +217,7 @@ test('computer: a click draws the top line and colours the tab, and keys go into
 	expect(after.box).toEqual(before.box);
 	await key('z', { code: 'KeyZ', vk: 90, text: 'z' });
 	await sleep(300);
-	expect(herdrCalls()).toHaveLength(18);
+	expect(herdrCalls()).toHaveLength(19);
 	await shot('desktop-direct-after');
 
 	// The operation record names the keys, never the text.
@@ -221,6 +225,8 @@ test('computer: a click draws the top line and colours the tab, and keys go into
 	await tab.until(`document.querySelector('.detail [role=tabpanel]:not([hidden])')?.innerText.includes('Home')`, 'the record');
 	const record = await tab.eval<string>(`document.querySelector('.detail [role=tabpanel]:not([hidden])').innerText`);
 	expect(record).toContain('PageDown');
+	// Esc and Shift+Esc are both recorded as Esc.
+	expect(record).toContain('Esc ×2');
 	expect(record).not.toContain('[H');
 });
 
@@ -364,7 +370,12 @@ test('computer: the ⋯ menu has 組合鍵 that go to the pane on screen, also w
 	})()`);
 	expect(menu.labels).toEqual(['Esc', 'Ctrl+W', 'Ctrl+T', 'Ctrl+N']);
 	expect(menu.clear).toBe(true);
-	await shot('desktop-combo-menu');
+	expect(await tab.eval<string>(`document.querySelector('.popup [aria-label=組合鍵]').innerText`)).toContain('Shift+Esc 也可以輸入 Esc');
+	if (SHOTS)
+		for (const theme of ['dark', 'light']) {
+			await tab.eval(`document.documentElement.dataset.theme = '${theme}'`);
+			await shot(`desktop-combo-menu-${theme}`);
+		}
 	await tab.eval(`[...document.querySelectorAll('.popup [aria-label=組合鍵] button')].find((button) => button.innerText === 'Esc').click()`);
 	await tab.eval(`[...document.querySelectorAll('.popup [aria-label=組合鍵] button')].find((button) => button.innerText === 'Ctrl+W').click()`);
 	await tab.eval(`[...document.querySelectorAll('.popup [aria-label=組合鍵] button')].find((button) => button.innerText === 'Ctrl+N').click()`);

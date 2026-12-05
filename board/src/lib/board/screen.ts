@@ -117,6 +117,8 @@ export function pressInput(press: KeyPress): KeyInput | 'unsupported' | null {
 	const letter = /^Key([A-Z])$/.exec(code)?.[1].toLowerCase();
 	if (ctrlKey !== altKey) return letter && !shiftKey ? { key: `${ctrlKey ? 'ctrl' : 'alt'}+${letter}` } : 'unsupported';
 	if (key === 'Tab' && shiftKey) return { key: 'shift+tab' };
+	// Shift+Esc stands in for the Esc a browser or extension keeps for itself.
+	if (key === 'Escape' && shiftKey && !ctrlKey) return { key: 'esc' };
 	if (shiftKey) return 'unsupported';
 	if (key in NAMED_PRESS) return { key: NAMED_PRESS[key] };
 	if (key in ESCAPE_KEYS) return { text: ESCAPE_KEYS[key] };
