@@ -173,7 +173,7 @@ test('off at first; on, text, Enter and Backspace go in order and the box emptie
 	await insert('草稿');
 	await turnOn();
 	expect(await tab.eval(`getComputedStyle(document.querySelector('.dock .send:not(.stop)')).display`)).toBe('none');
-	expect(await tab.eval(`document.querySelector('.direct-note').innerText`)).toContain('打的字會直接進終端');
+	expect(await tab.eval(`document.querySelector('.direct-box').placeholder`)).toBe('打的字會直接進終端');
 	await insert('今');
 	await insert('row ');
 	await enter();
@@ -192,6 +192,82 @@ test('off at first; on, text, Enter and Backspace go in order and the box emptie
 	await tab.until(`!document.querySelector('.direct-box')`, 'it off with the tab');
 	await openScreen();
 	expect(await isOn()).toBe(false);
+}, TEST_MS);
+
+/** Whether 直打's note takes room on the screen: the keys' own takes none while they are away. */
+const noteShows = () =>
+	tab.eval<boolean>(`[...document.querySelectorAll('.direct-note')].some((note) => { const r = note.getBoundingClientRect(); return r.height > 0 && r.left < innerWidth && r.right > 0; })`);
+/** A finger's tap at (x, y). */
+async function tapAt(x: number, y: number) {
+	await tab.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+	await tab.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+}
+const dockHeight = () => tab.eval<number>(`document.querySelector('.dock').getBoundingClientRect().height`);
+
+test('on: the box itself says what it does, looks disabled and takes no row over the dock; a tap keeps the focus and the mode, and nothing goes (#810)', async () => {
+	await visit();
+	await keyboard(300);
+	await drawn();
+	const off = await dockHeight();
+	await turnOn();
+	await drawn();
+	expect(await noteShows()).toBe(false);
+	expect(await dockHeight()).toBeLessThanOrEqual(off + 4);
+	expect(
+		await tab.eval(`(() => {
+			const box = document.querySelector('.direct-box');
+			return { hint: box.matches(':placeholder-shown') && box.placeholder, disabled: box.disabled, readOnly: box.readOnly, caret: getComputedStyle(box).caretColor };
+		})()`)
+	).toEqual({ hint: '打的字會直接進終端', disabled: false, readOnly: false, caret: 'rgba(0, 0, 0, 0)' });
+	const { x, y } = await tab.eval<{ x: number; y: number }>(`(() => { const r = document.querySelector('.direct-box').getBoundingClientRect(); return { x: r.x + 20, y: r.y + r.height / 2 }; })()`);
+	await tapAt(x, y);
+	await drawn();
+	expect({ focused: await focused(), on: await isOn() }).toEqual({ focused: true, on: true });
+	// What is being composed takes the hint's place.
+	await compose('ㄋㄧˇ');
+	await drawn();
+	expect(await tab.eval(`document.querySelector('.direct-box').matches(':placeholder-shown')`)).toBe(false);
+	await expectCalls([]);
+}, TEST_MS);
+
+test('the key panel shows the note at its top, with the dots on it, only while it shows; paused, the note stays over both, and a tap leaves the caret at the end of what is kept (#810)', async () => {
+	await visit();
+	await keyboard(300);
+	await turnOn();
+	const on = await dockHeight();
+	await tab.swipeOn('.direct-box', -200);
+	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2 && document.querySelector('.track').getAnimations().length === 0`, 'the key panel');
+	await sleep(300);
+	expect(
+		await tab.eval(`(() => {
+			const note = document.querySelector('.direct-note.keys');
+			const r = note.getBoundingClientRect(), keys = document.querySelector('.keys-pane').getBoundingClientRect();
+			const dot = document.querySelector('.dots i.on').getBoundingClientRect();
+			const lit = getComputedStyle(document.querySelector('.dots i.on')).backgroundColor;
+			return { text: note.innerText.trim(), seen: r.height > 20 && r.left > -1 && r.right <= innerWidth + 1 && r.bottom <= keys.top + 1, dotOnIt: dot.top >= r.top && dot.bottom <= r.bottom, dotTold: lit !== getComputedStyle(note).backgroundColor };
+		})()`)
+	).toEqual({ text: '打的字會直接進終端', seen: true, dotOnIt: true, dotTold: true });
+	expect(await focused()).toBe(true);
+	await tab.swipeOn('.keys-pane', 200);
+	await tab.until(`Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2 && document.querySelector('.track').getAnimations().length === 0`, 'the box');
+	await sleep(300);
+	expect(await noteShows()).toBe(false);
+	expect(Math.abs((await dockHeight()) - on)).toBeLessThan(1);
+	setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: 'refused' } } });
+	await insert('一');
+	await paused();
+	expect(await tab.eval(`document.querySelector('.direct-box').placeholder`)).toBe('直打已暫停');
+	await insert('留著的一段字');
+	await tab.eval(`document.querySelector('.direct-box').setSelectionRange(0, 0)`);
+	const { x, y } = await tab.eval<{ x: number; y: number }>(`(() => { const r = document.querySelector('.direct-box').getBoundingClientRect(); return { x: r.x + 14, y: r.y + r.height / 2 }; })()`);
+	await tapAt(x, y);
+	await drawn();
+	expect(await tab.eval(`(() => { const box = document.querySelector('.direct-box'); return [box.selectionStart, box.selectionEnd, box.value.length]; })()`)).toEqual([6, 6, 6]);
+	expect({ focused: await focused(), on: await isOn() }).toEqual({ focused: true, on: true });
+	await tab.swipeOn('.direct-box', -200);
+	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the key panel');
+	expect(await tab.eval(`[...document.querySelectorAll('.direct-note')].filter((note) => note.getBoundingClientRect().height > 0).map((note) => note.className.includes('over') && note.innerText.includes('直打已暫停'))`)).toEqual([true]);
+	await expectCalls([text('一')]);
 }, TEST_MS);
 
 test('what is being composed shows and does not go; the text chosen goes once', async () => {
@@ -1789,7 +1865,7 @@ test('with the keyboard up, a swipe in its box shows the keys and back: the focu
 }, TEST_MS);
 
 for (const [size, scripts] of [['usual', []], ['largest', [`localStorage.setItem('lat-board-min-font', '24')`, `localStorage.setItem('lat-board-scale', '150')`]]] as [string, string[]][]) {
-	test(`the swipe in the dark theme at ${size} text: the note stays over both panels, and the focus in the box`, async () => {
+	test(`the swipe in the dark theme at ${size} text: the keys' own note shows over them, and the focus stays in the box`, async () => {
 		await visit({ scripts });
 		await tab.eval(`(document.documentElement.dataset.theme = 'dark', true)`);
 		await turnOn();
@@ -1836,7 +1912,14 @@ const wrong = () =>
 		const send = direct ? 0 : (rect('.dock .send:not(.stop)')?.width ?? 0);
 		const room = (own.width - send) / parseFloat(getComputedStyle(box).fontSize);
 		if (room < 5) found.push('room for ' + room.toFixed(1) + ' characters in the box');
-		const note = document.querySelector('.direct-note');
+		const note = document.querySelector('.direct-note.over');
+		if (direct?.matches(':placeholder-shown')) {
+			const shown = direct.offsetHeight, hint = direct.placeholder;
+			direct.placeholder = '';
+			const bare = direct.offsetHeight;
+			direct.placeholder = hint;
+			if (shown > bare + 1) found.push('the hint in the box takes ' + shown + 'px, not ' + bare);
+		}
 		const notices = document.querySelector('.toasts');
 		if (innerWidth <= 760) for (const notice of notices.querySelectorAll('.toast')) {
 			const p = notice.querySelector('p');
@@ -2064,7 +2147,7 @@ for (const [width, height] of [[360, 780], [390, 844], [820, 1180]] as const) {
 				await shot(`${name}-1-off`);
 				const check = async () => {
 					const look = await tab.eval<{ wide: boolean; cut: string[]; button: number[] }>(`(() => {
-						const parts = [...document.querySelectorAll('.direct-switch, .direct-note, .direct-note span, .direct-box')];
+						const parts = [...document.querySelectorAll('.direct-switch, .direct-note.over, .direct-note.over span, .direct-box')];
 						const out = (part) => { const r = part.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth || r.bottom > innerHeight || part.scrollWidth > part.clientWidth + 1 && getComputedStyle(part).display !== 'inline'; };
 						const r = document.querySelector('.direct-switch').getBoundingClientRect();
 						return { wide: document.documentElement.scrollWidth > innerWidth, cut: parts.filter(out).map((part) => part.className), button: [r.width, r.height] };
