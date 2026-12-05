@@ -507,7 +507,7 @@
 			onpointerdown={(event) => event.preventDefault()}
 			onclick={() => keyPanel.toggle?.()}
 		>
-			<Grid3x3 size="1.1em" aria-hidden="true" /><span>按鍵</span>
+			<Grid3x3 size="1.1em" aria-hidden="true" /><span class="keys-label">按鍵</span>
 		</button>
 	{/if}
 	<button type="button" class="hide" aria-label="收起輸入列" title="收起輸入列" onclick={() => (keyPanel.close?.(), setHidden(true))}>
@@ -888,6 +888,34 @@
 		}
 		.keys-toggle + .hide {
 			margin-left: 0;
+		}
+	}
+	/* Large text on a phone, where the label would cover the row's last controls: the icon alone, the
+	   name still read out, and the row's spaces in px, which grow no more with the text. */
+	@media (max-width: 760px) {
+		.cmd {
+			container-type: inline-size;
+		}
+	}
+	@container (max-width: 20em) {
+		.controls {
+			gap: 6px;
+			margin-right: -6px;
+		}
+		.keys-toggle + .hide {
+			margin-left: -6px;
+		}
+		.keys-toggle {
+			justify-content: center;
+			padding: 0;
+		}
+		.keys-label {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
 		}
 	}
 	/* A 390px phone at 150% zoom (260px): the model and effort, paperclip, mic with its picker and
