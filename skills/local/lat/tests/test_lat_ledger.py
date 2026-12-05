@@ -2735,8 +2735,11 @@ class TinyLaneTests(LedgerCase):
         self.ok('assign', str(dropped), '--agent', 'impl', '--card',
                 str(self.card()))
         self.ok('cancel', str(dropped), '--reason', 'x')
+        unused = self.add(ticket='#7')
+        self.ok('cancel', str(unused), '--reason', 'never dispatched')
         before = self.ledger.read_bytes()
-        for ticket, row in (('#1', full), ('#5', full + 1), ('#6', dropped)):
+        for ticket, row in (('#1', full), ('#5', full + 1), ('#6', dropped),
+                            ('#7', unused)):
             said = self.fails('add', '--ticket', ticket, '--stage', 'impl',
                               '--evidence', 'commit', *self.TINY)
             self.assertIn(f'already has a full implementation (impl row {row})', said)
@@ -2744,9 +2747,8 @@ class TinyLaneTests(LedgerCase):
             self.assertIn('normal flow', said)
         self.assertEqual(self.ledger.read_bytes(), before)
 
-    def test_tiny_is_allowed_beside_tiny_rows_other_stages_and_unused_cancelled_rows(self):
+    def test_tiny_is_allowed_beside_tiny_rows_and_other_stages(self):
         self.add(ticket='#1', stage='qa', evidence='file')
-        self.ok('cancel', str(self.add(ticket='#1')), '--reason', 'never dispatched')
         first = self.add(*self.TINY)
         again = self.add(*self.TINY)
         self.assertTrue(self.item(first)['tiny'] and self.item(again)['tiny'])

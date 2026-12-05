@@ -962,10 +962,9 @@ def check_round(path):
 def refuse_tiny_beside_full_impl(doc, keys, default_repo):
     """The mark covers the whole ticket and the tiny check measures from the base commit of its
     first impl row with a card, so a full implementation row would put all its work into the
-    count. A cancelled row without a card was never dispatched and has no base to measure."""
+    count. Any non-tiny impl row refuses, whatever its status."""
     for row in doc['items']:
         if row['stage'] == 'impl' and not row.get('tiny') \
-                and (row['status'] != 'cancelled' or row.get('card')) \
                 and set(keys) & set(ticket_keys(row['ticket'], default_repo)):
             raise Failure(f'{", ".join(keys)} already has a full implementation (impl row '
                           f'{row["id"]}), so it cannot take a tiny-lane row: the tiny check '
