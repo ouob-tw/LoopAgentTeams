@@ -47,6 +47,58 @@ export interface QuotaAccount {
 	state?: QuotaState;
 	/** Codex: the latest usage read failed; the windows, if any, are the last good ones, read at `observedAt`. */
 	unreadable?: true;
+	/** Codex: the account's rate-limit reset credits (重置次數), read with its usage. */
+	resets?: ResetCredits;
+	/** Codex: what the page sends to redeem one of this account's credits; a hash, not CPA's own
+	 *  index, so it means nothing outside this board. */
+	resetKey?: string;
+}
+
+/** One credit that can still be redeemed: its name as ChatGPT gives it, and when it expires. */
+export interface ResetCredit {
+	title: string | null;
+	expiresAt: number | null;
+}
+
+/** An account's reset credits: how many ChatGPT says are left, and those that can be redeemed,
+ *  soonest to expire first; or why they cannot be read, in one of RESET_REASONS. */
+export type ResetCredits = { ok: true; count: number; credits: ResetCredit[]; observedAt: number } | { ok: false; reason: string };
+
+/** Why an account's reset credits cannot be read: fixed words, never ChatGPT's or CPA's text. */
+export const RESET_REASONS = {
+	unreachable: 'CPA 連不上',
+	upstream: 'ChatGPT 回錯',
+	garbled: 'ChatGPT 回應看不懂'
+} as const;
+
+/** What a redeem came to: ChatGPT's four answers, or the board's own. */
+export type RedeemCode = 'reset' | 'nothing_to_reset' | 'no_credit' | 'already_redeemed' | 'busy' | 'gone' | 'failed';
+
+/** A redeem's answer to the page: the code, and with `failed` why, in fixed words. */
+export interface RedeemResult {
+	code: RedeemCode;
+	reason?: string;
+}
+
+export const REDEEM_TEXT: Record<RedeemCode, string> = {
+	reset: '已重置，5 小時與每週額度歸零',
+	nothing_to_reset: '額度本來就沒用，不需重置；次數沒有用掉',
+	no_credit: '沒有可用的重置次數',
+	already_redeemed: '這一次已經兌換過了',
+	busy: '這個帳號正在兌換中',
+	gone: '找不到這個帳號，請等額度更新後再試',
+	failed: '兌換失敗'
+};
+
+/** The line a redeem's result shows. */
+export const redeemText = (result: RedeemResult) => (result.code === 'failed' && result.reason ? `${REDEEM_TEXT.failed}：${result.reason}` : REDEEM_TEXT[result.code]);
+
+/** The day and time a credit expires, on Taiwan's clock, with the year when it is not this one's. */
+export function expiryText(expiresAt: number | null, now: number): string {
+	if (expiresAt === null) return '沒有到期日';
+	const at = taipei(expiresAt);
+	const year = at.day.split('-')[0];
+	return `${year === taipei(now).day.split('-')[0] ? at.date : `${year}/${at.date}`} ${at.clock} 到期`;
 }
 
 /** A group that cannot be read now says why. `accounts`, when given, are those of the last good

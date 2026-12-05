@@ -1,6 +1,6 @@
 // A stand-in for CPA's management API (v8 layout, as CPA v8.1.2 answers it): the credentials list,
-// api-call, which answers each account's ChatGPT usage request from `accounts`, and the cooldown
-// reset. It records every request, so tests can count the usage asks per account. Never the real CPA. The answers carry
+// api-call, which answers each account's ChatGPT usage, reset-credit list and redeem requests from
+// `accounts`, and the cooldown reset. It records every request, so tests can count the usage asks per account. Never the real CPA. The answers carry
 // stand-ins for what must never leave the board's server: host paths, account IDs, an upstream
 // cookie and CPA's own status text.
 import { createServer, type IncomingMessage } from 'node:http';
@@ -43,6 +43,40 @@ export interface FakeCpaAccount {
 	/** None by default, as a credential that is not cooling has it: `[]`. */
 	cooldowns?: unknown;
 	usage: FakeUsage;
+	/** ChatGPT's reset-credit list; none left (`available_count` 0, no credits) by default. */
+	resets?: FakeUsage;
+	/** ChatGPT's answer to a redeem; by default the credit asked for, if listed as available, turns
+	 *  `redeemed` and the answer is `reset`, else `no_credit`. */
+	consume?: FakeUsage;
+}
+
+/** One credit as ChatGPT lists it (field names from a real answer, #822; the values made up). */
+export function resetCredit(id: string, expiresAt: number | null, title = 'Full reset (Weekly + 5 hr)', status = 'available') {
+	return {
+		id,
+		reset_type: 'codex_rate_limits',
+		is_supported_by_plan: true,
+		status,
+		granted_at: new Date((expiresAt ?? Date.now()) - 30 * 86_400_000).toISOString().replace('Z', '230183Z'),
+		...(expiresAt === null ? {} : { expires_at: new Date(expiresAt).toISOString().replace('Z', '230183Z') }),
+		redeem_started_at: null,
+		redeemed_at: null,
+		profile_image_url: 'https://example.com/cookie-SECRET.png',
+		profile_user_id: 'user-SECRET-id',
+		title,
+		description: 'raw status text SECRET'
+	};
+}
+
+/** ChatGPT's reset-credit list answer around these credits; `available_count` counts the available ones unless given. */
+export function resetsBody(credits: ReturnType<typeof resetCredit>[], availableCount?: number) {
+	return {
+		credits,
+		available_count: availableCount ?? credits.filter((credit) => credit.status === 'available').length,
+		total_earned_count: credits.length,
+		immediate_reset_purchase_eligible: false,
+		history_enabled: true
+	};
 }
 
 export interface FakeCpaCall {
@@ -52,6 +86,9 @@ export interface FakeCpaCall {
 	authIndex?: string;
 	header?: Record<string, string>;
 	url?: string;
+	/** api-call only: the method and raw `data` it asked CPA to send. */
+	method?: string;
+	data?: string;
 }
 
 export interface FakeCpa {
@@ -74,8 +111,14 @@ export interface FakeCpa {
 	/** Hold the answer to the reset until this is done. */
 	resetGate: Promise<void> | null;
 	calls: FakeCpaCall[];
+	/** Hold api-call's redeem answers until this is done. */
+	consumeGate: Promise<void> | null;
 	/** The usage asks so far for one account. */
 	usageCalls(authIndex: string): number;
+	/** The reset-credit list asks so far for one account. */
+	resetListCalls(authIndex: string): number;
+	/** The redeems asked so far: the account and the body sent to ChatGPT, parsed. */
+	consumes(): { authIndex: string; body: unknown; header: Record<string, string> }[];
 	/** The cooldown resets asked so far, by `auth_index` (null when the body had none). */
 	resets(): (string | null)[];
 	close(): Promise<void>;
@@ -159,7 +202,12 @@ async function bodyOf(request: IncomingMessage): Promise<string> {
 	return Buffer.concat(chunks).toString('utf8');
 }
 
+const USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage';
+const RESETS_URL = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits';
+const CONSUME_URL = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume';
+
 export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<FakeCpa> {
+	const apiCalls = (authIndex: string, url: string) => fake.calls.filter((call) => call.path === '/v8/management/requests/api-call' && call.authIndex === authIndex && call.url === url);
 	const fake: Omit<FakeCpa, 'url' | 'close'> = {
 		accounts,
 		key: FAKE_CPA_KEY,
@@ -170,8 +218,14 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 		apiCallGate: null,
 		reset: null,
 		resetGate: null,
+		consumeGate: null,
 		calls: [],
-		usageCalls: (authIndex) => fake.calls.filter((call) => call.path === '/v8/management/requests/api-call' && call.authIndex === authIndex).length,
+		usageCalls: (authIndex) => apiCalls(authIndex, USAGE_URL).length,
+		resetListCalls: (authIndex) => apiCalls(authIndex, RESETS_URL).length,
+		consumes: () =>
+			fake.calls
+				.filter((call) => call.path === '/v8/management/requests/api-call' && call.url === CONSUME_URL)
+				.map((call) => ({ authIndex: call.authIndex!, body: call.data === undefined ? undefined : JSON.parse(call.data), header: call.header ?? {} })),
 		resets: () => fake.calls.filter((call) => call.path === RESET_PATH).map((call) => call.authIndex ?? null)
 	};
 	const server = createServer(async (request, response) => {
@@ -191,17 +245,34 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 			return fake.list ? send(fake.list.status, fake.list.body) : send(200, { files: fake.accounts.map(entry), observed_at: new Date().toISOString() });
 		}
 		if (request.method === 'POST' && path === '/v8/management/requests/api-call') {
-			const asked = JSON.parse(raw) as { auth_index: string; url: string; header: Record<string, string> };
-			Object.assign(call, { authIndex: asked.auth_index, header: asked.header, url: asked.url });
+			const asked = JSON.parse(raw) as { auth_index: string; url: string; method?: string; header: Record<string, string>; data?: string };
+			Object.assign(call, { authIndex: asked.auth_index, header: asked.header, url: asked.url, method: asked.method, data: asked.data });
 			await fake.apiCallGate;
+			if (asked.url === CONSUME_URL) await fake.consumeGate;
 			if (fake.apiCallStatus !== null) return send(fake.apiCallStatus, { error: 'IP banned due to too many failed attempts. Try again in 29m' });
 			const account = fake.accounts.find((one) => one.authIndex === asked.auth_index);
 			if (!account) return send(404, { error: 'auth not found' });
 			// CPA swaps $TOKEN$ for the account's token; a request without it would reach ChatGPT unsigned.
 			if (asked.header?.Authorization !== 'Bearer $TOKEN$') return send(200, { status_code: 401, header: {}, body: '{"detail":"Unauthorized"}' });
-			const usage = account.usage;
-			const body = typeof usage.body === 'string' ? usage.body : JSON.stringify(usage.body ?? {});
-			return send(200, { status_code: usage.status ?? 200, header: { 'Set-Cookie': ['session=cookie-SECRET'] }, body });
+			const answer = (upstream: FakeUsage) =>
+				send(200, {
+					status_code: upstream.status ?? 200,
+					header: { 'Set-Cookie': ['session=cookie-SECRET'] },
+					body: typeof upstream.body === 'string' ? upstream.body : JSON.stringify(upstream.body ?? {})
+				});
+			if (asked.url === RESETS_URL && asked.method === 'GET') return answer(account.resets ?? { body: resetsBody([]) });
+			if (asked.url === CONSUME_URL && asked.method === 'POST') {
+				if (account.consume) return answer(account.consume);
+				const wanted = (JSON.parse(asked.data ?? '{}') as { credit_id?: string }).credit_id;
+				const list = (account.resets?.body ?? null) as ReturnType<typeof resetsBody> | null;
+				const credit = list?.credits?.find((one) => one.id === wanted && one.status === 'available');
+				if (!list || !credit) return answer({ body: { code: 'no_credit', windows_reset: 0 } });
+				credit.status = 'redeemed';
+				list.available_count -= 1;
+				return answer({ body: { code: 'reset', windows_reset: 2 } });
+			}
+			if (asked.url !== USAGE_URL || asked.method !== 'GET') return send(200, { status_code: 404, header: {}, body: '{"detail":"Not Found"}' });
+			return answer(account.usage);
 		}
 		// CPA v8.1.2's `ResetQuota` handler (internal/api/handlers/management/quota.go), read from its
 		// source: never seen from a real CPA, which tests must not reset. It clears every cooldown of

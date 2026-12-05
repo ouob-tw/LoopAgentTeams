@@ -86,6 +86,8 @@ async function eventually<T>(check: () => T | null | false | undefined, what: st
 		await new Promise((resolve) => setTimeout(resolve, 5));
 	}
 }
+/** The calls but the reset-credit list asks, which every usage read makes too (#822). */
+const calls = (fake: FakeCpa) => fake.calls.filter((call) => call.url !== 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits');
 const lists = (fake: FakeCpa) => fake.calls.filter((call) => call.path === '/v8/management/credentials').length;
 const stateOf = (group: QuotaGroup, email: string) => (group.ok ? group.accounts.find((account) => account.email === email)?.state : null);
 const gate = () => {
@@ -105,7 +107,7 @@ test('an account cooling for its quota alone whose usage, read just now, is open
 	// The group is returned with what CPA said then; the clear comes after.
 	expect(stateOf(group, `${ID}@example.com`)).toEqual({ kind: 'cooling', note: '額度用完' });
 	await eventually(() => refreshed.count === 1, 'the clear');
-	expect(fake.calls.map((call) => [call.path, call.authIndex ?? null])).toEqual([
+	expect(calls(fake).map((call) => [call.path, call.authIndex ?? null])).toEqual([
 		['/v8/management/credentials', null],
 		['/v8/management/requests/api-call', ID],
 		['/v8/management/requests/api-call', 'b'],
@@ -126,7 +128,7 @@ test('two stale accounts: each is cleared after a list read of its own, one afte
 	const { refreshed, read, lines } = reader(fake);
 	await read();
 	await eventually(() => refreshed.count === 1, 'the clears');
-	expect(fake.calls.map((call) => call.path.split('/').at(-1))).toEqual(['credentials', 'api-call', 'api-call', 'credentials', 'reset', 'credentials', 'reset']);
+	expect(calls(fake).map((call) => call.path.split('/').at(-1))).toEqual(['credentials', 'api-call', 'api-call', 'credentials', 'reset', 'credentials', 'reset']);
 	expect(fake.resets()).toEqual(['x', 'y']);
 	expect(lines.map((line) => line.fields.result)).toEqual(['ok', 'ok']);
 });
@@ -237,7 +239,8 @@ test('cooldowns that changed after the usage answer, or a list that cannot be re
 		// The usage answer is the fake's for the account still; only the list leaves it out.
 		['the account gone from the list', (fake) => (fake.list = { status: 200, body: { files: [] } })],
 		['the list failing', (fake) => (fake.list = { status: 500, body: { error: 'raw status text SECRET' } })],
-		['CPA gone quiet', (fake) => (fake.remoteOff = true)]
+		// At the list read alone: the reset-credit ask after the usage answer would stop the group first.
+		['CPA gone quiet', (fake) => (fake.list = { status: 403, body: { error: 'remote management disabled' } })]
 	];
 	for (const [name, change] of changes) {
 		const fake = await cpa([stale()]);
@@ -274,7 +277,7 @@ test('the list read before a clear is a new request: one started before the usag
 	list.open();
 	expect(await checked).toBe(true);
 	await eventually(() => refreshed.count === 1, 'the clear');
-	expect(fake.calls.map((call) => call.path.split('/').at(-1))).toEqual(['credentials', 'api-call', 'credentials', 'credentials', 'reset']);
+	expect(calls(fake).map((call) => call.path.split('/').at(-1))).toEqual(['credentials', 'api-call', 'credentials', 'credentials', 'reset']);
 });
 
 /** Board times of the polls below, each at least 5 minutes after the one before, so ChatGPT is asked

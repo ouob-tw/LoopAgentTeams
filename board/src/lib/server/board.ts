@@ -35,7 +35,7 @@ import { addFile, createSourceWatcher, type WatchTargets } from './watch.ts';
 import { HEARTBEAT_MS as ASK_HEARTBEAT_MS, isAskFile, notifyExecuted, readAsks, settleAsks, touchHeartbeat } from './board-asks.ts';
 import type { BoardAsk } from '../board/board-asks.ts';
 import { isRequestFile, openRequests } from './demo-share-requests.ts';
-import type { QuotaSnapshot } from '../board/quota.ts';
+import type { QuotaSnapshot, RedeemResult } from '../board/quota.ts';
 import { createQuotaPoller, readClaudeQuota, createCodexQuotaReader } from './quota.ts';
 import type { PdSnapshot } from '../board/pd.ts';
 import { createPdPoller, readPdPending } from './pd.ts';
@@ -105,6 +105,9 @@ export interface Board {
 	agentActed(agentId: string): void;
 	/** The 額度 tab's last reading; null until the first one is done. */
 	quota(): QuotaSnapshot | null;
+	/** Redeem one reset credit of the Codex account the 額度 tab names by its reset key; that
+	 *  account is read again at once (ouob-tw/LoopAgentTeams-work#822). */
+	redeemCodexReset(resetKey: string): Promise<RedeemResult>;
 	/** pd's waiting requests as last read; null until the first reading is done. */
 	pd(): PdSnapshot | null;
 	/** The 自動化 tab's tasks and runs; every change goes to the open pages as an `automation` event. */
@@ -296,12 +299,13 @@ function createBoard(): Board {
 	const deviceTargets: WatchTargets = new Map([[config.stateDir, new Set([DEVICES_FILE])]]);
 	deviceWatcher.sync(deviceTargets);
 
+	// A stale quota cooldown cleared, or a reset credit redeemed: the tab shows the new state at once.
+	const codexQuota = createCodexQuotaReader(config.cpa, { now: config.now, onReset: () => quotaPoller.refresh(), onRedeem: () => quotaPoller.refresh() });
 	// Read on its own timer, not with the board's sources: a slow or failing read leaves the rest alone.
 	const quotaPoller = createQuotaPoller(
 		{
 			claude: () => readClaudeQuota(config.cswapCommand, config.cswapTimeoutMs),
-			// A stale quota cooldown cleared: the tab shows CPA's new state at once.
-			codex: createCodexQuotaReader(config.cpa, { now: config.now, onReset: () => quotaPoller.refresh() })
+			codex: codexQuota
 		},
 		{
 			intervalMs: config.quotaIntervalMs,
@@ -1004,6 +1008,7 @@ function createBoard(): Board {
 			for (const stream of streams) stream.send('agent-action', JSON.stringify({ agentId }));
 		},
 		quota: () => quotaPoller.current(),
+		redeemCodexReset: (resetKey) => codexQuota.redeem(resetKey),
 		pd: () => pdPoller.current(),
 		automation,
 		taskProposals,

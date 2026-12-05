@@ -4,7 +4,8 @@
 	// use first and framed: its email and plan (and for Codex how CPA routes it now), then a line per
 	// quota window with the percent left and when it resets; a Codex account whose latest usage read
 	// failed keeps its last numbers with their time and says so. Read-only: nothing here switches an account or asks for new
-	// data; the server reads the sources by itself.
+	// data; the server reads the sources by itself. Below them, the Codex accounts' reset credits,
+	// the one thing here that acts (CodexResets.svelte).
 	import {
 		agoText,
 		groupObservedAt,
@@ -25,6 +26,7 @@
 		type QuotaSnapshot,
 		type QuotaStateKind
 	} from '#lib/board/quota.ts';
+	import CodexResets from './CodexResets.svelte';
 
 	let { quota }: { quota: QuotaSnapshot | null } = $props();
 
@@ -128,6 +130,7 @@
 			{/if}
 		</section>
 	{/each}
+	<CodexResets group={quota?.codex} {now} />
 </div>
 
 <style>
