@@ -206,6 +206,58 @@ test('Claude answered in its terminal just before the deadline: no deny with int
 	expect(result(ask.id)).toMatchObject({ kind: 'terminal', decision: 'allow' });
 });
 
+// Allowed in Claude's terminal, a Bash command runs before anything is written: Claude starts it
+// as its own child, `bash -c` with the command in `eval` and single quotes (#818). Here the test's
+// own process stands in for Claude, the hook's nearest ancestor not running the hook.
+const QUOTED = { command: `echo "it's here" >/dev/null`, description: 'Echo with a quote' };
+const claudeRuns = (command: string) =>
+	Bun.spawn(['bash', '-c', `eval '${command.replaceAll("'", `'"'"'`)}' < /dev/null && sleep 30 && pwd -P >/dev/null`]);
+
+test('Claude allowed in its terminal: the ask says so once its command starts, long before the result', async () => {
+	writeFileSync(transcript, toolUse('toolu_now', QUOTED));
+	const run = hook(claudeInput({ tool_input: QUOTED }), { env: { LAT_BOARD_ASK_WAIT_SECONDS: '15' } });
+	const ask = await waitingAsk();
+	await Bun.sleep(1_200);
+	expect(existsSync(join(dir, `${ask.id}.result.json`))).toBe(false);
+	const command = claudeRuns(QUOTED.command);
+	try {
+		const started = Date.now();
+		expect(await run).toEqual({ code: 0, stdout: '' });
+		expect(Date.now() - started).toBeLessThan(3_000);
+		expect(result(ask.id)).toMatchObject({ kind: 'terminal', decision: 'allow' });
+		expect(stateOf(ask.id)).toMatchObject({ state: 'terminal', actual: 'allow' });
+		expect(takePermission(dir, ask.id, 'allow')).toBe(false);
+	} finally {
+		command.kill();
+	}
+}, 20_000);
+
+test('a run of the command that was there before the request, or with two such calls waiting, is not taken as the terminal allow', async () => {
+	const earlier = claudeRuns(QUOTED.command);
+	try {
+		writeFileSync(transcript, toolUse('toolu_now', QUOTED));
+		const run = hook(claudeInput({ tool_input: QUOTED }), { env: { LAT_BOARD_ASK_WAIT_SECONDS: '2.5' } });
+		const ask = await waitingAsk();
+		expect(JSON.parse((await run).stdout).hookSpecificOutput.decision.interrupt).toBe(true);
+		expect(result(ask.id).kind).toBe('timeout');
+	} finally {
+		earlier.kill();
+	}
+	rmSync(dir, { recursive: true, force: true });
+	dir = mkdtempSync(join(tmpdir(), 'board-ask-perm-'));
+	writeFileSync(join(dir, 'heartbeat'), 'beat\n');
+	writeFileSync(transcript, toolUse('toolu_a', QUOTED) + toolUse('toolu_b', QUOTED));
+	const run = hook(claudeInput({ tool_input: QUOTED }), { env: { LAT_BOARD_ASK_WAIT_SECONDS: '2.5' } });
+	const ask = await waitingAsk();
+	const command = claudeRuns(QUOTED.command);
+	try {
+		expect(JSON.parse((await run).stdout).hookSpecificOutput.decision.interrupt).toBe(true);
+		expect(result(ask.id).kind).toBe('timeout');
+	} finally {
+		command.kill();
+	}
+}, 20_000);
+
 test('two identical calls waiting cannot be told apart: the terminal answer is not claimed', async () => {
 	writeFileSync(transcript, toolUse('toolu_a') + toolUse('toolu_b'));
 	const run = hook(claudeInput(), { env: { LAT_BOARD_ASK_WAIT_SECONDS: '2.5' } });

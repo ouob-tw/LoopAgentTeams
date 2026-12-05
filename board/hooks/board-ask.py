@@ -24,7 +24,8 @@ The shared folder, one board ask per file (all 0600):
   which fails when the file already exists. The board writes `{"kind": "answer", ...}` (a question's
   `answers`, a permission's `decision` and `reason`), the hook at its deadline `{"kind": "timeout"}`
   (Claude) or `{"kind": "handed_back"}` (Codex), and `{"kind": "terminal", "decision": ...}` once
-  Claude's transcript shows the request answered in the terminal; whoever links first wins. The
+  Claude's transcript shows the request answered in the terminal, or for a Bash command once Claude
+  starts the command (an allow in the terminal, seen long before its result); whoever links first wins. The
   board also writes `{"kind": "interrupted", ...}` once the hook's process is gone with nothing
   taken (Esc).
 - `<id>.late.json`: an answer to a timed-out ask, which the board sends as a message: written once
@@ -390,11 +391,79 @@ class TranscriptWatch:
             return None
         return tool_result_decision(self.results[calls[0]][0])
 
+    def one_waiting(self):
+        """True while exactly one such call is written and has no result yet: a run of its
+        command seen meanwhile can only be that call's."""
+        self.read()
+        return len(self.uses - self.results.keys()) == 1
+
+
+def proc_text(pid, name):
+    """A /proc file of the process, '' when it cannot be read (gone, or not Linux)."""
+    try:
+        return Path(f'/proc/{pid}/{name}').read_bytes().replace(b'\0', b' ').decode(errors='replace')
+    except OSError:
+        return ''
+
+
+def parent_pid(pid):
+    """The process's parent, None when it cannot be read."""
+    fields = proc_text(pid, 'stat').rpartition(') ')[2].split()
+    return int(fields[1]) if len(fields) > 1 and fields[1].isdigit() else None
+
+
+def claude_process(env):
+    """The Claude process that runs this hook: `CLAUDE_PID` when it names one of the hook's
+    ancestors, else the nearest ancestor not running the hook (Claude runs its command through
+    a shell, and uv starts Python). None when it cannot be told."""
+    ancestors = []
+    pid = os.getppid()
+    while pid and pid > 1 and len(ancestors) < 8:
+        ancestors.append(pid)
+        pid = parent_pid(pid)
+    given = env.get('CLAUDE_PID', '')
+    if given.isdigit() and int(given) in ancestors:
+        return int(given)
+    return next((pid for pid in ancestors if SCRIPT.name not in proc_text(pid, 'cmdline')), None)
+
+
+class CommandRun:
+    """Claude starting the Bash command a permission request is about, as its own child process.
+
+    Answered in the terminal, the request ends with nothing written until the command's result
+    (minutes, for a long command), but Claude starts the command at once: `bash -c` with the
+    command in `eval` and single quotes (Claude Code 2.1.332, #818). Processes already running it
+    when the request came do not count."""
+
+    def __init__(self, claude, command):
+        self.claude = claude
+        self.text = "eval '" + command.replace("'", "'\"'\"'") + "'"
+        self.before = self.running()
+
+    def children(self):
+        tasks = Path(f'/proc/{self.claude}/task')
+        try:
+            names = [task.name for task in tasks.iterdir()]
+        except OSError:
+            return set()
+        found = set()
+        for name in names:
+            found.update(int(pid) for pid in proc_text(f'{self.claude}/task/{name}', 'children').split() if pid.isdigit())
+        return found
+
+    def running(self):
+        return {pid for pid in self.children() if self.text in proc_text(pid, 'cmdline')}
+
+    def started(self):
+        """True once a new process runs the command."""
+        return bool(self.running() - self.before)
+
 
 def ask_permission(payload, env, client, clock, sleep):
     """A permission request: the board's allow or deny. At the deadline Claude's turn ends (deny
     with interrupt); Codex's request goes back to its terminal dialog (no decision). Claude shows
-    its own dialog meanwhile: an answer there, seen in its transcript, ends the wait with none."""
+    its own dialog meanwhile: an answer there, seen in its transcript (or an allowed Bash command
+    seen starting), ends the wait with none."""
     tool_name = payload.get('tool_name')
     tool_input = payload.get('tool_input')
     session_id = payload.get('session_id')
@@ -408,6 +477,9 @@ def ask_permission(payload, env, client, clock, sleep):
     transcript = payload.get('transcript_path')
     watch = TranscriptWatch(transcript, tool_name, tool_input) \
         if client == 'claude' and isinstance(transcript, str) and transcript else None
+    claude = claude_process(env) if watch is not None and tool_name == 'Bash' \
+        and isinstance(tool_input.get('command'), str) and tool_input['command'] else None
+    run = CommandRun(claude, tool_input['command']) if claude else None
     deadline = now + wait_seconds(env)
     ask = {**new_ask(payload, env, client, 'permission', tool_input, now, deadline),
            'tool_name': tool_name}
@@ -420,8 +492,11 @@ def ask_permission(payload, env, client, clock, sleep):
     write_whole(ask_path, ask)
 
     def answered_in_terminal():
-        """True once the transcript shows the call answered and that took the ask."""
+        """True once the transcript shows the call answered, or Claude started its command,
+        and that took the ask."""
         seen = watch.decision() if watch is not None else None
+        if seen is None and run is not None and watch.one_waiting() and run.started():
+            seen = 'allow'
         if seen is None or not claim(result_path, {'kind': 'terminal', 'decision': seen,
                                                    'at': iso(clock())}):
             return False
