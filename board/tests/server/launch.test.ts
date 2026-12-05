@@ -255,7 +255,7 @@ test('the lists are offered with the launches, and a value they do not offer is 
 	const repo = folder('unlisted', true);
 	const { modelOptions } = await list();
 	expect(modelOptions.claude.models).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']);
-	expect(modelOptions.codex).toEqual({ models: ['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra'], efforts: ['low', 'medium', 'high', 'xhigh'] });
+	expect(modelOptions.codex).toEqual({ models: ['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6.2-sol', 'gpt-6.2-astra'], efforts: ['low', 'medium', 'high', 'xhigh'] });
 
 	for (const body of [
 		{ client: 'claude', model: 'gpt-6-astra' },

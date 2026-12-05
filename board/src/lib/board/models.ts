@@ -20,7 +20,7 @@ export const DEFAULT_MODEL_OPTIONS: ModelOptions = {
 		efforts: ['low', 'medium', 'high', 'xhigh']
 	},
 	codex: {
-		models: ['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra'],
+		models: ['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6.2-sol', 'gpt-6.2-astra'],
 		efforts: ['low', 'medium', 'high', 'xhigh']
 	}
 };

@@ -869,6 +869,7 @@ class LedgerBriefTests(LedgerCase):
         self.assertIn('lat-ledger.py review-result --row 1 --ledger', text)
         self.assertIn("--finding '<甲|乙|丙>:<one line>'", text)
         self.assertIn('lat-ledger.py problem-update <id> --ledger', text)
+        self.assertIn('Grade a guess with no normal-use trigger as 丙.', text)
         self.assertNotIn('--no-findings', text)
         card = self.card_with('--ledger', str(self.ledger), '--ticket', '#123', '--stage',
                               'qa', '--evidence', 'file')
@@ -876,6 +877,7 @@ class LedgerBriefTests(LedgerCase):
         self.assertNotIn('review-result', qa)
         self.assertIn('lat-ledger.py problem --row 2 --ledger', qa)
         self.assertIn('--stage qa --level <甲|乙|丙>', qa)
+        self.assertNotIn('Grade a guess', qa)
         self.assertIn('add `--no-findings` to `done`', qa)
 
     def test_tiny_impl_row_gets_the_tiny_review_paragraph(self):
@@ -1055,6 +1057,7 @@ class LedgerBriefTests(LedgerCase):
         text = (self.root / 'brief.brief.md').read_text()
         self.assertIn('This card has no ledger row', text)
         self.assertNotIn('lat-ledger.py', text)
+        self.assertIn('Grade a guess with no normal-use trigger as 丙.', text)
         self.assertIn('## Fixed fields', text)
 
 
