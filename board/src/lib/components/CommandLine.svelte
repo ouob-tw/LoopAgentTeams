@@ -247,6 +247,29 @@
 	 *  Crossing it rebuilds those controls (an open menu closes; a recording goes on, see VoiceButton);
 	 *  the server renders the wide form, so a phone rebuilds them once on load too. */
 	const narrow = new MediaQuery('(max-width: 760px)', false);
+	/** That row scrolled to its right end, or with nothing to scroll: a swipe to the left on it is the
+	 *  dock's, which brings the 按鍵面板 (DockSwipe.svelte); before that it scrolls the row. */
+	let controlsAtEnd = $state(true);
+	function measureControls(row: HTMLElement) {
+		const read = () => (controlsAtEnd = row.scrollLeft + row.clientWidth >= row.scrollWidth - 1);
+		const sized = new ResizeObserver(read);
+		const watch = () => {
+			sized.disconnect();
+			sized.observe(row);
+			for (const part of row.children) sized.observe(part);
+			read();
+		};
+		// A control that comes or goes (the mic once it may be used) changes how far the row scrolls.
+		const changed = new MutationObserver(watch);
+		changed.observe(row, { childList: true });
+		row.addEventListener('scroll', read, { passive: true });
+		watch();
+		return () => {
+			sized.disconnect();
+			changed.disconnect();
+			row.removeEventListener('scroll', read);
+		};
+	}
 
 	const id = $derived(recipient?.id ?? '');
 	/** The page's own controller as Herdr lists it now, not another one an `@name` line names: its permission
@@ -485,7 +508,7 @@
 	{#if narrow.current}
 		<!-- One line that scrolls sideways when the controls do not fit; the button that puts the line away
 		     stays outside it, at the right. Its menus are placed against the line, so it does not cut them. -->
-		<div class="controls">
+		<div class="controls" class:at-end={controlsAtEnd} {@attach measureControls}>
 			{@render picker()}
 			{@render attachAndVoice()}
 			{@render optionsButton()}
@@ -839,6 +862,10 @@
 		}
 		.controls > :global(*) {
 			flex: none;
+		}
+		/* A finger moving left is left to the dock; moving right it still scrolls the row back. */
+		.controls.at-end {
+			touch-action: pan-y pan-left;
 		}
 		/* Near the left edge now, its menus float above the whole line from its left instead. */
 		.pill-slot :global(.picker) {

@@ -6,9 +6,11 @@
 	// alone: a drag that starts in the box while it has the focus and the on-screen keyboard is up is the
 	// text's, and any other swipe is the dock's, whatever the box holds. The panel takes the command
 	// line's place and height, so the screen is not covered; at large text sizes the dock grows to hold
-	// the keys while they show. While 直打 is on a drag in its box is the dock's too, and the keyboard
-	// stays up beside the keys; its note is at the top of the keys, as the box says it itself, and over
-	// both while it is paused. Otherwise this only passes the command line through.
+	// the keys while they show. The keys never bring up the on-screen keyboard: showing them takes the
+	// focus from the box. Were the keyboard up, the keys take its place too, the dock's top staying
+	// where it was, and the line coming back brings back the focus and the keyboard. While 直打 is on a
+	// drag in its box is the dock's too; its note is at the top of the keys, as the box says it itself,
+	// and over both while it is paused. Otherwise this only passes the command line through.
 	import { onMount, untrack, type Snippet } from 'svelte';
 	import ArrowBigUp from '@lucide/svelte/icons/arrow-big-up';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
@@ -21,8 +23,97 @@
 
 	/** How long after a swipe a click is taken for its end. */
 	const CLICK_AFTER_SWIPE_MS = 50;
+	/** How long the keys' room waits for the keyboard to come back up, once the line shows again. */
+	const ROOM_WAIT_MS = 1000;
 
-	let { children, keyboardUp }: { children: Snippet; keyboardUp: boolean } = $props();
+	let {
+		children,
+		keyboardUp,
+		keyboard = 0,
+		held = $bindable(0),
+		screenShort = () => 0
+	}: {
+		children: Snippet;
+		keyboardUp: boolean;
+		keyboard?: number;
+		/** How much taller than the line the dock is while it holds the keyboard's place: the page ends
+		 *  that much higher than the line alone would make it, less what the keyboard covers again. */
+		held?: number;
+		/** How far the screen above reaches under the dock, kept at its least height while the keyboard is up. */
+		screenShort?: () => number;
+	} = $props();
+
+	/** How far the panels reached up from the screen's bottom, the on-screen keyboard's height with
+	 *  them, when the keys took the keyboard's place; 0 when it was down. While it goes down, and comes
+	 *  back up for the line, they stay as tall as reaches there: their top stays where it was, and so
+	 *  does what shows of the screen. */
+	let room = $state(0);
+	const roomLeft = $derived(room > 0 ? Math.max(0, room - keyboard) : 0);
+	/** The keyboard's height then, less what the screen took back: `held`. */
+	let roomGain = 0;
+	$effect(() => {
+		held = room > 0 ? roomGain : 0;
+	});
+	/** The keyboard's height then: once it is that tall again, the line is as tall as it was. */
+	let roomKeyboard = 0;
+	let track = $state<HTMLElement>();
+	/** The box that had the focus with the keyboard up when the keys took their place. */
+	let typedIn: HTMLElement | null = null;
+	let roomTimer: ReturnType<typeof setTimeout> | undefined;
+	function endRoom() {
+		clearTimeout(roomTimer);
+		roomTimer = undefined;
+		room = 0;
+	}
+	// Back on the line, the room goes once the keyboard covers it again, or it never comes.
+	$effect(() => {
+		if (room > 0 && showing === 'bar' && keyboard >= roomKeyboard - 1) untrack(endRoom);
+	});
+	// Turned sideways, or otherwise as wide no more: what it held is for another layout.
+	let heldWidth = 0;
+	function resized() {
+		if (window.innerWidth !== heldWidth) endRoom();
+	}
+	$effect(() => {
+		if (room > 0) heldWidth = untrack(() => window.innerWidth);
+	});
+	/** The keys take the line's place: the focus leaves the box, and the keyboard with it. */
+	function toKeys() {
+		const at = document.activeElement;
+		const inBox = at instanceof HTMLTextAreaElement && !!root?.contains(at);
+		const typing = keyboardUp && inBox;
+		// Back on the line a moment ago, the keyboard still on its way up: the room it had stays.
+		const waiting = roomTimer !== undefined;
+		clearTimeout(roomTimer);
+		roomTimer = undefined;
+		// Only where the dock sits on the keyboard (a phone's layout) is there room it leaves.
+		const onKeyboard = !!root && root.getBoundingClientRect().bottom <= window.innerHeight - keyboard + 1;
+		// The room the screen needed and did not have is the screen's again: its last lines show.
+		const short = typing && onKeyboard ? Math.min(keyboard, screenShort()) : 0;
+		if (typing && onKeyboard && track && room === 0 && short < keyboard) {
+			room = keyboard + track.offsetHeight - short;
+			roomKeyboard = keyboard;
+			roomGain = keyboard - short;
+		} else if (!typing && !waiting) room = 0;
+		typedIn = typing || (waiting && inBox) ? (at as HTMLTextAreaElement) : null;
+		if (at instanceof HTMLElement && root?.contains(at)) at.blur();
+	}
+	/** The line again: the box that was typed in has the focus back, with the keyboard. */
+	function toBar() {
+		const box = typedIn;
+		typedIn = null;
+		// At once, in the touch that brought the line back, which a phone needs to bring up its keyboard;
+		// the line is no longer inert by then, ahead of the page's own update.
+		if (box?.isConnected) {
+			const pane = box.closest('[inert]');
+			// What the page's own update sets it to as well, a moment later: the two never disagree.
+			if (pane instanceof HTMLElement && root?.contains(pane)) pane.inert = false;
+			box.focus({ preventScroll: true });
+		}
+		if (room === 0) return;
+		clearTimeout(roomTimer);
+		roomTimer = setTimeout(endRoom, ROOM_WAIT_MS);
+	}
 
 	/** A touch device with a 終端分頁 open; the layout's phone width is the page's own business. */
 	const active = $derived(screenView.agentId !== null && screenView.phone);
@@ -32,6 +123,8 @@
 		showing = 'bar';
 		gesture = null;
 		dragging = null;
+		untrack(endRoom);
+		typedIn = null;
 	});
 
 	let root = $state<HTMLElement>();
@@ -41,6 +134,9 @@
 	let dragging = $state<number | null>(null);
 	let suppressClick = false;
 	const progress = $derived(dragging ?? (showing === 'keys' ? 1 : 0));
+	/** The keys take more room than the line where they need it, from the moment they come into view;
+	 *  with the on-screen keyboard up, only once they have taken its place, so the dock's top stays. */
+	const keysSeen = $derived(progress > 0 && (!keyboardUp || showing === 'keys'));
 
 	function pressed(event: PointerEvent) {
 		// A second finger does not start another swipe over one that is moving the panel.
@@ -89,12 +185,16 @@
 		setTimeout(() => (suppressClick = false), CLICK_AFTER_SWIPE_MS);
 		const next = event.type === 'pointercancel' ? done.from : settledPane(done.from, done.dx, root.clientWidth, speedOf(done.samples));
 		dragging = null;
+		const from = showing;
 		showing = next;
-		if (next === 'keys' && !directTyping.on && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+		if (next === 'keys' && from === 'bar') toKeys();
+		else if (next === 'bar' && from === 'keys') toBar();
 	}
 	/** Back from the 按鍵面板 to the command line. */
 	export function showBar() {
+		if (showing === 'bar') return;
 		showing = 'bar';
+		toBar();
 	}
 	/** The click that ends a swipe is not a press on whatever the finger ended on. Nor, with 直打 on or
 	 *  paused, as the on-screen keyboard may be up beside the keys, is one on a key just after a notice
@@ -138,16 +238,18 @@
 	<button type="button" class="key {extra}" disabled={blocked !== null || unpaired} title={blocked ?? (unpaired ? '沒有 Shift 組合' : undefined)} onpointerdown={keep} onclick={() => press(input)}>{label}</button>
 {/snippet}
 
-<svelte:window onpagehide={() => directTyping.leave()} />
+<svelte:window onpagehide={() => directTyping.leave()} onresize={resized} />
 <div
 	bind:this={root}
 	class="swipe"
 	class:active
 	class:keyboard-up={keyboardUp && !directTyping.on}
 	class:dragging={dragging !== null}
-	class:keys-seen={progress > 0}
+	class:keys-seen={keysSeen}
+	class:roomy={room > 0}
 	class:keys-shown={progress >= 0.5}
 	style:--across={progress}
+	style:--room="{roomLeft}px"
 	role="presentation"
 	onpointerdown={pressed}
 	onpointermove={moved}
@@ -156,9 +258,8 @@
 	onclickcapture={click}
 >
 	{#if active}<DirectNote place="over" />{/if}
-	<div class="track">
-		<!-- Inert would take the focus from 直打's box, and the keyboard with it. -->
-		<div class="pane bar-pane" inert={active && showing === 'keys' && !directTyping.on}>
+	<div class="track" bind:this={track}>
+		<div class="pane bar-pane" inert={active && showing === 'keys'}>
 			{@render children()}
 		</div>
 		{#if active}
@@ -223,6 +324,10 @@
 	}
 	.swipe.dragging .track {
 		transition: none;
+	}
+	/* Where the on-screen keyboard was, while the keys have taken its place. */
+	.swipe.active .track {
+		min-height: var(--room, 0px);
 	}
 	.swipe.active .pane {
 		display: flex;
@@ -377,6 +482,26 @@
 		transition:
 			max-height 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
 			padding 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+	}
+	/* In the keyboard's place there is room for all the keys one above the other, a little larger than
+	   usual and no more: what is left stays empty under them. */
+	.swipe.roomy .keys-pane {
+		--key-h: max(2.2rem, 1.6em, 52px);
+		flex-direction: column;
+		/* The room alone sets the height: while the keyboard is still going down, keys that do not fit
+		   yet reach down behind it, rather than push the dock's top up. */
+		min-height: 0;
+	}
+	.roomy .rows,
+	.roomy .row {
+		flex: none;
+	}
+	.roomy .row {
+		height: var(--key-h);
+	}
+	.roomy .cross {
+		grid-template-columns: repeat(3, 1fr);
+		grid-template-rows: repeat(2, var(--key-h));
 	}
 	/* Two small dots on the dock's top edge, the lit one the panel that shows. */
 	.dots {

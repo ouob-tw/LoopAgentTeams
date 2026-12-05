@@ -498,6 +498,34 @@
 	const openAgent = (id: string) => navigation.go({ kind: 'agent', id });
 	let commandLine = $state<CommandLine>();
 	let dockSwipe = $state<DockSwipe>();
+	/** The 按鍵面板 holds the on-screen keyboard's place (DockSwipe.svelte): the page ends where the dock's
+	 *  top was then, worked out from the keyboard alone, which the dock's own height follows a frame late. */
+	let dockHeld = $state(0);
+	let heldDock = $state(0);
+	/** Held on until the dock's measured height has caught up with the keyboard, or for a moment. */
+	let pageHeld = $state(false);
+	let heldTimer: ReturnType<typeof setTimeout> | undefined;
+	$effect(() => {
+		if (dockHeld <= 0) return;
+		heldDock = untrack(() => dockHeight) + dockHeld;
+		pageHeld = true;
+	});
+	$effect(() => {
+		if (dockHeld > 0 || !pageHeld) return;
+		if (Math.abs(dockHeight - (heldDock - keyboard)) <= 1) {
+			pageHeld = false;
+			return;
+		}
+		clearTimeout(heldTimer);
+		heldTimer = setTimeout(() => (pageHeld = dockHeld > 0), 300);
+		return () => clearTimeout(heldTimer);
+	});
+	/** How far the 終端分頁, kept at its least height, reaches under the dock: while the keyboard is up
+	 *  there is not room for it all. */
+	function screenShort() {
+		const detail = document.querySelector<HTMLElement>('.page.screen-open .detail');
+		return detail ? Math.max(0, detail.scrollHeight - detail.clientHeight) : 0;
+	}
 	const lineTarget = $derived(controller ?? agentController);
 	const lineAgent = $derived(view?.kind === 'agent' && !agentController ? agent : undefined);
 	const lineClosed = $derived(view?.kind === 'agent' ? closedAgent : undefined);
@@ -719,7 +747,7 @@
 	></div>
 {/snippet}
 
-<div class="page" class:testing={testDevice.view !== null} class:screen-open={screenView.agentId !== null} class:screen-phone={screenView.phone} class:screen-direct={screenView.direct} style:--dock-h="{dockHeight}px" style:--keyboard="{keyboard}px">
+<div class="page" class:testing={testDevice.view !== null} class:screen-open={screenView.agentId !== null} class:screen-phone={screenView.phone} class:screen-direct={screenView.direct} style:--dock-h="{dockHeight}px" style:--dock-held={pageHeld ? `${Math.max(0, heldDock - keyboard)}px` : null} style:--keyboard="{keyboard}px">
 	{#if testDevice.view}
 		<div class="test-band" data-covers="top" role="status" title={TEST_DEVICE_RULE}>
 			<span class="test-pill"><FlaskConical size="1.05em" aria-hidden="true" /><strong>測試裝置</strong><span class="test-label">{testDevice.view.label}</span><span class="test-until">{testUntil} 到期</span></span>
@@ -1084,7 +1112,7 @@
 				away={lineAway}
 			/>
 			<!-- A controller's page on the Herdr tab is written to as on its information page. -->
-			<DockSwipe bind:this={dockSwipe} keyboardUp={keyboardShown}>
+			<DockSwipe bind:this={dockSwipe} keyboardUp={keyboardShown} {keyboard} bind:held={dockHeld} {screenShort}>
 				<CommandLine
 					bind:this={commandLine}
 					controllers={herdrControllers}
@@ -1737,7 +1765,7 @@
 			display: block;
 			height: auto;
 			/* The end of every screen stays clear of the fixed command line. */
-			padding-bottom: var(--dock-h, 0px);
+			padding-bottom: var(--dock-held, var(--dock-h, 0px));
 		}
 		.dock {
 			position: fixed;

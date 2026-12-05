@@ -240,12 +240,14 @@ test('the key panel shows the note at its top, with the dots on it, only while i
 			return { text: note.innerText.trim(), seen: r.height > 20 && r.left > -1 && r.right <= innerWidth + 1 && r.bottom <= keys.top + 1, dotOnIt: dot.top >= r.top && dot.bottom <= r.bottom, dotTold: lit !== getComputedStyle(note).backgroundColor };
 		})()`)
 	).toEqual({ text: '打的字會直接進終端', seen: true, dotOnIt: true, dotTold: true });
-	expect(await focused()).toBe(true);
+	// The keys take the focus from the box, so no key brings up the keyboard (#811).
+	expect(await focused()).toBe(false);
 	await tab.swipeOn('.keys-pane', 200);
 	await tab.until(`Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2 && document.querySelector('.track').getAnimations().length === 0 && document.querySelector('.direct-note.keys').getAnimations().length === 0`, 'the box, the note put away');
 	expect(await noteShows()).toBe(false);
 	expect(await tab.eval(`getComputedStyle(document.querySelector('.direct-note.keys')).visibility`)).toBe('hidden');
 	expect(Math.abs((await dockHeight()) - on)).toBeLessThan(1);
+	await tab.eval(`document.querySelector('.direct-box').focus()`);
 	// A Latin word waits in the box for its space.
 	await insert('abcdef');
 	await tab.eval(`document.querySelector('.direct-box').setSelectionRange(0, 0)`);
@@ -382,6 +384,7 @@ test('text that waits is not joined onto a digit pressed on the panel, nor past 
 	await expectCalls([text('甲')]);
 	await showKeys();
 	await panelKey('1');
+	await backToBox();
 	await insert('乙');
 	await insert('丙');
 	await tab.eval(`window.release()`);
@@ -1317,6 +1320,13 @@ const showKeys = async () => {
 	await tab.swipeOn('.dock .direct-box', -200);
 	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the key panel');
 };
+/** Back from the panel to the box, and into it as a tap would: with no keyboard up when the keys
+ *  came, the focus does not come back by itself. */
+const backToBox = async () => {
+	await tab.swipeOn('.dock .keys-pane', 200);
+	await tab.until(`Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2`, 'the box');
+	await tab.eval(`document.querySelector('.direct-box').focus()`);
+};
 const panelKey = (label: string) => tab.eval(`[...document.querySelectorAll('.dock .keys-pane button.key')].find((key) => key.innerText.trim() === ${JSON.stringify(label)}).click()`);
 
 /** The box's own focus moves, from now: 'out' and 'in'. */
@@ -1506,7 +1516,10 @@ for (const [way, end] of Object.entries<() => Promise<unknown>>({
 			await expectCalls([text('甲')]);
 			await showKeys();
 			for (const label of ['Enter', '1']) await panelKey(label);
-			if (behind) await insert(behind);
+			if (behind) {
+				await backToBox();
+				await insert(behind);
+			}
 			await end();
 			if (way === 'turning it off') await tab.until(`!!document.querySelector('.kept section')`, 'the area');
 			else await paused();
@@ -1834,7 +1847,7 @@ test('installed app: a link to the board itself asks first only while there is u
 	await tab.until(`location.pathname === '/manifest.webmanifest'`, 'the link opened without asking');
 }, TEST_MS);
 
-test('with the keyboard up, a swipe in its box shows the keys and back: the focus stays and nothing goes', async () => {
+test('with the keyboard up, a swipe in its box shows the keys, which take the focus, and back, which gives it back; a key pressed brings no focus to a box; nothing goes but the key (#811)', async () => {
 	await visit();
 	await turnOn();
 	await keyboard(300);
@@ -1847,21 +1860,22 @@ test('with the keyboard up, a swipe in its box shows the keys and back: the focu
 	await tab.liftFinger();
 	await tab.until(keysShown, 'the keys');
 	await shot('swipe-3-keys');
-	expect(await focused()).toBe(true);
+	expect(await focused()).toBe(false);
 	await tab.swipeOn('.keys-pane', 160, { ms: 300 });
 	await tab.until(`!${keysShown} && document.querySelector('.track').getAnimations().length === 0`, 'the line');
-	expect(await focused()).toBe(true);
+	await tab.until(`document.activeElement === document.querySelector('.direct-box')`, 'the focus back in the box');
 	await expectCalls([]);
-	// Shift is for the keys alone: text typed while it is lit goes as it is.
 	await tab.swipeOn('.direct-box', -160, { ms: 300 });
 	await tab.until(keysShown, 'the keys again');
-	await tab.pointerClick('.keys-pane .shift');
-	await insert('甲');
-	await expectCalls([text('甲')]);
+	await tab.until(`document.querySelector('.track').getAnimations().length === 0`, 'the keys at rest');
+	await tap('.keys-pane button.key:not(.shift)');
+	await drawn();
+	expect(await tab.eval(`['TEXTAREA', 'INPUT'].includes(document.activeElement?.tagName)`)).toBe(false);
+	await expectCalls([pressed('esc')]);
 }, TEST_MS);
 
 for (const [size, scripts] of [['usual', []], ['largest', [`localStorage.setItem('lat-board-min-font', '24')`, `localStorage.setItem('lat-board-scale', '150')`]]] as [string, string[]][]) {
-	test(`the swipe in the dark theme at ${size} text: the keys' own note shows over them, and the focus stays in the box`, async () => {
+	test(`the swipe in the dark theme at ${size} text: the keys' own note shows over them, and the focus leaves the box`, async () => {
 		await visit({ scripts });
 		await tab.eval(`(document.documentElement.dataset.theme = 'dark', true)`);
 		await turnOn();
@@ -1874,7 +1888,7 @@ for (const [size, scripts] of [['usual', []], ['largest', [`localStorage.setItem
 		await tab.until(`(() => { const dock = document.querySelector('.dock').getBoundingClientRect(); return Math.abs(document.querySelector('.keys-pane').getBoundingClientRect().left - dock.left) < 2 && document.querySelector('.track').getAnimations().length === 0; })()`, 'the keys');
 		await drawn();
 		await shot(`swipe-dark-${size}-2-keys`);
-		expect(await focused()).toBe(true);
+		expect(await focused()).toBe(false);
 		expect(await tab.eval(`(() => { const r = document.querySelector('.direct-note').getBoundingClientRect(); return r.top >= 0 && r.width === innerWidth; })()`)).toBe(true);
 		await expectCalls([]);
 	}, TEST_MS);
@@ -2116,7 +2130,7 @@ test('a drag that starts on the switch never presses it, off or on: a flick left
 		await tab.swipeOn('.direct-switch', -26, { ms: 40 });
 		await tab.until(at('.keys-pane'), 'the keys');
 		expect(await isOn()).toBe(on);
-		if (on) expect(await focused()).toBe(true);
+		if (on) expect(await focused()).toBe(false);
 		await tab.swipeOn('.keys-pane', 250);
 		await tab.until(at('.bar-pane'), 'the command line again');
 		expect(await isOn()).toBe(on);
