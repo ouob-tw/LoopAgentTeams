@@ -2277,11 +2277,12 @@ def undeclared_wait_check(record, message):
 
 
 # Wording in a `NO REPLY:` summary line that asks the user to act (#813): `請…` opening a
-# clause (mid-clause `請你` is mostly a plan, as in 審完會請你確認), `告訴我`, or waiting on you.
+# clause, alone or after a "now / next" adverb (elsewhere mid-clause `請你` is mostly a plan, as
+# in 審完會請你確認), `告訴我` not yet happened, or waiting on you and not negated.
 USER_REQUEST = re.compile(
-    r'(?:^|[，。；：！？、,;:!?（(])\s*請(?:你|您|把|核准|回覆|確認|看過|看完|到|在(?!請)|先|有空|用手機)'
-    r'|請告訴我|(?<!會)告訴我'
-    r'|(?<!沒有)(?<!沒)(?:等|待)[你您][^，。；,;]{0,6}?(?:看|確認|回覆|回答|答|核准|決定|選|處理|解鎖)')
+    r'(?:^|[，。；：！？、,;:!?（(])\s*(?:現在|目前|下一步|接下來|另外|所以|因此|麻煩|也|先)?請(?:你|您|把|核准|回覆|確認|看過|看完|到|在(?!請)|先|有空|用手機)'
+    r'|請告訴我|(?<![會已])告訴我'
+    r'|(?<!沒有)(?<!沒)(?<!不需要)(?<!不需)(?<!不用)(?<!不必)(?<!無需)(?:等|待)[你您][^，。；,;]{0,6}?(?:看|確認|回覆|回答|答|核准|決定|選|處理|解鎖)')
 
 
 def names_own_pending_question(record, summary):

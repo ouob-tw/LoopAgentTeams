@@ -302,7 +302,8 @@ class SessionTests(unittest.TestCase):
         self.activate()
         self.declare_wait()
         for summary in ('請核准密碼庫申請 #18', '#121 查明了，請把 Endpoint Servers 改回 2',
-                        '檢閱頁已完成，請看過後告訴我要先修哪些', '兩題仍在等你回覆'):
+                        '檢閱頁已完成，請看過後告訴我要先修哪些', '兩題仍在等你回覆',
+                        '現在請你核准密碼庫申請 #18', '下一步請把 Endpoint Servers 改回 2'):
             with self.subTest(summary=summary):
                 message = f'Done\nNO REPLY: {summary}'
                 held = json.loads(self.stop_hook(message).stdout)
@@ -318,7 +319,10 @@ class SessionTests(unittest.TestCase):
         self.declare_wait()
         for message in ('NO REPLY: 等 Agent，尚無新增結果', 'NO REPLY: 規格審查中，審完會請你確認',
                         'NO REPLY: 已請實作者併入 dev', 'NO REPLY: 目前沒有待你回答的題目',
-                        'NO REPLY: hapi 會告訴我怎麼處理', '請把設定改回 2\nNO REPLY: 驗收中'):
+                        'NO REPLY: hapi 會告訴我怎麼處理',
+                        'NO REPLY: hapi 已告訴我原因，實作繼續',
+                        'NO REPLY: 不需要等你確認，Agent 正在驗收',
+                        '請把設定改回 2\nNO REPLY: 驗收中'):
             with self.subTest(message=message):
                 self.assert_silent(self.stop_hook(message))
 
