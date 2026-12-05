@@ -363,13 +363,20 @@
 		max-height: 0;
 		padding-block: 0;
 		overflow: hidden;
+		/* Nor is it read out while it is put away. */
+		visibility: hidden;
 		transition:
 			max-height 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
-			padding 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+			padding 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
+			visibility 0.22s;
 	}
 	.keys-seen .keys-side :global(.direct-note.keys) {
 		max-height: 12em;
 		padding-block: 0.6rem 0.25rem;
+		visibility: visible;
+		transition:
+			max-height 0.22s cubic-bezier(0.2, 0.8, 0.2, 1),
+			padding 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
 	}
 	/* Two small dots on the dock's top edge, the lit one the panel that shows. */
 	.dots {

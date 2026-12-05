@@ -8,7 +8,7 @@
 	import { countKeys, countsText } from '#lib/board/screen.ts';
 
 	let { place }: { place: 'over' | 'keys' } = $props();
-	const shown = $derived(directTyping.on && directTyping.paused === (place === 'over'));
+	const shown = $derived(directTyping.on && (place === 'over' ? directTyping.paused : !directTyping.paused));
 </script>
 
 {#if shown}

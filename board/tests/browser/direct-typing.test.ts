@@ -197,11 +197,6 @@ test('off at first; on, text, Enter and Backspace go in order and the box emptie
 /** Whether 直打's note takes room on the screen: the keys' own takes none while they are away. */
 const noteShows = () =>
 	tab.eval<boolean>(`[...document.querySelectorAll('.direct-note')].some((note) => { const r = note.getBoundingClientRect(); return r.height > 0 && r.left < innerWidth && r.right > 0; })`);
-/** A finger's tap at (x, y). */
-async function tapAt(x: number, y: number) {
-	await tab.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
-	await tab.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-}
 const dockHeight = () => tab.eval<number>(`document.querySelector('.dock').getBoundingClientRect().height`);
 
 test('on: the box itself says what it does, looks disabled and takes no row over the dock; a tap keeps the focus and the mode, and nothing goes (#810)', async () => {
@@ -219,8 +214,7 @@ test('on: the box itself says what it does, looks disabled and takes no row over
 			return { hint: box.matches(':placeholder-shown') && box.placeholder, disabled: box.disabled, readOnly: box.readOnly, caret: getComputedStyle(box).caretColor };
 		})()`)
 	).toEqual({ hint: '打的字會直接進終端', disabled: false, readOnly: false, caret: 'rgba(0, 0, 0, 0)' });
-	const { x, y } = await tab.eval<{ x: number; y: number }>(`(() => { const r = document.querySelector('.direct-box').getBoundingClientRect(); return { x: r.x + 20, y: r.y + r.height / 2 }; })()`);
-	await tapAt(x, y);
+	await tap('.direct-box', 20);
 	await drawn();
 	expect({ focused: await focused(), on: await isOn() }).toEqual({ focused: true, on: true });
 	// What is being composed takes the hint's place.
@@ -230,14 +224,13 @@ test('on: the box itself says what it does, looks disabled and takes no row over
 	await expectCalls([]);
 }, TEST_MS);
 
-test('the key panel shows the note at its top, with the dots on it, only while it shows; paused, the note stays over both, and a tap leaves the caret at the end of what is kept (#810)', async () => {
+test('the key panel shows the note at its top, with the dots on it, only while it shows; a tap leaves the caret at the end of a word not yet sent; paused, the note stays over both (#810)', async () => {
 	await visit();
 	await keyboard(300);
 	await turnOn();
 	const on = await dockHeight();
 	await tab.swipeOn('.direct-box', -200);
-	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2 && document.querySelector('.track').getAnimations().length === 0`, 'the key panel');
-	await sleep(300);
+	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2 && document.querySelector('.track').getAnimations().length === 0 && document.querySelector('.direct-note.keys').getAnimations().length === 0`, 'the key panel and its note');
 	expect(
 		await tab.eval(`(() => {
 			const note = document.querySelector('.direct-note.keys');
@@ -249,25 +242,27 @@ test('the key panel shows the note at its top, with the dots on it, only while i
 	).toEqual({ text: '打的字會直接進終端', seen: true, dotOnIt: true, dotTold: true });
 	expect(await focused()).toBe(true);
 	await tab.swipeOn('.keys-pane', 200);
-	await tab.until(`Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2 && document.querySelector('.track').getAnimations().length === 0`, 'the box');
-	await sleep(300);
+	await tab.until(`Math.abs(document.querySelector('.dock .bar-pane').getBoundingClientRect().left) < 2 && document.querySelector('.track').getAnimations().length === 0 && document.querySelector('.direct-note.keys').getAnimations().length === 0`, 'the box, the note put away');
 	expect(await noteShows()).toBe(false);
+	expect(await tab.eval(`getComputedStyle(document.querySelector('.direct-note.keys')).visibility`)).toBe('hidden');
 	expect(Math.abs((await dockHeight()) - on)).toBeLessThan(1);
+	// A Latin word waits in the box for its space.
+	await insert('abcdef');
+	await tab.eval(`document.querySelector('.direct-box').setSelectionRange(0, 0)`);
+	await tap('.direct-box', 14);
+	await drawn();
+	expect(await tab.eval(`(() => { const box = document.querySelector('.direct-box'); return [box.selectionStart, box.selectionEnd, box.value]; })()`)).toEqual([6, 6, 'abcdef']);
+	expect({ focused: await focused(), on: await isOn() }).toEqual({ focused: true, on: true });
+	await insert(' ');
+	await expectCalls([text('abcdef ')]);
 	setHerdr({ fail: { 'pane send-text': { exit: 1, stderr: 'refused' } } });
 	await insert('一');
 	await paused();
 	expect(await tab.eval(`document.querySelector('.direct-box').placeholder`)).toBe('直打已暫停');
-	await insert('留著的一段字');
-	await tab.eval(`document.querySelector('.direct-box').setSelectionRange(0, 0)`);
-	const { x, y } = await tab.eval<{ x: number; y: number }>(`(() => { const r = document.querySelector('.direct-box').getBoundingClientRect(); return { x: r.x + 14, y: r.y + r.height / 2 }; })()`);
-	await tapAt(x, y);
-	await drawn();
-	expect(await tab.eval(`(() => { const box = document.querySelector('.direct-box'); return [box.selectionStart, box.selectionEnd, box.value.length]; })()`)).toEqual([6, 6, 6]);
-	expect({ focused: await focused(), on: await isOn() }).toEqual({ focused: true, on: true });
 	await tab.swipeOn('.direct-box', -200);
 	await tab.until(`document.querySelector('.dock .keys-pane').getBoundingClientRect().left < 2`, 'the key panel');
 	expect(await tab.eval(`[...document.querySelectorAll('.direct-note')].filter((note) => note.getBoundingClientRect().height > 0).map((note) => note.className.includes('over') && note.innerText.includes('直打已暫停'))`)).toEqual([true]);
-	await expectCalls([text('一')]);
+	await expectCalls([text('abcdef '), text('一')]);
 }, TEST_MS);
 
 test('what is being composed shows and does not go; the text chosen goes once', async () => {
@@ -282,12 +277,13 @@ test('what is being composed shows and does not go; the text chosen goes once', 
 }, TEST_MS);
 
 /** A real tap, as a finger makes it. */
-async function tap(selector: string) {
+/** A finger's tap on the first shown match of `selector`: at its centre, or `fromLeft` px in from its left. */
+async function tap(selector: string, fromLeft?: number) {
 	const at = await tab.eval<{ x: number; y: number; hit: boolean } | null>(`(() => {
 		const part = [...document.querySelectorAll(${JSON.stringify(selector)})].find((one) => one.getClientRects().length);
 		if (!part) return null;
 		const { left, top, width, height } = part.getBoundingClientRect();
-		const [x, y] = [left + width / 2, top + height / 2];
+		const [x, y] = [left + ${fromLeft ?? 'width / 2'}, top + height / 2];
 		const hit = document.elementFromPoint(x, y);
 		return { x, y, hit: part.contains(hit) };
 	})()`);

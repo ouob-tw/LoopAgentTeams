@@ -4,7 +4,7 @@
 	// typed, growing with it. `data-kept`: text put back into it by `link-open.ts` would be typed.
 	// It looks disabled and says what it does in itself, giving way to what is composed or kept: only
 	// the 直打 switch changes the mode. It is never disabled or read-only, as the keyboard types into
-	// it; a press on it keeps or brings back the keyboard and leaves the caret at the end.
+	// it; a press on it keeps or brings back the keyboard and, but while paused, leaves the caret at the end.
 	import { onMount } from 'svelte';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
 	import type { BoxEvent } from '#lib/board/direct-typing.ts';
@@ -18,9 +18,10 @@
 	let pressedAt = -Infinity;
 	const interrupted = () => down || performance.now() - pressedAt < PRESS_MS || document.hidden || !document.hasFocus() || document.activeElement !== box;
 
-	/** A press moves no caret into what it keeps while paused: typing goes on at the end. */
+	/** While it types, a press moves no caret into what it holds (a word not yet sent, a paste waiting
+	 *  for Enter): typing goes on at the end. Paused, what it keeps is the user's to edit. */
 	function keepCaretAtEnd() {
-		if (composing) return;
+		if (composing || directTyping.paused) return;
 		const end = box.value.length;
 		if (box.selectionStart !== end || box.selectionEnd !== end) box.setSelectionRange(end, end);
 	}
@@ -114,6 +115,7 @@
 	}
 	.paused textarea::placeholder {
 		color: var(--muted);
+		font-weight: 400;
 	}
 	/* Chrome puts a light yellow behind text being composed when the input method names no colour:
 	   dark text on white is read in both themes. */
