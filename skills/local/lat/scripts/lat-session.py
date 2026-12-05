@@ -2276,6 +2276,42 @@ def undeclared_wait_check(record, message):
             '真的不需要聲明就直接照原樣結束回合。')
 
 
+# Wording in a `NO REPLY:` summary line that asks the user to act (#813): `請…` opening a
+# clause (mid-clause `請你` is mostly a plan, as in 審完會請你確認), `告訴我`, or waiting on you.
+USER_REQUEST = re.compile(
+    r'(?:^|[，。；：！？、,;:!?（(])\s*請(?:你|您|把|核准|回覆|確認|看過|看完|到|在(?!請)|先|有空|用手機)'
+    r'|請告訴我|(?<!會)告訴我'
+    r'|(?<!沒有)(?<!沒)(?:等|待)[你您][^，。；,;]{0,6}?(?:看|確認|回覆|回答|答|核准|決定|選|處理|解鎖)')
+
+
+def names_own_pending_question(record, summary):
+    """Whether the summary writes the ID of a pending question this controller may cite."""
+    decisions = Path(record['decisions_path'])
+    named = [path for path in sorted(decisions.glob('*.md'))
+             if re.search(rf'(?<![A-Za-z0-9_.-]){re.escape(path.stem)}(?![A-Za-z0-9_-]|\.[A-Za-z0-9])',
+                          summary)]
+    if not named:
+        return False
+    foreign = panel_module('questions').foreign_decision_ids(
+        own_questions_path(panel_module(), record), decisions, record['session_id'])
+    return any(path.stem not in foreign and read_decision_status(path).status == 'pending'
+               and read_decision_session(path) in (None, record['session_id'])
+               for path in named)
+
+
+def unasked_request_check(record, message):
+    """Why a NO REPLY Stop should be held for asking the user without a question, or None."""
+    lines = [line for line in message.splitlines() if line.strip()]
+    if not lines or not lines[-1].startswith('NO REPLY:'):
+        return None
+    summary = lines[-1].removeprefix('NO REPLY:').strip()
+    if not USER_REQUEST.search(summary) or names_own_pending_question(record, summary):
+        return None
+    return ('LAT 求助檢查未通過：這則以 `NO REPLY:` 結尾，但摘要行要使用者做事，使用者不會收到通知。'
+            '要使用者行動時，用 `question ask` 發待決題，並以 `DECIDE: <題號> r<版本>` 結尾；'
+            '已經問過的，在摘要行寫出仍待答的題號。其實不需要使用者做事就照原樣結束回合。')
+
+
 def background_wait_reason(record, background):
     """The hold reason when only background commands keep a NO REPLY turn waiting."""
     command = watch_command(record, 'alarm')
@@ -2427,6 +2463,13 @@ def report_stop(record, payload):
                 reasons.append(background_wait_reason(record, background))
             elif undeclared:
                 reasons.append(undeclared)
+        try:
+            unasked = unasked_request_check(record, message)
+        except Exception as exc:  # noqa: BLE001 - a broken check never holds the Stop
+            notes.append(f'LAT 求助檢查發生錯誤，未攔下：{exc}')
+        else:
+            if unasked:
+                reasons.append(unasked)
         try:
             refresh_review_at_stop(record)
         except Exception as exc:  # noqa: BLE001 - a broken rebuild never holds the Stop
