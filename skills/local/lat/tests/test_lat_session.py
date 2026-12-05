@@ -298,6 +298,12 @@ class SessionTests(unittest.TestCase):
                     self.record.unlink()
                     (self.root / 'reports' / f'{SESSION}.jsonl').unlink()
 
+    def test_no_reply_with_a_pending_alarm_is_not_told_to_run_wait(self):
+        # wait refuses over a pending alarm, so the hook must not print that command then.
+        self.activate()
+        self.declare_wait(kind='alarm', reason='check alerts', due_at=3000)
+        self.assert_silent(self.stop_hook('Done\nNO REPLY: waiting'))
+
     def activate_named(self, name, *agents):
         self.set_hcom_agents(*agents)
         return self.cli('activate', '--workspace', self.work, '--progress', self.progress,

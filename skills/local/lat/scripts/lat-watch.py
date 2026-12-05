@@ -4222,17 +4222,24 @@ def alarm_watcher_running(workspace, record):
     return watcher_process_matches(pid, expected)
 
 
-def replaced_alarm_warning(previous):
-    """The stderr line for a wait or alarm that replaces an alarm not yet rung, else None."""
+def unrung_alarm(previous):
+    """Reason and time of an alarm not yet rung, else None."""
     if not previous or previous.get('kind') != 'alarm' or not previous.get('active', True):
         return None
     due = previous.get('due_at')
     at = due if due is not None else previous.get('timeout_at')
     when = (datetime.fromtimestamp(at).astimezone().isoformat(timespec='minutes')
             if isinstance(at, (int, float)) else 'unknown')
-    return (f"LAT watch warning: replaced your alarm that had not rung yet "
-            f"(reason: {previous.get('reason')}; {'due' if due is not None else 'times out'} "
-            f"{when}). Each agent keeps one wait or alarm; register it again if still needed.")
+    return (f"reason: {previous.get('reason')}; {'due' if due is not None else 'times out'} "
+            f"{when}")
+
+
+def replaced_alarm_warning(previous):
+    """The stderr line for a wait or alarm that replaces an alarm not yet rung, else None."""
+    if not (alarm := unrung_alarm(previous)):
+        return None
+    return (f"LAT watch warning: replaced your alarm that had not rung yet ({alarm}). "
+            "Each agent keeps one wait or alarm; register it again if still needed.")
 
 
 def declare_alarm(args):
@@ -4431,6 +4438,11 @@ def declare_wait(args):
     with wait_lock(path):
         previous, wait_original = read_wait(path)
         previous = previous or {}
+        if not args.drop_alarm and (alarm := unrung_alarm(previous)):
+            raise ValueError(
+                f'Cannot wait: your alarm has not rung yet ({alarm}). Nothing was changed. '
+                'Keep the alarm (it already counts as your wait), or run the same wait '
+                'command with --drop-alarm to replace it.')
         same_target = not waits_for_orchestrator and previous.get('target') == declaration['target']
         declaration['expiry_count'] = previous.get('expiry_count', 0) if same_target else 0
         if same_target and declaration['expiry_count']:
@@ -4657,6 +4669,8 @@ def main():
     waiting.add_argument('--json', action='store_true',
                          help='print the saved declaration as JSON instead of a one-line summary')
     waiting.add_argument('--reason', required=True)
+    waiting.add_argument('--drop-alarm', action='store_true',
+                         help='Replace your alarm that has not rung yet (refused without this)')
     waiting.add_argument('--minutes', type=int, choices=range(1, 721),
                          metavar='1..720', help=f'Agent wait deadline (default: {WAIT_DEFAULT_MINUTES} minutes)')
     alarm = commands.add_parser('alarm', help='Register a watcher-owned wake-up alarm')

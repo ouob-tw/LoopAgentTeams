@@ -2999,22 +2999,48 @@ if [ "$1" = notification ] && [ -f "$FAKE_HERDR_LOG.fail" ]; then exit 1; fi
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertIn('replaced your alarm that had not rung yet', second.stderr)
         self.assertIn(f'reason: resume result check; due {when}', second.stderr)
-        # A wait over a pending file alarm names its timeout instead.
-        timeout = json.loads(second.stdout)['timeout_at']
-        wait = self.cli('wait', '--json', '--workspace', self.work, '--agent', 'worker-open',
-                        '--for', 'reviewer', '--reason', 'review round')
-        self.assertEqual(wait.returncode, 0, wait.stderr)
-        self.assertIn('times out ' + datetime.fromtimestamp(timeout).astimezone()
-                      .isoformat(timespec='minutes'), wait.stderr)
-        # Replacing a wait or a rung alarm prints nothing extra.
-        again = self.cli('wait', '--json', '--workspace', self.work, '--agent', 'worker-open',
-                         '--for', 'reviewer', '--reason', 'review round')
-        self.assertEqual(again.stderr, '')
+        # Replacing a rung alarm prints nothing extra.
         path = load_watch().wait_path(self.work, 'worker-open')
         rung = dict(json.loads(self.alarm_cli('--after', 5).stdout), active=False,
                     released_reason='rang')
         path.write_text(json.dumps(rung))
         self.assertEqual(self.alarm_cli('--after', 5).stderr, '')
+
+    def test_wait_refuses_to_drop_an_unrung_alarm_unless_told_to(self):
+        self.alarm_monitor()
+        path = load_watch().wait_path(self.work, 'worker-open')
+
+        def wait(*extra):
+            return self.cli('wait', '--json', '--workspace', self.work, '--agent', 'worker-open',
+                            '--for', 'reviewer', '--reason', 'review round', *extra)
+
+        for condition, key, label in ((('--after', 30), 'due_at', 'due'),
+                                      (('--file', self.root / 'result'), 'timeout_at', 'times out')):
+            with self.subTest(label):
+                alarm = self.alarm_cli(*condition)
+                self.assertEqual(alarm.returncode, 0, alarm.stderr)
+                before = path.read_bytes()
+                when = datetime.fromtimestamp(json.loads(alarm.stdout)[key]).astimezone()
+                refused = wait()
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(refused.stdout, '')
+                self.assertEqual(path.read_bytes(), before)
+                self.assertIn(f"reason: resume result check; {label} "
+                              f"{when.isoformat(timespec='minutes')}", refused.stderr)
+                self.assertIn('--drop-alarm', refused.stderr)
+                replaced = wait('--drop-alarm')
+                self.assertEqual(replaced.returncode, 0, replaced.stderr)
+                self.assertIn('replaced your alarm that had not rung yet', replaced.stderr)
+                self.assertEqual(json.loads(path.read_text())['kind'], 'agent')
+        # Over a wait or a rung alarm, wait works as before and prints no warning.
+        again = wait()
+        self.assertEqual((again.returncode, again.stderr), (0, ''))
+        rung = dict(json.loads(self.alarm_cli('--after', 5).stdout), active=False,
+                    released_reason='rang')
+        path.write_text(json.dumps(rung))
+        after = wait()
+        self.assertEqual((after.returncode, after.stderr), (0, ''))
+        self.assertEqual(json.loads(path.read_text())['kind'], 'agent')
 
     def test_legacy_baseline_then_rule_change_notifies_once_and_survives_restart(self):
         skill, record = self.rule_session()
@@ -6913,7 +6939,7 @@ esac
                     watch.declare_wait(argparse.Namespace(
                         workspace=self.work, agent='worker-open', target=['reviewer'],
                         reason='review', minutes=None, for_pending=False,
-                        for_my_agents=False, json=True))
+                        for_my_agents=False, json=True, drop_alarm=False))
             except Exception as error:  # surfaced through the assertion below
                 errors.append(error)
 
