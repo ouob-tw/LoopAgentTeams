@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The command line's 直打 switch, on a phone while a 終端分頁 is shown. A press keeps the on-screen
+	// The command line's 直打 switch, on a phone or a tablet while a 終端分頁 is shown. A press keeps the on-screen
 	// keyboard: the focus goes straight from one box to the other. It keeps its place and
 	// size, off and on, so a second press finds it again and never another button. It is an icon alone at
 	// the left of the box, away from the send button at its right, on a phone and a tablet alike; its

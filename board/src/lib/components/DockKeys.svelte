@@ -103,6 +103,7 @@
 		const box = typedIn;
 		typedIn = null;
 		keyPanel.shown = false;
+		directTyping.backFromKeys();
 		// At once, in the touch that brought the line back, which a phone needs to bring up its keyboard.
 		if (box?.isConnected) box.focus({ preventScroll: true });
 		waitForKeyboard();
@@ -123,6 +124,7 @@
 	function focused(event: FocusEvent) {
 		if (!keyPanel.shown || !(event.target instanceof HTMLTextAreaElement) || !line?.contains(event.target)) return;
 		if (tapped.box !== event.target || event.timeStamp - tapped.at > TAP_FOCUS_MS) return;
+		directTyping.backFromKeys();
 		typedIn = null;
 		keyPanel.shown = false;
 		waitForKeyboard();

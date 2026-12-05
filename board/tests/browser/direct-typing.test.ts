@@ -2994,13 +2994,15 @@ for (const way of ['the 按鍵 button', 'a tap in the box'] as const) {
 	}, TEST_MS);
 }
 
-test('直打 on, zhuyin still being chosen in the box when 按鍵 is pressed: it is not typed, as any composition the user did not choose (#820)', async () => {
-	await visit({ scripts: [keyboardModel(300)] });
-	await turnOn();
-	await tab.until(`window.keyboardShown() === 300`, 'the keyboard up');
-	await compose('ㄋㄧˇ');
-	await showKeys();
-	await paused();
-	expect(await value()).toBe('ㄋㄧˇ');
-	await expectCalls([]);
-}, TEST_MS);
+for (const composing of ['ㄋㄧˇ', '你ㄏㄠˇ', '你好']) {
+	test(`直打 on, ${JSON.stringify(composing)} still being chosen in the box when 按鍵 is pressed: it is not typed, as any composition the user did not choose (#820)`, async () => {
+		await visit({ scripts: [keyboardModel(300)] });
+		await turnOn();
+		await tab.until(`window.keyboardShown() === 300`, 'the keyboard up');
+		await compose(composing);
+		await showKeys();
+		await paused();
+		expect(await value()).toBe(composing);
+		await expectCalls([]);
+	}, TEST_MS);
+}

@@ -516,7 +516,8 @@
 		</div>
 		{@render keysToggle()}
 	{:else}
-		<!-- On a tablet next to the box, so where the row wraps, the box keeps its width. -->
+		<!-- On a tablet the 按鍵 button right after the box (the 直打 switch is at its left), so where the row
+		     wraps, the box keeps its width. -->
 		{@render keysToggle()}
 		{@render picker()}
 		{@render optionsButton()}
