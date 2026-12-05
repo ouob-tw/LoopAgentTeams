@@ -15,6 +15,10 @@ const isTyped = (input: KeyInput) => screenView.typed.has(input);
 /** How long what a composition ended with waits. Its end comes before the box's `blur`, and may
  *  come before the page is hidden: either within this time means that it was not chosen. */
 const CHOSEN_MS = 50;
+/** How long after the 按鍵面板 took the box's focus a composition ending, and the box's leaving, are that. */
+const FOR_KEYS_MS = 300;
+/** Only zhuyin and its tone marks: still to be chosen, not text. */
+const ZHUYIN_ONLY = /^[\u3100-\u312f\u31a0-\u31bfˊˇˋ˙\s]+$/u;
 
 class DirectTyping {
 	/** The agent it was turned on for; null while off. */
@@ -41,6 +45,8 @@ class DirectTyping {
 	#held: KeyInput[] = [];
 	#chosen: ReturnType<typeof setTimeout> | undefined;
 	#rereading = false;
+	/** Until when the box's focus is being taken by the 按鍵面板 (`leaveForKeys`). */
+	#forKeysUntil = -Infinity;
 
 	constructor() {
 		screenView.onfailed = (agentId, unsent) => this.#failed(agentId, unsent);
@@ -181,9 +187,27 @@ class DirectTyping {
 		}
 	}
 
+	/** The 按鍵 button takes the focus from the box (DockKeys.svelte), which puts the keyboard away. A word
+	 *  the keyboard was still composing there (Gboard composes each English word until a space) is ended
+	 *  by that, and was chosen: it stays in the box as typed, and goes before the next key, and 直打 goes
+	 *  on. Only zhuyin still to be chosen is not text: that ends as any composition the user did not
+	 *  choose. */
+	leaveForKeys(box: HTMLElement): void {
+		this.#forKeysUntil = performance.now() + FOR_KEYS_MS;
+		box.blur();
+	}
+
+	/** Whether a composition that ends now, with `data`, was ended by the 按鍵面板 taking the focus and
+	 *  counts as chosen. */
+	chosenForKeys(data: string | null | undefined): boolean {
+		return performance.now() < this.#forKeysUntil && !ZHUYIN_ONLY.test(data ?? '');
+	}
+
 	/** The box lost the focus or the page was hidden: what a composition just ended with was not chosen. */
 	left(): void {
 		if (this.#rereading) return;
+		// Its word was chosen (`leaveForKeys`): what is held goes as it would have.
+		if (performance.now() < this.#forKeysUntil && this.#input && !this.#input.paused) return;
 		// As in `handle`: removing the box takes its focus too.
 		if (this.on && this.#held.length) this.pause();
 	}

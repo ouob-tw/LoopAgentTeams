@@ -93,7 +93,10 @@
 		} else if (!typing && !waiting) room = 0;
 		typedIn = typing || (waiting && inBox) ? (at as HTMLTextAreaElement) : null;
 		keyPanel.shown = true;
-		if (at instanceof HTMLElement && root?.contains(at)) at.blur();
+		if (!(at instanceof HTMLElement) || !root?.contains(at)) return;
+		// 直打's box: a word still being composed there was chosen, and 直打 goes on.
+		if (directTyping.on && at.classList.contains('direct-box')) directTyping.leaveForKeys(at);
+		else at.blur();
 	}
 	/** The line again: the box that was typed in has the focus back, with the keyboard. */
 	function toBar() {

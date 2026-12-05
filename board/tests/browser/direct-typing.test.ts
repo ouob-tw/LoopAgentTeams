@@ -9,6 +9,7 @@ import { jsonLines, sleep, startFixture, type Fixture } from '../harness.ts';
 import { addOwned } from '../../src/lib/server/devices.ts';
 import { standIns } from '../stand-ins.ts';
 import { launchChrome, TEST_MS, type Browser, type Tab } from '../browser.ts';
+import { keyboardModel } from '../keyboard-model.ts';
 
 const SHOTS = process.env.DIRECT_TYPING_SHOTS;
 const IDS = ['s-plain', 's-other'];
@@ -2945,4 +2946,53 @@ test('360 wide, the largest text: how many characters the box shows beside each 
 	// that number cut to one decimal, so a narrower box fails.
 	const least: Record<string, number> = { 'idle, send': 7.9, 'idle, wake': 6.6, 'working, send': 5.5, 'working, wake': 4.2 };
 	expect(Object.keys(found).filter((name) => found[name] < least[name])).toEqual([]);
+}, TEST_MS);
+
+for (const way of ['the 按鍵 button', 'a tap in the box'] as const) {
+	test(`直打 on, back from the key panel by ${way}: what is typed goes straight into the pane again, Chinese and English, and the box is left empty (#820)`, async () => {
+		await visit({ scripts: [keyboardModel(300)] });
+		await turnOn();
+		await tab.until(`window.keyboardShown() === 300`, 'the keyboard up');
+		// Gboard composes an English word until a space: the 按鍵 button ends that, and the word was chosen,
+		// so it goes at once.
+		await compose('ls');
+		await showKeys();
+		await tab.until(`window.keyboardShown() === 0`, 'the keyboard down');
+		expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
+		expect(await value()).toBe('');
+		await panelKey('Esc');
+		await sleep(300);
+		expect(herdrCalls()).toEqual([text('ls'), pressed('esc')]);
+		if (way === 'the 按鍵 button') await hideKeys();
+		else {
+			await tap('.dock .direct-box');
+			await tab.until(`!document.querySelector('.dock .keys-pane')`, 'the command line');
+		}
+		await tab.until(`document.activeElement === document.querySelector('.direct-box') && window.keyboardShown() === 300`, 'its box typed in again');
+		await compose('ㄋㄧˇ');
+		await insert('你');
+		await insert('1');
+		await insert('2');
+		await insert('3');
+		await insert(' ');
+		await compose('ㄏㄠˇ');
+		await insert('好');
+		await settled();
+		expect(await value()).toBe('');
+		expect(await draft()).toBe('');
+		const typed = herdrCalls().slice(2).filter((call) => call[1] === 'send-text').map((call) => call[3]).join('');
+		expect(typed).toBe('你123 好');
+		expect(await tab.eval(`!!document.querySelector('.direct-note.paused')`)).toBe(false);
+	}, TEST_MS);
+}
+
+test('直打 on, zhuyin still being chosen in the box when 按鍵 is pressed: it is not typed, as any composition the user did not choose (#820)', async () => {
+	await visit({ scripts: [keyboardModel(300)] });
+	await turnOn();
+	await tab.until(`window.keyboardShown() === 300`, 'the keyboard up');
+	await compose('ㄋㄧˇ');
+	await showKeys();
+	await paused();
+	expect(await value()).toBe('ㄋㄧˇ');
+	await expectCalls([]);
 }, TEST_MS);
