@@ -1,4 +1,5 @@
 """question ask and question record-chat; only disposable local files, Herdr is stubbed."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -600,6 +601,54 @@ class UpsertRecordTests(AskTestCase):
         self.assertIn("- status: pending\n", self.record().read_text())
         self.assertIn("- version: r1\n", self.record().read_text())
         self.assertEqual(self.questions.read_text(), previous)
+
+
+class AskAutoIdTests(AskTestCase):
+    def auto_ask(self, *extra, questions=None, session=SESSION):
+        return subprocess.Popen(
+            [sys.executable, str(MODULE), "question", "ask",
+             "--questions", str(questions or self.questions), "--decisions", str(self.decisions),
+             "--file", str(self.section(SECTION)), *HUMAN, "--session-id", session, *extra],
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env, cwd=self.root)
+
+    def finish(self, process):
+        out, error = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0, out + error)
+        return out
+
+    def test_without_an_id_the_next_number_is_used_for_record_and_question(self):
+        for name in ("D2.md", "D10.md", "D11-notes.md", "LAT-99.md"):
+            (self.decisions / name).write_text("- status: answered\n")
+
+        self.assertEqual(self.finish(self.auto_ask()), "D11 r1\n")
+
+        self.assertTrue(self.record("D11").read_text().startswith("# D11 要合併到 dev 嗎？\n"))
+        self.assertIn("D11 · r1 · 待答", self.questions.read_text())
+
+    def test_two_processes_asking_at_once_get_different_ids(self):
+        # Both wait on the numbering lock, so they race for it only once both are running.
+        with (self.decisions / ".ask-id.lock").open("a") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            processes = [self.auto_ask(questions=self.questions.with_name(f"{name}.md"),
+                                       session=name) for name in ("first", "second")]
+            with self.assertRaises(subprocess.TimeoutExpired):
+                processes[0].wait(timeout=2)
+            self.assertIsNone(processes[1].poll())
+            self.assertEqual(list(self.decisions.glob("*.md")), [])
+
+        outputs = sorted(self.finish(process) for process in processes)
+
+        self.assertEqual(outputs, ["D1 r1\n", "D2 r1\n"])
+        self.assertEqual(sorted(path.name for path in self.decisions.glob("*.md")),
+                         ["D1.md", "D2.md"])
+
+    def test_a_refused_ask_without_an_id_leaves_no_record(self):
+        result = self.cli("question", "ask", "--questions", self.questions,
+                          "--decisions", self.decisions, "--file", self.section(SECTION))
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("needs --advisor", result.stderr)
+        self.assertEqual(list(self.decisions.glob("*.md")), [])
 
 
 class ApproveTests(AskTestCase):

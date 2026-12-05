@@ -60,7 +60,7 @@ LAT record; ``ask`` reads the section from standard input without ``--file``::
 
   question upsert --questions PATH --decisions DIR --id ID --file section.md \
       [--visual [LETTER|][LABEL|]URL]...
-  question ask [--questions PATH] [--decisions DIR] --id ID [--file section.md] \
+  question ask [--questions PATH] [--decisions DIR] [--id ID] [--file section.md] \
       [--advisor TEXT] [--help-question] [--session-id ID] [--question TEXT] \
       [--authority-gap TEXT] [--blocked-work TEXT] [--exempt-basis TEXT] [--tried TEXT] \
       [--visual [LETTER|][LABEL|]URL]...
@@ -119,6 +119,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sys
 import argparse
@@ -490,7 +491,7 @@ def _build_parser():
     )
     ask.add_argument("--questions", type=Path)
     ask.add_argument("--decisions", type=Path)
-    ask.add_argument("--id", required=True)
+    ask.add_argument("--id", help="omit for a new question: the next unused D<N> is assigned")
     ask.add_argument("--file", type=Path)
     ask.add_argument("--help-question", action="store_true")
     ask.add_argument("--visual", action="append", default=[], metavar="[LETTER|][LABEL|]URL")
@@ -879,26 +880,46 @@ def _check_upsert_record(args):
     _check_exempt_basis(read_advisor_words(path), read_exempt_basis(path), args.decisions)
 
 
+def _create_numbered_record(decisions, record_text):
+    """Create the record for the next unused ``D<N>`` and return that ID.
+
+    One lock for the folder keeps two callers from taking the same number; the record's own
+    lock covers a caller that named that ID with ``--id``.
+    """
+    with _path_lock(decisions / "ask-id"):
+        numbers = [int(match[1]) for entry in decisions.iterdir()
+                   if (match := re.fullmatch(r"D([0-9]+)\.md", entry.name))]
+        number = max(numbers, default=0)
+        while True:
+            number += 1
+            path = decisions / f"D{number}.md"
+            with _path_lock(path):
+                if not path.exists():
+                    _replace_locked(path, record_text(path.stem))
+                    return path.stem
+
+
 def _ask(args):
     """One controller command per question: record, panel question, version, gap check."""
     text = _input_section(args)
     incoming = _question_input(text)
-    path = Path(args.decisions) / f"{args.id}.md"
+    # Without --id the record is new, and its number is taken when it is created.
+    path = None if args.id is None else Path(args.decisions) / f"{args.id}.md"
     if not Path(args.decisions).is_dir():
         raise ValueError(f"decisions directory does not exist: {args.decisions}")
     _check_demo_pages(incoming)
     given = [field for field in ASK_RECORD_FIELDS if field != "--question"
              and getattr(args, field[2:].replace("-", "_")) is not None]
-    found = read_decision_action(path) if path.exists() else None
+    found = read_decision_action(path) if path and path.exists() else None
     if found and found[0] in ("merge", "push") and not found[1]:
         raise ValueError(
             f"{path}: `- action: {found[0]}` names no branch, so the pre-authorization check "
             f"can never pass it; write `- action: {found[0]} <branch> [commit]`, "
             f"for example `- action: {found[0]} dev`. Nothing was changed.")
-    created = not path.exists()
+    created = path is None or not path.exists()
     if created:
         if args.advisor is None:
-            raise ValueError(f"a new record needs --advisor: {path}")
+            raise ValueError(f"a new record needs --advisor: {path or args.decisions}")
         error = advisor_error(args.advisor, args.help_question)
         if error:
             raise ValueError(f"--advisor: {error}")
@@ -930,22 +951,30 @@ def _ask(args):
         known = decision_revision(path) or 0
         first_revision = max(1, known + (status.status != "pending"))
     if help_question:
-        check_done_option(args.id, incoming)
+        check_done_option(args.id or "(new)", incoming)
         if not (args.tried if created else read_tried(path)):
             raise ValueError(
                 f"help question {args.id} needs a `- tried:` line (--tried on a new record): "
                 "what was already tried and the result, or why only the user's account "
                 "or device has the answer")
     if created:
-        with _path_lock(path):
-            if path.exists():
-                raise ValueError(f"decision record appeared while asking: {path}")
-            _replace_locked(path, new_decision_record(
-                args.id, incoming, advisor=args.advisor, session_id=session,
+        grant = _unattended_grant(args.decisions, session)
+
+        def record_text(question_id):
+            return new_decision_record(
+                question_id, incoming, advisor=args.advisor, session_id=session,
                 question=args.question, authority_gap=args.authority_gap,
                 blocked_work=args.blocked_work, help_question=help_question,
-                exempt_basis=args.exempt_basis, tried=args.tried,
-                grant=_unattended_grant(args.decisions, session)))
+                exempt_basis=args.exempt_basis, tried=args.tried, grant=grant)
+
+        if path is None:
+            args.id = _create_numbered_record(Path(args.decisions), record_text)
+            path = Path(args.decisions) / f"{args.id}.md"
+        else:
+            with _path_lock(path):
+                if path.exists():
+                    raise ValueError(f"decision record appeared while asking: {path}")
+                _replace_locked(path, record_text(args.id))
     code = 1
     try:
         code, revision, written = _upsert(args.questions, args.decisions, args.id, text,
