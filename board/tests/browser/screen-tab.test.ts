@@ -1,6 +1,6 @@
 // The 終端分頁 in a real browser: headless Chrome on the built board with fake Herdr and hcom. Where
 // the tab sits, the screen with its colours, the 按鍵面板 on a phone (touch emulated, not just a narrow
-// window), reached by swiping the command line, and never on a computer, keys sent in order, a failed press emptying the queue and
+// window), reached by the 按鍵 button on the command line, and never on a computer, keys sent in order, a failed press emptying the queue and
 // disabling the keys until the 恢復畫面, a screen that cannot be read, and a closed agent's tab.
 // `SCREEN_TAB_SHOTS` names a folder to save each step's screenshot in.
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -109,13 +109,15 @@ const openScreen = async () => {
 };
 const MENU = `document.querySelector('.dock .keys-pane')`;
 const KEYS = `[...document.querySelectorAll('.dock .keys-pane button.key')]`;
-/** Swipe the command line left, from its box, which has no focus: the 按鍵面板 takes its place. */
-/** The key panel is in the dock's view, or waits beside it out of view. */
-const SHOWN = `${MENU}.getBoundingClientRect().left <= document.querySelector('.dock').getBoundingClientRect().left + 2`;
-const BESIDE = `${MENU}.getBoundingClientRect().left >= document.querySelector('.dock').getBoundingClientRect().right - 2`;
+const TOGGLE = `document.querySelector('.dock .keys-toggle')`;
+/** The key panel shows under the line, or is not there at all. */
+const SHOWN = `!!${MENU}`;
+const GONE = `${MENU} === null`;
+const toggleKeys = () => tab.eval(`${TOGGLE}.click()`);
+/** The 按鍵 button on the command line's second row: the 按鍵面板 shows under the line. */
 const openMenu = async () => {
-	await tab.until(`!!${MENU}`, 'the 按鍵面板');
-	await tab.swipeOn('.dock textarea', -200);
+	await tab.until(`!!${TOGGLE}`, 'the 按鍵 button');
+	await toggleKeys();
 	await tab.until(`${KEYS}.length === 14 && ${SHOWN}`, 'the 按鍵面板');
 };
 const press = (label: string) => tab.eval(`${KEYS}.find((button) => button.innerText === ${JSON.stringify(label)}).click()`);
@@ -158,14 +160,14 @@ test("computer: the tab comes after the conversation, shows the screen in colour
 	await shot('desktop-narrow-no-menu');
 });
 
-test('phone: a swipe left on the command line, only on the 終端 tab, shows every key in its place; taps go in order and the panel stays; another tab gives the line back', async () => {
+test('phone: the 按鍵 button, only on the 終端 tab, shows every key in its place; taps go in order and the panel stays; another tab gives the line back', async () => {
 	await visit({ width: 390, height: 844, phone: true });
 	await tab.until(`[...document.querySelectorAll('.detail [role=tab]')].length === 3`, 'the tabs');
-	// Not on the conversation tab: no key panel, and a swipe on the line does nothing.
-	expect(await tab.eval(`${MENU} === null`)).toBe(true);
+	// Not on the conversation tab: no key panel, and no 按鍵 button.
+	expect(await tab.eval(`${MENU} === null && ${TOGGLE} === null`)).toBe(true);
 	await openScreen();
-	await tab.until(`!!${MENU}`, 'the key panel beside the line');
-	expect(await tab.eval(BESIDE)).toBe(true);
+	await tab.until(`!!${TOGGLE}`, 'the 按鍵 button on the line');
+	expect(await tab.eval(GONE)).toBe(true);
 	await shot('phone-screen-tab-line');
 	await openMenu();
 	await tab.until(`${KEYS}.every((button) => !button.disabled)`, 'the keys enabled');
@@ -188,7 +190,7 @@ test('phone: a swipe left on the command line, only on the 終端 tab, shows eve
 	// A reload starts on the command line again: nothing is remembered.
 	await tab.reload();
 	await openScreen();
-	await tab.until(`!!${MENU} && ${BESIDE}`, 'the line after a reload');
+	await tab.until(`!!${TOGGLE} && ${GONE}`, 'the line after a reload');
 
 	// Another tab: the line is the only thing in the dock, and keys are not reachable.
 	await openMenu();
@@ -196,7 +198,7 @@ test('phone: a swipe left on the command line, only on the 終端 tab, shows eve
 	await tab.until(`${MENU} === null`, 'the key panel gone');
 	expect(await tab.eval(`document.querySelector('.dock textarea').getBoundingClientRect().left >= 0`)).toBe(true);
 	await tab.eval(`[...document.querySelectorAll('.detail [role=tab]')].find((tab) => tab.firstChild.textContent.trim() === '終端').click()`);
-	await tab.until(`!!${MENU} && ${BESIDE}`, 'the line again on returning');
+	await tab.until(`!!${TOGGLE} && ${GONE}`, 'the line again on returning');
 	// A phone on its side has it too, all of it inside the screen's width.
 	await tab.send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 1, mobile: true });
 	await sleep(300);
@@ -301,19 +303,23 @@ test('phone: a press made offline stays refused after the connection comes back,
 test('phone on its side (844x390, touch): every one of the 14 keys is whole inside the screen and tappable, the page does not scroll and the screen box is still above the dock', async () => {
 	await visit({ width: 844, height: 390, phone: true });
 	await openScreen();
-	await tab.until(`!!${MENU}`, 'the key panel');
+	await tab.until(`!!${TOGGLE}`, 'the 按鍵 button');
 	const lineHeight = await tab.eval<number>(`document.querySelector('.dock').getBoundingClientRect().height`);
 	await shot('phone-landscape-line');
 	await openMenu();
 	await sleep(300);
-	// The dock does not change height between the line and the keys.
-	expect(await tab.eval<number>(`document.querySelector('.dock').getBoundingClientRect().height`)).toBe(lineHeight);
+	// The dock grows by the keys under the line.
+	expect(await tab.eval<number>(`document.querySelector('.dock').getBoundingClientRect().height`)).toBeGreaterThan(lineHeight);
 	const at = await tab.eval<{ hidden: string[]; outside: string[]; tall: number; inner: number; boxBottom: number; dockTop: number; boxHeight: number }>(`(() => {
 		const keys = ${KEYS};
 		const outside = keys.filter((key) => { const r = key.getBoundingClientRect(); return r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth; }).map((key) => key.innerText);
 		const hidden = keys.filter((key) => { const r = key.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('button') !== key; }).map((key) => key.innerText);
 		const box = document.querySelector('.screen-panel .box').getBoundingClientRect();
-		return { hidden, outside, tall: document.documentElement.scrollHeight, inner: innerHeight, boxBottom: box.bottom, dockTop: document.querySelector('.dock').getBoundingClientRect().top, boxHeight: box.height };
+		// The taller dock leaves the box its least height: what does not fit is cut off by the column it
+		// scrolls in, which ends above the dock.
+		let seen = box.bottom;
+		for (let parent = document.querySelector('.screen-panel .box').parentElement; parent; parent = parent.parentElement) if (getComputedStyle(parent).overflowY !== 'visible') seen = Math.min(seen, parent.getBoundingClientRect().bottom);
+		return { hidden, outside, tall: document.documentElement.scrollHeight, inner: innerHeight, boxBottom: seen, dockTop: document.querySelector('.dock').getBoundingClientRect().top, boxHeight: box.height };
 	})()`);
 	expect(at.outside).toEqual([]);
 	expect(at.hidden).toEqual([]);
@@ -379,15 +385,15 @@ test('phone: Shift sends nothing itself, goes with the one next key, and is canc
 	}
 }, TEST_MS);
 
-test('phone: Shift goes off on swiping back to the line, on another tab, and when the keys are disabled; a failed pair is not sent again', async () => {
+test('phone: Shift goes off on going back to the line, on another tab, and when the keys are disabled; a failed pair is not sent again', async () => {
 	await visit({ width: 390, height: 844, phone: true });
 	await openScreen();
 	await openMenu();
 	await tab.until(`${KEYS}.every((button) => !button.disabled)`, 'the keys enabled');
-	// A swipe back, begun on a key that Shift has disabled.
+	// Back to the line by the 按鍵 button.
 	await light();
-	await tab.swipeOn('.dock .keys-pane button.key:disabled', 250);
-	await tab.until(`${BESIDE} && ${UNLIT}`, 'the line, Shift off');
+	await toggleKeys();
+	await tab.until(GONE, 'the line');
 	await openMenu();
 	expect(await lit()).toBe(false);
 	// Another tab and back.
@@ -450,22 +456,13 @@ for (const [width, height] of [[360, 740], [390, 844], [844, 390]]) {
 			await tab.eval(`Object.entries(${JSON.stringify(settings)}).forEach(([key, value]) => localStorage.setItem(key, value))`);
 			await tab.reload();
 			await openScreen();
-			await tab.until(`!!${MENU}`, 'the key panel');
+			await tab.until(`!!${TOGGLE}`, 'the 按鍵 button');
 			const line = await tab.eval<number>(`document.querySelector('.dock').getBoundingClientRect().height`);
 			await shot(`keys-${width}-${size}-line`);
-			// Half way across, the finger still down, the line's box is where it was: the dock grows upward only.
-			const boxBottom = () => tab.eval<number>(`document.querySelector('.dock textarea').getBoundingClientRect().bottom`);
-			const before = await boxBottom();
-			const at = await tab.eval<{ x: number; y: number; across: number }>(`(() => { const r = document.querySelector('.dock textarea').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, across: document.querySelector('.dock').getBoundingClientRect().width }; })()`);
-			await tab.swipe(at.x, at.y, -Math.min(at.across / 2, at.x - 5), { ms: 300, hold: true });
-			await shot(`motion-${width}-${size}-1`);
+			await openMenu();
+			await tab.until(`${KEYS}.every((button) => !button.disabled)`, 'the keys enabled');
+			// The box above makes room for the taller dock a frame or two later.
 			await sleep(300);
-			await shot(`motion-${width}-${size}-2`);
-			expect(Math.abs((await boxBottom()) - before)).toBeLessThan(1);
-			await tab.liftFinger();
-			await shot(`motion-${width}-${size}-3`);
-			await tab.until(SHOWN, 'the 按鍵面板');
-			await tab.until(`${KEYS}.every((button) => !button.disabled) && document.querySelector('.dock .track').getAnimations({ subtree: true }).length === 0`, 'the panel at rest');
 			// The light theme also borders disabled keys and strikes their labels through.
 			for (const theme of ['dark', 'light']) {
 				await tab.eval(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}`);
@@ -482,11 +479,18 @@ for (const [width, height] of [[360, 740], [390, 844], [844, 390]]) {
 							return bottom;
 						};
 						const textBox = (key) => { const range = document.createRange(); range.selectNodeContents(key); return range.getBoundingClientRect(); };
+						// Where they do not all fit the keys scroll: each is looked at scrolled into sight.
+						const look = (key) => {
+							const pane = key.closest('.keys-pane'), p = pane.getBoundingClientRect(), r = key.getBoundingClientRect();
+							if (r.bottom > p.bottom) pane.scrollTop += r.bottom - p.bottom;
+							else if (r.top < p.top) pane.scrollTop -= p.top - r.top;
+							return key.getBoundingClientRect();
+						};
 						return {
-							outside: keys.filter((key) => { const r = key.getBoundingClientRect(); return r.top < dock.top || r.bottom > innerHeight || r.left < dock.left || r.right > Math.min(dock.right, innerWidth) + 0.5; }).map(name),
-							cut: keys.filter((key) => { const r = key.getBoundingClientRect(); const t = textBox(key); return t.left < r.left + 1 || t.right > r.right - 1 || t.top < r.top || t.bottom > r.bottom; }).map(name),
-							covered: keys.filter((key) => !key.disabled).filter((key) => { const r = key.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('button') !== key; }).map(name),
-							small: keys.filter((key) => { const r = key.getBoundingClientRect(); return r.width < 24 || r.height < 34; }).map(name),
+							outside: keys.filter((key) => { const r = look(key); return r.top < dock.top || r.bottom > innerHeight + 0.5 || r.left < dock.left || r.right > Math.min(dock.right, innerWidth) + 0.5; }).map(name),
+							cut: keys.filter((key) => { const r = look(key); const t = textBox(key); return t.left < r.left + 1 || t.right > r.right - 1 || t.top < r.top || t.bottom > r.bottom; }).map(name),
+							covered: keys.filter((key) => !key.disabled).filter((key) => { const r = look(key); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('button') !== key; }).map(name),
+							small: keys.filter((key) => { const r = look(key); return r.width < 24 || r.height < 34; }).map(name),
 							page: document.documentElement.scrollWidth, width: innerWidth,
 							boxBottom: seenBottom(document.querySelector('.screen-panel .box')), dockTop: dock.top
 						};
@@ -500,8 +504,8 @@ for (const [width, height] of [[360, 740], [390, 844], [844, 390]]) {
 				await tab.until(UNLIT, 'Shift off');
 			}
 			// Back on the line the dock is as tall as it was: no gap is left above it.
-			await tab.swipeOn('.dock .keys-pane button.up', 250);
-			await tab.until(`${BESIDE} && Math.abs(document.querySelector('.dock').getBoundingClientRect().height - ${line}) < 1`, 'the line as it was');
+			await toggleKeys();
+			await tab.until(`${GONE} && Math.abs(document.querySelector('.dock').getBoundingClientRect().height - ${line}) < 1`, 'the line as it was');
 		}, TEST_MS);
 	}
 }

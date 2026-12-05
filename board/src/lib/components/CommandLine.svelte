@@ -415,6 +415,24 @@
 {/if}
 {/snippet}
 
+{#snippet keysToggle()}
+{#if keyPanel.toggle}
+	<!-- The 按鍵面板 under the line, where the on-screen keyboard was (DockKeys.svelte). A press keeps
+	     the focus where it is, so the box it was in is known, and gets it back. -->
+	<button
+		type="button"
+		class="keys-toggle"
+		aria-label="按鍵"
+		aria-pressed={keyPanel.shown}
+		title={keyPanel.shown ? '收起按鍵，回到打字' : '顯示按鍵'}
+		onpointerdown={(event) => event.preventDefault()}
+		onclick={() => keyPanel.toggle?.()}
+	>
+		<Grid3x3 size="1.2em" aria-hidden="true" />
+	</button>
+{/if}
+{/snippet}
+
 {#snippet sendIcon()}<ArrowUp size="1.2em" />{/snippet}
 
 <form
@@ -491,24 +509,13 @@
 			{@render attachAndVoice()}
 			{@render optionsButton()}
 		</div>
+		{@render keysToggle()}
 	{:else}
+		<!-- On a tablet next to the box, so where the row wraps, the box keeps its width. -->
+		{@render keysToggle()}
 		<DirectSwitch />
 		{@render picker()}
 		{@render optionsButton()}
-	{/if}
-	{#if narrow.current && keyPanel.toggle}
-		<!-- The 按鍵面板 under the line, where the on-screen keyboard was (DockKeys.svelte). A press keeps
-		     the focus where it is, so the box it was in is known, and gets it back. -->
-		<button
-			type="button"
-			class="keys-toggle"
-			aria-pressed={keyPanel.shown}
-			title={keyPanel.shown ? '收起按鍵，回到打字' : '顯示按鍵'}
-			onpointerdown={(event) => event.preventDefault()}
-			onclick={() => keyPanel.toggle?.()}
-		>
-			<Grid3x3 size="1.1em" aria-hidden="true" /><span class="keys-label">按鍵</span>
-		</button>
 	{/if}
 	<button type="button" class="hide" aria-label="收起輸入列" title="收起輸入列" onclick={() => (keyPanel.close?.(), setHidden(true))}>
 		<ChevronDown size="1.1em" />
@@ -751,6 +758,22 @@
 	.cmd.direct .stop {
 		pointer-events: auto;
 	}
+	/* Its icon alone, as large as a finger needs; lit while the keys show. On a phone it sits left of the
+	   put-away button, on a tablet right of the box. */
+	.keys-toggle {
+		display: inline-flex;
+		flex: none;
+		align-items: center;
+		justify-content: center;
+		width: 44px;
+		height: 44px;
+		padding: 0;
+	}
+	.keys-toggle[aria-pressed='true'] {
+		background: var(--text);
+		border-color: var(--text);
+		color: var(--bg);
+	}
 	/* Only a phone puts the line away behind a floating button. */
 	.hide,
 	.reopen {
@@ -867,22 +890,6 @@
 			flex: none;
 			margin-left: auto;
 		}
-		/* As tall as a finger needs, the label beside its icon; lit while the keys show. */
-		.keys-toggle {
-			display: inline-flex;
-			flex: none;
-			align-items: center;
-			gap: 0.3rem;
-			min-width: 44px;
-			min-height: 44px;
-			padding: 0 0.7rem;
-			white-space: nowrap;
-		}
-		.keys-toggle[aria-pressed='true'] {
-			background: var(--text);
-			border-color: var(--text);
-			color: var(--bg);
-		}
 		.controls + .keys-toggle {
 			margin-left: auto;
 		}
@@ -890,8 +897,8 @@
 			margin-left: 0;
 		}
 	}
-	/* Large text on a phone, where the label would cover the row's last controls: the icon alone, the
-	   name still read out, and the row's spaces in px, which grow no more with the text. */
+	/* Large text on a phone, where the button would cover the row's last controls: the row's spaces in
+	   px, which grow no more with the text. */
 	@media (max-width: 760px) {
 		.cmd {
 			container-type: inline-size;
@@ -904,18 +911,6 @@
 		}
 		.keys-toggle + .hide {
 			margin-left: -6px;
-		}
-		.keys-toggle {
-			justify-content: center;
-			padding: 0;
-		}
-		.keys-label {
-			position: absolute;
-			width: 1px;
-			height: 1px;
-			overflow: hidden;
-			clip-path: inset(50%);
-			white-space: nowrap;
 		}
 	}
 	/* A 390px phone at 150% zoom (260px): the model and effort, paperclip, mic with its picker and

@@ -111,6 +111,26 @@
 		keyPanel.shown = false;
 		waitForKeyboard();
 	}
+	/** With the keyboard down the keys take room from the screen above: where that leaves it shorter than
+	 *  its least height, its last lines would go under the dock, so the keys give that room back and
+	 *  scroll. The least the keys keep is two rows. */
+	let freeCap = $state<number | null>(null);
+	let area = $state<HTMLElement>();
+	const FREE_LEAST_PX = 120;
+	$effect(() => {
+		if (!shown || room > 0 || !area) {
+			freeCap = null;
+			return;
+		}
+		const keys = area;
+		const fit = () => {
+			const short = screenShort();
+			if (short > 0) freeCap = Math.max(FREE_LEAST_PX, keys.offsetHeight - short);
+		};
+		// Once the page has made room for the taller dock, which it measures a frame or so later.
+		const timer = setTimeout(fit, 150);
+		return () => clearTimeout(timer);
+	});
 	/** Put away along with the line: nothing gets the focus. */
 	function close() {
 		typedIn = null;
@@ -188,7 +208,7 @@
 	{#if active && (shown || room > 0)}
 		<!-- Where the on-screen keyboard was: the keys while they show, and the room they kept for a
 		     moment after, while the keyboard comes back up. -->
-		<div class="keys-area" class:free={room === 0} style:height={room > 0 ? `${roomLeft}px` : null}>
+		<div bind:this={area} class="keys-area" class:free={room === 0} style:height={room > 0 ? `${roomLeft}px` : null} style:max-height={room === 0 && freeCap !== null ? `${freeCap}px` : null}>
 			{#if shown}
 				<div class="keys-pane" role="group" aria-label="按鍵面板">
 					<div class="rows">
@@ -252,7 +272,7 @@
 		pointer-events: auto;
 	}
 	/* With the keyboard down there is no place of its to take: the dock grows by the keys, never past
-	   half the screen. */
+	   half the screen, nor past what leaves the screen its least height (set from the script). */
 	.keys-area.free {
 		max-height: 50dvh;
 	}
@@ -349,7 +369,7 @@
 		grid-row: 2;
 	}
 	/* Wide enough for its text size to hold all the keys side by side (a tablet): the cross beside the rows. */
-	@container (min-width: 23.5em) {
+	@container (min-width: 24.5em) {
 		.keys-pane {
 			flex-direction: row;
 			align-items: flex-start;

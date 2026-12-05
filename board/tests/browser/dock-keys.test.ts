@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { sleep, startFixture, type Fixture } from '../harness.ts';
-import { launchChrome, TEST_MS, type Browser, type Tab } from '../browser.ts';
+import { launchChrome, TEST_MS, WHEEL_WINDOW, type Browser, type Tab } from '../browser.ts';
 import { keyboardModel, KEYBOARD_MS } from '../keyboard-model.ts';
 
 const PANE = 'wA:p-s-plain';
@@ -55,8 +55,8 @@ afterEach(async () => {
 	browser = undefined;
 });
 
-async function visit({ width = 390, height = 844, scripts = [] as string[] } = {}) {
-	browser = await launchChrome({ screen: `document.querySelector('.detail')?.innerText ?? ''`, scripts: [COUNT_KEYS, ...scripts] });
+async function visit({ width = 390, height = 844, scripts = [] as string[], args = [] as string[] } = {}) {
+	browser = await launchChrome({ screen: `document.querySelector('.detail')?.innerText ?? ''`, args, scripts: [COUNT_KEYS, ...scripts] });
 	tab = browser.tab;
 	const [name, value] = cookie.split('=');
 	await tab.send('Network.setCookie', { name, value, url: fixture.url });
@@ -101,12 +101,12 @@ for (const [width, size] of [[360, 'usual'], [390, 'usual'], [360, 'largest'], [
 		expect(button.left).toBeGreaterThanOrEqual(row.right);
 		expect(button.right).toBeLessThanOrEqual(hide.left);
 		expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(44);
-		expect(await tab.eval(`document.querySelector('.dock .keys-toggle').textContent.trim()`)).toBe('按鍵');
-		// The paperclip shows whole beside it. At usual text the whole row does, with nothing to scroll to;
-		// at the largest the label goes, the icon alone keeping the name.
+		// Named, with no visible text: the icon alone.
+		expect(await tab.eval(`document.querySelector('.dock .keys-toggle').getAttribute('aria-label')`)).toBe('按鍵');
+		expect(await tab.eval(`document.querySelector('.dock .keys-toggle').innerText.trim()`)).toBe('');
+		// The paperclip shows whole beside it. At usual text the whole row does, with nothing to scroll to.
 		expect((await rect('.dock .cmd .attach-slot')).right).toBeLessThanOrEqual(row.right);
 		if (size === 'usual') expect(await tab.eval(`(() => { const row = document.querySelector('.dock .cmd .controls'); return row.scrollWidth - row.clientWidth; })()`)).toBeLessThanOrEqual(1);
-		expect(await tab.eval(`document.querySelector('.dock .keys-toggle .keys-label').getBoundingClientRect().width > 1`)).toBe(size === 'usual');
 		expect({ pressed: await pressed(), keys: await keysShown() }).toEqual({ pressed: 'false', keys: false });
 		await tap('.dock .keys-toggle');
 		await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the keys');
@@ -208,4 +208,97 @@ test('the largest text on a short screen: keys that do not fit scroll up and dow
 	await sleep(300);
 	expect(await tab.eval(`window.sentKeys.length`)).toBe(0);
 	expect(await typingIn()).toBe(null);
+}, TEST_MS);
+
+test('a tablet (touch, 820 wide): the 按鍵 button is there, at least 44px square, and shows the keys under the line and takes them away', async () => {
+	await visit({ width: 820, height: 1180 });
+	const button = await rect('.dock .keys-toggle');
+	expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(44);
+	await tap('.dock .keys-toggle');
+	await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the keys');
+	expect(await pressed()).toBe('true');
+	expect(Math.abs((await rect('.dock .keys-area')).top - (await rect('.dock .cmd')).bottom)).toBeLessThanOrEqual(1);
+	await tap('.dock .keys-toggle');
+	await tab.until(`!document.querySelector('.dock .keys-pane')`, 'the keys gone');
+	expect(await pressed()).toBe('false');
+}, TEST_MS);
+
+/** Put this text in the message box as typing would, with or without the focus left in it. */
+const fill = (text: string, focused: boolean) =>
+	tab.eval(`(() => {
+		const box = document.querySelector('.dock .message-box textarea');
+		box.value = ${JSON.stringify(text)};
+		box.dispatchEvent(new Event('input', { bubbles: true }));
+		box[${JSON.stringify(focused ? 'focus' : 'blur')}]();
+		return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))));
+	})()`);
+const boxValue = () => tab.eval<string>(`document.querySelector('.dock .message-box textarea').value`);
+
+test('attached files and the text stay through showing the keys and back, the phone upright or on its side', async () => {
+	await visit();
+	await tab.eval(`(() => {
+		const data = new DataTransfer();
+		data.items.add(new File(['notes'], 'notes.txt'));
+		document.querySelector('.dock .message-box textarea').dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+	})()`);
+	await tab.until(`document.querySelector('.dock .tray .name')?.textContent === 'notes.txt'`, 'the attached file');
+	for (const [width, height] of [[390, 844], [844, 390]]) {
+		await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
+		await tab.until(`innerWidth === ${width}`, 'the new size');
+		await fill('跑一下測試', true);
+		await tap('.dock .keys-toggle');
+		await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the keys');
+		await tap('.dock .keys-toggle');
+		await tab.until(`!document.querySelector('.dock .keys-pane')`, 'the line');
+		expect(await boxValue()).toBe('跑一下測試');
+		expect(await tab.eval(`document.querySelector('.dock .tray .name')?.textContent`)).toBe('notes.txt');
+	}
+}, TEST_MS);
+
+test('long text still scrolls up and down in the box, with or without the focus, and brings no keys', async () => {
+	// The drag is up and down, low on the set screen: Chrome's own window has to reach it.
+	await visit({ args: WHEEL_WINDOW });
+	const LONG = Array.from({ length: 30 }, (_, index) => `第 ${index + 1} 行`).join('\n');
+	for (const focused of [false, true]) {
+		await fill(LONG, focused);
+		await tab.eval(`document.querySelector('.dock .message-box textarea').scrollTop = 0`);
+		const box = await rect('.dock .message-box textarea');
+		const x = box.left + box.width / 2, middle = box.top + box.height / 2;
+		await tab.swipe(x, middle + 40, 0, { dy: -80, ms: 400 });
+		await tab.until(`document.querySelector('.dock .message-box textarea').scrollTop > 20`, 'the text to scroll');
+		const down = await tab.eval<number>(`document.querySelector('.dock .message-box textarea').scrollTop`);
+		await tab.swipe(x, middle - 40, 0, { dy: 80, ms: 400 });
+		await tab.until(`document.querySelector('.dock .message-box textarea').scrollTop < ${down - 20}`, 'the text to scroll back');
+		expect(await keysShown()).toBe(false);
+	}
+}, TEST_MS);
+
+test('another tab (對話紀錄) takes the key panel away and gives the line back', async () => {
+	await visit();
+	await tap('.dock .keys-toggle');
+	await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the keys');
+	await tab.eval(`[...document.querySelectorAll('.detail [role=tab]')].find((tab) => tab.firstChild.textContent.trim() === '對話紀錄').click()`);
+	await tab.until(`!document.querySelector('.dock .keys-pane') && !document.querySelector('.dock .keys-toggle')`, 'the panel gone');
+	expect(await tab.eval(`document.querySelector('.dock textarea').getBoundingClientRect().left >= 0`)).toBe(true);
+	await tab.eval(`[...document.querySelectorAll('.detail [role=tab]')].find((tab) => tab.firstChild.textContent.trim() === '終端').click()`);
+	await tab.until(`!!document.querySelector('.dock .keys-toggle')`, 'the 按鍵 button again');
+	expect({ keys: await keysShown(), pressed: await pressed() }).toEqual({ keys: false, pressed: 'false' });
+}, TEST_MS);
+
+test('the largest text, the keyboard up, the screen kept at its least height under the dock: the keys move the dock down only as far as shows its last line, and no further (#811)', async () => {
+	await visit({ width: 360, height: 780, scripts: [...LARGEST, keyboardModel(300)] });
+	await tab.pointerClick('.dock .message-box textarea');
+	await tab.until(`window.keyboardShown() === 300`, 'the keyboard up');
+	await sleep(200);
+	const [before] = await watch(0);
+	// Its last lines are under the dock while the keyboard is up.
+	expect(before.screen).toBeGreaterThan(before.top + 40);
+	await tap('.dock .keys-toggle');
+	await sleep(KEYBOARD_MS + 300);
+	const [after] = await watch(0);
+	expect(after.keyboard).toBe(0);
+	expect(after.top).toBeGreaterThanOrEqual(before.top);
+	// Its last line shows above the dock, and the keys still have the room under it.
+	expect(Math.abs(after.screen - after.top)).toBeLessThanOrEqual(1);
+	expect(after.top).toBeLessThan(780 - 200);
 }, TEST_MS);
