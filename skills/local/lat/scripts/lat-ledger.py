@@ -959,6 +959,20 @@ def check_round(path):
                       'on purpose')
 
 
+def refuse_tiny_beside_full_impl(doc, keys, default_repo):
+    """The mark covers the whole ticket and the tiny check measures from the base commit of its
+    first impl row with a card, so a full implementation row would put all its work into the
+    count. Any non-tiny impl row refuses, whatever its status."""
+    for row in doc['items']:
+        if row['stage'] == 'impl' and not row.get('tiny') \
+                and set(keys) & set(ticket_keys(row['ticket'], default_repo)):
+            raise Failure(f'{", ".join(keys)} already has a full implementation (impl row '
+                          f'{row["id"]}), so it cannot take a tiny-lane row: the tiny check '
+                          'would count that implementation too. Open a follow-up ticket for the '
+                          'small change, or dispatch it on this ticket in the normal flow '
+                          '(without --tiny); nothing written')
+
+
 def cmd_add(args):
     if not args.old_round:
         check_round(args.ledger)
@@ -1007,6 +1021,8 @@ def cmd_add(args):
         default_repo = tracker_repo(doc['workspace'])
         same = [row for row in doc['items']
                 if ticket_keys(row['ticket'], default_repo) == keys]
+        if args.tiny:
+            refuse_tiny_beside_full_impl(doc, keys, default_repo)
         mark = ({'declared': TINY_DECLARED, 'by': actor(args), 'at': stamp(at)} if args.tiny
                 else next((row['tiny'] for row in same if row.get('tiny')), None))
         if mark:
