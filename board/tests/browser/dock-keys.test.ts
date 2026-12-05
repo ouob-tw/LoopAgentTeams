@@ -73,6 +73,18 @@ async function visit({ width = 390, height = 844, scripts = [] as string[], args
 async function tap(selector: string) {
 	await tab.swipeOn(selector, 0, { ms: 60, steps: 1 });
 }
+/** Until what `selector` matches has stayed where it is for a moment: with the keyboard down the keys may
+ *  give the screen back some room once the page has measured the taller dock (a busy host draws that late). */
+async function still(selector: string) {
+	let last = '';
+	for (let tries = 0; tries < 40; tries++) {
+		await sleep(150);
+		const now = JSON.stringify(await rect(selector));
+		if (now === last) return;
+		last = now;
+	}
+	throw new Error(`${selector} never came to rest`);
+}
 const pressed = () => tab.eval<string | null>(`document.querySelector('.dock .keys-toggle').getAttribute('aria-pressed')`);
 const keysShown = () => tab.eval<boolean>(`!!document.querySelector('.dock .keys-pane')`);
 /** Which box has the focus, if one that brings up the keyboard does. */
@@ -111,6 +123,7 @@ for (const [width, size] of [[360, 'usual'], [390, 'usual'], [360, 'largest'], [
 		await tap('.dock .keys-toggle');
 		await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the keys');
 		expect(await pressed()).toBe('true');
+		await still('.dock .keys-toggle');
 		await tap('.dock .keys-toggle');
 		await tab.until(`!document.querySelector('.dock .keys-pane')`, 'the keys gone');
 		expect(await pressed()).toBe('false');
