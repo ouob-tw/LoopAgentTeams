@@ -19,8 +19,7 @@
 		justify-content: center;
 		gap: 0.4rem;
 		margin: 0;
-		/* Room at the top for the dock's dots. */
-		padding: 0.6rem 0.6rem 0.25rem;
+		padding: 0.4rem 0.6rem;
 		background: var(--warn);
 		color: var(--bg);
 		font-size: max(1rem, 16px, var(--min-font, 0px));

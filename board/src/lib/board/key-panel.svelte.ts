@@ -1,5 +1,5 @@
 // The phone's 按鍵面板 under the command line: whether it shows, and the switch the 按鍵 button on the
-// line's second row presses. The dock (DockSwipe.svelte) owns what showing and hiding it does, and hands
+// line's second row presses. The dock (DockKeys.svelte) owns what showing and hiding it does, and hands
 // its switch over here while it can show the keys, so the button and the dock need not know each other.
 
 class KeyPanel {

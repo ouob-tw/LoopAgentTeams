@@ -180,7 +180,7 @@
 {/snippet}
 
 <svelte:window onpagehide={() => directTyping.leave()} onresize={resized} />
-<div bind:this={root} class="swipe" class:active role="presentation" onclickcapture={click} onfocusin={focused}>
+<div bind:this={root} class="dock-keys" class:active role="presentation" onclickcapture={click} onfocusin={focused}>
 	{#if active}<DirectNote />{/if}
 	<div class="bar-pane" bind:this={line}>
 		{@render children()}
@@ -216,17 +216,17 @@
 </div>
 
 <style>
-	.swipe {
+	.dock-keys {
 		position: relative;
 	}
-	.swipe:not(.active) .bar-pane {
+	.dock-keys:not(.active) .bar-pane {
 		display: contents;
 	}
-	.swipe.active {
+	.dock-keys.active {
 		display: flex;
 		flex-direction: column;
 	}
-	.swipe.active .bar-pane {
+	.dock-keys.active .bar-pane {
 		display: flex;
 		flex-direction: column;
 		justify-content: flex-end;
@@ -234,8 +234,8 @@
 	}
 	/* Like the dock around it on a phone, only what shows takes touches: its row lets the page through. */
 	@media (max-width: 760px) {
-		.swipe.active,
-		.swipe.active .bar-pane {
+		.dock-keys.active,
+		.dock-keys.active .bar-pane {
 			pointer-events: none;
 		}
 	}

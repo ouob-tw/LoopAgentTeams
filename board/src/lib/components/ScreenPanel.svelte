@@ -8,7 +8,7 @@
 	// In the light theme the box takes the board's white background and the Herdr light theme's text and basic colours, with
 	// no filter, and colours a program names itself (256, true colour) as it sent them. The text can be
 	// selected and copied.
-	// Keys go through the 按鍵面板 on a phone (DockSwipe), which takes the command line's place; why keys
+	// Keys go through the 按鍵面板 on a phone (DockKeys), under the command line where the keyboard was; why keys
 	// cannot go now shows above the screen; nothing does while all is well.
 	// On a computer a click on the screen starts direct operation: a thin line shows along the top and
 	// the 終端 tab takes the accent colour (the page reads `screenView.direct`), and keys

@@ -497,7 +497,7 @@
 		{@render optionsButton()}
 	{/if}
 	{#if narrow.current && keyPanel.toggle}
-		<!-- The 按鍵面板 under the line, where the on-screen keyboard was (DockSwipe.svelte). A press keeps
+		<!-- The 按鍵面板 under the line, where the on-screen keyboard was (DockKeys.svelte). A press keeps
 		     the focus where it is, so the box it was in is known, and gets it back. -->
 		<button
 			type="button"
