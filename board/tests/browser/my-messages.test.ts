@@ -543,7 +543,7 @@ for (const [page, path] of PAGES) {
 		expect(await tab.eval(`!(${SHOWN})`)).toBe(true);
 		const bar = await barBox();
 		expect(bar.right).toBe(390);
-		expect(bar.right - bar.left).toBe(40);
+		expect(bar.right - bar.left).toBe(30);
 
 		await tab.eval(recordReads());
 		await tapBar();
@@ -568,14 +568,17 @@ for (const [page, path] of PAGES) {
 }
 
 // #789: the user asked for a larger area than #652's 22px, with the same 12px handle and no protection against accidental touches.
-test.skipIf(!CHROME)('390px: the bar is 40px wide to a finger, open or closed, and drawn 12px wide; a press 30px left of the right edge opens the list, flush against the handle', async () => {
+test.skipIf(!CHROME)('390px: the bar is 30px wide to a finger, open or closed, and drawn 12px wide; a press 29px left of the right edge opens the list, flush against the handle; the point 31px left is not the bar', async () => {
 	await visit(390);
 	const bar = await barBox();
-	expect(bar.right - bar.left).toBe(40);
+	expect(bar.right - bar.left).toBe(30);
 	expect(await tab.eval(`getComputedStyle(document.querySelector('${BAR}'), '::after').width`)).toBe('12px');
 	await tab.eval(recordReads());
-	await tab.swipe(bar.right - 30, bar.y, 0, { steps: 1, ms: 50 });
-	await tab.until(`${SHOWN}`, 'the list opened by a press 30px in');
+	// What is under the point: 29px in is the bar, 31px in is not. A touch there can still be given to it by the browser.
+	const onBar = (inset: number) => tab.eval<boolean>(`!!document.elementFromPoint(${bar.right - inset}, ${bar.y})?.closest('${BAR}')`);
+	expect([await onBar(29), await onBar(31)]).toEqual([true, false]);
+	await tab.swipe(bar.right - 29, bar.y, 0, { steps: 1, ms: 50 });
+	await tab.until(`${SHOWN}`, 'the list opened by a press 29px in');
 	expect(await firstRead()).toEqual({ listRight: bar.right - 12, barLeft: bar.right - 12 });
 	expect((await boxOf()).right).toBe(bar.right - 12);
 	expect(await barBox()).toEqual(bar);
@@ -588,7 +591,7 @@ for (const width of [360, 390, 820]) {
 		await visit(width, undefined, 800, [], true);
 		expect(await tab.eval(`matchMedia('(pointer: coarse)').matches`)).toBe(true);
 		const bar = await barBox();
-		const area = bar.right - 40;
+		const area = bar.right - 30;
 		await tab.eval(HIDE_COPY);
 		const picture = () => handlePicture(bar);
 		await tab.eval(WATCH);
@@ -792,7 +795,7 @@ test.skipIf(!CHROME)('1280px: a pen without touch events toggles the list once a
 
 // #789: the browser gives a wide touch on the bar to a button or link beside it (radius 20, a few px into the area).
 // The bar is what is on top there, so the press is the bar's: it toggles the list once, and nothing else comes of it.
-// Tried are four radii, at the button's height and just below it, every px of the area's first 20 and every fourth
+// Tried are four radii, at the button's height and just below it, every px of the area's first 20 and every second
 // after that.
 /** From now on `window.__copied` counts copies (a stand-in clipboard) and `window.__probed` clicks on what `probe` puts beside the area. */
 const COUNT = `window.__copied = window.__probed = 0; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { window.__copied++; } } })`;
@@ -846,7 +849,7 @@ for (const [width, scale, font] of [[360, 130, 0], [360, 150, 0], [390, 150, 24]
 		const bar = await barBox();
 		const copy = await levelCopy(bar);
 		await tab.eval(`${WATCH}; ${COUNT}`);
-		const xs = Array.from({ length: 25 }, (_, i) => bar.left + (i < 20 ? i : 20 + (i - 20) * 4));
+		const xs = Array.from({ length: 25 }, (_, i) => bar.left + (i < 20 ? i : 20 + (i - 20) * 2));
 		const places = [1, 8, 12, 20].flatMap((radius) => [copy.y, copy.bottom + 4].flatMap((y) => xs.map((x) => ({ x, y, radius }))));
 		const { wrong, strays } = await taps(places);
 		expect(wrong).toEqual([]);
@@ -873,7 +876,7 @@ test.skipIf(!CHROME)('360px, touch: near the top and the bottom of the bar each 
 	await visit(360, undefined, 800, [], true);
 	await tab.eval(`${WATCH}; ${COUNT}`);
 	const bar = await barBox();
-	const places = [1, 12, 20].flatMap((radius) => [bar.top + 1, bar.top + 17, bar.bottom - 19, bar.bottom - 2].flatMap((y) => [1, 8, 20, 38].map((x) => ({ x: bar.left + x, y, radius }))));
+	const places = [1, 12, 20].flatMap((radius) => [bar.top + 1, bar.top + 17, bar.bottom - 19, bar.bottom - 2].flatMap((y) => [1, 8, 20, 28].map((x) => ({ x: bar.left + x, y, radius }))));
 	for (const opens of [true, false]) expect({ opens, wrong: (await taps(places, opens)).wrong }).toEqual({ opens, wrong: [] });
 	expect(tab.errors).toEqual([]);
 }, 60_000);
@@ -1001,7 +1004,8 @@ for (const replaced of [false, true]) {
 		await tab.eval(`${HIDE_COPY}; ${WATCH}; ${COUNT}`);
 		const bar = await barBox();
 		const { scrolled } = await tab.eval<{ scrolled: number[] }>(WATCHED);
-		for (const x of [0, 1, 2]) {
+		// 2px in and beyond, the browser keeps this touch for the bar (30px wide).
+		for (const x of [0, 1]) {
 			await setOpen(false);
 			await probe('a', bar, 0);
 			await tab.eval(`window.__probed = window.__clicks = window.__flips.length = 0; document.querySelector('#probe').addEventListener('touchstart', () => (window.__given = true)); window.__given = false`);
@@ -1300,7 +1304,7 @@ async function placed(place: number) {
 
 // #789: the bar's area lies over the open list's right end, where the title row's grip would be.
 for (const width of [360, 390]) {
-	test.skipIf(!CHROME)(`${width}px: level with the bar, the grip is clear of the 40px area and still drags, the title is whole, and a row is picked left of the area`, async () => {
+	test.skipIf(!CHROME)(`${width}px: level with the bar, the grip is clear of the 30px area and still drags, the title is whole, and a row is picked left of the area`, async () => {
 		await visit(width, '/?agent=s-short');
 		// At the window's top, the list's title row is beside the bar.
 		await placed(0);
@@ -1406,7 +1410,7 @@ test.skipIf(!CHROME)('360px, touch, sizes in between: level with the bar, the gr
 	expect(tab.errors).toEqual([]);
 }, 120_000);
 
-test.skipIf(!CHROME)('360px, touch: in the 9px between the grip and the 40px area, a tap given to the bar toggles the list once, and any other leaves it as it is', async () => {
+test.skipIf(!CHROME)('360px, touch: in the 9px between the grip and the 30px area, a tap given to the bar toggles the list once, and any other leaves it as it is', async () => {
 	await visit(360, '/?agent=s-agent', 800, [], true);
 	await placed(0.07);
 	await setOpen(true);
@@ -1414,7 +1418,7 @@ test.skipIf(!CHROME)('360px, touch: in the 9px between the grip and the 40px are
 	await tab.eval(`${WATCH}; addEventListener('touchstart', (event) => (window.__onBar = !!event.target.closest('${BAR}')), { capture: true, passive: true })`);
 	const bar = await barBox();
 	const grip = await gripBox();
-	expect([bar.right - bar.left, bar.left - grip.right]).toEqual([40, 9]);
+	expect([bar.right - bar.left, bar.left - grip.right]).toEqual([30, 9]);
 	const wrong: object[] = [];
 	let toBar = 0;
 	for (const radius of [1, 24]) for (const y of [grip.top + 1, grip.y, grip.bottom - 1]) for (let x = grip.right; x < bar.left + 2; x++) {
@@ -1436,7 +1440,7 @@ test.skipIf(!CHROME)('360px, touch: in the 9px between the grip and the 40px are
 	expect(tab.errors).toEqual([]);
 }, 120_000);
 
-test.skipIf(!CHROME)('390px: level with the bar, the 重試 in the open list is pressed left of the 40px area', async () => {
+test.skipIf(!CHROME)('390px: level with the bar, the 重試 in the open list is pressed left of the 30px area', async () => {
 	await visit(390);
 	await placed(0.1);
 	await tapBar();
@@ -1509,7 +1513,7 @@ test.skipIf(!CHROME)('390px: a tap anywhere on the bar, the strip left of the ha
 	expect(tab.errors).toEqual([]);
 }, 60_000);
 
-// #754: a touch screen with a mouse. The primary pointer is coarse, so the bar is 40px wide, and it stays over
+// #754: a touch screen with a mouse. The primary pointer is coarse, so the bar is 30px wide, and it stays over
 // the open list's right end: no row is under a mouse that opened the list (the bar used to shrink, and one was).
 // Scrollbars take no room there, as on a touch screen.
 const COARSE_WITH_MOUSE = ['--blink-settings=primaryPointerType=2,primaryHoverType=1,availablePointerTypes=6,availableHoverTypes=3', '--hide-scrollbars'];
@@ -1520,7 +1524,7 @@ const press = async (x: number, y: number) => {
 /** The mouse brought to a place on the closed bar: the list open with every row and flush beside the handle; every close from now on is noted. */
 async function openedUnder(x: number, y: number) {
 	await mouse(x, y);
-	await tab.until(`${SHOWN} && document.querySelectorAll('${ROWS}').length === 130 && document.querySelector('${BAR}').getBoundingClientRect().width === 40 && document.querySelector('${BLOCK}').getBoundingClientRect().right === document.querySelector('${BAR}').getBoundingClientRect().right - 12`, 'the list under the mouse');
+	await tab.until(`${SHOWN} && document.querySelectorAll('${ROWS}').length === 130 && document.querySelector('${BAR}').getBoundingClientRect().width === 30 && document.querySelector('${BLOCK}').getBoundingClientRect().right === document.querySelector('${BAR}').getBoundingClientRect().right - 12`, 'the list under the mouse');
 	await sleep(200);
 	await tab.eval(`window.__closed = false; window.__watch?.disconnect(); window.__watch = new MutationObserver(() => { if (!(${SHOWN})) window.__closed = true; }); window.__watch.observe(document.querySelector('${BLOCK}'), { attributes: true, attributeFilter: ['class'] })`);
 }
@@ -1535,7 +1539,7 @@ test.skipIf(!CHROME)('1280px, coarse pointer with a mouse: a press without movin
 	await visit(1280, undefined, 800, COARSE_WITH_MOUSE);
 	expect(await tab.eval(`matchMedia('(pointer: coarse)').matches`)).toBe(true);
 	const bar = await barBox();
-	expect(bar.right - bar.left).toBe(40);
+	expect(bar.right - bar.left).toBe(30);
 	const scrolled = await tab.eval<number>(`document.querySelector('.detail').scrollTop`);
 	const search = await tab.eval<string>('location.search');
 	const untouched = { closed: false, shown: true, marked: false, focused: false, scrolled, search };
@@ -2198,13 +2202,14 @@ for (const { name, width, args, coarse, finger: byFinger, scale } of OPENINGS) {
 		expect(await tab.eval(`matchMedia('(pointer: coarse)').matches`)).toBe(coarse);
 		expect(await tab.eval(`matchMedia('(pointer: fine)').matches`)).toBe(!coarse);
 		const closed = await barBox();
-		expect(closed.right - closed.left).toBe(coarse ? 40 : 12);
+		expect(closed.right - closed.left).toBe(coarse ? 30 : 12);
 		if (!coarse) {
 			expect(await scrollbarWidth()).toBeGreaterThan(5);
 			expect(width - closed.right).toBe(await scrollbarWidth());
 		}
 		await tab.eval(PAINT);
-		const open = () => (byFinger ? tapBar() : mouse(closed.x, closed.y));
+		// The mouse goes to where the bar is now: it can have moved left of a scrollbar since it was read.
+		const open = async () => (byFinger ? tapBar() : mouse((await barBox()).x, closed.y));
 
 		/** Closed again, for the control. */
 		const close = async () => {
