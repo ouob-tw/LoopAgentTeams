@@ -545,7 +545,7 @@
 <style>
 	/* The long upright bar at the window's right edge, like a scrollbar: the only place that brings
 	   the list up. --bar-w by --bar-h, taller than wide, flush with the right edge; where a finger is
-	   the pointer it is 40px wide, drawn as the same 12px handle at its right. */
+	   the pointer it is 30px wide, drawn as the same 12px handle at its right. */
 	.bar {
 		--bar-w: 12px;
 		--bar-h: 110px;
@@ -590,14 +590,14 @@
 	.bar.dragging::after {
 		border-color: var(--accent);
 	}
-	/* Where a finger is the pointer the hit area is 40px wide, open or closed: the user asked for it to be
-	   larger than the 22px of #652, with the handle's look and the conversation's width kept and no
+	/* Where a finger is the pointer the hit area is 30px wide, open or closed: the user asked for it to be
+	   larger than the 22px of #652 (40px was tried first), with the handle's look and the conversation's width kept and no
 	   protection against accidental touches (ouob-tw/LoopAgentTeams-work#789). It lies over the
-	   conversation and over the open list's right 28px, whose presses and scrolling are the bar's there;
+	   conversation and over the open list's right 18px, whose presses and scrolling are the bar's there;
 	   it stays under the 44px touch minimum so that it covers no more of them. */
 	@media (pointer: coarse) {
 		.bar {
-			--bar-w: 40px;
+			--bar-w: 30px;
 		}
 	}
 	/* Flush right beside the bar's handle, as tall as its rows need and no taller than the window, lined up
@@ -627,14 +627,14 @@
 		justify-content: space-between;
 		border-bottom: 1px solid var(--line);
 	}
-	/* The grip keeps clear of the 40px bar, which covers the title row's end when they are level. The gap between
+	/* The grip keeps clear of the 30px bar, which covers the title row's end when they are level. The gap between
 	   them is larger than their boxes need: a touch whose point is on the grip can be given to the bar, which
 	   then closes the list (#789). */
 	/* A long press in that gap, the row's own empty space, is given to the grip and then selected text (#789).
 	   Where a finger is the pointer the row selects nothing; the title's text still can be selected. */
 	@media (pointer: coarse) {
 		.head {
-			padding-right: 36px;
+			padding-right: 26px;
 			user-select: none;
 			-webkit-user-select: none;
 			-webkit-touch-callout: none;
