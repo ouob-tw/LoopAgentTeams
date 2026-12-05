@@ -91,7 +91,7 @@ const watch = (ms: number) =>
 	})`);
 
 for (const [width, size] of [[360, 'usual'], [390, 'usual'], [360, 'largest'], [390, 'largest']] as const) {
-	test(`${width} wide, ${size} text: the 按鍵 button sits on the second row, at least 44px square, named and pressed while the keys show; nothing on the row is cut off by it`, async () => {
+	test(`${width} wide, ${size} text: the 按鍵 button sits on the second row, at least 44px square, named and pressed while the keys show; the paperclip beside it shows whole`, async () => {
 		await visit({ width, height: 780, scripts: size === 'largest' ? LARGEST : [] });
 		const button = await rect('.dock .keys-toggle');
 		const row = await rect('.dock .cmd .controls');
