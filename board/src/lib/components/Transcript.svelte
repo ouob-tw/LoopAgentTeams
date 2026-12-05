@@ -28,7 +28,7 @@
 	import { pdLooking } from '#lib/board/pd-look.svelte.ts';
 	import { sentMissText, sentPlace, type SentLook } from '#lib/board/sent-jump.ts';
 		import { toasts } from '#lib/board/toasts.svelte.ts';
-	import type { BoardAsk } from '#lib/board/board-asks.ts';
+	import { askAwaitsUser, type BoardAsk } from '#lib/board/board-asks.ts';
 	import {
 		datedPlaces,
 		type PdLook,
@@ -939,9 +939,10 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 <section class="history" data-block="transcript" bind:this={list} onsubmitcapture={hold}>
 	<div class="strips" bind:this={strips} aria-hidden="true"></div>
 	{#if held}<div class="head" bind:this={head} aria-hidden="true"></div>{/if}
-	<!-- Until the conversation is read, where they were asked is not known: newest first, above it. -->
+	<!-- Until the conversation is read, where they were asked is not known: those still waiting for
+	     the user newest first, above it; answered ones would show here and then drop to their place (#812). -->
 	{#if !view}
-		{#each askList.toReversed() as ask (ask.id)}
+		{#each askList.filter((ask) => askAwaitsUser(ask.state)).toReversed() as ask (ask.id)}
 			<BoardAskCard {ask} />
 		{/each}
 	{/if}

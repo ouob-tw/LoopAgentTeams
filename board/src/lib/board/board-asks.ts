@@ -107,6 +107,10 @@ export const ASK_EXECUTION_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
  *  wait ran out. */
 export const askAnswerable = (state: BoardAskState) => state === 'waiting' || state === 'timed_out';
 
+/** Whether the ask still wants the user: not ended, or one that still takes an answer or a resend.
+ *  The others are answered or over, shown only where they were asked (#812). */
+export const askAwaitsUser = (state: BoardAskState) => !ENDED_ASK_STATES.has(state) || askAnswerable(state) || state === 'relay_unknown';
+
 /** What the status shows for an agent with a board ask waiting, whatever hcom or Herdr says. */
 export const ASKING_STATUS_TEXT = '等你回答';
 
