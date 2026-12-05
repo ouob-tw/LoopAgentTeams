@@ -302,3 +302,53 @@ test('the largest text, the keyboard up, the screen kept at its least height und
 	expect(Math.abs(after.screen - after.top)).toBeLessThanOrEqual(1);
 	expect(after.top).toBeLessThan(780 - 200);
 }, TEST_MS);
+
+test('the largest text, the keyboard down: the keys give the screen its least height back, its last line in sight above the dock, and scroll', async () => {
+	await visit({ width: 360, height: 800, scripts: [...LARGEST, keyboardModel(300)] });
+	await tap('.dock .keys-toggle');
+	await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the keys');
+	await sleep(800);
+	const [now] = await watch(0);
+	expect(now.screen - now.top).toBeLessThanOrEqual(1);
+	expect(await tab.eval(`(() => { const pane = document.querySelector('.dock .keys-pane'); return pane.scrollHeight > pane.clientHeight; })()`)).toBe(true);
+	expect((await rect('.dock .keys-area')).height).toBeGreaterThanOrEqual(120);
+}, TEST_MS);
+
+test('a focus the page gives the box itself, as a voice transcript does, leaves the keys showing; a tap in the box does not', async () => {
+	await visit({ scripts: [keyboardModel(320)] });
+	await tap('.dock .keys-toggle');
+	await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the keys');
+	await tab.eval(`document.querySelector('.dock .message-box textarea').focus()`);
+	await sleep(300);
+	expect({ keys: await keysShown(), pressed: await pressed() }).toEqual({ keys: true, pressed: 'true' });
+	await tab.eval(`document.activeElement.blur()`);
+	await tab.until(`window.keyboardShown() === 0`, 'the keyboard down');
+	await sleep(300);
+	await tap('.dock .message-box textarea');
+	await tab.until(`!document.querySelector('.dock .keys-pane')`, 'the keys gone');
+	expect(await pressed()).toBe('false');
+}, TEST_MS);
+
+test('typing in another box of the page puts the line away, and the keys with it: they never show alone', async () => {
+	await visit({ scripts: [keyboardModel(320)] });
+	await tap('.dock .keys-toggle');
+	await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the keys');
+	await tab.eval(`(() => { const box = document.createElement('input'); box.id = 'elsewhere'; document.querySelector('.detail').prepend(box); box.focus(); })()`);
+	await tab.until(`window.keyboardShown() === 320 && !document.querySelector('.dock .keys-pane')`, 'the line and the keys away');
+	await tab.eval(`document.getElementById('elsewhere').blur()`);
+	await tab.until(`window.keyboardShown() === 0 && !!document.querySelector('.dock .keys-toggle')`, 'the line back');
+	expect(await keysShown()).toBe(false);
+}, TEST_MS);
+
+test('260 wide (a 390 phone at 150% zoom): the second row stays one line with the 按鍵 button, nothing overlapping or cut', async () => {
+	await visit({ width: 260, height: 560 });
+	const parts = await tab.eval<{ name: string; left: number; right: number; top: number; bottom: number }[]>(`[...document.querySelectorAll('.dock .cmd .pill-slot, .dock .cmd .attach-slot, .dock .cmd .options, .dock .keys-toggle, .dock .cmd .hide')].filter((part) => part.getClientRects().length).map((part) => { const r = part.getBoundingClientRect(); return { name: part.className, left: r.left, right: r.right, top: r.top, bottom: r.bottom }; })`);
+	expect(parts.length).toBe(5);
+	const middle = (part: (typeof parts)[number]) => (part.top + part.bottom) / 2;
+	for (const part of parts) {
+		expect(Math.abs(middle(part) - middle(parts[0]))).toBeLessThanOrEqual(4);
+		expect(part.left).toBeGreaterThanOrEqual(0);
+		expect(part.right).toBeLessThanOrEqual(260);
+	}
+	for (let index = 1; index < parts.length; index++) expect(parts[index].left).toBeGreaterThanOrEqual(parts[index - 1].right - 0.5);
+}, TEST_MS);

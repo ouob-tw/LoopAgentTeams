@@ -1310,12 +1310,12 @@ for (const [way, end] of Object.entries(ENDS)) {
 const noteText = () => tab.eval<string>(`document.querySelector('.direct-note').innerText`);
 /** The 按鍵 button on the command line's second row: the key panel shows under the line. */
 const showKeys = async () => {
-	await tab.eval(`document.querySelector('.dock .keys-toggle').click()`);
+	await tab.swipeOn('.dock .keys-toggle', 0, { ms: 60, steps: 1 });
 	await tab.until(`!!document.querySelector('.dock .keys-pane')`, 'the key panel');
 };
 /** The 按鍵 button again: the key panel goes and the line is all the dock has. */
 const hideKeys = async () => {
-	await tab.eval(`document.querySelector('.dock .keys-toggle').click()`);
+	await tab.swipeOn('.dock .keys-toggle', 0, { ms: 60, steps: 1 });
 	await tab.until(`!document.querySelector('.dock .keys-pane')`, 'the command line');
 };
 /** Back from the panel to the box, and into it as a tap would: with no keyboard up when the keys
@@ -2297,6 +2297,9 @@ async function failNotice() {
 	await showKeys();
 	await panelKey('Esc');
 	await tab.until(`!!${CLOSE}`, 'the notice');
+	// However long, the notice ends above the line while the keys show under it: the 按鍵 button stays free (#820).
+	await drawn();
+	expect(await tab.eval(`(() => { const button = document.querySelector('.dock .keys-toggle'), r = button.getBoundingClientRect(); return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })()`)).toBe(true);
 	await hideKeys();
 	await tab.until(`!document.querySelector('.direct-switch').disabled`, 'keys that can be sent');
 }
@@ -2413,7 +2416,7 @@ for (const [size, scale, floor] of [['100 %, smallest 24px', 100, 24], ['130 %, 
 			const seen = await tab.eval<{ room: number; cap: number; end: number; slides: boolean; covered: string[]; close: boolean[] }>(`(async () => {
 				const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
 				const list = document.querySelector('.toasts'), bottom = document.querySelector('.dock').getBoundingClientRect().bottom;
-				const parts = [...document.querySelectorAll('.cmd .send, .cmd .direct-switch, .cmd .controls button, .cmd .hide')].filter((part) => part.getClientRects().length && getComputedStyle(part).visibility !== 'hidden');
+				const parts = [...document.querySelectorAll('.cmd .send, .cmd .direct-switch, .cmd .controls button, .cmd .keys-toggle, .cmd .hide')].filter((part) => part.getClientRects().length && getComputedStyle(part).visibility !== 'hidden');
 				const row = Math.min(...parts.filter((part) => part.matches('.send, .direct-switch')).map((part) => part.getBoundingClientRect().top));
 				const end = list.getBoundingClientRect().bottom;
 				const close = [];

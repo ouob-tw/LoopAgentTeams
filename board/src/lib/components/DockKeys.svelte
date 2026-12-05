@@ -18,16 +18,20 @@
 
 	/** How long the keyboard's room waits for the keyboard to come back up, once the line is typed in again. */
 	const ROOM_WAIT_MS = 1000;
+	/** The least the keys keep with the keyboard down, where the screen above needs the room: two rows. */
+	const FREE_LEAST_PX = 120;
+	/** A focus this soon after a finger or pointer went down on that box is the tap's. */
+	const TAP_FOCUS_MS = 1000;
 
 	let {
 		children,
-		keyboardUp,
+		keyboardShown,
 		keyboard = 0,
 		held = $bindable(0),
 		screenShort = () => 0
 	}: {
 		children: Snippet;
-		keyboardUp: boolean;
+		keyboardShown: boolean;
 		keyboard?: number;
 		/** How much taller than the line the dock is while it holds the keyboard's place: the page ends
 		 *  that much higher than the line alone would make it, less what the keyboard covers again. */
@@ -40,6 +44,9 @@
 	 *  what the screen took back; 0 when it was down. While it goes down, and comes back up for the line, the
 	 *  room under the line is what it does not cover of that: the line's top stays where it was, and so
 	 *  does what shows of the screen. */
+	/** A touch device with a 終端分頁 open; the layout's phone width is the page's own business. */
+	const active = $derived(screenView.agentId !== null && screenView.phone);
+	const shown = $derived(active && keyPanel.shown);
 	let room = $state(0);
 	const roomLeft = $derived(room > 0 ? Math.max(0, room - keyboard) : 0);
 	$effect(() => {
@@ -71,7 +78,7 @@
 	function toKeys() {
 		const at = document.activeElement;
 		const inBox = at instanceof HTMLTextAreaElement && !!root?.contains(at);
-		const typing = keyboardUp && inBox;
+		const typing = keyboardShown && inBox;
 		// Back on the line a moment ago, the keyboard still on its way up: the room it had stays.
 		const waiting = roomTimer !== undefined;
 		clearTimeout(roomTimer);
@@ -103,10 +110,16 @@
 		clearTimeout(roomTimer);
 		roomTimer = setTimeout(endRoom, ROOM_WAIT_MS);
 	}
+	/** The box of the line a finger or pointer last went down on, and when. */
+	let tapped: { box: EventTarget | null; at: number } = { box: null, at: 0 };
+	function down(event: PointerEvent) {
+		tapped = { box: event.target instanceof HTMLTextAreaElement ? event.target : null, at: event.timeStamp };
+	}
 	/** A tap in a box of the line while the keys show: that box has the focus already, and the keyboard
-	 *  comes up for it. */
+	 *  comes up for it. A focus the page gives it itself (a voice transcript, a chosen skill) is not one. */
 	function focused(event: FocusEvent) {
 		if (!keyPanel.shown || !(event.target instanceof HTMLTextAreaElement) || !line?.contains(event.target)) return;
+		if (tapped.box !== event.target || event.timeStamp - tapped.at > TAP_FOCUS_MS) return;
 		typedIn = null;
 		keyPanel.shown = false;
 		waitForKeyboard();
@@ -116,7 +129,6 @@
 	 *  scroll. The least the keys keep is two rows. */
 	let freeCap = $state<number | null>(null);
 	let area = $state<HTMLElement>();
-	const FREE_LEAST_PX = 120;
 	$effect(() => {
 		if (!shown || room > 0 || !area) {
 			freeCap = null;
@@ -127,9 +139,31 @@
 			const short = screenShort();
 			if (short > 0) freeCap = Math.max(FREE_LEAST_PX, keys.offsetHeight - short);
 		};
-		// Once the page has made room for the taller dock, which it measures a frame or so later.
-		const timer = setTimeout(fit, 150);
-		return () => clearTimeout(timer);
+		// Once the page has made room for the taller dock, which it measures a frame later, and again a
+		// little later for a slow phone; turned, or as wide no more, it is measured afresh. (Watching the
+		// screen's column for a size change instead loops with the page's own watch on the dock's height.)
+		let frame = requestAnimationFrame(() => (frame = requestAnimationFrame(fit)));
+		const timers = [setTimeout(fit, 150), setTimeout(fit, 500)];
+		let width = window.innerWidth;
+		const turned = () => {
+			if (window.innerWidth === width) return;
+			width = window.innerWidth;
+			freeCap = null;
+			timers.push(setTimeout(fit, 150));
+		};
+		window.addEventListener('resize', turned);
+		return () => {
+			cancelAnimationFrame(frame);
+			timers.forEach(clearTimeout);
+			window.removeEventListener('resize', turned);
+		};
+	});
+	/** How tall the keys' place under the line is: the page's notices end that much higher, above the line. */
+	let areaHeight = $state(0);
+	$effect(() => {
+		const px = shown || room > 0 ? areaHeight : 0;
+		document.documentElement.style.setProperty('--dock-keys', `${px}px`);
+		return () => document.documentElement.style.removeProperty('--dock-keys');
 	});
 	/** Put away along with the line: nothing gets the focus. */
 	function close() {
@@ -138,8 +172,7 @@
 		endRoom();
 	}
 
-	/** A touch device with a 終端分頁 open; the layout's phone width is the page's own business. */
-	const active = $derived(screenView.agentId !== null && screenView.phone);
+
 	$effect(() => {
 		if (active) {
 			keyPanel.toggle = () => (keyPanel.shown ? toBar() : toKeys());
@@ -191,7 +224,6 @@
 		shift = false;
 		screenView.press(sent);
 	}
-	const shown = $derived(active && keyPanel.shown);
 </script>
 
 {#snippet key(label: string, input: KeyInput, extra = '')}
@@ -200,7 +232,7 @@
 {/snippet}
 
 <svelte:window onpagehide={() => directTyping.leave()} onresize={resized} />
-<div bind:this={root} class="dock-keys" class:active role="presentation" onclickcapture={click} onfocusin={focused}>
+<div bind:this={root} class="dock-keys" class:active role="presentation" onclickcapture={click} onfocusin={focused} onpointerdowncapture={down}>
 	{#if active}<DirectNote />{/if}
 	<div class="bar-pane" bind:this={line}>
 		{@render children()}
@@ -208,7 +240,7 @@
 	{#if active && (shown || room > 0)}
 		<!-- Where the on-screen keyboard was: the keys while they show, and the room they kept for a
 		     moment after, while the keyboard comes back up. -->
-		<div bind:this={area} class="keys-area" class:free={room === 0} style:height={room > 0 ? `${roomLeft}px` : null} style:max-height={room === 0 && freeCap !== null ? `${freeCap}px` : null}>
+		<div bind:this={area} bind:offsetHeight={areaHeight} class="keys-area" class:free={room === 0} style:height={room > 0 ? `${roomLeft}px` : null} style:max-height={room === 0 && freeCap !== null ? `${freeCap}px` : null}>
 			{#if shown}
 				<div class="keys-pane" role="group" aria-label="按鍵面板">
 					<div class="rows">

@@ -100,6 +100,10 @@
 	let optionsPopup = $state<HTMLElement>();
 	/** The send button's width, kept clear at the right of the box's text. */
 	let sendWidth = $state(0);
+	// Put away while another box is typed in: the keys under it go too, as nothing would be over them.
+	$effect(() => {
+		if (away) untrack(() => keyPanel.close?.());
+	});
 	/** Put away on a phone; the wide layout ignores it. */
 	let hidden = $state(false);
 	let form: HTMLFormElement;
@@ -154,6 +158,7 @@
 	async function setHidden(next: boolean) {
 		hidden = next;
 		if (next) directTyping.stop();
+		if (next) keyPanel.close?.();
 		optionsOpen = false;
 		remember(COMMAND_HIDDEN_KEY, next ? '1' : '0');
 		if (next) return;
@@ -517,7 +522,7 @@
 		{@render picker()}
 		{@render optionsButton()}
 	{/if}
-	<button type="button" class="hide" aria-label="收起輸入列" title="收起輸入列" onclick={() => (keyPanel.close?.(), setHidden(true))}>
+	<button type="button" class="hide" aria-label="收起輸入列" title="收起輸入列" onclick={() => setHidden(true)}>
 		<ChevronDown size="1.1em" />
 	</button>
 
@@ -900,7 +905,7 @@
 	/* Large text on a phone, where the button would cover the row's last controls: the row's spaces in
 	   px, which grow no more with the text. */
 	@media (max-width: 760px) {
-		.cmd {
+		.cmd:has(.keys-toggle) {
 			container-type: inline-size;
 		}
 	}
@@ -909,8 +914,13 @@
 			gap: 6px;
 			margin-right: -6px;
 		}
-		.keys-toggle + .hide {
-			margin-left: -6px;
+	}
+	/* Down to 6px beside the put-away button too; at 260px the row's spaces are already 4px. */
+	@media (min-width: 301px) {
+		@container (max-width: 20em) {
+			.keys-toggle + .hide {
+				margin-left: -6px;
+			}
 		}
 	}
 	/* A 390px phone at 150% zoom (260px): the model and effort, paperclip, mic with its picker and
@@ -920,6 +930,10 @@
 	@media (max-width: 300px) {
 		.cmd {
 			gap: 0.25rem;
+		}
+		/* With the 按鍵 button beside it, the put-away arrow's own padding is what fits them both. */
+		.keys-toggle + .hide {
+			padding-inline: 1px;
 		}
 		.controls {
 			display: contents;

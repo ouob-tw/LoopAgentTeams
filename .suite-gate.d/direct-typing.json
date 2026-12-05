@@ -25,7 +25,8 @@
         "board/src/lib/components/DirectNote.svelte",
         "board/src/lib/components/DirectSwitch.svelte",
         "board/src/lib/components/CommandLine.svelte",
-        "board/src/lib/components/DockSwipe.svelte",
+        "board/src/lib/components/DockKeys.svelte",
+        "board/src/lib/board/key-panel.svelte.ts",
         "board/src/lib/components/ScreenPanel.svelte",
         "board/src/lib/components/MessageBox.svelte",
         "board/tests/stand-ins.ts",
@@ -55,7 +56,7 @@
         "board/tests/browser/direct-typing-event-wait.test.ts",
         "board/tests/browser/screen-nav-bar.test.ts",
         "board/tests/server/screen-keys.test.ts",
-        "board/tests/browser/dock-swipe.test.ts",
+        "board/tests/browser/dock-keys.test.ts",
         "board/tests/browser/command-line-layout.test.ts",
         "board/tests/browser/direct-typing-last-screen.test.ts"
       ]

@@ -1112,7 +1112,7 @@
 				away={lineAway}
 			/>
 			<!-- A controller's page on the Herdr tab is written to as on its information page. -->
-			<DockKeys bind:this={dockKeys} keyboardUp={keyboardShown} {keyboard} bind:held={dockHeld} {screenShort}>
+			<DockKeys bind:this={dockKeys} {keyboardShown} {keyboard} bind:held={dockHeld} {screenShort}>
 				<CommandLine
 					bind:this={commandLine}
 					controllers={herdrControllers}
