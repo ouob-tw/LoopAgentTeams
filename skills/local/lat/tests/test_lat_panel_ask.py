@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -539,6 +540,66 @@ class AskShortFormTests(AskTestCase):
                 self.assertIn("--authority-gap and --blocked-work", result.stderr)
                 self.assertFalse(self.record().exists())
                 self.assertFalse(self.questions.exists())
+
+
+class UpsertRecordTests(AskTestCase):
+    def upsert(self, text=SECTION, questions=None):
+        return self.cli("question", "upsert", "--questions", questions or self.questions,
+                        "--decisions", self.decisions, "--id", "Q1",
+                        "--file", self.section(text, "upsert.md"))
+
+    def test_a_record_not_pending_is_refused_and_the_printed_ask_reopens_it(self):
+        self.ask(SECTION, *HUMAN)
+        self.record().write_text(self.record().read_text().replace(
+            "- status: pending", "- status: answered"))
+        record, questions = self.record().read_text(), self.questions.read_text()
+
+        result = self.upsert(SECTION.replace("驗收都過了。", "要先推送嗎？"))
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual((self.record().read_text(), self.questions.read_text()),
+                         (record, questions))
+        command = shlex.split(result.stderr.strip().splitlines()[-1])
+        self.assertEqual(command[:4], ["uv", "run", "--no-project", "python"])
+        asked = subprocess.run([sys.executable, *command[4:]], text=True,
+                               capture_output=True, env=self.env, cwd=self.root)
+        self.assertEqual(asked.returncode, 0, asked.stdout + asked.stderr)
+        self.assertIn("- status: pending\n", self.record().read_text())
+        self.assertIn("- version: r2\n", self.record().read_text())
+
+    def test_a_bad_exempt_basis_line_is_refused_with_the_message_ask_gives(self):
+        self.ask(SECTION, *HUMAN)
+        text = self.record().read_text().replace(
+            "- advisor: needs-human", "- advisor: exempt must-ask")
+        changed = SECTION.replace("驗收都過了。", "改了。")
+        for basis in ("", "- exempt basis: x\n", "- exempt-basis: nonsense\n"):
+            with self.subTest(basis=basis):
+                self.record().write_text(text + basis)
+                questions = self.questions.read_text()
+
+                result = self.upsert(changed)
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("exempt must-ask: ", result.stderr)
+                self.assertEqual(result.stderr, self.ask(changed).stderr)
+                self.assertEqual((self.record().read_text(), self.questions.read_text()),
+                                 (text + basis, questions))
+
+    def test_a_new_controller_can_upsert_a_predecessors_pending_question(self):
+        self.ask(SECTION, *HUMAN)
+        revised = SECTION.replace("驗收都過了。", "第二版。")
+        self.ask(revised)
+        previous = self.questions.read_text()
+        successor = self.questions.with_name("successor.md")
+
+        result = self.upsert(revised, successor)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], "Q1 r1")
+        self.assertIn("Q1 · r1 · 待答", successor.read_text())
+        self.assertIn("- status: pending\n", self.record().read_text())
+        self.assertIn("- version: r1\n", self.record().read_text())
+        self.assertEqual(self.questions.read_text(), previous)
 
 
 class ApproveTests(AskTestCase):

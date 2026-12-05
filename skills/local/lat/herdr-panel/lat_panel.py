@@ -119,6 +119,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import sys
 import argparse
 
@@ -857,6 +858,27 @@ def _sync_upserted_record(path, question_id, revision, text):
               f"not be recorded until its version line is r{revision}", file=sys.stderr)
 
 
+def _check_upsert_record(args):
+    """Refuse ``question upsert`` over a decision record that ``question ask`` would not accept
+    as is: one no longer pending (``ask`` reopens it), or one whose exemption basis fails."""
+    path = Path(args.decisions) / f"{args.id}.md"
+    if not path.exists():
+        return
+    status = read_decision_status(path)
+    if status.error:
+        raise ValueError(f"decision record status unreadable: {status.error}")
+    if status.status != "pending":
+        command = ["uv", "run", "--no-project", "python", str(Path(__file__).resolve()),
+                   "question", "ask", "--questions", str(args.questions.resolve()),
+                   "--decisions", str(args.decisions.resolve()), "--id", args.id,
+                   "--file", str(args.file.resolve())]
+        for visual in args.visual:
+            command += ["--visual", visual]
+        raise ValueError(f"{args.id} is {status.status}, not pending; nothing written. "
+                         f"To ask it again, change the question and run:\n{shlex.join(command)}")
+    _check_exempt_basis(read_advisor_words(path), read_exempt_basis(path), args.decisions)
+
+
 def _ask(args):
     """One controller command per question: record, panel question, version, gap check."""
     text = _input_section(args)
@@ -1002,6 +1024,7 @@ def main(argv=None):
         if args.command == "question" and hasattr(args, "decisions"):
             _session_paths(args)
         if args.command == "question" and args.question_command == "upsert":
+            _check_upsert_record(args)
             text = _input_section(args)
             _check_demo_pages(_question_input(text))
             code, revision, written = _upsert(args.questions, args.decisions, args.id, text)
