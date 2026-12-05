@@ -527,7 +527,8 @@ def ask_permission(payload, env, client, clock, sleep):
         """True once the transcript shows the call answered, or Claude started its command,
         and that took the ask."""
         seen = watch.decision() if watch is not None else None
-        if seen is None and run is not None and watch.one_waiting() and run.started():
+        # `started` looks every time, so its two looks in a row are two seconds in a row.
+        if seen is None and run is not None and run.started() and watch.one_waiting():
             seen = 'allow'
         if seen is None or not claim(result_path, {'kind': 'terminal', 'decision': seen,
                                                    'at': iso(clock())}):
