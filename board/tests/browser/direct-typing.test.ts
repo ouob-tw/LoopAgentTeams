@@ -2098,7 +2098,15 @@ for (const [size, scripts] of SIZES) {
 		await visit({ width: 820, height: 1180, scripts });
 		const places = () => tab.eval<Record<string, number[]>>(`Object.fromEntries(['.attach-slot', '.pill-slot', '.options', '.direct-switch'].map((selector) => { const r = document.querySelector('.cmd ' + selector).getBoundingClientRect(); return [selector, [Math.round(r.left), Math.round(r.right), Math.round(r.top - document.querySelector('.cmd .attach-slot').getBoundingClientRect().top)]]; }))`);
 		const off = await places();
-		expect(await tab.eval(`document.querySelector('.direct-switch').innerText.trim()`)).toBe('直打：關');
+		// An icon alone at the left of the box, 44px square, its name and state read out (#820).
+		const at = await tab.eval<{ text: string; name: string | null; checked: string | null; width: number; height: number; gap: number }>(`(() => {
+			const button = document.querySelector('.direct-switch'), r = button.getBoundingClientRect(), box = document.querySelector('.cmd .box').getBoundingClientRect();
+			return { text: button.innerText.trim(), name: button.getAttribute('aria-label'), checked: button.getAttribute('aria-checked'), width: r.width, height: r.height, gap: Math.round(box.left - r.right) };
+		})()`);
+		expect(at).toMatchObject({ text: '', checked: 'false', width: 44, height: 44 });
+		expect(at.name).toContain('直打');
+		expect(at.gap).toBeGreaterThanOrEqual(0);
+		expect(at.gap).toBeLessThanOrEqual(10);
 		await turnOn();
 		await drawn();
 		expect(await places()).toEqual(off);
