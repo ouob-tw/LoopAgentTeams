@@ -48,11 +48,11 @@ uv run --no-project python "$lat_dir/herdr-panel/lat_panel.py" bind \
 
 ## 寫題
 
-一個指令建立待決紀錄、寫入問題檔並做遺漏檢查；題號就是決策紀錄 ID，題目依下方「題目格式」從標準輸入讀（或 `--file`）：
+一個指令建立待決紀錄、寫入問題檔並做遺漏檢查；題號就是決策紀錄 ID。新題建議省略 `--id`：工具配下一個未用的 `D<N>`（待決目錄內 `D<N>.md` 的最大值加一），多個主控同時發題也不撞號，題號看印出的 `<ID> r<版本>`。改版重問、或紀錄已先建好（例如參謀諮詢）時給 `--id`，省略會另開一題。題目依下方「題目格式」從標準輸入讀（或 `--file`）：
 
 ```bash
 uv run --no-project python "$lat_dir/herdr-panel/lat_panel.py" question ask \
-  --id "<ID>" --advisor "<參謀結論>" [--authority-gap "<授權缺口>" --blocked-work "<受阻工作>"] <<'Q'
+  --advisor "<參謀結論>" [--authority-gap "<授權缺口>" --blocked-work "<受阻工作>"] <<'Q'
 ## 正式版要怎麼併入？
 
 審查和驗收都通過了，現在只差要不要併進 dev。
