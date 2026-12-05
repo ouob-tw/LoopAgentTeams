@@ -30,13 +30,15 @@
 		children,
 		keyboardUp,
 		keyboard = 0,
-		holding = $bindable(false),
+		held = $bindable(0),
 		screenShort = () => 0
 	}: {
 		children: Snippet;
 		keyboardUp: boolean;
 		keyboard?: number;
-		holding?: boolean;
+		/** How much taller than the line the dock is while it holds the keyboard's place: the page ends
+		 *  that much higher than the line alone would make it, less what the keyboard covers again. */
+		held?: number;
 		/** How far the screen above reaches under the dock, kept at its least height while the keyboard is up. */
 		screenShort?: () => number;
 	} = $props();
@@ -47,8 +49,10 @@
 	 *  does what shows of the screen. */
 	let room = $state(0);
 	const roomLeft = $derived(room > 0 ? Math.max(0, room - keyboard) : 0);
+	/** The keyboard's height then, less what the screen took back: `held`. */
+	let roomGain = 0;
 	$effect(() => {
-		holding = room > 0;
+		held = room > 0 ? roomGain : 0;
 	});
 	/** The keyboard's height then: once it is that tall again, the line is as tall as it was. */
 	let roomKeyboard = 0;
@@ -89,6 +93,7 @@
 		if (typing && onKeyboard && track && room === 0 && short < keyboard) {
 			room = keyboard + track.offsetHeight - short;
 			roomKeyboard = keyboard;
+			roomGain = keyboard - short;
 		} else if (!typing && !waiting) room = 0;
 		typedIn = typing || (waiting && inBox) ? (at as HTMLTextAreaElement) : null;
 		if (at instanceof HTMLElement && root?.contains(at)) at.blur();
@@ -101,6 +106,7 @@
 		// the line is no longer inert by then, ahead of the page's own update.
 		if (box?.isConnected) {
 			const pane = box.closest('[inert]');
+			// What the page's own update sets it to as well, a moment later: the two never disagree.
 			if (pane instanceof HTMLElement && root?.contains(pane)) pane.inert = false;
 			box.focus({ preventScroll: true });
 		}

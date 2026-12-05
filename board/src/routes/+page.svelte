@@ -500,24 +500,25 @@
 	let dockSwipe = $state<DockSwipe>();
 	/** The 按鍵面板 holds the on-screen keyboard's place (DockSwipe.svelte): the page ends where the dock's
 	 *  top was then, worked out from the keyboard alone, which the dock's own height follows a frame late. */
-	let dockHolding = $state(false);
+	let dockHeld = $state(0);
 	let heldDock = $state(0);
 	/** Held on until the dock's measured height has caught up with the keyboard, or for a moment. */
 	let pageHeld = $state(false);
 	let heldTimer: ReturnType<typeof setTimeout> | undefined;
 	$effect(() => {
-		if (!dockHolding) return;
-		heldDock = untrack(() => dockHeight + keyboard - Math.min(keyboard, screenShort()));
+		if (dockHeld <= 0) return;
+		heldDock = untrack(() => dockHeight) + dockHeld;
 		pageHeld = true;
 	});
 	$effect(() => {
-		if (dockHolding || !pageHeld) return;
+		if (dockHeld > 0 || !pageHeld) return;
 		if (Math.abs(dockHeight - (heldDock - keyboard)) <= 1) {
 			pageHeld = false;
 			return;
 		}
 		clearTimeout(heldTimer);
-		heldTimer = setTimeout(() => (pageHeld = dockHolding), 300);
+		heldTimer = setTimeout(() => (pageHeld = dockHeld > 0), 300);
+		return () => clearTimeout(heldTimer);
 	});
 	/** How far the 終端分頁, kept at its least height, reaches under the dock: while the keyboard is up
 	 *  there is not room for it all. */
@@ -1111,7 +1112,7 @@
 				away={lineAway}
 			/>
 			<!-- A controller's page on the Herdr tab is written to as on its information page. -->
-			<DockSwipe bind:this={dockSwipe} keyboardUp={keyboardShown} {keyboard} bind:holding={dockHolding} {screenShort}>
+			<DockSwipe bind:this={dockSwipe} keyboardUp={keyboardShown} {keyboard} bind:held={dockHeld} {screenShort}>
 				<CommandLine
 					bind:this={commandLine}
 					controllers={herdrControllers}

@@ -486,6 +486,8 @@ test('the largest text, the keyboard up, the screen kept at its least height und
 	await tab.until(`window.keyboardShown() === 300`, 'the keyboard up');
 	await sleep(200);
 	const [before] = await watch(0);
+	// Its last lines are under the dock while the keyboard is up.
+	expect(before.screen).toBeGreaterThan(before.top + 40);
 	const width = await dockWidth();
 	await tab.swipe((await edge()).x, (await edge()).y, -(width / 2), { ms: 300 });
 	await settle();
@@ -494,6 +496,6 @@ test('the largest text, the keyboard up, the screen kept at its least height und
 	expect(after.keyboard).toBe(0);
 	expect(after.top).toBeGreaterThanOrEqual(before.top);
 	// Its last line shows above the dock, and the keys still have the room under it.
-	expect(after.screen).toBeLessThanOrEqual(after.top + 1);
+	expect(Math.abs(after.screen - after.top)).toBeLessThanOrEqual(1);
 	expect(after.top).toBeLessThan(780 - 200);
 }, TEST_MS);
