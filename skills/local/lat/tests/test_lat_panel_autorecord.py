@@ -226,7 +226,9 @@ class UpsertRevisionTests(AutoRecordTestCase):
         self.upsert("要用哪個名稱？", ["A. 甲名", "B. 乙名"])
         self.upsert("改用哪個名稱？", ["A. 丙名", "B. 丁名"])
         self.answer(self.questions, "Q5", 2, "--select", "2")
-        answered = self.decision("Q5").read_text()
+        # upsert refuses an answered record; reopen it so the next revision can be written.
+        answered = self.decision("Q5").read_text().replace("- status: answered", "- status: pending")
+        self.decision("Q5").write_text(answered)
         answer = answered[answered.index("## 答覆"):]
 
         self.assertEqual(self.upsert("最後用哪個名稱？", ["A. 戊名", "B. 己名"]), "Q5 r3\n")
@@ -238,7 +240,7 @@ class UpsertRevisionTests(AutoRecordTestCase):
         self.assertLess(newer, older)
         self.assertIn("- 原題：改用哪個名稱？\n- 原選項：A 丙名 / B 丁名\n", record[newer:older])
         self.assertTrue(record.endswith(answer), record)
-        self.assertEqual(read_decision_status(self.decision("Q5")).status, "answered")
+        self.assertEqual(read_decision_status(self.decision("Q5")).status, "pending")
         self.assertEqual(self.core.questions.decision_revision(self.decision("Q5")), 3)
 
     def test_field_names_in_any_case_are_kept_as_the_old_version(self):
@@ -249,15 +251,17 @@ class UpsertRevisionTests(AutoRecordTestCase):
         self.assertIn("- question: 改用哪個名稱？\n", record)
         self.assertIn("- 原題：要用哪個名稱？\n", record)
 
-    def test_record_that_cannot_be_synced_only_warns(self):
+    def test_record_with_an_unreadable_status_is_refused(self):
         self.upsert("要用哪個名稱？", ["A. 甲名", "B. 乙名"])
         self.decision("Q5").write_text("# Q5\n\n- version: r1\n")
         section = self.root / "section.md"
         section.write_text("## 改用哪個名稱？\n\n背景。\n\n- A. 丙名\n")
+        questions = self.questions.read_text()
         result = self.run_cli("question", "upsert", "--questions", self.questions,
                               "--decisions", self.decisions, "--id", "Q5", "--file", section)
-        self.assertEqual((result.returncode, result.stdout), (0, "Q5 r2\n"), result.stderr)
-        self.assertIn("not moved to r2: decision record has no - status: line", result.stderr)
+        self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+        self.assertIn("decision record status unreadable", result.stderr)
+        self.assertEqual(self.questions.read_text(), questions)
         self.assertEqual(self.decision("Q5").read_text(), "# Q5\n\n- version: r1\n")
 
     def test_record_without_a_version_line_is_left_alone(self):
