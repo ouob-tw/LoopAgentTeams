@@ -1985,7 +1985,7 @@ class EnvScan:
         for pattern in ENV_SIGNS:
             match = pattern.search(clean)
             if match:
-                shown = clean[max(0, match.start() - 120):match.end() + 80]
+                shown = clean[max(0, match.start() - 120):match.end() + 80][:300]
                 if shown not in self.found:
                     self.found.append(shown)
                 return
