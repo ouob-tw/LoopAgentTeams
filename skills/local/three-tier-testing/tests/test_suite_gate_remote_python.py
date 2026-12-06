@@ -21,6 +21,7 @@ from test_suite_gate_remote import RemoteMixin  # noqa: E402
 #   uv-find.json    {"<real dir>" or "*": "<version>"} for `uv python find --show-version`
 #   pythons         the Pythons `uv python find <v>` finds (`uv python install` adds one)
 #   install-fail, sync-fail  make that step fail
+#   sync-clash      `uv sync` with any --extra fails as for extras declared incompatible
 #   sync-wait       `uv sync` waits (up to 60s) until a file sync-go is there
 FAKE_UV = '''#!{python}
 import json, os, sys
@@ -56,6 +57,8 @@ if args[:1] == ['sync']:
     if (base / 'sync-fail').exists():
         sys.exit('error: Distribution `x` can\\'t be installed because it doesn\\'t have a '
                  'wheel for the current platform')
+    if (base / 'sync-clash').exists() and '--extra' in args:
+        sys.exit('error: Extras `a` and `b` are incompatible with the declared conflicts')
     venv = Path('.venv')
     venv.mkdir(exist_ok=True)
     (venv / '.gitignore').write_text('*\\n')
@@ -163,8 +166,12 @@ class VersionSourceTests(PythonCase):
         (where / '.venv/.gitignore').write_text('*\n')
         (where / '.venv/pyvenv.cfg').write_text('home = /x\nversion_info = 3.12.4\n')
         self.here_finds({'*': '3.15.2'})
+        # A venv whose interpreter is gone does not count: uv's pick here does.
+        self.run_there('uv run python -c pass # no interpreter')
+        (where / '.venv/bin').mkdir()
+        (where / '.venv/bin/python').symlink_to(sys.executable)
         self.run_there('uv run python -c pass')
-        self.assertEqual(self.ran(), [('.', '3.12')])
+        self.assertEqual(self.ran(), [('.', '3.15'), ('.', '3.12')])
 
     def test_without_a_pin_or_venv_the_python_uv_picks_here_decides(self):
         self.project()
@@ -191,6 +198,12 @@ class EveryProjectTests(PythonCase):
         self.run_there('uv run python -c pass && cd tools && uv run python -c pass '
                        '&& uv run --directory .. python -c pass')
         self.assertEqual(self.ran(), [('.', '3.13'), ('tools', '3.12'), ('tools', '3.13')])
+        # uv's own --project / --directory=, but not the same words given to the program run.
+        (self.remotes / 's3/uv-calls.jsonl').unlink()
+        self.run_there('uv run --project tools python -c pass && '
+                       'uv run --directory=tools python -c pass && '
+                       'uv run python -c pass --project tools --directory tools')
+        self.assertEqual([v for _, v in self.ran()], ['3.12', '3.12', '3.13'])
 
     def test_a_suite_in_a_subdirectory_going_back_up_and_a_script_calling_uv_use_the_roots(self):
         # The gohakka-infra shape: the suite runs in tests/integration (no uv.lock of its
@@ -237,18 +250,60 @@ class EveryProjectTests(PythonCase):
                 self.commit(self.repo, 'pin all')
 
 
+    def test_a_python_found_here_while_queued_lets_the_work_tree_go(self):
+        self.project()
+        self.here_finds({})
+        proc = self.start('run', '--', 'uv run python -c pass')
+        self.wait_until(lambda: {'s3': '查不出 Python 版本：.'} in self.waiter_reasons(),
+                        message='the unresolved reason')
+        self.here_finds({'*': '3.13.1'})
+        code, _, err = self.finish(proc)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.records()[-1]['host'], 's3')
+        self.assertEqual(self.ran(), [('.', '3.13')])
+
+
 class PrepareTests(PythonCase):
     def test_the_preparation_installs_the_extras_the_registered_commands_use(self):
         self.project(pin='3.13')
-        (self.repo / '.suite-gate.json').write_text(json.dumps({'full_suites': [
+        self.project('nested', pin='3.12')  # a project of its own: its extras are not ours
+        registry = {'full_suites': [
             {'command': 'uv run --extra test --group lint python -c pass', 'cwd': '.'},
-            {'command': 'uv run --all-extras python -c pass', 'cwd': 'other'}]}))
+            {'command': 'uv run --extra mine python -c pass', 'cwd': 'other'},
+            {'command': 'uv run pytest --extra not-uvs', 'cwd': '.'},
+            {'command': 'uv run --all-extras --extra x python -c pass', 'cwd': 'nested'}],
+            'affected': {'commands': {'.': 'uv run --group types pytest {tests}'}, 'map': []}}
+
+        def sync_options(command):
+            (self.repo / '.suite-gate.json').write_text(json.dumps(registry))
+            git(self.repo, 'add', '-A')
+            self.commit(self.repo, f'registry {command}')
+            (self.remotes / 's3/uv-calls.jsonl').unlink(missing_ok=True)
+            self.run_there(command)
+            [sync] = [c['args'] for c in self.uv_calls('s3') if c['args'][:1] == ['sync']]
+            return sync[4:]
+        # This run's own --extra is left to its `uv run`.
+        self.assertEqual(sync_options('uv run --extra dev python -c pass'),
+                         ['--extra', 'mine', '--extra', 'test', '--group', 'lint',
+                          '--group', 'types'])
+        # uv refuses --extra beside --all-extras: the one asking for all wins.
+        registry['full_suites'].append({'command': 'uv run --all-extras --all-groups '
+                                                   'python -c pass', 'cwd': '.'})
+        self.assertEqual(sync_options('uv run --extra dev python -c pass # all'),
+                         ['--all-extras', '--all-groups'])
+
+    def test_extras_uv_refuses_together_fall_back_to_the_base_packages(self):
+        self.project(pin='3.13')
+        (self.repo / '.suite-gate.json').write_text(json.dumps({'full_suites': [
+            {'command': 'uv run --extra a python -c pass', 'cwd': '.'},
+            {'command': 'uv run --extra b python -c pass', 'cwd': '.'}]}))
         git(self.repo, 'add', '-A')
         self.commit(self.repo, 'registry')
-        self.run_there('uv run --extra dev python -c pass')
-        [sync] = [c['args'] for c in self.uv_calls('s3') if c['args'][:1] == ['sync']]
-        self.assertEqual(sync, ['sync', '--frozen', '--python', '3.13', '--all-extras',
-                                '--extra', 'dev', '--extra', 'test', '--group', 'lint'])
+        (self.remotes / 's3/sync-clash').touch()
+        result = self.run_there('uv run python -c pass')
+        self.assertIn('installing the packages without them', result.stderr)
+        self.assertEqual([c['args'][4:] for c in self.uv_calls('s3') if c['args'][:1] == ['sync']],
+                         [['--extra', 'a', '--extra', 'b'], []])
 
     def test_a_python_already_there_is_used_and_a_repeat_reuses_the_preparation(self):
         self.project(pin='3.13')
@@ -334,7 +389,7 @@ class AdminAccountTests(PythonCase):
         self.project(pin='3.13')
         self.host_tool('s3', 'id', 'echo 0')
         (self.repo / '.suite-gate.json').write_text(json.dumps(
-            {'remote_checks': {'.': ['command -v no-such-tool']}}))
+            {'remote_checks': {'.': ['touch "$HOME/check-ran"; command -v no-such-tool']}}))
         git(self.repo, 'add', '-A')
         self.commit(self.repo, 'needs a tool there')
         proc = self.start('run', '--', 'uv run python -c pass')
@@ -347,6 +402,8 @@ class AdminAccountTests(PythonCase):
         self.assertIsNone(self.records()[-1]['host'])
         self.assertEqual(self.uv_calls('s3'), [], 'nothing was prepared or run there')
         self.assertEqual(self.trees('s3'), [], 'nothing was sent there')
+        self.assertFalse((self.remotes / 's3/home/check-ran').exists(),
+                         'the project check did not run there')
 
     def test_a_host_without_a_uv_project_is_judged_by_its_account_too(self):
         self.host_tool('s3', 'id', 'echo 0')

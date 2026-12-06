@@ -375,7 +375,13 @@ RUNNERS = {
 
 UV_VALUE = {'--with', '--with-requirements', '--python', '-p', '--project', '--directory',
             '--package', '--extra', '--group', '--env-file', '--index', '--default-index',
-            '--with-editable', '--only-group', '--no-group', '--cache-dir'}
+            '--with-editable', '--only-group', '--no-group', '--cache-dir', '-w',
+            '--config-file', '--color', '--python-preference', '--index-url', '-i',
+            '--extra-index-url', '--find-links', '-f', '--index-strategy', '--keyring-provider',
+            '--resolution', '--prerelease', '--exclude-newer', '--link-mode',
+            '--upgrade-package', '-P', '--reinstall-package', '--refresh-package',
+            '--no-binary-package', '--no-build-package', '--config-setting', '-C',
+            '--allow-insecure-host', '--python-platform', '--script', '--no-extra'}
 WRAP_VALUE = {'timeout': {'-s', '--signal', '-k', '--kill-after'}, 'nice': {'-n'},
               'env': {'-u', '--unset', '-C', '--chdir'}}
 
@@ -1827,15 +1833,21 @@ for p in $PATH; do
 done
 IFS=$old
 [ -n "$real" ] || { echo "suite-gate: no uv on PATH besides its wrapper" >&2; exit 127; }
-dir= project= want=
+# uv's own options only: after `uv run [options]` the next word is the program it runs,
+# whose arguments are not uv's.
+dir= project= want= sub=
 for a in "$@"; do
-  case $want in --directory) dir=$a ;; --project) project=$a ;; esac
-  [ -n "$want" ] && { want=; continue; }
+  if [ -n "$want" ]; then
+    case $want in --directory) dir=$a ;; --project) project=$a ;; esac
+    want=; continue
+  fi
   case $a in
     --) break ;;
     --directory|--project) want=$a ;;
     --directory=*) dir=${a#*=} ;;
     --project=*) project=${a#*=} ;;
+    -*) case " @UV_VALUE@ " in *" $a "*) want=$a ;; esac ;;
+    *) [ "$sub" = run ] && break; [ -n "$sub" ] || sub=$a ;;
   esac
 done
 base=${dir:-.}
@@ -1891,7 +1903,10 @@ def uv_found_python(directory):
 
 
 def venv_python(directory):
-    """The major.minor of the Python in directory's .venv (its pyvenv.cfg), or None."""
+    """The major.minor of the Python in directory's .venv (its pyvenv.cfg), or None when
+    it has none or its interpreter is gone."""
+    if not (directory / '.venv' / 'bin' / 'python').exists():  # its interpreter is gone
+        return None
     try:
         text = (directory / '.venv' / 'pyvenv.cfg').read_text()
     except (OSError, UnicodeDecodeError):
@@ -1934,20 +1949,27 @@ def uv_sync_options(texts):
             words = _strip_assignments(words)
             if not words or os.path.basename(words[0]) != 'uv':
                 continue
+            if words[1:2] == ['run']:  # what the program it runs gets is not uv's
+                words = words[:_skip_options(words, 2, UV_VALUE)]
             for i, word in enumerate(words):
                 name, eq, value = word.partition('=')
                 if name in ('--extra', '--group') and (eq or i + 1 < len(words)):
                     found.add((name, value if eq else words[i + 1]))
                 elif word in ('--all-extras', '--all-groups'):
                     found.add((word,))
+    # uv refuses --extra beside --all-extras (and --group beside --all-groups).
+    for every, one in (('--all-extras', '--extra'), ('--all-groups', '--group')):
+        if (every,) in found:
+            found = {item for item in found if item[0] != one}
     return [word for item in sorted(found) for word in item]
 
 
-def registry_commands(registry, project):
-    """The shell texts the registry runs in project or below: its full suites, affected
+def registry_commands(registry, project, projects):
+    """The shell texts the registry runs in the uv project `project` (of the copy's
+    `projects`; a nested project's directories are its own): its full suites, affected
     command templates and checks."""
     def inside(where):
-        return project == '.' or where == project or where.startswith(project + '/')
+        return owning_project(projects, where) == project
     texts = [s['command'] for s in _registered_suites(registry) if inside(s['cwd'])]
     affected = registry.get('affected') if isinstance(registry, dict) else None
     if isinstance(affected, dict):
@@ -1973,7 +1995,8 @@ def uv_setup_script(versions):
         return f'rm -f "$C/bin/uv" "$C/{UV_VERSIONS}"\n'
     return (f'mkdir -p "$C/bin" || exit 1\n'
             f"cat > \"$C/{UV_VERSIONS}\" <<'{mark}'\n{listing}{mark}\n"
-            f"cat > \"$C/bin/uv.tmp\" <<'{mark}'\n{UV_WRAPPER}{mark}\n"
+            f"cat > \"$C/bin/uv.tmp\" <<'{mark}'\n"
+            f"{UV_WRAPPER.replace('@UV_VALUE@', ' '.join(sorted(UV_VALUE)))}{mark}\n"
             'chmod +x "$C/bin/uv.tmp" && mv "$C/bin/uv.tmp" "$C/bin/uv" || exit 1\n')
 
 
@@ -1984,7 +2007,10 @@ def uv_prepare_script(project, version, lock, options):
     record of the last preparation (in the cache: version, lockfile, options) is the same
     and the environment is still there, so a changed version prepares again."""
     key = hashlib.sha256(project.encode()).hexdigest()[:16]
-    sync = ['uv', 'sync', '--frozen', '--python', version, *options]
+    base = ['uv', 'sync', '--frozen', '--python', version]
+    sync = [*base, *options]
+    clash = (f'{project}: uv sync with {shlex.join(options)} failed; installing the '
+             'packages without them (each run installs the extras it asks for)')
     stamp = f'python {version} lock {lock} options {shlex.join(options)}'.strip()
     q = shlex.quote
     reuse = (f'{project}: Python {version} and the packages of its {UV_LOCK} are prepared '
@@ -1994,14 +2020,17 @@ def uv_prepare_script(project, version, lock, options):
         f'( cd {q(project)} || exit 1\n'
         f'  S="$C/{UV_PREPARED}/{key}"\n'
         f"  if [ \"$(cat \"$S\" 2>/dev/null)\" = {q(stamp)} ] && "
-        '{ [ -n "$UV_PROJECT_ENVIRONMENT" ] || [ -d .venv ]; }; then\n'
+        '[ -d "${UV_PROJECT_ENVIRONMENT:-.venv}" ]; then\n'
         f'    echo {q(reuse)}\n'
         '  else\n'
         f'    rm -f "$S"; echo {q(fresh)}\n'
         f'    uv python find {q(version)} >/dev/null 2>&1 || uv python install {q(version)} '
         '|| exit $?\n'
-        f'    {shlex.join(sync)} || exit $?\n'
-        f'    mkdir -p "$C/{UV_PREPARED}" && printf "%s\\n" {q(stamp)} > "$S"\n'
+        # Extras several commands ask for may be declared incompatible with each other: then
+        # the lockfile's base packages, and each `uv run` adds its own extras.
+        + (f'    {shlex.join(sync)} || {{ echo {q(clash)}; {shlex.join(base)}; }} || exit $?\n'
+           if options else f'    {shlex.join(sync)} || exit $?\n')
+        + f'    mkdir -p "$C/{UV_PREPARED}" && printf "%s\\n" {q(stamp)} > "$S"\n'
         '  fi ) || exit $?\n')
 
 
@@ -2215,9 +2244,11 @@ class RemoteHost:
         for tool in tools:
             lines.append(f'command -v {shlex.quote(tool)} >/dev/null 2>&1 || '
                          f'echo "missing {tool}"')
+        # The account first: a uid 0 host is not used, so its project checks never run.
+        lines.append('U=$(id -u 2>/dev/null); echo "uid $U"')
         for i, check in enumerate(checks):
-            lines.append(f'( {check}\n) </dev/null >/dev/null 2>&1 || echo "failed {i}"')
-        lines.append('echo "uid $(id -u 2>/dev/null)"')
+            lines.append(f'[ "$U" = 0 ] || ( {check}\n) </dev/null >/dev/null 2>&1 || '
+                         f'echo "failed {i}"')
         lines.append('echo probe-done')
         code, out, err = self.script('\n'.join(lines) + '\n', timeout=self.connect + 20)
         if code != 0 or 'probe-done' not in out.split('\n'):
@@ -2814,10 +2845,11 @@ class Gate:
                     key.append((root / path).read_bytes())
                 except OSError:
                     key.append(None)
-            key = repr(key)
-            if key not in self.python_seen:
-                self.python_seen[key] = resolve_python(root, rel, tracked)
-            version = self.python_seen[key]
+            key = repr([*key, os.path.join(rel, PYTHON_VERSION_FILE) in tracked])
+            # Only what was found is kept: a Python installed meanwhile is found next time.
+            version = self.python_seen.get(key) or resolve_python(root, rel, tracked)
+            if version is not None:
+                self.python_seen[key] = version
             if version is None:
                 self.uv_versions = {}
                 return NO_PYTHON.format(rel)
@@ -2993,7 +3025,7 @@ class Gate:
     def remote_prepare_script(self, root, registry, rel):
         """The preparation job for rel there: the uv wrapper and version list written, the
         uv project rel belongs to prepared (its lockfile's packages with the extras and
-        groups the registry's commands there and this run use), then PREPARE_STEPS in rel."""
+        groups the registry's commands in that project use), then PREPARE_STEPS in rel."""
         # A job gets none of the gate's shell variables: the cache's path again.
         text = (f'C="$HOME"/{shlex.quote(self.remote.cache)}\n'
                 + uv_setup_script(self.uv_versions))
@@ -3001,9 +3033,9 @@ class Gate:
         if project is not None:
             version = self.uv_versions[project]
             lock = hashlib.sha256((root / project / UV_LOCK).read_bytes()).hexdigest()[:16]
-            options = uv_sync_options([*registry_commands(registry, project),
-                                       self.argv[0] if len(self.argv) == 1
-                                       else shlex.join(self.argv)])
+            # The registry's commands only: this run's own uv calls may name another project
+            # (`--project`, `cd`), and `uv run` installs what it asks for itself anyway.
+            options = uv_sync_options(registry_commands(registry, project, self.uv_versions))
             text += f'cd "$C/tree" || exit 1\n' + uv_prepare_script(project, version, lock,
                                                                      options)
             text += f'cd "$C/tree" && cd {shlex.quote(rel)} || exit 1\n'
