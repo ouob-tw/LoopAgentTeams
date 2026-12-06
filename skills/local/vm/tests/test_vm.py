@@ -379,6 +379,14 @@ class ConfigWarningTests(VmCase):
         self.assertIn('docker update --memory', out)
         self.assertNotIn('警告', self.ok('status', 'mac'))
 
+    def test_a_tiny_memory_difference_still_warns(self):
+        self.pin(win_memory=16)
+        self.update_docker(containers={'busi-vm-win': {'running': False,
+                                                       'memory': 16 * self.GIB - 1024 ** 2,
+                                                       'cpuset': ''},
+                                       'busi-vm-mac': {'running': False}})
+        self.assertIn('警告', self.ok('status', 'win'))
+
     def test_a_container_with_no_memory_limit_is_a_mismatch(self):
         self.pin(win_memory=0)
         self.assertIn('沒有記憶體上限', self.ok('status', 'win'))
@@ -416,6 +424,13 @@ class ConfigWarningTests(VmCase):
         self.assertIn('14G', out)
         self.assertIn('共用核心', out)
         self.assertTrue(self.running('busi-vm-win'))
+
+    def test_start_on_an_already_running_machine_still_warns(self):
+        self.pin('0-3', '4-7', win_memory=14)
+        self.ok('borrow', 'win', 'x')
+        out = self.ok('start', 'win')
+        self.assertIn('已經在執行', out)
+        self.assertIn('14G', out)
 
     def test_an_unreadable_container_is_skipped_without_refusing(self):
         self.set_docker({'busi-vm-mac': {'running': False}})

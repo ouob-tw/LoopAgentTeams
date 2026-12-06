@@ -861,9 +861,9 @@ class Vm:
             lines.append(f'警告：{name} 登記的記憶體是 {listed:g}G，但容器 {machine["container"]} '
                          f'沒有記憶體上限。用 docker update --memory {listed:g}g --memory-swap '
                          f'{listed:g}g {machine["container"]} 補上，或修正 machines.json 的 memory_gb。')
-        elif abs(limit / GIB - listed) > 0.01:
+        elif limit != round(listed * GIB):
             lines.append(f'警告：{name} 登記的記憶體是 {listed:g}G，容器 {machine["container"]} '
-                         f'的上限是 {limit / GIB:g}G。兩邊要一致：改 machines.json 的 memory_gb，'
+                         f'的上限是 {limit / GIB:.6g}G（{limit} 位元組）。兩邊要一致：改 machines.json 的 memory_gb，'
                          f'或用 docker update --memory 調整容器。')
         mine = cpu_set(cpuset)
         for other, theirs in sorted(machines.items()) if mine else ():
@@ -1161,7 +1161,8 @@ class Vm:
                 machine = machines[key]
                 running = self.docker.running(machine['container'])
                 if running:
-                    return f'{key} 已經在執行。'
+                    return '\n'.join([f'{key} 已經在執行。',
+                                      *self.config_warnings(machines, key)])
                 if running is None:
                     raise Refused(f'{key} 的容器 {machine["container"]} 不存在，先照 '
                                   f'~/vm/{machine.get("folder", name)}/create.sh（沒有就照官方說明）以 '
