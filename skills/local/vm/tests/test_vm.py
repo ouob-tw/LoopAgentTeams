@@ -351,6 +351,93 @@ class BorrowTests(VmCase):
         self.assertIn('vm add', err)
 
 
+class ConfigWarningTests(VmCase):
+    GIB = 1024 ** 3
+
+    def pin(self, win=None, mac=None, win_memory=16, mac_memory=16):
+        self.set_docker({'busi-vm-win': {'running': False, 'memory': win_memory * self.GIB,
+                                         'cpuset': win or ''},
+                         'busi-vm-mac': {'running': False, 'memory': mac_memory * self.GIB,
+                                         'cpuset': mac or ''}})
+
+    def test_matching_memory_and_separate_cores_print_no_warning(self):
+        self.pin('0-3', '4-7')
+        self.assertNotIn('警告', self.ok('status', 'win'))
+        self.assertNotIn('警告', self.ok('borrow', 'win', 'x'))
+        self.assertNotIn('警告', self.ok('start', 'win'))
+
+    def test_unpinned_machines_do_not_count_as_overlapping(self):
+        self.pin()
+        self.assertNotIn('警告', self.ok('status', 'win'))
+
+    def test_status_warns_on_memory_mismatch_with_both_numbers_and_the_fix(self):
+        self.pin(win_memory=14)
+        out = self.ok('status', 'win')
+        self.assertIn('警告', out)
+        self.assertIn('16G', out)
+        self.assertIn('14G', out)
+        self.assertIn('docker update --memory', out)
+        self.assertNotIn('警告', self.ok('status', 'mac'))
+
+    def test_a_tiny_memory_difference_still_warns(self):
+        self.pin(win_memory=16)
+        self.update_docker(containers={'busi-vm-win': {'running': False,
+                                                       'memory': 16 * self.GIB - 1024 ** 2,
+                                                       'cpuset': ''},
+                                       'busi-vm-mac': {'running': False}})
+        self.assertIn('警告', self.ok('status', 'win'))
+
+    def test_a_container_with_no_memory_limit_is_a_mismatch(self):
+        self.pin(win_memory=0)
+        self.assertIn('沒有記憶體上限', self.ok('status', 'win'))
+
+    def test_status_warns_on_shared_cores_for_either_machine(self):
+        self.pin('0-3', '2-5')
+        for machine in ('win', 'mac'):
+            out = self.ok('status', machine)
+            self.assertIn('共用核心 2,3', out)
+            self.assertIn('docker update --cpuset-cpus', out)
+
+    def test_cpuset_lists_and_ranges_are_compared_by_core(self):
+        self.pin('0-1,8', '8-9')
+        self.assertIn('共用核心 8', self.ok('status', 'win'))
+        self.pin('0-1,8', '2-7,9')
+        self.assertNotIn('警告', self.ok('status', 'win'))
+
+    def test_borrow_warns_but_still_boots(self):
+        self.pin('0-3', '0-3', win_memory=14)
+        out = self.ok('borrow', 'win', 'x')
+        self.assertIn('已借用 win', out)
+        self.assertIn('14G', out)
+        self.assertIn('共用核心 0,1,2,3', out)
+        self.assertTrue(self.running('busi-vm-win'))
+
+    def test_start_warns_but_still_boots(self):
+        self.pin('0-3', '4-7')
+        self.ok('borrow', 'win', 'x')
+        self.update_docker(containers={'busi-vm-win': {'running': False, 'memory': 14 * self.GIB,
+                                                       'cpuset': '0-3'},
+                                       'busi-vm-mac': {'running': False, 'memory': 16 * self.GIB,
+                                                       'cpuset': '0-3'}})
+        out = self.ok('start', 'win')
+        self.assertIn('開機中', out)
+        self.assertIn('14G', out)
+        self.assertIn('共用核心', out)
+        self.assertTrue(self.running('busi-vm-win'))
+
+    def test_start_on_an_already_running_machine_still_warns(self):
+        self.pin('0-3', '4-7', win_memory=14)
+        self.ok('borrow', 'win', 'x')
+        out = self.ok('start', 'win')
+        self.assertIn('已經在執行', out)
+        self.assertIn('14G', out)
+
+    def test_an_unreadable_container_is_skipped_without_refusing(self):
+        self.set_docker({'busi-vm-mac': {'running': False}})
+        out = self.ok('status', 'mac')
+        self.assertNotIn('警告', out)
+
+
 class AddAndStartTests(VmCase):
     def add(self, name, who='aaaa', memory='16'):
         self.set_docker({**self.docker()['containers'], f'c-{name}': {'running': False}})
@@ -661,9 +748,19 @@ class FailureMessageTests(VmCase):
             self.assertIn(reason, err, args)
             self.assertIn(step, err, args)
         self.set_docker({'busi-vm-win': {'running': True}})
-        err = self.refused('borrow', 'mac', 'y', who='bebe')  # mac's container is gone
-        self.assertIn('不存在', err)
-        self.assertIn('vm start', err)
+        out = self.ok('borrow', 'mac', 'y', who='bebe')  # mac's container is gone: lease only
+        self.assertIn('不存在', out)
+        self.assertIn('create.sh', out)
+        self.assertIn('vm start mac', out)
+        self.assertEqual(self.leases()['mac']['borrower'], 'bebe')
+        self.assertIsNone(self.leases()['mac']['powered_on_at'])
+        self.assertNotIn(['docker', 'start', 'busi-vm-mac'], self.starts())
+        err = self.refused('borrow', 'mac', 'z')
+        self.assertIn('bebe', err)
+        self.assertIn('create.sh', self.refused('start', 'mac', who='bebe'))
+        self.set_docker({'busi-vm-win': {'running': True}, 'busi-vm-mac': {'running': False}})
+        self.ok('start', 'mac', who='bebe')  # after docker create from create.sh
+        self.assertTrue(self.running('busi-vm-mac'))
 
 
 ENGINE = '/fake-sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64-headless'

@@ -51,6 +51,7 @@ DEFAULT_HOURS = 3.0
 MAX_HOURS = 8.0
 RESERVE_GB = 8.0
 STOP_GRACE_SECONDS = 120
+GIB = 1024 ** 3
 WARN_BEFORE = dt.timedelta(minutes=10)
 ABSENT_LIMIT = dt.timedelta(minutes=30)
 BOOT_WINDOW = dt.timedelta(minutes=10)
@@ -252,6 +253,18 @@ class Docker:
             return None
         return result.stdout.strip() == 'true'
 
+    def limits(self, container):
+        """(memory limit in bytes, 0 = none; CpusetCpus text, '' = unpinned); None when unreadable."""
+        result = self._run(['inspect', '-f', '{{.HostConfig.Memory}} {{.HostConfig.CpusetCpus}}',
+                            container])
+        if result.returncode != 0:
+            return None
+        memory, _, cpuset = result.stdout.strip().partition(' ')
+        try:
+            return int(memory), cpuset.strip()
+        except ValueError:
+            return None
+
     def start(self, container):
         """None on success, else the reason."""
         result = self._run(['start', container], timeout=120)
@@ -270,6 +283,20 @@ class Docker:
         if self.running(container):
             return 'docker stop 回報成功，但容器還在執行'
         return None
+
+
+def cpu_set(text):
+    """The core numbers in a cpuset like '0-3,8'; an empty set when unpinned or unreadable."""
+    cores = set()
+    for part in text.split(','):
+        low, _, high = part.strip().partition('-')
+        if low.isdigit() and (not high or high.isdigit()):
+            cores.update(range(int(low), int(high or low) + 1))
+    return cores
+
+
+def cores_text(cores):
+    return ','.join(str(c) for c in sorted(cores))
 
 
 class Hcom:
@@ -820,6 +847,36 @@ class Vm:
             found.setdefault(key, AndroidUnit(proc['avd'], None, self.android))
         return found
 
+    def config_warnings(self, machines, name):
+        """Warning lines about machine `name`: memory_gb vs the container's limit, and cores shared
+        with another listed machine. Never refuses: unreadable containers are skipped."""
+        machine = machines[name]
+        found = self.docker.limits(machine['container'])
+        if found is None:
+            return []
+        limit, cpuset = found
+        lines = []
+        listed = float(machine['memory_gb'])
+        if limit == 0:
+            lines.append(f'警告：{name} 登記的記憶體是 {listed:g}G，但容器 {machine["container"]} '
+                         f'沒有記憶體上限。用 docker update --memory {listed:g}g --memory-swap '
+                         f'{listed:g}g {machine["container"]} 補上，或修正 machines.json 的 memory_gb。')
+        elif limit != round(listed * GIB):
+            lines.append(f'警告：{name} 登記的記憶體是 {listed:g}G，容器 {machine["container"]} '
+                         f'的上限是 {limit / GIB:.6g}G（{limit} 位元組）。兩邊要一致：改 machines.json 的 memory_gb，'
+                         f'或用 docker update --memory 調整容器。')
+        mine = cpu_set(cpuset)
+        for other, theirs in sorted(machines.items()) if mine else ():
+            if other == name:
+                continue
+            other_found = self.docker.limits(theirs['container'])
+            shared = mine & cpu_set(other_found[1]) if other_found else set()
+            if shared:
+                lines.append(f'警告：{name}（核心 {cpuset}）與 {other}（核心 {other_found[1]}）'
+                             f'共用核心 {cores_text(shared)}，兩台同時開機會互搶。用 docker update '
+                             f'--cpuset-cpus 把其中一台改到不重疊的核心。')
+        return lines
+
     def log_path(self, avd):
         return self.store.root / ANDROID / f'{avd}.log'
 
@@ -917,6 +974,7 @@ class Vm:
                              for label, port in machine.get('ports', {}).items())
             lines.append(f"連線：ssh -F {self.store.root / 'ssh/config'} {machine['ssh_host']}"
                          + (f'；連線埠 {ports}' if ports else ''))
+            lines.extend(self.config_warnings(machines, key))
         else:
             lines.append('Android 模擬器：vm list android 列出主機上全部模擬器。')
         if self.store.state().get('low_memory'):
@@ -958,9 +1016,14 @@ class Vm:
             if running:
                 raise Refused(f'{name} 沒有人借用卻在執行，看守程式會把它關機。等 vm list 顯示'
                               f'關機後再 vm borrow {name}。')
-            if running is None:
-                raise Refused(f'{name} 的容器 {machine["container"]} 不存在。新登記的機器用 '
-                              'vm add 的登記者身分建立容器後，以 vm start 開機。')
+            if running is None:  # container gone: lease without booting, borrower recreates it
+                leases[name] = new_lease(who, purpose, current, hours, None)
+                self.store.save_leases(leases)
+                self.store.log('borrow', name, who, f'{purpose}（容器不存在，未開機）', who)
+                return (f'已借用 {name}，到期 {taipei(parse(leases[name]["expires_at"]))}，但容器 '
+                        f'{machine["container"]} 不存在所以沒有開機。照 ~/vm/{machine.get("folder", name)}/'
+                        f'create.sh 的 docker create 指令重建容器（只建立不開機），再 vm start {name}。'
+                        f'用完請 vm return {name}。')
             admit(self.store, self.units(machines, leases), leases, name,
                   float(machine['memory_gb']), current)
             error = self.docker.start(machine['container'])
@@ -970,7 +1033,9 @@ class Vm:
             leases[name] = new_lease(who, purpose, current, hours, iso(current))
             self.store.save_leases(leases)
             self.store.log('borrow', name, who, purpose, who)
-        return f'已借用 {name}，到期 {taipei(parse(leases[name]["expires_at"]))}。用完請 vm return {name}。'
+            warnings = self.config_warnings(machines, name)
+        return '\n'.join([f'已借用 {name}，到期 {taipei(parse(leases[name]["expires_at"]))}。'
+                          f'用完請 vm return {name}。', *warnings])
 
     def borrow_android(self, key, purpose, hours, who, extra):
         avd = avd_of(key)
@@ -1096,9 +1161,11 @@ class Vm:
                 machine = machines[key]
                 running = self.docker.running(machine['container'])
                 if running:
-                    return f'{key} 已經在執行。'
+                    return '\n'.join([f'{key} 已經在執行。',
+                                      *self.config_warnings(machines, key)])
                 if running is None:
-                    raise Refused(f'{key} 的容器 {machine["container"]} 不存在，先照官方說明以 '
+                    raise Refused(f'{key} 的容器 {machine["container"]} 不存在，先照 '
+                                  f'~/vm/{machine.get("folder", name)}/create.sh（沒有就照官方說明）以 '
                                   'docker create 建立（不要用 docker run）。')
                 admit(self.store, self.units(machines, leases), leases, key,
                       unit.memory_gb, current)
@@ -1109,8 +1176,9 @@ class Vm:
             lease['powered_on_at'] = iso(current)
             self.store.save_leases(leases)
             self.store.log('start', key, who, '借用者開機', who)
+            warnings = [] if is_android(key) else self.config_warnings(machines, key)
         serial = f'（adb 連線名稱 {lease["serial"]}）' if is_android(key) else ''
-        return f'{key} 開機中{serial}。'
+        return '\n'.join([f'{key} 開機中{serial}。', *warnings])
 
     def add(self, name, container, memory_gb, ports, ssh_host, purpose, hours, human):
         who = caller(human)
