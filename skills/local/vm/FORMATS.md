@@ -22,6 +22,8 @@ machines:
     ports: {web: 15530, rdp: 15531, ssh: 15532}
     ssh_host: busi-win
     folder: win
+    kind: windows
+    disk_gb: 100
     create:
       image: "dockurr/windows"
       env_files: [ssh/windows.env]
@@ -39,6 +41,16 @@ machines:
       restart: "no"
       stop_timeout: 120
       log_opts: {max-size: 10m, max-file: '3'}
+rules:
+  windows:
+    min: {memory_gb: 10, disk_gb: 60}
+    max: {cores: 8, memory_gb: 32, disk_gb: 150}
+  macos:
+    min: {memory_gb: 8, disk_gb: 50}
+    max: {cores: 8, memory_gb: 32, disk_gb: 150}
+  android:
+    min: {memory_gb: 4, disk_gb: 15}
+    max: {cores: 4, memory_gb: 12, disk_gb: 50}
 ```
 
 - 鍵是機器名（小寫英數字與連字號）。YAML 依 1.2 規則讀（`no` 是文字，不是布林）。
@@ -46,6 +58,8 @@ machines:
 - `memory_gb`：開機所需記憶體（G），也是 `create.sh` 的 `--memory` 與 `--memory-swap`。
 - `ports`：連線埠名稱 → 本機埠號。
 - `folder`：資料夾，相對於資料根目錄，等於機器名。
+- `kind`（可省略）：機器種類，`rules` 的鍵；`vm add` 寫入。
+- `disk_gb`（可省略）：硬碟上限（G）；`vm add` 寫入。
 - `create`（可省略；省略時不產生 `create.sh`）：
   - `image`、`command`：映像與其後的指令。
   - `env_files`：環境變數檔，相對於資料根目錄。**密碼等機密只能放在這種檔案裡**；`env` 的名稱含 PASS、PW、SECRET、TOKEN、PRIVATE、CREDENTIAL、API_KEY 時拒絕（vm 只能從名稱判斷，值本身是不是機密認不出來）。
@@ -54,6 +68,8 @@ machines:
   - `volumes`：主機路徑（相對於資料根目錄，必須在這台的 `folder` 底下）→ 容器路徑。
   - `publish`：`ports` 的名稱 → 容器埠（可加 `/udp`，多個寫成清單）；一律綁 `127.0.0.1`。
   - `cpus`、`cpuset`、`restart`、`stop_timeout`、`log_opts`：`--cpus`、`--cpuset-cpus`、`--restart`、`--stop-timeout`、`--log-opt`。
+
+`rules`：機器種類 → `min`、`max`，各是 `cores`（核心數）、`memory_gb`、`disk_gb`（G）→ 大於 0 的數字，任一項可省略（省略就不檢查），同一項 `min` 不能大於 `max`。最上層只能有 `machines` 與 `rules`。沒有 `rules` 鍵時 vm 把上面的預設值以文字附加在檔案末尾一次（記 `rules`）；某種類不在 `rules` 裡就不能用 `vm add` 登記那種機器（例如 Linux：先加上 `linux` 的 min／max，再用 `--kind linux`）。只有 `vm add` 用到；`machines.index.json` 不含 `rules`。
 
 `create.sh` 依上面的順序寫出參數，路徑以檔頭的 `ROOT=<資料根目錄>` 起算。`vm add --create-file` 與轉換時讀的 `docker create` 指令只收上列參數；其他參數拒絕，避免產生的 `create.sh` 和原指令效果不同。
 
@@ -142,7 +158,7 @@ machines:
 {"time": "2026-11-17T02:50:00Z", "action": "remind", "machine": "win", "borrower": "luna", "reason": "10 分鐘後到期", "by": "watch"}
 ```
 
-`by` 是 `watch`（看守）、借用者名稱或 `使用者`。轉換機器清單記 `migrate`，`vm add` 改保留清單記 `keep-list`。看守的 `action`：`remind`、`stop`、`release`、`absent`、`stop-failed`、`retry-stop`、`low-memory`、`low-memory-end`，模擬器另有 `baseline`（記下已在執行的模擬器）與 `unleased`（第一次看到沒借用的模擬器）。模擬器的 adb 服務與開機另有：`boot-failed`（開機失敗或中途被中斷，已收拾、借用保留）、`adb-restart`（服務不見了，已以隔離環境重開）、`adb-extra-device`（裝置清單重讀後仍多出不明裝置）、`adb-unreadable`（讀不到裝置清單）、`adb-no-device`（等不到自己的模擬器出現在服務上）、`adb-port-taken`（服務埠被別的程式占用）、`orphan-server`（看守結束借用已不存在、卻帶著 vm 借用編號的 adb 服務）、`adb-halted`（vm adb 重試前核對到裝置清單多出不明裝置，已停下這筆借用的模擬器與服務）。舊版的 `adopt`（接手已在執行的模擬器）不再產生。模擬器的 `stop`（以及 `boot-failed` 的收拾；模擬器已關、只剩 adb 服務關不掉的 `stop-failed`）另有 `route` 欄位，記下是什麼結束了模擬器：`console-kill`（經主控台 `kill`）、`sigterm`、`sigkill`，或 `not-running`（要關時已經不在）。
+`by` 是 `watch`（看守）、借用者名稱或 `使用者`。轉換機器清單記 `migrate`，補上預設 `rules` 段落記 `rules`，`vm add` 改保留清單記 `keep-list`。看守的 `action`：`remind`、`stop`、`release`、`absent`、`stop-failed`、`retry-stop`、`low-memory`、`low-memory-end`，模擬器另有 `baseline`（記下已在執行的模擬器）與 `unleased`（第一次看到沒借用的模擬器）。模擬器的 adb 服務與開機另有：`boot-failed`（開機失敗或中途被中斷，已收拾、借用保留）、`adb-restart`（服務不見了，已以隔離環境重開）、`adb-extra-device`（裝置清單重讀後仍多出不明裝置）、`adb-unreadable`（讀不到裝置清單）、`adb-no-device`（等不到自己的模擬器出現在服務上）、`adb-port-taken`（服務埠被別的程式占用）、`orphan-server`（看守結束借用已不存在、卻帶著 vm 借用編號的 adb 服務）、`adb-halted`（vm adb 重試前核對到裝置清單多出不明裝置，已停下這筆借用的模擬器與服務）。舊版的 `adopt`（接手已在執行的模擬器）不再產生。模擬器的 `stop`（以及 `boot-failed` 的收拾；模擬器已關、只剩 adb 服務關不掉的 `stop-failed`）另有 `route` 欄位，記下是什麼結束了模擬器：`console-kill`（經主控台 `kill`）、`sigterm`、`sigkill`，或 `not-running`（要關時已經不在）。
 
 ## 其他資料（不是狀態檔）
 

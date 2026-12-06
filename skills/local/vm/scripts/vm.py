@@ -38,6 +38,8 @@ Replaceable for tests (environment variables):
   VM_KEEP_LIST docker-clean keep list (default ~/.config/docker-clean/containers.yaml)
   VM_ANDROID_REGISTER_WAIT seconds to wait for a new emulator to show up on its adb server
                        (default 60)
+  VM_DISK_FREE_GB free disk in G that `vm add` sees (default: measured on the data root's
+              file system); with a data root in a temporary folder it must be set
 
 Safety: with a data root in a temporary folder (tests, trials), a program whose variable
 above is unset is never run (and VM_PROC unset reads nothing); the call fails instead, so a
@@ -49,11 +51,14 @@ import datetime as dt
 import fcntl
 import glob
 import json
+import math
 import os
 import re
 import secrets
 import shlex
+import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -235,7 +240,40 @@ MACHINES_HEADER = '''\
 SECRET_RE = re.compile(r'PASS|SECRET|TOKEN|PRIVATE|CREDENTIAL|API_?KEY|(^|_)PWD?($|_)', re.I)
 CREATE_FIELDS = ('image', 'command', 'env_files', 'env', 'devices', 'cap_add', 'volumes',
                  'publish', 'cpus', 'cpuset', 'restart', 'stop_timeout', 'log_opts')
-MACHINE_FIELDS = ('container', 'memory_gb', 'ports', 'ssh_host', 'folder', 'create')
+MACHINE_FIELDS = ('container', 'memory_gb', 'ports', 'ssh_host', 'folder', 'kind', 'disk_gb',
+                  'create')
+
+# Resource rules per machine kind (the `rules` section of machines.yaml). `vm add` refuses a
+# machine below a minimum or above a maximum (above only with --human); the user edits the
+# numbers by hand. DEFAULT_RULES is what vm appends once when the section is missing.
+RULE_FIELDS = ('cores', 'memory_gb', 'disk_gb')
+RULE_NAMES = {'cores': '核心', 'memory_gb': '記憶體', 'disk_gb': '硬碟'}
+RULE_UNITS = {'cores': ' 核心', 'memory_gb': 'G', 'disk_gb': 'G'}
+DEFAULT_RULES = {
+    'windows': {'min': {'memory_gb': 10, 'disk_gb': 60},
+                'max': {'cores': 8, 'memory_gb': 32, 'disk_gb': 150}},
+    'macos': {'min': {'memory_gb': 8, 'disk_gb': 50},
+              'max': {'cores': 8, 'memory_gb': 32, 'disk_gb': 150}},
+    'android': {'min': {'memory_gb': 4, 'disk_gb': 15},
+                'max': {'cores': 4, 'memory_gb': 12, 'disk_gb': 50}},
+}
+
+
+def rules_text(rules):
+    """The rules section as YAML text, one flow map per bound, under a comment for people."""
+    lines = ['', '# 每種機器的最低與最高資源（vm add 檢查）。低於 min 一律拒絕；超過 max 只有使用者本人',
+             '# 以 --human 登記時可以（要有正當理由）。可直接改數字，下一個 vm 指令就生效。',
+             '# 欄位：cores 核心數、memory_gb 記憶體（G）、disk_gb 硬碟上限（G）。', 'rules:']
+    for kind, rule in rules.items():
+        lines.append(f'  {kind}:')
+        for bound in ('min', 'max'):
+            pairs = ', '.join(f'{k}: {v:g}' for k, v in rule[bound].items())
+            lines.append(f'    {bound}: {{{pairs}}}')
+    return '\n'.join(lines) + '\n'
+
+
+RULES_TEXT = rules_text(DEFAULT_RULES)
+DISK_MARGIN_GB = 50.0  # free disk vm add wants left over after the new machine's disk cap
 
 
 class ConfigError(ValueError):
@@ -294,6 +332,42 @@ def check_machine(name, machine):
     folder = machine_folder(name, machine)
     if not folder or folder.startswith('/') or '..' in Path(folder).parts:
         raise ConfigError(f'{where}.folder 要是資料根目錄底下的相對路徑，通常等於機器名。')
+    if 'kind' in machine and (not isinstance(machine['kind'], str)
+                              or not NAME_RE.match(machine['kind'])):
+        raise ConfigError(f'{where}.kind 要是 rules 裡的機器種類名稱，例如 windows。')
+    if 'disk_gb' in machine and (not is_number(machine['disk_gb']) or not machine['disk_gb'] > 0):
+        raise ConfigError(f'{where}.disk_gb 要是大於 0 的數字（硬碟上限，單位 G）。')
+
+
+def check_rules(rules):
+    """The rules section, validated; raises ConfigError when unusable."""
+    if rules is None:
+        return {}
+    if not isinstance(rules, dict):
+        raise ConfigError('rules 要是對應表：底下一種機器一項（windows、macos、android…）。')
+    for kind, rule in rules.items():
+        where = f'rules.{kind}'
+        if not isinstance(kind, str) or not NAME_RE.match(kind):
+            raise ConfigError(f'rules 的機器種類 {kind!r} 只能用小寫英數字與連字號。')
+        if rule is None:
+            continue
+        if not isinstance(rule, dict) or set(rule) - {'min', 'max'}:
+            raise ConfigError(f'{where} 只能有 min 與 max，例如 min: {{memory_gb: 10}}。')
+        for bound in ('min', 'max'):
+            limits = rule.get(bound) or {}
+            if not isinstance(limits, dict):
+                raise ConfigError(f'{where}.{bound} 要是對應表，例如 {{memory_gb: 10}}。')
+            for field, value in limits.items():
+                if field not in RULE_FIELDS:
+                    raise ConfigError(f'{where}.{bound} 有不認得的欄位 {field}'
+                                      f'（可用：{"、".join(RULE_FIELDS)}）。')
+                if not is_number(value) or not value > 0:
+                    raise ConfigError(f'{where}.{bound}.{field} 要是大於 0 的數字。')
+        low, high = rule.get('min') or {}, rule.get('max') or {}
+        for field in set(low) & set(high):
+            if low[field] > high[field]:
+                raise ConfigError(f'{where} 的 {field} 最低 {low[field]:g} 大於最高 {high[field]:g}。')
+    return rules
 
 
 def check_config(data):
@@ -302,6 +376,10 @@ def check_config(data):
         return {}
     if not isinstance(data, dict) or not isinstance(data.get('machines', {}) or {}, dict):
         raise ConfigError('最上層要是 machines: 底下一台一個機器名。')
+    unknown = sorted(map(str, set(data) - {'machines', 'rules', 'generated_by'}))
+    if unknown:
+        raise ConfigError(f'最上層有不認得的段落 {"、".join(unknown)}（可用：machines、rules）。')
+    check_rules(data.get('rules'))
     machines = data.get('machines') or {}
     containers = {}
     for name, machine in machines.items():
@@ -320,6 +398,14 @@ def load_config(path):
         raise ConfigError(f'{path} 不是正確的 YAML：{exc}') from None
     check_config(data)
     return data
+
+
+def rules_of(data):
+    """The rules of a loaded machines.yaml document: DEFAULT_RULES while the section is
+    missing (vm appends it on the next run), else the section as written."""
+    if not isinstance(data, dict) or 'rules' not in data:
+        return DEFAULT_RULES
+    return data['rules'] or {}
 
 
 def index_of(machines):
@@ -813,7 +899,7 @@ def migrate(store):
                     entry['create'] = section
                     scripts[name] = script
             entries[name] = entry
-        text = MACHINES_HEADER + yaml_text(build_document(entries))
+        text = MACHINES_HEADER + yaml_text(build_document(entries)) + RULES_TEXT
         try:
             loaded = check_config(safe_yaml().load(text))
         except (ConfigError, YAMLError) as exc:
@@ -843,6 +929,49 @@ def migrate(store):
         return '\n'.join(lines + [f'注意：{n}' for n in notes])
 
 
+def ensure_rules(store):
+    """Appends the default rules section to a readable machines.yaml that has none, as plain
+    text at the end so every comment and quote already there stays exactly as it was. Returns
+    a message, or None when there was nothing to do."""
+    path = store.root / MACHINES_FILE
+    if not path.exists():
+        return None
+    with store.locked():
+        try:
+            raw = path.read_bytes()
+            text = raw.decode()
+            before = load_config(path)
+        except (OSError, ConfigError):
+            return None  # the commands themselves say what to fix
+        if isinstance(before, dict) and 'rules' in before:
+            return None
+        newline = '\r\n' if '\r\n' in text else '\n'
+        after_text = text + ('' if text.endswith('\n') or not text else newline) + \
+            RULES_TEXT.replace('\n', newline)
+        try:
+            after = check_config_doc(safe_yaml().load(after_text))
+        except (ConfigError, YAMLError):
+            after = None
+        expected = {**(before or {}), 'rules': DEFAULT_RULES}
+        if after != expected:
+            return (f'沒有在 {path} 補上 rules 段落（補上後讀回對不上）；vm add 先用內建的'
+                    f'最低／最高資源。請使用者照 SKILL.md 手動加上。')
+        tmp = path.with_name(path.name + f'.tmp{os.getpid()}')
+        tmp.write_bytes(after_text.encode())
+        os.chmod(tmp, path.stat().st_mode & 0o7777)
+        if path.read_bytes() != raw:  # saved by hand meanwhile: the next command tries again
+            tmp.unlink()
+            return None
+        os.replace(tmp, path)
+        store.log('rules', None, None, f'{MACHINES_FILE} 補上預設 rules 段落', 'vm')
+        return f'已在 {path} 末尾補上每種機器的最低／最高資源（rules 段落），可直接改數字。'
+
+
+def check_config_doc(data):
+    check_config(data)
+    return data
+
+
 def trash(path):
     """None when `path` went to the trash, else the reason."""
     try:
@@ -864,6 +993,7 @@ class Store:
         self.root = Path(root)
         self.notes = []  # warnings about the machine list found while loading it
         self.broken = None  # why machines.yaml could not be read, when it could not
+        self.rules = DEFAULT_RULES  # the rules section of the last machines.yaml read
 
     def last_good(self, reason):
         """A machines.yaml that cannot be read: lending, returning and the watcher go on with
@@ -891,6 +1021,7 @@ class Store:
             except ConfigError as exc:
                 return self.last_good(f'{exc} 修正 {path} 後再試。')
             self.broken = None
+            self.rules = rules_of(data)
             machines = (data or {}).get('machines') or {}
             self.refresh(machines)
             return machines
@@ -945,7 +1076,7 @@ class Store:
         doc['machines'][name] = machine_node(entry)
         text = yaml_text(doc)
         if not path.exists():
-            text = MACHINES_HEADER + text
+            text = MACHINES_HEADER + text + RULES_TEXT
         loaded = check_config(safe_yaml().load(text))
         if loaded.get(name) != entry:
             raise Refused(f'寫入 {path} 後讀回的內容不一致，沒有登記。')
@@ -1177,6 +1308,17 @@ def available_gb():
         if line.startswith('MemAvailable:'):
             return int(line.split()[1]) / 1024 / 1024
     raise RuntimeError(f'{path} has no MemAvailable line')
+
+
+def free_disk_gb(path):
+    """Free disk in G on the file system holding `path` (VM_DISK_FREE_GB for tests)."""
+    given = os.environ.get('VM_DISK_FREE_GB')
+    if given:
+        return float(given)
+    root = ROOT['path']
+    if root is not None and temporary(root) and os.environ.get('VM_REAL_HOST') != '1':
+        raise Refused(f'VM_DISK_FREE_GB 沒設定，且資料根目錄 {root} 在暫存資料夾；測試請給假的剩餘硬碟量。')
+    return shutil.disk_usage(path).free / GIB
 
 
 # ---------------------------------------------------------------- Android emulators
@@ -1968,7 +2110,36 @@ def admit(store, units, leases, name, need, current):
     if free < need + RESERVE_GB:
         extra = f'（已扣掉開機中機器的 {pending:g}G）' if pending else ''
         raise Refused(f'記憶體不夠開 {name}：可用 {free:.1f}G{extra}，需要 '
-                      f'{need:g}G＋保留 {RESERVE_GB:g}G。等別的機器歸還或關機後再試。')
+                      f'{need:g}G＋保留 {RESERVE_GB:g}G（留給主機），還缺 {need + RESERVE_GB - free:.1f}G。'
+                      '等別的機器歸還或關機後再試。')
+
+
+def machine_cpuset(docker, machine):
+    """The cores a listed machine is pinned to: the container's CpusetCpus, or the create
+    section's cpuset when the container cannot be read. Empty when unpinned."""
+    found = docker.limits(machine['container'])
+    text = found[1] if found else (machine.get('create') or {}).get('cpuset', '')
+    return text or '', cpu_set(text or '')
+
+
+def cores_or_refuse(docker, machines, name):
+    """Refuse to boot `name` when its pinned cores overlap those of another listed machine
+    that is running now. Unpinned machines are not compared."""
+    text, mine = machine_cpuset(docker, machines[name])
+    if not mine:
+        return
+    clashes = []
+    for other, machine in sorted(machines.items()):
+        if other == name or docker.running(machine['container']) is not True:
+            continue
+        their_text, theirs = machine_cpuset(docker, machine)
+        shared = mine & theirs
+        if shared:
+            clashes.append(f'{other}（核心 {their_text}）共用核心 {cores_text(shared)}')
+    if clashes:
+        raise Refused(f'{name} 固定在核心 {text}，和正在執行的 {"；".join(clashes)}，兩台同時開會互搶，'
+                      f'所以沒有開機。等那台歸還或關機後再試；要長期同時用請使用者把其中一台改到'
+                      f'不重疊的核心（machines.yaml 的 create.cpuset 並用 docker update --cpuset-cpus）。')
 
 
 def stop_machine(store, unit, name, lease, hcom, reason, release, by):
@@ -2003,6 +2174,178 @@ def stop_machine(store, unit, name, lease, hcom, reason, release, by):
         leases[name]['stop_failed'] = failed
         store.save_leases(leases)
     return False
+
+
+def env_file_value(root, create, key):
+    """The last `key=` value in the create section's env files (the value docker would use
+    when no -e sets it), or None. Read like docker reads env files: leading blanks and a BOM
+    dropped, `#` lines skipped, the name exactly `key`. A bare `key` line (docker takes the
+    value from the caller's environment) is refused. Only that one line is used."""
+    found = None
+    for rel in create.get('env_files', []):
+        try:
+            lines = (Path(root) / rel).read_text(errors='replace').splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            line = line.lstrip('\ufeff').lstrip()
+            if not line or line.startswith('#'):
+                continue
+            name, eq, value = line.partition('=')
+            if name != key and name.strip() == key:
+                raise Refused(f'env 檔 {rel} 的「{name}」名稱前後有空白，docker 不收。'
+                              f'改成 {key}=<大小>G 再登記。')
+            if name == key and not eq:
+                raise Refused(f'env 檔 {rel} 的 {key} 沒有寫值（docker 會改用執行時的環境變數）。'
+                              f'寫成 {key}=<大小>G 再登記。')
+            if eq and name == key:
+                found = value
+    return found
+
+
+def image_kind(image):
+    """The kind an image's repository name shows (dockurr/windows -> windows,
+    sickcodes/docker-osx -> macos), or None. Tags and registries are ignored."""
+    repo = image.lower().split('@')[0].rsplit('/', 1)[-1].split(':')[0]
+    if repo == 'windows':
+        return 'windows'
+    if repo in ('docker-osx', 'osx', 'macos'):
+        return 'macos'
+    return None
+
+
+def disk_or_refuse(disk_gb, create, kind, root):
+    """The machine's disk cap in G from --disk-gb. A Windows machine (dockur/windows, whose
+    disk is 64G unless DISK_SIZE says otherwise) must set DISK_SIZE, in -e or an env file, to
+    the same size."""
+    if disk_gb is None:
+        raise Refused('少了 --disk-gb：這台的硬碟上限（G），例如 --disk-gb 100。vm add 用它檢查'
+                      '最低／最高資源與主機剩餘硬碟。')
+    if not disk_gb > 0:
+        raise Refused('--disk-gb 要大於 0（單位 G），例如 --disk-gb 100。')
+    size = (create.get('env') or {}).get('DISK_SIZE')
+    if size is None:
+        size = env_file_value(root, create, 'DISK_SIZE')
+    if size is None and kind == 'windows':
+        raise Refused(f'docker create 沒有設定 DISK_SIZE（dockur/windows 沒設時硬碟是 64G）。'
+                      f'加上 -e DISK_SIZE={disk_gb:g}G，和 --disk-gb 一致後再登記。')
+    if size is not None:
+        found = memory_bytes(str(size))
+        if found is None or found != round(disk_gb * GIB):
+            raise Refused(f'docker create 的 DISK_SIZE={size} 和 --disk-gb {disk_gb:g} 不一致。'
+                          '兩邊改成同一個大小再登記。')
+    return disk_gb
+
+
+QCOW2_MAGIC = b'QFI\xfb'
+IMAGE_TOLERANCE_GB = 0.01  # --disk-gb may differ from the image this much (the hint has 2 decimals)
+
+
+def image_size(path, image_format):
+    """The disk size in bytes of a disk image in the format QEMU opens it with: a qcow2's
+    virtual size from its header, a raw image's apparent size. Raises ValueError for other
+    formats, a file that is not in the stated format, or one that is not a regular file."""
+    info = os.stat(path)
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f'{path} 不是一般檔案')
+    if image_format == 'raw':
+        return info.st_size
+    if image_format != 'qcow2':
+        raise ValueError(f'IMAGE_FORMAT={image_format} 的容量 vm 讀不出來（只讀得懂 qcow2 與 raw）')
+    with open(path, 'rb') as handle:
+        head = handle.read(32)
+    if head[:4] != QCOW2_MAGIC or len(head) < 32:
+        raise ValueError(f'{path} 不是 qcow2 檔（Docker-OSX 沒設 IMAGE_FORMAT 時用 qcow2 開啟；'
+                         f'raw 映像要加 -e IMAGE_FORMAT=raw）')
+    return int.from_bytes(head[24:32], 'big')
+
+
+def env_value(root, create, key):
+    """What docker gives the container for `key`: -e wins over the env files."""
+    inline = (create.get('env') or {}).get(key)
+    return str(inline) if inline is not None else env_file_value(root, create, key)
+
+
+def mac_image_path(root, create):
+    """The host path of a Docker-OSX machine's disk image: IMAGE_PATH (in the container)
+    mapped back through the create section's volumes. Raises ValueError saying why when it
+    cannot be resolved."""
+    inner = env_value(root, create, 'IMAGE_PATH')
+    if not inner:
+        raise ValueError('docker create 沒有設定 IMAGE_PATH（磁碟映像在容器內，vm 讀不到大小）')
+    inner = os.path.normpath(str(inner))
+    best = None
+    for host, target in (create.get('volumes') or {}).items():
+        target = os.path.normpath(target)
+        if inside(inner, target) and (best is None or len(target) > len(best[1])):
+            best = (host, target)
+    if best is None:
+        raise ValueError(f'IMAGE_PATH {inner} 不在任何 -v 掛載的資料夾裡，vm 找不到主機上的檔案')
+    rest = os.path.relpath(inner, best[1])
+    return Path(root) / best[0] / ('' if rest == '.' else rest)
+
+
+def mac_disk_or_refuse(disk_gb, create, root, human):
+    """A macOS machine's disk cap: the real size of the image IMAGE_PATH points to, which
+    must equal --disk-gb. When it cannot be found or read only the user (--human) may go on
+    with the declared size."""
+    try:
+        path = mac_image_path(root, create)
+        size = image_size(path, env_value(root, create, 'IMAGE_FORMAT') or 'qcow2')
+    except (ValueError, OSError) as exc:
+        why = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+        where = f'（{exc.filename}）' if isinstance(exc, OSError) and exc.filename else ''
+        if human:
+            return disk_gb
+        raise Refused(f'讀不到這台 macOS 的磁碟映像大小：{why}{where}。vm 要用實際大小檢查最高值與主機'
+                      f'剩餘硬碟；先把映像放到 IMAGE_PATH 對應的主機路徑再登記，或請使用者本人用 '
+                      f'--human 登記。') from None
+    if abs(size - disk_gb * GIB) > IMAGE_TOLERANCE_GB * GIB:
+        shown = f'{size / GIB:.2f}'.rstrip('0').rstrip('.')
+        raise Refused(f'磁碟映像 {path} 實際大小是 {shown}G，和 --disk-gb {disk_gb:g} 不一致。'
+                      f'改成 --disk-gb {shown} 再登記。')
+    return size / GIB  # the real size for the minimum, maximum and reserve checks
+
+
+def machine_cores(create):
+    """Cores a create section lets the machine use: the pinned cpuset, else --cpus; None
+    when neither limits it."""
+    pinned = cpu_set(create.get('cpuset') or '')
+    if pinned:
+        return len(pinned)
+    cpus = create.get('cpus')
+    return int(-(-cpus // 1)) if cpus else None
+
+
+def resources_or_refuse(rules, entry, human):
+    """Refuse a new machine below its kind's minimum, or above its maximum unless the user
+    registers it (--human). Every failing item is named."""
+    rule = rules.get(entry['kind']) or {}
+    have = {'memory_gb': entry['memory_gb'], 'disk_gb': entry['disk_gb'],
+            'cores': machine_cores(entry['create'])}
+    low, high, unknown = [], [], []
+    for field in RULE_FIELDS:
+        value, unit, label = have[field], RULE_UNITS[field], RULE_NAMES[field]
+        floor = (rule.get('min') or {}).get(field)
+        ceiling = (rule.get('max') or {}).get(field)
+        if value is None:
+            if floor is not None or ceiling is not None:
+                unknown.append(label)
+            continue
+        if floor is not None and value < floor:
+            low.append(f'{label} {value:g}{unit} 低於最低 {floor:g}{unit}')
+        if ceiling is not None and value > ceiling:
+            high.append(f'{label} {value:g}{unit} 超過最高 {ceiling:g}{unit}')
+    kind = entry['kind']
+    if unknown:
+        raise Refused(f'看不出這台用幾個{"、".join(unknown)}：docker create 要用 --cpuset-cpus '
+                      f'固定核心（或 --cpus），vm 才能確認不超過 {kind} 的上限。補上後再登記。')
+    if low:
+        raise Refused(f'{kind} 機器的資源不夠：{"；".join(low)}。最低值不能免除，'
+                      f'調高後再登記（規則在 {MACHINES_FILE} 的 rules.{kind}）。')
+    if high and not human:
+        raise Refused(f'{kind} 機器的資源太大：{"；".join(high)}。調低後再登記；確實需要'
+                      f'超過上限要請使用者本人用 --human 登記（規則在 {MACHINES_FILE} 的 rules.{kind}）。')
 
 
 # ---------------------------------------------------------------- actions
@@ -2433,6 +2776,7 @@ class Vm:
                         f'{machine["container"]} 不存在所以沒有開機。照 ~/vm/{machine.get("folder", name)}/'
                         f'create.sh 的 docker create 指令重建容器（只建立不開機），再 vm start {name}。'
                         f'用完請 vm return {name}。')
+            cores_or_refuse(self.docker, machines, name)
             admit(self.store, self.units(machines, leases), leases, name,
                   float(machine['memory_gb']), current)
             error = self.docker.start(machine['container'])
@@ -2771,6 +3115,7 @@ class Vm:
                     raise Refused(f'{key} 的容器 {machine["container"]} 不存在，先照 '
                                   f'~/vm/{machine.get("folder", name)}/create.sh（沒有就照官方說明）以 '
                                   'docker create 建立（不要用 docker run）。')
+                cores_or_refuse(self.docker, machines, key)
                 admit(self.store, self.units(machines, leases), leases, key,
                       unit.memory_gb, current)
                 error = self.docker.start(machine['container'])
@@ -2786,7 +3131,7 @@ class Vm:
         return '\n'.join([f'{key} 開機中{serial}。', *warnings])
 
     def add(self, name, container, memory_gb, ports, ssh_host, purpose, hours, human,
-            create_file=None):
+            create_file=None, disk_gb=None, kind=None):
         who = caller(human)
         hours = hours_or_refuse(hours)
         if not NAME_RE.match(name) or name == ANDROID:
@@ -2812,7 +3157,20 @@ class Vm:
                               f'先請使用者處理，再登記新機器。')
             entry = {'container': container, 'memory_gb': memory_gb,
                      'ports': ports, 'ssh_host': ssh_host, 'folder': name}
-            entry['create'] = self.create_section(name, entry, create_file)
+            create = self.create_section(name, entry, create_file)
+            entry['kind'] = self.kind_or_refuse(kind, create)
+            entry['disk_gb'] = disk_or_refuse(disk_gb, create, entry['kind'], self.store.root)
+            if entry['kind'] == 'macos':
+                entry['disk_gb'] = mac_disk_or_refuse(entry['disk_gb'], create, self.store.root,
+                                                      human)
+            entry['create'] = create
+            resources_or_refuse(self.store.rules, entry, human)
+            free = free_disk_gb(self.store.root)
+            if free < entry['disk_gb'] + DISK_MARGIN_GB:
+                raise Refused(f'主機硬碟不夠登記 {name}：剩 {math.floor(free * 10) / 10:.1f}G，需要這台的硬碟上限 '
+                              f'{entry["disk_gb"]:g}G＋保留 {DISK_MARGIN_GB:g}G＝'
+                              f'{entry["disk_gb"] + DISK_MARGIN_GB:g}G。先清出空間'
+                              f'或改小 --disk-gb（不能低於最低值）再登記。')
             (self.store.root / name).mkdir(parents=True, exist_ok=True)
             self.store.add_machine(name, entry)
             leases[name] = new_lease(who, purpose, current, hours, None)
@@ -2825,6 +3183,22 @@ class Vm:
                  f'（docker create，不開機），再用 vm start {name} 開機。']
         lines.extend(self.keep_add(name, container))
         return '\n'.join(lines)
+
+    def kind_or_refuse(self, kind, create):
+        """The machine kind from --kind, else guessed from the image (dockur/windows,
+        Docker-OSX); refused when neither names a kind in the rules."""
+        kinds = [k for k in self.store.rules if k != ANDROID]
+        guess = image_kind(create['image'])
+        if kind is not None and guess is not None and kind != guess:
+            raise Refused(f'映像 {create["image"]} 是 {guess}，和 --kind {kind} 不合。拿掉 --kind 或改成 '
+                          f'{guess} 再登記。')
+        kind = kind or guess
+        if kind is None or kind == ANDROID or kind not in self.store.rules:
+            what = f'機器種類 {kind}' if kind else f'從映像 {create["image"]} 看不出機器種類'
+            raise Refused(f'{what}不在 {MACHINES_FILE} 的 rules 裡。用 --kind 指定'
+                          f'（{"、".join(kinds) or "rules 是空的"}）；新種類請使用者先在 rules '
+                          f'加上它的最低／最高資源。')
+        return kind
 
     def create_section(self, name, entry, create_file):
         """The create section of a new machine, read from the docker create command it is
@@ -3157,6 +3531,8 @@ def parser():
     p.add_argument('--ssh-host', required=True)
     p.add_argument('--purpose', required=True)
     p.add_argument('--create-file', help='存著建立容器的 docker create 指令的檔案')
+    p.add_argument('--disk-gb', type=float, help='硬碟上限（G）')
+    p.add_argument('--kind', help='機器種類（rules 裡的名稱；預設從映像判斷）')
     p.add_argument('--hours', type=float)
     p.add_argument('--human', action='store_true')
     p = sub.add_parser('reclaim', help='（只限使用者）強制收回')
@@ -3193,9 +3569,9 @@ def main(argv=None):
     args = parser().parse_args(argv)
     vm = Vm(data_root(args.root))
     try:
-        moved = migrate(vm.store)
-        if moved:
-            print(f'vm：{moved}', file=sys.stderr)
+        for note in (migrate(vm.store), ensure_rules(vm.store)):
+            if note:
+                print(f'vm：{note}', file=sys.stderr)
         if args.action == 'adb':
             return vm.adb(args.machine, rest, args.human, args.avd)
         elif args.action in ('list', 'status'):
@@ -3212,7 +3588,7 @@ def main(argv=None):
         elif args.action == 'add':
             print(vm.add(args.machine, args.container, args.memory_gb, dict(args.port),
                          args.ssh_host, args.purpose, args.hours, args.human,
-                         args.create_file))
+                         args.create_file, args.disk_gb, args.kind))
         elif args.action == 'reclaim':
             print(vm.reclaim(args.machine, args.to_human, args.hours, args.purpose, args.avd))
         elif args.action == 'watch':
