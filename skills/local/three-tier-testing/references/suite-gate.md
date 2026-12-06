@@ -223,11 +223,11 @@ uv run --no-project python <skill>/scripts/suite-gate.py light -- '<指令>'
   - 含 `command not found` 或 `指令找不到`（bash、zsh，含中文語系）。
   - shell 前綴行裡的 `not found`：`(?:^|[\s\[(])(?:\S*/)?(?:sh|bash|dash|zsh|ksh|mksh|ash|busybox)(?:\[\d+\])?:\s.*\bnot found\b`，例如 `sh: 1: cargo: not found`、`[WebServer] /bin/sh: 1: bun: not found`；以及 dash 跑腳本的 `^\S+:\s*\d+:\s*\S[^:]*:\s*not found\s*$`，例如 `./run.sh: 3: cargo: not found`。
   - uv 沒有適合的安裝檔：`doesn't have a source distribution or wheel for the current platform`、`only has wheels with the following Python…`／`…platform…`、`has no wheels with a matching Python…`／`…platform…`。
-  - uv 找不到要求的 Python：`No interpreter found for Python`、`No download found for request`，以及找到的 Python 不能用時的 `Failed to inspect Python interpreter`。
-- 比對範圍是別台那次的完整輸出（很長時取開頭與結尾各 4 MiB）；擷取最多 3 行符合的行，只有結束碼符合時寫 `exit 127`。
-- 別台那次的輸出照常即時顯示，並存成失敗日誌（和失敗紀錄的 `failure_output` 同一個目錄，訊息印出路徑）。
+  - uv 找不到要求的 Python：`No interpreter found for <版本要求>`（新版寫 `for Python 3.13`，舊版寫 `for CPython 3.13`）、`No download found for request`，以及找到的 Python 不能用時的 `Failed to inspect Python interpreter`。
+- 比對在輸出傳回時逐行做，涵蓋別台那次的完整輸出（單行超過 1 MiB 時分段比對）；擷取最多 3 行符合的行（長行只取符合處前後一段），只有結束碼符合時寫 `exit 127`。
+- 別台那次的輸出照常即時顯示，並存成失敗日誌（和失敗紀錄的 `failure_output` 同一個目錄，訊息印出路徑）；日誌第一行列出主機、結束碼與擷取的訊號行，所以輸出太長被精簡時也查得到。
 - 這台通過：記這台的一般紀錄（`host` 為 `null`，指紋算法不變，照常可沿用、當合併證據），並把那台記成這個目錄的缺口，缺什麼寫「the run there exited <碼> with signs that host lacks something: <擷取的行>」，缺口另有 `output` 欄位指向別台那次的失敗日誌，`status` 文字也印出 `its output: <路徑>`。
-- 這台也失敗：照常記失敗紀錄（照常做失敗檔案重跑），不記缺口。
+- 這台也失敗：照常記失敗紀錄（照常做失敗檔案重跑），不記缺口。這台通過、但等待或執行期間檔案已改過（內容和送到別台的不同）時，通過照記，也不記缺口。
 - 這台重跑的紀錄多一欄 `replaces_remote_run`（主機、結束碼、擷取的行、失敗日誌），其他欄位不變。`light` 不寫紀錄，結束那行寫 `light run exited <碼> on this host (after the run on <主機> showed it lacks something)`。
 - 沒有環境訊號的失敗照舊記成那台的失敗紀錄，不在這台重跑。
 

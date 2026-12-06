@@ -1950,57 +1950,58 @@ ENV_SIGNS = [re.compile(pattern) for pattern in (
     r'only has wheels with the following (?:Python|platform)',
     r'has no wheels with a matching (?:Python|platform)',
     # uv: the Python asked for is not there and cannot be downloaded
-    r'No interpreter found for Python',
+    r'No interpreter found for \S',  # `for Python 3.13`; older uv: `for CPython 3.13`
     r'No download found for request',
     # uv: the only Python it finds there cannot be used (s3-swy's /usr/bin/python3)
     r'Failed to inspect Python interpreter',
 )]
 ENV_SIGN_LINES = 3  # matching lines kept for the gap and the messages
-ENV_SIGN_SCAN_BYTES = 4 * 1024 * 1024  # of each end of a long output
+ENV_LINE_CAP = 1024 * 1024  # a longer line is looked at in pieces of this size
 
 
-def output_lines(tail):
-    """The lines of a run's output to look for environment signs in: its live output file
-    (the start, and the end when it is long) and what came past that file's cap, else the
-    tail kept in memory."""
-    chunks = []
-    path = getattr(tail, 'spool_path', None)
-    if path is not None:
-        try:
-            with open(path, 'rb') as spool:
-                chunks.append(spool.read(ENV_SIGN_SCAN_BYTES))
-                size = os.fstat(spool.fileno()).st_size
-                if size > 2 * ENV_SIGN_SCAN_BYTES:
-                    spool.seek(size - ENV_SIGN_SCAN_BYTES)
-                    chunks.append(spool.read())
-                elif size > ENV_SIGN_SCAN_BYTES:
-                    chunks.append(spool.read())
-        except OSError:
-            chunks = []
-    with tail.lock:
-        chunks.append(bytes(tail.late) if chunks else bytes(tail.data))
-    for chunk in chunks:
-        for line in chunk.decode(errors='replace').splitlines():
-            yield line[:2000]
+class EnvScan:
+    """Looks for environment signs in a run's output line by line while it runs (lines are
+    joined across chunks; a line longer than ENV_LINE_CAP is looked at in pieces)."""
 
+    def __init__(self):
+        self.parts = {}
+        self.found = []
 
-def env_signs(code, tail):
-    """The environment signs of a failed run (exit code, output): the lines that show them,
-    'exit 127' when only the exit code does; [] when there are none."""
-    found = []
-    for line in output_lines(tail):
-        clean = ANSI.sub('', line).strip()
-        if clean and clean not in found and any(p.search(clean) for p in ENV_SIGNS):
-            found.append(clean[:200])
-            if len(found) >= ENV_SIGN_LINES:
-                break
-    if not found and code == ENV_EXIT:
-        found.append(f'exit {ENV_EXIT}')
-    return found
+    def add(self, key, chunk):
+        if len(self.found) >= ENV_SIGN_LINES:
+            return
+        *lines, rest = (self.parts.get(key, b'') + chunk).split(b'\n')
+        for line in lines:
+            self._line(line)
+        if len(rest) > ENV_LINE_CAP:
+            self._line(rest)
+            rest = b''
+        self.parts[key] = rest
+
+    def _line(self, raw):
+        if len(self.found) >= ENV_SIGN_LINES:
+            return
+        clean = ANSI.sub('', raw.decode(errors='replace')).strip()
+        for pattern in ENV_SIGNS:
+            match = pattern.search(clean)
+            if match:
+                shown = clean[max(0, match.start() - 120):match.end() + 80]
+                if shown not in self.found:
+                    self.found.append(shown)
+                return
+
+    def signs(self, code):
+        """The lines that show environment signs, 'exit 127' when only the exit code does;
+        [] when there are none."""
+        for key in list(self.parts):
+            self._line(self.parts.pop(key))
+        if not self.found and code == ENV_EXIT:
+            return [f'exit {ENV_EXIT}']
+        return list(self.found)
 
 
 class RemoteEnvGap(Exception):
-    """The run on another host failed with environment signs (env_signs()): not recorded as a
+    """The run on another host failed with environment signs (EnvScan): not recorded as a
     pass or a fail; the same command runs again here, and a pass here makes it a gap of that
     host (Gate.back_here())."""
 
@@ -2941,9 +2942,11 @@ class Gate:
         self.python_seen = {}  # resolve_python() results by what they were read from
         self.remote_gap = None  # what the host tried last lacks, when that is a gap
         self.remote_where = None  # (host, work tree, dir, needs fingerprint) of the claim
+        self.env_scan = None  # EnvScan of the last run on another host
         # The run on another host that failed with environment signs and is done again here
-        # (back_here()): {host, root, rel, fingerprint, exit_code, signs, missing,
-        # failure_output}; a pass here makes it that host's gap.
+        # (back_here()): {host, root, rel, fingerprint, tree (the content sent), exit_code,
+        # signs, missing, failure_output}; a pass here on that content makes it that host's
+        # gap.
         self.env_gap = None
         remote_needs(load_registry(cwd), '.')  # read for its warnings, wherever it runs
         self.me = {'id': uuid.uuid4().hex, 'pid': os.getpid(),
@@ -3621,12 +3624,16 @@ class Gate:
         needs; None otherwise."""
         if not code or self.remote is None or self.timed_out or self.remote_where is None:
             return None
-        signs = env_signs(code, tail)
+        signs = self.env_scan.signs(code)
         if not signs:
             return None
         host, root, rel, fingerprint = self.remote_where
-        kept = keep_failure_output(tail, tail.spool_path)
+        # The bounded failure file may not keep the lines that showed the signs: they lead it.
+        kept = keep_failure_output(tail, tail.spool_path, note=(
+            f'[run on {host}, exit {code}; environment signs in its output: '
+            + ' | '.join(signs) + ']\n'))
         return {'host': host, 'root': root, 'rel': rel, 'fingerprint': fingerprint,
+                'tree': self.remote_tree,
                 'exit_code': code, 'signs': signs, 'failure_output': kept,
                 'missing': (f'the run there exited {code} with signs that host lacks '
                             'something: ' + ' | '.join(signs))}
@@ -3651,7 +3658,10 @@ class Gate:
         gap = self.env_gap
         if gap is None:
             return
-        if code == 0:
+        if code == 0 and content_tree(gap['root']) != gap['tree']:
+            warn(f"it passed here, but on content other than what ran on {gap['host']} (files "
+                 f"changed since): no gap of {gap['host']} is recorded")
+        elif code == 0:
             record_gap(gap['host'], gap['root'], gap['rel'], gap['missing'],
                        gap['fingerprint'], self.config,
                        (gap['failure_output'] or {}).get('path'))
@@ -3779,8 +3789,10 @@ class Gate:
         if why:
             raise RemoteLost(f'could not start the suite on {remote.host}: {why}')
         outs = {'out': sys.stdout.buffer, 'err': sys.stderr.buffer}
+        self.env_scan = scan_env = EnvScan()
 
         def consume(key, chunk):
+            scan_env.add(key, chunk)
             tail.add(chunk)
             if scan:
                 scan.add(key, chunk)
@@ -4522,9 +4534,10 @@ def close_spool(tail):
         tail.spooled = max(tail.spooled, 0)
 
 
-def keep_failure_output(tail, spool_path):
+def keep_failure_output(tail, spool_path, note=None):
     """Close the live output and keep it, bounded, as the failure file: the record's
-    `failure_output` (path, sha256, bytes, truncated), or None when it cannot be kept."""
+    `failure_output` (path, sha256, bytes, truncated), or None when it cannot be kept. note,
+    when given, is the file's first line."""
     close_spool(tail)
     if spool_path is None:
         return None
@@ -4548,6 +4561,8 @@ def keep_failure_output(tail, spool_path):
                 f'\n[... output from {FAILURE_SPOOL_BYTES} bytes on is not here, except its '
                 'last bytes: ...]\n').encode() + late + b'\n')
             truncated = True
+        if note:
+            target.write_bytes(note.encode() + target.read_bytes())
         data = target.read_bytes()
         return {'path': str(target), 'sha256': hashlib.sha256(data).hexdigest(),
                 'bytes': len(data), 'truncated': truncated}

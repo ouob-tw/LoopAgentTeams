@@ -26,6 +26,8 @@ SIGNS = {
         " for the current platform' >&2", 1),
     'uv: no Python': ("echo 'error: No interpreter found for Python 3.13 in virtual "
                       "environments, managed installations, or search path' >&2", 2),
+    'older uv: no CPython': ("echo 'error: No interpreter found for CPython 3.77 in managed "
+                             "installations or search path' >&2", 2),
     'uv: unusable Python': ("echo 'error: Failed to inspect Python interpreter from first "
                             "executable in the search path at `/usr/bin/python3`' >&2", 2),
 }
@@ -150,6 +152,37 @@ class RunTests(RerunHereMixin, GateCase):
         self.unbrake_here()
         self.assertEqual(self.finish(proc)[0], 0)
         self.assertIsNone(self.records()[-1]['host'])
+
+    def test_a_sign_deep_in_a_long_output_or_a_long_line_is_found_and_kept(self):
+        self.brake_here()
+        # 6 MB of lines around one sign line 5000 characters long, split across chunks.
+        lines = "yes 'some test output line that goes on' | head -c 3000000"
+        sign = ("printf '%05000d' 0 | tr 0 x; "
+                "echo ' bash: line 9: helper: command not found'")
+        result = self.gate('run', '--', self.where(f'{lines}; {sign}; {lines}; exit 1',
+                                                   'echo fine-here'))
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        self.assertEqual(self.records()[-1]['host'], None)
+        gap = self.gaps()['s3']
+        self.assertIn('bash: line 9: helper: command not found', gap['missing'])
+        self.assertLess(len(gap['missing']), 600)
+        # The failure file is bounded, but its first line names the sign.
+        first = Path(gap['output']).read_text().splitlines()[0]
+        self.assertTrue(first.startswith('[run on s3, exit 1; environment signs in its output:'),
+                        first[:300])
+        self.assertIn('helper: command not found', first)
+
+    def test_a_pass_here_on_files_changed_since_the_run_there_is_no_gap(self):
+        [cwd] = self.tracked_dirs('e')
+        self.brake_here()
+        # The test is fixed (a tracked file edited) while the run here waits.
+        result = self.gate('run', '--', self.where(
+            f"echo edited >> {cwd / 'keep'}; echo 'sh: 1: helper: not found' >&2; exit 1",
+            'echo fine-here'), cwd=cwd)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.records()[-1]['host'], None)
+        self.assertIn('on content other than what ran on s3', result.stderr)
+        self.assertEqual(self.status()['remote_gaps'], [])
 
     def test_a_failure_without_a_sign_is_recorded_there_and_not_run_here(self):
         self.brake_here()
