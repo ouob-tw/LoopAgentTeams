@@ -12,7 +12,7 @@ test('shares default off, survive rereading, and fail closed for a broken file',
 	mkdirSync(join(site, 'first'), { recursive: true });
 	mkdirSync(join(site, 'second'));
 	try {
-		expect(sharedDemoList(state, site).every((demo) => !demo.shared)).toBe(true);
+		expect(sharedDemoList(state, site).map((demo) => [demo.name, demo.shared]).sort()).toEqual([['first', false], ['second', false]]);
 		expect(setDemoShared(state, site, 'first', true)).toBe(true);
 		expect(isSharedDemo(state, site, 'first/index.html')).toBe(true);
 		expect(isSharedDemo(state, site, 'second/index.html')).toBe(false);

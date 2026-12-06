@@ -112,7 +112,7 @@ test('sharing one board demo leaves the other and the board protected', async ()
 		expect((await fixture.fetch('/demo/d2/')).headers.get('location')).toBe('/login');
 		expect((await fixture.fetch('/')).headers.get('location')).toBe('/login');
 		expect((await fixture.fetch('/api/board')).status).toBe(401);
-		expect((await fixture.fetch('/demo/d1/', { method: 'POST' })).status).not.toBe(200);
+		expect((await fixture.fetch('/demo/d1/', { method: 'POST' })).status).toBe(403);
 	} finally { await change(false); }
 });
 
