@@ -1,3 +1,5 @@
 [test]
 # A bare `bun test` runs only the unit tests; `bun run test:server`, `test:browser` and `test:all` run the rest.
 root = "tests/unit"
+# Names where a socket or child pipe that ends in an unhandled EPIPE was made (#808); it only watches.
+preload = ["./tests/epipe-source.ts"]

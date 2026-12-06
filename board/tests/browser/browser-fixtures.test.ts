@@ -92,3 +92,32 @@ test.skipIf(!CHROME)('a browser test whose beforeAll fails leaves no Chrome behi
 		rmSync(dir, { recursive: true, force: true });
 	}
 }, 60_000);
+
+test.skipIf(!CHROME)("a page's script that does not load is in the tab's errors with its URL and why; a failed API call is not", async () => {
+	// A server that ends every connection at once, for a module whose load is cut off.
+	const dropping = createServer((socket) => socket.destroy());
+	await new Promise<void>((resolve) => dropping.listen(0, '127.0.0.1', resolve));
+	const dropped = `http://127.0.0.1:${(dropping.address() as { port: number }).port}/dropped.js`;
+	// A module the server does not have, the cut-off one, and an API call that is refused.
+	const server = Bun.serve({
+		port: 0,
+		hostname: '127.0.0.1',
+		fetch(request) {
+			const { pathname } = new URL(request.url);
+			if (pathname === '/') {
+				return new Response(`<script type="module">import('/gone.js').catch(() => {}); import('${dropped}').catch(() => {}); fetch('/api/refused');</script>`, { headers: { 'content-type': 'text/html' } });
+			}
+			return new Response('', { status: pathname === '/api/refused' ? 409 : 404 });
+		}
+	});
+	const browser = await launchChrome();
+	cleanups.push(() => browser.close(), async () => server.stop(true), async () => dropping.close());
+	const base = `http://127.0.0.1:${server.port}`;
+	await browser.tab.navigate(`${base}/`);
+	const failed = () => browser.tab.errors.filter((error) => error.startsWith('failed to load'));
+	const deadline = Date.now() + 10_000;
+	while (Date.now() < deadline && failed().length < 2) await sleep(50);
+	expect(failed()).toContain(`failed to load ${base}/gone.js: HTTP 404`);
+	expect(failed().find((error) => error.startsWith(`failed to load ${dropped}: net::`))).toBeDefined();
+	expect(browser.tab.errors.join('\n')).not.toContain('/api/refused');
+}, 60_000);
