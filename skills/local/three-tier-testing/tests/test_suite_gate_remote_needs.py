@@ -127,7 +127,7 @@ class InstallTests(NeedsCase):
         self.needs({'.': [{'check': TOOL_CHECK,
                            'install': 'fetch-tool || exit $?; echo changed-install'}]})
         proc = self.start('run', '--', self.suite() + ' # all lack it')
-        self.wait_until(lambda: 'still fails after its install' in self.reason('c'),
+        self.wait_until(lambda: 'fails after the installs' in self.reason('c'),
                         message='c kept off')
         [reasons] = self.waiter_reasons()
         self.assertTrue(all(why.startswith('a gap since ') for why in reasons.values()),
@@ -136,7 +136,7 @@ class InstallTests(NeedsCase):
         self.assertIn('Gaps on other hosts (3; ', shown)
         self.assertIn('admin rights, hand it to the advisor', shown)
         self.assertIn(f'  c  {self.repo}  since ', shown)
-        self.assertIn(f'missing: the project check still fails after its install: {TOOL_CHECK}',
+        self.assertIn(f'missing: the project check fails after the installs: {TOOL_CHECK}',
                       shown)
         self.assertIn('    not on c: a gap since ', shown)
         # None usable: it queues here as before and runs here once this host frees up.
@@ -144,6 +144,49 @@ class InstallTests(NeedsCase):
         code, _, err = self.finish(proc)
         self.assertEqual(code, 0, err)
         self.assertIsNone(self.records()[-1]['host'])
+
+    def test_a_tool_the_gate_needs_can_come_from_an_install(self):
+        self.add_host('s3')
+        (self.repo / 'bun.lock').write_text('{}\n')
+        self.needs({'.': [{'check': 'command -v bun', 'install': (
+            'mkdir -p "$HOME/.local/bin" && printf "#!/bin/sh\\necho bun-ran\\n" > '
+            '"$HOME/.local/bin/bun" && chmod +x "$HOME/.local/bin/bun"')}]})
+        self.brake_here()
+        # Only s3's own bin and the basics: no bun anywhere until the install puts one.
+        self.env['PATH'] = f"{self.tmp / 'bin'}:/usr/bin:/bin"
+        result = self.gate('run', '--', self.suite())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.records()[-1]['host'], 's3')
+        self.assertIn('[s3 prepare] bun-ran', result.stderr)
+
+    def test_an_install_that_breaks_a_passing_check_is_a_gap_not_a_test_run(self):
+        self.add_host('s3')
+        home = self.remotes / 's3/home'
+        (home / 'v1').touch()
+        self.needs({'.': [{'check': 'test -f "$HOME/v1"'},
+                          {'check': 'test -f "$HOME/v2"',
+                           'install': 'rm -f "$HOME/v1"; touch "$HOME/v2"'}]})
+        self.brake_here()
+        proc = self.start('run', '--', self.suite())
+        self.wait_until(lambda: 'the project check fails after the installs: test -f "$HOME/v1"'
+                        in self.reason(), message='the broken check is a gap')
+        self.unbrake_here()
+        self.assertEqual(self.finish(proc)[0], 0)
+        self.assertEqual([r['host'] for r in self.records()], [None])
+        self.assertEqual([g['host'] for g in self.gaps()], ['s3'])
+
+    def test_what_a_failing_check_prints_is_kept_in_its_gap(self):
+        self.add_host('s3')
+        self.host_tool('s3', 'check-tools', 'echo checking; echo "missing libvips" >&2; exit 1')
+        self.needs({'.': ['check-tools']})
+        self.brake_here()
+        proc = self.start('run', '--', self.suite())
+        self.wait_until(lambda: self.gaps(), message='a gap')
+        self.unbrake_here()
+        self.assertEqual(self.finish(proc)[0], 0)
+        [gap] = self.gaps()
+        self.assertEqual(gap['missing'],
+                         'the project check failed: check-tools (checking | missing libvips)')
 
     def test_an_install_using_sudo_or_su_is_dropped_and_its_check_kept(self):
         for install in ('sudo apt-get install -y mytool', 'echo x | su -c "make install"'):
@@ -153,7 +196,9 @@ class InstallTests(NeedsCase):
                 marker = self.remotes / host / 'install-ran'
                 self.host_tool(host, 'sudo', f'touch {marker}')
                 self.host_tool(host, 'su', f'touch {marker}')
-                self.needs({'.': [{'check': TOOL_CHECK, 'install': install}]})
+                # An entry for another directory is read and warned about as well.
+                self.needs({'.': [{'check': TOOL_CHECK, 'install': install}],
+                            'elsewhere': [{'check': 'true', 'install': 'sudo make install'}]})
                 self.brake_here(hosts=[host])
                 proc = self.start('run', '--', f'{self.suite()} # {host}')
                 self.wait_until(lambda: f'the project check failed: {TOOL_CHECK}'
@@ -163,7 +208,7 @@ class InstallTests(NeedsCase):
                 self.assertEqual(code, 0, err)
                 self.assertIsNone(self.records()[-1]['host'])
                 self.assertEqual(err.count('uses sudo or su; the gate never installs with '
-                                           'admin rights'), 1, err)
+                                           'admin rights'), 2, err)
                 self.assertFalse(marker.exists(), 'the install never ran')
                 self.assertNotIn('install]', err)
 

@@ -1795,8 +1795,9 @@ ADMIN_INSTALL = re.compile(r'(?<![\w.-])sudo(?![\w.-])|(?<![\w.-])su\s')
 def remote_needs(registry, rel):
     """What another host needs to run a suite in rel: [{'check': <shell>, 'install': <shell>
     or None}] from the registry's remote_needs and remote_checks (a check without an
-    install) listed under rel or a directory above it. An install holding `sudo` or `su ` is
-    warned about and dropped, its check kept."""
+    install) listed under rel or a directory above it. Every directory's items are read: an
+    unusable one is warned about, and an install holding `sudo` or `su ` is warned about and
+    dropped, its check kept."""
     needs = []
     for key in (REMOTE_NEEDS_KEY, REMOTE_CHECKS_KEY):
         found = (registry or {}).get(key)
@@ -1810,8 +1811,7 @@ def remote_needs(registry, rel):
                 warn_once(f'{REGISTRY_NAME}: {key}[{json.dumps(directory)}] is not a list; '
                           'ignored')
                 continue
-            if not _applies_to(directory, rel):
-                continue
+            applies = _applies_to(directory, rel)
             for item in listed:
                 if key == REMOTE_CHECKS_KEY:
                     item = {'check': item}
@@ -1832,7 +1832,8 @@ def remote_needs(registry, rel):
                               'or su; the gate never installs with admin rights, so it is '
                               'dropped and only the check is kept')
                     install = None
-                needs.append({'check': check, 'install': install})
+                if applies:
+                    needs.append({'check': check, 'install': install})
     return needs
 
 
@@ -1924,6 +1925,14 @@ def gap_reason(gap, config):
     """Why a host with a gap for the directory is not used (the waiting message, status)."""
     return (f"a gap since {gap['first']}: {gap['missing']}; tried again once its needs change "
             f"or {fmt_num(config['remote_gap_hours'])}h after {gap['last']}")
+
+
+def failed_checks(seen, needs, indexes):
+    """The checks of needs at indexes that failed in probe result seen, each with the last
+    lines it printed."""
+    return '; '.join(needs[i]['check'] + (f" ({' | '.join(seen['output'][i])})"
+                                           if seen['output'].get(i) else '')
+                     for i in indexes)
 
 
 def output_excerpt(tails):
@@ -2453,8 +2462,9 @@ class RemoteHost:
 
     def probe(self, checks, tools):
         """What this host looks like now: {'pressure': {io, cpu}, 'missing': [tools],
-        'failed': [checks], 'failed_at': [their indexes in checks], 'uid': the login
-        account's uid or None}, or a string saying why it could not be read."""
+        'failed': [checks], 'failed_at': [their indexes in checks], 'output': {index: the
+        last lines a failed check printed}, 'uid': the login account's uid or None}, or a
+        string saying why it could not be read."""
         lines = ['P="${SUITE_GATE_PROC_ROOT:-/proc}"',
                  'for n in io cpu; do v=$(sed -n "s/^some .*avg10=\\([0-9.]*\\).*/\\1/p" '
                  '"$P/pressure/$n" 2>/dev/null); echo "pressure $n ${v:-?}"; done']
@@ -2464,15 +2474,16 @@ class RemoteHost:
         # The account first: a uid 0 host is not used, so its project checks never run.
         lines.append('U=$(id -u 2>/dev/null); echo "uid $U"')
         for i, check in enumerate(checks):
-            lines.append(f'[ "$U" = 0 ] || ( {check}\n) </dev/null >/dev/null 2>&1 || '
-                         f'echo "failed {i}"')
+            lines.append(f'if [ "$U" = 0 ]; then :; elif o=$( ( {check}\n) </dev/null 2>&1 ); '
+                         f'then :; else echo "failed {i}"; printf "%s\\n" "$o" | '
+                         f'grep -v "^[[:space:]]*$" | tail -n 2 | sed "s/^/output {i} /"; fi')
         lines.append('echo probe-done')
         code, out, err = self.script('\n'.join(lines) + '\n', timeout=self.connect + 20)
         if code != 0 or 'probe-done' not in out.split('\n'):
             return 'cannot reach it over ssh' + (f": {err.strip().splitlines()[-1]}"
                                                  if err.strip() else f' (exit {code})')
         found = {'pressure': {'io': None, 'cpu': None}, 'missing': [], 'failed': [],
-                 'failed_at': [], 'uid': None}
+                 'failed_at': [], 'output': {}, 'uid': None}
         for line in out.splitlines():
             words = line.split()
             if len(words) == 3 and words[0] == 'pressure' and words[1] in ('io', 'cpu'):
@@ -2488,6 +2499,9 @@ class RemoteHost:
                     and int(words[1]) < len(checks):
                 found['failed'].append(checks[int(words[1])])
                 found['failed_at'].append(int(words[1]))
+            elif len(words) >= 3 and words[0] == 'output' and words[1].isdigit():
+                found['output'].setdefault(int(words[1]), []).append(
+                    line.split(' ', 2)[2].strip()[:200])
         return found
 
     def sync(self, root, files):
@@ -3139,12 +3153,14 @@ class Gate:
         why = with_state(brake)
         if why:
             return why
-        if seen['missing']:
-            return 'missing ' + ', '.join(seen['missing'])
         failed = [needs[i] for i in seen['failed_at']]
-        lacking = [n['check'] for n in failed if not n['install']]
+        lacking = [i for i in seen['failed_at'] if not needs[i]['install']]
+        # A tool the gate needs there may be what a failing need's install puts there: it is
+        # looked for again after the installs; without any install it rules the host out.
+        if seen['missing'] and (lacking or not failed):
+            return 'missing ' + ', '.join(seen['missing'])
         if lacking:
-            missing = 'the project check failed: ' + '; '.join(lacking)
+            missing = 'the project check failed: ' + failed_checks(seen, needs, lacking)
             return gap_reason(record_gap(host, root, rel, missing, fingerprint, self.config),
                               self.config)
 
@@ -3158,7 +3174,7 @@ class Gate:
         if why:
             return why
         self.remote, self.remote_root = remote, root
-        why = self.prepare_remote(rel, failed)
+        why = self.prepare_remote(rel, failed, needs, seen['missing'])
         if why:
             self.drop_remote()
             warn(f'not running on {host}: {why}')
@@ -3216,9 +3232,10 @@ class Gate:
             if ended:
                 warn(f'an earlier run on {host} (cache ~/{cache}) is confirmed ended')
 
-    def prepare_remote(self, rel, installs=()):
+    def prepare_remote(self, rel, installs=(), needs=(), tools=()):
         """Send the content, check it arrived as it is here, run the installs of the needs
-        whose check failed there (install_needs()), prepare the directory there and check
+        whose check failed there (install_needs(): then every check of needs and the missing
+        tools are looked at again), prepare the directory there and check
         again; why not, or None. The installs and the preparation share
         remote_prepare_seconds. A failure that is a gap (a failed install or preparation)
         also sets self.remote_gap to what is missing."""
@@ -3244,7 +3261,7 @@ class Gate:
                     f'(tree {there[:12]} there, {tree[:12]} here)')
         started = time.monotonic()
         if installs:
-            why = self.install_needs(rel, installs, started)
+            why = self.install_needs(rel, installs, started, needs, tools)
             if why:
                 return why
         left = remote.prepare_limit - (time.monotonic() - started)
@@ -3265,12 +3282,12 @@ class Gate:
             return f'preparing {rel} there was stopped ({result[0]}); this is not a test result'
         code = int(result[1]) if result[1:2] and result[1].isdigit() else 1
         stopped = remote.stop()
+        if stopped:  # not seen ended there: nothing is concluded about the host
+            return f'could not end what the preparation left running: {stopped}'
         if code:
             self.remote_gap = f'preparing {rel} there failed (exit {code})' \
                 + output_excerpt(tails)
             return f'preparing {rel} there failed (exit {code}); this is not a test result'
-        if stopped:
-            return f'could not end what the preparation left running: {stopped}'
         there = remote.tree()
         if there != tree:
             return f'the content there changed during the preparation ({there[:40]})'
@@ -3291,10 +3308,12 @@ class Gate:
         finally:
             relay.finish()
 
-    def install_needs(self, rel, needs, started):
+    def install_needs(self, rel, needs, started, every=(), tools=()):
         """Run there, one after the other, the installs of needs (their checks failed), in
         the login directory with the host entry's env as the checks run, each line of
-        output shown with `[<host> install]`; then check them all again. Why the host cannot
+        output shown with `[<host> install]`; then look again at every check of every
+        (all the needs of the directory: an install may break another one) and at tools
+        (the gate's tools that were missing). Why the host cannot
         be used, or None; a failed install or a check still failing after its install sets
         self.remote_gap. The time counts from started within remote_prepare_seconds."""
         remote = self.remote
@@ -3322,18 +3341,22 @@ class Gate:
                         'this is not a test result')
             code = int(result[1]) if result[1:2] and result[1].isdigit() else 1
             stopped = remote.stop()
+            if stopped:  # not seen ended there: nothing is concluded about the host
+                return f'could not end what the install left running: {stopped}'
             if code:
                 self.remote_gap = (f'installing for the check `{check}` failed (exit {code})'
                                    + output_excerpt(tails))
                 return f'{self.remote_gap}; this is not a test result'
-            if stopped:
-                return f'could not end what the install left running: {stopped}'
-        seen = remote.probe([n['check'] for n in needs], [])
+        seen = remote.probe([n['check'] for n in every or needs], list(tools))
         if isinstance(seen, str):
             return seen
-        if seen['failed']:
-            self.remote_gap = ('the project check still fails after its install: '
-                               + '; '.join(seen['failed']))
+        if seen['failed'] or seen['missing']:
+            self.remote_gap = '; '.join(
+                (['the project check fails after the installs: '
+                  + failed_checks(seen, every or needs, seen['failed_at'])]
+                 if seen['failed'] else [])
+                + ([f"missing {', '.join(seen['missing'])} after the installs"]
+                   if seen['missing'] else []))
             return self.remote_gap
         return None
 
