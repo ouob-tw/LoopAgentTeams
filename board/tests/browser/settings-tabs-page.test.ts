@@ -277,6 +277,28 @@ for (const size of SIZES) {
 	}, 90_000);
 }
 
+test.skipIf(!CHROME)('the share switch saves its page and updates the panel', async () => {
+	const cookie = await fixture.login('settings-share-switch');
+	browser = await launchChrome();
+	tab = browser.tab;
+	const [name, value] = cookie.split('=');
+	await tab.send('Network.setCookie', { name, value, url: fixture.url });
+	await tab.navigate(`${fixture.url}/`);
+	await tab.started();
+	await openSettings();
+	await tab.pointerClick('#settings-tab-account');
+	const box = `${DIALOG}.querySelector('input[data-demo="demo-0"]')`;
+	await tab.until(`!!${box}`, 'demo switch');
+	expect(await tab.eval(`${box}.checked`)).toBe(false);
+	await tab.eval(`${box}.click()`);
+	await tab.until(`${box}.checked && !${box}.disabled && ${DIALOG}.querySelector('section.share .count').textContent.includes('2')`, 'share saved');
+	const listed = await (await fixture.fetch('/api/demo-share', { cookie })).json() as { demos: { name: string; shared: boolean }[] };
+	expect(listed.demos.find((demo) => demo.name === 'demo-0')?.shared).toBe(true);
+	await tab.eval(`${box}.click()`);
+	await tab.until(`!${box}.checked && !${box}.disabled && ${DIALOG}.querySelector('section.share .count').textContent.includes('1')`, 'share removed');
+	expect(tab.errors).toEqual([]);
+}, 30_000);
+
 test.skipIf(!CHROME)('a test device sees why each category refuses it, and can still switch between them', async () => {
 	const issued = await fixture.cli('test-login', '--label', 'settings-tabs-test', '--url', fixture.url);
 	const code = issued.stdout.match(/login\/test#(\S+)/)![1];
