@@ -381,7 +381,8 @@ class OffloadTests(RemoteMixin, GateCase):
         self.assertEqual(reasons['lab'], 'brake on: disk wait 90%, above 40%')
         self.assertEqual(reasons['full'],
                          'its limit is reached (1/1 suite(s) from this host running there)')
-        self.assertEqual(reasons['nochrome'], 'the project check failed: test -x "$CHROME"')
+        # A check failing without an install is a gap (test_suite_gate_remote_needs.py).
+        self.assertIn('the project check failed: test -x "$CHROME"', reasons['nochrome'])
         shown = self.gate('status').stdout
         self.assertIn('    not on lab: brake on: disk wait 90%, above 40%', shown)
         self.assertIsNone(proc.poll())
@@ -503,9 +504,10 @@ class OffloadTests(RemoteMixin, GateCase):
         (self.repo / 'bun.lock').write_text('{}\n')
         log = self.tmp / 'bun-calls'
         self.host_tool('s3', 'bun', f'echo "$PWD $*" >> {log}; exit 1')
-        self.brake_here()
+        # A failed preparation is a gap; kept for no time here, so the next poll tries again.
+        self.brake_here(remote_gap_hours=0)
         proc = self.start('run', '--', self.suite())
-        self.wait_until(lambda: 'there failed (exit 1); this is not a test result' in
+        self.wait_until(lambda: 'preparing . there failed (exit 1)' in
                         (self.waiter_reasons() or [{}])[0].get('s3', ''), message='prep failed')
         self.assertEqual(self.records(), [])
         self.assertEqual(self.runs(), 0)
@@ -825,6 +827,7 @@ class ReconnectTests(RemoteMixin, GateCase):
         self.wait_until(lambda: self.waiter_reasons() == [{'s3': (
             'an earlier run of this work tree there is not confirmed ended yet, so its cache '
             'is not used')}], message='not sent to the same cache')
+        self.assertEqual(self.status()['remote_gaps'], [], 'an unconfirmed run is no gap')
         self.wait_until(lambda: not self.pid_alive(leftover)
                         and ['lost'] in [r[:1] for r in self.results('s3')], timeout=15,
                         message='the watchdog ended the group and left `lost`')
