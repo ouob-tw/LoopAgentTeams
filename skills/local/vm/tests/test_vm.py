@@ -44,6 +44,8 @@ def load():
 
 
 vm = load()
+sys.path.insert(0, str(TESTS))
+import fake_android  # noqa: E402
 
 
 def at(minutes=0, hours=0):
@@ -77,6 +79,7 @@ class VmCase(unittest.TestCase):
         self.keep_list = self.tmp / 'containers.yaml'
         self.keep_list.write_text(KEEP_LIST)
         self.android_state = self.tmp / 'android.json'
+        self.proc = self.tmp / 'proc'
         self.set_android({})
         self.sdk = self.tmp / 'sdk'
         (self.sdk / 'emulator').mkdir(parents=True)
@@ -102,7 +105,11 @@ class VmCase(unittest.TestCase):
         (folder / f'{name}.avd/config.ini').write_text(f'{ram}\nimage.sysdir.1={image}\n')
 
     def set_android(self, procs, **extra):
-        self.android_state.write_text(json.dumps({'procs': procs, **extra}))
+        self.write_android({'procs': procs, **extra})
+
+    def write_android(self, state):
+        self.android_state.write_text(json.dumps(state))
+        fake_android.sync_proc(state, self.proc)
 
     def android(self):
         return json.loads(self.android_state.read_text())
@@ -110,7 +117,7 @@ class VmCase(unittest.TestCase):
     def update_android(self, **extra):
         state = self.android()
         state.update(extra)
-        self.android_state.write_text(json.dumps(state))
+        self.write_android(state)
 
     def emulators(self):
         """{AVD: port} of the fake emulators running now."""
@@ -152,12 +159,18 @@ class VmCase(unittest.TestCase):
                    VM_ANDROID_AVD_DIRS=':'.join(map(str, self.avd_dirs)),
                    VM_ANDROID_SDKS=str(self.sdk), VM_ANDROID_STOP_WAIT='0',
                    VM_ANDROID_SETTLE='0',
-                   FAKE_ANDROID_STATE=str(self.android_state),
+                   VM_ANDROID_REGISTER_WAIT='0',
+                   FAKE_ANDROID_STATE=str(self.android_state), FAKE_PROC=str(self.proc),
+                   VM_PROC=str(self.proc),
                    VM_TRASH=shlex.join([sys.executable, str(TESTS / 'fake_trash.py'),
                                         str(self.trash)]),
                    VM_KEEP_LIST=str(self.keep_list))
-        for var, role in (('VM_PS', 'ps'), ('VM_ADB', 'adb'), ('VM_KILL', 'kill'),
-                          ('VM_EMULATOR', 'emulator')):
+        for var in ('ANDROID_ADB_SERVER_PORT', 'ADB_USB', 'ADB_MDNS', 'ADB_EMU', 'VM_ADB_LEASE',
+                    'ADB_SERVER_SOCKET', 'ADB_LOCAL_TRANSPORT_MAX_PORT', 'ANDROID_SERIAL'):
+            env.pop(var, None)
+        for var, role in (('VM_PS', 'ps'), ('VM_SS', 'ss'), ('VM_ADB', 'adb'),
+                          ('VM_KILL', 'kill'), ('VM_EMULATOR', 'emulator'),
+                          ('VM_CONSOLE', 'console')):
             env[var] = shlex.join([sys.executable, str(TESTS / 'fake_android.py'), role])
         if who:
             env['HCOM_INSTANCE_NAME'] = who
@@ -226,12 +239,13 @@ class SafetyTests(VmCase):
         env = self.env()
         for var in vm.PROGRAM_VARS:
             self.assertIn('fake_', env.get(var, ''), var)
+        self.assertEqual(env['VM_PROC'], str(self.proc))
 
     def trap_env(self, **extra):
         trap = self.tmp / 'trap'
         trap.mkdir(exist_ok=True)
         self.trapped = self.tmp / 'trapped.txt'
-        for name in ('ps', 'adb', 'kill', 'docker', 'hcom', 'emulator', 'trash-put'):
+        for name in ('ps', 'ss', 'adb', 'kill', 'docker', 'hcom', 'emulator', 'trash-put'):
             program = trap / name
             program.write_text(f'#!/bin/sh\necho "{name} $*" >> {shlex.quote(str(self.trapped))}'
                                '\nexit 1\n')
@@ -239,7 +253,7 @@ class SafetyTests(VmCase):
         (self.sdk / 'emulator/emulator').write_text((trap / 'emulator').read_text())
         (self.sdk / 'emulator/emulator').chmod(0o755)
         env = {k: v for k, v in self.env().items() if k not in vm.PROGRAM_VARS
-               and k != 'VM_REAL_HOST'}
+               and k not in ('VM_REAL_HOST', 'VM_PROC')}
         env['PATH'] = f"{trap}:{os.environ.get('PATH', '')}"
         env.update(extra)
         return env
@@ -259,9 +273,28 @@ class SafetyTests(VmCase):
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.leases(), {})
 
+    def test_a_temporary_data_root_never_reads_real_processes_or_consoles(self):
+        saved = {k: os.environ.pop(k, None) for k in ('VM_PROC', 'VM_CONSOLE', 'VM_REAL_HOST')}
+        self.addCleanup(lambda: [os.environ.__setitem__(k, v) for k, v in saved.items() if v])
+        vm.ROOT['path'] = str(self.root)
+        self.addCleanup(vm.ROOT.__setitem__, 'path', None)
+        self.assertIsNone(vm.process_mark(os.getpid()))
+        from unittest import mock
+        reached = AssertionError('the guard let a test reach a real emulator console')
+        with mock.patch.object(vm, 'console_kill', side_effect=reached), \
+                self.assertRaises(vm.ConsoleError):
+            vm.Android().console_kill(5600, 'no-such-avd-in-tests')
+
+    def test_only_vm_adb_hands_the_words_after_a_double_dash_to_adb(self):
+        self.assertTrue(vm.adb_action(['adb', 'android', '--avd', 'x', '--', 'devices']))
+        self.assertTrue(vm.adb_action(['--root', '/r', 'adb', 'android', '--', 'devices']))
+        self.assertFalse(vm.adb_action(['borrow', 'android', 'adb', '--avd', 'x', '--', '-p']))
+        self.assertFalse(vm.adb_action(['adb', 'android']))
+
     def test_the_guard_is_what_keeps_them_out(self):
         # With the explicit opt-in the same commands reach the (trap) programs on PATH.
-        self.assertIn('ps -ww -eo pid=,args=', self.run_trapped(self.trap_env(VM_REAL_HOST='1')))
+        self.assertIn('ps -ww -eo pid=,lstart=,args=',
+                      self.run_trapped(self.trap_env(VM_REAL_HOST='1')))
 
 
 class ListTests(VmCase):
@@ -811,59 +844,139 @@ class FailureMessageTests(VmCase):
 
 
 ENGINE = '/fake-sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64-headless'
+ISOLATED = {'ADB_USB': '0', 'ADB_MDNS': '0', 'ADB_EMU': '0'}
 
 
 class AndroidCase(VmCase):
-    def running_emulator(self, pid, avd, port=None):
+    def tearDown(self):
+        # vm never reaches the default 5037 server: every adb call names a lease's own server.
+        for call in self.calls('adb'):
+            self.assertEqual(call[1], '-P', call)
+            self.assertIn(int(call[2]), vm.ADB_SERVER_PORTS, call)
+        self.assertEqual(self.android().get('registered_5037', []), [])
+
+    def running_emulator(self, pid, avd, port=None, env=None):
         """A fake emulator process the vm did not start."""
         state = self.android()
         state['procs'][str(pid)] = [ENGINE, '-avd', avd] + (['-port', str(port)] if port else [])
-        self.android_state.write_text(json.dumps(state))
+        state.setdefault('env', {})[str(pid)] = env or {}
+        self.write_android(state)
+
+    def add_process(self, pid, argv, env=None, port=None):
+        """Another program; `port` makes it listen there."""
+        state = self.android()
+        state['procs'][str(pid)] = argv
+        state.setdefault('env', {})[str(pid)] = env or {}
+        if port:
+            state.setdefault('listeners', []).append({'port': port, 'pid': pid})
+        self.write_android(state)
+
+    def drop_process(self, pid):
+        state = self.android()
+        state['procs'].pop(str(pid))
+        state['listeners'] = [i for i in state.get('listeners', []) if i.get('pid') != pid]
+        self.write_android(state)
+
+    def servers(self):
+        """{port: (pid, env)} of the fake adb servers running now."""
+        state = self.android()
+        return {fake_android.server_port(argv): (int(pid), state['env'].get(pid, {}))
+                for pid, argv in state['procs'].items() if fake_android.server_port(argv)}
+
+    def emulator_env(self, avd):
+        state = self.android()
+        return next(state['env'].get(pid, {}) for pid, argv in state['procs'].items()
+                    if fake_android.avd_of(argv) == avd)
+
+    def registered(self):
+        """{AVD: adb server port it is registered with}."""
+        state = self.android()
+        ports = {str(pid): port for port, (pid, _) in self.servers().items()}
+        return {fake_android.avd_of(state['procs'][pid]): ports.get(server)
+                for pid, server in state.get('registered', {}).items() if pid in state['procs']}
 
     def adb(self):
-        return [r for r in self.calls('adb') if r[1:2] != ['devices']]
+        """adb calls other than vm's own server start and device reads."""
+        return [r for r in self.calls('adb') if r[3:] not in (['devices'], ['start-server'])]
+
+    def device_reads(self, port):
+        return [r for r in self.calls('adb') if r[1:] == ['-P', str(port), 'devices']]
+
+    def consoles(self):
+        return self.calls('console')
 
     def kills(self):
         return self.calls('kill')
 
+    def in_process(self, who='aaaa'):
+        """A Vm object in this process, wired to the same fakes as the subprocess runs."""
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        os.environ.clear()
+        os.environ.update(self.env(who))
+        self.addCleanup(vm.ROOT.__setitem__, 'path', None)
+        return vm.Vm(self.root)
+
+    def vm_adb(self, *args, who='aaaa', avd='pixel'):
+        return self.vm('adb', 'android', '--avd', avd, '--', *args, who=who)
+
+    def lease(self, avd='pixel'):
+        return self.leases()[f'android:{avd}']
+
 
 class AndroidBorrowTests(AndroidCase):
-    def test_borrow_starts_the_avd_headless_on_a_vm_chosen_port_and_lists_it(self):
+    def test_borrow_starts_an_isolated_server_then_the_avd_registered_only_with_it(self):
         out = self.ok('borrow', 'android', '測試登入', '--avd', 'pixel')
-        self.assertIn('emulator-5554', out)
-        start = self.calls('emulator')
-        self.assertEqual(start, [['emulator', '-avd', 'pixel', '-port', '5554', '-no-window',
-                                  '-no-audio', '-no-boot-anim', '-gpu', 'swiftshader_indirect']])
-        self.assertEqual(self.emulators(), {'pixel': 5554})
-        lease = self.leases()['android:pixel']
-        self.assertEqual((lease['borrower'], lease['purpose'], lease['serial'], lease['kind']),
-                         ('aaaa', '測試登入', 'emulator-5554', 'android'))
-        self.assertEqual(lease['expires_at'], '2026-11-17T03:00:00Z')
-        self.assertEqual(lease['avd_home'], str(self.avd_dirs[0]))
-        self.assertEqual(lease['sdk'], str(self.sdk))
+        self.assertIn('模擬器名稱 emulator-5600', out)
+        self.assertIn('vm adb android --avd pixel -- install app.apk', out)
+        self.assertNotIn('adb -s', out)
+        self.assertEqual(self.calls('emulator'), [['emulator', '-avd', 'pixel', '-port', '5600',
+                                                   '-no-window', '-no-audio', '-no-boot-anim',
+                                                   '-gpu', 'swiftshader_indirect']])
+        lease = self.lease()
+        self.assertRegex(lease['lease_id'], r'^[0-9a-f]{16}$')
+        pid, env = self.servers()[5700]
+        self.assertEqual(env, {**ISOLATED, 'ANDROID_ADB_SERVER_PORT': '5700',
+                               'VM_ADB_LEASE': lease['lease_id']})
+        self.assertEqual(self.emulator_env('pixel'), env)  # its own adb calls stay isolated too
+        self.assertEqual((lease['adb_port'], lease['adb_pid'], lease['adb_started_at']),
+                         (5700, pid, '2026-11-17T00:00:00Z'))
+        self.assertNotIn('starting', lease)
+        self.assertEqual((lease['borrower'], lease['purpose'], lease['serial'], lease['port']),
+                         ('aaaa', '測試登入', 'emulator-5600', 5600))
+        self.assertEqual(self.registered(), {'pixel': 5700})
+        self.assertEqual(self.calls('adb')[0], ['adb', '-P', '5700', 'start-server'])
+        self.assertGreaterEqual(len(self.device_reads(5700)), 2)  # after the server, after boot
         self.assertIn('android:pixel：開機中', self.ok('list', when=at(minutes=5)))
         out = self.ok('list', when=at(minutes=20))
         self.assertIn('android:pixel：執行中｜借用者 aaaa｜用途 測試登入｜到期 2026-11-17 11:00（台北）'
-                      '（剩 2 小時 40 分）｜adb emulator-5554', out)
+                      '（剩 2 小時 40 分）｜模擬器名稱 emulator-5600', out)
         out = self.ok('status', 'android', '--avd', 'pixel', when=at(minutes=20))
-        self.assertIn('adb -s emulator-5554', out)
+        self.assertIn('vm adb android --avd pixel -- <adb 參數>', out)
+        self.assertIn('模擬器名稱 emulator-5600', out)
+        self.assertNotIn('adb -s', out)
         self.assertNotIn('win', out)
 
-    def test_one_borrower_per_emulator_and_different_emulators_for_different_agents(self):
+    def test_two_borrows_get_their_own_ports_servers_and_marks(self):
         self.ok('borrow', 'android', 'x', '--avd', 'pixel')
         err = self.refused('borrow', 'android', 'y', '--avd', 'pixel', who='bebe')
         self.assertIn('aaaa 借用中', err)
-        self.assertIn('用途：x', err)
         self.ok('borrow', 'android', 'y', '--avd', 'tablet', who='bebe')
-        self.assertEqual(self.emulators(), {'pixel': 5554, 'tablet': 5556})
-        self.assertEqual(self.leases()['android:tablet']['borrower'], 'bebe')
+        self.assertEqual(self.emulators(), {'pixel': 5600, 'tablet': 5602})
+        self.assertEqual(self.registered(), {'pixel': 5700, 'tablet': 5701})
+        marks = {port: env['VM_ADB_LEASE'] for port, (_, env) in self.servers().items()}
+        self.assertEqual(marks, {5700: self.lease()['lease_id'],
+                                 5701: self.lease('tablet')['lease_id']})
+        self.assertNotEqual(marks[5700], marks[5701])
         self.assertIn('你已經借了', self.refused('borrow', 'android', 'z', '--avd', 'pixel'))
 
-    def test_ports_in_use_by_other_emulators_or_adb_are_skipped(self):
-        self.running_emulator(900, 'tablet', 5554)
-        self.update_android(devices=[5556])
+    def test_ports_in_use_are_skipped_without_asking_any_adb_server(self):
+        self.add_process(800, ['/usr/bin/headscale'], port=5601)  # the adb port of console 5600
+        self.add_process(801, ['/usr/bin/other'], port=5700)
         self.ok('borrow', 'android', 'x', '--avd', 'pixel', who='bebe')
-        self.assertEqual(self.emulators()['pixel'], 5558)
+        self.assertEqual(self.emulators()['pixel'], 5602)
+        self.assertEqual(self.lease()['adb_port'], 5701)
+        self.assertEqual(self.kills(), [])
 
     def test_unknown_avd_is_refused_with_the_borrowable_names(self):
         err = self.refused('borrow', 'android', 'x', '--avd', 'nexus')
@@ -885,68 +998,469 @@ class AndroidBorrowTests(AndroidCase):
         self.assertIn('sdkmanager', err)
         self.assertEqual(self.calls('emulator'), [])
 
-    def test_start_failure_leaves_no_lease_and_shows_the_emulator_output(self):
-        self.update_android(fail_start=['pixel'])
-        err = self.refused('borrow', 'android', 'x', '--avd', 'pixel')
-        self.assertIn('借用沒有成立', err)
-        self.assertIn('broken system image', err)
-        self.assertEqual(self.leases(), {})
-
     def test_extra_emulator_args_are_passed_but_vm_owned_ones_are_refused(self):
         err = self.refused('borrow', 'android', 'x', '--avd', 'pixel',
                            '--emulator-args', '-port 5600')
         self.assertIn('-port', err)
         self.ok('borrow', 'android', 'x', '--avd', 'pixel', '--emulator-args', '-cores 2')
         self.assertEqual(self.calls('emulator')[-1][-2:], ['-cores', '2'])
-        self.assertEqual(self.leases()['android:pixel']['emulator_args'], ['-cores', '2'])
+        self.assertEqual(self.lease()['emulator_args'], ['-cores', '2'])
 
     def test_the_lease_key_form_works_for_extend_and_return(self):
         self.ok('borrow', 'android', 'x', '--avd', 'pixel')
         self.ok('extend', 'android:pixel', '--hours', '1')
-        self.assertEqual(self.leases()['android:pixel']['expires_at'], '2026-11-17T04:00:00Z')
+        self.assertEqual(self.lease()['expires_at'], '2026-11-17T04:00:00Z')
         self.assertIn('只有借用者', self.refused('return', 'android', '--avd', 'pixel', who='bebe'))
-        self.ok('return', 'android', '--avd', 'pixel')
-        self.assertEqual(self.adb(), [['adb', '-s', 'emulator-5554', 'emu', 'kill']])
+        self.ok('return', 'android:pixel')
         self.assertEqual(self.emulators(), {})
-        self.assertEqual(self.leases(), {})
-
-    def test_return_of_an_emulator_that_already_exited_just_clears_the_lease(self):
-        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
-        self.set_android({})
-        self.ok('return', 'android', '--avd', 'pixel')
-        self.assertEqual(self.adb(), [])
+        self.assertEqual(self.servers(), {})
         self.assertEqual(self.leases(), {})
 
     def test_start_reboots_a_borrowed_emulator_that_is_off(self):
         self.ok('borrow', 'android', 'x', '--avd', 'pixel', '--emulator-args', '-cores 2')
-        self.set_android({})
-        self.assertIn('emulator-5554', self.ok('start', 'android', '--avd', 'pixel'))
+        self.set_android({})  # emulator and server both gone
+        out = self.ok('start', 'android', '--avd', 'pixel')
+        self.assertIn('emulator-5600', out)
+        self.assertIn('vm adb android --avd pixel', out)
         self.assertEqual(self.calls('emulator')[-1][-2:], ['-cores', '2'])
+        self.assertEqual(self.registered(), {'pixel': 5700})
         self.assertIn('已經在執行', self.ok('start', 'android', '--avd', 'pixel'))
-
-
-    def test_an_emulator_that_dies_right_after_it_appears_is_not_a_borrow(self):
-        self.update_android(crash_after_start=['pixel'])
-        self.assertIn('隨即結束', self.refused('borrow', 'android', 'x', '--avd', 'pixel'))
-        self.assertEqual(self.leases(), {})
-
-    def test_stop_uses_the_port_the_avd_runs_on_not_a_stale_lease_port(self):
-        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
-        state = self.android()  # pixel crashed and came back on 5562; tablet now sits on 5554
-        state['procs'] = {'700': [ENGINE, '-avd', 'pixel', '-port', '5562'],
-                          '701': [ENGINE, '-avd', 'tablet', '-port', '5554']}
-        self.android_state.write_text(json.dumps(state))
-        self.ok('start', 'android', '--avd', 'pixel')
-        self.assertEqual(self.leases()['android:pixel']['serial'], 'emulator-5562')
-        self.ok('return', 'android', '--avd', 'pixel')
-        self.assertEqual(self.adb(), [['adb', '-s', 'emulator-5562', 'emu', 'kill']])
-        self.assertEqual(self.emulators(), {'tablet': 5554})
 
     def test_at_words_and_avd_equals_are_read_like_the_emulator_reads_them(self):
         self.assertEqual(vm.emulator_avd(['/sdk/emulator/emulator', '@pixel']), 'pixel')
         self.assertEqual(vm.emulator_avd([ENGINE, '-avd=pixel']), 'pixel')
         self.assertIsNone(vm.emulator_avd(['/usr/bin/qemu-system-x86_64', '-name', '@win']))
         self.assertIsNone(vm.emulator_avd(['/sdk/emulator/emulator', '-x', '@pixel']))
+
+
+class AndroidBootFailureTests(AndroidCase):
+    def assert_retryable(self, avd='pixel'):
+        lease = self.lease(avd)
+        self.assertIsNone(lease['powered_on_at'])
+        self.assertNotIn('starting', lease)
+        self.assertNotIn('stop_failed', lease)
+        self.assertNotIn(avd, self.emulators())
+        self.assertNotIn(lease['adb_port'], self.servers())
+
+    def test_an_emulator_that_will_not_start_leaves_a_retryable_lease_and_no_server(self):
+        self.update_android(fail_start=['pixel'])
+        err = self.refused('borrow', 'android', 'x', '--avd', 'pixel')
+        self.assertIn('借用保留', err)
+        self.assertIn('broken system image', err)
+        self.assertIn('vm start android --avd pixel', err)
+        self.assert_retryable()
+        self.assertIn('boot-failed', [e['action'] for e in self.log()])
+        self.update_android(fail_start=[])
+        self.ok('start', 'android', '--avd', 'pixel')
+        self.assertEqual(self.registered(), {'pixel': 5700})
+
+    def test_an_emulator_that_dies_right_after_it_appears_is_cleaned_up(self):
+        self.update_android(crash_after_start=['pixel'])
+        self.assertIn('隨即結束', self.refused('borrow', 'android', 'x', '--avd', 'pixel'))
+        self.assert_retryable()
+
+    def test_no_own_emulator_on_the_server_after_the_wait_is_a_failed_boot(self):
+        self.update_android(unregistered=['pixel'])
+        err = self.refused('borrow', 'android', 'x', '--avd', 'pixel')
+        self.assertIn('仍沒有自己的模擬器 emulator-5600', err)
+        self.assert_retryable()
+        self.assertIn('仍沒有自己的模擬器', self.sends('aaaa')[0][-1])
+        self.assertEqual(self.consoles(), [['console', '5600', 'pixel']])
+
+    def test_an_interrupted_boot_is_recognised_by_the_mark_and_cleaned_by_start(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        old_server = self.servers()[5700][0]
+        leases = self.leases()  # killed after the server started, before its PID was written
+        leases['android:pixel'].update(starting=True, adb_pid=None, adb_started_at=None)
+        (self.root / 'leases.json').write_text(json.dumps({'leases': leases}))
+        self.ok('start', 'android', '--avd', 'pixel')
+        self.assertIn(['kill', '-TERM', str(old_server)], self.kills())
+        self.assertEqual(self.consoles(), [['console', '5600', 'pixel']])
+        lease = self.lease()
+        self.assertNotIn('starting', lease)
+        self.assertNotEqual(lease['adb_pid'], old_server)
+        self.assertEqual(self.registered(), {'pixel': 5700})
+
+    def test_the_watcher_cleans_an_interrupted_boot_and_tells_the_borrower(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        leases = self.leases()
+        leases['android:pixel'].update(starting=True, adb_pid=None)
+        (self.root / 'leases.json').write_text(json.dumps({'leases': leases}))
+        self.watch(at(minutes=1))
+        self.assert_retryable()
+        self.assertIn('開機中途被中斷', self.sends('aaaa')[0][-1])
+
+    def test_an_unmarked_program_on_the_old_server_port_is_left_alone_on_retry(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        self.set_android({})
+        self.add_process(777, ['adb', '-L', 'tcp:5700', 'fork-server', 'server'],
+                         env={'ADB_USB': '0'}, port=5700)  # someone else's server, no mark
+        self.ok('start', 'android', '--avd', 'pixel')
+        self.assertIn('777', self.android()['procs'])
+        self.assertEqual(self.kills(), [])
+        self.assertEqual(self.lease()['adb_port'], 5701)
+        self.assertEqual(self.registered(), {'pixel': 5701})
+
+    def test_a_client_started_server_after_the_check_is_still_recognised_and_ended(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        recorded = self.lease()['adb_pid']
+        self.drop_process(recorded)
+        # A client (e.g. the emulator's own adb) starts a server by itself: same port, same mark.
+        env = {**os.environ, **ISOLATED, 'ANDROID_ADB_SERVER_PORT': '5700',
+               'VM_ADB_LEASE': self.lease()['lease_id'], 'FAKE_ANDROID_STATE':
+               str(self.android_state), 'FAKE_EVENTS': str(self.tmp / 'other-events'),
+               'FAKE_PROC': str(self.proc)}
+        subprocess.run([sys.executable, str(TESTS / 'fake_android.py'), 'adb', '-P', '5700',
+                        'start-server'], env=env, check=True, capture_output=True)
+        newcomer = self.servers()[5700][0]
+        self.assertNotEqual(newcomer, recorded)
+        self.ok('return', 'android', '--avd', 'pixel')
+        self.assertIn(['kill', '-TERM', str(newcomer)], self.kills())
+        self.assertEqual(self.servers(), {})
+        self.assertEqual(self.leases(), {})
+
+
+class AndroidAdbTests(AndroidCase):
+    def test_vm_adb_adds_the_own_server_and_serial_and_returns_the_adb_exit_code(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        result = self.vm_adb('install', 'app.apk')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('fake adb ran install app.apk on emulator-5600 via 5700', result.stdout)
+        self.assertEqual(self.adb(), [['adb', '-P', '5700', '-s', 'emulator-5600', 'install',
+                                       'app.apk']])
+        self.assertEqual(self.vm_adb('shell', 'ls', '-s', '-e').returncode, 0)  # after the command
+        self.update_android(adb_exit=3)
+        self.assertEqual(self.vm_adb('shell', 'false').returncode, 3)
+
+    def test_vm_adb_refuses_the_listed_commands_and_options_with_the_reason(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        before = len(self.calls('adb'))
+        cases = {('connect', '10.0.0.5:5555'): '網路', ('pair', 'x'): '配對',
+                 ('disconnect',): '網路連線', ('tcpip', '5555'): '網路連線', ('mdns', 'check'): '網路',
+                 ('kill-server',): 'vm 自己管理', ('start-server',): 'vm 自己管理',
+                 ('-d', 'shell'): 'USB', ('-e', 'shell'): '模擬器',
+                 ('-s', 'R58M123', 'shell'): '模擬器名稱', ('-sR58M123', 'shell'): '模擬器名稱',
+                 ('-P', '5037', 'devices'): '服務埠', ('-P5037', 'devices'): '服務埠',
+                 ('-H', 'host', 'devices'): '別台主機', ('-L', 'tcp:5037', 'devices'): '別的 adb',
+                 ('-a', 'shell'): '所有網路介面'}
+        for args, reason in cases.items():
+            result = self.vm_adb(*args)
+            self.assertEqual(result.returncode, 1, args)
+            self.assertIn(reason, result.stderr, args)
+            self.assertIn('vm adb 不接受', result.stderr, args)
+        self.assertIn('沒有 adb 參數', self.vm_adb().stderr)
+        self.assertEqual(len(self.calls('adb')), before)
+
+    def test_vm_adb_is_for_the_borrower_of_a_running_emulator_only(self):
+        self.assertIn('沒有人借用', self.vm_adb('devices').stderr)
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        self.assertIn('只有借用者', self.vm_adb('devices', who='bebe').stderr)
+        self.assertIn('只用在 Android', self.vm('adb', 'win', '--', 'devices').stderr)
+        self.set_android({})
+        self.assertIn('vm start android --avd pixel', self.vm_adb('devices').stderr)
+        self.assertEqual(self.adb(), [])
+
+    def test_vm_adb_restarts_a_vanished_server_isolated_before_the_command(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        self.update_android(reregister=True)
+        old = self.lease()['adb_pid']
+        self.drop_process(old)
+        result = self.vm_adb('install', 'app.apk')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pid, env = self.servers()[5700]
+        self.assertEqual(env, {**ISOLATED, 'ANDROID_ADB_SERVER_PORT': '5700',
+                               'VM_ADB_LEASE': self.lease()['lease_id']})
+        self.assertEqual(self.lease()['adb_pid'], pid)
+        self.assertIn('adb-restart', [e['action'] for e in self.log()])
+
+    def test_a_restarted_server_the_emulator_does_not_rejoin_fails_like_a_boot(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        self.drop_process(self.lease()['adb_pid'])
+        result = self.vm_adb('install', 'app.apk')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('仍沒有自己的模擬器', result.stderr)
+        self.assertEqual(self.emulators(), {})
+        self.assertEqual(self.servers(), {})
+        self.assertIsNone(self.lease()['powered_on_at'])
+        self.assertIn('仍沒有自己的模擬器', self.sends('aaaa')[0][-1])
+        self.assertEqual(self.adb(), [])
+
+    def test_another_program_on_the_server_port_is_left_alone_and_reported_once(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        self.drop_process(self.lease()['adb_pid'])
+        self.add_process(777, ['/usr/bin/nc', '-l', '5700'], port=5700)
+        for _ in range(2):
+            result = self.vm_adb('devices')
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('被別的程式占用（pid 777）', result.stderr)
+        self.assertIn('777', self.android()['procs'])
+        self.assertEqual(self.kills(), [])
+        self.assertEqual(self.adb(), [])
+        self.assertEqual(len(self.sends('aaaa')), 1)
+
+    def test_a_port_taken_at_boot_is_left_alone_and_reported(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        self.set_android({})  # emulator and server gone; another program wins the port race
+        self.add_process(777, ['/usr/bin/nc', '-l', '5700'], port=5700)
+        machine = self.in_process()
+        leases = machine.store.leases()
+        error = machine._boot_steps('android:pixel', leases, leases['android:pixel'], 5600, [],
+                                    'aaaa')
+        self.assertIn('被別的程式占用（pid 777）', error)
+        self.assertIn('被別的程式占用', self.sends('aaaa')[-1][-1])
+        self.assertIn('777', self.android()['procs'])
+        self.assertEqual(self.kills(), [])
+        self.assertEqual(self.calls('emulator')[1:], [])
+
+    def test_an_old_lease_without_its_own_server_is_refused(self):
+        self.running_emulator(900, 'pixel', 5554)
+        leases = {'android:pixel': {**vm.new_lease('aaaa', 'x', T0, 3, None), 'kind': 'android',
+                                    'avd': 'pixel', 'avd_home': str(self.avd_dirs[0]),
+                                    'sdk': str(self.sdk), 'memory_gb': 4.0, 'port': 5554,
+                                    'serial': 'emulator-5554', 'emulator_args': []}}
+        (self.root / 'leases.json').write_text(json.dumps({'leases': leases}))
+        self.assertIn('舊借用', self.vm_adb('devices').stderr)
+        self.assertIn('vm return 後重借', self.ok('status', 'android', '--avd', 'pixel'))
+
+
+class AndroidDeviceCheckTests(AndroidCase):
+    def set_hcom_agents(self, *agents):
+        self.hcom_list.write_text(json.dumps(
+            [{'name': n, 'base_name': n, 'status': 'listening', 'tag': t} for n, t in agents]))
+
+    def test_an_extra_device_that_is_gone_on_a_reread_is_a_misread(self):
+        self.update_android(extra_devices={'5700': [['emulator-5554'], []]})
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        self.assertEqual(self.registered(), {'pixel': 5700})
+        self.assertEqual(self.sends(), [])
+
+    def test_an_extra_device_that_stays_stops_only_that_lease_and_tells_borrower_and_boss(self):
+        self.set_hcom_agents(('aaaa', 'boss-qa'), ('bebe', None), ('boss', None))
+        self.ok('borrow', 'android', 'y', '--avd', 'tablet', who='bebe')
+        self.update_android(extra_devices={'5701': [['emulator-5554']]})
+        err = self.refused('borrow', 'android', 'x', '--avd', 'pixel')
+        self.assertIn('多出不明裝置 emulator-5554', err)
+        self.assertGreaterEqual(len(self.device_reads(5701)), 1 + len(vm.DEVICE_REREAD_SECONDS))
+        self.assertLess(sum(vm.DEVICE_REREAD_SECONDS), 1)
+        self.assertNotIn('pixel', self.emulators())
+        self.assertNotIn(5701, self.servers())
+        self.assertIsNone(self.lease()['powered_on_at'])
+        self.assertIn('多出不明裝置', self.sends('aaaa')[0][-1])
+        self.assertIn('借用者 aaaa', self.sends('boss')[0][-1])
+        self.assertEqual(self.emulators(), {'tablet': 5600})  # the other lease is untouched
+        self.assertIn(5700, self.servers())
+
+    def test_an_extra_device_showing_up_after_boot_stops_the_lease(self):
+        self.update_android(extra_devices={'5700': [[], ['emulator-5554']]})
+        err = self.refused('borrow', 'android', 'x', '--avd', 'pixel')
+        self.assertIn('多出不明裝置', err)
+        self.assertEqual(self.emulators(), {})
+        self.assertEqual(self.servers(), {})
+
+    def test_an_unreadable_device_list_stops_adb_work_but_not_the_return(self):
+        self.update_android(devices_fail=[5700])
+        err = self.refused('borrow', 'android', 'x', '--avd', 'pixel')
+        self.assertIn('讀不到 adb 服務（埠 5700）的裝置清單', err)
+        self.assertIn('歸還與收尾不受影響', self.sends('aaaa')[0][-1])
+        self.ok('return', 'android', '--avd', 'pixel')
+        self.assertEqual(self.leases(), {})
+
+    def test_an_extra_device_before_a_return_is_reported_but_the_return_goes_on(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        self.update_android(extra_devices={'5700': [['emulator-5554']]})
+        self.ok('return', 'android', '--avd', 'pixel')
+        self.assertEqual(self.leases(), {})
+        self.assertEqual(self.emulators(), {})
+        self.assertIn('adb-extra-device', [e['action'] for e in self.log()])
+        notice = self.sends('aaaa')[0][-1]
+        self.assertIn('歸還照常進行', notice)
+        self.assertNotIn('vm start', notice)
+
+    def test_an_unreadable_list_from_a_vanished_server_restarts_it_isolated_then_rereads(self):
+        self.ok('borrow', 'android', 'y', '--avd', 'tablet', who='bebe')
+        lease = self.lease('tablet')
+        self.drop_process(lease['adb_pid'])
+        self.update_android(reregister=True)
+        machine = self.in_process()
+        devices = machine.android.devices
+        calls = []
+
+        def first_read_fails(leased):
+            calls.append(1)
+            return None if len(calls) == 1 else devices(leased)
+        machine.android.devices = first_read_fails
+        leases = machine.store.leases()
+        self.assertEqual(machine.check_devices('android:tablet', leases, 'bebe'), ('ok', True))
+        pid, env = self.servers()[5700]
+        self.assertEqual(env, {**ISOLATED, 'ANDROID_ADB_SERVER_PORT': '5700',
+                               'VM_ADB_LEASE': lease['lease_id']})
+        self.assertEqual(self.lease('tablet')['adb_pid'], pid)
+
+
+class AndroidStopTests(AndroidCase):
+    def test_return_ends_the_emulator_by_console_then_only_its_own_server(self):
+        self.add_process(600, ['adb', '-L', 'tcp:5037', 'fork-server', 'server'], port=5037)
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        self.ok('borrow', 'android', 'y', '--avd', 'tablet', who='bebe')
+        mine = self.lease()['adb_pid']
+        self.ok('return', 'android', '--avd', 'pixel')
+        self.assertEqual(self.consoles(), [['console', '5600', 'pixel']])
+        self.assertEqual(self.kills(), [['kill', '-TERM', str(mine)]])
+        self.assertEqual(self.adb(), [])
+        self.assertIn('600', self.android()['procs'])  # the user's 5037 server is untouched
+        self.assertEqual(self.emulators(), {'tablet': 5602})
+        self.assertEqual(set(self.servers()), {5037, 5701})
+
+    def test_a_dead_server_does_not_stop_the_return(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        self.drop_process(self.lease()['adb_pid'])
+        count = len(self.calls('adb'))
+        self.ok('return', 'android', '--avd', 'pixel')
+        self.assertEqual(len(self.calls('adb')), count)  # no adb server was needed or started
+        self.assertEqual(self.emulators(), {})
+        self.assertEqual(self.servers(), {})
+        self.assertEqual(self.leases(), {})
+
+    def test_a_reused_server_pid_is_never_signalled(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        recorded = self.lease()['adb_pid']
+        self.drop_process(recorded)
+        self.add_process(recorded, ['/usr/bin/vim', 'notes.txt'])  # same PID, someone else
+        state = self.android()
+        state.setdefault('started', {})[str(recorded)] = 'Tue Nov 17 01:00:00 2026'
+        self.write_android(state)
+        self.ok('return', 'android', '--avd', 'pixel')
+        self.assertNotIn(['kill', '-TERM', str(recorded)], self.kills())
+        self.assertIn(str(recorded), self.android()['procs'])
+        self.assertEqual(self.leases(), {})
+
+    def test_a_server_left_after_its_emulator_died_is_still_ended_on_return(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        state = self.android()
+        state['procs'] = {pid: argv for pid, argv in state['procs'].items()
+                          if not fake_android.avd_of(argv)}
+        self.write_android(state)
+        self.ok('return', 'android', '--avd', 'pixel')
+        self.assertEqual(self.servers(), {})
+        self.assertEqual(self.leases(), {})
+
+    def test_only_the_emulator_processes_pinned_at_the_first_read_are_signalled(self):
+        from unittest import mock
+        android = vm.Android()
+        first = {'pid': 700, 'started': '2026-11-17T00:00:00Z', 'avd': 'pixel', 'port': None}
+        newcomer = {'pid': 701, 'started': '2026-11-17T00:05:00Z', 'avd': 'pixel', 'port': None}
+        reused = {'pid': 700, 'started': '2026-11-17T00:06:00Z', 'avd': 'pixel', 'port': None}
+        # pin 700; TERM round sees it; it is still there after TERM; the KILL round then
+        # finds PID 700 back with another start time, which is not the pinned process.
+        reads = iter([[first], [first, newcomer], [first, newcomer], [reused, newcomer]])
+        signalled = []
+        with mock.patch.object(android, 'processes', side_effect=lambda: next(reads)), \
+                mock.patch.object(android, '_run', side_effect=lambda var, default, args, **kw:
+                                  signalled.append(args) or subprocess.CompletedProcess(args, 0)), \
+                mock.patch.dict(os.environ, {'VM_ANDROID_STOP_WAIT': '0'}):
+            self.assertIsNone(android.stop('pixel'))  # 700 restarted as a new process: not ours
+            self.assertEqual(list(reads), [])
+        self.assertEqual(signalled, [['-TERM', '700']])
+
+    def test_a_console_answering_another_avd_falls_back_to_signals(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        emulator = next(pid for pid, argv in self.android()['procs'].items()
+                        if fake_android.avd_of(argv) == 'pixel')
+        self.update_android(console_names={'5600': 'tablet'})
+        self.ok('return', 'android', '--avd', 'pixel')
+        self.assertEqual(self.consoles(), [['console', '5600', 'pixel']])
+        self.assertEqual(self.kills()[0], ['kill', '-TERM', emulator])
+        self.assertEqual(self.emulators(), {})
+
+    def test_an_emulator_that_ignores_the_console_kill_is_terminated(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        self.update_android(ignore_console_kill=['pixel'])
+        self.ok('return', 'android', '--avd', 'pixel')
+        self.assertEqual([k[1] for k in self.kills()], ['-TERM', '-TERM'])  # emulator, server
+        self.update_android(ignore_console_kill=['tablet'], ignore_term=['tablet'])
+        self.ok('borrow', 'android', 'x', '--avd', 'tablet')
+        self.ok('return', 'android', '--avd', 'tablet')
+        self.assertEqual([k[1] for k in self.kills()][2:], ['-TERM', '-KILL', '-TERM'])
+        self.assertEqual(self.emulators(), {})
+        self.assertEqual(self.servers(), {})
+
+    def test_an_unreachable_console_falls_back_to_signals(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        self.update_android(console_fail=[5600])
+        self.ok('return', 'android', '--avd', 'pixel')
+        self.assertEqual(self.consoles(), [['console', '5600', 'pixel']])
+        self.assertEqual(self.emulators(), {})
+
+    def test_an_old_lease_is_stopped_without_any_adb_server(self):
+        self.running_emulator(900, 'pixel', 5554)
+        leases = {'android:pixel': {**vm.new_lease('aaaa', 'x', T0, 3, None), 'kind': 'android',
+                                    'avd': 'pixel', 'avd_home': str(self.avd_dirs[0]),
+                                    'sdk': str(self.sdk), 'memory_gb': 4.0, 'port': 5554,
+                                    'serial': 'emulator-5554', 'emulator_args': []}}
+        (self.root / 'leases.json').write_text(json.dumps({'leases': leases}))
+        self.assertIn('舊借用', self.ok('start', 'android', '--avd', 'pixel'))
+        self.ok('return', 'android', '--avd', 'pixel')
+        self.assertEqual(self.consoles(), [['console', '5554', 'pixel']])
+        self.assertEqual(self.calls('adb'), [])
+        self.assertEqual(self.leases(), {})
+
+    def test_an_old_lease_boots_under_its_own_server_next_time(self):
+        leases = {'android:pixel': {**vm.new_lease('aaaa', 'x', T0, 3, None), 'kind': 'android',
+                                    'avd': 'pixel', 'avd_home': str(self.avd_dirs[0]),
+                                    'sdk': str(self.sdk), 'memory_gb': 4.0, 'port': 5554,
+                                    'serial': 'emulator-5554', 'emulator_args': []}}
+        (self.root / 'leases.json').write_text(json.dumps({'leases': leases}))
+        self.ok('start', 'android', '--avd', 'pixel')
+        lease = self.lease()
+        self.assertEqual((lease['port'], lease['adb_port']), (5600, 5700))
+        self.assertTrue(lease['lease_id'])
+        self.assertEqual(self.registered(), {'pixel': 5700})
+
+    def test_console_kill_checks_the_name_and_kills_in_one_session(self):
+        import socket
+        import threading
+        home = self.tmp / 'home'
+        home.mkdir()
+        (home / '.emulator_console_auth_token').write_text('sekret\n')
+        server = socket.socket()
+        server.bind(('127.0.0.1', 0))
+        server.listen(2)
+        self.addCleanup(server.close)
+        heard = []
+
+        def serve():
+            for _ in range(2):
+                conn, _ = server.accept()
+                with conn:
+                    out = conn.makefile('rwb')
+                    out.write(b"Android Console: Authentication required\r\nAndroid Console: type "
+                              b"'auth <auth_token>' to authenticate\r\nOK\r\n")
+                    out.flush()
+                    for line in out:
+                        text = line.decode().strip()
+                        heard.append(text)
+                        replies = {'auth sekret': b"Android Console: type 'help'\r\nOK\r\n",
+                                   'avd name': b'pixel\r\nOK\r\n',
+                                   'kill': b'OK: killing emulator, bye bye\r\n'}
+                        out.write(replies.get(text, b'KO: unknown command\r\n'))
+                        out.flush()
+                        if text == 'kill':
+                            break
+                        if text == 'avd name' and len(heard) > 3:
+                            break  # the second session ends once vm has the name
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        old_home = os.environ.get('HOME')
+        os.environ['HOME'] = str(home)
+        try:
+            port = server.getsockname()[1]
+            self.assertEqual(vm.console_kill(port, 'pixel'), 'pixel')
+            self.assertEqual(vm.console_kill(port, 'tablet'), 'pixel')  # another AVD: no kill
+        finally:
+            os.environ['HOME'] = old_home
+        thread.join(5)
+        self.assertEqual(heard, ['auth sekret', 'avd name', 'kill', 'auth sekret', 'avd name'])
 
 
 class AndroidMemoryTests(AndroidCase):
@@ -958,6 +1472,7 @@ class AndroidMemoryTests(AndroidCase):
         self.set_memory(12.9)
         self.assertIn('需要 5G＋保留 8G', self.refused('borrow', 'android', 'x', '--avd', 'tablet'))
         self.assertEqual(self.calls('emulator'), [])
+        self.assertEqual(self.leases(), {})
 
     def test_a_booting_emulator_counts_against_the_next_start(self):
         self.set_memory(20)
@@ -968,11 +1483,13 @@ class AndroidMemoryTests(AndroidCase):
         self.ok('borrow', 'android', 'y', '--avd', 'tablet', who='bebe',
                 when=at(minutes=11))  # pixel is past its boot window
 
-    def test_low_memory_stops_emulators_keeps_the_lease_and_tells_the_borrower(self):
+    def test_low_memory_stops_emulator_and_server_and_start_brings_a_new_server(self):
         self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        first = self.lease()['adb_pid']
         self.set_memory(7)
         self.watch(at(minutes=30))
         self.assertEqual(self.emulators(), {})
+        self.assertEqual(self.servers(), {})
         self.assertIn('android:pixel', self.leases())
         self.assertIn('記憶體不足', self.sends('aaaa')[0][-1])
         self.assertIn('vm start android --avd pixel', self.sends('aaaa')[0][-1])
@@ -981,76 +1498,89 @@ class AndroidMemoryTests(AndroidCase):
         self.set_memory(100)
         self.watch(at(minutes=32))
         self.ok('start', 'android', '--avd', 'pixel', when=at(minutes=32))
-        self.assertEqual(self.emulators(), {'pixel': 5554})
+        self.assertEqual(self.emulators(), {'pixel': 5600})
+        pid, env = self.servers()[5700]
+        self.assertNotEqual(pid, first)
+        self.assertEqual(self.lease()['adb_pid'], pid)
+        self.assertEqual(env['VM_ADB_LEASE'], self.lease()['lease_id'])
 
 
 class AndroidWatchTests(AndroidCase):
-    def test_reminder_then_expiry_stops_gracefully_and_clears(self):
+    def test_reminder_then_expiry_stops_emulator_and_server_and_clears(self):
         self.ok('borrow', 'android', 'x', '--avd', 'pixel')
         self.watch(at(minutes=170))
         self.assertIn('vm extend android --avd pixel', self.sends('aaaa')[0][-1])
         self.watch(at(hours=3))
-        self.assertEqual(self.adb(), [['adb', '-s', 'emulator-5554', 'emu', 'kill']])
-        self.assertEqual(self.kills(), [])
+        self.assertEqual(self.consoles(), [['console', '5600', 'pixel']])
+        self.assertEqual(self.adb(), [])
+        self.assertEqual(self.servers(), {})
         self.assertEqual(self.leases(), {})
 
-    def test_borrower_gone_from_hcom_loses_the_emulator(self):
+    def test_borrower_gone_from_hcom_loses_the_emulator_and_server(self):
         self.ok('borrow', 'android', 'x', '--avd', 'pixel')
         self.set_present('bebe')
         self.watch(at(minutes=10))
         self.watch(at(minutes=41))
         self.assertEqual(self.emulators(), {})
+        self.assertEqual(self.servers(), {})
         self.assertEqual(self.leases(), {})
 
-    def test_an_emulator_that_ignores_the_graceful_stop_is_terminated(self):
+    def test_reclaim_ends_emulator_and_server_or_hands_both_to_the_user(self):
         self.ok('borrow', 'android', 'x', '--avd', 'pixel')
-        self.update_android(ignore_emu_kill=['pixel'])
-        self.ok('return', 'android', '--avd', 'pixel')
-        self.assertEqual([k[1] for k in self.kills()], ['-TERM'])
-        self.update_android(ignore_emu_kill=['tablet'], ignore_term=['tablet'])
-        self.ok('borrow', 'android', 'x', '--avd', 'tablet')
-        self.ok('return', 'android', '--avd', 'tablet')
-        self.assertEqual([k[1] for k in self.kills()], ['-TERM', '-TERM', '-KILL'])
+        lease_id = self.lease()['lease_id']
+        self.ok('reclaim', 'android', '--avd', 'pixel', '--to-human', who=None)
+        self.assertEqual((self.lease()['borrower'], self.lease()['lease_id']), ('使用者', lease_id))
+        self.ok('reclaim', 'android', '--avd', 'pixel', '--stop', who=None)
         self.assertEqual(self.emulators(), {})
+        self.assertEqual(self.servers(), {})
 
-    def test_an_emulator_that_cannot_be_stopped_follows_the_stop_failed_flow(self):
+    def test_an_emulator_or_server_that_cannot_be_stopped_follows_the_stop_failed_flow(self):
         self.ok('borrow', 'android', 'x', '--avd', 'pixel')
-        self.update_android(ignore_emu_kill=['pixel'], ignore_term=['pixel'],
+        self.update_android(ignore_console_kill=['pixel'], ignore_term=['pixel'],
                             ignore_kill=['pixel'])
         self.watch(at(hours=3))
-        lease = self.leases()['android:pixel']
+        lease = self.lease()
         self.assertEqual(lease['stop_failed']['reason'], '到期')
         self.assertIn('結束不了', lease['stop_failed']['error'])
         self.assertIn('android:pixel：關機失敗', self.ok('list', when=at(hours=3)))
         self.assertEqual(len(self.sends('aaaa')), 1)
+        self.update_android(ignore_console_kill=[], ignore_term=[5700],
+                            ignore_kill=[5700])  # the emulator goes, its server holds on
         self.watch(at(hours=3, minutes=1))
         self.assertIn('retry-stop', [e['action'] for e in self.log()])
-        self.update_android(ignore_kill=[])
+        self.assertIn('adb 服務', self.lease()['stop_failed']['error'])
+        self.update_android(ignore_kill=[], ignore_term=[])
         self.watch(at(hours=3, minutes=2))
         self.assertEqual(self.leases(), {})
-        self.assertEqual(self.emulators(), {})
+        self.assertEqual(self.servers(), {})
 
-    def test_emulators_running_at_the_first_watcher_round_are_never_stopped_for_no_lease(self):
+    def test_an_emulator_kept_at_the_first_round_cannot_be_borrowed_even_by_its_owner(self):
         self.running_emulator(900, 'pixel', 5570)
         out = self.ok('list')
-        self.assertIn('android:pixel：執行中｜沒有人借用（vm 管理模擬器之前就在執行', out)
+        self.assertIn('android:pixel：執行中｜沒有人借用（首次巡查保留中', out)
         self.watch(at())
         self.watch(at(hours=5))
         self.assertEqual(self.emulators(), {'pixel': 5570})
-        self.assertEqual(self.adb() + self.kills(), [])
         baseline = [e for e in self.log() if e['action'] == 'baseline']
         self.assertEqual([(e['machine'], e['by']) for e in baseline], [('android:pixel', 'watch')])
-        # Its owner takes it over; from then on it follows the lease like any other.
-        out = self.ok('borrow', 'android', '我的測試', '--avd', 'pixel', when=at(hours=5))
-        self.assertIn('emulator-5570', out)
-        self.assertEqual(self.calls('emulator'), [])
-        self.assertEqual(self.leases()['android:pixel']['serial'], 'emulator-5570')
-        self.watch(at(hours=8))
-        self.assertEqual(self.adb(), [['adb', '-s', 'emulator-5570', 'emu', 'kill']])
+        err = self.refused('borrow', 'android', '我的測試', '--avd', 'pixel', when=at(hours=5))
+        self.assertIn('保留中不能借用', err)
+        self.assertIn('也不能接手', err)
         self.assertEqual(self.leases(), {})
+        self.assertEqual(self.emulators(), {'pixel': 5570})
+        self.assertEqual(self.consoles() + self.kills() + self.calls('emulator'), [])
+
+    def test_an_unleased_emulator_outside_the_baseline_is_stopped_then_booted_anew(self):
+        self.watch(at())  # the rollout baseline: nothing was running
+        self.running_emulator(901, 'tablet', 5560)
+        self.assertIn('會先關掉它', self.ok('list', when=at(minutes=1)))
+        self.ok('borrow', 'android', 'x', '--avd', 'tablet', when=at(minutes=1))
+        self.assertEqual(self.consoles(), [['console', '5560', 'tablet']])
+        self.assertEqual(self.emulators(), {'tablet': 5600})
+        self.assertEqual(self.registered(), {'tablet': 5700})
 
     def test_an_emulator_started_later_without_a_lease_is_stopped_after_the_grace(self):
-        self.watch(at())  # the rollout baseline: nothing was running
+        self.watch(at())
         self.running_emulator(901, 'tablet', 5560)
         self.watch(at(minutes=1))
         self.assertIn('unleased', [e['action'] for e in self.log()])
@@ -1059,19 +1589,36 @@ class AndroidWatchTests(AndroidCase):
         self.assertEqual(self.emulators(), {'tablet': 5560})
         self.watch(at(minutes=11))
         self.assertEqual(self.emulators(), {})
-        self.assertEqual(self.adb(), [['adb', '-s', 'emulator-5560', 'emu', 'kill']])
+        self.assertEqual(self.consoles(), [['console', '5560', 'tablet']])
+        self.assertEqual(self.calls('adb'), [])
         stop = [e for e in self.log() if e['action'] == 'stop'][-1]
         self.assertEqual((stop['machine'], stop['reason'], stop['by']),
                          ('android:tablet', '沒有借用卻在執行', 'watch'))
         self.assertNotIn('android_unleased', {k for k, v in json.loads(
             (self.root / 'watch-state.json').read_text()).items() if v})
 
+    def test_the_watcher_ends_marked_servers_whose_lease_is_gone_and_nothing_else(self):
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        self.ok('return', 'android', '--avd', 'pixel')
+        self.add_process(990, ['adb', '-L', 'tcp:5700', 'fork-server', 'server'],
+                         env={**ISOLATED, 'VM_ADB_LEASE': 'deadbeefdeadbeef'}, port=5700)
+        self.add_process(991, ['adb', '-L', 'tcp:5701', 'fork-server', 'server'],
+                         env={'ADB_USB': '0'}, port=5701)  # unmarked: someone else's
+        self.add_process(992, ['adb', '-L', 'tcp:5037', 'fork-server', 'server'],
+                         env={'VM_ADB_LEASE': 'deadbeefdeadbeef'}, port=5037)  # not a lease port
+        self.watch(at(minutes=1))
+        procs = self.android()['procs']
+        self.assertNotIn('990', procs)
+        self.assertIn('991', procs)
+        self.assertIn('992', procs)
+        self.assertIn('orphan-server', [e['action'] for e in self.log()])
+
     def test_an_unleased_emulator_without_a_port_is_terminated(self):
         self.watch(at())
         self.running_emulator(902, 'bare')
         self.watch(at(minutes=1))
         self.watch(at(minutes=12))
-        self.assertEqual(self.adb(), [])
+        self.assertEqual(self.consoles(), [])
         self.assertEqual(self.kills(), [['kill', '-TERM', '902']])
 
     def test_only_real_avd_emulators_are_touched(self):
@@ -1082,11 +1629,11 @@ class AndroidWatchTests(AndroidCase):
             '951': ['/fake-sdk/emulator/crashpad_handler', '--database=/tmp/x'],
             '952': ['/usr/bin/python3', 'notes.py', '-avd', 'pixel'],
             '953': ['/fake-sdk/emulator/netsimd', '--host-dns=1.1.1.1']})
-        self.android_state.write_text(json.dumps(state))
+        self.write_android(state)
         self.set_memory(4)
         self.watch(at(minutes=1))
         self.watch(at(minutes=30))
-        self.assertEqual(self.adb() + self.kills(), [])
+        self.assertEqual(self.consoles() + self.kills(), [])
         self.assertEqual(len(self.android()['procs']), 4)
         self.assertNotIn('android', self.ok('list').split('Android 模擬器')[0])
 
@@ -1095,7 +1642,7 @@ class AndroidWatchTests(AndroidCase):
         self.update_android(ps_fail=True)
         self.watch(at(hours=4))
         self.assertIn('android:pixel', self.leases())
-        self.assertEqual(self.adb() + self.kills(), [])
+        self.assertEqual(self.consoles() + self.kills(), [])
         self.assertIn('ps 失敗', self.refused('return', 'android', '--avd', 'pixel'))
         self.update_android(ps_fail=False)
         self.watch(at(hours=4, minutes=1))
@@ -1399,8 +1946,10 @@ class PackagingTests(unittest.TestCase):
                        '網頁畫面', '~/vm/browser/', 'host-guard', '不是資安防線', 'Codex',
                        'https://github.com/dockur/windows',
                        'https://github.com/sickcodes/Docker-OSX', 'vm borrow android',
-                       '--avd', 'vm list android', 'emulator-5554', 'avdmanager create avd',
-                       'hw.ramSize', '~/Android/qa88-avd', 'android_baseline', 'adb emu kill'):
+                       '--avd', 'vm list android', 'emulator-5600', 'avdmanager create avd',
+                       'hw.ramSize', '~/Android/qa88-avd', 'android_baseline', 'vm adb',
+                       '主控台', 'lease_id', 'adb_port', 'adb_pid', 'adb_started_at',
+                       'VM_ADB_LEASE', 'ADB_USB=0', 'nozeho-adb-hold2'):
             self.assertIn(needle, text)
         self.assertNotRegex(text, r'\]\((\.\./)+docs/|\(docs/')
         self.assertNotRegex(text, r'\b(10|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d+\.\d+')

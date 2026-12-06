@@ -18,20 +18,31 @@ Replaceable for tests (environment variables):
   VM_HCOM     hcom command (default `hcom`)
   VM_MEMINFO  meminfo file (default /proc/meminfo)
   VM_NOW      fixed current time, ISO 8601 with offset
-  VM_PS       process lister (default `ps`), called as `ps -ww -eo pid=,args=`
-  VM_ADB      adb command (default `adb`)
+  VM_PS       process lister (default `ps`), called as `ps -ww -eo pid=,lstart=,args=` with
+              LC_ALL=C and TZ=UTC
+  VM_SS       socket lister (default `ss`), called as `ss -ltnpH`
+  VM_PROC     process folder to read `<pid>/status` and `<pid>/environ` from (default /proc)
+  VM_ADB      adb command (default `adb`); always called as `adb -P <lease's server port> ...`
+              with the lease's isolation environment, never against the default 5037 server
   VM_KILL     kill command (default `kill`), called as `kill -TERM|-KILL <pid>`
   VM_EMULATOR emulator command (default <SDK>/emulator/emulator of the AVD's SDK)
+  VM_CONSOLE  emulator console client, called as `<cmd> <console port> <AVD name>`: in one
+              session it asks the console's AVD name, sends `kill` only when that is <AVD
+              name>, and prints the name it heard (default: vm talks to 127.0.0.1:<port>
+              itself with ~/.emulator_console_auth_token)
   VM_ANDROID_AVD_DIRS  AVD folders to search, separated by `:` (default: see avd_dirs)
   VM_ANDROID_SDKS      Android SDK roots to search, separated by `:` (default: see sdk_roots)
   VM_ANDROID_STOP_WAIT seconds to wait for a graceful emulator stop (default 120)
   VM_ANDROID_SETTLE    seconds a new emulator must keep running to count as started (default 5)
   VM_TRASH    trash command (default `trash-put`), used once to move the old machines.json
   VM_KEEP_LIST docker-clean keep list (default ~/.config/docker-clean/containers.yaml)
+  VM_ANDROID_REGISTER_WAIT seconds to wait for a new emulator to show up on its adb server
+                       (default 60)
 
 Safety: with a data root in a temporary folder (tests, trials), a program whose variable
-above is unset is never run; the call fails instead, so a test can never reach the host's
-real containers, emulators, agents or keep list. VM_REAL_HOST=1 lifts that on purpose.
+above is unset is never run (and VM_PROC unset reads nothing); the call fails instead, so a
+test can never reach the host's real containers, emulators, adb servers, agents or keep list.
+VM_REAL_HOST=1 lifts that on purpose.
 """
 import argparse
 import datetime as dt
@@ -40,7 +51,9 @@ import glob
 import json
 import os
 import re
+import secrets
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -101,7 +114,19 @@ CONTAINER_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]*$')
 ANDROID = 'android'
 ANDROID_PREFIX = ANDROID + ':'
 AVD_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
-ANDROID_PORTS = range(5554, 5684, 2)  # emulator console ports; adb serial emulator-<port>
+# Emulator console ports, above the default adb server's scan range (5555-5585) and clear of
+# headscale's 5567; the emulator's adb port is console + 1, its serial emulator-<console>.
+ANDROID_PORTS = range(5600, 5700, 2)
+ADB_SERVER_PORTS = range(5700, 5800)  # one adb server per Android lease, never 5037
+ADB_ISOLATION = {'ADB_USB': '0', 'ADB_MDNS': '0', 'ADB_EMU': '0'}
+ADB_MARK = 'VM_ADB_LEASE'  # names the lease whose adb server a process belongs to
+ADB_DROPPED_VARS = ('ADB_SERVER_SOCKET', 'ADB_LOCAL_TRANSPORT_MAX_PORT', 'ANDROID_SERIAL')
+ADB_SERVER_WAIT_SECONDS = 10
+ADB_DEVICES_TIMEOUT_SECONDS = 10
+DEVICE_REREAD_SECONDS = (0.05, 0.1, 0.2, 0.4)  # an extra device must outlast these rereads
+ANDROID_REGISTER_WAIT_SECONDS = 60
+ADB_NOTIFY_EVERY = dt.timedelta(minutes=10)
+CONSOLE_TIMEOUT_SECONDS = 5
 ANDROID_OVERHEAD_GB = 2.0  # emulator process memory on top of the AVD's hw.ramSize
 ANDROID_DEFAULT_GB = 4.0  # need when the AVD's hw.ramSize cannot be read
 ANDROID_START_WAIT_SECONDS = 30
@@ -111,7 +136,7 @@ ANDROID_UNLEASED_GRACE = dt.timedelta(minutes=10)
 GRACE_MINUTES = int(ANDROID_UNLEASED_GRACE.total_seconds() // 60)
 ANDROID_BOOT_ARGS = ['-no-window', '-no-audio', '-no-boot-anim', '-gpu', 'swiftshader_indirect']
 ANDROID_FIELDS = ('kind', 'avd', 'avd_home', 'sdk', 'memory_gb', 'port', 'serial',
-                  'emulator_args')
+                  'emulator_args', 'lease_id', 'adb_port', 'adb_pid', 'adb_started_at')
 ANDROID_RESERVED_ARGS = {'-avd', '-port', '-ports', '-no-window'}
 
 STATUS_OFF = '關機'
@@ -967,8 +992,8 @@ class Lock:
 
 # ---------------------------------------------------------------- outside world
 
-PROGRAM_VARS = ('VM_DOCKER', 'VM_HCOM', 'VM_PS', 'VM_ADB', 'VM_KILL', 'VM_EMULATOR',
-                'VM_TRASH')
+PROGRAM_VARS = ('VM_DOCKER', 'VM_HCOM', 'VM_PS', 'VM_SS', 'VM_ADB', 'VM_KILL', 'VM_EMULATOR',
+                'VM_CONSOLE', 'VM_TRASH')
 TEMP_FOLDERS = ('/tmp', '/var/tmp', '/dev/shm')
 ROOT = {'path': None}  # the data root of this run, set by Vm
 
@@ -990,11 +1015,41 @@ def command(var, default):
     given = os.environ.get(var)
     if given:
         return shlex.split(given)
+    refuse_real_host(var, default)
+    return shlex.split(default)
+
+
+def refuse_real_host(var, what):
     root = ROOT['path']
     if root is not None and temporary(root) and os.environ.get('VM_REAL_HOST') != '1':
         raise RealHostBlocked(f'{var} 沒設定，且資料根目錄 {root} 在暫存資料夾，'
-                              f'不執行主機上真正的 {default}（測試請給假程式）')
-    return shlex.split(default)
+                              f'不使用主機上真正的 {what}（測試請給假的）')
+
+
+def proc_root():
+    given = os.environ.get('VM_PROC')
+    if given:
+        return Path(given)
+    refuse_real_host('VM_PROC', '/proc')
+    return Path('/proc')
+
+
+def process_mark(pid):
+    """(uid, VM_ADB_LEASE value or None) of a process; None when it cannot be read."""
+    try:
+        base = proc_root() / str(pid)
+        uid = re.search(r'^Uid:\s+(\d+)', (base / 'status').read_text(), re.M)
+        environ = (base / 'environ').read_bytes()
+    except OSError:
+        return None
+    if not uid:
+        return None
+    mark = None
+    for item in environ.split(b'\0'):
+        key, sep, value = item.partition(b'=')
+        if sep and key.decode(errors='replace') == ADB_MARK:
+            mark = value.decode(errors='replace')
+    return int(uid.group(1)), mark
 
 
 class Docker:
@@ -1071,8 +1126,8 @@ class Hcom:
         return self._run(['send', f'@{name}', '--from', 'vm', '--intent', 'inform',
                           '--', text]).returncode == 0
 
-    def present(self):
-        """Names of agents alive on HCOM; None when hcom could not be asked."""
+    def agents(self):
+        """Agents alive on HCOM (their list entries); None when hcom could not be asked."""
         result = self._run(['list', '--json'])
         if result.returncode != 0:
             return None
@@ -1080,12 +1135,27 @@ class Hcom:
             agents = json.loads(result.stdout)
         except ValueError:
             return None
+        return [a for a in agents if isinstance(a, dict) and a.get('status') != 'inactive']
+
+    def present(self):
+        """Names of agents alive on HCOM; None when hcom could not be asked."""
+        agents = self.agents()
+        if agents is None:
+            return None
         names = set()
         for agent in agents:
-            if agent.get('status') == 'inactive':
-                continue
             names.update(n for n in (agent.get('name'), agent.get('base_name')) if n)
         return names
+
+    def orchestrator(self, name):
+        """The orchestrator of agent `name`: LAT tags an agent `<orchestrator>-<role>`, so the
+        tag's first word, when that agent is alive and is not `name` itself; else None."""
+        agents = self.agents() or []
+        tag = next((a.get('tag') for a in agents if name in (a.get('name'), a.get('base_name'))),
+                   None)
+        head = (tag or '').split('-', 1)[0]
+        alive = {a.get('name') for a in agents}
+        return head if head and head != name and head in alive else None
 
 
 def available_gb():
@@ -1191,14 +1261,87 @@ def avd_dirs():
     return dirs
 
 
-class Android:
-    """The host's Android emulators: find AVDs, list, start and stop emulator processes.
-    Every outside program (ps, adb, kill, emulator) is replaceable through VM_* variables."""
+class ServerError(Exception):
+    """A lease's adb server could not be started."""
 
-    def _run(self, var, default, args, timeout=30):
+
+class ConsoleError(Exception):
+    """The emulator console could not be reached or refused a command."""
+
+
+def console_kill(port, avd):
+    """In one session with the emulator console on 127.0.0.1:`port` (telnet protocol,
+    authenticated with ~/.emulator_console_auth_token): ask its AVD name and send `kill` only
+    when the name is `avd`, so the check and the kill cannot be split. The name it gave.
+    Never goes through adb."""
+    try:
+        with socket.create_connection(('127.0.0.1', port), timeout=CONSOLE_TIMEOUT_SECONDS) as conn:
+            reader = conn.makefile('rb')
+
+            def reply(closing=False):
+                lines = []
+                while True:
+                    raw = reader.readline()
+                    if not raw:
+                        if closing:
+                            return '\n'.join(lines)
+                        raise ConsoleError(f'主控台 {port} 中斷連線')
+                    text = raw.decode(errors='replace').rstrip('\r\n')
+                    if text == 'OK' or text.startswith('OK:'):
+                        return '\n'.join(lines)
+                    if text.startswith('KO'):
+                        raise ConsoleError(f'主控台 {port} 回覆 {text}')
+                    lines.append(text)
+
+            if 'Authentication required' in reply():
+                token = (Path.home() / '.emulator_console_auth_token').read_text().strip()
+                conn.sendall(f'auth {token}\n'.encode())
+                reply()
+            conn.sendall(b'avd name\n')
+            name = reply().strip()
+            if name == avd:
+                conn.sendall(b'kill\n')
+                reply(closing=True)
+            return name
+    except OSError as exc:
+        raise ConsoleError(f'連不上主控台 {port}：{exc}') from exc
+
+
+def adb_env(lease):
+    """The environment of every adb call vm makes for `lease`, and of its emulator: the lease's
+    server port, no USB, no mDNS, no emulator scan, and the lease mark. A server the adb
+    client starts on its own inherits all of it."""
+    env = {k: v for k, v in os.environ.items() if k not in ADB_DROPPED_VARS}
+    env.update(ADB_ISOLATION)
+    env['ANDROID_ADB_SERVER_PORT'] = str(lease['adb_port'])
+    env[ADB_MARK] = lease['lease_id']
+    return env
+
+
+def per_lease_server(lease):
+    """True for a lease made under the per-lease adb server rules (it has a lease id)."""
+    return bool(lease and lease.get('lease_id') and lease.get('adb_port'))
+
+
+def device_serials(text):
+    """Serials an `adb devices` listing shows, in any state (device, offline, ...)."""
+    found = set()
+    for line in text.splitlines():
+        words = line.split()
+        if words and not line.startswith(('List of', '*')):
+            found.add(words[0])
+    return found
+
+
+class Android:
+    """The host's Android emulators and the per-lease adb servers: find AVDs, list processes,
+    start and stop emulators and servers. Every outside program (ps, ss, adb, kill, emulator,
+    console) is replaceable through VM_* variables; process details come from VM_PROC."""
+
+    def _run(self, var, default, args, timeout=30, env=None):
         try:
             return subprocess.run(command(var, default) + args, capture_output=True, text=True,
-                                  timeout=timeout)
+                                  timeout=timeout, env=env)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return subprocess.CompletedProcess(args, 1, '', str(exc))
 
@@ -1237,20 +1380,38 @@ class Android:
         need = ram + ANDROID_OVERHEAD_GB if ram else ANDROID_DEFAULT_GB
         return {'avd': name, 'avd_home': str(home), 'sdk': str(sdk), 'memory_gb': round(need, 2)}
 
-    def processes(self):
-        """[{'pid', 'avd', 'port'}] of running Android emulator processes; None when ps failed."""
-        result = self._run('VM_PS', 'ps', ['-ww', '-eo', 'pid=,args='])
+    def all_processes(self):
+        """[{'pid', 'started', 'argv'}] of every process ('started' in UTC, to the second);
+        None when ps failed. A PID plus its start time names one process for good."""
+        env = {**os.environ, 'LC_ALL': 'C', 'TZ': 'UTC'}
+        result = self._run('VM_PS', 'ps', ['-ww', '-eo', 'pid=,lstart=,args='], env=env)
         if result.returncode != 0:
             return None
         found = []
         for line in result.stdout.splitlines():
-            pid, _, args = line.strip().partition(' ')
-            if not pid.isdigit():
+            words = line.split()
+            if len(words) < 7 or not words[0].isdigit():
                 continue
-            argv = args.split()
-            avd = emulator_avd(argv)
+            try:
+                started = dt.datetime.strptime(' '.join(words[1:6]), '%a %b %d %H:%M:%S %Y')
+            except ValueError:
+                continue
+            found.append({'pid': int(words[0]), 'started': iso(started.replace(tzinfo=UTC)),
+                          'argv': words[6:]})
+        return found
+
+    def processes(self):
+        """[{'pid', 'started', 'avd', 'port'}] of running Android emulator processes; None when
+        ps failed."""
+        procs = self.all_processes()
+        if procs is None:
+            return None
+        found = []
+        for proc in procs:
+            avd = emulator_avd(proc['argv'])
             if avd:
-                found.append({'pid': int(pid), 'avd': avd, 'port': emulator_port(argv)})
+                found.append({'pid': proc['pid'], 'started': proc['started'], 'avd': avd,
+                              'port': emulator_port(proc['argv'])})
         return found
 
     def running(self, avd):
@@ -1258,18 +1419,141 @@ class Android:
         procs = self.processes()
         return None if procs is None else any(p['avd'] == avd for p in procs)
 
-    def adb_ports(self):
-        """Console ports of emulators adb knows (`emulator-<port>`); empty when adb failed."""
-        result = self._run('VM_ADB', 'adb', ['devices'])
-        return {int(m.group(1)) for m in re.finditer(r'^emulator-(\d+)\s', result.stdout, re.M)} \
-            if result.returncode == 0 else set()
+    def listeners(self):
+        """{port: [pid, ...]} of listening TCP sockets (pid None when ss cannot see the owner,
+        e.g. another user's program); None when ss failed."""
+        result = self._run('VM_SS', 'ss', ['-ltnpH'])
+        if result.returncode != 0:
+            return None
+        found = {}
+        for line in result.stdout.splitlines():
+            words = line.split()
+            if len(words) < 4:
+                continue
+            port = words[3].rsplit(':', 1)[-1]
+            if not port.isdigit():
+                continue
+            pids = [int(p) for p in re.findall(r'pid=(\d+)', line)] or [None]
+            found.setdefault(int(port), []).extend(pids)
+        return found
 
-    def start(self, info, port, extra, log_path):
+    @staticmethod
+    def owns(pid, lease):
+        """True when process `pid` belongs to `lease`'s adb server: same user and its
+        environment carries VM_ADB_LEASE=<lease id>."""
+        if pid is None:
+            return False
+        mark = process_mark(pid)
+        return bool(mark) and mark[0] == os.getuid() and mark[1] == lease['lease_id']
+
+    def server(self, lease):
+        """What listens on the lease's adb server port: ('ok', pid) for its own server,
+        ('gone', None), ('foreign', pids) for a program without the lease's mark, or
+        ('unknown', why) when ss failed."""
+        found = self.listeners()
+        if found is None:
+            return 'unknown', 'ss 讀不到正在聽的連線埠'
+        pids = found.get(lease['adb_port'], [])
+        if not pids:
+            return 'gone', None
+        if all(self.owns(p, lease) for p in pids) and len(set(pids)) == 1:
+            return 'ok', pids[0]
+        return 'foreign', [p for p in pids if not self.owns(p, lease)]
+
+    def own_servers(self, lease):
+        """[(pid, started)] of this lease's adb server processes: what listens on its port
+        with its mark, plus the recorded PID when it still runs with the recorded start time
+        and the mark. Programs without the mark are never included. None when unreadable."""
+        found = self.listeners()
+        procs = self.all_processes()
+        if found is None or procs is None:
+            return None
+        started = {p['pid']: p['started'] for p in procs}
+        pids = {p for p in found.get(lease['adb_port'], []) if self.owns(p, lease)}
+        recorded = lease.get('adb_pid')
+        if recorded in started and started[recorded] == lease.get('adb_started_at') \
+                and self.owns(recorded, lease):
+            pids.add(recorded)
+        return sorted((p, started[p]) for p in pids if p in started)
+
+    def started_at(self, pid):
+        return next((p['started'] for p in self.all_processes() or () if p['pid'] == pid), None)
+
+    def adb(self, lease, args, timeout=ADB_DEVICES_TIMEOUT_SECONDS):
+        """Run adb against the lease's own server, with its isolation environment."""
+        return self._run('VM_ADB', 'adb', ['-P', str(lease['adb_port']), *args],
+                         timeout=timeout, env=adb_env(lease))
+
+    def start_server(self, lease):
+        """Start the lease's adb server; (pid, started) once it listens. ServerError else."""
+        result = self.adb(lease, ['start-server'], timeout=ADB_SERVER_WAIT_SECONDS + 20)
+        if result.returncode:
+            raise ServerError(f'adb 服務開不起來：{(result.stderr or result.stdout).strip()[-300:]}')
+        deadline = time.monotonic() + ADB_SERVER_WAIT_SECONDS
+        while True:
+            state, pid = self.server(lease)
+            if state == 'ok':
+                return pid, self.started_at(pid)
+            if state != 'gone' or time.monotonic() >= deadline:
+                raise ServerError(f'adb 服務沒有出現在連線埠 {lease["adb_port"]}（{state}）')
+            time.sleep(0.2)
+
+    def devices(self, lease):
+        """Serials the lease's server lists; None when the list could not be read."""
+        result = self.adb(lease, ['devices'])
+        return None if result.returncode else device_serials(result.stdout)
+
+    def stop_server(self, lease):
+        """SIGTERM, then SIGKILL, this lease's own adb server processes; each signal goes to a
+        PID whose start time and mark were read right before it. Never `kill-server`, never
+        another program on the port. None once none is left, else the reason."""
+        notes = []
+        for signal_name in ('-TERM', '-KILL'):
+            mine = self.own_servers(lease)
+            if mine is None:
+                return '讀不到程式或連線埠清單，無法確認 adb 服務是否已關' + \
+                    (f'；{"；".join(notes)}' if notes else '')
+            if not mine:
+                return None
+            for pid, _ in mine:
+                result = self._run('VM_KILL', 'kill', [signal_name, str(pid)])
+                if result.returncode:
+                    notes.append(f'kill {signal_name} {pid} 失敗：'
+                                 f'{(result.stderr or result.stdout).strip()}')
+            deadline = time.monotonic() + 5
+            while (self.own_servers(lease) or []) and time.monotonic() < deadline:
+                time.sleep(0.2)
+        left = self.own_servers(lease)
+        if left == []:
+            return None
+        return f'adb 服務（pid {"、".join(str(p) for p, _ in left or []) or "?"}）結束不了' + \
+            (f'；{"；".join(notes)}' if notes else '')
+
+    def console_kill(self, port, avd):
+        """The AVD name the console on `port` gave; `kill` went in the same session only when
+        it is `avd`. ConsoleError when the console cannot be reached or refuses."""
+        try:
+            program = os.environ.get('VM_CONSOLE')
+            if not program:
+                refuse_real_host('VM_CONSOLE', '模擬器主控台')
+                return console_kill(port, avd)
+        except RealHostBlocked as exc:
+            raise ConsoleError(str(exc)) from exc
+        try:
+            result = subprocess.run(shlex.split(program) + [str(port), avd], capture_output=True,
+                                    text=True, timeout=CONSOLE_TIMEOUT_SECONDS * 3)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ConsoleError(f'連不上主控台 {port}：{exc}') from exc
+        if result.returncode:
+            raise ConsoleError(f'主控台 {port}：{(result.stderr or result.stdout).strip()}')
+        return (result.stdout.splitlines() or [''])[0].strip()
+
+    def start(self, info, port, extra, log_path, env_extra=None):
         """Start the AVD without a window on `port`; None once its process runs, else the reason."""
         sdk = Path(info['sdk'])
         args = ['-avd', info['avd'], '-port', str(port), *ANDROID_BOOT_ARGS, *extra]
-        env = {**os.environ, 'ANDROID_HOME': str(sdk), 'ANDROID_SDK_ROOT': str(sdk),
-               'ANDROID_AVD_HOME': info['avd_home']}
+        env = {**(env_extra or os.environ), 'ANDROID_HOME': str(sdk),
+               'ANDROID_SDK_ROOT': str(sdk), 'ANDROID_AVD_HOME': info['avd_home']}
         log_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             program = command('VM_EMULATOR', shlex.quote(str(sdk / 'emulator/emulator')))
@@ -1310,28 +1594,40 @@ class Android:
             time.sleep(0.5)
 
     def stop(self, avd):
-        """Graceful stop (`adb emu kill`, then SIGTERM), SIGKILL as the last step. None once no
-        process of this AVD is left, else the reason. The adb port is read from this AVD's own
-        process right before the kill, never from a lease, so a stale port cannot reach
-        another emulator."""
+        """Stop this AVD's emulator without any adb server. The processes to stop are the
+        ones with this AVD name on their command line, each pinned by PID plus start time at
+        the first read; a later process of the same AVD is not one of them. When their command
+        line has a console port, one console session asks the AVD name and sends `kill` only
+        when it matches; otherwise (no port, another emulator now on that port, console
+        unreachable) the pinned processes get SIGTERM, then SIGKILL, each after a fresh read
+        confirms PID, start time and AVD. None once none of them is left."""
         wait = float(os.environ.get('VM_ANDROID_STOP_WAIT') or STOP_GRACE_SECONDS)
         notes = []
         procs = self.processes()
-        ports = {p['port'] for p in procs or () if p['avd'] == avd and p['port']}
-        port = ports.pop() if len(ports) == 1 else None
-        if port:
-            result = self._run('VM_ADB', 'adb', ['-s', f'emulator-{port}', 'emu', 'kill'])
-            if result.returncode:
-                notes.append(f'adb emu kill 失敗：{(result.stderr or result.stdout).strip()}')
-            elif self._gone(avd, wait):
-                return None
+        if procs is None:
+            return '讀不到程式清單（ps 失敗），無法確認模擬器是否已關'
+        pinned = {(p['pid'], p['started']) for p in procs if p['avd'] == avd}
+        if not pinned:
+            return None
+        ports = {p['port'] for p in procs if p['avd'] == avd and p['port']}
+        if len(ports) == 1:
+            port = ports.pop()
+            try:
+                name = self.console_kill(port, avd)
+                if name == avd:
+                    if self._gone(pinned, wait):
+                        return None
+                else:
+                    notes.append(f'主控台 {port} 回報的模擬器是「{name}」，不是 {avd}，沒有送 kill')
+            except ConsoleError as exc:
+                notes.append(str(exc))
         for signal_name, seconds in (('-TERM', min(wait, ANDROID_TERM_WAIT_SECONDS)),
                                      ('-KILL', min(wait, 5))):
-            procs = self.processes()
+            procs = self.processes()  # confirm right before signalling
             if procs is None:
                 return '讀不到程式清單（ps 失敗），無法確認模擬器是否已關' + \
                     (f'；{"；".join(notes)}' if notes else '')
-            mine = [p for p in procs if p['avd'] == avd]
+            mine = [p for p in procs if p['avd'] == avd and (p['pid'], p['started']) in pinned]
             if not mine:
                 return None
             for proc in mine:
@@ -1339,16 +1635,19 @@ class Android:
                 if result.returncode:
                     notes.append(f'kill {signal_name} {proc["pid"]} 失敗：'
                                  f'{(result.stderr or result.stdout).strip()}')
-            if self._gone(avd, seconds):
+            if self._gone(pinned, seconds):
                 return None
-        left = [str(p['pid']) for p in self.processes() or [] if p['avd'] == avd]
+        left = [str(p['pid']) for p in self.processes() or []
+                if (p['pid'], p['started']) in pinned]
         return f'模擬器 {avd} 的程式（pid {"、".join(left) or "?"}）結束不了' + \
             (f'；{"；".join(notes)}' if notes else '')
 
-    def _gone(self, avd, seconds):
+    def _gone(self, pinned, seconds):
+        """True once none of the pinned (PID, start time) processes runs."""
         deadline = time.monotonic() + seconds
         while True:
-            if self.running(avd) is False:
+            procs = self.processes()
+            if procs is not None and not any((p['pid'], p['started']) in pinned for p in procs):
                 return True
             if time.monotonic() >= deadline:
                 return False
@@ -1379,7 +1678,8 @@ class DockerUnit:
 
 
 class AndroidUnit:
-    """One AVD's emulator; `lease` is None for an emulator running without a lease."""
+    """One AVD's emulator and its lease's adb server; `lease` is None for an emulator running
+    without a lease."""
     kind = ANDROID
 
     def __init__(self, avd, lease, android):
@@ -1387,10 +1687,20 @@ class AndroidUnit:
         self.memory_gb = float((lease or {}).get('memory_gb') or ANDROID_DEFAULT_GB)
 
     def running(self):
-        return self.android.running(self.avd)
+        """True while the emulator or the lease's own adb server runs; None when unreadable."""
+        emulator = self.android.running(self.avd)
+        if emulator is not False or not per_lease_server(self.lease):
+            return emulator
+        servers = self.android.own_servers(self.lease)
+        return None if servers is None else bool(servers)
 
     def stop(self):
-        return self.android.stop(self.avd)
+        """The emulator first (console, then signals), then the lease's own adb server; no
+        step needs an adb server, so a dead server never blocks it."""
+        error = self.android.stop(self.avd)
+        if error is None and per_lease_server(self.lease):
+            error = self.android.stop_server(self.lease)
+        return error
 
 
 # ---------------------------------------------------------------- shared rules
@@ -1503,6 +1813,45 @@ def emulator_args_or_refuse(text):
         raise Refused(f'--emulator-args 不能含 {"、".join(bad)}：模擬器名稱、連線埠與無視窗由 vm '
                       '指定。拿掉這些再試。')
     return words
+
+
+ADB_REFUSED_COMMANDS = {
+    'connect': '會連線到網路上的裝置', 'pair': '會配對網路上的裝置',
+    'disconnect': '會改動服務的網路連線', 'tcpip': '會讓裝置改聽網路連線',
+    'mdns': '會在網路上找裝置', 'kill-server': 'vm 自己管理這筆借用的 adb 服務',
+    'start-server': 'vm 自己管理這筆借用的 adb 服務', 'server': 'vm 自己管理這筆借用的 adb 服務',
+    'nodaemon': 'vm 自己管理這筆借用的 adb 服務', 'fork-server': 'vm 自己管理這筆借用的 adb 服務'}
+ADB_REFUSED_OPTIONS = {
+    '-d': '會指向 USB 裝置（手機）', '-e': 'vm 已經指定你的模擬器',
+    '-s': 'vm 已經指定你的模擬器名稱', '-P': 'vm 已經指定你的 adb 服務埠',
+    '-H': '會改連別台主機的 adb 服務', '-L': '會改連別的 adb 服務',
+    '-a': '會讓服務聽在所有網路介面', '--one-device': '會改變服務找裝置的方式'}
+ADB_ATTACHED_OPTIONS = ('-s', '-P', '-H', '-L', '-t')  # also written with the value attached
+ADB_VALUE_OPTIONS = ('-t',)  # allowed options whose value is the next word
+
+
+def adb_args_or_refuse(args):
+    """Check the adb arguments of `vm adb`: global options before the adb command and the
+    command itself; vm adds its own -P and -s."""
+    usage = '用法：vm adb android --avd <名稱> -- <adb 參數>，例如 -- install app.apk。'
+    if not args:
+        raise Refused('沒有 adb 參數。' + usage)
+    i = 0
+    while i < len(args) and args[i].startswith('-') and args[i] != '-':
+        word = args[i]
+        bad = next((opt for opt in ADB_REFUSED_OPTIONS if word == opt or word.startswith(opt + '=')
+                    or (opt in ADB_ATTACHED_OPTIONS and word.startswith(opt))), None)
+        if bad:
+            raise Refused(f'vm adb 不接受 {bad}：{ADB_REFUSED_OPTIONS[bad]}。vm 會自動帶上你的服務埠'
+                          f'與模擬器名稱，拿掉它再試。{usage}')
+        i += 2 if word in ADB_VALUE_OPTIONS else 1
+    if i >= len(args):
+        raise Refused('缺少 adb 指令。' + usage)
+    word = args[i]
+    if word in ADB_REFUSED_COMMANDS:
+        raise Refused(f'vm adb 不接受 {word}：{ADB_REFUSED_COMMANDS[word]}。要操作手機請使用者'
+                      '同意後以 adb -s <手機序號> 直接下；模擬器的服務由 vm 管，不用自己開關。')
+    return args
 
 
 def new_lease(who, purpose, current, hours, powered_on_at):
@@ -1654,15 +2003,212 @@ class Vm:
         return self.store.root / ANDROID / f'{avd}.log'
 
     def free_port(self, leases, procs, name, prefer=None):
-        """An emulator console port no other lease, running emulator or adb device uses."""
+        """An emulator console port that no other lease or running emulator uses and whose
+        console and adb ports no program listens on. Never asks an adb server."""
         taken = {lease.get('port') for key, lease in leases.items()
                  if key != name and is_android(key)}
-        taken |= {p['port'] for p in procs if p['port']} | self.android.adb_ports()
-        for port in ([prefer] if prefer else []) + list(ANDROID_PORTS):
-            if port not in taken:
+        taken |= {p['port'] for p in procs if p['port']}
+        busy = set(self.android.listeners() or ())
+        for port in ([prefer] if prefer in ANDROID_PORTS else []) + list(ANDROID_PORTS):
+            if port not in taken and port not in busy and port + 1 not in busy:
                 return port
         raise Refused(f'沒有空的模擬器連線埠（{ANDROID_PORTS[0]}–{ANDROID_PORTS[-1]} 都在用）。'
                       '等別的模擬器歸還後再試。')
+
+    def free_adb_port(self, leases, name, prefer=None):
+        """A port for the lease's own adb server: `prefer` while nothing but that lease's own
+        server listens there, else one no other lease records and nothing listens on."""
+        lease = leases[name]
+        taken = {other.get('adb_port') for key, other in leases.items()
+                 if key != name and is_android(key)}
+        if prefer and prefer not in taken and \
+                self.android.server({**lease, 'adb_port': prefer})[0] in ('ok', 'gone'):
+            return prefer
+        busy = set(self.android.listeners() or ())
+        for port in ADB_SERVER_PORTS:
+            if port not in taken and port not in busy:
+                return port
+        raise Refused(f'沒有空的 adb 服務埠（{ADB_SERVER_PORTS[0]}–{ADB_SERVER_PORTS[-1]} 都在用）。'
+                      '等別的模擬器歸還後再試。')
+
+    def notify(self, lease, text):
+        """Tell the borrower and its orchestrator over HCOM (never the user)."""
+        if lease.get('human'):
+            return
+        self.hcom.send(lease['borrower'], text)
+        boss = self.hcom.orchestrator(lease['borrower'])
+        if boss:
+            self.hcom.send(boss, f'{text}（借用者 {lease["borrower"]}）')
+
+    def record_server(self, key, leases, pid, started):
+        leases[key]['adb_pid'], leases[key]['adb_started_at'] = pid, started
+        self.store.save_leases(leases)
+
+    def check_devices(self, key, leases, by, restart=True):
+        """Read the lease's server's device list: ('ok', own emulator listed), ('extra',
+        serials) when another device is still there after rereads within a second, or
+        ('unreadable', why). An unreadable list follows the server check first: a vanished
+        server is started again, isolated (`restart`), and the list read once more."""
+        lease = leases[key]
+        own = lease['serial']
+        serials = self.android.devices(lease)
+        if serials is None and restart and self.android.server(lease)[0] == 'gone':
+            try:
+                self.record_server(key, leases, *self.android.start_server(lease))
+                self.store.log('adb-restart', key, lease['borrower'],
+                               f'讀不到裝置清單且 adb 服務不見了，已在埠 {lease["adb_port"]} '
+                               '以隔離環境重開', by)
+            except ServerError:
+                pass
+            serials = self.android.devices(lease)
+        if serials is None:
+            return 'unreadable', f'讀不到 adb 服務（埠 {lease["adb_port"]}）的裝置清單'
+        if not serials - {own}:
+            return 'ok', own in serials
+        for delay in DEVICE_REREAD_SECONDS:
+            time.sleep(delay)
+            again = self.android.devices(lease)
+            if again is not None and not again - {own}:
+                return 'ok', own in again
+        return 'extra', sorted(serials - {own})
+
+    def device_problem(self, key, lease, verdict, detail, by, ending=False):
+        """Log and notify a failed device check; the reason text. `ending`: found right
+        before a return, which goes on anyway."""
+        port = lease['adb_port']
+        if verdict == 'extra':
+            text = (f'{key} 的專用 adb 服務（埠 {port}）裡多出不明裝置 {"、".join(detail)}，'
+                    '1 秒內重讀仍在；' + ('歸還照常進行（模擬器與服務接著關掉，結果看 vm 回覆或 vm list），'
+                                       '請查明這個裝置從哪來'
+                                       if ending else
+                                       '這筆借用的模擬器與服務已停下，借用保留。查明前不要再開機，'
+                                       f'確認沒問題後可用 vm start {command_name(key)} 重開'))
+            self.store.log('adb-extra-device', key, lease['borrower'], text, by)
+        else:
+            text = (f'{key}：{detail}，這筆借用的 adb 操作已停下；歸還與收尾不受影響')
+            self.store.log('adb-unreadable', key, lease['borrower'], text, by)
+        self.notify(lease, f'vm：{text}。')
+        return text
+
+    def port_taken(self, key, lease, pids, by):
+        """Log and notify (at most every 10 minutes) another program on the lease's server
+        port, which vm leaves alone; the reason text."""
+        text = (f'{key} 的 adb 服務埠 {lease["adb_port"]} 被別的程式占用（pid '
+                f'{"、".join(str(p or "?") for p in pids)}），vm 不送指令也不動它，'
+                '這筆借用的 adb 操作已停下')
+        last = lease.get('adb_notified_at')
+        if not last or now() - parse(last) >= ADB_NOTIFY_EVERY:
+            self.store.log('adb-port-taken', key, lease['borrower'], text, by)
+            self.notify(lease, f'vm：{text}。')
+            lease['adb_notified_at'] = iso(now())
+        return text
+
+    def wait_registration(self, key, leases, by):
+        """None once the lease's emulator is listed alone on its server; else the reason
+        (an extra device, an unreadable list, or no own emulator after the wait), notified."""
+        lease = leases[key]
+        wait = float(os.environ.get('VM_ANDROID_REGISTER_WAIT') or ANDROID_REGISTER_WAIT_SECONDS)
+        deadline = time.monotonic() + wait
+        while True:
+            verdict, detail = self.check_devices(key, leases, by)
+            if verdict != 'ok':
+                return self.device_problem(key, lease, verdict, detail, by)
+            if detail:
+                return None
+            if time.monotonic() >= deadline:
+                text = (f'{key}：等了 {wait:g} 秒，專用 adb 服務（埠 {lease["adb_port"]}）裡仍沒有'
+                        f'自己的模擬器 {lease["serial"]}，照開機失敗處理，模擬器與服務已停下、借用保留')
+                self.store.log('adb-no-device', key, lease['borrower'], text, by)
+                self.notify(lease, f'vm：{text}。')
+                return text
+            time.sleep(1)
+
+    def boot_android(self, key, leases, info, port, extra, by):
+        """Boot the lease's emulator under the lease's own adb server: record the lease as
+        starting, start the server isolated, check its device list, start the emulator with
+        the same isolation and wait until it is listed alone. None on success; on failure the
+        server and emulator of this lease are cleaned up, the lease is kept switched off for
+        a retry, and the reason is returned."""
+        lease = leases[key]
+        lease.update(port=port, serial=f'emulator-{port}', emulator_args=extra,
+                     powered_on_at=iso(now()), starting=True)
+        self.store.save_leases(leases)
+        error = self._boot_steps(key, leases, info, port, extra, by)
+        if error is None:
+            lease.pop('starting', None)
+            self.store.save_leases(leases)
+            return None
+        self.fail_boot(key, leases, error, by)
+        return error
+
+    def _boot_steps(self, key, leases, info, port, extra, by):
+        lease = leases[key]
+        state, detail = self.android.server(lease)
+        if state == 'unknown':
+            return detail
+        if state == 'foreign':
+            return self.port_taken(key, lease, detail, by)
+        try:
+            started = (detail, self.android.started_at(detail)) if state == 'ok' else \
+                self.android.start_server(lease)
+        except ServerError as exc:
+            return str(exc)
+        self.record_server(key, leases, *started)
+        verdict, found = self.check_devices(key, leases, by)
+        if verdict != 'ok':
+            return self.device_problem(key, lease, verdict, found, by)
+        error = self.android.start(info, port, extra, self.log_path(avd_of(key)),
+                                   adb_env(lease))
+        if error:
+            return error
+        return self.wait_registration(key, leases, by)
+
+    def fail_boot(self, key, leases, error, by):
+        """Clean up a failed or interrupted boot: stop this lease's emulator (found by its AVD
+        name) and own adb server, and keep the lease switched off so it can be retried. A
+        cleanup that fails follows the stop-failed flow."""
+        lease = leases[key]
+        cleanup = AndroidUnit(avd_of(key), lease, self.android).stop()
+        lease.pop('starting', None)
+        lease['powered_on_at'] = None
+        if cleanup:
+            lease['stop_failed'] = {'reason': '開機失敗後收拾', 'release': False,
+                                    'error': cleanup}
+        self.store.save_leases(leases)
+        self.store.log('boot-failed', key, lease['borrower'],
+                       error + (f'；收拾失敗：{cleanup}' if cleanup else ''), by)
+
+    def clear_unleased(self, key, procs, by):
+        """An emulator of this AVD runs without a lease. One kept at the first watcher round is
+        refused untouched; any other is stopped (console or signals, never adb) so the borrow
+        can boot it again under its own adb server. The fresh process list."""
+        avd = avd_of(key)
+        baseline = self.store.state().get('android_baseline')
+        if baseline is None:  # the watcher has not taken its rollout baseline yet
+            baseline = [p['pid'] for p in procs]
+        if preexisting(procs, avd, baseline):
+            raise Refused(f'{key} 是首次巡查時保留的模擬器（vm 管理模擬器之前就在執行），'
+                          '保留中不能借用，原本開它的 Agent 也不能接手；vm 不會動它。'
+                          '要用請請使用者放行，或等它結束後再借。')
+        error = self.android.stop(avd)
+        if error:
+            self.store.log('stop-failed', key, None, f'借用前關掉沒有借用的模擬器：{error}', by)
+            raise Refused(f'{key} 沒有借用卻在執行；vm 要先關掉它再以專用 adb 服務重開，'
+                          f'但關不掉：{error}')
+        self.store.log('stop', key, None, '借用前先關掉沒有借用的模擬器', by)
+        self.forget_unleased(key)
+        return self.processes_or_refuse()
+
+    def last_device_check(self, key, leases, by):
+        """Before a return: read the device list once (rereads included) when the server is
+        up; an extra device is logged and notified but never holds the return back."""
+        lease = leases[key]
+        if not per_lease_server(lease) or not self.android.running(avd_of(key)) \
+                or self.android.server(lease)[0] != 'ok':
+            return
+        verdict, detail = self.check_devices(key, leases, by, restart=False)
+        if verdict == 'extra':
+            self.device_problem(key, lease, verdict, detail, by, ending=True)
 
     def processes_or_refuse(self):
         procs = self.android.processes()
@@ -1738,7 +2284,10 @@ class Vm:
         if key and is_android(key):
             lease = self.store.leases().get(key)
             if lease and lease.get('serial'):
-                lines.append(f"連線：adb -s {lease['serial']} …；模擬器資料夾 "
+                how = (f"操作：vm adb {command_name(key)} -- <adb 參數>（例如 -- install app.apk，"
+                       "只有借用者能用）" if per_lease_server(lease) else
+                       '這筆是舊借用，沒有專用 adb 服務：vm return 後重借才能用 vm adb')
+                lines.append(f"{how}；模擬器名稱 {lease['serial']}；模擬器資料夾 "
                              f"{lease['avd_home']}；SDK {lease['sdk']}；開機紀錄 "
                              f"{self.log_path(avd_of(key))}")
         elif key:
@@ -1762,17 +2311,18 @@ class Vm:
 
     @staticmethod
     def row_line(r):
-        adb = f"｜adb {r['serial']}" if r['serial'] else ''
+        adb = f"｜模擬器名稱 {r['serial']}" if r['serial'] else ''
         if r['borrower']:
             return (f"{r['machine']}：{r['status']}｜借用者 {r['borrower']}｜"
                     f"用途 {r['purpose']}｜到期 {r['expires']}（{r['remaining']}）{adb}")
-        take = f"是你開的就用 vm borrow android \"<用途>\" --avd {avd_of(r['machine'])} 接手"
         if r['preexisting']:
-            return (f"{r['machine']}：{r['status']}｜沒有人借用（vm 管理模擬器之前就在執行，"
-                    f"看守不會因此關機；{take}）")
+            return (f"{r['machine']}：{r['status']}｜沒有人借用（首次巡查保留中：vm 管理模擬器之前就在"
+                    "執行，看守不會因此關機；保留中不能借用，原本開它的 Agent 也不能接手，要用請請使用者"
+                    "放行或等它結束）")
         if r['unleased']:
-            return (f"{r['machine']}：{r['status']}｜沒有人借用（看守程式 "
-                    f"{GRACE_MINUTES} 分鐘後會關機；{take}）")
+            return (f"{r['machine']}：{r['status']}｜沒有人借用（看守程式 {GRACE_MINUTES} 分鐘後會"
+                    f"關機；vm borrow android \"<用途>\" --avd {avd_of(r['machine'])} 會先關掉它，"
+                    "再以專用 adb 服務重開）")
         return f"{r['machine']}：{r['status']}｜沒有人借用"
 
     def borrow(self, name, purpose, hours, human, avd=None, emulator_args=None):
@@ -1818,38 +2368,97 @@ class Vm:
 
     def borrow_android(self, key, purpose, hours, who, extra):
         avd = avd_of(key)
+        what = command_name(key)
         with self.store.locked():
             machines, leases, current = self.store.machines(), self.store.leases(), now()
             free_or_refuse(leases, key, who)
             info = self.android.find(avd)
             procs = self.processes_or_refuse()
-            mine = [p for p in procs if p['avd'] == avd]
-            if mine:  # running without a lease (started before vm managed emulators): adopt it
-                port = next((p['port'] for p in mine if p['port']), None)
-                leases[key] = {**new_lease(who, purpose, current, hours, None),
-                               **android_fields(info, port, extra)}
-                self.store.save_leases(leases)
-                self.forget_unleased(key)
-                self.store.log('adopt', key, who, purpose, who)
-                serial = f'adb 連線名稱 emulator-{port}' if port else 'adb 連線名稱不明'
-                return (f'{key} 原本就在執行（沒有借用），已登記為你借用，到期 '
-                        f'{taipei(parse(leases[key]["expires_at"]))}，{serial}。'
-                        f'用完請 vm return android --avd {avd}。')
+            if any(p['avd'] == avd for p in procs):
+                procs = self.clear_unleased(key, procs, who)
             units = self.units(machines, leases, procs)
             admit(self.store, units, leases, key, info['memory_gb'], current)
             port = self.free_port(leases, procs, key)
-            error = self.android.start(info, port, extra, self.log_path(avd))
-            if error:
-                self.store.log('borrow-failed', key, who, f'開機失敗：{error}', who)
-                raise Refused(f'{key} 開機失敗，借用沒有成立：{error}')
-            leases[key] = {**new_lease(who, purpose, current, hours, iso(current)),
-                           **android_fields(info, port, extra)}
-            self.store.save_leases(leases)
+            leases[key] = {**new_lease(who, purpose, current, hours, None),
+                           **android_fields(info, port, extra),
+                           'lease_id': secrets.token_hex(8), 'adb_port': None,
+                           'adb_pid': None, 'adb_started_at': None}
+            leases[key]['adb_port'] = self.free_adb_port(leases, key)
             self.store.log('borrow', key, who, purpose, who)
-        return (f'已借用 {key}，adb 連線名稱 emulator-{port}，到期 '
-                f'{taipei(parse(leases[key]["expires_at"]))}。開機要一兩分鐘，'
-                f'用 adb -s emulator-{port} wait-for-device 等它。'
-                f'用完請 vm return android --avd {avd}。')
+            error = self.boot_android(key, leases, info, port, extra, who)
+            expires = taipei(parse(leases[key]['expires_at']))
+        if error:
+            raise Refused(f'{key} 開機失敗，借用保留（到期 {expires}）：{error}。'
+                          f'可以再試 vm start {what}，不用了請 vm return {what}。')
+        return (f'已借用 {key}，模擬器名稱 emulator-{port}，到期 {expires}。'
+                f'一律用 vm adb {what} -- <adb 參數> 操作，例如 vm adb {what} -- install app.apk；'
+                f'開機要一兩分鐘，可用 vm adb {what} -- wait-for-device 等它。不要直接下 adb，'
+                f'也不要自己設定 adb 相關的環境變數。用完請 vm return {what}。')
+
+    def adb(self, name, args, human, avd=None):
+        """Run adb for the caller's own emulator through the lease's own server: vm adds
+        `-P <server port> -s <serial>` and the isolation environment. The exit code of adb."""
+        who = caller(human)
+        key = target(name, avd)
+        if not is_android(key):
+            raise Refused('vm adb 只用在 Android 模擬器：vm adb android --avd <名稱> -- <adb 參數>。')
+        adb_args_or_refuse(args)
+        what = command_name(key)
+        with self.store.locked():
+            leases = self.store.leases()
+            lease = own_lease(leases, key, who)
+            if not per_lease_server(lease):
+                raise Refused(f'{key} 是舊借用，沒有專用 adb 服務。vm return {what} 後重借，'
+                              '再用 vm adb。')
+            if lease.get('starting'):
+                raise Refused(f'{key} 上一次開機沒有完成。先 vm start {what}。')
+            if lease.get('stop_failed'):
+                raise Refused(f'{key} 正在處理關機失敗，看守會重試；用 vm list {what} 看結果。')
+            procs = self.processes_or_refuse()
+            ports = {p['port'] for p in procs if p['avd'] == avd_of(key)}
+            if not ports:
+                raise Refused(f'{key} 沒在執行。先 vm start {what}。')
+            if ports != {lease['port']}:
+                raise Refused(f'{key} 的模擬器不在借用紀錄的連線埠 {lease["port"]} 上，vm 不送指令。'
+                              f'vm return {what} 後重借。')
+            error = self.adb_ready(key, leases, who)
+            if error:
+                raise Refused(error)
+            argv = ['-P', str(lease['adb_port']), '-s', lease['serial'], *args]
+            env = adb_env(lease)
+        try:
+            return subprocess.run(command('VM_ADB', 'adb') + argv, env=env).returncode
+        except OSError as exc:
+            raise Refused(f'無法執行 adb：{exc}') from exc
+
+    def adb_ready(self, key, leases, by):
+        """Check the lease's server right before adb goes through it. Its own server: record
+        PID and start time. Gone: start it again, isolated, and wait for the emulator to show
+        up. Another program on the port: touch nothing and notify. None when adb may go."""
+        lease = leases[key]
+        what = command_name(key)
+        state, detail = self.android.server(lease)
+        if state == 'ok':
+            if detail != lease.get('adb_pid'):
+                self.record_server(key, leases, detail, self.android.started_at(detail))
+            return None
+        if state == 'unknown':
+            return f'{detail}，無法確認 adb 服務是不是這筆借用的，這次不送 adb 指令。稍後再試。'
+        if state == 'foreign':
+            text = self.port_taken(key, lease, detail, by)
+            self.store.save_leases(leases)
+            return f'{text}。等占用的程式結束後再試，或 vm return {what} 後重借。'
+        try:
+            self.record_server(key, leases, *self.android.start_server(lease))
+        except ServerError as exc:
+            return f'{key} 的 adb 服務不見了，重開失敗：{exc}'
+        self.store.log('adb-restart', key, lease['borrower'],
+                       f'adb 服務不見了，已在埠 {lease["adb_port"]} 以隔離環境重開', by)
+        error = self.wait_registration(key, leases, by)
+        if error:
+            self.fail_boot(key, leases, error, by)
+            return f'{error}。可以 vm start {what} 重開。'
+        return None
 
     def forget_unleased(self, key):
         state = self.store.state()
@@ -1895,6 +2504,8 @@ class Vm:
                 raise Refused('讀不到主機的程式清單（ps 失敗），無法確認模擬器狀態，借用保留。'
                               f'稍後再 vm return {command_name(key)}。')
             if running:
+                if unit.kind == ANDROID:
+                    self.last_device_check(key, leases, who)
                 if not stop_machine(self.store, unit, key, lease, self.hcom, '歸還', True, who):
                     raise Refused(f'{key} 關機失敗，借用保留，看守程式會每輪重試；'
                                   f'用 vm list {command_name(key)} 看結果。')
@@ -1918,24 +2529,31 @@ class Vm:
             unit = self.unit(key, lease, machines)
             if is_android(key):
                 procs = self.processes_or_refuse()
+                if lease.get('starting'):  # a boot that never finished: clean it up first
+                    self.fail_boot(key, leases, '上一次開機中途被中斷', who)
+                    procs = self.processes_or_refuse()
                 ports = {p['port'] for p in procs if p['avd'] == unit.avd}
                 if ports:
                     port = ports.pop() if len(ports) == 1 else None
                     if port and port != lease.get('port'):  # restarted elsewhere: follow it
                         lease.update(port=port, serial=f'emulator-{port}')
                         self.store.save_leases(leases)
-                    return f'{key} 已經在執行。'
+                    return f'{key} 已經在執行。' + ('' if per_lease_server(lease) else
+                                                 '這筆是舊借用，沒有專用 adb 服務：vm return 後重借'
+                                                 '才能用 vm adb。')
                 admit(self.store, self.units(machines, leases, procs), leases, key,
                       unit.memory_gb, current)
                 port = self.free_port(leases, procs, key, prefer=lease.get('port'))
                 if extra is None:
                     extra = lease.get('emulator_args') or []
-                error = self.android.start(lease, port, extra, self.log_path(unit.avd))
+                if not per_lease_server(lease):  # an old lease boots under its own server from now on
+                    lease.update(lease_id=secrets.token_hex(8), adb_port=None, adb_pid=None,
+                                 adb_started_at=None)
+                lease['adb_port'] = self.free_adb_port(leases, key, prefer=lease.get('adb_port'))
+                error = self.boot_android(key, leases, lease, port, extra, who)
                 if error:
-                    self.store.log('start-failed', key, who, error, who)
                     raise Refused(f'{key} 開機失敗，借用保留，可以再試 vm start '
                                   f'{command_name(key)}：{error}')
-                lease.update(port=port, serial=f'emulator-{port}', emulator_args=extra)
             else:
                 machine = machines[key]
                 running = self.docker.running(machine['container'])
@@ -1956,7 +2574,8 @@ class Vm:
             self.store.save_leases(leases)
             self.store.log('start', key, who, '借用者開機', who)
             warnings = [] if is_android(key) else self.config_warnings(machines, key)
-        serial = f'（adb 連線名稱 {lease["serial"]}）' if is_android(key) else ''
+        serial = (f'（模擬器名稱 {lease["serial"]}；用 vm adb {command_name(key)} -- <adb 參數> '
+                  '操作）') if is_android(key) else ''
         return '\n'.join([f'{key} 開機中{serial}。', *warnings])
 
     def add(self, name, container, memory_gb, ports, ssh_host, purpose, hours, human,
@@ -2104,6 +2723,13 @@ class Vm:
                         stop_machine(self.store, unit, name, None, self.hcom,
                                      '沒有借用卻在執行', False, 'watch')
                     continue
+                if lease.get('starting') and unit.kind == ANDROID:
+                    # The lock is ours, so the vm run that was booting it has ended mid-boot.
+                    leases = self.store.leases()
+                    self.fail_boot(name, leases, '開機中途被中斷', 'watch')
+                    self.notify(lease, f'vm：{name} 開機中途被中斷，模擬器與它的 adb 服務已收拾，'
+                                f'借用保留；要用請 vm start {command_name(name)}。')
+                    continue
                 failed = lease.get('stop_failed')
                 if failed and name in stopped_now:
                     continue  # the low-memory stop already tried this round
@@ -2137,6 +2763,7 @@ class Vm:
                                        'watch')
             if procs is None:
                 return  # the process list failed: keep what was known
+            self._orphan_servers()
             state = self.store.state()
             alive = {p['pid'] for p in procs}
             changed = {'android_unleased': unleased,
@@ -2144,6 +2771,25 @@ class Vm:
             if any(state.get(k) != v for k, v in changed.items()):
                 state.update(changed)
                 self.store.save_state(state)
+
+    def _orphan_servers(self):
+        """End adb servers vm made for a lease that no longer exists: one listening on a lease
+        server port, run by this user and marked with a VM_ADB_LEASE no current lease has
+        (e.g. an adb client restarted it after the lease ended). Unmarked programs are never
+        touched."""
+        found = self.android.listeners()
+        if found is None:
+            return
+        current = {lease.get('lease_id') for lease in self.store.leases().values()}
+        for port in ADB_SERVER_PORTS:
+            for pid in set(found.get(port, [])):
+                mark = process_mark(pid) if pid else None
+                if not mark or mark[0] != os.getuid() or not mark[1] or mark[1] in current:
+                    continue
+                error = self.android.stop_server({'lease_id': mark[1], 'adb_port': port})
+                self.store.log('orphan-server', None, None,
+                               f'結束沒有借用的 adb 服務（埠 {port}，借用編號 {mark[1]}）'
+                               + (f'失敗：{error}' if error else ''), 'watch')
 
     def _baseline(self, procs, leases):
         """PIDs of emulators that were running without a lease when the watcher first
@@ -2292,6 +2938,10 @@ def parser():
     p.add_argument('machine')
     p.add_argument('--human', action='store_true')
     android(p, True)
+    p = sub.add_parser('adb', help='對自己借的模擬器下 adb 指令：vm adb android --avd <名稱> -- <adb 參數>')
+    p.add_argument('machine')
+    p.add_argument('--human', action='store_true')
+    android(p)
     p = sub.add_parser('add', help='登記新機器（登記者成為借用者，不開機）')
     p.add_argument('machine')
     p.add_argument('--container', required=True)
@@ -2316,14 +2966,32 @@ def parser():
     return top
 
 
+def adb_action(argv):
+    """True when the command word (after the global --root option) is `adb` and a `--`
+    follows it."""
+    if '--' not in argv:
+        return False
+    words, i = argv[:argv.index('--')], 0
+    while i < len(words) and words[i].startswith('-'):
+        i += 2 if words[i] == '--root' else 1
+    return i < len(words) and words[i] == 'adb'
+
+
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    rest = []
+    if adb_action(argv):  # `vm adb ... -- <adb arguments>`: the rest goes to adb as is
+        cut = argv.index('--')
+        argv, rest = argv[:cut], argv[cut + 1:]
     args = parser().parse_args(argv)
     vm = Vm(data_root(args.root))
     try:
         moved = migrate(vm.store)
         if moved:
             print(f'vm：{moved}', file=sys.stderr)
-        if args.action in ('list', 'status'):
+        if args.action == 'adb':
+            return vm.adb(args.machine, rest, args.human, args.avd)
+        elif args.action in ('list', 'status'):
             print(vm.list(args.machine, args.avd))
         elif args.action == 'borrow':
             print(vm.borrow(args.machine, args.purpose, args.hours, args.human, args.avd,

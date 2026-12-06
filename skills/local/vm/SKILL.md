@@ -1,6 +1,6 @@
 ---
 name: vm
-description: Use before using, starting, stopping or creating a full-OS virtual machine on this host (the Windows or macOS Docker containers, or a new one), before starting an Android emulator (AVD) on this host, when a vm command or host-guard refused you, or when you receive a vm reminder or reclaim notice. Covers borrowing, extending, returning, adding a new machine, borrowing Android emulators and their adb names, connecting over ssh, web screen or remote desktop, and the watcher service.
+description: Use before using, starting, stopping or creating a full-OS virtual machine on this host (the Windows or macOS Docker containers, or a new one), before starting or running adb against an Android emulator (AVD) on this host, when a vm command or host-guard refused you, or when you receive a vm reminder, reclaim or adb-check notice. Covers borrowing, extending, returning, adding a new machine, borrowing Android emulators and operating them through vm adb, connecting over ssh, web screen or remote desktop, and the watcher service.
 ---
 
 # 主機虛擬機借用（vm）
@@ -28,6 +28,7 @@ uv run --script <skill>/scripts/vm.py
 | `vm extend <機器> [--hours N]` | 從目前到期時間往後延 N 小時（預設 3）；新到期最多現在起 8 小時 |
 | `vm return <機器>` | 正常關機（給 2 分鐘）並清除借用 |
 | `vm start <機器>` | 替自己借到但沒在執行的機器開機（登記後第一次開機、安裝中重開機、低記憶體關機後再開） |
+| `vm adb android --avd <名稱> -- <adb 參數>` | 對自己借的 Android 模擬器下 adb 指令（見「Android 模擬器」） |
 | `vm add <機器> ...` | 登記新機器，登記者成為借用者，不開機，產生 `create.sh` 並加入清理保留清單（見「新增機器」） |
 
 看守程式（`vm watch`，以 systemd 使用者服務常駐）每 30 秒處理一次：
@@ -93,17 +94,40 @@ uv run --script <skill>/scripts/vm.py
 ```bash
 vm list android                                   # 全部模擬器與狀態
 vm borrow android "測試登入" --avd pixel [--hours N] [--emulator-args "-cores 2"]
+vm adb android --avd pixel -- install app.apk     # 對自己的模擬器下 adb 指令
+vm adb android --avd pixel -- shell getprop sys.boot_completed
 vm extend android --avd pixel                     # extend、return、start、status 都同樣寫法
 vm return android --avd pixel
 ```
 
-- `vm borrow` 以無視窗方式開機（`-no-window -no-audio -no-boot-anim -gpu swiftshader_indirect`，再加上 `--emulator-args`），連線埠由 vm 從 5554 起挑沒人用的偶數埠，印出 adb 連線名稱，例如 `emulator-5554`。開機要一兩分鐘，用 `adb -s emulator-5554 wait-for-device` 等它；之後 adb 安裝與操作照常。開機輸出在 `~/vm/android/<名稱>.log`。
+**可以自己做的事**：經 vm 借到的模擬器，自己開機、安裝、試跑腳本、正式測試、重開與歸還，都不用問使用者。只有碰手機、真實帳號或共用設定（adb 金鑰、vm-watch 服務）才問。這取代各專案沿用的 nozeho-adb-hold2／cond5e 條件。使用者要你操作實體手機時，以 `adb devices` 查序號、`adb -s <手機序號> …` 直接用主機預設的 adb 服務。
+
+**每筆借用一個專用 adb 服務**：
+
+- `vm borrow` 先記下借用（含借用編號與服務埠），在 5700 起的埠開這筆借用自己的 adb 服務，環境帶 `ADB_USB=0`、`ADB_MDNS=0`、`ADB_EMU=0` 與 `VM_ADB_LEASE=<借用編號>`：從啟動起就不找 USB 與網路上的手機。模擬器主控台埠從 5600 起（預設服務掃描不到），以同樣的環境開機，只向自己的服務登記。
+- 主機預設的 5037 服務保留給使用者的手機：vm 不啟動也不查詢它，模擬器也不登記到它上面。
+- 成功時印出模擬器名稱（例如 `emulator-5600`）與 `vm adb` 用法。開機要一兩分鐘，用 `vm adb android --avd <名稱> -- wait-for-device` 等它。開機輸出在 `~/vm/android/<名稱>.log`。
+
+**操作一律經 `vm adb`**：`vm adb android --avd <名稱> -- <adb 參數>` 自動帶上自己的服務埠（`-P`）、模擬器名稱（`-s`）與隔離環境，結束碼就是 adb 的結束碼；只有借用者能用。
+
+- 擋下並說明原因：`connect`、`pair`、`disconnect`、`tcpip`、`mdns`、`kill-server`、`start-server`、`-d`、`-e`、另指 `-s`／`-P`、`-H`、`-L`、`-a`。
+- 不要直接下 `adb -s emulator-…`，也不要自己 export `ANDROID_ADB_SERVER_PORT`、`ADB_USB`、`ADB_MDNS`、`ADB_EMU`、`VM_ADB_LEASE`：vm 從不把這些放進你的 shell。
+- 每次 `vm adb` 前 vm 先核對服務：埠上是帶這筆借用編號的服務就照常送；服務不見了就以同樣的隔離環境重開（模擬器沒重新出現就照開機失敗處理）；埠被別的程式占用時不送指令、不動那個程式，停下並以 HCOM 通知。
+
+**裝置清單核對**：服務啟動後、開機後、歸還前，vm 核對專用服務裡只有自己的模擬器。多出項目時 1 秒內重讀幾次，消失就當讀漏；仍在才停下這一筆（關掉它的模擬器與服務、借用保留），以 HCOM 通知借用者與主控（主控取借用者 HCOM 標籤的第一段，例如標籤 `luna-qa` 的 `luna`）。讀不到清單時停下這筆的 adb 操作並通知。這些都不擋歸還。
+
+**開機失敗**：模擬器起不來、等不到它出現在自己的服務上、或服務裡多出不明裝置時，vm 收掉這筆自己開的服務與模擬器，借用保留：`vm start` 重試，或 `vm return`。開機中途被中斷（vm 程式在開機完成前結束），下次 `vm start` 或看守會先依借用編號找出自己的服務、依 AVD 名稱找出模擬器收掉；同埠上沒有這筆借用編號的程式一律不動。
+
+**收尾**：歸還、到期、HCOM 消失收回、低記憶體關機時，vm 先以命令列的 AVD 名稱找出模擬器程序，記下 PID＋啟動時間；經模擬器主控台（`~/.emulator_console_auth_token`）在同一次連線裡問到相同的 AVD 名稱才送 `kill`；名稱不符或連不上，就對 PID＋啟動時間仍相符的程序送 SIGTERM，最後 SIGKILL。接著結束這筆借用自己的 adb 服務（不用 `kill-server`，不碰其他服務）。借用已結束卻還帶著 vm 借用編號的 adb 服務（例如歸還後才被 adb 客戶端自行補開的），看守每輪會收掉。全程不經任何 adb 服務，服務已掛掉也收得掉；都失敗就照「關機失敗」流程保留借用、每輪重試並通知你。低記憶體關機後 `vm start` 會開新的專用服務。
+
+**其他規則**：
+
 - 同一台模擬器同時只借給一人；不同模擬器可同時借給不同 Agent。
 - 記憶體需求是該模擬器 `config.ini` 的 `hw.ramSize` 加 2G，讀不到時算 4G；檢查方式同虛擬機。
 - 找模擬器的資料夾依序是 `$ANDROID_AVD_HOME`、`~/.android/avd`、各 SDK 的 `avd/`、`~/Android/` 底下名稱含 `avd` 的資料夾（例如 `~/Android/qa88-avd`）。同名出現在兩個資料夾時拒絕，先改名。SDK 依序找 `$ANDROID_HOME`、`$ANDROID_SDK_ROOT`、`~/Android/Sdk`、`~/Android/sdk`、`~/android-sdk`，用第一個有 `emulator` 且有該模擬器系統映像的。
 - 可以自己建模擬器（`avdmanager create avd`），建好就能借。不要直接執行 `emulator -avd …` 或 SDK 的 `qemu-system-*`：host-guard 會擋，看守也會關掉沒借用的模擬器。
-- 關機先 `adb emu kill` 正常關（最多 2 分鐘），關不掉送 SIGTERM，最後 SIGKILL；都失敗就照「關機失敗」流程保留借用、每輪重試並通知你。
-- 沒有借用卻在執行的模擬器：看守第一次處理模擬器時就已在執行的（vm 管理模擬器之前開的）不會因沒借用被關，`vm list` 會標示。是你開的就用 `vm borrow android "<用途>" --avd <名稱>` 接手：vm 不重開，直接登記給你，之後照借用規則到期關機。只接手自己開的。之後才出現的沒借用模擬器，看守記入 `vm.log`，10 分鐘內沒人借用就關機。
+- 沒有借用卻在執行的模擬器：看守第一次處理模擬器時就已在執行的（首次巡查保留中）不會因沒借用被關，`vm list` 會標示；它保留中不能借用，原本開它的 Agent 也不能接手，要用請使用者放行或等它結束。其他沒借用的，看守記入 `vm.log`，10 分鐘內沒人借用就關機；`vm borrow` 它時 vm 先關掉再以專用服務重開，裡面正在跑的東西會中斷。
+- 舊借用（改版前借的，沒有專用服務）：照上面的收尾方式關機；`vm adb` 不能用，關機後 `vm start` 或 `vm return` 後重借都會改用專用服務。
 
 ## 連線
 
