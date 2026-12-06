@@ -2583,6 +2583,9 @@ class Vm:
         if not dropped:
             return 'stop', None  # adb's own error: retrying would give the same answer
         if after is None:
+            if self.android.server(lease)[0] != 'ok':
+                return 'stop', (f'{lease["adb_port"]} 埠已不是這筆借用的 adb 服務，vm 不再送指令，'
+                                '不再重試')
             return 'stop', (f'{serial} 和它的 adb 服務斷線後，{ADB_REREGISTER_WAIT_SECONDS} 秒內沒有'
                             '重新出現，不再重試')
         why = f'{serial} 和它的 adb 服務斷線（transport {before}→{after}），已重新連上'

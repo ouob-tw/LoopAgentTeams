@@ -1376,11 +1376,15 @@ class AndroidAdbRetryTests(AndroidCase):
             calls.append(1)
             return real(lease) if len(calls) == 1 else ('foreign', [777])
         machine.android.server = taken_on_retry
-        with mock.patch.object(sys, 'stdout', io.TextIOWrapper(io.BytesIO())):
+        self.vm_stderr = io.TextIOWrapper(io.BytesIO(), encoding='utf-8')
+        with mock.patch.object(sys, 'stdout', io.TextIOWrapper(io.BytesIO())), \
+                mock.patch.object(sys, 'stderr', self.vm_stderr):
             code = machine.adb('android', ['pull', '/sdcard/big.bin', str(self.out)], False,
                                'pixel')
         self.assertEqual(code, 1)
         self.assertEqual(len(self.runs('pull')), 1)
+        self.vm_stderr.flush()
+        self.assertIn('不是這筆借用的 adb 服務', self.vm_stderr.buffer.getvalue().decode())
 
 
 class AndroidDeviceCheckTests(AndroidCase):
