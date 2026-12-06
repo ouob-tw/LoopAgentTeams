@@ -1,11 +1,11 @@
 ---
 name: host-guard
-description: Use when a command was blocked by host-guard, or before running a CPU load or stress test (busy loops, stress-ng, sysbench), running tests without a memory limit, searching for files across the whole filesystem, deleting a path built from a variable, or killing a process by name on a host shared with other agents, or before starting, stopping or creating a host VM container, starting an Android emulator, or touching ~/vm or ~/vm-busi. Covers how to pin load to a few cores, how to cap test memory, how to search narrowly, how to write heredocs that stay literal, how to delete safely, how to kill by PID, how to use host VMs and Android emulators through the vm command, how to install LoopAgentTeams skills when `bunx skills add` was blocked, and how to install the hook.
+description: Use when a command was blocked by host-guard, or before running a CPU load or stress test (busy loops, stress-ng, sysbench), running tests without a memory limit, searching for files across the whole filesystem, deleting a path built from a variable, or killing a process by name on a host shared with other agents, or before starting, stopping or creating a host VM container, starting an Android emulator, running adb directly, or touching ~/vm or ~/vm-busi. Covers how to pin load to a few cores, how to cap test memory, how to search narrowly, how to write heredocs that stay literal, how to delete safely, how to kill by PID, how to use host VMs and Android emulators through the vm command, when direct adb against a phone is allowed, how to install LoopAgentTeams skills when `bunx skills add` was blocked, and how to install the hook.
 ---
 
 # 共用主機保護（host-guard）
 
-多個 Agent 共用同一台主機時，一個人的指令就能拖慢所有人。`scripts/host-guard.py hook` 是 Claude 與 Codex 的 PreToolUse hook，擋下八類指令。以下 `<skill>` 指本技能安裝後的目錄。只用標準函式庫。
+多個 Agent 共用同一台主機時，一個人的指令就能拖慢所有人。`scripts/host-guard.py hook` 是 Claude 與 Codex 的 PreToolUse hook，擋下九類指令。以下 `<skill>` 指本技能安裝後的目錄。只用標準函式庫。
 
 ## 從根目錄搜尋整個磁碟
 
@@ -87,12 +87,27 @@ kill <PID>
 | 掛 `/dev/kvm` 的 `docker run`（含 `docker compose up` 的設定檔有 `/dev/kvm`），一律擋 | `vm add` → `docker create` → `vm start` |
 | 掛 `/dev/kvm` 的 `docker create`：容器名稱不在清單上、呼叫者（`HCOM_INSTANCE_NAME`）不是這台目前的借用者，或掛載不在 `~/vm/<機器>/` 底下（`/dev/…` 裝置除外） | 先 `vm add` 登記，以借用者身分照 vm 技能的「新增機器」建立 |
 | `vm` 的使用者專用旗標 `--human` 與 `vm reclaim` | 問借用者或使用者 |
-| 直接啟動 Android 模擬器：`emulator -avd <名稱>`、`emulator @<名稱>`、`-avd=<名稱>`，或直接執行 SDK 的 `qemu-system-*`（帶 `-avd`，或路徑在 SDK 的 `emulator/` 底下）。`avdmanager create avd`、`emulator -list-avds` 等不開機的用法、adb 安裝與操作、Docker 的 `qemu-system-*` 照常放行 | `vm borrow android "<用途>" --avd <名稱>` |
+| 直接啟動 Android 模擬器：`emulator -avd <名稱>`、`emulator @<名稱>`、`-avd=<名稱>`，或直接執行 SDK 的 `qemu-system-*`（帶 `-avd`，或路徑在 SDK 的 `emulator/` 底下）。`avdmanager create avd`、`emulator -list-avds` 等不開機的用法、Docker 的 `qemu-system-*` 照常放行 | `vm borrow android "<用途>" --avd <名稱>`，之後以 `vm adb` 操作（見下節） |
 | 指向舊資料夾 `~/vm-busi/` 的任何路徑（`ssh -F ~/vm-busi/ssh-config`、`vmctl`、`deadline`、`guard.py` 等）；`grep`、`rg` 的搜尋字串不算 | 訊息列出 `~/vm` 下的新位置或 `vm` 用法 |
 
-`~/vm` 依 `VM_HOME` 決定，沒設時是家目錄的 `vm`；機器清單與借用紀錄的格式見 vm 技能的 `FORMATS.md`。清單或借用紀錄不存在或讀不懂時，只擋狀態檔寫入、`/dev/kvm` 建立、直接啟動模擬器與舊資料夾，其他指令照常放行。`vm-watch` 服務是唯一允許的虛擬機服務。
+`~/vm` 依 `VM_HOME` 決定，沒設時是家目錄的 `vm`；機器清單與借用紀錄的格式見 vm 技能的 `FORMATS.md`。清單或借用紀錄不存在或讀不懂時，只擋狀態檔寫入、`/dev/kvm` 建立、直接啟動模擬器、舊資料夾與下節的 adb 規則（比對借用服務埠的那一項除外），其他指令照常放行。`vm-watch` 服務是唯一允許的虛擬機服務。
 
 已知限制：這是接住 Agent 不小心繞過的保護，不是資安防線。只看指令文字，`eval`、腳本檔或自己寫程式改紀錄都擋不住；Codex 的檔案編輯工具不經過 hook，只擋得住 Codex 下的 shell 指令。以下也不檢查：`find` 的 `-o`、`-regex` 等其他條件；用容器 ID、`$(docker ps -q)` 或 `xargs` 指定容器；模擬器程式路徑放在變數裡（`"$EMU" -avd …`）或由其他程式代為啟動；`docker run --privileged`（沒寫 `/dev/kvm`）；停掉 `vm-watch` 服務；`docker create` 的連線埠是否只綁 `127.0.0.1`。
+
+## 直接下 adb
+
+借到的模擬器一律經 `vm adb android --avd <名稱> -- <adb 參數>` 操作：它自動帶上這筆借用專用服務的埠（`-P`）、模擬器名稱（`-s`）與隔離環境，只有借用者能用。主機預設的 adb 服務（5037）保留給使用者的手機。Agent 直接下的 `adb`（含完整路徑、`sudo`、`timeout`、`bash -c '…'`、`$(…)` 裡的）依下列順序判定，先符合的先算：
+
+1. `adb version`、`adb help`、`--version`、`--help` 或不帶指令：不連服務，放行。
+2. 指到模擬器或借用服務：`-s emulator-*`、`ANDROID_SERIAL=emulator-*`、`-e`，或 `-P`、`-L`、`ANDROID_ADB_SERVER_PORT`、`ADB_SERVER_SOCKET` 的埠等於借用紀錄的服務埠（`leases.json` 的 `adb_port`）：擋下，訊息寫出 `vm adb` 用法，認得出是哪筆借用時帶它的 AVD 名稱。
+3. 會中斷或改設預設服務的 `kill-server`、`start-server`、`reconnect`（以及 `nodaemon`、`fork-server`）：擋下；手機連線要重設時問使用者。
+4. 對預設服務以 `-s <手機序號>`（或 `ANDROID_SERIAL=<手機序號>`）下的指令：放行，供使用者要求操作手機時使用。
+5. 對預設服務的 `adb devices`（查手機序號用）：放行。
+6. 其他對預設服務、不帶序號的指令（`adb shell`、`-d`、`-t`、`connect` 等）：擋下，提示以 `adb devices` 查序號後用 `adb -s <手機序號>`，或改用 `vm adb`。
+
+第 4、5 步只在指令確定指向預設服務、且服務以預設設定啟動時放行。指令帶 `-H`、`-L`、`-a`，或指向 5037 以外的 `-P`（明確寫 `-P 5037` 放行），或在指令任何位置設定 `ANDROID_ADB_SERVER_PORT`、`ADB_USB`、`ADB_MDNS`、`ADB_EMU`、`ADB_LOCAL_TRANSPORT_MAX_PORT`、`VM_ADB_LEASE`、`ADB_SERVER_SOCKET`、`ANDROID_ADB_SERVER_ADDRESS`（`X=… adb`、`env X=…`、`export X=…`、`export X`、`declare`、單獨一句 `X=…` 都算）時擋下，訊息列出是哪一項。這些變數不要自己 export：vm 從不把它們放進你的 shell。
+
+已知限制（使用者已接受）：host-guard 只看得到指令文字，shell 裡早就 export 的變數、放在變數裡的序號或埠（`-s "$S"`）、腳本檔裡的 adb 都看不到。漏過時結果只是預設服務找不到手機，不會讓 Agent 碰到手機。帶了 `-s` 的 `connect`、`pair`、`disconnect` 也照第 4 步放行。
 
 ## 直接從 LoopAgentTeams 安裝技能
 

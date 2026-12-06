@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from hook_runner import run_hook
+from hook_runner import guard, run_hook
 
 MACHINES = {'machines': {
     'win': {'container': 'vm-win-1', 'memory_gb': 16, 'ports': {'web': 8006, 'ssh': 2222},
@@ -434,15 +434,15 @@ class EmulatorTests(VmCase):
             with self.subTest(command):
                 result = self.blocked(command, 'vm borrow android')
                 self.assertIn(f'--avd {avd}', result.stderr)
+                self.assertIn(f'vm adb android --avd {avd} --', result.stderr)
+                self.assertNotIn('adb stay allowed', result.stderr)
                 self.assertIn('vm.py', result.stderr)
 
-    def test_creating_listing_and_adb_pass(self):
+    def test_creating_and_listing_pass(self):
         for command in [
                 'avdmanager create avd -n pixel -k "system-images;android-35;default;x86_64"',
                 'emulator -list-avds', 'emulator -version', 'emulator -accel-check',
                 '~/Android/Sdk/emulator/emulator -help',
-                'adb -s emulator-5554 install app.apk', 'adb -s emulator-5554 shell input tap 1 2',
-                'adb -s emulator-5554 emu kill', 'adb devices',
                 'qemu-system-x86_64 -name windows -m 16G -enable-kvm',
                 'qemu-system-x86_64 -name @win', 'emulator -list-avds @pixel',
                 'grep -rn "emulator -avd" docs', 'git commit -m "emulator -avd pixel"',
@@ -456,6 +456,169 @@ class EmulatorTests(VmCase):
                             'tool_input': {'command': ['bash', '-lc', 'emulator -avd pixel']}})
         self.assertEqual(result.returncode, 2)
         self.assertIn('vm borrow android', result.stderr)
+
+
+ANDROID_LEASE = {
+    'borrower': 'luna', 'human': False, 'purpose': 'login test',
+    'borrowed_at': '2026-11-17T00:00:00Z', 'expires_at': '2026-11-17T03:00:00Z',
+    'powered_on_at': None, 'warned': False, 'kind': 'android', 'avd': 'pixel', 'port': 5600,
+    'serial': 'emulator-5600', 'lease_id': '3f9c2a1b7d4e8f60', 'adb_port': 5700,
+    'adb_pid': 4001, 'adb_started_at': '2026-11-17T00:00:00Z'}
+PHONE = 'R5CT1234ABC'
+
+
+class AdbTests(VmCase):
+    """Direct adb in the six-step order of the #824 Spec (#828), with a simulated lease whose
+    own adb server is on 5700 and whose emulator is emulator-5600; no real adb or phone."""
+
+    def setUp(self):
+        super().setUp()
+        leases = {'leases': {**LEASES['leases'], 'android:pixel': ANDROID_LEASE,
+                             'android:tablet': {**ANDROID_LEASE, 'borrower': 'nova',
+                                                'avd': 'tablet', 'port': 5602,
+                                                'serial': 'emulator-5602', 'adb_port': 5701}}}
+        (self.root / 'leases.json').write_text(json.dumps(leases))
+
+    def leads_to_vm_adb(self, command, avd='<name>'):
+        result = self.blocked(command, f'vm adb android --avd {avd} --')
+        self.assertIn('vm.py', result.stderr)
+        self.assertNotIn('adb stay allowed', result.stderr)
+        return result
+
+    def test_1_usages_that_never_reach_a_server_pass(self):
+        for command in ['adb version', 'adb --version', 'adb help', 'adb --help', 'adb',
+                        '~/Android/Sdk/platform-tools/adb version',
+                        'adb -s emulator-5600 version', 'adb -P 5700 help',
+                        'ANDROID_ADB_SERVER_PORT=5700 adb version', 'adb -H otherhost version']:
+            with self.subTest(command):
+                self.allowed(command)
+
+    def test_2_emulators_and_lease_servers_lead_to_vm_adb(self):
+        for command, avd in [
+                ('adb -s emulator-5600 install app.apk', 'pixel'),
+                ('adb -s emulator-5600 shell input tap 1 2', 'pixel'),
+                ('adb -s emulator-5602 devices', 'tablet'),
+                ('adb -s emulator-5554 emu kill', '<name>'),
+                (f'adb -s emulator-5600 -P 5037 shell', 'pixel'),
+                ('adb -e shell', '<name>'),
+                ('adb -e devices', '<name>'),
+                ('adb -P 5700 devices', 'pixel'),
+                ('adb -P5700 shell ls', 'pixel'),
+                (f'adb -P 5701 -s {PHONE} shell', 'tablet'),
+                ('ANDROID_ADB_SERVER_PORT=5700 adb devices', 'pixel'),
+                ('env ANDROID_ADB_SERVER_PORT=5700 adb shell', 'pixel'),
+                ('export ANDROID_ADB_SERVER_PORT=5700; adb devices', 'pixel'),
+                ('export ANDROID_ADB_SERVER_PORT=5700 && adb -s emulator-5600 shell', 'pixel'),
+                ('ANDROID_ADB_SERVER_PORT=5700; export ANDROID_ADB_SERVER_PORT; adb devices',
+                 'pixel'),
+                ('adb -L tcp:localhost:5700 devices', 'pixel'),
+                ('ADB_SERVER_SOCKET=tcp:5701 adb devices', 'tablet'),
+                ('ANDROID_SERIAL=emulator-5600 adb shell', 'pixel'),
+                ('adb -s emulator-5600 kill-server', 'pixel'),
+                ('sudo adb -s emulator-5600 shell', 'pixel'),
+                ("bash -c 'adb -s emulator-5600 shell'", 'pixel'),
+                ('x=$(adb -P 5700 shell getprop)', 'pixel')]:
+            with self.subTest(command):
+                result = self.leads_to_vm_adb(command, avd)
+                self.assertIn('own adb server', result.stderr)
+
+    def test_2_the_lease_message_names_what_reached_the_emulator(self):
+        self.assertIn('`-s emulator-5600`', self.bash('adb -s emulator-5600 shell').stderr)
+        self.assertIn('`-P 5700`', self.bash('adb -P 5700 shell').stderr)
+        self.assertIn('`ANDROID_ADB_SERVER_PORT=5700`',
+                      self.bash('ANDROID_ADB_SERVER_PORT=5700 adb shell').stderr)
+
+    def test_2_serials_are_blocked_without_a_lease_file(self):
+        (self.root / 'leases.json').unlink()
+        self.leads_to_vm_adb('adb -s emulator-5600 shell')
+        self.leads_to_vm_adb('adb -e shell')
+
+    def test_3_stopping_starting_or_resetting_the_default_server_is_blocked(self):
+        for command in ['adb kill-server', 'adb start-server', 'adb reconnect',
+                        'adb reconnect offline', f'adb -s {PHONE} reconnect',
+                        'adb -P 5037 kill-server', 'adb -a nodaemon server',
+                        'timeout 5 adb kill-server', "bash -c 'adb start-server'"]:
+            with self.subTest(command):
+                result = self.blocked(command, 'default adb server')
+                self.assertIn('ask the user', result.stderr)
+
+    def test_4_5_phone_serials_and_devices_on_the_default_server_pass(self):
+        for command in [f'adb -s {PHONE} shell input tap 1 2', f'adb -s {PHONE} install app.apk',
+                        f'adb -s {PHONE} logcat -d', 'adb -s 192.168.1.20:5555 shell',
+                        f'adb -s{PHONE} shell', 'adb devices', 'adb devices -l',
+                        f'adb -P 5037 -s {PHONE} shell', 'adb -P 5037 devices',
+                        f'adb -P5037 -s {PHONE} pull /sdcard/x.png .',
+                        f'ANDROID_SERIAL={PHONE} adb shell',
+                        f'timeout 30 adb -s {PHONE} shell getprop',
+                        f'cd /tmp && adb -s {PHONE} pull /sdcard/a.txt',
+                        f'adb -s {PHONE} shell ls | grep foo']:
+            with self.subTest(command):
+                self.allowed(command)
+
+    def test_4_5_the_phone_path_with_changed_server_settings_is_blocked(self):
+        for command, what in [
+                (f'adb -H 10.0.0.2 -s {PHONE} shell', '`-H`'),
+                (f'adb -L tcp:localhost:5800 -s {PHONE} shell', '`-L`'),
+                (f'adb -P 5800 -s {PHONE} shell', '`-P 5800`'),
+                ('adb -P 5800 devices', '`-P 5800`'),
+                (f'adb -P "$PORT" -s {PHONE} shell', '`-P $PORT`'),
+                (f'adb -a -s {PHONE} shell', '`-a`'),
+                (f'ANDROID_ADB_SERVER_PORT=5800 adb -s {PHONE} shell', '`ANDROID_ADB_SERVER_PORT`'),
+                ('ANDROID_ADB_SERVER_PORT=5037 adb devices', '`ANDROID_ADB_SERVER_PORT`'),
+                (f'ADB_USB=0 adb -s {PHONE} shell', '`ADB_USB`'),
+                ('ADB_MDNS=0 adb devices', '`ADB_MDNS`'),
+                (f'ADB_EMU=1 adb -s {PHONE} shell', '`ADB_EMU`'),
+                ('ADB_LOCAL_TRANSPORT_MAX_PORT=5700 adb devices', '`ADB_LOCAL_TRANSPORT_MAX_PORT`'),
+                (f'VM_ADB_LEASE=3f9c2a1b7d4e8f60 adb -s {PHONE} shell', '`VM_ADB_LEASE`'),
+                (f'export ADB_USB=0; adb -s {PHONE} shell', '`ADB_USB`'),
+                ('export ADB_MDNS=0 && adb devices', '`ADB_MDNS`'),
+                (f'env ADB_EMU=0 adb -s {PHONE} shell', '`ADB_EMU`'),
+                (f'env -i ADB_USB=0 adb -s {PHONE} shell', '`ADB_USB`'),
+                (f'ADB_USB=0; export ADB_USB; adb -s {PHONE} shell', '`ADB_USB`'),
+                (f"ADB_USB=0 bash -c 'adb -s {PHONE} shell'", '`ADB_USB`'),
+                (f'ADB_SERVER_SOCKET=tcp:localhost:5800 adb -s {PHONE} shell',
+                 '`ADB_SERVER_SOCKET`'),
+                (f'ANDROID_ADB_SERVER_ADDRESS=10.0.0.2 adb -s {PHONE} shell',
+                 '`ANDROID_ADB_SERVER_ADDRESS`')]:
+            with self.subTest(command):
+                result = self.blocked(command, 'default server')
+                self.assertIn(what, result.stderr)
+                self.assertIn('vm adb android --avd <name> --', result.stderr)
+
+    def test_6_other_commands_without_a_serial_are_blocked(self):
+        for command in ['adb shell', 'adb install app.apk', 'adb -d shell', 'adb -t 3 shell',
+                        'adb connect 192.168.1.20:5555', 'adb pair 192.168.1.20:37000',
+                        'adb disconnect', 'adb mdns services', 'adb -P 5037 logcat',
+                        'adb wait-for-device', 'nohup adb logcat > /tmp/l &']:
+            with self.subTest(command):
+                result = self.blocked(command, '-s <phone serial>')
+                self.assertIn('adb devices', result.stderr)
+                self.assertIn('vm adb android --avd <name> --', result.stderr)
+
+    def test_text_that_only_mentions_adb_passes(self):
+        vm = 'uv run --no-project python ~/.agents/skills/vm/scripts/vm.py'
+        for command in ['grep -rn "adb kill-server" docs', 'echo adb -s emulator-5600 shell',
+                        'git commit -m "adb -e shell"', f'{vm} adb android --avd pixel -- shell ls',
+                        f'{vm} adb android --avd pixel -- -s emulator-5600 devices',
+                        'echo ANDROID_ADB_SERVER_PORT=5700']:
+            with self.subTest(command):
+                self.allowed(command)
+
+    def test_the_skill_text_lists_what_the_hook_checks(self):
+        text = (Path(guard.__file__).parents[1] / 'SKILL.md').read_text()
+        section = text.split('## 直接下 adb', 1)[1].split('\n## ', 1)[0]
+        for word in [*guard.ADB_SETTING_VARS, *guard.ADB_SERVER_COMMANDS, '-H', '-L', '-a',
+                     '-P 5037', '-s emulator-*', '-e', 'adb devices', 'adb version', 'adb help',
+                     'vm adb android --avd <名稱> -- <adb 參數>']:
+            with self.subTest(word):
+                self.assertIn(f'`{word}`', section)
+        self.assertNotIn('adb 安裝與操作', text)
+
+    def test_codex_shell_lists_are_checked_too(self):
+        result = self.hook({'tool_name': 'Bash', 'cwd': str(self.work),
+                            'tool_input': {'command': ['bash', '-lc', 'adb -s emulator-5600 shell']}})
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('vm adb android --avd pixel --', result.stderr)
 
 
 if __name__ == '__main__':
