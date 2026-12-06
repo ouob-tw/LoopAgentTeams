@@ -45,7 +45,9 @@ uv run --script <skill>/scripts/vm.py
 被拒時結束碼非零，訊息寫明原因與下一步，照著做：
 
 - **別人借用中**：訊息列出借用者、用途與到期時間。等它歸還或到期，或改借其他機器；需要時用 HCOM 問借用者。不要排隊空等，也不要自己開關容器。
-- **記憶體不夠**：開機要「可用記憶體扣掉還在開機中的機器需求」≥「這台需求＋8G」。等別的機器歸還後再試。
+- **記憶體不夠**：開機要「可用記憶體扣掉還在開機中的機器需求」≥「這台需求＋8G（留給主機）」，訊息寫明還缺多少。等別的機器歸還後再試。
+- **核心重疊**：這台固定的核心（cpuset）和另一台正在執行的虛擬機重疊時不開機，訊息列出那台與重疊的核心。等那台歸還或關機；要長期同時用請使用者改其中一台的核心。
+- **vm add 資源不合規則或硬碟不夠**：見「新增機器」的資源規則。
 - **找不到模擬器**：訊息列出可借的名稱與搜尋過的資料夾；名稱打錯就改，還沒建立就先 `avdmanager create avd`。
 - **看守暫停開機**：可用記憶體低於 8G，等它恢復。
 - **找不到 HCOM 名稱**：在 HCOM 下啟動的 Agent 裡執行。
@@ -67,12 +69,14 @@ uv run --script <skill>/scripts/vm.py
    - `--memory` 與 `--memory-swap` 都等於要登記的記憶體，例如 `--memory 16g --memory-swap 16g`；
    - 核心用 `--cpuset-cpus` 固定，選**不和其他已登記機器重疊**的核心（先 `docker inspect` 看各機器的 `CpusetCpus`，也避開其他固定用途的容器）；
    - 密碼不寫進去：用 `--env-file` 指向 `~/vm/ssh/` 既有的密碼檔。`$(cat …)` 這類寫法會被拒絕。
-2. `vm add <機器> --container <容器名> --memory-gb <G> --port web=<埠> --port ssh=<埠> [--port rdp=<埠>] --ssh-host <ssh 名稱> --purpose "<用途>" --create-file <檔案>`。vm 檢查這段指令，把設定寫進 `~/vm/machines.yaml`，產生 `~/vm/<機器>/create.sh`，並把容器名稱加進 Docker 清理工具的保留清單（`~/.config/docker-clean/containers.yaml`）。你成為借用者。指令有 vm 不認得的參數或不合上面規則時，vm add 拒絕並說明原因。
+2. `vm add <機器> --container <容器名> --memory-gb <G> --disk-gb <G> --port web=<埠> --port ssh=<埠> [--port rdp=<埠>] --ssh-host <ssh 名稱> --purpose "<用途>" --create-file <檔案> [--kind windows|macos]`。`--disk-gb` 是這台的硬碟上限（dockur/windows 指令裡有 `DISK_SIZE` 時要一致）；機器種類預設從映像判斷（dockurr/windows → windows，Docker-OSX → macos），看不出來就用 `--kind`（只能用 `rules` 裡有的種類；新種類例如 Linux 要請使用者先在 `rules` 加上它的最低／最高資源）。Windows 的指令一定要寫 `-e DISK_SIZE=<G>G`（或放在 env 檔），沒寫時 dockur/windows 用 64G。macOS 的指令要用 `IMAGE_PATH=<容器內路徑>`（`-e` 或 env 檔） 指向掛載資料夾裡的磁碟映像，vm 讀它的實際大小（照 `IMAGE_FORMAT`：沒設時 qcow2，讀檔頭的容量；`raw` 讀檔案大小；其他格式讀不出來）檢查最高值與主機剩餘硬碟，`--disk-gb` 要等於它；映像找不到或讀不了時只有使用者本人用 `--human` 能登記。vm 檢查這段指令，把設定寫進 `~/vm/machines.yaml`，產生 `~/vm/<機器>/create.sh`，並把容器名稱加進 Docker 清理工具的保留清單（`~/.config/docker-clean/containers.yaml`）。你成為借用者。指令有 vm 不認得的參數或不合上面規則時，vm add 拒絕並說明原因。
+   - **資源規則**：每種機器的最低與最高資源寫在 `machines.yaml` 的 `rules` 段落（核心數、記憶體、硬碟上限），預設 Windows 最低 10G 記憶體／60G 硬碟、macOS 最低 8G／50G、Android 最低 4G／15G；Windows、macOS 最高 8 核心／32G／150G，Android 最高 4 核心／12G／50G。低於最低一律拒絕；超過最高只有使用者本人用 `--human` 登記時可以。拒絕訊息寫明是哪一項。核心數取 `--cpuset-cpus` 的核心數（沒有就用 `--cpus`），兩個都沒有就拒絕。
+   - **主機硬碟**：資料根目錄所在硬碟的剩餘空間要有「這台的硬碟上限＋50G」，不夠就拒絕並顯示剩餘量。
 3. `bash ~/vm/<機器>/create.sh` 建立容器（只建立，不開機）。
 4. `vm start <機器>` 開機（記憶體檢查同借用），開始安裝。
 5. 安裝期間照一般借用規則：要更久就 `vm extend`，到期會關機，需要時再 `vm start`。完成後 `vm return` 或繼續用。
 
-`vm status <機器>`、`vm borrow`、`vm start` 會比對登記的 `memory_gb` 與容器的記憶體上限，也檢查和其他清單機器有沒有共用核心；不一致只印「警告」（寫明兩邊數字與修正方式），不擋開機。看到警告就照訊息修正。`vm list`、`vm status` 也會對不在清理保留清單的登記機器印警告：停機久了的容器會被清理工具刪掉。
+`vm status <機器>`、`vm borrow`、`vm start` 會比對登記的 `memory_gb` 與容器的記憶體上限，也檢查和其他清單機器有沒有共用核心；這些不一致只印「警告」（寫明兩邊數字與修正方式）。但和**正在執行**的虛擬機共用核心時，`vm borrow`、`vm start` 不開機（見「被拒時怎麼辦」）；`vm borrow` 被拒時不留借用。看到警告就照訊息修正。`vm list`、`vm status` 也會對不在清理保留清單的登記機器印警告：停機久了的容器會被清理工具刪掉。
 
 已登記機器的容器不見了（例如被清理工具刪掉）：`vm borrow` 只登記借用、不開機並說明下一步；`bash ~/vm/<機器>/create.sh` 重建（只建立），再 `vm start`。
 
@@ -85,6 +89,7 @@ uv run --script <skill>/scripts/vm.py
 - 使用者可以直接手改；Agent 不改這個檔案（host-guard 會擋），新機器用 `vm add`，要改既有機器就請使用者改。
 - 手改後執行任一 vm 指令（例如 `vm status`）：各機的 `create.sh` 與給 host-guard 看的 `machines.index.json` 會依清單重新產生。`create` 設定寫錯時 `vm status` 會印警告，`create.sh` 維持舊版；整份清單讀不懂（例如 YAML 寫錯）時，借用、歸還與看守沿用上次讀到的清單繼續運作，`vm add` 拒絕，各指令都印出要修正的位置。
 - `create.sh` 是產生的檔案，不要手改。
+- `rules` 段落是每種機器的最低／最高資源（見「新增機器」）。清單沒有這段時，vm 第一次執行會把預設值加在檔案末尾（原有內容一字不動）；改數字後下一個 vm 指令就生效。
 - 舊的 `machines.json` 在第一次執行時自動轉成 `machines.yaml`，核對一致後移到垃圾桶；原本手寫的 `create.sh` 能轉的會轉成 `create` 設定並換成產生的版本（舊檔也進垃圾桶）。轉換失敗時舊檔不動，vm 繼續讀 `machines.json`，訊息寫明原因。
 
 ## Android 模擬器
@@ -157,4 +162,5 @@ vm return android --avd pixel
 - host-guard 擋的是 Agent 不小心繞過借用的常見做法（直接 `docker start/stop`、改借用紀錄、自建關機排程、私自建立 KVM 容器、使用使用者專用動作），**不是資安防線**。所有 Agent 與使用者是同一個系統帳號，刻意偽造 `HCOM_INSTANCE_NAME` 或自己寫程式改紀錄仍擋不住。
 - Claude 的檔案編輯工具寫入狀態檔會被擋，但 Codex 的檔案編輯工具不經過 host-guard，只擋得住它下的 shell 指令。
 - 沒有排隊候補；一般測試容器不歸本技能管。
+- `rules` 的 android 規則目前只是記錄：模擬器用 `avdmanager` 建立、不經 `vm add`，借用時不檢查最低／最高資源（只查記憶體）。
 - 模擬器的程式是從程式清單（`ps`）認的：只有 SDK 的 `emulator` 或 `qemu-system-*` 帶著 `-avd <名稱>`（或 `@<名稱>`）才算，Docker 虛擬機裡的 qemu 不算。

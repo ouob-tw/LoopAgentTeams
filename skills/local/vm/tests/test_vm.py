@@ -95,7 +95,10 @@ class VmCase(unittest.TestCase):
     # ------------------------------------------------------------ fixtures
 
     def write_machines(self, machines):
-        (self.root / 'machines.yaml').write_text(vm.yaml_text({'machines': machines}))
+        # A generic `linux` kind next to the defaults, for adds that are not about the rules.
+        rules = {**vm.DEFAULT_RULES, 'linux': {'min': {'memory_gb': 1}, 'max': {'memory_gb': 64}}}
+        (self.root / 'machines.yaml').write_text(vm.yaml_text({'machines': machines,
+                                                               'rules': rules}))
 
     def machines(self):
         return vm.safe_yaml().load((self.root / 'machines.yaml').read_text())['machines']
@@ -166,7 +169,7 @@ class VmCase(unittest.TestCase):
                    VM_PROC=str(self.proc),
                    VM_TRASH=shlex.join([sys.executable, str(TESTS / 'fake_trash.py'),
                                         str(self.trash)]),
-                   VM_KEEP_LIST=str(self.keep_list))
+                   VM_KEEP_LIST=str(self.keep_list), VM_DISK_FREE_GB='500')
         for var in ('ANDROID_ADB_SERVER_PORT', 'ADB_USB', 'ADB_MDNS', 'ADB_EMU', 'VM_ADB_LEASE',
                     'ADB_SERVER_SOCKET', 'ADB_LOCAL_TRANSPORT_MAX_PORT', 'ANDROID_SERIAL'):
             env.pop(var, None)
@@ -517,7 +520,8 @@ class AddAndStartTests(VmCase):
         create.write_text(create_command(self.root, name, memory, extra))
         return self.vm('add', name, '--container', f'c-{name}', '--memory-gb', memory,
                        '--port', 'web=8100', '--port', 'ssh=2300', '--ssh-host', f'vm-{name}',
-                       '--purpose', '安裝新系統', '--create-file', str(create), who=who)
+                       '--purpose', '安裝新系統', '--create-file', str(create),
+                       '--kind', 'linux', '--disk-gb', '100', who=who)
 
     def test_add_registers_the_caller_as_borrower_without_powering_on(self):
         result = self.add('linux')
@@ -528,6 +532,7 @@ class AddAndStartTests(VmCase):
         self.assertEqual(machine, {'container': 'c-linux', 'memory_gb': 16.0,
                                    'ports': {'web': 8100, 'ssh': 2300},
                                    'ssh_host': 'vm-linux', 'folder': 'linux',
+                                   'kind': 'linux', 'disk_gb': 100.0,
                                    'create': {'image': 'example/image',
                                               'devices': ['/dev/kvm'],
                                               'volumes': {'linux/storage': '/storage'},
@@ -2045,7 +2050,8 @@ class MachineListTests(VmCase):
         self.machines_without('linux')
         self.ok('add', 'linux', '--container', 'c-linux', '--memory-gb', '16', '--port',
                 'web=8100', '--port', 'ssh=2300', '--ssh-host', 'h', '--purpose', 'p',
-                '--create-file', str(self.tmp / 'create-linux.sh'))
+                '--create-file', str(self.tmp / 'create-linux.sh'), '--kind', 'linux',
+                '--disk-gb', '100')
         self.assertEqual(self.keep_list.read_text(), after)
         self.assertEqual(vm.keep_list_names(self.keep_list).count('c-linux'), 1)
 
@@ -2103,6 +2109,374 @@ class MachineListTests(VmCase):
                                 capture_output=True, text=True, timeout=300)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('win：關機', result.stdout)
+
+
+# The host's machines.yaml as #829 left it (no rules section), quotes and comments included.
+HOST_YAML = '''# vm 機器清單：每台機器的資源、連接埠，以及重建容器用的設定（create）。
+# 使用者可直接修改；Agent 用 vm 指令（vm add）。
+machines:
+  win:
+    container: busi-vm-win
+    memory_gb: 14.0
+    ports: {web: 15530, rdp: 15531, ssh: 15532}
+    ssh_host: busi-win
+    folder: win
+    create:
+      image: "dockurr/windows"
+      env_files: [ssh/windows.env]
+      env:
+        VERSION: 11e
+        CPU_CORES: '4'
+        DISK_SIZE: 100G
+      devices: [/dev/kvm, /dev/net/tun]
+      volumes:
+        win/storage: /storage
+      publish: {web: 8006, rdp: [3389/tcp, 3389/udp], ssh: 22}
+      cpus: 4
+      cpuset: "0-3"
+      restart: "no"
+  mac:
+    container: busi-vm-mac
+    memory_gb: 10.0
+    ports: {vnc: 15534, ssh: 15535}
+    ssh_host: busi-mac
+    folder: mac
+    create:
+      image: "sickcodes/docker-osx:latest"
+      command: [/bin/bash, /storage/start.sh]
+      devices: [/dev/kvm]
+      volumes:
+        mac: /storage
+      publish: {vnc: 5999, ssh: 10022}
+      cpus: 4
+      cpuset: "4-7"
+      restart: "no"
+'''
+
+
+def windows_create(root, name, memory=16, disk=None, cpuset='8-11', image='dockurr/windows',
+                   extra_env=''):
+    env = (f'-e DISK_SIZE={disk}G ' if disk else '') + extra_env
+    pin = f'--cpuset-cpus {cpuset} ' if cpuset else ''
+    return (f'docker create --name c-{name} {env}--device /dev/kvm '
+            f'-v {root}/{name}/storage:/storage -p 127.0.0.1:8100:8006 '
+            f'--memory {memory:g}g --memory-swap {memory:g}g {pin}{image}\n')
+
+
+OSX = 'sickcodes/docker-osx:latest'
+
+
+class ResourceRuleTests(VmCase):
+    """Per-kind minimum/maximum resources, host disk and memory/core checks (#830)."""
+
+    def setUp(self):
+        super().setUp()  # start without a rules section, as the host does before #830
+        (self.root / 'machines.yaml').write_text(vm.yaml_text({'machines': self.machines()}))
+
+    def add(self, name='new', memory=16, disk=100, cpuset='8-11', human=False, kind=None,
+            image='dockurr/windows', disk_flag=True, env_disk=None, free=None, extra_env=''):
+        env_disk = disk if env_disk is None else env_disk  # False: no DISK_SIZE at all
+        self.set_docker({**self.docker()['containers'], f'c-{name}': {'running': False}})
+        create = self.tmp / f'create-{name}.sh'
+        create.write_text(windows_create(self.root, name, memory, env_disk, cpuset, image,
+                                         extra_env))
+        args = ['add', name, '--container', f'c-{name}', '--memory-gb', f'{memory:g}',
+                '--port', 'web=8100', '--ssh-host', f'vm-{name}', '--purpose', '安裝',
+                '--create-file', str(create)]
+        if disk_flag:
+            args += ['--disk-gb', f'{disk:g}']
+        if kind:
+            args += ['--kind', kind]
+        if human:
+            args.append('--human')
+        return self.vm(*args, env_extra={'VM_DISK_FREE_GB': str(free)} if free else None)
+
+    def assert_not_added(self, result, *needles):
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for needle in needles:
+            self.assertIn(needle, result.stderr)
+        self.assertNotIn('new', self.machines())
+        self.assertNotIn('new', self.leases())
+        self.assertFalse((self.root / 'new/create.sh').exists())
+
+    def test_rules_are_appended_once_to_a_yaml_without_them_keeping_every_byte(self):
+        (self.root / 'machines.yaml').write_text(HOST_YAML)
+        self.ok('status')
+        text = (self.root / 'machines.yaml').read_text()
+        self.assertTrue(text.startswith(HOST_YAML))
+        rules = vm.safe_yaml().load(text)['rules']
+        self.assertEqual(rules, vm.DEFAULT_RULES)
+        self.assertEqual(rules['windows'], {'min': {'memory_gb': 10, 'disk_gb': 60},
+                                            'max': {'cores': 8, 'memory_gb': 32,
+                                                    'disk_gb': 150}})
+        self.assertEqual(rules['android'], {'min': {'memory_gb': 4, 'disk_gb': 15},
+                                            'max': {'cores': 4, 'memory_gb': 12,
+                                                    'disk_gb': 50}})
+        self.ok('status')
+        self.assertEqual((self.root / 'machines.yaml').read_text(), text)  # only once
+        crlf = HOST_YAML.replace('\n', '\r\n').encode()
+        (self.root / 'machines.yaml').write_bytes(crlf)
+        self.ok('status')
+        raw = (self.root / 'machines.yaml').read_bytes()
+        self.assertTrue(raw.startswith(crlf))
+        self.assertNotIn(b'\n', raw.replace(b'\r\n', b''))
+        index = json.loads((self.root / 'machines.index.json').read_text())
+        self.assertEqual(set(index), {'generated_by', 'machines'})
+        self.assertEqual(set(index['machines']), {'win', 'mac'})
+        self.assertEqual(index['machines']['win']['container'], 'busi-vm-win')
+
+    def test_add_refuses_below_minimum_or_above_maximum_naming_the_item(self):
+        self.assert_not_added(self.add(memory=8), '記憶體 8G 低於最低 10G', 'rules.windows')
+        self.assert_not_added(self.add(disk=40), '硬碟 40G 低於最低 60G')
+        self.assert_not_added(self.add(memory=40), '記憶體 40G 超過最高 32G', '--human')
+        self.assert_not_added(self.add(disk=200), '硬碟 200G 超過最高 150G')
+        self.assert_not_added(self.add(cpuset='0-11'), '核心 12 核心 超過最高 8 核心')
+        self.assert_not_added(self.add(memory=8, disk=200), '記憶體 8G 低於最低 10G')
+        self.assert_not_added(self.add(cpuset=None), '--cpuset-cpus')
+        self.assert_not_added(self.add(disk_flag=False), '少了 --disk-gb')
+        self.assert_not_added(self.add(env_disk=64), 'DISK_SIZE=64G', '--disk-gb 100')
+        self.assert_not_added(self.add(image='example/image'), '--kind', 'windows、macos')
+        self.assert_not_added(self.add(image='example/image', kind='android'), '--kind')
+        self.assert_not_added(self.add(env_disk=False), '沒有設定 DISK_SIZE', '64G',
+                              '-e DISK_SIZE=100G')
+        self.assert_not_added(self.add(memory=8, kind='macos'), '是 windows', '--kind macos')
+        self.assertEqual([vm.image_kind(i) for i in (
+            'dockurr/windows', 'docker.io/dockurr/windows:latest', 'sickcodes/docker-osx:latest',
+            'linux:windows-build', 'example/windows-tools', 'me/osx-utils:1',
+            'example/docker-osx-builder')],
+            ['windows', 'windows', 'macos', None, None, None, None])
+        self.assertEqual(self.calls('docker'), [])
+
+    def test_human_may_go_above_the_maximum_but_never_below_the_minimum(self):
+        self.assert_not_added(self.add(memory=8, human=True), '低於最低', '不能免除')
+        result = self.add(memory=40, disk=200, cpuset='0-11', human=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        machine = self.machines()['new']
+        self.assertEqual((machine['kind'], machine['memory_gb'], machine['disk_gb']),
+                         ('windows', 40.0, 200.0))
+        self.assertEqual(self.leases()['new']['borrower'], '使用者')
+
+    def test_disk_size_may_come_from_an_env_file(self):
+        (self.root / 'ssh').mkdir()
+        (self.root / 'ssh/win.env').write_text('\ufeffDISK_SIZE=100G\nPASSWORD=x\n'
+                                               '# DISK_SIZE=1G\n  DISK_SIZE=64G\n')
+        create = self.tmp / 'create-new.sh'
+        self.set_docker({**self.docker()['containers'], 'c-new': {'running': False}})
+        args = ['add', 'new', '--container', 'c-new', '--memory-gb', '16', '--port', 'web=8100',
+                '--ssh-host', 'h', '--purpose', 'p', '--create-file', str(create)]
+        create.write_text(windows_create(self.root, 'new').replace(
+            '--device', f'--env-file {self.root}/ssh/win.env --device'))
+        self.assert_not_added(self.vm(*args, '--disk-gb', '100'), 'DISK_SIZE=64G')
+        result = self.vm(*args, '--disk-gb', '64')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('PASSWORD', result.stdout + result.stderr)
+        self.ok('return', 'new')
+        machines = self.machines()
+        del machines['new']
+        self.write_machines(machines)
+        (self.root / 'ssh/win.env').write_text('DISK_SIZE=64G\nDISK_SIZE =120G\n')
+        self.assertIn('空白', self.vm(*args, '--disk-gb', '64').stderr)
+        (self.root / 'ssh/win.env').write_text('DISK_SIZE=64G\nDISK_SIZE\n')
+        result = self.vm(*args, '--disk-gb', '64')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('沒有寫值', result.stderr)
+        self.assertNotIn('new', self.machines())
+
+    def test_within_the_rules_the_kind_comes_from_the_image_or_kind(self):
+        result = self.add(env_disk=100)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.machines()['new']['kind'], 'windows')
+        self.ok('return', 'new')
+        self.mac_image('mac2', 50)
+        result = self.add('mac2', memory=8, disk=50, env_disk=False, image=OSX,
+                          extra_env='-e IMAGE_PATH=/storage/mac.img -e IMAGE_FORMAT=raw ')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.machines()['mac2']['kind'], 'macos')
+
+    def mac_image(self, name, gb, qcow2=False):
+        """A sparse disk image at <root>/<name>/storage/mac.img of `gb` G (qcow2: header only)."""
+        path = self.root / name / 'storage/mac.img'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        size = int(gb * 1024 ** 3)
+        if qcow2:
+            path.write_bytes(b'QFI\xfb' + (3).to_bytes(4, 'big') + bytes(16)
+                             + size.to_bytes(8, 'big') + bytes(480))
+        else:
+            with open(path, 'wb') as handle:
+                handle.truncate(size)
+        return path
+
+    def add_mac(self, disk, human=False, free=None,
+                image_env='-e IMAGE_PATH=/storage/mac.img -e IMAGE_FORMAT=raw '):
+        return self.add(memory=8, disk=disk, env_disk=False, image=OSX, human=human, free=free,
+                        extra_env=image_env)
+
+    def test_macos_disk_cap_is_the_real_image_size(self):
+        self.mac_image('new', 200)  # raw image bigger than the macOS maximum
+        self.assert_not_added(self.add_mac(100), '實際大小是 200G', '--disk-gb 100',
+                              '--disk-gb 200')
+        self.assert_not_added(self.add_mac(200), '硬碟 200G 超過最高 150G')
+        self.assert_not_added(self.add_mac(200, human=True, free=249), '剩 249.0G',
+                              '200G＋保留 50G')
+        qcow2 = '-e IMAGE_PATH=/storage/mac.img '  # Docker-OSX's default format
+        self.assert_not_added(self.add_mac(200, image_env=qcow2), '不是 qcow2',
+                              'IMAGE_FORMAT=raw')
+        self.mac_image('new', 120, qcow2=True)  # qcow2: the header's virtual size counts
+        self.assert_not_added(self.add_mac(60, image_env=qcow2), '實際大小是 120G')
+        self.assert_not_added(self.add_mac(120, free=169, image_env=qcow2), '剩 169.0G',
+                              '120G＋保留 50G')
+        self.assert_not_added(self.add_mac(120, image_env=qcow2 + '-e IMAGE_FORMAT=vmdk '),
+                              'vmdk')
+        result = self.add_mac(120, image_env=qcow2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.machines()['new']['disk_gb'], 120.0)
+
+    def test_the_size_hint_round_trips_and_image_path_may_come_from_an_env_file(self):
+        path = self.mac_image('new', 100)
+        with open(path, 'r+b') as handle:
+            handle.truncate(100 * 1024 ** 3 + 1024 ** 2)  # grown by 1 MiB
+        err = self.add_mac(90).stderr
+        self.assertIn('--disk-gb 100 再登記', err)
+        (self.root / 'ssh').mkdir()
+        (self.root / 'ssh/mac.env').write_text('IMAGE_PATH=/storage/mac.img\nIMAGE_FORMAT=raw\n')
+        result = self.add_mac(100, image_env=f'--env-file {self.root}/ssh/mac.env ')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_real_size_decides_the_minimum_and_the_format_is_case_exact(self):
+        self.mac_image('new', 49.995)
+        self.assert_not_added(self.add_mac(50), '低於最低 50G')
+        self.mac_image('new', 60)
+        self.assert_not_added(self.add_mac(60, image_env='-e IMAGE_PATH=/storage/mac.img '
+                                                     '-e IMAGE_FORMAT=RAW '), 'IMAGE_FORMAT=RAW')
+
+    def test_a_fifo_as_the_image_is_refused_without_waiting(self):
+        path = self.root / 'new/storage/mac.img'
+        path.parent.mkdir(parents=True)
+        os.mkfifo(path)
+        self.assert_not_added(self.add_mac(100), '不是一般檔案')
+
+    def test_an_unreadable_macos_image_is_refused_unless_human(self):
+        self.assert_not_added(self.add_mac(100), '讀不到', '--human')  # file missing
+        self.assert_not_added(self.add_mac(100, image_env=''), 'IMAGE_PATH', '--human')
+        self.assert_not_added(self.add_mac(100, image_env='-e IMAGE_PATH=/elsewhere/a.img '),
+                              '不在任何 -v 掛載')
+        result = self.add_mac(100, human=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.machines()['new']['disk_gb'], 100.0)
+
+    def test_editing_the_rule_numbers_takes_effect_on_the_next_command(self):
+        self.ok('status')
+        path = self.root / 'machines.yaml'
+        path.write_text(path.read_text().replace(
+            'max: {cores: 8, memory_gb: 32, disk_gb: 150}\n  macos',
+            'max: {cores: 8, memory_gb: 12, disk_gb: 150}\n  macos'))
+        self.assert_not_added(self.add(memory=16), '記憶體 16G 超過最高 12G')
+        path.write_text(path.read_text().replace('memory_gb: 12, disk_gb: 150}\n  macos',
+                                                 'memory_gb: 20, disk_gb: 150}\n  macos'))
+        self.assertEqual(self.add(memory=16).returncode, 0)
+
+    def test_a_broken_rules_section_names_the_place_to_fix(self):
+        self.ok('status')
+        path = self.root / 'machines.yaml'
+        good = path.read_text()
+        path.write_text(good.replace('min: {memory_gb: 10, disk_gb: 60}',
+                                     'min: {memory_gb: 40, disk_gb: 60}'))
+        self.assert_not_added(self.add(), 'rules.windows', 'memory_gb')
+        path.write_text(good.replace('max: {cores: 8, memory_gb: 32, disk_gb: 150}\n  macos',
+                                     'max: {ram: 8}\n  macos'))
+        self.assert_not_added(self.add(), 'rules.windows.max', 'ram')
+
+    def test_add_refuses_when_free_disk_is_short_of_the_cap_plus_50g(self):
+        self.assert_not_added(self.add(disk=100, free=149.99), '剩 149.9G', '100G＋保留 50G')
+        self.assert_not_added(self.add(disk=100, free=149), '剩 149.0G')
+        result = self.add(disk=100, free=150)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_temporary_root_without_a_disk_fake_is_refused(self):
+        result = self.vm('add', 'new', '--container', 'c-new', '--memory-gb', '16', '--ssh-host',
+                         'h', '--purpose', 'p', '--disk-gb', '100', '--create-file',
+                         str(self.tmp / 'x'), env_extra={'VM_DISK_FREE_GB': ''})
+        self.assertEqual(result.returncode, 1)
+        (self.tmp / 'x').write_text(windows_create(self.root, 'new', disk=100))
+        self.set_docker({**self.docker()['containers'], 'c-new': {'running': False}})
+        self.assert_not_added(self.vm('add', 'new', '--container', 'c-new', '--memory-gb', '16',
+                                      '--port', 'web=8100', '--ssh-host', 'h', '--purpose', 'p',
+                                      '--disk-gb', '100', '--create-file', str(self.tmp / 'x'),
+                                      env_extra={'VM_DISK_FREE_GB': ''}), 'VM_DISK_FREE_GB')
+
+    def pin(self, win='0-3', mac='4-7', win_running=False, mac_running=False):
+        gib = 1024 ** 3
+        self.set_docker({'busi-vm-win': {'running': win_running, 'memory': 16 * gib,
+                                         'cpuset': win},
+                         'busi-vm-mac': {'running': mac_running, 'memory': 16 * gib,
+                                         'cpuset': mac}})
+
+    def test_borrow_refuses_cores_shared_with_a_running_vm_and_keeps_no_lease(self):
+        self.pin('0-3', '2-5')
+        self.ok('borrow', 'mac', 'x', who='bebe')
+        err = self.refused('borrow', 'win', 'y')
+        self.assertIn('共用核心 2,3', err)
+        self.assertIn('mac', err)
+        self.assertIn('沒有開機', err)
+        self.assertNotIn('win', self.leases())
+        self.assertFalse(self.running('busi-vm-win'))
+        self.assertNotIn('borrow', [e['action'] for e in self.log() if e['machine'] == 'win'])
+        self.ok('return', 'mac', who='bebe')
+        self.ok('borrow', 'win', 'y')  # the other VM is off now
+        self.assertTrue(self.running('busi-vm-win'))
+
+    def test_start_refuses_cores_shared_with_a_running_vm_and_keeps_the_lease(self):
+        self.pin('0-3', '0-3')
+        self.ok('borrow', 'win', 'x')
+        self.update_docker(containers={**self.docker()['containers'],
+                                       'busi-vm-win': {'running': False, 'cpuset': '0-3'}})
+        self.ok('borrow', 'mac', 'y', who='bebe')
+        err = self.refused('start', 'win')
+        self.assertIn('共用核心 0,1,2,3', err)
+        self.assertEqual(self.leases()['win']['borrower'], 'aaaa')
+        self.assertFalse(self.running('busi-vm-win'))
+
+    def test_borrow_and_start_refuse_memory_short_of_need_plus_8g_saying_how_much(self):
+        self.set_memory(20)
+        err = self.refused('borrow', 'win', 'x')
+        self.assertIn('還缺 4.0G', err)
+        self.assertNotIn('win', self.leases())
+        self.assertEqual(self.starts(), [])
+
+    def test_start_refuses_just_below_need_plus_8g_and_boots_at_it(self):
+        self.ok('borrow', 'win', 'x')
+        self.update_docker(containers={'busi-vm-win': {'running': False},  # it powered off
+                                       'busi-vm-mac': {'running': False}})
+        self.set_memory(23.9)  # win needs 16G + 8G
+        err = self.refused('start', 'win', when=at(minutes=20))
+        self.assertIn('還缺 0.1G', err)
+        self.assertIn('需要 16G＋保留 8G', err)
+        self.assertFalse(self.running('busi-vm-win'))
+        self.assertEqual(self.leases()['win']['borrower'], 'aaaa')
+        self.set_memory(24)
+        self.assertIn('開機中', self.ok('start', 'win', when=at(minutes=21)))
+        self.assertTrue(self.running('busi-vm-win'))
+
+    def test_the_host_machines_and_three_avds_still_borrow_and_boot(self):
+        (self.root / 'machines.yaml').write_text(HOST_YAML)
+        self.pin('0-3', '4-7')
+        avds = self.tmp / 'avd-host'
+        for name in ('hehe-impl789-api35', 'hehe-qa789-api35', 'levute-ob-api35'):
+            self.make_avd(name, avds, 'hw.ramSize=2G\nhw.cpu.ncore=4\n'
+                                      'disk.dataPartition.size=10G')
+        self.avd_dirs.append(avds)
+        self.set_memory(14 + 10 + 3 * 4 + 8 + 1)
+        when = at(minutes=11)  # every earlier boot is past its booting window
+        self.ok('borrow', 'win', 'x')
+        self.ok('borrow', 'mac', 'x', who='bebe', when=when)
+        for i, name in enumerate(('hehe-impl789-api35', 'hehe-qa789-api35', 'levute-ob-api35')):
+            self.set_memory((3 - i) * 4 + 8 + 1)  # each running emulator took its 4G
+            self.ok('borrow', 'android', 'x', '--avd', name, when=at(minutes=22 + 11 * i))
+        self.assertTrue(self.running('busi-vm-win') and self.running('busi-vm-mac'))
+        self.assertEqual(len(self.emulators()), 3)
+        self.ok('return', 'win')
+        self.set_memory(100)
+        self.ok('borrow', 'win', 'again', when=at(minutes=60))
 
 
 class PackagingTests(unittest.TestCase):
