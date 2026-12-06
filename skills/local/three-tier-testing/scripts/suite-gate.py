@@ -1948,7 +1948,8 @@ def uv_run_bounded(words):
 
 def uv_sync_options(texts, no_sync_only=False):
     """The extras and groups (`uv sync` options) the uv calls in shell texts ask for; with
-    no_sync_only, those of calls with --no-sync alone (they install nothing themselves)."""
+    no_sync_only, those of calls with --no-sync alone (they install nothing themselves) that
+    name no other directory or project."""
     found = set()
     for text in texts:
         try:
@@ -1960,7 +1961,8 @@ def uv_sync_options(texts, no_sync_only=False):
             if not words or os.path.basename(words[0]) != 'uv':
                 continue
             words = uv_run_bounded(words)
-            if no_sync_only and '--no-sync' not in words:
+            if no_sync_only and ('--no-sync' not in words or any(
+                    w.split('=', 1)[0] in ('--project', '--directory') for w in words)):
                 continue
             for i, word in enumerate(words):
                 name, eq, value = word.partition('=')
@@ -2021,17 +2023,22 @@ def uv_setup_script(versions):
             'chmod +x "$C/bin/uv.tmp" && mv "$C/bin/uv.tmp" "$C/bin/uv" || exit 1\n')
 
 
-def uv_prepare_script(project, version, lock, options):
+def uv_prepare_script(project, version, lock, options, needed=()):
     """Shell text (run there in tree/, $C set) that prepares the uv project: Python version
     made sure of (installed by uv for this account when it finds none) and the packages of
     its lockfile (lock: its digest) installed with the `uv sync` options; skipped when the
-    record of the last preparation (in the cache: version, lockfile, options) is the same
-    and the environment is still there, so a changed version prepares again."""
+    record of the last preparation (in the cache: version, lockfile, options, environment)
+    is the same and the environment is still there, so a changed version prepares again.
+    When uv refuses the options as declared conflicts it installs those this run needs
+    itself (needed: its `--no-sync` calls' options) and records nothing, so the next run
+    prepares again."""
     key = hashlib.sha256(project.encode()).hexdigest()[:16]
     base = ['uv', 'sync', '--frozen', '--python', version]
     sync = [*base, *options]
     clash = (f'{project}: the project declares {shlex.join(options)} incompatible; installing '
-             'the packages without them (each run installs the extras it asks for)')
+             'the packages ' + (f'with only {shlex.join(needed)}, which this run installs '
+                                'nothing for' if needed else 'without them')
+             + ' (each run installs the extras it asks for)')
     stamp = f'python {version} lock {lock} options {shlex.join(options)} env'.strip()
     q = shlex.quote
     reuse = (f'{project}: Python {version} and the packages of its {UV_LOCK} are prepared '
@@ -2053,7 +2060,8 @@ def uv_prepare_script(project, version, lock, options):
         + (f'    {{ {shlex.join(sync)}; echo $? > "$C/sync.code"; }} 2>&1 | tee "$C/sync.out"\n'
            '    c=$(cat "$C/sync.code")\n'
            '    if [ "$c" != 0 ] && grep -qi "declared conflicts" "$C/sync.out"; then\n'
-           f'      echo {q(clash)}; {shlex.join(base)} || exit $?\n'
+           f'      echo {q(clash)}; {shlex.join([*base, *needed])} || exit $?\n'
+           '      exit 0\n'  # not the options the record names: no record
            '    elif [ "$c" != 0 ]; then exit "$c"; fi\n'
            if options else f'    {shlex.join(sync)} || exit $?\n')
         + f'    mkdir -p "$C/{UV_PREPARED}" && printf "%s\\n" "$T" > "$S"\n'
@@ -3064,11 +3072,12 @@ class Gate:
             # The registry's commands, and this run's `uv run --no-sync` calls: its other uv
             # calls install what they ask for themselves (and may name another project).
             command = self.argv[0] if len(self.argv) == 1 else shlex.join(self.argv)
+            needed = uv_sync_options([command], no_sync_only=True)
             options = sorted_options(
                 uv_sync_options(registry_commands(registry, project, self.uv_versions))
-                + uv_sync_options([command], no_sync_only=True))
+                + needed)
             text += f'cd "$C/tree" || exit 1\n' + uv_prepare_script(project, version, lock,
-                                                                     options)
+                                                                     options, needed)
             text += f'cd "$C/tree" && cd {shlex.quote(rel)} || exit 1\n'
         return text + prepare_script()
 

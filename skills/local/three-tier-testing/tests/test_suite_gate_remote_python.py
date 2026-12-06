@@ -22,7 +22,7 @@ from test_suite_gate_remote import RemoteMixin  # noqa: E402
 #   pythons         the Pythons `uv python find <v>` finds (`uv python install` adds one)
 #   install-fail, sync-fail  make that step fail
 #   sync-extra-fail `uv sync` with any --extra fails as for an extra without a wheel there
-#   sync-clash      `uv sync` with any --extra fails as for extras declared incompatible
+#   sync-clash      `uv sync` with two --extra fails as for extras declared incompatible
 #   sync-wait       `uv sync` waits (up to 60s) until a file sync-go is there
 FAKE_UV = '''#!{python}
 import json, os, sys
@@ -63,7 +63,7 @@ if args[:1] == ['sync']:
     if (base / 'sync-extra-fail').exists() and '--extra' in args:
         sys.exit("error: Distribution `extra-only` can't be installed because it doesn't "
                  'have a wheel for the current platform')
-    if (base / 'sync-clash').exists() and '--extra' in args:
+    if (base / 'sync-clash').exists() and args.count('--extra') > 1:
         sys.exit('error: Extras `a` and `b` are incompatible with the declared conflicts')
     venv = Path('.venv')
     venv.mkdir(exist_ok=True)
@@ -73,13 +73,16 @@ if args[:1] == ['sync']:
     print('Installed packages')
     sys.exit(0)
 if args[:1] == ['run']:
-    i = 1
+    i, script = 1, False
     while i < len(args) and args[i].startswith('-'):
         if args[i] == '--directory':
             os.chdir(args[i + 1])
+        script = script or args[i] == '--script'
+        if args[i] == '--script' and not os.path.isfile(args[i + 1]):
+            sys.exit('error: Failed to read from file `' + args[i + 1] + '`')
         i += 2 if args[i] in ('--directory', '--project', '--extra', '--group', '--python',
                               '-p', '--with') else 1
-    command = args[i:]
+    command = [sys.executable, *args[i:]] if script else args[i:]
     if command[:1] == ['python']:
         command[0] = sys.executable
     os.execvp(command[0], command)
@@ -209,10 +212,13 @@ class EveryProjectTests(PythonCase):
         self.assertEqual(self.ran(), [('.', '3.13'), ('tools', '3.12'), ('tools', '3.13')])
         # uv's own --project / --directory=, but not the same words given to the program run.
         (self.remotes / 's3/uv-calls.jsonl').unlink()
+        (self.repo / 'job.py').write_text('pass\n')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'a script')
         self.run_there('uv run --project tools python -c pass && '
                        'uv run --directory=tools python -c pass && '
                        'uv run python -c pass --project tools --directory tools && '
-                       'uv run --script python -c pass --project tools && '
+                       'uv run --script job.py --project tools && '
                        'uv -q run python -c pass --project tools && '
                        'uv -q run --project tools python -c pass')
         self.assertEqual([v for _, v in self.ran()],
@@ -325,6 +331,15 @@ class PrepareTests(PythonCase):
                       'without them', result.stderr)
         self.assertEqual([c['args'][4:] for c in self.uv_calls('s3') if c['args'][:1] == ['sync']],
                          [['--extra', 'a', '--extra', 'b'], []])
+        # A run whose `uv run --no-sync` needs one of them gets it; nothing is recorded as
+        # prepared, so the next run prepares again. One naming another project adds nothing.
+        (self.remotes / 's3/uv-calls.jsonl').unlink()
+        result = self.run_there('uv run --no-sync --extra a python -c pass && '
+                                'uv run --project . --no-sync --group lint python -c pass')
+        self.assertIn('installing the packages with only --extra a', result.stderr)
+        self.run_there('uv run --no-sync --extra a python -c pass # again')
+        self.assertEqual([c['args'][4:] for c in self.uv_calls('s3') if c['args'][:1] == ['sync']],
+                         [['--extra', 'a', '--extra', 'b'], ['--extra', 'a']] * 2)
 
     def test_an_extra_that_cannot_be_installed_there_makes_the_next_host_be_tried(self):
         self.project(pin='3.13')
