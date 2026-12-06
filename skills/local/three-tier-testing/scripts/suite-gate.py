@@ -1952,6 +1952,8 @@ ENV_SIGNS = [re.compile(pattern) for pattern in (
     # uv: the Python asked for is not there and cannot be downloaded
     r'No interpreter found for Python',
     r'No download found for request',
+    # uv: the only Python it finds there cannot be used (s3-swy's /usr/bin/python3)
+    r'Failed to inspect Python interpreter',
 )]
 ENV_SIGN_LINES = 3  # matching lines kept for the gap and the messages
 ENV_SIGN_SCAN_BYTES = 4 * 1024 * 1024  # of each end of a long output

@@ -26,6 +26,8 @@ SIGNS = {
         " for the current platform' >&2", 1),
     'uv: no Python': ("echo 'error: No interpreter found for Python 3.13 in virtual "
                       "environments, managed installations, or search path' >&2", 2),
+    'uv: unusable Python': ("echo 'error: Failed to inspect Python interpreter from first "
+                            "executable in the search path at `/usr/bin/python3`' >&2", 2),
 }
 
 

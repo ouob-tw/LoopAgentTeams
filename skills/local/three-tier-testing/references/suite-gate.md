@@ -223,7 +223,7 @@ uv run --no-project python <skill>/scripts/suite-gate.py light -- '<指令>'
   - 含 `command not found` 或 `指令找不到`（bash、zsh，含中文語系）。
   - shell 前綴行裡的 `not found`：`(?:^|[\s\[(])(?:\S*/)?(?:sh|bash|dash|zsh|ksh|mksh|ash|busybox)(?:\[\d+\])?:\s.*\bnot found\b`，例如 `sh: 1: cargo: not found`、`[WebServer] /bin/sh: 1: bun: not found`；以及 dash 跑腳本的 `^\S+:\s*\d+:\s*\S[^:]*:\s*not found\s*$`，例如 `./run.sh: 3: cargo: not found`。
   - uv 沒有適合的安裝檔：`doesn't have a source distribution or wheel for the current platform`、`only has wheels with the following Python…`／`…platform…`、`has no wheels with a matching Python…`／`…platform…`。
-  - uv 找不到要求的 Python：`No interpreter found for Python`、`No download found for request`。
+  - uv 找不到要求的 Python：`No interpreter found for Python`、`No download found for request`，以及找到的 Python 不能用時的 `Failed to inspect Python interpreter`。
 - 比對範圍是別台那次的完整輸出（很長時取開頭與結尾各 4 MiB）；擷取最多 3 行符合的行，只有結束碼符合時寫 `exit 127`。
 - 別台那次的輸出照常即時顯示，並存成失敗日誌（和失敗紀錄的 `failure_output` 同一個目錄，訊息印出路徑）。
 - 這台通過：記這台的一般紀錄（`host` 為 `null`，指紋算法不變，照常可沿用、當合併證據），並把那台記成這個目錄的缺口，缺什麼寫「the run there exited <碼> with signs that host lacks something: <擷取的行>」，缺口另有 `output` 欄位指向別台那次的失敗日誌，`status` 文字也印出 `its output: <路徑>`。
