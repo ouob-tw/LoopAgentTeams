@@ -1424,9 +1424,15 @@ def local_target(target):
     host = host.lower().rstrip('.')
     try:
         address = ipaddress.ip_address(host)
+    except ValueError:
+        try:  # shorthand IPv4 the resolver also reads: 127.1, 0, 2130706433, 0x7f.1
+            address = ipaddress.ip_address(socket.inet_aton(host))
+        except OSError:
+            address = None
+    if address is not None:
         address = getattr(address, 'ipv4_mapped', None) or address
         local = address.is_loopback or address.is_unspecified
-    except ValueError:
+    else:
         name = socket.gethostname().lower()
         local = host in ADB_LOCAL_NAMES or host.endswith('.localhost') \
             or host in (name, name.split('.')[0])

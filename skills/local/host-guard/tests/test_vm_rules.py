@@ -546,6 +546,9 @@ class AdbTests(VmCase):
                 (f'adb connect {name}:5601', 'pixel'),
                 (f'adb connect {name.lower()}.:5555', '<name>'),
                 ('adb pair 127.0.0.1:37000 123456', '<name>'),
+                (f'adb -s {PHONE} connect 127.1:5601', 'pixel'),
+                (f'adb -s {PHONE} connect 0:5601', 'pixel'),
+                (f'adb -s {PHONE} connect 2130706433:5601', 'pixel'),
                 (f'adb -s {PHONE} pair localhost:37000', '<name>'),
                 ("bash -c 'adb connect 127.0.0.1:5601'", 'pixel')]:
             with self.subTest(command):
