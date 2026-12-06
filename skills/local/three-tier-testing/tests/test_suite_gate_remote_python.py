@@ -292,6 +292,8 @@ class PrepareTests(PythonCase):
             {'command': 'uv run pytest --extra not-uvs', 'cwd': '.'},
             {'command': 'uv --offline run pytest --group not-uvs-either', 'cwd': '.'},
             {'command': 'uv run --script t.py --extra nor-this', 'cwd': '.'},
+            {'command': 'uv run --project nested --group nested-only pytest', 'cwd': '.'},
+            {'command': 'uv run --directory .. --group back-here pytest', 'cwd': 'nested'},
             {'command': 'uv run --all-extras --extra x python -c pass', 'cwd': 'nested'}],
             'affected': {'commands': {'.': 'uv run --group types pytest {tests}'}, 'map': []}}
 
@@ -307,11 +309,11 @@ class PrepareTests(PythonCase):
             return sync[4:]
         # This run's own --extra is left to its `uv run`, unless it installs nothing.
         self.assertEqual(sync_options('uv run --extra dev python -c pass'),
-                         ['--extra', 'mine', '--extra', 'test', '--group', 'lint',
-                          '--group', 'types'])
+                         ['--extra', 'mine', '--extra', 'test', '--group', 'back-here',
+                          '--group', 'lint', '--group', 'types'])
         self.assertEqual(sync_options('uv run --no-sync --extra dev python -c pass'),
                          ['--extra', 'dev', '--extra', 'mine', '--extra', 'test',
-                          '--group', 'lint', '--group', 'types'])
+                          '--group', 'back-here', '--group', 'lint', '--group', 'types'])
         # uv refuses --extra beside --all-extras: the one asking for all wins.
         registry['full_suites'].append({'command': 'uv run --all-extras --all-groups '
                                                    'python -c pass', 'cwd': '.'})
@@ -331,15 +333,24 @@ class PrepareTests(PythonCase):
                       'without them', result.stderr)
         self.assertEqual([c['args'][4:] for c in self.uv_calls('s3') if c['args'][:1] == ['sync']],
                          [['--extra', 'a', '--extra', 'b'], []])
-        # A run whose `uv run --no-sync` needs one of them gets it; nothing is recorded as
-        # prepared, so the next run prepares again. One naming another project adds nothing.
-        (self.remotes / 's3/uv-calls.jsonl').unlink()
-        result = self.run_there('uv run --no-sync --extra a python -c pass && '
-                                'uv run --project . --no-sync --group lint python -c pass')
-        self.assertIn('installing the packages with only --extra a', result.stderr)
-        self.run_there('uv run --no-sync --extra a python -c pass # again')
-        self.assertEqual([c['args'][4:] for c in self.uv_calls('s3') if c['args'][:1] == ['sync']],
-                         [['--extra', 'a', '--extra', 'b'], ['--extra', 'a']] * 2)
+        # A run whose `uv run --no-sync` calls in this project need some of them gets those,
+        # recorded for a run needing the same; one landing in another project adds nothing.
+        self.project('tools', pin='3.13')
+        sync_calls = len([c for c in self.uv_calls('s3') if c['args'][:1] == ['sync']])
+        needs = ('uv run --no-sync --extra a python -c pass && '
+                 'uv run --project . --no-sync --group lint python -c pass && '
+                 'uv run --project tools --no-sync --group other python -c pass')
+        result = self.run_there(needs)
+        self.assertIn('installing the packages with only --extra a --group lint',
+                      result.stderr)
+        again = self.run_there(needs + ' # again')
+        self.assertIn('prepared already', again.stderr)
+        self.run_there('uv run --no-sync --extra b python -c pass')
+        syncs = [c['args'][4:] for c in self.uv_calls('s3') if c['args'][:1] == ['sync']]
+        self.assertEqual(syncs[sync_calls:],
+                         [['--extra', 'a', '--extra', 'b', '--group', 'lint'],
+                          ['--extra', 'a', '--group', 'lint'],
+                          ['--extra', 'a', '--extra', 'b'], ['--extra', 'b']])
 
     def test_an_extra_that_cannot_be_installed_there_makes_the_next_host_be_tried(self):
         self.project(pin='3.13')

@@ -1946,12 +1946,31 @@ def uv_run_bounded(words):
     return words
 
 
-def uv_sync_options(texts, no_sync_only=False):
-    """The extras and groups (`uv sync` options) the uv calls in shell texts ask for; with
-    no_sync_only, those of calls with --no-sync alone (they install nothing themselves) that
-    name no other directory or project."""
+def uv_target(words, cwd):
+    """The repo-relative directory a bounded uv call works in (cwd moved by its own
+    --directory, then --project), or None when it leaves the repo or cannot be told."""
+    where = {'--directory': None, '--project': None}
+    for i, word in enumerate(words):
+        name, eq, value = word.partition('=')
+        if name in where:
+            where[name] = value if eq else (words[i + 1] if i + 1 < len(words) else None)
+    target = cwd
+    for name in ('--directory', '--project'):
+        if where[name] is not None:
+            if os.path.isabs(where[name]):
+                return None
+            target = os.path.normpath(os.path.join(target, where[name]))
+    return None if target == '..' or target.startswith('../') else target
+
+
+def uv_sync_options(calls, project, projects, no_sync_only=False):
+    """The extras and groups (`uv sync` options) the uv calls of (shell text, repo-relative
+    directory it runs in) pairs ask for in the uv project `project` (of `projects`: a call
+    whose --directory/--project lands in another project is that one's); with no_sync_only,
+    those of calls with --no-sync alone (they install nothing themselves). A `cd` inside the
+    text is not followed."""
     found = set()
-    for text in texts:
+    for text, cwd in calls:
         try:
             commands = split_commands(text)
         except UnreadableShellInput:
@@ -1961,8 +1980,10 @@ def uv_sync_options(texts, no_sync_only=False):
             if not words or os.path.basename(words[0]) != 'uv':
                 continue
             words = uv_run_bounded(words)
-            if no_sync_only and ('--no-sync' not in words or any(
-                    w.split('=', 1)[0] in ('--project', '--directory') for w in words)):
+            if no_sync_only and '--no-sync' not in words:
+                continue
+            target = uv_target(words, cwd)
+            if target is None or owning_project(projects, target) != project:
                 continue
             for i, word in enumerate(words):
                 name, eq, value = word.partition('=')
@@ -1987,26 +2008,22 @@ def sorted_options(options):
     return [word for item in sorted(found) for word in item]
 
 
-def registry_commands(registry, project, projects):
-    """The shell texts the registry runs in the uv project `project` (of the copy's
-    `projects`; a nested project's directories are its own): its full suites, affected
+def registry_commands(registry):
+    """(shell text, its directory) of what the registry runs: its full suites, affected
     command templates and checks."""
-    def inside(where):
-        return owning_project(projects, where) == project
-    texts = [s['command'] for s in _registered_suites(registry) if inside(s['cwd'])]
+    calls = [(s['command'], s['cwd']) for s in _registered_suites(registry)]
     affected = registry.get('affected') if isinstance(registry, dict) else None
     if isinstance(affected, dict):
         commands = affected.get('commands')
         for where, template in (commands.items() if isinstance(commands, dict) else []):
-            if isinstance(where, str) and isinstance(template, str) and inside(_dir_key(where)):
-                texts.append(template)
+            if isinstance(where, str) and isinstance(template, str):
+                calls.append((template, _dir_key(where)))
         checks = affected.get('checks')
         for check in checks if isinstance(checks, list) else []:
             if isinstance(check, dict) and isinstance(check.get('command'), str) \
-                    and isinstance(check.get('cwd', '.'), str) \
-                    and inside(_dir_key(check.get('cwd', '.'))):
-                texts.append(check['command'])
-    return texts
+                    and isinstance(check.get('cwd', '.'), str):
+                calls.append((check['command'], _dir_key(check.get('cwd', '.'))))
+    return calls
 
 
 def uv_setup_script(versions):
@@ -2030,8 +2047,8 @@ def uv_prepare_script(project, version, lock, options, needed=()):
     record of the last preparation (in the cache: version, lockfile, options, environment)
     is the same and the environment is still there, so a changed version prepares again.
     When uv refuses the options as declared conflicts it installs those this run needs
-    itself (needed: its `--no-sync` calls' options) and records nothing, so the next run
-    prepares again."""
+    itself (needed: its `--no-sync` calls' options) and records that narrower preparation,
+    which only a run needing the same reuses."""
     key = hashlib.sha256(project.encode()).hexdigest()[:16]
     base = ['uv', 'sync', '--frozen', '--python', version]
     sync = [*base, *options]
@@ -2047,8 +2064,9 @@ def uv_prepare_script(project, version, lock, options, needed=()):
     return (
         f'( cd {q(project)} || exit 1\n'
         f'  S="$C/{UV_PREPARED}/{key}" E="${{UV_PROJECT_ENVIRONMENT:-.venv}}"\n'
-        f'  T={q(stamp)}" $E"\n'
-        '  if [ "$(cat "$S" 2>/dev/null)" = "$T" ] && [ -d "$E" ]; then\n'
+        f'  T={q(stamp)}" $E" F={q(f" fallback {shlex.join(needed)}")}\n'
+        '  R=$(cat "$S" 2>/dev/null)\n'
+        '  if { [ "$R" = "$T" ] || [ "$R" = "$T$F" ]; } && [ -d "$E" ]; then\n'
         f'    echo {q(reuse)}\n'
         '  else\n'
         f'    rm -f "$S"; echo {q(fresh)}\n'
@@ -2061,7 +2079,7 @@ def uv_prepare_script(project, version, lock, options, needed=()):
            '    c=$(cat "$C/sync.code")\n'
            '    if [ "$c" != 0 ] && grep -qi "declared conflicts" "$C/sync.out"; then\n'
            f'      echo {q(clash)}; {shlex.join([*base, *needed])} || exit $?\n'
-           '      exit 0\n'  # not the options the record names: no record
+           '      T=$T$F\n'  # what was installed: base and this run's needs
            '    elif [ "$c" != 0 ]; then exit "$c"; fi\n'
            if options else f'    {shlex.join(sync)} || exit $?\n')
         + f'    mkdir -p "$C/{UV_PREPARED}" && printf "%s\\n" "$T" > "$S"\n'
@@ -3072,9 +3090,10 @@ class Gate:
             # The registry's commands, and this run's `uv run --no-sync` calls: its other uv
             # calls install what they ask for themselves (and may name another project).
             command = self.argv[0] if len(self.argv) == 1 else shlex.join(self.argv)
-            needed = uv_sync_options([command], no_sync_only=True)
+            needed = uv_sync_options([(command, rel)], project, self.uv_versions,
+                                     no_sync_only=True)
             options = sorted_options(
-                uv_sync_options(registry_commands(registry, project, self.uv_versions))
+                uv_sync_options(registry_commands(registry), project, self.uv_versions)
                 + needed)
             text += f'cd "$C/tree" || exit 1\n' + uv_prepare_script(project, version, lock,
                                                                      options, needed)
