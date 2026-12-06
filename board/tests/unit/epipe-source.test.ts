@@ -10,11 +10,19 @@ test('an unhandled EPIPE says which spawn made the pipe, and still fails as befo
 	const run = spawn(process.execPath, ['--preload', join(tests, 'epipe-source.ts'), join(tests, 'fixtures/epipe-stdin.ts')], { detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
 	let stderr = '';
 	run.stderr!.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
-	const status = await new Promise<number | null>((resolve) => run.on('close', resolve));
+	let status: number | null;
 	try {
-		process.kill(-run.pid!, 'SIGKILL');
-	} catch {
-		// The group is already gone.
+		status = await new Promise<number | null>((resolve, reject) => {
+			run.on('error', reject);
+			run.on('close', resolve);
+			setTimeout(() => reject(new Error(`the fixture did not end in 20 s; stderr:\n${stderr}`)), 20_000);
+		});
+	} finally {
+		try {
+			process.kill(-run.pid!, 'SIGKILL');
+		} catch {
+			// The group is already gone, or never started.
+		}
 	}
 	expect(stderr).toContain('EPIPE source (#808)');
 	expect(stderr).toContain('the stdin of ["sh","-c","exec 0<&-; sleep 2"], spawned from');
@@ -22,4 +30,4 @@ test('an unhandled EPIPE says which spawn made the pipe, and still fails as befo
 	// Not caught: the process dies of the error, which is shown after the source.
 	expect(status).not.toBe(0);
 	expect(stderr.search(/error: (write EPIPE|EPIPE: broken pipe)/)).toBeGreaterThan(stderr.indexOf('EPIPE source (#808)'));
-});
+}, 30_000);
