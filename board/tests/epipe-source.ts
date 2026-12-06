@@ -42,8 +42,15 @@ const emit = EventEmitter.prototype.emit;
 EventEmitter.prototype.emit = function (this: EventEmitter, event: string | symbol, ...args: unknown[]) {
 	if (event === 'connection' && this instanceof Server && args[0] instanceof Socket) {
 		madeAt.set(args[0], madeAt.get(this) ?? 'accepted by a server');
-	} else if (event === 'error' && (args[0] as { code?: unknown } | undefined)?.code === 'EPIPE' && this.listenerCount('error') === 0) {
-		process.stderr.write(`EPIPE source (#808), in ${Bun.main}: a ${this.constructor?.name ?? 'stream'} ${madeAt.get(this) ?? 'made where this preload did not see'}\n`);
+	} else if (event === 'error' && this.listenerCount('error') === 0) {
+		// Whatever goes wrong here, the error itself goes on below.
+		try {
+			if ((args[0] as { code?: unknown } | undefined)?.code === 'EPIPE') {
+				process.stderr.write(`EPIPE source (#808), in ${Bun.main}: a ${this.constructor?.name ?? 'stream'} ${madeAt.get(this) ?? 'made where this preload did not see'}\n`);
+			}
+		} catch {
+			// The note is lost, not the error.
+		}
 	}
 	return emit.call(this, event, ...args);
 } as typeof emit;
