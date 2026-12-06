@@ -735,9 +735,19 @@ class FailureMessageTests(VmCase):
             self.assertIn(reason, err, args)
             self.assertIn(step, err, args)
         self.set_docker({'busi-vm-win': {'running': True}})
-        err = self.refused('borrow', 'mac', 'y', who='bebe')  # mac's container is gone
-        self.assertIn('不存在', err)
-        self.assertIn('vm start', err)
+        out = self.ok('borrow', 'mac', 'y', who='bebe')  # mac's container is gone: lease only
+        self.assertIn('不存在', out)
+        self.assertIn('create.sh', out)
+        self.assertIn('vm start mac', out)
+        self.assertEqual(self.leases()['mac']['borrower'], 'bebe')
+        self.assertIsNone(self.leases()['mac']['powered_on_at'])
+        self.assertNotIn(['docker', 'start', 'busi-vm-mac'], self.starts())
+        err = self.refused('borrow', 'mac', 'z')
+        self.assertIn('bebe', err)
+        self.assertIn('create.sh', self.refused('start', 'mac', who='bebe'))
+        self.set_docker({'busi-vm-win': {'running': True}, 'busi-vm-mac': {'running': False}})
+        self.ok('start', 'mac', who='bebe')  # after docker create from create.sh
+        self.assertTrue(self.running('busi-vm-mac'))
 
 
 ENGINE = '/fake-sdk/emulator/qemu/linux-x86_64/qemu-system-x86_64-headless'

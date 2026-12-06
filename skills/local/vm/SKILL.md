@@ -70,6 +70,8 @@ uv run --no-project python <skill>/scripts/vm.py
 
 `vm status <機器>`、`vm borrow`、`vm start` 會比對登記的 `memory_gb` 與容器的記憶體上限，也檢查和其他清單機器有沒有共用核心；不一致只印「警告」（寫明兩邊數字與修正方式），不擋開機。看到警告就照訊息修正。
 
+已登記機器的容器不見了（例如被清理工具刪掉）：`vm borrow` 只登記借用、不開機並說明下一步；照 `~/vm/<機器>/create.sh` 以 `docker create` 重建（只建立），再 `vm start`。
+
 不要用 `docker run` 建立掛 `/dev/kvm` 的容器：它會直接開機、跳過記憶體檢查，host-guard 會擋下。
 
 ## Android 模擬器

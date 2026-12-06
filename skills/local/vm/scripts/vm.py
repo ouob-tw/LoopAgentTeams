@@ -1016,9 +1016,14 @@ class Vm:
             if running:
                 raise Refused(f'{name} 沒有人借用卻在執行，看守程式會把它關機。等 vm list 顯示'
                               f'關機後再 vm borrow {name}。')
-            if running is None:
-                raise Refused(f'{name} 的容器 {machine["container"]} 不存在。新登記的機器用 '
-                              'vm add 的登記者身分建立容器後，以 vm start 開機。')
+            if running is None:  # container gone: lease without booting, borrower recreates it
+                leases[name] = new_lease(who, purpose, current, hours, None)
+                self.store.save_leases(leases)
+                self.store.log('borrow', name, who, f'{purpose}（容器不存在，未開機）', who)
+                return (f'已借用 {name}，到期 {taipei(parse(leases[name]["expires_at"]))}，但容器 '
+                        f'{machine["container"]} 不存在所以沒有開機。照 ~/vm/{machine["folder"]}/'
+                        f'create.sh 的 docker create 指令重建容器（只建立不開機），再 vm start {name}。'
+                        f'用完請 vm return {name}。')
             admit(self.store, self.units(machines, leases), leases, name,
                   float(machine['memory_gb']), current)
             error = self.docker.start(machine['container'])
@@ -1158,7 +1163,8 @@ class Vm:
                 if running:
                     return f'{key} 已經在執行。'
                 if running is None:
-                    raise Refused(f'{key} 的容器 {machine["container"]} 不存在，先照官方說明以 '
+                    raise Refused(f'{key} 的容器 {machine["container"]} 不存在，先照 '
+                                  f'~/vm/{machine["folder"]}/create.sh（沒有就照官方說明）以 '
                                   'docker create 建立（不要用 docker run）。')
                 admit(self.store, self.units(machines, leases), leases, key,
                       unit.memory_gb, current)
