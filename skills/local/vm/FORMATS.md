@@ -142,7 +142,7 @@ machines:
 {"time": "2026-11-17T02:50:00Z", "action": "remind", "machine": "win", "borrower": "luna", "reason": "10 分鐘後到期", "by": "watch"}
 ```
 
-`by` 是 `watch`（看守）、借用者名稱或 `使用者`。轉換機器清單記 `migrate`，`vm add` 改保留清單記 `keep-list`。看守的 `action`：`remind`、`stop`、`release`、`absent`、`stop-failed`、`retry-stop`、`low-memory`、`low-memory-end`，模擬器另有 `baseline`（記下已在執行的模擬器）與 `unleased`（第一次看到沒借用的模擬器）。模擬器的 adb 服務與開機另有：`boot-failed`（開機失敗或中途被中斷，已收拾、借用保留）、`adb-restart`（服務不見了，已以隔離環境重開）、`adb-extra-device`（裝置清單重讀後仍多出不明裝置）、`adb-unreadable`（讀不到裝置清單）、`adb-no-device`（等不到自己的模擬器出現在服務上）、`adb-port-taken`（服務埠被別的程式占用）、`orphan-server`（看守結束借用已不存在、卻帶著 vm 借用編號的 adb 服務）。舊版的 `adopt`（接手已在執行的模擬器）不再產生。模擬器的 `stop`（以及 `boot-failed` 的收拾；模擬器已關、只剩 adb 服務關不掉的 `stop-failed`）另有 `route` 欄位，記下是什麼結束了模擬器：`console-kill`（經主控台 `kill`）、`sigterm`、`sigkill`，或 `not-running`（要關時已經不在）。
+`by` 是 `watch`（看守）、借用者名稱或 `使用者`。轉換機器清單記 `migrate`，`vm add` 改保留清單記 `keep-list`。看守的 `action`：`remind`、`stop`、`release`、`absent`、`stop-failed`、`retry-stop`、`low-memory`、`low-memory-end`，模擬器另有 `baseline`（記下已在執行的模擬器）與 `unleased`（第一次看到沒借用的模擬器）。模擬器的 adb 服務與開機另有：`boot-failed`（開機失敗或中途被中斷，已收拾、借用保留）、`adb-restart`（服務不見了，已以隔離環境重開）、`adb-extra-device`（裝置清單重讀後仍多出不明裝置）、`adb-unreadable`（讀不到裝置清單）、`adb-no-device`（等不到自己的模擬器出現在服務上）、`adb-port-taken`（服務埠被別的程式占用）、`orphan-server`（看守結束借用已不存在、卻帶著 vm 借用編號的 adb 服務）、`adb-halted`（vm adb 重試前核對到裝置清單多出不明裝置，已停下這筆借用的模擬器與服務）。舊版的 `adopt`（接手已在執行的模擬器）不再產生。模擬器的 `stop`（以及 `boot-failed` 的收拾；模擬器已關、只剩 adb 服務關不掉的 `stop-failed`）另有 `route` 欄位，記下是什麼結束了模擬器：`console-kill`（經主控台 `kill`）、`sigterm`、`sigkill`，或 `not-running`（要關時已經不在）。
 
 ## 其他資料（不是狀態檔）
 

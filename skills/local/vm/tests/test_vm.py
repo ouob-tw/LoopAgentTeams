@@ -12,7 +12,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import io
 import unittest
+from unittest import mock
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parents[1]
@@ -897,10 +899,11 @@ class AndroidCase(VmCase):
 
     def adb(self):
         """adb calls other than vm's own server start and device reads."""
-        return [r for r in self.calls('adb') if r[3:] not in (['devices'], ['start-server'])]
+        return [r for r in self.calls('adb')
+                if r[3:] not in (['devices'], ['devices', '-l'], ['start-server'])]
 
     def device_reads(self, port):
-        return [r for r in self.calls('adb') if r[1:] == ['-P', str(port), 'devices']]
+        return [r for r in self.calls('adb') if r[1:4] == ['-P', str(port), 'devices']]
 
     def consoles(self):
         return self.calls('console')
@@ -1125,11 +1128,11 @@ class AndroidBootFailureTests(AndroidCase):
 class AndroidAdbTests(AndroidCase):
     def test_vm_adb_adds_the_own_server_and_serial_and_returns_the_adb_exit_code(self):
         self.ok('borrow', 'android', 'x', '--avd', 'pixel')
-        result = self.vm_adb('install', 'app.apk')
+        result = self.vm_adb('shell', 'pm', 'list', 'packages')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('fake adb ran install app.apk on emulator-5600 via 5700', result.stdout)
-        self.assertEqual(self.adb(), [['adb', '-P', '5700', '-s', 'emulator-5600', 'install',
-                                       'app.apk']])
+        self.assertIn('fake adb ran shell pm list packages on emulator-5600 via 5700', result.stdout)
+        self.assertEqual(self.adb(), [['adb', '-P', '5700', '-s', 'emulator-5600', 'shell', 'pm',
+                                       'list', 'packages']])
         self.assertEqual(self.vm_adb('shell', 'ls', '-s', '-e').returncode, 0)  # after the command
         self.update_android(adb_exit=3)
         self.assertEqual(self.vm_adb('shell', 'false').returncode, 3)
@@ -1223,6 +1226,136 @@ class AndroidAdbTests(AndroidCase):
         (self.root / 'leases.json').write_text(json.dumps({'leases': leases}))
         self.assertIn('舊借用', self.vm_adb('devices').stderr)
         self.assertIn('vm return 後重借', self.ok('status', 'android', '--avd', 'pixel'))
+
+
+class AndroidAdbRetryTests(AndroidCase):
+    """D6: pull/push/install after the emulator's link to its adb server dropped."""
+
+    def setUp(self):
+        super().setUp()
+        self.ok('borrow', 'android', 'x', '--avd', 'pixel')
+        self.update_android(remote_files={'/sdcard/big.bin': 1000})
+        self.out = self.tmp / 'out.bin'
+
+    def runs(self, word):
+        return [r for r in self.adb() if r[5:6] == [word]]
+
+    def retry_lines(self, result):
+        return [line for line in result.stderr.splitlines() if '次重試' in line]
+
+    def test_a_dropped_pull_is_retried_once_and_checked_by_size(self):
+        self.update_android(drops=1)
+        result = self.vm_adb('pull', '/sdcard/big.bin', str(self.out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.out.stat().st_size, 1000)
+        self.assertEqual(len(self.runs('pull')), 2)
+        lines = self.retry_lines(result)
+        self.assertEqual(len(lines), 1)
+        self.assertIn('transport 1→2', lines[0])
+        self.assertIn('第 1/2 次重試 pull', lines[0])
+        self.assertTrue(any(r[5:7] == ['shell', 'stat'] for r in self.adb()))
+        self.assertIn('[ 50%] /sdcard/big.bin', result.stdout)  # adb's output still comes through
+
+    def test_a_pull_that_keeps_dropping_stops_after_two_retries(self):
+        self.update_android(drops=5)
+        result = self.vm_adb('pull', '/sdcard/big.bin', str(self.out))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(self.runs('pull')), 3)
+        self.assertEqual(len(self.retry_lines(result)), 2)
+        self.assertIn('重試 2 次仍失敗', result.stderr)
+
+    def test_a_pull_that_wrote_too_few_bytes_is_retried(self):
+        self.update_android(short_pull=1)
+        result = self.vm_adb('pull', '/sdcard/big.bin', str(self.tmp))  # into a folder
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('999 位元組，裝置上是 1000 位元組', self.retry_lines(result)[0])
+        self.assertEqual((self.tmp / 'big.bin').stat().st_size, 1000)
+
+    def test_the_emulator_coming_back_late_is_waited_for(self):
+        self.update_android(drops=1, drop_absent_reads=3)
+        result = self.vm_adb('pull', '/sdcard/big.bin', str(self.out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.runs('pull')), 2)
+
+    def test_an_emulator_not_back_within_five_seconds_is_not_retried(self):
+        self.update_android(drops=1, drop_absent_reads=1000)
+        result = self.vm_adb('pull', '/sdcard/big.bin', str(self.out))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(self.runs('pull')), 1)
+        self.assertIn('5 秒內沒有重新出現', result.stderr)
+
+    def test_push_and_install_are_retried_only_when_nothing_was_sent(self):
+        apk = self.tmp / 'app.apk'
+        apk.write_bytes(b'apk' * 10)
+        self.update_android(not_found=1)  # the very first request found no device
+        result = self.vm_adb('push', str(apk), '/sdcard/app.apk')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.runs('push')), 2)
+        self.assertEqual(len(self.retry_lines(result)), 1)
+        self.update_android(not_found=1)
+        self.assertEqual(self.vm_adb('install', str(apk)).returncode, 0)
+        self.assertEqual(len(self.runs('install')), 2)
+
+    def test_a_drop_after_push_or_install_was_sent_is_reported_uncertain(self):
+        apk = self.tmp / 'app.apk'
+        apk.write_bytes(b'apk' * 10)
+        self.update_android(drops=1)
+        result = self.vm_adb('install', str(apk))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(self.runs('install')), 1)
+        self.assertIn('結果不確定', result.stderr)
+        self.assertEqual(self.retry_lines(result), [])
+        # Why: on this fake (as on devices that refuse a plain reinstall) repeating it fails.
+        again = self.vm_adb('install', str(apk))
+        self.assertIn('INSTALL_FAILED_ALREADY_EXISTS', again.stderr)
+        self.update_android(drops=1)
+        result = self.vm_adb('push', str(apk), '/sdcard/app.apk')
+        self.assertEqual((result.returncode, len(self.runs('push'))), (1, 1))
+        self.assertIn('結果不確定', result.stderr)
+
+    def test_other_commands_and_adb_errors_are_not_retried(self):
+        result = self.vm_adb('pull', '/sdcard/missing.bin', str(self.out))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(self.runs('pull')), 1)
+        self.assertNotIn('vm：', result.stderr)
+        self.update_android(drops=1, adb_exit=1)
+        result = self.vm_adb('shell', 'cat', '/sdcard/big.bin')
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(self.runs('shell')), 1)
+        self.assertEqual(self.retry_lines(result), [])
+
+    def test_a_lease_that_changes_between_attempts_stops_the_retries(self):
+        self.update_android(drops=1, drop_returns_lease=True)
+        result = self.vm_adb('pull', '/sdcard/big.bin', str(self.out))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(self.runs('pull')), 1)
+        self.assertIn('不再重試', result.stderr)
+
+    def test_a_stranger_on_the_server_before_a_retry_stops_the_lease(self):
+        self.update_android(drops=1, drop_adds_extra=5700)
+        result = self.vm_adb('pull', '/sdcard/big.bin', str(self.out))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(self.runs('pull')), 1)
+        self.assertIn('多出不明裝置', result.stderr)
+        self.assertEqual(self.emulators(), {})
+        self.assertEqual(self.servers(), {})
+        self.assertIn('adb-halted', [e['action'] for e in self.log()])
+
+    def test_a_port_held_by_another_program_before_a_retry_sends_nothing(self):
+        self.update_android(drops=1)
+        machine = self.in_process()
+        real = machine.android.server
+
+        def taken_on_retry(lease, calls=[]):
+            calls.append(1)
+            return real(lease) if len(calls) == 1 else ('foreign', [777])
+        machine.android.server = taken_on_retry
+        out = self.tmp / 'stdout.bin'
+        with open(out, 'wb') as sink, mock.patch.object(sys, 'stdout', io.TextIOWrapper(sink)):
+            code = machine.adb('android', ['pull', '/sdcard/big.bin', str(self.out)], False,
+                               'pixel')
+        self.assertEqual(code, 1)
+        self.assertEqual(len(self.runs('pull')), 1)
 
 
 class AndroidDeviceCheckTests(AndroidCase):

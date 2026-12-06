@@ -57,6 +57,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from io import StringIO
 from pathlib import Path
@@ -127,6 +128,11 @@ DEVICE_REREAD_SECONDS = (0.05, 0.1, 0.2, 0.4)  # an extra device must outlast th
 ANDROID_REGISTER_WAIT_SECONDS = 60
 ADB_NOTIFY_EVERY = dt.timedelta(minutes=10)
 CONSOLE_TIMEOUT_SECONDS = 5
+# vm adb retries these after the emulator's link to its adb server dropped (D6): pull is
+# read-only and checked by size afterwards; push and install only when nothing was sent.
+ADB_RETRY_COMMANDS = ('pull', 'push', 'install', 'install-multiple', 'install-multi-package')
+ADB_RETRIES = 2
+ADB_REREGISTER_WAIT_SECONDS = 5
 # How Android.stop ended an emulator, written as `route` on its vm.log entry.
 STOP_ROUTES = ('console-kill', 'sigterm', 'sigkill', 'not-running')
 ANDROID_OVERHEAD_GB = 2.0  # emulator process memory on top of the AVD's hw.ramSize
@@ -1327,13 +1333,15 @@ def per_lease_server(lease):
     return bool(lease and lease.get('lease_id') and lease.get('adb_port'))
 
 
-def device_serials(text):
-    """Serials an `adb devices` listing shows, in any state (device, offline, ...)."""
-    found = set()
+def device_table(text):
+    """{serial: (state, transport id or None)} of an `adb devices -l` listing, any state."""
+    found = {}
     for line in text.splitlines():
         words = line.split()
         if words and not line.startswith(('List of', '*')):
-            found.add(words[0])
+            tid = next((w.split(':', 1)[1] for w in words if w.startswith('transport_id:')), '')
+            found[words[0]] = (words[1] if len(words) > 1 else '',
+                               int(tid) if tid.isdigit() else None)
     return found
 
 
@@ -1503,10 +1511,15 @@ class Android:
                 raise ServerError(f'adb 服務沒有出現在連線埠 {lease["adb_port"]}（{state}）')
             time.sleep(0.2)
 
+    def device_states(self, lease):
+        """{serial: (state, transport id)} the lease's server lists; None when unreadable."""
+        result = self.adb(lease, ['devices', '-l'])
+        return None if result.returncode else device_table(result.stdout)
+
     def devices(self, lease):
         """Serials the lease's server lists; None when the list could not be read."""
-        result = self.adb(lease, ['devices'])
-        return None if result.returncode else device_serials(result.stdout)
+        states = self.device_states(lease)
+        return None if states is None else set(states)
 
     def stop_server(self, lease):
         """SIGTERM, then SIGKILL, this lease's own adb server processes; each signal goes to a
@@ -1872,7 +1885,47 @@ def adb_args_or_refuse(args):
     if word in ADB_REFUSED_COMMANDS:
         raise Refused(f'vm adb 不接受 {word}：{ADB_REFUSED_COMMANDS[word]}。要操作手機請使用者'
                       '同意後以 adb -s <手機序號> 直接下；模擬器的服務由 vm 管，不用自己開關。')
-    return args
+    return i
+
+
+def pull_paths(args):
+    """(remote, local) of `pull [-a] [-z ALGO] [-Z] [-q] REMOTE [LOCAL]`; None for several
+    remotes."""
+    words, i = [], 0
+    while i < len(args):
+        if args[i] == '-z':
+            i += 2
+            continue
+        if not (args[i].startswith('-') and args[i] != '-'):
+            words.append(args[i])
+        i += 1
+    if len(words) == 1:
+        return words[0], '.'
+    return tuple(words) if len(words) == 2 else None
+
+
+def run_teed(argv, env):
+    """Run a program with its output passed straight through and also kept: (exit code,
+    stdout text, stderr text)."""
+    child = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    kept = {}
+
+    def pump(source, sink, name):
+        chunks = []
+        for chunk in iter(lambda: source.read1(65536), b''):
+            sink.write(chunk)
+            sink.flush()
+            chunks.append(chunk)
+        kept[name] = b''.join(chunks).decode(errors='replace')
+
+    threads = [threading.Thread(target=pump, args=(child.stdout, sys.stdout.buffer, 'out')),
+               threading.Thread(target=pump, args=(child.stderr, sys.stderr.buffer, 'err'))]
+    for thread in threads:
+        thread.start()
+    code = child.wait()
+    for thread in threads:
+        thread.join()
+    return code, kept.get('out', ''), kept.get('err', '')
 
 
 def new_lease(who, purpose, current, hours, powered_on_at):
@@ -2185,7 +2238,7 @@ class Vm:
             return error
         return self.wait_registration(key, leases, by)
 
-    def fail_boot(self, key, leases, error, by):
+    def fail_boot(self, key, leases, error, by, action='boot-failed'):
         """Clean up a failed or interrupted boot: stop this lease's emulator (found by its AVD
         name) and own adb server, and keep the lease switched off so it can be retried. A
         cleanup that fails follows the stop-failed flow."""
@@ -2198,7 +2251,7 @@ class Vm:
             lease['stop_failed'] = {'reason': '開機失敗後收拾', 'release': False,
                                     'error': cleanup}
         self.store.save_leases(leases)
-        self.store.log('boot-failed', key, lease['borrower'],
+        self.store.log(action, key, lease['borrower'],
                        error + (f'；收拾失敗：{cleanup}' if cleanup else ''), by, route=unit.route)
 
     def clear_unleased(self, key, procs, by):
@@ -2421,16 +2474,58 @@ class Vm:
 
     def adb(self, name, args, human, avd=None):
         """Run adb for the caller's own emulator through the lease's own server: vm adds
-        `-P <server port> -s <serial>` and the isolation environment. The exit code of adb."""
+        `-P <server port> -s <serial>` and the isolation environment. The exit code of adb.
+        pull, push and install are tried again (at most ADB_RETRIES times) when the emulator's
+        link to its server dropped; see `adb_retry`."""
         who = caller(human)
         key = target(name, avd)
         if not is_android(key):
             raise Refused('vm adb 只用在 Android 模擬器：vm adb android --avd <名稱> -- <adb 參數>。')
-        adb_args_or_refuse(args)
+        at = adb_args_or_refuse(args)
+        word = args[at]
+        if word not in ADB_RETRY_COMMANDS:
+            argv, env, _, _ = self.adb_attempt(key, who, args, None, False)
+            try:
+                return subprocess.run(command('VM_ADB', 'adb') + argv, env=env).returncode
+            except OSError as exc:
+                raise Refused(f'無法執行 adb：{exc}') from exc
+        code, lease_id = 1, None
+        for attempt in range(ADB_RETRIES + 1):
+            try:
+                argv, env, lease, before = self.adb_attempt(key, who, args, lease_id, True)
+            except Refused as exc:
+                if attempt == 0:
+                    raise
+                print(f'vm：重試前核對沒過，不再重試（結束碼沿用上一次）：{exc}', file=sys.stderr)
+                return code
+            lease_id = lease['lease_id']
+            try:
+                code, out, err = run_teed(command('VM_ADB', 'adb') + argv, env)
+            except OSError as exc:
+                raise Refused(f'無法執行 adb：{exc}') from exc
+            verdict, note = self.adb_retry(lease, word, args[at + 1:], code, out, err, before)
+            if verdict == 'done':
+                return code
+            if verdict == 'stop' or attempt == ADB_RETRIES:
+                if note:
+                    print(f'vm：{note}', file=sys.stderr)
+                if verdict == 'retry':
+                    print(f'vm：重試 {ADB_RETRIES} 次仍失敗，結束碼沿用最後一次。', file=sys.stderr)
+                return code if code else 1
+            print(f'vm：{note}，第 {attempt + 1}/{ADB_RETRIES} 次重試 {word}。', file=sys.stderr)
+        return code
+
+    def adb_attempt(self, key, who, args, lease_id, check_list):
+        """Every check before adb goes through the lease's server, under the lock: the
+        caller's lease (unchanged from `lease_id` on a retry), a running emulator on its
+        recorded port, the server check, and with `check_list` the device-list check (an extra
+        device stops the lease). (adb argv, environment, lease copy, own transport id)."""
         what = command_name(key)
         with self.store.locked():
             leases = self.store.leases()
             lease = own_lease(leases, key, who)
+            if lease_id and lease.get('lease_id') != lease_id:
+                raise Refused(f'{key} 的借用在重試之間換過了（借用編號不同）')
             if not per_lease_server(lease):
                 raise Refused(f'{key} 是舊借用，沒有專用 adb 服務。vm return {what} 後重借，'
                               '再用 vm adb。')
@@ -2448,12 +2543,85 @@ class Vm:
             error = self.adb_ready(key, leases, who)
             if error:
                 raise Refused(error)
+            before = None
+            if check_list:
+                verdict, detail = self.check_devices(key, leases, who)
+                if verdict != 'ok':
+                    text = self.device_problem(key, lease, verdict, detail, who)
+                    if verdict == 'extra':
+                        self.fail_boot(key, leases, text, who, action='adb-halted')
+                    raise Refused(text)
+                before = (self.android.device_states(lease) or {}).get(lease['serial'], ('', None))
+                if before[0] != 'device':
+                    raise Refused(f'{key} 的模擬器目前不在服務上可用（{before[0] or "沒有列出"}），'
+                                  '稍後再試')
             argv = ['-P', str(lease['adb_port']), '-s', lease['serial'], *args]
-            env = adb_env(lease)
+            return argv, adb_env(lease), dict(lease), before and before[1]
+
+    def adb_retry(self, lease, word, rest, code, out, err, before):
+        """What to do after one attempt of pull/push/install: ('done', None), ('retry', why)
+        or ('stop', why). A link drop shows as `device ... not found` or a new transport id
+        once the emulator is back on its server (waited for up to 5 s). pull is retried on any
+        drop and when the written size differs from the device file. push and install are
+        retried only when the very first request already found no device, so nothing was
+        sent; a drop after that leaves the result uncertain."""
+        serial = lease['serial']
+        if code == 0:
+            if word != 'pull':
+                return 'done', None
+            problem = self.pull_size_problem(lease, rest)
+            return ('done', None) if problem is None else ('retry', problem)
+        not_found = f"device '{serial}' not found"
+        nothing_sent = not out.strip() and all(not_found in line for line in err.splitlines()
+                                               if line.strip()) and not_found in err
+        after = self.wait_device(lease)
+        dropped = not_found in err or after != before  # gone, or back as a new transport
+        if not dropped:
+            return 'stop', None  # adb's own error: retrying would give the same answer
+        if after is None:
+            return 'stop', (f'{serial} 和它的 adb 服務斷線後，{ADB_REREGISTER_WAIT_SECONDS} 秒內沒有'
+                            '重新出現，不再重試')
+        why = f'{serial} 和它的 adb 服務斷線（transport {before}→{after}），已重新連上'
+        if word == 'pull' or nothing_sent:
+            return 'retry', why
+        return 'stop', (f'{why}，但 {word} 在斷線前已經送出，結果不確定（可能已部分或全部完成）。'
+                        '請自己確認裝置上的狀態再決定要不要重下指令')
+
+    def wait_device(self, lease):
+        """The emulator's transport id once it is listed as `device` on the lease's server
+        again; None when it is not back within ADB_REREGISTER_WAIT_SECONDS."""
+        deadline = time.monotonic() + ADB_REREGISTER_WAIT_SECONDS
+        while True:
+            state = (self.android.device_states(lease) or {}).get(lease['serial'])
+            if state and state[0] == 'device':
+                return state[1]
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.25)
+
+    def pull_size_problem(self, lease, rest):
+        """None when the pulled file has the size of the device file (or cannot be compared
+        because several files or a folder were pulled); else what is wrong."""
+        paths = pull_paths(rest)
+        if paths is None:
+            return None
+        remote, local = paths
+        if os.path.isdir(local):
+            local = os.path.join(local, os.path.basename(remote.rstrip('/')))
+        result = self.android.adb(lease, ['-s', lease['serial'], 'shell', 'stat', '-L', '-c',
+                                          '%s:%F', shlex.quote(remote)])
+        size, _, kind = result.stdout.strip().partition(':')
+        if result.returncode or not size.isdigit():
+            return f'讀不到裝置上 {remote} 的大小，無法核對'
+        if kind != 'regular file':
+            return None
         try:
-            return subprocess.run(command('VM_ADB', 'adb') + argv, env=env).returncode
-        except OSError as exc:
-            raise Refused(f'無法執行 adb：{exc}') from exc
+            written = os.path.getsize(local)
+        except OSError:
+            return f'找不到寫出的 {local}'
+        if written != int(size):
+            return f'寫出的 {local} 是 {written} 位元組，裝置上是 {size} 位元組'
+        return None
 
     def adb_ready(self, key, leases, by):
         """Check the lease's server right before adb goes through it. Its own server: record

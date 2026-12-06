@@ -107,15 +107,20 @@ vm return android --avd pixel
 - `vm borrow` 先記下借用（含借用編號與服務埠），在 5700 起的埠開這筆借用自己的 adb 服務，環境帶 `ADB_USB=0`、`ADB_MDNS=0`、`ADB_EMU=0` 與 `VM_ADB_LEASE=<借用編號>`：從啟動起就不找 USB 與網路上的手機。模擬器主控台埠從 5600 起（預設服務掃描不到），以同樣的環境開機，只向自己的服務登記。
 - 主機預設的 5037 服務保留給使用者的手機：vm 不啟動也不查詢它，模擬器也不登記到它上面。
 - 成功時印出模擬器名稱（例如 `emulator-5600`）與 `vm adb` 用法。開機要一兩分鐘，用 `vm adb android --avd <名稱> -- wait-for-device` 等它。開機輸出在 `~/vm/android/<名稱>.log`。
-- 開機完成前後，模擬器和它的 adb 服務之間的連線可能斷一下再自動接回，這時的指令會失敗一次，訊息是 `device 'emulator-…' not found`。先等開機完成：`timeout 300 vm adb android --avd <名稱> -- wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'`，失敗的指令過幾秒重試一次即可，不用歸還或重開。
+- 先等開機完成再操作：`timeout 300 vm adb android --avd <名稱> -- wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'`。
 
 **操作一律經 `vm adb`**：`vm adb android --avd <名稱> -- <adb 參數>` 自動帶上自己的服務埠（`-P`）、模擬器名稱（`-s`）與隔離環境，結束碼就是 adb 的結束碼；只有借用者能用。
 
 - 擋下並說明原因：`connect`、`pair`、`disconnect`、`tcpip`、`mdns`、`kill-server`、`start-server`、`-d`、`-e`、另指 `-s`／`-P`、`-H`、`-L`、`-a`。
 - 不要直接下 `adb -s emulator-…`，也不要自己 export `ANDROID_ADB_SERVER_PORT`、`ADB_USB`、`ADB_MDNS`、`ADB_EMU`、`VM_ADB_LEASE`：vm 從不把這些放進你的 shell。
 - 每次 `vm adb` 前 vm 先核對服務：埠上是帶這筆借用編號的服務就照常送；服務不見了就以同樣的隔離環境重開（模擬器沒重新出現就照開機失敗處理）；埠被別的程式占用時不送指令、不動那個程式，停下並以 HCOM 通知。
+- **已知限制：模擬器和它的 adb 服務之間的連線偶爾會被模擬器那一端切斷**，大量傳輸時（例如 pull 幾十 MB 的檔案）比較常見，通常 1 秒內自動接回。你會看到：
+  - `pull`：vm 等它接回（最多 5 秒）、重新核對服務與裝置清單後自動重試，最多 2 次，每次在 stderr 印一行「…第 N/2 次重試 pull」；成功後還會比對寫出的檔案大小和裝置上的是否一致。
+  - `push`、`install`：只有能確定指令還沒送出時才自動重試。已經送出才斷線，vm 印「結果不確定」並保留失敗的結束碼：自己確認裝置上的狀態（例如 `shell pm list packages`、`shell ls -l`）再決定要不要重下，因為重複 `install`（沒加 `-r`）可能失敗或重裝。
+  - `shell`、`exec-out`、`logcat` 等其他指令不會自動重試：輸出很長時一樣可能中斷，重下一次即可。
+  - 重試仍失敗時結束碼是最後一次的結果，照訊息處理；不用歸還或重開。
 
-**裝置清單核對**：服務啟動後、開機後、歸還前，vm 核對專用服務裡只有自己的模擬器。多出項目時 1 秒內重讀幾次，消失就當讀漏；仍在才停下這一筆（關掉它的模擬器與服務、借用保留），以 HCOM 通知借用者與主控（主控取借用者 HCOM 標籤的第一段，例如標籤 `luna-qa` 的 `luna`）。讀不到清單時停下這筆的 adb 操作並通知。這些都不擋歸還。
+**裝置清單核對**：服務啟動後、開機後、歸還前，以及每次 `vm adb` 的 pull、push、install（含重試）之前，vm 核對專用服務裡只有自己的模擬器。多出項目時 1 秒內重讀幾次，消失就當讀漏；仍在才停下這一筆（關掉它的模擬器與服務、借用保留），以 HCOM 通知借用者與主控（主控取借用者 HCOM 標籤的第一段，例如標籤 `luna-qa` 的 `luna`）。讀不到清單時停下這筆的 adb 操作並通知。這些都不擋歸還。
 
 **開機失敗**：模擬器起不來、等不到它出現在自己的服務上、或服務裡多出不明裝置時，vm 收掉這筆自己開的服務與模擬器，借用保留：`vm start` 重試，或 `vm return`。開機中途被中斷（vm 程式在開機完成前結束），下次 `vm start` 或看守會先依借用編號找出自己的服務、依 AVD 名稱找出模擬器收掉；同埠上沒有這筆借用編號的程式一律不動。
 

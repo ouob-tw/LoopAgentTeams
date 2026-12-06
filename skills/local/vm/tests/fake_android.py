@@ -18,6 +18,7 @@ client without `-P` fails: it would reach the host's default 5037 server."""
 import fcntl
 import json
 import os
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -120,25 +121,115 @@ def run_adb(state, args):
         print('* daemon started successfully', file=sys.stderr)
     if rest == ['start-server']:
         return
-    if rest == ['devices']:
+    if rest in (['devices'], ['devices', '-l']):
         if port in state.get('devices_fail', []):
             fail('adb: error: protocol fault')
         print('List of devices attached')
-        for serial in own_devices(state, server):
-            print(f'{serial}\tdevice')
+        hidden = state.get('absent_reads', 0)
+        if hidden:  # just dropped: not registered again yet
+            state['absent_reads'] = hidden - 1
+        for serial in ([] if hidden else own_devices(state, server)):
+            tid = state.get('transport', {}).get(serial, 1)
+            print(f'{serial}\tdevice' + (f' product:sdk_gphone64_x86_64 model:sdk_gphone64_x86_64 '
+                                          f'device:emu64xa transport_id:{tid}' if rest[1:] else ''))
         queue = state.get('extra_devices', {}).get(str(port), [])
         extra = queue.pop(0) if len(queue) > 1 else (queue[0] if queue else [])
         for serial in extra:
-            print(f'{serial}\toffline')
+            print(f'{serial}\toffline' + (' transport_id:99' if rest[1:] else ''))
         return
     if len(rest) >= 3 and rest[0] == '-s' and rest[1].startswith('emulator-'):
-        if rest[1] not in own_devices(state, server):
-            fail(f"adb: device '{rest[1]}' not found")
+        serial = rest[1]
         if rest[2:3] in (['-s'], ['-P'], ['-H'], ['-L']):
             fail(f'fake adb: global option after the serial {rest}')
-        print(f'fake adb ran {" ".join(rest[2:])} on {rest[1]} via {port}')
+        if serial not in own_devices(state, server) or state.get('absent_reads'):
+            fail(f"adb: device '{serial}' not found")
+        word, words = rest[2], rest[3:]
+        if word in ('pull', 'push', 'install'):
+            transfer(state, serial, word, words)
+            return
+        if word == 'shell' and words[:4] == ['stat', '-L', '-c', '%s:%F'] and len(words) == 5:
+            path = shlex.split(words[4])[0]
+            size = state.get('remote_files', {}).get(path)
+            if size is None:
+                fail(f"stat: '{path}': No such file or directory")
+            print(f'{size}:regular file')
+            return
+        print(f'fake adb ran {" ".join(rest[2:])} on {serial} via {port}')
         sys.exit(state.get('adb_exit', 0))
     fail(f'fake adb: unexpected call {args}')
+
+
+def drop(state, serial):
+    """The emulator's link to its server breaks: a new transport id once it re-registers,
+    unseen for `drop_absent_reads` device reads; optionally the lease is returned meanwhile."""
+    state.setdefault('transport', {})[serial] = state.get('transport', {}).get(serial, 1) + 1
+    state['absent_reads'] = state.get('drop_absent_reads', 0)
+    if state.get('drop_adds_extra'):  # a stranger shows up on the server meanwhile
+        state.setdefault('extra_devices', {})[str(state['drop_adds_extra'])] = [['emulator-5554']]
+    if state.get('drop_returns_lease'):
+        leases_path = Path(os.environ['VM_HOME']) / 'leases.json'
+        leases = json.loads(leases_path.read_text())
+        leases['leases'] = {k: v for k, v in leases['leases'].items() if v.get('serial') != serial}
+        leases_path.write_text(json.dumps(leases))
+
+
+def take(state, name):
+    """Use up one planned event of kind `name` (a counter in state); True when one was left."""
+    left = state.get(name, 0)
+    if left:
+        state[name] = left - 1
+    return bool(left)
+
+
+def transfer(state, serial, word, words):
+    """pull REMOTE LOCAL, push LOCAL REMOTE, install [-r] APK: planned link drops
+    (`not_found` before anything is sent, `drops` after it was sent, `short_pull` a pull
+    that writes too few bytes), else the real effect on the fake device."""
+    files = state.setdefault('remote_files', {})
+    if take(state, 'not_found'):
+        drop(state, serial)
+        fail(f"adb: device '{serial}' not found")
+    if word == 'pull':
+        if len(words) != 2:
+            fail(f'fake adb: unexpected pull {words}')
+        remote, local = words
+        if os.path.isdir(local):
+            local = os.path.join(local, os.path.basename(remote))
+        if remote not in files:
+            fail(f"adb: error: failed to stat remote object '{remote}': No such file or directory")
+        size = files[remote]
+        if take(state, 'drops'):
+            Path(local).write_bytes(b'x' * (size // 2))
+            print(f'[ 50%] {remote}')
+            drop(state, serial)
+            fail('adb: error: connection to the device was lost (fake)')
+        Path(local).write_bytes(b'x' * (size - 1 if take(state, 'short_pull') else size))
+        print(f'{remote}: 1 file pulled, 0 skipped.')
+    elif word == 'push':
+        if len(words) != 2 or not os.path.isfile(words[0]):
+            fail(f'adb: error: cannot stat {words[:1]}: No such file or directory')
+        print(f'[ 50%] {words[1]}')
+        if take(state, 'drops'):
+            files[words[1]] = 0  # partly written
+            drop(state, serial)
+            fail('adb: error: connection to the device was lost (fake)')
+        files[words[1]] = os.path.getsize(words[0])
+        print(f'{words[0]}: 1 file pushed, 0 skipped.')
+    else:
+        apk = words[-1] if words else ''
+        if not apk.endswith('.apk') or any(w not in ('-r', '-t', '-g', '-d') for w in words[:-1]):
+            fail(f'fake adb: unexpected install {words}')
+        print('Performing Streamed Install')
+        installed = state.setdefault('installed', [])
+        if take(state, 'drops'):
+            installed.append(os.path.basename(apk))  # the device finished; the reply was lost
+            drop(state, serial)
+            fail('adb: error: connection to the device was lost (fake)')
+        if os.path.basename(apk) in installed and '-r' not in words:
+            fail(f'adb: failed to install {apk}: Failure [INSTALL_FAILED_ALREADY_EXISTS: '
+                 'Attempt to re-install without first uninstalling.]')
+        installed.append(os.path.basename(apk))
+        print('Success')
 
 
 def own_devices(state, server):
