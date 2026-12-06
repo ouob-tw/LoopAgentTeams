@@ -169,7 +169,7 @@ uv run --no-project python <skill>/scripts/suite-gate.py light -- '<指令>'
 
 **何時送出**：只在這台的煞車開著、已達上限或預約放不下而要排隊時才看別台；這台有空就在這台跑。排隊中每次檢查都重看一次，任何一台可用就送出。`affected` 選出的測試組與檢查清單不排隊：開始那一刻若整套測試在這台會要等，就試一次別台，沒有可用的就照舊立刻在這台跑，並印出各台沒用上的原因。
 
-**別台可用的條件**（依清單順序取第一台）：ssh 以非互動模式在 `remote_connect_seconds` 內連得上；那台的硬碟與 CPU 等待用這台同一組煞車門檻判斷沒在煞車；這台送去還在跑的數量低於 `max_runs`；有 `git`、`rsync`、`setsid`、`tail`、`xargs`、`ps`、`awk` 與準備步驟要用的工具（例如有 `bun.lock` 的目錄要 `bun`）；專案登記的檢查（`remote_checks`）都通過。沒用上的原因寫在等待訊息與 `status` 的 `not on <主機>:`。
+**別台可用的條件**（依清單順序取第一台）：ssh 以非互動模式在 `remote_connect_seconds` 內連得上；那台的硬碟與 CPU 等待用這台同一組煞車門檻判斷沒在煞車；這台送去還在跑的數量低於 `max_runs`；那台 ssh 登入的帳號不是管理員（uid 不是 0；是 0 時整台不用，原因寫「那台帳號是管理員」，所以準備與執行都不會以管理員身分安裝東西）；有 `git`、`rsync`、`setsid`、`tail`、`xargs`、`ps`、`awk` 與準備步驟要用的工具（例如有 `bun.lock` 的目錄要 `bun`，屬於 uv 專案的目錄要 `uv`）；專案登記的檢查（`remote_checks`）都通過。複本裡每個 uv 專案的 Python 版本也要在這台查得出來（見下方 Python 版本）。沒用上的原因寫在等待訊息與 `status` 的 `not on <主機>:`。
 
 **主機清單**寫在這台的閘門設定檔（不是專案登記檔），每項是 ssh 設定的 Host 別名，或寫成物件：
 
@@ -200,6 +200,14 @@ uv run --no-project python <skill>/scripts/suite-gate.py light -- '<指令>'
 - 只因某台缺工具或系統限制而跑不過的檔案，寫在那台的 `local_only`，不要寫在這裡。
 
 **別台工具檢查**：專案登記檔的 `remote_checks` 依目錄列出別台要先通過的 shell 檢查，在那台以主機清單的 `env` 執行，失敗就不送那台。例如看板瀏覽器測試需要 Chrome：`{"remote_checks": {"board": ["[ -x \"$CHROME\" ]"]}}`。
+
+**Python 版本**：複本裡每個有進版控 `uv.lock` 的目錄是一個 uv 專案，在別台都用這台解析出的 Python「主版本.次版本」，不論指令是直接在該目錄跑、從子目錄 `cd` 回上層，還是在腳本裡呼叫 uv。
+
+- 解析在這台、每個專案各自做，依序取：(1) 該專案進版控的 `.python-version`；寫得較粗（例如 `3`）或是範圍時，改用這台 `uv python find` 在該目錄選到的版本；(2) 該專案 `.venv` 實際的 Python；(3) 這台 `uv python find` 在該目錄選到的版本。
+- 任何一個專案三者都解析不出時，這個工作區這次不送任何別台，原因寫「查不出 Python 版本：<專案目錄>」（repo 相對路徑）。補一個進版控的 `.python-version` 寫到次版本（例如 `3.13`）就能送。
+- 生效方式：別台的快取裡放一個 `uv` 包裝程式（`bin/uv`）與版本清單（`python-versions`），排在測試的 `PATH` 最前面；每次呼叫 uv 時依它所在的目錄（或 `--directory`、`--project`）找到最近的 uv 專案，設好 `UV_PYTHON` 再交給真的 uv。兩者放在快取裡、不在複本內，所以送出前後的內容核對不受影響，這台的工作區也不會被改。指令自己寫了 `--python` 時以指令為準。直接用絕對路徑呼叫 uv 的腳本不經過包裝程式。
+- 準備：送去的目錄所屬的 uv 專案（該目錄或最近的上層有 `uv.lock`）在準備步驟裡先確保那個 Python 存在（那台找不到就以一般帳號 `uv python install`），再 `uv sync --frozen --python <版本>` 照鎖檔裝套件，選項涵蓋登記檔在該專案內的整套、受影響測試與檢查指令，以及這次指令用到的 `--extra`、`--group`、`--all-extras`、`--all-groups`。輸出前面標 `[<主機> prepare]`，時間計入 `remote_prepare_seconds`。準備紀錄（版本、鎖檔、選項）留在快取，下次三者都相同就直接重用，版本或鎖檔改了才重新準備。其他 uv 專案的 Python 與套件在執行時由 uv 自己下載。
+- 準備失敗（裝 Python 或套件失敗、超時）不算測試結果，那台這次不用、改試下一台，都不行就留在這台排隊。
 
 **送出前後**：只傳 Git 追蹤的檔案與沒被忽略的新檔（`.env` 等被忽略的檔案不傳），增量同步到那台的 `~/.cache/suite-gate/remote/<repo>/<工作區>/`。指紋若含 `fingerprint_include` 列的被忽略檔案，這次不分流。同步後與準備後都在那台重算內容，對不上就不在那台跑。有 `bun.lock` 的目錄在那台先跑 `bun install --frozen-lockfile`（輸出前面標 `[<主機> prepare]`），套件留在快取重用。所以每次分流開頭會多幾秒到幾十秒傳檔與核對；第一次在某台跑某目錄時要先裝套件，會更久。傳檔與準備超過 `remote_prepare_seconds` 或失敗時不算測試結果，那台這次當作不可用。
 

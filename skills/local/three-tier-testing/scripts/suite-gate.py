@@ -1800,6 +1800,211 @@ def prepare_script():
     return '\n'.join(lines) + '\nfi\n' if lines else ':\n'
 
 
+# Python on another host: every directory of the copy holding a tracked uv.lock is a uv
+# project, and runs there (the preparation included) use the Python major.minor this host
+# resolves for it (resolve_python()). A `uv` wrapper first on the jobs' PATH there
+# (UV_WRAPPER) sets UV_PYTHON for the project the call works in, however the command got
+# there (directly, `cd ..`, a script calling uv); it and its version list live in the cache
+# beside tree/, so the content sent and checked is untouched. The directory the run goes
+# to has its own project (itself or the nearest directory above with a uv.lock) prepared:
+# that Python made sure of, the lockfile's packages installed (uv_prepare_script()).
+UV_LOCK = 'uv.lock'
+PYTHON_VERSION_FILE = '.python-version'
+UV_VERSIONS = 'python-versions'  # in the cache there: "<project dir>\t<major.minor>" lines
+UV_PREPARED = 'uv-prepared'  # in the cache there: one stamp per project prepared
+NO_PYTHON = '查不出 Python 版本：{}'  # why a work tree is not sent anywhere
+ADMIN_ACCOUNT = '那台帳號是管理員'  # why a host whose login account is uid 0 is not used
+UV_WRAPPER = r'''#!/bin/sh
+# suite-gate: uv with the Python version this gate resolved for the uv project the call works
+# in (the nearest directory at or above it listed in ../python-versions).
+here=$(cd "$(dirname "$0")" && pwd -P)
+real= old=$IFS
+IFS=:
+for p in $PATH; do
+  [ -n "$p" ] && [ -x "$p/uv" ] || continue
+  [ "$(cd "$p" 2>/dev/null && pwd -P)" = "$here" ] && continue
+  real=$p/uv; break
+done
+IFS=$old
+[ -n "$real" ] || { echo "suite-gate: no uv on PATH besides its wrapper" >&2; exit 127; }
+dir= project= want=
+for a in "$@"; do
+  case $want in --directory) dir=$a ;; --project) project=$a ;; esac
+  [ -n "$want" ] && { want=; continue; }
+  case $a in
+    --) break ;;
+    --directory|--project) want=$a ;;
+    --directory=*) dir=${a#*=} ;;
+    --project=*) project=${a#*=} ;;
+  esac
+done
+base=${dir:-.}
+case $project in '') ;; /*) base=$project ;; *) base=$base/$project ;; esac
+root=$(cd "$here/../tree" 2>/dev/null && pwd -P)
+d=$(cd "$base" 2>/dev/null && pwd -P)
+v=
+while [ -n "$root" ] && [ -n "$d" ]; do
+  case $d in "$root"|"$root"/*) ;; *) break ;; esac
+  r=${d#"$root"}; r=${r#/}
+  v=$(awk -F '\t' -v r="${r:-.}" '$1 == r { print $2; exit }' "$here/../python-versions" 2>/dev/null)
+  [ -n "$v" ] || [ "$d" = "$root" ] && break
+  d=$(dirname "$d")
+done
+[ -n "$v" ] && export UV_PYTHON="$v"
+exec "$real" "$@"
+'''
+
+
+def python_minor(text):
+    """'X.Y' from a version text naming at least a minor version (`3.13`, `3.13.1`,
+    `cpython-3.13.1-linux...`, `cpython@3.13`); None for a coarser one or a range."""
+    found = re.fullmatch(r'(?:cpython[-@])?(\d+)\.(\d+)(?:\.\d+[^\s]*)?(?:[-+][^\s]*)?',
+                         text.strip())
+    return f'{found[1]}.{found[2]}' if found else None
+
+
+def uv_projects(root):
+    """The repo-relative directories ('.' for root) holding a tracked uv.lock that is there."""
+    found = [p for p in _git_paths(['ls-files', '--', f'{UV_LOCK}', f'*/{UV_LOCK}'], root)
+             if os.path.basename(p) == UV_LOCK and (root / p).is_file()]
+    return sorted({os.path.dirname(p) or '.' for p in found})
+
+
+def owning_project(projects, rel):
+    """The uv project a directory rel belongs to: rel or the nearest directory above it in
+    projects; None when none is."""
+    for where in sorted(projects, key=len, reverse=True):
+        if where == '.' or rel == where or rel.startswith(where + '/'):
+            return where
+    return None
+
+
+def uv_found_python(directory):
+    """The major.minor `uv python find` gives in directory here, or None."""
+    try:
+        done = subprocess.run(['uv', 'python', 'find', '--show-version'], cwd=directory,
+                              capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = done.stdout.strip().splitlines()
+    return python_minor(lines[-1]) if done.returncode == 0 and lines else None
+
+
+def venv_python(directory):
+    """The major.minor of the Python in directory's .venv (its pyvenv.cfg), or None."""
+    try:
+        text = (directory / '.venv' / 'pyvenv.cfg').read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+    for key in ('version_info', 'version'):
+        found = re.search(rf'^\s*{key}\s*=\s*(\S+)', text, re.M)
+        if found and python_minor(found[1]):
+            return python_minor(found[1])
+    return None
+
+
+def resolve_python(root, rel, tracked):
+    """The Python major.minor the uv project rel uses on this host, or None: (1) its tracked
+    .python-version (one coarser than a minor version, or a range, read through what uv picks
+    for it here), (2) the Python of its .venv, (3) what uv picks in its directory here.
+    tracked: the repo's tracked paths."""
+    directory = root / rel
+    pinned = os.path.normpath(os.path.join(rel, PYTHON_VERSION_FILE))
+    if pinned in tracked:
+        try:
+            lines = [line.strip() for line in (root / pinned).read_text().splitlines()]
+        except (OSError, UnicodeDecodeError):
+            lines = []
+        first = next((line for line in lines if line and not line.startswith('#')), '')
+        found = python_minor(first) or (uv_found_python(directory) if first else None)
+        if found:
+            return found
+    return venv_python(directory) or uv_found_python(directory)
+
+
+def uv_sync_options(texts):
+    """The extras and groups (`uv sync` options) the uv calls in shell texts ask for."""
+    found = set()
+    for text in texts:
+        try:
+            commands = split_commands(text)
+        except UnreadableShellInput:
+            continue
+        for words in commands:
+            words = _strip_assignments(words)
+            if not words or os.path.basename(words[0]) != 'uv':
+                continue
+            for i, word in enumerate(words):
+                name, eq, value = word.partition('=')
+                if name in ('--extra', '--group') and (eq or i + 1 < len(words)):
+                    found.add((name, value if eq else words[i + 1]))
+                elif word in ('--all-extras', '--all-groups'):
+                    found.add((word,))
+    return [word for item in sorted(found) for word in item]
+
+
+def registry_commands(registry, project):
+    """The shell texts the registry runs in project or below: its full suites, affected
+    command templates and checks."""
+    def inside(where):
+        return project == '.' or where == project or where.startswith(project + '/')
+    texts = [s['command'] for s in _registered_suites(registry) if inside(s['cwd'])]
+    affected = registry.get('affected') if isinstance(registry, dict) else None
+    if isinstance(affected, dict):
+        commands = affected.get('commands')
+        for where, template in (commands.items() if isinstance(commands, dict) else []):
+            if isinstance(where, str) and isinstance(template, str) and inside(_dir_key(where)):
+                texts.append(template)
+        checks = affected.get('checks')
+        for check in checks if isinstance(checks, list) else []:
+            if isinstance(check, dict) and isinstance(check.get('command'), str) \
+                    and isinstance(check.get('cwd', '.'), str) \
+                    and inside(_dir_key(check.get('cwd', '.'))):
+                texts.append(check['command'])
+    return texts
+
+
+def uv_setup_script(versions):
+    """Shell text (run there with $C set) that writes the version list and the uv wrapper
+    into the cache, or removes them when the copy has no uv project."""
+    mark = f'SUITE_GATE_{uuid.uuid4().hex}'
+    listing = ''.join(f'{rel}\t{version}\n' for rel, version in sorted(versions.items()))
+    if not versions:
+        return f'rm -f "$C/bin/uv" "$C/{UV_VERSIONS}"\n'
+    return (f'mkdir -p "$C/bin" || exit 1\n'
+            f"cat > \"$C/{UV_VERSIONS}\" <<'{mark}'\n{listing}{mark}\n"
+            f"cat > \"$C/bin/uv.tmp\" <<'{mark}'\n{UV_WRAPPER}{mark}\n"
+            'chmod +x "$C/bin/uv.tmp" && mv "$C/bin/uv.tmp" "$C/bin/uv" || exit 1\n')
+
+
+def uv_prepare_script(project, version, lock, options):
+    """Shell text (run there in tree/, $C set) that prepares the uv project: Python version
+    made sure of (installed by uv for this account when it finds none) and the packages of
+    its lockfile (lock: its digest) installed with the `uv sync` options; skipped when the
+    record of the last preparation (in the cache: version, lockfile, options) is the same
+    and the environment is still there, so a changed version prepares again."""
+    key = hashlib.sha256(project.encode()).hexdigest()[:16]
+    sync = ['uv', 'sync', '--frozen', '--python', version, *options]
+    stamp = f'python {version} lock {lock} options {shlex.join(options)}'.strip()
+    q = shlex.quote
+    reuse = (f'{project}: Python {version} and the packages of its {UV_LOCK} are prepared '
+             'already (same version, lockfile and options)')
+    fresh = f'{project}: preparing Python {version} and the packages of its {UV_LOCK}'
+    return (
+        f'( cd {q(project)} || exit 1\n'
+        f'  S="$C/{UV_PREPARED}/{key}"\n'
+        f"  if [ \"$(cat \"$S\" 2>/dev/null)\" = {q(stamp)} ] && "
+        '{ [ -n "$UV_PROJECT_ENVIRONMENT" ] || [ -d .venv ]; }; then\n'
+        f'    echo {q(reuse)}\n'
+        '  else\n'
+        f'    rm -f "$S"; echo {q(fresh)}\n'
+        f'    uv python find {q(version)} >/dev/null 2>&1 || uv python install {q(version)} '
+        '|| exit $?\n'
+        f'    {shlex.join(sync)} || exit $?\n'
+        f'    mkdir -p "$C/{UV_PREPARED}" && printf "%s\\n" {q(stamp)} > "$S"\n'
+        '  fi ) || exit $?\n')
+
+
 def ignored_includes(root, registry):
     """The git-ignored files the fingerprint takes in through `fingerprint_include`; they are
     never sent to another host, so such a run stays here."""
@@ -2002,7 +2207,8 @@ class RemoteHost:
 
     def probe(self, checks, tools):
         """What this host looks like now: {'pressure': {io, cpu}, 'missing': [tools],
-        'failed': [checks]}, or a string saying why it could not be read."""
+        'failed': [checks], 'uid': the login account's uid or None}, or a string saying why
+        it could not be read."""
         lines = ['P="${SUITE_GATE_PROC_ROOT:-/proc}"',
                  'for n in io cpu; do v=$(sed -n "s/^some .*avg10=\\([0-9.]*\\).*/\\1/p" '
                  '"$P/pressure/$n" 2>/dev/null); echo "pressure $n ${v:-?}"; done']
@@ -2011,12 +2217,14 @@ class RemoteHost:
                          f'echo "missing {tool}"')
         for i, check in enumerate(checks):
             lines.append(f'( {check}\n) </dev/null >/dev/null 2>&1 || echo "failed {i}"')
+        lines.append('echo "uid $(id -u 2>/dev/null)"')
         lines.append('echo probe-done')
         code, out, err = self.script('\n'.join(lines) + '\n', timeout=self.connect + 20)
         if code != 0 or 'probe-done' not in out.split('\n'):
             return 'cannot reach it over ssh' + (f": {err.strip().splitlines()[-1]}"
                                                  if err.strip() else f' (exit {code})')
-        found = {'pressure': {'io': None, 'cpu': None}, 'missing': [], 'failed': []}
+        found = {'pressure': {'io': None, 'cpu': None}, 'missing': [], 'failed': [],
+                 'uid': None}
         for line in out.splitlines():
             words = line.split()
             if len(words) == 3 and words[0] == 'pressure' and words[1] in ('io', 'cpu'):
@@ -2024,6 +2232,8 @@ class RemoteHost:
                     found['pressure'][words[1]] = float(words[2])
                 except ValueError:
                     pass
+            elif len(words) == 2 and words[0] == 'uid' and words[1].isdigit():
+                found['uid'] = int(words[1])
             elif len(words) == 2 and words[0] == 'missing':
                 found['missing'].append(words[1])
             elif len(words) == 2 and words[0] == 'failed' and words[1].isdigit() \
@@ -2123,6 +2333,9 @@ class RemoteHost:
             f'  S="systemd-run --user --scope --quiet --collect --unit={unit} '
             f'-p MemoryMax={int(self.mem_gb * 1024)}M"; echo {unit} > "$N.unit"; M=0\nfi\n'
             ': > "$N.out"; : > "$N.err"\n'
+            # The uv wrapper (UV_WRAPPER) in front of the jobs' uv; the gate's own scripts
+            # (the probe's tool check) never see it.
+            'export PATH="$C/bin:$PATH"\n'
             'cat > "$N.run" <<EOF\n'
             '$S /bin/sh "$N.cmd" > "$N.out" 2> "$N.err" < /dev/null\n'
             'echo \\$? > "$N.exit.tmp" && mv "$N.exit.tmp" "$N.exit"\nEOF\n'
@@ -2371,6 +2584,8 @@ class Gate:
         self.remote = None  # the RemoteHost it runs on, from the claim until release()
         self.remote_root = self.remote_tree = None  # the work tree and the content tree sent
         self.remote_scope = self.remote_entries = None  # the fingerprint's scope, if any
+        self.uv_versions = {}  # {uv project dir: Python major.minor} of the copy to send
+        self.python_seen = {}  # resolve_python() results by what they were read from
         self.me = {'id': uuid.uuid4().hex, 'pid': os.getpid(),
                    'start': proc_stat(os.getpid())[2], 'sid': None, 'cgroup': None,
                    'agent': agent_name(), 'command': self.command, 'cwd': str(cwd),
@@ -2580,6 +2795,34 @@ class Gate:
             return ('its fingerprint takes in git-ignored files (fingerprint_include: '
                     + ', '.join(ignored[:3]) + (', ...' if len(ignored) > 3 else '')
                     + '), which are never sent to another host')
+        return self.python_versions(root)
+
+    def python_versions(self, root):
+        """Resolve the Python of every uv project of the copy into self.uv_versions; why the
+        work tree cannot go to another host when one cannot be resolved, or None. A result
+        is kept while what it was read from (.python-version, .venv/pyvenv.cfg) stays."""
+        projects = uv_projects(root)
+        tracked = set(_git_paths(['ls-files', '--', *(
+            os.path.normpath(os.path.join(rel, PYTHON_VERSION_FILE)) for rel in projects)],
+            root)) if projects else set()
+        versions = {}
+        for rel in projects:
+            key = [str(root), rel]
+            for path in (os.path.join(rel, PYTHON_VERSION_FILE),
+                         os.path.join(rel, '.venv', 'pyvenv.cfg')):
+                try:
+                    key.append((root / path).read_bytes())
+                except OSError:
+                    key.append(None)
+            key = repr(key)
+            if key not in self.python_seen:
+                self.python_seen[key] = resolve_python(root, rel, tracked)
+            version = self.python_seen[key]
+            if version is None:
+                self.uv_versions = {}
+                return NO_PYTHON.format(rel)
+            versions[rel] = version
+        self.uv_versions = versions
         return None
 
     def try_host(self, entry):
@@ -2610,9 +2853,14 @@ class Gate:
             return why
         checks = remote_checks(load_registry(self.cwd), rel)
         remote = RemoteHost(entry, cache, self.config, self.me['id'])
-        seen = remote.probe(checks, [*REMOTE_TOOLS, *prepare_tools(self.cwd)])
+        uv = ['uv'] if owning_project(self.uv_versions, rel) else []
+        seen = remote.probe(checks, [*REMOTE_TOOLS, *prepare_tools(self.cwd), *uv])
         if isinstance(seen, str):
             return seen
+        if seen['uid'] is None:
+            return 'cannot read the uid of its login account (id -u)'
+        if seen['uid'] == 0:
+            return ADMIN_ACCOUNT
 
         def brake(state):
             # The same marks as here, its brake state kept per host in the shared state.
@@ -2714,7 +2962,8 @@ class Gate:
                     if not re.fullmatch(r'[0-9a-f]+', there) else
                     f'the content there differs from this work tree after sending it '
                     f'(tree {there[:12]} there, {tree[:12]} here)')
-        why = remote.start(rel, prepare_script(), remote.prepare_limit, remote.prepare_limit)
+        why = remote.start(rel, self.remote_prepare_script(root, registry, rel),
+                           remote.prepare_limit, remote.prepare_limit)
         if why:
             return f'could not start preparing {rel} there: {why}'
         relay = LinePrefix(sys.stderr.buffer, f'[{remote.host} prepare] '.encode())
@@ -2740,6 +2989,25 @@ class Gate:
             return f'the content there changed during the preparation ({there[:40]})'
         self.remote_tree = tree
         return None
+
+    def remote_prepare_script(self, root, registry, rel):
+        """The preparation job for rel there: the uv wrapper and version list written, the
+        uv project rel belongs to prepared (its lockfile's packages with the extras and
+        groups the registry's commands there and this run use), then PREPARE_STEPS in rel."""
+        # A job gets none of the gate's shell variables: the cache's path again.
+        text = (f'C="$HOME"/{shlex.quote(self.remote.cache)}\n'
+                + uv_setup_script(self.uv_versions))
+        project = owning_project(self.uv_versions, rel)
+        if project is not None:
+            version = self.uv_versions[project]
+            lock = hashlib.sha256((root / project / UV_LOCK).read_bytes()).hexdigest()[:16]
+            options = uv_sync_options([*registry_commands(registry, project),
+                                       self.argv[0] if len(self.argv) == 1
+                                       else shlex.join(self.argv)])
+            text += f'cd "$C/tree" || exit 1\n' + uv_prepare_script(project, version, lock,
+                                                                     options)
+            text += f'cd "$C/tree" && cd {shlex.quote(rel)} || exit 1\n'
+        return text + prepare_script()
 
     def drop_remote(self):
         """End whatever this run left on its other host and give the host back."""
