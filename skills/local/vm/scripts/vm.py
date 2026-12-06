@@ -127,6 +127,8 @@ DEVICE_REREAD_SECONDS = (0.05, 0.1, 0.2, 0.4)  # an extra device must outlast th
 ANDROID_REGISTER_WAIT_SECONDS = 60
 ADB_NOTIFY_EVERY = dt.timedelta(minutes=10)
 CONSOLE_TIMEOUT_SECONDS = 5
+# How Android.stop ended an emulator, written as `route` on its vm.log entry.
+STOP_ROUTES = ('console-kill', 'sigterm', 'sigkill', 'not-running')
 ANDROID_OVERHEAD_GB = 2.0  # emulator process memory on top of the AVD's hw.ramSize
 ANDROID_DEFAULT_GB = 4.0  # need when the AVD's hw.ramSize cannot be read
 ANDROID_START_WAIT_SECONDS = 30
@@ -953,9 +955,11 @@ class Store:
     def save_state(self, state):
         write_json(self.root / STATE_FILE, state)
 
-    def log(self, action, machine, borrower, reason, by):
+    def log(self, action, machine, borrower, reason, by, route=None):
         entry = {'time': iso(now()), 'action': action, 'machine': machine,
                  'borrower': borrower, 'reason': reason, 'by': by}
+        if route:  # how an emulator was ended (STOP_ROUTES)
+            entry['route'] = route
         with open(self.root / LOG_FILE, 'a') as handle:
             handle.write(json.dumps(entry, ensure_ascii=False) + '\n')
 
@@ -1337,6 +1341,7 @@ class Android:
     """The host's Android emulators and the per-lease adb servers: find AVDs, list processes,
     start and stop emulators and servers. Every outside program (ps, ss, adb, kill, emulator,
     console) is replaceable through VM_* variables; process details come from VM_PROC."""
+    last_route = None  # what ended the emulator in the last stop() (STOP_ROUTES)
 
     def _run(self, var, default, args, timeout=30, env=None):
         try:
@@ -1600,22 +1605,28 @@ class Android:
         line has a console port, one console session asks the AVD name and sends `kill` only
         when it matches; otherwise (no port, another emulator now on that port, console
         unreachable) the pinned processes get SIGTERM, then SIGKILL, each after a fresh read
-        confirms PID, start time and AVD. None once none of them is left."""
+        confirms PID, start time and AVD. None once none of them is left; `last_route` then
+        says what ended them (STOP_ROUTES)."""
         wait = float(os.environ.get('VM_ANDROID_STOP_WAIT') or STOP_GRACE_SECONDS)
         notes = []
+        self.last_route = None
         procs = self.processes()
         if procs is None:
             return '讀不到程式清單（ps 失敗），無法確認模擬器是否已關'
         pinned = {(p['pid'], p['started']) for p in procs if p['avd'] == avd}
         if not pinned:
+            self.last_route = 'not-running'
             return None
+        sent = None  # the last thing sent: 'console-kill' or 'sigterm'
         ports = {p['port'] for p in procs if p['avd'] == avd and p['port']}
         if len(ports) == 1:
             port = ports.pop()
             try:
                 name = self.console_kill(port, avd)
                 if name == avd:
+                    sent = 'console-kill'
                     if self._gone(pinned, wait):
+                        self.last_route = sent
                         return None
                 else:
                     notes.append(f'主控台 {port} 回報的模擬器是「{name}」，不是 {avd}，沒有送 kill')
@@ -1628,14 +1639,17 @@ class Android:
                 return '讀不到程式清單（ps 失敗），無法確認模擬器是否已關' + \
                     (f'；{"；".join(notes)}' if notes else '')
             mine = [p for p in procs if p['avd'] == avd and (p['pid'], p['started']) in pinned]
-            if not mine:
+            if not mine:  # it ended late, after what was sent last (or by itself)
+                self.last_route = sent or 'not-running'
                 return None
             for proc in mine:
                 result = self._run('VM_KILL', 'kill', [signal_name, str(proc['pid'])])
                 if result.returncode:
                     notes.append(f'kill {signal_name} {proc["pid"]} 失敗：'
                                  f'{(result.stderr or result.stdout).strip()}')
+            sent = 'sigterm' if signal_name == '-TERM' else 'sigkill'
             if self._gone(pinned, seconds):
+                self.last_route = sent
                 return None
         left = [str(p['pid']) for p in self.processes() or []
                 if (p['pid'], p['started']) in pinned]
@@ -1681,6 +1695,7 @@ class AndroidUnit:
     """One AVD's emulator and its lease's adb server; `lease` is None for an emulator running
     without a lease."""
     kind = ANDROID
+    route = None  # what ended the emulator in the last stop() (STOP_ROUTES)
 
     def __init__(self, avd, lease, android):
         self.avd, self.lease, self.android = avd, lease, android
@@ -1696,8 +1711,10 @@ class AndroidUnit:
 
     def stop(self):
         """The emulator first (console, then signals), then the lease's own adb server; no
-        step needs an adb server, so a dead server never blocks it."""
+        step needs an adb server, so a dead server never blocks it. `route` says what ended
+        the emulator."""
         error = self.android.stop(self.avd)
+        self.route = getattr(self.android, 'last_route', None)
         if error is None and per_lease_server(self.lease):
             error = self.android.stop_server(self.lease)
         return error
@@ -1908,7 +1925,8 @@ def stop_machine(store, unit, name, lease, hcom, reason, release, by):
             leases[name].pop('stop_failed', None)
             leases[name]['powered_on_at'] = None
         store.save_leases(leases)
-        store.log('stop', name, lease['borrower'] if lease else None, reason, by)
+        store.log('stop', name, lease['borrower'] if lease else None, reason, by,
+                  route=getattr(unit, 'route', None))
         return True
     store.log('stop-failed', name, lease['borrower'] if lease else None,
               f'{reason}: {error}', by)
@@ -2168,7 +2186,8 @@ class Vm:
         name) and own adb server, and keep the lease switched off so it can be retried. A
         cleanup that fails follows the stop-failed flow."""
         lease = leases[key]
-        cleanup = AndroidUnit(avd_of(key), lease, self.android).stop()
+        unit = AndroidUnit(avd_of(key), lease, self.android)
+        cleanup = unit.stop()
         lease.pop('starting', None)
         lease['powered_on_at'] = None
         if cleanup:
@@ -2176,7 +2195,7 @@ class Vm:
                                     'error': cleanup}
         self.store.save_leases(leases)
         self.store.log('boot-failed', key, lease['borrower'],
-                       error + (f'；收拾失敗：{cleanup}' if cleanup else ''), by)
+                       error + (f'；收拾失敗：{cleanup}' if cleanup else ''), by, route=unit.route)
 
     def clear_unleased(self, key, procs, by):
         """An emulator of this AVD runs without a lease. One kept at the first watcher round is
@@ -2195,7 +2214,8 @@ class Vm:
             self.store.log('stop-failed', key, None, f'借用前關掉沒有借用的模擬器：{error}', by)
             raise Refused(f'{key} 沒有借用卻在執行；vm 要先關掉它再以專用 adb 服務重開，'
                           f'但關不掉：{error}')
-        self.store.log('stop', key, None, '借用前先關掉沒有借用的模擬器', by)
+        self.store.log('stop', key, None, '借用前先關掉沒有借用的模擬器', by,
+                       route=self.android.last_route)
         self.forget_unleased(key)
         return self.processes_or_refuse()
 

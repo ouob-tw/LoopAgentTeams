@@ -1058,6 +1058,8 @@ class AndroidBootFailureTests(AndroidCase):
         self.update_android(crash_after_start=['pixel'])
         self.assertIn('隨即結束', self.refused('borrow', 'android', 'x', '--avd', 'pixel'))
         self.assert_retryable()
+        failed = [e for e in self.log() if e['action'] == 'boot-failed'][-1]
+        self.assertEqual(failed['route'], 'not-running')
 
     def test_no_own_emulator_on_the_server_after_the_wait_is_a_failed_boot(self):
         self.update_android(unregistered=['pixel'])
@@ -1307,6 +1309,7 @@ class AndroidStopTests(AndroidCase):
         self.assertEqual(self.consoles(), [['console', '5600', 'pixel']])
         self.assertEqual(self.kills(), [['kill', '-TERM', str(mine)]])
         self.assertEqual(self.adb(), [])
+        self.assertEqual(self.log()[-1]['route'], 'console-kill')
         self.assertIn('600', self.android()['procs'])  # the user's 5037 server is untouched
         self.assertEqual(self.emulators(), {'tablet': 5602})
         self.assertEqual(set(self.servers()), {5037, 5701})
@@ -1317,6 +1320,7 @@ class AndroidStopTests(AndroidCase):
         count = len(self.calls('adb'))
         self.ok('return', 'android', '--avd', 'pixel')
         self.assertEqual(len(self.calls('adb')), count)  # no adb server was needed or started
+        self.assertEqual(self.log()[-1]['route'], 'console-kill')
         self.assertEqual(self.emulators(), {})
         self.assertEqual(self.servers(), {})
         self.assertEqual(self.leases(), {})
@@ -1370,6 +1374,7 @@ class AndroidStopTests(AndroidCase):
         self.ok('return', 'android', '--avd', 'pixel')
         self.assertEqual(self.consoles(), [['console', '5600', 'pixel']])
         self.assertEqual(self.kills()[0], ['kill', '-TERM', emulator])
+        self.assertEqual(self.log()[-1]['route'], 'sigterm')
         self.assertEqual(self.emulators(), {})
 
     def test_an_emulator_that_ignores_the_console_kill_is_terminated(self):
@@ -1381,6 +1386,8 @@ class AndroidStopTests(AndroidCase):
         self.ok('borrow', 'android', 'x', '--avd', 'tablet')
         self.ok('return', 'android', '--avd', 'tablet')
         self.assertEqual([k[1] for k in self.kills()][2:], ['-TERM', '-KILL', '-TERM'])
+        self.assertEqual([e.get('route') for e in self.log() if e['action'] == 'stop'],
+                         ['sigterm', 'sigkill'])
         self.assertEqual(self.emulators(), {})
         self.assertEqual(self.servers(), {})
 
@@ -1577,6 +1584,8 @@ class AndroidWatchTests(AndroidCase):
         self.ok('borrow', 'android', 'x', '--avd', 'tablet', when=at(minutes=1))
         self.assertEqual(self.consoles(), [['console', '5560', 'tablet']])
         self.assertEqual(self.emulators(), {'tablet': 5600})
+        stop = [e for e in self.log() if e['action'] == 'stop'][-1]
+        self.assertEqual((stop['reason'], stop['route']), ('借用前先關掉沒有借用的模擬器', 'console-kill'))
         self.assertEqual(self.registered(), {'tablet': 5700})
 
     def test_an_emulator_started_later_without_a_lease_is_stopped_after_the_grace(self):
@@ -1592,8 +1601,8 @@ class AndroidWatchTests(AndroidCase):
         self.assertEqual(self.consoles(), [['console', '5560', 'tablet']])
         self.assertEqual(self.calls('adb'), [])
         stop = [e for e in self.log() if e['action'] == 'stop'][-1]
-        self.assertEqual((stop['machine'], stop['reason'], stop['by']),
-                         ('android:tablet', '沒有借用卻在執行', 'watch'))
+        self.assertEqual((stop['machine'], stop['reason'], stop['by'], stop['route']),
+                         ('android:tablet', '沒有借用卻在執行', 'watch', 'console-kill'))
         self.assertNotIn('android_unleased', {k for k, v in json.loads(
             (self.root / 'watch-state.json').read_text()).items() if v})
 
@@ -1620,6 +1629,7 @@ class AndroidWatchTests(AndroidCase):
         self.watch(at(minutes=12))
         self.assertEqual(self.consoles(), [])
         self.assertEqual(self.kills(), [['kill', '-TERM', '902']])
+        self.assertEqual([e['route'] for e in self.log() if e['action'] == 'stop'], ['sigterm'])
 
     def test_only_real_avd_emulators_are_touched(self):
         self.watch(at())
