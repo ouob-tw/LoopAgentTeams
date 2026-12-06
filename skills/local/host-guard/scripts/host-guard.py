@@ -801,7 +801,11 @@ def pattern_kill(command):
 
 VM_SCRIPT = SCRIPT.parents[2] / 'vm/scripts/vm.py'
 VM_COMMAND = shlex.join(['uv', 'run', '--no-project', 'python', str(VM_SCRIPT)])
-VM_STATE_FILES = ('machines.json', 'leases.json', 'watch-state.json', 'vm.log', '.lock')
+# machines.yaml is the machine list (the user edits it, agents go through `vm add`);
+# machines.index.json is vm's generated copy this hook reads, since the hook has no YAML
+# reader. machines.json is the list before the YAML move, read only until vm migrates it.
+VM_STATE_FILES = ('machines.yaml', 'machines.index.json', 'machines.json', 'leases.json',
+                  'watch-state.json', 'vm.log', '.lock')
 OLD_VM_FOLDER = 'vm-busi'
 DOCKER_POWER = {'start', 'stop', 'restart', 'kill', 'rm', 'pause', 'unpause'}
 COMPOSE_STARTS = {'up', 'create', 'run', 'start', 'restart'}
@@ -837,7 +841,8 @@ VM_POWER_MESSAGE = ('Blocked: {container} is the host VM `{machine}`. Starting o
                     'directly goes around its borrow record, so another agent\'s machine can go '
                     'down, or stay on with nobody owning it. Use the vm command instead. ' + VM_USAGE)
 VM_STATE_MESSAGE = ('Blocked: {path} is vm state (machine list, leases, watcher state, log or '
-                    'lock); only the vm command writes it, inside its lock. Change a lease with '
+                    'lock); only the vm command writes it, inside its lock (the user may edit '
+                    'machines.yaml by hand; ask them for changes to it). Change a lease with '
                     'the vm command (`vm extend`, `vm return`, `vm add` for a new machine) and read '
                     'the files or `vm list` to look. ' + VM_USAGE)
 VM_SCHEDULE_MESSAGE = ('Blocked: this sets up a {kind} that turns a host VM on or off. The vm '
@@ -893,7 +898,9 @@ class VmRegistry:
         root = os.environ.get('VM_HOME') or str(Path.home() / 'vm')
         self.root = os.path.normpath(os.path.join(os.getcwd(), os.path.expanduser(root)))
         self.old = os.path.join(str(Path.home()), OLD_VM_FOLDER)
-        self.machines = self._read('machines.json', 'machines')
+        self.machines = self._read('machines.index.json', 'machines') \
+            if os.path.exists(os.path.join(self.root, 'machines.index.json')) \
+            else self._read('machines.json', 'machines')
         self.leases = self._read('leases.json', 'leases')
         self.containers = {m['container']: name for name, m in self.machines.items()
                            if isinstance(m.get('container'), str)}

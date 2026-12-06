@@ -9,7 +9,7 @@ After=default.target
 [Service]
 Type=simple
 Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/bin/env uv run --no-project python %h/.agents/skills/vm/scripts/vm.py watch
+ExecStart=/usr/bin/env uv run --quiet --script %h/.agents/skills/vm/scripts/vm.py watch
 Restart=always
 RestartSec=10
 
