@@ -137,7 +137,8 @@ LAUNCH_PROMPT = 'Your task from {orchestrator} is in {brief}. Read that file and
 AGENT_ENV = '"$HCOM_INSTANCE_NAME"'
 REPORT_IN_MESSAGE = 'The card names no runs folder, so send the full report in the message.'
 # Every implementer brief carries it, ledger row or not, since reviewers grade by it.
-REVIEW_GRADES = '''- Give every reviewer these grades in its brief: 甲 happens in normal use (lost keystrokes, blocked input, a feature that does not work); 乙 loses or leaks data; 丙 needs a rare timing or a deliberate action. Grade a guess with no normal-use trigger as 丙.
+REVIEW_GRADES = '''- Give every reviewer these grades in its brief: 甲 happens in normal use (lost keystrokes, blocked input, a feature that does not work); 乙 loses or leaks data; 丙 needs a rare timing or a deliberate action. A 甲 or 乙 finding must say how it happens: the ordinary user action, the file:line it reaches, and the wrong result; it need not have been run. A finding that cannot say this is 丙.
+- Before acting on a 甲 or 乙 finding, follow its stated trigger in the code yourself. If the path does not hold, treat and record it as 丙, with one line on why.
 '''
 REVIEW_RESULT = '''- Record each review round's result before you close its reviewers; `done` is refused until this row has one recorded since its latest start. A clean review: `{cmd} review-result --row {row} --ledger {ledger_arg} --by {agent} --reviewer <HCOM name> --clean`; a review with findings: the same with one `--finding '<甲|乙|丙>:<one line>'` per finding instead of `--clean`, which prints the problem ids. Record one result per reviewer; a native sub-agent goes by the name you gave it.
 - When a finding is settled: `{cmd} problem-update <id> --ledger {ledger_arg} --by {agent} --fixed <commit>` (or `--known-limit`, `--wontfix '<why>'`, `--new-ticket <#N>`).
