@@ -130,9 +130,12 @@ ADB_NOTIFY_EVERY = dt.timedelta(minutes=10)
 CONSOLE_TIMEOUT_SECONDS = 5
 # vm adb retries these after the emulator's link to its adb server dropped (D6): pull is
 # read-only and checked by size afterwards; push and install only when nothing was sent.
-ADB_RETRY_COMMANDS = ('pull', 'push', 'install', 'install-multiple', 'install-multi-package')
+# (install-multiple / install-multi-package are not retried: a later step can fail with
+# 'not found' after the install session was created.)
+ADB_RETRY_COMMANDS = ('pull', 'push', 'install')
 ADB_RETRIES = 2
 ADB_REREGISTER_WAIT_SECONDS = 5
+ADB_DROP_SETTLE_SECONDS = 1  # how long a still-listed old transport may take to go
 # How Android.stop ended an emulator, written as `route` on its vm.log entry.
 STOP_ROUTES = ('console-kill', 'sigterm', 'sigkill', 'not-running')
 ANDROID_OVERHEAD_GB = 2.0  # emulator process memory on top of the AVD's hw.ramSize
@@ -2476,7 +2479,8 @@ class Vm:
         """Run adb for the caller's own emulator through the lease's own server: vm adds
         `-P <server port> -s <serial>` and the isolation environment. The exit code of adb.
         pull, push and install are tried again (at most ADB_RETRIES times) when the emulator's
-        link to its server dropped; see `adb_retry`."""
+        link to its server dropped; see `adb_retry`. A pull whose size check fails ends with
+        1 even though adb said 0."""
         who = caller(human)
         key = target(name, avd)
         if not is_android(key):
@@ -2496,8 +2500,8 @@ class Vm:
             except Refused as exc:
                 if attempt == 0:
                     raise
-                print(f'vm：重試前核對沒過，不再重試（結束碼沿用上一次）：{exc}', file=sys.stderr)
-                return code
+                print(f'vm：重試前核對沒過，不再重試：{exc}', file=sys.stderr)
+                return code or 1  # the last attempt failed even when adb said 0 (size check)
             lease_id = lease['lease_id']
             try:
                 code, out, err = run_teed(command('VM_ADB', 'adb') + argv, env)
@@ -2574,7 +2578,7 @@ class Vm:
         not_found = f"device '{serial}' not found"
         nothing_sent = not out.strip() and all(not_found in line for line in err.splitlines()
                                                if line.strip()) and not_found in err
-        after = self.wait_device(lease)
+        after = self.wait_device(lease, before)
         dropped = not_found in err or after != before  # gone, or back as a new transport
         if not dropped:
             return 'stop', None  # adb's own error: retrying would give the same answer
@@ -2587,15 +2591,21 @@ class Vm:
         return 'stop', (f'{why}，但 {word} 在斷線前已經送出，結果不確定（可能已部分或全部完成）。'
                         '請自己確認裝置上的狀態再決定要不要重下指令')
 
-    def wait_device(self, lease):
-        """The emulator's transport id once it is listed as `device` on the lease's server
-        again; None when it is not back within ADB_REREGISTER_WAIT_SECONDS."""
-        deadline = time.monotonic() + ADB_REREGISTER_WAIT_SECONDS
+    def wait_device(self, lease, before):
+        """The emulator's transport id once it is listed as `device` on the lease's server:
+        for the first ADB_DROP_SETTLE_SECONDS only a transport other than `before` counts (a
+        dropped link can stay listed for a moment), after that any. None when it is not back
+        within ADB_REREGISTER_WAIT_SECONDS, or when the port is no longer the lease's server."""
+        start = time.monotonic()
         while True:
+            if self.android.server(lease)[0] != 'ok':
+                return None
             state = (self.android.device_states(lease) or {}).get(lease['serial'])
-            if state and state[0] == 'device':
+            waited = time.monotonic() - start
+            if state and state[0] == 'device' and (state[1] != before
+                                                   or waited >= ADB_DROP_SETTLE_SECONDS):
                 return state[1]
-            if time.monotonic() >= deadline:
+            if waited >= ADB_REREGISTER_WAIT_SECONDS:
                 return None
             time.sleep(0.25)
 
@@ -2608,6 +2618,8 @@ class Vm:
         remote, local = paths
         if os.path.isdir(local):
             local = os.path.join(local, os.path.basename(remote.rstrip('/')))
+        if self.android.server(lease)[0] != 'ok':
+            return '服務埠已不是這筆借用的 adb 服務，無法核對大小'
         result = self.android.adb(lease, ['-s', lease['serial'], 'shell', 'stat', '-L', '-c',
                                           '%s:%F', shlex.quote(remote)])
         size, _, kind = result.stdout.strip().partition(':')

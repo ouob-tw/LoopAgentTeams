@@ -181,6 +181,12 @@ def take(state, name):
     return bool(left)
 
 
+def progress(path):
+    """adb prints transfer progress only to a terminal."""
+    if sys.stdout.isatty():
+        print(f'[ 50%] {path}')
+
+
 def transfer(state, serial, word, words):
     """pull REMOTE LOCAL, push LOCAL REMOTE, install [-r] APK: planned link drops
     (`not_found` before anything is sent, `drops` after it was sent, `short_pull` a pull
@@ -200,7 +206,7 @@ def transfer(state, serial, word, words):
         size = files[remote]
         if take(state, 'drops'):
             Path(local).write_bytes(b'x' * (size // 2))
-            print(f'[ 50%] {remote}')
+            progress(remote)
             drop(state, serial)
             fail('adb: error: connection to the device was lost (fake)')
         Path(local).write_bytes(b'x' * (size - 1 if take(state, 'short_pull') else size))
@@ -208,7 +214,7 @@ def transfer(state, serial, word, words):
     elif word == 'push':
         if len(words) != 2 or not os.path.isfile(words[0]):
             fail(f'adb: error: cannot stat {words[:1]}: No such file or directory')
-        print(f'[ 50%] {words[1]}')
+        progress(words[1])
         if take(state, 'drops'):
             files[words[1]] = 0  # partly written
             drop(state, serial)

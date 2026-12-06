@@ -1254,7 +1254,7 @@ class AndroidAdbRetryTests(AndroidCase):
         self.assertIn('transport 1→2', lines[0])
         self.assertIn('第 1/2 次重試 pull', lines[0])
         self.assertTrue(any(r[5:7] == ['shell', 'stat'] for r in self.adb()))
-        self.assertIn('[ 50%] /sdcard/big.bin', result.stdout)  # adb's output still comes through
+        self.assertIn('1 file pulled', result.stdout)  # adb's output still comes through
 
     def test_a_pull_that_keeps_dropping_stops_after_two_retries(self):
         self.update_android(drops=5)
@@ -1324,6 +1324,32 @@ class AndroidAdbRetryTests(AndroidCase):
         self.assertEqual(len(self.runs('shell')), 1)
         self.assertEqual(self.retry_lines(result), [])
 
+    def test_a_failed_size_check_never_ends_with_exit_code_zero(self):
+        self.update_android(short_pull=3)
+        result = self.vm_adb('pull', '/sdcard/big.bin', str(self.out))
+        self.assertEqual(result.returncode, 1)  # adb said 0 three times, the size never matched
+        self.assertIn('重試 2 次仍失敗', result.stderr)
+        self.update_android(short_pull=1)  # a check that refuses the retry still exits 1
+        machine = self.in_process()
+        real = machine.android.server
+
+        def taken_on_retry(lease, calls=[]):
+            calls.append(1)
+            return real(lease) if len(calls) <= 2 else ('foreign', [777])
+        machine.android.server = taken_on_retry
+        sink = io.TextIOWrapper(io.BytesIO())
+        with mock.patch.object(sys, 'stdout', sink):
+            code = machine.adb('android', ['pull', '/sdcard/big.bin', str(self.out)], False,
+                               'pixel')
+        self.assertEqual(code, 1)
+
+    def test_install_multiple_is_not_retried(self):
+        self.update_android(adb_exit=1)
+        result = self.vm_adb('install-multiple', 'a.apk', 'b.apk')
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(self.runs('install-multiple')), 1)
+        self.assertEqual(self.retry_lines(result), [])
+
     def test_a_lease_that_changes_between_attempts_stops_the_retries(self):
         self.update_android(drops=1, drop_returns_lease=True)
         result = self.vm_adb('pull', '/sdcard/big.bin', str(self.out))
@@ -1350,8 +1376,7 @@ class AndroidAdbRetryTests(AndroidCase):
             calls.append(1)
             return real(lease) if len(calls) == 1 else ('foreign', [777])
         machine.android.server = taken_on_retry
-        out = self.tmp / 'stdout.bin'
-        with open(out, 'wb') as sink, mock.patch.object(sys, 'stdout', io.TextIOWrapper(sink)):
+        with mock.patch.object(sys, 'stdout', io.TextIOWrapper(io.BytesIO())):
             code = machine.adb('android', ['pull', '/sdcard/big.bin', str(self.out)], False,
                                'pixel')
         self.assertEqual(code, 1)
