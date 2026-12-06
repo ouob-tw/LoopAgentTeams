@@ -110,6 +110,8 @@ test('a blocked old pagination job identifies its snapshot, then restarts cohere
 		expect(joined.ok && joined.revision).toBe(sessionId);
 		expect(joined.ok && joined.complete).toBe(false);
 		writeFileSync(join(dir, 'release'), '');
+		// Its own time from the release: a late claim leaves the rewritten pages no less.
+		const released = Date.now() + 20_000;
 		for (;;) {
 			const latest = await readMyMessages(config, 'codex', sessionId);
 			if (latest.ok && latest.complete) {
@@ -117,7 +119,7 @@ test('a blocked old pagination job identifies its snapshot, then restarts cohere
 				expect(latest.messages.every((item) => item.line.startsWith('edited '))).toBe(true);
 				break;
 			}
-			if (Date.now() > deadline) throw new Error('rewritten pagination never completed');
+			if (Date.now() > released) throw new Error('rewritten pagination never completed');
 			await Bun.sleep(10);
 		}
 	} finally {

@@ -202,7 +202,8 @@ test.skipIf(!CHROME)('sent and waiting to be recorded: a reload still shows the 
 	await send('Page.reload');
 	// Past placing the card at its asking message, which builds it again: a reload and a start take
 	// longer on a busy host than any fixed wait.
-	await browser!.tab.until(`!window.__beforeReload && !document.querySelector('[data-covered]') && !!document.querySelector('.asked [data-content="${key}"]') && !${cardOf(key)}.querySelector('form.answer')`, 'the reloaded page with the card placed at its asking message');
+	// Placed only: whether it shows the answer or a form is what the frames after it are checked for.
+	await browser!.tab.until(`!window.__beforeReload && !document.querySelector('[data-covered]') && !!document.querySelector('.asked [data-content="${key}"]')`, 'the reloaded page with the card placed at its asking message');
 	await watch(key);
 	await sleep(1500);
 	const seen = await frames();

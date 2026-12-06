@@ -20,15 +20,15 @@ let cookie: string;
 let work: string;
 let dir: string;
 
-/** No test here waits for the board's launch wait or hcom's time to run out: each launch is listed
- *  and each hcom failure exits at once. Both only end a launch the fake hcom answers slowly, which a
- *  busy host does (#808: a launch past 3 s came back with no name, a checker unlisted at 3 s was an
- *  error), so they are far above what a launch takes here; `WAIT_MS` waits past them. */
-const BOARD_WAIT_SECONDS = '15';
+/** No test here waits for hcom's time to run out: each hcom failure exits at once. That limit only
+ *  ends a launch the fake hcom answers slowly, which a busy host does (#808: two launches came back
+ *  with 「hcom 沒有給 Agent 名稱」 at 3 s), so it is far above what a launch takes here; `WAIT_MS`
+ *  waits past it. */
+const HCOM_TIMEOUT_SECONDS = '15';
 const WAIT_MS = 20_000;
 
 beforeAll(async () => {
-	fixture = await startFixture({ env: { TZ: 'UTC', LAT_BOARD_AUTOMATION_TICK_SECONDS: '0.1', LAT_BOARD_AUTOMATION_AGENT_POLL_SECONDS: '0.1', LAT_BOARD_LAUNCH_WAIT_SECONDS: BOARD_WAIT_SECONDS, LAT_BOARD_HCOM_TIMEOUT_SECONDS: BOARD_WAIT_SECONDS } });
+	fixture = await startFixture({ env: { TZ: 'UTC', LAT_BOARD_AUTOMATION_TICK_SECONDS: '0.1', LAT_BOARD_AUTOMATION_AGENT_POLL_SECONDS: '0.1', LAT_BOARD_LAUNCH_WAIT_SECONDS: '3', LAT_BOARD_HCOM_TIMEOUT_SECONDS: HCOM_TIMEOUT_SECONDS } });
 	dir = fixture.dir;
 	fixture.setClock(START);
 	work = join(dir, 'work');

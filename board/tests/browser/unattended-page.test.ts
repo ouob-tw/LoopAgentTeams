@@ -35,9 +35,10 @@ const NO_SIDEWAYS = `document.scrollingElement.scrollWidth <= innerWidth`;
 /** From a tap to the new mode on both pages. #688 asks for 2 seconds on the live board; here the path
  *  also runs the real helper twice (the write, then the one-controller read), each a Python start
  *  behind the Node stand-in: about 1.3 s of the 2 s on an idle host, and 2.2–3.1 s end to end in
- *  first runs of the full suite (#808) that took 0.6 s alone. That the new mode is pushed by the write
- *  and not by the next full read is held in tests/server/unattended.test.ts, with the full read held
- *  back 6 s; this limit only catches a page that waits far longer, and every time is logged. */
+ *  first runs of the full suite (#808) that took 0.6 s alone. tests/server/unattended.test.ts holds
+ *  that a grant is pushed by the write and not by the next full read (that read held back 6 s); no
+ *  test holds #688's 2 s from a tap to both pages for create, edit and off. This limit only catches a
+ *  page that waits far longer; every time is logged, so a slower path shows in the timing lines. */
 const PAGES_MS = 4_000;
 /** What can be tapped under `scope` (buttons, labels, boxes to type in) less than a finger (44px)
  *  high, by what it says and its height; `nothing to tap` when none is shown, so a wrong scope cannot pass. */
