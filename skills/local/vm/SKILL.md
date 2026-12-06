@@ -8,8 +8,10 @@ description: Use before using, starting, stopping or creating a full-OS virtual 
 主機上的完整作業系統虛擬機（Docker 包的 Windows、macOS，以及日後登記的機器）與 Android 模擬器一律借用後才用：誰在用、用到幾點都記在一處，別人不能開關或延長你借走的機器。以下 `<skill>` 指本技能安裝後的目錄，`vm` 指：
 
 ```bash
-uv run --no-project python <skill>/scripts/vm.py
+uv run --script <skill>/scripts/vm.py
 ```
+
+讀機器清單要用的 YAML 套件寫在 vm.py 開頭，uv 第一次執行時自動安裝，不用手動裝；用其他方式啟動（例如 `uv run --no-project python …/vm.py`）缺套件時，vm 會自動改用 `uv run --script` 重新執行。
 
 借用者取自 HCOM 實例名稱（`HCOM_INSTANCE_NAME`），所以 Agent 要在 HCOM 下執行；沒有這個名稱時一律拒絕，也沒有參數能指定借用者。時間一律顯示台北時間。
 
@@ -26,7 +28,7 @@ uv run --no-project python <skill>/scripts/vm.py
 | `vm extend <機器> [--hours N]` | 從目前到期時間往後延 N 小時（預設 3）；新到期最多現在起 8 小時 |
 | `vm return <機器>` | 正常關機（給 2 分鐘）並清除借用 |
 | `vm start <機器>` | 替自己借到但沒在執行的機器開機（登記後第一次開機、安裝中重開機、低記憶體關機後再開） |
-| `vm add <機器> ...` | 登記新機器，登記者成為借用者，不開機（見「新增機器」） |
+| `vm add <機器> ...` | 登記新機器，登記者成為借用者，不開機，產生 `create.sh` 並加入清理保留清單（見「新增機器」） |
 
 看守程式（`vm watch`，以 systemd 使用者服務常駐）每 30 秒處理一次：
 
@@ -57,22 +59,32 @@ uv run --no-project python <skill>/scripts/vm.py
 
 ## 新增機器
 
-1. `vm add <機器> --container <容器名> --memory-gb <G> --port web=<埠> --port ssh=<埠> [--port rdp=<埠>] --ssh-host <ssh 名稱> --purpose "<用途>"`。你成為借用者，`~/vm/<機器>/` 會建好。
-2. 照官方說明（Windows：https://github.com/dockur/windows ，macOS：https://github.com/sickcodes/Docker-OSX ）以 **`docker create`** 建立容器，不開機：
-   - 容器名稱用登記的名稱；
-   - 掛載只用 `~/vm/<機器>/` 底下的路徑；
-   - 連線埠只綁本機並用登記的埠，例如 `-p 127.0.0.1:8100:8006`；
-   - 記憶體上限（`--memory`）要和登記的 `--memory-gb` 一致；
-   - 核心用 `--cpuset-cpus` 固定，選**不和其他已登記機器重疊**的核心（先 `docker inspect` 看各機器的 `CpusetCpus`，也避開其他固定用途的容器）。
-   把這次 `docker create` 的完整指令存成 `~/vm/<機器>/create.sh`（容器壞了或要重建時照它重建）。密碼不寫進去：用環境變數指向 `~/vm/ssh/` 既有的密碼檔，或用 `$(cat ~/vm/ssh/<檔名>)` 讀入。
-3. `vm start <機器>` 開機（記憶體檢查同借用），開始安裝。
-4. 安裝期間照一般借用規則：要更久就 `vm extend`，到期會關機，需要時再 `vm start`。完成後 `vm return` 或繼續用。
+1. 照官方說明（Windows：https://github.com/dockur/windows ，macOS：https://github.com/sickcodes/Docker-OSX ）寫好建立容器的 **`docker create`** 指令，存成一個檔案（例如 `/tmp/new-create.sh`），先不要執行：
+   - `--name` 用要登記的容器名稱；
+   - 掛載只用 `~/vm/<機器>/` 底下的路徑（可寫 `$HOME/vm/<機器>/…`）；
+   - 連線埠只綁本機並用要登記的埠，例如 `-p 127.0.0.1:8100:8006`；
+   - `--memory` 與 `--memory-swap` 都等於要登記的記憶體，例如 `--memory 16g --memory-swap 16g`；
+   - 核心用 `--cpuset-cpus` 固定，選**不和其他已登記機器重疊**的核心（先 `docker inspect` 看各機器的 `CpusetCpus`，也避開其他固定用途的容器）；
+   - 密碼不寫進去：用 `--env-file` 指向 `~/vm/ssh/` 既有的密碼檔。`$(cat …)` 這類寫法會被拒絕。
+2. `vm add <機器> --container <容器名> --memory-gb <G> --port web=<埠> --port ssh=<埠> [--port rdp=<埠>] --ssh-host <ssh 名稱> --purpose "<用途>" --create-file <檔案>`。vm 檢查這段指令，把設定寫進 `~/vm/machines.yaml`，產生 `~/vm/<機器>/create.sh`，並把容器名稱加進 Docker 清理工具的保留清單（`~/.config/docker-clean/containers.yaml`）。你成為借用者。指令有 vm 不認得的參數或不合上面規則時，vm add 拒絕並說明原因。
+3. `bash ~/vm/<機器>/create.sh` 建立容器（只建立，不開機）。
+4. `vm start <機器>` 開機（記憶體檢查同借用），開始安裝。
+5. 安裝期間照一般借用規則：要更久就 `vm extend`，到期會關機，需要時再 `vm start`。完成後 `vm return` 或繼續用。
 
-`vm status <機器>`、`vm borrow`、`vm start` 會比對登記的 `memory_gb` 與容器的記憶體上限，也檢查和其他清單機器有沒有共用核心；不一致只印「警告」（寫明兩邊數字與修正方式），不擋開機。看到警告就照訊息修正。
+`vm status <機器>`、`vm borrow`、`vm start` 會比對登記的 `memory_gb` 與容器的記憶體上限，也檢查和其他清單機器有沒有共用核心；不一致只印「警告」（寫明兩邊數字與修正方式），不擋開機。看到警告就照訊息修正。`vm list`、`vm status` 也會對不在清理保留清單的登記機器印警告：停機久了的容器會被清理工具刪掉。
 
-已登記機器的容器不見了（例如被清理工具刪掉）：`vm borrow` 只登記借用、不開機並說明下一步；照 `~/vm/<機器>/create.sh` 以 `docker create` 重建（只建立），再 `vm start`。
+已登記機器的容器不見了（例如被清理工具刪掉）：`vm borrow` 只登記借用、不開機並說明下一步；`bash ~/vm/<機器>/create.sh` 重建（只建立），再 `vm start`。
 
 不要用 `docker run` 建立掛 `/dev/kvm` 的容器：它會直接開機、跳過記憶體檢查，host-guard 會擋下。
+
+## 機器清單
+
+`~/vm/machines.yaml` 記每台機器的資源、連接埠與重建容器的設定（`create`），格式見 [FORMATS.md](FORMATS.md)。
+
+- 使用者可以直接手改；Agent 不改這個檔案（host-guard 會擋），新機器用 `vm add`，要改既有機器就請使用者改。
+- 手改後執行任一 vm 指令（例如 `vm status`）：各機的 `create.sh` 與給 host-guard 看的 `machines.index.json` 會依清單重新產生。設定寫錯時 `vm status` 會印警告，`create.sh` 維持舊版。
+- `create.sh` 是產生的檔案，不要手改。
+- 舊的 `machines.json` 在第一次執行時自動轉成 `machines.yaml`，核對一致後移到垃圾桶；原本手寫的 `create.sh` 能轉的會轉成 `create` 設定並換成產生的版本（舊檔也進垃圾桶）。轉換失敗時舊檔不動，vm 繼續讀 `machines.json`，訊息寫明原因。
 
 ## Android 模擬器
 
@@ -104,7 +116,7 @@ vm return android --avd pixel
 
 ## 資料夾
 
-`~/vm`（測試或其他位置用環境變數 `VM_HOME` 或 `--root` 指定）只放資料：每台機器的 `~/vm/<機器>/`（磁碟、掛載資料、客體安裝檔如 Windows 的 `oem/`）、借用紀錄、看守狀態、紀錄檔 `vm.log`、`ssh/` 與 `browser/`。管理程式都在本技能的 `scripts/`。檔案格式見 [FORMATS.md](FORMATS.md)；改格式時 host-guard 的規則要一起改。
+`~/vm`（測試或其他位置用環境變數 `VM_HOME` 或 `--root` 指定）只放資料：機器清單 `machines.yaml`、每台機器的 `~/vm/<機器>/`（磁碟、掛載資料、客體安裝檔如 Windows 的 `oem/`、產生的 `create.sh`）、借用紀錄、看守狀態、紀錄檔 `vm.log`、`ssh/` 與 `browser/`。管理程式都在本技能的 `scripts/`。檔案格式見 [FORMATS.md](FORMATS.md)；改格式時 host-guard 的規則要一起改。
 
 ## 看守服務
 

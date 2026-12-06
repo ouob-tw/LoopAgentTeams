@@ -35,7 +35,8 @@ class VmCase(unittest.TestCase):
         self.home.mkdir()
         self.root = self.tmp / 'data'
         self.root.mkdir()
-        (self.root / 'machines.json').write_text(json.dumps(MACHINES))
+        # vm's generated index of machines.yaml (#829); the hook reads it, not the YAML
+        (self.root / 'machines.index.json').write_text(json.dumps(MACHINES))
         (self.root / 'leases.json').write_text(json.dumps(LEASES))
         self.work = self.tmp / 'work'
         self.work.mkdir()
@@ -113,12 +114,29 @@ class PowerTests(VmCase):
                 self.allowed(command)
 
 
+class MachineListSourceTests(VmCase):
+    """The hook reads vm's generated index; machines.json only until vm has migrated it."""
+
+    def test_old_machine_list_is_read_until_the_index_exists(self):
+        (self.root / 'machines.index.json').unlink()
+        (self.root / 'machines.json').write_text(json.dumps(MACHINES))
+        self.blocked('docker stop vm-win-1', 'vm-win-1')
+
+    def test_index_wins_over_a_left_over_machine_list(self):
+        (self.root / 'machines.json').write_text(json.dumps({'machines': {
+            'old': {'container': 'vm-old-1', 'memory_gb': 4, 'ports': {}, 'folder': 'old'}}}))
+        self.blocked('docker stop vm-win-1', 'vm-win-1')
+        self.allowed('docker stop vm-old-1')
+
+
 class StateFileTests(VmCase):
 
     def test_shell_writes_moves_and_deletes_of_state_files_are_blocked(self):
         r = self.root
         for command in [f'echo {{}} > {r}/leases.json', f'echo x >> {r}/vm.log',
                         f'printf x >{r}/machines.json', f'cp /tmp/x.json {r}/leases.json',
+                        f'echo x > {r}/machines.yaml', f'sed -i s/a/b/ {r}/machines.yaml',
+                        f'rm {r}/machines.index.json', f'echo {{}} > {r}/machines.index.json',
                         f'cp /tmp/leases.json {r}/', f'cp -t {r} /tmp/leases.json',
                         f'mv {r}/leases.json /tmp/', f'mv /tmp/x {r}/watch-state.json',
                         f'rm {r}/leases.json', f'rm -f {r}/.lock', f'rm -rf {r}',
@@ -175,7 +193,8 @@ class ClaudeFileToolTests(VmCase):
 
     def test_writes_to_state_files_are_blocked(self):
         for name in ('Write', 'Edit', 'NotebookEdit'):
-            for file in ('leases.json', 'machines.json', 'watch-state.json', 'vm.log'):
+            for file in ('leases.json', 'machines.json', 'machines.yaml', 'machines.index.json',
+                         'watch-state.json', 'vm.log'):
                 with self.subTest(name=name, file=file):
                     result = self.tool(name, self.root / file)
                     self.assertEqual(result.returncode, 2, result.stderr)
@@ -374,12 +393,12 @@ class MissingDataTests(VmCase):
         self.blocked('ls ~/vm-busi', 'vm-busi')
 
     def test_missing_files(self):
-        (self.root / 'machines.json').unlink()
+        (self.root / 'machines.index.json').unlink()
         (self.root / 'leases.json').unlink()
         self.check_resilient()
 
     def test_unreadable_files(self):
-        (self.root / 'machines.json').write_text('{not json')
+        (self.root / 'machines.index.json').write_text('{not json')
         (self.root / 'leases.json').write_text('[1, 2]')
         self.check_resilient()
 

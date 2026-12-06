@@ -1,32 +1,78 @@
 # vm 資料檔格式
 
-給 host-guard 規則與維護者看。資料根目錄是 `$VM_HOME`，沒設時是 `~/vm`；`vm.py --root` 優先。JSON 檔一律先寫暫存檔再改名取代。時間字串一律 UTC，格式 `2026-11-17T03:00:00Z`。
+給 host-guard 規則與維護者看。資料根目錄是 `$VM_HOME`，沒設時是 `~/vm`；`vm.py --root` 優先。vm 寫的檔案一律先寫暫存檔再改名取代。時間字串一律 UTC，格式 `2026-11-17T03:00:00Z`。
+
+## 機器清單
+
+| 檔案 | 內容 | 誰寫 |
+|---|---|---|
+| `machines.yaml` | 機器清單 | 使用者手改；`vm add` 與一次性轉換由 vm.py 寫（保留註解與順序） |
+| `machines.index.json` | 給 host-guard 讀的清單副本（host-guard 沒有 YAML 套件） | vm.py 每次讀到 `machines.yaml` 時依內容重新產生 |
+| `<機器>/create.sh` | 重建容器用的 `docker create` 指令 | vm.py 依 `create` 設定產生，不要手改 |
+
+host-guard 把上面兩個清單檔與下面的狀態檔一起擋下 Agent 的寫入；`machines.index.json` 還不存在時（vm 尚未轉換）改讀舊的 `machines.json`。
+
+### machines.yaml
+
+```yaml
+machines:
+  win:
+    container: busi-vm-win
+    memory_gb: 14.0
+    ports: {web: 15530, rdp: 15531, ssh: 15532}
+    ssh_host: busi-win
+    folder: win
+    create:
+      image: "dockurr/windows"
+      env_files: [ssh/windows.env]
+      env:
+        VERSION: 11e
+        CPU_CORES: '4'
+      devices: [/dev/kvm, /dev/net/tun]
+      cap_add: [NET_ADMIN]
+      volumes:
+        win/storage: /storage
+        win/oem: /oem
+      publish: {web: 8006, rdp: [3389/tcp, 3389/udp], ssh: 22}
+      cpus: 4
+      cpuset: "0-3"
+      restart: "no"
+      stop_timeout: 120
+      log_opts: {max-size: 10m, max-file: '3'}
+```
+
+- 鍵是機器名（小寫英數字與連字號）。YAML 依 1.2 規則讀（`no` 是文字，不是布林）。
+- `container`：Docker 容器名稱，清單內唯一。host-guard 用它判斷 `docker` 指令是否針對清單內機器。
+- `memory_gb`：開機所需記憶體（G），也是 `create.sh` 的 `--memory` 與 `--memory-swap`。
+- `ports`：連線埠名稱 → 本機埠號。
+- `folder`：資料夾，相對於資料根目錄，等於機器名。
+- `create`（可省略；省略時不產生 `create.sh`）：
+  - `image`、`command`：映像與其後的指令。
+  - `env_files`：環境變數檔，相對於資料根目錄。**密碼等機密只能放在這種檔案裡**；`env` 的名稱含 PASS、SECRET、TOKEN、PRIVATE、CREDENTIAL、API_KEY 時拒絕。
+  - `env`：名稱 → 值（文字或整數）。
+  - `devices`、`cap_add`：`--device`、`--cap-add`。
+  - `volumes`：主機路徑（相對於資料根目錄，必須在這台的 `folder` 底下）→ 容器路徑。
+  - `publish`：`ports` 的名稱 → 容器埠（可加 `/udp`，多個寫成清單）；一律綁 `127.0.0.1`。
+  - `cpus`、`cpuset`、`restart`、`stop_timeout`、`log_opts`：`--cpus`、`--cpuset-cpus`、`--restart`、`--stop-timeout`、`--log-opt`。
+
+`create.sh` 依上面的順序寫出參數，路徑以檔頭的 `ROOT=<資料根目錄>` 起算。`vm add --create-file` 與轉換時讀的 `docker create` 指令只收上列參數；其他參數拒絕，避免產生的 `create.sh` 和原指令效果不同。
+
+### 從 machines.json 轉換
+
+`machines.yaml` 不存在而 `machines.json` 存在時，vm 每次執行先嘗試轉換：寫出 `machines.yaml`，讀回核對每台欄位值相同後，用 `trash-put` 把 `machines.json` 移到垃圾桶（移不走就刪掉剛寫的 `machines.yaml`）。每台的 `create.sh` 能完整轉成 `create` 設定、且產生的版本讀回一致的，舊檔移到垃圾桶並換成產生的版本；不能轉的原檔不動、那台沒有 `create`，訊息寫明原因。轉換失敗時 vm 繼續讀 `machines.json`，`vm add` 拒絕。
+
+## Docker 清理保留清單
+
+`~/.config/docker-clean/containers.yaml`（測試用 `VM_KEEP_LIST` 指定）的 `keep.container_names`。`vm add` 只插入一行新的容器名稱（已在清單就不動），其他內容與註解不變；插入後讀回核對，對不上就不寫並警告。`vm list`、`vm status` 對不在清單的登記機器印警告。
 
 ## 狀態檔（只能由 vm.py 寫入）
 
 | 檔案 | 內容 |
 |---|---|
-| `machines.json` | 機器清單 |
 | `leases.json` | 借用紀錄 |
 | `watch-state.json` | 看守狀態 |
 | `vm.log` | 動作紀錄，一行一筆 JSON，只會附加 |
 | `.lock` | 鎖檔；所有狀態轉換都在 `flock` 排他鎖內完成 |
-
-### machines.json
-
-```json
-{"machines": {
-  "win": {"container": "vm-win-1", "memory_gb": 16,
-          "ports": {"web": 8006, "rdp": 3389, "ssh": 2222},
-          "ssh_host": "vm-win", "folder": "win"}
-}}
-```
-
-- 鍵是機器名（小寫英數字與連字號）。
-- `container`：Docker 容器名稱，清單內唯一。host-guard 用它判斷 `docker` 指令是否針對清單內機器。
-- `memory_gb`：開機所需記憶體（G）。
-- `ports`：連線埠名稱 → 本機埠號。
-- `folder`：資料夾，相對於資料根目錄，等於機器名。
 
 ### leases.json
 
@@ -86,7 +132,7 @@
 {"time": "2026-11-17T02:50:00Z", "action": "remind", "machine": "win", "borrower": "luna", "reason": "10 分鐘後到期", "by": "watch"}
 ```
 
-`by` 是 `watch`（看守）、借用者名稱或 `使用者`。看守的 `action`：`remind`、`stop`、`release`、`absent`、`stop-failed`、`retry-stop`、`low-memory`、`low-memory-end`，模擬器另有 `baseline`（記下已在執行的模擬器）與 `unleased`（第一次看到沒借用的模擬器）。借用者接手已在執行的模擬器時記 `adopt`。
+`by` 是 `watch`（看守）、借用者名稱或 `使用者`。轉換機器清單記 `migrate`，`vm add` 改保留清單記 `keep-list`。看守的 `action`：`remind`、`stop`、`release`、`absent`、`stop-failed`、`retry-stop`、`low-memory`、`low-memory-end`，模擬器另有 `baseline`（記下已在執行的模擬器）與 `unleased`（第一次看到沒借用的模擬器）。借用者接手已在執行的模擬器時記 `adopt`。
 
 ## 其他資料（不是狀態檔）
 

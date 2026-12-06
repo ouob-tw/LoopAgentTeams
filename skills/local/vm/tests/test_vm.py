@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,21 @@ SKILL = Path(__file__).resolve().parents[1]
 SCRIPT = SKILL / 'scripts/vm.py'
 TESTS = Path(__file__).resolve().parent
 T0 = dt.datetime(2026, 11, 17, 0, 0, tzinfo=dt.timezone.utc)
+# A docker-clean keep list shaped like the host's: comments, compose entries, flow lists.
+KEEP_LIST = '''version: 1
+stopped_days: 7
+
+keep:
+  compose:
+    # 省略 services 即保留整個 project
+    - project: langfuse
+      services: [postgres]
+  container_names:
+    - agentscope
+    # vm 技能登記的虛擬機
+    - busi-vm-win
+    - busi-vm-mac
+'''
 
 
 def load():
@@ -55,7 +71,11 @@ class VmCase(unittest.TestCase):
             'mac': {'container': 'busi-vm-mac', 'memory_gb': 16,
                     'ports': {'vnc': 5999, 'ssh': 50922}, 'ssh_host': 'vm-mac',
                     'folder': 'mac'}}
-        (self.root / 'machines.json').write_text(json.dumps({'machines': machines}))
+        self.write_machines(machines)
+        self.trash = self.tmp / 'trash'
+        self.trash.mkdir()
+        self.keep_list = self.tmp / 'containers.yaml'
+        self.keep_list.write_text(KEEP_LIST)
         self.android_state = self.tmp / 'android.json'
         self.set_android({})
         self.sdk = self.tmp / 'sdk'
@@ -68,6 +88,12 @@ class VmCase(unittest.TestCase):
         self.make_avd('bare', self.avd_dirs[1], '')
 
     # ------------------------------------------------------------ fixtures
+
+    def write_machines(self, machines):
+        (self.root / 'machines.yaml').write_text(vm.yaml_text({'machines': machines}))
+
+    def machines(self):
+        return vm.safe_yaml().load((self.root / 'machines.yaml').read_text())['machines']
 
     def make_avd(self, name, folder, ram, image='system-images/android-35/default/x86_64/'):
         (folder / f'{name}.avd').mkdir(parents=True)
@@ -126,7 +152,10 @@ class VmCase(unittest.TestCase):
                    VM_ANDROID_AVD_DIRS=':'.join(map(str, self.avd_dirs)),
                    VM_ANDROID_SDKS=str(self.sdk), VM_ANDROID_STOP_WAIT='0',
                    VM_ANDROID_SETTLE='0',
-                   FAKE_ANDROID_STATE=str(self.android_state))
+                   FAKE_ANDROID_STATE=str(self.android_state),
+                   VM_TRASH=shlex.join([sys.executable, str(TESTS / 'fake_trash.py'),
+                                        str(self.trash)]),
+                   VM_KEEP_LIST=str(self.keep_list))
         for var, role in (('VM_PS', 'ps'), ('VM_ADB', 'adb'), ('VM_KILL', 'kill'),
                           ('VM_EMULATOR', 'emulator')):
             env[var] = shlex.join([sys.executable, str(TESTS / 'fake_android.py'), role])
@@ -134,8 +163,9 @@ class VmCase(unittest.TestCase):
             env['HCOM_INSTANCE_NAME'] = who
         return env
 
-    def vm(self, *args, who='aaaa', when=None):
-        return subprocess.run([sys.executable, str(SCRIPT), *args], env=self.env(who, when),
+    def vm(self, *args, who='aaaa', when=None, env_extra=None):
+        return subprocess.run([sys.executable, str(SCRIPT), *args],
+                              env={**self.env(who, when), **(env_extra or {})},
                               capture_output=True, text=True, timeout=60)
 
     def spawn(self, *args, who='aaaa', when=None):
@@ -201,7 +231,7 @@ class SafetyTests(VmCase):
         trap = self.tmp / 'trap'
         trap.mkdir(exist_ok=True)
         self.trapped = self.tmp / 'trapped.txt'
-        for name in ('ps', 'adb', 'kill', 'docker', 'hcom', 'emulator'):
+        for name in ('ps', 'adb', 'kill', 'docker', 'hcom', 'emulator', 'trash-put'):
             program = trap / name
             program.write_text(f'#!/bin/sh\necho "{name} $*" >> {shlex.quote(str(self.trapped))}'
                                '\nexit 1\n')
@@ -438,22 +468,39 @@ class ConfigWarningTests(VmCase):
         self.assertNotIn('警告', out)
 
 
+def create_command(root, name, memory='16', extra=''):
+    return (f'docker create --name c-{name} --device /dev/kvm '
+            f'-v {root}/{name}/storage:/storage -p 127.0.0.1:8100:8006 -p 127.0.0.1:2300:22 '
+            f'--memory {memory}g --memory-swap {memory}g --cpuset-cpus 8-9 {extra}'
+            f'example/image\n')
+
+
 class AddAndStartTests(VmCase):
-    def add(self, name, who='aaaa', memory='16'):
+    def add(self, name, who='aaaa', memory='16', extra=''):
         self.set_docker({**self.docker()['containers'], f'c-{name}': {'running': False}})
+        create = self.tmp / f'create-{name}.sh'
+        create.write_text(create_command(self.root, name, memory, extra))
         return self.vm('add', name, '--container', f'c-{name}', '--memory-gb', memory,
                        '--port', 'web=8100', '--port', 'ssh=2300', '--ssh-host', f'vm-{name}',
-                       '--purpose', '安裝新系統', who=who)
+                       '--purpose', '安裝新系統', '--create-file', str(create), who=who)
 
     def test_add_registers_the_caller_as_borrower_without_powering_on(self):
         result = self.add('linux')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('docker create', result.stdout)
-        self.assertIn('127.0.0.1', result.stdout)
-        machine = json.loads((self.root / 'machines.json').read_text())['machines']['linux']
+        self.assertIn(str(self.root / 'linux/create.sh'), result.stdout)
+        machine = self.machines()['linux']
         self.assertEqual(machine, {'container': 'c-linux', 'memory_gb': 16.0,
                                    'ports': {'web': 8100, 'ssh': 2300},
-                                   'ssh_host': 'vm-linux', 'folder': 'linux'})
+                                   'ssh_host': 'vm-linux', 'folder': 'linux',
+                                   'create': {'image': 'example/image',
+                                              'devices': ['/dev/kvm'],
+                                              'volumes': {'linux/storage': '/storage'},
+                                              'publish': {'web': 8006, 'ssh': 22},
+                                              'cpuset': '8-9'}})
+        index = json.loads((self.root / 'machines.index.json').read_text())
+        self.assertNotIn('create', index['machines']['linux'])
+        self.assertEqual(index['machines']['linux']['container'], 'c-linux')
         self.assertTrue((self.root / 'linux').is_dir())
         lease = self.leases()['linux']
         self.assertEqual((lease['borrower'], lease['powered_on_at']), ('aaaa', None))
@@ -1053,6 +1100,252 @@ class AndroidWatchTests(AndroidCase):
         self.update_android(ps_fail=False)
         self.watch(at(hours=4, minutes=1))
         self.assertEqual(self.leases(), {})
+
+
+# The hand-written create.sh of the host's two machines before #829, with the data root
+# written as {root}. Their generated replacements must pass docker the same arguments.
+OLD_WIN_CREATE = '''#!/bin/bash
+# Recreates container busi-vm-win (hand-written).
+set -euo pipefail
+docker create --name busi-vm-win \\
+  --env-file "{root}/ssh/windows.env" \\
+  -e VERSION=11e -e RAM_SIZE=12G -e CPU_CORES=4 -e DISK_SIZE=100G -e PORTS=22 \\
+  --device /dev/kvm --device /dev/net/tun --cap-add NET_ADMIN \\
+  -v "{root}/win/storage:/storage" -v "{root}/win/oem:/oem" \\
+  -p 127.0.0.1:15530:8006 -p 127.0.0.1:15531:3389/tcp -p 127.0.0.1:15531:3389/udp \\
+  -p 127.0.0.1:15532:22 \\
+  --memory 14g --memory-swap 14g --cpus 4 --cpuset-cpus 0-3 \\
+  --restart no --stop-timeout 120 --log-opt max-size=10m --log-opt max-file=3 \\
+  dockurr/windows
+'''
+OLD_MAC_CREATE = '''#!/bin/bash
+set -euo pipefail
+docker create --name busi-vm-mac \\
+  -e SMP=4 -e CORES=4 \\
+  -e CPUID_FLAGS=kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on \\
+  -e SHORTNAME=sonoma -e RAM=8 -e AUDIO_DRIVER=none \\
+  -e IMAGE_PATH=/storage/mac_hdd_ng.img -e CPU=Haswell-noTSX \\
+  -e 'EXTRA=-display none -vnc 0.0.0.0:99 -monitor unix:/tmp/mac-monitor.sock,server,nowait' \\
+  --device /dev/kvm \\
+  -v "{root}/mac:/storage" \\
+  -p 127.0.0.1:15534:5999 -p 127.0.0.1:15535:10022 \\
+  --memory 10g --memory-swap 10g --cpus 4 --cpuset-cpus 4-7 \\
+  --restart no --stop-timeout 120 --log-opt max-size=10m --log-opt max-file=3 \\
+  sickcodes/docker-osx:latest /bin/bash /storage/start.sh
+'''
+HOST_MACHINES = {'machines': {
+    'win': {'container': 'busi-vm-win', 'memory_gb': 14.0,
+            'ports': {'web': 15530, 'rdp': 15531, 'ssh': 15532},
+            'ssh_host': 'busi-win', 'folder': 'win'},
+    'mac': {'container': 'busi-vm-mac', 'memory_gb': 10.0,
+            'ports': {'vnc': 15534, 'ssh': 15535}, 'ssh_host': 'busi-mac', 'folder': 'mac'}}}
+
+
+class MachineListTests(VmCase):
+    """machines.yaml, the migration from machines.json, generated create.sh and the keep list
+    (#829)."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = self.tmp / 'bin'
+        self.bin.mkdir()
+        echo = self.bin / 'docker'  # prints its arguments; only create.sh runs it
+        echo.write_text(f'#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n')
+        echo.chmod(0o755)
+
+    def old_host(self, win=OLD_WIN_CREATE, mac=OLD_MAC_CREATE):
+        (self.root / 'machines.yaml').unlink()
+        (self.root / 'machines.json').write_text(json.dumps(HOST_MACHINES, indent=2))
+        (self.root / 'ssh').mkdir()
+        (self.root / 'ssh/windows.env').write_text('USERNAME=me\nPASSWORD=hunter2-secret\n')
+        for name, text in (('win', win), ('mac', mac)):
+            (self.root / name).mkdir()
+            (self.root / name / 'create.sh').write_text(text.replace('{root}', str(self.root)))
+
+    def docker_args(self, script):
+        env = {**os.environ, 'PATH': f'{self.bin}:{os.environ["PATH"]}'}
+        result = subprocess.run(['bash', str(script)], env=env, capture_output=True, text=True,
+                                timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_first_run_moves_machines_json_to_yaml_with_the_same_values(self):
+        self.old_host()
+        old = {n: self.docker_args(self.root / n / 'create.sh') for n in ('win', 'mac')}
+        result = self.vm('list')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('machines.yaml', result.stderr)
+        self.assertFalse((self.root / 'machines.json').exists())
+        self.assertTrue((self.trash / 'vm-machines.json').exists())
+        machines = self.machines()
+        for name, machine in HOST_MACHINES['machines'].items():
+            self.assertEqual({k: v for k, v in machines[name].items() if k != 'create'}, machine)
+            self.assertEqual(self.docker_args(self.root / name / 'create.sh'), old[name], name)
+            self.assertTrue((self.trash / f'{name}-create.sh').exists())
+            self.assertIn('產生的檔案', (self.root / name / 'create.sh').read_text())
+        self.assertEqual(machines['win']['create']['env_files'], ['ssh/windows.env'])
+        text = (self.root / 'machines.yaml').read_text()
+        self.assertNotIn('hunter2', text)
+        self.assertNotRegex(text, r'(?i)password')
+        self.assertIn('restart: "no"', text)
+        index = json.loads((self.root / 'machines.index.json').read_text())
+        self.assertEqual(index['machines'], HOST_MACHINES['machines'])
+        self.assertIn('不要手改', index['generated_by'])
+        self.assertEqual([e['action'] for e in self.log()], ['migrate'])
+        self.ok('borrow', 'win', 'x')  # the commands work as before on the new list
+        self.assertEqual(self.starts(), [['docker', 'start', 'busi-vm-win']])
+        self.assertIn('busi-vm-win', self.ok('status', 'win'))
+
+    def test_a_failed_migration_keeps_machines_json_and_says_why(self):
+        self.old_host()
+        before = (self.root / 'machines.json').read_text()
+        env = self.env()
+        env['FAKE_TRASH_FAIL'] = '1'
+        result = subprocess.run([sys.executable, str(SCRIPT), 'list'], env=env,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('沒有把', result.stderr)
+        self.assertIn('垃圾桶', result.stderr)
+        self.assertIn('win：關機', result.stdout)  # vm keeps working from the old file
+        self.assertEqual((self.root / 'machines.json').read_text(), before)
+        self.assertFalse((self.root / 'machines.yaml').exists())
+        self.assertIn('Recreates container busi-vm-win', (self.root / 'win/create.sh').read_text())
+        self.assertIn('還沒轉成', self.refused('add', 'new', '--container', 'c-new',
+                                              '--memory-gb', '4', '--ssh-host', 'h',
+                                              '--purpose', 'p', env_extra={'FAKE_TRASH_FAIL': '1'}))
+        (self.root / 'machines.json').write_text('{not json')
+        err = self.refused('list')
+        self.assertIn('machines.json', err)
+        self.assertEqual((self.root / 'machines.json').read_text(), '{not json')
+
+    def test_a_create_sh_vm_cannot_regenerate_is_left_alone(self):
+        self.old_host(mac=OLD_MAC_CREATE.replace('--device /dev/kvm', '--device /dev/kvm --privileged'))
+        result = self.vm('list')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('--privileged', result.stderr)
+        self.assertNotIn('create', self.machines()['mac'])
+        self.assertIn('--privileged', (self.root / 'mac/create.sh').read_text())
+        self.assertIn('create', self.machines()['win'])
+
+    def test_passwords_never_get_into_machines_yaml(self):
+        self.old_host(win=OLD_WIN_CREATE.replace(
+            '-e VERSION=11e', '-e "PASSWORD=$(cat {root}/ssh/pw)" -e VERSION=11e'))
+        result = self.vm('list')
+        self.assertIn('密碼', result.stderr)
+        self.assertNotIn('create', self.machines()['win'])
+        create = self.tmp / 'c.sh'
+        create.write_text(create_command(self.root, 'lin', extra='-e ADMIN_PASSWORD=x '))
+        err = self.refused('add', 'lin', '--container', 'c-lin', '--memory-gb', '16', '--port',
+                           'web=8100', '--port', 'ssh=2300', '--ssh-host', 'h', '--purpose', 'p',
+                           '--create-file', str(create))
+        self.assertIn('env_files', err)
+        self.assertNotIn('lin', self.machines())
+        machines = self.machines()
+        machines['mac']['create'] = {'image': 'x', 'env': {'API_KEY': 'abc'}}
+        self.write_machines(machines)
+        self.assertIn('API_KEY', self.ok('list'))
+        self.assertNotIn('API_KEY', (self.root / 'mac/create.sh').read_text())
+
+    def test_hand_edits_are_kept_and_regenerate_create_sh_and_the_index(self):
+        machines = self.machines()
+        machines['win']['create'] = {'image': 'dockurr/windows', 'cpuset': '0-3'}
+        self.write_machines(machines)
+        path = self.root / 'machines.yaml'
+        path.write_text('# 我的筆記\n' + path.read_text().replace(
+            'memory_gb: 16', 'memory_gb: 12  # 少給一點'))
+        self.ok('status')
+        self.assertIn('--memory 12g', (self.root / 'win/create.sh').read_text())
+        index = json.loads((self.root / 'machines.index.json').read_text())
+        self.assertEqual(index['machines']['win']['memory_gb'], 12)
+        add = AddAndStartTests.add
+        result = add(self, 'linux')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = path.read_text()
+        self.assertTrue(text.startswith('# 我的筆記\n'), text)
+        self.assertIn('memory_gb: 12  # 少給一點', text)
+        self.assertIn('linux', json.loads((self.root / 'machines.index.json').read_text())['machines'])
+        self.assertEqual(self.docker_args(self.root / 'linux/create.sh')[:3],
+                         ['create', '--name', 'c-linux'])
+
+    def test_a_broken_machines_yaml_is_refused_with_the_place_to_fix(self):
+        (self.root / 'machines.yaml').write_text('machines:\n  win: [oops\n')
+        err = self.refused('list')
+        self.assertIn('machines.yaml', err)
+        self.assertIn('line', err)
+        (self.root / 'machines.yaml').write_text('machines:\n  win: {container: c}\n')
+        self.assertIn('memory_gb', self.refused('borrow', 'win', 'x'))
+
+    def test_add_puts_the_container_on_the_keep_list_once_and_changes_nothing_else(self):
+        add = AddAndStartTests.add
+        before = self.keep_list.read_text()
+        result = add(self, 'linux')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('保留清單', result.stdout)
+        after = self.keep_list.read_text()
+        self.assertEqual(after, before.replace('    - busi-vm-mac\n',
+                                               '    - busi-vm-mac\n    - c-linux\n'))
+        self.ok('return', 'linux')
+        self.machines_without('linux')
+        self.ok('add', 'linux', '--container', 'c-linux', '--memory-gb', '16', '--port',
+                'web=8100', '--port', 'ssh=2300', '--ssh-host', 'h', '--purpose', 'p',
+                '--create-file', str(self.tmp / 'create-linux.sh'))
+        self.assertEqual(self.keep_list.read_text(), after)
+        self.assertEqual(vm.keep_list_names(self.keep_list).count('c-linux'), 1)
+
+    def machines_without(self, name):
+        machines = self.machines()
+        del machines[name]
+        self.write_machines(machines)
+
+    def test_keep_list_shapes(self):
+        cases = {
+            'keep:\n  container_names:\n  - a\n': 'keep:\n  container_names:\n  - a\n  - new\n',
+            'keep:\n  container_names:\n': 'keep:\n  container_names:\n    - new\n',
+            'version: 1\nkeep:\n  compose: []\n': 'version: 1\nkeep:\n  compose: []\n'
+                                                  '  container_names:\n    - new\n',
+            'version: 1\n': 'version: 1\nkeep:\n  container_names:\n    - new\n',
+            'keep:\n  container_names:\n    - a  # x\n# end\nother: 1\n':
+                'keep:\n  container_names:\n    - a  # x\n    - new\n# end\nother: 1\n'}
+        for before, after in cases.items():
+            with self.subTest(before):
+                self.keep_list.write_text(before)
+                self.assertTrue(vm.keep_list_add(self.keep_list, 'new'))
+                self.assertEqual(self.keep_list.read_text(), after)
+                self.assertFalse(vm.keep_list_add(self.keep_list, 'new'))
+        self.keep_list.write_text('keep:\n  container_names: [a, b]\n')
+        with self.assertRaises(vm.ConfigError):
+            vm.keep_list_add(self.keep_list, 'new')
+        self.assertEqual(self.keep_list.read_text(), 'keep:\n  container_names: [a, b]\n')
+
+    def test_status_warns_about_machines_missing_from_the_keep_list(self):
+        self.assertNotIn('保留清單', self.ok('status'))
+        self.keep_list.write_text(KEEP_LIST.replace('    - busi-vm-mac\n', ''))
+        out = self.ok('status')
+        self.assertIn('警告：mac 的容器 busi-vm-mac 不在 docker-clean 保留清單', out)
+        self.assertNotIn('win 的容器', out)
+        self.assertIn('busi-vm-mac 不在', self.ok('status', 'mac'))
+        self.assertNotIn('保留清單', self.ok('status', 'win'))
+        self.keep_list.unlink()
+        self.assertIn('找不到 docker-clean 保留清單', self.ok('status'))
+
+    def test_a_temporary_root_never_touches_the_real_keep_list_or_trash(self):
+        self.old_host()
+        env = {k: v for k, v in self.env().items() if k not in ('VM_TRASH', 'VM_KEEP_LIST')}
+        result = subprocess.run([sys.executable, str(SCRIPT), 'status'], env=env,
+                                capture_output=True, text=True, timeout=60)
+        self.assertIn('VM_TRASH', result.stderr)
+        self.assertIn('VM_KEEP_LIST', result.stdout)
+        self.assertTrue((self.root / 'machines.json').exists())
+        self.assertEqual(self.calls('trash-put'), [])
+
+    @unittest.skipIf(shutil.which('uv') is None or subprocess.run(
+        ['/usr/bin/python3', '-c', 'import ruamel.yaml'], capture_output=True).returncode == 0,
+        'needs uv and a python without ruamel.yaml')
+    def test_started_without_the_yaml_package_it_reruns_itself_through_uv(self):
+        result = subprocess.run(['/usr/bin/python3', str(SCRIPT), 'list'], env=self.env(),
+                                capture_output=True, text=True, timeout=300)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('win：關機', result.stdout)
 
 
 class PackagingTests(unittest.TestCase):

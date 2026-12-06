@@ -1,10 +1,15 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["ruamel.yaml>=0.18"]
+# ///
 """Lend the host's virtual machines (full-OS Docker containers and the host's Android
 emulators) to agents and the user.
 
 `vm.py <action>` is the borrowing command; `vm.py watch` is the single watcher that
 reminds, expires, reclaims and powers off. Both take one lock around every state change.
-Standard library only. Times are stored and computed in UTC and shown in Asia/Taipei.
+Standard library plus ruamel.yaml for machines.yaml (declared above, so `uv run --script`
+installs it; started any other way without it, the script re-runs itself that way). Times are stored and computed in UTC and shown in Asia/Taipei.
 
 Replaceable for tests (environment variables):
   VM_HOME     data root (default ~/vm); --root overrides it
@@ -20,10 +25,12 @@ Replaceable for tests (environment variables):
   VM_ANDROID_SDKS      Android SDK roots to search, separated by `:` (default: see sdk_roots)
   VM_ANDROID_STOP_WAIT seconds to wait for a graceful emulator stop (default 120)
   VM_ANDROID_SETTLE    seconds a new emulator must keep running to count as started (default 5)
+  VM_TRASH    trash command (default `trash-put`), used once to move the old machines.json
+  VM_KEEP_LIST docker-clean keep list (default ~/.config/docker-clean/containers.yaml)
 
 Safety: with a data root in a temporary folder (tests, trials), a program whose variable
 above is unset is never run; the call fails instead, so a test can never reach the host's
-real containers, emulators or agents. VM_REAL_HOST=1 lifts that on purpose.
+real containers, emulators, agents or keep list. VM_REAL_HOST=1 lifts that on purpose.
 """
 import argparse
 import datetime as dt
@@ -38,6 +45,21 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+try:
+    from ruamel.yaml import YAML, YAMLError
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+    from ruamel.yaml.scalarstring import DoubleQuotedScalarString
+except ImportError:  # started as `python vm.py`: let uv install the declared dependency
+    if __name__ == '__main__' and not os.environ.get('VM_UV_REEXEC'):
+        os.environ['VM_UV_REEXEC'] = '1'
+        try:
+            os.execvp('uv', ['uv', 'run', '--quiet', '--script', os.path.abspath(__file__),
+                             *sys.argv[1:]])
+        except OSError:
+            pass
+    sys.exit('vm：缺少 ruamel.yaml，且無法用 uv 自動安裝。請用 '
+             '`uv run --script <vm 技能>/scripts/vm.py` 執行。')
 
 try:
     from zoneinfo import ZoneInfo
@@ -59,7 +81,11 @@ STOP_FAILED_NOTIFY_EVERY = dt.timedelta(minutes=10)
 LOCK_WAIT_SECONDS = 600
 WATCH_INTERVAL_SECONDS = 30
 
-MACHINES_FILE = 'machines.json'
+MACHINES_FILE = 'machines.yaml'
+OLD_MACHINES_FILE = 'machines.json'
+INDEX_FILE = 'machines.index.json'
+CREATE_SCRIPT = 'create.sh'
+KEEP_LIST = Path.home() / '.config/docker-clean/containers.yaml'
 LEASES_FILE = 'leases.json'
 STATE_FILE = 'watch-state.json'
 LOG_FILE = 'vm.log'
@@ -146,17 +172,724 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
+def write_text(path, text, mode=None):
+    tmp = path.with_name(path.name + f'.tmp{os.getpid()}')
+    tmp.write_text(text)
+    if mode is not None:
+        os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------- machine list (machines.yaml)
+#
+# machines.yaml is the one place a machine's settings live: what vm needs to lend it and the
+# `create` section its create.sh is generated from. People may edit it by hand, so vm writes
+# it round-trip (comments and order kept). Whatever reads more sections later (rules, hosts)
+# extends load_config / check_config here.
+
+MACHINES_HEADER = '''\
+# vm 機器清單：每台機器的資源、連接埠，以及重建容器用的設定（create）。
+# 使用者可直接修改；Agent 用 vm 指令（vm add）。改完執行任一 vm 指令（例如 vm status），
+# 各機的 create.sh 與 machines.index.json 會依這份重新產生。
+# 機密（密碼等）不要寫在這裡：放在 ssh/ 底下的檔案，用 create.env_files 引用。
+'''
+SECRET_RE = re.compile(r'PASS|SECRET|TOKEN|PRIVATE|CREDENTIAL|API_?KEY', re.I)
+CREATE_FIELDS = ('image', 'command', 'env_files', 'env', 'devices', 'cap_add', 'volumes',
+                 'publish', 'cpus', 'cpuset', 'restart', 'stop_timeout', 'log_opts')
+MACHINE_FIELDS = ('container', 'memory_gb', 'ports', 'ssh_host', 'folder', 'create')
+
+
+class ConfigError(ValueError):
+    """machines.yaml (or a create section) that vm cannot use; the text says what to fix."""
+
+
+def safe_yaml():
+    return YAML(typ='safe', pure=True)
+
+
+def round_trip_yaml():
+    yaml = YAML()
+    yaml.indent(mapping=2, sequence=4, offset=2)
+    yaml.width = 4096
+    return yaml
+
+
+def yaml_text(data):
+    from io import StringIO
+    out = StringIO()
+    round_trip_yaml().dump(data, out)
+    return out.getvalue()
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def check_machine(name, machine):
+    """Raises ConfigError when a machine entry cannot be used."""
+    where = f'machines.{name}'
+    if not isinstance(machine, dict):
+        raise ConfigError(f'{where} 要是對應表（container、memory_gb、ports…）。')
+    if not NAME_RE.match(str(name)) or name == ANDROID:
+        raise ConfigError(f'機器名 {name!r} 只能用小寫英數字與連字號，32 字以內，也不能叫 android。')
+    unknown = sorted(set(machine) - set(MACHINE_FIELDS))
+    if unknown:
+        raise ConfigError(f'{where} 有不認得的欄位 {"、".join(map(str, unknown))}'
+                          f'（可用：{"、".join(MACHINE_FIELDS)}）。')
+    if not isinstance(machine.get('container'), str) or not CONTAINER_RE.match(machine['container']):
+        raise ConfigError(f'{where}.container 要是合 Docker 規則的容器名稱。')
+    if not is_number(machine.get('memory_gb')) or not machine['memory_gb'] > 0:
+        raise ConfigError(f'{where}.memory_gb 要是大於 0 的數字（單位 G）。')
+    ports = machine.get('ports', {})
+    if not isinstance(ports, dict) or not all(
+            isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+            for k, v in ports.items()):
+        raise ConfigError(f'{where}.ports 要寫成 名稱: 埠號，例如 ssh: 2222。')
+    for field in ('ssh_host', 'folder'):
+        if field in machine and not isinstance(machine[field], str):
+            raise ConfigError(f'{where}.{field} 要是文字。')
+    folder = machine.get('folder', name)
+    if not folder or folder.startswith('/') or '..' in Path(folder).parts:
+        raise ConfigError(f'{where}.folder 要是資料根目錄底下的相對路徑，通常等於機器名。')
+
+
+def check_config(data):
+    """The machines of a loaded machines.yaml document; raises ConfigError when unusable."""
+    if data is None:
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get('machines', {}) or {}, dict):
+        raise ConfigError('最上層要是 machines: 底下一台一個機器名。')
+    machines = data.get('machines') or {}
+    containers = {}
+    for name, machine in machines.items():
+        check_machine(name, machine)
+        other = containers.setdefault(machine['container'], name)
+        if other != name:
+            raise ConfigError(f'{other} 與 {name} 登記了同一個容器 {machine["container"]}。')
+    return machines
+
+
+def load_config(path):
+    """The plain document of machines.yaml; raises ConfigError on bad YAML or content."""
+    try:
+        data = safe_yaml().load(path.read_text())
+    except YAMLError as exc:
+        raise ConfigError(f'{path} 不是正確的 YAML：{exc}') from None
+    check_config(data)
+    return data
+
+
+def index_of(machines):
+    """What host-guard reads: every machine without its create section."""
+    return {'generated_by': f'vm 由 {MACHINES_FILE} 產生，不要手改',
+            'machines': {name: {k: v for k, v in m.items() if k != 'create'}
+                         for name, m in machines.items()}}
+
+
+# ------------------------------------------------ create section <-> docker create command
+
+def memory_text(gb):
+    return f'{gb:g}g'
+
+
+def memory_bytes(text):
+    match = re.fullmatch(r'(\d+(?:\.\d+)?)([bkmg]?)', text.strip().lower())
+    if not match:
+        return None
+    scale = {'': 1, 'b': 1, 'k': 1024, 'm': 1024 ** 2, 'g': GIB}[match[2]]
+    return round(float(match[1]) * scale)
+
+
+def inside(path, folder):
+    return path == folder or path.startswith(folder.rstrip('/') + '/')
+
+
+def relative_path(value, root, folder, what):
+    """A path from a docker create command as a path relative to the data root; it must lie in
+    `folder` (relative to the root)."""
+    home = str(Path.home())
+    for prefix, real in (('${ROOT}', root), ('$ROOT', root), ('${HOME}', home),
+                         ('$HOME', home), ('~', home)):
+        if value == prefix or value.startswith(prefix + '/'):
+            value = real + value[len(prefix):]
+            break
+    if '$' in value or '`' in value:
+        raise ConfigError(f'{what} {value} 用了變數或指令替換；只能用 $HOME 或完整路徑。'
+                          f'密碼請放在 ssh/ 底下的檔案，用 --env-file 引用。')
+    if not value.startswith('/'):
+        raise ConfigError(f'{what} {value} 要寫完整路徑（{root}/…）。')
+    real = os.path.normpath(value)
+    base = os.path.normpath(os.path.join(root, folder))
+    if not inside(real, base):
+        raise ConfigError(f'{what} {value} 不在 {base} 底下；只能用資料根目錄裡這台的路徑。')
+    return os.path.relpath(real, root)
+
+
+VALUE_OPTIONS = {'--name': 'name', '--env-file': 'env_file', '-e': 'env', '--env': 'env',
+                 '--device': 'device', '--cap-add': 'cap_add', '-v': 'volume',
+                 '--volume': 'volume', '-p': 'publish', '--publish': 'publish',
+                 '-m': 'memory', '--memory': 'memory', '--memory-swap': 'memory_swap',
+                 '--cpus': 'cpus', '--cpuset-cpus': 'cpuset', '--restart': 'restart',
+                 '--stop-timeout': 'stop_timeout', '--log-opt': 'log_opt'}
+
+
+def create_args_of(text):
+    """The arguments after `docker create` in a create.sh or a create file."""
+    try:
+        words = shlex.split(text.replace('\\\n', ''), comments=True)  # as bash joins lines
+    except ValueError as exc:
+        raise ConfigError(f'讀不懂這段指令（{exc}）。') from None
+    starts = [i for i in range(len(words) - 1) if words[i:i + 2] == ['docker', 'create']]
+    if len(starts) != 1:
+        raise ConfigError('要剛好有一個 docker create 指令。')
+    before, args = words[:starts[0]], words[starts[0] + 2:]
+    allowed = {'set', '-e', '-u', '-o', '-eu', '-euo', '-eux', 'pipefail'}
+    if any(w not in allowed and not re.fullmatch(r'ROOT=\S+', w) for w in before):
+        raise ConfigError('docker create 前面只能有 set -euo pipefail。')
+    if any(w in (';', '&&', '||', '|', '&') or w.startswith(('>', '<')) for w in args):
+        raise ConfigError('docker create 後面不能再接其他指令或重新導向。')
+    return args
+
+
+def parse_create(text, root, name, machine):
+    """The create section for machine `name` from a docker create command. Raises ConfigError
+    for anything vm could not regenerate with the same effect."""
+    root = os.path.normpath(str(root))
+    folder = machine.get('folder', name)
+    args = create_args_of(text)
+    found = {}
+    rest = []
+    i = 0
+    while i < len(args):
+        word = args[i]
+        if rest or not word.startswith('-'):
+            rest.append(word)
+            i += 1
+            continue
+        option, eq, value = word.partition('=') if word.startswith('--') else (word, '', '')
+        key = VALUE_OPTIONS.get(option)
+        if key is None:
+            raise ConfigError(f'vm 不認得 docker create 的參數 {option}；需要的話寫進 '
+                              f'machines.yaml 前先請使用者確認。')
+        if not eq:
+            if i + 1 >= len(args):
+                raise ConfigError(f'{option} 後面少了值。')
+            value = args[i + 1]
+            i += 1
+        i += 1
+        found.setdefault(key, []).append(value)
+    if not rest:
+        raise ConfigError('docker create 少了映像名稱。')
+    single = {}
+    for key in ('name', 'memory', 'memory_swap', 'cpus', 'cpuset', 'restart', 'stop_timeout'):
+        values = found.get(key, [])
+        if len(values) > 1:
+            raise ConfigError(f'{key} 只能給一次。')
+        single[key] = values[0] if values else None
+    if single['name'] != machine['container']:
+        raise ConfigError(f'--name 要是登記的容器名稱 {machine["container"]}'
+                          f'（現在是 {single["name"]}）。')
+    want = round(float(machine['memory_gb']) * GIB)
+    if single['memory'] is None or memory_bytes(single['memory']) != want:
+        raise ConfigError(f'--memory 要等於登記的 memory_gb（{memory_text(machine["memory_gb"])}），'
+                          f'現在是 {single["memory"]}。')
+    if single['memory_swap'] is not None and memory_bytes(single['memory_swap']) != want:
+        raise ConfigError('--memory-swap 要等於 --memory（vm 產生的 create.sh 一律寫成相同，不用 swap）。')
+    if single['memory_swap'] is None:
+        raise ConfigError('少了 --memory-swap；寫成和 --memory 一樣，容器才不會用到 swap。')
+    section = {'image': rest[0]}
+    if rest[1:]:
+        section['command'] = rest[1:]
+    if found.get('env_file'):
+        section['env_files'] = [relative_path(v, root, '.', '--env-file')
+                                for v in found['env_file']]
+    env = {}
+    for item in found.get('env', []):
+        key, eq, value = item.partition('=')
+        if not eq or not key:
+            raise ConfigError(f'-e {item} 要寫成 名稱=值。')
+        if '$' in value or '`' in value:
+            raise ConfigError(f'-e {key} 的值用了變數或指令替換；密碼等機密請放在 ssh/ 底下的檔案，'
+                              f'用 --env-file 引用。')
+        env[key] = value
+    if env:
+        section['env'] = env
+    if found.get('device'):
+        section['devices'] = list(found['device'])
+    if found.get('cap_add'):
+        section['cap_add'] = list(found['cap_add'])
+    volumes = {}
+    for item in found.get('volume', []):
+        host, sep, inner = item.partition(':')
+        if not sep or not inner.startswith('/'):
+            raise ConfigError(f'-v {item} 要寫成 主機路徑:容器路徑。')
+        volumes[relative_path(host, root, folder, '掛載')] = inner
+    if volumes:
+        section['volumes'] = volumes
+    by_port = {port: label for label, port in machine.get('ports', {}).items()}
+    publish = {}
+    for item in found.get('publish', []):
+        match = re.fullmatch(r'127\.0\.0\.1:(\d+):(\d+(?:/(?:tcp|udp|sctp))?)', item)
+        if not match:
+            raise ConfigError(f'-p {item} 要寫成 127.0.0.1:<登記的埠>:<容器埠>，只綁本機。')
+        label = by_port.get(int(match[1]))
+        if label is None:
+            raise ConfigError(f'-p {item} 的主機埠 {match[1]} 不在這台登記的 ports 裡。')
+        inner = int(match[2]) if match[2].isdigit() else match[2]
+        publish.setdefault(label, []).append(inner)
+    if publish:
+        section['publish'] = {k: v[0] if len(v) == 1 else v for k, v in publish.items()}
+    if single['cpus'] is not None:
+        try:
+            cpus = float(single['cpus'])
+        except ValueError:
+            raise ConfigError(f'--cpus {single["cpus"]} 要是數字。') from None
+        section['cpus'] = int(cpus) if cpus.is_integer() else cpus
+    if single['cpuset'] is not None:
+        section['cpuset'] = single['cpuset']
+    if single['restart'] is not None:
+        section['restart'] = single['restart']
+    if single['stop_timeout'] is not None:
+        if not single['stop_timeout'].isdigit():
+            raise ConfigError(f'--stop-timeout {single["stop_timeout"]} 要是秒數。')
+        section['stop_timeout'] = int(single['stop_timeout'])
+    log_opts = {}
+    for item in found.get('log_opt', []):
+        key, eq, value = item.partition('=')
+        if not eq:
+            raise ConfigError(f'--log-opt {item} 要寫成 名稱=值。')
+        log_opts[key] = value
+    if log_opts:
+        section['log_opts'] = log_opts
+    check_create(name, machine, section)
+    return section
+
+
+def text_list(value, where):
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        raise ConfigError(f'{where} 要是文字清單。')
+    return value
+
+
+def check_create(name, machine, create):
+    """Raises ConfigError when a create section cannot produce a create.sh."""
+    where = f'machines.{name}.create'
+    if not isinstance(create, dict):
+        raise ConfigError(f'{where} 要是對應表。')
+    unknown = sorted(set(create) - set(CREATE_FIELDS))
+    if unknown:
+        raise ConfigError(f'{where} 有不認得的欄位 {"、".join(map(str, unknown))}'
+                          f'（可用：{"、".join(CREATE_FIELDS)}）。')
+    if not isinstance(create.get('image'), str) or not create['image']:
+        raise ConfigError(f'{where}.image 要寫映像名稱。')
+    for field in ('command', 'env_files', 'devices', 'cap_add'):
+        if field in create:
+            text_list(create[field], f'{where}.{field}')
+    for path in create.get('env_files', []):
+        if path.startswith('/') or '..' in Path(path).parts:
+            raise ConfigError(f'{where}.env_files 的 {path} 要是資料根目錄底下的相對路徑，例如 ssh/windows.env。')
+    for field in ('env', 'volumes', 'log_opts', 'publish'):
+        if field in create and not isinstance(create[field], dict):
+            raise ConfigError(f'{where}.{field} 要是對應表。')
+    for key, value in create.get('env', {}).items():
+        if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key):
+            raise ConfigError(f'{where}.env 的名稱 {key!r} 不合規則。')
+        if SECRET_RE.search(key):
+            raise ConfigError(f'{where}.env 不能放 {key}：密碼等機密寫進 ssh/ 底下的檔案，'
+                              f'用 env_files 引用。')
+        if not isinstance(value, (str, int)) or isinstance(value, bool):
+            raise ConfigError(f'{where}.env.{key} 要是文字或整數；其他值請加引號。')
+    folder = machine.get('folder', name)
+    for host, inner in create.get('volumes', {}).items():
+        if not isinstance(host, str) or not isinstance(inner, str) or not inner.startswith('/'):
+            raise ConfigError(f'{where}.volumes 要寫成 主機相對路徑: 容器路徑。')
+        if host.startswith('/') or '..' in Path(host).parts or not inside(
+                os.path.normpath(host), os.path.normpath(folder)):
+            raise ConfigError(f'{where}.volumes 的 {host} 要在這台的資料夾 {folder}/ 底下（相對路徑）。')
+    ports = machine.get('ports', {})
+    for label, inner in create.get('publish', {}).items():
+        if label not in ports:
+            raise ConfigError(f'{where}.publish 的 {label} 不在這台登記的 ports 裡。')
+        for one in inner if isinstance(inner, list) else [inner]:
+            if not (isinstance(one, int) and not isinstance(one, bool)) and not (
+                    isinstance(one, str) and re.fullmatch(r'\d+(/(tcp|udp|sctp))?', one)):
+                raise ConfigError(f'{where}.publish.{label} 要是容器埠，例如 22 或 3389/udp。')
+    if 'cpus' in create and (not is_number(create['cpus']) or not create['cpus'] > 0):
+        raise ConfigError(f'{where}.cpus 要是大於 0 的數字。')
+    for field in ('cpuset', 'restart'):
+        if field in create and not isinstance(create[field], str):
+            raise ConfigError(f'{where}.{field} 要是文字（例如 cpuset: 0-3、restart: "no"）。')
+    if 'stop_timeout' in create and (not isinstance(create['stop_timeout'], int)
+                                     or isinstance(create['stop_timeout'], bool)):
+        raise ConfigError(f'{where}.stop_timeout 要是秒數。')
+    for key, value in create.get('log_opts', {}).items():
+        if not isinstance(value, (str, int)) or isinstance(value, bool):
+            raise ConfigError(f'{where}.log_opts.{key} 要是文字。')
+
+
+def create_args(name, machine, root_word='$ROOT'):
+    """The docker create arguments for a machine's create section; host paths start with
+    `root_word` (the data root)."""
+    create = machine['create']
+    memory = memory_text(machine['memory_gb'])
+    args = ['--name', machine['container']]
+    for path in create.get('env_files', []):
+        args += ['--env-file', f'{root_word}/{path}']
+    for key, value in create.get('env', {}).items():
+        args += ['-e', f'{key}={value}']
+    for device in create.get('devices', []):
+        args += ['--device', device]
+    for cap in create.get('cap_add', []):
+        args += ['--cap-add', cap]
+    for host, inner in create.get('volumes', {}).items():
+        args += ['-v', f'{root_word}/{os.path.normpath(host)}:{inner}']
+    for label, inner in create.get('publish', {}).items():
+        for one in inner if isinstance(inner, list) else [inner]:
+            args += ['-p', f'127.0.0.1:{machine["ports"][label]}:{one}']
+    args += ['--memory', memory, '--memory-swap', memory]
+    if 'cpus' in create:
+        args += ['--cpus', f'{create["cpus"]:g}']
+    if 'cpuset' in create:
+        args += ['--cpuset-cpus', create['cpuset']]
+    if 'restart' in create:
+        args += ['--restart', create['restart']]
+    if 'stop_timeout' in create:
+        args += ['--stop-timeout', str(create['stop_timeout'])]
+    for key, value in create.get('log_opts', {}).items():
+        args += ['--log-opt', f'{key}={value}']
+    return args + [create['image'], *create.get('command', [])]
+
+
+def shell_word(word):
+    """One argument for the script: a "$ROOT/..." path stays expandable, the rest is quoted."""
+    if word.startswith('$ROOT/'):
+        rest = word[len('$ROOT'):]
+        if re.fullmatch(r'[\w./:@+=,-]*', rest):
+            return f'"$ROOT{rest}"'
+        return '"$ROOT"' + shlex.quote(rest)
+    return shlex.quote(word)
+
+
+def create_script(name, machine, root):
+    """The create.sh text generated from a machine's create section."""
+    words = [shell_word(a) for a in create_args(name, machine)]
+    tail = 1 + len(machine['create'].get('command', []))  # image and command
+    pairs = words[:-tail]  # every option comes with its value
+    lines = [f'{pairs[i]} {pairs[i + 1]}' for i in range(0, len(pairs), 2)]
+    lines.append(' '.join(words[-tail:]))
+    body = ' \\\n  '.join(lines)
+    return (f'#!/bin/bash\n'
+            f'# 產生的檔案：vm 依 {MACHINES_FILE} 的 machines.{name}.create 產生，不要手改；'
+            f'要改就改 {MACHINES_FILE} 再執行任一 vm 指令。\n'
+            f'# 只建立容器，不開機（開機一律經 vm borrow {name} / vm start {name}）。\n'
+            f'set -euo pipefail\n'
+            f'ROOT={shlex.quote(os.path.normpath(str(root)))}\n'
+            f'docker create {body}\n')
+
+
+def same_effect(old_text, section, name, machine, root):
+    """Raises ConfigError unless the create.sh generated from `section` passes docker the same
+    settings as `old_text` (both read back through parse_create)."""
+    machine = {**machine, 'create': section}
+    again = parse_create(create_script(name, machine, root), root, name, machine)
+    first = parse_create(old_text, root, name, machine)
+    if again != first:
+        raise ConfigError('產生的 create.sh 與原本的設定不一致。')
+
+
+def build_document(machines):
+    """A round-trip document for machines.yaml: short maps and lists on one line."""
+    def flow(value):
+        if isinstance(value, dict):
+            node = CommentedMap(value)
+        else:
+            node = CommentedSeq(value)
+        node.fa.set_flow_style()
+        return node
+
+    doc = CommentedMap()
+    entries = CommentedMap()
+    for name, machine in machines.items():
+        entries[name] = machine_node(machine, flow)
+    doc['machines'] = entries
+    return doc
+
+
+def machine_node(machine, flow=None):
+    if flow is None:
+        def flow(value):
+            node = CommentedMap(value) if isinstance(value, dict) else CommentedSeq(value)
+            node.fa.set_flow_style()
+            return node
+    node = CommentedMap()
+    for key, value in machine.items():
+        if key == 'ports':
+            node[key] = flow(value)
+        elif key == 'create':
+            create = CommentedMap()
+            for field, item in value.items():
+                if field in ('command', 'devices', 'cap_add', 'env_files', 'log_opts'):
+                    create[field] = flow(item)
+                elif field == 'publish':
+                    create[field] = flow({k: flow(v) if isinstance(v, list) else v
+                                          for k, v in item.items()})
+                elif field in ('env', 'volumes'):
+                    create[field] = CommentedMap(item)
+                elif isinstance(item, str):  # quoted, so `no` stays text in any YAML reader
+                    create[field] = DoubleQuotedScalarString(item)
+                else:
+                    create[field] = item
+            node[key] = create
+        else:
+            node[key] = value
+    return node
+
+
+# ---------------------------------------------------------------- docker-clean keep list
+
+def keep_list_path():
+    given = os.environ.get('VM_KEEP_LIST')
+    if given:
+        return Path(given).expanduser()
+    root = ROOT['path']
+    if root is not None and temporary(root) and os.environ.get('VM_REAL_HOST') != '1':
+        raise RealHostBlocked(f'VM_KEEP_LIST 沒設定，且資料根目錄 {root} 在暫存資料夾，'
+                              f'不碰主機真正的保留清單 {KEEP_LIST}（測試請給暫存檔）')
+    return KEEP_LIST
+
+
+def kept_names(data):
+    keep = data.get('keep') if isinstance(data, dict) else None
+    names = keep.get('container_names') if isinstance(keep, dict) else None
+    return names if isinstance(names, list) else []
+
+
+def keep_list_names(path):
+    """The container names docker-clean keeps; raises ConfigError when unreadable."""
+    try:
+        return kept_names(safe_yaml().load(path.read_text()))
+    except FileNotFoundError:
+        raise ConfigError(f'找不到 docker-clean 保留清單 {path}') from None
+    except (OSError, YAMLError) as exc:
+        raise ConfigError(f'讀不懂 docker-clean 保留清單 {path}：{exc}') from None
+
+
+def keep_list_add(path, container):
+    """Adds `container` to keep.container_names by inserting one line, so comments, order and
+    every other entry stay exactly as they are. Returns True when added, False when already
+    there; raises ConfigError when the file cannot be changed safely."""
+    text = path.read_text() if path.exists() else None
+    if text is None:
+        raise ConfigError(f'找不到 docker-clean 保留清單 {path}')
+    try:
+        before = safe_yaml().load(text)
+    except YAMLError as exc:
+        raise ConfigError(f'讀不懂 docker-clean 保留清單 {path}：{exc}') from None
+    if container in kept_names(before):
+        return False
+    if before is not None and not isinstance(before, dict):
+        raise ConfigError(f'保留清單 {path} 的最上層不是對應表')
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith('\n'):
+        lines[-1] += '\n'
+
+    def indent(line):
+        return len(line) - len(line.lstrip(' '))
+
+    def content(line):
+        stripped = line.strip()
+        return bool(stripped) and not stripped.startswith('#')
+
+    keep_at = next((i for i, l in enumerate(lines) if re.match(r'keep:\s*(#.*)?$', l)), None)
+    if keep_at is None:
+        lines += ['keep:\n', f'  container_names:\n', f'    - {container}\n']
+    else:
+        end = len(lines)
+        for i in range(keep_at + 1, len(lines)):
+            if content(lines[i]) and indent(lines[i]) == 0:
+                end = i
+                break
+        names_at = next((i for i in range(keep_at + 1, end)
+                         if re.match(r'\s+container_names:\s*(#.*)?$', lines[i])), None)
+        if names_at is None:
+            child = next((indent(l) for l in lines[keep_at + 1:end] if content(l)), 2)
+            last = max((i for i in range(keep_at + 1, end) if content(lines[i])), default=keep_at)
+            lines[last + 1:last + 1] = [' ' * child + 'container_names:\n',
+                                        ' ' * (child + 2) + f'- {container}\n']
+        else:
+            key_indent = indent(lines[names_at])
+            last_item, item_indent = None, key_indent + 2
+            for i in range(names_at + 1, end):
+                if not content(lines[i]):
+                    continue
+                if lines[i].lstrip().startswith('- ') and indent(lines[i]) >= key_indent:
+                    last_item, item_indent = i, indent(lines[i])
+                elif indent(lines[i]) <= key_indent:
+                    break
+            at = (last_item if last_item is not None else names_at) + 1
+            lines[at:at] = [' ' * item_indent + f'- {container}\n']
+    after_text = ''.join(lines)
+    try:
+        after = safe_yaml().load(after_text)
+    except YAMLError:
+        after = None
+    expected = dict(before or {})
+    keep = dict(expected.get('keep') or {})
+    keep['container_names'] = kept_names(before) + [container]
+    expected['keep'] = keep
+    if after != expected:
+        raise ConfigError(f'保留清單 {path} 的寫法 vm 看不懂，沒有改動')
+    write_text(path, after_text, path.stat().st_mode & 0o7777)
+    return True
+
+
+# ---------------------------------------------------------------- machines.json -> machines.yaml
+
+def migrate(store):
+    """Turns the old machines.json into machines.yaml once, and each machine's hand-written
+    create.sh into a create section. Returns a message for the user, or None when there was
+    nothing to do. On failure machines.json is left as it was and vm keeps reading it."""
+    root = store.root
+    new, old = root / MACHINES_FILE, root / OLD_MACHINES_FILE
+    if new.exists() or not old.exists():
+        return None
+    with store.locked():
+        if new.exists() or not old.exists():
+            return None
+        fail = f'沒有把 {old} 轉成 {MACHINES_FILE}（舊檔沒動，vm 繼續用它）：'
+        try:
+            data = json.loads(old.read_text())
+            machines = check_config(data)
+        except (OSError, ValueError) as exc:
+            return fail + f'{exc}'
+        notes, scripts, entries = [], {}, {}
+        for name, machine in machines.items():
+            entry = dict(machine)
+            script = root / machine.get('folder', name) / CREATE_SCRIPT
+            if script.exists():
+                try:
+                    text = script.read_text()
+                    section = parse_create(text, root, name, machine)
+                    same_effect(text, section, name, machine, root)
+                except (OSError, ConfigError) as exc:
+                    notes.append(f'{name} 的 {script} 沒有轉換（原檔沒動，machines.yaml 裡這台'
+                                 f'沒有 create 設定）：{exc}')
+                else:
+                    entry['create'] = section
+                    scripts[name] = script
+            entries[name] = entry
+        text = MACHINES_HEADER + yaml_text(build_document(entries))
+        try:
+            loaded = check_config(safe_yaml().load(text))
+        except (ConfigError, YAMLError) as exc:
+            return fail + f'轉出的內容讀不回來（{exc}）'
+        plain = {n: {k: v for k, v in m.items() if k != 'create'} for n, m in loaded.items()}
+        if plain != machines or any(loaded[n].get('create') != entries[n].get('create')
+                                    for n in entries):
+            return fail + '轉出的內容和原檔不一致'
+        write_text(new, text)
+        trashed = trash(old)
+        if trashed:
+            new.unlink()
+            return fail + f'舊檔移不到垃圾桶（{trashed}）'
+        moved = []
+        for name, script in scripts.items():
+            problem = trash(script)
+            if problem:
+                notes.append(f'{name} 原本的 {script} 移不到垃圾桶（{problem}），'
+                             f'沒有換成產生的版本')
+                continue
+            moved.append(name)
+        store.refresh(loaded, only=moved)
+        store.log('migrate', None, None, f'{OLD_MACHINES_FILE} -> {MACHINES_FILE}', 'vm')
+        lines = [f'已把 {old} 轉成 {new}，舊檔已移到垃圾桶。']
+        if moved:
+            lines.append(f'{"、".join(moved)} 的 create.sh 改由 {MACHINES_FILE} 產生'
+                         f'（原本手寫的已移到垃圾桶）。')
+        return '\n'.join(lines + [f'注意：{n}' for n in notes])
+
+
+def trash(path):
+    """None when `path` went to the trash, else the reason."""
+    try:
+        result = subprocess.run(command('VM_TRASH', 'trash-put') + [str(path)],
+                                capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return str(exc)
+    if result.returncode != 0 or path.exists():
+        return (result.stderr or result.stdout).strip() or f'exit {result.returncode}'
+    return None
+
+
 class Store:
     """The files under the data root. Every change happens inside `locked()`."""
 
     def __init__(self, root):
         self.root = Path(root)
+        self.notes = []  # warnings about the machine list found while loading it
 
     def machines(self):
-        return read_json(self.root / MACHINES_FILE, {'machines': {}})['machines']
+        """The machine list. Loading machines.yaml also regenerates machines.index.json and
+        each machine's create.sh when they differ from it."""
+        path = self.root / MACHINES_FILE
+        if path.exists():
+            try:
+                data = load_config(path)
+            except ConfigError as exc:
+                raise Refused(f'{exc} 修正 {path} 後再試。') from None
+            machines = (data or {}).get('machines') or {}
+            self.refresh(machines)
+            return machines
+        old = self.root / OLD_MACHINES_FILE  # not migrated (yet)
+        try:
+            machines = check_config(read_json(old, None))
+        except ValueError as exc:
+            raise Refused(f'{old} 讀不懂（{exc}），請使用者修正。') from None
+        if not old.exists():
+            return {}
+        self.refresh(machines)
+        return machines
 
-    def save_machines(self, machines):
-        write_json(self.root / MACHINES_FILE, {'machines': machines})
+    def refresh(self, machines, only=None):
+        """Writes machines.index.json and the create.sh of every machine with a create
+        section (or just those in `only`) when the generated text differs."""
+        index = self.root / INDEX_FILE
+        text = json.dumps(index_of(machines), ensure_ascii=False, indent=2) + '\n'
+        if not index.exists() or index.read_text() != text:
+            write_text(index, text)
+        for name, machine in machines.items():
+            if 'create' not in machine or (only is not None and name not in only):
+                continue
+            try:
+                check_create(name, machine, machine['create'])
+                script = create_script(name, machine, self.root)
+            except ConfigError as exc:
+                note = f'警告：{exc} {name} 的 {CREATE_SCRIPT} 沒有更新。'
+                if note not in self.notes:
+                    self.notes.append(note)
+                continue
+            path = self.root / machine.get('folder', name) / CREATE_SCRIPT
+            if not path.exists() or path.read_text() != script:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                write_text(path, script, 0o755)
+
+    def add_machine(self, name, entry):
+        """Adds one machine to machines.yaml, keeping the comments and order already there."""
+        path = self.root / MACHINES_FILE
+        doc = round_trip_yaml().load(path.read_text()) if path.exists() else None
+        if doc is None:
+            doc = CommentedMap()
+        if doc.get('machines') is None:
+            doc['machines'] = CommentedMap()
+        doc['machines'][name] = machine_node(entry)
+        text = yaml_text(doc)
+        if not path.exists():
+            text = MACHINES_HEADER + text
+        loaded = check_config(safe_yaml().load(text))
+        if loaded.get(name) != entry:
+            raise Refused(f'寫入 {path} 後讀回的內容不一致，沒有登記。')
+        write_text(path, text)
+        self.refresh(loaded)
 
     def leases(self):
         return read_json(self.root / LEASES_FILE, {'leases': {}})['leases']
@@ -209,7 +942,8 @@ class Lock:
 
 # ---------------------------------------------------------------- outside world
 
-PROGRAM_VARS = ('VM_DOCKER', 'VM_HCOM', 'VM_PS', 'VM_ADB', 'VM_KILL', 'VM_EMULATOR')
+PROGRAM_VARS = ('VM_DOCKER', 'VM_HCOM', 'VM_PS', 'VM_ADB', 'VM_KILL', 'VM_EMULATOR',
+                'VM_TRASH')
 TEMP_FOLDERS = ('/tmp', '/var/tmp', '/dev/shm')
 ROOT = {'path': None}  # the data root of this run, set by Vm
 
@@ -860,10 +1594,10 @@ class Vm:
         if limit == 0:
             lines.append(f'警告：{name} 登記的記憶體是 {listed:g}G，但容器 {machine["container"]} '
                          f'沒有記憶體上限。用 docker update --memory {listed:g}g --memory-swap '
-                         f'{listed:g}g {machine["container"]} 補上，或修正 machines.json 的 memory_gb。')
+                         f'{listed:g}g {machine["container"]} 補上，或修正 machines.yaml 的 memory_gb。')
         elif limit != round(listed * GIB):
             lines.append(f'警告：{name} 登記的記憶體是 {listed:g}G，容器 {machine["container"]} '
-                         f'的上限是 {limit / GIB:.6g}G（{limit} 位元組）。兩邊要一致：改 machines.json 的 memory_gb，'
+                         f'的上限是 {limit / GIB:.6g}G（{limit} 位元組）。兩邊要一致：改 machines.yaml 的 memory_gb，'
                          f'或用 docker update --memory 調整容器。')
         mine = cpu_set(cpuset)
         for other, theirs in sorted(machines.items()) if mine else ():
@@ -876,6 +1610,20 @@ class Vm:
                              f'共用核心 {cores_text(shared)}，兩台同時開機會互搶。用 docker update '
                              f'--cpuset-cpus 把其中一台改到不重疊的核心。')
         return lines
+
+    def keep_warnings(self, machines):
+        """Warning lines for listed machines docker-clean would delete after a long stop."""
+        if not machines:
+            return []
+        try:
+            path = keep_list_path()
+            kept = keep_list_names(path)
+        except (ConfigError, RealHostBlocked) as exc:
+            return [f'警告：{exc}，無法確認登記的機器有沒有受保護；停機久了的容器可能被清理工具刪掉。']
+        return [f'警告：{name} 的容器 {m["container"]} 不在 docker-clean 保留清單 {path}，'
+                f'停機久了會被清理工具刪掉。把它加到 keep.container_names'
+                f'（vm add 登記的機器會自動加入）。'
+                for name, m in sorted(machines.items()) if m['container'] not in kept]
 
     def log_path(self, avd):
         return self.store.root / ANDROID / f'{avd}.log'
@@ -974,9 +1722,15 @@ class Vm:
                              for label, port in machine.get('ports', {}).items())
             lines.append(f"連線：ssh -F {self.store.root / 'ssh/config'} {machine['ssh_host']}"
                          + (f'；連線埠 {ports}' if ports else ''))
+            if 'create' in machine:
+                lines.append(f"重建容器：bash {self.store.root / machine.get('folder', key) / CREATE_SCRIPT}"
+                             f'（只建立不開機，由 {MACHINES_FILE} 產生）')
             lines.extend(self.config_warnings(machines, key))
+            lines.extend(self.keep_warnings({key: machine}))
         else:
             lines.append('Android 模擬器：vm list android 列出主機上全部模擬器。')
+            lines.extend(self.keep_warnings(machines))
+        lines.extend(self.store.notes)
         if self.store.state().get('low_memory'):
             lines.append('注意：可用記憶體不足，看守程式暫停所有開機。')
         return '\n'.join(lines)
@@ -1180,7 +1934,8 @@ class Vm:
         serial = f'（adb 連線名稱 {lease["serial"]}）' if is_android(key) else ''
         return '\n'.join([f'{key} 開機中{serial}。', *warnings])
 
-    def add(self, name, container, memory_gb, ports, ssh_host, purpose, hours, human):
+    def add(self, name, container, memory_gb, ports, ssh_host, purpose, hours, human,
+            create_file=None):
         who = caller(human)
         hours = hours_or_refuse(hours)
         if not NAME_RE.match(name) or name == ANDROID:
@@ -1198,18 +1953,58 @@ class Vm:
                 raise Refused(f'{name} 已經在機器清單上。換個名字，或用 vm borrow {name} 借用。')
             if any(m['container'] == container for m in machines.values()):
                 raise Refused(f'容器 {container} 已經登記給別的機器。換一個容器名稱。')
-            machines[name] = {'container': container, 'memory_gb': memory_gb,
-                              'ports': ports, 'ssh_host': ssh_host, 'folder': name}
+            if not (self.store.root / MACHINES_FILE).exists() and \
+                    (self.store.root / OLD_MACHINES_FILE).exists():
+                raise Refused(f'{OLD_MACHINES_FILE} 還沒轉成 {MACHINES_FILE}（原因見上面的訊息）。'
+                              f'先請使用者處理，再登記新機器。')
+            entry = {'container': container, 'memory_gb': memory_gb,
+                     'ports': ports, 'ssh_host': ssh_host, 'folder': name}
+            entry['create'] = self.create_section(name, entry, create_file)
             (self.store.root / name).mkdir(parents=True, exist_ok=True)
-            self.store.save_machines(machines)
+            self.store.add_machine(name, entry)
             leases[name] = new_lease(who, purpose, current, hours, None)
             expires = parse(leases[name]['expires_at'])
             self.store.save_leases(leases)
             self.store.log('add', name, who, purpose, who)
-        return (f'已登記 {name}，你是借用者（到期 {taipei(expires)}），尚未開機。'
-                f'下一步：照官方說明以 docker create 建立容器 {container}，'
-                f'掛載只用 {self.store.root / name} 底下的路徑，連線埠只綁 127.0.0.1；'
-                f'再用 vm start {name} 開機。')
+        script = self.store.root / name / CREATE_SCRIPT
+        lines = [f'已登記 {name}，你是借用者（到期 {taipei(expires)}），尚未開機。',
+                 f'{script} 已由 {MACHINES_FILE} 產生。下一步：bash {script} 建立容器'
+                 f'（docker create，不開機），再用 vm start {name} 開機。']
+        lines.extend(self.keep_add(name, container))
+        return '\n'.join(lines)
+
+    def create_section(self, name, entry, create_file):
+        """The create section of a new machine, read from the docker create command it is
+        built with."""
+        hint = (f'把建立容器的 docker create 指令（照官方說明，容器名稱 {entry["container"]}、'
+                f'掛載只用 {self.store.root / name} 底下、連線埠只綁 127.0.0.1 並用登記的埠、'
+                f'--memory 與 --memory-swap 等於 --memory-gb、--cpuset-cpus 選不重疊的核心，'
+                f'密碼用 --env-file 指向 ssh/ 底下的檔案）存成檔案，用 --create-file 給 vm add。')
+        if not create_file:
+            raise Refused(f'少了 --create-file。{hint}')
+        try:
+            text = Path(create_file).expanduser().read_text()
+        except OSError as exc:
+            raise Refused(f'讀不到 {create_file}（{exc.strerror}）。{hint}') from None
+        try:
+            return parse_create(text, self.store.root, name, entry)
+        except ConfigError as exc:
+            raise Refused(f'{create_file} 的 docker create 指令不能用：{exc} 修正後再執行 vm add。') \
+                from None
+
+    def keep_add(self, name, container):
+        """Puts a new machine's container on the docker-clean keep list; lines to show."""
+        try:
+            path = keep_list_path()
+            added = keep_list_add(path, container)
+        except (ConfigError, OSError, RealHostBlocked) as exc:
+            self.store.log('keep-list', name, None, f'沒加入：{exc}', 'vm')
+            return [f'警告：{exc}，{container} 沒加進 docker-clean 保留清單；停機久了可能被清理工具'
+                    f'刪掉。請使用者把它加到 keep.container_names。']
+        if added:
+            self.store.log('keep-list', name, None, f'{container} 加入 {path}', 'vm')
+            return [f'{container} 已加進 docker-clean 保留清單 {path}。']
+        return [f'{container} 已在 docker-clean 保留清單 {path}。']
 
     def reclaim(self, name, to_human, hours, purpose, avd=None):
         hours = hours_or_refuse(hours)
@@ -1477,6 +2272,7 @@ def parser():
     p.add_argument('--port', type=port_pair, action='append', default=[])
     p.add_argument('--ssh-host', required=True)
     p.add_argument('--purpose', required=True)
+    p.add_argument('--create-file', help='存著建立容器的 docker create 指令的檔案')
     p.add_argument('--hours', type=float)
     p.add_argument('--human', action='store_true')
     p = sub.add_parser('reclaim', help='（只限使用者）強制收回')
@@ -1497,6 +2293,9 @@ def main(argv=None):
     args = parser().parse_args(argv)
     vm = Vm(data_root(args.root))
     try:
+        moved = migrate(vm.store)
+        if moved:
+            print(f'vm：{moved}', file=sys.stderr)
         if args.action in ('list', 'status'):
             print(vm.list(args.machine, args.avd))
         elif args.action == 'borrow':
@@ -1510,7 +2309,8 @@ def main(argv=None):
             print(vm.start(args.machine, args.human, args.avd, args.emulator_args))
         elif args.action == 'add':
             print(vm.add(args.machine, args.container, args.memory_gb, dict(args.port),
-                         args.ssh_host, args.purpose, args.hours, args.human))
+                         args.ssh_host, args.purpose, args.hours, args.human,
+                         args.create_file))
         elif args.action == 'reclaim':
             print(vm.reclaim(args.machine, args.to_human, args.hours, args.purpose, args.avd))
         elif args.action == 'watch':
