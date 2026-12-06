@@ -28,12 +28,14 @@ import argparse
 import copy
 import difflib
 import fnmatch
+import ipaddress
 import itertools
 import json
 import os
 import re
 import shlex
 import shutil
+import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -902,6 +904,9 @@ ADB_SERVER_COMMANDS = {'kill-server', 'start-server', 'reconnect', 'nodaemon', '
 ADB_SETTING_VARS = ('ANDROID_ADB_SERVER_PORT', 'ADB_USB', 'ADB_MDNS', 'ADB_EMU',
                     'ADB_LOCAL_TRANSPORT_MAX_PORT', 'VM_ADB_LEASE', 'ADB_SERVER_SOCKET',
                     'ANDROID_ADB_SERVER_ADDRESS')
+# Commands that make the default server reach an address, and the names that mean this host.
+ADB_ATTACH_COMMANDS = {'connect', 'pair'}
+ADB_LOCAL_NAMES = {'localhost', 'localhost.localdomain', 'ip6-localhost', 'ip6-loopback'}
 ASSIGNING_BUILTINS = {'export', 'declare', 'typeset', 'readonly', 'local'}
 DEFAULT_ADB_PORT = 5037
 VM_ADB_USAGE = ('Operate an emulator you borrowed with `vm adb android --avd {avd} -- <adb args>`: '
@@ -912,6 +917,10 @@ VM_ADB_USAGE = ('Operate an emulator you borrowed with `vm adb android --avd {av
 ADB_LEASE_MESSAGE = ('Blocked: this adb command reaches {what}, an emulator or a vm lease\'s own adb '
                      'server. Direct adb there goes around the lease\'s isolated server and can hit '
                      'another agent\'s emulator. ' + VM_ADB_USAGE + VM_USAGE)
+ADB_LOCAL_MESSAGE = ('Blocked: `adb {verb} {target}` points the host\'s default adb server, which '
+                     'the user\'s phones use, at an address on this host, where borrowed emulators '
+                     'listen; that server must never see agent emulators. Phones over Wi-Fi keep '
+                     'working with their own address. ' + VM_ADB_USAGE + VM_USAGE)
 ADB_SERVER_MESSAGE = ('Blocked: `adb {verb}` stops, starts or resets the host\'s default adb server, '
                       'which the user\'s phones use, so it can cut a phone link. An emulator you '
                       'borrowed has its own server that vm starts and stops (`vm adb`, `vm return`). '
@@ -1373,13 +1382,13 @@ def emulator_start(rest):
 
 
 def adb_options(args):
-    """({option: [values]}, command word or None) for the words after `adb`. A flag's value
-    is None; parsing stops at the first word that is not an option."""
+    """({option: [values]}, command word or None, the words after it) for the words after
+    `adb`. A flag's value is None; parsing stops at the first word that is not an option."""
     found, i = {}, 0
     while i < len(args):
         word = args[i]
         if word in ADB_NO_SERVER or not word.startswith('-'):
-            return found, word
+            return found, word, args[i + 1:]
         if word.startswith('--'):
             name, eq, attached = word.partition('=')
             attached = attached if eq else None
@@ -1395,7 +1404,35 @@ def adb_options(args):
         else:
             found.setdefault(word, []).append(None)
         i += 1
-    return found, None
+    return found, None, []
+
+
+def local_target(target):
+    """The port (None when not given) of an `adb connect`/`adb pair` target on this host:
+    loopback, unspecified (0.0.0.0, ::), localhost or this host's own name; False otherwise,
+    and for targets the text does not show (`$HOST`)."""
+    host, port = target, None
+    if target.startswith('['):
+        host, _, tail = target[1:].partition(']')
+        port = tail[1:] if tail.startswith(':') else None
+    else:
+        try:
+            ipaddress.ip_address(target)  # a bare IPv6 address such as ::1
+        except ValueError:
+            if ':' in target:
+                host, port = target.rsplit(':', 1)
+    host = host.lower().rstrip('.')
+    try:
+        address = ipaddress.ip_address(host)
+        address = getattr(address, 'ipv4_mapped', None) or address
+        local = address.is_loopback or address.is_unspecified
+    except ValueError:
+        name = socket.gethostname().lower()
+        local = host in ADB_LOCAL_NAMES or host.endswith('.localhost') \
+            or host in (name, name.split('.')[0])
+    if not local:
+        return False
+    return int(port) if port and port.isdigit() else None
 
 
 def port_in_text(text):
@@ -1429,7 +1466,7 @@ def adb_problem(rest, settings, place):
     settings are the variables the whole command text sets (host-guard sees only the text)."""
     if not rest or os.path.basename(rest[0]) != 'adb':
         return None
-    options, verb = adb_options(rest[1:])
+    options, verb, args = adb_options(rest[1:])
     # 1. usages that never reach a server
     if verb is None or verb in ADB_NO_SERVER:
         return None
@@ -1453,6 +1490,13 @@ def adb_problem(rest, settings, place):
         else:
             what, avd = '`-e` (the only emulator)', None
         return ADB_LEASE_MESSAGE, {'what': what, 'avd': avd or '<name>'}
+    # an address on this host is where the borrowed emulators listen; the default server
+    # must never see them (with or without -s)
+    if verb in ADB_ATTACH_COMMANDS and args:
+        port = local_target(args[0])
+        if port is not False:
+            avd = place.serials.get(f'emulator-{port - 1}') if port else None
+            return ADB_LOCAL_MESSAGE, {'verb': verb, 'target': args[0], 'avd': avd or '<name>'}
     # 3. stopping, starting or resetting the default server
     if verb in ADB_SERVER_COMMANDS:
         return ADB_SERVER_MESSAGE, {'verb': verb}

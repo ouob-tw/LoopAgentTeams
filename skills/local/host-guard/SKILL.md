@@ -99,7 +99,7 @@ kill <PID>
 借到的模擬器一律經 `vm adb android --avd <名稱> -- <adb 參數>` 操作：它自動帶上這筆借用專用服務的埠（`-P`）、模擬器名稱（`-s`）與隔離環境，只有借用者能用。主機預設的 adb 服務（5037）保留給使用者的手機。Agent 直接下的 `adb`（含完整路徑、`sudo`、`timeout`、`bash -c '…'`、`$(…)` 裡的）依下列順序判定，先符合的先算：
 
 1. `adb version`、`adb help`、`--version`、`--help` 或不帶指令：不連服務，放行。
-2. 指到模擬器或借用服務：`-s emulator-*`、`ANDROID_SERIAL=emulator-*`、`-e`，或 `-P`、`-L`、`ANDROID_ADB_SERVER_PORT`、`ADB_SERVER_SOCKET` 的埠等於借用紀錄的服務埠（`leases.json` 的 `adb_port`）：擋下，訊息寫出 `vm adb` 用法，認得出是哪筆借用時帶它的 AVD 名稱。
+2. 指到模擬器或借用服務：`-s emulator-*`、`ANDROID_SERIAL=emulator-*`、`-e`，或 `-P`、`-L`、`ANDROID_ADB_SERVER_PORT`、`ADB_SERVER_SOCKET` 的埠等於借用紀錄的服務埠（`leases.json` 的 `adb_port`）：擋下，訊息寫出 `vm adb` 用法，認得出是哪筆借用時帶它的 AVD 名稱。`adb connect`、`adb pair` 的目標是本機位址（`127.0.0.1` 等 loopback、`localhost`、`::1`、`0.0.0.0`、本機主機名稱，任何埠）也在這一步擋下，不論帶不帶 `-s`：借到的模擬器聽在本機，預設服務不能看到它們。連手機的區網位址照舊。
 3. 會中斷或改設預設服務的 `kill-server`、`start-server`、`reconnect`（以及 `nodaemon`、`fork-server`）：擋下；手機連線要重設時問使用者。
 4. 對預設服務以 `-s <手機序號>`（或 `ANDROID_SERIAL=<手機序號>`）下的指令：放行，供使用者要求操作手機時使用。
 5. 對預設服務的 `adb devices`（查手機序號用）：放行。
@@ -107,7 +107,7 @@ kill <PID>
 
 第 4、5 步只在指令確定指向預設服務、且服務以預設設定啟動時放行。指令帶 `-H`、`-L`、`-a`，或指向 5037 以外的 `-P`（明確寫 `-P 5037` 放行），或在指令任何位置設定 `ANDROID_ADB_SERVER_PORT`、`ADB_USB`、`ADB_MDNS`、`ADB_EMU`、`ADB_LOCAL_TRANSPORT_MAX_PORT`、`VM_ADB_LEASE`、`ADB_SERVER_SOCKET`、`ANDROID_ADB_SERVER_ADDRESS`（`X=… adb`、`env X=…`、`export X=…`、`export X`、`declare`、單獨一句 `X=…` 都算）時擋下，訊息列出是哪一項。這些變數不要自己 export：vm 從不把它們放進你的 shell。
 
-已知限制（使用者已接受）：host-guard 只看得到指令文字，shell 裡早就 export 的變數、放在變數裡的序號或埠（`-s "$S"`）、腳本檔裡的 adb 都看不到。漏過時結果只是預設服務找不到手機，不會讓 Agent 碰到手機。帶了 `-s` 的 `connect`、`pair`、`disconnect` 也照第 4 步放行。
+已知限制（使用者已接受）：host-guard 只看得到指令文字，shell 裡早就 export 的變數、放在變數裡的序號或埠（`-s "$S"`）、腳本檔裡的 adb 都看不到。漏過時結果只是預設服務找不到手機，不會讓 Agent 碰到手機。目標寫在變數裡的 `adb connect "$H"` 也看不到。
 
 ## 直接從 LoopAgentTeams 安裝技能
 

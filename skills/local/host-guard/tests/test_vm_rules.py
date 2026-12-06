@@ -1,6 +1,7 @@
 """host-guard rules that keep agents from going around `vm` borrowing (#670)."""
 import json
 import os
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -528,6 +529,41 @@ class AdbTests(VmCase):
         self.assertIn('`ANDROID_ADB_SERVER_PORT=5700`',
                       self.bash('ANDROID_ADB_SERVER_PORT=5700 adb shell').stderr)
 
+    def test_2_connect_and_pair_to_this_host_lead_to_vm_adb(self):
+        name = socket.gethostname()
+        for command, avd in [
+                ('adb connect 127.0.0.1:5601', 'pixel'),
+                ('adb connect localhost:5603', 'tablet'),
+                (f'adb -s {PHONE} connect 127.0.0.1:5601', 'pixel'),
+                ('adb -s 192.168.1.20:5555 connect LOCALHOST:5555', '<name>'),
+                ('adb connect localhost', '<name>'),
+                ('adb connect 127.0.0.2:5701', '<name>'),
+                ('adb connect 0.0.0.0:5601', 'pixel'),
+                ('adb connect [::1]:5601', 'pixel'),
+                ('adb connect ::1', '<name>'),
+                ('adb connect [::ffff:127.0.0.1]:5601', 'pixel'),
+                ('adb connect emu.localhost:5601', 'pixel'),
+                (f'adb connect {name}:5601', 'pixel'),
+                (f'adb connect {name.lower()}.:5555', '<name>'),
+                ('adb pair 127.0.0.1:37000 123456', '<name>'),
+                (f'adb -s {PHONE} pair localhost:37000', '<name>'),
+                ("bash -c 'adb connect 127.0.0.1:5601'", 'pixel')]:
+            with self.subTest(command):
+                result = self.leads_to_vm_adb(command, avd)
+                self.assertIn('must never see agent emulators', result.stderr)
+
+    def test_2_connect_and_pair_to_a_phone_address_are_unchanged(self):
+        for command in ['adb -s 192.168.1.20:5555 connect 192.168.1.20:5555',
+                        'adb -s 192.168.1.20:5555 pair 192.168.1.20:37000 123456',
+                        f'adb -s {PHONE} connect [fe80::1]:5555',
+                        f'adb -s {PHONE} disconnect 127.0.0.1:5601']:
+            with self.subTest(command):
+                self.allowed(command)
+        for command in ['adb connect 192.168.1.20:5555', 'adb pair 10.0.0.5:37000',
+                        'adb connect "$PHONE_HOST"']:
+            with self.subTest(command):
+                self.blocked(command, '-s <phone serial>')
+
     def test_2_serials_are_blocked_without_a_lease_file(self):
         (self.root / 'leases.json').unlink()
         self.leads_to_vm_adb('adb -s emulator-5600 shell')
@@ -609,7 +645,7 @@ class AdbTests(VmCase):
         section = text.split('## 直接下 adb', 1)[1].split('\n## ', 1)[0]
         for word in [*guard.ADB_SETTING_VARS, *guard.ADB_SERVER_COMMANDS, '-H', '-L', '-a',
                      '-P 5037', '-s emulator-*', '-e', 'adb devices', 'adb version', 'adb help',
-                     'vm adb android --avd <名稱> -- <adb 參數>']:
+                     'adb connect', 'adb pair', '0.0.0.0', 'vm adb android --avd <名稱> -- <adb 參數>']:
             with self.subTest(word):
                 self.assertIn(f'`{word}`', section)
         self.assertNotIn('adb 安裝與操作', text)
