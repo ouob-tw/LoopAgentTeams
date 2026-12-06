@@ -82,7 +82,7 @@ uv run --script <skill>/scripts/vm.py
 `~/vm/machines.yaml` 記每台機器的資源、連接埠與重建容器的設定（`create`），格式見 [FORMATS.md](FORMATS.md)。
 
 - 使用者可以直接手改；Agent 不改這個檔案（host-guard 會擋），新機器用 `vm add`，要改既有機器就請使用者改。
-- 手改後執行任一 vm 指令（例如 `vm status`）：各機的 `create.sh` 與給 host-guard 看的 `machines.index.json` 會依清單重新產生。設定寫錯時 `vm status` 會印警告，`create.sh` 維持舊版。
+- 手改後執行任一 vm 指令（例如 `vm status`）：各機的 `create.sh` 與給 host-guard 看的 `machines.index.json` 會依清單重新產生。`create` 設定寫錯時 `vm status` 會印警告，`create.sh` 維持舊版；整份清單讀不懂（例如 YAML 寫錯）時，借用、歸還與看守沿用上次讀到的清單繼續運作，`vm add` 拒絕，各指令都印出要修正的位置。
 - `create.sh` 是產生的檔案，不要手改。
 - 舊的 `machines.json` 在第一次執行時自動轉成 `machines.yaml`，核對一致後移到垃圾桶；原本手寫的 `create.sh` 能轉的會轉成 `create` 設定並換成產生的版本（舊檔也進垃圾桶）。轉換失敗時舊檔不動，vm 繼續讀 `machines.json`，訊息寫明原因。
 

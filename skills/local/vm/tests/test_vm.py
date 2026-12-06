@@ -1241,6 +1241,9 @@ class MachineListTests(VmCase):
         self.assertIn('env_files', err)
         self.assertNotIn('lin', self.machines())
         machines = self.machines()
+        for key in ('VNC_PW', 'ROOT_PWD'):
+            self.assertRaises(vm.ConfigError, vm.check_create, 'mac', machines['mac'],
+                              {'image': 'x', 'env': {key: 'abc'}})
         machines['mac']['create'] = {'image': 'x', 'env': {'API_KEY': 'abc'}}
         self.write_machines(machines)
         self.assertIn('API_KEY', self.ok('list'))
@@ -1274,6 +1277,39 @@ class MachineListTests(VmCase):
         self.assertIn('line', err)
         (self.root / 'machines.yaml').write_text('machines:\n  win: {container: c}\n')
         self.assertIn('memory_gb', self.refused('borrow', 'win', 'x'))
+
+    def test_a_typo_in_machines_yaml_does_not_stop_lending_or_the_watcher(self):
+        self.ok('borrow', 'win', 'x')
+        good = (self.root / 'machines.yaml').read_text()
+        (self.root / 'machines.yaml').write_text(good.replace('memory_gb: 16', 'memory_gb: [16'))
+        out = self.ok('list')
+        self.assertIn('win：', out)
+        self.assertIn('沿用上次讀到的機器清單', out)
+        self.assertIn('machines.yaml', self.vm('extend', 'win').stderr)
+        self.assertIn('machines.yaml', self.refused('add', 'new', '--container', 'c-new',
+                                                    '--memory-gb', '4', '--ssh-host', 'h',
+                                                    '--purpose', 'p', '--create-file', 'x'))
+        self.watch(at(hours=8))
+        self.assertEqual(self.stops(), [['docker', 'stop', '-t', '120', 'busi-vm-win']])
+        self.assertEqual(self.leases(), {})
+
+    def test_a_hand_written_create_sh_is_never_overwritten(self):
+        self.old_host()
+        trash = self.tmp / 'picky-trash'  # moves machines.json, refuses create.sh
+        trash.write_text('#!/bin/sh\ncase "$1" in *create.sh) exit 1;; esac\n'
+                         f'mv "$1" {shlex.quote(str(self.trash))}/\n')
+        trash.chmod(0o755)
+        result = self.vm('list', env_extra={'VM_TRASH': str(trash)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('create', self.machines()['win'])
+        for _ in range(2):
+            out = self.ok('status')
+            self.assertIn('不是 vm 產生的', out)
+            self.assertIn('Recreates container busi-vm-win',
+                          (self.root / 'win/create.sh').read_text())
+        (self.root / 'win/create.sh').unlink()
+        self.ok('status')
+        self.assertIn('產生的檔案', (self.root / 'win/create.sh').read_text())
 
     def test_add_puts_the_container_on_the_keep_list_once_and_changes_nothing_else(self):
         add = AddAndStartTests.add

@@ -9,7 +9,8 @@ emulators) to agents and the user.
 `vm.py <action>` is the borrowing command; `vm.py watch` is the single watcher that
 reminds, expires, reclaims and powers off. Both take one lock around every state change.
 Standard library plus ruamel.yaml for machines.yaml (declared above, so `uv run --script`
-installs it; started any other way without it, the script re-runs itself that way). Times are stored and computed in UTC and shown in Asia/Taipei.
+installs it; started any other way without it, the script re-runs itself that way).
+Times are stored and computed in UTC and shown in Asia/Taipei.
 
 Replaceable for tests (environment variables):
   VM_HOME     data root (default ~/vm); --root overrides it
@@ -44,6 +45,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from io import StringIO
 from pathlib import Path
 
 try:
@@ -85,6 +87,7 @@ MACHINES_FILE = 'machines.yaml'
 OLD_MACHINES_FILE = 'machines.json'
 INDEX_FILE = 'machines.index.json'
 CREATE_SCRIPT = 'create.sh'
+GENERATED_MARK = '產生的檔案'  # first comment of every create.sh vm writes
 KEEP_LIST = Path.home() / '.config/docker-clean/containers.yaml'
 LEASES_FILE = 'leases.json'
 STATE_FILE = 'watch-state.json'
@@ -193,7 +196,7 @@ MACHINES_HEADER = '''\
 # 各機的 create.sh 與 machines.index.json 會依這份重新產生。
 # 機密（密碼等）不要寫在這裡：放在 ssh/ 底下的檔案，用 create.env_files 引用。
 '''
-SECRET_RE = re.compile(r'PASS|SECRET|TOKEN|PRIVATE|CREDENTIAL|API_?KEY', re.I)
+SECRET_RE = re.compile(r'PASS|SECRET|TOKEN|PRIVATE|CREDENTIAL|API_?KEY|(^|_)PWD?($|_)', re.I)
 CREATE_FIELDS = ('image', 'command', 'env_files', 'env', 'devices', 'cap_add', 'volumes',
                  'publish', 'cpus', 'cpuset', 'restart', 'stop_timeout', 'log_opts')
 MACHINE_FIELDS = ('container', 'memory_gb', 'ports', 'ssh_host', 'folder', 'create')
@@ -215,7 +218,6 @@ def round_trip_yaml():
 
 
 def yaml_text(data):
-    from io import StringIO
     out = StringIO()
     round_trip_yaml().dump(data, out)
     return out.getvalue()
@@ -223,6 +225,11 @@ def yaml_text(data):
 
 def is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def machine_folder(name, machine):
+    """The machine's folder, relative to the data root."""
+    return machine.get('folder', name)
 
 
 def check_machine(name, machine):
@@ -248,7 +255,7 @@ def check_machine(name, machine):
     for field in ('ssh_host', 'folder'):
         if field in machine and not isinstance(machine[field], str):
             raise ConfigError(f'{where}.{field} 要是文字。')
-    folder = machine.get('folder', name)
+    folder = machine_folder(name, machine)
     if not folder or folder.startswith('/') or '..' in Path(folder).parts:
         raise ConfigError(f'{where}.folder 要是資料根目錄底下的相對路徑，通常等於機器名。')
 
@@ -355,7 +362,7 @@ def parse_create(text, root, name, machine):
     """The create section for machine `name` from a docker create command. Raises ConfigError
     for anything vm could not regenerate with the same effect."""
     root = os.path.normpath(str(root))
-    folder = machine.get('folder', name)
+    folder = machine_folder(name, machine)
     args = create_args_of(text)
     found = {}
     rest = []
@@ -499,7 +506,7 @@ def check_create(name, machine, create):
                               f'用 env_files 引用。')
         if not isinstance(value, (str, int)) or isinstance(value, bool):
             raise ConfigError(f'{where}.env.{key} 要是文字或整數；其他值請加引號。')
-    folder = machine.get('folder', name)
+    folder = machine_folder(name, machine)
     for host, inner in create.get('volumes', {}).items():
         if not isinstance(host, str) or not isinstance(inner, str) or not inner.startswith('/'):
             raise ConfigError(f'{where}.volumes 要寫成 主機相對路徑: 容器路徑。')
@@ -579,7 +586,7 @@ def create_script(name, machine, root):
     lines.append(' '.join(words[-tail:]))
     body = ' \\\n  '.join(lines)
     return (f'#!/bin/bash\n'
-            f'# 產生的檔案：vm 依 {MACHINES_FILE} 的 machines.{name}.create 產生，不要手改；'
+            f'# {GENERATED_MARK}：vm 依 {MACHINES_FILE} 的 machines.{name}.create 產生，不要手改；'
             f'要改就改 {MACHINES_FILE} 再執行任一 vm 指令。\n'
             f'# 只建立容器，不開機（開機一律經 vm borrow {name} / vm start {name}）。\n'
             f'set -euo pipefail\n'
@@ -598,29 +605,21 @@ def same_effect(old_text, section, name, machine, root):
 
 
 def build_document(machines):
-    """A round-trip document for machines.yaml: short maps and lists on one line."""
-    def flow(value):
-        if isinstance(value, dict):
-            node = CommentedMap(value)
-        else:
-            node = CommentedSeq(value)
-        node.fa.set_flow_style()
-        return node
-
+    """A round-trip document for machines.yaml."""
     doc = CommentedMap()
-    entries = CommentedMap()
-    for name, machine in machines.items():
-        entries[name] = machine_node(machine, flow)
-    doc['machines'] = entries
+    doc['machines'] = CommentedMap((name, machine_node(m)) for name, m in machines.items())
     return doc
 
 
-def machine_node(machine, flow=None):
-    if flow is None:
-        def flow(value):
-            node = CommentedMap(value) if isinstance(value, dict) else CommentedSeq(value)
-            node.fa.set_flow_style()
-            return node
+def flow(value):
+    """A map or list written on one line."""
+    node = CommentedMap(value) if isinstance(value, dict) else CommentedSeq(value)
+    node.fa.set_flow_style()
+    return node
+
+
+def machine_node(machine):
+    """One machine for machines.yaml: short maps and lists on one line."""
     node = CommentedMap()
     for key, value in machine.items():
         if key == 'ports':
@@ -765,7 +764,7 @@ def migrate(store):
         notes, scripts, entries = [], {}, {}
         for name, machine in machines.items():
             entry = dict(machine)
-            script = root / machine.get('folder', name) / CREATE_SCRIPT
+            script = root / machine_folder(name, machine) / CREATE_SCRIPT
             if script.exists():
                 try:
                     text = script.read_text()
@@ -783,8 +782,7 @@ def migrate(store):
             loaded = check_config(safe_yaml().load(text))
         except (ConfigError, YAMLError) as exc:
             return fail + f'轉出的內容讀不回來（{exc}）'
-        plain = {n: {k: v for k, v in m.items() if k != 'create'} for n, m in loaded.items()}
-        if plain != machines or any(loaded[n].get('create') != entries[n].get('create')
+        if index_of(loaded)['machines'] != machines or any(loaded[n].get('create') != entries[n].get('create')
                                     for n in entries):
             return fail + '轉出的內容和原檔不一致'
         write_text(new, text)
@@ -800,7 +798,7 @@ def migrate(store):
                              f'沒有換成產生的版本')
                 continue
             moved.append(name)
-        store.refresh(loaded, only=moved)
+        store.refresh(loaded)
         store.log('migrate', None, None, f'{OLD_MACHINES_FILE} -> {MACHINES_FILE}', 'vm')
         lines = [f'已把 {old} 轉成 {new}，舊檔已移到垃圾桶。']
         if moved:
@@ -822,11 +820,30 @@ def trash(path):
 
 
 class Store:
-    """The files under the data root. Every change happens inside `locked()`."""
+    """The files under the data root. Every state change happens inside `locked()`; the
+    generated copies (machines.index.json, create.sh) are rewritten atomically whenever the
+    machine list is read."""
 
     def __init__(self, root):
         self.root = Path(root)
         self.notes = []  # warnings about the machine list found while loading it
+        self.broken = None  # why machines.yaml could not be read, when it could not
+
+    def last_good(self, reason):
+        """A machines.yaml that cannot be read: lending, returning and the watcher go on with
+        the last good list in machines.index.json, so a typo never leaves machines running
+        unowned. Without that copy every command is refused."""
+        self.broken = reason
+        try:
+            machines = check_config(read_json(self.root / INDEX_FILE, None))
+        except ValueError:
+            machines = None
+        if not machines:
+            raise Refused(reason)
+        note = f'警告：{reason} 修正前沿用上次讀到的機器清單（{INDEX_FILE}）。'
+        if note not in self.notes:
+            self.notes.append(note)
+        return machines
 
     def machines(self):
         """The machine list. Loading machines.yaml also regenerates machines.index.json and
@@ -836,7 +853,8 @@ class Store:
             try:
                 data = load_config(path)
             except ConfigError as exc:
-                raise Refused(f'{exc} 修正 {path} 後再試。') from None
+                return self.last_good(f'{exc} 修正 {path} 後再試。')
+            self.broken = None
             machines = (data or {}).get('machines') or {}
             self.refresh(machines)
             return machines
@@ -850,15 +868,16 @@ class Store:
         self.refresh(machines)
         return machines
 
-    def refresh(self, machines, only=None):
+    def refresh(self, machines):
         """Writes machines.index.json and the create.sh of every machine with a create
-        section (or just those in `only`) when the generated text differs."""
+        section when the generated text differs. These are generated copies, written atomically
+        and outside the lock; a create.sh vm did not generate is never overwritten."""
         index = self.root / INDEX_FILE
         text = json.dumps(index_of(machines), ensure_ascii=False, indent=2) + '\n'
         if not index.exists() or index.read_text() != text:
             write_text(index, text)
         for name, machine in machines.items():
-            if 'create' not in machine or (only is not None and name not in only):
+            if 'create' not in machine:
                 continue
             try:
                 check_create(name, machine, machine['create'])
@@ -868,8 +887,14 @@ class Store:
                 if note not in self.notes:
                     self.notes.append(note)
                 continue
-            path = self.root / machine.get('folder', name) / CREATE_SCRIPT
-            if not path.exists() or path.read_text() != script:
+            path = self.root / machine_folder(name, machine) / CREATE_SCRIPT
+            old = path.read_text() if path.exists() else None
+            if old is not None and GENERATED_MARK not in old:
+                note = (f'警告：{path} 不是 vm 產生的，沒有覆蓋；確認不需要後移到垃圾桶，'
+                        f'vm 會依 {MACHINES_FILE} 重新產生。')
+                if note not in self.notes:
+                    self.notes.append(note)
+            elif old != script:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 write_text(path, script, 0o755)
 
@@ -1953,6 +1978,8 @@ class Vm:
                 raise Refused(f'{name} 已經在機器清單上。換個名字，或用 vm borrow {name} 借用。')
             if any(m['container'] == container for m in machines.values()):
                 raise Refused(f'容器 {container} 已經登記給別的機器。換一個容器名稱。')
+            if self.store.broken:
+                raise Refused(self.store.broken)
             if not (self.store.root / MACHINES_FILE).exists() and \
                     (self.store.root / OLD_MACHINES_FILE).exists():
                 raise Refused(f'{OLD_MACHINES_FILE} 還沒轉成 {MACHINES_FILE}（原因見上面的訊息）。'
@@ -2317,6 +2344,8 @@ def main(argv=None):
             while True:
                 try:
                     vm.watch_once()
+                    if vm.store.broken:
+                        print(f'watch: {vm.store.broken}', file=sys.stderr, flush=True)
                 except Exception as exc:  # keep watching; the next round reads fresh files
                     if args.once:
                         raise
@@ -2327,6 +2356,8 @@ def main(argv=None):
     except Refused as exc:
         print(f'vm：{exc}', file=sys.stderr)
         return 1
+    if vm.store.broken and args.action not in ('list', 'status', 'watch'):
+        print(f'vm：警告：{vm.store.broken} 修正前沿用上次讀到的機器清單。', file=sys.stderr)
     return 0
 
 

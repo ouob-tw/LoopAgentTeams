@@ -7,8 +7,8 @@
 | 檔案 | 內容 | 誰寫 |
 |---|---|---|
 | `machines.yaml` | 機器清單 | 使用者手改；`vm add` 與一次性轉換由 vm.py 寫（保留註解與順序） |
-| `machines.index.json` | 給 host-guard 讀的清單副本（host-guard 沒有 YAML 套件） | vm.py 每次讀到 `machines.yaml` 時依內容重新產生 |
-| `<機器>/create.sh` | 重建容器用的 `docker create` 指令 | vm.py 依 `create` 設定產生，不要手改 |
+| `machines.index.json` | 給 host-guard 讀的清單副本（host-guard 沒有 YAML 套件）；`machines.yaml` 讀不懂時 vm 也沿用它 | vm.py 每次讀到 `machines.yaml` 時依內容重新產生 |
+| `<機器>/create.sh` | 重建容器用的 `docker create` 指令 | vm.py 依 `create` 設定產生，不要手改；檔頭沒有「產生的檔案」的（手寫的）不覆蓋 |
 
 host-guard 把上面兩個清單檔與下面的狀態檔一起擋下 Agent 的寫入；`machines.index.json` 還不存在時（vm 尚未轉換）改讀舊的 `machines.json`。
 
@@ -48,7 +48,7 @@ machines:
 - `folder`：資料夾，相對於資料根目錄，等於機器名。
 - `create`（可省略；省略時不產生 `create.sh`）：
   - `image`、`command`：映像與其後的指令。
-  - `env_files`：環境變數檔，相對於資料根目錄。**密碼等機密只能放在這種檔案裡**；`env` 的名稱含 PASS、SECRET、TOKEN、PRIVATE、CREDENTIAL、API_KEY 時拒絕。
+  - `env_files`：環境變數檔，相對於資料根目錄。**密碼等機密只能放在這種檔案裡**；`env` 的名稱含 PASS、PW、SECRET、TOKEN、PRIVATE、CREDENTIAL、API_KEY 時拒絕（vm 只能從名稱判斷，值本身是不是機密認不出來）。
   - `env`：名稱 → 值（文字或整數）。
   - `devices`、`cap_add`：`--device`、`--cap-add`。
   - `volumes`：主機路徑（相對於資料根目錄，必須在這台的 `folder` 底下）→ 容器路徑。
