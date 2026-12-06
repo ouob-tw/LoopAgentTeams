@@ -216,6 +216,23 @@ uv run --no-project python <skill>/scripts/suite-gate.py light -- '<指令>'
 
 傳檔失敗、內容對不上、準備或安裝超時、連線中斷、上次執行未確認結束都是暫時性問題，照舊處理（試下一台或回這台排隊），不記缺口，之後可再送。
 
+**跑完才看出的缺口**：測試在別台結束碼不為 0（不含超過時間上限或沒有輸出上限）且有下列任一**環境訊號**時，別台那次不寫通過或失敗紀錄，也不做失敗檔案重跑；同一指令改在這台跑、不再送別台，以這台的結果為準。`run`、背景整套回這台排隊；`affected` 的測試組與檢查立刻在這台跑（和沒有可用別台時一樣）；`light` 回輕量路徑排隊。
+
+- 環境訊號（比對時先去掉顏色控制碼，任一行符合即算）：
+  - 結束碼 127。
+  - 含 `command not found` 或 `指令找不到`（bash、zsh，含中文語系）。
+  - shell 前綴行裡的 `not found`：`(?:^|[\s\[(])(?:\S*/)?(?:sh|bash|dash|zsh|ksh|mksh|ash|busybox)(?:\[\d+\])?:\s.*\bnot found\b`，例如 `sh: 1: cargo: not found`、`[WebServer] /bin/sh: 1: bun: not found`；以及 dash 跑腳本的 `^\S+:\s*\d+:\s*\S[^:]*:\s*not found\s*$`，例如 `./run.sh: 3: cargo: not found`。
+  - uv 沒有適合的安裝檔：`doesn't have a source distribution or wheel for the current platform`、`only has wheels with the following Python…`／`…platform…`、`has no wheels with a matching Python…`／`…platform…`。
+  - uv 找不到要求的 Python：`No interpreter found for <版本要求>`（新版寫 `for Python 3.13`，舊版寫 `for CPython 3.13`）、`No download found for request`，以及找到的 Python 不能用時的 `Failed to inspect Python interpreter`。
+- 比對在輸出傳回時逐行做，涵蓋別台那次的完整輸出（單行超過 1 MiB 時分段比對）；擷取最多 3 行符合的行（長行只取符合處前後一段），只有結束碼符合時寫 `exit 127`。
+- 別台那次的輸出照常即時顯示，並存成失敗日誌（和失敗紀錄的 `failure_output` 同一個目錄，訊息印出路徑）；日誌第一行列出主機、結束碼與擷取的訊號行，所以輸出太長被精簡時也查得到。
+- 這台通過：記這台的一般紀錄（`host` 為 `null`，指紋算法不變，照常可沿用、當合併證據），並把那台記成這個目錄的缺口，缺什麼寫「the run there exited <碼> with signs that host lacks something: <擷取的行>」，缺口另有 `output` 欄位指向別台那次的失敗日誌，`status` 文字也印出 `its output: <路徑>`。
+- 這台也失敗：照常記失敗紀錄（照常做失敗檔案重跑），不記缺口。這台通過、但等待或執行期間檔案已改過（內容和送到別台的不同）時，通過照記，也不記缺口。
+- 這台重跑的紀錄多一欄 `replaces_remote_run`（主機、結束碼、擷取的行、失敗日誌），其他欄位不變。`light` 不寫紀錄，結束那行寫 `light run exited <碼> on this host (after the run on <主機> showed it lacks something)`。
+- 沒有環境訊號的失敗照舊記成那台的失敗紀錄，不在這台重跑。
+
+**已知代價**：環境訊號只決定要不要在這台重跑，結果以這台為準。所以只在別台才會壞的真正失敗，若輸出剛好符合環境訊號（例如測試本身印出 `command not found`，或跑了一些測試後才以 127 結束）、這台又通過，會以這台的通過為準（可當合併證據），那台這個目錄記成缺口、暫時不送；別台那次的輸出留在失敗日誌與 `status` 的缺口裡可以查。每次這樣重跑都會多花在這台跑一次的時間。
+
 看到缺口提示時照 LAT 的做法處理：能自己補的先補，例如在登記檔的 `remote_needs` 補上檢查與安裝方法，或以一般帳號登入那台安裝；需要管理員權限（例如系統套件）時交給參謀，由參謀判斷是否問使用者。
 
 **Python 版本**：複本裡每個有進版控 `uv.lock` 的目錄是一個 uv 專案，在別台都用這台解析出的 Python「主版本.次版本」，不論指令是直接在該目錄跑、從子目錄 `cd` 回上層，還是在腳本裡呼叫 uv。
@@ -230,7 +247,7 @@ uv run --no-project python <skill>/scripts/suite-gate.py light -- '<指令>'
 
 那台的複本是一個 Git 工作區（有 `.git` 與這些檔案的索引，`git ls-files`、`git rev-parse` 照常可用），但沒有任何提交：要讀舊提交（`git show <提交>:<檔案>`、`git log`）的測試在別台會失敗，把要比對的舊檔存成進版控的 fixture。測試裡的 `git commit` 要自己設作者（例如 `GIT_AUTHOR_NAME`、`GIT_AUTHOR_EMAIL`、`GIT_COMMITTER_NAME`、`GIT_COMMITTER_EMAIL`）：別台可能沒有全域身分，沒有網域名稱的主機也猜不出信箱。
 
-**執行與紀錄**：在那台同一個相對目錄跑同一個指令，在自己的程序群組裡（那台能開 systemd 使用者 scope 就加記憶體上限 `remote_mem_gb`，否則由看守程序量記憶體）。輸出即時傳回。紀錄寫在這台，多一欄 `host`（在這台跑的是 `null`），指紋算法不變，所以通過紀錄照常沿用，也照常算合併證據；`light` 仍不寫紀錄，結束時印的 `light run exited` 那行帶上主機名。`status` 的 `On other hosts` 列出正在別台跑的測試、主機與時間。
+**執行與紀錄**：在那台同一個相對目錄跑同一個指令，在自己的程序群組裡（那台能開 systemd 使用者 scope 就加記憶體上限 `remote_mem_gb`，否則由看守程序量記憶體）。輸出即時傳回。失敗且有環境訊號時改在這台重跑（見上方跑完才看出的缺口）。紀錄寫在這台，多一欄 `host`（在這台跑的是 `null`），指紋算法不變，所以通過紀錄照常沿用，也照常算合併證據；`light` 仍不寫紀錄，結束時印的 `light run exited` 那行帶上主機名。`status` 的 `On other hosts` 列出正在別台跑的測試、主機與時間。
 
 **斷線與失聯**：
 

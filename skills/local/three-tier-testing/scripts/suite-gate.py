@@ -1898,8 +1898,9 @@ def current_gap(host, root, rel, fingerprint, config):
     return with_state(look)
 
 
-def record_gap(host, root, rel, missing, fingerprint, config):
-    """Keep (or renew) host's gap for rel: missing says what it lacks. The gap as kept."""
+def record_gap(host, root, rel, missing, fingerprint, config, output=None):
+    """Keep (or renew) host's gap for rel: missing says what it lacks; output, the failure
+    file holding that host's output when a run there showed it. The gap as kept."""
     project = gap_project(root)
     key = gap_key(host, project, rel)
 
@@ -1910,6 +1911,8 @@ def record_gap(host, root, rel, missing, fingerprint, config):
         gaps[key] = {'host': host, 'project': project, 'dir': rel, 'missing': missing,
                      'first': old.get('first') or now_iso(), 'last': now_iso(), 'last_s': now,
                      'fingerprint': fingerprint}
+        if output:
+            gaps[key]['output'] = output
         return dict(gaps[key])
     gap = with_state(change)
     warn(f'{host} is kept off {rel} for now: {missing}; {GAP_HINT}')
@@ -1928,6 +1931,83 @@ def gap_reason(gap, config):
     """Why a host with a gap for the directory is not used (the waiting message, status)."""
     return (f"a gap since {gap['first']}: {gap['missing']}; tried again once its needs change "
             f"or {fmt_num(config['remote_gap_hours'])}h after {gap['last']}")
+
+
+# Signs in a failed run on another host that the host lacks something (a program, a build of
+# a package for its platform, the Python asked for) rather than the test failing: exit code
+# 127, or a line of the output matching one of these. They only decide that the run is done
+# again here; the run here decides the result. references/suite-gate.md lists them.
+ENV_EXIT = 127
+ENV_SIGNS = [re.compile(pattern) for pattern in (
+    # bash (English, Chinese locale), zsh
+    r'command not found|指令找不到',
+    # dash/sh/busybox: `sh: 1: cargo: not found`, also after a prefix (`[WebServer] /bin/sh: …`)
+    r'(?:^|[\s\[(])(?:\S*/)?(?:sh|bash|dash|zsh|ksh|mksh|ash|busybox)(?:\[\d+\])?:\s.*\bnot found\b',
+    # dash running a script: `./run.sh: 3: cargo: not found`
+    r'^\S+:\s*\d+:\s*\S[^:]*:\s*not found\s*$',
+    # uv: no build of a package for this platform or Python
+    r"doesn't have a source distribution or wheel for the current platform",
+    r'only has wheels with the following (?:Python|platform)',
+    r'has no wheels with a matching (?:Python|platform)',
+    # uv: the Python asked for is not there and cannot be downloaded
+    r'No interpreter found for \S',  # `for Python 3.13`; older uv: `for CPython 3.13`
+    r'No download found for request',
+    # uv: the only Python it finds there cannot be used (s3-swy's /usr/bin/python3)
+    r'Failed to inspect Python interpreter',
+)]
+ENV_SIGN_LINES = 3  # matching lines kept for the gap and the messages
+ENV_LINE_CAP = 1024 * 1024  # a longer line is looked at in pieces of this size
+
+
+class EnvScan:
+    """Looks for environment signs in a run's output line by line while it runs (lines are
+    joined across chunks; a line longer than ENV_LINE_CAP is looked at in pieces)."""
+
+    def __init__(self):
+        self.parts = {}
+        self.found = []
+
+    def add(self, key, chunk):
+        if len(self.found) >= ENV_SIGN_LINES:
+            return
+        *lines, rest = (self.parts.get(key, b'') + chunk).split(b'\n')
+        for line in lines:
+            self._line(line)
+        if len(rest) > ENV_LINE_CAP:
+            self._line(rest)
+            rest = b''
+        self.parts[key] = rest
+
+    def _line(self, raw):
+        if len(self.found) >= ENV_SIGN_LINES:
+            return
+        clean = ANSI.sub('', raw.decode(errors='replace')).strip()
+        for pattern in ENV_SIGNS:
+            match = pattern.search(clean)
+            if match:
+                shown = clean[max(0, match.start() - 120):match.end() + 80][:300]
+                if shown not in self.found:
+                    self.found.append(shown)
+                return
+
+    def signs(self, code):
+        """The lines that show environment signs, 'exit 127' when only the exit code does;
+        [] when there are none."""
+        for key in list(self.parts):
+            self._line(self.parts.pop(key))
+        if not self.found and code == ENV_EXIT:
+            return [f'exit {ENV_EXIT}']
+        return list(self.found)
+
+
+class RemoteEnvGap(Exception):
+    """The run on another host failed with environment signs (EnvScan): not recorded as a
+    pass or a fail; the same command runs again here, and a pass here makes it a gap of that
+    host (Gate.back_here())."""
+
+    def __init__(self, gap):
+        super().__init__(gap['missing'])
+        self.gap = gap
 
 
 def private_checks(needs):
@@ -2861,6 +2941,13 @@ class Gate:
         self.uv_versions = {}  # {uv project dir: Python major.minor} of the copy to send
         self.python_seen = {}  # resolve_python() results by what they were read from
         self.remote_gap = None  # what the host tried last lacks, when that is a gap
+        self.remote_where = None  # (host, work tree, dir, needs fingerprint) of the claim
+        self.env_scan = None  # EnvScan of the last run on another host
+        # The run on another host that failed with environment signs and is done again here
+        # (back_here()): {host, root, rel, fingerprint, tree (the content sent), exit_code,
+        # signs, missing, failure_output}; a pass here on that content makes it that host's
+        # gap.
+        self.env_gap = None
         remote_needs(load_registry(cwd), '.')  # read for its warnings, wherever it runs
         self.me = {'id': uuid.uuid4().hex, 'pid': os.getpid(),
                    'start': proc_stat(os.getpid())[2], 'sid': None, 'cgroup': None,
@@ -3040,6 +3127,9 @@ class Gate:
                 self.cut_off(exc, 'it queues here again')
                 self.release()
                 self.acquire_slot()
+            except RemoteEnvGap as exc:
+                # Here at once, as when no other host is usable.
+                self.back_here(exc.gap, 'it runs here at once')
 
     def local_only(self, root, registry, paths_from=None):
         return local_only_reason(
@@ -3196,6 +3286,7 @@ class Gate:
                                              self.config), self.config)
             return why
         clear_gap(host, root, rel, self.config)
+        self.remote_where = (host, root, rel, fingerprint)
 
         def running(state):
             state['waiters'] = [w for w in state['waiters'] if w['id'] != self.me['id']]
@@ -3524,6 +3615,65 @@ class Gate:
             except RemoteLost as exc:
                 self.cut_off(exc, 'the suite queues here again')
                 self.release()
+            except RemoteEnvGap as exc:
+                self.back_here(exc.gap, 'the suite queues here again')
+
+    def remote_env_gap(self, code, tail):
+        """For a run that just ended on another host: when it failed (not a time limit) with
+        environment signs, keep its output as a failure file and return what back_here()
+        needs; None otherwise."""
+        if not code or self.remote is None or self.timed_out or self.remote_where is None:
+            return None
+        signs = self.env_scan.signs(code)
+        if not signs:
+            return None
+        host, root, rel, fingerprint = self.remote_where
+        # The bounded failure file may not keep the lines that showed the signs: they lead it.
+        kept = keep_failure_output(tail, tail.spool_path, note=(
+            f'[run on {host}, exit {code}; environment signs in its output: '
+            + ' | '.join(signs) + ']\n'))
+        return {'host': host, 'root': root, 'rel': rel, 'fingerprint': fingerprint,
+                'tree': self.remote_tree,
+                'exit_code': code, 'signs': signs, 'failure_output': kept,
+                'missing': (f'the run there exited {code} with signs that host lacks '
+                            'something: ' + ' | '.join(signs))}
+
+    def back_here(self, gap, then):
+        """Give the other host back after a run there failed with environment signs: that
+        run is no result; the same command runs again on this host (never sent to another
+        host again), whose result counts. Once it passes here, finish_env_gap() makes it a
+        gap of that host."""
+        kept = gap['failure_output']
+        warn(f"the run on {gap['host']} exited {gap['exit_code']} with signs that host lacks "
+             f"something ({' | '.join(gap['signs'])}): it is not recorded as a pass or a fail "
+             f'and {then}; the result here counts'
+             + (f"; the output there is kept in {kept['path']}" if kept else ''))
+        self.env_gap = gap
+        self.offload = False
+        self.release()
+
+    def finish_env_gap(self, code):
+        """After the run here that back_here() asked for: a pass makes the other host's
+        signs its gap for the directory; a failure is the test's own."""
+        gap = self.env_gap
+        if gap is None:
+            return
+        if code == 0 and content_tree(gap['root']) != gap['tree']:
+            warn(f"it passed here, but on content other than what ran on {gap['host']} (files "
+                 f"changed since): no gap of {gap['host']} is recorded")
+        elif code == 0:
+            record_gap(gap['host'], gap['root'], gap['rel'], gap['missing'],
+                       gap['fingerprint'], self.config,
+                       (gap['failure_output'] or {}).get('path'))
+        else:
+            warn(f"it failed here too (exit {code}): a test failure, not a gap of "
+                 f"{gap['host']}")
+
+    def env_gap_note(self):
+        """What a record of the run here keeps of the run on another host it replaces."""
+        gap = self.env_gap
+        return gap and {'host': gap['host'], 'exit_code': gap['exit_code'],
+                        'signs': gap['signs'], 'failure_output': gap['failure_output']}
 
     def cut_off(self, exc, then):
         warn(f'the run on another host was cut off: {exc}. This is an interruption of the '
@@ -3639,8 +3789,10 @@ class Gate:
         if why:
             raise RemoteLost(f'could not start the suite on {remote.host}: {why}')
         outs = {'out': sys.stdout.buffer, 'err': sys.stderr.buffer}
+        self.env_scan = scan_env = EnvScan()
 
         def consume(key, chunk):
+            scan_env.add(key, chunk)
             tail.add(chunk)
             if scan:
                 scan.add(key, chunk)
@@ -3862,6 +4014,9 @@ class Gate:
         except OSError as exc:
             warn(f'could not start the command: {exc}')
             return 127
+        gap = self.remote_env_gap(code, tail)
+        if gap:
+            raise RemoteEnvGap(gap)
         first_code = code
         named = self.extra.get('selected_tests') if info and self.template else None
         timed_out = self.timed_out and self.timed_out_report(
@@ -3911,6 +4066,8 @@ class Gate:
             record.update(rerun=rerun, flaky=flaky or [], rerun_only=bool(flaky))
         if timed_out:
             record['timed_out'] = timed_out
+        if self.env_gap:
+            record['replaces_remote_run'] = self.env_gap_note()
         if first_code:  # the first run's output, whatever the rerun made of the result
             kept = keep_failure_output(tail, tail.spool_path)
             if kept:
@@ -3926,6 +4083,7 @@ class Gate:
         record.update(self.extra)
         append_record(record)
         self.record = record
+        self.finish_env_gap(code)
         if info is not None and full:
             self.ran = {'info': info, 'seconds': seconds, 'sample': record['reusable'],
                         'time': start_iso, 'files': files if code == 0 else {},
@@ -4051,15 +4209,25 @@ class LightGate(Gate):
         while True:
             self.acquire_slot()
             try:
-                code, _, _, seconds, _, _ = self._run_command(argv, self.cwd)
-                break
+                # Off this host, its output is kept while it runs for remote_env_gap().
+                code, tail, _, seconds, _, _ = self._run_command(
+                    argv, self.cwd, keep=self.remote is not None)
             except OSError as exc:
                 warn(f'could not start the command: {exc}')
                 return 127
             except RemoteLost as exc:
                 self.cut_off(exc, 'it queues here again')
                 self.release()
-        host = f' on {self.remote.host}' if self.remote else ''
+                continue
+            gap = self.remote_env_gap(code, tail)
+            if gap is None:
+                break
+            self.back_here(gap, 'it queues here again')
+        drop_spool(tail, getattr(tail, 'spool_path', None))
+        self.finish_env_gap(code)
+        host = (f' on {self.remote.host}' if self.remote
+                else f" on this host (after the run on {self.env_gap['host']} showed it lacks "
+                     'something)' if self.env_gap else '')
         warn(f'light run exited {code}{host} in {fmt_seconds(seconds)} (not recorded)')
         return code
 
@@ -4366,9 +4534,10 @@ def close_spool(tail):
         tail.spooled = max(tail.spooled, 0)
 
 
-def keep_failure_output(tail, spool_path):
+def keep_failure_output(tail, spool_path, note=None):
     """Close the live output and keep it, bounded, as the failure file: the record's
-    `failure_output` (path, sha256, bytes, truncated), or None when it cannot be kept."""
+    `failure_output` (path, sha256, bytes, truncated), or None when it cannot be kept. note,
+    when given, is the file's first line."""
     close_spool(tail)
     if spool_path is None:
         return None
@@ -4392,6 +4561,8 @@ def keep_failure_output(tail, spool_path):
                 f'\n[... output from {FAILURE_SPOOL_BYTES} bytes on is not here, except its '
                 'last bytes: ...]\n').encode() + late + b'\n')
             truncated = True
+        if note:
+            target.write_bytes(note.encode() + target.read_bytes())
         data = target.read_bytes()
         return {'path': str(target), 'sha256': hashlib.sha256(data).hexdigest(),
                 'bytes': len(data), 'truncated': truncated}
@@ -6951,7 +7122,8 @@ def cmd_status(as_json, fp_prefix, limit):
         for g in gaps:
             where = g['project'] + ('' if g['dir'] == '.' else f"/{g['dir']}")
             print(f"  {g['host']}  {where}  since {g['first']} "
-                  f"(last {g['last']})  missing: {g['missing']}")
+                  f"(last {g['last']})  missing: {g['missing']}"
+                  + (f"  its output: {g['output']}" if g.get('output') else ''))
     print('Waiting:')
     for h in sorted(waiting, key=lambda w: w['since']):
         if h.get('kind') == 'light':
