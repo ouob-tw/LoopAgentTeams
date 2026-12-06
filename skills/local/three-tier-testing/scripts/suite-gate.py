@@ -1833,7 +1833,10 @@ def remote_needs(registry, rel):
                               'dropped and only the check is kept')
                     install = None
                 if applies:
-                    needs.append({'check': check, 'install': install})
+                    # A remote_checks entry predates check output being kept: its
+                    # output stays private (it may have been written for no one).
+                    needs.append({'check': check, 'install': install,
+                                  'output': key == REMOTE_NEEDS_KEY})
     return needs
 
 
@@ -1925,6 +1928,11 @@ def gap_reason(gap, config):
     """Why a host with a gap for the directory is not used (the waiting message, status)."""
     return (f"a gap since {gap['first']}: {gap['missing']}; tried again once its needs change "
             f"or {fmt_num(config['remote_gap_hours'])}h after {gap['last']}")
+
+
+def private_checks(needs):
+    """The indexes of needs whose check output is not kept (remote_checks entries)."""
+    return {i for i, need in enumerate(needs) if not need.get('output')}
 
 
 def failed_checks(seen, needs, indexes):
@@ -2460,10 +2468,10 @@ class RemoteHost:
             return REMOTE_GONE_EXIT, '', str(exc)
         return done.returncode, done.stdout, done.stderr
 
-    def probe(self, checks, tools):
+    def probe(self, checks, tools, private=()):
         """What this host looks like now: {'pressure': {io, cpu}, 'missing': [tools],
         'failed': [checks], 'failed_at': [their indexes in checks], 'output': {index: the
-        last lines a failed check wrote to stderr}, 'uid': the login account's uid or None}, or a
+        last lines a failed check wrote to stderr, unless its index is in private}, 'uid': the login account's uid or None}, or a
         string saying why it could not be read."""
         lines = ['P="${SUITE_GATE_PROC_ROOT:-/proc}"',
                  'for n in io cpu; do v=$(sed -n "s/^some .*avg10=\\([0-9.]*\\).*/\\1/p" '
@@ -2476,8 +2484,9 @@ class RemoteHost:
         for i, check in enumerate(checks):
             # Only its stderr is kept (where a missing tool is reported): a check's stdout
             # may show what it compared (a config, a token) and goes nowhere.
-            lines.append(f'if [ "$U" = 0 ]; then :; elif o=$( ( {check}\n) </dev/null 2>&1 '
-                         f'>/dev/null ); then :; else echo "failed {i}"; printf "%s\\n" "$o" '
+            keep = '2>&1 >/dev/null' if i not in private else '>/dev/null 2>&1'
+            lines.append(f'if [ "$U" = 0 ]; then :; elif o=$( ( {check}\n) </dev/null {keep} '
+                         f'); then :; else echo "failed {i}"; printf "%s\\n" "$o" '
                          f'| awk NF | tail -n 2 | sed "s/^/output {i} /"; fi')
         lines.append('echo probe-done')
         code, out, err = self.script('\n'.join(lines) + '\n', timeout=self.connect + 20)
@@ -2852,8 +2861,7 @@ class Gate:
         self.uv_versions = {}  # {uv project dir: Python major.minor} of the copy to send
         self.python_seen = {}  # resolve_python() results by what they were read from
         self.remote_gap = None  # what the host tried last lacks, when that is a gap
-        if config.get('hosts'):  # it may go to another host: its needs are read (warnings)
-            remote_needs(load_registry(cwd), '.')
+        remote_needs(load_registry(cwd), '.')  # read for its warnings, wherever it runs
         self.me = {'id': uuid.uuid4().hex, 'pid': os.getpid(),
                    'start': proc_stat(os.getpid())[2], 'sid': None, 'cgroup': None,
                    'agent': agent_name(), 'command': self.command, 'cwd': str(cwd),
@@ -3141,7 +3149,7 @@ class Gate:
         # The preparation of a uv project also runs tee and grep.
         uv = ['uv', 'tee', 'grep'] if owning_project(self.uv_versions, rel) else []
         seen = remote.probe([n['check'] for n in needs],
-                            [*REMOTE_TOOLS, *prepare_tools(self.cwd), *uv])
+                            [*REMOTE_TOOLS, *prepare_tools(self.cwd), *uv], private_checks(needs))
         if isinstance(seen, str):
             return seen
         if seen['uid'] is None:
@@ -3352,7 +3360,8 @@ class Gate:
                 self.remote_gap = (f'installing for the check `{check}` failed (exit {code})'
                                    + output_excerpt(tails))
                 return f'{self.remote_gap}; this is not a test result'
-        seen = remote.probe([n['check'] for n in every or needs], list(tools))
+        checks = every or needs
+        seen = remote.probe([n['check'] for n in checks], list(tools), private_checks(checks))
         if isinstance(seen, str):
             return seen
         if seen['failed'] or seen['missing']:

@@ -82,12 +82,12 @@ class InstallTests(NeedsCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.records()[-1]['host'], 's3')
         # The install and the preparation share remote_prepare_seconds: 2s each fit in a
-        # 3s limit alone, not together (the preparation undoes the install, so each poll
+        # 3s limit alone, not together (the check passes once per install, so each poll
         # installs again). A time limit is no gap.
         self.add_host('lab')
         (self.repo / 'bun.lock').write_text('{}\n')
-        self.host_tool('lab', 'bun', 'rm -f "$HOME/once"; sleep 2')
-        self.needs({'.': [{'check': 'test -f "$HOME/once"',
+        self.host_tool('lab', 'bun', 'sleep 2')
+        self.needs({'.': [{'check': 'test -f "$HOME/once" && rm "$HOME/once"',
                            'install': 'sleep 2; touch "$HOME/once"'}]})
         self.brake_here(hosts=['lab'], remote_prepare_seconds=3)
         proc = self.start('run', '--', self.suite() + ' # lab')
@@ -95,8 +95,9 @@ class InstallTests(NeedsCase):
                         self.reason('lab'), message='the preparation ran out of time')
         self.assertEqual(self.gaps(), [])
         self.unbrake_here()
-        self.assertEqual(self.finish(proc)[0], 0)
-        self.assertIsNone(self.records()[-1]['host'])
+        code, _, err = self.finish(proc)
+        self.assertEqual(code, 0)
+        self.assertIsNone(self.records()[-1]['host'], err)
 
     def test_an_install_that_fails_or_leaves_its_check_failing_tries_the_next_host(self):
         self.add_host('a')
@@ -201,9 +202,10 @@ class InstallTests(NeedsCase):
 
     def test_what_a_failing_check_prints_is_kept_in_its_gap(self):
         self.add_host('s3')
-        self.host_tool('s3', 'check-tools', 'echo "TOKEN=old-secret"; echo checking >&2; '
-                                           'echo "missing libvips" >&2; exit 1')
-        self.needs({'.': ['check-tools']})
+        self.host_tool('s3', 'check-tools', 'echo checking >&2; echo "missing libvips" >&2; '
+                                           'echo "TOKEN=old-secret"; exit 1')
+        self.host_tool('s3', 'legacy-check', 'echo "TOKEN=legacy-secret" >&2; exit 1')
+        self.needs({'.': ['check-tools']}, checks={'.': ['legacy-check']})
         self.brake_here()
         proc = self.start('run', '--', self.suite())
         self.wait_until(lambda: self.gaps(), message='a gap')
@@ -211,9 +213,12 @@ class InstallTests(NeedsCase):
         self.assertEqual(self.finish(proc)[0], 0)
         [gap] = self.gaps()
         # Its stderr only: what it printed to stdout goes nowhere.
-        self.assertEqual(gap['missing'],
-                         'the project check failed: check-tools (checking | missing libvips)')
-        self.assertNotIn('old-secret', (self.state / 'state.json').read_text())
+        # A remote_checks entry keeps none of its output.
+        self.assertEqual(gap['missing'], 'the project check failed: check-tools (checking | '
+                                         'missing libvips); legacy-check')
+        state = (self.state / 'state.json').read_text()
+        self.assertNotIn('old-secret', state)
+        self.assertNotIn('legacy-secret', state)
 
     def test_an_install_using_sudo_or_su_is_dropped_and_its_check_kept(self):
         for install in ('sudo apt-get install -y mytool', 'echo x | su -c "make install"'):
