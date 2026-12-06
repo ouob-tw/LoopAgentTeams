@@ -21,6 +21,7 @@ from test_suite_gate_remote import RemoteMixin  # noqa: E402
 #   uv-find.json    {"<real dir>" or "*": "<version>"} for `uv python find --show-version`
 #   pythons         the Pythons `uv python find <v>` finds (`uv python install` adds one)
 #   install-fail, sync-fail  make that step fail
+#   sync-extra-fail `uv sync` with any --extra fails as for an extra without a wheel there
 #   sync-clash      `uv sync` with any --extra fails as for extras declared incompatible
 #   sync-wait       `uv sync` waits (up to 60s) until a file sync-go is there
 FAKE_UV = '''#!{python}
@@ -31,6 +32,8 @@ args = sys.argv[1:]
 with open(base / 'uv-calls.jsonl', 'a') as log:
     log.write(json.dumps({{'args': args, 'cwd': os.getcwd(),
                           'python': os.environ.get('UV_PYTHON')}}) + '\\n')
+while args and args[0].startswith('-'):  # global switches (-q, --offline)
+    args = args[1:]
 have = (base / 'pythons').read_text().split() if (base / 'pythons').exists() else []
 if args[:3] == ['python', 'find', '--show-version']:
     found = json.loads((base / 'uv-find.json').read_text()) \\
@@ -57,6 +60,9 @@ if args[:1] == ['sync']:
     if (base / 'sync-fail').exists():
         sys.exit('error: Distribution `x` can\\'t be installed because it doesn\\'t have a '
                  'wheel for the current platform')
+    if (base / 'sync-extra-fail').exists() and '--extra' in args:
+        sys.exit("error: Distribution `extra-only` can't be installed because it doesn't "
+                 'have a wheel for the current platform')
     if (base / 'sync-clash').exists() and '--extra' in args:
         sys.exit('error: Extras `a` and `b` are incompatible with the declared conflicts')
     venv = Path('.venv')
@@ -122,7 +128,10 @@ class PythonCase(RemoteMixin, GateCase):
         words."""
         out = []
         for call in self.uv_calls(host):
-            if tuple(call['args'][:len(words)]) == tuple(words):
+            args = call['args']
+            while args and args[0].startswith('-'):  # uv's global switches
+                args = args[1:]
+            if tuple(args[:len(words)]) == tuple(words):
                 cwd = call['cwd'].split('/tree', 1)[1].lstrip('/') or '.'
                 out.append((cwd, call['python']))
         return out
@@ -202,8 +211,12 @@ class EveryProjectTests(PythonCase):
         (self.remotes / 's3/uv-calls.jsonl').unlink()
         self.run_there('uv run --project tools python -c pass && '
                        'uv run --directory=tools python -c pass && '
-                       'uv run python -c pass --project tools --directory tools')
-        self.assertEqual([v for _, v in self.ran()], ['3.12', '3.12', '3.13'])
+                       'uv run python -c pass --project tools --directory tools && '
+                       'uv run --script python -c pass --project tools && '
+                       'uv -q run python -c pass --project tools && '
+                       'uv -q run --project tools python -c pass')
+        self.assertEqual([v for _, v in self.ran()],
+                         ['3.12', '3.12', '3.13', '3.13', '3.13', '3.12'])
 
     def test_a_suite_in_a_subdirectory_going_back_up_and_a_script_calling_uv_use_the_roots(self):
         # The gohakka-infra shape: the suite runs in tests/integration (no uv.lock of its
@@ -271,21 +284,28 @@ class PrepareTests(PythonCase):
             {'command': 'uv run --extra test --group lint python -c pass', 'cwd': '.'},
             {'command': 'uv run --extra mine python -c pass', 'cwd': 'other'},
             {'command': 'uv run pytest --extra not-uvs', 'cwd': '.'},
+            {'command': 'uv --offline run pytest --group not-uvs-either', 'cwd': '.'},
+            {'command': 'uv run --script t.py --extra nor-this', 'cwd': '.'},
             {'command': 'uv run --all-extras --extra x python -c pass', 'cwd': 'nested'}],
             'affected': {'commands': {'.': 'uv run --group types pytest {tests}'}, 'map': []}}
 
         def sync_options(command):
-            (self.repo / '.suite-gate.json').write_text(json.dumps(registry))
-            git(self.repo, 'add', '-A')
-            self.commit(self.repo, f'registry {command}')
+            path = self.repo / '.suite-gate.json'
+            if not path.exists() or path.read_text() != json.dumps(registry):
+                path.write_text(json.dumps(registry))
+                git(self.repo, 'add', '-A')
+                self.commit(self.repo, f'registry {command}')
             (self.remotes / 's3/uv-calls.jsonl').unlink(missing_ok=True)
             self.run_there(command)
             [sync] = [c['args'] for c in self.uv_calls('s3') if c['args'][:1] == ['sync']]
             return sync[4:]
-        # This run's own --extra is left to its `uv run`.
+        # This run's own --extra is left to its `uv run`, unless it installs nothing.
         self.assertEqual(sync_options('uv run --extra dev python -c pass'),
                          ['--extra', 'mine', '--extra', 'test', '--group', 'lint',
                           '--group', 'types'])
+        self.assertEqual(sync_options('uv run --no-sync --extra dev python -c pass'),
+                         ['--extra', 'dev', '--extra', 'mine', '--extra', 'test',
+                          '--group', 'lint', '--group', 'types'])
         # uv refuses --extra beside --all-extras: the one asking for all wins.
         registry['full_suites'].append({'command': 'uv run --all-extras --all-groups '
                                                    'python -c pass', 'cwd': '.'})
@@ -301,9 +321,25 @@ class PrepareTests(PythonCase):
         self.commit(self.repo, 'registry')
         (self.remotes / 's3/sync-clash').touch()
         result = self.run_there('uv run python -c pass')
-        self.assertIn('installing the packages without them', result.stderr)
+        self.assertIn('declares --extra a --extra b incompatible; installing the packages '
+                      'without them', result.stderr)
         self.assertEqual([c['args'][4:] for c in self.uv_calls('s3') if c['args'][:1] == ['sync']],
                          [['--extra', 'a', '--extra', 'b'], []])
+
+    def test_an_extra_that_cannot_be_installed_there_makes_the_next_host_be_tried(self):
+        self.project(pin='3.13')
+        (self.repo / '.suite-gate.json').write_text(json.dumps({'full_suites': [
+            {'command': 'uv run --extra a python -c pass', 'cwd': '.'}]}))
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'registry')
+        self.add_host('s4')
+        self.brake_here(hosts=['s3', 's4'])
+        (self.remotes / 's3/sync-extra-fail').touch()
+        result = self.gate('run', '--', 'uv run python -c pass')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.records()[-1]['host'], 's4')
+        self.assertIn('not running on s3: preparing . there failed', result.stderr)
+        self.assertEqual(len(self.records()), 1)
 
     def test_a_python_already_there_is_used_and_a_repeat_reuses_the_preparation(self):
         self.project(pin='3.13')
