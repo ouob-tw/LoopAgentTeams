@@ -1372,8 +1372,6 @@ def emulator_start(rest):
     return None
 
 
-
-
 def adb_options(args):
     """({option: [values]}, command word or None) for the words after `adb`. A flag's value
     is None; parsing stops at the first word that is not an option."""
