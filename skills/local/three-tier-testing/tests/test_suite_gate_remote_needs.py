@@ -327,6 +327,72 @@ class GapMemoryTests(NeedsCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.records()[-1]['host'], 's3')
 
+    def saved(self):
+        return json.loads((self.state / 'state.json').read_text())
+
+    def kept_gaps(self):
+        return self.saved()['remote_gaps']
+
+    def test_a_gap_is_kept_per_host_project_and_directory_with_its_times_and_fingerprint(self):
+        self.add_host('s3')
+        (self.repo / 'svc').mkdir()
+        self.needs({'svc': [{'check': TOOL_CHECK}]})
+        self.brake_here()
+        proc = self.start('run', '--', self.suite(), cwd=self.repo / 'svc')
+        self.wait_until(lambda: self.reason().startswith('a gap since '), message='a gap')
+        [(key, first)] = self.kept_gaps().items()
+        self.assertEqual(key, f's3\t{self.repo.resolve()}\tsvc')
+        self.assertEqual((first['host'], first['project'], first['dir']),
+                         ('s3', str(self.repo.resolve()), 'svc'))
+        self.assertIn('mytool', first['missing'])
+        self.assertTrue(first['fingerprint'])
+        # Another directory of the project has its own key (none here): it still goes there.
+        other = self.gate('run', '--', self.suite() + ' # root')
+        self.assertEqual(other.returncode, 0, other.stderr)
+        self.assertEqual(self.records()[-1]['host'], 's3')
+        self.assertEqual(list(self.kept_gaps()), [key])
+        # The needs of svc change (still failing): tried again; the first time stays, the
+        # last one and the fingerprint are renewed.
+        time.sleep(1.1)
+        self.needs({'svc': [{'check': 'command -v other'}]})
+        self.wait_until(lambda: self.kept_gaps().get(key, {}).get('last_s') != first['last_s'],
+                        timeout=10, message='the gap renewed')
+        again = self.kept_gaps()[key]
+        self.assertEqual(again['first'], first['first'])
+        self.assertGreater(again['last_s'], first['last_s'])
+        self.assertNotEqual(again['last'], first['last'])
+        self.assertNotEqual(again['fingerprint'], first['fingerprint'])
+        self.unbrake_here()
+        self.assertEqual(self.finish(proc)[0], 0)
+
+    def test_without_remote_gap_hours_a_gap_expires_after_24_hours(self):
+        self.add_host('s3')
+        self.needs({'.': [{'check': TOOL_CHECK}]})
+        self.brake_here()  # no remote_gap_hours: the default
+        self.assertEqual(self.status()['config']['remote_gap_hours'], 24.0)
+        proc = self.start('run', '--', self.suite())
+        self.wait_until(lambda: self.reason().startswith('a gap since '), message='a gap')
+        self.assertIn('24h after', self.reason())
+        [(key, gap)] = self.kept_gaps().items()
+
+        def seen(hours_ago):
+            state = self.saved()
+            state['remote_gaps'][key]['last_s'] = time.time() - hours_ago * 3600
+            (self.state / 'state.json').write_text(json.dumps(state))
+        # Seen 23 hours ago: still kept, the host is not reached.
+        seen(23)
+        calls = len(self.ssh_calls('s3'))
+        time.sleep(0.5)
+        self.assertEqual(len(self.ssh_calls('s3')), calls)
+        # Seen 25 hours ago: expired, the host is tried again.
+        seen(25)
+        self.host_tool('s3', 'mytool', 'exit 0')
+        self.wait_until(lambda: len(self.ssh_calls('s3')) > calls, timeout=10,
+                        message='tried again after 24 hours')
+        code, _, err = self.finish(proc)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.records()[-1]['host'], 's3')
+
     def test_a_gap_is_per_directory_and_a_failed_preparation_is_one(self):
         self.add_host('s3')
         (self.repo / 'svc').mkdir()

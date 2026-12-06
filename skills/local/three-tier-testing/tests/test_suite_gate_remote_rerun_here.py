@@ -153,6 +153,24 @@ class RunTests(RerunHereMixin, GateCase):
         self.assertEqual(self.finish(proc)[0], 0)
         self.assertIsNone(self.records()[-1]['host'])
 
+    def test_exit_127_after_tests_ran_there_and_a_pass_here_is_a_pass_and_that_host_a_gap(self):
+        self.brake_here()
+        there = "echo 'test_a ... ok'; echo 'test_b ... ok'; exit 127"
+        result = self.gate('run', '--', self.where(there, 'echo fine-here'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The pass here is the record; the run there wrote none.
+        [record] = self.records()
+        self.assertEqual((record['host'], record['exit_code']), (None, 0))
+        self.assertTrue(record['reusable'])
+        self.assertIn('fine-here', result.stdout)
+        gap = self.gaps()['s3']
+        self.assertTrue(gap['missing'].endswith('something: exit 127'), gap['missing'])
+        # What ran there stays in the failure file the gap points to.
+        kept = Path(gap['output']).read_text()
+        self.assertIn('test_a ... ok', kept)
+        self.assertIn('test_b ... ok', kept)
+        self.assertIn(f"its output: {gap['output']}", self.gate('status').stdout)
+
     def test_a_sign_deep_in_a_long_output_or_a_long_line_is_found_and_kept(self):
         self.brake_here()
         # 6 MB of lines around one sign line 5000 characters long, split across chunks.
