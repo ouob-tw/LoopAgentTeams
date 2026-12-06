@@ -39,12 +39,19 @@ for (const restarted of [false, true]) test(`my messages discard an unchanged-lo
 	const rewritten = join(folder, `rollout-2026-10-14T10-00-00-${sessionId}_01a13a74-0000-7000-8000-00000000c0de.jsonl`);
 	const texts = Array.from({ length: 80 }, (_, i) => `original ${i}`);
 	segment(original, texts);
+	// Each helper run adds a line here, so a read that started one of its own can be told apart
+	// from one that joined the earlier read.
+	const helperRuns = join(dir, 'helper-runs');
+	writeFileSync(helperRuns, '');
 	const config = loadConfig({
 		LAT_BOARD_STATE_DIR: join(dir, 'state'),
-		LAT_BOARD_HELPER_COMMAND: JSON.stringify(['env', `CODEX_HOME=${dir}`, 'uv', 'run', '--no-project', 'python', resolve(import.meta.dir, '../../../skills/local/lat/herdr-panel/lat_panel.py')])
+		LAT_BOARD_HELPER_COMMAND: JSON.stringify(['sh', '-c', 'echo >> "$0"; exec "$@"', helperRuns, 'env', `CODEX_HOME=${dir}`, 'uv', 'run', '--no-project', 'python', resolve(import.meta.dir, '../../../skills/local/lat/herdr-panel/lat_panel.py')])
 	});
+	const runs = () => readFileSync(helperRuns, 'utf8').length;
+	// Each page is a new `uv run python` process, a few hundred milliseconds when the host is busy.
 	async function complete(): Promise<MyMessagesUpdate> {
-		for (let attempt = 0; attempt < 100; attempt++) {
+		const deadline = Date.now() + 20_000;
+		while (Date.now() < deadline) {
 			const update = await readMyMessages(config, 'codex', sessionId);
 			if (!update.ok || update.complete) return update;
 			await Bun.sleep(10);
@@ -55,7 +62,14 @@ for (const restarted of [false, true]) test(`my messages discard an unchanged-lo
 		const old = await complete();
 		expect(old.ok && old.messages.at(-1)?.line).toBe('original 0');
 		const cacheDir = join(dir, 'state/my-messages');
-		for (let tries = 0; tries < 100 && (!existsSync(cacheDir) || !readdirSync(cacheDir).some((name) => name.endsWith('.json'))); tries++) await Bun.sleep(10);
+		const deadline = Date.now() + 20_000;
+		while (Date.now() < deadline && (!existsSync(cacheDir) || !readdirSync(cacheDir).some((name) => name.endsWith('.json')))) await Bun.sleep(10);
+		// The file can show before the read that wrote it has ended, and until it ends a read joins it
+		// and gets its old answer. Ended once a read of the unchanged record runs the helper itself.
+		for (let before = runs(); runs() === before; await Bun.sleep(10)) {
+			if (Date.now() > deadline) throw new Error('the first read never ended');
+			await complete();
+		}
 		const revised = texts.map((text, i) => i < 30 ? `edited ${i}` : text);
 		segment(rewritten, revised);
 		let update: MyMessagesUpdate;
@@ -86,7 +100,9 @@ test('a blocked old pagination job identifies its snapshot, then restarts cohere
 	try {
 		const first = await readMyMessages(config, 'codex', sessionId);
 		expect(first.ok && first.revision).toBe(sessionId);
-		for (let tries = 0; tries < 100 && !existsSync(join(dir, 'claimed')); tries++) await Bun.sleep(10);
+		// Each page is a new `uv run python` process, a few hundred milliseconds when the host is busy.
+		const deadline = Date.now() + 20_000;
+		while (Date.now() < deadline && !existsSync(join(dir, 'claimed'))) await Bun.sleep(10);
 		expect(existsSync(join(dir, 'claimed'))).toBe(true);
 		segment(rewritten, Array.from({ length: 80 }, (_, i) => `edited ${i}`));
 		const joined = await readMyMessages(config, 'codex', sessionId);
@@ -94,14 +110,14 @@ test('a blocked old pagination job identifies its snapshot, then restarts cohere
 		expect(joined.ok && joined.revision).toBe(sessionId);
 		expect(joined.ok && joined.complete).toBe(false);
 		writeFileSync(join(dir, 'release'), '');
-		for (let tries = 0; tries < 100; tries++) {
+		for (;;) {
 			const latest = await readMyMessages(config, 'codex', sessionId);
 			if (latest.ok && latest.complete) {
 				expect(latest.revision).toBe('01a13a74-0000-7000-8000-00000000c0de');
 				expect(latest.messages.every((item) => item.line.startsWith('edited '))).toBe(true);
 				break;
 			}
-			if (tries === 99) throw new Error('rewritten pagination never completed');
+			if (Date.now() > deadline) throw new Error('rewritten pagination never completed');
 			await Bun.sleep(10);
 		}
 	} finally {

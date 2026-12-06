@@ -20,8 +20,15 @@ let cookie: string;
 let work: string;
 let dir: string;
 
+/** No test here waits for the board's launch wait or hcom's time to run out: each launch is listed
+ *  and each hcom failure exits at once. Both only end a launch the fake hcom answers slowly, which a
+ *  busy host does (#808: a launch past 3 s came back with no name, a checker unlisted at 3 s was an
+ *  error), so they are far above what a launch takes here; `WAIT_MS` waits past them. */
+const BOARD_WAIT_SECONDS = '15';
+const WAIT_MS = 20_000;
+
 beforeAll(async () => {
-	fixture = await startFixture({ env: { TZ: 'UTC', LAT_BOARD_AUTOMATION_TICK_SECONDS: '0.1', LAT_BOARD_AUTOMATION_AGENT_POLL_SECONDS: '0.1', LAT_BOARD_LAUNCH_WAIT_SECONDS: '3', LAT_BOARD_HCOM_TIMEOUT_SECONDS: '3' } });
+	fixture = await startFixture({ env: { TZ: 'UTC', LAT_BOARD_AUTOMATION_TICK_SECONDS: '0.1', LAT_BOARD_AUTOMATION_AGENT_POLL_SECONDS: '0.1', LAT_BOARD_LAUNCH_WAIT_SECONDS: BOARD_WAIT_SECONDS, LAT_BOARD_HCOM_TIMEOUT_SECONDS: BOARD_WAIT_SECONDS } });
 	dir = fixture.dir;
 	fixture.setClock(START);
 	work = join(dir, 'work');
@@ -115,7 +122,7 @@ async function eventually<T>(read: () => Promise<T | undefined | false>, timeout
 }
 /** The run once `test` holds for it. */
 const runWhen = (id: string, runId: string, test: (run: AutomationRun) => boolean, what: string) =>
-	eventually(async () => (await runsOf(id)).find((run) => run.id === runId && test(run)), 8_000, what).catch(async (error) => {
+	eventually(async () => (await runsOf(id)).find((run) => run.id === runId && test(run)), WAIT_MS, what).catch(async (error) => {
 		throw new Error(`${error.message}: ${JSON.stringify((await runsOf(id)).find((run) => run.id === runId))}`);
 	});
 const checkerListed = (id: string, runId: string, name: string) => runWhen(id, runId, (run) => run.review?.sessionId === `s-${name}`, `the checker ${name} to be listed`);
@@ -195,7 +202,7 @@ test('a run that succeeded opens a read-only checker of the other client; a FAIL
 	expect((await viewOf(task.id)).state).toBe('running');
 	expect((await send(`/api/automation/${task.id}/run`, 'POST')).status).toBe(409);
 	fixture.setClock(tpe(2026, 11, 18, 12, 30));
-	const skip = await eventually(async () => (await runsOf(task.id)).find((each) => each.status === 'skipped'), 5_000, 'the skipped try');
+	const skip = await eventually(async () => (await runsOf(task.id)).find((each) => each.status === 'skipped'), WAIT_MS, 'the skipped try');
 	expect([skip.trigger, skip.reason]).toEqual(['auto', '上一次還在跑']);
 	expect(hcomCalls().filter((call) => call.args[0] === 'claude')).toHaveLength(1);
 
@@ -213,7 +220,7 @@ test('a run that succeeded opens a read-only checker of the other client; a FAIL
 	expect(listed('chk-a')).toBe(false);
 
 	// Sent back to the task's own agent, in its own conversation and workspace, with the failed item and why.
-	const resume = await eventually(async () => resumes()[0], 8_000, 'the resume');
+	const resume = await eventually(async () => resumes()[0], WAIT_MS, 'the resume');
 	expect(resume.args.slice(0, 2)).toEqual(['r', 's-auto-a']);
 	expect(resume.workspace).toBe('wA');
 	const message = resume.args[resume.args.indexOf('--hcom-prompt') + 1];
@@ -329,7 +336,7 @@ test('a dispute the second check accepts settles the period with no card; a roun
 	const first = await doneThenChecking(task, 'auto-d', 'chk-d');
 	resumesAs(first, 'auto-d');
 	replyAndWait('chk-d', '1. PASS: a\n2. FAIL: 找不到發票\n3. PASS: c\nFAIL');
-	await eventually(async () => resumes()[0], 8_000, 'the resume');
+	await eventually(async () => resumes()[0], WAIT_MS, 'the resume');
 	await runWhen(task.id, first.id, (run) => run.fix?.agentName !== undefined, 'the round to be watched');
 	replyAndWait('auto-d', '2. 反駁：這個月沒有成交，不用開發票，見 out/sales.csv 是空的\nDONE');
 	await runWhen(task.id, first.id, (run) => run.review?.sessionId === 's-chk-d2', 'the second checker');

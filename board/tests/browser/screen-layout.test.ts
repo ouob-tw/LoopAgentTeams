@@ -177,12 +177,24 @@ test('phone: a narrower update during a held sideways swipe lets the swipe go on
 	const at = () => tab.eval<{ left: number; width: number; client: number }>(`({ left: ${SCROLLER}.scrollLeft, width: ${SCROLLER}.scrollWidth, client: ${SCROLLER}.clientWidth })`);
 	const box = await tab.eval<{ x: number; y: number }>(`(() => { const r = ${SCROLLER}.getBoundingClientRect(); return { x: r.right - 40, y: r.top + r.height / 2 }; })()`);
 	const touch = (type: string, x: number) => tab.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y: box.y }] });
+	// A touch move scrolls on Chrome's compositor a frame or more after it is sent, later on a busy host
+	// (#808: read at 215 while the last move still took it to 250): read once it has stopped moving.
+	const settled = async () => {
+		let last = await at();
+		for (let tries = 0; tries < 50; tries++) {
+			await tab.eval(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 50))))`);
+			const now = await at();
+			if (now.left === last.left) return now;
+			last = now;
+		}
+		throw new Error(`the box never stopped sliding: ${JSON.stringify(last)}`);
+	};
 	await touch('touchStart', box.x);
 	for (let step = 1; step <= 5; step++) {
 		await touch('touchMove', box.x - step * 25);
 		await sleep(30);
 	}
-	const mid = await at();
+	const mid = await settled();
 	expect(mid.left).toBeGreaterThan(0);
 	// The long line goes while the finger is still down.
 	setHerdr(lines(100, '3. No, changed').replace(LONG, 'short now'));
@@ -191,14 +203,17 @@ test('phone: a narrower update during a held sideways swipe lets the swipe go on
 		await touch('touchMove', box.x - 125 - step * 35);
 		await sleep(30);
 	}
-	const after = await at();
+	const after = await settled();
 	expect(after.left).toBeGreaterThan(mid.left + 50);
 	await touch('touchEnd', 0);
+	// Where the finger left it, any glide after the lift included.
+	const released = await settled();
+	expect(released.left).toBeGreaterThanOrEqual(after.left);
 	// Once the finger is up the next update keeps only where it was slid to.
 	setHerdr(lines(100, '3. No, again').replace(LONG, 'short now'));
 	await tab.until(`document.querySelector('.screen-panel pre').innerText.includes('again')`, 'the next update');
 	const done = await at();
-	expect(done.left).toBe(after.left);
+	expect(done.left).toBe(released.left);
 	expect(done.width).toBeLessThanOrEqual(done.left + done.client + 1);
 });
 

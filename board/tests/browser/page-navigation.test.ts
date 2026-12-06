@@ -143,9 +143,11 @@ test.skipIf(!CHROME)("going back to the board from another page loads it again, 
 	await tab.navigate('about:blank');
 	await tab.eval('history.back()');
 	// Loaded again, not brought back as it was left: no mark of the old document, and the
-	// browser says it was a reload.
+	// browser says it loaded it. A page Chrome kept for the back button is reloaded by the board
+	// ('reload'); one it did not keep is loaded afresh ('back_forward'). Chrome keeps it as it sees
+	// fit (on a busy host too), so either is right (#808).
 	await tab.until(
-		`location.pathname === '/' && window.leftBehind === undefined && performance.getEntriesByType('navigation')[0]?.type === 'reload' && !!document.querySelector('.detail button.translate')`,
+		`location.pathname === '/' && window.leftBehind === undefined && ['reload', 'back_forward'].includes(performance.getEntriesByType('navigation')[0]?.type) && !!document.querySelector('.detail button.translate')`,
 		'the board to load again'
 	);
 	await tab.until(`document.querySelector('.dock textarea')?.value === 'a draft to keep'`, 'the draft');

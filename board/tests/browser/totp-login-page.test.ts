@@ -26,8 +26,10 @@ async function open(fixture: Fixture, size: { width: number; height: number }, s
 	tab.screen = `document.querySelector('main')?.innerText`;
 	await tab.send('Emulation.setDeviceMetricsOverride', { ...size, deviceScaleFactor: 1, mobile: size.width < 761 });
 	await tab.navigate(`${fixture.url}/login`);
-	// SvelteKit writes its history entry once it has taken over the page: only then does a click run the page's code.
-	await tab.until(`document.querySelector('main h1') !== null && JSON.stringify(history.state ?? {}).includes('sveltekit:')`, 'the login page to start');
+	// Only a hydrated page runs its own code on a click; before that a click submits the form natively,
+	// which loads the login page again and sends nothing (#808). SvelteKit writes its history entry
+	// before it hydrates, so that is not the sign: the layout marks the body once it has mounted.
+	await tab.boardStarted({ started: `document.querySelector('main h1') !== null && document.body.dataset.hydrated !== undefined`, what: 'the login page to start' });
 }
 
 async function typeInto(selector: string, text: string) {
