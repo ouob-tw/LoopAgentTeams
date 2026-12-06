@@ -1929,7 +1929,7 @@ def gap_reason(gap, config):
 
 def failed_checks(seen, needs, indexes):
     """The checks of needs at indexes that failed in probe result seen, each with the last
-    lines it printed."""
+    lines it wrote to stderr."""
     return '; '.join(needs[i]['check'] + (f" ({' | '.join(seen['output'][i])})"
                                            if seen['output'].get(i) else '')
                      for i in indexes)
@@ -2463,7 +2463,7 @@ class RemoteHost:
     def probe(self, checks, tools):
         """What this host looks like now: {'pressure': {io, cpu}, 'missing': [tools],
         'failed': [checks], 'failed_at': [their indexes in checks], 'output': {index: the
-        last lines a failed check printed}, 'uid': the login account's uid or None}, or a
+        last lines a failed check wrote to stderr}, 'uid': the login account's uid or None}, or a
         string saying why it could not be read."""
         lines = ['P="${SUITE_GATE_PROC_ROOT:-/proc}"',
                  'for n in io cpu; do v=$(sed -n "s/^some .*avg10=\\([0-9.]*\\).*/\\1/p" '
@@ -2474,9 +2474,11 @@ class RemoteHost:
         # The account first: a uid 0 host is not used, so its project checks never run.
         lines.append('U=$(id -u 2>/dev/null); echo "uid $U"')
         for i, check in enumerate(checks):
-            lines.append(f'if [ "$U" = 0 ]; then :; elif o=$( ( {check}\n) </dev/null 2>&1 ); '
-                         f'then :; else echo "failed {i}"; printf "%s\\n" "$o" | '
-                         f'grep -v "^[[:space:]]*$" | tail -n 2 | sed "s/^/output {i} /"; fi')
+            # Only its stderr is kept (where a missing tool is reported): a check's stdout
+            # may show what it compared (a config, a token) and goes nowhere.
+            lines.append(f'if [ "$U" = 0 ]; then :; elif o=$( ( {check}\n) </dev/null 2>&1 '
+                         f'>/dev/null ); then :; else echo "failed {i}"; printf "%s\\n" "$o" '
+                         f'| awk NF | tail -n 2 | sed "s/^/output {i} /"; fi')
         lines.append('echo probe-done')
         code, out, err = self.script('\n'.join(lines) + '\n', timeout=self.connect + 20)
         if code != 0 or 'probe-done' not in out.split('\n'):
@@ -2850,6 +2852,8 @@ class Gate:
         self.uv_versions = {}  # {uv project dir: Python major.minor} of the copy to send
         self.python_seen = {}  # resolve_python() results by what they were read from
         self.remote_gap = None  # what the host tried last lacks, when that is a gap
+        if config.get('hosts'):  # it may go to another host: its needs are read (warnings)
+            remote_needs(load_registry(cwd), '.')
         self.me = {'id': uuid.uuid4().hex, 'pid': os.getpid(),
                    'start': proc_stat(os.getpid())[2], 'sid': None, 'cgroup': None,
                    'agent': agent_name(), 'command': self.command, 'cwd': str(cwd),
@@ -3155,14 +3159,15 @@ class Gate:
             return why
         failed = [needs[i] for i in seen['failed_at']]
         lacking = [i for i in seen['failed_at'] if not needs[i]['install']]
-        # A tool the gate needs there may be what a failing need's install puts there: it is
-        # looked for again after the installs; without any install it rules the host out.
-        if seen['missing'] and (lacking or not failed):
-            return 'missing ' + ', '.join(seen['missing'])
         if lacking:
             missing = 'the project check failed: ' + failed_checks(seen, needs, lacking)
             return gap_reason(record_gap(host, root, rel, missing, fingerprint, self.config),
                               self.config)
+        # A tool the preparation needs there (bun, uv) may be what a failing need's install
+        # puts there: it is looked for again after the installs. Without any install, or
+        # when sending the files itself needs it (REMOTE_TOOLS), it rules the host out.
+        if seen['missing'] and (not failed or any(t in REMOTE_TOOLS for t in seen['missing'])):
+            return 'missing ' + ', '.join(seen['missing'])
 
         def claim(state):
             why = busy(state)

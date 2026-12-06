@@ -7,6 +7,7 @@ hosts are directories under remotes/ reached through the fake `ssh` (see install
 no test reaches a real host or the real config."""
 import json
 import os
+import shutil
 import sys
 import time
 import unittest
@@ -159,6 +160,29 @@ class InstallTests(NeedsCase):
         self.assertEqual(self.records()[-1]['host'], 's3')
         self.assertIn('[s3 prepare] bun-ran', result.stderr)
 
+    def test_a_tool_sending_needs_is_never_waited_for(self):
+        self.add_host('s3')
+        self.needs({'.': [{'check': 'false', 'install': 'true'}]})
+        self.host_tool('s3', 'setsid', 'exit 1')
+        (self.remotes / 's3/bin/setsid').unlink()
+        self.brake_here()
+        self.env['PATH'] = f"{self.tmp / 'bin'}:/usr/bin:/bin"
+        # Only the basics, without setsid: copy them into a bin of their own.
+        basics = self.tmp / 'basics'
+        basics.mkdir()
+        for tool in ('sh', 'git', 'rsync', 'tail', 'xargs', 'ps', 'awk', 'sed', 'cat', 'id',
+                     'mkdir', 'date', 'printf', 'rm', 'env', 'python3'):
+            found = shutil.which(tool, path='/usr/bin:/bin')
+            if found:
+                (basics / tool).symlink_to(found)
+        self.env['PATH'] = f"{self.tmp / 'bin'}:{basics}"
+        proc = self.start('run', '--', self.suite())
+        self.wait_until(lambda: self.reason() == 'missing setsid', message='missing setsid')
+        self.env['PATH'] = os.environ['PATH']
+        self.unbrake_here()
+        self.assertEqual(self.finish(proc)[0], 0)
+        self.assertEqual(self.gaps(), [])
+
     def test_an_install_that_breaks_a_passing_check_is_a_gap_not_a_test_run(self):
         self.add_host('s3')
         home = self.remotes / 's3/home'
@@ -177,7 +201,8 @@ class InstallTests(NeedsCase):
 
     def test_what_a_failing_check_prints_is_kept_in_its_gap(self):
         self.add_host('s3')
-        self.host_tool('s3', 'check-tools', 'echo checking; echo "missing libvips" >&2; exit 1')
+        self.host_tool('s3', 'check-tools', 'echo "TOKEN=old-secret"; echo checking >&2; '
+                                           'echo "missing libvips" >&2; exit 1')
         self.needs({'.': ['check-tools']})
         self.brake_here()
         proc = self.start('run', '--', self.suite())
@@ -185,8 +210,10 @@ class InstallTests(NeedsCase):
         self.unbrake_here()
         self.assertEqual(self.finish(proc)[0], 0)
         [gap] = self.gaps()
+        # Its stderr only: what it printed to stdout goes nowhere.
         self.assertEqual(gap['missing'],
                          'the project check failed: check-tools (checking | missing libvips)')
+        self.assertNotIn('old-secret', (self.state / 'state.json').read_text())
 
     def test_an_install_using_sudo_or_su_is_dropped_and_its_check_kept(self):
         for install in ('sudo apt-get install -y mytool', 'echo x | su -c "make install"'):
@@ -211,6 +238,29 @@ class InstallTests(NeedsCase):
                                            'admin rights'), 2, err)
                 self.assertFalse(marker.exists(), 'the install never ran')
                 self.assertNotIn('install]', err)
+
+    def test_a_sudo_install_is_warned_about_by_a_run_that_stays_here(self):
+        self.add_host('s3')
+        self.needs({'.': [{'check': TOOL_CHECK, 'install': 'sudo make install'}]})
+        self.fake_host(io=0.0)
+        self.set_config(min_slots=0, max_slots=2, remote_connect_seconds=1, hosts=['s3'])
+        result = self.gate('run', '--', self.suite())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(self.records()[-1]['host'])
+        self.assertIn('uses sudo or su; the gate never installs with admin rights', result.stderr)
+
+    def test_a_failing_check_without_an_install_is_a_gap_even_when_a_tool_is_missing(self):
+        self.add_host('s3')
+        (self.repo / 'bun.lock').write_text('{}\n')
+        self.needs(checks={'.': ['command -v bun']})
+        self.brake_here()
+        self.env['PATH'] = f"{self.tmp / 'bin'}:/usr/bin:/bin"
+        proc = self.start('run', '--', self.suite())
+        self.wait_until(lambda: self.gaps(), message='a gap')
+        self.unbrake_here()
+        self.assertEqual(self.finish(proc)[0], 0)
+        [gap] = self.gaps()
+        self.assertEqual(gap['missing'], 'the project check failed: command -v bun')
 
     def test_an_old_check_without_an_install_keeps_working_and_is_a_gap(self):
         self.add_host('s3')
