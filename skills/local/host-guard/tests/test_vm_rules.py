@@ -499,7 +499,7 @@ class AdbTests(VmCase):
                 ('adb -s emulator-5600 shell input tap 1 2', 'pixel'),
                 ('adb -s emulator-5602 devices', 'tablet'),
                 ('adb -s emulator-5554 emu kill', '<name>'),
-                (f'adb -s emulator-5600 -P 5037 shell', 'pixel'),
+                ('adb -s emulator-5600 -P 5037 shell', 'pixel'),
                 ('adb -e shell', '<name>'),
                 ('adb -e devices', '<name>'),
                 ('adb -P 5700 devices', 'pixel'),

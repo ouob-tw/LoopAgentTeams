@@ -889,11 +889,26 @@ VM_EMULATOR_MESSAGE = ('Blocked: this starts the Android emulator {avd} directly
                        'allowed. ' + VM_USAGE)
 VM_OLD_MOVED = 'The same data is under {root}{rest} after the move. ' + VM_USAGE
 VM_OLD_FALLBACK = 'Each machine has its folder {root}/<machine>/. ' + VM_USAGE
+# Direct adb (#828). Global options that take a value, attached (-P5037) or as the next word.
+ADB_VALUE_OPTIONS = {'-s', '-t', '-H', '-P', '-L', '-p'}
+ADB_LONG_VALUE_OPTIONS = {'--one-device'}
+# Usages that never reach an adb server.
+ADB_NO_SERVER = {'version', '--version', 'help', '--help'}
+# Commands that stop, start or reset the server itself.
+ADB_SERVER_COMMANDS = {'kill-server', 'start-server', 'reconnect', 'nodaemon', 'fork-server'}
+# Variables that change which server adb uses or how a new server starts; the phone path
+# allows none of them in the command text. ADB_SERVER_SOCKET and ANDROID_ADB_SERVER_ADDRESS
+# are the variable forms of -L and -H.
+ADB_SETTING_VARS = ('ANDROID_ADB_SERVER_PORT', 'ADB_USB', 'ADB_MDNS', 'ADB_EMU',
+                    'ADB_LOCAL_TRANSPORT_MAX_PORT', 'VM_ADB_LEASE', 'ADB_SERVER_SOCKET',
+                    'ANDROID_ADB_SERVER_ADDRESS')
+ASSIGNING_BUILTINS = {'export', 'declare', 'typeset', 'readonly', 'local'}
+DEFAULT_ADB_PORT = 5037
 VM_ADB_USAGE = ('Operate an emulator you borrowed with `vm adb android --avd {avd} -- <adb args>`: '
                 'it adds the lease\'s own server port (-P), the emulator serial (-s) and the '
                 'isolated environment for you, and only the borrower may use it; `vm status '
-                'android` shows your AVD. Do not export ANDROID_ADB_SERVER_PORT, ADB_USB, ADB_MDNS, '
-                'ADB_EMU or VM_ADB_LEASE yourself. ')
+                'android` shows your AVD. Do not export ' + ', '.join(ADB_SETTING_VARS) + ' '
+                'yourself: vm never puts them in your shell. ')
 ADB_LEASE_MESSAGE = ('Blocked: this adb command reaches {what}, an emulator or a vm lease\'s own adb '
                      'server. Direct adb there goes around the lease\'s isolated server and can hit '
                      'another agent\'s emulator. ' + VM_ADB_USAGE + VM_USAGE)
@@ -914,7 +929,8 @@ ADB_SERIAL_MESSAGE = ('Blocked: adb without `-s <serial>` against the host\'s de
 
 class VmRegistry:
     """The vm data root, the machine list and the leases as this hook sees them. Missing or
-    unreadable files read as empty, so only VM writes and creates are blocked then."""
+    unreadable files read as empty, so then only VM writes and creates, direct emulator starts,
+    the old folder and the adb rules that need no lease are blocked."""
 
     def __init__(self):
         root = os.environ.get('VM_HOME') or str(Path.home() / 'vm')
@@ -923,7 +939,6 @@ class VmRegistry:
         self.machines = self._read('machines.index.json', 'machines') \
             if os.path.exists(os.path.join(self.root, 'machines.index.json')) \
             else self._read('machines.json', 'machines')
-        self.settings = {}  # variables the checked command text sets (vm_problem)
         self.leases = self._read('leases.json', 'leases')
         # adb names of Android leases (#827): the lease's own server port and emulator serial
         self.adb_ports = {lease['adb_port']: lease.get('avd') for lease in self.leases.values()
@@ -1357,21 +1372,6 @@ def emulator_start(rest):
     return None
 
 
-# Direct adb (#828). Global options that take a value, attached (-P5037) or as the next word.
-ADB_VALUE_OPTIONS = {'-s', '-t', '-H', '-P', '-L', '-p'}
-ADB_LONG_VALUE_OPTIONS = {'--one-device'}
-# Usages that never reach an adb server.
-ADB_NO_SERVER = {'version', '--version', 'help', '--help'}
-# Commands that stop, start or reset the server itself.
-ADB_SERVER_COMMANDS = {'kill-server', 'start-server', 'reconnect', 'nodaemon', 'fork-server'}
-# Variables that change which server adb uses or how a new server starts; the phone path
-# allows none of them in the command text. ADB_SERVER_SOCKET and ANDROID_ADB_SERVER_ADDRESS
-# are the variable forms of -L and -H.
-ADB_SETTING_VARS = ('ANDROID_ADB_SERVER_PORT', 'ADB_USB', 'ADB_MDNS', 'ADB_EMU',
-                    'ADB_LOCAL_TRANSPORT_MAX_PORT', 'VM_ADB_LEASE', 'ADB_SERVER_SOCKET',
-                    'ANDROID_ADB_SERVER_ADDRESS')
-ASSIGNING_BUILTINS = {'export', 'declare', 'typeset', 'readonly', 'local'}
-DEFAULT_ADB_PORT = 5037
 
 
 def adb_options(args):
@@ -1400,14 +1400,14 @@ def adb_options(args):
     return found, None
 
 
-def text_port(text):
+def port_in_text(text):
     """The port of -P 5700 or the last :5700 of an -L socket such as tcp:localhost:5700;
     None when the text gives no number (a variable, a unix socket)."""
     tail = (text or '').rsplit(':', 1)[-1]
     return int(tail) if tail.isdigit() else None
 
 
-def assignments(words):
+def statement_assignments(words):
     """{name: value} the words of a statement set: prefix assignments (`X=1 adb`, `env X=1
     adb`), a statement of assignments, and export/declare/typeset/readonly/local arguments
     (value None for `export X`, which exports a value the text does not show)."""
@@ -1437,12 +1437,13 @@ def adb_problem(rest, settings, place):
         return None
     # 2. an emulator or a lease's own server: only through vm adb
     serials = options.get('-s', []) or [settings.get('ANDROID_SERIAL') or '']
-    ports = [('-P', v, text_port(v)) for v in options.get('-P', [])]
-    ports += [('-L', v, text_port(v)) for v in options.get('-L', [])]
-    ports += [(name, settings[name], text_port(settings[name]))
+    ports = [('-P', v, port_in_text(v)) for v in options.get('-P', [])]
+    ports += [('-L', v, port_in_text(v)) for v in options.get('-L', [])]
+    ports += [(name, settings[name], port_in_text(settings[name]))
               for name in ('ANDROID_ADB_SERVER_PORT', 'ADB_SERVER_SOCKET') if settings.get(name)]
     emulator = next((s for s in serials if s.startswith('emulator-')), None)
-    leased = next((p for p in ports if p[2] in place.adb_ports), None)
+    leased = next(((name, value, port) for name, value, port in ports
+                   if port in place.adb_ports), None)
     if emulator or '-e' in options or leased:
         if emulator:
             what = f'`-s {emulator}`' if options.get('-s') else f'`ANDROID_SERIAL={emulator}`'
@@ -1459,7 +1460,7 @@ def adb_problem(rest, settings, place):
         return ADB_SERVER_MESSAGE, {'verb': verb}
     # 4./5. only against the default server with its default settings
     changes = [f'`{flag}`' for flag in ('-H', '-L', '-a') if flag in options]
-    changes += [f'`-P {v}`' for v in options.get('-P', []) if text_port(v) != DEFAULT_ADB_PORT]
+    changes += [f'`-P {v}`' for v in options.get('-P', []) if port_in_text(v) != DEFAULT_ADB_PORT]
     changes += [f'`{name}`' for name in ADB_SETTING_VARS if name in settings]
     if changes:
         return ADB_SETTINGS_MESSAGE, {'what': ', '.join(changes), 'avd': '<name>'}
@@ -1469,8 +1470,9 @@ def adb_problem(rest, settings, place):
     return ADB_SERIAL_MESSAGE, {'avd': '<name>'}
 
 
-def vm_statement_problem(words, folder, command, place):
-    """(message, fields) for one simple command that goes around vm borrowing, or None."""
+def vm_statement_problem(words, folder, command, place, settings):
+    """(message, fields) for one simple command that goes around vm borrowing, or None.
+    settings are the variables the whole command text sets (see adb_problem)."""
     plain, targets = split_redirections(words)
     rest = after_prefixes(plain)
     name = os.path.basename(rest[0]) if rest else ''
@@ -1480,7 +1482,7 @@ def vm_statement_problem(words, folder, command, place):
     avd = emulator_start(rest)
     if avd:
         return VM_EMULATOR_MESSAGE, {'avd': avd}
-    found = adb_problem(rest, place.settings, place)
+    found = adb_problem(rest, settings, place)
     if found:
         return found
     if name == 'vmctl':
@@ -1533,13 +1535,13 @@ def vm_problem(command, cwd):
     place = VmRegistry()
     statements = list(vm_statements(command, cwd))
     # what the whole text sets, since an export or an env prefix may sit in another statement
-    place.settings = {}
+    settings = {}
     for words, _ in statements:
-        for name, value in assignments(words).items():
-            if value is not None or name not in place.settings:
-                place.settings[name] = value
+        for name, value in statement_assignments(words).items():
+            if value is not None or name not in settings:
+                settings[name] = value
     for words, folder in statements:
-        found = vm_statement_problem(words, folder, command, place)
+        found = vm_statement_problem(words, folder, command, place, settings)
         if found:
             message, fields = found
             return message.format(vm=VM_COMMAND, root=place.root, **fields)
