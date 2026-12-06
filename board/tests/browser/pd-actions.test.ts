@@ -39,6 +39,8 @@ const add = {
 };
 const edit = { ...base, id: 3, action: 'edit', item: 'GitHub token', item_id: 'u1', type: 'login', fields: ['username', 'password'], values: { username: 'bob' }, secrets: [{ field: 'password', source: 'generate', length: 32 }] };
 const card = (id: number) => `document.querySelector('.pd [data-pd-request="${id}"]')`;
+// The server-drawn page has the cards already, every one folded: a card's details open as it
+// hydrates, so each test waits for the page to start before it reads them (#808).
 const SETTLED = `!!document.querySelector('.inbox .pd')?.checkVisibility() && document.querySelector('.inbox .pd').getAnimations().length === 0`;
 
 async function shot(tab: Tab, name: string) {
@@ -70,6 +72,7 @@ for (const [label, width, height, mobile] of [['phone', 390, 900, true], ['deskt
 		await tab.send('Network.setCookie', { name, value, url: fixture.url });
 		await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
 		await tab.navigate(`${fixture.url}/`);
+		await tab.started();
 		await tab.until(`document.querySelectorAll('.inbox .pd .card').length === 3 && ${SETTLED}`, 'three cards');
 
 		const chip = (id: number) => tab.eval<string>(`${card(id)}.querySelector('.action').innerText`);
@@ -110,6 +113,7 @@ for (const [label, width, height, mobile] of [['phone', 390, 900, true], ['deskt
 		await tab.send('Network.setCookie', { name, value, url: fixture.url });
 		await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
 		await tab.navigate(`${fixture.url}/`);
+		await tab.started();
 		await tab.until(`document.querySelectorAll('.inbox .pd .card').length === ${types.length} && ${SETTLED}`, 'the edit cards');
 		for (const [i, [, shown]] of types.entries()) {
 			expect(await tab.eval<string[]>(`[...${card(20 + i)}.querySelectorAll('dt')].map((dt) => dt.innerText + '=' + dt.nextElementSibling.innerText)`)).toContain(`類型=${shown}`);
@@ -133,6 +137,7 @@ for (const [label, width, height, mobile] of [['phone', 390, 900, true], ['deskt
 		await tab.send('Network.setCookie', { name, value, url: fixture.url });
 		await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
 		await tab.navigate(`${fixture.url}/`);
+		await tab.started();
 		await tab.until(`document.querySelectorAll('.inbox .pd .card').length === 4 && ${SETTLED}`, 'four cards');
 
 		const chip = (id: number) => tab.eval<string>(`${card(id)}.querySelector('.action').innerText`);
@@ -163,6 +168,7 @@ test.skipIf(!CHROME)('a new add request’s notification names the action; 拒�
 	const [name, value] = cookie.split('=');
 	await tab.send('Network.setCookie', { name, value, url: fixture.url });
 	await tab.navigate(`${fixture.url}/`);
+	await tab.started();
 	await tab.boardStarted();
 	await tab.until(`!!${card(1)}`, 'the read card');
 	await Bun.sleep(1500); // Two readings pass: the page has its first one before the next request comes.
@@ -190,6 +196,7 @@ for (const [label, width, height, mobile] of [['phone', 390, 900, true], ['deskt
 		await tab.send('Network.setCookie', { name, value, url: fixture.url });
 		await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
 		await tab.navigate(`${fixture.url}/`);
+		await tab.started();
 		await tab.until(`document.querySelectorAll('.inbox .pd .card').length === 2 && ${SETTLED}`, 'two cards');
 		const isOpen = (id: number) => tab.eval<boolean>(`${card(id)}.querySelector('details').open`);
 		expect([await isOpen(1), await isOpen(2)]).toEqual([false, true]);

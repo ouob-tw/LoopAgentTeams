@@ -75,6 +75,9 @@ for (const size of [
 
 		// A failure that stays: a pd step the conversation does not have.
 		await open();
+		// 查看對話 shows only once the caller is known among the controllers, which come from another
+		// read than pd's list: the request's row can be there before it (#808).
+		await tab.until(`document.querySelector('[data-pd-request="4"] button.look') !== null`, 'the 查看對話 of #4');
 		await tab.eval(`document.querySelector('[data-pd-request="4"] button.look').click()`);
 		await tab.until(`${TOASTS}.some((toast) => toast.kind === 'failed')`, 'the failure');
 		await deny(1);

@@ -197,10 +197,13 @@ test.skipIf(!CHROME)('sent and waiting to be recorded: a reload still shows the 
 	await browser!.tab.until(`!${cardOf(key)}?.querySelector('form.answer')`);
 	await sleep(2500);
 	expectKept(await frames());
+	// Page.reload returns before the old page goes, which still shows the card without its form.
+	await evaluate('window.__beforeReload = true');
 	await send('Page.reload');
-	await browser!.tab.until(`!!${cardOf(key)} && !${cardOf(key)}.querySelector('form.answer')`);
-	// Past placing the card at its asking message, which builds it again.
-	await sleep(1500);
+	// Past placing the card at its asking message, which builds it again: a reload and a start take
+	// longer on a busy host than any fixed wait.
+	// Placed only: whether it shows the answer or a form is what the frames after it are checked for.
+	await browser!.tab.until(`!window.__beforeReload && !document.querySelector('[data-covered]') && !!document.querySelector('.asked [data-content="${key}"]')`, 'the reloaded page with the card placed at its asking message');
 	await watch(key);
 	await sleep(1500);
 	const seen = await frames();
