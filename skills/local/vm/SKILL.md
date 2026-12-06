@@ -61,9 +61,14 @@ uv run --no-project python <skill>/scripts/vm.py
 2. 照官方說明（Windows：https://github.com/dockur/windows ，macOS：https://github.com/sickcodes/Docker-OSX ）以 **`docker create`** 建立容器，不開機：
    - 容器名稱用登記的名稱；
    - 掛載只用 `~/vm/<機器>/` 底下的路徑；
-   - 連線埠只綁本機並用登記的埠，例如 `-p 127.0.0.1:8100:8006`。
+   - 連線埠只綁本機並用登記的埠，例如 `-p 127.0.0.1:8100:8006`；
+   - 記憶體上限（`--memory`）要和登記的 `--memory-gb` 一致；
+   - 核心用 `--cpuset-cpus` 固定，選**不和其他已登記機器重疊**的核心（先 `docker inspect` 看各機器的 `CpusetCpus`，也避開其他固定用途的容器）。
+   把這次 `docker create` 的完整指令存成 `~/vm/<機器>/create.sh`（容器壞了或要重建時照它重建）。密碼不寫進去：用環境變數指向 `~/vm/ssh/` 既有的密碼檔，或用 `$(cat ~/vm/ssh/<檔名>)` 讀入。
 3. `vm start <機器>` 開機（記憶體檢查同借用），開始安裝。
 4. 安裝期間照一般借用規則：要更久就 `vm extend`，到期會關機，需要時再 `vm start`。完成後 `vm return` 或繼續用。
+
+`vm status <機器>`、`vm borrow`、`vm start` 會比對登記的 `memory_gb` 與容器的記憶體上限，也檢查和其他清單機器有沒有共用核心；不一致只印「警告」（寫明兩邊數字與修正方式），不擋開機。看到警告就照訊息修正。
 
 不要用 `docker run` 建立掛 `/dev/kvm` 的容器：它會直接開機、跳過記憶體檢查，host-guard 會擋下。
 
