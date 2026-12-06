@@ -1642,12 +1642,16 @@ class Android:
             if not mine:  # it ended late, after what was sent last (or by itself)
                 self.last_route = sent or 'not-running'
                 return None
+            delivered = False
             for proc in mine:
                 result = self._run('VM_KILL', 'kill', [signal_name, str(proc['pid'])])
                 if result.returncode:
                     notes.append(f'kill {signal_name} {proc["pid"]} 失敗：'
                                  f'{(result.stderr or result.stdout).strip()}')
-            sent = 'sigterm' if signal_name == '-TERM' else 'sigkill'
+                else:
+                    delivered = True
+            if delivered:
+                sent = 'sigterm' if signal_name == '-TERM' else 'sigkill'
             if self._gone(pinned, seconds):
                 self.last_route = sent
                 return None
@@ -1929,7 +1933,7 @@ def stop_machine(store, unit, name, lease, hcom, reason, release, by):
                   route=getattr(unit, 'route', None))
         return True
     store.log('stop-failed', name, lease['borrower'] if lease else None,
-              f'{reason}: {error}', by)
+              f'{reason}: {error}', by, route=getattr(unit, 'route', None))
     if lease and name in leases:
         current = now()
         failed = leases[name].get('stop_failed') or {'reason': reason, 'release': release}

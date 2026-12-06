@@ -107,7 +107,7 @@ vm return android --avd pixel
 - `vm borrow` 先記下借用（含借用編號與服務埠），在 5700 起的埠開這筆借用自己的 adb 服務，環境帶 `ADB_USB=0`、`ADB_MDNS=0`、`ADB_EMU=0` 與 `VM_ADB_LEASE=<借用編號>`：從啟動起就不找 USB 與網路上的手機。模擬器主控台埠從 5600 起（預設服務掃描不到），以同樣的環境開機，只向自己的服務登記。
 - 主機預設的 5037 服務保留給使用者的手機：vm 不啟動也不查詢它，模擬器也不登記到它上面。
 - 成功時印出模擬器名稱（例如 `emulator-5600`）與 `vm adb` 用法。開機要一兩分鐘，用 `vm adb android --avd <名稱> -- wait-for-device` 等它。開機輸出在 `~/vm/android/<名稱>.log`。
-- 開機完成前後，模擬器和它的 adb 服務之間的連線可能斷一下再自動接回，這時的指令會失敗一次，訊息是 `device 'emulator-…' not found`。先等開機完成：`vm adb android --avd <名稱> -- wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'`，失敗的指令過幾秒重試一次即可，不用歸還或重開。
+- 開機完成前後，模擬器和它的 adb 服務之間的連線可能斷一下再自動接回，這時的指令會失敗一次，訊息是 `device 'emulator-…' not found`。先等開機完成：`timeout 300 vm adb android --avd <名稱> -- wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'`，失敗的指令過幾秒重試一次即可，不用歸還或重開。
 
 **操作一律經 `vm adb`**：`vm adb android --avd <名稱> -- <adb 參數>` 自動帶上自己的服務埠（`-P`）、模擬器名稱（`-s`）與隔離環境，結束碼就是 adb 的結束碼；只有借用者能用。
 

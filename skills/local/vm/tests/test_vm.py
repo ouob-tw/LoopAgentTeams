@@ -1556,6 +1556,8 @@ class AndroidWatchTests(AndroidCase):
         self.watch(at(hours=3, minutes=1))
         self.assertIn('retry-stop', [e['action'] for e in self.log()])
         self.assertIn('adb 服務', self.lease()['stop_failed']['error'])
+        failed = [e for e in self.log() if e['action'] == 'stop-failed'][-1]
+        self.assertEqual(failed['route'], 'console-kill')  # the emulator went; its server did not
         self.update_android(ignore_kill=[], ignore_term=[])
         self.watch(at(hours=3, minutes=2))
         self.assertEqual(self.leases(), {})
