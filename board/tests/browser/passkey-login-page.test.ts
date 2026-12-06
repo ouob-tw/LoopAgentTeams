@@ -41,8 +41,9 @@ async function open(url: string, size: { width: number; height: number }) {
 		options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true }
 	});
 	await tab.navigate(`${url}/login`);
-	// SvelteKit writes its history entry once it has taken over the page: only then does a click run the page's code.
-	await tab.until(`document.querySelector('main h1') !== null && JSON.stringify(history.state ?? {}).includes('sveltekit:')`, 'the login page to start');
+	// Only a hydrated page runs its own code on a click; SvelteKit writes its history entry before it
+	// hydrates, so that is not the sign: the layout marks the body once it has mounted (#808).
+	await tab.boardStarted({ started: `document.querySelector('main h1') !== null && document.body.dataset.hydrated !== undefined`, what: 'the login page to start' });
 }
 
 async function typeInto(selector: string, text: string) {

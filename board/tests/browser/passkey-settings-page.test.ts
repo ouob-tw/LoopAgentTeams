@@ -182,7 +182,8 @@ describe('a board at https://lat.ouob.net with a TOTP secret', () => {
 			// Logged out: the login page offers the passkey alone, and it logs in with no password.
 			await tab.send('Network.clearBrowserCookies');
 			await tab.navigate(`${origin}/login`);
-			await tab.until(`document.querySelector('[data-action="passkey-alone"]') !== null && JSON.stringify(history.state ?? {}).includes('sveltekit:')`, 'the passkey login');
+			// Hydrated, not only SvelteKit's history entry, which comes first: before that a click runs no code (#808).
+			await tab.boardStarted({ started: `document.querySelector('[data-action="passkey-alone"]') !== null && document.body.dataset.hydrated !== undefined`, what: 'the passkey login' });
 			expect(await tab.eval(`document.querySelector('[data-action="passkey-alone"]').textContent.trim()`)).toBe('用 passkey 登入');
 			expect(await tab.eval(layoutProblems('main'))).toEqual([]);
 			await shot(tab, `${size.width}-4-login-passkey`);

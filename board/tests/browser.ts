@@ -46,6 +46,9 @@ const EXIT_MS = 1_000;
 const NETWORK_CHANGED = 'net::ERR_NETWORK_CHANGED';
 /** How many times `Tab.navigate` loads a page whose load lost a request to such a change. */
 const NAVIGATE_TRIES = 3;
+/** The resource types of the page's own code, whose failed loads `Tab.errors` records: scripts, which
+ *  a module import is; not stylesheets, which a test may refuse on purpose (demo-sandbox's /user.css). */
+const LOADED_CODE = new Set(['Script']);
 
 /** A request as a failure names it: the method and what it was given, cut short. */
 function describe(method: string, params: object): string {
@@ -66,6 +69,8 @@ export class Tab {
 	/** The loader of each request still going, and the loaders that lost one to a network change. */
 	#loaderOf = new Map<string, string>();
 	#networkChanged = new Set<string>();
+	/** The URL of each script still loading, for the error a failed one adds. */
+	#urlOf = new Map<string, string>();
 	/** How many errors to keep when the next document commits: those of a load that is loaded again go. */
 	#keepErrors: number | undefined;
 	/** The requests held by `Fetch.enable`, waiting for `Fetch.continueRequest`. */
@@ -84,15 +89,28 @@ export class Tab {
 			const message = JSON.parse(String(event.data));
 			if (message.method === 'Page.lifecycleEvent' && message.params.name === 'load') this.#loaded.add(message.params.loaderId);
 			if (message.method === 'Fetch.requestPaused') this.paused.push(message.params.requestId);
-			if (message.method === 'Network.requestWillBeSent') this.#loaderOf.set(message.params.requestId, message.params.loaderId);
+			if (message.method === 'Network.requestWillBeSent') {
+				this.#loaderOf.set(message.params.requestId, message.params.loaderId);
+				if (LOADED_CODE.has(message.params.type)) this.#urlOf.set(message.params.requestId, message.params.request.url);
+			}
 			if (message.method === 'Network.loadingFinished' || message.method === 'Network.loadingFailed') {
 				const loader = this.#loaderOf.get(message.params.requestId);
 				if (loader && message.params.errorText === NETWORK_CHANGED) this.#networkChanged.add(loader);
 				this.#loaderOf.delete(message.params.requestId);
 			}
+			if (message.method === 'Network.loadingFinished') this.#urlOf.delete(message.params.requestId);
 			if (message.method === 'Page.frameNavigated' && !message.params.frame.parentId && this.#keepErrors !== undefined) {
 				this.errors.length = this.#keepErrors;
 				this.#keepErrors = undefined;
+			}
+			// The page's own code that did not load says why (#808: `Failed to fetch dynamically imported
+			// module` names neither). Scripts only: a test's API calls and stylesheets may fail on purpose.
+			if (message.method === 'Network.loadingFailed' && LOADED_CODE.has(message.params.type) && !message.params.canceled) {
+				this.errors.push(`failed to load ${this.#urlOf.get(message.params.requestId) ?? message.params.requestId}: ${message.params.errorText}`);
+			}
+			if (message.method === 'Network.loadingFailed') this.#urlOf.delete(message.params.requestId);
+			if (message.method === 'Network.responseReceived' && LOADED_CODE.has(message.params.type) && message.params.response.status >= 400) {
+				this.errors.push(`failed to load ${message.params.response.url}: HTTP ${message.params.response.status}`);
 			}
 			if (message.method === 'Runtime.exceptionThrown') this.errors.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
 			if (message.method === 'Runtime.consoleAPICalled' && message.params.type === 'error') {
