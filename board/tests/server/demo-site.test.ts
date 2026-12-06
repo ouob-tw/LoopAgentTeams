@@ -24,6 +24,8 @@ beforeAll(async () => {
 	mkdirSync(site, { recursive: true });
 	writeFileSync(join(site, 'index.html'), '<!doctype html><title>d1</title><script type="module" src="app.js"></script><p>hello demo</p>');
 	writeFileSync(join(site, 'app.js'), 'export {}');
+	mkdirSync(join(dir, 'data', 'site', 'd2'));
+	writeFileSync(join(dir, 'data', 'site', 'd2', 'index.html'), 'second demo');
 	fixture = await startFixture({ env: { LAT_BOARD_DEMO_DIR: join(dir, 'data'), LAT_BOARD_URL: BOARD, LAT_BOARD_DEMO_URL: DEMO } });
 	fixture.setClock(time);
 	cookie = await fixture.login();
@@ -118,6 +120,22 @@ async function share(shared: boolean) {
 	const answer = await fixture.fetch('/api/demo-share', { cookie, method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'd1', shared }) });
 	expect(answer.status).toBe(200);
 }
+
+test('sharing one demo address leaves the other and the board protected', async () => {
+	await share(true);
+	try {
+		const page = await demo('/d1/');
+		expect(page.status).toBe(200);
+		expect(page.body).toContain('hello demo');
+		expect((await demo('/d1/', [], 'HEAD')).status).toBe(200);
+		const other = await demo('/d2/');
+		expect(other.status).toBe(303);
+		expect(new URL(other.location).pathname).toBe('/demo-login');
+		expect((await fixture.fetch('/')).headers.get('location')).toBe('/login');
+		expect((await fixture.fetch('/api/board')).status).toBe(401);
+		expect((await demo('/d1/', [], 'POST')).status).toBe(405);
+	} finally { await share(false); }
+});
 
 test('logged in there, an HTML page carries the 分享 button to the board; other files, and a shared page read without the login, are as published (#745)', async () => {
 	const login = await demoLogin();

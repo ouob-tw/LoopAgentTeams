@@ -19,6 +19,8 @@ beforeAll(async () => {
 	data = join(dir, 'data');
 	const site = join(data, 'site');
 	mkdirSync(join(site, 'd1', 'img', 'empty'), { recursive: true });
+	mkdirSync(join(site, 'd2'), { recursive: true });
+	writeFileSync(join(site, 'd2', 'index.html'), 'second demo');
 	writeFileSync(join(site, 'd1', 'index.html'), '<!doctype html><title>d1</title><link rel="stylesheet" href="style.css"><p>hello demo</p>');
 	writeFileSync(join(site, 'd1', 'style.css'), 'p{color:red}');
 	writeFileSync(join(site, 'd1', 'img', 'a.png'), 'png');
@@ -96,6 +98,22 @@ test('logged out, a demo page goes to the login screen and shows nothing', async
 	expect(response.headers.get('location')).toBe('/login');
 	expect(await response.text()).not.toContain('hello demo');
 	expect((await fixture.fetch('/demo/d1/style.css')).status).toBe(303);
+});
+
+test('sharing one board demo leaves the other and the board protected', async () => {
+	const change = (shared: boolean) => fixture.fetch('/api/demo-share', { cookie, method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'd1', shared }) });
+	expect((await change(true)).status).toBe(200);
+	try {
+		const page = await fixture.fetch('/demo/d1/');
+		expect(page.status).toBe(200);
+		expect(await page.text()).toContain('hello demo');
+		expectDemoHeaders('shared', page.headers);
+		expect((await fixture.fetch('/demo/d1/', { method: 'HEAD' })).status).toBe(200);
+		expect((await fixture.fetch('/demo/d2/')).headers.get('location')).toBe('/login');
+		expect((await fixture.fetch('/')).headers.get('location')).toBe('/login');
+		expect((await fixture.fetch('/api/board')).status).toBe(401);
+		expect((await fixture.fetch('/demo/d1/', { method: 'POST' })).status).not.toBe(200);
+	} finally { await change(false); }
 });
 
 test('logged in, the page is served sandboxed, not stored and without a referrer', async () => {
