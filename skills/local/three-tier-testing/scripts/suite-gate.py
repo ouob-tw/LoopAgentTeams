@@ -1994,6 +1994,26 @@ def uv_sync_options(calls, project, projects, no_sync_only=False):
     return sorted_options([word for item in found for word in item])
 
 
+def unprepared_no_sync(text, cwd, project, projects):
+    """The uv project (other than `project`, the one prepared) a `uv run --no-sync` call of
+    the shell text run in cwd lands in, or None: such a call installs nothing and the gate
+    prepares only `project`."""
+    try:
+        commands = split_commands(text)
+    except UnreadableShellInput:
+        return None
+    for words in commands:
+        words = _strip_assignments(words)
+        if not words or os.path.basename(words[0]) != 'uv':
+            continue
+        words = uv_run_bounded(words)
+        target = uv_target(words, cwd) if '--no-sync' in words else None
+        owner = owning_project(projects, target) if target is not None else None
+        if owner is not None and owner != project:
+            return owner
+    return None
+
+
 def sorted_options(options):
     """`uv sync` options (pairs for --extra/--group) deduplicated and sorted; uv refuses
     --extra beside --all-extras (and --group beside --all-groups), so those are left out."""
@@ -2878,7 +2898,17 @@ class Gate:
             return ('its fingerprint takes in git-ignored files (fingerprint_include: '
                     + ', '.join(ignored[:3]) + (', ...' if len(ignored) > 3 else '')
                     + '), which are never sent to another host')
-        return self.python_versions(root)
+        why = self.python_versions(root)
+        if why:
+            return why
+        rel = rel_cwd(root, self.cwd)
+        command = self.argv[0] if len(self.argv) == 1 else shlex.join(self.argv)
+        other = unprepared_no_sync(command, rel, owning_project(self.uv_versions, rel),
+                                   self.uv_versions)
+        if other is not None:
+            return (f'its uv run --no-sync works in the uv project {other}, which another host '
+                    'would not have prepared')
+        return None
 
     def python_versions(self, root):
         """Resolve the Python of every uv project of the copy into self.uv_versions; why the

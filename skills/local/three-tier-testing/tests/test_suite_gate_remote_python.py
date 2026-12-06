@@ -339,7 +339,7 @@ class PrepareTests(PythonCase):
         sync_calls = len([c for c in self.uv_calls('s3') if c['args'][:1] == ['sync']])
         needs = ('uv run --no-sync --extra a python -c pass && '
                  'uv run --project . --no-sync --group lint python -c pass && '
-                 'uv run --project tools --no-sync --group other python -c pass')
+                 'uv run --project tools --group other python -c pass')
         result = self.run_there(needs)
         self.assertIn('installing the packages with only --extra a --group lint',
                       result.stderr)
@@ -351,6 +351,19 @@ class PrepareTests(PythonCase):
                          [['--extra', 'a', '--extra', 'b', '--group', 'lint'],
                           ['--extra', 'a', '--group', 'lint'],
                           ['--extra', 'a', '--extra', 'b'], ['--extra', 'b']])
+
+    def test_a_no_sync_call_in_another_uv_project_keeps_the_run_here(self):
+        self.project(pin='3.13')
+        self.project('tools', pin='3.12')
+        proc = self.start('run', '--', 'uv run --project tools --no-sync python -c pass')
+        reason = ('its uv run --no-sync works in the uv project tools, which another host '
+                  'would not have prepared')
+        self.wait_until(lambda: {'s3': reason} in self.waiter_reasons(), message=reason)
+        self.unbrake_here()
+        code, _, err = self.finish(proc)
+        self.assertEqual(code, 0, err)
+        self.assertIsNone(self.records()[-1]['host'])
+        self.assertEqual(self.ssh_calls(), [])
 
     def test_an_extra_that_cannot_be_installed_there_makes_the_next_host_be_tried(self):
         self.project(pin='3.13')
