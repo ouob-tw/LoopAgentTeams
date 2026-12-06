@@ -866,8 +866,8 @@ class Vm:
                          f'的上限是 {limit / GIB:g}G。兩邊要一致：改 machines.json 的 memory_gb，'
                          f'或用 docker update --memory 調整容器。')
         mine = cpu_set(cpuset)
-        for other, theirs in sorted(machines.items()):
-            if other == name or not mine:
+        for other, theirs in sorted(machines.items()) if mine else ():
+            if other == name:
                 continue
             other_found = self.docker.limits(theirs['container'])
             shared = mine & cpu_set(other_found[1]) if other_found else set()
@@ -1021,7 +1021,7 @@ class Vm:
                 self.store.save_leases(leases)
                 self.store.log('borrow', name, who, f'{purpose}（容器不存在，未開機）', who)
                 return (f'已借用 {name}，到期 {taipei(parse(leases[name]["expires_at"]))}，但容器 '
-                        f'{machine["container"]} 不存在所以沒有開機。照 ~/vm/{machine["folder"]}/'
+                        f'{machine["container"]} 不存在所以沒有開機。照 ~/vm/{machine.get("folder", name)}/'
                         f'create.sh 的 docker create 指令重建容器（只建立不開機），再 vm start {name}。'
                         f'用完請 vm return {name}。')
             admit(self.store, self.units(machines, leases), leases, name,
@@ -1164,7 +1164,7 @@ class Vm:
                     return f'{key} 已經在執行。'
                 if running is None:
                     raise Refused(f'{key} 的容器 {machine["container"]} 不存在，先照 '
-                                  f'~/vm/{machine["folder"]}/create.sh（沒有就照官方說明）以 '
+                                  f'~/vm/{machine.get("folder", name)}/create.sh（沒有就照官方說明）以 '
                                   'docker create 建立（不要用 docker run）。')
                 admit(self.store, self.units(machines, leases), leases, key,
                       unit.memory_gb, current)

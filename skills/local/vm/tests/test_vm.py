@@ -396,27 +396,25 @@ class ConfigWarningTests(VmCase):
         self.pin('0-1,8', '2-7,9')
         self.assertNotIn('警告', self.ok('status', 'win'))
 
-    def test_borrow_and_start_warn_but_still_boot(self):
+    def test_borrow_warns_but_still_boots(self):
         self.pin('0-3', '0-3', win_memory=14)
         out = self.ok('borrow', 'win', 'x')
         self.assertIn('已借用 win', out)
         self.assertIn('14G', out)
         self.assertIn('共用核心 0,1,2,3', out)
         self.assertTrue(self.running('busi-vm-win'))
-        self.ok('return', 'win')
-        self.ok('borrow', 'mac', 'x')
-        self.ok('return', 'mac')
-        self.set_docker({'busi-vm-win': {'running': False, 'memory': 14 * self.GIB,
-                                         'cpuset': '0-3'},
-                         'busi-vm-mac': {'running': False, 'memory': 16 * self.GIB,
-                                         'cpuset': '0-3'}})
+
+    def test_start_warns_but_still_boots(self):
+        self.pin('0-3', '4-7')
         self.ok('borrow', 'win', 'x')
-        self.update_docker(containers={**self.docker()['containers'],
-                                       'busi-vm-win': {'running': False, 'memory': 14 * self.GIB,
+        self.update_docker(containers={'busi-vm-win': {'running': False, 'memory': 14 * self.GIB,
+                                                       'cpuset': '0-3'},
+                                       'busi-vm-mac': {'running': False, 'memory': 16 * self.GIB,
                                                        'cpuset': '0-3'}})
         out = self.ok('start', 'win')
         self.assertIn('開機中', out)
-        self.assertIn('警告', out)
+        self.assertIn('14G', out)
+        self.assertIn('共用核心', out)
         self.assertTrue(self.running('busi-vm-win'))
 
     def test_an_unreadable_container_is_skipped_without_refusing(self):
