@@ -46,8 +46,9 @@ const EXIT_MS = 1_000;
 const NETWORK_CHANGED = 'net::ERR_NETWORK_CHANGED';
 /** How many times `Tab.navigate` loads a page whose load lost a request to such a change. */
 const NAVIGATE_TRIES = 3;
-/** The resource types of the page's own code, whose failed loads `Tab.errors` records. */
-const LOADED_CODE = new Set(['Script', 'Stylesheet']);
+/** The resource types of the page's own code, whose failed loads `Tab.errors` records: scripts, which
+ *  a module import is; not stylesheets, which a test may refuse on purpose (demo-sandbox's /user.css). */
+const LOADED_CODE = new Set(['Script']);
 
 /** A request as a failure names it: the method and what it was given, cut short. */
 function describe(method: string, params: object): string {
@@ -68,7 +69,7 @@ export class Tab {
 	/** The loader of each request still going, and the loaders that lost one to a network change. */
 	#loaderOf = new Map<string, string>();
 	#networkChanged = new Set<string>();
-	/** The URL of each script or style still loading, for the error a failed one adds. */
+	/** The URL of each script still loading, for the error a failed one adds. */
 	#urlOf = new Map<string, string>();
 	/** How many errors to keep when the next document commits: those of a load that is loaded again go. */
 	#keepErrors: number | undefined;
@@ -103,7 +104,7 @@ export class Tab {
 				this.#keepErrors = undefined;
 			}
 			// The page's own code that did not load says why (#808: `Failed to fetch dynamically imported
-			// module` names neither). Scripts and styles only: a test's API calls may fail on purpose.
+			// module` names neither). Scripts only: a test's API calls and stylesheets may fail on purpose.
 			if (message.method === 'Network.loadingFailed' && LOADED_CODE.has(message.params.type) && !message.params.canceled) {
 				this.errors.push(`failed to load ${this.#urlOf.get(message.params.requestId) ?? message.params.requestId}: ${message.params.errorText}`);
 			}

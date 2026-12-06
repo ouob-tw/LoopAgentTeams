@@ -31,12 +31,14 @@ Socket.prototype.connect = function (this: Socket, ...args: unknown[]) {
 	return (connect as (...args: unknown[]) => Socket).apply(this, args);
 } as typeof connect;
 
-const spawn = ChildProcess.prototype.spawn;
-ChildProcess.prototype.spawn = function (this: ChildProcess, ...args: unknown[]) {
-	const result = (spawn as (...args: unknown[]) => unknown).apply(this, args);
+// Node's internal start of a child, which `spawn` calls at once; not in its public types.
+const child = ChildProcess.prototype as unknown as { spawn: (...args: unknown[]) => unknown };
+const spawn = child.spawn;
+child.spawn = function (this: ChildProcess, ...args: unknown[]) {
+	const result = spawn.apply(this, args);
 	if (this.stdin) madeAt.set(this.stdin, `the stdin of ${JSON.stringify(this.spawnargs).slice(0, 300)}, spawned from\n    ${caller()}`);
 	return result;
-} as typeof spawn;
+};
 
 const emit = EventEmitter.prototype.emit;
 EventEmitter.prototype.emit = function (this: EventEmitter, event: string | symbol, ...args: unknown[]) {
