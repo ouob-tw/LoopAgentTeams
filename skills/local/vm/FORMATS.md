@@ -101,15 +101,25 @@ machines:
                     "borrowed_at": "...", "expires_at": "...", "powered_on_at": "...",
                     "warned": false, "kind": "android", "avd": "pixel",
                     "avd_home": "/home/u/.android/avd", "sdk": "/home/u/Android/Sdk",
-                    "memory_gb": 4.0, "port": 5554, "serial": "emulator-5554",
-                    "emulator_args": ["-cores", "2"]}
+                    "memory_gb": 4.0, "port": 5600, "serial": "emulator-5600",
+                    "emulator_args": ["-cores", "2"],
+                    "lease_id": "3f9c2a1b7d4e8f60", "adb_port": 5700,
+                    "adb_pid": 4001, "adb_started_at": "2026-11-17T00:00:00Z"}
 }}
 ```
 
 - `avd_home`：模擬器所在資料夾（啟動時給 `ANDROID_AVD_HOME`）；`sdk`：用來啟動的 SDK 根目錄。
 - `memory_gb`：`hw.ramSize` 加 2G，讀不到時 4。
-- `port`：模擬器主控台埠（偶數，5554–5682），adb 連線名稱是 `serial`。接手 vm 管理前就在執行的模擬器時，若它的參數沒有 `-port`，兩者都是 null。
+- `port`：模擬器主控台埠（偶數，5600–5698，在預設 adb 服務的掃描範圍 5555–5585 以外），模擬器名稱是 `serial`（`emulator-<port>`）。
 - `emulator_args`：`--emulator-args` 給的額外參數，`vm start` 重開時沿用。
+- `lease_id`：借用編號（16 個十六進位字元），借用期間不變（轉給使用者也不變）。這筆借用的 adb 服務與模擬器環境都帶 `VM_ADB_LEASE=<lease_id>`。
+- `adb_port`：這筆借用專用 adb 服務的埠（5700–5799，不會是 5037）。host-guard 要判斷 `-P`／`ANDROID_ADB_SERVER_PORT` 是否指到借用服務時，比對這個欄位。
+- `adb_pid`、`adb_started_at`：最近一次核對到的服務 PID 與啟動時間（UTC，到秒）；還沒核對到時是 null。
+- `starting`：只在 vm 開機進行中出現；vm 拿著鎖時看到它，表示上一次開機中途被中斷，會先收拾再處理。
+- `adb_notified_at`：服務埠被別的程式占用時，最近一次以 HCOM 通知的時間（10 分鐘內不重複通知）。
+- 改版前的舊借用沒有 `lease_id` 與 `adb_*` 欄位，`port` 可能在 5554–5682 或是 null。
+
+服務歸屬：一個程序屬於這筆借用的 adb 服務，條件是它聽在 `adb_port`（`ss -ltnpH`）、屬於同一個使用者（`/proc/<pid>/status` 的 Uid）、且 `/proc/<pid>/environ` 的 `VM_ADB_LEASE` 等於 `lease_id`。沒有這個標記的程序一律當成別人的。
 
 ### watch-state.json
 
@@ -124,7 +134,7 @@ machines:
 
 ### 模擬器的程式
 
-看守與 `vm` 用 `ps -ww -eo pid=,args=` 找模擬器：程式名是 `emulator` 或 `qemu-system-*`，且參數有 `-avd <名稱>` 或 `@<名稱>` 才算。主控台埠取 `-port N` 或 `-ports N,M` 的第一個數字。
+看守與 `vm` 用 `ps -ww -eo pid=,lstart=,args=`（`LC_ALL=C`、`TZ=UTC`）找模擬器：程式名是 `emulator` 或 `qemu-system-*`，且參數有 `-avd <名稱>` 或 `@<名稱>` 才算。PID 加啟動時間認定同一個程序。主控台埠取 `-port N` 或 `-ports N,M` 的第一個數字。
 
 ### vm.log
 
@@ -132,7 +142,7 @@ machines:
 {"time": "2026-11-17T02:50:00Z", "action": "remind", "machine": "win", "borrower": "luna", "reason": "10 分鐘後到期", "by": "watch"}
 ```
 
-`by` 是 `watch`（看守）、借用者名稱或 `使用者`。轉換機器清單記 `migrate`，`vm add` 改保留清單記 `keep-list`。看守的 `action`：`remind`、`stop`、`release`、`absent`、`stop-failed`、`retry-stop`、`low-memory`、`low-memory-end`，模擬器另有 `baseline`（記下已在執行的模擬器）與 `unleased`（第一次看到沒借用的模擬器）。借用者接手已在執行的模擬器時記 `adopt`。
+`by` 是 `watch`（看守）、借用者名稱或 `使用者`。轉換機器清單記 `migrate`，`vm add` 改保留清單記 `keep-list`。看守的 `action`：`remind`、`stop`、`release`、`absent`、`stop-failed`、`retry-stop`、`low-memory`、`low-memory-end`，模擬器另有 `baseline`（記下已在執行的模擬器）與 `unleased`（第一次看到沒借用的模擬器）。模擬器的 adb 服務與開機另有：`boot-failed`（開機失敗或中途被中斷，已收拾、借用保留）、`adb-restart`（服務不見了，已以隔離環境重開）、`adb-extra-device`（裝置清單重讀後仍多出不明裝置）、`adb-unreadable`（讀不到裝置清單）、`adb-no-device`（等不到自己的模擬器出現在服務上）、`adb-port-taken`（服務埠被別的程式占用）、`orphan-server`（看守結束借用已不存在、卻帶著 vm 借用編號的 adb 服務）、`adb-halted`（vm adb 重試前核對到裝置清單多出不明裝置，已停下這筆借用的模擬器與服務）。舊版的 `adopt`（接手已在執行的模擬器）不再產生。模擬器的 `stop`（以及 `boot-failed` 的收拾；模擬器已關、只剩 adb 服務關不掉的 `stop-failed`）另有 `route` 欄位，記下是什麼結束了模擬器：`console-kill`（經主控台 `kill`）、`sigterm`、`sigkill`，或 `not-running`（要關時已經不在）。
 
 ## 其他資料（不是狀態檔）
 
