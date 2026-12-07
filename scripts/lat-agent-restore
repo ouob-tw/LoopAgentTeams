@@ -23,6 +23,7 @@ import sqlite3
 import struct
 import sys
 import time
+import unicodedata
 
 SOURCE = 'lat:restore'
 CLIENTS = ('claude', 'codex')
@@ -77,6 +78,14 @@ CODEX = {
                  'features', 'help', 'mcp-server', 'proto'},
 }
 TABLES = {'claude': CLAUDE, 'codex': CODEX}
+# Herdr saves resume_argv in its snapshot. Inline JSON settings and credential-like
+# config overrides must not be copied there; such a pane is skipped instead.
+INLINE_JSON = {'--settings', '--agents', '--mcp-config'}
+SECRET_KEY = re.compile(r'(token|secret|password|passwd|api[_-]?key|auth|credential|bearer)', re.I)
+UUID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
+# A plain resume must not carry HCOM identity, even if Herdr's own environment has it.
+HCOM_VARS = ('HCOM_INSTANCE_NAME', 'HCOM_PROCESS_ID', 'HCOM_LAUNCH_BATCH_ID', 'HCOM_LAUNCH_EVENT_ID', 'HCOM_LAUNCHED',
+             'HCOM_LAUNCHED_BY', 'HCOM_TAG', 'HCOM_DIR')
 
 
 class Skip(Exception):
@@ -185,35 +194,57 @@ def kept_options(client, args, hcom_dir=None):
     for name, group, value in options:
         if name in TABLES[client]['drop']:
             continue
-        if hcom_dir and (hcom_dir in value or (client == 'codex' and name in {'-c', '--config'}
-                                               and value.strip().startswith('developer_instructions='))):
+        config = client == 'codex' and name in {'-c', '--config'}
+        if hcom_dir and (hcom_dir in value or (config and value.strip().startswith('developer_instructions=')
+                                               and 'hcom' in value.lower())):
             continue
+        if (name in INLINE_JSON and value.lstrip().startswith('{')) or (config and SECRET_KEY.search(value.split('=', 1)[0])):
+            raise Skip(f'{name} carries inline settings that must not be saved in the Herdr snapshot')
         kept.extend(group)
     return kept
 
 
-def env_prefix(cwd, client, env, extra=()):
-    prefix = ['env', '-C', cwd, *extra]
+def explicit_session(client, args):
+    """Session ID named on the command line (--resume/--session-id, codex resume ID), if any."""
+    try:
+        options, positionals, _ = split_options(client, args)
+    except Skip:
+        return None
+    if client == 'claude':
+        for name, _, value in options:
+            if name in {'-r', '--resume', '--session-id'} and UUID.fullmatch(value or ''):
+                return value
+        return None
+    if len(positionals) > 1 and positionals[0] == 'resume' and UUID.fullmatch(positionals[1]):
+        return positionals[1]
+    return None
+
+
+def env_prefix(cwd, client, env, extra=(), plain=True):
+    prefix = ['env', '-C', cwd, *[f'-u{name}' for name in HCOM_VARS if plain], *extra]
     name = CLIENT_ENV[client]
     if env.get(name):
         prefix.append(f'{name}={env[name]}')
     return prefix
 
 
-def build_plain(client, args, session, cwd, env, hcom_dir=None, fresh=False):
+def build_plain(client, args, session, cwd, env, hcom_dir=None, fresh=False, pane=None):
     """Resume of the same session with the original launch options, no HCOM.
 
     fresh: the client has no conversation yet (no first turn), so the restore
-    starts it again with the same options.
+    starts it again with the same options. The pane ID goes into the command as
+    a harmless variable so Herdr does not merge two identical fresh panes.
     """
     if not session and not fresh:
         raise Skip('session ID not known yet')
     kept = kept_options(client, args, hcom_dir)
-    if fresh:  # a known Claude ID keeps the session (and keeps two such panes distinct for Herdr)
+    extra = []
+    if fresh:  # a known Claude ID keeps the session
         resume = ['claude', '--session-id', session] if session and client == 'claude' else [client]
+        extra = [f'LAT_RESTORE_PANE={pane}'] if pane else []
     else:
         resume = ['claude', '--resume', session] if client == 'claude' else ['codex', 'resume', session]
-    return validate(env_prefix(cwd, client, env) + resume + kept)
+    return validate(env_prefix(cwd, client, env, extra) + resume + kept)
 
 
 def build_hcom(client, args, name, hcom_dir, cwd, env, launch_args):
@@ -223,16 +254,16 @@ def build_hcom(client, args, name, hcom_dir, cwd, env, launch_args):
     instead, so it keeps its permissions.
     """
     extra = [] if launch_args else kept_options(client, args, hcom_dir)
-    command = env_prefix(cwd, client, env, [f'HCOM_DIR={hcom_dir}'])
+    command = env_prefix(cwd, client, env, [f'HCOM_DIR={hcom_dir}'], plain=False)
     return validate(command + ['hcom', 'r', name, '--go', '--run-here', '--dir', cwd] + extra)
 
 
 def validate(argv):
     """Herdr refuses these; checking first gives a readable skip reason."""
-    if len(argv) > MAX_ARGS or sum(len(a) for a in argv) > MAX_BYTES:
+    if len(argv) > MAX_ARGS or sum(len(a.encode('utf-8', 'surrogateescape')) for a in argv) > MAX_BYTES:
         raise Skip('resume command too long for Herdr')
-    for arg in argv:
-        if "'" in arg or any(ord(c) < 32 or ord(c) == 127 for c in arg):
+    for arg in argv:  # Rust char::is_control is Unicode category Cc (C0, DEL and C1)
+        if "'" in arg or any(unicodedata.category(c) == 'Cc' for c in arg):
             raise Skip('resume command contains an apostrophe or control character')
     return argv
 
@@ -244,11 +275,10 @@ def proc_children(root='/proc'):
     for entry in os.scandir(root):
         if not entry.name.isdigit():
             continue
-        try:
-            stat = Path(entry.path, 'stat').read_text()
-        except OSError:
+        try:  # the process name may not be UTF-8; the fields after it are ASCII
+            ppid = int(Path(entry.path, 'stat').read_bytes().rsplit(b') ', 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
             continue
-        ppid = int(stat.rsplit(') ', 1)[1].split()[1])
         children.setdefault(ppid, []).append(int(entry.name))
     return children
 
@@ -258,10 +288,12 @@ def proc_info(pid, root='/proc'):
     try:
         if base.stat().st_uid != os.getuid():
             return None
-        argv = [os.fsdecode(a) for a in base.joinpath('cmdline').read_bytes().split(b'\0') if a]
+        # Only the final NUL ends the list; empty arguments (--tools "") are real values.
+        argv = [os.fsdecode(a) for a in base.joinpath('cmdline').read_bytes().removesuffix(b'\0').split(b'\0')]
+        argv = argv if argv != [''] else []
         env = dict(p.split('=', 1) for p in os.fsdecode(base.joinpath('environ').read_bytes()).split('\0') if '=' in p)
         cwd = os.readlink(base / 'cwd')
-        start = base.joinpath('stat').read_text().rsplit(') ', 1)[1].split()[19]
+        start = base.joinpath('stat').read_bytes().rsplit(b') ', 1)[1].split()[19].decode()
     except (OSError, ValueError, IndexError):
         return None
     return {'pid': pid, 'argv': argv, 'env': env, 'cwd': cwd, 'start': start}
@@ -294,7 +326,7 @@ def hcom_dir_of(env):
 
 
 def hcom_member(client, env, session):
-    """(name, directory, launch_args) when this client is an active HCOM agent, else None.
+    """(name, directory, launch_args, session_id) when this client is an active HCOM agent, else None.
 
     A board pause runs `hcom stop`, which removes the instance row while the
     client keeps running; such a client is resumed without HCOM.
@@ -321,7 +353,7 @@ def hcom_member(client, env, session):
         launch = json.loads(row['launch_args'] or '[]')
     except ValueError:
         launch = []
-    return row['name'], directory, launch if isinstance(launch, list) else []
+    return row['name'], directory, launch if isinstance(launch, list) else [], row['session_id'] or None
 
 
 # ---- Herdr socket --------------------------------------------------------------
@@ -368,9 +400,14 @@ def call(path, method, params):
     with connect(path) as connection:
         connection.sendall((json.dumps(request) + '\n').encode())
         reply, _ = read_line(connection)
+    if not isinstance(reply, dict):
+        raise ValueError('Herdr reply is not an object')
     if isinstance(reply.get('error'), dict):
         raise HerdrError(reply['error'].get('code'), reply['error'].get('message'))
-    return reply.get('result') or {}
+    result = reply.get('result') or {}
+    if not isinstance(result, dict):
+        raise ValueError('Herdr result is not an object')
+    return result
 
 
 class Herdr:
@@ -453,20 +490,25 @@ def plan_pane(herdr, pane, children, read=proc_info, member=hcom_member, rollout
     if client is None:
         raise Skip('no running interactive Claude or Codex process found in the pane')
     kind = client['client']
-    session = pane_session(pane, kind)
+    session = pane_session(pane, kind) or explicit_session(kind, client['args'])
+    remote = kind == 'codex' and any(a == '--remote' or a.startswith('--remote=') for a in client['args'])
     fresh = False
-    if session is None and kind == 'codex':
+    if session is None and kind == 'codex' and not remote:
         session = rollout(client['pid'], children)
         fresh = session is None  # no first turn yet: there is no conversation to resume
     elif session and kind == 'claude' and not transcript(session, client['env']):
         fresh = True  # Claude writes the transcript at the first turn; start again under the same ID
     hcom = member(kind, client['env'], session)
-    if hcom:
-        name, directory, launch = hcom
+    hcom_dir = hcom_dir_of(client['env']) if hcom or client['env'].get('HCOM_INSTANCE_NAME') else None
+    if hcom and not fresh:
+        name, directory, launch, bound = hcom
+        if not bound:
+            raise Skip('HCOM has not recorded the session yet')
         argv = build_hcom(kind, client['args'], name, directory, client['cwd'], client['env'], launch)
     else:
-        hcom_dir = hcom_dir_of(client['env']) if client['env'].get('HCOM_INSTANCE_NAME') else None
-        argv = build_plain(kind, client['args'], session, client['cwd'], client['env'], hcom_dir, fresh=fresh)
+        # Not in HCOM, paused, or no first turn yet (`hcom r` cannot resume an empty session).
+        argv = build_plain(kind, client['args'], session, client['cwd'], client['env'], hcom_dir, fresh=fresh,
+                           pane=pane.get('pane_id'))
     # The client may have exited while we read HCOM; never report for a gone process.
     current = read(client['pid'])
     if not current or current['start'] != client['start']:
@@ -505,7 +547,8 @@ class Watcher:
                 pending += 1
                 self.note(pane_id, ('skip', str(reason)), agent=pane.get('agent'), reason=str(reason))
                 continue
-            except (HerdrError, OSError, sqlite3.Error, ValueError, KeyError, IndexError, TypeError) as error:
+            except (HerdrError, OSError, sqlite3.Error, ValueError, KeyError, IndexError, TypeError,
+                    AttributeError) as error:
                 pending += 1
                 self.note(pane_id, ('error', str(error)), agent=pane.get('agent'), reason=str(error))
                 continue
@@ -513,8 +556,8 @@ class Watcher:
             last = self.reported.get(pane_id)
             if last and last[:3] == key and time.monotonic() - last[3] < self.refresh:
                 continue
-            if self.dry_run:
-                self.note(pane_id, ('plan', client['pid'], tuple(argv)), agent=pane['agent'], pid=client['pid'], argv=argv)
+            if self.dry_run:  # an operator asked to see the commands; never in the service journal
+                print(json.dumps({'pane': pane_id, 'argv': argv}, ensure_ascii=False), flush=True)
                 self.reported[pane_id] = (*key, time.monotonic())
                 continue
             try:
@@ -524,7 +567,9 @@ class Watcher:
                 self.note(pane_id, ('refused', error.code), agent=pane['agent'], reason=str(error))
                 continue
             self.reported[pane_id] = (*key, time.monotonic())
-            self.note(pane_id, ('registered', client['pid'], tuple(argv)), agent=pane['agent'], pid=client['pid'], argv=argv)
+            # Log metadata only: argv can carry private launch options.
+            self.note(pane_id, ('registered', client['pid'], tuple(argv)), agent=pane['agent'], pid=client['pid'],
+                      client=client['client'], hcom=argv[argv.index('hcom') + 2] if 'hcom' in argv else None)
         for gone in set(self.reported) - live:
             del self.reported[gone]
         for gone in set(self.outcome) - live:
@@ -537,8 +582,10 @@ class Watcher:
                    'params': {'subscriptions': [{'type': name} for name in EVENTS]}}
         connection.sendall((json.dumps(request) + '\n').encode())
         reply, rest = read_line(connection)
-        if isinstance(reply.get('error'), dict):
+        if not isinstance(reply, dict) or isinstance(reply.get('error'), dict):
             connection.close()
+            if not isinstance(reply, dict):
+                raise ValueError('Herdr reply is not an object')
             raise HerdrError(reply['error'].get('code'), reply['error'].get('message'))
         return connection, rest
 
@@ -547,7 +594,7 @@ class Watcher:
         while not stop():
             try:
                 connection, buffer = self.subscribe()
-            except (OSError, HerdrError, ValueError) as error:
+            except (OSError, HerdrError, ValueError, AttributeError) as error:
                 log('herdr_unavailable', socket=self.herdr.path, reason=str(error))
                 self.reported.clear()  # a restarted Herdr has none of our reports
                 time.sleep(backoff)
@@ -557,7 +604,7 @@ class Watcher:
             backoff = 1
             try:
                 self.follow(connection, buffer, stop)
-            except (OSError, ValueError, HerdrError, KeyError, IndexError, TypeError) as error:
+            except (OSError, ValueError, HerdrError, KeyError, IndexError, TypeError, AttributeError) as error:
                 log('disconnected', reason=str(error))
             finally:
                 connection.close()
@@ -583,7 +630,7 @@ class Watcher:
             while b'\n' in buffer:
                 line, buffer = buffer.split(b'\n', 1)
                 message = json.loads(line)
-                if isinstance(message.get('error'), dict):  # events_lost: resubscribe and rescan
+                if isinstance(message, dict) and isinstance(message.get('error'), dict):  # events_lost: resubscribe and rescan
                     raise HerdrError(message['error'].get('code'), message['error'].get('message'))
             next_scan = min(next_scan, time.monotonic() + 0.5)
 
@@ -593,8 +640,9 @@ class Watcher:
 def legacy_command(client, session, state_dir, cwd):
     """Command for `lat-agent-restore resume CLIENT SESSION` saved by the old hooks.
 
-    Uses the old record when it is there (directory, HCOM name, client home,
-    recorded permission), otherwise a plain resume in the pane's directory.
+    Only panes the watcher never overwrote still carry it. Kept simple and safe:
+    a plain resume of that session without HCOM and without permission flags,
+    in the old record's directory and client home when the record is there.
     """
     if client not in CLIENTS or not session or not all(c.isalnum() or c in '-_' for c in session):
         raise Skip('invalid client or session ID')
@@ -604,32 +652,18 @@ def legacy_command(client, session, state_dir, cwd):
         record = json.loads(path.read_text())
     except (OSError, ValueError):
         pass
+    record = record if isinstance(record, dict) else {}
     cwd = record.get('cwd') if isinstance(record.get('cwd'), str) and Path(record['cwd']).is_dir() else cwd
     env = record.get('client_env') if isinstance(record.get('client_env'), dict) else {}
-    hcom = record.get('hcom') if isinstance(record.get('hcom'), dict) else None
-    if hcom and hcom.get('name') and hcom.get('directory'):
-        return cwd, env, ['hcom', 'r', hcom['name'], '--go', '--run-here', '--dir', cwd], {'HCOM_DIR': hcom['directory']}
-    mode = record.get('mode')
-    if client == 'claude':
-        flags = (['--dangerously-skip-permissions'] if mode == 'bypassPermissions' else
-                 ['--permission-mode', mode] if mode in {'default', 'acceptEdits', 'auto', 'plan', 'dontAsk'} else [])
-        return cwd, env, ['claude', '--resume', session] + flags, {}
-    flags = []
-    if isinstance(mode, dict) and isinstance(mode.get('sandbox'), dict):
-        sandbox, approval = mode['sandbox'].get('type'), mode.get('approval')
-        if sandbox == 'danger-full-access' and approval == 'never':
-            flags = ['--dangerously-bypass-approvals-and-sandbox']
-        elif sandbox in {'read-only', 'workspace-write'} and approval in {'never', 'on-request', 'untrusted'}:
-            flags = ['-s', sandbox, '-a', approval]
-    return cwd, env, ['codex', 'resume', session] + flags, {}
+    command = ['claude', '--resume', session] if client == 'claude' else ['codex', 'resume', session]
+    return cwd, env, command
 
 
 def legacy_resume(client, session):
     state = os.environ.get('LAT_RESTORE_STATE_DIR') or str(Path.home() / '.local/state/lat-agent-restore')
-    cwd, client_env, command, extra = legacy_command(client, session, state, os.getcwd())
+    cwd, client_env, command = legacy_command(client, session, state, os.getcwd())
     env = {k: v for k, v in os.environ.items() if not k.startswith('HCOM_') and k not in CLIENT_ENV.values()}
     env.update({k: v for k, v in client_env.items() if k in CLIENT_ENV.values() and isinstance(v, str)})
-    env.update(extra)
     os.chdir(cwd)
     os.execvpe(command[0], command, env)
 
@@ -656,7 +690,7 @@ def main():
     if args.once:
         try:
             watcher.scan()
-        except (OSError, ValueError, HerdrError) as error:
+        except (OSError, ValueError, HerdrError, AttributeError) as error:
             log('herdr_unavailable', socket=watcher.herdr.path, reason=str(error))
             return 1
         return 0

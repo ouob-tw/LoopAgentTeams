@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -17,6 +18,8 @@ import tempfile
 SCRIPT = Path(__file__).with_name('lat-agent-restore').resolve()
 UNIT = 'lat-agent-restore.service'
 MARKER = '# Managed by LoopAgentTeams scripts/install-agent-restore.py'
+# Exactly the command the old installer wrote: uv run --no-project python <checkout>/scripts/lat-agent-restore hook <client>
+OLD_HOOK = re.compile(r"uv run --no-project python '?(/[^']*/)?lat-agent-restore'? hook (claude|codex)")
 
 
 def strip_hooks(document):
@@ -38,8 +41,8 @@ def strip_hooks(document):
                 kept.append(group)
                 continue
             nested = [entry for entry in group['hooks']
-                      if not (isinstance(entry, dict) and 'lat-agent-restore' in str(entry.get('command', ''))
-                              and ' hook ' in f"{entry.get('command', '')} ")]
+                      if not (isinstance(entry, dict) and entry.get('type') == 'command'
+                              and OLD_HOOK.fullmatch(str(entry.get('command', ''))))]
             removed += len(group['hooks']) - len(nested)
             if nested:
                 kept.append(dict(group, hooks=nested))
@@ -50,13 +53,21 @@ def strip_hooks(document):
     return document, removed
 
 
+def quote(value, command=False):
+    """One systemd word: double-quoted, with backslash, quote and % escaped; $ too in ExecStart."""
+    if any(ord(c) < 32 for c in value):
+        raise ValueError('unit values must not contain control characters')
+    value = value.replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%')
+    return '"' + (value.replace('$', '$$') if command else value) + '"'
+
+
 def unit_text(uv, bin_dir, socket=None):
     path = ':'.join(dict.fromkeys([str(bin_dir), str(Path(uv).parent), '/usr/local/bin', '/usr/bin', '/bin']))
+    command = ' '.join(quote(part, command=True) for part in [uv, 'run', '--no-project', 'python', str(SCRIPT), 'watch'])
     lines = [MARKER, '[Unit]', 'Description=LAT: keep Herdr resume commands for Claude/Codex panes current',
-             '', '[Service]', 'Type=simple', f'ExecStart={uv} run --no-project python {SCRIPT} watch',
-             f'Environment=PATH={path}']
+             '', '[Service]', 'Type=simple', f'ExecStart={command}', f'Environment={quote("PATH=" + path)}']
     if socket:
-        lines.append(f'Environment=HERDR_SOCKET_PATH={socket}')
+        lines.append(f'Environment={quote("HERDR_SOCKET_PATH=" + socket)}')
     lines += ['Restart=always', 'RestartSec=5', '', '[Install]', 'WantedBy=default.target', '']
     return '\n'.join(lines)
 
@@ -75,6 +86,9 @@ def write_atomic(path, text, original):
             os.fsync(stream.fileno())
         if path.exists():
             os.chmod(temporary, path.stat().st_mode & 0o777)
+        # Check again right before the replacement (CODING_STANDARDS: check, then act at once).
+        if path.is_symlink() or (path.read_bytes() if path.exists() else None) != original:
+            raise ValueError(f'{path} changed during install; retry after review')
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
