@@ -1,6 +1,6 @@
 ---
 name: vm
-description: Use before using, starting, stopping or creating a full-OS virtual machine on this host (the Windows or macOS Docker containers, or a new one), before starting or running adb against an Android emulator (AVD) on this host, when a vm command or host-guard refused you, or when you receive a vm reminder, reclaim or adb-check notice. Covers borrowing, extending, returning, adding a new machine, borrowing Android emulators and operating them through vm adb, connecting over ssh, web screen or remote desktop, and the watcher service.
+description: Use before using, starting, stopping or creating a full-OS virtual machine on this host (the Windows or macOS Docker containers, or a new one), before creating, starting or running adb against an Android emulator (AVD) on this host or another vm host such as lab, when a vm command or host-guard refused you, or when you receive a vm reminder, reclaim or adb-check notice. Covers borrowing, extending, returning, adding a new machine, borrowing Android emulators and operating them through vm adb, connecting over ssh, web screen or remote desktop, and the watcher service.
 ---
 
 # 主機虛擬機借用（vm）
@@ -30,6 +30,7 @@ uv run --script <skill>/scripts/vm.py
 | `vm start <機器>` | 替自己借到但沒在執行的機器開機（登記後第一次開機、安裝中重開機、低記憶體關機後再開） |
 | `vm adb android --avd <名稱> -- <adb 參數>` | 對自己借的 Android 模擬器下 adb 指令（見「Android 模擬器」） |
 | `vm add <機器> ...` | 登記新機器，登記者成為借用者，不開機，產生 `create.sh` 並加入清理保留清單（見「新增機器」） |
+| `vm add android --host <主機> --avd <名稱> ...` | 在別台主機建立並登記模擬器（見「別台主機上的模擬器」） |
 | `vm host add`、`vm host list`、`vm host check` | 登記宿主機、看每台主機的上限與用量、重跑主機檢查（見「多台主機」） |
 
 看守程式（`vm watch`，以 systemd 使用者服務常駐）每 30 秒處理一次：
@@ -50,9 +51,12 @@ uv run --script <skill>/scripts/vm.py
 - **記憶體不夠**：開機要「可用記憶體扣掉還在開機中的機器需求」≥「這台需求＋8G（留給主機）」，訊息寫明還缺多少。等別的機器歸還後再試。
 - **核心重疊**：這台固定的核心（cpuset）和同一台主機上另一台正在執行的虛擬機重疊時不開機，訊息列出那台與重疊的核心。等那台歸還或關機；要長期同時用請使用者改其中一台的核心。
 - **超過主機上限**：同一台主機上正在執行的機器加上這台，記憶體或核心數會超過那台主機分給虛擬機的上限（`host.yaml`）時不開機，訊息列出算式。等同一台主機上別的機器歸還。
+- **沒有空閒核心**：模擬器開機要綁同一台主機上沒被占用的核心，不夠時即使核心數沒超過上限也不開機、不留借用。等同一台主機上別的機器歸還。
 - **主機連不上**：機器所在的主機經 SSH 連不上，這次什麼都沒做，借用紀錄不變。等主機連回再試；`vm host check <主機>` 可確認連線。
 - **vm add 資源不合規則或硬碟不夠**：見「新增機器」的資源規則。
 - **找不到模擬器**：訊息列出可借的名稱與搜尋過的資料夾；名稱打錯就改，還沒建立就先 `avdmanager create avd`。
+- **同名模擬器在兩台主機**：改名前誰都不能借（`vm list android` 會標示）；請使用者決定改哪一台。
+- **未登記的模擬器**：別台主機上沒經 `vm add android --host` 建立的模擬器不能借，vm 不開機也不留借用。
 - **看守暫停開機**：那台主機的可用記憶體低於 8G，等它恢復。
 - **找不到 HCOM 名稱**：在 HCOM 下啟動的 Agent 裡執行。
 - **等不到鎖**：另一個動作（常是 2 分鐘的關機）正在進行，稍後再試。
@@ -107,6 +111,20 @@ vm add <機器> --host lab ...  # 登記放在 lab 的機器（其他參數同�
 - **主機連不上時**：`vm list` 把那台的機器標「主機連不上」；借用紀錄不清、不會借給別人，借用、歸還、開機都拒絕（延長照常）。看守照樣發到期提醒；到期時 vm 無法關機，借用保留並以 HCOM 通知借用者與主控一次，主機連回後看守先核對狀態，再收回已到期的機器。這台中控主機上的借用照常。
 - 機器在別台主機時，連接埠只綁那台自己的 `127.0.0.1`。
 
+### 別台主機上的模擬器
+
+```bash
+vm add android --host lab --avd lab-a35 --memory-gb 4 --cores 4 --disk-gb 15   # 建立並登記（不借用）
+vm borrow android "測試登入" --avd lab-a35                                       # 之後用法和這台的模擬器一樣
+vm adb android --avd lab-a35 -- install app.apk                                  # app.apk 在你這台
+```
+
+- **前置條件**：那台主機的帳號家目錄裡有可攜式 JDK 17 與 Android SDK（cmdline-tools、emulator、platform-tools、要用的系統映像），不需 sudo；路徑記在 `host.yaml` 的 `android_sdk`、`java_home`（`vm host add` 的 `--android-sdk`、`--java-home`，`~` 指那台的家目錄）。缺了就請使用者處理，Agent 不改 `host.yaml`。
+- **建立**：`vm add android --host` 在那台用 `avdmanager` 建立模擬器（放在那台 `vm_root` 的 `avd/`），寫入記憶體（`hw.ramSize`）、核心數與資料分割大小，再登記到 `machines.yaml` 的 `avds`。套用「新增機器」的 android 最低／最高（超過最高只有使用者本人 `--human`）、那台的硬碟上限與剩餘硬碟、`kinds`；名稱在所有主機間不能重複。系統映像預設 `system-images;android-35;google_apis_playstore;x86_64`（`--image`），裝置預設 `pixel_6`（`--device`）。建立者不會成為借用者。
+- **只能借登記過的**：別台主機上沒經 `vm add android` 建立的模擬器，`vm list android` 標「未登記」，借用時拒絕。這台的模擬器照舊不用登記。
+- **操作**：隔離規則、`vm adb` 的限制與重試都和這台一樣，adb 在那台執行、用它自己的專用服務，那台預設的 adb 服務與 USB 裝置不會被碰。`install`、`push` 的檔案從你這台目前的資料夾找，vm 先複製到那台的暫存資料夾（重試時不重傳），`pull` 先拉到那台再複製回你這台，指令結束後暫存資料夾就刪掉；adb 印出的路徑會是那台的暫存路徑。`install` 一次一個 APK、`pull` 一次一個裝置路徑；`install-multiple`、`sideload`、`backup`、`restore` 在別台主機不能用。
+- 開機紀錄在那台的 `<vm_root>/android/<名稱>.log`（`vm status android --avd <名稱>` 會列出）。
+
 ## 機器清單
 
 `~/vm/machines.yaml` 記每台機器的資源、連接埠與重建容器的設定（`create`），格式見 [FORMATS.md](FORMATS.md)。
@@ -160,6 +178,7 @@ vm return android --avd pixel
 
 - 同一台模擬器同時只借給一人；不同模擬器可同時借給不同 Agent。
 - 記憶體需求是該模擬器 `config.ini` 的 `hw.ramSize` 加 2G，讀不到時算 4G；檢查方式同虛擬機。
+- **固定核心**：每次開機 vm 從同一台主機沒被正在執行的機器占用的核心中，挑編號最小的 `hw.cpu.ncore` 個（`--emulator-args` 有 `-cores N` 時用 N，都沒寫時 2 個），用 `taskset` 綁住模擬器並記在借用紀錄（`vm status` 列出）；不夠就不開機。
 - 找模擬器的資料夾依序是 `$ANDROID_AVD_HOME`、`~/.android/avd`、各 SDK 的 `avd/`、`~/Android/` 底下名稱含 `avd` 的資料夾（例如 `~/Android/qa88-avd`）。同名出現在兩個資料夾時拒絕，先改名。SDK 依序找 `$ANDROID_HOME`、`$ANDROID_SDK_ROOT`、`~/Android/Sdk`、`~/Android/sdk`、`~/android-sdk`，用第一個有 `emulator` 且有該模擬器系統映像的。
 - 可以自己建模擬器（`avdmanager create avd`），建好就能借。不要直接執行 `emulator -avd …` 或 SDK 的 `qemu-system-*`：host-guard 會擋，看守也會關掉沒借用的模擬器。
 - 沒有借用卻在執行的模擬器：看守第一次處理模擬器時就已在執行的（首次巡查保留中）不會因沒借用被關，`vm list` 會標示；它保留中不能借用，原本開它的 Agent 也不能接手，要用請使用者放行或等它結束。其他沒借用的，看守記入 `vm.log`，10 分鐘內沒人借用就關機；`vm borrow` 它時 vm 先關掉再以專用服務重開，裡面正在跑的東西會中斷。
@@ -187,7 +206,8 @@ vm return android --avd pixel
 - host-guard 擋的是 Agent 不小心繞過借用的常見做法（直接 `docker start/stop`、改借用紀錄、自建關機排程、私自建立 KVM 容器、使用使用者專用動作），**不是資安防線**。所有 Agent 與使用者是同一個系統帳號，刻意偽造 `HCOM_INSTANCE_NAME` 或自己寫程式改紀錄仍擋不住。
 - Claude 的檔案編輯工具寫入狀態檔會被擋，但 Codex 的檔案編輯工具不經過 host-guard，只擋得住它下的 shell 指令。
 - 沒有排隊候補；一般測試容器不歸本技能管。
-- `rules` 的 android 規則目前只是記錄：模擬器用 `avdmanager` 建立、不經 `vm add`，借用時不檢查最低／最高資源（只查記憶體）。
+- `rules` 的 android 規則只在 `vm add android --host` 建立別台主機的模擬器時檢查；這台的模擬器用 `avdmanager` 建立、不經 `vm add`，借用時不檢查最低／最高資源。
+- 別台主機上沒借用卻在執行的模擬器，看守不會自動關機（借用時 vm 會先關掉再重開）；那台上借用結束後才被補開的 adb 服務，看守也不會收。
 - 模擬器的程式是從程式清單（`ps`）認的：只有 SDK 的 `emulator` 或 `qemu-system-*` 帶著 `-avd <名稱>`（或 `@<名稱>`）才算，Docker 虛擬機裡的 qemu 不算。
 - 別台主機斷線時 vm 無法強制關掉那台上到期的機器，只會通知；連回後才收回。
 - 別台主機上的 Docker 清理保留清單不由 vm 管。`vm add --host` 只登記並產生 `create.sh`（`ROOT` 是那台的 `vm_root`）；它的 env 檔（密碼）留在這台，這版 vm 還不能把它送到那台建立容器，不要自己到那台執行 `create.sh`。
