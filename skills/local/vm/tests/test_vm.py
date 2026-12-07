@@ -3403,7 +3403,7 @@ class RemoteScriptTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix='vm-scripts-'))
         self.addCleanup(subprocess.run, ['rm', '-rf', str(self.tmp)])
 
-    def console(self, name, auth=True, kill_reply=True):
+    def console(self, name, auth=True, kill_reply=True, refuse_auth=False):
         """A one-session stand-in emulator console on a free port: (port, what it heard)."""
         import socket
         import threading
@@ -3424,7 +3424,9 @@ class RemoteScriptTests(unittest.TestCase):
                 for raw in out:
                     line = raw.decode().strip()
                     heard.append(line)
-                    if line == 'avd name':
+                    if refuse_auth and line.startswith('auth '):
+                        out.write(b'KO: authentication token does not match\r\n')
+                    elif line == 'avd name':
                         out.write(f'{name}\r\nOK\r\n'.encode())
                     elif line == 'kill':
                         if kill_reply:
@@ -3463,6 +3465,11 @@ class RemoteScriptTests(unittest.TestCase):
         result = self.run_console(port, 'lab-a35')
         self.assertEqual(result.returncode, 3)
         self.assertIn(f'連不上主控台 {port}', result.stderr)
+        port, heard = self.console('lab-a35', refuse_auth=True)
+        result = self.run_console(port, 'lab-a35')
+        self.assertEqual(result.returncode, 5)
+        self.assertIn(f'主控台 {port} 回覆 KO: authentication token does not match', result.stderr)
+        self.assertEqual(heard, ['auth tok123'])  # never asked the name, never sent kill
 
     def test_the_process_mark_script_reads_owner_and_lease_mark(self):
         child = subprocess.Popen(['sleep', '30'], env={**os.environ, 'VM_ADB_LEASE': 'abc123'})
