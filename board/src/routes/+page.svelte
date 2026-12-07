@@ -15,7 +15,7 @@
 	import { LiveBoard } from '#lib/board/live.svelte.ts';
 	import { answering } from '#lib/board/answering.svelte.ts';
 	import { holdsUnsent } from '#lib/board/build-update.ts';
-	import { depthIn, placeIn, searchOf, tabIn, viewOf, withDepth, type Place } from '#lib/board/navigation.ts';
+	import { depthIn, placeIn, samePlace, searchOf, tabIn, viewOf, withDepth, type Place } from '#lib/board/navigation.ts';
 	import { Navigation } from '#lib/board/navigation.svelte.ts';
 	import { nothingToShow, readLastScreen, sourcesRead, uncover, writeLastScreen } from '#lib/board/last-screen.ts';
 	import { appearance } from '#lib/board/appearance.svelte.ts';
@@ -32,6 +32,9 @@
 	import { askRows, type AskRow } from '#lib/board/ask-inbox.ts';
 	import BoardAskCard from '#lib/components/BoardAskCard.svelte';
 	import ClosedAgentInfo from '#lib/components/ClosedAgentInfo.svelte';
+	import RecordedAgentInfo from '#lib/components/RecordedAgentInfo.svelte';
+	import { recorded } from '#lib/board/recorded.svelte.ts';
+	import { findRecorded } from '#lib/board/run-sessions.ts';
 	import ClosedAgents from '#lib/components/ClosedAgents.svelte';
 	import CommandLine from '#lib/components/CommandLine.svelte';
 	import ControllerPage from '#lib/components/ControllerPage.svelte';
@@ -183,7 +186,11 @@
 	/** The answered questions of the controller whose conversation is shown. */
 	const answered = $derived(board.answered.questions);
 	const known = $derived([...inbox, ...processed, ...answered]);
-	const viewAt = (place: Place) => viewOf(place, { kept, items: known, controllers, agents, closed: closed.agents, asks: board.snapshot.asks, workspaces });
+	/** A conversation an automation run recorded (#857): in the tasks' latest runs, or one the board
+	 *  told of beyond them. */
+	const recordedAt = (sessionId: string) => findRecorded(sessionId, board.automation.tasks) ?? recorded.found[sessionId] ?? null;
+	const viewAt = (place: Place) =>
+		viewOf(place, { kept, items: known, controllers, agents, closed: closed.agents, asks: board.snapshot.asks, recorded: (id) => recordedAt(id) !== null, workspaces });
 
 	let detail: HTMLElement;
 	/** The screen shown and the browser's history. The middle column's list is in the address too,
@@ -249,6 +256,18 @@
 		return () => removeEventListener('popstate', popped);
 	});
 	const view = $derived(navigation.view);
+	// An agent the page knows nothing of may be one an older automation run recorded (#857): ask the
+	// board, and show its page once it says so.
+	$effect(() => {
+		if (view?.kind !== 'missing' || view.what !== 'agent') return;
+		const place = navigation.addressed();
+		if (place?.kind !== 'agent') return;
+		untrack(() =>
+			void recorded.lookUp(place.id).then((found) => {
+				if (found && samePlace(place, navigation.addressed())) void navigation.restore(place);
+			})
+		);
+	});
 	const middle = $derived(navigation.middle);
 
 	// The archive is fetched when its view is open, and again with every new snapshot: a report may
@@ -331,6 +350,8 @@
 	/** The open agent while the 已關閉 section lists it instead: once 接回 brings it back to Herdr,
 	 *  its page is the agent's again. */
 	const closedAgent = $derived(agentId === null || agent ? undefined : closed.agents.find((candidate) => candidate.id === agentId));
+	/** The open agent, on neither of those, as an automation run recorded it: its page is read-only (#857). */
+	const recordedAgent = $derived(agentId === null || agent || closedAgent ? null : recordedAt(agentId));
 	/** The controllers of the Herdr tab and the command line: the roster's, and the bound ones off it. */
 	const herdrControllers = $derived(everyController(board.snapshot));
 	/** The open agent as the controller it is, while Herdr lists it: its page is the controller's. */
@@ -982,6 +1003,10 @@
 						<div class="left-herdr">
 							{#if closedAgent}
 								<ClosedAgentInfo agent={closedAgent} timeZone={closed.timeZone} controllers={herdrControllers} />
+							{:else if recordedAgent}
+								{#key recordedAgent.sessionId}
+									<RecordedAgentInfo session={recordedAgent} />
+								{/key}
 							{:else}
 								<p class="empty">{agentControl.relinking[view.id] ? RELINKING_TEXT : '這個 Agent 已不在 Herdr 的清單上：它已關閉。'}</p>
 							{/if}

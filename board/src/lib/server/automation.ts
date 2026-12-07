@@ -82,6 +82,7 @@ import type { EventWaiting } from '../board/types.ts';
 import { clearPause, EVENT_TASK_REASON, isConnected, isEventWait, readPauses, writePause } from './paused.ts';
 import { checkEvent, handoffNote, lookAt, resumeNote, startWait, taipeiText } from './event-tasks.ts';
 import { log } from './log.ts';
+import { findRecorded, type RecordedSession } from '../board/run-sessions.ts';
 
 /** How much of a command's output is kept: its last part, which says how it ended. */
 export const OUTPUT_KEEP_CHARS = 32_000;
@@ -186,6 +187,12 @@ export interface Automation {
 	aways(): Map<string, EventWaiting>;
 	/** The kept output of one run; null when there is none. */
 	output(taskId: string, runId: string): string | null;
+	/** One run as its record says now, from all the task's runs, not only the latest the pages get
+	 *  (#857); null when the task or run is unknown. */
+	run(taskId: string, runId: string): AutomationRun | null;
+	/** The run conversation recorded under this session ID (a task agent's, a fix round's or a
+	 *  checker's) in any task's runs (#857); null for any other ID. */
+	recorded(sessionId: string): RecordedSession | null;
 	/** Resolves once every run started so far has ended (tests and closing). */
 	idle(): Promise<void>;
 	close(): void;
@@ -2133,6 +2140,12 @@ export function createAutomation(options: {
 			} catch {
 				return null;
 			}
+		},
+		run(taskId, runId) {
+			return (runs.get(taskId) ?? []).find((entry) => entry.id === runId) ?? null;
+		},
+		recorded(sessionId) {
+			return findRecorded(sessionId, [...tasks.values()].map((task) => ({ task, runs: runs.get(task.id) ?? [] })));
 		},
 		idle: async () => {
 			while (children.size) await Promise.all(children.values());
