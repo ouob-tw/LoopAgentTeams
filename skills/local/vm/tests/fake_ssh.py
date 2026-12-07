@@ -11,7 +11,9 @@ appended to FAKE_EVENTS as ["ssh", alias, text, [options]], the text is split li
 shell would, and the words are run on the simulated host: `docker ...` through fake_docker.py
 with that host's own state and events files, `cat /proc/meminfo`, `nproc`, and vm's host
 probe (`sh -c <script> vm-host-probe <root> <sdk> <java>`). An unknown or down host exits
-255 like ssh does; any other remote command fails with 127."""
+255 like ssh does; any other remote command fails with 127, except on a host with "shell":
+true, which also simulates Android there (see below; "home_dir", "bin", "android_state",
+"proc")."""
 import json
 import os
 import shlex
@@ -75,11 +77,64 @@ if words[:2] == ['sh', '-c'] and len(words) == 7 and words[3] == 'vm-host-probe'
              f"cores={host.get('cores', 20)}", f"kvm={host.get('kvm', 'ok')}",
              f"tun={host.get('tun', 'ok')}", f"docker={host.get('docker', 'ok')}",
              f"disk_free_kb={int(host.get('disk_free_gb', 279) * 1024 * 1024)}"]
+    for key, given in (('sdk', words[5]), ('java', words[6])):
+        if given:
+            lines.append(f'{key}={home + given[1:] if given.startswith("~/") else given}')
     if words[5]:
         lines += [f'android_missing={p}' for p in host.get('android_missing', [])]
     if words[6]:
         lines += [f'java_missing={p}' for p in host.get('java_missing', [])]
     print('\n'.join(lines))
     sys.exit(0)
-print(f'fake ssh: unexpected remote command {words}', file=sys.stderr)
-sys.exit(127)
+if not host.get('shell'):
+    print(f'fake ssh: unexpected remote command {words}', file=sys.stderr)
+    sys.exit(127)
+
+# A host with "shell": its Android side. Programs vm runs there by name (ps, ss, taskset;
+# kill is handled here, since a shell would use its own) are shims in host["bin"] that call fake_android.py with this host's own state,
+# process folder and call log; the SDK's adb, emulator and avdmanager under host["sdk"] are
+# shims too. The process mark and the emulator console are read from that state (never the
+# real /proc or a real port); everything else (vm's small scripts, tar, rm, tail) runs in a
+# real shell whose HOME is host["home_dir"], so the files land in the test's folder.
+lab_env = {**os.environ, 'HOME': host['home_dir'], 'PATH': f"{host['bin']}:{os.environ['PATH']}",
+           'FAKE_ANDROID_STATE': host['android_state'], 'FAKE_PROC': host['proc'],
+           'FAKE_EVENTS': host['events']}
+for name in ('VM_HOME', 'ANDROID_AVD_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT'):
+    lab_env.pop(name, None)
+if words[:2] == ['sh', '-c'] and words[3:4] == ['vm-proc-mark'] and len(words) == 5:
+    folder = Path(host['proc']) / words[4]
+    try:
+        uid = next(line.split()[1] for line in (folder / 'status').read_text().splitlines()
+                   if line.startswith('Uid:'))
+        environ = (folder / 'environ').read_bytes()
+    except (OSError, StopIteration):
+        sys.exit(1)
+    print(f'me={os.getuid()}\nuid={uid}')
+    for item in environ.split(b'\0'):
+        if item.startswith(b'VM_ADB_LEASE='):
+            print(item.decode())
+            break
+    sys.exit(0)
+if words[:1] == ['kill']:  # a shell's own kill could not reach a fake process
+    result = subprocess.run([sys.executable, str(TESTS / 'fake_android.py'), 'kill', *words[1:]],
+                            env=lab_env)
+    sys.exit(result.returncode)
+if words[:2] == ['bash', '-c'] and words[3:4] == ['vm-console'] and len(words) == 6:
+    result = subprocess.run([sys.executable, str(TESTS / 'fake_android.py'), 'console', *words[4:]],
+                            env=lab_env)
+    sys.exit(result.returncode)
+if words[:2] == ['sh', '-c'] and words[3:4] == ['vm-emulator-start'] and len(words) > 5:
+    # Run the command line synchronously (it only records a fake process), its output in the
+    # log there; print the PID of the emulator it made, or a PID that does not exist.
+    log, argv = words[4], words[5:]
+    Path(log).parent.mkdir(parents=True, exist_ok=True)
+    state_path = Path(host['android_state'])
+    before = set(json.loads(state_path.read_text()).get('procs', {}))
+    with open(log, 'w') as out:
+        subprocess.run(argv, env=lab_env, stdout=out, stderr=subprocess.STDOUT,
+                       stdin=subprocess.DEVNULL)
+    made = set(json.loads(state_path.read_text()).get('procs', {})) - before
+    print(sorted(made)[0] if made else '999999')
+    sys.exit(0)
+result = subprocess.run(['sh', '-c', text], env=lab_env, cwd=host['home_dir'])
+sys.exit(result.returncode)

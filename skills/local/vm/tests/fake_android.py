@@ -1,4 +1,4 @@
-"""Stand-in for `ps`, `ss`, `adb`, `kill`, the emulator console and the Android `emulator` in
+"""Stand-in for `ps`, `ss`, `adb`, `kill`, `taskset`, the emulator console and the Android `emulator` in
 the vm tests, plus the process folder (VM_PROC) vm reads environments from.
 
 Called as `fake_android.py <role> <args...>`. FAKE_ANDROID_STATE holds
@@ -209,7 +209,9 @@ def transfer(state, serial, word, words):
             progress(remote)
             drop(state, serial)
             fail('adb: error: connection to the device was lost (fake)')
-        Path(local).write_bytes(b'x' * (size - 1 if take(state, 'short_pull') else size))
+        content = state.get('remote_content', {}).get(remote)
+        data = bytes.fromhex(content) if content is not None else b'x' * size
+        Path(local).write_bytes(data[:-1] if take(state, 'short_pull') else data)
         print(f'{remote}: 1 file pulled, 0 skipped.')
     elif word == 'push':
         if len(words) != 2 or not os.path.isfile(words[0]):
@@ -220,6 +222,8 @@ def transfer(state, serial, word, words):
             drop(state, serial)
             fail('adb: error: connection to the device was lost (fake)')
         files[words[1]] = os.path.getsize(words[0])
+        if files[words[1]] <= 65536:  # small files keep their bytes, so a pull returns them
+            state.setdefault('remote_content', {})[words[1]] = Path(words[0]).read_bytes().hex()
         print(f'{words[0]}: 1 file pushed, 0 skipped.')
     else:
         apk = words[-1] if words else ''
@@ -227,6 +231,8 @@ def transfer(state, serial, word, words):
             fail(f'fake adb: unexpected install {words}')
         print('Performing Streamed Install')
         installed = state.setdefault('installed', [])
+        state.setdefault('installed_bytes', {})[os.path.basename(apk)] = \
+            Path(apk).read_bytes().hex() if os.path.isfile(apk) else None
         if take(state, 'drops'):
             installed.append(os.path.basename(apk))  # the device finished; the reply was lost
             drop(state, serial)
@@ -250,6 +256,14 @@ def own_devices(state, server):
 def main():
     state_path = Path(os.environ['FAKE_ANDROID_STATE'])
     role, args = sys.argv[1], sys.argv[2:]
+    if role == 'taskset':  # `taskset -c <cpuset> <program...>`: log it, then run the program
+        if len(args) < 3 or args[0] != '-c' or not all(
+                part.replace('-', '', 1).isdigit() for part in args[1].split(',')):
+            fail(f'fake taskset: unexpected call {args}')
+        with open(os.environ['FAKE_EVENTS'], 'a') as events:
+            events.write(json.dumps(['taskset', *args[:2]]) + '\n')
+        os.environ['FAKE_AFFINITY'] = args[1]
+        os.execvp(args[2], args[2:])
     with open(state_path.with_suffix('.lock'), 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = json.loads(state_path.read_text())
@@ -342,6 +356,8 @@ def handle(state, role, args):
         if avd in state.get('fail_start', []):
             fail('FATAL | broken system image')
         pid = spawn(state, [ENGINE, *args], kept(os.environ))
+        if os.environ.get('FAKE_AFFINITY'):
+            state.setdefault('affinity', {})[pid] = os.environ['FAKE_AFFINITY']
         server = os.environ.get('ANDROID_ADB_SERVER_PORT', '5037')
         if avd not in state.get('unregistered', []):
             target = server_pid(state, int(server))
