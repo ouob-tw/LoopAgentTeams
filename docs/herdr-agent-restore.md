@@ -1,62 +1,74 @@
-# Herdr 啟動復原與原權限
+# Herdr 啟動復原（背景程式）
 
-此工具供終端版 Herdr 0.9.5、Claude、Codex 使用，修正官方整合只保存會話編號、復原時遺失 HCOM 啟動資料及權限的情況。它另加鉤子，不修改 Herdr 管理的腳本、不接管畫面狀態，也不搬移到 Herdr Core。
+Herdr 0.9.5 重開時，會在原面板執行每個面板保存的「重開指令」。`scripts/lat-agent-restore watch` 是在背景執行的小程式，負責讓 Claude、Codex 面板的重開指令一直是最新的。它不用鉤子，也不改 Herdr、HCOM。
 
-`scripts/lat-agent-restore` 保存確切會話、資料夾、程序身分、客戶端設定目錄及已觀察到的權限。Herdr 保存的復原命令為 `lat-agent-restore resume <client> <session>`。資料以 JSON 原子寫入，目錄 0700、檔案 0600，預設在 `~/.local/state/lat-agent-restore`；隔離測試可另設絕對路徑 `LAT_RESTORE_STATE_DIR`。
+## 怎麼運作
 
-HCOM 管理的 Agent 透過 `hcom r NAME --go --run-here --dir CWD` 接回原身分，沿用 HCOM 保存的啟動資料，另明確指定原權限。獨立啟動的客戶端則使用原會話的原生 resume。兩者都在 Herdr 復原的原窗格內啟動。
+- 跟著 Herdr 的事件（面板建立、偵測到 Agent、結束、關閉、移動），另外每 10 秒補掃一次；有面板還沒登記成功時改成 3 秒一次。
+- 每個 Agent 面板：用 `pane.process_info` 找到面板裡的 Claude／Codex 程序（Codex 的 `app-server`、`exec` 等非互動程序不算），讀它實際的啟動參數、資料夾、`CLAUDE_CONFIG_DIR`／`CODEX_HOME` 與 HCOM 身分。Herdr 的 Agent 標籤只當參考（實測 Herdr 會把 node 包裝的 Codex 標成 Claude）。
+- 組好的指令用 `pane.report_agent_session`（`source` 為 `lat:restore`、`resume_argv`）交給 Herdr 保存。指令有變（程序重啟、換參數、暫停）才重送，另外每 5 分鐘重送一次；Herdr 重開後全部重送。
+- 讀不齊資料時跳過該面板、寫一行紀錄，下一輪再試；不改用預設權限硬開。紀錄是 JSON，每行一筆，同一面板同一原因只寫一次；紀錄只寫面板、程序編號與原因，不寫指令內容（指令可能含私人設定）。
 
-HCOM 接回後，監督程序最多等待 30 秒，驗證自己啟動的原生子程序、確切身分／會話／資料夾／窗格、HCOM 程序識別碼、程序啟動身分及同批次 ready 紀錄，再直接重綁新的伺服器、PID、啟動參數與批次。不需要再次送出提示，也不依賴閒置 Codex 再觸發鉤子；下一次重啟仍使用完整歸屬核對。驗證逾時或失敗會明確顯示錯誤，監督程序繼續等待客戶端結束並保留重複啟動鎖，不會放寬原核對或偷偷停止已接回的客戶端。
+## 重開指令
 
-閒置 Codex 接回後，HCOM 可能尚未填入新對話檔路徑。只有這個欄位不存在、為 null 或空字串，且原身分與程序核對已通過的自動重綁，才使用原保存的絕對對話檔路徑；該檔必須仍存在、會話編號與原資料夾相符，且完整權限與本次接回模式相同。驗證與保存共用這個已確認路徑，不修改 HCOM 資料庫。若 HCOM 已提供非空路徑，卻無法讀取或指向錯誤會話，直接拒絕，不改用舊檔；一般手動登記也不適用此補救。
+| 情況 | 指令 |
+|---|---|
+| 仍在 HCOM 上（程序有 `HCOM_INSTANCE_NAME`，或對話編號對得上 HCOM 的紀錄），而且已有第一回合 | `env -C <資料夾> HCOM_DIR=<…> hcom r <名稱> --go --run-here --dir <資料夾>`，HCOM 自己重放保存的啟動參數。HCOM 還沒記下對話編號時先不登記，下一輪再試 |
+| 看板暫停中（`hcom stop` 已移除它的紀錄）或不在 HCOM | `lat-agent-restore exec --cwd <資料夾> [--set CLAUDE_CONFIG_DIR=…] -- claude --resume <id> <原參數>`；Codex 為 `… -- codex resume <id> <原參數>`。`exec` 執行時先清掉所有 `HCOM_` 開頭的環境變數再啟動客戶端，就算 Herdr 自己的環境帶著也不會接上 HCOM |
+| 還沒有第一回合（Claude 還沒有對話檔、Codex 還沒有開著的對話紀錄檔），HCOM Agent 也一樣（`hcom r` 接不回空對話）。Claude 的對話編號沒人回報時，若它的專案資料夾裡沒有在它啟動後寫入的對話檔、也不是用 `--continue`／`--resume` 啟動，也算這一種 | 沒有對話可接，同樣經 `exec` 不帶 HCOM 用原參數重新啟動；Claude 知道編號時加 `--session-id <id>` 沿用同一個編號，不知道時直接 `claude <原參數>`；Codex 直接 `codex <原參數>`。指令裡另帶 `--pane <面板>`，讓兩個條件相同的面板不會被 Herdr 當成重複而只開一個 |
 
-## 權限來源與限制
-
-- Claude 採鉤子的 `permission_mode`；沒有時讀該會話最近一筆主對話使用者紀錄的 `permissionMode`。受限模式會明確停用 BYPASS，以免舊的 `--dangerously-skip-permissions` 優先於 `--permission-mode`。
-- Codex 只接受該會話 `session_meta` 驗證後的最新 `turn_context`，包含 `approval_policy`、`sandbox_policy` 與 `approvals_reviewer`。使用明確權限設定，避免之後修改全域預設而提高權限。工作區可寫模式必須有完整的可寫路徑、網路及暫存目錄設定；不支援或不完整的組合會停止。
-- Codex 尚無第一回合資料時，不宣稱已能保留權限。`UserPromptSubmit`、`Stop` 會刷新資料；`SessionStart` 也會嘗試，但不會從不存在的欄位推測模式。已有 BYPASS 啟動旗標、但最新紀錄已改成受限模式時，目前拒絕自動復原，因為 `hcom r` 不能安全移除舊旗標。
-- Codex 原啟動參數中的 `--sandbox`／`--ask-for-approval`（含短參數及等號寫法）與已確認模式相符時可正常保留；值衝突或缺少值時拒絕。`--approve-for-me` 只接受相符的工作區可寫、自動審查模式；不猜測舊版 `--full-auto` 的效果。
-- 切換權限後尚未產生紀錄或鉤子事件，最後紀錄可能仍是舊模式。安裝後及驗收時必須由另一人查看原生畫面的實際權限；參數測試不代表客戶端實際模式已通過。
-- 舊會話不會因安裝而自動變成 BYPASS。無法確認資料、程序歸屬或權限時拒絕復原。此時 Herdr 顯示工具錯誤，必須先補齊證據；工具不改用目前預設權限啟動。
-
-Claude 正常退出的 `SessionEnd` 使該會話不再符合復原條件。實際 Claude 2.1.334 在 Herdr 0.9.5 關閉伺服器時回報 `reason=other`；此情況暫留候選，但復原前必須確認原 Herdr socket 對端程序的啟動身分已消失。HCOM 已清除的資料只接受內容完全吻合的最新停止快照，且原因為下列之一：`system/process_exit`；同一啟動批次已有 HCOM ready 紀錄的 `session/exit:other`（需有該次 `other` 事件）或 `pty/killed`（Herdr 關閉時終止的 PTY client，Codex 沒有 SessionEnd，不要求 `other`）；ready 若記在 `identity_recovered` 改名前的名字（同一 session、改名前記錄）也算。看板暫停通訊留下的 `cli/external`，若暫停目錄（`LAT_HCOM_PAUSED_DIR`，預設 `$XDG_STATE_HOME/lat/hcom-paused`）有同 session、client、面板、名稱（去掉 tag 前綴）的暫停紀錄，且該次為 `other`，則不接 HCOM、直接以原 client 恢復，暫停紀錄不動。其餘明確終止與不明原因一律拒絕。Codex 0.164.0 的 `/hooks` 已確認支援 `SessionEnd`，亦安裝相同鉤子；實際關機與正常退出事件仍須隔離驗收確認。
-
-仍在執行的原程序、HCOM 程序、其他正在復原的同一會話，以及已變更的 HCOM 身分／工作目錄／啟動資料都會被拒絕。原 Herdr 仍在運作時不能手動使用此工具重新開啟另一份會話。
+- 權限只看啟動參數：BYPASS 啟動的照樣 BYPASS，沒帶的也不會被提高。Shift+Tab 臨時切換不追。
+- 原參數會去掉：第一句提示（`--` 之後與一般位置參數）、原有的 `--resume`／`--continue`／`--session-id`／`--fork-session`、`--worktree` 等會換地方或重送的參數、Codex 的 `-i` 圖片。暫停或不在 HCOM 時，也去掉指向 HCOM 目錄的參數（HCOM 的設定、外掛）和 Codex 的 HCOM 開場說明（`developer_instructions`）。
+- `CLAUDE_CONFIG_DIR`／`CODEX_HOME` 有設定時寫進指令。
+- 原參數照原樣保存，包括直接寫在參數裡的設定內容（例如 `--settings` 的 JSON）。這些文字本來就看得到（程序清單），只存進使用者自己的 Herdr 存檔；背景程式的紀錄則完全不寫指令內容。
+- `lat-agent-restore` 必須在 **Herdr 伺服器啟動時**的 PATH 上（安裝器會建立 `~/.local/bin/lat-agent-restore`），`uv` 也要找得到。
+- 對話編號來源，依序：Codex 程序目前開著的對話紀錄檔（`rollout-…jsonl`，在 TUI 裡 `/resume` 換對話後也是最新的）；Herdr 官方整合回報的 `agent_session`；啟動參數裡寫明的編號（`--resume`／`--session-id`、`codex resume <id>`）。連到遠端（`--remote`）的 Codex 讀不到本機紀錄檔，查不到編號時先不登記。
+- 參數表裡沒有的選項無法判斷是否帶值，該面板會跳過；這時 Herdr 用它自己的接續方式（只帶對話編號，用預設權限、不接 HCOM），權限只會變低不會變高。Herdr 的限制：最多 64 個參數、8192 位元組（UTF-8）、不能有單引號或控制字元，超過也會跳過。
 
 ## 安裝
 
-先在穩定保留的 checkout 完成審查與測試；不要從之後會刪除的 worktree 安裝。以下先預覽，不寫檔；確認輸出的路徑屬於預期的客戶端設定，再加 `--apply`。安裝不會重啟 Herdr 或任何 Agent，也不修改官方整合。
+在穩定保留的 checkout 執行（不要用之後會刪的 worktree）。先預覽，確認後加 `--apply`：
 
 ```bash
-uv run --no-project python scripts/install-agent-restore.py install --client claude --config ~/.claude/settings.json --bin-dir ~/.local/bin
-uv run --no-project python scripts/install-agent-restore.py install --client codex --config ~/.codex/hooks.json --bin-dir ~/.local/bin
+uv run --no-project python scripts/install-agent-restore.py install
+uv run --no-project python scripts/install-agent-restore.py install --apply
 ```
 
-若客戶端使用 `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME`，請明確指定該目錄的 `settings.json` 或 `hooks.json`。安裝器保留其他設定與鉤子，增加 `SessionStart`、`UserPromptSubmit`、`Stop`、`SessionEnd`；再次執行不會重複增加。已被修改或指向另一個 checkout 的同名鉤子、非本工具的同名執行檔都會被拒絕。每個設定檔以原子替換寫入，寫入前再次比對，發現中途被修改就停止。一次只處理一個客戶端。
+安裝會：
 
-`~/.local/bin` 必須出現在 **Herdr 伺服器啟動時**的 PATH，且可找到 `uv`、`hcom`、對應客戶端。安裝器建立指向 repo 程式的同名連結；Herdr 的復原命令不允許使用絕對執行檔路徑。Codex 若要求信任新鉤子，先在客戶端完成信任；未信任不能算已啟用。
+1. 建立 `~/.local/bin/lat-agent-restore` 連結（舊存檔仍用這個名字呼叫）。
+2. 寫入使用者層級服務 `~/.config/systemd/user/lat-agent-restore.service` 並 `enable`、`restart`。開機自動啟動需要 linger（`loginctl show-user $USER -p Linger` 應為 `yes`）。
+3. 服務啟動成功後，才從 `~/.claude/settings.json` 和 `~/.codex/hooks.json` 移除舊鉤子。只移除與舊安裝器在同一個 checkout 寫下的字串完全相同的指令（`uv run --no-project python <這個 checkout>/scripts/lat-agent-restore hook claude|codex`）；被改過、合併了其他動作或來自其他 checkout 的指令都不動，請自行比對。設定檔位置不同時用 `--claude-config`／`--codex-config` 指定。
 
-對尚未重啟的 HCOM Agent，可逐一補登記，不送出提示、不重啟 Agent：
+Herdr socket 不在 `~/.config/herdr/herdr.sock` 時加 `--socket <路徑>`。查看狀態與紀錄：
 
 ```bash
-HCOM_DIR=/absolute/hcom-directory uv run --no-project python scripts/lat-agent-restore register-live EXACT_HCOM_NAME
+systemctl --user status lat-agent-restore
+journalctl --user -u lat-agent-restore -f
+uv run --no-project python scripts/lat-agent-restore watch --once --dry-run   # 只在終端機印出會登記的指令
 ```
 
-此命令驗證 HCOM 的 PID 啟動身分、原生程序、程序自己的 HCOM 身分、Herdr 窗格、資料夾與確切對話紀錄，再用該程序的 Herdr socket 登記。缺少 PID 身分或最新權限資料者會拒絕，不批次猜測。輸出的「已登記」只代表已送出附加資料，仍須讀取隔離 Herdr 保存的 `agent_resume` 確認確實接受，並獨立核對原生畫面的目前模式；Herdr 成功回覆本身不足以證明保存。
+## 舊存檔
 
-Herdr 的原生程序偵測可能晚於 `SessionStart`。只有 `resume_not_accepted` 回覆會在確認原程序仍存在後重試，最多四次，間隔依序為 0.1、0.25、0.5 秒；其他錯誤立即停止。另一個來源已持有窗格也可能回覆同一錯誤，重試不會接管狀態，次數用完仍明確拒絕。
+舊版（鉤子）在 Herdr 存檔裡留下 `lat-agent-restore resume <client> <session>`。背景程式啟動後，仍在執行的 Agent 會在幾秒內被新指令覆蓋。還沒被覆蓋的舊指令仍可執行：舊紀錄（`~/.local/state/lat-agent-restore`）有 HCOM 名稱、且看板沒有這個對話的暫停紀錄時，照舊版用 `hcom r <名稱> --go --run-here --dir <資料夾>` 接回（HCOM 重放自己保存的啟動參數，不另加權限）；其他情況不接 HCOM、不帶任何權限參數，直接 `claude --resume <id>`／`codex resume <id>`。有舊紀錄時沿用其中的資料夾與客戶端設定目錄，沒有時用面板資料夾。舊版的程序身分、停止原因等檢查都不再做。
 
 ## 還原
 
-先停用附加鉤子；預覽後加 `--apply`：
-
 ```bash
-uv run --no-project python scripts/install-agent-restore.py uninstall --client claude --config ~/.claude/settings.json --bin-dir ~/.local/bin
-uv run --no-project python scripts/install-agent-restore.py uninstall --client codex --config ~/.codex/hooks.json --bin-dir ~/.local/bin
+uv run --no-project python scripts/install-agent-restore.py uninstall --apply
 ```
 
-還原只移除本次命令完全相符的鉤子，保留使用者新增的其他設定；若附加命令被人修改，停止並人工比對，避免覆蓋修改。共用執行檔連結與側錄資料會保留，因為既有 Herdr 快照仍可能引用它；在另一次授權的維護時段，確認沒有快照引用後才用 `trash-put` 移除連結與一般資料。需要緊急停用復原時，先在隔離／維護設定停用 Herdr 自動復原，再處理快照，不直接更改正在使用的正式快照。不要移除官方 Herdr 整合。
+停用並移除服務；`lat-agent-restore` 連結保留，因為 Herdr 存檔可能還在用。若要回到舊的鉤子版本，切回舊版 git 版本後依當時文件重新安裝。
 
-## 驗證層級
+## 限制
 
-`scripts/tests/test_agent_restore.py` 驗證資料／參數、錯誤拒絕及鉤子安裝；不發送供應商請求，不證明實際客戶端權限。完整驗收須另在獨立設定、socket、HCOM_DIR 的 Herdr 完成停機、開機、接上終端，再分別核對 Claude／Codex 的 BYPASS、受限模式、身分、資料夾、正常退出及重複程序。正式 Herdr 不需要為這項測試重啟。
+- Herdr 只接受它已偵測到原生程序的面板（之前回 `resume_not_accepted`，背景程式會重試）。
+- Agent 正常結束後，是否不再重開取決於 Herdr 是否已忘記該面板；隔離實測中 Herdr 在 Claude `/exit` 後 25 秒仍標示該面板有 Agent。
+- `hcom r` 的接回行為由 HCOM 決定；背景程式只在 HCOM 沒有保存啟動參數（中途加入的 session）時補上原參數。
+- 還沒有第一回合的 HCOM Agent 重開後不接回 HCOM 名稱（`hcom r` 接不回空對話）；HCOM 開的 Agent 啟動時就有第一句提示，實際上很少遇到。
+- 暫停或不在 HCOM 的 Codex，`developer_instructions` 內容含有 `hcom` 字樣時會被當成 HCOM 的開場說明拿掉。
+- 安裝器寫入設定檔前會再比對一次；比對後到替換之間的極短時間內若客戶端同時存檔，那次存檔會被蓋掉。
+
+## 測試
+
+`scripts/tests/test_agent_restore.py`：組指令、跳過條件、程序與 HCOM 判斷、socket 格式、舊指令、安裝與移除。完整的停機重開驗收要在獨立設定、socket、`HCOM_DIR` 的 Herdr 做，不重啟正式 Herdr。

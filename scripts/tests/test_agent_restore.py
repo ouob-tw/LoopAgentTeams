@@ -1,11 +1,17 @@
 import importlib.machinery
 import importlib.util
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
+import socket
+import subprocess
+import sys
 import sqlite3
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -18,619 +24,569 @@ install_spec = importlib.util.spec_from_file_location('install_restore', SCRIPT.
 install = importlib.util.module_from_spec(install_spec)
 install_spec.loader.exec_module(install)
 
+HCOM = '/home/u/.hcom'
+HCOM_CLAUDE = ['claude', '--dangerously-skip-permissions', '--model', 'claude-opus-5-5', '--effort', 'medium',
+               '--plugin-dir', f'{HCOM}/plugin', '--settings', f'{HCOM}/claude/settings.json', '--', 'first prompt']
+HCOM_CODEX = ['codex', '--dangerously-bypass-approvals-and-sandbox', '-c',
+              'developer_instructions=You are in hcom. ' + 'x' * 9000, '-m', 'gpt-6.1', 'first prompt']
 
-class RestoreTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='issue803-unit-')
-        self.addCleanup(self.temp.cleanup)
-        self.directory = Path(self.temp.name)
-        self.state = self.directory / 'state'
-        self.env = mock.patch.dict(os.environ, {'LAT_RESTORE_STATE_DIR': str(self.state), 'HERDR_ENV': '1',
-                                                'HERDR_PANE_ID': 'w1:p1',
-                                                'LAT_HCOM_PAUSED_DIR': str(self.directory / 'paused')}, clear=True)
-        self.env.start()
-        self.addCleanup(self.env.stop)
-        self.transcript = self.directory / 'session.jsonl'
-        self.transcript.write_text(json.dumps({'sessionId': 'session', 'type': 'user', 'permissionMode': 'default'}) + '\n')
 
-    def record(self):
-        record = {'version': 1, 'client': 'claude', 'session': 'session', 'eligible': True,
-                  'pid': 123, 'pid_identity': 'old-boot:old-start', 'cwd': str(self.directory),
-                  'mode': 'bypassPermissions', 'transcript_mode': 'bypassPermissions', 'transcript': str(self.transcript), 'hcom': None,
-                  'client_env': {}, 'pane': 'w1:p1'}
-        record['server'] = {'pid': 456, 'identity': 'old-server'}
-        path = restore.root() / f"{restore.key('claude', 'session')}.json"
-        restore.write_record(path, record)
-        return path, record
+def plain(cwd, home=None, pane=None):
+    """Prefix of a command that runs without any HCOM_* variable."""
+    return (['lat-agent-restore', 'exec', '--cwd', cwd] + (['--pane', pane] if pane else [])
+            + (['--set', home] if home else []) + ['--'])
 
-    def codex_mode(self, kind='danger-full-access'):
-        return {'approval': 'never', 'sandbox': {'type': kind}, 'reviewer': 'user'}
 
-    def test_claude_effective_downgrade_disables_stored_skip(self):
-        args = restore.permission_args('claude', 'default', ['--dangerously-skip-permissions'])
-        self.assertEqual(args, ['--settings', restore.DISABLE, '--permission-mode', 'default'])
-        self.assertEqual(restore.permission_args('claude', 'bypassPermissions'), ['--permission-mode', 'bypassPermissions'])
+def body(argv):
+    """The command after the `env` prefix."""
+    return argv[next(i for i, a in enumerate(argv) if a in {'claude', 'codex', 'hcom'}):]
 
-    def test_unknown_modes_never_get_defaults(self):
-        for client, mode in [('claude', None), ('claude', 'made-up'), ('codex', {}),
-                             ('codex', {'approval': 'never', 'sandbox': {'type': 'danger-full-access'}})]:
-            with self.subTest(client=client, mode=mode), self.assertRaises(restore.Refuse):
-                restore.permission_args(client, mode)
 
-    def test_codex_effective_bypass_and_restricted_profile(self):
-        args = restore.permission_args('codex', self.codex_mode(), ['--yolo'])
-        self.assertIn('default_permissions=":danger-full-access"', args)
-        self.assertIn('approval_policy="never"', args)
-        restricted = self.codex_mode('workspace-write')
-        restricted['approval'] = 'on-request'
-        restricted['sandbox'].update(writable_roots=['/tmp/project'], network_access=False,
-                                     exclude_tmpdir_env_var=True, exclude_slash_tmp=True)
-        args = restore.permission_args('codex', restricted)
-        self.assertIn('default_permissions=":workspace"', args)
-        self.assertIn('sandbox_workspace_write.network_access=false', args)
-        for stored in [['--yolo'], ['--sandbox', 'danger-full-access'], ['--approve-for-me'], ['--sandbox=read-only']]:
-            with self.subTest(stored=stored), self.assertRaises(restore.Refuse):
-                restore.permission_args('codex', restricted, stored)
+class BuildTests(unittest.TestCase):
+    def test_claude_plain_resume_keeps_launch_options_and_drops_prompt_and_old_resume(self):
+        args = ['--resume', 'old', '--continue', '--model', 'opus', '--permission-mode', 'plan',
+                '--add-dir', '/a', '/b', '--', 'do it']
+        argv = restore.build_plain('claude', args, 'S1', '/work', {'CLAUDE_CONFIG_DIR': '/cfg'})
+        self.assertEqual(argv, plain('/work', 'CLAUDE_CONFIG_DIR=/cfg') + ['claude', '--resume', 'S1',
+                                '--model', 'opus', '--permission-mode', 'plan', '--add-dir', '/a', '/b'])
 
-    def test_codex_compatible_explicit_permission_flags_are_preserved(self):
-        mode = self.codex_mode('read-only')
-        mode['approval'] = 'on-request'
-        for stored in [
-            ['--sandbox', 'read-only', '--ask-for-approval', 'on-request'],
-            ['--sandbox=read-only', '--ask-for-approval=on-request'],
-            ['-s', 'read-only', '-a', 'on-request'],
-            ['-s=read-only', '-a=on-request'],
-            ['-sread-only', '-aon-request'],
-        ]:
-            with self.subTest(stored=stored):
-                self.assertEqual(restore.permission_args('codex', mode, stored), restore.permission_args('codex', mode))
+    def test_claude_positional_prompt_without_separator_is_dropped(self):
+        argv = restore.build_plain('claude', ['--dangerously-skip-permissions', 'fix the bug'], 'S1', '/w', {})
+        self.assertEqual(body(argv), ['claude', '--resume', 'S1', '--dangerously-skip-permissions'])
 
-    def test_codex_conflicting_or_missing_explicit_values_are_refused(self):
-        mode = self.codex_mode('read-only')
-        mode['approval'] = 'on-request'
-        for stored in [['--sandbox', 'danger-full-access'], ['--ask-for-approval=never'],
-                       ['-sworkspace-write'], ['-a=never'], ['--sandbox'], ['-a'],
-                       ['--sandbox', 'read-only', '--yolo']]:
-            with self.subTest(stored=stored), self.assertRaises(restore.Refuse):
-                restore.permission_args('codex', mode, stored)
+    def test_non_bypass_launch_is_not_raised(self):
+        argv = restore.build_plain('claude', ['--model', 'x'], 'S1', '/w', {})
+        self.assertNotIn('--dangerously-skip-permissions', argv)
+        self.assertNotIn('bypassPermissions', ' '.join(argv))
 
-    def test_codex_hcom_resume_accepts_matching_saved_restrictions(self):
-        _, record = self.record()
-        record['client'] = 'codex'
-        mode = self.codex_mode('read-only')
-        mode['approval'] = 'on-request'
-        record['mode'] = record['transcript_mode'] = mode
-        record['hcom'] = {'directory': str(self.directory), 'name': 'test', 'created_at': 1,
-                          'launch_args': ['--sandbox', 'read-only', '--ask-for-approval', 'on-request']}
-        self.transcript.write_text('\n'.join(json.dumps(item) for item in [
-            {'type': 'session_meta', 'payload': {'id': 'session'}},
-            {'type': 'turn_context', 'payload': {'approval_policy': mode['approval'], 'sandbox_policy': mode['sandbox'], 'approvals_reviewer': mode['reviewer']}}
-        ]) + '\n')
-        restore.write_record(self.state / f"{restore.key('codex', 'session')}.json", record)
-        row = {'session_id': 'session', 'tool': 'codex', 'directory': str(self.directory),
-               'created_at': 1, 'launch_args': json.dumps(record['hcom']['launch_args']), 'pid': 123}
-        with mock.patch.object(restore, 'hcom_row', return_value=row), mock.patch.object(restore, 'identity', return_value=None), mock.patch.object(restore, 'run_hcom', return_value=0) as run:
-            restore.resume('codex', 'session')
-        self.assertEqual(run.call_args.args[0][:7], ['hcom', 'r', 'test', '--go', '--run-here', '--dir', str(self.directory)])
-        self.assertIn('sandbox_mode="read-only"', run.call_args.args[0])
-        self.assertIn('approval_policy="on-request"', run.call_args.args[0])
+    def test_equals_and_attached_forms(self):
+        argv = restore.build_plain('claude', ['--model=x', '-rold', '--resume=old2'], 'S1', '/w', {})
+        self.assertEqual(body(argv), ['claude', '--resume', 'S1', '--model=x'])
+        argv = restore.build_plain('codex', ['-mgpt', '-c=a=1', '-s', 'read-only', 'resume', 'old'], 'T', '/w', {})
+        self.assertEqual(body(argv), ['codex', 'resume', 'T', '-mgpt', '-c=a=1', '-s', 'read-only'])
 
-    def test_idle_codex_bypass_empty_row_second_cold_resume(self):
-        self.assert_idle_codex_second_cold_resume(self.codex_mode())
+    def test_codex_plain_resume_with_home(self):
+        args = ['-a', 'on-request', '-s', 'workspace-write', '-i', 'a.png', 'b.png', 'prompt words']
+        argv = restore.build_plain('codex', args, 'T1', '/w', {'CODEX_HOME': '/acct'})
+        self.assertEqual(argv, plain('/w', 'CODEX_HOME=/acct') + ['codex', 'resume', 'T1',
+                                '-a', 'on-request', '-s', 'workspace-write'])
 
-    def test_idle_codex_restricted_empty_row_second_cold_resume(self):
-        mode = self.codex_mode('read-only')
-        mode['approval'] = 'on-request'
-        self.assert_idle_codex_second_cold_resume(mode)
+    def test_paused_hcom_client_resumes_without_hcom_settings_or_bootstrap(self):
+        argv = restore.build_plain('claude', HCOM_CLAUDE[1:], 'S1', '/w', {}, hcom_dir=HCOM)
+        self.assertEqual(body(argv), ['claude', '--resume', 'S1', '--dangerously-skip-permissions',
+                                      '--model', 'claude-opus-5-5', '--effort', 'medium'])
+        argv = restore.build_plain('codex', HCOM_CODEX[1:], 'T1', '/w', {}, hcom_dir=HCOM)
+        self.assertEqual(body(argv), ['codex', 'resume', 'T1', '--dangerously-bypass-approvals-and-sandbox',
+                                      '-m', 'gpt-6.1'])
+        own = ['-c', 'developer_instructions=Answer briefly', '-c', 'mcp_servers.x.env={T="v"}', '--yolo']  # the user's own options stay
+        self.assertEqual(body(restore.build_plain('codex', own, 'T1', '/w', {}, hcom_dir=HCOM))[3:], own)
 
-    def assert_idle_codex_second_cold_resume(self, mode):
-        class ColdShutdown(BaseException):
-            pass
+    def test_hcom_resume_uses_name_and_directory(self):
+        argv = restore.build_hcom('claude', HCOM_CLAUDE[1:], 'tugi', HCOM, '/w', {'CLAUDE_CONFIG_DIR': '/c'},
+                                  ['--dangerously-skip-permissions'])
+        self.assertEqual(argv, ['env', '-C', '/w', f'HCOM_DIR={HCOM}', 'CLAUDE_CONFIG_DIR=/c',
+                                'hcom', 'r', 'tugi', '--go', '--run-here', '--dir', '/w'])
+        self.assertEqual(argv[0], 'env')
 
-        _, record = self.record()
-        record['client'] = 'codex'
-        record['mode'] = record['transcript_mode'] = mode
-        original_args = (['--dangerously-bypass-approvals-and-sandbox'] if mode['sandbox']['type'] == 'danger-full-access'
-                         else ['--sandbox', 'read-only', '--ask-for-approval', 'on-request'])
-        record['hcom'] = {'directory': str(self.directory), 'name': 'test', 'created_at': 1,
-                          'launch_args': original_args, 'batch': 'old-batch'}
-        path = self.state / f"{restore.key('codex', 'session')}.json"
-        restore.write_record(path, record)
-        self.transcript.write_text('\n'.join(json.dumps(item) for item in [
-            {'type': 'session_meta', 'payload': {'id': 'session', 'cwd': str(self.directory)}},
-            {'type': 'turn_context', 'payload': {'approval_policy': mode['approval'], 'sandbox_policy': mode['sandbox'], 'approvals_reviewer': mode['reviewer']}}
-        ]) + '\n')
-        database = self.directory / 'hcom.db'
-        with closing(sqlite3.connect(database)) as db:
-            db.execute('CREATE TABLE instances (name, session_id, tool, directory, created_at, launch_args, pid, launch_context, transcript_path)')
-            db.execute('CREATE TABLE events (type, instance, data)')
-            db.execute('INSERT INTO instances VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                       ('test', 'session', 'codex', str(self.directory), 1, json.dumps(original_args), 123, '{}', str(self.transcript)))
-            db.commit()
-        proc = self.directory / 'proc/789'
-        proc.mkdir(parents=True)
-        proc.joinpath('cmdline').write_bytes(b'codex\0')
-        proc.joinpath('cwd').symlink_to(self.directory, target_is_directory=True)
-        inherited = {'HERDR_ENV': '1', 'HERDR_PANE_ID': 'w1:p1', 'HERDR_SOCKET_PATH': '/owned/new/socket',
-                     'HCOM_INSTANCE_NAME': 'test', 'HCOM_DIR': str(self.directory),
-                     'HCOM_PROCESS_ID': 'new-process', 'HCOM_LAUNCH_BATCH_ID': 'new-batch'}
-        proc.joinpath('environ').write_text('\0'.join(f'{name}={value}' for name, value in inherited.items()))
-        new_args = original_args + restore.permission_args('codex', record['mode'])
-        child = mock.MagicMock(pid=789)
-        child.poll.return_value = None  # idle native client: no prompts and no hooks
-        child.wait.side_effect = ColdShutdown
+    def test_adopted_hcom_session_forwards_original_options(self):
+        argv = restore.build_hcom('claude', ['--dangerously-skip-permissions', 'hi'], 'luna', HCOM, '/w', {}, [])
+        self.assertEqual(argv[-1], '--dangerously-skip-permissions')
 
-        def launch(*args, **kwargs):
-            with closing(sqlite3.connect(database)) as db:
-                db.execute("UPDATE instances SET created_at=?, launch_args=?, pid=?, launch_context=?, transcript_path=''",
-                           (2, json.dumps(new_args), 789, json.dumps({'pid_identity': 'new-client', 'pane_id': 'w1:p1', 'process_id': 'new-process'})))
-                db.execute('INSERT INTO events VALUES (?, ?, ?)', ('life', 'test', json.dumps({'action': 'ready', 'batch_id': 'new-batch'})))
-                db.commit()
-            context = mock.MagicMock()
-            context.__enter__.return_value = child
-            return context
-
-        def fixture_path(value):
-            value = str(value)
-            return self.directory / value.lstrip('/') if value.startswith('/proc/') else Path(value)
-
-        fixture_path.home = Path.home
-        with mock.patch.object(restore, 'Path', fixture_path), mock.patch.object(restore, 'identity', side_effect=lambda pid: 'new-client' if pid == 789 else None), mock.patch.object(restore.subprocess, 'Popen', side_effect=launch), mock.patch.object(restore.subprocess, 'run', side_effect=ColdShutdown), mock.patch.object(restore, 'report', return_value={'pid': 999, 'identity': 'new-server'}), mock.patch.object(restore.time, 'monotonic', side_effect=[0, 31]):
-            with self.assertRaises(ColdShutdown):
-                restore.resume('codex', 'session')
-        rebound = restore.read_record(path)
-        self.assertEqual(rebound['pid'], 789)
-        self.assertEqual(rebound['pid_identity'], 'new-client')
-        self.assertEqual(rebound['server'], {'pid': 999, 'identity': 'new-server'})
-        self.assertEqual(rebound['hcom']['launch_args'], new_args)
-        self.assertEqual(rebound['hcom']['created_at'], 2)
-        self.assertEqual(rebound['hcom']['batch'], 'new-batch')
-        self.assertEqual(rebound['mode'], record['mode'])
-        self.assertEqual(rebound['transcript'], str(self.transcript))
-        self.assertTrue(rebound['eligible'])
-        # The next cold resume runs the unchanged strict ownership/argv guard.
-        with mock.patch.object(restore, 'identity', return_value=None), mock.patch.object(restore, 'run_hcom', return_value=0) as run:
-            self.assertEqual(restore.resume('codex', 'session'), 0)
-        self.assertEqual(run.call_count, 1)
-
-    def test_rebind_rejects_changed_session_before_capture(self):
-        _, record = self.record()
-        record['hcom'] = {'directory': str(self.directory), 'name': 'test'}
-        row = {'tool': 'claude', 'session_id': 'different-session', 'directory': str(self.directory)}
-        with mock.patch.object(restore, 'hcom_row', return_value=row), mock.patch.object(restore, 'capture') as capture:
-            with self.assertRaisesRegex(restore.Refuse, 'session/client/cwd changed'):
-                restore.register_live('test', expected=record, resume_pid=789, restored_mode='default')
-        capture.assert_not_called()
-
-    def test_codex_rebind_uses_saved_transcript_only_for_absent_path(self):
-        mode = self.codex_mode()
-        self.transcript.write_text('\n'.join(json.dumps(item) for item in [
-            {'type': 'session_meta', 'payload': {'id': 'session', 'cwd': str(self.directory)}},
-            {'type': 'turn_context', 'payload': {'approval_policy': mode['approval'], 'sandbox_policy': mode['sandbox'], 'approvals_reviewer': mode['reviewer']}}
-        ]) + '\n')
-        expected = {'transcript': str(self.transcript), 'cwd': str(self.directory)}
-        for row in [{'session_id': 'session'}, {'session_id': 'session', 'transcript_path': None},
-                    {'session_id': 'session', 'transcript_path': ''}]:
-            with self.subTest(row=row):
-                original = dict(row)
-                self.assertEqual(restore.codex_rebind_transcript(row, expected, mode), str(self.transcript))
-                self.assertEqual(row, original)  # HCOM row itself is not backfilled
-        with self.assertRaises(restore.Refuse):
-            restore.codex_rebind_transcript({'session_id': 'session', 'transcript_path': ''}, None, mode)
-
-    def test_codex_rebind_never_falls_back_from_nonempty_bad_path(self):
-        mode = self.codex_mode()
-        self.transcript.write_text('\n'.join(json.dumps(item) for item in [
-            {'type': 'session_meta', 'payload': {'id': 'session'}},
-            {'type': 'turn_context', 'payload': {'approval_policy': 'never', 'sandbox_policy': {'type': 'danger-full-access'}, 'approvals_reviewer': 'user'}}
-        ]) + '\n')
-        expected = {'transcript': str(self.transcript), 'cwd': str(self.directory)}
-        wrong = self.directory / 'wrong-session.jsonl'
-        wrong.write_text(json.dumps({'type': 'session_meta', 'payload': {'id': 'another-session'}}) + '\n')
-        for path in [str(wrong), str(self.directory), str(self.directory / 'missing.jsonl'), ' ']:
-            with self.subTest(path=path), self.assertRaises((restore.Refuse, OSError)):
-                restore.codex_rebind_transcript({'session_id': 'session', 'transcript_path': path}, expected, mode)
-        with mock.patch.object(Path, 'open', side_effect=PermissionError('unreadable')) as read:
-            with self.assertRaises(PermissionError):
-                restore.codex_rebind_transcript({'session_id': 'session', 'transcript_path': str(wrong)}, expected, mode)
-        self.assertEqual(read.call_count, 1)
-
-    def test_codex_saved_fallback_rejects_bad_header_cwd_or_policy(self):
-        mode = self.codex_mode()
-        expected = {'transcript': str(self.transcript), 'cwd': str(self.directory)}
-        row = {'session_id': 'session', 'transcript_path': ''}
-        header = {'type': 'session_meta', 'payload': {'id': 'session', 'cwd': str(self.directory)}}
-        context = {'type': 'turn_context', 'payload': {'approval_policy': 'never', 'sandbox_policy': {'type': 'danger-full-access'}, 'approvals_reviewer': 'user'}}
-        bad_records = [
-            [context],
-            [dict(header, payload={'id': 'other'}), context],
-            [dict(header, payload={'id': 'session', 'cwd': '/other'}), context],
-            [header],
-            [header, dict(context, payload={'approval_policy': 'unknown'})],
-            [header, context, dict(header, payload={'id': 'other'})],
+    def test_skips(self):
+        cases = [
+            ('claude', ['--model', 'x'], None, 'session ID'),
+            ('claude', ['--unknown-flag', 'x'], 'S', 'unknown claude option'),
+            ('claude', ['-p', 'hi'], 'S', 'not an interactive'),
+            ('claude', ['--model'], 'S', 'missing its value'),
+            ('codex', ['app-server', '--listen', 'x'], 'S', 'not an interactive'),
+            ('codex', ['--bogus'], 'S', 'unknown codex option'),
+            ('codex', ['exec', 'hi'], 'S', 'not an interactive'),
+            ('codex', ['-c', 'developer_instructions=' + 'x' * 9000], 'S', 'too long'),
+            ('claude', ['--name', "it's"], 'S', 'apostrophe'),
         ]
-        for records in bad_records:
-            with self.subTest(records=records):
-                self.transcript.write_text('\n'.join(json.dumps(item) for item in records) + '\n')
-                with self.assertRaises(restore.Refuse):
-                    restore.codex_rebind_transcript(row, expected, mode)
-        for path in [str(self.directory / 'missing.jsonl'), str(self.directory), 'relative.jsonl']:
-            with self.subTest(path=path), self.assertRaises(restore.Refuse):
-                restore.codex_rebind_transcript(row, dict(expected, transcript=path), mode)
+        for client, args, session, reason in cases:
+            with self.subTest(args=args[:2]), self.assertRaisesRegex(restore.Skip, reason):
+                restore.build_plain(client, args, session, '/w', {})
 
-    def test_idle_rebind_timeout_is_visible_and_preserves_lifetime_wait(self):
-        import io
-        _, record = self.record()
-        record['hcom'] = {'name': 'test'}
-        child = mock.MagicMock(pid=789)
-        child.poll.return_value = None
-        child.wait.return_value = 0
-        error = io.StringIO()
-        with mock.patch.object(restore.subprocess, 'Popen') as launch, mock.patch.object(restore, 'register_live', side_effect=restore.NotReady('pending readiness')), mock.patch.object(restore.time, 'monotonic', side_effect=[0, 31]), mock.patch.object(restore.time, 'sleep') as pause, mock.patch.object(restore.sys, 'stderr', error):
-            launch.return_value.__enter__.return_value = child
-            self.assertEqual(restore.run_hcom(['hcom', 'r', 'test'], record, 'default', {}, 9), 1)
-        child.wait.assert_called_once()
-        pause.assert_not_called()
-        self.assertIn('registration failed: pending readiness', error.getvalue())
+    def test_validate_matches_herdr_limits(self):
+        self.assertRaises(restore.Skip, restore.validate, ['env'] + ['x'] * 64)
+        self.assertRaises(restore.Skip, restore.validate, ['env', 'a\nb'])
+        self.assertRaises(restore.Skip, restore.validate, ['env', 'a\x85b'])  # C1 control
+        self.assertRaises(restore.Skip, restore.validate, ['env', '\u00e9' * 4097])  # 8194 UTF-8 bytes
+        self.assertEqual(restore.validate(['env', 'a']), ['env', 'a'])
 
-    def test_transcript_requires_exact_session_and_latest_mode(self):
-        self.transcript.write_text('\n'.join(json.dumps(v) for v in [
-            {'type': 'session_meta', 'payload': {'id': 'session'}},
-            {'type': 'turn_context', 'payload': {'approval_policy': 'never', 'sandbox_policy': {'type': 'danger-full-access'}, 'approvals_reviewer': 'user'}},
-            {'type': 'turn_context', 'payload': {'approval_policy': 'on-request', 'sandbox_policy': {'type': 'read-only'}, 'approvals_reviewer': 'user'}},
-        ]) + '\n{"partial":')
-        mode = restore.transcript_mode('codex', 'session', self.transcript)
-        self.assertEqual(mode['approval'], 'on-request')
-        with self.assertRaises(restore.Refuse):
-            restore.transcript_mode('codex', 'other', self.transcript)
+    def test_empty_values_are_kept(self):
+        argv = restore.build_plain('claude', ['--tools', '', '--system-prompt', '', '--permission-mode', 'plan'],
+                                   'S1', '/w', {})
+        self.assertEqual(body(argv)[3:], ['--tools', '', '--system-prompt', '', '--permission-mode', 'plan'])
 
-    def test_latest_claude_mode_wins_and_original_directory_used(self):
-        path, _ = self.record()
-        with mock.patch.object(restore, 'identity', return_value=None), mock.patch.object(restore.subprocess, 'run') as run:
-            run.return_value.returncode = 0
-            self.assertEqual(restore.resume('claude', 'session'), 0)
-        args = run.call_args.args[0]
-        self.assertEqual(args, ['claude', '--resume', 'session', '--settings', restore.DISABLE, '--permission-mode', 'default'])
-        self.assertEqual(run.call_args.kwargs['cwd'], str(self.directory))
-        self.assertFalse(restore.read_record(path)['eligible'])
-
-    def test_live_and_normally_stopped_sessions_refuse_launch(self):
-        path, record = self.record()
-        with mock.patch.object(restore, 'identity', return_value=record['pid_identity']), mock.patch.object(restore.subprocess, 'run') as run:
-            with self.assertRaises(restore.Refuse):
-                restore.resume('claude', 'session')
-            run.assert_not_called()
-        record['eligible'] = False
-        restore.write_record(path, record)
-        with mock.patch.object(restore.subprocess, 'run') as run:
-            with self.assertRaises(restore.Refuse):
-                restore.resume('claude', 'session')
-            run.assert_not_called()
-
-    def test_hcom_missing_row_never_adopts_stopped_snapshot(self):
-        database = self.directory / 'hcom.db'
-        with closing(sqlite3.connect(database)) as db:
-            db.execute('CREATE TABLE instances (name TEXT)')
-            db.commit()
-        with self.assertRaisesRegex(restore.Refuse, 'stopped'):
-            restore.hcom_row(str(self.directory), 'test')
-
-    def test_hcom_restore_keeps_identity_and_runs_in_restored_pane(self):
-        path, record = self.record()
-        record['hcom'] = {'directory': str(self.directory), 'name': 'test', 'created_at': 1, 'launch_args': ['--dangerously-skip-permissions']}
-        restore.write_record(path, record)
-        row = {'session_id': 'session', 'tool': 'claude', 'directory': str(self.directory),
-               'created_at': 1, 'launch_args': json.dumps(record['hcom']['launch_args']), 'pid': 123}
-        with mock.patch.object(restore, 'hcom_row', return_value=row), mock.patch.object(restore, 'identity', return_value=None), mock.patch.object(restore, 'run_hcom', return_value=0) as run:
-            restore.resume('claude', 'session')
-        self.assertEqual(run.call_args.args[0][:7], ['hcom', 'r', 'test', '--go', '--run-here', '--dir', str(self.directory)])
-        self.assertIn(restore.DISABLE, run.call_args.args[0])
-        self.assertEqual(run.call_args.args[3]['HCOM_DIR'], str(self.directory))
-
-    def test_custom_report_never_takes_state_authority(self):
-        _, record = self.record()
-        reply = mock.MagicMock()
-        reply.recv.return_value = b'{"result":{}}\n'
-        import struct
-        reply.getsockopt.return_value = struct.pack('3i', 456, os.getuid(), 0)
-        with mock.patch.dict(os.environ, {'HERDR_SOCKET_PATH': '/isolated/socket'}), mock.patch.object(restore.socket, 'socket') as sock, mock.patch.object(restore, 'identity', return_value='server'):
-            sock.return_value.__enter__.return_value = reply
-            restore.report(record)
-        report = json.loads(reply.sendall.call_args.args[0])
-        self.assertEqual(report['method'], 'pane.report_agent_session')
-        self.assertEqual(report['params']['source'], 'lat:restore')
-        self.assertNotIn('state', report['params'])
-        self.assertEqual(report['params']['resume_argv'], ['lat-agent-restore', 'resume', 'claude', 'session'])
-
-    def test_report_retries_only_pending_detection_with_live_original_process(self):
-        _, record = self.record()
-        server = {'pid': 456, 'identity': 'server'}
-        with mock.patch.object(restore, 'report_once', side_effect=[restore.DetectionPending('pending'), server]) as report, mock.patch.object(restore, 'identity', return_value=record['pid_identity']), mock.patch.object(restore.time, 'sleep') as pause:
-            self.assertEqual(restore.report(record), server)
-        self.assertEqual(report.call_count, 2)
-        pause.assert_called_once_with(0.1)
-        with mock.patch.object(restore, 'report_once', side_effect=restore.Refuse('different failure')) as report, mock.patch.object(restore.time, 'sleep') as pause:
-            with self.assertRaises(restore.Refuse):
-                restore.report(record)
-        self.assertEqual(report.call_count, 1)
-        pause.assert_not_called()
-
-    def test_pending_detection_is_bounded_and_stops_if_process_exits(self):
-        _, record = self.record()
-        with mock.patch.object(restore, 'report_once', side_effect=restore.DetectionPending('pending')) as report, mock.patch.object(restore, 'identity', return_value=record['pid_identity']), mock.patch.object(restore.time, 'sleep') as pause:
-            with self.assertRaises(restore.DetectionPending):
-                restore.report(record)
-        self.assertEqual(report.call_count, 4)
-        self.assertEqual([call.args[0] for call in pause.call_args_list], [0.1, 0.25, 0.5])
-        with mock.patch.object(restore, 'report_once', side_effect=restore.DetectionPending('pending')) as report, mock.patch.object(restore, 'identity', return_value=None), mock.patch.object(restore.time, 'sleep') as pause:
-            with self.assertRaisesRegex(restore.Refuse, 'client exited'):
-                restore.report(record)
-        self.assertEqual(report.call_count, 1)
-        pause.assert_not_called()
-
-    def test_only_resume_not_accepted_reply_is_retryable(self):
-        _, record = self.record()
-        reply = mock.MagicMock()
-        import struct
-        reply.getsockopt.return_value = struct.pack('3i', 456, os.getuid(), 0)
-        reply.recv.return_value = b'{"error":{"code":"resume_not_accepted"}}\n'
-        with mock.patch.dict(os.environ, {'HERDR_SOCKET_PATH': '/isolated/socket'}), mock.patch.object(restore.socket, 'socket') as sock, mock.patch.object(restore, 'identity', return_value='server'):
-            sock.return_value.__enter__.return_value = reply
-            with self.assertRaises(restore.DetectionPending):
-                restore.report_once(record)
-            reply.recv.return_value = b'{"error":{"code":"pane_not_found"}}\n'
-            with self.assertRaises(restore.Refuse) as error:
-                restore.report_once(record)
-            self.assertNotIsInstance(error.exception, restore.DetectionPending)
-
-    def test_insecure_metadata_is_refused(self):
-        path, _ = self.record()
-        path.chmod(0o644)
-        with self.assertRaises(restore.Refuse):
-            restore.read_record(path)
-
-    def test_hook_current_mode_is_not_overridden_by_older_transcript(self):
-        path, record = self.record()
-        record['mode'] = 'plan'
-        record['transcript_mode'] = 'default'
-        restore.write_record(path, record)
-        with mock.patch.object(restore, 'identity', return_value=None), mock.patch.object(restore.subprocess, 'run') as run:
-            run.return_value.returncode = 0
-            restore.resume('claude', 'session')
-        self.assertEqual(run.call_args.args[0][-1], 'plan')
-
-    def test_hook_refresh_failure_invalidates_previous_permission(self):
-        path, _ = self.record()
-        self.transcript.write_text(json.dumps({'sessionId': 'session', 'type': 'user', 'permissionMode': 'unsupported'}) + '\n')
-        payload = {'hook_event_name': 'Stop', 'session_id': 'session', 'transcript_path': str(self.transcript), 'cwd': str(self.directory)}
-        with self.assertRaises(restore.Refuse):
-            restore.capture('claude', payload)
-        self.assertFalse(restore.read_record(path)['eligible'])
-
-    def test_hook_captures_effective_mode_and_exact_ownership(self):
-        payload = {'hook_event_name': 'SessionStart', 'session_id': 'session', 'transcript_path': str(self.transcript),
-                   'cwd': str(self.directory), 'permission_mode': 'bypassPermissions'}
-        with mock.patch.object(restore, 'ancestor', return_value=123), mock.patch.object(restore, 'identity', return_value='live'), mock.patch.object(restore, 'report', return_value={'pid': 456, 'identity': 'server'}) as report:
-            restore.capture('claude', payload)
-        record = report.call_args.args[0]
-        self.assertEqual(record['mode'], 'bypassPermissions')
-        self.assertEqual(record['transcript_mode'], 'default')
-        self.assertEqual(record['pid_identity'], 'live')
-
-    def test_session_end_disqualifies_only_matching_process(self):
-        path, record = self.record()
-        payload = {'hook_event_name': 'SessionEnd', 'session_id': 'session'}
-        with mock.patch.object(restore, 'ancestor', return_value=123), mock.patch.object(restore, 'identity', return_value='different'):
-            with self.assertRaises(restore.Refuse):
-                restore.capture('claude', payload)
-        self.assertTrue(restore.read_record(path)['eligible'])
-        with mock.patch.object(restore, 'ancestor', return_value=123), mock.patch.object(restore, 'identity', return_value=record['pid_identity']):
-            restore.capture('claude', payload)
-        self.assertFalse(restore.read_record(path)['eligible'])
-
-    def test_shutdown_other_waits_for_original_server_and_keeps_candidate(self):
-        path, record = self.record()
-        payload = {'hook_event_name': 'SessionEnd', 'session_id': 'session', 'reason': 'other'}
-        with mock.patch.object(restore, 'ancestor', return_value=123), mock.patch.object(restore, 'identity', return_value=record['pid_identity']):
-            restore.capture('claude', payload)
-        self.assertTrue(restore.read_record(path)['eligible'])
-        self.assertEqual(restore.read_record(path)['end_reason'], 'other')
-        with mock.patch.object(restore, 'identity', side_effect=lambda pid: 'old-server' if pid == 456 else None), mock.patch.object(restore.subprocess, 'run') as run:
-            with self.assertRaisesRegex(restore.Refuse, 'original Herdr server'):
-                restore.resume('claude', 'session')
-            run.assert_not_called()
-
-    def test_codex_installer_includes_verified_session_end_event(self):
-        changed = install.configure({}, 'codex')
-        self.assertEqual(set(changed['hooks']), {'SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd'})
-
-    def test_duplicate_restore_lock_prevents_launch(self):
-        import fcntl
-        self.record()
-        lock_path = self.state / f"{restore.key('claude', 'session')}.lock"
-        with lock_path.open('a') as lock, mock.patch.object(restore.subprocess, 'run') as run:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with self.assertRaisesRegex(restore.Refuse, 'already restoring'):
-                restore.resume('claude', 'session')
-            run.assert_not_called()
-
-    def test_only_exact_system_reaped_stop_is_eligible(self):
-        with closing(sqlite3.connect(self.directory / 'hcom.db')) as db:
-            db.execute('CREATE TABLE instances (name TEXT)')
-            db.execute('CREATE TABLE events (id INTEGER, type TEXT, instance TEXT, data TEXT)')
-            for reason in ['killed', 'exit:prompt_input_exit', 'process_exit']:
-                db.execute('DELETE FROM events')
-                db.execute('INSERT INTO events VALUES (1, ?, ?, ?)', ('life', 'test', json.dumps(
-                    {'action': 'stopped', 'by': 'system', 'reason': reason, 'snapshot': {'name': 'test'}})))
-                db.commit()
-                if reason == 'process_exit':
-                    self.assertTrue(restore.hcom_row(str(self.directory), 'test', True)['reaped'])
-                else:
-                    with self.assertRaises(restore.Refuse):
-                        restore.hcom_row(str(self.directory), 'test', True)
-
-    def test_install_is_idempotent_and_uninstall_preserves_user_hooks(self):
-        original = {'env': {'KEEP': 'yes'}, 'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': 'user-hook'}]}]}}
-        changed = install.configure(original, 'codex')
-        self.assertEqual(install.configure(changed, 'codex'), changed)
-        changed['hooks']['Stop'].append({'hooks': [{'type': 'command', 'command': 'new-user-hook'}]})
-        reverted = install.configure(changed, 'codex', remove=True)
-        self.assertEqual(reverted['env'], original['env'])
-        self.assertEqual([group['hooks'][0]['command'] for group in reverted['hooks']['Stop']], ['user-hook', 'new-user-hook'])
-
-    def test_edited_restore_hook_and_concurrent_config_edit_are_preserved(self):
-        changed = install.configure({}, 'claude')
-        changed['hooks']['Stop'][-1]['hooks'][0]['command'] += ' --user-edit'
-        with self.assertRaisesRegex(ValueError, 'edited'):
-            install.configure(changed, 'claude', remove=True)
-        path = self.directory / 'settings.json'
-        path.write_text('{"user":"new"}')
-        with self.assertRaisesRegex(ValueError, 'changed since preview'):
-            install.apply_file(path, b'{}', {})
-        self.assertEqual(json.loads(path.read_text()), {'user': 'new'})
+    def test_explicit_session_from_command_line(self):
+        uuid = '019b0f6e-1234-7abc-8def-0123456789ab'
+        self.assertEqual(restore.explicit_session('claude', ['--session-id', uuid, '--model', 'x']), uuid)
+        self.assertEqual(restore.explicit_session('codex', ['--remote', 'ws://h:1', 'resume', uuid]), uuid)
+        self.assertIsNone(restore.explicit_session('codex', ['fork', uuid]))
+        self.assertIsNone(restore.explicit_session('claude', ['--resume', 'name-not-uuid']))
 
 
-class ShutdownStopTests(unittest.TestCase):
-    """Issue 805: Herdr shutdown stops that HCOM records as pty/killed or a board pause."""
+class DiscoveryTests(unittest.TestCase):
+    def test_client_args(self):
+        self.assertEqual(restore.client_args(['/usr/bin/claude', '-c']), ('claude', ['-c']))
+        self.assertEqual(restore.client_args(['node', '/x/bin/codex.js', 'resume']), ('codex', ['resume']))
+        self.assertEqual(restore.client_args(['node', '/n/@anthropic-ai/claude-code/cli.js', '--model', 'x']),
+                         ('claude', ['--model', 'x']))
+        self.assertIsNone(restore.client_args(['bash']))
 
-    setUp = RestoreTests.setUp
-    record = RestoreTests.record
-    codex_mode = RestoreTests.codex_mode
+    def test_find_client_picks_interactive_agent_not_app_server(self):
+        procs = {
+            10: ['bash'],
+            11: ['hcom', 'codex'],
+            12: ['codex', 'app-server', '--listen', 'unix://x'],
+            13: ['codex', '--yolo'],
+            14: ['codex', '--yolo'],  # native child of the node wrapper: deeper, ignored
+        }
+        children = {10: [11], 11: [12, 13], 13: [14]}
+        read = lambda pid: {'pid': pid, 'argv': procs[pid], 'env': {}, 'cwd': '/w', 'start': '1'}
+        found = restore.find_client('codex', [10], children, read)
+        self.assertEqual(found['pid'], 13)
+        self.assertIsNone(restore.find_client('claude', [10], children, read))
 
-    def shutdown_record(self, client, end_reason, launch_args=('--no-daemon',)):
-        path, record = self.record()
-        if client == 'codex':
-            path.unlink()
-            path = self.state / f"{restore.key('codex', 'session')}.json"
-            mode = self.codex_mode()
-            record.update(client='codex', mode=mode, transcript_mode=mode)
-            self.transcript.write_text('\n'.join(json.dumps(item) for item in [
-                {'type': 'session_meta', 'payload': {'id': 'session'}},
-                {'type': 'turn_context', 'payload': {'approval_policy': 'never', 'sandbox_policy': mode['sandbox'],
-                                                     'approvals_reviewer': 'user'}}]) + '\n')
-        record['end_reason'] = end_reason
-        record['hcom'] = {'directory': str(self.directory), 'name': 'test', 'created_at': 1,
-                          'launch_args': list(launch_args), 'batch': 'b1'}
-        restore.write_record(path, record)
-        return record
+    def test_rollout_session_from_open_file(self):
+        with tempfile.TemporaryDirectory(prefix='issue847-proc-') as root:
+            uuid = '019b0f6e-1234-7abc-8def-0123456789ab'
+            os.makedirs(f'{root}/5/fd')
+            os.makedirs(f'{root}/6/fd')
+            os.symlink('/home/u/.codex/state_5.sqlite', f'{root}/5/fd/3')
+            os.symlink(f'/home/u/.codex/sessions/2026/12/07/rollout-2026-12-07T09-00-00-{uuid}.jsonl', f'{root}/6/fd/9')
+            self.assertEqual(restore.codex_rollout_session(5, {5: [6]}, root=root), uuid)
+            self.assertIsNone(restore.codex_rollout_session(5, {}, root=root))
 
-    def hcom_events(self, client, *events):
-        """events: (instance, data) in id order; a matching stopped snapshot is filled in."""
-        database = self.directory / 'hcom.db'
-        if database.exists():
-            database.unlink()
-        with closing(sqlite3.connect(database)) as db:
-            db.execute('CREATE TABLE instances (name TEXT)')
-            db.execute('CREATE TABLE events (id INTEGER PRIMARY KEY, type TEXT, instance TEXT, data TEXT)')
-            for instance, data in events:
-                if data['action'] == 'stopped':
-                    data = dict(data, snapshot={'name': instance, 'session_id': 'session', 'tool': client,
-                                                'directory': str(self.directory), 'created_at': 1,
-                                                'launch_args': json.dumps(['--no-daemon'])})
-                db.execute('INSERT INTO events (type, instance, data) VALUES (?, ?, ?)', ('life', instance, json.dumps(data)))
+    def test_claude_transcript_lookup(self):
+        with tempfile.TemporaryDirectory(prefix='issue847-claude-') as config:
+            os.makedirs(f'{config}/projects/-w')
+            self.assertFalse(restore.claude_transcript_exists('S1', {'CLAUDE_CONFIG_DIR': config}))
+            Path(config, 'projects/-w/S1.jsonl').write_text('{}\n')
+            self.assertTrue(restore.claude_transcript_exists('S1', {'CLAUDE_CONFIG_DIR': config}))
+
+    def test_proc_info_keeps_empty_arguments(self):
+        with tempfile.TemporaryDirectory(prefix='issue847-proc-') as root:
+            os.makedirs(f'{root}/7')
+            Path(root, '7/cmdline').write_bytes(b'claude\0--tools\0\0--model\0opus\0')
+            Path(root, '7/environ').write_bytes(b'A=1\0')
+            os.symlink('/w', f'{root}/7/cwd')
+            Path(root, '7/stat').write_bytes(b'7 (\xff) S ' + b' '.join([b'1'] * 30))
+            self.assertEqual(restore.proc_info(7, root=root)['argv'], ['claude', '--tools', '', '--model', 'opus'])
+            self.assertEqual(restore.proc_children(root=root), {1: [7]})  # non-UTF-8 name is fine
+
+    def test_claude_conversation_started(self):
+        with tempfile.TemporaryDirectory(prefix='issue847-conv-') as config:
+            client = {'args': ['--model', 'x'], 'env': {'CLAUDE_CONFIG_DIR': config}, 'cwd': '/w/a.b', 'start': '0'}
+            with mock.patch.object(restore, 'proc_start_epoch', return_value=1000.0):
+                self.assertFalse(restore.claude_conversation_started(client))  # no project folder yet
+                folder = Path(config, 'projects', '-w-a-b')
+                folder.mkdir(parents=True)
+                old = folder / 'old.jsonl'
+                old.write_text('{}\n')
+                os.utime(old, (500, 500))
+                self.assertFalse(restore.claude_conversation_started(client))  # only an older conversation
+                os.utime(old, (2000, 2000))
+                self.assertTrue(restore.claude_conversation_started(client))  # written since the process started
+            self.assertTrue(restore.claude_conversation_started(dict(client, args=['--continue'])))
+            with mock.patch.object(restore, 'proc_start_epoch', side_effect=ValueError):
+                self.assertTrue(restore.claude_conversation_started(client))  # cannot tell: stay pending
+
+    def test_proc_start_epoch(self):
+        with tempfile.TemporaryDirectory(prefix='issue847-stat-') as root:
+            Path(root, 'stat').write_text('cpu 1 2\nbtime 1000\n')
+            self.assertEqual(restore.proc_start_epoch(str(5 * os.sysconf('SC_CLK_TCK')), root=root), 1005)
+
+    def test_proc_info_reads_real_process(self):
+        info = restore.proc_info(os.getpid())
+        self.assertEqual(info['cwd'], os.getcwd())
+        self.assertIn('PATH', info['env'])
+
+
+class HcomTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='issue847-hcom-')
+        self.addCleanup(self.temp.cleanup)
+        self.dir = self.temp.name
+        with closing(sqlite3.connect(Path(self.dir) / 'hcom.db')) as db:
+            db.execute("CREATE TABLE instances (name TEXT PRIMARY KEY, session_id TEXT, tool TEXT, "
+                       "status_context TEXT DEFAULT '', launch_args TEXT DEFAULT '')")
+            db.execute("INSERT INTO instances VALUES ('tugi', 'S1', 'claude', '', '[\"--model\",\"x\"]')")
+            db.execute("INSERT INTO instances VALUES ('bye', 'S2', 'claude', 'exit:closed', '')")
             db.commit()
 
-    def resume(self, client):
-        with mock.patch.object(restore, 'identity', return_value=None), \
-                mock.patch.object(restore, 'run_hcom', return_value=0) as hcom, \
-                mock.patch.object(restore.subprocess, 'run') as plain:
-            plain.return_value.returncode = 0
-            restore.resume(client, 'session')
-        return hcom, plain
+    def test_member_by_env_name_or_session(self):
+        env = {'HCOM_DIR': self.dir, 'HCOM_INSTANCE_NAME': 'tugi'}
+        self.assertEqual(restore.hcom_member('claude', env, 'S1'), ('tugi', self.dir, ['--model', 'x'], 'S1'))
+        self.assertEqual(restore.hcom_member('claude', {'HCOM_DIR': self.dir}, 'S1')[0], 'tugi')
 
-    def assert_refused(self, client):
-        with self.assertRaisesRegex(restore.Refuse, 'intentional or ambiguous stop refused'), \
-                mock.patch.object(restore, 'identity', return_value=None), \
-                mock.patch.object(restore, 'run_hcom') as hcom, mock.patch.object(restore.subprocess, 'run') as plain:
-            restore.resume(client, 'session')
-        hcom.assert_not_called()
-        plain.assert_not_called()
+    def test_not_member(self):
+        base = {'HCOM_DIR': self.dir}
+        self.assertIsNone(restore.hcom_member('codex', dict(base, HCOM_INSTANCE_NAME='tugi'), 'S1'))  # other tool
+        self.assertIsNone(restore.hcom_member('claude', dict(base, HCOM_INSTANCE_NAME='tugi'), 'S9'))  # other session
+        self.assertIsNone(restore.hcom_member('claude', dict(base, HCOM_INSTANCE_NAME='gone'), None))  # paused: row removed
+        self.assertIsNone(restore.hcom_member('claude', dict(base, HCOM_INSTANCE_NAME='bye'), 'S2'))  # exiting
+        self.assertIsNone(restore.hcom_member('claude', {'HCOM_DIR': '/nonexistent'}, 'S1'))
 
-    READY = ('test', {'action': 'ready', 'batch_id': 'b1'})
-    KILLED = ('test', {'action': 'stopped', 'by': 'pty', 'reason': 'killed'})
-    PAUSED = ('test', {'action': 'stopped', 'by': 'cli', 'reason': 'external'})
 
-    def test_pty_killed_with_batch_ready_resumes_through_hcom(self):
-        for client, end_reason in [('claude', 'other'), ('codex', None)]:
-            with self.subTest(client=client):
-                self.shutdown_record(client, end_reason)
-                self.hcom_events(client, self.READY, self.KILLED)
-                hcom, plain = self.resume(client)
-                self.assertEqual(hcom.call_args.args[0][:7], ['hcom', 'r', 'test', '--go', '--run-here', '--dir', str(self.directory)])
-                self.assertEqual(hcom.call_args.args[3]['HCOM_DIR'], str(self.directory))
-                plain.assert_not_called()
+class FakeHerdr:
+    def __init__(self, panes, info, refuse=None):
+        self.panes_list, self.info, self.refuse, self.reports = panes, info, refuse, []
+        self.path = '/fake'
 
-    def test_pty_killed_without_batch_ready_is_refused(self):
-        for ready in [None, ('test', {'action': 'ready', 'batch_id': 'other-batch'}), ('other', {'action': 'ready', 'batch_id': 'b1'})]:
-            with self.subTest(ready=ready):
-                self.shutdown_record('codex', None)
-                self.hcom_events('codex', *([ready] if ready else []), self.KILLED)
-                self.assert_refused('codex')
+    def panes(self):
+        return self.panes_list
 
-    def test_ready_under_recovered_previous_name_counts_only_for_same_session(self):
-        for session, ready_first, accepted in [('session', True, True), ('other-session', True, False), ('session', False, False)]:
-            with self.subTest(session=session, ready_first=ready_first):
-                self.shutdown_record('claude', 'other')
-                ready = ('old', {'action': 'ready', 'batch_id': 'b1'})
-                recovered = ('test', {'action': 'identity_recovered', 'previous_name': 'old', 'session_id': session})
-                self.hcom_events('claude', *([ready, recovered] if ready_first else [recovered, ready]), self.KILLED)
-                if accepted:
-                    hcom, _ = self.resume('claude')
-                    self.assertEqual(hcom.call_args.args[0][:3], ['hcom', 'r', 'test'])
-                else:
-                    self.assert_refused('claude')
+    def process_info(self, pane_id):
+        return self.info[pane_id]
 
-    def write_pause(self, **changes):
-        pause = {'session_id': 'session', 'hcom_name': 'plug-test', 'client': 'claude', 'pane': 'w1:p1',
-                 'paused_at': '2026-12-03T14:04:31.268Z'}
-        pause.update(changes)
-        directory = self.directory / 'paused'
-        directory.mkdir(mode=0o700, exist_ok=True)
-        path = directory / 'session.json'
-        path.write_text(json.dumps(pause))
-        path.chmod(0o600)
-        return path
+    def report(self, pane_id, agent, argv):
+        # Herdr 0.9.5 validate_resume_argv, written out independently of the watcher's own check.
+        assert argv and len(argv) <= 64 and sum(len(a.encode()) for a in argv) <= 8192, argv
+        controls = lambda a: any(ord(c) < 32 or 127 <= ord(c) < 160 for c in a)  # Rust char::is_control
+        assert not any("'" in a or controls(a) for a in argv), argv
+        assert argv[0] and not argv[0].startswith('-') and all(c.isascii() and (c.isalnum() or c in '_-.')
+                                                                for c in argv[0]), argv
+        assert agent in ('claude', 'codex'), agent
+        if self.refuse:
+            raise restore.HerdrError(self.refuse, 'no')
+        self.reports.append((pane_id, agent, argv))
 
-    def test_board_paused_agent_resumes_plain_client_without_hcom(self):
-        for client, expected in [('claude', ['claude', '--resume', 'session', *restore.permission_args('claude', 'default')]),
-                                 ('codex', ['codex', 'resume', 'session', *restore.permission_args('codex', self.codex_mode())])]:
-            with self.subTest(client=client), mock.patch.dict(os.environ, {'HCOM_INSTANCE_NAME': 'test', 'HCOM_DIR': '/x'}):
-                self.shutdown_record(client, 'other')
-                self.hcom_events(client, self.PAUSED)
-                pause = self.write_pause(client=client)
-                before = (pause.read_bytes(), pause.stat().st_mtime_ns)
-                hcom, plain = self.resume(client)
-                hcom.assert_not_called()
-                command = plain.call_args.args[0]
-                self.assertEqual(command, expected)
-                self.assertFalse([name for name in plain.call_args.kwargs['env'] if name.startswith('HCOM_')])
-                self.assertEqual((pause.read_bytes(), pause.stat().st_mtime_ns), before)
-                pause.unlink()
 
-    def test_pause_directory_follows_board_environment(self):
-        self.assertEqual(restore.paused_dir(), self.directory / 'paused')
-        with mock.patch.dict(os.environ, {'XDG_STATE_HOME': '/state'}):
-            del os.environ['LAT_HCOM_PAUSED_DIR']
-            self.assertEqual(restore.paused_dir(), Path('/state/lat/hcom-paused'))
-            del os.environ['XDG_STATE_HOME']
-            self.assertEqual(restore.paused_dir(), Path.home() / '.local/state/lat/hcom-paused')
+class WatcherTests(unittest.TestCase):
+    def setUp(self):
+        self.procs = {
+            100: {'argv': HCOM_CLAUDE, 'env': {'HCOM_INSTANCE_NAME': 'tugi', 'HCOM_DIR': HCOM}, 'cwd': '/w'},
+            200: {'argv': ['codex', '--yolo'], 'env': {'CODEX_HOME': '/acct'}, 'cwd': '/x'},
+        }
+        self.read = lambda pid: dict(self.procs[pid], pid=pid, start='7') if pid in self.procs else None
+        self.member = lambda client, env, session: ((env['HCOM_INSTANCE_NAME'], HCOM, ['--model'], session)
+                                                    if env.get('HCOM_INSTANCE_NAME') else None)
+        self.panes = [
+            {'pane_id': 'w1:p1', 'agent': 'claude', 'agent_session': {'kind': 'id', 'agent': 'claude', 'value': 'S1'}},
+            {'pane_id': 'w1:p2', 'agent': 'codex', 'agent_session': {'kind': 'id', 'agent': 'codex', 'value': 'T1'}},
+            {'pane_id': 'w1:p3', 'agent': None},
+        ]
+        self.info = {'w1:p1': {'shell_pid': 1, 'foreground_processes': [{'pid': 100, 'name': 'claude'}]},
+                     'w1:p2': {'shell_pid': 2, 'foreground_processes': []}}
+        self.children = lambda: {2: [200]}
 
-    def test_board_pause_mismatch_or_other_stops_are_refused(self):
-        cases = [('no pause record', {}, 'other', self.PAUSED),
-                 ('session differs', {'session_id': 'other-session'}, 'other', self.PAUSED),
-                 ('pane differs', {'pane': 'w9:p9'}, 'other', self.PAUSED),
-                 ('name differs', {'hcom_name': 'plug-other'}, 'other', self.PAUSED),
-                 ('client differs', {'client': 'codex'}, 'other', self.PAUSED),
-                 ('no SessionEnd other', {}, None, self.PAUSED),
-                 ('cli killed', {}, 'other', ('test', {'action': 'stopped', 'by': 'cli', 'reason': 'killed'}))]
-        for label, changes, end_reason, stop in cases:
-            with self.subTest(label):
-                self.shutdown_record('claude', end_reason)
-                self.hcom_events('claude', self.READY, stop)
-                pause = None if label == 'no pause record' else self.write_pause(**changes)
-                self.assert_refused('claude')
-                if pause:
-                    pause.unlink()
+    def watcher(self, herdr, **kw):
+        kw.setdefault('rollout', lambda pid, children: None)
+        kw.setdefault('transcript', lambda session, env: True)
+        kw.setdefault('member', self.member)
+        kw.setdefault('conversation', lambda client: True)
+        return restore.Watcher(herdr, read=self.read, children=self.children, **kw)
+
+    def test_registers_hcom_and_plain_panes_once(self):
+        herdr = FakeHerdr(self.panes, self.info)
+        watcher = self.watcher(herdr)
+        with mock.patch.object(restore, 'log'):
+            self.assertEqual(watcher.scan(), 0)
+            watcher.scan()
+        self.assertEqual([r[0] for r in herdr.reports], ['w1:p1', 'w1:p2'])
+        self.assertEqual(herdr.reports[0][2][-7:], ['hcom', 'r', 'tugi', '--go', '--run-here', '--dir', '/w'])
+        self.assertEqual(herdr.reports[1][2], plain('/x', 'CODEX_HOME=/acct') + ['codex', 'resume', 'T1', '--yolo'])
+
+    def test_reports_again_when_the_client_restarts_with_new_args(self):
+        herdr = FakeHerdr(self.panes, self.info)
+        watcher = self.watcher(herdr)
+        with mock.patch.object(restore, 'log'):
+            watcher.scan()
+            self.procs[200] = dict(self.procs[200], argv=['codex', '-s', 'read-only'])
+            watcher.scan()
+        self.assertEqual(herdr.reports[-1][2][-2:], ['-s', 'read-only'])
+        self.assertEqual(len(herdr.reports), 3)
+
+    def test_board_pause_switches_to_plain_resume(self):
+        herdr = FakeHerdr(self.panes[:1], self.info)
+        watcher = self.watcher(herdr)
+        with mock.patch.object(restore, 'log'):
+            watcher.scan()
+            watcher.member = lambda *a: None  # `hcom stop` removed the row
+            watcher.scan()
+        self.assertEqual(body(herdr.reports[-1][2])[:3], ['claude', '--resume', 'S1'])
+
+    def test_pending_when_refused_or_session_unknown_or_exited(self):
+        herdr = FakeHerdr(self.panes, self.info, refuse='resume_not_accepted')
+        with mock.patch.object(restore, 'log'):
+            self.assertEqual(self.watcher(herdr).scan(), 2)
+        panes = [dict(self.panes[0], agent_session=None)]
+        self.procs[100]['env'] = {}
+        herdr = FakeHerdr(panes, self.info)
+        with mock.patch.object(restore, 'log') as log:
+            self.assertEqual(self.watcher(herdr).scan(), 1)
+        self.assertEqual(herdr.reports, [])
+        self.assertIn('session ID', log.call_args.kwargs['reason'])
+        del self.procs[200]
+        herdr = FakeHerdr(self.panes[1:2], self.info)
+        with mock.patch.object(restore, 'log'):
+            self.assertEqual(self.watcher(herdr).scan(), 1)
+        self.assertEqual(herdr.reports, [])
+
+    def test_turnless_clients_restart_fresh_with_same_options(self):
+        self.procs[100]['env'] = {}
+        herdr = FakeHerdr([self.panes[0], dict(self.panes[1], agent_session=None)], self.info)
+        with mock.patch.object(restore, 'log'):
+            self.watcher(herdr, transcript=lambda session, env: False).scan()
+        self.assertEqual(body(herdr.reports[0][2]), ['claude', '--session-id', 'S1'] + HCOM_CLAUDE[1:-2])  # no prompt
+        self.assertEqual(herdr.reports[1][2], plain('/x', 'CODEX_HOME=/acct', pane='w1:p2') + ['codex', '--yolo'])
+
+    def test_turnless_claude_without_reported_id_starts_fresh(self):
+        self.procs[100]['env'] = {}
+        herdr = FakeHerdr([dict(self.panes[0], agent_session=None)], self.info)
+        with mock.patch.object(restore, 'log'):
+            self.assertEqual(self.watcher(herdr, conversation=lambda client: False).scan(), 0)
+        self.assertEqual(herdr.reports[0][2], plain('/w', pane='w1:p1') + ['claude'] + HCOM_CLAUDE[1:-2])
+
+    def test_two_identical_fresh_panes_get_distinct_commands(self):
+        self.procs[300] = dict(self.procs[200])
+        self.info['w1:p4'] = {'shell_pid': 3, 'foreground_processes': []}
+        self.children = lambda: {2: [200], 3: [300]}
+        panes = [dict(self.panes[1], agent_session=None), {'pane_id': 'w1:p4', 'agent': 'codex', 'agent_session': None}]
+        herdr = FakeHerdr(panes, self.info)
+        with mock.patch.object(restore, 'log'):
+            self.watcher(herdr).scan()
+        self.assertNotEqual(herdr.reports[0][2], herdr.reports[1][2])
+
+    def test_hcom_agent_without_first_turn_restarts_plainly(self):
+        herdr = FakeHerdr(self.panes[:1], self.info)
+        with mock.patch.object(restore, 'log'):
+            self.watcher(herdr, transcript=lambda session, env: False).scan()
+        argv = herdr.reports[0][2]
+        self.assertEqual(body(argv), ['claude', '--session-id', 'S1', '--dangerously-skip-permissions',
+                                      '--model', 'claude-opus-5-5', '--effort', 'medium'])
+        self.assertEqual(argv[:2], ['lat-agent-restore', 'exec'])
+
+    def test_hcom_row_without_session_stays_pending(self):
+        herdr = FakeHerdr(self.panes[:1], self.info)
+        member = lambda client, env, session: ('tugi', HCOM, ['--model'], None)
+        with mock.patch.object(restore, 'log'):
+            self.assertEqual(self.watcher(herdr, member=member).scan(), 1)
+        self.assertEqual(herdr.reports, [])
+
+    def test_remote_codex_without_session_is_not_treated_as_fresh(self):
+        self.procs[200] = dict(self.procs[200], argv=['codex', '--remote', 'ws://h:1'])
+        herdr = FakeHerdr([dict(self.panes[1], agent_session=None)], self.info)
+        with mock.patch.object(restore, 'log'):
+            self.assertEqual(self.watcher(herdr).scan(), 1)
+        self.assertEqual(herdr.reports, [])
+
+    def test_log_carries_no_command(self):
+        self.procs[200] = dict(self.procs[200], argv=['codex', '-c', 'model="private-value"'])
+        herdr = FakeHerdr(self.panes[1:2], self.info)
+        with mock.patch.object(restore, 'log') as log:
+            self.watcher(herdr).scan()
+        self.assertNotIn('private-value', repr(log.call_args_list))
+
+    def test_log_uses_hcom_name_from_hcom_not_argv(self):
+        self.procs[300] = {'argv': ['claude', '--name', 'hcom', '--append-system-prompt', 'PRIVATE_MARKER'],
+                           'env': {}, 'cwd': '/y'}
+        self.info['w1:p5'] = {'shell_pid': 3, 'foreground_processes': []}
+        self.children = lambda: {2: [200], 3: [300]}
+        panes = [{'pane_id': 'w1:p5', 'agent': 'claude', 'agent_session': {'kind': 'id', 'agent': 'claude', 'value': 'S5'}},
+                 self.panes[1]]
+        herdr = FakeHerdr(panes, self.info)
+        with mock.patch.object(restore, 'log') as log:
+            self.watcher(herdr).scan()
+        self.assertNotIn('PRIVATE_MARKER', repr(log.call_args_list))
+        self.assertEqual(len(herdr.reports), 2)  # the later pane still registers
+        self.assertEqual(log.call_args_list[0].kwargs['hcom'], None)
+
+    def test_codex_open_rollout_beats_launch_uuid_and_herdr_session(self):
+        uuid_a = '019b0f6e-1234-7abc-8def-0123456789ab'
+        self.procs[200] = dict(self.procs[200], argv=['codex', 'resume', uuid_a])
+        herdr = FakeHerdr(self.panes[1:2], self.info)
+        with mock.patch.object(restore, 'log'):
+            self.watcher(herdr, rollout=lambda pid, children: 'B-current').scan()
+        self.assertEqual(body(herdr.reports[0][2])[:3], ['codex', 'resume', 'B-current'])
+
+    def test_codex_session_from_open_rollout_and_wrong_herdr_label(self):
+        panes = [{'pane_id': 'w1:p2', 'agent': 'claude', 'agent_session': None}]  # Herdr mislabels node codex
+        herdr = FakeHerdr(panes, self.info)
+        with mock.patch.object(restore, 'log'):
+            self.watcher(herdr, rollout=lambda pid, children: 'T7').scan()
+        self.assertEqual(herdr.reports, [('w1:p2', 'claude', plain('/x', 'CODEX_HOME=/acct') + ['codex',
+                                                              'resume', 'T7', '--yolo'])])
+
+    def test_skip_is_logged_once_per_reason(self):
+        self.procs[100]['env'] = {}
+        herdr = FakeHerdr([dict(self.panes[0], agent_session=None)], self.info)
+        watcher = self.watcher(herdr)
+        with mock.patch.object(restore, 'log') as log:
+            watcher.scan()
+            watcher.scan()
+        self.assertEqual(log.call_count, 1)
+
+    def test_dry_run_does_not_report(self):
+        herdr = FakeHerdr(self.panes, self.info)
+        with mock.patch.object(restore, 'log'):
+            self.watcher(herdr, dry_run=True).scan()
+        self.assertEqual(herdr.reports, [])
+
+
+class SocketTests(unittest.TestCase):
+    """The real wire format against a fake Herdr socket server."""
+
+    def test_call_and_subscription(self):
+        with tempfile.TemporaryDirectory(prefix='issue847-sock-') as directory:
+            path = os.path.join(directory, 'h.sock')
+            server = socket.socket(socket.AF_UNIX)
+            server.bind(path)
+            server.listen()
+            seen = []
+
+            def serve():
+                for _ in range(2):
+                    connection, _ = server.accept()
+                    with connection:
+                        request = json.loads(connection.makefile().readline())
+                        seen.append(request)
+                        if request['method'] == 'events.subscribe':
+                            connection.sendall(json.dumps({'id': request['id'], 'result': {'type': 'subscription_started'}}).encode() + b'\n')
+                            connection.sendall(b'{"event":"pane.agent_detected","data":{}}\n')
+                        else:
+                            connection.sendall(json.dumps({'id': request['id'], 'error': {'code': 'resume_not_accepted', 'message': 'm'}}).encode() + b'\n')
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            herdr = restore.Herdr(path)
+            with self.assertRaises(restore.HerdrError) as caught:
+                herdr.report('w1:p1', 'claude', ['claude', '--resume', 'S'])
+            self.assertEqual(caught.exception.code, 'resume_not_accepted')
+            connection, rest = restore.Watcher(herdr).subscribe()
+            connection.close()
+            thread.join(2)
+            server.close()
+        self.assertEqual(seen[0]['params']['source'], 'lat:restore')
+        self.assertEqual(seen[0]['params']['resume_argv'], ['claude', '--resume', 'S'])
+        self.assertEqual({s['type'] for s in seen[1]['params']['subscriptions']}, set(restore.EVENTS))
+        self.assertIn(b'agent_detected', rest)
+
+
+class LegacyTests(unittest.TestCase):
+    """Old `lat-agent-restore resume` commands: plain resume, no HCOM, no permission flags."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='issue847-legacy-')
+        self.addCleanup(self.temp.cleanup)
+        self.state = Path(self.temp.name)
+
+    def write(self, client, session, record):
+        name = hashlib.sha256(f'{client}:{session}'.encode()).hexdigest() + '.json'
+        (self.state / name).write_text(json.dumps(record))
+
+    def test_old_hcom_record_resumes_with_hcom_unless_paused(self):
+        self.write('claude', 'S1', {'cwd': str(self.state), 'hcom': {'name': 'tugi', 'directory': HCOM},
+                                    'client_env': {'CLAUDE_CONFIG_DIR': '/c'}, 'mode': 'bypassPermissions'})
+        paused = self.state / 'paused'
+        with mock.patch.dict(os.environ, {'LAT_HCOM_PAUSED_DIR': str(paused)}):
+            self.assertEqual(restore.legacy_command('claude', 'S1', self.state, '/pane'),
+                             (str(self.state), {'CLAUDE_CONFIG_DIR': '/c'},
+                              ['hcom', 'r', 'tugi', '--go', '--run-here', '--dir', str(self.state)], {'HCOM_DIR': HCOM}))
+            paused.mkdir()
+            (paused / 'S1.json').write_text(json.dumps({'hcom_name': 'guku-tugi', 'session_id': 'S1'}))
+            self.assertEqual(restore.legacy_command('claude', 'S1', self.state, '/pane')[2:],
+                             (['claude', '--resume', 'S1'], {}))
+
+    def test_old_plain_record_gets_no_permission_flags(self):
+        self.write('codex', 'T1', {'mode': {'approval': 'never', 'sandbox': {'type': 'danger-full-access'}}})
+        self.assertEqual(restore.legacy_command('codex', 'T1', self.state, '/p')[2], ['codex', 'resume', 'T1'])
+
+    def test_missing_record_resumes_plainly_in_pane_directory(self):
+        self.assertEqual(restore.legacy_command('codex', 'T9', self.state, '/p'),
+                         ('/p', {}, ['codex', 'resume', 'T9'], {}))
+        self.assertRaises(restore.Skip, restore.legacy_command, 'claude', '../x', self.state, '/p')
+
+    def test_exec_drops_every_hcom_variable(self):
+        script = 'import os,json;print(json.dumps([os.getcwd(),sorted(k for k in os.environ if k.startswith(\'HCOM_\')),os.environ.get(\'CODEX_HOME\')]))'
+        env = dict(os.environ, HCOM_RELAY_TOKEN='t', HCOM_INSTANCE_NAME='x')
+        out = subprocess.run([str(SCRIPT), 'exec', '--cwd', str(self.state), '--pane', 'w1:p1', '--set',
+                              'CODEX_HOME=/acct', '--', sys.executable, '-c', script],
+                             env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(json.loads(out.stdout), [str(self.state), [], '/acct'], out.stderr)
+
+
+class InstallTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='issue847-install-')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        old = f'uv run --no-project python {install.SCRIPT} hook claude'
+        self.claude = self.root / 'settings.json'
+        self.claude.write_text(json.dumps({'model': 'x', 'hooks': {
+            'Stop': [{'hooks': [{'type': 'command', 'command': old}, {'type': 'command', 'command': 'other'}]}],
+            'SessionEnd': [{'hooks': [{'type': 'command', 'command': old}]}]}}))
+        self.codex = self.root / 'hooks.json'
+        self.calls = []
+
+    def args(self, *extra):
+        return ['--claude-config', str(self.claude), '--codex-config', str(self.codex), '--bin-dir', str(self.root / 'bin'),
+                '--unit-dir', str(self.root / 'units'), '--uv', '/opt/uv/uv', *extra]
+
+    def run_install(self, *extra):
+        fake = lambda command, **kw: self.calls.append(command) or mock.Mock(returncode=0, stderr='')
+        with mock.patch('builtins.print'):
+            return install.main(['install', *self.args(*extra)], run=fake)
+
+    def test_preview_changes_nothing(self):
+        before = self.claude.read_text()
+        self.assertEqual(self.run_install(), 0)
+        self.assertEqual(self.claude.read_text(), before)
+        self.assertFalse((self.root / 'units').exists())
+        self.assertEqual(self.calls, [])
+
+    def test_apply_removes_old_hooks_writes_unit_and_enables(self):
+        self.assertEqual(self.run_install('--apply', '--socket', '/s/h.sock'), 0)
+        settings = json.loads(self.claude.read_text())
+        self.assertEqual(settings['hooks'], {'Stop': [{'hooks': [{'type': 'command', 'command': 'other'}]}]})
+        self.assertEqual(settings['model'], 'x')
+        unit = (self.root / 'units' / install.UNIT).read_text()
+        values = {line.split('=', 1)[0]: line.split('=', 1)[1] for line in unit.splitlines() if '=' in line}
+        self.assertEqual(shlex.split(values['ExecStart']), ['/opt/uv/uv', 'run', '--no-project', 'python',
+                                                            str(install.SCRIPT), 'watch'])
+        self.assertIn('Environment="HERDR_SOCKET_PATH=/s/h.sock"', unit)
+        self.assertIn('WantedBy=default.target', unit)
+        self.assertEqual((self.root / 'bin' / 'lat-agent-restore').resolve(), install.SCRIPT)
+        self.assertIn(['systemctl', '--user', 'enable', install.UNIT], self.calls)
+        self.assertEqual(self.run_install('--apply'), 0)  # rerun is fine
+
+    def test_unit_quotes_spaces_and_specifiers(self):
+        unit = install.unit_text('/opt/my uv/uv', Path('/b'), '/run/my dir/h%1.sock')
+        self.assertIn('ExecStart="/opt/my uv/uv" "run"', unit)
+        self.assertIn('Environment="HERDR_SOCKET_PATH=/run/my dir/h%%1.sock"', unit)
+
+    def test_only_exact_old_hook_commands_are_removed(self):
+        exact = f'uv run --no-project python {install.SCRIPT} hook codex'
+        keep = ['/opt/lat-agent-restore-audit hook stop', exact + '; audit',
+                f'uv run --no-project python /opt/audit.py && {install.SCRIPT} hook claude',
+                'uv run --no-project python /other/checkout/scripts/lat-agent-restore hook claude']
+        document = {'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': c} for c in keep] + [
+            {'type': 'command', 'command': exact}]}]}}
+        changed, removed = install.strip_hooks(document)
+        self.assertEqual(removed, 1)
+        self.assertEqual([h['command'] for h in changed['hooks']['Stop'][0]['hooks']], keep)
+
+    def test_refuses_foreign_unit_or_link(self):
+        (self.root / 'units').mkdir()
+        (self.root / 'units' / install.UNIT).write_text('[Unit]\n')
+        self.assertEqual(self.run_install('--apply'), 1)
+        (self.root / 'units' / install.UNIT).unlink()
+        (self.root / 'bin').mkdir()
+        (self.root / 'bin' / 'lat-agent-restore').write_text('other')
+        self.assertEqual(self.run_install('--apply'), 1)
+
+    def test_uninstall_removes_unit_keeps_link(self):
+        self.run_install('--apply')
+        fake = lambda command, **kw: self.calls.append(command) or mock.Mock(returncode=0, stderr='')
+        with mock.patch('builtins.print'):
+            self.assertEqual(install.main(['uninstall', *self.args('--apply')], run=fake), 0)
+        self.assertFalse((self.root / 'units' / install.UNIT).exists())
+        self.assertTrue((self.root / 'bin' / 'lat-agent-restore').is_symlink())
+        self.assertIn(['systemctl', '--user', 'disable', '--now', install.UNIT], self.calls)
+
 
 if __name__ == '__main__':
     unittest.main()
