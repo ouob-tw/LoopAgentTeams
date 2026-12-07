@@ -123,6 +123,7 @@ LOCK_FILE = '.lock'
 HOSTS_FILE = 'host.yaml'
 HOSTS_INDEX_FILE = 'hosts.index.json'
 LOCAL = 'local'
+DEFAULT_VM_ROOT = '~/vm'  # data folder on another host unless host.yaml says otherwise
 HOST_FIELDS = ('ssh', 'vm_root', 'limits', 'kinds', 'android_sdk', 'java_home')
 SSH_ALIAS_RE = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,63}$')
 SSH_CONTROL_DIR = '.ssh-ctl'  # shared SSH connections, one socket per host
@@ -189,14 +190,22 @@ class Refused(Exception):
 class HostError(Refused):
     """A program vm ran on another host failed, so nothing is known about that host's state."""
 
+    @property
+    def why(self):
+        return str(self)
+
 
 class HostDown(HostError):
     """SSH could not reach a host. Nothing was changed there; leases on it stay as they are."""
 
     def __init__(self, host, why):
-        self.host, self.why = host, why
+        self.host, self.reason = host, why
         super().__init__(f'主機 {host} 連不上（{why}），這次沒有動作，借用紀錄不變。連回後再試；'
                          f'vm host check {host} 可確認連線。')
+
+    @property
+    def why(self):
+        return self.reason
 
 
 # ---------------------------------------------------------------- time
@@ -1215,7 +1224,7 @@ class Store:
             if 'create' not in machine:
                 continue
             host = machine_host(machine)
-            root = (hosts.get(host) or {}).get('vm_root', '~/vm') if host != LOCAL else self.root
+            root = (hosts.get(host) or {}).get('vm_root') or DEFAULT_VM_ROOT if host != LOCAL else self.root
             try:
                 check_create(name, machine, machine['create'])
                 script = create_script(name, machine, root)
@@ -1501,7 +1510,7 @@ class Host:
         self.entry = entry or {}
         self.local = name == LOCAL
         self.root = Path(root)  # the controller's data root (holds the SSH control sockets)
-        self.vm_root = self.entry.get('vm_root') or (str(root) if self.local else '~/vm')
+        self.vm_root = self.entry.get('vm_root') or (str(root) if self.local else DEFAULT_VM_ROOT)
         self.down = None  # why SSH could not reach it in this run
 
     def ssh_argv(self, remote):
@@ -1529,8 +1538,9 @@ class Host:
     def run(self, var, program, args, timeout=60, env=None):
         """`program args` on this host. Here: the program `var` names (or the real one), with
         `env` as its whole environment. Elsewhere: the program of that name there, with `env`
-        holding only the variables to set; timeouts and a missing ssh come back as a failed
-        call (exit 1) like here. HostDown when SSH cannot reach the host."""
+        holding only the variables to set. HostDown when SSH cannot reach the host; HostError
+        when the call hangs past `timeout` or ssh cannot be run, since then nothing is known
+        about that host."""
         if self.local:
             return subprocess.run(command(var, program) + list(args), capture_output=True,
                                   text=True, timeout=timeout, env=env)
@@ -1539,8 +1549,10 @@ class Host:
         try:
             result = subprocess.run(self.ssh_argv(self.remote_text(program, args, env)),
                                     capture_output=True, text=True, timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return subprocess.CompletedProcess(args, 1, '', str(exc))
+        except subprocess.TimeoutExpired:
+            raise HostError(f'主機 {self.name} 上的 {program} {timeout:g} 秒沒有回應，狀態不明') from None
+        except OSError as exc:
+            raise HostError(f'無法經 SSH 連主機 {self.name}：{exc}') from None
         if result.returncode == SSH_UNREACHABLE:
             lines = result.stderr.strip().splitlines()
             self.down = lines[-1] if lines else f'ssh 結束碼 {SSH_UNREACHABLE}'
@@ -1603,24 +1615,26 @@ class Host:
 
 
 class Docker:
-    """docker on one host (this one when `host` is None or local)."""
+    """docker on one host (this one when `host` is None)."""
 
     def __init__(self, host=None):
-        self.host = host
+        self.host = host or Host(LOCAL, {}, ROOT['path'] or '.')
 
     def _run(self, args, timeout=60):
         try:
-            if self.host is not None and not self.host.local:
-                return self.host.run('VM_DOCKER', 'docker', args, timeout=timeout)
-            return subprocess.run(command('VM_DOCKER', 'docker') + args, capture_output=True,
-                                  text=True, timeout=timeout)
+            return self.host.run('VM_DOCKER', 'docker', args, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return subprocess.CompletedProcess(args, 1, '', str(exc))
 
     def running(self, container):
-        """True or False; None when the container does not exist or docker failed."""
+        """True or False; None when the container does not exist or docker failed here. On
+        another host a failure other than a missing container raises HostError: its Docker
+        may be down while the machine still runs, so it must not count as switched off."""
         result = self._run(['inspect', '-f', '{{.State.Running}}', container])
         if result.returncode != 0:
+            if not self.host.local and 'No such object' not in result.stderr:
+                raise HostError(f'主機 {self.host.name} 上的 docker 回報錯誤：'
+                                f'{(result.stderr or result.stdout).strip()[-200:]}')
             return None
         return result.stdout.strip() == 'true'
 
@@ -1713,14 +1727,6 @@ class Hcom:
         head = (tag or '').split('-', 1)[0]
         alive = {a.get('name') for a in agents}
         return head if head and head != name and head in alive else None
-
-
-def available_gb():
-    path = os.environ.get('VM_MEMINFO') or '/proc/meminfo'
-    for line in Path(path).read_text().splitlines():
-        if line.startswith('MemAvailable:'):
-            return int(line.split()[1]) / 1024 / 1024
-    raise RuntimeError(f'{path} has no MemAvailable line')
 
 
 def pick_cores(total, taken, count):
@@ -3218,7 +3224,7 @@ class Vm:
                 try:
                     running = unit.running()
                 except HostError as exc:
-                    running, down = None, getattr(exc, 'why', None) or str(exc)
+                    running, down = None, exc.why
             if down:
                 status = f'{STATUS_HOST_DOWN}（{down}）'
             elif lease and lease.get('stop_failed'):
@@ -3864,7 +3870,8 @@ class Vm:
                               '<用途>。')
             what = '轉給使用者' if to_human else '關機'
             unit = None if to_human else self.unit(key, lease, machines)
-            running = None if to_human else unit.running()  # an unreachable host refuses here
+            if not to_human:
+                unit.running()  # an unreachable host refuses before anyone is told
             if not lease.get('human'):
                 self.hcom.send(lease['borrower'], f'vm：使用者強制收回了你借的 {key}，'
                                f'機器將{what}。請停止使用這台機器。')
@@ -3876,7 +3883,7 @@ class Vm:
                 expires = parse(leases[key]['expires_at'])
                 self.store.save_leases(leases)
                 return f'{key} 已轉給使用者，到期 {taipei(expires)}。'
-            if running:
+            if unit.running():  # checked again right before acting
                 if not stop_machine(self.store, unit, key, lease, self.hcom, '強制收回', True,
                                     HUMAN):
                     raise Refused(f'{key} 關機失敗，借用保留，看守程式會每輪重試；'
@@ -3896,7 +3903,9 @@ class Vm:
         host's real totals. Another host must also be reachable over SSH without a password,
         run Docker without sudo, give this account read and write access to /dev/kvm, have
         /dev/net/tun, and have the disk limit plus 50G free. Android tools missing on a host
-        meant for emulators are only noted. HostDown when SSH cannot reach it."""
+        meant for emulators are only noted. HostDown when SSH cannot reach it. (vm host check
+        passes no disk limit: the registered one is not compared with the free disk again,
+        since the machines' own disks use it up as they fill.)"""
         host = Host(name, entry, self.store.root)
         problems, lines = [], []
         if host.local:
@@ -3982,7 +3991,7 @@ class Vm:
                 raise Refused(self.store.hosts_broken)
             if name in hosts:
                 raise Refused(f'主機 {name} 已經登記。要改上限請使用者手改 {HOSTS_FILE}，再 vm host check {name}。')
-            entry = {} if local else {'ssh': ssh, 'vm_root': vm_root or '~/vm'}
+            entry = {} if local else {'ssh': ssh, 'vm_root': vm_root or DEFAULT_VM_ROOT}
             if android_sdk:
                 entry['android_sdk'] = android_sdk
             if java_home:
@@ -4048,7 +4057,7 @@ class Vm:
                 used = (f'用量：記憶體 {use["memory_gb"]:g}G、核心 {use["cores"]}{pinned}、'
                         f'硬碟 {use["disk_gb"]:g}G')
             except HostError as exc:
-                used = f'{STATUS_HOST_DOWN}（{getattr(exc, "why", None) or exc}）'
+                used = f'{STATUS_HOST_DOWN}（{exc.why}）'
             kinds = f'｜種類 {"、".join(entry["kinds"])}' if entry.get('kinds') else ''
             lines.append(f'{name}：{where}｜上限：{cap}｜{used}{kinds}')
         lines.extend(self.store.notes)
@@ -4247,7 +4256,7 @@ class Vm:
         waits until the host is back, when the watcher checks it and takes it back."""
         expires = parse(lease['expires_at'])
         leases = self.store.leases()
-        why = getattr(exc, 'why', None) or str(exc)
+        why = exc.why
         if current >= expires or lease.get('stop_failed'):
             if lease.get('host_down_notified'):
                 return
@@ -4294,7 +4303,7 @@ class Vm:
             try:
                 free = self.host(host).memory()[1]
             except HostError as exc:
-                self._host_seen(host, getattr(exc, 'why', None) or str(exc))
+                self._host_seen(host, exc.why)
                 continue
             if host != LOCAL:
                 self._host_seen(host, None)

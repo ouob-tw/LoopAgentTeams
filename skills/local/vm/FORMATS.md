@@ -62,7 +62,7 @@ rules:
 - `folder`：資料夾，相對於資料根目錄，等於機器名。
 - `kind`（可省略）：機器種類，`rules` 的鍵；`vm add` 寫入。
 - `disk_gb`（可省略）：硬碟上限（G）；`vm add` 寫入。
-- `host`（可省略）：機器所在的主機，`host.yaml` 裡的名稱；沒寫就是這台中控主機（`local`）。寫了 `host.yaml` 沒有的主機時整份清單當成讀不懂（見下）。機器在別台主機時，`create.sh` 的 `ROOT` 是那台的 `vm_root`，`volumes` 照樣相對於它。
+- `host`（可省略）：機器所在的主機，`host.yaml` 裡的名稱；沒寫就是這台中控主機（`local`）。寫了 `host.yaml` 沒有的主機時整份清單當成讀不懂（見下）。機器在別台主機時，`create.sh` 的 `ROOT` 是那台的 `vm_root`，`volumes` 照樣相對於它；`env_files`（密碼等）仍放在中控主機的資料根目錄，vm 從這裡讀（例如 `DISK_SIZE`）。
 - `create`（可省略；省略時不產生 `create.sh`）：
   - `image`、`command`：映像與其後的指令。
   - `env_files`：環境變數檔，相對於資料根目錄。**密碼等機密只能放在這種檔案裡**；`env` 的名稱含 PASS、PW、SECRET、TOKEN、PRIVATE、CREDENTIAL、API_KEY 時拒絕（vm 只能從名稱判斷，值本身是不是機密認不出來）。

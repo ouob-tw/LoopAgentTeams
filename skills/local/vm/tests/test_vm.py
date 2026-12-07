@@ -2723,6 +2723,20 @@ class HostMachineTests(HostCase):
         self.ok('return', 'lwin')
         self.assertFalse(self.lab_docker()['lab-vm-win']['running'])
 
+    def test_a_failing_docker_on_lab_is_not_taken_for_a_stopped_machine(self):
+        self.lab_setup()
+        self.ok('borrow', 'lwin', '測試')
+        good = (self.tmp / 'docker-lab.json').read_text()
+        (self.tmp / 'docker-lab.json').write_text('not json: the daemon is broken')
+        self.watch(at(hours=3, minutes=1))  # expired, but lab's docker cannot say
+        self.assertIn('lwin', self.leases())
+        self.assertIn('主機連不上', self.ok('list'))
+        self.assertIn('lwin', [e['machine'] for e in self.log() if e['action'] == 'host-down-deferred'])
+        (self.tmp / 'docker-lab.json').write_text(good)
+        self.watch(at(hours=3, minutes=2))
+        self.assertNotIn('lwin', self.leases())
+        self.assertFalse(self.lab_docker()['lab-vm-win']['running'])
+
     def add_lab(self, name, disk, cpuset='12-15'):
         create = self.tmp / f'create-{name}.sh'
         create.write_text(windows_create('/home/kiwi/vm', name, 12, disk, cpuset))
