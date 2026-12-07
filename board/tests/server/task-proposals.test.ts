@@ -82,7 +82,7 @@ test('a sender outside an agent, with a name hcom does not list, or that ends wh
 	expect(parsed(impostor).reason).toBe('HCOM 名稱對不上：mira 和 hcom 名單裡的名稱不同');
 
 	const unknown = await submit(board, { ...luna, processId: 'process-of-nobody' }, commandTask(luna.folder));
-	expect(parsed(unknown).reason).toBe('HCOM 名稱對不上：hcom 的名單裡沒有 luna 這個程序，對話編號也對不上。請關掉這個對話後用 `hcom r grp-luna` 重新開啟');
+	expect(parsed(unknown).reason).toBe('HCOM 名稱對不上：hcom 的名單裡沒有 luna 這個程序，對話編號也對不上。請關掉這個對話後用 `hcom r luna` 重新開啟');
 
 	const wrongClient = await submit(board, luna, commandTask(luna.folder), { HCOM_TOOL: 'codex' });
 	expect(parsed(wrongClient).reason).toBe('HCOM 記錄的 client（codex）和送出的程序（claude）不符');
@@ -108,7 +108,7 @@ test('an identity taken back with hcom start --as (an empty launch_context) is v
 	]);
 	const [luna, nova] = agents;
 	const handDown = (session: string, variable = 'CLAUDE_CODE_SESSION_ID') => ({ PROPOSAL_HAND_DOWN: `${variable}=${session}` });
-	const reopen = (name: string) => `HCOM 名稱對不上：hcom 的名單裡沒有 ${name.replace(/^grp-/, '')} 這個程序，對話編號也對不上。請關掉這個對話後用 \`hcom r ${name}\` 重新開啟`;
+	const reopen = (name: string) => `HCOM 名稱對不上：hcom 的名單裡沒有 ${name} 這個程序，對話編號也對不上。請關掉這個對話後用 \`hcom r ${name}\` 重新開啟`;
 	// Luna took her name back: hcom lists her with an empty launch_context; her HCOM_PROCESS_ID is the
 	// one left over from before. Nova's launch_context is not there at all, and she has no process ID.
 	board.setHcom({ agents: [listed(luna, { launch_context: {} }), { ...listed(nova), launch_context: undefined }] });
@@ -117,38 +117,47 @@ test('an identity taken back with hcom start --as (an empty launch_context) is v
 
 	const accepted = parsed(await submit(board, stale, commandTask(luna.folder), handDown('session-luna')));
 	expect(accepted).toMatchObject({ ok: true, status: 'pending' });
-	expect(stored(board, accepted.id).proposer).toMatchObject({ name: 'grp-luna', client: 'claude', processId: 'process-luna-before', sessionId: 'session-luna' });
+	expect(stored(board, accepted.id).proposer).toMatchObject({ name: 'grp-luna', client: 'claude', processId: 'session:session-luna', sessionId: 'session-luna' });
 	const withoutProcessId = parsed(await submit(board, noProcess, commandTask(nova.folder), handDown('session-nova', 'CODEX_THREAD_ID')));
 	expect(withoutProcessId).toMatchObject({ ok: true, status: 'pending' });
-	expect(stored(board, withoutProcessId.id).proposer).toMatchObject({ name: 'grp-nova', client: 'codex', processId: '', sessionId: 'session-nova' });
-	// The same agent can withdraw what it sent; the other one cannot.
+	expect(stored(board, withoutProcessId.id).proposer).toMatchObject({ name: 'grp-nova', client: 'codex', processId: 'session:session-nova', sessionId: 'session-nova' });
+	// The same conversation can withdraw what it sent; the other agent cannot, nor a later
+	// conversation that took luna's name back, even with the same left-over process ID.
 	expect(parsed(await asAgent(board, noProcess, ['--json', 'withdraw', accepted.id], { env: handDown('session-nova', 'CODEX_THREAD_ID') }))).toMatchObject({ ok: false, error: 'not-yours' });
+	board.setHcom({ agents: [listed(luna, { launch_context: {}, session_id: 'session-luna-later' }), { ...listed(nova), launch_context: undefined }] });
+	expect(parsed(await asAgent(board, stale, ['--json', 'withdraw', accepted.id], { env: handDown('session-luna-later') }))).toMatchObject({ ok: false, error: 'not-yours' });
+	board.setHcom({ agents: [listed(luna, { launch_context: {} }), { ...listed(nova), launch_context: undefined }] });
 	expect(parsed(await asAgent(board, stale, ['--json', 'withdraw', accepted.id], { env: handDown('session-luna') }))).toMatchObject({ ok: true });
 
 	// A conversation ID that differs, or is missing on either side, is refused with how to fix it.
-	expect(parsed(await submit(board, stale, commandTask(luna.folder), handDown('session-other'))).reason).toBe(reopen('grp-luna'));
-	expect(parsed(await submit(board, stale, commandTask(luna.folder))).reason).toBe(reopen('grp-luna'));
+	expect(parsed(await submit(board, stale, commandTask(luna.folder), handDown('session-other'))).reason).toBe(reopen('luna'));
+	expect(parsed(await submit(board, stale, commandTask(luna.folder))).reason).toBe(reopen('luna'));
 	board.setHcom({ agents: [listed(luna, { launch_context: {}, session_id: undefined }), listed(nova, { launch_context: {} })] });
-	expect(parsed(await submit(board, stale, commandTask(luna.folder), handDown('session-luna'))).reason).toBe(reopen('grp-luna'));
+	expect(parsed(await submit(board, stale, commandTask(luna.folder), handDown('session-luna'))).reason).toBe(reopen('luna'));
 
 	// Never the name alone: another agent's conversation ID with luna's name, luna's name and
 	// conversation ID from a codex, or a process further down giving luna's ID over the one handed down.
 	board.setHcom({ agents: [listed(luna, { launch_context: {} }), listed(nova, { launch_context: {} })] });
-	expect(parsed(await submit(board, stale, commandTask(luna.folder), handDown('session-nova'))).reason).toBe(reopen('grp-luna'));
+	expect(parsed(await submit(board, stale, commandTask(luna.folder), handDown('session-nova'))).reason).toBe(reopen('luna'));
 	const asCodex = await submit(board, { ...noProcess, name: 'luna' }, commandTask(nova.folder), handDown('session-luna', 'CODEX_THREAD_ID'));
 	expect(parsed(asCodex).reason).toBe('HCOM 名稱對不上：hcom 的名單裡沒有 luna 這個程序，對話編號也對不上。請關掉這個對話後用 `hcom r luna` 重新開啟');
 	const replaced = await runCli('/bin/sh', ['-c', 'cd "$0" && exec "$@"', luna.folder, clientBinary(board, 'claude'),
 		'/bin/sh', '-c', 'CLAUDE_CODE_SESSION_ID=session-luna "$@"; exit $?', 'sender', uvPython(), CLI, '--json', 'submit'],
 		{ env: commandEnv(board, stale, handDown('session-other')), input: JSON.stringify(commandTask(luna.folder)) });
-	expect(parsed(replaced).reason).toBe(reopen('grp-luna'));
+	expect(parsed(replaced).reason).toBe(reopen('luna'));
+	// Handed down empty: nothing further down counts either.
+	const emptied = await runCli('/bin/sh', ['-c', 'cd "$0" && exec "$@"', luna.folder, clientBinary(board, 'claude'),
+		'/bin/sh', '-c', 'CLAUDE_CODE_SESSION_ID=session-luna "$@"; exit $?', 'sender', uvPython(), CLI, '--json', 'submit'],
+		{ env: commandEnv(board, stale, { PROPOSAL_HAND_DOWN: 'CLAUDE_CODE_SESSION_ID=' }), input: JSON.stringify(commandTask(luna.folder)) });
+	expect(parsed(emptied).reason).toBe(reopen('luna'));
 
 	// A listed process ID that differs is refused even with the right conversation ID.
 	board.setHcom({ agents: [listed(luna), listed(nova)] });
-	expect(parsed(await submit(board, stale, commandTask(luna.folder), handDown('session-luna'))).reason).toBe(reopen('grp-luna'));
+	expect(parsed(await submit(board, stale, commandTask(luna.folder), handDown('session-luna'))).reason).toBe(reopen('luna'));
 	// A matching process ID is accepted as before, whatever conversation ID is handed down.
 	expect(parsed(await submit(board, luna, commandTask(luna.folder), handDown('session-other')))).toMatchObject({ ok: true, status: 'pending' });
 
-	expect(logged(board.serverOutput(), 'task_proposal_refused')).toHaveLength(7);
+	expect(logged(board.serverOutput(), 'task_proposal_refused')).toHaveLength(8);
 	expect(logged(board.serverOutput(), 'task_proposal_received')).toHaveLength(3);
 });
 

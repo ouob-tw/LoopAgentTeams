@@ -25,9 +25,12 @@ name the sender gives:
    `launch_context` must have the agent's conversation ID as its `session_id`. The conversation ID
    (`SESSION_ENV` of the client) is the one the agent handed down: Claude and Codex set it only in
    their children's environment, so it is read from the processes below the agent on the walk, the
-   nearest one to the agent that has it counting, and from the agent's own environment only when
-   none has it. A name alone never matches, and a listed agent whose process ID is a different one
-   is never matched by its conversation ID;
+   nearest one to the agent that has the variable counting (an inline `VAR=x command` further down
+   does not change it; an `exec` in the agent's own shell does, like any forged environment of the
+   same account), and from the agent's own environment only when none has it. A name alone never
+   matches, and a listed agent whose process ID is a different one is never matched by its
+   conversation ID. Such a sender's process ID is `session:<conversation ID>`, so only the same
+   conversation can withdraw what it sent;
 5. the role is read from LAT's session records (never a reason to refuse here): an active record
    of the agent's session with its HCOM name is `controller` (LAT 主控), no such record `agent`
    (一般 Agent), a record, folder or LAT install that cannot be read `unknown` (無法判斷);
@@ -167,41 +170,45 @@ def listed_process_id(record):
 
 def handed_down_session(chain, client):
     """The agent's conversation ID as the agent handed it down: from the processes below the agent
-    on the walk, the nearest one to the agent that has it counting, so a process further down cannot
-    replace it; from the agent's own environment only when none below has it. '' when none has it,
-    when the counting one's is not a plain label, or when an environment on the way cannot be read."""
+    on the walk, the nearest one to the agent that has the variable counting, so a process further
+    down cannot replace it; from the agent's own environment only when none below has it. '' when
+    none has it, when the counting one's is empty or not a plain label, or when an environment on
+    the way cannot be read."""
     for taken in [*reversed(chain[:-1]), chain[-1]]:
         try:
             value = environment(taken[0]).get(SESSION_ENV[client])
         except Refused:
             return ''
-        if value:
+        if value is not None:
             return value if label(value) else ''
     return ''
+
+
+def named(record, env_name):
+    return label(record.get('name')) and env_name in (record.get('name'), record.get('base_name'))
 
 
 def hcom_record(command, env_name, client, process_id, session_id):
     """The listed agent the sender is: by HCOM process ID, else (an identity taken back with
     `hcom start --as`, whose `launch_context` hcom lists empty) by conversation ID."""
     records = hcom_records(command)
-    matches = ([record for record in records if listed_process_id(record) == process_id]
-               if label(process_id) else [])
+    matches = [record for record in records if listed_process_id(record) == process_id] if process_id else []
     if len(matches) == 1:
         record = matches[0]
-        if not label(record.get('name')) or env_name not in (record.get('name'), record.get('base_name')):
+        if not named(record, env_name):
             raise Refused(f'HCOM 名稱對不上：{env_name} 和 hcom 名單裡的名稱不同')
         if record.get('tool') not in (None, client):
             raise Refused(f'HCOM 名稱對不上：hcom 名單裡的 {record["name"]} 不是 {client}')
         return record
     if matches:
         raise Refused(f'HCOM 名稱對不上：hcom 的名單裡有不只一個 {env_name} 的程序')
-    named = [record for record in records if label(record.get('name')) and record.get('tool') == client
-             and env_name in (record.get('name'), record.get('base_name'))]
-    reclaimed = [record for record in named if not listed_process_id(record)
+    same_name = [record for record in records if record.get('tool') == client and named(record, env_name)]
+    reclaimed = [record for record in same_name if not listed_process_id(record)
                  and label(session_id) and record.get('session_id') == session_id]
     if len(reclaimed) == 1:
         return reclaimed[0]
-    reopen = named[0]['name'] if len(named) == 1 else env_name
+    base_name = same_name[0].get('base_name') if len(same_name) == 1 else None
+    reopen = base_name if label(base_name) else env_name  # `hcom r` takes the base name
     raise Refused(f'HCOM 名稱對不上：hcom 的名單裡沒有 {env_name} 這個程序，對話編號也對不上。'
                   f'請關掉這個對話後用 `hcom r {reopen}` 重新開啟')
 
@@ -227,7 +234,10 @@ def verify(peer, command, lat):
         raise Refused('送出的程序在查證途中結束或被替換')
     handed_down = handed_down_session(chain, client)
     record = hcom_record(command, env_name, client, process_id, handed_down)
-    session_id = record.get('session_id') if label(record.get('session_id')) else handed_down
+    if not (process_id and listed_process_id(record) == process_id):
+        # Verified by its conversation ID: that, not a left-over process ID, is whom it withdraws as.
+        process_id = f'session:{record["session_id"]}'
+    session_id = record.get('session_id') if label(record.get('session_id')) else env.get(SESSION_ENV[client], '')
     proposer = dict(name=record['name'], client=client, pid=agent[0], startTime=agent[2],
                     processId=process_id, sessionId=session_id or None, folder=folder)
     proposer['role'] = role(proposer, lat)
