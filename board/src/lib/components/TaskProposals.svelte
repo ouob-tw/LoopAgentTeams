@@ -821,10 +821,10 @@
 		border-color: transparent;
 		color: var(--muted);
 	}
+	/* Its own strip under the list, so a scrolling list's scrollbar never takes its press. */
 	.grip {
-		position: absolute;
-		right: 0;
-		bottom: 0;
+		flex: none;
+		align-self: flex-end;
 		width: 1.1rem;
 		height: 1.1rem;
 		cursor: nwse-resize;
