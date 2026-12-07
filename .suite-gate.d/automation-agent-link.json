@@ -1,0 +1,28 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/board/alert-run.svelte.ts",
+        "board/src/lib/board/recorded.svelte.ts",
+        "board/src/lib/board/run-sessions.ts",
+        "board/src/lib/board/automation-actions.ts",
+        "board/src/lib/board/navigation.ts",
+        "board/src/lib/components/RecordedAgentInfo.svelte",
+        "board/src/lib/components/RunAgentLink.svelte",
+        "board/src/lib/components/AlertCard.svelte",
+        "board/src/lib/components/AskAlertCard.svelte",
+        "board/src/lib/server/automation.ts",
+        "board/src/lib/server/transcript.ts",
+        "board/src/routes/api/agents/recorded/**",
+        "board/src/routes/api/automation/[id]/runs/[run]/+server.ts"
+      ],
+      "tests": [
+        "board/tests/unit/run-sessions.test.ts",
+        "board/tests/unit/navigation.test.ts",
+        "board/tests/server/automation-recorded.test.ts",
+        "board/tests/browser/automation-alert-agent-link-page.test.ts",
+        "board/tests/browser/automation-ask-page.test.ts"
+      ]
+    }
+  ]
+}

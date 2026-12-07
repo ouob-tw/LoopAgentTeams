@@ -1,7 +1,8 @@
 // The 自動化 tab's requests: save a task, 立即執行, 暫停／恢復, read a run's output. Each answer
 // comes back in words for the page; the new state reaches every page through the event stream.
 import { request } from './api.ts';
-import type { AutomationSnapshot, AutomationTask } from './automation.ts';
+import type { AutomationRun, AutomationSnapshot, AutomationTask } from './automation.ts';
+import type { RecordedSession } from './run-sessions.ts';
 
 export type FieldErrors = Record<string, string>;
 export type Done<T = null> = { ok: true; value: T } | { ok: false; message: string; errors?: FieldErrors };
@@ -41,6 +42,20 @@ export async function readOutput(taskId: string, runId: string): Promise<Done<st
 	const result = await request(`/api/automation/${encodeURIComponent(taskId)}/runs/${encodeURIComponent(runId)}/output`, {}, (response) => response.text());
 	return result.ok ? { ok: true, value: result.value } : failed(result, '讀不到這次的輸出。');
 }
+
+/** What the board says of a thing looked up: it, null when it has none (404), `failed` when it could not be asked. */
+export type Lookup<T> = T | null | 'failed';
+
+async function lookUp<T>(path: string): Promise<Lookup<T>> {
+	const result = await request<T>(path);
+	return result.ok ? result.value : result.kind === 'http' && result.status === 404 ? null : 'failed';
+}
+
+/** One run of a task, also one older than the latest the pages get (#857). */
+export const readRun = (taskId: string, runId: string) => lookUp<AutomationRun>(`/api/automation/${encodeURIComponent(taskId)}/runs/${encodeURIComponent(runId)}`);
+
+/** The run conversation recorded under a session ID (#857). */
+export const readRecorded = (sessionId: string) => lookUp<RecordedSession>(`/api/agents/recorded?session=${encodeURIComponent(sessionId)}`);
 
 /** The tasks now, for a page that should not wait for the stream (it may be down). */
 export async function readAutomation(): Promise<AutomationSnapshot | null> {

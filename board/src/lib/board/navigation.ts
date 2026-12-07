@@ -6,7 +6,7 @@ import type { Agent, Controller, HerdrWorkspace, InboxItem } from './types.ts';
 import type { BoardAsk } from './board-asks.ts';
 
 /** What the address names: an inbox item, a controller, the new-controller form, an agent of the
- *  Herdr 分頁 or its 已關閉 section by session ID, with the item its page has opened in place if
+ *  Herdr 分頁 or its 已關閉 section, or one an automation run recorded, by session ID, with the item its page has opened in place if
  *  any, the new-agent form of a Herdr workspace, a 自動化 task or its form, an automation red card
  *  (待辦), or the list. */
 export type Place =
@@ -120,6 +120,8 @@ export function viewOf(
 		closed?: readonly Pick<Agent, 'id'>[];
 		/** The board asks: an agent no longer listed still has a page while one of its asks is kept. */
 		asks?: readonly Pick<BoardAsk, 'sessionId'>[];
+		/** Whether an automation run recorded this conversation: its page is a read-only one (#857). */
+		recorded?: (sessionId: string) => boolean;
 		workspaces?: readonly HerdrWorkspace[];
 	}
 ): View {
@@ -130,7 +132,7 @@ export function viewOf(
 	if (place.kind === 'agent') {
 		const listed = (agents?: readonly Pick<Agent, 'id'>[]) => agents?.some((agent) => agent.id === place.id);
 		const asked = from.asks?.some((ask) => ask.sessionId === place.id);
-		if (!(listed(from.agents) || listed(from.closed) || asked)) return { kind: 'missing', what: 'agent' };
+		if (!(listed(from.agents) || listed(from.closed) || asked || from.recorded?.(place.id))) return { kind: 'missing', what: 'agent' };
 		// An item the board has not loaded: the agent's page alone.
 		return place.item === undefined || from.kept.has(place.item) || from.items.some((candidate) => candidate.key === place.item) ? place : { kind: 'agent', id: place.id };
 	}

@@ -1,13 +1,16 @@
 <script lang="ts">
 	// One automation red card in the content column: the task and how it ended, whether the phones
 	// heard of it, the run it is about (or the periods missed), and 重跑一次, 打開自動化設定 and
-	// 知道了，關掉紅卡. Closing the card leaves the run records as they are.
+	// 知道了，關掉紅卡. Closing the card leaves the run records as they are. 打開這次的 Agent 看對話 is
+	// always there (#857): it opens the run's agent conversation, or says why the run has none.
 	import { ALERT_KIND_TEXT, type AutomationAlert } from '#lib/board/alerts.ts';
 	import { isOpen, MISSED_NAMED, missedNames, runReason, TRIGGER_TEXT, timeFormat, type AutomationTaskView } from '#lib/board/automation.ts';
 	import { runTask } from '#lib/board/automation-actions.ts';
 	import { dismissAlert } from '#lib/board/alert-actions.ts';
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
 	import { clock } from '#lib/board/clock.svelte.ts';
+	import { AlertRun } from '#lib/board/alert-run.svelte.ts';
+	import RunAgentLink from './RunAgentLink.svelte';
 	import AutomationReview from './AutomationReview.svelte';
 	import AutomationState from './AutomationState.svelte';
 	import TestDenied from './TestDenied.svelte';
@@ -30,7 +33,9 @@
 	} = $props();
 
 	const at = $derived(timeFormat(timeZone));
-	const run = $derived(alert.runId === undefined ? undefined : task?.runs.find((candidate) => candidate.id === alert.runId));
+	/** The card's run, also one older than the task's latest runs, which is asked of the board. */
+	const found = new AlertRun(() => ({ alert, task }));
+	const run = $derived(found.run);
 	const running = $derived(task?.runs.some(isOpen) ?? false);
 	const closed = $derived(alert.dismissedAt !== undefined);
 
@@ -77,6 +82,7 @@
 				{#each missedNames(alert.periods) as name, index (index)}{index ? '、' : ''}<span class="window">{name}</span>{/each}{alert.periods.length > MISSED_NAMED ? ` 等共 ${alert.periods.length} 期` : ''}
 				看板都沒開，所以沒跑。不會自動補跑。
 			</p>
+			<RunAgentLink sessionId={undefined} reason={found.reason} {onopenagent} />
 		</section>
 	{:else if run}
 		<section class="record" data-run={run.id}>
@@ -86,9 +92,7 @@
 				<span class="trigger">{TRIGGER_TEXT[run.trigger]}</span>
 			</div>
 			<p>{runReason(run)}</p>
-			{#if run.sessionId && run.review}
-				<a class="agent-link" href={`?agent=${encodeURIComponent(run.sessionId)}`} onclick={(event) => (event.preventDefault(), onopenagent(run.sessionId!))}>打開這次的 Agent 看對話 ›</a>
-			{/if}
+			<RunAgentLink sessionId={run.sessionId} reason={found.reason} {onopenagent} />
 			{#if run.review}
 				<AutomationReview review={run.review} now={clock.now} limitMinutes={task?.task.limitMinutes ?? 0} onopenagent={onopenagent} />
 			{/if}
@@ -100,8 +104,11 @@
 				</ul>
 			{/if}
 		</section>
-	{:else}
-		<p class="muted">{task ? '這次執行已不在最近的紀錄裡，打開自動化設定看全部紀錄。' : '這個任務已經不在了。'}</p>
+	{:else if !found.loading}
+		<section class="record" data-run="none">
+			{#if !task}<p class="muted">這個任務已經不在了。</p>{/if}
+			<RunAgentLink sessionId={undefined} reason={found.reason} {onopenagent} />
+		</section>
 	{/if}
 
 	<div class="actions">
@@ -204,14 +211,6 @@
 	}
 	.muted {
 		color: var(--muted);
-	}
-	.agent-link {
-		align-self: flex-start;
-		min-height: 44px;
-		display: inline-flex;
-		align-items: center;
-		color: var(--accent);
-		font-weight: 700;
 	}
 	.actions {
 		display: flex;
