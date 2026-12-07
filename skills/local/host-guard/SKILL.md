@@ -1,11 +1,11 @@
 ---
 name: host-guard
-description: Use when a command was blocked by host-guard, or before running a CPU load or stress test (busy loops, stress-ng, sysbench), running tests without a memory limit, searching for files across the whole filesystem, deleting a path built from a variable, or killing a process by name on a host shared with other agents, or before starting, stopping or creating a host VM container, starting an Android emulator, running adb directly, or touching ~/vm or ~/vm-busi. Covers how to pin load to a few cores, how to cap test memory, how to search narrowly, how to write heredocs that stay literal, how to delete safely, how to kill by PID, how to use host VMs and Android emulators through the vm command, when direct adb against a phone is allowed, how to install LoopAgentTeams skills when `bunx skills add` was blocked, and how to install the hook.
+description: Use when a command was blocked by host-guard, or before running a CPU load or stress test (busy loops, stress-ng, sysbench), running tests without a memory limit, searching for files across the whole filesystem, deleting a path built from a variable, or killing a process by name on a host shared with other agents, or before starting, stopping or creating a host VM container, starting an Android emulator, running adb directly, sshing to another vm host (docker, emulator, adb or a port forward there), or touching ~/vm or ~/vm-busi. Covers how to pin load to a few cores, how to cap test memory, how to search narrowly, how to write heredocs that stay literal, how to delete safely, how to kill by PID, how to use host VMs and Android emulators through the vm command, what ssh to another vm host may do, when direct adb against a phone is allowed, how to install LoopAgentTeams skills when `bunx skills add` was blocked, and how to install the hook.
 ---
 
 # 共用主機保護（host-guard）
 
-多個 Agent 共用同一台主機時，一個人的指令就能拖慢所有人。`scripts/host-guard.py hook` 是 Claude 與 Codex 的 PreToolUse hook，擋下九類指令。以下 `<skill>` 指本技能安裝後的目錄。只用標準函式庫。
+多個 Agent 共用同一台主機時，一個人的指令就能拖慢所有人。`scripts/host-guard.py hook` 是 Claude 與 Codex 的 PreToolUse hook，擋下十類指令。以下 `<skill>` 指本技能安裝後的目錄。只用標準函式庫。
 
 ## 從根目錄搜尋整個磁碟
 
@@ -82,7 +82,7 @@ kill <PID>
 | 擋下的動作 | 改用 |
 |---|---|
 | 對機器清單上的容器 `docker start／stop／restart／kill／rm／pause／unpause`、`docker update --restart`（含 `docker container …`）；`docker compose` 指名這些容器，或專案在 `~/vm` 底下 | `vm borrow`、`vm start`、`vm return` |
-| 寫入、搬移或刪除 `~/vm` 的狀態檔：`machines.yaml`（機器清單，使用者可手改，Agent 改要請使用者）、`machines.index.json`、`machines.json`、`leases.json`、`watch-state.json`、`vm.log`、`.lock`，或整個 `~/vm`（重新導向、`cp`、`mv`、`rm`、`tee`、`sponge`、`sed -i`、`truncate`、`dd of=`、`find … -delete` 依起點與 `-name`、`-path` 判斷等）；Claude 的 Write、Edit、NotebookEdit 寫這些檔案也擋 | `vm extend`、`vm return`、`vm add` |
+| 寫入、搬移或刪除 `~/vm` 的狀態檔：`machines.yaml`（機器清單，使用者可手改，Agent 改要請使用者）、`machines.index.json`、`host.yaml`（主機清單，同樣由使用者手改或 `vm host add` 寫）、`hosts.index.json`、`machines.json`、`leases.json`、`watch-state.json`、`vm.log`、`.lock`，或整個 `~/vm`（重新導向、`cp`、`mv`、`rm`、`tee`、`sponge`、`sed -i`、`truncate`、`dd of=`、`find … -delete` 依起點與 `-name`、`-path` 判斷等）；Claude 的 Write、Edit、NotebookEdit 寫這些檔案也擋 | `vm extend`、`vm return`、`vm add` |
 | 開關虛擬機的排程：`systemd-run`（`--scope` 除外）、`systemctl start／enable／restart` 的服務或計時器、`at`、`crontab`，或寫進 systemd、cron 設定資料夾，內容提到清單容器、`/dev/kvm`、`vm.py`（`list`、`status` 除外）、`~/vm`、`vm-busi` 等。`systemctl` 看標準位置（`~/.config/systemd/user` 等）的單元檔內容，找不到單元檔時才看名稱 | 借用時給夠時間（`--hours`），`vm extend` 延長；看守程式負責到期關機 |
 | 掛 `/dev/kvm` 的 `docker run`（含 `docker compose up` 的設定檔有 `/dev/kvm`），一律擋 | `vm add` → `docker create` → `vm start` |
 | 掛 `/dev/kvm` 的 `docker create`：容器名稱不在清單上、呼叫者（`HCOM_INSTANCE_NAME`）不是這台目前的借用者，或掛載不在 `~/vm/<機器>/` 底下（`/dev/…` 裝置除外） | 先 `vm add` 登記，以借用者身分照 vm 技能的「新增機器」建立 |
@@ -108,6 +108,22 @@ kill <PID>
 第 4、5 步只在指令確定指向預設服務、且服務以預設設定啟動時放行。指令帶 `-H`、`-L`、`-a`，或指向 5037 以外的 `-P`（明確寫 `-P 5037` 放行），或在指令任何位置設定 `ANDROID_ADB_SERVER_PORT`、`ADB_USB`、`ADB_MDNS`、`ADB_EMU`、`ADB_LOCAL_TRANSPORT_MAX_PORT`、`VM_ADB_LEASE`、`ADB_SERVER_SOCKET`、`ANDROID_ADB_SERVER_ADDRESS`（`X=… adb`、`env X=…`、`export X=…`、`export X`、`declare`、單獨一句 `X=…` 都算）時擋下，訊息列出是哪一項。這些變數不要自己 export：vm 從不把它們放進你的 shell。
 
 已知限制（使用者已接受）：host-guard 只看得到指令文字，shell 裡早就 export 的變數、放在變數裡的序號或埠（`-s "$S"`）、腳本檔裡的 adb 都看不到。漏過時結果只是預設服務找不到手機，不會讓 Agent 碰到手機。目標寫在變數裡的 `adb connect "$H"` 也看不到。
+
+## 經 ssh 操作別台 vm 主機
+
+vm 可以把機器放在別台主機（`~/vm/hosts.index.json` 登記的主機，例如 lab），由 vm 經 SSH 操作。Agent 下的 `ssh`、`autossh` 連到登記的主機時（認它的 SSH 名稱，或該名稱實際連到的主機名稱與埠，大小寫不分），下列情形擋下，訊息寫出對應的 vm 用法：
+
+| 擋下的動作 | 改用 |
+|---|---|
+| 遠端對那台主機上清單機器的容器下 `docker start／stop／restart／kill／rm／pause／unpause`、`docker update --restart`、`docker compose` 的開關動作（指名這些容器，或專案在那台的 `vm_root` 底下）；遠端掛 `/dev/kvm` 的 `docker run`、`docker create` | `vm borrow`、`vm start`、`vm return`；新機器 `vm add <機器> --host <主機>` |
+| 遠端直接啟動模擬器（判斷同「繞過虛擬機借用」）；遠端 `adb` 指到模擬器或借用服務：`-s emulator-*`、`-e`、`-P`／`-L`／`ANDROID_ADB_SERVER_PORT` 等於那台的借用服務埠或在 5700–5799、`adb connect` 那台的本機位址、`-s 127.0.0.1:<vm 管理的埠>` | `vm borrow android`、`vm adb` |
+| `-L`、`-W`、`-J`（含 `-o LocalForward`、`-o ProxyJump`）轉到那台本機位址（loopback、`localhost`、那台自己的名稱，或寫成變數）上 vm 管理的埠：那台機器登記的 `ports`、借用中模擬器的主控台與 adb 埠、借用服務埠，以及 vm 會分配的 5600–5799；`-L` 轉到那台的 Docker socket | `vm tunnel <機器>`（歸還、到期時 vm 關掉） |
+| `-R`（含 `-o RemoteForward`）讓那台主機聽在上一列的埠 | 同上 |
+| 對那台主機的任何 `-D`（含 `-o DynamicForward`）：目的地要到連線時才知道 | 同上 |
+
+遠端指令包括 ssh 後面的字、其中的 `bash -c '…'`，以及遠端沒有指令或只執行 shell 時從標準輸入送去的腳本（`< 檔案`、`<<< 文字`、寫在 ssh 那句的 heredoc；帶 `-n` 或 `-f` 時不算）。其他用法照常放行：一般遠端指令、`docker ps`、`docker logs`、不碰模擬器的 `adb`、轉到 vm 不管的埠或那台以外位址的轉接、對其他主機的 ssh、`ssh -G`。沒有 `hosts.index.json` 或讀不懂時不檢查 ssh。
+
+已知限制：只看指令文字。`ProxyCommand`、`-o Hostname=`、`~/.ssh/config` 裡另取的別名或預先寫好的轉接、`sshpass` 等包裝、用管線送進去的腳本（`cat x.sh | ssh lab bash`）、轉到容器內部位址（例如 `172.17.0.2`）、遠端改刪 `vm_root` 底下的檔案都不檢查。lab 本機不裝 host-guard，所有 Agent 都在中控主機上。
 
 ## 直接從 LoopAgentTeams 安裝技能
 
