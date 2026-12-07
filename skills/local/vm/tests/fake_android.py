@@ -11,7 +11,7 @@ Called as `fake_android.py <role> <args...>`. FAKE_ANDROID_STATE holds
  serials each `devices` read lists, consumed one read at a time; the last one stays),
  "devices_fail": [port], "server_fail": bool, "console_names": {port: name},
  "console_fail": [port], "ignore_console_kill": [avd], "ignore_term": [avd],
- "ignore_kill": [avd], "ps_fail": bool, "ss_fail": bool, "adb_exit": int}.
+ "ignore_kill": [avd] ("ssh" for every vm tunnel), "hide_tunnels": bool, "ps_fail": bool, "ss_fail": bool, "adb_exit": int}.
 Every call except ps and ss is appended to FAKE_EVENTS. Only the exact call shapes vm.py
 may use are accepted; anything else fails like a wrong call to the real program would. An adb
 client without `-P` fails: it would reach the host's default 5037 server."""
@@ -80,9 +80,19 @@ def server_pid(state, port):
     return next((pid for pid, argv in state['procs'].items() if server_port(argv) == port), None)
 
 
+def tunnel_ports(argv):
+    """Local ports of a fake vm tunnel (`ssh ... -L 127.0.0.1:<local>:127.0.0.1:<remote>`)."""
+    if argv[:1] != ['ssh']:
+        return []
+    return [int(argv[i + 1].split(':')[1]) for i in range(len(argv) - 1) if argv[i] == '-L']
+
+
 def listening(state, port):
-    """True when anything listens on `port`: a fake server, an emulator or another program."""
+    """True when anything listens on `port`: a fake server, an emulator, a tunnel or another
+    program."""
     if server_pid(state, port):
+        return True
+    if any(port in tunnel_ports(a) for a in state['procs'].values()):
         return True
     if any(port_of(a) in (port, port - 1) and avd_of(a) for a in state['procs'].values()):
         return True
@@ -305,6 +315,8 @@ def handle(state, role, args):
             elif avd_of(argv) and port_of(argv):
                 rows += [(port_of(argv), pid, 'qemu-system-x86'),
                          (port_of(argv) + 1, pid, 'qemu-system-x86')]
+            if not state.get('hide_tunnels'):  # true: ss cannot see who listens for them
+                rows += [(port, pid, 'ssh') for port in tunnel_ports(argv)]
         rows += [(item['port'], item.get('pid'), 'other') for item in state.get('listeners', [])]
         for port, pid, name in rows:
             users = f' users:(("{name}",pid={pid},fd=6))' if pid else ''
@@ -334,8 +346,17 @@ def handle(state, role, args):
         if argv is None:
             fail(f'kill: ({args[1]}) - No such process')
         ignore = 'ignore_term' if args[0] == '-TERM' else 'ignore_kill'
-        if (avd_of(argv) or server_port(argv)) not in state.get(ignore, []):
+        what = avd_of(argv) or server_port(argv) or (argv[0] if tunnel_ports(argv) else None)
+        if what not in state.get(ignore, []):  # 'ssh' in the list: tunnels ignore it too
             procs.pop(args[1])
+    elif role == 'tunnel':  # fake_ssh.py: a vm tunnel that went to the background
+        argv = ['ssh', *args]
+        for port in tunnel_ports(argv):
+            if listening(state, port):
+                fail(f'bind [127.0.0.1]:{port}: Address already in use\n'
+                     f'channel_setup_fwd_listener_tcpip: cannot listen to port: {port}\n'
+                     'Could not request local forwarding.', 255)
+        spawn(state, argv, {})
     elif role == 'emulator':
         avd = args[1] if args[:1] == ['-avd'] and len(args) > 1 else None
         if not avd or args[2:3] != ['-port'] or len(args) < 4 or not args[3].isdigit() \

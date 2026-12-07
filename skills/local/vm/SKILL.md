@@ -1,6 +1,6 @@
 ---
 name: vm
-description: Use before using, starting, stopping or creating a full-OS virtual machine on this host (the Windows or macOS Docker containers, or a new one), before creating, starting or running adb against an Android emulator (AVD) on this host or another vm host such as lab, when a vm command or host-guard refused you, or when you receive a vm reminder, reclaim or adb-check notice. Covers borrowing, extending, returning, adding a new machine, borrowing Android emulators and operating them through vm adb, connecting over ssh, web screen or remote desktop, and the watcher service.
+description: Use before using, starting, stopping or creating a full-OS virtual machine on this host (the Windows or macOS Docker containers, or a new one), before creating, starting or running adb against an Android emulator (AVD) on this host or another vm host such as lab, when a vm command or host-guard refused you, or when you receive a vm reminder, reclaim or adb-check notice. Covers borrowing, extending, returning, adding a new machine (also on another host such as lab), opening an SSH tunnel to a machine on another host (vm tunnel), borrowing Android emulators and operating them through vm adb, connecting over ssh, web screen or remote desktop, and the watcher service.
 ---
 
 # 主機虛擬機借用（vm）
@@ -32,6 +32,8 @@ uv run --script <skill>/scripts/vm.py
 | `vm add <機器> ...` | 登記新機器，登記者成為借用者，不開機，產生 `create.sh` 並加入清理保留清單（見「新增機器」） |
 | `vm add android --host <主機> --avd <名稱> ...` | 在別台主機建立並登記模擬器（見「別台主機上的模擬器」） |
 | `vm host add`、`vm host list`、`vm host check` | 登記宿主機、看每台主機的上限與用量、重跑主機檢查（見「多台主機」） |
+| `vm tunnel <機器> [--close]` | 替自己借的別台主機上的機器開（或關）SSH 轉接，兩端都只綁 `127.0.0.1`（見「多台主機」） |
+| `vm create <機器>` | 在別台主機上建立自己借的機器的容器（不開機）；`vm add --host` 會自動做，失敗後重試用 |
 
 看守程式（`vm watch`，以 systemd 使用者服務常駐）每 30 秒處理一次：
 
@@ -109,7 +111,8 @@ vm add <機器> --host lab ...  # 登記放在 lab 的機器（其他參數同�
   - 新增機器（`vm add --host`）：種類的最低／最高照「新增機器」；那台已登記的硬碟上限總和加這台不超過它的硬碟上限；那台實際剩餘硬碟 ≥ 這台的硬碟上限＋50G；那台的 `kinds` 有寫時只收列出的種類。
   - 開機：那台正在執行的記憶體總和加這台不超過它的記憶體上限，且那台實際可用記憶體 ≥ 這台＋8G；固定的核心不和同一台主機上正在執行的機器重疊，核心數總和不超過它的核心上限。例如 lab 記憶體上限 23G、已在跑 12G 與 6G：再開 5G 剛好 23G 可以開（lab 實際可用要有 13G），再開 6G 是 24G 就拒絕。
 - **主機連不上時**：`vm list` 把那台的機器標「主機連不上」；借用紀錄不清、不會借給別人，借用、歸還、開機都拒絕（延長照常）。看守照樣發到期提醒；到期時 vm 無法關機，借用保留並以 HCOM 通知借用者與主控一次，主機連回後看守先核對狀態，再收回已到期的機器。這台中控主機上的借用照常。
-- 機器在別台主機時，連接埠只綁那台自己的 `127.0.0.1`。
+- **別台主機上的 Windows**：`vm add <機器> --host lab ...` 的 `--create-file` 照「新增機器」寫，路徑用那台的 `vm_root`（例如 `-v /home/kiwi/vm/<機器>/storage:/storage`），`--env-file` 指向 `<那台的 vm_root>/ssh/<檔名>`，檔案本身放在**這台**的 `~/vm/ssh/<檔名>`。登記後 vm 直接在那台建立容器（不開機）：先備妥映像（第一次下載可能要很久），再建好掛載資料夾、把密碼檔經 SSH 傳到那台的 `<vm_root>/.tmp/`、`docker create`，不論成功或失敗立刻刪掉（shred）暫存檔；那台若有 Docker 清理保留清單（`~/.config/docker-clean/containers.yaml`）也加進去。建立沒完成時登記與借用保留，照訊息處理後用 `vm create <機器>` 再建；不要自己到那台執行 `create.sh`。Windows 第一次開機會下載並安裝系統，要數十分鐘、用掉那台數十 G 硬碟。
+- **連線（vm tunnel）**：別台主機上機器的連接埠只綁那台自己的 `127.0.0.1`，外部直接連沒有回應。借到後用 `vm tunnel <機器>` 開轉接：vm 在背景開一條 `ssh -N -L 127.0.0.1:<本機埠>:127.0.0.1:<那台的埠> <主機>`，登記的每個埠都轉，本機也只綁 `127.0.0.1`；本機埠預設和那台的埠同號，被占用或已登記給這台的機器時，改用 17000 起的空埠並印出對照。之後照「連線」用 `127.0.0.1:<本機埠>`（ssh 用 `-p <本機埠>` 指定埠）。`vm status <機器>` 列出轉接是否還在；連線斷過、轉接已中斷時再 `vm tunnel <機器>` 重開。`vm tunnel <機器> --close` 提早關；歸還後關機失敗、借用還在等關機時不能再開；歸還、到期、強制收回時 vm 自動關掉這筆借用開的所有轉接，下一位借用者要自己再開，前一筆的轉接關不掉時那台先不借出。Agent 不要自己手開到那台 VM 埠的 `ssh -L`／`-R` 或任何 `ssh -D`（host-guard 會擋）。
 
 ### 別台主機上的模擬器
 
@@ -209,5 +212,7 @@ vm return android --avd pixel
 - `rules` 的 android 規則只在 `vm add android --host` 建立別台主機的模擬器時檢查；這台的模擬器用 `avdmanager` 建立、不經 `vm add`，借用時不檢查最低／最高資源。
 - 別台主機上沒借用卻在執行的模擬器，看守不會自動關機（借用時 vm 會先關掉再重開）；那台上借用結束後才被補開的 adb 服務，看守也不會收。
 - 模擬器的程式是從程式清單（`ps`）認的：只有 SDK 的 `emulator` 或 `qemu-system-*` 帶著 `-avd <名稱>`（或 `@<名稱>`）才算，Docker 虛擬機裡的 qemu 不算。
-- 別台主機斷線時 vm 無法強制關掉那台上到期的機器，只會通知；連回後才收回。
-- 別台主機上的 Docker 清理保留清單不由 vm 管。`vm add --host` 只登記並產生 `create.sh`（`ROOT` 是那台的 `vm_root`）；它的 env 檔（密碼）留在這台，這版 vm 還不能把它送到那台建立容器，不要自己到那台執行 `create.sh`。
+- 別台主機斷線時 vm 無法強制關掉那台上到期的機器，只會通知；連回後才收回。到期時 vm 開的轉接照樣關掉。
+- 別台主機上的 Windows 登入密碼會存在那台 Docker 容器的設定裡（`docker inspect` 看得到），那台有 Docker 權限的帳號都看得到，和這台一樣。傳過去的密碼暫存檔在建立成功或失敗時立刻刪掉；暫存檔建立後、刪掉前斷線（含已傳完、正在建立容器時），暫存檔會留在那台的 `<vm_root>/.tmp/`，直到連回後 vm 第一次接觸那台（看守每 30 秒一次，通常連回後一分鐘內）才刪掉。刪不掉時（例如資料夾權限被改）vm 不對那台做任何動作，`vm list` 把那台的機器標「主機連不上」並寫明原因，等使用者清掉。
+- `~/.ssh/config` 裡那台主機的 `LocalForward`／`DynamicForward` 設定會跟著 vm 開的轉接一起生效；vm 只保證它自己加的轉接只綁 `127.0.0.1`。
+- 使用者自己手開的轉接由使用者自己關：歸還後它仍在監聽，機器關機時連不上；同一台機器再借給別人並開機後，那條轉接會再次連通。

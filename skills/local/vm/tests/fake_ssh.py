@@ -13,7 +13,19 @@ with that host's own state and events files, `cat /proc/meminfo`, `nproc`, and v
 probe (`sh -c <script> vm-host-probe <root> <sdk> <java>`). An unknown or down host exits
 255 like ssh does; any other remote command fails with 127, except on a host with "shell":
 true, which also simulates Android there (see below; "home_dir", "bin", "android_state",
-"proc")."""
+"proc").
+
+vm's other remote scripts (`sh -c <script> vm-sweep|vm-prepare|vm-put-secret|vm-shred|
+vm-keep-read|vm-keep-write ...`) run under the real `sh`, with HOME set to the host's "home",
+standard input passed on, and only when every path they get lies inside FAKE_SSH_FS (the test's
+temporary folder); a sweep of a vm_root outside it does nothing. A host with "drop_after":
+<text> runs the first remote command containing <text>, then goes down (the connection was
+lost while it ran) and exits 255.
+
+A vm tunnel (`ssh -f -N -T -o ... -L 127.0.0.1:<local>:127.0.0.1:<remote> ... -- <alias>`)
+is appended as ["ssh-tunnel", alias, [forwards], [options]]; on a reachable host it becomes a
+fake process in FAKE_ANDROID_STATE (listed by the fake ps and ss, ended by the fake kill), or
+exits 255 when a local port is already taken."""
 import json
 import os
 import shlex
@@ -33,6 +45,28 @@ if args[:1] == ['-G'] and len(args) == 2:
     target = host.get('target', {'hostname': f'{args[1]}.example', 'port': 22, 'user': 'tester'})
     print('\n'.join(f'{k} {v}' for k, v in target.items()))
     sys.exit(0)
+
+if '-N' in args:
+    cut = args.index('--')
+    options, alias = args[:cut], args[cut + 1:]
+    forwards = [options[i + 1] for i in range(len(options) - 1) if options[i] == '-L']
+    pairs = {options[i + 1].split('=', 1)[0]: options[i + 1].split('=', 1)[1]
+             for i in range(len(options) - 1) if options[i] == '-o' and '=' in options[i + 1]}
+    with open(os.environ['FAKE_EVENTS'], 'a') as events:
+        events.write(json.dumps(['ssh-tunnel', *alias, forwards, options]) + '\n')
+    wanted = {'BatchMode': 'yes', 'ExitOnForwardFailure': 'yes', 'ControlMaster': 'no',
+              'ControlPath': 'none'}
+    if len(alias) != 1 or '-f' not in options or any(pairs.get(k) != v for k, v in wanted.items()) \
+            or not forwards or not all(f.startswith('127.0.0.1:') and ':127.0.0.1:' in f
+                                       for f in forwards):
+        print(f'fake ssh: unexpected tunnel {args}', file=sys.stderr)
+        sys.exit(2)
+    host = state['hosts'].get(alias[0])
+    if host is None or host.get('down'):
+        print(f'ssh: connect to host {alias[0]} port 22: Connection timed out', file=sys.stderr)
+        sys.exit(255)
+    result = subprocess.run([sys.executable, str(TESTS / 'fake_android.py'), 'tunnel', *args])
+    sys.exit(result.returncode)
 
 if '--' not in args or len(args) != args.index('--') + 3:
     print(f'fake ssh: unexpected call {args}', file=sys.stderr)
@@ -55,10 +89,50 @@ if host.get('down'):
     print(f'ssh: connect to host {alias} port 22: Connection timed out', file=sys.stderr)
     sys.exit(255)
 words = shlex.split(text)
+
+
+def lost(code):
+    """End like ssh after a lost connection when this command is the planned drop."""
+    drop = host.get('drop_after')
+    if drop and drop in text:
+        host['down'] = True
+        host.pop('drop_after')
+        Path(os.environ['FAKE_SSH_STATE']).write_text(json.dumps(state))
+        print(f'Connection to {alias} closed by remote host.', file=sys.stderr)
+        sys.exit(255)
+    sys.exit(code)
+
+
+def inside_fs(path):
+    fs = os.path.realpath(os.environ['FAKE_SSH_FS'])
+    return os.path.realpath(path) == fs or os.path.realpath(path).startswith(fs + '/')
+
+
+def expand(path):
+    home = host.get('home', '/home/tester')
+    return home + path[1:] if path == '~' or path.startswith('~/') else path
+
+
+SCRIPTS = {'vm-sweep', 'vm-prepare', 'vm-put-secret', 'vm-shred', 'vm-keep-read', 'vm-keep-write'}
+if words[:2] == ['sh', '-c'] and len(words) >= 4 and words[3] in SCRIPTS:
+    name, rest = words[3], words[4:]
+    paths = [expand(rest[0])] if name != 'vm-shred' else rest
+    if not inside_fs(host.get('home', '/home/tester')) or not all(inside_fs(p) for p in paths):
+        if name == 'vm-sweep':
+            lost(0)  # nothing of this test lives there
+        print(f'fake ssh: {name} outside the test folder: {rest}', file=sys.stderr)
+        sys.exit(127)
+    env = {'PATH': os.environ.get('PATH', os.defpath), 'HOME': host['home'], 'LC_ALL': 'C'}
+    stdin = sys.stdin.read()  # only these scripts take input; the rest stream their own
+    result = subprocess.run(['sh', '-c', words[2], name, *rest], env=env, input=stdin,
+                            capture_output=True, text=True)
+    sys.stdout.write(result.stdout)
+    sys.stderr.write(result.stderr)
+    lost(result.returncode)
 if words[:1] == ['docker']:
     env = {**os.environ, 'FAKE_DOCKER_STATE': host['docker_state'], 'FAKE_EVENTS': host['events']}
     result = subprocess.run([sys.executable, str(TESTS / 'fake_docker.py'), *words[1:]], env=env)
-    sys.exit(result.returncode)
+    lost(result.returncode)
 if words == ['cat', '/proc/meminfo']:
     print(f"MemTotal: {int(host.get('memory_gb', 31) * 1024 * 1024)} kB\n"
           f"MemAvailable: {int(host.get('available_gb', 28) * 1024 * 1024)} kB")
