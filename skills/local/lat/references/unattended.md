@@ -7,7 +7,7 @@
 三層由窄到寬，每個值各自取最窄一層有寫的那層，都沒寫就用初始值：
 
 1. 主控：自己 session 紀錄裡的 `unattended`，只屬於這一輪。
-2. 專案：主工作區 `.lat/preauth.toml` 的 `[unattended]`；`mode = "follow-global"` 表示模式跟全域，只有這一層能寫。
+2. 專案：主工作區 `.lat/preauth.toml` 的 `[unattended]`（主控不在 Git 專案裡時是它資料夾自己的 `.lat/preauth.toml`，與 session 紀錄同一個 `.lat`）；`mode = "follow-global"` 表示模式跟全域，只有這一層能寫。
 3. 全域：`$XDG_CONFIG_HOME/lat/preauth.toml` 的 `[unattended]`。
 
 ```toml

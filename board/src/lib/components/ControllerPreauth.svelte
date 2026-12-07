@@ -66,7 +66,7 @@
 	<PreauthNotices {editor} />
 
 	{#if settings && !editor.layer}
-		<p class="note">找不到這個主控所在的 Git 專案，沒有專案設定。</p>
+		<p class="note">讀不到這個主控的專案資料夾，沒有專案設定。</p>
 	{/if}
 
 	<TestDenied />

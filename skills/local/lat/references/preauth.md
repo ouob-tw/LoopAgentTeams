@@ -68,12 +68,13 @@ p report --controller-workspace <A>
 
 | 層 | 位置 |
 | --- | --- |
-| 專案 | 主工作區 `.lat/preauth.toml`（不提交） |
+| 專案 | 主工作區 `.lat/preauth.toml`（不提交）；不在 Git 專案裡的主控用自己資料夾的 `.lat/preauth.toml` |
 | 全域 | `$XDG_CONFIG_HOME/lat/preauth.toml`（預設 `~/.config/lat/`） |
 
 - 逐段落、逐鍵由窄到寬取第一個有寫的值：專案 > 全域。整段沒寫就往上一層找；兩層都沒寫 `allow` 就是 `ask`。專案層可放寬也可收緊。
 - 例外：`target`、`rollback`、`runbook` 只取專案層，`[advisor]` 只取全域層；寫在另一層不生效，但仍會檢查格式。
 - 想只放寬一段時間，就改設定檔，做完再改回來。
+- 不在 Git 專案裡時，`merge`、`push`、`deploy-test`、`deploy-prod`、`install-host` 的 `check` 一律回 `ask`（類別 `condition`），不論哪層寫了 `allow`：分支、提交與主工作區都要靠 Git 核對。`appearance` 照常查兩層。`show` 會註明這件事。Git 專案的子資料夾在 Git 讀不出時（例如權限問題）不會改用子資料夾自己的 `.lat`，每個 `check` 都回 `ask` 並列出原因。
 - 任一層讀不出、TOML 格式錯、未知鍵、未知動作、值的型別錯、時段或時區有誤，或寫了永遠要問的類別，每個 `check` 都回 `ask` 並列出錯誤，不會因錯誤而放寬。
 
 ## 設定檔格式

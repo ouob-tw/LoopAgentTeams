@@ -943,10 +943,11 @@ def cmd_draft(args):
 # Settings for the board ---------------------------------------------------------------------
 
 def project_lat(root):
-    top = preauth.git(Path(root), 'rev-parse', '--show-toplevel')
-    if not top:
-        raise Refused(f'{root} is not in a Git repository')
-    return shared_lat_dir(Path(top))
+    """The project's .lat: the Git top level's, or a folder outside Git's own."""
+    top = preauth.locate_project(root)[0]
+    if top is None:
+        raise Refused(f'{root} is not a folder')
+    return shared_lat_dir(top)
 
 
 def settings_view(layer, problems):
@@ -966,7 +967,7 @@ def cmd_settings(args):
         try:
             lat = project_lat(root)
         except Refused:
-            continue  # a listed controller whose workspace was deleted or left Git has no project to edit
+            continue  # a listed controller whose workspace was deleted has no project to edit
         if str(lat.parent) in projects:
             continue
         found, found_problems = preauth.file_layer('project', lat / 'preauth.toml')
@@ -1105,8 +1106,8 @@ def cmd_versions(args):
 
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument('--workspace', help='Git worktree of the controller; default the current '
-                                            'directory')
+    common.add_argument('--workspace', help="the controller's folder (a Git worktree, or a "
+                                            'folder outside Git); default the current directory')
     common.add_argument('--session-id', help='controller session ID; default '
                                              '$CLAUDE_CODE_SESSION_ID, then $CODEX_THREAD_ID')
     common.add_argument('--json', action='store_true', help='print one JSON object')
