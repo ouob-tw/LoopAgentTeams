@@ -115,15 +115,15 @@ vm 可以把機器放在別台主機（`~/vm/hosts.index.json` 登記的主機�
 
 | 擋下的動作 | 改用 |
 |---|---|
-| 遠端對那台主機上清單機器的容器下 `docker start／stop／restart／kill／rm／pause／unpause`、`docker update --restart`、`docker compose` 的開關動作；遠端掛 `/dev/kvm` 的 `docker run`、`docker create` | `vm borrow`、`vm start`、`vm return`；新機器 `vm add <機器> --host <主機>` |
-| 遠端直接啟動模擬器（判斷同「繞過虛擬機借用」）；遠端 `adb` 指到模擬器或借用服務：`-s emulator-*`、`-e`、`-P`／`-L`／`ANDROID_ADB_SERVER_PORT` 等於那台的借用服務埠或在 5700–5799、`adb connect` 那台的本機位址 | `vm borrow android`、`vm adb` |
+| 遠端對那台主機上清單機器的容器下 `docker start／stop／restart／kill／rm／pause／unpause`、`docker update --restart`、`docker compose` 的開關動作（指名這些容器，或專案在那台的 `vm_root` 底下）；遠端掛 `/dev/kvm` 的 `docker run`、`docker create` | `vm borrow`、`vm start`、`vm return`；新機器 `vm add <機器> --host <主機>` |
+| 遠端直接啟動模擬器（判斷同「繞過虛擬機借用」）；遠端 `adb` 指到模擬器或借用服務：`-s emulator-*`、`-e`、`-P`／`-L`／`ANDROID_ADB_SERVER_PORT` 等於那台的借用服務埠或在 5700–5799、`adb connect` 那台的本機位址、`-s 127.0.0.1:<vm 管理的埠>` | `vm borrow android`、`vm adb` |
 | `-L`、`-W`、`-J`（含 `-o LocalForward`、`-o ProxyJump`）轉到那台本機位址（loopback、`localhost`、那台自己的名稱，或寫成變數）上 vm 管理的埠：那台機器登記的 `ports`、借用中模擬器的主控台與 adb 埠、借用服務埠，以及 vm 會分配的 5600–5799；`-L` 轉到那台的 Docker socket | `vm tunnel <機器>`（歸還、到期時 vm 關掉） |
 | `-R`（含 `-o RemoteForward`）讓那台主機聽在上一列的埠 | 同上 |
 | 對那台主機的任何 `-D`（含 `-o DynamicForward`）：目的地要到連線時才知道 | 同上 |
 
-遠端指令包括 ssh 後面的字、其中的 `bash -c '…'`，以及遠端沒有指令或只執行 shell 時從標準輸入送去的腳本（`< 檔案`、`<<< 文字`、heredoc；帶 `-n` 時不算）。其他用法照常放行：一般遠端指令、`docker ps`、`docker logs`、不碰模擬器的 `adb`、轉到 vm 不管的埠或那台以外位址的轉接、對其他主機的 ssh、`ssh -G`。沒有 `hosts.index.json` 或讀不懂時不檢查 ssh。
+遠端指令包括 ssh 後面的字、其中的 `bash -c '…'`，以及遠端沒有指令或只執行 shell 時從標準輸入送去的腳本（`< 檔案`、`<<< 文字`、寫在 ssh 那句的 heredoc；帶 `-n` 或 `-f` 時不算）。其他用法照常放行：一般遠端指令、`docker ps`、`docker logs`、不碰模擬器的 `adb`、轉到 vm 不管的埠或那台以外位址的轉接、對其他主機的 ssh、`ssh -G`。沒有 `hosts.index.json` 或讀不懂時不檢查 ssh。
 
-已知限制：只看指令文字。`ProxyCommand`、`-o Hostname=`、`~/.ssh/config` 裡另取的別名或預先寫好的轉接、`sshpass` 等包裝、轉到容器內部位址（例如 `172.17.0.2`）、遠端改刪 `vm_root` 底下的檔案都不檢查。lab 本機不裝 host-guard，所有 Agent 都在中控主機上。
+已知限制：只看指令文字。`ProxyCommand`、`-o Hostname=`、`~/.ssh/config` 裡另取的別名或預先寫好的轉接、`sshpass` 等包裝、用管線送進去的腳本（`cat x.sh | ssh lab bash`）、轉到容器內部位址（例如 `172.17.0.2`）、遠端改刪 `vm_root` 底下的檔案都不檢查。lab 本機不裝 host-guard，所有 Agent 都在中控主機上。
 
 ## 直接從 LoopAgentTeams 安裝技能
 

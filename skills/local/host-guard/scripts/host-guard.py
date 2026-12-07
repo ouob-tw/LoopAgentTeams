@@ -1513,7 +1513,11 @@ def adb_problem(rest, settings, place, remote=False):
             if remote:
                 return ADB_LEASE_MESSAGE, {'what': f'`adb {verb} {args[0]}`', 'avd': avd or '<name>'}
             return ADB_LOCAL_MESSAGE, {'verb': verb, 'target': args[0], 'avd': avd or '<name>'}
-    if remote:
+    if remote:  # a serial such as 127.0.0.1:5603 is an emulator's adb port there
+        for serial in serials:
+            port = local_target(serial) if ':' in serial else False
+            if port and place.owner(port):
+                return ADB_LEASE_MESSAGE, {'what': f'`-s {serial}`', 'avd': '<name>'}
         return None
     # 3. stopping, starting or resetting the default server
     if verb in ADB_SERVER_COMMANDS:
@@ -1610,6 +1614,8 @@ SSH_CONFIG_FLAGS = {'localforward': '-L', 'remoteforward': '-R', 'dynamicforward
 # and the lease adb servers (ADB_SERVER_PORTS, 5700-5799) in vm.py; keep in step with it.
 VM_HOST_PORT_RANGES = ((range(5600, 5700), 'the Android emulator ports'),
                        (range(5700, 5800), 'the Android lease adb server ports'))
+# an ssh command in the last statement of a heredoc's opener line
+SSH_LINE = re.compile(r'(?:^|[;&|(])[^;&|()]*(?<![\w.-])(?:auto)?ssh\s[^;&|()]*$')
 SSH_OVER = 'Blocked (on vm host `{host}` over ssh): '
 VM_TUNNEL_USAGE = ('Reach a VM port there with `vm tunnel <machine>` (`vm borrow` and `vm status` '
                    'print the `ssh -N -L ...` line it runs; `vm tunnel <machine> --close` closes '
@@ -1631,16 +1637,31 @@ SSH_CREATE_MESSAGE = (SSH_OVER + '{what} with /dev/kvm makes a VM outside vm, wh
                       '<machine> --host {host} ...`; vm creates and starts it. ' + VM_USAGE)
 
 
+def ssh_target(entry):
+    """The address an index entry's ssh alias resolves to ({} when vm could not resolve it)."""
+    target = entry.get('ssh_target')
+    return target if isinstance(target, dict) else {}
+
+
+def over_ssh(found, host):
+    """A local block message reworded for a command run on vm host `host` over ssh."""
+    message, fields = found
+    assert message.startswith('Blocked: '), message
+    return SSH_OVER + message[len('Blocked: '):], {**fields, 'host': host}
+
+
 class HostView:
     """What vm manages on one registered host: its machines' containers and ports, and the
     Android leases there with their ports and serials."""
 
     def __init__(self, place, name):
         entry = place.hosts[name]
-        target = entry.get('ssh_target') if isinstance(entry.get('ssh_target'), dict) else {}
         self.name = name
-        self.names = {n.lower() for n in (name, entry['ssh'], target.get('hostname'))
+        self.names = {n.lower() for n in (name, entry['ssh'], ssh_target(entry).get('hostname'))
                       if isinstance(n, str) and n}
+        root = entry.get('vm_root')
+        self.root = os.path.normpath(root) if isinstance(root, str) and root.startswith('/') \
+            else None
         self.containers, self.ports, self.adb_ports, self.serials = {}, {}, {}, {}
         for machine, m in place.machines.items():
             if m.get('host', 'local') != name:
@@ -1673,7 +1694,7 @@ class HostView:
             return self.ports[port]
         return next((label for ports, label in VM_HOST_PORT_RANGES if port in ports), None)
 
-    def address(self, host):
+    def means_itself(self, host):
         """True when a forward's host part means this host itself (loopback, unspecified,
         localhost, its own names) or is not shown in the text ($VAR)."""
         text = host.strip('[]').lower().rstrip('.')
@@ -1758,13 +1779,15 @@ def ssh_options(rest):
     return options, destination, []
 
 
-def ssh_address(text, port=None):
+def ssh_address(text, port=None, jump=False):
     """(host, port) of an ssh destination or jump: [user@]host, [user@]host:port in a jump,
     or ssh://[user@]host[:port]. port is an int or None."""
     uri = text.startswith('ssh://')
     text = text[len('ssh://'):].rstrip('/') if uri else text
     host = text.rsplit('@', 1)[-1]
-    if host.startswith('['):
+    if not (uri or jump):
+        given = None
+    elif host.startswith('['):
         host, _, tail = host[1:].partition(']')
         given = tail[1:] if tail.startswith(':') else None
     elif host.count(':') == 1:
@@ -1782,7 +1805,7 @@ def registered_host(host, port, place):
     for name, entry in place.hosts.items():
         if lower == entry['ssh'].lower():
             return name
-        target = entry.get('ssh_target') if isinstance(entry.get('ssh_target'), dict) else {}
+        target = ssh_target(entry)
         if isinstance(target.get('hostname'), str) and lower == target['hostname'].lower() \
                 and (port is None or port == target.get('port', 22)):
             return name
@@ -1825,7 +1848,7 @@ def forward_problem(flag, spec, view):
         if len(fields) < 2 or flag == '-L' and len(fields) < 3:
             return None
         host, port, what = fields[-2], port_number(fields[-1]), 'forwards to'
-        if not view.address(host):
+        if not view.means_itself(host):
             return None
     owner = view.owner(port) if port is not None else None
     if owner is None:
@@ -1834,10 +1857,27 @@ def forward_problem(flag, spec, view):
                                 'host': view.name, 'owner': owner}
 
 
-def remote_problem(words, view, settings):
+def compose_folders(args, folder):
+    """The folders a docker compose command names: its own, -f files' and --project-directory."""
+    found, i = [str(folder)], 0
+    while i < len(args) and args[i].startswith('-'):
+        flag, eq, value = args[i].partition('=')
+        if flag in COMPOSE_VALUE_OPTIONS and not eq:
+            i += 1
+            value = args[i] if i < len(args) else ''
+        path = resolve_path(value, folder) if flag in ('-f', '--file', '--project-directory') \
+            else None
+        if path:
+            found.append(path if flag == '--project-directory' else os.path.dirname(path))
+        i += 1
+    return found
+
+
+def remote_problem(words, folder, view, settings):
     """(message, fields) for one simple command run on a vm host over ssh that goes around
     vm: starting an emulator, adb reaching an emulator or a lease's server, docker power
-    actions on its VM containers, or docker run/create with /dev/kvm. None otherwise."""
+    actions on its VM containers or on a compose project under its vm_root, or docker
+    run/create with /dev/kvm. None otherwise."""
     plain, _ = split_redirections(words)
     rest = after_prefixes(plain)
     found = None
@@ -1846,6 +1886,11 @@ def remote_problem(words, view, settings):
         found = VM_EMULATOR_MESSAGE, {'avd': avd}
     found = found or adb_problem(rest, settings, view, remote=True)
     sub, args = docker_command(rest)
+    if not found and sub == 'compose' and COMPOSE_ACTIONS & set(args) and view.root:
+        inside = next((f for f in compose_folders(args, folder) if within(f, view.root)), None)
+        if inside:
+            found = VM_POWER_MESSAGE, {'container': f'the compose project in {inside}',
+                                       'machine': os.path.basename(inside)}
     hit = next((w for w in args if w in view.containers), None)
     restart = next((w.split('=', 1)[1] if '=' in w else args[i + 1] if i + 1 < len(args) else ''
                     for i, w in enumerate(args) if w.split('=', 1)[0] == '--restart'), 'no')
@@ -1854,22 +1899,16 @@ def remote_problem(words, view, settings):
         found = power_message(hit, view)
     if not found and sub in ('run', 'create') and any('/dev/kvm' in w for w in args):
         return SSH_CREATE_MESSAGE, {'what': 'docker ' + sub, 'host': view.name}
-    if found:
-        message, fields = found
-        return SSH_OVER + message[len('Blocked: '):], {**fields, 'host': view.name}
-    return None
+    return over_ssh(found, view.name) if found else None
 
 
 def remote_text_problem(text, view):
-    """The block for shell text run on a vm host, or None."""
-    statements = [words for words, _ in vm_statements(text, '/')]
-    settings = {}
-    for words in statements:
-        for name, value in statement_assignments(words).items():
-            if value is not None or name not in settings:
-                settings[name] = value
-    return next(filter(None, (remote_problem(words, view, settings) for words in statements)),
-                None)
+    """The block for shell text run on a vm host, or None. Paths there are that host's, so
+    the folder of each statement is followed from / and only compared with its vm_root."""
+    statements = list(vm_statements(text, '/'))
+    settings = text_settings(statements)
+    return next(filter(None, (remote_problem(words, folder, view, settings)
+                              for words, folder in statements)), None)
 
 
 def ssh_problem(rest, folder, command, place):
@@ -1882,14 +1921,15 @@ def ssh_problem(rest, folder, command, place):
     if destination is None or any(flag in ('-G', '-V') for flag, _ in options):
         return None  # prints configuration or the version; connects nowhere
     port = next((v for f, v in reversed(options) if f == '-p'), None)
-    hops = [ssh_address(j) for f, v in options if f == '-J' for j in v.split(',') if j]
+    hops = [ssh_address(j, jump=True) for f, v in options if f == '-J'
+            for j in v.split(',') if j and j != 'none']
     hops.append(ssh_address(destination, port))
     # a hop reached through a registered host: is it a port vm manages there?
     for (jump, jump_port), (host, hop_port) in zip(hops, hops[1:]):
         name = registered_host(jump, jump_port, place)
         if name:
             view = HostView(place, name)
-            owner = view.owner(hop_port) if view.address(host) and hop_port else None
+            owner = view.owner(hop_port) if view.means_itself(host) and hop_port else None
             if owner:
                 spec = next(v for f, v in options if f == '-J')
                 return SSH_TUNNEL_MESSAGE, {'flag': '-J', 'spec': spec, 'what': 'reaches',
@@ -1915,8 +1955,11 @@ def ssh_problem(rest, folder, command, place):
                        and shell_script(inner) is None):
         return None
     # the remote shell reads its script from stdin: a file, a here-string or a heredoc
-    bodies = [m.group(0).split('\n', 1)[1].rsplit('\n', 1)[0]
-              for m in HEREDOC.finditer(command)] if '-n' not in dict(options) else []
+    # opened in an ssh statement (-n and -f give it /dev/null instead)
+    bodies = [m.group(0).split('\n', 1)[1].rsplit('\n', 1)[0] for m in HEREDOC.finditer(command)
+              if SSH_LINE.search(command[command.rfind('\n', 0, m.start()) + 1:m.start()])]
+    if {'-n', '-f'} & set(dict(options)):
+        stdin, bodies = [], []
     for body in [*stdin, *bodies]:
         found = remote_text_problem(body, view)
         if found:
@@ -1924,16 +1967,22 @@ def ssh_problem(rest, folder, command, place):
     return None
 
 
-def vm_problem(command, cwd):
-    """The block message for a shell command that goes around vm borrowing, or None."""
-    place = VmRegistry()
-    statements = list(vm_statements(command, cwd))
-    # what the whole text sets, since an export or an env prefix may sit in another statement
+def text_settings(statements):
+    """What the whole text sets, since an export or an env prefix may sit in another
+    statement than the command it changes."""
     settings = {}
     for words, _ in statements:
         for name, value in statement_assignments(words).items():
             if value is not None or name not in settings:
                 settings[name] = value
+    return settings
+
+
+def vm_problem(command, cwd):
+    """The block message for a shell command that goes around vm borrowing, or None."""
+    place = VmRegistry()
+    statements = list(vm_statements(command, cwd))
+    settings = text_settings(statements)
     for words, folder in statements:
         found = vm_statement_problem(words, folder, command, place, settings)
         if found:

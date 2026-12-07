@@ -88,7 +88,15 @@ class RemoteCommandTests(SshCase):
             "ssh lab 'ANDROID_ADB_SERVER_PORT=5702 adb devices'",
             'ssh lab adb -P 5750 devices',  # a server port vm hands out next
             'ssh lab adb connect 127.0.0.1:5603',
+            'ssh lab adb -s 127.0.0.1:5603 shell',
         ], 'vm adb android --avd')
+
+    def test_compose_projects_under_the_hosts_vm_root_are_blocked(self):
+        self.blocked_all(["ssh lab 'cd /home/kiwi/vm/labwin && docker compose up -d'",
+                          'ssh lab docker compose -f /home/kiwi/vm/labwin/compose.yaml stop'],
+                         'the compose project in /home/kiwi/vm/labwin')
+        self.allowed_all(["ssh lab 'cd /srv/app && docker compose up -d'",
+                          "ssh lab 'cd /home/kiwi/vm/labwin && docker compose ps'"])
 
     def test_a_script_fed_on_stdin_is_checked(self):
         script = self.work / 'remote.sh'
@@ -117,6 +125,9 @@ class RemoteCommandTests(SshCase):
             "ssh lab cat <<'EOF' > /tmp/x\nhello\nEOF",
             "ssh lab ls; cat <<'EOF'\ndocker stop vm-labwin-1\nEOF",
             'ssh -n lab bash <<EOF\ndocker stop vm-labwin-1\nEOF',
+            'ssh -f lab bash <<EOF\ndocker stop vm-labwin-1\nEOF',
+            "cat > /tmp/n.md <<'EOF'\ndocker stop vm-labwin-1\nEOF\nssh lab",
+            'ssh lab adb -s 127.0.0.1:8080 shell',
             'scp lab:/tmp/x .',
         ])
 
@@ -159,7 +170,7 @@ class ForwardTests(SshCase):
     def test_stdio_and_jump_forwards_to_a_vm_port_on_the_host_are_blocked(self):
         self.blocked_all(['ssh -W 127.0.0.1:12222 lab',
                           'ssh -J lab -p 12222 kiwi@127.0.0.1',
-                          'ssh -J lab kiwi@localhost:13389',
+                          'ssh -J lab ssh://kiwi@localhost:13389',
                           'ssh -o ProxyJump=lab -p 12222 localhost'],
                          'vm tunnel')
 
