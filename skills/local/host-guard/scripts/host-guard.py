@@ -1614,8 +1614,6 @@ SSH_CONFIG_FLAGS = {'localforward': '-L', 'remoteforward': '-R', 'dynamicforward
 # and the lease adb servers (ADB_SERVER_PORTS, 5700-5799) in vm.py; keep in step with it.
 VM_HOST_PORT_RANGES = ((range(5600, 5700), 'the Android emulator ports'),
                        (range(5700, 5800), 'the Android lease adb server ports'))
-# an ssh command in the last statement of a heredoc's opener line
-SSH_LINE = re.compile(r'(?:^|[;&|(])[^;&|()]*(?<![\w.-])(?:auto)?ssh\s[^;&|()]*$')
 SSH_OVER = 'Blocked (on vm host `{host}` over ssh): '
 VM_TUNNEL_USAGE = ('Reach a VM port there with `vm tunnel <machine>` (`vm borrow` and `vm status` '
                    'print the `ssh -N -L ...` line it runs; `vm tunnel <machine> --close` closes '
@@ -1662,6 +1660,11 @@ class HostView:
         root = entry.get('vm_root')
         self.root = os.path.normpath(root) if isinstance(root, str) and root.startswith('/') \
             else None
+        # where its shell starts: the ssh user's home, else the folder above vm_root
+        user = ssh_target(entry).get('user')
+        self.home = ('/root' if user == 'root' else f'/home/{user}') if isinstance(user, str) \
+            and user else os.path.dirname(self.root) if self.root else '/'
+
         self.containers, self.ports, self.adb_ports, self.serials = {}, {}, {}, {}
         for machine, m in place.machines.items():
             if m.get('host', 'local') != name:
@@ -1693,6 +1696,12 @@ class HostView:
         if port in self.ports:
             return self.ports[port]
         return next((label for ports, label in VM_HOST_PORT_RANGES if port in ports), None)
+
+    def path(self, local):
+        """A path read as on this host: the local home that `~` became is the host's home."""
+        home = str(Path.home())
+        return self.home + local[len(home):] if within(local, home) and home != self.home \
+            else local
 
     def means_itself(self, host):
         """True when a forward's host part means this host itself (loopback, unspecified,
@@ -1887,7 +1896,8 @@ def remote_problem(words, folder, view, settings):
     found = found or adb_problem(rest, settings, view, remote=True)
     sub, args = docker_command(rest)
     if not found and sub == 'compose' and COMPOSE_ACTIONS & set(args) and view.root:
-        inside = next((f for f in compose_folders(args, folder) if within(f, view.root)), None)
+        inside = next((view.path(f) for f in compose_folders(args, folder)
+                       if within(view.path(f), view.root)), None)
         if inside:
             found = VM_POWER_MESSAGE, {'container': f'the compose project in {inside}',
                                        'machine': os.path.basename(inside)}
@@ -1903,9 +1913,9 @@ def remote_problem(words, folder, view, settings):
 
 
 def remote_text_problem(text, view):
-    """The block for shell text run on a vm host, or None. Paths there are that host's, so
-    the folder of each statement is followed from / and only compared with its vm_root."""
-    statements = list(vm_statements(text, '/'))
+    """The block for shell text run on a vm host, or None. The folder of each statement is
+    followed from the host's home and only compared with its vm_root."""
+    statements = list(vm_statements(text, view.home))
     settings = text_settings(statements)
     return next(filter(None, (remote_problem(words, folder, view, settings)
                               for words, folder in statements)), None)
@@ -1956,8 +1966,17 @@ def ssh_problem(rest, folder, command, place):
         return None
     # the remote shell reads its script from stdin: a file, a here-string or a heredoc
     # opened in an ssh statement (-n and -f give it /dev/null instead)
-    bodies = [m.group(0).split('\n', 1)[1].rsplit('\n', 1)[0] for m in HEREDOC.finditer(command)
-              if SSH_LINE.search(command[command.rfind('\n', 0, m.start()) + 1:m.start()])]
+    def opened_here(match):
+        """True when the heredoc's opener line ends in this ssh command's statement."""
+        line = command[command.rfind('\n', 0, match.start()) + 1:match.start()]
+        words = list(itertools.takewhile(lambda t: isinstance(t, str),
+                                         reversed(shell_tokens(line))))[::-1]
+        found = after_prefixes(words)
+        return bool(found) and os.path.basename(found[0]) in SSH_PROGRAMS \
+            and ssh_options(ssh_input(found, folder)[0])[1] == destination
+
+    bodies = [m.group(0).split('\n', 1)[1].rsplit('\n', 1)[0]
+              for m in HEREDOC.finditer(command) if opened_here(m)]
     if {'-n', '-f'} & set(dict(options)):
         stdin, bodies = [], []
     for body in [*stdin, *bodies]:

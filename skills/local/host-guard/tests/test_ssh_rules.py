@@ -93,7 +93,10 @@ class RemoteCommandTests(SshCase):
 
     def test_compose_projects_under_the_hosts_vm_root_are_blocked(self):
         self.blocked_all(["ssh lab 'cd /home/kiwi/vm/labwin && docker compose up -d'",
-                          'ssh lab docker compose -f /home/kiwi/vm/labwin/compose.yaml stop'],
+                          'ssh lab docker compose -f /home/kiwi/vm/labwin/compose.yaml stop',
+                          "ssh lab 'cd ~/vm/labwin && docker compose up -d'",
+                          "ssh lab 'cd vm/labwin && docker compose down'",
+                          'ssh lab docker compose -f vm/labwin/compose.yaml down'],
                          'the compose project in /home/kiwi/vm/labwin')
         self.allowed_all(["ssh lab 'cd /srv/app && docker compose up -d'",
                           "ssh lab 'cd /home/kiwi/vm/labwin && docker compose ps'"])
@@ -127,6 +130,7 @@ class RemoteCommandTests(SshCase):
             'ssh -n lab bash <<EOF\ndocker stop vm-labwin-1\nEOF',
             'ssh -f lab bash <<EOF\ndocker stop vm-labwin-1\nEOF',
             "cat > /tmp/n.md <<'EOF'\ndocker stop vm-labwin-1\nEOF\nssh lab",
+            "ssh other bash <<'EOF'\ndocker stop vm-labwin-1\nEOF\nssh lab",
             'ssh lab adb -s 127.0.0.1:8080 shell',
             'scp lab:/tmp/x .',
         ])
