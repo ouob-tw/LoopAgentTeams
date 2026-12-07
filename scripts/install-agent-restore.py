@@ -122,8 +122,6 @@ def install(args, run=subprocess.run):
     if not args.apply:
         print('preview only; no files changed (add --apply)')
         return 0
-    for path, original, changed, _ in hooks:
-        write_atomic(path, json.dumps(changed, indent=2, ensure_ascii=False) + '\n', original)
     bin_dir.mkdir(parents=True, exist_ok=True)
     if not link.is_symlink():
         link.symlink_to(SCRIPT)
@@ -132,6 +130,9 @@ def install(args, run=subprocess.run):
         systemctl('daemon-reload', run=run)
         systemctl('enable', UNIT, run=run)
         systemctl('restart', UNIT, run=run)
+    # Old hooks go last, so a failed step above leaves the old restore in place.
+    for path, original, changed, _ in hooks:
+        write_atomic(path, json.dumps(changed, indent=2, ensure_ascii=False) + '\n', original)
     print('applied')
     return 0
 

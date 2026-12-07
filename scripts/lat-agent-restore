@@ -203,14 +203,16 @@ def env_prefix(cwd, client, env, extra=()):
 def build_plain(client, args, session, cwd, env, hcom_dir=None, fresh=False):
     """Resume of the same session with the original launch options, no HCOM.
 
-    fresh: the client has no conversation yet (Codex before its first turn), so
-    the restore starts it again with the same options.
+    fresh: the client has no conversation yet (no first turn), so the restore
+    starts it again with the same options.
     """
     if not session and not fresh:
         raise Skip('session ID not known yet')
     kept = kept_options(client, args, hcom_dir)
-    resume = ([client] if not session else
-              ['claude', '--resume', session] if client == 'claude' else ['codex', 'resume', session])
+    if fresh:  # a known Claude ID keeps the session (and keeps two such panes distinct for Herdr)
+        resume = ['claude', '--session-id', session] if session and client == 'claude' else [client]
+    else:
+        resume = ['claude', '--resume', session] if client == 'claude' else ['codex', 'resume', session]
     return validate(env_prefix(cwd, client, env) + resume + kept)
 
 
@@ -457,7 +459,7 @@ def plan_pane(herdr, pane, children, read=proc_info, member=hcom_member, rollout
         session = rollout(client['pid'], children)
         fresh = session is None  # no first turn yet: there is no conversation to resume
     elif session and kind == 'claude' and not transcript(session, client['env']):
-        session, fresh = None, True  # Claude writes the transcript at the first turn
+        fresh = True  # Claude writes the transcript at the first turn; start again under the same ID
     hcom = member(kind, client['env'], session)
     if hcom:
         name, directory, launch = hcom
@@ -503,7 +505,7 @@ class Watcher:
                 pending += 1
                 self.note(pane_id, ('skip', str(reason)), agent=pane.get('agent'), reason=str(reason))
                 continue
-            except (HerdrError, OSError, sqlite3.Error, ValueError) as error:
+            except (HerdrError, OSError, sqlite3.Error, ValueError, KeyError, IndexError, TypeError) as error:
                 pending += 1
                 self.note(pane_id, ('error', str(error)), agent=pane.get('agent'), reason=str(error))
                 continue
@@ -555,7 +557,7 @@ class Watcher:
             backoff = 1
             try:
                 self.follow(connection, buffer, stop)
-            except (OSError, ValueError, HerdrError) as error:
+            except (OSError, ValueError, HerdrError, KeyError, IndexError, TypeError) as error:
                 log('disconnected', reason=str(error))
             finally:
                 connection.close()
@@ -652,7 +654,11 @@ def main():
             return 1
     watcher = Watcher(Herdr(args.socket or socket_path()), interval=args.interval, dry_run=args.dry_run)
     if args.once:
-        watcher.scan()
+        try:
+            watcher.scan()
+        except (OSError, ValueError, HerdrError) as error:
+            log('herdr_unavailable', socket=watcher.herdr.path, reason=str(error))
+            return 1
         return 0
     try:
         watcher.run()

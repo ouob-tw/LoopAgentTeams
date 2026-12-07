@@ -180,6 +180,11 @@ class FakeHerdr:
         return self.info[pane_id]
 
     def report(self, pane_id, agent, argv):
+        # Herdr 0.9.5 validate_resume_argv, written out independently of the watcher's own check.
+        assert argv and len(argv) <= 64 and sum(map(len, argv)) <= 8192, argv
+        assert not any("'" in a or any(ord(c) < 32 for c in a) for a in argv), argv
+        assert argv[0] and not argv[0].startswith('-') and all(c.isalnum() or c in '_-.' for c in argv[0]), argv
+        assert agent in ('claude', 'codex'), agent
         if self.refuse:
             raise restore.HerdrError(self.refuse, 'no')
         self.reports.append((pane_id, agent, argv))
@@ -259,7 +264,7 @@ class WatcherTests(unittest.TestCase):
         herdr = FakeHerdr([self.panes[0], dict(self.panes[1], agent_session=None)], self.info)
         with mock.patch.object(restore, 'log'):
             self.watcher(herdr, transcript=lambda session, env: False).scan()
-        self.assertEqual(herdr.reports[0][2][3:], ['claude'] + HCOM_CLAUDE[1:-2])  # prompt dropped
+        self.assertEqual(herdr.reports[0][2][3:], ['claude', '--session-id', 'S1'] + HCOM_CLAUDE[1:-2])  # no prompt
         self.assertEqual(herdr.reports[1][2], ['env', '-C', '/x', 'CODEX_HOME=/acct', 'codex', '--yolo'])
 
     def test_codex_session_from_open_rollout_and_wrong_herdr_label(self):
