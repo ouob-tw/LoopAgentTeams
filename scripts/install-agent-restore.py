@@ -1,105 +1,181 @@
-"""Preview/apply the adjacent restore hooks, preserving all unrelated hook settings."""
+"""Install or remove the Herdr restore watcher as a user-level systemd service.
+
+install: removes the old `lat-agent-restore hook` entries from the Claude and
+Codex hook settings, links `lat-agent-restore` into --bin-dir (old Herdr
+snapshots still call it by name), writes the unit and enables it.
+uninstall: disables and removes the unit; the link stays for old snapshots.
+Without --apply it only prints the plan.
+"""
 import argparse
 import json
 import os
 from pathlib import Path
-import shlex
+import shutil
+import subprocess
 import tempfile
 
-
-def events(client):
-    # Verified in installed Claude 2.1.334 and Codex 0.164.0 /hooks.
-    return ('SessionStart', 'UserPromptSubmit', 'Stop', 'SessionEnd')
 SCRIPT = Path(__file__).with_name('lat-agent-restore').resolve()
+UNIT = 'lat-agent-restore.service'
+MARKER = '# Managed by LoopAgentTeams scripts/install-agent-restore.py'
 
 
-def configure(document, client, remove=False):
+def strip_hooks(document):
+    """Copy of a Claude settings.json / Codex hooks.json without the old restore hooks; (copy, removed count)."""
     document = json.loads(json.dumps(document))
-    hooks = document.setdefault('hooks', {})
+    hooks = document.get('hooks')
+    if hooks is None:
+        return document, 0
     if not isinstance(hooks, dict):
         raise ValueError('hooks must be an object')
-    command = f'uv run --no-project python {shlex.quote(str(SCRIPT))} hook {client}'
-    for event in events(client):
-        groups = hooks.setdefault(event, [])
+    removed = 0
+    for event in list(hooks):
+        groups = hooks[event]
         if not isinstance(groups, list):
-            raise ValueError(f'{event} hooks must be an array')
+            continue
         kept = []
-        found = False
         for group in groups:
             if not isinstance(group, dict) or not isinstance(group.get('hooks'), list):
-                raise ValueError(f'unrecognized {event} hook group')
-            nested = []
-            for entry in group['hooks']:
-                existing = entry.get('command', '')
-                if 'lat-agent-restore' in existing:
-                    if existing != command or entry.get('type') != 'command':
-                        raise ValueError('restore hook was edited or points at another checkout; review it manually')
-                    found = True
-                    if remove:
-                        continue
-                nested.append(entry)
+                kept.append(group)
+                continue
+            nested = [entry for entry in group['hooks']
+                      if not (isinstance(entry, dict) and 'lat-agent-restore' in str(entry.get('command', ''))
+                              and ' hook ' in f"{entry.get('command', '')} ")]
+            removed += len(group['hooks']) - len(nested)
             if nested:
                 kept.append(dict(group, hooks=nested))
-        if not found and not remove:
-            kept.append({'hooks': [{'type': 'command', 'command': command, 'timeout': 10}]})
-        hooks[event] = kept
-    return document
+        if kept:
+            hooks[event] = kept
+        else:
+            del hooks[event]
+    return document, removed
 
 
-def apply_file(path, original, changed):
-    path.parent.mkdir(parents=True, exist_ok=True)
+def unit_text(uv, bin_dir, socket=None):
+    path = ':'.join(dict.fromkeys([str(bin_dir), str(Path(uv).parent), '/usr/local/bin', '/usr/bin', '/bin']))
+    lines = [MARKER, '[Unit]', 'Description=LAT: keep Herdr resume commands for Claude/Codex panes current',
+             '', '[Service]', 'Type=simple', f'ExecStart={uv} run --no-project python {SCRIPT} watch',
+             f'Environment=PATH={path}']
+    if socket:
+        lines.append(f'Environment=HERDR_SOCKET_PATH={socket}')
+    lines += ['Restart=always', 'RestartSec=5', '', '[Install]', 'WantedBy=default.target', '']
+    return '\n'.join(lines)
+
+
+def write_atomic(path, text, original):
     if path.is_symlink():
-        raise ValueError('refusing symlink client configuration')
-    current = path.read_bytes() if path.exists() else None
-    if current != original:
-        raise ValueError('client configuration changed since preview; retry after review')
-    fd, temporary = tempfile.mkstemp(prefix='.restore-hooks-', dir=path.parent)
+        raise ValueError(f'refusing symlink {path}')
+    if (path.read_bytes() if path.exists() else None) != original:
+        raise ValueError(f'{path} changed since preview; retry after review')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix='.lat-restore-', dir=path.parent)
     try:
         with os.fdopen(fd, 'w') as stream:
-            json.dump(changed, stream, indent=2, ensure_ascii=False)
-            stream.write('\n')
+            stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
-        # Check once more immediately before the atomic replacement.
-        if (path.read_bytes() if path.exists() else None) != original:
-            raise ValueError('client configuration changed during install')
+        if path.exists():
+            os.chmod(temporary, path.stat().st_mode & 0o777)
         os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['install', 'uninstall'])
-    parser.add_argument('--client', required=True, choices=['claude', 'codex'])
-    parser.add_argument('--config', required=True, type=Path)
-    parser.add_argument('--bin-dir', required=True, type=Path)
-    parser.add_argument('--apply', action='store_true', help='write changes; default only prints the plan')
-    args = parser.parse_args()
-    path = args.config.expanduser().absolute()
-    binary = args.bin_dir.expanduser().absolute() / 'lat-agent-restore'
-    try:
-        original = path.read_bytes() if path.exists() else None
-        document = json.loads(original) if original is not None else {}
-        changed = configure(document, args.client, remove=args.action == 'uninstall')
-        if binary.exists() or binary.is_symlink():
-            if not binary.is_symlink() or binary.resolve() != SCRIPT:
-                raise ValueError('restore executable already exists and belongs to another installation')
-        print(f'{args.action}: {path}; adjacent {args.client} hooks: {", ".join(events(args.client))}')
-        print(f'executable: {binary} -> {SCRIPT}')
-        print('apply' if args.apply else 'preview only; no files changed')
-        if args.apply:
-            if args.action == 'install':
-                binary.parent.mkdir(parents=True, exist_ok=True)
-                if not binary.is_symlink():
-                    binary.symlink_to(SCRIPT)
-            if changed != document:
-                apply_file(path, original, changed)
-            # Keep the shared executable on uninstall: the other client may still use it.
+def systemctl(*args, run=subprocess.run):
+    result = run(['systemctl', '--user', *args], capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(f'systemctl --user {" ".join(args)} failed: {result.stderr.strip()}')
+
+
+def plan_hooks(configs):
+    changes = []
+    for path in configs:
+        if not path.exists():
+            continue
+        original = path.read_bytes()
+        changed, removed = strip_hooks(json.loads(original))
+        if removed:
+            changes.append((path, original, changed, removed))
+    return changes
+
+
+def install(args, run=subprocess.run):
+    configs = [args.claude_config.expanduser().absolute(), args.codex_config.expanduser().absolute()]
+    bin_dir = args.bin_dir.expanduser().absolute()
+    unit = args.unit_dir.expanduser().absolute() / UNIT
+    link = bin_dir / 'lat-agent-restore'
+    uv = args.uv or shutil.which('uv')
+    if not uv:
+        raise ValueError('uv not found on PATH; pass --uv')
+    if link.exists() or link.is_symlink():
+        if not link.is_symlink() or link.resolve() != SCRIPT:
+            raise ValueError(f'{link} already exists and belongs to another installation')
+    original_unit = unit.read_bytes() if unit.exists() else None
+    if original_unit is not None and MARKER.encode() not in original_unit:
+        raise ValueError(f'{unit} exists and was not written by this installer')
+    hooks = plan_hooks(configs)
+    text = unit_text(uv, bin_dir, args.socket)
+    for path, _, _, removed in hooks:
+        print(f'remove {removed} old lat-agent-restore hook(s) from {path}')
+    print(f'link {link} -> {SCRIPT}')
+    print(f'write {unit}; systemctl --user enable --now {UNIT}')
+    if not args.apply:
+        print('preview only; no files changed (add --apply)')
         return 0
+    for path, original, changed, _ in hooks:
+        write_atomic(path, json.dumps(changed, indent=2, ensure_ascii=False) + '\n', original)
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    if not link.is_symlink():
+        link.symlink_to(SCRIPT)
+    write_atomic(unit, text, original_unit)
+    if not args.no_systemctl:
+        systemctl('daemon-reload', run=run)
+        systemctl('enable', UNIT, run=run)
+        systemctl('restart', UNIT, run=run)
+    print('applied')
+    return 0
+
+
+def uninstall(args, run=subprocess.run):
+    unit = args.unit_dir.expanduser().absolute() / UNIT
+    if unit.exists() and MARKER not in unit.read_text():
+        raise ValueError(f'{unit} was not written by this installer')
+    print(f'systemctl --user disable --now {UNIT}; remove {unit}')
+    print('keep the lat-agent-restore link: old Herdr snapshots may still call it')
+    if not args.apply:
+        print('preview only; no files changed (add --apply)')
+        return 0
+    if not args.no_systemctl:
+        systemctl('disable', '--now', UNIT, run=run)
+    if unit.exists():
+        unit.unlink()
+    if not args.no_systemctl:
+        systemctl('daemon-reload', run=run)
+    print('applied')
+    return 0
+
+
+def parser():
+    result = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    result.add_argument('action', choices=['install', 'uninstall'])
+    result.add_argument('--claude-config', type=Path, default=Path('~/.claude/settings.json'))
+    result.add_argument('--codex-config', type=Path, default=Path('~/.codex/hooks.json'))
+    result.add_argument('--bin-dir', type=Path, default=Path('~/.local/bin'))
+    result.add_argument('--unit-dir', type=Path, default=Path('~/.config/systemd/user'))
+    result.add_argument('--socket', help='Herdr socket when it is not ~/.config/herdr/herdr.sock')
+    result.add_argument('--uv', help='uv executable (default: the one on PATH)')
+    result.add_argument('--no-systemctl', action='store_true', help='write files only; do not call systemctl')
+    result.add_argument('--apply', action='store_true', help='make the changes; default only prints the plan')
+    return result
+
+
+def main(argv=None, run=subprocess.run):
+    args = parser().parse_args(argv)
+    try:
+        return (install if args.action == 'install' else uninstall)(args, run=run)
     except (OSError, ValueError, TypeError) as error:
-        parser.exit(1, f'install-agent-restore: {error}\n')
+        print(f'install-agent-restore: {error}')
+        return 1
 
 
 if __name__ == '__main__':
