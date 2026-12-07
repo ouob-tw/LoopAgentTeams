@@ -4,11 +4,10 @@
 // 取消 gives the focus back to the button, 確認開啟 grants). In unattended it opens the options menu's
 // 無人模式 part, whose 關掉無人模式 goes back to manual, saying 更新中 meanwhile on the button and in
 // the menu without anything moving; waiting for the goal, unreadable or on a test device it opens
-// that menu too, never the form. At 1280 and 390 wide the row
-// stays on one line without scrolling sideways and each button is 44px high. With LAT_BOARD_SHOTS
-// set, every look is saved there. Skipped when the host has no Chrome.
+// that menu too, never the form. At 1280 (#853's computer width) and 390 wide the row stays on one
+// line without scrolling sideways, each button is 44px high and the menu stays inside the window.
+// With LAT_BOARD_SHOTS set, every look is saved there. Skipped when the host has no Chrome.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { addOwned } from '../../src/lib/server/devices.ts';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +15,7 @@ import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { startFixture, uvPython, type Fixture } from '../harness.ts';
 import { CHROME, launchChrome, shot, type Browser, type Tab } from '../browser.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
+import { addOwned } from '../../src/lib/server/devices.ts';
 
 const SESSION = 's-luna';
 const herdrAgent = (session: string) => ({ agent: 'claude', agent_session: { kind: 'id', value: session }, agent_status: 'idle', cwd: `/home/someone/${session}`, pane_id: `wA:p-${session}`, tab_id: `wA:t-${session}`, workspace_id: 'wA' });
@@ -136,6 +136,10 @@ for (const width of [1280, 390, 360]) {
 
 		await tab.eval(`${button(ROW, '無人')}.click()`);
 		await tab.until(`!!${button(MENU, '關掉無人模式')}`, 'the menu in unattended');
+		expect(await tab.eval(`document.scrollingElement.scrollWidth <= innerWidth`)).toBe(true);
+		const popup = await tab.eval<{ left: number; right: number }>(`(() => { const r = document.querySelector('${ROW} .shortcut .popup').getBoundingClientRect(); return { left: r.left, right: r.right }; })()`);
+		expect(popup.left).toBeGreaterThanOrEqual(0);
+		expect(popup.right).toBeLessThanOrEqual(width);
 		await shot(tab, `${width}-shortcut-menu-unattended`);
 		// The write held back a moment: the button says 更新中 at the same width, and so does the menu.
 		const before = await tab.eval<{ label: string; width: number; top: number }[]>(ROW_BUTTONS);
