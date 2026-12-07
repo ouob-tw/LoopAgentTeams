@@ -35,24 +35,35 @@ export const SCREEN_NOT_LISTED_TEXT = 'Herdr 的清單上找不到它的窗格�
 /** What a closed agent's 終端分頁 shows. */
 export const SCREEN_CLOSED_TEXT = '已關閉，先接回才能看畫面';
 
-/** The 按鍵面板's keys: two rows at the left, the four arrows as a cross at the right.
- *  Its Shift, which sends nothing itself, is in the cross's corner (DockKeys). */
-export const KEY_PANEL: { rows: { label: string; input: KeyInput; size?: 'wide' | 'narrow' }[][]; arrows: { up: KeyInput; left: KeyInput; down: KeyInput; right: KeyInput } } = {
+/** Shift+Enter, typed as its escape sequence (CSI u). Herdr 0.9.5 does take the name `shift+enter`, but a
+ *  program that has not asked for enhanced keys gets a plain Enter for it, so it is never sent. */
+export const SHIFT_ENTER = '\x1b[13;2u';
+/** Ctrl+Enter, typed the same way: Herdr has no name for it. */
+export const CTRL_ENTER = '\x1b[13;5u';
+
+/** The 按鍵面板's keys: two rows at the left, the four arrows as a cross at the right, with Esc in the
+ *  cross's top-right corner. Its Shift, which sends nothing itself, is in the other corner (DockKeys). */
+export const KEY_PANEL: {
+	rows: { label: string; input: KeyInput; size?: 'widest' | 'wide' | 'narrow' }[][];
+	corner: { label: string; input: KeyInput };
+	arrows: { up: KeyInput; left: KeyInput; down: KeyInput; right: KeyInput };
+} = {
 	rows: [
 		[
-			{ label: 'Esc', input: { key: 'esc' } },
 			{ label: 'Tab', input: { key: 'tab' } },
 			{ label: '⇧Tab', input: { key: 'shift+tab' }, size: 'wide' },
+			{ label: 'Ctrl+C', input: { key: 'ctrl+c' }, size: 'wide' },
 			{ label: '1', input: { text: '1' }, size: 'narrow' },
 			{ label: '2', input: { text: '2' }, size: 'narrow' }
 		],
 		[
 			{ label: 'Enter', input: { key: 'enter' }, size: 'wide' },
-			{ label: 'Ctrl+C', input: { key: 'ctrl+c' }, size: 'wide' },
+			{ label: 'Ctrl+Enter', input: { text: CTRL_ENTER }, size: 'widest' },
 			{ label: '3', input: { text: '3' }, size: 'narrow' },
 			{ label: '4', input: { text: '4' }, size: 'narrow' }
 		]
 	],
+	corner: { label: 'Esc', input: { key: 'esc' } },
 	arrows: { up: { key: 'up' }, left: { key: 'left' }, down: { key: 'down' }, right: { key: 'right' } }
 };
 
@@ -66,10 +77,6 @@ export const ESCAPE_KEYS: Record<string, string> = {
 	PageUp: '\x1b[5~',
 	PageDown: '\x1b[6~'
 };
-
-/** Shift+Enter, typed as its escape sequence (CSI u). Herdr 0.9.5 does take the name `shift+enter`, but a
- *  program that has not asked for enhanced keys gets a plain Enter for it, so it is never sent. */
-export const SHIFT_ENTER = '\x1b[13;2u';
 
 const SHIFTED: Record<string, KeyInput> = {
 	tab: { key: 'shift+tab' },
@@ -115,6 +122,7 @@ export function pressInput(press: KeyPress): KeyInput | 'unsupported' | null {
 	const character = [...key].length === 1;
 	if (character && (ctrlKey === altKey)) return { text: key };
 	const letter = /^Key([A-Z])$/.exec(code)?.[1].toLowerCase();
+	if (key === 'Enter' && ctrlKey && !altKey && !shiftKey) return { text: CTRL_ENTER };
 	if (ctrlKey !== altKey) return letter && !shiftKey ? { key: `${ctrlKey ? 'ctrl' : 'alt'}+${letter}` } : 'unsupported';
 	if (key === 'Tab' && shiftKey) return { key: 'shift+tab' };
 	// Shift+Esc stands in for the Esc a browser or extension keeps for itself.
@@ -129,9 +137,9 @@ const KEY_LABEL: Record<string, string> = { enter: 'Enter', esc: 'Esc', up: '↑
 /** Text in the operation record: only that it was text and how many characters, never the text. */
 export const TEXT_KIND = '文字';
 
-const ESCAPE_NAME = new Map([...Object.entries(ESCAPE_KEYS).map(([name, sequence]) => [sequence, name] as const), [SHIFT_ENTER, 'Shift+Enter'] as const]);
+const ESCAPE_NAME = new Map([...Object.entries(ESCAPE_KEYS).map(([name, sequence]) => [sequence, name] as const), [SHIFT_ENTER, 'Shift+Enter'] as const, [CTRL_ENTER, 'Ctrl+Enter'] as const]);
 
-/** How the operation record names a key; text is `TEXT_KIND`, unless it is one of `ESCAPE_KEYS` or `SHIFT_ENTER`. */
+/** How the operation record names a key; text is `TEXT_KIND`, unless it is one of `ESCAPE_KEYS`, `SHIFT_ENTER` or `CTRL_ENTER`. */
 export function keyKind(input: KeyInput): string {
 	if ('text' in input) return ESCAPE_NAME.get(input.text) ?? TEXT_KIND;
 	const modified = /^(ctrl|alt)\+([a-z])$/.exec(input.key);

@@ -167,6 +167,13 @@ test("the Shift pairs go in as the arrows' names and Shift+Enter's sequence, and
 	expect(herdrCalls()).toEqual(expected);
 });
 
+test('Ctrl+Enter goes in as its sequence, never as a plain Enter, and is named Ctrl+Enter in the record', async () => {
+	const sent = await keys({ session: 's-plain', keys: [{ text: `${ESC}[13;5u` }], recovery: 'ctrl-enter' });
+	expect(sent.body.results).toEqual(['sent']);
+	expect(herdrCalls()).toEqual([['pane', 'send-text', PANE, `${ESC}[13;5u`]]);
+	expect(sent.body.entry.keys).toEqual([{ kind: 'Ctrl+Enter', count: 1 }]);
+});
+
 test('presses a few seconds apart show as one entry in the operation record; a failed one stands apart', async () => {
 	await keys({ session: 's-plain', keys: [{ key: 'down' }], recovery: 'a' });
 	await keys({ session: 's-plain', keys: [{ key: 'down' }, { key: 'enter' }], recovery: 'b' });

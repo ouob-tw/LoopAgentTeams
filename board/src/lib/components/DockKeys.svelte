@@ -262,6 +262,7 @@
 							<ArrowBigUp size="1.4em" fill={shift ? 'currentColor' : 'none'} aria-hidden="true" />
 						</button>
 						{@render key('↑', KEY_PANEL.arrows.up, 'up')}
+						{@render key(KEY_PANEL.corner.label, KEY_PANEL.corner.input, 'corner')}
 						{@render key('←', KEY_PANEL.arrows.left, 'arrow-left')}
 						{@render key('↓', KEY_PANEL.arrows.down, 'down')}
 						{@render key('→', KEY_PANEL.arrows.right, 'right')}
@@ -357,6 +358,9 @@
 	.key.wide {
 		flex-grow: 1.6;
 	}
+	.key.widest {
+		flex-grow: 2.4;
+	}
 	.key.narrow {
 		flex-grow: 0.8;
 	}
@@ -391,6 +395,10 @@
 	}
 	.up {
 		grid-column: 2;
+		grid-row: 1;
+	}
+	.corner {
+		grid-column: 3;
 		grid-row: 1;
 	}
 	.arrow-left {
