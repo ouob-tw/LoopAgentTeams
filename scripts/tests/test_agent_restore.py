@@ -177,6 +177,28 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(restore.proc_info(7, root=root)['argv'], ['claude', '--tools', '', '--model', 'opus'])
             self.assertEqual(restore.proc_children(root=root), {1: [7]})  # non-UTF-8 name is fine
 
+    def test_claude_conversation_started(self):
+        with tempfile.TemporaryDirectory(prefix='issue847-conv-') as config:
+            client = {'args': ['--model', 'x'], 'env': {'CLAUDE_CONFIG_DIR': config}, 'cwd': '/w/a.b', 'start': '0'}
+            with mock.patch.object(restore, 'proc_start_epoch', return_value=1000.0):
+                self.assertFalse(restore.claude_conversation_started(client))  # no project folder yet
+                folder = Path(config, 'projects', '-w-a-b')
+                folder.mkdir(parents=True)
+                old = folder / 'old.jsonl'
+                old.write_text('{}\n')
+                os.utime(old, (500, 500))
+                self.assertFalse(restore.claude_conversation_started(client))  # only an older conversation
+                os.utime(old, (2000, 2000))
+                self.assertTrue(restore.claude_conversation_started(client))  # written since the process started
+            self.assertTrue(restore.claude_conversation_started(dict(client, args=['--continue'])))
+            with mock.patch.object(restore, 'proc_start_epoch', side_effect=ValueError):
+                self.assertTrue(restore.claude_conversation_started(client))  # cannot tell: stay pending
+
+    def test_proc_start_epoch(self):
+        with tempfile.TemporaryDirectory(prefix='issue847-stat-') as root:
+            Path(root, 'stat').write_text('cpu 1 2\nbtime 1000\n')
+            self.assertEqual(restore.proc_start_epoch(str(5 * os.sysconf('SC_CLK_TCK')), root=root), 1005)
+
     def test_proc_info_reads_real_process(self):
         info = restore.proc_info(os.getpid())
         self.assertEqual(info['cwd'], os.getcwd())
@@ -255,6 +277,7 @@ class WatcherTests(unittest.TestCase):
         kw.setdefault('rollout', lambda pid, children: None)
         kw.setdefault('transcript', lambda session, env: True)
         kw.setdefault('member', self.member)
+        kw.setdefault('conversation', lambda client: True)
         return restore.Watcher(herdr, read=self.read, children=self.children, **kw)
 
     def test_registers_hcom_and_plain_panes_once(self):
@@ -310,6 +333,13 @@ class WatcherTests(unittest.TestCase):
             self.watcher(herdr, transcript=lambda session, env: False).scan()
         self.assertEqual(body(herdr.reports[0][2]), ['claude', '--session-id', 'S1'] + HCOM_CLAUDE[1:-2])  # no prompt
         self.assertEqual(herdr.reports[1][2], plain('/x', 'CODEX_HOME=/acct', pane='w1:p2') + ['codex', '--yolo'])
+
+    def test_turnless_claude_without_reported_id_starts_fresh(self):
+        self.procs[100]['env'] = {}
+        herdr = FakeHerdr([dict(self.panes[0], agent_session=None)], self.info)
+        with mock.patch.object(restore, 'log'):
+            self.assertEqual(self.watcher(herdr, conversation=lambda client: False).scan(), 0)
+        self.assertEqual(herdr.reports[0][2], plain('/w', pane='w1:p1') + ['claude'] + HCOM_CLAUDE[1:-2])
 
     def test_two_identical_fresh_panes_get_distinct_commands(self):
         self.procs[300] = dict(self.procs[200])

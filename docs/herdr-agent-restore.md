@@ -15,7 +15,7 @@ Herdr 0.9.5 重開時，會在原面板執行每個面板保存的「重開指�
 |---|---|
 | 仍在 HCOM 上（程序有 `HCOM_INSTANCE_NAME`，或對話編號對得上 HCOM 的紀錄），而且已有第一回合 | `env -C <資料夾> HCOM_DIR=<…> hcom r <名稱> --go --run-here --dir <資料夾>`，HCOM 自己重放保存的啟動參數。HCOM 還沒記下對話編號時先不登記，下一輪再試 |
 | 看板暫停中（`hcom stop` 已移除它的紀錄）或不在 HCOM | `lat-agent-restore exec --cwd <資料夾> [--set CLAUDE_CONFIG_DIR=…] -- claude --resume <id> <原參數>`；Codex 為 `… -- codex resume <id> <原參數>`。`exec` 執行時先清掉所有 `HCOM_` 開頭的環境變數再啟動客戶端，就算 Herdr 自己的環境帶著也不會接上 HCOM |
-| 還沒有第一回合（Claude 還沒有對話檔、Codex 還沒有開著的對話紀錄檔），HCOM Agent 也一樣（`hcom r` 接不回空對話） | 沒有對話可接，同樣經 `exec` 不帶 HCOM 用原參數重新啟動；Claude 加 `--session-id <id>` 沿用同一個編號，Codex 直接 `codex <原參數>`。指令裡另帶 `--pane <面板>`，讓兩個條件相同的面板不會被 Herdr 當成重複而只開一個 |
+| 還沒有第一回合（Claude 還沒有對話檔、Codex 還沒有開著的對話紀錄檔），HCOM Agent 也一樣（`hcom r` 接不回空對話）。Claude 的對話編號沒人回報時，若它的專案資料夾裡沒有在它啟動後寫入的對話檔、也不是用 `--continue`／`--resume` 啟動，也算這一種 | 沒有對話可接，同樣經 `exec` 不帶 HCOM 用原參數重新啟動；Claude 知道編號時加 `--session-id <id>` 沿用同一個編號，不知道時直接 `claude <原參數>`；Codex 直接 `codex <原參數>`。指令裡另帶 `--pane <面板>`，讓兩個條件相同的面板不會被 Herdr 當成重複而只開一個 |
 
 - 權限只看啟動參數：BYPASS 啟動的照樣 BYPASS，沒帶的也不會被提高。Shift+Tab 臨時切換不追。
 - 原參數會去掉：第一句提示（`--` 之後與一般位置參數）、原有的 `--resume`／`--continue`／`--session-id`／`--fork-session`、`--worktree` 等會換地方或重送的參數、Codex 的 `-i` 圖片。暫停或不在 HCOM 時，也去掉指向 HCOM 目錄的參數（HCOM 的設定、外掛）和 Codex 的 HCOM 開場說明（`developer_instructions`）。

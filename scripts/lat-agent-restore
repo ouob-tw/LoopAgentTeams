@@ -463,14 +463,42 @@ def claude_transcript_exists(session, env):
     return key in _TRANSCRIPTS
 
 
+def proc_start_epoch(start_ticks, root='/proc'):
+    """Process start (seconds since the epoch) from /proc/PID/stat field 22 and the boot time."""
+    for line in Path(root, 'stat').read_text().splitlines():
+        if line.startswith('btime '):
+            return int(line.split()[1]) + int(start_ticks) / os.sysconf('SC_CLK_TCK')
+    raise ValueError('boot time unavailable')
+
+
+def claude_conversation_started(client):
+    """Whether a Claude whose session ID is unknown may already have a conversation.
+
+    Claude writes `projects/<cwd with non-alphanumerics as ->/<id>.jsonl` at the
+    first turn. A launch that continues an older conversation, or any transcript
+    in that folder written since the process started, counts as started.
+    """
+    if any(a in {'-c', '--continue', '-r', '--resume'} or a.startswith(('--resume=', '-r')) for a in client['args']):
+        return True
+    env = client['env']
+    config = env.get('CLAUDE_CONFIG_DIR') or str(Path(env.get('HOME') or Path.home()) / '.claude')
+    folder = Path(config, 'projects', re.sub(r'[^A-Za-z0-9]', '-', client['cwd']))
+    try:
+        since = proc_start_epoch(client['start'])
+        return any(path.stat().st_mtime >= since - 1 for path in folder.glob('*.jsonl'))
+    except (OSError, ValueError):
+        return True  # cannot tell: keep the pane pending rather than drop a conversation
+
+
 def plan_pane(herdr, pane, children, read=proc_info, member=hcom_member, rollout=codex_rollout_session,
-              transcript=None):
+              transcript=None, conversation=None):
     """(client process, resume argv) for one agent pane; raises Skip.
 
     The client is found by its process; Herdr's agent label is only a hint
     (Herdr 0.9.5 can label a node-wrapped Codex as Claude).
     """
     transcript = transcript or claude_transcript_exists
+    conversation = conversation or claude_conversation_started
     label = pane.get('agent')
     if label not in CLIENTS:
         raise Skip('not a Claude or Codex pane')
@@ -492,6 +520,8 @@ def plan_pane(herdr, pane, children, read=proc_info, member=hcom_member, rollout
         fresh = True  # no first turn yet: there is no conversation to resume
     elif session and kind == 'claude' and not transcript(session, client['env']):
         fresh = True  # Claude writes the transcript at the first turn; start again under the same ID
+    elif session is None and kind == 'claude' and not conversation(client):
+        fresh = True  # ID never reported, but no conversation yet either: nothing to lose
     hcom = member(kind, client['env'], session)
     hcom_dir = hcom_dir_of(client['env']) if hcom or client['env'].get('HCOM_INSTANCE_NAME') else None
     hcom_name = None
@@ -514,10 +544,11 @@ def plan_pane(herdr, pane, children, read=proc_info, member=hcom_member, rollout
 
 class Watcher:
     def __init__(self, herdr, interval=10.0, refresh=300.0, dry_run=False, read=proc_info, member=hcom_member,
-                 children=proc_children, rollout=codex_rollout_session, transcript=claude_transcript_exists):
+                 children=proc_children, rollout=codex_rollout_session, transcript=claude_transcript_exists,
+                 conversation=claude_conversation_started):
         self.herdr, self.interval, self.refresh, self.dry_run = herdr, interval, refresh, dry_run
         self.read, self.member, self.children = read, member, children
-        self.rollout, self.transcript = rollout, transcript
+        self.rollout, self.transcript, self.conversation = rollout, transcript, conversation
         self.reported = {}  # pane_id -> (pid, start, argv, monotonic time)
         self.outcome = {}   # pane_id -> last logged outcome, to log changes only
 
@@ -538,7 +569,7 @@ class Watcher:
             live.add(pane_id)
             try:
                 client, argv, hcom_name = plan_pane(self.herdr, pane, children, self.read, self.member,
-                                         self.rollout, self.transcript)
+                                         self.rollout, self.transcript, self.conversation)
             except Skip as reason:
                 pending += 1
                 self.note(pane_id, ('skip', str(reason)), agent=pane.get('agent'), reason=str(reason))
