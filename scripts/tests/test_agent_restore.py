@@ -657,7 +657,7 @@ class HcomRetryTests(unittest.TestCase):
         self.assertEqual(len(self.log.read_text().splitlines()), 2)
         bad = subprocess.run([str(SCRIPT), 'hcom', '--cwd', '/w', '--set', 'PATH=/x', '--', 'hcom', 'r', 'n'],
                              env=self.env, capture_output=True, text=True, timeout=60)
-        self.assertEqual(bad.returncode, 2)
+        self.assertEqual(bad.returncode, 1)
         self.assertIn('unsupported hcom option', bad.stderr)
 
 

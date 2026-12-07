@@ -775,7 +775,10 @@ def exec_plain(argv):
 # itself (lock, unknown name, "still running") or replaces its own process with
 # a bash runner script (`exec`) that runs `hcom pty`, which starts the client
 # (hcom 0.7.31 src/terminal.rs launch_terminal, src/launcher.rs runner script).
-# So a try failed before the client started when:
+# The process we start execs into the outer runner (`bash hcom_<pid>.sh`), which
+# runs the tool script (`bash <tool>_<name>.sh`, which execs `hcom pty`) as a
+# child and exits with its status; so our child ends as bash, not hcom.
+# A try failed before the client started when:
 #   1. the process that exited is still hcom itself: its name (/proc/PID/comm,
 #      kept while it is an unreaped zombie) is unchanged, so no exec happened; or
 #   2. it did exec, but exited within START_GRACE seconds and HCOM recorded no
@@ -811,7 +814,7 @@ def hcom_client_seen(directory, name, since):
     if not database.is_file():
         return None
     try:
-        with closing(sqlite3.connect(f'file:{database}?mode=ro', uri=True, timeout=5)) as db:
+        with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
             rows = db.execute("SELECT type, data FROM events WHERE instance = ? AND timestamp >= ? "
                               "AND type IN ('status', 'life')", (name, since)).fetchall()
     except sqlite3.Error:
@@ -863,7 +866,7 @@ def clear_own_stale_row(directory, name, since, env, run=subprocess.run, process
     if not database.is_file():
         return False
     try:
-        with closing(sqlite3.connect(f'file:{database}?mode=ro', uri=True, timeout=5)) as db:
+        with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
             row = db.execute('SELECT pid, created_at, session_id FROM instances WHERE name = ?', (name,)).fetchone()
     except sqlite3.Error:
         return False
@@ -912,7 +915,7 @@ def manual_command(cwd, sets, command):
 
 
 def run_hcom(cwd, sets, command, *, base_env=None, spawn=subprocess.Popen, sleep=time.sleep, clock=time.monotonic,
-             uniform=random.uniform, seen=hcom_client_seen, clear=clear_own_stale_row, out=None):
+             seen=hcom_client_seen, clear=clear_own_stale_row, out=None):
     """Run `hcom r NAME ...` in cwd, retrying failures before the client starts; returns the exit code."""
     out = out or sys.stderr
     env = dict(os.environ if base_env is None else base_env)
@@ -930,7 +933,7 @@ def run_hcom(cwd, sets, command, *, base_env=None, spawn=subprocess.Popen, sleep
     first, first_epoch, reason, code, tries = clock(), time.time(), '', 1, 0
     for attempt in range(1, HCOM_TRIES + 1):
         if attempt > 1:
-            delay = retry_delay(attempt - 1, uniform)
+            delay = retry_delay(attempt - 1)
             if clock() + delay - first > HCOM_DEADLINE:
                 break
             say(f'{reason}; try {attempt}/{HCOM_TRIES} in {delay:.1f} s')
@@ -1010,7 +1013,7 @@ def main():
             return run_hcom_command(sys.argv[2:])
         except Skip as error:
             print(f'lat-agent-restore: {error}', file=sys.stderr)
-            return 2
+            return 1
     args = parser.parse_args()
     if args.action == 'resume':
         try:

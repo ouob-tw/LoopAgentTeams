@@ -37,6 +37,8 @@ Herdr 0.9.5 重開時，會在原面板執行每個面板保存的「重開指�
 - **全部失敗**：面板最後印一行 `could not restore <名稱> after <N> tries: <原因>. Restore by hand: env -C <資料夾> HCOM_DIR=<…> hcom r <名稱> --go --run-here --dir <資料夾>`，可直接複製執行。結束碼沿用最後一次 hcom 的結束碼。
 - **過期的「still running」紀錄**：`hcom pty` 在上述情況失敗時，HCOM 可能留下沒有程序編號的紀錄，之後 `hcom r` 會回「still running」（2026-12-07 nehive）。重試前，只有同時符合以下條件才執行 `hcom stop <名稱>` 清掉它：紀錄是這次接回開始之後才建立的、紀錄裡有對話編號、紀錄的程序編號是空的或已不存在、而且主機上沒有任何程序帶著 `HCOM_INSTANCE_NAME=<名稱>`。`hcom stop` 會把對話編號和啟動參數存進快照，下一次 `hcom r` 接回同一段對話。接回開始之前就存在的紀錄一律不動。
 - 等待時，面板裡的 Ctrl-C 只送給 Agent，不會讓重試程式結束。
+- 看不到 hcom 的錯誤文字（它和 Agent 共用終端機，不能攔下來），所以不會好轉的錯誤（名稱不存在、`No session ID recorded`、接回前就存在的「still running」紀錄）也會照樣重試，約 1 分鐘後才印出手動指令。
+- Agent 交棒後真的起來了，卻在 30 秒內、HCOM 鉤子還沒寫下任何紀錄前就以非 0 結束（例如對話檔壞掉無法接續），會被當成沒起來而再試，最多 6 次。
 
 舊格式（`env -C … hcom r …`，沒有重試）已存進 Herdr 的面板：主機上的程式更新後執行 `install-agent-restore.py install --apply`（或 `systemctl --user restart lat-agent-restore`），背景程式重新啟動後會把所有面板的指令重送一次，換成新格式。
 
