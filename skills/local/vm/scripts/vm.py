@@ -2362,6 +2362,16 @@ def target(machine, avd):
     return machine
 
 
+def rebuild_hint(name, machine):
+    """What to do about a listed machine whose container does not exist."""
+    host = machine_host(machine)
+    if host != LOCAL:
+        return (f'它在主機 {host} 上，這版 vm 還不能在那台建立容器（env 檔與密碼留在這台），'
+                f'不要自己到 {host} 執行 create.sh；請使用者決定怎麼建立，建好後再 vm start {name}。')
+    return (f'照 ~/vm/{machine.get("folder", name)}/create.sh 的 docker create 指令重建容器'
+            f'（只建立不開機，不要用 docker run），再 vm start {name}。')
+
+
 def borrow_hint(key):
     if is_android(key):
         return f'vm borrow android "<用途>" --avd {avd_of(key)}'
@@ -3359,8 +3369,7 @@ class Vm:
                 self.store.save_leases(leases)
                 self.store.log('borrow', name, who, f'{purpose}（容器不存在，未開機）', who)
                 return (f'已借用 {name}，到期 {taipei(parse(leases[name]["expires_at"]))}，但容器 '
-                        f'{machine["container"]} 不存在所以沒有開機。照 ~/vm/{machine.get("folder", name)}/'
-                        f'create.sh 的 docker create 指令重建容器（只建立不開機），再 vm start {name}。'
+                        f'{machine["container"]} 不存在所以沒有開機。{rebuild_hint(name, machine)}'
                         f'用完請 vm return {name}。')
             units = self.units(machines, leases)
             self.cores_or_refuse(machines, name, units)
@@ -3699,9 +3708,8 @@ class Vm:
                     return '\n'.join([f'{key} 已經在執行。',
                                       *self.config_warnings(machines, key)])
                 if running is None:
-                    raise Refused(f'{key} 的容器 {machine["container"]} 不存在，先照 '
-                                  f'~/vm/{machine.get("folder", name)}/create.sh（沒有就照官方說明）以 '
-                                  'docker create 建立（不要用 docker run）。')
+                    raise Refused(f'{key} 的容器 {machine["container"]} 不存在。'
+                                  f'{rebuild_hint(key, machine)}')
                 units = self.units(machines, leases)
                 self.cores_or_refuse(machines, key, units)
                 self.admit(units, leases, key, unit.memory_gb, current, unit.host, unit.cores())

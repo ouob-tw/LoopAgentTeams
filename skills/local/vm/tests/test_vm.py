@@ -2754,6 +2754,12 @@ class HostMachineTests(HostCase):
         self.assertIn('ROOT=/home/kiwi/vm', script)
         self.assertIn('這版 vm 還不能在主機 lab 上建立容器', result.stdout)
         self.assertNotIn('c-lnew', self.keep_list.read_text())  # this host's keep list only
+        start = self.refused('start', 'lnew')  # the adder borrows it; no container on lab yet
+        self.ok('return', 'lnew')
+        for out in (start, self.ok('borrow', 'lnew', '安裝', who='bebe')):
+            self.assertIn('還不能在那台建立容器', out)
+            self.assertNotIn('照 ~/vm/lnew/create.sh', out)
+        self.ok('return', 'lnew', who='bebe')
         result = self.add_lab('lmore', 60)  # 200 + 60 > 200
         self.assertEqual(result.returncode, 1)
         self.assertIn('200G＋lmore 的 60G＝260G', result.stderr)
