@@ -3779,8 +3779,9 @@ class Vm:
         if host_name == LOCAL:
             lines.extend(self.keep_add(name, container))
         else:
-            lines[1] = (f'{script} 已由 {MACHINES_FILE} 產生（ROOT 是主機 {host_name} 的 {where.vm_root}），'
-                        f'在主機 {host_name} 上建立容器（docker create，不開機），再用 vm start {name} 開機。')
+            lines[1] = (f'{script} 已由 {MACHINES_FILE} 產生（ROOT 是主機 {host_name} 的 {where.vm_root}）。'
+                        f'這版 vm 還不能在主機 {host_name} 上建立容器（env 檔與密碼留在這台，要由 vm 送過去），'
+                        f'不要自己到 {host_name} 執行 create.sh；請使用者決定怎麼建立。')
         return '\n'.join(lines)
 
     def host_disk_or_refuse(self, name, disk_gb, host_name, machines):

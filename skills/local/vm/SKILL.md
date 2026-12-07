@@ -190,4 +190,4 @@ vm return android --avd pixel
 - `rules` 的 android 規則目前只是記錄：模擬器用 `avdmanager` 建立、不經 `vm add`，借用時不檢查最低／最高資源（只查記憶體）。
 - 模擬器的程式是從程式清單（`ps`）認的：只有 SDK 的 `emulator` 或 `qemu-system-*` 帶著 `-avd <名稱>`（或 `@<名稱>`）才算，Docker 虛擬機裡的 qemu 不算。
 - 別台主機斷線時 vm 無法強制關掉那台上到期的機器，只會通知；連回後才收回。
-- 別台主機上的 Docker 清理保留清單不由 vm 管；`vm add --host` 只產生 `create.sh`（`ROOT` 是那台的 `vm_root`），要在那台上建立容器。
+- 別台主機上的 Docker 清理保留清單不由 vm 管。`vm add --host` 只登記並產生 `create.sh`（`ROOT` 是那台的 `vm_root`）；它的 env 檔（密碼）留在這台，這版 vm 還不能把它送到那台建立容器，不要自己到那台執行 `create.sh`。

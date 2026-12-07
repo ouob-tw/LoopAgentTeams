@@ -2752,7 +2752,7 @@ class HostMachineTests(HostCase):
         self.assertEqual(self.machines()['lnew']['host'], 'lab')
         script = (self.root / 'lnew/create.sh').read_text()
         self.assertIn('ROOT=/home/kiwi/vm', script)
-        self.assertIn('在主機 lab 上建立容器', result.stdout)
+        self.assertIn('這版 vm 還不能在主機 lab 上建立容器', result.stdout)
         self.assertNotIn('c-lnew', self.keep_list.read_text())  # this host's keep list only
         result = self.add_lab('lmore', 60)  # 200 + 60 > 200
         self.assertEqual(result.returncode, 1)
