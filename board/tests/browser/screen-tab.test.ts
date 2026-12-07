@@ -453,7 +453,7 @@ for (const [width, height] of [[360, 740], [390, 844], [844, 390], [1280, 800]])
 		['scale150', { 'lat-board-scale': '150' }],
 		['both', { 'lat-board-min-font': '24', 'lat-board-scale': '150' }]
 	] as const) {
-		test(`phone ${width}x${height}, ${size}: every key is whole, its label inside it, and tappable; nothing overflows sideways and the panel does not cover the screen`, async () => {
+		test(`phone ${width}x${height}, ${size}: every key is whole, its label inside it, and tappable (at least 44px square); nothing overflows sideways and the panel does not cover the screen`, async () => {
 			await visit({ width, height, phone: true });
 			await tab.eval(`Object.entries(${JSON.stringify(settings)}).forEach(([key, value]) => localStorage.setItem(key, value))`);
 			await tab.reload();
@@ -492,15 +492,13 @@ for (const [width, height] of [[360, 740], [390, 844], [844, 390], [1280, 800]])
 							outside: keys.filter((key) => { const r = look(key); return r.top < dock.top || r.bottom > innerHeight + 0.5 || r.left < dock.left || r.right > Math.min(dock.right, innerWidth) + 0.5; }).map(name),
 							cut: keys.filter((key) => { const r = look(key); const t = textBox(key); return t.left < r.left + 1 || t.right > r.right - 1 || t.top < r.top || t.bottom > r.bottom; }).map(name),
 							covered: keys.filter((key) => !key.disabled).filter((key) => { const r = look(key); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('button') !== key; }).map(name),
-							small: keys.filter((key) => { const r = look(key); return r.width < 24 || r.height < 34; }).map(name),
+							small: keys.filter((key) => { const r = look(key); return r.width < 44 || r.height < 44; }).map(name),
 							page: document.documentElement.scrollWidth, width: innerWidth,
 							boxBottom: seenBottom(document.querySelector('.screen-panel .box')), dockTop: dock.top
 						};
 					})()`);
 					await shot(`keys-${width}-${size}-${theme}-${on ? 'lit' : 'off'}`);
 					expect(at).toMatchObject({ outside: [], cut: [], covered: [], small: [] });
-					// Adding Ctrl+Enter (#851) left the number keys as wide as they were: 31.4px and 35.7px then.
-					if (width === 390 && size === 'usual') expect(Math.min(...(await tab.eval<number[]>(`${KEYS}.filter((key) => /^[1-4]$/.test(key.innerText)).map((key) => key.getBoundingClientRect().width)`)))).toBeGreaterThanOrEqual(31);
 					expect(at.page).toBeLessThanOrEqual(at.width);
 					expect(at.boxBottom).toBeLessThanOrEqual(at.dockTop + 2);
 				}
