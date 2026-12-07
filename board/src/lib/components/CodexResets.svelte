@@ -94,12 +94,16 @@
 				{@const canRedeem = !!key && resets?.ok === true && resets.count > 0 && resets.credits.length > 0}
 				<li class="card" data-reset-account={account.email}>
 					<div class="head">
-						<span class="email">{account.email}</span>
-						{#if resets?.ok}
-							<span class="count" class:zero={resets.count === 0}><b>{resets.count}</b> 次</span>
-						{/if}
-						{#if canRedeem}
-							<button type="button" class="redeem" disabled={busy || confirming?.key === key} onclick={() => resets?.ok && (confirming = { key: key!, credit: resets.credits[0] })}>{busy ? '兌換中…' : '兌換'}</button>
+						<span class="email" title={account.email}>{account.email}</span>
+						{#if resets?.ok || canRedeem}
+							<span class="tail">
+								{#if resets?.ok}
+									<span class="count" class:zero={resets.count === 0}><b>{resets.count}</b> 次</span>
+								{/if}
+								{#if canRedeem}
+									<button type="button" class="redeem" disabled={busy || confirming?.key === key} onclick={() => resets?.ok && (confirming = { key: key!, credit: resets.credits[0] })}>{busy ? '兌換中…' : '兌換'}</button>
+								{/if}
+							</span>
 						{/if}
 					</div>
 					{#if !resets}
@@ -185,18 +189,30 @@
 		border-radius: var(--radius);
 		background: var(--surface);
 	}
-	/* Email, count and the button on one line; the email gives way first. */
+	/* Email, count and the button on one line while they fit; when they do not, the count and the
+	   button move together to the line below the email. */
 	.head {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.5rem;
+		gap: 0.2rem 0.5rem;
 		min-width: 0;
 	}
+	/* One line: an email too long for the card is cut with an ellipsis (its full text in the title). */
 	.email {
 		flex: 1 1 auto;
 		min-width: 0;
-		overflow-wrap: anywhere;
+		max-width: 100%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		font-weight: 700;
+	}
+	.tail {
+		flex: none;
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
 	}
 	.count {
 		flex: none;

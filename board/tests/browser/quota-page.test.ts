@@ -14,7 +14,7 @@ const MIN = 60_000;
 
 const SCREEN = `({ search: location.search, middle: document.querySelector('.inbox')?.innerText ?? '' })`;
 /** Nothing on the page reaches past the window's width, and nothing in the middle column past its own, but the tab row, which scrolls when three buttons fit. */
-const FITS = `document.documentElement.scrollWidth <= window.innerWidth && [...document.querySelectorAll('.inbox, .inbox *')].every((node) => node.closest('.middle-tabs') || node.scrollWidth <= node.clientWidth + 1)`;
+const FITS = `document.documentElement.scrollWidth <= window.innerWidth && [...document.querySelectorAll('.inbox, .inbox *')].every((node) => node.closest('.middle-tabs') || node.scrollWidth <= node.clientWidth + 1 || getComputedStyle(node).textOverflow === 'ellipsis')`;
 
 let fixture: Fixture;
 let cookie: string;
@@ -134,6 +134,10 @@ for (const width of [1280, 360]) {
 		expect(claude.map((card) => card.current)).toEqual([true, false, false]);
 		expect(claude[0].text).toContain('使用中');
 		expect(claude[0].text).toContain('a-very-long-address-for-the-account-in-use@example-company.com');
+		// The email is one line with its full text in the title, whatever the width.
+		expect(
+			await tab.eval(`[...document.querySelectorAll('.quota .card .email')].every((e) => e.title === e.textContent && e.getBoundingClientRect().height < parseFloat(getComputedStyle(e).lineHeight || '0') * 1.6 + 1)`)
+		).toBe(true);
 		// The account in use's plan is its current one: shown plainly.
 		expect(
 			await tab.eval(`(() => { const plan = document.querySelector('.quota [data-client="claude"] .card .plan'); return [plan.innerText, plan.classList.contains('recorded'), plan.title]; })()`)

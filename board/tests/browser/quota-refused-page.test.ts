@@ -13,7 +13,7 @@ import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, spentAccount, startFakeCpa, usageBody, 
 const MIN = 60_000;
 const SCREEN = `({ search: location.search, middle: document.querySelector('.inbox')?.innerText ?? '' })`;
 /** Nothing on the page reaches past the window's width, and nothing in the middle column past its own, but the tab row. */
-const FITS = `document.documentElement.scrollWidth <= window.innerWidth && [...document.querySelectorAll('.inbox, .inbox *')].every((node) => node.closest('.middle-tabs') || node.scrollWidth <= node.clientWidth + 1)`;
+const FITS = `document.documentElement.scrollWidth <= window.innerWidth && [...document.querySelectorAll('.inbox, .inbox *')].every((node) => node.closest('.middle-tabs') || node.scrollWidth <= node.clientWidth + 1 || getComputedStyle(node).textOverflow === 'ellipsis')`;
 const CODEX = '.quota [data-client="codex"]';
 /** The refused note fits on one line in the 360px column and at a phone's width: no word left alone on a second. */
 const ONE_LINE = `(() => { const note = document.querySelector('${CODEX} .failed'); return note.getBoundingClientRect().height < parseFloat(getComputedStyle(note).fontSize) * 2; })()`;
