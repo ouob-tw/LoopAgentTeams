@@ -42,25 +42,27 @@ export const SHIFT_ENTER = '\x1b[13;2u';
 export const CTRL_ENTER = '\x1b[13;5u';
 
 /** The 按鍵面板's keys: two rows at the left, the four arrows as a cross at the right, with Esc in the
- *  cross's top-right corner. Its Shift, which sends nothing itself, is in the other corner (DockKeys). */
+ *  cross's top-right corner. Its Shift, which sends nothing itself, is in the other corner (DockKeys).
+ *  Each key's `grow` is its share of its row; the shares fit every label on a 390-wide phone and keep the
+ *  number keys as wide as before Ctrl+Enter was added (#851). */
 export const KEY_PANEL: {
-	rows: { label: string; input: KeyInput; size?: 'widest' | 'wide' | 'narrow' }[][];
+	rows: { label: string; input: KeyInput; grow: number }[][];
 	corner: { label: string; input: KeyInput };
 	arrows: { up: KeyInput; left: KeyInput; down: KeyInput; right: KeyInput };
 } = {
 	rows: [
 		[
-			{ label: 'Tab', input: { key: 'tab' } },
-			{ label: '⇧Tab', input: { key: 'shift+tab' }, size: 'wide' },
-			{ label: 'Ctrl+C', input: { key: 'ctrl+c' }, size: 'wide' },
-			{ label: '1', input: { text: '1' }, size: 'narrow' },
-			{ label: '2', input: { text: '2' }, size: 'narrow' }
+			{ label: 'Tab', input: { key: 'tab' }, grow: 0.85 },
+			{ label: '⇧Tab', input: { key: 'shift+tab' }, grow: 1.35 },
+			{ label: 'Ctrl+C', input: { key: 'ctrl+c' }, grow: 1.4 },
+			{ label: '1', input: { text: '1' }, grow: 0.8 },
+			{ label: '2', input: { text: '2' }, grow: 0.8 }
 		],
 		[
-			{ label: 'Enter', input: { key: 'enter' }, size: 'wide' },
-			{ label: 'Ctrl+Enter', input: { text: CTRL_ENTER }, size: 'widest' },
-			{ label: '3', input: { text: '3' }, size: 'narrow' },
-			{ label: '4', input: { text: '4' }, size: 'narrow' }
+			{ label: 'Enter', input: { key: 'enter' }, grow: 1.1 },
+			{ label: 'Ctrl+Enter', input: { text: CTRL_ENTER }, grow: 2.1 },
+			{ label: '3', input: { text: '3' }, grow: 0.8 },
+			{ label: '4', input: { text: '4' }, grow: 0.8 }
 		]
 	],
 	corner: { label: 'Esc', input: { key: 'esc' } },

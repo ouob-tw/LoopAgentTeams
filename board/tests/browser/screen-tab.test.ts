@@ -499,6 +499,8 @@ for (const [width, height] of [[360, 740], [390, 844], [844, 390], [1280, 800]])
 					})()`);
 					await shot(`keys-${width}-${size}-${theme}-${on ? 'lit' : 'off'}`);
 					expect(at).toMatchObject({ outside: [], cut: [], covered: [], small: [] });
+					// Adding Ctrl+Enter (#851) left the number keys as wide as they were: 31.4px and 35.7px then.
+					if (width === 390 && size === 'usual') expect(Math.min(...(await tab.eval<number[]>(`${KEYS}.filter((key) => /^[1-4]$/.test(key.innerText)).map((key) => key.getBoundingClientRect().width)`)))).toBeGreaterThanOrEqual(31);
 					expect(at.page).toBeLessThanOrEqual(at.width);
 					expect(at.boxBottom).toBeLessThanOrEqual(at.dockTop + 2);
 				}
