@@ -709,12 +709,9 @@ class DraftAndSettingsTests(UnattendedCase):
         self.assertIn(str(self.grant), status['files'])
         self.assertIn(str(self.global_file), status['files'])
 
-    def test_settings_skips_a_listed_workspace_that_is_gone_or_not_in_git(self):
+    def test_settings_skips_a_listed_workspace_that_is_gone(self):
         gone = self.root / 'gone'
-        plain = self.root / 'plain'
-        plain.mkdir()
-        read = self.json_of('settings', '--project', str(gone), '--project', str(plain),
-                            '--project', str(self.repo))
+        read = self.json_of('settings', '--project', str(gone), '--project', str(self.repo))
         self.assertEqual([project['name'] for project in read['projects']], ['repo'])
 
     def test_settings_write_changes_only_the_keys_given_and_logs_the_write(self):
@@ -760,6 +757,75 @@ class DraftAndSettingsTests(UnattendedCase):
         self.json_of('settings-write', '--layer', 'project', '--project', str(self.repo),
                      '--expected-sha256', sha, '--changes', '{"mode": null}')
         self.assertEqual(self.status()['settings']['mode']['layer'], 'global')
+
+
+class NonGitControllerTests(UnattendedCase):
+    """A controller whose folder is not in Git keeps its session record, grant and project
+    layer in that folder's own .lat, as lat-session does (#854)."""
+
+    def setUp(self):
+        super().setUp()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.repo = self.root / 'workspace'  # run_tool runs here; no `git init`
+        (self.repo / '.git').mkdir(parents=True)  # lat-session activates only with a `.git`
+        self.lat = self.repo / '.lat'
+        self.global_file = self.root / 'xdg' / 'lat' / 'preauth.toml'
+        self.project_file = self.lat / 'preauth.toml'
+        self.board_state = self.root / 'board-state'
+        self.grant = self.lat / 'unattended' / f'{SESSION}-r1.json'
+        self.session()
+
+    def test_status_draft_create_update_and_close_work_outside_git(self):
+        self.write(self.project_file, '[unattended]\nmode = "manual"\n')
+        status = self.status()
+        self.assertEqual(status['settings']['mode'], dict(value='manual', layer='project',
+                                                          source=None))
+        self.assertIn(str(self.project_file), status['files'])
+        self.json_of('draft', '--goal', '修好登入頁', '--done', '登入成功')
+        self.assertEqual(self.status()['draft']['goal'], '修好登入頁')
+        self.assertEqual(self.create()['created']['version'], 1)
+        self.assertTrue(self.grant.is_file())
+        self.assertEqual(self.status()['settings']['mode']['value'], 'unattended')
+        self.assertEqual(self.update(goal='修好登入頁與註冊頁')['created']['version'], 2)
+        self.json_of('close', '--reason', 'off')
+        status = self.status()
+        self.assertEqual(status['state'], 'none')
+        self.assertEqual(status['settings']['mode']['value'], 'manual')
+        # The same answers from elsewhere when --workspace names the folder.
+        self.assertEqual(self.json_of('status', '--workspace', str(self.repo))['state'], 'none')
+
+    def test_settings_lists_and_writes_the_folders_own_project_layer(self):
+        read = self.json_of('settings', '--project', str(self.repo))
+        self.assertEqual([(p['root'], p['name'], p['path']) for p in read['projects']],
+                         [(str(self.repo), 'workspace', str(self.project_file))])
+        self.json_of('settings-write', '--layer', 'project', '--project', str(self.repo),
+                     '--expected-sha256', read['projects'][0]['sha256'],
+                     '--changes', '{"mode": "unattended"}')
+        self.assertIn('mode = "unattended"', self.project_file.read_text())
+        self.assertEqual(self.status()['settings']['mode']['layer'], 'project')
+
+    def test_a_subfolder_without_the_session_record_is_not_guessed(self):
+        sub = self.repo / 'sub'
+        sub.mkdir()
+        refused = self.json_of('status', '--workspace', str(sub), code=1)
+        self.assertEqual(refused['status'], 'refused')
+        self.assertIn(f'use {self.repo} itself', refused['reason'])
+        (self.repo / '.git').rmdir()  # no `.git` anywhere: only the subfolder's own .lat counts
+        refused = self.json_of('status', '--workspace', str(sub), code=1)
+        self.assertIn(str(sub / '.lat' / 'sessions'), refused['reason'])
+        self.assertFalse((sub / '.lat' / 'unattended').exists())
+
+    def test_a_repo_git_cannot_read_is_refused_not_read_as_a_plain_folder(self):
+        broken = self.root / 'broken'
+        (broken / 'sub').mkdir(parents=True)
+        (broken / '.git').write_text('gitdir: /nonexistent/for-854\n')
+        result = self.json_of('status', '--workspace', str(broken / 'sub'), code=1)
+        self.assertIn(f'inside {broken}, which has a .git that Git could not read',
+                      result['reason'])
+        read = self.json_of('settings', '--project', str(broken / 'sub'))
+        self.assertEqual(read['projects'], [])
 
 
 if __name__ == '__main__':

@@ -2,7 +2,8 @@
 """LAT pre-authorization lookup (stdlib only).
 
 Two layers say which actions the controller may take without asking: global
-($XDG_CONFIG_HOME/lat/preauth.toml) and project (the main checkout's .lat/preauth.toml). Each key
+($XDG_CONFIG_HOME/lat/preauth.toml) and project (the main checkout's .lat/preauth.toml, or for a
+folder outside Git that folder's own .lat/preauth.toml, as for a LAT controller there). Each key
 is read from the narrowest layer that sets it: project > global. `target` comes from the project
 layer alone and [advisor] from the global layer alone. `check` answers allow or ask for one action
 after the action's time window, read against the current time, and the fixed conditions the tool
@@ -86,6 +87,7 @@ BRANCH_ACTIONS = ('merge', 'push')
 DEPLOY_ACTIONS = ('deploy-test', 'deploy-prod')
 MAIN_CHECKOUT_ACTIONS = (*DEPLOY_ACTIONS, 'install-host')
 GATE_ACTIONS = ('push', *MAIN_CHECKOUT_ACTIONS)
+NEEDS_GIT = (*BRANCH_ACTIONS, *MAIN_CHECKOUT_ACTIONS)  # always ask outside a Git repository
 SUITE_GATE = Path(__file__).resolve().parents[2] / 'three-tier-testing/scripts/suite-gate.py'
 REVIEW_SIZE = Path(__file__).resolve().parent / 'review-size.py'
 ISSUE_REF = re.compile(r'(?<![\w&/])(?:([\w.-]+/[\w.-]+))?#(\d+)\b')
@@ -135,6 +137,43 @@ def git(workspace, *args):
     result = subprocess.run(['git', '-C', str(workspace), *args], capture_output=True,
                             text=True, timeout=30)
     return result.stdout.strip() if result.returncode == 0 else None
+
+
+def locate_project(workspace):
+    """(project folder, Git top level or None) for `workspace`. The project folder is the one
+    whose .lat holds the project layer and the session records: the Git top level, or, where
+    Git cannot answer, the folder itself, which is where shared_lat_dir puts a non-Git
+    controller's .lat; (None, None) when `workspace` is not a folder.
+
+    lat-session activates only a folder with a `.git` entry of its own, so a non-Git controller
+    folder (for example one with an empty `.git` directory) has one Git cannot read. That folder
+    is its own project. A `.git` file there (a linked worktree Git cannot read) or a `.git`
+    only in a parent folder is refused, so a broken Git never makes a worktree's or a
+    subfolder's .lat count as the project's."""
+    workspace = Path(workspace)
+    top = git(workspace, 'rev-parse', '--show-toplevel')
+    if top:
+        return Path(top), Path(top)
+    if not workspace.is_dir():
+        return None, None
+    folder = workspace.resolve()
+    if (folder / '.git').is_file():
+        raise Refused(f'{workspace} has a .git file but Git could not read it; fix Git there '
+                      'first')
+    if not (folder / '.git').exists():
+        owner = next((parent for parent in folder.parents if (parent / '.git').exists()), None)
+        if owner:
+            raise Refused(f'{workspace} is inside {owner}, which has a .git that Git could not '
+                          f'read; use {owner} itself or fix Git there first')
+    return folder, None
+
+
+def project_folder(workspace):
+    """The project folder of `workspace` (locate_project), refused when there is none."""
+    root = locate_project(workspace)[0] if workspace else None
+    if root is None:
+        raise Refused(f'{workspace or "no workspace"} is not a folder')
+    return root
 
 
 def current_time():
@@ -269,18 +308,24 @@ def file_layer(name, path):
 
 
 def load_layers(workspace):
-    """([project layer, global layer], problems, Git top). Problems make every check ask."""
-    top = git(workspace, 'rev-parse', '--show-toplevel') if workspace else None
-    top = Path(top) if top else None
-    if top is None:
-        project = Layer('project', '(not in a Git repository)', note='no Git repository')
+    """([project layer, global layer], problems, Git top or None, project folder or None).
+    Problems make every check ask. Outside Git the project layer is the folder's own
+    .lat/preauth.toml (see locate_project); Git top stays None there, so nothing that needs Git
+    can pass."""
+    try:
+        root, top = locate_project(workspace) if workspace else (None, None)
         problems = []
+    except Refused as error:
+        root, top, problems = None, None, [f'project layer: {error}']
+    if root is None:
+        project = Layer('project', '(no project folder)',
+                        note=problems[0] if problems else 'no project folder')
     else:
-        project, problems = file_layer('project', shared_lat_dir(top) / 'preauth.toml')
+        project, problems = file_layer('project', shared_lat_dir(root) / 'preauth.toml')
     global_layer, more = file_layer('global', global_path())
     project.problems, global_layer.problems = problems, more
     layers = [project, global_layer]
-    return layers, problems + more + window_gaps(layers), top
+    return layers, problems + more + window_gaps(layers), top, root
 
 
 def section(layer, path):
@@ -928,9 +973,15 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None):
     if action not in ACTIONS:
         ask('error', f'unknown action `{action}`; known: {", ".join(ACTIONS)}')
         return result
-    layers, problems, top = load_layers(workspace)
+    layers, problems, top, _ = load_layers(workspace)
     if problems:
         ask('error', *problems)
+        return result
+    if top is None and action in NEEDS_GIT:
+        # Branches, commits, suite records and the main checkout are all Git; without it no
+        # condition can hold, whatever a layer allows.
+        ask('always-ask', f'{workspace} is not in a Git repository; {action} is checked '
+                          'against Git (branch, commits, main checkout), so it always asks here')
         return result
     effective = action_settings(layers, action)
     label = f'actions.{action}'
@@ -1247,11 +1298,13 @@ def cmd_check(args):
 
 
 def cmd_show(args):
-    layers, problems, _ = load_layers(Path(args.workspace or Path.cwd()))
+    layers, problems, top, root = load_layers(Path(args.workspace or Path.cwd()))
     lines = ['Layers (narrowest first):']
     for layer in layers:
         state = 'in effect' if layer.present else f'not in effect: {layer.note}'
         lines.append(f'  {layer.name}: {layer.location} ({state})')
+    if root and top is None:
+        lines.append(f'Not in a Git repository: {", ".join(NEEDS_GIT)} always ask here.')
     if problems:
         lines.append('Problems (every check asks until fixed):')
         lines += [f'  - {problem}' for problem in problems]
@@ -1315,24 +1368,22 @@ def action_repo(args):
         return None
     workspace = Path(args.workspace or Path.cwd())
     top = git(workspace, 'rev-parse', '--show-toplevel')
-    if not top:
-        raise Refused(f'{workspace} is not in a Git repository')
+    if not top:  # merge, push and deploy happen in a repository; the controller may be outside
+        raise Refused(f'{workspace} is not in a Git repository; --workspace names the repo the '
+                      'action is in')
     own = round_owner(args)[0]
     lat = shared_lat_dir(Path(top))
     return None if lat.resolve() == shared_lat_dir(own).resolve() else lat.parent
 
 
 def round_owner(args):
-    """(top, session ID) the write belongs to."""
-    workspace = controller_workspace(args)
-    top = git(workspace, 'rev-parse', '--show-toplevel')
-    if not top:
-        raise Refused(f'{workspace} is not in a Git repository')
-    top, session = Path(top), session_of(args)
+    """(project folder, session ID) the write belongs to: the Git top level, or a controller's
+    folder outside Git, whose own .lat holds its session records (locate_project)."""
+    root, session = project_folder(controller_workspace(args)), session_of(args)
     if not session or not DECISION_ID.fullmatch(session):
         raise Refused('no valid session ID (--session-id, $CLAUDE_CODE_SESSION_ID or '
                       '$CODEX_THREAD_ID)')
-    return top, session
+    return root, session
 
 
 def session_lock(top, session):
@@ -1867,7 +1918,8 @@ def deploy_entry(args, **extra):
     workspace = Path(args.workspace or Path.cwd())
     top = git(workspace, 'rev-parse', '--show-toplevel')
     if not top:
-        raise Refused(f'{workspace} is not in a Git repository')
+        raise Refused(f'{workspace} is not in a Git repository; the deploy history names the '
+                      'deployed commit, so a deploy is recorded only in one')
     top = Path(top)
     commit = resolve_version(top, args.commit)
     if not commit:
@@ -2323,13 +2375,13 @@ def board_view(layer):
 
 def board_settings(workspace=None):
     """Each layer's own settings and the merged result; the project layer needs a workspace."""
-    layers, problems, top = load_layers(workspace)
+    layers, problems, _, root = load_layers(workspace)
     def origin_of(found):
         return {key: dict(value=value, layer=name, source=source)
                 for key, (value, name, source) in found.items()}
 
     views = dict(project=board_view(layers[0]), **{'global': board_view(layers[1])})
-    if top is None:
+    if root is None:
         del views['project']
     # A file with errors makes every check ask, so nothing it says is in effect.
     return dict(status='ok', layers=views, problems=problems,
@@ -2417,10 +2469,10 @@ def board_write(layer, workspace, expected_sha256, changes):
     if layer == 'global':
         target = global_path()
     else:
-        top = git(workspace, 'rev-parse', '--show-toplevel') if workspace else None
-        if not top:
-            return dict(status='invalid', reason=f'{workspace} 不在 Git 專案裡', problems=[])
-        target = shared_lat_dir(Path(top)) / 'preauth.toml'
+        try:
+            target = shared_lat_dir(project_folder(workspace)) / 'preauth.toml'
+        except Refused as error:
+            return dict(status='invalid', reason=f'沒有寫入：{error}', problems=[])
     try:
         with locked(target.with_name(f'.{target.name}.lock')):
             result = board_write_locked(layer, target, expected_sha256, changes)
@@ -2667,13 +2719,14 @@ COMMANDS = {}
 
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument('--workspace', help='Git worktree to check from; default the current '
+    common.add_argument('--workspace', help='Git worktree (or, for a controller outside Git, '
+                                            'its folder) to check from; default the current '
                                             'directory')
     common.add_argument('--session-id', help='controller session ID; default '
                                              '$CLAUDE_CODE_SESSION_ID, then $CODEX_THREAD_ID')
     across = argparse.ArgumentParser(add_help=False)
     across.add_argument('--controller-workspace',
-                        help="the controller's own repo, holding its session record, when the "
+                        help="the controller's own repo or folder, holding its session record, when the "
                              'action is in the repo --workspace names; default --workspace')
     parser = argparse.ArgumentParser(description='LAT pre-authorization lookup')
     commands = parser.add_subparsers(dest='command', required=True)

@@ -39,7 +39,7 @@ export interface PreauthOrigin {
 
 /** All of `board preauth-read`: each file, and the merged result (empty when a file has errors). */
 export interface PreauthSettings {
-	/** No `project` when no controller was asked for, or its workspace is not in a Git repository. */
+	/** No `project` when no controller was asked for, or its workspace is not a folder (or a repo Git cannot read). Outside Git it is the folder's own .lat/preauth.toml. */
 	layers: { global: PreauthLayer; project?: PreauthLayer };
 	problems: string[];
 	effective: { actions: Record<string, Record<string, PreauthOrigin>>; advisor: Record<string, PreauthOrigin> };

@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1094,6 +1095,128 @@ class CrossRepoTests(NoticeCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(reason, result.stderr)
         self.assertFalse(self.records_file.exists())
+
+
+class NonGitControllerTests(NoticeCase):
+    """A controller folder outside Git (#854): its own .lat holds the session record and the
+    project layer, as lat-session's shared_lat_dir has it; nothing that needs Git can allow."""
+    def setUp(self):
+        super().setUp()
+        # Without Git, as lat-session activates it: an empty `.git` folder Git cannot read.
+        shutil.rmtree(self.repo / '.git')
+        (self.repo / '.git').mkdir()
+        self.other = self.root / 'other'
+        self.other.mkdir()
+        git(self.other, 'init', '-q', '-b', 'dev')
+        git(self.other, 'commit', '-q', '--allow-empty', '-m', 'first')
+        self.records_file = self.repo / '.lat' / 'preauth-records' / f'{SESSION}-r1.jsonl'
+
+    def tool(self, *args, **kwargs):
+        return self.run_tool(*args, path=f'{self.bin}:{os.environ["PATH"]}', **kwargs)
+
+    def allow_everything(self, path):
+        self.write(path, '[actions.appearance]\nallow = true\n' + ''.join(
+            f'[actions.{action}]\nallow = true\nbranches = ["dev", "main"]\n'
+            'target = "t"\nrollback = "r"\n'
+            for action in ('merge', 'push', 'deploy-test', 'deploy-prod', 'install-host')))
+
+    def test_merge_push_deploy_and_install_host_always_ask_outside_git(self):
+        for path in (self.global_file, self.project_file):
+            self.allow_everything(path)
+        self.assertEqual(self.check('appearance')['verdict'], 'allow')  # the layers are valid
+        for action, extra in (('merge', ['--branch', 'dev']),
+                              ('merge', ['--branch', 'dev', '--commit', 'HEAD']),
+                              ('push', ['--branch', 'main', '--commit', 'HEAD']),
+                              ('deploy-test', []), ('deploy-prod', ['--commit', 'HEAD']),
+                              ('install-host', [])):
+            with self.subTest(action=action, extra=extra):
+                verdict = self.check(action, *extra)
+                self.assertEqual(verdict['verdict'], 'ask')
+                self.assertEqual(verdict['reason_kinds'], ['always-ask'])
+                self.assertIn(f'{self.repo} is not in a Git repository', verdict['reasons'][0])
+        with self.subTest('do runs nothing'):
+            marker = self.root / 'ran'
+            result = self.tool('do', '--action', 'merge', '--branch', 'dev', '--commit',
+                               'abc1234', '--', 'touch', str(marker))
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn('not in a Git repository', result.stderr)
+            self.assertFalse(marker.exists())
+
+    def test_the_project_layer_is_the_folders_own_and_show_says_git_is_missing(self):
+        self.write(self.global_file, '[actions.appearance]\nallow = true\n')
+        self.write(self.project_file, '[actions.appearance]\nallow = false\nsource = "P-1"\n')
+        verdict = self.check('appearance')
+        self.assertEqual(verdict['reason_kinds'], ['allow-false'])
+        self.assertIn('from project (source P-1)', verdict['reasons'][0])
+        out = self.run_tool('show').stdout
+        self.assertIn(f'  project: {self.project_file} (in effect)', out)
+        self.assertIn('Not in a Git repository: merge, push, deploy-test, deploy-prod, '
+                      'install-host always ask here.', out)
+        self.write(self.project_file, '[actions.appearance]\nallow = true\nsource = "P-2"\n')
+        self.assertEqual(self.check('appearance')['verdict'], 'allow')
+
+    def test_record_report_and_notice_use_the_folders_own_lat(self):
+        conditions = ('--self-reported', 'y', '--clear-expected', 'y', '--single-ticket', 'y',
+                      '--restores-stated', 'y', '--no-existing-guard', 'y')
+        result = self.tool('record', '--kind', 'bug-intake', '--issue', '#9', '--source', 's',
+                           *conditions)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.records_file.read_text())['kind'], 'bug-intake')
+        self.assertEqual(self.tool('report').returncode, 0)
+        self.other_sessions(('kela', 'active'))
+        sent = self.tool('notice', '--text', self.TEXT)
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        self.assertEqual(self.sent()[0][:1], ['@kela'])
+
+    def test_a_controller_outside_git_records_an_action_in_a_repo(self):
+        self.write(self.repo / '.lat' / 'decisions' / 'D-1.md',
+                   '# Q\n- status: answered\n\n'
+                   + ANSWER.format(time='2026-10-25T00:30:34+08:00', id='D-1'))
+        cross = ('--workspace', str(self.other), '--controller-workspace', str(self.repo))
+        result = self.tool('record', '--kind', 'manual', '--action', 'merge', '--branch', 'dev',
+                           '--commit', 'abc1234', '--question', 'D-1', '--result', 'succeeded',
+                           *cross)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [entry] = [json.loads(line) for line in self.records_file.read_text().splitlines()]
+        self.assertEqual(entry['action_repo'], str(self.other))
+        self.assertFalse((self.other / '.lat' / 'preauth-records').exists())
+        with self.subTest('a deploy is still recorded only in a repository'):
+            result = self.tool('record', '--kind', 'manual', '--action', 'deploy-test',
+                               '--commit', 'abc1234', '--question', 'D-1', '--result',
+                               'succeeded')
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn('the deploy history names the deployed commit', result.stderr)
+
+    def test_a_subfolder_is_not_guessed_and_a_broken_repo_is_not_a_plain_folder(self):
+        sub = self.repo / 'sub'
+        sub.mkdir()
+        result = self.tool('report', '--workspace', str(sub))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f'use {self.repo} itself', result.stderr)
+        (self.repo / '.git').rmdir()
+        result = self.tool('report', '--workspace', str(sub))
+        self.assertIn(f'no session record {sub / ".lat" / "sessions"}', result.stderr)
+        (self.repo / '.git').mkdir()
+        broken = self.root / 'broken'
+        (broken / 'sub' / '.lat').mkdir(parents=True)
+        (broken / '.git').write_text('gitdir: /nonexistent/for-854\n')
+        self.write(self.global_file, '[actions.appearance]\nallow = true\n')
+        self.write(broken / 'sub' / '.lat' / 'preauth.toml', '[actions.appearance]\nallow = true\n')
+        verdict = self.check('appearance', '--workspace', str(broken / 'sub'))
+        self.assertEqual(verdict['verdict'], 'ask')
+        self.assertEqual(verdict['reason_kinds'], ['error'])
+        self.assertIn(f'inside {broken}, which has a .git that Git could not read',
+                      verdict['reasons'][0])
+        result = self.tool('report', '--workspace', str(broken / 'sub'))
+        self.assertIn('Git could not read', result.stderr)
+        with self.subTest('a linked worktree Git cannot read'):
+            self.write(broken / 'sub' / '.git', 'gitdir: /nonexistent/for-854/wt\n')
+            verdict = self.check('appearance', '--workspace', str(broken / 'sub'))
+            self.assertEqual(verdict['reason_kinds'], ['error'])
+            self.assertIn('has a .git file but Git could not read it', verdict['reasons'][0])
+        with self.subTest('no .git at all is a plain folder too'):
+            shutil.rmtree(self.repo / '.git')
+            self.assertEqual(self.tool('report').returncode, 0)
 
 
 class InstallHostGateTests(PreauthCase):
@@ -2644,6 +2767,31 @@ class BoardTests(PreauthCase):
         self.assertNotIn('must_ask', view['effective']['advisor'])
         self.assertIs(view['project_advisor'], True)
         self.assertEqual(self.read()['layers'].keys(), {'global'})
+
+    def test_a_controller_folder_outside_git_reads_and_writes_its_own_project_layer(self):
+        shutil.rmtree(self.repo / '.git')
+        (self.repo / '.git').mkdir()  # as lat-session activates a folder outside Git
+        view = self.read(self.repo)
+        self.assertEqual(view['layers']['project']['path'], str(self.project_file))
+        result, _ = self.write_layer({'actions': {'appearance': {'allow': True}}},
+                                     layer='project', workspace=self.repo)
+        self.assertEqual(result['status'], 'ok', result)
+        self.assertIs(tomllib.loads(self.project_file.read_text())['actions']['appearance']['allow'],
+                      True)
+        self.assertEqual(result['settings']['effective']['actions']['appearance']['allow']['layer'],
+                         'project')
+        with self.subTest('a broken repo is not read as a plain folder'):
+            broken = self.root / 'broken'
+            (broken / 'sub').mkdir(parents=True)
+            (broken / '.git').write_text('gitdir: /nonexistent/for-854\n')
+            view = self.read(broken / 'sub')
+            self.assertEqual(view['layers'].keys(), {'global'})
+            self.assertIn('Git could not read', ' '.join(view['problems']))
+            result, _ = self.write_layer({'actions': {'appearance': {'allow': True}}},
+                                         layer='project', sha='', workspace=broken / 'sub')
+            self.assertEqual(result['status'], 'invalid')
+            self.assertFalse((broken / 'sub' / '.lat').exists())
+
 
 
 class RemovedOptionTests(WriteCase):
