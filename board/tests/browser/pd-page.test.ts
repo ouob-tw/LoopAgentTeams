@@ -211,6 +211,8 @@ test.skipIf(!CHROME)('on a desktop the window floats over the middle column on e
 	expect(await tab.eval(`getComputedStyle(document.querySelector('.pd header')).cursor`)).toBe('grab');
 	await drag('.pd header h2', 200, 60);
 	expect(await tab.eval(RECT)).toEqual({ ...start, x: start.x + 200, y: start.y + 60 });
+	// The corner sits under the list, never over its scrollbar, which takes a press there first.
+	expect(await tab.eval(`document.querySelector('.pd .grip').getBoundingClientRect().top >= document.querySelector('.pd .cards').getBoundingClientRect().bottom`)).toBe(true);
 	await drag('.pd .grip', 80, -100);
 	const moved = { x: start.x + 200, y: start.y + 60, w: start.w + 80, h: start.h - 100 };
 	expect(await tab.eval(RECT)).toEqual(moved);

@@ -312,8 +312,13 @@ for (const size of SIZES) {
 			] as const)
 				await tab.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
 		};
+		// The list scrolls here; the corner sits under it, never over its scrollbar, which takes a press
+		// there before anything drawn on top of it.
+		expect(await tab.eval(`(() => { const list = document.querySelector('section.tp .cards'); return list.scrollHeight > list.clientHeight && document.querySelector('section.tp .grip').getBoundingClientRect().top >= list.getBoundingClientRect().bottom; })()`)).toBe(true);
 		const before = await rect();
-		await drag({ x: before.x + before.w - 4, y: before.y + before.h - 4 }, { x: 60, y: -100 });
+		// Pressed in its middle, where it is drawn; its outer pixels are cut by the window's round corner.
+		const grip = await tab.eval<{ x: number; y: number }>(`(() => { const r = document.querySelector('section.tp .grip').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+		await drag(grip, { x: 60, y: -100 });
 		const resized = await rect();
 		for (const [got, want] of [
 			[resized.x - before.x, 0],

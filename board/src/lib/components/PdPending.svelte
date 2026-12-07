@@ -508,11 +508,11 @@
 		margin: 0;
 		padding: 0;
 	}
-	/* The corner that resizes it, drawn as three short diagonal lines. */
+	/* The corner that resizes it, drawn as three short diagonal lines, in its own strip under the
+	   list, so a scrolling list's scrollbar never takes its press. */
 	.grip {
-		position: absolute;
-		right: 0;
-		bottom: 0;
+		flex: none;
+		align-self: flex-end;
 		width: 1.1rem;
 		height: 1.1rem;
 		cursor: nwse-resize;
