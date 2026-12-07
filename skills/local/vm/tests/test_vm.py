@@ -91,6 +91,8 @@ class VmCase(unittest.TestCase):
         self.make_avd('pixel', self.avd_dirs[0], 'hw.ramSize=2G')
         self.make_avd('tablet', self.avd_dirs[1], 'hw.ramSize=3072M')
         self.make_avd('bare', self.avd_dirs[1], '')
+        self.ssh_state = self.tmp / 'ssh.json'
+        self.ssh_state.write_text(json.dumps({'hosts': {}}))
 
     # ------------------------------------------------------------ fixtures
 
@@ -169,7 +171,9 @@ class VmCase(unittest.TestCase):
                    VM_PROC=str(self.proc),
                    VM_TRASH=shlex.join([sys.executable, str(TESTS / 'fake_trash.py'),
                                         str(self.trash)]),
-                   VM_KEEP_LIST=str(self.keep_list), VM_DISK_FREE_GB='500')
+                   VM_KEEP_LIST=str(self.keep_list), VM_DISK_FREE_GB='500',
+                   VM_SSH=shlex.join([sys.executable, str(TESTS / 'fake_ssh.py')]),
+                   FAKE_SSH_STATE=str(self.ssh_state), VM_CPU_COUNT='32')
         for var in ('ANDROID_ADB_SERVER_PORT', 'ADB_USB', 'ADB_MDNS', 'ADB_EMU', 'VM_ADB_LEASE',
                     'ADB_SERVER_SOCKET', 'ADB_LOCAL_TRANSPORT_MAX_PORT', 'ANDROID_SERIAL'):
             env.pop(var, None)
