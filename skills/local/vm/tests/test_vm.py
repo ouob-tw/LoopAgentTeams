@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import io
 import unittest
@@ -165,7 +166,7 @@ class VmCase(unittest.TestCase):
                    FAKE_HCOM_LIST=str(self.hcom_list), VM_NOW=when or at(),
                    VM_ANDROID_AVD_DIRS=':'.join(map(str, self.avd_dirs)),
                    VM_ANDROID_SDKS=str(self.sdk), VM_ANDROID_STOP_WAIT='0',
-                   VM_ANDROID_SETTLE='0',
+                   VM_ANDROID_SETTLE='0', VM_TUNNEL_STOP_WAIT='0',
                    VM_ANDROID_REGISTER_WAIT='0',
                    FAKE_ANDROID_STATE=str(self.android_state), FAKE_PROC=str(self.proc),
                    VM_PROC=str(self.proc),
@@ -173,7 +174,8 @@ class VmCase(unittest.TestCase):
                                         str(self.trash)]),
                    VM_KEEP_LIST=str(self.keep_list), VM_DISK_FREE_GB='500',
                    VM_SSH=shlex.join([sys.executable, str(TESTS / 'fake_ssh.py')]),
-                   FAKE_SSH_STATE=str(self.ssh_state), VM_CPU_COUNT='32')
+                   FAKE_SSH_STATE=str(self.ssh_state), FAKE_SSH_FS=str(self.tmp),
+                   VM_CPU_COUNT='32')
         for var in ('ANDROID_ADB_SERVER_PORT', 'ADB_USB', 'ADB_MDNS', 'ADB_EMU', 'VM_ADB_LEASE',
                     'ADB_SERVER_SOCKET', 'ADB_LOCAL_TRANSPORT_MAX_PORT', 'ANDROID_SERIAL'):
             env.pop(var, None)
@@ -2518,6 +2520,14 @@ class HostCase(VmCase):
             Path(host['docker_state']).write_text(json.dumps({'containers': {}}))
         Path(host['events']).touch()
 
+    def lab_vm_root(self):
+        """The lab's vm_root inside the test folder (its home is set there too), for actions
+        that run vm's scripts on lab."""
+        home = self.tmp / 'lab-home'
+        home.mkdir(exist_ok=True)
+        self.set_host('lab', home=str(home))
+        return str(home / 'vm')
+
     def set_lab_docker(self, containers):
         Path(self.tmp / 'docker-lab.json').write_text(json.dumps({'containers': containers}))
 
@@ -2745,35 +2755,31 @@ class HostMachineTests(HostCase):
 
     def add_lab(self, name, disk, cpuset='12-15'):
         create = self.tmp / f'create-{name}.sh'
-        create.write_text(windows_create('/home/kiwi/vm', name, 12, disk, cpuset))
+        create.write_text(windows_create(self.lab_vm_root(), name, 12, disk, cpuset))
         return self.vm('add', name, '--host', 'lab', '--container', f'c-{name}',
                        '--memory-gb', '12', '--disk-gb', f'{disk:g}', '--port', 'web=8100',
                        '--ssh-host', f'vm-{name}', '--purpose', '安裝', '--create-file',
                        str(create))
 
     def test_add_on_a_host_fits_its_disk_limit_and_free_disk_and_kinds(self):
-        self.lab_setup()  # lwin 100G + lmid 40G registered on lab, limit 200G
+        lab = {**LAB, 'vm_root': self.lab_vm_root()}
+        self.lab_setup(lab=lab)  # lwin 100G + lmid 40G registered on lab, limit 200G
         result = self.add_lab('lnew', 60)  # 140 + 60 = 200: exactly the limit
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.machines()['lnew']['host'], 'lab')
         script = (self.root / 'lnew/create.sh').read_text()
-        self.assertIn('ROOT=/home/kiwi/vm', script)
-        self.assertIn('這版 vm 還不能在主機 lab 上建立容器', result.stdout)
+        self.assertIn(f'ROOT={self.lab_vm_root()}', script)
+        self.assertIn('已在主機 lab 建立容器 c-lnew', result.stdout)
+        self.assertIn('c-lnew', self.lab_docker())
         self.assertNotIn('c-lnew', self.keep_list.read_text())  # this host's keep list only
-        start = self.refused('start', 'lnew')  # the adder borrows it; no container on lab yet
-        self.ok('return', 'lnew')
-        for out in (start, self.ok('borrow', 'lnew', '安裝', who='bebe')):
-            self.assertIn('還不能在那台建立容器', out)
-            self.assertNotIn('照 ~/vm/lnew/create.sh', out)
-        self.ok('return', 'lnew', who='bebe')
         result = self.add_lab('lmore', 60)  # 200 + 60 > 200
         self.assertEqual(result.returncode, 1)
         self.assertIn('200G＋lmore 的 60G＝260G', result.stderr)
-        self.write_hosts({'lab': {**LAB, 'limits': {**LAB['limits'], 'disk_gb': 400}}})
+        self.write_hosts({'lab': {**lab, 'limits': {**LAB['limits'], 'disk_gb': 400}}})
         self.set_host('lab', disk_free_gb=109)
         result = self.add_lab('lmore', 60)  # needs 60 + 50 free on lab
         self.assertIn('主機 lab 的硬碟不夠登記 lmore：剩 109.0G', result.stderr)
-        self.write_hosts({'lab': {**LAB, 'kinds': ['android']}})
+        self.write_hosts({'lab': {**lab, 'kinds': ['android']}})
         self.set_host('lab', disk_free_gb=279)
         self.assertIn('只放 android', self.add_lab('lmore', 60).stderr)
         self.assertNotIn('lmore', self.machines())
@@ -3495,6 +3501,321 @@ class RemoteScriptTests(unittest.TestCase):
                 and time.monotonic() < deadline:
             time.sleep(0.1)
         self.assertIn('started', log.read_text())
+
+
+class LabWindowsTests(HostCase):
+    """A Windows machine on lab (#845): vm builds its container there from the create section;
+    the password file goes over only for docker create and never stays."""
+
+    def setUp(self):
+        super().setUp()
+        self.lab_setup(lab={**LAB, 'vm_root': self.lab_vm_root()})  # lwin 100G + lmid 40G
+        (self.root / 'ssh').mkdir()
+        (self.root / 'ssh/windows.env').write_text('USERNAME=me\nPASSWORD=hunter2-secret\n')
+        self.secrets_dir = Path(self.lab_vm_root()) / '.tmp'
+
+    def add_win(self, name='lwin2'):
+        create = self.tmp / f'create-{name}.sh'
+        create.write_text(windows_create(self.lab_vm_root(), name, 12, 60, '8-11',
+                                         extra_env=f'--env-file {self.lab_vm_root()}/ssh/windows.env '))
+        return self.vm('add', name, '--host', 'lab', '--container', f'c-{name}',
+                       '--memory-gb', '12', '--disk-gb', '60', '--port', 'web=8100',
+                       '--ssh-host', f'vm-{name}', '--purpose', '安裝', '--create-file', str(create))
+
+    def leftovers(self):
+        return sorted(p.name for p in self.secrets_dir.iterdir()) if self.secrets_dir.exists() else []
+
+    def update_lab_docker(self, **extra):
+        path = self.tmp / 'docker-lab.json'
+        state = json.loads(path.read_text())
+        state.update(extra)
+        path.write_text(json.dumps(state))
+
+    def test_add_builds_the_container_on_lab_bound_to_its_loopback_and_leaves_no_password(self):
+        result = self.add_win()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('已在主機 lab 建立容器 c-lwin2（只建立，沒有開機', result.stdout)
+        container = self.lab_docker()['c-lwin2']
+        self.assertFalse(container['running'])
+        self.assertEqual(container['env_files'], ['USERNAME=me\nPASSWORD=hunter2-secret\n'])
+        args = container['args']
+        self.assertEqual([args[i + 1] for i, w in enumerate(args) if w == '-p'],
+                         ['127.0.0.1:8100:8006'])  # nothing reachable from outside lab
+        self.assertIn(f'{self.lab_vm_root()}/lwin2/storage:/storage', args)
+        self.assertTrue((Path(self.lab_vm_root()) / 'lwin2/storage').is_dir())
+        copy = args[args.index('--env-file') + 1]
+        self.assertTrue(copy.startswith(f'{self.secrets_dir}/env-lwin2-'), copy)
+        self.assertEqual(self.leftovers(), [])  # shredded right after docker create
+        self.assertEqual(stat_mode(self.secrets_dir), 0o700)
+        self.assertEqual([c[1] for c in self.lab_calls()], ['image', 'pull', 'create'])
+        for text in (json.dumps(self.calls()), (self.root / 'vm.log').read_text(), result.stdout):
+            self.assertNotIn('hunter2', text)  # sent on ssh's standard input only
+        self.assertIn('不用加保留清單', result.stdout)  # lab has no docker-clean here
+        self.assertIn('create', [e['action'] for e in self.log()])
+        self.ok('start', 'lwin2')
+        self.assertTrue(self.lab_docker()['c-lwin2']['running'])
+
+    def test_the_container_goes_on_labs_own_keep_list_when_it_has_one(self):
+        keep = self.tmp / 'lab-home/.config/docker-clean/containers.yaml'
+        keep.parent.mkdir(parents=True)
+        keep.write_text(KEEP_LIST)
+        keep.chmod(0o640)
+        result = self.add_win()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(keep.read_text(), KEEP_LIST.replace('    - busi-vm-mac\n',
+                                                             '    - busi-vm-mac\n    - c-lwin2\n'))
+        self.assertEqual(stat_mode(keep), 0o640)
+        self.assertNotIn('c-lwin2', self.keep_list.read_text())
+
+    def test_a_failed_docker_create_still_removes_the_password_and_vm_create_retries(self):
+        self.update_lab_docker(fail_create=True)
+        result = self.add_win()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('已登記 lwin2', result.stderr)
+        self.assertIn('docker create 失敗', result.stderr)
+        self.assertIn('vm create lwin2', result.stderr)
+        self.assertEqual(self.leftovers(), [])
+        self.assertIn('lwin2', self.machines())
+        self.assertEqual(self.leases()['lwin2']['borrower'], 'aaaa')
+        self.update_lab_docker(fail_create=False)
+        self.assertIn('lwin2 由 aaaa', self.refused('create', 'lwin2', who='bebe'))
+        self.assertIn('已在主機 lab 建立容器 c-lwin2', self.ok('create', 'lwin2'))
+        self.assertEqual(self.leftovers(), [])
+        self.assertIn('已經有容器 c-lwin2', self.refused('create', 'lwin2'))
+        self.ok('borrow', 'win', '測試', who='bebe')
+        self.assertIn('在這台主機上', self.refused('create', 'win', who='bebe'))
+
+    def test_a_drop_after_the_copy_leaves_it_until_the_first_contact_after_reconnecting(self):
+        self.set_host('lab', drop_after='vm-put-secret')
+        result = self.add_win()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('途中失敗', result.stderr)
+        self.assertIn('vm status lwin2', result.stderr)
+        self.assertEqual(len(self.leftovers()), 1)  # stays while lab is away
+        self.assertNotIn('c-lwin2', self.lab_docker())
+        self.assertIn('tmp-left', [e['action'] for e in self.log()])
+        self.assertIn('lwin2：主機連不上', self.ok('list'))
+        self.assertEqual(len(self.leftovers()), 1)
+        self.set_host('lab', down=False)
+        before = len(self.calls('ssh'))
+        self.assertIn('容器未建立', self.ok('status', 'lwin2'))
+        self.assertIn('vm-sweep', self.calls('ssh')[before][2])  # the very first call to lab
+        self.assertEqual(self.leftovers(), [])
+        self.assertIn('tmp-sweep', [e['action'] for e in self.log()])
+        self.ok('create', 'lwin2')
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_drop_while_docker_create_runs_is_swept_by_the_next_watcher_round(self):
+        self.set_host('lab', drop_after='docker create')
+        result = self.add_win()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('容器可能建好了也可能沒有', result.stderr)
+        self.assertIn('c-lwin2', self.lab_docker())  # it went through before the link dropped
+        self.assertEqual(len(self.leftovers()), 1)
+        self.set_host('lab', down=False)
+        self.watch(at(minutes=1))
+        self.assertEqual(self.leftovers(), [])
+        self.assertIn('已經有容器 c-lwin2', self.refused('create', 'lwin2'))
+
+    def test_a_sweep_waits_while_another_vm_action_holds_the_lock(self):
+        self.secrets_dir.mkdir(parents=True)
+        (self.secrets_dir / 'env-lx-0').write_text('PASSWORD=in-use\n')
+        holder = open(self.root / '.lock', 'a')
+        self.addCleanup(holder.close)
+        fcntl.flock(holder, fcntl.LOCK_EX)  # e.g. a vm create between copying and docker create
+        seen = {}
+
+        def release():
+            time.sleep(0.5)
+            seen['while_held'] = self.leftovers()
+            seen['calls'] = [c[2] for c in self.calls('ssh')]
+            fcntl.flock(holder, fcntl.LOCK_UN)
+
+        thread = threading.Thread(target=release)
+        thread.start()
+        machine = self.in_process()
+        self.assertIn('lwin：', machine.list())  # waits for the lock before contacting lab
+        thread.join()
+        self.assertEqual(seen['while_held'], ['env-lx-0'])  # untouched while the holder works
+        self.assertEqual(seen['calls'], [])  # and nothing reached lab before the sweep
+        self.assertIn('vm-sweep', self.calls('ssh')[0][2])
+        self.assertEqual(self.leftovers(), [])
+
+    def test_a_leftover_that_cannot_be_removed_stops_every_action_on_lab(self):
+        self.ok('borrow', 'lwin', '測試')
+        self.secrets_dir.mkdir(parents=True, exist_ok=True)
+        (self.secrets_dir / 'env-lx-0').write_text('PASSWORD=left\n')
+        self.secrets_dir.chmod(0o500)  # shred and rm both fail
+        self.addCleanup(self.secrets_dir.chmod, 0o700)
+        err = self.refused('return', 'lwin')
+        self.assertIn('密碼暫存檔刪不掉', err)
+        self.assertIn('env-lx-0', err)
+        self.assertTrue(self.lab_docker()['lab-vm-win']['running'])  # nothing else was done
+        self.assertIn('lwin', self.leases())
+        self.assertIn('lwin：主機連不上（主機 lab 上斷線留下的密碼暫存檔刪不掉', self.ok('list'))
+        self.assertIn('tmp-sweep-failed', [e['action'] for e in self.log()])
+        self.secrets_dir.chmod(0o700)
+        self.ok('return', 'lwin')
+        self.assertEqual(self.leftovers(), [])
+        self.secrets_dir.chmod(0o000)  # a folder vm cannot even read
+        self.assertIn('unreadable=', self.refused('borrow', 'lwin', '測試'))
+        self.assertNotIn('lwin', self.leases())
+
+    def test_vm_tunnel_sweeps_before_its_own_ssh(self):
+        self.ok('borrow', 'lwin', '測試')
+        self.secrets_dir.mkdir(parents=True, exist_ok=True)
+        (self.secrets_dir / 'env-lx-0').write_text('PASSWORD=left\n')  # a drop after borrowing
+        before = len(self.calls())
+        self.ok('tunnel', 'lwin')
+        kinds = [c[0] if c[0] != 'ssh' else ('sweep' if 'vm-sweep' in c[2] else 'ssh')
+                 for c in self.calls()[before:] if c[0] in ('ssh', 'ssh-tunnel')]
+        self.assertEqual(kinds[:2], ['sweep', 'ssh-tunnel'])
+        self.assertEqual(self.leftovers(), [])
+
+
+class TunnelTests(HostCase):
+    """vm tunnel (#845): the borrower's SSH forward to a machine on lab, bound to 127.0.0.1 on
+    both ends, closed when the lease ends."""
+
+    def setUp(self):
+        super().setUp()
+        self.lab_setup()
+        machines = self.machines()
+        machines['lwin']['ports'] = {'web': 15530, 'rdp': 15531}
+        self.write_machines(machines)
+
+    def tunnels(self):
+        return {pid: argv for pid, argv in self.android()['procs'].items() if argv[:1] == ['ssh']}
+
+    def test_borrow_says_how_to_connect_and_vm_tunnel_forwards_each_port_on_loopback(self):
+        out = self.ok('borrow', 'lwin', '測試')
+        self.assertIn('vm tunnel lwin', out)
+        self.assertIn('ssh -N -L 127.0.0.1:15530:127.0.0.1:15530 -L 127.0.0.1:15531:127.0.0.1:15531 lab',
+                      out)
+        out = self.ok('tunnel', 'lwin')
+        self.assertIn('web：127.0.0.1:15530 → lab 的 127.0.0.1:15530', out)
+        self.assertIn('rdp：127.0.0.1:15531 → lab 的 127.0.0.1:15531', out)
+        [call] = self.calls('ssh-tunnel')
+        self.assertEqual(call[1:3], ['lab', ['127.0.0.1:15530:127.0.0.1:15530',
+                                            '127.0.0.1:15531:127.0.0.1:15531']])
+        for needed in ('-f', '-N', 'ExitOnForwardFailure=yes', 'ControlMaster=no',
+                       'ControlPath=none', 'GatewayPorts=no', 'BatchMode=yes'):
+            self.assertIn(needed, call[3])
+        [record] = self.leases()['lwin']['tunnels']
+        self.assertEqual(record['ports'], {'web': [15530, 15530], 'rdp': [15531, 15531]})
+        self.assertEqual(list(self.tunnels()), [str(record['pid'])])
+        self.assertIn('轉接（vm 開的，vm tunnel lwin --close 關閉）', self.ok('status', 'lwin'))
+        self.assertIn('已經開著', self.ok('tunnel', 'lwin'))
+        self.assertEqual(len(self.calls('ssh-tunnel')), 1)
+        self.ok('return', 'lwin')
+        self.assertEqual(self.tunnels(), {})
+        self.assertIn(['kill', '-TERM', str(record['pid'])], self.calls('kill'))
+        self.assertIn('tunnel-close', [e['action'] for e in self.log()])
+
+    def test_a_busy_local_port_gets_another_and_close_ends_the_tunnel(self):
+        self.update_android(listeners=[{'port': 15530, 'pid': None}])
+        self.ok('borrow', 'lwin', '測試')
+        out = self.ok('tunnel', 'lwin')
+        self.assertIn(f'web：127.0.0.1:{vm.TUNNEL_PORTS[0]} → lab 的 127.0.0.1:15530', out)
+        self.assertIn('rdp：127.0.0.1:15531 → lab 的 127.0.0.1:15531', out)
+        self.assertIn('已關閉 lwin 的轉接', self.ok('tunnel', 'lwin', '--close'))
+        self.assertEqual(self.tunnels(), {})
+        self.assertNotIn('tunnels', self.leases()['lwin'])
+        self.assertIn('沒有 vm 開的轉接', self.ok('tunnel', 'lwin', '--close'))
+
+    def test_a_tunnel_that_ended_on_its_own_is_shown_and_opened_again(self):
+        self.ok('borrow', 'lwin', '測試')
+        self.ok('tunnel', 'lwin')
+        state = self.android()
+        state['procs'] = {k: v for k, v in state['procs'].items() if v[:1] != ['ssh']}
+        self.write_android(state)  # the link dropped and ssh gave up
+        self.assertIn('轉接：已中斷', self.ok('status', 'lwin'))
+        self.assertIn('已開 lwin 的轉接', self.ok('tunnel', 'lwin'))
+        self.assertEqual(len(self.tunnels()), 1)
+        self.assertEqual(len(self.calls('ssh-tunnel')), 2)
+
+    def test_a_port_registered_to_a_machine_here_is_left_for_it(self):
+        machines = self.machines()
+        machines['lwin']['ports'] = {'web': 8006}  # win here is registered on 8006 (now off)
+        self.write_machines(machines)
+        self.ok('borrow', 'lwin', '測試')
+        self.assertIn(f'web：127.0.0.1:{vm.TUNNEL_PORTS[0]} → lab 的 127.0.0.1:8006',
+                      self.ok('tunnel', 'lwin'))
+
+    def test_no_tunnel_while_a_failed_stop_is_pending(self):
+        self.ok('borrow', 'lwin', '測試')
+        self.ok('tunnel', 'lwin')
+        path = self.tmp / 'docker-lab.json'
+        path.write_text(json.dumps({**json.loads(path.read_text()), 'fail_stop': ['lab-vm-win']}))
+        self.refused('return', 'lwin')  # the stop fails; the lease stays until it works
+        self.assertEqual(self.tunnels(), {})
+        self.assertIn('正在等關機', self.refused('tunnel', 'lwin'))
+        self.assertEqual(self.tunnels(), {})
+
+    def test_an_ssh_whose_forward_cannot_be_confirmed_is_ended(self):
+        self.ok('borrow', 'lwin', '測試')
+        self.update_android(hide_tunnels=True)
+        machine = self.in_process()
+        with mock.patch.object(vm, 'TUNNEL_LISTEN_WAIT_SECONDS', 0):
+            with self.assertRaises(vm.Refused) as caught:
+                machine.tunnel('lwin', False)
+        self.assertIn('沒有開成', str(caught.exception))
+        self.assertEqual(self.tunnels(), {})
+        self.assertNotIn('tunnels', self.leases()['lwin'])
+
+    def test_only_the_borrower_of_a_machine_on_another_host_opens_one(self):
+        self.assertIn('沒有人借用', self.refused('tunnel', 'lwin'))
+        self.ok('borrow', 'lwin', '測試')
+        self.assertIn('lwin 由 aaaa', self.refused('tunnel', 'lwin', who='bebe'))
+        self.ok('borrow', 'win', '測試', who='bebe')
+        self.assertIn('不用轉接', self.refused('tunnel', 'win', who='bebe'))
+        self.assertIn('vm adb', self.refused('tunnel', 'android'))
+        self.set_host('lab', down=True)
+        self.assertIn('主機 lab 連不上', self.refused('tunnel', 'lwin'))
+        self.assertNotIn('tunnels', self.leases()['lwin'])
+        self.assertEqual(self.tunnels(), {})
+
+    def test_expiry_and_reclaim_close_the_tunnel(self):
+        self.ok('borrow', 'lwin', '測試')
+        self.ok('tunnel', 'lwin')
+        self.watch(at(hours=3, minutes=1))
+        self.assertNotIn('lwin', self.leases())
+        self.assertEqual(self.tunnels(), {})
+        self.ok('borrow', 'lwin', '再借', who='bebe', when=at(hours=3, minutes=2))
+        self.ok('tunnel', 'lwin', who='bebe', when=at(hours=3, minutes=2))
+        self.ok('reclaim', 'lwin', '--to-human', who=None, when=at(hours=3, minutes=3))
+        self.assertEqual(self.tunnels(), {})
+        self.assertNotIn('tunnels', self.leases()['lwin'])
+
+    def test_an_expired_lease_on_an_unreachable_host_loses_its_tunnel(self):
+        self.ok('borrow', 'lwin', '測試')
+        self.ok('tunnel', 'lwin')
+        self.set_host('lab', down=True)
+        self.watch(at(hours=3, minutes=1))
+        self.assertIn('lwin', self.leases())  # kept until lab is back
+        self.assertEqual(self.tunnels(), {})
+
+    def test_two_borrows_in_a_row_never_share_a_tunnel(self):
+        self.ok('borrow', 'lwin', '測試')
+        self.ok('tunnel', 'lwin')
+        [first] = self.tunnels()
+        self.ok('return', 'lwin')
+        self.ok('borrow', 'lwin', '測試', who='bebe')
+        self.ok('tunnel', 'lwin', who='bebe')
+        [second] = self.tunnels()
+        self.assertNotEqual(first, second)
+        self.update_android(ignore_term=['ssh'], ignore_kill=['ssh'])  # it will not end
+        self.assertIn('轉接沒能關掉', self.ok('return', 'lwin', who='bebe'))
+        self.assertEqual(list(self.tunnels()), [second])
+        state = json.loads((self.root / 'watch-state.json').read_text())
+        self.assertEqual([r['machine'] for r in state['stray_tunnels']], ['lwin'])
+        self.assertIn('還關不掉', self.refused('borrow', 'lwin', '測試'))
+        self.assertNotIn('lwin', self.leases())
+        self.update_android(ignore_term=[], ignore_kill=[])
+        self.watch(at(minutes=1))
+        self.assertEqual(self.tunnels(), {})
+        self.assertEqual(json.loads((self.root / 'watch-state.json').read_text())['stray_tunnels'], [])
+        self.ok('borrow', 'lwin', '測試', when=at(minutes=2))
 
 
 class HostProbeScriptTests(unittest.TestCase):

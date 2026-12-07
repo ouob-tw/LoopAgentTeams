@@ -49,6 +49,7 @@ Replaceable for tests (environment variables):
               and `ssh -G <alias>` to resolve an alias for the host index
   VM_CPU_COUNT number of cores of this host (default os.cpu_count()), for its default limits
   VM_ANDROID_START_WAIT seconds to wait for a new emulator process to appear (default 30)
+  VM_TUNNEL_STOP_WAIT seconds to wait for a vm tunnel's ssh to end after each signal (default 3)
 
 Emulators on another host run the same programs there (ps, ss, kill, taskset, the SDK's adb,
 emulator and avdmanager, sh/bash for small scripts) through Host.run; the VM_* stand-ins
@@ -196,6 +197,16 @@ REMOTE_ADB_TMP = 'android/tmp'  # vm adb files on another host: <vm_root>/androi
 # emulator on another host could not see those files, so they are refused there
 REMOTE_REFUSED_FILE_COMMANDS = ('install-multiple', 'install-multi-package', 'sideload',
                                 'restore', 'backup')
+
+# vm tunnel: one `ssh -f -N -L ...` process per lease forwards a machine's ports on another host
+# to this controller, bound to 127.0.0.1 on both ends. A local port is the machine's own port
+# number when free here, else the first free one of TUNNEL_PORTS.
+TUNNEL_PORTS = range(17000, 17200)
+TUNNEL_DIR = 'tunnels'  # ssh's messages, one file per machine
+TUNNEL_START_SECONDS = 40
+TUNNEL_LISTEN_WAIT_SECONDS = 5
+TUNNEL_STOP_WAIT_SECONDS = 3
+TUNNEL_ALIVE_SECONDS = 15  # ServerAliveInterval: a lost link ends the tunnel within ~45 s
 
 STATUS_OFF = '關機'
 STATUS_BOOTING = '開機中'
@@ -876,14 +887,19 @@ def check_create(name, machine, create):
             raise ConfigError(f'{where}.log_opts.{key} 要是文字。')
 
 
-def create_args(name, machine, root_word='$ROOT'):
+def create_args(name, machine, root_word='$ROOT', env_paths=None):
     """The docker create arguments for a machine's create section; host paths start with
-    `root_word` (the data root)."""
+    `root_word` (the data root). `env_paths` replaces the env files' paths (the temporary
+    copies on another host), one for one."""
     create = machine['create']
     memory = memory_text(machine['memory_gb'])
     args = ['--name', machine['container']]
-    for path in create.get('env_files', []):
-        args += ['--env-file', f'{root_word}/{path}']
+    files = create.get('env_files', [])
+    paths = env_paths if env_paths is not None else [f'{root_word}/{path}' for path in files]
+    if len(paths) != len(files):
+        raise ValueError('env_paths must match the env files one for one')
+    for path in paths:
+        args += ['--env-file', path]
     for key, value in create.get('env', {}).items():
         args += ['-e', f'{key}={value}']
     for device in create.get('devices', []):
@@ -1025,18 +1041,28 @@ def keep_list_names(path):
 
 
 def keep_list_add(path, container):
-    """Adds `container` to keep.container_names by inserting one line, so comments, order and
-    every other entry stay exactly as they are. Returns True when added, False when already
-    there; raises ConfigError when the file cannot be changed safely."""
+    """Adds `container` to the keep list file `path`. Returns True when added, False when
+    already there; raises ConfigError when the file cannot be changed safely."""
     text = path.read_text() if path.exists() else None
     if text is None:
         raise ConfigError(f'找不到 docker-clean 保留清單 {path}')
+    after_text = keep_list_text(text, container, path)
+    if after_text is None:
+        return False
+    write_text(path, after_text, path.stat().st_mode & 0o7777)
+    return True
+
+
+def keep_list_text(text, container, path):
+    """The keep list text with `container` added to keep.container_names by inserting one line,
+    so comments, order and every other entry stay exactly as they are; None when it is already
+    there. Raises ConfigError when the text cannot be changed safely (`path` names it)."""
     try:
         before = safe_yaml().load(text)
     except YAMLError as exc:
         raise ConfigError(f'讀不懂 docker-clean 保留清單 {path}：{exc}') from None
     if container in kept_names(before):
-        return False
+        return None
     if before is not None and not isinstance(before, dict):
         raise ConfigError(f'保留清單 {path} 的最上層不是對應表')
     lines = text.splitlines(keepends=True)
@@ -1089,8 +1115,7 @@ def keep_list_add(path, container):
     expected['keep'] = keep
     if after != expected:
         raise ConfigError(f'保留清單 {path} 的寫法 vm 看不懂，沒有改動')
-    write_text(path, after_text, path.stat().st_mode & 0o7777)
-    return True
+    return after_text
 
 
 # ---------------------------------------------------------------- machines.json -> machines.yaml
@@ -1225,6 +1250,7 @@ class Store:
         self.rules = DEFAULT_RULES  # the rules section of the last machines.yaml read
         self.hosts_broken = None  # why host.yaml could not be read, when it could not
         self.avd_list = {}  # the avds section of the last machines.yaml read
+        self.held = 0  # how many locked() blocks of this process are open
 
     def last_good(self, reason):
         """A machines.yaml that cannot be read: lending, returning and the watcher go on with
@@ -1432,12 +1458,14 @@ class Store:
             handle.write(json.dumps(entry, ensure_ascii=False) + '\n')
 
     def locked(self, wait=LOCK_WAIT_SECONDS):
-        return Lock(self.root / LOCK_FILE, wait)
+        return Lock(self.root / LOCK_FILE, wait, self)
 
 
 class Lock:
-    def __init__(self, path, wait):
-        self.path, self.wait = path, wait
+    """The store's lock; `owner` (the Store) counts the locks this process holds."""
+
+    def __init__(self, path, wait, owner):
+        self.path, self.wait, self.owner = path, wait, owner
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -1447,6 +1475,7 @@ class Lock:
         while True:
             try:
                 fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.owner.held += 1
                 return self
             except BlockingIOError:
                 if time.monotonic() >= deadline:
@@ -1458,6 +1487,7 @@ class Lock:
                 time.sleep(0.2)
 
     def __exit__(self, *exc):
+        self.owner.held -= 1
         fcntl.flock(self.handle, fcntl.LOCK_UN)
         self.handle.close()
 
@@ -1574,6 +1604,61 @@ if [ -n "$java" ] && [ ! -x "$java/bin/java" ]; then echo "java_missing=$java/bi
 '''
 PROBE_NAME = 'vm-host-probe'
 
+# Shell scripts vm runs on another host, each as `sh -c <script> <name> <arguments...>`. Every
+# one starts by expanding a leading ~ of the vm_root it is given (the remote shell does not, since
+# every word is quoted).
+EXPAND_ROOT = 'case $root in "~") root=$HOME ;; "~/"*) root=$HOME/${root#"~/"} ;; esac\n'
+# Windows password files: copied from this controller to <vm_root>/.tmp/ on the machine's host
+# only for `docker create --env-file`, then shredded. Any left behind by a lost connection are
+# shredded by the first contact with that host afterwards (SWEEP_SCRIPT).
+REMOTE_TMP = '.tmp'
+SECRET_PREFIX = 'env-'
+# Prints removed=<name> for each leftover password file it shredded and left=<name> for each
+# it could not remove; exits 1 when one is left or the folder cannot be read.
+SWEEP_SCRIPT = ('root=$1\n' + EXPAND_ROOT +
+                'd="$root/' + REMOTE_TMP + '" status=0\n'
+                'if [ -e "$d" ] && { [ ! -r "$d" ] || [ ! -x "$d" ]; }; then\n'
+                '  echo "unreadable=$d"; exit 1\n'
+                'fi\n'
+                'for f in "$d/' + SECRET_PREFIX + '"*; do\n'
+                '  [ -f "$f" ] || [ -L "$f" ] || continue\n'
+                '  shred -u -- "$f" 2>/dev/null || rm -f -- "$f"\n'
+                '  if [ -e "$f" ] || [ -L "$f" ]; then echo "left=${f##*/}"; status=1\n'
+                '  else echo "removed=${f##*/}"; fi\n'
+                'done\n'
+                'exit $status\n')
+SWEEP_NAME = 'vm-sweep'
+# Arguments: vm_root, then the folders (relative to it) the container mounts. Makes those
+# folders as this account (docker would make them owned by root) and prints the full vm_root.
+PREPARE_SCRIPT = ('root=$1\n' + EXPAND_ROOT + 'shift\n'
+                  'for d; do mkdir -p -- "$root/$d" || exit 1; done\n'
+                  "printf '%s\\n' \"$root\"\n")
+PREPARE_NAME = 'vm-prepare'
+# Arguments: full vm_root, file name. Writes standard input to <vm_root>/.tmp/<name>, readable
+# by this account only.
+PUT_SECRET_SCRIPT = ('root=$1 name=$2\n'
+                     'umask 077\n'
+                     'mkdir -p -- "$root/' + REMOTE_TMP + '" && chmod 700 -- "$root/' + REMOTE_TMP +
+                     '" || exit 1\n'
+                     'cat > "$root/' + REMOTE_TMP + '/$name"\n')
+PUT_SECRET_NAME = 'vm-put-secret'
+# Arguments: files. Shreds each (rm when shred is missing); fails when one is still there.
+SHRED_SCRIPT = ('for f; do shred -u -- "$f" 2>/dev/null || rm -f -- "$f"; done\n'
+                'for f; do if [ -e "$f" ] || [ -L "$f" ]; then echo "left=$f"; exit 1; fi; done\n')
+SHRED_NAME = 'vm-shred'
+# docker-clean's keep list on another host. Read: prints the file, or exits 3 when there is none.
+# Write: replaces it with standard input, keeping its mode.
+REMOTE_KEEP_LIST = '~/.config/docker-clean/containers.yaml'
+KEEP_READ_SCRIPT = ('root=$1\n' + EXPAND_ROOT + '[ -f "$root" ] || exit 3\ncat -- "$root"\n')
+KEEP_READ_NAME = 'vm-keep-read'
+KEEP_WRITE_SCRIPT = ('root=$1\n' + EXPAND_ROOT +
+                     'tmp="$root.vm-tmp.$$"\n'
+                     'cat > "$tmp" && chmod --reference="$root" -- "$tmp" && mv -f -- "$tmp" "$root" '
+                     '|| { rm -f -- "$tmp"; exit 1; }\n')
+KEEP_WRITE_NAME = 'vm-keep-write'
+IMAGE_PULL_TIMEOUT_SECONDS = 1800
+CREATE_TIMEOUT_SECONDS = 300
+
 
 def meminfo_gb(text):
     """(MemTotal, MemAvailable) in G of a /proc/meminfo text."""
@@ -1594,7 +1679,7 @@ class Host:
     connection per host, every word quoted for the remote shell. When SSH cannot reach the
     host, `run` raises HostDown and every later call in this run fails at once."""
 
-    def __init__(self, name, entry, root):
+    def __init__(self, name, entry, root, sweeper=None):
         self.name = name
         self.entry = entry or {}
         self.local = name == LOCAL
@@ -1602,6 +1687,10 @@ class Host:
         self.vm_root = self.entry.get('vm_root') or (str(root) if self.local else DEFAULT_VM_ROOT)
         self.down = None  # why SSH could not reach it in this run
         self._home = None  # its home folder, once asked (path)
+        # Called with this host before vm's first contact with it in this run, to shred
+        # leftover password files there (see Vm.sweep).
+        self.sweeper = sweeper
+        self.swept = False
 
     def ssh_argv(self, remote):
         """The local argv that runs the shell text `remote` on this host."""
@@ -1631,6 +1720,7 @@ class Host:
         that stream its input or output themselves."""
         if self.down:
             raise HostDown(self.name, self.down)
+        self.ensure_swept()
         return self.ssh_argv(self.remote_text(program, args, env, unset))
 
     def unreachable(self, result):
@@ -1642,21 +1732,24 @@ class Host:
             self.down = lines[-1] if lines else f'ssh 結束碼 {SSH_UNREACHABLE}'
             raise HostDown(self.name, self.down)
 
-    def run(self, var, program, args, timeout=60, env=None, unset=()):
+    def run(self, var, program, args, timeout=60, env=None, unset=(), input=None):
         """`program args` on this host. Here: the program `var` names (or the real one), with
         `env` as its whole environment. Elsewhere: the program of that name there, with `env`
-        holding only the variables to set and `unset` the ones to remove; its standard input is
-        empty. HostDown when SSH cannot reach the host; HostError when the call hangs past
-        `timeout` or ssh cannot be run, since then nothing is known about that host."""
+        holding only the variables to set and `unset` the ones to remove, after the sweeper had
+        its turn on the first call; `input` is its standard input (empty when None). HostDown when
+        SSH cannot reach the host; HostError when the call hangs past `timeout` or ssh cannot be
+        run, since then nothing is known about that host."""
         if self.local:
             return subprocess.run(command(var, program) + list(args), capture_output=True,
-                                  text=True, timeout=timeout, env=env)
+                                  text=True, timeout=timeout, env=env, input=input)
         if self.down:
             raise HostDown(self.name, self.down)
+        self.ensure_swept()
+        # Without input ssh gets nothing on standard input, never this command's own.
+        feed = {'input': input} if input is not None else {'stdin': subprocess.DEVNULL}
         try:
             result = subprocess.run(self.ssh_argv(self.remote_text(program, args, env, unset)),
-                                    capture_output=True, text=True, timeout=timeout,
-                                    stdin=subprocess.DEVNULL)
+                                    capture_output=True, text=True, timeout=timeout, **feed)
         except subprocess.TimeoutExpired:
             raise HostError(f'主機 {self.name} 上的 {program} {timeout:g} 秒沒有回應，狀態不明') from None
         except OSError as exc:
@@ -1685,6 +1778,26 @@ class Host:
                 raise HostError(f'讀不到主機 {self.name} 的家目錄（{home!r}）')
             self._home = home
         return self._home + value[1:]
+
+    def ensure_swept(self):
+        """Let the sweeper clean this host before vm's first contact with it in this run (a
+        remote call, or an ssh vm starts itself, such as a tunnel). HostDown when SSH cannot
+        reach the host."""
+        if self.local or not self.sweeper or self.swept:
+            return
+        if self.down:
+            raise HostDown(self.name, self.down)
+        self.swept = True  # the sweeper's own call must not sweep again
+        try:
+            self.sweeper(self)
+        except BaseException:
+            self.swept = False
+            raise
+
+    def script(self, script, name, args, timeout=60, input=None):
+        """Run one of vm's shell scripts on this host: `sh -c <script> <name> <args...>`."""
+        return self.run(None, 'sh', ['-c', script, name, *map(str, args)], timeout=timeout,
+                        input=input)
 
     def memory(self):
         """(total G, available G) of this host's memory."""
@@ -1781,6 +1894,19 @@ class Docker:
             return 'docker start 回報成功，但容器沒有在執行'
         return None
 
+    def ensure_image(self, image):
+        """None once `image` is on the host (pulled when missing), else the reason."""
+        found = self._run(['image', 'inspect', '-f', '{{.Id}}', image])
+        if found.returncode == 0:
+            return None
+        result = self._run(['pull', image], timeout=IMAGE_PULL_TIMEOUT_SECONDS)
+        return failure(result) if result.returncode else None
+
+    def create(self, args):
+        """`docker create <args>`; None on success, else the reason."""
+        result = self._run(['create', *args], timeout=CREATE_TIMEOUT_SECONDS)
+        return failure(result) if result.returncode else None
+
     def stop(self, container):
         """Graceful stop with a 2-minute grace; None on success, else the reason."""
         result = self._run(['stop', '-t', str(STOP_GRACE_SECONDS), container],
@@ -1790,6 +1916,11 @@ class Docker:
         if self.running(container):
             return 'docker stop 回報成功，但容器還在執行'
         return None
+
+
+def failure(result, limit=300):
+    """The end of what a failed program said, for a message."""
+    return (result.stderr or result.stdout).strip()[-limit:] or f'exit {result.returncode}'
 
 
 def cpu_set(text):
@@ -2320,6 +2451,10 @@ class Android:
             pids.add(recorded)
         return sorted((p, started[p]) for p in pids if p in started)
 
+    def signal(self, signal_name, pid):
+        """`kill -TERM|-KILL <pid>`; the CompletedProcess."""
+        return self._run('VM_KILL', 'kill', [signal_name, str(pid)])
+
     def started_at(self, pid):
         return next((p['started'] for p in self.all_processes() or () if p['pid'] == pid), None)
 
@@ -2761,8 +2896,8 @@ def rebuild_hint(name, machine):
     """What to do about a listed machine whose container does not exist."""
     host = machine_host(machine)
     if host != LOCAL:
-        return (f'它在主機 {host} 上，這版 vm 還不能在那台建立容器（env 檔與密碼留在這台），'
-                f'不要自己到 {host} 執行 create.sh；請使用者決定怎麼建立，建好後再 vm start {name}。')
+        return (f'它在主機 {host} 上：借用者用 vm create {name} 由 vm 在那台建立容器（只建立不開機），'
+                f'再 vm start {name}；不要自己到 {host} 執行 create.sh。')
     return (f'照 ~/vm/{machine.get("folder", name)}/create.sh 的 docker create 指令重建容器'
             f'（只建立不開機，不要用 docker run），再 vm start {name}。')
 
@@ -3280,6 +3415,30 @@ class Transfer:
             self.android.remove(self.folder)
 
 
+def tunnel_options(alias, pairs):
+    """ssh arguments of a vm tunnel: background after the forwards are up, no remote command,
+    its own connection (a shared one would keep the forwards after this process ends), and
+    every forward bound to 127.0.0.1 on both ends."""
+    words = ['-f', '-N', '-T', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes',
+             '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'GatewayPorts=no',
+             '-o', f'ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}',
+             '-o', f'ServerAliveInterval={TUNNEL_ALIVE_SECONDS}', '-o', 'ServerAliveCountMax=3']
+    for local, remote in pairs:
+        words += ['-L', f'127.0.0.1:{local}:127.0.0.1:{remote}']
+    return words + ['--', alias]
+
+
+def tunnel_alive(record, procs):
+    """True while the tunnel's process (PID plus start time) is in `procs`."""
+    return any(p['pid'] == record['pid'] and p['started'] == record['started'] for p in procs)
+
+
+def tunnel_lines(records, host):
+    """One line per forwarded port of the tunnels, for people."""
+    return [f'  {label}：127.0.0.1:{local} → {host} 的 127.0.0.1:{remote}'
+            for record in records for label, (local, remote) in record['ports'].items()]
+
+
 # ---------------------------------------------------------------- actions
 
 class Vm:
@@ -3301,8 +3460,32 @@ class Vm:
             entries = self.store.hosts()
             if name != LOCAL and name not in entries:
                 raise Refused(f'主機 {name} 不在 {HOSTS_FILE} 裡。先用 vm host add {name} 登記。')
-            self._hosts[name] = Host(name, entries.get(name), self.store.root)
+            self._hosts[name] = Host(name, entries.get(name), self.store.root, self.sweep)
         return self._hosts[name]
+
+    def sweep(self, host):
+        """Shred password files a lost connection left in the host's <vm_root>/.tmp/. Runs
+        before vm's first contact with that host in every command and watcher round, always
+        under the vm lock: an action that copies a password file there holds the lock until the
+        file is gone, so a sweep never takes one still in use. A command that does not hold the
+        lock waits for it (like every vm command at its start) just for the sweep. HostError
+        when one cannot be removed: like an unreachable host, nothing else is done there (the
+        status shows why, leases stay), and the next contact tries again."""
+        if self.store.held:
+            result = host.script(SWEEP_SCRIPT, SWEEP_NAME, [host.vm_root])
+        else:
+            with self.store.locked():
+                result = host.script(SWEEP_SCRIPT, SWEEP_NAME, [host.vm_root])
+        removed = [line.split('=', 1)[1] for line in result.stdout.splitlines()
+                   if line.startswith('removed=')]
+        if removed:
+            self.store.log('tmp-sweep', None, None, f'主機 {host.name} 上斷線留下的密碼暫存檔已清除：'
+                           f'{"、".join(removed)}', 'vm')
+        if result.returncode:  # fail closed: nothing else is done on that host this run
+            why = failure(result, 200)
+            self.store.log('tmp-sweep-failed', None, None, f'主機 {host.name}：{why}', 'vm')
+            raise HostError(f'主機 {host.name} 上斷線留下的密碼暫存檔刪不掉（{why}），vm 先不對那台做任何'
+                            f'動作；請使用者清掉 {host.vm_root}/{REMOTE_TMP}/ 裡的 {SECRET_PREFIX}* 檔案。')
 
     def docker_on(self, host):
         """docker of a host: this controller's own, or the one on that host over SSH."""
@@ -3969,6 +4152,8 @@ class Vm:
             ports = '、'.join(f'{label} {port}' for label, port in machine.get('ports', {}).items())
             lines.append(f"在主機 {machine_host(machine)} 上（vm 經 SSH 操作）；那台的連線埠只綁它自己的 "
                          f"127.0.0.1" + (f'：{ports}' if ports else ''))
+            lines.append(self.tunnel_hint(key, machine))
+            lines.extend(self.tunnel_status(key, machine_host(machine)))
             lines.extend(self.config_warnings(machines, key))
         elif key:
             machine = machines[key]
@@ -3991,6 +4176,16 @@ class Vm:
         for host in sorted(state.get('host_low_memory') or {}):
             lines.append(f'注意：主機 {host} 可用記憶體不足，看守程式暫停在那台開機。')
         return '\n'.join(lines)
+
+    def tunnel_status(self, name, host):
+        """Lines about the tunnels vm opened for `name`'s lease."""
+        records = (self.store.leases().get(name) or {}).get('tunnels') or []
+        if not records:
+            return []
+        procs = self.android.all_processes()
+        if procs is not None and not any(tunnel_alive(r, procs) for r in records):
+            return [f'轉接：已中斷（ssh 程式已結束，例如連線斷過）；要用再 vm tunnel {name}。']
+        return [f'轉接（vm 開的，vm tunnel {name} --close 關閉）：', *tunnel_lines(records, host)]
 
     @staticmethod
     def row_line(r):
@@ -4030,6 +4225,10 @@ class Vm:
             machines, leases, current = self.store.machines(), self.store.leases(), now()
             machine = machine_or_refuse(machines, name)
             free_or_refuse(leases, name, who)
+            left = self.close_stray_tunnels(name)
+            if left:
+                raise Refused(f'{name} 上一筆借用的轉接（pid {"、".join(str(r["pid"]) for r in left)}）'
+                              f'還關不掉，先不借出，免得連到你的機器。看守會每輪再試；稍後再借或請使用者處理。')
             host = machine_host(machine)
             docker = self.docker_on(host)
             running = docker.running(machine['container'])
@@ -4055,8 +4254,19 @@ class Vm:
             self.store.save_leases(leases)
             self.store.log('borrow', name, who, purpose, who)
             warnings = self.config_warnings(machines, name)
+        connect = [] if host == LOCAL else [self.tunnel_hint(name, machine)]
         return '\n'.join([f'已借用 {name}，到期 {taipei(parse(leases[name]["expires_at"]))}。'
-                          f'用完請 vm return {name}。', *warnings])
+                          f'用完請 vm return {name}。', *connect, *warnings])
+
+    def tunnel_hint(self, name, machine):
+        """How to reach a machine on another host: vm tunnel, and the forward it opens."""
+        host = machine_host(machine)
+        alias = self.store.hosts()[host]['ssh']
+        forwards = ' '.join(f'-L 127.0.0.1:{port}:127.0.0.1:{port}'
+                            for port in (machine.get('ports') or {}).values())
+        return (f'連線：它在主機 {host} 上，連接埠只綁那台的 127.0.0.1。用 vm tunnel {name} 開轉接'
+                f'（等同 ssh -N {forwards} {alias}，本機也只綁 127.0.0.1；本機埠被占用時 vm 會換埠並印出），'
+                f'歸還或到期時 vm 自動關掉。Agent 不要自己手開轉接（host-guard 會擋）。')
 
     def avd_or_refuse(self, avd):
         """(host, info) of the AVD a borrow names. A name on two hosts is refused until one
@@ -4426,7 +4636,9 @@ class Vm:
                 machine_or_refuse(machines, key)
             lease = own_lease(leases, key, who)
             unit = self.unit(key, lease, machines)
-            running = unit.running()
+            unit.running()  # an unreachable host refuses before anything is changed
+            stuck = self.end_tunnels(key, who, '歸還')
+            running = unit.running()  # read right before acting
             if running is None and unit.kind == ANDROID:
                 raise Refused('讀不到主機的程式清單（ps 失敗），無法確認模擬器狀態，借用保留。'
                               f'稍後再 vm return {command_name(key)}。')
@@ -4440,6 +4652,9 @@ class Vm:
                 leases.pop(key)
                 self.store.save_leases(leases)
                 self.store.log('return', key, who, '歸還（未在執行）', who)
+        if stuck:
+            return (f'已歸還 {key}，機器已關機。警告：轉接沒能關掉（{"；".join(stuck)}），看守會每輪再試，'
+                    f'關掉前這台不會再借出。')
         return f'已歸還 {key}，機器已關機。'
 
     def start(self, name, human, avd=None, emulator_args=None):
@@ -4565,16 +4780,18 @@ class Vm:
             self.store.save_leases(leases)
             self.store.log('add', name, who, purpose, who)
         script = self.store.root / name / CREATE_SCRIPT
-        lines = [f'已登記 {name}，你是借用者（到期 {taipei(expires)}），尚未開機。',
-                 f'{script} 已由 {MACHINES_FILE} 產生。下一步：bash {script} 建立容器'
-                 f'（docker create，不開機），再用 vm start {name} 開機。']
+        added = f'已登記 {name}，你是借用者（到期 {taipei(expires)}），尚未開機。'
         if host_name == LOCAL:
-            lines.extend(self.keep_add(name, container))
-        else:
-            lines[1] = (f'{script} 已由 {MACHINES_FILE} 產生（ROOT 是主機 {host_name} 的 {where.vm_root}）。'
-                        f'這版 vm 還不能在主機 {host_name} 上建立容器（env 檔與密碼留在這台，要由 vm 送過去），'
-                        f'不要自己到 {host_name} 執行 create.sh；請使用者決定怎麼建立。')
-        return '\n'.join(lines)
+            return '\n'.join([added, f'{script} 已由 {MACHINES_FILE} 產生。下一步：bash {script} 建立容器'
+                                     f'（docker create，不開機），再用 vm start {name} 開機。',
+                              *self.keep_add(name, container)])
+        try:
+            built = self.build(name, who)
+        except Refused as exc:
+            raise Refused(f'{added}但在主機 {host_name} 建立容器沒有完成：{exc} '
+                          f'處理後用 vm create {name} 再建立（不要自己到 {host_name} 執行 create.sh）。') \
+                from None
+        return '\n'.join([added, *built])
 
     def add_android(self, avd, host, memory_gb, cores, disk_gb, image=None, device=None,
                     human=False):
@@ -4719,6 +4936,329 @@ class Vm:
             return [f'{container} 已加進 docker-clean 保留清單 {path}。']
         return [f'{container} 已在 docker-clean 保留清單 {path}。']
 
+    # ------------------------------------------------------------ containers on another host
+
+    def create(self, name, human):
+        """Create the container of a borrowed machine on another host (vm create)."""
+        who = caller(human)
+        machines, leases = self.store.machines(), self.store.leases()
+        if name == ANDROID or is_android(name):
+            raise Refused('vm create 只用在別台主機上的 Docker 機器；模擬器用 vm add android。')
+        machine = machine_or_refuse(machines, name)
+        own_lease(leases, name, who)
+        if machine_host(machine) == LOCAL:
+            raise Refused(f'{name} 在這台主機上：照 ~/vm/{machine_folder(name, machine)}/{CREATE_SCRIPT} '
+                          f'建立容器（只建立不開機），再 vm start {name}。vm create 只用在別台主機上的機器。')
+        return '\n'.join(self.build(name, who))
+
+    def build(self, name, who):
+        """Create machine `name`'s container on its host from its create section, without
+        booting it; lines to show. The image comes first, outside the lock (a first download
+        may take long). Then, under the lock: the mounted folders are made, each env file
+        (passwords) is copied from this controller to <vm_root>/.tmp/ there, docker create
+        reads it, and it is shredded whether that worked or not. Ports stay bound to that host's
+        127.0.0.1 (the create section allows nothing else)."""
+        machine = machine_or_refuse(self.store.machines(), name)
+        host = self.host(machine_host(machine))
+        docker = Docker(host)
+        try:
+            error = docker.ensure_image(machine['create']['image'])
+        except HostError as exc:
+            raise Refused(f'在主機 {host.name} 準備映像 {machine["create"]["image"]} 時失敗（{exc.why}），'
+                          f'沒有建立容器。連回後再 vm create {name}。') from None
+        if error:
+            raise Refused(f'主機 {host.name} 取不到映像 {machine["create"]["image"]}：{error}。'
+                          f'沒有建立容器；處理後再 vm create {name}。')
+        with self.store.locked():
+            machines, leases = self.store.machines(), self.store.leases()
+            machine = machine_or_refuse(machines, name)
+            own_lease(leases, name, who)
+            container = machine['container']
+            try:
+                if docker.running(container) is not None:
+                    raise Refused(f'主機 {host.name} 上已經有容器 {container}，vm 不覆蓋。'
+                                  f'是這台的容器就直接 vm start {name}；不是的話請使用者處理。')
+                texts = []
+                for rel in machine['create'].get('env_files', []):
+                    try:
+                        texts.append((self.store.root / rel).read_text())
+                    except OSError as exc:
+                        raise Refused(f'讀不到 env 檔 {self.store.root / rel}（{exc.strerror}），'
+                                      f'沒有建立容器。') from None
+                notes = self.create_on_host(name, machine, host, docker, texts)
+            except HostError as exc:
+                self.store.log('create-failed', name, who, f'主機 {host.name}：{exc.why}', who)
+                raise Refused(f'在主機 {host.name} 建立 {name} 的途中失敗（{exc.why}），容器可能建好了也可能'
+                              f'沒有。傳過去的密碼暫存檔若還在，連回後 vm 第一次接觸 {host.name} 時會先清掉。'
+                              f'連回後先 vm status {name}：顯示「容器未建立」才再 vm create {name}。') from None
+            except Refused as exc:
+                self.store.log('create-failed', name, who, str(exc), who)
+                raise
+            self.store.log('create', name, who, f'在主機 {host.name} 建立容器 {container}', who)
+        lines = [f'已在主機 {host.name} 建立容器 {container}（只建立，沒有開機；連接埠只綁那台的 '
+                 f'127.0.0.1）。下一步 vm start {name} 開機。', *notes]
+        return lines + self.keep_add_remote(name, host, container)
+
+    def create_on_host(self, name, machine, host, docker, texts):
+        """The steps of build() on the host, under the lock; warning lines. Every password copy
+        is shredded before this returns or raises; one that cannot be (the connection dropped)
+        stays until the next sweep."""
+        create = machine['create']
+        uploaded, notes = [], []
+        try:
+            volumes = [os.path.normpath(v) for v in create.get('volumes', {})]
+            result = host.script(PREPARE_SCRIPT, PREPARE_NAME, [host.vm_root, *volumes])
+            root = (result.stdout.strip().splitlines() or [''])[-1]
+            if result.returncode or not root.startswith('/'):
+                raise Refused(f'在主機 {host.name} 準備資料夾 {host.vm_root} 失敗：'
+                              f'{failure(result)}。沒有建立容器。')
+            for i, text in enumerate(texts):
+                file_name = f'{SECRET_PREFIX}{name}-{secrets.token_hex(4)}-{i}'
+                path = f'{root}/{REMOTE_TMP}/{file_name}'
+                uploaded.append(path)  # before sending: a dropped link may leave part of it
+                result = host.script(PUT_SECRET_SCRIPT, PUT_SECRET_NAME, [root, file_name],
+                                     input=text)
+                if result.returncode:
+                    raise Refused(f'把 env 檔傳到主機 {host.name} 失敗：{failure(result)}。沒有建立容器。')
+            error = docker.create(create_args(name, machine, root, env_paths=uploaded))
+            if error:
+                raise Refused(f'主機 {host.name} 上的 docker create 失敗：{error}')
+        finally:
+            if uploaded:
+                notes.extend(self.shred_on_host(name, host, uploaded))
+        return notes
+
+    def shred_on_host(self, name, host, paths):
+        """Shred the password copies on the host; warning lines when they could not be."""
+        try:
+            result = host.script(SHRED_SCRIPT, SHRED_NAME, paths)
+            if result.returncode == 0:
+                return []
+            why = failure(result, 200)
+        except HostError as exc:
+            why = exc.why
+        self.store.log('tmp-left', name, None, f'主機 {host.name} 上的密碼暫存檔沒刪掉（{why}），'
+                       '下次接觸那台時清除', 'vm')
+        return [f'警告：主機 {host.name} 上的密碼暫存檔這次沒刪掉（{why}）；vm 下次接觸 {host.name} 時會先清掉。']
+
+    def keep_add_remote(self, name, host, container):
+        """Put the container on the host's own docker-clean keep list when it has one."""
+        where = f'主機 {host.name} 的 {REMOTE_KEEP_LIST}'
+        try:
+            result = host.script(KEEP_READ_SCRIPT, KEEP_READ_NAME, [REMOTE_KEEP_LIST])
+            if result.returncode == 3:
+                return [f'{where} 不存在（那台沒有 docker-clean），不用加保留清單。']
+            if result.returncode:
+                raise ConfigError(f'讀不到 {where}：{failure(result, 200)}')
+            after = keep_list_text(result.stdout, container, where)
+            if after is None:
+                return [f'{container} 已在 {where}。']
+            result = host.script(KEEP_WRITE_SCRIPT, KEEP_WRITE_NAME, [REMOTE_KEEP_LIST],
+                                 input=after)
+            if result.returncode:
+                raise ConfigError(f'寫不進 {where}：{failure(result, 200)}')
+        except (ConfigError, HostError) as exc:
+            why = exc.why if isinstance(exc, HostError) else str(exc)
+            self.store.log('keep-list', name, None, f'沒加入：{why}', 'vm')
+            return [f'警告：{why}，{container} 沒加進 {where}；停機久了可能被清理工具刪掉。'
+                    f'請使用者把它加到 keep.container_names。']
+        self.store.log('keep-list', name, None, f'{container} 加入{where}', 'vm')
+        return [f'{container} 已加進{where}。']
+
+    # ------------------------------------------------------------ tunnels (vm tunnel)
+
+    def tunnel(self, name, human, close=False):
+        """Open (or with `close`, close) the borrower's SSH forward to a machine on another
+        host: one `ssh -f -N` process forwarding each of the machine's ports from 127.0.0.1
+        here to 127.0.0.1 there, recorded in the lease by PID and start time."""
+        who = caller(human)
+        if name == ANDROID or is_android(name):
+            raise Refused('vm tunnel 只用在別台主機上的 Docker 機器；模擬器用 vm adb 操作。')
+        with self.store.locked():
+            machines, leases = self.store.machines(), self.store.leases()
+            machine = machine_or_refuse(machines, name)
+            lease = own_lease(leases, name, who)
+            if close:
+                if not lease.get('tunnels'):
+                    return f'{name} 沒有 vm 開的轉接。'
+                errors = self.end_tunnels(name, who, '借用者關閉')
+                if errors:
+                    raise Refused(f'{name} 的轉接沒能全部關掉（{"；".join(errors)}）；看守會每輪再試。')
+                return f'已關閉 {name} 的轉接。'
+            if lease.get('stop_failed'):
+                raise Refused(f'{name} 正在等關機（{lease["stop_failed"]["reason"]}），不開轉接。'
+                              f'用 vm status {name} 看結果。')
+            host_name = machine_host(machine)
+            if host_name == LOCAL:
+                raise Refused(f'{name} 在這台主機上，連接埠已在本機 127.0.0.1，不用轉接；'
+                              f'vm status {name} 列出連線方式。')
+            ports = machine.get('ports') or {}
+            if not ports:
+                raise Refused(f'{name} 沒有登記連接埠（machines.yaml 的 ports），沒有東西可轉接。')
+            procs = self.android.all_processes()
+            if procs is None:
+                raise Refused('讀不到程式清單（ps 失敗），無法確認既有的轉接。稍後再試。')
+            records = lease.get('tunnels') or []
+            alive = [r for r in records if tunnel_alive(r, procs)]
+            if alive:
+                return '\n'.join([f'{name} 的轉接已經開著：', *tunnel_lines(alive, host_name)])
+            if records:  # ended on its own (e.g. the link dropped): open a new one
+                lease.pop('tunnels')
+                self.store.save_leases(leases)
+                self.store.log('tunnel-gone', name, who, '轉接程式已自行結束', who)
+            busy = self.android.listeners()
+            if busy is None:
+                raise Refused('讀不到本機正在用的連接埠（ss 失敗），沒有開轉接。稍後再試。')
+            taken = set(busy) | self.tunnel_ports_taken() | {
+                port for m in machines.values() if machine_host(m) == LOCAL
+                for port in (m.get('ports') or {}).values()}
+            pairs = {}
+            for label, remote in ports.items():
+                local = next((p for p in [remote, *TUNNEL_PORTS]
+                              if p >= 1024 and p not in taken), None)
+                if local is None:
+                    raise Refused(f'本機沒有空的連接埠可轉接（{TUNNEL_PORTS[0]}–{TUNNEL_PORTS[-1]} 都在用）。')
+                taken.add(local)
+                pairs[label] = [local, remote]
+            host = self.host(host_name)
+            host.ensure_swept()  # vm's first contact with that host may be this tunnel
+            record = self.open_tunnel(name, host, pairs)
+            lease['tunnels'] = [record]
+            self.store.save_leases(leases)
+            self.store.log('tunnel-open', name, who, '、'.join(
+                f'{label} 127.0.0.1:{l} -> {host_name}:127.0.0.1:{r}' for label, (l, r) in pairs.items())
+                + f'（pid {record["pid"]}）', who)
+        return '\n'.join([f'已開 {name} 的轉接（vm 代開，本機只綁 127.0.0.1）：',
+                          *tunnel_lines([record], host_name),
+                          f'歸還或到期時 vm 自動關掉；要先關用 vm tunnel {name} --close。'])
+
+    def open_tunnel(self, name, host, pairs):
+        """Start the ssh forward and find its process; the lease record, or Refused."""
+        words = tunnel_options(host.entry['ssh'], pairs.values())
+        argv = command('VM_SSH', 'ssh') + words
+        log_path = self.store.root / TUNNEL_DIR / f'{name}.log'
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with open(log_path, 'w') as log:
+                # stderr goes to a file: ssh -f keeps it open in the background, so a pipe
+                # would never reach its end.
+                result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=log, timeout=TUNNEL_START_SECONDS,
+                                        start_new_session=True)
+        except subprocess.TimeoutExpired:
+            raise Refused(f'開轉接時主機 {host.name} {TUNNEL_START_SECONDS} 秒沒有回應，沒有開成。'
+                          f'vm host check {host.name} 確認連線後再試。') from None
+        except OSError as exc:
+            raise Refused(f'無法執行 ssh 開轉接：{exc}') from None
+        tail = log_tail(log_path)
+        if result.returncode:
+            raise Refused(f'轉接沒有開成（ssh 結束碼 {result.returncode}）：{tail or "沒有訊息"}。'
+                          f'主機連不上時等它連回；連接埠被占用時再試一次（vm 會換埠）。')
+        locals_ = [local for local, _ in pairs.values()]
+        deadline = time.monotonic() + TUNNEL_LISTEN_WAIT_SECONDS
+        while True:
+            found = self.android.listeners() or {}
+            owners = {pid for port in locals_ for pid in found.get(port, [])}
+            if len(owners) == 1 and None not in owners and all(found.get(p) for p in locals_):
+                pid = owners.pop()
+                started = self.android.started_at(pid)
+                if started:
+                    return {'pid': pid, 'started': started, 'ports': pairs,
+                            'opened_at': iso(now())}
+            if time.monotonic() >= deadline:
+                left = self.end_unconfirmed(words)
+                raise Refused(f'ssh 回報轉接已開，但找不到聽在 127.0.0.1:{"、".join(map(str, locals_))} 的'
+                              f'程式（{tail or "沒有訊息"}），沒有開成。' + (
+                                  f'找到的 ssh（pid {"、".join(map(str, left))}）關不掉，請使用者處理。'
+                                  if left else '再試一次。'))
+            time.sleep(0.2)
+
+    def end_unconfirmed(self, words):
+        """End the background ssh whose command line ends with `words` (this tunnel's options,
+        forwards and host), whose forward could not be confirmed; the PIDs left running."""
+        left = []
+        for proc in self.android.all_processes() or ():
+            if proc['argv'][-len(words):] == words:
+                error = self.close_tunnel({'pid': proc['pid'], 'started': proc['started']})
+                if error:
+                    left.append(proc['pid'])
+        return left
+
+    def tunnel_ports_taken(self):
+        """Local ports recorded by any lease's tunnel or a tunnel still being closed."""
+        records = [r for lease in self.store.leases().values() for r in lease.get('tunnels') or ()]
+        records += self.store.state().get('stray_tunnels') or []
+        return {pair[0] for r in records for pair in r['ports'].values()}
+
+    def close_tunnel(self, record):
+        """SIGTERM, then SIGKILL, the tunnel's ssh process, each after ps confirms its PID and
+        start time; None once it is gone, else the reason."""
+        wait = float(os.environ.get('VM_TUNNEL_STOP_WAIT') or TUNNEL_STOP_WAIT_SECONDS)
+        for signal_name in ('-TERM', '-KILL'):
+            procs = self.android.all_processes()
+            if procs is None:
+                return '讀不到程式清單（ps 失敗），無法確認轉接是否已關'
+            if not tunnel_alive(record, procs):
+                return None
+            self.android.signal(signal_name, record['pid'])
+            deadline = time.monotonic() + wait
+            while True:
+                procs = self.android.all_processes()
+                if procs is not None and not tunnel_alive(record, procs):
+                    return None
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.1)
+        return f'轉接程式（pid {record["pid"]}）結束不了'
+
+    def end_tunnels(self, name, by, reason):
+        """Close every tunnel of `name`'s lease and drop them from it. One that cannot be closed
+        is kept in watch-state.json's stray_tunnels: the watcher retries it every round and the
+        machine is not lent again until it is gone. The reasons of those that failed."""
+        leases = self.store.leases()
+        lease = leases.get(name)
+        records = lease.pop('tunnels', None) if lease else None
+        if not records:
+            return []
+        self.store.save_leases(leases)
+        errors, left = [], []
+        for record in records:
+            error = self.close_tunnel(record)
+            if error:
+                errors.append(error)
+                left.append({**record, 'machine': name})
+        if left:
+            state = self.store.state()
+            state['stray_tunnels'] = (state.get('stray_tunnels') or []) + left
+            self.store.save_state(state)
+        self.store.log('tunnel-close', name, lease['borrower'], reason + (
+            f'；沒關掉：{"；".join(errors)}' if errors else ''), by)
+        return errors
+
+    def close_stray_tunnels(self, only=None):
+        """Retry closing the tunnels end_tunnels could not (only machine `only`'s when given);
+        those still open."""
+        state = self.store.state()
+        strays = state.get('stray_tunnels') or []
+        if not strays:
+            return []
+        left = []
+        for record in strays:
+            if only is not None and record['machine'] != only:
+                left.append(record)
+                continue
+            error = self.close_tunnel(record)
+            if error:
+                left.append(record)
+            else:
+                self.store.log('tunnel-close', record['machine'], None,
+                               f'先前沒關掉的轉接（pid {record["pid"]}）已關閉', 'vm')
+        if left != strays:
+            state = self.store.state()
+            state['stray_tunnels'] = left
+            self.store.save_state(state)
+        return [r for r in left if only is None or r['machine'] == only]
+
     def reclaim(self, name, to_human, hours, purpose, avd=None):
         hours = hours_or_refuse(hours)
         key = target(name, avd)
@@ -4734,6 +5274,7 @@ class Vm:
             unit = None if to_human else self.unit(key, lease, machines)
             if not to_human:
                 unit.running()  # an unreachable host refuses before anyone is told
+            self.end_tunnels(key, HUMAN, '強制收回')
             if not lease.get('human'):
                 self.hcom.send(lease['borrower'], f'vm：使用者強制收回了你借的 {key}，'
                                f'機器將{what}。請停止使用這台機器。')
@@ -4768,7 +5309,7 @@ class Vm:
         meant for emulators are only noted. HostDown when SSH cannot reach it. (vm host check
         passes no disk limit: the registered one is not compared with the free disk again,
         since the machines' own disks use it up as they fill.)"""
-        host = Host(name, entry, self.store.root)
+        host = Host(name, entry, self.store.root, self.sweep)
         problems, lines = [], []
         if host.local:
             memory_gb, _ = host.memory()
@@ -5013,6 +5554,7 @@ class Vm:
                         self.store.save_leases(leases)
                         self.store.log('remind', name, lease['borrower'], '10 分鐘後到期',
                                        'watch')
+            self.close_stray_tunnels()
             if procs is None:
                 return  # the process list failed: keep what was known
             self._orphan_servers()
@@ -5084,6 +5626,7 @@ class Vm:
         self.store.log('stop', name, borrower, f"{failed['reason']}（已關機）", 'watch')
 
     def _end(self, name, unit, lease, running, reason):
+        self.end_tunnels(name, 'watch', reason)
         if running:
             stop_machine(self.store, unit, name, lease, self.hcom, reason, True, 'watch')
         else:
@@ -5126,6 +5669,9 @@ class Vm:
             if lease.get('host_down_notified'):
                 return
             what = '已到期' if current >= expires else '要關機'
+            if current >= expires:
+                self.end_tunnels(name, 'watch', '到期（主機連不上）')
+                leases = self.store.leases()
             text = (f'vm：{name} {what}，但它所在的主機 {unit.host} 連不上（{why}），vm 現在無法關機，'
                     f'借用保留、不會借給別人。主機連回後看守會先核對狀態再收回；在那之前請不要再用它。')
             self.notify(lease, text)
@@ -5271,6 +5817,13 @@ def parser():
     p.add_argument('machine')
     p.add_argument('--human', action='store_true')
     android(p)
+    p = sub.add_parser('tunnel', help='替自己借的別台主機上的機器開 SSH 轉接（--close 關閉）')
+    p.add_argument('machine')
+    p.add_argument('--close', action='store_true')
+    p.add_argument('--human', action='store_true')
+    p = sub.add_parser('create', help='在別台主機上建立自己借的機器的容器（不開機）')
+    p.add_argument('machine')
+    p.add_argument('--human', action='store_true')
     p = sub.add_parser('add', help='登記新機器（登記者成為借用者，不開機）；android --host 在別台主機建立模擬器')
     p.add_argument('machine')
     p.add_argument('--container')
@@ -5355,6 +5908,10 @@ def main(argv=None):
             print(vm.return_(args.machine, args.human, args.avd))
         elif args.action == 'start':
             print(vm.start(args.machine, args.human, args.avd, args.emulator_args))
+        elif args.action == 'tunnel':
+            print(vm.tunnel(args.machine, args.human, args.close))
+        elif args.action == 'create':
+            print(vm.create(args.machine, args.human))
         elif args.action == 'add' and args.machine == ANDROID:
             print(vm.add_android(args.avd, args.host, args.memory_gb, args.cores, args.disk_gb,
                                  args.image, args.device, args.human))
