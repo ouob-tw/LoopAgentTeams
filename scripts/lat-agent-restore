@@ -6,6 +6,10 @@ client process (launch argv, cwd, CLAUDE_CONFIG_DIR/CODEX_HOME, HCOM identity)
 and reports a resume command to Herdr with `pane.report_agent_session`
 (`resume_argv`). Herdr runs that command when it restores the pane.
 
+`hcom --cwd DIR --set HCOM_DIR=... -- hcom r NAME ...` is the saved command for
+HCOM agents: it retries `hcom r` when it fails before the client starts (many
+panes restoring at once lock the HCOM database).
+
 `resume CLIENT SESSION` only keeps commands saved by the old hook-based version
 working until the watcher overwrites them.
 """
@@ -16,11 +20,16 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import re
 import select
+import shlex
+import shutil
+import signal
 import socket
 import sqlite3
 import struct
+import subprocess
 import sys
 import time
 import unicodedata
@@ -243,11 +252,14 @@ def build_plain(client, args, session, cwd, env, hcom_dir=None, fresh=False, pan
 def build_hcom(client, args, name, hcom_dir, cwd, env, launch_args):
     """`hcom r NAME` in the original directory; HCOM replays its stored launch args.
 
-    An adopted session (HCOM has no launch args) forwards the original options
-    instead, so it keeps its permissions.
+    It runs through `lat-agent-restore hcom`, which retries when hcom fails
+    before the client starts (see run_hcom). An adopted session (HCOM has no
+    launch args) forwards the original options instead, so it keeps its
+    permissions.
     """
     extra = [] if launch_args else kept_options(client, args, hcom_dir)
-    command = ['env', '-C', cwd, f'HCOM_DIR={hcom_dir}', *client_home(client, env)]
+    sets = [part for value in [f'HCOM_DIR={hcom_dir}', *client_home(client, env)] for part in ('--set', value)]
+    command = ['lat-agent-restore', 'hcom', '--cwd', cwd, *sets, '--']
     return validate(command + ['hcom', 'r', name, '--go', '--run-here', '--dir', cwd] + extra)
 
 
@@ -721,6 +733,10 @@ def legacy_resume(client, session):
     cwd, client_env, command, extra = legacy_command(client, session, state, os.getcwd())
     env = {k: v for k, v in without_hcom(os.environ).items() if k not in CLIENT_ENV.values()}
     env.update({k: v for k, v in client_env.items() if k in CLIENT_ENV.values() and isinstance(v, str)})
+    if command[0] == 'hcom':
+        sets = [f'{key}={value}' for key, value in extra.items()]
+        wait_quietly()
+        return run_hcom(cwd, sets, command, base_env=env)
     env.update(extra)
     os.chdir(cwd)
     os.execvpe(command[0], command, env)
@@ -752,6 +768,223 @@ def exec_plain(argv):
     os.execvpe(command[0], command, env)
 
 
+# ---- `hcom r` with retry -------------------------------------------------------
+#
+# Many panes restoring at once write the HCOM database together, and the losers
+# fail with `database is locked`. `hcom r NAME --run-here` either fails by
+# itself (lock, unknown name, "still running") or replaces its own process with
+# a bash runner script (`exec`) that runs `hcom pty`, which starts the client
+# (hcom 0.7.31 src/terminal.rs launch_terminal, src/launcher.rs runner script).
+# So a try failed before the client started when:
+#   1. the process that exited is still hcom itself: its name (/proc/PID/comm,
+#      kept while it is an unreaped zombie) is unchanged, so no exec happened; or
+#   2. it did exec, but exited within START_GRACE seconds and HCOM recorded no
+#      sign of the client for NAME since the try began: no `status` event and no
+#      `life` `ready` event. `hcom pty` can still fail after the exec when it
+#      cannot write the child's PID (`failed to persist PTY process: database is
+#      locked`, seen 2026-12-07 for nehive); it then kills the client at once.
+# Anything else counts as a client that ran and exited; it is never started again.
+HCOM_TRIES = 6          # tries in total
+HCOM_DEADLINE = 60.0    # no new try starts this many seconds after the first one
+HCOM_START_GRACE = 30.0  # a run after the exec that lasted longer counts as started
+HCOM_SETS = {'HCOM_DIR', *CLIENT_ENV.values()}
+
+
+def retry_delay(attempt, uniform=random.uniform):
+    """Jittered wait before try attempt+1 (attempt >= 1): about 1-2, 2-4, 4-8, 8-16, 8-16 s."""
+    ceiling = min(16.0, 2.0 ** attempt)
+    return uniform(ceiling / 2, ceiling)
+
+
+def hcom_db(directory):
+    return Path(directory) / 'hcom.db'
+
+
+def hcom_client_seen(directory, name, since):
+    """True if HCOM recorded the client for NAME since `since` (UTC ISO time); None if it cannot tell.
+
+    A `status` event or a `life` `ready` event means the client came up. A failed
+    `hcom pty` writes `life` `launch_failed` plus a `status` event with context
+    `launch_failed` (seen in the 2026-12-07 reproduction); those do not count.
+    """
+    database = hcom_db(directory)
+    if not database.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(f'file:{database}?mode=ro', uri=True, timeout=5)) as db:
+            rows = db.execute("SELECT type, data FROM events WHERE instance = ? AND timestamp >= ? "
+                              "AND type IN ('status', 'life')", (name, since)).fetchall()
+    except sqlite3.Error:
+        return None
+    for kind, data in rows:
+        try:
+            event = json.loads(data)
+        except ValueError:
+            event = None
+        if not isinstance(event, dict):
+            if kind == 'status':
+                return None  # unreadable status: cannot tell, so do not retry
+            continue
+        if kind == 'status' and event.get('context') != 'launch_failed':
+            return True
+        if kind == 'life' and event.get('action') == 'ready':
+            return True
+    return False
+
+
+def named_processes(name, root='/proc'):
+    """PIDs of the user's processes that carry HCOM_INSTANCE_NAME=name (hcom pty and the client do)."""
+    wanted, found = f'HCOM_INSTANCE_NAME={name}'.encode(), []
+    for entry in os.scandir(root):
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            if wanted in Path(entry.path, 'environ').read_bytes().split(b'\0'):
+                found.append(int(entry.name))
+        except OSError:
+            continue
+    return found
+
+
+def clear_own_stale_row(directory, name, since, env, run=subprocess.run, processes=named_processes):
+    """`hcom stop NAME` for a row an earlier try of ours left behind; True when cleared.
+
+    When `hcom pty` fails after the exec, HCOM can keep the row it created
+    without a PID, and later `hcom r NAME` refuses with "still running" (HCOM
+    cannot verify a row without a PID; nehive on 2026-12-07). Only a row created
+    since our first try (`since`, epoch seconds) that still holds a session ID,
+    whose PID is empty or gone, while no process at all carries the name, is
+    stopped: `hcom stop` keeps that session and the launch args in its
+    snapshot, so the next `hcom r` resumes the same conversation. A row without
+    a session ID is left alone; stopping it would save a snapshot that cannot
+    be resumed.
+    """
+    database = hcom_db(directory)
+    if not database.is_file():
+        return False
+    try:
+        with closing(sqlite3.connect(f'file:{database}?mode=ro', uri=True, timeout=5)) as db:
+            row = db.execute('SELECT pid, created_at, session_id FROM instances WHERE name = ?', (name,)).fetchone()
+    except sqlite3.Error:
+        return False
+    if row is None:
+        return False
+    pid, created, session = row
+    if not isinstance(created, (int, float)) or created < since or not session:
+        return False
+    if isinstance(pid, int) and pid > 0 and Path(f'/proc/{pid}').exists():
+        return False
+    if processes(name):
+        return False
+    try:
+        result = run(['hcom', 'stop', name], env=env, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def wait_exit(process):
+    """(exit code, whether the process exec'd into something other than what we started).
+
+    waitid(WNOWAIT) leaves the zombie in place, so its comm still names the
+    last program it ran; reading it after exit has no race with a fast exit.
+    """
+    expected = Path(process.args[0]).name[:15]
+    os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+    try:
+        comm = Path(f'/proc/{process.pid}/comm').read_text().strip()
+    except OSError:
+        comm = None
+    code = process.wait()
+    return code, comm is not None and comm != expected
+
+
+def wait_quietly():
+    """The client owns the terminal and this process only waits for it, so a Ctrl-C or
+    Ctrl-\\ in the pane must not end the waiting wrapper. Handlers, not SIG_IGN: an
+    exec resets handlers to the default action, so hcom and the client keep theirs."""
+    for number in (signal.SIGINT, signal.SIGQUIT):
+        signal.signal(number, lambda *_: None)
+
+
+def manual_command(cwd, sets, command):
+    return shlex.join(['env', '-C', cwd, *sets, *command])
+
+
+def run_hcom(cwd, sets, command, *, base_env=None, spawn=subprocess.Popen, sleep=time.sleep, clock=time.monotonic,
+             uniform=random.uniform, seen=hcom_client_seen, clear=clear_own_stale_row, out=None):
+    """Run `hcom r NAME ...` in cwd, retrying failures before the client starts; returns the exit code."""
+    out = out or sys.stderr
+    env = dict(os.environ if base_env is None else base_env)
+    env.update(value.split('=', 1) for value in sets)
+    directory, name = env.get('HCOM_DIR') or str(Path.home() / '.hcom'), command[2]
+    executable = shutil.which(command[0], path=env.get('PATH'))
+    manual = manual_command(cwd, sets, command)
+
+    def say(text):
+        print(f'lat-agent-restore: {text}', file=out, flush=True)
+
+    if executable is None:
+        say(f'{command[0]} not found on PATH; restore {name} by hand: {manual}')
+        return 127
+    first, first_epoch, reason, code, tries = clock(), time.time(), '', 1, 0
+    for attempt in range(1, HCOM_TRIES + 1):
+        if attempt > 1:
+            delay = retry_delay(attempt - 1, uniform)
+            if clock() + delay - first > HCOM_DEADLINE:
+                break
+            say(f'{reason}; try {attempt}/{HCOM_TRIES} in {delay:.1f} s')
+            sleep(delay)
+            if clear(directory, name, first_epoch, env):
+                say(f'cleared the stale HCOM record an earlier try left for {name} (no process carries the name)')
+        tries = attempt
+        since = datetime.now(timezone.utc).isoformat()
+        began = clock()
+        try:
+            process = spawn([executable, *command[1:]], cwd=cwd, env=env)
+        except OSError as error:
+            say(f'cannot run {command[0]}: {error}; restore {name} by hand: {manual}')
+            return 126
+        code, exec_ran = wait_exit(process)
+        if exec_ran:
+            # An exit 0 is the client's own clean exit (a failed `hcom pty` exits non-zero).
+            if code == 0 or clock() - began >= HCOM_START_GRACE or seen(directory, name, since) is not False:
+                return code  # the client ran and exited; never start it again
+            reason = f'the client never came up after hcom started it (exit {code})'
+        elif code == 0:
+            return 0  # hcom finished by itself
+        else:
+            reason = f'hcom exited {code} before starting the client'
+    say(f'could not restore {name} after {tries} tries: {reason}. Restore by hand: {manual}')
+    return code or 1
+
+
+def run_hcom_command(argv):
+    """`hcom --cwd DIR [--set NAME=VALUE]... -- hcom r NAME ...`."""
+    if '--' not in argv:
+        raise Skip('hcom needs -- before the command')
+    split = argv.index('--')
+    options, command = argv[:split], argv[split + 1:]
+    if len(command) < 3 or Path(command[0]).name != 'hcom' or command[1] != 'r':
+        raise Skip('hcom needs a command of the form: hcom r NAME ...')
+    cwd, sets = None, []
+    pairs = iter(options)
+    for option in pairs:
+        value = next(pairs, None)
+        if value is None:
+            raise Skip(f'{option} is missing its value')
+        if option == '--cwd':
+            cwd = value
+        elif option == '--set' and '=' in value and value.split('=', 1)[0] in HCOM_SETS:
+            sets.append(value)
+        else:
+            raise Skip(f'unsupported hcom option {option}')
+    if not cwd:
+        raise Skip('hcom needs --cwd')
+    wait_quietly()
+    return run_hcom(cwd, sets, command)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest='action', required=True)
@@ -764,16 +997,24 @@ def main():
     resume.add_argument('client')
     resume.add_argument('session')
     sub.add_parser('exec', help='run a saved plain restore command without HCOM variables', add_help=False)
+    sub.add_parser('hcom', help='run a saved `hcom r` restore command, retrying failures before the client starts',
+                   add_help=False)
     if sys.argv[1:2] == ['exec']:  # its arguments are a command line; keep argparse away from them
         try:
             exec_plain(sys.argv[2:])
         except (Skip, OSError) as error:
             print(f'lat-agent-restore: {error}', file=sys.stderr)
             return 1
+    if sys.argv[1:2] == ['hcom']:
+        try:
+            return run_hcom_command(sys.argv[2:])
+        except Skip as error:
+            print(f'lat-agent-restore: {error}', file=sys.stderr)
+            return 2
     args = parser.parse_args()
     if args.action == 'resume':
         try:
-            legacy_resume(args.client, args.session)
+            return legacy_resume(args.client, args.session)
         except (Skip, OSError) as error:
             print(f'lat-agent-restore: {error}', file=sys.stderr)
             return 1
