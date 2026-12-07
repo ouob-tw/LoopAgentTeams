@@ -3193,6 +3193,15 @@ class LabAndroidBorrowTests(LabAndroidCase):
         self.make_avd('lab-a35', self.avd_dirs[1], 'hw.ramSize=2G')
         self.assertIn('同時出現在 lab、local', self.refused('borrow', 'android', 'x', '--avd', 'lab-a35'))
 
+    def test_emulator_args_may_not_ask_lab_for_more_cores_than_registered(self):
+        self.add_lab_avd()
+        err = self.refused('borrow', 'android', '測試', '--avd', 'lab-a35', '--emulator-args',
+                           '-cores 6')
+        self.assertIn('-cores 6 超過這台模擬器登記的 4 核心', err)
+        self.assertEqual(self.leases(), {})
+        self.ok('borrow', 'android', '測試', '--avd', 'lab-a35', '--emulator-args', '-cores 2')
+        self.assertEqual(self.lease('lab-a35')['cores'], '0-1')
+
     def test_local_emulators_behave_as_before_and_are_pinned_too(self):
         out = self.ok('borrow', 'android', '測試', '--avd', 'pixel')
         self.assertIn('固定核心 0-1', out)  # no hw.cpu.ncore in its config: 2 cores
@@ -3283,6 +3292,17 @@ class LabAndroidAdbTests(LabAndroidCase):
         result = self.vm_lab_adb('connect', '1.2.3.4')
         self.assertIn('vm adb 不接受 connect', result.stderr)
 
+    def test_install_options_with_values_still_find_the_apk_last(self):
+        (self.work / 'app.apk').write_bytes(b'apk')
+        state = self.lab_android()
+        result = self.vm_lab_adb('install', '-r', '-t', 'app.apk')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('app.apk', self.lab_android()['installed'])
+        result = self.vm_lab_adb('install', 'app.apk', '-r')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('寫在最後', result.stderr)
+        del state
+
     def test_missing_local_files_are_refused_before_anything_is_sent(self):
         before = len(self.lab_events())
         result = self.vm_lab_adb('install', 'nope.apk')
@@ -3372,6 +3392,102 @@ class LabAndroidAdbTests(LabAndroidCase):
         self.assertIn('固定核心 0-3', out)
         self.assertEqual(self.lab_emulators(), {'lab-a35': 5600})
         self.assertEqual(self.lab_events('taskset'), [['taskset', '-c', '0-3']] * 2)
+
+
+class RemoteScriptTests(unittest.TestCase):
+    """vm's scripts for another host, run for real here (the fake lab answers them without
+    running them): the console session against a stand-in console, the process mark of a
+    child this test starts, and the detached start."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='vm-scripts-'))
+        self.addCleanup(subprocess.run, ['rm', '-rf', str(self.tmp)])
+
+    def console(self, name, auth=True, kill_reply=True):
+        """A one-session stand-in emulator console on a free port: (port, what it heard)."""
+        import socket
+        import threading
+        server = socket.socket()
+        server.bind(('127.0.0.1', 0))
+        server.listen(1)
+        self.addCleanup(server.close)
+        heard = []
+
+        def serve():
+            conn, _ = server.accept()
+            with conn:
+                out = conn.makefile('rwb')
+                out.write(b'Android Console: type help\r\n'
+                          + (b'Android Console: Authentication required\r\n' if auth else b'')
+                          + b'OK\r\n')
+                out.flush()
+                for raw in out:
+                    line = raw.decode().strip()
+                    heard.append(line)
+                    if line == 'avd name':
+                        out.write(f'{name}\r\nOK\r\n'.encode())
+                    elif line == 'kill':
+                        if kill_reply:
+                            out.write(b'OK: killing emulator, bye bye\r\n')
+                        out.flush()
+                        return
+                    else:
+                        out.write(b'OK\r\n')
+                    out.flush()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        return server.getsockname()[1], heard
+
+    def run_console(self, port, avd):
+        (self.tmp / '.emulator_console_auth_token').write_text('tok123\n')
+        return subprocess.run(['bash', '-c', vm.CONSOLE_SCRIPT, vm.CONSOLE_NAME, str(port), avd],
+                              env={**os.environ, 'HOME': str(self.tmp)}, capture_output=True,
+                              text=True, timeout=30)
+
+    def test_the_console_script_kills_only_the_named_avd(self):
+        port, heard = self.console('lab-a35')
+        result = self.run_console(port, 'lab-a35')
+        self.assertEqual((result.returncode, result.stdout), (0, 'lab-a35\n'), result.stderr)
+        self.assertEqual(heard, ['auth tok123', 'avd name', 'kill'])
+        port, heard = self.console('other', auth=False)
+        result = self.run_console(port, 'lab-a35')
+        self.assertEqual((result.returncode, result.stdout), (0, 'other\n'))
+        self.assertEqual(heard, ['avd name'])
+
+    def test_the_console_script_says_why_it_failed(self):
+        import socket
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]  # closed again: nothing listens there
+        result = self.run_console(port, 'lab-a35')
+        self.assertEqual(result.returncode, 3)
+        self.assertIn(f'連不上主控台 {port}', result.stderr)
+
+    def test_the_process_mark_script_reads_owner_and_lease_mark(self):
+        child = subprocess.Popen(['sleep', '30'], env={**os.environ, 'VM_ADB_LEASE': 'abc123'})
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        result = subprocess.run(['sh', '-c', vm.PROC_MARK_SCRIPT, vm.PROC_MARK_NAME,
+                                 str(child.pid)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout, f'me={os.getuid()}\nuid={os.getuid()}\n'
+                                        'VM_ADB_LEASE=abc123\n')
+        gone = subprocess.run(['sh', '-c', vm.PROC_MARK_SCRIPT, vm.PROC_MARK_NAME, '999999999'],
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(gone.returncode, 1)
+
+    def test_the_start_script_detaches_and_prints_the_pid(self):
+        log = self.tmp / 'android/x.log'
+        result = subprocess.run(['sh', '-c', vm.EMULATOR_START_SCRIPT, vm.EMULATOR_START_NAME,
+                                 str(log), 'sh', '-c', 'echo started; sleep 0.2'],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.strip().isdigit())
+        deadline = time.monotonic() + 10
+        while 'started' not in (log.read_text() if log.exists() else '') \
+                and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertIn('started', log.read_text())
 
 
 class HostProbeScriptTests(unittest.TestCase):

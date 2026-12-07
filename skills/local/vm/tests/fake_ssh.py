@@ -101,6 +101,21 @@ lab_env = {**os.environ, 'HOME': host['home_dir'], 'PATH': f"{host['bin']}:{os.e
            'FAKE_EVENTS': host['events']}
 for name in ('VM_HOME', 'ANDROID_AVD_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT'):
     lab_env.pop(name, None)
+def vm_script(constant):
+    """The text of a script constant in vm.py (read from the source, not imported)."""
+    import ast
+    tree = ast.parse((TESTS.parent / 'scripts/vm.py').read_text())
+    return next(node.value.value for node in tree.body if isinstance(node, ast.Assign)
+                and any(getattr(t, 'id', None) == constant for t in node.targets))
+
+
+# These three are answered here instead of run; the text must still be vm's exact script (the
+# real scripts are run on their own in test_vm.py's RemoteScriptTests).
+for name, constant in (('vm-proc-mark', 'PROC_MARK_SCRIPT'), ('vm-console', 'CONSOLE_SCRIPT'),
+                       ('vm-emulator-start', 'EMULATOR_START_SCRIPT')):
+    if words[3:4] == [name] and words[2] != vm_script(constant):
+        print(f'fake ssh: {name} script differs from vm.py {constant}', file=sys.stderr)
+        sys.exit(2)
 if words[:2] == ['sh', '-c'] and words[3:4] == ['vm-proc-mark'] and len(words) == 5:
     folder = Path(host['proc']) / words[4]
     try:

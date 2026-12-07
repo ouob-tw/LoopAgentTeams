@@ -1318,41 +1318,30 @@ class Store:
 
     def add_machine(self, name, entry):
         """Adds one machine to machines.yaml, keeping the comments and order already there."""
-        path = self.root / MACHINES_FILE
-        doc = round_trip_yaml().load(path.read_text()) if path.exists() else None
-        if doc is None:
-            doc = CommentedMap()
-        if doc.get('machines') is None:
-            doc['machines'] = CommentedMap()
-        doc['machines'][name] = machine_node(entry)
-        text = yaml_text(doc)
-        if not path.exists():
-            text = MACHINES_HEADER + text + RULES_TEXT
-        data = safe_yaml().load(text)
-        loaded = check_config(data)
-        if loaded.get(name) != entry:
-            raise Refused(f'寫入 {path} 後讀回的內容不一致，沒有登記。')
-        write_text(path, text)
-        self.refresh(loaded, self.hosts(), data.get('avds'))
+        self._add_entry('machines', name, machine_node(entry), entry)
 
     def add_avd(self, name, entry):
         """Adds one AVD made on another host to the avds section of machines.yaml, keeping the
         comments and order already there."""
+        self._add_entry('avds', name, CommentedMap(entry), entry)
+
+    def _add_entry(self, section, name, node, entry):
+        """Writes `node` as `section.name` of machines.yaml (round trip), refused unless it
+        reads back as `entry`; then regenerates the copies."""
         path = self.root / MACHINES_FILE
         doc = round_trip_yaml().load(path.read_text()) if path.exists() else None
         if doc is None:
             doc = CommentedMap()
-        if doc.get('machines') is None:
-            doc['machines'] = CommentedMap()
-        if doc.get('avds') is None:
-            doc['avds'] = CommentedMap()
-        doc['avds'][name] = CommentedMap(entry)
+        for key in ('machines', section):
+            if doc.get(key) is None:
+                doc[key] = CommentedMap()
+        doc[section][name] = node
         text = yaml_text(doc)
         if not path.exists():
             text = MACHINES_HEADER + text + RULES_TEXT
         data = safe_yaml().load(text)
         loaded = check_config(data)
-        if (data.get('avds') or {}).get(name) != entry:
+        if (data.get(section) or {}).get(name) != entry:
             raise Refused(f'寫入 {path} 後讀回的內容不一致，沒有登記。')
         write_text(path, text)
         self.avd_list = data.get('avds') or {}
@@ -1612,6 +1601,7 @@ class Host:
         self.root = Path(root)  # the controller's data root (holds the SSH control sockets)
         self.vm_root = self.entry.get('vm_root') or (str(root) if self.local else DEFAULT_VM_ROOT)
         self.down = None  # why SSH could not reach it in this run
+        self._home = None  # its home folder, once asked (path)
 
     def ssh_argv(self, remote):
         """The local argv that runs the shell text `remote` on this host."""
@@ -1689,7 +1679,7 @@ class Host:
         """A path on this other host with a leading ~ resolved to its home folder (asked once)."""
         if not value or not (value == '~' or value.startswith('~/')):
             return value
-        if getattr(self, '_home', None) is None:
+        if self._home is None:
             home = self.output('sh', ['-c', 'printf %s "$HOME"']).strip()
             if not home.startswith('/'):
                 raise HostError(f'讀不到主機 {self.name} 的家目錄（{home!r}）')
@@ -2053,7 +2043,7 @@ echo $!
 '''
 CONSOLE_NAME = 'vm-console'
 CONSOLE_SCRIPT = r'''port=$1 avd=$2
-exec 3<>"/dev/tcp/127.0.0.1/$port" 2>/dev/null || { echo "連不上主控台 $port" >&2; exit 3; }
+{ exec 3<>"/dev/tcp/127.0.0.1/$port"; } 2>/dev/null || { echo "連不上主控台 $port" >&2; exit 3; }
 reply() {
   out=''
   while IFS= read -r -t 5 line <&3; do
@@ -2458,7 +2448,7 @@ class Android:
                                          start_new_session=True)
         except OSError as exc:
             return f'無法執行模擬器程式：{exc}'
-        wait = float(os.environ.get('VM_ANDROID_START_WAIT') or ANDROID_START_WAIT_SECONDS)
+        wait = start_wait()
         deadline = time.monotonic() + wait
         while True:
             code = child.poll()
@@ -2495,7 +2485,7 @@ class Android:
                     f'{(result.stderr or result.stdout).strip()[-300:]}')
         launcher = result.stdout.strip()
         launcher = int(launcher) if launcher.isdigit() else None
-        wait = float(os.environ.get('VM_ANDROID_START_WAIT') or ANDROID_START_WAIT_SECONDS)
+        wait = start_wait()
         deadline = time.monotonic() + wait
         while True:
             procs = self.all_processes()
@@ -2699,7 +2689,7 @@ class AndroidUnit:
     def __init__(self, avd, lease, android, tmp=None):
         self.avd, self.lease, self.android = avd, lease, android
         self.memory_gb = float((lease or {}).get('memory_gb') or ANDROID_DEFAULT_GB)
-        self.host = (lease or {}).get('host') or LOCAL
+        self.host = lease_host(lease)
         self.tmp = tmp  # on another host: the lease's vm adb files folder, removed on stop
 
     def cores(self):
@@ -2954,6 +2944,15 @@ def emulator_cores(extra, default):
                 raise Refused(f'-cores {value} 不是正整數。改成例如 --emulator-args "-cores 2"。')
             return int(value)
     return int(default) if default else ANDROID_DEFAULT_CORES
+
+
+def lease_host(lease):
+    """The host an emulator lease runs on (none recorded: this controller)."""
+    return (lease or {}).get('host') or LOCAL
+
+
+def start_wait():
+    return float(os.environ.get('VM_ANDROID_START_WAIT') or ANDROID_START_WAIT_SECONDS)
 
 
 def new_lease(who, purpose, current, hours, powered_on_at):
@@ -3211,7 +3210,7 @@ class Transfer:
         self.android = self.folder = None
         self.locals, self.mapped = {}, {}  # index in rest -> local path / path there
         self.pull = None  # (index of the local path or None, local folder, name) for pull
-        values = ('--abi',) if word == 'install' else ('-z',)
+        values = ('-z',)
         words, i = [], 0
         while i < len(self.rest):
             if self.rest[i] in values:
@@ -3220,10 +3219,13 @@ class Transfer:
             if not (self.rest[i].startswith('-') and self.rest[i] != '-'):
                 words.append(i)
             i += 1
-        if word == 'install':
-            if len(words) != 1:
-                raise Refused('模擬器在別台主機時，vm adb install 一次只收一個 APK（vm 要先把它傳過去）。')
-            self.locals = {words[0]: self.rest[words[0]]}
+        if word == 'install':  # adb install [options] APK: the APK is always the last word
+            last = len(self.rest) - 1
+            if last < 0 or self.rest[last].startswith('-') \
+                    or not self.rest[last].lower().endswith('.apk'):
+                raise Refused('模擬器在別台主機時，vm adb install 一次收一個 APK，寫在最後：'
+                              'install [選項] <你這台的 .apk>（vm 要先把它傳過去）。')
+            self.locals = {last: self.rest[last]}
         elif word == 'push':
             if len(words) < 2:
                 raise Refused('用法：vm adb android --avd <名稱> -- push <你這台的檔案>... <裝置路徑>。')
@@ -3314,9 +3316,9 @@ class Vm:
             self._androids[host] = Android(self.host(host))
         return self._androids[host]
 
-    def droid(self, lease):
+    def android_of(self, lease):
         """The emulators of the host an Android lease runs on."""
-        return self.android_on((lease or {}).get('host') or LOCAL)
+        return self.android_on(lease_host(lease))
 
     def remote_root(self, host):
         """The vm_root of another host, a leading ~ resolved there."""
@@ -3325,7 +3327,7 @@ class Vm:
 
     def lease_tmp(self, lease):
         """The folder vm adb uses on another host for this lease's files, or None here."""
-        host = (lease or {}).get('host') or LOCAL
+        host = lease_host(lease)
         lease_id = (lease or {}).get('lease_id') or ''
         if host == LOCAL or not re.fullmatch(r'[0-9a-f]{16}', lease_id):
             return None
@@ -3333,12 +3335,12 @@ class Vm:
 
     def android_unit(self, avd, lease):
         tmp = None
-        if lease and (lease.get('host') or LOCAL) != LOCAL:
+        if lease and lease_host(lease) != LOCAL:
             try:
                 tmp = self.lease_tmp(lease)
             except HostError:
                 tmp = None
-        return AndroidUnit(avd, lease, self.droid(lease), tmp)
+        return AndroidUnit(avd, lease, self.android_of(lease), tmp)
 
     def limits_of(self, host):
         """{'memory_gb', 'cores', 'disk_gb'} a host gives to VMs (any may be missing: no
@@ -3559,7 +3561,7 @@ class Vm:
         """An emulator console port on `host` that no other lease there or running emulator
         uses and whose console and adb ports no program listens on. Never asks an adb server."""
         taken = {lease.get('port') for key, lease in leases.items()
-                 if key != name and is_android(key) and (lease.get('host') or LOCAL) == host}
+                 if key != name and is_android(key) and lease_host(lease) == host}
         taken |= {p['port'] for p in procs if p['port']}
         busy = set(self.android_on(host).listeners() or ())
         for port in ([prefer] if prefer in ANDROID_PORTS else []) + list(ANDROID_PORTS):
@@ -3572,10 +3574,10 @@ class Vm:
         """A port for the lease's own adb server: `prefer` while nothing but that lease's own
         server listens there, else one no other lease records and nothing listens on."""
         lease = leases[name]
-        host = lease.get('host') or LOCAL
-        android = self.droid(lease)
+        host = lease_host(lease)
+        android = self.android_of(lease)
         taken = {other.get('adb_port') for key, other in leases.items()
-                 if key != name and is_android(key) and (other.get('host') or LOCAL) == host}
+                 if key != name and is_android(key) and lease_host(other) == host}
         if prefer and prefer not in taken and \
                 android.server({**lease, 'adb_port': prefer})[0] in ('ok', 'gone'):
             return prefer
@@ -3606,7 +3608,7 @@ class Vm:
         server is started again, isolated (`restart`), and the list read once more."""
         lease = leases[key]
         own = lease['serial']
-        android = self.droid(lease)
+        android = self.android_of(lease)
         serials = android.devices(lease)
         if serials is None and restart and android.server(lease)[0] == 'gone':
             try:
@@ -3699,7 +3701,7 @@ class Vm:
 
     def _boot_steps(self, key, leases, info, port, extra, by):
         lease = leases[key]
-        android = self.droid(lease)
+        android = self.android_of(lease)
         state, detail = android.server(lease)
         if state == 'unknown':
             return detail
@@ -3714,7 +3716,7 @@ class Vm:
         verdict, found = self.check_devices(key, leases, by)
         if verdict != 'ok':
             return self.device_problem(key, lease, verdict, found, by)
-        host = lease.get('host') or LOCAL
+        host = lease_host(lease)
         error = android.start(info, port, extra, self.log_path(avd_of(key), host),
                               adb_env(lease) if host == LOCAL else adb_vars(lease),
                               lease.get('cores'))
@@ -3769,7 +3771,7 @@ class Vm:
         """Before a return: read the device list once (rereads included) when the server is
         up; an extra device is logged and notified but never holds the return back."""
         lease = leases[key]
-        android = self.droid(lease)
+        android = self.android_of(lease)
         if not per_lease_server(lease) or not android.running(avd_of(key)) \
                 or android.server(lease)[0] != 'ok':
             return
@@ -3938,7 +3940,7 @@ class Vm:
             host = self.avd_host(avd_of(key))
             lease = self.store.leases().get(key)
             if lease:
-                host = lease.get('host') or LOCAL
+                host = lease_host(lease)
             rows = self.status_rows(lambda n: n == key, {avd_of(key): host})
             if not lease and rows[0]['status'] == STATUS_OFF and host == LOCAL:
                 self.android.find(avd_of(key))  # refuses with the borrowable names
@@ -3956,7 +3958,7 @@ class Vm:
                 how = (f"操作：vm adb {command_name(key)} -- <adb 參數>（例如 -- install app.apk，"
                        "只有借用者能用）" if per_lease_server(lease) else
                        '這筆是舊借用，沒有專用 adb 服務：vm return 後重借才能用 vm adb')
-                host = lease.get('host') or LOCAL
+                host = lease_host(lease)
                 at = '' if host == LOCAL else f'主機 {host} 上的'
                 cores = f"；固定核心 {lease['cores']}" if lease.get('cores') else ''
                 lines.append(f"{how}；模擬器名稱 {lease['serial']}；模擬器資料夾 {at}"
@@ -4097,6 +4099,16 @@ class Vm:
                 'memory_gb': round(float(registered['memory_gb']) + ANDROID_OVERHEAD_GB, 2),
                 'cores': int(registered['cores']), 'host': host}
 
+    def core_count(self, extra, registered, host):
+        """The cores an emulator boots with (see emulator_cores). On another host its AVD was
+        checked against the android maximum when it was made, so -cores may not ask for more
+        than it was registered with."""
+        count = emulator_cores(extra, registered)
+        if host != LOCAL and registered and count > registered:
+            raise Refused(f'--emulator-args 的 -cores {count} 超過這台模擬器登記的 {registered} 核心'
+                          f'（vm add android 時依 android 的最高值檢查過）。拿掉 -cores 或改小再試。')
+        return count
+
     def pin_emulator(self, units, leases, key, host, count, need, current):
         """Core numbers for an emulator about to boot on `host`: the lowest `count` free cores
         there, after the memory, limit and core checks of that host. Their cpuset text."""
@@ -4117,7 +4129,7 @@ class Vm:
                 procs = self.clear_unleased(key, procs, who, host)
             units = self.units(machines, leases, procs if host == LOCAL else ())
             cores = self.pin_emulator(units, leases, key, host,
-                                      emulator_cores(extra, info['cores']),
+                                      self.core_count(extra, info['cores'], host),
                                       info['memory_gb'], current)
             port = self.free_port(leases, procs, key, host=host)
             leases[key] = {**new_lease(who, purpose, current, hours, None),
@@ -4155,13 +4167,13 @@ class Vm:
             raise Refused('vm adb 只用在 Android 模擬器：vm adb android --avd <名稱> -- <adb 參數>。')
         at = adb_args_or_refuse(args)
         word = args[at]
-        host = (self.store.leases().get(key) or {}).get('host') or LOCAL
+        host = lease_host(self.store.leases().get(key))
         if host != LOCAL and word in REMOTE_REFUSED_FILE_COMMANDS:
             raise Refused(f'{key} 在主機 {host} 上，vm adb 只會替 install、push、pull 搬檔案；{word} 要讀'
                           f'你這台的檔案，在那台用不到。改用 install（一次一個 APK）或 push。')
         if word not in ADB_RETRY_COMMANDS:
             lease, _ = self.adb_attempt(key, who, args, None, False)
-            argv, env = self.droid(lease).adb_command(lease, ['-s', lease['serial'], *args])
+            argv, env = self.android_of(lease).adb_command(lease, ['-s', lease['serial'], *args])
             try:
                 return subprocess.run(argv, env=env).returncode
             except OSError as exc:
@@ -4184,7 +4196,7 @@ class Vm:
                 print(f'vm：重試前核對沒過，不再重試：{exc}', file=sys.stderr)
                 return code or 1  # the last attempt failed even when adb said 0 (size check)
             lease_id = lease['lease_id']
-            android = self.droid(lease)
+            android = self.android_of(lease)
             words = args
             if transfer:
                 words = transfer.ready(android, self.lease_tmp(lease), attempt)
@@ -4228,7 +4240,7 @@ class Vm:
                 raise Refused(f'{key} 上一次開機沒有完成。先 vm start {what}。')
             if lease.get('stop_failed'):
                 raise Refused(f'{key} 正在處理關機失敗，看守會重試；用 vm list {what} 看結果。')
-            android = self.droid(lease)
+            android = self.android_of(lease)
             procs = self.processes_or_refuse(android)
             ports = {p['port'] for p in procs if p['avd'] == avd_of(key)}
             if not ports:
@@ -4274,7 +4286,7 @@ class Vm:
         if not dropped:
             return 'stop', None  # adb's own error: retrying would give the same answer
         if after is None:
-            if self.droid(lease).server(lease)[0] != 'ok':
+            if self.android_of(lease).server(lease)[0] != 'ok':
                 return 'stop', (f'{lease["adb_port"]} 埠已不是這筆借用的 adb 服務，vm 不再送指令，'
                                 '不再重試')
             return 'stop', (f'{serial} 和它的 adb 服務斷線後，{ADB_REREGISTER_WAIT_SECONDS} 秒內沒有'
@@ -4291,7 +4303,7 @@ class Vm:
         dropped link can stay listed for a moment), after that any. None when it is not back
         within ADB_REREGISTER_WAIT_SECONDS, or when the port is no longer the lease's server."""
         start = time.monotonic()
-        android = self.droid(lease)
+        android = self.android_of(lease)
         while True:
             if android.server(lease)[0] != 'ok':
                 return None
@@ -4313,7 +4325,7 @@ class Vm:
         remote, local = paths
         if os.path.isdir(local):
             local = os.path.join(local, os.path.basename(remote.rstrip('/')))
-        android = self.droid(lease)
+        android = self.android_of(lease)
         if android.server(lease)[0] != 'ok':
             return '服務埠已不是這筆借用的 adb 服務，無法核對大小'
         result = android.adb(lease, ['-s', lease['serial'], 'shell', 'stat', '-L', '-c',
@@ -4337,7 +4349,7 @@ class Vm:
         up. Another program on the port: touch nothing and notify. None when adb may go."""
         lease = leases[key]
         what = command_name(key)
-        android = self.droid(lease)
+        android = self.android_of(lease)
         state, detail = android.server(lease)
         if state == 'ok':
             if detail != lease.get('adb_pid'):
@@ -4368,7 +4380,7 @@ class Vm:
         registered = self.store.avds().get(avd) if avd else None
         if registered and registered.get('host') == lease.get('host'):
             return registered['cores']
-        if (lease.get('host') or LOCAL) == LOCAL and avd:
+        if lease_host(lease) == LOCAL and avd:
             try:
                 return self.android.find(avd)['cores']
             except Refused:
@@ -4460,7 +4472,8 @@ class Vm:
                     extra = lease.get('emulator_args') or []
                 units = self.units(machines, leases, procs if unit.host == LOCAL else ())
                 lease['cores'] = self.pin_emulator(units, leases, key, unit.host,
-                                                   emulator_cores(extra, self.lease_cores(lease)),
+                                                   self.core_count(extra, self.lease_cores(lease),
+                                                                   unit.host),
                                                    unit.memory_gb, current)
                 port = self.free_port(leases, procs, key, prefer=lease.get('port'),
                                       host=unit.host)

@@ -122,7 +122,7 @@ vm adb android --avd lab-a35 -- install app.apk                                 
 - **前置條件**：那台主機的帳號家目錄裡有可攜式 JDK 17 與 Android SDK（cmdline-tools、emulator、platform-tools、要用的系統映像），不需 sudo；路徑記在 `host.yaml` 的 `android_sdk`、`java_home`（`vm host add` 的 `--android-sdk`、`--java-home`，`~` 指那台的家目錄）。缺了就請使用者處理，Agent 不改 `host.yaml`。
 - **建立**：`vm add android --host` 在那台用 `avdmanager` 建立模擬器（放在那台 `vm_root` 的 `avd/`），寫入記憶體（`hw.ramSize`）、核心數與資料分割大小，再登記到 `machines.yaml` 的 `avds`。套用「新增機器」的 android 最低／最高（超過最高只有使用者本人 `--human`）、那台的硬碟上限與剩餘硬碟、`kinds`；名稱在所有主機間不能重複。系統映像預設 `system-images;android-35;google_apis_playstore;x86_64`（`--image`），裝置預設 `pixel_6`（`--device`）。建立者不會成為借用者。
 - **只能借登記過的**：別台主機上沒經 `vm add android` 建立的模擬器，`vm list android` 標「未登記」，借用時拒絕。這台的模擬器照舊不用登記。
-- **操作**：隔離規則、`vm adb` 的限制與重試都和這台一樣，adb 在那台執行、用它自己的專用服務，那台預設的 adb 服務與 USB 裝置不會被碰。`install`、`push` 的檔案從你這台目前的資料夾找，vm 先複製到那台的暫存資料夾（重試時不重傳），`pull` 先拉到那台再複製回你這台，指令結束後暫存資料夾就刪掉；adb 印出的路徑會是那台的暫存路徑。`install` 一次一個 APK、`pull` 一次一個裝置路徑；`install-multiple`、`sideload`、`backup`、`restore` 在別台主機不能用。
+- **操作**：隔離規則、`vm adb` 的限制與重試都和這台一樣，adb 在那台執行、用它自己的專用服務，那台預設的 adb 服務與 USB 裝置不會被碰。`install`、`push` 的檔案從你這台目前的資料夾找，vm 先複製到那台的暫存資料夾（重試時不重傳），`pull` 先拉到那台再複製回你這台，指令結束後暫存資料夾就刪掉；adb 印出的路徑會是那台的暫存路徑。`install` 一次一個 APK（寫在最後）、`pull` 一次一個裝置路徑；`install-multiple`、`sideload`、`backup`、`restore` 在別台主機不能用。`vm adb ... -- shell` 不帶指令的互動式 shell 經 SSH 沒有終端機，請改成每次帶指令。`--emulator-args` 的 `-cores` 不能超過登記的核心數。
 - 開機紀錄在那台的 `<vm_root>/android/<名稱>.log`（`vm status android --avd <名稱>` 會列出）。
 
 ## 機器清單
