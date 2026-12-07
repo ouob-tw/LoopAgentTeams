@@ -2483,6 +2483,456 @@ class ResourceRuleTests(VmCase):
         self.ok('borrow', 'win', 'again', when=at(minutes=60))
 
 
+LAB = {'ssh': 'lab', 'vm_root': '/home/kiwi/vm',
+       'limits': {'memory_gb': 23, 'cores': 16, 'disk_gb': 200}, 'kinds': ['android', 'windows']}
+LAB_TARGET = {'hostname': 'lab.example', 'port': 1004, 'user': 'kiwi'}
+
+
+def lab_machine(container, memory, folder, disk=None, **extra):
+    machine = {'container': container, 'memory_gb': memory, 'ports': {'web': 15530},
+               'ssh_host': f'{folder}-ssh', 'folder': folder, 'host': 'lab', **extra}
+    if disk:
+        machine['disk_gb'] = disk
+    return machine
+
+
+class HostCase(VmCase):
+    """Machines on another host (#843): a fake ssh simulates the host `lab`, with its own docker
+    state and call log; nothing reaches a real host."""
+
+    def setUp(self):
+        super().setUp()
+        self.set_host('lab')
+
+    def set_host(self, alias, **fields):
+        state = json.loads(self.ssh_state.read_text())
+        host = state['hosts'].get(alias) or {
+            'docker_state': str(self.tmp / f'docker-{alias}.json'),
+            'events': str(self.tmp / f'events-{alias}.jsonl'), 'home': '/home/kiwi',
+            'memory_gb': 31, 'available_gb': 28, 'cores': 20, 'disk_free_gb': 279,
+            'target': LAB_TARGET}
+        host.update(fields)
+        state['hosts'][alias] = host
+        self.ssh_state.write_text(json.dumps(state))
+        if not Path(host['docker_state']).exists():
+            Path(host['docker_state']).write_text(json.dumps({'containers': {}}))
+        Path(host['events']).touch()
+
+    def set_lab_docker(self, containers):
+        Path(self.tmp / 'docker-lab.json').write_text(json.dumps({'containers': containers}))
+
+    def lab_docker(self):
+        return json.loads((self.tmp / 'docker-lab.json').read_text())['containers']
+
+    def lab_calls(self):
+        rows = [json.loads(line) for line in (self.tmp / 'events-lab.jsonl').read_text().splitlines()]
+        return [r for r in rows if r[1] != 'inspect']
+
+    def write_hosts(self, hosts):
+        (self.root / 'host.yaml').write_text(vm.yaml_text({'hosts': hosts}))
+
+    def hosts(self):
+        return vm.safe_yaml().load((self.root / 'host.yaml').read_text())['hosts']
+
+    def lab_setup(self, extra_machines=None, lab=LAB):
+        """win and mac here as before, plus lwin (12G, cores 0-3) and lmid (6G, cores 4-7) on lab."""
+        self.write_hosts({'lab': lab})
+        machines = self.machines()
+        machines.update(lwin=lab_machine('lab-vm-win', 12, 'lwin', disk=100),
+                        lmid=lab_machine('lab-vm-mid', 6, 'lmid', disk=40),
+                        **(extra_machines or {}))
+        self.write_machines(machines)
+        self.set_lab_docker({'lab-vm-win': {'running': False, 'cpuset': '0-3',
+                                            'memory': 12 * 1024 ** 3},
+                             'lab-vm-mid': {'running': False, 'cpuset': '4-7',
+                                            'memory': 6 * 1024 ** 3}})
+
+    def in_process(self, who='aaaa'):
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        os.environ.clear()
+        os.environ.update(self.env(who))
+        self.addCleanup(vm.ROOT.__setitem__, 'path', None)
+        return vm.Vm(self.root)
+
+
+class HostAddTests(HostCase):
+    def add_lab(self, *extra, **kw):
+        return self.vm('host', 'add', 'lab', '--memory-gb', '23', '--cores', '16',
+                       '--disk-gb', '200', *extra, **kw)
+
+    def test_host_add_checks_then_writes_host_yaml_and_the_index(self):
+        result = self.add_lab('--kinds', 'android,windows')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('已登記主機 lab', result.stdout)
+        self.assertEqual(self.hosts()['lab'], LAB)
+        self.assertIn('vm host add', (self.root / 'host.yaml').read_text())  # header for people
+        index = json.loads((self.root / 'hosts.index.json').read_text())
+        self.assertEqual(index['hosts']['lab'], {**LAB, 'ssh_target': LAB_TARGET})
+        probes = [c for c in self.calls('ssh') if 'vm-host-probe' in c[2]]
+        self.assertEqual(len(probes), 1)
+        self.assertEqual(shlex.split(probes[0][2])[3:], ['vm-host-probe', '~/vm', '', ''])
+        self.assertEqual(self.log()[-1]['action'], 'host-add')
+
+    def test_missing_limits_get_the_suggested_values_and_say_so(self):
+        out = self.ok('host', 'add', 'lab')
+        self.assertEqual(self.hosts()['lab']['limits'],
+                         {'memory_gb': 23, 'cores': 18, 'disk_gb': 229})
+        self.assertIn('建議值', out)
+        self.assertIn('記憶體 23G、核心 18、硬碟 229G', out)
+
+    def test_a_host_missing_kvm_docker_tun_or_disk_is_refused_naming_what(self):
+        cases = {'kvm': ({'kvm': 'denied'}, '/dev/kvm'), 'docker': ({'docker': 'denied'}, 'Docker'),
+                 'tun': ({'tun': 'missing'}, '/dev/net/tun'),
+                 'disk': ({'disk_free_gb': 249}, '硬碟剩 249.0G')}
+        for name, (fields, needle) in cases.items():
+            with self.subTest(name):
+                self.set_host('lab', kvm='ok', docker='ok', tun='ok', disk_free_gb=279)
+                self.set_host('lab', **fields)
+                err = self.refused('host', 'add', 'lab', '--memory-gb', '23', '--cores', '16',
+                                   '--disk-gb', '200')
+                self.assertIn(needle, err)
+                self.assertFalse((self.root / 'host.yaml').exists())
+        self.set_host('lab', kvm='denied', docker='missing', tun='missing', disk_free_gb=100)
+        err = self.refused('host', 'add', 'lab', '--disk-gb', '200')
+        for needle in ('/dev/kvm', 'Docker', '/dev/net/tun', '硬碟剩 100.0G'):
+            self.assertIn(needle, err)  # every missing item at once
+
+    def test_limits_above_the_real_totals_or_an_unreachable_host_are_refused(self):
+        self.assertIn('超過主機實際', self.refused('host', 'add', 'lab', '--memory-gb', '40'))
+        self.assertIn('超過主機實際', self.refused('host', 'add', 'lab', '--cores', '24'))
+        self.set_host('lab', down=True)
+        self.assertIn('SSH 免密碼連不上', self.refused('host', 'add', 'lab'))
+        self.assertFalse((self.root / 'host.yaml').exists())
+
+    def test_android_tools_missing_are_noted_but_not_refused(self):
+        self.set_host('lab', android_missing=['/home/kiwi/sdk/emulator/emulator'],
+                      java_missing=['/home/kiwi/jdk/bin/java'])
+        out = self.ok('host', 'add', 'lab', '--kinds', 'android', '--android-sdk',
+                      '/home/kiwi/sdk', '--java-home', '/home/kiwi/jdk')
+        self.assertIn('Android 環境缺 /home/kiwi/sdk/emulator/emulator', out)
+        self.assertIn('/home/kiwi/jdk/bin/java', out)
+        self.assertEqual(self.hosts()['lab']['android_sdk'], '/home/kiwi/sdk')
+        self.assertIn('沒有給 --android-sdk', self.ok('host', 'add', 'lab2', '--ssh', 'lab',
+                                                     '--kinds', 'android'))
+
+    def test_adding_twice_or_ssh_for_local_is_refused(self):
+        self.add_lab()
+        self.assertIn('已經登記', self.refused('host', 'add', 'lab'))
+        self.assertIn('只能給上限', self.refused('host', 'add', 'local', '--ssh', 'x'))
+        out = self.ok('host', 'add', 'local', '--memory-gb', '100')
+        self.assertEqual(self.hosts()['local'], {'limits': {'memory_gb': 100, 'cores': 30,
+                                                            'disk_gb': 450}})
+        self.assertIn('已登記主機 local', out)
+
+    def test_host_check_reruns_the_checks(self):
+        self.add_lab()
+        self.assertIn('檢查通過', self.ok('host', 'check', 'lab'))
+        self.set_host('lab', kvm='denied')
+        self.assertIn('/dev/kvm', self.refused('host', 'check', 'lab'))
+        self.set_host('lab', down=True)
+        self.assertIn('連不上', self.refused('host', 'check', 'lab'))
+        self.set_host('lab', down=False, kvm='ok')
+        self.assertIn('上限（host.yaml）：記憶體 23G、核心 16、硬碟 200G', self.ok('host', 'check', 'lab'))
+        self.assertIn('不在 host.yaml', self.refused('host', 'check', 'nowhere'))
+
+    def test_host_list_shows_limits_and_usage(self):
+        self.lab_setup()
+        state = self.lab_docker()
+        state['lab-vm-win']['running'] = True
+        self.set_lab_docker(state)
+        out = self.ok('host', 'list')
+        self.assertIn('lab：ssh lab｜上限：記憶體 23G、核心 16、硬碟 200G｜'
+                      '用量：記憶體 12G、核心 4（0,1,2,3）、硬碟 140G｜種類 android、windows', out)
+        self.assertIn('local：這台中控主機｜上限：記憶體 135.05G、核心 30（預設', out)
+        self.set_host('lab', down=True)
+        self.assertIn('lab：ssh lab｜上限：記憶體 23G、核心 16、硬碟 200G｜主機連不上',
+                      self.ok('host', 'list'))
+
+
+class HostMachineTests(HostCase):
+    def test_machines_without_host_stay_here_and_lab_machines_go_over_ssh(self):
+        self.lab_setup()
+        self.ok('borrow', 'lwin', '測試')
+        self.ok('borrow', 'win', '測試', who='bebe')
+        self.assertTrue(self.lab_docker()['lab-vm-win']['running'])
+        self.assertEqual(self.lab_calls(), [['docker', 'start', 'lab-vm-win']])
+        self.assertEqual(self.starts(), [['docker', 'start', 'busi-vm-win']])  # here: win only
+        self.ok('return', 'lwin')
+        self.assertEqual(self.lab_calls()[-1], ['docker', 'stop', '-t', '120', 'lab-vm-win'])
+        self.assertFalse(self.lab_docker()['lab-vm-win']['running'])
+        self.assertNotIn('lwin', self.leases())
+        self.assertNotIn('lab-vm-win', json.dumps(self.calls('docker')))
+        out = self.ok('list')
+        self.assertIn('lwin：關機｜沒有人借用｜主機 lab', out)
+        self.assertIn('win：開機中｜借用者 bebe｜用途 測試｜到期 2026-11-17 11:00（台北）（剩 3 小時 0 分）\n', out)
+
+    def test_every_ssh_call_shares_one_connection_per_host(self):
+        self.lab_setup()
+        self.ok('borrow', 'lwin', '測試')
+        self.ok('list')
+        self.ok('return', 'lwin')
+        calls = self.calls('ssh')
+        self.assertGreater(len(calls), 3)
+        control = f"ControlPath={self.root / '.ssh-ctl'}/%C"
+        for call in calls:
+            options = call[3]
+            for needed in ('BatchMode=yes', 'ControlMaster=auto', control,
+                           f'ControlPersist={vm.SSH_PERSIST_SECONDS}',
+                           f'ConnectTimeout={vm.SSH_CONNECT_TIMEOUT_SECONDS}'):
+                self.assertIn(needed, options)
+        self.assertEqual(stat_mode(self.root / '.ssh-ctl'), 0o700)
+
+    def test_remote_words_reach_the_remote_shell_exactly(self):
+        odd = ["it's", 'a b', '$HOME', '`id`', 'x;y', '{{.State.Running}}', '"q"']
+        text = vm.Host.remote_text('docker', odd, env={'VM_ADB_LEASE': 'a b'})
+        self.assertEqual(shlex.split(text), ['env', 'VM_ADB_LEASE=a b', 'docker', *odd])
+        self.lab_setup()
+        machine = self.in_process()
+        host = machine.host('lab')
+        result = host.run('VM_DOCKER', 'docker', ['inspect', '-f', '{{.State.Running}}', 'x y'])
+        self.assertIn('No such object: x y', result.stderr)  # one word, spaces and all
+        sent = [shlex.split(c[2]) for c in self.calls('ssh')]
+        self.assertIn(['docker', 'inspect', '-f', '{{.State.Running}}', 'x y'], sent)
+
+    def test_the_indexes_carry_each_machines_host_for_host_guard(self):
+        self.lab_setup()
+        self.ok('list')
+        machines = json.loads((self.root / 'machines.index.json').read_text())['machines']
+        self.assertEqual(machines['lwin']['host'], 'lab')
+        self.assertNotIn('host', machines['win'])
+        hosts = json.loads((self.root / 'hosts.index.json').read_text())['hosts']
+        self.assertEqual(hosts['lab']['ssh_target'], LAB_TARGET)
+        self.assertEqual(hosts['lab']['limits'], LAB['limits'])
+
+    def test_a_machine_on_a_host_missing_from_host_yaml_is_refused_with_the_fix(self):
+        machines = self.machines()
+        machines['lx'] = lab_machine('lab-x', 12, 'lx')
+        self.write_machines(machines)
+        err = self.refused('list')
+        self.assertIn('lab', err)
+        self.assertIn('vm host add', err)
+
+    def test_a_broken_host_yaml_falls_back_to_the_last_good_index(self):
+        self.lab_setup()
+        self.ok('borrow', 'lwin', '測試')
+        (self.root / 'host.yaml').write_text('hosts: [broken\n')
+        out = self.ok('list')
+        self.assertIn('沿用上次讀到的主機清單', out)
+        self.assertIn('lwin：', out)
+        self.ok('return', 'lwin')
+        self.assertFalse(self.lab_docker()['lab-vm-win']['running'])
+
+    def add_lab(self, name, disk, cpuset='12-15'):
+        create = self.tmp / f'create-{name}.sh'
+        create.write_text(windows_create('/home/kiwi/vm', name, 12, disk, cpuset))
+        return self.vm('add', name, '--host', 'lab', '--container', f'c-{name}',
+                       '--memory-gb', '12', '--disk-gb', f'{disk:g}', '--port', 'web=8100',
+                       '--ssh-host', f'vm-{name}', '--purpose', '安裝', '--create-file',
+                       str(create))
+
+    def test_add_on_a_host_fits_its_disk_limit_and_free_disk_and_kinds(self):
+        self.lab_setup()  # lwin 100G + lmid 40G registered on lab, limit 200G
+        result = self.add_lab('lnew', 60)  # 140 + 60 = 200: exactly the limit
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.machines()['lnew']['host'], 'lab')
+        script = (self.root / 'lnew/create.sh').read_text()
+        self.assertIn('ROOT=/home/kiwi/vm', script)
+        self.assertIn('在主機 lab 上建立容器', result.stdout)
+        self.assertNotIn('c-lnew', self.keep_list.read_text())  # this host's keep list only
+        result = self.add_lab('lmore', 60)  # 200 + 60 > 200
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('200G＋lmore 的 60G＝260G', result.stderr)
+        self.write_hosts({'lab': {**LAB, 'limits': {**LAB['limits'], 'disk_gb': 400}}})
+        self.set_host('lab', disk_free_gb=109)
+        result = self.add_lab('lmore', 60)  # needs 60 + 50 free on lab
+        self.assertIn('主機 lab 的硬碟不夠登記 lmore：剩 109.0G', result.stderr)
+        self.write_hosts({'lab': {**LAB, 'kinds': ['android']}})
+        self.set_host('lab', disk_free_gb=279)
+        self.assertIn('只放 android', self.add_lab('lmore', 60).stderr)
+        self.assertNotIn('lmore', self.machines())
+        self.assertIn('不在 host.yaml', self.vm('add', 'lz', '--host', 'nowhere', '--container',
+                                                 'c-lz', '--memory-gb', '12', '--ssh-host', 'x',
+                                                 '--purpose', 'p').stderr)
+
+
+def stat_mode(path):
+    return os.stat(path).st_mode & 0o777
+
+
+class HostLimitTests(HostCase):
+    """The limits and usage of host.yaml, with the Spec's example (lab memory_gb 23)."""
+
+    def run_lab(self, *containers):
+        state = self.lab_docker()
+        for container in containers:
+            state[container]['running'] = True
+        self.set_lab_docker(state)
+
+    def test_the_specs_example_exactly_at_the_limit_passes_and_over_it_is_refused(self):
+        extra = {'l5': lab_machine('lab-5', 5, 'l5'), 'l6': lab_machine('lab-6', 6, 'l6')}
+        self.lab_setup(extra)
+        state = self.lab_docker()
+        state.update({'lab-5': {'running': False, 'cpuset': '8-9'},
+                      'lab-6': {'running': False, 'cpuset': '10-11'}})
+        self.set_lab_docker(state)
+        self.run_lab('lab-vm-win', 'lab-vm-mid')  # 12G + 6G = 18G running on lab
+        err = self.refused('borrow', 'l6', '測試')
+        self.assertIn('正在執行的 18G＋這台 6G＝24G，上限 23G', err)
+        self.assertNotIn('l6', self.leases())
+        self.set_host('lab', available_gb=12.9)  # 18 + 5 = 23 fits, but 5G + 8G is not free
+        self.assertIn('記憶體不夠開 l5：主機 lab 可用 12.9G', self.refused('borrow', 'l5', '測試'))
+        self.set_host('lab', available_gb=13)
+        self.ok('borrow', 'l5', '測試')  # 18 + 5 = 23: exactly the limit
+        self.assertTrue(self.lab_docker()['lab-5']['running'])
+
+    def test_core_overlap_and_core_counts_only_look_at_the_same_host(self):
+        extra = {'lx': lab_machine('lab-x', 4, 'lx'), 'lbig': lab_machine('lab-big', 4, 'lbig')}
+        self.lab_setup(extra)
+        state = self.lab_docker()
+        state.update({'lab-x': {'running': False, 'cpuset': '2-5'},
+                      'lab-big': {'running': False, 'cpuset': '8-16'}})
+        self.set_lab_docker(state)
+        self.run_lab('lab-vm-win', 'lab-vm-mid')  # cores 0-3 and 4-7 on lab
+        self.set_docker({'busi-vm-win': {'running': False, 'cpuset': '0-3'},
+                         'busi-vm-mac': {'running': False}})
+        self.ok('borrow', 'win', '這台的 0-3 不和 lab 的 0-3 衝突')
+        err = self.refused('borrow', 'lx', '測試')
+        self.assertIn('lwin（核心 0-3）共用核心 2,3', err)
+        self.assertNotIn('win（核心 0-3）', err.replace('lwin（核心 0-3）', ''))
+        err = self.refused('borrow', 'lbig', '測試')  # 8 running + 9 = 17 > 16
+        self.assertIn('共 17 核，上限 16 核', err)
+
+    def test_emulator_cores_are_the_lowest_free_ones_or_refused(self):
+        self.lab_setup()
+        self.run_lab('lab-vm-win', 'lab-vm-mid')
+        machine = self.in_process()
+        units = machine.units(machine.store.machines(), {})
+        self.assertEqual(machine.cores_for(units, 'android:a2', 'lab', 4), [8, 9, 10, 11])
+        self.set_host('lab', cores=10)  # only 8 and 9 left, though the limit (16) is not reached
+        machine._hosts = {}
+        with self.assertRaises(vm.Refused) as caught:
+            machine.cores_for(units, 'android:a2', 'lab', 4)
+        self.assertIn('沒有 4 個空閒核心', str(caught.exception))
+        self.assertEqual(vm.pick_cores(20, {0, 1, 2, 3, 4, 5, 6, 7}, 4), [8, 9, 10, 11])
+        self.assertIsNone(vm.pick_cores(8, set(range(6)), 4))
+
+    def test_a_lab_lease_pinned_by_an_emulator_counts_on_lab(self):
+        self.lab_setup()
+        machine = self.in_process()
+        lease = {'host': 'lab', 'cores': '0-3', 'memory_gb': 6}
+        unit = vm.AndroidUnit('a1', lease, machine.android)
+        self.assertEqual((unit.host, unit.cores()), ('lab', ({0, 1, 2, 3}, 0)))
+
+
+class HostDownTests(HostCase):
+    def setUp(self):
+        super().setUp()
+        self.lab_setup({'lfree': lab_machine('lab-free', 12, 'lfree')})
+        state = self.lab_docker()
+        state['lab-free'] = {'running': False}
+        self.set_lab_docker(state)
+        self.hcom_list.write_text(json.dumps([
+            {'name': 'aaaa', 'base_name': 'aaaa', 'status': 'listening', 'tag': 'boss-qa'},
+            {'name': 'bebe', 'base_name': 'bebe', 'status': 'listening'},
+            {'name': 'boss', 'base_name': 'boss', 'status': 'listening'}]))
+        self.ok('borrow', 'lwin', '測試')  # 3 hours
+        self.ok('borrow', 'win', '測試', '--hours', '1', who='bebe')
+        self.set_host('lab', down=True)
+
+    def test_status_says_the_host_is_unreachable_and_local_machines_are_unaffected(self):
+        out = self.ok('list')
+        self.assertIn('lwin：主機連不上（ssh: connect to host lab port 22: Connection timed out）'
+                      '｜借用者 aaaa', out)
+        self.assertIn('win：開機中｜借用者 bebe', out)
+        self.assertIn('lfree：主機連不上', out)
+
+    def test_borrow_and_return_on_an_unreachable_host_change_nothing(self):
+        self.assertIn('aaaa 借用中', self.refused('borrow', 'lwin', '再借', who='bebe'))
+        self.assertIn('主機 lab 連不上', self.refused('borrow', 'lfree', '測試', who='bebe'))
+        self.assertNotIn('lfree', self.leases())
+        self.assertIn('主機 lab 連不上', self.refused('return', 'lwin'))
+        self.assertIn('lwin', self.leases())
+        self.ok('extend', 'lwin', '--hours', '1')  # needs nothing from the host
+        self.ok('return', 'win', who='bebe')  # this host goes on as usual
+
+    def test_watcher_keeps_the_lease_reminds_defers_the_stop_and_takes_it_back_later(self):
+        self.watch(at(hours=2, minutes=51))  # 9 minutes before lwin expires; win expired
+        self.assertIn('lwin', self.leases())
+        self.assertNotIn('win', self.leases())  # this host's expiry went on as usual
+        self.assertFalse(self.running('busi-vm-win'))
+        reminders = [s for s in self.sends('aaaa') if '將於' in s[-1]]
+        self.assertEqual(len(reminders), 1)
+        self.watch(at(hours=3, minutes=1))
+        self.watch(at(hours=3, minutes=2))
+        self.assertIn('lwin', self.leases())
+        for who in ('aaaa', 'boss'):
+            deferred = [s for s in self.sends(who) if '連不上' in s[-1]]
+            self.assertEqual(len(deferred), 1, self.sends())  # told once, not every round
+        self.assertIn('vm 現在無法關機', deferred[0][-1])
+        self.assertIn('lab-vm-win', json.dumps(self.lab_docker()))
+        self.assertTrue(self.lab_docker()['lab-vm-win']['running'])
+        actions = [e['action'] for e in self.log()]
+        self.assertEqual(actions.count('host-down'), 1)
+        self.assertEqual(actions.count('host-down-deferred'), 1)
+        self.set_host('lab', down=False)
+        self.watch(at(hours=3, minutes=3))
+        self.assertNotIn('lwin', self.leases())
+        self.assertFalse(self.lab_docker()['lab-vm-win']['running'])
+        self.assertEqual(self.lab_calls()[-1], ['docker', 'stop', '-t', '120', 'lab-vm-win'])
+        self.assertIn('host-up', [e['action'] for e in self.log()])
+        self.assertEqual(json.loads((self.root / 'watch-state.json').read_text())['hosts_down'], {})
+
+    def test_low_memory_on_one_host_only_stops_and_pauses_that_host(self):
+        self.set_host('lab', down=False, available_gb=5)
+        self.watch(at(minutes=1))
+        self.assertFalse(self.lab_docker()['lab-vm-win']['running'])
+        self.assertIn('lwin', self.leases())  # kept, as on this host
+        self.assertTrue(self.running('busi-vm-win'))
+        state = json.loads((self.root / 'watch-state.json').read_text())
+        self.assertIn('lab', state['host_low_memory'])
+        self.assertFalse(state.get('low_memory'))
+        self.assertIn('主機 lab 可用記憶體不足', self.refused('borrow', 'lfree', '測試', who='bebe'))
+        self.assertIn('主機 lab 可用記憶體不足', self.ok('list'))
+        self.ok('return', 'win', who='bebe')
+        self.ok('borrow', 'mac', '這台照常', who='bebe')
+        self.set_host('lab', available_gb=28)
+        self.watch(at(minutes=2))  # lab is back above the reserve
+        self.ok('start', 'lwin')
+        self.set_memory(5)
+        self.watch(at(minutes=3))
+        self.assertFalse(self.running('busi-vm-mac'))
+        self.assertTrue(self.lab_docker()['lab-vm-win']['running'])
+        state = json.loads((self.root / 'watch-state.json').read_text())
+        self.assertEqual(state['host_low_memory'], {})
+        self.assertTrue(state['low_memory'])
+
+
+class HostProbeScriptTests(unittest.TestCase):
+    def test_the_probe_script_prints_every_key_vm_reads(self):
+        tmp = Path(tempfile.mkdtemp(prefix='vm-probe-'))
+        self.addCleanup(subprocess.run, ['rm', '-rf', str(tmp)])
+        (tmp / 'bin').mkdir()
+        docker = tmp / 'bin/docker'
+        docker.write_text('#!/bin/sh\nexit 0\n')  # a stand-in: the real docker is never run
+        docker.chmod(0o755)
+        env = {**os.environ, 'PATH': f"{tmp / 'bin'}:{os.environ['PATH']}"}
+        result = subprocess.run(['sh', '-c', vm.PROBE_SCRIPT, vm.PROBE_NAME,
+                                 str(tmp / 'vm/not/yet'), str(tmp / 'sdk'), str(tmp / 'jdk')],
+                                env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        keys = [line.split('=', 1)[0] for line in result.stdout.splitlines()]
+        for key in ('home', 'root', 'mem_total_kb', 'mem_available_kb', 'cores', 'kvm', 'tun',
+                    'docker', 'disk_free_kb'):
+            self.assertEqual(keys.count(key), 1, (key, result.stdout))
+        self.assertIn('docker=ok', result.stdout)
+        self.assertEqual(keys.count('android_missing'), 4)
+        self.assertIn(f"java_missing={tmp / 'jdk/bin/java'}", result.stdout)
+        tilde = subprocess.run(['sh', '-c', vm.PROBE_SCRIPT, vm.PROBE_NAME, '~/vm', '', ''],
+                               env=env, capture_output=True, text=True, timeout=30)
+        self.assertIn(f"root={os.environ['HOME']}/vm", tilde.stdout)
+
+
 class PackagingTests(unittest.TestCase):
     def test_programs_live_in_the_skill_and_the_unit_runs_the_installed_copy(self):
         unit = (SKILL / 'scripts/vm-watch.service').read_text()

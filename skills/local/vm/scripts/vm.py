@@ -130,6 +130,7 @@ SSH_CONNECT_TIMEOUT_SECONDS = 10
 SSH_PERSIST_SECONDS = 120
 SSH_UNREACHABLE = 255  # ssh's own exit code when it could not reach or log in to the host
 LOCAL_RESERVED_CORES = 2  # cores the default limits of a host leave to the host itself
+HOST_LIMITS = ('memory_gb', 'cores', 'disk_gb')  # host.yaml limits, in the order shown
 
 NAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
 CONTAINER_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]*$')
@@ -170,7 +171,8 @@ ANDROID_UNLEASED_GRACE = dt.timedelta(minutes=10)
 GRACE_MINUTES = int(ANDROID_UNLEASED_GRACE.total_seconds() // 60)
 ANDROID_BOOT_ARGS = ['-no-window', '-no-audio', '-no-boot-anim', '-gpu', 'swiftshader_indirect']
 ANDROID_FIELDS = ('kind', 'avd', 'avd_home', 'sdk', 'memory_gb', 'port', 'serial',
-                  'emulator_args', 'lease_id', 'adb_port', 'adb_pid', 'adb_started_at')
+                  'emulator_args', 'lease_id', 'adb_port', 'adb_pid', 'adb_started_at',
+                  'host', 'cores')
 ANDROID_RESERVED_ARGS = {'-avd', '-port', '-ports', '-no-window'}
 
 STATUS_OFF = '關機'
@@ -547,6 +549,13 @@ def hosts_index_of(hosts, targets):
             entry['ssh_target'] = targets[name]
         entries[name] = entry
     return {'generated_by': f'vm 由 {HOSTS_FILE} 產生，不要手改', 'hosts': entries}
+
+
+def limits_text(limits):
+    """Host limits for people, e.g. 記憶體 23G、核心 16、硬碟 200G."""
+    units = {'memory_gb': 'G', 'cores': '', 'disk_gb': 'G'}
+    return '、'.join(f'{RULE_NAMES[f]} {limits[f]:g}{units[f]}' for f in HOST_LIMITS
+                     if f in limits)
 
 
 def host_node(host):
@@ -3854,6 +3863,8 @@ class Vm:
                 raise Refused(f'{key} 沒有人借用，直接用 vm borrow --human {command_name(key)} '
                               '<用途>。')
             what = '轉給使用者' if to_human else '關機'
+            unit = None if to_human else self.unit(key, lease, machines)
+            running = None if to_human else unit.running()  # an unreachable host refuses here
             if not lease.get('human'):
                 self.hcom.send(lease['borrower'], f'vm：使用者強制收回了你借的 {key}，'
                                f'機器將{what}。請停止使用這台機器。')
@@ -3865,8 +3876,7 @@ class Vm:
                 expires = parse(leases[key]['expires_at'])
                 self.store.save_leases(leases)
                 return f'{key} 已轉給使用者，到期 {taipei(expires)}。'
-            unit = self.unit(key, lease, machines)
-            if unit.running():
+            if running:
                 if not stop_machine(self.store, unit, key, lease, self.hcom, '強制收回', True,
                                     HUMAN):
                     raise Refused(f'{key} 關機失敗，借用保留，看守程式會每輪重試；'
@@ -3913,9 +3923,9 @@ class Vm:
                      'disk_gb': math.floor(disk_free - DISK_MARGIN_GB)}
         totals = {'memory_gb': memory_gb, 'cores': cores}
         limits, used_suggestion = {}, []
-        for field in RULE_FIELDS:
+        for field in HOST_LIMITS:
             value = wanted.get(field)
-            label, unit = RULE_NAMES[field], RULE_UNITS[field]
+            label, unit = RULE_NAMES[field], {'cores': ''}.get(field, 'G')
             if value is None:
                 value = suggested[field]
                 if value is None or value <= 0:
@@ -3993,8 +4003,8 @@ class Vm:
             self.store.add_host(name, entry)
             self.store.log('host-add', None, None,
                            f'{name}：' + json.dumps(entry, ensure_ascii=False), who)
-        shown = '、'.join(f'{RULE_NAMES[f]} {limits[f]:g}{RULE_UNITS[f]}' for f in RULE_FIELDS)
-        return '\n'.join([f'已登記主機 {name}（{HOSTS_FILE}），分給虛擬機的上限：{shown}。', *lines])
+        return '\n'.join([f'已登記主機 {name}（{HOSTS_FILE}），分給虛擬機的上限：{limits_text(limits)}。',
+                          *lines])
 
     def host_check(self, name):
         """Run the host checks again on a registered host; refused when one fails."""
@@ -4012,9 +4022,7 @@ class Vm:
         except HostDown as exc:
             raise Refused(f'主機 {name}：SSH 免密碼連不上（{exc.why}）。') from None
         lines = [l for l in lines if not l.startswith('沒給的上限')]
-        cap = '、'.join(f'{RULE_NAMES[f]} {limits[f]:g}{RULE_UNITS[f]}' for f in RULE_FIELDS
-                       if f in limits)
-        lines.insert(0, f'上限（{HOSTS_FILE}）：{cap or "沒有"}。')
+        lines.insert(0, f'上限（{HOSTS_FILE}）：{limits_text(limits) or "沒有"}。')
         if problems:
             raise Refused(f'主機 {name} 檢查沒過：' + '；'.join(problems) + '。\n' + '\n'.join(lines))
         return '\n'.join([f'主機 {name} 檢查通過。', *lines])
@@ -4031,8 +4039,7 @@ class Vm:
             entry = hosts.get(name) or {}
             limits = self.limits_of(name)
             where = f'ssh {entry["ssh"]}' if name != LOCAL else '這台中控主機'
-            cap = '、'.join(f'{RULE_NAMES[f]} {limits[f]:g}{RULE_UNITS[f]}'
-                            for f in RULE_FIELDS if f in limits)
+            cap = limits_text(limits)
             if name == LOCAL and not entry.get('limits'):
                 cap += '（預設：實際值扣掉留給主機的部分；硬碟只看實際剩餘）'
             try:
