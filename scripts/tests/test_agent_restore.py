@@ -2,6 +2,7 @@ import importlib.machinery
 import importlib.util
 from contextlib import closing
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -38,7 +39,7 @@ def plain(cwd, home=None, pane=None):
 
 
 def body(argv):
-    """The command after the `env` prefix."""
+    """The command after the `lat-agent-restore exec|hcom` prefix."""
     return argv[next(i for i, a in enumerate(argv) if a in {'claude', 'codex', 'hcom'}):]
 
 
@@ -84,9 +85,9 @@ class BuildTests(unittest.TestCase):
     def test_hcom_resume_uses_name_and_directory(self):
         argv = restore.build_hcom('claude', HCOM_CLAUDE[1:], 'tugi', HCOM, '/w', {'CLAUDE_CONFIG_DIR': '/c'},
                                   ['--dangerously-skip-permissions'])
-        self.assertEqual(argv, ['env', '-C', '/w', f'HCOM_DIR={HCOM}', 'CLAUDE_CONFIG_DIR=/c',
+        self.assertEqual(argv, ['lat-agent-restore', 'hcom', '--cwd', '/w', '--set', f'HCOM_DIR={HCOM}',
+                                '--set', 'CLAUDE_CONFIG_DIR=/c', '--',
                                 'hcom', 'r', 'tugi', '--go', '--run-here', '--dir', '/w'])
-        self.assertEqual(argv[0], 'env')
 
     def test_adopted_hcom_session_forwards_original_options(self):
         argv = restore.build_hcom('claude', ['--dangerously-skip-permissions', 'hi'], 'luna', HCOM, '/w', {}, [])
@@ -491,6 +492,20 @@ class LegacyTests(unittest.TestCase):
             self.assertEqual(restore.legacy_command('claude', 'S1', self.state, '/pane')[2:],
                              (['claude', '--resume', 'S1'], {}))
 
+    def test_old_hcom_record_runs_through_the_retry(self):
+        self.write('claude', 'S1', {'cwd': str(self.state), 'hcom': {'name': 'tugi', 'directory': HCOM},
+                                    'client_env': {'CLAUDE_CONFIG_DIR': '/c'}})
+        env = {'LAT_RESTORE_STATE_DIR': str(self.state), 'LAT_HCOM_PAUSED_DIR': str(self.state / 'none'),
+               'HCOM_INSTANCE_NAME': 'old'}
+        with mock.patch.dict(os.environ, env), mock.patch.object(restore, 'run_hcom', return_value=5) as run, \
+                mock.patch.object(restore, 'wait_quietly'):
+            self.assertEqual(restore.legacy_resume('claude', 'S1'), 5)
+        cwd, sets, command = run.call_args.args
+        self.assertEqual((cwd, sets, command), (str(self.state), [f'HCOM_DIR={HCOM}'],
+                                                ['hcom', 'r', 'tugi', '--go', '--run-here', '--dir', str(self.state)]))
+        base = run.call_args.kwargs['base_env']
+        self.assertEqual((base.get('CLAUDE_CONFIG_DIR'), base.get('HCOM_INSTANCE_NAME')), ('/c', None))
+
     def test_old_plain_record_gets_no_permission_flags(self):
         self.write('codex', 'T1', {'mode': {'approval': 'never', 'sandbox': {'type': 'danger-full-access'}}})
         self.assertEqual(restore.legacy_command('codex', 'T1', self.state, '/p')[2], ['codex', 'resume', 'T1'])
@@ -507,6 +522,213 @@ class LegacyTests(unittest.TestCase):
                               'CODEX_HOME=/acct', '--', sys.executable, '-c', script],
                              env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(json.loads(out.stdout), [str(self.state), [], '/acct'], out.stderr)
+
+
+FAKE_HCOM = r"""#!/bin/bash
+# Fake hcom for restore tests. Each call takes the next line of $FAKE_PLAN:
+#   lock          fail before starting anything (as hcom does on a locked database)
+#   run CODE EV   exec into bash (as `--run-here` does), optionally record EV for the name, exit CODE;
+#                 EV: status | ready | launch_failed (what a failed `hcom pty` writes) |
+#                 nopid / pid (only the instance row, without / with the client's PID) |
+#                 hook_nopid (Claude's start hook wrote a status, but the row has no PID: nehive) |
+#                 reaped_nopid (hcom r reaped the old dead row first, then the new row has no PID)
+#   stop          (any `hcom stop` call) succeed
+echo "$PWD|$HCOM_DIR|$*" >> "$FAKE_LOG"
+if [ "$1" = stop ]; then exit 0; fi
+n=$(( $(cat "$FAKE_COUNT" 2>/dev/null || echo 0) + 1 )); echo $n > "$FAKE_COUNT"
+read -r action code event < <(sed -n "${n}p" "$FAKE_PLAN")
+case "$action" in
+  lock) echo 'Error: No instances launched (0/1): database is locked' >&2; exit 1 ;;
+  run) exec bash -c '[ -n "$2" ] && "$FAKE_PY" -c "
+import sqlite3, sys, json, datetime
+db = sqlite3.connect(sys.argv[1] + \"/hcom.db\")
+rows = {\"ready\": [(\"life\", {\"action\": \"ready\"})], \"status\": [(\"status\", {\"context\": \"start\"})],
+        \"launch_failed\": [(\"status\", {\"context\": \"launch_failed\", \"status\": \"inactive\"}),
+                          (\"life\", {\"action\": \"launch_failed\"})], \"nopid\": [], \"pid\": [],
+        \"reaped_nopid\": [(\"life\", {\"action\": \"stopped\", \"reason\": \"process_exit\"}),
+                         (\"life\", {\"action\": \"created\"})],
+        \"hook_nopid\": [(\"status\", {\"context\": \"start\", \"status\": \"listening\"})]}[sys.argv[3]]
+if sys.argv[3] in (\"nopid\", \"pid\", \"hook_nopid\", \"reaped_nopid\"):  # the row hcom r created; hcom pty fills in the PID once it can
+    db.execute(\"INSERT OR REPLACE INTO instances VALUES (?, ?, ?)\",
+               (sys.argv[2], 4242 if sys.argv[3] == \"pid\" else None, datetime.datetime.now().timestamp()))
+for kind, data in rows:
+    db.execute(\"INSERT INTO events (timestamp, type, instance, data) VALUES (?, ?, ?, ?)\",
+               (datetime.datetime.now(datetime.timezone.utc).isoformat(), kind, sys.argv[2], json.dumps(data)))
+db.commit()" "$HCOM_DIR" "$3" "$2"; exit "$1"' runner "$code" "$event" "$2" ;;
+esac
+exit 99
+"""
+
+
+class HcomRetryTests(unittest.TestCase):
+    """`lat-agent-restore hcom`: retry `hcom r` only when it failed before the client started."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='issue855-retry-')
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.bin, self.hcom_dir, self.work = root / 'bin', root / 'hcom', root / 'work'
+        for path in (self.bin, self.hcom_dir, self.work):
+            path.mkdir()
+        (self.bin / 'hcom').write_text(FAKE_HCOM)
+        (self.bin / 'hcom').chmod(0o755)
+        with closing(sqlite3.connect(self.hcom_dir / 'hcom.db')) as db:
+            db.execute('CREATE TABLE events (id INTEGER PRIMARY KEY, timestamp TEXT, type TEXT, instance TEXT, data TEXT)')
+            db.execute('CREATE TABLE instances (name TEXT PRIMARY KEY, pid INTEGER, created_at REAL)')
+            db.commit()
+        self.log, self.plan = root / 'calls.log', root / 'plan'
+        self.env = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', FAKE_LOG=str(self.log),
+                        FAKE_PLAN=str(self.plan), FAKE_COUNT=str(root / 'count'), FAKE_PY=sys.executable)
+        self.now, self.sleeps = [0.0], []
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now[0] += seconds
+
+    def run_plan(self, *plan, launch_failed=None, clear=None, run_seconds=0.0):
+        self.plan.write_text('\n'.join(plan) + '\n')
+        out = io.StringIO()
+
+        def spawn(*args, **kwargs):
+            self.now[0] += run_seconds
+            return subprocess.Popen(*args, **kwargs, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        command = ['hcom', 'r', 'tugi', '--go', '--run-here', '--dir', str(self.work)]
+        options = {} if launch_failed is None else {'launch_failed': launch_failed}
+        code = restore.run_hcom(str(self.work), [f'HCOM_DIR={self.hcom_dir}'], command, base_env=self.env,
+                                spawn=spawn, sleep=self.sleep, clock=lambda: self.now[0], out=out,
+                                clear=clear or (lambda *a: False), **options)
+        calls = self.log.read_text().splitlines() if self.log.exists() else []
+        return code, calls, out.getvalue()
+
+    def test_locked_database_is_retried_until_the_client_starts(self):
+        code, calls, out = self.run_plan('lock', 'lock', 'run 0 ready')
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[0], f'{self.work}|{self.hcom_dir}|r tugi --go --run-here --dir {self.work}')
+        self.assertEqual(len(self.sleeps), 2)
+        self.assertIn('hcom exited 1 before starting the client; try 2/6', out)
+
+    def test_always_failing_stops_within_limits_and_prints_the_manual_command(self):
+        code, calls, out = self.run_plan(*['lock'] * 10)
+        self.assertEqual(code, 1)
+        self.assertLessEqual(len(calls), restore.HCOM_TRIES)
+        self.assertGreaterEqual(len(calls), 4)
+        self.assertLessEqual(sum(self.sleeps), restore.HCOM_DEADLINE)
+        last = out.strip().splitlines()[-1]
+        self.assertIn(f'could not restore tugi after {len(calls)} tries: hcom exited 1 before starting the client', last)
+        self.assertIn(f'Restore by hand: env -C {self.work} HCOM_DIR={self.hcom_dir} hcom r tugi --go --run-here '
+                      f'--dir {self.work}', last)
+
+    def test_client_that_ran_and_exited_is_not_started_again(self):
+        for plan in ('run 1 status', 'run 0', 'run 3 ready'):
+            with self.subTest(plan=plan):
+                self.log.unlink(missing_ok=True)
+                Path(self.env['FAKE_COUNT']).unlink(missing_ok=True)
+                code, calls, out = self.run_plan(plan, 'run 0 ready')
+                self.assertEqual((code, len(calls), out), (int(plan.split()[1]), 1, ''))
+
+    def test_long_run_counts_as_started_even_without_hcom_records(self):
+        code, calls, _ = self.run_plan('run 1 launch_failed', 'run 0 ready', run_seconds=restore.HCOM_START_GRACE)
+        self.assertEqual((code, len(calls)), (1, 1))
+
+    def test_client_killed_by_hcom_pty_right_after_exec_is_retried(self):
+        # hcom pty could not record the child's PID (database locked) and killed it at once.
+        cleared = []
+        code, calls, out = self.run_plan('run 1 launch_failed', 'run 0 ready',
+                                         clear=lambda *a: cleared.append(a[:3]) or True)
+        self.assertEqual((code, len(calls)), (0, 2))
+        self.assertIn('hcom killed the client before it ran: it could not record its PID (exit 1); try 2/6', out)
+        self.assertEqual(cleared[0][:2], (str(self.hcom_dir), 'tugi'))
+        self.assertIn('cleared the stale HCOM record', out)
+
+    def test_row_left_without_pid_is_retried(self):
+        # hcom pty could write neither the PID nor its launch_failed record (nehive 2026-12-07).
+        code, calls, _ = self.run_plan('run 1 nopid', 'run 0 ready')
+        self.assertEqual((code, len(calls)), (0, 2))
+        for name in ('FAKE_COUNT',):
+            Path(self.env[name]).unlink(missing_ok=True)
+        self.log.unlink()
+        code, calls, _ = self.run_plan('run 1 hook_nopid', 'run 0 ready')  # nehive 2026-12-07
+        self.assertEqual((code, len(calls)), (0, 2))
+        Path(self.env['FAKE_COUNT']).unlink(missing_ok=True)
+        self.log.unlink()
+        code, calls, _ = self.run_plan('run 1 reaped_nopid', 'run 0 ready')  # after a reboot
+        self.assertEqual((code, len(calls)), (0, 2))
+
+    def test_fast_exit_without_proof_of_a_failed_launch_is_not_retried(self):
+        # The client may have run and exited before HCOM recorded anything: no proof it never ran.
+        for plan in ('run 1', 'run 1 pid'):
+            with self.subTest(plan=plan):
+                self.log.unlink(missing_ok=True)
+                Path(self.env['FAKE_COUNT']).unlink(missing_ok=True)
+                code, calls, out = self.run_plan(plan, 'run 0 ready')
+                self.assertEqual((code, len(calls), out), (1, 1, ''))
+
+    def test_unknown_hcom_state_is_not_retried(self):
+        code, calls, _ = self.run_plan('run 1 launch_failed', 'run 0 ready', launch_failed=lambda *a: None)
+        self.assertEqual((code, len(calls)), (1, 1))
+
+    def test_retry_waits_are_jittered_and_capped(self):
+        low = [restore.retry_delay(n, lambda a, b: a) for n in range(1, restore.HCOM_TRIES)]
+        high = [restore.retry_delay(n, lambda a, b: b) for n in range(1, restore.HCOM_TRIES)]
+        self.assertEqual(high, [2.0, 4.0, 8.0, 16.0, 16.0])
+        self.assertEqual(low, [1.0, 2.0, 4.0, 8.0, 8.0])
+
+    def test_command_line_runs_hcom_with_retry(self):
+        self.plan.write_text('lock\nrun 7 status\n')
+        out = subprocess.run([str(SCRIPT), 'hcom', '--cwd', str(self.work), '--set', f'HCOM_DIR={self.hcom_dir}',
+                              '--set', 'CLAUDE_CONFIG_DIR=/c', '--', 'hcom', 'r', 'tugi', '--go', '--run-here',
+                              '--dir', str(self.work)], env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 7, out.stderr)
+        self.assertIn('database is locked', out.stderr)
+        self.assertEqual(len(self.log.read_text().splitlines()), 2)
+        bad = subprocess.run([str(SCRIPT), 'hcom', '--cwd', '/w', '--set', 'PATH=/x', '--', 'hcom', 'r', 'n'],
+                             env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn('unsupported hcom option', bad.stderr)
+
+
+class StaleRowTests(unittest.TestCase):
+    """A row our own failed try left without a process is stopped; anything else is left alone."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='issue855-stale-')
+        self.addCleanup(self.temp.cleanup)
+        self.dir = self.temp.name
+        with closing(sqlite3.connect(Path(self.dir) / 'hcom.db')) as db:
+            db.execute('CREATE TABLE instances (name TEXT PRIMARY KEY, pid INTEGER, created_at REAL, session_id TEXT)')
+            db.executemany('INSERT INTO instances VALUES (?, ?, ?, ?)',
+                           [('ours', None, 100.0, 'S1'), ('older', None, 50.0, 'S2'),
+                            ('alive', os.getpid(), 100.0, 'S3'), ('nosession', None, 100.0, None)])
+            db.commit()
+        self.calls = []
+
+    def run_stop(self, command, **kwargs):
+        self.calls.append(command)
+        return subprocess.CompletedProcess(command, 0, '', '')
+
+    def clear(self, name, processes=lambda name: []):
+        return restore.clear_own_stale_row(self.dir, name, 90.0, {}, run=self.run_stop, processes=processes)
+
+    def test_own_row_without_process_is_stopped(self):
+        self.assertTrue(self.clear('ours'))
+        self.assertEqual(self.calls, [['hcom', 'stop', 'ours']])
+
+    def test_rows_that_may_belong_to_a_process_are_kept(self):
+        self.assertFalse(self.clear('older'))                          # not created by our tries
+        self.assertFalse(self.clear('alive'))                          # its PID runs
+        self.assertFalse(self.clear('ours', processes=lambda n: [1]))  # a process carries the name
+        self.assertFalse(self.clear('missing'))
+        self.assertFalse(self.clear('nosession'))                      # its stop snapshot could not be resumed
+        self.assertEqual(self.calls, [])
+
+    def test_named_processes_reads_environment(self):
+        root = Path(self.dir) / 'proc'
+        for pid, env in ((11, b'A=1\0HCOM_INSTANCE_NAME=tugi\0'), (12, b'HCOM_INSTANCE_NAME=tugix\0'), (13, b'')):
+            (root / str(pid)).mkdir(parents=True)
+            (root / str(pid) / 'environ').write_bytes(env)
+        self.assertEqual(restore.named_processes('tugi', root=str(root)), [11])
 
 
 class InstallTests(unittest.TestCase):
