@@ -12,7 +12,7 @@ import { FAKE_CPA_KEY, resetCredit, resetsBody, startFakeCpa, usageBody, type Fa
 const MIN = 60_000;
 const SCREEN = `({ search: location.search, middle: document.querySelector('.inbox')?.innerText ?? '' })`;
 /** Nothing on the page reaches past the window's width, nothing in the middle column past its own but the tab row. */
-const FITS = `document.documentElement.scrollWidth <= window.innerWidth && [...document.querySelectorAll('.inbox, .inbox *')].every((node) => node.closest('.middle-tabs') || node.scrollWidth <= node.clientWidth + 1)`;
+const FITS = `document.documentElement.scrollWidth <= window.innerWidth && [...document.querySelectorAll('.inbox, .inbox *')].every((node) => node.closest('.middle-tabs') || node.scrollWidth <= node.clientWidth + 1 || getComputedStyle(node).textOverflow === 'ellipsis')`;
 
 let fixture: Fixture;
 let cookie: string;
@@ -81,6 +81,12 @@ async function press(selector: string) {
 const TAPPABLE = `[...document.querySelectorAll('.resets button')].every((button) => { const r = button.getBoundingClientRect(); return r.width >= 44 && r.height >= 44; })`;
 /** Every piece of text in the section at least 16px (ui-baseline); the smallest found otherwise. */
 const SMALLEST = `Math.min(...[...document.querySelectorAll('.resets *')].filter((node) => [...node.childNodes].some((child) => child.nodeType === 3 && child.textContent.trim())).map((node) => parseFloat(getComputedStyle(node).fontSize)))`;
+/** The first card's email: one line, its full text in the title. */
+const EMAIL_ONE_LINE = `(() => { const e = document.querySelector('${card(0)} .email'); return e.title === e.textContent && e.getBoundingClientRect().height < parseFloat(getComputedStyle(e).lineHeight || '0') * 1.6 + 1 })()`;
+/** The count and 兌換 sit on one row, the button at 44px or more, beside or below the email but never across it. */
+const TAIL_TOGETHER = `(() => { const q = (s) => document.querySelector('${card(0)} ' + s).getBoundingClientRect(); const c = q('.count'), b = q('.redeem'), e = q('.email'); return Math.abs((c.top + c.bottom) / 2 - (b.top + b.bottom) / 2) < 2 && b.height >= 44 && b.width >= 44 && (c.top >= e.bottom - 1 || c.left >= e.right - 1) })()`;
+/** With a short email the email, count and 兌換 share one row. */
+const SHORT_ONE_ROW = `(() => { document.querySelector('${card(0)} .email').textContent = 'a@b.co'; const q = (s) => document.querySelector('${card(0)} ' + s).getBoundingClientRect(); const c = q('.count'), b = q('.redeem'), e = q('.email'); return c.top < e.bottom && b.top < e.bottom && c.left >= e.right - 1 })()`;
 /** The section starts below the Codex quota group, overlapping nothing of it. */
 const BELOW = `document.querySelector('.resets').getBoundingClientRect().top >= document.querySelector('.quota [data-client="codex"]').getBoundingClientRect().bottom`;
 
@@ -107,7 +113,11 @@ for (const [round, width] of [1280, 390].entries()) {
 		expect(await tab.eval(TAPPABLE)).toBe(true);
 		expect(await tab.eval<number>(SMALLEST)).toBeGreaterThanOrEqual(16);
 		expect(await tab.eval(FITS)).toBe(true);
+		// The email is one line with its full text in the title; the count and 兌換 stay together, side by side.
+		expect(await tab.eval(EMAIL_ONE_LINE)).toBe(true);
+		expect(await tab.eval(TAIL_TOGETHER)).toBe(true);
 		await shot(tab, `resets-${width}-counts`, { box: '.resets' });
+		expect(await tab.eval(SHORT_ONE_ROW)).toBe(true);
 
 		// 兌換 asks first: the account's usage now and the credit to be used.
 		await press(`${card(0)} .redeem`);

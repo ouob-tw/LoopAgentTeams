@@ -53,7 +53,7 @@
 	<li class="card" class:current={account.current}>
 		<p class="who">
 			{#if account.current}<span class="badge">使用中</span>{/if}
-			<span class="email">{account.email}</span>
+			<span class="email" title={account.email}>{account.email}</span>
 			{#if plan}<span class="plan" class:recorded={plan.recorded} title={plan.title}>{plan.text}</span>{/if}
 			{#if account.state}
 				<span class="state {account.state.kind}">
@@ -211,9 +211,13 @@
 		font-size: max(0.7rem, var(--min-font, 0px));
 		font-weight: 600;
 	}
+	/* One line: an email too long for the card is cut with an ellipsis (its full text in the title). */
 	.email {
 		min-width: 0;
-		overflow-wrap: anywhere;
+		max-width: 100%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		font-weight: 600;
 	}
 	.plan {
