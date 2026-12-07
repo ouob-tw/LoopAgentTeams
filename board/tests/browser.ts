@@ -74,7 +74,9 @@ export class Tab {
 	/** How many errors to keep when the next document commits: those of a load that is loaded again go. */
 	#keepErrors: number | undefined;
 	/** The requests held by `Fetch.enable`, waiting for `Fetch.continueRequest`. */
-	paused: { requestId: string; resourceType: string }[] = [];
+	paused: string[] = [];
+	/** The resource type of each held request (`Document`, `Script`, ...), by its ID. */
+	pausedType = new Map<string, string>();
 	/** The page's uncaught exceptions and console errors; empty it (`errors.length = 0`) to start over. */
 	errors: string[] = [];
 	/** An expression in the page whose value a timed out wait reports, to show what the page was doing. */
@@ -88,7 +90,10 @@ export class Tab {
 		socket.addEventListener('message', (event) => {
 			const message = JSON.parse(String(event.data));
 			if (message.method === 'Page.lifecycleEvent' && message.params.name === 'load') this.#loaded.add(message.params.loaderId);
-			if (message.method === 'Fetch.requestPaused') this.paused.push({ requestId: message.params.requestId, resourceType: message.params.resourceType });
+			if (message.method === 'Fetch.requestPaused') {
+				this.paused.push(message.params.requestId);
+				this.pausedType.set(message.params.requestId, message.params.resourceType);
+			}
 			if (message.method === 'Network.requestWillBeSent') {
 				this.#loaderOf.set(message.params.requestId, message.params.loaderId);
 				if (LOADED_CODE.has(message.params.type)) this.#urlOf.set(message.params.requestId, message.params.request.url);

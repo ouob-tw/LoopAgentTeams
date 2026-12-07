@@ -51,17 +51,19 @@ async function openBoard(gone: (page: number) => boolean, held: (page: number) =
 	void (async () => {
 		let page = 0;
 		while (pumping) {
-			const request = tab.paused[0];
-			if (!request || (request.resourceType !== 'Document' && held(page))) {
+			const id = tab.paused[0];
+			const isPage = !!id && tab.pausedType.get(id) === 'Document';
+			if (!id || (!isPage && held(page))) {
 				await Bun.sleep(10);
 				continue;
 			}
 			tab.paused.shift();
-			if (request.resourceType === 'Document') page++;
+			tab.pausedType.delete(id);
+			if (isPage) page++;
 			const answer =
-				request.resourceType !== 'Document' && gone(page)
-					? tab.send('Fetch.fulfillRequest', { requestId: request.requestId, responseCode: 404, responseHeaders: [{ name: 'content-type', value: 'text/plain' }], body: '' })
-					: tab.send('Fetch.continueRequest', { requestId: request.requestId });
+				!isPage && gone(page)
+					? tab.send('Fetch.fulfillRequest', { requestId: id, responseCode: 404, responseHeaders: [{ name: 'content-type', value: 'text/plain' }], body: '' })
+					: tab.send('Fetch.continueRequest', { requestId: id });
 			await answer.catch(() => {});
 		}
 	})();
