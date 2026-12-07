@@ -530,7 +530,8 @@ FAKE_HCOM = r"""#!/bin/bash
 #   run CODE EV   exec into bash (as `--run-here` does), optionally record EV for the name, exit CODE;
 #                 EV: status | ready | launch_failed (what a failed `hcom pty` writes) |
 #                 nopid / pid (only the instance row, without / with the client's PID) |
-#                 hook_nopid (Claude's start hook wrote a status, but the row has no PID: nehive)
+#                 hook_nopid (Claude's start hook wrote a status, but the row has no PID: nehive) |
+#                 reaped_nopid (hcom r reaped the old dead row first, then the new row has no PID)
 #   stop          (any `hcom stop` call) succeed
 echo "$PWD|$HCOM_DIR|$*" >> "$FAKE_LOG"
 if [ "$1" = stop ]; then exit 0; fi
@@ -544,8 +545,10 @@ db = sqlite3.connect(sys.argv[1] + \"/hcom.db\")
 rows = {\"ready\": [(\"life\", {\"action\": \"ready\"})], \"status\": [(\"status\", {\"context\": \"start\"})],
         \"launch_failed\": [(\"status\", {\"context\": \"launch_failed\", \"status\": \"inactive\"}),
                           (\"life\", {\"action\": \"launch_failed\"})], \"nopid\": [], \"pid\": [],
+        \"reaped_nopid\": [(\"life\", {\"action\": \"stopped\", \"reason\": \"process_exit\"}),
+                         (\"life\", {\"action\": \"created\"})],
         \"hook_nopid\": [(\"status\", {\"context\": \"start\", \"status\": \"listening\"})]}[sys.argv[3]]
-if sys.argv[3] in (\"nopid\", \"pid\", \"hook_nopid\"):  # the row hcom r created; hcom pty fills in the PID once it can
+if sys.argv[3] in (\"nopid\", \"pid\", \"hook_nopid\", \"reaped_nopid\"):  # the row hcom r created; hcom pty fills in the PID once it can
     db.execute(\"INSERT OR REPLACE INTO instances VALUES (?, ?, ?)\",
                (sys.argv[2], 4242 if sys.argv[3] == \"pid\" else None, datetime.datetime.now().timestamp()))
 for kind, data in rows:
@@ -647,6 +650,10 @@ class HcomRetryTests(unittest.TestCase):
             Path(self.env[name]).unlink(missing_ok=True)
         self.log.unlink()
         code, calls, _ = self.run_plan('run 1 hook_nopid', 'run 0 ready')  # nehive 2026-12-07
+        self.assertEqual((code, len(calls)), (0, 2))
+        Path(self.env['FAKE_COUNT']).unlink(missing_ok=True)
+        self.log.unlink()
+        code, calls, _ = self.run_plan('run 1 reaped_nopid', 'run 0 ready')  # after a reboot
         self.assertEqual((code, len(calls)), (0, 2))
 
     def test_fast_exit_without_proof_of_a_failed_launch_is_not_retried(self):

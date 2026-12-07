@@ -814,6 +814,8 @@ def hcom_launch_failed(directory, name, since, since_epoch):
     still waiting to record the PID (nehive 2026-12-07: `status` start at
     12:10:56.05, then the PID write failed and the client was killed). So, since
     the try began (`since` UTC ISO time, `since_epoch` seconds):
+      - only events after this try's `life` `created` count (`hcom r` first reaps a
+        dead row of the same name, which writes `stopped`);
       - `life` `ready` or `stopped` (written only once the PID was recorded) -> the client ran: False;
       - `life` `launch_failed` -> True;
       - else the row HCOM created for this try still has no PID -> True;
@@ -824,23 +826,29 @@ def hcom_launch_failed(directory, name, since, since_epoch):
         return None
     try:
         with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
-            rows = db.execute("SELECT type, data FROM events WHERE instance = ? AND timestamp >= ? "
-                              "AND type = 'life'", (name, since)).fetchall()
+            rows = db.execute("SELECT data FROM events WHERE instance = ? AND timestamp >= ? "
+                              "AND type = 'life' ORDER BY id", (name, since)).fetchall()
             row = db.execute('SELECT pid, created_at FROM instances WHERE name = ?', (name,)).fetchone()
     except sqlite3.Error:
         return None
-    failed = False
-    for kind, data in rows:
+    failed = ran = False
+    for (data,) in rows:
         try:
             event = json.loads(data)
         except ValueError:
             event = None
         if not isinstance(event, dict):
             return None  # cannot tell, so do not retry
-        if kind == 'life' and event.get('action') in ('ready', 'stopped'):
-            return False
-        if kind == 'life' and event.get('action') == 'launch_failed':
+        action = event.get('action')
+        if action == 'created':  # `hcom r` may first reap the old dead row (`stopped`); count from here
+            failed = False
+            ran = False
+        elif action in ('ready', 'stopped'):
+            ran = True
+        elif action == 'launch_failed':
             failed = True
+    if ran:
+        return False
     if failed:
         return True
     if row is not None:

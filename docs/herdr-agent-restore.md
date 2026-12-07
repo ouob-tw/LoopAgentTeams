@@ -31,7 +31,7 @@ Herdr 0.9.5 重開時，會在原面板執行每個面板保存的「重開指�
 
 - **是，重試**：
   1. 結束的程序還是 hcom 本身。`hcom r --run-here` 成功時會把自己換成（exec）HCOM 的啟動腳本（bash），再由它開 Agent；所以程序名稱（`/proc/<pid>/comm`）沒變，就表示還沒交棒給 Agent。這是在程序結束、還沒回收前讀的，不會因為結束太快而讀錯。
-  2. 已經交棒，30 秒內以非 0 結束，而且 HCOM 的紀錄證明 `hcom pty` 沒能寫下 Agent 的程序編號：這次嘗試之後有 `launch_failed` 事件，或這次建立的名稱紀錄裡程序編號仍是空的。`hcom pty` 開了 Agent 後要先寫下程序編號；寫不進去（`failed to persist PTY process: database is locked`）時一定立刻把 Agent 關掉，所以 Agent 沒有真的跑起來。Claude 的啟動鉤子可能已經寫了一筆狀態（nehive 就是這樣），這不算 Agent 起來了。
+  2. 已經交棒，30 秒內以非 0 結束，而且 HCOM 的紀錄證明 `hcom pty` 沒能寫下 Agent 的程序編號：這次嘗試建立名稱紀錄（`created`）之後有 `launch_failed` 事件，或這次建立的名稱紀錄裡程序編號仍是空的（`hcom r` 開始時會先清掉同名的舊紀錄、寫一筆 `stopped`，那筆不算）。`hcom pty` 開了 Agent 後要先寫下程序編號；寫不進去（`failed to persist PTY process: database is locked`）時一定立刻把 Agent 關掉，所以 Agent 沒有真的跑起來。Claude 的啟動鉤子可能已經寫了一筆狀態（nehive 就是這樣），這不算 Agent 起來了。
 - **不是，不重試**：其他情況都當作 Agent 已經跑過、之後正常或異常結束（包括使用者 `/exit`），不會再開一次：程序編號寫下過（紀錄裡有編號、或有 `ready`／`stopped` 事件）、只是沒有任何紀錄、交棒後以結束碼 0 結束、跑超過 30 秒，或讀不到 HCOM 資料庫無法判斷。
 - **次數與等待**：最多 6 次；每次之間等隨機的 1–2、2–4、4–8、8–16、8–16 秒；第一次開始後 60 秒就不再開始新的一次。每次重試前在面板印一行原因與下一次的等待時間。
 - **全部失敗**：面板最後印一行 `could not restore <名稱> after <N> tries: <原因>. Restore by hand: env -C <資料夾> HCOM_DIR=<…> hcom r <名稱> --go --run-here --dir <資料夾>`，可直接複製執行。結束碼沿用最後一次 hcom 的結束碼。
