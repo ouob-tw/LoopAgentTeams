@@ -32,9 +32,11 @@ afterEach(async () => {
 afterAll(() => fixture?.cleanup());
 
 /** A new Chrome on the started board; from then on the page modules it asks for are answered by
- *  `gone(n)` for the n-th such request: a 404 when true, the real file otherwise. While `held(n)`
- *  is true the n-th request waits unanswered. */
-async function openBoard(gone: (n: number) => boolean, held: (n: number) => boolean = () => false) {
+ *  `gone(page)`, where `page` is 0 for the page opened here and 1 for the page loaded again: a 404
+ *  when true, the real file otherwise. A file is gone for every request of a page: Chrome may ask
+ *  for one twice (Vite's modulepreload, then the import), and a second answer that works would make
+ *  the page go on as if nothing was gone. While `held(page)` is true the requests wait unanswered. */
+async function openBoard(gone: (page: number) => boolean, held: (page: number) => boolean = () => false) {
 	browser = await launchChrome({ scripts: [COUNT_LOADS] });
 	tab = browser.tab;
 	const [name, value] = cookie.split('=');
@@ -43,21 +45,23 @@ async function openBoard(gone: (n: number) => boolean, held: (n: number) => bool
 	await tab.send('Network.setCacheDisabled', { cacheDisabled: true });
 	await tab.navigate(`${fixture.url}/`);
 	await tab.boardStarted();
-	await tab.send('Fetch.enable', { patterns: [{ urlPattern: '*/_app/immutable/nodes/*' }] });
+	// The documents too, only to count the pages: each one is let through.
+	await tab.send('Fetch.enable', { patterns: [{ urlPattern: '*/_app/immutable/nodes/*' }, { urlPattern: '*', resourceType: 'Document' }] });
 	pumping = true;
 	void (async () => {
-		let n = 0;
+		let page = 0;
 		while (pumping) {
-			const id = tab.paused[0];
-			if (!id || held(n + 1)) {
+			const request = tab.paused[0];
+			if (!request || (request.resourceType !== 'Document' && held(page))) {
 				await Bun.sleep(10);
 				continue;
 			}
 			tab.paused.shift();
-			n++;
-			const answer = gone(n)
-				? tab.send('Fetch.fulfillRequest', { requestId: id, responseCode: 404, responseHeaders: [{ name: 'content-type', value: 'text/plain' }], body: '' })
-				: tab.send('Fetch.continueRequest', { requestId: id });
+			if (request.resourceType === 'Document') page++;
+			const answer =
+				request.resourceType !== 'Document' && gone(page)
+					? tab.send('Fetch.fulfillRequest', { requestId: request.requestId, responseCode: 404, responseHeaders: [{ name: 'content-type', value: 'text/plain' }], body: '' })
+					: tab.send('Fetch.continueRequest', { requestId: request.requestId });
 			await answer.catch(() => {});
 		}
 	})();
@@ -68,7 +72,7 @@ const toLogin = () =>
 	tab.eval(`(() => { const link = Object.assign(document.createElement('a'), { href: '/login' }); document.body.append(link); link.click(); })()`);
 
 test.skipIf(!CHROME)('a page module that is gone reloads the page once, and the page loaded again works', async () => {
-	await openBoard((n) => n === 1);
+	await openBoard((page) => page === 0);
 	expect(await tab.eval<number>(LOADS)).toBe(1);
 	const from = fixture.serverOutput().length;
 
@@ -88,7 +92,7 @@ test.skipIf(!CHROME)('page modules that stay gone reload the page only once', as
 	let release = false;
 	// The page loaded again finds its modules gone only once the log is marked, so its own report
 	// is told apart from the first page's.
-	await openBoard(() => true, (n) => n > 1 && !release);
+	await openBoard(() => true, (page) => page > 0 && !release);
 	await toLogin();
 	await tab.until(`${LOADS} === 2`, 'the page loaded again');
 	const from = fixture.serverOutput().length;
@@ -105,7 +109,7 @@ test.skipIf(!CHROME)('page modules that stay gone reload the page only once', as
 
 test.skipIf(!CHROME)('a page loaded again that works, and then finds a module gone soon after, does not reload again', async () => {
 	let goneAgain = false;
-	await openBoard((n) => n === 1 || goneAgain);
+	await openBoard((page) => page === 0 || goneAgain);
 	await toLogin();
 	await tab.until(`${LOADS} === 2`, 'the page loaded again');
 	await tab.until(`document.body?.dataset.hydrated !== undefined`, 'the page loaded again to start');
