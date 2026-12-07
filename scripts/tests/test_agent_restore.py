@@ -528,7 +528,9 @@ FAKE_HCOM = r"""#!/bin/bash
 # Fake hcom for restore tests. Each call takes the next line of $FAKE_PLAN:
 #   lock          fail before starting anything (as hcom does on a locked database)
 #   run CODE EV   exec into bash (as `--run-here` does), optionally record EV for the name, exit CODE;
-#                 EV: status | ready | launch_failed (what a failed `hcom pty` writes)
+#                 EV: status | ready | launch_failed (what a failed `hcom pty` writes) |
+#                 nopid / pid (only the instance row, without / with the client's PID) |
+#                 hook_nopid (Claude's start hook wrote a status, but the row has no PID: nehive)
 #   stop          (any `hcom stop` call) succeed
 echo "$PWD|$HCOM_DIR|$*" >> "$FAKE_LOG"
 if [ "$1" = stop ]; then exit 0; fi
@@ -541,7 +543,11 @@ import sqlite3, sys, json, datetime
 db = sqlite3.connect(sys.argv[1] + \"/hcom.db\")
 rows = {\"ready\": [(\"life\", {\"action\": \"ready\"})], \"status\": [(\"status\", {\"context\": \"start\"})],
         \"launch_failed\": [(\"status\", {\"context\": \"launch_failed\", \"status\": \"inactive\"}),
-                          (\"life\", {\"action\": \"launch_failed\"})]}[sys.argv[3]]
+                          (\"life\", {\"action\": \"launch_failed\"})], \"nopid\": [], \"pid\": [],
+        \"hook_nopid\": [(\"status\", {\"context\": \"start\", \"status\": \"listening\"})]}[sys.argv[3]]
+if sys.argv[3] in (\"nopid\", \"pid\", \"hook_nopid\"):  # the row hcom r created; hcom pty fills in the PID once it can
+    db.execute(\"INSERT OR REPLACE INTO instances VALUES (?, ?, ?)\",
+               (sys.argv[2], 4242 if sys.argv[3] == \"pid\" else None, datetime.datetime.now().timestamp()))
 for kind, data in rows:
     db.execute(\"INSERT INTO events (timestamp, type, instance, data) VALUES (?, ?, ?, ?)\",
                (datetime.datetime.now(datetime.timezone.utc).isoformat(), kind, sys.argv[2], json.dumps(data)))
@@ -576,7 +582,7 @@ class HcomRetryTests(unittest.TestCase):
         self.sleeps.append(seconds)
         self.now[0] += seconds
 
-    def run_plan(self, *plan, seen=None, clear=None, run_seconds=0.0):
+    def run_plan(self, *plan, launch_failed=None, clear=None, run_seconds=0.0):
         self.plan.write_text('\n'.join(plan) + '\n')
         out = io.StringIO()
 
@@ -585,7 +591,7 @@ class HcomRetryTests(unittest.TestCase):
             return subprocess.Popen(*args, **kwargs, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         command = ['hcom', 'r', 'tugi', '--go', '--run-here', '--dir', str(self.work)]
-        options = {} if seen is None else {'seen': seen}
+        options = {} if launch_failed is None else {'launch_failed': launch_failed}
         code = restore.run_hcom(str(self.work), [f'HCOM_DIR={self.hcom_dir}'], command, base_env=self.env,
                                 spawn=spawn, sleep=self.sleep, clock=lambda: self.now[0], out=out,
                                 clear=clear or (lambda *a: False), **options)
@@ -620,7 +626,7 @@ class HcomRetryTests(unittest.TestCase):
                 self.assertEqual((code, len(calls), out), (int(plan.split()[1]), 1, ''))
 
     def test_long_run_counts_as_started_even_without_hcom_records(self):
-        code, calls, _ = self.run_plan('run 1', 'run 0 ready', run_seconds=restore.HCOM_START_GRACE)
+        code, calls, _ = self.run_plan('run 1 launch_failed', 'run 0 ready', run_seconds=restore.HCOM_START_GRACE)
         self.assertEqual((code, len(calls)), (1, 1))
 
     def test_client_killed_by_hcom_pty_right_after_exec_is_retried(self):
@@ -629,16 +635,31 @@ class HcomRetryTests(unittest.TestCase):
         code, calls, out = self.run_plan('run 1 launch_failed', 'run 0 ready',
                                          clear=lambda *a: cleared.append(a[:3]) or True)
         self.assertEqual((code, len(calls)), (0, 2))
-        self.assertIn('the client never came up after hcom started it (exit 1); try 2/6', out)
+        self.assertIn('hcom killed the client before it ran: it could not record its PID (exit 1); try 2/6', out)
         self.assertEqual(cleared[0][:2], (str(self.hcom_dir), 'tugi'))
         self.assertIn('cleared the stale HCOM record', out)
 
-    def test_client_killed_without_any_hcom_record_is_retried(self):
-        code, calls, _ = self.run_plan('run 1', 'run 0 ready')
+    def test_row_left_without_pid_is_retried(self):
+        # hcom pty could write neither the PID nor its launch_failed record (nehive 2026-12-07).
+        code, calls, _ = self.run_plan('run 1 nopid', 'run 0 ready')
+        self.assertEqual((code, len(calls)), (0, 2))
+        for name in ('FAKE_COUNT',):
+            Path(self.env[name]).unlink(missing_ok=True)
+        self.log.unlink()
+        code, calls, _ = self.run_plan('run 1 hook_nopid', 'run 0 ready')  # nehive 2026-12-07
         self.assertEqual((code, len(calls)), (0, 2))
 
+    def test_fast_exit_without_proof_of_a_failed_launch_is_not_retried(self):
+        # The client may have run and exited before HCOM recorded anything: no proof it never ran.
+        for plan in ('run 1', 'run 1 pid'):
+            with self.subTest(plan=plan):
+                self.log.unlink(missing_ok=True)
+                Path(self.env['FAKE_COUNT']).unlink(missing_ok=True)
+                code, calls, out = self.run_plan(plan, 'run 0 ready')
+                self.assertEqual((code, len(calls), out), (1, 1, ''))
+
     def test_unknown_hcom_state_is_not_retried(self):
-        code, calls, _ = self.run_plan('run 1', 'run 0 ready', seen=lambda *a: None)
+        code, calls, _ = self.run_plan('run 1 launch_failed', 'run 0 ready', launch_failed=lambda *a: None)
         self.assertEqual((code, len(calls)), (1, 1))
 
     def test_retry_waits_are_jittered_and_capped(self):

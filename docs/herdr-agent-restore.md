@@ -31,14 +31,13 @@ Herdr 0.9.5 重開時，會在原面板執行每個面板保存的「重開指�
 
 - **是，重試**：
   1. 結束的程序還是 hcom 本身。`hcom r --run-here` 成功時會把自己換成（exec）HCOM 的啟動腳本（bash），再由它開 Agent；所以程序名稱（`/proc/<pid>/comm`）沒變，就表示還沒交棒給 Agent。這是在程序結束、還沒回收前讀的，不會因為結束太快而讀錯。
-  2. 已經交棒，但 30 秒內就結束，而且 HCOM 在這次嘗試之後沒有記下這個名稱的任何狀態事件或「ready」事件（HCOM 自己寫的 `launch_failed` 不算）。這是 `hcom pty` 已經開了 Agent、卻寫不進程序編號（`failed to persist PTY process: database is locked`）而立刻把它關掉的情況。
-- **不是，不重試**：其他情況都當作 Agent 已經跑過、之後正常或異常結束（包括使用者 `/exit`），不會再開一次。交棒後以結束碼 0 結束、跑超過 30 秒、有 HCOM 紀錄，或讀不到 HCOM 資料庫無法判斷時，都不重試。
+  2. 已經交棒，30 秒內以非 0 結束，而且 HCOM 的紀錄證明 `hcom pty` 沒能寫下 Agent 的程序編號：這次嘗試之後有 `launch_failed` 事件，或這次建立的名稱紀錄裡程序編號仍是空的。`hcom pty` 開了 Agent 後要先寫下程序編號；寫不進去（`failed to persist PTY process: database is locked`）時一定立刻把 Agent 關掉，所以 Agent 沒有真的跑起來。Claude 的啟動鉤子可能已經寫了一筆狀態（nehive 就是這樣），這不算 Agent 起來了。
+- **不是，不重試**：其他情況都當作 Agent 已經跑過、之後正常或異常結束（包括使用者 `/exit`），不會再開一次：程序編號寫下過（紀錄裡有編號、或有 `ready`／`stopped` 事件）、只是沒有任何紀錄、交棒後以結束碼 0 結束、跑超過 30 秒，或讀不到 HCOM 資料庫無法判斷。
 - **次數與等待**：最多 6 次；每次之間等隨機的 1–2、2–4、4–8、8–16、8–16 秒；第一次開始後 60 秒就不再開始新的一次。每次重試前在面板印一行原因與下一次的等待時間。
 - **全部失敗**：面板最後印一行 `could not restore <名稱> after <N> tries: <原因>. Restore by hand: env -C <資料夾> HCOM_DIR=<…> hcom r <名稱> --go --run-here --dir <資料夾>`，可直接複製執行。結束碼沿用最後一次 hcom 的結束碼。
 - **過期的「still running」紀錄**：`hcom pty` 在上述情況失敗時，HCOM 可能留下沒有程序編號的紀錄，之後 `hcom r` 會回「still running」（2026-12-07 nehive）。重試前，只有同時符合以下條件才執行 `hcom stop <名稱>` 清掉它：紀錄是這次接回開始之後才建立的、紀錄裡有對話編號、紀錄的程序編號是空的或已不存在、而且主機上沒有任何程序帶著 `HCOM_INSTANCE_NAME=<名稱>`。`hcom stop` 會把對話編號和啟動參數存進快照，下一次 `hcom r` 接回同一段對話。接回開始之前就存在的紀錄一律不動。
 - 等待時，面板裡的 Ctrl-C 只送給 Agent，不會讓重試程式結束。
-- 看不到 hcom 的錯誤文字（它和 Agent 共用終端機，不能攔下來），所以不會好轉的錯誤（名稱不存在、`No session ID recorded`、接回前就存在的「still running」紀錄）也會照樣重試，約 1 分鐘後才印出手動指令。
-- Agent 交棒後真的起來了，卻在 30 秒內、HCOM 鉤子還沒寫下任何紀錄前就以非 0 結束（例如對話檔壞掉無法接續），會被當成沒起來而再試，最多 6 次。
+- 看不到 hcom 的錯誤文字（它和 Agent 共用終端機，不能攔下來），所以不會好轉的錯誤（名稱不存在、`No session ID recorded`、接回前就存在的「still running」紀錄）只要發生在交棒前，也會照樣重試，約 1 分鐘後才印出手動指令。
 
 舊格式（`env -C … hcom r …`，沒有重試）已存進 Herdr 的面板：主機上的程式更新後執行 `install-agent-restore.py install --apply`（或 `systemctl --user restart lat-agent-restore`），背景程式重新啟動後會把所有面板的指令重送一次，換成新格式。
 

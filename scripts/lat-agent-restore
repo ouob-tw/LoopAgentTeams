@@ -781,11 +781,10 @@ def exec_plain(argv):
 # A try failed before the client started when:
 #   1. the process that exited is still hcom itself: its name (/proc/PID/comm,
 #      kept while it is an unreaped zombie) is unchanged, so no exec happened; or
-#   2. it did exec, but exited within START_GRACE seconds and HCOM recorded no
-#      sign of the client for NAME since the try began: no `status` event and no
-#      `life` `ready` event. `hcom pty` can still fail after the exec when it
-#      cannot write the child's PID (`failed to persist PTY process: database is
-#      locked`, seen 2026-12-07 for nehive); it then kills the client at once.
+#   2. it did exec, exited non-zero within START_GRACE seconds, and HCOM shows
+#      that `hcom pty` could not write the client's PID and killed it at once
+#      (`failed to persist PTY process: database is locked`, nehive 2026-12-07):
+#      see hcom_launch_failed. A missing record alone is not enough.
 # Anything else counts as a client that ran and exited; it is never started again.
 HCOM_TRIES = 6          # tries in total
 HCOM_DEADLINE = 60.0    # no new try starts this many seconds after the first one
@@ -803,12 +802,22 @@ def hcom_db(directory):
     return Path(directory) / 'hcom.db'
 
 
-def hcom_client_seen(directory, name, since):
-    """True if HCOM recorded the client for NAME since `since` (UTC ISO time); None if it cannot tell.
+def hcom_launch_failed(directory, name, since, since_epoch):
+    """True only with positive evidence that `hcom pty` killed the client before it ran; None if unreadable.
 
-    A `status` event or a `life` `ready` event means the client came up. A failed
-    `hcom pty` writes `life` `launch_failed` plus a `status` event with context
-    `launch_failed` (seen in the 2026-12-07 reproduction); those do not count.
+    Right after spawning the client, `hcom pty` writes the child's PID into the
+    instance row; if that write fails it kills the client's process group at
+    once and, when the database lets it, records `life` `launch_failed` (plus a
+    `status` event with context `launch_failed`). If the PID was written, the
+    client was running under HCOM and is never started again. Status events are
+    no proof either way: Claude's start hook can write one while `hcom pty` is
+    still waiting to record the PID (nehive 2026-12-07: `status` start at
+    12:10:56.05, then the PID write failed and the client was killed). So, since
+    the try began (`since` UTC ISO time, `since_epoch` seconds):
+      - `life` `ready` or `stopped` (written only once the PID was recorded) -> the client ran: False;
+      - `life` `launch_failed` -> True;
+      - else the row HCOM created for this try still has no PID -> True;
+      - anything else (no row: stopped normally; a PID: it was recorded) -> False.
     """
     database = hcom_db(directory)
     if not database.is_file():
@@ -816,22 +825,27 @@ def hcom_client_seen(directory, name, since):
     try:
         with closing(sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
             rows = db.execute("SELECT type, data FROM events WHERE instance = ? AND timestamp >= ? "
-                              "AND type IN ('status', 'life')", (name, since)).fetchall()
+                              "AND type = 'life'", (name, since)).fetchall()
+            row = db.execute('SELECT pid, created_at FROM instances WHERE name = ?', (name,)).fetchone()
     except sqlite3.Error:
         return None
+    failed = False
     for kind, data in rows:
         try:
             event = json.loads(data)
         except ValueError:
             event = None
         if not isinstance(event, dict):
-            if kind == 'status':
-                return None  # unreadable status: cannot tell, so do not retry
-            continue
-        if kind == 'status' and event.get('context') != 'launch_failed':
-            return True
-        if kind == 'life' and event.get('action') == 'ready':
-            return True
+            return None  # cannot tell, so do not retry
+        if kind == 'life' and event.get('action') in ('ready', 'stopped'):
+            return False
+        if kind == 'life' and event.get('action') == 'launch_failed':
+            failed = True
+    if failed:
+        return True
+    if row is not None:
+        pid, created = row
+        return pid is None and isinstance(created, (int, float)) and created >= since_epoch
     return False
 
 
@@ -915,7 +929,7 @@ def manual_command(cwd, sets, command):
 
 
 def run_hcom(cwd, sets, command, *, base_env=None, spawn=subprocess.Popen, sleep=time.sleep, clock=time.monotonic,
-             seen=hcom_client_seen, clear=clear_own_stale_row, out=None):
+             launch_failed=hcom_launch_failed, clear=clear_own_stale_row, out=None):
     """Run `hcom r NAME ...` in cwd, retrying failures before the client starts; returns the exit code."""
     out = out or sys.stderr
     env = dict(os.environ if base_env is None else base_env)
@@ -941,7 +955,7 @@ def run_hcom(cwd, sets, command, *, base_env=None, spawn=subprocess.Popen, sleep
             if clear(directory, name, first_epoch, env):
                 say(f'cleared the stale HCOM record an earlier try left for {name} (no process carries the name)')
         tries = attempt
-        since = datetime.now(timezone.utc).isoformat()
+        since, since_epoch = datetime.now(timezone.utc).isoformat(), time.time()
         began = clock()
         try:
             process = spawn([executable, *command[1:]], cwd=cwd, env=env)
@@ -951,9 +965,10 @@ def run_hcom(cwd, sets, command, *, base_env=None, spawn=subprocess.Popen, sleep
         code, exec_ran = wait_exit(process)
         if exec_ran:
             # An exit 0 is the client's own clean exit (a failed `hcom pty` exits non-zero).
-            if code == 0 or clock() - began >= HCOM_START_GRACE or seen(directory, name, since) is not False:
-                return code  # the client ran and exited; never start it again
-            reason = f'the client never came up after hcom started it (exit {code})'
+            if code == 0 or clock() - began >= HCOM_START_GRACE or launch_failed(directory, name, since,
+                                                                                    since_epoch) is not True:
+                return code  # the client ran and exited (or we cannot tell); never start it again
+            reason = f'hcom killed the client before it ran: it could not record its PID (exit {code})'
         elif code == 0:
             return 0  # hcom finished by itself
         else:
