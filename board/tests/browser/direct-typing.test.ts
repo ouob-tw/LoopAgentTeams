@@ -1868,7 +1868,7 @@ test('with the keyboard up, the 按鍵 button shows the keys, which take the foc
 	await tap('.keys-pane button.key:not(.shift)');
 	await drawn();
 	expect(await tab.eval(`['TEXTAREA', 'INPUT'].includes(document.activeElement?.tagName)`)).toBe(false);
-	await expectCalls([pressed('esc')]);
+	await expectCalls([pressed('tab')]);
 }, TEST_MS);
 
 for (const [size, scripts] of [['usual', []], ['largest', [`localStorage.setItem('lat-board-min-font', '24')`, `localStorage.setItem('lat-board-scale', '150')`]]] as [string, string[]][]) {

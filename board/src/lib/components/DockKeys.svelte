@@ -231,9 +231,9 @@
 	}
 </script>
 
-{#snippet key(label: string, input: KeyInput, extra = '')}
+{#snippet key(label: string, input: KeyInput, extra = '', grow: number | null = null)}
 	{@const unpaired = shift && shiftInput(input) === null}
-	<button type="button" class="key {extra}" disabled={blocked !== null || unpaired} title={blocked ?? (unpaired ? '沒有 Shift 組合' : undefined)} onpointerdown={keep} onclick={() => press(input)}>{label}</button>
+	<button type="button" class="key {extra}" style:flex-grow={grow} disabled={blocked !== null || unpaired} title={blocked ?? (unpaired ? '沒有 Shift 組合' : undefined)} onpointerdown={keep} onclick={() => press(input)}>{label}</button>
 {/snippet}
 
 <svelte:window onpagehide={() => directTyping.leave()} onresize={resized} />
@@ -252,7 +252,7 @@
 						{#each KEY_PANEL.rows as row, index (index)}
 							<div class="row">
 								{#each row as entry (entry.label)}
-									{@render key(entry.label, entry.input, entry.size ?? '')}
+									{@render key(entry.label, entry.input, '', entry.grow)}
 								{/each}
 							</div>
 						{/each}
@@ -262,6 +262,7 @@
 							<ArrowBigUp size="1.4em" fill={shift ? 'currentColor' : 'none'} aria-hidden="true" />
 						</button>
 						{@render key('↑', KEY_PANEL.arrows.up, 'up')}
+						{@render key(KEY_PANEL.corner.label, KEY_PANEL.corner.input, 'corner')}
 						{@render key('←', KEY_PANEL.arrows.left, 'arrow-left')}
 						{@render key('↓', KEY_PANEL.arrows.down, 'down')}
 						{@render key('→', KEY_PANEL.arrows.right, 'right')}
@@ -354,12 +355,6 @@
 		user-select: none;
 		-webkit-user-select: none;
 	}
-	.key.wide {
-		flex-grow: 1.6;
-	}
-	.key.narrow {
-		flex-grow: 0.8;
-	}
 	.key:active:not(:disabled) {
 		background: color-mix(in srgb, var(--accent) 25%, var(--bg));
 		border-color: var(--accent);
@@ -391,6 +386,10 @@
 	}
 	.up {
 		grid-column: 2;
+		grid-row: 1;
+	}
+	.corner {
+		grid-column: 3;
 		grid-row: 1;
 	}
 	.arrow-left {

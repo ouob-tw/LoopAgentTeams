@@ -118,7 +118,7 @@ const toggleKeys = () => tab.eval(`${TOGGLE}.click()`);
 const openMenu = async () => {
 	await tab.until(`!!${TOGGLE}`, 'the 按鍵 button');
 	await toggleKeys();
-	await tab.until(`${KEYS}.length === 14 && ${SHOWN}`, 'the 按鍵面板');
+	await tab.until(`${KEYS}.length === 15 && ${SHOWN}`, 'the 按鍵面板');
 };
 const press = (label: string) => tab.eval(`${KEYS}.find((button) => button.innerText === ${JSON.stringify(label)}).click()`);
 const keysEnabled = () => tab.eval<boolean>(`${KEYS}.length > 0 && ${KEYS}.every((button) => !button.disabled)`);
@@ -171,18 +171,20 @@ test('phone: the 按鍵 button, only on the 終端 tab, shows every key in its p
 	await shot('phone-screen-tab-line');
 	await openMenu();
 	await tab.until(`${KEYS}.every((button) => !button.disabled)`, 'the keys enabled');
-	expect(await tab.eval<string[]>(`${KEYS}.map((button) => button.ariaLabel ?? button.innerText)`)).toEqual(['Esc', 'Tab', '⇧Tab', '1', '2', 'Enter', 'Ctrl+C', '3', '4', 'Shift', '↑', '←', '↓', '→']);
+	expect(await tab.eval<string[]>(`${KEYS}.map((button) => button.ariaLabel ?? button.innerText)`)).toEqual(['Tab', '⇧Tab', 'Ctrl+C', '1', '2', 'Enter', 'Ctrl+Enter', '3', '4', 'Shift', '↑', 'Esc', '←', '↓', '→']);
 	await shot('phone-screen-tab-keys');
 
 	await press('↓');
 	await press('2');
 	await press('Enter');
+	await press('Ctrl+Enter');
 	const deadline = Date.now() + 5_000;
-	while (herdrCalls().length < 3 && Date.now() < deadline) await sleep(50);
+	while (herdrCalls().length < 4 && Date.now() < deadline) await sleep(50);
 	expect(herdrCalls()).toEqual([
 		['pane', 'send-keys', PANE, 'down'],
 		['pane', 'send-text', PANE, '2'],
-		['pane', 'send-keys', PANE, 'enter']
+		['pane', 'send-keys', PANE, 'enter'],
+		['pane', 'send-text', PANE, '\x1b[13;5u']
 	]);
 	// Still the keys after a press.
 	expect(await tab.eval(SHOWN)).toBe(true);
@@ -300,7 +302,7 @@ test('phone: a press made offline stays refused after the connection comes back,
 	await shot('phone-offline-press-recovered');
 }, TEST_MS);
 
-test('phone on its side (844x390, touch): every one of the 14 keys is whole inside the screen and tappable, the page does not scroll and the screen box is still above the dock', async () => {
+test('phone on its side (844x390, touch): every one of the 15 keys is whole inside the screen and tappable, the page does not scroll and the screen box is still above the dock', async () => {
 	await visit({ width: 844, height: 390, phone: true });
 	await openScreen();
 	await tab.until(`!!${TOGGLE}`, 'the 按鍵 button');
@@ -357,9 +359,9 @@ test('phone: Shift sends nothing itself, goes with the one next key, and is canc
 	expect(await lit()).toBe(false);
 	// Twice: lit, then cancelled; nothing sent, and the next key goes as itself.
 	await light();
-	expect(await tab.eval(`${KEYS}.filter((button) => button.disabled).map((button) => button.innerText)`)).toEqual(['Esc', '⇧Tab', '1', '2', 'Ctrl+C', '3', '4']);
+	expect(await tab.eval(`${KEYS}.filter((button) => button.disabled).map((button) => button.innerText)`)).toEqual(['⇧Tab', 'Ctrl+C', '1', '2', 'Ctrl+Enter', '3', '4', 'Esc']);
 	expect(await tab.eval(`${SHIFT}.querySelector('svg').getAttribute('fill')`)).toBe('currentColor');
-	for (const label of ['Esc', '⇧Tab', '1', '2', 'Ctrl+C', '3', '4']) await press(label);
+	for (const label of ['⇧Tab', 'Ctrl+C', '1', '2', 'Ctrl+Enter', '3', '4', 'Esc']) await press(label);
 	expect(await lit()).toBe(true);
 	await tab.eval(`${SHIFT}.click()`);
 	await tab.until(UNLIT, 'Shift cancelled');
@@ -444,7 +446,7 @@ test('a phone on its side: going straight to another agent, its 終端 tab open,
 	}
 }, TEST_MS);
 
-for (const [width, height] of [[360, 740], [390, 844], [844, 390]]) {
+for (const [width, height] of [[360, 740], [390, 844], [844, 390], [1280, 800]]) {
 	for (const [size, settings] of [
 		['usual', {}],
 		['min24', { 'lat-board-min-font': '24' }],
@@ -497,6 +499,8 @@ for (const [width, height] of [[360, 740], [390, 844], [844, 390]]) {
 					})()`);
 					await shot(`keys-${width}-${size}-${theme}-${on ? 'lit' : 'off'}`);
 					expect(at).toMatchObject({ outside: [], cut: [], covered: [], small: [] });
+					// Adding Ctrl+Enter (#851) left the number keys as wide as they were: 31.4px and 35.7px then.
+					if (width === 390 && size === 'usual') expect(Math.min(...(await tab.eval<number[]>(`${KEYS}.filter((key) => /^[1-4]$/.test(key.innerText)).map((key) => key.getBoundingClientRect().width)`)))).toBeGreaterThanOrEqual(31);
 					expect(at.page).toBeLessThanOrEqual(at.width);
 					expect(at.boxBottom).toBeLessThanOrEqual(at.dockTop + 2);
 				}

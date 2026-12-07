@@ -43,6 +43,16 @@ test('Shift+Esc sends a plain Esc, recorded as Esc; with Ctrl and Alt too it has
 	expect(pressInput(press('Escape', { code: 'Escape', shiftKey: true, ctrlKey: true, altKey: true }))).toBe('unsupported');
 });
 
+test('Ctrl+Enter sends the panel key\'s escape sequence, recorded as Ctrl+Enter; with Shift or Alt too it is not Ctrl+Enter', () => {
+	const sent = pressInput(press('Enter', { code: 'Enter', ctrlKey: true }));
+	expect(sent).toEqual({ text: '\x1b[13;5u' });
+	expect(KEY_PANEL.rows.flat().find((entry) => entry.label === 'Ctrl+Enter')?.input).toEqual(sent as KeyInput);
+	expect(countKeys([sent as KeyInput, sent as KeyInput])).toEqual([{ kind: 'Ctrl+Enter', count: 2 }]);
+	expect(pressInput(press('Enter', { code: 'Enter', ctrlKey: true, shiftKey: true }))).toBe('unsupported');
+	expect(pressInput(press('Enter', { code: 'Enter', ctrlKey: true, altKey: true }))).not.toEqual(sent);
+	expect(pressInput(press('Enter', { code: 'Enter', ctrlKey: true, metaKey: true }))).toBeNull();
+});
+
 test('a key with no input is unsupported; a modifier alone, ⌘ and input-method keys are left to the browser', () => {
 	for (const unsupported of [press('F13'), press('F5'), press('Enter', { shiftKey: true }), press('ArrowUp', { shiftKey: true }), press('1', { code: 'Digit1', ctrlKey: true }), press('C', { code: 'KeyC', ctrlKey: true, shiftKey: true })])
 		expect(pressInput(unsupported)).toBe('unsupported');
@@ -58,7 +68,7 @@ test('the operation record names the escape-sequence keys and counts each as one
 });
 
 test("the 按鍵面板's Shift: Tab, Enter and the arrows have a pair, named in the operation record; no other key has", () => {
-	const keys = [...KEY_PANEL.rows.flat().map((entry) => entry.input), ...Object.values(KEY_PANEL.arrows)];
+	const keys = [...KEY_PANEL.rows.flat().map((entry) => entry.input), KEY_PANEL.corner.input, ...Object.values(KEY_PANEL.arrows)];
 	expect(keys.map(shiftInput).filter((pair) => pair !== null)).toEqual([
 		{ key: 'shift+tab' },
 		{ text: '\x1b[13;2u' },

@@ -55,7 +55,7 @@ test('phone on a non-secure http origin: a key press reaches the pane', async ()
 	await tab.until(`!!document.querySelector('.dock .keys-toggle')`, 'the 按鍵 button');
 	await tab.eval(`document.querySelector('.dock .keys-toggle').click()`);
 	const KEYS = `[...document.querySelectorAll('.dock .keys-pane button.key')]`;
-	await tab.until(`${KEYS}.length === 14 && ${KEYS}.every((button) => !button.disabled)`, 'the 按鍵面板 shown');
+	await tab.until(`${KEYS}.length === 15 && ${KEYS}.every((button) => !button.disabled)`, 'the 按鍵面板 shown');
 	await tab.eval(`${KEYS}.find((button) => button.innerText === 'Esc').click()`);
 	const deadline = Date.now() + 5_000;
 	while (jsonLines(join(fixture.dir, 'herdr-calls.jsonl')).length < 1 && Date.now() < deadline) await sleep(50);
