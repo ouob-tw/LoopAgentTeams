@@ -1102,7 +1102,9 @@ class NonGitControllerTests(NoticeCase):
     project layer, as lat-session's shared_lat_dir has it; nothing that needs Git can allow."""
     def setUp(self):
         super().setUp()
-        shutil.rmtree(self.repo / '.git')  # self.repo keeps its files and .lat, without Git
+        # Without Git, as lat-session activates it: an empty `.git` folder Git cannot read.
+        shutil.rmtree(self.repo / '.git')
+        (self.repo / '.git').mkdir()
         self.other = self.root / 'other'
         self.other.mkdir()
         git(self.other, 'init', '-q', '-b', 'dev')
@@ -1130,7 +1132,7 @@ class NonGitControllerTests(NoticeCase):
             with self.subTest(action=action, extra=extra):
                 verdict = self.check(action, *extra)
                 self.assertEqual(verdict['verdict'], 'ask')
-                self.assertEqual(verdict['reason_kinds'], ['condition'])
+                self.assertEqual(verdict['reason_kinds'], ['always-ask'])
                 self.assertIn(f'{self.repo} is not in a Git repository', verdict['reasons'][0])
         with self.subTest('do runs nothing'):
             marker = self.root / 'ran'
@@ -1190,7 +1192,11 @@ class NonGitControllerTests(NoticeCase):
         sub.mkdir()
         result = self.tool('report', '--workspace', str(sub))
         self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(f'use {self.repo} itself', result.stderr)
+        (self.repo / '.git').rmdir()
+        result = self.tool('report', '--workspace', str(sub))
         self.assertIn(f'no session record {sub / ".lat" / "sessions"}', result.stderr)
+        (self.repo / '.git').mkdir()
         broken = self.root / 'broken'
         (broken / 'sub' / '.lat').mkdir(parents=True)
         (broken / '.git').write_text('gitdir: /nonexistent/for-854\n')
@@ -1199,9 +1205,18 @@ class NonGitControllerTests(NoticeCase):
         verdict = self.check('appearance', '--workspace', str(broken / 'sub'))
         self.assertEqual(verdict['verdict'], 'ask')
         self.assertEqual(verdict['reason_kinds'], ['error'])
-        self.assertIn('Git could not read it', verdict['reasons'][0])
+        self.assertIn(f'inside {broken}, which has a .git that Git could not read',
+                      verdict['reasons'][0])
         result = self.tool('report', '--workspace', str(broken / 'sub'))
-        self.assertIn('Git could not read it', result.stderr)
+        self.assertIn('Git could not read', result.stderr)
+        with self.subTest('a linked worktree Git cannot read'):
+            self.write(broken / 'sub' / '.git', 'gitdir: /nonexistent/for-854/wt\n')
+            verdict = self.check('appearance', '--workspace', str(broken / 'sub'))
+            self.assertEqual(verdict['reason_kinds'], ['error'])
+            self.assertIn('has a .git file but Git could not read it', verdict['reasons'][0])
+        with self.subTest('no .git at all is a plain folder too'):
+            shutil.rmtree(self.repo / '.git')
+            self.assertEqual(self.tool('report').returncode, 0)
 
 
 class InstallHostGateTests(PreauthCase):
@@ -2755,6 +2770,7 @@ class BoardTests(PreauthCase):
 
     def test_a_controller_folder_outside_git_reads_and_writes_its_own_project_layer(self):
         shutil.rmtree(self.repo / '.git')
+        (self.repo / '.git').mkdir()  # as lat-session activates a folder outside Git
         view = self.read(self.repo)
         self.assertEqual(view['layers']['project']['path'], str(self.project_file))
         result, _ = self.write_layer({'actions': {'appearance': {'allow': True}}},
@@ -2770,7 +2786,7 @@ class BoardTests(PreauthCase):
             (broken / '.git').write_text('gitdir: /nonexistent/for-854\n')
             view = self.read(broken / 'sub')
             self.assertEqual(view['layers'].keys(), {'global'})
-            self.assertIn('Git could not read it', ' '.join(view['problems']))
+            self.assertIn('Git could not read', ' '.join(view['problems']))
             result, _ = self.write_layer({'actions': {'appearance': {'allow': True}}},
                                          layer='project', sha='', workspace=broken / 'sub')
             self.assertEqual(result['status'], 'invalid')

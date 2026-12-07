@@ -944,10 +944,7 @@ def cmd_draft(args):
 
 def project_lat(root):
     """The project's .lat: the Git top level's, or a folder outside Git's own."""
-    top = preauth.locate_project(root)[0]
-    if top is None:
-        raise Refused(f'{root} is not a folder')
-    return shared_lat_dir(top)
+    return shared_lat_dir(preauth.project_folder(root))
 
 
 def settings_view(layer, problems):

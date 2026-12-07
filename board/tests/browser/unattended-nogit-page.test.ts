@@ -47,7 +47,9 @@ beforeAll(async () => {
 	config = mkdtempSync(join(tmpdir(), 'lat-board-unattended-nogit-'));
 	fixture = await startFixture({ env: { XDG_CONFIG_HOME: config } });
 	luna = fixture.bound('alpha', 'luna');
-	// No `git init`: the controller's folder keeps its own .lat, as lat-session does there.
+	// No `git init`: the controller's folder keeps its own .lat, as lat-session does there. It has
+	// the empty `.git` folder Git cannot read that lat-session activation needs (as /home/swy/workspace).
+	mkdirSync(join(luna.workspace, '.git'), { recursive: true });
 	mkdirSync(join(luna.workspace, '.lat/sessions'), { recursive: true });
 	writeFileSync(join(luna.workspace, `.lat/sessions/${luna.session_id}.json`), JSON.stringify({ status: 'active', history: [] }));
 	grantFile = join(luna.workspace, `.lat/unattended/${luna.session_id}-r1.json`);

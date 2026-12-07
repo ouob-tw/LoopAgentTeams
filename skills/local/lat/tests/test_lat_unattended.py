@@ -769,7 +769,7 @@ class NonGitControllerTests(UnattendedCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
         self.repo = self.root / 'workspace'  # run_tool runs here; no `git init`
-        self.repo.mkdir()
+        (self.repo / '.git').mkdir(parents=True)  # lat-session activates only with a `.git`
         self.lat = self.repo / '.lat'
         self.global_file = self.root / 'xdg' / 'lat' / 'preauth.toml'
         self.project_file = self.lat / 'preauth.toml'
@@ -811,6 +811,9 @@ class NonGitControllerTests(UnattendedCase):
         sub.mkdir()
         refused = self.json_of('status', '--workspace', str(sub), code=1)
         self.assertEqual(refused['status'], 'refused')
+        self.assertIn(f'use {self.repo} itself', refused['reason'])
+        (self.repo / '.git').rmdir()  # no `.git` anywhere: only the subfolder's own .lat counts
+        refused = self.json_of('status', '--workspace', str(sub), code=1)
         self.assertIn(str(sub / '.lat' / 'sessions'), refused['reason'])
         self.assertFalse((sub / '.lat' / 'unattended').exists())
 
@@ -819,7 +822,8 @@ class NonGitControllerTests(UnattendedCase):
         (broken / 'sub').mkdir(parents=True)
         (broken / '.git').write_text('gitdir: /nonexistent/for-854\n')
         result = self.json_of('status', '--workspace', str(broken / 'sub'), code=1)
-        self.assertIn('Git could not read it', result['reason'])
+        self.assertIn(f'inside {broken}, which has a .git that Git could not read',
+                      result['reason'])
         read = self.json_of('settings', '--project', str(broken / 'sub'))
         self.assertEqual(read['projects'], [])
 

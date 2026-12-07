@@ -141,11 +141,15 @@ def git(workspace, *args):
 
 def locate_project(workspace):
     """(project folder, Git top level or None) for `workspace`. The project folder is the one
-    whose .lat holds the project layer and the session records: the Git top level, or for a
-    folder outside every Git repository the folder itself, where shared_lat_dir puts a non-Git
-    controller's .lat; (None, None) when `workspace` is not a folder. Inside a repository
-    where Git cannot answer it is refused, so a broken Git never makes a subfolder's .lat count
-    as the project's."""
+    whose .lat holds the project layer and the session records: the Git top level, or, where
+    Git cannot answer, the folder itself, which is where shared_lat_dir puts a non-Git
+    controller's .lat; (None, None) when `workspace` is not a folder.
+
+    lat-session activates only a folder with a `.git` entry of its own, so a non-Git controller
+    folder (for example one with an empty `.git` directory) has one Git cannot read. That folder
+    is its own project. A `.git` file there (a linked worktree Git cannot read) or a `.git`
+    only in a parent folder is refused, so a broken Git never makes a worktree's or a
+    subfolder's .lat count as the project's."""
     workspace = Path(workspace)
     top = git(workspace, 'rev-parse', '--show-toplevel')
     if top:
@@ -153,10 +157,23 @@ def locate_project(workspace):
     if not workspace.is_dir():
         return None, None
     folder = workspace.resolve()
-    if any((parent / '.git').exists() for parent in (folder, *folder.parents)):
-        raise Refused(f'{workspace} is inside a Git repository but Git could not read it; fix '
-                      'Git there first')
+    if (folder / '.git').is_file():
+        raise Refused(f'{workspace} has a .git file but Git could not read it; fix Git there '
+                      'first')
+    if not (folder / '.git').exists():
+        owner = next((parent for parent in folder.parents if (parent / '.git').exists()), None)
+        if owner:
+            raise Refused(f'{workspace} is inside {owner}, which has a .git that Git could not '
+                          f'read; use {owner} itself or fix Git there first')
     return folder, None
+
+
+def project_folder(workspace):
+    """The project folder of `workspace` (locate_project), refused when there is none."""
+    root = locate_project(workspace)[0] if workspace else None
+    if root is None:
+        raise Refused(f'{workspace or "no workspace"} is not a folder')
+    return root
 
 
 def current_time():
@@ -963,8 +980,8 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None):
     if top is None and action in NEEDS_GIT:
         # Branches, commits, suite records and the main checkout are all Git; without it no
         # condition can hold, whatever a layer allows.
-        ask('condition', f'{workspace} is not in a Git repository; {action} is checked against '
-                         'Git (branch, commits, main checkout), so it always asks here')
+        ask('always-ask', f'{workspace} is not in a Git repository; {action} is checked '
+                          'against Git (branch, commits, main checkout), so it always asks here')
         return result
     effective = action_settings(layers, action)
     label = f'actions.{action}'
@@ -1362,15 +1379,11 @@ def action_repo(args):
 def round_owner(args):
     """(project folder, session ID) the write belongs to: the Git top level, or a controller's
     folder outside Git, whose own .lat holds its session records (locate_project)."""
-    workspace = controller_workspace(args)
-    top = locate_project(workspace)[0]
-    if top is None:
-        raise Refused(f'{workspace} is not a folder')
-    session = session_of(args)
+    root, session = project_folder(controller_workspace(args)), session_of(args)
     if not session or not DECISION_ID.fullmatch(session):
         raise Refused('no valid session ID (--session-id, $CLAUDE_CODE_SESSION_ID or '
                       '$CODEX_THREAD_ID)')
-    return top, session
+    return root, session
 
 
 def session_lock(top, session):
@@ -2457,12 +2470,9 @@ def board_write(layer, workspace, expected_sha256, changes):
         target = global_path()
     else:
         try:
-            root = locate_project(workspace)[0] if workspace else None
+            target = shared_lat_dir(project_folder(workspace)) / 'preauth.toml'
         except Refused as error:
             return dict(status='invalid', reason=f'沒有寫入：{error}', problems=[])
-        if root is None:
-            return dict(status='invalid', reason=f'{workspace} 不是資料夾', problems=[])
-        target = shared_lat_dir(root) / 'preauth.toml'
     try:
         with locked(target.with_name(f'.{target.name}.lock')):
             result = board_write_locked(layer, target, expected_sha256, changes)
