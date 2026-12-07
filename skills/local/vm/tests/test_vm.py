@@ -179,7 +179,7 @@ class VmCase(unittest.TestCase):
             env.pop(var, None)
         for var, role in (('VM_PS', 'ps'), ('VM_SS', 'ss'), ('VM_ADB', 'adb'),
                           ('VM_KILL', 'kill'), ('VM_EMULATOR', 'emulator'),
-                          ('VM_CONSOLE', 'console')):
+                          ('VM_CONSOLE', 'console'), ('VM_TASKSET', 'taskset')):
             env[var] = shlex.join([sys.executable, str(TESTS / 'fake_android.py'), role])
         if who:
             env['HCOM_INSTANCE_NAME'] = who
@@ -2616,6 +2616,12 @@ class HostAddTests(HostCase):
         self.assertIn('沒有給 --android-sdk', self.ok('host', 'add', 'lab2', '--ssh', 'lab',
                                                      '--kinds', 'android'))
 
+    def test_android_paths_starting_with_a_tilde_are_resolved_on_that_host(self):
+        self.ok('host', 'add', 'lab', '--kinds', 'android', '--android-sdk', '~/android/sdk',
+                '--java-home', '~/android/jdk-17')
+        self.assertEqual((self.hosts()['lab']['android_sdk'], self.hosts()['lab']['java_home']),
+                         ('/home/kiwi/android/sdk', '/home/kiwi/android/jdk-17'))
+
     def test_adding_twice_or_ssh_for_local_is_refused(self):
         self.add_lab()
         self.assertIn('已經登記', self.refused('host', 'add', 'lab'))
@@ -2928,6 +2934,569 @@ class HostDownTests(HostCase):
         self.assertTrue(state['low_memory'])
 
 
+def shim(path, *command):
+    """An executable that runs `command` with its own arguments appended."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('#!/bin/sh\nexec ' + shlex.join([str(c) for c in command]) + ' "$@"\n')
+    path.chmod(0o755)
+
+
+class LabAndroidCase(AndroidCase, HostCase):
+    """Emulators on the host `lab` (#844): fake_ssh runs a simulated lab whose ps, ss, kill,
+    taskset and SDK (adb, emulator, avdmanager) are fakes with lab's own state and call log;
+    its files live in the test folder. Nothing reaches a real host."""
+
+    def setUp(self):
+        super().setUp()
+        self.lab_home = self.tmp / 'lab-home'
+        self.lab_root = self.lab_home / 'vm'
+        self.lab_sdk = self.lab_home / 'android/sdk'
+        self.lab_java = self.lab_home / 'android/jdk-17'
+        self.lab_bin = self.tmp / 'lab-bin'
+        self.lab_state = self.tmp / 'android-lab.json'
+        self.lab_proc = self.tmp / 'proc-lab'
+        fake = TESTS / 'fake_android.py'
+        for role in ('ps', 'ss', 'kill', 'taskset'):
+            shim(self.lab_bin / role, sys.executable, fake, role)
+        shim(self.lab_sdk / 'platform-tools/adb', sys.executable, fake, 'adb')
+        shim(self.lab_sdk / 'emulator/emulator', sys.executable, fake, 'emulator')
+        shim(self.lab_sdk / 'cmdline-tools/latest/bin/avdmanager', sys.executable,
+             TESTS / 'fake_avdmanager.py')
+        shim(self.lab_java / 'bin/java', 'true')
+        (self.lab_sdk / 'system-images/android-35/google_apis_playstore/x86_64').mkdir(parents=True)
+        self.lab_root.mkdir(parents=True)
+        self.write_lab_android({'procs': {}})
+        self.set_host('lab', shell=True, home_dir=str(self.lab_home), home=str(self.lab_home),
+                      bin=str(self.lab_bin), android_state=str(self.lab_state),
+                      proc=str(self.lab_proc))
+        self.lab = {**LAB, 'vm_root': str(self.lab_root), 'android_sdk': str(self.lab_sdk),
+                    'java_home': str(self.lab_java)}
+        self.lab_setup(lab=self.lab)
+
+    def tearDown(self):
+        super().tearDown()
+        # On lab too: never the default 5037 server, never an emulator registered with it.
+        for call in self.lab_events('adb'):
+            self.assertEqual(call[1], '-P', call)
+            self.assertIn(int(call[2]), vm.ADB_SERVER_PORTS, call)
+        self.assertEqual(self.lab_android().get('registered_5037', []), [])
+
+    def write_lab_android(self, state):
+        self.lab_state.write_text(json.dumps(state))
+        fake_android.sync_proc(state, self.lab_proc)
+
+    def lab_android(self):
+        return json.loads(self.lab_state.read_text())
+
+    def lab_events(self, kind=None):
+        rows = [json.loads(line) for line in (self.tmp / 'events-lab.jsonl').read_text().splitlines()]
+        return [r for r in rows if r[0] != 'docker' and (kind is None or r[0] == kind)]
+
+    def lab_emulators(self):
+        found = {}
+        for argv in self.lab_android()['procs'].values():
+            if '-avd' in argv:
+                found[argv[argv.index('-avd') + 1]] = int(argv[argv.index('-port') + 1])
+        return found
+
+    def ssh_texts(self):
+        return [c[2] for c in self.calls('ssh')]
+
+    def add_lab_avd(self, name='lab-a35', *extra, **kw):
+        return self.ok('add', 'android', '--host', 'lab', '--avd', name, '--memory-gb', '4',
+                       '--cores', '4', '--disk-gb', '15', *extra, **kw)
+
+    def avds(self):
+        return vm.safe_yaml().load((self.root / 'machines.yaml').read_text()).get('avds') or {}
+
+    def make_lab_avd(self, name, folder=None):
+        """An AVD on lab that vm did not create (avdmanager run there by hand)."""
+        self.make_avd(name, folder or self.lab_home / '.android/avd', 'hw.ramSize=2G',
+                      image='system-images/android-35/google_apis_playstore/x86_64/')
+
+    def borrow_lab(self, name='lab-a35', **kw):
+        return self.ok('borrow', 'android', '測試', '--avd', name, **kw)
+
+
+class LabAndroidAddTests(LabAndroidCase):
+    def test_add_creates_the_avd_on_lab_and_registers_it(self):
+        out = self.add_lab_avd()
+        self.assertIn('已在主機 lab 建立並登記模擬器 lab-a35', out)
+        self.assertEqual(self.avds(), {'lab-a35': {
+            'host': 'lab', 'memory_gb': 4.0, 'cores': 4, 'disk_gb': 15.0,
+            'image': vm.DEFAULT_ANDROID_IMAGE, 'device': vm.DEFAULT_ANDROID_DEVICE}})
+        config = (self.lab_root / 'avd/lab-a35.avd/config.ini').read_text()
+        self.assertIn('hw.ramSize=4096\nhw.cpu.ncore=4\ndisk.dataPartition.size=15G\n', config)
+        self.assertNotIn('hw.cpu.ncore = 2', config)
+        self.assertIn('hw.device.name=pixel_6', config)
+        call = self.lab_events('avdmanager')[0]
+        self.assertEqual(call[1:11], ['create', 'avd', '-n', 'lab-a35', '-k', vm.DEFAULT_ANDROID_IMAGE,
+                                      '-d', 'pixel_6', '-p', str(self.lab_root / 'avd/lab-a35.avd')])
+        self.assertEqual(call[11], {'JAVA_HOME': str(self.lab_java),
+                                    'ANDROID_AVD_HOME': str(self.lab_root / 'avd')})
+        index = json.loads((self.root / 'machines.index.json').read_text())
+        self.assertEqual(index['avds']['lab-a35']['host'], 'lab')
+        self.assertNotIn('lab-a35', self.leases())  # creating is not borrowing
+        self.assertIn('android:lab-a35：關機｜沒有人借用｜主機 lab', self.ok('list', 'android'))
+        self.assertIn('硬碟 155G', self.ok('host', 'list'))  # lwin 100 + lmid 40 + the AVD's 15
+
+    def test_add_applies_the_android_rules_and_the_hosts_disk(self):
+        base = ['add', 'android', '--host', 'lab', '--avd', 'x1']
+        err = self.refused(*base, '--memory-gb', '3', '--cores', '2', '--disk-gb', '15')
+        self.assertIn('記憶體 3G 低於最低 4G', err)
+        err = self.refused(*base, '--memory-gb', '4', '--cores', '2', '--disk-gb', '14')
+        self.assertIn('硬碟 14G 低於最低 15G', err)
+        err = self.refused(*base, '--memory-gb', '13', '--cores', '5', '--disk-gb', '51')
+        for part in ('核心 5 核心 超過最高 4 核心', '記憶體 13G 超過最高 12G', '硬碟 51G 超過最高 50G'):
+            self.assertIn(part, err)
+        self.assertIn('--human', err)
+        self.ok(*base, '--memory-gb', '13', '--cores', '5', '--disk-gb', '20', '--human')
+        # lab's disk limit is 200G: lwin 100 + lmid 40 + x1 20 = 160, so 41 more is over it
+        err = self.refused('add', 'android', '--host', 'lab', '--avd', 'x2', '--memory-gb', '4',
+                           '--cores', '2', '--disk-gb', '41')
+        self.assertIn('已登記的機器共 160G＋x2 的 41G＝201G，超過上限', err)
+        self.set_host('lab', disk_free_gb=60)
+        err = self.refused('add', 'android', '--host', 'lab', '--avd', 'x3', '--memory-gb', '4',
+                           '--cores', '2', '--disk-gb', '15')
+        self.assertIn('主機 lab 的硬碟不夠登記 x3：剩 60.0G', err)
+        self.assertEqual(sorted(self.avds()), ['x1'])
+        self.assertEqual(len(self.lab_events('avdmanager')), 1)
+
+    def test_add_refuses_names_any_host_has_and_hosts_not_set_up_for_android(self):
+        err = self.refused('add', 'android', '--host', 'lab', '--avd', 'pixel', '--memory-gb', '4',
+                           '--cores', '2', '--disk-gb', '15')
+        self.assertIn('pixel 已經在 local 上，名稱在所有主機間不能重複', err)
+        self.make_lab_avd('handmade')
+        err = self.refused('add', 'android', '--host', 'lab', '--avd', 'handmade', '--memory-gb',
+                           '4', '--cores', '2', '--disk-gb', '15')
+        self.assertIn('handmade 已經在 lab 上', err)
+        self.add_lab_avd()
+        self.assertIn('已經登記在主機 lab', self.refused(
+            'add', 'android', '--host', 'lab', '--avd', 'lab-a35', '--memory-gb', '4',
+            '--cores', '2', '--disk-gb', '15'))
+        self.assertIn('這台的模擬器照舊用 avdmanager', self.refused(
+            'add', 'android', '--avd', 'z', '--memory-gb', '4', '--cores', '2', '--disk-gb', '15'))
+        self.write_hosts({'lab': {**self.lab, 'kinds': ['windows']}})
+        self.assertIn('不能放 Android 模擬器', self.refused(
+            'add', 'android', '--host', 'lab', '--avd', 'z', '--memory-gb', '4', '--cores', '2',
+            '--disk-gb', '15'))
+        self.write_hosts({'lab': {k: v for k, v in self.lab.items() if k != 'java_home'}})
+        self.assertIn('沒有 android_sdk 或 java_home', self.refused(
+            'add', 'android', '--host', 'lab', '--avd', 'z', '--memory-gb', '4', '--cores', '2',
+            '--disk-gb', '15'))
+        self.assertEqual(sorted(self.avds()), ['lab-a35'])
+
+    def test_a_failed_create_leaves_nothing_registered_or_half_made(self):
+        state = json.loads(self.ssh_state.read_text())
+        self.addCleanup(os.environ.pop, 'FAKE_AVDMANAGER_FAIL', None)
+        os.environ['FAKE_AVDMANAGER_FAIL'] = '1'
+        err = self.refused('add', 'android', '--host', 'lab', '--avd', 'lab-a35', '--memory-gb',
+                           '4', '--cores', '4', '--disk-gb', '15')
+        self.assertIn('在主機 lab 上建立模擬器 lab-a35 失敗', err)
+        self.assertEqual(self.avds(), {})
+        self.assertFalse((self.lab_root / 'avd/lab-a35.avd').exists())
+        self.assertEqual(json.loads(self.ssh_state.read_text()), state)
+        os.environ.pop('FAKE_AVDMANAGER_FAIL')
+        (self.lab_sdk / 'system-images/android-35/google_apis_playstore/x86_64').rmdir()
+        self.assertIn('主機上沒有系統映像', self.refused(
+            'add', 'android', '--host', 'lab', '--avd', 'lab-a35', '--memory-gb', '4', '--cores',
+            '4', '--disk-gb', '15'))
+
+    def test_vm_add_without_android_still_needs_the_machine_options(self):
+        err = self.refused('add', 'w3', '--memory-gb', '12', '--purpose', 'x')
+        self.assertIn('少了 --container、--ssh-host', err)
+        err = self.refused('add', 'w3', '--container', 'c', '--memory-gb', '12', '--ssh-host', 's',
+                           '--purpose', 'x', '--cores', '2')
+        self.assertIn('--cores 只用在 vm add android --host', err)
+
+
+class LabAndroidBorrowTests(LabAndroidCase):
+    def test_borrow_boots_the_lab_emulator_isolated_on_lab_and_pinned_to_free_cores(self):
+        self.add_lab_avd()
+        out = self.borrow_lab()
+        self.assertIn('在主機 lab 上', out)
+        self.assertIn('固定核心 0-3', out)
+        lease = self.lease('lab-a35')
+        self.assertEqual((lease['host'], lease['cores'], lease['serial'], lease['memory_gb']),
+                         ('lab', '0-3', 'emulator-5600', 6.0))
+        self.assertEqual(lease['avd_home'], str(self.lab_root / 'avd'))
+        self.assertEqual(lease['sdk'], str(self.lab_sdk))
+        self.assertEqual(self.lab_emulators(), {'lab-a35': 5600})
+        self.assertEqual(self.emulators(), {})  # nothing started on this controller
+        self.assertEqual(self.lab_events('taskset'), [['taskset', '-c', '0-3']])
+        state = self.lab_android()
+        pid = next(p for p, argv in state['procs'].items() if fake_android.avd_of(argv))
+        self.assertEqual(state['affinity'][pid], '0-3')
+        env = state['env'][pid]
+        self.assertEqual({k: env.get(k) for k in ('ADB_USB', 'ADB_MDNS', 'ADB_EMU')},
+                         vm.ADB_ISOLATION)
+        self.assertEqual(env['ANDROID_ADB_SERVER_PORT'], str(lease['adb_port']))
+        self.assertEqual(env['VM_ADB_LEASE'], lease['lease_id'])
+        servers = {fake_android.server_port(a): state['env'][p] for p, a in state['procs'].items()
+                   if fake_android.server_port(a)}
+        self.assertEqual(list(servers), [lease['adb_port']])
+        self.assertEqual(servers[lease['adb_port']]['VM_ADB_LEASE'], lease['lease_id'])
+        self.assertTrue((self.lab_root / 'android/lab-a35.log').exists())
+        self.assertIn('android:lab-a35：開機中｜借用者 aaaa', self.ok('list'))
+        self.assertIn('記憶體 6G、核心 4（0,1,2,3）', self.ok('host', 'list'))
+
+    def test_cores_are_the_lowest_free_ones_on_lab_or_the_borrow_is_refused(self):
+        self.add_lab_avd()
+        state = self.lab_docker()
+        for container in ('lab-vm-win', 'lab-vm-mid'):  # cores 0-3 and 4-7 run on lab
+            state[container]['running'] = True
+        self.set_lab_docker(state)
+        self.write_hosts({'lab': {**self.lab, 'limits': {'memory_gb': 30, 'cores': 16,
+                                                         'disk_gb': 200}}})
+        self.borrow_lab(when=at(minutes=11))
+        self.assertEqual(self.lease('lab-a35')['cores'], '8-11')
+        self.ok('return', 'android', '--avd', 'lab-a35', when=at(minutes=12))
+        self.set_host('lab', cores=10)  # only 8 and 9 are free; the core limit (16) is not hit
+        err = self.refused('borrow', 'android', '測試', '--avd', 'lab-a35', when=at(minutes=13))
+        self.assertIn('主機 lab 沒有 4 個空閒核心', err)
+        self.assertNotIn('android:lab-a35', self.leases())
+        self.assertEqual(len(self.lab_events('emulator')), 1)
+
+    def test_lab_emulator_memory_counts_on_lab_against_its_limit(self):
+        self.add_lab_avd()
+        state = self.lab_docker()
+        for container in ('lab-vm-win', 'lab-vm-mid'):
+            state[container]['running'] = True
+        self.set_lab_docker(state)
+        err = self.refused('borrow', 'android', '測試', '--avd', 'lab-a35')
+        self.assertIn('正在執行的 18G＋這台 6G＝24G，上限 23G', err)
+        self.assertNotIn('android:lab-a35', self.leases())
+        self.assertEqual(self.lab_events('emulator'), [])
+
+    def test_an_unregistered_lab_avd_is_listed_refused_and_never_booted(self):
+        self.make_lab_avd('handmade')
+        self.assertIn('android:handmade：關機｜沒有人借用｜主機 lab｜未登記：主機 lab 上沒經 vm add android 建立',
+                      self.ok('list', 'android'))
+        err = self.refused('borrow', 'android', '測試', '--avd', 'handmade')
+        self.assertIn('沒有經 vm add android --host lab 登記，不能借（也沒有開機）', err)
+        self.assertEqual(self.leases(), {})
+        self.assertEqual(self.lab_events('emulator'), [])
+        self.assertEqual(self.lab_events('adb'), [])
+        self.assertEqual([e for e in self.log() if e['action'] == 'borrow'], [])
+
+    def test_a_name_on_two_hosts_is_marked_and_cannot_be_borrowed_until_renamed(self):
+        self.make_lab_avd('pixel')  # same name as an AVD on this controller
+        out = self.ok('list', 'android')
+        self.assertIn('android:pixel：關機｜沒有人借用｜同名模擬器在 lab、local 兩台主機上，改名前不能借', out)
+        err = self.refused('borrow', 'android', '測試', '--avd', 'pixel')
+        self.assertIn('同時出現在 lab、local', err)
+        self.assertEqual(self.leases(), {})
+        self.assertEqual(self.emulators(), {})
+        self.ok('borrow', 'android', '測試', '--avd', 'tablet')  # other local AVDs as before
+        # A registered lab AVD whose name later shows up here is refused the same way.
+        self.add_lab_avd()
+        self.make_avd('lab-a35', self.avd_dirs[1], 'hw.ramSize=2G')
+        self.assertIn('同時出現在 lab、local', self.refused('borrow', 'android', 'x', '--avd', 'lab-a35'))
+
+    def test_emulator_args_may_not_ask_lab_for_more_cores_than_registered(self):
+        self.add_lab_avd()
+        err = self.refused('borrow', 'android', '測試', '--avd', 'lab-a35', '--emulator-args',
+                           '-cores 6')
+        self.assertIn('-cores 6 超過這台模擬器登記的 4 核心', err)
+        self.assertEqual(self.leases(), {})
+        self.ok('borrow', 'android', '測試', '--avd', 'lab-a35', '--emulator-args', '-cores 2')
+        self.assertEqual(self.lease('lab-a35')['cores'], '0-1')
+
+    def test_local_emulators_behave_as_before_and_are_pinned_too(self):
+        out = self.ok('borrow', 'android', '測試', '--avd', 'pixel')
+        self.assertIn('固定核心 0-1', out)  # no hw.cpu.ncore in its config: 2 cores
+        lease = self.lease('pixel')
+        self.assertNotIn('host', lease)
+        self.assertEqual(lease['cores'], '0-1')
+        self.assertEqual(self.calls('taskset'), [['taskset', '-c', '0-1']])
+        self.assertEqual(self.emulators(), {'pixel': 5600})
+        self.assertEqual(self.lab_events('emulator'), [])
+        self.ok('borrow', 'android', '測試', '--avd', 'tablet', '--emulator-args', '-cores 3',
+                who='bebe')
+        self.assertEqual(self.lease('tablet')['cores'], '2-4')
+
+    def test_a_lab_host_the_watcher_found_down_does_not_slow_local_borrows(self):
+        self.add_lab_avd()
+        self.set_host('lab', down=True)
+        self.watch(at(minutes=1))
+        before = len(self.calls('ssh'))
+        self.ok('borrow', 'android', '測試', '--avd', 'pixel', when=at(minutes=2))
+        self.assertEqual(len(self.calls('ssh')), before)
+        err = self.refused('borrow', 'android', '測試', '--avd', 'lab-a35', who='bebe',
+                           when=at(minutes=3))
+        self.assertIn('主機 lab 連不上', err)
+        self.assertNotIn('android:lab-a35', self.leases())
+        self.assertIn('注意：主機 lab 連不上', self.ok('list', 'android', when=at(minutes=3)))
+
+
+class LabAndroidAdbTests(LabAndroidCase):
+    def setUp(self):
+        super().setUp()
+        self.add_lab_avd()
+        self.borrow_lab()
+        self.work = self.tmp / 'work'  # the borrower's working folder on this controller
+        self.work.mkdir()
+
+    def vm_lab_adb(self, *args, **kw):
+        return subprocess.run([sys.executable, str(SCRIPT), 'adb', 'android', '--avd', 'lab-a35',
+                               '--', *args], env={**self.env(), **kw.get('env', {})},
+                              capture_output=True, text=True, timeout=60, cwd=self.work)
+
+    def lab_tmp(self):
+        base = self.lab_root / 'android/tmp'
+        return sorted(str(p.relative_to(base)) for p in base.rglob('*')) if base.exists() else []
+
+    def test_install_push_and_pull_move_files_between_this_controller_and_lab(self):
+        apk = self.work / 'app.apk'
+        apk.write_bytes(b'PK\x03\x04 only on the controller')
+        result = self.vm_lab_adb('install', '-r', 'app.apk')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = self.lab_android()
+        self.assertEqual(state['installed'], ['app.apk'])
+        self.assertEqual(bytes.fromhex(state['installed_bytes']['app.apk']), apk.read_bytes())
+        install = [c for c in self.lab_events('adb') if 'install' in c][0]
+        lease_id = self.lease('lab-a35')['lease_id']
+        self.assertTrue(install[-1].startswith(f'{self.lab_root}/android/tmp/{lease_id}/'), install)
+        self.assertEqual(install[3:6], ['-s', 'emulator-5600', 'install'])
+        data = bytes(range(256)) * 7 + b'\x00end'
+        (self.work / 'data.bin').write_bytes(data)
+        result = self.vm_lab_adb('push', 'data.bin', '/sdcard/data.bin')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lab_android()['remote_files']['/sdcard/data.bin'], len(data))
+        (self.work / 'back').mkdir()
+        result = self.vm_lab_adb('pull', '/sdcard/data.bin', 'back')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.work / 'back/data.bin').read_bytes(), data)  # bit for bit
+        result = self.vm_lab_adb('pull', '/sdcard/data.bin')  # into the working folder
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.work / 'data.bin').read_bytes(), data)
+        result = self.vm_lab_adb('pull', '/sdcard/data.bin', 'renamed.bin')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.work / 'renamed.bin').read_bytes(), data)
+        self.assertEqual(self.lab_tmp(), [lease_id])  # each command's folder is gone again
+        sent = ' '.join(self.ssh_texts())
+        self.assertNotIn(str(self.work), sent.replace(f'-C {self.work}', ''))
+
+    def test_shell_and_other_commands_run_on_lab_and_return_adbs_exit_code(self):
+        result = self.vm_lab_adb('shell', 'getprop', 'sys.boot_completed')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('fake adb ran shell getprop sys.boot_completed on emulator-5600 via 5700',
+                      result.stdout)
+        state = self.lab_android()
+        state['adb_exit'] = 3
+        self.write_lab_android(state)
+        self.assertEqual(self.vm_lab_adb('shell', 'false').returncode, 3)
+        result = self.vm_lab_adb('install-multiple', 'a.apk', 'b.apk')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('只會替 install、push、pull 搬檔案', result.stderr)
+        result = self.vm_lab_adb('connect', '1.2.3.4')
+        self.assertIn('vm adb 不接受 connect', result.stderr)
+
+    def test_install_options_with_values_still_find_the_apk_last(self):
+        (self.work / 'app.apk').write_bytes(b'apk')
+        state = self.lab_android()
+        result = self.vm_lab_adb('install', '-r', '-t', 'app.apk')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('app.apk', self.lab_android()['installed'])
+        result = self.vm_lab_adb('install', 'app.apk', '-r')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('寫在最後', result.stderr)
+        del state
+
+    def test_missing_local_files_are_refused_before_anything_is_sent(self):
+        before = len(self.lab_events())
+        result = self.vm_lab_adb('install', 'nope.apk')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('找不到你這台的 nope.apk', result.stderr)
+        result = self.vm_lab_adb('pull', '/sdcard/x', 'no/such/dir/x')
+        self.assertIn('不是你這台上已存在的資料夾', result.stderr)
+        self.assertEqual(len(self.lab_events()), before)
+
+    def test_a_retry_reuses_the_file_already_on_lab(self):
+        (self.work / 'data.bin').write_bytes(b'1234567890')
+        state = self.lab_android()
+        state['not_found'] = 1  # the first push finds no device: nothing was sent, so retried
+        self.write_lab_android(state)
+        result = self.vm_lab_adb('push', 'data.bin', '/sdcard/d.bin')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('第 1/2 次重試 push', result.stderr)
+        self.assertEqual(len([t for t in self.ssh_texts() if 'vm-put' in t]), 1)
+        pushes = [c for c in self.lab_events('adb') if 'push' in c]
+        self.assertEqual(len(pushes), 2)
+        self.assertEqual(pushes[0][-2], pushes[1][-2])  # the same file there both times
+        self.assertEqual(self.lab_android()['remote_files']['/sdcard/d.bin'], 10)
+
+    def test_a_pull_that_dropped_is_pulled_again_and_checked_by_size(self):
+        state = self.lab_android()
+        state['remote_files'] = {'/sdcard/big.bin': 1000}
+        state['drops'] = 1
+        self.write_lab_android(state)
+        result = self.vm_lab_adb('pull', '/sdcard/big.bin', 'big.bin')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('第 1/2 次重試 pull', result.stderr)
+        self.assertEqual((self.work / 'big.bin').stat().st_size, 1000)
+        state = self.lab_android()
+        state['short_pull'] = 3
+        self.write_lab_android(state)
+        result = self.vm_lab_adb('pull', '/sdcard/big.bin', 'big2.bin')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('是 999 位元組，裝置上是 1000 位元組', result.stderr)
+
+    def test_an_uncertain_install_is_reported_not_retried(self):
+        (self.work / 'app.apk').write_bytes(b'apk')
+        state = self.lab_android()
+        state['drops'] = 1
+        self.write_lab_android(state)
+        result = self.vm_lab_adb('install', 'app.apk')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('結果不確定', result.stderr)
+        self.assertEqual(len([c for c in self.lab_events('adb') if 'install' in c]), 1)
+
+    def test_only_the_borrower_may_use_it(self):
+        result = subprocess.run([sys.executable, str(SCRIPT), 'adb', 'android', '--avd', 'lab-a35',
+                                 '--', 'devices'], env=self.env('bebe'), capture_output=True,
+                                text=True, timeout=60)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('aaaa 借用中', result.stderr)
+
+    def test_return_stops_it_on_lab_through_its_console_and_clears_the_lab_folder(self):
+        lease_id = self.lease('lab-a35')['lease_id']
+        leftover = self.lab_root / f'android/tmp/{lease_id}/abandoned'
+        leftover.mkdir(parents=True)  # e.g. from a vm adb cut off mid-way
+        self.ok('return', 'android', '--avd', 'lab-a35')
+        self.assertEqual(self.lab_emulators(), {})
+        self.assertEqual(self.lab_events('console'), [['console', '5600', 'lab-a35']])
+        self.assertFalse((self.lab_root / f'android/tmp/{lease_id}').exists())
+        self.assertNotIn('android:lab-a35', self.leases())
+        state = self.lab_android()
+        self.assertFalse([a for a in state['procs'].values() if fake_android.server_port(a)])
+        stop = [e for e in self.log() if e['action'] == 'stop'][-1]
+        self.assertEqual(stop['route'], 'console-kill')
+
+    def test_the_watcher_ends_an_expired_lab_emulator_and_keeps_it_while_lab_is_down(self):
+        self.set_host('lab', down=True)
+        self.watch(at(hours=3, minutes=1))
+        self.assertIn('android:lab-a35', self.leases())
+        self.assertIn('android:lab-a35：主機連不上', self.ok('list'))
+        self.assertEqual(len(self.lab_emulators()), 1)
+        self.set_host('lab', down=False)
+        self.watch(at(hours=3, minutes=2))
+        self.assertNotIn('android:lab-a35', self.leases())
+        self.assertEqual(self.lab_emulators(), {})
+
+    def test_start_after_a_stop_pins_again_and_boots_on_lab(self):
+        state = self.lab_android()
+        state['procs'] = {p: a for p, a in state['procs'].items() if not fake_android.avd_of(a)}
+        self.write_lab_android(state)  # the emulator went away (e.g. crashed)
+        out = self.ok('start', 'android', '--avd', 'lab-a35')
+        self.assertIn('固定核心 0-3', out)
+        self.assertEqual(self.lab_emulators(), {'lab-a35': 5600})
+        self.assertEqual(self.lab_events('taskset'), [['taskset', '-c', '0-3']] * 2)
+
+
+class RemoteScriptTests(unittest.TestCase):
+    """vm's scripts for another host, run for real here (the fake lab answers them without
+    running them): the console session against a stand-in console, the process mark of a
+    child this test starts, and the detached start."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='vm-scripts-'))
+        self.addCleanup(subprocess.run, ['rm', '-rf', str(self.tmp)])
+
+    def console(self, name, auth=True, kill_reply=True, refuse_auth=False):
+        """A one-session stand-in emulator console on a free port: (port, what it heard)."""
+        import socket
+        import threading
+        server = socket.socket()
+        server.bind(('127.0.0.1', 0))
+        server.listen(1)
+        self.addCleanup(server.close)
+        heard = []
+
+        def serve():
+            conn, _ = server.accept()
+            with conn:
+                out = conn.makefile('rwb')
+                out.write(b'Android Console: type help\r\n'
+                          + (b'Android Console: Authentication required\r\n' if auth else b'')
+                          + b'OK\r\n')
+                out.flush()
+                for raw in out:
+                    line = raw.decode().strip()
+                    heard.append(line)
+                    if refuse_auth and line.startswith('auth '):
+                        out.write(b'KO: authentication token does not match\r\n')
+                    elif line == 'avd name':
+                        out.write(f'{name}\r\nOK\r\n'.encode())
+                    elif line == 'kill':
+                        if kill_reply:
+                            out.write(b'OK: killing emulator, bye bye\r\n')
+                        out.flush()
+                        return
+                    else:
+                        out.write(b'OK\r\n')
+                    out.flush()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        return server.getsockname()[1], heard
+
+    def run_console(self, port, avd):
+        (self.tmp / '.emulator_console_auth_token').write_text('tok123\n')
+        return subprocess.run(['bash', '-c', vm.CONSOLE_SCRIPT, vm.CONSOLE_NAME, str(port), avd],
+                              env={**os.environ, 'HOME': str(self.tmp)}, capture_output=True,
+                              text=True, timeout=30)
+
+    def test_the_console_script_kills_only_the_named_avd(self):
+        port, heard = self.console('lab-a35')
+        result = self.run_console(port, 'lab-a35')
+        self.assertEqual((result.returncode, result.stdout), (0, 'lab-a35\n'), result.stderr)
+        self.assertEqual(heard, ['auth tok123', 'avd name', 'kill'])
+        port, heard = self.console('other', auth=False)
+        result = self.run_console(port, 'lab-a35')
+        self.assertEqual((result.returncode, result.stdout), (0, 'other\n'))
+        self.assertEqual(heard, ['avd name'])
+
+    def test_the_console_script_says_why_it_failed(self):
+        import socket
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]  # closed again: nothing listens there
+        result = self.run_console(port, 'lab-a35')
+        self.assertEqual(result.returncode, 3)
+        self.assertIn(f'連不上主控台 {port}', result.stderr)
+        port, heard = self.console('lab-a35', refuse_auth=True)
+        result = self.run_console(port, 'lab-a35')
+        self.assertEqual(result.returncode, 5)
+        self.assertIn(f'主控台 {port} 回覆 KO: authentication token does not match', result.stderr)
+        self.assertEqual(heard, ['auth tok123'])  # never asked the name, never sent kill
+
+    def test_the_process_mark_script_reads_owner_and_lease_mark(self):
+        child = subprocess.Popen(['sleep', '30'], env={**os.environ, 'VM_ADB_LEASE': 'abc123'})
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        result = subprocess.run(['sh', '-c', vm.PROC_MARK_SCRIPT, vm.PROC_MARK_NAME,
+                                 str(child.pid)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout, f'me={os.getuid()}\nuid={os.getuid()}\n'
+                                        'VM_ADB_LEASE=abc123\n')
+        gone = subprocess.run(['sh', '-c', vm.PROC_MARK_SCRIPT, vm.PROC_MARK_NAME, '999999999'],
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(gone.returncode, 1)
+
+    def test_the_start_script_detaches_and_prints_the_pid(self):
+        log = self.tmp / 'android/x.log'
+        result = subprocess.run(['sh', '-c', vm.EMULATOR_START_SCRIPT, vm.EMULATOR_START_NAME,
+                                 str(log), 'sh', '-c', 'echo started; sleep 0.2'],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.strip().isdigit())
+        deadline = time.monotonic() + 10
+        while 'started' not in (log.read_text() if log.exists() else '') \
+                and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertIn('started', log.read_text())
+
+
 class HostProbeScriptTests(unittest.TestCase):
     def test_the_probe_script_prints_every_key_vm_reads(self):
         tmp = Path(tempfile.mkdtemp(prefix='vm-probe-'))
@@ -2951,6 +3520,12 @@ class HostProbeScriptTests(unittest.TestCase):
         tilde = subprocess.run(['sh', '-c', vm.PROBE_SCRIPT, vm.PROBE_NAME, '~/vm', '', ''],
                                env=env, capture_output=True, text=True, timeout=30)
         self.assertIn(f"root={os.environ['HOME']}/vm", tilde.stdout)
+        self.assertNotIn('sdk=', tilde.stdout)
+        tilde = subprocess.run(['sh', '-c', vm.PROBE_SCRIPT, vm.PROBE_NAME, '~/vm', '~/sdk',
+                                '~/jdk'], env=env, capture_output=True, text=True, timeout=30)
+        home = os.environ['HOME']
+        self.assertIn(f'sdk={home}/sdk\njava={home}/jdk\n', tilde.stdout)
+        self.assertIn(f'java_missing={home}/jdk/bin/java', tilde.stdout)
 
 
 class PackagingTests(unittest.TestCase):

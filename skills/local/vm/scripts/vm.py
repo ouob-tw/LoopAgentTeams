@@ -29,6 +29,8 @@ Replaceable for tests (environment variables):
               with the lease's isolation environment, never against the default 5037 server
   VM_KILL     kill command (default `kill`), called as `kill -TERM|-KILL <pid>`
   VM_EMULATOR emulator command (default <SDK>/emulator/emulator of the AVD's SDK)
+  VM_TASKSET  taskset command (default `taskset`), called as `taskset -c <cores> <emulator ...>`
+              to pin an emulator to the cores its lease records
   VM_CONSOLE  emulator console client, called as `<cmd> <console port> <AVD name>`: in one
               session it asks the console's AVD name, sends `kill` only when that is <AVD
               name>, and prints the name it heard (default: vm talks to 127.0.0.1:<port>
@@ -46,6 +48,12 @@ Replaceable for tests (environment variables):
   VM_SSH      ssh command (default `ssh`), for every program vm runs on another host (see Host)
               and `ssh -G <alias>` to resolve an alias for the host index
   VM_CPU_COUNT number of cores of this host (default os.cpu_count()), for its default limits
+  VM_ANDROID_START_WAIT seconds to wait for a new emulator process to appear (default 30)
+
+Emulators on another host run the same programs there (ps, ss, kill, taskset, the SDK's adb,
+emulator and avdmanager, sh/bash for small scripts) through Host.run; the VM_* stand-ins
+above only replace programs on this controller (the tests simulate the other host behind a
+fake VM_SSH).
 
 Safety: with a data root in a temporary folder (tests, trials), a program whose variable
 above is unset is never run (and VM_PROC unset reads nothing); the call fails instead, so a
@@ -175,6 +183,19 @@ ANDROID_FIELDS = ('kind', 'avd', 'avd_home', 'sdk', 'memory_gb', 'port', 'serial
                   'emulator_args', 'lease_id', 'adb_port', 'adb_pid', 'adb_started_at',
                   'host', 'cores')
 ANDROID_RESERVED_ARGS = {'-avd', '-port', '-ports', '-no-window'}
+ANDROID_DEFAULT_CORES = 2  # cores an emulator gets when neither -cores nor hw.cpu.ncore says
+# AVDs registered with `vm add android --host` (the `avds` section of machines.yaml)
+AVD_FIELDS = ('host', 'memory_gb', 'cores', 'disk_gb', 'image', 'device')
+DEFAULT_ANDROID_IMAGE = 'system-images;android-35;google_apis_playstore;x86_64'
+DEFAULT_ANDROID_DEVICE = 'pixel_6'
+IMAGE_RE = re.compile(r'^system-images;[A-Za-z0-9._-]+;[A-Za-z0-9._-]+;[A-Za-z0-9._-]+$')
+DEVICE_RE = re.compile(r'^[A-Za-z0-9._ -]{1,64}$')
+REMOTE_AVD_FOLDER = 'avd'  # AVDs vm creates on another host: <vm_root>/avd
+REMOTE_ADB_TMP = 'android/tmp'  # vm adb files on another host: <vm_root>/android/tmp/<lease id>/
+# vm adb commands that read files on this controller other than install, push and pull: an
+# emulator on another host could not see those files, so they are refused there
+REMOTE_REFUSED_FILE_COMMANDS = ('install-multiple', 'install-multi-package', 'sideload',
+                                'restore', 'backup')
 
 STATUS_OFF = '關機'
 STATUS_BOOTING = '開機中'
@@ -421,16 +442,51 @@ def check_rules(rules):
     return rules
 
 
+def check_avds(avds):
+    """The avds section (emulators vm created on another host), validated; raises ConfigError
+    when unusable."""
+    if avds is None:
+        return {}
+    if not isinstance(avds, dict):
+        raise ConfigError('avds 要是對應表：底下一台一個模擬器名稱（vm add android 寫入）。')
+    for name, avd in avds.items():
+        where = f'avds.{name}'
+        if not isinstance(name, str) or not AVD_RE.match(name):
+            raise ConfigError(f'模擬器名稱 {name!r} 只能用英數字、點、底線、連字號。')
+        if not isinstance(avd, dict):
+            raise ConfigError(f'{where} 要是對應表（host、memory_gb、cores、disk_gb）。')
+        unknown = sorted(map(str, set(avd) - set(AVD_FIELDS)))
+        if unknown:
+            raise ConfigError(f'{where} 有不認得的欄位 {"、".join(unknown)}（可用：{"、".join(AVD_FIELDS)}）。')
+        host = avd.get('host')
+        if not isinstance(host, str) or not NAME_RE.match(host) or host == LOCAL:
+            raise ConfigError(f'{where}.host 要是 {HOSTS_FILE} 裡另一台主機的名稱'
+                              f'（這台的模擬器不登記，照舊用 avdmanager 建立）。')
+        for field in ('memory_gb', 'disk_gb'):
+            if not is_number(avd.get(field)) or not avd[field] > 0:
+                raise ConfigError(f'{where}.{field} 要是大於 0 的數字（單位 G）。')
+        cores = avd.get('cores')
+        if not isinstance(cores, int) or isinstance(cores, bool) or not cores > 0:
+            raise ConfigError(f'{where}.cores 要是大於 0 的整數。')
+        if 'image' in avd and (not isinstance(avd['image'], str) or not IMAGE_RE.match(avd['image'])):
+            raise ConfigError(f'{where}.image 要寫成 system-images;android-35;google_apis_playstore;x86_64 這種格式。')
+        if 'device' in avd and (not isinstance(avd['device'], str)
+                                or not DEVICE_RE.match(avd['device'])):
+            raise ConfigError(f'{where}.device 要是 avdmanager 的裝置名稱，例如 pixel_6。')
+    return avds
+
+
 def check_config(data):
     """The machines of a loaded machines.yaml document; raises ConfigError when unusable."""
     if data is None:
         return {}
     if not isinstance(data, dict) or not isinstance(data.get('machines', {}) or {}, dict):
         raise ConfigError('最上層要是 machines: 底下一台一個機器名。')
-    unknown = sorted(map(str, set(data) - {'machines', 'rules', 'generated_by'}))
+    unknown = sorted(map(str, set(data) - {'machines', 'rules', 'avds', 'generated_by'}))
     if unknown:
-        raise ConfigError(f'最上層有不認得的段落 {"、".join(unknown)}（可用：machines、rules）。')
+        raise ConfigError(f'最上層有不認得的段落 {"、".join(unknown)}（可用：machines、rules、avds）。')
     check_rules(data.get('rules'))
+    check_avds(data.get('avds'))
     machines = data.get('machines') or {}
     containers = {}
     for name, machine in machines.items():
@@ -459,11 +515,15 @@ def rules_of(data):
     return data['rules'] or {}
 
 
-def index_of(machines):
-    """What host-guard reads: every machine without its create section."""
-    return {'generated_by': f'vm 由 {MACHINES_FILE} 產生，不要手改',
-            'machines': {name: {k: v for k, v in m.items() if k != 'create'}
-                         for name, m in machines.items()}}
+def index_of(machines, avds=None):
+    """What host-guard reads: every machine without its create section, and the AVDs vm
+    created on other hosts (only when there are any)."""
+    index = {'generated_by': f'vm 由 {MACHINES_FILE} 產生，不要手改',
+             'machines': {name: {k: v for k, v in m.items() if k != 'create'}
+                          for name, m in machines.items()}}
+    if avds:
+        index['avds'] = {name: dict(avd) for name, avd in avds.items()}
+    return index
 
 
 # ---------------------------------------------------------------- host list (host.yaml)
@@ -1164,6 +1224,7 @@ class Store:
         self.broken = None  # why machines.yaml could not be read, when it could not
         self.rules = DEFAULT_RULES  # the rules section of the last machines.yaml read
         self.hosts_broken = None  # why host.yaml could not be read, when it could not
+        self.avd_list = {}  # the avds section of the last machines.yaml read
 
     def last_good(self, reason):
         """A machines.yaml that cannot be read: lending, returning and the watcher go on with
@@ -1171,7 +1232,9 @@ class Store:
         unowned. Without that copy every command is refused."""
         self.broken = reason
         try:
-            machines = check_config(read_json(self.root / INDEX_FILE, None))
+            index = read_json(self.root / INDEX_FILE, None)
+            machines = check_config(index)
+            self.avd_list = (index or {}).get('avds') or {}
         except ValueError:
             machines = None
         if not machines:
@@ -1191,33 +1254,42 @@ class Store:
             except ConfigError as exc:
                 return self.last_good(f'{exc} 修正 {path} 後再試。')
             machines = (data or {}).get('machines') or {}
+            avds = (data or {}).get('avds') or {}
             hosts = self.hosts()
-            missing = sorted({machine_host(m) for m in machines.values()} - set(hosts) - {LOCAL})
+            missing = sorted(({machine_host(m) for m in machines.values()}
+                              | {a['host'] for a in avds.values()}) - set(hosts) - {LOCAL})
             if missing:
                 return self.last_good(f'{path} 有機器寫在 {HOSTS_FILE} 沒有的主機 {"、".join(missing)}；'
                                       f'先 vm host add 登記那台主機，或改掉機器的 host 欄位。')
             self.broken = None
             self.rules = rules_of(data)
-            self.refresh(machines, hosts)
+            self.avd_list = avds
+            self.refresh(machines, hosts, avds)
             return machines
         old = self.root / OLD_MACHINES_FILE  # not migrated (yet)
         try:
             machines = check_config(read_json(old, None))
         except ValueError as exc:
             raise Refused(f'{old} 讀不懂（{exc}），請使用者修正。') from None
+        self.avd_list = {}
         if not old.exists():
             return {}
         self.refresh(machines)
         return machines
 
-    def refresh(self, machines, hosts=None):
+    def avds(self):
+        """The AVDs vm created on other hosts: {name: {'host', 'memory_gb', 'cores', ...}}."""
+        self.machines()
+        return self.avd_list
+
+    def refresh(self, machines, hosts=None, avds=None):
         """Writes machines.index.json and the create.sh of every machine with a create
         section when the generated text differs. These are generated copies, written atomically
         and outside the lock; a create.sh vm did not generate is never overwritten. The create.sh
         of a machine on another host starts from that host's vm_root, where it is run."""
         hosts = hosts or {}
         index = self.root / INDEX_FILE
-        text = json.dumps(index_of(machines), ensure_ascii=False, indent=2) + '\n'
+        text = json.dumps(index_of(machines, avds), ensure_ascii=False, indent=2) + '\n'
         if not index.exists() or index.read_text() != text:
             write_text(index, text)
         for name, machine in machines.items():
@@ -1246,21 +1318,34 @@ class Store:
 
     def add_machine(self, name, entry):
         """Adds one machine to machines.yaml, keeping the comments and order already there."""
+        self._add_entry('machines', name, machine_node(entry), entry)
+
+    def add_avd(self, name, entry):
+        """Adds one AVD made on another host to the avds section of machines.yaml, keeping the
+        comments and order already there."""
+        self._add_entry('avds', name, CommentedMap(entry), entry)
+
+    def _add_entry(self, section, name, node, entry):
+        """Writes `node` as `section.name` of machines.yaml (round trip), refused unless it
+        reads back as `entry`; then regenerates the copies."""
         path = self.root / MACHINES_FILE
         doc = round_trip_yaml().load(path.read_text()) if path.exists() else None
         if doc is None:
             doc = CommentedMap()
-        if doc.get('machines') is None:
-            doc['machines'] = CommentedMap()
-        doc['machines'][name] = machine_node(entry)
+        for key in ('machines', section):
+            if doc.get(key) is None:
+                doc[key] = CommentedMap()
+        doc[section][name] = node
         text = yaml_text(doc)
         if not path.exists():
             text = MACHINES_HEADER + text + RULES_TEXT
-        loaded = check_config(safe_yaml().load(text))
-        if loaded.get(name) != entry:
+        data = safe_yaml().load(text)
+        loaded = check_config(data)
+        if (data.get(section) or {}).get(name) != entry:
             raise Refused(f'寫入 {path} 後讀回的內容不一致，沒有登記。')
         write_text(path, text)
-        self.refresh(loaded, self.hosts())
+        self.avd_list = data.get('avds') or {}
+        self.refresh(loaded, self.hosts(), self.avd_list)
 
     def hosts(self):
         """The hosts of host.yaml ({} without one). Reading it also regenerates
@@ -1380,7 +1465,7 @@ class Lock:
 # ---------------------------------------------------------------- outside world
 
 PROGRAM_VARS = ('VM_DOCKER', 'VM_HCOM', 'VM_PS', 'VM_SS', 'VM_ADB', 'VM_KILL', 'VM_EMULATOR',
-                'VM_CONSOLE', 'VM_TRASH', 'VM_SSH')
+                'VM_CONSOLE', 'VM_TRASH', 'VM_SSH', 'VM_TASKSET')
 TEMP_FOLDERS = ('/tmp', '/var/tmp', '/dev/shm')
 ROOT = {'path': None}  # the data root of this run, set by Vm
 
@@ -1462,8 +1547,12 @@ def ssh_target(alias):
 # Prints key=value lines; sizes in kB.
 PROBE_SCRIPT = r'''root=$1 sdk=$2 java=$3
 case $root in "~") root=$HOME ;; "~/"*) root=$HOME/${root#"~/"} ;; esac
+case $sdk in "~") sdk=$HOME ;; "~/"*) sdk=$HOME/${sdk#"~/"} ;; esac
+case $java in "~") java=$HOME ;; "~/"*) java=$HOME/${java#"~/"} ;; esac
 echo "home=$HOME"
 echo "root=$root"
+[ -n "$sdk" ] && echo "sdk=$sdk"
+[ -n "$java" ] && echo "java=$java"
 awk '/^MemTotal:/ {print "mem_total_kb=" $2} /^MemAvailable:/ {print "mem_available_kb=" $2}' /proc/meminfo
 echo "cores=$(nproc)"
 if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then echo kvm=ok
@@ -1512,6 +1601,7 @@ class Host:
         self.root = Path(root)  # the controller's data root (holds the SSH control sockets)
         self.vm_root = self.entry.get('vm_root') or (str(root) if self.local else DEFAULT_VM_ROOT)
         self.down = None  # why SSH could not reach it in this run
+        self._home = None  # its home folder, once asked (path)
 
     def ssh_argv(self, remote):
         """The local argv that runs the shell text `remote` on this host."""
@@ -1527,28 +1617,46 @@ class Host:
             '-o', f'ControlPersist={SSH_PERSIST_SECONDS}', '--', self.entry['ssh'], remote]
 
     @staticmethod
-    def remote_text(program, args, env=None):
-        """The shell text that runs `program args` with `env` set: every word quoted, so the
-        remote shell sees exactly these words."""
+    def remote_text(program, args, env=None, unset=()):
+        """The shell text that runs `program args` with `env` set and the variables in `unset`
+        removed: every word quoted, so the remote shell sees exactly these words."""
         words = [program, *map(str, args)]
-        if env:
-            words = ['env', *(f'{k}={v}' for k, v in env.items()), *words]
+        if env or unset:
+            words = ['env', *(w for name in unset for w in ('-u', name)),
+                     *(f'{k}={v}' for k, v in (env or {}).items()), *words]
         return shlex.join(words)
 
-    def run(self, var, program, args, timeout=60, env=None):
+    def argv(self, program, args, env=None, unset=()):
+        """The local argv that runs `program args` on this other host (see `run`), for callers
+        that stream its input or output themselves."""
+        if self.down:
+            raise HostDown(self.name, self.down)
+        return self.ssh_argv(self.remote_text(program, args, env, unset))
+
+    def unreachable(self, result):
+        """Raise HostDown when `result` (of an argv from `argv`) is ssh's own failure."""
+        if result.returncode == SSH_UNREACHABLE:
+            err = result.stderr if isinstance(result.stderr, str) else \
+                (result.stderr or b'').decode(errors='replace')
+            lines = err.strip().splitlines()
+            self.down = lines[-1] if lines else f'ssh 結束碼 {SSH_UNREACHABLE}'
+            raise HostDown(self.name, self.down)
+
+    def run(self, var, program, args, timeout=60, env=None, unset=()):
         """`program args` on this host. Here: the program `var` names (or the real one), with
         `env` as its whole environment. Elsewhere: the program of that name there, with `env`
-        holding only the variables to set. HostDown when SSH cannot reach the host; HostError
-        when the call hangs past `timeout` or ssh cannot be run, since then nothing is known
-        about that host."""
+        holding only the variables to set and `unset` the ones to remove; its standard input is
+        empty. HostDown when SSH cannot reach the host; HostError when the call hangs past
+        `timeout` or ssh cannot be run, since then nothing is known about that host."""
         if self.local:
             return subprocess.run(command(var, program) + list(args), capture_output=True,
                                   text=True, timeout=timeout, env=env)
         if self.down:
             raise HostDown(self.name, self.down)
         try:
-            result = subprocess.run(self.ssh_argv(self.remote_text(program, args, env)),
-                                    capture_output=True, text=True, timeout=timeout)
+            result = subprocess.run(self.ssh_argv(self.remote_text(program, args, env, unset)),
+                                    capture_output=True, text=True, timeout=timeout,
+                                    stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             raise HostError(f'主機 {self.name} 上的 {program} {timeout:g} 秒沒有回應，狀態不明') from None
         except OSError as exc:
@@ -1566,6 +1674,17 @@ class Host:
             raise HostError(f'在主機 {self.name} 上執行 {program} 失敗：'
                             f'{(result.stderr or result.stdout).strip()[-300:]}')
         return result.stdout
+
+    def path(self, value):
+        """A path on this other host with a leading ~ resolved to its home folder (asked once)."""
+        if not value or not (value == '~' or value.startswith('~/')):
+            return value
+        if self._home is None:
+            home = self.output('sh', ['-c', 'printf %s "$HOME"']).strip()
+            if not home.startswith('/'):
+                raise HostError(f'讀不到主機 {self.name} 的家目錄（{home!r}）')
+            self._home = home
+        return self._home + value[1:]
 
     def memory(self):
         """(total G, available G) of this host's memory."""
@@ -1611,6 +1730,9 @@ class Host:
         except (KeyError, ValueError):
             raise HostError(f'讀不懂主機 {self.name} 的檢查結果：{text.strip()[-300:]}') from None
         info.update(android_missing=found['android_missing'], java_missing=found['java_missing'])
+        for key in ('sdk', 'java'):  # resolved there (a leading ~ is that host's home)
+            if found.get(key):
+                info[key] = found[key]
         return info
 
 
@@ -1888,15 +2010,107 @@ def console_kill(port, avd):
         raise ConsoleError(f'連不上主控台 {port}：{exc}') from exc
 
 
+def adb_vars(lease):
+    """The variables every adb call vm makes for `lease`, and its emulator, run with: the
+    lease's server port, no USB, no mDNS, no emulator scan, and the lease mark (ADB_DROPPED_VARS
+    are removed). A server the adb client starts on its own inherits all of it."""
+    return {**ADB_ISOLATION, 'ANDROID_ADB_SERVER_PORT': str(lease['adb_port']),
+            ADB_MARK: lease['lease_id']}
+
+
 def adb_env(lease):
-    """The environment of every adb call vm makes for `lease`, and of its emulator: the lease's
-    server port, no USB, no mDNS, no emulator scan, and the lease mark. A server the adb
-    client starts on its own inherits all of it."""
+    """The whole environment of an adb call on this controller for `lease` (see adb_vars)."""
     env = {k: v for k, v in os.environ.items() if k not in ADB_DROPPED_VARS}
-    env.update(ADB_ISOLATION)
-    env['ANDROID_ADB_SERVER_PORT'] = str(lease['adb_port'])
-    env[ADB_MARK] = lease['lease_id']
+    env.update(adb_vars(lease))
     return env
+
+
+# Small shell scripts vm runs on another host for its emulators, each as
+# `sh -c <script> <name> <arguments...>` (the console one with bash, for /dev/tcp).
+PROC_MARK_NAME = 'vm-proc-mark'
+PROC_MARK_SCRIPT = r'''pid=$1
+owner=$(stat -c %u "/proc/$pid" 2>/dev/null) || exit 1
+echo "me=$(id -u)"
+echo "uid=$owner"
+tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -m1 '^VM_ADB_LEASE=' || true
+'''
+EMULATOR_START_NAME = 'vm-emulator-start'
+EMULATOR_START_SCRIPT = r'''log=$1
+shift
+mkdir -p "${log%/*}" || exit 1
+nohup setsid "$@" > "$log" 2>&1 < /dev/null &
+echo $!
+'''
+CONSOLE_NAME = 'vm-console'
+CONSOLE_SCRIPT = r'''port=$1 avd=$2
+{ exec 3<>"/dev/tcp/127.0.0.1/$port"; } 2>/dev/null || { echo "連不上主控台 $port" >&2; exit 3; }
+reply() {
+  out=''
+  while IFS= read -r -t 5 line <&3; do
+    line=${line%$'\r'}
+    case $line in
+      OK|OK:*) printf '%s' "$out"; return 0 ;;
+      KO*) echo "主控台 $port 回覆 $line" >&2; return 1 ;;
+    esac
+    out="$out$line"$'\n'
+  done
+  return 2
+}
+banner=$(reply) || { echo "主控台 $port 中斷連線" >&2; exit 4; }
+case $banner in
+  *"Authentication required"*)
+    printf 'auth %s\n' "$(cat "$HOME/.emulator_console_auth_token")" >&3
+    reply > /dev/null || exit 5 ;;
+esac
+printf 'avd name\n' >&3
+name=$(reply) || { echo "主控台 $port 中斷連線" >&2; exit 6; }
+name=${name%%$'\n'*}
+printf '%s\n' "$name"
+if [ "$name" = "$avd" ]; then printf 'kill\n' >&3; reply > /dev/null; fi
+exit 0
+'''
+AVD_SCAN_NAME = 'vm-avd-scan'
+AVD_SCAN_SCRIPT = r'''root=$1 sdk=$2
+for d in "$root/avd" "$HOME/.android/avd" ${sdk:+"$sdk/avd"}; do
+  [ -d "$d" ] || continue
+  for ini in "$d"/*.ini; do
+    [ -f "$ini" ] || continue
+    name=${ini##*/}
+    name=${name%.ini}
+    if [ -d "$d/$name.avd" ] || grep -q '^path=' "$ini"; then
+      printf '%s\t%s\n' "$name" "$(cd "$d" && pwd -P)"
+    fi
+  done
+done
+'''
+AVD_CREATE_NAME = 'vm-avd-create'
+AVD_CREATE_SCRIPT = r'''sdk=$1 java=$2 home=$3 name=$4 image=$5 device=$6 ram=$7 cores=$8 disk=$9
+img=$(printf '%s' "$image" | tr ';' '/')
+[ -d "$sdk/$img" ] || { echo "主機上沒有系統映像 $image（$sdk/$img），先用 sdkmanager 安裝" >&2; exit 3; }
+[ -x "$java/bin/java" ] || { echo "主機上沒有 $java/bin/java" >&2; exit 3; }
+if [ -e "$home/$name.ini" ] || [ -e "$home/$name.avd" ]; then
+  echo "$home/$name.ini 或 $name.avd 已經存在" >&2; exit 4
+fi
+mkdir -p "$home" || exit 1
+undo() { rm -rf -- "$home/$name.avd" "$home/$name.ini"; exit "$1"; }
+export JAVA_HOME="$java" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" ANDROID_AVD_HOME="$home"
+echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n "$name" -k "$image" \
+  -d "$device" -p "$home/$name.avd" || undo 5
+cfg=$home/$name.avd/config.ini
+[ -f "$cfg" ] || { echo "avdmanager 沒有產生 $cfg" >&2; undo 6; }
+grep -v -e '^hw\.ramSize[ =]' -e '^hw\.cpu\.ncore[ =]' -e '^disk\.dataPartition\.size[ =]' \
+  "$cfg" > "$cfg.vm"
+printf 'hw.ramSize=%s\nhw.cpu.ncore=%s\ndisk.dataPartition.size=%s\n' "$ram" "$cores" "$disk" \
+  >> "$cfg.vm" || undo 7
+mv -- "$cfg.vm" "$cfg" || undo 7
+echo ok
+'''
+MKTEMP_NAME = 'vm-mktemp'
+MKTEMP_SCRIPT = 'mkdir -p "$1" && mktemp -d "$1/XXXXXXXX"'
+PUT_NAME = 'vm-put'
+PUT_SCRIPT = 'mkdir -p "$1" && tar -xf - -C "$1"'
+GET_NAME = 'vm-get'
+GET_SCRIPT = 'cd "$1" && tar -cf - -- "$2"'
 
 
 def per_lease_server(lease):
@@ -1917,20 +2131,45 @@ def device_table(text):
 
 
 class Android:
-    """The host's Android emulators and the per-lease adb servers: find AVDs, list processes,
-    start and stop emulators and servers. Every outside program (ps, ss, adb, kill, emulator,
-    console) is replaceable through VM_* variables; process details come from VM_PROC."""
+    """The Android emulators and per-lease adb servers of one host: find AVDs, list processes,
+    start and stop emulators and servers. With no `host` (or the local one) everything runs on
+    this controller exactly as before hosts existed: every outside program (ps, ss, adb, kill,
+    taskset, emulator, console) is replaceable through VM_* variables and process details come
+    from VM_PROC. With another host every call goes through Host.run on that host: the same
+    programs there (adb, emulator and avdmanager from its Android SDK), process details and the
+    emulator console through small shell scripts. HostError (HostDown) then means nothing is
+    known about that host."""
     last_route = None  # what ended the emulator in the last stop() (STOP_ROUTES)
 
-    def _run(self, var, default, args, timeout=30, env=None):
+    def __init__(self, host=None):
+        self.host = host if host is not None and not host.local else None
+
+    def _run(self, var, default, args, timeout=30, extra=None, drop=()):
+        """`default args` (VM_* `var` here): `extra` variables set and `drop` removed."""
+        if self.host is not None:
+            return self.host.run(var, default, args, timeout=timeout, env=extra, unset=drop)
+        env = None
+        if extra is not None or drop:
+            env = {k: v for k, v in os.environ.items() if k not in drop}
+            env.update(extra or {})
         try:
             return subprocess.run(command(var, default) + args, capture_output=True, text=True,
                                   timeout=timeout, env=env)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return subprocess.CompletedProcess(args, 1, '', str(exc))
 
-    def avds(self):
-        """{AVD name: [folder, ...]} of every AVD in the searched folders."""
+    def avds(self, vm_root=None, sdk=None):
+        """{AVD name: [folder, ...]} of every AVD in the searched folders. On another host:
+        <vm_root>/avd, ~/.android/avd and <sdk>/avd there."""
+        if self.host is not None:
+            text = self.host.output('sh', ['-c', AVD_SCAN_SCRIPT, AVD_SCAN_NAME, vm_root or '',
+                                           sdk or ''])
+            found = {}
+            for line in text.splitlines():
+                name, _, folder = line.partition('\t')
+                if AVD_RE.match(name) and folder and folder not in found.get(name, []):
+                    found.setdefault(name, []).append(folder)
+            return found
         found = {}
         for folder in avd_dirs():
             for ini in sorted(folder.glob('*.ini')):
@@ -1939,7 +2178,8 @@ class Android:
         return found
 
     def find(self, name):
-        """{'avd', 'avd_home', 'sdk', 'memory_gb'} of a borrowable AVD, or Refused."""
+        """{'avd', 'avd_home', 'sdk', 'memory_gb', 'cores'} of a borrowable AVD on this
+        controller, or Refused."""
         avds = self.avds()
         homes = avds.get(name)
         if not homes:
@@ -1962,13 +2202,16 @@ class Android:
                           f'Android SDK 裡（找過 {where}）。先用 sdkmanager 安裝該映像。')
         ram = ram_gb(config)
         need = ram + ANDROID_OVERHEAD_GB if ram else ANDROID_DEFAULT_GB
-        return {'avd': name, 'avd_home': str(home), 'sdk': str(sdk), 'memory_gb': round(need, 2)}
+        ncore = config_value(config, 'hw.cpu.ncore')
+        cores = int(ncore) if ncore and ncore.isdigit() and int(ncore) > 0 else ANDROID_DEFAULT_CORES
+        return {'avd': name, 'avd_home': str(home), 'sdk': str(sdk), 'memory_gb': round(need, 2),
+                'cores': cores}
 
     def all_processes(self):
         """[{'pid', 'started', 'argv'}] of every process ('started' in UTC, to the second);
         None when ps failed. A PID plus its start time names one process for good."""
-        env = {**os.environ, 'LC_ALL': 'C', 'TZ': 'UTC'}
-        result = self._run('VM_PS', 'ps', ['-ww', '-eo', 'pid=,lstart=,args='], env=env)
+        result = self._run('VM_PS', 'ps', ['-ww', '-eo', 'pid=,lstart=,args='],
+                           extra={'LC_ALL': 'C', 'TZ': 'UTC'})
         if result.returncode != 0:
             return None
         found = []
@@ -2021,14 +2264,31 @@ class Android:
             found.setdefault(int(port), []).extend(pids)
         return found
 
-    @staticmethod
-    def owns(pid, lease):
+    def mark(self, pid):
+        """(run by this account, its VM_ADB_LEASE or None) of process `pid`; None when it
+        cannot be read."""
+        if self.host is None:
+            found = process_mark(pid)
+            return None if found is None else (found[0] == os.getuid(), found[1])
+        result = self.host.run(None, 'sh', ['-c', PROC_MARK_SCRIPT, PROC_MARK_NAME, str(int(pid))])
+        if result.returncode:
+            return None
+        values = {}
+        for line in result.stdout.splitlines():
+            key, sep, value = line.partition('=')
+            if sep:
+                values.setdefault(key, value)
+        if not values.get('me', '').isdigit() or not values.get('uid', '').isdigit():
+            return None
+        return values['me'] == values['uid'], values.get(ADB_MARK)
+
+    def owns(self, pid, lease):
         """True when process `pid` belongs to `lease`'s adb server: same user and its
         environment carries VM_ADB_LEASE=<lease id>."""
         if pid is None:
             return False
-        mark = process_mark(pid)
-        return bool(mark) and mark[0] == os.getuid() and mark[1] == lease['lease_id']
+        mark = self.mark(pid)
+        return bool(mark) and mark[0] and mark[1] == lease['lease_id']
 
     def server(self, lease):
         """What listens on the lease's adb server port: ('ok', pid) for its own server,
@@ -2063,10 +2323,23 @@ class Android:
     def started_at(self, pid):
         return next((p['started'] for p in self.all_processes() or () if p['pid'] == pid), None)
 
+    def adb_program(self, lease):
+        """adb here (VM_ADB or `adb`), or the SDK's adb on the other host."""
+        return 'adb' if self.host is None else f"{lease['sdk']}/platform-tools/adb"
+
     def adb(self, lease, args, timeout=ADB_DEVICES_TIMEOUT_SECONDS):
         """Run adb against the lease's own server, with its isolation environment."""
-        return self._run('VM_ADB', 'adb', ['-P', str(lease['adb_port']), *args],
-                         timeout=timeout, env=adb_env(lease))
+        return self._run('VM_ADB', self.adb_program(lease), ['-P', str(lease['adb_port']), *args],
+                         timeout=timeout, extra=adb_vars(lease), drop=ADB_DROPPED_VARS)
+
+    def adb_command(self, lease, args):
+        """(argv, environment) that run `adb -P <server port> args` for the lease with its
+        output and input left to the caller: here, or over SSH on the other host."""
+        words = ['-P', str(lease['adb_port']), *args]
+        if self.host is None:
+            return command('VM_ADB', 'adb') + words, adb_env(lease)
+        return self.host.argv(self.adb_program(lease), words, adb_vars(lease),
+                              ADB_DROPPED_VARS), None
 
     def start_server(self, lease):
         """Start the lease's adb server; (pid, started) once it listens. ServerError else."""
@@ -2120,7 +2393,14 @@ class Android:
 
     def console_kill(self, port, avd):
         """The AVD name the console on `port` gave; `kill` went in the same session only when
-        it is `avd`. ConsoleError when the console cannot be reached or refuses."""
+        it is `avd`. ConsoleError when the console cannot be reached or refuses. On another
+        host the session runs there (its 127.0.0.1 and its console token)."""
+        if self.host is not None:
+            result = self.host.run(None, 'bash', ['-c', CONSOLE_SCRIPT, CONSOLE_NAME, str(port),
+                                                  avd], timeout=CONSOLE_TIMEOUT_SECONDS * 3)
+            if result.returncode:
+                raise ConsoleError(f'主控台 {port}：{(result.stderr or result.stdout).strip()}')
+            return (result.stdout.splitlines() or [''])[0].strip()
         try:
             program = os.environ.get('VM_CONSOLE')
             if not program:
@@ -2137,8 +2417,22 @@ class Android:
             raise ConsoleError(f'主控台 {port}：{(result.stderr or result.stdout).strip()}')
         return (result.stdout.splitlines() or [''])[0].strip()
 
-    def start(self, info, port, extra, log_path, env_extra=None):
-        """Start the AVD without a window on `port`; None once its process runs, else the reason."""
+    def log_tail(self, path, lines=3):
+        if self.host is None:
+            return log_tail(path, lines)
+        try:
+            result = self.host.run(None, 'tail', ['-n', str(lines), '--', str(path)])
+        except HostError:
+            return ''
+        text = result.stdout.strip().splitlines() if result.returncode == 0 else []
+        return ' / '.join(text[-lines:])[-400:]
+
+    def start(self, info, port, extra, log_path, env_extra=None, cores=None):
+        """Start the AVD without a window on `port`, pinned to `cores` (a cpuset text) when
+        given; None once its process runs, else the reason. `env_extra` (here: the whole
+        environment) carries the lease's adb isolation."""
+        if self.host is not None:
+            return self._start_there(info, port, extra, log_path, env_extra, cores)
         sdk = Path(info['sdk'])
         args = ['-avd', info['avd'], '-port', str(port), *ANDROID_BOOT_ARGS, *extra]
         env = {**(env_extra or os.environ), 'ANDROID_HOME': str(sdk),
@@ -2146,13 +2440,16 @@ class Android:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             program = command('VM_EMULATOR', shlex.quote(str(sdk / 'emulator/emulator')))
+            if cores:
+                program = command('VM_TASKSET', 'taskset') + ['-c', cores, *program]
             with open(log_path, 'w') as log:
                 child = subprocess.Popen(program + args, env=env, stdin=subprocess.DEVNULL,
                                          stdout=log, stderr=subprocess.STDOUT,
                                          start_new_session=True)
         except OSError as exc:
             return f'無法執行模擬器程式：{exc}'
-        deadline = time.monotonic() + ANDROID_START_WAIT_SECONDS
+        wait = start_wait()
+        deadline = time.monotonic() + wait
         while True:
             code = child.poll()
             if self.running(info['avd']):
@@ -2165,9 +2462,43 @@ class Android:
                     child.wait()
                 tail = log_tail(log_path)
                 what = f'模擬器程式結束（exit {code}）' if code is not None else \
-                    f'{ANDROID_START_WAIT_SECONDS} 秒內沒看到模擬器程式'
+                    f'{wait:g} 秒內沒看到模擬器程式'
                 return what + (f'：{tail}' if tail else '')
             time.sleep(0.2)
+
+    def _start_there(self, info, port, extra, log_path, env_extra, cores):
+        """start() on the other host: the emulator is started there detached (nohup setsid),
+        its output in `log_path` there, and followed through that host's process list."""
+        sdk = info['sdk']
+        words = ['env', *(w for name in ADB_DROPPED_VARS for w in ('-u', name)),
+                 *(f'{k}={v}' for k, v in {**(env_extra or {}), 'ANDROID_HOME': sdk,
+                                           'ANDROID_SDK_ROOT': sdk,
+                                           'ANDROID_AVD_HOME': info['avd_home']}.items()),
+                 f'{sdk}/emulator/emulator', '-avd', info['avd'], '-port', str(port),
+                 *ANDROID_BOOT_ARGS, *extra]
+        if cores:
+            words = ['taskset', '-c', cores, *words]
+        result = self.host.run(None, 'sh', ['-c', EMULATOR_START_SCRIPT, EMULATOR_START_NAME,
+                                            str(log_path), *words])
+        if result.returncode:
+            return (f'無法在主機 {self.host.name} 上執行模擬器程式：'
+                    f'{(result.stderr or result.stdout).strip()[-300:]}')
+        launcher = result.stdout.strip()
+        launcher = int(launcher) if launcher.isdigit() else None
+        wait = start_wait()
+        deadline = time.monotonic() + wait
+        while True:
+            procs = self.all_processes()
+            if procs is not None:
+                if any(emulator_avd(p['argv']) == info['avd'] for p in procs):
+                    return self._settled(info['avd'], log_path)
+                if launcher is not None and not any(p['pid'] == launcher for p in procs):
+                    tail = self.log_tail(log_path)
+                    return '模擬器程式結束' + (f'：{tail}' if tail else '')
+            if time.monotonic() >= deadline:
+                tail = self.log_tail(log_path)
+                return f'{wait:g} 秒內沒看到模擬器程式' + (f'：{tail}' if tail else '')
+            time.sleep(0.5)
 
     def _settled(self, avd, log_path):
         """None when the emulator still runs after the settle time, else why it died: a
@@ -2176,7 +2507,7 @@ class Android:
         deadline = time.monotonic() + settle
         while True:
             if self.running(avd) is False:  # a failed ps proves nothing either way
-                tail = log_tail(log_path)
+                tail = self.log_tail(log_path)
                 return '模擬器啟動後隨即結束' + (f'：{tail}' if tail else '')
             if time.monotonic() >= deadline:
                 return None
@@ -2255,6 +2586,67 @@ class Android:
                 return False
             time.sleep(0.2)
 
+    # -------------------------------------------- files for vm adb on the other host
+
+    def make_tmp(self, base):
+        """A new empty folder under `base` on the other host; its path."""
+        made = self.host.output('sh', ['-c', MKTEMP_SCRIPT, MKTEMP_NAME, base]).strip()
+        if not made.startswith(base.rstrip('/') + '/') or '\n' in made:
+            raise HostError(f'主機 {self.host.name} 上建不出暫存資料夾（{made[-200:]!r}）')
+        return made
+
+    def put(self, local, folder):
+        """Copy the file or folder `local` on this controller into `folder` on the other host
+        (tar over the shared SSH connection; links followed). None on success, else why."""
+        parent, name = os.path.split(os.path.abspath(local))
+        argv = self.host.argv('sh', ['-c', PUT_SCRIPT, PUT_NAME, folder])
+        tar = subprocess.Popen(['tar', '-C', parent, '-chf', '-', '--', name],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            result = subprocess.run(argv, stdin=tar.stdout, capture_output=True)
+        finally:
+            tar.stdout.close()
+            tar_err = tar.stderr.read().decode(errors='replace')
+            tar.stderr.close()
+            tar.wait()
+        self.host.unreachable(result)
+        if tar.returncode:
+            return f'打包 {local} 失敗：{tar_err.strip()[-300:]}'
+        if result.returncode:
+            return (f'把 {local} 傳到主機 {self.host.name} 失敗：'
+                    f'{result.stderr.decode(errors="replace").strip()[-300:]}')
+        return None
+
+    def get(self, folder, name, dest):
+        """Copy `name` from `folder` on the other host into the folder `dest` on this
+        controller. None on success, else why."""
+        argv = self.host.argv('sh', ['-c', GET_SCRIPT, GET_NAME, folder, name])
+        ssh = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               stdin=subprocess.DEVNULL)
+        try:
+            tar = subprocess.run(['tar', '-xf', '-', '-C', dest], stdin=ssh.stdout,
+                                 capture_output=True)
+        finally:
+            ssh.stdout.close()
+            ssh_err = ssh.stderr.read()
+            ssh.stderr.close()
+            ssh.wait()
+        self.host.unreachable(subprocess.CompletedProcess(argv, ssh.returncode, b'', ssh_err))
+        if ssh.returncode:
+            return (f'從主機 {self.host.name} 取回 {name} 失敗：'
+                    f'{ssh_err.decode(errors="replace").strip()[-300:]}')
+        if tar.returncode:
+            return f'在 {dest} 解開取回的檔案失敗：{tar.stderr.decode(errors="replace").strip()[-300:]}'
+        return None
+
+    def remove(self, path):
+        """Delete a folder vm made on the other host; None on success, else why."""
+        try:
+            result = self.host.run(None, 'rm', ['-rf', '--', path])
+        except HostError as exc:
+            return str(exc)
+        return None if result.returncode == 0 else (result.stderr or result.stdout).strip()
+
 
 def log_tail(path, lines=3):
     try:
@@ -2294,10 +2686,11 @@ class AndroidUnit:
     kind = ANDROID
     route = None  # what ended the emulator in the last stop() (STOP_ROUTES)
 
-    def __init__(self, avd, lease, android):
+    def __init__(self, avd, lease, android, tmp=None):
         self.avd, self.lease, self.android = avd, lease, android
         self.memory_gb = float((lease or {}).get('memory_gb') or ANDROID_DEFAULT_GB)
-        self.host = (lease or {}).get('host') or LOCAL
+        self.host = lease_host(lease)
+        self.tmp = tmp  # on another host: the lease's vm adb files folder, removed on stop
 
     def cores(self):
         """(core numbers the lease pinned the emulator to, 0); unpinned emulators count none."""
@@ -2319,6 +2712,8 @@ class AndroidUnit:
         self.route = getattr(self.android, 'last_route', None)
         if error is None and per_lease_server(self.lease):
             error = self.android.stop_server(self.lease)
+        if error is None and self.tmp:
+            self.android.remove(self.tmp)  # leftovers of an interrupted vm adb; best effort
         return error
 
 
@@ -2521,6 +2916,43 @@ def run_teed(argv, env):
     for thread in threads:
         thread.join()
     return code, kept.get('out', ''), kept.get('err', '')
+
+
+def cpuset_text(cores):
+    """A cpuset text of core numbers, ranges joined: [8, 9, 10, 11, 14] -> '8-11,14'."""
+    parts, run = [], []
+    for core in sorted(cores):
+        if run and core == run[-1] + 1:
+            run.append(core)
+            continue
+        if run:
+            parts.append(f'{run[0]}-{run[-1]}' if len(run) > 1 else str(run[0]))
+        run = [core]
+    if run:
+        parts.append(f'{run[0]}-{run[-1]}' if len(run) > 1 else str(run[0]))
+    return ','.join(parts)
+
+
+def emulator_cores(extra, default):
+    """How many cores an emulator boots with: `-cores N` in its extra arguments, else
+    `default` (the AVD's hw.cpu.ncore), else ANDROID_DEFAULT_CORES."""
+    for i, word in enumerate(extra or ()):
+        value = word.split('=', 1)[1] if word.startswith('-cores=') else \
+            (extra[i + 1] if word == '-cores' and i + 1 < len(extra) else None)
+        if value is not None:
+            if not value.isdigit() or int(value) < 1:
+                raise Refused(f'-cores {value} 不是正整數。改成例如 --emulator-args "-cores 2"。')
+            return int(value)
+    return int(default) if default else ANDROID_DEFAULT_CORES
+
+
+def lease_host(lease):
+    """The host an emulator lease runs on (none recorded: this controller)."""
+    return (lease or {}).get('host') or LOCAL
+
+
+def start_wait():
+    return float(os.environ.get('VM_ANDROID_START_WAIT') or ANDROID_START_WAIT_SECONDS)
 
 
 def new_lease(who, purpose, current, hours, powered_on_at):
@@ -2764,6 +3196,90 @@ def resources_or_refuse(rules, entry, human):
                       f'超過上限要請使用者本人用 --human 登記（規則在 {MACHINES_FILE} 的 rules.{kind}）。')
 
 
+class Transfer:
+    """The files of one `vm adb install|push|pull` for an emulator on another host. The local
+    paths (this controller, relative to the borrower's working folder) are checked before
+    anything runs. On the first attempt a new folder under the lease's
+    <vm_root>/android/tmp/<lease id>/ there gets the files of install and push, copied once (a
+    retry reuses them), and adb there is given those paths; pull writes into that folder and
+    `fetch` copies the result back to where adb would have written it here. `cleanup` deletes
+    the folder."""
+
+    def __init__(self, word, head, rest):
+        self.word, self.head, self.rest = word, list(head), list(rest)
+        self.android = self.folder = None
+        self.locals, self.mapped = {}, {}  # index in rest -> local path / path there
+        self.pull = None  # (index of the local path or None, local folder, name) for pull
+        values = ('-z',)
+        words, i = [], 0
+        while i < len(self.rest):
+            if self.rest[i] in values:
+                i += 2
+                continue
+            if not (self.rest[i].startswith('-') and self.rest[i] != '-'):
+                words.append(i)
+            i += 1
+        if word == 'install':  # adb install [options] APK: the APK is always the last word
+            last = len(self.rest) - 1
+            if last < 0 or self.rest[last].startswith('-') \
+                    or not self.rest[last].lower().endswith('.apk'):
+                raise Refused('模擬器在別台主機時，vm adb install 一次收一個 APK，寫在最後：'
+                              'install [選項] <你這台的 .apk>（vm 要先把它傳過去）。')
+            self.locals = {last: self.rest[last]}
+        elif word == 'push':
+            if len(words) < 2:
+                raise Refused('用法：vm adb android --avd <名稱> -- push <你這台的檔案>... <裝置路徑>。')
+            self.locals = {i: self.rest[i] for i in words[:-1]}
+        else:
+            if len(words) not in (1, 2):
+                raise Refused('模擬器在別台主機時，vm adb pull 一次只收一個裝置路徑：pull <裝置路徑> '
+                              '[<你這台的路徑>]。')
+            remote = self.rest[words[0]]
+            local = self.rest[words[1]] if len(words) == 2 else '.'
+            final = os.path.join(local, os.path.basename(remote.rstrip('/'))) \
+                if os.path.isdir(local) else local
+            parent, name = os.path.split(os.path.abspath(final))
+            if not name or name in ('.', '..') or not os.path.isdir(parent):
+                raise Refused(f'pull 的目的地 {local} 不能用：{parent} 不是你這台上已存在的資料夾。')
+            self.pull = (words[1] if len(words) == 2 else None, parent, name)
+        for path in self.locals.values():
+            if not os.path.exists(path):
+                raise Refused(f'找不到你這台的 {path}（從目前的資料夾 {os.getcwd()} 找）。'
+                              f'{word} 的檔案從你這台拿，路徑寫對再試。')
+
+    def ready(self, android, base, attempt):
+        """The adb words to run on the other host for this attempt; files go there once."""
+        if self.folder is None:
+            self.android = android
+            self.folder = android.make_tmp(base)
+            for n, (i, path) in enumerate(sorted(self.locals.items())):
+                sub = f'{self.folder}/{n}'
+                problem = android.put(path, sub)
+                if problem:
+                    raise Refused(f'{problem}；adb 指令沒有送出。')
+                self.mapped[i] = f'{sub}/{os.path.basename(os.path.abspath(path))}'
+        elif self.pull and attempt:
+            android.remove(f'{self.folder}/{self.pull[2]}')  # a retry pulls afresh
+        words = list(self.rest)
+        for i, there in self.mapped.items():
+            words[i] = there
+        if self.pull:
+            there = f'{self.folder}/{self.pull[2]}'
+            if self.pull[0] is None:
+                words.append(there)
+            else:
+                words[self.pull[0]] = there
+        return [*self.head, self.word, *words]
+
+    def fetch(self):
+        """Copy what pull wrote there back here; None on success, else why."""
+        return self.android.get(self.folder, self.pull[2], self.pull[1])
+
+    def cleanup(self):
+        if self.folder:
+            self.android.remove(self.folder)
+
+
 # ---------------------------------------------------------------- actions
 
 class Vm:
@@ -2774,6 +3290,7 @@ class Vm:
         self.hcom = hcom or Hcom()
         self.android = android or Android()
         self._hosts = {}  # Host objects of this command (of this watcher round)
+        self._androids = {}  # Android objects of other hosts, likewise
 
     # ------------------------------------------------------------ hosts
 
@@ -2790,6 +3307,40 @@ class Vm:
     def docker_on(self, host):
         """docker of a host: this controller's own, or the one on that host over SSH."""
         return self.docker if host == LOCAL else Docker(self.host(host))
+
+    def android_on(self, host):
+        """The emulators of a host: this controller's own, or the ones on that host over SSH."""
+        if host == LOCAL:
+            return self.android
+        if host not in self._androids:
+            self._androids[host] = Android(self.host(host))
+        return self._androids[host]
+
+    def android_of(self, lease):
+        """The emulators of the host an Android lease runs on."""
+        return self.android_on(lease_host(lease))
+
+    def remote_root(self, host):
+        """The vm_root of another host, a leading ~ resolved there."""
+        where = self.host(host)
+        return where.path(where.vm_root).rstrip('/')
+
+    def lease_tmp(self, lease):
+        """The folder vm adb uses on another host for this lease's files, or None here."""
+        host = lease_host(lease)
+        lease_id = (lease or {}).get('lease_id') or ''
+        if host == LOCAL or not re.fullmatch(r'[0-9a-f]{16}', lease_id):
+            return None
+        return f'{self.remote_root(host)}/{REMOTE_ADB_TMP}/{lease_id}'
+
+    def android_unit(self, avd, lease):
+        tmp = None
+        if lease and lease_host(lease) != LOCAL:
+            try:
+                tmp = self.lease_tmp(lease)
+            except HostError:
+                tmp = None
+        return AndroidUnit(avd, lease, self.android_of(lease), tmp)
 
     def limits_of(self, host):
         """{'memory_gb', 'cores', 'disk_gb'} a host gives to VMs (any may be missing: no
@@ -2912,17 +3463,23 @@ class Vm:
                 cores, count = unit.cores()
                 pinned |= cores
                 loose += count
-        disk = sum(float(m.get('disk_gb') or 0) for m in machines.values()
-                   if machine_host(m) == host)
         return {'memory_gb': round(memory, 2), 'cores': len(pinned) + loose, 'pinned': pinned,
-                'disk_gb': disk}
+                'disk_gb': self.disk_used(host, machines)}
+
+    def disk_used(self, host, machines):
+        """The disk caps registered on a host: its machines' disk_gb and its AVDs' data
+        partitions."""
+        return sum(float(m.get('disk_gb') or 0) for m in machines.values()
+                   if machine_host(m) == host) + \
+            sum(float(a.get('disk_gb') or 0) for a in self.store.avds().values()
+                if a.get('host') == host)
 
     # ------------------------------------------------------------ machines
 
     def unit(self, name, lease, machines):
         """The machine behind a lease key, or None for a Docker name not on the list."""
         if is_android(name):
-            return AndroidUnit(avd_of(name), lease, self.android)
+            return self.android_unit(avd_of(name), lease)
         machine = machines.get(name)
         return DockerUnit(machine, self.docker_on(machine_host(machine))) if machine else None
 
@@ -2932,7 +3489,7 @@ class Vm:
                  for name, m in machines.items()}
         for key, lease in leases.items():
             if is_android(key):
-                found[key] = AndroidUnit(avd_of(key), lease, self.android)
+                found[key] = self.android_unit(avd_of(key), lease)
         for proc in procs or ():
             key = ANDROID_PREFIX + proc['avd']
             found.setdefault(key, AndroidUnit(proc['avd'], None, self.android))
@@ -2993,16 +3550,20 @@ class Vm:
                 f'（vm add 登記的機器會自動加入）。'
                 for name, m in sorted(machines.items()) if m['container'] not in kept]
 
-    def log_path(self, avd):
+    def log_path(self, avd, host=LOCAL):
+        """Where an emulator's output goes: ~/vm/android/<AVD>.log here, <vm_root>/android/
+        <AVD>.log on another host (a path there)."""
+        if host != LOCAL:
+            return f'{self.remote_root(host)}/{ANDROID}/{avd}.log'
         return self.store.root / ANDROID / f'{avd}.log'
 
-    def free_port(self, leases, procs, name, prefer=None):
-        """An emulator console port that no other lease or running emulator uses and whose
-        console and adb ports no program listens on. Never asks an adb server."""
+    def free_port(self, leases, procs, name, prefer=None, host=LOCAL):
+        """An emulator console port on `host` that no other lease there or running emulator
+        uses and whose console and adb ports no program listens on. Never asks an adb server."""
         taken = {lease.get('port') for key, lease in leases.items()
-                 if key != name and is_android(key)}
+                 if key != name and is_android(key) and lease_host(lease) == host}
         taken |= {p['port'] for p in procs if p['port']}
-        busy = set(self.android.listeners() or ())
+        busy = set(self.android_on(host).listeners() or ())
         for port in ([prefer] if prefer in ANDROID_PORTS else []) + list(ANDROID_PORTS):
             if port not in taken and port not in busy and port + 1 not in busy:
                 return port
@@ -3013,12 +3574,14 @@ class Vm:
         """A port for the lease's own adb server: `prefer` while nothing but that lease's own
         server listens there, else one no other lease records and nothing listens on."""
         lease = leases[name]
+        host = lease_host(lease)
+        android = self.android_of(lease)
         taken = {other.get('adb_port') for key, other in leases.items()
-                 if key != name and is_android(key)}
+                 if key != name and is_android(key) and lease_host(other) == host}
         if prefer and prefer not in taken and \
-                self.android.server({**lease, 'adb_port': prefer})[0] in ('ok', 'gone'):
+                android.server({**lease, 'adb_port': prefer})[0] in ('ok', 'gone'):
             return prefer
-        busy = set(self.android.listeners() or ())
+        busy = set(android.listeners() or ())
         for port in ADB_SERVER_PORTS:
             if port not in taken and port not in busy:
                 return port
@@ -3045,23 +3608,24 @@ class Vm:
         server is started again, isolated (`restart`), and the list read once more."""
         lease = leases[key]
         own = lease['serial']
-        serials = self.android.devices(lease)
-        if serials is None and restart and self.android.server(lease)[0] == 'gone':
+        android = self.android_of(lease)
+        serials = android.devices(lease)
+        if serials is None and restart and android.server(lease)[0] == 'gone':
             try:
-                self.record_server(key, leases, *self.android.start_server(lease))
+                self.record_server(key, leases, *android.start_server(lease))
                 self.store.log('adb-restart', key, lease['borrower'],
                                f'讀不到裝置清單且 adb 服務不見了，已在埠 {lease["adb_port"]} '
                                '以隔離環境重開', by)
             except ServerError:
                 pass
-            serials = self.android.devices(lease)
+            serials = android.devices(lease)
         if serials is None:
             return 'unreadable', f'讀不到 adb 服務（埠 {lease["adb_port"]}）的裝置清單'
         if not serials - {own}:
             return 'ok', own in serials
         for delay in DEVICE_REREAD_SECONDS:
             time.sleep(delay)
-            again = self.android.devices(lease)
+            again = android.devices(lease)
             if again is not None and not again - {own}:
                 return 'ok', own in again
         return 'extra', sorted(serials - {own})
@@ -3137,22 +3701,25 @@ class Vm:
 
     def _boot_steps(self, key, leases, info, port, extra, by):
         lease = leases[key]
-        state, detail = self.android.server(lease)
+        android = self.android_of(lease)
+        state, detail = android.server(lease)
         if state == 'unknown':
             return detail
         if state == 'foreign':
             return self.port_taken(key, lease, detail, by)
         try:
-            started = (detail, self.android.started_at(detail)) if state == 'ok' else \
-                self.android.start_server(lease)
+            started = (detail, android.started_at(detail)) if state == 'ok' else \
+                android.start_server(lease)
         except ServerError as exc:
             return str(exc)
         self.record_server(key, leases, *started)
         verdict, found = self.check_devices(key, leases, by)
         if verdict != 'ok':
             return self.device_problem(key, lease, verdict, found, by)
-        error = self.android.start(info, port, extra, self.log_path(avd_of(key)),
-                                   adb_env(lease))
+        host = lease_host(lease)
+        error = android.start(info, port, extra, self.log_path(avd_of(key), host),
+                              adb_env(lease) if host == LOCAL else adb_vars(lease),
+                              lease.get('cores'))
         if error:
             return error
         return self.wait_registration(key, leases, by)
@@ -3162,8 +3729,11 @@ class Vm:
         name) and own adb server, and keep the lease switched off so it can be retried. A
         cleanup that fails follows the stop-failed flow."""
         lease = leases[key]
-        unit = AndroidUnit(avd_of(key), lease, self.android)
-        cleanup = unit.stop()
+        unit = self.android_unit(avd_of(key), lease)
+        try:
+            cleanup = unit.stop()
+        except HostError as exc:
+            cleanup = str(exc)
         lease.pop('starting', None)
         lease['powered_on_at'] = None
         if cleanup:
@@ -3173,63 +3743,127 @@ class Vm:
         self.store.log(action, key, lease['borrower'],
                        error + (f'；收拾失敗：{cleanup}' if cleanup else ''), by, route=unit.route)
 
-    def clear_unleased(self, key, procs, by):
+    def clear_unleased(self, key, procs, by, host=LOCAL):
         """An emulator of this AVD runs without a lease. One kept at the first watcher round is
-        refused untouched; any other is stopped (console or signals, never adb) so the borrow
-        can boot it again under its own adb server. The fresh process list."""
+        refused untouched (only on this controller: every emulator vm boots elsewhere is vm's);
+        any other is stopped (console or signals, never adb) so the borrow can boot it again
+        under its own adb server. The fresh process list."""
         avd = avd_of(key)
+        android = self.android_on(host)
         baseline = self.store.state().get('android_baseline')
         if baseline is None:  # the watcher has not taken its rollout baseline yet
             baseline = [p['pid'] for p in procs]
-        if preexisting(procs, avd, baseline):
+        if host == LOCAL and preexisting(procs, avd, baseline):
             raise Refused(f'{key} 是首次巡查時保留的模擬器（vm 管理模擬器之前就在執行），'
                           '保留中不能借用，原本開它的 Agent 也不能接手；vm 不會動它。'
                           '要用請請使用者放行，或等它結束後再借。')
-        error = self.android.stop(avd)
+        error = android.stop(avd)
         if error:
             self.store.log('stop-failed', key, None, f'借用前關掉沒有借用的模擬器：{error}', by)
             raise Refused(f'{key} 沒有借用卻在執行；vm 要先關掉它再以專用 adb 服務重開，'
                           f'但關不掉：{error}')
         self.store.log('stop', key, None, '借用前先關掉沒有借用的模擬器', by,
-                       route=self.android.last_route)
+                       route=android.last_route)
         self.forget_unleased(key)
-        return self.processes_or_refuse()
+        return self.processes_or_refuse(android)
 
     def last_device_check(self, key, leases, by):
         """Before a return: read the device list once (rereads included) when the server is
         up; an extra device is logged and notified but never holds the return back."""
         lease = leases[key]
-        if not per_lease_server(lease) or not self.android.running(avd_of(key)) \
-                or self.android.server(lease)[0] != 'ok':
+        android = self.android_of(lease)
+        if not per_lease_server(lease) or not android.running(avd_of(key)) \
+                or android.server(lease)[0] != 'ok':
             return
         verdict, detail = self.check_devices(key, leases, by, restart=False)
         if verdict == 'extra':
             self.device_problem(key, lease, verdict, detail, by, ending=True)
 
-    def processes_or_refuse(self):
-        procs = self.android.processes()
+    def processes_or_refuse(self, android=None):
+        android = android or self.android
+        procs = android.processes()
         if procs is None:
-            raise Refused('讀不到主機的程式清單（ps 失敗），無法確認模擬器狀態。稍後再試。')
+            at = f' {android.host.name} ' if android.host else ''
+            raise Refused(f'讀不到主機{at}的程式清單（ps 失敗），無法確認模擬器狀態。稍後再試。')
         return procs
 
-    def status_rows(self, only=None, extra_avds=()):
+    def avd_inventory(self, need=None):
+        """Where AVD names are, across hosts: {'places': {name: {host, ...}}, 'found':
+        {host: {name: [folder, ...]}}, 'unregistered': {name: host}, 'skipped': {host: why}}.
+        This controller's AVD folders are read here; every other host that may hold emulators
+        is asked over SSH, except one the watcher last found unreachable; one that cannot be
+        reached is skipped (noted), unless it is `need`, which is then refused. Registered
+        AVDs (avds in machines.yaml) count on their host even when it was not read."""
+        hosts = self.store.hosts()
+        registered = self.store.avds()
+        down = self.store.state().get('hosts_down') or {}
+        found = {LOCAL: {n: [str(f) for f in fs] for n, fs in self.android.avds().items()}}
+        skipped = {}
+        for host in sorted(h for h in hosts if h != LOCAL):
+            entry = hosts[host] or {}
+            kinds = entry.get('kinds')
+            if host != need and (kinds is not None and ANDROID not in kinds):
+                continue
+            if host != need and host in down:
+                skipped[host] = '看守上一輪連不上'
+                continue
+            try:
+                sdk = self.host(host).path(entry.get('android_sdk'))
+                found[host] = self.android_on(host).avds(self.remote_root(host), sdk)
+            except HostError as exc:
+                if host == need:
+                    raise
+                skipped[host] = exc.why
+        places, unregistered = {}, {}
+        for host, names in found.items():
+            for name in names:
+                places.setdefault(name, set()).add(host)
+                if host != LOCAL and (registered.get(name) or {}).get('host') != host:
+                    unregistered[name] = host
+        for name, avd in registered.items():
+            places.setdefault(name, set()).add(avd['host'])
+        return {'places': places, 'found': found, 'unregistered': unregistered,
+                'skipped': skipped}
+
+    def status_rows(self, only=None, extra_avds=(), inventory=None):
+        """One row per machine, Android lease and running emulator here, plus `extra_avds`
+        ({AVD: host} or names of AVDs here) not running. `inventory` (avd_inventory) adds the
+        cross-host marks: a name on two hosts, an unregistered AVD on another host, a
+        registered one its host does not have."""
         machines, leases, current = self.store.machines(), self.store.leases(), now()
         procs = self.android.processes()
         units = self.units(machines, leases, procs)
-        for avd in extra_avds:
-            units.setdefault(ANDROID_PREFIX + avd, AndroidUnit(avd, None, self.android))
+        extra = extra_avds if isinstance(extra_avds, dict) else {a: LOCAL for a in extra_avds}
+        for avd, host in extra.items():
+            units.setdefault(ANDROID_PREFIX + avd, AndroidUnit(avd, None, self.android_on(host)))
+            if host != LOCAL and units[ANDROID_PREFIX + avd].lease is None:
+                units[ANDROID_PREFIX + avd].host = host
         running_avds = None if procs is None else {p['avd'] for p in procs}
+        remote_avds = {}  # host -> running AVD names there, or the HostError
         baseline = self.store.state().get('android_baseline')
         if baseline is None:  # the watcher has not taken its rollout baseline yet
             baseline = [p['pid'] for p in procs or ()]
+        inv = inventory or {}
         rows = []
         for name in sorted(units):
             if only and not only(name):
                 continue
             lease, unit = leases.get(name), units[name]
             down = None
-            if unit.kind == ANDROID:
+            if unit.kind == ANDROID and unit.host == LOCAL:
                 running = None if running_avds is None else unit.avd in running_avds
+            elif unit.kind == ANDROID:
+                if unit.host not in remote_avds:
+                    try:
+                        there = unit.android.processes()
+                        remote_avds[unit.host] = None if there is None else {p['avd'] for p in there}
+                    except HostError as exc:
+                        remote_avds[unit.host] = exc
+                there = remote_avds[unit.host]
+                if isinstance(there, HostError):
+                    running, down = None, there.why
+                else:
+                    running = None if there is None else unit.avd in there
             else:
                 try:
                     running = unit.running()
@@ -3251,8 +3885,11 @@ class Vm:
             unleased = bool(running and not lease and unit.kind == ANDROID)
             row = {'machine': name, 'status': status, 'borrower': None, 'purpose': None,
                    'expires': None, 'remaining': None, 'serial': None, 'unleased': unleased,
-                   'preexisting': unleased and preexisting(procs, unit.avd, baseline),
-                   'host': unit.host}
+                   'preexisting': unleased and unit.host == LOCAL
+                   and preexisting(procs, unit.avd, baseline),
+                   'host': unit.host, 'marks': []}
+            if unit.kind == ANDROID and inv:
+                row['marks'] = self.avd_marks(unit.avd, inv)
             if lease:
                 expires = parse(lease['expires_at'])
                 row.update(borrower=lease['borrower'], purpose=lease['purpose'],
@@ -3261,20 +3898,51 @@ class Vm:
             rows.append(row)
         return rows
 
+    def avd_marks(self, avd, inv):
+        """What keeps an AVD from being borrowed, as row notes."""
+        marks = []
+        places = inv['places'].get(avd, set())
+        if len(places) > 1:
+            marks.append(f'同名模擬器在 {"、".join(sorted(places))} 兩台主機上，改名前不能借'
+                         '（avdmanager move avd -n 改名）')
+        elif avd in inv['unregistered']:
+            marks.append(f'未登記：主機 {inv["unregistered"][avd]} 上沒經 vm add android 建立，'
+                         '不能借')
+        registered = self.store.avds().get(avd)
+        if registered and registered['host'] in inv['found'] \
+                and avd not in inv['found'][registered['host']]:
+            marks.append(f'已登記在主機 {registered["host"]}，但那台上找不到這台模擬器，不能借')
+        return marks
+
+    def avd_host(self, avd):
+        """The host an AVD is registered on, else this controller."""
+        return (self.store.avds().get(avd) or {}).get('host') or LOCAL
+
     def list(self, only=None, avd=None):
         machines = self.store.machines()
         if only == ANDROID and not avd:
-            found = self.android.avds()
-            rows = self.status_rows(is_android, found)
+            inv = self.avd_inventory()
+            extra = {}
+            for name, hosts in inv['places'].items():
+                registered = self.avd_host(name)
+                extra[name] = LOCAL if LOCAL in hosts else \
+                    registered if registered != LOCAL else sorted(hosts)[0]
+            rows = self.status_rows(is_android, extra, inv)
+            notes = [f'注意：主機 {h} 連不上（{why}），沒有列出它上面未借用的模擬器。'
+                     for h, why in sorted(inv['skipped'].items())]
             if not rows:
                 searched = '、'.join(str(d) for d in avd_dirs()) or '（沒有模擬器資料夾）'
-                return f'主機上沒有找到模擬器（搜尋 {searched}）。先用 avdmanager create avd 建立。'
-            return '\n'.join(self.row_line(r) for r in rows)
+                return '\n'.join([f'主機上沒有找到模擬器（搜尋 {searched}）。先用 avdmanager create avd 建立。',
+                                  *notes])
+            return '\n'.join([*(self.row_line(r) for r in rows), *notes])
         key = target(only, avd) if only else None
         if key and is_android(key):
-            rows = self.status_rows(lambda n: n == key, [avd_of(key)])
+            host = self.avd_host(avd_of(key))
             lease = self.store.leases().get(key)
-            if not lease and rows[0]['status'] == STATUS_OFF:
+            if lease:
+                host = lease_host(lease)
+            rows = self.status_rows(lambda n: n == key, {avd_of(key): host})
+            if not lease and rows[0]['status'] == STATUS_OFF and host == LOCAL:
                 self.android.find(avd_of(key))  # refuses with the borrowable names
         else:
             if key:
@@ -3290,9 +3958,12 @@ class Vm:
                 how = (f"操作：vm adb {command_name(key)} -- <adb 參數>（例如 -- install app.apk，"
                        "只有借用者能用）" if per_lease_server(lease) else
                        '這筆是舊借用，沒有專用 adb 服務：vm return 後重借才能用 vm adb')
-                lines.append(f"{how}；模擬器名稱 {lease['serial']}；模擬器資料夾 "
-                             f"{lease['avd_home']}；SDK {lease['sdk']}；開機紀錄 "
-                             f"{self.log_path(avd_of(key))}")
+                host = lease_host(lease)
+                at = '' if host == LOCAL else f'主機 {host} 上的'
+                cores = f"；固定核心 {lease['cores']}" if lease.get('cores') else ''
+                lines.append(f"{how}；模擬器名稱 {lease['serial']}；模擬器資料夾 {at}"
+                             f"{lease['avd_home']}；SDK {at}{lease['sdk']}；開機紀錄 {at}"
+                             f"{self.log_path(avd_of(key), host)}{cores}")
         elif key and machine_host(machines[key]) != LOCAL:
             machine = machines[key]
             ports = '、'.join(f'{label} {port}' for label, port in machine.get('ports', {}).items())
@@ -3324,7 +3995,8 @@ class Vm:
     @staticmethod
     def row_line(r):
         line = Vm._row_line(r)
-        return line if r.get('host', LOCAL) == LOCAL else f"{line}｜主機 {r['host']}"
+        line = line if r.get('host', LOCAL) == LOCAL else f"{line}｜主機 {r['host']}"
+        return ''.join([line, *(f'｜{m}' for m in r.get('marks') or ())])
 
     @staticmethod
     def _row_line(r):
@@ -3386,31 +4058,97 @@ class Vm:
         return '\n'.join([f'已借用 {name}，到期 {taipei(parse(leases[name]["expires_at"]))}。'
                           f'用完請 vm return {name}。', *warnings])
 
+    def avd_or_refuse(self, avd):
+        """(host, info) of the AVD a borrow names. A name on two hosts is refused until one
+        is renamed; an AVD on another host must be registered (vm add android) and present
+        there; any other is looked up on this controller as before."""
+        registered = self.store.avds().get(avd)
+        need = registered['host'] if registered else None
+        inv = self.avd_inventory(need)
+        places = inv['places'].get(avd, set())
+        if len(places) > 1:
+            raise Refused(f'模擬器名稱「{avd}」同時出現在 {"、".join(sorted(places))}，vm 分不出要借哪一台，'
+                          '改名前不能借（vm list android 會標示）。請把其中一台用 avdmanager move avd -n '
+                          '改名（另一台主機上的請使用者處理）。')
+        if registered:
+            host = registered['host']
+            folders = inv['found'].get(host, {}).get(avd)
+            if not folders:
+                raise Refused(f'模擬器「{avd}」登記在主機 {host}，但那台上找不到它（可能被刪除或改名）。'
+                              '請使用者確認後處理 machines.yaml 的 avds 段落，或用 vm add android 重建。')
+            if len(folders) > 1:
+                raise Refused(f'模擬器「{avd}」在主機 {host} 的 {"、".join(folders)} 都有，vm 分不出要開哪一台。'
+                              '請使用者刪掉多的那份。')
+            return host, self.remote_info(avd, registered, folders[0])
+        if avd in inv['unregistered']:
+            host = inv['unregistered'][avd]
+            raise Refused(f'模擬器「{avd}」在主機 {host} 上，但沒有經 vm add android --host {host} 登記，'
+                          f'不能借（也沒有開機）。主機 {host} 上的模擬器要用 vm add android --host {host} '
+                          '建立；這台請使用者決定要刪掉或改名。')
+        return LOCAL, self.android.find(avd)
+
+    def remote_info(self, avd, registered, folder):
+        """What booting a registered AVD on another host needs: the info fields of
+        Android.find, with the host's SDK."""
+        host = registered['host']
+        sdk = (self.store.hosts().get(host) or {}).get('android_sdk')
+        if not sdk:
+            raise Refused(f'主機 {host} 在 {HOSTS_FILE} 沒有 android_sdk，vm 不知道用哪個 Android SDK 開機。'
+                          '請使用者補上那台的 android_sdk（與 java_home）後再試。')
+        return {'avd': avd, 'avd_home': folder, 'sdk': self.host(host).path(sdk).rstrip('/'),
+                'memory_gb': round(float(registered['memory_gb']) + ANDROID_OVERHEAD_GB, 2),
+                'cores': int(registered['cores']), 'host': host}
+
+    def core_count(self, extra, registered, host):
+        """The cores an emulator boots with (see emulator_cores). On another host its AVD was
+        checked against the android maximum when it was made, so -cores may not ask for more
+        than it was registered with."""
+        count = emulator_cores(extra, registered)
+        if host != LOCAL and registered and count > registered:
+            raise Refused(f'--emulator-args 的 -cores {count} 超過這台模擬器登記的 {registered} 核心'
+                          f'（vm add android 時依 android 的最高值檢查過）。拿掉 -cores 或改小再試。')
+        return count
+
+    def pin_emulator(self, units, leases, key, host, count, need, current):
+        """Core numbers for an emulator about to boot on `host`: the lowest `count` free cores
+        there, after the memory, limit and core checks of that host. Their cpuset text."""
+        chosen = self.cores_for(units, key, host, count)
+        self.admit(units, leases, key, need, current, host, (set(chosen), 0))
+        return cpuset_text(chosen)
+
     def borrow_android(self, key, purpose, hours, who, extra):
         avd = avd_of(key)
         what = command_name(key)
         with self.store.locked():
             machines, leases, current = self.store.machines(), self.store.leases(), now()
             free_or_refuse(leases, key, who)
-            info = self.android.find(avd)
-            procs = self.processes_or_refuse()
+            host, info = self.avd_or_refuse(avd)
+            android = self.android_on(host)
+            procs = self.processes_or_refuse(android)
             if any(p['avd'] == avd for p in procs):
-                procs = self.clear_unleased(key, procs, who)
-            units = self.units(machines, leases, procs)
-            self.admit(units, leases, key, info['memory_gb'], current)
-            port = self.free_port(leases, procs, key)
+                procs = self.clear_unleased(key, procs, who, host)
+            units = self.units(machines, leases, procs if host == LOCAL else ())
+            cores = self.pin_emulator(units, leases, key, host,
+                                      self.core_count(extra, info['cores'], host),
+                                      info['memory_gb'], current)
+            port = self.free_port(leases, procs, key, host=host)
             leases[key] = {**new_lease(who, purpose, current, hours, None),
                            **android_fields(info, port, extra),
                            'lease_id': secrets.token_hex(8), 'adb_port': None,
-                           'adb_pid': None, 'adb_started_at': None}
+                           'adb_pid': None, 'adb_started_at': None, 'cores': cores}
+            if host != LOCAL:
+                leases[key]['host'] = host
             leases[key]['adb_port'] = self.free_adb_port(leases, key)
-            self.store.log('borrow', key, who, purpose, who)
+            self.store.log('borrow', key, who, purpose + ('' if host == LOCAL else f'（主機 {host}）'),
+                           who)
             error = self.boot_android(key, leases, info, port, extra, who)
             expires = taipei(parse(leases[key]['expires_at']))
         if error:
             raise Refused(f'{key} 開機失敗，借用保留（到期 {expires}）：{error}。'
                           f'可以再試 vm start {what}，不用了請 vm return {what}。')
-        return (f'已借用 {key}，模擬器名稱 emulator-{port}，到期 {expires}。'
+        at = '' if host == LOCAL else (f'在主機 {host} 上（vm adb 經 SSH 在那台執行；install、push '
+                                       '的檔案從你這台拿，pull 的檔案存回你這台），')
+        return (f'已借用 {key}，{at}模擬器名稱 emulator-{port}，固定核心 {cores}，到期 {expires}。'
                 f'一律用 vm adb {what} -- <adb 參數> 操作，例如 vm adb {what} -- install app.apk；'
                 f'開機要一兩分鐘，可用 vm adb {what} -- wait-for-device 等它。不要直接下 adb，'
                 f'也不要自己設定 adb 相關的環境變數。用完請 vm return {what}。')
@@ -3420,33 +4158,58 @@ class Vm:
         `-P <server port> -s <serial>` and the isolation environment. The exit code of adb.
         pull, push and install are tried again (at most ADB_RETRIES times) when the emulator's
         link to its server dropped; see `adb_retry`. A pull whose size check fails ends with
-        1 even though adb said 0."""
+        1 even though adb said 0. For an emulator on another host adb runs there over SSH, and
+        the files of install and push are copied there first (once, also across retries) and
+        the file of pull copied back here; see Transfer."""
         who = caller(human)
         key = target(name, avd)
         if not is_android(key):
             raise Refused('vm adb 只用在 Android 模擬器：vm adb android --avd <名稱> -- <adb 參數>。')
         at = adb_args_or_refuse(args)
         word = args[at]
+        host = lease_host(self.store.leases().get(key))
+        if host != LOCAL and word in REMOTE_REFUSED_FILE_COMMANDS:
+            raise Refused(f'{key} 在主機 {host} 上，vm adb 只會替 install、push、pull 搬檔案；{word} 要讀'
+                          f'你這台的檔案，在那台用不到。改用 install（一次一個 APK）或 push。')
         if word not in ADB_RETRY_COMMANDS:
-            argv, env, _, _ = self.adb_attempt(key, who, args, None, False)
+            lease, _ = self.adb_attempt(key, who, args, None, False)
+            argv, env = self.android_of(lease).adb_command(lease, ['-s', lease['serial'], *args])
             try:
-                return subprocess.run(command('VM_ADB', 'adb') + argv, env=env).returncode
+                return subprocess.run(argv, env=env).returncode
             except OSError as exc:
                 raise Refused(f'無法執行 adb：{exc}') from exc
+        transfer = Transfer(word, args[:at], args[at + 1:]) if host != LOCAL else None
+        try:
+            return self._adb_retrying(key, who, args, at, word, transfer)
+        finally:
+            if transfer:
+                transfer.cleanup()
+
+    def _adb_retrying(self, key, who, args, at, word, transfer):
         code, lease_id = 1, None
         for attempt in range(ADB_RETRIES + 1):
             try:
-                argv, env, lease, before = self.adb_attempt(key, who, args, lease_id, True)
+                lease, before = self.adb_attempt(key, who, args, lease_id, True)
             except Refused as exc:
                 if attempt == 0:
                     raise
                 print(f'vm：重試前核對沒過，不再重試：{exc}', file=sys.stderr)
                 return code or 1  # the last attempt failed even when adb said 0 (size check)
             lease_id = lease['lease_id']
+            android = self.android_of(lease)
+            words = args
+            if transfer:
+                words = transfer.ready(android, self.lease_tmp(lease), attempt)
+            argv, env = android.adb_command(lease, ['-s', lease['serial'], *words])
             try:
-                code, out, err = run_teed(command('VM_ADB', 'adb') + argv, env)
+                code, out, err = run_teed(argv, env)
             except OSError as exc:
                 raise Refused(f'無法執行 adb：{exc}') from exc
+            if code == 0 and transfer and word == 'pull':
+                problem = transfer.fetch()
+                if problem:
+                    print(f'vm：{problem}', file=sys.stderr)
+                    return 1
             verdict, note = self.adb_retry(lease, word, args[at + 1:], code, out, err, before)
             if verdict == 'done':
                 return code
@@ -3463,7 +4226,7 @@ class Vm:
         """Every check before adb goes through the lease's server, under the lock: the
         caller's lease (unchanged from `lease_id` on a retry), a running emulator on its
         recorded port, the server check, and with `check_list` the device-list check (an extra
-        device stops the lease). (adb argv, environment, lease copy, own transport id)."""
+        device stops the lease). (lease copy, own transport id)."""
         what = command_name(key)
         with self.store.locked():
             leases = self.store.leases()
@@ -3477,7 +4240,8 @@ class Vm:
                 raise Refused(f'{key} 上一次開機沒有完成。先 vm start {what}。')
             if lease.get('stop_failed'):
                 raise Refused(f'{key} 正在處理關機失敗，看守會重試；用 vm list {what} 看結果。')
-            procs = self.processes_or_refuse()
+            android = self.android_of(lease)
+            procs = self.processes_or_refuse(android)
             ports = {p['port'] for p in procs if p['avd'] == avd_of(key)}
             if not ports:
                 raise Refused(f'{key} 沒在執行。先 vm start {what}。')
@@ -3495,12 +4259,11 @@ class Vm:
                     if verdict == 'extra':
                         self.fail_boot(key, leases, text, who, action='adb-halted')
                     raise Refused(text)
-                before = (self.android.device_states(lease) or {}).get(lease['serial'], ('', None))
+                before = (android.device_states(lease) or {}).get(lease['serial'], ('', None))
                 if before[0] != 'device':
                     raise Refused(f'{key} 的模擬器目前不在服務上可用（{before[0] or "沒有列出"}），'
                                   '稍後再試')
-            argv = ['-P', str(lease['adb_port']), '-s', lease['serial'], *args]
-            return argv, adb_env(lease), dict(lease), before and before[1]
+            return dict(lease), before and before[1]
 
     def adb_retry(self, lease, word, rest, code, out, err, before):
         """What to do after one attempt of pull/push/install: ('done', None), ('retry', why)
@@ -3523,7 +4286,7 @@ class Vm:
         if not dropped:
             return 'stop', None  # adb's own error: retrying would give the same answer
         if after is None:
-            if self.android.server(lease)[0] != 'ok':
+            if self.android_of(lease).server(lease)[0] != 'ok':
                 return 'stop', (f'{lease["adb_port"]} 埠已不是這筆借用的 adb 服務，vm 不再送指令，'
                                 '不再重試')
             return 'stop', (f'{serial} 和它的 adb 服務斷線後，{ADB_REREGISTER_WAIT_SECONDS} 秒內沒有'
@@ -3540,10 +4303,11 @@ class Vm:
         dropped link can stay listed for a moment), after that any. None when it is not back
         within ADB_REREGISTER_WAIT_SECONDS, or when the port is no longer the lease's server."""
         start = time.monotonic()
+        android = self.android_of(lease)
         while True:
-            if self.android.server(lease)[0] != 'ok':
+            if android.server(lease)[0] != 'ok':
                 return None
-            state = (self.android.device_states(lease) or {}).get(lease['serial'])
+            state = (android.device_states(lease) or {}).get(lease['serial'])
             waited = time.monotonic() - start
             if state and state[0] == 'device' and (state[1] != before
                                                    or waited >= ADB_DROP_SETTLE_SECONDS):
@@ -3561,10 +4325,11 @@ class Vm:
         remote, local = paths
         if os.path.isdir(local):
             local = os.path.join(local, os.path.basename(remote.rstrip('/')))
-        if self.android.server(lease)[0] != 'ok':
+        android = self.android_of(lease)
+        if android.server(lease)[0] != 'ok':
             return '服務埠已不是這筆借用的 adb 服務，無法核對大小'
-        result = self.android.adb(lease, ['-s', lease['serial'], 'shell', 'stat', '-L', '-c',
-                                          '%s:%F', shlex.quote(remote)])
+        result = android.adb(lease, ['-s', lease['serial'], 'shell', 'stat', '-L', '-c',
+                                     '%s:%F', shlex.quote(remote)])
         size, _, kind = result.stdout.strip().partition(':')
         if result.returncode or not size.isdigit():
             return f'讀不到裝置上 {remote} 的大小，無法核對'
@@ -3584,10 +4349,11 @@ class Vm:
         up. Another program on the port: touch nothing and notify. None when adb may go."""
         lease = leases[key]
         what = command_name(key)
-        state, detail = self.android.server(lease)
+        android = self.android_of(lease)
+        state, detail = android.server(lease)
         if state == 'ok':
             if detail != lease.get('adb_pid'):
-                self.record_server(key, leases, detail, self.android.started_at(detail))
+                self.record_server(key, leases, detail, android.started_at(detail))
             return None
         if state == 'unknown':
             return f'{detail}，無法確認 adb 服務是不是這筆借用的，這次不送 adb 指令。稍後再試。'
@@ -3596,7 +4362,7 @@ class Vm:
             self.store.save_leases(leases)
             return f'{text}。等占用的程式結束後再試，或 vm return {what} 後重借。'
         try:
-            self.record_server(key, leases, *self.android.start_server(lease))
+            self.record_server(key, leases, *android.start_server(lease))
         except ServerError as exc:
             return f'{key} 的 adb 服務不見了，重開失敗：{exc}'
         self.store.log('adb-restart', key, lease['borrower'],
@@ -3606,6 +4372,20 @@ class Vm:
             self.fail_boot(key, leases, error, by)
             return f'{error}。可以 vm start {what} 重開。'
         return None
+
+    def lease_cores(self, lease):
+        """The core count of an emulator lease: the AVD's registered or configured cores, else
+        the number pinned at its last boot."""
+        avd = lease.get('avd')
+        registered = self.store.avds().get(avd) if avd else None
+        if registered and registered.get('host') == lease.get('host'):
+            return registered['cores']
+        if lease_host(lease) == LOCAL and avd:
+            try:
+                return self.android.find(avd)['cores']
+            except Refused:
+                pass
+        return len(cpu_set(lease.get('cores') or '')) or None
 
     def forget_unleased(self, key):
         state = self.store.state()
@@ -3675,10 +4455,10 @@ class Vm:
             lease = own_lease(leases, key, who)
             unit = self.unit(key, lease, machines)
             if is_android(key):
-                procs = self.processes_or_refuse()
+                procs = self.processes_or_refuse(unit.android)
                 if lease.get('starting'):  # a boot that never finished: clean it up first
                     self.fail_boot(key, leases, '上一次開機中途被中斷', who)
-                    procs = self.processes_or_refuse()
+                    procs = self.processes_or_refuse(unit.android)
                 ports = {p['port'] for p in procs if p['avd'] == unit.avd}
                 if ports:
                     port = ports.pop() if len(ports) == 1 else None
@@ -3688,11 +4468,15 @@ class Vm:
                     return f'{key} 已經在執行。' + ('' if per_lease_server(lease) else
                                                  '這筆是舊借用，沒有專用 adb 服務：vm return 後重借'
                                                  '才能用 vm adb。')
-                self.admit(self.units(machines, leases, procs), leases, key, unit.memory_gb,
-                           current, unit.host)
-                port = self.free_port(leases, procs, key, prefer=lease.get('port'))
                 if extra is None:
                     extra = lease.get('emulator_args') or []
+                units = self.units(machines, leases, procs if unit.host == LOCAL else ())
+                lease['cores'] = self.pin_emulator(units, leases, key, unit.host,
+                                                   self.core_count(extra, self.lease_cores(lease),
+                                                                   unit.host),
+                                                   unit.memory_gb, current)
+                port = self.free_port(leases, procs, key, prefer=lease.get('port'),
+                                      host=unit.host)
                 if not per_lease_server(lease):  # an old lease boots under its own server from now on
                     lease.update(lease_id=secrets.token_hex(8), adb_port=None, adb_pid=None,
                                  adb_started_at=None)
@@ -3721,8 +4505,8 @@ class Vm:
             self.store.save_leases(leases)
             self.store.log('start', key, who, '借用者開機', who)
             warnings = [] if is_android(key) else self.config_warnings(machines, key)
-        serial = (f'（模擬器名稱 {lease["serial"]}；用 vm adb {command_name(key)} -- <adb 參數> '
-                  '操作）') if is_android(key) else ''
+        serial = (f'（模擬器名稱 {lease["serial"]}，固定核心 {lease.get("cores")}；用 vm adb '
+                  f'{command_name(key)} -- <adb 參數> 操作）') if is_android(key) else ''
         return '\n'.join([f'{key} 開機中{serial}。', *warnings])
 
     def add(self, name, container, memory_gb, ports, ssh_host, purpose, hours, human,
@@ -3792,14 +4576,83 @@ class Vm:
                         f'不要自己到 {host_name} 執行 create.sh；請使用者決定怎麼建立。')
         return '\n'.join(lines)
 
+    def add_android(self, avd, host, memory_gb, cores, disk_gb, image=None, device=None,
+                    human=False):
+        """Create an AVD on another host with avdmanager there and register it (the avds
+        section of machines.yaml): hw.ramSize, hw.cpu.ncore and the data partition from the
+        given sizes, after the android rules (min/max), the host's kinds, a name no host has
+        yet, and the host's disk checks. Emulators on this controller are still made with
+        avdmanager directly."""
+        who = caller(human)
+        if not host or host == LOCAL:
+            raise Refused('這台的模擬器照舊用 avdmanager create avd 建立，不經 vm add。vm add android 只用在'
+                          '別台主機：vm add android --host <主機> --avd <名稱> --memory-gb <G> --cores <N> '
+                          '--disk-gb <G>。')
+        if not avd or not AVD_RE.match(avd):
+            raise Refused('用 --avd 給模擬器名稱（英數字、點、底線、連字號，64 字以內），例如 --avd lab-a35。')
+        missing = [flag for flag, value in (('--memory-gb', memory_gb), ('--cores', cores),
+                                            ('--disk-gb', disk_gb)) if value is None]
+        if missing:
+            raise Refused(f'少了 {"、".join(missing)}：模擬器的記憶體（hw.ramSize，G）、核心數與資料分割大小（G）。')
+        if not memory_gb > 0 or not disk_gb > 0 or not cores > 0:
+            raise Refused('--memory-gb、--cores、--disk-gb 都要大於 0。')
+        image = image or DEFAULT_ANDROID_IMAGE
+        device = device or DEFAULT_ANDROID_DEVICE
+        if not IMAGE_RE.match(image):
+            raise Refused(f'--image {image} 要寫成 sdkmanager 的名稱，例如 {DEFAULT_ANDROID_IMAGE}。')
+        if not DEVICE_RE.match(device):
+            raise Refused(f'--device {device} 要是 avdmanager list device 裡的名稱，例如 {DEFAULT_ANDROID_DEVICE}。')
+        with self.store.locked():
+            machines = self.store.machines()
+            if self.store.broken:
+                raise Refused(self.store.broken)
+            hosts = self.store.hosts()
+            if self.store.hosts_broken:
+                raise Refused(self.store.hosts_broken)
+            if host not in hosts:
+                raise Refused(f'主機 {host} 不在 {HOSTS_FILE} 裡。先用 vm host add {host} 登記。')
+            entry = hosts[host] or {}
+            kinds = entry.get('kinds')
+            if kinds is not None and ANDROID not in kinds:
+                raise Refused(f'主機 {host} 只放 {"、".join(kinds) or "（沒有種類）"} 機器（{HOSTS_FILE} 的 kinds），'
+                              f'不能放 Android 模擬器。改放別台主機，或請使用者改 kinds。')
+            if not entry.get('android_sdk') or not entry.get('java_home'):
+                raise Refused(f'主機 {host} 在 {HOSTS_FILE} 沒有 android_sdk 或 java_home，vm 不知道用哪個 Android '
+                              'SDK 與 JDK 建立模擬器。先在那台備妥（見 vm 技能「多台主機」），再請使用者補上這兩欄。')
+            resources_or_refuse(self.store.rules, {'kind': ANDROID, 'memory_gb': memory_gb,
+                                                   'disk_gb': disk_gb, 'create': {'cpus': cores}},
+                                human)
+            if avd in self.store.avds():
+                raise Refused(f'模擬器 {avd} 已經登記在主機 {self.store.avds()[avd]["host"]}。換個名稱。')
+            places = self.avd_inventory(host)['places'].get(avd)
+            if places:
+                raise Refused(f'模擬器名稱 {avd} 已經在 {"、".join(sorted(places))} 上，名稱在所有主機間不能重複。'
+                              '換個名稱再建立。')
+            self.host_disk_or_refuse(avd, disk_gb, host, machines)
+            where = self.host(host)
+            disk = f'{disk_gb:g}G' if float(disk_gb).is_integer() else f'{round(disk_gb * 1024)}M'
+            result = where.run(None, 'sh', [
+                '-c', AVD_CREATE_SCRIPT, AVD_CREATE_NAME, where.path(entry['android_sdk']).rstrip('/'),
+                where.path(entry['java_home']).rstrip('/'), f'{self.remote_root(host)}/{REMOTE_AVD_FOLDER}',
+                avd, image, device, str(round(memory_gb * 1024)), str(cores), disk], timeout=600)
+            if result.returncode or 'ok' not in result.stdout.split():
+                raise Refused(f'在主機 {host} 上建立模擬器 {avd} 失敗：'
+                              f'{(result.stderr or result.stdout).strip()[-600:]}')
+            registered = {'host': host, 'memory_gb': memory_gb, 'cores': cores,
+                          'disk_gb': disk_gb, 'image': image, 'device': device}
+            self.store.add_avd(avd, registered)
+            self.store.log('add', ANDROID_PREFIX + avd, who,
+                           f'主機 {host} 建立模擬器：' + json.dumps(registered, ensure_ascii=False), who)
+        return (f'已在主機 {host} 建立並登記模擬器 {avd}（記憶體 {memory_gb:g}G、{cores} 核心、資料分割 '
+                f'{disk_gb:g}G，{image}）。要用請 vm borrow android "<用途>" --avd {avd}。')
+
     def host_disk_or_refuse(self, name, disk_gb, host_name, machines):
         """Refuse a new machine whose disk cap does not fit its host: the caps of the machines
         already registered there plus this one must stay within the host's disk limit, and the
         host's real free disk must hold this cap plus the 50G margin."""
         cap = self.limits_of(host_name).get('disk_gb')
         if cap is not None:
-            used = sum(float(m.get('disk_gb') or 0) for m in machines.values()
-                       if machine_host(m) == host_name)
+            used = self.disk_used(host_name, machines)
             if used + disk_gb > cap + 1e-6:
                 raise Refused(f'主機 {host_name} 分給虛擬機的硬碟上限是 {cap:g}G：已登記的機器共 {used:g}G＋'
                               f'{name} 的 {disk_gb:g}G＝{used + disk_gb:g}G，超過上限。改小 --disk-gb'
@@ -4015,6 +4868,9 @@ class Vm:
                               + ('\n' + '\n'.join(lines) if lines else ''))
             if not local:
                 entry['vm_root'] = info['root']  # resolved where the host is, e.g. ~/vm
+                for field, key in (('android_sdk', 'sdk'), ('java_home', 'java')):
+                    if field in entry and info.get(key):
+                        entry[field] = info[key]
             entry['limits'] = limits
             if kinds is not None:
                 entry['kinds'] = list(kinds)
@@ -4077,7 +4933,7 @@ class Vm:
     def watch_once(self):
         """One watcher round, entirely inside the lock and on freshly read files. Each host
         is asked afresh: one found unreachable is not asked again this round."""
-        self._hosts = {}
+        self._hosts, self._androids = {}, {}
         with self.store.locked():
             stopped_now = self._low_memory()
             present = None
@@ -4415,13 +5271,17 @@ def parser():
     p.add_argument('machine')
     p.add_argument('--human', action='store_true')
     android(p)
-    p = sub.add_parser('add', help='登記新機器（登記者成為借用者，不開機）')
+    p = sub.add_parser('add', help='登記新機器（登記者成為借用者，不開機）；android --host 在別台主機建立模擬器')
     p.add_argument('machine')
-    p.add_argument('--container', required=True)
-    p.add_argument('--memory-gb', type=float, required=True)
+    p.add_argument('--container')
+    p.add_argument('--memory-gb', type=float)
     p.add_argument('--port', type=port_pair, action='append', default=[])
-    p.add_argument('--ssh-host', required=True)
-    p.add_argument('--purpose', required=True)
+    p.add_argument('--ssh-host')
+    p.add_argument('--purpose')
+    p.add_argument('--avd', help='（android）模擬器名稱')
+    p.add_argument('--cores', type=int, help='（android）核心數（hw.cpu.ncore）')
+    p.add_argument('--image', help=f'（android）系統映像（預設 {DEFAULT_ANDROID_IMAGE}）')
+    p.add_argument('--device', help=f'（android）avdmanager 裝置（預設 {DEFAULT_ANDROID_DEVICE}）')
     p.add_argument('--create-file', help='存著建立容器的 docker create 指令的檔案')
     p.add_argument('--disk-gb', type=float, help='硬碟上限（G）')
     p.add_argument('--kind', help='機器種類（rules 裡的名稱；預設從映像判斷）')
@@ -4495,7 +5355,21 @@ def main(argv=None):
             print(vm.return_(args.machine, args.human, args.avd))
         elif args.action == 'start':
             print(vm.start(args.machine, args.human, args.avd, args.emulator_args))
+        elif args.action == 'add' and args.machine == ANDROID:
+            print(vm.add_android(args.avd, args.host, args.memory_gb, args.cores, args.disk_gb,
+                                 args.image, args.device, args.human))
         elif args.action == 'add':
+            missing = [flag for flag, value in (('--container', args.container),
+                                                ('--memory-gb', args.memory_gb),
+                                                ('--ssh-host', args.ssh_host),
+                                                ('--purpose', args.purpose)) if value is None]
+            unused = [flag for flag, value in (('--avd', args.avd), ('--cores', args.cores),
+                                               ('--image', args.image), ('--device', args.device))
+                      if value is not None]
+            if missing or unused:
+                raise Refused((f'少了 {"、".join(missing)}。' if missing else '') +
+                              (f'{"、".join(unused)} 只用在 vm add android --host。' if unused else '') +
+                              '用法見 vm 技能「新增機器」。')
             print(vm.add(args.machine, args.container, args.memory_gb, dict(args.port),
                          args.ssh_host, args.purpose, args.hours, args.human,
                          args.create_file, args.disk_gb, args.kind, args.host))

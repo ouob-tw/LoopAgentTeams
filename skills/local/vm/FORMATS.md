@@ -7,7 +7,7 @@
 | 檔案 | 內容 | 誰寫 |
 |---|---|---|
 | `machines.yaml` | 機器清單 | 使用者手改；`vm add` 與一次性轉換由 vm.py 寫（保留註解與順序） |
-| `machines.index.json` | 給 host-guard 讀的清單副本（host-guard 沒有 YAML 套件）；`machines.yaml` 讀不懂時 vm 也沿用它 | vm.py 每次讀到 `machines.yaml` 時依內容重新產生 |
+| `machines.index.json` | 給 host-guard 讀的清單副本（host-guard 沒有 YAML 套件），有 `avds` 時另有同名的鍵（內容照抄）；`machines.yaml` 讀不懂時 vm 也沿用它 | vm.py 每次讀到 `machines.yaml` 時依內容重新產生 |
 | `<機器>/create.sh` | 重建容器用的 `docker create` 指令 | vm.py 依 `create` 設定產生，不要手改；檔頭沒有「產生的檔案」的（手寫的）不覆蓋 |
 | `host.yaml` | 宿主機清單 | 使用者手改；`vm host add` 由 vm.py 寫（保留註解與順序） |
 | `hosts.index.json` | 給 host-guard 讀的主機清單副本，另附每個 SSH 名稱實際連到的位址；`host.yaml` 讀不懂時 vm 也沿用它 | vm.py 每次讀到 `host.yaml` 時依內容重新產生 |
@@ -53,6 +53,14 @@ rules:
   android:
     min: {memory_gb: 4, disk_gb: 15}
     max: {cores: 4, memory_gb: 12, disk_gb: 50}
+avds:
+  lab-a35:
+    host: lab
+    memory_gb: 4.0
+    cores: 4
+    disk_gb: 15.0
+    image: system-images;android-35;google_apis_playstore;x86_64
+    device: pixel_6
 ```
 
 - 鍵是機器名（小寫英數字與連字號）。YAML 依 1.2 規則讀（`no` 是文字，不是布林）。
@@ -72,7 +80,9 @@ rules:
   - `publish`：`ports` 的名稱 → 容器埠（可加 `/udp`，多個寫成清單）；一律綁 `127.0.0.1`。
   - `cpus`、`cpuset`、`restart`、`stop_timeout`、`log_opts`：`--cpus`、`--cpuset-cpus`、`--restart`、`--stop-timeout`、`--log-opt`。
 
-`rules`：機器種類 → `min`、`max`，各是 `cores`（核心數）、`memory_gb`、`disk_gb`（G）→ 大於 0 的數字，任一項可省略（省略就不檢查），同一項 `min` 不能大於 `max`。最上層只能有 `machines` 與 `rules`。沒有 `rules` 鍵時 vm 把上面的預設值以文字附加在檔案末尾一次（記 `rules`）；某種類不在 `rules` 裡就不能用 `vm add` 登記那種機器（例如 Linux：先加上 `linux` 的 min／max，再用 `--kind linux`）。只有 `vm add` 用到；`machines.index.json` 不含 `rules`。
+`avds`（可省略）：`vm add android --host` 在別台主機建立的模擬器，鍵是 AVD 名稱（英數字、點、底線、連字號）。`host` 是 `host.yaml` 裡的主機（不能是 `local`：這台的模擬器不登記）；`memory_gb` 是 `hw.ramSize`（開機記憶體需求再加 2G）；`cores` 是 `hw.cpu.ncore`（開機綁幾個核心）；`disk_gb` 是資料分割大小，計入那台主機的硬碟用量；`image`、`device` 是建立時用的系統映像與裝置（可省略）。AVD 放在那台 `vm_root` 的 `avd/`。別台主機上不在這裡的 AVD 一律不能借；同一個名稱出現在兩台主機上（含這台的 AVD 資料夾）時誰都不能借。
+
+`rules`：機器種類 → `min`、`max`，各是 `cores`（核心數）、`memory_gb`、`disk_gb`（G）→ 大於 0 的數字，任一項可省略（省略就不檢查），同一項 `min` 不能大於 `max`。最上層只能有 `machines`、`rules` 與 `avds`。沒有 `rules` 鍵時 vm 把上面的預設值以文字附加在檔案末尾一次（記 `rules`）；某種類不在 `rules` 裡就不能用 `vm add` 登記那種機器（例如 Linux：先加上 `linux` 的 min／max，再用 `--kind linux`）。只有 `vm add` 用到；`machines.index.json` 不含 `rules`。
 
 `create.sh` 依上面的順序寫出參數，路徑以檔頭的 `ROOT=<資料根目錄>` 起算。`vm add --create-file` 與轉換時讀的 `docker create` 指令只收上列參數；其他參數拒絕，避免產生的 `create.sh` 和原指令效果不同。
 
@@ -102,7 +112,7 @@ hosts:
 - `vm_root`：那台主機上的資料夾；`vm host add` 寫入解析後的完整路徑（預設 `~/vm`）。
 - `limits`：分給虛擬機的上限，`memory_gb`、`cores`、`disk_gb`，都大於 0；`local` 以外三項都要寫。
 - `kinds`（可省略）：允許的機器種類（`rules` 的鍵）；省略時不限。
-- `android_sdk`、`java_home`（可省略）：那台主機上的 Android SDK 與 JDK 資料夾。
+- `android_sdk`、`java_home`（可省略）：那台主機上的 Android SDK 與 JDK 資料夾；`vm host add` 寫入在那台解析後的完整路徑（`~` 指那台的家目錄）。`vm add android --host` 兩個都要有。
 - 讀不懂時沿用上次的 `hosts.index.json` 並印警告；`vm host add` 與 `vm add --host` 拒絕。
 
 ### hosts.index.json
@@ -152,7 +162,7 @@ hosts:
 - `absent_since`：看守第一次發現借用者不在 HCOM 上的時間。
 - `stop_failed`：只在關機失敗時出現；`release` 為 true 表示關機成功後要清除借用。
 - `host_down_notified`：只在機器所在主機連不上、到期關機延後時出現，記下以 HCOM 通知的時間（每次斷線只通知一次）；主機連回後移除。
-- 機器在哪台主機看 `machines.yaml` 的 `host`；Android 模擬器的借用在別台主機時另記 `host`（主機名）與 `cores`（模擬器綁定的核心，例如 `"8-11"`），用量與核心重疊照這兩欄算。
+- 機器在哪台主機看 `machines.yaml` 的 `host`；Android 模擬器的借用在別台主機時另記 `host`（主機名）。每筆模擬器借用都記 `cores`（最近一次開機以 `taskset -c` 綁定的核心，例如 `"8-11"`），用量與核心重疊照這兩欄算。
 
 ```json
 {"leases": {
@@ -163,11 +173,12 @@ hosts:
                     "memory_gb": 4.0, "port": 5600, "serial": "emulator-5600",
                     "emulator_args": ["-cores", "2"],
                     "lease_id": "3f9c2a1b7d4e8f60", "adb_port": 5700,
-                    "adb_pid": 4001, "adb_started_at": "2026-11-17T00:00:00Z"}
+                    "adb_pid": 4001, "adb_started_at": "2026-11-17T00:00:00Z",
+                    "cores": "0-1"}
 }}
 ```
 
-- `avd_home`：模擬器所在資料夾（啟動時給 `ANDROID_AVD_HOME`）；`sdk`：用來啟動的 SDK 根目錄。
+- `avd_home`：模擬器所在資料夾（啟動時給 `ANDROID_AVD_HOME`）；`sdk`：用來啟動的 SDK 根目錄。有 `host` 時兩者都是那台主機上的路徑。
 - `memory_gb`：`hw.ramSize` 加 2G，讀不到時 4。
 - `port`：模擬器主控台埠（偶數，5600–5698，在預設 adb 服務的掃描範圍 5555–5585 以外），模擬器名稱是 `serial`（`emulator-<port>`）。
 - `emulator_args`：`--emulator-args` 給的額外參數，`vm start` 重開時沿用。
@@ -178,7 +189,7 @@ hosts:
 - `adb_notified_at`：服務埠被別的程式占用時，最近一次以 HCOM 通知的時間（10 分鐘內不重複通知）。
 - 改版前的舊借用沒有 `lease_id` 與 `adb_*` 欄位，`port` 可能在 5554–5682 或是 null。
 
-服務歸屬：一個程序屬於這筆借用的 adb 服務，條件是它聽在 `adb_port`（`ss -ltnpH`）、屬於同一個使用者（`/proc/<pid>/status` 的 Uid）、且 `/proc/<pid>/environ` 的 `VM_ADB_LEASE` 等於 `lease_id`。沒有這個標記的程序一律當成別人的。
+服務歸屬：一個程序屬於這筆借用的 adb 服務，條件是它聽在 `adb_port`（`ss -ltnpH`）、屬於同一個使用者（`/proc/<pid>/status` 的 Uid）、且 `/proc/<pid>/environ` 的 `VM_ADB_LEASE` 等於 `lease_id`。沒有這個標記的程序一律當成別人的。借用在別台主機時，這些都在那台查（ps、ss、`/proc`、主控台、kill 經 SSH 在那台執行），adb 用那台 SDK 的 `platform-tools/adb`。
 
 ### watch-state.json
 
@@ -203,11 +214,12 @@ hosts:
 {"time": "2026-11-17T02:50:00Z", "action": "remind", "machine": "win", "borrower": "luna", "reason": "10 分鐘後到期", "by": "watch"}
 ```
 
-`by` 是 `watch`（看守）、借用者名稱或 `使用者`。轉換機器清單記 `migrate`，補上預設 `rules` 段落記 `rules`，`vm add` 改保留清單記 `keep-list`。看守的 `action`：`remind`、`stop`、`release`、`absent`、`stop-failed`、`retry-stop`、`low-memory`、`low-memory-end`，模擬器另有 `baseline`（記下已在執行的模擬器）與 `unleased`（第一次看到沒借用的模擬器）。模擬器的 adb 服務與開機另有：`boot-failed`（開機失敗或中途被中斷，已收拾、借用保留）、`adb-restart`（服務不見了，已以隔離環境重開）、`adb-extra-device`（裝置清單重讀後仍多出不明裝置）、`adb-unreadable`（讀不到裝置清單）、`adb-no-device`（等不到自己的模擬器出現在服務上）、`adb-port-taken`（服務埠被別的程式占用）、`orphan-server`（看守結束借用已不存在、卻帶著 vm 借用編號的 adb 服務）、`adb-halted`（vm adb 重試前核對到裝置清單多出不明裝置，已停下這筆借用的模擬器與服務）。舊版的 `adopt`（接手已在執行的模擬器）不再產生。主機另有：`host-add`（`vm host add` 登記主機，`reason` 是寫入的內容）、`host-down`（看守第一次連不上某台主機）、`host-up`（連回）、`host-down-deferred`（機器到期或待關機時主機連不上，關機延後並已通知）；別台主機的 `low-memory`、`low-memory-end` 的 `reason` 以「主機 <名稱>」開頭。模擬器的 `stop`（以及 `boot-failed` 的收拾；模擬器已關、只剩 adb 服務關不掉的 `stop-failed`）另有 `route` 欄位，記下是什麼結束了模擬器：`console-kill`（經主控台 `kill`）、`sigterm`、`sigkill`，或 `not-running`（要關時已經不在）。
+`by` 是 `watch`（看守）、借用者名稱或 `使用者`。轉換機器清單記 `migrate`，補上預設 `rules` 段落記 `rules`，`vm add` 改保留清單記 `keep-list`。看守的 `action`：`remind`、`stop`、`release`、`absent`、`stop-failed`、`retry-stop`、`low-memory`、`low-memory-end`，模擬器另有 `baseline`（記下已在執行的模擬器）與 `unleased`（第一次看到沒借用的模擬器）。模擬器的 adb 服務與開機另有：`boot-failed`（開機失敗或中途被中斷，已收拾、借用保留）、`adb-restart`（服務不見了，已以隔離環境重開）、`adb-extra-device`（裝置清單重讀後仍多出不明裝置）、`adb-unreadable`（讀不到裝置清單）、`adb-no-device`（等不到自己的模擬器出現在服務上）、`adb-port-taken`（服務埠被別的程式占用）、`orphan-server`（看守結束借用已不存在、卻帶著 vm 借用編號的 adb 服務）、`adb-halted`（vm adb 重試前核對到裝置清單多出不明裝置，已停下這筆借用的模擬器與服務）。舊版的 `adopt`（接手已在執行的模擬器）不再產生。主機另有：`host-add`（`vm host add` 登記主機，`reason` 是寫入的內容）、`add`（`machine` 為 `android:<名稱>` 時是 `vm add android` 在別台主機建立的模擬器）、`host-down`（看守第一次連不上某台主機）、`host-up`（連回）、`host-down-deferred`（機器到期或待關機時主機連不上，關機延後並已通知）；別台主機的 `low-memory`、`low-memory-end` 的 `reason` 以「主機 <名稱>」開頭。模擬器的 `stop`（以及 `boot-failed` 的收拾；模擬器已關、只剩 adb 服務關不掉的 `stop-failed`）另有 `route` 欄位，記下是什麼結束了模擬器：`console-kill`（經主控台 `kill`）、`sigterm`、`sigkill`，或 `not-running`（要關時已經不在）。
 
 ## 其他資料（不是狀態檔）
 
 - `<機器>/`：該機磁碟、掛載資料與客體安裝檔。
 - `android/<AVD 名稱>.log`：vm 最近一次啟動該模擬器的輸出。
+- 別台主機的 `vm_root` 底下：`avd/`（`vm add android` 建立的模擬器）、`android/<AVD 名稱>.log`（開機輸出）、`android/tmp/<lease_id>/`（`vm adb` 傳送中的檔案；每個指令結束就刪，那筆借用結束時整個刪掉）。
 - `ssh/`：`config` 與金鑰（連進虛擬機用，不是連宿主機的）。
 - `browser/`：操作虛擬機網頁畫面用的瀏覽器資料。
