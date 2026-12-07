@@ -38,13 +38,15 @@ export function agentFolder(board: Fixture, name: string): string {
 }
 
 /** The stand-in client: a shell named `claude` or `codex` that runs its arguments as a child and
- *  stays their parent. With PROPOSAL_GATE set it writes its PID to `<gate>.pid` and waits for `<gate>`. */
+ *  stays their parent. With PROPOSAL_GATE set it writes its PID to `<gate>.pid` and waits for `<gate>`.
+ *  PROPOSAL_HAND_DOWN (`NAME=value`) is set in the child's environment only, the way Claude and Codex
+ *  hand their conversation ID down to the commands they run. */
 export function clientBinary(board: Fixture, client: 'claude' | 'codex'): string {
 	const bin = join(board.dir, 'agent-bin');
 	mkdirSync(bin, { recursive: true });
 	const path = join(bin, client);
 	if (!existsSync(path)) {
-		writeFileSync(path, '#!/bin/sh\nif [ -n "$PROPOSAL_GATE" ]; then echo $$ > "$PROPOSAL_GATE.pid"; while [ ! -e "$PROPOSAL_GATE" ]; do sleep 0.05; done; fi\n"$@"\n');
+		writeFileSync(path, '#!/bin/sh\nif [ -n "$PROPOSAL_GATE" ]; then echo $$ > "$PROPOSAL_GATE.pid"; while [ ! -e "$PROPOSAL_GATE" ]; do sleep 0.05; done; fi\nif [ -n "$PROPOSAL_HAND_DOWN" ]; then export "$PROPOSAL_HAND_DOWN"; fi\n"$@"\n');
 		chmodSync(path, 0o755);
 	}
 	return path;
@@ -58,7 +60,9 @@ export function commandEnv(board: Fixture, agent?: AgentDouble, extra: Record<st
 		HOME: server.HOME,
 		LAT_BOARD_PROPOSALS_DIR: server.LAT_BOARD_PROPOSALS_DIR,
 		LAT_BOARD_PROPOSAL_SOCKET: server.LAT_BOARD_PROPOSAL_SOCKET,
-		...(agent ? { HCOM_INSTANCE_NAME: agent.name, HCOM_TOOL: agent.client, HCOM_PROCESS_ID: agent.processId } : {}),
+		...(agent ? { HCOM_INSTANCE_NAME: agent.name, HCOM_TOOL: agent.client } : {}),
+		// An agent without a process ID (an empty one) has no HCOM_PROCESS_ID at all.
+		...(agent?.processId ? { HCOM_PROCESS_ID: agent.processId } : {}),
 		...extra
 	};
 }
