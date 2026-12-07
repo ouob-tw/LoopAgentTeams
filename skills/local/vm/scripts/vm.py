@@ -8,6 +8,9 @@ emulators) to agents and the user.
 
 `vm.py <action>` is the borrowing command; `vm.py watch` is the single watcher that
 reminds, expires, reclaims and powers off. Both take one lock around every state change.
+Machines run on hosts listed in host.yaml: this controller (`local`) or another host reached
+over SSH. Leases, the lock and the watcher stay here; `Host.run` is the one place that decides
+whether a program runs here or on the machine's host.
 Standard library plus ruamel.yaml for machines.yaml (declared above, so `uv run --script`
 installs it; started any other way without it, the script re-runs itself that way).
 Times are stored and computed in UTC and shown in Asia/Taipei.
@@ -40,6 +43,9 @@ Replaceable for tests (environment variables):
                        (default 60)
   VM_DISK_FREE_GB free disk in G that `vm add` sees (default: measured on the data root's
               file system); with a data root in a temporary folder it must be set
+  VM_SSH      ssh command (default `ssh`), for every program vm runs on another host (see Host)
+              and `ssh -G <alias>` to resolve an alias for the host index
+  VM_CPU_COUNT number of cores of this host (default os.cpu_count()), for its default limits
 
 Safety: with a data root in a temporary folder (tests, trials), a program whose variable
 above is unset is never run (and VM_PROC unset reads nothing); the call fails instead, so a
@@ -113,6 +119,20 @@ STATE_FILE = 'watch-state.json'
 LOG_FILE = 'vm.log'
 LOCK_FILE = '.lock'
 
+# Hosts (host.yaml): `local` is this controller; every other host is reached over SSH.
+HOSTS_FILE = 'host.yaml'
+HOSTS_INDEX_FILE = 'hosts.index.json'
+LOCAL = 'local'
+DEFAULT_VM_ROOT = '~/vm'  # data folder on another host unless host.yaml says otherwise
+HOST_FIELDS = ('ssh', 'vm_root', 'limits', 'kinds', 'android_sdk', 'java_home')
+SSH_ALIAS_RE = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,63}$')
+SSH_CONTROL_DIR = '.ssh-ctl'  # shared SSH connections, one socket per host
+SSH_CONNECT_TIMEOUT_SECONDS = 10
+SSH_PERSIST_SECONDS = 120
+SSH_UNREACHABLE = 255  # ssh's own exit code when it could not reach or log in to the host
+LOCAL_RESERVED_CORES = 2  # cores the default limits of a host leave to the host itself
+HOST_LIMITS = ('memory_gb', 'cores', 'disk_gb')  # host.yaml limits, in the order shown
+
 NAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,31}$')
 CONTAINER_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]*$')
 
@@ -152,17 +172,40 @@ ANDROID_UNLEASED_GRACE = dt.timedelta(minutes=10)
 GRACE_MINUTES = int(ANDROID_UNLEASED_GRACE.total_seconds() // 60)
 ANDROID_BOOT_ARGS = ['-no-window', '-no-audio', '-no-boot-anim', '-gpu', 'swiftshader_indirect']
 ANDROID_FIELDS = ('kind', 'avd', 'avd_home', 'sdk', 'memory_gb', 'port', 'serial',
-                  'emulator_args', 'lease_id', 'adb_port', 'adb_pid', 'adb_started_at')
+                  'emulator_args', 'lease_id', 'adb_port', 'adb_pid', 'adb_started_at',
+                  'host', 'cores')
 ANDROID_RESERVED_ARGS = {'-avd', '-port', '-ports', '-no-window'}
 
 STATUS_OFF = '關機'
 STATUS_BOOTING = '開機中'
 STATUS_RUNNING = '執行中'
 STATUS_STOP_FAILED = '關機失敗'
+STATUS_HOST_DOWN = '主機連不上'
 
 
 class Refused(Exception):
     """An action that is not allowed; the message says why and what to do next."""
+
+
+class HostError(Refused):
+    """A program vm ran on another host failed, so nothing is known about that host's state."""
+
+    @property
+    def why(self):
+        return str(self)
+
+
+class HostDown(HostError):
+    """SSH could not reach a host. Nothing was changed there; leases on it stay as they are."""
+
+    def __init__(self, host, why):
+        self.host, self.reason = host, why
+        super().__init__(f'主機 {host} 連不上（{why}），這次沒有動作，借用紀錄不變。連回後再試；'
+                         f'vm host check {host} 可確認連線。')
+
+    @property
+    def why(self):
+        return self.reason
 
 
 # ---------------------------------------------------------------- time
@@ -241,7 +284,7 @@ SECRET_RE = re.compile(r'PASS|SECRET|TOKEN|PRIVATE|CREDENTIAL|API_?KEY|(^|_)PWD?
 CREATE_FIELDS = ('image', 'command', 'env_files', 'env', 'devices', 'cap_add', 'volumes',
                  'publish', 'cpus', 'cpuset', 'restart', 'stop_timeout', 'log_opts')
 MACHINE_FIELDS = ('container', 'memory_gb', 'ports', 'ssh_host', 'folder', 'kind', 'disk_gb',
-                  'create')
+                  'host', 'create')
 
 # Resource rules per machine kind (the `rules` section of machines.yaml). `vm add` refuses a
 # machine below a minimum or above a maximum (above only with --human); the user edits the
@@ -337,6 +380,14 @@ def check_machine(name, machine):
         raise ConfigError(f'{where}.kind 要是 rules 裡的機器種類名稱，例如 windows。')
     if 'disk_gb' in machine and (not is_number(machine['disk_gb']) or not machine['disk_gb'] > 0):
         raise ConfigError(f'{where}.disk_gb 要是大於 0 的數字（硬碟上限，單位 G）。')
+    if 'host' in machine and (not isinstance(machine['host'], str)
+                              or not NAME_RE.match(machine['host'])):
+        raise ConfigError(f'{where}.host 要是 {HOSTS_FILE} 裡的主機名稱（沒寫就是這台 {LOCAL}）。')
+
+
+def machine_host(machine):
+    """The host a machine runs on: its `host` field, else this controller."""
+    return machine.get('host') or LOCAL
 
 
 def check_rules(rules):
@@ -413,6 +464,115 @@ def index_of(machines):
     return {'generated_by': f'vm 由 {MACHINES_FILE} 產生，不要手改',
             'machines': {name: {k: v for k, v in m.items() if k != 'create'}
                          for name, m in machines.items()}}
+
+
+# ---------------------------------------------------------------- host list (host.yaml)
+#
+# host.yaml lists the hosts machines may run on and how much of each may go to VMs. `local`
+# (this controller) needs no entry: without one its limits come from the host itself. vm host
+# add writes it round-trip; people may edit it by hand. hosts.index.json is the copy host-guard
+# reads, with each SSH alias resolved to the address it reaches.
+
+HOSTS_HEADER = '''\
+# vm 宿主機清單：每台能跑 VM 的主機，以及分給 VM 的上限（記憶體、核心、硬碟）。
+# 新增用 vm host add；可直接手改，改完執行 vm host check <主機> 確認。
+# local 是這台中控主機（不經 SSH）；沒寫 local 時上限取實際值扣掉留給主機的部分。
+'''
+
+
+def check_host(name, host):
+    """Raises ConfigError when a host entry cannot be used."""
+    where = f'hosts.{name}'
+    if not isinstance(name, str) or not NAME_RE.match(name):
+        raise ConfigError(f'主機名 {name!r} 只能用小寫英數字與連字號，32 字以內。')
+    if host is None:
+        host = {}
+    if not isinstance(host, dict):
+        raise ConfigError(f'{where} 要是對應表（ssh、vm_root、limits…）。')
+    unknown = sorted(map(str, set(host) - set(HOST_FIELDS)))
+    if unknown:
+        raise ConfigError(f'{where} 有不認得的欄位 {"、".join(unknown)}（可用：{"、".join(HOST_FIELDS)}）。')
+    ssh = host.get('ssh')
+    if name == LOCAL:
+        if ssh is not None:
+            raise ConfigError(f'{where} 是這台中控主機，不能寫 ssh。')
+    elif not isinstance(ssh, str) or not SSH_ALIAS_RE.match(ssh):
+        raise ConfigError(f'{where}.ssh 要是 ~/.ssh/config 裡的 SSH 名稱，例如 ssh: {name}。')
+    for field in ('vm_root', 'android_sdk', 'java_home'):
+        value = host.get(field)
+        if value is not None and (not isinstance(value, str)
+                                  or not (value.startswith('/') or value.startswith('~'))):
+            raise ConfigError(f'{where}.{field} 要是那台主機上的完整路徑（/ 或 ~ 開頭）。')
+    limits = host.get('limits') or {}
+    if not isinstance(limits, dict):
+        raise ConfigError(f'{where}.limits 要是對應表，例如 {{memory_gb: 23, cores: 16, disk_gb: 200}}。')
+    for field, value in limits.items():
+        if field not in RULE_FIELDS:
+            raise ConfigError(f'{where}.limits 有不認得的欄位 {field}（可用：{"、".join(RULE_FIELDS)}）。')
+        if not is_number(value) or not value > 0:
+            raise ConfigError(f'{where}.limits.{field} 要是大於 0 的數字。')
+    if name != LOCAL and set(limits) != set(RULE_FIELDS):
+        raise ConfigError(f'{where}.limits 要寫齊 memory_gb、cores、disk_gb（vm host add 會寫好）。')
+    kinds = host.get('kinds')
+    if kinds is not None and (not isinstance(kinds, list) or not all(
+            isinstance(k, str) and NAME_RE.match(k) for k in kinds)):
+        raise ConfigError(f'{where}.kinds 要是機器種類清單，例如 [android, windows]。')
+    return host
+
+
+def check_hosts(data):
+    """The hosts of a loaded host.yaml document; raises ConfigError when unusable."""
+    if data is None:
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get('hosts', {}) or {}, dict):
+        raise ConfigError(f'{HOSTS_FILE} 最上層要是 hosts: 底下一台一個主機名。')
+    unknown = sorted(map(str, set(data) - {'hosts', 'generated_by'}))
+    if unknown:
+        raise ConfigError(f'{HOSTS_FILE} 最上層有不認得的段落 {"、".join(unknown)}（只能有 hosts）。')
+    hosts = data.get('hosts') or {}
+    for name, host in hosts.items():
+        check_host(name, host)
+    return {name: host or {} for name, host in hosts.items()}
+
+
+def load_hosts(path):
+    """The hosts of host.yaml ({} when there is none); raises ConfigError when unusable."""
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return {}
+    try:
+        data = safe_yaml().load(text)
+    except YAMLError as exc:
+        raise ConfigError(f'{path} 不是正確的 YAML：{exc}') from None
+    return check_hosts(data)
+
+
+def hosts_index_of(hosts, targets):
+    """What host-guard reads: every host as written, plus `ssh_target` (the hostname, port and
+    user the SSH alias reaches) when it could be resolved."""
+    entries = {}
+    for name, host in hosts.items():
+        entry = dict(host)
+        if targets.get(name):
+            entry['ssh_target'] = targets[name]
+        entries[name] = entry
+    return {'generated_by': f'vm 由 {HOSTS_FILE} 產生，不要手改', 'hosts': entries}
+
+
+def limits_text(limits):
+    """Host limits for people, e.g. 記憶體 23G、核心 16、硬碟 200G."""
+    units = {'memory_gb': 'G', 'cores': '', 'disk_gb': 'G'}
+    return '、'.join(f'{RULE_NAMES[f]} {limits[f]:g}{units[f]}' for f in HOST_LIMITS
+                     if f in limits)
+
+
+def host_node(host):
+    """One host for host.yaml: limits and kinds on one line."""
+    node = CommentedMap()
+    for key, value in host.items():
+        node[key] = flow(value) if key in ('limits', 'kinds') else value
+    return node
 
 
 # ------------------------------------------------ create section <-> docker create command
@@ -699,6 +859,15 @@ def shell_word(word):
     return shlex.quote(word)
 
 
+def root_word(root):
+    """The data root for a script's ROOT=: a `~/...` root of another host expands there."""
+    root = str(root)
+    if root == '~' or root.startswith('~/'):
+        rest = os.path.normpath(root[1:]) if root != '~' else ''
+        return '"$HOME"' + (shlex.quote(rest) if rest else '')
+    return shlex.quote(os.path.normpath(root))
+
+
 def create_script(name, machine, root):
     """The create.sh text generated from a machine's create section."""
     words = [shell_word(a) for a in create_args(name, machine)]
@@ -712,7 +881,7 @@ def create_script(name, machine, root):
             f'要改就改 {MACHINES_FILE} 再執行任一 vm 指令。\n'
             f'# 只建立容器，不開機（開機一律經 vm borrow {name} / vm start {name}）。\n'
             f'set -euo pipefail\n'
-            f'ROOT={shlex.quote(os.path.normpath(str(root)))}\n'
+            f'ROOT={root_word(root)}\n'
             f'docker create {body}\n')
 
 
@@ -994,6 +1163,7 @@ class Store:
         self.notes = []  # warnings about the machine list found while loading it
         self.broken = None  # why machines.yaml could not be read, when it could not
         self.rules = DEFAULT_RULES  # the rules section of the last machines.yaml read
+        self.hosts_broken = None  # why host.yaml could not be read, when it could not
 
     def last_good(self, reason):
         """A machines.yaml that cannot be read: lending, returning and the watcher go on with
@@ -1020,10 +1190,15 @@ class Store:
                 data = load_config(path)
             except ConfigError as exc:
                 return self.last_good(f'{exc} 修正 {path} 後再試。')
+            machines = (data or {}).get('machines') or {}
+            hosts = self.hosts()
+            missing = sorted({machine_host(m) for m in machines.values()} - set(hosts) - {LOCAL})
+            if missing:
+                return self.last_good(f'{path} 有機器寫在 {HOSTS_FILE} 沒有的主機 {"、".join(missing)}；'
+                                      f'先 vm host add 登記那台主機，或改掉機器的 host 欄位。')
             self.broken = None
             self.rules = rules_of(data)
-            machines = (data or {}).get('machines') or {}
-            self.refresh(machines)
+            self.refresh(machines, hosts)
             return machines
         old = self.root / OLD_MACHINES_FILE  # not migrated (yet)
         try:
@@ -1035,10 +1210,12 @@ class Store:
         self.refresh(machines)
         return machines
 
-    def refresh(self, machines):
+    def refresh(self, machines, hosts=None):
         """Writes machines.index.json and the create.sh of every machine with a create
         section when the generated text differs. These are generated copies, written atomically
-        and outside the lock; a create.sh vm did not generate is never overwritten."""
+        and outside the lock; a create.sh vm did not generate is never overwritten. The create.sh
+        of a machine on another host starts from that host's vm_root, where it is run."""
+        hosts = hosts or {}
         index = self.root / INDEX_FILE
         text = json.dumps(index_of(machines), ensure_ascii=False, indent=2) + '\n'
         if not index.exists() or index.read_text() != text:
@@ -1046,9 +1223,11 @@ class Store:
         for name, machine in machines.items():
             if 'create' not in machine:
                 continue
+            host = machine_host(machine)
+            root = (hosts.get(host) or {}).get('vm_root') or DEFAULT_VM_ROOT if host != LOCAL else self.root
             try:
                 check_create(name, machine, machine['create'])
-                script = create_script(name, machine, self.root)
+                script = create_script(name, machine, root)
             except ConfigError as exc:
                 note = f'警告：{exc} {name} 的 {CREATE_SCRIPT} 沒有更新。'
                 if note not in self.notes:
@@ -1081,7 +1260,71 @@ class Store:
         if loaded.get(name) != entry:
             raise Refused(f'寫入 {path} 後讀回的內容不一致，沒有登記。')
         write_text(path, text)
-        self.refresh(loaded)
+        self.refresh(loaded, self.hosts())
+
+    def hosts(self):
+        """The hosts of host.yaml ({} without one). Reading it also regenerates
+        hosts.index.json. A host.yaml that cannot be read falls back to the last good copy in
+        hosts.index.json, with a warning, so leases on its hosts keep being watched."""
+        path = self.root / HOSTS_FILE
+        try:
+            hosts = load_hosts(path)
+        except ConfigError as exc:
+            self.hosts_broken = f'{exc} 修正 {path} 後再試。'
+            note = f'警告：{self.hosts_broken} 修正前沿用上次讀到的主機清單（{HOSTS_INDEX_FILE}）。'
+            if note not in self.notes:
+                self.notes.append(note)
+            try:
+                index = read_json(self.root / HOSTS_INDEX_FILE, None) or {}
+                return check_hosts({'hosts': {
+                    name: {k: v for k, v in (host or {}).items() if k != 'ssh_target'}
+                    for name, host in (index.get('hosts') or {}).items()}})
+            except (ValueError, AttributeError):
+                return {}
+        self.hosts_broken = None
+        self.refresh_hosts(hosts)
+        return hosts
+
+    def refresh_hosts(self, hosts):
+        """Writes hosts.index.json when it differs from host.yaml. An SSH alias is resolved
+        (`ssh -G`, no connection) only when the index does not have it yet."""
+        path = self.root / HOSTS_INDEX_FILE
+        if not hosts and not path.exists():
+            return
+        try:
+            before = (read_json(path, {}) or {}).get('hosts') or {}
+        except (ValueError, AttributeError):
+            before = {}
+        targets = {}
+        for name, host in hosts.items():
+            if name == LOCAL:
+                continue
+            old = before.get(name) or {}
+            if isinstance(old, dict) and old.get('ssh') == host['ssh'] and old.get('ssh_target'):
+                targets[name] = old['ssh_target']
+            else:
+                targets[name] = ssh_target(host['ssh'])
+        text = json.dumps(hosts_index_of(hosts, targets), ensure_ascii=False, indent=2) + '\n'
+        if not path.exists() or path.read_text() != text:
+            write_text(path, text)
+
+    def add_host(self, name, entry):
+        """Adds one host to host.yaml, keeping the comments and order already there."""
+        path = self.root / HOSTS_FILE
+        doc = round_trip_yaml().load(path.read_text()) if path.exists() else None
+        if doc is None:
+            doc = CommentedMap()
+        if doc.get('hosts') is None:
+            doc['hosts'] = CommentedMap()
+        doc['hosts'][name] = host_node(entry)
+        text = yaml_text(doc)
+        if not path.exists():
+            text = HOSTS_HEADER + text
+        loaded = check_hosts(safe_yaml().load(text))
+        if loaded.get(name) != entry:
+            raise Refused(f'寫入 {path} 後讀回的內容不一致，沒有登記。')
+        write_text(path, text)
+        self.refresh_hosts(loaded)
 
     def leases(self):
         return read_json(self.root / LEASES_FILE, {'leases': {}})['leases']
@@ -1137,7 +1380,7 @@ class Lock:
 # ---------------------------------------------------------------- outside world
 
 PROGRAM_VARS = ('VM_DOCKER', 'VM_HCOM', 'VM_PS', 'VM_SS', 'VM_ADB', 'VM_KILL', 'VM_EMULATOR',
-                'VM_CONSOLE', 'VM_TRASH')
+                'VM_CONSOLE', 'VM_TRASH', 'VM_SSH')
 TEMP_FOLDERS = ('/tmp', '/var/tmp', '/dev/shm')
 ROOT = {'path': None}  # the data root of this run, set by Vm
 
@@ -1196,18 +1439,202 @@ def process_mark(pid):
     return int(uid.group(1)), mark
 
 
+def ssh_target(alias):
+    """{'hostname', 'port', 'user'} an SSH alias reaches, from `ssh -G` (reads the config, no
+    connection); None when it cannot be resolved."""
+    try:
+        result = subprocess.run(command('VM_SSH', 'ssh') + ['-G', alias], capture_output=True,
+                                text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode:
+        return None
+    found = {}
+    for line in result.stdout.splitlines():
+        key, _, value = line.partition(' ')
+        if key in ('hostname', 'port', 'user') and value.strip():
+            found[key] = int(value) if key == 'port' and value.strip().isdigit() else value.strip()
+    return found if 'hostname' in found else None
+
+
+# One SSH round trip that tells `vm host add` / `vm host check` what a host offers. Arguments:
+# the vm_root (may start with ~), the Android SDK and the JDK folder (each may be empty).
+# Prints key=value lines; sizes in kB.
+PROBE_SCRIPT = r'''root=$1 sdk=$2 java=$3
+case $root in "~") root=$HOME ;; "~/"*) root=$HOME/${root#"~/"} ;; esac
+echo "home=$HOME"
+echo "root=$root"
+awk '/^MemTotal:/ {print "mem_total_kb=" $2} /^MemAvailable:/ {print "mem_available_kb=" $2}' /proc/meminfo
+echo "cores=$(nproc)"
+if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then echo kvm=ok
+elif [ -e /dev/kvm ]; then echo kvm=denied
+else echo kvm=missing; fi
+if [ -c /dev/net/tun ]; then echo tun=ok; else echo tun=missing; fi
+if docker info --format '{{.ServerVersion}}' >/dev/null 2>&1; then echo docker=ok
+elif command -v docker >/dev/null 2>&1; then echo docker=denied
+else echo docker=missing; fi
+d=$root
+while [ ! -e "$d" ]; do d=$(dirname "$d"); done
+df -Pk "$d" | awk 'NR == 2 {print "disk_free_kb=" $4}'
+if [ -n "$sdk" ]; then
+  for p in emulator/emulator platform-tools/adb cmdline-tools/latest/bin/avdmanager            cmdline-tools/latest/bin/sdkmanager; do
+    [ -x "$sdk/$p" ] || echo "android_missing=$sdk/$p"
+  done
+fi
+if [ -n "$java" ] && [ ! -x "$java/bin/java" ]; then echo "java_missing=$java/bin/java"; fi
+'''
+PROBE_NAME = 'vm-host-probe'
+
+
+def meminfo_gb(text):
+    """(MemTotal, MemAvailable) in G of a /proc/meminfo text."""
+    found = {}
+    for line in text.splitlines():
+        key, _, rest = line.partition(':')
+        if key in ('MemTotal', 'MemAvailable') and rest.split():
+            found[key] = int(rest.split()[0]) / 1024 / 1024
+    if 'MemAvailable' not in found:
+        raise ValueError('沒有 MemAvailable')
+    return found.get('MemTotal'), found['MemAvailable']
+
+
+class Host:
+    """Where a machine runs: this controller (`local`) or another host reached over SSH.
+    `run` is the one place that decides where a program runs: here (the VM_* stand-in or the
+    real program, exactly as before hosts existed), or on the other host over one shared SSH
+    connection per host, every word quoted for the remote shell. When SSH cannot reach the
+    host, `run` raises HostDown and every later call in this run fails at once."""
+
+    def __init__(self, name, entry, root):
+        self.name = name
+        self.entry = entry or {}
+        self.local = name == LOCAL
+        self.root = Path(root)  # the controller's data root (holds the SSH control sockets)
+        self.vm_root = self.entry.get('vm_root') or (str(root) if self.local else DEFAULT_VM_ROOT)
+        self.down = None  # why SSH could not reach it in this run
+
+    def ssh_argv(self, remote):
+        """The local argv that runs the shell text `remote` on this host."""
+        control = self.root / SSH_CONTROL_DIR
+        control.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = f'{control}/%C'
+        if re.search(r'\s', path):
+            path = f'"{path}"'
+        return command('VM_SSH', 'ssh') + [
+            '-T', '-o', 'BatchMode=yes', '-o', f'ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}',
+            '-o', 'ServerAliveInterval=10', '-o', 'ServerAliveCountMax=3',
+            '-o', 'ControlMaster=auto', '-o', f'ControlPath={path}',
+            '-o', f'ControlPersist={SSH_PERSIST_SECONDS}', '--', self.entry['ssh'], remote]
+
+    @staticmethod
+    def remote_text(program, args, env=None):
+        """The shell text that runs `program args` with `env` set: every word quoted, so the
+        remote shell sees exactly these words."""
+        words = [program, *map(str, args)]
+        if env:
+            words = ['env', *(f'{k}={v}' for k, v in env.items()), *words]
+        return shlex.join(words)
+
+    def run(self, var, program, args, timeout=60, env=None):
+        """`program args` on this host. Here: the program `var` names (or the real one), with
+        `env` as its whole environment. Elsewhere: the program of that name there, with `env`
+        holding only the variables to set. HostDown when SSH cannot reach the host; HostError
+        when the call hangs past `timeout` or ssh cannot be run, since then nothing is known
+        about that host."""
+        if self.local:
+            return subprocess.run(command(var, program) + list(args), capture_output=True,
+                                  text=True, timeout=timeout, env=env)
+        if self.down:
+            raise HostDown(self.name, self.down)
+        try:
+            result = subprocess.run(self.ssh_argv(self.remote_text(program, args, env)),
+                                    capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise HostError(f'主機 {self.name} 上的 {program} {timeout:g} 秒沒有回應，狀態不明') from None
+        except OSError as exc:
+            raise HostError(f'無法經 SSH 連主機 {self.name}：{exc}') from None
+        if result.returncode == SSH_UNREACHABLE:
+            lines = result.stderr.strip().splitlines()
+            self.down = lines[-1] if lines else f'ssh 結束碼 {SSH_UNREACHABLE}'
+            raise HostDown(self.name, self.down)
+        return result
+
+    def output(self, program, args, timeout=30):
+        """Standard output of a read-only program on this host; HostError when it fails."""
+        result = self.run(None, program, args, timeout=timeout)
+        if result.returncode:
+            raise HostError(f'在主機 {self.name} 上執行 {program} 失敗：'
+                            f'{(result.stderr or result.stdout).strip()[-300:]}')
+        return result.stdout
+
+    def memory(self):
+        """(total G, available G) of this host's memory."""
+        if self.local:
+            path = os.environ.get('VM_MEMINFO') or '/proc/meminfo'
+            total, free = meminfo_gb(Path(path).read_text())
+            return total, free
+        try:
+            return meminfo_gb(self.output('cat', ['/proc/meminfo']))
+        except ValueError as exc:
+            raise HostError(f'讀不懂主機 {self.name} 的記憶體資訊（{exc}）') from None
+
+    def cpu_count(self):
+        if self.local:
+            return int(os.environ.get('VM_CPU_COUNT') or os.cpu_count() or 1)
+        text = self.output('nproc', []).strip()
+        if not text.isdigit():
+            raise HostError(f'讀不懂主機 {self.name} 的核心數（{text!r}）')
+        return int(text)
+
+    def probe(self, sdk=None, java=None):
+        """What `vm host add` checks, in one SSH round trip: {'home', 'root', 'memory_gb',
+        'available_gb', 'cores', 'kvm', 'tun', 'docker', 'disk_free_gb', 'android_missing',
+        'java_missing'}. HostDown when unreachable, HostError when unreadable."""
+        text = self.output('sh', ['-c', PROBE_SCRIPT, PROBE_NAME, self.vm_root, sdk or '',
+                                  java or ''], timeout=60)
+        found = {'android_missing': [], 'java_missing': []}
+        for line in text.splitlines():
+            key, sep, value = line.partition('=')
+            if not sep:
+                continue
+            if key in ('android_missing', 'java_missing'):
+                found[key].append(value)
+            else:
+                found[key] = value
+        try:
+            info = {'home': found['home'], 'root': found['root'],
+                    'memory_gb': int(found['mem_total_kb']) / 1024 / 1024,
+                    'available_gb': int(found['mem_available_kb']) / 1024 / 1024,
+                    'cores': int(found['cores']), 'kvm': found['kvm'], 'tun': found['tun'],
+                    'docker': found['docker'],
+                    'disk_free_gb': int(found['disk_free_kb']) / 1024 / 1024}
+        except (KeyError, ValueError):
+            raise HostError(f'讀不懂主機 {self.name} 的檢查結果：{text.strip()[-300:]}') from None
+        info.update(android_missing=found['android_missing'], java_missing=found['java_missing'])
+        return info
+
+
 class Docker:
+    """docker on one host (this one when `host` is None)."""
+
+    def __init__(self, host=None):
+        self.host = host or Host(LOCAL, {}, ROOT['path'] or '.')
+
     def _run(self, args, timeout=60):
         try:
-            return subprocess.run(command('VM_DOCKER', 'docker') + args, capture_output=True,
-                                  text=True, timeout=timeout)
+            return self.host.run('VM_DOCKER', 'docker', args, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return subprocess.CompletedProcess(args, 1, '', str(exc))
 
     def running(self, container):
-        """True or False; None when the container does not exist or docker failed."""
+        """True or False; None when the container does not exist or docker failed here. On
+        another host a failure other than a missing container raises HostError: its Docker
+        may be down while the machine still runs, so it must not count as switched off."""
         result = self._run(['inspect', '-f', '{{.State.Running}}', container])
         if result.returncode != 0:
+            if not self.host.local and 'No such object' not in result.stderr:
+                raise HostError(f'主機 {self.host.name} 上的 docker 回報錯誤：'
+                                f'{(result.stderr or result.stdout).strip()[-200:]}')
             return None
         return result.stdout.strip() == 'true'
 
@@ -1302,12 +1729,11 @@ class Hcom:
         return head if head and head != name and head in alive else None
 
 
-def available_gb():
-    path = os.environ.get('VM_MEMINFO') or '/proc/meminfo'
-    for line in Path(path).read_text().splitlines():
-        if line.startswith('MemAvailable:'):
-            return int(line.split()[1]) / 1024 / 1024
-    raise RuntimeError(f'{path} has no MemAvailable line')
+def pick_cores(total, taken, count):
+    """The `count` lowest core numbers below `total` that are not in `taken`, or None when
+    there are not that many free ones."""
+    free = [core for core in range(total) if core not in taken]
+    return free[:count] if len(free) >= count else None
 
 
 def free_disk_gb(path):
@@ -1839,15 +2265,24 @@ def log_tail(path, lines=3):
 
 
 class DockerUnit:
-    """A listed Docker machine, seen through the calls the shared rules need."""
+    """A listed Docker machine, seen through the calls the shared rules need; `docker` is the
+    docker of the machine's host."""
     kind = 'docker'
 
     def __init__(self, machine, docker):
         self.machine, self.docker = machine, docker
         self.memory_gb = float(machine['memory_gb'])
+        self.host = machine_host(machine)
 
     def running(self):
         return self.docker.running(self.machine['container'])
+
+    def cores(self):
+        """(pinned core numbers, cores counted without numbers): the cpuset, else --cpus."""
+        _, pinned = machine_cpuset(self.docker, self.machine)
+        if pinned:
+            return pinned, 0
+        return set(), machine_cores(self.machine.get('create') or {}) or 0
 
     def stop(self):
         return self.docker.stop(self.machine['container'])
@@ -1862,6 +2297,11 @@ class AndroidUnit:
     def __init__(self, avd, lease, android):
         self.avd, self.lease, self.android = avd, lease, android
         self.memory_gb = float((lease or {}).get('memory_gb') or ANDROID_DEFAULT_GB)
+        self.host = (lease or {}).get('host') or LOCAL
+
+    def cores(self):
+        """(core numbers the lease pinned the emulator to, 0); unpinned emulators count none."""
+        return cpu_set((self.lease or {}).get('cores') or ''), 0
 
     def running(self):
         """True while the emulator or the lease's own adb server runs; None when unreadable."""
@@ -1920,6 +2360,16 @@ def target(machine, avd):
     if avd:
         raise Refused(f'--avd 只用在 Android 模擬器：vm borrow android "<用途>" --avd {avd}。')
     return machine
+
+
+def rebuild_hint(name, machine):
+    """What to do about a listed machine whose container does not exist."""
+    host = machine_host(machine)
+    if host != LOCAL:
+        return (f'它在主機 {host} 上，這版 vm 還不能在那台建立容器（env 檔與密碼留在這台），'
+                f'不要自己到 {host} 執行 create.sh；請使用者決定怎麼建立，建好後再 vm start {name}。')
+    return (f'照 ~/vm/{machine.get("folder", name)}/create.sh 的 docker create 指令重建容器'
+            f'（只建立不開機，不要用 docker run），再 vm start {name}。')
 
 
 def borrow_hint(key):
@@ -2097,23 +2547,6 @@ def booting(lease, current):
     return bool(on) and current - parse(on) < BOOT_WINDOW
 
 
-def admit(store, units, leases, name, need, current):
-    """Refuse when the watcher is in its low-memory stop, or when available memory minus
-    the needs of machines still booting is short of this machine's need plus the reserve."""
-    if store.state().get('low_memory'):
-        raise Refused('可用記憶體不足，看守程式已把所有虛擬機關機，暫停開機。'
-                      f'等可用記憶體回到 {RESERVE_GB:g}G 以上再試。')
-    pending = sum(units[other].memory_gb for other, lease in leases.items()
-                  if other != name and other in units and booting(lease, current)
-                  and units[other].running())
-    free = available_gb() - pending
-    if free < need + RESERVE_GB:
-        extra = f'（已扣掉開機中機器的 {pending:g}G）' if pending else ''
-        raise Refused(f'記憶體不夠開 {name}：可用 {free:.1f}G{extra}，需要 '
-                      f'{need:g}G＋保留 {RESERVE_GB:g}G（留給主機），還缺 {need + RESERVE_GB - free:.1f}G。'
-                      '等別的機器歸還或關機後再試。')
-
-
 def machine_cpuset(docker, machine):
     """The cores a listed machine is pinned to: the container's CpusetCpus, or the create
     section's cpuset when the container cannot be read. Empty when unpinned."""
@@ -2122,32 +2555,15 @@ def machine_cpuset(docker, machine):
     return text or '', cpu_set(text or '')
 
 
-def cores_or_refuse(docker, machines, name):
-    """Refuse to boot `name` when its pinned cores overlap those of another listed machine
-    that is running now. Unpinned machines are not compared."""
-    text, mine = machine_cpuset(docker, machines[name])
-    if not mine:
-        return
-    clashes = []
-    for other, machine in sorted(machines.items()):
-        if other == name or docker.running(machine['container']) is not True:
-            continue
-        their_text, theirs = machine_cpuset(docker, machine)
-        shared = mine & theirs
-        if shared:
-            clashes.append(f'{other}（核心 {their_text}）共用核心 {cores_text(shared)}')
-    if clashes:
-        raise Refused(f'{name} 固定在核心 {text}，和正在執行的 {"；".join(clashes)}，兩台同時開會互搶，'
-                      f'所以沒有開機。等那台歸還或關機後再試；要長期同時用請使用者把其中一台改到'
-                      f'不重疊的核心（machines.yaml 的 create.cpuset 並用 docker update --cpuset-cpus）。')
-
-
 def stop_machine(store, unit, name, lease, hcom, reason, release, by):
     """Stop the machine. On success drop the lease when `release`; on failure keep the
     lease, mark it stop-failed, log it and notify the borrower. True when stopped."""
     pending = (store.leases().get(name) or {}).get('stop_failed')
     release = release or bool(pending and pending['release'])  # a failed return still ends
-    error = unit.stop()
+    try:
+        error = unit.stop()
+    except HostError as exc:  # the host went away mid-way: like any failed stop, kept and retried
+        error = str(exc)
     leases = store.leases()
     if error is None:
         if release:
@@ -2357,17 +2773,163 @@ class Vm:
         self.docker = docker or Docker()
         self.hcom = hcom or Hcom()
         self.android = android or Android()
+        self._hosts = {}  # Host objects of this command (of this watcher round)
+
+    # ------------------------------------------------------------ hosts
+
+    def host(self, name):
+        """The Host `name`. One object per command (per watcher round), so a host found
+        unreachable is not tried again in the same run."""
+        if name not in self._hosts:
+            entries = self.store.hosts()
+            if name != LOCAL and name not in entries:
+                raise Refused(f'主機 {name} 不在 {HOSTS_FILE} 裡。先用 vm host add {name} 登記。')
+            self._hosts[name] = Host(name, entries.get(name), self.store.root)
+        return self._hosts[name]
+
+    def docker_on(self, host):
+        """docker of a host: this controller's own, or the one on that host over SSH."""
+        return self.docker if host == LOCAL else Docker(self.host(host))
+
+    def limits_of(self, host):
+        """{'memory_gb', 'cores', 'disk_gb'} a host gives to VMs (any may be missing: no
+        limit). `local` without limits in host.yaml: total memory minus the 8G reserve and all
+        cores but two; its disk is only checked against the real free space."""
+        limits = dict((self.store.hosts().get(host) or {}).get('limits') or {})
+        if host != LOCAL:
+            return limits
+        here = self.host(LOCAL)
+        derived = {'cores': max(1, here.cpu_count() - LOCAL_RESERVED_CORES)}
+        total = here.memory()[0]
+        if total and total > RESERVE_GB:
+            derived['memory_gb'] = round(total - RESERVE_GB, 2)
+        return {**derived, **limits}
+
+    def low_memory_on(self, host):
+        """True while the watcher holds its low-memory stop on that host."""
+        state = self.store.state()
+        if host == LOCAL:
+            return bool(state.get('low_memory'))
+        return host in (state.get('host_low_memory') or {})
+
+    def admit(self, units, leases, name, need, current, host_name=LOCAL, cores=None):
+        """Refuse to boot `name` on `host_name` when the watcher holds that host's low-memory
+        stop; when that host's available memory minus the needs of its machines still booting
+        is short of this need plus the reserve; when the memory of its running machines plus
+        this one is over its memory limit; or when their cores plus this one's (`cores`: pinned
+        numbers, count without numbers) are over its core limit. Only machines on the same host
+        count."""
+        here = host_name == LOCAL
+        if self.low_memory_on(host_name):
+            raise Refused(('可用記憶體不足，看守程式已把所有虛擬機關機，暫停開機。' if here else
+                           f'主機 {host_name} 可用記憶體不足，看守程式已把那台的虛擬機關機，暫停在那台開機。')
+                          + f'等可用記憶體回到 {RESERVE_GB:g}G 以上再試。')
+        host = self.host(host_name)
+        running = {other: unit for other, unit in units.items()
+                   if other != name and unit.host == host_name and unit.running()}
+        pending = sum(unit.memory_gb for other, unit in running.items()
+                      if other in leases and booting(leases[other], current))
+        free = host.memory()[1] - pending
+        at = '' if here else f'主機 {host_name} '
+        if free < need + RESERVE_GB:
+            extra = f'（已扣掉開機中機器的 {pending:g}G）' if pending else ''
+            raise Refused(f'記憶體不夠開 {name}：{at}可用 {free:.1f}G{extra}，需要 '
+                          f'{need:g}G＋保留 {RESERVE_GB:g}G（留給主機），還缺 {need + RESERVE_GB - free:.1f}G。'
+                          '等別的機器歸還或關機後再試。')
+        limits = self.limits_of(host_name)
+        used = sum(unit.memory_gb for unit in running.values())
+        cap = limits.get('memory_gb')
+        if cap is not None and used + need > cap + 1e-6:
+            raise Refused(f'開 {name} 會超過主機 {host_name} 分給虛擬機的記憶體上限：正在執行的 '
+                          f'{round(used, 2):g}G＋這台 {need:g}G＝{round(used + need, 2):g}G，上限 {cap:g}G'
+                          f'（{HOSTS_FILE}）。等同一台主機上別的機器歸還或關機後再試。')
+        cap = limits.get('cores')
+        if cap is not None and cores is not None:
+            taken, loose = set(cores[0]), cores[1]
+            for unit in running.values():
+                pinned, count = unit.cores()
+                taken |= pinned
+                loose += count
+            if len(taken) + loose > cap:
+                raise Refused(f'開 {name} 會超過主機 {host_name} 分給虛擬機的核心上限：正在執行的機器加上'
+                              f'這台共 {len(taken) + loose} 核，上限 {cap:g} 核（{HOSTS_FILE}）。'
+                              '等同一台主機上別的機器歸還或關機後再試。')
+
+    def cores_or_refuse(self, machines, name, units=None):
+        """Refuse to boot `name` when its pinned cores overlap those of another machine running
+        now on the same host (listed machines and emulator leases pinned there). Unpinned
+        machines are not compared."""
+        machine = machines[name]
+        host = machine_host(machine)
+        docker = self.docker_on(host)
+        text, mine = machine_cpuset(docker, machine)
+        if not mine:
+            return
+        clashes = []
+        for other, theirs_machine in sorted(machines.items()):
+            if other == name or machine_host(theirs_machine) != host \
+                    or docker.running(theirs_machine['container']) is not True:
+                continue
+            their_text, theirs = machine_cpuset(docker, theirs_machine)
+            shared = mine & theirs
+            if shared:
+                clashes.append(f'{other}（核心 {their_text}）共用核心 {cores_text(shared)}')
+        for other, unit in sorted((units or {}).items()):
+            if unit.kind != ANDROID or unit.host != host:
+                continue
+            theirs = unit.cores()[0]
+            shared = mine & theirs
+            if shared and unit.running():
+                clashes.append(f'{other}（核心 {cores_text(theirs)}）共用核心 {cores_text(shared)}')
+        if clashes:
+            raise Refused(f'{name} 固定在核心 {text}，和正在執行的 {"；".join(clashes)}，兩台同時開會互搶，'
+                          f'所以沒有開機。等那台歸還或關機後再試；要長期同時用請使用者把其中一台改到'
+                          f'不重疊的核心（machines.yaml 的 create.cpuset 並用 docker update --cpuset-cpus）。')
+
+    def cores_for(self, units, name, host_name, count):
+        """Core numbers to pin a new emulator `name` on `host_name` to: the lowest `count`
+        cores no machine running there is pinned to. Refused when there are not that many free
+        cores, even when the core limit is not reached."""
+        taken = set()
+        for other, unit in units.items():
+            if other != name and unit.host == host_name and unit.running():
+                taken |= unit.cores()[0]
+        total = self.host(host_name).cpu_count()
+        chosen = pick_cores(total, taken, count)
+        if chosen is None:
+            raise Refused(f'主機 {host_name} 沒有 {count} 個空閒核心可給 {name}（共 {total} 核，'
+                          f'已被占用 {cores_text(taken) or "無"}），即使核心數沒有超過上限也不開機。'
+                          '等同一台主機上別的機器歸還或關機後再試。')
+        return chosen
+
+    def usage(self, host, machines, units):
+        """{'memory_gb', 'cores', 'pinned', 'disk_gb'} a host's VMs use: memory and cores
+        of its running machines, the disk caps of the machines registered on it."""
+        memory, pinned, loose = 0.0, set(), 0
+        for unit in units.values():
+            if unit.host == host and unit.running():
+                memory += unit.memory_gb
+                cores, count = unit.cores()
+                pinned |= cores
+                loose += count
+        disk = sum(float(m.get('disk_gb') or 0) for m in machines.values()
+                   if machine_host(m) == host)
+        return {'memory_gb': round(memory, 2), 'cores': len(pinned) + loose, 'pinned': pinned,
+                'disk_gb': disk}
+
+    # ------------------------------------------------------------ machines
 
     def unit(self, name, lease, machines):
         """The machine behind a lease key, or None for a Docker name not on the list."""
         if is_android(name):
             return AndroidUnit(avd_of(name), lease, self.android)
         machine = machines.get(name)
-        return DockerUnit(machine, self.docker) if machine else None
+        return DockerUnit(machine, self.docker_on(machine_host(machine))) if machine else None
 
     def units(self, machines, leases, procs=()):
         """Every listed machine, every Android lease, and each running emulator in `procs`."""
-        found = {name: DockerUnit(m, self.docker) for name, m in machines.items()}
+        found = {name: DockerUnit(m, self.docker_on(machine_host(m)))
+                 for name, m in machines.items()}
         for key, lease in leases.items():
             if is_android(key):
                 found[key] = AndroidUnit(avd_of(key), lease, self.android)
@@ -2378,9 +2940,18 @@ class Vm:
 
     def config_warnings(self, machines, name):
         """Warning lines about machine `name`: memory_gb vs the container's limit, and cores shared
-        with another listed machine. Never refuses: unreadable containers are skipped."""
+        with another listed machine on the same host. Never refuses: unreadable containers (and
+        unreachable hosts) are skipped."""
+        try:
+            return self._config_warnings(machines, name)
+        except HostError:
+            return []
+
+    def _config_warnings(self, machines, name):
         machine = machines[name]
-        found = self.docker.limits(machine['container'])
+        host = machine_host(machine)
+        docker = self.docker_on(host)
+        found = docker.limits(machine['container'])
         if found is None:
             return []
         limit, cpuset = found
@@ -2396,9 +2967,9 @@ class Vm:
                          f'或用 docker update --memory 調整容器。')
         mine = cpu_set(cpuset)
         for other, theirs in sorted(machines.items()) if mine else ():
-            if other == name:
+            if other == name or machine_host(theirs) != host:
                 continue
-            other_found = self.docker.limits(theirs['container'])
+            other_found = docker.limits(theirs['container'])
             shared = mine & cpu_set(other_found[1]) if other_found else set()
             if shared:
                 lines.append(f'警告：{name}（核心 {cpuset}）與 {other}（核心 {other_found[1]}）'
@@ -2407,7 +2978,9 @@ class Vm:
         return lines
 
     def keep_warnings(self, machines):
-        """Warning lines for listed machines docker-clean would delete after a long stop."""
+        """Warning lines for listed machines docker-clean would delete after a long stop.
+        Only machines on this host: the keep list here protects only containers here."""
+        machines = {n: m for n, m in machines.items() if machine_host(m) == LOCAL}
         if not machines:
             return []
         try:
@@ -2654,11 +3227,17 @@ class Vm:
             if only and not only(name):
                 continue
             lease, unit = leases.get(name), units[name]
+            down = None
             if unit.kind == ANDROID:
                 running = None if running_avds is None else unit.avd in running_avds
             else:
-                running = unit.running()
-            if lease and lease.get('stop_failed'):
+                try:
+                    running = unit.running()
+                except HostError as exc:
+                    running, down = None, exc.why
+            if down:
+                status = f'{STATUS_HOST_DOWN}（{down}）'
+            elif lease and lease.get('stop_failed'):
                 status = STATUS_STOP_FAILED
             elif running and lease and booting(lease, current):
                 status = STATUS_BOOTING
@@ -2672,7 +3251,8 @@ class Vm:
             unleased = bool(running and not lease and unit.kind == ANDROID)
             row = {'machine': name, 'status': status, 'borrower': None, 'purpose': None,
                    'expires': None, 'remaining': None, 'serial': None, 'unleased': unleased,
-                   'preexisting': unleased and preexisting(procs, unit.avd, baseline)}
+                   'preexisting': unleased and preexisting(procs, unit.avd, baseline),
+                   'host': unit.host}
             if lease:
                 expires = parse(lease['expires_at'])
                 row.update(borrower=lease['borrower'], purpose=lease['purpose'],
@@ -2713,6 +3293,12 @@ class Vm:
                 lines.append(f"{how}；模擬器名稱 {lease['serial']}；模擬器資料夾 "
                              f"{lease['avd_home']}；SDK {lease['sdk']}；開機紀錄 "
                              f"{self.log_path(avd_of(key))}")
+        elif key and machine_host(machines[key]) != LOCAL:
+            machine = machines[key]
+            ports = '、'.join(f'{label} {port}' for label, port in machine.get('ports', {}).items())
+            lines.append(f"在主機 {machine_host(machine)} 上（vm 經 SSH 操作）；那台的連線埠只綁它自己的 "
+                         f"127.0.0.1" + (f'：{ports}' if ports else ''))
+            lines.extend(self.config_warnings(machines, key))
         elif key:
             machine = machines[key]
             ports = '、'.join(f'{label} 127.0.0.1:{port}'
@@ -2728,12 +3314,20 @@ class Vm:
             lines.append('Android 模擬器：vm list android 列出主機上全部模擬器。')
             lines.extend(self.keep_warnings(machines))
         lines.extend(self.store.notes)
-        if self.store.state().get('low_memory'):
+        state = self.store.state()
+        if state.get('low_memory'):
             lines.append('注意：可用記憶體不足，看守程式暫停所有開機。')
+        for host in sorted(state.get('host_low_memory') or {}):
+            lines.append(f'注意：主機 {host} 可用記憶體不足，看守程式暫停在那台開機。')
         return '\n'.join(lines)
 
     @staticmethod
     def row_line(r):
+        line = Vm._row_line(r)
+        return line if r.get('host', LOCAL) == LOCAL else f"{line}｜主機 {r['host']}"
+
+    @staticmethod
+    def _row_line(r):
         adb = f"｜模擬器名稱 {r['serial']}" if r['serial'] else ''
         if r['borrower']:
             return (f"{r['machine']}：{r['status']}｜借用者 {r['borrower']}｜"
@@ -2764,7 +3358,9 @@ class Vm:
             machines, leases, current = self.store.machines(), self.store.leases(), now()
             machine = machine_or_refuse(machines, name)
             free_or_refuse(leases, name, who)
-            running = self.docker.running(machine['container'])
+            host = machine_host(machine)
+            docker = self.docker_on(host)
+            running = docker.running(machine['container'])
             if running:
                 raise Refused(f'{name} 沒有人借用卻在執行，看守程式會把它關機。等 vm list 顯示'
                               f'關機後再 vm borrow {name}。')
@@ -2773,13 +3369,13 @@ class Vm:
                 self.store.save_leases(leases)
                 self.store.log('borrow', name, who, f'{purpose}（容器不存在，未開機）', who)
                 return (f'已借用 {name}，到期 {taipei(parse(leases[name]["expires_at"]))}，但容器 '
-                        f'{machine["container"]} 不存在所以沒有開機。照 ~/vm/{machine.get("folder", name)}/'
-                        f'create.sh 的 docker create 指令重建容器（只建立不開機），再 vm start {name}。'
+                        f'{machine["container"]} 不存在所以沒有開機。{rebuild_hint(name, machine)}'
                         f'用完請 vm return {name}。')
-            cores_or_refuse(self.docker, machines, name)
-            admit(self.store, self.units(machines, leases), leases, name,
-                  float(machine['memory_gb']), current)
-            error = self.docker.start(machine['container'])
+            units = self.units(machines, leases)
+            self.cores_or_refuse(machines, name, units)
+            self.admit(units, leases, name, float(machine['memory_gb']), current, host,
+                       units[name].cores())
+            error = docker.start(machine['container'])
             if error:
                 self.store.log('borrow-failed', name, who, f'開機失敗：{error}', who)
                 raise Refused(f'{name} 開機失敗，借用沒有成立：{error}')
@@ -2801,7 +3397,7 @@ class Vm:
             if any(p['avd'] == avd for p in procs):
                 procs = self.clear_unleased(key, procs, who)
             units = self.units(machines, leases, procs)
-            admit(self.store, units, leases, key, info['memory_gb'], current)
+            self.admit(units, leases, key, info['memory_gb'], current)
             port = self.free_port(leases, procs, key)
             leases[key] = {**new_lease(who, purpose, current, hours, None),
                            **android_fields(info, port, extra),
@@ -3092,8 +3688,8 @@ class Vm:
                     return f'{key} 已經在執行。' + ('' if per_lease_server(lease) else
                                                  '這筆是舊借用，沒有專用 adb 服務：vm return 後重借'
                                                  '才能用 vm adb。')
-                admit(self.store, self.units(machines, leases, procs), leases, key,
-                      unit.memory_gb, current)
+                self.admit(self.units(machines, leases, procs), leases, key, unit.memory_gb,
+                           current, unit.host)
                 port = self.free_port(leases, procs, key, prefer=lease.get('port'))
                 if extra is None:
                     extra = lease.get('emulator_args') or []
@@ -3107,18 +3703,17 @@ class Vm:
                                   f'{command_name(key)}：{error}')
             else:
                 machine = machines[key]
-                running = self.docker.running(machine['container'])
+                running = unit.running()
                 if running:
                     return '\n'.join([f'{key} 已經在執行。',
                                       *self.config_warnings(machines, key)])
                 if running is None:
-                    raise Refused(f'{key} 的容器 {machine["container"]} 不存在，先照 '
-                                  f'~/vm/{machine.get("folder", name)}/create.sh（沒有就照官方說明）以 '
-                                  'docker create 建立（不要用 docker run）。')
-                cores_or_refuse(self.docker, machines, key)
-                admit(self.store, self.units(machines, leases), leases, key,
-                      unit.memory_gb, current)
-                error = self.docker.start(machine['container'])
+                    raise Refused(f'{key} 的容器 {machine["container"]} 不存在。'
+                                  f'{rebuild_hint(key, machine)}')
+                units = self.units(machines, leases)
+                self.cores_or_refuse(machines, key, units)
+                self.admit(units, leases, key, unit.memory_gb, current, unit.host, unit.cores())
+                error = unit.docker.start(machine['container'])
                 if error:
                     self.store.log('start-failed', key, who, error, who)
                     raise Refused(f'{key} 開機失敗，借用保留，可以再試 vm start {key}：{error}')
@@ -3131,7 +3726,7 @@ class Vm:
         return '\n'.join([f'{key} 開機中{serial}。', *warnings])
 
     def add(self, name, container, memory_gb, ports, ssh_host, purpose, hours, human,
-            create_file=None, disk_gb=None, kind=None):
+            create_file=None, disk_gb=None, kind=None, host=None):
         who = caller(human)
         hours = hours_or_refuse(hours)
         if not NAME_RE.match(name) or name == ANDROID:
@@ -3155,22 +3750,30 @@ class Vm:
                     (self.store.root / OLD_MACHINES_FILE).exists():
                 raise Refused(f'{OLD_MACHINES_FILE} 還沒轉成 {MACHINES_FILE}（原因見上面的訊息）。'
                               f'先請使用者處理，再登記新機器。')
+            host_name = host or LOCAL
+            where = self.host(host_name)
+            if host_name != LOCAL and self.store.hosts_broken:
+                raise Refused(self.store.hosts_broken)
             entry = {'container': container, 'memory_gb': memory_gb,
                      'ports': ports, 'ssh_host': ssh_host, 'folder': name}
-            create = self.create_section(name, entry, create_file)
+            if host_name != LOCAL:
+                entry['host'] = host_name
+            root = self.store.root if host_name == LOCAL else where.vm_root
+            create = self.create_section(name, entry, create_file, root)
             entry['kind'] = self.kind_or_refuse(kind, create)
+            kinds = (self.store.hosts().get(host_name) or {}).get('kinds')
+            if kinds is not None and entry['kind'] not in kinds:
+                raise Refused(f'主機 {host_name} 只放 {"、".join(kinds) or "（沒有種類）"} 機器（{HOSTS_FILE} 的 '
+                              f'kinds），不能登記 {entry["kind"]}。改登記到別台主機，或請使用者改 kinds。')
             entry['disk_gb'] = disk_or_refuse(disk_gb, create, entry['kind'], self.store.root)
             if entry['kind'] == 'macos':
+                if host_name != LOCAL:
+                    raise Refused(f'macOS 機器只能登記在這台主機（{LOCAL}），不能放在 {host_name}。')
                 entry['disk_gb'] = mac_disk_or_refuse(entry['disk_gb'], create, self.store.root,
                                                       human)
             entry['create'] = create
             resources_or_refuse(self.store.rules, entry, human)
-            free = free_disk_gb(self.store.root)
-            if free < entry['disk_gb'] + DISK_MARGIN_GB:
-                raise Refused(f'主機硬碟不夠登記 {name}：剩 {math.floor(free * 10) / 10:.1f}G，需要這台的硬碟上限 '
-                              f'{entry["disk_gb"]:g}G＋保留 {DISK_MARGIN_GB:g}G＝'
-                              f'{entry["disk_gb"] + DISK_MARGIN_GB:g}G。先清出空間'
-                              f'或改小 --disk-gb（不能低於最低值）再登記。')
+            self.host_disk_or_refuse(name, entry['disk_gb'], host_name, machines)
             (self.store.root / name).mkdir(parents=True, exist_ok=True)
             self.store.add_machine(name, entry)
             leases[name] = new_lease(who, purpose, current, hours, None)
@@ -3181,8 +3784,37 @@ class Vm:
         lines = [f'已登記 {name}，你是借用者（到期 {taipei(expires)}），尚未開機。',
                  f'{script} 已由 {MACHINES_FILE} 產生。下一步：bash {script} 建立容器'
                  f'（docker create，不開機），再用 vm start {name} 開機。']
-        lines.extend(self.keep_add(name, container))
+        if host_name == LOCAL:
+            lines.extend(self.keep_add(name, container))
+        else:
+            lines[1] = (f'{script} 已由 {MACHINES_FILE} 產生（ROOT 是主機 {host_name} 的 {where.vm_root}）。'
+                        f'這版 vm 還不能在主機 {host_name} 上建立容器（env 檔與密碼留在這台，要由 vm 送過去），'
+                        f'不要自己到 {host_name} 執行 create.sh；請使用者決定怎麼建立。')
         return '\n'.join(lines)
+
+    def host_disk_or_refuse(self, name, disk_gb, host_name, machines):
+        """Refuse a new machine whose disk cap does not fit its host: the caps of the machines
+        already registered there plus this one must stay within the host's disk limit, and the
+        host's real free disk must hold this cap plus the 50G margin."""
+        cap = self.limits_of(host_name).get('disk_gb')
+        if cap is not None:
+            used = sum(float(m.get('disk_gb') or 0) for m in machines.values()
+                       if machine_host(m) == host_name)
+            if used + disk_gb > cap + 1e-6:
+                raise Refused(f'主機 {host_name} 分給虛擬機的硬碟上限是 {cap:g}G：已登記的機器共 {used:g}G＋'
+                              f'{name} 的 {disk_gb:g}G＝{used + disk_gb:g}G，超過上限。改小 --disk-gb'
+                              f'（不能低於最低值）或改登記到別台主機。')
+        if host_name == LOCAL:
+            free = free_disk_gb(self.store.root)
+            at = '主機'
+        else:
+            free = self.host(host_name).probe()['disk_free_gb']
+            at = f'主機 {host_name} 的'
+        if free < disk_gb + DISK_MARGIN_GB:
+            raise Refused(f'{at}硬碟不夠登記 {name}：剩 {math.floor(free * 10) / 10:.1f}G，需要這台的硬碟上限 '
+                          f'{disk_gb:g}G＋保留 {DISK_MARGIN_GB:g}G＝'
+                          f'{disk_gb + DISK_MARGIN_GB:g}G。先清出空間'
+                          f'或改小 --disk-gb（不能低於最低值）再登記。')
 
     def kind_or_refuse(self, kind, create):
         """The machine kind from --kind, else guessed from the image (dockur/windows,
@@ -3200,11 +3832,12 @@ class Vm:
                           f'加上它的最低／最高資源。')
         return kind
 
-    def create_section(self, name, entry, create_file):
+    def create_section(self, name, entry, create_file, root=None):
         """The create section of a new machine, read from the docker create command it is
-        built with."""
+        built with; paths in it lie under `root`, the data root of the machine's host."""
+        root = root or self.store.root
         hint = (f'把建立容器的 docker create 指令（照官方說明，容器名稱 {entry["container"]}、'
-                f'掛載只用 {self.store.root / name} 底下、連線埠只綁 127.0.0.1 並用登記的埠、'
+                f'掛載只用 {Path(str(root)) / name} 底下、連線埠只綁 127.0.0.1 並用登記的埠、'
                 f'--memory 與 --memory-swap 等於 --memory-gb、--cpuset-cpus 選不重疊的核心，'
                 f'密碼用 --env-file 指向 ssh/ 底下的檔案）存成檔案，用 --create-file 給 vm add。')
         if not create_file:
@@ -3214,7 +3847,7 @@ class Vm:
         except OSError as exc:
             raise Refused(f'讀不到 {create_file}（{exc.strerror}）。{hint}') from None
         try:
-            return parse_create(text, self.store.root, name, entry)
+            return parse_create(text, root, name, entry)
         except ConfigError as exc:
             raise Refused(f'{create_file} 的 docker create 指令不能用：{exc} 修正後再執行 vm add。') \
                 from None
@@ -3245,6 +3878,9 @@ class Vm:
                 raise Refused(f'{key} 沒有人借用，直接用 vm borrow --human {command_name(key)} '
                               '<用途>。')
             what = '轉給使用者' if to_human else '關機'
+            unit = None if to_human else self.unit(key, lease, machines)
+            if not to_human:
+                unit.running()  # an unreachable host refuses before anyone is told
             if not lease.get('human'):
                 self.hcom.send(lease['borrower'], f'vm：使用者強制收回了你借的 {key}，'
                                f'機器將{what}。請停止使用這台機器。')
@@ -3256,8 +3892,7 @@ class Vm:
                 expires = parse(leases[key]['expires_at'])
                 self.store.save_leases(leases)
                 return f'{key} 已轉給使用者，到期 {taipei(expires)}。'
-            unit = self.unit(key, lease, machines)
-            if unit.running():
+            if unit.running():  # checked again right before acting
                 if not stop_machine(self.store, unit, key, lease, self.hcom, '強制收回', True,
                                     HUMAN):
                     raise Refused(f'{key} 關機失敗，借用保留，看守程式會每輪重試；'
@@ -3268,10 +3903,181 @@ class Vm:
                 self.store.log('release', key, lease['borrower'], '強制收回（未在執行）', HUMAN)
         return f'{key} 已收回並關機。'
 
+    # ------------------------------------------------------------ host commands
+
+    def inspect_host(self, name, entry, wanted, kinds):
+        """Check a host against what vm needs: (limits, problems, lines). `wanted` holds the
+        limits given on the command line (missing ones get the suggested value: memory total
+        minus 8G, all cores but two, free disk minus 50G); every given limit must fit the
+        host's real totals. Another host must also be reachable over SSH without a password,
+        run Docker without sudo, give this account read and write access to /dev/kvm, have
+        /dev/net/tun, and have the disk limit plus 50G free. Android tools missing on a host
+        meant for emulators are only noted. HostDown when SSH cannot reach it. (vm host check
+        passes no disk limit: the registered one is not compared with the free disk again,
+        since the machines' own disks use it up as they fill.)"""
+        host = Host(name, entry, self.store.root)
+        problems, lines = [], []
+        if host.local:
+            memory_gb, _ = host.memory()
+            cores = host.cpu_count()
+            disk_free = free_disk_gb(self.store.root)
+            info = {'root': str(self.store.root)}
+        else:
+            info = host.probe(entry.get('android_sdk'), entry.get('java_home'))
+            memory_gb, cores, disk_free = info['memory_gb'], info['cores'], info['disk_free_gb']
+            lines.append(f'SSH：免密碼可連（{entry["ssh"]}），家目錄 {info["home"]}。')
+            if info['docker'] != 'ok':
+                problems.append('Docker 不能免 sudo 使用' + (
+                    '（找不到 docker 指令）' if info['docker'] == 'missing' else
+                    '：把這個帳號加進 docker 群組後重新登入'))
+            if info['kvm'] != 'ok':
+                problems.append('這個帳號不能讀寫 /dev/kvm' + (
+                    '（主機沒有 /dev/kvm）' if info['kvm'] == 'missing' else
+                    '：請使用者調整裝置權限（例如加進 kvm 群組後重新登入），完成的判準是這個帳號實際讀寫得到'))
+            if info['tun'] != 'ok':
+                problems.append('沒有 /dev/net/tun（Windows 容器的網路要用）')
+        suggested = {'memory_gb': math.floor(memory_gb - RESERVE_GB) if memory_gb else None,
+                     'cores': cores - LOCAL_RESERVED_CORES,
+                     'disk_gb': math.floor(disk_free - DISK_MARGIN_GB)}
+        totals = {'memory_gb': memory_gb, 'cores': cores}
+        limits, used_suggestion = {}, []
+        for field in HOST_LIMITS:
+            value = wanted.get(field)
+            label, unit = RULE_NAMES[field], {'cores': ''}.get(field, 'G')
+            if value is None:
+                value = suggested[field]
+                if value is None or value <= 0:
+                    problems.append(f'{label}不夠給虛擬機（建議值算出來是 {value}）')
+                    continue
+                used_suggestion.append(f'{label} {value:g}{unit}')
+            elif not value > 0:
+                problems.append(f'{label}上限要大於 0')
+                continue
+            total = totals.get(field)
+            if total is not None and value > total + 1e-6:
+                problems.append(f'{label}上限 {value:g}{unit} 超過主機實際的 {total:.4g}{unit}')
+            limits[field] = value
+        if 'disk_gb' in limits and disk_free < limits['disk_gb'] + DISK_MARGIN_GB:
+            problems.append(f'硬碟剩 {math.floor(disk_free * 10) / 10:.1f}G，不夠硬碟上限 '
+                            f'{limits["disk_gb"]:g}G＋保留 {DISK_MARGIN_GB:g}G')
+        if used_suggestion:
+            lines.append(f'沒給的上限用建議值：{"、".join(used_suggestion)}'
+                         f'（記憶體＝總量−{RESERVE_GB:g}G、核心＝總數−{LOCAL_RESERVED_CORES}、'
+                         f'硬碟＝剩餘−{DISK_MARGIN_GB:g}G）。')
+        lines.append(f'主機實際：記憶體 {memory_gb:.1f}G、核心 {cores}、硬碟剩 '
+                     f'{math.floor(disk_free * 10) / 10:.1f}G（{info["root"]}）。')
+        if not host.local and ANDROID in (kinds or []):
+            if not entry.get('android_sdk'):
+                lines.append('注意：這台要放 Android 模擬器，但沒有給 --android-sdk；模擬器要等 Android SDK 與 '
+                             'JDK 備妥並寫進 host.yaml 才能用。')
+            for missing in info['android_missing'] + info['java_missing']:
+                lines.append(f'注意：Android 環境缺 {missing}；備妥前這台不能放模擬器。')
+        return limits, problems, lines, info
+
+    def host_add(self, name, ssh, wanted, kinds, vm_root, android_sdk, java_home, human):
+        who = caller(human)
+        if not NAME_RE.match(name):
+            raise Refused('主機名只能用小寫英數字與連字號，32 字以內，例如 lab。')
+        local = name == LOCAL
+        if local and (ssh or vm_root or android_sdk or java_home):
+            raise Refused(f'{LOCAL} 是這台中控主機，只能給上限與種類（--memory-gb、--cores、--disk-gb、--kinds）。')
+        ssh = None if local else (ssh or name)
+        if ssh is not None and not SSH_ALIAS_RE.match(ssh):
+            raise Refused(f'SSH 名稱「{ssh}」不合規則；用 ~/.ssh/config 裡的 Host 名稱，例如 --ssh lab。')
+        for label, path in (('--vm-root', vm_root), ('--android-sdk', android_sdk),
+                            ('--java-home', java_home)):
+            if path and not path.startswith(('/', '~')):
+                raise Refused(f'{label} {path} 要是那台主機上的完整路徑（/ 或 ~ 開頭）。')
+        with self.store.locked():
+            self.store.machines()
+            if kinds is not None:
+                bad = [k for k in kinds if k not in self.store.rules]
+                if bad or not kinds:
+                    raise Refused(f'--kinds 的 {"、".join(bad) or "（空的）"} 不在 {MACHINES_FILE} 的 rules 裡'
+                                  f'（可用：{"、".join(self.store.rules)}）。')
+            hosts = self.store.hosts()
+            if self.store.hosts_broken:
+                raise Refused(self.store.hosts_broken)
+            if name in hosts:
+                raise Refused(f'主機 {name} 已經登記。要改上限請使用者手改 {HOSTS_FILE}，再 vm host check {name}。')
+            entry = {} if local else {'ssh': ssh, 'vm_root': vm_root or DEFAULT_VM_ROOT}
+            if android_sdk:
+                entry['android_sdk'] = android_sdk
+            if java_home:
+                entry['java_home'] = java_home
+            try:
+                limits, problems, lines, info = self.inspect_host(name, entry, wanted, kinds)
+            except HostDown as exc:
+                raise Refused(f'主機 {name} 不能登記：SSH 免密碼連不上 {ssh}（{exc.why}）。先確認 '
+                              f'ssh {ssh} 不用輸入密碼就能登入。') from None
+            if problems:
+                raise Refused(f'主機 {name} 不能登記，缺：' + '；'.join(problems) + '。補齊後再 vm host add。'
+                              + ('\n' + '\n'.join(lines) if lines else ''))
+            if not local:
+                entry['vm_root'] = info['root']  # resolved where the host is, e.g. ~/vm
+            entry['limits'] = limits
+            if kinds is not None:
+                entry['kinds'] = list(kinds)
+            self.store.add_host(name, entry)
+            self.store.log('host-add', None, None,
+                           f'{name}：' + json.dumps(entry, ensure_ascii=False), who)
+        return '\n'.join([f'已登記主機 {name}（{HOSTS_FILE}），分給虛擬機的上限：{limits_text(limits)}。',
+                          *lines])
+
+    def host_check(self, name):
+        """Run the host checks again on a registered host; refused when one fails."""
+        with self.store.locked():
+            self.store.machines()
+            hosts = self.store.hosts()
+            if name != LOCAL and name not in hosts:
+                raise Refused(f'主機 {name} 不在 {HOSTS_FILE} 裡。先用 vm host add {name} 登記。')
+            entry = hosts.get(name) or {}
+            limits = self.limits_of(name)
+        wanted = {f: v for f, v in limits.items() if f != 'disk_gb'}
+        try:
+            _, problems, lines, info = self.inspect_host(name, entry, {**wanted, 'disk_gb': None},
+                                                         entry.get('kinds'))
+        except HostDown as exc:
+            raise Refused(f'主機 {name}：SSH 免密碼連不上（{exc.why}）。') from None
+        lines = [l for l in lines if not l.startswith('沒給的上限')]
+        lines.insert(0, f'上限（{HOSTS_FILE}）：{limits_text(limits) or "沒有"}。')
+        if problems:
+            raise Refused(f'主機 {name} 檢查沒過：' + '；'.join(problems) + '。\n' + '\n'.join(lines))
+        return '\n'.join([f'主機 {name} 檢查通過。', *lines])
+
+    def host_list(self):
+        """Every host with its limits and what its VMs use now."""
+        with self.store.locked():
+            machines, leases = self.store.machines(), self.store.leases()
+            hosts = self.store.hosts()
+            procs = self.android.processes()
+            units = self.units(machines, leases, procs)
+        lines = []
+        for name in [LOCAL, *sorted(h for h in hosts if h != LOCAL)]:
+            entry = hosts.get(name) or {}
+            limits = self.limits_of(name)
+            where = f'ssh {entry["ssh"]}' if name != LOCAL else '這台中控主機'
+            cap = limits_text(limits)
+            if name == LOCAL and not entry.get('limits'):
+                cap += '（預設：實際值扣掉留給主機的部分；硬碟只看實際剩餘）'
+            try:
+                use = self.usage(name, machines, units)
+                pinned = f'（{cores_text(use["pinned"])}）' if use['pinned'] else ''
+                used = (f'用量：記憶體 {use["memory_gb"]:g}G、核心 {use["cores"]}{pinned}、'
+                        f'硬碟 {use["disk_gb"]:g}G')
+            except HostError as exc:
+                used = f'{STATUS_HOST_DOWN}（{exc.why}）'
+            kinds = f'｜種類 {"、".join(entry["kinds"])}' if entry.get('kinds') else ''
+            lines.append(f'{name}：{where}｜上限：{cap}｜{used}{kinds}')
+        lines.extend(self.store.notes)
+        return '\n'.join(lines)
+
     # ------------------------------------------------------------ watcher
 
     def watch_once(self):
-        """One watcher round, entirely inside the lock and on freshly read files."""
+        """One watcher round, entirely inside the lock and on freshly read files. Each host
+        is asked afresh: one found unreachable is not asked again this round."""
+        self._hosts = {}
         with self.store.locked():
             stopped_now = self._low_memory()
             present = None
@@ -3290,7 +4096,16 @@ class Vm:
                 if unit is None:
                     continue
                 current = now()
-                running = unit.running()
+                try:
+                    running = unit.running()
+                except HostError as exc:  # nothing is known about it: keep the lease as it is
+                    if lease:
+                        self._host_unreachable(name, unit, lease, current, exc)
+                    continue
+                if lease and lease.get('host_down_notified'):
+                    leases = self.store.leases()
+                    leases[name].pop('host_down_notified', None)
+                    self.store.save_leases(leases)
                 if running is None and unit.kind == ANDROID:
                     continue  # the process list failed: nothing is known about it this round
                 if not lease:
@@ -3443,35 +4258,112 @@ class Vm:
             return True
         return False
 
-    def _low_memory(self):
+    def _host_unreachable(self, name, unit, lease, current, exc):
+        """A lease whose host SSH cannot reach this round: the lease stays and nobody else can
+        borrow it. The reminder still goes out; past its expiry (or with a stop pending) vm
+        cannot stop the machine, so the borrower and its orchestrator are told once that the stop
+        waits until the host is back, when the watcher checks it and takes it back."""
+        expires = parse(lease['expires_at'])
+        leases = self.store.leases()
+        why = exc.why
+        if current >= expires or lease.get('stop_failed'):
+            if lease.get('host_down_notified'):
+                return
+            what = '已到期' if current >= expires else '要關機'
+            text = (f'vm：{name} {what}，但它所在的主機 {unit.host} 連不上（{why}），vm 現在無法關機，'
+                    f'借用保留、不會借給別人。主機連回後看守會先核對狀態再收回；在那之前請不要再用它。')
+            self.notify(lease, text)
+            leases[name]['host_down_notified'] = iso(current)
+            self.store.save_leases(leases)
+            self.store.log('host-down-deferred', name, lease['borrower'],
+                           f'主機 {unit.host} 連不上，{what}的關機延後：{why}', 'watch')
+        elif not lease.get('human') and not lease.get('warned') \
+                and current >= expires - WARN_BEFORE:
+            self.hcom.send(lease['borrower'],
+                           f'vm：你借的 {name} 將於 {taipei(expires)} 到期並關機。'
+                           f'還要用請 vm extend {command_name(name)}，'
+                           f'用完請 vm return {command_name(name)}。')
+            leases[name]['warned'] = True
+            self.store.save_leases(leases)
+            self.store.log('remind', name, lease['borrower'], '10 分鐘後到期', 'watch')
+
+    def _host_seen(self, host, down):
+        """Log a host going away (`down`: why) or coming back, once per change."""
         state = self.store.state()
-        free = available_gb()
+        hosts_down = dict(state.get('hosts_down') or {})
+        if down and host not in hosts_down:
+            hosts_down[host] = iso(now())
+            self.store.log('host-down', None, None, f'主機 {host} 連不上：{down}', 'watch')
+        elif not down and host in hosts_down:
+            hosts_down.pop(host)
+            self.store.log('host-up', None, None, f'主機 {host} 連回，看守接著核對它的機器', 'watch')
+        else:
+            return
+        state['hosts_down'] = hosts_down
+        self.store.save_state(state)
+
+    def _low_memory(self):
+        """Each host on its own: one whose available memory is below the reserve gets its
+        running machines stopped (leases kept) and boots there paused; machines on other hosts
+        are not touched. The names it tried to stop."""
+        tried = set()
+        hosts = [LOCAL, *sorted(h for h in self.store.hosts() if h != LOCAL)]
+        for host in hosts:
+            try:
+                free = self.host(host).memory()[1]
+            except HostError as exc:
+                self._host_seen(host, exc.why)
+                continue
+            if host != LOCAL:
+                self._host_seen(host, None)
+            tried |= self._low_memory_on(host, free)
+        return tried
+
+    def _low_memory_on(self, host, free):
+        state = self.store.state()
+        here = host == LOCAL
+        flags = dict(state.get('host_low_memory') or {})
+        low = state.get('low_memory') if here else host in flags
+        at = '' if here else f'主機 {host} '
         if free >= RESERVE_GB:
-            if state.get('low_memory'):
-                state['low_memory'] = False
-                state.pop('since', None)
+            if low:
+                if here:
+                    state['low_memory'] = False
+                    state.pop('since', None)
+                else:
+                    flags.pop(host)
+                    state['host_low_memory'] = flags
                 self.store.save_state(state)
-                self.store.log('low-memory-end', None, None, f'可用 {free:.1f}G', 'watch')
+                self.store.log('low-memory-end', None, None, f'{at}可用 {free:.1f}G', 'watch')
             return set()
-        if not state.get('low_memory'):
-            state.update(low_memory=True, since=iso(now()))
+        if not low:
+            if here:
+                state.update(low_memory=True, since=iso(now()))
+            else:
+                flags[host] = iso(now())
+                state['host_low_memory'] = flags
             self.store.save_state(state)
-            self.store.log('low-memory', None, None, f'可用 {free:.1f}G', 'watch')
+            self.store.log('low-memory', None, None, f'{at}可用 {free:.1f}G', 'watch')
         machines, leases = self.store.machines(), self.store.leases()
-        units = self.units(machines, leases, self.android.processes())
+        units = self.units(machines, leases, self.android.processes() if here else ())
         tried = set()
         for name in sorted(units):
             unit = units[name]
-            if not unit.running():
+            if unit.host != host:
+                continue
+            try:
+                if not unit.running():
+                    continue
+            except HostError:
                 continue
             tried.add(name)
             lease = leases.get(name)
-            reason = f'可用記憶體 {free:.1f}G 低於 {RESERVE_GB:g}G'
+            reason = f'{at}可用記憶體 {free:.1f}G 低於 {RESERVE_GB:g}G'
             stopped = stop_machine(self.store, unit, name, lease, self.hcom, reason, False,
                                    'watch')
             if stopped and lease and not lease.get('human'):
                 kept = name in self.store.leases()
-                self.hcom.send(lease['borrower'], f'vm：主機可用記憶體不足，{name} 已關機。' + (
+                self.hcom.send(lease['borrower'], f'vm：{at or "主機"}可用記憶體不足，{name} 已關機。' + (
                     f'借用保留，記憶體恢復後可用 vm start {command_name(name)} 再開。' if kept
                     else '你先前的歸還已完成，借用已清除。'))
         return tried
@@ -3533,6 +4425,7 @@ def parser():
     p.add_argument('--create-file', help='存著建立容器的 docker create 指令的檔案')
     p.add_argument('--disk-gb', type=float, help='硬碟上限（G）')
     p.add_argument('--kind', help='機器種類（rules 裡的名稱；預設從映像判斷）')
+    p.add_argument('--host', help=f'放在哪台主機（{HOSTS_FILE} 裡的名稱；預設這台 {LOCAL}）')
     p.add_argument('--hours', type=float)
     p.add_argument('--human', action='store_true')
     p = sub.add_parser('reclaim', help='（只限使用者）強制收回')
@@ -3543,6 +4436,23 @@ def parser():
     p.add_argument('--hours', type=float)
     p.add_argument('--purpose')
     android(p)
+    p = sub.add_parser('host', help=f'宿主機：add 登記、list 上限與用量、check 重跑檢查（{HOSTS_FILE}）')
+    hosts = p.add_subparsers(dest='host_action', required=True)
+    h = hosts.add_parser('add', help='檢查後登記一台主機')
+    h.add_argument('name')
+    h.add_argument('--ssh', help='SSH 名稱（~/.ssh/config 的 Host；預設等於主機名）')
+    h.add_argument('--memory-gb', type=float, help='分給虛擬機的記憶體上限（G；預設總量−8G）')
+    h.add_argument('--cores', type=int, help='分給虛擬機的核心數上限（預設總數−2）')
+    h.add_argument('--disk-gb', type=float, help='分給虛擬機的硬碟上限（G；預設剩餘−50G）')
+    h.add_argument('--kinds', type=lambda t: [k.strip() for k in t.split(',') if k.strip()],
+                   help='允許的機器種類，逗號分隔，例如 android,windows（預設不限）')
+    h.add_argument('--vm-root', help='那台主機上的資料夾（預設 ~/vm）')
+    h.add_argument('--android-sdk', help='那台主機上的 Android SDK 資料夾')
+    h.add_argument('--java-home', help='那台主機上的 JDK 資料夾')
+    h.add_argument('--human', action='store_true')
+    h = hosts.add_parser('list', help='每台主機的上限與目前用量')
+    h = hosts.add_parser('check', help='重跑登記時的檢查')
+    h.add_argument('name')
     p = sub.add_parser('watch', help='看守程式（由 systemd 服務執行）')
     p.add_argument('--once', action='store_true')
     p.add_argument('--interval', type=float, default=WATCH_INTERVAL_SECONDS)
@@ -3588,7 +4498,16 @@ def main(argv=None):
         elif args.action == 'add':
             print(vm.add(args.machine, args.container, args.memory_gb, dict(args.port),
                          args.ssh_host, args.purpose, args.hours, args.human,
-                         args.create_file, args.disk_gb, args.kind))
+                         args.create_file, args.disk_gb, args.kind, args.host))
+        elif args.action == 'host' and args.host_action == 'add':
+            wanted = {'memory_gb': args.memory_gb, 'cores': args.cores, 'disk_gb': args.disk_gb}
+            print(vm.host_add(args.name, args.ssh, {k: v for k, v in wanted.items() if v is not None},
+                              args.kinds, args.vm_root, args.android_sdk, args.java_home,
+                              args.human))
+        elif args.action == 'host' and args.host_action == 'list':
+            print(vm.host_list())
+        elif args.action == 'host' and args.host_action == 'check':
+            print(vm.host_check(args.name))
         elif args.action == 'reclaim':
             print(vm.reclaim(args.machine, args.to_human, args.hours, args.purpose, args.avd))
         elif args.action == 'watch':
@@ -3607,7 +4526,7 @@ def main(argv=None):
     except Refused as exc:
         print(f'vm：{exc}', file=sys.stderr)
         return 1
-    if vm.store.broken and args.action not in ('list', 'status', 'watch'):
+    if vm.store.broken and args.action not in ('list', 'status', 'watch', 'host'):
         print(f'vm：警告：{vm.store.broken} 修正前沿用上次讀到的機器清單。', file=sys.stderr)
     return 0
 
