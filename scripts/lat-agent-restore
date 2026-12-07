@@ -78,14 +78,7 @@ CODEX = {
                  'features', 'help', 'mcp-server', 'proto'},
 }
 TABLES = {'claude': CLAUDE, 'codex': CODEX}
-# Herdr saves resume_argv in its snapshot. Inline JSON settings and credential-like
-# config overrides must not be copied there; such a pane is skipped instead.
-INLINE_JSON = {'--settings', '--agents', '--mcp-config'}
-SECRET_KEY = re.compile(r'(token|secret|password|passwd|api[_-]?key|auth|credential|bearer)', re.I)
 UUID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
-# A plain resume must not carry HCOM identity, even if Herdr's own environment has it.
-HCOM_VARS = ('HCOM_INSTANCE_NAME', 'HCOM_PROCESS_ID', 'HCOM_LAUNCH_BATCH_ID', 'HCOM_LAUNCH_EVENT_ID', 'HCOM_LAUNCHED',
-             'HCOM_LAUNCHED_BY', 'HCOM_TAG', 'HCOM_DIR')
 
 
 class Skip(Exception):
@@ -198,8 +191,6 @@ def kept_options(client, args, hcom_dir=None):
         if hcom_dir and (hcom_dir in value or (config and value.strip().startswith('developer_instructions=')
                                                and 'hcom' in value.lower())):
             continue
-        if (name in INLINE_JSON and value.lstrip().startswith('{')) or (config and SECRET_KEY.search(value.split('=', 1)[0])):
-            raise Skip(f'{name} carries inline settings that must not be saved in the Herdr snapshot')
         kept.extend(group)
     return kept
 
@@ -220,31 +211,33 @@ def explicit_session(client, args):
     return None
 
 
-def env_prefix(cwd, client, env, extra=(), plain=True):
-    prefix = ['env', '-C', cwd, *[f'-u{name}' for name in HCOM_VARS if plain], *extra]
+def client_home(client, env):
     name = CLIENT_ENV[client]
-    if env.get(name):
-        prefix.append(f'{name}={env[name]}')
-    return prefix
+    return [f'{name}={env[name]}'] if env.get(name) else []
+
+
+def plain_prefix(cwd, client, env, pane=None):
+    """`lat-agent-restore exec` drops every HCOM_* variable at run time, then runs the client in cwd."""
+    marker = ['--pane', pane] if pane else []
+    sets = [part for value in client_home(client, env) for part in ('--set', value)]
+    return ['lat-agent-restore', 'exec', '--cwd', cwd, *marker, *sets, '--']
 
 
 def build_plain(client, args, session, cwd, env, hcom_dir=None, fresh=False, pane=None):
     """Resume of the same session with the original launch options, no HCOM.
 
     fresh: the client has no conversation yet (no first turn), so the restore
-    starts it again with the same options. The pane ID goes into the command as
-    a harmless variable so Herdr does not merge two identical fresh panes.
+    starts it again with the same options. The pane ID goes into the command so
+    Herdr does not merge two identical fresh panes.
     """
     if not session and not fresh:
         raise Skip('session ID not known yet')
     kept = kept_options(client, args, hcom_dir)
-    extra = []
     if fresh:  # a known Claude ID keeps the session
         resume = ['claude', '--session-id', session] if session and client == 'claude' else [client]
-        extra = [f'LAT_RESTORE_PANE={pane}'] if pane else []
     else:
         resume = ['claude', '--resume', session] if client == 'claude' else ['codex', 'resume', session]
-    return validate(env_prefix(cwd, client, env, extra) + resume + kept)
+    return validate(plain_prefix(cwd, client, env, pane if fresh else None) + resume + kept)
 
 
 def build_hcom(client, args, name, hcom_dir, cwd, env, launch_args):
@@ -254,7 +247,7 @@ def build_hcom(client, args, name, hcom_dir, cwd, env, launch_args):
     instead, so it keeps its permissions.
     """
     extra = [] if launch_args else kept_options(client, args, hcom_dir)
-    command = env_prefix(cwd, client, env, [f'HCOM_DIR={hcom_dir}'], plain=False)
+    command = ['env', '-C', cwd, f'HCOM_DIR={hcom_dir}', *client_home(client, env)]
     return validate(command + ['hcom', 'r', name, '--go', '--run-here', '--dir', cwd] + extra)
 
 
@@ -490,18 +483,21 @@ def plan_pane(herdr, pane, children, read=proc_info, member=hcom_member, rollout
     if client is None:
         raise Skip('no running interactive Claude or Codex process found in the pane')
     kind = client['client']
-    session = pane_session(pane, kind) or explicit_session(kind, client['args'])
     remote = kind == 'codex' and any(a == '--remote' or a.startswith('--remote=') for a in client['args'])
+    # The rollout file Codex holds open is its current conversation (also after /resume).
+    current = rollout(client['pid'], children) if kind == 'codex' and not remote else None
+    session = current or pane_session(pane, kind) or explicit_session(kind, client['args'])
     fresh = False
     if session is None and kind == 'codex' and not remote:
-        session = rollout(client['pid'], children)
-        fresh = session is None  # no first turn yet: there is no conversation to resume
+        fresh = True  # no first turn yet: there is no conversation to resume
     elif session and kind == 'claude' and not transcript(session, client['env']):
         fresh = True  # Claude writes the transcript at the first turn; start again under the same ID
     hcom = member(kind, client['env'], session)
     hcom_dir = hcom_dir_of(client['env']) if hcom or client['env'].get('HCOM_INSTANCE_NAME') else None
+    hcom_name = None
     if hcom and not fresh:
         name, directory, launch, bound = hcom
+        hcom_name = name
         if not bound:
             raise Skip('HCOM has not recorded the session yet')
         argv = build_hcom(kind, client['args'], name, directory, client['cwd'], client['env'], launch)
@@ -510,10 +506,10 @@ def plan_pane(herdr, pane, children, read=proc_info, member=hcom_member, rollout
         argv = build_plain(kind, client['args'], session, client['cwd'], client['env'], hcom_dir, fresh=fresh,
                            pane=pane.get('pane_id'))
     # The client may have exited while we read HCOM; never report for a gone process.
-    current = read(client['pid'])
-    if not current or current['start'] != client['start']:
+    alive = read(client['pid'])
+    if not alive or alive['start'] != client['start']:
         raise Skip('client exited while being read')
-    return client, argv
+    return client, argv, hcom_name
 
 
 class Watcher:
@@ -541,7 +537,7 @@ class Watcher:
                 continue
             live.add(pane_id)
             try:
-                client, argv = plan_pane(self.herdr, pane, children, self.read, self.member,
+                client, argv, hcom_name = plan_pane(self.herdr, pane, children, self.read, self.member,
                                          self.rollout, self.transcript)
             except Skip as reason:
                 pending += 1
@@ -569,7 +565,7 @@ class Watcher:
             self.reported[pane_id] = (*key, time.monotonic())
             # Log metadata only: argv can carry private launch options.
             self.note(pane_id, ('registered', client['pid'], tuple(argv)), agent=pane['agent'], pid=client['pid'],
-                      client=client['client'], hcom=argv[argv.index('hcom') + 2] if 'hcom' in argv else None)
+                      client=client['client'], hcom=hcom_name)
         for gone in set(self.reported) - live:
             del self.reported[gone]
         for gone in set(self.outcome) - live:
@@ -637,12 +633,34 @@ class Watcher:
 
 # ---- legacy command from hook-based snapshots ------------------------------------
 
+def paused_dir():
+    configured = os.environ.get('LAT_HCOM_PAUSED_DIR')
+    if configured:
+        return Path(configured)
+    return Path(os.environ.get('XDG_STATE_HOME') or str(Path.home() / '.local/state')) / 'lat/hcom-paused'
+
+
+def board_paused(session, name):
+    """The board's pause record for this session and HCOM name (stored as tag-name)."""
+    path = paused_dir() / f'{session}.json'
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+        pause = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    stored = pause.get('hcom_name') if isinstance(pause, dict) else None
+    return isinstance(stored, str) and stored.rsplit('-', 1)[-1] == name and pause.get('session_id') == session
+
+
 def legacy_command(client, session, state_dir, cwd):
     """Command for `lat-agent-restore resume CLIENT SESSION` saved by the old hooks.
 
-    Only panes the watcher never overwrote still carry it. Kept simple and safe:
-    a plain resume of that session without HCOM and without permission flags,
-    in the old record's directory and client home when the record is there.
+    Only panes the watcher never overwrote still carry it. With an old record
+    naming an HCOM agent that the board has not paused: `hcom r NAME` as the old
+    version did (HCOM replays its own launch args). Otherwise a plain resume of
+    that session without HCOM and without permission flags. Returns
+    (cwd, client env, command, extra env).
     """
     if client not in CLIENTS or not session or not all(c.isalnum() or c in '-_' for c in session):
         raise Skip('invalid client or session ID')
@@ -655,16 +673,51 @@ def legacy_command(client, session, state_dir, cwd):
     record = record if isinstance(record, dict) else {}
     cwd = record.get('cwd') if isinstance(record.get('cwd'), str) and Path(record['cwd']).is_dir() else cwd
     env = record.get('client_env') if isinstance(record.get('client_env'), dict) else {}
+    hcom = record.get('hcom') if isinstance(record.get('hcom'), dict) else {}
+    name, directory = hcom.get('name'), hcom.get('directory')
+    if isinstance(name, str) and name and isinstance(directory, str) and directory and not board_paused(session, name):
+        return cwd, env, ['hcom', 'r', name, '--go', '--run-here', '--dir', cwd], {'HCOM_DIR': directory}
     command = ['claude', '--resume', session] if client == 'claude' else ['codex', 'resume', session]
-    return cwd, env, command
+    return cwd, env, command, {}
+
+
+def without_hcom(environ):
+    return {k: v for k, v in environ.items() if not k.startswith('HCOM_')}
 
 
 def legacy_resume(client, session):
     state = os.environ.get('LAT_RESTORE_STATE_DIR') or str(Path.home() / '.local/state/lat-agent-restore')
-    cwd, client_env, command = legacy_command(client, session, state, os.getcwd())
-    env = {k: v for k, v in os.environ.items() if not k.startswith('HCOM_') and k not in CLIENT_ENV.values()}
+    cwd, client_env, command, extra = legacy_command(client, session, state, os.getcwd())
+    env = {k: v for k, v in without_hcom(os.environ).items() if k not in CLIENT_ENV.values()}
     env.update({k: v for k, v in client_env.items() if k in CLIENT_ENV.values() and isinstance(v, str)})
+    env.update(extra)
     os.chdir(cwd)
+    os.execvpe(command[0], command, env)
+
+
+def exec_plain(argv):
+    """`exec --cwd DIR [--pane ID] [--set NAME=VALUE]... -- COMMAND...`: run COMMAND without any HCOM_* variable."""
+    if '--' not in argv:
+        raise Skip('exec needs -- before the command')
+    split = argv.index('--')
+    options, command = argv[:split], argv[split + 1:]
+    if not command:
+        raise Skip('exec needs a command')
+    env, cwd = without_hcom(os.environ), None
+    pairs = iter(options)
+    for option in pairs:
+        value = next(pairs, None)
+        if value is None:
+            raise Skip(f'{option} is missing its value')
+        if option == '--cwd':
+            cwd = value
+        elif option == '--set' and '=' in value and value.split('=', 1)[0] in CLIENT_ENV.values():
+            key, val = value.split('=', 1)
+            env[key] = val
+        elif option != '--pane':  # --pane only keeps two identical panes distinct for Herdr
+            raise Skip(f'unsupported exec option {option}')
+    if cwd:
+        os.chdir(cwd)
     os.execvpe(command[0], command, env)
 
 
@@ -679,6 +732,13 @@ def main():
     resume = sub.add_parser('resume', help='legacy command saved by the old hook-based restore')
     resume.add_argument('client')
     resume.add_argument('session')
+    sub.add_parser('exec', help='run a saved plain restore command without HCOM variables', add_help=False)
+    if sys.argv[1:2] == ['exec']:  # its arguments are a command line; keep argparse away from them
+        try:
+            exec_plain(sys.argv[2:])
+        except (Skip, OSError) as error:
+            print(f'lat-agent-restore: {error}', file=sys.stderr)
+            return 1
     args = parser.parse_args()
     if args.action == 'resume':
         try:

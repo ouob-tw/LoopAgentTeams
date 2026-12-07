@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import shlex
 import socket
+import subprocess
+import sys
 import sqlite3
 import tempfile
 import threading
@@ -27,12 +29,12 @@ HCOM_CLAUDE = ['claude', '--dangerously-skip-permissions', '--model', 'claude-op
                '--plugin-dir', f'{HCOM}/plugin', '--settings', f'{HCOM}/claude/settings.json', '--', 'first prompt']
 HCOM_CODEX = ['codex', '--dangerously-bypass-approvals-and-sandbox', '-c',
               'developer_instructions=You are in hcom. ' + 'x' * 9000, '-m', 'gpt-6.1', 'first prompt']
-UNSET = [f'-u{name}' for name in restore.HCOM_VARS]
 
 
-def plain(cwd, *extra):
-    """Prefix of a command that runs without HCOM identity."""
-    return ['env', '-C', cwd, *UNSET, *extra]
+def plain(cwd, home=None, pane=None):
+    """Prefix of a command that runs without any HCOM_* variable."""
+    return (['lat-agent-restore', 'exec', '--cwd', cwd] + (['--pane', pane] if pane else [])
+            + (['--set', home] if home else []) + ['--'])
 
 
 def body(argv):
@@ -76,7 +78,7 @@ class BuildTests(unittest.TestCase):
         argv = restore.build_plain('codex', HCOM_CODEX[1:], 'T1', '/w', {}, hcom_dir=HCOM)
         self.assertEqual(body(argv), ['codex', 'resume', 'T1', '--dangerously-bypass-approvals-and-sandbox',
                                       '-m', 'gpt-6.1'])
-        own = ['-c', 'developer_instructions=Answer briefly', '--yolo']  # the user's own instructions stay
+        own = ['-c', 'developer_instructions=Answer briefly', '-c', 'mcp_servers.x.env={T="v"}', '--yolo']  # the user's own options stay
         self.assertEqual(body(restore.build_plain('codex', own, 'T1', '/w', {}, hcom_dir=HCOM))[3:], own)
 
     def test_hcom_resume_uses_name_and_directory(self):
@@ -84,7 +86,7 @@ class BuildTests(unittest.TestCase):
                                   ['--dangerously-skip-permissions'])
         self.assertEqual(argv, ['env', '-C', '/w', f'HCOM_DIR={HCOM}', 'CLAUDE_CONFIG_DIR=/c',
                                 'hcom', 'r', 'tugi', '--go', '--run-here', '--dir', '/w'])
-        self.assertNotIn('-uHCOM_INSTANCE_NAME', argv)
+        self.assertEqual(argv[0], 'env')
 
     def test_adopted_hcom_session_forwards_original_options(self):
         argv = restore.build_hcom('claude', ['--dangerously-skip-permissions', 'hi'], 'luna', HCOM, '/w', {}, [])
@@ -101,8 +103,6 @@ class BuildTests(unittest.TestCase):
             ('codex', ['exec', 'hi'], 'S', 'not an interactive'),
             ('codex', ['-c', 'developer_instructions=' + 'x' * 9000], 'S', 'too long'),
             ('claude', ['--name', "it's"], 'S', 'apostrophe'),
-            ('claude', ['--settings', '{"env":{"ANTHROPIC_API_KEY":"k"}}'], 'S', 'inline settings'),
-            ('codex', ['-c', 'model_providers.x.bearer_token="t"'], 'S', 'inline settings'),
         ]
         for client, args, session, reason in cases:
             with self.subTest(args=args[:2]), self.assertRaisesRegex(restore.Skip, reason):
@@ -222,9 +222,11 @@ class FakeHerdr:
 
     def report(self, pane_id, agent, argv):
         # Herdr 0.9.5 validate_resume_argv, written out independently of the watcher's own check.
-        assert argv and len(argv) <= 64 and sum(map(len, argv)) <= 8192, argv
-        assert not any("'" in a or any(ord(c) < 32 for c in a) for a in argv), argv
-        assert argv[0] and not argv[0].startswith('-') and all(c.isalnum() or c in '_-.' for c in argv[0]), argv
+        assert argv and len(argv) <= 64 and sum(len(a.encode()) for a in argv) <= 8192, argv
+        controls = lambda a: any(ord(c) < 32 or 127 <= ord(c) < 160 for c in a)  # Rust char::is_control
+        assert not any("'" in a or controls(a) for a in argv), argv
+        assert argv[0] and not argv[0].startswith('-') and all(c.isascii() and (c.isalnum() or c in '_-.')
+                                                                for c in argv[0]), argv
         assert agent in ('claude', 'codex'), agent
         if self.refuse:
             raise restore.HerdrError(self.refuse, 'no')
@@ -307,7 +309,7 @@ class WatcherTests(unittest.TestCase):
         with mock.patch.object(restore, 'log'):
             self.watcher(herdr, transcript=lambda session, env: False).scan()
         self.assertEqual(body(herdr.reports[0][2]), ['claude', '--session-id', 'S1'] + HCOM_CLAUDE[1:-2])  # no prompt
-        self.assertEqual(herdr.reports[1][2], plain('/x', 'LAT_RESTORE_PANE=w1:p2', 'CODEX_HOME=/acct') + ['codex', '--yolo'])
+        self.assertEqual(herdr.reports[1][2], plain('/x', 'CODEX_HOME=/acct', pane='w1:p2') + ['codex', '--yolo'])
 
     def test_two_identical_fresh_panes_get_distinct_commands(self):
         self.procs[300] = dict(self.procs[200])
@@ -326,7 +328,7 @@ class WatcherTests(unittest.TestCase):
         argv = herdr.reports[0][2]
         self.assertEqual(body(argv), ['claude', '--session-id', 'S1', '--dangerously-skip-permissions',
                                       '--model', 'claude-opus-5-5', '--effort', 'medium'])
-        self.assertIn('-uHCOM_INSTANCE_NAME', argv)
+        self.assertEqual(argv[:2], ['lat-agent-restore', 'exec'])
 
     def test_hcom_row_without_session_stays_pending(self):
         herdr = FakeHerdr(self.panes[:1], self.info)
@@ -348,6 +350,28 @@ class WatcherTests(unittest.TestCase):
         with mock.patch.object(restore, 'log') as log:
             self.watcher(herdr).scan()
         self.assertNotIn('private-value', repr(log.call_args_list))
+
+    def test_log_uses_hcom_name_from_hcom_not_argv(self):
+        self.procs[300] = {'argv': ['claude', '--name', 'hcom', '--append-system-prompt', 'PRIVATE_MARKER'],
+                           'env': {}, 'cwd': '/y'}
+        self.info['w1:p5'] = {'shell_pid': 3, 'foreground_processes': []}
+        self.children = lambda: {2: [200], 3: [300]}
+        panes = [{'pane_id': 'w1:p5', 'agent': 'claude', 'agent_session': {'kind': 'id', 'agent': 'claude', 'value': 'S5'}},
+                 self.panes[1]]
+        herdr = FakeHerdr(panes, self.info)
+        with mock.patch.object(restore, 'log') as log:
+            self.watcher(herdr).scan()
+        self.assertNotIn('PRIVATE_MARKER', repr(log.call_args_list))
+        self.assertEqual(len(herdr.reports), 2)  # the later pane still registers
+        self.assertEqual(log.call_args_list[0].kwargs['hcom'], None)
+
+    def test_codex_open_rollout_beats_launch_uuid_and_herdr_session(self):
+        uuid_a = '019b0f6e-1234-7abc-8def-0123456789ab'
+        self.procs[200] = dict(self.procs[200], argv=['codex', 'resume', uuid_a])
+        herdr = FakeHerdr(self.panes[1:2], self.info)
+        with mock.patch.object(restore, 'log'):
+            self.watcher(herdr, rollout=lambda pid, children: 'B-current').scan()
+        self.assertEqual(body(herdr.reports[0][2])[:3], ['codex', 'resume', 'B-current'])
 
     def test_codex_session_from_open_rollout_and_wrong_herdr_label(self):
         panes = [{'pane_id': 'w1:p2', 'agent': 'claude', 'agent_session': None}]  # Herdr mislabels node codex
@@ -424,17 +448,35 @@ class LegacyTests(unittest.TestCase):
         name = hashlib.sha256(f'{client}:{session}'.encode()).hexdigest() + '.json'
         (self.state / name).write_text(json.dumps(record))
 
-    def test_old_record_gives_directory_and_client_home_only(self):
+    def test_old_hcom_record_resumes_with_hcom_unless_paused(self):
         self.write('claude', 'S1', {'cwd': str(self.state), 'hcom': {'name': 'tugi', 'directory': HCOM},
                                     'client_env': {'CLAUDE_CONFIG_DIR': '/c'}, 'mode': 'bypassPermissions'})
-        self.assertEqual(restore.legacy_command('claude', 'S1', self.state, '/pane'),
-                         (str(self.state), {'CLAUDE_CONFIG_DIR': '/c'}, ['claude', '--resume', 'S1']))
+        paused = self.state / 'paused'
+        with mock.patch.dict(os.environ, {'LAT_HCOM_PAUSED_DIR': str(paused)}):
+            self.assertEqual(restore.legacy_command('claude', 'S1', self.state, '/pane'),
+                             (str(self.state), {'CLAUDE_CONFIG_DIR': '/c'},
+                              ['hcom', 'r', 'tugi', '--go', '--run-here', '--dir', str(self.state)], {'HCOM_DIR': HCOM}))
+            paused.mkdir()
+            (paused / 'S1.json').write_text(json.dumps({'hcom_name': 'guku-tugi', 'session_id': 'S1'}))
+            self.assertEqual(restore.legacy_command('claude', 'S1', self.state, '/pane')[2:],
+                             (['claude', '--resume', 'S1'], {}))
+
+    def test_old_plain_record_gets_no_permission_flags(self):
         self.write('codex', 'T1', {'mode': {'approval': 'never', 'sandbox': {'type': 'danger-full-access'}}})
         self.assertEqual(restore.legacy_command('codex', 'T1', self.state, '/p')[2], ['codex', 'resume', 'T1'])
 
     def test_missing_record_resumes_plainly_in_pane_directory(self):
-        self.assertEqual(restore.legacy_command('codex', 'T9', self.state, '/p'), ('/p', {}, ['codex', 'resume', 'T9']))
+        self.assertEqual(restore.legacy_command('codex', 'T9', self.state, '/p'),
+                         ('/p', {}, ['codex', 'resume', 'T9'], {}))
         self.assertRaises(restore.Skip, restore.legacy_command, 'claude', '../x', self.state, '/p')
+
+    def test_exec_drops_every_hcom_variable(self):
+        script = 'import os,json;print(json.dumps([os.getcwd(),sorted(k for k in os.environ if k.startswith(\'HCOM_\')),os.environ.get(\'CODEX_HOME\')]))'
+        env = dict(os.environ, HCOM_RELAY_TOKEN='t', HCOM_INSTANCE_NAME='x')
+        out = subprocess.run([str(SCRIPT), 'exec', '--cwd', str(self.state), '--pane', 'w1:p1', '--set',
+                              'CODEX_HOME=/acct', '--', sys.executable, '-c', script],
+                             env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(json.loads(out.stdout), [str(self.state), [], '/acct'], out.stderr)
 
 
 class InstallTests(unittest.TestCase):
@@ -442,7 +484,7 @@ class InstallTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix='issue847-install-')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        old = f'uv run --no-project python /repo/scripts/lat-agent-restore hook claude'
+        old = f'uv run --no-project python {install.SCRIPT} hook claude'
         self.claude = self.root / 'settings.json'
         self.claude.write_text(json.dumps({'model': 'x', 'hooks': {
             'Stop': [{'hooks': [{'type': 'command', 'command': old}, {'type': 'command', 'command': 'other'}]}],
@@ -487,9 +529,12 @@ class InstallTests(unittest.TestCase):
         self.assertIn('Environment="HERDR_SOCKET_PATH=/run/my dir/h%%1.sock"', unit)
 
     def test_only_exact_old_hook_commands_are_removed(self):
-        keep = ['/opt/lat-agent-restore-audit hook stop', 'uv run --no-project python /r/lat-agent-restore hook claude; audit']
+        exact = f'uv run --no-project python {install.SCRIPT} hook codex'
+        keep = ['/opt/lat-agent-restore-audit hook stop', exact + '; audit',
+                f'uv run --no-project python /opt/audit.py && {install.SCRIPT} hook claude',
+                'uv run --no-project python /other/checkout/scripts/lat-agent-restore hook claude']
         document = {'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': c} for c in keep] + [
-            {'type': 'command', 'command': "uv run --no-project python '/my repo/scripts/lat-agent-restore' hook codex"}]}]}}
+            {'type': 'command', 'command': exact}]}]}}
         changed, removed = install.strip_hooks(document)
         self.assertEqual(removed, 1)
         self.assertEqual([h['command'] for h in changed['hooks']['Stop'][0]['hooks']], keep)

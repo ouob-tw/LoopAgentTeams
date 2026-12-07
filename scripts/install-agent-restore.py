@@ -10,7 +10,7 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -18,8 +18,8 @@ import tempfile
 SCRIPT = Path(__file__).with_name('lat-agent-restore').resolve()
 UNIT = 'lat-agent-restore.service'
 MARKER = '# Managed by LoopAgentTeams scripts/install-agent-restore.py'
-# Exactly the command the old installer wrote: uv run --no-project python <checkout>/scripts/lat-agent-restore hook <client>
-OLD_HOOK = re.compile(r"uv run --no-project python '?(/[^']*/)?lat-agent-restore'? hook (claude|codex)")
+# Exactly the strings the old installer (same checkout) wrote; nothing else is touched.
+OLD_HOOKS = {f'uv run --no-project python {shlex.quote(str(SCRIPT))} hook {client}' for client in ('claude', 'codex')}
 
 
 def strip_hooks(document):
@@ -42,7 +42,7 @@ def strip_hooks(document):
                 continue
             nested = [entry for entry in group['hooks']
                       if not (isinstance(entry, dict) and entry.get('type') == 'command'
-                              and OLD_HOOK.fullmatch(str(entry.get('command', ''))))]
+                              and entry.get('command') in OLD_HOOKS)]
             removed += len(group['hooks']) - len(nested)
             if nested:
                 kept.append(dict(group, hooks=nested))
