@@ -406,7 +406,7 @@
 	}
 	/* Wide enough for its text size to hold all the keys side by side, each at least 44px wide (a tablet,
 	   a phone on its side): the cross beside the rows. Narrower, as a phone held upright, it goes under them. */
-	@container (min-width: 28.5em) {
+	@container (min-width: 32em) {
 		.keys-pane {
 			flex-direction: row;
 			align-items: flex-start;

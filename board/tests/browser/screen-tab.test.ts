@@ -446,7 +446,7 @@ test('a phone on its side: going straight to another agent, its 終端 tab open,
 	}
 }, TEST_MS);
 
-for (const [width, height] of [[360, 740], [390, 844], [844, 390], [1280, 800]]) {
+for (const [width, height] of [[360, 740], [390, 844], [450, 800], [844, 390], [1280, 800]]) {
 	for (const [size, settings] of [
 		['usual', {}],
 		['min24', { 'lat-board-min-font': '24' }],
