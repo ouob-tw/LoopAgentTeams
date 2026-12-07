@@ -34,7 +34,6 @@
 	import ClosedAgentInfo from '#lib/components/ClosedAgentInfo.svelte';
 	import RecordedAgentInfo from '#lib/components/RecordedAgentInfo.svelte';
 	import { recorded } from '#lib/board/recorded.svelte.ts';
-	import { findRecorded } from '#lib/board/run-sessions.ts';
 	import ClosedAgents from '#lib/components/ClosedAgents.svelte';
 	import CommandLine from '#lib/components/CommandLine.svelte';
 	import ControllerPage from '#lib/components/ControllerPage.svelte';
@@ -186,9 +185,8 @@
 	/** The answered questions of the controller whose conversation is shown. */
 	const answered = $derived(board.answered.questions);
 	const known = $derived([...inbox, ...processed, ...answered]);
-	/** A conversation an automation run recorded (#857): in the tasks' latest runs, or one the board
-	 *  told of beyond them. */
-	const recordedAt = (sessionId: string) => findRecorded(sessionId, board.automation.tasks) ?? recorded.found[sessionId] ?? null;
+	/** A conversation an automation run recorded (#857). */
+	const recordedAt = (sessionId: string) => recorded.at(sessionId, board.automation.tasks);
 	const viewAt = (place: Place) =>
 		viewOf(place, { kept, items: known, controllers, agents, closed: closed.agents, asks: board.snapshot.asks, recorded: (id) => recordedAt(id) !== null, workspaces });
 

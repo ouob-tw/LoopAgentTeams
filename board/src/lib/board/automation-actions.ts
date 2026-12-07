@@ -43,19 +43,19 @@ export async function readOutput(taskId: string, runId: string): Promise<Done<st
 	return result.ok ? { ok: true, value: result.value } : failed(result, '讀不到這次的輸出。');
 }
 
-/** One run of a task, also one older than the latest the pages get (#857): null when the board has
- *  no such run, `failed` when it could not be asked. */
-export async function readRun(taskId: string, runId: string): Promise<AutomationRun | null | 'failed'> {
-	const result = await request<AutomationRun>(`/api/automation/${encodeURIComponent(taskId)}/runs/${encodeURIComponent(runId)}`);
+/** What the board says of a thing looked up: it, null when it has none (404), `failed` when it could not be asked. */
+export type Lookup<T> = T | null | 'failed';
+
+async function lookUp<T>(path: string): Promise<Lookup<T>> {
+	const result = await request<T>(path);
 	return result.ok ? result.value : result.kind === 'http' && result.status === 404 ? null : 'failed';
 }
 
-/** The run conversation recorded under a session ID (#857): null when no run recorded it, `failed`
- *  when the board could not be asked. */
-export async function readRecorded(sessionId: string): Promise<RecordedSession | null | 'failed'> {
-	const result = await request<RecordedSession>(`/api/agents/recorded?session=${encodeURIComponent(sessionId)}`);
-	return result.ok ? result.value : result.kind === 'http' && result.status === 404 ? null : 'failed';
-}
+/** One run of a task, also one older than the latest the pages get (#857). */
+export const readRun = (taskId: string, runId: string) => lookUp<AutomationRun>(`/api/automation/${encodeURIComponent(taskId)}/runs/${encodeURIComponent(runId)}`);
+
+/** The run conversation recorded under a session ID (#857). */
+export const readRecorded = (sessionId: string) => lookUp<RecordedSession>(`/api/agents/recorded?session=${encodeURIComponent(sessionId)}`);
 
 /** The tasks now, for a page that should not wait for the stream (it may be down). */
 export async function readAutomation(): Promise<AutomationSnapshot | null> {

@@ -22,6 +22,9 @@ const LINK = `(() => {
 	return { text: target.innerText.trim(), href: target.getAttribute('href'), off: target.disabled === true, height: target.getBoundingClientRect().height, why: node.querySelector('.why')?.innerText ?? null };
 })()`;
 
+/** The disabled button's box ends above its sentence. */
+const CLEAR = `(() => { const box = document.querySelector('.detail [data-agent-link] button').getBoundingClientRect(); const why = document.querySelector('.detail [data-agent-link] .why').getBoundingClientRect(); return box.bottom <= why.top + 0.5; })()`;
+
 let fixture: Fixture;
 let cookie: string;
 let agentTask: AutomationTask;
@@ -58,12 +61,18 @@ beforeAll(async () => {
 		{ ...base, id: 'r-ended', startedAt: at(200), endedAt: at(190), status: 'timeout', agentName: 'auto-ended', sessionId: 's-ended', asks: [{ question: '要不要連垃圾信一起清？', askedAt: at(195) }] },
 		{ ...base, id: 'r-ask', startedAt: at(180), endedAt: at(150), status: 'success', agentName: 'auto-ask', sessionId: 's-ask', asks: [{ question: '客服信箱裡有 2 封是英文信，要一起分類嗎？', askedAt: at(170), answer: '要，一起分類', answeredAt: at(165), source: 'board' }] },
 		{ ...base, id: 'r-fail', startedAt: at(90), endedAt: at(60), status: 'failed', agentName: 'auto-fail', sessionId: 's-fail', reason: 'Agent 最後回覆 FAIL：信箱登入被擋' },
+		{ ...base, id: 'r-timeout', startedAt: at(85), endedAt: at(55), status: 'timeout', agentName: 'auto-timeout', sessionId: 's-timeout' },
+		{ ...base, id: 'r-quota', startedAt: at(84), endedAt: at(54), status: 'quota', agentName: 'auto-quota', sessionId: 's-quota' },
+		{ ...base, id: 'r-config', startedAt: at(83), endedAt: at(53), status: 'config-error', agentName: 'auto-config', sessionId: 's-config' },
 		{ ...base, id: 'r-herdr', startedAt: at(50), endedAt: at(40), status: 'failed', agentName: 'auto-herdr', sessionId: 's-herdr', reason: 'Agent 最後回覆 FAIL' }
 	];
 	const card = (id: string, runId: string, kind = 'failed', more: object = {}) => ({ id, taskId: agentTask.id, taskName: agentTask.name, kind, runId, summary: '這次執行失敗', createdAt: at(30), ...more });
 	const cards = [
 		card('a-fail', 'r-fail'),
 		card('a-herdr', 'r-herdr'),
+		card('a-timeout', 'r-timeout', 'timeout'),
+		card('a-quota', 'r-quota', 'quota'),
+		card('a-config', 'r-config', 'config-error'),
 		card('a-ask', 'r-ask', 'ask', { question: '客服信箱裡有 2 封是英文信，要一起分類嗎？', ask: 0, resolved: 'answered' }),
 		card('a-ended', 'r-ended', 'ask', { question: '要不要連垃圾信一起清？', ask: 0, resolved: 'ended' }),
 		card('a-nolaunch', 'r-nolaunch'),
@@ -78,7 +87,7 @@ beforeAll(async () => {
 	appendFileSync(join(state, 'automation/runs', `${commandTask.id}.jsonl`), JSON.stringify({ taskId: commandTask.id, trigger: 'auto', period: '2026-12', id: 'r-cmd', startedAt: at(120), endedAt: at(119), status: 'failed', exitCode: 1, reason: '指令結束代碼 1' }) + '\n');
 	writeFileSync(join(state, 'automation-alerts.json'), JSON.stringify(cards));
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
-	for (const session of ['s-fail', 's-ask', 's-ended', 's-old', 's-old-chk', 's-herdr']) {
+	for (const session of ['s-fail', 's-ask', 's-ended', 's-old', 's-old-chk', 's-herdr', 's-timeout', 's-quota', 's-config']) {
 		writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), [{ kind: 'user', time: null, text: '請依 brief.md 整理今天的客服信件。' }, { kind: 'assistant', time: null, text: `${session} 的最後回覆` }].map((line) => JSON.stringify(line)).join('\n') + '\n');
 	}
 	// Herdr lists the agent of one run: its link opens the agent's own page.
@@ -122,7 +131,7 @@ const link = async () => {
 
 for (const width of [1280, 390]) {
 	test.skipIf(!CHROME)(`${width}px: every card with a session links to its agent; following it shows the conversation read-only, off Herdr`, async () => {
-		for (const [card, session] of [['a-fail', 's-fail'], ['a-ask', 's-ask'], ['a-ended', 's-ended'], ['a-old', 's-old']]) {
+		for (const [card, session] of [['a-fail', 's-fail'], ['a-timeout', 's-timeout'], ['a-quota', 's-quota'], ['a-config', 's-config'], ['a-ask', 's-ask'], ['a-ended', 's-ended'], ['a-old', 's-old']]) {
 			await visit(width, `/?alert=${card}`);
 			const found = await link();
 			expect([card, found.text, found.href, found.off, found.height >= 44]).toEqual([card, '打開這次的 Agent 看對話 ›', `?agent=${session}`, false, true]);
@@ -137,6 +146,7 @@ for (const width of [1280, 390]) {
 			expect(page).not.toContain('已不在 Herdr');
 			expect(await tab.eval(OVERFLOWS)).toEqual([]);
 			if (card === 'a-fail') await shot(tab, `${width}-857-transcript`);
+			if (card === 'a-old') await shot(tab, `${width}-857-transcript-old`);
 			await browser?.close();
 			browser = undefined;
 		}
@@ -155,6 +165,11 @@ for (const width of [1280, 390]) {
 			expect([card, found.text, found.off, found.height >= 44, found.why]).toEqual([card, '打開這次的 Agent 看對話', true, true, why]);
 			expect(await tab.eval(OVERFLOWS)).toEqual([]);
 			await shot(tab, `${width}-857-${card}`);
+			// The light theme frames a disabled button: the frame must end above the sentence.
+			await tab.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+			await tab.until(`document.documentElement.dataset.theme === 'light'`, 'the light theme');
+			expect(await tab.eval(CLEAR)).toBe(true);
+			await shot(tab, `${width}-857-${card}-light`);
 			await browser?.close();
 			browser = undefined;
 		}

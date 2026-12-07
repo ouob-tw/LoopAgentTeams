@@ -51,9 +51,12 @@
 		color: var(--muted);
 		cursor: not-allowed;
 	}
+	/* The light theme frames a disabled button (app.css): room for the label inside the frame. */
+	:global(:root[data-theme='light']) button.agent-link:disabled {
+		padding: 0 0.6rem;
+	}
 	.why {
-		/* Under the button's text, not under its whole tap height. */
-		margin: -0.5rem 0 0;
+		margin: 0;
 		color: var(--muted);
 		overflow-wrap: anywhere;
 	}

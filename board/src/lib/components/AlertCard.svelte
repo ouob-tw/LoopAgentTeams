@@ -10,7 +10,6 @@
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
 	import { clock } from '#lib/board/clock.svelte.ts';
 	import { AlertRun } from '#lib/board/alert-run.svelte.ts';
-	import { noConversationReason, RUN_UNREADABLE } from '#lib/board/run-sessions.ts';
 	import RunAgentLink from './RunAgentLink.svelte';
 	import AutomationReview from './AutomationReview.svelte';
 	import AutomationState from './AutomationState.svelte';
@@ -83,7 +82,7 @@
 				{#each missedNames(alert.periods) as name, index (index)}{index ? '、' : ''}<span class="window">{name}</span>{/each}{alert.periods.length > MISSED_NAMED ? ` 等共 ${alert.periods.length} 期` : ''}
 				看板都沒開，所以沒跑。不會自動補跑。
 			</p>
-			<RunAgentLink sessionId={undefined} reason={noConversationReason(undefined, task?.task, true)} {onopenagent} />
+			<RunAgentLink sessionId={undefined} reason={found.reason} {onopenagent} />
 		</section>
 	{:else if run}
 		<section class="record" data-run={run.id}>
@@ -93,7 +92,7 @@
 				<span class="trigger">{TRIGGER_TEXT[run.trigger]}</span>
 			</div>
 			<p>{runReason(run)}</p>
-			<RunAgentLink sessionId={run.sessionId} reason={noConversationReason(run, task?.task)} {onopenagent} />
+			<RunAgentLink sessionId={run.sessionId} reason={found.reason} {onopenagent} />
 			{#if run.review}
 				<AutomationReview review={run.review} now={clock.now} limitMinutes={task?.task.limitMinutes ?? 0} onopenagent={onopenagent} />
 			{/if}
@@ -108,7 +107,7 @@
 	{:else if !found.loading}
 		<section class="record" data-run="none">
 			{#if !task}<p class="muted">這個任務已經不在了。</p>{/if}
-			<RunAgentLink sessionId={undefined} reason={found.failed ? RUN_UNREADABLE : noConversationReason(undefined, task?.task)} {onopenagent} />
+			<RunAgentLink sessionId={undefined} reason={found.reason} {onopenagent} />
 		</section>
 	{/if}
 

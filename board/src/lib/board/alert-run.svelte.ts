@@ -3,18 +3,21 @@
 // agent's conversation. Made while a card component starts.
 import type { AutomationAlert } from './alerts.ts';
 import type { AutomationRun, AutomationTaskView } from './automation.ts';
-import { readRun } from './automation-actions.ts';
+import { readRun, type Lookup } from './automation-actions.ts';
 import { recorded } from './recorded.svelte.ts';
-import { recordedOf } from './run-sessions.ts';
+import { noConversationReason, recordedOf, RUN_UNREADABLE } from './run-sessions.ts';
+
+/** The card and the task as the board has it now (undefined once deleted). */
+type CardSource = () => { alert: Pick<AutomationAlert, 'kind' | 'taskId' | 'runId'>; task: AutomationTaskView | undefined };
 
 export class AlertRun {
-	readonly #source: () => { alert: Pick<AutomationAlert, 'taskId' | 'runId'>; task: AutomationTaskView | undefined };
+	readonly #source: CardSource;
 	/** The board's answer for the run asked last. */
-	#fetched = $state<{ key: string; answer: AutomationRun | null | 'failed' } | null>(null);
+	#fetched = $state<{ key: string; answer: Lookup<AutomationRun> } | null>(null);
 	/** The run asked last, so a new snapshot does not ask again. */
 	#asked: string | null = null;
 
-	constructor(source: () => { alert: Pick<AutomationAlert, 'taskId' | 'runId'>; task: AutomationTaskView | undefined }) {
+	constructor(source: CardSource) {
 		this.#source = source;
 		$effect(() => {
 			const { alert, task } = source();
@@ -31,7 +34,7 @@ export class AlertRun {
 		});
 	}
 
-	#answer(): AutomationRun | null | 'failed' | undefined {
+	#answer(): Lookup<AutomationRun> | undefined {
 		const { alert, task } = this.#source();
 		if (alert.runId === undefined || !task) return undefined;
 		const listed = task.runs.find((run) => run.id === alert.runId);
@@ -52,8 +55,10 @@ export class AlertRun {
 		return alert.runId !== undefined && task !== undefined && this.#answer() === undefined;
 	}
 
-	/** The board could not be asked. */
-	get failed(): boolean {
-		return this.#answer() === 'failed';
+	/** Why the card has no task-agent conversation to open, in one sentence. */
+	get reason(): string {
+		if (this.#answer() === 'failed') return RUN_UNREADABLE;
+		const { alert, task } = this.#source();
+		return noConversationReason(this.run, task?.task, alert.kind === 'missed');
 	}
 }

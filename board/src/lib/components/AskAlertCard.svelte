@@ -12,7 +12,6 @@
 	import AutomationState from './AutomationState.svelte';
 	import RunAgentLink from './RunAgentLink.svelte';
 	import { AlertRun } from '#lib/board/alert-run.svelte.ts';
-	import { noConversationReason, RUN_UNREADABLE } from '#lib/board/run-sessions.ts';
 	import TestDenied from './TestDenied.svelte';
 
 	let {
@@ -66,7 +65,7 @@
 			<AutomationAsks asks={run.asks ?? []} waiting {timeZone} />
 			<AutomationAsk taskId={task.task.id} {run} ask={waiting} limitMinutes={task.task.limitMinutes} {timeZone} withControls {onopenagent} {onchanged} />
 			{#if !run.sessionId}
-				<RunAgentLink sessionId={undefined} reason={noConversationReason(run, task.task)} {onopenagent} />
+				<RunAgentLink sessionId={undefined} reason={found.reason} {onopenagent} />
 			{/if}
 			<TestDenied />
 		</section>
@@ -78,7 +77,7 @@
 			</div>
 		{/if}
 		{#if !found.loading}
-			<RunAgentLink sessionId={run?.sessionId} reason={found.failed ? RUN_UNREADABLE : noConversationReason(run, task?.task)} {onopenagent} />
+			<RunAgentLink sessionId={run?.sessionId} reason={found.reason} {onopenagent} />
 		{/if}
 		<div class="actions">
 			<button type="button" disabled={!task} onclick={() => onsettings(alert.taskId)}>打開自動化設定</button>
