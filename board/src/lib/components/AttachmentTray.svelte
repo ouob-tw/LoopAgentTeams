@@ -20,7 +20,7 @@
 		{#each files as file (file.key)}
 			<li class:failed={file.error !== null} title={file.error ?? file.path ?? file.name}>
 				{#if file.kind === 'image' || file.kind === 'video'}
-					<button type="button" class="thumb" aria-label="預覽 {file.name}" onclick={() => preview?.show({ url: file.preview, name: file.name, path: file.path })}>
+					<button type="button" class="thumb" aria-label="預覽 {file.name}" onclick={() => preview?.show(file)}>
 						{#if file.kind === 'image'}
 							<img src={file.preview} alt={file.name} />
 						{:else}

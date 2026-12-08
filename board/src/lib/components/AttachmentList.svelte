@@ -1,8 +1,9 @@
 <script lang="ts">
 	// Files attached to a sent message, read back from the board: an image shows as a thumbnail that
 	// opens in full in a window over the page, as a text or Markdown file opens there to read; a video
-	// plays in place, and its 放大 key plays it on in that window, large; a PDF opens in a tab of its own, in the browser's viewer; any other file is a
-	// download link. A file no longer on the host (the upload directory may be cleared) shows its path.
+	// plays in place, and its 放大 key plays it on in that window, large; a PDF opens in a tab of its
+	// own, in the browser's viewer; any other file is a download link. A file no longer on the host
+	// (the upload directory may be cleared) shows its path.
 	import FileIcon from '@lucide/svelte/icons/file';
 	import FileTextIcon from '@lucide/svelte/icons/file-text';
 	import Maximize2Icon from '@lucide/svelte/icons/maximize-2';

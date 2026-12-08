@@ -1,20 +1,19 @@
 <script lang="ts" module>
+	import type { Attachment } from '#lib/board/attaching.svelte.ts';
+
 	/** A file still in the message box: the browser's copy of it, its name, and the board's path once
-	 *  it has uploaded. */
-	export interface LocalFile {
-		url: string;
-		name: string;
-		path: string | null;
-	}
+	 *  it has uploaded, read as it changes. */
+	export type LocalFile = Pick<Attachment, 'preview' | 'name' | 'path'>;
 </script>
 
 <script lang="ts">
 	// One attached file over the page: an image whole in the window, which two fingers enlarge and
-	// one then moves, a video as large as the window lets it, with its own controls, Markdown laid out as the conversation lays it out, any other text as it is, in a
-	// fixed-width font, its line breaks and indents kept. A text file shows its first 200KB only, and
-	// says so. The title is the name the file was uploaded as, on one line. The page behind never
-	// scrolls while the window is open. Esc, a click around the window or 關閉 closes it, and the file
-	// that opened it has the focus again, and a video stops. A file gone from the board closes the
+	// one then moves, a video as large as the window lets it, with its own controls, Markdown laid out
+	// as the conversation lays it out, any other text as it is, in a fixed-width font, its line breaks
+	// and indents kept. A text file shows its first 200KB only, and says so. The title is the name the
+	// file was uploaded as, on one line. The page behind never scrolls while the window is open. Esc, a
+	// click around the window or 關閉 closes it, the file that opened it has the focus again, and a
+	// video stops. A file gone from the board closes the
 	// window and is reported to `ongone`. A file not sent yet shows from the browser's own copy, and
 	// has 下載 only once the board has it.
 	import { attachmentKind, attachmentUrl, nameParts, PREVIEW_BYTES, readTextPreview, uploadedName } from '#lib/board/attachments.ts';
@@ -39,7 +38,7 @@
 	const showing = $derived(path !== null || local !== null);
 	const kind = $derived(local ? attachmentKind(local.name) : path ? attachmentKind(path) : null);
 	const name = $derived(local ? local.name : path ? uploadedName(path) : '');
-	const source = $derived(local ? local.url : path ? attachmentUrl(path) : '');
+	const source = $derived(local ? local.preview : path ? attachmentUrl(path) : '');
 	/** What 下載 saves: none for a file the board does not have yet. */
 	const saved = $derived(local ? local.path : path);
 	const parts = $derived(nameParts(name));
@@ -107,13 +106,13 @@
 		unzoom();
 		failed = null;
 		if (!dialog.open) dialog.showModal();
+		const opened = attachmentKind(typeof next === 'string' ? next : next.name);
+		if (opened === 'image' || opened === 'video') return;
+		// Only a file on the board is read as text.
 		if (typeof next !== 'string') {
-			// A text file not sent yet is never opened here; nothing else is read.
-			if (attachmentKind(next.name) !== 'image' && attachmentKind(next.name) !== 'video') failed = '還沒送出的檔案只能預覽圖片和影片';
+			failed = '還沒送出的檔案只能預覽圖片和影片';
 			return;
 		}
-		const read = attachmentKind(next);
-		if (read === 'image' || read === 'video') return;
 		try {
 			const read = await readTextPreview(next);
 			if (ticket !== shown) return;

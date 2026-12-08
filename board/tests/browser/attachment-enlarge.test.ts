@@ -146,10 +146,11 @@ for (const width of [390, 1280]) {
 		await tab.eval(`document.querySelector('${DIALOG}').close()`);
 		await tab.until(`!document.querySelector('${DIALOG}')`, 'the window closed');
 
-		// Uploaded, the window has 下載 for the board's file.
+		// Uploaded while the window is open, the window gains 下載 for the board's file.
+		await tab.eval(`${thumb('photo.png')}.querySelector('button.thumb').click()`);
+		await tab.until(`!!document.querySelector('${DIALOG} .content img')`, 'the tray image again');
 		await tab.eval('window.release()');
 		await uploaded(2);
-		await tab.eval(`${thumb('photo.png')}.querySelector('button.thumb').click()`);
 		await tab.until(`!!document.querySelector('${DIALOG} a[download]')`, '下載 once uploaded');
 		expect(await tab.eval<string>(`document.querySelector('${DIALOG} a[download]').getAttribute('href')`)).toBe(`/api/uploads/file?path=${encodeURIComponent(await tab.eval<string>(`${thumb('photo.png')}.title`))}`);
 		await tab.eval(`document.querySelector('${DIALOG}').close()`);
