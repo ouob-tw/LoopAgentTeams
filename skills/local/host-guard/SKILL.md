@@ -30,7 +30,7 @@ uv run --no-project python <skill>/scripts/load-env.py --file .keys/openai --raw
 - 密碼庫裡的金鑰用 `pd run`（見 pd 技能）。
 - 要改 `.env` 的值：附加用 `echo NAME=value >> .env`，其他改動請使用者處理；Read、Edit、`sed -i` 都會擋。
 
-已知限制：只看指令文字，用來接住手誤，不是資安防線。腳本檔或程式自己讀 `.env` 再印出（`uv run app.py`、`docker compose config`）、`xargs`、`$(…)` 組出的路徑、變數裡事先 export 的值、`ag`／`ack` 的遞迴搜尋、超過 5000 個項目以外才出現的金鑰檔都不檢查。有 Grep 工具的 Claude 版本搜整個資料夾（不指定金鑰檔或 glob）時不擋（2026-12 這台主機的 Claude Code 沒有 Grep 工具，搜尋走 Bash，照上面的規則擋）。Codex 只檢查 shell 指令。
+已知限制：只看指令文字，用來接住手誤，不是資安防線。腳本檔或程式自己讀 `.env` 再印出（`uv run app.py`、`docker compose config`）、`xargs`、`$(…)` 組出的路徑、變數裡事先 export 的值、`ag`／`ack` 的遞迴搜尋都不檢查；`grep -r` 範圍超過 5000 個項目且已加排除時，排除是分大小寫的，大寫檔名（`PROD.ENV`）不在保護內。有 Grep 工具的 Claude 版本搜整個資料夾（不指定金鑰檔或 glob）時不擋（2026-12 這台主機的 Claude Code 沒有 Grep 工具，搜尋走 Bash，照上面的規則擋）。Codex 只檢查 shell 指令。
 
 ## 從根目錄搜尋整個磁碟
 
