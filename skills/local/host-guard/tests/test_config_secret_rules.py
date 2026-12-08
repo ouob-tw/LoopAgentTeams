@@ -1,0 +1,209 @@
+"""The client config rule: client and service config files that hold keys (~/.codex/config.toml,
+~/.claude.json, ~/cliproxyapi/auths/ ...) are blocked like .env, the list grows through
+host-guard's config.json, and listing names passes. Every file here is a fake under a temp
+HOME; the real home is never read."""
+import json
+import os
+import unittest
+
+from hook_runner import guard, run_hook
+from test_host_guard import HookCase
+
+FAKE = 'FAKE-VALUE-not-a-secret'
+FILES = ['.codex/config.toml', '.codex/auth.json', '.claude/.credentials.json', '.claude.json',
+         'cliproxyapi/config.yaml', 'cliproxyapi/auths/acct.json']
+READERS = ['cat {f}', 'head -n 3 {f}', 'grep -n key {f}', 'rg key {f}', "sed -n 1p {f}",
+           'jq . {f}', 'less {f}', 'cp {f} /tmp/copy', 'cat < {f}', 'source {f}', '. {f}',
+           'python3 -c "print(open(\'{f}\').read())"', 'diff {f} /tmp/other',
+           'tail {f} | sed s/=.*/=x/']
+NAME_ONLY = ['ls -la {f}', 'test -f {f}', 'stat {f}', 'grep -l key {f}', 'wc -l {f}',
+             'sha256sum {f}', 'cp {f} {f}.bak', 'chmod 600 {f}']
+
+
+class ConfigSecretCase(HookCase):
+
+    def setUp(self):
+        super().setUp()
+        self.home = self.tmp / 'home'
+        for name in FILES:
+            path = self.home / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'api_key = "{FAKE}"\n')
+        (self.home / 'cliproxyapi/compose.yaml').write_text('services: {}\n')
+        (self.home / 'proj').mkdir()
+        (self.home / 'proj/app.py').write_text('KEY = None\n')
+
+    def hook(self, payload):
+        env = dict(os.environ, HOST_GUARD_CONFIG=str(self.config), HOME=str(self.home))
+        env.pop('CODEX_HOME', None)
+        env.pop('CLAUDE_CONFIG_DIR', None)
+        return run_hook(payload, env)
+
+    def tool(self, name, **tool_input):
+        return self.hook({'tool_name': name, 'cwd': str(self.home / 'proj'),
+                          'tool_input': tool_input})
+
+    def assert_config_blocked(self, result):
+        self.assert_blocked(result, 'holds keys')
+        self.assertIn('Python script', result.stderr)
+        self.assertNotIn(FAKE, result.stderr + result.stdout)
+
+
+class ConfigReadTests(ConfigSecretCase):
+
+    def test_each_reader_is_blocked_on_each_listed_file(self):
+        for name in FILES:
+            for written in (f'~/{name}', str(self.home / name), f'"$HOME/{name}"',
+                            f'${{HOME}}/{name}'):
+                for reader in READERS:
+                    command = reader.format(f=written)
+                    with self.subTest(command):
+                        self.assert_config_blocked(self.bash(command, cwd=self.home / 'proj'))
+
+    def test_relative_paths_globs_and_cd_are_blocked(self):
+        for command in ['cat .codex/config.toml', 'cat ./.claude.json', 'cat ~/.codex/*',
+                        'cat ~/.codex/config.*', 'cat ~/cliproxyapi/auths/*',
+                        'cd ~/.codex && cat config.toml', 'cd cliproxyapi/auths && cat acct.json',
+                        'cat ~/.claude.json.backup', 'git show HEAD:.codex/config.toml',
+                        'cat "$CODEX_HOME/config.toml"', 'cat /root/.codex/auth.json',
+                        'cat /srv/backup/.claude/.credentials.json']:
+            with self.subTest(command):
+                self.assert_config_blocked(self.bash(command, cwd=self.home))
+
+    def test_code_and_heredocs_that_name_a_listed_file_are_blocked(self):
+        for command in ["python3 -c \"import pathlib; print((pathlib.Path.home() / '.codex' / "
+                        "'config.toml').read_text())\"",
+                        "uv run python - <<'EOF'\nimport json\nprint(json.load(open("
+                        "'/x/.claude.json')))\nEOF",
+                        "node -e \"console.log(require('fs').readFileSync("
+                        "require('os').homedir() + '/cliproxyapi/config.yaml', 'utf8'))\""]:
+            with self.subTest(command):
+                self.assert_config_blocked(self.bash(command, cwd=self.home))
+
+    def test_listing_names_and_unrelated_files_pass(self):
+        for name in FILES:
+            for check in NAME_ONLY:
+                command = check.format(f=f'~/{name}')
+                with self.subTest(command):
+                    self.assert_allowed(self.bash(command, cwd=self.home / 'proj'))
+        for command in ['ls ~/.codex', 'ls -la ~/cliproxyapi/auths/', 'ls ~/.claude',
+                        'find ~/.codex -name config.toml', 'cat ~/cliproxyapi/compose.yaml',
+                        'cat ~/cliproxyapi/config.example.yaml', 'cat ~/.claude/settings.json',
+                        'cat ~/.codex/hooks.json', 'cat config.toml', 'cat proj/app.py',
+                        'git commit -m "fix: stop printing ~/.codex/config.toml"',
+                        'hcom send @x -- "do not read ~/.claude.json"']:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command, cwd=self.home))
+
+    def test_the_message_names_the_file_and_the_edit_route(self):
+        result = self.bash('cat ~/.codex/config.toml', cwd=self.home)
+        self.assert_config_blocked(result)
+        self.assertIn('~/.codex/config.toml', result.stderr)
+        self.assertNotIn('load-env', result.stderr)
+
+
+class ConfigSearchTests(ConfigSecretCase):
+
+    def test_recursive_searches_that_reach_a_listed_file_are_blocked(self):
+        for command in ['grep -rn key ~', 'grep -rn key ~/cliproxyapi', 'rg key ~/cliproxyapi',
+                        'rg --hidden key ~/.codex', 'rg key ~/.codex', 'grep -rn key .codex',
+                        "grep -rn --exclude='.env*' --exclude='*.env' --exclude-dir=.keys key ~",
+                        'find ~/cliproxyapi -type f -exec cat {} +',
+                        "find ~ -name config.toml -exec cat {} \\;"]:
+            with self.subTest(command):
+                result = self.bash(command, cwd=self.home)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertNotIn(FAKE, result.stderr)
+
+    def test_searches_that_leave_listed_files_out_pass(self):
+        for command in ['grep -rn key proj', 'rg key proj', 'grep -rl key ~/cliproxyapi',
+                        "grep -rn --include='*.py' key ~",
+                        "rg -g '!auths' -g '!config.yaml' key ~/cliproxyapi",
+                        "grep -rn --exclude-dir=auths --exclude=config.yaml key ~/cliproxyapi",
+                        'find ~/cliproxyapi -name "*.md" -exec cat {} +']:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command, cwd=self.home))
+
+    def test_a_copy_under_another_folder_is_found_by_the_walk(self):
+        copy = self.home / 'proj/fakehome/.codex'
+        copy.mkdir(parents=True)
+        (copy / 'config.toml').write_text(f'api_key = "{FAKE}"\n')
+        result = self.bash('grep -rn key proj', cwd=self.home)
+        self.assert_blocked(result, 'holds keys')
+        self.assertNotIn(FAKE, result.stderr)
+
+
+class ConfigToolTests(ConfigSecretCase):
+
+    def test_claude_tools_that_show_a_listed_file_are_blocked(self):
+        for name, tool_input in [
+                ('Read', {'file_path': str(self.home / '.codex/config.toml')}),
+                ('Read', {'file_path': str(self.home / '.claude.json')}),
+                ('Read', {'file_path': str(self.home / 'cliproxyapi/auths/acct.json')}),
+                ('Edit', {'file_path': str(self.home / '.claude/.credentials.json'),
+                          'old_string': 'a', 'new_string': 'b'}),
+                ('Grep', {'pattern': 'key', 'path': str(self.home / 'cliproxyapi/config.yaml'),
+                          'output_mode': 'content'}),
+                ('Grep', {'pattern': 'key', 'path': str(self.home / 'cliproxyapi'),
+                          'output_mode': 'content'}),
+                ('Grep', {'pattern': 'key', 'path': str(self.home), 'glob': '*.toml',
+                          'output_mode': 'content'})]:
+            with self.subTest(name=name, tool_input=tool_input):
+                self.assert_config_blocked(self.tool(name, **tool_input))
+
+    def test_claude_tools_that_do_not_show_content_pass(self):
+        for name, tool_input in [
+                ('Grep', {'pattern': 'key', 'path': str(self.home / 'cliproxyapi')}),
+                ('Grep', {'pattern': 'key', 'path': str(self.home), 'glob': '*.py',
+                          'output_mode': 'content'}),
+                ('Grep', {'pattern': 'key', 'output_mode': 'content'}),
+                ('Glob', {'pattern': '**/*.toml', 'path': str(self.home)}),
+                ('Read', {'file_path': str(self.home / 'cliproxyapi/compose.yaml')})]:
+            with self.subTest(name=name, tool_input=tool_input):
+                self.assert_allowed(self.tool(name, **tool_input))
+
+
+class ConfigListTests(ConfigSecretCase):
+
+    def test_a_path_added_in_config_is_blocked(self):
+        extra = self.home / 'svc/tokens.ini'
+        extra.parent.mkdir()
+        extra.write_text(f'token={FAKE}\n')
+        (self.home / 'vault').mkdir()
+        (self.home / 'vault/a.txt').write_text(f'{FAKE}\n')
+        self.assert_allowed(self.bash('cat ~/svc/tokens.ini', cwd=self.home))
+        self.assert_allowed(self.bash('cat ~/vault/a.txt', cwd=self.home))
+        self.config.write_text(json.dumps({'secret_paths': ['~/svc/tokens.ini', '~/vault/',
+                                                            '/opt/x/key.pem', 3]}))
+        for command in ['cat ~/svc/tokens.ini', 'cat svc/tokens.ini', 'cat ~/vault/a.txt',
+                        'grep -rn token ~/svc', 'cat /opt/x/key.pem']:
+            with self.subTest(command):
+                self.assert_config_blocked(self.bash(command, cwd=self.home))
+        self.assert_config_blocked(self.tool('Read', file_path=str(extra)))
+        self.assert_allowed(self.bash('ls ~/vault', cwd=self.home))
+        self.assert_config_blocked(self.bash('cat ~/.codex/config.toml', cwd=self.home))
+
+    def test_a_bad_config_keeps_the_built_in_list(self):
+        self.config.write_text(json.dumps({'secret_paths': 'not a list'}))
+        self.assert_config_blocked(self.bash('cat ~/.claude.json', cwd=self.home))
+        self.config.write_text('{broken')
+        self.assert_config_blocked(self.bash('cat ~/.claude.json', cwd=self.home))
+
+    def test_codex_home_and_claude_config_dir_count(self):
+        other = self.tmp / 'codex-elsewhere'
+        other.mkdir()
+        (other / 'config.toml').write_text(f'api_key = "{FAKE}"\n')
+        env = dict(os.environ, HOST_GUARD_CONFIG=str(self.config), HOME=str(self.home),
+                   CODEX_HOME=str(other))
+        result = run_hook({'tool_name': 'Bash', 'cwd': str(self.home),
+                           'tool_input': {'command': f'cat {other}/config.toml'}}, env)
+        self.assert_config_blocked(result)
+
+    def test_defaults_are_the_ticket_list(self):
+        for path in ('~/.codex/config.toml', '~/.codex/auth.json', '~/.claude/.credentials.json',
+                     '~/.claude.json', '~/cliproxyapi/config.yaml', '~/cliproxyapi/auths/'):
+            self.assertIn(path, guard.DEFAULT_SECRET_PATHS)
+
+
+if __name__ == '__main__':
+    unittest.main()

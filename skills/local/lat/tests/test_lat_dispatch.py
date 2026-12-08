@@ -277,7 +277,8 @@ class BriefTests(DispatchCase):
                 'Never run `hcom send` without `@`', 'Nobody watches your terminal',
                 'Stuck rule', 'Do not use background programs to message yourself',
                 'Secrets: use a secret only through `pd run`; the host-guard loader',
-                'Never read a secret file\'s content'):
+                'Never read a secret file\'s content',
+                'client config files that hold keys such as `~/.codex/config.toml`'):
             self.assertIn(expected, text)
         self.assertNotIn('{', text.replace('<decision ID or agent name>', ''))
 

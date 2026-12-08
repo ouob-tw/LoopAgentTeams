@@ -1,6 +1,6 @@
 ---
 name: host-guard
-description: Use when a command was blocked by host-guard, or before reading a .env or key file or loading secrets, running a CPU load or stress test (busy loops, stress-ng, sysbench), running tests without a memory limit, searching across the whole filesystem, deleting a path built from a variable, or killing a process by name on a host shared with other agents, or before starting, stopping or creating a host VM container, starting an Android emulator, running adb directly, sshing to another vm host, or touching ~/vm or ~/vm-busi. Covers loading secrets without printing them, pinning load to a few cores, capping test memory, searching narrowly, heredocs that stay literal, safe deletes, killing by PID, host VMs and Android emulators through the vm command, what ssh to another vm host may do, when direct adb against a phone is allowed, installing LoopAgentTeams skills when `bunx skills add` was blocked, and installing the hook.
+description: Use when a command was blocked by host-guard, or before reading a .env, key file or client config holding keys (~/.codex/config.toml, ~/.claude.json) or loading secrets, running a CPU load or stress test (busy loops, stress-ng, sysbench), running tests without a memory limit, searching across the whole filesystem, deleting a path built from a variable, or killing a process by name on a host shared with other agents, or before starting, stopping or creating a host VM container, starting an Android emulator, running adb directly, sshing to another vm host, or touching ~/vm or ~/vm-busi. Covers loading secrets without printing them, pinning load to a few cores, capping test memory, searching narrowly, heredocs that stay literal, safe deletes, killing by PID, host VMs and Android emulators through the vm command, what ssh to another vm host may do, when direct adb against a phone is allowed, installing LoopAgentTeams skills when `bunx skills add` was blocked, and installing the hook.
 ---
 
 # 共用主機保護（host-guard）
@@ -30,7 +30,16 @@ uv run --no-project python <skill>/scripts/load-env.py --file .keys/openai --raw
 - 密碼庫裡的金鑰用 `pd run`（見 pd 技能）。
 - 要改 `.env` 的值：附加用 `echo NAME=value >> .env`，其他改動請使用者處理；Read、Edit、`sed -i` 都會擋。
 
-已知限制：只看指令文字，用來接住手誤，不是資安防線。腳本檔或程式自己讀 `.env` 再印出（`uv run app.py`、`docker compose config`）、`xargs`、`$(…)` 組出的路徑、變數裡事先 export 的值、`ag`／`ack` 的遞迴搜尋都不檢查；`grep -r` 範圍超過 5000 個項目且已加排除時，排除是分大小寫的，大寫檔名（`PROD.ENV`）不在保護內。有 Grep 工具的 Claude 版本搜整個資料夾（不指定金鑰檔或 glob）時不擋（2026-12 這台主機的 Claude Code 沒有 Grep 工具，搜尋走 Bash，照上面的規則擋）。Codex 只檢查 shell 指令。
+### 含金鑰的 client 與服務設定檔
+
+2026-12-09 一位 Agent 讀 `~/.codex/config.toml`，把本機 CLIProxyAPI 的金鑰印進輸出，所以這些設定檔比照金鑰檔擋下，擋與放行的指令同上（多擋 `source`：它會把檔案當指令執行並印出錯誤行）：
+
+- 內建名單：`~/.codex/config.toml`、`~/.codex/auth.json`、`~/.claude/.credentials.json`、`~/.claude.json`、`~/.claude/backups/`、`~/cliproxyapi/config.yaml`、`~/cliproxyapi/auths/`、`~/cliproxyapi/secrets.txt`；設了 `CODEX_HOME`、`CLAUDE_CONFIG_DIR` 時，那裡的同名檔也算。結尾 `/` 是資料夾，底下全部都算。
+- 家目錄底下的項目在任何資料夾下的同一段路徑也算（暫存 HOME 裡的副本、`/root/.codex/config.toml`）；檔名後面多一段的備份（`config.toml.bak`、`.claude.json.backup`）也算，範本（`config.toml.example`）不算。
+- 名單可在設定檔的 `secret_paths` 加路徑，不用改程式（見[設定](#設定)）。
+- 要查或改設定：把 Python 腳本存成檔案，在腳本裡寫設定檔路徑，只改需要的鍵，只印鍵名或「有／沒有」，不印值，再用 `uv run --no-project python 腳本` 執行。路徑寫在腳本的命令列參數、`python -c` 或餵給 Python 的 heredoc 都會擋。`cp F F.bak` 備份與 `ls`、`test -f`、`stat`、`grep -l` 放行。
+
+已知限制：只看指令文字，用來接住手誤，不是資安防線。腳本檔或程式自己讀 `.env` 再印出（`uv run app.py`、`docker compose config`）、`xargs`、`$(…)` 組出的路徑、變數裡事先 export 的值、`ag`／`ack` 的遞迴搜尋、容器裡的路徑（`docker exec … cat /app/config.yaml`，要擋就把容器內路徑加進 `secret_paths`）都不檢查；遞迴搜尋只檢查名單上實際位置的設定檔，其他位置的副本要在 5000 個項目內走到才擋；`grep -r` 範圍超過 5000 個項目且已加排除時，排除是分大小寫的，大寫檔名（`PROD.ENV`）不在保護內。有 Grep 工具的 Claude 版本搜整個資料夾（不指定金鑰檔或 glob）時不擋（2026-12 這台主機的 Claude Code 沒有 Grep 工具，搜尋走 Bash，照上面的規則擋）。Codex 只檢查 shell 指令。
 
 ## 從根目錄搜尋整個磁碟
 
@@ -169,12 +178,14 @@ uv run --no-project python <repo>/scripts/install-skills.py [--skill NAME ...]
 `$XDG_CONFIG_HOME/host-guard/config.json`（預設 `~/.config/host-guard/config.json`，環境變數 `HOST_GUARD_CONFIG` 可改位置）：
 
 ```json
-{"extra_scan_roots": ["/mnt/raid"], "max_load_cores": 4, "test_memory_limit": "40G"}
+{"extra_scan_roots": ["/mnt/raid"], "max_load_cores": 4, "test_memory_limit": "40G",
+ "secret_paths": ["~/svc/tokens.ini", "~/vault/"]}
 ```
 
 - `extra_scan_roots`：再加上要保護的路徑，例如大型或慢速磁碟的掛載點。
 - `max_load_cores`：壓力測試最多可用的核心數。
 - `test_memory_limit`：被擋時建議的測試記憶體上限，預設 `40G`。
+- `secret_paths`：在內建名單之外再擋的設定檔，以 `~/` 或 `/` 開頭，結尾 `/` 表示整個資料夾；改完下一個指令就生效。
 
 檔案不存在或讀不懂時用預設值。
 
