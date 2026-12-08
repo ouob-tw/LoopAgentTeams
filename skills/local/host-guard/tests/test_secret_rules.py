@@ -372,6 +372,7 @@ class SecretIndirectTests(HookCase):
                         "sed -n '/$(make)/p' notes.md",
                         "eval 'wc -l \"$(printf .env)\"'",
                         "test -f .env && printf 'Directory: %s\\n' `pwd` && cat notes.md",
+                        'test -f .env && head -n 20 notes.md > `mktemp`',
                         'test -f .env && cat notes.md && echo "use \\`make\\`"']:
             with self.subTest(command):
                 self.assert_allowed(self.bash(command))

@@ -742,7 +742,7 @@ def shell_tokens(text):
         elif char in OPERATORS:
             end_word()
             if char == '`' and tokens and isinstance(tokens[-1], Word) and \
-                    tokens.count(('`',)) % 2 == 0:
+                    tokens.count(('`',)) % 2 == 0 and not REDIRECTION.fullmatch(tokens[-1]):
                 tokens[-1].fed = True  # `cat `printf x``: cat gets the output as words
             tokens.append((char,))
             if char == '\n':
