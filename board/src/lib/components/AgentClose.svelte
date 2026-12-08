@@ -8,6 +8,7 @@
 	import type { Snippet } from 'svelte';
 	import Info from '@lucide/svelte/icons/info';
 	import { AGENT_ACTION_LABEL, AGENT_HCOM_UNKNOWN_REASON, AGENT_NO_HOOKS_TEXT, AGENT_PAUSE_POINTS, agentCloseConfirmText } from '#lib/board/agent-actions.ts';
+	import { agentClosing } from '#lib/board/agent-close.svelte.ts';
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
 	import { AGENT_SWITCH_UNFINISHED_TEXT } from '#lib/board/models.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
@@ -23,10 +24,10 @@
 	let confirming = $state<Record<string, boolean>>({});
 	/** Agents with an action under way: no other is offered until it answers. */
 	let busy = $state<Record<string, boolean>>({});
-	// Whether hcom reaches it decides which command closes it; until that is known it is not done
-	// (the server refuses it too).
 	const locked = $derived(testDevice.locks(agent.id));
-	const closable = $derived(agent.hcom !== 'unknown' && !locked);
+	// The same conditions as the agent list's menu; why not is said by the notes below.
+	const closable = $derived(agentClosing.blocked(agent) === null);
+	const closing = $derived(agentClosing.closing(agent.id));
 
 	const linkable = $derived(!agent.noHooks && (agent.hcom === 'linked' || agent.hcom === 'paused'));
 	// What a pause does shows after a tap on the icon, until a tap on it again or anywhere else; only
@@ -53,13 +54,8 @@
 	});
 
 	async function close() {
-		// Once closed it leaves the list and this page with it; the notice is what shows the result.
-		const { id, name } = agent;
-		delete confirming[id];
-		busy[id] = true;
-		const result = await agentControl.close(id);
-		busy[id] = false;
-		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `已關閉 ${name}。${result.reason ?? ''}` : (result.reason ?? '關閉失敗'));
+		delete confirming[agent.id];
+		await agentClosing.close(agent);
 	}
 
 	/** Restart it so it links. It leaves the list meanwhile, so the notice is what shows the result. */
@@ -107,13 +103,13 @@
 		{:else}
 			<div class="actions">
 				{@render before?.()}
-				<button type="button" data-action="close" disabled={!closable || busy[agent.id]} onclick={() => (confirming[agent.id] = true)}>{label}</button>
+				<button type="button" data-action="close" disabled={!closable || busy[agent.id] || closing} onclick={() => (confirming[agent.id] = true)}>{label}</button>
 				{#if agent.noHooks}
-					<button type="button" data-action="relink" disabled={!closable || busy[agent.id]} onclick={relink}>{busy[agent.id] ? '處理中…' : AGENT_ACTION_LABEL.relink}</button>
+					<button type="button" data-action="relink" disabled={!closable || busy[agent.id] || closing} onclick={relink}>{busy[agent.id] ? '處理中…' : AGENT_ACTION_LABEL.relink}</button>
 				{/if}
 				{#if linkable}
 					{@const action = agent.hcom === 'linked' ? 'pause' : 'unpause'}
-					<button type="button" data-action={action} disabled={busy[agent.id] || locked} onclick={() => link(action)}
+					<button type="button" data-action={action} disabled={busy[agent.id] || closing || locked} onclick={() => link(action)}
 						>{busy[agent.id] ? '處理中…' : action === 'pause' ? '暫停通訊' : '恢復通訊'}</button
 					>
 					<button
