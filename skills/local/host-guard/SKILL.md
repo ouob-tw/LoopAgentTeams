@@ -1,11 +1,36 @@
 ---
 name: host-guard
-description: Use when a command was blocked by host-guard, or before running a CPU load or stress test (busy loops, stress-ng, sysbench), running tests without a memory limit, searching for files across the whole filesystem, deleting a path built from a variable, or killing a process by name on a host shared with other agents, or before starting, stopping or creating a host VM container, starting an Android emulator, running adb directly, sshing to another vm host (docker, emulator, adb or a port forward there), or touching ~/vm or ~/vm-busi. Covers how to pin load to a few cores, how to cap test memory, how to search narrowly, how to write heredocs that stay literal, how to delete safely, how to kill by PID, how to use host VMs and Android emulators through the vm command, what ssh to another vm host may do, when direct adb against a phone is allowed, how to install LoopAgentTeams skills when `bunx skills add` was blocked, and how to install the hook.
+description: Use when a command was blocked by host-guard, or before reading a .env or key file or loading secrets, running a CPU load or stress test (busy loops, stress-ng, sysbench), running tests without a memory limit, searching across the whole filesystem, deleting a path built from a variable, or killing a process by name on a host shared with other agents, or before starting, stopping or creating a host VM container, starting an Android emulator, running adb directly, sshing to another vm host, or touching ~/vm or ~/vm-busi. Covers loading secrets without printing them, pinning load to a few cores, capping test memory, searching narrowly, heredocs that stay literal, safe deletes, killing by PID, host VMs and Android emulators through the vm command, what ssh to another vm host may do, when direct adb against a phone is allowed, installing LoopAgentTeams skills when `bunx skills add` was blocked, and installing the hook.
 ---
 
 # 共用主機保護（host-guard）
 
-多個 Agent 共用同一台主機時，一個人的指令就能拖慢所有人。`scripts/host-guard.py hook` 是 Claude 與 Codex 的 PreToolUse hook，擋下十類指令。以下 `<skill>` 指本技能安裝後的目錄。只用標準函式庫。
+多個 Agent 共用同一台主機時，一個人的指令就能拖慢所有人。`scripts/host-guard.py hook` 是 Claude 與 Codex 的 PreToolUse hook，擋下十一類指令。以下 `<skill>` 指本技能安裝後的目錄。只用標準函式庫。
+
+## 讀取金鑰檔的內容
+
+會把金鑰檔內容印進工具輸出的動作一律擋下：輸出會送到模型供應商。2026-12-08 一位 Agent 用 `rg -n … .env | sed 's/=.*/=[redacted]/'` 想遮值，遮錯讓 4 組金鑰外洩。
+
+- 金鑰檔：`.env`、`.env.*`、`*.env`、`.keys/` 底下的檔案（含 `.keys` 資料夾本身）與 `/proc/*/environ`。檔名任一段是 `example`、`sample`、`template`、`tmpl`、`dist` 的範本（`.env.example`、`example.env`）不算。路徑寫成 `"$DIR/.env"`、`F=.env; cat $F`、`.env*`、`.{env,x}` 也認得。
+- 擋下：`cat`、`head`、`tail`、`less`、`grep`／`rg`（含 `-o`、`-n`）、`sed`、`awk`、`cut`、`sort`、`diff`、`xxd`、`od`、`strings`、`base64`、`jq`、編輯器、`< .env` 餵給其他指令、`cp` 到非金鑰檔、`git show HEAD:.env` 等，以及 `python -c`、`node -e`、`bun -e` 與餵給直譯器的 heredoc 裡寫到金鑰檔或 dotenv 載入的程式。判斷方式是放行清單：沒列在下面的指令，參數有金鑰檔就擋。
+- 也擋：遞迴搜尋內容會讀到金鑰檔時（`grep -r` 搜尋範圍內有 `.env` 或 `.keys/`，`rg --hidden`／`-uu` 同理）；載入金鑰後印出變數（`env`、`printenv`、`set -x`、`export -p`、`echo $X`）；Claude 的 Read、Edit 與 `output_mode: content` 的 Grep 指到金鑰檔。
+- 放行：只看檔名或資訊的 `grep -l`／`-L`／`-c`／`-q`、`test -f`、`ls`、`stat`、`wc`、`sha256sum`；刪除、改權限、`cp .env .env.bak`、`cp .env.example .env`；寫入（`echo X=1 >> .env`、Claude 的 Write）；`source .env`／`. .env`（不印值的腳本照常用）；`--env-file .env`（docker、uv、node、bun）。遞迴搜尋加 `--exclude='.env*' --exclude-dir=.keys`（rg 用 `-g '!.env*' -g '!.keys'`）或 `-l` 就放行；`rg` 預設略過隱藏檔，不加 `--hidden` 不擋。
+
+要用金鑰時改用 `scripts/load-env.py`，它不印任何值，只印「loaded N variables」與缺少的變數名稱（到 stderr）：
+
+```bash
+uv run --no-project python <skill>/scripts/load-env.py --file .env API_KEY DB_URL -- <指令>   # 只有 <指令> 拿到變數
+uv run --no-project python <skill>/scripts/load-env.py --file .env --names                    # 只列變數名稱
+uv run --no-project python <skill>/scripts/load-env.py --file .keys/openai --raw OPENAI_KEY -- <指令>  # 整個檔案當一個變數
+. <skill>/scripts/load-env.sh --file .env API_KEY        # bash 腳本裡匯出到目前 shell
+```
+
+- 缺少任何一個名稱時什麼都不載入、不執行，結束碼 1；`--all` 載入全部；`--file` 預設是目前資料夾的 `.env`。
+- 和 `source .env` 不同：`source` 會執行檔案內容、把全部變數放進 shell，之後任何 `env`、`set -x` 都會印出來；載入工具只解析 `NAME=value`（不展開 `${VAR}`），只放進指名的變數，而且只給 `--` 後面那個程式。
+- 密碼庫裡的金鑰用 `pd run`（見 pd 技能）。
+- 要改 `.env` 的值：附加用 `echo NAME=value >> .env`，其他改動請使用者處理；Read、Edit、`sed -i` 都會擋。
+
+已知限制：只看指令文字，用來接住手誤，不是資安防線。腳本檔或程式自己讀 `.env` 再印出（`uv run app.py`、`docker compose config`）、`xargs`、`$(…)` 組出的路徑、變數裡事先 export 的值、`ag`／`ack` 的遞迴搜尋、超過 5000 個項目以外才出現的金鑰檔都不檢查。Claude 的 Grep 搜整個資料夾（不指定金鑰檔或 glob）時不擋。Codex 只檢查 shell 指令。
 
 ## 從根目錄搜尋整個磁碟
 
@@ -165,7 +190,7 @@ uv run --no-project python <skill>/scripts/host-guard.py install --client codex
 ```
 
 - 寫入位置：Claude 預設 `$CLAUDE_CONFIG_DIR/settings.json`（沒設時 `~/.claude/settings.json`），可用 `--claude-settings <檔案>` 指定；Codex 預設 `$CODEX_HOME/hooks.json`（沒設時 `~/.codex/hooks.json`），可用 `--codex-home <目錄>` 指定。
-- 在 `PreToolUse` 新增獨立 group：Claude 的 matcher 是 `Bash|Grep|Glob|Write|Edit|NotebookEdit`（已安裝舊版時重跑 install 會更新），Codex 是 `Bash` 並帶 `"name": "host-guard"`。寫入前備份為同目錄的 `<檔名>.host-guard-backup-*`。
+- 在 `PreToolUse` 新增獨立 group：Claude 的 matcher 是 `Bash|Grep|Glob|Read|Write|Edit|NotebookEdit`（已安裝舊版時重跑 install 會更新），Codex 是 `Bash` 並帶 `"name": "host-guard"`。寫入前備份為同目錄的 `<檔名>.host-guard-backup-*`。
 - `uninstall --client claude|codex` 只移除這筆 hook。
-- Claude Code 重啟後在 `/hooks` 確認；Codex 重啟後須在 `/hooks` 信任這個 command。第一次安裝時，已在執行的 Agent 重啟後才生效。之後更新技能時，hook 每次都執行安裝後的最新程式，新的 shell 規則對已在執行的 Agent 立即生效；matcher 寫在 client 設定裡，改了 matcher（例如新加的 Write、Edit、NotebookEdit）要 Agent 重啟後才確定生效。
+- Claude Code 重啟後在 `/hooks` 確認；Codex 重啟後須在 `/hooks` 信任這個 command。第一次安裝時，已在執行的 Agent 重啟後才生效。之後更新技能時，hook 每次都執行安裝後的最新程式，新的 shell 規則對已在執行的 Agent 立即生效；matcher 寫在 client 設定裡，改了 matcher（例如新加的 Read）要重跑 install，Agent 重啟後才確定生效。
 - 使用者在終端機自己打的指令不經 hook。

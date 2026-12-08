@@ -275,7 +275,9 @@ class BriefTests(DispatchCase):
                 f'/skills/lat/scripts/lat-watch.py wait --workspace {ws} --agent {agent} --for',
                 f'/skills/lat/scripts/lat-watch.py alarm --workspace {ws} --agent {agent} --after 30',
                 'Never run `hcom send` without `@`', 'Nobody watches your terminal',
-                'Stuck rule', 'Do not use background programs to message yourself'):
+                'Stuck rule', 'Do not use background programs to message yourself',
+                '/skills/host-guard/scripts/load-env.py --file <file> NAME... -- <command>`',
+                'or `pd run`. Never read a secret file\'s content'):
             self.assertIn(expected, text)
         self.assertNotIn('{', text.replace('<decision ID or agent name>', ''))
 

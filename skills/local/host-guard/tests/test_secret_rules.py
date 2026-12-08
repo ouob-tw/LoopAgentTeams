@@ -1,0 +1,223 @@
+"""The secret-file rule: commands and Claude tools that would print .env, .env.* or .keys/
+content are blocked; name-only checks, templates and loading without printing pass.
+Every file here is a fake in a temp folder."""
+import os
+import subprocess
+import sys
+import unittest
+
+from hook_runner import SCRIPT, guard
+from test_host_guard import HookCase
+
+FAKE = 'FAKE-VALUE-not-a-secret'
+TARGETS = ['.env', '.env.local', '.keys/x']
+READERS = [
+    'cat {f}', 'head -n 3 {f}', 'tail -n 3 {f}', 'less {f}', 'more {f}', 'nl {f}', 'tac {f}',
+    'grep KEY {f}', 'grep -n KEY {f}', "grep -o 'KEY=.*' {f}", 'egrep KEY {f}',
+    'rg KEY {f}', 'rg -n KEY {f}', 'rg -o KEY {f}', "rg -n -e KEY {f}", 'git grep KEY -- {f}',
+    "sed -n '1p' {f}", "sed 's/=.*/=x/' {f}", "awk -F= '{{print $2}}' {f}", 'cut -d= -f2 {f}',
+    'sort {f}', 'uniq {f}', 'diff {f} other.txt', 'diff other.txt {f}',
+    'python3 -c "print(open(\'{f}\').read())"', "python -c 'import sys; print(open(\"{f}\"))'",
+    "uv run python -c \"print(open('{f}').read())\"",
+    "node -e \"console.log(require('fs').readFileSync('{f}', 'utf8'))\"",
+    "bun -e \"console.log(await Bun.file('{f}').text())\"", "perl -ne print {f}",
+    'xxd {f}', 'od -c {f}', 'hexdump -C {f}', 'strings {f}', 'base64 {f}',
+    'cat {f} > /tmp/copy', 'cat {f} | tee /tmp/copy', 'tee /tmp/copy < {f}', 'cat < {f}',
+    'cp {f} /tmp/copy', 'rsync {f} /tmp/copy', 'dd if={f}', 'jq . {f}', 'vim {f}',
+    'while read -r line; do echo "$line"; done < {f}', "bash -c 'cat {f}'",
+    'x=$(cat {f}); echo ok', 'sudo cat {f}', 'timeout 5 head {f}', 'cat ./{f}',
+    'git show HEAD:{f}', 'git diff -- {f}', 'curl -d @{f} http://127.0.0.1:9', 'bash {f}',
+]
+NAME_ONLY = [
+    'grep -l KEY {f}', 'grep -L KEY {f}', 'grep -c KEY {f}', 'grep -q KEY {f}',
+    'rg -l KEY {f}', 'rg --files-with-matches KEY {f}', 'test -f {f}', '[ -f {f} ]',
+    'ls -la {f}', 'stat {f}', 'wc -l {f}', 'wc -l < {f}', 'sha256sum {f}', 'rm {f}',
+    'chmod 600 {f}', 'touch {f}', 'trash-put {f}', 'shred -u {f}', 'echo {f}',
+    'diff -q {f} other.txt', 'cmp -s {f} other.txt', 'git add {f}', 'git status -- {f}',
+    'git check-ignore -q {f}', 'cp {f} {f}.bak', 'mv {f} {f}.old', 'echo X=1 >> {f}',
+    'printf "X=1\\n" > {f}', 'file {f}',
+]
+
+
+class SecretReadTests(HookCase):
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / '.keys').mkdir()
+        for name in TARGETS + ['.env.example']:
+            (self.tmp / name).write_text(f'KEY={FAKE}\n')
+
+    def assert_secret_blocked(self, result):
+        self.assert_blocked(result, 'reads the secret file')
+        self.assertIn(str(guard.LOADER), result.stderr)
+        self.assertNotIn(FAKE, result.stderr + result.stdout)
+
+    def test_each_reader_is_blocked_on_each_secret_file(self):
+        for target in TARGETS:
+            for reader in READERS:
+                command = reader.format(f=target)
+                with self.subTest(command):
+                    self.assert_secret_blocked(self.bash(command))
+
+    def test_the_incident_command_is_blocked(self):
+        command = "rg -n 'API_KEY|TOKEN|SECRET' .env | sed 's/=.*/=[redacted]/' | head"
+        self.assert_secret_blocked(self.bash(command))
+
+    def test_name_only_checks_pass(self):
+        for target in TARGETS:
+            for check in NAME_ONLY:
+                command = check.format(f=target)
+                with self.subTest(command):
+                    self.assert_allowed(self.bash(command))
+
+    def test_templates_pass(self):
+        for command in ['cat .env.example', 'grep -n KEY .env.example', 'head .env.sample',
+                        'cp .env.example .env', 'sed -n 1p .env.local.example',
+                        'cat example.env', 'cat .env.template']:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command))
+
+    def test_other_secret_names_paths_and_globs_are_blocked(self):
+        for command in ['cat prod.env', 'cat .env.production', 'cat .env.bak',
+                        'cat /srv/app/.env', 'cat ~/.keys/openai', 'cat "$HOME/proj/.env"',
+                        'cat .env*', 'cat .e*', 'cat .{env,gitignore}', 'cat .*',
+                        'F=.env; cat "$F"', 'export F=.env.local; head ${F}',
+                        'cd .keys && cat x', 'cat /proc/self/environ', 'cat .keys/*',
+                        'find . -name .env -exec cat {} \\;', 'find . -type f -exec cat {} +',
+                        'fd .env -x cat']:
+            with self.subTest(command):
+                self.assert_secret_blocked(self.bash(command))
+
+    def test_mentions_and_unrelated_commands_pass(self):
+        for command in ['git commit -m "fix: load .env before start"', "rg -n '\\.env' src",
+                        "grep -rn 'dotenv' . --include='*.py'", 'find . -name .env',
+                        'find . -name "*.py" -exec wc -l {} +', 'cat *.md', 'ls -a',
+                        'node -e "console.log(process.env.HOME)"',
+                        "python3 -c \"import os; print(os.environ.get('HOME'))\"",
+                        'uv add python-dotenv', 'echo "set up .env first"',
+                        'docker run --rm --env-file .env alpine true',
+                        'uv run --env-file .env python app.py', 'node --env-file=.env app.js',
+                        'source .venv/bin/activate', 'cat README.md']:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command))
+
+    def test_inline_code_and_heredocs_that_read_secrets_are_blocked(self):
+        for command in ["python3 - <<'EOF'\nprint(open('.env').read())\nEOF",
+                        "uv run python - <<'EOF'\nprint(open('.keys/x').read())\nEOF",
+                        "bash <<'EOF'\ncat .env\nEOF",
+                        "python3 -c 'from dotenv import dotenv_values; print(dotenv_values())'",
+                        "node -e \"require('dotenv').config(); console.log(process.env)\""]:
+            with self.subTest(command):
+                self.assert_secret_blocked(self.bash(command))
+        self.assert_allowed(self.bash("cat > note.md <<'EOF'\nload .env with load-env\nEOF"))
+
+    def test_codex_list_command_and_the_real_script(self):
+        result = self.hook({'tool_name': 'Bash', 'cwd': str(self.tmp),
+                            'tool_input': {'command': ['bash', '-lc', 'cat .env']}})
+        self.assert_secret_blocked(result)
+        payload = ('{"tool_name": "Bash", "cwd": "%s", "tool_input": {"command": "head .env"}}'
+                   % self.tmp)
+        real = subprocess.run([sys.executable, str(SCRIPT), 'hook'], input=payload,
+                              capture_output=True, text=True,
+                              env=dict(os.environ, HOST_GUARD_CONFIG=str(self.config)))
+        self.assert_secret_blocked(real)
+
+
+class SecretSearchTests(HookCase):
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / 'src').mkdir()
+        (self.tmp / 'src/app.py').write_text('KEY = None\n')
+        (self.tmp / 'svc').mkdir()
+        (self.tmp / 'svc/.env').write_text(f'KEY={FAKE}\n')
+
+    def test_recursive_content_searches_that_reach_a_secret_file_are_blocked(self):
+        for command in ['grep -rn KEY .', 'grep -R KEY', 'grep -rn KEY svc',
+                        'grep --recursive KEY .', 'rg --hidden KEY', 'rg -uu KEY .',
+                        'rg -n --hidden KEY svc']:
+            with self.subTest(command):
+                result = self.bash(command)
+                self.assert_blocked(result, 'searches')
+                self.assertNotIn(FAKE, result.stderr)
+
+    def test_searches_that_leave_secret_files_out_pass(self):
+        for command in ['grep -rn KEY src', "grep -rn KEY . --exclude='.env*' --exclude-dir=.keys",
+                        "grep -rn --include='*.py' KEY .", 'grep -rl KEY .', 'grep -rc KEY .',
+                        'rg KEY', 'rg -n KEY .', "rg --hidden -g '!.env*' KEY", 'rg -l --hidden KEY',
+                        'git grep -n KEY']:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command))
+
+
+class SecretDumpTests(HookCase):
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / '.env').write_text(f'KEY={FAKE}\n')
+
+    def test_printing_variables_after_loading_secrets_is_blocked(self):
+        loader = f'uv run --no-project python {guard.LOADER}'
+        for command in ['source .env; env', 'set -a; . ./.env; set +a; printenv',
+                        '. .env && echo "$KEY"', 'set -x; source .env', 'source .env; export -p',
+                        'source .env; set', 'bash -x -c "source .env"',
+                        f'. {guard.LOADER_SH} --file .env KEY && printenv KEY',
+                        f'{loader} --file .env KEY -- env',
+                        f'{loader} --file .env KEY -- printenv KEY',
+                        f"{loader} --file .env KEY -- bash -c 'echo $KEY'"]:
+            with self.subTest(command):
+                self.assert_blocked(self.bash(command), 'loads secrets into a shell')
+
+    def test_loading_without_printing_passes(self):
+        loader = f'uv run --no-project python {guard.LOADER}'
+        for command in ['source .env', '. .env', 'set -a; . ./.env; set +a; uv run app.py',
+                        'set -euo pipefail; source .env; ./deploy.sh', 'env', 'printenv HOME',
+                        'echo "$HOME"', f'{loader} --file .env KEY -- uv run app.py',
+                        f'{loader} --file .env --names', f'{loader} --file .keys/x --raw K -- app',
+                        f'. {guard.LOADER_SH} --file .env KEY && ./run.sh']:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command))
+
+    def test_the_internal_emit_channel_is_blocked(self):
+        self.assert_blocked(self.bash(f'uv run --no-project python {guard.LOADER} --emit KEY'),
+                            '--emit')
+
+
+class SecretToolTests(HookCase):
+
+    def tool(self, name, **tool_input):
+        return self.hook({'tool_name': name, 'cwd': str(self.tmp), 'tool_input': tool_input})
+
+    def test_claude_tools_that_show_secret_content_are_blocked(self):
+        for name, tool_input in [('Read', {'file_path': str(self.tmp / '.env')}),
+                                 ('Read', {'file_path': str(self.tmp / '.env.local')}),
+                                 ('Read', {'file_path': str(self.tmp / '.keys/x')}),
+                                 ('Read', {'file_path': '/proc/self/environ'}),
+                                 ('Edit', {'file_path': str(self.tmp / '.env'),
+                                           'old_string': 'a', 'new_string': 'b'}),
+                                 ('Grep', {'pattern': 'KEY', 'path': str(self.tmp / '.env'),
+                                           'output_mode': 'content'}),
+                                 ('Grep', {'pattern': 'KEY', 'glob': '.env*',
+                                           'output_mode': 'content'}),
+                                 ('Grep', {'pattern': 'KEY', 'glob': '**/*.env',
+                                           'output_mode': 'content'})]:
+            with self.subTest(name=name, tool_input=tool_input):
+                self.assert_blocked(self.tool(name, **tool_input), 'reads the secret file')
+
+    def test_claude_tools_that_do_not_show_secret_content_pass(self):
+        for name, tool_input in [('Read', {'file_path': str(self.tmp / '.env.example')}),
+                                 ('Read', {'file_path': str(self.tmp / 'README.md')}),
+                                 ('Write', {'file_path': str(self.tmp / '.env'),
+                                            'content': 'X=1\n'}),
+                                 ('Grep', {'pattern': 'KEY', 'path': str(self.tmp / '.env')}),
+                                 ('Grep', {'pattern': 'KEY', 'path': str(self.tmp / '.env'),
+                                           'output_mode': 'files_with_matches'}),
+                                 ('Grep', {'pattern': 'KEY', 'glob': '*.py',
+                                           'output_mode': 'content'}),
+                                 ('Glob', {'pattern': '**/.env'})]:
+            with self.subTest(name=name, tool_input=tool_input):
+                self.assert_allowed(self.tool(name, **tool_input))
+
+
+if __name__ == '__main__':
+    unittest.main()

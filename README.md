@@ -181,7 +181,7 @@ uv run --no-project python "$lat_dir/scripts/lat-session.py" install --client cl
 uv run --no-project python "$lat_dir/scripts/lat-session.py" install --client claude
 ```
 
-**4. 共用主機保護 hook**（多個 Agent 共用一台主機時建議安裝）：擋下從根目錄搜尋整個磁碟的指令、沒有限制 CPU 核心的壓力測試，以及 Agent 直接從本 repo 的本地 clone 執行 `bunx skills add`（改用下方[本地開發](#本地開發)的安裝腳本）。需要 `uv`。
+**4. 共用主機保護 hook**（多個 Agent 共用一台主機時建議安裝）：擋下讀出 `.env`、`.keys/` 等金鑰檔內容的指令（改用不印值的 `load-env.py`）、從根目錄搜尋整個磁碟的指令、沒有限制 CPU 核心的壓力測試，以及 Agent 直接從本 repo 的本地 clone 執行 `bunx skills add`（改用下方[本地開發](#本地開發)的安裝腳本）。需要 `uv`。
 
 ```bash
 guard="$HOME/.agents/skills/host-guard/scripts/host-guard.py"
