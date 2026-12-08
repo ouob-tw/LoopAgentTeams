@@ -84,7 +84,9 @@ class ConfigReadTests(ConfigSecretCase):
                         'fd -e yaml . cliproxyapi -x cat', 'fd -H toml -x cat',
                         'fd --search-path cliproxyapi -x cat',
                         'cd proj && fd --base-directory ~/cliproxyapi -e yaml . -x cat',
-                        'cd cliproxyapi && fd -d 2 -e json . -x head']:
+                        'cd cliproxyapi && fd -d 2 -e json . -x head',
+                        'cd proj && fd -C ~/cliproxyapi -e yaml . -x cat',
+                        'fd --exact-depth 1 -e yaml . cliproxyapi -x head']:
             with self.subTest(command):
                 self.assert_config_blocked(self.bash(command, cwd=self.home))
 
@@ -103,6 +105,7 @@ class ConfigReadTests(ConfigSecretCase):
                         'cd cliproxyapi && fd -e md README -x head', 'fd -e py . ~ -x cat',
                         "fd -E '*.yaml' -E auths . cliproxyapi -x cat",
                         'cd cliproxyapi && fd --max-depth 1 -e json . -x head',
+                        'fd --exact-depth 2 -e yaml . cliproxyapi -x head',
                         'cat *.yaml', 'cat ~/*.json',
                         "python3 -c \"print(Path('.codex').exists(), 'config.toml')\"",
                         "python3 -c \"print(os.path.join(h, 'docs'), 'backups')\"",
@@ -217,6 +220,9 @@ class ConfigListTests(ConfigSecretCase):
                         "'tokens.ini')).read())\""]:
             with self.subTest(command):
                 self.assert_allowed(self.bash(command, cwd=self.home / 'proj'))
+        relative = "python3 -c \"print(open('svc/tokens.ini').read())\""
+        self.assert_allowed(self.bash(relative, cwd=self.home / 'proj/fixtures'))
+        self.assert_config_blocked(self.bash(relative, cwd=self.home))
         self.assert_config_blocked(self.bash('cat ~/.codex/config.toml', cwd=self.home))
 
     def test_a_bad_config_keeps_the_built_in_list(self):
