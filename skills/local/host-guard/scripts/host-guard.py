@@ -2049,7 +2049,7 @@ SECRET_NAME_ONLY = {'ls', 'stat', 'test', '[', '[[', 'file', 'du', 'realpath', '
                     'shred', 'trash-put', 'trash', 'unlink', 'echo', 'printf', 'wc', 'mkdir',
                     'sha1sum', 'sha224sum', 'sha256sum', 'sha384sum', 'sha512sum', 'md5sum',
                     'b2sum', 'cksum', 'lsattr', 'getfacl', 'setfacl', 'namei', 'tree', 'exa',
-                    'eza', 'true', ':', 'tee', 'shellcheck', 'cd', 'pushd', 'popd'}
+                    'eza', 'true', ':', 'tee', 'shellcheck', 'cd', 'popd'}
 # Reading the file on stdin prints nothing of it.
 SECRET_STDIN_OK = {'wc', 'sha1sum', 'sha224sum', 'sha256sum', 'sha384sum', 'sha512sum',
                    'md5sum', 'b2sum', 'cksum'}

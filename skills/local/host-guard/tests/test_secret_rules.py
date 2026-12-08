@@ -89,7 +89,7 @@ class SecretReadTests(HookCase):
                         'fd .env -x cat', 'cat "/srv/my proj/.env"',
                         "head '/tmp/a b/.keys/token'", "cat '.keys/my key'",
                         "cat < '.keys/my key'", "cd .keys && cat 'my key'",
-                        "cat 'staging service.env'", "git show 'HEAD~3:old deploy.env' --stat",
+                        "cat 'staging service.env'", "pushd .keys >/dev/null && cat 'my key'", "git show 'HEAD~3:old deploy.env' --stat",
                         'git diff --exit-code -- .env', 'git show HEAD:.env --stat',
                         'git diff --summary -- .env']:
             with self.subTest(command):
