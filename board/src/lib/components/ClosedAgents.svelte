@@ -3,10 +3,11 @@
 	// ended controllers, that unfolds the closed agents by when they stopped (今天, 昨天, 近 7 天 by
 	// the host's calendar days), newest first. Each shows its tab's and HCOM names, client, folder,
 	// old workspace and how a 接回 goes, and opens the agent's page, where its conversation is read
-	// and it is brought back.
+	// and it is brought back. Unfolded, two tabs split them by who launched them: 我開的 (also those
+	// with no launch record) and 主控開的; each shows its count, and 我開的 is open first.
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import { folderName, lastSegment } from '#lib/board/agents.ts';
-	import { closedGroups, stoppedText, type ClosedList } from '#lib/board/closed-agents.ts';
+	import { CLOSED_TABS, closedGroups, closedTab, stoppedText, type ClosedList, type ClosedTab } from '#lib/board/closed-agents.ts';
 	import StatusMark from './StatusMark.svelte';
 
 	let {
@@ -22,8 +23,27 @@
 
 	let open = $state(false);
 	let now = $state(Date.now());
+	let tab = $state<ClosedTab>('mine');
 
-	const groups = $derived(open ? closedGroups(closed.agents, now, closed.timeZone) : []);
+	const counts = $derived(new Map(CLOSED_TABS.map(({ key }) => [key, closed.agents.filter((agent) => closedTab(agent) === key).length])));
+	const groups = $derived(
+		open
+			? closedGroups(
+					closed.agents.filter((agent) => closedTab(agent) === tab),
+					now,
+					closed.timeZone
+				)
+			: []
+	);
+
+	function tabKeys(event: KeyboardEvent) {
+		const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+		if (!step) return;
+		event.preventDefault();
+		const at = CLOSED_TABS.findIndex(({ key }) => key === tab);
+		tab = CLOSED_TABS[(at + step + CLOSED_TABS.length) % CLOSED_TABS.length].key;
+		(event.currentTarget as HTMLElement).querySelector<HTMLElement>(`[data-closed-tab="${tab}"]`)?.focus();
+	}
 
 	// Today and yesterday move on at midnight, with the list open or not.
 	$effect(() => {
@@ -50,6 +70,25 @@
 		</button>
 		{#if open}
 			{#if closed.error}<p class="error">{closed.error}</p>{/if}
+			<!-- svelte-ignore a11y_interactive_supports_focus -->
+			<div class="tabs" role="tablist" aria-label="誰開的" onkeydown={tabKeys}>
+				{#each CLOSED_TABS as entry (entry.key)}
+					<button
+						type="button"
+						role="tab"
+						id="closed-tab-{entry.key}"
+						data-closed-tab={entry.key}
+						aria-selected={tab === entry.key}
+						aria-controls="closed-panel"
+						tabindex={tab === entry.key ? 0 : -1}
+						onclick={() => (tab = entry.key)}
+					>
+						{entry.label}<small>{counts.get(entry.key)}</small>
+					</button>
+				{/each}
+			</div>
+			<div class="panel" role="tabpanel" id="closed-panel" aria-labelledby="closed-tab-{tab}">
+			{#if !groups.length}<p class="empty">這裡沒有已關閉的 Agent。</p>{/if}
 			{#each groups as group (group.label)}
 				<p class="age">{group.label}</p>
 				{#each group.agents as agent (agent.id)}
@@ -73,6 +112,7 @@
 					</button>
 				{/each}
 			{/each}
+			</div>
 		{/if}
 	</section>
 {/if}
@@ -103,6 +143,56 @@
 	}
 	.chevron.open {
 		transform: rotate(90deg);
+	}
+	/* Two tabs sharing the width, the open one underlined, as the record tabs of a page. */
+	.tabs {
+		display: flex;
+		border-bottom: 1px solid var(--line);
+	}
+	.tabs button {
+		display: inline-flex;
+		flex: 1 0 0;
+		min-width: max-content;
+		min-height: 2.75rem;
+		align-items: center;
+		justify-content: center;
+		gap: 0.35rem;
+		margin-bottom: -1px;
+		padding: 0.4rem 0.45rem;
+		border: 0;
+		border-bottom: 2px solid transparent;
+		border-radius: 0;
+		background: none;
+		white-space: nowrap;
+		/* Buttons on a phone: at least 16px, as the column's own tabs. */
+		font-size: max(1rem, 16px, var(--min-font, 0px));
+		color: var(--muted);
+	}
+	.tabs button[aria-selected='true'] {
+		border-bottom-color: var(--accent);
+		color: var(--text);
+		font-weight: 700;
+	}
+	.tabs small {
+		padding: 0 0.4rem;
+		border-radius: var(--radius-pill);
+		background: color-mix(in srgb, var(--text) 10%, var(--bg));
+		font-size: max(1rem, 16px, var(--min-font, 0px));
+		font-weight: 400;
+	}
+	:global(:root[data-theme='light']) .tabs button[aria-selected='true'] {
+		border-bottom-color: var(--text);
+	}
+	.panel {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+	}
+	.empty {
+		margin: 0.3rem 0 0;
+		padding: 0 0.6rem;
+		font-size: max(1rem, 16px, var(--min-font, 0px));
+		color: var(--muted);
 	}
 	/* A labelled line: when the rows under it stopped. */
 	.age {

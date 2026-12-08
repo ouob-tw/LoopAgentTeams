@@ -55,15 +55,21 @@ function record(session: string, kinds: string[] = ['user', 'assistant']) {
 }
 let eventId = 1000;
 /** hcom's `stopped` event of a session, as `hcom events --full` prints it; `ts` without a zone is UTC. */
-function stopEvent(session: string, by: string, fields: { name?: string; reason?: string; ts?: string } = {}) {
+function stopEvent(session: string, by: string, fields: { name?: string; reason?: string; ts?: string; createdAt?: number } = {}) {
 	const name = fields.name ?? `n-${session}`;
+	const created = fields.createdAt === undefined ? {} : { created_at: fields.createdAt / 1000 };
 	const event = {
-		data: { action: 'stopped', by, reason: fields.reason ?? 'killed', snapshot: { name, session_id: session, tool: 'claude', directory: `/projects/${session}` } },
+		data: { action: 'stopped', by, reason: fields.reason ?? 'killed', snapshot: { name, session_id: session, tool: 'claude', directory: `/projects/${session}`, ...created } },
 		id: ++eventId,
 		instance: name,
 		ts: fields.ts ?? new Date().toISOString().replace('Z', '+00:00'),
 		type: 'life'
 	};
+	appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify(event) + '\n');
+}
+/** hcom's `batch_launched` event: who launched these agents (names without a tag), and when. */
+function launchEvent(by: string, names: string[], time: number) {
+	const event = { data: { action: 'batch_launched', by, instances: names, launched: names.length, tag: '', tool: 'claude' }, id: ++eventId, instance: by, ts: new Date(time).toISOString(), type: 'life' };
 	appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify(event) + '\n');
 }
 const closedOf = async (): Promise<ClosedAgent[]> => (await fixture.refresh(cookie)).closed.agents;
@@ -144,11 +150,32 @@ test('one closed in its Herdr pane is listed with what the board saw of it and i
 			// hcom's time without a zone is UTC.
 			stoppedAt: '2026-10-20T05:46:07.000Z',
 			controller: false,
-			resume: null
+			resume: null,
+			// No launch record of it: the user's.
+			launchedBy: null
 		}
 	]);
 	expect(snapshot.closed.error).toBeNull();
 	expect(snapshot.closed.timeZone).toBe('Asia/Taipei');
+});
+
+test("each row says who launched it, by hcom's launch records read with the stops: the user, an agent, or none found", async () => {
+	const sessions = ['s-user', 's-lead', 's-sub', 's-herdr'];
+	for (const session of sessions) record(session);
+	await seeThenGone(...sessions);
+	const start = Date.now() - 60 * 60_000;
+	launchEvent('user', ['uuuu'], start + 500);
+	launchEvent('nuvabe', ['llll'], start + 700);
+	launchEvent('llll', ['ssss'], start + 900);
+	stopEvent('s-user', 'cli', { name: 'uuuu', createdAt: start });
+	stopEvent('s-lead', 'pty', { name: 'llll', createdAt: start });
+	stopEvent('s-sub', 'cli', { name: 'ssss', createdAt: start });
+	stopEvent('s-herdr', 'cli', { name: 'hhhh', createdAt: start });
+	const by = Object.fromEntries((await closedOf()).map((agent) => [agent.id, agent.launchedBy]));
+	expect(by).toEqual({ 's-user': 'user', 's-lead': 'nuvabe', 's-sub': 'llll', 's-herdr': null });
+	// One read asks hcom for both.
+	const calls = readFileSync(join(fixture.dir, 'hcom-events-calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+	expect(calls.at(-1)).toEqual(expect.arrayContaining(['stopped', 'batch_launched']));
 });
 
 test("on a UTC host the days and times still follow Taiwan's date", async () => {

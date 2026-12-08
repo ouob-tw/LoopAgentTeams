@@ -274,19 +274,34 @@ export interface HcomStop {
 	sessionId: string | null;
 	client: string | null;
 	folder: string | null;
+	/** When this run of it was launched or resumed (board clock milliseconds); null when unknown. */
+	createdAt: number | null;
 }
 
-export type StopList = { ok: true; stops: HcomStop[] } | { ok: false; reason: string };
+/** One `batch_launched` life event of hcom: who launched (or resumed) which agents, and when. */
+export interface HcomLaunch {
+	id: number;
+	/** `user`, or the name of the agent that launched them. */
+	by: string;
+	/** Their HCOM names, without a tag. */
+	names: string[];
+	/** Board clock milliseconds. */
+	time: number;
+}
+
+export type StopList = { ok: true; stops: HcomStop[]; launches: HcomLaunch[] } | { ok: false; reason: string };
 
 const textOf = (value: unknown) => (typeof value === 'string' && value ? value : null);
 
-/** hcom's `stopped` events since this time (board clock milliseconds), oldest first. Only the full
- *  form of an event carries the agent's session; its time without a zone is UTC. */
+/** hcom's `stopped` events since this time (board clock milliseconds), oldest first, and in the same
+ *  read its `batch_launched` ones: who launched each agent. Only the full form of an event carries
+ *  the agent's session; its time without a zone is UTC. */
 export async function listStops(config: BoardConfig, since: number): Promise<StopList> {
-	const args = ['events', '--type', 'life', '--action', 'stopped', '--full', '--after', new Date(since).toISOString(), '--last', '100000'];
+	const args = ['events', '--type', 'life', '--action', 'stopped', '--full', '--action', 'batch_launched', '--after', new Date(since).toISOString(), '--last', '100000'];
 	const run = await runCommand(config.hcomCommand, args, { timeoutMs: config.hcomListTimeoutMs });
 	if (run.failure) return { ok: false, reason: `hcom 的停止紀錄讀不到：${run.failure}` };
 	const stops: HcomStop[] = [];
+	const launches: HcomLaunch[] = [];
 	for (const line of run.stdout.split('\n')) {
 		if (!line.trim()) continue;
 		let event: { id?: unknown; instance?: unknown; ts?: unknown; data?: Record<string, unknown> };
@@ -297,10 +312,16 @@ export async function listStops(config: BoardConfig, since: number): Promise<Sto
 		}
 		const data = event?.data;
 		const ts = textOf(event?.ts);
+		const time = ts ? Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(ts) ? ts : `${ts}Z`) : Number.NaN;
+		if (data?.action === 'batch_launched') {
+			// Who launched an agent only sorts the list: one hard to read is left out, not the list.
+			const names = Array.isArray(data.instances) ? data.instances.filter((name): name is string => typeof name === 'string' && name !== '') : [];
+			if (typeof event?.id === 'number' && typeof data.by === 'string' && data.by && names.length && !Number.isNaN(time)) launches.push({ id: event.id, by: data.by, names, time });
+			continue;
+		}
 		if (typeof event?.id !== 'number' || typeof event.instance !== 'string' || !ts || data?.action !== 'stopped' || typeof data.by !== 'string') {
 			return { ok: false, reason: 'hcom 的停止紀錄不是預期的格式' };
 		}
-		const time = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(ts) ? ts : `${ts}Z`);
 		if (Number.isNaN(time)) return { ok: false, reason: 'hcom 的停止紀錄時間不是預期的格式' };
 		const snapshot = (typeof data.snapshot === 'object' && data.snapshot !== null ? data.snapshot : {}) as Record<string, unknown>;
 		stops.push({
@@ -311,10 +332,11 @@ export async function listStops(config: BoardConfig, since: number): Promise<Sto
 			time,
 			sessionId: textOf(snapshot.session_id),
 			client: textOf(snapshot.tool),
-			folder: textOf(snapshot.directory)
+			folder: textOf(snapshot.directory),
+			createdAt: typeof snapshot.created_at === 'number' && Number.isFinite(snapshot.created_at) ? Math.round(snapshot.created_at * 1000) : null
 		});
 	}
-	return { ok: true, stops };
+	return { ok: true, stops, launches };
 }
 
 /** What hcom recorded when it gave up waiting for this agent's launch (`launch_blocked`, #702): the

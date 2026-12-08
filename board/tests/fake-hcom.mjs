@@ -65,9 +65,9 @@
 // `--terminal herdr-reuse` runs in the pane HCOM_REUSE_PANE names, and its tab, of the fake
 // Herdr's <dir>/herdr.json instead of a new one; it fails, as the preset's `herdr pane run` would,
 // without `holdTerminal` or when the fake Herdr does not list that pane.
-// `events` (the board asks for `stopped` life events in full form, `--after` a time) prints the
+// `events` (the board asks for `stopped` and `batch_launched` life events in full form, `--after` a time) prints the
 // events of <dir>/hcom-events.jsonl, one JSON object per line as `hcom events --full` does, those
-// at or after `--after` alone; it is logged to <dir>/hcom-events-calls.jsonl. `eventsFail:
+// at or after `--after` with one of the `--action`s asked for alone; it is logged to <dir>/hcom-events-calls.jsonl. `eventsFail:
 // { exit, stderr }` acts out a failure; `eventsRaw` is printed instead of the events.
 import { appendFileSync, chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -160,7 +160,13 @@ if (args[0] === 'events') {
 	const eventsFile = join(dir, 'hcom-events.jsonl');
 	const lines = existsSync(eventsFile) ? readFileSync(eventsFile, 'utf8').split('\n').filter(Boolean) : [];
 	const zoned = (/** @type {string} */ ts) => (/[zZ]|[+-]\d\d:?\d\d$/.test(ts) ? ts : `${ts}Z`);
-	for (const line of lines) if (Date.parse(zoned(JSON.parse(line).ts)) >= after) process.stdout.write(line + '\n');
+	// As hcom: repeated `--action`s are one filter, any of them; events with no action are not filtered.
+	const actions = args.flatMap((arg, index) => (args[index - 1] === '--action' ? [arg] : []));
+	for (const line of lines) {
+		const event = JSON.parse(line);
+		if (actions.length && event.data?.action && !actions.includes(event.data.action)) continue;
+		if (Date.parse(zoned(event.ts)) >= after) process.stdout.write(line + '\n');
+	}
 	process.exit(0);
 }
 

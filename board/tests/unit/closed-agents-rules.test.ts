@@ -1,9 +1,10 @@
 // The 已關閉 section's rules without a browser or a server: which seen agents are closed, how long
-// a record is kept, and how rows are grouped by the host's calendar days.
+// a record is kept, how rows are grouped by the host's calendar days, and which tab, 我開的 or
+// 主控開的, each is under.
 import { expect, test } from 'bun:test';
-import { EMPTY_CLOSED, CLOSED_KEEP_MS, closedGroups, stoppedText, type ClosedAgent } from '../../src/lib/board/closed-agents.ts';
-import { closedCandidates, kept, type Present, type SeenAgent } from '../../src/lib/server/closed-agents.ts';
-import type { HcomStop } from '../../src/lib/server/hcom.ts';
+import { EMPTY_CLOSED, CLOSED_KEEP_MS, closedGroups, closedTab, stoppedText, type ClosedAgent } from '../../src/lib/board/closed-agents.ts';
+import { closedCandidates, kept, launcherOf, type Present, type SeenAgent } from '../../src/lib/server/closed-agents.ts';
+import type { HcomLaunch, HcomStop } from '../../src/lib/server/hcom.ts';
 
 const NOW = Date.parse('2026-10-20T12:00:00Z');
 const HOUR = 60 * 60 * 1000;
@@ -29,6 +30,7 @@ const stop = (sessionId: string | null, by: string, fields: Partial<HcomStop> = 
 	sessionId,
 	client: 'claude',
 	folder: '/',
+	createdAt: null,
 	...fields
 });
 const nothing = (): Present => ({ inHerdr: new Set(), running: new Set(), switching: new Set() });
@@ -97,7 +99,8 @@ const row = (id: string, stoppedAt: string): ClosedAgent => ({
 	workspaceLabel: null,
 	stoppedAt,
 	controller: false,
-	resume: null
+	resume: null,
+	launchedBy: null
 });
 const grouped = (rows: ClosedAgent[], now: string, timeZone: string) =>
 	closedGroups(rows, Date.parse(now), timeZone).map((group) => [group.label, group.agents.map((agent) => agent.id)]);
@@ -161,4 +164,52 @@ test('a controller the board never saw in Herdr is listed from its reports, the 
 	const unseen = seen('c', { tab: null, workspace: '', workspaceLabel: '未記錄' });
 	expect(listed([unseen], [stop('c', 'cli')])).toEqual(['c']);
 	expect(listed([unseen], [stop('c', 'lelu')])).toEqual([]);
+});
+
+const launch = (by: string, names: string[], time: number): HcomLaunch => ({ id: ++ids, by, names, time });
+/** The tab of the run a stop ended, by these launch records. */
+const tabOf = (stopped: HcomStop, launches: HcomLaunch[]) => closedTab({ launchedBy: launcherOf(stopped, launches) });
+const START = NOW - 3 * HOUR;
+
+test("launched by the user: 我開的; by an agent, a controller or one a controller's agent launched: 主控開的", () => {
+	// hcom records the launch a moment after the run starts.
+	const launches = [launch('user', ['mine'], START + 600), launch('nuvabe', ['impl'], START + 900), launch('impl', ['rvw', 'qa'], START + 1200)];
+	expect(launcherOf(stop('s-mine', 'cli', { name: 'mine', createdAt: START }), launches)).toBe('user');
+	expect(tabOf(stop('s-mine', 'cli', { name: 'mine', createdAt: START }), launches)).toBe('mine');
+	expect(tabOf(stop('s-impl', 'cli', { name: 'impl', createdAt: START }), launches)).toBe('agents');
+	expect(launcherOf(stop('s-qa', 'pty', { name: 'qa', createdAt: START }), launches)).toBe('impl');
+	expect(tabOf(stop('s-qa', 'pty', { name: 'qa', createdAt: START }), launches)).toBe('agents');
+});
+
+test('no launch record found: 我開的', () => {
+	const launches = [launch('nuvabe', ['impl'], START)];
+	// Started outside hcom's launch (a client opened in Herdr), or launched before the stops read.
+	expect(launcherOf(stop('s-other', 'cli', { name: 'other', createdAt: START }), launches)).toBeNull();
+	expect(tabOf(stop('s-other', 'cli', { name: 'other', createdAt: START }), launches)).toBe('mine');
+	// The stop does not say when the run began.
+	expect(launcherOf(stop('s-impl', 'cli', { name: 'impl', createdAt: null }), launches)).toBeNull();
+	// The only record of its name is of another session's run, which stopped before this one began.
+	expect(launcherOf(stop('s-impl', 'cli', { name: 'impl', createdAt: START + 2 * HOUR }), launches, [stop('s-earlier', 'cli', { name: 'impl', time: START + HOUR })])).toBeNull();
+	// A record after the run began is never its launch.
+	expect(launcherOf(stop('s-impl', 'cli', { name: 'impl', createdAt: START - HOUR }), launches)).toBeNull();
+	expect(closedTab({ launchedBy: null })).toBe('mine');
+});
+
+test('records hold names without a tag; a name used again goes by the record of the run it ended', () => {
+	const launches = [launch('user', ['vani'], START - 2 * HOUR), launch('nuvabe', ['vani'], START + 1000), launch('user', ['vani'], START + 2 * HOUR)];
+	expect(launcherOf(stop('s-vani', 'cli', { name: 'nuvabe-impl860-vani', createdAt: START }), launches)).toBe('nuvabe');
+	expect(launcherOf(stop('s-vani', 'cli', { name: 'vani', createdAt: START }), launches)).toBe('nuvabe');
+	// Another name ending the same way is not it.
+	expect(launcherOf(stop('s-x', 'cli', { name: 'xvani', createdAt: START }), launches)).toBeNull();
+	// A resumed client may start a little before its record.
+	expect(launcherOf(stop('s-vani', 'cli', { name: 'vani', createdAt: START + 2 * HOUR + 4000 }), launches)).toBe('user');
+});
+
+test('a run hcom registered anew without a launch goes by the newest record before it, unless another session used the name since', () => {
+	const launches = [launch('dudi', ['reze'], START - 2 * HOUR)];
+	// hcom restarted and recorded the running agent as started again, with no launch record.
+	expect(launcherOf(stop('s-reze', 'cli', { name: 'reze', createdAt: START }), launches)).toBe('dudi');
+	expect(launcherOf(stop('s-reze', 'cli', { name: 'reze', createdAt: START }), launches, [stop('s-reze', 'cli', { name: 'reze', time: START - HOUR })])).toBe('dudi');
+	// Another session ran under the name after that record: the record is not this run's.
+	expect(launcherOf(stop('s-reze', 'cli', { name: 'reze', createdAt: START }), launches, [stop('s-old', 'cli', { name: 'reze', time: START - HOUR })])).toBeNull();
 });

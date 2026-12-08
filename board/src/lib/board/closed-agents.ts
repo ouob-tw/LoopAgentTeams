@@ -29,6 +29,9 @@ export interface ClosedAgent {
 	/** The event task it is closed for: only that brings it back. */
 	eventWait?: EventWaiting | null;
 	resume: ClosedResume | null;
+	/** Who launched this run of it, by hcom's `batch_launched` record: `user`, or the agent that did;
+	 *  null when no record is found. */
+	launchedBy: string | null;
 }
 
 export interface ClosedList {
@@ -44,6 +47,20 @@ export interface ClosedList {
 export const CLOSED_SEND_TEXT = '已關閉，先接回才能傳訊息。';
 
 export const EMPTY_CLOSED: ClosedList = { agents: [], error: null, timeZone: TIME_ZONE };
+
+/** The section's two tabs: agents the user launched (or with no launch record found, so none of
+ *  the user's own is hidden), and those an agent launched, such as a controller and the agents it
+ *  sent out. */
+export const CLOSED_TABS = [
+	{ key: 'mine', label: '我開的' },
+	{ key: 'agents', label: '主控開的' }
+] as const;
+export type ClosedTab = (typeof CLOSED_TABS)[number]['key'];
+
+/** Which tab a closed agent is listed under. */
+export function closedTab(agent: Pick<ClosedAgent, 'launchedBy'>): ClosedTab {
+	return agent.launchedBy !== null && agent.launchedBy !== 'user' ? 'agents' : 'mine';
+}
 
 export const CLOSED_GROUPS = ['今天', '昨天', '近 7 天'] as const;
 export type ClosedGroup = (typeof CLOSED_GROUPS)[number];
