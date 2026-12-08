@@ -653,8 +653,10 @@ def double_quote_end(text, start):
 
 class Word(str):
     """A shell word with its quotes removed; live holds what the shell expands in it (see
-    expansion_at), which quoting alone tells apart: `"$1"` is live, `'$1'` is text."""
+    expansion_at), which quoting alone tells apart: `"$1"` is live, `'$1'` is text. fed is
+    True for the last word before an unquoted `...` that adds words to the same command."""
     live = frozenset()
+    fed = False
 
 
 def expansion_at(text, i):
@@ -739,6 +741,9 @@ def shell_tokens(text):
             word.append(char)
         elif char in OPERATORS:
             end_word()
+            if char == '`' and tokens and isinstance(tokens[-1], Word) and \
+                    tokens.count(('`',)) % 2 == 0:
+                tokens[-1].fed = True  # `cat `printf x``: cat gets the output as words
             tokens.append((char,))
             if char == '\n':
                 for body in bodies:
@@ -2537,6 +2542,9 @@ def input_redirections(words):
         match = REDIRECTION.fullmatch(word)
         if match and not word.startswith('<<<') and not re.fullmatch(r'\d*>&\d*-?', word):
             target = match.group('target')
+            if target and isinstance(word, Word):  # <"$F": keep what the shell expands
+                target = Word(target)
+                target.live = word.live
             if not target and i + 1 < len(words):
                 i += 1
                 target = words[i]
@@ -3201,10 +3209,6 @@ def indirect_problem(statements, command, variables):
         return None
     shown, full = mention
     assigned = assigned_names(statements)
-    # an unquoted `...` ends the reader's words, so any reader may get its output
-    backticks = any(('`',) in shell_tokens(text) for text in [command, *(
-        inner_script(after_prefixes(words)) for words, _ in statements)] if text)
-
     def made_at_run_time(word):
         # only what the shell expands in this word (Word.live), never quoted text
         live = getattr(word, 'live', frozenset())
@@ -3217,7 +3221,7 @@ def indirect_problem(statements, command, variables):
             continue  # an eval or sh -c script is read as statements of its own
         piped = any(os.path.basename(w) == 'xargs' for w in kept[:len(kept) - len(rest)])
         given = [rest[0]] + [full if made_at_run_time(w) else w for w in rest[1:]]
-        if piped or backticks:
+        if piped or getattr(words[-1], 'fed', False):
             given.append(full)
         if any(made_at_run_time(w) for w in inputs):
             given += ['<', full]

@@ -41,7 +41,7 @@ uv run --no-project python <skill>/scripts/load-env.py --file .keys/openai --raw
 - 名單可在設定檔的 `secret_paths` 加路徑，不用改程式（見[設定](#設定)）；加的路徑只擋那個位置與它的備份。
 - 要查或改設定：把 Python 腳本存成檔案，在腳本裡寫設定檔路徑，只改需要的鍵，只印鍵名或「有／沒有」，不印值，再用 `uv run --no-project python 腳本` 執行。路徑寫在腳本的命令列參數、`python -c` 或餵給 Python 的 heredoc 都會擋。`cp F F.bak` 備份與 `ls`、`test -f`、`stat`、`grep -l` 放行。
 
-已知限制：只看指令文字，用來接住手誤，不是資安防線。腳本檔或程式自己讀 `.env` 再印出（`uv run app.py`、`docker compose config`）、變數裡事先 export 的值、`ag`／`ack` 的遞迴搜尋、容器裡的路徑（`docker exec … cat /app/config.yaml`，要擋就把容器內路徑加進 `secret_paths`）都不檢查。間接讀取只在同一個指令裡寫出金鑰檔名時才擋：檔名來自其他程式的輸出（`git ls-files | xargs cat`）、分成兩次指令、`parallel`、`env -S`、`xargs -a <(…)`，或程式碼用變數、`chr()`、編碼、f-string 組出檔名都擋不住；字串相接只認得直接相鄰的字串常值。反過來，同一個指令寫到金鑰檔名（如 `test -f .env`）又用 `$(…)`、反引號、`xargs`、迴圈變數或指令裡設定的變數讀別的檔時也會擋，把要讀的檔名直接寫出來，或把檢查金鑰檔的部分拿掉即可。遞迴搜尋只檢查名單上實際位置的設定檔，其他位置的副本要在 5000 個項目內走到才擋；`grep -r` 範圍超過 5000 個項目且已加排除時，排除是分大小寫的，大寫檔名（`PROD.ENV`）不在保護內。Grep 的 `glob`／`type` 在 `rg --files` 查不完時只照檔名粗略判斷。Codex 只檢查 shell 指令。
+已知限制：只看指令文字，用來接住手誤，不是資安防線。腳本檔或程式自己讀 `.env` 再印出（`uv run app.py`、`docker compose config`）、變數裡事先 export 的值、`ag`／`ack` 的遞迴搜尋、容器裡的路徑（`docker exec … cat /app/config.yaml`，要擋就把容器內路徑加進 `secret_paths`）都不檢查。間接讀取只在同一個指令裡寫出金鑰檔名時才擋：檔名來自其他程式的輸出（`git ls-files | xargs cat`）、分成兩次指令、`parallel`、`env -S`、`xargs -a <(…)`，或程式碼用變數、`chr()`、編碼、f-string 組出檔名都擋不住；字串相接只認得直接相鄰的字串常值。反過來，同一個指令寫到金鑰檔名（如 `test -f .env`），又把 `$(…)`、反引號、`xargs`、迴圈變數或指令裡設定的變數的結果交給讀檔程式時，即使讀的是別的檔也會擋，把要讀的檔名直接寫出來，或把檢查金鑰檔的部分拿掉即可；單引號裡的 `$1`、`$(…)`、反引號是文字，不算。遞迴搜尋只檢查名單上實際位置的設定檔，其他位置的副本要在 5000 個項目內走到才擋；`grep -r` 範圍超過 5000 個項目且已加排除時，排除是分大小寫的，大寫檔名（`PROD.ENV`）不在保護內。Grep 的 `glob`／`type` 在 `rg --files` 查不完時只照檔名粗略判斷。Codex 只檢查 shell 指令。
 
 ## 從根目錄搜尋整個磁碟
 
