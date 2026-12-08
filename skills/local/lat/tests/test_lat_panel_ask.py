@@ -1003,5 +1003,249 @@ class VisualLinkTest(AskTestCase):
         self.assertEqual(self.board()["visual_labels"], ["B. 封存"])
 
 
+OTHER = "22222222-2222-4222-8222-222222222222"
+GAP = ("--authority-gap", "合併要真人核准", "--blocked-work", "交付")
+
+
+class AdviseTests(AskTestCase):
+    """question advise: the advising record shares numbering with ask and never overwrites."""
+
+    def advise(self, *extra, text=SECTION):
+        return self.cli("question", "advise", "--questions", self.questions,
+                        "--decisions", self.decisions, "--file", self.section(text),
+                        *GAP, *extra)
+
+    def ask_new(self):
+        return self.cli("question", "ask", "--questions", self.questions,
+                        "--decisions", self.decisions, "--file", self.section(SECTION), *HUMAN)
+
+    def test_new_records_take_the_next_number_shared_with_ask(self):
+        self.assertEqual(self.ask_new().stdout, "D1 r1\n")
+        result = self.advise()
+        self.assertEqual((result.returncode, result.stdout), (0, "D2 r1 advising\n"),
+                         result.stderr)
+        self.assertEqual(self.ask_new().stdout, "D3 r1\n")
+        self.assertEqual(self.record("D2").read_text(), (
+            "# D2 要合併到 dev 嗎？\n\n"
+            "- status: advising\n"
+            f"- session: {SESSION}\n"
+            "- version: r1\n"
+            "- question: 要合併到 dev 嗎？\n"
+            "- options: A 合併，不推送（建議） / B 先不合併\n"
+            "- authority gap: 合併要真人核准\n"
+            "- blocked work: 交付\n"
+        ))
+        # The consultation is not a panel question.
+        self.assertNotIn("D2", self.questions.read_text())
+
+    def test_an_existing_id_is_refused_and_the_record_stays_byte_identical(self):
+        self.record("D4").write_bytes(b"# D4 approved elsewhere\n\n- status: approved\r\n")
+        before = self.record("D4").read_bytes()
+
+        result = self.advise("--id", "D4")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("already exists; nothing written", result.stderr)
+        self.assertIn("the next unused number is now D5", result.stderr)
+        self.assertEqual(self.record("D4").read_bytes(), before)
+
+    def test_a_given_free_id_is_created(self):
+        result = self.advise("--id", "FEVALO-1-CONFIRM")
+
+        self.assertEqual(result.stdout, "FEVALO-1-CONFIRM r1 advising\n", result.stderr)
+        self.assertIn("- status: advising\n", self.record("FEVALO-1-CONFIRM").read_text())
+
+    def test_help_consultation_needs_the_done_option_and_tried(self):
+        self.assertIn("needs --tried",
+                      self.advise("--help-question", text=HELP_SECTION).stderr)
+        result = self.advise("--help-question", "--tried", "試過 ssh\n登入", text=HELP_SECTION)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = self.record("D1").read_text()
+        self.assertIn("- kind: help\n- tried: 試過 ssh 登入\n", text)
+        self.assertEqual(self.advise("--tried", "x").returncode, 1)
+
+    def test_asking_a_changed_consultation_keeps_r1_with_the_new_choices(self):
+        self.advise("--id", "Q1")
+        changed = SECTION.replace("- B. 先不合併", "- B. 改合併到 main")
+
+        result = self.ask(changed)
+
+        self.assertEqual(result.stdout, "Q1 r1\n", result.stderr)
+        text = self.record().read_text()
+        self.assertIn("- options: A 合併，不推送（建議） / B 改合併到 main\n", text)
+        self.assertNotIn("先不合併", text)
+        self.assertNotIn("## 舊版", text)
+
+    def test_a_merged_consultation_set_to_pending_also_takes_the_new_choices(self):
+        self.advise("--id", "Q1")
+        text = self.record().read_text().replace(
+            "- status: advising\n", "- status: pending\n- advisor: needs-human\n")
+        self.record().write_text(text)
+
+        result = self.ask(SECTION.replace("- B. 先不合併", "- B. 改合併到 main"))
+
+        self.assertEqual(result.stdout, "Q1 r1\n", result.stderr)
+        self.assertIn("/ B 改合併到 main\n", self.record().read_text())
+
+    def test_a_rerun_after_a_failed_sync_still_updates_the_choices(self):
+        self.advise("--id", "Q1")
+        before = self.record().read_bytes()
+        changed = SECTION.replace("- B. 先不合併", "- B. 改合併到 main")
+        self.assertEqual(self.ask(changed).returncode, 0)
+        self.record().write_bytes(before)  # as if the record sync had failed
+
+        result = self.ask(changed)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("/ B 改合併到 main\n", self.record().read_text())
+
+    def test_a_version_shown_on_another_panel_keeps_its_choices(self):
+        other = self.root / ".lat/questions/predecessor.md"
+        self.assertEqual(self.cli("question", "ask", "--questions", other,
+                                  "--decisions", self.decisions, "--id", "Q1",
+                                  "--file", self.section(SECTION), *HUMAN).returncode, 0)
+
+        result = self.ask(SECTION.replace("- B. 先不合併", "- B. 改合併到 main"))
+
+        # The new question is r2 on this panel, so the panel and the record agree.
+        self.assertEqual(result.stdout, "Q1 r2\n", result.stderr)
+        text = self.record().read_text()
+        self.assertIn("- version: r2\n", text)
+        self.assertIn("/ B 改合併到 main\n", text)
+        self.assertIn("- 原選項：A 合併，不推送（建議） / B 先不合併", text)
+
+    def test_a_written_question_line_is_kept_unless_a_new_one_is_given(self):
+        self.advise("--id", "Q1", "--question", "dev 要不要先合併，main 之後再說？")
+
+        self.assertEqual(self.ask(SECTION).returncode, 0)
+        self.assertIn("- question: dev 要不要先合併，main 之後再說？\n", self.record().read_text())
+
+    def test_bad_id_and_blank_fields_are_refused(self):
+        self.assertIn("--id 'Q 1'", self.advise("--id", "Q 1").stderr)
+        result = self.cli("question", "advise", "--questions", self.questions,
+                          "--decisions", self.decisions, "--file", self.section(SECTION),
+                          "--authority-gap", " ", "--blocked-work", "交付")
+        self.assertIn("--authority-gap is empty", result.stderr)
+        self.assertEqual(list(self.decisions.iterdir()), [])
+
+    def test_ask_with_record_options_on_an_existing_id_names_the_next_number(self):
+        self.advise("--id", "Q1")
+        before = self.record().read_bytes()
+
+        result = self.ask(SECTION, *HUMAN)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the next unused number is now D1", result.stderr)
+        self.assertEqual(self.record().read_bytes(), before)
+
+    def test_asking_the_consultation_keeps_r1_and_makes_it_pending(self):
+        self.advise("--id", "Q1")
+
+        result = self.ask(SECTION)
+
+        self.assertEqual((result.returncode, result.stdout), (0, "Q1 r1\n"), result.stderr)
+        self.assertIn("- status: pending\n", self.record().read_text())
+        self.assertIn("- version: r1\n", self.record().read_text())
+        self.assertIn("Q1 · r1 · 待答", self.questions.read_text())
+
+
+class TwoControllerTests(AskTestCase):
+    """A later controller cannot revise another session's decided record; its owner can."""
+
+    CHANGED = SECTION.replace("要合併到 dev 嗎？", "要合併到 main 嗎？")
+
+    def decided(self, session, status="approved", question_id="Q1"):
+        lines = ["# Q1 要合併到 dev 嗎？", "", f"- status: {status}", "- advisor: needs-human"]
+        if session:
+            lines.append(f"- session: {session}")
+        lines += ["- version: r1", "- question: 要合併到 dev 嗎？", "- options: A 合併 / B 不合併",
+                  "", "## 答覆（r1，面板）", "- 答覆：A", "- 核准範圍：合併到 dev"]
+        self.record(question_id).write_text("\n".join(lines) + "\n")
+        return self.record(question_id).read_bytes()
+
+    def test_later_writer_cannot_revise_another_sessions_approved_decision(self):
+        for status in ("approved", "answered", "proxy-confirmed", "advisor-resolved"):
+            with self.subTest(status=status):
+                before = self.decided(OTHER, status)
+
+                result = self.ask(self.CHANGED)
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"Q1 is {status} by another controller (session {OTHER})",
+                              result.stderr)
+                self.assertIn("omit --id", result.stderr)
+                self.assertEqual(self.record().read_bytes(), before)
+                self.assertFalse(self.questions.exists())
+
+    def test_the_same_controller_can_still_revise_its_own_decision(self):
+        self.decided(SESSION)
+
+        result = self.ask(self.CHANGED)
+
+        self.assertEqual((result.returncode, result.stdout), (0, "Q1 r2\n"), result.stderr)
+        text = self.record().read_text()
+        self.assertIn("- status: pending\n", text)
+        self.assertIn("- 答覆：A\n", text)
+
+    def test_another_sessions_open_record_and_an_unowned_one_stay_revisable(self):
+        for session, status in ((OTHER, "pending"), (OTHER, "advising"), (None, "approved")):
+            with self.subTest(session=session, status=status):
+                self.questions.unlink(missing_ok=True)
+                self.decided(session, status)
+                self.assertEqual(self.ask(self.CHANGED).returncode, 0)
+
+    def test_a_question_in_the_own_file_counts_as_own(self):
+        self.assertEqual(self.ask(SECTION, *HUMAN, "--session-id", OTHER).returncode, 0)
+        text = self.record().read_text().replace("- status: pending", "- status: approved")
+        self.record().write_text(text)
+
+        self.assertEqual(self.ask(self.CHANGED).returncode, 0)
+
+    def test_a_successor_after_handover_revises_its_predecessors_decision(self):
+        sessions = self.root / ".lat/sessions"
+        sessions.mkdir()
+        (sessions / f"{SESSION}.json").write_text(json.dumps({"hcom_name": "new-boss"}))
+        (sessions / "middle.json").write_text(
+            json.dumps({"hcom_name": "mid-boss", "successor": "new-boss"}))
+        (sessions / f"{OTHER}.json").write_text(
+            json.dumps({"hcom_name": "old-boss", "successor": "mid-boss"}))
+        self.decided(OTHER)
+
+        self.assertEqual(self.ask(self.CHANGED).returncode, 0)
+
+    def test_a_handover_kept_in_history_and_an_older_base_name_still_count(self):
+        sessions = self.root / ".lat/sessions"
+        sessions.mkdir()
+        (sessions / f"{SESSION}.json").write_text(json.dumps({"hcom_name": "lat-new-boss"}))
+        # The predecessor started a new round, so its handover moved into its history.
+        (sessions / f"{OTHER}.json").write_text(json.dumps({
+            "hcom_name": "old-boss", "status": "active",
+            "history": [{"hcom_name": "old-boss", "successor": "new-boss"}]}))
+        self.decided(OTHER)
+
+        self.assertEqual(self.ask(self.CHANGED).returncode, 0)
+
+    def test_a_successor_with_a_custom_decisions_folder_is_found(self):
+        sessions = self.root / ".lat/sessions"
+        sessions.mkdir()
+        (sessions / f"{SESSION}.json").write_text(json.dumps({"hcom_name": "new-boss"}))
+        (sessions / f"{OTHER}.json").write_text(
+            json.dumps({"hcom_name": "old-boss", "successor": "new-boss"}))
+        self.decisions = self.root / "elsewhere/decisions"
+        self.decisions.mkdir(parents=True)
+        self.decided(OTHER)
+
+        self.assertEqual(self.ask(self.CHANGED).returncode, 0)
+
+    def test_an_unrelated_ended_session_is_not_a_predecessor(self):
+        sessions = self.root / ".lat/sessions"
+        sessions.mkdir()
+        (sessions / f"{SESSION}.json").write_text(json.dumps({"hcom_name": "new-boss"}))
+        (sessions / f"{OTHER}.json").write_text(
+            json.dumps({"hcom_name": "old-boss", "successor": "someone-else"}))
+        self.decided(OTHER)
+
+        self.assertEqual(self.ask(self.CHANGED).returncode, 1)
+
 if __name__ == "__main__":
     unittest.main()
