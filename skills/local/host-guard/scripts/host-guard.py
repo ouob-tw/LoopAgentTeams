@@ -3178,7 +3178,7 @@ def indirect_problem(statements, command, variables):
 
     def made_at_run_time(word):
         # `$` alone or at the end is what is left of an unquoted $( after tokenizing
-        return bool('$(' in word or word.endswith('$') or '`' in word
+        return bool('$(' in word or word.endswith('$') or backticks and '`' in word
                     or POSITIONAL_REF.search(word)
                     or any(m.group(1) in assigned for m in VARIABLE_REF.finditer(word)))
     for words, folder in statements:

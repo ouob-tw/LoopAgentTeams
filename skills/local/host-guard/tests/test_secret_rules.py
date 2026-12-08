@@ -363,6 +363,7 @@ class SecretIndirectTests(HookCase):
                         'F=$(printf .env); test -f "$F" && echo yes',
                         "eval 'ls -la .env'",
                         "test -f .env && cat notes.md && echo 'Use `make test` to rerun'",
+                        "test -f .env && sed -n '/`make test`/p' notes.md",
                         'test -f .env && cat notes.md && echo "use \\`make\\`"']:
             with self.subTest(command):
                 self.assert_allowed(self.bash(command))
