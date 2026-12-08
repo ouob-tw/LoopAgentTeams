@@ -2897,6 +2897,12 @@ class TinyLaneTests(LedgerCase):
         said = self.confirm(item, '--handson', shot, reviewer='impl').stderr
         self.assertIn('impl implemented this ticket', said)
         self.assertIn('not a reviewer', self.confirm(item, '--handson', shot, by='b').stderr)
+        # An implementer of another row that also covers this ticket is no reviewer either.
+        other = self.add(ticket='#1, #2')
+        self.ok('assign', str(other), '--agent', 'b', '--card', str(self.card('other.md')))
+        before = self.ledger.read_bytes()
+        self.assertIn('b implemented this ticket', self.confirm(item, '--handson', shot, by='b',
+                                                                reviewer='b').stderr)
         self.assertEqual(self.ledger.read_bytes(), before)
         self.assertEqual(self.run_ledger('check').returncode, 1)
 
