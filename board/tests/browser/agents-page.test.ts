@@ -1190,6 +1190,8 @@ test.skipIf(!CHROME)('a Codex started with a fixed model offers only its effort 
 const CARD = (id: string) => `.inbox [data-card$=":p-${id}"]`;
 const GRIP = (id: string) => `${CARD(id)} .grip`;
 const RENAME = '.inbox input.rename';
+const RENAME_ITEM = '.menu [data-action="rename"]';
+const CLOSE_ITEM = '.menu [data-action="close"]';
 /** The middle of an element on the screen, or this far from its left edge. */
 const point = (selector: string, fromLeft?: number) =>
 	tab.eval<{ x: number; y: number }>(
@@ -1484,19 +1486,19 @@ for (const width of [1280, 390]) {
 		setHerdr(AGENTS);
 	}, TEST_MS);
 
-	test.skipIf(!CHROME)(`${width}px: ${touch ? 'a long press' : 'a right click'} opens the card's menu, and its one item renames the tab on the card`, async () => {
+	test.skipIf(!CHROME)(`${width}px: ${touch ? 'a long press' : 'a right click'} opens the card's menu, and its 改分頁名稱 renames the tab on the card`, async () => {
 		await freshTabs();
 		await visit(width);
 		if (touch) await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
 		await openTab();
 		await tab.until(`!!document.querySelector(${JSON.stringify(CARD('s-plain'))})`, 'the list');
 		await openMenu(touch, 's-plain');
-		expect(await tab.eval(`[...document.querySelectorAll('.menu button')].map((item) => item.innerText)`)).toEqual(['改分頁名稱']);
+		expect(await tab.eval(`[...document.querySelectorAll('.menu button')].map((item) => item.innerText)`)).toEqual(['改分頁名稱', '關閉']);
 		// The press that opened it does not open the agent.
 		expect((await screen()).search).not.toContain('agent=');
 		expect(await tab.eval(FITS)).toBe(true);
 
-		await click('.menu button');
+		await click(RENAME_ITEM);
 		await tab.until(`document.activeElement?.matches(${JSON.stringify(RENAME)})`, 'the name box');
 		expect(await tab.eval(`document.querySelector(${JSON.stringify(RENAME)}).value`)).toBe('分頁-s-plain');
 		expect(await tab.eval(`!!document.querySelector('.menu')`)).toBe(false);
@@ -1510,14 +1512,14 @@ for (const width of [1280, 390]) {
 		expect(await tab.eval(`document.querySelector('${CARD('s-plain')} .card-name').innerText`)).toBe('分頁-s-plain');
 		// Leaving the box cancels too.
 		await openMenu(touch, 's-plain');
-		await click('.menu button');
+		await click(RENAME_ITEM);
 		await tab.until(`document.activeElement?.matches(${JSON.stringify(RENAME)})`, 'the name box again');
 		await tab.eval(`document.querySelector(${JSON.stringify(RENAME)}).blur()`);
 		await tab.until(`!document.querySelector(${JSON.stringify(RENAME)})`, 'the box gone after blur');
 		expect(herdrCalls()).toEqual([]);
 
 		await openMenu(touch, 's-plain');
-		await click('.menu button');
+		await click(RENAME_ITEM);
 		await tab.until(`document.activeElement?.matches(${JSON.stringify(RENAME)})`, 'the name box once more');
 		await tab.eval(`document.querySelector(${JSON.stringify(RENAME)}).value = ' 審查 '`);
 		await key('Enter');
@@ -1529,7 +1531,7 @@ for (const width of [1280, 390]) {
 		await fixture.refresh(cookie);
 		await tab.until(`document.querySelector('${CARD('s-plain')} .card-name')?.innerText === '分頁-s-plain'`, 'the name Herdr has');
 		await openMenu(touch, 's-plain');
-		await click('.menu button');
+		await click(RENAME_ITEM);
 		await tab.until(`document.activeElement?.matches(${JSON.stringify(RENAME)})`, 'the name box for the failure');
 		await tab.eval(`document.querySelector(${JSON.stringify(RENAME)}).value = '不行'`);
 		await key('Enter');
@@ -1543,6 +1545,88 @@ for (const width of [1280, 390]) {
 		const log = await tab.eval<string>(`document.querySelector('.detail #agent-panel-log').innerText`);
 		expect(log).toContain('「分頁-s-plain」改為「審查」');
 		expect(log).toContain('label refused');
+	}, TEST_MS);
+}
+
+const ITEM_STATE = `[...document.querySelectorAll('.menu button')].map((item) => item.innerText + (item.disabled ? ' (off)' : ''))`;
+
+for (const [width, touch] of [
+	[1280, false],
+	[390, true]
+] as const) {
+	test.skipIf(!CHROME)(`${width}px: the card menu's 關閉 closes the agent at once, only once however often it is pressed; a refusal says why and the agent stays`, async () => {
+		await freshTabs();
+		// Slow enough to open the menu again while the close is under way.
+		setHerdr(AGENTS, { slowMs: { 'pane close': 3_000 } });
+		try {
+			await fixture.refresh(cookie);
+			await visit(width);
+			if (touch) await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+			await openTab();
+			await tab.until(`!!document.querySelector(${JSON.stringify(CARD('s-plain'))})`, 'the list');
+			await openMenu(touch, 's-plain');
+			expect(await tab.eval(ITEM_STATE)).toEqual(['改分頁名稱', '關閉']);
+			expect(await tab.eval(FITS)).toBe(true);
+			await shot(tab, `menu-close-${width}`);
+
+			// No confirmation: the menu goes and Herdr is asked at once.
+			await click(CLOSE_ITEM);
+			expect(await tab.eval(`!!document.querySelector('.menu') || !!document.querySelector('.confirm')`)).toBe(false);
+			await openMenu(touch, 's-plain');
+			expect(await tab.eval(ITEM_STATE)).toEqual(['改分頁名稱', '關閉中… (off)']);
+			await shot(tab, `menu-closing-${width}`);
+			await click(CLOSE_ITEM);
+			await key('Escape');
+			await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('已關閉 分頁-s-plain')`, 'the close notice');
+			await tab.until(`!document.querySelector(${JSON.stringify(CARD('s-plain'))})`, 'the card gone');
+			expect(herdrCalls()).toEqual([['pane', 'close', 'wA:p-s-plain']]);
+
+			// Herdr refuses: its reason shows and the agent stays listed.
+			const stderr = JSON.stringify({ error: { code: 'pane_not_found', message: 'pane went away' } });
+			setHerdr(AGENTS, { fail: { 'pane close': { exit: 1, stderr } } });
+			await fixture.refresh(cookie);
+			await tab.until(`!!document.querySelector(${JSON.stringify(CARD('s-other'))})`, 'the list again');
+			await openMenu(touch, 's-other');
+			await click(CLOSE_ITEM);
+			await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('pane went away')`, 'the reason');
+			expect(await tab.eval(`!!document.querySelector(${JSON.stringify(CARD('s-other'))})`)).toBe(true);
+			expect(herdrCalls().at(-1)).toEqual(['pane', 'close', 'wB:p-s-other']);
+		} finally {
+			setHerdr(AGENTS);
+			await fixture.refresh(cookie);
+		}
+	}, TEST_MS);
+
+	test.skipIf(!CHROME)(`${width}px: while hcom cannot tell whether an agent is linked, the card menu's 關閉 is off with the reason beside it; 改分頁名稱 still works`, async () => {
+		await freshTabs();
+		// One that appeared while hcom's list cannot be read is not known either way.
+		fixture.setHcom({ listFail: { exit: 1, stderr: 'hcom down' } });
+		setHerdr([...AGENTS, herdrAgent('s-new', { status: 'working' })]);
+		try {
+			await fixture.refresh(cookie);
+			await visit(width);
+			if (touch) await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+			await openTab();
+			await tab.until(`!!document.querySelector(${JSON.stringify(CARD('s-new'))})`, 'the list');
+			await openMenu(touch, 's-new');
+			expect(await tab.eval(ITEM_STATE)).toEqual(['改分頁名稱', '關閉 (off)']);
+			expect(await tab.eval(`document.querySelector('.menu [data-note="close"]')?.innerText`)).toBe(AGENT_HCOM_UNKNOWN_REASON);
+			// The whole menu, reason included, is inside the window.
+			expect(
+				await tab.eval(`(() => { const box = document.querySelector('.menu').getBoundingClientRect(); return box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight; })()`)
+			).toBe(true);
+			expect(await tab.eval(FITS)).toBe(true);
+			await shot(tab, `menu-close-off-${width}`);
+			await click(CLOSE_ITEM);
+			await click(RENAME_ITEM);
+			await tab.until(`document.activeElement?.matches(${JSON.stringify(RENAME)})`, 'the name box');
+			expect(herdrCalls()).toEqual([]);
+			await key('Escape');
+		} finally {
+			fixture.setHcom({ agents: [{ name: 'lead', session_id: 's-lead', status: 'active' }] });
+			setHerdr(AGENTS);
+			await fixture.refresh(cookie);
+		}
 	}, TEST_MS);
 }
 
@@ -1631,7 +1715,7 @@ for (const width of [1280, 390]) {
 
 			await openMenu(touch, 's-lead');
 			expect(await tab.eval<string>(`document.querySelector('.menu').innerText`)).toMatch(/^整理看板名冊\s+預期結果\s*名冊顯示職責/);
-			expect(await tab.eval(`[...document.querySelectorAll('.menu button')].map((item) => item.innerText)`)).toEqual(['改分頁名稱']);
+			expect(await tab.eval(`[...document.querySelectorAll('.menu button')].map((item) => item.innerText)`)).toEqual(['改分頁名稱', '關閉']);
 			expect(await tab.eval(`!!document.querySelector('#agent-tip')`)).toBe(false);
 			expect(await tab.eval(FITS)).toBe(true);
 		} finally {

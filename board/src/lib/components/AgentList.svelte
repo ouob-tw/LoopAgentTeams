@@ -4,7 +4,8 @@
 	// shows its Herdr tab and hcom name, status, client, project folder and whether hcom reaches it; LAT controllers
 	// are marked, and so are agents with a model switch left unfinished, listed even when Herdr no
 	// longer lists them. A card's handle drags its Herdr tab to another place in the same workspace;
-	// its context menu (a long press on a touch screen) renames the tab on the card itself. Hovering
+	// its context menu (a long press on a touch screen) renames the tab on the card itself, or closes
+	// the agent at once, without the agent page's confirmation. Hovering
 	// a card explains it, a controller's with the duty it recorded; its menu shows the duty too.
 	// A workspace heading's handle drags the workspace to another place among Herdr's workspaces; its
 	// context menu (a long press on a touch screen) closes the workspace, after a confirmation that
@@ -15,6 +16,7 @@
 	import { TEST_DEVICE_DENIED, TEST_DEVICE_NOT_OWNED } from '#lib/board/test-device.ts';
 	import Plus from '@lucide/svelte/icons/plus';
 	import { WORKSPACE_OWN_REASON, workspaceCloseConfirmText, type WorkspaceContents } from '#lib/board/agent-actions.ts';
+	import { agentClosing } from '#lib/board/agent-close.svelte.ts';
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
 	import { AGENT_MARK, agentGroups, folderName, inOrder, moveBeside, sameOrder, tabDrop } from '#lib/board/agents.ts';
 	import { Explainer } from '#lib/board/explain.svelte.ts';
@@ -479,14 +481,19 @@
 	// A drag cut short by the list going away stops scrolling.
 	$effect(() => stopScrolling);
 
-	// Kept on the screen, however close to its edge it was opened; its one item takes the focus.
+	// Kept on the screen, however close to its edge it was opened; its first item that can be used takes the focus.
 	$effect(() => {
 		if (!menu || !menuBox) return;
 		const { width, height } = menuBox.getBoundingClientRect();
 		menuBox.style.left = `${Math.max(8, Math.min(menu.x, innerWidth - width - 8))}px`;
 		menuBox.style.top = `${Math.max(8, Math.min(menu.y, innerHeight - height - 8))}px`;
-		menuBox.querySelector('button')?.focus();
+		menuBox.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
 	});
+
+	function closeAgent(agent: Agent) {
+		menu = null;
+		if (agent.id) void agentClosing.close({ ...agent, id: agent.id });
+	}
 
 	function startRename(agent: Agent) {
 		menu = null;
@@ -662,16 +669,26 @@
 {#if menu && 'agent' in menu}
 	{@const target = menu.agent}
 	{@const duty = dutyOf(target)}
+	{@const blocked = agentClosing.blocked(target)}
+	{@const closing = agentClosing.closing(target.id)}
 	<div class="menu" bind:this={menuBox}>
 		{#if duty}
 			<div class="duty"><DutyText {duty} /></div>
 		{/if}
 		<div role="menu" aria-label="分頁">
-			{#if testDevice.locks(target.id)}
-				<button type="button" role="menuitem" disabled>改分頁名稱</button>
-				<p class="menu-note">{TEST_DEVICE_NOT_OWNED}</p>
-			{:else}
-				<button type="button" role="menuitem" onclick={() => startRename(target)}>改分頁名稱</button>
+			<button type="button" role="menuitem" data-action="rename" disabled={testDevice.locks(target.id)} onclick={() => startRename(target)}>改分頁名稱</button>
+			<!-- At once, with no confirmation; the agent page's own close still asks first. A test
+			     device's lock is the first reason, so its one note says why both are off. -->
+			<button
+				type="button"
+				role="menuitem"
+				data-action="close"
+				class:danger-text={!blocked && !closing}
+				disabled={blocked !== null || closing}
+				onclick={() => closeAgent(target)}>{closing ? '關閉中…' : '關閉'}</button
+			>
+			{#if blocked}
+				<p class="menu-note" data-note="close">{blocked}</p>
 			{/if}
 		</div>
 	</div>
