@@ -4,6 +4,7 @@ host-guard's config.json, and listing names passes. Every file here is a fake un
 HOME; the real home is never read."""
 import json
 import os
+import subprocess
 import unittest
 
 from hook_runner import guard, run_hook
@@ -184,6 +185,45 @@ class ConfigToolTests(ConfigSecretCase):
                 ('Read', {'file_path': str(self.home / 'cliproxyapi/compose.yaml')})]:
             with self.subTest(name=name, tool_input=tool_input):
                 self.assert_allowed(self.tool(name, **tool_input))
+
+
+class ConfigIndirectTests(ConfigSecretCase):
+    """QA P1751/P1752 on the client config files: indirection and joined literals."""
+
+    def test_indirect_and_constructed_reads_are_blocked(self):
+        for command in ["printf '%s\\n' ~/.codex/config.toml | xargs cat",
+                        "eval 'cat ~/.codex/config.toml'", "cat $(printf '%s' ~/.claude.json)",
+                        "bash -c 'cat ~/cliproxyapi/config.yaml'",
+                        'cat `echo ~/.codex/auth.json`',
+                        'ls ~/cliproxyapi/auths/acct.json | xargs head',
+                        "uv run --no-project python -c \"import os; print(open(os.path.expanduser("
+                        "'~/.co'+'dex/conf'+'ig.toml')).read())\"",
+                        "python3 -c \"print(open('/x/.cla' + 'ude.json').read())\""]:
+            with self.subTest(command):
+                self.assert_config_blocked(self.bash(command, cwd=self.home / 'proj'))
+
+    def test_indirect_names_that_never_reach_a_reader_pass(self):
+        for command in ["printf '%s\\n' ~/.codex/config.toml | xargs ls -la",
+                        "eval 'test -f ~/.claude.json'",
+                        'ls ~/.codex/config.toml && wc -l $(git rev-parse --show-toplevel)/x.md',
+                        "python3 -c \"print('co' + 'dex')\""]:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command, cwd=self.home / 'proj'))
+
+    def test_claude_grep_on_a_folder_with_a_listed_file(self):
+        self.assert_config_blocked(self.tool('Grep', pattern='key', output_mode='content',
+                                             path=str(self.home / '.codex')))
+        self.assert_allowed(self.tool('Grep', pattern='key', output_mode='content',
+                                      path=str(self.home / '.codex'), glob='*.md'))
+
+    def test_claude_grep_skips_a_listed_file_git_ignores(self):
+        copy = self.home / 'proj/fakehome/.codex'
+        copy.mkdir(parents=True)
+        (copy / 'config.toml').write_text(f'api_key = "{FAKE}"\n')
+        self.assert_config_blocked(self.tool('Grep', pattern='key', output_mode='content'))
+        subprocess.run(['git', 'init', '-q', str(self.home / 'proj')], check=True)
+        (self.home / 'proj/.gitignore').write_text('fakehome/\n')
+        self.assert_allowed(self.tool('Grep', pattern='key', output_mode='content'))
 
 
 class ConfigListTests(ConfigSecretCase):

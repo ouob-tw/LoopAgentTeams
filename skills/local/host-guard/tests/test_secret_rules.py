@@ -319,5 +319,147 @@ class SecretToolTests(HookCase):
                 self.assert_allowed(self.tool(name, **tool_input))
 
 
+class SecretIndirectTests(HookCase):
+    """A secret file named in one place and read through xargs, $(...), backticks, eval or a
+    variable set in the same command (ouob-tw/LoopAgentTeams-work#866 QA P1751)."""
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / '.keys').mkdir()
+        for name in TARGETS + ['notes.md']:
+            (self.tmp / name).write_text(f'KEY={FAKE}\n')
+
+    def test_reads_through_indirection_are_blocked(self):
+        for command in ["printf '.env' | xargs cat", "cat $(printf '.env')",
+                        'cat "$(printf .env)"', 'cat `printf .env`', "eval 'cat .env'",
+                        "bash -c 'cat .env'", "sh -c 'cat .env'", "bash -c 'cat $(printf .env)'",
+                        'eval "cat $(printf .env)"', 'F=$(printf .env); cat "$F"',
+                        'find . -name .env | xargs cat', 'grep -l KEY .env | xargs cat',
+                        'for f in .env .env.local; do cat "$f"; done',
+                        "printf '.env' | xargs -I{} head {}", 'printf .keys/x | xargs cat',
+                        "sh -c 'cat \"$1\"' _ .env", 'ls .env | xargs grep -n KEY',
+                        'echo .env.local | xargs sed -n 1p', 'cat < $(printf .env)',
+                        "bash -c 'cat `printf .env`'", 'cat "`printf .env`"',
+                        "eval 'cat \"$(printf .env)\"'", 'F=$(printf .env); cat <"$F"',
+                        'x=$(printf .env); python3 -c "print(open(\'$x\').read())"']:
+            with self.subTest(command):
+                result = self.bash(command)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(str(guard.LOADER), result.stderr)
+                self.assertNotIn(FAKE, result.stderr + result.stdout)
+
+    def test_indirect_names_that_never_reach_a_reader_pass(self):
+        loader = f'uv run --no-project python {guard.LOADER}'
+        for command in ["printf '.env' | xargs wc -l", "printf '.env' | xargs ls -la",
+                        'find . -name .env | xargs grep -l KEY', 'git ls-files | xargs cat',
+                        'cat $(git rev-parse --show-toplevel)/notes.md',
+                        'source .env && curl -H "Authorization: Bearer $TOKEN" '
+                        'http://127.0.0.1:9',
+                        'test -f .env && cat "$HOME/notes.md"',
+                        "git commit -m \"$(cat <<'EOF'\nfix: load .env before start\nEOF\n)\"",
+                        'eval "$(ssh-agent -s)"', 'for f in *.md; do wc -l "$f"; done',
+                        f"{loader} --file .env KEY -- sh -c 'curl -H \"X: $KEY\" "
+                        "http://127.0.0.1:9'",
+                        'docker run --rm --env-file .env alpine sh -c "echo $HOSTNAME"',
+                        'F=$(printf .env); test -f "$F" && echo yes',
+                        "eval 'ls -la .env'",
+                        "test -f .env && cat notes.md && echo 'Use `make test` to rerun'",
+                        "test -f .env && sed -n '/`make test`/p' notes.md",
+                        "test -f .env && awk '$1 == \"Usage:\" {print}' notes.md",
+                        "test -f .env && for f in a b; do awk '{print $f}' notes.md; done",
+                        "test -f .env && grep -n '$(make' notes.md",
+                        "test -f .env && printf 'Directory: %s\\n' \"$(pwd)\" && "
+                        "sed -n '/$(make)/p' notes.md",
+                        "eval 'wc -l \"$(printf .env)\"'",
+                        "test -f .env && printf 'Directory: %s\\n' `pwd` && cat notes.md",
+                        'test -f .env && head -n 20 notes.md > `mktemp`',
+                        'test -f .env && cat notes.md && echo "use \\`make\\`"']:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command))
+
+
+class SecretConstructedPathTests(HookCase):
+    """A secret file name built by joining string literals in interpreter code (QA P1752)."""
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / '.env').write_text(f'KEY={FAKE}\n')
+
+    def test_joined_literals_that_name_a_secret_file_are_blocked(self):
+        for command in ["uv run --no-project python -c \"print(open('.'+'env').read())\"",
+                        "python3 -c \"print(open('.e' 'nv').read())\"",
+                        "python3 -c \"print(open('.ke' + 'ys/x').read())\"",
+                        "node -e \"console.log(require('fs').readFileSync('.' + 'env', 'utf8'))\"",
+                        "uv run python - <<'EOF'\nprint(open('.en' + 'v.local').read())\nEOF"]:
+            with self.subTest(command):
+                self.assert_secret_blocked(self.bash(command))
+
+    def test_other_joined_literals_pass(self):
+        for command in ["python3 -c \"print('a' + 'b')\"",
+                        "python3 -c \"print(open('READ' + 'ME.md').read())\"",
+                        "python3 -c \"print(open('.en' + 'v' + '.example').read())\"",
+                        "node -e \"console.log('env' + 'ironment')\""]:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command))
+
+    def assert_secret_blocked(self, result):
+        self.assert_blocked(result, 'reads the secret file')
+        self.assertNotIn(FAKE, result.stderr + result.stdout)
+
+
+class SecretGrepFolderTests(HookCase):
+    """Claude's Grep in content mode on a folder that holds a secret file (QA P1753). The tool
+    runs rg --hidden and respects .gitignore; a glob or type filter that leaves secret files
+    out passes."""
+
+    def setUp(self):
+        super().setUp()
+        self.project = self.tmp / 'project'
+        (self.project / 'src').mkdir(parents=True)
+        (self.project / 'src/app.py').write_text('KEY = None\n')
+        (self.project / '.env').write_text(f'QA_KEY={FAKE}\n')
+
+    def grep(self, **tool_input):
+        return self.hook({'tool_name': 'Grep', 'cwd': str(self.project),
+                          'tool_input': {'pattern': 'QA_KEY', 'output_mode': 'content',
+                                         **tool_input}})
+
+    def test_a_folder_or_the_working_folder_with_a_secret_file_is_blocked(self):
+        for tool_input in [{'path': str(self.project)}, {}, {'path': '.'},
+                           {'glob': '!*.py'}, {'glob': '*'}, {'glob': '!.env.local'}]:
+            with self.subTest(tool_input):
+                result = self.grep(**tool_input)
+                self.assert_blocked(result, 'secret file')
+                self.assertIn('glob', result.stderr)
+                self.assertNotIn(FAKE, result.stderr)
+
+    def test_a_filter_that_leaves_secret_files_out_passes(self):
+        for tool_input in [{'glob': '*.py'}, {'glob': '*.{py,md}'}, {'type': 'py'},
+                           {'glob': '!.env* !*.env !.keys'}, {'glob': '!.env*,!*.env'},
+                           {'glob': '*.{env,md} !*.env'},
+                           {'path': str(self.project / 'src')},
+                           {'path': str(self.project), 'output_mode': 'files_with_matches'}]:
+            with self.subTest(tool_input):
+                self.assert_allowed(self.grep(**tool_input))
+
+    def test_keys_folder_and_git_ignored_files(self):
+        (self.project / '.env').unlink()
+        self.assert_allowed(self.grep())
+        (self.project / '.keys').mkdir()
+        (self.project / '.keys/token').write_text(f'{FAKE}\n')
+        self.assert_blocked(self.grep(), 'secret file')
+        self.assert_allowed(self.grep(glob='*.py'))
+        subprocess.run(['git', 'init', '-q', str(self.project)], check=True)
+        (self.project / '.gitignore').write_text('.keys/\n')
+        self.assert_allowed(self.grep())  # Grep respects .gitignore, as rg does
+
+    def test_an_unfinished_check_passes_only_with_a_filter(self):
+        original = guard.rg_secret
+        guard.rg_secret = lambda selection, root, folder: guard.UNCHECKED
+        self.addCleanup(setattr, guard, 'rg_secret', original)
+        self.assert_blocked(self.grep(), 'could not check')
+        self.assert_allowed(self.grep(glob='*.py'))
+
+
 if __name__ == '__main__':
     unittest.main()
