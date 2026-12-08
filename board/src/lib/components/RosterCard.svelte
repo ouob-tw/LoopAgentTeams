@@ -7,8 +7,7 @@
 	import { lastSegment } from '#lib/board/agents.ts';
 	import { summaryPlain } from '#lib/board/summary-links.ts';
 	import { Explainer } from '#lib/board/explain.svelte.ts';
-	import { phaseText, type Controller } from '#lib/board/types.ts';
-	import { awayShortText } from '#lib/board/event-tasks.ts';
+	import { cardPhaseText, type Controller } from '#lib/board/types.ts';
 	import ControllerExplain from './ControllerExplain.svelte';
 	import ExplainTip from './ExplainTip.svelte';
 	import HcomBadge from './HcomBadge.svelte';
@@ -67,7 +66,7 @@
 			{/if}
 		</span>
 	</span>
-	<span class="phase" class:event-wait={!!controller.eventWait}>{summaryPlain(controller.eventWait ? awayShortText(controller.eventWait.taskName) : phaseText(controller))}</span>
+	<span class="phase" class:event-wait={!!controller.eventWait}>{summaryPlain(cardPhaseText(controller))}</span>
 	{#if controller.duty}
 		<span class="duty">{summaryPlain(controller.duty.text)}</span>
 	{/if}

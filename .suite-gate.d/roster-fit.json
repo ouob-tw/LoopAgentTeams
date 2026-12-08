@@ -5,7 +5,10 @@
         "board/tests/event-task-fixture.ts",
         "board/tests/event-away-fixture.ts",
         "board/tests/fake-helper.mjs",
-        "board/src/lib/board/event-tasks.ts"
+        "board/src/lib/board/event-tasks.ts",
+        "board/src/lib/board/types.ts",
+        "board/src/lib/components/RosterCard.svelte",
+        "board/src/lib/components/Roster.svelte"
       ],
       "tests": [
         "board/tests/browser/roster-fit.test.ts"

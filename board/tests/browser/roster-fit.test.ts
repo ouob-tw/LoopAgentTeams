@@ -1,6 +1,6 @@
 // The roster cards fit their marks and lines (#862), in a real browser on the built board, at 390px
 // (the phone's sideways rail) and 1280px: a card with ▲, the question count, 代決 and 無人 wraps its
-// marks onto a second row and cuts none of them; a controller closed for its event task reads
+// marks onto a second row and cuts none of them, and a manual one with 代決 shows no blank row of marks; a controller closed for its event task reads
 // 等：<task> on at most two lines ending in …; other cards' phase and duty take up to two lines;
 // no line is cut in half and no card leaves a tall blank below its lines. The explanation keeps
 // the whole text. Frames go to LAT_BOARD_SHOTS when it is set, in both themes.
@@ -40,25 +40,36 @@ const UNATTENDED = {
 	review: { state: 'ok', path: '/tmp/review.md', count: 1, parked: 0, delegated: [{ id: 'LAT-AS', kind: 'assumed', title: '設定頁按鈕文字用「儲存」' }] }
 };
 
+/** nefoka's: manual again (its grant ended), one delegated decision still not opened, so 代決 but no 無人. */
+const MANUAL_WITH_DELEGATED = {
+	...UNATTENDED,
+	session_id: 's-nefoka',
+	state: 'none',
+	settings: { ...UNATTENDED.settings, mode: { value: 'manual', layer: 'controller', source: null } },
+	layer_modes: { controller: 'manual', project: null, global: null }
+};
+
 /** ctrl closed for a long-named event task; rana waiting with a question, a delegated decision, 無人,
- *  a long phase and a long duty; vasuno closed with a short report. */
+ *  a long phase and a long duty; vasuno closed with a short report; nefoka waiting, manual, with 代決. */
 async function board() {
 	const s = await setup({ LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS: '0.1' });
 	await closedForTask(s, { name: TASK });
 	const ctrl = s.board.bound('shopee-chat-agent', 'grp-ctrl', { session_id: 'session-ctrl' });
 	const rana = s.board.bound('line-bridge', 'rana', { session_id: 's-rana', questions: [question({ id: 'Q-1', title: '要用哪個做法' })] });
 	const gone = s.board.bound('Morari', 'vasuno', { session_id: 's-vasuno' });
+	const manual = s.board.bound('obsidian-stack', 'nefoka', { session_id: 's-nefoka', questions: [question({ id: 'Q-2', title: '筆記要不要分資料夾' })] });
 	s.board.report('session-ctrl', { tag: 'DONE', summary: '三天前的回報', hcom_name: 'grp-ctrl', workspace: ctrl.workspace, time: new Date(T0 - 3 * 86_400_000).toISOString() });
 	s.board.report('s-rana', { tag: 'DECIDE', summary: PHASE, hcom_name: 'rana', workspace: rana.workspace, time: new Date().toISOString() });
 	writeFileSync(join(s.board.reportsDir, 's-rana.duty.json'), JSON.stringify({ text: DUTY, expected: '收得到也回得了', time: new Date().toISOString() }));
 	writeFileSync(join(s.board.reportsDir, 'session-ctrl.duty.json'), JSON.stringify({ text: '聊聊查訂單、卡券有貨、自動回覆', expected: '客人問得到答案', time: new Date(T0 - 4 * 86_400_000).toISOString() }));
 	s.board.report('s-vasuno', { tag: 'DONE', summary: '外掛維護', hcom_name: 'vasuno', workspace: gone.workspace, time: new Date().toISOString() });
-	s.board.setHelper({ output: { controllers: [ctrl, rana, gone] }, unattended: { output: { unattended: [{ ...UNATTENDED, session_id: 's-rana' }] } } });
-	ctrlClosed(s, { agents: [{ name: 'rana', session_id: 's-rana', status: 'listening' }] });
+	s.board.report('s-nefoka', { tag: 'DECIDE', summary: 'Daily Stream Analysis 每日整理', hcom_name: 'nefoka', workspace: manual.workspace, time: new Date().toISOString() });
+	s.board.setHelper({ output: { controllers: [ctrl, rana, gone, manual] }, unattended: { output: { unattended: [{ ...UNATTENDED, session_id: 's-rana' }, MANUAL_WITH_DELEGATED] } } });
+	ctrlClosed(s, { agents: [{ name: 'rana', session_id: 's-rana', status: 'listening' }, { name: 'nefoka', session_id: 's-nefoka', status: 'listening' }] });
 	await eventually(async () => {
 		const read = await (await call(s.board, 'POST', '/api/refresh', { cookie: s.cookie })).json();
-		return read.controllers.length === 3 && read.controllers.some((controller: { id: string; status: string }) => controller.id === 'session-ctrl' && controller.status === 'closed');
-	}, 'the three controllers, ctrl closed');
+		return read.controllers.length === 4 && read.controllers.some((controller: { id: string; status: string }) => controller.id === 'session-ctrl' && controller.status === 'closed');
+	}, 'the four controllers, ctrl closed');
 	return s;
 }
 
@@ -70,7 +81,7 @@ async function visit(s: Board, width: number) {
 	await tab.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 761 });
 	await tab.send('Page.navigate', { url: `${s.board.url}/` });
 	await tab.boardStarted();
-	await tab.until(`document.querySelectorAll('.people [data-controller]').length === 3 && !!document.querySelector('${MARKS_CARD} .unattended') && !!document.querySelector('${MARKS_CARD} .delegated')`, 'the roster with every mark');
+	await tab.until(`document.querySelectorAll('.people [data-controller]').length === 4 && !!document.querySelector('.people [data-controller="nefoka"] .delegated') && !!document.querySelector('${MARKS_CARD} .unattended') && !!document.querySelector('${MARKS_CARD} .delegated')`, 'the roster with every mark');
 }
 
 async function frames(name: string) {
@@ -88,6 +99,8 @@ interface Fit {
 	clippedMarks: string[];
 	/** Rows the marks take. */
 	markRows: number;
+	/** Rows of the name and marks that show nothing (only an empty box). */
+	blankMarkRows: number;
 	/** Each phase and duty: lines shown, whether text is hidden past them, and whether a 2-line clamp ends it in …. */
 	lines: { part: string; lines: number; cut: boolean; clamp: string; overflow: string }[];
 	/** A text line whose bottom is past the card's content box (cut in half). */
@@ -113,6 +126,10 @@ const fit = (selector: string) =>
 	}).map(named);
 	// Marks on one row share their middle.
 	const markRows = new Set(marks.map((node) => { const r = node.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2 / 4); })).size;
+	const row = (node) => { const r = node.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2 / 4); };
+	const boxes = [...card.querySelectorAll('.who > *')].filter((node) => node.getBoundingClientRect().width > 0);
+	const showing = (node) => node.innerText.trim() !== '' || node.matches('.mark, :has(.mark)');
+	const blankMarkRows = [...new Set(boxes.map(row))].filter((at) => !boxes.some((node) => row(node) === at && showing(node))).length;
 	const lines = [...card.querySelectorAll('.phase, .duty')].map((node) => {
 		const s = getComputedStyle(node);
 		const lineHeight = parseFloat(s.lineHeight) || parseFloat(s.fontSize) * 1.2;
@@ -122,7 +139,7 @@ const fit = (selector: string) =>
 	const shown = [...card.children].filter((node) => node.getBoundingClientRect().height > 0);
 	const phase = card.querySelector('.phase');
 	const lineHeight = parseFloat(getComputedStyle(phase).lineHeight) || parseFloat(getComputedStyle(phase).fontSize) * 1.2;
-	return { clippedMarks, markRows, lines, halfCut, content: shown.at(-1).getBoundingClientRect().bottom - shown[0].getBoundingClientRect().top, lineHeight };
+	return { clippedMarks, markRows, blankMarkRows, lines, halfCut, content: shown.at(-1).getBoundingClientRect().bottom - shown[0].getBoundingClientRect().top, lineHeight };
 })()`);
 
 /** Every card: no mark cut, no line cut in half, phase and duty within two lines, and a cut one ends in … by the clamp. */
@@ -130,10 +147,10 @@ async function everyCardFits(width: number) {
 	const ids = await tab.eval<string[]>(`[...document.querySelectorAll('.people [data-controller]')].map((card) => card.dataset.controller)`);
 	for (const id of ids) {
 		const card = await fit(`.people [data-controller="${id}"]`);
-		expect({ id, width, clippedMarks: card.clippedMarks, halfCut: card.halfCut }).toEqual({ id, width, clippedMarks: [], halfCut: [] });
+		expect({ id, width, clippedMarks: card.clippedMarks, halfCut: card.halfCut, blankMarkRows: card.blankMarkRows }).toEqual({ id, width, clippedMarks: [], halfCut: [], blankMarkRows: 0 });
 		for (const line of card.lines) {
 			expect(line.lines).toBeLessThanOrEqual(2);
-			if (line.cut) expect({ id, ...line, clamp: line.clamp, overflow: line.overflow }).toEqual({ id, ...line, clamp: '2', overflow: 'hidden' });
+			if (line.cut) expect({ id, ...line }).toEqual({ id, ...line, clamp: '2', overflow: 'hidden' });
 		}
 	}
 }

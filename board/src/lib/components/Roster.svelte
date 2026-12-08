@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The controller roster: three-line cards on a wide screen, a strip of two-line tags on a phone,
+	// The controller roster: cards on a wide screen, a sideways strip of the same cards on a phone,
 	// a faint line between the runs of one status. Idle and closed controllers that last reported
 	// over a day ago are one row at the end that opens their list. Controllers launched from the
 	// board and not bound yet go first, each a card of its own until its controller takes its place.
@@ -115,9 +115,13 @@
 		.people > :global(.person:has(.phase.event-wait)) {
 			max-width: 17rem;
 		}
-		/* Every card shows its phase (#862: it fills the height the event-wait card sets), at the 16px floor. */
-		.people > :global(.person) :global(.phase) {
+		/* Every controller's card shows its phase (#862: it fills the height the event-wait card
+		   sets), at the 16px floor; a launch card has only its tag word. */
+		.people > :global(.person:not(.launch)) :global(.phase) {
 			font-size: max(1rem, var(--min-font, 0px));
+		}
+		.people > :global(.person.launch) :global(.phase) {
+			display: none;
 		}
 	}
 </style>
