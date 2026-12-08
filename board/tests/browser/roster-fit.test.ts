@@ -37,7 +37,7 @@ const UNATTENDED = {
 	draft: null,
 	problems: [],
 	files: [],
-	review: { state: 'ok', path: '/tmp/review.md', count: 1, parked: 0, delegated: [{ id: 'LAT-AS', kind: 'assumed', title: '設定頁按鈕文字用「儲存」' }] }
+	review: { state: 'ok', path: '/nonexistent/lat/review.md', count: 1, parked: 0, delegated: [{ id: 'LAT-AS', kind: 'assumed', title: '設定頁按鈕文字用「儲存」' }] }
 };
 
 /** nefoka's: manual again (its grant ended), one delegated decision still not opened, so 代決 but no 無人. */
