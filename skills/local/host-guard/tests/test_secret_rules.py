@@ -203,6 +203,8 @@ class SecretSearchTests(HookCase):
         self.assert_blocked(self.bash("grep -rn --exclude='.e*v' --exclude='.env.?*' "
                                       "--exclude='?*.env' --exclude-dir=.keys KEY src"),
                             'could not check')  # covers the samples, not the families
+        self.assert_blocked(self.bash("grep -rn --exclude='**/.env*' --exclude='*.env' "
+                                      "--exclude-dir=.keys KEY src"), 'could not check')
         self.assert_allowed(self.bash('rg -n KEY src'))  # plain rg: unchecked but not blocked
         for command in ["grep -rn KEY src --exclude='.env*' --exclude='*.env' --exclude-dir=.keys",
                         'grep -rl KEY src']:

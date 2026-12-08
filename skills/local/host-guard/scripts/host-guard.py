@@ -2421,10 +2421,10 @@ def secret_below(root, includes, excludes, exclude_dirs):
     if not queue:
         return None
     # Only an exclusion proves it: a name filter (--include='*.txt') can match .env.txt.
-    patterns = {p.strip('/').removeprefix('**/') for p in excludes}
+    patterns = set(excludes)  # grep matches each pattern as written against base names
     files_out = (bool(patterns & {'*', '.*', '.env*'}) or {'.env', '.env.*'} <= patterns) \
         and bool(patterns & {'*', '*.env'})  # whole families, not sample names
-    keys_out = left_out(SECRET_DIR, exclude_dirs)
+    keys_out = any(fnmatch.fnmatch(SECRET_DIR, p) for p in exclude_dirs)
     return None if files_out and keys_out else UNCHECKED
 
 
