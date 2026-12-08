@@ -107,7 +107,7 @@ lat-unattended.py close --reason <off|quota|delivered|cancelled|handover>
 
 ## 代決與提問
 
-`status` 顯示「無人授權有效」時，原本要問使用者的事照 [參謀](advisors.md) 先記 `advising` 再諮詢，依結果寫成下列其中一種。
+`status` 顯示「無人授權有效」時，原本要問使用者的事照 [參謀](advisors.md#諮詢流程) 先以 `question advise` 記 `advising` 再諮詢，依結果寫成下列其中一種。
 
 | 情況 | 紀錄狀態 |
 |---|---|

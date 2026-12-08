@@ -64,6 +64,9 @@ LAT record; ``ask`` reads the section from standard input without ``--file``::
       [--advisor TEXT] [--help-question] [--session-id ID] [--question TEXT] \
       [--authority-gap TEXT] [--blocked-work TEXT] [--exempt-basis TEXT] [--tried TEXT] \
       [--visual [LETTER|][LABEL|]URL]...
+  question advise [--questions PATH] [--decisions DIR] [--id ID] [--file section.md] \
+      --authority-gap TEXT --blocked-work TEXT [--help-question --tried TEXT] \
+      [--session-id ID] [--question TEXT]
   question approve [--decisions DIR] --id ID --scope TEXT
   question record-chat [--questions PATH] [--decisions DIR] --id ID --text TEXT \
       --source TEXT
@@ -237,6 +240,7 @@ from questions import (
     submit_question_answers,
     sync_decision_record,
     new_decision_record,
+    decided_elsewhere,
     upsert_question,
     upsert_question_written,
     withdraw_question,
@@ -497,6 +501,19 @@ def _build_parser():
     ask.add_argument("--visual", action="append", default=[], metavar="[LETTER|][LABEL|]URL")
     for field in ASK_RECORD_FIELDS:
         ask.add_argument(field)
+    advise = question_commands.add_parser(
+        "advise", description="Create the `advising` record for an advisor consultation. "
+        "Numbers are shared with `question ask`; an existing record is never overwritten.")
+    advise.add_argument("--questions", type=Path)
+    advise.add_argument("--decisions", type=Path)
+    advise.add_argument("--id", help="omit for a new record: the next unused D<N> is assigned; "
+                        "an existing record of this ID is refused")
+    advise.add_argument("--file", type=Path)
+    advise.add_argument("--help-question", action="store_true")
+    advise.add_argument("--authority-gap", required=True)
+    advise.add_argument("--blocked-work", required=True)
+    for field in ("--session-id", "--question", "--tried"):
+        advise.add_argument(field)
     approve = question_commands.add_parser("approve")
     approve.add_argument("--decisions", type=Path)
     approve.add_argument("--id", required=True)
@@ -899,6 +916,51 @@ def _create_numbered_record(decisions, record_text):
                     return path.stem
 
 
+def _next_free_id(decisions):
+    numbers = [int(match[1]) for entry in Path(decisions).iterdir()
+               if (match := re.fullmatch(r"D([0-9]+)\.md", entry.name))]
+    return f"D{max(numbers, default=0) + 1}"
+
+
+def _advise(args):
+    """Create the ``advising`` record of an advisor consultation; never touch an existing one."""
+    text = sys.stdin.read() if args.file is None else args.file.read_text(encoding="utf-8")
+    incoming = _question_input(text)
+    decisions = Path(args.decisions)
+    if not decisions.is_dir():
+        raise ValueError(f"decisions directory does not exist: {decisions}")
+    tried = " ".join(args.tried.split()) if args.tried is not None else None
+    if tried is not None and not args.help_question:
+        raise ValueError("--tried only applies to a help question")
+    if args.help_question:
+        check_done_option(args.id or "(new)", incoming)
+        if not tried:
+            raise ValueError("a help question needs --tried: what was already tried and the "
+                             "result, or why only the user's account or device has the answer")
+    session = args.session_id or _ask_session(args.questions)
+
+    def record_text(question_id):
+        return new_decision_record(
+            question_id, incoming, advisor=None, session_id=session, question=args.question,
+            authority_gap=args.authority_gap, blocked_work=args.blocked_work,
+            help_question=args.help_question, tried=tried, status="advising")
+
+    if args.id is None:
+        args.id = _create_numbered_record(decisions, record_text)
+    else:
+        path = decisions / f"{args.id}.md"
+        with _path_lock(path):
+            if path.exists():
+                raise ValueError(
+                    f"{path} already exists; nothing written. For a new consultation omit "
+                    f"--id (the next unused number is now {_next_free_id(decisions)}); "
+                    f"to change your own record, edit it or ask it with question ask --id "
+                    f"{args.id}")
+            _replace_locked(path, record_text(args.id))
+    print(f"{args.id} r1 advising")
+    return 0
+
+
 def _ask(args):
     """One controller command per question: record, panel question, version, gap check."""
     text = _input_section(args)
@@ -945,11 +1007,18 @@ def _ask(args):
         status = read_decision_status(path)
         if status.error:
             raise ValueError(f"decision record status unreadable: {status.error}")
+        owner = decided_elsewhere(path, args.questions, _ask_session(args.questions))
+        if owner:
+            raise ValueError(
+                f"{args.id} is {owner[1]} by another controller (session {owner[0]}); nothing "
+                f"written. Ask your question as a new record: omit --id (the next unused "
+                f"number is now {_next_free_id(args.decisions)})")
         _check_exempt_basis(read_advisor_words(path), read_exempt_basis(path), args.decisions)
         help_question = args.help_question or read_decision_kind(path) == "help"
-        # A question already archived from the panel continues from the record's version.
+        # A question already archived from the panel continues from the record's version;
+        # an advising record was never on the panel, so its r1 is the first question.
         known = decision_revision(path) or 0
-        first_revision = max(1, known + (status.status != "pending"))
+        first_revision = max(1, known + (status.status not in ("pending", "advising")))
     if help_question:
         check_done_option(args.id or "(new)", incoming)
         if not (args.tried if created else read_tried(path)):
@@ -991,7 +1060,8 @@ def _ask(args):
     else:
         reopen = status.status != "pending"
         # An earlier ask that wrote the panel but failed to sync may be rerun to finish.
-        if reopen and not written and decision_revision(path) == revision:
+        if (reopen and status.status != "advising" and not written
+                and decision_revision(path) == revision):
             raise ValueError(f"{args.id} is {status.status} and the question is unchanged; "
                              "change the question to ask again")
         sync_decision_record(path, revision, reopen=reopen,
@@ -1063,6 +1133,8 @@ def main(argv=None):
             return code
         if args.command == "question" and args.question_command == "ask":
             return _ask(args)
+        if args.command == "question" and args.question_command == "advise":
+            return _advise(args)
         if args.command == "question" and args.question_command == "approve":
             approve_answer(args.decisions, args.id, args.scope)
             print(f"{args.id} approved")

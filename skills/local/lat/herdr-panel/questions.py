@@ -1443,16 +1443,18 @@ def _record_question_lines(question_id, incoming, question=None):
 
 def new_decision_record(question_id, incoming, *, advisor, session_id, question=None,
                         authority_gap=None, blocked_work=None, help_question=False,
-                        exempt_basis=None, tried=None, grant=None):
-    """The text of a new pending decision record for ``question ask``, at r1.
+                        exempt_basis=None, tried=None, grant=None, status="pending"):
+    """The text of a new decision record at r1: pending for ``question ask``, or
+    ``advising`` for ``question advise``, which has no advisor line yet.
 
     Unset fields default from the question: its title and its option letters and labels.
     ``grant`` (``r<round> v<version>``) is the unattended grant in effect when it is asked.
     """
     heading, question_line, options_line = _record_question_lines(question_id, incoming, question)
     # The advisor line sits right below the status line (references/advisors.md).
-    lines = [heading, "", "- status: pending",
-             f"- advisor: {advisor}"]
+    lines = [heading, "", f"- status: {status}"]
+    if advisor is not None:
+        lines.append(f"- advisor: {advisor}")
     if exempt_basis:
         lines.append(f"- exempt-basis: {exempt_basis}")
     if help_question:
@@ -1762,6 +1764,63 @@ def foreign_decision_ids(questions_path, decisions_path, session_id):
         if session != session_id and (session is not None or decision.stem in others):
             foreign.add(decision.stem)
     return foreign
+
+
+# Statuses that still wait for an answer or advice; any other status holds a decision.
+OPEN_STATUSES = ("pending", "advising", PARKED)
+
+
+def _session_records(lat):
+    """Every readable ``.lat/sessions/<id>.json`` as ``{session id: record}``."""
+    records = {}
+    for path in sorted((Path(lat) / "sessions").glob("*.json")):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            continue
+        if isinstance(record, dict):
+            records[path.stem] = record
+    return records
+
+
+def _handed_over_sessions(lat, session_id):
+    """The sessions this controller took over: each ended record whose ``successor`` names
+    it, or names a controller that took over from one of them (``deactivate --successor``)."""
+    records = _session_records(lat)
+    own = records.get(session_id, {}).get("hcom_name") if session_id else None
+    names, found = {own} - {None}, set()
+    while names:
+        name = names.pop()
+        for sid, record in records.items():
+            if sid not in found and sid != session_id and record.get("successor") == name:
+                found.add(sid)
+                if record.get("hcom_name"):
+                    names.add(record["hcom_name"])
+    return found
+
+
+def decided_elsewhere(decision_path, questions_path, session_id):
+    """``(session, status)`` when another controller's record already holds a decision, else None.
+
+    Ownership follows ``foreign_decision_ids``: the record is this controller's when its
+    ``- session:`` is ``session_id`` or its question is in ``questions_path`` or that file's
+    archive; a record with no session line has no owner. A controller that took over through
+    a handover owns its predecessors' records too. Only a record no longer open
+    (``OPEN_STATUSES``) is returned: an approved, answered or delegated decision.
+    """
+    decision_path = Path(decision_path)
+    session = read_decision_session(decision_path)
+    status = read_decision_status(decision_path).status
+    if session is None or session == session_id or status in OPEN_STATUSES:
+        return None
+    if questions_path is not None:
+        questions_path = Path(questions_path)
+        for path in (questions_path, _archive_path(questions_path)):
+            if path.exists() and decision_path.stem in _file_question_ids(path):
+                return None
+    if session in _handed_over_sessions(decision_path.parent.parent, session_id):
+        return None
+    return session, status
 
 
 def pending_question_gaps(questions_path, decisions_path, *, session_id=None):
