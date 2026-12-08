@@ -35,8 +35,8 @@ uv run --no-project python <skill>/scripts/load-env.py --file .keys/openai --raw
 2026-12-09 一位 Agent 讀 `~/.codex/config.toml`，把本機 CLIProxyAPI 的金鑰印進輸出，所以這些設定檔比照金鑰檔擋下，擋與放行的指令同上（多擋 `source`：它會把檔案當指令執行並印出錯誤行）：
 
 - 內建名單：`~/.codex/config.toml`、`~/.codex/auth.json`、`~/.claude/.credentials.json`、`~/.claude.json`、`~/.claude/backups/`、`~/cliproxyapi/config.yaml`、`~/cliproxyapi/auths/`、`~/cliproxyapi/secrets.txt`；設了 `CODEX_HOME`、`CLAUDE_CONFIG_DIR` 時，那裡的同名檔也算。結尾 `/` 是資料夾，底下全部都算。
-- 家目錄底下的項目在任何資料夾下的同一段路徑也算（暫存 HOME 裡的副本、`/root/.codex/config.toml`）；檔名後面多一段的備份（`config.toml.bak`、`.claude.json.backup`）也算，範本（`config.toml.example`）不算。
-- 名單可在設定檔的 `secret_paths` 加路徑，不用改程式（見[設定](#設定)）。
+- 內建名單中家目錄底下的項目，在任何資料夾下的同一段路徑也算（暫存 HOME 裡的副本、`/root/.codex/config.toml`）；檔名後面多一段的備份（`config.toml.bak`、`.claude.json.backup`）也算，範本（`config.toml.example`）不算。
+- 名單可在設定檔的 `secret_paths` 加路徑，不用改程式（見[設定](#設定)）；加的路徑只擋那個位置與它的備份。
 - 要查或改設定：把 Python 腳本存成檔案，在腳本裡寫設定檔路徑，只改需要的鍵，只印鍵名或「有／沒有」，不印值，再用 `uv run --no-project python 腳本` 執行。路徑寫在腳本的命令列參數、`python -c` 或餵給 Python 的 heredoc 都會擋。`cp F F.bak` 備份與 `ls`、`test -f`、`stat`、`grep -l` 放行。
 
 已知限制：只看指令文字，用來接住手誤，不是資安防線。腳本檔或程式自己讀 `.env` 再印出（`uv run app.py`、`docker compose config`）、`xargs`、`$(…)` 組出的路徑、變數裡事先 export 的值、`ag`／`ack` 的遞迴搜尋、容器裡的路徑（`docker exec … cat /app/config.yaml`，要擋就把容器內路徑加進 `secret_paths`）都不檢查；遞迴搜尋只檢查名單上實際位置的設定檔，其他位置的副本要在 5000 個項目內走到才擋；`grep -r` 範圍超過 5000 個項目且已加排除時，排除是分大小寫的，大寫檔名（`PROD.ENV`）不在保護內。有 Grep 工具的 Claude 版本搜整個資料夾（不指定金鑰檔或 glob）時不擋（2026-12 這台主機的 Claude Code 沒有 Grep 工具，搜尋走 Bash，照上面的規則擋）。Codex 只檢查 shell 指令。

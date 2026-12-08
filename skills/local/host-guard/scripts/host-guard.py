@@ -37,6 +37,7 @@ import collections
 import copy
 import difflib
 import fnmatch
+import functools
 import glob
 import ipaddress
 import itertools
@@ -2136,6 +2137,7 @@ DEFAULT_SECRET_PATHS = ('~/.codex/config.toml', '~/.codex/auth.json',
 # Client folders the user can move: (variable, default, key files in it).
 CLIENT_HOMES = (('CODEX_HOME', '~/.codex', ('config.toml', 'auth.json')),
                 ('CLAUDE_CONFIG_DIR', '~/.claude', ('.credentials.json',)))
+CLIENT_HOME_DEFAULTS = {variable: default for variable, default, _ in CLIENT_HOMES}
 CLIENT_HOME_REF = re.compile(r'\$(?:\{(CODEX_HOME|CLAUDE_CONFIG_DIR)\}|(CODEX_HOME|CLAUDE_CONFIG_DIR)\b)')
 # shown: as configured; path: absolute; tail: the parts below the home folder (None outside
 # it); folder: everything below path counts.
@@ -2166,18 +2168,21 @@ class ConfigPath(str):
 
 def build_listed(extra):
     home = os.path.expanduser('~')
-    items = [*DEFAULT_SECRET_PATHS, *(p for p in extra if p.startswith(('/', '~/')))]
+    built_in = list(DEFAULT_SECRET_PATHS)
     for variable, _, names in CLIENT_HOMES:
         value = os.environ.get(variable, '')
         if value.startswith('/'):
-            items += [os.path.join(value, name) for name in names]
+            built_in += [os.path.join(value, name) for name in names]
     entries = []
-    for shown in items:
+    for shown in built_in:
         path = os.path.normpath(os.path.expanduser(shown))
         tail = None
         if home not in ('', '/') and path != home and within(path, home):
             tail = Path(os.path.relpath(path, home)).parts
         entries.append(Listed(shown, path, tail, shown.endswith('/')))
+    # a path the user adds counts only where it is, so a fixture with the same name passes
+    entries += [Listed(shown, os.path.normpath(os.path.expanduser(shown)), None,
+                       shown.endswith('/')) for shown in extra if shown.startswith(('/', '~/'))]
     return entries
 
 
@@ -2229,12 +2234,28 @@ def listed_path(full, word, exact):
     return found
 
 
+def expand_known(word):
+    """word with $HOME, other set variables and the client folders (set or not) expanded as
+    the hook sees them; variables it cannot resolve stay as written."""
+    def client_home(match):
+        variable = match.group(1) or match.group(2)
+        return os.environ.get(variable) or CLIENT_HOME_DEFAULTS[variable]
+    word = CLIENT_HOME_REF.sub(client_home, word)
+    return os.path.expanduser(os.path.expandvars(word))
+
+
+def search_root(word, folder):
+    """The absolute folder a search starts at, or None when a variable is left unresolved."""
+    word = expand_known(word)
+    if '$' in word or '`' in word:
+        return None
+    return os.path.normpath(os.path.join(str(folder), word))
+
+
 def listed_variable_word(word, folder):
     """The listed entry a word with $VAR names: $HOME and the client folders expand as the
     hook sees them; for other variables the parts after the last one must match a tail."""
-    word = CLIENT_HOME_REF.sub(lambda m: os.environ.get(m.group(1) or m.group(2)) or dict(
-        (v, d) for v, d, _ in CLIENT_HOMES)[m.group(1) or m.group(2)], word)
-    word = os.path.expanduser(os.path.expandvars(word))
+    word = expand_known(word)
     if '$' not in word and '`' not in word:
         return listed_match(os.path.normpath(os.path.join(str(folder), word)))
     parts = word.split('/')
@@ -2247,18 +2268,26 @@ def listed_in_text(text):
     """The listed entry a piece of code names (all parts of its tail, in order), else None."""
     for entry in listed():
         if not entry.tail:
-            if entry.path in text:
+            if entry.path in text or entry.shown.rstrip('/') in text:
                 return entry.shown
             continue
-        position = 0
-        for token in entry.tail:
-            position = text.find(token, position)
-            if position < 0:
-                break
-            position += len(token)
-        else:
+        if listed_text_pattern(entry.tail).search(text):
             return entry.shown
     return None
+
+
+@functools.lru_cache(maxsize=None)
+def listed_text_pattern(tail):
+    """The parts of a tail written next to each other in code: joined by /, or as separate
+    strings joined by `, ` or ` / ` (os.path.join, pathlib) - not scattered through the text."""
+    return re.compile(r'''[\s'"/,+]*'''.join(re.escape(part) for part in tail) + r'(?![\w-])')
+
+
+def name_filter(patterns):
+    """keep(parts) for a search limited to file names matching any of patterns (the last
+    component of each); no patterns keeps everything."""
+    names = [p.rsplit('/', 1)[-1] for p in patterns]
+    return lambda parts: not names or any(fnmatch.fnmatch(parts[-1], n) for n in names)
 
 
 def listed_reached(root, keep):
@@ -2566,6 +2595,31 @@ def grep_searched(name, rules):
     return not rules or rules[0][0] != 'include'
 
 
+def rg_type_filter(selection):
+    """name -> whether rg's -t/--type and -T/--type-not options keep a file of that name,
+    with the globs from `rg --type-list`; keeps everything when rg cannot say."""
+    wanted = [v for o, v in zip(selection, selection[1:]) if o in ('-t', '--type')]
+    unwanted = [v for o, v in zip(selection, selection[1:]) if o in ('-T', '--type-not')]
+    rg = shutil.which('rg')
+    if not (wanted or unwanted) or not rg:
+        return lambda name: True
+    try:
+        listing = subprocess.run([rg, '--type-list'], capture_output=True, text=True,
+                                 timeout=RG_TIMEOUT).stdout
+    except (OSError, subprocess.SubprocessError):
+        return lambda name: True
+    globs = {}
+    for line in listing.splitlines():
+        kind, _, patterns = line.partition(':')
+        globs[kind.strip()] = [g.strip() for g in patterns.split(',') if g.strip()]
+
+    def matches(name, kinds):
+        return any(fnmatch.fnmatch(name, g) for k in kinds for g in globs.get(k, []))
+    if any(k not in globs for k in wanted + unwanted):
+        return lambda name: True  # --type-add or a typo: rg decides, keep the block
+    return lambda name: (not wanted or matches(name, wanted)) and not matches(name, unwanted)
+
+
 def secret_below(root, rules, exclude_dirs):
     """The first secret file a recursive search of root would read, UNCHECKED when the walk
     ran out of budget and the options do not leave secret files out, else None. Looks at up
@@ -2575,9 +2629,6 @@ def secret_below(root, rules, exclude_dirs):
         return any(fnmatch.fnmatch(name, p) for p in patterns)
 
     includes = [p for kind, p in rules if kind == 'include']
-
-    def searched(name):
-        return grep_searched(name, rules)
 
     if os.path.isfile(root):
         return None
@@ -2601,9 +2652,9 @@ def secret_below(root, rules, exclude_dirs):
                 if entry.name == SECRET_DIR and not includes:
                     return entry.path
                 queue.append(entry.path)
-            elif (keys or secret_name(entry.name)) and searched(entry.name):
+            elif (keys or secret_name(entry.name)) and grep_searched(entry.name, rules):
                 return entry.path
-            elif listed_match(os.path.normpath(entry.path)) and searched(entry.name):
+            elif listed_match(os.path.normpath(entry.path)) and grep_searched(entry.name, rules):
                 return ConfigPath(entry.path)
     if not queue:
         return None
@@ -2631,13 +2682,15 @@ def search_problem(tool, args, folder):
         return None
     rg = tool == 'rg'
     for word in operands or ['.']:
-        if '$' in word or '`' in word:
+        root = search_root(word, folder)
+        if root is None:
             continue
-        root = os.path.normpath(os.path.join(str(folder), os.path.expanduser(word)))
+        types = rg_type_filter(selection) if rg else None
         found = listed_reached(root, (lambda parts: (
             hidden or not any(p.startswith('.') for p in parts))
             and not any(fnmatch.fnmatch(p, g) for p in parts for g in exclude_dirs)
-            and (not includes or any(fnmatch.fnmatch(parts[-1], g) for g in includes)))
+            and name_filter(includes)(parts)
+            and types(parts[-1]))
             if rg else (lambda parts: grep_searched(parts[-1], rules) and not any(
                 fnmatch.fnmatch(p, g) for p in parts[:-1] for g in exclude_dirs)))
         if found:
@@ -2672,19 +2725,18 @@ def find_problem_secret(args, folder):
         if secret_pattern(pattern.rsplit('/', 1)[-1]):
             return SECRET_READ_MESSAGE, {'path': pattern}
     for word in starts or ['.']:
-        if '$' in word or '`' in word:
+        root = search_root(word, folder)
+        if root is None:
             continue
-        root = os.path.normpath(os.path.join(str(folder), os.path.expanduser(word)))
-        found = listed_reached(root, lambda parts: not names or any(
-            fnmatch.fnmatch(parts[-1], n.rsplit('/', 1)[-1]) for n in names))
+        found = listed_reached(root, name_filter(names))
         if found:
             return SECRET_READ_MESSAGE, {'path': found}
     if names:
         return None
     for word in starts or ['.']:
-        if '$' in word or '`' in word:
+        root = search_root(word, folder)
+        if root is None:
             continue
-        root = os.path.normpath(os.path.join(str(folder), os.path.expanduser(word)))
         found = secret_below(root, [], [])
         if found == UNCHECKED:
             return SECRET_UNCHECKED_MESSAGE, {'root': word}
@@ -2857,7 +2909,9 @@ def statement_secret(words, folder, variables):
     elif name in ('find', 'bfs'):
         problem = find_problem_secret(args, folder)
     elif name in ('fd', 'fdfind'):
-        execs = any(w in ('-x', '-X', '--exec', '--exec-batch') for w in args)
+        runs = [args[i + 1] for i, w in enumerate(args[:-1])
+                if w in ('-x', '-X', '--exec', '--exec-batch')]
+        execs = any(os.path.basename(r) not in SECRET_NAME_ONLY for r in runs)
         problem = generic_problem(args, folder) if execs else None
         if execs and not problem and any('.env' in w or SECRET_DIR in w for w in args):
             problem = SECRET_READ_MESSAGE, {'path': '.env'}
@@ -2881,15 +2935,19 @@ def statement_secret(words, folder, variables):
 
 
 def fd_listed(args, folder):
-    """fd -x on a listed config: a word naming part of one, or a folder holding one."""
+    """fd -x on a listed config: a word naming one, or a folder holding one (the current
+    folder when no folder is given)."""
+    roots = []
     for word in args:
-        if any(token in word for entry in listed() for token in entry.tail or (entry.path,)):
+        if listed_in_text(word):
             return SECRET_READ_MESSAGE, {'path': ConfigPath(word)}
-        root = os.path.normpath(os.path.join(str(folder), os.path.expanduser(word)))
-        if not word.startswith('-') and os.path.isdir(root):
-            found = listed_reached(root, lambda parts: True)
-            if found:
-                return SECRET_READ_MESSAGE, {'path': found}
+        root = search_root(word, folder)
+        if not word.startswith('-') and root and os.path.isdir(root):
+            roots.append(root)
+    for root in roots or [str(folder)]:
+        found = listed_reached(root, lambda parts: True)
+        if found:
+            return SECRET_READ_MESSAGE, {'path': found}
     return None
 
 
@@ -3002,10 +3060,8 @@ def secret_tool_problem(tool, tool_input, cwd):
         if not found:
             root = os.path.normpath(os.path.join(str(cwd), os.path.expanduser(
                 path if isinstance(path, str) and path else '.')))
-            globs = [g.rsplit('/', 1)[-1] for g in braces(pattern)] \
-                if isinstance(pattern, str) and pattern else []
-            found = listed_reached(root, lambda parts: not globs or any(
-                fnmatch.fnmatch(parts[-1], g) for g in globs))
+            found = listed_reached(root, name_filter(
+                braces(pattern) if isinstance(pattern, str) and pattern else []))
         if found:
             return secret_message((SECRET_READ_MESSAGE, {'path': found}))
     return None

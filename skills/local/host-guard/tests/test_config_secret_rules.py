@@ -76,7 +76,10 @@ class ConfigReadTests(ConfigSecretCase):
                         "uv run python - <<'EOF'\nimport json\nprint(json.load(open("
                         "'/x/.claude.json')))\nEOF",
                         "node -e \"console.log(require('fs').readFileSync("
-                        "require('os').homedir() + '/cliproxyapi/config.yaml', 'utf8'))\""]:
+                        "require('os').homedir() + '/cliproxyapi/config.yaml', 'utf8'))\"",
+                        "python3 -c \"import os; print(open(os.path.join(os.environ['HOME'], "
+                        "'.claude', '.credentials.json')).read())\"",
+                        'fd config.toml ~/.codex -x cat', 'fd -x cat', 'fd . -X head']:
             with self.subTest(command):
                 self.assert_config_blocked(self.bash(command, cwd=self.home))
 
@@ -91,6 +94,9 @@ class ConfigReadTests(ConfigSecretCase):
                         'cat ~/cliproxyapi/config.example.yaml', 'cat ~/.claude/settings.json',
                         'cat ~/.codex/hooks.json', 'cat config.toml', 'cat proj/app.py',
                         'git commit -m "fix: stop printing ~/.codex/config.toml"',
+                        'fd config.toml -x wc -l', 'fd auths proj -x cat',
+                        "python3 -c \"print(Path('.codex').exists(), 'config.toml')\"",
+                        "python3 -c \"print(os.path.join(h, 'docs'), 'backups')\"",
                         'hcom send @x -- "do not read ~/.claude.json"']:
             with self.subTest(command):
                 self.assert_allowed(self.bash(command, cwd=self.home))
@@ -109,7 +115,10 @@ class ConfigSearchTests(ConfigSecretCase):
                         'rg --hidden key ~/.codex', 'rg key ~/.codex', 'grep -rn key .codex',
                         "grep -rn --exclude='.env*' --exclude='*.env' --exclude-dir=.keys key ~",
                         'find ~/cliproxyapi -type f -exec cat {} +',
-                        "find ~ -name config.toml -exec cat {} \\;"]:
+                        "find ~ -name config.toml -exec cat {} \\;",
+                        'grep -rn key "$HOME/cliproxyapi"', 'rg key "${HOME}/cliproxyapi"',
+                        'find "$HOME/cliproxyapi" -type f -exec cat {} +',
+                        'rg -t yaml key ~/cliproxyapi', 'fd . ~/cliproxyapi -x cat']:
             with self.subTest(command):
                 result = self.bash(command, cwd=self.home)
                 self.assertEqual(result.returncode, 2, result.stderr)
@@ -120,7 +129,9 @@ class ConfigSearchTests(ConfigSecretCase):
                         "grep -rn --include='*.py' key ~",
                         "rg -g '!auths' -g '!config.yaml' key ~/cliproxyapi",
                         "grep -rn --exclude-dir=auths --exclude=config.yaml key ~/cliproxyapi",
-                        'find ~/cliproxyapi -name "*.md" -exec cat {} +']:
+                        'find ~/cliproxyapi -name "*.md" -exec cat {} +',
+                        'rg --type py key ~/cliproxyapi', 'rg -T yaml -T json key ~/cliproxyapi',
+                        'fd . ~/cliproxyapi -x stat', 'fd . ~/cliproxyapi -X ls -la']:
             with self.subTest(command):
                 self.assert_allowed(self.bash(command, cwd=self.home))
 
@@ -181,6 +192,12 @@ class ConfigListTests(ConfigSecretCase):
                 self.assert_config_blocked(self.bash(command, cwd=self.home))
         self.assert_config_blocked(self.tool('Read', file_path=str(extra)))
         self.assert_allowed(self.bash('ls ~/vault', cwd=self.home))
+        fixture = self.home / 'proj/fixtures/svc/tokens.ini'  # same relative path elsewhere
+        fixture.parent.mkdir(parents=True)
+        fixture.write_text('token=x\n')
+        self.assert_allowed(self.bash('cat proj/fixtures/svc/tokens.ini', cwd=self.home))
+        self.assert_config_blocked(self.bash(
+            "python3 -c \"print(open('~/svc/tokens.ini').read())\"", cwd=self.home))
         self.assert_config_blocked(self.bash('cat ~/.codex/config.toml', cwd=self.home))
 
     def test_a_bad_config_keeps_the_built_in_list(self):
