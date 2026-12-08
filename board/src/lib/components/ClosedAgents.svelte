@@ -164,7 +164,8 @@
 		border-radius: 0;
 		background: none;
 		white-space: nowrap;
-		font-size: max(0.85rem, var(--min-font, 0px));
+		/* Buttons on a phone: at least 16px, as the column's own tabs. */
+		font-size: max(1rem, 16px, var(--min-font, 0px));
 		color: var(--muted);
 	}
 	.tabs button[aria-selected='true'] {
@@ -176,7 +177,7 @@
 		padding: 0 0.4rem;
 		border-radius: var(--radius-pill);
 		background: color-mix(in srgb, var(--text) 10%, var(--bg));
-		font-size: max(0.7rem, var(--min-font, 0px));
+		font-size: max(1rem, 16px, var(--min-font, 0px));
 		font-weight: 400;
 	}
 	:global(:root[data-theme='light']) .tabs button[aria-selected='true'] {

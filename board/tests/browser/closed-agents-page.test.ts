@@ -260,6 +260,10 @@ for (const width of [1280, 390]) {
 			expect(entry.right).toBeLessThanOrEqual(section.right + 0.5);
 		}
 		expect(shown[0].right).toBeLessThanOrEqual(shown[1].left + 0.5);
+		// Their labels and counts are at least 16px.
+		const sizes = await tab.eval<number[]>(`[...document.querySelectorAll('.inbox .closed [role=tab], .inbox .closed [role=tab] small')].map((node) => parseFloat(getComputedStyle(node).fontSize))`);
+		expect(sizes).toHaveLength(4);
+		for (const size of sizes) expect(size).toBeGreaterThanOrEqual(16);
 		// The open tab is marked by more than its colour: its underline.
 		const underline = (key: string) => tab.eval<string>(`getComputedStyle(document.querySelector('.inbox .closed [data-closed-tab="${key}"]')).borderBottomColor`);
 		expect(await underline('mine')).not.toBe(await underline('agents'));
@@ -271,10 +275,10 @@ for (const width of [1280, 390]) {
 		shown = await tabs();
 		expect(shown.map(({ selected }) => selected)).toEqual(['false', 'true']);
 		expect(await tab.eval(GROUPS)).toEqual([['近 7 天', ['s-week']]]);
+		await shot(tab, `${width}-closed-tabs-2-agents`, { box: '.inbox .closed' });
 		// Its row opens the agent's page as before.
 		await openClosed('s-week');
 		expect((await screen()).search).toBe('?agent=s-week');
-		await shot(tab, `${width}-closed-tabs-2-agents`, { box: '.inbox .closed' });
 		if (width <= 760) {
 			await tab.eval(`document.querySelector('.detail .topbar button[aria-label="返回"]').click()`);
 			await tab.until(`location.search === '?tab=agents'`, 'the list again');
