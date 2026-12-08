@@ -188,8 +188,10 @@ test('no launch record found: 我開的', () => {
 	expect(tabOf(stop('s-other', 'cli', { name: 'other', createdAt: START }), launches)).toBe('mine');
 	// The stop does not say when the run began.
 	expect(launcherOf(stop('s-impl', 'cli', { name: 'impl', createdAt: null }), launches)).toBeNull();
-	// The only record of its name is of another run, hours away.
-	expect(launcherOf(stop('s-impl', 'cli', { name: 'impl', createdAt: START + 2 * HOUR }), launches)).toBeNull();
+	// The only record of its name is of another session's run, which stopped before this one began.
+	expect(launcherOf(stop('s-impl', 'cli', { name: 'impl', createdAt: START + 2 * HOUR }), launches, [stop('s-earlier', 'cli', { name: 'impl', time: START + HOUR })])).toBeNull();
+	// A record after the run began is never its launch.
+	expect(launcherOf(stop('s-impl', 'cli', { name: 'impl', createdAt: START - HOUR }), launches)).toBeNull();
 	expect(closedTab({ launchedBy: null })).toBe('mine');
 });
 
@@ -201,4 +203,13 @@ test('records hold names without a tag; a name used again goes by the record of 
 	expect(launcherOf(stop('s-x', 'cli', { name: 'xvani', createdAt: START }), launches)).toBeNull();
 	// A resumed client may start a little before its record.
 	expect(launcherOf(stop('s-vani', 'cli', { name: 'vani', createdAt: START + 2 * HOUR + 4000 }), launches)).toBe('user');
+});
+
+test('a run hcom registered anew without a launch goes by the newest record before it, unless another session used the name since', () => {
+	const launches = [launch('dudi', ['reze'], START - 2 * HOUR)];
+	// hcom restarted and recorded the running agent as started again, with no launch record.
+	expect(launcherOf(stop('s-reze', 'cli', { name: 'reze', createdAt: START }), launches)).toBe('dudi');
+	expect(launcherOf(stop('s-reze', 'cli', { name: 'reze', createdAt: START }), launches, [stop('s-reze', 'cli', { name: 'reze', time: START - HOUR })])).toBe('dudi');
+	// Another session ran under the name after that record: the record is not this run's.
+	expect(launcherOf(stop('s-reze', 'cli', { name: 'reze', createdAt: START }), launches, [stop('s-old', 'cli', { name: 'reze', time: START - HOUR })])).toBeNull();
 });

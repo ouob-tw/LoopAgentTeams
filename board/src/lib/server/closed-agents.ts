@@ -75,19 +75,26 @@ export interface Present {
 const LAUNCH_BEFORE_MS = 30 * 1000;
 const LAUNCH_AFTER_MS = 120 * 1000;
 
-/** Who launched the run a stop ended: the `by` of hcom's launch record of its name nearest the
- *  run's start. Records hold names without a tag. Null when the stop does not say when the run
- *  began, or no record is near it (one older than the stops read, or a client started outside hcom). */
-export function launcherOf(stop: Pick<HcomStop, 'name' | 'createdAt'>, launches: HcomLaunch[]): string | null {
+/** Who launched the run a stop ended, by hcom's launch records of its name (they hold names
+ *  without a tag): the one nearest the run's start. hcom may record a run as started again later
+ *  without a launch (when it registers the running agents anew): then the newest record before the
+ *  start, unless another session ran under that name since. Null when the stop does not say when
+ *  the run began, or no record fits (one older than the stops read, or a client started outside hcom). */
+export function launcherOf(stop: Pick<HcomStop, 'name' | 'createdAt' | 'sessionId'>, launches: HcomLaunch[], stops: HcomStop[] = []): string | null {
 	if (stop.createdAt === null) return null;
 	const start = stop.createdAt;
 	const name = lastSegment(stop.name);
+	const ofName = launches.filter((launch) => launch.time <= start + LAUNCH_AFTER_MS && launch.names.some((launched) => lastSegment(launched) === name));
 	let nearest: HcomLaunch | null = null;
-	for (const launch of launches) {
-		if (launch.time < start - LAUNCH_BEFORE_MS || launch.time > start + LAUNCH_AFTER_MS || !launch.names.some((launched) => lastSegment(launched) === name)) continue;
+	for (const launch of ofName) {
+		if (launch.time < start - LAUNCH_BEFORE_MS) continue;
 		if (!nearest || Math.abs(launch.time - start) < Math.abs(nearest.time - start)) nearest = launch;
 	}
-	return nearest?.by ?? null;
+	if (nearest) return nearest.by;
+	const before = ofName.reduce<HcomLaunch | null>((newest, launch) => (!newest || launch.time > newest.time ? launch : newest), null);
+	if (!before) return null;
+	const reused = stops.some((other) => lastSegment(other.name) === name && other.sessionId !== null && other.sessionId !== stop.sessionId && other.time >= before.time && other.time <= start);
+	return reused ? null : before.by;
 }
 
 /** The last stop of each session among these. */
@@ -185,7 +192,7 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 	/** The launch records read with the stops, kept as long as a stop they may be the launch of. */
 	let lastLaunchList: HcomLaunch[] = [];
 	/** The newest event of the last list read: the next read starts a second before it. */
-	let latestStopTime: number | null = null;
+	let latestEventTime: number | null = null;
 	/** Whether `seen` holds changes not written yet: kept until a write goes through. */
 	let unsaved = false;
 	/** Whether a session has a saved conversation, by session and stop; `untold` until a time. */
@@ -245,11 +252,11 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 
 	return {
 		stoppedAt: () => new Map([...lastStops(lastStopList ?? [])].map(([id, stop]) => [id, stop.time])),
-		readStops: () => listStops(config, latestStopTime === null ? config.now() - CLOSED_KEEP_MS : latestStopTime - 1000),
+		readStops: () => listStops(config, latestEventTime === null ? config.now() - CLOSED_KEEP_MS : latestEventTime - 1000),
 		async update({ agents, controllers = [], running, stops, switching, now }) {
 			if (agents && remember(agents, now)) unsaved = true;
 			if (stops.ok) {
-				for (const event of [...stops.stops, ...stops.launches]) latestStopTime = Math.max(latestStopTime ?? event.time, event.time);
+				for (const event of [...stops.stops, ...stops.launches]) latestEventTime = Math.max(latestEventTime ?? event.time, event.time);
 				lastStopList = [...new Map([...(lastStopList ?? []), ...stops.stops].map((stop) => [stop.id, stop])).values()];
 				lastLaunchList = [...new Map([...lastLaunchList, ...stops.launches].map((launch) => [launch.id, launch])).values()];
 			}
@@ -285,7 +292,7 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 			const rows = candidates
 				.filter((_, index) => told[index])
 				.map(({ agent, stop }) => {
-					const { controller: _, ...row } = closedRow(agent, stop, false, resumes.get(agent.sessionId) ?? null, launcherOf(stop, lastLaunchList));
+					const { controller: _, ...row } = closedRow(agent, stop, false, resumes.get(agent.sessionId) ?? null, launcherOf(stop, lastLaunchList, lastStopList!));
 					return row;
 				})
 				.sort((a, b) => Date.parse(b.stoppedAt) - Date.parse(a.stoppedAt));
