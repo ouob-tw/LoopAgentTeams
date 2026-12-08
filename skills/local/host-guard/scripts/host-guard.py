@@ -2140,8 +2140,9 @@ CLIENT_HOMES = (('CODEX_HOME', '~/.codex', ('config.toml', 'auth.json')),
 CLIENT_HOME_DEFAULTS = {variable: default for variable, default, _ in CLIENT_HOMES}
 CLIENT_HOME_REF = re.compile(r'\$(?:\{(CODEX_HOME|CLAUDE_CONFIG_DIR)\}|(CODEX_HOME|CLAUDE_CONFIG_DIR)\b)')
 # shown: as configured; path: absolute; tail: the parts below the home folder (None outside
-# it); folder: everything below path counts.
-Listed = collections.namedtuple('Listed', 'shown path tail folder')
+# it), which code text is matched against; folder: everything below path counts; anywhere:
+# the tail also matches below any other folder (built-in entries only).
+Listed = collections.namedtuple('Listed', 'shown path tail folder anywhere')
 LISTED_FOLDER_FILES = 200
 CONFIG_USAGE = ('To check a setting or change one in place, save a short Python script as a '
                 'file that opens the config, reads or edits only the key you need and prints '
@@ -2174,15 +2175,14 @@ def build_listed(extra):
         if value.startswith('/'):
             built_in += [os.path.join(value, name) for name in names]
     entries = []
-    for shown in built_in:
+    # a path the user adds counts only where it is, so a fixture with the same name passes
+    for shown, anywhere in [*((s, True) for s in built_in),
+                            *((s, False) for s in extra if s.startswith(('/', '~/')))]:
         path = os.path.normpath(os.path.expanduser(shown))
         tail = None
         if home not in ('', '/') and path != home and within(path, home):
             tail = Path(os.path.relpath(path, home)).parts
-        entries.append(Listed(shown, path, tail, shown.endswith('/')))
-    # a path the user adds counts only where it is, so a fixture with the same name passes
-    entries += [Listed(shown, os.path.normpath(os.path.expanduser(shown)), None,
-                       shown.endswith('/')) for shown in extra if shown.startswith(('/', '~/'))]
+        entries.append(Listed(shown, path, tail, shown.endswith('/'), anywhere))
     return entries
 
 
@@ -2208,7 +2208,7 @@ def listed_match(full):
     parts = Path(full).parts[1:]
     name = parts[-1] if parts else ''
     for entry in listed():
-        tail = entry.tail
+        tail = entry.tail if entry.anywhere else None
         if entry.folder:
             if within(full, entry.path) or tail and any(
                     parts[i:i + len(tail)] == tail for i in range(len(parts) - len(tail) + 1)):
@@ -2267,11 +2267,9 @@ def listed_variable_word(word, folder):
 def listed_in_text(text):
     """The listed entry a piece of code names (all parts of its tail, in order), else None."""
     for entry in listed():
-        if not entry.tail:
-            if entry.path in text or entry.shown.rstrip('/') in text:
-                return entry.shown
-            continue
-        if listed_text_pattern(entry.tail).search(text):
+        if entry.path in text or entry.shown.rstrip('/') in text:
+            return entry.shown
+        if entry.tail and listed_text_pattern(entry.tail).search(text):
             return entry.shown
     return None
 
@@ -2363,9 +2361,6 @@ def secret_file(text, folder, exact=False):
             return ConfigPath(text)
         name = os.path.basename(full)
         if any(c in word for c in GLOB_CHARS):
-            if any(fnmatch.fnmatch(entry.path, full) or entry.folder and fnmatch.fnmatch(
-                    entry.path + '/x', full) for entry in listed()):
-                return ConfigPath(text)
             if name.startswith('.') and any(fnmatch.fnmatch(sample, name) for sample in
                                             ('.env', '.env.local', SECRET_DIR)):
                 return text
@@ -2934,18 +2929,63 @@ def statement_secret(words, folder, variables):
     return ('block', problem) if problem else None
 
 
+FD_EXEC = {'-x', '-X', '--exec', '--exec-batch'}
+FD_VALUES = {'-e', '--extension', '-t', '--type', '-E', '--exclude', '-d', '--max-depth',
+             '--min-depth', '--exact-depth', '-S', '--size', '--changed-within',
+             '--changed-before', '-o', '--owner', '--base-directory', '--search-path', '-j',
+             '--threads', '--max-results', '--ignore-file', '-c', '--color',
+             '--path-separator', '--batch-size', '--format'}
+
+
 def fd_listed(args, folder):
-    """fd -x on a listed config: a word naming one, or a folder holding one (the current
-    folder when no folder is given)."""
-    roots = []
-    for word in args:
+    """fd -x on a listed config: a word naming one, or a listed file in a searched folder (the
+    current folder when none is given) that fd's pattern, -e, -E and hidden rules select."""
+    cut = next((i for i, w in enumerate(args) if w in FD_EXEC), len(args))
+    pattern, roots, extensions, excludes, hidden, globbing, i = None, [], [], [], False, False, 0
+    while i < cut:
+        word = args[i]
+        i += 1
         if listed_in_text(word):
             return SECRET_READ_MESSAGE, {'path': ConfigPath(word)}
+        option, has_value, value = word.partition('=')
+        if option in FD_VALUES:
+            if not has_value:
+                value, i = (args[i] if i < cut else ''), i + 1
+            if option in ('-e', '--extension'):
+                extensions.append(value.lstrip('.'))
+            elif option in ('-E', '--exclude'):
+                excludes.append(value)
+            elif option == '--search-path':
+                roots.append(value)
+        elif word in ('-H', '--hidden', '-u', '--unrestricted') or re.fullmatch(
+                r'-[a-zA-Z]*[Hu][a-zA-Z]*', word):
+            hidden = True
+        elif word in ('-g', '--glob'):
+            globbing = True
+        elif not word.startswith('-'):
+            if pattern is None:
+                pattern = word
+            else:
+                roots.append(word)
+
+    def named(name):
+        if not pattern:
+            return True
+        if globbing:
+            return fnmatch.fnmatch(name, pattern)
+        try:  # smart case, as fd: an all-lowercase pattern ignores case
+            return re.search(pattern, name, 0 if pattern != pattern.lower() else re.I)
+        except re.error:
+            return True
+
+    def keep(parts):
+        return (hidden or not any(p.startswith('.') for p in parts)) and not any(
+            fnmatch.fnmatch(p, e) for p in parts for e in excludes) and (
+            not extensions or any(parts[-1].endswith('.' + e) for e in extensions)) and named(
+            parts[-1])
+    for word in roots or ['.']:
         root = search_root(word, folder)
-        if not word.startswith('-') and root and os.path.isdir(root):
-            roots.append(root)
-    for root in roots or [str(folder)]:
-        found = listed_reached(root, lambda parts: True)
+        found = listed_reached(root, keep) if root else None
         if found:
             return SECRET_READ_MESSAGE, {'path': found}
     return None
