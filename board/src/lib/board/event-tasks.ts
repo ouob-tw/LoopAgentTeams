@@ -144,6 +144,8 @@ export interface EventAway {
 
 /** The roster's words for a controller waiting on its event task. */
 export const awayText = (taskName: string) => `等待事件任務：${taskName}`;
+/** The same on a roster card, where room is short (#862); the explanation keeps `awayText`. */
+export const awayShortText = (taskName: string) => `等：${taskName}`;
 
 /** Why nothing reaches a controller closed for its event task, and how to have it back sooner (#783). */
 export const EVENT_WAIT_REASON = '主控在等事件任務；要提早叫回，到該任務按「立即觸發」。';

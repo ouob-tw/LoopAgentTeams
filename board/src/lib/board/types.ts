@@ -6,7 +6,7 @@ import type { ClosedList } from './closed-agents.ts';
 import type { BoardAsk } from './board-asks.ts';
 import type { LedgerView } from './ledger.ts';
 import type { UnattendedView } from './unattended.ts';
-import { awayText } from './event-tasks.ts';
+import { awayShortText, awayText } from './event-tasks.ts';
 
 /** Checked top to bottom; the first row that holds wins. */
 export type ControllerStatus = 'idle' | 'closed' | 'waiting' | 'delivered' | 'working';
@@ -45,6 +45,11 @@ export function phaseText(controller: Pick<Controller, 'phase' | 'eventWait'>): 
 	if (controller.eventWait) return awayText(controller.eventWait.taskName);
 	if (controller.phase === null) return '尚無回報';
 	return controller.phase || '（最新回報沒有摘要）';
+}
+
+/** `phaseText` as a roster card shows it, where room is short: 等：<task> for an event wait (#862). */
+export function cardPhaseText(controller: Pick<Controller, 'phase' | 'eventWait'>): string {
+	return controller.eventWait ? awayShortText(controller.eventWait.taskName) : phaseText(controller);
 }
 
 export type ReportTag = 'DECIDE' | 'HELP' | 'DONE' | 'NO REPLY' | '';
