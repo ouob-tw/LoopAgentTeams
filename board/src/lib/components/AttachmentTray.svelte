@@ -1,26 +1,34 @@
 <script lang="ts">
-	// The files attached to a message box, above it: an image as a thumbnail, a video small enough to
-	// play in place, any other file by name and size. Each shows how much has uploaded, or why it
-	// failed, and can be removed until the message is sent.
+	// The files attached to a message box, above it: an image or a video as a thumbnail that opens in
+	// the preview window, from the browser's own copy, any other file by name and size. Each shows how
+	// much has uploaded, or why it failed, and can be removed until the message is sent.
 	import FileIcon from '@lucide/svelte/icons/file';
+	import PlayIcon from '@lucide/svelte/icons/play';
 	import X from '@lucide/svelte/icons/x';
 	import { attaching } from '#lib/board/attaching.svelte.ts';
 	import { fileSize } from '#lib/board/attachments.ts';
+	import AttachmentPreview from './AttachmentPreview.svelte';
 
 	let { owner }: { owner: string } = $props();
 
 	const files = $derived(attaching.list(owner));
+	let preview = $state<AttachmentPreview>();
 </script>
 
 {#if files.length}
 	<ul class="tray" aria-label="附件">
 		{#each files as file (file.key)}
 			<li class:failed={file.error !== null} title={file.error ?? file.path ?? file.name}>
-				{#if file.kind === 'image'}
-					<img src={file.preview} alt={file.name} />
-				{:else if file.kind === 'video'}
-					<!-- svelte-ignore a11y_media_has_caption -->
-					<video src={file.preview} controls preload="metadata"></video>
+				{#if file.kind === 'image' || file.kind === 'video'}
+					<button type="button" class="thumb" aria-label="預覽 {file.name}" onclick={() => preview?.show(file)}>
+						{#if file.kind === 'image'}
+							<img src={file.preview} alt={file.name} />
+						{:else}
+							<!-- svelte-ignore a11y_media_has_caption -->
+							<video src={file.preview} preload="metadata" tabindex="-1"></video>
+							<span class="play"><PlayIcon size="1.4em" /></span>
+						{/if}
+					</button>
 				{:else}
 					<span class="file"><FileIcon size="1.4em" /></span>
 				{/if}
@@ -34,6 +42,7 @@
 			</li>
 		{/each}
 	</ul>
+	<AttachmentPreview bind:this={preview} />
 {/if}
 
 <style>
@@ -61,9 +70,35 @@
 	li.failed {
 		border-color: var(--danger);
 	}
+	.thumb {
+		position: relative;
+		display: block;
+		width: 100%;
+		padding: 0;
+		border: 0;
+		background: none;
+		cursor: zoom-in;
+	}
+	/* A video's mark that it plays, in the middle of its first frame. */
+	.play {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		color: var(--text);
+		pointer-events: none;
+	}
+	.play :global(svg) {
+		padding: 0.4rem;
+		border-radius: var(--radius-pill);
+		background: var(--surface);
+		box-sizing: content-box;
+	}
 	img,
 	video,
 	.file {
+		display: block;
 		width: 100%;
 		height: 5rem;
 		object-fit: cover;

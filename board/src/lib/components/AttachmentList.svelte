@@ -1,10 +1,12 @@
 <script lang="ts">
 	// Files attached to a sent message, read back from the board: an image shows as a thumbnail that
 	// opens in full in a window over the page, as a text or Markdown file opens there to read; a video
-	// plays in place, a PDF opens in a tab of its own, in the browser's viewer; any other file is a
-	// download link. A file no longer on the host (the upload directory may be cleared) shows its path.
+	// plays in place, and its 放大 key plays it on in that window, large; a PDF opens in a tab of its
+	// own, in the browser's viewer; any other file is a download link. A file no longer on the host
+	// (the upload directory may be cleared) shows its path.
 	import FileIcon from '@lucide/svelte/icons/file';
 	import FileTextIcon from '@lucide/svelte/icons/file-text';
+	import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
 	import { attachmentKind, attachmentUrl, fileName, uploadedName } from '#lib/board/attachments.ts';
 	import { openOwn } from '#lib/board/link-open.ts';
 	import AttachmentPreview from './AttachmentPreview.svelte';
@@ -55,6 +57,16 @@
 		else if (ticket === opening) preview?.show(path);
 	}
 
+	/** The videos in the list, by path. */
+	const clips: Record<string, HTMLVideoElement> = {};
+
+	// The one in the list stops; the window's carries on from where it was.
+	function openVideo(path: string) {
+		const clip = clips[path];
+		clip?.pause();
+		preview?.show(path, { at: clip?.currentTime ?? 0 });
+	}
+
 	async function openTab(event: MouseEvent, path: string) {
 		event.preventDefault();
 		// Taken before the wait: the event has no target after it.
@@ -77,7 +89,10 @@
 					</button>
 				{:else if kind === 'video'}
 					<!-- svelte-ignore a11y_media_has_caption -->
-					<video src={attachmentUrl(path)} controls preload="metadata" onerror={() => (gone[path] = true)}></video>
+					<div class="clip">
+						<video bind:this={clips[path]} src={attachmentUrl(path)} controls preload="metadata" onerror={() => (gone[path] = true)}></video>
+						<button class="enlarge" aria-label="放大 {fileName(path)}" title="放大" onclick={() => openVideo(path)}><Maximize2Icon size="1.2em" /></button>
+					</div>
 				{:else if kind === 'pdf'}
 					<a class="file" href={attachmentUrl(path)} target="_blank" rel="noopener" onclick={(event) => openTab(event, path)}><FileTextIcon size="1.1em" />{fileName(path)}</a>
 				{:else if kind === 'markdown' || kind === 'text'}
@@ -118,6 +133,31 @@
 		font: inherit;
 		text-align: left;
 		cursor: pointer;
+	}
+	/* 放大 sits on the video's top corner, clear of its controls along the bottom. */
+	.clip {
+		position: relative;
+		width: fit-content;
+		max-width: 100%;
+	}
+	/* Its width set without a percentage, so the box around it is no wider than the video. */
+	.clip video {
+		max-width: 16rem;
+	}
+	.enlarge {
+		position: absolute;
+		top: 0.25rem;
+		right: 0.25rem;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 2.75rem;
+		height: 2.75rem;
+		border: 1px solid var(--line);
+		border-radius: var(--radius);
+		background: var(--surface);
+		color: var(--text);
+		text-align: center;
 	}
 	.file {
 		display: inline-flex;
