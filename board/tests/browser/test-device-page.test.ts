@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { TEST_DEVICE_NOT_OWNED } from '../../src/lib/board/test-device.ts';
 import { addOwned } from '../../src/lib/server/devices.ts';
 import { startFixture, type Fixture } from '../harness.ts';
-import { CHROME, launchChrome, type Browser, type Tab } from '../browser.ts';
+import { CHROME, launchChrome, shot, type Browser, type Tab } from '../browser.ts';
 
 let fixture: Fixture;
 let password: string;
@@ -111,6 +111,31 @@ for (const width of [1280, 390]) {
 		expect(await tab.eval(`document.documentElement.scrollWidth <= window.innerWidth`)).toBe(true);
 	}, 60_000);
 }
+
+test.skipIf(!CHROME)("the card menu of another's agent has both items off with one reason; its own agent's are on", async () => {
+	await visit(testCookie, 1280);
+	await tab.until(`(document.querySelector('[data-middle="agents"]').click(), !!document.querySelector('.inbox [data-card$=":p-s-theirs"]'))`, 'the agent list');
+	const items = `({ items: [...document.querySelectorAll('.menu button')].map((item) => [item.innerText, item.disabled]), notes: [...document.querySelectorAll('.menu .menu-note')].map((note) => note.innerText) })`;
+	for (const [id, expected] of [
+		['s-theirs', { items: [['改分頁名稱', true], ['關閉', true]], notes: [TEST_DEVICE_NOT_OWNED] }],
+		['s-mine', { items: [['改分頁名稱', false], ['關閉', false]], notes: [] }]
+	] as const) {
+		// The pd window may lie over the list here, so the card gets its context menu directly.
+		await tab.eval(
+			`(() => { const card = document.querySelector('.inbox [data-card$=":p-${id}"]'); const box = card.getBoundingClientRect(); card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: box.left + 40, clientY: box.top + 10 })); })()`
+		);
+		await tab.until(`!!document.querySelector('.menu')`, `the menu of ${id}`);
+		expect(await tab.eval(items)).toEqual(expected);
+		if (id === 's-theirs' && process.env.LAT_BOARD_SHOTS) {
+			// Out of the picture only: the pd window would hide the list.
+			await tab.eval(`document.querySelector('.inbox .pd')?.style.setProperty('display', 'none')`);
+			await shot(tab, 'menu-close-locked-1280');
+			await tab.eval(`document.querySelector('.inbox .pd')?.style.removeProperty('display')`);
+		}
+		await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+		await tab.until(`!document.querySelector('.menu')`, 'the menu closed');
+	}
+}, 60_000);
 
 test.skipIf(!CHROME)('a password device shows no mark and keeps every button', async () => {
 	await visit(password, 1280, '?agent=s-theirs');

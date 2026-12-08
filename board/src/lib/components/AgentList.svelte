@@ -667,7 +667,9 @@
 {/if}
 
 {#if menu && 'agent' in menu}
-	{@const target = menu.agent}
+	<!-- The card as the list has it now, so whether it can be closed follows a change made while the menu is open. -->
+	{@const opened = menu.agent}
+	{@const target = agents.find((agent) => keyOf(agent) === keyOf(opened)) ?? opened}
 	{@const duty = dutyOf(target)}
 	{@const blocked = agentClosing.blocked(target)}
 	{@const closing = agentClosing.closing(target.id)}
