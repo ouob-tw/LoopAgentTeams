@@ -897,6 +897,12 @@ def _check_upsert_record(args):
     _check_exempt_basis(read_advisor_words(path), read_exempt_basis(path), args.decisions)
 
 
+def _last_number(decisions):
+    """The highest ``N`` of the ``D<N>.md`` records in ``decisions``, or 0."""
+    return max((int(match[1]) for entry in decisions.iterdir()
+                if (match := re.fullmatch(r"D([0-9]+)\.md", entry.name))), default=0)
+
+
 def _create_numbered_record(decisions, record_text):
     """Create the record for the next unused ``D<N>`` and return that ID.
 
@@ -904,9 +910,7 @@ def _create_numbered_record(decisions, record_text):
     lock covers a caller that named that ID with ``--id``.
     """
     with _path_lock(decisions / "ask-id"):
-        numbers = [int(match[1]) for entry in decisions.iterdir()
-                   if (match := re.fullmatch(r"D([0-9]+)\.md", entry.name))]
-        number = max(numbers, default=0)
+        number = _last_number(decisions)
         while True:
             number += 1
             path = decisions / f"D{number}.md"
@@ -917,9 +921,8 @@ def _create_numbered_record(decisions, record_text):
 
 
 def _next_free_id(decisions):
-    numbers = [int(match[1]) for entry in Path(decisions).iterdir()
-               if (match := re.fullmatch(r"D([0-9]+)\.md", entry.name))]
-    return f"D{max(numbers, default=0) + 1}"
+    """The ID ``question ask`` or ``advise`` without ``--id`` would take now (not reserved)."""
+    return f"D{_last_number(Path(decisions)) + 1}"
 
 
 def _advise(args):
@@ -929,6 +932,14 @@ def _advise(args):
     decisions = Path(args.decisions)
     if not decisions.is_dir():
         raise ValueError(f"decisions directory does not exist: {decisions}")
+    if args.id is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.id):
+        raise ValueError(f"--id {args.id!r}: use letters, digits, '.', '_' or '-', "
+                         "starting with a letter or digit")
+    for name in ("authority_gap", "blocked_work"):
+        value = " ".join(getattr(args, name).split())
+        if not value:
+            raise ValueError(f"--{name.replace('_', '-')} is empty")
+        setattr(args, name, value)
     tried = " ".join(args.tried.split()) if args.tried is not None else None
     if tried is not None and not args.help_question:
         raise ValueError("--tried only applies to a help question")
@@ -1003,7 +1014,10 @@ def _ask(args):
                 raise ValueError("--tried only applies to a help question")
     else:
         if given:
-            raise ValueError(f"{path} exists; {' '.join(given)} only apply to a new record")
+            raise ValueError(
+                f"{path} exists; {' '.join(given)} only apply to a new record. Nothing written. "
+                f"For a new question omit --id (the next unused number is now "
+                f"{_next_free_id(args.decisions)}); to revise this record drop those options")
         status = read_decision_status(path)
         if status.error:
             raise ValueError(f"decision record status unreadable: {status.error}")
@@ -1067,6 +1081,7 @@ def _ask(args):
         sync_decision_record(path, revision, reopen=reopen,
                              help_question=args.help_question,
                              question_id=args.id, incoming=incoming, question=args.question,
+                             replace_question=status.status == "advising",
                              grant=_unattended_grant(args.decisions,
                                                      read_decision_session(path)))
     return _report_pending(args.questions, args.decisions, _ask_session(args.questions),

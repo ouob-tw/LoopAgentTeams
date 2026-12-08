@@ -1064,6 +1064,36 @@ class AdviseTests(AskTestCase):
         self.assertIn("- kind: help\n- tried: 試過 ssh 登入\n", text)
         self.assertEqual(self.advise("--tried", "x").returncode, 1)
 
+    def test_asking_a_changed_consultation_keeps_r1_with_the_new_choices(self):
+        self.advise("--id", "Q1")
+        changed = SECTION.replace("- B. 先不合併", "- B. 改合併到 main")
+
+        result = self.ask(changed)
+
+        self.assertEqual(result.stdout, "Q1 r1\n", result.stderr)
+        text = self.record().read_text()
+        self.assertIn("- options: A 合併，不推送（建議） / B 改合併到 main\n", text)
+        self.assertNotIn("先不合併", text)
+        self.assertNotIn("## 舊版", text)
+
+    def test_bad_id_and_blank_fields_are_refused(self):
+        self.assertIn("--id 'Q 1'", self.advise("--id", "Q 1").stderr)
+        result = self.cli("question", "advise", "--questions", self.questions,
+                          "--decisions", self.decisions, "--file", self.section(SECTION),
+                          "--authority-gap", " ", "--blocked-work", "交付")
+        self.assertIn("--authority-gap is empty", result.stderr)
+        self.assertEqual(list(self.decisions.iterdir()), [])
+
+    def test_ask_with_record_options_on_an_existing_id_names_the_next_number(self):
+        self.advise("--id", "Q1")
+        before = self.record().read_bytes()
+
+        result = self.ask(SECTION, *HUMAN)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("the next unused number is now D1", result.stderr)
+        self.assertEqual(self.record().read_bytes(), before)
+
     def test_asking_the_consultation_keeps_r1_and_makes_it_pending(self):
         self.advise("--id", "Q1")
 
@@ -1135,6 +1165,30 @@ class TwoControllerTests(AskTestCase):
             json.dumps({"hcom_name": "mid-boss", "successor": "new-boss"}))
         (sessions / f"{OTHER}.json").write_text(
             json.dumps({"hcom_name": "old-boss", "successor": "mid-boss"}))
+        self.decided(OTHER)
+
+        self.assertEqual(self.ask(self.CHANGED).returncode, 0)
+
+    def test_a_handover_kept_in_history_and_an_older_base_name_still_count(self):
+        sessions = self.root / ".lat/sessions"
+        sessions.mkdir()
+        (sessions / f"{SESSION}.json").write_text(json.dumps({"hcom_name": "lat-new-boss"}))
+        # The predecessor started a new round, so its handover moved into its history.
+        (sessions / f"{OTHER}.json").write_text(json.dumps({
+            "hcom_name": "old-boss", "status": "active",
+            "history": [{"hcom_name": "old-boss", "successor": "new-boss"}]}))
+        self.decided(OTHER)
+
+        self.assertEqual(self.ask(self.CHANGED).returncode, 0)
+
+    def test_a_successor_with_a_custom_decisions_folder_is_found(self):
+        sessions = self.root / ".lat/sessions"
+        sessions.mkdir()
+        (sessions / f"{SESSION}.json").write_text(json.dumps({"hcom_name": "new-boss"}))
+        (sessions / f"{OTHER}.json").write_text(
+            json.dumps({"hcom_name": "old-boss", "successor": "new-boss"}))
+        self.decisions = self.root / "elsewhere/decisions"
+        self.decisions.mkdir(parents=True)
         self.decided(OTHER)
 
         self.assertEqual(self.ask(self.CHANGED).returncode, 0)

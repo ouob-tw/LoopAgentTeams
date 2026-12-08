@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from lat_decision_status import (DELEGATED, PARKED, read_decision_kind, read_decision_session,
                                  read_decision_status)
-from _lat_common import run_cli, write_text_atomic as _replace_locked
+from _lat_common import run_cli, same_controller, write_text_atomic as _replace_locked
 
 
 QUESTIONS_DIR = "questions"
@@ -1504,7 +1504,8 @@ def _prior_question_section(question_id, old_lines, old_revision, revision, new_
 
 
 def sync_decision_record(decision_path, revision, *, reopen=False, help_question=False,
-                         question_id=None, incoming=None, question=None, grant=None):
+                         question_id=None, incoming=None, question=None, grant=None,
+                         replace_question=False):
     """Set the record's version line to the panel revision; optionally reopen it or mark help.
 
     ``reopen`` sets the status back to pending; ``help_question`` makes the kind line
@@ -1517,6 +1518,8 @@ def sync_decision_record(decision_path, revision, *, reopen=False, help_question
     Chinese keys so none of them reads as a record field.
     ``grant`` adds a ``- grant:`` line after the session line (else the status line) when the
     record has none; an existing one is kept.
+    ``replace_question`` replaces those lines at the same version too, with no ``## 舊版``
+    section: an ``advising`` record asked for the first time was never on the panel.
     """
     decision_path = Path(decision_path)
     with _path_lock(decision_path):
@@ -1538,7 +1541,8 @@ def sync_decision_record(decision_path, revision, *, reopen=False, help_question
             edits.append((after, after, f"\n- grant: {grant}"))
         version = fields.get("version")
         extra = ""
-        if incoming is not None and _record_revision(text) != revision:
+        same_version = _record_revision(text) == revision
+        if incoming is not None and (not same_version or replace_question):
             heading, question_line, options_line = _record_question_lines(
                 question_id, incoming, question)
             # Only the record's own header counts; answer sections below it stay untouched.
@@ -1556,8 +1560,9 @@ def sync_decision_record(decision_path, revision, *, reopen=False, help_question
                     edits.append((*fields[key], line))
                 else:
                     extra += "\n" + line
-            prior = _prior_question_section(question_id, old_lines, _record_revision(text),
-                                            revision, (heading, question_line, options_line))
+            prior = "" if same_version else _prior_question_section(
+                question_id, old_lines, _record_revision(text), revision,
+                (heading, question_line, options_line))
             if prior:
                 lead = "" if text[:header_end].endswith("\n") else "\n"
                 edits.append((header_end, header_end, f"{lead}\n{prior}"))
@@ -1770,32 +1775,42 @@ def foreign_decision_ids(questions_path, decisions_path, session_id):
 OPEN_STATUSES = ("pending", "advising", PARKED)
 
 
-def _session_records(lat):
-    """Every readable ``.lat/sessions/<id>.json`` as ``{session id: record}``."""
-    records = {}
-    for path in sorted((Path(lat) / "sessions").glob("*.json")):
+def _session_rounds(lats):
+    """``(session id, round)`` for every round of every readable ``sessions/<id>.json`` in
+    ``lats``: the record itself and each earlier round kept in its ``history``."""
+    rounds = []
+    for path in sorted({path for lat in lats for path in (Path(lat) / "sessions").glob("*.json")}):
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, ValueError):
             continue
-        if isinstance(record, dict):
-            records[path.stem] = record
-    return records
+        if not isinstance(record, dict):
+            continue
+        history = record.get("history")
+        for item in [record, *(history if isinstance(history, list) else [])]:
+            if isinstance(item, dict):
+                rounds.append((path.stem, item))
+    return rounds
 
 
-def _handed_over_sessions(lat, session_id):
-    """The sessions this controller took over: each ended record whose ``successor`` names
+def _handed_over_sessions(lats, session_id):
+    """The sessions this controller took over: each with a round whose ``successor`` names
     it, or names a controller that took over from one of them (``deactivate --successor``)."""
-    records = _session_records(lat)
-    own = records.get(session_id, {}).get("hcom_name") if session_id else None
-    names, found = {own} - {None}, set()
+    rounds = _session_rounds(lats)
+    names = {item.get("hcom_name") for sid, item in rounds if sid == session_id} - {None}
+    seen, found = set(names), set()
     while names:
         name = names.pop()
-        for sid, record in records.items():
-            if sid not in found and sid != session_id and record.get("successor") == name:
+        for sid, item in rounds:
+            successor = item.get("successor")
+            if (sid != session_id and isinstance(successor, str)
+                    and same_controller(successor, name)):
                 found.add(sid)
-                if record.get("hcom_name"):
-                    names.add(record["hcom_name"])
+                for other_sid, other in rounds:
+                    former = other.get("hcom_name")
+                    if other_sid == sid and isinstance(former, str) and former not in seen:
+                        seen.add(former)
+                        names.add(former)
     return found
 
 
@@ -1813,12 +1828,16 @@ def decided_elsewhere(decision_path, questions_path, session_id):
     status = read_decision_status(decision_path).status
     if session is None or session == session_id or status in OPEN_STATUSES:
         return None
+    # Session records sit in the .lat folder: the questions file's, or the decisions folder's
+    # parent when the decisions folder is the default .lat/decisions.
+    lats = [decision_path.parent.parent]
     if questions_path is not None:
         questions_path = Path(questions_path)
         for path in (questions_path, _archive_path(questions_path)):
             if path.exists() and decision_path.stem in _file_question_ids(path):
                 return None
-    if session in _handed_over_sessions(decision_path.parent.parent, session_id):
+        lats.append(panel_journal_path(questions_path).parent)
+    if session in _handed_over_sessions(lats, session_id):
         return None
     return session, status
 
