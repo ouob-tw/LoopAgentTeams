@@ -86,6 +86,7 @@ FIXED = '''## Fixed fields
 - Working directory: {workdir}
 - Report to: {orchestrator}
 - Language: all agent-to-agent communication (hcom messages, hand-offs, reports) is in English.
+- Secrets: {secret_route} Never read a secret file's content (`.env`, `.env.*`, files under `.keys/`; templates such as `.env.example` are fine), not even through a mask; host-guard blocks such reads.
 - On completion report: where the results are, test results (for a full suite, attach the suite-gate record: the fingerprint, or the entry `suite-gate.py status` shows; do not rerun just to report), and anything unfinished. {report_rule}
 - Stuck rule: if the same acceptance target fails 3 rounds of fix -> verify (fix -> deploy -> verify when there is a deploy step), report to {orchestrator} immediately with the failure evidence and your next hypothesis. Reset the count when the target passes or changes.
 - Report only results, blockers, live-action quota hits and questions outside the Spec; never send a start or progress ack.
@@ -125,6 +126,11 @@ These held when the brief was made; the conditions behind them (branch list, ful
 PREAUTH_NOTICES = '''
 Deploying and installing ({actions}) also need two HCOM notices that {orchestrator} itself sends to the other controllers. After the recheck, ask {orchestrator} for the before notice and start only after it confirms it was sent; note the start time in ISO form with a time zone. When done, succeeded or failed, report the start time and the result to {orchestrator} so it sends the after notice and logs the action.
 '''
+SECRET_ROUTE = ('use a secret only through the loader (`uv run --no-project python {loader} '
+                '--file <file> NAME... -- <command>`, which prints no value) or `pd run`.')
+SECRET_ROUTE_NO_LOADER = ('use a secret only through `pd run`; the host-guard loader '
+                          '(load-env.py) is not installed next to this lat skill, so ask the '
+                          'orchestrator before you need a value from a .env file.')
 REPORT_FILE = ('Write the full report to {path} first (later reports to the same file '
                'replace it), then send the path and a few-line summary.')
 BIND_STEP = '''Before anything else, bind this task card to yourself:
@@ -177,6 +183,14 @@ LEDGER_MISSING = '''
 
 class Failure(Exception):
     """The request cannot be served; the message goes to stderr."""
+
+
+def secret_route(lat_dir):
+    """The brief's secret rule: the sibling host-guard loader when it is installed."""
+    loader = Path(lat_dir).resolve().parent / 'host-guard' / 'scripts' / 'load-env.py'
+    if not loader.is_file():
+        return SECRET_ROUTE_NO_LOADER
+    return SECRET_ROUTE.format(loader=shlex.quote(str(loader)))
 
 
 def read_hcom_list():
@@ -727,7 +741,8 @@ def make_brief(args):
                                    CARD_RULE_READ_ONLY_BIND if pending else CARD_RULE_READ_ONLY),
         runs=runs, workspace=shlex.quote(str(workspace)),
         decisions=workspace / '.lat' / 'decisions',
-        lat_script=shlex.quote(str(args.lat_dir.resolve() / 'scripts' / 'lat-watch.py')))
+        lat_script=shlex.quote(str(args.lat_dir.resolve() / 'scripts' / 'lat-watch.py')),
+        secret_route=secret_route(args.lat_dir))
     if card['ledger row']:
         row, ledger = card['ledger row']
         commands = dict(row=row, ledger=ledger, ledger_arg=shlex.quote(ledger), agent=agent,
