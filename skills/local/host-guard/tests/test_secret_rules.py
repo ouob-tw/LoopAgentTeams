@@ -194,6 +194,9 @@ class SecretSearchTests(HookCase):
         self.assert_blocked(self.bash("grep -rn --include='*.py' KEY src"), 'could not check')
         self.assert_blocked(self.bash("grep -rn --include='*.txt' --exclude-dir=.keys KEY src"),
                             'could not check')
+        self.assert_blocked(self.bash("grep -rn --exclude='.e*v' --exclude='.env.?*' "
+                                      "--exclude='?*.env' --exclude-dir=.keys KEY src"),
+                            'could not check')  # covers the samples, not the families
         self.assert_allowed(self.bash('rg -n KEY src'))  # plain rg: unchecked but not blocked
         for command in ["grep -rn KEY src --exclude='.env*' --exclude='*.env' --exclude-dir=.keys",
                         'grep -rl KEY src']:
@@ -225,6 +228,7 @@ class SecretDumpTests(HookCase):
                         f'. {guard.LOADER_SH} --file .env --all && echo "$OTHER"',
                         f'. {guard.LOADER_SH} --file .env USER && echo "$USER"',
                         'source .env; echo "$USER"', 'source .env; echo "$PWD"',
+                        'source .env; echo "$SECONDS"',
                         f'{loader} --file .env KEY -- env',
                         f'{loader} --file .env KEY -- printenv KEY',
                         f"{loader} --file .env KEY -- bash -c 'echo $KEY'"]:

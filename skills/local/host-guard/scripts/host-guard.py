@@ -2416,7 +2416,9 @@ def secret_below(root, includes, excludes, exclude_dirs):
     if not queue:
         return None
     # Only an exclusion proves it: a name filter (--include='*.txt') can match .env.txt.
-    files_out = all(left_out(sample, excludes) for sample in ('.env', '.env.a.b', 'a.env'))
+    patterns = {p.strip('/').removeprefix('**/') for p in excludes}
+    files_out = (bool(patterns & {'*', '.*', '.env*'}) or {'.env', '.env.*'} <= patterns) \
+        and bool(patterns & {'*', '*.env'})  # whole families, not sample names
     keys_out = left_out(SECRET_DIR, exclude_dirs)
     return None if files_out and keys_out else UNCHECKED
 
@@ -2544,7 +2546,7 @@ def generic_problem(args, folder):
 
 # Variables bash keeps for itself (readonly or recomputed on every read): a sourced file
 # cannot leave its own value in them, so printing them shows nothing from it.
-SHELL_VARIABLES = {'PPID', 'UID', 'EUID', 'RANDOM', 'SECONDS', 'LINENO', 'BASHPID'}
+SHELL_VARIABLES = {'PPID', 'UID', 'EUID', 'RANDOM', 'LINENO', 'BASHPID'}
 VARIABLE_REF = re.compile(r'\$(?:\{[#!]?)?([A-Za-z_]\w*)')
 
 
