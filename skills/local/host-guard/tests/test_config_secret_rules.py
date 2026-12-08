@@ -4,6 +4,7 @@ host-guard's config.json, and listing names passes. Every file here is a fake un
 HOME; the real home is never read."""
 import json
 import os
+import subprocess
 import unittest
 
 from hook_runner import guard, run_hook
@@ -214,6 +215,15 @@ class ConfigIndirectTests(ConfigSecretCase):
                                              path=str(self.home / '.codex')))
         self.assert_allowed(self.tool('Grep', pattern='key', output_mode='content',
                                       path=str(self.home / '.codex'), glob='*.md'))
+
+    def test_claude_grep_skips_a_listed_file_git_ignores(self):
+        copy = self.home / 'proj/fakehome/.codex'
+        copy.mkdir(parents=True)
+        (copy / 'config.toml').write_text(f'api_key = "{FAKE}"\n')
+        self.assert_config_blocked(self.tool('Grep', pattern='key', output_mode='content'))
+        subprocess.run(['git', 'init', '-q', str(self.home / 'proj')], check=True)
+        (self.home / 'proj/.gitignore').write_text('fakehome/\n')
+        self.assert_allowed(self.tool('Grep', pattern='key', output_mode='content'))
 
 
 class ConfigListTests(ConfigSecretCase):

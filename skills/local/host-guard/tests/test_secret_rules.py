@@ -338,7 +338,8 @@ class SecretIndirectTests(HookCase):
                         'for f in .env .env.local; do cat "$f"; done',
                         "printf '.env' | xargs -I{} head {}", 'printf .keys/x | xargs cat',
                         "sh -c 'cat \"$1\"' _ .env", 'ls .env | xargs grep -n KEY',
-                        'echo .env.local | xargs sed -n 1p',
+                        'echo .env.local | xargs sed -n 1p', 'cat < $(printf .env)',
+                        "bash -c 'cat `printf .env`'", 'cat "`printf .env`"',
                         'x=$(printf .env); python3 -c "print(open(\'$x\').read())"']:
             with self.subTest(command):
                 result = self.bash(command)
@@ -360,7 +361,9 @@ class SecretIndirectTests(HookCase):
                         "http://127.0.0.1:9'",
                         'docker run --rm --env-file .env alpine sh -c "echo $HOSTNAME"',
                         'F=$(printf .env); test -f "$F" && echo yes',
-                        "eval 'ls -la .env'"]:
+                        "eval 'ls -la .env'",
+                        "test -f .env && cat notes.md && echo 'Use `make test` to rerun'",
+                        'test -f .env && cat notes.md && echo "use \\`make\\`"']:
             with self.subTest(command):
                 self.assert_allowed(self.bash(command))
 
@@ -423,6 +426,7 @@ class SecretGrepFolderTests(HookCase):
     def test_a_filter_that_leaves_secret_files_out_passes(self):
         for tool_input in [{'glob': '*.py'}, {'glob': '*.{py,md}'}, {'type': 'py'},
                            {'glob': '!.env* !*.env !.keys'}, {'glob': '!.env*,!*.env'},
+                           {'glob': '*.{env,md} !*.env'},
                            {'path': str(self.project / 'src')},
                            {'path': str(self.project), 'output_mode': 'files_with_matches'}]:
             with self.subTest(tool_input):
