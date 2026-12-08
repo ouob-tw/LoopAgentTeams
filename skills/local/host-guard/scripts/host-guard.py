@@ -2395,11 +2395,11 @@ def secret_below(root, rules, exclude_dirs):
 
     includes = [p for kind, p in rules if kind == 'include']
 
-    def searched(name):  # grep: the last matching --include/--exclude decides
-        for kind, pattern in reversed(rules):
-            if fnmatch.fnmatch(name, pattern):
+    def searched(name):  # GNU grep: the last matching --include/--exclude decides; with no
+        for kind, pattern in reversed(rules):  # match, a file is searched unless the first
+            if fnmatch.fnmatch(name, pattern):  # rule is an --include
                 return kind == 'include'
-        return not includes
+        return not rules or rules[0][0] != 'include'
 
     if os.path.isfile(root):
         return None

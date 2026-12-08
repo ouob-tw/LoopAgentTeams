@@ -221,6 +221,9 @@ class SecretSearchTests(HookCase):
         self.assert_blocked(self.bash("grep -rn --exclude='.env*' --include='*.txt' KEY ."),
                             'searches')
         self.assert_allowed(self.bash("grep -rn --include='*.txt' --exclude='.env*' KEY ."))
+        # nothing matches .env.txt here, and the first rule is an --exclude: grep searches it
+        self.assert_blocked(self.bash("grep -rn --exclude='*.py' --include='*.md' KEY ."),
+                            'searches')
 
     def test_path_style_grep_exclusions_do_not_count(self):
         for command in ["grep -rn KEY . --exclude='**/.env'", "grep -rn KEY . --exclude='svc/.env'"]:
