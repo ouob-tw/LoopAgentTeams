@@ -157,6 +157,16 @@ class SecretSearchTests(HookCase):
         self.assert_allowed(self.bash('rg --hidden -n KEY'))
         self.assert_blocked(self.bash('rg --hidden --no-ignore -n KEY'), 'searches')
         self.assert_blocked(self.bash('grep -rn KEY .'), 'searches')
+        (self.tmp / 'svc/prod.env').write_text(f'KEY={FAKE}\n')
+        (self.tmp / '.gitignore').write_text('.env\n*.env\n')
+        self.assert_allowed(self.bash('rg -n KEY'))
+        # a positive glob overrides git's ignore rules, as rg does
+        self.assert_blocked(self.bash("rg -n -g '*.env' KEY"), 'searches')
+
+    def test_rg_own_ignore_file_counts(self):
+        (self.tmp / '.ignore').write_text('.env\n')
+        self.assert_allowed(self.bash('rg --hidden -n KEY'))
+        self.assert_blocked(self.bash('grep -rn KEY .'), 'searches')
 
     def test_a_tree_too_large_to_check_is_blocked_unless_secrets_are_left_out(self):
         for i in range(10):
@@ -198,6 +208,7 @@ class SecretDumpTests(HookCase):
                         f'. {guard.LOADER_SH} --file .env KEY && printenv KEY',
                         f'. {guard.LOADER_SH} --file .env KEY && echo "${{KEY}}"',
                         f'. {guard.LOADER_SH} --file .env --all && echo "$OTHER"',
+                        f'. {guard.LOADER_SH} --file .env USER && echo "$USER"',
                         f'{loader} --file .env KEY -- env',
                         f'{loader} --file .env KEY -- printenv KEY',
                         f"{loader} --file .env KEY -- bash -c 'echo $KEY'"]:
@@ -213,6 +224,7 @@ class SecretDumpTests(HookCase):
                         f'. {guard.LOADER_SH} --file .env KEY && printf "%s\\n" "$PWD"',
                         f'. {guard.LOADER_SH} --file .env KEY && echo "$OTHER"',
                         f'{loader} --file .env --names; env',
+                        f'. {guard.LOADER_SH} --file .env KEY && printenv HOME',
                         f'{loader} --file .env --names', f'{loader} --file .keys/x --raw K -- app',
                         f'. {guard.LOADER_SH} --file .env KEY && ./run.sh']:
             with self.subTest(command):

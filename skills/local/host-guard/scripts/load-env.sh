@@ -3,27 +3,38 @@
 #
 #     . load-env.sh [--file PATH] NAME...
 #
-# Prints only "loaded N variables" and the missing names (to stderr). With a missing name
-# nothing is exported and the source returns 1; a name bash refuses (a readonly variable
-# such as UID) also returns 1. bash only (process substitution, read -d).
+# Prints only "loaded N variables" and the missing names (to stderr). With a missing name,
+# or a name bash refuses (a readonly variable such as UID), nothing is exported and the
+# source returns 1. bash only (process substitution, read -d, arrays).
+__load_env_names=()
+__load_env_values=()
 __load_env_ok=
-__load_env_failed=
 while IFS= read -r -d '' __load_env_name; do
     if [ "$__load_env_name" = '--end--' ]; then
         __load_env_ok=1
         break
     fi
     IFS= read -r -d '' __load_env_value || break
-    export "$__load_env_name=$__load_env_value" 2>/dev/null || {
-        __load_env_failed=1
-        printf 'load-env: bash refused to set %s (readonly?)\n' "$__load_env_name" >&2
-    }
+    __load_env_names+=("$__load_env_name")
+    __load_env_values+=("$__load_env_value")
 done < <(uv run --no-project python "$(dirname "${BASH_SOURCE[0]}")/load-env.py" --emit "$@")
-unset __load_env_name __load_env_value
-if [ -n "$__load_env_ok" ] && [ -z "$__load_env_failed" ]; then
-    unset __load_env_ok __load_env_failed
+for __load_env_name in "${__load_env_names[@]}"; do
+    if ! (export "$__load_env_name=x") 2>/dev/null; then  # a subshell: nothing changes here
+        printf 'load-env: bash refuses to set %s (readonly?); nothing exported\n' \
+            "$__load_env_name" >&2
+        __load_env_ok=
+    fi
+done
+if [ -n "$__load_env_ok" ]; then
+    for __load_env_i in "${!__load_env_names[@]}"; do
+        export "${__load_env_names[$__load_env_i]}=${__load_env_values[$__load_env_i]}"
+    done
+fi
+unset __load_env_name __load_env_value __load_env_names __load_env_values __load_env_i
+if [ -n "$__load_env_ok" ]; then
+    unset __load_env_ok
     true
 else
-    unset __load_env_ok __load_env_failed
+    unset __load_env_ok
     false
 fi

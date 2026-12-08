@@ -141,10 +141,10 @@ class ShellLoaderTests(LoadEnvCase):
         self.assertIn('loaded 2 variables', result.stderr)
         self.assert_no_values(result)
 
-    def test_a_readonly_name_returns_1_without_printing_the_value(self):
+    def test_a_readonly_name_exports_nothing_and_returns_1(self):
         self.env.write_text('UID=fake-uid-666\nALPHA=fake-alpha-111\n')
-        result = self.bash(f'. {LOADER_SH} UID ALPHA; echo "status=$?"')
-        self.assertIn('status=1', result.stdout)
+        result = self.bash(f'. {LOADER_SH} UID ALPHA; echo "status=$? set=${{ALPHA:+yes}}"')
+        self.assertIn('status=1 set=\n', result.stdout)  # nothing exported
         self.assertIn('UID', result.stderr)
         self.assertNotIn('fake-uid', result.stdout + result.stderr)
 

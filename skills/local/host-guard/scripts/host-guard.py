@@ -47,6 +47,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve()
@@ -2084,6 +2085,12 @@ SECRET_SAMPLES = ('.env', '.env.local', 'x.env', SECRET_DIR)
 WALK_SKIP = {'.git', 'node_modules', '.venv', 'venv', '__pycache__'}
 WALK_BUDGET = 5000
 UNCHECKED = '<unchecked>'
+RG_TIMEOUT = 5
+# rg options that change which files it searches; passed on to `rg --files`.
+RG_SELECTION_VALUES = {'-g', '--glob', '--iglob', '-t', '--type', '-T', '--type-not',
+                       '--type-add', '-d', '--max-depth', '--ignore-file', '--max-filesize'}
+RG_SELECTION_FLAGS = {'--follow', '--no-hidden', '--no-follow', '--one-file-system',
+                      '--ignore', '--glob-case-insensitive', '--no-messages'}
 ALL = 'all'  # every variable of a secret file was loaded
 # git diff/log/show options that replace the patch with names or counts (or print nothing).
 GIT_NAME_FLAGS = {'--name-only', '--name-status', '--stat', '--numstat', '--shortstat',
@@ -2248,10 +2255,13 @@ def search_options(tool, args):
     recursive, hidden_count = family != 'grep', 0
     hidden = no_ignore = False
     includes, excludes, exclude_dirs, files = [], [], [], []
+    selection = []  # rg options that decide which files it reads, for `rg --files`
     i = 0
 
     def take(option, value):
         nonlocal pattern_option, recursive
+        if family == 'rg' and option in RG_SELECTION_VALUES:
+            selection.extend([option, value])
         if option in ('-e', '--regexp'):
             pattern_option = True
         elif option in ('-f', '--file'):
@@ -2286,7 +2296,10 @@ def search_options(tool, args):
                 hidden = True
             elif option.startswith('--no-ignore'):
                 no_ignore = True
-            elif option in SEARCH_VALUE_LONG:
+            if family == 'rg' and option in RG_SELECTION_FLAGS | {'--hidden'} or \
+                    option.startswith('--no-ignore'):
+                selection.append(option)
+            if option in SEARCH_VALUE_LONG:
                 if not has_value and i < len(args):
                     value = args[i]
                     i += 1
@@ -2309,6 +2322,8 @@ def search_options(tool, args):
                     hidden = True
                 elif char == 'u' and family == 'rg':
                     hidden_count += 1
+                if family == 'rg' and char in '.uL':
+                    selection.append('-' + char)
             continue
         positional.append(word)
     no_ignore = no_ignore or hidden_count >= 1
@@ -2318,19 +2333,43 @@ def search_options(tool, args):
     else:
         operands = positional if pattern_option else positional[1:]
     return (operands + files, list_only, recursive, hidden, includes, excludes, exclude_dirs,
-            no_ignore)
+            selection)
 
 
-def git_ignored(path):
-    """True when git ignores path (rg skips such files by default)."""
+def rg_secret(selection, root):
+    """The first secret file rg would read under root with the user's selection options
+    (hidden files, ignore files, globs, types), asked from `rg --files` itself; UNCHECKED
+    when rg is missing or too slow. Only paths are read, never file content."""
+    rg = shutil.which('rg')
+    if not rg or not os.path.exists(root):
+        return None if rg else UNCHECKED
     try:
-        return subprocess.run(['git', '-C', os.path.dirname(path), 'check-ignore', '-q', path],
-                              capture_output=True, timeout=5).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+        process = subprocess.Popen([rg, '--files', '--null', *selection, '--', root],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return UNCHECKED
+    timer = threading.Timer(RG_TIMEOUT, process.kill)
+    timer.start()
+    try:
+        buffer = b''
+        for chunk in iter(lambda: process.stdout.read(65536), b''):
+            *paths, buffer = (buffer + chunk).split(b'\0')
+            for raw in paths:
+                path = os.fsdecode(raw)
+                if secret_name(os.path.basename(path)) or SECRET_DIR in Path(path).parts:
+                    process.kill()
+                    return path
+        process.wait()
+        return UNCHECKED if process.returncode < 0 else None
+    finally:
+        timer.cancel()
+        process.stdout.close()
+        if process.poll() is None:
+            process.kill()
+        process.wait()
 
 
-def secret_below(root, includes, excludes, exclude_dirs, skip_hidden=False, git_ignore=False):
+def secret_below(root, includes, excludes, exclude_dirs):
     """The first secret file a recursive search of root would read, UNCHECKED when the walk
     ran out of budget and the options do not leave secret files out, else None. Looks at up
     to WALK_BUDGET entries breadth first, skipping .git, node_modules and virtual
@@ -2358,17 +2397,13 @@ def secret_below(root, includes, excludes, exclude_dirs, skip_hidden=False, git_
                 is_dir = entry.is_dir(follow_symlinks=False)
             except OSError:
                 continue
-            if skip_hidden and entry.name.startswith('.'):
-                continue
             if is_dir:
                 if entry.name in WALK_SKIP or left_out(entry.name, exclude_dirs):
                     continue
-                if entry.name == SECRET_DIR and not includes and not (
-                        git_ignore and git_ignored(entry.path)):
+                if entry.name == SECRET_DIR and not includes:
                     return entry.path
                 queue.append(entry.path)
-            elif (keys or secret_name(entry.name)) and searched(entry.name) and not (
-                    git_ignore and git_ignored(entry.path)):
+            elif (keys or secret_name(entry.name)) and searched(entry.name):
                 return entry.path
     if not queue:
         return None
@@ -2379,7 +2414,7 @@ def secret_below(root, includes, excludes, exclude_dirs, skip_hidden=False, git_
 
 def search_problem(tool, args, folder):
     """The block message for a grep-like command that prints a secret file's lines."""
-    operands, list_only, recursive, hidden, includes, excludes, exclude_dirs, no_ignore = \
+    operands, list_only, recursive, hidden, includes, excludes, exclude_dirs, selection = \
         search_options(tool, args)
     if list_only:
         return None
@@ -2389,14 +2424,13 @@ def search_problem(tool, args, folder):
             return SECRET_READ_MESSAGE, {'path': found}
     if not recursive or tool not in ('grep', 'egrep', 'fgrep', 'rg'):
         return None
-    # rg skips hidden files unless told otherwise, and what git ignores unless --no-ignore.
     rg = tool == 'rg'
     for word in operands or ['.']:
         if '$' in word or '`' in word:
             continue
         root = os.path.normpath(os.path.join(str(folder), os.path.expanduser(word)))
-        found = secret_below(root, includes, excludes, exclude_dirs,
-                             skip_hidden=rg and not hidden, git_ignore=rg and not no_ignore)
+        found = rg_secret(selection, root) if rg else secret_below(root, includes, excludes,
+                                                                    exclude_dirs)
         if found == UNCHECKED:
             if rg and not hidden:  # plain rg sees only visible *.env files; let it run
                 continue
@@ -2538,7 +2572,8 @@ def dump_kind(words):
         command = [w for w in args if not w.startswith('-') and not ASSIGNMENT.match(w)]
         return None if command else ('runs `env`', None)
     if name == 'printenv':
-        return 'runs `printenv`', None
+        named = {a for a in args if not a.startswith('-')}
+        return 'runs `printenv`', named or None
     if name == 'set' and (not args or any(re.fullmatch(r'-\w*[xv]\w*', a) for a in args)
                           or any(a == '-o' and b in ('xtrace', 'verbose')
                                  for a, b in zip(args, args[1:]))):
@@ -2547,7 +2582,7 @@ def dump_kind(words):
             not [a for a in args if not a.startswith('-')] or any('p' in a for a in args
                                                                   if a.startswith('-'))):
         return f'lists the variables (`{name}`)', None
-    referenced = {m.group(1) for a in args for m in VARIABLE_REF.finditer(a)} - SHELL_VARIABLES
+    referenced = {m.group(1) for a in args for m in VARIABLE_REF.finditer(a)}
     if name in ('echo', 'printf') and referenced:
         return f'prints a variable (`{name} ${sorted(referenced)[0]}`)', referenced
     if name in SHELLS and any(re.fullmatch(r'-\w*[xv]\w*', a) for a in args
@@ -2651,7 +2686,10 @@ def leaks(dump, loaded):
     if loaded is None or dump is None:
         return False
     names = dump[1]
-    return names is None or loaded == ALL or bool(names & loaded)
+    if names is None:
+        return True
+    # After `source .env` any name may come from the file, except what the shell sets itself.
+    return bool(names - SHELL_VARIABLES) if loaded == ALL else bool(names & loaded)
 
 
 def merge(loaded, names):
