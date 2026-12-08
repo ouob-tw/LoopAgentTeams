@@ -146,7 +146,14 @@ def resolve_names(args):
         agents = {item['name'] for item in read_hcom_list(HCOM_LIST_ENV)
                   if isinstance(item.get('name'), str)}
         for attribute, flag, name in names:
-            setattr(args, attribute, full_hcom_name(agents, name, flag))
+            try:
+                setattr(args, attribute, full_hcom_name(agents, name, flag))
+            except ValueError:
+                # A reviewer HCOM does not list (a native sub-agent) records its own review
+                # result under the name it was given: --by equal to one of the --reviewer names.
+                if attribute != 'by' or name not in (getattr(args, 'reviewer', None) or []):
+                    raise
+                args.by = name
     if not by:
         args.by = getpass.getuser()
 
@@ -1427,6 +1434,16 @@ def cmd_review_result(args):
             review['final'] = True
         if acks:
             review['rerun_acks'] = list(dict.fromkeys(acks))
+        if tiny and tiny['handson']:
+            problem = handson_recorder_problem(doc, item, actor(args), reviewers)
+            if problem:
+                raise Failure(f'{problem}. The reviewer records its own hands-on evidence: '
+                              f'`lat-ledger.py review-result --row {item["id"]} --ledger '
+                              f'{args.ledger} --by <reviewer name> --reviewer <reviewer name> '
+                              '--clean --tiny-confirm --handson <absolute path>`. To '
+                              'transcribe a review result, leave out --handson; nothing '
+                              'written')
+            tiny['handson_by'] = actor(args)
         if tiny:
             review['tiny'] = tiny
         if findings:
@@ -1808,6 +1825,33 @@ def review_size():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def ticket_impl_agents(doc, item):
+    """The agents of every impl row that covers any ticket of the item, also a row listing
+    other tickets beside it, including those a reassign replaced."""
+    default_repo = tracker_repo(doc['workspace'])
+    keys = set(ticket_keys(item['ticket'], default_repo))
+    agents = set()
+    for row in doc['items']:
+        if row['stage'] == 'impl' and keys & set(ticket_keys(row['ticket'], default_repo)):
+            agents.add(row.get('agent'))
+            for entry in row.get('history') or []:
+                agents.update((entry.get('changes') or {}).get('agent') or [])
+    return sorted(agent for agent in agents if isinstance(agent, str) and agent)
+
+
+def handson_recorder_problem(doc, item, by, reviewers):
+    """Why `by` may not record hands-on evidence for this review, or None: only a reviewer
+    the review names, who is not an implementer of the ticket, counts (#840)."""
+    if not by:
+        return 'the hands-on evidence has no recorder (recorded before #840)'
+    if by not in reviewers:
+        return (f'{by} recorded the hands-on evidence but is not a reviewer this review names '
+                f'({", ".join(reviewers) or "none"})')
+    if any(same_controller(agent, by) for agent in ticket_impl_agents(doc, item)):
+        return f'{by} implemented this ticket; the hands-on evidence must come from the reviewer'
+    return None
 
 
 def tiny_confirmation(args, doc):
@@ -2819,7 +2863,9 @@ def tiny_tickets(doc):
     problems)}. The latest review of those rows that carries the four-limit confirmation says
     what the change touched. Docs, skill text and tests only: it needs that confirmation and a
     gate record on the impl row, and no QA row. Code touched, even a pure refactor: it needs a
-    hands-on file the reviewer attached, and keeps the ordinary QA row (trial period)."""
+    hands-on file on a confirmation of the same commit, recorded (--by) by a reviewer that
+    review names who did not implement the ticket, and keeps the ordinary QA row (trial
+    period)."""
     found = {}
     for item in doc['items']:
         if item['stage'] == 'impl' and item['status'] not in ('cancelled', 'parked') \
@@ -2831,10 +2877,10 @@ def tiny_tickets(doc):
         ids = [row['id'] for row in rows]
         # Each impl row is judged by its own latest confirmation; one code row makes the
         # ticket a code ticket.
-        latest = {}
-        for review in doc.get('reviews') or []:
-            if isinstance(review, dict) and review.get('row') in ids and review.get('tiny'):
-                latest[review['row']] = review['tiny']
+        confirmations = [review for review in doc.get('reviews') or []
+                         if isinstance(review, dict) and review.get('row') in ids
+                         and review.get('tiny')]
+        latest = {review['row']: review['tiny'] for review in confirmations}
         problems = []
         if len(latest) < len(ids):
             problems.append('no review result with the four-limit confirmation for impl item '
@@ -2847,11 +2893,31 @@ def tiny_tickets(doc):
             if not any(row['evidence'].get('gate') for row in rows):
                 problems.append('no test evidence: close the impl row with --gate <suite-gate '
                                 'record fingerprint>')
-        elif code and not all(any(verify_file(path)[1] is None for path in t.get('handson') or [])
-                              for t in code):
-            problems.append('code touched: the reviewer must attach a hands-on evidence file '
-                            '(screenshot or log) with `review-result ... --tiny-confirm '
-                            '--handson <absolute path>`, also for a pure refactor')
+        elif code:
+            refused = []
+            for row_id, tiny in latest.items():
+                if not (tiny.get('files') or {}).get('code', 1):
+                    continue
+                # Any confirmation of the same final version may carry the evidence, so a
+                # transcribed review after the reviewer's own one does not hide it.
+                same = [review for review in confirmations if review['row'] == row_id
+                        and review['tiny'].get('commit') == tiny.get('commit')
+                        and any(verify_file(path)[1] is None
+                                for path in review['tiny'].get('handson') or [])]
+                reasons = [handson_recorder_problem(doc, next(r for r in rows if r['id'] == row_id),
+                                                    review['tiny'].get('handson_by'),
+                                                    review.get('reviewers') or [])
+                           for review in same]
+                if not same:
+                    refused.append(None)
+                elif all(reasons):
+                    refused.append(f'impl item {row_id}: {reasons[-1]}')
+            if refused:
+                problems.append('code touched: the reviewer must attach a hands-on evidence file '
+                                '(screenshot or log) itself with `review-result --by <reviewer '
+                                'name> --reviewer <reviewer name> --clean --tiny-confirm '
+                                '--handson <absolute path>`, also for a pure refactor'
+                                + ''.join(f'; {reason}' for reason in refused if reason))
         result[number] = (ids, docs_only, problems)
     return result
 
@@ -3233,7 +3299,9 @@ def build_parser():
     sub.add_argument('--handson', action='append', metavar='FILE',
                      help="with --tiny-confirm: absolute path of the reviewer's hands-on "
                      'evidence (screenshot or log); `check` needs it when the change touches '
-                     'code, also for a pure refactor')
+                     'code, also for a pure refactor. Only a named --reviewer that did not '
+                     'implement the ticket records it, as --by (a reviewer HCOM does not list '
+                     'uses the name it was given)')
     sub.add_argument('--tiny-hints', metavar='TEXT',
                      help='with --tiny-confirm: how each hint the tiny check showed was checked; '
                      'required when it shows any')
