@@ -2902,7 +2902,10 @@ class TinyLaneTests(LedgerCase):
 
     def test_handson_the_named_reviewer_records_itself_passes_check(self):
         item, shot = self.handson_ready()
-        self.assertEqual(self.confirm(item, '--handson', shot, by='a').returncode, 0)
+        self.set_hcom('orch', 'impl', 'tag-a', 'b')
+        result = self.confirm(item, '--handson', shot, by='a')  # a base name resolves
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.doc()['reviews'][-1]['tiny']['handson_by'], 'tag-a')
         self.assertIn('ledger check: OK', self.ok('check'))
         # A later transcription of the same version without --handson keeps it counted.
         self.assertEqual(self.confirm(item).returncode, 0)

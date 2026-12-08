@@ -145,14 +145,15 @@ def resolve_names(args):
     if names:
         agents = {item['name'] for item in read_hcom_list(HCOM_LIST_ENV)
                   if isinstance(item.get('name'), str)}
-        # A reviewer HCOM does not list (a native sub-agent) records its own review result
-        # under the name it was given: --by equal to one of the --reviewer names.
-        own = set(getattr(args, 'reviewer', None) or []) - agents
         for attribute, flag, name in names:
-            if attribute == 'by' and name in own:
+            try:
+                setattr(args, attribute, full_hcom_name(agents, name, flag))
+            except ValueError:
+                # A reviewer HCOM does not list (a native sub-agent) records its own review
+                # result under the name it was given: --by equal to one of the --reviewer names.
+                if attribute != 'by' or name not in (getattr(args, 'reviewer', None) or []):
+                    raise
                 args.by = name
-                continue
-            setattr(args, attribute, full_hcom_name(agents, name, flag))
     if not by:
         args.by = getpass.getuser()
 
