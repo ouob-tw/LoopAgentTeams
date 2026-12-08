@@ -240,6 +240,7 @@ from questions import (
     submit_question_answers,
     sync_decision_record,
     new_decision_record,
+    published_elsewhere,
     QUESTION_ID,
     decided_elsewhere,
     upsert_question,
@@ -1079,13 +1080,17 @@ def _ask(args):
                 and decision_revision(path) == revision):
             raise ValueError(f"{args.id} is {status.status} and the question is unchanged; "
                              "change the question to ask again")
+        # The panel is at the version the record already names and no other panel showed
+        # it: a consultation (advising, or pending after the advisor merge) asked for the
+        # first time, or a rerun after an advising record's sync failed. Its question lines
+        # follow the panel; an unchanged rerun of a pending record changes nothing.
+        fresh_version = ((written or status.status == "advising")
+                         and decision_revision(path) == revision
+                         and not published_elsewhere(args.questions, args.id, revision))
         sync_decision_record(path, revision, reopen=reopen,
                              help_question=args.help_question,
                              question_id=args.id, incoming=incoming, question=args.question,
-                             # The panel just got the version the record already names, so
-                             # that version was never asked: a consultation, asked as advising
-                             # or after its merge set it to pending.
-                             replace_question=written and decision_revision(path) == revision,
+                             replace_question=fresh_version,
                              grant=_unattended_grant(args.decisions,
                                                      read_decision_session(path)))
     return _report_pending(args.questions, args.decisions, _ask_session(args.questions),

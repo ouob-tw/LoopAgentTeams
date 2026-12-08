@@ -1087,6 +1087,29 @@ class AdviseTests(AskTestCase):
         self.assertEqual(result.stdout, "Q1 r1\n", result.stderr)
         self.assertIn("/ B 改合併到 main\n", self.record().read_text())
 
+    def test_a_rerun_after_a_failed_sync_still_updates_the_choices(self):
+        self.advise("--id", "Q1")
+        before = self.record().read_bytes()
+        changed = SECTION.replace("- B. 先不合併", "- B. 改合併到 main")
+        self.assertEqual(self.ask(changed).returncode, 0)
+        self.record().write_bytes(before)  # as if the record sync had failed
+
+        result = self.ask(changed)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("/ B 改合併到 main\n", self.record().read_text())
+
+    def test_a_version_shown_on_another_panel_keeps_its_choices(self):
+        other = self.root / ".lat/questions/predecessor.md"
+        self.assertEqual(self.cli("question", "ask", "--questions", other,
+                                  "--decisions", self.decisions, "--id", "Q1",
+                                  "--file", self.section(SECTION), *HUMAN).returncode, 0)
+
+        result = self.ask(SECTION.replace("- B. 先不合併", "- B. 改合併到 main"))
+
+        self.assertEqual(result.stdout, "Q1 r1\n", result.stderr)
+        self.assertIn("/ B 先不合併\n", self.record().read_text())
+
     def test_a_written_question_line_is_kept_unless_a_new_one_is_given(self):
         self.advise("--id", "Q1", "--question", "dev 要不要先合併，main 之後再說？")
 

@@ -1782,6 +1782,26 @@ def foreign_decision_ids(questions_path, decisions_path, session_id):
     return foreign
 
 
+def published_elsewhere(questions_path, question_id, revision):
+    """Whether the panel journal shows ``question_id`` r``revision`` written to a questions
+    file other than ``questions_path`` (another controller's panel, or a predecessor's)."""
+    own = _question_key(questions_path)
+    try:
+        lines = panel_journal_path(questions_path).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return False
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(entry, dict) and entry.get("kind") == "upsert"
+                and entry.get("upsert_question") == question_id
+                and entry.get("revision") == revision and entry.get("questions_path") != own):
+            return True
+    return False
+
+
 # Statuses that still wait for an answer or advice; any other status holds a decision.
 OPEN_STATUSES = ("pending", "advising", PARKED)
 
