@@ -2049,7 +2049,7 @@ SECRET_NAME_ONLY = {'ls', 'stat', 'test', '[', '[[', 'file', 'du', 'realpath', '
                     'shred', 'trash-put', 'trash', 'unlink', 'echo', 'printf', 'wc', 'mkdir',
                     'sha1sum', 'sha224sum', 'sha256sum', 'sha384sum', 'sha512sum', 'md5sum',
                     'b2sum', 'cksum', 'lsattr', 'getfacl', 'setfacl', 'namei', 'tree', 'exa',
-                    'eza', 'true', ':', 'tee', 'shellcheck'}
+                    'eza', 'true', ':', 'tee', 'shellcheck', 'cd', 'pushd', 'popd'}
 # Reading the file on stdin prints nothing of it.
 SECRET_STDIN_OK = {'wc', 'sha1sum', 'sha224sum', 'sha256sum', 'sha384sum', 'sha512sum',
                    'md5sum', 'b2sum', 'cksum'}
@@ -2155,7 +2155,7 @@ def secret_file(text, folder, exact=False):
             # already stands inside .keys
             if '$' in word or '`' in word:
                 continue
-            if SECRET_DIR in Path(str(folder)).parts or secret_name(word) and os.path.lexists(
+            if (SECRET_DIR in Path(str(folder)).parts or secret_name(word)) and os.path.lexists(
                     os.path.join(str(folder), word)):
                 return text
             continue
@@ -2196,10 +2196,15 @@ def secret_operand(word, folder):
         candidates.append(word.split('=', 1)[1])
     if word.startswith('@'):
         candidates.append(word[1:])
-    if ':' in word and not word.startswith('-'):
-        candidates.append(word.rsplit(':', 1)[1])
     for candidate in candidates:
         found = secret_file(candidate, folder)
+        if found:
+            return found
+    if ':' in word and not word.startswith('-'):
+        rev, path = word.rsplit(':', 1)
+        # git REV:PATH names a blob, which need not exist here; "fix: load .env" is prose
+        exact = not any(c.isspace() for c in rev) and not path[:1].isspace()
+        found = secret_file(path, folder, exact=exact)
         if found:
             return found
     return None

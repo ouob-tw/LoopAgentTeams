@@ -46,7 +46,7 @@ class SecretReadTests(HookCase):
     def setUp(self):
         super().setUp()
         (self.tmp / '.keys').mkdir()
-        for name in TARGETS + ['.env.example', 'staging service.env']:
+        for name in TARGETS + ['.env.example', 'staging service.env', '.keys/my key']:
             (self.tmp / name).write_text(f'KEY={FAKE}\n')
 
     def assert_secret_blocked(self, result):
@@ -89,7 +89,7 @@ class SecretReadTests(HookCase):
                         'fd .env -x cat', 'cat "/srv/my proj/.env"',
                         "head '/tmp/a b/.keys/token'", "cat '.keys/my key'",
                         "cat < '.keys/my key'", "cd .keys && cat 'my key'",
-                        "cat 'staging service.env'",
+                        "cat 'staging service.env'", "git show 'HEAD~3:old deploy.env' --stat",
                         'git diff --exit-code -- .env', 'git show HEAD:.env --stat',
                         'git diff --summary -- .env']:
             with self.subTest(command):
@@ -106,6 +106,12 @@ class SecretReadTests(HookCase):
                         'docker run --rm --env-file .env alpine true',
                         'uv run --env-file .env python app.py', 'node --env-file=.env app.js',
                         'source .venv/bin/activate', 'cat README.md']:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command))
+
+    def test_free_text_inside_the_keys_folder_passes(self):
+        for command in ["cd .keys && git log -1 --format='%h %s'",
+                        "cd .keys && git commit -m 'fix: rotate keys'"]:
             with self.subTest(command):
                 self.assert_allowed(self.bash(command))
 
