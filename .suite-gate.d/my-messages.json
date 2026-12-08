@@ -9,6 +9,8 @@
       ],
       "tests": [
         "board/tests/server/my-messages.test.ts",
+        "board/tests/server/my-messages-save.test.ts",
+        "board/tests/server/transcript-resume.test.ts",
         "board/tests/browser/my-messages.test.ts"
       ]
     },
