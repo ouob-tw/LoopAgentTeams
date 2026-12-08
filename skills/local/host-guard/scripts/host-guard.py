@@ -3105,10 +3105,11 @@ def simple_command(words, variables):
     return kept, inputs, after_prefixes(kept)
 
 
-def backtick_substitution(text):
-    """True when shell text has a backtick the shell runs: not escaped and not inside
-    single quotes (`echo 'run `make`'` is only text)."""
-    quote, i = '', 0  # '' outside quotes, else the open quote character
+def live_expansions(text):
+    """What shell text expands when it runs, outside single quotes and escapes: '`' and
+    '$(' for substitutions, '$1', '$@' ... for positional parameters, and variable names
+    (`awk '$1 == x'` and `echo 'run `make`'` are only text)."""
+    found, quote, i = set(), '', 0  # quote: '' outside quotes, else the open quote character
     while i < len(text):
         char = text[i]
         if char == '\\' and quote != "'":
@@ -3117,9 +3118,18 @@ def backtick_substitution(text):
         if char in '\'"' and quote in ('', char):
             quote = '' if quote else char
         elif char == '`' and quote != "'":
-            return True
+            found.add('`')
+        elif char == '$' and quote != "'":
+            if text.startswith('$(', i):
+                found.add('$(')
+            positional = POSITIONAL_REF.match(text, i)
+            variable = VARIABLE_REF.match(text, i)
+            if positional:
+                found.add(positional.group(0).replace('{', '').replace('}', ''))
+            elif variable:
+                found.add(variable.group(1))
         i += 1
-    return False
+    return found
 
 
 def assigned_names(statements):
@@ -3172,15 +3182,20 @@ def indirect_problem(statements, command, variables):
         return None
     shown, full = mention
     assigned = assigned_names(statements)
-    # an unquoted `...` splits the reader's words, so any reader may get its output
-    backticks = any(backtick_substitution(text) for text in [command, *(
-        inner_script(after_prefixes(words)) for words, _ in statements)] if text)
+    # the words lost their quotes; the raw text (and each sh -c or eval script) says which
+    # $(, backticks, $1 and $NAME the shell really expands
+    live = set().union(*(live_expansions(text) for text in [command, *(
+        inner_script(after_prefixes(words)) for words, _ in statements)] if text))
+    backticks = '`' in live  # an unquoted `...` splits words: any reader may get its output
 
     def made_at_run_time(word):
         # `$` alone or at the end is what is left of an unquoted $( after tokenizing
-        return bool('$(' in word or word.endswith('$') or backticks and '`' in word
-                    or POSITIONAL_REF.search(word)
-                    or any(m.group(1) in assigned for m in VARIABLE_REF.finditer(word)))
+        return bool('$(' in live and ('$(' in word or word.endswith('$'))
+                    or backticks and '`' in word
+                    or any(m.group(0).replace('{', '').replace('}', '') in live
+                           for m in POSITIONAL_REF.finditer(word))
+                    or any(m.group(1) in assigned and m.group(1) in live
+                           for m in VARIABLE_REF.finditer(word)))
     for words, folder in statements:
         kept, inputs, rest = simple_command(words, variables)
         if not rest:
