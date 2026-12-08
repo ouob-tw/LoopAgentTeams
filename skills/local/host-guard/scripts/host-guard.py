@@ -2151,8 +2151,12 @@ def secret_file(text, folder, exact=False):
         if not word:
             continue
         if not exact and any(c.isspace() for c in word) and '/' not in word:
-            # prose such as "load .env", unless the shell already stands inside .keys
-            if SECRET_DIR in Path(str(folder)).parts and '$' not in word and '`' not in word:
+            # prose such as "load .env", unless it names a file that is there or the shell
+            # already stands inside .keys
+            if '$' in word or '`' in word:
+                continue
+            if SECRET_DIR in Path(str(folder)).parts or secret_name(word) and os.path.lexists(
+                    os.path.join(str(folder), word)):
                 return text
             continue
         if '$' in word or '`' in word:  # "$DIR/.env": the parts the shell keeps as written
@@ -2339,7 +2343,7 @@ def search_options(tool, args):
             selection)
 
 
-def rg_secret(selection, root):
+def rg_secret(selection, root, folder):
     """The first secret file rg would read under root with the user's selection options
     (hidden files, ignore files, globs, types), asked from `rg --files` itself; UNCHECKED
     when rg is missing or too slow. Only paths are read, never file content."""
@@ -2348,7 +2352,8 @@ def rg_secret(selection, root):
         return None if rg else UNCHECKED
     try:
         process = subprocess.Popen([rg, '--files', '--null', *selection, '--', root],
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                   cwd=str(folder), stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL)
     except OSError:
         return UNCHECKED
     timer = threading.Timer(RG_TIMEOUT, process.kill)
@@ -2433,7 +2438,7 @@ def search_problem(tool, args, folder):
         if '$' in word or '`' in word:
             continue
         root = os.path.normpath(os.path.join(str(folder), os.path.expanduser(word)))
-        found = rg_secret(selection, root) if rg else secret_below(root, includes, excludes,
+        found = rg_secret(selection, root, folder) if rg else secret_below(root, includes, excludes,
                                                                     exclude_dirs)
         if found == UNCHECKED:
             if rg and not hidden and not includes:  # plain rg sees only visible *.env files

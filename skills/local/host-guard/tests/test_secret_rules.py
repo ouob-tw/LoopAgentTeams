@@ -46,7 +46,7 @@ class SecretReadTests(HookCase):
     def setUp(self):
         super().setUp()
         (self.tmp / '.keys').mkdir()
-        for name in TARGETS + ['.env.example']:
+        for name in TARGETS + ['.env.example', 'staging service.env']:
             (self.tmp / name).write_text(f'KEY={FAKE}\n')
 
     def assert_secret_blocked(self, result):
@@ -89,6 +89,7 @@ class SecretReadTests(HookCase):
                         'fd .env -x cat', 'cat "/srv/my proj/.env"',
                         "head '/tmp/a b/.keys/token'", "cat '.keys/my key'",
                         "cat < '.keys/my key'", "cd .keys && cat 'my key'",
+                        "cat 'staging service.env'",
                         'git diff --exit-code -- .env', 'git show HEAD:.env --stat',
                         'git diff --summary -- .env']:
             with self.subTest(command):
@@ -166,7 +167,7 @@ class SecretSearchTests(HookCase):
 
     def test_an_unfinished_rg_check_passes_only_for_a_plain_search(self):
         original = guard.rg_secret
-        guard.rg_secret = lambda selection, root: guard.UNCHECKED
+        guard.rg_secret = lambda selection, root, folder: guard.UNCHECKED
         self.addCleanup(setattr, guard, 'rg_secret', original)
         self.assert_allowed(self.bash('rg -n KEY'))
         for command in ["rg -n -g '*.env' KEY", 'rg --hidden -n KEY', 'rg -uu KEY']:
@@ -176,6 +177,9 @@ class SecretSearchTests(HookCase):
     def test_rg_own_ignore_file_counts(self):
         (self.tmp / '.ignore').write_text('.env\n')
         self.assert_allowed(self.bash('rg --hidden -n KEY'))
+        (self.tmp / 'my-ignore').write_text('.env\n')
+        (self.tmp / '.ignore').unlink()
+        self.assert_allowed(self.bash('rg --hidden --ignore-file my-ignore -n KEY'))
         self.assert_blocked(self.bash('grep -rn KEY .'), 'searches')
 
     def test_a_tree_too_large_to_check_is_blocked_unless_secrets_are_left_out(self):

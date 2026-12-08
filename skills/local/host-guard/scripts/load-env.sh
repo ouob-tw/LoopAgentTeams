@@ -18,16 +18,23 @@ while IFS= read -r -d '' __load_env_name; do
     __load_env_names+=("$__load_env_name")
     __load_env_values+=("$__load_env_value")
 done < <(uv run --no-project python "$(dirname "${BASH_SOURCE[0]}")/load-env.py" --emit "$@")
-for __load_env_name in "${__load_env_names[@]}"; do
-    if ! (export "$__load_env_name=x") 2>/dev/null; then  # a subshell: nothing changes here
-        printf 'load-env: bash refuses to set %s (readonly?); nothing exported\n' \
-            "$__load_env_name" >&2
-        __load_env_ok=
-    fi
-done
+# Try the whole batch in a subshell first (readonly names such as UID, `declare -i` names
+# given text): nothing changes here unless every export works. Errors go to /dev/null,
+# since bash may quote the value in them.
+if [ -n "$__load_env_ok" ] && ! (
+    for __load_env_i in "${!__load_env_names[@]}"; do
+        export "${__load_env_names[$__load_env_i]}=${__load_env_values[$__load_env_i]}" ||
+            exit 1
+    done
+) 2>/dev/null; then
+    printf 'load-env: bash refuses to set one of: %s (readonly or typed?); nothing exported\n' \
+        "${__load_env_names[*]}" >&2
+    __load_env_ok=
+fi
 if [ -n "$__load_env_ok" ]; then
     for __load_env_i in "${!__load_env_names[@]}"; do
-        export "${__load_env_names[$__load_env_i]}=${__load_env_values[$__load_env_i]}"
+        export "${__load_env_names[$__load_env_i]}=${__load_env_values[$__load_env_i]}" \
+            2>/dev/null
     done
 fi
 unset __load_env_name __load_env_value __load_env_names __load_env_values __load_env_i

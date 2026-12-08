@@ -148,6 +148,13 @@ class ShellLoaderTests(LoadEnvCase):
         self.assertIn('UID', result.stderr)
         self.assertNotIn('fake-uid', result.stdout + result.stderr)
 
+    def test_a_typed_name_given_text_exports_nothing(self):
+        self.env.write_text('ALPHA=fake-alpha-111\nPORT="fake-port 777"\n')
+        result = self.bash(f'declare -i PORT=1; . {LOADER_SH} ALPHA PORT; '
+                           'echo "status=$? set=${ALPHA:+yes} port=$PORT"')
+        self.assertIn('status=1 set= port=1\n', result.stdout)
+        self.assertNotIn('fake-', result.stdout + result.stderr)
+
     def test_missing_name_exports_nothing_and_returns_1(self):
         result = self.bash(f'. {LOADER_SH} ALPHA NOPE; echo "status=$? set=${{ALPHA:+yes}}"')
         self.assertIn('status=1 set=\n', result.stdout)
