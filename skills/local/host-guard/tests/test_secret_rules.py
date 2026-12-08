@@ -88,7 +88,8 @@ class SecretReadTests(HookCase):
                         'find . -name .env -exec cat {} \\;', 'find . -type f -exec cat {} +',
                         'fd .env -x cat', 'cat "/srv/my proj/.env"',
                         "head '/tmp/a b/.keys/token'", "cat '.keys/my key'",
-                        "cat < '.keys/my key'", 'git diff --exit-code -- .env',
+                        "cat < '.keys/my key'", "cd .keys && cat 'my key'",
+                        'git diff --exit-code -- .env', 'git show HEAD:.env --stat',
                         'git diff --summary -- .env']:
             with self.subTest(command):
                 self.assert_secret_blocked(self.bash(command))
@@ -163,6 +164,15 @@ class SecretSearchTests(HookCase):
         # a positive glob overrides git's ignore rules, as rg does
         self.assert_blocked(self.bash("rg -n -g '*.env' KEY"), 'searches')
 
+    def test_an_unfinished_rg_check_passes_only_for_a_plain_search(self):
+        original = guard.rg_secret
+        guard.rg_secret = lambda selection, root: guard.UNCHECKED
+        self.addCleanup(setattr, guard, 'rg_secret', original)
+        self.assert_allowed(self.bash('rg -n KEY'))
+        for command in ["rg -n -g '*.env' KEY", 'rg --hidden -n KEY', 'rg -uu KEY']:
+            with self.subTest(command):
+                self.assert_blocked(self.bash(command), 'could not check')
+
     def test_rg_own_ignore_file_counts(self):
         (self.tmp / '.ignore').write_text('.env\n')
         self.assert_allowed(self.bash('rg --hidden -n KEY'))
@@ -178,9 +188,10 @@ class SecretSearchTests(HookCase):
         self.assert_blocked(self.bash('grep -rn KEY src'), 'could not check')
         self.assert_blocked(self.bash('find src -type f -exec cat {} +'), 'could not check')
         self.assert_blocked(self.bash("grep -rn --include='*.py' KEY src"), 'could not check')
+        self.assert_blocked(self.bash("grep -rn --include='*.txt' --exclude-dir=.keys KEY src"),
+                            'could not check')
         self.assert_allowed(self.bash('rg -n KEY src'))  # plain rg: unchecked but not blocked
         for command in ["grep -rn KEY src --exclude='.env*' --exclude='*.env' --exclude-dir=.keys",
-                        "grep -rn --include='*.py' --exclude-dir=.keys KEY src",
                         'grep -rl KEY src']:
             with self.subTest(command):
                 self.assert_allowed(self.bash(command))
@@ -209,6 +220,7 @@ class SecretDumpTests(HookCase):
                         f'. {guard.LOADER_SH} --file .env KEY && echo "${{KEY}}"',
                         f'. {guard.LOADER_SH} --file .env --all && echo "$OTHER"',
                         f'. {guard.LOADER_SH} --file .env USER && echo "$USER"',
+                        'source .env; echo "$USER"', 'source .env; echo "$PWD"',
                         f'{loader} --file .env KEY -- env',
                         f'{loader} --file .env KEY -- printenv KEY',
                         f"{loader} --file .env KEY -- bash -c 'echo $KEY'"]:
@@ -220,7 +232,7 @@ class SecretDumpTests(HookCase):
         for command in ['source .env', '. .env', 'set -a; . ./.env; set +a; uv run app.py',
                         'set -euo pipefail; source .env; ./deploy.sh', 'env', 'printenv HOME',
                         'echo "$HOME"', f'{loader} --file .env KEY -- uv run app.py',
-                        'source .env; echo "dir: $PWD"',
+                        'source .env; echo "pid: $PPID"',
                         f'. {guard.LOADER_SH} --file .env KEY && printf "%s\\n" "$PWD"',
                         f'. {guard.LOADER_SH} --file .env KEY && echo "$OTHER"',
                         f'{loader} --file .env --names; env',

@@ -2110,9 +2110,9 @@ SECRET_SEARCH_MESSAGE = ('Blocked: this searches {root} recursively and would pr
                          '--exclude=*.env --exclude-dir=.keys`, rg `-g \'!.env*\' -g \'!*.env\' '
                          '-g \'!.keys\'`; listing matching file names (`-l`) is allowed. '
                          + LOADER_USAGE)
-SECRET_UNCHECKED_MESSAGE = ('Blocked: this searches {root} recursively, which holds more than '
-                            '5000 entries, so host-guard could not check that no secret file '
-                            '(.env, .env.*, .keys/) is inside. Leave them out: grep '
+SECRET_UNCHECKED_MESSAGE = ('Blocked: this searches {root} recursively, and host-guard could '
+                            'not check (more than 5000 entries, or `rg --files` took over 5 s) '
+                            'that no secret file (.env, .env.*, *.env, .keys/) is inside. Leave them out: grep '
                             '`--exclude=.env* --exclude=*.env --exclude-dir=.keys`, rg `-g '
                             '\'!.env*\' -g \'!*.env\' -g \'!.keys\'`, or search a smaller folder; listing matching file '
                             'names (`-l`) is allowed. ' + LOADER_USAGE)
@@ -2151,6 +2151,9 @@ def secret_file(text, folder, exact=False):
         if not word:
             continue
         if not exact and any(c.isspace() for c in word) and '/' not in word:
+            # prose such as "load .env", unless the shell already stands inside .keys
+            if SECRET_DIR in Path(str(folder)).parts and '$' not in word and '`' not in word:
+                return text
             continue
         if '$' in word or '`' in word:  # "$DIR/.env": the parts the shell keeps as written
             last = word.rsplit('/', 1)[-1]
@@ -2407,8 +2410,9 @@ def secret_below(root, includes, excludes, exclude_dirs):
                 return entry.path
     if not queue:
         return None
-    files_out = not any(searched(sample) for sample in SECRET_SAMPLES[:3])
-    keys_out = left_out(SECRET_DIR, exclude_dirs)  # a name filter can still match inside
+    # Only an exclusion proves it: a name filter (--include='*.txt') can match .env.txt.
+    files_out = all(left_out(sample, excludes) for sample in ('.env', '.env.a.b', 'a.env'))
+    keys_out = left_out(SECRET_DIR, exclude_dirs)
     return None if files_out and keys_out else UNCHECKED
 
 
@@ -2432,7 +2436,7 @@ def search_problem(tool, args, folder):
         found = rg_secret(selection, root) if rg else secret_below(root, includes, excludes,
                                                                     exclude_dirs)
         if found == UNCHECKED:
-            if rg and not hidden:  # plain rg sees only visible *.env files; let it run
+            if rg and not hidden and not includes:  # plain rg sees only visible *.env files
                 continue
             return SECRET_UNCHECKED_MESSAGE, {'root': word}
         if found:
@@ -2484,7 +2488,8 @@ def git_problem(args, folder):
     sub, rest = (args[i], args[i + 1:]) if i < len(args) else ('', [])
     if sub in GIT_NAME_ONLY:
         return None
-    if sub in ('diff', 'log', 'show', 'whatchanged') and any(
+    blob = any(':' in w and secret_operand(w, folder) for w in rest)  # REV:.env shows it
+    if not blob and sub in ('diff', 'log', 'show', 'whatchanged') and any(
             w.split('=')[0] in GIT_NAME_FLAGS for w in rest) and not any(
             w in ('-p', '-u', '--patch') or re.fullmatch(r'-[A-Za-z]*p', w) for w in rest):
         return None
@@ -2532,10 +2537,9 @@ def generic_problem(args, folder):
     return None
 
 
-# Variables the shell sets itself: printing them shows nothing from a secret file.
-SHELL_VARIABLES = {'PWD', 'OLDPWD', 'HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'HOSTNAME',
-                   'LANG', 'TERM', 'TMPDIR', 'PPID', 'UID', 'EUID', 'RANDOM', 'SECONDS',
-                   'LINENO', 'BASHPID', 'IFS', 'OPTARG', 'OPTIND', 'REPLY'}
+# Variables bash keeps for itself (readonly or recomputed on every read): a sourced file
+# cannot leave its own value in them, so printing them shows nothing from it.
+SHELL_VARIABLES = {'PPID', 'UID', 'EUID', 'RANDOM', 'SECONDS', 'LINENO', 'BASHPID'}
 VARIABLE_REF = re.compile(r'\$(?:\{[#!]?)?([A-Za-z_]\w*)')
 
 
