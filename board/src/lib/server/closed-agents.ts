@@ -8,7 +8,8 @@
 // reports, with the folder and client they carry and no Herdr workspace of its own. It must also
 // have a saved conversation to bring back (a client never used exits at once when resumed, ADR
 // 0004), no open model switch (its own stop; the switch is continued or given up instead), and
-// have stopped less than 7×24 hours ago; older records are dropped.
+// have stopped less than 7×24 hours ago; older records are dropped. Each row says who launched it
+// (`launcherOf`), from hcom's launch records read with the stops, for the section's two tabs.
 //
 // 接回 of a plain agent resumes the same conversation with `hcom r` in a new tab of its old Herdr
 // workspace, or of the one its folder picks when that is gone, and moves the tab to the front once
@@ -20,6 +21,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentAction } from '../board/agent-actions.ts';
 import { TIME_ZONE } from '../board/automation.ts';
+import { lastSegment } from '../board/agents.ts';
 import { CLOSED_KEEP_MS, type ClosedAgent, type ClosedList, type ClosedResume, type ClosedResumeResponse } from '../board/closed-agents.ts';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import type { Agent } from '../board/types.ts';
@@ -28,7 +30,7 @@ import { waitToAppear } from './appear.ts';
 import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
 import { eventRecordNow, eventWaitRead } from './event-wait.ts';
-import { listStops, resumeAgent, type HcomStop, type StopList } from './hcom.ts';
+import { listStops, resumeAgent, type HcomLaunch, type HcomStop, type StopList } from './hcom.ts';
 import { readTranscript } from './helper.ts';
 import { chooseWorkspace } from './herdr.ts';
 import { frontTab, frontWhileLaunching, inLaunchQueue, tabsBefore } from './launch.ts';
@@ -68,6 +70,26 @@ export interface Present {
 	switching: Set<string>;
 }
 
+/** How far hcom's launch record may be from when the run it launched began, as hcom records them:
+ *  the record comes a moment after the start, and a resumed client may start a little before it. */
+const LAUNCH_BEFORE_MS = 30 * 1000;
+const LAUNCH_AFTER_MS = 120 * 1000;
+
+/** Who launched the run a stop ended: the `by` of hcom's launch record of its name nearest the
+ *  run's start. Records hold names without a tag. Null when the stop does not say when the run
+ *  began, or no record is near it (one older than the stops read, or a client started outside hcom). */
+export function launcherOf(stop: Pick<HcomStop, 'name' | 'createdAt'>, launches: HcomLaunch[]): string | null {
+	if (stop.createdAt === null) return null;
+	const start = stop.createdAt;
+	const name = lastSegment(stop.name);
+	let nearest: HcomLaunch | null = null;
+	for (const launch of launches) {
+		if (launch.time < start - LAUNCH_BEFORE_MS || launch.time > start + LAUNCH_AFTER_MS || !launch.names.some((launched) => lastSegment(launched) === name)) continue;
+		if (!nearest || Math.abs(launch.time - start) < Math.abs(nearest.time - start)) nearest = launch;
+	}
+	return nearest?.by ?? null;
+}
+
 /** The last stop of each session among these. */
 function lastStops(stops: HcomStop[]): Map<string, HcomStop> {
 	const last = new Map<string, HcomStop>();
@@ -93,7 +115,7 @@ export function closedCandidates(seen: SeenAgent[], stops: HcomStop[], present: 
 }
 
 /** A closed agent's row: where the board last saw it, and its stop. */
-export function closedRow(agent: SeenAgent, stop: HcomStop, controller: boolean, resume: ClosedResume | null): ClosedAgent {
+export function closedRow(agent: SeenAgent, stop: HcomStop, controller: boolean, resume: ClosedResume | null, launchedBy: string | null): ClosedAgent {
 	return {
 		id: agent.sessionId,
 		hcomName: stop.name,
@@ -104,7 +126,8 @@ export function closedRow(agent: SeenAgent, stop: HcomStop, controller: boolean,
 		workspaceLabel: agent.workspaceLabel,
 		stoppedAt: new Date(stop.time).toISOString(),
 		controller,
-		resume
+		resume,
+		launchedBy
 	};
 }
 
@@ -159,6 +182,9 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 		fileError = `看板記下的 Agent 讀不出來：${(error as Error).message}`;
 	}
 	let lastStopList: HcomStop[] | null = null;
+	/** The launch records read with the stops, kept as long as a stop they may be the launch of. */
+	let lastLaunchList: HcomLaunch[] = [];
+	/** The newest event of the last list read: the next read starts a second before it. */
 	let latestStopTime: number | null = null;
 	/** Whether `seen` holds changes not written yet: kept until a write goes through. */
 	let unsaved = false;
@@ -223,8 +249,9 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 		async update({ agents, controllers = [], running, stops, switching, now }) {
 			if (agents && remember(agents, now)) unsaved = true;
 			if (stops.ok) {
-				for (const stop of stops.stops) latestStopTime = Math.max(latestStopTime ?? stop.time, stop.time);
+				for (const event of [...stops.stops, ...stops.launches]) latestStopTime = Math.max(latestStopTime ?? event.time, event.time);
 				lastStopList = [...new Map([...(lastStopList ?? []), ...stops.stops].map((stop) => [stop.id, stop])).values()];
+				lastLaunchList = [...new Map([...lastLaunchList, ...stops.launches].map((launch) => [launch.id, launch])).values()];
 			}
 			if (!agents || !running || !lastStopList) {
 				if (unsaved) save();
@@ -234,6 +261,7 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 			const present: Present = { inHerdr: new Set(agents.flatMap((agent) => (agent.inHerdr && agent.id ? [agent.id] : []))), running, switching };
 			const last = lastStops(lastStopList);
 			lastStopList = lastStopList.filter((stop) => now - stop.time < CLOSED_KEEP_MS);
+			lastLaunchList = lastLaunchList.filter((launch) => now - launch.time < CLOSED_KEEP_MS + LAUNCH_AFTER_MS);
 			for (const agent of [...seen.values()]) {
 				if (!kept(agent, last.get(agent.sessionId), present, stops.ok, now)) {
 					seen.delete(agent.sessionId);
@@ -257,7 +285,7 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 			const rows = candidates
 				.filter((_, index) => told[index])
 				.map(({ agent, stop }) => {
-					const { controller: _, ...row } = closedRow(agent, stop, false, resumes.get(agent.sessionId) ?? null);
+					const { controller: _, ...row } = closedRow(agent, stop, false, resumes.get(agent.sessionId) ?? null, launcherOf(stop, lastLaunchList));
 					return row;
 				})
 				.sort((a, b) => Date.parse(b.stoppedAt) - Date.parse(a.stoppedAt));

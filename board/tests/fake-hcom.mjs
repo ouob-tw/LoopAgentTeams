@@ -65,7 +65,7 @@
 // `--terminal herdr-reuse` runs in the pane HCOM_REUSE_PANE names, and its tab, of the fake
 // Herdr's <dir>/herdr.json instead of a new one; it fails, as the preset's `herdr pane run` would,
 // without `holdTerminal` or when the fake Herdr does not list that pane.
-// `events` (the board asks for `stopped` life events in full form, `--after` a time) prints the
+// `events` (the board asks for `stopped` and `batch_launched` life events in full form, `--after` a time) prints the
 // events of <dir>/hcom-events.jsonl, one JSON object per line as `hcom events --full` does, those
 // at or after `--after` alone; it is logged to <dir>/hcom-events-calls.jsonl. `eventsFail:
 // { exit, stderr }` acts out a failure; `eventsRaw` is printed instead of the events.

@@ -60,21 +60,28 @@ function record(session: string, answers = 1) {
 	const lines = items.map((line) => JSON.stringify({ ...line, time: '2026-10-19T09:00:00.000Z' }) + '\n');
 	writeFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), lines.join(''));
 }
-/** hcom's `stopped` event of a session, as `hcom events --full` prints it. */
-function stopEvent(session: string, by: string, time: number, name = `n-${session}`) {
+/** hcom's `stopped` event of a session, as `hcom events --full` prints it; `createdAt` is when the
+ *  run it ended began. */
+function stopEvent(session: string, by: string, time: number, name = `n-${session}`, createdAt?: number) {
+	const created = createdAt === undefined ? {} : { created_at: createdAt / 1000 };
 	return {
-		data: { action: 'stopped', by, reason: 'killed', snapshot: { name, session_id: session, tool: 'claude', directory: `/home/someone/projects/${session}` } },
+		data: { action: 'stopped', by, reason: 'killed', snapshot: { name, session_id: session, tool: 'claude', directory: `/home/someone/projects/${session}`, ...created } },
 		ts: new Date(time).toISOString(),
-		type: 'life'
+		type: 'life',
+		instance: name
 	};
+}
+/** hcom's `batch_launched` event: `by` launched these agents (names without a tag) at this time. */
+function launchEvent(by: string, names: string[], time: number) {
+	return { data: { action: 'batch_launched', by, instances: names, launched: names.length, tag: '', tool: 'claude' }, ts: new Date(time).toISOString(), type: 'life', instance: by };
 }
 /** Append the events in one write, oldest first with ids rising, as hcom logs them. The board asks
  *  only for stops after the latest it has read: written one by one newest first, a read between two
  *  writes would hide the older ones for good. */
-function writeStops(events: ReturnType<typeof stopEvent>[]) {
+function writeStops(events: { ts: string }[]) {
 	const lines = events
 		.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
-		.map((event, index) => JSON.stringify({ ...event, id: index + 2, instance: event.data.snapshot.name }) + '\n');
+		.map((event, index) => JSON.stringify({ ...event, id: index + 2 }) + '\n');
 	appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), lines.join(''));
 }
 /** Midnight starting today in Taipei, as a time; and noon some days before. */
@@ -117,12 +124,15 @@ beforeAll(async () => {
 	setHerdr(LIVE);
 	fixture.setHcom({ agents: [] });
 	const now = Date.now();
+	const weekStop = taipeiMidnight(3) + 12 * 60 * 60 * 1000;
 	writeStops([
+		// The controller launched s-week: it is under 主控開的; the rest have no launch record, under 我開的.
+		launchEvent('lead', ['week'], weekStop - 60 * 60_000 + 800),
 		stopEvent('s-today', 'pty', Math.max(taipeiMidnight() + 1000, now - 60_000)),
 		stopEvent('s-lead', 'cli', Math.max(taipeiMidnight() + 500, now - 120_000), 'lead'),
 		stopEvent('s-fail', 'session', Math.max(taipeiMidnight(), now - 180_000)),
 		stopEvent('s-yesterday', 'cli', taipeiMidnight(1) + 12 * 60 * 60 * 1000),
-		stopEvent('s-week', 'system', taipeiMidnight(3) + 12 * 60 * 60 * 1000),
+		stopEvent('s-week', 'system', weekStop, 'n-s-week', weekStop - 60 * 60_000),
 		// Stopped by its model switch, which is open: listed in the tab's main list instead.
 		stopEvent('s-switch', 'cli', now - 30_000)
 	]);
@@ -179,6 +189,11 @@ async function openClosed(session: string) {
 	await tab.eval(`document.querySelector('[data-closed="${session}"]').click()`);
 	await tab.until(`!!document.querySelector('.detail [data-closed-agent="${session}"]')`, "the agent's page");
 }
+/** The 已關閉 section's tabs as shown: label, count, whether open, and size. */
+const TABS = `[...document.querySelectorAll('.inbox .closed [role=tab]')].map((node) => { const box = node.getBoundingClientRect(); return { text: node.innerText.replace(/\\s+/g, ' '), selected: node.getAttribute('aria-selected'), width: box.width, height: box.height, right: box.right, left: box.left }; })`;
+type TabShown = { text: string; selected: string; width: number; height: number; right: number; left: number };
+/** Open one of the section's tabs: `mine` (我開的) or `agents` (主控開的). */
+const pick = (key: string) => tab.eval(`document.querySelector('.inbox .closed [data-closed-tab="${key}"]').click()`);
 /** The groups as shown: each label with the sessions under it, in order. */
 const GROUPS = `(() => { const out = []; for (const node of document.querySelectorAll('.inbox .closed .age, .inbox .closed [data-closed]')) {
 	if (node.classList.contains('age')) out.push([node.innerText, []]); else out.at(-1)[1].push(node.dataset.closed); } return out; })()`;
@@ -195,12 +210,15 @@ for (const width of [1280, 390]) {
 		expect(await tab.eval(`document.querySelectorAll('[data-closed]').length`)).toBe(0);
 
 		await unfold();
-		await tab.until(`document.querySelectorAll('[data-closed]').length === 5`, 'the rows');
+		await tab.until(`document.querySelectorAll('[data-closed]').length === 4`, 'the rows');
+		// 我開的 is open first; the one the controller launched is under 主控開的.
 		expect(await tab.eval(GROUPS)).toEqual([
 			['今天', ['s-today', 's-lead', 's-fail']],
-			['昨天', ['s-yesterday']],
-			['近 7 天', ['s-week']]
+			['昨天', ['s-yesterday']]
 		]);
+		await pick('agents');
+		await tab.until(`document.querySelectorAll('[data-closed]').length === 1`, 'the other tab');
+		expect(await tab.eval(GROUPS)).toEqual([['近 7 天', ['s-week']]]);
 		// Each row: the tab's and HCOM names, client, folder, old workspace and when it stopped.
 		const week = await rowText('s-week');
 		for (const part of ['分頁-s-week', '@week', 'codex', 's-week', 'Beta']) expect(week).toContain(part);
@@ -208,6 +226,8 @@ for (const width of [1280, 390]) {
 		expect(week).not.toContain('接回');
 		expect(await tab.eval(`document.querySelectorAll('.inbox .closed [data-action="resume"]').length`)).toBe(0);
 		expect(week).toMatch(/\d+\/\d+ 12:00/);
+		await pick('mine');
+		await tab.until(`document.querySelectorAll('[data-closed]').length === 4`, 'back on 我開的');
 		expect(await rowText('s-today')).toMatch(/分頁-s-today[\s\S]*Alpha[\s\S]*\d\d:\d\d/);
 		expect(await rowText('s-lead')).toContain('主控');
 		expect(await rowText('s-today')).not.toContain('主控');
@@ -218,6 +238,67 @@ for (const width of [1280, 390]) {
 
 		await unfold();
 		await tab.until(`document.querySelectorAll('[data-closed]').length === 0`, 'the rows to fold');
+	}, TEST_MS);
+}
+
+for (const width of [1280, 390]) {
+	test.skipIf(!CHROME)(`${width}px: the section's two tabs, 我開的 and 主控開的, show their counts, mark the open one, fit and can be tapped; an empty one says so`, async () => {
+		await visit(width);
+		await unfold();
+		await tab.until(`document.querySelectorAll('.inbox .closed [role=tab]').length === 2`, 'the tabs');
+		const tabs = () => tab.eval<TabShown[]>(TABS);
+		let shown = await tabs();
+		expect(shown.map(({ text, selected }) => [text, selected])).toEqual([
+			['我開的 4', 'true'],
+			['主控開的 1', 'false']
+		]);
+		// Inside the section, side by side, and big enough to tap on a phone.
+		const section = await tab.eval<{ left: number; right: number }>(`(() => { const box = document.querySelector('.inbox .closed').getBoundingClientRect(); return { left: box.left, right: box.right }; })()`);
+		for (const entry of shown) {
+			expect(entry.height).toBeGreaterThanOrEqual(44);
+			expect(entry.left).toBeGreaterThanOrEqual(section.left - 0.5);
+			expect(entry.right).toBeLessThanOrEqual(section.right + 0.5);
+		}
+		expect(shown[0].right).toBeLessThanOrEqual(shown[1].left + 0.5);
+		// The open tab is marked by more than its colour: its underline.
+		const underline = (key: string) => tab.eval<string>(`getComputedStyle(document.querySelector('.inbox .closed [data-closed-tab="${key}"]')).borderBottomColor`);
+		expect(await underline('mine')).not.toBe(await underline('agents'));
+		expect(await tab.eval(FITS)).toBe(true);
+		await shot(tab, `${width}-closed-tabs-1-mine`, { box: '.inbox .closed' });
+
+		await pick('agents');
+		await tab.until(`document.querySelector('[data-closed-tab="agents"]').getAttribute('aria-selected') === 'true'`, '主控開的 open');
+		shown = await tabs();
+		expect(shown.map(({ selected }) => selected)).toEqual(['false', 'true']);
+		expect(await tab.eval(GROUPS)).toEqual([['近 7 天', ['s-week']]]);
+		// Its row opens the agent's page as before.
+		await openClosed('s-week');
+		expect((await screen()).search).toBe('?agent=s-week');
+		await shot(tab, `${width}-closed-tabs-2-agents`, { box: '.inbox .closed' });
+		if (width <= 760) {
+			await tab.eval(`document.querySelector('.detail .topbar button[aria-label="返回"]').click()`);
+			await tab.until(`location.search === '?tab=agents'`, 'the list again');
+		}
+		// The arrow keys move between the tabs.
+		await tab.eval(`document.querySelector('.inbox .closed [data-closed-tab="agents"]').focus()`);
+		await tab.eval(`document.querySelector('.inbox .closed [role=tablist]').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))`);
+		await tab.until(`document.querySelector('[data-closed-tab="mine"]').getAttribute('aria-selected') === 'true' && document.activeElement?.dataset.closedTab === 'mine'`, '我開的 by the arrow key');
+
+		// s-week runs again in Herdr: 主控開的 is empty and says so, the total follows.
+		setHerdr([...LIVE, herdrAgent('s-week', 'wB', 'codex')]);
+		try {
+			await fixture.refresh(cookie);
+			await tab.until(`document.querySelector(${JSON.stringify(TRIGGER)}).innerText === '已關閉 4'`, 'the total without s-week');
+			await pick('agents');
+			await tab.until(`(document.querySelector('.inbox .closed .empty')?.innerText ?? '') === '這裡沒有已關閉的 Agent。'`, 'the empty tab hint');
+			expect((await tabs()).map(({ text }) => text)).toEqual(['我開的 4', '主控開的 0']);
+			expect(await tab.eval(`document.querySelectorAll('.inbox .closed [data-closed]').length`)).toBe(0);
+			await shot(tab, `${width}-closed-tabs-3-empty`, { box: '.inbox .closed' });
+		} finally {
+			setHerdr(LIVE);
+			await fixture.refresh(cookie);
+		}
+		await tab.until(`!!document.querySelector('[data-closed="s-week"]')`, 's-week back under 主控開的');
 	}, TEST_MS);
 }
 

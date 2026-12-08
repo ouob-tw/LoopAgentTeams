@@ -128,7 +128,8 @@ test('a closed row of the 已關閉 section is a controller by the same roster a
 		workspace: 'w',
 		workspaceLabel: null,
 		stoppedAt: '2026-10-20T11:00:00.000Z',
-		resume: null
+		resume: null,
+		launchedBy: null
 	});
 	const ids = ['s-bound', 's-ended', 's-quiet', 's-plain'];
 	const listed = snapshotOf(ids.map((id) => agent(id, id)));
@@ -149,7 +150,8 @@ test('a bound controller whose client is closed and whose reports are all archiv
 		workspace: 'w',
 		workspaceLabel: null,
 		stoppedAt: '2026-10-20T11:00:00.000Z',
-		resume: null
+		resume: null,
+		launchedBy: null
 	};
 	const notRunning = RUNNING.filter((id) => id !== 's-bound');
 	const snapshot = snapshotOf([agent('s-bound', 'lead', true)], ['s-bound#0'], [closedRow], notRunning);
