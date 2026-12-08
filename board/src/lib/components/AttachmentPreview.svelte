@@ -1,26 +1,47 @@
+<script lang="ts" module>
+	/** A file still in the message box: the browser's copy of it, its name, and the board's path once
+	 *  it has uploaded. */
+	export interface LocalFile {
+		url: string;
+		name: string;
+		path: string | null;
+	}
+</script>
+
 <script lang="ts">
 	// One attached file over the page: an image whole in the window, which two fingers enlarge and
-	// one then moves, Markdown laid out as the conversation lays it out, any other text as it is, in a
+	// one then moves, a video as large as the window lets it, with its own controls, Markdown laid out as the conversation lays it out, any other text as it is, in a
 	// fixed-width font, its line breaks and indents kept. A text file shows its first 200KB only, and
 	// says so. The title is the name the file was uploaded as, on one line. The page behind never
 	// scrolls while the window is open. Esc, a click around the window or 關閉 closes it, and the file
-	// that opened it has the focus again. A file gone from the board closes the window and is reported
-	// to `ongone`.
+	// that opened it has the focus again, and a video stops. A file gone from the board closes the
+	// window and is reported to `ongone`. A file not sent yet shows from the browser's own copy, and
+	// has 下載 only once the board has it.
 	import { attachmentKind, attachmentUrl, nameParts, PREVIEW_BYTES, readTextPreview, uploadedName } from '#lib/board/attachments.ts';
 	import { renderMarkdown } from '#lib/board/markdown.ts';
 
-	let { ongone, ondownload }: { ongone: (path: string) => void; ondownload: (event: MouseEvent, path: string) => void } = $props();
+	let { ongone, ondownload }: { ongone?: (path: string) => void; ondownload?: (event: MouseEvent, path: string) => void } = $props();
 
 	let dialog: HTMLDialogElement;
+	/** The board's path of the file shown, when it is on the board. */
 	let path = $state<string | null>(null);
+	let local = $state<LocalFile | null>(null);
+	let video = $state<HTMLVideoElement>();
+	/** Where a video opened starts, in seconds. */
+	let start = 0;
 	let text = $state<{ text: string; truncated: boolean } | null>(null);
 	let failed = $state<string | null>(null);
 	/** Counts the files shown, so a read that ends after another file was opened, or after the
 	 *  window closed, is dropped. */
 	let shown = 0;
 
-	const kind = $derived(path ? attachmentKind(path) : null);
-	const name = $derived(path ? uploadedName(path) : '');
+	/** Whether a file is shown. */
+	const showing = $derived(path !== null || local !== null);
+	const kind = $derived(local ? attachmentKind(local.name) : path ? attachmentKind(path) : null);
+	const name = $derived(local ? local.name : path ? uploadedName(path) : '');
+	const source = $derived(local ? local.url : path ? attachmentUrl(path) : '');
+	/** What 下載 saves: none for a file the board does not have yet. */
+	const saved = $derived(local ? local.path : path);
 	const parts = $derived(nameParts(name));
 
 	// An image's zoom: its scale (1 is whole in the window) and how far it is moved from the middle.
@@ -74,14 +95,25 @@
 		gesture = null;
 	}
 
-	export async function show(next: string) {
+	/** Shows a file on the board by its path, or one still in the message box; a video starts `at`
+	 *  that many seconds in. */
+	export async function show(next: string | LocalFile, { at = 0 }: { at?: number } = {}) {
 		const ticket = ++shown;
-		path = next;
+		video?.pause();
+		local = typeof next === 'string' ? null : next;
+		path = typeof next === 'string' ? next : null;
+		start = at;
 		text = null;
 		unzoom();
 		failed = null;
 		if (!dialog.open) dialog.showModal();
-		if (attachmentKind(next) === 'image') return;
+		if (typeof next !== 'string') {
+			// A text file not sent yet is never opened here; nothing else is read.
+			if (attachmentKind(next.name) !== 'image' && attachmentKind(next.name) !== 'video') failed = '還沒送出的檔案只能預覽圖片和影片';
+			return;
+		}
+		const read = attachmentKind(next);
+		if (read === 'image' || read === 'video') return;
 		try {
 			const read = await readTextPreview(next);
 			if (ticket !== shown) return;
@@ -94,14 +126,22 @@
 
 	function gone(which: string) {
 		dialog.close();
-		ongone(which);
+		ongone?.(which);
+	}
+
+	// The board's file gone closes the window; the browser's own copy failing says so in it.
+	function unplayable() {
+		if (path) gone(path);
+		else failed = '無法播放這段影片';
 	}
 
 	// The close event comes after the call that closed the window: a file opened in between keeps it.
 	function closed() {
 		if (dialog.open) return;
 		shown++;
+		video?.pause();
 		path = null;
+		local = null;
 		text = null;
 		failed = null;
 		unzoom();
@@ -112,35 +152,50 @@
 <dialog
 	bind:this={dialog}
 	class="preview"
-	aria-label={path ? name : undefined}
+	aria-label={showing ? name : undefined}
 	onclose={closed}
 	onclick={(event) => event.target === dialog && dialog.close()}
 >
-	{#if path}
+	{#if showing}
 		<header>
 			<!-- A short line cuts the middle to …, then the tail from its own start, with … there; the
 			     first three characters and the extension always stay. -->
-			<h2 title={path} aria-label={name}><span class="opening">{parts.opening}</span><span class="middle">{parts.middle}</span><span class="tail"><span>{parts.tail}</span></span><span class="extension">{parts.extension}</span></h2>
-			<a class="button" href={attachmentUrl(path)} download={name} onclick={(event) => ondownload(event, path!)}>下載</a>
-			<button onclick={() => dialog.close()}>關閉</button>
+			<h2 title={path ?? name} aria-label={name}><span class="opening">{parts.opening}</span><span class="middle">{parts.middle}</span><span class="tail"><span>{parts.tail}</span></span><span class="extension">{parts.extension}</span></h2>
+			{#if saved}
+				<a class="button" href={attachmentUrl(saved)} download={name} onclick={(event) => ondownload?.(event, saved!)}>下載</a>
+			{/if}
+			<!-- A button: the window may sit inside the command line's form. -->
+			<button type="button" onclick={() => dialog.close()}>關閉</button>
 		</header>
 		<!-- The fingers' zoom is for the eye only; the image itself is there to read whole. -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
 			class="content"
 			class:image={kind === 'image'}
+			class:video={kind === 'video' && !failed}
 			bind:this={content}
 			onpointerdown={touchDown}
 			onpointermove={touchMove}
 			onpointerup={touchUp}
 			onpointercancel={touchUp}
 		>
-			{#if kind === 'image'}
+			{#if kind === 'video' && !failed}
+				<!-- svelte-ignore a11y_media_has_caption -->
+				<video
+					bind:this={video}
+					src={source}
+					controls
+					playsinline
+					preload="metadata"
+					onloadedmetadata={(event) => start && ((event.currentTarget as HTMLVideoElement).currentTime = start)}
+					onerror={unplayable}
+				></video>
+			{:else if kind === 'image'}
 				<img
-					src={attachmentUrl(path)}
+					src={source}
 					alt={name}
 					style:transform={zoom.scale === 1 ? null : `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`}
-					onerror={() => gone(path!)}
+					onerror={() => (path ? gone(path) : (failed = '無法顯示這張圖片'))}
 				/>
 			{:else if failed}
 				<p class="note">無法讀取：{failed}</p>
@@ -149,7 +204,7 @@
 			{:else}
 				{#if text.truncated}
 					<p class="note truncated">
-						只顯示開頭 {PREVIEW_BYTES / 1024}KB，完整內容請<a href={attachmentUrl(path)} download={name} onclick={(event) => ondownload(event, path!)}>下載</a>
+						只顯示開頭 {PREVIEW_BYTES / 1024}KB，完整內容請<a href={attachmentUrl(path!)} download={name} onclick={(event) => ondownload?.(event, path!)}>下載</a>
 					</p>
 				{/if}
 				{#if kind === 'markdown'}
@@ -261,10 +316,23 @@
 		overflow: hidden;
 		touch-action: none;
 	}
-	img {
+	/* A video the same, with room to play: its controls stay on it. */
+	.content.video {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		overflow: hidden;
+	}
+	img,
+	video {
 		display: block;
 		max-width: 100%;
 		max-height: 100%;
+	}
+	video {
+		width: 100%;
+		height: 100%;
+		object-fit: contain;
 	}
 	/* Long lines wrap rather than widen the window; the line breaks and indents of the file stay. */
 	pre {
