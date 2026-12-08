@@ -1481,7 +1481,9 @@ for (const width of [1280, 390]) {
 		});
 		const rest = await scrolled();
 		await sleep(300);
-		expect(await scrolled()).toBe(rest);
+		// Still scrolling would move it many pixels; the browser keeping the list in place as the
+		// dropped card moves may round a fractional offset by one (#862's taller phone roster did).
+		expect(Math.abs((await scrolled()) - rest)).toBeLessThanOrEqual(1);
 		expect(await tab.eval(FITS)).toBe(true);
 		setHerdr(AGENTS);
 	}, TEST_MS);
