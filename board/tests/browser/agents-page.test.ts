@@ -1481,9 +1481,11 @@ for (const width of [1280, 390]) {
 		});
 		const rest = await scrolled();
 		await sleep(300);
-		// Still scrolling would move it many pixels; the browser keeping the list in place as the
-		// dropped card moves may round a fractional offset by one (#862's taller phone roster did).
-		expect(Math.abs((await scrolled()) - rest)).toBeLessThanOrEqual(1);
+		// Still scrolling would move it many pixels. On a phone the page settles one pixel once after
+		// the drop since #862's taller roster (probably the browser rounding the rail's fractional
+		// height as the dropped card moves; not isolated); a wide screen stays exact.
+		if (width < 761) expect(Math.abs((await scrolled()) - rest)).toBeLessThanOrEqual(1);
+		else expect(await scrolled()).toBe(rest);
 		expect(await tab.eval(FITS)).toBe(true);
 		setHerdr(AGENTS);
 	}, TEST_MS);
