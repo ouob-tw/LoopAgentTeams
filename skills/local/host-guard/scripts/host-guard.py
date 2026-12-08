@@ -2267,6 +2267,7 @@ def search_options(tool, args):
     recursive, hidden_count = family != 'grep', 0
     hidden = no_ignore = False
     includes, excludes, exclude_dirs, files = [], [], [], []
+    rules = []  # grep's --include/--exclude in command-line order: the last match wins
     selection = []  # rg options that decide which files it reads, for `rg --files`
     i = 0
 
@@ -2283,10 +2284,12 @@ def search_options(tool, args):
             recursive = True
         elif option == '--include':
             includes.append(value)
+            rules.append(('include', value))
         elif option == '--exclude':
             excludes.append(value)
+            rules.append(('exclude', value))
         elif option == '--exclude-dir':
-            exclude_dirs.append(value)
+            exclude_dirs.append(value.rstrip('/') or value)  # grep ignores a trailing /
         elif option in ('-g', '--glob', '--iglob') and family == 'rg':
             (excludes if value.startswith('!') else includes).append(value.lstrip('!'))
             if value.startswith('!'):
@@ -2344,7 +2347,7 @@ def search_options(tool, args):
         operands = positional
     else:
         operands = positional if pattern_option else positional[1:]
-    return (operands + files, list_only, recursive, hidden, includes, excludes, exclude_dirs,
+    return (operands + files, list_only, recursive, hidden, includes, rules, exclude_dirs,
             selection)
 
 
@@ -2382,7 +2385,7 @@ def rg_secret(selection, root, folder):
         process.wait()
 
 
-def secret_below(root, includes, excludes, exclude_dirs):
+def secret_below(root, rules, exclude_dirs):
     """The first secret file a recursive search of root would read, UNCHECKED when the walk
     ran out of budget and the options do not leave secret files out, else None. Looks at up
     to WALK_BUDGET entries breadth first, skipping .git, node_modules and virtual
@@ -2390,8 +2393,13 @@ def secret_below(root, includes, excludes, exclude_dirs):
     def left_out(name, patterns):  # grep matches each pattern as written against base names
         return any(fnmatch.fnmatch(name, p) for p in patterns)
 
-    def searched(name):
-        return not left_out(name, excludes) and (not includes or left_out(name, includes))
+    includes = [p for kind, p in rules if kind == 'include']
+
+    def searched(name):  # grep: the last matching --include/--exclude decides
+        for kind, pattern in reversed(rules):
+            if fnmatch.fnmatch(name, pattern):
+                return kind == 'include'
+        return not includes
 
     if os.path.isfile(root):
         return None
@@ -2419,8 +2427,10 @@ def secret_below(root, includes, excludes, exclude_dirs):
                 return entry.path
     if not queue:
         return None
-    # Only an exclusion proves it: a name filter (--include='*.txt') can match .env.txt.
-    patterns = set(excludes)  # grep matches each pattern as written against base names
+    # Only an exclusion after the last --include proves it: a name filter (--include='*.txt')
+    # can select .env.txt again.
+    last = max((i for i, (kind, _) in enumerate(rules) if kind == 'include'), default=-1)
+    patterns = {p for i, (kind, p) in enumerate(rules) if kind == 'exclude' and i > last}
     files_out = (bool(patterns & {'*', '.*', '.env*'}) or {'.env', '.env.*'} <= patterns) \
         and bool(patterns & {'*', '*.env'})  # whole families, not sample names
     keys_out = any(fnmatch.fnmatch(SECRET_DIR, p) for p in exclude_dirs)
@@ -2429,7 +2439,7 @@ def secret_below(root, includes, excludes, exclude_dirs):
 
 def search_problem(tool, args, folder):
     """The block message for a grep-like command that prints a secret file's lines."""
-    operands, list_only, recursive, hidden, includes, excludes, exclude_dirs, selection = \
+    operands, list_only, recursive, hidden, includes, rules, exclude_dirs, selection = \
         search_options(tool, args)
     if list_only:
         return None
@@ -2444,8 +2454,8 @@ def search_problem(tool, args, folder):
         if '$' in word or '`' in word:
             continue
         root = os.path.normpath(os.path.join(str(folder), os.path.expanduser(word)))
-        found = rg_secret(selection, root, folder) if rg else secret_below(root, includes, excludes,
-                                                                    exclude_dirs)
+        found = rg_secret(selection, root, folder) if rg else secret_below(root, rules,
+                                                                            exclude_dirs)
         if found == UNCHECKED:
             if rg and not hidden and not includes:  # plain rg sees only visible *.env files
                 continue
@@ -2479,7 +2489,7 @@ def find_problem_secret(args, folder):
         if '$' in word or '`' in word:
             continue
         root = os.path.normpath(os.path.join(str(folder), os.path.expanduser(word)))
-        found = secret_below(root, [], [], [])
+        found = secret_below(root, [], [])
         if found == UNCHECKED:
             return SECRET_UNCHECKED_MESSAGE, {'root': word}
         if found:

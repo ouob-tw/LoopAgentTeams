@@ -205,11 +205,22 @@ class SecretSearchTests(HookCase):
                             'could not check')  # covers the samples, not the families
         self.assert_blocked(self.bash("grep -rn --exclude='**/.env*' --exclude='*.env' "
                                       "--exclude-dir=.keys KEY src"), 'could not check')
+        self.assert_blocked(self.bash("grep -rn --exclude='.env*' --exclude='*.env' "
+                                      "--include='*.txt' --exclude-dir=.keys KEY src"),
+                            'could not check')
         self.assert_allowed(self.bash('rg -n KEY src'))  # plain rg: unchecked but not blocked
         for command in ["grep -rn KEY src --exclude='.env*' --exclude='*.env' --exclude-dir=.keys",
+                        "grep -rn KEY src --exclude='.env*' --exclude='*.env' --exclude-dir=.keys/",
                         'grep -rl KEY src']:
             with self.subTest(command):
                 self.assert_allowed(self.bash(command))
+
+    def test_grep_last_matching_include_or_exclude_decides(self):
+        (self.tmp / 'svc/.env').unlink()
+        (self.tmp / 'svc/.env.txt').write_text(f'KEY={FAKE}\n')
+        self.assert_blocked(self.bash("grep -rn --exclude='.env*' --include='*.txt' KEY ."),
+                            'searches')
+        self.assert_allowed(self.bash("grep -rn --include='*.txt' --exclude='.env*' KEY ."))
 
     def test_path_style_grep_exclusions_do_not_count(self):
         for command in ["grep -rn KEY . --exclude='**/.env'", "grep -rn KEY . --exclude='svc/.env'"]:
