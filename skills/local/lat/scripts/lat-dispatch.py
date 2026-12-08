@@ -86,7 +86,7 @@ FIXED = '''## Fixed fields
 - Working directory: {workdir}
 - Report to: {orchestrator}
 - Language: all agent-to-agent communication (hcom messages, hand-offs, reports) is in English.
-- Secrets: {secret_route} Never read a secret file's content (`.env`, `.env.*`, files under `.keys/`; templates such as `.env.example` are fine), not even through a mask; host-guard blocks such reads.
+- Secrets: {secret_route} Never read a secret file's content (`.env`, `.env.*`, files under `.keys/`, and client config files that hold keys such as `~/.codex/config.toml`, `~/.claude.json` and the others host-guard lists; templates such as `.env.example` are fine), not even through a mask; host-guard blocks such reads.
 - On completion report: where the results are, test results (for a full suite, attach the suite-gate record: the fingerprint, or the entry `suite-gate.py status` shows; do not rerun just to report), and anything unfinished. {report_rule}
 - Stuck rule: if the same acceptance target fails 3 rounds of fix -> verify (fix -> deploy -> verify when there is a deploy step), report to {orchestrator} immediately with the failure evidence and your next hypothesis. Reset the count when the target passes or changes.
 - Report only results, blockers, live-action quota hits and questions outside the Spec; never send a start or progress ack.

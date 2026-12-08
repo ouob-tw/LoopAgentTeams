@@ -5,7 +5,9 @@ Rules, for Claude Code (Bash, Grep, Glob, Read, Write, Edit, NotebookEdit) and C
 - reading a secret file is blocked: a command (cat, grep, sed, python -c ...), Claude's Read
   or Edit, or a content Grep that would print .env, .env.* (not templates such as
   .env.example), *.env or a file under .keys/; so are recursive greps that would reach one and
-  printing variables after loading one. load-env.py loads values without printing them;
+  printing variables after loading one. load-env.py loads values without printing them.
+  Client and service config files that hold keys (~/.codex/config.toml, ~/.claude.json,
+  ~/cliproxyapi/auths/ ..., more through config.json `secret_paths`) are blocked the same way;
 - whole-disk scans: find / du / grep -r / rg / fd / tree / ls -R rooted at /, /mnt,
   /media or a configured extra root are blocked;
 - CPU load generators (busy loops, stress, stress-ng, sysbench cpu, yes > /dev/null)
@@ -35,6 +37,7 @@ import collections
 import copy
 import difflib
 import fnmatch
+import functools
 import glob
 import ipaddress
 import itertools
@@ -202,8 +205,10 @@ def load_config():
     memory = data.get('test_memory_limit')
     if not isinstance(memory, str) or not re.fullmatch(r'\d+[KMGT]?', memory):
         memory = DEFAULT_TEST_MEMORY
+    secrets = data.get('secret_paths')
+    secrets = [p for p in secrets if isinstance(p, str)] if isinstance(secrets, list) else []
     return {'roots': {r.rstrip('/') or '/' for r in (*DEFAULT_ROOTS, *extra)}, 'cores': cores,
-            'test_memory': memory}
+            'test_memory': memory, 'secret_paths': secrets}
 
 
 def code_only(text):
@@ -2123,6 +2128,201 @@ SECRET_DUMP_MESSAGE = ('Blocked: this loads secrets into a shell and then {what}
 SECRET_EMIT_MESSAGE = ('Blocked: --emit is load-env.sh\'s internal channel and writes the '
                        'values to stdout. ' + LOADER_USAGE)
 
+# Client and service config files that hold keys (ouob-tw/LoopAgentTeams-work#866). A path
+# ending in / is a folder: everything below it counts. config.json `secret_paths` adds more.
+DEFAULT_SECRET_PATHS = ('~/.codex/config.toml', '~/.codex/auth.json',
+                        '~/.claude/.credentials.json', '~/.claude.json', '~/.claude/backups/',
+                        '~/cliproxyapi/config.yaml', '~/cliproxyapi/auths/',
+                        '~/cliproxyapi/secrets.txt')
+# Client folders the user can move: (variable, default, key files in it).
+CLIENT_HOMES = (('CODEX_HOME', '~/.codex', ('config.toml', 'auth.json')),
+                ('CLAUDE_CONFIG_DIR', '~/.claude', ('.credentials.json',)))
+CLIENT_HOME_DEFAULTS = {variable: default for variable, default, _ in CLIENT_HOMES}
+CLIENT_HOME_REF = re.compile(r'\$(?:\{(CODEX_HOME|CLAUDE_CONFIG_DIR)\}|(CODEX_HOME|CLAUDE_CONFIG_DIR)\b)')
+# shown: as configured; path: absolute; tail: the parts below the home folder (None outside
+# it), which code text is matched against; folder: everything below path counts; anywhere:
+# the tail also matches below any other folder (built-in entries only).
+Listed = collections.namedtuple('Listed', 'shown path tail folder anywhere')
+LISTED_FOLDER_FILES = 200
+CONFIG_USAGE = ('To check a setting or change one in place, save a short Python script as a '
+                'file that opens the config, reads or edits only the key you need and prints '
+                'only key names or set/missing, never values; write the config path inside the '
+                'script, not on its command line, and run it with `uv run --no-project python '
+                'SCRIPT`. The path in `python -c` or a heredoc fed to Python is blocked. A '
+                'backup next to it (`cp F F.bak`) and listing names (`ls`, `test -f`, `stat`, '
+                '`grep -l`) are allowed.')
+CONFIG_READ_MESSAGE = ('Blocked: this reads {path}, a client or service config file that holds '
+                       'keys. Its values would land in the tool output and go to the model '
+                       'provider (2026-12-09 a proxy key leaked this way from a Codex config). '
+                       + CONFIG_USAGE)
+CONFIG_SEARCH_MESSAGE = ('Blocked: this searches {root} recursively and would print lines of '
+                         '{path}, a client or service config file that holds keys. Search a '
+                         'narrower folder or leave it out (grep `--exclude=NAME`, '
+                         '`--exclude-dir=DIR`; rg `-g \'!NAME\'`); listing matching file names '
+                         '(`-l`) is allowed. ' + CONFIG_USAGE)
+_listed = None
+
+
+class ConfigPath(str):
+    """A secret path found through the config list, so the message names the config route."""
+
+
+def build_listed(extra):
+    home = os.path.expanduser('~')
+    built_in = list(DEFAULT_SECRET_PATHS)
+    for variable, _, names in CLIENT_HOMES:
+        value = os.environ.get(variable, '')
+        if value.startswith('/'):
+            built_in += [os.path.join(value, name) for name in names]
+    entries = []
+    # a path the user adds counts only where it is, so a fixture with the same name passes
+    for shown, anywhere in [*((s, True) for s in built_in),
+                            *((s, False) for s in extra if s.startswith(('/', '~/')))]:
+        path = os.path.normpath(os.path.expanduser(shown))
+        tail = None
+        if home not in ('', '/') and path != home and within(path, home):
+            tail = Path(os.path.relpath(path, home)).parts
+        entries.append(Listed(shown, path, tail, shown.endswith('/'), anywhere))
+    return entries
+
+
+def set_listed(extra):
+    global _listed
+    _listed = build_listed(extra)
+
+
+def listed():
+    return _listed if _listed is not None else build_listed(())
+
+
+def backup_name(name, base):
+    """True for a backup of base (config.toml.bak, .claude.json.backup.1), not a template."""
+    return name.startswith(base + '.') and not any(
+        part in SECRET_TEMPLATES for part in name[len(base) + 1:].lower().split('.'))
+
+
+def listed_match(full):
+    """The listed entry an absolute normalized path falls under, else None. An entry below the
+    home folder also matches the same relative path below any folder (a copy in a temp HOME,
+    /root), and a file entry also its backups."""
+    parts = Path(full).parts[1:]
+    name = parts[-1] if parts else ''
+    for entry in listed():
+        tail = entry.tail if entry.anywhere else None
+        if entry.folder:
+            if within(full, entry.path) or tail and any(
+                    parts[i:i + len(tail)] == tail for i in range(len(parts) - len(tail) + 1)):
+                return entry
+        elif within(full, entry.path) or (
+                os.path.dirname(full) == os.path.dirname(entry.path)
+                and backup_name(name, os.path.basename(entry.path))):
+            return entry
+        elif tail and len(parts) >= len(tail) and parts[len(parts) - len(tail):-1] == \
+                tail[:-1] and (name == tail[-1] or backup_name(name, tail[-1])):
+            return entry
+    return None
+
+
+def listed_path(full, word, exact):
+    """The listed entry for a resolved path. A shell word with spaces counts only when the
+    file is there, so a message such as "do not read ~/.claude.json" is not one."""
+    if not exact and any(c.isspace() for c in word) and not os.path.lexists(full):
+        return None
+    found = listed_match(full)
+    if not found and os.path.lexists(full):
+        found = listed_match(os.path.realpath(full))
+    return found
+
+
+def expand_known(word):
+    """word with $HOME, other set variables and the client folders (set or not) expanded as
+    the hook sees them; variables it cannot resolve stay as written."""
+    def client_home(match):
+        variable = match.group(1) or match.group(2)
+        return os.environ.get(variable) or CLIENT_HOME_DEFAULTS[variable]
+    word = CLIENT_HOME_REF.sub(client_home, word)
+    return os.path.expanduser(os.path.expandvars(word))
+
+
+def search_root(word, folder):
+    """The absolute folder a search starts at, or None when a variable is left unresolved."""
+    word = expand_known(word)
+    if '$' in word or '`' in word:
+        return None
+    return os.path.normpath(os.path.join(str(folder), word))
+
+
+def listed_variable_word(word, folder):
+    """The listed entry a word with $VAR names: $HOME and the client folders expand as the
+    hook sees them; for other variables the parts after the last one must match a tail."""
+    word = expand_known(word)
+    if '$' not in word and '`' not in word:
+        return listed_match(os.path.normpath(os.path.join(str(folder), word)))
+    parts = word.split('/')
+    last = max(i for i, part in enumerate(parts) if '$' in part or '`' in part)
+    kept = [part for part in parts[last + 1:] if part]
+    return listed_match(os.path.normpath('/$/' + '/'.join(kept))) if kept else None
+
+
+def listed_in_text(text, folder=None):
+    """The listed entry a piece of code run in folder names, else None. folder None (only
+    naming the kind of a block message) takes a relative path as one from the home folder."""
+    for entry in listed():
+        if entry.path in text or entry.shown.rstrip('/') in text:
+            return entry.shown
+        if entry.tail and any(entry.anywhere or from_home(text[:m.start()], folder)
+                              for m in listed_text_pattern(entry.tail).finditer(text)):
+            return entry.shown
+    return None
+
+
+def from_home(before, folder):
+    """True when the code before a path tail starts it at the home folder: ~/, $HOME/, or a
+    join onto something that is not a folder name (Path.home() / , os.environ['HOME'], ). A
+    string that starts with the tail ('svc/tokens.ini') is relative to the working folder;
+    fixtures/svc/... and os.path.join('fixtures', 'svc', ...) start below another folder."""
+    gap = re.search(r'''[\s'"/,+]*$''', before)
+    rest = before[:gap.start()]
+    if rest.endswith(('~', 'HOME', 'HOME}')):
+        return True
+    if any(c in gap.group(0) for c in '/,+'):
+        return not rest or not re.match(r'[\w.-]', rest[-1])
+    return folder is None or os.path.normpath(str(folder)) == os.path.expanduser('~')
+
+
+@functools.lru_cache(maxsize=None)
+def listed_text_pattern(tail):
+    """The parts of a tail written next to each other in code: joined by /, or as separate
+    strings joined by `, ` or ` / ` (os.path.join, pathlib) - not scattered through the text."""
+    return re.compile(r'''[\s'"/,+]*'''.join(re.escape(part) for part in tail) + r'(?![\w-])')
+
+
+def name_filter(patterns):
+    """keep(parts) for a search limited to file names matching any of patterns (the last
+    component of each); no patterns keeps everything."""
+    names = [p.rsplit('/', 1)[-1] for p in patterns]
+    return lambda parts: not names or any(fnmatch.fnmatch(parts[-1], n) for n in names)
+
+
+def listed_reached(root, keep):
+    """The first file of a listed entry inside root that a search keeping the file's parts
+    relative to root (keep(parts)) would read, else None."""
+    for entry in listed():
+        if entry.path == root or not within(entry.path, root) or not os.path.lexists(
+                entry.path):
+            continue
+        files = [entry.path]
+        if os.path.isdir(entry.path):
+            files = []
+            for base, _, names in os.walk(entry.path):
+                files += [os.path.join(base, n) for n in names]
+                if len(files) >= LISTED_FOLDER_FILES:
+                    break
+        for path in files:
+            if keep(Path(os.path.relpath(path, root)).parts):
+                return ConfigPath(path)
+    return None
+
 
 def secret_name(name):
     """True for a file name that holds secrets: .env, .env.*, *.env, but not a template such
@@ -2164,6 +2364,8 @@ def secret_file(text, folder, exact=False):
             if (('$' not in last and '`' not in last and secret_name(last))
                     or f'/{SECRET_DIR}/' in word or word.startswith(f'{SECRET_DIR}/')):
                 return text
+            if listed_variable_word(word, folder):
+                return ConfigPath(text)
             continue
         path = os.path.expanduser(word)
         full = os.path.normpath(os.path.join(str(folder), path))
@@ -2171,6 +2373,8 @@ def secret_file(text, folder, exact=False):
             return text
         if SECRET_DIR in Path(full).parts:
             return text
+        if listed_path(full, word, exact):
+            return ConfigPath(text)
         name = os.path.basename(full)
         if any(c in word for c in GLOB_CHARS):
             if name.startswith('.') and any(fnmatch.fnmatch(sample, name) for sample in
@@ -2183,6 +2387,8 @@ def secret_file(text, folder, exact=False):
             if any(secret_name(os.path.basename(m)) or SECRET_DIR in Path(m).parts
                    for m in matches):
                 return text
+            if any(listed_match(os.path.normpath(m)) for m in matches):
+                return ConfigPath(text)
         elif secret_name(name):
             return text
     return None
@@ -2217,6 +2423,9 @@ def secret_in_text(text, folder):
         found = secret_file(token, folder)
         if found:
             return found
+    found = listed_in_text(text, folder)
+    if found:
+        return ConfigPath(found)
     code = any(c.isspace() for c in text) or '(' in text
     match = DOTENV_IN_TEXT.search(text) if code else None
     return f'a dotenv loader ({match.group(0).rstrip("( ")})' if match else None
@@ -2375,6 +2584,9 @@ def rg_secret(selection, root, folder):
                 if secret_name(os.path.basename(path)) or SECRET_DIR in Path(path).parts:
                     process.kill()
                     return path
+                if listed_match(os.path.normpath(os.path.join(str(folder), path))):
+                    process.kill()
+                    return ConfigPath(path)
         process.wait()
         return UNCHECKED if process.returncode < 0 else None
     finally:
@@ -2383,6 +2595,40 @@ def rg_secret(selection, root, folder):
         if process.poll() is None:
             process.kill()
         process.wait()
+
+
+def grep_searched(name, rules):
+    """GNU grep: the last matching --include/--exclude decides; with no match, a file is
+    searched unless the first rule is an --include."""
+    for kind, pattern in reversed(rules):
+        if fnmatch.fnmatch(name, pattern):
+            return kind == 'include'
+    return not rules or rules[0][0] != 'include'
+
+
+def rg_type_filter(selection):
+    """name -> whether rg's -t/--type and -T/--type-not options keep a file of that name,
+    with the globs from `rg --type-list`; keeps everything when rg cannot say."""
+    wanted = [v for o, v in zip(selection, selection[1:]) if o in ('-t', '--type')]
+    unwanted = [v for o, v in zip(selection, selection[1:]) if o in ('-T', '--type-not')]
+    rg = shutil.which('rg')
+    if not (wanted or unwanted) or not rg:
+        return lambda name: True
+    try:
+        listing = subprocess.run([rg, '--type-list'], capture_output=True, text=True,
+                                 timeout=RG_TIMEOUT).stdout
+    except (OSError, subprocess.SubprocessError):
+        return lambda name: True
+    globs = {}
+    for line in listing.splitlines():
+        kind, _, patterns = line.partition(':')
+        globs[kind.strip()] = [g.strip() for g in patterns.split(',') if g.strip()]
+
+    def matches(name, kinds):
+        return any(fnmatch.fnmatch(name, g) for k in kinds for g in globs.get(k, []))
+    if any(k not in globs for k in wanted + unwanted):
+        return lambda name: True  # --type-add or a typo: rg decides, keep the block
+    return lambda name: (not wanted or matches(name, wanted)) and not matches(name, unwanted)
 
 
 def secret_below(root, rules, exclude_dirs):
@@ -2394,12 +2640,6 @@ def secret_below(root, rules, exclude_dirs):
         return any(fnmatch.fnmatch(name, p) for p in patterns)
 
     includes = [p for kind, p in rules if kind == 'include']
-
-    def searched(name):  # GNU grep: the last matching --include/--exclude decides; with no
-        for kind, pattern in reversed(rules):  # match, a file is searched unless the first
-            if fnmatch.fnmatch(name, pattern):  # rule is an --include
-                return kind == 'include'
-        return not rules or rules[0][0] != 'include'
 
     if os.path.isfile(root):
         return None
@@ -2423,8 +2663,10 @@ def secret_below(root, rules, exclude_dirs):
                 if entry.name == SECRET_DIR and not includes:
                     return entry.path
                 queue.append(entry.path)
-            elif (keys or secret_name(entry.name)) and searched(entry.name):
+            elif (keys or secret_name(entry.name)) and grep_searched(entry.name, rules):
                 return entry.path
+            elif listed_match(os.path.normpath(entry.path)) and grep_searched(entry.name, rules):
+                return ConfigPath(entry.path)
     if not queue:
         return None
     # Only an exclusion after the last --include proves it: a name filter (--include='*.txt')
@@ -2451,9 +2693,19 @@ def search_problem(tool, args, folder):
         return None
     rg = tool == 'rg'
     for word in operands or ['.']:
-        if '$' in word or '`' in word:
+        root = search_root(word, folder)
+        if root is None:
             continue
-        root = os.path.normpath(os.path.join(str(folder), os.path.expanduser(word)))
+        types = rg_type_filter(selection) if rg else None
+        found = listed_reached(root, (lambda parts: (
+            hidden or not any(p.startswith('.') for p in parts))
+            and not any(fnmatch.fnmatch(p, g) for p in parts for g in exclude_dirs)
+            and name_filter(includes)(parts)
+            and types(parts[-1]))
+            if rg else (lambda parts: grep_searched(parts[-1], rules) and not any(
+                fnmatch.fnmatch(p, g) for p in parts[:-1] for g in exclude_dirs)))
+        if found:
+            return SECRET_SEARCH_MESSAGE, {'root': word, 'path': found}
         found = rg_secret(selection, root, folder) if rg else secret_below(root, rules,
                                                                             exclude_dirs)
         if found == UNCHECKED:
@@ -2483,12 +2735,19 @@ def find_problem_secret(args, folder):
     for pattern in names:
         if secret_pattern(pattern.rsplit('/', 1)[-1]):
             return SECRET_READ_MESSAGE, {'path': pattern}
+    for word in starts or ['.']:
+        root = search_root(word, folder)
+        if root is None:
+            continue
+        found = listed_reached(root, name_filter(names))
+        if found:
+            return SECRET_READ_MESSAGE, {'path': found}
     if names:
         return None
     for word in starts or ['.']:
-        if '$' in word or '`' in word:
+        root = search_root(word, folder)
+        if root is None:
             continue
-        root = os.path.normpath(os.path.join(str(folder), os.path.expanduser(word)))
         found = secret_below(root, [], [])
         if found == UNCHECKED:
             return SECRET_UNCHECKED_MESSAGE, {'root': word}
@@ -2645,7 +2904,10 @@ def statement_secret(words, folder, variables):
         return None
     args = rest[1:]
     if name in ('source', '.'):
-        return ('load', ([], None)) if args and secret_operand(args[0], folder) else None
+        found = secret_operand(args[0], folder) if args else None
+        if isinstance(found, ConfigPath):  # not NAME=value: bash runs it and echoes errors
+            return 'block', (SECRET_READ_MESSAGE, {'path': found})
+        return ('load', ([], None)) if found else None
     if name in SECRET_NAME_ONLY:
         return None
     if CODE_RUNNER.fullmatch(name):
@@ -2658,10 +2920,14 @@ def statement_secret(words, folder, variables):
     elif name in ('find', 'bfs'):
         problem = find_problem_secret(args, folder)
     elif name in ('fd', 'fdfind'):
-        execs = any(w in ('-x', '-X', '--exec', '--exec-batch') for w in args)
+        runs = [args[i + 1] for i, w in enumerate(args[:-1])
+                if w in ('-x', '-X', '--exec', '--exec-batch')]
+        execs = any(os.path.basename(r) not in SECRET_NAME_ONLY for r in runs)
         problem = generic_problem(args, folder) if execs else None
         if execs and not problem and any('.env' in w or SECRET_DIR in w for w in args):
             problem = SECRET_READ_MESSAGE, {'path': '.env'}
+        if execs and not problem:
+            problem = fd_listed(args, folder)
     elif name == 'git':
         problem = git_problem(args, folder)
     elif name in SECRET_COPIERS:
@@ -2677,6 +2943,74 @@ def statement_secret(words, folder, variables):
     else:
         problem = generic_problem(args, folder)
     return ('block', problem) if problem else None
+
+
+FD_EXEC = {'-x', '-X', '--exec', '--exec-batch'}
+FD_VALUES = {'-e', '--extension', '-t', '--type', '-E', '--exclude', '-d', '--max-depth',
+             '--min-depth', '--exact-depth', '-S', '--size', '--changed-within',
+             '--changed-before', '-o', '--owner', '-C', '--base-directory', '--search-path', '-j',
+             '--threads', '--max-results', '--ignore-file', '-c', '--color',
+             '--path-separator', '--batch-size', '--format'}
+
+
+def fd_listed(args, folder):
+    """fd -x on a listed config: a word naming one, or a listed file in a searched folder (the
+    current folder when none is given) that fd's pattern, -e, -E and hidden rules select."""
+    cut = next((i for i, w in enumerate(args) if w in FD_EXEC), len(args))
+    pattern, roots, extensions, excludes, hidden, globbing, i = None, [], [], [], False, False, 0
+    depth, exact = None, False
+    while i < cut:
+        word = args[i]
+        i += 1
+        if listed_in_text(word, folder):
+            return SECRET_READ_MESSAGE, {'path': ConfigPath(word)}
+        option, has_value, value = word.partition('=')
+        if option in FD_VALUES:
+            if not has_value:
+                value, i = (args[i] if i < cut else ''), i + 1
+            if option in ('-e', '--extension'):
+                extensions.append(value.lstrip('.'))
+            elif option in ('-E', '--exclude'):
+                excludes.append(value)
+            elif option == '--search-path':
+                roots.append(value)
+            elif option in ('-C', '--base-directory'):
+                folder = search_root(value, folder) or folder
+            elif option in ('-d', '--max-depth', '--exact-depth') and value.isdigit():
+                depth, exact = int(value), option == '--exact-depth'
+        elif word in ('-H', '--hidden', '-u', '--unrestricted') or re.fullmatch(
+                r'-[a-zA-Z]*[Hu][a-zA-Z]*', word):
+            hidden = True
+        elif word in ('-g', '--glob'):
+            globbing = True
+        elif not word.startswith('-'):
+            if pattern is None:
+                pattern = word
+            else:
+                roots.append(word)
+
+    def named(name):
+        if not pattern:
+            return True
+        if globbing:
+            return fnmatch.fnmatch(name, pattern)
+        try:  # smart case, as fd: an all-lowercase pattern ignores case
+            return re.search(pattern, name, 0 if pattern != pattern.lower() else re.I)
+        except re.error:
+            return True
+
+    def keep(parts):
+        return (hidden or not any(p.startswith('.') for p in parts)) and not any(
+            fnmatch.fnmatch(p, e) for p in parts for e in excludes) and (
+            not extensions or any(parts[-1].endswith('.' + e) for e in extensions)) and named(
+            parts[-1]) and (depth is None or (
+            len(parts) == depth if exact else len(parts) <= depth))
+    for word in roots or ['.']:
+        root = search_root(word, folder)
+        found = listed_reached(root, keep) if root else None
+        if found:
+            return SECRET_READ_MESSAGE, {'path': found}
+    return None
 
 
 def heredoc_feeds(command, cwd, loaded, depth):
@@ -2765,6 +3099,10 @@ def secret_problem(command, cwd, loaded=None, depth=0):
 
 def secret_message(found):
     message, fields = found
+    path = fields.get('path')
+    if isinstance(path, ConfigPath) or isinstance(path, str) and listed_in_text(path):
+        message = {SECRET_READ_MESSAGE: CONFIG_READ_MESSAGE,
+                   SECRET_SEARCH_MESSAGE: CONFIG_SEARCH_MESSAGE}.get(message, message)
     return message.format(loader=LOADER_COMMAND, loader_sh=shlex.quote(str(LOADER_SH)),
                           **{'path': '.env', **fields})
 
@@ -2781,6 +3119,11 @@ def secret_tool_problem(tool, tool_input, cwd):
         if not found and isinstance(pattern, str) and pattern:
             found = pattern if any(secret_pattern(part.rsplit('/', 1)[-1])
                                    for part in braces(pattern)) else None
+        if not found:
+            root = os.path.normpath(os.path.join(str(cwd), os.path.expanduser(
+                path if isinstance(path, str) and path else '.')))
+            found = listed_reached(root, name_filter(
+                braces(pattern) if isinstance(pattern, str) and pattern else []))
         if found:
             return secret_message((SECRET_READ_MESSAGE, {'path': found}))
     return None
@@ -2799,6 +3142,7 @@ def cmd_hook():
     except (ValueError, AttributeError):
         return 0  # nothing to read; never leave the agent stuck
     config = load_config()
+    set_listed(config['secret_paths'])
     cwd = payload.get('cwd') or os.getcwd()
     cwd = cwd if os.path.isdir(cwd) else os.getcwd()
     secret = secret_tool_problem(payload.get('tool_name'), tool_input, cwd)
