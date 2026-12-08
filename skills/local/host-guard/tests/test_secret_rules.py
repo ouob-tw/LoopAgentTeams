@@ -340,6 +340,7 @@ class SecretIndirectTests(HookCase):
                         "sh -c 'cat \"$1\"' _ .env", 'ls .env | xargs grep -n KEY',
                         'echo .env.local | xargs sed -n 1p', 'cat < $(printf .env)',
                         "bash -c 'cat `printf .env`'", 'cat "`printf .env`"',
+                        "eval 'cat \"$(printf .env)\"'",
                         'x=$(printf .env); python3 -c "print(open(\'$x\').read())"']:
             with self.subTest(command):
                 result = self.bash(command)
@@ -367,6 +368,9 @@ class SecretIndirectTests(HookCase):
                         "test -f .env && awk '$1 == \"Usage:\" {print}' notes.md",
                         "test -f .env && for f in a b; do awk '{print $f}' notes.md; done",
                         "test -f .env && grep -n '$(make' notes.md",
+                        "test -f .env && printf 'Directory: %s\\n' \"$(pwd)\" && "
+                        "sed -n '/$(make)/p' notes.md",
+                        "eval 'wc -l \"$(printf .env)\"'",
                         'test -f .env && cat notes.md && echo "use \\`make\\`"']:
             with self.subTest(command):
                 self.assert_allowed(self.bash(command))

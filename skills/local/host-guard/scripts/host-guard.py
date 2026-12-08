@@ -651,19 +651,60 @@ def double_quote_end(text, start):
     return i
 
 
+class Word(str):
+    """A shell word with its quotes removed; live holds what the shell expands in it (see
+    expansion_at), which quoting alone tells apart: `"$1"` is live, `'$1'` is text."""
+    live = frozenset()
+
+
+def expansion_at(text, i):
+    """What a `$` at text[i] expands, as live_expansions records it, else None."""
+    if text.startswith('$(', i):
+        return '$('
+    positional = POSITIONAL_REF.match(text, i)
+    if positional:
+        return positional.group(0).replace('{', '').replace('}', '')
+    variable = VARIABLE_REF.match(text, i)
+    return variable.group(1) if variable else None
+
+
+def live_expansions(text, quote=''):
+    """What shell text expands when it runs, outside single quotes and escapes: '`' and
+    '$(' for substitutions, '$1', '$@' ... for positional parameters, and variable names
+    (`awk '$1 == x'` and `echo 'run `make`'` are only text). quote '"' reads text as the
+    inside of double quotes."""
+    found, i = set(), 0
+    while i < len(text):
+        char = text[i]
+        if char == '\\' and quote != "'":
+            i += 2
+            continue
+        if char in '\'"' and quote in ('', char):
+            quote = '' if quote else char
+        elif char == '`' and quote != "'":
+            found.add('`')
+        elif char == '$' and quote != "'":
+            found.add(expansion_at(text, i))
+        i += 1
+    found.discard(None)
+    return found
+
+
 def shell_tokens(text):
-    """Words (quotes removed) and operators (1-tuples) of shell text. An operator is only
+    """Words (quotes removed, as Word) and operators (1-tuples) of shell text. An operator is only
     an unquoted, unescaped character of OPERATORS; `#` starting a word comments out the
     rest of the line. An unclosed quote runs to the end of the text. Heredoc bodies are
     dropped, up to their delimiter line or the end of the text; `<<` within `((...))` is a
     shift. The & of `>&` stays in its word."""
     tokens, word, quoted, i, bodies, arithmetic = [], [], False, 0, [], 0
+    live = set()
 
     def end_word():
-        nonlocal word, quoted
+        nonlocal word, quoted, live
         if word or quoted:
-            tokens.append(''.join(word))
-        word, quoted = [], False
+            tokens.append(Word(''.join(word)))
+            tokens[-1].live = frozenset(live)
+        word, quoted, live = [], False, set()
 
     while i < len(text):
         char = text[i]
@@ -676,6 +717,8 @@ def shell_tokens(text):
             close = double_quote_end(text, i + 1) if char == '"' else text.find("'", i + 1)
             close = len(text) if close < 0 else close
             word.append(text[i + 1:close])
+            if char == '"':
+                live |= live_expansions(text[i + 1:close], '"')
             quoted, i = True, close + 1
             continue
         if char == '#' and not word and not quoted:
@@ -705,6 +748,9 @@ def shell_tokens(text):
         elif char in ' \t\r':
             end_word()
         else:
+            if char == '$':
+                live.add(expansion_at(text, i))
+                live.discard(None)
             word.append(char)
         i += 1
     end_word()
@@ -3105,33 +3151,6 @@ def simple_command(words, variables):
     return kept, inputs, after_prefixes(kept)
 
 
-def live_expansions(text):
-    """What shell text expands when it runs, outside single quotes and escapes: '`' and
-    '$(' for substitutions, '$1', '$@' ... for positional parameters, and variable names
-    (`awk '$1 == x'` and `echo 'run `make`'` are only text)."""
-    found, quote, i = set(), '', 0  # quote: '' outside quotes, else the open quote character
-    while i < len(text):
-        char = text[i]
-        if char == '\\' and quote != "'":
-            i += 2
-            continue
-        if char in '\'"' and quote in ('', char):
-            quote = '' if quote else char
-        elif char == '`' and quote != "'":
-            found.add('`')
-        elif char == '$' and quote != "'":
-            if text.startswith('$(', i):
-                found.add('$(')
-            positional = POSITIONAL_REF.match(text, i)
-            variable = VARIABLE_REF.match(text, i)
-            if positional:
-                found.add(positional.group(0).replace('{', '').replace('}', ''))
-            elif variable:
-                found.add(variable.group(1))
-        i += 1
-    return found
-
-
 def assigned_names(statements):
     """The variables shell text sets itself: NAME=..., for NAME in, read NAME, mapfile NAME."""
     names = set()
@@ -3182,24 +3201,20 @@ def indirect_problem(statements, command, variables):
         return None
     shown, full = mention
     assigned = assigned_names(statements)
-    # the words lost their quotes; the raw text (and each sh -c or eval script) says which
-    # $(, backticks, $1 and $NAME the shell really expands
-    live = set().union(*(live_expansions(text) for text in [command, *(
-        inner_script(after_prefixes(words)) for words, _ in statements)] if text))
-    backticks = '`' in live  # an unquoted `...` splits words: any reader may get its output
+    # an unquoted `...` ends the reader's words, so any reader may get its output
+    backticks = any(('`',) in shell_tokens(text) for text in [command, *(
+        inner_script(after_prefixes(words)) for words, _ in statements)] if text)
 
     def made_at_run_time(word):
-        # `$` alone or at the end is what is left of an unquoted $( after tokenizing
-        return bool('$(' in live and ('$(' in word or word.endswith('$'))
-                    or backticks and '`' in word
-                    or any(m.group(0).replace('{', '').replace('}', '') in live
-                           for m in POSITIONAL_REF.finditer(word))
-                    or any(m.group(1) in assigned and m.group(1) in live
-                           for m in VARIABLE_REF.finditer(word)))
+        # only what the shell expands in this word (Word.live), never quoted text
+        live = getattr(word, 'live', frozenset())
+        return bool(live & {'$(', '`'} or any(x.startswith('$') for x in live)
+                    or live & assigned)
     for words, folder in statements:
-        kept, inputs, rest = simple_command(words, variables)
-        if not rest:
-            continue
+        kept, inputs = input_redirections(words)  # the words as tokenized, with Word.live
+        rest = after_prefixes(kept)
+        if not rest or inner_script(rest) is not None:
+            continue  # an eval or sh -c script is read as statements of its own
         piped = any(os.path.basename(w) == 'xargs' for w in kept[:len(kept) - len(rest)])
         given = [rest[0]] + [full if made_at_run_time(w) else w for w in rest[1:]]
         if piped or backticks:
@@ -3208,7 +3223,7 @@ def indirect_problem(statements, command, variables):
             given += ['<', full]
         if given == rest:
             continue
-        found = statement_secret(given, folder, {})
+        found = statement_secret(given, folder, variables)
         if found and found[0] == 'block':
             return SECRET_INDIRECT_MESSAGE, {'path': shown}
     return None
