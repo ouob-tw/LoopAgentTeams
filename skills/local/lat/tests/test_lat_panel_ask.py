@@ -1076,6 +1076,23 @@ class AdviseTests(AskTestCase):
         self.assertNotIn("先不合併", text)
         self.assertNotIn("## 舊版", text)
 
+    def test_a_merged_consultation_set_to_pending_also_takes_the_new_choices(self):
+        self.advise("--id", "Q1")
+        text = self.record().read_text().replace(
+            "- status: advising\n", "- status: pending\n- advisor: needs-human\n")
+        self.record().write_text(text)
+
+        result = self.ask(SECTION.replace("- B. 先不合併", "- B. 改合併到 main"))
+
+        self.assertEqual(result.stdout, "Q1 r1\n", result.stderr)
+        self.assertIn("/ B 改合併到 main\n", self.record().read_text())
+
+    def test_a_written_question_line_is_kept_unless_a_new_one_is_given(self):
+        self.advise("--id", "Q1", "--question", "dev 要不要先合併，main 之後再說？")
+
+        self.assertEqual(self.ask(SECTION).returncode, 0)
+        self.assertIn("- question: dev 要不要先合併，main 之後再說？\n", self.record().read_text())
+
     def test_bad_id_and_blank_fields_are_refused(self):
         self.assertIn("--id 'Q 1'", self.advise("--id", "Q 1").stderr)
         result = self.cli("question", "advise", "--questions", self.questions,

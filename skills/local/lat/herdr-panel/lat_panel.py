@@ -240,6 +240,7 @@ from questions import (
     submit_question_answers,
     sync_decision_record,
     new_decision_record,
+    QUESTION_ID,
     decided_elsewhere,
     upsert_question,
     upsert_question_written,
@@ -932,7 +933,7 @@ def _advise(args):
     decisions = Path(args.decisions)
     if not decisions.is_dir():
         raise ValueError(f"decisions directory does not exist: {decisions}")
-    if args.id is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.id):
+    if args.id is not None and not re.fullmatch(QUESTION_ID, args.id):
         raise ValueError(f"--id {args.id!r}: use letters, digits, '.', '_' or '-', "
                          "starting with a letter or digit")
     for name in ("authority_gap", "blocked_work"):
@@ -1081,7 +1082,10 @@ def _ask(args):
         sync_decision_record(path, revision, reopen=reopen,
                              help_question=args.help_question,
                              question_id=args.id, incoming=incoming, question=args.question,
-                             replace_question=status.status == "advising",
+                             # The panel just got the version the record already names, so
+                             # that version was never asked: a consultation, asked as advising
+                             # or after its merge set it to pending.
+                             replace_question=written and decision_revision(path) == revision,
                              grant=_unattended_grant(args.decisions,
                                                      read_decision_session(path)))
     return _report_pending(args.questions, args.decisions, _ask_session(args.questions),

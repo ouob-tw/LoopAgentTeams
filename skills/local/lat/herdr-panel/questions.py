@@ -126,9 +126,11 @@ def save_panel_edit(questions_path, expected_text, new_text):
     )
 
 
+# A question ID, which is also its decision record's file name.
+QUESTION_ID = r"[A-Za-z0-9][A-Za-z0-9._-]*"
 _SECTION_HEADER = re.compile(
     r"^## (?P<title>[^\r\n]+)\r?\n"
-    r"(?P<id>[A-Za-z0-9][A-Za-z0-9._-]*) · r(?P<revision>[1-9][0-9]*) · "
+    rf"(?P<id>{QUESTION_ID}) · r(?P<revision>[1-9][0-9]*) · "
     r"(?P<status_label>待答|已記錄)"
     r"(?: · (?P<recorded_at>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d))?"
     r"[ \t]*\r?$",
@@ -1519,7 +1521,9 @@ def sync_decision_record(decision_path, revision, *, reopen=False, help_question
     ``grant`` adds a ``- grant:`` line after the session line (else the status line) when the
     record has none; an existing one is kept.
     ``replace_question`` replaces those lines at the same version too, with no ``## 舊版``
-    section: an ``advising`` record asked for the first time was never on the panel.
+    section: the record's version was never on the panel (a consultation asked for the first
+    time). There a ``- question:`` that differs from the old title is kept unless ``question``
+    is given, as it was written on purpose.
     """
     decision_path = Path(decision_path)
     with _path_lock(decision_path):
@@ -1554,7 +1558,14 @@ def sync_decision_record(decision_path, revision, *, reopen=False, help_question
             else:
                 edits.append((0, 0, heading + "\n\n"))
             old_lines = [heading_match.group(0)] if heading_match else []
+            old_title = (heading_match.group(0)[2:].removeprefix(f"{question_id} ").strip()
+                         if heading_match else None)
             for key, line in (("question", question_line), ("options", options_line)):
+                if (key == "question" and same_version and question is None
+                        and key in fields and fields[key][0] < header_end
+                        and text[slice(*fields[key])][len("- question:"):].strip()
+                        != old_title):
+                    continue
                 if key in fields and fields[key][0] < header_end:
                     old_lines.append(text[slice(*fields[key])])
                     edits.append((*fields[key], line))
