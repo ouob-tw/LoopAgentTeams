@@ -2903,6 +2903,11 @@ class TinyLaneTests(LedgerCase):
         before = self.ledger.read_bytes()
         self.assertIn('b implemented this ticket', self.confirm(item, '--handson', shot, by='b',
                                                                 reviewer='b').stderr)
+        # So is one a reassign replaced.
+        self.ok('reassign', str(other), '--agent', 'impl2', '--reason', 'b stuck')
+        before = self.ledger.read_bytes()
+        self.assertIn('b implemented this ticket', self.confirm(item, '--handson', shot, by='b',
+                                                                reviewer='b').stderr)
         self.assertEqual(self.ledger.read_bytes(), before)
         self.assertEqual(self.run_ledger('check').returncode, 1)
 

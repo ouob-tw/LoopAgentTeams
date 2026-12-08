@@ -1829,11 +1829,16 @@ def review_size():
 
 def ticket_impl_agents(doc, item):
     """The agents of every impl row that covers any ticket of the item, also a row listing
-    other tickets beside it."""
+    other tickets beside it, including those a reassign replaced."""
     default_repo = tracker_repo(doc['workspace'])
     keys = set(ticket_keys(item['ticket'], default_repo))
-    return [row['agent'] for row in doc['items'] if row['stage'] == 'impl' and row.get('agent')
-            and keys & set(ticket_keys(row['ticket'], default_repo))]
+    agents = set()
+    for row in doc['items']:
+        if row['stage'] == 'impl' and keys & set(ticket_keys(row['ticket'], default_repo)):
+            agents.add(row.get('agent'))
+            for entry in row.get('history') or []:
+                agents.update((entry.get('changes') or {}).get('agent') or [])
+    return sorted(agent for agent in agents if isinstance(agent, str) and agent)
 
 
 def handson_recorder_problem(doc, item, by, reviewers):
