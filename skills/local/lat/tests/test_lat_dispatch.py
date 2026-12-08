@@ -910,6 +910,7 @@ class LedgerBriefTests(LedgerCase):
                       'no data or storage format'):
             self.assertIn(limit, text)
         self.assertIn('--handson', text)
+        self.assertIn('the reviewer records itself', text)
         self.assertIn('lat-ledger.py problem-update <id> --ledger', text)
 
     def test_ordinary_impl_row_review_paragraph_is_unchanged(self):

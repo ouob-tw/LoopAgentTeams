@@ -2703,9 +2703,9 @@ class TinyLaneTests(LedgerCase):
         git(self.workspace, 'add', path)
         git(self.workspace, 'commit', '-q', '-m', message)
 
-    def confirm(self, item, *extra):
-        return self.run_ledger('review-result', '--row', str(item), '--reviewer', 'a', '--clean',
-                               '--tiny-confirm', *extra, by='impl')
+    def confirm(self, item, *extra, by='impl', reviewer='a'):
+        return self.run_ledger('review-result', '--row', str(item), '--reviewer', reviewer,
+                               '--clean', '--tiny-confirm', *extra, by=by)
 
     def test_the_mark_reaches_every_row_of_the_ticket_and_only_one_ticket(self):
         first = self.add(ticket='#1', stage='qa-draft', evidence='file')
@@ -2846,16 +2846,19 @@ class TinyLaneTests(LedgerCase):
         item = self.docs_row(path='src/refactor.py')  # even a pure refactor is code
         shot = self.root / 'handson.log'
         shot.write_text('ran it once\n')
-        self.assertIn('absolute path', self.confirm(item, '--handson', 'handson.log').stderr)
-        self.assertIn('does not exist', self.confirm(item, '--handson', str(self.root / 'no')).stderr)
+        self.assertIn('absolute path', self.confirm(item, '--handson', 'handson.log',
+                                                    by='a').stderr)
+        self.assertIn('does not exist', self.confirm(item, '--handson', str(self.root / 'no'),
+                                                     by='a').stderr)
         self.confirm(item)
         self.close(item, '--gate', FP)
         out = self.run_ledger('check').stdout
         self.assertIn('code touched: the reviewer must attach a hands-on evidence file', out)
         self.assertIn('no qa-draft or qa item covers it', out)
-        result = self.confirm(item, '--handson', str(shot))
+        result = self.confirm(item, '--handson', str(shot), by='a')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.doc()['reviews'][-1]['tiny']['handson'], [str(shot)])
+        tiny = self.doc()['reviews'][-1]['tiny']
+        self.assertEqual((tiny['handson'], tiny['handson_by']), ([str(shot)], 'a'))
         out = self.run_ledger('check').stdout
         self.assertNotIn('code touched', out)
         self.assertIn('no qa-draft or qa item covers it', out)
@@ -2866,12 +2869,78 @@ class TinyLaneTests(LedgerCase):
         item = self.docs_row(path='src/a.py')
         shot = self.root / 'handson.log'
         shot.write_text('x\n')
-        self.confirm(item, '--handson', str(shot))
+        self.confirm(item, '--handson', str(shot), by='a')
         self.close(item, '--gate', FP)
         self.exempt_qa()
         self.ok('check')
         shot.unlink()
         self.assertIn('code touched', self.run_ledger('check').stdout)
+
+    def handson_ready(self):
+        """A tiny code row, closed with a gate and its QA exempted, and a hands-on file."""
+        item = self.docs_row(path='src/a.py')
+        shot = self.root / 'handson.log'
+        shot.write_text('ran it\n')
+        self.close(item, '--gate', FP)
+        self.exempt_qa()
+        return item, str(shot)
+
+    def test_handson_recorded_by_the_implementer_or_another_agent_is_refused(self):
+        # #840: the implementer hung its own log on the reviewer's name and check passed.
+        item, shot = self.handson_ready()
+        before = self.ledger.read_bytes()
+        said = self.confirm(item, '--handson', shot).stderr  # --by impl, reviewer a
+        self.assertIn('impl recorded the hands-on evidence but is not a reviewer', said)
+        self.assertIn(f'review-result --row {item}', said)
+        self.assertIn('--by <reviewer name>', said)
+        self.assertIn('leave out --handson', said)
+        said = self.confirm(item, '--handson', shot, reviewer='impl').stderr
+        self.assertIn('impl implemented this ticket', said)
+        self.assertIn('not a reviewer', self.confirm(item, '--handson', shot, by='b').stderr)
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.assertEqual(self.run_ledger('check').returncode, 1)
+
+    def test_handson_the_named_reviewer_records_itself_passes_check(self):
+        item, shot = self.handson_ready()
+        self.assertEqual(self.confirm(item, '--handson', shot, by='a').returncode, 0)
+        self.assertIn('ledger check: OK', self.ok('check'))
+        # A later transcription of the same version without --handson keeps it counted.
+        self.assertEqual(self.confirm(item).returncode, 0)
+        self.assertIn('ledger check: OK', self.ok('check'))
+        # A new version needs new evidence.
+        self.change('src/a.py', 4, 'fix: again')
+        self.assertEqual(self.confirm(item).returncode, 0)
+        self.assertIn('code touched', self.run_ledger('check').stdout)
+
+    def test_a_native_reviewer_records_its_own_handson_under_its_given_name(self):
+        item, shot = self.handson_ready()
+        self.assertIn('Unknown HCOM agent', self.confirm(item, '--handson', shot,
+                                                         by='native-rev').stderr)
+        result = self.confirm(item, '--handson', shot, by='native-rev', reviewer='native-rev')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        review = self.doc()['reviews'][-1]
+        self.assertEqual((review['by'], review['tiny']['handson_by']),
+                         ('native-rev', 'native-rev'))
+        self.assertIn('ledger check: OK', self.ok('check'))
+
+    def test_the_implementer_still_transcribes_a_plain_review_result(self):
+        item, _ = self.handson_ready()
+        self.ok('review-result', '--row', str(item), '--reviewer', 'a', '--clean', by='impl')
+        self.assertEqual(self.confirm(item).returncode, 0)  # --tiny-confirm without --handson
+        self.ok('review-result', '--row', str(item), '--reviewer', 'a',
+                '--finding', '丙:a nit', by='impl')
+        self.assertEqual([r['by'] for r in self.doc()['reviews'][-3:]], ['impl'] * 3)
+
+    def test_an_old_handson_record_without_its_recorder_is_not_counted(self):
+        item, shot = self.handson_ready()
+        self.assertEqual(self.confirm(item, '--handson', shot, by='a').returncode, 0)
+        doc = self.doc()
+        del doc['reviews'][-1]['tiny']['handson_by']  # as written before #840
+        self.ledger.write_text(json.dumps(doc))
+        self.ok('repair', '--reason', 'simulate an old ledger')
+        out = self.run_ledger('check').stdout
+        self.assertIn('code touched', out)
+        self.assertIn('no recorder (recorded before #840)', out)
 
     def test_a_non_tiny_ticket_is_unchanged(self):
         item = self.started(evidence='commit')
