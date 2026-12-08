@@ -1787,7 +1787,8 @@ def published_elsewhere(questions_path, question_id, revision):
     file other than ``questions_path`` (another controller's panel, or a predecessor's)."""
     own = _question_key(questions_path)
     try:
-        lines = panel_journal_path(questions_path).read_text(encoding="utf-8").splitlines()
+        lines = panel_journal_path(questions_path).read_text(
+            encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
         return False
     for line in lines:

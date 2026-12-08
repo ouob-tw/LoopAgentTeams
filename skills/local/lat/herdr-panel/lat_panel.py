@@ -1031,10 +1031,12 @@ def _ask(args):
                 f"number is now {_next_free_id(args.decisions)})")
         _check_exempt_basis(read_advisor_words(path), read_exempt_basis(path), args.decisions)
         help_question = args.help_question or read_decision_kind(path) == "help"
-        # A question already archived from the panel continues from the record's version;
-        # an advising record was never on the panel, so its r1 is the first question.
+        # A question already archived from the panel, or shown on another controller's panel
+        # (a predecessor's), continues from the record's version; an advising record was
+        # never on the panel, so its r1 is the first question.
         known = decision_revision(path) or 0
-        first_revision = max(1, known + (status.status not in ("pending", "advising")))
+        first_revision = max(1, known + (status.status not in ("pending", "advising")
+                                         or published_elsewhere(args.questions, args.id, known)))
     if help_question:
         check_done_option(args.id or "(new)", incoming)
         if not (args.tried if created else read_tried(path)):

@@ -1107,8 +1107,12 @@ class AdviseTests(AskTestCase):
 
         result = self.ask(SECTION.replace("- B. 先不合併", "- B. 改合併到 main"))
 
-        self.assertEqual(result.stdout, "Q1 r1\n", result.stderr)
-        self.assertIn("/ B 先不合併\n", self.record().read_text())
+        # The new question is r2 on this panel, so the panel and the record agree.
+        self.assertEqual(result.stdout, "Q1 r2\n", result.stderr)
+        text = self.record().read_text()
+        self.assertIn("- version: r2\n", text)
+        self.assertIn("/ B 改合併到 main\n", text)
+        self.assertIn("- 原選項：A 合併，不推送（建議） / B 先不合併", text)
 
     def test_a_written_question_line_is_kept_unless_a_new_one_is_given(self):
         self.advise("--id", "Q1", "--question", "dev 要不要先合併，main 之後再說？")
