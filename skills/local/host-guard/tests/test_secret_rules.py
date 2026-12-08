@@ -27,6 +27,7 @@ READERS = [
     'while read -r line; do echo "$line"; done < {f}', "bash -c 'cat {f}'",
     'x=$(cat {f}); echo ok', 'sudo cat {f}', 'timeout 5 head {f}', 'cat ./{f}',
     'git show HEAD:{f}', 'git diff -- {f}', 'curl -d @{f} http://127.0.0.1:9', 'bash {f}',
+    'rg -L KEY {f}', 'git log -p --name-only -- {f}', 'grep -n KEY < {f}',
 ]
 NAME_ONLY = [
     'grep -l KEY {f}', 'grep -L KEY {f}', 'grep -c KEY {f}', 'grep -q KEY {f}',
@@ -35,7 +36,8 @@ NAME_ONLY = [
     'chmod 600 {f}', 'touch {f}', 'trash-put {f}', 'shred -u {f}', 'echo {f}',
     'diff -q {f} other.txt', 'cmp -s {f} other.txt', 'git add {f}', 'git status -- {f}',
     'git check-ignore -q {f}', 'cp {f} {f}.bak', 'mv {f} {f}.old', 'echo X=1 >> {f}',
-    'printf "X=1\\n" > {f}', 'file {f}',
+    'printf "X=1\\n" > {f}', 'file {f}', 'grep -l KEY < {f}', 'rg -c KEY {f}',
+    'git diff --name-only -- {f}', 'git log --stat -- {f}',
 ]
 
 
@@ -84,7 +86,8 @@ class SecretReadTests(HookCase):
                         'F=.env; cat "$F"', 'export F=.env.local; head ${F}',
                         'cd .keys && cat x', 'cat /proc/self/environ', 'cat .keys/*',
                         'find . -name .env -exec cat {} \\;', 'find . -type f -exec cat {} +',
-                        'fd .env -x cat']:
+                        'fd .env -x cat', 'cat "/srv/my proj/.env"',
+                        "head '/tmp/a b/.keys/token'"]:
             with self.subTest(command):
                 self.assert_secret_blocked(self.bash(command))
 
@@ -95,6 +98,7 @@ class SecretReadTests(HookCase):
                         'node -e "console.log(process.env.HOME)"',
                         "python3 -c \"import os; print(os.environ.get('HOME'))\"",
                         'uv add python-dotenv', 'echo "set up .env first"',
+                        'python3 -c "import dotenv; print(dotenv.__file__)"',
                         'docker run --rm --env-file .env alpine true',
                         'uv run --env-file .env python app.py', 'node --env-file=.env app.js',
                         'source .venv/bin/activate', 'cat README.md']:
@@ -141,6 +145,31 @@ class SecretSearchTests(HookCase):
                 self.assert_blocked(result, 'searches')
                 self.assertNotIn(FAKE, result.stderr)
 
+    def test_plain_rg_reaches_visible_env_files_but_not_what_git_ignores(self):
+        (self.tmp / 'svc/prod.env').write_text(f'KEY={FAKE}\n')
+        self.assert_blocked(self.bash('rg -n KEY'), 'searches')
+        self.assert_allowed(self.bash("rg -n -g '!*.env' KEY"))
+        (self.tmp / 'svc/prod.env').unlink()
+        subprocess.run(['git', 'init', '-q', str(self.tmp)], check=True)
+        (self.tmp / '.gitignore').write_text('.env\n')
+        self.assert_allowed(self.bash('rg --hidden -n KEY'))
+        self.assert_blocked(self.bash('rg --hidden --no-ignore -n KEY'), 'searches')
+        self.assert_blocked(self.bash('grep -rn KEY .'), 'searches')
+
+    def test_a_tree_too_large_to_check_is_blocked_unless_secrets_are_left_out(self):
+        for i in range(10):
+            (self.tmp / f'src/pkg{i}').mkdir()
+            (self.tmp / f'src/pkg{i}/m.py').write_text('')
+        budget = guard.WALK_BUDGET
+        guard.WALK_BUDGET = 5
+        self.addCleanup(setattr, guard, 'WALK_BUDGET', budget)
+        self.assert_blocked(self.bash('grep -rn KEY src'), 'could not check')
+        self.assert_blocked(self.bash('find src -type f -exec cat {} +'), 'could not check')
+        for command in ["grep -rn KEY src --exclude='.env*' --exclude='*.env' --exclude-dir=.keys",
+                        "grep -rn --include='*.py' KEY src", 'grep -rl KEY src']:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command))
+
     def test_searches_that_leave_secret_files_out_pass(self):
         for command in ['grep -rn KEY src', "grep -rn KEY . --exclude='.env*' --exclude-dir=.keys",
                         "grep -rn --include='*.py' KEY .", 'grep -rl KEY .', 'grep -rc KEY .',
@@ -162,6 +191,8 @@ class SecretDumpTests(HookCase):
                         '. .env && echo "$KEY"', 'set -x; source .env', 'source .env; export -p',
                         'source .env; set', 'bash -x -c "source .env"',
                         f'. {guard.LOADER_SH} --file .env KEY && printenv KEY',
+                        f'. {guard.LOADER_SH} --file .env KEY && echo "${{KEY}}"',
+                        f'. {guard.LOADER_SH} --file .env --all && echo "$OTHER"',
                         f'{loader} --file .env KEY -- env',
                         f'{loader} --file .env KEY -- printenv KEY',
                         f"{loader} --file .env KEY -- bash -c 'echo $KEY'"]:
@@ -173,6 +204,10 @@ class SecretDumpTests(HookCase):
         for command in ['source .env', '. .env', 'set -a; . ./.env; set +a; uv run app.py',
                         'set -euo pipefail; source .env; ./deploy.sh', 'env', 'printenv HOME',
                         'echo "$HOME"', f'{loader} --file .env KEY -- uv run app.py',
+                        'source .env; echo "dir: $PWD"',
+                        f'. {guard.LOADER_SH} --file .env KEY && printf "%s\\n" "$PWD"',
+                        f'. {guard.LOADER_SH} --file .env KEY && echo "$OTHER"',
+                        f'{loader} --file .env --names; env',
                         f'{loader} --file .env --names', f'{loader} --file .keys/x --raw K -- app',
                         f'. {guard.LOADER_SH} --file .env KEY && ./run.sh']:
             with self.subTest(command):
@@ -193,6 +228,7 @@ class SecretToolTests(HookCase):
                                  ('Read', {'file_path': str(self.tmp / '.env.local')}),
                                  ('Read', {'file_path': str(self.tmp / '.keys/x')}),
                                  ('Read', {'file_path': '/proc/self/environ'}),
+                                 ('Read', {'file_path': str(self.tmp / 'my proj/.env')}),
                                  ('Edit', {'file_path': str(self.tmp / '.env'),
                                            'old_string': 'a', 'new_string': 'b'}),
                                  ('Grep', {'pattern': 'KEY', 'path': str(self.tmp / '.env'),

@@ -276,8 +276,8 @@ class BriefTests(DispatchCase):
                 f'/skills/lat/scripts/lat-watch.py alarm --workspace {ws} --agent {agent} --after 30',
                 'Never run `hcom send` without `@`', 'Nobody watches your terminal',
                 'Stuck rule', 'Do not use background programs to message yourself',
-                '/skills/host-guard/scripts/load-env.py --file <file> NAME... -- <command>`',
-                'or `pd run`. Never read a secret file\'s content'):
+                'Secrets: use a secret only through `pd run`; the host-guard loader',
+                'Never read a secret file\'s content'):
             self.assertIn(expected, text)
         self.assertNotIn('{', text.replace('<decision ID or agent name>', ''))
 
@@ -319,6 +319,18 @@ class BriefTests(DispatchCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('--include unreadable', result.stderr)
         self.assertFalse((self.root / 'brief.brief.md').exists())
+
+    def test_secret_rule_names_the_installed_loader(self):
+        lat = self.root / 'skills' / 'lat'
+        loader = self.root / 'skills' / 'host-guard' / 'scripts' / 'load-env.py'
+        loader.parent.mkdir(parents=True)
+        loader.write_text('')
+        _, _, result = self.brief(BRIEF, '--lat-dir', str(lat))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = (self.root / 'brief.brief.md').read_text()
+        self.assertIn(f'- Secrets: use a secret only through the loader (`uv run --no-project '
+                      f'python {loader} --file <file> NAME... -- <command>`, which prints no '
+                      f'value) or `pd run`. Never read a secret file\'s content', text)
 
     def test_wait_and_alarm_commands_quote_paths_with_spaces(self):
         import shlex

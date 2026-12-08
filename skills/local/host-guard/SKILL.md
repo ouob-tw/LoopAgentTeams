@@ -13,8 +13,8 @@ description: Use when a command was blocked by host-guard, or before reading a .
 
 - 金鑰檔：`.env`、`.env.*`、`*.env`、`.keys/` 底下的檔案（含 `.keys` 資料夾本身）與 `/proc/*/environ`。檔名任一段是 `example`、`sample`、`template`、`tmpl`、`dist` 的範本（`.env.example`、`example.env`）不算。路徑寫成 `"$DIR/.env"`、`F=.env; cat $F`、`.env*`、`.{env,x}` 也認得。
 - 擋下：`cat`、`head`、`tail`、`less`、`grep`／`rg`（含 `-o`、`-n`）、`sed`、`awk`、`cut`、`sort`、`diff`、`xxd`、`od`、`strings`、`base64`、`jq`、編輯器、`< .env` 餵給其他指令、`cp` 到非金鑰檔、`git show HEAD:.env` 等，以及 `python -c`、`node -e`、`bun -e` 與餵給直譯器的 heredoc 裡寫到金鑰檔或 dotenv 載入的程式。判斷方式是放行清單：沒列在下面的指令，參數有金鑰檔就擋。
-- 也擋：遞迴搜尋內容會讀到金鑰檔時（`grep -r` 搜尋範圍內有 `.env` 或 `.keys/`，`rg --hidden`／`-uu` 同理）；載入金鑰後印出變數（`env`、`printenv`、`set -x`、`export -p`、`echo $X`）；Claude 的 Read、Edit 與 `output_mode: content` 的 Grep 指到金鑰檔。
-- 放行：只看檔名或資訊的 `grep -l`／`-L`／`-c`／`-q`、`test -f`、`ls`、`stat`、`wc`、`sha256sum`；刪除、改權限、`cp .env .env.bak`、`cp .env.example .env`；寫入（`echo X=1 >> .env`、Claude 的 Write）；`source .env`／`. .env`（不印值的腳本照常用）；`--env-file .env`（docker、uv、node、bun）。遞迴搜尋加 `--exclude='.env*' --exclude-dir=.keys`（rg 用 `-g '!.env*' -g '!.keys'`）或 `-l` 就放行；`rg` 預設略過隱藏檔，不加 `--hidden` 不擋。
+- 也擋：遞迴搜尋內容會讀到金鑰檔時（`grep -r` 範圍內有金鑰檔；`rg` 依它自己的規則：預設只看得到 `*.env` 這類不是隱藏檔的，`--hidden`／`-uu` 才含 `.env`、`.keys/`，git 忽略的檔案沒加 `--no-ignore` 不算）；範圍超過 5000 個項目查不完時，`grep -r` 與 `rg --hidden` 也擋；載入金鑰後印出變數（`env`、`printenv`、`set -x`、`export -p`，或 `echo`／`printf` 印出載入的變數；`$PWD`、`$HOME` 等 shell 自己的變數不算）；Claude 的 Read、Edit 與 `output_mode: content` 的 Grep 指到金鑰檔。
+- 放行：只看檔名或資訊的 `grep -l`／`-L`／`-c`／`-q`（`rg -L` 是跟隨連結，不算）、`test -f`、`ls`、`stat`、`wc`、`sha256sum`、`git diff --name-only`／`--stat`；刪除、改權限、`cp .env .env.bak`、`cp .env.example .env`；寫入（`echo X=1 >> .env`、Claude 的 Write）；`source .env`／`. .env`（不印值的腳本照常用）；`--env-file .env`（docker、uv、node、bun）。遞迴搜尋加 `--exclude='.env*' --exclude='*.env' --exclude-dir=.keys`（rg 用 `-g '!.env*' -g '!*.env' -g '!.keys'`）或 `-l` 就放行。`python -c` 等程式碼裡寫到金鑰檔一律擋，包括只檢查存在；要檢查存在用 `test -f`。
 
 要用金鑰時改用 `scripts/load-env.py`，它不印任何值，只印「loaded N variables」與缺少的變數名稱（到 stderr）：
 
@@ -25,7 +25,7 @@ uv run --no-project python <skill>/scripts/load-env.py --file .keys/openai --raw
 . <skill>/scripts/load-env.sh --file .env API_KEY        # bash 腳本裡匯出到目前 shell
 ```
 
-- 缺少任何一個名稱時什麼都不載入、不執行，結束碼 1；`--all` 載入全部；`--file` 預設是目前資料夾的 `.env`。
+- 缺少任何一個名稱時什麼都不載入、不執行，結束碼 1；`--all` 載入全部；`--file` 預設是目前資料夾的 `.env`；不是 `NAME=value` 的行直接略過，不另外印。`load-env.sh` 遇到 bash 不准設定的名稱（`UID` 等唯讀變數）也回傳 1。
 - 和 `source .env` 不同：`source` 會執行檔案內容、把全部變數放進 shell，之後任何 `env`、`set -x` 都會印出來；載入工具只解析 `NAME=value`（不展開 `${VAR}`），只放進指名的變數，而且只給 `--` 後面那個程式。
 - 密碼庫裡的金鑰用 `pd run`（見 pd 技能）。
 - 要改 `.env` 的值：附加用 `echo NAME=value >> .env`，其他改動請使用者處理；Read、Edit、`sed -i` 都會擋。

@@ -13,7 +13,8 @@ missing name nothing runs and the exit code is 1. COMMAND's exit code is passed 
 
 The parser reads NAME=value lines: blank lines and # comments are skipped, `export ` before
 the name is allowed, single quotes keep the text as is, double quotes take \\n \\t \\" \\\\ and
-may span lines, and an unquoted value ends at ` #`. ${VAR} is not expanded.
+may span lines, and an unquoted value ends at ` #`. ${VAR} is not expanded. Lines that
+are not NAME=value are skipped silently, so the output stays within the count and names.
 """
 import argparse
 import os
@@ -50,9 +51,9 @@ def parse(text):
     """({name: value}, [line numbers that are not NAME=value])."""
     values, skipped, lines, i = {}, [], text.splitlines(), 0
     while i < len(lines):
-        number, line = i + 1, lines[i].strip()
+        number, line = i + 1, lines[i].lstrip()  # a quoted value keeps its trailing spaces
         i += 1
-        if not line or line.startswith('#'):
+        if not line.strip() or line.startswith('#'):
             continue
         if line.startswith('export ') or line.startswith('export\t'):
             line = line[7:].lstrip()
@@ -110,9 +111,6 @@ def main(argv=None):
         wanted = [args.raw]
     else:
         values, skipped = parse(text)
-        if skipped:
-            say(f'skipped line(s) {", ".join(map(str, skipped))} of {args.file}: '
-                'not NAME=value')
         if args.names:
             if command or args.wanted or args.all or args.emit:
                 parser.error('--names takes no NAME, --all or command')

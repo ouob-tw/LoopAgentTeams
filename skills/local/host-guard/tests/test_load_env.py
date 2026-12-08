@@ -88,7 +88,7 @@ class LoaderTests(LoadEnvCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.split(), list(VALUES))
         self.assert_no_values(result)
-        self.assertIn('skipped line(s) 10', result.stderr)
+        self.assertEqual(result.stderr, '')  # the malformed line 10 is skipped silently
 
     def test_raw_loads_a_key_file_whole(self):
         key = self.tmp / '.keys'
@@ -98,6 +98,11 @@ class LoaderTests(LoadEnvCase):
                                  *self.child({'TOKEN': 'fake-raw-token'}))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_no_values(result)
+
+    def test_a_quoted_value_keeps_spaces_at_a_line_end(self):
+        self.env.write_text('PAD="fake-pad  \nfake-end"\n')
+        result = self.run_loader('PAD', *self.child({'PAD': 'fake-pad  \nfake-end'}))
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_child_exit_code_passes_through(self):
         result = self.run_loader('ALPHA', '--', sys.executable, '-c', 'raise SystemExit(7)')
@@ -135,6 +140,13 @@ class ShellLoaderTests(LoadEnvCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('loaded 2 variables', result.stderr)
         self.assert_no_values(result)
+
+    def test_a_readonly_name_returns_1_without_printing_the_value(self):
+        self.env.write_text('UID=fake-uid-666\nALPHA=fake-alpha-111\n')
+        result = self.bash(f'. {LOADER_SH} UID ALPHA; echo "status=$?"')
+        self.assertIn('status=1', result.stdout)
+        self.assertIn('UID', result.stderr)
+        self.assertNotIn('fake-uid', result.stdout + result.stderr)
 
     def test_missing_name_exports_nothing_and_returns_1(self):
         result = self.bash(f'. {LOADER_SH} ALPHA NOPE; echo "status=$? set=${{ALPHA:+yes}}"')

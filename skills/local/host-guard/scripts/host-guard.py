@@ -44,6 +44,7 @@ import re
 import shlex
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -2066,7 +2067,8 @@ SEARCH_VALUE_LONG = {
     '--max-filesize', '--sort', '--sortr', '--pre', '--pre-glob', '--ignore-file',
     '--path-separator', '--colors', '--context-separator', '--field-match-separator',
     '--engine', '--dfa-size-limit', '--regex-size-limit', '--file-search-regex'}
-SEARCH_LIST_SHORT = 'lLqc'
+# Short options that print only names or counts; rg -L follows links and prints lines.
+SEARCH_LIST_SHORT = {'grep': 'lLqc', 'rg': 'lqc', 'ag': 'lLc', 'ack': 'lLc'}
 SEARCH_LIST_LONG = {'--files-with-matches', '--files-without-match', '--quiet', '--silent',
                     '--count', '--count-matches', '--files', '--files-with-match'}
 FIND_EXEC = {'-exec', '-execdir', '-ok', '-okdir'}
@@ -2076,10 +2078,15 @@ CODE_RUNNER = re.compile(r'(?:python[\d.]*|pypy\d*|node|nodejs|bun|deno|perl|rub
                          r'[gmn]?awk|sed|uv|uvx|bunx|npx|pnpm|yarn|pipx|lua|Rscript)')
 SECRET_IN_TEXT = re.compile(r'(?<![\w.-])[\w./~-]*?(?:\.env(?:\.[\w-]+)*|\.keys(?:/[\w./-]*)?)'
                             r'(?![\w.-])')
-DOTENV_IN_TEXT = re.compile(r'\b(?:load_dotenv|dotenv_values|find_dotenv|dotenv)\b')
+DOTENV_IN_TEXT = re.compile(r'\b(?:load_dotenv|dotenv_values|find_dotenv)\s*\('
+                            r'|dotenv[\'"]\s*\)\s*\.config\s*\(|dotenv/config')
 SECRET_SAMPLES = ('.env', '.env.local', 'x.env', SECRET_DIR)
 WALK_SKIP = {'.git', 'node_modules', '.venv', 'venv', '__pycache__'}
 WALK_BUDGET = 5000
+UNCHECKED = '<unchecked>'
+ALL = 'all'  # every variable of a secret file was loaded
+GIT_NAME_FLAGS = {'--name-only', '--name-status', '--stat', '--numstat', '--shortstat',
+                  '--summary', '--quiet', '--exit-code'}
 LOADER_USAGE = ('Load only what you need, without printing it: `{loader} --file {path} NAME... '
                 '-- <command>` runs <command> with those variables set and prints only how '
                 'many it loaded and which names are missing; `{loader} --file {path} --names` '
@@ -2092,9 +2099,15 @@ SECRET_READ_MESSAGE = ('Blocked: this reads the secret file {path}. Its values w
                        'leaked this way through a sed mask that missed). ' + LOADER_USAGE)
 SECRET_SEARCH_MESSAGE = ('Blocked: this searches {root} recursively and would print lines of '
                          'the secret file {path}. Leave secret files out: grep `--exclude=.env* '
-                         '--exclude-dir=.keys`, rg `-g \'!.env*\' -g \'!.keys\'` (or drop '
-                         '--hidden/-uu); listing matching file names (`-l`) is allowed. '
+                         '--exclude=*.env --exclude-dir=.keys`, rg `-g \'!.env*\' -g \'!*.env\' '
+                         '-g \'!.keys\'`; listing matching file names (`-l`) is allowed. '
                          + LOADER_USAGE)
+SECRET_UNCHECKED_MESSAGE = ('Blocked: this searches {root} recursively, which holds more than '
+                            '5000 entries, so host-guard could not check that no secret file '
+                            '(.env, .env.*, .keys/) is inside. Leave them out: grep '
+                            '`--exclude=.env* --exclude=*.env --exclude-dir=.keys`, rg `-g '
+                            '\'!.env*\' -g \'!*.env\' -g \'!.keys\'`, or search a smaller folder; listing matching file '
+                            'names (`-l`) is allowed. ' + LOADER_USAGE)
 SECRET_DUMP_MESSAGE = ('Blocked: this loads secrets into a shell and then {what}, which prints '
                        'their values into the tool output. Pass the variables to the program '
                        'that needs them and do not print them; check that a variable is set '
@@ -2121,11 +2134,16 @@ def braces(word):
             for part in match.group(1).split(',')]
 
 
-def secret_file(text, folder):
+def secret_file(text, folder, exact=False):
     """The text when it names a secret file (or the .keys folder), else None. Globs match as
-    the shell would: a leading-dot pattern may match .env, a bare * does not."""
-    for word in braces(text):
-        if not word or any(c.isspace() for c in word):
+    the shell would: a leading-dot pattern may match .env, a bare * does not. A shell word
+    with spaces counts only as a path with a folder (`"/my proj/.env"`), so a message such as
+    "load .env" is not one; exact (a tool's file path) takes the text as the path."""
+    for word in [text] if exact else braces(text):
+        if not word:
+            continue
+        if not exact and any(c.isspace() for c in word) and (
+                '/' not in word or any(c.isspace() for c in word.rsplit('/', 1)[-1])):
             continue
         if '$' in word or '`' in word:  # "$DIR/.env": the parts the shell keeps as written
             last = word.rsplit('/', 1)[-1]
@@ -2182,7 +2200,7 @@ def secret_in_text(text, folder):
             return found
     code = any(c.isspace() for c in text) or '(' in text
     match = DOTENV_IN_TEXT.search(text) if code else None
-    return f'a dotenv loader ({match.group(0)})' if match else None
+    return f'a dotenv loader ({match.group(0).rstrip("( ")})' if match else None
 
 
 def variables_of(statements):
@@ -2228,7 +2246,7 @@ def search_options(tool, args):
     value_short = SEARCH_VALUE_SHORT[family]
     positional, pattern_option, list_only = [], False, False
     recursive, hidden_count = family != 'grep', 0
-    hidden = False
+    hidden = no_ignore = False
     includes, excludes, exclude_dirs, files = [], [], [], []
     i = 0
 
@@ -2266,6 +2284,8 @@ def search_options(tool, args):
                 recursive = True
             elif option == '--hidden':
                 hidden = True
+            elif option.startswith('--no-ignore'):
+                no_ignore = True
             elif option in SEARCH_VALUE_LONG:
                 if not has_value and i < len(args):
                     value = args[i]
@@ -2281,7 +2301,7 @@ def search_options(tool, args):
                         i += 1
                     take('-' + char, value)
                     break
-                if char in SEARCH_LIST_SHORT:
+                if char in SEARCH_LIST_SHORT[family]:
                     list_only = True
                 elif char in 'rR' and family == 'grep':
                     recursive = True
@@ -2291,17 +2311,30 @@ def search_options(tool, args):
                     hidden_count += 1
             continue
         positional.append(word)
+    no_ignore = no_ignore or hidden_count >= 1
     hidden = hidden or hidden_count >= 2
     if tool == 'rg' and '--files' in args:
         operands = positional
     else:
         operands = positional if pattern_option else positional[1:]
-    return (operands + files, list_only, recursive, hidden, includes, excludes, exclude_dirs)
+    return (operands + files, list_only, recursive, hidden, includes, excludes, exclude_dirs,
+            no_ignore)
 
 
-def secret_below(root, includes, excludes, exclude_dirs):
-    """The first secret file a recursive search of root would read, or None. Looks at up to
-    WALK_BUDGET entries, skipping .git, node_modules and virtual environments."""
+def git_ignored(path):
+    """True when git ignores path (rg skips such files by default)."""
+    try:
+        return subprocess.run(['git', '-C', os.path.dirname(path), 'check-ignore', '-q', path],
+                              capture_output=True, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def secret_below(root, includes, excludes, exclude_dirs, skip_hidden=False, git_ignore=False):
+    """The first secret file a recursive search of root would read, UNCHECKED when the walk
+    ran out of budget and the options do not leave secret files out, else None. Looks at up
+    to WALK_BUDGET entries breadth first, skipping .git, node_modules and virtual
+    environments."""
     def left_out(name, patterns):
         return any(fnmatch.fnmatch(name, p.strip('/').removeprefix('**/').removesuffix('/**'))
                    for p in patterns)
@@ -2325,20 +2358,28 @@ def secret_below(root, includes, excludes, exclude_dirs):
                 is_dir = entry.is_dir(follow_symlinks=False)
             except OSError:
                 continue
+            if skip_hidden and entry.name.startswith('.'):
+                continue
             if is_dir:
                 if entry.name in WALK_SKIP or left_out(entry.name, exclude_dirs):
                     continue
-                if entry.name == SECRET_DIR and not includes:
+                if entry.name == SECRET_DIR and not includes and not (
+                        git_ignore and git_ignored(entry.path)):
                     return entry.path
                 queue.append(entry.path)
-            elif (keys or secret_name(entry.name)) and searched(entry.name):
+            elif (keys or secret_name(entry.name)) and searched(entry.name) and not (
+                    git_ignore and git_ignored(entry.path)):
                 return entry.path
-    return None
+    if not queue:
+        return None
+    files_out = not any(searched(sample) for sample in SECRET_SAMPLES[:3])
+    keys_out = left_out(SECRET_DIR, exclude_dirs) or bool(includes) and not searched('x')
+    return None if files_out and keys_out else UNCHECKED
 
 
 def search_problem(tool, args, folder):
     """The block message for a grep-like command that prints a secret file's lines."""
-    operands, list_only, recursive, hidden, includes, excludes, exclude_dirs = \
+    operands, list_only, recursive, hidden, includes, excludes, exclude_dirs, no_ignore = \
         search_options(tool, args)
     if list_only:
         return None
@@ -2346,14 +2387,18 @@ def search_problem(tool, args, folder):
         found = secret_operand(word, folder)
         if found:
             return SECRET_READ_MESSAGE, {'path': found}
-    deep = recursive and (tool != 'rg' or hidden) and tool in ('grep', 'egrep', 'fgrep', 'rg')
-    if not deep:
+    if not recursive or tool not in ('grep', 'egrep', 'fgrep', 'rg'):
         return None
+    # rg skips hidden files unless told otherwise, and what git ignores unless --no-ignore.
+    rg = tool == 'rg'
     for word in operands or ['.']:
         if '$' in word or '`' in word:
             continue
         root = os.path.normpath(os.path.join(str(folder), os.path.expanduser(word)))
-        found = secret_below(root, includes, excludes, exclude_dirs)
+        found = secret_below(root, includes, excludes, exclude_dirs,
+                             skip_hidden=rg and not hidden, git_ignore=rg and not no_ignore)
+        if found == UNCHECKED and not (rg and not hidden):  # plain rg: only *.env is visible
+            return SECRET_UNCHECKED_MESSAGE, {'root': word}
         if found:
             return SECRET_SEARCH_MESSAGE, {'root': word, 'path': found}
     return None
@@ -2384,6 +2429,8 @@ def find_problem_secret(args, folder):
             continue
         root = os.path.normpath(os.path.join(str(folder), os.path.expanduser(word)))
         found = secret_below(root, [], [], [])
+        if found == UNCHECKED:
+            return SECRET_UNCHECKED_MESSAGE, {'root': word}
         if found:
             return SECRET_READ_MESSAGE, {'path': found}
     return None
@@ -2400,6 +2447,10 @@ def git_problem(args, folder):
         i += 2 if args[i] in GIT_VALUE_OPTIONS else 1
     sub, rest = (args[i], args[i + 1:]) if i < len(args) else ('', [])
     if sub in GIT_NAME_ONLY:
+        return None
+    if sub in ('diff', 'log', 'show', 'whatchanged') and any(
+            w.split('=')[0] in GIT_NAME_FLAGS for w in rest) and not any(
+            w in ('-p', '-u', '--patch') or re.fullmatch(r'-[A-Za-z]*p', w) for w in rest):
         return None
     if sub == 'grep':
         return search_problem('grep', rest, folder)
@@ -2445,30 +2496,61 @@ def generic_problem(args, folder):
     return None
 
 
+# Variables the shell sets itself: printing them shows nothing from a secret file.
+SHELL_VARIABLES = {'PWD', 'OLDPWD', 'HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'HOSTNAME',
+                   'LANG', 'TERM', 'TMPDIR', 'PPID', 'UID', 'EUID', 'RANDOM', 'SECONDS',
+                   'LINENO', 'BASHPID', 'IFS', 'OPTARG', 'OPTIND', 'REPLY'}
+VARIABLE_REF = re.compile(r'\$(?:\{[#!]?)?([A-Za-z_]\w*)')
+
+
+def loader_names(rest):
+    """The names a load-env call loads, or None for all of them (--all)."""
+    start = next(i for i, w in enumerate(rest) if os.path.basename(w) in LOADER_NAMES)
+    words = rest[start + 1:]
+    words = words[:words.index('--')] if '--' in words else words
+    names, i = set(), 0
+    while i < len(words):
+        word = words[i]
+        if word == '--all':
+            return None
+        if word in ('--file', '--raw'):
+            if word == '--raw' and i + 1 < len(words):
+                names.add(words[i + 1])
+            i += 2
+            continue
+        if not word.startswith('-'):
+            names.add(word)
+        i += 1
+    return names
+
+
 def dump_kind(words):
-    """What a statement prints of the shell's variables, or None."""
+    """(what, names) for a statement that prints the shell's variables, else None. names is
+    the set of variables an echo or printf references, None when it prints them all."""
     rest = after_prefixes(words)
     if not rest:
-        return 'runs `env`' if any(os.path.basename(w) == 'env' for w in words) else None
+        return ('runs `env`', None) if any(os.path.basename(w) == 'env' for w in words) \
+            else None
     name, args = os.path.basename(rest[0]), rest[1:]
     if name == 'env':
         command = [w for w in args if not w.startswith('-') and not ASSIGNMENT.match(w)]
-        return None if command else 'runs `env`'
+        return None if command else ('runs `env`', None)
     if name == 'printenv':
-        return 'runs `printenv`'
+        return 'runs `printenv`', None
     if name == 'set' and (not args or any(re.fullmatch(r'-\w*[xv]\w*', a) for a in args)
                           or any(a == '-o' and b in ('xtrace', 'verbose')
                                  for a, b in zip(args, args[1:]))):
-        return 'turns on shell tracing or lists the variables (`set`)'
+        return 'turns on shell tracing or lists the variables (`set`)', None
     if name in ('export', 'declare', 'typeset') and (
             not [a for a in args if not a.startswith('-')] or any('p' in a for a in args
                                                                   if a.startswith('-'))):
-        return f'lists the variables (`{name}`)'
-    if name in ('echo', 'printf') and any('$' in a for a in args):
-        return f'prints a variable (`{name} $...`)'
+        return f'lists the variables (`{name}`)', None
+    referenced = {m.group(1) for a in args for m in VARIABLE_REF.finditer(a)} - SHELL_VARIABLES
+    if name in ('echo', 'printf') and referenced:
+        return f'prints a variable (`{name} ${sorted(referenced)[0]}`)', referenced
     if name in SHELLS and any(re.fullmatch(r'-\w*[xv]\w*', a) for a in args
                               if not a.startswith('--')):
-        return f'traces the shell (`{name} -x`)'
+        return f'traces the shell (`{name} -x`)', None
     return None
 
 
@@ -2486,11 +2568,13 @@ def statement_secret(words, folder, variables):
     if any(os.path.basename(w) in LOADER_NAMES for w in rest[:6]):
         if '--emit' in rest:
             return 'block', (SECRET_EMIT_MESSAGE, {'path': '.env'})
-        return 'load', loader_child(rest)
+        return 'load', (loader_child(rest), loader_names(rest))
     name = os.path.basename(rest[0]) if rest else ''
+    names_only = name in SECRET_STDIN_OK or name in SEARCHERS and search_options(
+        name, rest[1:])[1]
     for target in inputs:
         found = secret_operand(target, folder)
-        if found and name not in SECRET_STDIN_OK:
+        if found and not names_only:
             return 'block', (SECRET_READ_MESSAGE, {'path': found})
     dump = dump_kind(kept)
     if dump:
@@ -2499,7 +2583,7 @@ def statement_secret(words, folder, variables):
         return None
     args = rest[1:]
     if name in ('source', '.'):
-        return ('load', []) if args and secret_operand(args[0], folder) else None
+        return ('load', ([], None)) if args and secret_operand(args[0], folder) else None
     if name in SECRET_NAME_ONLY:
         return None
     if CODE_RUNNER.fullmatch(name):
@@ -2559,8 +2643,26 @@ def heredoc_feeds(command, cwd, loaded, depth):
     return None
 
 
-def secret_problem(command, cwd, loaded=False, depth=0):
-    """(message, fields) when shell text prints a secret file's content, else None."""
+def leaks(dump, loaded):
+    """True when a dump (what, names) prints something of what was loaded. loaded is None
+    (nothing loaded), ALL, or the set of loaded names."""
+    if loaded is None or dump is None:
+        return False
+    names = dump[1]
+    return names is None or loaded == ALL or bool(names & loaded)
+
+
+def merge(loaded, names):
+    if names == set():
+        return loaded
+    if loaded == ALL or names is None:
+        return ALL
+    return (loaded or set()) | names
+
+
+def secret_problem(command, cwd, loaded=None, depth=0):
+    """(message, fields) when shell text prints a secret file's content, else None. loaded
+    carries what an outer load-env call already put into this shell (see leaks)."""
     if depth > 4 or not command:
         return None
     statements = list(vm_statements(command, cwd))
@@ -2576,19 +2678,23 @@ def secret_problem(command, cwd, loaded=False, depth=0):
         if kind == 'dump':
             dumps.append(detail)
             continue
-        loaded = True
-        if detail:
-            child = after_prefixes(detail)
+        child_words, names = detail
+        if not child_words:  # sourced: the variables stay in this shell
+            loaded = merge(loaded, names)
+        else:  # load-env.py ... -- COMMAND: COMMAND alone gets the variables
+            child = after_prefixes(child_words)
             script = shell_script(child) if child and os.path.basename(child[0]) in SHELLS \
                 else None
-            inner = secret_problem(script, folder, True, depth + 1) if script else None
+            inner = secret_problem(script, folder, merge(None, names), depth + 1) \
+                if script else None
             if inner:
                 return inner
-            what = dump_kind(detail)
-            if what:
-                return SECRET_DUMP_MESSAGE, {'what': what}
-    if loaded and dumps:
-        return SECRET_DUMP_MESSAGE, {'what': dumps[0]}
+            dump = dump_kind(child_words)
+            if leaks(dump, merge(None, names)):
+                return SECRET_DUMP_MESSAGE, {'what': dump[0]}
+    for dump in dumps:
+        if leaks(dump, loaded):
+            return SECRET_DUMP_MESSAGE, {'what': dump[0]}
     return heredoc_feeds(command, cwd, loaded, depth)
 
 
@@ -2602,11 +2708,11 @@ def secret_tool_problem(tool, tool_input, cwd):
     """The block message for a Claude file tool that shows a secret file's content."""
     if tool in ('Read', 'Edit', 'NotebookEdit'):
         path = tool_input.get('notebook_path' if tool == 'NotebookEdit' else 'file_path')
-        found = secret_file(path, cwd) if isinstance(path, str) and path else None
+        found = secret_file(path, cwd, exact=True) if isinstance(path, str) and path else None
         return secret_message((SECRET_READ_MESSAGE, {'path': found})) if found else None
     if tool == 'Grep' and tool_input.get('output_mode') == 'content':
         path, pattern = tool_input.get('path'), tool_input.get('glob')
-        found = secret_file(path, cwd) if isinstance(path, str) and path else None
+        found = secret_file(path, cwd, exact=True) if isinstance(path, str) and path else None
         if not found and isinstance(pattern, str) and pattern:
             found = pattern if any(secret_pattern(part.rsplit('/', 1)[-1])
                                    for part in braces(pattern)) else None
@@ -2648,13 +2754,13 @@ def cmd_hook():
             return 2
         return 0
     command = shell_text(tool_input.get('command'))
-    secret = secret_problem(command, cwd)
-    if secret:
-        print(secret_message(secret), file=sys.stderr)
-        return 2
     root = scan_root(command, config['roots'])
     if root:
         print(SCAN_MESSAGE.format(root=root), file=sys.stderr)
+        return 2
+    secret = secret_problem(command, cwd)
+    if secret:
+        print(secret_message(secret), file=sys.stderr)
         return 2
     heredoc = expanding_heredoc(command)
     if heredoc:
