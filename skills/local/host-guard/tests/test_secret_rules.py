@@ -211,6 +211,11 @@ class SecretSearchTests(HookCase):
             with self.subTest(command):
                 self.assert_allowed(self.bash(command))
 
+    def test_path_style_grep_exclusions_do_not_count(self):
+        for command in ["grep -rn KEY . --exclude='**/.env'", "grep -rn KEY . --exclude='svc/.env'"]:
+            with self.subTest(command):
+                self.assert_blocked(self.bash(command), 'searches')
+
     def test_searches_that_leave_secret_files_out_pass(self):
         for command in ['grep -rn KEY src', "grep -rn KEY . --exclude='.env*' --exclude-dir=.keys",
                         "grep -rn --include='*.py' KEY .", 'grep -rl KEY .', 'grep -rc KEY .',

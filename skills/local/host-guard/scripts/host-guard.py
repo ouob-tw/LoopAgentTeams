@@ -2387,9 +2387,8 @@ def secret_below(root, includes, excludes, exclude_dirs):
     ran out of budget and the options do not leave secret files out, else None. Looks at up
     to WALK_BUDGET entries breadth first, skipping .git, node_modules and virtual
     environments."""
-    def left_out(name, patterns):
-        return any(fnmatch.fnmatch(name, p.strip('/').removeprefix('**/').removesuffix('/**'))
-                   for p in patterns)
+    def left_out(name, patterns):  # grep matches each pattern as written against base names
+        return any(fnmatch.fnmatch(name, p) for p in patterns)
 
     def searched(name):
         return not left_out(name, excludes) and (not includes or left_out(name, includes))
