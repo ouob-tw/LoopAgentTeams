@@ -82,7 +82,9 @@ class ConfigReadTests(ConfigSecretCase):
                         "'.claude', '.credentials.json')).read())\"",
                         'fd config.toml ~/.codex -x cat', 'fd -x cat', 'fd . -X head',
                         'fd -e yaml . cliproxyapi -x cat', 'fd -H toml -x cat',
-                        'fd --search-path cliproxyapi -x cat']:
+                        'fd --search-path cliproxyapi -x cat',
+                        'cd proj && fd --base-directory ~/cliproxyapi -e yaml . -x cat',
+                        'cd cliproxyapi && fd -d 2 -e json . -x head']:
             with self.subTest(command):
                 self.assert_config_blocked(self.bash(command, cwd=self.home))
 
@@ -100,6 +102,7 @@ class ConfigReadTests(ConfigSecretCase):
                         'fd config.toml -x wc -l', 'fd auths proj -x cat',
                         'cd cliproxyapi && fd -e md README -x head', 'fd -e py . ~ -x cat',
                         "fd -E '*.yaml' -E auths . cliproxyapi -x cat",
+                        'cd cliproxyapi && fd --max-depth 1 -e json . -x head',
                         'cat *.yaml', 'cat ~/*.json',
                         "python3 -c \"print(Path('.codex').exists(), 'config.toml')\"",
                         "python3 -c \"print(os.path.join(h, 'docs'), 'backups')\"",
@@ -204,9 +207,16 @@ class ConfigListTests(ConfigSecretCase):
         self.assert_allowed(self.bash('cat proj/fixtures/svc/tokens.ini', cwd=self.home))
         for command in ["python3 -c \"print(open('~/svc/tokens.ini').read())\"",
                         "python3 -c \"import os; print(open(os.path.join(os.environ['HOME'], "
-                        "'svc', 'tokens.ini')).read())\""]:
+                        "'svc', 'tokens.ini')).read())\"",
+                        'python3 -c "print(open(\'$HOME/svc/tokens.ini\').read())"',
+                        "python3 -c \"print((Path.home() / 'svc' / 'tokens.ini').read_text())\""]:
             with self.subTest(command):
                 self.assert_config_blocked(self.bash(command, cwd=self.home / 'proj'))
+        for command in ["python3 -c \"print(open('fixtures/svc/tokens.ini').read())\"",
+                        "python3 -c \"print(open(os.path.join('fixtures', 'svc', "
+                        "'tokens.ini')).read())\""]:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command, cwd=self.home / 'proj'))
         self.assert_config_blocked(self.bash('cat ~/.codex/config.toml', cwd=self.home))
 
     def test_a_bad_config_keeps_the_built_in_list(self):

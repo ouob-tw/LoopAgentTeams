@@ -2269,9 +2269,18 @@ def listed_in_text(text):
     for entry in listed():
         if entry.path in text or entry.shown.rstrip('/') in text:
             return entry.shown
-        if entry.tail and listed_text_pattern(entry.tail).search(text):
+        if entry.tail and any(entry.anywhere or from_home(text[:m.start()])
+                              for m in listed_text_pattern(entry.tail).finditer(text)):
             return entry.shown
     return None
+
+
+def from_home(before):
+    """True when the code before a path tail starts it at the home folder (~/, $HOME/,
+    Path.home() / , os.environ['HOME'], ), not below another folder (fixtures/svc/...)."""
+    before = re.sub(r'''[\s'"/,+]*$''', '', before)
+    return not before or before.endswith(('HOME', 'HOME}')) or not re.match(
+        r'[\w.-]', before[-1])
 
 
 @functools.lru_cache(maxsize=None)
@@ -2942,6 +2951,7 @@ def fd_listed(args, folder):
     current folder when none is given) that fd's pattern, -e, -E and hidden rules select."""
     cut = next((i for i, w in enumerate(args) if w in FD_EXEC), len(args))
     pattern, roots, extensions, excludes, hidden, globbing, i = None, [], [], [], False, False, 0
+    depth = None
     while i < cut:
         word = args[i]
         i += 1
@@ -2957,6 +2967,10 @@ def fd_listed(args, folder):
                 excludes.append(value)
             elif option == '--search-path':
                 roots.append(value)
+            elif option == '--base-directory':
+                folder = search_root(value, folder) or folder
+            elif option in ('-d', '--max-depth', '--exact-depth') and value.isdigit():
+                depth = int(value)
         elif word in ('-H', '--hidden', '-u', '--unrestricted') or re.fullmatch(
                 r'-[a-zA-Z]*[Hu][a-zA-Z]*', word):
             hidden = True
@@ -2982,7 +2996,7 @@ def fd_listed(args, folder):
         return (hidden or not any(p.startswith('.') for p in parts)) and not any(
             fnmatch.fnmatch(p, e) for p in parts for e in excludes) and (
             not extensions or any(parts[-1].endswith('.' + e) for e in extensions)) and named(
-            parts[-1])
+            parts[-1]) and (depth is None or len(parts) <= depth)
     for word in roots or ['.']:
         root = search_root(word, folder)
         found = listed_reached(root, keep) if root else None
