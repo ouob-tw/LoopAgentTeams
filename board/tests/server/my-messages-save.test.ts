@@ -61,8 +61,12 @@ test('a read arriving while the finished read writes its file gets what was said
 		await Bun.sleep(300);
 		expect(statSync(file).mtimeMs).toBe(written);
 	} finally {
-		// A read left waiting at the pipe is let go, so the test process can end.
-		if (!release) await Bun.spawn(['cat', `${file}.${process.pid}.tmp`], { stdout: 'ignore' }).exited;
-		rmSync(dir, { recursive: true, force: true });
+		// A read left waiting at the pipe is let go, so the test process can end; with no write waiting
+		// there the reader gives up after a few seconds.
+		try {
+			if (!release) await Bun.spawn(['timeout', '5', 'cat', `${file}.${process.pid}.tmp`], { stdout: 'ignore' }).exited;
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	}
 });
