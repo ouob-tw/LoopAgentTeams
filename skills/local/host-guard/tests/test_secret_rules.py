@@ -87,7 +87,9 @@ class SecretReadTests(HookCase):
                         'cd .keys && cat x', 'cat /proc/self/environ', 'cat .keys/*',
                         'find . -name .env -exec cat {} \\;', 'find . -type f -exec cat {} +',
                         'fd .env -x cat', 'cat "/srv/my proj/.env"',
-                        "head '/tmp/a b/.keys/token'"]:
+                        "head '/tmp/a b/.keys/token'", "cat '.keys/my key'",
+                        "cat < '.keys/my key'", 'git diff --exit-code -- .env',
+                        'git diff --summary -- .env']:
             with self.subTest(command):
                 self.assert_secret_blocked(self.bash(command))
 
@@ -165,8 +167,11 @@ class SecretSearchTests(HookCase):
         self.addCleanup(setattr, guard, 'WALK_BUDGET', budget)
         self.assert_blocked(self.bash('grep -rn KEY src'), 'could not check')
         self.assert_blocked(self.bash('find src -type f -exec cat {} +'), 'could not check')
+        self.assert_blocked(self.bash("grep -rn --include='*.py' KEY src"), 'could not check')
+        self.assert_allowed(self.bash('rg -n KEY src'))  # plain rg: unchecked but not blocked
         for command in ["grep -rn KEY src --exclude='.env*' --exclude='*.env' --exclude-dir=.keys",
-                        "grep -rn --include='*.py' KEY src", 'grep -rl KEY src']:
+                        "grep -rn --include='*.py' --exclude-dir=.keys KEY src",
+                        'grep -rl KEY src']:
             with self.subTest(command):
                 self.assert_allowed(self.bash(command))
 

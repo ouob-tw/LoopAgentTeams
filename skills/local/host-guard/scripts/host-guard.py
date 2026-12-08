@@ -2085,8 +2085,9 @@ WALK_SKIP = {'.git', 'node_modules', '.venv', 'venv', '__pycache__'}
 WALK_BUDGET = 5000
 UNCHECKED = '<unchecked>'
 ALL = 'all'  # every variable of a secret file was loaded
+# git diff/log/show options that replace the patch with names or counts (or print nothing).
 GIT_NAME_FLAGS = {'--name-only', '--name-status', '--stat', '--numstat', '--shortstat',
-                  '--summary', '--quiet', '--exit-code'}
+                  '--quiet'}
 LOADER_USAGE = ('Load only what you need, without printing it: `{loader} --file {path} NAME... '
                 '-- <command>` runs <command> with those variables set and prints only how '
                 'many it loaded and which names are missing; `{loader} --file {path} --names` '
@@ -2137,13 +2138,12 @@ def braces(word):
 def secret_file(text, folder, exact=False):
     """The text when it names a secret file (or the .keys folder), else None. Globs match as
     the shell would: a leading-dot pattern may match .env, a bare * does not. A shell word
-    with spaces counts only as a path with a folder (`"/my proj/.env"`), so a message such as
-    "load .env" is not one; exact (a tool's file path) takes the text as the path."""
+    with spaces counts only as a path with a folder (`"/my proj/.env"`, `".keys/a b"`), so a
+    message such as "load .env" is not one; exact (a tool's file path) takes the text as the path."""
     for word in [text] if exact else braces(text):
         if not word:
             continue
-        if not exact and any(c.isspace() for c in word) and (
-                '/' not in word or any(c.isspace() for c in word.rsplit('/', 1)[-1])):
+        if not exact and any(c.isspace() for c in word) and '/' not in word:
             continue
         if '$' in word or '`' in word:  # "$DIR/.env": the parts the shell keeps as written
             last = word.rsplit('/', 1)[-1]
@@ -2373,7 +2373,7 @@ def secret_below(root, includes, excludes, exclude_dirs, skip_hidden=False, git_
     if not queue:
         return None
     files_out = not any(searched(sample) for sample in SECRET_SAMPLES[:3])
-    keys_out = left_out(SECRET_DIR, exclude_dirs) or bool(includes) and not searched('x')
+    keys_out = left_out(SECRET_DIR, exclude_dirs)  # a name filter can still match inside
     return None if files_out and keys_out else UNCHECKED
 
 
@@ -2397,7 +2397,9 @@ def search_problem(tool, args, folder):
         root = os.path.normpath(os.path.join(str(folder), os.path.expanduser(word)))
         found = secret_below(root, includes, excludes, exclude_dirs,
                              skip_hidden=rg and not hidden, git_ignore=rg and not no_ignore)
-        if found == UNCHECKED and not (rg and not hidden):  # plain rg: only *.env is visible
+        if found == UNCHECKED:
+            if rg and not hidden:  # plain rg sees only visible *.env files; let it run
+                continue
             return SECRET_UNCHECKED_MESSAGE, {'root': word}
         if found:
             return SECRET_SEARCH_MESSAGE, {'root': word, 'path': found}
