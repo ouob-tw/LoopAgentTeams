@@ -1034,7 +1034,7 @@ def substitutions(word):
 
 def vm_statements(command, cwd, depth=0):
     """Yield (words, folder) for each simple command of shell text, including those in
-    `sh -c` scripts and in $(...) or backtick substitutions. folder is where a relative path
+    `sh -c` and `eval` scripts and in $(...) or backtick substitutions. folder is where a relative path
     points: a cd moves it for the rest of its ( ) or backtick scope."""
     base, scopes, words, in_backticks = Path(cwd), [], [], False
     for token in [*shell_tokens(command), (';',)]:
@@ -1049,7 +1049,8 @@ def vm_statements(command, cwd, depth=0):
                 moved = resolve_path(cd_target(rest), base)
                 base = Path(moved) if moved else base
             if depth < 4:
-                script = shell_script(rest) if name in SHELLS else None
+                script = shell_script(rest) if name in SHELLS else ' '.join(
+                    rest[1:]) if name == 'eval' else None
                 if script:
                     yield from vm_statements(script, base, depth + 1)
                 for word in words:
@@ -2086,6 +2087,9 @@ SECRET_IN_TEXT = re.compile(r'(?<![\w.-])[\w./~-]*?(?:\.env(?:\.[\w-]+)*|\.keys(
                             r'(?![\w.-])')
 DOTENV_IN_TEXT = re.compile(r'\b(?:load_dotenv|dotenv_values|find_dotenv)\s*\('
                             r'|dotenv[\'"]\s*\)\s*\.config\s*\(|dotenv/config')
+_STRING = r'''(?:'([^'\\\n]*)'|"([^"\\\n]*)")'''
+STRING_LITERAL = re.compile(_STRING)
+STRING_RUN = re.compile(_STRING + r'(?:[ \t]*\+?[ \t]*' + _STRING + r')+')
 SECRET_SAMPLES = ('.env', '.env.local', 'x.env', SECRET_DIR)
 WALK_SKIP = {'.git', 'node_modules', '.venv', 'venv', '__pycache__'}
 WALK_BUDGET = 5000
@@ -2127,6 +2131,20 @@ SECRET_DUMP_MESSAGE = ('Blocked: this loads secrets into a shell and then {what}
                        'with `test -n "${{NAME:+x}}"`. ' + LOADER_USAGE)
 SECRET_EMIT_MESSAGE = ('Blocked: --emit is load-env.sh\'s internal channel and writes the '
                        'values to stdout. ' + LOADER_USAGE)
+INDIRECT_NOTE = ('names {path} and also runs a reader on a file name it only gets while it '
+                 'runs (xargs, $(...), backticks, eval or a variable set in the command), so '
+                 'the reader may print that file. If the reader is meant for another file, '
+                 'write that file\'s name out instead. ')
+SECRET_INDIRECT_MESSAGE = 'Blocked: this ' + INDIRECT_NOTE + LOADER_USAGE
+GREP_FILTER = ('Add a `glob` that leaves secret files out (`*.py`, `*.{{ts,md}}`, or `!.env* '
+               '!*.env !.keys`) or a `type` (`py`), Grep a narrower path, or use output_mode '
+               '`files_with_matches`. ')
+SECRET_GREP_MESSAGE = ('Blocked: Grep in content mode on {root} would print lines of the secret '
+                       'file {path}. ' + GREP_FILTER + LOADER_USAGE)
+SECRET_GREP_UNCHECKED_MESSAGE = ('Blocked: Grep in content mode on {root}, and host-guard could '
+                                 'not check (`rg --files` missing or over 5 s) that no secret '
+                                 'file (.env, .env.*, *.env, .keys/) is inside. ' + GREP_FILTER
+                                 + LOADER_USAGE)
 
 # Client and service config files that hold keys (ouob-tw/LoopAgentTeams-work#866). A path
 # ending in / is a folder: everything below it counts. config.json `secret_paths` adds more.
@@ -2160,6 +2178,8 @@ CONFIG_SEARCH_MESSAGE = ('Blocked: this searches {root} recursively and would pr
                          'narrower folder or leave it out (grep `--exclude=NAME`, '
                          '`--exclude-dir=DIR`; rg `-g \'!NAME\'`); listing matching file names '
                          '(`-l`) is allowed. ' + CONFIG_USAGE)
+CONFIG_INDIRECT_MESSAGE = ('Blocked: this ' + INDIRECT_NOTE.replace('{path}', '{path}, a client '
+                           'or service config file that holds keys,', 1) + CONFIG_USAGE)
 _listed = None
 
 
@@ -2419,16 +2439,24 @@ def secret_operand(word, folder):
 def secret_in_text(text, folder):
     """A secret file named inside code (python -c, awk programs, heredoc bodies), or a dotenv
     loader, else None."""
-    for token in SECRET_IN_TEXT.findall(text):
-        found = secret_file(token, folder)
+    for piece in [text, *joined_literals(text)]:
+        for token in SECRET_IN_TEXT.findall(piece):
+            found = secret_file(token, folder)
+            if found:
+                return found
+        found = listed_in_text(piece, folder)
         if found:
-            return found
-    found = listed_in_text(text, folder)
-    if found:
-        return ConfigPath(found)
+            return ConfigPath(found)
     code = any(c.isspace() for c in text) or '(' in text
     match = DOTENV_IN_TEXT.search(text) if code else None
     return f'a dotenv loader ({match.group(0).rstrip("( ")})' if match else None
+
+
+def joined_literals(text):
+    """The strings that runs of two or more string literals joined by + or written next to
+    each other ('.' + 'env', '.e' 'nv') make in code."""
+    for match in STRING_RUN.finditer(text):
+        yield ''.join(a or b for a, b in STRING_LITERAL.findall(match.group(0)))
 
 
 def variables_of(statements):
@@ -3059,6 +3087,83 @@ def merge(loaded, names):
     return (loaded or set()) | names
 
 
+POSITIONAL_REF = re.compile(r'\$(?:\{?[0-9@*]\}?)')
+
+
+def assigned_names(statements):
+    """The variables shell text sets itself: NAME=..., for NAME in, read NAME, mapfile NAME."""
+    names = set()
+    for words, _ in statements:
+        names.update(w.split('=', 1)[0] for w in words if ASSIGNMENT.match(w))
+        rest = after_prefixes(words)
+        name = os.path.basename(rest[0]) if rest else ''
+        if name in ('for', 'select') and len(rest) > 1:
+            names.add(rest[1])
+        elif name in ('read', 'mapfile', 'readarray'):
+            names.update(w for w in rest[1:] if re.fullmatch(r'[A-Za-z_]\w*', w))
+    return names
+
+
+def mentioned_secret(statements, variables):
+    """(as written, absolute path) of the first secret file named as an operand anywhere in
+    shell text, leaving out what loads it without printing (source, load-env, --env-file)
+    and a search's pattern; else None."""
+    for words, folder in statements:
+        kept, inputs = input_redirections([expand(w, variables) for w in words])
+        rest = after_prefixes(kept)
+        if not rest:
+            continue
+        name = os.path.basename(rest[0])
+        if name in ('source', '.') or any(os.path.basename(w) in LOADER_NAMES for w in rest[:6]):
+            continue
+        args = without_env_files(rest[1:])
+        if name in SEARCHERS:
+            args = search_options(name, args)[0]
+        for word in args + inputs:
+            if not word or word.startswith(('-', '!')):
+                continue
+            found = secret_operand(word, folder)
+            if found:
+                written = expand_known(word)
+                full = written if '$' in written or '`' in written else os.path.normpath(
+                    os.path.join(str(folder), written))
+                return found, full
+    return None
+
+
+def indirect_problem(statements, command, variables):
+    """A block for shell text that names a secret file in one place and hands a reader a
+    file name made while it runs: through xargs, $(...), backticks, eval, or a variable or
+    positional parameter set in the same text. The reader is checked as if it got the named
+    file, so name-only readers (wc, ls, grep -l) still pass."""
+    mention = mentioned_secret(statements, variables)
+    if not mention:
+        return None
+    shown, full = mention
+    assigned = assigned_names(statements)
+    backticks = '`' in command
+
+    def made_at_run_time(word):
+        return bool('$(' in word or word.endswith('$') or '`' in word
+                    or POSITIONAL_REF.search(word)
+                    or any(m.group(1) in assigned for m in VARIABLE_REF.finditer(word)))
+    for words, folder in statements:
+        kept, _ = input_redirections([expand(w, variables) for w in words])
+        rest = after_prefixes(kept)
+        if not rest:
+            continue
+        piped = any(os.path.basename(w) == 'xargs' for w in kept[:len(kept) - len(rest)])
+        given = [rest[0]] + [full if made_at_run_time(w) else w for w in rest[1:]]
+        if piped or backticks:
+            given.append(full)
+        if given == rest:
+            continue
+        found = statement_secret(given, folder, {})
+        if found and found[0] == 'block':
+            return SECRET_INDIRECT_MESSAGE, {'path': shown}
+    return None
+
+
 def secret_problem(command, cwd, loaded=None, depth=0):
     """(message, fields) when shell text prints a secret file's content, else None. loaded
     carries what an outer load-env call already put into this shell (see leaks)."""
@@ -3094,7 +3199,8 @@ def secret_problem(command, cwd, loaded=None, depth=0):
     for dump in dumps:
         if leaks(dump, loaded):
             return SECRET_DUMP_MESSAGE, {'what': dump[0]}
-    return heredoc_feeds(command, cwd, loaded, depth)
+    return heredoc_feeds(command, cwd, loaded, depth) or indirect_problem(
+        statements, command, variables)
 
 
 def secret_message(found):
@@ -3102,7 +3208,9 @@ def secret_message(found):
     path = fields.get('path')
     if isinstance(path, ConfigPath) or isinstance(path, str) and listed_in_text(path):
         message = {SECRET_READ_MESSAGE: CONFIG_READ_MESSAGE,
-                   SECRET_SEARCH_MESSAGE: CONFIG_SEARCH_MESSAGE}.get(message, message)
+                   SECRET_SEARCH_MESSAGE: CONFIG_SEARCH_MESSAGE,
+                   SECRET_GREP_MESSAGE: CONFIG_SEARCH_MESSAGE,
+                   SECRET_INDIRECT_MESSAGE: CONFIG_INDIRECT_MESSAGE}.get(message, message)
     return message.format(loader=LOADER_COMMAND, loader_sh=shlex.quote(str(LOADER_SH)),
                           **{'path': '.env', **fields})
 
@@ -3115,17 +3223,69 @@ def secret_tool_problem(tool, tool_input, cwd):
         return secret_message((SECRET_READ_MESSAGE, {'path': found})) if found else None
     if tool == 'Grep' and tool_input.get('output_mode') == 'content':
         path, pattern = tool_input.get('path'), tool_input.get('glob')
-        found = secret_file(path, cwd, exact=True) if isinstance(path, str) and path else None
-        if not found and isinstance(pattern, str) and pattern:
-            found = pattern if any(secret_pattern(part.rsplit('/', 1)[-1])
-                                   for part in braces(pattern)) else None
-        if not found:
-            root = os.path.normpath(os.path.join(str(cwd), os.path.expanduser(
-                path if isinstance(path, str) and path else '.')))
-            found = listed_reached(root, name_filter(
-                braces(pattern) if isinstance(pattern, str) and pattern else []))
+        path = path if isinstance(path, str) and path else ''
+        globs = grep_tool_globs(pattern) if isinstance(pattern, str) else []
+        kind = tool_input.get('type') if isinstance(tool_input.get('type'), str) else ''
+        found = secret_file(path, cwd, exact=True) if path else None
+        # a glob written for secret files (.env*, **/*.env), not one that matches everything
+        found = found or next((g for g in globs if not g.startswith('!') and any(
+            secret_pattern(part.rsplit('/', 1)[-1]) and not fnmatch.fnmatch(
+                'README.md', part.rsplit('/', 1)[-1]) for part in braces(g))), None)
         if found:
             return secret_message((SECRET_READ_MESSAGE, {'path': found}))
+        return grep_tool_folder(path, cwd, globs, kind)
+    return None
+
+
+# Folders Claude's Grep leaves out (`--glob !NAME`); it also runs rg with --hidden --no-follow
+# and keeps rg's .gitignore handling.
+GREP_TOOL_SKIP = ('.git', '.svn', '.hg', '.bzr', '.jj', '.sl')
+SECRET_SAMPLE_PATHS = (('.env',), ('.env.local',), ('x.env',), (SECRET_DIR, 'x'))
+
+
+def grep_tool_globs(pattern):
+    """The globs Claude's Grep passes to rg for its glob field: split on spaces, then on
+    commas outside {...}."""
+    globs = []
+    for piece in pattern.split():
+        globs += [piece] if '{' in piece and '}' in piece else [p for p in piece.split(',') if p]
+    return globs
+
+
+def grep_tool_keep(globs, kind):
+    """keep(parts) approximating which files Grep's globs and type leave in."""
+    def last(glob):
+        parts = [p for p in glob.strip('/').split('/') if p and p != '**']
+        return parts[-1] if parts else '*'
+    includes = [last(g) for g in globs if not g.startswith('!')]
+    excludes = [last(g[1:]) for g in globs if g.startswith('!') and len(g) > 1]
+    types = rg_type_filter(['--type', kind]) if kind else (lambda name: True)
+    return lambda parts: (not includes or any(fnmatch.fnmatch(parts[-1], b) for i in includes
+                                              for b in braces(i))) \
+        and not any(fnmatch.fnmatch(p, e) for p in parts for e in excludes) and types(parts[-1])
+
+
+def grep_tool_folder(path, cwd, globs, kind):
+    """The block message for Grep in content mode on a folder (the working folder when path
+    is empty) holding a secret file that its glob and type do not leave out."""
+    shown = path or str(cwd)
+    root = os.path.normpath(os.path.join(str(cwd), os.path.expanduser(path or '.')))
+    keep = grep_tool_keep(globs, kind)
+    found = listed_reached(root, keep)
+    if not found:
+        selection = ['--hidden', '--no-follow']
+        for name in GREP_TOOL_SKIP:
+            selection += ['--glob', '!' + name]
+        selection += ['--type', kind] if kind else []
+        for glob in globs:
+            selection += ['--glob', glob]
+        found = rg_secret(selection, root, cwd)
+    if found == UNCHECKED:
+        if not any(keep(sample) for sample in SECRET_SAMPLE_PATHS):
+            return None
+        return secret_message((SECRET_GREP_UNCHECKED_MESSAGE, {'root': shown}))
+    if found:
+        return secret_message((SECRET_GREP_MESSAGE, {'root': shown, 'path': found}))
     return None
 
 

@@ -186,6 +186,36 @@ class ConfigToolTests(ConfigSecretCase):
                 self.assert_allowed(self.tool(name, **tool_input))
 
 
+class ConfigIndirectTests(ConfigSecretCase):
+    """QA P1751/P1752 on the client config files: indirection and joined literals."""
+
+    def test_indirect_and_constructed_reads_are_blocked(self):
+        for command in ["printf '%s\\n' ~/.codex/config.toml | xargs cat",
+                        "eval 'cat ~/.codex/config.toml'", "cat $(printf '%s' ~/.claude.json)",
+                        "bash -c 'cat ~/cliproxyapi/config.yaml'",
+                        'cat `echo ~/.codex/auth.json`',
+                        'ls ~/cliproxyapi/auths/acct.json | xargs head',
+                        "uv run --no-project python -c \"import os; print(open(os.path.expanduser("
+                        "'~/.co'+'dex/conf'+'ig.toml')).read())\"",
+                        "python3 -c \"print(open('/x/.cla' + 'ude.json').read())\""]:
+            with self.subTest(command):
+                self.assert_config_blocked(self.bash(command, cwd=self.home / 'proj'))
+
+    def test_indirect_names_that_never_reach_a_reader_pass(self):
+        for command in ["printf '%s\\n' ~/.codex/config.toml | xargs ls -la",
+                        "eval 'test -f ~/.claude.json'",
+                        'ls ~/.codex/config.toml && wc -l $(git rev-parse --show-toplevel)/x.md',
+                        "python3 -c \"print('co' + 'dex')\""]:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command, cwd=self.home / 'proj'))
+
+    def test_claude_grep_on_a_folder_with_a_listed_file(self):
+        self.assert_config_blocked(self.tool('Grep', pattern='key', output_mode='content',
+                                             path=str(self.home / '.codex')))
+        self.assert_allowed(self.tool('Grep', pattern='key', output_mode='content',
+                                      path=str(self.home / '.codex'), glob='*.md'))
+
+
 class ConfigListTests(ConfigSecretCase):
 
     def test_a_path_added_in_config_is_blocked(self):
