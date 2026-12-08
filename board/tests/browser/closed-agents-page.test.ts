@@ -296,6 +296,7 @@ for (const width of [1280, 390]) {
 			await pick('agents');
 			await tab.until(`(document.querySelector('.inbox .closed .empty')?.innerText ?? '') === '這裡沒有已關閉的 Agent。'`, 'the empty tab hint');
 			expect((await tabs()).map(({ text }) => text)).toEqual(['我開的 4', '主控開的 0']);
+			expect(await tab.eval<number>(`parseFloat(getComputedStyle(document.querySelector('.inbox .closed .empty')).fontSize)`)).toBeGreaterThanOrEqual(16);
 			expect(await tab.eval(`document.querySelectorAll('.inbox .closed [data-closed]').length`)).toBe(0);
 			await shot(tab, `${width}-closed-tabs-3-empty`, { box: '.inbox .closed' });
 		} finally {

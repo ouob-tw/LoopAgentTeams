@@ -191,7 +191,7 @@
 	.empty {
 		margin: 0.3rem 0 0;
 		padding: 0 0.6rem;
-		font-size: max(0.8rem, var(--min-font, 0px));
+		font-size: max(1rem, 16px, var(--min-font, 0px));
 		color: var(--muted);
 	}
 	/* A labelled line: when the rows under it stopped. */
