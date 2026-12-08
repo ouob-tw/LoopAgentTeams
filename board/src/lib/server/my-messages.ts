@@ -42,6 +42,8 @@ const seen = new Map<string, Seen>();
 const jobs = new Map<string, Job>();
 /** Why a read failed after its newest page was already answered: told to the next ask, which then reads again. */
 const failures = new Map<string, string>();
+/** The write of each cache file under way, so the writes of reads one after another land in their order. */
+const writing = new Map<string, Promise<void>>();
 
 /** The messages the user said in this conversation, newest first. One read per conversation at a
  *  time; callers that arrive meanwhile share it. */
@@ -138,16 +140,18 @@ function start(config: BoardConfig, client: string, sessionId: string, key: stri
 			}
 			const found: Seen = { messages: job.messages, last, revision: job.revision };
 			seen.set(key, found);
-			// Answered before the file is written; askers meanwhile join this finished read.
+			// Answered before the file is written. An ask during the write starts a read of its own, so
+			// it gets what was said meanwhile instead of this answer.
 			job.finished = true;
 			began();
-			if (!same(job.before, found)) await save(path, found);
+			if (jobs.get(key) === job) jobs.delete(key);
+			if (!same(job.before, found)) await keep(path, found);
 		} catch (error) {
 			job.failure = `讀取失敗：${error instanceof Error ? error.message : String(error)}`;
 			if (answered) failures.set(key, job.failure);
 		} finally {
 			job.finished = true;
-			jobs.delete(key);
+			if (jobs.get(key) === job) jobs.delete(key);
 			began();
 		}
 	})();
@@ -174,6 +178,16 @@ async function load(path: string): Promise<Seen | undefined> {
 	} catch {
 		return undefined;
 	}
+}
+
+/** Written after the writes already under way for the same file, which a newer read then replaces. */
+function keep(path: string, found: Seen): Promise<void> {
+	const queued = (writing.get(path) ?? Promise.resolve()).then(() => save(path, found));
+	writing.set(path, queued);
+	void queued.then(() => {
+		if (writing.get(path) === queued) writing.delete(path);
+	});
+	return queued;
 }
 
 /** Written whole to a file beside it first, so a write cut short leaves the old file or none. A
