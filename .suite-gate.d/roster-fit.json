@@ -1,0 +1,15 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/tests/event-task-fixture.ts",
+        "board/tests/event-away-fixture.ts",
+        "board/tests/fake-helper.mjs",
+        "board/src/lib/board/event-tasks.ts"
+      ],
+      "tests": [
+        "board/tests/browser/roster-fit.test.ts"
+      ]
+    }
+  ]
+}

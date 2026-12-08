@@ -1,12 +1,14 @@
 <script lang="ts">
-	// One controller as the roster shows it: project, status and name, its current phase, and the
-	// duty it recorded, each cut to one line with an ellipsis, but for the event task it waits for,
-	// shown whole. Hovering the card, or pressing and
-	// holding it on a touch screen, explains it with all of them.
+	// One controller as the roster shows it: project, status and name with its marks (wrapping onto
+	// a second row rather than cut), its current phase, or 等：<task> for the event task it waits for,
+	// and the duty it recorded; the phase and the duty take up to two lines each, then end in an
+	// ellipsis (#862). Hovering the card, or pressing and holding it on a touch screen, explains it
+	// with all of them whole.
 	import { lastSegment } from '#lib/board/agents.ts';
 	import { summaryPlain } from '#lib/board/summary-links.ts';
 	import { Explainer } from '#lib/board/explain.svelte.ts';
 	import { phaseText, type Controller } from '#lib/board/types.ts';
+	import { awayShortText } from '#lib/board/event-tasks.ts';
 	import ControllerExplain from './ControllerExplain.svelte';
 	import ExplainTip from './ExplainTip.svelte';
 	import HcomBadge from './HcomBadge.svelte';
@@ -65,7 +67,7 @@
 			{/if}
 		</span>
 	</span>
-	<span class="phase" class:event-wait={!!controller.eventWait}>{summaryPlain(phaseText(controller))}</span>
+	<span class="phase" class:event-wait={!!controller.eventWait}>{summaryPlain(controller.eventWait ? awayShortText(controller.eventWait.taskName) : phaseText(controller))}</span>
 	{#if controller.duty}
 		<span class="duty">{summaryPlain(controller.duty.text)}</span>
 	{/if}
@@ -94,17 +96,27 @@
 	.person.current {
 		border-color: var(--accent);
 	}
-	.project,
-	.phase,
-	.duty {
+	.project {
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
+	/* Up to two lines, then an ellipsis. */
+	.phase,
+	.duty {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		overflow: hidden;
+		overflow-wrap: anywhere;
+	}
+	/* The marks wrap onto a second row rather than being cut at the card's edge. */
 	.who {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.4rem;
+		gap: 0.2rem 0.4rem;
 		min-width: 0;
 	}
 	.handle {
@@ -166,11 +178,6 @@
 	.phase {
 		font-size: max(0.8rem, var(--min-font, 0px));
 		color: var(--muted);
-	}
-	/* The name of the task it waits for: whole, on as many lines as it takes. */
-	.phase.event-wait {
-		white-space: normal;
-		overflow-wrap: anywhere;
 	}
 	.duty {
 		font-size: max(0.8rem, var(--min-font, 0px));

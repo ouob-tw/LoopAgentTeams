@@ -111,17 +111,12 @@
 		.people > :global(.person) :global(.project) {
 			font-size: max(0.9rem, var(--min-font, 0px));
 		}
-		/* The phone's row keeps only a controller waiting closed for its event task (#765): its
-		   card would otherwise read as merely closed. */
-		.people > :global(.person) :global(.phase:not(.event-wait)) {
-			display: none;
-		}
-		/* Wider than the other tags, so the whole name takes few lines. */
+		/* Wider than the other tags, so the task it waits for takes few lines. */
 		.people > :global(.person:has(.phase.event-wait)) {
 			max-width: 17rem;
 		}
-		/* At the 16px floor. */
-		.people > :global(.person) :global(.phase.event-wait) {
+		/* Every card shows its phase (#862: it fills the height the event-wait card sets), at the 16px floor. */
+		.people > :global(.person) :global(.phase) {
 			font-size: max(1rem, var(--min-font, 0px));
 		}
 	}
