@@ -148,11 +148,17 @@ export const proposerName = (proposer: Pick<Proposer, 'name' | 'client'>) => `${
 export const VERIFIED = '已查證：';
 export const proposerText = (proposer: Pick<Proposer, 'name' | 'client'>) => VERIFIED + proposerName(proposer);
 
-/** The push for a new proposal: a set sentence and who proposed it, never the task, its command or a
- *  path, as it may show on a locked screen. Its click opens the board at the proposals. */
-export function proposalPush(proposal: Pick<PendingProposal, 'id' | 'proposer'>) {
+/** The push for a proposal: a set sentence (a new one, or one the Morari assistant asks the user to
+ *  handle) and who proposed it, never the task, its command or a path, as it may show on a locked
+ *  screen. Its click opens the board at that proposal. */
+export function proposalPush(proposal: Pick<PendingProposal, 'id' | 'proposer'>, sentence = '有一筆新的任務提案等你核准') {
 	const role = proposal.proposer.role === 'controller' ? ` · ${ROLE_LABELS.controller}` : '';
-	return { title: '任務提案待核准', body: `有一筆新的任務提案等你核准\n${proposerText(proposal.proposer)}${role}`, alert: `task-proposal-${proposal.id}` };
+	return {
+		title: '任務提案待核准',
+		body: `${sentence}\n${proposerText(proposal.proposer)}${role}`,
+		alert: `task-proposal-${proposal.id}`,
+		focus: { kind: 'task-proposal' as const, id: proposal.id }
+	};
 }
 
 /** How long a proposal has before it expires, as its card says it: 剩 23 時 12 分, 剩 8 分. */

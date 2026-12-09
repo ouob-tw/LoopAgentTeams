@@ -41,6 +41,7 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'GET /api/ledger/rounds': ['pass', '讀任務總表'],
 	'GET /api/messages': ['pass', '讀傳話紀錄'],
 	'GET /api/model': ['pass', '讀主控模型'],
+	'GET /api/pd': ['pass', '讀密碼庫請求'],
 	'GET /api/preauth': ['pass', '讀預先授權'],
 	'GET /api/resources': ['pass', '讀資源'],
 	'GET /api/review': ['pass', '讀審查'],
@@ -133,6 +134,10 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'POST /api/uploads': ['pass', '上傳附件'],
 	'PUT /api/uploads/[id]': ['pass', '上傳附件內容'],
 	'POST /api/client-error': ['pass', '回報頁面錯誤'],
+
+	// --- 請使用者處理 (#875) ----------------------------------------------------------------------
+	// What needs a passkey below, the pass can only push to the user's devices, opening that item.
+	'POST /api/ask-user': ['pass', '請使用者處理'],
 
 	// --- 需要 passkey ------------------------------------------------------------------------------
 	'POST /api/pd/challenge': ['passkey', '核准密碼庫請求'],

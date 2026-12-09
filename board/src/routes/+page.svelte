@@ -24,6 +24,7 @@
 	import { launchLink, type LaunchCard } from '#lib/board/launch.ts';
 	import { remember, remembered, type Column } from '#lib/board/prefs.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
+	import { FOCUS_GONE, FOCUS_WAIT_MS, focusIn, focusOf, pdFocusId, type PushFocus } from '#lib/board/push-focus.ts';
 	import { RELINKING_TEXT } from '#lib/board/agent-actions.ts';
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
 	import { everyController, type InboxItem, type KnownAgent } from '#lib/board/types.ts';
@@ -259,6 +260,19 @@
 	setContext(BACK_CONTEXT, () => navigation.back());
 	setContext(OPEN_TASK_CONTEXT, (id: string) => openTask(id));
 	onMount(() => navigation.restoreMiddle());
+	/** The item a notification opened this page at (`?focus=…&id=…`, static/pd-sw.js), read before
+	 *  the address is rewritten. Shown, it leaves the address, so a reload does not open it again. */
+	const launchFocus = typeof location !== 'undefined' ? focusIn(new URLSearchParams(location.search)) : null;
+	onMount(() => {
+		if (!launchFocus) return;
+		const search = new URLSearchParams(location.search);
+		if (search.has('focus')) {
+			search.delete('focus');
+			search.delete('id');
+			history.replaceState(history.state, '', `${location.pathname}${search.size ? `?${search}` : ''}`);
+		}
+		want(launchFocus);
+	});
 	onMount(pageUnderCovers);
 	afterNavigate(({ type }) => {
 		if (type !== 'enter') return;
@@ -348,6 +362,61 @@
 		if (!found) return;
 		void lookAt(found.place, { id: found.id, at: Date.parse(proposal.createdAt), command: null, unsure: found.unsure });
 		if (!matchMedia(WIDE_QUERY).matches) proposalsOpen = false;
+	}
+
+	/** The item a notification is about, until the page has shown it or found it no longer waiting:
+	 *  a page just opened (or one whose list is a moment behind the push) waits a few seconds for it
+	 *  to arrive (`late` once that is over). */
+	let wanted = $state.raw<{ focus: PushFocus; late: boolean } | null>(null);
+	/** The demo share request a notification opened, marked in the 待辦 list. */
+	let focusedShare = $state<string | null>(null);
+	function want(focus: PushFocus) {
+		const asked = { focus, late: false };
+		wanted = asked;
+		setTimeout(() => {
+			if (wanted === asked) wanted = { focus, late: true };
+		}, FOCUS_WAIT_MS);
+		focusedShare = null;
+		if (focus.kind !== 'demo-share') return;
+		// The requests are on the 待辦 list itself, not under 已處理.
+		showArchive = false;
+		navigation.setMiddle('inbox');
+		// A phone shows the list only with no content screen over it.
+		if (phone.current && navigation.view !== null) navigation.go(null);
+	}
+	$effect(() => {
+		const asked = wanted;
+		if (!asked) return;
+		const { kind, id } = asked.focus;
+		const found =
+			kind === 'task-proposal'
+				? !!board.proposals?.proposals.some((proposal) => proposal.id === id)
+				: kind === 'pd'
+					? !!(board.pd?.snapshot.ok && board.pd.snapshot.requests.some((request) => pdFocusId(request) === id))
+					: board.snapshot.demoShareRequests.some((share) => share.name === id);
+		if (!found && !asked.late) return;
+		wanted = null;
+		const gone = () => toasts.show('failed', FOCUS_GONE[kind]);
+		if (!found) {
+			gone();
+			return;
+		}
+		// The other window, which floats over the same place (and both over the 待辦 list), folds to
+		// its badge so nothing covers the item.
+		untrack(() => {
+			if (kind !== 'pd') pdOpen = false;
+			if (kind !== 'task-proposal') proposalsOpen = false;
+			// A window may still list one decided here a moment ago, and not show it as waiting.
+			if (kind === 'task-proposal') void taskProposals?.focus(id).then((shown) => shown || gone());
+			else if (kind === 'pd') void pdPending?.focus(id).then((shown) => shown || gone());
+			else void showShare(id);
+		});
+	});
+	async function showShare(name: string) {
+		focusedShare = name;
+		await navigation.settled();
+		await tick();
+		document.querySelector(`[data-share-request="${CSS.escape(name)}"]`)?.scrollIntoView({ block: 'center' });
 	}
 
 	const openKey = $derived(view?.kind === 'item' ? view.item.key : null);
@@ -628,11 +697,14 @@
 	const alertId = $derived(view?.kind === 'alert' ? view.id : null);
 	const alertShown = $derived(alertId === null ? undefined : board.alerts.alerts.find((alert) => alert.id === alertId));
 	const openAlert = (alert: AutomationAlert) => navigation.go({ kind: 'alert', id: alert.id }, true);
-	// A push clicked while a board tab is open: that tab shows the card (static/pd-sw.js).
+	// A push clicked while a board tab is open: that tab shows the card, or the item it is about
+	// (static/pd-sw.js).
 	onMount(() => {
 		const container = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
 		if (!container) return;
 		const opened = (event: MessageEvent) => {
+			const focus = event.data?.type === 'focus-item' ? focusOf(event.data.focus) : null;
+			if (focus) return want(focus);
 			if (event.data?.type !== 'alert-open' || typeof event.data.alert !== 'string') return;
 			navigation.setMiddle('inbox');
 			navigation.go({ kind: 'alert', id: event.data.alert }, true);
@@ -923,6 +995,7 @@
 					asks={openAsks}
 					alerts={openAlerts}
 					shareRequests={board.snapshot.demoShareRequests}
+					{focusedShare}
 					currentAlert={alertId}
 					onalert={openAlert}
 					{endedAsks}

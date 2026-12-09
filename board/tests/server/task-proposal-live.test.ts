@@ -66,8 +66,8 @@ test('a new proposal reaches open pages at once and pushes a set sentence with i
 		await until(() => received.length >= 2, 10_000, 'a push for each proposal');
 		const pushes = received.map((body) => decrypt(body, keys));
 		expect(pushes).toEqual([
-			{ title: '任務提案待核准', body: '有一筆新的任務提案等你核准\n已查證：grp-ctrl（Claude） · LAT 主控', alert: `task-proposal-${first}` },
-			{ title: '任務提案待核准', body: '有一筆新的任務提案等你核准\n已查證：grp-luna（Codex）', alert: `task-proposal-${second}` }
+			{ title: '任務提案待核准', body: '有一筆新的任務提案等你核准\n已查證：grp-ctrl（Claude） · LAT 主控', alert: `task-proposal-${first}`, focus: { kind: 'task-proposal', id: first } },
+			{ title: '任務提案待核准', body: '有一筆新的任務提案等你核准\n已查證：grp-luna（Codex）', alert: `task-proposal-${second}`, focus: { kind: 'task-proposal', id: second } }
 		]);
 		for (const text of ['備份', 'rsync', 'secret', ctrl.folder, luna.folder]) expect(JSON.stringify(pushes)).not.toContain(text);
 

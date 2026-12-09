@@ -42,6 +42,7 @@
 		type PdRequest,
 		type PdSnapshot
 	} from '#lib/board/pd.ts';
+	import { pdFocusId } from '#lib/board/push-focus.ts';
 	import { Explainer } from '#lib/board/explain.svelte.ts';
 	import { FloatingBox } from '#lib/board/floating-box.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
@@ -87,7 +88,7 @@
 	 *  numbers from 1 again after its daemon restarts, so the number alone is not enough. A failed
 	 *  reading forgets it, for a pd that does not name its daemon start. */
 	let previous: Set<string> | null = null;
-	const key = (item: PdRequest) => `${item.daemon ?? ''}#${item.id}`;
+	const key = pdFocusId;
 	let panel = $state<HTMLElement>();
 	let badge = $state<HTMLElement>();
 
@@ -103,6 +104,22 @@
 
 	/** Open it and put the focus on it: where a phone's banner leads. */
 	export const reveal = () => show(true);
+
+	/** The waiting request a notification opened the board at, by `key`: marked until another is. */
+	let focused = $state<string | null>(null);
+	// Folded, by its 稍後 or by the page, it forgets the mark.
+	$effect(() => {
+		if (!open) focused = null;
+	});
+	/** Open the window at that waiting request, scrolled to and marked; false when it does not wait. */
+	export async function focus(id: string): Promise<boolean> {
+		const item = requests.find((candidate) => key(candidate) === id);
+		if (!item) return false;
+		focused = id;
+		await show(true);
+		panel?.querySelector(`[data-pd-request="${item.id}"]`)?.scrollIntoView({ block: 'start' });
+		return true;
+	}
 
 	/** Floats, moves and resizes on a wide screen; a phone's sheet is the page's to place. */
 	const floating = new FloatingBox(PD_WINDOW_KEY, () => panel);
@@ -167,7 +184,8 @@
 		try {
 			const registration = await worker;
 			const { title, body } = notificationText(item);
-			await registration?.showNotification(title, { body, tag: `pd-${item.id}` });
+			// Its click opens the board at this request (static/pd-sw.js).
+			await registration?.showNotification(title, { body, tag: `pd-${item.id}`, data: { focus: { kind: 'pd', id: key(item) } } });
 		} catch {
 			// No notice on this browser.
 		}
@@ -273,7 +291,7 @@
 					{@const time = timeText(item, now - pd.at)}
 					{@const caller = callerParts(item)}
 					{@const warning = attachmentWarning(item)}
-					<li class="card" data-pd-request={item.id}>
+					<li class="card" class:focused={focused === key(item)} data-pd-request={item.id} data-focused={focused === key(item) || undefined}>
 						<p class="head">
 							<span class="action" class:write={item.action !== 'read'} class:delete={item.action === 'delete' || destroysAttachment(item)}>{requestLabel(item)}</span>
 							<span class="item">{item.item}</span>
@@ -532,6 +550,12 @@
 	}
 	.card + .card {
 		border-top: 1px solid var(--line);
+	}
+	/* The one a notification opened the board at: an accent frame and a tint, as no other card has. */
+	.card.focused {
+		outline: 3px solid var(--accent);
+		outline-offset: -3px;
+		background: color-mix(in srgb, var(--accent) 12%, var(--surface));
 	}
 	.head {
 		display: flex;

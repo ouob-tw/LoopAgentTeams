@@ -18,6 +18,7 @@
 		asks,
 		alerts,
 		shareRequests,
+		focusedShare = null,
 		currentAlert,
 		onalert,
 		endedAsks,
@@ -44,6 +45,8 @@
 		alerts: AutomationAlert[];
 		/** Agents' requests to share a demo without the login, oldest first. */
 		shareRequests: DemoShareRequest[];
+		/** The demo whose share request a notification opened: marked. */
+		focusedShare?: string | null;
 		/** The red card open in the content column. */
 		currentAlert: string | null;
 		onalert: (alert: AutomationAlert) => void;
@@ -128,7 +131,7 @@
 	{/if}
 {:else}
 	{#each shares as share (shareKey(share))}
-		<DemoShareRequestCard {share} ondone={() => (settled = [...settled, shareKey(share)])} />
+		<DemoShareRequestCard {share} focused={share.name === focusedShare} ondone={() => (settled = [...settled, shareKey(share)])} />
 	{/each}
 	{#each alerts as alert (alert.id)}
 		<AlertItemRow {alert} current={alert.id === currentAlert} onopen={onalert} />
