@@ -298,7 +298,7 @@ test.skipIf(!CHROME)('an agent opened from another agent\'s page goes back to th
 	await tab.until(`(document.querySelector('.topbar button')?.click(), ${LIST})`, 'the list after the reload');
 }, TEST_MS);
 
-test.skipIf(!CHROME)('an address that opens an agent shows its tab; an agent Herdr no longer lists says so', async () => {
+test.skipIf(!CHROME)('an address that opens an agent shows its tab; an agent Herdr no longer lists keeps its open page and conversation, and a reload says it is gone', async () => {
 	await visit(1280, '?agent=s-other');
 	await tab.until(`!!document.querySelector('.detail [data-agent="s-other"]')`, 'the agent page');
 	expect(await tab.eval(`document.querySelector('[data-middle="agents"]').getAttribute('aria-pressed')`)).toBe('true');
@@ -306,12 +306,26 @@ test.skipIf(!CHROME)('an address that opens an agent shows its tab; an agent Her
 	await tab.until(`document.querySelector('.detail #agent-panel-transcript')?.innerText.includes('還沒有對話')`, 'the empty conversation');
 	expect((await screen()).notices).not.toContain('對話紀錄讀不到');
 
-	setHerdr(AGENTS.filter((agent) => agent.agent_session.value !== 's-other'));
-	await fixture.refresh(cookie);
-	await tab.until(`document.querySelector('.detail')?.innerText.includes('這個 Agent 已不在 Herdr 的清單上')`, 'the agent gone');
-	expect(await tab.eval(`!!document.querySelector('.inbox [data-agent="s-other"]')`)).toBe(false);
-	setHerdr(AGENTS);
-	await fixture.refresh(cookie);
+	// Closed in Herdr, with no stop the 已關閉 section lists it by: its open page stays a closed agent's,
+	// with the conversation written meanwhile (#869).
+	try {
+		setHerdr(AGENTS.filter((agent) => agent.agent_session.value !== 's-other'));
+		record('s-other', ['最後一個問題', '最後的回覆。']);
+		await fixture.refresh(cookie);
+		await tab.until(`!!document.querySelector('.detail [data-closed-agent="s-other"][data-left]')`, 'the closed page');
+		await tab.until(`document.querySelector('.detail .history')?.innerText.includes('最後的回覆。')`, 'its conversation');
+		expect((await screen()).detail).not.toContain('已不在 Herdr 的清單上');
+		expect(await tab.eval(`!!document.querySelector('.inbox [data-agent="s-other"]')`)).toBe(false);
+		// A reload has not seen it: its address says it is gone.
+		await tab.eval('window.beforeReload = true');
+		await tab.send('Page.reload');
+		await tab.boardStarted({ started: `!window.beforeReload && ${BOARD_STARTED}`, what: 'the reloaded board to start' });
+		await tab.until(`document.querySelector('.detail')?.innerText.includes('這個 Agent 已不在 Herdr 的清單上')`, 'the agent gone');
+	} finally {
+		rmSync(join(fixture.dir, 'transcripts', 's-other.jsonl'), { force: true });
+		setHerdr(AGENTS);
+		await fixture.refresh(cookie);
+	}
 }, TEST_MS);
 
 /** The Herdr commands that act on an agent, not the lists every read makes nor the pane list that
@@ -463,7 +477,10 @@ for (const width of [1280, 390]) {
 			await click('.detail [data-action="confirm-close"]');
 			await tab.until(`document.querySelector('.dock')?.innerText.includes('已關閉 分頁-s-plain')`, 'the close notice');
 			expect(herdrCalls()).toEqual([['pane', 'close', 'wA:p-s-plain']]);
-			await tab.until(`document.querySelector('.detail')?.innerText.includes('已不在 Herdr 的清單上')`, 'the page saying it is gone');
+			// Its page stays, a closed agent's with its conversation (#869); not linked to hcom, the 已關閉 section never lists it.
+			await tab.until(`!!document.querySelector('.detail [data-closed-agent="s-plain"][data-left]')`, 'the page showing it closed');
+			await tab.until(`document.querySelector('.detail .history')?.innerText.includes('測試都過了。')`, 'its conversation');
+			expect((await screen()).detail).not.toContain('已不在 Herdr 的清單上');
 
 			// Away from its page and reloaded: not listed, and its address no longer opens it.
 			await openTab();

@@ -568,3 +568,80 @@ for (const [kind, session] of [
 		expect(await tab.eval(`JSON.stringify([history.length, history.state, location.search])`)).toBe(before);
 	}, TEST_MS);
 }
+
+/** The ids of the stops these tests add: past the ones `writeStops` gives, which the board keys stops by. */
+let laterStopId = 1000;
+/** Append one more stop, with its own id. */
+function writeLaterStop(event: { ts: string }) {
+	appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({ ...event, id: ++laterStopId }) + '\n');
+}
+/** The open page's conversation, as shown. */
+const HISTORY = `document.querySelector('.detail .history')?.innerText ?? ''`;
+/** An agent the board lists in Herdr and hcom, with a conversation, on its own open page. */
+async function openRunning(width: number, session: string, name: string) {
+	record(session, 3);
+	setHerdr([...LIVE, herdrAgent(session)]);
+	fixture.setHcom({ agents: [{ name, session_id: session, status: 'listening' }] });
+	await fixture.refresh(cookie);
+	await visit(width, `?agent=${session}`);
+	await tab.until(`!!document.querySelector('.detail [data-agent="${session}"]') && (${HISTORY}).includes('回覆 3')`, 'its page and conversation');
+}
+
+for (const width of [1280, 390]) {
+	test.skipIf(!CHROME)(`${width}px: an agent closed while its page is open keeps its conversation, before the 已關閉 section lists it and after (#869)`, async () => {
+		const session = `s-gone-${width}`;
+		await openRunning(width, session, `gone${width}`);
+
+		// Closed in Herdr: the status poll drops it before hcom has its stop, so the section cannot list it yet.
+		setHerdr(LIVE);
+		fixture.setHcom({ agents: [] });
+		await tab.until(`!!document.querySelector('.detail [data-closed-agent="${session}"][data-left]')`, 'the closed page from what the page saw');
+		const gap = (await screen()).detail;
+		expect(gap).toContain('已關閉');
+		expect(gap).toContain(`@gone${width}`);
+		expect(gap).not.toContain('已不在 Herdr 的清單上');
+		await tab.until(`(${HISTORY}).includes('回覆 3')`, 'its conversation, read again');
+		// No stop yet: nothing to 接回 with, and the command line sends nothing to it.
+		expect(await tab.eval(`!!document.querySelector(${JSON.stringify(RESUME)})`)).toBe(false);
+		expect(await tab.eval(`!!document.querySelector('[data-closed="${session}"]')`)).toBe(false);
+		expect(await tab.eval(`document.querySelector('.dock textarea').disabled`)).toBe(true);
+		expect(await tab.eval(`document.querySelector('.dock textarea').placeholder`)).toBe('已關閉，先接回才能傳訊息。');
+		expect(await tab.eval(FITS)).toBe(true);
+		await shot(tab, `${width}-left-1-gap`);
+
+		// hcom records the stop: the section lists it, and the same page gains its stop time and 接回
+		// without reading the conversation again.
+		await tab.eval(`window.shownHistory = document.querySelector('.detail .history')`);
+		writeLaterStop(stopEvent(session, 'pty', Date.now(), `gone${width}`));
+		await fixture.refresh(cookie);
+		await tab.until(`!!document.querySelector('.detail [data-closed-agent="${session}"]:not([data-left])') && !!document.querySelector(${JSON.stringify(RESUME)})`, 'the listed closed page');
+		expect((await screen()).detail).toContain('停止時間');
+		expect(await tab.eval(`document.querySelector('.detail .history') === window.shownHistory`)).toBe(true);
+		expect(await tab.eval(HISTORY)).toContain('回覆 3');
+		await shot(tab, `${width}-left-2-listed`);
+	}, TEST_MS);
+
+	test.skipIf(!CHROME)(`${width}px: an agent its controller closed, never listed in 已關閉, keeps its conversation on its open page (#869)`, async () => {
+		const session = `s-killed-${width}`;
+		await openRunning(width, session, `killed${width}`);
+
+		// Closed by another agent (its controller's `hcom kill`): the section never lists it.
+		setHerdr(LIVE);
+		fixture.setHcom({ agents: [] });
+		writeLaterStop(stopEvent(session, 'lead', Date.now(), `killed${width}`));
+		await fixture.refresh(cookie);
+		await tab.until(`!!document.querySelector('.detail [data-closed-agent="${session}"][data-left]') && (${HISTORY}).includes('回覆 3')`, 'the closed page and conversation');
+		await fixture.refresh(cookie);
+		expect(await tab.eval(`!!document.querySelector('[data-closed="${session}"]')`)).toBe(false);
+		expect(await tab.eval(`!!document.querySelector('.detail [data-closed-agent="${session}"][data-left]')`)).toBe(true);
+		expect((await screen()).detail).not.toContain('已不在 Herdr 的清單上');
+		expect(await tab.eval(FITS)).toBe(true);
+		await shot(tab, `${width}-left-3-never-listed`);
+
+		// The page's memory is the page's: a reload of the address finds nothing to show.
+		await tab.eval('window.beforeReload = true');
+		await tab.send('Page.reload');
+		await tab.boardStarted({ started: `!window.beforeReload && ${BOARD_STARTED}`, what: 'the reloaded board to start' });
+		await tab.until(`(document.querySelector('.detail')?.innerText ?? '').includes('這個 Agent 已不在 Herdr 的清單上')`, 'the address saying it is gone');
+	}, TEST_MS);
+}

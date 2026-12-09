@@ -2,9 +2,11 @@
 	// A closed agent's page, opened from the 已關閉 section, laid out like a running agent's: who it
 	// was and where it ran, its 接回 where a running agent's 關閉 sits, then its conversation up to the
 	// stop, and a 終端分頁 that says it has no screen until it is back. Nothing is sent to it from the command line until it is back.
+	// An agent that just left Herdr's list while its page was open, and that the section does not list
+	// (yet, or ever), gets the same page from what the page saw of it, without a stop time or 接回 (#869).
 	import { pdLooking } from '#lib/board/pd-look.svelte.ts';
 	import { folderName, lastSegment } from '#lib/board/agents.ts';
-	import { stoppedText, type ClosedAgent } from '#lib/board/closed-agents.ts';
+	import { stoppedText, type ClosedAgent, type LeftAgent } from '#lib/board/closed-agents.ts';
 	import type { Controller } from '#lib/board/types.ts';
 	import ClosedResume from './ClosedResume.svelte';
 	import ScreenBar from './ScreenBar.svelte';
@@ -20,15 +22,17 @@
 		timeZone,
 		controllers
 	}: {
-		agent: ClosedAgent;
+		agent: ClosedAgent | LeftAgent;
 		/** The host's time zone, which tells today's stops from older ones. */
 		timeZone: string;
 		/** The controllers on and off the roster, for a closed controller's wake options. */
 		controllers: Controller[];
 	} = $props();
 
-	const name = $derived(agent.tab ?? `@${lastSegment(agent.hcomName)}`);
-	const speaker = $derived({ id: agent.id, hcomName: agent.hcomName, lastReportAt: null });
+	const closed = $derived('left' in agent ? null : agent);
+	const hcomName = $derived(agent.hcomName);
+	const name = $derived(agent.tab ?? (hcomName ? `@${lastSegment(hcomName)}` : 'left' in agent ? agent.name : ''));
+	const speaker = $derived({ id: agent.id, hcomName: hcomName ?? name, lastReportAt: null });
 	const TABS = [
 		{ id: 'transcript', label: '對話紀錄', count: null },
 		{ id: 'screen', label: '終端', count: null }
@@ -50,11 +54,11 @@
 	<ScreenBar status="closed" text="已關閉" {name} warnings={[]} bind:unfolded />
 {/if}
 {#if !folded || unfolded}
-<article class="profile" data-closed-agent={agent.id}>
+<article class="profile" data-closed-agent={agent.id} data-left={'left' in agent || undefined}>
 	<header>
 		<span class="status"><StatusMark status="closed" decorative />已關閉</span>
-		<h2 title={agent.tab ? undefined : `@${agent.hcomName}`}>{name}</h2>
-		{#if agent.tab}<span class="handle"><span class="dot" aria-hidden="true">·</span><span title="@{agent.hcomName}">@{lastSegment(agent.hcomName)}</span></span>{/if}
+		<h2 title={agent.tab || !hcomName ? undefined : `@${hcomName}`}>{name}</h2>
+		{#if agent.tab && hcomName}<span class="handle"><span class="dot" aria-hidden="true">·</span><span title="@{hcomName}">@{lastSegment(hcomName)}</span></span>{/if}
 		<span class="chip">{folderName(agent.folder)}・{agent.client}</span>
 		{#if agent.controller}
 			<span class="tag">LAT 主控</span>
@@ -65,14 +69,16 @@
 		<dd>{agent.folder}</dd>
 		<dt>原工作區</dt>
 		<dd>{agent.workspaceLabel ?? agent.workspace}</dd>
-		<dt>停止時間</dt>
-		<dd><time datetime={agent.stoppedAt}>{stoppedText(agent.stoppedAt, Date.now(), timeZone)}</time></dd>
+		{#if closed}
+			<dt>停止時間</dt>
+			<dd><time datetime={closed.stoppedAt}>{stoppedText(closed.stoppedAt, Date.now(), timeZone)}</time></dd>
+		{/if}
 		<dt>Session ID</dt>
 		<dd class="mono">{agent.id}</dd>
 	</dl>
 </article>
 
-<ClosedResume {agent} {controllers} />
+{#if closed}<ClosedResume agent={closed} {controllers} />{/if}
 {/if}
 
 <RecordTabs tabs={TABS} bind:tab ariaLabel="Agent 的紀錄" translateTab="transcript">
@@ -80,7 +86,7 @@
 		{#if id === 'transcript'}
 			<Transcript controller={speaker} feed="agent" />
 		{:else}
-			<ScreenPanel agentId={agent.id} active={false} unavailable={agent.eventWait ? EVENT_WAIT_REASON : SCREEN_CLOSED_TEXT} />
+			<ScreenPanel agentId={agent.id} active={false} unavailable={closed?.eventWait ? EVENT_WAIT_REASON : SCREEN_CLOSED_TEXT} />
 		{/if}
 	{/snippet}
 </RecordTabs>

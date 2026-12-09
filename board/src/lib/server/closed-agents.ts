@@ -164,6 +164,12 @@ const resumes = new Map<string, ClosedResume>();
 
 interface ClosedRoster {
 	readStops(): Promise<StopList>;
+	/** Record the agents Herdr lists now, between full reads: one that leaves before the next one is
+	 *  still known (#869). */
+	see(agents: Agent[], now: number): void;
+	/** The board's record of a session it saw in Herdr, for 7×24 hours after its stop (or, with no
+	 *  stop known, after it was last seen); null for one it never saw or saw longer ago. */
+	seen(sessionId: string): SeenAgent | null;
 	/** When hcom last recorded each session's stop (milliseconds), as the last list read and kept has it. */
 	stoppedAt(): Map<string, number>;
 	/** Record the agents Herdr lists now and work out the closed ones. `agents` is null while no
@@ -252,6 +258,15 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 
 	return {
 		stoppedAt: () => new Map([...lastStops(lastStopList ?? [])].map(([id, stop]) => [id, stop.time])),
+		see(agents, now) {
+			if (remember(agents, now) || unsaved) save();
+		},
+		seen(sessionId) {
+			// Its own check of the 7×24 hours: a record is kept longer while no stop list can be read.
+			const agent = seen.get(sessionId);
+			const stop = agent && lastStops(lastStopList ?? []).get(sessionId);
+			return agent && config.now() - (stop?.time ?? agent.seenAt) < CLOSED_KEEP_MS ? agent : null;
+		},
 		readStops: () => listStops(config, latestEventTime === null ? config.now() - CLOSED_KEEP_MS : latestEventTime - 1000),
 		async update({ agents, controllers = [], running, stops, switching, now }) {
 			if (agents && remember(agents, now)) unsaved = true;

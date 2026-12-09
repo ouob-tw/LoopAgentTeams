@@ -24,14 +24,18 @@ export async function transcriptSource(board: Board, controllerId: string): Prom
 
 /** The client and session of an agent the Herdr 分頁 lists, or its 已關閉 section, by the
  *  client it was closed with, or else of a conversation an automation run recorded (its task
- *  agent's, fix round's or checker's, by the client the record gives, #857); null for any other
- *  session ID, so no unrecorded conversation can be read. */
+ *  agent's, fix round's or checker's, by the client the record gives, #857), or else of one the
+ *  board saw in Herdr and still keeps a record of, so an agent's open page keeps its conversation
+ *  after the agent is closed, also before or without the 已關閉 section listing it (#869); null for
+ *  any other session ID, so no unrecorded conversation can be read. */
 export async function agentTranscriptSource(board: Board, sessionId: string): Promise<{ client: string; sessionId: string } | null> {
 	const { agents, closed } = await board.current();
 	const agent = agents.find((candidate) => candidate.id === sessionId) ?? closed.agents.find((candidate) => candidate.id === sessionId);
 	if (agent) return { client: agent.client, sessionId };
 	const recorded = board.automation.recorded(sessionId);
-	return recorded ? { client: recorded.client, sessionId: recorded.sessionId } : null;
+	if (recorded) return { client: recorded.client, sessionId: recorded.sessionId };
+	const seen = board.seenAgent(sessionId);
+	return seen ? { client: seen.client, sessionId } : null;
 }
 
 /** One page following a conversation; its own object, so the same callback can follow twice. */

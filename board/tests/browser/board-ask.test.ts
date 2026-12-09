@@ -227,7 +227,7 @@ test('after the deadline the card says an answer goes as a message; of two brows
 	expect(sent[0][3]).toContain('問題：Pick a color?');
 }, 60_000);
 
-test('a timed-out card stays on the page of an agent that left Herdr\'s list, and answering it there sends nothing', async () => {
+test('a timed-out card stays on the page of an agent that left Herdr\'s list, its page open or opened afresh, and answering it there sends nothing', async () => {
 	const stopped = ask([QUESTIONS[0]], { LAT_BOARD_ASK_WAIT_SECONDS: '1' });
 	const tab = await open();
 	await stopped;
@@ -241,9 +241,11 @@ test('a timed-out card stays on the page of an agent that left Herdr\'s list, an
 	fixture.setHcom({ agents: [{ name: 'asker', session_id: 's-ask', status: 'listening' }] });
 	try {
 		await fixture.refresh(cookie);
-		await tab.until(`document.querySelector('.detail').innerText.includes('這個 Agent 已不在 Herdr 的清單上')`, 'the page to say it left');
+		// Its page, open when it left, is a closed agent's from what the page saw of it, its card under it (#869).
+		await tab.until(`!!document.querySelector('.detail [data-closed-agent="s-ask"][data-left]')`, 'the page to show it closed');
+		expect(await tab.eval(`document.querySelector('.detail').innerText`)).not.toContain('這個 Agent 已不在 Herdr 的清單上');
 		expect(await tab.eval(`document.querySelector('${card}')?.dataset.state`)).toBe('timed_out');
-		// Opened afresh, by its address: still there, still to be answered.
+		// Opened afresh, by its address, the page knows nothing of it but its ask: still there, still to be answered.
 		await tab.send('Page.navigate', { url: `${fixture.url}/?agent=s-ask` });
 		await tab.boardStarted({ what: 'the board to start again' });
 		await tab.until(`document.querySelector('${card}[data-state="timed_out"]')`, 'the timed-out card after a reload');
