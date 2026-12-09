@@ -3,7 +3,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ArchivePage } from '../board/archive.ts';
-import { everyController, type BoardSnapshot, type DemoShareRequest, type HelperController, type InboxQuestion } from '../board/types.ts';
+import { everyController, type Agent, type BoardSnapshot, type DemoShareRequest, type HelperController, type InboxQuestion } from '../board/types.ts';
 import { loadConfig, READ_SLACK_MS, type BoardConfig } from './config.ts';
 import { DEVICES_FILE, findDevice, findDeviceById } from './devices.ts';
 import { listControllers, pruneReports, readAnswered, readLedgers, readQuestions, readUnattended, type AnsweredFile, type LedgerEntry } from './helper.ts';
@@ -80,6 +80,9 @@ export interface Board {
 	current(): Promise<BoardSnapshot>;
 	/** Re-read every source now; resolves with a snapshot read after the call. */
 	refresh(): Promise<BoardSnapshot>;
+	/** The board's own record of an agent it saw in Herdr (`seen-agents.json`, kept 7×24 hours after
+	 *  its stop); null for one it never saw or no longer keeps. */
+	seenAgent(sessionId: string): { client: string } | null;
 	/** Why the last read could not bring the sent log up to date, or null. */
 	sentLogError(): string | null;
 	/** The sources as last read, reading them first if nothing has been read yet. */
@@ -848,6 +851,12 @@ function createBoard(): Board {
 			herdrPlaceError = useHerdr.ok ? null : useHerdr.reason;
 			if (useAgents.ok) lastRunning = new Set(useAgents.agents.flatMap((agent) => (agent.sessionId ? [agent.sessionId] : [])));
 			const rostered = agentRoster.update(useHerdr, useAgents, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, ordinaryPauses(paused), hookless);
+			// Recorded now, not at the next full read: an agent closed before then keeps its conversation (#869).
+			if (useHerdr.ok) closedRoster.see(rostered.agents, config.now());
+			const inHerdr = (list: readonly Agent[]) => new Set(list.flatMap((agent) => (agent.inHerdr && agent.id ? [agent.id] : [])));
+			const stillIn = inHerdr(rostered.agents);
+			// One gone from Herdr's list may be closed: the 已關閉 section is read now, not at the next full read.
+			const left = useHerdr.ok && [...inHerdr(sources.agents)].some((id) => !stillIn.has(id));
 			// With a 事件等待 record written since the last full read; one gone is that read's to take out, with lists that have its controller back.
 			const aways = new Map([...(sources.aways ?? []), ...automation.aways()]);
 			// A stop from before it was seen back says nothing once it is gone again: the next full read has the new one.
@@ -856,6 +865,7 @@ function createBoard(): Board {
 			sources = { ...sources, agents: rostered.agents, workspaces: rostered.workspaces, running: lastRunning, aways, stoppedAt };
 			publish(sources);
 			confirmLater();
+			if (left) void refresh();
 		} catch {
 			// The last statuses stand; the next tick reads again.
 		} finally {
@@ -956,6 +966,7 @@ function createBoard(): Board {
 		config,
 		current: async () => snapshot ?? (await (running ?? refresh())),
 		refresh,
+		seenAgent: (sessionId) => closedRoster.seen(sessionId),
 		sentLogError: () => sentLogError,
 		sources: readSources,
 		mark: async (key, read) => publish(await readSources(), { key, read })!,

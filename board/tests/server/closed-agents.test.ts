@@ -608,20 +608,31 @@ test("a listed one's conversation is read, a page at a time and live, by the cli
 	abort.abort();
 });
 
-test('a session neither Herdr nor the 已關閉 section lists has no conversation to read', async () => {
-	// Seen and stopped, but by another agent, and one stopped 7×24 hours ago: never listed.
+test('a session the board saw in Herdr keeps its conversation without the 已關閉 section listing it (#869); one never seen, or dropped after 7×24 hours, has none', async () => {
+	// Seen and stopped, but by another agent: never listed. Seen and not stopped yet: the gap before
+	// the 已關閉 section has it. One stopped 7×24 hours ago: its record is dropped.
 	record('s-by-agent');
+	record('s-gap');
 	record('s-too-old');
-	await seeThenGone('s-by-agent', 's-too-old');
+	await seeThenGone('s-by-agent', 's-gap', 's-too-old');
 	stopEvent('s-by-agent', 'lelu');
 	const stoppedAt = Date.now() - 60_000;
 	stopEvent('s-too-old', 'cli', { ts: new Date(stoppedAt).toISOString() });
 	expect(await ids()).toEqual(['s-too-old']);
+
+	for (const session of ['s-by-agent', 's-gap']) {
+		const latest = await fixture.fetch(`/api/agents/transcript?session=${session}`, { cookie });
+		expect(latest.status).toBe(200);
+		const update: TranscriptUpdate = await latest.json();
+		if (!update.ok) throw new Error(update.reason);
+		expect(update.page.items.map((item) => item.kind)).toEqual(['user', 'assistant']);
+		expect(fixture.helperArgs('transcript').at(-1)).toEqual(['board', 'transcript', '--client=claude', `--session-id=${session}`]);
+	}
+
 	fixture.setClock(stoppedAt + CLOSED_KEEP_MS);
 	expect(await ids()).toEqual([]);
-
 	const calls = fixture.helperArgs('transcript').length;
-	for (const session of ['s-by-agent', 's-too-old', 's-nobody']) {
+	for (const session of ['s-too-old', 's-nobody']) {
 		expect((await fixture.fetch(`/api/agents/transcript?session=${session}`, { cookie })).status).toBe(404);
 		expect((await fixture.fetch(`/api/agents/transcript/events?session=${session}`, { cookie })).status).toBe(404);
 	}

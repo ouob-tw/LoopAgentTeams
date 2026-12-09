@@ -288,7 +288,7 @@ describe('a board whose address is not set', () => {
 	for (const size of SIZES) {
 		test.skipIf(!CHROME)(`the login page and the settings say passkeys need the board's address (${size.width})`, async () => {
 			await launch(size);
-			const reason = '看板沒有設定網址（LAT_BOARD_URL），不能用 passkey。';
+			const reason = '看板沒有設定網址，不能用 passkey。';
 			await tab.navigate(`${fixture.url}/login`);
 			await tab.until(`document.querySelector('.blocked') !== null`, 'the reason on the login page');
 			expect(await tab.eval(`document.querySelector('.blocked').textContent.trim()`)).toBe(reason);

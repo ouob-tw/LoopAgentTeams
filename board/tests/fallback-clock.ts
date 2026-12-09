@@ -36,7 +36,7 @@ spyOn(taskProposals, 'createTaskProposals').mockReturnValue({ pending: () => [],
 spyOn(hcom, 'listAgents').mockResolvedValue({ ok: true, agents: [{ name: 'missed', sessionId: 'session-missed', pane: null, status: 'listening' }] });
 spyOn(herdr, 'listHerdrAgents').mockResolvedValue({ ok: true, agents: [], workspaces: [], places: {} });
 spyOn(closed, 'createClosedRoster').mockReturnValue({
-	stoppedAt: () => new Map(), readStops: async () => ({ ok: true, stops: [], launches: [] }), update: async () => EMPTY_CLOSED
+	stoppedAt: () => new Map(), readStops: async () => ({ ok: true, stops: [], launches: [] }), update: async () => EMPTY_CLOSED, see() {}, seen: () => null
 });
 let now = 0;
 let controllers: HelperController[] = [];

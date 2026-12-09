@@ -229,6 +229,10 @@ test('a screen comes back from the copy opened on this page, then the inbox, els
 	// All three at once: still the one agent view; which page it renders is the agent page's own order (live, closed, recorded).
 	expect(viewOf(CONTROLLER, { ...gone, agents: [{ id: 'sess-1' } as Agent], closed: [{ id: 'sess-1' }], recorded: () => true })).toEqual(agentPage);
 	expect(viewOf(CONTROLLER, { ...gone, agents: [{ id: 'other' } as Agent], closed: [], recorded: () => false })).toEqual({ kind: 'missing', what: 'controller' });
+	// Then one this page saw in Herdr before it was closed (#869): a controller page, and an agent page.
+	expect(viewOf(CONTROLLER, { ...gone, recorded: () => false, left: (id) => id === 'sess-1' })).toEqual(agentPage);
+	expect(viewOf(agentPage, { ...gone, agents: [], closed: [], left: (id) => id === 'sess-1' })).toEqual(agentPage);
+	expect(viewOf(agentPage, { ...gone, agents: [], closed: [], left: () => false })).toEqual({ kind: 'missing', what: 'agent' });
 	expect(viewOf({ kind: 'launch' }, { kept: new Map(), items: [], controllers: [] })).toEqual({ kind: 'launch' });
 	expect(viewOf(null, { kept: new Map(), items: [], controllers: [] })).toBeNull();
 });

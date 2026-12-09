@@ -214,9 +214,9 @@ describe('the host command for TOTP', () => {
 		return { code, stdout, stderr: await new Response(child.stderr).text(), secret };
 	}
 
-	test('without a second step no password login gets in, and the login screen names the command', async () => {
+	test('without a second step no password login gets in, and the login screen says so', async () => {
 		const html = await (await fixture.fetch('/login')).text();
-		expect(html).toContain('<code>bun run board totp</code>');
+		expect(html).toContain('看板還沒設定第二道驗證，目前無法登入。');
 		expect(html).not.toContain('type="password"');
 		// The same answer for a wrong password: it tells nobody whether a password was right.
 		for (const value of [PASSWORD, 'wrong']) {
@@ -278,7 +278,7 @@ describe('the host command for TOTP', () => {
 		expect(cleared.code).toBe(0);
 		expect(cleared.stdout).toContain('已清除 TOTP');
 		expect((await fixture.tryLogin(PASSWORD)).status).toBe(409);
-		expect(await (await fixture.fetch('/login')).text()).toContain('<code>bun run board totp</code>');
+		expect(await (await fixture.fetch('/login')).text()).toContain('看板還沒設定第二道驗證，目前無法登入。');
 		expect((await fixture.cli('totp', 'clear')).stdout).toContain('沒有設定 TOTP');
 	});
 });

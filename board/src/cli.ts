@@ -20,6 +20,7 @@ import {
 import { listHerdrAgents } from './lib/server/herdr.ts';
 import type { BoardConfig } from './lib/server/config.ts';
 import { formatInboxStatus, readInboxStatus } from './lib/server/inbox-status.ts';
+import { readLoginSettings, startAdvice } from './lib/server/login-setup.ts';
 import { hasPassword, setPassword } from './lib/server/password.ts';
 import { deletePasskey, ENROLL_CODE_MINUTES, issueEnrollCode, listPasskeys } from './lib/server/passkeys.ts';
 import { clearTotp, hasTotp, matchingStep, newTotpSecret, otpauthUrl, saveTotp } from './lib/server/totp.ts';
@@ -170,6 +171,8 @@ async function main(argv: string[]): Promise<number> {
 	const config = loadConfig();
 
 	if (command === 'start') {
+		// The login page only says the board cannot log in yet; what to run is said here and in the log.
+		for (const line of startAdvice(readLoginSettings(config.stateDir), config.passkeySite !== null)) console.log(line);
 		// LAT_BOARD_BUILD_DIR names another build, relative to the board directory (the tests run `build-test/`).
 		const build = process.env.LAT_BOARD_BUILD_DIR ?? 'build';
 		const entry = join(fileURLToPath(new URL('..', import.meta.url)), build, 'index.js');

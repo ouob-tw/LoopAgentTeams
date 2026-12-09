@@ -147,10 +147,10 @@ describe('a board with no second step set', () => {
 	afterAll(() => fixture?.cleanup());
 
 	for (const size of SIZES) {
-		test.skipIf(!CHROME)(`the login page names the host command and offers no password box (${size.width})`, async () => {
+		test.skipIf(!CHROME)(`the login page says the second step is missing, names no host command and offers no password box (${size.width})`, async () => {
 			await open(fixture, size);
-			expect(await tab.eval(`document.querySelector('main pre')?.textContent`)).toBe('bun run board totp');
-			expect(await tab.eval(`document.querySelector('main p')?.textContent`)).toContain('請在主機的看板資料夾（board/）執行');
+			expect(await tab.eval(`document.querySelector('main pre') === null`)).toBe(true);
+			expect(await tab.eval(`document.querySelector('main p')?.textContent`)).toBe('看板還沒設定第二道驗證，目前無法登入。設定好之後重新載入這個畫面。');
 			expect(await tab.eval(`document.querySelector('input') === null`)).toBe(true);
 			expect(await tab.eval(LAYOUT_PROBLEMS)).toEqual([]);
 			await shot(tab, `${size.width}-5-no-second-step`);

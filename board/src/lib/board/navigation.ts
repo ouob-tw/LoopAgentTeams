@@ -122,6 +122,8 @@ export function viewOf(
 		asks?: readonly Pick<BoardAsk, 'sessionId'>[];
 		/** Whether an automation run recorded this conversation: its page is a read-only one (#857). */
 		recorded?: (sessionId: string) => boolean;
+		/** Whether this page saw the agent in Herdr: one closed since keeps its page (#869). */
+		left?: (sessionId: string) => boolean;
 		workspaces?: readonly HerdrWorkspace[];
 	}
 ): View {
@@ -132,15 +134,17 @@ export function viewOf(
 	if (place.kind === 'agent') {
 		const listed = (agents?: readonly Pick<Agent, 'id'>[]) => agents?.some((agent) => agent.id === place.id);
 		const asked = from.asks?.some((ask) => ask.sessionId === place.id);
-		if (!(listed(from.agents) || listed(from.closed) || asked || from.recorded?.(place.id))) return { kind: 'missing', what: 'agent' };
+		if (!(listed(from.agents) || listed(from.closed) || asked || from.recorded?.(place.id) || from.left?.(place.id))) return { kind: 'missing', what: 'agent' };
 		// An item the board has not loaded: the agent's page alone.
 		return place.item === undefined || from.kept.has(place.item) || from.items.some((candidate) => candidate.key === place.item) ? place : { kind: 'agent', id: place.id };
 	}
 	if (place.kind === 'controller') {
 		if (from.controllers.some((controller) => controller.id === place.id)) return place;
 		// A controller that left the roster (LAT deactivated) while its agent still exists: the same
-		// session's agent page, live agent first, then 已關閉, then a recorded run (#868).
-		const agentOf = from.agents?.some((agent) => agent.id === place.id) || from.closed?.some((agent) => agent.id === place.id) || from.recorded?.(place.id);
+		// session's agent page, live agent first, then 已關閉, then a recorded run (#868), then one this
+		// page saw in Herdr before it was closed (#869).
+		const agentOf =
+			from.agents?.some((agent) => agent.id === place.id) || from.closed?.some((agent) => agent.id === place.id) || from.recorded?.(place.id) || from.left?.(place.id);
 		return agentOf ? { kind: 'agent', id: place.id } : { kind: 'missing', what: 'controller' };
 	}
 	const item = from.kept.get(place.key) ?? from.items.find((candidate) => candidate.key === place.key);

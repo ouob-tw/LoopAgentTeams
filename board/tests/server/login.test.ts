@@ -280,14 +280,15 @@ describe('before a password is set', () => {
 	});
 	afterAll(() => fresh.cleanup());
 
-	test('the login screen names the command to run, and nothing logs in', async () => {
+	test('the login screen says no password is set, without the host command, and nothing logs in', async () => {
 		const html = await (await fresh.fetch('/login')).text();
-		expect(html).toContain('請在主機的看板資料夾（board/）執行');
-		expect(html).toContain('<code>bun run board password</code>');
+		expect(html).toContain('看板還沒設定密碼，目前無法登入。');
+		expect(html).not.toContain('bun run board');
 		expect(html).not.toContain('type="password"');
 
 		const testPage = await (await fresh.fetch('/login/test')).text();
-		expect(testPage).toContain('請用在主機的看板資料夾（board/）執行 <code>bun run board test-login</code>');
+		expect(testPage).toContain('缺少登入碼，請改用完整的測試登入網址。');
+		expect(testPage).not.toContain('bun run board');
 
 		const response = await fresh.tryLogin('anything');
 		expect(response.status).toBe(409);

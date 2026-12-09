@@ -3,7 +3,7 @@
 // shapes the server and the page share, and how the page groups them by Taiwan's calendar days.
 
 import { TIME_ZONE } from './automation.ts';
-import type { EventWaiting } from './types.ts';
+import type { Agent, EventWaiting } from './types.ts';
 
 /** How long a closed agent stays listed, from when it stopped: 7×24 hours. */
 export const CLOSED_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
@@ -32,6 +32,26 @@ export interface ClosedAgent {
 	/** Who launched this run of it, by hcom's `batch_launched` record: `user`, or the agent that did;
 	 *  null when no record is found. */
 	launchedBy: string | null;
+}
+
+/** An agent a page saw in Herdr, as it last saw it, once Herdr no longer lists it and the 已關閉
+ *  section does not (yet, or ever: one its controller closed is never listed): its page keeps its
+ *  conversation, read from the board's own record of the agents it saw (#869). It has no stop time
+ *  and no 接回 until the 已關閉 section lists it. */
+export interface LeftAgent extends Pick<ClosedAgent, 'id' | 'tab' | 'client' | 'folder' | 'workspace' | 'workspaceLabel' | 'controller'> {
+	/** Null when it was not linked to hcom. */
+	hcomName: string | null;
+	/** Its HCOM name, or its Herdr tab's title without one (`Agent.name`). */
+	name: string;
+	left: true;
+}
+
+/** What a page keeps of an agent Herdr lists, for when it leaves; null for one not in Herdr's list
+ *  or without a session ID. */
+export function leftAgentOf(agent: Agent): LeftAgent | null {
+	if (!agent.inHerdr || !agent.id) return null;
+	const { id, hcomName, name, client, folder, controller, herdr } = agent;
+	return { id, hcomName, name, client, folder, controller, tab: herdr.tabPlace?.label ?? null, workspace: herdr.workspace, workspaceLabel: herdr.workspaceLabel, left: true };
 }
 
 export interface ClosedList {

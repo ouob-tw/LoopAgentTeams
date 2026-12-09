@@ -86,8 +86,8 @@ const LAYOUT_PROBLEMS = `(() => {
 
 /** Whether the page offers a way to register a passkey. */
 const ENROLL_ENTRY = `[...document.querySelectorAll('main button')].some((button) => button.textContent.includes('登記 passkey'))`;
-/** The first-setup hint and the registration form say where to run the host command, never the board's absolute path. */
-const HOST_HINT = `document.querySelector('main pre')?.textContent`;
+/** No host command on the page: a visitor who is not logged in must not get one (#876). */
+const NO_HOST_COMMAND = `document.querySelector('main pre, main code') === null`;
 
 const stateDir = (fixture: Fixture) => join(fixture.dir, 'board-state');
 /** Back to a board with no second step at all: no TOTP, no passkey. */
@@ -131,17 +131,17 @@ describe('a board at https://lat.ouob.net with a TOTP secret', () => {
 			fixture.setClock((time += STEP_MS));
 			noSecondStep(fixture);
 			await open(origin, size);
-			// No second step at all: the TOTP command, and the way to register a passkey instead.
+			// No second step at all: what is missing, no host command (#876), and the way to register a passkey instead.
 			await tab.until(ENROLL_ENTRY, 'the registration entry');
-			expect(await tab.eval(HOST_HINT)).toBe('bun run board totp');
-			expect(await tab.eval(`document.querySelector('main p')?.textContent`)).toContain('請在主機的看板資料夾（board/）執行');
+			expect(await tab.eval(NO_HOST_COMMAND)).toBe(true);
+			expect(await tab.eval(`document.querySelector('main p')?.textContent`)).toBe('看板還沒設定第二道驗證，目前無法登入。設定好之後重新載入這個畫面。');
 			expect(await tab.eval(LAYOUT_PROBLEMS)).toEqual([]);
 			await shot(tab, `${size.width}-0-first-setup`);
 
 			await openEnroll(`document.querySelector('#enroll-code') !== null`, 'the registration form');
 			expect(await tab.eval(`document.querySelector('h1').textContent`)).toBe('登記 passkey');
-			expect(await tab.eval(HOST_HINT)).toBe('bun run board passkey code');
-			expect(await tab.eval(`document.querySelector('label[for="enroll-code"]').textContent`)).toBe('登記碼 在主機的看板資料夾（board/）執行');
+			expect(await tab.eval(NO_HOST_COMMAND)).toBe(true);
+			expect(await tab.eval(`document.querySelector('label[for="enroll-code"]').textContent`)).toBe('登記碼');
 			expect(await tab.eval(LAYOUT_PROBLEMS)).toEqual([]);
 			await shot(tab, `${size.width}-1-enroll`);
 
