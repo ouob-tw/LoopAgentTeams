@@ -42,7 +42,8 @@ export interface Push {
 	/** Keep this device's subscription, in place of any it had. */
 	subscribe(deviceId: string, input: unknown): Subscribed;
 	unsubscribe(deviceId: string): boolean;
-	/** How many devices a push would go to now: none while pushes cannot work here. */
+	/** How many devices a push would go to now: none while pushes cannot work here. Drops the
+	 *  subscriptions `send` would drop first (a device logged out, an address no longer taken). */
 	reachable(): number;
 	/** Send to every subscription; resolves with how many push services took it. */
 	send(message: AlertPush): Promise<number>;

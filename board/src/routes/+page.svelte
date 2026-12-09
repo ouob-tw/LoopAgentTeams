@@ -376,7 +376,10 @@
 		setTimeout(() => {
 			if (wanted === asked) wanted = { focus, late: true };
 		}, FOCUS_WAIT_MS);
+		focusedShare = null;
 		if (focus.kind !== 'demo-share') return;
+		// The requests are on the 待辦 list itself, not under 已處理.
+		showArchive = false;
 		navigation.setMiddle('inbox');
 		// A phone shows the list only with no content screen over it.
 		if (phone.current && navigation.view !== null) navigation.go(null);
@@ -393,14 +396,19 @@
 					: board.snapshot.demoShareRequests.some((share) => share.name === id);
 		if (!found && !asked.late) return;
 		wanted = null;
-		if (!found) return toasts.show('failed', FOCUS_GONE[kind]);
+		const gone = () => toasts.show('failed', FOCUS_GONE[kind]);
+		if (!found) {
+			gone();
+			return;
+		}
 		// The other window, which floats over the same place (and both over the 待辦 list), folds to
 		// its badge so nothing covers the item.
 		untrack(() => {
 			if (kind !== 'pd') pdOpen = false;
 			if (kind !== 'task-proposal') proposalsOpen = false;
-			if (kind === 'task-proposal') void taskProposals?.focus(id);
-			else if (kind === 'pd') void pdPending?.focus(id);
+			// A window may still list one decided here a moment ago, and not show it as waiting.
+			if (kind === 'task-proposal') void taskProposals?.focus(id).then((shown) => shown || gone());
+			else if (kind === 'pd') void pdPending?.focus(id).then((shown) => shown || gone());
 			else void showShare(id);
 		});
 	});

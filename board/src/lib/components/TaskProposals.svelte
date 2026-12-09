@@ -106,6 +106,10 @@
 
 	/** The waiting proposal a notification opened the board at: marked until another is. */
 	let focused = $state<string | null>(null);
+	// Folded, by its 稍後 or by the page, it forgets the mark.
+	$effect(() => {
+		if (!open) focused = null;
+	});
 	/** Open the window at that waiting proposal, scrolled to and marked; false when it does not wait. */
 	export async function focus(id: string): Promise<boolean> {
 		if (!waiting.some((proposal) => proposal.id === id)) return false;
@@ -283,7 +287,8 @@
 					{@const task = proposal.task}
 					{@const grant = task.agent?.unattended}
 					{@const checks = task.command?.checks ?? []}
-					<li class="card" class:focused={!outcome && focused === proposal.id} data-proposal={proposal.id} data-state={outcome?.status ?? 'pending'} data-focused={(!outcome && focused === proposal.id) || undefined}>
+					{@const marked = !outcome && focused === proposal.id}
+					<li class="card" class:focused={marked} data-proposal={proposal.id} data-state={outcome?.status ?? 'pending'} data-focused={marked || undefined}>
 						{#if outcome}
 							{@const said = outcomeText(outcome)}
 							<p class="ended-head">

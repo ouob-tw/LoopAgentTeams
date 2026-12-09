@@ -148,6 +148,17 @@ for (const size of SIZES) {
 	});
 }
 
+test.skipIf(!CHROME)('a demo share request is shown even when the 待辦 list was left on 已處理', async () => {
+	await tab.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+	await open('/');
+	await tab.eval(`[...document.querySelectorAll('button')].find((button) => button.textContent.startsWith('已處理')).click()`);
+	await tab.until(`!document.querySelector('[data-share-request]')`, 'the 已處理 list shown');
+	const item = ITEMS[2];
+	await tab.eval(message(focusOf(item)));
+	await tab.until(`${MARKED(item.card(), item.other())} === 'ok'`, 'the share request shown and marked', 15_000);
+	expect(tab.errors).toEqual([]);
+});
+
 test.skipIf(!CHROME)('an item no longer waiting is said so, and nothing is marked', async () => {
 	await tab.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 	await open('/');

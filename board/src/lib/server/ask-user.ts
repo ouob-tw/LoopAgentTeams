@@ -4,7 +4,7 @@
 // proposal push names no task), and opens the board at that very item. The board answers whether a
 // push service took it; that a phone showed it is beyond what the board can know.
 import { json } from '@sveltejs/kit';
-import { pdFocusId, type FocusKind } from '../board/push-focus.ts';
+import { FOCUS_KINDS, pdFocusId, type FocusKind } from '../board/push-focus.ts';
 import { requestLabel } from '../board/pd.ts';
 import { proposalPush } from '../board/task-proposals.ts';
 import type { AlertPush } from '../board/alerts.ts';
@@ -19,7 +19,8 @@ export type AskReply =
 	| { status: 200; body: { ok: true; devices: number } }
 	| { status: 400 | 404 | 409 | 502; body: { error: 'bad_request' | 'not_waiting' | 'no_devices' | 'push_failed'; reason: string } };
 
-const refuse = (status: 400 | 404 | 409 | 502, error: 'bad_request' | 'not_waiting' | 'no_devices' | 'push_failed', reason: string): AskReply => ({ status, body: { error, reason } });
+type Refusal = Extract<AskReply, { body: { error: string } }>;
+const refuse = (status: Refusal['status'], error: Refusal['body']['error'], reason: string): AskReply => ({ status, body: { error, reason } });
 
 /** The push for one waiting item, or null when it is not waiting now. A pd request the last reading
  *  does not have is read for again: it may have come since. */
@@ -50,8 +51,8 @@ async function pushFor(board: Board, kind: FocusKind, id: unknown): Promise<Aler
  *  `pd` (its number) or `demo-share` (the demo's name). */
 export async function askUser(board: Board, input: unknown): Promise<AskReply> {
 	const body = (input && typeof input === 'object' ? input : {}) as { kind?: unknown; id?: unknown };
-	const kind = body.kind;
-	if (kind !== 'task-proposal' && kind !== 'pd' && kind !== 'demo-share') return refuse(400, 'bad_request', 'kind 要是 task-proposal、pd 或 demo-share。');
+	const kind = body.kind as FocusKind;
+	if (!FOCUS_KINDS.includes(kind)) return refuse(400, 'bad_request', `kind 要是 ${FOCUS_KINDS.join('、')}。`);
 	const message = await pushFor(board, kind, body.id);
 	if (!message) return refuse(404, 'not_waiting', '這一筆不在待處理清單：可能已處理、已過期或編號不對。');
 	const devices = board.push.reachable();

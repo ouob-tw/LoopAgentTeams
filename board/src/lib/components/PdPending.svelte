@@ -107,6 +107,10 @@
 
 	/** The waiting request a notification opened the board at, by `key`: marked until another is. */
 	let focused = $state<string | null>(null);
+	// Folded, by its 稍後 or by the page, it forgets the mark.
+	$effect(() => {
+		if (!open) focused = null;
+	});
 	/** Open the window at that waiting request, scrolled to and marked; false when it does not wait. */
 	export async function focus(id: string): Promise<boolean> {
 		const item = requests.find((candidate) => key(candidate) === id);
