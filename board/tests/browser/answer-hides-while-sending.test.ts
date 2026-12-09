@@ -80,8 +80,11 @@ const holdAnswer = () =>
 		window.fetch = (input, init) => {
 			if (!String(input).includes('/api/answers') || String(input).includes('/notify')) return real(input, init);
 			// Only a request the server would take is answered with a made-up reply.
-			const body = (() => { try { return JSON.parse(init?.body ?? ''); } catch { return null; } })();
-			if (init?.method !== 'POST' || typeof body?.controllerId !== 'string' || typeof body?.questionId !== 'string' || !Array.isArray(body?.select)) return real(input, init);
+			const body = (() => { try { return JSON.parse(init?.body ?? ''); } catch { return null; } })() ?? {};
+			// The endpoint's own validation (routes/api/answers/+server.ts): what it would refuse goes to the real server.
+			const text = (value) => typeof value === 'string';
+			const valid = init?.method === 'POST' && text(body.controllerId) && body.controllerId && text(body.questionId) && body.questionId && Number.isInteger(body.revision) && text(body.sectionSha256) && Array.isArray(body.select) && body.select.every((position) => Number.isInteger(position) && position > 0) && text(body.text) && text(body.note);
+			if (!valid) return real(input, init);
 			return new Promise((resolve, reject) => {
 				go = (how) => {
 					window.fetch = real;
@@ -107,7 +110,7 @@ const watchLooks = (project: string, key: string) =>
 		const look = () => {
 			const card = [...document.querySelectorAll('.roster button')].find((button) => button.innerText.includes(${JSON.stringify(project)}));
 			const row = document.querySelector('.row[data-item="${key}"]');
-			const text = JSON.stringify({ badge: card?.querySelector('.badge')?.textContent ?? null, row: row ? row.innerText.replace(/\\s+/g, ' ') : null, bar: document.querySelectorAll('.questions .question').length });
+			const text = JSON.stringify({ badge: card?.querySelector('.badge')?.textContent ?? null, row: row ? row.innerText.replace(/\\s+/g, ' ') : null, bar: document.querySelectorAll('.questions .question').length, total: Number(document.querySelector('.stat b')?.textContent) });
 			if (looks.at(-1) !== text) looks.push(text);
 		};
 		new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
@@ -209,10 +212,9 @@ test.skipIf(!CHROME)('an accepted answer does not flash the question back into r
 	await evaluate(`window.reply('submitted')`);
 	await until(`!(${SENDING(key('Q-1'))})`, 'the reply taken in');
 	await sleep(1500);
-	const seen = await evaluate<{ badge: string | null; row: string | null; bar: number }[]>(`window.seen()`);
-	// Never the roster badge, never an inbox row that still reads as waiting, never a bar.
-	expect(seen.filter((look) => look.badge !== null || look.bar > 0)).toEqual([]);
-	expect(await evaluate<number>(TOTAL)).toBe(0);
+	const seen = await evaluate<{ badge: string | null; row: string | null; bar: number; total: number }[]>(`window.seen()`);
+	// Never the roster badge or header total, never an inbox row that still reads as waiting, never a bar.
+	expect(seen.filter((look) => look.badge !== null || look.bar > 0 || look.total > 0)).toEqual([]);
 	expect(seen.filter((look) => look.row !== null && !look.row.includes('已送出'))).toEqual([]);
 	await shot(browser!.tab, 'hide-flash-after-accepted');
 }, 60_000);
