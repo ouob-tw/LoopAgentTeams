@@ -156,7 +156,7 @@ test('no pass refusal names a host path, account, address or command', async () 
 	const answers: Response[] = [
 		await withPass('lat_pass_wrong', '/api/board'),
 		await withPass(pass, '/api/passkeys'),
-		await withPass(pass, '/api/asks/answer', { method: 'POST', ...JSON_BODY }),
+		await withPass(pass, '/api/agents/send', { method: 'POST', ...JSON_BODY }),
 		await withPass(pass, '/api/pd/approve', { method: 'POST', ...JSON_BODY }),
 		await withPass(pass, '/login'),
 		await withPass(pass, '/nothing')

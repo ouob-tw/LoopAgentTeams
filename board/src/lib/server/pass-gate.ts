@@ -58,6 +58,7 @@ export async function passRequest(event: RequestEvent, pass: string, resolve: (e
 	}
 
 	event.locals.device = null;
+	event.locals.viaPass = true;
 	const action = passAction(event.request.method, event.route.id);
 	const refusal = passRefusal(action);
 	let response: Response;

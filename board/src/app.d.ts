@@ -6,6 +6,8 @@ declare global {
 		interface Locals {
 			/** The logged-in device the request came from, or null. */
 			device: Device | null;
+			/** Whether the request came with the Morari pass (pass-gate.ts): the assistant acting for the user. */
+			viaPass: boolean;
 			/** The browser's address: the connection's own, or what a trusted proxy says it is. */
 			clientAddress: string;
 			/** Whether the browser reached the board over HTTPS, which only a trusted proxy can say. */

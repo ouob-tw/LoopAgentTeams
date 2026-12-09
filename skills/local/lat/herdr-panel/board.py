@@ -26,6 +26,8 @@ from questions import (
     _sections,
     _submit_question_answers_locked,
     _write_question_answer_locked,
+    answer_via,
+    find_request_answer,
     panel_journal_path,
     parse_question_answer,
     parse_question_options,
@@ -36,6 +38,7 @@ from questions import (
     render_answer_area,
 )
 from bindings import (
+    _binding_decisions_path,
     _notification_path,
     _read_pending,
     _send_notification,
@@ -523,17 +526,20 @@ def _board_answer(section, selections, text, note):
 
 def answer_question(
     questions_path, question_id, revision, expected_section_sha256,
-    *, selections=(), text="", note="",
+    *, selections=(), text="", note="", via=None, request_id=None,
 ):
     """Write and submit one answer exactly as the Herdr panel would.
 
     ``selections`` are 1-based option numbers in the order chosen; ``text`` is
-    the whole answer of a text question and the 其他 text of the others. Returns
+    the whole answer of a text question and the 其他 text of the others. An answer
+    a service sent through the board names it in ``via`` with its ``request_id``
+    (``answer_via``), which its decision record keeps. Returns
     ``submitted``, or refuses without writing as ``question_changed`` (stale
     revision or section hash), ``not_pending`` (already submitted or recorded)
     or ``invalid_answer`` (does not fit the question kind).
     """
     questions_path = Path(questions_path)
+    sent_by = answer_via(via, request_id)
 
     def refused(status, reason):
         return {"status": status, "id": question_id, "reason": reason}
@@ -570,7 +576,7 @@ def answer_question(
             questions_path, question_id, revision, expected_section_sha256, answer
         )
         submitted = _submit_question_answers_locked(
-            questions_path, {question_id: (revision, saved["section_sha256"])}
+            questions_path, {question_id: (revision, saved["section_sha256"])}, via=sent_by
         )
         return {
             "status": "submitted",
@@ -611,7 +617,8 @@ def notify_controller(questions_path, *, config_dir=None, state_dir=None):
 
 def answer_and_notify(
     questions_path, question_id, revision, expected_section_sha256,
-    *, selections=(), text="", note="", config_dir=None, state_dir=None,
+    *, selections=(), text="", note="", via=None, request_id=None, config_dir=None,
+    state_dir=None,
 ):
     """Answer, record and notify one question, as a panel submit does.
 
@@ -622,7 +629,7 @@ def answer_and_notify(
     """
     result = answer_question(
         questions_path, question_id, revision, expected_section_sha256,
-        selections=selections, text=text, note=note,
+        selections=selections, text=text, note=note, via=via, request_id=request_id,
     )
     if result["status"] != "submitted":
         return result
@@ -639,3 +646,32 @@ def answer_and_notify(
     if not result["notified"]:
         result["reason"] = notice["reason"]
     return result
+
+
+def board_find_answer(request_id, *, config_dir=None):
+    """The answer the bound controllers' decision records keep under ``request_id``.
+
+    ``found`` adds the record's ``id``, ``revision``, ``answer``, ``note`` and ``source``, and the
+    controller's ``session_id`` and ``hcom_name``; ``not_found`` when no record keeps it. A
+    controller whose decisions directory or records cannot be read is named in ``unreadable``
+    (``<hcom name>`` or ``<hcom name>:<record>``), so a miss there is not taken as proof the
+    answer was never recorded.
+    """
+    unreadable = []
+    seen = set()
+    for binding in list_bindings(config_dir=config_dir):
+        try:
+            decisions = _binding_decisions_path(binding)
+        except (KeyError, TypeError, ValueError, OSError):
+            unreadable.append(binding.get("hcom_name", ""))
+            continue
+        if decisions in seen:
+            continue
+        seen.add(decisions)
+        found, missed = find_request_answer(decisions, request_id)
+        name = binding.get("hcom_name", "")
+        unreadable += [name if record == "*" else f"{name}:{record}" for record in missed]
+        if found:
+            return {"status": "found", **found, "session_id": binding.get("session_id"),
+                    "hcom_name": binding.get("hcom_name")}
+    return {"status": "not_found", "unreadable": unreadable}

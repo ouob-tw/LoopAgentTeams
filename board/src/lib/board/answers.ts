@@ -19,7 +19,18 @@ export interface AnswerRequest {
 	/** The answer of a text question; the 其他 text of a choice question. */
 	text: string;
 	note: string;
+	/** Only from the Morari pass, and required there: the ID the assistant gave this answer, which
+	 *  `GET /api/answers/request` finds it by. */
+	requestId?: string;
 }
+
+/** Who sent an answer on the user's behalf, when not the user on the board (ADR 0017). */
+export type AnswerVia = 'morari';
+export const ANSWER_VIA_TEXT: Record<AnswerVia, string> = { morari: 'Morari 助理' };
+
+/** A request ID the assistant may give: letters, digits and `. _ : -`, as the helper takes it. */
+export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export const REQUEST_ID_REFUSAL = { error: 'invalid_request_id', reason: '請求編號只能用英數字與 . _ : -，最長 128 字。' } as const;
 
 /** Where an answer sent from the board stands. `ended`: the controller ended and its question
  *  file shows the answer was never recorded; `unknown`: it ended and the file does not tell. */
@@ -46,6 +57,11 @@ export interface SentAnswer {
 	title: string;
 	answer: string;
 	note: string;
+	/** Sent through the Morari pass, with the request ID it came with; absent for the user's own. */
+	via?: AnswerVia;
+	requestId?: string;
+	/** Whether the controller was told when it was sent; absent in lines from before #873. */
+	notified?: boolean;
 	state: AnswerState;
 	/** When the controller recorded it, or the board saw what else became of it; null while waiting. */
 	settledAt: string | null;
@@ -58,10 +74,20 @@ export type SentEntry = SentMessage | SentAnswer | LaunchView | WakeView | Switc
 /** The helper's own statuses, plus `ended` when the controller is no longer bound. */
 export type AnswerStatus = 'submitted' | 'question_changed' | 'not_pending' | 'invalid_answer' | 'error' | 'ended';
 
+/** How an answer came out, in one word for a caller that is not the page (the Morari assistant):
+ *  `answered`; `answered_with_problems` (written, but see `problems`); `refused`, with `reason`,
+ *  nothing written; `error`, with `reason`: whether anything was written is not known. */
+export type AnswerOutcome = 'answered' | 'answered_with_problems' | 'refused' | 'error';
+/** What went wrong after an answer was written: the controller was not told, or the sent log was
+ *  not written (the decision record still has it). */
+export type AnswerProblem = 'notify_failed' | 'log_failed';
+
 /** What `POST /api/answers` answers. Nothing was written unless `status` is `submitted`
  *  (an `error` may have left something behind; the page's next data tells). */
 export interface AnswerResponse {
 	status: AnswerStatus;
+	outcome: AnswerOutcome;
+	problems: AnswerProblem[];
 	/** Whether the controller was notified; null unless `submitted`. */
 	notified: boolean | null;
 	/** After a failed notification: whether the board's data now shows it as waiting to be resent.
@@ -74,6 +100,29 @@ export interface AnswerResponse {
 	/** Set when a submitted answer could not be written to the sent log. */
 	logError: string | null;
 }
+
+/** Whether the controller was told of an answer, as far as the board knows. `read_on_return`: not
+ *  told because it is closed for its event task; it reads the answer once back. */
+export type AnswerNotification = 'delivered' | 'failed' | 'read_on_return' | 'unknown';
+
+/** What `GET /api/answers/request` answers: the answer sent with that request ID, if the board
+ *  recorded one. `found: false` with `complete: false` is not proof it was never recorded: some
+ *  controller's decision records could not be read. */
+export type RequestLookup =
+	| { requestId: string; found: false; complete: boolean }
+	| {
+			requestId: string;
+			found: true;
+			controllerId: string;
+			hcomName: string;
+			questionId: string;
+			revision: number;
+			answer: string;
+			note: string;
+			/** Where it stands with its controller; null when only the decision record has it. */
+			state: AnswerState | null;
+			notification: AnswerNotification;
+	  };
 
 export type NotifyStatus = 'delivered' | 'no_pending' | 'failed' | 'error' | 'ended';
 

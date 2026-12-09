@@ -237,6 +237,8 @@ uv run --no-project python "$lat_dir/herdr-panel/lat_panel.py" question withdraw
 
 面板或看板送出答覆時，程式已對每一題做來源核對（與下方 `question provenance` 相同），通過的題目：答覆與備註原文、`<ID> r<版本>` 與來源（面板紀錄路徑、行號、`time`、`section_sha256`）已附在 `.lat/decisions/<ID>.md` 末尾的 `## 答覆（r<版本>，面板，…）`，狀態行改為 `- status: answered`，題目標為 `已記錄`。通知逐題列出題號、版本與答覆，分成已記錄與未記錄兩組；通知本身不是核准證據。
 
+使用者透過 Morari 助理（看板的 Morari 通行證）送出的答覆同樣經過上述核對，段落標題與來源行寫「Morari 助理」而不是「面板」（`## 答覆（r<版本>，Morari 助理，…）`、`- 來源：Morari 助理，…`），並多一行 `- 請求編號：<編號>`。這是使用者本人說的話、送出前已經使用者確認，照面板答覆一樣處理（含合併、推送、部署與更新主機技能題）。未記錄組裡這類答覆會註明 `sent by Morari 助理 (request ID <編號>)`；問題解決後重跑自動記錄會照樣寫上來源與編號，手動記錄時也要寫「Morari 助理」來源與 `- 請求編號：` 行，助理靠這個編號查答覆有沒有記下。
+
 1. **已記錄的題目**：只讀待決紀錄裡記下的答覆，判斷意思：
    - 指向明確：執行 `question approve --id "<ID>" --scope "<依答覆核准的方案與範圍>"`，在紀錄末尾補 `- 核准：` 行、狀態從 `answered` 改為 `approved`；不是 `answered` 或是求助題時拒絕，不改任何檔（求助題依「求助題結案」對過紀錄後改為 `resolved`）。
    - 看不懂、含糊，或一段答覆含糊涵蓋多題：依「版本」改版重問，紀錄保留舊答覆、狀態改回 `pending`、版本行改為新版本，並在聊天說明原因。
@@ -404,12 +406,14 @@ uv run --no-project python "$lat_dir/herdr-panel/lat_panel.py" board answered \
 uv run --no-project python "$lat_dir/herdr-panel/lat_panel.py" board answer \
   --questions "$questions" --id "<ID>" --revision <版本> \
   --expected-section-sha256 "<列出資料的 section_sha256>" \
-  [--select <選項序號>]... [--text "<文字>"] [--note "<備註>"]
+  [--select <選項序號>]... [--text "<文字>"] [--note "<備註>"] \
+  [--via=morari --request-id=<請求編號>]
 ```
 
 - `--select` 是選項在 `options` 中的序號，從 1 開始；複選題重複給，順序就是選取順序。
 - `--text` 在純文字題是答覆本身，在單選與複選題是「其他」的內容；只有空白視為沒有給。
 - 單選題給一個 `--select`，或只給 `--text`；複選題至少給一個 `--select` 或 `--text`；純文字題只給 `--text`。`--note` 可搭配任何答覆。
+- `--via` 與 `--request-id` 只由看板在答覆經 Morari 通行證送來時一起給：待決紀錄的來源寫「Morari 助理」並記下請求編號（英數字與 `. _ : -`，最長 128 字，不能以 `-` 開頭）。只給其中一個或編號不合格時回 `error`，不寫入任何東西。
 
 效果與使用者在 Herdr 面板作答並送出相同：以「答覆格式」寫入答覆區並勾選送出、寫面板紀錄、自動記錄到待決紀錄、送 `lat-panel` 通知；主控照「收到 `lat-panel` 通知」處理。原有的草稿會被這次的答覆取代。
 
@@ -422,6 +426,14 @@ uv run --no-project python "$lat_dir/herdr-panel/lat_panel.py" board answer \
 | `error` | 1 | 其他失敗，例如問題檔讀不到或題目缺少作答區。 |
 
 結束碼 1 的結果都附 `reason`。`question_changed`、`not_pending`、`invalid_answer` 時問題檔與面板紀錄沒有改變；`error` 多半也沒有寫入，但寫檔途中失敗（例如面板紀錄寫不進去）可能已留下草稿或已送出的答案，須重新列出資料確認。通知失敗而待送通知也記不下來時（`reason` 會說明），答案仍算有通知要送：`board list` 的 `notification_pending` 為 `true`，狀態目錄恢復可用後重送通知會補送。重送通知補送不了時，須由使用者在聊天告知主控。
+
+### 依請求編號查答覆
+
+```bash
+uv run --no-project python "$lat_dir/herdr-panel/lat_panel.py" board find-answer --request-id=<請求編號>
+```
+
+在目前綁定的每個主控的待決紀錄裡找含 `- 請求編號：<編號>` 的答覆段落。找到時 `status` 為 `found`，附題號 `id`、`revision`、`answer`、`note`、來源 `source` 與主控的 `session_id`、`hcom_name`；找不到時為 `not_found`，`unreadable` 列出讀不到待決紀錄目錄的主控（不是空的就不能斷定沒有記下）。
 
 ### 重送通知
 

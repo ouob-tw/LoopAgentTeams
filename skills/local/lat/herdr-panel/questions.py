@@ -881,7 +881,9 @@ def submit_question_answers(questions_path, expected_questions):
         return _submit_question_answers_locked(questions_path, expected_questions)
 
 
-def _submit_question_answers_locked(questions_path, expected_questions):
+def _submit_question_answers_locked(questions_path, expected_questions, *, via=None):
+    """Mark the answers submitted. ``via`` (an ``ANSWER_VIA`` dict) goes into the journal entry,
+    where provenance finds it, so every recording of these answers names that source."""
     document = _read_text_exact(questions_path)
     sections = _sections(document)
     by_id = {}
@@ -931,6 +933,7 @@ def _submit_question_answers_locked(questions_path, expected_questions):
             details={
                 "questions_path": _question_key(questions_path),
                 "submitted_questions": submitted_ids,
+                **(via or {}),
             },
         )
     updated_by_id = {item["id"]: item for item in _sections(updated)}
@@ -997,6 +1000,9 @@ def question_provenance(
         "time": entry.get("time"),
         "questions_path": _question_key(source_questions_path),
         "section_sha256": section_sha256,
+        # Who sent it, when not the panel itself: see ``answer_via``.
+        "via": entry.get("answer_via"),
+        "request_id": entry.get("request_id"),
     }
 
 
@@ -1201,6 +1207,23 @@ def _set_recorded_locked(
 
 
 ANSWERED_STATUS = "answered"
+# An answer sent through the board on the user's behalf by a service: what its record calls the
+# source (the board's Morari pass), and the request ID that service gave it, which it looks the answer up by.
+ANSWER_SOURCES = {"morari": "Morari 助理"}
+REQUEST_ID_LINE = "- 請求編號："
+_REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+def answer_via(via, request_id):
+    """The journal details of an answer sent by ``via`` with ``request_id``; ``{}`` for neither."""
+    if via is None and request_id is None:
+        return {}
+    if via not in ANSWER_SOURCES:
+        raise ValueError(f"unknown answer source: {via}")
+    if not isinstance(request_id, str) or not _REQUEST_ID.fullmatch(request_id):
+        raise ValueError("an answer sent through a service needs a request ID of letters, "
+                         "digits and . _ : - (at most 128)")
+    return {"answer_via": via, "request_id": request_id}
 
 
 def _indented(text):
@@ -1209,12 +1232,12 @@ def _indented(text):
 
 
 def _write_decision_answer(decision_path, section, answer, note, *, channel, source,
-                           recorded_by, now=None, statuses=("pending",)):
+                           recorded_by, now=None, statuses=("pending",), request_id=None):
     """Append one answer to a decision record in one of ``statuses`` and mark it answered.
 
-    ``channel`` (面板 or 聊天) heads the section and the source line; panel and chat
-    answers share every other line. Returns the record's ``(previous, written)``
-    text, for ``_restore_decision``.
+    ``channel`` (面板, 聊天, or a service of ``ANSWER_SOURCES``) heads the section and the
+    source line; every channel shares the other lines. A service's answer also keeps its
+    ``request_id``. Returns the record's ``(previous, written)`` text, for ``_restore_decision``.
     """
     if not decision_path.parent.is_dir():
         raise ValueError(f"decisions directory does not exist: {decision_path.parent}")
@@ -1244,6 +1267,7 @@ def _write_decision_answer(decision_path, section, answer, note, *, channel, sou
             lines.append(f"- 備註：{_indented(note)}")
         lines += [
             f"- 來源：{channel}，{source}",
+            *([f"{REQUEST_ID_LINE}{request_id}"] if request_id else []),
             f"- 記錄：{recorded_by}；答覆的意思與核准範圍由主控判斷後補寫",
         ]
         updated = (
@@ -1251,6 +1275,58 @@ def _write_decision_answer(decision_path, section, answer, note, *, channel, sou
         ).rstrip("\n") + "\n\n" + "\n".join(lines) + "\n"
         _replace_locked(decision_path, updated)
         return text, updated
+
+
+def _list_item_value(lines, at, prefix):
+    """The value of the list item at ``lines[at]``, with its continuation lines (``_indented``)."""
+    value = [lines[at][len(prefix):]]
+    for line in lines[at + 1:]:
+        if not line.startswith("  "):
+            break
+        value.append(line[2:])
+    return "\n".join(value)
+
+
+def find_request_answer(decisions_path, request_id):
+    """The answer a decision record in ``decisions_path`` keeps under ``request_id``, and the
+    names of the records that could not be read, as ``(found, unreadable)``.
+
+    ``found`` is None, or ``id``, ``revision``, ``answer``, ``note`` and ``source`` (the
+    channel); the latest such answer section wins. A directory that is not there is unreadable
+    as a whole (``["*"]``): it may hold the answer.
+    """
+    if not _REQUEST_ID.fullmatch(request_id or ""):
+        return None, []
+    if not Path(decisions_path).is_dir():
+        return None, ["*"]
+    wanted = f"{REQUEST_ID_LINE}{request_id}"
+    heading = re.compile(r"^## 答覆（r(?P<revision>\d+)，(?P<channel>[^，]+)，")
+    found = None
+    unreadable = []
+    for path in sorted(Path(decisions_path).glob("*.md")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            unreadable.append(path.stem)
+            continue
+        if wanted not in text:
+            continue
+        lines = text.splitlines()
+        starts = [at for at, line in enumerate(lines) if line.startswith("## ")] + [len(lines)]
+        for start, end in zip(starts, starts[1:]):
+            match = heading.match(lines[start])
+            section = lines[start:end]
+            if not match or wanted not in section:
+                continue
+            answer = note = ""
+            for at, line in enumerate(section):
+                if line.startswith("- 答覆："):
+                    answer = _list_item_value(section, at, "- 答覆：")
+                elif line.startswith("- 備註："):
+                    note = _list_item_value(section, at, "- 備註：")
+            found = {"id": path.stem, "revision": int(match["revision"]), "answer": answer,
+                     "note": note, "source": match["channel"]}
+    return found, unreadable
 
 
 def set_decision_preauth(decision_path, verdict_line, *, now=None):
@@ -1340,11 +1416,14 @@ def _record_answer_locked(questions_path, journal_path, question_id, decisions_p
             raise ValueError(unknown)
         proof = question_provenance(questions_path, journal_path, question_id)
         decision_path = decisions_path / f"{question_id}.md"
+        via = proof.get("via")
         previous, written = _write_decision_answer(
-            decision_path, section, answer, note, channel="面板",
+            decision_path, section, answer, note,
+            channel=ANSWER_SOURCES[via] if via in ANSWER_SOURCES else "面板",
             source=f"{proof['journal_path']} 第 {proof['journal_line']} 行，"
                    f"time {proof['time']}，section_sha256 {proof['section_sha256']}",
-            recorded_by="送出時由 lat-panel 自動記錄", now=now)
+            recorded_by="送出時由 lat-panel 自動記錄", now=now,
+            request_id=proof.get("request_id") if via in ANSWER_SOURCES else None)
     except (OSError, ValueError, AttributeError, TypeError) as error:
         # The last two: a journal line that is JSON but not an entry.
         outcome["reason"] = str(error)

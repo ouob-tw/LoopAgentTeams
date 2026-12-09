@@ -6,6 +6,7 @@ import { ledgerFrom, type LedgerRounds, type LedgerView } from '../board/ledger.
 import { forgetEvidence, linkEvidence } from './ledger-evidence.ts';
 import type { HelperController, HelperQuestion } from '../board/types.ts';
 import type { PreauthSettings } from '../board/preauth.ts';
+import type { AnswerVia } from '../board/answers.ts';
 import { fixedModel, type CurrentSettings } from '../board/models.ts';
 import type { TranscriptItem, TranscriptPage } from '../board/transcript.ts';
 import { usageFrom } from '../board/usage.ts';
@@ -209,6 +210,8 @@ interface HelperAnswer {
 	select: number[];
 	text: string;
 	note: string;
+	/** Sent through the Morari pass: its decision record names that source and keeps the ID. */
+	via?: { source: AnswerVia; requestId: string };
 }
 
 /** Write and submit one answer, as the Herdr panel does. */
@@ -224,7 +227,30 @@ export function answerQuestion(config: BoardConfig, answer: HelperAnswer): Promi
 	];
 	if (answer.text.trim()) args.push(`--text=${answer.text}`);
 	if (answer.note.trim()) args.push(`--note=${answer.note}`);
+	if (answer.via) args.push(`--via=${answer.via.source}`, `--request-id=${answer.via.requestId}`);
 	return writeCommand(config, args);
+}
+
+/** The answer a bound controller's decision record keeps under a request ID. `unreadable`: how
+ *  many controllers' records could not be looked in, when it was not found. */
+export type FoundAnswer =
+	| { ok: true; found: { id: string; revision: number; answer: string; note: string; sessionId: string; hcomName: string } | null; unreadable: number }
+	| { ok: false; reason: string };
+
+export async function findAnswer(config: BoardConfig, requestId: string): Promise<FoundAnswer> {
+	const read = await run(config, ['find-answer', `--request-id=${requestId}`]);
+	const parsed = parseJsonOutput<Record<string, unknown> | null>(read, '輔助工具的輸出不是 JSON');
+	if (!parsed.ok) return parsed;
+	const out = parsed.value;
+	if (read.failure || !out) return { ok: false, reason: (typeof out?.reason === 'string' && out.reason) || read.failure || '輔助工具沒有輸出' };
+	if (out.status === 'not_found') return { ok: true, found: null, unreadable: Array.isArray(out.unreadable) ? out.unreadable.length : 0 };
+	const text = (value: unknown) => (typeof value === 'string' ? value : '');
+	if (out.status !== 'found' || typeof out.id !== 'string' || !Number.isInteger(out.revision)) return { ok: false, reason: '輔助工具的輸出不是預期的格式' };
+	return {
+		ok: true,
+		found: { id: out.id, revision: out.revision as number, answer: text(out.answer), note: text(out.note), sessionId: text(out.session_id), hcomName: text(out.hcom_name) },
+		unreadable: 0
+	};
 }
 
 /** Resend the pending notification of one question file. Rewrites no answer. */

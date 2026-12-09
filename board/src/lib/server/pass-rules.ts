@@ -63,12 +63,15 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'GET /api/transcript/events': ['later', '主控對話即時更新'],
 
 	// --- Answers (#873) --------------------------------------------------------------------------
-	'POST /api/answers': ['later', '回答待答題'],
-	'POST /api/answers/notify': ['later', '重新通知主控答覆'],
-	'POST /api/asks/answer': ['later', '回答 Agent 提問'],
-	'POST /api/asks/resend': ['later', '重送 Agent 提問'],
-	'POST /api/inbox/read': ['later', '標已讀'],
-	'POST /api/inbox/unread': ['later', '標未讀'],
+	// An answer through the pass is the user's own, recorded with the source Morari 助理 and the
+	// assistant's request ID, which the lookup finds it by.
+	'POST /api/answers': ['pass', '回答待答題'],
+	'GET /api/answers/request': ['pass', '依請求編號查答覆'],
+	'POST /api/answers/notify': ['pass', '重新通知主控答覆'],
+	'POST /api/asks/answer': ['pass', '回答 Agent 提問'],
+	'POST /api/asks/resend': ['pass', '重送 Agent 提問'],
+	'POST /api/inbox/read': ['pass', '標已讀'],
+	'POST /api/inbox/unread': ['pass', '標未讀'],
 
 	// --- Agents (#874) ---------------------------------------------------------------------------
 	'POST /api/agents/send': ['later', '傳話給 Agent'],

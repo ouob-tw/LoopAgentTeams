@@ -190,6 +190,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 const handleAllowed: Handle = ({ event, resolve }) => {
 	event.locals.requestId = requestIdOf(event);
 	event.locals.redact = redactorFor(event);
+	event.locals.viaPass = false;
 	return withRequestId(event.locals.requestId, async () => {
 		let response: Response;
 		try {

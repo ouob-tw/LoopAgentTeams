@@ -331,6 +331,12 @@ export interface HelperPlan extends FixedOutput {
 	unattended?: Record<string, unknown>;
 	/** Notifying the controller fails with this reason; the answer is still written. */
 	notifyFails?: string;
+	/** The answers kept under a request ID, as the decision records keep them: `answer --via`
+	 *  adds to it, `find-answer` reads it. */
+	requests?: Record<string, Record<string, unknown>>;
+	/** The controllers `find-answer` could not look in. */
+	requestsUnreadable?: string[];
+	'find-answer'?: FixedOutput;
 	/** `board transcript` waits this long on a child process instead of reading, writing the
 	 *  child's PID to transcript-child.pid. */
 	transcriptChildMs?: number;
@@ -380,7 +386,7 @@ export interface Fixture {
 	listed(): HelperController[];
 	helperCalls(): number;
 	/** The argument list of every helper call so far that ran this `board` command. */
-	helperArgs(command: 'list' | 'questions' | 'answered' | 'answer' | 'notify' | 'transcript' | 'provider' | 'launch-args' | 'tracked-pid' | 'prune-reports' | 'ledger' | 'ledger-rounds' | 'unattended'): string[][];
+	helperArgs(command: 'list' | 'questions' | 'answered' | 'answer' | 'find-answer' | 'notify' | 'transcript' | 'provider' | 'launch-args' | 'tracked-pid' | 'prune-reports' | 'ledger' | 'ledger-rounds' | 'unattended'): string[][];
 	/** Rewrite the binding registry file, the way a controller binding or unbinding does. */
 	touchRegistry(): void;
 	report(sessionId: string, fields: Partial<Report> & { tag: Report['tag'] }): void;
