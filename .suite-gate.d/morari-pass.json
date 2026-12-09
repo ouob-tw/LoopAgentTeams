@@ -1,0 +1,33 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/board/morari-pass.ts",
+        "board/src/lib/components/MorariPassSettings.svelte",
+        "board/src/lib/server/morari-pass.ts",
+        "board/src/lib/server/pass-gate.ts",
+        "board/src/lib/server/pass-rules.ts",
+        "board/src/routes/api/morari-pass/**",
+        "board/src/hooks.server.ts",
+        "board/src/lib/server/auth-log.ts",
+        "board/src/lib/server/login-steps.ts",
+        "board/src/lib/server/login-limit.ts",
+        "board/src/lib/components/Settings.svelte",
+        "board/tests/server/morari-pass.test.ts",
+        "board/tests/browser/morari-pass-settings-page.test.ts"
+      ],
+      "tests": [
+        "board/tests/server/morari-pass.test.ts",
+        "board/tests/browser/morari-pass-settings-page.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/routes/**"
+      ],
+      "tests": [
+        "board/tests/server/morari-pass.test.ts"
+      ]
+    }
+  ]
+}

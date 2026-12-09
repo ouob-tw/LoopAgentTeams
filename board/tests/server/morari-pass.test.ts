@@ -4,7 +4,7 @@
 // the login lock, and no refusal names anything of the host.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { hostname, userInfo } from 'node:os';
+import { homedir, hostname, tmpdir, userInfo } from 'node:os';
 import { join, relative } from 'node:path';
 import type { InboxItem } from '../../src/lib/board/types.ts';
 import type { PassStatus } from '../../src/lib/board/morari-pass.ts';
@@ -164,7 +164,7 @@ test('no pass refusal names a host path, account, address or command', async () 
 	writeFileSync(stateFile('morari-pass.json'), 'not json');
 	answers.push(await withPass(pass, '/api/board'));
 	writeFileSync(stateFile('morari-pass.json'), kept);
-	const forbidden = [fixture.dir, userInfo().username, hostname(), '127.0.0.1', '/home/', '/tmp/', 'bun ', 'board ', 'morari-pass.json'];
+	const forbidden = [fixture.dir, tmpdir(), homedir(), userInfo().username, hostname(), '127.0.0.1', 'bun ', 'board ', 'morari-pass.json'];
 	const errors: string[] = [];
 	for (const response of answers) {
 		const body = await response.text();
