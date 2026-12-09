@@ -44,7 +44,7 @@ bun run board start
 bun run board password
 ```
 
-輸入時畫面不顯示，要輸入兩次且一致才生效。還沒設定密碼時任何人都無法登入：登入畫面只說還沒設定，不顯示指令（沒登入的人看不到任何主機指令、路徑或內部位址）；要執行的指令印在 `bun run board start` 的輸出與看板的服務紀錄（`login_setup_needed`）。
+輸入時畫面不顯示，要輸入兩次且一致才生效。還沒設定密碼時任何人都無法登入：登入畫面只說還沒設定，不顯示指令（沒登入的人看不到任何主機指令、路徑或內部位址）；要執行的指令印在 `bun run board start` 的輸出，也在有人打開登入畫面時寫進服務紀錄（`journalctl --user -u lat-board -o cat | grep '"logger":"board.setup"'`，`message` 是 `login_setup_needed`，`advice` 是要做的事）。
 
 **設定 TOTP（第二道驗證）**：在主機的 `board` 目錄執行
 

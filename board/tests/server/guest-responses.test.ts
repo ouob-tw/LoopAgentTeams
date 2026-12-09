@@ -128,9 +128,9 @@ async function clientAnswers(fixture: Fixture): Promise<Answer[]> {
 }
 
 /** A request to the demo address: the board's port with the demo host name, as the proxy sends it. */
-function demo(path: string, method = 'GET'): Promise<Answer> {
+function demo(fixture: Fixture, path: string, method = 'GET'): Promise<Answer> {
 	return new Promise((resolve, reject) => {
-		const { hostname: host, port } = new URL(configured.url);
+		const { hostname: host, port } = new URL(fixture.url);
 		const req = request({ hostname: host, port, path, method, headers: { host: DEMO_HOST } }, (res) => {
 			let body = '';
 			res.setEncoding('utf8');
@@ -211,7 +211,7 @@ describe('a board with everything set', () => {
 	});
 
 	test("no answer of the demo address names the host; its login redirect goes to the board's public address", async () => {
-		const answers = await Promise.all([demo('/d1/'), demo('/nothing.txt'), demo('/d1/', 'POST'), demo('/__login?code=x&state=y')]);
+		const answers = await Promise.all([demo(configured, '/d1/'), demo(configured, '/nothing.txt'), demo(configured, '/d1/', 'POST'), demo(configured, '/__login?code=x&state=y')]);
 		expect(leaks(configured, answers)).toEqual([]);
 		expect(answers[0].status).toBe(303);
 		expect(answers[0].text).toContain(`location: ${BOARD}/demo-login?`);

@@ -34,8 +34,8 @@ export function readLoginSettings(stateDir: string): LoginSettings {
 }
 
 /** What the host must do before anyone can log in, one line each; empty when logging in works.
- *  `passkeys` says whether the board's address is set, without which a passkey cannot be made. */
-export function loginSetupAdvice(settings: LoginSettings, passkeys: boolean): string[] {
+ *  `addressSet`: whether the board's address is set, without which a passkey cannot be made. */
+export function loginSetupAdvice(settings: LoginSettings, addressSet: boolean): string[] {
 	const run = (args: string) => `在${BOARD_FOLDER}執行 ${hostCommand(args)}`;
 	if (settings.password === 'unset') return [`看板還沒設定密碼，無法登入：${run('password')}。`];
 	if (settings.password === 'unreadable') return [`看板的密碼檔讀不出來，無法登入：${run('password')} 重新設定。`];
@@ -44,8 +44,19 @@ export function loginSetupAdvice(settings: LoginSettings, passkeys: boolean): st
 	if (settings.totp === 'set' || settings.passkeys === 'set') return [];
 	return [
 		`看板還沒設定第二道驗證，無法登入：${run('totp')}，用手機的驗證器 App 掃描它顯示的 QR code。`,
-		passkeys
+		addressSet
 			? `或改用 passkey：${run('passkey code')}，再到看板登入頁按「改為登記 passkey」，輸入密碼與登記碼。`
-			: '要改用 passkey，先設定看板的網址（LAT_BOARD_URL）。'
+			: `要改用 passkey，${NO_ADDRESS}`
 	];
+}
+
+const NO_ADDRESS = '先設定看板的網址（LAT_BOARD_URL）。';
+
+/** What `bun run board start` says about logging in: the advice, and, whenever the board's address
+ *  is not set, the setting passkeys need. Pages only say the address is not set (passkey-here.ts),
+ *  as guests can read their code, so the setting is named here, on the host. */
+export function startAdvice(settings: LoginSettings, addressSet: boolean): string[] {
+	const advice = loginSetupAdvice(settings, addressSet);
+	if (addressSet || advice.some((line) => line.includes(NO_ADDRESS))) return advice;
+	return [...advice, `看板沒有設定網址，passkey 不能用；要用 passkey，${NO_ADDRESS}`];
 }

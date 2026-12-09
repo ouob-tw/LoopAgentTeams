@@ -1,7 +1,7 @@
 // What the host is told to run before anyone can log in (#876): the login page no longer says it.
 import { expect, test } from 'bun:test';
 import { BOARD_FOLDER, hostCommand } from '#lib/server/host-command.ts';
-import { loginSetupAdvice, type LoginSetting, type LoginSettings } from '#lib/server/login-setup.ts';
+import { loginSetupAdvice, startAdvice, type LoginSetting, type LoginSettings } from '#lib/server/login-setup.ts';
 
 const settings = (password: LoginSetting, totp: LoginSetting = 'set', passkeys: LoginSetting = 'unset'): LoginSettings => ({ password, totp, passkeys });
 
@@ -29,4 +29,12 @@ test('with no second step, the advice offers TOTP and, once the address is set, 
 test('a board that can log in needs no advice', () => {
 	expect(loginSetupAdvice(settings('set'), true)).toEqual([]);
 	expect(loginSetupAdvice(settings('set', 'unset', 'set'), false)).toEqual([]);
+});
+
+test('start names the address setting whenever it is unset, once, even when logging in works', () => {
+	expect(startAdvice(settings('set'), true)).toEqual([]);
+	expect(startAdvice(settings('set'), false)).toEqual(['看板沒有設定網址，passkey 不能用；要用 passkey，先設定看板的網址（LAT_BOARD_URL）。']);
+	const none = startAdvice(settings('set', 'unset', 'unset'), false);
+	expect(none.filter((line) => line.includes('LAT_BOARD_URL'))).toHaveLength(1);
+	expect(startAdvice(settings('unset'), false)).toHaveLength(2);
 });

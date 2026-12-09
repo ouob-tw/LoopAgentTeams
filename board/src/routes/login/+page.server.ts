@@ -12,7 +12,7 @@ export const load = () => {
 	const advice = loginSetupAdvice(settings, passkeySite !== null);
 	if (advice.join('\n') !== lastAdvice) {
 		lastAdvice = advice.join('\n');
-		for (const line of advice) log('WARNING', 'board.login', 'login_setup_needed', { advice: line });
+		for (const line of advice) log('WARNING', 'board.setup', 'login_setup_needed', { advice: line });
 	}
 	return {
 		...settings,

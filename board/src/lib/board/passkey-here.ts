@@ -2,8 +2,8 @@
 // means; shared by the login page and the settings. Browser only.
 import { WebAuthnError } from '@simplewebauthn/browser';
 
-/** What a page says when the board's address is not set. It is read before login, so it names no
- *  host setting (#876): the host's `bun run board start` and log say which one. */
+/** What a page says when the board's address is not set. Guests can read this code, so it names no
+ *  host setting (#876): `bun run board start` names it (login-setup.ts `startAdvice`). */
 export const NO_PASSKEY_ADDRESS = '看板沒有設定網址，不能用 passkey。';
 
 /** Why this page cannot use the board's passkeys, which work only at `origin` (the board's
