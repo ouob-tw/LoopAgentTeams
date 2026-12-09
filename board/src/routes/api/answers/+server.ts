@@ -1,5 +1,5 @@
 import { json } from '@sveltejs/kit';
-import { REQUEST_ID, type AnswerRequest } from '#lib/board/answers.ts';
+import { REQUEST_ID, REQUEST_ID_REFUSAL, type AnswerRequest } from '#lib/board/answers.ts';
 import { submitAnswer } from '#lib/server/answer.ts';
 import { getBoard } from '#lib/server/board.ts';
 import type { RequestHandler } from './$types';
@@ -13,7 +13,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	const body: Partial<Record<keyof AnswerRequest, unknown>> | null = await request.json().catch(() => null);
 	const { controllerId, questionId, revision, sectionSha256, select, text, note, requestId } = body ?? {};
 	if (locals.viaPass && !(isText(requestId) && REQUEST_ID.test(requestId))) {
-		return json({ error: 'invalid_request_id', reason: '請求編號只能用英數字與 . _ : -，最長 128 字。' }, { status: 400 });
+		return json(REQUEST_ID_REFUSAL, { status: 400 });
 	}
 	if (
 		!isText(controllerId) ||

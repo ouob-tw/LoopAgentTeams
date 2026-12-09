@@ -74,9 +74,15 @@ function save() {
 /** @param {string} status @param {string | undefined} id @param {string} reason */
 const refused = (status, id, reason) => ({ output: { status, id, reason }, exit: 1 });
 
+/** As the real `answer_via`: a source and a well-formed request ID together, or neither. */
+const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const badVia = (/** @type {Record<string, string[]>} */ given) =>
+	(given.via || given['request-id']) && (given.via?.[0] !== 'morari' || !REQUEST_ID.test(given['request-id']?.[0] ?? ''));
+
 async function answer() {
 	const given = options();
 	const id = given.id?.[0];
+	if (badVia(given)) return { output: { status: 'error', reason: 'an answer sent through a service needs a request ID' }, exit: 1 };
 	const controller = listed(given.questions?.[0]);
 	if (!controller) return { output: { status: 'error', reason: 'questions file not found' }, exit: 1 };
 	const question = controller.questions.find((/** @type {any} */ candidate) => candidate.id === id);
@@ -123,7 +129,7 @@ async function answer() {
 		Object.assign(output, { notified: false, reason: plan.notifyFails });
 	}
 	const requestId = given['request-id']?.[0];
-	if (given.via && requestId) {
+	if (requestId) {
 		plan.requests = { ...plan.requests, [requestId]: { id, revision: question.revision, answer: question.answer, note: question.note, source: 'Morari 助理', session_id: controller.session_id, hcom_name: controller.hcom_name } };
 	}
 	save();
@@ -176,7 +182,9 @@ function notify() {
 
 /** The answer kept under a request ID. */
 function findAnswer() {
-	const found = plan.requests?.[options()['request-id']?.[0] ?? ''];
+	const requestId = options()['request-id']?.[0];
+	if (requestId === undefined) return { output: { status: 'error', reason: 'the following arguments are required: --request-id' }, exit: 2 };
+	const found = plan.requests?.[requestId];
 	return { output: found ? { status: 'found', ...found } : { status: 'not_found', unreadable: plan.requestsUnreadable ?? [] } };
 }
 

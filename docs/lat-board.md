@@ -133,7 +133,7 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 - Morari 以標頭 `X-Morari-Pass` 送出通行證。看板把它當成一種連線身分：不建立登入裝置、不發 Cookie，錯誤的通行證和輸錯密碼共用同一個登入失敗計數與鎖定。
 - 能做什麼由 `board/src/lib/server/pass-rules.ts` 的分類表決定：每個接口標成「通行證可用」（`pass` 已開放、`later` 尚未開放）、「需要 passkey」或「登入管理」；表上沒有的一律拒絕，新增接口沒分類時測試失敗。目前開放的是讀取（主控、Agent、待答題、回報、工作總表等）與答題（待答題、Agent 提問、重送通知、回報已讀）。
 - 答題：`POST /api/answers` 經通行證時必須帶 Morari 產生的 `requestId`（英數字與 `. _ : -`，最長 128 字），照原路徑核對題號、版本與題目雜湊。答覆算使用者本人的：待決紀錄的答覆段落寫來源「Morari 助理」與請求編號（和答案同一次寫入），送出紀錄也記一份並在看板上標「經 Morari 助理」。回應的 `outcome` 是 `answered`、`answered_with_problems`（`problems` 列出 `notify_failed` 主控沒收到通知、`log_failed` 送出紀錄沒寫進去）、`refused`（`reason` 說明：版本已變、已被答過、主控已結束等，什麼都沒寫）或 `error`（不確定有沒有寫入，先查詢）。
-- 查詢：`GET /api/answers/request?id=<請求編號>` 回傳有沒有記下（`found`）、記下的題號與答案、在主控那邊的狀態，以及主控通知狀態（`delivered`、`failed`、`unknown`）。先看送出紀錄，沒有時從待決紀錄找，所以送出紀錄寫入失敗也查得到；別人送的答覆沒有這個編號，查不到。`found: false` 且 `complete: false` 表示有主控的待決紀錄讀不到，不能斷定沒記下；讀不出待決紀錄時回 502 `lookup_failed`，結果仍不明。
+- 查詢：`GET /api/answers/request?id=<請求編號>` 回傳有沒有記下（`found`）、記下的題號與答案、在主控那邊的狀態，以及主控通知狀態（`delivered`、`failed`、`unknown`）。先看送出紀錄，沒有時從目前綁定中主控的待決紀錄找，所以送出紀錄寫入失敗也查得到（主控之後停用 LAT 就查不到）；別人送的答覆沒有這個編號，查不到。`found: false` 且 `complete: false` 表示有主控的待決紀錄讀不到，不能斷定沒記下；讀不出待決紀錄時回 502 `lookup_failed`，結果仍不明。
 - 設定頁顯示啟用／停用狀態與最近一次使用（時間、動作、結果，動作是分類表每一列寫的簡短名稱，例如「讀任務總表」）；每次使用另在服務紀錄留一行 `"logger":"board.pass"`、`"message":"pass_used"`（含接口 `route` 與動作名稱），不含題目內容或傳話全文。
 
 ## 測試用登入

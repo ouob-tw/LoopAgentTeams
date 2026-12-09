@@ -653,8 +653,9 @@ def board_find_answer(request_id, *, config_dir=None):
 
     ``found`` adds the record's ``id``, ``revision``, ``answer``, ``note`` and ``source``, and the
     controller's ``session_id`` and ``hcom_name``; ``not_found`` when no record keeps it. A
-    controller whose decisions directory cannot be resolved is passed over and named in
-    ``unreadable``, so a miss there is not taken as proof the answer was never recorded.
+    controller whose decisions directory or records cannot be read is named in ``unreadable``
+    (``<hcom name>`` or ``<hcom name>:<record>``), so a miss there is not taken as proof the
+    answer was never recorded.
     """
     unreadable = []
     seen = set()
@@ -667,7 +668,9 @@ def board_find_answer(request_id, *, config_dir=None):
         if decisions in seen:
             continue
         seen.add(decisions)
-        found = find_request_answer(decisions, request_id)
+        found, missed = find_request_answer(decisions, request_id)
+        name = binding.get("hcom_name", "")
+        unreadable += [name if record == "*" else f"{name}:{record}" for record in missed]
         if found:
             return {"status": "found", **found, "session_id": binding.get("session_id"),
                     "hcom_name": binding.get("hcom_name")}

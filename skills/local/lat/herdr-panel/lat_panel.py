@@ -603,7 +603,7 @@ def _build_parser():
     answer.add_argument("--select", type=int, action="append", default=[])
     answer.add_argument("--text", default="")
     answer.add_argument("--note", default="")
-    # An answer a service sent on the user's behalf through the board (ADR 0017).
+    # An answer a service sent on the user's behalf through the board (the Morari pass).
     answer.add_argument("--via", choices=sorted(ANSWER_SOURCES))
     answer.add_argument("--request-id")
     find_answer = board_commands.add_parser("find-answer")

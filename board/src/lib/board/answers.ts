@@ -30,6 +30,7 @@ export const ANSWER_VIA_TEXT: Record<AnswerVia, string> = { morari: 'Morari 助�
 
 /** A request ID the assistant may give: letters, digits and `. _ : -`, as the helper takes it. */
 export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export const REQUEST_ID_REFUSAL = { error: 'invalid_request_id', reason: '請求編號只能用英數字與 . _ : -，最長 128 字。' } as const;
 
 /** Where an answer sent from the board stands. `ended`: the controller ended and its question
  *  file shows the answer was never recorded; `unknown`: it ended and the file does not tell. */
@@ -100,8 +101,9 @@ export interface AnswerResponse {
 	logError: string | null;
 }
 
-/** Whether the controller was told of an answer, as far as the board knows. */
-export type AnswerNotification = 'delivered' | 'failed' | 'unknown';
+/** Whether the controller was told of an answer, as far as the board knows. `read_on_return`: not
+ *  told because it is closed for its event task; it reads the answer once back. */
+export type AnswerNotification = 'delivered' | 'failed' | 'read_on_return' | 'unknown';
 
 /** What `GET /api/answers/request` answers: the answer sent with that request ID, if the board
  *  recorded one. `found: false` with `complete: false` is not proof it was never recorded: some

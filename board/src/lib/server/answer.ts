@@ -92,6 +92,7 @@ export async function submitAnswer(board: Board, request: AnswerRequest, via: An
 	const bound = await boundNow(board, request.controllerId);
 	if (!bound.binding) return { status: 409, body: refused(bound.status, bound.reason) };
 	const { binding } = bound;
+	const sentBy = via && request.requestId ? { via, requestId: request.requestId } : null;
 
 	const result = await answerQuestion(board.config, {
 		questionsPath: binding.questions_path,
@@ -101,7 +102,7 @@ export async function submitAnswer(board: Board, request: AnswerRequest, via: An
 		select: request.select,
 		text: request.text,
 		note: request.note,
-		via: via && request.requestId ? { source: via, requestId: request.requestId } : undefined
+		via: sentBy ? { source: sentBy.via, requestId: sentBy.requestId } : undefined
 	});
 
 	let body: AnswerResponse;
@@ -118,7 +119,7 @@ export async function submitAnswer(board: Board, request: AnswerRequest, via: An
 			title: question?.title ?? '',
 			answer: answerText(question ?? { kind: 'text', options: [] }, request.select, request.text),
 			note: request.note.trim(),
-			...(via && request.requestId ? { via, requestId: request.requestId } : {}),
+			...sentBy,
 			notified: result.notified === true
 		};
 		const entry: SentAnswer = { ...sent, state: 'waiting', settledAt: null };
@@ -159,9 +160,8 @@ export async function submitAnswer(board: Board, request: AnswerRequest, via: An
 /**
  * The answer sent with this request ID through the Morari pass, as the board recorded it: from the
  * sent log, else (its line was not written) from the bound controllers' decision records, which the
- * helper writes the ID into with the answer. Whether the controller was told is what the sent log
- * says, brought up to date by the controller's binding: a notification still owed is `failed`, one
- * no longer owed was sent since. `null` when the records could not be looked in: not known.
+ * helper writes the ID into with the answer. Whether the controller was told: `notificationOf`.
+ * `null` when the records could not be looked in: not known.
  */
 export async function findRequestAnswer(board: Board, requestId: string): Promise<RequestLookup | null> {
 	let line: StoredAnswer | undefined;
@@ -186,9 +186,20 @@ export async function findRequestAnswer(board: Board, requestId: string): Promis
 	}
 	const registry = await listControllers(board.config);
 	const binding = registry.ok ? registry.controllers.find((candidate) => candidate.session_id === found.controllerId) : undefined;
-	let notification: AnswerNotification = line?.notified === true ? 'delivered' : line?.notified === false ? 'failed' : 'unknown';
-	if (notification !== 'delivered' && binding) notification = binding.notification_pending ? 'failed' : 'delivered';
-	return { requestId, found: true, ...found, state, notification };
+	return { requestId, found: true, ...found, state, notification: await notificationOf(board, line, state, binding) };
+}
+
+/** Whether the controller was told of this answer. The sent log says what happened when it was
+ *  sent; the binding's pending flag covers its whole question file, so it only ever confirms a
+ *  delivery since (nothing is owed any more), and only for an answer still standing: one whose
+ *  question was asked again is owed nothing either way. */
+async function notificationOf(board: Board, line: StoredAnswer | undefined, state: AnswerState | null, binding: HelperController | undefined): Promise<AnswerNotification> {
+	if (line?.notified === true) return 'delivered';
+	const standing = state === null || state === 'waiting' || state === 'recorded';
+	if (binding && standing && !binding.notification_pending) return 'delivered';
+	if (line?.notified !== false) return 'unknown';
+	// As the answer said: one closed for its event task reads it once back.
+	return binding && (await eventWaitRead(board, binding.session_id)) !== null ? 'read_on_return' : 'failed';
 }
 
 /** Resend the pending notification of a controller's question file. One attempt, on request only. */

@@ -1,6 +1,7 @@
 """Submitting an answer records it in the decision record; HCOM is stubbed, files are disposable."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -243,6 +244,21 @@ class MorariAnswerTests(AutoRecordTestCase):
         self.assertEqual(self.board("find-answer", "--request-id", "req-3"), {"status": "not_found", "unreadable": []})
         # A prefix of an ID is another ID.
         self.assertEqual(self.board("find-answer", "--request-id", "req")["status"], "not_found")
+
+    def test_a_miss_names_the_records_and_directories_it_could_not_read(self):
+        self.answer(self.questions, "Q3", 1, "--text", "想法", *self.via("req-hidden"))
+        self.decision("Q3").chmod(0o000)
+        self.addCleanup(self.decision("Q3").chmod, 0o644)
+        if os.access(self.decision("Q3"), os.R_OK):
+            self.skipTest("a file without read permission is still readable here (root)")
+        self.assertEqual(self.board("find-answer", "--request-id", "req-hidden"),
+                         {"status": "not_found", "unreadable": ["ctl-a:Q3"]})
+        self.decision("Q3").chmod(0o644)
+        moved = self.decisions.with_name("decisions-away")
+        self.decisions.rename(moved)
+        self.addCleanup(moved.rename, self.decisions)
+        self.assertEqual(self.board("find-answer", "--request-id", "req-hidden"),
+                         {"status": "not_found", "unreadable": ["ctl-a"]})
 
     def test_an_answer_recorded_later_still_names_morari_and_its_request_id(self):
         self.decision("Q3").unlink()

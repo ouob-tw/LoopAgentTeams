@@ -1208,7 +1208,7 @@ def _set_recorded_locked(
 
 ANSWERED_STATUS = "answered"
 # An answer sent through the board on the user's behalf by a service: what its record calls the
-# source (ADR 0017), and the request ID that service gave it, which it looks the answer up by.
+# source (the board's Morari pass), and the request ID that service gave it, which it looks the answer up by.
 ANSWER_SOURCES = {"morari": "Morari 助理"}
 REQUEST_ID_LINE = "- 請求編號："
 _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
@@ -1288,20 +1288,26 @@ def _list_item_value(lines, at, prefix):
 
 
 def find_request_answer(decisions_path, request_id):
-    """The answer a decision record in ``decisions_path`` keeps under ``request_id``, or None.
+    """The answer a decision record in ``decisions_path`` keeps under ``request_id``, and the
+    names of the records that could not be read, as ``(found, unreadable)``.
 
-    Returns ``id``, ``revision``, ``answer``, ``note`` and ``source`` (the channel); the latest
-    such answer section wins. Records that cannot be read are passed over.
+    ``found`` is None, or ``id``, ``revision``, ``answer``, ``note`` and ``source`` (the
+    channel); the latest such answer section wins. A directory that is not there is unreadable
+    as a whole (``["*"]``): it may hold the answer.
     """
     if not _REQUEST_ID.fullmatch(request_id or ""):
-        return None
+        return None, []
+    if not Path(decisions_path).is_dir():
+        return None, ["*"]
     wanted = f"{REQUEST_ID_LINE}{request_id}"
     heading = re.compile(r"^## 答覆（r(?P<revision>\d+)，(?P<channel>[^，]+)，")
     found = None
+    unreadable = []
     for path in sorted(Path(decisions_path).glob("*.md")):
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
+            unreadable.append(path.stem)
             continue
         if wanted not in text:
             continue
@@ -1320,7 +1326,7 @@ def find_request_answer(decisions_path, request_id):
                     note = _list_item_value(section, at, "- 備註：")
             found = {"id": path.stem, "revision": int(match["revision"]), "answer": answer,
                      "note": note, "source": match["channel"]}
-    return found
+    return found, unreadable
 
 
 def set_decision_preauth(decision_path, verdict_line, *, now=None):
