@@ -118,11 +118,21 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 | `passkey_enroll` | 登記 passkey，`via` 是 `host_code`（主機的登記碼）或 `settings`（設定頁）；`start` 是開始登記 |
 | `passkey_delete` | 在設定頁刪除 passkey |
 | `logout` | 在瀏覽器登出 |
+| `morari_pass_create`、`morari_pass_disable` | 在設定頁產生（含換新）或停用 Morari 通行證 |
+| `morari_pass` | 帶通行證的請求被擋在驗證：`reason` 是 `pass_invalid`（錯誤、停用或已換新）、`locked` 或 `pass_unreadable` |
 | `login_locked` | 同一位址輸錯太多次被鎖（`WARNING`，`during` 是觸發鎖定的動作，`lock_seconds` 是鎖多久） |
 
 每行都有 `result`（`start`、`success` 或 `failure`）、瀏覽器的真實位址 `client_ip`（經信任代理時是代理轉來的位址）、`user_agent`，有裝置時另有 `device_id`（登入成功的那行是新登入的裝置），用到 passkey 時另有 `passkey_id`（同 `bun run board passkey list` 的 ID）。失敗的那行有 `reason`：伺服器回給頁面的錯誤碼，例如 `wrong_password`、`wrong_code`、`wrong_enroll_code`、`passkey_failed`、`enroll_expired`，被鎖時是 `locked`；passkey 驗證沒通過時 `cause` 再寫原因（`passkey_unavailable` 看板沒有設定網址、`unknown_passkey` 看板上沒有這把、`not_verified` 簽章或持有人檢查沒過、`no_challenge` 沒有先拿題目、`counter_rejected` 計數器倒退）。瀏覽器自己拒絕建立或使用 passkey 時（例如使用者取消、或這台裝置已經有看板的 passkey），頁面會回報錯誤名稱，記成該動作的 `failure`，`source` 是 `browser`，`reason` 是錯誤名稱，例如 `NotAllowedError`（取消或逾時）、`InvalidStateError`（這台裝置已經登記過）；不在已知清單的名稱記成 `other`。這種回報同一位址每分鐘最多記 10 行。密碼、數字、登記碼、cookie、token 與 passkey 的內容一律不記。
 
 **升級到兩步登入的版本**：之前登入的裝置（含配對碼版本配對的）都要重新登入一次，`devices` 清單裡標為登入已失效；測試用登入不受影響。升級後先在主機上執行 `bun run board totp`（或設好 `LAT_BOARD_URL` 再登記 passkey），否則誰都登入不了。`bun run board pair` 已移除；狀態目錄裡留下的 `pairing-codes.json` 不再使用，可以刪掉。
+
+## Morari 通行證
+
+讓 Morari 助理代替你使用看板（ADR 0017）。在「設定 → 帳號與分享 → Morari 通行證」產生；原文只顯示這一次，看板只存雜湊，請立刻填進 Morari 的設定。同一處可以停用或換新，停用或換新後舊通行證的下一個請求就回 401。
+
+- Morari 以標頭 `X-Morari-Pass` 送出通行證。看板把它當成一種連線身分：不建立登入裝置、不發 Cookie，錯誤的通行證和輸錯密碼共用同一個登入失敗計數與鎖定。
+- 能做什麼由 `board/src/lib/server/pass-rules.ts` 的分類表決定：每個接口標成「通行證可用」（`pass` 已開放、`later` 尚未開放）、「需要 passkey」或「登入管理」；表上沒有的一律拒絕，新增接口沒分類時測試失敗。目前開放的是讀取（主控、Agent、待答題、回報、工作總表等）。
+- 設定頁顯示啟用／停用狀態與最近一次使用（時間、動作、結果，動作是分類表每一列寫的簡短名稱，例如「讀任務總表」）；每次使用另在服務紀錄留一行 `"logger":"board.pass"`、`"message":"pass_used"`（含接口 `route` 與動作名稱），不含題目內容或傳話全文。
 
 ## 測試用登入
 

@@ -16,6 +16,8 @@ import { DEMO_MARK } from '#lib/server/demo-address.ts';
 import { testDeviceRefusal } from '#lib/server/test-device.ts';
 import { exceptionFields, log, withRequestId } from '#lib/server/log.ts';
 import { redact, secretsOf } from '#lib/server/redact.ts';
+import { PASS_HEADER } from '#lib/server/morari-pass.ts';
+import { passRequest } from '#lib/server/pass-gate.ts';
 
 export const init: ServerInit = () => {
 	const board = getBoard();
@@ -64,9 +66,11 @@ const MAX_REASON = 2000;
  *  is read only when a line needs it, from a copy, whatever its content type. */
 function redactorFor(event: RequestEvent): (text: string) => Promise<string> {
 	const token = event.cookies.get(DEVICE_COOKIE);
+	const pass = event.request.headers.get(PASS_HEADER) ?? undefined;
 	const copy = event.request.body ? event.request.clone() : null;
 	let secrets: Promise<string[]> | undefined;
-	return async (text) => redact(text, await (secrets ??= (copy ? copy.text().catch(() => null) : Promise.resolve(null)).then((body) => secretsOf(body, token))));
+	const secretsIn = (body: string | null) => [...secretsOf(body, token), ...secretsOf(null, pass)].sort((a, b) => b.length - a.length);
+	return async (text) => redact(text, await (secrets ??= (copy ? copy.text().catch(() => null) : Promise.resolve(null)).then(secretsIn)));
 }
 
 function requestIdOf(event: RequestEvent): string {
@@ -189,6 +193,13 @@ const handleAllowed: Handle = ({ event, resolve }) => {
 	return withRequestId(event.locals.requestId, async () => {
 		let response: Response;
 		try {
+			// The Morari pass stands in for a login; the cookie is not looked at.
+			const pass = event.request.headers.get(PASS_HEADER);
+			if (pass !== null) {
+				response = await passRequest(event, pass, (passing) => actingAs(null, () => resolve(passing)));
+				if (response.status >= 500) await logFailure(event, response);
+				return response;
+			}
 			const token = event.cookies.get(DEVICE_COOKIE);
 			const board = getBoard();
 			const now = board.config.now();

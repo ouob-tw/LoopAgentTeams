@@ -112,7 +112,9 @@ async function guestAnswers(fixture: Fixture): Promise<Answer[]> {
 		['POST /api/login/enroll/options', () => fixture.fetch('/api/login/enroll/options', json({ password: PASSWORD, code: 'ABCDE-FGHJK' }))],
 		['POST /api/login/enroll', () => fixture.fetch('/api/login/enroll', json({ enrollment: 'x', response: {} }))],
 		['POST /api/login/passkey-error', () => fixture.fetch('/api/login/passkey-error', json({ flow: 'nothing' }))],
-		['POST /api/login/test', () => fixture.fetch('/api/login/test', json({ code: 'x' }))]
+		['POST /api/login/test', () => fixture.fetch('/api/login/test', json({ code: 'x' }))],
+		// A Morari pass that is wrong (#872): what refuses it names nothing of the host either.
+		['GET /api/board with a wrong pass', () => get('/api/board', { 'x-morari-pass': 'lat_pass_wrong' })]
 	];
 	return Promise.all(requests.map(async ([what, send]) => answer(what, await send())));
 }

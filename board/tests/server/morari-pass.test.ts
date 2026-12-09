@@ -1,0 +1,198 @@
+// The Morari pass (#872, ADR 0017): made, disabled and replaced in the logged-in settings, kept
+// only as a hash; a request with it acts as no device and gets no cookie, reads the board, and is
+// refused everything the pass rules do not open, before any route runs. A wrong one counts toward
+// the login lock, and no refusal names anything of the host.
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir, hostname, tmpdir, userInfo } from 'node:os';
+import { join, relative } from 'node:path';
+import type { InboxItem } from '../../src/lib/board/types.ts';
+import type { PassStatus } from '../../src/lib/board/morari-pass.ts';
+import { PASS_HEADER } from '../../src/lib/server/morari-pass.ts';
+import { PASS_REFUSALS, PASS_RULES } from '../../src/lib/server/pass-rules.ts';
+import { named, PASSWORD, question, sleep, startFixture, type Fixture } from '../harness.ts';
+
+const LOCK_SECONDS = 2;
+const JSON_BODY = { headers: { 'content-type': 'application/json' }, body: '{}' };
+let fixture: Fixture;
+let cookie: string;
+
+beforeAll(async () => {
+	fixture = await startFixture({ env: { LAT_BOARD_LOGIN_LOCK_SECONDS: String(LOCK_SECONDS) } });
+	cookie = await fixture.login();
+});
+afterAll(() => fixture.cleanup());
+
+const stateFile = (name: string) => join(fixture.dir, 'board-state', name);
+const passFile = () => readFileSync(stateFile('morari-pass.json'), 'utf8');
+const devicesFile = () => readFileSync(stateFile('devices.json'), 'utf8');
+
+async function makePass(): Promise<string> {
+	const response = await fixture.fetch('/api/morari-pass', { method: 'POST', ...JSON_BODY, cookie });
+	expect(response.status).toBe(200);
+	return ((await response.json()) as { pass: string }).pass;
+}
+
+const withPass = (pass: string, path: string, init: RequestInit = {}) =>
+	fixture.fetch(path, { ...init, headers: { ...(init.headers as Record<string, string>), [PASS_HEADER]: pass } });
+
+const status = async (): Promise<PassStatus> => (await fixture.fetch('/api/morari-pass', { cookie })).json();
+
+/** Every route method and page in src/routes, as `METHOD /route/id`. */
+function everyRoute(): string[] {
+	const root = join(import.meta.dir, '../../src/routes');
+	const found: string[] = [];
+	for (const file of readdirSync(root, { recursive: true }) as string[]) {
+		const id = '/' + relative(root, join(root, file)).replace(/\/?\+(server\.ts|page\.svelte)$/, '');
+		if (file.endsWith('+page.svelte')) found.push(`GET ${id}`);
+		// A page's form action would change state without a +server.ts.
+		if (file.endsWith('+page.server.ts')) expect([file, /export const actions\b/.test(readFileSync(join(root, file), 'utf8'))]).toEqual([file, false]);
+		if (!file.endsWith('+server.ts')) continue;
+		const text = readFileSync(join(root, file), 'utf8');
+		for (const [, method] of text.matchAll(/export (?:const|async function|function) (GET|POST|PUT|PATCH|DELETE)\b/g)) found.push(`${method} ${id}`);
+	}
+	return found.sort();
+}
+
+test('every route method and page is in the pass rules, and nothing else is, each named without its address', () => {
+	expect(Object.keys(PASS_RULES).sort()).toEqual(everyRoute());
+	const unnamed = Object.entries(PASS_RULES).filter(([, [, name]]) => !name.trim() || /[/[\]]|api/.test(name));
+	expect(unnamed).toEqual([]);
+});
+
+test('the settings make a pass shown once; the board keeps only its hash', async () => {
+	expect(await status()).toEqual({ state: 'none', createdAt: null, disabledAt: null, lastUse: null });
+	const pass = await makePass();
+	expect(pass).toMatch(/^lat_pass_[\w-]{43}$/);
+	const read = await status();
+	expect(read).toMatchObject({ state: 'active', disabledAt: null, lastUse: null });
+	expect(JSON.stringify(read)).not.toContain(pass);
+	expect(passFile()).not.toContain(pass);
+	expect(passFile()).toContain(new Bun.CryptoHasher('sha256').update(pass).digest('hex'));
+});
+
+test('the pass reads controllers, agents, questions, reports and the work ledger; no device, no cookie', async () => {
+	const luna = fixture.bound('alpha', 'luna');
+	fixture.report(luna.session_id, { tag: 'DONE', summary: '交付完成', hcom_name: 'luna', workspace: luna.workspace });
+	const asked = question({ id: 'MORARI-1', title: '要合併嗎', asked_at: new Date().toISOString() });
+	fixture.setHelper({
+		output: { controllers: [{ ...luna, questions: [asked] }] },
+		ledgers: { [luna.session_id]: { status: 'ok', ledger: { updated_at: '2026-12-09T10:00:00Z', items: [{ id: 1, ticket: '#872', stage_label: '實作', status_label: '進行中', agent: 'a', estimate: null, deadline: '2026-12-09T12:00:00Z', late_minutes: {}, history: [] }], tickets: [] } } },
+		rounds: { [luna.session_id]: { current: { round: 1, started_at: '2026-12-09T08:00:00Z' }, earlier: [] } }
+	});
+	await Bun.write(luna.questions_path, '## MORARI-1\n');
+	await fixture.refresh(cookie);
+	const pass = await makePass();
+	const devices = devicesFile();
+
+	const board = await withPass(pass, '/api/board');
+	expect(board.status).toBe(200);
+	expect(board.headers.getSetCookie()).toEqual([]);
+	const snapshot = await board.json();
+	expect(named(snapshot, 'luna')!.ledger).toMatchObject({ state: 'ok', items: [{ ticket: '#872' }] });
+	const inbox = snapshot.inbox as InboxItem[];
+	expect(inbox.filter((item) => item.kind === 'question').map((item) => item.title)).toEqual(['要合併嗎']);
+	expect(inbox.filter((item) => item.kind === 'report').map((item) => item.title)).toEqual(['交付完成']);
+
+	const agents = await withPass(pass, '/api/agents');
+	expect(agents.status).toBe(200);
+	expect(agents.headers.getSetCookie()).toEqual([]);
+	const rounds = await withPass(pass, `/api/ledger/rounds?controller=${luna.session_id}`);
+	expect(rounds.status).toBe(200);
+	expect((await rounds.json()).rounds.current).toEqual({ round: 1, startedAt: '2026-12-09T08:00:00Z' });
+
+	// The last use: what it did in a few words, not the address asked for.
+	expect((await status()).lastUse).toMatchObject({ action: '讀任務總表', result: 'ok', status: 200 });
+	expect(devicesFile()).toBe(devices);
+	// A cookie sent along is not looked at: the pass alone decides.
+	expect((await fixture.fetch('/api/board', { cookie, headers: { [PASS_HEADER]: 'lat_pass_wrong' } })).status).toBe(401);
+	expect(fixture.serverOutput()).not.toContain(pass);
+});
+
+test('the pass is refused every route not open to it, with why, before the route runs', async () => {
+	const pass = await makePass();
+	const devices = devicesFile();
+	const { createdAt } = await status();
+	const answers = fixture.helperArgs('answer').length;
+	const refused: string[] = [];
+	for (const [key, [rule]] of Object.entries(PASS_RULES)) {
+		if (rule === 'pass') continue;
+		const [method, id] = key.split(' ');
+		const path = id.replace(/\[(?:\.\.\.)?\w+\]/g, 'x');
+		const response = await withPass(pass, path, method === 'GET' ? {} : { method, headers: { 'content-type': 'application/json' }, body: '{"id":1,"key":"k","answer":"A"}' });
+		expect([key, response.status, await response.json()]).toEqual([key, 403, { error: 'pass_refused', reason: PASS_REFUSALS[rule] }]);
+		expect([key, response.headers.getSetCookie()]).toEqual([key, []]);
+		refused.push(key);
+	}
+	expect(refused.length).toBeGreaterThan(80);
+	// An address no route answers is not listed.
+	expect(await (await withPass(pass, '/api/nothing-here', { method: 'POST', ...JSON_BODY })).json()).toEqual({ error: 'pass_refused', reason: PASS_REFUSALS.unlisted });
+
+	// Nothing changed: no answer, no device, the same pass.
+	expect(fixture.helperArgs('answer').length).toBe(answers);
+	expect(devicesFile()).toBe(devices);
+	expect(await status()).toMatchObject({ state: 'active', createdAt, lastUse: { action: '不在清單的請求', result: 'refused', status: 403 } });
+	expect((await withPass(pass, '/api/board')).status).toBe(200);
+});
+
+test('a disabled or replaced pass gets 401 on its next request, saying only that', async () => {
+	const first = await makePass();
+	expect((await withPass(first, '/api/board')).status).toBe(200);
+	const second = await makePass();
+	const old = await withPass(first, '/api/board');
+	expect([old.status, await old.json()]).toEqual([401, { error: 'pass_invalid', reason: PASS_REFUSALS.invalid }]);
+	expect((await withPass(second, '/api/board')).status).toBe(200);
+
+	const disabled = await fixture.fetch('/api/morari-pass', { method: 'DELETE', ...JSON_BODY, cookie });
+	expect(await disabled.json()).toMatchObject({ state: 'disabled', lastUse: { action: '讀看板狀態', result: 'ok' } });
+	const after = await withPass(second, '/api/board');
+	expect([after.status, await after.json()]).toEqual([401, { error: 'pass_invalid', reason: PASS_REFUSALS.invalid }]);
+	// The settings still show when it was last used.
+	expect((await status()).lastUse).toMatchObject({ action: '讀看板狀態', result: 'ok' });
+});
+
+test('no pass refusal names a host path, account, address or command', async () => {
+	const pass = await makePass();
+	const answers: Response[] = [
+		await withPass('lat_pass_wrong', '/api/board'),
+		await withPass(pass, '/api/passkeys'),
+		await withPass(pass, '/api/asks/answer', { method: 'POST', ...JSON_BODY }),
+		await withPass(pass, '/api/pd/approve', { method: 'POST', ...JSON_BODY }),
+		await withPass(pass, '/login'),
+		await withPass(pass, '/nothing')
+	];
+	// A pass file that cannot be read.
+	const kept = passFile();
+	writeFileSync(stateFile('morari-pass.json'), 'not json');
+	answers.push(await withPass(pass, '/api/board'));
+	writeFileSync(stateFile('morari-pass.json'), kept);
+	const forbidden = [fixture.dir, tmpdir(), homedir(), userInfo().username, hostname(), '127.0.0.1', 'bun ', 'board ', 'morari-pass.json'];
+	const errors: string[] = [];
+	for (const response of answers) {
+		const body = await response.text();
+		errors.push(JSON.parse(body).error);
+		const text = body + JSON.stringify([...response.headers]);
+		for (const word of forbidden) expect([response.status, text.includes(word) && word]).toEqual([response.status, false]);
+		expect(response.headers.get('location')).toBeNull();
+	}
+	expect(answers.map((response) => response.status)).toEqual([401, 403, 403, 403, 403, 403, 500]);
+	expect(errors).toEqual(['pass_invalid', 'pass_refused', 'pass_refused', 'pass_refused', 'pass_refused', 'pass_refused', 'pass_unreadable']);
+});
+
+// Last: it locks this test's source out.
+test('wrong passes count toward the login lock, with wrong passwords alike; a right one clears nothing', async () => {
+	const pass = await makePass();
+	// The wrong passes of the tests before still count; a whole login clears them.
+	await fixture.login();
+	for (let i = 0; i < 2; i++) expect((await fixture.tryLogin('wrong')).status).toBe(401);
+	// A right pass between them neither counts nor clears the wrong passwords.
+	expect((await withPass(pass, '/api/board')).status).toBe(200);
+	for (let i = 0; i < 2; i++) expect((await withPass('lat_pass_wrong', '/api/board')).status).toBe(401);
+	const fifth = await withPass('lat_pass_wrong', '/api/board');
+	expect([fifth.status, await fifth.json()]).toEqual([429, { error: 'locked', retryAfterSeconds: LOCK_SECONDS }]);
+	// While locked, the right pass and the right password are refused too.
+	expect((await withPass(pass, '/api/board')).status).toBe(429);
+	expect((await fixture.tryLogin(PASSWORD)).status).toBe(429);
+	await sleep(LOCK_SECONDS * 1000 + 200);
+	expect((await withPass(pass, '/api/board')).status).toBe(200);
+}, 20_000);

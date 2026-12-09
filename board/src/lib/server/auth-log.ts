@@ -19,7 +19,10 @@ export type AuthEvent =
 	| 'demo_share_confirm'
 	| 'task_proposal_challenge'
 	| 'task_proposal_approve'
-	| 'logout';
+	| 'logout'
+	| 'morari_pass'
+	| 'morari_pass_create'
+	| 'morari_pass_disable';
 
 type AuthResult = 'start' | 'success' | 'failure';
 
@@ -87,6 +90,16 @@ export function audited<E extends RequestEvent>(
 		else write(name, 'failure', whose, { ...extra, reason: await reasonOf(response) });
 		return response;
 	};
+}
+
+/** Run `check` as the `name` event of this request, so a lock it causes is logged with it. */
+export function asAuthEvent<T>(name: AuthEvent, event: Pick<RequestEvent, 'locals' | 'request'>, check: () => T): T {
+	return current.run({ event: name, who: whoOf(event) }, check);
+}
+
+/** One `failure` line of the `name` event, for a check made outside a route (the Morari pass). */
+export function logAuthFailure(name: AuthEvent, event: Pick<RequestEvent, 'locals' | 'request'>, reason: string): void {
+	write(name, 'failure', whoOf(event), { reason });
 }
 
 /** Why a passkey login did not pass, for its line's `cause`; undefined when it passed. `challenge`

@@ -1,0 +1,45 @@
+import { json } from '@sveltejs/kit';
+import { audited } from '#lib/server/auth-log.ts';
+import { getBoard } from '#lib/server/board.ts';
+import { exceptionFields, log } from '#lib/server/log.ts';
+import { createPass, disablePass, passStatus } from '#lib/server/morari-pass.ts';
+import type { RequestHandler } from './$types';
+
+// The Morari pass in the settings (morari-pass.ts): only a logged-in device reaches these; the pass
+// itself is refused here by its rules (登入管理), and a test device by its own.
+
+const unreadable = (error: unknown) => {
+	log('ERROR', 'board.pass', 'pass_unreadable', exceptionFields(error));
+	return json({ error: 'pass_unreadable' }, { status: 500 });
+};
+
+/** Whether there is a pass, enabled or not, and its last use. */
+export const GET: RequestHandler = () => {
+	const { config } = getBoard();
+	try {
+		return json(passStatus(config.stateDir));
+	} catch (error) {
+		return unreadable(error);
+	}
+};
+
+/** Make a pass, replacing any before it at once. The answer carries it: the only time it is shown. */
+export const POST: RequestHandler = audited('morari_pass_create', () => {
+	const { config } = getBoard();
+	try {
+		const { pass, status } = createPass(config.stateDir, config.now());
+		return json({ pass, status }, { headers: { 'cache-control': 'no-store' } });
+	} catch (error) {
+		return unreadable(error);
+	}
+});
+
+/** Disable the pass: its next request gets a 401. */
+export const DELETE: RequestHandler = audited('morari_pass_disable', () => {
+	const { config } = getBoard();
+	try {
+		return json(disablePass(config.stateDir, config.now()));
+	} catch (error) {
+		return unreadable(error);
+	}
+});

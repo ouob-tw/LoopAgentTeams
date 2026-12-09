@@ -82,6 +82,8 @@ export const TEST_DEVICE_RULES: Record<string, TestRule> = {
 	'POST /api/alerts/[id]/dismiss': 'deny',
 	'PUT /api/push/subscription': 'deny',
 	'DELETE /api/push/subscription': 'deny',
+	'POST /api/morari-pass': 'deny',
+	'DELETE /api/morari-pass': 'deny',
 
 	'POST /api/launches': 'open',
 	'POST /api/refresh': 'open',
