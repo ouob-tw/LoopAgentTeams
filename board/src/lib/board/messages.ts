@@ -1,6 +1,7 @@
 // Messages the user sends to a controller from the board: the shared shapes, and the two rules
 // the page applies before anything is sent (who a command line is for, what Enter does).
 import { lastSegment } from './agents.ts';
+import type { ActingVia } from './answers.ts';
 import { isInactive, STATUS_LABEL, type Controller } from './types.ts';
 
 /** One line of the board's sent log: an attempt to type a message into a controller's client. */
@@ -15,6 +16,8 @@ export interface SentMessage {
 	ok: boolean;
 	/** Why it was not delivered; null when it was. */
 	error: string | null;
+	/** Set when the Morari pass made it for the user (ADR 0017); absent for the user's own. */
+	via?: ActingVia;
 }
 
 /** What `POST /api/messages` answers for every attempt it made or refused. */

@@ -12,6 +12,7 @@
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { KnownAgent } from '#lib/board/types.ts';
 	import SentText from './SentText.svelte';
+	import ViaMark from './ViaMark.svelte';
 
 	let { agent }: { agent: KnownAgent } = $props();
 
@@ -56,6 +57,7 @@
 							<time datetime={entry.time}>{formatTime(entry.time)}</time>
 							<span>{AGENT_ACTION_LABEL[entry.action]}{routeLabel(entry)}</span>
 							{#if entry.testDevice}<span class="by" title="測試裝置"><FlaskConical size="1em" aria-hidden="true" />{entry.testDevice.label}</span>{/if}
+							<ViaMark via={entry.via} />
 							{#if entry.ok}
 								<span>✓ {DONE_LABEL[entry.action]}</span>
 							{:else}
@@ -75,6 +77,7 @@
 						<p class="meta">
 							<time datetime={entry.time}>{formatTime(entry.time)}</time>
 							<span>{entry.to.permission ? '切換權限' : '切換模型'}</span>
+							<ViaMark via={entry.via} />
 							{#if entry.state === 'refused'}
 								<span class="failed">✗ {entry.error}</span>
 							{:else}

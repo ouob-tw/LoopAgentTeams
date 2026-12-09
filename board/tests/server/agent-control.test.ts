@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentAction, AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
-import { NODE, startFixture, until, type Fixture } from '../harness.ts';
+import { morariPass, NODE, startFixture, until, type Fixture } from '../harness.ts';
 
 // The fake input command's plan and call log, known before the fixture makes its own directory.
 const injectDir = mkdtempSync(join(tmpdir(), 'lat-board-inject-'));
@@ -96,6 +96,40 @@ test('an interrupt sends Esc through Herdr to either kind of agent', async () =>
 		['agent', 'send-keys', 'wA:p-s-plain', 'esc']
 	]);
 	expect(injectCalls()).toEqual([]);
+});
+
+test('through the Morari pass, text and an interrupt go as from a device, marked Morari 助理, the text not in the pass\'s uses', async () => {
+	const assistant = await morariPass(fixture, cookie);
+	const own = { linked: await send('s-linked', '先看測試'), plain: await send('s-plain', '先看規格'), stop: await interrupt('s-plain') };
+	const calls = { herdr: herdrCalls(), inject: injectCalls() };
+	for (const file of ['herdr-calls.jsonl']) rmSync(join(fixture.dir, file), { force: true });
+	rmSync(join(injectDir, 'inject-calls.jsonl'), { force: true });
+
+	const theirs = {
+		linked: await assistant.post('/api/agents/send', { session: 's-linked', text: '先看測試' }),
+		plain: await assistant.post('/api/agents/send', { session: 's-plain', text: '先看規格' }),
+		stop: await assistant.post('/api/agents/interrupt', { session: 's-plain' })
+	};
+	expect({ herdr: herdrCalls(), inject: injectCalls() }).toEqual(calls);
+	for (const key of ['linked', 'plain', 'stop'] as const) {
+		const { id: _, time: __, ...entry } = own[key].body.entry;
+		expect(theirs[key]).toMatchObject({ status: own[key].status, body: { ok: true, reason: null, entry, logError: null } });
+		expect(own[key].body.entry.via).toBeUndefined();
+	}
+	const { entries } = await record('s-plain');
+	expect(entries.map((entry) => [entry.action, entry.via ?? 'device'])).toEqual([
+		['interrupt', 'morari'],
+		['send', 'morari'],
+		['interrupt', 'device'],
+		['send', 'device']
+	]);
+	expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual([
+		['傳話給 Agent', 'ok'],
+		['傳話給 Agent', 'ok'],
+		['中斷 Agent', 'ok']
+	]);
+	expect(JSON.stringify(assistant.uses())).not.toContain('先看');
+	expect(readFileSync(join(fixture.dir, 'board-state', 'morari-pass.json'), 'utf8')).not.toContain('先看');
 });
 
 test('Herdr refusing the text, as at a confirmation screen, is shown in its words and not tried again', async () => {

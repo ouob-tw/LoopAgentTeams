@@ -25,8 +25,8 @@ export interface AnswerRequest {
 }
 
 /** Who sent an answer on the user's behalf, when not the user on the board (ADR 0017). */
-export type AnswerVia = 'morari';
-export const ANSWER_VIA_TEXT: Record<AnswerVia, string> = { morari: 'Morari 助理' };
+export type ActingVia = 'morari';
+export const ACTING_VIA_TEXT: Record<ActingVia, string> = { morari: 'Morari 助理' };
 
 /** A request ID the assistant may give: letters, digits and `. _ : -`, as the helper takes it. */
 export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -58,7 +58,7 @@ export interface SentAnswer {
 	answer: string;
 	note: string;
 	/** Sent through the Morari pass, with the request ID it came with; absent for the user's own. */
-	via?: AnswerVia;
+	via?: ActingVia;
 	requestId?: string;
 	/** Whether the controller was told when it was sent; absent in lines from before #873. */
 	notified?: boolean;

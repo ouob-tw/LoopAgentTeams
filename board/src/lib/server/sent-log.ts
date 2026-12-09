@@ -17,11 +17,15 @@ import type { LaunchFollow, SentLaunch } from '../board/launch.ts';
 import type { SentMessage } from '../board/messages.ts';
 import type { ModelChoice, SentSwitch, SwitchState } from '../board/models.ts';
 import type { ResumeClose, SentWake } from '../board/wake.ts';
-import { actingTestDevice } from './acting.ts';
+import { actingTestDevice, actingVia } from './acting.ts';
 import type { UnattendedMode, UnattendedScope } from '../board/unattended.ts';
 import type { TaskUnattended } from '../board/automation.ts';
 
 const SENT_LOG_FILE = 'sent-log.jsonl';
+
+/** The lines that start an action, which say when the Morari pass made it (`via`); what became of
+ *  one is a later line, whatever made it. An answer says so itself, with its request ID (answer.ts). */
+const VIA_KINDS: ReadonlySet<Line['kind']> = new Set(['message', 'launch', 'wake', 'switch', 'agent-action']);
 
 /** An answer as its line holds it: where it stands is not part of the line. */
 export type StoredAnswer = Omit<SentAnswer, 'state' | 'settledAt'> & {
@@ -265,9 +269,11 @@ export function appendSent(stateDir: string, entry: Line): void {
 	try {
 		mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 		const path = join(stateDir, SENT_LOG_FILE);
-		// A test device's action says so, with its login's label (`board test-login`).
+		// A test device's action says so, with its login's label (`board test-login`); one the Morari
+		// pass made says that it came through the assistant.
 		const by = actingTestDevice();
-		const raw = JSON.stringify(by ? { ...entry, testDevice: { id: by.id, label: by.test!.label } } : entry);
+		const via = VIA_KINDS.has(entry.kind) ? actingVia() : null;
+		const raw = JSON.stringify({ ...entry, ...(by && { testDevice: { id: by.id, label: by.test!.label } }), ...(via && { via }) });
 		const cached = cache.get(stateDir);
 		// Kept only while the file is as the board left it: someone else's write is read whole next time.
 		const keep = unchanged(cached, stamp(path)) && cached!.whole;

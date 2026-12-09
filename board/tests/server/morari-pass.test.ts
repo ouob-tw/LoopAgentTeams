@@ -124,7 +124,7 @@ test('the pass is refused every route not open to it, with why, before the route
 		expect([key, response.headers.getSetCookie()]).toEqual([key, []]);
 		refused.push(key);
 	}
-	expect(refused.length).toBeGreaterThan(80);
+	expect(refused.length).toBeGreaterThan(60);
 	// An address no route answers is not listed.
 	expect(await (await withPass(pass, '/api/nothing-here', { method: 'POST', ...JSON_BODY })).json()).toEqual({ error: 'pass_refused', reason: PASS_REFUSALS.unlisted });
 
@@ -133,6 +133,21 @@ test('the pass is refused every route not open to it, with why, before the route
 	expect(devicesFile()).toBe(devices);
 	expect(await status()).toMatchObject({ state: 'active', createdAt, lastUse: { action: '不在清單的請求', result: 'refused', status: 403 } });
 	expect((await withPass(pass, '/api/board')).status).toBe(200);
+});
+
+test('the agent actions (#874) are open: each reaches its route, which answers a body not its own as for a device', async () => {
+	const pass = await makePass();
+	const opened = ['/api/agents/', '/api/launches', '/api/messages', '/api/model', '/api/wake', '/api/delegated/seen'];
+	const actions = Object.entries(PASS_RULES).filter(([key]) => key.startsWith('POST ') && opened.some((prefix) => key.slice(5).startsWith(prefix)));
+	expect(actions.length).toBe(22);
+	for (const [key, [rule]] of actions) {
+		expect([key, rule]).toEqual([key, 'pass']);
+		const path = key.slice(5);
+		const theirs = await withPass(pass, path, { method: 'POST', ...JSON_BODY });
+		const own = await fixture.fetch(path, { method: 'POST', ...JSON_BODY, cookie });
+		expect([key, theirs.status, await theirs.json()]).toEqual([key, own.status, await own.json()]);
+		expect([key, theirs.status]).toEqual([key, 400]);
+	}
 });
 
 test('a disabled or replaced pass gets 401 on its next request, saying only that', async () => {
@@ -156,7 +171,7 @@ test('no pass refusal names a host path, account, address or command', async () 
 	const answers: Response[] = [
 		await withPass('lat_pass_wrong', '/api/board'),
 		await withPass(pass, '/api/passkeys'),
-		await withPass(pass, '/api/agents/send', { method: 'POST', ...JSON_BODY }),
+		await withPass(pass, '/api/unattended', { method: 'POST', ...JSON_BODY }),
 		await withPass(pass, '/api/pd/approve', { method: 'POST', ...JSON_BODY }),
 		await withPass(pass, '/login'),
 		await withPass(pass, '/nothing')

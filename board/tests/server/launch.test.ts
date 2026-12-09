@@ -7,7 +7,7 @@ import { basename, join } from 'node:path';
 import { launchSettingsText, type LaunchList, type LaunchResponse, type LaunchView } from '../../src/lib/board/launch.ts';
 import { DEFAULT_UNREADABLE_TEXT, type LaunchDefaults } from '../../src/lib/board/models.ts';
 import { gitRoot } from '../../src/lib/server/git.ts';
-import { AGENT_SHELL_ENV, checkRunHere, DAY, keptAgentShellEnv, NODE, startFixture, type Fixture } from '../harness.ts';
+import { AGENT_SHELL_ENV, checkRunHere, DAY, keptAgentShellEnv, morariPass, NODE, startFixture, type Fixture } from '../harness.ts';
 
 // The fakes' plans and call logs live outside the fixture directory, because the command lines
 // have to be known before the fixture creates its own.
@@ -736,6 +736,48 @@ test('a controller sent without a mode starts manual; a plain agent has none and
 	const agentBody = { folder: repo, text: '', workspace: { kind: 'existing', id: 'wF' }, agent: { tabName: '' } };
 	expect((await launch({ ...agentBody, mode: 'manual' })).status).toBe(400);
 	expect(modeLines().length).toBe(before + 1);
+});
+
+test('through the Morari pass a controller starts manual or unattended, and a plain agent opens, as from a device, marked Morari 助理', async () => {
+	const repo = folder('pass', true);
+	herdrPlan({ panes: [{ workspace_id: 'wP', cwd: repo }], workspaces: [['wP', 1, 'pass']] });
+	hcomPlan({ names: ['own-manual', 'pass-manual', 'own-unattended', 'pass-unattended', 'own-agent', 'pass-agent'] });
+	const assistant = await morariPass(fixture, cookie);
+	const before = modeLines().length;
+	const forms = [
+		{ folder: repo, mode: 'manual' },
+		{ folder: repo, mode: 'unattended' },
+		{ folder: repo, text: '', workspace: { kind: 'existing', id: 'wP' }, agent: { tabName: '助理開的' } }
+	];
+	for (const form of forms) {
+		const own = await launch(form);
+		const theirs = await assistant.post('/api/launches', { client: 'claude', text: '做一件事', gitInit: false, ...form });
+		const { id: _, time: __, hcomName: ___, ...entry } = own.body.entry!;
+		expect(theirs).toMatchObject({ status: own.status, body: { ok: true, reason: null, logError: null, entry } });
+		const [byDevice, byAssistant] = hcomCalls().slice(-2);
+		expect(byAssistant).toEqual(byDevice);
+	}
+	expect(hcomCalls()).toHaveLength(6);
+	expect(modeLines().slice(before).map((line) => [line.hcomName, line.mode])).toEqual([
+		['own-manual', 'manual'],
+		['pass-manual', 'manual'],
+		['own-unattended', 'unattended'],
+		['pass-unattended', 'unattended']
+	]);
+	const launches = readFileSync(join(fixture.dir, 'board-state', 'sent-log.jsonl'), 'utf8')
+		.trim()
+		.split('\n')
+		.map((line) => JSON.parse(line))
+		.filter((line) => line.kind === 'launch' && forms.some((form) => form.folder === line.folder));
+	expect(launches.map((line) => [line.hcomName, line.via ?? 'device'])).toEqual([
+		['own-manual', 'device'],
+		['pass-manual', 'morari'],
+		['own-unattended', 'device'],
+		['pass-unattended', 'morari'],
+		['own-agent', 'device'],
+		['pass-agent', 'morari']
+	]);
+	expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual(Array(3).fill(['新建主控或 Agent', 'ok']));
 });
 
 test('malformed launch requests are rejected without running anything', async () => {

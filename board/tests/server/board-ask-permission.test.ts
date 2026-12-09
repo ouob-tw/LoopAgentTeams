@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import type { AgentAction } from '../../src/lib/board/agent-actions.ts';
-import { DAY, NODE, sleep, startFixture, type Fixture } from '../harness.ts';
+import { DAY, morariPass, NODE, sleep, startFixture, type Fixture } from '../harness.ts';
 
 const injectDir = mkdtempSync(join(tmpdir(), 'lat-board-inject-'));
 /** The wait for a tool Codex was allowed after its turn ended, shortened from 7 days. */
@@ -110,6 +110,44 @@ test('a permission ask shows its tool and input; allow and deny with a reason ar
 		[true, '允許：mcp__probe__delete_widget {"name":"w1"}']
 	]);
 	expect(prompts()).toEqual([]);
+});
+
+test('through the Morari pass allow and deny are written and relayed as from a device, and the record marks them Morari 助理', async () => {
+	const assistant = await morariPass(fixture, cookie);
+	const decide = (id: string, decision: 'allow' | 'deny', reason = '') => assistant.post('/api/asks/answer', { id, decision, reason });
+	putAsk('pass-allow');
+	putAsk('pass-deny');
+	putAsk('pass-late', { outcome: 'timed_out' });
+	write('pass-late.result.json', { kind: 'timeout', at: iso(Date.now()) });
+	// Handed back to Codex's terminal before the assistant's answers: the board's own note on it,
+	// written by a read one of them set going, is not the assistant's.
+	putAsk('back', { client: 'codex', session: 's-cx', outcome: 'handed_back' });
+	write('back.result.json', { kind: 'handed_back', at: iso(Date.now()) });
+
+	expect(await decide('pass-allow', 'allow')).toEqual({ status: 200, body: { status: 'accepted', reason: null, logError: null } });
+	expect(JSON.parse(readFileSync(join(asksDir, 'pass-allow.result.json'), 'utf8'))).toMatchObject({ kind: 'answer', decision: 'allow' });
+	expect(await decide('pass-allow', 'deny')).toMatchObject({ status: 409, body: { status: 'taken' } });
+	expect((await decide('pass-deny', 'deny', ' 先不要 ')).status).toBe(200);
+	expect(JSON.parse(readFileSync(join(asksDir, 'pass-deny.result.json'), 'utf8'))).toMatchObject({ kind: 'answer', decision: 'deny', reason: '先不要' });
+	expect(await decide('pass-late', 'allow')).toMatchObject({ status: 200, body: { status: 'accepted' } });
+	expect(prompts()).toHaveLength(1);
+	expect(prompts()[0][3]).toContain('使用者允許你執行剛才被擋下的操作，請重試');
+	expect(await askOf('pass-late')).toMatchObject({ state: 'relayed', decision: 'allow' });
+
+	expect((await entries()).map((entry) => [entry.ok, entry.text?.slice(0, 2), entry.via])).toEqual([
+		[true, '使用', 'morari'],
+		[true, '拒絕', 'morari'],
+		[false, '拒絕', 'morari'],
+		[true, '允許', 'morari']
+	]);
+	await fixture.refresh(cookie);
+	expect((await entries('s-cx')).map((entry) => [entry.error, entry.via])).toEqual([['已交回終端機，看板沒有作答', undefined]]);
+	expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual([
+		['回答 Agent 提問或權限請求', 'ok'],
+		['回答 Agent 提問或權限請求', 'failed'],
+		['回答 Agent 提問或權限請求', 'ok'],
+		['回答 Agent 提問或權限請求', 'ok']
+	]);
 });
 
 test('a question is not answered with allow or deny, nor a permission with picks', async () => {

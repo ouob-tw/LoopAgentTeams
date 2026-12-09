@@ -15,7 +15,9 @@ import type { ProposalsSnapshot } from '../src/lib/board/task-proposals.ts';
 import type { QuotaSnapshot } from '../src/lib/board/quota.ts';
 import type { TranslateMode } from '../src/lib/board/translate-mode.ts';
 import type { UsageStyle } from '../src/lib/board/usage.ts';
+import { PASS_HEADER } from '../src/lib/server/morari-pass.ts';
 import { saveTotp, totpCode } from '../src/lib/server/totp.ts';
+import type { PassUse } from '../src/lib/board/morari-pass.ts';
 import type {
 	BoardSnapshot,
 	Controller,
@@ -273,6 +275,38 @@ export async function until<T>(read: () => T | undefined | false | null, timeout
 		if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
 		await sleep(25);
 	}
+}
+
+/** A Morari pass made in the logged-in device's settings, and requests sent with it as the assistant
+ *  sends them: the pass, no cookie. `uses` are the pass's uses the server logged since it was made. */
+export async function morariPass(fixture: Fixture, cookie: string) {
+	const made = await fixture.fetch('/api/morari-pass', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', cookie });
+	if (!made.ok) throw new Error(`morariPass: ${made.status}`);
+	const { pass } = (await made.json()) as { pass: string };
+	const loggedBefore = fixture.serverOutput().length;
+	return {
+		pass,
+		fetch: (path: string, init: RequestInit = {}) => fixture.fetch(path, { ...init, headers: { ...(init.headers as Record<string, string>), [PASS_HEADER]: pass } }),
+		post: async (path: string, body: object) => {
+			const response = await fixture.fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', [PASS_HEADER]: pass }, body: JSON.stringify(body) });
+			return { status: response.status, body: await response.json() };
+		},
+		lastUse: async (): Promise<PassUse | null> => (await (await fixture.fetch('/api/morari-pass', { cookie })).json()).lastUse,
+		/** The `pass_used` lines of the server's log since the pass was made, oldest first. */
+		uses: (): { action: string; result: string; status: number; route: string }[] =>
+			fixture
+				.serverOutput()
+				.slice(loggedBefore)
+				.split('\n')
+				.flatMap((line) => {
+					try {
+						const entry = JSON.parse(line);
+						return entry.message === 'pass_used' ? [entry] : [];
+					} catch {
+						return [];
+					}
+				})
+	};
 }
 
 export function question(overrides: Partial<HelperQuestion> = {}): HelperQuestion {

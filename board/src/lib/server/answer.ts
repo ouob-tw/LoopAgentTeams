@@ -12,7 +12,7 @@ import {
 	type AnswerResponse,
 	type AnswerState,
 	type AnswerStatus,
-	type AnswerVia,
+	type ActingVia,
 	type NotifyResponse,
 	type NotifyStatus,
 	type RequestLookup,
@@ -78,7 +78,7 @@ const OUTCOME: Record<AnswerStatus, AnswerOutcome> = {
 
 /** Answer one question. `via`: sent through the Morari pass, with `request.requestId`, which the
  *  decision record and the sent log keep with the answer. */
-export async function submitAnswer(board: Board, request: AnswerRequest, via: AnswerVia | null = null): Promise<{ status: number; body: AnswerResponse }> {
+export async function submitAnswer(board: Board, request: AnswerRequest, via: ActingVia | null = null): Promise<{ status: number; body: AnswerResponse }> {
 	const refused = (status: AnswerStatus, reason: string | null): AnswerResponse => ({
 		status,
 		outcome: OUTCOME[status],

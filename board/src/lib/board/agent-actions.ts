@@ -1,6 +1,7 @@
 // What the user does to an agent on the Herdr 分頁: the shared shapes of its operation record.
 import type { Agent, Controller } from './types.ts';
 import type { KeyCounts } from './screen.ts';
+import type { ActingVia } from './answers.ts';
 
 /** What was done: text typed into the agent's input box, its turn interrupted, it closed, its
  *  Herdr tab moved or renamed, it brought back from the 已關閉 section, its HCOM link paused or
@@ -49,6 +50,8 @@ export interface AgentAction {
 	keys?: KeyCounts;
 	/** Set on an unattended-mode change: the form's request line it answers, none for 關掉. */
 	request?: string;
+	/** Set when the Morari pass made it for the user (ADR 0017); absent for the user's own. */
+	via?: ActingVia;
 }
 
 /** What the agent endpoints answer for every attempt they made or refused. */

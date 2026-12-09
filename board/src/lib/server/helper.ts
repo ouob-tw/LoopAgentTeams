@@ -6,7 +6,7 @@ import { ledgerFrom, type LedgerRounds, type LedgerView } from '../board/ledger.
 import { forgetEvidence, linkEvidence } from './ledger-evidence.ts';
 import type { HelperController, HelperQuestion } from '../board/types.ts';
 import type { PreauthSettings } from '../board/preauth.ts';
-import type { AnswerVia } from '../board/answers.ts';
+import type { ActingVia } from '../board/answers.ts';
 import { fixedModel, type CurrentSettings } from '../board/models.ts';
 import type { TranscriptItem, TranscriptPage } from '../board/transcript.ts';
 import { usageFrom } from '../board/usage.ts';
@@ -211,7 +211,7 @@ interface HelperAnswer {
 	text: string;
 	note: string;
 	/** Sent through the Morari pass: its decision record names that source and keeps the ID. */
-	via?: { source: AnswerVia; requestId: string };
+	via?: { source: ActingVia; requestId: string };
 }
 
 /** Write and submit one answer, as the Herdr panel does. */

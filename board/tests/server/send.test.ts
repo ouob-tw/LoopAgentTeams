@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SendResponse, SentMessage } from '../../src/lib/board/messages.ts';
-import { NODE, startFixture, type Fixture } from '../harness.ts';
+import { morariPass, NODE, startFixture, type Fixture } from '../harness.ts';
 
 // The fake input command's plan and call log live outside the fixture directory, because the
 // command line has to be known before the fixture creates its own.
@@ -85,6 +85,25 @@ test('a two-line message is typed into a Claude and a Codex controller as one me
 		{ kind: 'message', controllerId: claude.session_id, hcomName: 'luna', text: '第一行\n第二行', ok: true, error: null }
 	]);
 	expect(await sentTo(codex.session_id)).toMatchObject([{ hcomName: 'nova', text: 'line one\nline two', ok: true }]);
+});
+
+test('through the Morari pass a message is typed in as from a device, marked Morari 助理 in the sent log', async () => {
+	const luna = fixture.bound('alpha', 'luna-pass', { client: 'claude' });
+	fixture.list([luna]);
+	const assistant = await morariPass(fixture, cookie);
+	const own = await send(luna.session_id, '請先跑測試');
+	const typedByDevice = { calls: calls(), typed: typed() };
+	rmSync(callLog, { force: true });
+	rmSync(typedLog, { force: true });
+
+	const theirs = await assistant.post('/api/messages', { controllerId: luna.session_id, text: '請先跑測試' });
+	expect({ calls: calls(), typed: typed() }).toEqual(typedByDevice);
+	const { id: _, time: __, ...entry } = own.body.entry;
+	expect(theirs).toEqual({ status: own.status, body: { ...own.body, entry: { ...entry, id: theirs.body.entry.id, time: theirs.body.entry.time } } });
+	const [last, first] = await sentTo(luna.session_id);
+	expect([last.via, first.via]).toEqual(['morari', undefined]);
+	expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual([['傳話給主控', 'ok']]);
+	expect(JSON.stringify(assistant.uses())).not.toContain('請先跑測試');
 });
 
 test('a leading /lat becomes $lat for a Codex controller only', async () => {
