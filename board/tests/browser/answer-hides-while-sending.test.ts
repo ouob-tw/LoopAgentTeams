@@ -77,6 +77,9 @@ const holdAnswer = () =>
 		window.reply = (how) => go(how);
 		window.fetch = (input, init) => {
 			if (!String(input).includes('/api/answers') || String(input).includes('/notify')) return real(input, init);
+			// Only a request the server would take is answered with a made-up reply.
+			const body = (() => { try { return JSON.parse(init?.body ?? ''); } catch { return null; } })();
+			if (init?.method !== 'POST' || typeof body?.controllerId !== 'string' || typeof body?.questionId !== 'string' || !Array.isArray(body?.select)) return real(input, init);
 			return new Promise((resolve, reject) => {
 				go = (how) => {
 					window.fetch = real;
