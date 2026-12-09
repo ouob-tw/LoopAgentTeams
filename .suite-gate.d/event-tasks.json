@@ -109,7 +109,8 @@
         "board/tests/unit/controller-status.test.ts",
         "board/tests/unit/inbox-status.test.ts",
         "board/tests/unit/roster-split.test.ts",
-        "board/tests/unit/pending-bars.test.ts"
+        "board/tests/unit/pending-bars.test.ts",
+        "board/tests/browser/answer-hides-while-sending.test.ts"
       ]
     },
     {

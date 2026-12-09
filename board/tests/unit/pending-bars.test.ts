@@ -43,3 +43,18 @@ test('an answer refused keeps the bar and says why', () => {
 	expect(refused('ended')).toEqual([['A', null]]);
 	expect(refused('unknown')).toEqual([['A', null]]);
 });
+
+// #870 (ouob-tw/LoopAgentTeams-work#870): while the answer is on its way the question has no bar, so
+// the bar is not on screen for a reply that may still be a refusal; once refused it is back.
+test('a question whose answer is sending has no bar; refused, it is back with the reason', () => {
+	const sending = { 'q:s1:A': true };
+	expect(shown(pendingBars([item('A', true), item('B', true)], { ...none, sending }))).toEqual([['B', null]]);
+	expect(shown(pendingBars([item('A', true)], { ...none, sending: {} }))).toEqual([['A', null]]);
+	// Sending wins over what an earlier attempt left behind.
+	const refusedBefore = { 'q:s1:A': { status: 'question_changed', reason: null } as AnswerOutcome };
+	expect(shown(pendingBars([item('A', true)], { ...none, outcomes: refusedBefore, sending }))).toEqual([]);
+	// The server's refusal ends the sending: the bar returns saying why.
+	expect(shown(pendingBars([item('A', true)], { ...none, outcomes: refusedBefore, sending: {} }))).toEqual([['A', '答覆被退回：題目已改版，請重新作答']]);
+	// A network failure ends it too, with no reason known: back as a plain waiting question.
+	expect(shown(pendingBars([item('A', true)], { ...none, outcomes: { 'q:s1:A': { status: 'unknown', reason: null } }, sending: {} }))).toEqual([['A', null]]);
+});

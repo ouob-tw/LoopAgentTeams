@@ -21,10 +21,13 @@ for (const width of [1280, 390]) {
 			// While the answer is on its way, a key on the card itself (not an option or text box)
 			// and the page scrolled as that key would.
 			await evaluate(`${cardOf(key('Q-1'))}.querySelector('header').dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }))`);
-			const before = await evaluate<number>(`${scroller}.scrollTop`);
+			// The card is read on screen, not the scroll position: the 待決 bar is gone from the moment
+			// of sending (#870), and its empty room above leaves with the page scrolled to make up
+			// for it, so the scroll position moves by that room less than the 300 asked for.
+			const before = await evaluate<number>(`${cardOf(key('Q-1'))}.getBoundingClientRect().top`);
 			await evaluate(`${scroller}.scrollTop += 300`);
 			await sleep(500);
-			expect(Math.round((await evaluate<number>(`${scroller}.scrollTop`)) - before)).toBe(300);
+			expect(Math.round(before - (await evaluate<number>(`${cardOf(key('Q-1'))}.getBoundingClientRect().top`)))).toBe(300);
 		} finally {
 			await send('Fetch.disable');
 			for (const requestId of tab.paused) await send('Fetch.continueRequest', { requestId }).catch(() => {});
