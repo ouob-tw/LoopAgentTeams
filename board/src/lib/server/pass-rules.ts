@@ -43,6 +43,7 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'GET /api/model': ['pass', '讀主控模型'],
 	'GET /api/pd': ['pass', '讀密碼庫請求'],
 	'GET /api/preauth': ['pass', '讀預先授權'],
+	'GET /api/quota': ['pass', '讀額度與可兌換的重置'],
 	'GET /api/resources': ['pass', '讀資源'],
 	'GET /api/review': ['pass', '讀審查'],
 	'GET /api/review/file': ['pass', '讀審查檔案'],
