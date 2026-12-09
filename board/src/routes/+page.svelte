@@ -253,7 +253,14 @@
 		addEventListener('popstate', popped);
 		return () => removeEventListener('popstate', popped);
 	});
-	const view = $derived(navigation.view);
+	/** The screen shown. A controller page whose controller has since left the roster (it deactivated
+	 *  LAT) turns in place into its session's agent page while an agent of it exists (#868). */
+	const view = $derived.by(() => {
+		const shown = navigation.view;
+		if (shown?.kind !== 'controller') return shown;
+		const fallback = viewAt(shown);
+		return fallback?.kind === 'agent' ? fallback : shown;
+	});
 	// An agent the page knows nothing of may be one an older automation run recorded (#857): ask the
 	// board, and show its page once it says so.
 	$effect(() => {

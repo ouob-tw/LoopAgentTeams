@@ -137,9 +137,11 @@ export function viewOf(
 		return place.item === undefined || from.kept.has(place.item) || from.items.some((candidate) => candidate.key === place.item) ? place : { kind: 'agent', id: place.id };
 	}
 	if (place.kind === 'controller') {
-		return from.controllers.some((controller) => controller.id === place.id)
-			? place
-			: { kind: 'missing', what: 'controller' };
+		if (from.controllers.some((controller) => controller.id === place.id)) return place;
+		// A controller that left the roster (LAT deactivated) while its agent still exists: the same
+		// session's agent page, live agent first, then 已關閉, then a recorded run (#868).
+		const agentOf = from.agents?.some((agent) => agent.id === place.id) || from.closed?.some((agent) => agent.id === place.id) || from.recorded?.(place.id);
+		return agentOf ? { kind: 'agent', id: place.id } : { kind: 'missing', what: 'controller' };
 	}
 	const item = from.kept.get(place.key) ?? from.items.find((candidate) => candidate.key === place.key);
 	return item ? { kind: 'item', item } : { kind: 'missing', what: 'item' };
