@@ -71,7 +71,7 @@ const badge = (project: string) =>
 	})()`);
 
 /** From now on the page's next /api/answers waits for `window.reply(how)`: the server's own reply
- *  (`'real'`), a made-up acceptance the board's data does not show yet (`'submitted'`), a made-up refusal (`'refuse'` question_changed, `'invalid'` invalid_answer, `'ended'` controller closed) or a lost connection (`'network'`). */
+ *  (`'real'`), a made-up acceptance the board's data does not show yet (`'submitted'`), a made-up refusal (`'refuse'` question_changed, `'invalid'` invalid_answer, `'ended'` controller closed, HTTP 409 like the server's) or a lost connection (`'network'`). */
 const holdAnswer = () =>
 	evaluate(`(() => {
 		const real = window.fetch;
@@ -90,7 +90,7 @@ const holdAnswer = () =>
 					window.fetch = real;
 					if (how === 'network') return reject(new TypeError('Failed to fetch'));
 					if (how === 'submitted') return resolve(new Response(JSON.stringify({ status: 'submitted', notified: true, pendingListed: false, reason: null, entry: null, logError: null }), { status: 200, headers: { 'content-type': 'application/json' } }));
-					const refused = { invalid: [422, 'invalid_answer', '選項超出範圍'], ended: [502, 'ended', '主控已停用 LAT 或已關閉，沒有送出。'] }[how];
+					const refused = { invalid: [422, 'invalid_answer', '選項超出範圍'], ended: [409, 'ended', '這個主控已關閉，它的待決題不能再作答。'] }[how];
 					if (refused) return resolve(new Response(JSON.stringify({ status: refused[1], notified: null, pendingListed: false, reason: refused[2], entry: null, logError: null }), { status: refused[0], headers: { 'content-type': 'application/json' } }));
 					if (how === 'refuse') return resolve(new Response(JSON.stringify({ status: 'question_changed', notified: null, pendingListed: false, reason: '題目已變更', entry: null, logError: null }), { status: 409, headers: { 'content-type': 'application/json' } }));
 					resolve(real(input, init));
@@ -221,11 +221,13 @@ test.skipIf(!CHROME)('an accepted answer does not flash the question back into r
 	await shot(browser!.tab, 'hide-flash-after-accepted');
 }, 60_000);
 
+// The board's data is not refreshed in these cases, so the question stays listed as the page
+// restores it; with a real closed controller the next snapshot drops it (server test answers.test.ts).
 // What each refusal shows: the reason is in a toast, and the bar says it too for the two kinds it words
 // (a question changed, a format not accepted); the others leave a plain bar.
 for (const [how, project, toast, bar] of [
 	['invalid', 'hide-invalid', '答覆不符合這一題的格式，沒有送出：選項超出範圍', '答覆被退回：格式不符'],
-	['ended', 'hide-ended', '主控已停用 LAT 或已關閉，沒有送出。', null]
+	['ended', 'hide-ended', '這個主控已關閉，它的待決題不能再作答。', null]
 ] as const) {
 	test.skipIf(!CHROME)(`a refusal of kind ${how}: roster badge, header total, inbox row and bar come back, a reason shows, the note is kept`, async () => {
 		const { key } = await open(project, ['Q-1']);
@@ -236,6 +238,8 @@ for (const [how, project, toast, bar] of [
 		await until(SENDING(key('Q-1')), 'the card locked on 送出中…');
 		expect(await badge(project)).toBeNull();
 		expect(await evaluate<number>(TOTAL)).toBe(0);
+		expect(await evaluate<string[]>(inboxRows)).not.toContain(key('Q-1'));
+		expect(await evaluate<string[]>(barTitles)).toEqual([]);
 		await evaluate(`window.reply('${how}')`);
 		await until(`(document.querySelector('.toasts')?.innerText ?? '').includes(${JSON.stringify(toast)})`, 'the reason in a toast');
 		expect(await badge(project)).toBe(1);
@@ -243,6 +247,7 @@ for (const [how, project, toast, bar] of [
 		expect(await evaluate<string[]>(inboxRows)).toContain(key('Q-1'));
 		expect(await evaluate<string[]>(barTitles)).toEqual(['▲ 待決：Q-1題']);
 		if (bar) expect(await evaluate<string>(BAR)).toContain(bar);
+		else expect(await evaluate<number>(`document.querySelectorAll('.questions .question .problem').length`)).toBe(0);
 		expect(await evaluate<string>(`${cardOf(key('Q-1'))}.querySelector('label.field:last-of-type textarea').value`)).toBe('我的備註');
 		expect(await evaluate<boolean>(`!!${cardOf(key('Q-1'))}.querySelector('form.answer button.primary:not(:disabled)')`)).toBe(true);
 		await shot(browser!.tab, `hide-refused-${how}`);
