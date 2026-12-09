@@ -222,7 +222,7 @@ test('a screen comes back from the copy opened on this page, then the inbox, els
 	});
 	// A controller that left the roster falls back to the same session's agent page: live, 已關閉, recorded (#868).
 	const gone = { kept: new Map(), items: [], controllers: [] };
-	const agentPage = { kind: 'agent', id: 'sess-1' };
+	const agentPage = { kind: 'agent', id: 'sess-1' } as const;
 	expect(viewOf(CONTROLLER, { ...gone, agents: [{ id: 'sess-1' } as Agent] })).toEqual(agentPage);
 	expect(viewOf(CONTROLLER, { ...gone, agents: [], closed: [{ id: 'sess-1' }] })).toEqual(agentPage);
 	expect(viewOf(CONTROLLER, { ...gone, recorded: (id) => id === 'sess-1' })).toEqual(agentPage);
