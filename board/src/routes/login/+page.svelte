@@ -3,14 +3,15 @@
 	import { startAuthentication, startRegistration } from '@simplewebauthn/browser';
 	import { onMount, tick } from 'svelte';
 	import { invalidateAll } from '$app/navigation';
-	import { BOARD_FOLDER, hostCommand } from '#lib/host-command.ts';
-	import { passkeyBlocked as blockedHere, passkeyRefusal, reportPasskeyRefusal } from '#lib/board/passkey-here.ts';
+	import { passkeyBlocked as blockedHere, NO_PASSKEY_ADDRESS, passkeyRefusal, reportPasskeyRefusal } from '#lib/board/passkey-here.ts';
 
 	let { data } = $props();
 
-	const SET_COMMAND = hostCommand('password');
-	const TOTP_COMMAND = hostCommand('totp');
-	const ENROLL_COMMAND = hostCommand('passkey code');
+	// What the board lacks, as a visitor who is not logged in may read it: what to run is on the host,
+	// in the board's log and `bun run board start` (login-setup.ts), never on this page (#876).
+	/** By the state of the board's password: not set, or its file unreadable. */
+	const SIGN_IN_NOTE = { unset: '看板還沒設定密碼，目前無法登入。', unreadable: '看板的密碼檔讀不出來，目前無法登入。' };
+	const NO_SECOND_STEP = '看板還沒設定第二道驗證，目前無法登入。';
 
 	/** Logging in, or registering a passkey. */
 	let mode = $state<'login' | 'enroll'>('login');
@@ -103,18 +104,18 @@
 		if (body.error === 'wrong_password') return '密碼不正確。';
 		if (body.error === 'wrong_code') return '驗證碼不正確，請輸入 App 上現在顯示的數字。';
 		if (body.error === 'passkey_failed') return mode === 'enroll' ? '沒有建立 passkey，請再試一次。' : 'passkey 驗證沒有通過，請再試一次。';
-		if (body.error === 'wrong_enroll_code') return '登記碼不對或已失效，請在主機上產生新的登記碼。';
+		if (body.error === 'wrong_enroll_code') return '登記碼不對或已失效，請換一組新的登記碼。';
 		if (body.error === 'enroll_expired') return '超過 5 分鐘沒建立 passkey，請重新輸入。';
 		if (body.error === 'second_step_expired') {
 			backToPassword(TIMED_OUT);
 			return TIMED_OUT;
 		}
-		if (body.error === 'password_unreadable') return `登入失敗：看板的密碼檔讀不出來，請在${BOARD_FOLDER}重新執行 ${SET_COMMAND}。`;
-		if (body.error === 'no_password') return `還沒設定密碼，請先在${BOARD_FOLDER}執行 ${SET_COMMAND}。`;
-		if (body.error === 'no_second_step') return `還沒設定第二道驗證，請先在${BOARD_FOLDER}執行 ${TOTP_COMMAND}。`;
-		if (body.error === 'second_step_unreadable') return `登入失敗：TOTP 金鑰檔讀不出來，請在${BOARD_FOLDER}重新執行 ${TOTP_COMMAND}。`;
-		if (body.error === 'passkeys_unreadable') return '失敗：看板的 passkey 檔讀不出來，請看主機上看板的紀錄。';
-		if (body.error === 'passkey_unavailable') return data.passkeyOrigin ? `passkey 只能在 ${data.passkeyOrigin} 用。` : '看板沒有設定網址（LAT_BOARD_URL），不能用 passkey。';
+		if (body.error === 'password_unreadable') return '登入失敗：看板的密碼檔讀不出來。';
+		if (body.error === 'no_password') return SIGN_IN_NOTE.unset;
+		if (body.error === 'no_second_step') return NO_SECOND_STEP;
+		if (body.error === 'second_step_unreadable') return '登入失敗：看板的 TOTP 金鑰檔讀不出來。';
+		if (body.error === 'passkeys_unreadable') return '失敗：看板的 passkey 檔讀不出來。';
+		if (body.error === 'passkey_unavailable') return data.passkeyOrigin ? `passkey 只能在 ${data.passkeyOrigin} 用。` : NO_PASSKEY_ADDRESS;
 		if (body.error === 'no_passkey') return '看板上已經沒有登記的 passkey，請改用驗證碼。';
 		return `失敗：看板伺服器回報錯誤（${response.status}）。`;
 	}
@@ -258,6 +259,11 @@
 	<p class="blocked"><TriangleAlert size="1em" aria-hidden="true" />{passkeyBlocked}</p>
 {/snippet}
 
+<!-- The board cannot log anyone in until the host sets it up: what is missing, never how. -->
+{#snippet setupNote(missing: string)}
+	<p class="setup" role="status"><TriangleAlert size="1em" aria-hidden="true" /><span>{missing}設定好之後重新載入這個畫面。</span></p>
+{/snippet}
+
 {#snippet passwordBox()}
 	<label for="password">密碼</label>
 	<input
@@ -274,11 +280,7 @@
 <main>
 	<h1>{mode === 'enroll' ? '登記 passkey' : 'LAT 看板'}</h1>
 	{#if data.password !== 'set'}
-		<p>
-			{data.password === 'unset' ? '看板還沒設定密碼' : '看板的密碼檔讀不出來'}，目前無法登入。請在{BOARD_FOLDER}執行：
-		</p>
-		<pre><code>{SET_COMMAND}</code></pre>
-		<p>設定好之後重新載入這個畫面。</p>
+		{@render setupNote(SIGN_IN_NOTE[data.password])}
 	{:else if mode === 'enroll'}
 		{#if !checked}
 			<!-- The browser has not said yet whether this page can make a passkey. -->
@@ -287,8 +289,7 @@
 		{:else}
 			<form onsubmit={enroll}>
 				{@render passwordBox()}
-				<label for="enroll-code">登記碼 <span class="hint">在{BOARD_FOLDER}執行</span></label>
-				<pre><code>{ENROLL_COMMAND}</code></pre>
+				<label for="enroll-code">登記碼</label>
 				<input
 					id="enroll-code"
 					class="code"
@@ -309,15 +310,9 @@
 		{/if}
 		<button class="back" type="button" onclick={() => backToPassword()}>返回登入</button>
 	{:else if data.totp === 'unreadable' || data.passkeys === 'unreadable'}
-		<p>
-			{data.totp === 'unreadable' ? '看板的 TOTP 金鑰檔讀不出來' : '看板的 passkey 檔讀不出來'}，目前無法登入。請在{BOARD_FOLDER}執行：
-		</p>
-		<pre><code>{data.totp === 'unreadable' ? TOTP_COMMAND : hostCommand('passkey list')}</code></pre>
-		<p>依它的訊息修好之後重新載入這個畫面。</p>
+		{@render setupNote(data.totp === 'unreadable' ? '看板的 TOTP 金鑰檔讀不出來，目前無法登入。' : '看板的 passkey 檔讀不出來，目前無法登入。')}
 	{:else if data.totp !== 'set' && data.passkeys !== 'set'}
-		<p>看板還沒設定第二道驗證，目前無法登入。請在{BOARD_FOLDER}執行：</p>
-		<pre><code>{TOTP_COMMAND}</code></pre>
-		<p>用手機的驗證器 App 掃描它顯示的 QR code，設定好之後重新載入這個畫面。</p>
+		{@render setupNote(NO_SECOND_STEP)}
 		{#if data.passkeyOrigin}
 			<button class="back" type="button" onclick={openEnroll}>改為登記 passkey</button>
 		{/if}
@@ -454,10 +449,6 @@
 	form:has(#enroll-code) input {
 		flex-basis: 100%;
 	}
-	.hint {
-		color: var(--muted);
-		font-size: 0.9em;
-	}
 	input {
 		flex: 1;
 		min-width: 10rem;
@@ -503,7 +494,8 @@
 		margin-top: 0.8rem;
 	}
 	.blocked,
-	.notice {
+	.notice,
+	.setup {
 		display: flex;
 		gap: 0.4rem;
 		align-items: baseline;
@@ -512,22 +504,17 @@
 		color: var(--muted);
 	}
 	.blocked :global(svg),
-	.notice :global(svg) {
+	.notice :global(svg),
+	.setup :global(svg) {
 		flex: none;
 		align-self: center;
+	}
+	.setup :global(svg) {
+		color: var(--warn);
 	}
 	.notice {
 		margin-bottom: 0;
 		color: var(--ok);
-	}
-	pre {
-		/* A long path wraps instead of running off the screen; the text stays one line when copied. */
-		white-space: pre-wrap;
-		overflow-wrap: anywhere;
-		padding: 0.6rem 0.8rem;
-		border: 1px solid var(--line);
-		border-radius: var(--radius);
-		font-family: var(--mono);
 	}
 	.failed {
 		margin-bottom: 0;

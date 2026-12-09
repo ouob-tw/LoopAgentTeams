@@ -54,15 +54,16 @@ async function leaks() {
 	return (await anonymousAnswers()).filter(([, text]) => text.includes(BOARD_DIR) || text.includes(homedir())).map(([name]) => name);
 }
 
-test('with no password set, the hint names the board folder and nothing names the board directory', async () => {
-	expect(await loginPage()).toContain('請在主機的看板資料夾（board/）執行');
+test('with no password set, the page says so and nothing names the board directory', async () => {
+	expect(await loginPage()).toContain('看板還沒設定密碼，目前無法登入。');
 	expect(await leaks()).toEqual([]);
 });
 
-test('with no second step at all, the login page offers 登記 passkey next to the TOTP command', async () => {
+test('with no second step at all, the login page offers 登記 passkey and names no host command', async () => {
 	await fixture.setPassword(PASSWORD);
 	const html = await loginPage();
-	expect(html).toContain('<code>bun run board totp</code>');
+	expect(html).toContain('看板還沒設定第二道驗證，目前無法登入。');
+	expect(html).not.toContain('bun run board');
 	expect(html).toContain(`改為${ENTRY}`);
 	expect(await leaks()).toEqual([]);
 });

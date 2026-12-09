@@ -2,11 +2,13 @@
   "map": [
     {
       "paths": [
-        "board/src/lib/host-command.ts",
-        "board/tests/unit/host-command.test.ts"
+        "board/src/lib/server/host-command.ts",
+        "board/src/lib/server/login-setup.ts",
+        "board/tests/unit/login-setup.test.ts"
       ],
       "tests": [
-        "board/tests/unit/host-command.test.ts",
+        "board/tests/unit/login-setup.test.ts",
+        "board/tests/server/guest-responses.test.ts",
         "board/tests/server/login.test.ts",
         "board/tests/server/totp-login.test.ts",
         "board/tests/server/login-public.test.ts",
@@ -18,9 +20,10 @@
       "paths": [
         "board/src/routes/login/**",
         "board/src/routes/api/login/**",
-        "board/tests/server/login-public.test.ts"
+        "board/tests/server/login-public.test.ts",
+        "board/tests/server/guest-responses.test.ts"
       ],
-      "tests": ["board/tests/server/login-public.test.ts"]
+      "tests": ["board/tests/server/login-public.test.ts", "board/tests/server/guest-responses.test.ts"]
     }
   ]
 }

@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { BOARD_FOLDER, hostCommand } from '#lib/host-command.ts';
 
 	// The one-time code rides in the link's fragment, which the browser never sends to a server, so
 	// no log or link preview can use it up: only this button does.
@@ -24,7 +23,7 @@
 				body: JSON.stringify({ code })
 			});
 			if (response.ok) return void (location.href = '/');
-			failure = response.status === 401 ? '這個測試登入網址已經用過或已到期，請向主機要一個新的。' : `登入失敗：看板伺服器回報錯誤（${response.status}）。`;
+			failure = response.status === 401 ? '這個網址已用過或已到期，請改用新的。' : `登入失敗：看板伺服器回報錯誤（${response.status}）。`;
 		} catch {
 			failure = '登入失敗：連不上看板伺服器。';
 		}
@@ -38,7 +37,8 @@
 		<p>這台瀏覽器會成為<strong>測試裝置</strong>：看得到全部，只能操作自己建立的 Agent，到期自動登出。</p>
 		<button class="primary" onclick={login} disabled={sending}>以測試裝置登入</button>
 	{:else if !failure}
-		<p>這個網址缺少登入碼。請用在{BOARD_FOLDER}執行 <code>{hostCommand('test-login')}</code> 印出的完整網址。</p>
+		<!-- Where the address comes from is the host's business: a visitor is told only what is wrong (#876). -->
+		<p>缺少登入碼，請改用完整的測試登入網址。</p>
 	{/if}
 	{#if failure}
 		<p class="failed" role="alert">{failure}</p>

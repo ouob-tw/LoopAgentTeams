@@ -44,7 +44,7 @@ bun run board start
 bun run board password
 ```
 
-輸入時畫面不顯示，要輸入兩次且一致才生效。還沒設定密碼時，登入畫面會提示這個指令，任何人都無法登入。
+輸入時畫面不顯示，要輸入兩次且一致才生效。還沒設定密碼時任何人都無法登入：登入畫面只說還沒設定，不顯示指令（沒登入的人看不到任何主機指令、路徑或內部位址）；要執行的指令印在 `bun run board start` 的輸出，也在有人打開登入畫面時寫進服務紀錄（`journalctl --user -u lat-board -o cat | grep '"logger":"board.setup"'`，`message` 是 `login_setup_needed`，`advice` 是要做的事）。
 
 **設定 TOTP（第二道驗證）**：在主機的 `board` 目錄執行
 
@@ -52,7 +52,7 @@ bun run board password
 bun run board totp
 ```
 
-終端機會顯示一個 QR code、一個 `otpauth://` 網址與金鑰。用手機的驗證器 App（Google Authenticator、Microsoft Authenticator、1Password 等）掃描 QR code，不能掃描時手動輸入金鑰；接著在終端機輸入 App 上現在顯示的六位數字，對了才生效（有 3 次機會，都不對就什麼都不改）。金鑰存在看板狀態目錄的 `totp.json`，只有擁有者能讀寫；QR code 和金鑰等同第二道驗證，不要截圖或傳給別人。還沒設定 TOTP 時，任何人都無法用密碼登入，登入畫面會提示這個指令。
+終端機會顯示一個 QR code、一個 `otpauth://` 網址與金鑰。用手機的驗證器 App（Google Authenticator、Microsoft Authenticator、1Password 等）掃描 QR code，不能掃描時手動輸入金鑰；接著在終端機輸入 App 上現在顯示的六位數字，對了才生效（有 3 次機會，都不對就什麼都不改）。金鑰存在看板狀態目錄的 `totp.json`，只有擁有者能讀寫；QR code 和金鑰等同第二道驗證，不要截圖或傳給別人。還沒設定 TOTP 也沒有 passkey 時，任何人都無法用密碼登入，登入畫面只說還沒設定，指令同樣在 `bun run board start` 的輸出與服務紀錄裡。
 
 **設定看板網址（passkey 要用）**：passkey 綁在網址上，看板要知道自己從哪個網址開。在服務設定加上 `LAT_BOARD_URL`，例如經反向代理從 `https://lat.ouob.net` 開時：
 
