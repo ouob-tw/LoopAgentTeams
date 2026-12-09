@@ -8,7 +8,9 @@
 // - `login`: 登入管理: logins, devices, passkeys, TOTP and password, and the pass itself.
 //
 // Reads are open; the streams and the page are left `later`: a stream outlives a disabled pass, and
-// the page is for a browser, whose data is the same reads.
+// the page is for a browser, whose data is the same reads. A route whose uses differ (a demo with an
+// agent's share request waiting may not be published directly) is `pass` here and refuses that use
+// itself.
 
 export type PassClass = 'pass' | 'later' | 'passkey' | 'login';
 
@@ -107,6 +109,7 @@ export const PASS_RULES: Record<string, PassClass> = {
 	'POST /api/automation/[id]/retry': 'later',
 	'POST /api/alerts/[id]/dismiss': 'later',
 	'POST /api/pd/deny': 'later',
+	// Reads `locals.device!`: give it a way without a device before opening it.
 	'POST /api/task-proposals/[id]/reject': 'later',
 	'PUT /api/demo-share': 'later',
 	'DELETE /api/demo-share/requests/[name]': 'later',
@@ -118,6 +121,7 @@ export const PASS_RULES: Record<string, PassClass> = {
 	'POST /api/voice': 'later',
 	'POST /api/uploads': 'later',
 	'PUT /api/uploads/[id]': 'later',
+	// Reads `locals.device!` too.
 	'POST /api/client-error': 'later',
 
 	// --- 需要 passkey ------------------------------------------------------------------------------

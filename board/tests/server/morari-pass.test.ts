@@ -45,6 +45,8 @@ function everyRoute(): string[] {
 	for (const file of readdirSync(root, { recursive: true }) as string[]) {
 		const id = '/' + relative(root, join(root, file)).replace(/\/?\+(server\.ts|page\.svelte)$/, '');
 		if (file.endsWith('+page.svelte')) found.push(`GET ${id}`);
+		// A page's form action would change state without a +server.ts.
+		if (file.endsWith('+page.server.ts')) expect([file, /export const actions\b/.test(readFileSync(join(root, file), 'utf8'))]).toEqual([file, false]);
 		if (!file.endsWith('+server.ts')) continue;
 		const text = readFileSync(join(root, file), 'utf8');
 		for (const [, method] of text.matchAll(/export (?:const|async function|function) (GET|POST|PUT|PATCH|DELETE)\b/g)) found.push(`${method} ${id}`);
@@ -176,9 +178,13 @@ test('no pass refusal names a host path, account, address or command', async () 
 });
 
 // Last: it locks this test's source out.
-test('wrong passes count toward the login lock, with wrong passwords alike', async () => {
+test('wrong passes count toward the login lock, with wrong passwords alike; a right one clears nothing', async () => {
 	const pass = await makePass();
+	// The wrong passes of the tests before still count; a whole login clears them.
+	await fixture.login();
 	for (let i = 0; i < 2; i++) expect((await fixture.tryLogin('wrong')).status).toBe(401);
+	// A right pass between them neither counts nor clears the wrong passwords.
+	expect((await withPass(pass, '/api/board')).status).toBe(200);
 	for (let i = 0; i < 2; i++) expect((await withPass('lat_pass_wrong', '/api/board')).status).toBe(401);
 	const fifth = await withPass('lat_pass_wrong', '/api/board');
 	expect([fifth.status, await fifth.json()]).toEqual([429, { error: 'locked', retryAfterSeconds: LOCK_SECONDS }]);

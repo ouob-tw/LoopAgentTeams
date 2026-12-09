@@ -1,6 +1,7 @@
 // A request that carries the Morari pass (morari-pass.ts), answered in hooks.server.ts in place of
-// the login check. The pass counts against the login limit like a password; one that is right acts
-// as no device and gets no cookie, and may do what the pass rules allow (pass-rules.ts).
+// the login check. A wrong pass counts against the login limit like a wrong password; a right one
+// neither counts nor clears the count, acts as no device, gets no cookie, and may do what the pass
+// rules allow (pass-rules.ts).
 import { json, type RequestEvent } from '@sveltejs/kit';
 import { asAuthEvent, logAuthFailure } from './auth-log.ts';
 import { getBoard } from './board.ts';
@@ -31,7 +32,8 @@ export async function passRequest(event: RequestEvent, pass: string, resolve: (e
 	const { config } = getBoard();
 	const limit = loginLimit(config);
 	const source = event.locals.clientAddress;
-	const checked = asAuthEvent(EVENT, event, (): Response | string => {
+	/** The active pass's id, or the answer that ends the request here. */
+	const passId = asAuthEvent(EVENT, event, (): Response | string => {
 		const wait = limit.admit(source);
 		if (wait) return locked(wait);
 		let id: string | null;
@@ -46,16 +48,16 @@ export async function passRequest(event: RequestEvent, pass: string, resolve: (e
 			const lockedFor = limit.failed(source);
 			return lockedFor ? locked(lockedFor) : invalid();
 		}
-		const late = limit.succeeded(source);
-		return late ? locked(late) : id;
+		// Not `succeeded`: that would clear the wrong passwords this source sent before.
+		limit.refund(source);
+		return id;
 	});
-	if (typeof checked !== 'string') {
-		logAuthFailure(EVENT, event, checked.status === 429 ? 'locked' : checked.status === 401 ? 'pass_invalid' : 'pass_unreadable');
-		return checked;
+	if (typeof passId !== 'string') {
+		logAuthFailure(EVENT, event, passId.status === 429 ? 'locked' : passId.status === 401 ? 'pass_invalid' : 'pass_unreadable');
+		return passId;
 	}
 
 	event.locals.device = null;
-	event.locals.pass = true;
 	const action = passAction(event.request.method, event.route.id);
 	const refusal = passRefusal(action);
 	let response: Response;
@@ -70,7 +72,7 @@ export async function passRequest(event: RequestEvent, pass: string, resolve: (e
 	const use = { at: new Date(config.now()).toISOString(), action: action ?? `${event.request.method} ?`, result, status: response.status };
 	log('INFO', 'board.pass', 'pass_used', { action: use.action, result, status: use.status });
 	try {
-		notePassUse(config.stateDir, checked, use);
+		notePassUse(config.stateDir, passId, use);
 	} catch (error) {
 		log('ERROR', 'board.pass', 'pass_use_unsaved', exceptionFields(error));
 	}

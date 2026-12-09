@@ -192,7 +192,6 @@ const handleAllowed: Handle = ({ event, resolve }) => {
 	event.locals.redact = redactorFor(event);
 	return withRequestId(event.locals.requestId, async () => {
 		let response: Response;
-		event.locals.pass = false;
 		try {
 			// The Morari pass stands in for a login; the cookie is not looked at.
 			const pass = event.request.headers.get(PASS_HEADER);
