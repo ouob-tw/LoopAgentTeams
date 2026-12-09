@@ -41,7 +41,9 @@ Public API used by the Textual panel and LAT controller:
 * ``board_controllers``, ``board_questions``, ``board_answered``,
   ``answer_and_notify``, and ``notify_controller`` back the ``board``
   commands: the LAT board reads and answers question files only through them.
-  ``answer_question`` is the write half of ``answer_and_notify``.
+  ``answer_question`` is the write half of ``answer_and_notify``. An answer a
+  service sent through the board (``--via``, ``--request-id``) is recorded with
+  that source and request ID, which ``board_find_answer`` looks it up by.
   ``board_transcript`` reads one page of a controller's conversation from the
   Claude or Codex session record that ``transcript_path`` finds, with the
   model and effort of the latest turn (``current_settings``).
@@ -138,6 +140,7 @@ from demo_visuals import check_demo_visuals
 from questions import (
     add_visual_links,
     approve_answer,
+    ANSWER_SOURCES,
     ANSWERED_STATUS,
     AnswerFormatError,
     QuestionAnswer,
@@ -360,6 +363,7 @@ from board import (
     answer_question,
     board_answered,
     board_controllers,
+    board_find_answer,
     board_ledger,
     board_ledger_rounds,
     board_ledgers,
@@ -392,8 +396,11 @@ def _run_board(args):
             result = answer_and_notify(
                 args.questions, args.id, args.revision, args.expected_section_sha256,
                 selections=args.select, text=args.text, note=args.note,
+                via=args.via, request_id=args.request_id,
             )
             code = 0 if result["status"] == "submitted" else 1
+        elif args.board_command == "find-answer":
+            result, code = board_find_answer(args.request_id), 0
         elif args.board_command == "transcript":
             try:
                 result = board_transcript(args.client, args.session_id, before=args.before)
@@ -596,6 +603,11 @@ def _build_parser():
     answer.add_argument("--select", type=int, action="append", default=[])
     answer.add_argument("--text", default="")
     answer.add_argument("--note", default="")
+    # An answer a service sent on the user's behalf through the board (ADR 0017).
+    answer.add_argument("--via", choices=sorted(ANSWER_SOURCES))
+    answer.add_argument("--request-id")
+    find_answer = board_commands.add_parser("find-answer")
+    find_answer.add_argument("--request-id", required=True)
     notify = board_commands.add_parser("notify")
     notify.add_argument("--questions", required=True, type=Path)
     transcript = board_commands.add_parser("transcript")

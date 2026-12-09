@@ -31,6 +31,9 @@
 // run the real helper, on the files the test's environment names. With `holdOneUnattended`
 // (`{ claim, ready, release }` paths) the first `board unattended` call for a single session to
 // claim it reads, writes `ready` and waits for `release` before printing: a read that comes back late.
+// An answer given `--via` and `--request-id` is kept in the plan's `requests` under that ID, as the
+// real helper keeps it in the decision record; `board find-answer` prints it from there, or
+// `not_found` with the plan's `requestsUnreadable` as the controllers it could not look in.
 // Each call is logged to
 // <dir>/helper-calls.log, and as JSON to helper-calls.jsonl.
 import { spawn, spawnSync } from 'node:child_process';
@@ -119,6 +122,10 @@ async function answer() {
 		controller.notification_pending = true;
 		Object.assign(output, { notified: false, reason: plan.notifyFails });
 	}
+	const requestId = given['request-id']?.[0];
+	if (given.via && requestId) {
+		plan.requests = { ...plan.requests, [requestId]: { id, revision: question.revision, answer: question.answer, note: question.note, source: 'Morari 助理', session_id: controller.session_id, hcom_name: controller.hcom_name } };
+	}
 	save();
 	return { output, sleepMs: await late(controller.questions_path) };
 }
@@ -165,6 +172,12 @@ function notify() {
 	controller.notification_pending = false;
 	save();
 	return { output: { status: 'delivered' } };
+}
+
+/** The answer kept under a request ID. */
+function findAnswer() {
+	const found = plan.requests?.[options()['request-id']?.[0] ?? ''];
+	return { output: found ? { status: 'found', ...found } : { status: 'not_found', unreadable: plan.requestsUnreadable ?? [] } };
 }
 
 /** One question file, whether or not a listed controller has it. */
@@ -404,6 +417,8 @@ const act =
 		? unattended
 		: command === 'answer'
 		? answer
+		: command === 'find-answer'
+		? findAnswer
 		: command === 'questions'
 			? questions
 			: command === 'answered'

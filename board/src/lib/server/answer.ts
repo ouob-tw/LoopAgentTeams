@@ -6,12 +6,16 @@ import {
 	answerText,
 	CLOSED_ANSWER_REASON,
 	ENDED_ANSWER_REASON,
+	type AnswerNotification,
+	type AnswerOutcome,
 	type AnswerRequest,
 	type AnswerResponse,
 	type AnswerState,
 	type AnswerStatus,
+	type AnswerVia,
 	type NotifyResponse,
 	type NotifyStatus,
+	type RequestLookup,
 	type SentAnswer
 } from '../board/answers.ts';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
@@ -19,9 +23,10 @@ import type { HelperController, HelperQuestion } from '../board/types.ts';
 import type { Board } from './board.ts';
 import { closedNow } from './closed-now.ts';
 import { eventWaitNow, eventWaitRead } from './event-wait.ts';
-import { answerQuestion, listControllers, notifyController } from './helper.ts';
+import { answerQuestion, findAnswer, listControllers, notifyController } from './helper.ts';
+import { log } from './log.ts';
 import { isClosed } from './model.ts';
-import { appendSent, type AnswerMark, type SentLog, type StoredAnswer } from './sent-log.ts';
+import { appendSent, readLines, type AnswerMark, type SentLog, type StoredAnswer } from './sent-log.ts';
 import { marksOf } from './sent-views.ts';
 
 const ANSWER_HTTP: Record<string, number> = {
@@ -61,9 +66,23 @@ async function boundNow(board: Board, controllerId: string): Promise<Bound> {
 	return { binding: null, status: 'ended', reason: known ? ENDED_ANSWER_REASON : '看板目前的資料裡沒有這個主控，沒有送出。' };
 }
 
-export async function submitAnswer(board: Board, request: AnswerRequest): Promise<{ status: number; body: AnswerResponse }> {
+/** The one word a caller that is not the page goes by; see `AnswerOutcome`. */
+const OUTCOME: Record<AnswerStatus, AnswerOutcome> = {
+	submitted: 'answered',
+	question_changed: 'refused',
+	not_pending: 'refused',
+	invalid_answer: 'refused',
+	ended: 'refused',
+	error: 'error'
+};
+
+/** Answer one question. `via`: sent through the Morari pass, with `request.requestId`, which the
+ *  decision record and the sent log keep with the answer. */
+export async function submitAnswer(board: Board, request: AnswerRequest, via: AnswerVia | null = null): Promise<{ status: number; body: AnswerResponse }> {
 	const refused = (status: AnswerStatus, reason: string | null): AnswerResponse => ({
 		status,
+		outcome: OUTCOME[status],
+		problems: [],
 		notified: null,
 		pendingListed: false,
 		reason,
@@ -81,7 +100,8 @@ export async function submitAnswer(board: Board, request: AnswerRequest): Promis
 		sectionSha256: request.sectionSha256,
 		select: request.select,
 		text: request.text,
-		note: request.note
+		note: request.note,
+		via: via && request.requestId ? { source: via, requestId: request.requestId } : undefined
 	});
 
 	let body: AnswerResponse;
@@ -97,7 +117,9 @@ export async function submitAnswer(board: Board, request: AnswerRequest): Promis
 			revision: request.revision,
 			title: question?.title ?? '',
 			answer: answerText(question ?? { kind: 'text', options: [] }, request.select, request.text),
-			note: request.note.trim()
+			note: request.note.trim(),
+			...(via && request.requestId ? { via, requestId: request.requestId } : {}),
+			notified: result.notified === true
 		};
 		const entry: SentAnswer = { ...sent, state: 'waiting', settledAt: null };
 		let logError: string | null = null;
@@ -108,7 +130,7 @@ export async function submitAnswer(board: Board, request: AnswerRequest): Promis
 			logError = (error as Error).message;
 		}
 		// Anything but an explicit `true` is shown as a failed notification: it can be sent again.
-		body = { status: 'submitted', notified: result.notified === true, pendingListed: false, reason: result.reason, entry, logError };
+		body = { status: 'submitted', outcome: 'answered', problems: [], notified: result.notified === true, pendingListed: false, reason: result.reason, entry, logError };
 	} else {
 		const status = result.status in ANSWER_HTTP ? (result.status as AnswerStatus) : 'error';
 		body = refused(status, result.reason ?? `輔助工具回報 ${result.status}`);
@@ -125,7 +147,48 @@ export async function submitAnswer(board: Board, request: AnswerRequest): Promis
 			item.notifyFailed
 	);
 	body.readOnReturn = body.status === 'submitted' && !body.notified && (await eventWaitRead(board, request.controllerId)) !== null;
+	if (body.status === 'submitted') {
+		// A controller closed for its event task reads the answer once back: not a failure.
+		if (!body.notified && !body.readOnReturn) body.problems.push('notify_failed');
+		if (body.logError) body.problems.push('log_failed');
+		if (body.problems.length) body.outcome = 'answered_with_problems';
+	}
 	return { status: ANSWER_HTTP[body.status] ?? 502, body };
+}
+
+/**
+ * The answer sent with this request ID through the Morari pass, as the board recorded it: from the
+ * sent log, else (its line was not written) from the bound controllers' decision records, which the
+ * helper writes the ID into with the answer. Whether the controller was told is what the sent log
+ * says, brought up to date by the controller's binding: a notification still owed is `failed`, one
+ * no longer owed was sent since. `null` when the records could not be looked in: not known.
+ */
+export async function findRequestAnswer(board: Board, requestId: string): Promise<RequestLookup | null> {
+	let line: StoredAnswer | undefined;
+	let state: AnswerState | null = null;
+	try {
+		const lines = readLines(board.config.stateDir, board.config.now());
+		line = lines.findLast((candidate): candidate is StoredAnswer & { kind: 'answer' } => candidate.kind === 'answer' && candidate.via !== undefined && candidate.requestId === requestId);
+		if (line) state = marksOf(lines).get(line.id)?.state ?? 'waiting';
+	} catch (error) {
+		// The decision records still tell.
+		log('ERROR', 'board.answers', 'request_lookup_log_unread', { reason: (error as Error).message });
+	}
+	let found: Omit<Extract<RequestLookup, { found: true }>, 'requestId' | 'found' | 'state' | 'notification'>;
+	if (line) {
+		found = { controllerId: line.controllerId, hcomName: line.hcomName, questionId: line.questionId, revision: line.revision, answer: line.answer, note: line.note };
+	} else {
+		const kept = await findAnswer(board.config, requestId);
+		if (!kept.ok) return null;
+		if (!kept.found) return { requestId, found: false, complete: kept.unreadable === 0 };
+		const { id, revision, answer, note, sessionId, hcomName } = kept.found;
+		found = { controllerId: sessionId, hcomName, questionId: id, revision, answer, note };
+	}
+	const registry = await listControllers(board.config);
+	const binding = registry.ok ? registry.controllers.find((candidate) => candidate.session_id === found.controllerId) : undefined;
+	let notification: AnswerNotification = line?.notified === true ? 'delivered' : line?.notified === false ? 'failed' : 'unknown';
+	if (notification !== 'delivered' && binding) notification = binding.notification_pending ? 'failed' : 'delivered';
+	return { requestId, found: true, ...found, state, notification };
 }
 
 /** Resend the pending notification of a controller's question file. One attempt, on request only. */

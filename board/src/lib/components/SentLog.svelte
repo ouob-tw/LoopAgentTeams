@@ -4,7 +4,7 @@
 	// model switches and the interrupts of its turn.
 	import { lastSegment } from '#lib/board/agents.ts';
 	import { AGENT_ACTION_LABEL } from '#lib/board/agent-actions.ts';
-	import { ANSWER_STATE_TEXT } from '#lib/board/answers.ts';
+	import { ANSWER_STATE_TEXT, ANSWER_VIA_TEXT } from '#lib/board/answers.ts';
 	import { formatTime } from '#lib/board/format.ts';
 	import { CLIENT_LABEL, LAUNCH_STATE_TEXT, latCommand, launchSettingsText } from '#lib/board/launch.ts';
 	import { renderTitle } from '#lib/board/markdown.ts';
@@ -14,6 +14,7 @@
 	import type { Controller } from '#lib/board/types.ts';
 	import { RESUME_CLOSE_TEXT, RESUME_OVERDUE_TEXT, wakeText } from '#lib/board/wake.ts';
 	import { sentLook, type SentLook } from '#lib/board/sent-jump.ts';
+	import Bot from '@lucide/svelte/icons/bot';
 	import MessageSquareShare from '@lucide/svelte/icons/message-square-share';
 	import SentText from './SentText.svelte';
 
@@ -54,6 +55,9 @@
 						<p class="meta">
 							<time datetime={entry.time}>{formatTime(entry.time)}</time>
 							<span>答覆 {entry.questionId} r{entry.revision}</span>
+							{#if entry.via}
+								<span class="via" title="經 {ANSWER_VIA_TEXT[entry.via]}送出"><Bot size="1.1em" aria-hidden="true" />{ANSWER_VIA_TEXT[entry.via]}</span>
+							{/if}
 							<span class:failed={entry.state !== 'waiting' && entry.state !== 'recorded'}>
 								{entry.state === 'recorded' ? '✓ ' : ''}{ANSWER_STATE_TEXT[entry.state]}
 							</span>
@@ -218,6 +222,17 @@
 	}
 	.failed {
 		color: var(--danger);
+	}
+	/* Who sent it for the user: set apart from the time and state beside it, never wrapped inside. */
+	.via {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25rem;
+		border: 1px solid currentColor;
+		border-radius: 999px;
+		padding: 0 0.45rem;
+		color: var(--accent);
+		white-space: nowrap;
 	}
 	.empty {
 		font-size: max(0.85rem, var(--min-font, 0px));

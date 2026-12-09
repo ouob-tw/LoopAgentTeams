@@ -15,6 +15,7 @@ from _lat_common import (
     plugin_directory, run_cli, shared_lat_dir, write_text_atomic as _replace_locked,
 )
 from questions import (
+    ANSWER_SOURCES,
     QUESTIONS_DIR,
     _answer_text_and_note,
     _decision_state,
@@ -593,7 +594,8 @@ def _owed_answers(questions_path):
         )
         answers.append({**item, "recorded": False,
                         "reason": reason or "not recorded when it was submitted",
-                        "hash": proof["section_sha256"], "time": proof["time"]})
+                        "hash": proof["section_sha256"], "time": proof["time"],
+                        "via": proof.get("via"), "request_id": proof.get("request_id")})
     return answers
 
 
@@ -688,6 +690,9 @@ def _notification_message(questions_key, owed, delivered):
         text = f"{item['id']} r{item['revision']}: answer {json.dumps(item['answer'], ensure_ascii=False)}"
         if item["note"]:
             text += f", note {json.dumps(item['note'], ensure_ascii=False)}"
+        # One recorded names its source in the record; one to be recorded by hand needs it here.
+        if item.get("via") in ANSWER_SOURCES:
+            text += f", sent by {ANSWER_SOURCES[item['via']]} (request ID {item['request_id']})"
         return text
 
     fresh = [item for item in owed if item["hash"] not in delivered]

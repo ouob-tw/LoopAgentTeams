@@ -181,6 +181,93 @@ class NotRecordedTests(AutoRecordTestCase):
         self.assert_not_recorded("Q3", 1, "--text", "想法", reason="session record cannot be read")
 
 
+def load_script(name):
+    spec = importlib.util.spec_from_file_location(f"autorecord_{name}", SCRIPTS / name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class MorariAnswerTests(AutoRecordTestCase):
+    """An answer the Morari assistant sent through the board (#873): its record names the source
+    and keeps the request ID, which `board find-answer` finds it by."""
+
+    def via(self, request_id):
+        # Joined with `=`, as the board passes it.
+        return ("--via=morari", f"--request-id={request_id}")
+
+    def test_record_names_morari_and_keeps_the_request_id_and_every_reader_takes_it(self):
+        result = self.answer(self.questions, "Q1", 2, "--select", "2", "--note", "照建議", *self.via("req-1"))
+        self.assertTrue(result["recorded"])
+        record = self.decision("Q1").read_text()
+        self.assertRegex(record, r"\n## 答覆（r2，Morari 助理，[^）]+）\n")
+        self.assertIn("- 來源：Morari 助理，", record)
+        self.assertIn("- 答覆：C. 先不合併\n- 備註：照建議\n", record)
+        self.assertIn("- 請求編號：req-1\n- 記錄：", record)
+        # Every reader of the record takes it as it takes a panel answer.
+        self.assertEqual(read_decision_status(self.decision("Q1")).status, "answered")
+        preauth = load_script("lat-preauth.py")
+        self.assertEqual(preauth.human_answer_problems(self.decision("Q1"))[0], [])
+        self.assertIsNone(preauth.prior_promise_problem("Q1 r2", self.decisions))
+        review = load_script("_lat_review.py")
+        self.assertEqual(review.last_answer(record.splitlines())[1], "C. 先不合併")
+        self.core.approve_answer(self.decisions, "Q1", "先不合併")
+        self.assertEqual(read_decision_status(self.decision("Q1")).status, "approved")
+
+        found = self.board("find-answer", "--request-id", "req-1")
+        self.assertEqual(found, {"status": "found", "id": "Q1", "revision": 2, "answer": "C. 先不合併",
+                                 "note": "照建議", "source": "Morari 助理", "session_id": "s-a", "hcom_name": "ctl-a"})
+
+    def test_an_ordinary_question_and_one_of_each_action_are_answered_and_recorded(self):
+        for number, action in enumerate((None, "merge", "push", "deploy-test", "deploy-prod",
+                                         "install-host", "appearance")):
+            with self.subTest(action=action):
+                self.questions.write_text(FOUR_KINDS)
+                self.decision("Q3").write_text(PENDING.format(id="Q3", revision=1)
+                                               + (f"- action: {action}\n" if action else ""))
+                request_id = f"req-action-{number}"
+                result = self.answer(self.questions, "Q3", 1, "--text", f"答 {action}", *self.via(request_id))
+                self.assertTrue(result["recorded"], result)
+                self.assertEqual(read_decision_status(self.decision("Q3")).status, "answered")
+                record = self.decision("Q3").read_text()
+                self.assertIn("- 來源：Morari 助理，", record)
+                self.assertIn(f"- 請求編號：{request_id}\n", record)
+                self.assertEqual(self.board("find-answer", f"--request-id={request_id}")["answer"], f"答 {action}")
+
+    def test_only_the_request_id_it_came_with_finds_it(self):
+        self.answer(self.questions, "Q3", 1, "--text", "第一行\n第二行", *self.via("req-2"))
+        self.answer(self.questions, "Q2", 1, "--select", "1")
+        self.assertNotIn("請求編號", self.decision("Q2").read_text())
+        self.assertIn("- 來源：面板，", self.decision("Q2").read_text())
+        self.assertEqual(self.board("find-answer", "--request-id", "req-2")["answer"], "第一行\n第二行")
+        self.assertEqual(self.board("find-answer", "--request-id", "req-3"), {"status": "not_found", "unreadable": []})
+        # A prefix of an ID is another ID.
+        self.assertEqual(self.board("find-answer", "--request-id", "req")["status"], "not_found")
+
+    def test_an_answer_recorded_later_still_names_morari_and_its_request_id(self):
+        self.decision("Q3").unlink()
+        result = self.answer(self.questions, "Q3", 1, "--text", "想法", *self.via("req-late"))
+        self.assertFalse(result["recorded"])
+        # The controller, told to record it by hand, is told who sent it.
+        self.assertIn('Q3 r1: answer "想法", sent by Morari 助理 (request ID req-late); not recorded:', self.message())
+        self.assertEqual(self.board("find-answer", "--request-id", "req-late")["status"], "not_found")
+        # The record is put right and the answer recorded again, as the controller would.
+        self.decision("Q3").write_text(PENDING.format(id="Q3", revision=1))
+        [outcome] = self.core.record_submitted_answers(self.questions, ["Q3"], config_dir=self.config)
+        self.assertTrue(outcome["recorded"], outcome)
+        self.assertIn("- 來源：Morari 助理，", self.decision("Q3").read_text())
+        self.assertEqual(self.board("find-answer", "--request-id", "req-late")["id"], "Q3")
+
+    def test_a_source_without_a_good_request_id_writes_nothing(self):
+        before = self.questions.read_text()
+        for request_id in ("", "a b", "x\n- status: pending", "-dash", "x" * 129):
+            result = self.answer(self.questions, "Q3", 1, "--text", "想法", *self.via(request_id), code=1)
+            self.assertEqual(result["status"], "error", request_id)
+            self.assertIn("request ID", result["reason"])
+        self.assertEqual(self.questions.read_text(), before)
+        self.assertEqual(read_decision_status(self.decision("Q3")).status, "pending")
+
+
 UPSERT_RECORD = ("# Q5 要用哪個名稱？\n\n- status: pending\n- advisor: needs-human\n- version: r1\n"
                  "- question: 要用哪個名稱？\n- options: A 甲名 / B 乙名\n"
                  "- authority gap: 需使用者決定\n- blocked work: 命名\n")
