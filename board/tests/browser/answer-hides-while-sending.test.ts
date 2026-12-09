@@ -82,7 +82,7 @@ const holdAnswer = () =>
 					window.fetch = real;
 					if (how === 'network') return reject(new TypeError('Failed to fetch'));
 					if (how === 'submitted') return resolve(new Response(JSON.stringify({ status: 'submitted', notified: true, pendingListed: false, reason: null, entry: null, logError: null }), { status: 200, headers: { 'content-type': 'application/json' } }));
-					if (how === 'refuse') return resolve(new Response(JSON.stringify({ status: 'question_changed', notified: null, pendingListed: false, reason: '題目已變更', entry: null, logError: null }), { status: 200, headers: { 'content-type': 'application/json' } }));
+					if (how === 'refuse') return resolve(new Response(JSON.stringify({ status: 'question_changed', notified: null, pendingListed: false, reason: '題目已變更', entry: null, logError: null }), { status: 409, headers: { 'content-type': 'application/json' } }));
 					resolve(real(input, init));
 				};
 			});

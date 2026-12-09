@@ -11,6 +11,7 @@ import {
 import { request as ask } from './api.ts';
 import { holdsLoose, keepsText } from './link-open.ts';
 import { messaging } from './messaging.svelte.ts';
+import { acceptedNotShown } from './pending-bars.ts';
 import type { HelperQuestion, InboxQuestion } from './types.ts';
 
 export interface Draft {
@@ -109,8 +110,7 @@ class Answering {
 	 *  The card in the conversation stays. */
 	hiding(item: InboxQuestion): boolean {
 		if (this.sending[item.key]) return true;
-		const sent = this.submitted[item.key];
-		return item.unsent && !!sent && sent.revision === item.question.revision;
+		return acceptedNotShown(item, this.submitted[item.key]);
 	}
 
 	/** Whether any of these items has an answer begun and not sent: choices, 其他 or a note. */
