@@ -61,6 +61,22 @@ export function openRequest(dirs: Dirs, name: string): DemoShareRequest | null {
 	return request;
 }
 
+/** Whether `name` has a request that can be confirmed now (`waiting`), none (`none`: no file, or one
+ *  about a page no longer published, or a demo shared already), or cannot be told (`unknown`: the
+ *  file or its folder cannot be read, or the file is not a request). Unlike `openRequest`, a read
+ *  that fails is not taken for none: the Morari pass may publish only on a sure `none` (ADR 0017). */
+export function requestState(dirs: Dirs, name: string): 'none' | 'waiting' | 'unknown' {
+	if (!isDemoName(name)) return 'unknown';
+	try {
+		readFileSync(join(dirs.demoRequestsDir, `${name}.json`));
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'none' : 'unknown';
+	}
+	const request = readRequest(dirs.demoRequestsDir, name);
+	if (!request) return 'unknown';
+	return openRequest(dirs, name) ? 'waiting' : 'none';
+}
+
 /** The requests that can be confirmed now, oldest first. None when the folder cannot be read. */
 export function openRequests(dirs: Dirs): DemoShareRequest[] {
 	let names: string[];

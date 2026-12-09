@@ -57,6 +57,7 @@ import {
 	type TaskUnattended,
 	type Weekday
 } from '../board/automation.ts';
+import type { ActingVia } from '../board/answers.ts';
 import type { Approval } from '../board/task-proposals.ts';
 import { SCOPE_KEYS, type UnattendedScope } from '../board/unattended.ts';
 import {
@@ -96,11 +97,18 @@ const KILL_GRACE_MS = 5_000;
 /** Field name → what is wrong with it, worded for the form. */
 export type FieldErrors = Record<string, string>;
 
-export interface SavedBy {
-	deviceId: string;
-	/** A task made from an approved 任務提案: the proposal, beside the device that approved it. */
-	proposalId?: string;
-}
+/** Who saved a task: a signed-in device, or the Morari pass acting for the user (ADR 0017). */
+export type SavedBy =
+	| {
+			deviceId: string;
+			/** A task made from an approved 任務提案: the proposal, beside the device that approved it. */
+			proposalId?: string;
+	  }
+	| { via: ActingVia };
+
+/** Who a request that saves a task is: its device, or the pass, which has none. */
+export const savedByRequest = (locals: App.Locals): SavedBy | undefined =>
+	locals.viaPass ? { via: 'morari' } : locals.device ? { deviceId: locals.device.id } : undefined;
 
 /** `folderUntrusted`: an agent task whose client has not trusted its folder (#703); saved all the same. */
 export type Saved = { ok: true; task: AutomationTask; folderUntrusted?: true } | { ok: false; status: number; errors: FieldErrors };
@@ -965,8 +973,8 @@ export function createAutomation(options: {
 	/** A task's unattended grant as its saves and runs log it: the form's fields and the hours. */
 	const grantOf = (task: AutomationTask) => (task.agent?.unattended ? { ...task.agent.unattended, maxHours: grantHours(task.limitMinutes) } : null);
 
-	/** Log a save sent by a signed-in device before it is written: what an unattended run's grant
-	 *  is checked against. Nothing is saved when the log cannot be written. */
+	/** Log a save sent by a signed-in device or the Morari pass before it is written: what an
+	 *  unattended run's grant is checked against. Nothing is saved when the log cannot be written. */
 	function logSave(task: AutomationTask, by: SavedBy | undefined): Saved | null {
 		if (!by) return null;
 		try {
@@ -976,8 +984,7 @@ export function createAutomation(options: {
 				time: new Date(now()).toISOString(),
 				taskId: task.id,
 				taskName: task.name,
-				deviceId: by.deviceId,
-				...(by.proposalId ? { proposalId: by.proposalId } : {}),
+				...('via' in by ? { via: by.via } : { deviceId: by.deviceId, ...(by.proposalId ? { proposalId: by.proposalId } : {}) }),
 				unattended: grantOf(task)
 			});
 			return null;
@@ -987,7 +994,8 @@ export function createAutomation(options: {
 	}
 
 	/** The save an unattended run's grant comes from: the latest one of the task, by a signed-in
-	 *  device that is no test login, holding the grant the task has now; or why there is none. */
+	 *  device that is no test login or by the Morari pass, holding the grant the task has now; or
+	 *  why there is none. */
 	function grantSave(task: AutomationTask): AutomationTaskSave | string {
 		const saved = readLines(stateDir, now()).findLast((line): line is AutomationTaskSave => line.kind === 'automation-task-save' && line.taskId === task.id);
 		const again = '請在看板打開這個任務重新儲存';

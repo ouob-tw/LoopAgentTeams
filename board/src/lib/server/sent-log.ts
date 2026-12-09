@@ -12,7 +12,7 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentAction } from '../board/agent-actions.ts';
-import type { AnswerState, SentAnswer } from '../board/answers.ts';
+import type { ActingVia, AnswerState, SentAnswer } from '../board/answers.ts';
 import type { LaunchFollow, SentLaunch } from '../board/launch.ts';
 import type { SentMessage } from '../board/messages.ts';
 import type { ModelChoice, SentSwitch, SwitchState } from '../board/models.ts';
@@ -24,8 +24,9 @@ import type { TaskUnattended } from '../board/automation.ts';
 const SENT_LOG_FILE = 'sent-log.jsonl';
 
 /** The lines that start an action, which say when the Morari pass made it (`via`); what became of
- *  one is a later line, whatever made it. An answer says so itself, with its request ID (answer.ts). */
-const VIA_KINDS: ReadonlySet<Line['kind']> = new Set(['message', 'launch', 'wake', 'switch', 'agent-action']);
+ *  one is a later line, whatever made it. An answer says so itself, with its request ID (answer.ts);
+ *  so does an automation save (automation.ts). An unattended form's request is the user's too. */
+const VIA_KINDS: ReadonlySet<Line['kind']> = new Set(['message', 'launch', 'wake', 'switch', 'agent-action', 'unattended-request']);
 
 /** An answer as its line holds it: where it stands is not part of the line. */
 export type StoredAnswer = Omit<SentAnswer, 'state' | 'settledAt'> & {
@@ -139,20 +140,25 @@ export interface UnattendedRequest {
 	done: string[];
 	scope: UnattendedScope;
 	maxHours: number;
+	/** Set when the Morari pass sent the form for the user (ADR 0017). */
+	via?: ActingVia;
 }
 
-/** An automation task saved by a signed-in device, with the unattended grant its agent's runs
- *  start (#625), or null for none. lat-unattended checks a run's grant against the latest of these
- *  for its task: the user's own action, not the task file, which agents could have written. */
+/** An automation task saved by a signed-in device or the Morari pass, with the unattended grant
+ *  its agent's runs start (#625), or null for none. lat-unattended checks a run's grant against the
+ *  latest of these for its task: the user's own action, not the task file, which agents could have
+ *  written. */
 export interface AutomationTaskSave {
 	kind: 'automation-task-save';
 	id: string;
 	time: string;
 	taskId: string;
 	taskName: string;
-	deviceId: string;
+	/** The device that saved it; none when the Morari pass did (`via`). */
+	deviceId?: string;
 	/** A task made from an approved 任務提案: the proposal; `deviceId` approved it. */
 	proposalId?: string;
+	via?: ActingVia;
 	unattended: (TaskUnattended & { maxHours: number }) | null;
 }
 

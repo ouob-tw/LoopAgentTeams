@@ -8,7 +8,7 @@
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, expect, test } from 'bun:test';
-import { DAY, jsonLines, logged, until, type Fixture } from '../harness.ts';
+import { DAY, jsonLines, logged, morariPass, until, type Fixture } from '../harness.ts';
 import { decrypt, deviceKeys } from '../push-keys.ts';
 import { SoftPasskey } from '../soft-passkey.ts';
 import { agentTask, asAgent, commandTask, listed, parsed, proposalsDir, stored, submit, withAgents, type AgentDouble } from '../task-proposal-fixture.ts';
@@ -351,6 +351,29 @@ test('a rejection keeps the optional reason, which the proposer\'s query and wai
 	// No reason at all is a rejection too.
 	const plain = await proposalOf(board, luna, commandTask(luna.folder));
 	expect(await (await reject(board, cookie, plain)).json()).toEqual({ ok: true, id: plain, status: 'rejected' });
+});
+
+test('the Morari pass rejects as a device does, named in place of a device; approving stays the passkey\'s', async () => {
+	const { board, cookie, agents } = await setup();
+	const [luna] = agents;
+	const assistant = await morariPass(board, cookie);
+	const id = await proposalOf(board, luna, commandTask(luna.folder));
+	expect((await assistant.post(`/api/task-proposals/${id}/challenge`, { contentHash: (await card(board, cookie, id)).contentHash })).status).toBe(403);
+	expect((await assistant.post(`/api/task-proposals/${id}/approve`, { response: {} })).status).toBe(403);
+	expect(await assistant.post(`/api/task-proposals/${id}/reject`, { reason: '先不要' })).toEqual({ status: 200, body: { ok: true, id, status: 'rejected', reason: '先不要' } });
+	const result = resultOf(board, id);
+	expect(result).toMatchObject({ status: 'rejected', reason: '先不要', via: 'morari' });
+	expect(result.deviceId).toBeUndefined();
+	await notified(board, id);
+	expect(sends(board).map((sent) => sent.text)).toEqual([`任務提案 ${id}：已拒絕\n原因：先不要\n查詢結果：task-proposal.py status ${id}`]);
+	// Ended: a second rejection is refused as for a device.
+	expect((await assistant.post(`/api/task-proposals/${id}/reject`, {})).status).toBe(409);
+	expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual([
+		['核准任務提案', 'refused'],
+		['核准任務提案', 'refused'],
+		['拒絕任務提案', 'ok'],
+		['拒絕任務提案', 'failed']
+	]);
 });
 
 /** An unattended agent task with its brief in the agent's folder. */

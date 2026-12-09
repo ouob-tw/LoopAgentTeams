@@ -2,6 +2,7 @@
 // it (#699). The proposal and result files' shapes, shared by the server, the pages and the agent's
 // command (skills/local/task-proposal/scripts/task-proposal.py reads the same result files).
 import type { AutomationTaskInput, TaskSource } from './automation.ts';
+import type { ActingVia } from './answers.ts';
 
 /** How the board placed the proposer against LAT's session records. */
 export type ProposerRole = 'controller' | 'agent' | 'unknown';
@@ -82,6 +83,8 @@ export interface ResultFile {
 	taskId?: string;
 	/** `rejected`: the logged-in device that rejected it. */
 	deviceId?: string;
+	/** `rejected` through the Morari pass, which has no device (ADR 0017). */
+	via?: ActingVia;
 	/** `approving`, and `approved` or `approve-failed` after it: what was approved, and the SHA-256
 	 *  of its JSON, which a damaged record no longer matches. */
 	approval?: Approval;

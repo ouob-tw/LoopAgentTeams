@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from 'bun:test';
-import { named, startFixture, until, uvPython, type Fixture } from '../harness.ts';
+import { morariPass, named, startFixture, until, uvPython, type Fixture } from '../harness.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 
 setDefaultTimeout(30_000);
@@ -128,6 +128,38 @@ test('the form turns the grant on, 修改 makes a new version, 關掉 turns it o
 	expect(named(page.latest(), 'luna')!.unattended).toMatchObject({ mode: 'manual', layer: 'controller' });
 	page.close();
 	expect(sentLog().at(-1)).toMatchObject({ action: 'unattended', text: '關掉無人模式', ok: true });
+});
+
+test('through the Morari pass the settings and the grant change as from a device, marked Morari 助理 where logged', async () => {
+	const assistant = await morariPass(fixture, cookie);
+	const send = (path: string, method: string, body: object) => assistant.fetch(path, { method, headers: json, body: JSON.stringify(body) });
+	const read = await settings();
+	const written = await send('/api/unattended/settings', 'PUT', { layer: 'global', sha256: read.global.sha256, changes: { max_hours: 5 } });
+	expect(written.status).toBe(200);
+	expect((await written.json()).global.values).toMatchObject({ max_hours: 5 });
+
+	const created = await send('/api/unattended', 'POST', { controllerId: luna.session_id, op: 'create', ...FORM });
+	expect(created.status).toBe(200);
+	expect(created.headers.getSetCookie()).toEqual([]);
+	const [request, action] = sentLog().slice(-2);
+	expect(request).toMatchObject({ kind: 'unattended-request', op: 'create', via: 'morari' });
+	expect(action).toMatchObject({ kind: 'agent-action', action: 'unattended', ok: true, request: request.id, via: 'morari' });
+	// The tool took the pass's form as the user's own: the grant cites it.
+	expect(await lunaNow()).toMatchObject({ state: 'active', version: { version: 1, goal: '修好登入頁', source: 'board-form' } });
+	expect(JSON.parse(readFileSync(grantFile, 'utf8')).versions[0].evidence).toBe(`board-action:${request.id}`);
+
+	expect((await send('/api/unattended', 'POST', { controllerId: luna.session_id, op: 'update', ...FORM, goal: '也修註冊頁' })).status).toBe(200);
+	expect(await lunaNow()).toMatchObject({ state: 'active', version: { version: 2, goal: '也修註冊頁', source: 'user-edit' } });
+	expect((await send('/api/unattended', 'POST', { controllerId: luna.session_id, op: 'close' })).status).toBe(200);
+	expect(await lunaNow()).toMatchObject({ state: 'none', mode: 'manual' });
+	expect(sentLog().at(-1)).toMatchObject({ action: 'unattended', text: '關掉無人模式', ok: true, via: 'morari' });
+	expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual([
+		['改無人模式設定', 'ok'],
+		['開關無人模式', 'ok'],
+		['開關無人模式', 'ok'],
+		['開關無人模式', 'ok']
+	]);
+	expect(JSON.stringify(assistant.uses())).not.toContain('修好登入頁');
 });
 
 test('a form without a goal or done conditions is refused and nothing is written', async () => {

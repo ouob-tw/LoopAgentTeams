@@ -11,6 +11,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { ActingVia } from '../board/answers.ts';
 import { log } from './log.ts';
 import { OMITTED } from './redact.ts';
 import { createSourceLocator, type SourceLocator } from './source-maps.ts';
@@ -261,7 +262,7 @@ export function createClientErrorLimit(now: () => number = Date.now): ClientErro
 /** Log one report from a page on `host` as the server checked it; the user agent comes from the
  *  request's own header, redacted and cut to its limit. Every field is redacted as well (see redact.ts). */
 export async function logClientError(
-	deviceId: string,
+	by: { device_id: string } | { via: ActingVia },
 	report: Record<string, unknown>,
 	host: string,
 	userAgent: string | null,
@@ -280,5 +281,5 @@ export async function logClientError(
 		user_agent: agent && agent.length > MAX_USER_AGENT ? agent.slice(0, MAX_USER_AGENT) + TRUNCATED : agent
 	};
 	for (const [key, value] of Object.entries(fields)) if (value) fields[key] = await redact(value);
-	log('ERROR', 'board.client', 'client_error', { device_id: deviceId, ...fields });
+	log('ERROR', 'board.client', 'client_error', { ...by, ...fields });
 }

@@ -36,6 +36,7 @@ import {
 } from '../board/task-proposals.ts';
 import { expandHome, validateTask, writeAtomic, writeFirst, type Automation } from './automation.ts';
 import type { BoardConfig, PasskeySite } from './config.ts';
+import type { ActingVia } from '../board/answers.ts';
 import type { Device } from './devices.ts';
 import { createApprovals, answerOf, TEST_DEVICE_REFUSED, type Answer } from './task-proposal-approval.ts';
 import { createProposalNotifier, notifyPath, resultPath as resultPathIn, type NotifyTarget } from './task-proposal-notify.ts';
@@ -74,8 +75,9 @@ export interface TaskProposals {
 	challenge(id: string, input: unknown, device: Device, https: boolean): Promise<Answer>;
 	/** The passkey's answer to that challenge: the task is made when it holds. */
 	approve(id: string, input: unknown, device: Device, https: boolean): Promise<Answer>;
-	/** Reject a waiting proposal, with an optional reason (`input.reason`). */
-	reject(id: string, input: unknown, device: Device): Answer;
+	/** Reject a waiting proposal, with an optional reason (`input.reason`): by a logged-in device,
+	 *  or by the Morari pass (`via`), which has none. */
+	reject(id: string, input: unknown, by: Device | ActingVia): Answer;
 	/** Expire proposals 24 h unanswered, finish 核准中, and remove ended ones 7 days after their result. */
 	sweep(): void;
 	/** Resolves once every result message started so far is done (tests). */
@@ -498,16 +500,18 @@ export function createProposalStore(options: {
 			const settled = finish(id, approving) ?? approving;
 			return { ok: true, id, status: settled.status, ...(settled.taskId ? { taskId: settled.taskId } : {}), ...(settled.reason ? { reason: settled.reason } : {}) };
 		},
-		/** Reject the waiting proposal, with the user's reason when one is given. */
-		reject(id: string, reason: unknown, deviceId: string): Decided {
+		/** Reject the waiting proposal, with the user's reason when one is given; `by` is the device's
+		 *  ID, or what sent it for the user (ADR 0017). */
+		reject(id: string, reason: unknown, by: string | { via: ActingVia }): Decided {
 			if (reason !== undefined && reason !== null && typeof reason !== 'string') return { ok: false, httpStatus: 400, error: 'bad-request', reason: '原因要是文字' };
 			const text = (reason ?? '').trim();
 			if (text.length > MAX_REJECT_REASON) return { ok: false, httpStatus: 400, error: 'bad-request', reason: `原因最多 ${MAX_REJECT_REASON} 字` };
 			sweep();
 			if (!readProposal(id)) return { ok: false, httpStatus: 404, error: 'not-found', reason: '找不到這個提案' };
-			const rejected: ResultFile = { version: 1, id, status: 'rejected', at: stamp(), ...(text ? { reason: text } : {}), deviceId };
+			const who = typeof by === 'string' ? { deviceId: by } : by;
+			const rejected: ResultFile = { version: 1, id, status: 'rejected', at: stamp(), ...(text ? { reason: text } : {}), ...who };
 			if (!takeResult(rejected)) return endedAnswer(readResult(id)?.status);
-			log('INFO', 'board.proposals', 'task_proposal_rejected', { proposal_id: id, device_id: deviceId, with_reason: !!text });
+			log('INFO', 'board.proposals', 'task_proposal_rejected', { proposal_id: id, ...(typeof by === 'string' ? { device_id: by } : { via: by.via }), with_reason: !!text });
 			ended(id, rejected);
 			return { ok: true, id, status: 'rejected', ...(text ? { reason: text } : {}) };
 		},
@@ -661,10 +665,10 @@ export function createTaskProposals(options: {
 				changed();
 			}
 		},
-		reject(id, input, device) {
-			if (device.test) return TEST_DEVICE_REFUSED;
+		reject(id, input, by) {
+			if (typeof by === 'object' && by.test) return TEST_DEVICE_REFUSED;
 			if (input !== null && input !== undefined && (typeof input !== 'object' || Array.isArray(input))) return { status: 400, body: { error: 'bad-request' } };
-			const reply = answerOf(store.reject(id, (input as { reason?: unknown } | null)?.reason, device.id));
+			const reply = answerOf(store.reject(id, (input as { reason?: unknown } | null)?.reason, typeof by === 'object' ? by.id : { via: by }));
 			changed();
 			return reply;
 		},
