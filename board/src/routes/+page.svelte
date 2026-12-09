@@ -621,7 +621,7 @@
 		return () => container.removeEventListener('message', opened);
 	});
 
-	const pending = $derived(inbox.filter((entry) => entry.kind === 'question' && entry.unsent).length);
+	const pending = $derived(inbox.filter((entry) => entry.kind === 'question' && entry.unsent && !answering.hiding(entry)).length);
 	const unread = $derived(inbox.filter((entry) => entry.kind === 'report' && entry.readAt === null).length);
 
 	// The middle column's tabs: one row when it fits, else one switch button and a menu.

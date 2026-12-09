@@ -59,6 +59,8 @@ async function open(project: string, ids: string[], plan: Omit<HelperPlan, 'outp
 const cardOf = (key: string) => `document.querySelector('.history [data-content="${key}"]')`;
 const inboxRows = `[...document.querySelectorAll('.row[data-item]')].map((row) => row.dataset.item)`;
 const barTitles = `[...document.querySelectorAll('.questions .question .title')].map((title) => title.innerText.trim().split('\\n')[0])`;
+/** The "N 待決" total above the roster. */
+const TOTAL = `Number(document.querySelector('.stat b')?.textContent)`;
 const BAR = `(document.querySelector('.questions')?.innerText ?? '').replace(/\\s+/g, ' ')`;
 /** The number on the controller's roster card (the full roster); null when no badge is shown. */
 const badge = (project: string) =>
@@ -126,6 +128,7 @@ test.skipIf(!CHROME)('while the answer is on its way the question is gone from r
 	// The card stays and is locked; the question is out of the three lists, the other one is not.
 	expect(await evaluate<boolean>(`${cardOf(key('Q-1'))}.querySelector('button.primary').disabled`)).toBe(true);
 	expect(await badge('hide-two')).toBe(1);
+	expect(await evaluate<number>(TOTAL)).toBe(1);
 	const rows = await evaluate<string[]>(inboxRows);
 	expect(rows).not.toContain(key('Q-1'));
 	expect(rows).toContain(key('Q-2'));
@@ -151,6 +154,7 @@ test.skipIf(!CHROME)('the only question of a controller: its roster badge is gon
 	await evaluate(`${cardOf(key('Q-1'))}.querySelector('button.primary').click()`);
 	await until(SENDING(key('Q-1')), 'the card locked on 送出中…');
 	expect(await badge('hide-one')).toBeNull();
+	expect(await evaluate<number>(TOTAL)).toBe(0);
 	expect(await evaluate<string[]>(inboxRows)).not.toContain(key('Q-1'));
 	expect(await evaluate<string[]>(barTitles)).toEqual([]);
 	await shot(browser!.tab, 'hide-one-held');
@@ -158,6 +162,7 @@ test.skipIf(!CHROME)('the only question of a controller: its roster badge is gon
 	await evaluate(`window.reply('refuse')`);
 	await until(`${BAR}.includes('答覆被退回')`, 'the bar back with the reason');
 	expect(await badge('hide-one')).toBe(1);
+	expect(await evaluate<number>(TOTAL)).toBe(1);
 	expect(await evaluate<string[]>(inboxRows)).toContain(key('Q-1'));
 	expect(await evaluate<string[]>(barTitles)).toEqual(['▲ 待決：Q-1題']);
 	expect(await evaluate<string>(BAR)).toContain('題目已改版');
@@ -207,6 +212,7 @@ test.skipIf(!CHROME)('an accepted answer does not flash the question back into r
 	const seen = await evaluate<{ badge: string | null; row: string | null; bar: number }[]>(`window.seen()`);
 	// Never the roster badge, never an inbox row that still reads as waiting, never a bar.
 	expect(seen.filter((look) => look.badge !== null || look.bar > 0)).toEqual([]);
+	expect(await evaluate<number>(TOTAL)).toBe(0);
 	expect(seen.filter((look) => look.row !== null && !look.row.includes('已送出'))).toEqual([]);
 	await shot(browser!.tab, 'hide-flash-after-accepted');
 }, 60_000);
