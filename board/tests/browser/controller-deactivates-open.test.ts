@@ -3,7 +3,7 @@
 // with its conversation and command line, and a reload of the same address opens it too. Only when
 // no agent of that session exists is the notice shown. Headless Chrome over its DevTools protocol,
 // on the built board with fake data. Skipped when the host has no Chrome.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { startFixture, type Fixture } from '../harness.ts';
@@ -42,13 +42,15 @@ const herdr = (sessions: string[], cwd: string) =>
 			tabs: sessions.map((session) => ({ tab_id: `wA:t-${session}`, workspace_id: 'wA', label: `分頁-${session}` }))
 		})
 	);
+let stops = 1;
 const DETAIL = `(document.querySelector('.detail')?.innerText ?? '')`;
 const COMMAND_LINE = `!!document.querySelector('.dock .cmd textarea')`;
 
-async function setup(project: string, width: number, keepAgent: boolean) {
+async function setup(project: string, width: number, keepAgent: boolean, closeIt = false) {
 	const controller = fixture.bound(project, project.replace(/\W/g, ''));
+	if (!closeIt) rmSync(join(fixture.dir, 'hcom.json'), { force: true });
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
-	writeFileSync(join(fixture.dir, 'transcripts', `${controller.session_id}.jsonl`), JSON.stringify({ kind: 'assistant', time: new Date().toISOString(), text: SAID }) + '\n');
+	writeFileSync(join(fixture.dir, 'transcripts', `${controller.session_id}.jsonl`), [{ kind: 'user', text: '請開始。' }, { kind: 'assistant', text: SAID }].map((line) => JSON.stringify({ ...line, time: new Date().toISOString() }) + '\n').join(''));
 	fixture.report(controller.session_id, { tag: 'DONE', summary: '收工', message: SAID, hcom_name: controller.hcom_name, workspace: controller.workspace, time: new Date(Date.now() - 8 * 24 * 60 * 60_000).toISOString() });
 	fixture.list([controller]);
 	fixture.touchRegistry();
@@ -61,6 +63,13 @@ async function setup(project: string, width: number, keepAgent: boolean) {
 	// The controller deactivates LAT; its only report is archived (over 7 days old), so it leaves the roster.
 	fixture.list([]);
 	fixture.touchRegistry();
+	if (closeIt) {
+		// Herdr saw its agent once; now the pane is gone and hcom logged the stop: the 已關閉 section lists it.
+		herdr([], controller.workspace);
+		fixture.setHcom({ agents: [] });
+		const snapshot = { name: controller.hcom_name, session_id: controller.session_id, tool: 'claude', directory: controller.workspace };
+		appendFileSync(join(fixture.dir, 'hcom-events.jsonl'), JSON.stringify({ id: ++stops, type: 'life', instance: controller.hcom_name, ts: new Date(Date.now() - 60_000).toISOString(), data: { action: 'stopped', by: 'pty', reason: 'killed', snapshot } }) + '\n');
+	}
 	await fixture.refresh(cookie);
 	return controller;
 }
@@ -85,6 +94,16 @@ for (const width of [1280, 390]) {
 		expect(await evaluate<string>(DETAIL)).not.toContain(NOTICE);
 	}, 60_000);
 }
+
+// Live agent > closed agent: the closed one has its own page (已關閉, 接回), not the running agent's.
+test.skipIf(!CHROME)('a controller page open when its agent is in the 已關閉 section turns into the closed agent page', async () => {
+	await setup('deact-closed', 1280, true, true);
+	await browser!.tab.until(`${DETAIL}.includes('已關閉') && ${DETAIL}.includes('接回')`, 'the closed agent page');
+	expect(await evaluate<string>(DETAIL)).not.toContain(NOTICE);
+	expect(await evaluate<string>(DETAIL)).not.toContain('關閉 Agent');
+	await send('Page.reload');
+	await browser!.tab.until(`${DETAIL}.includes('已關閉') && ${DETAIL}.includes('接回')`, 'the closed agent page after a reload');
+}, 60_000);
 
 test.skipIf(!CHROME)('with no agent of the session either, the notice is shown', async () => {
 	await setup('deact-none', 1280, false);
