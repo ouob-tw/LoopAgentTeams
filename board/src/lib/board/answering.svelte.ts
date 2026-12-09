@@ -104,6 +104,12 @@ class Answering {
 		return { answer: answerText(item.question, draft.select, answerTextOf(item.question, draft)), note: draft.note.trim() };
 	}
 
+	/** The answer is on its way: the question is hidden from the lists until the server says it was
+	 *  refused (the card in the conversation stays, locked). */
+	hiding(key: string): boolean {
+		return !!this.sending[key];
+	}
+
 	/** Whether any of these items has an answer begun and not sent: choices, 其他 or a note. */
 	holdsDraft(keys: string[]): boolean {
 		return keys.some((key) => {

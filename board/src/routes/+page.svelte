@@ -172,7 +172,14 @@
 	const workspaces = $derived(board.snapshot.workspaces);
 	const closed = $derived(board.snapshot.closed);
 	/** What the inbox lists: the questions and the unread reports. */
-	const listedInbox = $derived(inbox.filter((entry) => entry.kind === 'question' || entry.readAt === null));
+	const listedInbox = $derived(inbox.filter((entry) => (entry.kind === 'question' || entry.readAt === null) && !answering.hiding(entry.key)));
+	/** The roster's controllers, without the questions whose answer is on its way in their count. */
+	const rosterControllers = $derived(
+		controllers.map((controller) => {
+			const hidden = inbox.filter((entry) => entry.kind === 'question' && entry.unsent && entry.controllerId === controller.id && answering.hiding(entry.key)).length;
+			return hidden ? { ...controller, pendingCount: Math.max(0, controller.pendingCount - hidden) } : controller;
+		})
+	);
 
 	/** Items as they were when opened on this page, so going back shows one that has left the inbox since. */
 	const kept = new Map<string, InboxItem>();
@@ -776,7 +783,7 @@
 		<nav class="roster">
 			<div class="folded">
 				<RosterRail
-					{controllers}
+					controllers={rosterControllers}
 					{launching}
 					currentId={view?.kind === 'controller' ? view.id : null}
 					onopen={openController}
@@ -812,7 +819,7 @@
 						{@render openSettings()}
 					</span>
 				</header>
-				<Roster {controllers} {launching} currentId={view?.kind === 'controller' ? view.id : null} onopen={openController} onlaunch={openLaunchCard} />
+				<Roster controllers={rosterControllers} {launching} currentId={view?.kind === 'controller' ? view.id : null} onopen={openController} onlaunch={openLaunchCard} />
 			</div>
 		</nav>
 		{@render resize('roster')}

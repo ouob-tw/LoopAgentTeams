@@ -20,9 +20,11 @@ const REFUSED: Partial<Record<AnswerOutcome['status'], string>> = {
 
 export function pendingBars(
 	questions: InboxQuestion[],
-	page: { submitted: Record<string, Submitted>; outcomes: Record<string, AnswerOutcome> }
+	page: { submitted: Record<string, Submitted>; outcomes: Record<string, AnswerOutcome>; sending?: Record<string, boolean> }
 ): PendingBar[] {
 	return questions.flatMap((item): PendingBar[] => {
+		// Answer on its way: gone at once, back with the reason if the server refuses it.
+		if (page.sending?.[item.key]) return [];
 		const sent = page.submitted[item.key];
 		// Read once its controller is back from its event task: not a failed notification.
 		if (item.readOnReturn) return [];
