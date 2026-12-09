@@ -54,8 +54,10 @@ function everyRoute(): string[] {
 	return found.sort();
 }
 
-test('every route method and page is in the pass rules, and nothing else is', () => {
+test('every route method and page is in the pass rules, and nothing else is, each named without its address', () => {
 	expect(Object.keys(PASS_RULES).sort()).toEqual(everyRoute());
+	const unnamed = Object.entries(PASS_RULES).filter(([, [, name]]) => !name.trim() || /[/[\]]|api/.test(name));
+	expect(unnamed).toEqual([]);
 });
 
 test('the settings make a pass shown once; the board keeps only its hash', async () => {
@@ -99,8 +101,8 @@ test('the pass reads controllers, agents, questions, reports and the work ledger
 	expect(rounds.status).toBe(200);
 	expect((await rounds.json()).rounds.current).toEqual({ round: 1, startedAt: '2026-12-09T08:00:00Z' });
 
-	// The last use: the route, not the address asked for.
-	expect((await status()).lastUse).toMatchObject({ action: 'GET /api/ledger/rounds', result: 'ok', status: 200 });
+	// The last use: what it did in a few words, not the address asked for.
+	expect((await status()).lastUse).toMatchObject({ action: '讀任務總表', result: 'ok', status: 200 });
 	expect(devicesFile()).toBe(devices);
 	// A cookie sent along is not looked at: the pass alone decides.
 	expect((await fixture.fetch('/api/board', { cookie, headers: { [PASS_HEADER]: 'lat_pass_wrong' } })).status).toBe(401);
@@ -113,7 +115,7 @@ test('the pass is refused every route not open to it, with why, before the route
 	const { createdAt } = await status();
 	const answers = fixture.helperArgs('answer').length;
 	const refused: string[] = [];
-	for (const [key, rule] of Object.entries(PASS_RULES)) {
+	for (const [key, [rule]] of Object.entries(PASS_RULES)) {
 		if (rule === 'pass') continue;
 		const [method, id] = key.split(' ');
 		const path = id.replace(/\[(?:\.\.\.)?\w+\]/g, 'x');
@@ -129,7 +131,7 @@ test('the pass is refused every route not open to it, with why, before the route
 	// Nothing changed: no answer, no device, the same pass.
 	expect(fixture.helperArgs('answer').length).toBe(answers);
 	expect(devicesFile()).toBe(devices);
-	expect(await status()).toMatchObject({ state: 'active', createdAt, lastUse: { action: 'POST ?', result: 'refused', status: 403 } });
+	expect(await status()).toMatchObject({ state: 'active', createdAt, lastUse: { action: '不在清單的請求', result: 'refused', status: 403 } });
 	expect((await withPass(pass, '/api/board')).status).toBe(200);
 });
 
@@ -142,11 +144,11 @@ test('a disabled or replaced pass gets 401 on its next request, saying only that
 	expect((await withPass(second, '/api/board')).status).toBe(200);
 
 	const disabled = await fixture.fetch('/api/morari-pass', { method: 'DELETE', ...JSON_BODY, cookie });
-	expect(await disabled.json()).toMatchObject({ state: 'disabled', lastUse: { action: 'GET /api/board', result: 'ok' } });
+	expect(await disabled.json()).toMatchObject({ state: 'disabled', lastUse: { action: '讀看板狀態', result: 'ok' } });
 	const after = await withPass(second, '/api/board');
 	expect([after.status, await after.json()]).toEqual([401, { error: 'pass_invalid', reason: PASS_REFUSALS.invalid }]);
 	// The settings still show when it was last used.
-	expect((await status()).lastUse).toMatchObject({ action: 'GET /api/board', result: 'ok' });
+	expect((await status()).lastUse).toMatchObject({ action: '讀看板狀態', result: 'ok' });
 });
 
 test('no pass refusal names a host path, account, address or command', async () => {

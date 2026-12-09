@@ -8,7 +8,7 @@ import { getBoard } from './board.ts';
 import { locked, loginLimit } from './login-steps.ts';
 import { exceptionFields, log } from './log.ts';
 import { checkPass, notePassUse, type PassResult } from './morari-pass.ts';
-import { PASS_REFUSALS, passAction, passRefusal } from './pass-rules.ts';
+import { PASS_REFUSALS, passAction, passActionName, passRefusal } from './pass-rules.ts';
 
 const EVENT = 'morari_pass';
 
@@ -69,8 +69,8 @@ export async function passRequest(event: RequestEvent, pass: string, resolve: (e
 		response = withoutCookies(await resolve(event));
 		result = response.status < 400 ? 'ok' : 'failed';
 	}
-	const use = { at: new Date(config.now()).toISOString(), action: action ?? `${event.request.method} ?`, result, status: response.status };
-	log('INFO', 'board.pass', 'pass_used', { action: use.action, result, status: use.status });
+	const use = { at: new Date(config.now()).toISOString(), action: passActionName(action), result, status: response.status };
+	log('INFO', 'board.pass', 'pass_used', { route: action ?? `${event.request.method} ?`, action: use.action, result, status: use.status });
 	try {
 		notePassUse(config.stateDir, passId, use);
 	} catch (error) {

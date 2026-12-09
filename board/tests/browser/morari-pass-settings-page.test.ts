@@ -1,7 +1,7 @@
 // The Morari pass in the settings dialog (#872), in a real browser, wide and at a phone's width: no
 // pass, then one made and shown once, its last use after the assistant read the board, replacing and
 // disabling after a confirmation. Nothing is cut or outside the window, and no wrapped line leaves a
-// wide gap at its end (the pass broken at its hyphen, a use broken before its address, were both seen).
+// wide gap at its end (the pass broken at its hyphen, a use line broken early, were both seen).
 // With LAT_BOARD_SHOTS set, each state is saved as a frame.
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { PASS_HEADER } from '../../src/lib/server/morari-pass.ts';
@@ -111,7 +111,7 @@ for (const size of SIZES) {
 		await tab.until(`${SECTION}.querySelector('[data-pass-use]') != null`, 'the last use');
 		expect(await tab.eval(`${SECTION}.querySelector('[data-pass-secret]')`)).toBeNull();
 		expect(await tab.eval(layoutProblems)).toEqual([]);
-		expect(await texts()).toEqual(['啟用中', expect.stringMatching(/^產生 /), expect.stringMatching(/^最近使用 \d+\/\d+ \d\d:\d\d$/), '讀取 /api/ledger/rounds・失敗（404）']);
+		expect(await texts()).toEqual(['啟用中', expect.stringMatching(/^產生 /), expect.stringMatching(/^最近使用 \d+\/\d+ \d\d:\d\d$/), '讀任務總表・失敗（404）']);
 		await shot(tab, `pass-${size.width}-3-used`);
 
 		await click('換新');
