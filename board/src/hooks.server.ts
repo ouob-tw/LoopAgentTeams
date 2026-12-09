@@ -197,7 +197,7 @@ const handleAllowed: Handle = ({ event, resolve }) => {
 			// The Morari pass stands in for a login; the cookie is not looked at.
 			const pass = event.request.headers.get(PASS_HEADER);
 			if (pass !== null) {
-				response = await passRequest(event, pass, (passing) => actingAs(null, () => resolve(passing)));
+				response = await passRequest(event, pass, (passing) => actingAs(null, () => resolve(passing), 'morari'));
 				if (response.status >= 500) await logFailure(event, response);
 				return response;
 			}

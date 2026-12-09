@@ -4,7 +4,7 @@
 	// model switches and the interrupts of its turn.
 	import { lastSegment } from '#lib/board/agents.ts';
 	import { AGENT_ACTION_LABEL } from '#lib/board/agent-actions.ts';
-	import { ANSWER_STATE_TEXT, ANSWER_VIA_TEXT } from '#lib/board/answers.ts';
+	import { ANSWER_STATE_TEXT, ANSWER_VIA_TEXT, type AnswerVia } from '#lib/board/answers.ts';
 	import { formatTime } from '#lib/board/format.ts';
 	import { CLIENT_LABEL, LAUNCH_STATE_TEXT, latCommand, launchSettingsText } from '#lib/board/launch.ts';
 	import { renderTitle } from '#lib/board/markdown.ts';
@@ -45,6 +45,13 @@
 	});
 </script>
 
+<!-- Who sent it for the user, when not the user on the board. -->
+{#snippet viaMark(via: AnswerVia | undefined)}
+	{#if via}
+		<span class="via" title="經 {ANSWER_VIA_TEXT[via]}送出"><Bot size="1.1em" aria-hidden="true" />{ANSWER_VIA_TEXT[via]}</span>
+	{/if}
+{/snippet}
+
 <section class="sent">
 	{#if entries?.length}
 		<ol>
@@ -55,9 +62,7 @@
 						<p class="meta">
 							<time datetime={entry.time}>{formatTime(entry.time)}</time>
 							<span>答覆 {entry.questionId} r{entry.revision}</span>
-							{#if entry.via}
-								<span class="via" title="經 {ANSWER_VIA_TEXT[entry.via]}送出"><Bot size="1.1em" aria-hidden="true" />{ANSWER_VIA_TEXT[entry.via]}</span>
-							{/if}
+							{@render viaMark(entry.via)}
 							<span class:failed={entry.state !== 'waiting' && entry.state !== 'recorded'}>
 								{entry.state === 'recorded' ? '✓ ' : ''}{ANSWER_STATE_TEXT[entry.state]}
 							</span>
@@ -69,6 +74,7 @@
 						<p class="meta">
 							<time datetime={entry.time}>{formatTime(entry.time)}</time>
 							<span>從看板新建（{CLIENT_LABEL[entry.client]}）</span>
+							{@render viaMark(entry.via)}
 							<span>✓ {LAUNCH_STATE_TEXT.active}</span>
 						</p>
 						<p class="title">{entry.folder}</p>
@@ -80,6 +86,7 @@
 						<p class="meta">
 							<time datetime={entry.time}>{formatTime(entry.time)}</time>
 							<span>切換模型與思考強度{entry.route === 'restart' ? '（停止再接回）' : entry.route === 'inject' ? '（輸入框）' : ''}</span>
+							{@render viaMark(entry.via)}
 							{#if entry.state === 'refused' || entry.state === 'failed'}
 								<span class="failed">✗ {entry.error}</span>
 							{:else}
@@ -95,6 +102,7 @@
 							<span>
 								{entry.switchId ? '切換模型時接回' : '喚醒'}{entry.route === 'inject' ? '（輸入框）' : entry.route === 'resume' ? `（接回${entry.herdrWorkspaceLabel ? `，Herdr 工作區 ${entry.herdrWorkspaceLabel}` : ''}）` : ''}
 							</span>
+							{@render viaMark(entry.via)}
 							{#if entry.outcome === 'failed' || entry.outcome === 'refused'}
 								<span class="failed">✗ {entry.outcome === 'refused' ? entry.error : `沒有送達：${entry.error}`}</span>
 							{:else}
@@ -114,6 +122,7 @@
 						<p class="meta">
 							<time datetime={entry.time}>{formatTime(entry.time)}</time>
 							<span>{AGENT_ACTION_LABEL[entry.action]}{entry.route === 'herdr' ? '（Herdr）' : ''}</span>
+							{@render viaMark(entry.via)}
 							{#if entry.ok}
 								<span>✓ 已送出 Esc</span>
 							{:else}
@@ -123,6 +132,7 @@
 					{:else}
 						<p class="meta">
 							<time datetime={entry.time}>{formatTime(entry.time)}</time>
+							{@render viaMark(entry.via)}
 							{#if entry.ok}
 								<span>✓ 已送出</span>
 							{:else}

@@ -1,7 +1,7 @@
 // A controller's model and effort: the choices the board offers, the client arguments that carry
 // them, and how a switch is shown and checked against the turns that follow it. Shared by the
 // server and the page.
-import type { SentEntry } from './answers.ts';
+import type { AnswerVia, SentEntry } from './answers.ts';
 import type { LaunchClient } from './launch.ts';
 import { CLAUDE_MODE_LABEL, CODEX_MODE_LABEL, codexPermissionArgs, isCodexMode, type CodexMode } from './permissions.ts';
 
@@ -200,6 +200,8 @@ export interface SentSwitch {
 	/** The client's own launch arguments, read from its command line before it was ended, for the
 	 *  resume to give again: hcom has none to repeat. */
 	keptArgs?: string[];
+	/** Set when the Morari pass made it for the user (ADR 0017); absent for the user's own. */
+	via?: AnswerVia;
 }
 
 export interface SwitchRelaunch {

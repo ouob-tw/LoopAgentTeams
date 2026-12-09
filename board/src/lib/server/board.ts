@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { ArchivePage } from '../board/archive.ts';
 import { everyController, type Agent, type BoardSnapshot, type DemoShareRequest, type HelperController, type InboxQuestion } from '../board/types.ts';
 import { loadConfig, READ_SLACK_MS, type BoardConfig } from './config.ts';
+import { actingForNone } from './acting.ts';
 import { DEVICES_FILE, findDevice, findDeviceById } from './devices.ts';
 import { listControllers, pruneReports, readAnswered, readLedgers, readQuestions, readUnattended, type AnsweredFile, type LedgerEntry } from './helper.ts';
 import { createFileCache } from './read-cache.ts';
@@ -932,7 +933,8 @@ function createBoard(): Board {
 		queued = null;
 		clearTimeout(fallback);
 		if (!closed) fallback = setTimeout(() => void refresh(), fallbackGapMs);
-		running = read()
+		// A request may set it going: what the read writes is the board's own, not that request's.
+		running = actingForNone(read)
 			.catch((error: Error) => {
 				// Unexpected source data must not take the server down or leave pages without an answer.
 				snapshot = {

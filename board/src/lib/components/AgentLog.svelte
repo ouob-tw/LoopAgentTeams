@@ -2,8 +2,10 @@
 	// What the user did to this agent from the board, on any logged-in device: text sent to it, key
 	// presses from its 終端分頁 (how many of each kind, never the text), interrupts and closes that did not close it, moves and renames of its Herdr tab, resumes from
 	// the 已關閉 section, each made or refused, and its model switches as they stand now, given up ones included.
+	import Bot from '@lucide/svelte/icons/bot';
 	import FlaskConical from '@lucide/svelte/icons/flask-conical';
 	import { AGENT_ACTION_LABEL, type AgentAction } from '#lib/board/agent-actions.ts';
+	import { ANSWER_VIA_TEXT } from '#lib/board/answers.ts';
 	import { AGENT_SWITCH_STATE_TEXT, choiceText, settingsText, type SwitchView } from '#lib/board/models.ts';
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
 	import { formatTime } from '#lib/board/format.ts';
@@ -56,6 +58,7 @@
 							<time datetime={entry.time}>{formatTime(entry.time)}</time>
 							<span>{AGENT_ACTION_LABEL[entry.action]}{routeLabel(entry)}</span>
 							{#if entry.testDevice}<span class="by" title="測試裝置"><FlaskConical size="1em" aria-hidden="true" />{entry.testDevice.label}</span>{/if}
+							{#if entry.via}<span class="via" title="經 {ANSWER_VIA_TEXT[entry.via]}送出"><Bot size="1em" aria-hidden="true" />{ANSWER_VIA_TEXT[entry.via]}</span>{/if}
 							{#if entry.ok}
 								<span>✓ {DONE_LABEL[entry.action]}</span>
 							{:else}
@@ -143,5 +146,16 @@
 		align-items: center;
 		gap: 0.2em;
 		color: var(--warn);
+	}
+	/* Who did it for the user, as the controller's sent log shows it. */
+	.via {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25rem;
+		border: 1px solid currentColor;
+		border-radius: 999px;
+		padding: 0 0.45rem;
+		color: var(--accent);
+		white-space: nowrap;
 	}
 </style>

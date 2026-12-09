@@ -16,7 +16,7 @@ import {
 	type WakeResponse,
 	type WakeView
 } from '../../src/lib/board/wake.ts';
-import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, named, NODE, startFixture, until, type Fixture } from '../harness.ts';
+import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, morariPass, named, NODE, startFixture, until, type Fixture } from '../harness.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-wake-'));
 const commandEnv = {
@@ -212,6 +212,32 @@ test('a client that is gone is resumed by session ID in a Herdr tab of its proje
 	// The board runs inside an agent's shell here; none of that agent's identity reaches the resume.
 	expect(readLog('hcom-env.jsonl')).toEqual([keptAgentShellEnv(fixture, 'r')]);
 	expect(injects()).toEqual([]);
+});
+
+test('through the Morari pass a running client is typed into and a gone one resumed, as from a device, marked Morari 助理', async () => {
+	const assistant = await morariPass(fixture, cookie);
+	const running = await ended();
+	hcomPlan({ agents: [agent(running.name, running.id, 'wP:p9')] });
+	const own = await wake(running.id, '還在嗎');
+	const theirs = await assistant.post('/api/wake', { controllerId: running.id, text: '還在嗎' });
+	const { id: _, time: __, ...entry } = own.body.entry!;
+	expect(theirs).toMatchObject({ status: own.status, body: { ...own.body, entry } });
+	expect(injects()).toEqual([
+		[running.name, '還在嗎', '--enter'],
+		[running.name, '還在嗎', '--enter']
+	]);
+
+	// Gone: resumed as the device's wake above is.
+	const gone = await ended();
+	hcomPlan({ agents: [agent('other', 'someone-else')], resumed: agent(gone.name, null, 'wP:p7') });
+	const resumed = await assistant.post('/api/wake', { controllerId: gone.id, text: '接著做' });
+	expect(resumed).toMatchObject({ status: 200, body: { ok: true, entry: { route: 'resume', outcome: 'started', herdrWorkspace: 'wP', pane: 'wP:p7', open: true, extraArgs: [] } } });
+	expect(resumes()).toEqual([{ args: ['r', gone.id, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '接著做'], workspace: 'wP', tag: null }]);
+
+	expect((await wakes(running.id)).map((entry) => entry.via ?? 'device')).toEqual(['morari', 'device']);
+	expect((await wakes(gone.id)).map((entry) => entry.via)).toEqual(['morari']);
+	expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual(Array(2).fill(['喚醒主控', 'ok']));
+	expect(JSON.stringify(assistant.uses())).not.toContain('接著做');
 });
 
 /** The session's record, last with this permission mode; and the arguments hcom kept from its

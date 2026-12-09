@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Agent } from '../../src/lib/board/types.ts';
 import type { AgentAction, AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
-import { startFixture, type Fixture } from '../harness.ts';
+import { morariPass, startFixture, type Fixture } from '../harness.ts';
 
 let fixture: Fixture;
 let cookie: string;
@@ -96,6 +96,33 @@ test('an agent linked to hcom is closed with hcom kill, one that is not with her
 	expect(sentLog().map((entry) => [entry.agentId, entry.action, entry.ok])).toEqual([
 		['s-linked', 'close', true],
 		['s-plain', 'close', true]
+	]);
+});
+
+test('through the Morari pass agents close as from a device, the board\'s own pane refused alike, each marked Morari 助理', async () => {
+	const assistant = await morariPass(fixture, cookie);
+	const own = await close('s-board');
+	const linked = await assistant.post('/api/agents/close', { session: 's-linked' });
+	const plain = await assistant.post('/api/agents/close', { session: 's-plain' });
+	const board = await assistant.post('/api/agents/close', { session: 's-board' });
+
+	expect(linked).toMatchObject({ status: 200, body: { ok: true, reason: null, entry: { action: 'close', route: 'hcom', pane: 'wA:p-s-linked', agentId: 's-linked', ok: true } } });
+	expect(plain).toMatchObject({ status: 200, body: { ok: true, entry: { action: 'close', route: 'herdr', pane: 'wA:p-s-plain', ok: true } } });
+	const { id: _, time: __, ...refused } = own.body.entry;
+	expect(board).toMatchObject({ status: own.status, body: { ok: false, reason: own.body.reason, entry: refused } });
+	expect(hcomCalls()).toEqual([['kill', 'lino']]);
+	expect(herdrCalls()).toEqual([['pane', 'close', 'wA:p-s-plain']]);
+	expect(await listed()).toEqual(['s-board']);
+	expect(sentLog().map((entry) => [entry.agentId, entry.ok, entry.via ?? 'device'])).toEqual([
+		['s-board', false, 'device'],
+		['s-linked', true, 'morari'],
+		['s-plain', true, 'morari'],
+		['s-board', false, 'morari']
+	]);
+	expect(assistant.uses().map(({ action, result, status }) => [action, result, status])).toEqual([
+		['關閉 Agent', 'ok', 200],
+		['關閉 Agent', 'ok', 200],
+		['關閉 Agent', 'failed', 409]
 	]);
 });
 

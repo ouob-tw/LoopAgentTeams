@@ -43,6 +43,20 @@
       "tests": [
         "board/tests/server/morari-answers.test.ts"
       ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/acting.ts"
+      ],
+      "tests": [
+        "board/tests/server/agent-control.test.ts",
+        "board/tests/server/send.test.ts",
+        "board/tests/server/launch.test.ts",
+        "board/tests/server/wake.test.ts",
+        "board/tests/server/agent-close.test.ts",
+        "board/tests/server/closed-agents.test.ts",
+        "board/tests/server/board-ask-permission.test.ts"
+      ]
     }
   ]
 }

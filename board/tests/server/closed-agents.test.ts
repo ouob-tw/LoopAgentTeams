@@ -10,7 +10,7 @@ import { CLOSED_KEEP_MS, closedGroups, stoppedText, type ClosedAgent } from '../
 import { noticeTime } from '../../src/lib/board/format.ts';
 import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
 import { CLOSED_GONE_REASON, CLOSED_LISTED_REASON } from '../../src/lib/server/closed-agents.ts';
-import { answerHerdrList, DAY, startFixture, until, type Fixture } from '../harness.ts';
+import { answerHerdrList, DAY, morariPass, startFixture, until, type Fixture } from '../harness.ts';
 
 let fixture: Fixture;
 let cookie: string;
@@ -563,6 +563,30 @@ test('a 接回 that fails keeps the row with why, and logs it', async () => {
 	expect((await resume('s-a')).status).toBe(200);
 	await until(() => sentLog().filter((line) => line.action === 'resume').length === 2, 10_000, 'the second resume to be logged');
 	expect(await ids()).toEqual([]);
+});
+
+test('through the Morari pass 接回 resumes as from a device, and its record is marked Morari 助理, the refused one too', async () => {
+	const assistant = await morariPass(fixture, cookie);
+	record('s-a');
+	await seeThenGone('s-a');
+	stopEvent('s-a', 'pty', { name: 'aaaa', reason: 'closed' });
+	expect(await ids()).toEqual(['s-a']);
+	fixture.setHcom({ agents: [], resumed: { name: 'aaaa', session_id: 's-a', status: 'listening', launch_context: { pane_id: 'wA:p-new' } } });
+
+	expect(await assistant.post('/api/agents/closed/resume', { session: 's-a' })).toEqual({ status: 200, body: { ok: true, reason: null, logError: null, abandon: null } });
+	expect(hcomCalls().filter((call) => call.args[0] === 'r')).toEqual([{ args: ['r', 's-a', '--terminal', 'herdr', '--no-run-here', '--go'], workspace: 'wA', tag: null }]);
+	// Logged once Herdr runs it, later than the request: still the assistant's.
+	const done = await until(() => sentLog().find((line) => line.kind === 'agent-action' && line.action === 'resume'), 10_000, 'the resume to be logged');
+	expect(done).toMatchObject({ agentId: 's-a', name: 'aaaa', route: 'hcom', ok: true, error: null, via: 'morari' });
+	expect((await fixture.refresh(cookie)).closed.agents).toEqual([]);
+
+	const gone = await assistant.post('/api/agents/closed/resume', { session: 's-nobody' });
+	expect(gone).toMatchObject({ status: 409, body: { reason: CLOSED_GONE_REASON } });
+	expect(sentLog().filter((line) => line.agentId === 's-nobody')).toMatchObject([{ action: 'resume', ok: false, error: CLOSED_GONE_REASON, via: 'morari' }]);
+	expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual([
+		['接回已關閉的 Agent', 'ok'],
+		['接回已關閉的 Agent', 'failed']
+	]);
 });
 
 test('接回 of one that is no longer listed is refused and logged', async () => {
