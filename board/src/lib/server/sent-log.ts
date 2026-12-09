@@ -24,8 +24,8 @@ import type { TaskUnattended } from '../board/automation.ts';
 const SENT_LOG_FILE = 'sent-log.jsonl';
 
 /** The lines that start an action, which say when the Morari pass made it (`via`); what became of
- *  one is a later line, whatever made it. */
-const VIA_KINDS: ReadonlySet<Line['kind']> = new Set(['message', 'answer', 'launch', 'wake', 'switch', 'agent-action']);
+ *  one is a later line, whatever made it. An answer says so itself, with its request ID (answer.ts). */
+const VIA_KINDS: ReadonlySet<Line['kind']> = new Set(['message', 'launch', 'wake', 'switch', 'agent-action']);
 
 /** An answer as its line holds it: where it stands is not part of the line. */
 export type StoredAnswer = Omit<SentAnswer, 'state' | 'settledAt'> & {

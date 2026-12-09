@@ -37,6 +37,7 @@
         "board/src/lib/server/helper.ts",
         "board/src/routes/api/answers/**",
         "board/src/lib/components/SentLog.svelte",
+        "board/src/lib/components/ViaMark.svelte",
         "board/tests/fake-helper.mjs",
         "board/tests/server/morari-answers.test.ts"
       ],

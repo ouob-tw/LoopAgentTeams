@@ -3,7 +3,7 @@
 // box; once the client is gone, hcom resumes the conversation in a new Herdr tab with the text as
 // its first message.
 import type { ModelChoice } from './models.ts';
-import type { AnswerVia } from './answers.ts';
+import type { ActingVia } from './answers.ts';
 
 /** How the text was delivered: typed into the running client, or as the first message of a resume. */
 export type WakeRoute = 'inject' | 'resume';
@@ -54,7 +54,7 @@ export interface SentWake {
 	/** Why it failed or was refused, or what hcom said about a resume not known to be ready. */
 	error: string | null;
 	/** Set when the Morari pass made it for the user (ADR 0017); absent for the user's own. */
-	via?: AnswerVia;
+	via?: ActingVia;
 }
 
 /**

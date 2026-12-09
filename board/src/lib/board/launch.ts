@@ -2,7 +2,7 @@
 // shapes shared by the server and the page, and the LAT start command a controller's first message
 // begins with.
 import { folderName } from './folder-search.ts';
-import type { AnswerVia } from './answers.ts';
+import type { ActingVia } from './answers.ts';
 import { DEFAULT_UNREADABLE_TEXT, type ModelChoice, type ModelOptions } from './models.ts';
 import type { Agent, Controller } from './types.ts';
 import type { UnattendedMode } from './unattended.ts';
@@ -114,7 +114,7 @@ export interface SentLaunch {
 	/** Why it failed, or what hcom said about a launch that is not known to be ready; null otherwise. */
 	error: string | null;
 	/** Set when the Morari pass made it for the user (ADR 0017); absent for the user's own. */
-	via?: AnswerVia;
+	via?: ActingVia;
 }
 
 /**
