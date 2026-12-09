@@ -172,11 +172,11 @@
 	const workspaces = $derived(board.snapshot.workspaces);
 	const closed = $derived(board.snapshot.closed);
 	/** What the inbox lists: the questions and the unread reports. */
-	const listedInbox = $derived(inbox.filter((entry) => (entry.kind === 'question' || entry.readAt === null) && !answering.hiding(entry.key)));
+	const listedInbox = $derived(inbox.filter((entry) => (entry.kind === 'question' || entry.readAt === null) && !(entry.kind === 'question' && answering.hiding(entry))));
 	/** The roster's controllers, without the questions whose answer is on its way in their count. */
 	const rosterControllers = $derived(
 		controllers.map((controller) => {
-			const hidden = inbox.filter((entry) => entry.kind === 'question' && entry.unsent && entry.controllerId === controller.id && answering.hiding(entry.key)).length;
+			const hidden = inbox.filter((entry) => entry.kind === 'question' && entry.unsent && entry.controllerId === controller.id && answering.hiding(entry)).length;
 			return hidden ? { ...controller, pendingCount: Math.max(0, controller.pendingCount - hidden) } : controller;
 		})
 	);
