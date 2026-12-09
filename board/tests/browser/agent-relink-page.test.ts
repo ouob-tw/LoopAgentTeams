@@ -173,6 +173,7 @@ for (const [name, arrange, says] of outcomes) {
 		await press();
 		await tab.until(`(${NOTICE}).includes(${JSON.stringify(says)})`, 'the notice');
 		await shot(`desktop-5-${name}`);
-		if (name === 'failed-resume') await tab.until(`document.querySelector('.detail')?.innerText.includes('已不在 Herdr 的清單上')`, 'the page to show it is gone');
+		// The old process ended and no new one came up: it is closed, and its open page keeps its conversation as a closed agent's (#869).
+		if (name === 'failed-resume') await tab.until(`!!document.querySelector('.detail [data-closed-agent][data-left]') && !document.querySelector('.detail')?.innerText.includes('已不在 Herdr 的清單上')`, 'the page to show it closed');
 	}, TEST_MS);
 }
