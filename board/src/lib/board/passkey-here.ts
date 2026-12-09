@@ -2,10 +2,14 @@
 // means; shared by the login page and the settings. Browser only.
 import { WebAuthnError } from '@simplewebauthn/browser';
 
+/** What a page says when the board's address is not set. It is read before login, so it names no
+ *  host setting (#876): the host's `bun run board start` and log say which one. */
+export const NO_PASSKEY_ADDRESS = '看板沒有設定網址，不能用 passkey。';
+
 /** Why this page cannot use the board's passkeys, which work only at `origin` (the board's
  *  address, null when it is not set); empty when it can. */
 export function passkeyBlocked(origin: string | null): string {
-	if (!origin) return '看板沒有設定網址（LAT_BOARD_URL），不能用 passkey。';
+	if (!origin) return NO_PASSKEY_ADDRESS;
 	if (!window.isSecureContext || location.origin !== origin) return `passkey 只能在 ${origin} 用。`;
 	if (!window.PublicKeyCredential) return '這個瀏覽器不能用 passkey。';
 	return '';

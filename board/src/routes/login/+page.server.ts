@@ -1,24 +1,21 @@
 import { getBoard } from '#lib/server/board.ts';
-import { hasPasskeys } from '#lib/server/passkeys.ts';
-import { hasPassword } from '#lib/server/password.ts';
-import { hasTotp } from '#lib/server/totp.ts';
+import { log } from '#lib/server/log.ts';
+import { loginSetupAdvice, readLoginSettings } from '#lib/server/login-setup.ts';
 
-/** Whether a login setting is there, by reading its file; `file` names it in the log. */
-function setting(isSet: () => boolean, file: string): 'set' | 'unset' | 'unreadable' {
-	try {
-		return isSet() ? 'set' : 'unset';
-	} catch (error) {
-		console.error(`${file}讀不出來：${(error as Error).message}`);
-		return 'unreadable';
-	}
-}
+/** The advice the log last gave: logged again only once it changes, not on every visit. */
+let lastAdvice = '';
 
 export const load = () => {
 	const { stateDir, passkeySite } = getBoard().config;
+	const settings = readLoginSettings(stateDir);
+	// The commands that make logging in work go to the host's log; the page only says it cannot yet.
+	const advice = loginSetupAdvice(settings, passkeySite !== null);
+	if (advice.join('\n') !== lastAdvice) {
+		lastAdvice = advice.join('\n');
+		for (const line of advice) log('WARNING', 'board.login', 'login_setup_needed', { advice: line });
+	}
 	return {
-		password: setting(() => hasPassword(stateDir), '看板密碼檔'),
-		totp: setting(() => hasTotp(stateDir), '看板 TOTP 金鑰檔'),
-		passkeys: setting(() => hasPasskeys(stateDir), '看板 passkey 檔'),
+		...settings,
 		/** The only address passkeys work from; null when the board's address is not set. */
 		passkeyOrigin: passkeySite?.origin ?? null
 	};

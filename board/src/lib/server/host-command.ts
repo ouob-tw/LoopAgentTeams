@@ -1,5 +1,5 @@
-/** Where host commands run, as a page names it: the board folder, never its absolute path, which
- *  pages served before login must not give away. */
+/** Where host commands run, as the host-side advice names it: the board folder. Server-only, so no
+ *  page sent to a browser can carry a host command (#876). */
 export const BOARD_FOLDER = '主機的看板資料夾（board/）';
 
 /** A host command, run from the board folder. */
