@@ -1,11 +1,11 @@
 import { json } from '@sveltejs/kit';
 import { getBoard } from '#lib/server/board.ts';
-import { savedBody } from '#lib/server/automation.ts';
+import { savedBody, savedByRequest } from '#lib/server/automation.ts';
 import type { RequestHandler } from './$types';
 
 /** Replace a task's settings; it stays paused or not as it was. Errors as for adding one. */
 export const PUT: RequestHandler = async ({ params, request, locals }) => {
-	const saved = getBoard().automation.update(params.id, await request.json().catch(() => null), locals.device ? { deviceId: locals.device.id } : undefined);
+	const saved = getBoard().automation.update(params.id, await request.json().catch(() => null), savedByRequest(locals));
 	return saved.ok ? json(savedBody(saved)) : json({ errors: saved.errors }, { status: saved.status });
 };
 

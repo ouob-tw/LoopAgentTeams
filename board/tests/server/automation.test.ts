@@ -4,7 +4,7 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { sleep, startFixture, until, type Fixture } from '../harness.ts';
+import { jsonLines, morariPass, sleep, startFixture, until, type Fixture } from '../harness.ts';
 import type { AutomationRun, AutomationSnapshot, AutomationTask } from '../../src/lib/board/automation.ts';
 
 let fixture: Fixture;
@@ -319,6 +319,38 @@ test('pause shows paused with no next run; resume brings back the state it had',
 	expect(back.task.name).toBe('暫停測試（改名）');
 	expect((await send(`/api/automation/${task.id}/pause`, 'POST', { paused: 'yes' })).status).toBe(400);
 	expect((await send('/api/automation/nope/pause', 'POST', { paused: true })).status).toBe(404);
+});
+
+test('through the Morari pass a task is saved, paused, resumed, run and removed as from a device; its saves name the pass', async () => {
+	const assistant = await morariPass(fixture, cookie);
+	const theirs = (path: string, method: string, body?: unknown) =>
+		assistant.fetch(path, { method, headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+	const made = await theirs('/api/automation', 'POST', commandTask({ name: '助理的任務' }));
+	expect(made.status).toBe(201);
+	const task = (await made.json()) as AutomationTask;
+	expect((await theirs(`/api/automation/${task.id}`, 'PUT', commandTask({ name: '助理的任務（改名）' }))).status).toBe(200);
+	const saves = jsonLines(join(fixture.dir, 'board-state/sent-log.jsonl')).filter((line) => line.kind === 'automation-task-save' && line.taskId === task.id);
+	expect(saves.map((line) => [line.taskName, line.via, 'deviceId' in line])).toEqual([
+		['助理的任務', 'morari', false],
+		['助理的任務（改名）', 'morari', false]
+	]);
+
+	expect((await theirs(`/api/automation/${task.id}/pause`, 'POST', { paused: true })).status).toBe(200);
+	expect((await viewOf(task.id)).state).toBe('paused');
+	expect((await theirs(`/api/automation/${task.id}/pause`, 'POST', { paused: false })).status).toBe(200);
+	expect((await viewOf(task.id)).state).not.toBe('paused');
+	expect((await theirs(`/api/automation/${task.id}/run`, 'POST')).status).toBe(202);
+	await eventually(async () => (await viewOf(task.id)).runs[0]?.status === 'success', 10_000, 'the run done');
+	expect((await theirs(`/api/automation/${task.id}`, 'DELETE')).status).toBe(204);
+	expect(taskFiles()).not.toContain(`${task.id}.json`);
+	expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual([
+		['新增週期任務', 'ok'],
+		['改週期任務', 'ok'],
+		['暫停或恢復週期任務', 'ok'],
+		['暫停或恢復週期任務', 'ok'],
+		['立即執行週期任務', 'ok'],
+		['刪除週期任務', 'ok']
+	]);
 });
 
 test('an edit with a wrong field leaves the saved file as it was', async () => {

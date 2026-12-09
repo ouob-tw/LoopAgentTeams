@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { startFixture, type Fixture } from '../harness.ts';
+import { morariPass, startFixture, type Fixture } from '../harness.ts';
 import { SoftPasskey } from '../soft-passkey.ts';
 
 const ORIGIN = 'https://lat.ouob.net';
@@ -203,5 +203,49 @@ describe('a demo share asked for by an agent', () => {
 		writeFileSync(join(data, 'share-requests', 'other.json'), JSON.stringify({ name: 'd3', folder: 'x', at: new Date().toISOString() }));
 		expect(await requests()).toEqual([]);
 		expect((await options('d5')).status).toBe(404);
+	});
+
+	test('the Morari pass publishes and withdraws a demo directly, but not one with a request waiting or one whose request cannot be read', async () => {
+		for (const name of ['m1', 'm2', 'm3']) publish(name);
+		const assistant = await morariPass(fixture, cookie);
+		const share = async (name: string, on: boolean) => {
+			const response = await assistant.fetch('/api/demo-share', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, shared: on }) });
+			return { status: response.status, body: await response.json() };
+		};
+		expect(askToShare('m1').status).toBe(0);
+		const held = await share('m1', true);
+		expect(held).toMatchObject({ status: 409, body: { error: 'share_request_waiting' } });
+		expect(held.body.reason).toContain('passkey');
+		expect([await shared('m1'), await open('m1')]).toEqual([false, false]);
+		expect((await requests()).map((request) => request.name)).toEqual(['m1']);
+
+		// A request garbled, or a file that is no file: the board cannot tell, and shares nothing.
+		writeFileSync(join(data, 'share-requests', 'm2.json'), '{not json');
+		mkdirSync(join(data, 'share-requests', 'm3.json'));
+		for (const name of ['m2', 'm3']) {
+			const unknown = await share(name, true);
+			expect([name, unknown.status, unknown.body.error]).toEqual([name, 409, 'share_request_unknown']);
+			expect(unknown.body.reason).toContain('無法確認');
+			expect(JSON.stringify(unknown.body)).not.toContain(data);
+			expect([name, await shared(name), await open(name)]).toEqual([name, false, false]);
+		}
+
+		// Rejecting the agent's request needs no passkey; with none waiting, the pass shares and withdraws.
+		const rejected = await assistant.fetch('/api/demo-share/requests/m1', { method: 'DELETE', headers: { 'content-type': 'application/json' } });
+		expect([rejected.status, await rejected.json()]).toEqual([200, { rejected: 'm1' }]);
+		expect(await share('m1', true)).toMatchObject({ status: 200 });
+		expect([await shared('m1'), await open('m1')]).toEqual([true, true]);
+		expect(await share('m1', false)).toMatchObject({ status: 200 });
+		expect([await shared('m1'), await open('m1')]).toEqual([false, false]);
+		// The user's own switch is not held back the same way: it settles the request (above).
+		expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual([
+			['公開或收回示意頁', 'failed'],
+			['公開或收回示意頁', 'failed'],
+			['公開或收回示意頁', 'failed'],
+			['拒絕示意頁分享請求', 'ok'],
+			['公開或收回示意頁', 'ok'],
+			['公開或收回示意頁', 'ok']
+		]);
+		rmSync(join(data, 'share-requests', 'm3.json'), { recursive: true });
 	});
 });

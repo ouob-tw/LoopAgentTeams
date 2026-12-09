@@ -124,7 +124,7 @@ test('the pass is refused every route not open to it, with why, before the route
 		expect([key, response.headers.getSetCookie()]).toEqual([key, []]);
 		refused.push(key);
 	}
-	expect(refused.length).toBeGreaterThan(60);
+	expect(refused.length).toBeGreaterThan(35);
 	// An address no route answers is not listed.
 	expect(await (await withPass(pass, '/api/nothing-here', { method: 'POST', ...JSON_BODY })).json()).toEqual({ error: 'pass_refused', reason: PASS_REFUSALS.unlisted });
 
@@ -150,6 +150,77 @@ test('the agent actions (#874) are open: each reaches its route, which answers a
 	}
 });
 
+test('the settings and other actions (#880) are open: each answers a body not its own as for a device', async () => {
+	const pass = await makePass();
+	const settings = [
+		'PUT /api/preauth',
+		'POST /api/unattended',
+		'PUT /api/unattended/settings',
+		'POST /api/automation',
+		'PUT /api/automation/[id]',
+		'DELETE /api/automation/[id]',
+		'POST /api/automation/[id]/pause',
+		'POST /api/automation/[id]/run',
+		'POST /api/automation/[id]/stop',
+		'POST /api/automation/[id]/reply',
+		'POST /api/automation/[id]/carried',
+		'POST /api/automation/[id]/dismiss-missed',
+		'POST /api/automation/[id]/trigger',
+		'POST /api/automation/[id]/retry',
+		'POST /api/alerts/[id]/dismiss',
+		'POST /api/pd/deny',
+		'POST /api/task-proposals/[id]/reject',
+		'PUT /api/demo-share',
+		'DELETE /api/demo-share/requests/[name]',
+		'PUT /api/usage-style',
+		'PUT /api/translate-mode',
+		'POST /api/quota/redeem',
+		'POST /api/refresh',
+		'POST /api/translate',
+		'POST /api/uploads',
+		'PUT /api/uploads/[id]',
+		'POST /api/client-error'
+	];
+	for (const key of settings) {
+		expect([key, PASS_RULES[key]?.[0]]).toEqual([key, 'pass']);
+		const [method, id] = key.split(' ');
+		const path = id.replace(/\[\w+\]/g, 'x');
+		const init = { method, headers: { 'content-type': 'application/json' }, body: '{"name":"no such","id":"x","paused":"no"}' };
+		const theirs = await withPass(pass, path, init);
+		const own = await fixture.fetch(path, { ...init, cookie });
+		// A refusal word for word; a success (a refresh) has its own time and revision.
+		const answer = async (response: Response) => [response.status, response.status < 300 || (await response.text())];
+		expect([key, ...(await answer(theirs))]).toEqual([key, ...(await answer(own))]);
+		expect([key, theirs.status === 403]).toEqual([key, false]);
+	}
+	// What the board then keeps of a setting is the same whoever changed it.
+	const style = await withPass(pass, '/api/usage-style', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{"style":"compact"}' });
+	expect([style.status, (await (await fixture.fetch('/api/usage-style', { cookie })).json()).style]).toEqual([200, 'compact']);
+	const mode = await withPass(pass, '/api/translate-mode', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{"mode":"manual"}' });
+	expect([mode.status, (await (await fixture.fetch('/api/translate-mode', { cookie })).json()).mode]).toEqual([200, 'manual']);
+	expect((await status()).lastUse).toMatchObject({ action: '改翻譯設定', result: 'ok' });
+});
+
+test('a page error the pass reports is logged as the pass\'s, with no device', async () => {
+	const pass = await makePass();
+	const before = fixture.serverOutput().length;
+	const report = { kind: 'error', type: 'TypeError', message: 'x is undefined', url: '/', stack: '' };
+	const sent = await withPass(pass, '/api/client-error', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report) });
+	expect(sent.status).toBe(204);
+	const line = fixture
+		.serverOutput()
+		.slice(before)
+		.split('\n')
+		.flatMap((text) => (text.includes('"client_error"') ? [JSON.parse(text)] : []))[0];
+	expect(line).toMatchObject({ message: 'client_error', via: 'morari' });
+	expect(line.device_id).toBeUndefined();
+});
+
+test('only the page and the streams stay not yet open; nothing else waits for a later ticket', () => {
+	const later = Object.entries(PASS_RULES).filter(([, [rule]]) => rule === 'later').map(([key]) => key);
+	expect(later.sort()).toEqual(['GET /', 'GET /api/agents/screen/events', 'GET /api/agents/transcript/events', 'GET /api/events', 'GET /api/transcript/events']);
+});
+
 test('a disabled or replaced pass gets 401 on its next request, saying only that', async () => {
 	const first = await makePass();
 	expect((await withPass(first, '/api/board')).status).toBe(200);
@@ -171,7 +242,7 @@ test('no pass refusal names a host path, account, address or command', async () 
 	const answers: Response[] = [
 		await withPass('lat_pass_wrong', '/api/board'),
 		await withPass(pass, '/api/passkeys'),
-		await withPass(pass, '/api/unattended', { method: 'POST', ...JSON_BODY }),
+		await withPass(pass, '/api/events'),
 		await withPass(pass, '/api/pd/approve', { method: 'POST', ...JSON_BODY }),
 		await withPass(pass, '/login'),
 		await withPass(pass, '/nothing')

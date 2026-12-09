@@ -7,7 +7,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
-import { startFixture, until, type Fixture } from '../harness.ts';
+import { morariPass, startFixture, until, type Fixture } from '../harness.ts';
 
 let fixture: Fixture | undefined;
 afterEach(async () => {
@@ -86,6 +86,18 @@ test('waiting requests reach the page, and 拒絕 denies one through pd deny', a
 	for (const args of calls(board)) expect([['pending', '--json'], ['status', '--json'], ['deny', '7']]).toContainEqual(args);
 	const json = { 'content-type': 'application/json' };
 	expect((await board.fetch('/api/pd/deny', { method: 'POST', headers: json, body: '{"id":8}' })).status).toBe(401);
+
+	// The Morari pass denies as the device does; approving stays the user's passkey's.
+	const assistant = await morariPass(board, cookie);
+	expect((await assistant.post('/api/pd/challenge', { id: 8 })).status).toBe(403);
+	expect(await assistant.post('/api/pd/deny', { id: 8 })).toEqual({ status: 200, body: { ok: true } });
+	expect(JSON.parse(readFileSync(join(board.dir, 'pd.json'), 'utf8')).pending).toEqual([]);
+	await until(() => watch.pds.findLast((pd) => pd.ok && pd.requests.length === 0), 2_000, 'the one the pass denied gone');
+	expect(calls(board).filter((args) => args[0] !== 'pending' && args[0] !== 'status')).toEqual([['deny', '7'], ['deny', '7'], ['deny', '8']]);
+	expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual([
+		['核准密碼庫請求', 'refused'],
+		['拒絕密碼庫請求', 'ok']
+	]);
 });
 
 const assertion = {

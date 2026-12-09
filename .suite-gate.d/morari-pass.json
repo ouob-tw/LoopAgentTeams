@@ -58,6 +58,21 @@
         "board/tests/server/closed-agents.test.ts",
         "board/tests/server/board-ask-permission.test.ts"
       ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/pass-rules.ts",
+        "board/src/lib/server/demo-share-requests.ts",
+        "board/src/routes/api/demo-share/**"
+      ],
+      "tests": [
+        "board/tests/server/preauth.test.ts",
+        "board/tests/server/unattended.test.ts",
+        "board/tests/server/automation.test.ts",
+        "board/tests/server/pd-server.test.ts",
+        "board/tests/server/task-proposal-approval.test.ts",
+        "board/tests/server/demo-share-request.test.ts"
+      ]
     }
   ]
 }

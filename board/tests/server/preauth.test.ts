@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
-import { startFixture, uvPython, type Fixture } from '../harness.ts';
+import { morariPass, startFixture, uvPython, type Fixture } from '../harness.ts';
 
 setDefaultTimeout(30_000);
 
@@ -82,6 +82,38 @@ test('a save writes the changed key, keeps the rest, and the tools see it', asyn
 	const check = tool('check', '--action=push', '--branch=dev', '--json');
 	expect(JSON.parse(check.stdout).reason_kinds).toContain('allow-false');
 	expect(tool('show').stdout).toContain('新的一條');
+});
+
+test('through the Morari pass a save writes as from a device; the branch and target conditions still hold', async () => {
+	reset('[actions.push]\nallow = false\n');
+	spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'start']);
+	spawnSync('git', ['-C', repo, 'branch', '-f', 'main']);
+	const assistant = await morariPass(fixture, cookie);
+	const save = async (changes: unknown) => {
+		const { sha256 } = await load();
+		return assistant.fetch('/api/preauth', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ layer: 'global', sha256, changes }) });
+	};
+	const saved = await save({ actions: { push: { allow: true, branches: ['dev'] }, 'deploy-test': { allow: true } } });
+	expect(saved.status).toBe(200);
+	expect(saved.headers.getSetCookie()).toEqual([]);
+	expect((await saved.json()).layers.global.actions.push).toMatchObject({ allow: true, branches: ['dev'] });
+	expect(readFileSync(file, 'utf8')).toContain('source = "board:');
+	const check = (...args: string[]) => JSON.parse(tool('check', ...args, '--json').stdout);
+	// The pass's allow is in effect, and the conditions are still checked: a commit with no ticket
+	// on the branch it names, and another branch.
+	const named = check('--action=push', '--branch=dev');
+	expect(named).toMatchObject({ verdict: 'ask', reason_kinds: ['condition'] });
+	expect(named.basis[0]).toStartWith('allow=true from global (source board:');
+	expect(check('--action=push', '--branch=main').reasons.join('\n')).toContain('branch `main` is not in');
+	// A deploy with no target the file names is still asked.
+	expect(check('--action=deploy-test').verdict).not.toBe('allow');
+	// Refused as for a device: a save from an older read.
+	const stale = await assistant.fetch('/api/preauth', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ layer: 'global', sha256: 'a'.repeat(64), changes: { actions: { merge: { allow: true } } } }) });
+	expect(stale.status).toBe(409);
+	expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual([
+		['改預先授權', 'ok'],
+		['改預先授權', 'failed']
+	]);
 });
 
 test('a save from an older read is refused and asks for a reload', async () => {
