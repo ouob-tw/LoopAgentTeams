@@ -18,7 +18,8 @@
       ],
       "tests": [
         "board/tests/server/morari-pass.test.ts",
-        "board/tests/browser/morari-pass-settings-page.test.ts"
+        "board/tests/browser/morari-pass-settings-page.test.ts",
+        "board/tests/server/guest-responses.test.ts"
       ]
     },
     {
