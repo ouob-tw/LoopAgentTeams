@@ -104,6 +104,17 @@
 	/** Open it and put the focus on it: where a phone's strip leads. */
 	export const reveal = () => show(true);
 
+	/** The waiting proposal a notification opened the board at: marked until another is. */
+	let focused = $state<string | null>(null);
+	/** Open the window at that waiting proposal, scrolled to and marked; false when it does not wait. */
+	export async function focus(id: string): Promise<boolean> {
+		if (!waiting.some((proposal) => proposal.id === id)) return false;
+		focused = id;
+		await show(true);
+		panel?.querySelector(`[data-proposal="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'start' });
+		return true;
+	}
+
 	// A proposal not in the reading before is new: it opens the window. The first reading only learns.
 	let known: Set<string> | null = null;
 	$effect(() => {
@@ -272,7 +283,7 @@
 					{@const task = proposal.task}
 					{@const grant = task.agent?.unattended}
 					{@const checks = task.command?.checks ?? []}
-					<li class="card" data-proposal={proposal.id} data-state={outcome?.status ?? 'pending'}>
+					<li class="card" class:focused={!outcome && focused === proposal.id} data-proposal={proposal.id} data-state={outcome?.status ?? 'pending'} data-focused={(!outcome && focused === proposal.id) || undefined}>
 						{#if outcome}
 							{@const said = outcomeText(outcome)}
 							<p class="ended-head">
@@ -553,6 +564,12 @@
 	}
 	.card + .card {
 		border-top: 3px solid var(--line);
+	}
+	/* The one a notification opened the board at: an accent frame and a tint, as no other card has. */
+	.card.focused {
+		outline: 3px solid var(--accent);
+		outline-offset: -3px;
+		background: color-mix(in srgb, var(--accent) 12%, var(--surface));
 	}
 	.head,
 	.ended-head {

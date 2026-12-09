@@ -6,6 +6,7 @@
 // closes it; closing it never changes the run records. The push sent for a card carries only the
 // task's name and the card's one sentence, never a run's output or a path. Pure, shared by the
 // server and the page.
+import type { PushFocus } from './push-focus.ts';
 import { askFirstLine, reviewFailed, type AutomationRun, type MissedPeriod, type RunStatus } from './automation.ts';
 
 /** `ask`: the yellow card; every other kind is a red one. */
@@ -92,11 +93,14 @@ export function alertSummary(kind: AlertKind, detail: { limitMinutes?: number; p
 	}
 }
 
-/** What a push carries: the task's name as the title, the card's sentence, and the card to open. */
+/** What a push carries: the task's name as the title, the card's sentence, and the card to open;
+ *  or, with `focus`, the one 任務提案, pd request or demo share request to open at, `alert` then
+ *  only naming the push (a later one with the same name replaces it). */
 export interface AlertPush {
 	title: string;
 	body: string;
 	alert: string;
+	focus?: PushFocus;
 }
 
 /** How much of a question a push carries. */

@@ -42,6 +42,8 @@ export interface Push {
 	/** Keep this device's subscription, in place of any it had. */
 	subscribe(deviceId: string, input: unknown): Subscribed;
 	unsubscribe(deviceId: string): boolean;
+	/** How many devices a push would go to now: none while pushes cannot work here. */
+	reachable(): number;
 	/** Send to every subscription; resolves with how many push services took it. */
 	send(message: AlertPush): Promise<number>;
 }
@@ -161,6 +163,10 @@ export function createPush(options: {
 		save();
 	};
 
+	/** A device logged out, or an address no longer taken (one saved by hand or while a test origin
+	 *  was set), is dropped before anything is sent. */
+	const dropStale = () => drop(subscriptions.filter((entry) => !options.deviceKnown(entry.deviceId) || typeof checkSubscription(entry, options.testOrigin ?? null) === 'string'));
+
 	async function deliver(entry: StoredSubscription, body: Buffer, topic: string): Promise<'sent' | 'gone' | 'failed'> {
 		const host = new URL(entry.endpoint).hostname;
 		try {
@@ -212,11 +218,14 @@ export function createPush(options: {
 			save();
 			return true;
 		},
+		reachable() {
+			if (problem) return 0;
+			dropStale();
+			return subscriptions.length;
+		},
 		async send(message) {
 			if (problem) return 0;
-			// A device logged out, or an address no longer taken (one saved by hand or while a test
-			// origin was set), is dropped before anything is sent.
-			drop(subscriptions.filter((entry) => !options.deviceKnown(entry.deviceId) || typeof checkSubscription(entry, options.testOrigin ?? null) === 'string'));
+			dropStale();
 			const body = Buffer.from(JSON.stringify(message));
 			// Topic: a later push for the same card replaces one the phone has not fetched yet.
 			const topic = message.alert.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32) || 'alert';

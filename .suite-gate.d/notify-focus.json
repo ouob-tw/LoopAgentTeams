@@ -1,0 +1,7 @@
+{"map": [
+  {"paths": ["board/src/lib/board/push-focus.ts", "board/src/lib/server/ask-user.ts", "board/src/routes/api/ask-user/**", "board/src/routes/api/pd/+server.ts", "board/src/lib/server/push.ts"],
+   "tests": ["board/tests/server/ask-user.test.ts", "board/tests/unit/pd-sw.test.ts", "board/tests/browser/notify-focus-page.test.ts", "board/tests/server/automation-alerts.test.ts", "board/tests/server/task-proposal-live.test.ts"]},
+  {"paths": ["board/static/pd-sw.js", "board/src/lib/components/PdPending.svelte", "board/src/lib/components/TaskProposals.svelte", "board/src/lib/components/DemoShareRequestCard.svelte", "board/src/lib/components/Inbox.svelte", "board/src/routes/+page.svelte"],
+   "tests": ["board/tests/browser/notify-focus-page.test.ts"]},
+  {"paths": ["board/tests/server/ask-user.test.ts", "board/tests/browser/notify-focus-page.test.ts"], "tests": ["board/tests/server/ask-user.test.ts", "board/tests/browser/notify-focus-page.test.ts"]}
+]}

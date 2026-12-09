@@ -16,7 +16,8 @@
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { DemoShareRequest } from '#lib/board/types.ts';
 
-	let { share, ondone }: { share: DemoShareRequest; ondone: () => void } = $props();
+	/** `focused`: the request a notification opened the board at, marked so it stands out. */
+	let { share, focused = false, ondone }: { share: DemoShareRequest; focused?: boolean; ondone: () => void } = $props();
 
 	let busy = $state<'confirm' | 'reject' | null>(null);
 	let failure = $state('');
@@ -77,7 +78,7 @@
 	}
 </script>
 
-<div class="row" data-share-request={share.name}>
+<div class="row" class:focused data-share-request={share.name} data-focused={focused || undefined}>
 	<p class="clamp">
 		<span class="kind">分享申請</span>
 		<a class="title" href="/demo/{share.name}/" target="_blank" rel="noopener noreferrer" title="先看這一頁">{share.name}<span class="away" aria-hidden="true">↗</span></a>
@@ -108,6 +109,12 @@
 		background: var(--surface);
 		color: var(--text);
 		line-height: 1.6;
+	}
+	/* The one a notification opened: an accent frame and a tint, as no other card has. */
+	.row.focused {
+		outline: 3px solid var(--accent);
+		outline-offset: -1px;
+		background: color-mix(in srgb, var(--accent) 12%, var(--surface));
 	}
 	.clamp {
 		margin: 0;

@@ -51,6 +51,8 @@ export const TEST_DEVICE_RULES: Record<string, TestRule> = {
 	'POST /api/pd/approve': 'deny',
 	'POST /api/pd/challenge': 'deny',
 	'POST /api/pd/deny': 'deny',
+	// Pushes to every device the user allowed notifications on.
+	'POST /api/ask-user': 'deny',
 	// Spends a real Codex account's reset credit.
 	'POST /api/quota/redeem': 'deny',
 	'POST /api/task-proposals/[id]/challenge': 'deny',
