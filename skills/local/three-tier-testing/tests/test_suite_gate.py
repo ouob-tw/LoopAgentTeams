@@ -1614,9 +1614,9 @@ class AffectedTests(AffectedCase):
         self.fake_bun(1)
         result = self.gate('affected')
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn('not run: 環境錯誤 (environment error): preparing web failed '
-                      '(bun install --frozen-lockfile exited 1); this is not a test result',
-                      result.stderr)
+        self.assertRegex(result.stderr, r'not run: 環境錯誤 \(environment error\): preparing '
+                         r'web failed \(bun install --frozen-lockfile exited 1; full output: '
+                         r'\S+\.log\); this is not a test result')
         self.assertEqual(self.ran(), [])
 
     def test_no_map_or_a_bad_map_is_refused(self):
@@ -3648,9 +3648,9 @@ class RegisteredCheckoutTests(PrePushCase):
         self.counter.unlink()
         rerun = self.gate('run', '--registered', '--rerun', 'deps', '--purpose', 'release')
         self.assertEqual(rerun.returncode, 2, rerun.stderr)
-        self.assertIn('not run: 環境錯誤 (environment error): preparing web failed '
-                      '(bun install --frozen-lockfile exited 1); this is not a test result',
-                      rerun.stderr)
+        self.assertRegex(rerun.stderr, r'not run: 環境錯誤 \(environment error\): preparing '
+                         r'web failed \(bun install --frozen-lockfile exited 1; full output: '
+                         r'\S+\.log\); this is not a test result')
         self.assertEqual(self.full_runs(), ['root'], 'the other suites still run')
         self.assertEqual(len(self.records()), 3, 'no record for the suite that did not run')
         self.assertEqual(self.checkouts_left(), ([], []))

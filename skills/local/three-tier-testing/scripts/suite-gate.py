@@ -1973,19 +1973,21 @@ class EnvScan:
     joined across chunks; a line longer than ENV_LINE_CAP is looked at in pieces)."""
 
     def __init__(self):
+        self.lock = threading.Lock()  # a run here feeds it from its stdout and stderr pumps
         self.parts = {}
         self.found = []
 
     def add(self, key, chunk):
-        if len(self.found) >= ENV_SIGN_LINES:
-            return
-        *lines, rest = (self.parts.get(key, b'') + chunk).split(b'\n')
-        for line in lines:
-            self._line(line)
-        if len(rest) > ENV_LINE_CAP:
-            self._line(rest)
-            rest = b''
-        self.parts[key] = rest
+        with self.lock:
+            if len(self.found) >= ENV_SIGN_LINES:
+                return
+            *lines, rest = (self.parts.get(key, b'') + chunk).split(b'\n')
+            for line in lines:
+                self._line(line)
+            if len(rest) > ENV_LINE_CAP:
+                self._line(rest)
+                rest = b''
+            self.parts[key] = rest
 
     def _line(self, raw):
         if len(self.found) >= ENV_SIGN_LINES:
@@ -2002,8 +2004,9 @@ class EnvScan:
     def signs(self, code):
         """The lines that show environment signs, 'exit 127' when only the exit code does;
         [] when there are none."""
-        for key in list(self.parts):
-            self._line(self.parts.pop(key))
+        with self.lock:
+            for key in list(self.parts):
+                self._line(self.parts.pop(key))
         if not self.found and code == ENV_EXIT:
             return [f'exit {ENV_EXIT}']
         return list(self.found)
@@ -2035,6 +2038,19 @@ def env_error_text(error):
     if not missing and what == f'exit {ENV_EXIT}':
         what += ' (a program the command runs was not found)'
     return f'{ENV_ERROR}: {what}'
+
+
+MISSING_TEXT = re.compile(r'missing program (.+?) \(not found\)')
+
+
+def env_missing(groups):
+    """The programs the environment-error notes of groups name, in order, without repeats."""
+    found = []
+    for group in groups:
+        if is_env_error(group):
+            for names in MISSING_TEXT.findall(group['not_run']):
+                found += [n for n in names.split(', ') if n not in found]
+    return found
 
 
 def is_env_error(group):
@@ -4033,6 +4049,16 @@ class Gate:
         plan = rerun_plan(scan, runs, self.cwd, root, commands)
         return plan if isinstance(plan, str) else (root, commands, *plan)
 
+    def here_env_signs(self, code, scan):
+        """The environment signs of the run that just ended here (EnvScan), when they make it
+        an environment error: it failed (not a time limit) with exit 127, or with the signs
+        and no failed test its output names (a failing test may print the same words)."""
+        if not code or self.remote or self.timed_out or self.env_scan is None:
+            return []
+        if code != ENV_EXIT and scan.failures:
+            return []
+        return self.env_scan.signs(code)
+
     def rerun_failed(self, root, commands, groups, first_code):
         """Run the failed test files of each affected.commands directory once with its
         template: the record's `rerun` entry, its exit_code the first failing one's."""
@@ -4043,6 +4069,7 @@ class Gate:
             scan = TestScan()
             try:
                 code, tail, _, seconds, _, _ = self._run_command(shell_argv(text), cwd, scan)
+                self.rerun_signs += self.here_env_signs(code, scan)
             except OSError as exc:
                 warn(f'could not start the rerun: {exc}')
                 code, tail, seconds = first_code, None, 0.0
@@ -4070,8 +4097,8 @@ class Gate:
         if gap:
             raise RemoteEnvGap(gap)
         # A run here that failed with environment signs did not run the tests to a result.
-        signs = (self.env_scan.signs(code) if code and not self.remote and not self.timed_out
-                 and self.env_scan else [])
+        signs = self.here_env_signs(code, scan)
+        self.rerun_signs = []  # those of the failed-test rerun (rerun_failed())
         first_code = code
         named = self.extra.get('selected_tests') if info and self.template else None
         timed_out = self.timed_out and self.timed_out_report(
@@ -4087,6 +4114,7 @@ class Gate:
         if code and info is not None:
             plan = ('the run timed out' if timed_out
                     else 'the content changed during the run' if changed
+                    else f'{ENV_ERROR}: the tests did not run to a result' if signs
                     else self.plan_rerun(scan))
             if isinstance(plan, str):
                 rerun = {'skipped': plan}
@@ -4123,6 +4151,7 @@ class Gate:
             record['timed_out'] = timed_out
         if self.env_gap:
             record['replaces_remote_run'] = self.env_gap_note()
+        signs = signs or list(dict.fromkeys(self.rerun_signs))[:ENV_SIGN_LINES]
         error = env_error(signs) if code and signs else None
         if error:
             record['env_error'] = error
@@ -5465,19 +5494,34 @@ def copy_included(root, checkout, registry):
 
 def prepare_dependencies(directory):
     """Install the dependencies directory's lockfile names; what failed, or None. It runs
-    in its own session, ended with whatever it left running however it ends."""
+    in its own session, ended with whatever it left running however it ends. Its output is
+    passed through and, when it fails, kept as a failure file whose path the reason names,
+    with the programs its environment signs say were not found."""
     for lockfile, command in PREPARE_STEPS:
         if (directory / lockfile).is_file():
-            warn(f'preparing {directory}: {shlex.join(command)}')
+            text = shlex.join(command)
+            warn(f'preparing {directory}: {text}')
+            spool_path, spool = spool_open()
+            tail, scan = Tail(spool), EnvScan()
             # No signal between starting it and the try that ends it.
             old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
             try:
                 child = subprocess.Popen(command, cwd=directory, start_new_session=True,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                          preexec_fn=_child_setup({}))
             except OSError as exc:
                 signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
-                return f'{shlex.join(command)} could not start: {exc}'
+                drop_spool(tail, spool_path)
+                return f'{text} could not start: {exc}'
+            # Started while the signals are blocked, so the threads keep them blocked and
+            # only this thread takes them (none can cut the grace wait below short).
+            pumps = [threading.Thread(target=pump, args=(stream, out, tail, None, key, scan),
+                                      daemon=True)
+                     for key, stream, out in (('out', child.stdout, sys.stdout.buffer),
+                                              ('err', child.stderr, sys.stderr.buffer))]
             try:
+                for thread in pumps:
+                    thread.start()
                 signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
                 code = child.wait()
             finally:
@@ -5487,7 +5531,19 @@ def prepare_dependencies(directory):
                     end_session(child.pid, child)
                 finally:
                     signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
-            return f'{shlex.join(command)} exited {code}' if code else None
+                for thread in pumps:
+                    thread.join(timeout=2)
+                if not code:
+                    drop_spool(tail, spool_path)
+            if not code:
+                return None
+            missing = missing_programs(scan.signs(code))
+            reason = f'{text} exited {code}' + (
+                f"; missing program {', '.join(missing)} (not found)" if missing else '')
+            kept = keep_failure_output(tail, spool_path, note=(
+                f'[{ENV_ERROR}: preparing {directory} failed ({reason}); the tests did not '
+                'run: not a test failure]\n'))
+            return reason + (f"; full output: {kept['path']}" if kept else '')
     return None
 
 
@@ -6005,7 +6061,9 @@ def write_summary(root, checkout, run_id, base, changed, start, results, *, noth
              'run it again on unchanged content')
     reused = sum(1 for r in results if r.get('reused'))
     verdict = ('passed' if passed else 'interrupted (not a test failure)' if interrupted
-               else f'not passed: {ENV_ERROR}, not a test failure'
+               else f'not passed: {ENV_ERROR}, not a test failure' + (
+                   f" (missing program {', '.join(env_missing(results))})"
+                   if env_missing(results) else '')
                if env_error_only(record) else 'FAILED')
     warn(f"{purpose} summary {run_id[:12]}: {verdict} "
          f'({len(results)} group(s), {reused} reused, base {base[:12]}, '
@@ -7327,7 +7385,9 @@ def print_affected_summary(r):
         notes.append(f'{len(rerun_only)} group(s) PASSED ONLY ON RERUN')
     env = sum(1 for g in r.get('groups') or [] if is_env_error(g))
     if env:
-        notes.append(f'{env} group(s) not run: {ENV_ERROR}')
+        missing = env_missing(r.get('groups') or [])
+        notes.append(f'{env} group(s) not run: {ENV_ERROR}'
+                     + (f" (missing program {', '.join(missing)})" if missing else ''))
     verdict = 'PASS' if r.get('passed') else ENV_ERROR if env_error_only(r) else 'FAIL'
     print(f"  {r.get('time')}  {verdict} ({r.get('purpose')} summary"
           f"{': ' + ', '.join(notes) if notes else ''})  run {(r.get('run_id') or '-')[:12]}  "
@@ -8085,17 +8145,30 @@ def cmd_pre_commit():
                 if cwd not in prepared:
                     prepared[cwd] = prepare_dependencies(cwd)
                 return prepared[cwd]
+            results = []
             code, failed = run_selected(checkout, amap, selected, fallback,
                                         {'base': head, 'changed_files': changed}, prepare,
-                                        'pre-commit')
+                                        'pre-commit', results)
         if not code:
             return 0
-        warn('commit refused: these failed on the staged content:')
-        for directory, command, tests in failed:
+        notes = {(g['dir'], g['command']): g['not_run'] for g in results if is_env_error(g)}
+        tested = [f for f in failed if (f[0], f[1]) not in notes]
+        if tested:
+            warn('commit refused: these failed on the staged content:')
+        for directory, command, tests in tested:
             warn(f"  {directory}: {', '.join(tests) if tests else 'full suite ' + command}")
-        warn(f'Fix them, stage the fix and commit again. To repeat this check on what is '
-             f'staged: cd {shlex.quote(str(root))} && {rerun}')
+        if len(tested) < len(failed):
+            warn(f'commit refused: these did not run on the staged content ({ENV_ERROR}, not a '
+                 'test failure):')
         for directory, command, tests in failed:
+            if (directory, command) in notes:
+                warn(f"  {directory}: {', '.join(tests) if tests else 'full suite ' + command}"
+                     f' -- {notes[directory, command]}')
+        warn(('Fix them, stage the fix and commit again. ' if tested else '')
+             + ('Install what is missing (or fix the command) and commit again. '
+                if len(tested) < len(failed) else '')
+             + f'To repeat this check on what is staged: cd {shlex.quote(str(root))} && {rerun}')
+        for directory, command, tests in tested:
             if tests:
                 cwd = root if directory == '.' else root / directory
                 warn(f'  the tests in the work tree: cd {shlex.quote(str(cwd))} && {command}')

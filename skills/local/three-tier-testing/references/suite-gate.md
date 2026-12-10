@@ -54,7 +54,7 @@ uv run --no-project python <skill>/scripts/suite-gate.py run --registered web --
 - 開跑前印出要測的 `HEAD` 提交編號；工作區有沒提交的改動時提醒「這些改動不會被測到」，要測就先提交。
 - 在閘門狀態目錄底下的 `checkouts/` 建一個暫時的 detached worktree（`git worktree add --detach`），印出它的位置，所有套件都在裡面跑。跑的期間在原工作區改檔、合併或切換分支，都不影響結果，也不會讓紀錄變成「內容改變、不可沿用」。
 - 指紋不含路徑，所以暫時目錄裡的通過紀錄就是這份內容的紀錄：原工作區內容與 `HEAD` 相同時，`status`、沿用、推送前檢查與安裝檢查都認得它。`fingerprint_include` 列的檔案中被 Git 忽略的，會先從原工作區複製進去，指紋才會相同；有追蹤或沒被忽略的新檔維持 `HEAD` 的內容。
-- **準備步驟**：套件目錄有鎖檔時，先在暫時目錄的該目錄裝依賴，依序找第一個存在的鎖檔決定做法：`bun.lock` 或 `bun.lockb` 執行 `bun install --frozen-lockfile`；沒有 bun 鎖檔、有 `package-lock.json` 時執行 `npm ci`。pnpm、yarn 的鎖檔不裝。同一目錄只做一次；它在自己的工作階段執行，結束（含 Ctrl-C）時連同它留下的程序一起停掉。準備失敗（裝不起來或指令找不到）時該套不執行、不寫紀錄，印出「not run: 環境錯誤 (environment error): preparing <目錄> failed (<指令> exited <碼>)」並以 2 結束，這不是測試結果；其餘套件照跑。
+- **準備步驟**：套件目錄有鎖檔時，先在暫時目錄的該目錄裝依賴，依序找第一個存在的鎖檔決定做法：`bun.lock` 或 `bun.lockb` 執行 `bun install --frozen-lockfile`；沒有 bun 鎖檔、有 `package-lock.json` 時執行 `npm ci`。pnpm、yarn 的鎖檔不裝。同一目錄只做一次；它在自己的工作階段執行，結束（含 Ctrl-C）時連同它留下的程序一起停掉。安裝的輸出照常即時顯示。準備失敗（裝不起來或指令找不到）時該套不執行、不寫紀錄，安裝的輸出存成失敗日誌（第一行寫環境錯誤與原因），印出「not run: 環境錯誤 (environment error): preparing <目錄> failed (<指令> exited <碼>; missing program <程式> (not found); full output: <失敗日誌>)」並以 2 結束（輸出裡有環境訊號點名的程式時才有 `missing program` 那段），這不是測試結果；其餘套件照跑。
 - 某套啟動不了（例如執行目錄不存在）時同樣印出「not run」、以 2 結束，其餘套件照跑。
 - Ctrl-C 或 `kill` 會轉給每一套還在跑的 `run`，等它們都停掉測試後才結束，不寫紀錄；其他原因提早結束時也先停掉已開始的套件，再移除暫時目錄。
 - 跑完（通過、失敗或 Ctrl-C）都會移除暫時目錄並清掉 worktree 登記；移除失敗時印出位置，請手動刪除後執行 `git worktree prune`。閘門被強制殺掉時會留下，同樣手動清。
@@ -165,14 +165,15 @@ uv run --no-project python <skill>/scripts/suite-gate.py light -- '<指令>'
 
 ## 環境錯誤
 
-測試在這台跑完、結束碼不為 0（不含逾時）且輸出有[環境訊號](#送到別台主機跑分流)（結束碼 127、`command not found`、`sh: 1: vitest: not found` 這類，清單見分流一節的「跑完才看出的缺口」）時，閘門認定測試沒跑出結果，是環境錯誤而不是測試失敗。常見原因是乾淨檢出裡沒裝依賴，或主機沒有測試要用的程式。
+測試在這台跑完、結束碼不為 0（不含逾時）且輸出有[環境訊號](#送到別台主機跑分流)（結束碼 127、`command not found`、`sh: 1: vitest: not found` 這類，清單見分流一節的「跑完才看出的缺口」）時，閘門認定測試沒跑出結果，是環境錯誤而不是測試失敗。常見原因是乾淨檢出裡沒裝依賴，或主機沒有測試要用的程式。結束碼不是 127、輸出又點名了失敗的測試（[失敗重跑](#失敗重跑)認得的 bun、unittest、pytest 失敗行）時，訊號字樣可能只是測試自己印的（例如斷言訊息），照一般測試失敗處理。第一次執行是一般失敗、失敗重跑才出現環境訊號時，也記成環境錯誤。
 
-- 紀錄照寫，結束碼照記、不算通過、不能沿用；另多一欄 `env_error`：`signs`（擷取的訊號行，最多 3 行，只有結束碼符合時是 `exit 127`）與 `missing`（訊號行點名的程式，例如 `vitest`；看不出來時為空）。失敗重跑照舊；重跑通過就是一般的重跑才通過，不記環境錯誤。
+- 紀錄照寫，結束碼照記、不算通過、不能沿用；另多一欄 `env_error`：`signs`（擷取的訊號行，最多 3 行，只有結束碼符合時是 `exit 127`）與 `missing`（訊號行點名的程式，例如 `vitest`；看不出來時為空）。不做[失敗重跑](#失敗重跑)（`rerun.skipped` 寫 `環境錯誤 (environment error): the tests did not run to a result`），所以環境錯誤不會因重跑而變成通過。
 - 執行輸出多一行 `環境錯誤 (environment error): missing program <程式> (not found): the tests did not run to a result; this is not a test failure, and the run does not pass (exit <碼>)...`，`recorded exit <碼> ...` 那行結尾加 `as 環境錯誤 (environment error)`。
 - 失敗日誌第一行寫同樣的環境錯誤、結束碼與訊號行。
 - `status` 的紀錄行以 `環境錯誤 (environment error): missing program <程式> (not found), exit <碼>, not a test failure` 代替 `FAIL exit <碼>`。
 - 受影響測試、合併前後檢查與整套退回的總結裡，該組記為沒跑：`not_run` 是同一段環境錯誤文字（`status` 該組行寫 `not run (環境錯誤 ...)`），總結整體不通過，見[合併後受影響測試](#合併後受影響測試--purpose-post-merge)。
-- 準備步驟失敗也是環境錯誤，訊息與 `not_run` 寫出失敗的準備指令（例如 `npm ci exited 1`；指令本身找不到時是 `No such file or directory: 'npm'`）。
+- 準備步驟失敗也是環境錯誤，訊息與 `not_run` 寫出失敗的準備指令（例如 `npm ci exited 1`；指令本身找不到時是 `No such file or directory: 'npm'`）、安裝輸出的環境訊號點名的程式（例如安裝腳本找不到 `node-gyp`）與安裝輸出的失敗日誌路徑。
+- [提交前把關](#提交前把關pre-commit)擋下提交時，真的失敗的測試列在 `these failed on the staged content:`，環境錯誤沒跑的組另列在 `these did not run on the staged content (環境錯誤 (environment error), not a test failure):`，每行後面接 `-- <原因>`。
 - 別台跑出環境訊號時照分流一節改回這台跑；這台也出現環境訊號才是環境錯誤。
 
 ## 送到別台主機跑（分流）
@@ -373,7 +374,7 @@ uv run --no-project python <skill>/scripts/suite-gate.py affected --base <這批
 - 退回整套的那幾套，同內容已有通過紀錄時照常沿用，總結的該組記下被沿用的紀錄（`reused`）。
 - 受影響測試與檢查清單照上面的同內容沿用：合併前紀錄（或更早的受影響紀錄）內容指紋相同的組直接沿用，只跑其餘的；總結裡被沿用的每筆紀錄各列一組，`reused` 指向它。全部沿用時仍寫總結，整體算通過。
 - 結束碼：有一組失敗時取第一個失敗組的結束碼；各組都是 0（或沒有選出測試）但內容改變時為 1。
-- 有組是[環境錯誤](#環境錯誤)時整體仍不通過；沒通過的組全是環境錯誤（且沒被中斷、內容沒變）時，結尾那行寫 `not passed: 環境錯誤 (environment error), not a test failure`，`status` 的總結行以 `環境錯誤 (environment error)` 代替 `FAIL`，否則照舊 `FAIL`；有環境錯誤組時總結行另註 `<N> group(s) not run: 環境錯誤 (environment error)`，每組各印一行原因。
+- 有組是[環境錯誤](#環境錯誤)時整體仍不通過；沒通過的組全是環境錯誤（且沒被中斷、內容沒變）時，結尾那行寫 `not passed: 環境錯誤 (environment error), not a test failure`，`status` 的總結行以 `環境錯誤 (environment error)` 代替 `FAIL`，否則照舊 `FAIL`；有環境錯誤組時總結行另註 `<N> group(s) not run: 環境錯誤 (environment error) (missing program <程式>)`（各組點名的程式，不重複；都看不出程式時不加括號），結尾那行同樣加上 `(missing program <程式>)`，每組各印一行原因。
 
 總結紀錄的欄位（給讀紀錄的程式，例如預先授權的部署檢查）：
 

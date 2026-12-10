@@ -9,10 +9,15 @@ from pathlib import Path
 # Run by file path (the affected template) as well as by discover.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_suite_gate_post_merge as pm  # noqa: E402  (not its tests: a module)
-from test_suite_gate import AffectedCase, gate, git  # noqa: E402
+from test_suite_gate import AffectedCase, PreCommitCase, gate, git  # noqa: E402
+from test_suite_gate_rerun import RerunCase  # noqa: E402
 
 ENV = '環境錯誤 (environment error)'
 MISSING = 'vitest-not-installed'  # a program no host has
+LOCKFILES = {'bun.lock': '{}\n',
+             'package-lock.json': '{"name": "web", "version": "1.0.0", "lockfileVersion": 3, '
+                                  '"requires": true, "packages": {"": {"name": "web", '
+                                  '"version": "1.0.0"}}}\n'}
 
 
 class MissingProgramTests(unittest.TestCase):
@@ -40,11 +45,16 @@ class NpmPrepareTests(AffectedCase):
     merge = pm.PostMergeTests.merge
     checkouts_left = pm.PostMergeTests.checkouts_left
 
-    def fake(self, name, code):
-        """A `name` first on PATH that logs where and how it ran; `npm ci` that passes also
-        leaves node_modules behind, as the real one does."""
+    def fake(self, name, code, say=''):
+        """A `name` first on PATH that logs where and how it ran and writes say to stderr;
+        `npm` refuses anything but `ci` in a directory with package.json and
+        package-lock.json, and when it passes leaves node_modules behind, as the real one
+        does."""
         path = self.tmp / 'bin' / name
-        path.write_text(f'#!/bin/sh\necho "$PWD $*" >> {self.tmp / name}.log\n'
+        strict = ('[ "$*" = ci ] && [ -f package.json ] && [ -f package-lock.json ] || '
+                  '{ echo "npm: bad call" >&2; exit 64; }\n') if name == 'npm' else ''
+        path.write_text(f'#!/bin/sh\necho "$PWD $*" >> {self.tmp / name}.log\n' + strict
+                        + (f'echo "{say}" >&2\n' if say else '')
                         + ('mkdir -p node_modules\n' if code == 0 else '')
                         + f'exit {code}\n')
         path.chmod(0o755)
@@ -56,10 +66,12 @@ class NpmPrepareTests(AffectedCase):
     def lock(self, *names):
         """Commit lockfiles in web, mapped to no tests."""
         self.registry['affected']['map'].append(
-            {'paths': [f'web/{n}' for n in names], 'tests': []})
+            {'paths': [f'web/{n}' for n in names] + ['web/package.json'], 'tests': []})
         self.write_registry()
         for name in names:
-            self.touch(f'web/{name}', '{}\n')
+            self.touch(f'web/{name}', LOCKFILES[name])
+        if 'package-lock.json' in names:
+            self.touch('web/package.json', '{"name": "web", "version": "1.0.0"}\n')
         git(self.repo, 'add', '-A')
         self.commit(self.repo, 'web lockfiles')
 
@@ -105,19 +117,44 @@ class NpmPrepareTests(AffectedCase):
         self.merge('web/src/page.ts')
         result = self.post_merge()
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn(f'not run: {ENV}: preparing web failed (npm ci exited 1)', result.stderr)
+        self.assertIn(f'not run: {ENV}: preparing web failed (npm ci exited 1; full output: ',
+                      result.stderr)
         self.assertNotIn(': FAILED', result.stderr)
         self.assertIn(f'not passed: {ENV}, not a test failure', result.stderr)
         summary = self.summary()
         self.assertEqual((summary['passed'], summary['exit_code']), (False, 1))
         (group,) = summary['groups']
-        self.assertEqual((group['dir'], group['exit_code'], group['not_run']),
-                         ('web', 2, f'{ENV}: preparing the directory failed (npm ci exited 1)'))
+        self.assertEqual((group['dir'], group['exit_code']), ('web', 2))
+        self.assertTrue(group['not_run'].startswith(
+            f'{ENV}: preparing the directory failed (npm ci exited 1; full output: '))
         status = self.gate('status').stdout
         self.assertIn(f"{ENV} (post-merge summary: 1 group(s) not run: {ENV})  run "
                       f"{summary['run_id'][:12]}", status)
-        self.assertIn(f'affected in web: not run ({ENV}: preparing the directory failed (npm ci '
-                      'exited 1))', status)
+        self.assertIn(f"affected in web: not run ({group['not_run']})", status)
+
+    def test_a_program_the_install_misses_is_named_and_its_output_kept(self):
+        self.lock('package-lock.json')
+        self.fake('npm', 127, 'sh: 1: node-gyp: not found')
+        self.merge('web/src/page.ts')
+        result = self.post_merge()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('sh: 1: node-gyp: not found', result.stderr, 'its output is shown')
+        self.assertIn(f'not passed: {ENV}, not a test failure (missing program node-gyp)',
+                      result.stderr)
+        (group,) = self.summary()['groups']
+        self.assertRegex(group['not_run'], r'^環境錯誤 \(environment error\): preparing the '
+                         r'directory failed \(npm ci exited 127; missing program node-gyp \(not '
+                         r'found\); full output: (\S+\.log)\)$')
+        kept = Path(group['not_run'].rsplit('full output: ', 1)[1][:-1])
+        self.assertEqual(kept.parent, self.state / 'failures')
+        lines = kept.read_text().splitlines()
+        self.assertTrue(lines[0].startswith(f'[{ENV}: preparing '), lines[0])
+        self.assertIn('missing program node-gyp (not found)', lines[0])
+        self.assertIn('sh: 1: node-gyp: not found', lines)
+        self.assertEqual(self.checkouts_left(), ([], []), 'kept after the checkout is gone')
+        status = self.gate('status').stdout
+        self.assertIn(f'{ENV} (post-merge summary: 1 group(s) not run: {ENV} (missing program '
+                      'node-gyp))', status)
 
     def test_a_missing_program_is_an_environment_error_everywhere_it_is_shown(self):
         self.needs_node_modules()  # no lockfile, so nothing installs node_modules
@@ -130,11 +167,14 @@ class NpmPrepareTests(AffectedCase):
         self.assertIn('recorded exit 127', result.stderr)
         self.assertIn(f'as {ENV}', result.stderr)
         self.assertIn(f'post-merge summary: affected in web not run: {what}', result.stderr)
-        self.assertIn(f'not passed: {ENV}, not a test failure', result.stderr)
+        self.assertIn(f'not passed: {ENV}, not a test failure (missing program {MISSING})',
+                      result.stderr)
         self.assertNotIn(': FAILED', result.stderr)
         (record,) = [r for r in self.records() if r.get('kind') == 'affected']
         self.assertEqual((record['exit_code'], record['reusable'], record['env_error']['missing']),
                          (127, False, [MISSING]))
+        self.assertEqual(record['rerun'], {'skipped': f'{ENV}: the tests did not run to a result'},
+                         'the failed tests are not rerun')
         first = Path(record['failure_output']['path']).read_text().splitlines()[0]
         self.assertTrue(first.startswith(f'[{what}; exit 127, the tests did not run to a result: '
                                          'not a test failure'), first)
@@ -143,7 +183,8 @@ class NpmPrepareTests(AffectedCase):
         (group,) = summary['groups']
         self.assertEqual((group['exit_code'], group['not_run']), (127, what))
         status = self.gate('status').stdout
-        self.assertIn(f"{ENV} (post-merge summary: 1 group(s) not run: {ENV})", status)
+        self.assertIn(f"{ENV} (post-merge summary: 1 group(s) not run: {ENV} (missing program "
+                      f"{MISSING}))", status)
         self.assertIn(f'affected in web: not run ({what})', status)
         self.assertIn(f'{what}, exit 127, not a test failure (affected tests)', status)
         self.assertNotIn('FAIL', status)
@@ -162,7 +203,8 @@ class NpmPrepareTests(AffectedCase):
         self.assertEqual([(g['dir'], g['exit_code'], bool(g['not_run']))
                           for g in summary['groups']], [('.', 3, False), ('web', 127, True)])
         status = self.gate('status').stdout
-        self.assertIn(f'FAIL (post-merge summary: 1 group(s) not run: {ENV})', status)
+        self.assertIn(f'FAIL (post-merge summary: 1 group(s) not run: {ENV} (missing program '
+                      f'{MISSING}))', status)
         self.assertIn('affected in .: FAIL exit 3', status)
 
     def test_an_ordinary_failure_is_not_an_environment_error(self):
@@ -175,6 +217,94 @@ class NpmPrepareTests(AffectedCase):
         (record,) = [r for r in self.records() if r.get('kind') == 'affected']
         self.assertNotIn('env_error', record)
         self.assertIsNone(self.summary()['groups'][0]['not_run'])
+
+    def test_a_failing_assertion_about_the_same_words_is_a_test_failure(self):
+        self.registry['affected']['commands']['.'] = f'{sys.executable} -m unittest {{tests}}'
+        self.write_registry()
+        self.touch('tests/test_app.py', 'import unittest\n\n\nclass T(unittest.TestCase):\n'
+                   '    def test_message(self):\n'
+                   "        self.assertIn('command not found', 'unexpected output')\n")
+        self.merge('src/app.py')
+        result = self.post_merge()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("AssertionError: 'command not found' not found", result.stderr)
+        self.assertNotIn(ENV, result.stderr)
+        (record,) = [r for r in self.records() if r.get('kind') == 'affected']
+        self.assertNotIn('env_error', record)
+        self.assertIsNone(self.summary()['groups'][0]['not_run'])
+        self.assertIn('affected in .: FAIL exit 1', self.gate('status').stdout)
+
+
+class RerunEnvErrorTests(RerunCase):
+    """A bun group whose first run reports failed tests (fixtures/rerun/bun-fail.txt)."""
+
+    def post_merge_batch(self):
+        self.project({'web': 'bun test {tests}'}, RerunCase.BUN_FILES)
+        reg = json.loads((self.repo / '.suite-gate.json').read_text())
+        reg['affected']['map'] = [{'paths': ['web/src/**'], 'tests': ['web/tests/**']}]
+        (self.repo / '.suite-gate.json').write_text(json.dumps(reg))
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'map web')
+        git(self.repo, 'checkout', '-qb', 'feature')
+        (self.repo / 'web/src').mkdir()
+        (self.repo / 'web/src/page.ts').write_text('changed\n')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'batch')
+        return self.gate('affected', '--base', 'main', '--purpose', 'post-merge')
+
+    def test_exit_127_after_named_failures_is_not_rerun_into_a_pass(self):
+        self.plan('bun', ('bun-fail.txt', 127), ('bun-pass.txt', 0))
+        result = self.post_merge_batch()
+        self.assertEqual(result.returncode, 127, result.stderr)
+        group, summary = self.records()
+        self.assertEqual((group['exit_code'], group['env_error']['signs']), (127, ['exit 127']))
+        self.assertEqual(group['rerun'],
+                         {'skipped': f'{ENV}: the tests did not run to a result'})
+        self.assertEqual(len(self.calls()), 1, 'not rerun')
+        self.assertFalse(summary['passed'])
+        self.assertTrue(summary['groups'][0]['not_run'].startswith(ENV))
+
+    def test_a_rerun_that_misses_a_program_is_an_environment_error(self):
+        self.plan('bun', ('bun-fail.txt', 1), ('env-missing.txt', 127))
+        result = self.post_merge_batch()
+        self.assertEqual(result.returncode, 127, result.stderr)
+        group, summary = self.records()
+        self.assertEqual((group['rerun']['first_exit_code'], group['exit_code']), (1, 127))
+        self.assertEqual(group['env_error']['missing'], ['vitest'])
+        self.assertEqual(summary['groups'][0]['not_run'],
+                         f'{ENV}: missing program vitest (not found)')
+        status = self.gate('status').stdout
+        self.assertNotIn('FAIL', status)
+        self.assertIn(f'{ENV}: missing program vitest (not found), exit 127, not a test '
+                      'failure (affected tests)', status)
+
+
+class PreCommitEnvErrorTests(PreCommitCase):
+    def test_a_directory_that_cannot_be_prepared_is_not_listed_as_failed_tests(self):
+        self.registry['affected']['map'].append({'paths': ['web/package*.json'],
+                                                 'tests': []})
+        self.write_registry()
+        self.touch('web/package-lock.json', LOCKFILES['package-lock.json'])
+        self.touch('web/package.json', '{"name": "web", "version": "1.0.0"}\n')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'web lockfile')
+        NpmPrepareTests.fake(self, 'npm', 1)
+        self.touch('tests/test_app.py', 'FAIL staged\n')
+        self.touch('web/src/page.ts', 'changed\n')
+        git(self.repo, 'add', '-A')
+        refused = self.git_commit()
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('commit refused: these failed on the staged content:\n'
+                      'suite-gate:   .: tests/test_app.py\n', refused.stderr)
+        self.assertIn(f'commit refused: these did not run on the staged content ({ENV}, not a '
+                      'test failure):\nsuite-gate:   web: web/tests/page.test.ts -- '
+                      f'{ENV}: preparing the directory failed (npm ci exited 1; full output: ',
+                      refused.stderr)
+        failed = refused.stderr.split('these failed')[1].split('these did not run')[0]
+        self.assertNotIn('web', failed)
+        self.assertIn('Fix them, stage the fix and commit again. Install what is missing (or '
+                      'fix the command) and commit again.', refused.stderr)
+        self.assertNotIn(f'the tests in the work tree: cd {self.repo / "web"}', refused.stderr)
 
 
 if __name__ == '__main__':
