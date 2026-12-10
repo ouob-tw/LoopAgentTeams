@@ -1,4 +1,4 @@
 {"map": [
   {"paths": ["skills/local/vm/scripts/vm.py"], "tests": ["skills/local/host-guard/tests/test_ssh_rules.py"]},
-  {"paths": ["skills/local/three-tier-testing/scripts/suite-gate.py"], "tests": ["scripts/tests/test_host_guard_vm_dependency.py"]}
+  {"paths": ["skills/local/three-tier-testing/scripts/suite-gate.py", ".suite-gate.json", ".suite-gate.d/host-guard-vm.json"], "tests": ["scripts/tests/test_host_guard_vm_dependency.py"]}
 ]}

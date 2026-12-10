@@ -56,10 +56,12 @@ class HostGuardVmDependencyTests(unittest.TestCase):
 
     def test_a_vm_port_change_changes_the_host_guard_suite_fingerprint(self):
         suites = gate.read_full_suites(gate.load_registry(self.repo))
-        command = next(s['command'] for s in suites if s['cwd'] == SUITE_DIR)
+        suite = next(s for s in suites if s['cwd'] == SUITE_DIR)
+        # Without the key the whole repo is hashed, so the hash check alone would stay green.
+        self.assertIn(VM_PY, suite.get('depends_on', []))
 
         def fingerprint():
-            return gate.fingerprint(self.repo / SUITE_DIR, [command])['fingerprint']
+            return gate.fingerprint(self.repo / SUITE_DIR, [suite['command']])['fingerprint']
 
         before = fingerprint()
         self.write(VM_PY, 'ANDROID_PORTS = range(5600, 5800, 2)\n')
