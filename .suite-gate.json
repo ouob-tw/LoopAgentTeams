@@ -78,7 +78,7 @@
     {"cwd": "skills/local/three-tier-testing", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
     {"cwd": "skills/local/hcom-spawn", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
     {"cwd": "skills/local/lat-handover", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "skills/local/host-guard", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
+    {"cwd": "skills/local/host-guard", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": ["skills/local/vm/scripts/vm.py"]},
     {"cwd": "skills/local/retro-log", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
     {"cwd": "skills/local/ui-choice-demo", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
     {"cwd": "skills/local/vm", "command": "uv run --no-project --with 'ruamel.yaml>=0.18' python -m unittest discover -s tests", "depends_on": []},
