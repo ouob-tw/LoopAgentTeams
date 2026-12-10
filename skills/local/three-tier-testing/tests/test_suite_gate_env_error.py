@@ -39,6 +39,8 @@ class MissingProgramTests(unittest.TestCase):
                  'see the command not found section',
                  "    self.assertIn('sh: 1: x: not found', out)",
                  "AssertionError: 'command not found' not found in 'output'",
+                 'AssertionError: False is not true : command not found should be shown',
+                 'E       AssertionError: command not found missing',
                  '/bin/sh: 1: converter: not found']
         scan.add('err', ('\n'.join(lines) + '\n').encode())
         self.assertEqual(len(scan.signs(1)), 3)
@@ -266,6 +268,21 @@ class NpmPrepareTests(AffectedCase):
         (group,) = self.summary()['groups']
         self.assertEqual(group['not_run'], f'{ENV}: missing program {MISSING} (not found)')
         self.assertIn(f'affected in .: not run ({ENV}', self.gate('status').stdout)
+
+    def test_an_assertion_message_with_the_words_is_a_test_failure(self):
+        self.registry['affected']['commands']['.'] = f'{sys.executable} -m unittest {{tests}}'
+        self.write_registry()
+        self.touch('tests/test_app.py', 'import unittest\n\n\nclass T(unittest.TestCase):\n'
+                   '    def test_copy(self):\n'
+                   "        self.assertTrue('command not found' in 'other output', "
+                   "'command not found should be shown in the error output')\n")
+        self.merge('src/app.py')
+        result = self.post_merge()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('AssertionError: False is not true : command not found should be shown',
+                      result.stderr)
+        self.assertNotIn(ENV, result.stderr)
+        self.assertIsNone(self.summary()['groups'][0]['not_run'])
 
     def test_a_tools_own_message_under_a_named_test_error_is_an_environment_error(self):
         self.registry['affected']['commands']['.'] = f'{sys.executable} -m unittest {{tests}}'

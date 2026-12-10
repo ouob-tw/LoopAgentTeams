@@ -1957,14 +1957,18 @@ ENV_SIGNS = [re.compile(pattern) for pattern in (
 )]
 ENV_SIGN_LINES = 3  # matching lines kept for the gap and the messages
 QUOTES = '\'"`‘“'  # a sign after one of these is quoted, not a program's own message
+# A test runner's report of a failed assertion or raised exception (`AssertionError: ...`,
+# `module.SomeError: ...`, pytest's `E   ...` lines): its words are the test's, not a program's.
+TEST_PAYLOAD = re.compile(r'^(?:E\s|[\w.]*(?:Error|Exception|Failure)\b)')
 
 
 def standalone(line, pattern):
     """True when the sign pattern matches in line as a program's own message: the line does
-    not start indented (a traceback's source excerpt) and no quote comes before the match (an
-    assertion message or diff quoting the words)."""
+    not start indented (a traceback's source excerpt), is not a runner's report of a failed
+    assertion or exception (TEST_PAYLOAD), and no quote comes before the match (an assertion
+    message or diff quoting the words)."""
     match = pattern.search(line)
-    return bool(match) and not line[:1].isspace() and not any(
+    return bool(match) and not line[:1].isspace() and not TEST_PAYLOAD.match(line) and not any(
         q in line[:match.start()] for q in QUOTES)
 
 # A run here that failed with the same signs (or whose directory could not be prepared) is an
