@@ -12,7 +12,7 @@ import { createFileCache } from './read-cache.ts';
 import { loadInboxState, saveInboxState, type InboxState } from './inbox-state.ts';
 import { loadDelegatedSeen, markDelegatedSeen, type DelegatedSeen } from './delegated-state.ts';
 import { delegatedOf, seenKey, withSeen } from '../board/delegated.ts';
-import { answeredOf, answeredSources, archiveDue, buildSnapshot, dropSessions, expiredSessions, ledgerSources, mark, processedPage, type MarkResult, type Sources, unattendedSources, withRecorded } from './model.ts';
+import { answeredOf, answeredSources, archiveDue, buildSnapshot, dropSessions, expiredSessions, ledgerSources, mark, processedPage, recentReports, type MarkResult, type RecentReport, type Sources, unattendedSources, withRecorded } from './model.ts';
 import type { UnattendedView } from '../board/unattended.ts';
 import { createReportReader, type ReportFile } from './reports.ts';
 import { listAgents, type AgentList } from './hcom.ts';
@@ -67,6 +67,8 @@ interface TranslateModeState {
 }
 
 const HEARTBEAT_MS = 15_000;
+/** How many of each controller's newest reports `GET /api/reports` gives. */
+const RECENT_REPORTS = 10;
 
 interface Stream {
 	/** Token of the logged-in device that opened the stream. */
@@ -98,6 +100,9 @@ export interface Board {
 	archive(before: string | null): Promise<ArchivePage>;
 	/** One controller's answered questions, as the processed items have them. */
 	answered(controllerId: string): Promise<InboxQuestion[]>;
+	/** Each controller's newest tagged reports of every kind (only this controller's when given),
+	 *  newest first, for the Morari pass (#882). */
+	reports(controllerId: string | null): Promise<RecentReport[]>;
 	subscribe(stream: Stream): () => void;
 	/** Read the agents' statuses once more soon (within `statusAfterActionMs`): an agent takes a moment
 	 *  to start or end a turn after the board sent to it or interrupted it. */
@@ -982,6 +987,7 @@ function createBoard(): Board {
 		},
 		archive: async (before) => processedPage(await readSources(), loadInboxState(config.stateDir), config.now(), before),
 		answered: async (controllerId) => answeredOf(await readSources(), controllerId, config.now()),
+		reports: async (controllerId) => recentReports(await readSources(), config.now(), controllerId, RECENT_REPORTS),
 		subscribe(stream) {
 			if (closed) stream.close();
 			else streams.add(stream);

@@ -109,6 +109,40 @@ test('the pass reads controllers, agents, questions, reports and the work ledger
 	expect(fixture.serverOutput()).not.toContain(pass);
 });
 
+test('the pass reads each controller\'s recent reports of every kind, DECIDE included; the inbox still lists only DONE and HELP (#882)', async () => {
+	const sol = fixture.bound('beta', 'sol');
+	const now = Date.now();
+	const at = (minutesAgo: number) => new Date(now - minutesAgo * 60_000).toISOString();
+	const seeded = { hcom_name: 'sol', workspace: sol.workspace };
+	fixture.report(sol.session_id, { ...seeded, tag: 'DONE', summary: '第一輪交付', time: at(40) });
+	fixture.report(sol.session_id, { ...seeded, tag: 'DECIDE', summary: '要選 A 還是 B', time: at(30) });
+	fixture.report(sol.session_id, { ...seeded, tag: '', summary: '', time: at(25) });
+	fixture.report(sol.session_id, { ...seeded, tag: 'NO REPLY', summary: '進度：測試中', time: at(20) });
+	fixture.report(sol.session_id, { ...seeded, tag: 'HELP', summary: '卡在登入', time: at(10) });
+	fixture.setHelper({ output: { controllers: [{ ...sol, questions: [] }] } });
+	await fixture.refresh(cookie);
+	const pass = await makePass();
+
+	const response = await withPass(pass, `/api/reports?controller=${sol.session_id}`);
+	expect(response.status).toBe(200);
+	expect(response.headers.getSetCookie()).toEqual([]);
+	const own = { controllerId: sol.session_id, hcomName: 'sol', project: 'beta' };
+	expect((await response.json()).reports).toEqual([
+		{ ...own, tag: 'HELP', time: at(10), summary: '卡在登入' },
+		{ ...own, tag: 'NO REPLY', time: at(20), summary: '進度：測試中' },
+		{ ...own, tag: 'DECIDE', time: at(30), summary: '要選 A 還是 B' },
+		{ ...own, tag: 'DONE', time: at(40), summary: '第一輪交付' }
+	]);
+	expect((await status()).lastUse).toMatchObject({ action: '讀主控最近回報', result: 'ok', status: 200 });
+	// Without a controller, every controller's; the logged-in inbox is as before: DONE and HELP only.
+	const all = (await (await withPass(pass, '/api/reports')).json()).reports as { hcomName: string; tag: string }[];
+	expect(all.filter((item) => item.hcomName === 'sol').map((item) => item.tag)).toEqual(['HELP', 'NO REPLY', 'DECIDE', 'DONE']);
+	const inbox = (await (await fixture.fetch('/api/board', { cookie })).json()).inbox as InboxItem[];
+	expect(inbox.filter((item) => item.kind === 'report' && item.controllerId === sol.session_id).map((item) => item.title).sort()).toEqual(['卡在登入', '第一輪交付']);
+	// A guest gets nothing.
+	expect((await fixture.fetch('/api/reports')).status).toBe(401);
+});
+
 test('the pass is refused every route not open to it, with why, before the route runs', async () => {
 	const pass = await makePass();
 	const devices = devicesFile();
