@@ -271,14 +271,16 @@ class PostMergeLargeSelectionTests(AffectedCase):
         result = self.post_merge()
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('the selection covers 1 of 1 test files in web', result.stderr)
-        self.assertIn('not run: preparing web failed (bun install --frozen-lockfile exited 1)',
-                      result.stderr)
+        self.assertIn('not run: 環境錯誤 (environment error): preparing web failed '
+                      '(bun install --frozen-lockfile exited 1; full output: ', result.stderr)
         self.assertEqual((self.full_runs(), self.ran()), ([], []))
         summary = self.summary()
         self.assertFalse(summary['passed'])
-        self.assertEqual([(g['kind'], g['dir'], g['exit_code'], g['not_run'])
-                          for g in summary['groups']],
-                         [('full-suite', 'web', 2, 'preparing the directory failed')])
+        self.assertEqual([(g['kind'], g['dir'], g['exit_code']) for g in summary['groups']],
+                         [('full-suite', 'web', 2)])
+        self.assertRegex(summary['groups'][0]['not_run'],
+                         r'^環境錯誤 \(environment error\): preparing the directory failed '
+                         r'\(bun install --frozen-lockfile exited 1; full output: \S+\.log\)$')
         self.assertEqual(self.checkouts_left(), ([], []))
 
     def test_a_failing_substituted_full_suite_fails_the_run_its_record_and_the_summary(self):

@@ -54,7 +54,7 @@ uv run --no-project python <skill>/scripts/suite-gate.py run --registered web --
 - 開跑前印出要測的 `HEAD` 提交編號；工作區有沒提交的改動時提醒「這些改動不會被測到」，要測就先提交。
 - 在閘門狀態目錄底下的 `checkouts/` 建一個暫時的 detached worktree（`git worktree add --detach`），印出它的位置，所有套件都在裡面跑。跑的期間在原工作區改檔、合併或切換分支，都不影響結果，也不會讓紀錄變成「內容改變、不可沿用」。
 - 指紋不含路徑，所以暫時目錄裡的通過紀錄就是這份內容的紀錄：原工作區內容與 `HEAD` 相同時，`status`、沿用、推送前檢查與安裝檢查都認得它。`fingerprint_include` 列的檔案中被 Git 忽略的，會先從原工作區複製進去，指紋才會相同；有追蹤或沒被忽略的新檔維持 `HEAD` 的內容。
-- 套件目錄有 `bun.lock`（或 `bun.lockb`）時，先在暫時目錄的該目錄執行 `bun install --frozen-lockfile`，同一目錄只做一次；它在自己的工作階段執行，結束（含 Ctrl-C）時連同它留下的程序一起停掉。準備失敗時該套不執行、不寫紀錄，印出「not run: preparing <目錄> failed」並以 2 結束，這不是測試結果；其餘套件照跑。
+- **準備步驟**：套件目錄有鎖檔時，先在暫時目錄的該目錄裝依賴，依序找第一個存在的鎖檔決定做法：`bun.lock` 或 `bun.lockb` 執行 `bun install --frozen-lockfile`；沒有 bun 鎖檔、有 `package-lock.json` 時執行 `npm ci`。pnpm、yarn 的鎖檔不裝。同一目錄只做一次；它在自己的工作階段執行，結束（含 Ctrl-C）時連同它留下的程序一起停掉。安裝的輸出照常即時顯示。準備失敗（裝不起來或指令找不到）時該套不執行、不寫紀錄，安裝的輸出存成失敗日誌（第一行寫環境錯誤與原因），印出「not run: 環境錯誤 (environment error): preparing <目錄> failed (<指令> exited <碼>; missing program <程式> (not found); full output: <失敗日誌>)」並以 2 結束（輸出裡有環境訊號點名的程式時才有 `missing program` 那段），這不是測試結果；其餘套件照跑。
 - 某套啟動不了（例如執行目錄不存在）時同樣印出「not run」、以 2 結束，其餘套件照跑。
 - Ctrl-C 或 `kill` 會轉給每一套還在跑的 `run`，等它們都停掉測試後才結束，不寫紀錄；其他原因提早結束時也先停掉已開始的套件，再移除暫時目錄。
 - 跑完（通過、失敗或 Ctrl-C）都會移除暫時目錄並清掉 worktree 登記；移除失敗時印出位置，請手動刪除後執行 `git worktree prune`。閘門被強制殺掉時會留下，同樣手動清。
@@ -163,13 +163,33 @@ uv run --no-project python <skill>/scripts/suite-gate.py light -- '<指令>'
 
 另有沒有輸出的上限：測試指令的輸出連續 15 分鐘沒有增長（環境變數 `SUITE_GATE_SILENCE_SECONDS` 可改秒數，測試用），就照上面的方式停掉並記為逾時失敗，`timed_out` 另有 `reason`（如 `no output for 15m00s`），`status` 寫 `TIMED OUT after <已跑時間> (no output for 15m00s)`。持續有輸出的指令不受影響；AI Agent 執行時 bun 只印失敗的測試，所以單一測試檔若安靜跑超過 15 分鐘也會被停掉。
 
+## 環境錯誤
+
+測試在這台跑完、結束碼不為 0（不含逾時）且輸出有[環境訊號](#送到別台主機跑分流)（結束碼 127、`command not found`、`sh: 1: vitest: not found` 這類，清單見分流一節的「跑完才看出的缺口」）時，閘門認定測試沒跑出結果，是環境錯誤而不是測試失敗。常見原因是乾淨檢出裡沒裝依賴，或主機沒有測試要用的程式。結束碼不是 127、輸出又點名了失敗的測試（[失敗重跑](#失敗重跑)認得的 bun、unittest、pytest 失敗行）時，訊號字樣可能只是測試自己印的（例如斷言訊息），所以只認程式自己印的訊息：該行不是縮排開頭（traceback 引用的原始碼），符合處前面也沒有引號（斷言訊息或差異比對引用的字樣），例如 `/bin/sh: 1: convert: not found`、`error: No interpreter found for Python 3.13 ...`；其餘照一般測試失敗處理。這類行另有自己的 3 行額度，前面引用字樣的行不會把它擠掉。
+
+第一次執行是一般測試失敗、失敗重跑才出現環境訊號時，這組仍是測試失敗（`FAIL`，總結不通過、不記為沒跑），另外寫明重跑被環境錯誤擋下：
+
+- 紀錄的 `env_error` 多 `on_rerun: true` 與 `first_exit_code`；`status` 紀錄行寫 `FAIL exit <碼>: 環境錯誤 (environment error) on the failed-test rerun: missing program <程式> (not found); the first run failed its tests (exit <碼>)`。
+- 執行輸出寫 `the rerun hit an 環境錯誤 (environment error) (...): it did not rerun the tests to a result, so the first run's test failures stand and the run does not pass`，總結結尾那行照舊 `FAILED`，並印 `<組別> FAILED its tests (exit <碼>): <同上文字>`。
+- 失敗日誌是第一次執行的輸出，開頭一行寫明「First run: its tests failed ... The failed-test rerun then hit 環境錯誤 ...」與重跑的訊號行。
+- 總結的該組 `not_run` 為 `null`，`rerun_blocked` 是同上文字；`status` 該組行寫 `FAIL exit <碼>: <同上文字>`，總結行另註 `<N> group(s) failed, rerun hit an 環境錯誤 (environment error) (missing program <程式>)`；提交前把關把它列在 `these failed on the staged content:`，行尾接 `-- <同上文字>`。
+
+- 紀錄照寫，結束碼照記、不算通過、不能沿用；另多一欄 `env_error`：`signs`（擷取的訊號行，最多 3 行，只有結束碼符合時是 `exit 127`）與 `missing`（訊號行點名的程式，例如 `vitest`；看不出來時為空）。不做[失敗重跑](#失敗重跑)（`rerun.skipped` 寫 `環境錯誤 (environment error): the tests did not run to a result`），所以環境錯誤不會因重跑而變成通過。
+- 執行輸出多一行 `環境錯誤 (environment error): missing program <程式> (not found): the tests did not run to a result; this is not a test failure, and the run does not pass (exit <碼>)...`，`recorded exit <碼> ...` 那行結尾加 `as 環境錯誤 (environment error)`。
+- 失敗日誌第一行寫同樣的環境錯誤、結束碼與訊號行。
+- `status` 的紀錄行以 `環境錯誤 (environment error): missing program <程式> (not found), exit <碼>, not a test failure` 代替 `FAIL exit <碼>`。
+- 受影響測試、合併前後檢查與整套退回的總結裡，該組記為沒跑：`not_run` 是同一段環境錯誤文字（`status` 該組行寫 `not run (環境錯誤 ...)`），總結整體不通過，見[合併後受影響測試](#合併後受影響測試--purpose-post-merge)。
+- 準備步驟失敗也是環境錯誤，訊息與 `not_run` 寫出失敗的準備指令（例如 `npm ci exited 1`；安裝程式本身找不到時是 `npm ci could not start: missing program npm (not found); ...`）、安裝輸出的環境訊號點名的程式（例如安裝腳本找不到 `node-gyp`）與失敗日誌路徑（安裝程式找不到時日誌只有開頭那行）。準備中途按 Ctrl-C 時照常停掉安裝與它留下的程序，不留輸出檔。
+- [提交前把關](#提交前把關pre-commit)擋下提交時，真的失敗的測試列在 `these failed on the staged content:`，環境錯誤沒跑的組另列在 `these did not run on the staged content (環境錯誤 (environment error), not a test failure):`，每行後面接 `-- <原因>`。
+- 別台跑出環境訊號時照分流一節改回這台跑；這台也出現環境訊號才是環境錯誤。
+
 ## 送到別台主機跑（分流）
 
 這台主機設定檔列了其他主機（`hosts`）時，原本要因這台忙而等的測試會改送到別台跑，用法不變：`run`、`run --registered`、`affected`、`light`、背景整套都照常下指令。沒列主機、清單為空或每一項都寫錯時完全不分流。
 
 **何時送出**：只在這台的煞車開著、已達上限或預約放不下而要排隊時才看別台；這台有空就在這台跑。排隊中每次檢查都重看一次，任何一台可用就送出。`affected` 選出的測試組與檢查清單不排隊：開始那一刻若整套測試在這台會要等，就試一次別台，沒有可用的就照舊立刻在這台跑，並印出各台沒用上的原因。
 
-**別台可用的條件**（依清單順序取第一台）：ssh 以非互動模式在 `remote_connect_seconds` 內連得上；那台的硬碟與 CPU 等待用這台同一組煞車門檻判斷沒在煞車；這台送去還在跑的數量低於 `max_runs`；那台 ssh 登入的帳號不是管理員（uid 不是 0；是 0 時整台不用，原因寫「那台帳號是管理員」，所以準備與執行都不會以管理員身分安裝東西）；有 `git`、`rsync`、`setsid`、`tail`、`xargs`、`ps`、`awk` 與準備步驟要用的工具（例如有 `bun.lock` 的目錄要 `bun`，屬於 uv 專案的目錄要 `uv`）；專案登記的需求（`remote_needs`、`remote_checks`）檢查都通過，或檢查不過的項目有安裝方法、在那台裝好後通過（見下方別台需要的工具）；那台對這個目錄沒有記著的缺口。複本裡每個 uv 專案的 Python 版本也要在這台查得出來（見下方 Python 版本）。沒用上的原因寫在等待訊息與 `status` 的 `not on <主機>:`。
+**別台可用的條件**（依清單順序取第一台）：ssh 以非互動模式在 `remote_connect_seconds` 內連得上；那台的硬碟與 CPU 等待用這台同一組煞車門檻判斷沒在煞車；這台送去還在跑的數量低於 `max_runs`；那台 ssh 登入的帳號不是管理員（uid 不是 0；是 0 時整台不用，原因寫「那台帳號是管理員」，所以準備與執行都不會以管理員身分安裝東西）；有 `git`、`rsync`、`setsid`、`tail`、`xargs`、`ps`、`awk` 與準備步驟要用的工具（例如有 `bun.lock` 的目錄要 `bun`，只有 `package-lock.json` 的目錄要 `npm`，屬於 uv 專案的目錄要 `uv`）；專案登記的需求（`remote_needs`、`remote_checks`）檢查都通過，或檢查不過的項目有安裝方法、在那台裝好後通過（見下方別台需要的工具）；那台對這個目錄沒有記著的缺口。複本裡每個 uv 專案的 Python 版本也要在這台查得出來（見下方 Python 版本）。沒用上的原因寫在等待訊息與 `status` 的 `not on <主機>:`。
 
 **主機清單**寫在這台的閘門設定檔（不是專案登記檔），每項是 ssh 設定的 Host 別名，或寫成物件：
 
@@ -243,7 +263,7 @@ uv run --no-project python <skill>/scripts/suite-gate.py light -- '<指令>'
 - 準備：送去的目錄所屬的 uv 專案（該目錄或最近的上層有 `uv.lock`）在準備步驟裡先確保那個 Python 存在（那台找不到就以一般帳號 `uv python install`），再 `uv sync --frozen --python <版本>` 照鎖檔裝套件，選項涵蓋登記檔裡落在該專案的整套、受影響測試與檢查指令（依指令目錄加上它 uv 自己的 `--directory`、`--project` 判斷；落在巢狀的另一個 uv 專案就不算）用到的 `--extra`、`--group`、`--all-extras`、`--all-groups`（有 `--all-extras` 就不再列個別 `--extra`，群組同理）。這次指令自己的 extras 由它的 `uv run` 執行時自己裝；它帶 `--no-sync` 的 uv 呼叫不會自己裝，所以那些 extras 也在準備時裝（同樣依 `--directory`、`--project` 判斷落在哪個專案；閘門不追指令裡的 `cd`，先 `cd` 到另一個 uv 專案再這樣呼叫時，extras 會被算到送去目錄的專案）。uv 回報這些 extras 被專案宣告為互斥（declared conflicts）時，改成只裝鎖檔的基本套件加上這次 `--no-sync` 呼叫要的 extras，準備紀錄也只記這組，之後要同一組的執行才重用（測試自己再跑 `uv sync` 改掉環境時，紀錄不會知道）；指令裡有 `uv run --no-sync` 落在另一個 uv 專案（閘門只準備送去目錄所屬的專案）時，這次不送別台；其他失敗（例如某個 extra 沒有適合那台的安裝檔）就是準備失敗。輸出前面標 `[<主機> prepare]`，時間計入 `remote_prepare_seconds`。準備紀錄（版本、鎖檔、選項）留在快取，下次三者都相同就直接重用，版本或鎖檔改了才重新準備。其他 uv 專案的 Python 與套件在執行時由 uv 自己下載。
 - 準備失敗（裝 Python 或套件失敗、超時）不算測試結果，那台這次不用、改試下一台，都不行就留在這台排隊。裝 Python 或套件失敗會記成缺口，超時不記（見上方缺口）。
 
-**送出前後**：只傳 Git 追蹤的檔案與沒被忽略的新檔（`.env` 等被忽略的檔案不傳），增量同步到那台的 `~/.cache/suite-gate/remote/<repo>/<工作區>/`。指紋若含 `fingerprint_include` 列的被忽略檔案，這次不分流。同步後與準備後都在那台重算內容，對不上就不在那台跑。有 `bun.lock` 的目錄在那台先跑 `bun install --frozen-lockfile`（輸出前面標 `[<主機> prepare]`），套件留在快取重用。所以每次分流開頭會多幾秒到幾十秒傳檔與核對；第一次在某台跑某目錄時要先裝套件，會更久。傳檔與準備超過 `remote_prepare_seconds` 或失敗時不算測試結果，那台這次當作不可用。
+**送出前後**：只傳 Git 追蹤的檔案與沒被忽略的新檔（`.env` 等被忽略的檔案不傳），增量同步到那台的 `~/.cache/suite-gate/remote/<repo>/<工作區>/`。指紋若含 `fingerprint_include` 列的被忽略檔案，這次不分流。同步後與準備後都在那台重算內容，對不上就不在那台跑。有鎖檔的目錄在那台照[準備步驟](#照登記寫法跑run---registered)先裝依賴（`bun install --frozen-lockfile` 或 `npm ci`，輸出前面標 `[<主機> prepare]`），套件留在快取重用。所以每次分流開頭會多幾秒到幾十秒傳檔與核對；第一次在某台跑某目錄時要先裝套件，會更久。傳檔與準備超過 `remote_prepare_seconds` 或失敗時不算測試結果，那台這次當作不可用。
 
 那台的複本是一個 Git 工作區（有 `.git` 與這些檔案的索引，`git ls-files`、`git rev-parse` 照常可用），但沒有任何提交：要讀舊提交（`git show <提交>:<檔案>`、`git log`）的測試在別台會失敗，把要比對的舊檔存成進版控的 fixture。測試裡的 `git commit` 要自己設作者（例如 `GIT_AUTHOR_NAME`、`GIT_AUTHOR_EMAIL`、`GIT_COMMITTER_NAME`、`GIT_COMMITTER_EMAIL`）：別台可能沒有全域身分，沒有網域名稱的主機也猜不出信箱。
 
@@ -352,7 +372,7 @@ uv run --no-project python <skill>/scripts/suite-gate.py affected --purpose pre-
 uv run --no-project python <skill>/scripts/suite-gate.py affected --base <這批工作的起點> --purpose post-merge
 ```
 
-- 測的是目前 `HEAD` 那個提交：照 [`run --registered`](#照登記寫法跑run---registered) 的方式在暫時乾淨檢出裡挑選並執行（複製 `fingerprint_include` 的被忽略檔、有 `bun.lock` 的目錄先裝依賴、跑完或中途失敗都移除檢出），所以執行中工作區再合併或改檔都不影響結果；沒提交的改動不會被測到。各組紀錄的執行目錄是那個已移除的檢出，總結的 `repo` 仍記原工作區。
+- 測的是目前 `HEAD` 那個提交：照 [`run --registered`](#照登記寫法跑run---registered) 的方式在暫時乾淨檢出裡挑選並執行（複製 `fingerprint_include` 的被忽略檔、有鎖檔的目錄照準備步驟先裝依賴（`bun install --frozen-lockfile` 或 `npm ci`）、跑完或中途失敗都移除檢出），所以執行中工作區再合併或改檔都不影響結果；沒提交的改動不會被測到。各組紀錄的執行目錄是那個已移除的檢出，總結的 `repo` 仍記原工作區。
 - 挑選與執行和一般 `affected` 完全相同（含檢查清單、退回整套、失敗重跑）；`--base` 必填，少了就以結束碼 2 停止、不寫紀錄。這次改動新增的測試檔沒被選到、對照表讀不懂等執行前就停止的情況，也不寫總結。
 - 開跑時產生一個執行編號（`run_id`，32 個十六進位字元），這次的每一筆紀錄都帶著它：各目錄的受影響測試、檢查清單、退回的整套，以及退回整套沿用時的沿用紀錄。
 - 全部結束後另寫一筆總結紀錄（`kind: "affected-summary"`），`status` 會列出它（一行結果，下面每組一行）。
@@ -361,6 +381,7 @@ uv run --no-project python <skill>/scripts/suite-gate.py affected --base <這批
 - 退回整套的那幾套，同內容已有通過紀錄時照常沿用，總結的該組記下被沿用的紀錄（`reused`）。
 - 受影響測試與檢查清單照上面的同內容沿用：合併前紀錄（或更早的受影響紀錄）內容指紋相同的組直接沿用，只跑其餘的；總結裡被沿用的每筆紀錄各列一組，`reused` 指向它。全部沿用時仍寫總結，整體算通過。
 - 結束碼：有一組失敗時取第一個失敗組的結束碼；各組都是 0（或沒有選出測試）但內容改變時為 1。
+- 有組是[環境錯誤](#環境錯誤)時整體仍不通過；沒通過的組全是環境錯誤（且沒被中斷、內容沒變）時，結尾那行寫 `not passed: 環境錯誤 (environment error), not a test failure`，`status` 的總結行以 `環境錯誤 (environment error)` 代替 `FAIL`，否則照舊 `FAIL`；有環境錯誤組時總結行另註 `<N> group(s) not run: 環境錯誤 (environment error) (missing program <程式>)`（各組點名的程式，不重複；都看不出程式時不加括號），結尾那行同樣加上 `(missing program <程式>)`，每組各印一行原因。
 
 總結紀錄的欄位（給讀紀錄的程式，例如預先授權的部署檢查）：
 
@@ -374,7 +395,7 @@ uv run --no-project python <skill>/scripts/suite-gate.py affected --base <這批
 | `commit` | 開跑時 `HEAD` 的完整提交（目標提交） |
 | `tree` | 暫時檢出開跑時的 tree，通常等於 `git rev-parse <commit>^{tree}`；要確認測的就是某個提交，比對這兩者 |
 | `changed_files` | 起點到 `commit` 的改動檔（repo 相對路徑，排序） |
-| `groups` | 每一組，依執行順序：`kind`（`check`、`affected` 或 `full-suite`）、`dir`（執行目錄，repo 相對，根目錄為 `.`）、`command`、`tests`（`affected` 組選出的測試，repo 相對；其餘為 `null`）、`exit_code`（失敗重跑後的結果）、`fingerprint`（該組的指紋）、`flaky`（是否靠失敗重跑才通過；沿用時看被沿用那筆）、`rerun_only`（重跑才通過時是該組紀錄（沿用時是被沿用那筆）的 `fingerprint` 與第一次失敗的檔案 `failed_first`，否則 `null`）、`content_changed`、`reused`（沿用時是被沿用那筆的 `time`、`agent`、`purpose`、`fingerprint`、`run_id`，否則 `null`）、`not_run`（準備目錄失敗而沒跑時的原因，否則 `null`）、`interrupted`（這組執行中被中斷時為 `true`，`exit_code` 為 `null`）。被中斷後還沒開始的組不列出 |
+| `groups` | 每一組，依執行順序：`kind`（`check`、`affected` 或 `full-suite`）、`dir`（執行目錄，repo 相對，根目錄為 `.`）、`command`、`tests`（`affected` 組選出的測試，repo 相對；其餘為 `null`）、`exit_code`（失敗重跑後的結果）、`fingerprint`（該組的指紋）、`flaky`（是否靠失敗重跑才通過；沿用時看被沿用那筆）、`rerun_only`（重跑才通過時是該組紀錄（沿用時是被沿用那筆）的 `fingerprint` 與第一次失敗的檔案 `failed_first`，否則 `null`）、`content_changed`、`reused`（沿用時是被沿用那筆的 `time`、`agent`、`purpose`、`fingerprint`、`run_id`，否則 `null`）、`not_run`（沒跑出結果時的原因，否則 `null`；準備目錄失敗或[環境錯誤](#環境錯誤)時以 `環境錯誤 (environment error)` 開頭並寫出缺的程式或失敗的準備指令，`exit_code` 仍不是 0）、`interrupted`（這組執行中被中斷時為 `true`，`exit_code` 為 `null`）、`rerun_blocked`（第一次測試失敗、失敗重跑被[環境錯誤](#環境錯誤)擋下時的說明，否則 `null`；較早的總結沒有這欄）。被中斷後還沒開始的組不列出 |
 | `rerun_only` | 重跑才通過的組：`kind`、`dir`、`fingerprint`（該組紀錄的指紋）、`failed_first`；都不是時為空清單 |
 | `nothing_selected` | 沒有選出任何測試時為 `true` |
 | `interrupted` | 被中斷時為 `true` |
@@ -517,7 +538,7 @@ uv run --no-project python <skill>/scripts/suite-gate.py uninstall-pre-push --re
 
 有對照表的 repo 可以裝 Git pre-commit 檢查：在 `integration_branch` 上提交時，照[受影響測試](#受影響測試與對照表)的規則挑出這次**暫存改動**相對 `HEAD` 影響到的測試，在暫存內容上跑；有任何一組失敗就擋下提交。
 
-- **測的是暫存內容**：在閘門狀態目錄下開一份 `HEAD` 的暫時乾淨檢出，換成這次要提交的暫存內容（`git commit -a` 或指定檔案提交時就是 Git 實際要記錄的內容），在那裡挑選並執行；未暫存的修改與未追蹤的新檔都不影響結果。登記檔與對照表也讀暫存的版本，`fingerprint_include` 列的被忽略檔照 `run --registered` 的方式從工作區複製過去。目錄有 `bun.lock` 時先在檢出裡裝依賴；裝不起來時擋下並註明不是測試結果。檢出不論結果如何都會移除。
+- **測的是暫存內容**：在閘門狀態目錄下開一份 `HEAD` 的暫時乾淨檢出，換成這次要提交的暫存內容（`git commit -a` 或指定檔案提交時就是 Git 實際要記錄的內容），在那裡挑選並執行；未暫存的修改與未追蹤的新檔都不影響結果。登記檔與對照表也讀暫存的版本，`fingerprint_include` 列的被忽略檔照 `run --registered` 的方式從工作區複製過去。目錄有鎖檔時照準備步驟先在檢出裡裝依賴；裝不起來時擋下並註明不是測試結果。檢出不論結果如何都會移除。
 - **結果經過閘門**：每組受影響測試照 `affected` 一樣寫紀錄（`kind: "affected"`），另記 `via: "pre-commit"`。改到共用路徑或對照表沒列的檔案時，照改跑整套的規則經閘門跑需要的那幾套（同樣排隊、沿用，紀錄用途 `map-fallback`、`via: "pre-commit"`），全部通過才放行。
 - **被擋下時**列出失敗的測試（或整套），以及重跑方式：在 repo 根執行 `uv run --no-project python <skill>/scripts/suite-gate.py pre-commit` 會對目前暫存的內容重做同一檢查；修改期間也可以照印出的指令在工作區直接跑那組測試。
 - **不檢查、立即放行**：不在 `integration_branch` 上、正在完成合併（有 `MERGE_HEAD`；分支已在各自的票跑過受影響測試）、暫存改動沒有選出任何測試（例如只改文件）、repo 沒有對照表。`git commit --no-verify` 可略過，屬使用者自行選擇。
@@ -541,7 +562,7 @@ uv run --no-project python <skill>/scripts/suite-gate.py uninstall-pre-commit --
 4. 剩下的套只跑距**這套上次可沿用通過**（任何內容、任何用途；以 `profile_key` 比對，也就是同一 repo、同一執行目錄與指令）**超過 24 小時**的；從沒通過過的視為超過。例如剛有人跑過整套、隨即又合併新改動時，這次不跑。
 5. 同一 repo 同時只有一個背景執行（狀態目錄 `background/` 下的檔案鎖），已有在跑就印一行後以 0 結束。
 
-要跑的套在狀態目錄下的暫時乾淨檢出依序執行（每套開始前把檢出還原成該提交，前一套改動或新增的檔案不留到下一套），照 [`run --registered`](#照登記寫法跑run---registered) 的方式複製 `fingerprint_include` 的被忽略檔、有 `bun.lock` 的目錄先裝依賴；每套照常經閘門排隊、寫紀錄（用途 `background`）、套用[失敗重跑](#失敗重跑)。執行中測試改了已追蹤的檔案時，通過也不可沿用，這裡算失敗。目錄依賴裝不起來也算失敗（票上註明沒跑）。結束碼是第一個失敗的套的結束碼。
+要跑的套在狀態目錄下的暫時乾淨檢出依序執行（每套開始前把檢出還原成該提交，前一套改動或新增的檔案不留到下一套），照 [`run --registered`](#照登記寫法跑run---registered) 的方式複製 `fingerprint_include` 的被忽略檔、有鎖檔的目錄照準備步驟先裝依賴；每套照常經閘門排隊、寫紀錄（用途 `background`）、套用[失敗重跑](#失敗重跑)。執行中測試改了已追蹤的檔案時，通過也不可沿用，這裡算失敗。目錄依賴裝不起來也算失敗（票上註明沒跑）。結束碼是第一個失敗的套的結束碼。
 
 **失敗**（失敗重跑後仍失敗）時：
 

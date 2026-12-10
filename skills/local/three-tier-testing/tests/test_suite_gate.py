@@ -1614,8 +1614,9 @@ class AffectedTests(AffectedCase):
         self.fake_bun(1)
         result = self.gate('affected')
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn('not run: preparing web failed (bun install --frozen-lockfile exited 1); '
-                      'this is not a test result', result.stderr)
+        self.assertRegex(result.stderr, r'not run: 環境錯誤 \(environment error\): preparing '
+                         r'web failed \(bun install --frozen-lockfile exited 1; full output: '
+                         r'\S+\.log\); this is not a test result')
         self.assertEqual(self.ran(), [])
 
     def test_no_map_or_a_bad_map_is_refused(self):
@@ -3631,6 +3632,25 @@ class RegisteredCheckoutTests(PrePushCase):
         self.assertEqual(self.full_runs(), [])
         self.assertEqual(self.checkouts_left(), ([], []))
 
+    def test_one_interrupt_of_the_preparation_ends_it_and_keeps_no_output_file(self):
+        (self.repo / 'web/bun.lock').write_text('{}\n')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'web dependencies')
+        child = self.tmp / 'child.pid'
+        self.fake_bun(0, f"sh -c 'echo $$ > {child}.tmp; mv {child}.tmp {child}; "
+                         "exec sleep 300' & wait")
+        proc = self.start('run', '--registered', '--purpose', 'release')
+        self.wait_until(child.exists, message='the preparation to start')
+        pid = int(child.read_text())
+        proc.send_signal(signal.SIGINT)
+        code, _out, err = self.finish(proc)
+        self.assertEqual(code, 128 + signal.SIGINT, err)
+        self.assertNotIn('Traceback', err)
+        self.wait_until(lambda: not self.alive(pid), timeout=10, message='the child to end')
+        self.assertEqual(list((self.state / 'failures').glob('live-*')), [])
+        self.assertEqual(self.full_runs(), [])
+        self.assertEqual(self.checkouts_left(), ([], []))
+
     def test_a_directory_with_a_bun_lockfile_gets_its_dependencies_first(self):
         self.registry['full_suites'].append({'command': self.full('root'), 'cwd': '.'})
         self.write_registry()
@@ -3647,8 +3667,9 @@ class RegisteredCheckoutTests(PrePushCase):
         self.counter.unlink()
         rerun = self.gate('run', '--registered', '--rerun', 'deps', '--purpose', 'release')
         self.assertEqual(rerun.returncode, 2, rerun.stderr)
-        self.assertIn('not run: preparing web failed (bun install --frozen-lockfile exited 1); '
-                      'this is not a test result', rerun.stderr)
+        self.assertRegex(rerun.stderr, r'not run: 環境錯誤 \(environment error\): preparing '
+                         r'web failed \(bun install --frozen-lockfile exited 1; full output: '
+                         r'\S+\.log\); this is not a test result')
         self.assertEqual(self.full_runs(), ['root'], 'the other suites still run')
         self.assertEqual(len(self.records()), 3, 'no record for the suite that did not run')
         self.assertEqual(self.checkouts_left(), ([], []))
