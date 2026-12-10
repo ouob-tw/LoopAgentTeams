@@ -165,7 +165,14 @@ uv run --no-project python <skill>/scripts/suite-gate.py light -- '<指令>'
 
 ## 環境錯誤
 
-測試在這台跑完、結束碼不為 0（不含逾時）且輸出有[環境訊號](#送到別台主機跑分流)（結束碼 127、`command not found`、`sh: 1: vitest: not found` 這類，清單見分流一節的「跑完才看出的缺口」）時，閘門認定測試沒跑出結果，是環境錯誤而不是測試失敗。常見原因是乾淨檢出裡沒裝依賴，或主機沒有測試要用的程式。結束碼不是 127、輸出又點名了失敗的測試（[失敗重跑](#失敗重跑)認得的 bun、unittest、pytest 失敗行）時，訊號字樣可能只是測試自己印的（例如斷言訊息），所以只認 shell 自己寫在行首的訊息（行首可有 `[前綴] `，例如 `/bin/sh: 1: convert: not found`、`zsh: command not found: convert`、`./run.sh: 3: cargo: not found`），其餘照一般測試失敗處理。第一次執行是一般失敗、失敗重跑才出現環境訊號時，也記成環境錯誤，但文字寫明是重跑時發生、第一次的測試失敗仍在：`環境錯誤 (environment error) on the failed-test rerun: missing program <程式> (not found); the first run failed its tests (exit <碼>)`，執行輸出寫 `the rerun hit an 環境錯誤 (environment error) (...): it did not rerun the tests to a result, so the first run's test failures stand and the run does not pass`，失敗日誌是第一次執行的輸出、不加環境錯誤的開頭行，`status` 紀錄行不加 `not a test failure`。
+測試在這台跑完、結束碼不為 0（不含逾時）且輸出有[環境訊號](#送到別台主機跑分流)（結束碼 127、`command not found`、`sh: 1: vitest: not found` 這類，清單見分流一節的「跑完才看出的缺口」）時，閘門認定測試沒跑出結果，是環境錯誤而不是測試失敗。常見原因是乾淨檢出裡沒裝依賴，或主機沒有測試要用的程式。結束碼不是 127、輸出又點名了失敗的測試（[失敗重跑](#失敗重跑)認得的 bun、unittest、pytest 失敗行）時，訊號字樣可能只是測試自己印的（例如斷言訊息），所以只認程式自己印的訊息：該行不是縮排開頭（traceback 引用的原始碼），符合處前面也沒有引號（斷言訊息或差異比對引用的字樣），例如 `/bin/sh: 1: convert: not found`、`error: No interpreter found for Python 3.13 ...`；其餘照一般測試失敗處理。這類行另有自己的 3 行額度，前面引用字樣的行不會把它擠掉。
+
+第一次執行是一般測試失敗、失敗重跑才出現環境訊號時，這組仍是測試失敗（`FAIL`，總結不通過、不記為沒跑），另外寫明重跑被環境錯誤擋下：
+
+- 紀錄的 `env_error` 多 `on_rerun: true` 與 `first_exit_code`；`status` 紀錄行寫 `FAIL exit <碼>: 環境錯誤 (environment error) on the failed-test rerun: missing program <程式> (not found); the first run failed its tests (exit <碼>)`。
+- 執行輸出寫 `the rerun hit an 環境錯誤 (environment error) (...): it did not rerun the tests to a result, so the first run's test failures stand and the run does not pass`，總結結尾那行照舊 `FAILED`，並印 `<組別> FAILED its tests (exit <碼>): <同上文字>`。
+- 失敗日誌是第一次執行的輸出，開頭一行寫明「First run: its tests failed ... The failed-test rerun then hit 環境錯誤 ...」與重跑的訊號行。
+- 總結的該組 `not_run` 為 `null`，`rerun_blocked` 是同上文字；`status` 該組行寫 `FAIL exit <碼>: <同上文字>`，總結行另註 `<N> group(s) failed, rerun hit an 環境錯誤 (environment error) (missing program <程式>)`；提交前把關把它列在 `these failed on the staged content:`，行尾接 `-- <同上文字>`。
 
 - 紀錄照寫，結束碼照記、不算通過、不能沿用；另多一欄 `env_error`：`signs`（擷取的訊號行，最多 3 行，只有結束碼符合時是 `exit 127`）與 `missing`（訊號行點名的程式，例如 `vitest`；看不出來時為空）。不做[失敗重跑](#失敗重跑)（`rerun.skipped` 寫 `環境錯誤 (environment error): the tests did not run to a result`），所以環境錯誤不會因重跑而變成通過。
 - 執行輸出多一行 `環境錯誤 (environment error): missing program <程式> (not found): the tests did not run to a result; this is not a test failure, and the run does not pass (exit <碼>)...`，`recorded exit <碼> ...` 那行結尾加 `as 環境錯誤 (environment error)`。
@@ -388,7 +395,7 @@ uv run --no-project python <skill>/scripts/suite-gate.py affected --base <這批
 | `commit` | 開跑時 `HEAD` 的完整提交（目標提交） |
 | `tree` | 暫時檢出開跑時的 tree，通常等於 `git rev-parse <commit>^{tree}`；要確認測的就是某個提交，比對這兩者 |
 | `changed_files` | 起點到 `commit` 的改動檔（repo 相對路徑，排序） |
-| `groups` | 每一組，依執行順序：`kind`（`check`、`affected` 或 `full-suite`）、`dir`（執行目錄，repo 相對，根目錄為 `.`）、`command`、`tests`（`affected` 組選出的測試，repo 相對；其餘為 `null`）、`exit_code`（失敗重跑後的結果）、`fingerprint`（該組的指紋）、`flaky`（是否靠失敗重跑才通過；沿用時看被沿用那筆）、`rerun_only`（重跑才通過時是該組紀錄（沿用時是被沿用那筆）的 `fingerprint` 與第一次失敗的檔案 `failed_first`，否則 `null`）、`content_changed`、`reused`（沿用時是被沿用那筆的 `time`、`agent`、`purpose`、`fingerprint`、`run_id`，否則 `null`）、`not_run`（沒跑出結果時的原因，否則 `null`；準備目錄失敗或[環境錯誤](#環境錯誤)時以 `環境錯誤 (environment error)` 開頭並寫出缺的程式或失敗的準備指令，`exit_code` 仍不是 0）、`interrupted`（這組執行中被中斷時為 `true`，`exit_code` 為 `null`）。被中斷後還沒開始的組不列出 |
+| `groups` | 每一組，依執行順序：`kind`（`check`、`affected` 或 `full-suite`）、`dir`（執行目錄，repo 相對，根目錄為 `.`）、`command`、`tests`（`affected` 組選出的測試，repo 相對；其餘為 `null`）、`exit_code`（失敗重跑後的結果）、`fingerprint`（該組的指紋）、`flaky`（是否靠失敗重跑才通過；沿用時看被沿用那筆）、`rerun_only`（重跑才通過時是該組紀錄（沿用時是被沿用那筆）的 `fingerprint` 與第一次失敗的檔案 `failed_first`，否則 `null`）、`content_changed`、`reused`（沿用時是被沿用那筆的 `time`、`agent`、`purpose`、`fingerprint`、`run_id`，否則 `null`）、`not_run`（沒跑出結果時的原因，否則 `null`；準備目錄失敗或[環境錯誤](#環境錯誤)時以 `環境錯誤 (environment error)` 開頭並寫出缺的程式或失敗的準備指令，`exit_code` 仍不是 0）、`interrupted`（這組執行中被中斷時為 `true`，`exit_code` 為 `null`）、`rerun_blocked`（第一次測試失敗、失敗重跑被[環境錯誤](#環境錯誤)擋下時的說明，否則 `null`；較早的總結沒有這欄）。被中斷後還沒開始的組不列出 |
 | `rerun_only` | 重跑才通過的組：`kind`、`dir`、`fingerprint`（該組紀錄的指紋）、`failed_first`；都不是時為空清單 |
 | `nothing_selected` | 沒有選出任何測試時為 `true` |
 | `interrupted` | 被中斷時為 `true` |

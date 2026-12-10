@@ -1956,13 +1956,17 @@ ENV_SIGNS = [re.compile(pattern) for pattern in (
     r'Failed to inspect Python interpreter',
 )]
 ENV_SIGN_LINES = 3  # matching lines kept for the gap and the messages
-# Sign lines a shell itself writes at the start of a line (after an optional `[prefix] `), so
-# not the same words quoted in a test's assertion message, diff or source excerpt.
-SHELL_DIAGNOSTICS = [re.compile(pattern) for pattern in (
-    r'^(?:\[[^\]]*\]\s*)?(?:\S*/)?(?:sh|bash|dash|zsh|ksh|mksh|ash|busybox)(?:\[\d+\])?:\s'
-    r'.*(?:\bnot found\b|指令找不到)',
-    r'^\S+:\s*\d+:\s*\S[^:]*:\s*not found\s*$',
-)]
+QUOTES = '\'"`‘“'  # a sign after one of these is quoted, not a program's own message
+
+
+def standalone(line, pattern):
+    """True when the sign pattern matches in line as a program's own message: the line does
+    not start indented (a traceback's source excerpt) and no quote comes before the match (an
+    assertion message or diff quoting the words)."""
+    match = pattern.search(line)
+    return bool(match) and not line[:1].isspace() and not any(
+        q in line[:match.start()] for q in QUOTES)
+
 # A run here that failed with the same signs (or whose directory could not be prepared) is an
 # environment error: the tests did not run to a result, so its group is `not_run` with a note
 # that starts with ENV_ERROR, and every place the gate shows the result says so instead of FAIL.
@@ -1983,11 +1987,11 @@ class EnvScan:
         self.lock = threading.Lock()  # a run here feeds it from its stdout and stderr pumps
         self.parts = {}
         self.found = []
-        self.shell = []  # the found lines that are SHELL_DIAGNOSTICS
+        self.own = []  # the sign lines that are standalone(): a program's own message
 
     def add(self, key, chunk):
         with self.lock:
-            if len(self.found) >= ENV_SIGN_LINES:
+            if self._full():
                 return
             *lines, rest = (self.parts.get(key, b'') + chunk).split(b'\n')
             for line in lines:
@@ -1997,8 +2001,11 @@ class EnvScan:
                 rest = b''
             self.parts[key] = rest
 
+    def _full(self):
+        return len(self.found) >= ENV_SIGN_LINES and len(self.own) >= ENV_SIGN_LINES
+
     def _line(self, raw):
-        if len(self.found) >= ENV_SIGN_LINES:
+        if self._full():
             return
         line = ANSI.sub('', raw.decode(errors='replace')).rstrip()
         clean = line.strip()
@@ -2006,20 +2013,22 @@ class EnvScan:
             match = pattern.search(clean)
             if match:
                 shown = clean[max(0, match.start() - 120):match.end() + 80][:300]
-                if shown not in self.found:
+                if len(self.found) < ENV_SIGN_LINES and shown not in self.found:
                     self.found.append(shown)
-                    if any(p.search(line) for p in SHELL_DIAGNOSTICS):
-                        self.shell.append(shown)
+                if (len(self.own) < ENV_SIGN_LINES and shown not in self.own
+                        and standalone(line, pattern)):
+                    self.own.append(shown)
                 return
 
-    def signs(self, code, shell_only=False):
+    def signs(self, code, own_only=False):
         """The lines that show environment signs, 'exit 127' when only the exit code does;
-        [] when there are none. shell_only: only the lines a shell wrote itself."""
+        [] when there are none. own_only: only the lines that are a program's own message
+        (standalone())."""
         with self.lock:
             for key in list(self.parts):
                 self._line(self.parts.pop(key))
-            if shell_only:
-                return list(self.shell)
+            if own_only:
+                return list(self.own)
             if not self.found and code == ENV_EXIT:
                 return [f'exit {ENV_EXIT}']
             return list(self.found)
@@ -2064,8 +2073,9 @@ def env_missing(groups):
     """The programs the environment-error notes of groups name, in order, without repeats."""
     found = []
     for group in groups:
-        if is_env_error(group):
-            for names in MISSING_TEXT.findall(group['not_run']):
+        note = group.get('not_run') if is_env_error(group) else group.get('rerun_blocked')
+        if note:
+            for names in MISSING_TEXT.findall(note):
                 found += [n for n in names.split(', ') if n not in found]
     return found
 
@@ -4069,11 +4079,11 @@ class Gate:
     def here_env_signs(self, code, scan):
         """The environment signs of the run that just ended here (EnvScan), when they make it
         an environment error: it failed (not a time limit) with exit 127, or with the signs.
-        When its output names failed tests and the exit is not 127, only lines a shell wrote
-        itself count: a failing test may print the same words in its message."""
+        When its output names failed tests and the exit is not 127, only a program's own
+        message counts (standalone()): a failing test may quote the same words."""
         if not code or self.remote or self.timed_out or self.env_scan is None:
             return []
-        return self.env_scan.signs(code, shell_only=code != ENV_EXIT and bool(scan.failures))
+        return self.env_scan.signs(code, own_only=code != ENV_EXIT and bool(scan.failures))
 
     def rerun_failed(self, root, commands, groups, first_code):
         """Run the failed test files of each affected.commands directory once with its
@@ -4180,9 +4190,13 @@ class Gate:
         if error:
             record['env_error'] = error
         if first_code:  # the first run's output, whatever the rerun made of the result
-            kept = keep_failure_output(tail, tail.spool_path, note=error and not on_rerun and (
-                f'[{env_error_text(error)}; exit {code}, the tests did not run to a result: '
-                'not a test failure, and the run does not pass. Signs: '
+            kept = keep_failure_output(tail, tail.spool_path, note=error and (
+                (f'[First run: its tests failed (exit {first_code}); this is its output. The '
+                 f'failed-test rerun then hit {env_error_text(dict(error, on_rerun=False))} '
+                 f'(exit {code}), so the failures were not rerun to a result and the run does '
+                 'not pass. Rerun signs: ' if on_rerun else
+                 f'[{env_error_text(error)}; exit {code}, the tests did not run to a result: '
+                 'not a test failure, and the run does not pass. Signs: ')
                 + ' | '.join(error['signs']) + ']\n'))
             if kept:
                 record['failure_output'] = kept
@@ -6107,6 +6121,9 @@ def write_summary(root, checkout, run_id, base, changed, start, results, *, noth
         if is_env_error(group):
             warn(f"{purpose} summary: {group['kind']} in {group['dir']} not run: "
                  f"{group['not_run']}")
+        if group.get('rerun_blocked'):
+            warn(f"{purpose} summary: {group['kind']} in {group['dir']} FAILED its tests "
+                 f"(exit {group['exit_code']}): {group['rerun_blocked']}")
         if group.get('timed_out'):
             warn(f"{purpose} summary: {group['kind']} in {group['dir']} TIMED OUT, "
                  f"fingerprint {group['fingerprint']}")
@@ -6365,8 +6382,10 @@ def group_result(kind, directory, command, code, gate=None, tests=None, not_run=
     """One group of an affected run, as the post-merge summary lists it; earlier is the
     passing affected record reused instead of running it."""
     record = gate.record if gate else None
-    if record and record.get('env_error') and not not_run:
-        not_run = env_error_text(record['env_error'])
+    error = (record or {}).get('env_error')
+    # A first run that failed its tests is a test failure even when its rerun was blocked.
+    if error and not error.get('on_rerun') and not not_run:
+        not_run = env_error_text(error)
     reused = gate.reused if gate else earlier
     ran = reused or record  # a reused pass keeps the mark of the record it reuses
     return {
@@ -6383,7 +6402,8 @@ def group_result(kind, directory, command, code, gate=None, tests=None, not_run=
             'time': reused.get('time'), 'agent': reused.get('agent'),
             'purpose': reused.get('purpose'), 'fingerprint': reused.get('fingerprint'),
             'run_id': reused.get('run_id')},
-        'not_run': not_run, 'interrupted': interrupted}
+        'not_run': not_run, 'interrupted': interrupted,
+        'rerun_blocked': env_error_text(error) if error and error.get('on_rerun') else None}
 
 
 def failed_first(record):
@@ -7349,9 +7369,11 @@ def cmd_status(as_json, fp_prefix, limit):
             result = ('PASS' if r.get('exit_code') == 0 else f"FAIL exit {r.get('exit_code')}") \
                 + ' (affected tests)'
         if r.get('exit_code') and isinstance(r.get('env_error'), dict):
-            result = (f"{env_error_text(r['env_error'])}, exit {r.get('exit_code')}"
-                      + ('' if r['env_error'].get('on_rerun') else ', not a test failure')
-                      + (' (affected tests)' if r.get('kind') == 'affected' else ''))
+            affected = ' (affected tests)' if r.get('kind') == 'affected' else ''
+            result = (f"FAIL exit {r.get('exit_code')}{affected}: "
+                      f"{env_error_text(r['env_error'])}" if r['env_error'].get('on_rerun')
+                      else f"{env_error_text(r['env_error'])}, exit {r.get('exit_code')}, not a "
+                      f'test failure{affected}')
         files = r.get('reused_failed_first') if r.get('kind') == 'reuse' else failed_first(r)
         if files:
             result += ' ' + rerun_only_text(files)
@@ -7415,10 +7437,16 @@ def print_affected_summary(r):
     rerun_only = r.get('rerun_only') or []
     if rerun_only:
         notes.append(f'{len(rerun_only)} group(s) PASSED ONLY ON RERUN')
-    env = sum(1 for g in r.get('groups') or [] if is_env_error(g))
+    groups = r.get('groups') or []
+    env = [g for g in groups if is_env_error(g)]
     if env:
-        missing = env_missing(r.get('groups') or [])
-        notes.append(f'{env} group(s) not run: {ENV_ERROR}'
+        missing = env_missing(env)
+        notes.append(f'{len(env)} group(s) not run: {ENV_ERROR}'
+                     + (f" (missing program {', '.join(missing)})" if missing else ''))
+    blocked = [g for g in groups if g.get('rerun_blocked')]
+    if blocked:
+        missing = env_missing(blocked)
+        notes.append(f'{len(blocked)} group(s) failed, rerun hit an {ENV_ERROR}'
                      + (f" (missing program {', '.join(missing)})" if missing else ''))
     verdict = 'PASS' if r.get('passed') else ENV_ERROR if env_error_only(r) else 'FAIL'
     print(f"  {r.get('time')}  {verdict} ({r.get('purpose')} summary"
@@ -7445,6 +7473,8 @@ def print_affected_summary(r):
                             f"fp {(g['rerun_only']['fingerprint'] or '-')[:12]}")
             elif g.get('flaky') and g.get('exit_code') == 0:
                 outcome += ' after rerun'  # summaries written before rerun_only
+            if g.get('rerun_blocked'):
+                outcome += f": {g['rerun_blocked']}"
         print(f"    {g.get('kind')} in {g.get('dir')}: {outcome}  {g.get('command')}")
 
 
@@ -8184,11 +8214,15 @@ def cmd_pre_commit():
         if not code:
             return 0
         notes = {(g['dir'], g['command']): g['not_run'] for g in results if is_env_error(g)}
+        blocked = {(g['dir'], g['command']): g['rerun_blocked'] for g in results
+                   if g.get('rerun_blocked')}
         tested = [f for f in failed if (f[0], f[1]) not in notes]
         if tested:
             warn('commit refused: these failed on the staged content:')
         for directory, command, tests in tested:
-            warn(f"  {directory}: {', '.join(tests) if tests else 'full suite ' + command}")
+            warn(f"  {directory}: {', '.join(tests) if tests else 'full suite ' + command}"
+                 + (f' -- {blocked[directory, command]}' if (directory, command) in blocked
+                    else ''))
         if len(tested) < len(failed):
             warn(f'commit refused: these did not run on the staged content ({ENV_ERROR}, not a '
                  'test failure):')

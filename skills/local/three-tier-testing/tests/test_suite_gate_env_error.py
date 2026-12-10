@@ -32,6 +32,21 @@ class MissingProgramTests(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(gate.missing_programs([line]), [program])
 
+    def test_own_messages_have_their_own_budget_and_quoted_words_are_not_one(self):
+        scan = gate.EnvScan()
+        lines = ['note: command not found is printed when a tool is missing',
+                 'tip: "command not found" means PATH lacks it',
+                 'see the command not found section',
+                 "    self.assertIn('sh: 1: x: not found', out)",
+                 "AssertionError: 'command not found' not found in 'output'",
+                 '/bin/sh: 1: converter: not found']
+        scan.add('err', ('\n'.join(lines) + '\n').encode())
+        self.assertEqual(len(scan.signs(1)), 3)
+        self.assertEqual(scan.signs(1, own_only=True),
+                         ['note: command not found is printed when a tool is missing',
+                          'see the command not found section',
+                          '/bin/sh: 1: converter: not found'])
+
     def test_without_a_named_program_the_text_shows_the_signs(self):
         self.assertEqual(gate.env_error_text(gate.env_error(['exit 127'])),
                          f'{ENV}: exit 127 (a program the command runs was not found)')
@@ -252,6 +267,23 @@ class NpmPrepareTests(AffectedCase):
         self.assertEqual(group['not_run'], f'{ENV}: missing program {MISSING} (not found)')
         self.assertIn(f'affected in .: not run ({ENV}', self.gate('status').stdout)
 
+    def test_a_tools_own_message_under_a_named_test_error_is_an_environment_error(self):
+        self.registry['affected']['commands']['.'] = f'{sys.executable} -m unittest {{tests}}'
+        self.write_registry()
+        message = 'error: No interpreter found for Python 3.88 in managed installations'
+        self.touch('tests/test_app.py', 'import subprocess\nimport sys\nimport unittest\n\n\n'
+                   'class T(unittest.TestCase):\n'
+                   '    def test_tool(self):\n'
+                   f"        subprocess.run(['sh', '-c', 'echo \"{message}\" >&2; exit 2'], "
+                   'check=True)\n')
+        self.merge('src/app.py')
+        result = self.post_merge()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('ERROR: test_tool', result.stderr, 'unittest names the test')
+        (record,) = [r for r in self.records() if r.get('kind') == 'affected']
+        self.assertEqual(record['env_error']['signs'], [message])
+        self.assertTrue(self.summary()['groups'][0]['not_run'].startswith(f'{ENV}: {message}'))
+
     def test_a_missing_installer_is_named_and_kept_in_a_failure_file(self):
         self.lock('package-lock.json')
         (self.tmp / 'bin/npm').unlink(missing_ok=True)
@@ -299,7 +331,7 @@ class RerunEnvErrorTests(RerunCase):
         self.assertFalse(summary['passed'])
         self.assertTrue(summary['groups'][0]['not_run'].startswith(ENV))
 
-    def test_a_rerun_that_misses_a_program_is_an_environment_error(self):
+    def test_a_rerun_that_misses_a_program_keeps_the_first_runs_test_failure(self):
         self.plan('bun', ('bun-fail.txt', 1), ('env-missing.txt', 127))
         result = self.post_merge_batch()
         self.assertEqual(result.returncode, 127, result.stderr)
@@ -308,16 +340,30 @@ class RerunEnvErrorTests(RerunCase):
         self.assertEqual(group['env_error']['missing'], ['vitest'])
         what = (f'{ENV} on the failed-test rerun: missing program vitest (not found); the first '
                 'run failed its tests (exit 1)')
-        self.assertEqual(summary['groups'][0]['not_run'], what)
+        (one,) = summary['groups']
+        self.assertEqual((one['not_run'], one['rerun_blocked']), (None, what),
+                         'a test failure, not a group that did not run')
         self.assertIn(f'the rerun hit an {ENV} (exit 127; sh: 1: vitest: not found): it did not '
                       "rerun the tests to a result, so the first run's test failures stand",
                       result.stderr)
         self.assertNotIn('the rerun failed too', result.stderr)
-        first = Path(group['failure_output']['path']).read_text()
-        self.assertNotIn(ENV, first, "the first run's output is its own test failure")
+        self.assertIn(f"summary {summary['run_id'][:12]}: FAILED", result.stderr)
+        self.assertIn(f'post-merge summary: affected in web FAILED its tests (exit 127): {what}',
+                      result.stderr)
+        lines = Path(group['failure_output']['path']).read_text().splitlines()
+        self.assertTrue(lines[0].startswith('[First run: its tests failed (exit 1); this is its '
+                                            'output. The failed-test rerun then hit '
+                                            f'{ENV}: missing program vitest (not found) '
+                                            '(exit 127)'), lines[0])
+        self.assertIn('Rerun signs: sh: 1: vitest: not found]', lines[0])
+        self.assertNotIn(ENV, '\n'.join(lines[1:]), "the rest is the first run's own output")
         status = self.gate('status').stdout
-        self.assertNotIn('FAIL', status)
-        self.assertIn(f'{what}, exit 127 (affected tests)', status)
+        self.assertIn(f'FAIL (post-merge summary: 1 group(s) failed, rerun hit an {ENV} '
+                      '(missing program vitest))', status)
+        self.assertIn(f'affected in web: FAIL exit 127: {what}', status)
+        self.assertIn(f'FAIL exit 127 (affected tests): {what}', status)
+        self.assertNotIn('not a test failure', status)
+        self.assertNotIn('not run', status)
 
 
 class PreCommitEnvErrorTests(PreCommitCase):
