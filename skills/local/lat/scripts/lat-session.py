@@ -2150,14 +2150,16 @@ def retro_block(record, triggers):
     """The refusal text naming the hit conditions and what to do."""
     hits = '\n'.join(f'- {RETRO_CONDITIONS[condition]}：{evidence}'
                      for condition, evidence in triggers)
-    done = retro_command(record, '--by', '<HCOM 名稱>', '--summary', '<retro-log 摘要>')
+    done = retro_command(record, '--by', '<回顧 Agent 的 HCOM 名稱>', '--summary', '<retro-log 摘要>')
     skip = retro_command(record, '--skip-retro', '--reason', '<原因>')
     return ('LAT 交付回顧未完成：本輪出過事，交付前要跑 retro 並記錄。命中的條件：\n' + hits
-            + '\n要做的事：依 /hcom-spawn 派一個與你不同家的模型（你是 Claude 就派 Codex，反之亦然），'
-            f'對本主控 session（{record["client"]} {record["session_id"]}）跑 /retro，'
+            + '\n要做的事分兩步：\n'
+            '1. 你依 /hcom-spawn 派一個與你不同家的模型（你是 Claude 就派 Codex，反之亦然），'
+            f'當回顧 Agent；回顧 Agent 對本主控 session（{record["client"]} {record["session_id"]}）跑 /retro，'
             '再以 /retro-log 流程模式記錄（要開票的問題照它的規則開票標 needs-triage），'
-            f'最後執行 `{done} [--issue <owner/repo#N> …] [--entry "retro #N" …]` 登記完成'
-            '（--by 是跑 retro 的 Agent，不能是你自己），再照原樣重試。'
+            '然後把摘要、新開 issue 與反饋庫條目編號回報給你；回顧 Agent 不執行下面的登記指令。\n'
+            f'2. 你（原主控）：收到回報後，在自己的對話執行 `{done} [--issue <owner/repo#N> …] '
+            '[--entry "retro #N" …]` 登記完成（--by 填回顧 Agent，不能是你自己），再照原樣重試。\n'
             f'確定不跑時執行 `{skip}`（原因寫進本輪紀錄與交付回報）。')
 
 
