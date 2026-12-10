@@ -165,14 +165,14 @@ uv run --no-project python <skill>/scripts/suite-gate.py light -- '<指令>'
 
 ## 環境錯誤
 
-測試在這台跑完、結束碼不為 0（不含逾時）且輸出有[環境訊號](#送到別台主機跑分流)（結束碼 127、`command not found`、`sh: 1: vitest: not found` 這類，清單見分流一節的「跑完才看出的缺口」）時，閘門認定測試沒跑出結果，是環境錯誤而不是測試失敗。常見原因是乾淨檢出裡沒裝依賴，或主機沒有測試要用的程式。結束碼不是 127、輸出又點名了失敗的測試（[失敗重跑](#失敗重跑)認得的 bun、unittest、pytest 失敗行）時，訊號字樣可能只是測試自己印的（例如斷言訊息），照一般測試失敗處理。第一次執行是一般失敗、失敗重跑才出現環境訊號時，也記成環境錯誤。
+測試在這台跑完、結束碼不為 0（不含逾時）且輸出有[環境訊號](#送到別台主機跑分流)（結束碼 127、`command not found`、`sh: 1: vitest: not found` 這類，清單見分流一節的「跑完才看出的缺口」）時，閘門認定測試沒跑出結果，是環境錯誤而不是測試失敗。常見原因是乾淨檢出裡沒裝依賴，或主機沒有測試要用的程式。結束碼不是 127、輸出又點名了失敗的測試（[失敗重跑](#失敗重跑)認得的 bun、unittest、pytest 失敗行）時，訊號字樣可能只是測試自己印的（例如斷言訊息），所以只認 shell 自己寫在行首的訊息（行首可有 `[前綴] `，例如 `/bin/sh: 1: convert: not found`、`zsh: command not found: convert`、`./run.sh: 3: cargo: not found`），其餘照一般測試失敗處理。第一次執行是一般失敗、失敗重跑才出現環境訊號時，也記成環境錯誤，但文字寫明是重跑時發生、第一次的測試失敗仍在：`環境錯誤 (environment error) on the failed-test rerun: missing program <程式> (not found); the first run failed its tests (exit <碼>)`，執行輸出寫 `the rerun hit an 環境錯誤 (environment error) (...): it did not rerun the tests to a result, so the first run's test failures stand and the run does not pass`，失敗日誌是第一次執行的輸出、不加環境錯誤的開頭行，`status` 紀錄行不加 `not a test failure`。
 
 - 紀錄照寫，結束碼照記、不算通過、不能沿用；另多一欄 `env_error`：`signs`（擷取的訊號行，最多 3 行，只有結束碼符合時是 `exit 127`）與 `missing`（訊號行點名的程式，例如 `vitest`；看不出來時為空）。不做[失敗重跑](#失敗重跑)（`rerun.skipped` 寫 `環境錯誤 (environment error): the tests did not run to a result`），所以環境錯誤不會因重跑而變成通過。
 - 執行輸出多一行 `環境錯誤 (environment error): missing program <程式> (not found): the tests did not run to a result; this is not a test failure, and the run does not pass (exit <碼>)...`，`recorded exit <碼> ...` 那行結尾加 `as 環境錯誤 (environment error)`。
 - 失敗日誌第一行寫同樣的環境錯誤、結束碼與訊號行。
 - `status` 的紀錄行以 `環境錯誤 (environment error): missing program <程式> (not found), exit <碼>, not a test failure` 代替 `FAIL exit <碼>`。
 - 受影響測試、合併前後檢查與整套退回的總結裡，該組記為沒跑：`not_run` 是同一段環境錯誤文字（`status` 該組行寫 `not run (環境錯誤 ...)`），總結整體不通過，見[合併後受影響測試](#合併後受影響測試--purpose-post-merge)。
-- 準備步驟失敗也是環境錯誤，訊息與 `not_run` 寫出失敗的準備指令（例如 `npm ci exited 1`；指令本身找不到時是 `No such file or directory: 'npm'`）、安裝輸出的環境訊號點名的程式（例如安裝腳本找不到 `node-gyp`）與安裝輸出的失敗日誌路徑。
+- 準備步驟失敗也是環境錯誤，訊息與 `not_run` 寫出失敗的準備指令（例如 `npm ci exited 1`；安裝程式本身找不到時是 `npm ci could not start: missing program npm (not found); ...`）、安裝輸出的環境訊號點名的程式（例如安裝腳本找不到 `node-gyp`）與失敗日誌路徑（安裝程式找不到時日誌只有開頭那行）。準備中途按 Ctrl-C 時照常停掉安裝與它留下的程序，不留輸出檔。
 - [提交前把關](#提交前把關pre-commit)擋下提交時，真的失敗的測試列在 `these failed on the staged content:`，環境錯誤沒跑的組另列在 `these did not run on the staged content (環境錯誤 (environment error), not a test failure):`，每行後面接 `-- <原因>`。
 - 別台跑出環境訊號時照分流一節改回這台跑；這台也出現環境訊號才是環境錯誤。
 

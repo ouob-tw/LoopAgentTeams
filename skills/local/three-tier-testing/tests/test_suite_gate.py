@@ -3632,6 +3632,25 @@ class RegisteredCheckoutTests(PrePushCase):
         self.assertEqual(self.full_runs(), [])
         self.assertEqual(self.checkouts_left(), ([], []))
 
+    def test_one_interrupt_of_the_preparation_ends_it_and_keeps_no_output_file(self):
+        (self.repo / 'web/bun.lock').write_text('{}\n')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'web dependencies')
+        child = self.tmp / 'child.pid'
+        self.fake_bun(0, f"sh -c 'echo $$ > {child}.tmp; mv {child}.tmp {child}; "
+                         "exec sleep 300' & wait")
+        proc = self.start('run', '--registered', '--purpose', 'release')
+        self.wait_until(child.exists, message='the preparation to start')
+        pid = int(child.read_text())
+        proc.send_signal(signal.SIGINT)
+        code, _out, err = self.finish(proc)
+        self.assertEqual(code, 128 + signal.SIGINT, err)
+        self.assertNotIn('Traceback', err)
+        self.wait_until(lambda: not self.alive(pid), timeout=10, message='the child to end')
+        self.assertEqual(list((self.state / 'failures').glob('live-*')), [])
+        self.assertEqual(self.full_runs(), [])
+        self.assertEqual(self.checkouts_left(), ([], []))
+
     def test_a_directory_with_a_bun_lockfile_gets_its_dependencies_first(self):
         self.registry['full_suites'].append({'command': self.full('root'), 'cwd': '.'})
         self.write_registry()

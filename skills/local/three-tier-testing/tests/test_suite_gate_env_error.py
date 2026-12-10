@@ -235,6 +235,41 @@ class NpmPrepareTests(AffectedCase):
         self.assertIn('affected in .: FAIL exit 1', self.gate('status').stdout)
 
 
+    def test_a_shell_diagnostic_under_a_named_test_error_is_an_environment_error(self):
+        self.registry['affected']['commands']['.'] = f'{sys.executable} -m unittest {{tests}}'
+        self.write_registry()
+        self.touch('tests/test_app.py', 'import subprocess\nimport unittest\n\n\n'
+                   'class T(unittest.TestCase):\n'
+                   '    def test_convert(self):\n'
+                   f"        subprocess.run('{MISSING}', shell=True, check=True)\n")
+        self.merge('src/app.py')
+        result = self.post_merge()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('ERROR: test_convert', result.stderr, 'unittest names the test')
+        (record,) = [r for r in self.records() if r.get('kind') == 'affected']
+        self.assertEqual(record['env_error']['missing'], [MISSING])
+        (group,) = self.summary()['groups']
+        self.assertEqual(group['not_run'], f'{ENV}: missing program {MISSING} (not found)')
+        self.assertIn(f'affected in .: not run ({ENV}', self.gate('status').stdout)
+
+    def test_a_missing_installer_is_named_and_kept_in_a_failure_file(self):
+        self.lock('package-lock.json')
+        (self.tmp / 'bin/npm').unlink(missing_ok=True)
+        self.env['PATH'] = ':'.join(d for d in self.env['PATH'].split(':')
+                                    if not (Path(d) / 'npm').exists())
+        self.merge('web/src/page.ts')
+        result = self.post_merge()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        (group,) = self.summary()['groups']
+        self.assertTrue(group['not_run'].startswith(
+            f'{ENV}: preparing the directory failed (npm ci could not start: missing program '
+            'npm (not found); '), group['not_run'])
+        kept = Path(group['not_run'].rsplit('full output: ', 1)[1][:-1])
+        self.assertTrue(kept.read_text().startswith(f'[{ENV}: preparing '))
+        self.assertIn(f'{ENV} (post-merge summary: 1 group(s) not run: {ENV} (missing program '
+                      'npm))', self.gate('status').stdout)
+
+
 class RerunEnvErrorTests(RerunCase):
     """A bun group whose first run reports failed tests (fixtures/rerun/bun-fail.txt)."""
 
@@ -271,12 +306,18 @@ class RerunEnvErrorTests(RerunCase):
         group, summary = self.records()
         self.assertEqual((group['rerun']['first_exit_code'], group['exit_code']), (1, 127))
         self.assertEqual(group['env_error']['missing'], ['vitest'])
-        self.assertEqual(summary['groups'][0]['not_run'],
-                         f'{ENV}: missing program vitest (not found)')
+        what = (f'{ENV} on the failed-test rerun: missing program vitest (not found); the first '
+                'run failed its tests (exit 1)')
+        self.assertEqual(summary['groups'][0]['not_run'], what)
+        self.assertIn(f'the rerun hit an {ENV} (exit 127; sh: 1: vitest: not found): it did not '
+                      "rerun the tests to a result, so the first run's test failures stand",
+                      result.stderr)
+        self.assertNotIn('the rerun failed too', result.stderr)
+        first = Path(group['failure_output']['path']).read_text()
+        self.assertNotIn(ENV, first, "the first run's output is its own test failure")
         status = self.gate('status').stdout
         self.assertNotIn('FAIL', status)
-        self.assertIn(f'{ENV}: missing program vitest (not found), exit 127, not a test '
-                      'failure (affected tests)', status)
+        self.assertIn(f'{what}, exit 127 (affected tests)', status)
 
 
 class PreCommitEnvErrorTests(PreCommitCase):

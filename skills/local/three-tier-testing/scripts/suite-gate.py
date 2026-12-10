@@ -1956,6 +1956,13 @@ ENV_SIGNS = [re.compile(pattern) for pattern in (
     r'Failed to inspect Python interpreter',
 )]
 ENV_SIGN_LINES = 3  # matching lines kept for the gap and the messages
+# Sign lines a shell itself writes at the start of a line (after an optional `[prefix] `), so
+# not the same words quoted in a test's assertion message, diff or source excerpt.
+SHELL_DIAGNOSTICS = [re.compile(pattern) for pattern in (
+    r'^(?:\[[^\]]*\]\s*)?(?:\S*/)?(?:sh|bash|dash|zsh|ksh|mksh|ash|busybox)(?:\[\d+\])?:\s'
+    r'.*(?:\bnot found\b|指令找不到)',
+    r'^\S+:\s*\d+:\s*\S[^:]*:\s*not found\s*$',
+)]
 # A run here that failed with the same signs (or whose directory could not be prepared) is an
 # environment error: the tests did not run to a result, so its group is `not_run` with a note
 # that starts with ENV_ERROR, and every place the gate shows the result says so instead of FAIL.
@@ -1976,6 +1983,7 @@ class EnvScan:
         self.lock = threading.Lock()  # a run here feeds it from its stdout and stderr pumps
         self.parts = {}
         self.found = []
+        self.shell = []  # the found lines that are SHELL_DIAGNOSTICS
 
     def add(self, key, chunk):
         with self.lock:
@@ -1992,24 +2000,29 @@ class EnvScan:
     def _line(self, raw):
         if len(self.found) >= ENV_SIGN_LINES:
             return
-        clean = ANSI.sub('', raw.decode(errors='replace')).strip()
+        line = ANSI.sub('', raw.decode(errors='replace')).rstrip()
+        clean = line.strip()
         for pattern in ENV_SIGNS:
             match = pattern.search(clean)
             if match:
                 shown = clean[max(0, match.start() - 120):match.end() + 80][:300]
                 if shown not in self.found:
                     self.found.append(shown)
+                    if any(p.search(line) for p in SHELL_DIAGNOSTICS):
+                        self.shell.append(shown)
                 return
 
-    def signs(self, code):
+    def signs(self, code, shell_only=False):
         """The lines that show environment signs, 'exit 127' when only the exit code does;
-        [] when there are none."""
+        [] when there are none. shell_only: only the lines a shell wrote itself."""
         with self.lock:
             for key in list(self.parts):
                 self._line(self.parts.pop(key))
-        if not self.found and code == ENV_EXIT:
-            return [f'exit {ENV_EXIT}']
-        return list(self.found)
+            if shell_only:
+                return list(self.shell)
+            if not self.found and code == ENV_EXIT:
+                return [f'exit {ENV_EXIT}']
+            return list(self.found)
 
 
 def missing_programs(signs):
@@ -2031,12 +2044,16 @@ def env_error(signs):
 
 
 def env_error_text(error):
-    """ENV_ERROR with the missing programs (or the sign lines when they name none)."""
+    """ENV_ERROR with the missing programs (or the sign lines when they name none); for an
+    error of the failed-test rerun (`on_rerun`), also that the first run failed its tests."""
     missing = error.get('missing') or []
     what = (f"missing program {', '.join(missing)} (not found)" if missing
             else ' | '.join(error.get('signs') or []) or 'environment signs')
     if not missing and what == f'exit {ENV_EXIT}':
         what += ' (a program the command runs was not found)'
+    if error.get('on_rerun'):
+        return (f'{ENV_ERROR} on the failed-test rerun: {what}; the first run failed its tests '
+                f"(exit {error.get('first_exit_code')})")
     return f'{ENV_ERROR}: {what}'
 
 
@@ -4051,13 +4068,12 @@ class Gate:
 
     def here_env_signs(self, code, scan):
         """The environment signs of the run that just ended here (EnvScan), when they make it
-        an environment error: it failed (not a time limit) with exit 127, or with the signs
-        and no failed test its output names (a failing test may print the same words)."""
+        an environment error: it failed (not a time limit) with exit 127, or with the signs.
+        When its output names failed tests and the exit is not 127, only lines a shell wrote
+        itself count: a failing test may print the same words in its message."""
         if not code or self.remote or self.timed_out or self.env_scan is None:
             return []
-        if code != ENV_EXIT and scan.failures:
-            return []
-        return self.env_scan.signs(code)
+        return self.env_scan.signs(code, shell_only=code != ENV_EXIT and bool(scan.failures))
 
     def rerun_failed(self, root, commands, groups, first_code):
         """Run the failed test files of each affected.commands directory once with its
@@ -4131,6 +4147,11 @@ class Gate:
                          'but is marked rerun-only for a reviewer to look at; these tests '
                          'failed first: ' + '; '.join(
                              f"{f['file']} ({', '.join(f['tests'])})" for f in flaky))
+                elif self.rerun_signs:
+                    warn(f'the rerun hit an {ENV_ERROR} (exit {code}; '
+                         + ' | '.join(dict.fromkeys(self.rerun_signs))
+                         + '): it did not rerun the tests to a result, so the first run\'s '
+                         'test failures stand and the run does not pass')
                 else:
                     warn(f'the rerun failed too (exit {code}): the run counts as failed')
                 timed_out = next((dict(r['timed_out'], dir=r['dir']) for r in rerun['runs']
@@ -4151,12 +4172,15 @@ class Gate:
             record['timed_out'] = timed_out
         if self.env_gap:
             record['replaces_remote_run'] = self.env_gap_note()
+        on_rerun = not signs and bool(self.rerun_signs)
         signs = signs or list(dict.fromkeys(self.rerun_signs))[:ENV_SIGN_LINES]
         error = env_error(signs) if code and signs else None
+        if error and on_rerun:
+            error.update(on_rerun=True, first_exit_code=first_code)
         if error:
             record['env_error'] = error
         if first_code:  # the first run's output, whatever the rerun made of the result
-            kept = keep_failure_output(tail, tail.spool_path, note=error and (
+            kept = keep_failure_output(tail, tail.spool_path, note=error and not on_rerun and (
                 f'[{env_error_text(error)}; exit {code}, the tests did not run to a result: '
                 'not a test failure, and the run does not pass. Signs: '
                 + ' | '.join(error['signs']) + ']\n'))
@@ -4191,7 +4215,7 @@ class Gate:
                  f'the run, taking them for leftovers of an ended agent ({shown}). Failures such as '
                  f'connection refused may come from that rather than the change; details in '
                  f'{reaper_log()}')
-        if error:
+        if error and not on_rerun:
             warn(f'{env_error_text(error)}: the tests did not run to a result; this is not a '
                  f'test failure, and the run does not pass (exit {code}). Install what is '
                  'missing (or fix the command) and run it again')
@@ -5511,30 +5535,37 @@ def prepare_dependencies(directory):
                                          preexec_fn=_child_setup({}))
             except OSError as exc:
                 signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
-                drop_spool(tail, spool_path)
-                return f'{text} could not start: {exc}'
+                reason = f'{text} could not start: ' + (
+                    f'missing program {command[0]} (not found); ' if isinstance(
+                        exc, FileNotFoundError) else '') + str(exc)
+                kept = keep_failure_output(tail, spool_path, note=(
+                    f'[{ENV_ERROR}: preparing {directory} failed ({reason}); the tests did not '
+                    'run: not a test failure]\n'))
+                return reason + (f"; full output: {kept['path']}" if kept else '')
             # Started while the signals are blocked, so the threads keep them blocked and
             # only this thread takes them (none can cut the grace wait below short).
             pumps = [threading.Thread(target=pump, args=(stream, out, tail, None, key, scan),
                                       daemon=True)
                      for key, stream, out in (('out', child.stdout, sys.stdout.buffer),
                                               ('err', child.stderr, sys.stderr.buffer))]
+            code = None  # stays None when a signal ends the wait
             try:
                 for thread in pumps:
                     thread.start()
                 signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
                 code = child.wait()
             finally:
-                # A second signal must not cut the grace wait short and leave it running.
+                # A second signal must not cut the grace wait short and leave it running, nor
+                # the output file behind.
                 signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
                 try:
                     end_session(child.pid, child)
+                    for thread in pumps:
+                        thread.join(timeout=2)
+                    if not code:
+                        drop_spool(tail, spool_path)
                 finally:
                     signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
-                for thread in pumps:
-                    thread.join(timeout=2)
-                if not code:
-                    drop_spool(tail, spool_path)
             if not code:
                 return None
             missing = missing_programs(scan.signs(code))
@@ -7318,8 +7349,9 @@ def cmd_status(as_json, fp_prefix, limit):
             result = ('PASS' if r.get('exit_code') == 0 else f"FAIL exit {r.get('exit_code')}") \
                 + ' (affected tests)'
         if r.get('exit_code') and isinstance(r.get('env_error'), dict):
-            result = (f"{env_error_text(r['env_error'])}, exit {r.get('exit_code')}, not a test "
-                      'failure' + (' (affected tests)' if r.get('kind') == 'affected' else ''))
+            result = (f"{env_error_text(r['env_error'])}, exit {r.get('exit_code')}"
+                      + ('' if r['env_error'].get('on_rerun') else ', not a test failure')
+                      + (' (affected tests)' if r.get('kind') == 'affected' else ''))
         files = r.get('reused_failed_first') if r.get('kind') == 'reuse' else failed_first(r)
         if files:
             result += ' ' + rerun_only_text(files)
