@@ -4379,6 +4379,11 @@ class SessionTests(unittest.TestCase):
         refused = self.deactivate()
         self.assertEqual(refused.returncode, 1)
         self.assertIn('工作總表有問題紀錄：P1', refused.stderr)
+        for message in (held['reason'], refused.stderr):
+            for step in ('1. 回顧 Agent：', '摘要、新開 issue 與反饋庫條目編號回報給你',
+                         '不執行下面的登記指令', '2. 你（原主控）：收到回報後，在自己的對話執行 `',
+                         'retro-done --client codex', "--by '<回顧 Agent 名稱>'"):
+                self.assertIn(step, message)
         self.assertEqual(json.loads(self.record.read_text())['status'], 'active')
         own = self.retro_done('--by', 'orch', '--summary', 'self review')
         self.assertEqual(own.returncode, 1)
