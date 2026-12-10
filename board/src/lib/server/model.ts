@@ -327,13 +327,15 @@ export function recentReports(sources: Sources, now: number, controllerId: strin
 	for (const file of sources.reportFiles) {
 		if (controllerId !== null && file.sessionId !== controllerId) continue;
 		const binding = bound.get(file.sessionId);
-		const tagged = file.reports.filter((report) => report.tag !== '' && now - Date.parse(report.time) < RETAIN_MS);
+		const tagged = file.reports.filter(
+			(report): report is Report & { tag: RecentReport['tag'] } => report.tag !== '' && now - Date.parse(report.time) < RETAIN_MS
+		);
 		for (const report of tagged.toSorted((a, b) => Date.parse(b.time) - Date.parse(a.time)).slice(0, perController)) {
 			items.push({
 				controllerId: file.sessionId,
 				hcomName: binding?.hcom_name ?? report.hcom_name,
 				project: basename(binding?.workspace ?? report.workspace),
-				tag: report.tag as RecentReport['tag'],
+				tag: report.tag,
 				time: report.time,
 				summary: report.summary
 			});
