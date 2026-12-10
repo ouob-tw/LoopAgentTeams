@@ -308,6 +308,40 @@ export function answeredOf(sources: Sources, controllerId: string, now: number):
 	return answeredItems(sources, now).filter((item) => item.controllerId === controllerId);
 }
 
+/** One tagged report as the Morari pass reads a controller's recent reports (#882): every tag, the
+ *  DECIDE and NO REPLY ones the inbox does not list among them. */
+export interface RecentReport {
+	controllerId: string;
+	hcomName: string;
+	project: string;
+	tag: Exclude<Report['tag'], ''>;
+	time: string;
+	summary: string;
+}
+
+/** Each controller's newest `perController` tagged reports issued less than 30 days before `now`,
+ *  newest first; only `controllerId`'s when given. */
+export function recentReports(sources: Sources, now: number, controllerId: string | null, perController: number): RecentReport[] {
+	const bound = new Map(sources.active.map((binding) => [binding.session_id, binding]));
+	const items: RecentReport[] = [];
+	for (const file of sources.reportFiles) {
+		if (controllerId !== null && file.sessionId !== controllerId) continue;
+		const binding = bound.get(file.sessionId);
+		const tagged = file.reports.filter((report) => report.tag !== '' && now - Date.parse(report.time) < RETAIN_MS);
+		for (const report of tagged.toSorted((a, b) => Date.parse(b.time) - Date.parse(a.time)).slice(0, perController)) {
+			items.push({
+				controllerId: file.sessionId,
+				hcomName: binding?.hcom_name ?? report.hcom_name,
+				project: basename(binding?.workspace ?? report.workspace),
+				tag: report.tag as RecentReport['tag'],
+				time: report.time,
+				summary: report.summary
+			});
+		}
+	}
+	return items.toSorted((a, b) => Date.parse(b.time) - Date.parse(a.time));
+}
+
 /** The sessions whose report file is due for deletion at `now`: its newest report was issued
  *  30 days or more before. */
 export function expiredSessions(files: ReportFile[], now: number): string[] {
