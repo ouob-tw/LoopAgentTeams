@@ -1781,12 +1781,17 @@ class ActualSettingsTests(LedgerCase):
         self.sub_agent('a' + '3' * 16, 'Search the code', effort='low')
         self.sub_agent('a' + '4' * 16, 'review before the row started', effort='low', minutes=-1)
         self.now = '2026-10-24T10:05:00Z'
-        # One record per reviewer: the second still reads the round the first one did.
-        for name in ('review-standards', 'review-spec'):
-            self.assertEqual(self.review(item, name), [('claude-opus-5-5', 'medium', True)])
-        self.assertEqual(self.doc()['participants'][-1]['sources'],
-                         {'model': 'subagent', 'effort': 'subagent'})
+        self.assertEqual(self.review(item, 'review-standards'),
+                         [('claude-opus-5-5', 'medium', True)])
         self.assertEqual(self.stage_texts(self.ticket())['review'], 'claude-opus-5-5・medium')
+        # One record per reviewer: the second still reads that round, but unverified.
+        self.assertEqual(self.review(item, 'review-spec'),
+                         [('claude-opus-5-5', 'medium', False)])
+        participant = self.doc()['participants'][-1]
+        self.assertEqual(participant['sources'], {'model': 'subagent', 'effort': 'subagent'})
+        self.assertIn('older than the latest review record', participant['problem'])
+        self.assertIn('claude-opus-5-5・medium（未查證）',
+                      self.stage_texts(self.ticket())['review'])
 
     def test_a_later_review_reads_only_sub_agents_written_since_the_last_one(self):
         item = self.review_row()
@@ -1820,12 +1825,29 @@ class ActualSettingsTests(LedgerCase):
         self.agents.write_text('{}')
         check('unreadable', 'hcom has no agent impl')
 
+    def test_an_unreadable_sub_agent_transcript_leaves_the_reviewer_unverified(self):
+        item = self.review_row()
+        agent_id = 'a' + '1' * 16
+        self.sub_agent(agent_id, 'review')
+        transcript = self.root / 'impl' / 'subagents' / f'agent-{agent_id}.jsonl'
+        written = transcript.stat().st_mtime
+        transcript.unlink()
+        transcript.mkdir()
+        os.utime(transcript, (written, written))
+        for name, reason in (('by-name', 'lacks model or effort'),
+                             (agent_id, 'no sub-agent transcript')):
+            self.assertEqual(self.review(item, name), [(None, None, False)])
+            self.assertIn(reason, self.doc()['participants'][-1]['problem'])
+
     def test_a_sub_agent_recording_its_own_review_reads_the_session_it_runs_in(self):
         item = self.review_row()
         self.sub_agent('a' + '1' * 16, 'review')
         self.ok('review-result', '--row', str(item), '--reviewer', 'native-rev', '--clean',
                 '--by', 'native-rev', by='impl')
-        self.assertEqual(self.doc()['participants'][-1]['model'], 'claude-opus-5-5')
+        reading = self.doc()['participants'][-1]
+        self.assertEqual({k: reading[k] for k in ('model', 'effort', 'verified', 'sources')},
+                         {'model': 'claude-opus-5-5', 'effort': 'medium', 'verified': True,
+                          'sources': {'model': 'subagent', 'effort': 'subagent'}})
 
     def test_a_reviewer_hcom_lists_never_reads_sub_agents(self):
         item = self.review_row()
