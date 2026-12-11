@@ -80,6 +80,9 @@ QUALIFIED_TICKET = re.compile(r'([\w.-]+/[\w.-]+)#(\d+)')
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 TRANSCRIPT_TAIL_BYTES = 4 << 20
 UNVERIFIED = '未查證'
+# A reviewer given by its Claude sub-agent id, and the word that marks a review sub-agent.
+SUBAGENT_ID = re.compile(r'(?:agent-)?(a[0-9a-f]{16})')
+REVIEW_DESCRIPTION = 'review'
 TINY_DECLARED = ['no-feature', 'no-format-change']
 # The problem log: one file per project in the shared .lat, the fixed stages a problem can be
 # found in (in the order work reaches them), and the levels. Problems found after merging are
@@ -788,7 +791,8 @@ def write_card_fields(item, values):
 #      the transcript has no turn yet). Only the end of the file is read (TRANSCRIPT_TAIL_BYTES).
 #   3. Whatever is still missing comes from the task card's model field (what the orchestrator
 #      meant to use), and the reading is marked unverified. A native sub-agent has no HCOM name
-#      to look up, so its reading is always unverified.
+#      to look up, so its reading is unverified, except for a reviewer at review-result whose
+#      Claude sub-agent transcript is found beside the recording agent's (`subagent` source).
 
 def card_setting(path):
     """(model, effort) from a task card's `model` field, e.g. "gpt-6-astra medium"; the effort
@@ -829,9 +833,10 @@ def hcom_agent(name):
     return details
 
 
-def transcript_settings(client, path):
+def transcript_settings(client, path, subagent=False):
     """{model, effort} of the latest turn in the end of a Claude or Codex transcript; None when
-    it has none or cannot be read."""
+    it has none or cannot be read. `subagent`: a sub-agent's own transcript, whose records are
+    all marked as a side chain."""
     if client not in ('claude', 'codex') or not isinstance(path, str) or not path:
         return None
     try:
@@ -850,6 +855,8 @@ def transcript_settings(client, path):
         except ValueError:
             continue
         if isinstance(record, dict):
+            if subagent:
+                record.pop('isSidechain', None)
             records.append(record)
     return current_settings(client, records)
 
@@ -889,6 +896,77 @@ def read_settings(name, card=None, native=False):
     if not reading['verified']:
         reading['problem'] = problem or 'HCOM and the transcript lack ' + ' and '.join(
             field for field in ('model', 'effort') if sources[field] not in ('hcom', 'transcript'))
+    return reading
+
+
+def review_subagents(folder, windows):
+    """Transcripts of the sub-agents described as a review and written after the newest of
+    `windows` that has any. Older ones count only then: with one record per reviewer, the
+    reviewers of one round all finished before its first record."""
+    written = []
+    for meta in folder.glob('agent-*.meta.json'):
+        try:
+            description = json.loads(meta.read_text(encoding='utf-8'))['description']
+            if REVIEW_DESCRIPTION in description.lower():
+                transcript = meta.with_name(meta.name.removesuffix('.meta.json') + '.jsonl')
+                written.append((transcript.stat().st_mtime, transcript))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    for since in windows:
+        found = [path for at, path in written if at > since]
+        if found:
+            return found
+    return []
+
+
+def subagent_reading(args, name, agents):
+    """The reading of reviewer `name`, which HCOM does not list, from the Claude sub-agent
+    transcripts beside the recording agent's own; ValueError saying why when there is none."""
+    # --by is that agent, except when the sub-agent records its own review under its own name:
+    # then it is the session the command runs in.
+    by = args.by if args.by in agents else os.environ.get('HCOM_INSTANCE_NAME') or args.by
+    details = hcom_agent(by)
+    path = details.get('transcript_path')
+    if details.get('tool') != 'claude' or not isinstance(path, str) or not path:
+        raise ValueError(f'{by} has no Claude transcript to hold sub-agents')
+    folder = Path(path).with_suffix('') / 'subagents'
+    given = SUBAGENT_ID.fullmatch(name)
+    if given:
+        found = [folder / f'agent-{given.group(1)}.jsonl']
+        if not found[0].is_file():
+            raise ValueError(f'{by} has no sub-agent transcript {found[0].name}')
+    else:
+        doc = read_only(args)
+        item = find(doc, args.row)
+        times = [review['at'] for review in reversed(doc.get('reviews', []))
+                 if review['row'] == item['id']]
+        times.append(item.get('started_at') or item.get('assigned_at'))
+        found = review_subagents(folder, [loads_time(at).timestamp() for at in times if at])
+    if not found:
+        raise ValueError(f'no review sub-agent of {by} in this review window')
+    settings = [transcript_settings('claude', str(path), subagent=True) or {} for path in found]
+    values = {(one.get('model'), one.get('effort')) for one in settings}
+    if len(values) > 1:
+        raise ValueError(f'review sub-agents of {by} ran with different settings')
+    model, effort = values.pop()
+    if not model or not effort:
+        raise ValueError(f'the sub-agent transcript of {by} lacks model or effort')
+    return {'client': 'claude', 'native': True, 'at': stamp(now()), 'model': model,
+            'effort': effort, 'sources': {'model': 'subagent', 'effort': 'subagent'},
+            'verified': True}
+
+
+def reviewer_reading(args, name, agents):
+    """What reviewer `name` runs on: asked from HCOM when it is listed, else read from the
+    sub-agent transcripts. `agents`: the HCOM names, empty when the list could not be read."""
+    if name in agents:
+        return read_settings(name)
+    reading = read_settings(name, native=True)
+    if agents:
+        try:
+            return subagent_reading(args, name, agents)
+        except (ValueError, OSError, Failure) as error:
+            reading['problem'] += '; ' + ' '.join(str(error).split())
     return reading
 
 
@@ -1375,8 +1453,9 @@ def tests_text(tests):
 
 def cmd_review_result(args):
     """Record one review of a row and a participant entry per reviewer with what that reviewer
-    runs on, read now. A name HCOM does not list (a native sub-agent) is kept as given and its
-    setting is unverified. A review either is --clean or names its findings, each of which
+    runs on, read now. A name HCOM does not list (a native sub-agent) is kept as given and read
+    from the sub-agent transcripts of the --by agent, else unverified.
+    A review either is --clean or names its findings, each of which
     becomes a review-stage problem in the project's problem log, found by the reviewers."""
     findings = [parse_finding(text) for text in args.finding or []]
     if args.clean == bool(findings):
@@ -1411,13 +1490,15 @@ def cmd_review_result(args):
             name = resolve_agent_name(agents, given, required=False)
         except ValueError as error:
             raise Failure(f'--reviewer: {error}; nothing written') from None
-        if name not in agents and agents:
-            print(f'lat-ledger: warning: HCOM lists no agent {given}; kept as given, '
-                  f'{UNVERIFIED}', file=sys.stderr)
         if name not in reviewers:
             reviewers.append(name)
-    readings = {name: read_settings(name, native=name not in agents)  # outside the lock
+    readings = {name: reviewer_reading(args, name, agents)  # outside the lock
                 for name in reviewers}
+    for name, reading in readings.items():
+        if agents and name not in agents:
+            how = 'read from a sub-agent transcript' if reading['verified'] else UNVERIFIED
+            print(f'lat-ledger: warning: HCOM lists no agent {name}; kept as given, {how}',
+                  file=sys.stderr)
     with transaction(args, 'review-result', args.row) as doc:
         item = find(doc, args.row)
         if item['status'] == 'cancelled':
@@ -3274,7 +3355,9 @@ def build_parser():
     sub.add_argument('--row', type=int, required=True, help='the ledger row the review covers')
     sub.add_argument('--reviewer', action='append', required=True,
                      help='HCOM name of a reviewer (repeat for each); a name HCOM does not list, '
-                     'such as a native sub-agent, is kept as given and marked unverified')
+                     'such as a native sub-agent (its name or sub-agent id), is kept as given '
+                     'and read from the sub-agent transcripts of the --by Claude agent, else '
+                     'marked unverified')
     sub.add_argument('--clean', action='store_true', help='the review found nothing')
     sub.add_argument('--final', action='store_true',
                      help='impl row only: this review is of a candidate the implementer declared '

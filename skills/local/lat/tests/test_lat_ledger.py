@@ -1747,6 +1747,92 @@ class ActualSettingsTests(LedgerCase):
     def steps(self, ticket):
         return {step['key']: step['state'] for step in ticket['steps']}
 
+    def sub_agent(self, agent_id, description, effort='medium', minutes=1):
+        """A fake sub-agent record beside impl's transcript, written `minutes` after NOW."""
+        folder = self.root / 'impl' / 'subagents'
+        folder.mkdir(parents=True, exist_ok=True)
+        transcript = folder / f'agent-{agent_id}.jsonl'
+        transcript.write_text(json.dumps(
+            {'type': 'assistant', 'isSidechain': True, 'effort': effort,
+             'message': {'model': 'claude-opus-5-5', 'content': []}}) + '\n')
+        (folder / f'agent-{agent_id}.meta.json').write_text(
+            json.dumps({'description': description}))
+        written = datetime.fromisoformat(NOW.replace('Z', '+00:00')).timestamp() + minutes * 60
+        os.utime(transcript, (written, written))
+
+    def review_row(self):
+        self.launch('impl', 'claude', 'claude-opus-5-5', [('claude-opus-5-5', 'high')])
+        item = self.add()
+        self.ok('assign', str(item), '--agent', 'impl', '--card', str(self.model_card('m')))
+        self.ok('start', str(item), '--eta', '+1h', by='impl')
+        return item
+
+    def review(self, item, *reviewers):
+        """Record a clean review; (model, effort, verified) of each reviewer."""
+        names = [part for name in reviewers for part in ('--reviewer', name)]
+        self.ok('review-result', '--row', str(item), *names, '--clean', by='impl')
+        recorded = self.doc()['participants'][-len(reviewers):]
+        return [(p['model'], p['effort'], p['verified']) for p in recorded]
+
+    def test_a_native_reviewer_is_read_from_the_recording_agents_review_sub_agents(self):
+        item = self.review_row()
+        self.sub_agent('a' + '1' * 16, 'Standards REVIEW issue-1')
+        self.sub_agent('a' + '2' * 16, 'Spec review issue-1')
+        self.sub_agent('a' + '3' * 16, 'Search the code', effort='low')
+        self.sub_agent('a' + '4' * 16, 'review before the row started', effort='low', minutes=-1)
+        self.now = '2026-10-24T10:05:00Z'
+        # One record per reviewer: the second still reads the round the first one did.
+        for name in ('review-standards', 'review-spec'):
+            self.assertEqual(self.review(item, name), [('claude-opus-5-5', 'medium', True)])
+        self.assertEqual(self.doc()['participants'][-1]['sources'],
+                         {'model': 'subagent', 'effort': 'subagent'})
+        self.assertEqual(self.stage_texts(self.ticket())['review'], 'claude-opus-5-5・medium')
+
+    def test_a_later_review_reads_only_sub_agents_written_since_the_last_one(self):
+        item = self.review_row()
+        self.sub_agent('a' + '1' * 16, 'review', effort='low')
+        self.now = '2026-10-24T10:05:00Z'
+        self.review(item, 'first')
+        self.sub_agent('a' + '2' * 16, 're-review of the fix', effort='high', minutes=6)
+        self.now = '2026-10-24T10:10:00Z'
+        self.assertEqual(self.review(item, 'second'), [('claude-opus-5-5', 'high', True)])
+
+    def test_a_reviewer_given_by_sub_agent_id_reads_that_one(self):
+        item = self.review_row()
+        wanted, other = 'a' + '1' * 16, 'a' + '2' * 16
+        self.sub_agent(wanted, 'Check the diff', effort='low')
+        self.sub_agent(other, 'review')
+        self.assertEqual(self.review(item, wanted, f'agent-{other}'),
+                         [('claude-opus-5-5', 'low', True), ('claude-opus-5-5', 'medium', True)])
+
+    def test_a_native_reviewer_stays_unverified_with_the_reason(self):
+        item = self.review_row()
+
+        def check(name, reason):
+            self.assertEqual(self.review(item, name), [(None, None, False)])
+            self.assertIn(reason, self.doc()['participants'][-1]['problem'])
+
+        check('none', 'no review sub-agent')
+        check('a' + '9' * 16, 'no sub-agent transcript')
+        self.sub_agent('a' + '1' * 16, 'review', effort='low')
+        self.sub_agent('a' + '2' * 16, 'review', effort='high')
+        check('mixed', 'different settings')
+        self.agents.write_text('{}')
+        check('unreadable', 'hcom has no agent impl')
+
+    def test_a_sub_agent_recording_its_own_review_reads_the_session_it_runs_in(self):
+        item = self.review_row()
+        self.sub_agent('a' + '1' * 16, 'review')
+        self.ok('review-result', '--row', str(item), '--reviewer', 'native-rev', '--clean',
+                '--by', 'native-rev', by='impl')
+        self.assertEqual(self.doc()['participants'][-1]['model'], 'claude-opus-5-5')
+
+    def test_a_reviewer_hcom_lists_never_reads_sub_agents(self):
+        item = self.review_row()
+        self.sub_agent('a' + '1' * 16, 'review')
+        self.launch('rev', 'codex', 'gpt-6-astra', [('gpt-6-astra', 'medium')])
+        self.assertEqual(self.review(item, 'rev'), [('gpt-6-astra', 'medium', True)])
+
     def test_review_result_refusals_write_nothing(self):
         item = self.add()
         before = self.ledger.read_bytes()
