@@ -919,17 +919,22 @@ def review_subagents(folder, windows):
     return []
 
 
-def subagent_reading(args, name):
+def subagent_reading(args, name, agents):
     """The reading of reviewer `name`, which HCOM does not list, from the Claude sub-agent
-    transcripts beside the --by agent's own; ValueError saying why when there is none."""
-    details = hcom_agent(args.by)
+    transcripts beside the recording agent's own; ValueError saying why when there is none."""
+    # --by is that agent, except when the sub-agent records its own review under its own name:
+    # then it is the session the command runs in.
+    by = args.by if args.by in agents else os.environ.get('HCOM_INSTANCE_NAME') or args.by
+    details = hcom_agent(by)
     path = details.get('transcript_path')
     if details.get('tool') != 'claude' or not isinstance(path, str) or not path:
-        raise ValueError(f'{args.by} has no Claude transcript to hold sub-agents')
+        raise ValueError(f'{by} has no Claude transcript to hold sub-agents')
     folder = Path(path).with_suffix('') / 'subagents'
     given = SUBAGENT_ID.fullmatch(name)
     if given:
         found = [folder / f'agent-{given.group(1)}.jsonl']
+        if not found[0].is_file():
+            raise ValueError(f'{by} has no sub-agent transcript {found[0].name}')
     else:
         doc = read_only(args)
         item = find(doc, args.row)
@@ -938,28 +943,28 @@ def subagent_reading(args, name):
         times.append(item.get('started_at') or item.get('assigned_at'))
         found = review_subagents(folder, [loads_time(at).timestamp() for at in times if at])
     if not found:
-        raise ValueError(f'no review sub-agent of {args.by} in this review window')
+        raise ValueError(f'no review sub-agent of {by} in this review window')
     settings = [transcript_settings('claude', str(path), subagent=True) or {} for path in found]
     values = {(one.get('model'), one.get('effort')) for one in settings}
     if len(values) > 1:
-        raise ValueError(f'review sub-agents of {args.by} ran with different settings')
+        raise ValueError(f'review sub-agents of {by} ran with different settings')
     model, effort = values.pop()
     if not model or not effort:
-        raise ValueError(f'the sub-agent transcript of {args.by} lacks model or effort')
+        raise ValueError(f'the sub-agent transcript of {by} lacks model or effort')
     return {'client': 'claude', 'native': True, 'at': stamp(now()), 'model': model,
             'effort': effort, 'sources': {'model': 'subagent', 'effort': 'subagent'},
             'verified': True}
 
 
-def reviewer_reading(args, name, listed):
+def reviewer_reading(args, name, agents):
     """What reviewer `name` runs on: asked from HCOM when it is listed, else read from the
-    sub-agent transcripts. `listed`: the HCOM names, empty when the list could not be read."""
-    if name in listed:
+    sub-agent transcripts. `agents`: the HCOM names, empty when the list could not be read."""
+    if name in agents:
         return read_settings(name)
     reading = read_settings(name, native=True)
-    if listed:
+    if agents:
         try:
-            return subagent_reading(args, name)
+            return subagent_reading(args, name, agents)
         except (ValueError, OSError, Failure) as error:
             reading['problem'] += '; ' + ' '.join(str(error).split())
     return reading
@@ -1449,7 +1454,8 @@ def tests_text(tests):
 def cmd_review_result(args):
     """Record one review of a row and a participant entry per reviewer with what that reviewer
     runs on, read now. A name HCOM does not list (a native sub-agent) is kept as given and read
-    from the sub-agent transcripts of the --by agent, else unverified. A review either is --clean or names its findings, each of which
+    from the sub-agent transcripts of the --by agent, else unverified.
+    A review either is --clean or names its findings, each of which
     becomes a review-stage problem in the project's problem log, found by the reviewers."""
     findings = [parse_finding(text) for text in args.finding or []]
     if args.clean == bool(findings):
@@ -1489,9 +1495,10 @@ def cmd_review_result(args):
     readings = {name: reviewer_reading(args, name, agents)  # outside the lock
                 for name in reviewers}
     for name, reading in readings.items():
-        if agents and name not in agents and not reading['verified']:
-            print(f'lat-ledger: warning: HCOM lists no agent {name}; kept as given, '
-                  f'{UNVERIFIED}', file=sys.stderr)
+        if agents and name not in agents:
+            how = 'read from a sub-agent transcript' if reading['verified'] else UNVERIFIED
+            print(f'lat-ledger: warning: HCOM lists no agent {name}; kept as given, {how}',
+                  file=sys.stderr)
     with transaction(args, 'review-result', args.row) as doc:
         item = find(doc, args.row)
         if item['status'] == 'cancelled':

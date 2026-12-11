@@ -1813,12 +1813,19 @@ class ActualSettingsTests(LedgerCase):
             self.assertIn(reason, self.doc()['participants'][-1]['problem'])
 
         check('none', 'no review sub-agent')
-        check('a' + '9' * 16, 'lacks model or effort')
+        check('a' + '9' * 16, 'no sub-agent transcript')
         self.sub_agent('a' + '1' * 16, 'review', effort='low')
         self.sub_agent('a' + '2' * 16, 'review', effort='high')
         check('mixed', 'different settings')
         self.agents.write_text('{}')
         check('unreadable', 'hcom has no agent impl')
+
+    def test_a_sub_agent_recording_its_own_review_reads_the_session_it_runs_in(self):
+        item = self.review_row()
+        self.sub_agent('a' + '1' * 16, 'review')
+        self.ok('review-result', '--row', str(item), '--reviewer', 'native-rev', '--clean',
+                '--by', 'native-rev', by='impl')
+        self.assertEqual(self.doc()['participants'][-1]['model'], 'claude-opus-5-5')
 
     def test_a_reviewer_hcom_lists_never_reads_sub_agents(self):
         item = self.review_row()
