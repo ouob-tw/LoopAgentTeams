@@ -113,6 +113,10 @@ export const askAnswerable = (state: BoardAskState) => state === 'waiting' || st
  *  would show there and then drop to its place (#812); it waits for that place instead. */
 export const askShownBeforeRead = (state: BoardAskState) => state === 'waiting';
 
+/** Whether its card has a button for the user: an answer, or 再送一次 when the send is not known
+ *  to have gone. A page whose conversation cannot be read shows these, as they have no place there. */
+export const askTakesAction = (state: BoardAskState) => askAnswerable(state) || state === 'relay_unknown';
+
 /** What the status shows for an agent with a board ask waiting, whatever hcom or Herdr says. */
 export const ASKING_STATUS_TEXT = '等你回答';
 
