@@ -17,7 +17,6 @@ hcom-spawn 的「自身名稱」是發起委派的那一方：主控派工時是
 - `qa` 列的 `brief` 查 `###`「測試環境做法」「真實資料與身分授權」（無則填「無」），缺就拒絕。
 - 傳給任務卡 Agent 的訊息（含追問）不加 `--intent request`，見 [停住監控](stall-watch.md#沒回覆通知)。
 - 工作總表：`card` 加 `--ledger <本輪總表絕對路徑> --ticket [--title] --stage --evidence [--depends] [--repo]` 會同時開列並指派（`--before-launch` 則 `card bind` 時指派），任務卡多一行 `ledger row`；格式見 `--help`。舊輪總表會被拒，補舊列加 `--old-round`。期限由工具設為預計＋1h，`--deadline` 忽略。`brief` 據此帶上列編號與各指令（實作列含 `review-result`，驗收列含 `problem`，不記不能結案）；沒有該行時只印警告。
-- 審查者的模型與思考程度：HCOM 查得到的名稱照 HCOM 與對話紀錄讀。查不到的名稱（Claude 原生 Sub-agent），`review-result` 改讀 `--by`（須為 Claude；審查子 Agent 以自己的名稱當 `--by` 時改用 `$HCOM_INSTANCE_NAME`）對話紀錄旁 `subagents/` 的紀錄：`--reviewer` 給 Sub-agent ID（`a` 加 16 位十六進位，或 `agent-<id>`）就讀那一個；給自取名稱則讀描述含 `review`、且在本列上一次審查紀錄之後有寫入的全部（之後都沒有寫入時往更早的紀錄找，最後到該列開始／指派時間）。讀出值一致才算已查證（來源 `subagent`），否則照舊記 `未查證` 並寫原因。
 - 外部 Agent 的第一則任務訊息照 /hcom-spawn 固定欄位，補上 SKILL.md「交接」項目、「做完才收工」規則、填好主控 `$lat_dir`、`$workspace` 絕對路徑的 `lat-watch wait`／`alarm` 指令（[wait](stall-watch.md#結束回合前)、[alarm](stall-watch.md#鬧鐘等時間檔案或程序)），並寫明不用背景程式傳訊息給自己（HCOM 拒收）。
 - 第一則任務訊息須帶上任務卡 `runs` 欄絕對路徑（主工作區 `.lat/runs/issue-<N>/`，見 [任務卡](task-cards.md#票資料位置)；QA 草稿、清單與證據都放那裡，隔離 client 家目錄則放 `.lat` 以外暫存位置，見 [任務卡](task-cards.md#隔離-client-家目錄)），以及必填三欄完整內容（沒有也寫「無」）與額度內做法、回報時機（見 [任務卡](task-cards.md#現場動作額度)）。
 - 派實作的首則任務訊息寫明覆蓋 /implement 的做法：修正與審查時只跑受影響測試；測試依 three-tier-testing 與任務卡`整套測試`欄；複查只看修正差異；外部 API 附「測試可信度」假物件規則。
