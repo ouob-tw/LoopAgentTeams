@@ -15,7 +15,8 @@
 // notification's whole params.
 // `stderr` is written to standard error first, as Codex does with its own complaints.
 // The agent message also comes as deltas before the turn ends, one per numbered reply; with
-// `holdUntil` the rest waits after the first reply until that file exists in <dir>. `mcpServers`
+// `holdUntil` the rest waits after the first reply until that file exists in <dir>. With `deltas`,
+// the agent message is those pieces joined, sent one by one `deltaDelayMs` apart. `mcpServers`
 // is what `config/read` lists; each thread/start's params go to <dir>/codex-threads.jsonl.
 // `skills/list` answers with `skills` for each folder asked about, logged to <dir>/codex-skills.jsonl;
 // `skillsExit` quits instead.
@@ -79,11 +80,12 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
 				.filter((match) => match[1] !== String(plan.omitReply))
 				.map((match) => `<reply id="${match[1]}">${plan.prefix}${match[1] === String(plan.dropMarkers) ? match[2].replace(/⟦\d+⟧/g, '') : match[2]}</reply>`).join('\n')
 			: plan.prefix + inner;
-		const item = { type: 'agentMessage', id: 'm1', text: plan.prefix !== undefined ? translated : (plan.reply ?? '') };
+		const item = { type: 'agentMessage', id: 'm1', text: plan.deltas ? plan.deltas.join('') : plan.prefix !== undefined ? translated : (plan.reply ?? '') };
 		/** @param {string} text */
 		const delta = (text) => write({ method: 'item/agentMessage/delta', params: { threadId: 'thread-1', turnId: 'turn-1', itemId: 'm1', delta: text } });
-		const chunks = item.text.split(/(?<=<\/reply>)/);
+		const chunks = plan.deltas ?? item.text.split(/(?<=<\/reply>)/);
 		for (const [index, chunk] of chunks.entries()) {
+			if (index && plan.deltaDelayMs) await new Promise((resolve) => setTimeout(resolve, plan.deltaDelayMs));
 			delta(chunk);
 			if (index === 0 && plan.holdUntil) while (!existsSync(join(dir, plan.holdUntil))) await new Promise((resolve) => setTimeout(resolve, 20));
 		}

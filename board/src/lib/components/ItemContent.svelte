@@ -339,6 +339,10 @@
 			<div class="text message md" lang="zh-Hant-TW">{@html renderMarkdown(translation.text)}</div>
 			<button class="original-toggle" aria-expanded={showOriginal} onclick={() => (showOriginal = !showOriginal)}>{showOriginal ? '收起原文' : '看原文'}</button>
 			{#if showOriginal}<div class="text message md original" lang="en">{@html renderMarkdown(item.message)}</div>{/if}
+		{:else if translation?.status === 'pending' && translation.partial}
+			<!-- Codex is still writing it: its complete sentences so far, in place of the original. -->
+			<p class="state" role="status">翻譯中</p>
+			<div class="text message md" lang="zh-Hant-TW" data-partial>{@html renderMarkdown(translation.partial)}</div>
 		{:else if item.message}
 			{#if translation?.status === 'pending'}<p class="state" role="status">翻譯中</p>{/if}
 			<div class="text message md">{@html renderMarkdown(item.message)}</div>

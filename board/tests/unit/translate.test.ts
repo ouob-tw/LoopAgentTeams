@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { isEnglish, Translations, type Translation } from '../../src/lib/board/translate.ts';
 import { codexTurn, type CodexTurn, type Outcome } from '../../src/lib/server/codex-turn.ts';
 import { loadConfig } from '../../src/lib/server/config.ts';
-import { createTranslator, FAILURE_HOLD_MS, protect, restore, translationStream, type Translator } from '../../src/lib/server/translate.ts';
+import { createTranslator, FAILURE_HOLD_MS, partial, protect, restore, translationStream, type Translator } from '../../src/lib/server/translate.ts';
 import { NODE } from '../harness.ts';
 
 const DAY = 24 * 60 * 60_000;
@@ -716,4 +716,116 @@ test('more texts than one request holds go in several; a logged-out device reloa
 	await settle();
 	expect(sent.map((texts) => texts.length)).toEqual([50, 50, 20]);
 	expect(unpaired()).toBe(3);
+});
+
+test('progress is the complete sentences so far: cut at 。！？!? or a line break, before a marker not yet whole, with whole markers put back', () => {
+	const { text: masked, kept } = protect('Run `bun test` now. See board/src for the rest. Done');
+	expect(masked).toBe('Run ⟦0⟧ now. See ⟦1⟧ for the rest. Done');
+	expect(partial('執行 ⟦0⟧', kept)).toBe('');
+	expect(partial('執行 ⟦0⟧。請看 ⟦1', kept)).toBe('執行 `bun test`。');
+	expect(partial('執行 ⟦0⟧。請看 ⟦', kept)).toBe('執行 `bun test`。');
+	expect(partial('執行 ⟦0⟧。請看 ⟦1⟧ 的其餘部分！完', kept)).toBe('執行 `bun test`。請看 board/src 的其餘部分！');
+	expect(partial('Half-width? Yes! And a line\nthen', [])).toBe('Half-width? Yes! And a line');
+	// A marker Codex made up never shows: cut before it.
+	expect(partial('好。不明 ⟦7⟧ 標記。', kept)).toBe('好。不明');
+});
+
+/** A fake Codex turn that streams `chunks` one by one as `step` is called, then answers the whole. */
+function streaming(chunks: string[]) {
+	const steps: (() => void)[] = [];
+	const answer = (turn: CodexTurn) =>
+		new Promise<Outcome<string>>((resolve) => {
+			let text = '';
+			chunks.forEach((chunk) =>
+				steps.push(() => {
+					text += chunk;
+					turn.onText!(text);
+				})
+			);
+			steps.push(() => resolve({ ok: true, value: text }));
+		});
+	return { answer, step: () => steps.shift()!() };
+}
+
+test('while Codex writes a reply, each new complete sentence goes to every request waiting for it, a late one first told the progress so far; never saved', async () => {
+	const fake = streaming(['<reply id="1">\n第一句', '。第二', '句⟦', '0⟧！', '尾巴', '</reply>']);
+	const { dir, calls, translator } = setUp(fake.answer);
+	const made = translator();
+	const text = 'First one. Second `two`! Tail.';
+	const seen: string[][] = [[], []];
+	const got: Outcome<string>[] = [];
+	const first = made.translate([text], (_, outcome) => (got[0] = outcome), undefined, (_, shown) => seen[0].push(shown));
+	while (!calls.length) await Bun.sleep(1);
+	fake.step();
+	fake.step();
+	fake.step();
+	expect(seen[0]).toEqual(['第一句。']);
+	// Another page asks for the same reply now: it is told where it stands at once.
+	const second = made.translate([text], (_, outcome) => (got[1] = outcome), undefined, (_, shown) => seen[1].push(shown));
+	await Bun.sleep(1);
+	expect(seen[1]).toEqual(['第一句。']);
+	fake.step();
+	fake.step();
+	expect(seen).toEqual([
+		['第一句。', '第一句。第二句`two`！'],
+		['第一句。', '第一句。第二句`two`！']
+	]);
+	expect(existsSync(join(dir, 'translations.json'))).toBe(false);
+	fake.step();
+	fake.step();
+	await Promise.all([first, second]);
+	expect(got).toEqual([{ ok: true, value: '第一句。第二句`two`！尾巴' }, { ok: true, value: '第一句。第二句`two`！尾巴' }]);
+	expect(seen[0]).toHaveLength(2);
+	expect(Object.values(JSON.parse(readFileSync(join(dir, 'translations.json'), 'utf8')).translations).map((saved) => (saved as { text: string }).text)).toEqual([
+		'第一句。第二句`two`！尾巴'
+	]);
+});
+
+test('the answer sends progress lines before the translation, none for a reply already closed, and none after', async () => {
+	const fake = streaming(['<reply id="1">甲一。甲', '二</reply>\n<reply id="2">乙一。', '乙二。', '</reply>']);
+	const { translator } = setUp(fake.answer);
+	const made = translator();
+	const lines = streamed(translationStream(made, ['Alpha one. Alpha two.', 'Beta one. Beta two.'], new AbortController().signal));
+	while (true) {
+		await Bun.sleep(1);
+		try {
+			fake.step();
+		} catch {
+			break;
+		}
+	}
+	// In order for each reply; the replies' lines may interleave.
+	const got = (await lines) as { index: number }[];
+	expect(got.filter((line) => line.index === 0)).toEqual([
+		{ index: 0, partial: '甲一。' },
+		{ index: 0, text: '甲一。甲二' }
+	]);
+	expect(got.filter((line) => line.index === 1)).toEqual([
+		{ index: 1, partial: '乙一。' },
+		{ index: 1, partial: '乙一。乙二。' },
+		{ index: 1, text: '乙一。乙二。' }
+	]);
+});
+
+test('the page shows progress as pending with its sentences; then the translation, or the failure as before', async () => {
+	const { states, translations } = pageSide(() =>
+		ndjson([
+			{ index: 0, partial: '第一句。' },
+			{ index: 1, partial: '別的。' },
+			{ index: 0, text: '第一句。第二句。' },
+			{ index: 1, error: 'Codex 逾時（60 秒）' },
+			// A late progress line for an answered text changes nothing.
+			{ index: 0, partial: '第一句。' }
+		])
+	);
+	const seen: (Translation | undefined)[] = [];
+	translations.want(['First. Second.', 'Other text.']);
+	const original = states.set.bind(states);
+	states.set = (text, translation) => {
+		if (text === 'First. Second.') seen.push(translation);
+		return original(text, translation);
+	};
+	await settle();
+	expect(seen).toEqual([{ status: 'pending', partial: '第一句。' }, { status: 'done', text: '第一句。第二句。' }]);
+	expect(states.get('Other text.')).toEqual({ status: 'failed', reason: 'Codex 逾時（60 秒）' });
 });
