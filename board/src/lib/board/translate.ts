@@ -7,8 +7,9 @@ import { codeBlockLines } from './markdown.ts';
 export const MAX_TEXTS = 50;
 export const MAX_LENGTH = 20_000;
 
-/** One line of the answer, sent as soon as that text is ready: by its place in the request. */
-export type TranslatedLine = { index: number; text: string } | { index: number; error: string };
+/** One line of the answer, sent as soon as that text is ready: by its place in the request. Before
+ *  it, while Codex still writes the text, lines with its complete sentences translated so far. */
+export type TranslatedLine = { index: number; text: string } | { index: number; error: string } | { index: number; partial: string };
 
 /** Inline code, links and anything with a slash, such as a path. */
 const NOT_PROSE = [/``[^\n]+?``|`[^`\n]+`/g, /\bhttps?:\/\/\S+/g, /\S*\/\S*/g];
@@ -40,8 +41,9 @@ export function isEnglish(text: string): boolean {
 	return words >= MIN_WORDS && cjk <= words * MAX_CJK_PER_WORD;
 }
 
-/** Where one English text stands: on its way, translated, or failed and shown as it was. */
-export type Translation = { status: 'pending' } | { status: 'done'; text: string } | { status: 'failed'; reason: string };
+/** Where one English text stands: on its way (with its complete sentences so far once Codex has
+ *  written some), translated, or failed and shown as it was. */
+export type Translation = { status: 'pending'; partial?: string } | { status: 'done'; text: string } | { status: 'failed'; reason: string };
 
 
 
@@ -129,6 +131,10 @@ export class Translations {
 			const take = (line: string) => {
 				if (!line.trim() || abort.signal.aborted) return;
 				const answer: TranslatedLine = JSON.parse(line);
+				if ('partial' in answer) {
+					if (!answered.has(answer.index)) this.#set(texts[answer.index], { status: 'pending', partial: answer.partial });
+					return;
+				}
 				answered.add(answer.index);
 				this.#set(texts[answer.index], 'text' in answer ? { status: 'done', text: answer.text } : { status: 'failed', reason: answer.error });
 			};

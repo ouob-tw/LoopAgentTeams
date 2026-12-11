@@ -919,7 +919,9 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 				{#if translation?.status === 'pending'}
 					<p class="meta translating" role="status"><span class="spinning" aria-hidden="true"><LoaderCircle size="1em" /></span>翻譯中</p>
 				{/if}
-				{#if translation?.status === 'done'}
+				{#if translation?.status === 'pending' && translation.partial}
+					<div class="text md" lang="zh-Hant-TW" data-partial>{@html translatedMarkdown.html(seq, translation.partial)}</div>
+				{:else if translation?.status === 'done'}
 					<div class="text md" lang="zh-Hant-TW">{@html translatedMarkdown.html(seq, translation.text)}</div>
 					<button class="fold original-toggle" aria-expanded={!!originals[`n${seq}`]} onclick={() => (originals[`n${seq}`] = !originals[`n${seq}`])}>
 						{originals[`n${seq}`] ? '收起原文' : '看原文'}
@@ -1006,7 +1008,10 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 								{/if}
 							</p>
 							<CopyButton text={segment.item.text} />
-							{#if translation?.status === 'done'}
+							{#if translation?.status === 'pending' && translation.partial}
+								<!-- Codex is still writing it: its complete sentences so far, in place of the original. -->
+								<div class="text md" lang="zh-Hant-TW" data-partial>{@html translatedMarkdown.html(segment.item.seq, translation.partial)}</div>
+							{:else if translation?.status === 'done'}
 								<div class="text md" lang="zh-Hant-TW">{@html translatedMarkdown.html(segment.item.seq, translation.text)}</div>
 								<button class="fold original-toggle" aria-expanded={!!originals[segment.key]} onclick={() => (originals[segment.key] = !originals[segment.key])}>
 									{originals[segment.key] ? '收起原文' : '看原文'}

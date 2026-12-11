@@ -5,12 +5,14 @@
 // unused for the kept time; a text asked for again while it is being translated waits for that
 // one translation, and a failure is answered as it was for a few minutes. At most a few Codex
 // translations run at once; a text still waiting for its turn is dropped once no page wants it.
-// Each translation is answered as soon as Codex closes its reply, before the rest of the batch.
+// Each translation is answered as soon as Codex closes its reply, before the rest of the batch;
+// while Codex still writes a reply, its complete sentences so far go to every request waiting for
+// it as progress, never saved.
 // While luna's quota is out Haiku translates instead, the whole batch in one answer (luna-fallback.ts).
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MAX_LENGTH, swapCode } from '../board/translate.ts';
+import { MAX_LENGTH, swapCode, type TranslatedLine } from '../board/translate.ts';
 import type { Outcome } from './codex-turn.ts';
 import type { BoardConfig } from './config.ts';
 import { textTurn, type TextTurn } from './luna-fallback.ts';
@@ -58,6 +60,27 @@ export function restore(text: string, kept: string[]): string | null {
 	return /⟦\d+⟧/.test(text) ? null : text;
 }
 
+/** A sentence ends at one of these or at a line break. */
+const SENTENCE_END = /[。！？!?\n]/g;
+
+/** The complete sentences of a reply Codex is still writing: cut after the last sentence end, and
+ *  before any marker not yet whole. Empty while no sentence is complete. */
+export function sentences(text: string): string {
+	const broken = /⟦(?!\d+⟧)/.exec(text);
+	if (broken) text = text.slice(0, broken.index);
+	let end = -1;
+	for (const found of text.matchAll(SENTENCE_END)) end = found.index;
+	return text.slice(0, end + 1).trim();
+}
+
+/** `sentences` with the markers put back; cut before any marker not known, so none shows. */
+export function partial(text: string, kept: string[]): string {
+	text = sentences(text);
+	for (let index = kept.length - 1; index >= 0; index--) text = text.split(marker(index)).join(kept[index]);
+	const unknown = /⟦\d+⟧/.exec(text);
+	return (unknown ? text.slice(0, unknown.index) : text).trim();
+}
+
 interface Saved {
 	text: string;
 	/** When it was last asked for, in milliseconds. */
@@ -67,7 +90,7 @@ interface Saved {
 export interface Translator {
 	/** Each text's translation, or why there is none, as soon as it is ready. Texts still waiting
 	 *  for a Codex place are dropped once every request that wanted them is aborted. Never rejects. */
-	translate(texts: string[], each: (index: number, outcome: Outcome<string>) => void, signal?: AbortSignal): Promise<void>;
+	translate(texts: string[], each: (index: number, outcome: Outcome<string>) => void, signal?: AbortSignal, progress?: (index: number, text: string) => void): Promise<void>;
 }
 
 type Turn = (turn: TextTurn) => Promise<Outcome<string>>;
@@ -84,6 +107,11 @@ interface Job {
 	wanted: number;
 	/** Takes it out of the line for a Codex place; null once it has one. */
 	drop: (() => void) | null;
+	/** Its complete sentences as Codex wrote them so far, and as shown: markers put back. */
+	sentences: string;
+	partial: string;
+	/** Told each new `partial`, one per request waiting for it. */
+	watchers: Set<(text: string) => void>;
 }
 
 /** What a dropped text resolves to; no request is left to be told. */
@@ -131,6 +159,7 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 	/** Finish each text independently, including its cache and failure hold. */
 	function finish(job: Job, outcome: Outcome<string>): void {
 		if (running.get(job.key) === job) running.delete(job.key);
+		job.watchers.clear();
 		if (!outcome.ok && outcome !== DROPPED) failed.set(job.key, { reason: outcome.reason, until: config.now() + FAILURE_HOLD_MS });
 		job.finish(outcome);
 	}
@@ -163,6 +192,23 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 			}
 			return replies;
 		};
+		/** Tell every request waiting for a reply Codex has opened but not closed its complete
+		 *  sentences, when there is a new one. */
+		const progress = (text: string) => {
+			const opened = text.lastIndexOf('<reply id="');
+			if (opened < 0 || text.includes('</reply>', opened)) return;
+			const match = /^<reply id="(\d+)">/.exec(text.slice(opened, opened + 30));
+			const job = match && batch[Number(match[1]) - 1];
+			if (!job || answered.has(job)) return;
+			// Only a new sentence end changes what is shown.
+			const cut = sentences(text.slice(opened + match[0].length));
+			if (!cut || cut === job.sentences) return;
+			job.sentences = cut;
+			const shown = partial(toTraditional(cut), job.kept);
+			if (!shown || shown === job.partial) return;
+			job.partial = shown;
+			for (const watcher of job.watchers) watcher(shown);
+		};
 		try {
 			const done = await turn({
 				command: config.translateCommand,
@@ -179,13 +225,15 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 				// A reply goes out once Codex closes it; a later repeat of it is not seen. Only what came
 				// after the last closed reply is looked through again.
 				onText: (text) => {
-					if (!text.includes('</reply>', scanned)) return;
-					scanned = text.lastIndexOf('</reply>') + '</reply>'.length;
-					const replies = repliesIn(text);
-					batch.forEach((job, index) => {
-						const parts = replies.get(String(index + 1));
-						if (parts && !answered.has(job)) answer(job, parts.slice(0, 1));
-					});
+					if (text.includes('</reply>', scanned)) {
+						scanned = text.lastIndexOf('</reply>') + '</reply>'.length;
+						const replies = repliesIn(text);
+						batch.forEach((job, index) => {
+							const parts = replies.get(String(index + 1));
+							if (parts && !answered.has(job)) answer(job, parts.slice(0, 1));
+						});
+					}
+					progress(text);
 				}
 			});
 			if ('by' in done) by = String(done.by);
@@ -241,7 +289,7 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 		const { text: masked, kept } = protect(text);
 		let answer!: Job['finish'];
 		const outcome = new Promise<Outcome<string>>((resolve) => (answer = resolve));
-		const job: Job = { key, text, masked, kept, outcome, finish: answer, wanted: 0, drop: null };
+		const job: Job = { key, text, masked, kept, outcome, finish: answer, wanted: 0, drop: null, sentences: '', partial: '', watchers: new Set() };
 		job.drop = () => {
 			line.splice(line.indexOf(job), 1);
 			job.drop = null;
@@ -254,12 +302,18 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 	}
 
 	/** One request's share of a job: told its outcome, and gone from the job when aborted. */
-	function share(job: Job, key: string, signal: AbortSignal | undefined, tell: (outcome: Outcome<string>) => void): Promise<void> {
+	function share(job: Job, key: string, signal: AbortSignal | undefined, tell: (outcome: Outcome<string>) => void, onPartial?: (text: string) => void): Promise<void> {
 		job.wanted++;
 		let left = false;
+		// A request joining late is told the progress so far first.
+		if (onPartial) {
+			job.watchers.add(onPartial);
+			if (job.partial) onPartial(job.partial);
+		}
 		const leave = () => {
 			if (left) return;
 			left = true;
+			if (onPartial) job.watchers.delete(onPartial);
 			if (--job.wanted > 0 || !job.drop) return;
 			// Nobody wants it any more and it has not started: no Codex for it.
 			if (running.get(key) === job) running.delete(key);
@@ -268,6 +322,7 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 		signal?.addEventListener('abort', leave, { once: true });
 		return job.outcome.then((outcome) => {
 			signal?.removeEventListener('abort', leave);
+			if (onPartial) job.watchers.delete(onPartial);
 			if (!left) {
 				left = true;
 				job.wanted--;
@@ -277,7 +332,7 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 	}
 
 	return {
-		async translate(texts, each, signal) {
+		async translate(texts, each, signal, progress) {
 			try {
 				const now = config.now();
 				let changed = expire(now);
@@ -296,7 +351,7 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 					if (failure) return each(index, { ok: false, reason: failure.reason });
 					// Gone before it asked: nothing new is started for it.
 					if (signal?.aborted) return;
-					waits.push(share(jobFor(key, text), key, signal, (outcome) => each(index, outcome)));
+					waits.push(share(jobFor(key, text), key, signal, (outcome) => each(index, outcome), progress && ((partial) => progress(index, partial))));
 				});
 				if (changed) save();
 				await Promise.all(waits);
@@ -308,7 +363,7 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 }
 
 /** The answer to one translation request: one JSON line per text as it is ready, by its place in
- *  the request; a text too long to translate at once is failed at once, and one the translator
+ *  the request, after any number of `partial` lines with its complete sentences so far; a text too long to translate at once is failed at once, and one the translator
  *  never answered is failed when it is done. `signal` ends with the request: what nobody else
  *  wants and has not started is dropped. */
 export function translationStream(translator: Translator, texts: string[], signal: AbortSignal): ReadableStream<Uint8Array> {
@@ -326,15 +381,20 @@ export function translationStream(translator: Translator, texts: string[], signa
 	return new ReadableStream<Uint8Array>({
 		start(controller) {
 			const answered = new Set<number>();
-			const send = (index: number, outcome: Outcome<string>) => {
-				if (answered.has(index)) return;
-				answered.add(index);
-				if (!open) return;
+			const write = (line: TranslatedLine) => {
 				try {
-					controller.enqueue(encoder.encode(JSON.stringify(outcome.ok ? { index, text: outcome.value } : { index, error: outcome.reason }) + '\n'));
+					controller.enqueue(encoder.encode(JSON.stringify(line) + '\n'));
 				} catch {
 					leave();
 				}
+			};
+			const send = (index: number, outcome: Outcome<string>) => {
+				if (answered.has(index)) return;
+				answered.add(index);
+				if (open) write(outcome.ok ? { index, text: outcome.value } : { index, error: outcome.reason });
+			};
+			const tell = (index: number, partial: string) => {
+				if (!answered.has(index) && open) write({ index, partial });
 			};
 			const fitting = texts.flatMap((text, index) => (text.length > MAX_LENGTH ? [] : [index]));
 			texts.forEach((text, index) => text.length > MAX_LENGTH && send(index, { ok: false, reason: `太長，不翻譯（超過 ${MAX_LENGTH} 字）` }));
@@ -344,7 +404,8 @@ export function translationStream(translator: Translator, texts: string[], signa
 					translator.translate(
 						fitting.map((index) => texts[index]),
 						(at, outcome) => send(fitting[at], outcome),
-						gone.signal
+						gone.signal,
+						(at, partial) => tell(fitting[at], partial)
 					)
 				)
 				.catch((error: unknown) => console.error(`[translate] translating failed: ${kindOf(error)}`))
