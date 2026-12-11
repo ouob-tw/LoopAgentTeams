@@ -28,7 +28,7 @@
 	import { pdLooking } from '#lib/board/pd-look.svelte.ts';
 	import { sentMissText, sentPlace, type SentLook } from '#lib/board/sent-jump.ts';
 		import { toasts } from '#lib/board/toasts.svelte.ts';
-	import { askTakesAction, type BoardAsk } from '#lib/board/board-asks.ts';
+	import { askShownBeforeRead, askTakesAction, type BoardAsk } from '#lib/board/board-asks.ts';
 	import {
 		datedPlaces,
 		type PdLook,
@@ -227,9 +227,10 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		| { kind: 'ask'; key: string; ask: BoardAsk };
 	const steadyAsks = steady<BoardAsk[]>();
 	const askList = $derived(steadyAsks(asks));
-	/** The asks shown before the conversation is read, newest first: only those with a button for the
-	 *  user, as the others would show there and then drop to their place (#812). */
-	const actionAsks = $derived(askList.filter((ask) => askTakesAction(ask.state)).toReversed());
+	/** The asks shown above the conversation until it is read, newest first: only those still waited
+	 *  on, as the others would show there and then drop to their place (#812, #885). Once its read
+	 *  failed, every one with a button for the user, as none has a place to come to. */
+	const asksShownBeforeRead = $derived(askList.filter((ask) => (problem ? askTakesAction(ask.state) : askShownBeforeRead(ask.state))).toReversed());
 	/** The segments as shown, newest first. The target's text, or the newest place for a question
 	 *  whose message is still to come, is one item, so its card stays put when the message comes.
 	 *  Each board ask, and each question no message asked, is shown under the segment that starts
@@ -944,9 +945,9 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 <section class="history" data-block="transcript" bind:this={list} onsubmitcapture={hold}>
 	<div class="strips" bind:this={strips} aria-hidden="true"></div>
 	{#if held}<div class="head" bind:this={head} aria-hidden="true"></div>{/if}
-	<!-- Until the conversation is read, where they were asked is not known: those to act on above it. -->
+	<!-- Until the conversation is read, where they were asked is not known: those still waited on above it. -->
 	{#if !view}
-		{#each actionAsks as ask (ask.id)}
+		{#each asksShownBeforeRead as ask (ask.id)}
 			<BoardAskCard {ask} />
 		{/each}
 	{/if}
