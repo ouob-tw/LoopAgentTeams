@@ -900,9 +900,10 @@ def read_settings(name, card=None, native=False):
 
 
 def review_subagents(folder, windows):
-    """Transcripts of the sub-agents described as a review and written after the newest of
-    `windows` that has any. Older ones count only then: with one record per reviewer, the
-    reviewers of one round all finished before its first record."""
+    """(transcripts, older): the sub-agents described as a review and written after the newest
+    of `windows` that has any; `older` when that is not the first window. Older ones are still
+    read, as with one record per reviewer the reviewers of a round all finished before its first
+    record."""
     written = []
     for meta in folder.glob('agent-*.meta.json'):
         try:
@@ -912,11 +913,11 @@ def review_subagents(folder, windows):
                 written.append((transcript.stat().st_mtime, transcript))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
-    for since in windows:
+    for index, since in enumerate(windows):
         found = [path for at, path in written if at > since]
         if found:
-            return found
-    return []
+            return found, index > 0
+    return [], False
 
 
 def subagent_reading(args, name, agents):
@@ -930,7 +931,7 @@ def subagent_reading(args, name, agents):
     if details.get('tool') != 'claude' or not isinstance(path, str) or not path:
         raise ValueError(f'{by} has no Claude transcript to hold sub-agents')
     folder = Path(path).with_suffix('') / 'subagents'
-    given = SUBAGENT_ID.fullmatch(name)
+    given, older = SUBAGENT_ID.fullmatch(name), False
     if given:
         found = [folder / f'agent-{given.group(1)}.jsonl']
         if not found[0].is_file():
@@ -941,7 +942,8 @@ def subagent_reading(args, name, agents):
         times = [review['at'] for review in reversed(doc.get('reviews', []))
                  if review['row'] == item['id']]
         times.append(item.get('started_at') or item.get('assigned_at'))
-        found = review_subagents(folder, [loads_time(at).timestamp() for at in times if at])
+        found, older = review_subagents(folder,
+                                        [loads_time(at).timestamp() for at in times if at])
     if not found:
         raise ValueError(f'no review sub-agent of {by} in this review window')
     settings = [transcript_settings('claude', str(path), subagent=True) or {} for path in found]
@@ -951,9 +953,13 @@ def subagent_reading(args, name, agents):
     model, effort = values.pop()
     if not model or not effort:
         raise ValueError(f'the sub-agent transcript of {by} lacks model or effort')
-    return {'client': 'claude', 'native': True, 'at': stamp(now()), 'model': model,
-            'effort': effort, 'sources': {'model': 'subagent', 'effort': 'subagent'},
-            'verified': True}
+    reading = {'client': 'claude', 'native': True, 'at': stamp(now()), 'model': model,
+               'effort': effort, 'sources': {'model': 'subagent', 'effort': 'subagent'},
+               'verified': not older}
+    if older:
+        reading['problem'] = ('from review sub-agents older than the latest review record of '
+                              'this row')
+    return reading
 
 
 def reviewer_reading(args, name, agents):
@@ -3357,7 +3363,8 @@ def build_parser():
                      help='HCOM name of a reviewer (repeat for each); a name HCOM does not list, '
                      'such as a native sub-agent (its name or sub-agent id), is kept as given '
                      'and read from the sub-agent transcripts of the --by Claude agent, else '
-                     'marked unverified')
+                     'marked unverified; also unverified when only sub-agents older than the '
+                     "row's latest review record are found")
     sub.add_argument('--clean', action='store_true', help='the review found nothing')
     sub.add_argument('--final', action='store_true',
                      help='impl row only: this review is of a candidate the implementer declared '
