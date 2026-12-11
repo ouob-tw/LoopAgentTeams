@@ -107,10 +107,11 @@ export const ASK_EXECUTION_WAIT_MS = 7 * 24 * 60 * 60 * 1000;
  *  wait ran out. */
 export const askAnswerable = (state: BoardAskState) => state === 'waiting' || state === 'timed_out';
 
-/** Whether its card has a button for the user: an answer, or 再送一次 when the send is not known
- *  to have gone. A page shows only these before its conversation is read; the others, answered or
- *  over, wait for their place in it (#812). */
-export const askTakesAction = (state: BoardAskState) => askAnswerable(state) || state === 'relay_unknown';
+/** Whether a page shows it before its conversation is read: only while the hook still waits on it.
+ *  Its turn held there, nothing in the conversation comes after it, so its place once read is the
+ *  top too. Any other, answered, over, or timed out with the conversation gone on past it (#885),
+ *  would show there and then drop to its place (#812); it waits for that place instead. */
+export const askShownBeforeRead = (state: BoardAskState) => state === 'waiting';
 
 /** What the status shows for an agent with a board ask waiting, whatever hcom or Herdr says. */
 export const ASKING_STATUS_TEXT = '等你回答';
