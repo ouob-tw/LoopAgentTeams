@@ -4,7 +4,7 @@ import { afterEach, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isEnglish, Translations, type Translation } from '../../src/lib/board/translate.ts';
+import { isEnglish, Translations, type TranslatedLine, type Translation } from '../../src/lib/board/translate.ts';
 import { codexTurn, type CodexTurn, type Outcome } from '../../src/lib/server/codex-turn.ts';
 import { loadConfig } from '../../src/lib/server/config.ts';
 import { createTranslator, FAILURE_HOLD_MS, partial, protect, restore, translationStream, type Translator } from '../../src/lib/server/translate.ts';
@@ -795,7 +795,7 @@ test('the answer sends progress lines before the translation, none for a reply a
 		}
 	}
 	// In order for each reply; the replies' lines may interleave.
-	const got = (await lines) as { index: number }[];
+	const got = (await lines) as TranslatedLine[];
 	expect(got.filter((line) => line.index === 0)).toEqual([
 		{ index: 0, partial: '甲一。' },
 		{ index: 0, text: '甲一。甲二' }
