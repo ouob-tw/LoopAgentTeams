@@ -12,7 +12,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MAX_LENGTH, swapCode } from '../board/translate.ts';
+import { MAX_LENGTH, swapCode, type TranslatedLine } from '../board/translate.ts';
 import type { Outcome } from './codex-turn.ts';
 import type { BoardConfig } from './config.ts';
 import { textTurn, type TextTurn } from './luna-fallback.ts';
@@ -302,18 +302,18 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 	}
 
 	/** One request's share of a job: told its outcome, and gone from the job when aborted. */
-	function share(job: Job, key: string, signal: AbortSignal | undefined, tell: (outcome: Outcome<string>) => void, told?: (text: string) => void): Promise<void> {
+	function share(job: Job, key: string, signal: AbortSignal | undefined, tell: (outcome: Outcome<string>) => void, onPartial?: (text: string) => void): Promise<void> {
 		job.wanted++;
 		let left = false;
 		// A request joining late is told the progress so far first.
-		if (told) {
-			job.watchers.add(told);
-			if (job.partial) told(job.partial);
+		if (onPartial) {
+			job.watchers.add(onPartial);
+			if (job.partial) onPartial(job.partial);
 		}
 		const leave = () => {
 			if (left) return;
 			left = true;
-			if (told) job.watchers.delete(told);
+			if (onPartial) job.watchers.delete(onPartial);
 			if (--job.wanted > 0 || !job.drop) return;
 			// Nobody wants it any more and it has not started: no Codex for it.
 			if (running.get(key) === job) running.delete(key);
@@ -322,7 +322,7 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 		signal?.addEventListener('abort', leave, { once: true });
 		return job.outcome.then((outcome) => {
 			signal?.removeEventListener('abort', leave);
-			if (told) job.watchers.delete(told);
+			if (onPartial) job.watchers.delete(onPartial);
 			if (!left) {
 				left = true;
 				job.wanted--;
@@ -381,23 +381,20 @@ export function translationStream(translator: Translator, texts: string[], signa
 	return new ReadableStream<Uint8Array>({
 		start(controller) {
 			const answered = new Set<number>();
-			const send = (index: number, outcome: Outcome<string>) => {
-				if (answered.has(index)) return;
-				answered.add(index);
-				if (!open) return;
+			const write = (line: TranslatedLine) => {
 				try {
-					controller.enqueue(encoder.encode(JSON.stringify(outcome.ok ? { index, text: outcome.value } : { index, error: outcome.reason }) + '\n'));
+					controller.enqueue(encoder.encode(JSON.stringify(line) + '\n'));
 				} catch {
 					leave();
 				}
 			};
+			const send = (index: number, outcome: Outcome<string>) => {
+				if (answered.has(index)) return;
+				answered.add(index);
+				if (open) write(outcome.ok ? { index, text: outcome.value } : { index, error: outcome.reason });
+			};
 			const tell = (index: number, partial: string) => {
-				if (answered.has(index) || !open) return;
-				try {
-					controller.enqueue(encoder.encode(JSON.stringify({ index, partial }) + '\n'));
-				} catch {
-					leave();
-				}
+				if (!answered.has(index) && open) write({ index, partial });
 			};
 			const fitting = texts.flatMap((text, index) => (text.length > MAX_LENGTH ? [] : [index]));
 			texts.forEach((text, index) => text.length > MAX_LENGTH && send(index, { ok: false, reason: `太長，不翻譯（超過 ${MAX_LENGTH} 字）` }));
