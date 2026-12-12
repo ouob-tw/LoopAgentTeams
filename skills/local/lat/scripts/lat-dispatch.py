@@ -391,6 +391,23 @@ def bind_card(args):
         os.close(lock)
 
 
+def check_bound_ledger_row(path, text, agent):
+    """Read-only: a card already bound to `agent` stays bound only while its ledger row says so."""
+    row = LEDGER_ROW.fullmatch(text)
+    if not row:
+        return
+    number, ledger = row.groups()
+    try:
+        items = json.loads(Path(ledger).read_text(encoding='utf-8'))['items']
+        item = next(item for item in items if str(item.get('id')) == number)
+        same = item.get('agent') == agent and Path(item.get('card') or '').resolve() == path
+    except (OSError, ValueError, KeyError, TypeError, StopIteration, AttributeError):
+        same = False
+    if not same:
+        raise Failure(f'task card {path} is already bound to {agent}, but ledger row {number} '
+                      f'({ledger}) does not hold that binding; nothing changed')
+
+
 def bind_locked(args, path):
     try:
         original = path.read_bytes()
@@ -404,9 +421,9 @@ def bind_locked(args, path):
         if match and match.group(1).strip() not in fields:
             fields[match.group(1).strip()] = match.group(2).strip()
             index = number if match.group(1).strip() == 'agent' else index
-    if fields.get('agent') != PENDING:
-        raise Failure(f'task card {path} is already bound to {fields.get("agent")}; nothing changed'
-                      if fields.get('agent') else f'task card {path} lacks the agent field')
+    bound = fields.get('agent')
+    if not bound:
+        raise Failure(f'task card {path} lacks the agent field')
     tag = fields.get('tag', '')
     if not TAG.fullmatch(tag):
         raise Failure(f'task card {path} lacks a valid tag field')
@@ -420,6 +437,13 @@ def bind_locked(args, path):
             raise Failure(f'this agent carries tag {own_tag!r}, but the card is for tag {tag!r}; '
                           'nothing changed')
     agent = agent_for_tag(read_hcom_list(), tag, name)
+    if bound != PENDING:
+        owner = CARD_AGENT.match(bound)
+        if not owner or owner.group(0) != agent:
+            raise Failure(f'task card {path} is already bound to {bound}; nothing changed')
+        check_bound_ledger_row(path, fields.get('ledger row', ''), agent)
+        print(f'agent: {agent}')  # the same agent binds again: nothing is written
+        return
     ending = '\n' if lines[index].endswith('\n') else ''
     lines[index] = f'- agent：{agent}{ending}'
     # The expected bytes keep an edit made outside the bind lock from being overwritten.
