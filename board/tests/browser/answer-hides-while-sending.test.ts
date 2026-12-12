@@ -79,8 +79,9 @@ const holdAnswer = () =>
 		window.reply = (how) => go(how);
 		window.fetch = (input, init) => {
 			// Only the board's own answer endpoint: same origin, path exactly /api/answers.
-			const target = new URL(input instanceof Request ? input.url : String(input), location.href);
-			if (target.origin !== location.origin || target.pathname !== '/api/answers') return real(input, init);
+			// An address that cannot be parsed goes to the original fetch, which rejects it as the browser does.
+			const target = (() => { try { return new URL(input instanceof Request ? input.url : String(input), location.href); } catch { return null; } })();
+			if (!target || target.origin !== location.origin || target.pathname !== '/api/answers') return real(input, init);
 			// Only a request the server would take is answered with a made-up reply.
 			const body = (() => { try { return JSON.parse(init?.body ?? ''); } catch { return null; } })() ?? {};
 			// The endpoint's own validation (routes/api/answers/+server.ts): what it would refuse goes to the real server.
@@ -280,6 +281,7 @@ test.skipIf(!CHROME)('the fake takes only the board\'s own /api/answers; any oth
 	})()`);
 	expect(outcome.other).toEqual(OTHER_ADDRESSES.map(() => '202:handed-off'));
 	expect(outcome.own).toBe('held');
-	const handedOff = await evaluate<string[]>(`window.handedOff`);
+	// The page's own background requests pass through the spy too; only the answer addresses matter here.
+	const handedOff = (await evaluate<string[]>(`window.handedOff`)).filter((href) => href.includes('/api/answers'));
 	expect(handedOff).toEqual([`${fixture.url}/api/answers-typo`, `${fixture.url}/api/answers/notify`, 'https://other.example/api/answers']);
 }, 60_000);
