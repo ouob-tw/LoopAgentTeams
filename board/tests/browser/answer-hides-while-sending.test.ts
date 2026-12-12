@@ -78,7 +78,10 @@ const holdAnswer = () =>
 		let go;
 		window.reply = (how) => go(how);
 		window.fetch = (input, init) => {
-			if (!String(input).includes('/api/answers') || String(input).includes('/notify')) return real(input, init);
+			// Only the board's own answer endpoint: same origin, path exactly /api/answers.
+			// An address that cannot be parsed goes to the original fetch, which rejects it as the browser does.
+			const target = (() => { try { return new URL(input instanceof Request ? input.url : String(input), location.href); } catch { return null; } })();
+			if (!target || target.origin !== location.origin || target.pathname !== '/api/answers') return real(input, init);
 			// Only a request the server would take is answered with a made-up reply.
 			const body = (() => { try { return JSON.parse(init?.body ?? ''); } catch { return null; } })() ?? {};
 			// The endpoint's own validation (routes/api/answers/+server.ts): what it would refuse goes to the real server.
@@ -98,6 +101,9 @@ const holdAnswer = () =>
 			});
 		};
 	})()`);
+
+/** What the fake leaves alone: a well-formed answer POST to any other address goes to the original fetch. */
+const OTHER_ADDRESSES = ['/api/answers-typo', '/api/answers/notify', 'https://other.example/api/answers'];
 
 async function answer(key: string, option = 1) {
 	await evaluate(`${cardOf(key)}.querySelectorAll('input[type=radio]')[${option - 1}].click()`);
@@ -253,3 +259,29 @@ for (const [how, project, toast, bar] of [
 		await shot(browser!.tab, `hide-refused-${how}`);
 	}, 60_000);
 }
+
+test.skipIf(!CHROME)('the fake takes only the board\'s own /api/answers; any other address goes to the original fetch', async () => {
+	await open('hide-addr', ['Q-1']);
+	// The original fetch is a spy that never reaches the network, so an other-origin address is only observed.
+	await evaluate(`(() => {
+		window.handedOff = [];
+		window.fetch = async (input) => { window.handedOff.push(new URL(input instanceof Request ? input.url : String(input), location.href).href); return new Response('handed-off', { status: 202 }); };
+	})()`);
+	await holdAnswer();
+	const body = JSON.stringify({ controllerId: 'c', questionId: 'Q-1', revision: 1, sectionSha256: 'a', select: [1], text: '', note: '' });
+	const outcome = await evaluate<{ other: string[]; own: string }>(`(async () => {
+		const other = [];
+		for (const address of ${JSON.stringify(OTHER_ADDRESSES)}) {
+			const response = await window.fetch(address, { method: 'POST', body: ${JSON.stringify(body)} });
+			other.push(response.status + ':' + await response.text());
+		}
+		// The board's own endpoint is held by the fake, not handed on.
+		const own = await Promise.race([window.fetch('/api/answers', { method: 'POST', body: ${JSON.stringify(body)} }).then(() => 'answered'), new Promise((resolve) => setTimeout(() => resolve('held'), 300))]);
+		return { other, own };
+	})()`);
+	expect(outcome.other).toEqual(OTHER_ADDRESSES.map(() => '202:handed-off'));
+	expect(outcome.own).toBe('held');
+	// The page's own background requests pass through the spy too; only the answer addresses matter here.
+	const handedOff = (await evaluate<string[]>(`window.handedOff`)).filter((href) => href.includes('/api/answers'));
+	expect(handedOff).toEqual([`${fixture.url}/api/answers-typo`, `${fixture.url}/api/answers/notify`, 'https://other.example/api/answers']);
+}, 60_000);
