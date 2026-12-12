@@ -1594,9 +1594,64 @@ class BeforeLaunchTests(LedgerCase):
         self.assertIn("tag 'nanu-other'", result.stderr)
         self.assertIn('- agent：待綁定\n', card.read_text())
         self.assertEqual(self.bind(card).returncode, 0)
-        result = self.bind(card)
+        result = self.bind(card, env=self.agent_env(tag='nanu-other'))
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('already bound to nanu-impl123-fida', result.stderr)
+        self.assertIn("tag 'nanu-other'", result.stderr)
+
+    def test_binding_again_as_the_same_agent_succeeds_and_changes_nothing(self):
+        card = self.pending_ledger_card()
+        self.launch()
+        self.assertEqual(self.bind(card).returncode, 0)
+        before = (card.read_bytes(), self.ledger.read_bytes())
+        for result in (self.bind(card),
+                       self.bind(card, '--agent', 'fida', env={'HCOM_INSTANCE_NAME': 'nanu'}),
+                       self.bind(card, '--agent', 'nanu-impl123-fida', env={})):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), 'agent: nanu-impl123-fida')
+        self.assertEqual((card.read_bytes(), self.ledger.read_bytes()), before)
+
+    def test_binding_again_is_refused_for_another_agent_or_a_conflicting_ledger_row(self):
+        card = self.pending_ledger_card()
+        self.launch()
+        self.agents.append({'name': 'nanu-impl123-zuri', 'base_name': 'zuri',
+                            'tag': 'nanu-impl123'})
+        self.assertEqual(self.bind(card).returncode, 0)
+        good = card.read_text()
+        ledger = self.ledger.read_bytes()
+
+        def refused(result, text):
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(text, result.stderr)
+            self.assertEqual((card.read_text(), self.ledger.read_bytes()), (good, ledger))
+
+        refused(self.bind(card, env=self.agent_env(base='zuri')),
+                'already bound to nanu-impl123-fida')
+        refused(self.bind(card, '--agent', 'zuri', env={'HCOM_INSTANCE_NAME': 'nanu'}),
+                'already bound to nanu-impl123-fida')
+        refused(self.bind(card, env=self.agent_env(tag='nanu-other')), "tag 'nanu-other'")
+        for edit in (lambda t: t.replace('ledger row：1 (', 'ledger row：2 ('),
+                     lambda t: t.replace('ledger row：1 (', 'ledger row：1 (/no/such/')):
+            card.write_text(edit(good))
+            changed = card.read_bytes()
+            result = self.bind(card)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('does not hold that binding', result.stderr)
+            self.assertEqual((card.read_bytes(), self.ledger.read_bytes()), (changed, ledger))
+        card.write_text(re.sub(r'(ledger row：\d+ )\(/[^)]*\)', r'\1(ledger.json)', good))
+        changed = card.read_bytes()
+        result = self.bind(card)
+        self.assertIn('malformed', result.stderr)
+        self.assertEqual((card.read_bytes(), self.ledger.read_bytes()), (changed, ledger))
+        card.write_text(good)
+        for key, value in (('agent', 'nanu-impl123-zuri'),
+                           ('card', str(card.with_name('other-card.md')))):
+            doc = json.loads(ledger)
+            doc['items'][0][key] = value
+            self.ledger.write_text(json.dumps(doc))
+            tampered = self.ledger.read_bytes()
+            result = self.bind(card)
+            self.assertIn('does not hold that binding', result.stderr)
+            self.assertEqual((card.read_text(), self.ledger.read_bytes()), (good, tampered))
 
     def test_orchestrator_can_bind_with_the_agent_option(self):
         card = self.pending_ledger_card()
@@ -1709,8 +1764,7 @@ class BeforeLaunchTests(LedgerCase):
         with mock.patch.dict(os.environ, env, clear=True):
             dispatch.bind_card(args)
         _, stderr = inner[0].communicate(timeout=60)
-        self.assertNotEqual(inner[0].returncode, 0)
-        self.assertIn('already bound to nanu-impl123-fida', stderr)
+        self.assertEqual(inner[0].returncode, 0, stderr)  # same agent: bound once, no rewrite
         self.assertIn('- agent：nanu-impl123-fida\n', card.read_text())
         row, = self.items()
         self.assertEqual((row['status'], row['agent']), ('assigned', 'nanu-impl123-fida'))
