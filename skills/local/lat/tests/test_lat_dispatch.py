@@ -1637,14 +1637,21 @@ class BeforeLaunchTests(LedgerCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('does not hold that binding', result.stderr)
             self.assertEqual((card.read_bytes(), self.ledger.read_bytes()), (changed, ledger))
-        card.write_text(good)
-        doc = json.loads(ledger)
-        doc['items'][0]['agent'] = 'nanu-impl123-zuri'
-        self.ledger.write_text(json.dumps(doc))
-        tampered = self.ledger.read_bytes()
+        card.write_text(re.sub(r'(ledger row：\d+ )\(/[^)]*\)', r'\1(ledger.json)', good))
+        changed = card.read_bytes()
         result = self.bind(card)
-        self.assertIn('does not hold that binding', result.stderr)
-        self.assertEqual((card.read_text(), self.ledger.read_bytes()), (good, tampered))
+        self.assertIn('malformed', result.stderr)
+        self.assertEqual((card.read_bytes(), self.ledger.read_bytes()), (changed, ledger))
+        card.write_text(good)
+        for key, value in (('agent', 'nanu-impl123-zuri'),
+                           ('card', str(card.with_name('other-card.md')))):
+            doc = json.loads(ledger)
+            doc['items'][0][key] = value
+            self.ledger.write_text(json.dumps(doc))
+            tampered = self.ledger.read_bytes()
+            result = self.bind(card)
+            self.assertIn('does not hold that binding', result.stderr)
+            self.assertEqual((card.read_text(), self.ledger.read_bytes()), (good, tampered))
 
     def test_orchestrator_can_bind_with_the_agent_option(self):
         card = self.pending_ledger_card()

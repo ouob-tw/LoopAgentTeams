@@ -395,6 +395,9 @@ def check_bound_ledger_row(path, text, agent):
     """Read-only: a card already bound to `agent` stays bound only while its ledger row says so."""
     row = LEDGER_ROW.fullmatch(text)
     if not row:
+        if text:
+            raise Failure(f'task card {path} is already bound to {agent}, but its ledger row '
+                          f'field {text!r} is malformed; nothing changed')
         return
     number, ledger = row.groups()
     try:
