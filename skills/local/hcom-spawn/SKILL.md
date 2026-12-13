@@ -21,8 +21,7 @@ description: "召喚其他 client 的 Agent 透過 HCOM 協作時使用：叫一
 | 後端實作，複雜以外 | `gpt-6.2-sol` | `medium` | 改走「後端實作，複雜」列，從它的起始 effort 開始 |
 | 機械性工作 | `claude-sonnet-5-5` | `low` | `medium` → 換 `claude-opus-5-5` `medium` → `high` → `xhigh` → 換 `claude-fable-5-2` `medium` |
 | 資安相關實作 | `claude-opus-5-5` | `high` | `xhigh` → 換 `claude-fable-5-2` `medium` |
-| 程式審查（前後端都適用），實作者是 Claude | `gpt-6.3-astra` | `medium` | `high` |
-| 程式審查（前後端都適用），實作者是 Codex | `claude-opus-5-5` | `medium` | `high` |
+| 程式審查（前後端都適用） | `gpt-6.3-astra` | `medium` | `high` |
 | QA | `gpt-6.1-terra`；需要 passkey／虛擬認證器，或要檢查登入工作階段邊界（過期、撤銷、未登入）時，直接用 `gpt-6.1-sol` | `medium` | 結束時仍有無法證實的項目（證據不足）或卡住，改召喚 `gpt-6.1-sol` `medium` 的 QA 接手那些項目；再卡住、或直接用 sol 的 QA 卡住，升 `high` → 換 `gpt-6.3-astra` `medium` |
 | 分析師（/analyst） | `claude-fable-5-2` | `medium` | `high` → `xhigh`；Fable 不可用才換 `gpt-6.3-astra` `medium` |
 | 其他或混合 | 依任務內容選上面一列 | | |
@@ -42,8 +41,8 @@ description: "召喚其他 client 的 Agent 透過 HCOM 協作時使用：叫一
 
 使用者的指定優先於上表：
 
-- 只說「Codex」時用 `gpt-6.1-sol` `medium`，程式審查照「實作者是 Claude」那列（Spec 審查照 LAT 的指定）；只說「Claude」時，表中模型本來就是 Claude 的列照表走；預設是 GPT 的列改用 Claude：後端實作複雜以外用 `claude-sonnet-5-5` `medium`，複雜用 `claude-opus-5-5` `medium`，程式審查照「實作者是 Codex」那列，QA 用 `claude-sonnet-5-5` `medium`。
-- 升級路線在派工時定下，寫進任務檔，卡住時照它走，不重新查表。表中模型沒被「只說」改掉的任務，走表中該任務列的升級欄。被改掉模型的任務：「只說 Claude」的後端實作複雜以外同「前端，複雜以外」、複雜同「前端，複雜」、程式審查同「實作者是 Codex」列，「只說 Codex」的程式審查同「實作者是 Claude」列；其餘被改掉的任務（QA、「只說 Codex」的實作）不換模型，沿 `low` → `medium` → `high` → `xhigh` 一次升一級。
+- 只說「Codex」時用 `gpt-6.1-sol` `medium`（程式審查照表，Spec 審查照 LAT 的指定）；只說「Claude」時，表中模型本來就是 Claude 的列照表走；預設是 GPT 的列改用 Claude：後端實作複雜以外用 `claude-sonnet-5-5` `medium`，複雜用 `claude-opus-5-5` `medium`，程式審查用 `claude-opus-5-5` `medium`，QA 用 `claude-sonnet-5-5` `medium`。
+- 升級路線在派工時定下，寫進任務檔，卡住時照它走，不重新查表。表中模型沒被「只說」改掉的任務，走表中該任務列的升級欄。被改掉模型的任務：「只說 Claude」的後端實作複雜以外同「前端，複雜以外」、複雜同「前端，複雜」、程式審查用 `claude-opus-5-5`，升級 `high`；其餘被改掉的任務（QA、「只說 Codex」的實作）不換模型，沿 `low` → `medium` → `high` → `xhigh` 一次升一級。
 - 指定了 effort 上限時，升級不超過它。
 - 指定表外模型時，先用工具查該 client 的可用模型，必要時查官方文件，確認正確 ID、可用性與支援的 effort。能唯一對應就用；有歧義或無法使用才詢問，不擅自換模型。不支援 `medium` 時用已查證的可用級別並說明。
 - Claude CLI 啟動時不驗證模型 ID，打錯的 ID 照樣啟動並顯示在畫面上，所以啟動成功不代表 ID 正確。
