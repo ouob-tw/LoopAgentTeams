@@ -42,7 +42,8 @@ description: "召喚其他 client 的 Agent 透過 HCOM 協作時使用：叫一
 
 使用者的指定優先於上表：
 
-- 只說「Codex」時用 `gpt-6.1-sol` `medium`，程式審查改用 `gpt-6.3-astra` `medium` → `high`（Spec 審查照 LAT 的指定）；只說「Claude」時，表中模型本來就是 Claude 的列照表走；預設是 GPT 的列改用 Claude：後端實作複雜以外用 `claude-sonnet-5-5` `medium`（升級同「前端，複雜以外」），複雜用 `claude-opus-5-5` `medium`（升級同「前端，複雜」），程式審查用 `claude-opus-5-5` `medium` → `high`，QA 用 `claude-sonnet-5-5` `medium`。卡住時升級照派工時選定的任務列，不依模型查，也不論任務是前端或後端。
+- 只說「Codex」時用 `gpt-6.1-sol` `medium`，程式審查照「實作者是 Claude」那列（Spec 審查照 LAT 的指定）；只說「Claude」時，表中模型本來就是 Claude 的列照表走；預設是 GPT 的列改用 Claude：後端實作複雜以外用 `claude-sonnet-5-5` `medium`，複雜用 `claude-opus-5-5` `medium`，程式審查照「實作者是 Codex」那列，QA 用 `claude-sonnet-5-5` `medium`。
+- 升級路線在派工時定下，寫進任務檔，卡住時照它走，不重新查表：沒被覆蓋的任務走表中該列；只說「Claude」時 Sonnet 同「前端，複雜以外」、Opus 同「前端，複雜」、審查同「實作者是 Codex」那列；只說「Codex」的實作任務沿用最後一列的做法，不換模型、一次升一級。
 - 指定了 effort 上限時，升級不超過它。
 - 指定表外模型時，先用工具查該 client 的可用模型，必要時查官方文件，確認正確 ID、可用性與支援的 effort。能唯一對應就用；有歧義或無法使用才詢問，不擅自換模型。不支援 `medium` 時用已查證的可用級別並說明。
 - Claude CLI 啟動時不驗證模型 ID，打錯的 ID 照樣啟動並顯示在畫面上，所以啟動成功不代表 ID 正確。
