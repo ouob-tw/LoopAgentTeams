@@ -38,7 +38,7 @@ def ensure_running(record):
 [ "$#" = 5 ] && [ "$*" = "issue view 897 --json body,state,labels" ] || exit 2
 cat "$HOME/issue"
 '''), ('hcom', r'''
-[ "$*" = "events --last 1" ] && exit 0
+[ "$#" = 3 ] && [ "$1" = events ] && [ "$2" = --last ] && [ "$3" = 1 ] && exit 0
 [ "$#" = 14 ] && [ "$1" = 1 ] && [ "$3" = --tag ] && [ -n "$4" ] || exit 2
 [ "$5 $6 $7 $8" = "--go --name boss --model" ] && [ -n "$9" ] || exit 2
 [ "${13}" = --hcom-prompt ] && [ -n "${14}" ] || exit 2
