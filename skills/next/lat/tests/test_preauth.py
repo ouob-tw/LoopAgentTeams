@@ -413,6 +413,20 @@ class HoldTests(WriteCase):
         self.decision('PUSH-1')
         self.assertEqual(self.release('PUSH-1').returncode, 0)
 
+    def test_do_push_hook_compares_actual_ref_and_commit(self):
+        git(self.repo, 'update-ref', 'refs/remotes/origin/dev', self.held)
+        flags = ('do', '--action', 'push', '--branch', 'dev', '--commit', 'dev', '--')
+        for branch, commit, expected in (('dev', self.held, 0), ('main', self.held, 1),
+                                         ('dev', git(self.repo, 'rev-parse', 'HEAD^'), 1)):
+            refs = f'refs/heads/dev {commit} refs/heads/{branch} {"0"*40}\n'
+            wrapper = ('import subprocess, sys; sys.exit(subprocess.run('
+                       f'sys.argv[1:], input={refs!r}, text=True).returncode)')
+            result = self.run_tool(*flags, sys.executable, '-c', wrapper, sys.executable,
+                                   '-c', DRIVER, str(SCRIPTS), 'preauth', 'pre-push', 'origin')
+            self.assertEqual(result.returncode, expected, result.stderr)
+            self.assertEqual(self.records()[-1]['commit'], self.held)
+            self.assertEqual(self.records()[-1]['result'], 'failed' if expected else 'succeeded')
+
     def test_held_push_and_deploy_and_active_hook(self):
         self.add()
         for action, flags in [('push', ['--branch', 'dev']), ('deploy-prod', [])]:
@@ -431,6 +445,22 @@ class HoldTests(WriteCase):
 
 
 class DoTests(WriteCase):
+    def test_manual_install_is_not_an_approval_override(self):
+        self.decision('D1')
+        result = self.run_tool('do', '--action', 'install-host', '--question', 'D1',
+                               '--commit', 'HEAD', '--', sys.executable, '-c', 'open("ran","w").close()')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('install-host requires', result.stderr)
+        self.assertFalse((self.repo / 'ran').exists())
+
+    def test_notices_options_are_refused(self):
+        self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        result = self.run_tool('do', '--action', 'merge', '--branch', 'dev', '--commit', '1234567',
+                               '--to', 'other', '--', sys.executable, '-c', 'open("ran", "w").close()')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('merge sends no notices', result.stderr)
+        self.assertFalse((self.repo / 'ran').exists())
+
     def test_auto_manual_denied_failure_and_correction(self):
         flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', '1234567')
         run = ('--', sys.executable, '-c', 'open("ran", "w").close()')
@@ -458,6 +488,23 @@ class DoTests(WriteCase):
         for field in ('依預先授權自動執行', '人工核准（合併、推送、部署）', '免確認開工', '設定寫入',
                       '已更正：clarified', '人工核准，待決 D1', '依據：allow merge'):
             self.assertIn(field, report.stdout)
+
+    def test_linked_controller_uses_shared_human_answer(self):
+        linked = self.root / 'linked'
+        git(self.repo, 'worktree', 'add', '-q', '--detach', str(linked))
+        self.decision('D1', status='pending')
+        self.write(self.sessions / f'claude-{SESSION}.json', json.dumps(dict(
+            version=2, agent='orch', client='claude', session_id=SESSION, round=1,
+            workspace=str(linked), status='active')))
+        self.write(linked / '.lat/decisions/D1.md', '- status: answered\n## 答覆\n- 來源：local\n')
+        flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', '1234567',
+                 '--question', 'D1', '--', sys.executable, '-c', 'pass')
+        denied = self.run_tool(*flags, cwd=linked)
+        self.assertEqual(denied.returncode, 1, denied.stderr)
+        self.assertEqual(self.records(), [])
+        self.decision('D1')
+        result = self.run_tool(*flags, cwd=linked)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_manual_partial_deploy_across_projects(self):
         self.decision('D1')
@@ -558,11 +605,16 @@ class AutomaticDeploy(WriteCase):
             if (SCRIPTS / name).exists():
                 self.write(self.scripts / name, (SCRIPTS / name).read_text())
         self.write(self.root / 'skills/three-tier-testing2/scripts/suite-gate.py',
-                   'def load_registry(top): return {}\n'
-                   'def lacking_full_suites(top, version, registry): return []\n')
+                   'import json, subprocess\n'
+                   'def load_registry(top): return json.loads((top/".suite-gate.json").read_text())\n'
+                   'def lacking_full_suites(top, version, registry):\n'
+                   '    assert registry["full_suites"] == [{"cwd":".","command":"test"}]\n'
+                   '    assert version == subprocess.check_output(["git","rev-parse","HEAD"], cwd=top, text=True).strip()\n'
+                   '    return []\n')
+        self.write(self.repo / '.suite-gate.json', '{"full_suites":[{"cwd":".","command":"test"}]}')
         self.write(self.project_file, 'integration_branch="dev"\n[actions.deploy-test]\n'
                    'allow=true\ntarget="stage"\n')
-        self.write(self.bin / 'hcom', '#!/bin/sh\necho \'[{"name":"orch"}]\'\n')
+        self.write(self.bin / 'hcom', '#!/bin/sh\n[ "$*" = "list --json" ] || exit 99\necho \'[{"name":"orch"}]\'\n')
 
     def test_no_recipients_and_failed_result(self):
         result = self.run_tool('do', '--action', 'deploy-test', '--commit', 'HEAD', '--partial',
@@ -584,3 +636,52 @@ class AutomaticDeploy(WriteCase):
         self.assertIn('not live on HCOM', result.stderr)
         self.assertFalse((self.repo / 'ran').exists())
         self.assertEqual(self.records(), [])
+
+    def test_notice_delivery_and_last_minute_revocation(self):
+        self.write(self.bin / 'hcom', f'#!{sys.executable}\n' + r"""
+import datetime, json, sys
+from pathlib import Path
+args = sys.argv[1:]
+events = Path("events")
+if args == ["list", "--json"]:
+    print('[{"name":"orch"},{"name":"other"}]')
+elif args[:-1] == ["send", "@other", "--intent", "inform", "--name", "orch", "--"]:
+    settings = Path(".lat/preauth.toml")
+    if Path("revoke").exists():
+        settings.write_text(settings.read_text().replace("allow=true", "allow=false"))
+    event = dict(type="message", id=1 if not events.exists() else 2,
+                 ts=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                 data={"from":"orch", "scope":"mentions", "mentions":["other"],
+                       "delivered_to":["other"], "text":args[-1]})
+    events.write_text(json.dumps(event))
+elif (args[:7] == ["events", "--type", "message", "--from", "orch", "--full", "--after"]
+      and len(args) == 10 and args[8:] == ["--last", "200"]):
+    assert datetime.datetime.fromisoformat(args[7]).tzinfo
+    print(events.read_text())
+else:
+    sys.exit(99)
+""")
+        self.write(self.repo / '.lat/sessions/old.json', '{"status":"active","hcom_name":"other"}')
+        flags = ('do', '--action', 'deploy-test', '--commit', 'HEAD',
+                 '--', sys.executable, '-c', 'open("actions", "a").write("run")')
+        result = self.run_tool(*flags)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        auto, = self.records()
+        self.assertEqual((auto['notice_before'], auto['notice_after']), (1, 2))
+        (self.repo / 'revoke').touch()
+        result = self.run_tool(*flags)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual((self.repo / 'actions').read_text(), 'run')
+        self.assertEqual(self.records(), [auto])
+
+    def test_after_notice_failure_keeps_failed_deploy_history_and_report(self):
+        result = self.run_tool('do', '--action', 'deploy-test', '--commit', 'HEAD',
+                               '--', sys.executable, '-c',
+                               'import pathlib,sys; pathlib.Path(sys.argv[1]).write_text('
+                               '"#!/bin/sh\\nexit 1\\n"); raise SystemExit(9)', str(self.bin / "hcom"))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('after-notice', result.stderr)
+        history = json.loads((self.repo / '.lat/deploy-history.jsonl').read_text())
+        self.assertEqual(history['result'], 'failed')
+        self.assertEqual(self.records()[0]['result'], 'failed')
+        self.assertIn('通知失敗', self.run_tool('report').stdout)

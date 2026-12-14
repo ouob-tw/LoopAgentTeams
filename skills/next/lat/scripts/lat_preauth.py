@@ -866,8 +866,7 @@ def rerun_only_merge_problems(top, version, ledger):
             f"{', '.join(map(str, group.get('failed_first') or []))}; record "
             f"{fingerprint[:12] or 'unknown'}). A reviewer must look at those failures; record "
             'it on the round ledger with `lat.py ledger review-result --row <row> --reviewer '
-            f'<name> --clean --rerun-ack {fingerprint[:12] or "<fingerprint>"} --note "<what the '
-            'failures were>"`, then check again')))
+            f'<name> --clean --rerun-ack {fingerprint[:12] or "<fingerprint>"}`, then check again')))
     return problems
 
 
@@ -1211,9 +1210,20 @@ def check_lines(result):
 
 def other_controllers(workspace, session, action_repo=None):
     own = session_name(workspace, session)
-    others = [r['agent'] for top in filter(None, (workspace, action_repo))
-              for r in session_records(top) if r.get('status') == 'active'
-              and r.get('agent') and r['agent'] != own]
+    others = []
+    for top in filter(None, (workspace, action_repo)):
+        others.extend(r['agent'] for r in session_records(top) if r.get('status') == 'active'
+                      and r.get('agent') and r['agent'] != own)
+        # Coexisting LAT 1 controllers need notices too. Never use their grants or ledgers.
+        for path in (shared_lat_dir(top) / 'sessions').glob('*.json'):
+            try:
+                peer = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(peer, dict) and peer.get('status') == 'active':
+                name = peer.get('hcom_name')
+                if isinstance(name, str) and name and name != own:
+                    others.append(name)
     return own, others
 
 
@@ -1414,11 +1424,11 @@ def records_path(top, session, round_number):
 
 
 def append_record(top, session, round_number, entry):
-    path = records_path(top, session, round_number)
-    try:
-        original = path.read_bytes()
-    except FileNotFoundError:
-        original = None
+    return append_result(records_path(top, session, round_number), entry)
+
+
+def append_result(path, entry):
+    original = _current_bytes(path)
     entry = dict(at=datetime.now(timezone.utc).isoformat(timespec='seconds'), **entry)
     text = (original or b'').decode('utf-8') + json.dumps(entry, ensure_ascii=False) + '\n'
     write_text_atomic(path, text, expected=original)
@@ -1438,9 +1448,10 @@ def restore(path, original, written):
 def decision_path(top, record, decision):
     if not DECISION_ID.fullmatch(decision or ''):
         raise Refused(f'invalid decision record ID `{decision}`')
-    directory = record.get('decisions_path')
-    directory = Path(directory) if isinstance(directory, str) else shared_lat_dir(top) / 'decisions'
-    return directory / f'{decision}.md'
+    workspace = Path(record.get('workspace', top))
+    if ask := sys.modules.get('lat_ask'):
+        return ask.decision(workspace, decision)
+    return shared_lat_dir(workspace) / 'decisions' / f'{decision}.md'
 
 
 def sections(text, heading):
@@ -1735,6 +1746,8 @@ def grant_locked(args, top, session, target, values):
 
 
 def report_notice(identifier):
+    if identifier is None:
+        return '通知失敗'
     return f'無人可通知（{identifier}，未發訊息）' if isinstance(identifier, str) else f'#{identifier}'
 
 
@@ -1790,19 +1803,6 @@ def deploy_entry(args, **extra):
         extra['partial'] = True
     return top, dict(action=args.action, target=target, commit=commit,
                      **extra)
-
-
-def append_deploy(top, entry):
-    path = deploy_history_path(top)
-    with locked(path.with_name(f'.{path.name}.lock')):
-        try:
-            original = path.read_bytes()
-        except FileNotFoundError:
-            original = None
-        entry = dict(at=datetime.now(timezone.utc).isoformat(timespec='seconds'), **entry)
-        write_text_atomic(path, (original or b'').decode('utf-8')
-                          + json.dumps(entry, ensure_ascii=False) + '\n', expected=original)
-    return path
 
 
 def require_human_answer(top, record, question):
@@ -1925,16 +1925,24 @@ def cmd_do(args):
         raise Refused('--branch is required only for merge and push')
     if args.partial and action not in DEPLOY_ACTIONS:
         raise Refused('--partial is for deploy-test and deploy-prod')
+    if action == 'install-host' and args.question:
+        raise Refused('install-host requires an allow verdict and notices; drop --question')
+    if args.to and (action in BRANCH_ACTIONS or args.question):
+        raise Refused(f'{action} sends no notices in this mode; drop --to')
     repo = action_repo(args)
     record, number = current_round(top, sid)
-    if repo:
-        round_ledger(top, sid)  # An unverified controller cannot act via another project.
+    if repo or args.question:
+        round_ledger(top, sid)  # Also guard manual and cross-project execution.
     if action != 'merge':
         args.commit = resolve_version(repo_top(args.workspace), args.commit)
         if not args.commit:
             raise Refused('unknown commit in the action repository')
-    result = evaluate(action, branch=args.branch, commit=args.commit,
-                      workspace=args.workspace, session=sid)
+
+    def check():
+        return evaluate(action, branch=args.branch, commit=args.commit,
+                        workspace=args.workspace, session=sid)
+
+    result = check()
     entry = dict(action=action, target=args.branch, commit=args.commit)
     if args.question:
         require_human_answer(top, record, args.question)
@@ -1942,8 +1950,10 @@ def cmd_do(args):
     elif result['verdict'] == 'allow':
         entry.update(kind='auto', basis=verdict_line(result))
     else:
+        step = ('Resolve the install conditions first' if action == 'install-host'
+                else 'After human approval add --question <ID>')
         raise Refused(f'check did not allow {action}, so the command was not run: '
-                      f'{verdict_line(result)}. After human approval add --question <ID>')
+                      f'{verdict_line(result)}. {step}')
     if repo:
         entry['action_repo'] = str(repo)
     deploy = None
@@ -1953,22 +1963,42 @@ def cmd_do(args):
     notices = action in MAIN_CHECKOUT_ACTIONS and not args.question
     if notices:
         entry['notice_before'] = notify(args, f'開始 {action}（{args.commit}）')
+        # A notification can take minutes. Never act on a stale approval or deploy target.
+        if repo:
+            round_ledger(top, sid)
+        if current_round(top, sid)[1] != number or (deploy and deploy_entry(args, **approval) != deploy):
+            raise Refused('round or deploy target changed during notification; check again')
+        latest = check()
+        if latest['verdict'] != 'allow':
+            raise Refused(verdict_line(latest))
+        entry['basis'] = verdict_line(latest)
         entry['started'] = current_time().isoformat()
     status = run_marked(command, dict(action=action, branch=args.branch, commit=args.commit))
     entry['result'] = 'succeeded' if status == 0 else 'failed'
-    try:
-        if notices:
+    failures = []
+    # Deployment history is the next check's safety input, independent of HCOM or round state.
+    if deploy:
+        history = deploy_history_path(deploy[0])
+        try:
+            with locked(history.with_name(f'.{history.name}.lock')):
+                append_result(history, dict(deploy[1], result=entry['result']))
+        except DO_ERRORS as error:
+            failures.append(f'deploy history {history}: {error}')
+    if notices:
+        try:
             entry['notice_after'] = notify(args, f'{action}：{entry["result"]}（{args.commit}）')
+        except DO_ERRORS as error:
+            entry['notice_after'] = None
+            failures.append(f'after-notice: {error}')
+    try:
         with locked(session_lock(top, sid)):
-            if current_round(top, sid)[1] != number:
-                raise Refused('the active round changed')
             path = append_record(top, sid, number, entry)
             print(f'recorded {entry["kind"]} → {path}')
-            if deploy:
-                append_deploy(deploy[0], dict(deploy[1], result=entry['result']))
     except DO_ERRORS as error:
-        print(f'the command ran and {entry["result"]}, but notice or recording failed. '
-              f'Check report and deploy history before retrying: {error}', file=sys.stderr)
+        failures.append(f'round record: {error}')
+    if failures:
+        print(f'the command ran and {entry["result"]}. Check report and deploy history before '
+              f'retrying: {"; ".join(failures)}', file=sys.stderr)
         return 2
     return exit_status(status)
 
@@ -2254,18 +2284,24 @@ def delivery_check(record):
 
 def recheck(path, workspace, sid, sent):
     try:
+        exempt = re.search(r'^- advisor: exempt preauth-ask\b', Path(path).read_text(), re.M)
         found = read_decision_action(path)
         if not found:
-            return None, None
+            return (f'{Path(path).stem} 沒有 `- action:` 行' if exempt else None), None
         action, branch, commit = found
         if action in BRANCH_ACTIONS and not branch:
             return f'- action: {action} <分支> [版本]', None
         result = evaluate(action, branch=branch, commit=commit, workspace=workspace, session=sid)
     except DO_ERRORS as error:
         return None, f'LAT 預先授權重查失敗：{error}'
+    detail = f'{Path(path).stem}（{verdict_line(result)}）'
+    if exempt:
+        if result['verdict'] == 'allow' or set(result['reason_kinds']) - {*USER_ONLY_KINDS, 'error'}:
+            return f'{detail} 不符合免諮詢條件，請改依參謀流程處理', None
+        if 'error' in result['reason_kinds']:
+            return None, f'{detail} 免諮詢重查無法判斷，未攔下'
     if result['verdict'] != 'allow':
         return None, None
-    detail = f'{Path(path).stem}（{verdict_line(result)}）'
     if sent:
         return None, f'{detail} 此題目前已預先授權，可由使用者決定撤回'
     step = '外觀修改交參謀定案' if action == 'appearance' else '直接以 lat.py preauth do 執行'
