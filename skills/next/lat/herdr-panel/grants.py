@@ -40,14 +40,18 @@ def legacy(record, workspace, sid, command):
     number = len(record.get('history', [])) + 1
     path = lat / 'unattended' / f'{sid}-r{number}.json'
     versions = grants.read(path)
-    if command == 'review':
-        return review(workspace, sid, number, versions, path)
-    settings, problems = resolve_mode(lat, record)
+    settings, problems, modes = resolve_mode(lat, record)
     mode = settings['mode']
     enabled = record.get('status') == 'active' and mode['value'] == 'unattended'
     current = versions[-1] if versions and not versions[-1]['ended_at'] else None
     if current and (not enabled or grants.now() >= deadline(versions)):
+        # Reflect expiry in the review without modifying the original grant.
+        expired = grants.now() >= deadline(versions)
+        current.update(ended_at=deadline(versions).isoformat() if expired else None,
+                       end_reason='time-limit' if expired else 'mode-manual')
         current = None
+    if command == 'review':
+        return review(workspace, sid, number, versions, path)
     pending = enabled and not versions and (mode['layer'] in ('project', 'global')
               or str(mode.get('source')).startswith('board-launch:'))
     draft = path.with_suffix('.draft.json')
@@ -55,7 +59,7 @@ def legacy(record, workspace, sid, command):
                 state='active' if current else 'pending-goal' if pending else 'none',
                 version=current, ends_at=deadline(versions).isoformat() if current else None,
                 draft=json.loads(draft.read_text()) if draft.exists() else None,
-                layer_modes=layer_modes(lat, record), last_end=versions[-1] if versions and not current else None,
+                layer_modes=modes, last_end=versions[-1] if versions and not current else None,
                 files=list(map(str, [lat / 'sessions' / f'{sid}.json', path, draft,
                                      lat / 'preauth.toml', preauth.global_path()])))
 
@@ -102,7 +106,8 @@ def resolve_mode(lat, record):
                    for key, (value, name, source) in found.items()})
     if problems:
         values['mode'] = dict(value='manual', layer='default', source=None)
-    return values, problems
+    modes = {layer.name: (preauth.section(layer, ('unattended',)) or {}).get('mode') for layer in layers}
+    return values, problems, modes
 
 
 def parse(value):
@@ -124,19 +129,6 @@ def deadline(versions):
     """When the open version's time limit runs out, counted from the current grant's anchor."""
     return parse(anchor(versions)['started_at']) + timedelta(
         hours=versions[-1]['stop']['max_hours'])
-
-
-def layer_modes(lat, record):
-    """The mode each layer itself sets, None where it sets none; the project's may be
-    follow-global. What the status card lists as 各層設定."""
-    def mode_of(values):
-        return values.get('mode') if isinstance(values, dict) else None
-
-    found = dict(controller=mode_of(record.get('unattended') if isinstance(record, dict) else None))
-    for name, path in (('project', lat / 'preauth.toml'), ('global', preauth.global_path())):
-        layer, _ = preauth.file_layer(name, path)
-        found[name] = mode_of(layer.data.get('unattended'))
-    return found
 
 
 def board_request_problem(session, versions, evidence, source, version):
@@ -231,7 +223,7 @@ def review(workspace, sid, number, versions, path):
                               checks=re.findall(r'^- (.+ ← .+)', text, re.M), sample=data.get('sample'),
                               revert_to=data.get('revert'), state='overturned' if answer else 'open',
                               answer=answer[-1] if answer else None))
-        else:
+        elif data.get('status') in ('pending', 'answered', 'approved'):
             asked.append(dict(id=key, title=title, state='answered' if answer else 'open',
                               answer=answer[-1] if answer else None))
     view = dict(goals=goals, asked=asked, items=items, grant=goals[-1]['goal'])
@@ -259,12 +251,18 @@ def journal_command(args, record):
             grants.store(path, sid, number, versions)
         if args.command == 'status':
             mode = 'unattended' if current else 'manual'
-            hours = current['stop']['max_hours'] if current else INITIAL['max_hours']
-            settings = dict(mode=mode, max_hours=hours, **(current['scope'] if current else {}))
+            lat = preauth.shared_lat_dir(workspace)
+            settings, problems, modes = resolve_mode(lat, record)
+            modes['controller'] = mode
+            overrides = dict(mode=mode)
+            if current:
+                overrides.update(current['scope'], max_hours=current['stop']['max_hours'])
+            for key, value in overrides.items():
+                settings[key] = dict(value=value, layer='controller')
             result = dict(status='ok', session=sid, round=number, state='active' if current else 'none',
-                          version=board_version(current), layer_modes={'controller': mode},
-                          settings={k: dict(value=v, layer='controller') for k, v in settings.items()},
-                          files=[record['state_path'], str(path)],
+                          version=board_version(current), layer_modes=modes, problems=problems,
+                          settings=settings, files=[record['state_path'], str(path),
+                                                    str(lat / 'preauth.toml'), str(preauth.global_path())],
                           last_end=board_version(versions[-1]) if versions and not current else None,
                           ends_at=deadline(versions).isoformat() if current else None)
         elif args.command == 'review':

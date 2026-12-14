@@ -362,7 +362,7 @@ def delegated_cards(view):
     same round does not bring them back; only the review keeps them."""
     goals = view.get("goals") if isinstance(view.get("goals"), list) else []
     ends = [goal.get("version") for goal in goals
-            if isinstance(goal, dict) and goal.get("ended_at") and goal.get("end_reason") != "superseded"
+            if isinstance(goal, dict) and (goal.get("ended_at") or goal.get("end_reason")) and goal.get("end_reason") != "superseded"
             and isinstance(goal.get("version"), int)]
     last_end = max(ends, default=0)
     items = view.get("items") if isinstance(view.get("items"), list) else []

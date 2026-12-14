@@ -125,6 +125,17 @@ echo '{"delivered_to":["orch"]}'
             [status] = self.board('unattended', *opts, helper=helper)['unattended']
             self.assertEqual(status['state'], 'active', status)
         self.assertEqual(grant.read_bytes(), original)
+        decisions = self.root / '.lat/decisions'
+        decisions.mkdir(exist_ok=True)
+        (decisions / 'D8.md').write_text('- session: old\n- status: assumed\n- grant: r2 v1\n'
+                                        '- advisor: proxy assume-defaults\n- choice: A\n')
+        expired = json.loads(original)
+        expired['versions'][0]['started_at'] = '2000-01-01T00:00:00+00:00'
+        grant.write_text(json.dumps(expired))
+        [status] = self.board('unattended', *opts)['unattended']
+        self.assertEqual(status['state'], 'none')
+        self.assertEqual(status['review']['delegated'], [])
+        self.assertEqual(json.loads(grant.read_text()), expired)
         second.write_text(second.read_text() + ' ')
         [bad] = self.board('ledger', *opts)['ledgers']
         self.assertIn('seal mismatch', bad['reason'])
@@ -193,6 +204,9 @@ echo '{"delivered_to":["orch"]}'
                  data='## Continue?\n\nA. Yes\nB. No\n')
         review = self.board('review', *self.opts)['view']
         self.assertEqual(review['asked'][0]['id'], 'D1')
+        (self.root / '.lat/decisions/D2.md').write_text(
+            '- session: sid\n- grant: r1 v2\n- status: advisor-resolved\n- choice: A\n')
+        self.assertEqual(self.board('review', *self.opts)['view']['asked'], review['asked'])
         first, second = review['goals']
         self.assertEqual(first['ended_at'], second['started_at'])
         self.assertGreater(second['started_at'], first['started_at'])
@@ -212,6 +226,11 @@ echo '{"delivered_to":["orch"]}'
         self.board('unattended-settings-write', '--layer=global',
                    '--expected-sha256=' + settings['sha256'], '--changes={"max_hours":6}')
         self.assertEqual(self.board('unattended-settings')['global']['values']['max_hours'], 6)
+        [status] = self.board('unattended', *self.opts)['unattended']
+        self.assertEqual(status['settings']['max_hours']['value'], 6)
+        self.assertTrue(status['settings']['ticket_confirmation']['value'])
+        self.assertEqual(status['state'], 'none')
+        self.assertIn(settings['path'], status['files'])
         self.assertTrue(self.board('preauth-read')['layers']['global']['actions']['merge']['allow'])
 
     def test_installed_without_local_skills(self):
