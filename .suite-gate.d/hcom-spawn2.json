@@ -1,0 +1,20 @@
+{
+  "map": [
+    {
+      "paths": [
+        "skills/next/hcom-spawn/**"
+      ],
+      "tests": [
+        "skills/next/hcom-spawn/tests/test_block_broadcast.py",
+        "skills/next/hcom-spawn/tests/test_block_start_ack.py",
+        "skills/next/hcom-spawn/tests/test_close_agent.py",
+        "skills/next/hcom-spawn/tests/test_empty_panes.py",
+        "skills/next/hcom-spawn/tests/test_reap.py",
+        "skills/next/hcom-spawn/tests/test_screen.py",
+        "skills/next/hcom-spawn/tests/test_spawn.py",
+        "skills/next/hcom-spawn/tests/test_spawn_guard.py",
+        "skills/next/hcom-spawn/tests/test_spawn_watch.py"
+      ]
+    }
+  ]
+}
