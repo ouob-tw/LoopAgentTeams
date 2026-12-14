@@ -19,6 +19,8 @@ def write(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         tmp.write((json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode())
+        tmp.flush()
+        os.fsync(tmp.fileno())
     os.replace(tmp.name, path)
 
 
@@ -36,12 +38,42 @@ def session(args):
         return hook(args.client)
     sid = os.environ.get(CLIENTS[args.client])
     path = session_path(args.client, sid)
+    import lat_ledger
+    record = json.loads(path.read_text()) if path.exists() else {}
     if args.action == 'activate':
-        write(path, dict(version=2, client=args.client, session_id=sid, status='active',
-                         workspace=str(args.workspace.resolve(strict=True))))
-    else:
-        path.unlink(missing_ok=True)
+        workspace = args.workspace.resolve(strict=True)
+        if record.get('status') != 'active':
+            agent = os.environ.get('HCOM_INSTANCE_NAME', sid)
+            number, ledger = lat_ledger.activate(workspace, sid, agent, args.integration_branch)
+            write(path, dict(version=2, client=args.client, session_id=sid, status='active',
+                             workspace=str(workspace), agent=agent, round=number, ledger=ledger,
+                             started_at_utc=lat_ledger.now()))
+        elif record['workspace'] != str(workspace):
+            raise ValueError('Deactivate the current workspace first')
+    elif record.get('status') == 'active':
+        if args.force_unfinished and not (args.reason or '').strip():
+            raise ValueError('Give --force-unfinished --reason TEXT')
+        reason = delivery(record)
+        if reason and not args.force_unfinished:
+            raise ValueError(f'{reason}\nFinish the work or use --force-unfinished --reason TEXT')
+        if ask := sys.modules.get('lat_ask'):
+            ask.close_grant(Path(record['workspace']), sid, record['round'], args.reason or 'deactivate')
+        write(path, dict(record, status='inactive', force_reason=args.reason, delivery_error=reason))
     print(path)
+
+
+def delivery(record):
+    import lat_ledger
+    try:
+        doc = lat_ledger.read(Path(record['ledger']))
+        if preauth := sys.modules.get('lat_preauth'):
+            for line in preauth.delivery_check(record):
+                print(line, file=sys.stderr)
+        lat_ledger.check(doc, tracker=True)
+        if handover := sys.modules.get('lat_handover'):
+            return handover.retro_gate(record, doc)
+    except (OSError, ValueError) as error:
+        return str(error)
 
 
 def hook(client):
@@ -58,30 +90,43 @@ def hook(client):
         return subprocess.run([sys.executable, LEGACY, 'hook', '--client', client],
                               input=raw).returncode
     if payload.get('hook_event_name') == 'Stop':
-        reason = stop_reason(payload.get('last_assistant_message'), record)
+        try:
+            reason = stop_reason(payload.get('last_assistant_message'), record, payload.get('stop_hook_active'))
+        except (OSError, ValueError) as error:
+            reason = str(error)
         if reason:
             print(json.dumps(dict(decision='block', reason=reason), ensure_ascii=False))
 
 
-def stop_reason(message, record):
+def stop_reason(message, record, repeat):
     lines = message.rstrip().splitlines() if isinstance(message, str) else []
     tag, separator, summary = lines[-1].partition(':') if lines else ('', '', '')
     if not separator or tag not in ('DONE', 'DECIDE', 'NO REPLY'):
         return 'End the last nonblank line with a labeled report (DONE:, DECIDE: or NO REPLY:).'
     state = Path(record['workspace']) / '.lat/v2'
     if tag == 'DECIDE':
-        return check_questions(state, record['session_id'], summary)
-    if tag == 'NO REPLY':
-        return check_wait(state, record)
+        reason = check_questions(state, record, summary, repeat)
+    elif tag == 'NO REPLY':
+        reason = check_wait(state, record)
+    else:
+        reason = delivery(record)
+    if reason:
+        return reason
+    if ask := sys.modules.get('lat_ask'):
+        return ask.stop_reason(message, record)
 
 
-def check_questions(state, sid, summary):
+def check_questions(state, record, summary, repeat):
+    sid, workspace = record['session_id'], Path(record['workspace'])
+    seen = set(record.get('sent', []))
     for item in re.split(r'[,，、]', summary):
         pair = re.fullmatch(r'([A-Za-z0-9_.-]+)[ \t]+(r[0-9]+)', item.strip())
         if not pair:
             return 'List every pending ID with its revision, e.g. DECIDE: D1 r1, D2 r2.'
         identifier, revision = pair.groups()
-        path = state / 'decisions' / f'{identifier}.md'
+        path = state.parent / 'decisions' / f'{identifier}.md'
+        if not path.exists():
+            path = state / 'decisions' / f'{identifier}.md'
         try:
             header = path.read_text().split('\n## ', 1)[0]
         except FileNotFoundError:
@@ -89,6 +134,18 @@ def check_questions(state, sid, summary):
         fields = dict(re.findall(r'^- (status|session|version): (.+)$', header, re.M))
         if fields != dict(status='pending', session=sid, version=revision):
             return f'Check {identifier} {revision} against this session’s pending records in {path.parent}.'
+        if preauth := sys.modules.get('lat_preauth'):
+            ask = sys.modules.get('lat_ask')
+            sent = identifier in seen or bool(ask and ask.sent(workspace, sid, identifier))
+            block, warning = preauth.recheck(path, workspace, sid, sent)
+            if block and not repeat:
+                return block
+            if block:
+                print(block, file=sys.stderr)
+            if warning:
+                print(warning, file=sys.stderr)
+        seen.add(identifier)
+    write(session_path(record['client'], sid), dict(record, sent=sorted(seen)))
 
 
 def check_wait(state, record):
@@ -159,7 +216,10 @@ def register(groups):
         dest='action', required=True)
     start = actions.add_parser('activate', help='Enable LAT 2 for the current client session')
     start.add_argument('--workspace', type=Path, default=Path.cwd())
-    actions.add_parser('deactivate', help='Remove this activation and restore legacy routing')
+    start.add_argument('--integration-branch')
+    stop = actions.add_parser('deactivate', help='Remove this activation and restore legacy routing')
+    stop.add_argument('--force-unfinished', action='store_true')
+    stop.add_argument('--reason')
     actions.add_parser('hook', help='Route a client hook payload from stdin')
     setup = actions.add_parser('install', help='Replace legacy hook commands with the router')
     setup.add_argument('--codex-home', type=Path, default=os.environ.get('CODEX_HOME', '~/.codex'))
