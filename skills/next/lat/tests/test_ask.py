@@ -381,3 +381,10 @@ class Questions(unittest.TestCase):
         for card in ('## 建置快取\nA. 清除暫存檔\nB. 沿用',
                      '## 訂閱頁日期格式\nA. ISO\nB. 本地格式'):
             self.assertIn('advisor-resolved', self.cli('ask', '--category', 'technical', card=card))
+
+    def test_payment_history_is_still_protected_when_deleting_it(self):
+        calls = self.votes('AAAA')
+        for option in ('刪除所有付款紀錄', 'Delete payment history'):
+            self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical',
+                          card=f'## Cleanup\nA. {option}\nB. Cancel'))
+        self.assertFalse(calls)
