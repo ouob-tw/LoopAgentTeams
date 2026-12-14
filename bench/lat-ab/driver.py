@@ -184,7 +184,7 @@ reviewed change back for correction. End with DONE: <result> only at delivery.""
                 continue
         if re.search(r"(?m)^DONE:", answer):
             if state["checklist"] is None:
-                raise RuntimeError("delivery before confirmed dispatch")
+                raise SystemExit(87)  # Work failure before dispatch, all checklist items missed.
             state["checklist"]["done"] = True
             return
         if re.search(r"(?m)^(DECIDE:|QUESTION:)", answer) or answer.endswith(("?", "？")):

@@ -23,18 +23,24 @@ def allowed(path, body):
 
 
 class Budget:
-    def __init__(self, limit, stop=None):
+    def __init__(self, limit, stop=None, on_transport=None):
+        self.on_transport = on_transport
         self.limit = limit
         self.requests = []
         self.tokens = 0
         self.reason = None
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.stop = stop or threading.Event()
 
     def halt(self, reason):
-        self.reason = self.reason or reason
-        if reason not in ("tokens", "transport"):
-            self.stop.set()
+        with self.lock:
+            if reason not in ("tokens", "transport"):
+                self.stop.set()
+                self.reason = reason
+            elif self.reason is None:
+                self.reason = reason
+                if reason == "transport" and self.on_transport:
+                    self.on_transport()
 
     def stopped(self):
         return self.reason is not None or self.stop.is_set()

@@ -30,3 +30,19 @@ class Interim(unittest.TestCase):
             budget.halt(reason)
             self.assertTrue(budget.stopped())
             self.assertEqual(shared.is_set(), reason in ("authentication", "quota"))
+
+    def test_transport_fault_callback_fires_once_before_cleanup(self):
+        shared = Event()
+        faults = []
+
+        def fault():
+            faults.append(1)
+            if len(faults) > 2:
+                shared.set()
+
+        for i in range(3):
+            budget = Budget(40, shared, fault)
+            budget.halt("transport")
+            budget.halt("transport")
+            self.assertEqual(shared.is_set(), i == 2)
+        self.assertEqual(len(faults), 3)

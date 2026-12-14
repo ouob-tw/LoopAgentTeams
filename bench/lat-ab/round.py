@@ -146,6 +146,8 @@ exec uv run --no-project python "$HOME/inside.py"
                         status = (budget.reason or "batch stopped") if budget and budget.stopped() else "timeout"
                         break
         if budget:
+            if status == 86:
+                budget.halt("isolation")
             save(out / "transport.json", budget.record())
         elapsed = time.monotonic() - start
         save(out / "attempt.json", dict(id=args.id, container=name, status=status, elapsed_seconds=elapsed))
@@ -154,6 +156,7 @@ exec uv run --no-project python "$HOME/inside.py"
             isolation = out / "record/isolation.json"
             if isolation.exists() and not all(json.loads(isolation.read_text()).values()):
                 budget.halt("isolation")
+                save(out / "transport.json", budget.record())
         sp.run(["docker", "rm", "-f", name], check=True)
     if budget and status and (out / "record/state.json").exists():
         export(out / "record", **json.loads((out / "record/state.json").read_text()))

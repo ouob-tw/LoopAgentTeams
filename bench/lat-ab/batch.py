@@ -46,9 +46,9 @@ def batch(args):
     def environment_failure(source):
         with failure_lock:
             failures.append(source)
-            save(args.out / "environment.json", failures)
             if len(failures) > 2:
                 stop.set()
+            save(args.out / "environment.json", failures)
 
     for i, arm, ref in jobs:
         (args.out / f"{i}-{arm}.marker").touch()
@@ -58,7 +58,7 @@ def batch(args):
         i, arm, ref = job
         other = next(f"{j}-{a}.marker" for j, a, _ in jobs if (j, a) != (i, arm))
         out = args.out / f"{i}-{arm}"
-        budget = Budget(args.token_cap, stop)
+        budget = Budget(args.token_cap, stop, lambda: environment_failure(out.name))
         try:
             launch(argparse.Namespace(lock=args.lock, id=i, version=arm, ref=ref, out=out,
                                       issue=args.tracker / f"{i}.json", other=args.out / other,
@@ -68,10 +68,10 @@ def batch(args):
         except (SystemExit, Exception) as error:
             path = out / "attempt.json"
             status = json.loads(path.read_text())["status"] if path.exists() else None
-            if budget.reason == "tokens" or status == "timeout":
+            if budget.reason == "tokens" or status in ("timeout", 87):
                 save(out / "verdict.json", "incorrect")
                 return dict(status="undelivered", seconds=10800)
-            if not stop.is_set():
+            if not stop.is_set() and budget.reason != "transport":
                 environment_failure(out.name)
             return dict(status=budget.reason or type(error).__name__, seconds=time.monotonic() - start)
 
@@ -90,6 +90,7 @@ def batch(args):
             def failed_control():
                 environment_failure(out.name + "/grading")
                 if stop.is_set():
+                    save(args.out / "batch.json", dict(jobs=jobs, attempts=results, stopped=True))
                     raise SystemExit("third environment failure in batch")
 
             verdict = grade(row, (out / "record/delivery.patch").read_bytes(), out / "grading", failed_control)

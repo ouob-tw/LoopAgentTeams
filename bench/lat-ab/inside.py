@@ -53,7 +53,7 @@ except OSError:
     checks["tracker_unreachable"] = True
 save("isolation.json", checks)
 if not all(checks.values()):
-    sys.exit("isolation failure")
+    sys.exit(86)
 
 suffix = "2" if config["version"] == "next" else ""
 session = ["uv", "run", "--no-project", "python"]
