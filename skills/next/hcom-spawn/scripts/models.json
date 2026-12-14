@@ -1,0 +1,32 @@
+{
+  "efforts": ["low", "medium", "high", "xhigh"],
+  "models": {
+    "sonnet": "claude-sonnet-5-5",
+    "opus": "claude-opus-5-5",
+    "fable": "claude-fable-5-2",
+    "astra": "gpt-6.3-astra",
+    "sol": "gpt-6.2-sol",
+    "terra": "gpt-6.1-terra",
+    "qa-sol": "gpt-6.1-sol"
+  },
+  "routes": {
+    "frontend": ["sonnet medium", "opus medium high xhigh", "fable medium"],
+    "frontend-complex": ["opus medium high xhigh", "fable medium"],
+    "backend": ["sol medium", "astra medium high xhigh", "fable medium high"],
+    "backend-complex": ["astra medium high xhigh", "fable medium high"],
+    "mechanical": ["sonnet low medium", "opus medium high xhigh", "fable medium"],
+    "security": ["opus high xhigh", "fable medium"],
+    "review": ["astra medium high"],
+    "qa": ["terra medium", "qa-sol medium high", "astra medium"],
+    "qa-sol": ["qa-sol medium high", "astra medium"],
+    "analyst": ["fable medium high xhigh"]
+  },
+  "qa_sol": ["passkey", "virtual-authenticator", "expiry", "revocation", "unauthenticated"],
+  "unavailable": {"analyst": ["astra medium"]},
+  "claude": {
+    "backend": "frontend", "backend-complex": "frontend-complex",
+    "review": ["opus medium high"], "qa": ["sonnet medium high xhigh"],
+    "qa-sol": ["sonnet medium high xhigh"]
+  },
+  "codex": {"review": "review", "default": ["qa-sol medium high xhigh"]}
+}

@@ -1,0 +1,100 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
+
+
+class Dispatch(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.env = dict(PATH=tmp.name, HOME=tmp.name, XDG_STATE_HOME=tmp.name)
+        for tool in ('hcom', 'herdr'):
+            fake = self.root / tool
+            fake.write_text(r'''#!/bin/sh
+case "$1" in
+    events)
+        [ "$2" = --last ] && exit 0
+        [ "$2" = --sql ] && [ "$4 $5 $6 $7 $8" = "--type life --action stopped --full" ] || exit 2
+        printf "%s" "$EVENT"
+        exit ;;
+    1) [ "$3" = --tag ] && [ "$5 $6" = "--go --name" ] && [ "$8" = --model ] || exit 2 ;;
+    r) [ "$3 $4" = "--go --name" ] && [ -n "$5" ] || exit 2 ;;
+    *) exit 2 ;;
+esac
+printf "%s\n" "$@"
+''')
+            fake.chmod(0o700)
+
+    def cli(self, *args, script='spawn.py', payload=None, code=0):
+        result = subprocess.run([sys.executable, str(SCRIPTS / script), *args],
+                                env=self.env, input=json.dumps(payload), text=True,
+                                capture_output=True, cwd=self.root)
+        self.assertEqual(result.returncode, code, result.stderr)
+        return result.stdout.splitlines()
+
+    def test_review_dispatch_records_route_and_passes_exact_flags(self):
+        brief = self.root / 'job.md'
+        brief.write_text('Review')
+        lines = self.cli('spawn', 'review', '--name', 'me', '--tag', 'me-review',
+                         '--brief', str(brief))
+        self.assertEqual(lines[:12], ['1', 'codex', '--tag', 'me-review', '--go', '--name',
+                                     'me', '--model', 'gpt-6.3-astra', '-c',
+                                     'model_reasoning_effort="medium"', '--yolo'])
+        self.assertIn(str(brief), lines[-1])
+        self.assertEqual(json.loads((self.root / 'job.md.route.json').read_text()),
+                         [['gpt-6.3-astra', 'medium'], ['gpt-6.3-astra', 'high']])
+
+    def test_selection(self):
+        for options, expected in [
+            ('qa', 'gpt-6.1-terra medium'),
+            ('backend --vendor claude --skill-model gpt-6.3-astra', 'claude-sonnet-5-5 medium'),
+            ('backend-complex --vendor claude', 'claude-opus-5-5 medium'),
+            ('review --vendor codex', 'gpt-6.3-astra medium'),
+            ('review --vendor claude', 'claude-opus-5-5 medium'),
+            ('security --vendor codex', 'gpt-6.1-sol medium'),
+            ('mechanical --vendor claude', 'claude-sonnet-5-5 low'),
+            ('review --skill-model gpt-6.2-sol', 'gpt-6.2-sol medium'),
+            ('review --model gpt-special --skill-model gpt-6.2-sol', 'gpt-special medium'),
+            ('analyst --unavailable', 'gpt-6.3-astra medium'),
+            ('security --cap medium', 'claude-opus-5-5 medium'),
+        ]:
+            with self.subTest(options=options):
+                self.assertEqual(json.loads(self.cli('plan', *options.split())[0])[0], expected.split())
+        for reason in ['passkey', 'virtual-authenticator', 'expiry', 'revocation', 'unauthenticated']:
+            self.assertEqual(json.loads(self.cli('plan', 'qa', '--qa', reason)[0]),
+                             [['gpt-6.1-sol', 'medium'], ['gpt-6.1-sol', 'high'], ['gpt-6.3-astra', 'medium']])
+        self.cli('plan', 'review', '--skill-model', 'gpt-special', code=2)
+        self.cli('plan', 'qa', '--vendor', 'claude', '--model', 'gpt-6.2-sol', code=2)
+
+    def test_hook(self):
+        launch = """hcom 1 codex --model gpt-6.3-astra -c 'model_reasoning_effort="medium"' --yolo"""
+        for prefix, model, code in [
+            ('HCOM_TASK=review ', 'gpt-6.3-astra', 0),
+            ('HCOM_TASK=review ', 'gpt-6.2-sol', 2),
+            ('', 'claude-opus-5-5', 2),
+            ('', 'gpt-unlisted', 2),
+            ('HCOM_USER_MODEL=gpt-unlisted ', 'gpt-unlisted', 0),
+            ('HCOM_USER_MODEL=gpt-other ', 'gpt-unlisted', 2),
+            ('HCOM_TASK=qa HCOM_QA=passkey ', 'gpt-6.1-terra', 2),
+        ]:
+            command = prefix + launch.replace('gpt-6.3-astra', model)
+            self.cli(script='spawn-guard.py', payload={'tool_input': {'command': command}}, code=code)
+
+    def test_resume_replays_saved_options_once_and_repairs_missing_permission(self):
+        for tool, flags, extra in [
+            ('codex', ['--model', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="medium"', '--yolo'], []),
+            ('claude', ['--model', 'claude-opus-5-5', '--effort', 'medium'], ['--dangerously-skip-permissions']),
+        ]:
+            snapshot = dict(tool=tool, launch_args=json.dumps(flags))
+            self.env['EVENT'] = json.dumps({'data': {'snapshot': snapshot}})
+            self.assertEqual(self.cli('resume', 'old', '--name', 'me'),
+                             ['r', 'old', '--go', '--name', 'me', *extra])
+        self.env['EVENT'] = '{}'
+        self.cli('resume', 'old', '--name', 'me', code=2)
