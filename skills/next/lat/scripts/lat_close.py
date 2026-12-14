@@ -106,7 +106,9 @@ def issue_closes(command):
     for call in gh_issue_commands(command):
         if len(call.args) < 3:
             continue
-        issue = call.args[2]
+        # A URL and a bare number may name the same issue. Require a separate
+        # close when the spelling differs and the target cannot be proven.
+        issue = re.sub(r'^https?://[^/]+/[^/]+/[^/]+/issues/([0-9]+)/?(?:[?#].*)?$', r'\1', call.args[2])
         if call.args[:2] == ['issue', 'edit'] and call.body:
             edits[issue] = call
         if call.args[:2] == ['issue', 'close']:
@@ -179,6 +181,7 @@ def close_check(record, payload):
             # Reading the tracker now would see stale checkboxes. Only trust an
             # adjacent, unconditional body replacement whose success gates close.
             adjacent = (edit.plain and close.plain and edit.repo == close.repo
+                        and edit.args[2] == issue
                         and edit.end + 1 == close.start and edit.separator == '&&')
             body = new_body(edit.body, command, cwd) if adjacent else None
             if body is None:

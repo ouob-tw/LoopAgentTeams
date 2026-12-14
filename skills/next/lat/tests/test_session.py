@@ -158,6 +158,7 @@ class Session(unittest.TestCase):
         first.write_text(base.replace('pending', 'answered'))
         self.assertEqual(self.stop('NO REPLY: D1 r1 answered, waiting for QA'), '')
         self.blocked('NO REPLY: 請你確認 D1 r1')
+        self.assertEqual(self.stop('NO REPLY: D1 r1 已答覆，請你確認 D2 r1'), '')
         first.write_text(base.replace('r1', 'r2'))
         self.blocked('NO REPLY: D1')
 
@@ -200,6 +201,8 @@ cat body
         self.assertEqual(close('gh issue close 5').returncode, 0)
         self.assertEqual(close("gh issue edit 5 -b '- [ ] new' && gh issue close 5").returncode, 2)
         self.assertEqual(close("gh issue edit 5 -b '- [ ] new' && echo updated && gh issue close 5").returncode, 2)
+        self.assertEqual(close("gh issue edit https://github.com/o/r/issues/5 -b '- [ ] verify' "
+                               "&& gh issue close 5 -R o/r").returncode, 2)
         gh.write_text('#!/bin/sh\nexit 1\n')
         self.assertIn('systemMessage', json.loads(close('gh issue close 5').stdout))
 
