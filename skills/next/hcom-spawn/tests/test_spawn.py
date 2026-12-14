@@ -20,12 +20,19 @@ class Dispatch(unittest.TestCase):
             fake.write_text(r'''#!/bin/sh
 case "$1" in
     events)
-        [ "$2" = --last ] && exit 0
-        [ "$2" = --sql ] && [ "$4 $5 $6 $7 $8" = "--type life --action stopped --full" ] || exit 2
+        [ "$*" = 'events --last 1' ] && exit 0
+        [ "$2" = --sql ] && [ -n "$3" ] && [ "$4 $5 $6 $7 $8" = "--type life --action stopped --full" ] || exit 2
+        [ "$#" = 12 ] && [ "$9 ${10} ${11} ${12}" = '--last 1 --name me' ] || exit 2
         printf "%s" "$EVENT"
         exit ;;
-    1) [ "$3" = --tag ] && [ "$5 $6" = "--go --name" ] && [ "$8" = --model ] || exit 2 ;;
-    r) [ "$3 $4" = "--go --name" ] && [ -n "$5" ] || exit 2 ;;
+    1) [ "$#" = 14 ] && [ "$3 $4" = "--tag me-job" -o "$3 $4" = "--tag me-review" ] || exit 2
+       [ "$5 $6 $7 $8" = "--go --name me --model" ] && [ -n "$9" ] || exit 2
+       [ "${13}" = --hcom-prompt ] && [ -n "${14}" ] && [ -n "${11}" ] || exit 2
+       case "$2 ${10} ${12}" in
+           'codex -c --yolo'|'claude --effort --dangerously-skip-permissions') ;;
+           *) exit 2 ;;
+       esac ;;
+    r) [ "$#" = 5 ] && [ -n "$2" ] && [ "$3 $4 $5" = "--go --name me" ] || exit 2 ;;
     *) exit 2 ;;
 esac
 printf "%s\n" "$@"
@@ -68,7 +75,7 @@ printf "%s\n" "$@"
             with self.subTest(options=options):
                 self.assertEqual(json.loads(self.cli('plan', *options.split())[0])[0], expected.split())
         for reason in ['passkey', 'virtual-authenticator', 'expiry', 'revocation', 'unauthenticated']:
-            self.assertEqual(json.loads(self.cli('plan', 'qa', '--qa', reason)[0]),
+            self.assertEqual(json.loads(self.cli('plan', 'qa', '--qa', reason, '--vendor', 'codex')[0]),
                              [['gpt-6.1-sol', 'medium'], ['gpt-6.1-sol', 'high'], ['gpt-6.3-astra', 'medium']])
         self.cli('plan', 'review', '--skill-model', 'gpt-special', code=2)
         self.cli('plan', 'qa', '--vendor', 'claude', '--model', 'gpt-6.2-sol', code=2)
@@ -96,6 +103,8 @@ printf "%s\n" "$@"
 
     def test_hook(self):
         launch = """hcom 1 codex --model gpt-6.3-astra -c 'model_reasoning_effort="medium"' --yolo"""
+        explicit = 'HCOM_USER_MODEL=gpt-6.3-astra ' + launch.replace('medium', 'low')
+        self.cli(script='spawn-guard.py', payload={'tool_input': {'command': explicit}})
         for prefix, model, code in [
             ('HCOM_TASK=review ', 'gpt-6.3-astra', 0),
             ('HCOM_TASK=review ', 'gpt-6.2-sol', 2),
@@ -108,14 +117,16 @@ printf "%s\n" "$@"
             command = prefix + launch.replace('gpt-6.3-astra', model)
             self.cli(script='spawn-guard.py', payload={'tool_input': {'command': command}}, code=code)
 
-    def test_resume_replays_saved_options_once_and_repairs_missing_permission(self):
-        for tool, flags, extra in [
-            ('codex', ['--model', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="medium"', '--yolo'], []),
-            ('claude', ['--model', 'claude-opus-5-5', '--effort', 'medium'], ['--dangerously-skip-permissions']),
+    def test_resume_replays_saved_options_once_without_adding_permissions(self):
+        for tool, flags in [
+            ('codex', ['--model', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="medium"', '--yolo']),
+            ('codex', ['--model', 'gpt-6.3-astra', '--sandbox', 'read-only']),
+            ('claude', ['--model', 'claude-opus-5-5', '--effort', 'medium']),
+            ('claude', ['--model', 'claude-opus-5-5', '--dangerously-skip-permissions']),
         ]:
             snapshot = dict(tool=tool, launch_args=json.dumps(flags))
             self.env['EVENT'] = json.dumps({'data': {'snapshot': snapshot}})
             self.assertEqual(self.cli('resume', 'old', '--name', 'me'),
-                             ['r', 'old', '--go', '--name', 'me', *extra])
+                             ['r', 'old', '--go', '--name', 'me'])
         self.env['EVENT'] = '{}'
         self.cli('resume', 'old', '--name', 'me', code=2)

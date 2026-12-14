@@ -106,6 +106,22 @@ class CloseAgentTest(unittest.TestCase):
         self.assertEqual(host.closed_panes(), ['p2'])
         self.assertEqual(host.panes, {'p1', 'p3'})
 
+    def test_replacement_during_no_pid_response_is_not_stopped(self):
+        host = Host([row('vare', 'p1'), row('vare-job', 'p2')], {'p1', 'p2'})
+        original = host.hcom
+
+        def replace(*args):
+            result = original(*args)
+            if args[0] == 'kill':
+                host.agents['vare-job']['session_id'] = 'replacement'
+            return result
+
+        host.hcom = replace
+        code, out = self.run_helper(host, 'vare-job')
+        self.assertEqual(code, 1, out)
+        self.assertFalse(any(call[1] == 'stop' for call in host.calls))
+        self.assertEqual(host.closed_panes(), [])
+
     def test_pane_shared_with_another_agent_is_not_touched(self):
         host = Host([row('vare', 'p1'), row('vare-board-gazu', 'p2'), row('other', 'p2')],
                     {'p1', 'p2'})

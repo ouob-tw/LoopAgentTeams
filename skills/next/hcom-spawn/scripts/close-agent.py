@@ -89,6 +89,11 @@ def kill(name, caller):
     return ('no-pid' if 'No tracked PID' in out else 'failed'), out
 
 
+def same_launch(original, current):
+    return current is not None and all(original.get(key) == current.get(key)
+                                       for key in ('session_id', 'launch_context'))
+
+
 def close(name, rows, caller):
     """Close one agent; return (ok, report line)."""
     pane, untied = tie(name, rows, caller)
@@ -97,6 +102,9 @@ def close(name, rows, caller):
         return False, f'{name}: not closed: {untied}'
     how, out = kill(name, caller)
     if how == 'no-pid':
+        current = listed(caller)
+        if not current or not same_launch(rows[name], current.get(name)) or tie(name, current, caller) != (pane, untied):
+            return False, f'{name}: not stopped: cannot confirm the original launch and pane'
         code, out = hcom('stop', name, '--name', caller)
         how = 'stopped' if code == 0 else 'failed'
     error = None
@@ -156,7 +164,7 @@ def agents(args):
         current = listed(args.name)
         if current is None or name not in rows or name not in current:
             ok, line = False, f'{name}: not closed: not in hcom list'
-        elif current[name].get('launch_context') != rows[name].get('launch_context'):
+        elif not same_launch(rows[name], current[name]):
             ok, line = False, f'{name}: not closed: launch changed'
         else:
             ok, line = close(name, current, args.name)

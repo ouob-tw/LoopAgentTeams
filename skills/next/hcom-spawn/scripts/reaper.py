@@ -570,6 +570,10 @@ def read_keeps(directory):
     try:
         for keep in keeps:
             parse_time(keep['until'])
+            if 'released_at' in keep:
+                if not isinstance(keep['released_at'], str):
+                    raise ValueError('invalid release timestamp')
+                parse_time(keep['released_at'])
     except (TypeError, ValueError) as error:
         raise Failure(f'keep records unreadable: {error}') from error
     return keeps

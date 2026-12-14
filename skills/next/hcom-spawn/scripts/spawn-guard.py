@@ -172,8 +172,10 @@ def allowed(launch):
         if policy.get('HCOM_USER_MODEL') and not vendor:
             vendor = launch['client']
         names = [task] if task else (['qa'] if 'HCOM_QA' in policy else ROUTES)
+        explicit = policy.get('HCOM_USER_MODEL') or (not vendor and policy.get('HCOM_SKILL_MODEL'))
         return any((model, launch['effort']) in route(
             name, vendor=vendor, model=policy.get('HCOM_USER_MODEL'),
+            effort=launch['effort'] if explicit else None,
             skill_model=policy.get('HCOM_SKILL_MODEL'), cap=policy.get('HCOM_CAP', 'xhigh'),
             qa=policy.get('HCOM_QA'), unavailable=policy.get('HCOM_UNAVAILABLE') == '1')
             for name in names)

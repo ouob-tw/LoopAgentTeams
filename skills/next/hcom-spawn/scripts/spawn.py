@@ -33,8 +33,7 @@ def resume(target, name):
     if not saved or not saved['model']:
         raise ValueError('Cannot verify the original model. Inspect the stopped session.')
     # hcom r already replays launch_args. Duplicating options breaks Codex.
-    extra = [] if saved['permission'] else [PERMISSION[tool]]
-    return subprocess.call(['hcom', 'r', target, '--go', '--name', name, *extra])
+    return subprocess.call(['hcom', 'r', target, '--go', '--name', name])
 
 
 def main():

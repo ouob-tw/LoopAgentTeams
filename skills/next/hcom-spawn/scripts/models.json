@@ -28,5 +28,5 @@
     "review": ["opus medium high"], "qa": ["sonnet medium high xhigh"],
     "qa-sol": ["sonnet medium high xhigh"]
   },
-  "codex": {"review": "review", "default": ["qa-sol medium high xhigh"]}
+  "codex": {"review": "review", "qa-sol": "qa-sol", "default": ["qa-sol medium high xhigh"]}
 }

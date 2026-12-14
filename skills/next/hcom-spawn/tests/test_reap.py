@@ -572,6 +572,17 @@ class EventWaitTests(ReapTestCase):
 
 
 class KeepTests(ReapTestCase):
+    def test_invalid_release_marker_never_ends_a_keep(self):
+        service = self.dead_agent('gone')
+        self.set_hcom([('orch', 'orch', service)])
+        self.assertEqual(self.keep(service).returncode, 0)
+        path = self.state / 'lat/reaper/keeps.json'
+        data = json.loads(path.read_text())
+        data['keeps'][0]['released_at'] = True
+        path.write_text(json.dumps(data))
+        self.assertEqual(self.run_reaper('reap').returncode, 1)
+        self.assertTrue(self.alive(service))
+
     def test_naive_expiry_uses_taipei_even_on_a_utc_host(self):
         service = self.dead_agent('gone')
         self.set_hcom([('orch', 'orch', service)])
