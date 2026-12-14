@@ -64,10 +64,10 @@ def fields(text):
 
 def shared(workspace):
     if (workspace / '.git').is_file():
-        common = subprocess.check_output(['git', '-C', str(workspace), 'rev-parse',
-                                          '--path-format=absolute', '--git-common-dir'],
+        # Older Git echoes unknown rev-parse options into stdout, including --path-format.
+        common = subprocess.check_output(['git', '-C', str(workspace), 'rev-parse', '--git-common-dir'],
                                          text=True, timeout=10)
-        return Path(common.strip()).parent / '.lat'
+        return (workspace / common.strip()).resolve().parent / '.lat'
     return workspace / '.lat'
 
 
