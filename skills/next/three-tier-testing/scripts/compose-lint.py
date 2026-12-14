@@ -9,12 +9,11 @@ CANDIDATE = re.compile(r'(?:(?:docker-)?compose(?:[.-].*)?\.ya?ml|\.env(?:\..*)?
 VARIABLE = re.compile(r'\$(?:\{|[A-Za-z_])')
 # Preserve quoted # and commas, and keep interpolation defaults together.
 TOKEN = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|\$\{[^}]*\}|[\[\]{},]|(?<!\S)#.*|.''')
-FIELD = re.compile(r'''^["']?([\w.-]+)["']?\s*:(?:\s+|$)(.*)''')
+FIELD = re.compile(r'''^(?:(["'])([\w.-]+)\1\s*:|([\w.-]+)\s*:(?=\s|$))(.*)''')
 
 
-def fields(text, parents):
+def fields(text, stack):
     """Yield paths and scalar values for a block line, including nested flow collections."""
-    stack = [parents]
     word = ''
     for match in TOKEN.finditer(text):
         token = match.group()
@@ -40,7 +39,7 @@ def fields(text, parents):
 def scalar(word, parents):
     field = FIELD.match(word.strip())
     if field:
-        return parents + [field[1]], field[2].strip()
+        return parents + [field[2] or field[3]], field[4].strip()
     return parents, word.strip()
 
 
@@ -48,6 +47,7 @@ def violations(path, tier):
     integration = tier == 'integration'
     named = False
     stack = []
+    flow = [[]]
     for line, raw in enumerate(path.read_text(encoding='utf-8-sig').splitlines(), 1):
         text = raw.lstrip()
         if not text or text.startswith('#'):
@@ -56,11 +56,11 @@ def violations(path, tier):
         item = text.startswith('- ')
         while stack and (stack[-1][0] > indent or (stack[-1][0] == indent and not item)):
             stack.pop()
-        parents = stack[-1][1] if stack else []
-        for keys, value in fields(text.removeprefix('- '), parents):
+        flow[0] = stack[-1][1] if stack else []
+        for keys, value in fields(text.removeprefix('- '), flow):
             if not keys:
                 continue
-            if not value:
+            if not value and len(flow) == 1:
                 stack.append((indent, keys))
             key = keys[-1]
             literal = value.strip('"\'')
@@ -76,14 +76,15 @@ def violations(path, tier):
             if 'env_file' in keys:
                 if integration and key == 'env_file':
                     yield line, 'integration must not use env_file'
-                elif literal and literal not in ('[', '{') and Path(literal).name == '.env':
-                    yield line, 'env_file must not load production .env'
+                elif (not integration and key in ('env_file', 'path') and
+                      literal not in ('', '[', '{') and Path(literal) != Path('.env.e2e')):
+                    yield line, 'env_file must use .env.e2e, never production .env'
             if integration and VARIABLE.search(value.replace('$$', '')):
                 yield line, 'integration must not use variable substitution'
             if integration and 'environment' in keys:
                 if (key == 'environment' and literal not in ('', '[', '{') and
                         ('=' not in literal or literal.endswith('='))) or (
-                        key != 'environment' and literal.lower() in ('', 'null', '~')):
+                        key != 'environment' and value.lower() in ('', 'null', '~')):
                     yield line, 'give each environment key a literal value'
             if 'ports' in keys and re.search(r'(?:^|:)(\d+):\1(?:/\w+)?$', literal):
                 yield line, 'publish on a different host port'
@@ -97,8 +98,9 @@ def main():
                         help='files or project directories (default: current directory)')
     failed = False
     for source in parser.parse_args().paths:
-        for path in sorted(source.iterdir()) if source.is_dir() else [source]:
-            if path.name in ALLOWED or not CANDIDATE.fullmatch(path.name):
+        directory = source.is_dir()
+        for path in sorted(source.iterdir()) if directory else [source]:
+            if path.name in ALLOWED or (directory and not CANDIDATE.fullmatch(path.name)):
                 continue
             if path.name not in TESTS:
                 issues = [(1, 'use compose[.integration|.e2e].yml or .env[.e2e|.example]')]

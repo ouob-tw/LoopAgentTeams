@@ -1878,7 +1878,7 @@ def gap_reason(gap, config):
 # Signs in a failed run on another host that the host lacks something (a program, a build of
 # a package for its platform, the Python asked for) rather than the test failing: exit code
 # 127, or a line of the output matching one of these. They only decide that the run is done
-# again here; the run here decides the result. references/suite-gate.md lists them.
+# again here; the run here decides the result.
 ENV_EXIT = 127
 ENV_SIGNS = [re.compile(pattern) for pattern in (
     # bash (English, Chinese locale), zsh
@@ -8031,8 +8031,7 @@ def run_background_suite(root, checkout, registry, suite, commit, fp, prepared):
 
 
 def cmd_background(repo):
-    """Fill in missing full-suite passes on the local integration branch: the steps in
-    references/suite-gate.md (Background full suites)."""
+    """Fill in missing full-suite passes on the local integration branch."""
     root = repo_root(Path(repo))
     if root is None:
         warn(f'background: {repo} is not a Git work tree')

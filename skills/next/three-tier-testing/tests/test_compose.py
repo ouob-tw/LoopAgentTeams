@@ -70,3 +70,49 @@ networks:
 '''}, 1)
         for line in (1, 4, 7):
             self.assertIn(f'compose.e2e.yml:{line}:', out)
+
+    def test_flow_and_block_environment(self):
+        out = self.lint({'compose.integration.yml': '''name: demo_integration
+services:
+  app:
+    environment:
+      - FIRST
+      - SECOND=
+      - THIRD=literal
+    image: "example#tag:$VERSION"
+    command: |
+      echo ${URL}
+''', 'compose.e2e.yml': '''name: demo_e2e
+services:
+  app:
+    env_file: [".env.test"]
+'''}, 1)
+        for line in (5, 6, 8, 10):
+            self.assertIn(f'compose.integration.yml:{line}:', out)
+        self.assertNotIn('compose.integration.yml:7:', out)
+        self.assertIn('compose.e2e.yml:4:', out)
+
+    def test_multiline_flow_and_compact_keys(self):
+        out = self.lint({'compose.e2e.yml': '''name: demo_e2e
+services:
+  app:
+    env_file: [
+      .env
+    ]
+networks: {"default":{"external":true}}
+'''}, 1)
+        self.assertIn('compose.e2e.yml:5:', out)
+        self.assertIn('compose.e2e.yml:7:', out)
+
+    def test_literal_null_and_missing_value_differ(self):
+        self.lint({'compose.integration.yml': '''name: demo_integration
+services:
+  app:
+    environment: {MODE: "null", PASSWORD: ""}
+'''}, 0)
+        out = self.lint({'compose.integration.yml': '''name: demo_integration
+services:
+  app:
+    environment: {MODE: null}
+'''}, 1)
+        self.assertIn('compose.integration.yml:4:', out)
