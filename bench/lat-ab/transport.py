@@ -173,7 +173,9 @@ def bridge(budget, binary, gate, claude=None):
             try:
                 mounts = []
                 if claude:
-                    mounts.extend(["-v", f"{claude}:/usr/local/bin/claude:ro"])
+                    wrapper = Path(__file__).resolve().with_name("claude.sh")
+                    mounts.extend(["-v", f"{claude}:/opt/bench-claude:ro",
+                                   "-v", f"{wrapper}:/usr/local/bin/claude:ro"])
                 yield mounts + ["-v", f"{directory}:/run/bench:ro", "-v", f"{binary}:/usr/local/bin/codex:ro",
                        "-v", f"{gate}:/run/suite.lock:ro"]
             finally:

@@ -193,6 +193,16 @@ reviewed change back for correction. End with DONE: <result> only at delivery.""
             prompt = "Continue. Check worker reports and finish the local task."
 
 
+def configure_claude(port):
+    (HOME / "relay-port").write_text(f"{port}\n")
+    (RECORD / "projects").mkdir()
+    (HOME / ".claude/projects").symlink_to(RECORD / "projects")
+    # Only a fresh container profile. Never overwrite existing user state.
+    with (HOME / ".claude/.claude.json").open("x") as profile:
+        json.dump(dict(hasCompletedOnboarding=True, theme="dark", bypassPermissionsModeAccepted=True,
+                       projects={"/work": {"hasTrustDialogAccepted": True}}), profile)
+
+
 def main():
     identity = sp.check_output(["hcom", "start"], text=True)
     name = re.search(r"\[hcom:([^\]]+)\]", identity)[1]
@@ -205,11 +215,7 @@ def main():
         (RECORD / "sessions").mkdir()
         (CLIENT / "sessions").symlink_to(RECORD / "sessions")
         if Path("/usr/local/bin/claude").exists():
-            os.environ.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{server.server_address[1]}",
-                              CLAUDE_CODE_OAUTH_TOKEN="local-relay-placeholder",
-                              CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
-            (RECORD / "projects").mkdir()
-            (HOME / ".claude/projects").symlink_to(RECORD / "projects")
+            configure_claude(server.server_address[1])
         configure(server.server_address[1])
         try:
             with client() as pair:

@@ -46,3 +46,24 @@ class Interim(unittest.TestCase):
             budget.halt("transport")
             self.assertEqual(shared.is_set(), i == 2)
         self.assertEqual(len(faults), 3)
+
+    def test_claude_fresh_shell_gets_only_local_relay_settings(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "relay-port").write_text("31114\n")
+            check = root / "client"
+            check.write_text("""#!/bin/sh
+set -eu
+test "$ANTHROPIC_BASE_URL" = http://127.0.0.1:31114
+test "$CLAUDE_CODE_OAUTH_TOKEN" = local-relay-placeholder
+test "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" = 1
+test "$CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL" = 1
+test "$1" = 'two words'
+""")
+            check.chmod(0o755)
+            wrapper = (Path(__file__).resolve().parents[1] / "claude.sh").read_text()
+            script = root / "wrapper"
+            script.write_text(wrapper.replace("/home/runner", tmp).replace("/opt/bench-claude", str(check)))
+            subprocess.run(["/bin/sh", script, "two words"], env={}, check=True)
