@@ -33,7 +33,18 @@ apply) test "$2 $3" = "--whitespace=nowarn -" || exit 2
        exec /usr/bin/git "$@";;
 *) exit 2;;
 esac
-case "$3 $4 $5 $6 $7 $8" in
+request="$3 $4 $5 $6 $7 $8"
+case "$3" in
+archive) shift 6;;
+show) shift 8;;
+*) exit 2;;
+esac
+test "$#" = 8 || exit 2
+for glob in .env '.env.*' '*.env' '.keys/**' '.lat/**' '*.pem' '*.key' .npmrc; do
+    test "$1" = ":(exclude,glob)**/$glob" || exit 2
+    shift
+done
+case "$request" in
 "archive abc -- . "*) cat "$HOME/snapshot";;
 "show --format= --binary def -- .") printf '%s\\n' '--- a/tests/case.py' '+++ b/tests/case.py' '@@ -1 +1 @@' '-old' '+new';;
 *) exit 2;;
@@ -57,7 +68,8 @@ run) test "$2" = --name
     n=$(wc -l <"$HOME/commands")
     if test "$(sed -n "${n}p" "$HOME/plan")" = missing; then exit 125; fi
     test "$(sed -n "${n}p" "$HOME/plan")" != fail;;
-cp) test "$2" = "$(cat "$HOME/name"):/tmp/reports/."
+cp) test "$#" = 3
+    test "$2" = "$(cat "$HOME/name"):/tmp/reports/."
     test -d "$3"
     n=$(wc -l <"$HOME/commands")
     mode=$(sed -n "${n}p" "$HOME/plan")

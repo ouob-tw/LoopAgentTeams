@@ -58,14 +58,14 @@ def summarize(out, elapsed, status):
 
     def lines(name):
         path = record / name
-        return path.read_text().splitlines() if path.exists() else []
+        return path.read_bytes().splitlines() if path.exists() else []
 
     events = []
     malformed = False
     for line in lines("events.jsonl"):
         try:
             events.append(json.loads(line))
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             malformed = True
     models = sorted({e["model"] for e in events if e["type"] == "usage"})
     check = [e for e in events if e["type"] == "compact"]
