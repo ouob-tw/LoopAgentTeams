@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from uuid import uuid4
 
 import _journal
 from lat_session import CLIENTS, session_path
@@ -216,7 +217,9 @@ def check(doc):
         if ticket_ref(doc['workspace'], row['ticket']) in covered:
             continue
         tiny = next((r.get('tiny') for r in reversed(doc['reviews']) if r['row'] == row['id']), None)
-        if not (row['tiny'] and tiny and not tiny['files']['code'] and row['evidence'].get('gate')):
+        commits = row['evidence'].get('commit', [])
+        if not (row['tiny'] and tiny and not tiny['files']['code'] and row['evidence'].get('gate')
+                and len(commits) == 1 and tiny['commit'].startswith(commits[0])):
             errors.append(f"Add a QA draft or QA row for {row['ticket']} or confirm a docs/test-only tiny change")
     if errors:
         raise ValueError('\n'.join(errors))
@@ -244,7 +247,7 @@ def escalate(doc, row, finding):
         return ask.escalate(workspace, sid, title, body, str(row['id']))
     directory = workspace / '.lat/decisions'
     directory.mkdir(parents=True, exist_ok=True)
-    key = f"D-{sid}-{len(doc['reviews'])}"
+    key = f'D-{uuid4().hex}'
     with (directory / f'{key}.md').open('x') as out:
         out.write(f'# {key} {title}\n- status: pending\n- session: {sid}\n- version: r1\n\n{body}\n')
     return key

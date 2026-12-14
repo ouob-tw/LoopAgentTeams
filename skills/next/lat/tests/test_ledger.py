@@ -288,26 +288,47 @@ fi
     def test_done_hook_and_tiny_coverage(self):
         payload = json.dumps(dict(hook_event_name='Stop', session_id='sid',
                                   last_assistant_message='DONE: complete'))
+        self.tiny_fixture()
+        self.run_ledger('done', '1', '--by', 'impl', '--gate', 'a'*64, '--commit', self.docs)
+        self.assertEqual(self.cli('session', 'hook', data=payload), '')
+        self.cli('session', 'deactivate')
+
+    def test_changed_commit_cannot_reuse_tiny_exception(self):
+        self.tiny_fixture()
+        self.git('commit', '--allow-empty', '-qm', 'later change')
+        self.run_ledger('done', '1', '--by', 'impl', '--gate', 'a'*64, '--commit', self.git('rev-parse', 'HEAD'))
+        self.assertIn('QA', self.run_ledger('check', fail=True))
+
+    def git(self, *args):
+        return subprocess.check_output(['git', '-c', 'user.name=Test', '-c', 'user.email=t@example.org',
+                                        *args], env=self.env, cwd=self.root, text=True).strip()
+
+    def tiny_fixture(self):
+        payload = json.dumps(dict(hook_event_name='Stop', session_id='sid',
+                                  last_assistant_message='DONE: complete'))
+        self.git('init', '-q', '-b', 'main')
+        self.git('commit', '--allow-empty', '-qm', 'base')
+        base = self.git('rev-parse', 'HEAD')
+        self.git('commit', '--allow-empty', '-qm', 'docs')
+        self.docs = self.git('rev-parse', 'HEAD')
         self.entry = self.root / 'scripts/lat.py'
         shutil.copytree(CLI.parent, self.entry.parent, ignore=shutil.ignore_patterns('__pycache__'))
         (self.entry.parent / 'lat_preauth_size.py').write_text(
             "def tiny_check(repo, base, head, integration):\n"
-            "    assert base == 'abc1234' and head == 'HEAD' and not integration\n"
-            "    return dict(files={'code': 0}, hints=[], problems=[], head='def1234', content='docs')\n")
+            f"    assert base == '{base}' and head == 'HEAD' and not integration\n"
+            "    return dict(files={'code': 0}, hints=[], problems=[], "
+            f"head='{self.docs}', content='docs')\n")
         gate = self.root / '.agents/skills/three-tier-testing2/scripts/suite-gate.py'
         gate.parent.mkdir(parents=True)
         gate.write_text("import sys, json\n"
                         "assert sys.argv[1:] == ['status', '--json', '--fingerprint', 'a'*64]\n"
                         "print(json.dumps(dict(records=[dict(fingerprint='a'*64, exit_code=0)])))\n")
-        self.add('--tiny', '--agent', 'impl', '--base-commit', 'abc1234', '--evidence', 'gate', stage='impl')
+        self.add('--tiny', '--agent', 'impl', '--base-commit', base, '--evidence', 'gate', 'commit', stage='impl')
         self.run_ledger('start', '1', '--by', 'impl')
         self.assertIn('unfinished', self.cli('session', 'hook', data=payload))
         self.run_ledger('review-result', '--row', '1', '--reviewer', 'peer', '--clean')
         self.assertIn('QA', self.run_ledger('check', fail=True))
         self.run_ledger('review-result', '--row', '1', '--reviewer', 'peer', '--clean', '--tiny-confirm')
-        self.run_ledger('done', '1', '--by', 'impl', '--gate', 'a'*64)
-        self.assertEqual(self.cli('session', 'hook', data=payload), '')
-        self.cli('session', 'deactivate')
 
     def test_reader_and_writer_wait_for_same_lock(self):
         import fcntl
@@ -346,9 +367,7 @@ fi
         self.run_ledger('start', '2')
 
     def test_commit_requires_reachability_after_branch_cleanup(self):
-        def git(*args):
-            return subprocess.check_output(['git', '-c', 'user.name=Test', '-c', 'user.email=t@example.org',
-                                            *args], env=self.env, cwd=self.root, text=True).strip()
+        git = self.git
         git('init', '-q', '-b', 'main')
         git('commit', '--allow-empty', '-qm', 'base')
         git('switch', '-qc', 'feature')
