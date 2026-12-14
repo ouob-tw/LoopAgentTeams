@@ -5648,8 +5648,8 @@ CLEANUP_SLOWEST = 10     # test files listed on the cleanup ticket
 TRACKER_TIMEOUT = 10
 
 def project_root(root):
-    common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], root).stdout.strip()
-    return Path(common).parent if common and Path(common).name == '.git' else root
+    common = git(['rev-parse', '--git-common-dir'], root).stdout.strip()
+    return (root / common).resolve().parent if common and Path(common).name == '.git' else root
 
 def unit_key(project, rel, command):
     return json.dumps([str(project), rel, command])

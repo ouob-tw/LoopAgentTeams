@@ -50,7 +50,16 @@ def session(args):
     path = session_path(args.client, sid)
     import lat_ledger
     record = json.loads(path.read_text()) if path.exists() else {}
+    import lat_duty
+    if args.action == 'duty':
+        if (record.get('status'), record.get('workspace'), record.get('session_id'), record.get('client')) != (
+                'active', str(args.workspace.resolve()), sid, args.client):
+            raise ValueError('Activate this workspace first')
+        print(lat_duty.save(sid, *lat_duty.checked(args.text, args.expected)))
+        return
     if args.action == 'activate':
+        pair = getattr(args, 'duty_text', None), getattr(args, 'duty_expected', None)
+        duty = lat_duty.checked(*pair) if pair != (None, None) else None
         workspace = args.workspace.resolve(strict=True)
         if record.get('status') != 'active':
             agent = os.environ.get('HCOM_INSTANCE_NAME', sid)
@@ -63,6 +72,15 @@ def session(args):
                              started_at_utc=lat_ledger.now()))
         elif record['workspace'] != str(workspace):
             raise ValueError('Deactivate the current workspace first')
+        if duty:
+            try:
+                lat_duty.save(sid, *duty)
+            except (OSError, ValueError) as error:
+                print(f'Active, but duty write failed: {error}', file=sys.stderr)
+                duty = None
+        if not duty:
+            print(f'Register board duty with session duty --client {args.client} --workspace '
+                  f'{shlex.quote(str(workspace))} --text TEXT --expected RESULT', file=sys.stderr)
     elif record.get('status') == 'active':
         if args.force_unfinished and not (args.reason or '').strip():
             raise ValueError('Give --force-unfinished --reason TEXT')
@@ -102,6 +120,34 @@ def delivery(record):
         yield reason
 
 
+def recover(record):
+    import fcntl
+    import lat_watch
+    here = Path(__file__).resolve()
+    parts = [(here.parents[1] / 'SKILL.md').read_text()]
+    try:
+        result = subprocess.run([sys.executable, here.with_name('lat.py'), 'ledger', 'show',
+                                 '--ledger', record['ledger']], text=True, capture_output=True, timeout=15)
+        parts.extend(filter(None, [result.stdout, result.stderr]))
+    except (OSError, subprocess.TimeoutExpired) as error:
+        parts.append(f"Retry ledger show --ledger {record['ledger']}: {error}")
+    try:
+        directory = Path(record['workspace']) / '.lat/v2/watch' / lat_watch.name(record['agent'])
+        directory.mkdir(parents=True, exist_ok=True)
+        with (directory / 'run.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                lat_watch.ensure_running(record)
+    except (OSError, ValueError) as error:
+        parts.append(f'Restart watch run manually: {error}')
+    print(json.dumps(dict(hookSpecificOutput=dict(hookEventName='SessionStart',
+                                                  additionalContext='\n'.join(parts))), ensure_ascii=False))
+
+
 def hook(client):
     raw = sys.stdin.buffer.read()
     payload = json.loads(raw)
@@ -115,6 +161,11 @@ def hook(client):
             record.get('status')) != (2, client, sid, 'active'):
         return subprocess.run([sys.executable, LEGACY, 'hook', '--client', client],
                               input=raw).returncode
+    if payload.get('hook_event_name') == 'SessionStart' and payload.get('source') in ('compact', 'resume'):
+        return recover(record)
+    if payload.get('hook_event_name') == 'PreToolUse':
+        from lat_close import close_check
+        return close_check(record, payload)
     if payload.get('hook_event_name') == 'Stop':
         try:
             reason = stop_reason(payload.get('last_assistant_message'), record, payload.get('stop_hook_active'))
@@ -124,6 +175,39 @@ def hook(client):
             print(json.dumps(dict(decision='block', reason=reason), ensure_ascii=False))
 
 
+# Wording in a `NO REPLY:` summary line that asks the user to act (#813): `請…` opening a
+# clause, alone or after a "now / next" adverb (elsewhere mid-clause `請你` is mostly a plan, as
+# in 審完會請你確認), `告訴我` not yet happened, or waiting on you and not negated.
+USER_REQUEST = re.compile(
+    r'(?:^|[，。；：！？、,;:!?（(])\s*(?:現在|目前|下一步|接下來|另外|所以|因此|麻煩|也|先)?請(?:你|您|把|核准|回覆|確認|看過|看完|到|在(?!請)|先|有空|用手機)'
+    r'|請告訴我|(?<![會已])告訴我'
+    r'|(?<!沒有)(?<!沒)(?<!不需要)(?<!不需)(?<!不用)(?<!不必)(?<!無需)(?:等|待)[你您][^，。；,;]{0,6}?(?:看|確認|回覆|回答|答|核准|決定|選|處理|解鎖)')
+
+
+def unannounced(summary, record):
+    from lat_ask import fields, records
+    announced = record.get('announced', {})
+    named = set(re.findall(r'(?<![\w.-])(D[0-9]+)(?![\w-])', summary, re.ASCII))
+    workspace = Path(record['workspace'])
+    current = dict(records(workspace, record['session_id']))
+    for path in (workspace / '.lat/v2/decisions').glob('*.md'):
+        data = fields(path.read_text())
+        if data.get('session') == record['session_id']:
+            current.setdefault(path.stem, data)
+    for key in current:
+        if re.search(rf'(?<![\w.-]){re.escape(key)}(?![\w-]|\.\w)', summary, re.ASCII):
+            named.add(key)
+    for key in named:
+        matches = re.findall(rf'(?<![\w.-]){re.escape(key)}(?![\w-]|\.\w)(?:[ \t]+(r\d+))?', summary, re.ASCII)
+        data = current.get(key, {})
+        if (data.get('status') != 'pending' or not announced.get(key)
+                or any((rev or data.get('version')) != announced[key] for rev in matches)
+                or data.get('version') != announced[key]):
+            return f'Announce the pending question first with DECIDE: {key} r<N>.'
+    if not named and USER_REQUEST.search(summary):
+        return 'Ask the user with DECIDE: <ID> r<N>, or name the previously announced pending question.'
+
+
 def stop_reason(message, record, repeat):
     lines = message.rstrip().splitlines() if isinstance(message, str) else []
     tag, separator, summary = lines[-1].partition(':') if lines else ('', '', '')
@@ -131,9 +215,9 @@ def stop_reason(message, record, repeat):
         return 'End the last nonblank line with a labeled report (DONE:, DECIDE: or NO REPLY:).'
     state = Path(record['workspace']) / '.lat/v2'
     if tag == 'DECIDE':
-        reason = check_questions(state, record, summary, repeat)
+        reason = check_questions(state, record, summary, repeat, message)
     elif tag == 'NO REPLY':
-        reason = check_wait(state, record)
+        reason = check_wait(state, record) or unannounced(summary, record)
     else:
         with delivery(record) as reason:
             if reason:
@@ -141,10 +225,16 @@ def stop_reason(message, record, repeat):
     if reason:
         return reason
     if ask := sys.modules.get('lat_ask'):
-        return ask.stop_reason(message, record)
+        if reason := ask.stop_reason(message, record):
+            return reason
+    if tag == 'DECIDE':
+        write(session_path(record['client'], record['session_id']), record)
 
 
-def check_questions(state, record, summary, repeat):
+def check_questions(state, record, summary, repeat, message):
+    from lat_ask import fields
+    from lat_consensus import is_spec
+    announced = record.setdefault('announced', {})
     sid, workspace = record['session_id'], Path(record['workspace'])
     seen = set(record.get('sent', []))
     for item in re.split(r'[,，、]', summary):
@@ -160,9 +250,18 @@ def check_questions(state, record, summary, repeat):
             header = path.read_text().split('\n## ', 1)[0]
         except FileNotFoundError:
             header = ''
-        fields = dict(re.findall(r'^- (status|session|version): (.+)$', header, re.M))
-        if fields != dict(status='pending', session=sid, version=revision):
+        data = fields(header)
+        if (data.get('status'), data.get('session'), data.get('version')) != ('pending', sid, revision):
             return f'Check {identifier} {revision} against this session’s pending records in {path.parent}.'
+        if data.get('kind') == 'help' and not data.get('tried', '').strip():
+            return f'Add - tried: <steps and result> to {identifier} before asking for help.'
+        if is_spec(data):
+            receipts = re.findall(r'^- consensus:.*$', header, re.M | re.I)
+            receipt = len(receipts) == 1 and re.fullmatch(r'- consensus: (v[1-9][0-9]*) [0-9a-f]{64}', receipts[0])
+            if not receipt:
+                return f'Run consensus --spec FILE --decisions {path.parent} --decision-id {identifier}.'
+            if set(re.findall(r'共識 (v[1-9][0-9]*)(?![0-9A-Za-z_])', message)) != {receipt[1]}:
+                return f'Include only 共識 {receipt[1]} in the message for {identifier}.'
         if preauth := sys.modules.get('lat_preauth'):
             sent = identifier in seen or bool(ask and ask.sent(workspace, sid, identifier))
             block, warning = preauth.recheck(path, workspace, sid, sent)
@@ -173,7 +272,8 @@ def check_questions(state, record, summary, repeat):
             if warning:
                 print(warning, file=sys.stderr)
         seen.add(identifier)
-    write(session_path(record['client'], sid), dict(record, sent=sorted(seen)))
+        announced[identifier] = revision
+    record['sent'] = sorted(seen)
 
 
 def check_wait(state, record):
@@ -245,6 +345,12 @@ def register(groups):
     start = actions.add_parser('activate', help='Enable LAT 2 for the current client session')
     start.add_argument('--workspace', type=Path, default=Path.cwd())
     start.add_argument('--integration-branch')
+    start.add_argument('--duty-text')
+    start.add_argument('--duty-expected')
+    duty = actions.add_parser('duty', help='Update the active controller’s board duty')
+    duty.add_argument('--workspace', type=Path, default=Path.cwd())
+    duty.add_argument('--text', required=True)
+    duty.add_argument('--expected', required=True)
     stop = actions.add_parser('deactivate', help='Remove this activation and restore legacy routing')
     stop.add_argument('--force-unfinished', action='store_true')
     stop.add_argument('--reason')

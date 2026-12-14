@@ -200,7 +200,8 @@ class Questions(unittest.TestCase):
     def test_spec_review_must_match_ticket(self):
         self.votes(['human'] * 4)
         spec = self.root / 'spec.md'
-        spec.write_text('no reason')
+        block = '**共識 v2**\n- **目標**：完成。'
+        spec.write_text(block + '\n# Spec\n')
         args = ('ask', '--subject', 'none', '--category', 'spec-confirmation', '--ticket', '42', '--spec', str(spec))
         with patch.dict(sys.modules, lat_ledger=self.ledger()) as modules:
             ledger = modules['lat_ledger']
@@ -211,9 +212,12 @@ class Questions(unittest.TestCase):
             row['ticket'] = '42'
             self.cli(*args)
             row['status'] = 'open'
-            spec.write_text('- skip-review: one module, no format changes')
+            spec.write_text(block + '\n# Spec\n- skip-review: one module, no format changes')
             self.cli(*args)
         self.assertEqual(len(ask.pending(self.root, 'sid')), 2)
+        import hashlib
+        for path in self.decisions.glob('*.md'):
+            self.assertIn('- consensus: v2 ' + hashlib.sha256(block.encode()).hexdigest(), path.read_text())
 
     def test_existing_panel_binding_and_legacy_board(self):
         os.environ['HCOM_INSTANCE_NAME'] = 'Orch_A'

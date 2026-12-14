@@ -89,9 +89,9 @@ def shared_lat_dir(workspace):
     """One .lat per repository, in the main checkout; linked worktrees share it."""
     workspace = Path(workspace)
     if (workspace / '.git').is_file():
-        common = run_cli(['git', '-C', str(workspace), 'rev-parse', '--path-format=absolute',
+        common = run_cli(['git', '-C', str(workspace), 'rev-parse',
                           '--git-common-dir'], timeout=10).strip()
-        return Path(common).parent / '.lat'
+        return (workspace / common).resolve().parent / '.lat'
     return workspace / '.lat'
 
 
@@ -466,8 +466,8 @@ def main_checkout_problems(top, branch):
     if top is None:
         return [('error', 'not in a Git repository')]
     reasons = []
-    common = git(top, 'rev-parse', '--path-format=absolute', '--git-common-dir')
-    if common is None or Path(common).parent.resolve() != top.resolve():
+    common = git(top, 'rev-parse', '--git-common-dir')
+    if not common or (top / common).resolve().parent != top.resolve():
         reasons.append(('condition', f'{top} is not the main checkout'))
     if not branch:
         return reasons + [('condition', 'integration branch unknown (the round ledger names '

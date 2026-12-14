@@ -376,8 +376,17 @@ def submit(args):
     card = sys.stdin.read()
     _, _, options = parse(card)
     category = args.category
+    metadata = ''
     if category == 'spec-confirmation':
+        from lat_consensus import validate
         spec_review(workspace, sid, args)
+        if not args.spec:
+            raise ValueError('Give --spec FILE to record its consensus')
+        metadata = '- category: spec-confirmation\n' + validate(args.spec.read_text()) + '\n'
+    if category == 'help':
+        if not args.tried:
+            raise ValueError('Give --tried with the steps already attempted')
+        metadata = f'- kind: help\n- tried: {args.tried}\n'
     path = grants.file(workspace, sid, number)
     grant = grants.active(grants.read(path))
     context = dict(card=card, confirm_option=args.confirm_option, category=category,
@@ -387,7 +396,7 @@ def submit(args):
     choice, votes, history = 'human', [], ''
     if subject == 'none' and not keyword_backstop(category, card, rules):
         choice, votes, history = consult(context, options, bool(grant), rules)
-    status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n'
+    status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n' + metadata
     # A grant can expire or be revoked while deliberation is in flight.
     with locked(path):
         if grant and grant != grants.active(grants.read(path)):
@@ -403,7 +412,7 @@ def submit(args):
                 status, advisor, metadata, opinions = delegation(args, votes, choice)
                 extra += metadata
                 history += opinions
-            elif category not in ('ticket-confirmation', 'spec-confirmation', 'preauth-ask',
+            elif category not in ('ticket-confirmation', 'spec-confirmation', 'help', 'preauth-ask',
                                    'account-quota', 'user-account'):
                 status, advisor = 'advisor-resolved', 'resolved'
                 extra += f'- authority: {args.authority or "LAT 2 " + category}\n'
@@ -436,7 +445,8 @@ def register(subparsers):
     ask.add_argument('--blocked-work', type=line, help='Work description, requires --row')
     ask.add_argument('--confirm-option', help='Affirmative option letter for a short-flow ticket')
     ask.add_argument('--ticket')
-    ask.add_argument('--spec', type=Path)
+    ask.add_argument('--spec', type=Path, help='Spec with consensus block for spec-confirmation')
+    ask.add_argument('--tried', type=line, help='Required for --category help')
     ask.add_argument('--action', type=line, help='Preauthorization action requiring a human')
     ask.add_argument('--match', action='append', type=line)
     ask.add_argument('--assume-class', choices=('naming', 'ui-detail', 'test', 'setting-default', 'ordering'))
