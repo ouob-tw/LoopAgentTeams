@@ -73,15 +73,19 @@ def handover(args):
             f'Controller changed to {target}. Send reports, questions and reviews to {target}.')
         print(f'Notified {name}', flush=True)
     verify_successor(agents[target], record)
-    if ask := sys.modules.get('lat_ask'):
-        ask.close_grant(Path(record['workspace']), record['session_id'], record['round'], 'handover')
-    record.update(status='inactive', successor=target, successor_session=agents[target]['session_id'],
-                  ended_at_utc=datetime.now(timezone.utc).isoformat())
-    write(path, record)
-    print(f'Handed over to {target}. Notified {len(recipients)} agents. Record: {path}', flush=True)
+    retire(path, record, target, agents[target]['session_id'], len(recipients))
     if args.close_self:
         verify_successor(agents[target], record)
         run('herdr', 'pane', 'close', pane)
+
+
+def retire(path, record, target, sid, count):
+    if ask := sys.modules.get('lat_ask'):
+        ask.close_grant(Path(record['workspace']), record['session_id'], record['round'], 'handover')
+    record.update(status='inactive', successor=target, successor_session=sid,
+                  ended_at_utc=datetime.now(timezone.utc).isoformat())
+    write(path, record)
+    print(f'Handed over to {target}. Notified {count} agents. Record: {path}', flush=True)
 
 
 def register(subparsers):

@@ -54,6 +54,9 @@ def session(args):
         workspace = args.workspace.resolve(strict=True)
         if record.get('status') != 'active':
             agent = os.environ.get('HCOM_INSTANCE_NAME', sid)
+            if (path.parents[1] / 'legacy-only').exists():
+                from lat_rollback import activate_legacy
+                return activate_legacy(args.client, workspace, agent)
             number, ledger = lat_ledger.activate(workspace, sid, agent, args.integration_branch)
             write(path, dict(version=2, client=args.client, session_id=sid, status='active',
                              workspace=str(workspace), agent=agent, round=number, ledger=ledger,
