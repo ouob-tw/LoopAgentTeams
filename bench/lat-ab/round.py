@@ -1,17 +1,15 @@
 """Launch one controller in an offline container and collect its evidence."""
 import argparse
-import io
 import json
 from pathlib import Path
 from hashlib import sha256
 import shutil
 import subprocess as sp
-import tarfile
 import tempfile
 import time
 import uuid
 
-from bench import PROJECTS, archive, container, pack, save
+from bench import PROJECTS, archive, container, pack, save, unpack
 
 HERE = Path(__file__).resolve().parent
 SKILLS = ("lat", "hcom-spawn", "three-tier-testing", "lat-handover", "retro-log")
@@ -36,8 +34,7 @@ def bundle(args, row, root):
     save(home / "config.json", dict(version=args.version, commit=commit, forbidden=forbidden))
     prefix = "skills/" + args.version
     raw = sp.check_output(["git", "-C", HERE.parents[1], "archive", commit, *[f"{prefix}/{s}" for s in SKILLS]])
-    with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
-        tar.extractall(root, filter="data")
+    unpack(raw, root)
     (home / ".agents").mkdir()
     (root / prefix).rename(home / ".agents/skills")
     (root / "skills").rmdir()

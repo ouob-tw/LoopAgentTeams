@@ -119,10 +119,23 @@ def archive(row):
     return git(row, "archive", row["base"], "--", ".", *EXCLUDE)
 
 
+def unpack(raw, directory):
+    with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
+        if hasattr(tarfile, "data_filter"):
+            tar.extractall(directory, filter="data")
+            return
+        # Early Python 3.11 has no extraction filters. Only unpack plain Git
+        # files and directories into the fresh staging tree on that interpreter.
+        for member in tar.getmembers():
+            path = Path(member.name)
+            if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
+                raise ValueError(f"unsupported archive entry: {path}")
+        tar.extractall(directory)
+
+
 def prepare(row, directory, raw):
     # Apply only the cited commits, never the intervening branch history.
-    with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
-        tar.extractall(directory, filter="data")
+    unpack(raw, directory)
     for ref in row["fixes"]:
         patch = git(row, "show", "--format=", "--binary", ref, "--", ".", *EXCLUDE)
         sp.run(["git", "apply", "--whitespace=nowarn", "-"], cwd=directory,
@@ -147,8 +160,7 @@ def inputs(row, tmp):
     base.mkdir()
     fixed.mkdir()
     raw = archive(row)
-    with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
-        tar.extractall(base, filter="data")
+    unpack(raw, base)
     prepare(row, fixed, raw)
     # Overlay the original test changes, including helpers and binary fixtures.
     digest = sha256()
