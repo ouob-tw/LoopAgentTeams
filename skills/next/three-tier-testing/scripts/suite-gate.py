@@ -1932,7 +1932,7 @@ def uv_target(words, cwd):
             target = os.path.normpath(os.path.join(target, where[name]))
     return None if target == '..' or target.startswith('../') else target
 
-
+def uv_sync_options(calls, project, projects, no_sync_only=False):
     found = set()
     for text, cwd in calls:
         for words, owner in uv_calls(text, cwd, projects):

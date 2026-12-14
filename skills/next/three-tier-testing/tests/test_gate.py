@@ -119,10 +119,16 @@ from pathlib import Path
 d = Path({str(self.gh_dir)!r})
 with open(d / 'calls.jsonl', 'a') as log:
     log.write(json.dumps(sys.argv[1:]) + '\\n')
-if sys.argv[1:3] == ['issue', 'list']:
+args = sys.argv[1:]
+if args == ['issue', 'list', '--state', 'open', '--label', 'test-cleanup',
+            '--json', 'number,url', '--limit', '1', '--repo', 'o/r']:
     print('[]')
-elif sys.argv[1:3] == ['issue', 'create']:
+elif (len(args) == 12 and args[:3] == ['issue', 'create', '--title'] and args[3]
+      and args[4:9] == ['--label', 'test-cleanup', '--label', 'ready-for-agent', '--body']
+      and args[9] and args[10:] == ['--repo', 'o/r']):
     print('https://github.com/o/r/issues/7')
+else:
+    sys.exit('unexpected gh arguments')
 """)
         fake.chmod(0o755)
         self.env['PATH'] = f"{fake.parent}{os.pathsep}{self.env['PATH']}"
@@ -135,10 +141,11 @@ elif sys.argv[1:3] == ['issue', 'create']:
 import json, os, sys
 from pathlib import Path
 remotes = Path({str(self.remotes)!r})
-args, i = sys.argv[1:], 0
-while i < len(args) and args[i].startswith('-'):
-    i += 2 if args[i] in ('-o', '-p', '-l', '-i', '-F', '-E', '-c', '-m', '-b') else 1
-host, command = args[i], ' '.join(args[i + 1:])
+options = ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=1',
+           '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4', 's3']
+if sys.argv[1:1+len(options)] != options or len(sys.argv) <= len(options) + 1:
+    sys.exit('unexpected ssh arguments')
+host, command = options[-1], ' '.join(sys.argv[1+len(options):])
 base = remotes / host
 if not base.is_dir() or (base / 'down').exists() or (base / 'freeze').exists():
     print(f'ssh: connect to host {{host}} port 22: Connection timed out', file=sys.stderr)
@@ -832,6 +839,25 @@ class RemoteMixin:
 
 
 class OffloadTests(RemoteMixin, GateCase):
+    def test_remote_uv_prepares_registered_and_no_sync_extras(self):
+        host = self.add_host('s3')
+        self.brake_here()
+        self.host_tool('s3', 'uv', '''case "$*" in
+  "python find 3.13") exit 0 ;;
+  "sync --frozen --python 3.13 --extra dev --group lint") mkdir -p .venv ;;
+  "run --no-sync --extra dev python -c pass") test "$UV_PYTHON" = 3.13 && test -d .venv ;;
+  *) exit 2 ;;
+esac''')
+        (self.repo / 'uv.lock').write_text('version = 1\n')
+        (self.repo / '.python-version').write_text('3.13\n')
+        (self.repo / 'pyproject.toml').write_text('[project]\nname = "demo"\n')
+        registry = {'full_suites': [{'command': 'uv run --group lint python -c pass'}]}
+        (self.repo / '.suite-gate.json').write_text(json.dumps(registry))
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'pinned project')
+        result = self.gate('run', '--', 'uv run --no-sync --extra dev python -c pass')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.records()[-1]['host'], host.name)
 
     def test_a_pass_there_is_reused_here_and_status_shows_the_run_there(self):
         self.add_host('s3')
