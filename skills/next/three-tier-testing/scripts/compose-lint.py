@@ -19,10 +19,11 @@ def fields(text, stack):
         token = match.group()
         if token.startswith('#') and (not match.start() or text[match.start()-1].isspace()):
             break
-        if token not in ('[', '{', ']', '}', ','):
+        opening = token in ('[', '{') and (not word.strip() or word.rstrip().endswith(':'))
+        if not opening and (len(stack) == 1 or token not in (']', '}', ',')):
             word += token
             continue
-        if token in ('[', '{'):
+        if opening:
             key = word.strip().removesuffix(':').strip(' "\'')
             stack.append(stack[-1] + ([key] if key else []))
             yield stack[-1], token

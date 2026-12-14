@@ -116,3 +116,14 @@ services:
     environment: {MODE: null}
 '''}, 1)
         self.assertIn('compose.integration.yml:4:', out)
+
+    def test_bracket_in_plain_command_keeps_network_check(self):
+        out = self.lint({'compose.e2e.yml': '''name: demo_e2e
+services:
+  app:
+    command: echo [
+networks:
+  default:
+    external: true
+'''}, 1)
+        self.assertIn('compose.e2e.yml:7:', out)
