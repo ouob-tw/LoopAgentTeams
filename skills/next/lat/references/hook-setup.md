@@ -13,6 +13,8 @@ Save the existing `LAT_BOARD_HELPER_COMMAND`. Set it to the JSON array
 using the installed path, leave `LAT_BOARD_LAT_DIR` unchanged and restart the board service.
 The board appends `board` and the subcommand. Keep the existing Herdr bindings. For a new
 controller, use the helper's `bind --help` to register its workspace, tab and pane.
-The new helper reads original ledgers and grants without changing them. Edit grants only on LAT 2 sessions.
+Keep the original LAT installation at `LAT_BOARD_LAT_DIR` (default `~/.agents/skills/lat`)
+while its controllers run. It handles their grant and review commands. After removal the
+helper can still read original grants and ledgers, but cannot change original grants.
 To roll back, restore the previous command (unset it for the original default) and restart.
 The old helper cannot show LAT 2 history.

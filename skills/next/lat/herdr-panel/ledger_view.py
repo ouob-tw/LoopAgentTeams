@@ -96,9 +96,7 @@ def legacy(path):
 
 CARD_FIELD = re.compile(r'-\s+([^：:\n]+)[：:]\s*(.*)')
 CARD_CLOSED = ('committed', 'merged', 'completed')
-TICKET_STATES = {'parked': '擱置', 'in_progress': '進行中', 'blocked': '受阻',
-                 'assigned': '已派', 'unassigned': '未派', 'deployed': '已上線', 'merged': '已合併',
-                 'done': '已結案', 'cancelled': '已取消'}
+TICKET_STATES = dict(STATUSES, deployed='已上線', merged='已合併')
 DEPLOY_ACTION = 'deploy-prod'
 QUALIFIED_TICKET = re.compile(r'([\w.-]+/[\w.-]+)#(\d+)')
 UNVERIFIED = '未查證'
@@ -190,9 +188,9 @@ def main_checkouts(doc, item):
     the one holding the gone path (a task worktree under <checkout>/.worktrees, and rows closed
     before the note existed or after the removal), then the ledger's workspace."""
     places = [doc['workspace']]
-    if item.get('repo'):
-        existing = next((p for p in Path(item['repo']).parents if p.is_dir()), None)
-        places[:0] = [item.get('main_checkout'), owning_checkout(item['repo']),
+    if repo := item.get('repo') or item.get('worktree'):
+        existing = next((p for p in Path(repo).parents if p.is_dir()), None)
+        places[:0] = [item.get('main_checkout'), owning_checkout(repo),
                       owning_checkout(existing)]
     return list(dict.fromkeys(place for place in places if place))
 

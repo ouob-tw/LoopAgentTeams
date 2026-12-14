@@ -1,8 +1,9 @@
-"""Board grant forms, status and review. Only LAT 2 journals accept changes."""
+"""Board grant forms, status and review with a read-only fallback for retired controllers."""
 import argparse
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -31,9 +32,15 @@ REQUEST_WINDOW = timedelta(minutes=10)
 
 
 def legacy(record, workspace, sid, command):
-    """Read the session, defaults and existing grant without closing or changing it."""
+    """Keep the original grant controls for as long as the board's LAT install exists."""
+    # Workspace records identify the format, but must never select arbitrary executable code.
+    install = Path(os.environ.get('LAT_BOARD_LAT_DIR') or Path.home() / '.agents/skills/lat')
+    tool = install / 'scripts/lat-unattended.py'
+    if install.is_absolute() and tool.is_file():
+        action = ['review', 'show'] if command == 'review' else [command]
+        os.execv(sys.executable, [sys.executable, str(tool), *action, *sys.argv[2:], '--json'])
     if command not in ('review', 'status'):
-        raise Refused('舊版授權只能讀取，請先切換到 LAT 2')
+        raise Refused('找不到舊版 lat-unattended.py，無法修改授權。請檢查 LAT_BOARD_LAT_DIR。')
     lat = preauth.shared_lat_dir(workspace)
     if not (lat / 'sessions' / f'{sid}.json').exists():
         lat = workspace / '.lat'
@@ -53,6 +60,9 @@ def legacy(record, workspace, sid, command):
         current = None
     if command == 'review':
         result = review(workspace, sid, number, versions, path)
+        existing = path.with_name(path.stem + '-review.md')
+        if versions and existing.is_file():
+            result['path'] = str(existing)
         # Keep the observation clock out of the content hash that triggers board refreshes.
         if versions and not versions[-1]['ended_at'] and versions[-1].get('end_reason') == 'mode-manual':
             result['view']['goals'][-1]['ended_at'] = observed.isoformat()

@@ -171,6 +171,7 @@ echo '{"delivered_to":["orch"]}'
         original = grant.read_bytes()
         refusal = self.board('unattended-grant', *opts, '--', 'close', '--reason=off', code=1)
         self.assertEqual(refusal['status'], 'refused')
+        self.assertIn('lat-unattended.py', refusal['reason'])
         for helper in (HELPER, OLD / 'herdr-panel/lat_panel.py'):
             [status] = self.board('unattended', *opts, helper=helper)['unattended']
             self.assertEqual(status['state'], 'active', status)
@@ -206,6 +207,57 @@ echo '{"delivered_to":["orch"]}'
         first.with_suffix('.json.journal.jsonl').write_text('{}\n')
         [bad] = self.board('ledger-rounds', *opts)['earlier']
         self.assertIn('journal does not end', bad['reason'])
+
+    def test_legacy_grant_writes_use_the_installed_delegate(self):
+        session = self.root / '.lat/sessions/old.json'
+        session.parent.mkdir()
+        install = self.root / '.agents/skills/lat'
+        install.parent.mkdir(parents=True)
+        install.symlink_to(OLD, target_is_directory=True)
+        session.write_text(json.dumps(dict(session_id='old', status='active', skill_dir=str(install),
+                                           workspace=str(self.root), history=[])))
+        opts = [self.opts[0], '--session-id=old', self.opts[2]]
+        self.form(opts, 'old', 'create')
+        self.form(opts, 'old', 'update')
+        [active] = self.board('unattended', *opts)['unattended']
+        self.assertEqual(active['version']['version'], 2)
+        ended = self.board('unattended-grant', *opts, '--', 'close', '--reason=off')
+        self.assertEqual(ended['ended']['end_reason'], 'off')
+        [closed] = self.board('unattended', *opts, helper=OLD / 'herdr-panel/lat_panel.py')['unattended']
+        self.assertEqual(closed['state'], 'none')
+        self.assertFalse((self.root / '.lat/v2/unattended/old-r1.json').exists())
+        review = self.root / '.lat/unattended/old-r1-review.md'
+        review.write_text('# Existing review\n')
+        for directory in (install, self.root / 'retired'):
+            self.env.update(LAT_BOARD_LAT_DIR=str(directory))
+            [status] = self.board('unattended', *opts)['unattended']
+            self.assertEqual(status['review']['state'], 'ok', status)
+            self.assertEqual(self.board('review', *opts)['path'], str(review))
+        unchanged = (session.read_bytes(), review.read_bytes())
+        refusal = self.board('unattended-grant', *opts, '--', 'close', '--reason=off', code=1)
+        self.assertIn('lat-unattended.py', refusal['reason'])
+        self.assertEqual(unchanged, (session.read_bytes(), review.read_bytes()))
+
+    def test_worktree_uses_its_own_repository_for_merge_and_deploy(self):
+        repo = self.root / 'other'
+        repo.mkdir()
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=repo, env=self.env, text=True).strip()
+        git('init', '-q', '-b', 'main')
+        git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+            'commit', '-qm', 'delivery', '--allow-empty')
+        sha = git('rev-parse', 'HEAD')
+        entry = LAT / 'scripts/lat.py'
+        self.cli(entry, 'ledger', 'add', '--ticket=903', '--stage=impl', '--worktree', repo,
+                 '--evidence=commit')
+        self.cli(entry, 'ledger', 'start', '1')
+        self.cli(entry, 'ledger', 'review-result', '--row=1', '--reviewer=peer', '--clean')
+        self.cli(entry, 'ledger', 'done', '1', '--commit', sha)
+        (repo / '.lat').mkdir()
+        (repo / '.lat/deploy-history.jsonl').write_text(json.dumps(
+            dict(action='deploy-prod', result='succeeded', commit=sha)))
+        [result] = self.board('ledger', *self.opts)['ledgers']
+        self.assertEqual(result['ledger']['tickets'][0]['state'], 'deployed')
 
     def test_ask_answer_and_grant(self):
         bound = self.cli(HELPER, 'bind', '--hcom-name=orch', '--client=codex', *self.opts[:2],
