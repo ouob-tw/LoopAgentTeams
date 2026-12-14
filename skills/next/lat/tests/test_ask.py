@@ -343,3 +343,12 @@ class Questions(unittest.TestCase):
             self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical', card=card))
         self.assertEqual(calls, [])
         self.assertEqual(len(questions.parse_questions(self.panel.read_text())), len(cards))
+
+    def test_mixed_script_deletion_and_payment_page_format(self):
+        calls = self.votes('AAAA')
+        self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical',
+                                         card='## 帳務維護\nA. 執行Delete user data\nB. 保留'))
+        for card in ('## 付款頁日期格式\nA. YYYY-MM-DD\nB. YYYY/MM/DD',
+                     '## Payment page date format\nA. ISO\nB. Local'):
+            self.assertIn('advisor-resolved', self.cli('ask', '--category', 'technical', card=card))
+        self.assertEqual(len(calls), 4)
