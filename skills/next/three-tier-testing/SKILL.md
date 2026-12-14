@@ -19,6 +19,6 @@ Run scripts from this skill with `uv run --no-project python <skill>/scripts/<sc
 | Background timer | Run `background --repo <project>`. |
 | Cleanup ticket | Follow [cleanup](references/cleanup.md). |
 
-Report the passing affected-summary fingerprint. Check for changed content, incomplete groups and failed exits. Keep missing real-service evidence explicit even when fixtures pass.
+Report the passing affected-summary run ID and the executed groups’ fingerprints from status --json. Check for changed content, incomplete groups and failed exits. Keep missing real-service evidence explicit even when fixtures pass.
 
 Use a separate project per test task. Pass `-f compose.integration.yml -p <project>_integration_<task>` or `-f compose.e2e.yml -p <project>_e2e_<task> --env-file .env.e2e` on every Compose command. For CI injection set `COMPOSE_DISABLE_ENV_FILE=1` and clear `COMPOSE_ENV_FILES`. Preserve review-site volumes.
