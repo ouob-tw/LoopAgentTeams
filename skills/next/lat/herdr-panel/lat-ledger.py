@@ -421,7 +421,7 @@ def read_problems(doc):
 def problem_view(problem):
     """A problem as `problems` and `show --json` give it, with labels for display."""
     resolution = problem.get('resolution') or {}
-    return {**problem, 'stage_label': PROBLEM_STAGES.get(problem['stage'], problem['stage']),
+    return {**problem, 'stage_label': (STAGES | PROBLEM_STAGES).get(problem['stage'], problem['stage']),
             'resolution_text': resolution_text(resolution)}
 
 
@@ -803,7 +803,7 @@ def stage_counts(problems, stages):
     """One entry per problem stage in `stages` (in stage order): how many problems, by level,
     and how many a test caught. Counted by problem id."""
     entries = []
-    for stage, label in PROBLEM_STAGES.items():
+    for stage, label in (STAGES | PROBLEM_STAGES).items():
         if stage not in stages:
             continue
         found = [p for p in problems if p['stage'] == stage]

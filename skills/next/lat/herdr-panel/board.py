@@ -1,7 +1,6 @@
 """Board question and answer JSON assembly."""
 
 import json
-from datetime import datetime, timedelta
 from pathlib import Path
 import queue
 import re
@@ -52,7 +51,7 @@ from bindings import (
     notification_is_pending,
     record_submitted_answers,
     send_pending_notification,
-    session_record,
+    JournalSession, session_record,
 )
 from _lat_common import run_cli
 
@@ -327,23 +326,6 @@ def unattended_tool(args, *, timeout):
     return {"status": "error", "reason": reason[0]}
 
 
-def _grant_status(workspace, sid, record):
-    import lat_ask_grants as grants
-    number = record["round"]
-    path = grants.file(Path(workspace), sid, number)
-    versions = grants.read(path)
-    current = grants.active(versions) if record["status"] == "active" else None
-    mode = "unattended" if current else "manual"
-    hours = current["stop"]["max_hours"] if current else 0
-    ends = datetime.fromisoformat(current["started_at"]) + timedelta(hours=hours) if current else None
-    settings = dict(mode=mode, max_hours=hours, **(current["scope"] if current else {}))
-    return dict(status="ok", session_id=sid, session=sid, round=number,
-                state="active" if current else "none", version=current,
-                settings={key: dict(value=value, layer="controller") for key, value in settings.items()},
-                layer_modes={"controller": mode}, files=[record["state_path"], str(path)],
-                ends_at=ends.isoformat() if ends else None)
-
-
 def board_unattended(controllers, seconds=LEDGERS_SECONDS):
     """``lat-unattended status`` of each (workspace, session ID), read side by side: its mode, the
     layer it comes from, the grant in effect, the draft, and the files to watch."""
@@ -353,12 +335,6 @@ def board_unattended(controllers, seconds=LEDGERS_SECONDS):
             return {"session_id": session_id, "status": "error", "reason": f"不是 session ID：{session_id}"}
         if left <= 0:
             return {"session_id": session_id, "status": "error", "reason": _TIME_UP}
-        try:
-            record = session_record(workspace, session_id)
-            if "state_path" in record:
-                return _grant_status(workspace, session_id, record)
-        except (ValueError, KeyError, TypeError, OSError) as error:
-            return {"session_id": session_id, "status": "error", "reason": str(error)}
         result = unattended_tool(["status", f"--workspace={workspace}", f"--session-id={session_id}"],
                                  timeout=left)
         if result.get("status") == "ok" and (result.get("version") or result.get("last_end")):
@@ -460,7 +436,7 @@ def board_ledger(workspace, session_id, *, deadline=None):
     if not path:
         return {"session_id": session_id, "status": "none"}
     return {"session_id": session_id, "ledger_path": str(path),
-            **_show_ledger(path, deadline, "state_path" in record)}
+            **_show_ledger(path, deadline, isinstance(record, JournalSession))}
 
 
 def _show_ledger(path, deadline, modern):
@@ -507,7 +483,7 @@ def board_ledger_rounds(workspace, session_id, known=(), seconds=LEDGERS_SECONDS
     known = {str(path) for path in known}
     unread = [entry for entry in earlier if entry["ledger_path"] not in known]
     reads = _side_by_side([(entry["ledger_path"], None) for entry in unread],
-                          lambda path, _, *, deadline: _show_ledger(path, deadline, "state_path" in record), seconds)
+                          lambda path, _, *, deadline: _show_ledger(path, deadline, isinstance(record, JournalSession)), seconds)
     shown = {entry["ledger_path"]: read or {"status": "error", "reason": _TIME_UP}
              for entry, read in zip(unread, reads)}
     return {"session_id": session_id, "status": "ok",

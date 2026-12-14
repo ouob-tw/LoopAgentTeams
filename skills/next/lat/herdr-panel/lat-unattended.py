@@ -854,14 +854,15 @@ def sha(text):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
-def refresh_review_locked(lat, session, found=None):
+def refresh_review_locked(lat, session, found=None, ledger=None):
     """Rebuild this round's review; the caller holds session_lock. None when the round never had
     a grant; else dict(path or None, view)."""
     found = found or load_round(lat, session)
     if not found.versions:
         return None
     view = _lat_review.collect(
-        lat=lat, workspace=lat.parent, session=session, round_number=found.number,
+        lat=lat, workspace=Path(found.record.get("workspace") or lat.parent), session=session,
+        round_number=found.number, ledger=ledger,
         versions=found.versions, decisions=decisions_dir(found.record, lat),
         end_labels=END_LABELS, scope_labels=SCOPE_LABELS)
     md, state_path = review_files(lat, session, found.number)
@@ -1022,7 +1023,7 @@ def cmd_settings_write(args):
                 values[key] = value
         if not values:
             return report(args, dict(status='ok', changes=[]), '沒有改動')
-        source = f'board:{datetime.now().astimezone().isoformat(timespec="seconds")}'
+        source = f'board:{datetime.now(timezone.utc).isoformat(timespec="seconds")}'
         listed = [dict(section='unattended', key=key, value=value) for key, value in values.items()]
         before, written = preauth.write_file_layer(
             target, {('unattended',): dict(values, source=source)},
@@ -1172,10 +1173,82 @@ COMMANDS = dict(status=cmd_status, versions=cmd_versions, create=cmd_create, upd
                 **{'settings-write': cmd_settings_write})
 
 
+def journal_command(args, record):
+    """Apply the board form to LAT 2 under the same lock as ask and handover."""
+    from lat_ask import locked
+    import lat_ask_grants as grants
+    import bindings
+
+    workspace, sid, number = Path(record['workspace']), record['session_id'], record['round']
+    path = grants.file(workspace, sid, number)
+    # Deactivation takes the ledger lock before the grant lock. Never invert that order.
+    if args.command == 'review':
+        import lat_ledger
+        ledger = lat_ledger.read(Path(record['ledger']))
+    with locked(path):
+        if bindings.session_record(workspace, sid) != record:
+            raise Refused('Session changed. Reload before retrying.')
+        versions = grants.read(path)
+        current = grants.active(versions) if record['status'] == 'active' else None
+        if not current and open_version(versions) and record['status'] == 'active':
+            end_version(versions[-1], deadline(versions), 'time-limit')
+            grants.store(path, sid, number, versions)
+        if args.command == 'status':
+            mode = 'unattended' if current else 'manual'
+            hours = current['stop']['max_hours'] if current else INITIAL['max_hours']
+            settings = dict(mode=mode, max_hours=hours, **(current['scope'] if current else {}))
+            result = dict(status='ok', session=sid, round=number, state='active' if current else 'none',
+                          version=current, layer_modes={'controller': mode},
+                          settings={k: dict(value=v, layer='controller') for k, v in settings.items()},
+                          files=[record['state_path'], str(path)],
+                          last_end=versions[-1] if versions and not current else None,
+                          ends_at=stamp(deadline(versions)) if current else None)
+        elif args.command == 'review':
+            found = Round(record, None, number, {}, [], versions, None)
+            result = review_result(refresh_review_locked(workspace / '.lat/v2', sid, found, ledger))
+        elif record['status'] != 'active':
+            raise Refused('Only an active session can change its grant')
+        elif args.command == 'close':
+            if current:
+                end_version(current, now(), args.reason)
+                grants.store(path, sid, number, versions)
+            result = dict(status='ok', ended=current)
+        else:
+            if (args.command == 'update') != bool(current):
+                raise Refused('Grant changed. Reload before retrying.')
+            if (BOARD_REQUEST_OPS.get(args.source) != args.command or not args.evidence
+                    or not (args.goal or '').strip() or not text_list(args.done) or not args.scope
+                    or not args.max_hours or args.max_hours < 1):
+                raise Refused('A complete signed-in board request is required')
+            moment = now()
+            # LAT 2 computes expiry from started_at on the latest version. Editing must
+            # preserve the original start, otherwise every edit extends the time limit.
+            began = current['started_at'] if current else stamp(moment)
+            if moment >= parse(began) + timedelta(hours=args.max_hours):
+                raise Refused('The new time limit has already elapsed')
+            version = dict(version=len(versions) + 1, goal=args.goal.strip(), done=text_list(args.done),
+                           scope=scope_of(args.scope), stop=dict(quota=True, max_hours=args.max_hours),
+                           source=args.source, evidence=args.evidence, started_at=began,
+                           ended_at=None, end_reason=None)
+            problem = board_request_problem(sid, versions, args.evidence, args.source, version)
+            if problem:
+                raise Refused(problem)
+            if current:
+                end_version(current, moment, 'superseded')
+            grants.store(path, sid, number, [*versions, version])
+            result = dict(status='ok', created=version)
+    return report(args, result, '')
+
+
 def main():
     args = build_parser().parse_args()
     args.controller_workspace = None  # preauth.round_owner reads it
     try:
+        if args.command in ('status', 'review', 'create', 'update', 'close') and args.session_id:
+            import bindings
+            record = bindings.session_record(args.workspace, args.session_id)
+            if isinstance(record, bindings.JournalSession):
+                return journal_command(args, record)
         return (getattr(args, 'run', None) or COMMANDS[args.command])(args)
     except Refused as error:
         if args.json:

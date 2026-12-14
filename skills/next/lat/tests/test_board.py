@@ -1,11 +1,13 @@
 """Run the board's configured command against disposable sessions and a stub HCOM."""
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 LAT = Path(__file__).resolve().parents[1]
 OLD = LAT.parents[1] / 'local/lat'
@@ -23,7 +25,11 @@ class Board(unittest.TestCase):
                         HERDR_PLUGIN_STATE_DIR=str(self.root / 'state'),
                         PATH=tmp.name + os.pathsep + os.defpath)
         shim = self.root / 'hcom'
-        shim.write_text('#!/bin/sh\necho \'{"delivered_to":["orch"]}\'\n')
+        shim.write_text("""#!/bin/sh
+test "$#" = 9 && test "$1 $2 $3 $4 $5 $6 $7 $8" = "send @orch --from lat-panel --intent inform --json --" || exit 91
+case "$9" in "Questions file changed: $HOME/.lat/questions/orch.md."*) ;; *) exit 92 ;; esac
+echo '{"delivered_to":["orch"]}'
+""")
         shim.chmod(0o755)
         listing = self.root / "agents.json"
         listing.write_text('[{"name":"orch"}]')
@@ -32,14 +38,14 @@ class Board(unittest.TestCase):
         self.cli(LAT / 'scripts/lat.py', 'session', 'activate')
         self.path = self.root / '.lat/v2/ledgers/sid-r1.json'
 
-    def cli(self, entry, *args, data=''):
+    def cli(self, entry, *args, data='', code=0):
         result = subprocess.run([sys.executable, entry, *args], env=self.env, cwd=self.root,
                                 input=data, text=True, capture_output=True)
-        self.assertEqual(result.returncode, 0, (args, result.stderr, result.stdout))
+        self.assertEqual(result.returncode, code, (args, result.stderr, result.stdout))
         return result.stdout
 
-    def board(self, *args, helper=HELPER, data=''):
-        return json.loads(self.cli(helper, 'board', *args, data=data))
+    def board(self, *args, helper=HELPER, code=0):
+        return json.loads(self.cli(helper, 'board', *args, code=code))
 
     def test_chain_and_embedded_card(self):
         self.cli(LAT / 'scripts/lat.py', 'ledger', 'add', '--ticket=903', '--stage=impl',
@@ -76,6 +82,11 @@ class Board(unittest.TestCase):
                  '--reviewer=peer', '--finding=甲:problem')
         [updated] = self.board('ledger', *self.opts)['ledgers']
         self.assertEqual(updated['ledger']['problems'][0]['description'], 'problem')
+        self.cli(LAT / 'scripts/lat.py', 'ledger', 'problem', '--row=1', '--finding=乙:data')
+        [updated] = self.board('ledger', *self.opts)['ledgers']
+        stages = updated['ledger']['tickets'][0]['findings']['stages']
+        for counts in (stages, updated['ledger']['finding_summary']):
+            self.assertEqual({v['stage']: v['count'] for v in counts}, {'review': 1, 'impl': 1})
 
     def test_legacy_seal_history_reread_and_rollback(self):
         # Adapted from test_lat_panel_board.LedgerTests and LedgerRoundsTests.
@@ -95,11 +106,20 @@ class Board(unittest.TestCase):
         [current] = self.board('ledger', *opts)['ledgers']
         self.assertEqual(current['ledger']['items'], [])
         legacy(second, 'add', '--ticket=#903', '--stage=impl', '--evidence=commit')
+        broken = self.root / 'offline.py'
+        broken.write_text('raise SystemExit(1)')
+        self.cli(broken, 'board', 'ledger', *opts, code=1)
         for helper in (HELPER, OLD / 'herdr-panel/lat_panel.py'):
             [result] = self.board('ledger', *opts, helper=helper)['ledgers']
             self.assertEqual(result['ledger']['items'][0]['ticket'], '#903')
             [status] = self.board('unattended', *opts, helper=helper)['unattended']
             self.assertEqual(status['state'], 'none', status)
+        [unsupported] = self.board('ledger', *self.opts, helper=OLD / 'herdr-panel/lat_panel.py')['ledgers']
+        self.assertEqual(unsupported['status'], 'error')
+        self.form(opts, 'old', 'create')
+        for helper in (HELPER, OLD / 'herdr-panel/lat_panel.py'):
+            [status] = self.board('unattended', *opts, helper=helper)['unattended']
+            self.assertEqual(status['state'], 'active', status)
         second.write_text(second.read_text() + ' ')
         [bad] = self.board('ledger', *opts)['ledgers']
         self.assertIn('seal mismatch', bad['reason'])
@@ -112,11 +132,8 @@ class Board(unittest.TestCase):
                          '--herdr-workspace=w', '--herdr-tab=t', '--herdr-pane=p')
         path = json.loads(bound)['binding']['questions_path']
         decisions = self.root / '.lat/decisions'
-        decisions.mkdir()
-        result = self.board('ask', f'--questions={path}', f'--decisions={decisions}',
-                            '--advisor=exempt requirement-discussion', '--session-id=sid',
-                            data='## 繼續嗎？\n\nA. 好\nB. 不要\n')
-        self.assertEqual(result['status'], 'ok', result)
+        self.cli(LAT / 'scripts/lat.py', 'ask', '--subject=delete-user-data', '--category=other',
+                 data='## 繼續嗎？\n\nA. 好\nB. 不要\n')
         def answer():
             [controller] = self.board('list')['controllers']
             question = next(q for q in controller['questions'] if q['id'] == key)
@@ -124,8 +141,11 @@ class Board(unittest.TestCase):
                                '--expected-section-sha256=' + question['section_sha256'], '--select=1')
             self.assertTrue(reply['notified'], reply)
             self.assertIn('- status: answered', (decisions / f'{key}.md').read_text())
-        key = result['id']
+        key = 'D1'
         answer()
+        for helper in (HELPER, OLD / 'herdr-panel/lat_panel.py'):
+            [question] = self.board('questions', f'--questions={path}', helper=helper)['questions']
+            self.assertEqual(question['status'], 'recorded')
         [manual] = self.board('unattended', *self.opts)['unattended']
         self.assertEqual(manual['state'], 'none')
         entry = LAT / 'scripts/lat.py'
@@ -138,5 +158,44 @@ class Board(unittest.TestCase):
         self.assertEqual(active['version']['goal'], 'test')
         self.assertEqual(active['state'], 'active')
         self.assertEqual(active['settings']['max_hours']['value'], 1)
-        self.cli(entry, 'unattended', 'close')
+        self.board('unattended-grant', *self.opts, '--', 'close', '--reason=off')
         self.assertEqual(self.board('unattended', *self.opts)['unattended'][0]['state'], 'none')
+
+    def form(self, opts, sid, op):
+        log = self.root / 'lat/board/sent-log.jsonl'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        request = dict(kind='unattended-request', id=op, controllerId=sid, op=op,
+                       time=datetime.now(timezone.utc).isoformat(), goal=op, done=['ok'],
+                       scope=dict(ticket_confirmation=False, assume_defaults=False,
+                                  prototype_decide=True), maxHours=2)
+        log.write_text(json.dumps(request) + '\n')
+        source = 'board-form' if op == 'create' else 'user-edit'
+        args = ['unattended-grant', *opts, '--', op, f'--goal={op}', '--done=ok',
+                '--scope', 'prototype', '--max-hours=2', f'--source={source}']
+        refused = self.board(*args, '--evidence=board-action:missing', code=1)
+        self.assertEqual(refused['status'], 'refused')
+        self.board(*args, f'--evidence=board-action:{op}')
+
+    def test_grant_from_board_form(self):
+        for op in ('create', 'update'):
+            self.form(self.opts, 'sid', op)
+            actual = json.loads(self.cli(LAT / 'scripts/lat.py', 'unattended', 'status'))
+            self.assertEqual(actual['version']['goal'], op)
+        self.cli(LAT / 'scripts/lat.py', 'ask', '--subject=spend', '--category=other',
+                 data='## Continue?\n\nA. Yes\nB. No\n')
+        self.assertEqual(self.board('review', *self.opts)['view']['asked'][0]['id'], 'D1')
+        self.board('unattended-grant', *self.opts, '--', 'close', '--reason=off')
+        self.assertIsNone(json.loads(self.cli(LAT / 'scripts/lat.py', 'unattended', 'status'))['version'])
+
+    def test_installed_without_local_skills(self):
+        isolated = self.root / 'installed/lat2'
+        for folder in ('scripts', 'herdr-panel'):
+            shutil.copytree(LAT / folder, isolated / folder, ignore=shutil.ignore_patterns('__pycache__'))
+        helper = isolated / 'herdr-panel/lat_panel.py'
+        for args in [('ledger', *self.opts), ('unattended', *self.opts), ('list',),
+                     ('preauth-read',), ('unattended-settings',)]:
+            result = self.board(*args, helper=helper)
+            if args[0] == 'ledger':
+                self.assertEqual(result['ledgers'][0]['status'], 'ok')
+            else:
+                self.assertEqual(result, self.board(*args))

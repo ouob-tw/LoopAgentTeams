@@ -63,7 +63,7 @@ def _question_changes(before, after):
 
 
 def _iso_time(now=None):
-    value = datetime.now().astimezone() if now is None else now
+    value = datetime.now(timezone.utc) if now is None else now
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("time must include a UTC offset")
     return value.isoformat(timespec="seconds")
@@ -2060,7 +2060,7 @@ def archive_recorded_questions(
     file, returns ``None`` without changing either file.
     """
     questions_path = Path(questions_path)
-    current_time = datetime.now().astimezone() if now is None else now
+    current_time = datetime.now(timezone.utc) if now is None else now
     if current_time.tzinfo is None or current_time.utcoffset() is None:
         raise ValueError("time must include a UTC offset")
     journal_path = panel_journal_path(questions_path)

@@ -307,10 +307,15 @@ def _show_notification(text, env=None):
         return "unknown"
 
 
+class JournalSession(dict):
+    """Only a validated LAT 2 session may select the journal reader or grant writer."""
+
+
 def session_record(workspace, session_id):
     """A controller's session record.
 
-    Records live in the shared .lat; an older one in a worktree's own .lat is still read there.
+    LAT 2 keeps the client record in XDG state and round journals in the workspace.
+    An active original session takes over after rollback. Its record may be shared.
     """
     workspace = Path(workspace)
     name = f"{session_id}.json"
@@ -322,6 +327,8 @@ def session_record(workspace, session_id):
         if not state.is_file():
             continue
         record = json.loads(state.read_text())
+        if not isinstance(record, dict):
+            raise ValueError(f"Invalid session at {state}")
         if (record.get("version"), record.get("session_id"), record.get("workspace")) != (
                 2, session_id, str(workspace.resolve())):
             continue
@@ -338,7 +345,7 @@ def session_record(workspace, session_id):
         if record.get("ledger") != snapshot(number):
             raise ValueError("Session and ledger paths disagree")
         history = [{"ledger_path": snapshot(n)} for n in range(1, number)]
-        return dict(record, ledger_path=record["ledger"], history=history,
+        return JournalSession(record, ledger_path=record["ledger"], history=history,
                     hcom_name=record["agent"], state_path=str(state),
                     decisions_path=str(shared_lat_dir(workspace) / "decisions"))
     return json.loads(record_path.read_text())

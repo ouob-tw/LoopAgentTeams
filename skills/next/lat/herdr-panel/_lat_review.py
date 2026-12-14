@@ -410,11 +410,11 @@ def top_rank(item):
 
 
 def collect(*, lat, workspace, session, round_number, versions, decisions, end_labels,
-            scope_labels):
+            scope_labels, ledger=None):
     """Everything the review shows, as one JSON-ready dict."""
     items, problems = decision_items(Path(decisions), session, round_number, workspace)
     ledger_path = lat / 'ledgers' / f'{session}-r{round_number}.json'
-    doc, problem = read_ledger(ledger_path)
+    doc, problem = read_ledger(ledger_path) if ledger is None else (ledger, None)
     done = []
     if problem:
         problems.append(problem)

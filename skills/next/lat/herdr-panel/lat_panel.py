@@ -128,8 +128,6 @@ import re
 import shlex
 import sys
 import argparse
-from contextlib import redirect_stdout
-from io import StringIO
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lat_decision_status import (advisor_error, exempt_basis_category, read_advisor_words,
@@ -385,13 +383,6 @@ def _run_board(args):
     try:
         if args.board_command == "list":
             result, code = {"controllers": board_controllers()}, 0
-        elif args.board_command == "ask":
-            _session_paths(args)
-            with redirect_stdout(StringIO()) as output:
-                code = _ask(args)
-            result = ({"status": "error", "reason": output.getvalue().strip() or "提問失敗"}
-                      if code else {"status": "ok", "id": args.id, "revision": decision_revision(
-                          args.decisions / f"{args.id}.md")})
         elif args.board_command == "questions":
             result, code = {"questions": board_questions(args.questions)}, 0
         elif args.board_command == "answered":
@@ -598,7 +589,6 @@ def _build_parser():
     board = commands.add_parser("board")
     board_commands = board.add_subparsers(dest="board_command", required=True)
     board_commands.add_parser("list")
-    board_commands.add_parser("ask", parents=[ask], add_help=False)
     board_questions_parser = board_commands.add_parser("questions")
     board_questions_parser.add_argument("--questions", required=True, type=Path)
     answered = board_commands.add_parser("answered")

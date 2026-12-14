@@ -1497,7 +1497,7 @@ def board_write_locked(layer, target, expected_sha256, changes):
               for table, values in edits.items() for key, value in values.items()]
     if not edits:
         return dict(status='ok', changes=[])
-    stamp = f'board:{datetime.now().astimezone().isoformat(timespec="seconds")}'
+    stamp = f'board:{datetime.now(timezone.utc).isoformat(timespec="seconds")}'
     stamped = {table: dict(values, source=stamp) for table, values in edits.items()}
     before, written = write_file_layer(target, stamped, expected_sha256=expected_sha256)
     try:
