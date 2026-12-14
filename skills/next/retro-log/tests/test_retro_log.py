@@ -14,8 +14,8 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/retro-log.py'
 _spec = importlib.util.spec_from_file_location('retro_log', SCRIPT)
 retro_log = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(retro_log)
-T1, T2, T3 = '2026-10-01T10:00:00+08:00', '2026-10-02T10:00:00+08:00', '2026-10-03T10:00:00+08:00'
-T4, T5, T6 = '2026-10-04T10:00:00+08:00', '2026-10-05T10:00:00+08:00', '2026-10-06T10:00:00+08:00'
+T1, T2, T3 = '2026-10-01T02:00:00+00:00', '2026-10-02T02:00:00+00:00', '2026-10-03T02:00:00+00:00'
+T4, T5, T6 = '2026-10-04T02:00:00+00:00', '2026-10-05T02:00:00+00:00', '2026-10-06T02:00:00+00:00'
 
 
 class RetroLogTests(unittest.TestCase):
@@ -106,7 +106,7 @@ class RetroLogTests(unittest.TestCase):
         self.assertIn('retro #1 [觀察中]', self.ok('severe', '1', '--unset', '--time', T3))
         self.assertIn('retro #2 [可處理]', self.ok('severe', '2', '--unset', '--time', T3))
         self.assertEqual(self.front(1)['severe'], 'false')
-        self.assertIn('- 2026-10-02T10:00:00+08:00 | severe | wrong build shipped', self.ok('show', '1'))
+        self.assertIn('- 2026-10-02T02:00:00+00:00 | severe | wrong build shipped', self.ok('show', '1'))
 
     def test_severe_requires_reason_and_add_can_set_severe(self):
         self.add()
@@ -162,6 +162,15 @@ class RetroLogTests(unittest.TestCase):
                      '| proj | claude | s2 | slept 60s'):
             self.assertIn(part, shown)
 
+    def test_rollback_preserves_concurrent_unrelated_file(self):
+        self.add()
+        hook = self.backlog / '.git/hooks/pre-commit'
+        hook.write_text('#!/bin/sh\necho concurrent > note.txt\nexit 1\n')
+        hook.chmod(0o755)
+        self.refused('occur', '1', '--project', 'p', '--client', 'codex', '--session', 'x', '--evidence', 'e')
+        self.assertEqual((self.backlog / 'note.txt').read_text(), 'concurrent\n')
+        self.assertNotIn(' | x | ', self.ok('show', '1'))
+
     def test_commit_failure_restores_and_rerun_adds_only_one_entry(self):
         self.add()
         hook = self.backlog / '.git/hooks/pre-commit'
@@ -192,6 +201,11 @@ class RetroLogTests(unittest.TestCase):
         self.assertIn('還原也失敗', result.stderr)
         self.assertNotIn('Traceback', result.stderr)
         hook.unlink()
+        # The hook prevented Git itself from cleaning up its temporary index.
+        lock = self.backlog / '.git/index.lock'
+        if lock.exists():
+            self.assertIn('index.lock', self.refused('restore'))
+            lock.unlink()
         self.assertIn('entries/0002.md', self.ok('restore'))
         self.ok('add', '--title', 'Second', '--description', 'd', '--suggestion', 's', '--project', 'p',
                 '--client', 'codex', '--session', 'x', '--evidence', 'e')
@@ -310,7 +324,7 @@ class RetroLogTests(unittest.TestCase):
         self.add('dropped', 's1', T1)
         self.ok('wontfix', '2', '--reason', 'meh', '--time', T2)
         self.assertIn('retro #2 [可處理]', self.ok('ready', '2', '--time', T3))
-        self.ok('ready', '1', '--time', '2026-10-07T10:00:00+08:00')
+        self.ok('ready', '1', '--time', '2026-10-07T02:00:00+00:00')
         for entry_id in (1, 2):
             self.assertEqual(self.state(entry_id), ('ready', 'false'))
 
@@ -378,7 +392,7 @@ class RetroLogTests(unittest.TestCase):
         self.assertEqual(before.count('| done |'), 1)
 
     def merge(self, source, target, *extra):
-        return self.ok('merge', str(source), str(target), '--time', '2026-10-09T10:00:00+08:00', *extra)
+        return self.ok('merge', str(source), str(target), '--time', '2026-10-09T02:00:00+00:00', *extra)
 
     def test_unsure_entry_keeps_candidate_unchanged_and_can_be_found_and_cleared(self):
         self.add('candidate', 's1', T1)
@@ -445,8 +459,8 @@ class RetroLogTests(unittest.TestCase):
         self.add('plain target', 's1', T1)
         self.add('severe source', 's2', T1, '--severe', 'shipped a broken build')
         self.assertIn('retro #1 [可處理]［嚴重］', self.merge(2, 1))
-        self.assertIn('2026-10-09T10:00:00+08:00 | severe | 合併時 #2 為嚴重：shipped a broken build', self.records(1))
-        self.assertIn('retro #1 [可處理]［嚴重］', self.occur(1, 's3', '2026-10-10T10:00:00+08:00'))
+        self.assertIn('2026-10-09T02:00:00+00:00 | severe | 合併時 #2 為嚴重：shipped a broken build', self.records(1))
+        self.assertIn('retro #1 [可處理]［嚴重］', self.occur(1, 's3', '2026-10-10T02:00:00+00:00'))
 
     def test_merge_with_same_time_processing_is_refused_in_both_directions(self):
         self.add('done at T2', 's1', T1)
@@ -572,7 +586,7 @@ class RetroLogTests(unittest.TestCase):
     def test_merge_failing_after_one_side_is_written_restores_and_rerun_merges_once(self):
         def block_source_file():  # the target is written first; a folder in the way fails the source write
             (self.backlog / 'entries/.0002.md.tmp').mkdir()
-        self.assert_merge_rolls_back_and_reruns(block_source_file, lambda: None)
+        self.assert_merge_rolls_back_and_reruns(block_source_file, (self.backlog / 'entries/.0002.md.tmp').rmdir)
 
 
 if __name__ == '__main__':

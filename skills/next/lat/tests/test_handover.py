@@ -13,6 +13,7 @@ import argparse, json, sys
 from pathlib import Path
 sys.path.append(sys.argv.pop(1))
 import lat_handover as command
+import lat_ask
 parser = argparse.ArgumentParser()
 command.register(parser.add_subparsers(required=True))
 args = parser.parse_args()
@@ -33,19 +34,29 @@ class Handover(unittest.TestCase):
         if not (SCRIPTS / 'lat_session.py').exists():
             (root / 'lat_session.py').write_text('from lat import CLIENTS, session_path, write\n')
         (root / 'lat_ledger.py').write_text('import json\ndef read(path): return json.loads(path.read_text())\n')
+        (root / 'lat_ask.py').write_text("""
+def close_grant(workspace, sid, number, reason):
+    (workspace / 'grant').write_text(f'{sid} {number} {reason}')
+""")
         for name in ('hcom', 'herdr'):
             tool = root / name
             tool.write_text(f'#!{sys.executable}\n' + """
 import sys, pathlib
 with open('calls', 'a') as log:
     print(pathlib.Path(sys.argv[0]).name, *sys.argv[1:], file=log)
-if sys.argv[1] == 'list':
+if pathlib.Path(sys.argv[0]).name == 'herdr':
+    sys.exit(0 if sys.argv[1:] == ['pane', 'close', 'pane1'] else 2)
+if sys.argv[1:] == ['list', '--json', '--name', 'orch']:
     print(pathlib.Path('agents').read_text())
-if sys.argv[1] == 'send' and pathlib.Path('fail').exists():
-    sys.exit(1)
+elif (sys.argv[1] == 'send' and sys.argv[2].startswith('@') and
+      sys.argv[3:8] == ['--intent', 'inform', '--name', 'orch', '--'] and 'newboss' in sys.argv[8]):
+    sys.exit(int(pathlib.Path('fail').exists()))
+else:
+    sys.exit(2)
 """)
             tool.chmod(0o700)
         agents = [dict(name=name, tool='claude', session_id='new') for name in ('newboss','one','two')]
+        agents.append(dict(name='team-three', base_name='three'))
         (root / 'agents').write_text(json.dumps(agents))
         self.log = root / 'calls'
         sessions = root / 'lat2/sessions'
@@ -53,10 +64,11 @@ if sys.argv[1] == 'send' and pathlib.Path('fail').exists():
         self.old = sessions / 'codex-old.json'
         self.new = sessions / 'claude-new.json'
         self.ledger = root / 'ledger.json'
-        self.doc = dict(items=[dict(agent=a, status='done') for a in ('one','two','one','orch','newboss','')])
+        self.doc = dict(items=[dict(id=i, stage='impl', agent=a, status='done') for i, a in
+                               enumerate(('one','two','one','orch','newboss','','three'), 1)])
         self.ledger.write_text(json.dumps(self.doc))
         self.record = dict(version=2, workspace=tmp.name, client='codex', session_id='old', agent='orch',
-                           status='active', ledger=str(self.ledger), started_at_utc='2026-01-01T00:00:00+00:00')
+                           status='active', round=1, ledger=str(self.ledger), started_at_utc='2026-01-01T00:00:00+00:00')
         self.old.write_text(json.dumps(self.record))
         self.successor = dict(self.record, client='claude', session_id='new', agent='newboss')
         self.new.write_text(json.dumps(self.successor))
@@ -75,8 +87,9 @@ if sys.argv[1] == 'send' and pathlib.Path('fail').exists():
         self.transfer()
         calls = self.log.read_text().splitlines()
         recipients = [line.split()[2] for line in calls if line.startswith('hcom send')]
-        self.assertCountEqual(recipients, ['@one', '@two'])
+        self.assertCountEqual(recipients, ['@one', '@two', '@team-three', '@newboss'])
         self.assertEqual(calls[-1], 'herdr pane close pane1')
+        self.assertEqual((self.root / 'grant').read_text(), 'old 1 handover')
         record = json.loads(self.old.read_text())
         self.assertEqual((record['status'], record['successor']), ('inactive', 'newboss'))
 
@@ -86,6 +99,7 @@ if sys.argv[1] == 'send' and pathlib.Path('fail').exists():
             self.new.write_text(json.dumps({**self.successor, field:bad}))
             self.transfer(ok=False)
         self.assertNotIn('send', self.log.read_text())
+        self.assertFalse((self.root / 'grant').exists())
         self.assertNotIn('close', self.log.read_text())
         self.assertEqual(json.loads(self.old.read_text()), self.record)
 
@@ -94,6 +108,20 @@ if sys.argv[1] == 'send' and pathlib.Path('fail').exists():
         self.transfer(ok=False)
         self.assertEqual(json.loads(self.old.read_text()), self.record)
         self.assertNotIn('close', self.log.read_text())
+
+    def test_missing_activation_suggests_recovery(self):
+        self.new.unlink()
+        self.assertIn('activate LAT 2', self.transfer(ok=False))
+        self.assertEqual(json.loads(self.old.read_text()), self.record)
+
+    def test_tagged_successor_with_base_name_in_activation(self):
+        agents = self.root / 'agents'
+        people = json.loads(agents.read_text())
+        people[0].update(name='team-newboss', base_name='newboss')
+        agents.write_text(json.dumps(people))
+        self.cli('handover', '--successor', 'team-newboss')
+        self.assertIn('send @team-newboss', self.log.read_text())
+        self.assertNotIn('herdr', self.log.read_text())
 
     def test_retro_delivery_gate(self):
         # Reuse the legacy delivery cases through the public callback supplied to #896.
@@ -114,16 +142,20 @@ print(retro_gate(json.load(open('lat2/sessions/codex-old.json')),json.load(open(
         self.doc['problems'].append(dict(stage='qa'))
         check('problem')
         self.doc['problems'].pop()
-        self.doc['reviews'].append(dict(final=True, findings=['乙:lost']))
+        self.doc['items'][1]['stage'] = 'spec-review'
+        self.doc['reviews'].append(dict(row=2, final=True, findings=['乙:spec']))
+        check('None')
+        self.doc['reviews'].append(dict(row=1, final=True, findings=['乙:lost']))
         check('reopen')
         self.doc['reviews'][-1] = dict(decision='D1')
         check('review limit')
         self.doc['reviews'].pop()
         log = self.root / '.lat/v2/watch/orch/nudges.jsonl'
         log.parent.mkdir(parents=True)
-        log.write_text('{"at":1,"nudges":["stall"]}\n')
+        log.write_text('{"at":1,"nudges":["stall"]}\n{"at":1800000000,"nudges":["alarm-ring"]}\n')
         check('None')
         with log.open('a') as stream:
+            stream.write('broken\n{"at":"invalid"}\n')
             stream.write('{"at":1800000000,"nudges":["stall"]}\n')
         check('nudge')
         self.cli('retro-done', '--by', 'orch', '--summary', 'self', ok=False)

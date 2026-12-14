@@ -9,4 +9,4 @@ Skip one-offs whose cause is gone. When the project has a tracker and the fix be
 
 For shared tools, process feedback and other local entries, search several keyword variants and inspect candidates with show. Same cause and fix → occur. New → add. Unsure → add --suspected ID. Write evidence and suggestions in Traditional Chinese. Mark incorrect deliveries, data loss and large time or quota losses severe with a reason. Use --help for status changes. Ask the user to resolve conflicting merge timestamps before retime.
 
-Return `list --summary` for the source session (use --session for imports). Supply --issue, --skipped, --omitted and --unselected for facts outside the store. The summary groups by session and earliest recorded occurrence.
+Return `list --summary` for the source session (use --session for imports). Supply --issue, --skipped, --omitted and --unselected for facts outside the store. The summary groups by session and the session that created each entry.

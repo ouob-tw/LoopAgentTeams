@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from zoneinfo import ZoneInfo
 
 ENV_DIR = 'RETRO_BACKLOG_DIR'
 ENTRIES = 'entries'
@@ -21,7 +22,7 @@ CLIENTS = ('claude', 'codex')
 STATUS_LABELS = {'observing': '觀察中', 'ready': '可處理', 'done': '已完成', 'wontfix': '不做'}
 H_DESC, H_SUGGEST, H_OCC, H_PROC = '## 問題描述', '## 建議做法', '## 出現紀錄', '## 處理紀錄'
 HEADINGS = (H_DESC, H_SUGGEST, H_OCC, H_PROC)
-FRONT_KEYS = ('id', 'title', 'status', 'severe', 'severe_reason', 'recurring', 'merged_into', 'suspected')
+FRONT_KEYS = ('id', 'title', 'status', 'severe', 'severe_reason', 'recurring', 'merged_into', 'suspected', 'created_session')
 GIT_IDENTITY = ('-c', 'user.name=retro-log', '-c', 'user.email=retro-log@localhost')
 
 
@@ -59,6 +60,7 @@ class Entry:
     processing: list = field(default_factory=list)
     merged_into: int | None = None
     suspected: list = field(default_factory=list)
+    created_session: str | None = None
 
     def state(self):
         """Replay the records in time order; processing records sort after occurrences at the same time.
@@ -105,7 +107,9 @@ def normalize_time(text):
         value = datetime.fromisoformat(text)
     except ValueError:
         raise Refused(f'時間格式無效：{text}（請用 ISO 8601，例如 2026-10-25T14:30:00+08:00）')
-    return value.replace(tzinfo=timezone.utc).isoformat() if value.tzinfo is None else value.isoformat()
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=ZoneInfo('Asia/Taipei'))
+    return value.astimezone(timezone.utc).isoformat()
 
 
 def one_line(name, value, allow_pipe=False):
@@ -135,7 +139,7 @@ def render(entry):
     front = {'id': entry.id, 'title': entry.title, 'status': None if merged else state['status'],
              'severe': state['severe'],
              'severe_reason': state['severe_reason'], 'recurring': state['recurring'],
-             'merged_into': entry.merged_into, 'suspected': entry.suspected}
+             'merged_into': entry.merged_into, 'suspected': entry.suspected, 'created_session': entry.created_session}
     lines = ['---', *(f'{k}: {json.dumps(front[k], ensure_ascii=False)}' for k in FRONT_KEYS), '---', '',
              H_DESC, '', entry.description, '', H_SUGGEST, '', entry.suggestion, '', H_OCC, '']
     # records are written in time order, so the file does not depend on the order they were added in
@@ -158,7 +162,8 @@ def parse(path):
         occurrences = [Occurrence(*item[2:].split(' | ', 4)) for item in sections[H_OCC].splitlines() if item]
         processing = [Processing(*item[2:].split(' | ', 2)) for item in sections[H_PROC].splitlines() if item]
         return Entry(front['id'], front['title'], sections[H_DESC], sections[H_SUGGEST], occurrences,
-                     processing, front['merged_into'], front['suspected'])
+                     processing, front['merged_into'], front['suspected'],
+                     front.get('created_session', occurrences[0].session if occurrences else None))
     except (ValueError, KeyError, TypeError) as error:
         raise Refused(f'條目檔格式無法解讀：{path.name}（{error}）')
 
@@ -256,6 +261,7 @@ class Backlog:
         entries, message, output = change()
         if not entries:
             return output
+        written = {}
         try:
             if not self.exists():
                 self.create()
@@ -263,14 +269,24 @@ class Backlog:
             for entry in entries:  # replace whole files so an unlocked reader never sees half of one
                 path = self.path(entry.id)
                 temp = path.with_name(f'.{path.name}.tmp')
-                temp.write_text(render(entry), encoding='utf-8')
+                original = path.read_bytes() if path.exists() else None
+                content = render(entry).encode()
+                temp.write_bytes(content)
                 os.replace(temp, path)
-            self.git('add', '-A')
-            self.git('commit', '-q', '-m', message)
+                written[path] = (original, content)
+            self.git('add', '--', *written)
+            self.git('commit', '-q', '-m', message, '--', *written)
         except (OSError, RuntimeError, ValueError) as error:
             try:
-                if self.exists():
-                    self.discard(start)
+                if written:
+                    self.git('reset', '-q', '--', *written)
+                    for path, (original, content) in written.items():
+                        if path.read_bytes() != content:
+                            raise RuntimeError(f'{path} 在寫入期間有其他變更，保留現況')
+                        if original is None:
+                            path.unlink()
+                        else:
+                            path.write_bytes(original)
             except (OSError, RuntimeError) as restore_error:
                 raise Failed(f'寫入失敗：{error}\n還原也失敗：{restore_error}\n反饋庫可能留有未提交的改動；'
                              '排除原因後執行 restore，再重跑原指令。')
@@ -352,7 +368,8 @@ def cmd_add(backlog, args):
         occurrence = occurrence_from(args)
         entry = Entry(backlog.next_id(), one_line('標題', args.title, allow_pipe=True),
                       free_text('問題描述', args.description), free_text('建議做法', args.suggestion),
-                      [occurrence], suspected=sorted({live(backlog, n).id for n in args.suspected or []}))
+                      [occurrence], suspected=sorted({live(backlog, n).id for n in args.suspected or []}),
+                      created_session=occurrence.session)
         if args.severe is not None:
             add_processing(entry, Processing(occurrence.time, 'severe', one_line('嚴重理由', args.severe, allow_pipe=True)))
         unsure = f'\n拿不準：retro #{entry.id} 疑似與 {suspects(entry)} 相同，候選條目未改動' if entry.suspected else ''
@@ -521,16 +538,14 @@ def rank_key(entry):
 
 
 def report(entries, args):
-    session = args.session or os.getenv('CODEX_THREAD_ID') or os.getenv('CLAUDE_CODE_SESSION_ID')
-    if not args.session and os.getenv('CODEX_THREAD_ID') and os.getenv('CLAUDE_CODE_SESSION_ID'):
-        raise Refused('請用 --session 指定回顧來源')
+    session = args.session or session_defaults()[1]
     new, existing, unsure = [], [], []
     ready = []
     for entry in entries:
         if entry.state()['status'] == 'ready':
             ready.append(entry)
         if any(o.session == session for o in entry.occurrences):
-            target = new if entry.occurrences[0].session == session else existing
+            target = new if entry.created_session == session else existing
             target.append(summary(entry))
             if entry.suspected:
                 unsure.append(f'retro #{entry.id} 疑似 {suspects(entry)}')
@@ -592,6 +607,8 @@ def cmd_restore(backlog, args):
     if not backlog.exists():
         return '反饋庫不存在，沒有需要還原的改動'
     with backlog.locked():
+        if (backlog.root / '.git/index.lock').exists():
+            raise Refused('反饋庫有 .git/index.lock，先確認沒有其他 Git 程序再處理殘留的鎖。')
         leftover = backlog.dirty()
         if not leftover:
             return '沒有未提交的改動'

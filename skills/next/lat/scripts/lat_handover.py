@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 import lat_ledger
 from lat_session import CLIENTS, session_path, write
@@ -28,13 +29,17 @@ def run(*args):
 
 def verify_successor(agent, record):
     client, sid = agent.get('tool'), agent.get('session_id')
-    if client not in CLIENTS or sid == record['session_id']:
+    if client not in CLIENTS or sid == record['session_id'] or agent.get('status') == 'inactive':
         raise ValueError('Choose a different active LAT 2 session.')
     path = session_path(client, sid)
-    successor = json.loads(path.read_text())
-    if (successor.get('version'), successor.get('client'), successor.get('session_id'),
-        successor.get('workspace'), successor.get('status'), successor.get('agent')) != (
-            2, client, sid, record['workspace'], 'active', agent['name']):
+    try:
+        successor = json.loads(path.read_text())
+    except FileNotFoundError:
+        successor = {}
+    if (successor.get('agent') not in (agent['name'], agent.get('base_name', agent['name']))
+            or (successor.get('version'), successor.get('client'), successor.get('session_id'),
+                successor.get('workspace'), successor.get('status')) != (
+                    2, client, sid, record['workspace'], 'active')):
         raise ValueError(f'Have {agent["name"]} activate LAT 2 in {record["workspace"]} first.')
 
 
@@ -50,10 +55,12 @@ def handover(args):
     if target not in agents or target == sender:
         raise ValueError('Choose another agent by full name from hcom list.')
     verify_successor(agents[target], record)
+    aliases = {a['base_name']: a['name'] for a in agents.values() if a.get('base_name')}
     recipients = set()
     for row in ledger['items']:
         name = row.get('agent')
-        if not name or name in (sender, target):
+        name = aliases.get(name, name)
+        if not name or name == aliases.get(sender, sender):
             continue
         if name not in agents and row['status'] in ('done', 'cancelled'):
             print(f'Already offline: {name} ({row["status"]})')
@@ -66,6 +73,8 @@ def handover(args):
             f'Controller changed to {target}. Send reports, questions and reviews to {target}.')
         print(f'Notified {name}', flush=True)
     verify_successor(agents[target], record)
+    if ask := sys.modules.get('lat_ask'):
+        ask.close_grant(Path(record['workspace']), record['session_id'], record['round'], 'handover')
     record.update(status='inactive', successor=target, successor_session=agents[target]['session_id'],
                   ended_at_utc=datetime.now(timezone.utc).isoformat())
     write(path, record)
@@ -113,10 +122,16 @@ def nudged(record):
     if not log.exists():
         return False
     start = datetime.fromisoformat(record['started_at_utc']).timestamp()
+    excluded = {'alarm-ring', 'cache-keepalive', 'capacity-continue', 'quota-continue'}
     with log.open() as stream:
         for line in stream:
-            event = json.loads(line)
-            if event.get('at', 0) >= start and event.get('nudges'):
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(event, dict) and isinstance(event.get('at'), (int, float))
+                    and event['at'] >= start and isinstance(event.get('nudges'), list)
+                    and any(isinstance(k, str) and k not in excluded for k in event['nudges'])):
                 return True
     return False
 
@@ -128,8 +143,10 @@ def retro_gate(record, ledger):
     hits = []
     if any(p.get('stage') != 'review' for p in ledger.get('problems', [])):
         hits.append('problem')
+    impl = {row['id'] for row in ledger['items'] if row.get('stage') == 'impl'}
     for review in ledger.get('reviews', []):
-        if review.get('final') and any(f.startswith(('甲:', '乙:')) for f in review.get('findings', [])):
+        if (review.get('row') in impl and review.get('final')
+                and any(f.startswith(('甲:', '乙:')) for f in review.get('findings', []))):
             hits.append('reopen')
         if review.get('decision'):
             hits.append('review limit')
