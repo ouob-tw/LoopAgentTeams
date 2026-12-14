@@ -190,7 +190,7 @@ export function viewOf(
 		items: readonly InboxItem[];
 		controllers: readonly Controller[];
 		workspaces?: readonly HerdrWorkspace[];
-	} & Omit<AgentSources<Pick<Agent, 'id'>, unknown, unknown>, 'agentControllers' | 'relinking'>
+	} & Omit<AgentSources<Pick<Agent, 'id'>, boolean | RecordedSession, boolean | LeftAgent>, 'agentControllers' | 'relinking'>
 ): View {
 	if (place === null || place.kind === 'launch' || place.kind === 'automation' || place.kind === 'automation-edit' || place.kind === 'alert') return place;
 	if (place.kind === 'new-agent') {

@@ -19,7 +19,7 @@ import {
 	type Place,
 	type Trail
 } from '../../src/lib/board/navigation.ts';
-import type { Agent, Controller, InboxItem } from '../../src/lib/board/types.ts';
+import type { Agent, Controller, InboxItem, KnownAgent } from '../../src/lib/board/types.ts';
 import type { ClosedAgent } from '../../src/lib/board/closed-agents.ts';
 import type { RecordedSession } from '../../src/lib/board/run-sessions.ts';
 
@@ -498,7 +498,7 @@ test('the 事件任務 tab (#765) rides along beside a task, so a reload keeps t
 
 // Which agent page is shown (#914): one order for every source, and the memory of agents this page saw.
 const herdrAgent = (id: string, fields: Partial<Agent> = {}) =>
-	({ id, name: `tab ${id}`, hcomName: null, client: 'claude', folder: '/p', controller: false, inHerdr: true, herdr: { workspace: 'w1', workspaceLabel: 'ws', tabPlace: { label: 'tab' } }, ...fields }) as unknown as Agent;
+	({ id, name: `tab ${id}`, hcomName: null, client: 'claude', folder: '/p', controller: false, inHerdr: true, herdr: { workspace: 'w1', workspaceLabel: 'ws', tabPlace: { label: 'tab' } }, ...fields }) as unknown as KnownAgent;
 const closedOne = (id: string) => ({ id, hcomName: 'closed-name', eventWait: null }) as unknown as ClosedAgent;
 const run = (sessionId: string) => ({ sessionId }) as unknown as RecordedSession;
 
@@ -537,7 +537,7 @@ test('while an agent restarts to link to hcom, the page it was last seen with is
 test('an agent this page saw in Herdr keeps its page once closed, as last seen, and only on this page (#869)', () => {
 	const pages = new AgentPages();
 	expect(pages.pageOf('s-1', { agents: [] })).toBeNull();
-	pages.see([herdrAgent('s-1', { name: 'first', hcomName: 'luna' }), herdrAgent('s-off', { inHerdr: false }), herdrAgent(null as unknown as string)]);
+	pages.see([herdrAgent('s-1', { name: 'first', hcomName: 'luna' }), herdrAgent('s-off', { inHerdr: false }), herdrAgent('')]);
 	pages.see([herdrAgent('s-1', { name: 'later', hcomName: 'luna' })]);
 	// Gone from Herdr, before the 已關閉 section lists it: the page keeps what it last saw.
 	expect(pages.pageOf('s-1', { agents: [], closed: [] })).toEqual({
@@ -549,6 +549,7 @@ test('an agent this page saw in Herdr keeps its page once closed, as last seen, 
 	// One Herdr listed but not running, or without a session ID, is not remembered.
 	expect(pages.pageOf('s-off', { agents: [] })).toBeNull();
 	expect(pages.left('s-off')).toBeUndefined();
+	expect(pages.left('')).toBeUndefined();
 	// Another page (a reload) starts with nothing seen.
 	expect(new AgentPages().pageOf('s-1', { agents: [], closed: [] })).toBeNull();
 });
