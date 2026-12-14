@@ -182,16 +182,17 @@ def board_write(layer, workspace, expected_sha256, changes, *, unattended=False)
 
 
 def save(layer, target, expected_sha256, changes, unattended):
+    loaded, problems = file_layer(layer, target)
+    if problems:
+        return dict(status='invalid', reason='設定檔有錯，沒有寫入，修好檔案後重新載入', problems=problems)
     try:
         before = target.read_bytes()
     except FileNotFoundError:
         before = None
-    if sha256(before or b'').hexdigest() != expected_sha256:
-        return dict(status='conflict', reason='設定檔已被改過，沒有寫入，請重新載入', problems=[])
     text = (before or b'').decode()
-    original = tomllib.loads(text)
-    if problems := validate(original, str(target)):
-        return dict(status='invalid', reason='設定檔有錯，沒有寫入，修好檔案後重新載入', problems=problems)
+    original = loaded.data
+    if sha256(before or b'').hexdigest() != expected_sha256 or tomllib.loads(text) != original:
+        return dict(status='conflict', reason='設定檔已被改過，沒有寫入，請重新載入', problems=[])
     if unattended:
         if layer == 'global' and changes.get('mode') == 'follow-global':
             raise Refused('只有專案可以跟隨全域設定')

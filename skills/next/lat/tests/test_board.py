@@ -364,6 +364,15 @@ echo '{"delivered_to":["orch"]}'
         self.assertEqual(status['state'], 'none')
         self.assertIn(settings['path'], status['files'])
         self.assertTrue(self.board('preauth-read')['layers']['global']['actions']['merge']['allow'])
+        config = Path(settings['path'])
+        config.write_text('[broken')
+        for command in (args, ['unattended-settings-write', '--layer=global',
+                               '--expected-sha256=' + settings['sha256'], '--changes={"max_hours":7}']):
+            invalid = self.board(*command, code=1)
+            self.assertEqual(invalid, self.board(*command, helper=old, code=1))
+            self.assertEqual(invalid['status'], 'invalid')
+            self.assertIn('malformed TOML', invalid['problems'][0])
+            self.assertEqual(config.read_text(), '[broken')
 
     def test_installed_without_local_skills(self):
         isolated = self.root / 'installed/lat2'

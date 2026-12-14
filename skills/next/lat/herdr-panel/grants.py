@@ -239,8 +239,10 @@ def review(workspace, sid, number, versions, path):
             decision = data.get('decision') or data.get('choice')
             opinions = [dict(who=who, stance=stance, text=why) for who, stance, why in
                         re.findall(r'^(?:- )?(\S+?（[^）]*）)：\s*(agree|disagree)\s*；\s*(.+)', text, re.M)]
-            state = ('overturned' if kind else 'answered') if answer else 'open'
-            label = ('已由你推翻' if kind else '已由你回覆') if answer else ('照這樣做了' if kind else '等你回覆')
+            if answer:
+                state, label = ('overturned', '已由你推翻') if kind else ('answered', '已由你回覆')
+            else:
+                state, label = 'open', '照這樣做了' if kind else '等你回覆'
             items.append(dict(id=key, title=title, question=data.get('question'), decision=decision, did=decision,
                               kind=kind or 'parked', grant_version=int(match[1]), opinions=opinions,
                               checks=re.findall(r'^- (.+ ← .+)', text, re.M), sample=data.get('sample'),
