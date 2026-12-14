@@ -34,15 +34,41 @@ class Watch(unittest.TestCase):
         self.enterContext(patch('time.time', lambda: self.now))
 
     def fake(self, args, **kwargs):
+        names = {a['name'] for a in self.agents} | {'owner'}
         if args[0] == 'gh':
+            self.assertEqual(args, ['gh', 'issue', 'view', '1', '--json', 'body,state,labels'])
             out = '{"body":"- [ ] test"}'
-        elif args[1] == 'list':
+        elif args[:2] == ['hcom', 'list']:
+            self.assertEqual(args[2:4], ['--json', '--name'])
+            self.assertEqual(len(args), 5)
+            self.assertIn(args[-1], names)
             out = json.dumps(self.agents)
-        elif args[1] == 'events':
+        elif args[:2] == ['hcom', 'events']:
+            self.assertEqual(args[-3:], ['--full', '--name', 'owner'])
+            self.assertIn(args[2:4], (['--type', 'message'], ['--sql', args[3]]))
+            if args[2] == '--sql':
+                self.assertEqual(args[4:-3], ['--last', '1'])
+                self.assertTrue(args[3].startswith("json_extract(data, '$.session') = "))
+            else:
+                self.assertRegex(' '.join(args[4:-3]), r'^(--last 1|--sql id > [0-9]+)$')
             out = '\n'.join(map(json.dumps, self.events))
-        elif args[1] == 'term' and args[2] != 'inject':
+        elif args[:2] == ['hcom', 'term'] and args[2] != 'inject':
+            self.assertIn(args[2], names)
+            self.assertEqual(args[3:], ['--json', '--name', 'owner'])
             out = json.dumps(self.term)
         else:
+            if args[:3] == ['hcom', 'term', 'inject']:
+                self.assertIn(args[3], names)
+                self.assertTrue(args[4])
+                self.assertEqual(args[5:], ['--enter', '--name', 'owner'])
+            elif args[:2] == ['hcom', 'send']:
+                self.assertIn(args[4], ('inform', 'request'))
+                self.assertEqual(args[2:-1], ['@owner', '--intent', args[4], '--from', 'lat-watch',
+                                             '--name', 'owner', '--'])
+                self.assertTrue(args[-1])
+            else:
+                self.assertEqual(args[:3], ['herdr', 'notification', 'show'])
+                self.assertEqual(args[4:], ['--sound', 'request'])
             self.calls.append(args)
             if self.reject:
                 raise subprocess.CalledProcessError(1, args)
