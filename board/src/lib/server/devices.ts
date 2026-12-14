@@ -77,6 +77,10 @@ function readJson<T>(path: string): T[] {
 	return parsed;
 }
 
+function writeDevices(path: string, devices: readonly unknown[]): void {
+	writeJson(path, devices, 2);
+}
+
 export { withLock } from './state-file.ts';
 
 /** Register a device that has just passed both login steps and return the token its cookie carries. */
@@ -95,7 +99,7 @@ export function registerDevice(stateDir: string, label: string, now: number, sec
 			test: null
 		};
 		const { test: _, ...stored } = device;
-		writeJson(path, [...devices, { ...stored, tokenHash: sha256(token) }], 2);
+		writeDevices(path, [...devices, { ...stored, tokenHash: sha256(token) }]);
 		return { token, device };
 	});
 }
@@ -145,7 +149,7 @@ function writeSeen(stateDir: string, times: Map<string, number>): void {
 			stored.lastSeenAt = new Date(at).toISOString();
 			changed = true;
 		}
-		if (changed) writeJson(path, devices, 2);
+		if (changed) writeDevices(path, devices);
 	});
 }
 
@@ -192,7 +196,7 @@ export function carryOwnership(stateDir: string, from: string, to: string): void
 			device.test.owned = [...device.test.owned, to];
 			changed = true;
 		}
-		if (changed) writeJson(path, devices, 2);
+		if (changed) writeDevices(path, devices);
 	});
 }
 
@@ -202,7 +206,7 @@ export function revokeDevice(stateDir: string, id: string): boolean {
 		const devices = readJson<StoredDevice>(path);
 		const kept = devices.filter((device) => device.id !== id);
 		if (kept.length === devices.length) return false;
-		writeJson(path, kept, 2);
+		writeDevices(path, kept);
 		return true;
 	});
 }
@@ -222,7 +226,7 @@ export function issueTestLogin(stateDir: string, terms: { label: string; hours: 
 			tokenHash: '',
 			test: { label: terms.label.slice(0, 200), expiresAt, owned: [], codeHash: sha256(code) }
 		};
-		writeJson(path, [...devices, device], 2);
+		writeDevices(path, [...devices, device]);
 		return { id, code, expiresAt };
 	});
 }
@@ -239,7 +243,7 @@ export function redeemTestLogin(stateDir: string, code: string, userAgent: strin
 		const token = randomBytes(32).toString('base64url');
 		const { codeHash: _, ...test } = match.test;
 		const redeemed: StoredDevice = { ...match, label: userAgent.slice(0, 200), pairedAt: new Date(now).toISOString(), tokenHash: sha256(token), test };
-		writeJson(path, devices.map((device) => (device === match ? redeemed : device)), 2);
+		writeDevices(path, devices.map((device) => (device === match ? redeemed : device)));
 		return { token, device: publicDevice(redeemed) };
 	});
 }
@@ -252,6 +256,6 @@ export function addOwned(stateDir: string, deviceId: string, sessionId: string):
 		const device = devices.find((candidate) => candidate.id === deviceId);
 		if (!device?.test || device.test.owned.includes(sessionId)) return;
 		device.test.owned = [...device.test.owned, sessionId];
-		writeJson(path, devices, 2);
+		writeDevices(path, devices);
 	});
 }

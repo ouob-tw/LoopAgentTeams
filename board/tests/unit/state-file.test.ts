@@ -30,7 +30,8 @@ test('only the first claim wins, leaving no temporary files', () => {
 test('cleans stale temporary files without touching recent or unrelated files', () => {
 	const path = join(dir, 'cache.json');
 	const stale = join(dir, '.cache.json.3ded6741-e008-487c-946e-409aa8f57519.tmp');
-	for (const file of [stale, path + '.123.tmp', path + '.456.tmp', path + '.other.tmp']) {
+	const abandoned = join(dir, '.lat-state-a5e3660b-bb8c-47c0-a9d0-60bec496c5b9.tmp');
+	for (const file of [stale, abandoned, join(dir, 'translations.json.123'), join(dir, 'seen-agents.json.456'), path + '.123.tmp', path + '.456.tmp', path + '.other.tmp']) {
 		writeFileSync(file, 'old');
 		if (!file.endsWith('.456.tmp')) utimesSync(file, 0, 0);
 	}

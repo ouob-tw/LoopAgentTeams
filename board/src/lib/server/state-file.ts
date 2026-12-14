@@ -3,7 +3,7 @@ import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { linkSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
-const temporaryPath = (path: string) => join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
+const temporaryPath = (path: string) => join(dirname(path), `.lat-state-${randomUUID()}.tmp`);
 const privateFile = { flag: 'wx', mode: 0o600 };
 const privateDir = { recursive: true, mode: 0o700 } as const;
 
@@ -13,8 +13,12 @@ export function ensureStateDir(dir: string): void {
 	mkdirSync(dir, privateDir);
 }
 
-// Match only this destination's scratch files, including the older pid-based names.
-function belongsTo(name: string, target: string): boolean {
+// A result or output might never be written again. Recognize our own files across
+// destinations, and only known legacy patterns when sharing a directory.
+const scratch = /^\.lat-state-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.tmp$/;
+function isTemporary(name: string, target?: string): boolean {
+	if (!target) return name.endsWith('.tmp');
+	if (scratch.test(name) || /^(?:seen-agents|translations)\.json\.\d+$/.test(name)) return true;
 	const prefix = `.${target}.`;
 	if (name.startsWith(prefix)) return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.tmp$/.test(name.slice(prefix.length));
 	return name.startsWith(target + '.') && /^\d+(?:\.[0-9a-f]{6})?\.tmp$/.test(name.slice(target.length + 1));
@@ -33,7 +37,7 @@ export function cleanTemporaryFiles(dir: string, target?: string): void {
 
 function removeStale(dir: string, names: string[], target?: string): void {
 	for (const name of names) {
-		if (!name.endsWith('.tmp') || (target && !belongsTo(name, target))) continue;
+		if (!isTemporary(name, target)) continue;
 		const file = join(dir, name);
 		try {
 			const info = lstatSync(file);
