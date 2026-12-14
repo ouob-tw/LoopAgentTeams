@@ -25,8 +25,6 @@ export const acceptedNotShown = (item: InboxQuestion, sent: Submitted | undefine
 export const hiding = (item: InboxQuestion, page: Pick<AnswerState, 'submitted' | 'sending'>): boolean =>
 	!!page.sending[item.key] || acceptedNotShown(item, page.submitted[item.key]);
 
-/** The 待決 bar count of one controller's questions: those waiting, plus answered ones that went wrong. */
-
 export interface PendingBar {
 	item: InboxQuestion;
 	/** What went wrong with the answer sent for it; null for a question simply waiting. */
