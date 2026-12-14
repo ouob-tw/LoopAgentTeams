@@ -13,9 +13,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from lat_session import CLIENTS, session_path
-from _lat_common import (
-    plugin_directory, run_cli, shared_lat_dir, write_text_atomic as _replace_locked,
-)
+from lat_preauth import run_cli, shared_lat_dir, write_text_atomic as _replace_locked
 from questions import (
     ANSWER_SOURCES,
     QUESTIONS_DIR,
@@ -82,6 +80,25 @@ def panel_enabled(env=None):
         and plugin.get("enabled") is True
         for plugin in plugins
     )
+
+
+def plugin_directory(kind, env=None):
+    """Resolve lat.panel directories; config discovery has a ten second timeout."""
+    env = os.environ if env is None else env
+    variable = f'HERDR_PLUGIN_{kind.upper()}_DIR'
+    if env.get(variable):
+        return Path(env[variable]).expanduser()
+    if kind == 'config':
+        try:
+            output = run_cli(['herdr', 'plugin', 'config-dir', 'lat.panel'], timeout=10, env=env)
+            if output.strip():
+                return Path(output.strip()).expanduser()
+        except ValueError:
+            pass
+        base = Path(env.get('XDG_CONFIG_HOME', Path.home() / '.config'))
+        return base / 'herdr/plugins/config/lat.panel'
+    base = Path(env.get('XDG_STATE_HOME', Path.home() / '.local/state'))
+    return base / 'herdr/plugins/lat.panel'
 
 
 def _bindings_path(config_dir=None):

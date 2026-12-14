@@ -53,10 +53,10 @@ from bindings import (
     send_pending_notification,
     JournalSession, session_record,
 )
-from _lat_common import run_cli
+from lat_preauth import run_cli
 
-LEDGER_TOOL = Path(__file__).resolve().parent / "lat-ledger.py"
-UNATTENDED_TOOL = Path(__file__).resolve().parent / "lat-unattended.py"
+LEDGER_TOOL = Path(__file__).resolve().parent / "ledger_view.py"
+UNATTENDED_TOOL = Path(__file__).resolve().parent / "grants.py"
 # A read waits for a ledger's writer, which may hold its lock while checking evidence. Each read
 # and the whole batch stay inside the time the board gives the helper, so one held ledger fails
 # alone instead of taking the others with it.
@@ -309,9 +309,9 @@ def _side_by_side(controllers, read, seconds):
 
 
 def unattended_tool(args, *, timeout):
-    """Run ``lat-unattended.py <args> --json``: its one JSON object, also on a refusal; an error
+    """Run ``grants.py <args>``: its one JSON object, also on a refusal; an error
     it could not print as JSON becomes ``status: error`` with its message."""
-    command = [sys.executable, str(UNATTENDED_TOOL), *args, "--json"]
+    command = [sys.executable, str(UNATTENDED_TOOL), *args]
     try:
         result = subprocess.run(command, text=True, capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -340,13 +340,8 @@ def board_unattended(controllers, seconds=LEDGERS_SECONDS):
         if result.get("status") == "ok" and (result.get("version") or result.get("last_end")):
             # The round had a grant, so it may have a review: its summary rides with the status, and
             # its file joins the files to watch, so a change to it reaches the board's pages.
-            summary, path = review_summary(workspace, session_id, deadline - time.monotonic())
-            # Watched even before the file exists: the controller's tool creates it at the first item.
-            files = result.get("files", [])
-            grant = f"/unattended/{session_id}-r{result.get('round')}.json"
-            expected = next((f[:-len(".json")] + "-review.md" for f in files if f.endswith(grant)), None)
-            result = {**result, "review": summary,
-                      "files": [*files, *dict.fromkeys(p for p in (path, expected) if p)]}
+            summary, _ = review_summary(workspace, session_id, deadline - time.monotonic())
+            result["review"] = summary
         return {**result, "session_id": session_id}
 
     results = _side_by_side(controllers, read, seconds)
@@ -386,7 +381,7 @@ def review_summary(workspace, session_id, seconds):
     seconds = min(LEDGER_READ_SECONDS, seconds)
     if seconds <= 0:
         return {"state": "error", "reason": _TIME_UP}, None
-    result = unattended_tool(["review", "show", f"--workspace={workspace}",
+    result = unattended_tool(["review", f"--workspace={workspace}",
                               f"--session-id={session_id}"], timeout=seconds)
     if result.get("status") != "ok":
         return {"state": "error", "reason": result.get("reason") or "lat-unattended review show"}, None
@@ -412,7 +407,7 @@ def board_review(workspace, session_id, seconds=LEDGERS_SECONDS):
     (null before the first item) and the ``view`` with every item."""
     if not _SESSION_ID.fullmatch(session_id):
         return {"session_id": session_id, "status": "error", "reason": f"不是 session ID：{session_id}"}
-    result = unattended_tool(["review", "show", f"--workspace={workspace}",
+    result = unattended_tool(["review", f"--workspace={workspace}",
                               f"--session-id={session_id}"], timeout=seconds)
     return {**result, "session_id": session_id}
 

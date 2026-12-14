@@ -116,10 +116,15 @@ echo '{"delivered_to":["orch"]}'
             self.assertEqual(status['state'], 'none', status)
         [unsupported] = self.board('ledger', *self.opts, helper=OLD / 'herdr-panel/lat_panel.py')['ledgers']
         self.assertEqual(unsupported['status'], 'error')
-        self.form(opts, 'old', 'create')
+        self.form(opts, 'old', 'create', helper=OLD / 'herdr-panel/lat_panel.py')
+        grant = self.root / '.lat/unattended/old-r2.json'
+        original = grant.read_bytes()
+        refusal = self.board('unattended-grant', *opts, '--', 'close', '--reason=off', code=1)
+        self.assertEqual(refusal['status'], 'refused')
         for helper in (HELPER, OLD / 'herdr-panel/lat_panel.py'):
             [status] = self.board('unattended', *opts, helper=helper)['unattended']
             self.assertEqual(status['state'], 'active', status)
+        self.assertEqual(grant.read_bytes(), original)
         second.write_text(second.read_text() + ' ')
         [bad] = self.board('ledger', *opts)['ledgers']
         self.assertIn('seal mismatch', bad['reason'])
@@ -161,7 +166,7 @@ echo '{"delivered_to":["orch"]}'
         self.board('unattended-grant', *self.opts, '--', 'close', '--reason=off')
         self.assertEqual(self.board('unattended', *self.opts)['unattended'][0]['state'], 'none')
 
-    def form(self, opts, sid, op):
+    def form(self, opts, sid, op, helper=HELPER):
         log = self.root / 'lat/board/sent-log.jsonl'
         log.parent.mkdir(parents=True, exist_ok=True)
         request = dict(kind='unattended-request', id=op, controllerId=sid, op=op,
@@ -172,9 +177,9 @@ echo '{"delivered_to":["orch"]}'
         source = 'board-form' if op == 'create' else 'user-edit'
         args = ['unattended-grant', *opts, '--', op, f'--goal={op}', '--done=ok',
                 '--scope', 'prototype', '--max-hours=2', f'--source={source}']
-        refused = self.board(*args, '--evidence=board-action:missing', code=1)
+        refused = self.board(*args, '--evidence=board-action:missing', helper=helper, code=1)
         self.assertEqual(refused['status'], 'refused')
-        self.board(*args, f'--evidence=board-action:{op}')
+        self.board(*args, f'--evidence=board-action:{op}', helper=helper)
 
     def test_grant_from_board_form(self):
         deadlines = []
@@ -195,6 +200,19 @@ echo '{"delivered_to":["orch"]}'
         self.assertEqual(status['version']['started_at'], second['started_at'])
         self.board('unattended-grant', *self.opts, '--', 'close', '--reason=off')
         self.assertIsNone(json.loads(self.cli(LAT / 'scripts/lat.py', 'unattended', 'status'))['version'])
+
+    def test_settings_writes_use_the_hash_and_preserve_other_sections(self):
+        layer = self.board('preauth-read')['layers']['global']
+        args = ['preauth-write', '--layer=global', '--expected-sha256=' + layer['sha256'],
+                '--changes={"actions":{"merge":{"allow":true,"branches":["dev"]}}}']
+        saved = self.board(*args)
+        self.assertEqual(self.board(*args, code=1)['status'], 'conflict')
+        self.assertTrue(saved['settings']['layers']['global']['actions']['merge']['allow'])
+        settings = self.board('unattended-settings')['global']
+        self.board('unattended-settings-write', '--layer=global',
+                   '--expected-sha256=' + settings['sha256'], '--changes={"max_hours":6}')
+        self.assertEqual(self.board('unattended-settings')['global']['values']['max_hours'], 6)
+        self.assertTrue(self.board('preauth-read')['layers']['global']['actions']['merge']['allow'])
 
     def test_installed_without_local_skills(self):
         isolated = self.root / 'installed/lat2'
