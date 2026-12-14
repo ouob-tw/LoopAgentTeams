@@ -3,7 +3,7 @@
 Run from this directory on the benchmark host. Private inputs and outputs stay outside Git.
 Use the frozen Docker image ID and lock from the run report. The image contains Python,
 uv, Bun, Node, Git, Chromium, HCOM, the two JS dependency trees, and Python packages.
-No host mounts, provider credentials, network or Docker socket enter a round.
+No host credentials, external network or Docker socket enter a round.
 All repository exports come from the four fixed projects under the user's home.
 
 ## Prepare the sample
@@ -34,7 +34,7 @@ uv run --no-project python grade.py "$R/corpus/lock.json" "$ID" "$OUT"
 ```
 
 `OUT` must be new. Point `--other` at a real marker belonging to another round.
-For the new arm use `--version next --ref <integrated commit> --install-next <script>`.
+For the new arm use `--version next --ref <integrated commit>`.
 The installer runs inside the container and must register the integrated version's
 hooks in both isolated client directories. The new arm requires all five skills.
 
@@ -52,8 +52,8 @@ tokens read by the controller, and the post-dispatch compression observation.
 {"type":"compact","trigger":"after dispatch","checklist":{"review":true}}
 ```
 
-The included environment supports offline drivers. Provider transport, client
-adapters, forced compression, batch scheduling and statistical analysis belong to
+The standalone round command supports offline drivers. For live client
+adapters, forced compression and batch scheduling see below. Statistical analysis belongs to
 the separate experiment. A fixture proves the transport of recorded observations
 only. Missing evidence fails summarization. Attempts have a three-hour deadline.
 
@@ -69,3 +69,37 @@ If export fails, keep the stopped container named in `recovery.json`. Copy
 evidence before removing the container. JS reporters can mark cases outside a name filter
 as skipped in XML. Only cases matching the frozen filter are graded, and any
 skip among them disqualifies the run.
+
+## Subscription replay
+
+Use the native Codex 0.164.0 executable as BINARY. The host loader injects the
+local CPA key into the relay. Only allowlisted model requests go to loopback
+CPA port 8317. Each network-disabled round sees three read-only mounts, the
+executable, its own socket directory and a shared empty file for flock. The
+installed gate serializes run, affected and light operations across arms while
+each container keeps its own test records. Grading runs serially after export.
+
+Set LOCK, TRACKER, OUT (new private directory), OLD (commit), and EXPECTED
+(per-round total input plus output tokens including cache). For the two-case
+smoke use these locked IDs from different projects.
+
+```sh
+uv run --no-project python ~/.agents/skills/host-guard/scripts/load-env.py --file ~/cliproxyapi/secrets.txt local -- uv run --no-project python batch.py --lock "$LOCK" --tracker "$TRACKER" --out "$OUT" --binary "$BINARY" --old "$OLD" --expected "$EXPECTED" 44 55
+```
+
+For an authorized full batch add --new with the integrated commit and replace
+the IDs with five distinct selected IDs. The new router needs the pinned legacy
+LAT scripts as its fallback for inactive sessions. No legacy skill entry point
+is installed in the new arm. Each controller uses Codex gpt-6.2-sol medium,
+HCOM headless workers and the isolated tracker. Client hook hashes are trusted
+only from the generated per-round user hook file. The driver requests
+thread/compact/start after a worker rollout appears at a turn boundary and
+requires a completed contextCompaction item. The fixed checklist observes a
+review launch, a successful verification command, a commit and DONE. Reopens
+count explicit REVIEW_REOPEN turn endings. Rules are estimated at four UTF-8
+bytes per token for controller rule reads and injected instruction text.
+Combined shell reads may include non-rule output. Usage is the last cumulative
+record per session. Compare transport.json for calls outside those records.
+Subscription usage has no per-call cash invoice. Report tokens and time
+separately. Stop the batch on quota, authentication or more than twice the
+expected tokens. Preserve every output directory, including failed attempts.

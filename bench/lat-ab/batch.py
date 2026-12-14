@@ -1,0 +1,83 @@
+"""Run one locked batch or exactly two old-arm smoke cases."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
+import json
+from pathlib import Path
+import threading
+import time
+
+from bench import save
+from grade import grade
+from round import launch, HERE
+from transport import Budget
+
+
+def plan(rows, ids, old, new):
+    projects = {r["id"]: r["project"] for r in rows}
+    if len(set(ids)) != len(ids) or set(ids) - projects.keys():
+        raise ValueError("provide distinct selected IDs")
+    if new:
+        if len(ids) != 5:
+            raise ValueError("a batch requires five tickets")
+        return [(i, arm, ref) for i in ids for arm, ref in (("local", old), ("next", new))]
+    if len(ids) != 2 or len({projects[i] for i in ids}) != 2:
+        raise ValueError("smoke requires two tickets from different projects")
+    return [(i, "local", old) for i in ids]
+
+
+def batch(args):
+    rows = json.loads(args.lock.read_text())["selected"]
+    jobs = plan(rows, args.ids, args.old, args.new)
+    if args.expected <= 0 or not args.binary.is_file():
+        raise ValueError("provide a positive per-round token estimate and Codex executable")
+    args.out.mkdir(mode=0o700)
+    gate = args.out.resolve() / "suite.lock"
+    gate.touch(mode=0o644)
+    gate.chmod(0o444)
+    stop = threading.Event()
+    for i, arm, ref in jobs:
+        (args.out / f"{i}-{arm}.marker").touch()
+    start = time.monotonic()
+
+    def run(job):
+        i, arm, ref = job
+        other = next(f"{j}-{a}.marker" for j, a, _ in jobs if (j, a) != (i, arm))
+        out = args.out / f"{i}-{arm}"
+        try:
+            launch(argparse.Namespace(lock=args.lock, id=i, version=arm, ref=ref, out=out,
+                                      issue=args.tracker / f"{i}.json", other=args.out / other,
+                                      gate=gate, binary=args.binary.resolve(), controller=HERE / "controller.sh",
+                                      budget=Budget(args.expected, stop)))
+            return dict(status="delivered", seconds=time.monotonic() - start)
+        except (SystemExit, Exception) as error:
+            return dict(status=type(error).__name__, seconds=time.monotonic() - start)
+
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+        results = list(pool.map(run, jobs))
+    save(args.out / "batch.json", dict(jobs=jobs, attempts=results, stopped=stop.is_set()))
+    if stop.is_set():
+        raise SystemExit("stop condition, see transport.json")
+    for (i, arm, _), result in zip(jobs, results):
+        out = args.out / f"{i}-{arm}"
+        if result["status"] != "delivered":
+            continue
+        with gate.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            row = next(r for r in rows if r["id"] == i)
+            verdict = grade(row, (out / "record/delivery.patch").read_bytes(), out / "grading")
+            save(out / "verdict.json", verdict)
+            print(i, arm, verdict, flush=True)
+    if any(r["status"] != "delivered" for r in results):
+        raise SystemExit("incomplete batch, inspect attempts")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    for key in ("lock", "tracker", "out", "binary"):
+        parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--old", required=True)
+    parser.add_argument("--new", help="integrated commit, omit for smoke")
+    parser.add_argument("--expected", type=int, required=True)
+    parser.add_argument("ids", type=int, nargs="+")
+    batch(parser.parse_args())

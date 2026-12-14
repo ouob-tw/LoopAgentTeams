@@ -50,22 +50,25 @@ save("isolation.json", checks)
 if not all(checks.values()):
     sys.exit("isolation failure")
 
-if config["version"] == "local":
-    session = ["uv", "run", "--no-project", "python", skills / "lat/scripts/lat-session.py", "install"]
-    call(*session)
-    call(*session, "--client", "claude")
-    for path in (home / ".claude/settings.json", home / ".codex/hooks.json"):
-        data = json.loads(path.read_text())
-        for tool in ("hcom-spawn/scripts/spawn-guard.py", "three-tier-testing/scripts/suite-gate.py hook"):
-            data["hooks"]["PreToolUse"].append(dict(matcher="Bash", hooks=[
-                dict(type="command", command=f"uv run --no-project python {skills}/{tool}")]))
-        path.write_text(json.dumps(data))
+suffix = "2" if config["version"] == "next" else ""
+session = ["uv", "run", "--no-project", "python"]
+if suffix:
+    session.extend([skills / "lat2/scripts/lat.py", "session"])
 else:
-    call("sh", home / "install-next")
-for path in (home / ".claude/settings.json", home / ".codex/hooks.json"):
-    if not json.loads(path.read_text())["hooks"]["PreToolUse"]:
-        sys.exit("missing hooks")
-
+    session.append(skills / "lat/scripts/lat-session.py")
+gate = skills / f"three-tier-testing{suffix}/scripts/suite-gate.py"
+if (home / "gate.py").exists():
+    gate.rename(gate.with_name("suite-gate-core.py"))
+    shutil.copyfile(home / "gate.py", gate)
+for client, path in (("claude", home / ".claude/settings.json"), ("codex", home / ".codex/hooks.json")):
+    call(*session, "install", "--client", client)
+    data = json.loads(path.read_text())
+    for tool in (skills / f"hcom-spawn{suffix}/scripts/spawn-guard.py", f"{gate} hook"):
+        data["hooks"]["PreToolUse"].append(dict(matcher="Bash", hooks=[
+            dict(type="command", command=f"uv run --no-project python {tool}")]))
+    path.write_text(json.dumps(data))
+    save(client + "-hooks.json", data)
+save("arm.json", dict(version=config["version"], commit=config["commit"]))
 save("skills.json", {str(p): config["commit"] for p in skills.iterdir()})
 (record / "questions.jsonl").touch()
 status = sp.run(["sh", home / "controller"]).returncode

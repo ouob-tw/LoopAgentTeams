@@ -221,7 +221,7 @@ ln -s build-test build && node_modules/.bin/vite build; fi)"""
 
 def run(row, payload, directory, patch=b""):
     directory.mkdir()
-    name = "lat2bench-" + uuid.uuid4().hex
+    name = "lat2bench-908-" + uuid.uuid4().hex
     script = "set -e\nmkdir /tmp/reports\ntar xf -\n"
     if patch:
         buf = io.BytesIO(payload)
