@@ -440,3 +440,9 @@ class Questions(unittest.TestCase):
             self.votes([*prefix, reply, 'A'])
             self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'sample'))
             self.assertRegex((self.decisions / f'D{i}.md').read_text(), rf'{tool} .*must_ask=spend')
+
+    def test_excessive_nesting_is_an_invalid_declaration(self):
+        deep = b'{"vote":"A","reason":"ok","must_ask":' + b'[' * 2000 + b']' * 2000 + b'}'
+        self.votes([deep, 'A'])
+        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical'))
+        self.assertRegex((self.decisions / 'D1.md').read_text(), r'codex .*must_ask=invalid')

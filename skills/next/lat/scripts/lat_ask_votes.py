@@ -53,7 +53,7 @@ def vote(tool, model, effort, prompt, options, rules):
         if options and choice not in options and choice != 'human':
             raise ValueError('Unknown option')
         return choice, reason, flag
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as error:
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         return None, type(error).__name__, flag
 
 
