@@ -110,7 +110,7 @@ exec uv run --no-project python "$HOME/inside.py"
     save(out / "recovery.json", dict(container=name, source="/home/runner/record"))
     with (out / "console").open("wb") as log:
         try:
-            status = sp.run([*container(name, row["image"]), "sh", "-c", script],
+            status = sp.run([*container(name, row), "sh", "-c", script],
                             input=payload, stdout=log, stderr=sp.STDOUT, timeout=10800).returncode
         except sp.TimeoutExpired:
             sp.run(["docker", "stop", "-t", "0", name], check=True)

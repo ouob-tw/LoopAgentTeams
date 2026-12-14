@@ -162,11 +162,13 @@ def inputs(row, tmp):
     return pack(base), pack(fixed), digest.hexdigest()
 
 
-def container(name, image):
-    return ["docker", "run", "--name", name, "--network=none", "--cap-drop=ALL",
+def container(name, row):
+    # Worker startup tests resolve their own hostname even on a loopback-only network.
+    host = ["--hostname=localhost"] if row["project"] == "gohakka" and row["issue"] in (80, 42) else []
+    return ["docker", "run", "--name", name, *host, "--network=none", "--cap-drop=ALL",
             "--security-opt=no-new-privileges", "--memory=4g", "--cpus=2", "--pids-limit=512",
             "--user=10001", "-w", "/work", "-e", "HOME=/home/runner", "-e", "TZ=UTC",
-            "-e", "PLAYWRIGHT_BROWSERS_PATH=/opt/pw", "-e", "UV_OFFLINE=1", "-i", image]
+            "-e", "PLAYWRIGHT_BROWSERS_PATH=/opt/pw", "-e", "UV_OFFLINE=1", "-i", row["image"]]
 
 
 def commands(row):
@@ -216,7 +218,7 @@ def run(row, payload, directory, patch=b""):
     try:
         with (directory / "log").open("wb") as log:
             try:
-                status = sp.run([*container(name, row["image"]), "sh", "-c", script],
+                status = sp.run([*container(name, row), "sh", "-c", script],
                                 input=payload, stdout=log, stderr=sp.STDOUT, timeout=240).returncode
             except sp.TimeoutExpired:
                 return dict(status="timeout", passed=[], failed=[], skipped=[])
