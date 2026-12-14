@@ -30,8 +30,8 @@ def plan(rows, ids, old, new):
 def batch(args):
     rows = json.loads(args.lock.read_text())["selected"]
     jobs = plan(rows, args.ids, args.old, args.new)
-    if args.expected <= 0 or not args.binary.is_file():
-        raise ValueError("provide a positive per-round token estimate and Codex executable")
+    if args.token_cap <= 0 or not args.binary.is_file():
+        raise ValueError("provide a positive per-round token cap and Codex executable")
     if args.new and (not args.claude or not args.claude.is_file()
                      or not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")):
         raise ValueError("a full batch requires the Claude executable and pd subscription loader")
@@ -52,7 +52,7 @@ def batch(args):
             launch(argparse.Namespace(lock=args.lock, id=i, version=arm, ref=ref, out=out,
                                       issue=args.tracker / f"{i}.json", other=args.out / other,
                                       gate=gate, binary=args.binary.resolve(), claude=args.claude.resolve() if args.new else None, controller=HERE / "controller.sh",
-                                      budget=Budget(args.expected, stop)))
+                                      budget=Budget(args.token_cap, stop)))
             return dict(status="delivered", seconds=time.monotonic() - start)
         except (SystemExit, Exception) as error:
             return dict(status=type(error).__name__, seconds=time.monotonic() - start)
@@ -83,6 +83,6 @@ if __name__ == "__main__":
     parser.add_argument("--claude", type=Path)
     parser.add_argument("--old", required=True)
     parser.add_argument("--new", help="integrated commit, omit for smoke")
-    parser.add_argument("--expected", type=int, required=True)
+    parser.add_argument("--token-cap", type=int, required=True)
     parser.add_argument("ids", type=int, nargs="+")
     batch(parser.parse_args())

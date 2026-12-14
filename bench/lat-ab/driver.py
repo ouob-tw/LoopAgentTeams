@@ -5,7 +5,6 @@ from pathlib import Path
 import re
 import select
 import time
-import shlex
 import socket
 import socketserver
 import subprocess as sp
@@ -122,21 +121,10 @@ def checkpoint(state):
     tmp.replace(RECORD / "state.json")
 
 
-def verified(command):
-    try:
-        words = shlex.split(command)
-        if words[:2] in (["/bin/sh", "-lc"], ["/bin/bash", "-lc"]):
-            words = shlex.split(words[2])
-    except (ValueError, IndexError):
-        return False
-    if words[:3] == ["uv", "run", "--no-project"]:
-        words = words[3:]
-    if words[:2] == ["python", "-m"]:
-        words = words[2:]
-    if words[:1] == ["python"] and len(words) > 2 and words[1].endswith("/suite-gate.py"):
-        return words[2] in ("run", "affected")
-    return bool(words and (Path(words[0]).name in ("pytest", "vitest", "unittest")
-                           or words[:2] == ["bun", "test"]))
+def dispatched(record, thread):
+    return (any(not p.name.endswith(f"-{thread}.jsonl")
+                for p in (record / "sessions").rglob("rollout-*.jsonl"))
+            or any(p.stat().st_size for p in (record / "projects").rglob("*.jsonl")))
 
 
 def run(call, read, state):
@@ -171,7 +159,7 @@ Launch ordinary backend workers using TERM=xterm-256color hcom 1 codex --headles
 Use gpt-6.3-astra medium for complex backend implementation and review and gpt-6.1-terra medium for QA. No other providers.
 Child agents work here, report to you by hcom and must not spawn more agents.
 Read each skill or rule file in a separate command, without unrelated output.
-Use a dedicated command for verification. Include the English word review in your reviewer prompt. End your first turn with DISPATCHED immediately after the implementation worker starts.
+Use a dedicated command for verification. Begin only independent reviewer prompts with [LAT-REVIEW]. End your first turn with DISPATCHED immediately after the implementation worker starts.
 After resuming, check hcom events for replies. End with REVIEW_REOPEN when sending a
 reviewed change back for correction. End with DONE: <result> only at delivery."""
     while True:
@@ -181,8 +169,7 @@ reviewed change back for correction. End with DONE: <result> only at delivery.""
             checkpoint(state)
         if state["checklist"] is None:
             deadline = time.monotonic() + (15 if answer.endswith("DISPATCHED") else 0)
-            while not any(not p.name.endswith(f"-{thread}.jsonl")
-                          for p in (RECORD / "sessions").rglob("rollout-*.jsonl")):
+            while not dispatched(RECORD, thread):
                 if time.monotonic() >= deadline:
                     break
                 time.sleep(0.25)
@@ -225,17 +212,6 @@ def main():
             checklist = state["checklist"]
             if checklist is not None:
                 checklist["committed"] = int(sp.check_output(["git", "rev-list", "--count", "HEAD"])) > 1
-                after = False
-                with (RECORD / "rpc.jsonl").open() as log:
-                    for line in log:
-                        msg = json.loads(line)
-                        if msg.get("method") != "item/completed":
-                            continue
-                        item = msg["params"]["item"]
-                        if item["type"] == "contextCompaction":
-                            after = True
-                        if after and item.get("exitCode") == 0:
-                            checklist["verification"] |= verified(item["command"])
                 checkpoint(state)
             export(RECORD, **state)
 

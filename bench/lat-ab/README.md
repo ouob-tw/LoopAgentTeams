@@ -82,12 +82,12 @@ executables, its own socket directory and a shared empty file for flock. The
 installed gate serializes run, affected and light operations across arms while
 each container keeps its own test records. Grading runs serially after export.
 
-Set LOCK, TRACKER, OUT (new private directory), OLD (commit), and EXPECTED
-(per-round total input plus output tokens including cache). For the two-case
+Set LOCK, TRACKER, OUT (new private directory), OLD (commit), and TOKEN_CAP
+(positive per-round cap on total input plus output tokens including cache). For the two-case
 smoke use these locked IDs from different projects.
 
 ```sh
-uv run --no-project python ~/.agents/skills/host-guard/scripts/load-env.py --file ~/cliproxyapi/secrets.txt local -- uv run --no-project python batch.py --lock "$LOCK" --tracker "$TRACKER" --out "$OUT" --binary "$BINARY" --old "$OLD" --expected "$EXPECTED" 44 55
+uv run --no-project python ~/.agents/skills/host-guard/scripts/load-env.py --file ~/cliproxyapi/secrets.txt local -- uv run --no-project python batch.py --lock "$LOCK" --tracker "$TRACKER" --out "$OUT" --binary "$BINARY" --old "$OLD" --token-cap "$TOKEN_CAP" 44 55
 ```
 
 For an authorized full batch add --new with the integrated commit and replace
@@ -104,5 +104,9 @@ text and truncated or uncounted output use four UTF-8 bytes per token. Mixed
 commands are excluded and can undercount rule text. Usage uses the last cumulative
 record per Codex session and deduplicated Claude assistant messages. Compare transport.json for calls outside those records.
 Subscription usage has no per-call cash invoice. Report tokens and time
-separately. Stop the batch on quota, authentication or more than twice the
-expected tokens. Preserve every output directory, including failed attempts.
+separately. Stop the batch on quota, authentication or when any round reaches its supplied token cap.
+The relay checks provider usage reports as they arrive. A final response can
+overshoot the cap. In transport.json, requests appear in start order, with
+the model, input_tokens (including cache writes and reads), cached_input_tokens
+(the cache-hit subset), output_tokens and total_tokens. Null means unreported.
+Cumulative streaming updates replace earlier counts for the same request. Preserve every output directory, including failed attempts.

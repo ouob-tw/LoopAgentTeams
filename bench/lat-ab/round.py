@@ -142,7 +142,7 @@ exec uv run --no-project python "$HOME/inside.py"
                         status = (budget.reason or "batch stopped") if budget and budget.stop.is_set() else "timeout"
                         break
         if budget:
-            save(out / "transport.json", dict(tokens=budget.tokens, limit=budget.limit, reason=budget.reason))
+            save(out / "transport.json", budget.record())
         elapsed = time.monotonic() - start
         save(out / "attempt.json", dict(id=args.id, container=name, status=status, elapsed_seconds=elapsed))
         sp.run(["docker", "cp", name + ":/home/runner/record", out], check=True)

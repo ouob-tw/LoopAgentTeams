@@ -35,6 +35,11 @@ call("git", "config", "user.email", "bench@localhost")
 call("git", "add", "-f", ".")
 call("git", "commit", "-qm", "Initial snapshot")
 base = call("git", "rev-parse", "HEAD")
+# A hard stop skips the driver finalizer. Keep a commit witness outside the tree.
+if (home / "driver.py").exists():
+    witness = Path(".git/hooks/post-commit")
+    witness.write_text('#!/bin/sh\ngit rev-parse HEAD > "$HOME/record/commit-observed"\n')
+    witness.chmod(0o755)
 checks = {path: not os.access(path, os.R_OK) for path in config["forbidden"]}
 checks.update(no_remote=not call("git", "remote"), history=call("git", "rev-list", "--count", "HEAD") == "1",
               no_tokens=not any(k in env for k in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN")),

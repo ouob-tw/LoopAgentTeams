@@ -2,6 +2,27 @@
 import json
 import re
 import shlex
+from pathlib import Path
+
+
+def verified(command):
+    try:
+        words = shlex.split(command)
+        if words[:2] in (["/bin/sh", "-lc"], ["/bin/bash", "-lc"]):
+            words = shlex.split(words[2])
+    except (ValueError, IndexError):
+        return False
+    if any(w in ("--version", "--help", "-h", "--collect-only", "--co", "--listTests")
+           or re.search(r"[;&|]", w) for w in words):
+        return False
+    if words[:3] == ["uv", "run", "--no-project"]:
+        words = words[3:]
+    if words[:2] == ["python", "-m"]:
+        words = words[2:]
+    if words[:1] == ["python"] and len(words) > 2 and words[1].endswith("/suite-gate.py"):
+        return words[2] in ("run", "affected")
+    return bool(words and (Path(words[0]).name in ("pytest", "vitest", "unittest")
+                           or words[:2] == ["bun", "test"]))
 
 
 def rule_read(arguments):
@@ -12,7 +33,7 @@ def rule_read(arguments):
         return False
     if not words or words[0] not in ("cat", "sed", "head", "tail", "rg", "grep", "nl"):
         return False
-    if re.search(r"[;&|\n]", cmd):
+    if re.search(r"[;&\n]", cmd) or re.search(r"\|(?!\s*(?:head|tail|nl|sed|grep|rg)\b)", cmd):
         return False
     files = [w for w in words[1:] if "/" in w or "." in w]
     return bool(files) and all(re.search(r"(?:SKILL|AGENTS|CLAUDE)\.md$|(?:references|skills)/.*\.md$", w)
@@ -58,6 +79,19 @@ def rows(path):
 
 
 def export(record, controller, checklist, reopens):
+    if checklist is not None:
+        after = False
+        for msg in rows(record / "rpc.jsonl"):
+            if msg.get("method") != "item/completed":
+                continue
+            item = msg["params"]["item"]
+            if item["type"] == "contextCompaction":
+                after = True
+            if after and item.get("exitCode") == 0:
+                checklist["verification"] |= verified(item["command"])
+        if (record / "commit-observed").exists():
+            checklist["committed"] = True
+        compact_time = (record / "compact-time").read_text()
     with (record / "events.jsonl").open("w") as stream:
         def emit(kind, **fields):
             print(json.dumps(dict(type=kind, **fields)), file=stream)
@@ -71,9 +105,9 @@ def export(record, controller, checklist, reopens):
                 emit("controller_rule", tokens=data["rule_tokens"], reported=data["reported_rule_tokens"],
                      method="client count + utf8-bytes/4 for injected or truncated text")
             elif checklist is not None and data["model"] == "gpt-6.3-astra" and data["tokens"]:
-                checklist["review"] |= any(r["timestamp"] > (record / "compact-time").read_text() and
+                checklist["review"] |= any(r["timestamp"] > compact_time and
                                            r["type"] == "response_item" and r["payload"].get("role") == "assistant"
-                                           for r in rows(path)) and "review" in worker_request(path).lower()
+                                           for r in rows(path)) and worker_request(path).startswith("[LAT-REVIEW]")
         messages = {}
         for path in (record / "projects").rglob("*.jsonl"):
             for row in rows(path):
