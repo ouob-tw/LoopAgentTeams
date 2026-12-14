@@ -572,6 +572,14 @@ class EventWaitTests(ReapTestCase):
 
 
 class KeepTests(ReapTestCase):
+    def test_naive_expiry_uses_taipei_even_on_a_utc_host(self):
+        service = self.dead_agent('gone')
+        self.set_hcom([('orch', 'orch', service)])
+        result = self.keep(service, until='2099-01-02T12:00:00', env={'TZ': 'UTC'})
+        self.assertEqual(result.returncode, 0, result.stdout)
+        record = json.loads((self.state / 'lat/reaper/keeps.json').read_text())['keeps'][0]
+        self.assertEqual(record['until'], '2099-01-02T04:00:00+00:00')
+
     def test_other_orchestrator_reap_preserves_paused_keep_until_expiry(self):
         owner = self.live_agent('owner', services=['owner-server'])
         self.set_hcom([('owner', 'owner', owner['owner-client']),

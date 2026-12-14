@@ -19,11 +19,12 @@ import os
 from pathlib import Path
 import re
 import signal
-import time
-from typing import NamedTuple
-
 import subprocess
 import tempfile
+import time
+from typing import NamedTuple
+from zoneinfo import ZoneInfo
+
 
 def run_cli(command, *, timeout, failure=None, env=None):
     """Return stdout or raise ValueError using the watcher's error format."""
@@ -544,7 +545,9 @@ def observe(seen):
 
 def parse_time(value):
     moment = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
-    return moment if moment.tzinfo else moment.astimezone()
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=ZoneInfo('Asia/Taipei'))
+    return moment.astimezone(timezone.utc)
 
 
 def read_keeps(directory):

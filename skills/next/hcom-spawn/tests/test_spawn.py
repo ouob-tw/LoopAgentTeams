@@ -73,6 +73,27 @@ printf "%s\n" "$@"
         self.cli('plan', 'review', '--skill-model', 'gpt-special', code=2)
         self.cli('plan', 'qa', '--vendor', 'claude', '--model', 'gpt-6.2-sol', code=2)
 
+    def test_vendor_and_model_selection_reach_both_clients(self):
+        for options, tool, model, level in [
+            ('backend --skill-model gpt-6.3-astra --vendor claude', 'claude', 'claude-sonnet-5-5', 'medium'),
+            ('security --cap low', 'claude', 'claude-opus-5-5', 'low'),
+            ('qa --qa passkey', 'codex', 'gpt-6.1-sol', 'medium'),
+            ('review --model gpt-custom --skill-model gpt-6.2-sol', 'codex', 'gpt-custom', 'medium'),
+        ]:
+            brief = self.root / (model + '.md')
+            brief.touch()
+            lines = self.cli('spawn', *options.split(), '--name', 'me', '--tag', 'me-job',
+                             '--brief', str(brief))
+            self.assertEqual(lines[1], tool)
+            flags = (['--effort', level, '--dangerously-skip-permissions'] if tool == 'claude'
+                     else ['-c', f'model_reasoning_effort="{level}"', '--yolo'])
+            self.assertEqual(lines[7:12], ['--model', model, *flags])
+            task, *args = options.split()
+            names = {'--vendor': 'VENDOR', '--cap': 'CAP', '--model': 'USER_MODEL',
+                     '--qa': 'QA', '--skill-model': 'SKILL_MODEL'}
+            prefix = [f'HCOM_TASK={task}', *(f'HCOM_{names[k]}={v}' for k, v in zip(args[::2], args[1::2]))]
+            self.cli(script='spawn-guard.py', payload={'tool_input': {'command': [*prefix, 'hcom', *lines]}})
+
     def test_hook(self):
         launch = """hcom 1 codex --model gpt-6.3-astra -c 'model_reasoning_effort="medium"' --yolo"""
         for prefix, model, code in [
