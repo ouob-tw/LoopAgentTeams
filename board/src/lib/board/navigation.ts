@@ -2,8 +2,10 @@
 // the screens' levels, not the order they were seen in: the list, then an agent's or a controller's
 // page, then an item. So the board's "←" and the phone's own back go one level up, and a reload opens
 // the same screen again.
-import type { Agent, Controller, HerdrWorkspace, InboxItem } from './types.ts';
+import type { Agent, Controller, HerdrWorkspace, InboxItem, KnownAgent } from './types.ts';
 import type { BoardAsk } from './board-asks.ts';
+import { leftAgentOf, type ClosedAgent, type LeftAgent } from './closed-agents.ts';
+import type { RecordedSession } from './run-sessions.ts';
 
 /** What the address names: an inbox item, a controller, the new-controller form, an agent of the
  *  Herdr 分頁 or its 已關閉 section, or one an automation run recorded, by session ID, with the item its page has opened in place if
@@ -107,6 +109,78 @@ export function samePlace(a: Place, b: Place): boolean {
 	return searchOf(a) === searchOf(b);
 }
 
+/** Where an agent's page gets what it shows, the first found in this order: Herdr lists it (as the
+ *  controller it is, or as a plain agent), the 已關閉 section lists it, an automation run recorded
+ *  it (#857, read-only), this page saw it in Herdr before it was closed (#869), or only its board
+ *  asks are kept. */
+export type AgentPage<Closed = ClosedAgent, Recorded = RecordedSession, Left = LeftAgent> =
+	| { source: 'controller'; agent: KnownAgent; controller: Controller }
+	| { source: 'live'; agent: KnownAgent }
+	| { source: 'closed'; agent: Closed }
+	| { source: 'recorded'; session: Recorded }
+	| { source: 'left'; agent: Left }
+	| { source: 'asks-only' };
+
+/** What an agent's page can be found in. */
+export interface AgentSources<Closed extends Pick<Agent, 'id'> = ClosedAgent, Recorded = RecordedSession, Left = LeftAgent> {
+	agents?: readonly Agent[];
+	/** The controllers an agent Herdr lists can be: such an agent's page is the controller's. */
+	agentControllers?: readonly Controller[];
+	/** The 已關閉 section's agents: their pages are the agent's too. */
+	closed?: readonly Closed[];
+	/** The board asks: an agent no longer listed still has a page while one of its asks is kept. */
+	asks?: readonly Pick<BoardAsk, 'sessionId'>[];
+	/** The conversation an automation run recorded for this session, if any (#857). */
+	recorded?: (sessionId: string) => Recorded | null | undefined | false;
+	/** The agent as this page last saw it in Herdr, if it did: one closed since keeps its page (#869). */
+	left?: (sessionId: string) => Left | null | undefined | false;
+	/** Whether the agent restarts to link to hcom: meanwhile the page it was last seen with is not shown. */
+	relinking?: (sessionId: string) => boolean;
+}
+
+/** The agent page of a session: where it is found, with what it shows; null when it is found nowhere. */
+export function agentPageOf<Closed extends Pick<Agent, 'id'>, Recorded, Left>(
+	id: string,
+	from: AgentSources<Closed, Recorded, Left>
+): AgentPage<Closed, Recorded, Left> | null {
+	const agent = from.agents?.find((candidate): candidate is KnownAgent => candidate.id === id);
+	if (agent) {
+		const controller = agent.controller && agent.inHerdr ? from.agentControllers?.find((candidate) => candidate.id === id) : undefined;
+		return controller ? { source: 'controller', agent, controller } : { source: 'live', agent };
+	}
+	const closed = from.closed?.find((candidate) => candidate.id === id);
+	if (closed) return { source: 'closed', agent: closed };
+	const session = from.recorded?.(id);
+	if (session) return { source: 'recorded', session };
+	const left = from.relinking?.(id) ? undefined : from.left?.(id);
+	if (left) return { source: 'left', agent: left };
+	return from.asks?.some((ask) => ask.sessionId === id) ? { source: 'asks-only' } : null;
+}
+
+/** The agent pages of one board page: what each shows, and the agents this page saw in Herdr, as it
+ *  last saw them, so one closed while its page is open keeps its page and conversation, also before
+ *  or without the 已關閉 section listing it (#869). The memory is this page's own: a reload starts
+ *  empty. */
+export class AgentPages {
+	#seen = new Map<string, LeftAgent>();
+
+	/** Note the agents Herdr lists now. */
+	see(agents: readonly Agent[]): void {
+		for (const candidate of agents) {
+			const seen = leftAgentOf(candidate);
+			if (seen) this.#seen.set(seen.id, seen);
+		}
+	}
+
+	/** The agent as this page last saw it in Herdr; undefined when it never did. */
+	left = (sessionId: string): LeftAgent | undefined => this.#seen.get(sessionId);
+
+	/** The page of a session, with what this page saw of it. */
+	pageOf(id: string, from: Omit<AgentSources, 'left'>): AgentPage | null {
+		return agentPageOf(id, { ...from, left: this.left });
+	}
+}
+
 /** The screen for a place: an item from the copies opened before on this page, then from the inbox
  *  and the loaded archive. */
 export function viewOf(
@@ -115,37 +189,24 @@ export function viewOf(
 		kept: ReadonlyMap<string, InboxItem>;
 		items: readonly InboxItem[];
 		controllers: readonly Controller[];
-		agents?: readonly Agent[];
-		/** The 已關閉 section's agents: their pages are the agent's too. */
-		closed?: readonly Pick<Agent, 'id'>[];
-		/** The board asks: an agent no longer listed still has a page while one of its asks is kept. */
-		asks?: readonly Pick<BoardAsk, 'sessionId'>[];
-		/** Whether an automation run recorded this conversation: its page is a read-only one (#857). */
-		recorded?: (sessionId: string) => boolean;
-		/** Whether this page saw the agent in Herdr: one closed since keeps its page (#869). */
-		left?: (sessionId: string) => boolean;
 		workspaces?: readonly HerdrWorkspace[];
-	}
+	} & Omit<AgentSources<Pick<Agent, 'id'>, unknown, unknown>, 'agentControllers' | 'relinking'>
 ): View {
 	if (place === null || place.kind === 'launch' || place.kind === 'automation' || place.kind === 'automation-edit' || place.kind === 'alert') return place;
 	if (place.kind === 'new-agent') {
 		return from.workspaces?.some((workspace) => workspace.id === place.workspace) ? place : { kind: 'missing', what: 'workspace' };
 	}
 	if (place.kind === 'agent') {
-		const listed = (agents?: readonly Pick<Agent, 'id'>[]) => agents?.some((agent) => agent.id === place.id);
-		const asked = from.asks?.some((ask) => ask.sessionId === place.id);
-		if (!(listed(from.agents) || listed(from.closed) || asked || from.recorded?.(place.id) || from.left?.(place.id))) return { kind: 'missing', what: 'agent' };
+		if (!agentPageOf(place.id, from)) return { kind: 'missing', what: 'agent' };
 		// An item the board has not loaded: the agent's page alone.
 		return place.item === undefined || from.kept.has(place.item) || from.items.some((candidate) => candidate.key === place.item) ? place : { kind: 'agent', id: place.id };
 	}
 	if (place.kind === 'controller') {
 		if (from.controllers.some((controller) => controller.id === place.id)) return place;
 		// A controller that left the roster (LAT deactivated) while its agent still exists: the same
-		// session's agent page, live agent first, then 已關閉, then a recorded run (#868), then one this
-		// page saw in Herdr before it was closed (#869).
-		const agentOf =
-			from.agents?.some((agent) => agent.id === place.id) || from.closed?.some((agent) => agent.id === place.id) || from.recorded?.(place.id) || from.left?.(place.id);
-		return agentOf ? { kind: 'agent', id: place.id } : { kind: 'missing', what: 'controller' };
+		// session's agent page (#868, #869), but not one that only its asks keep.
+		const page = agentPageOf(place.id, from);
+		return page && page.source !== 'asks-only' ? { kind: 'agent', id: place.id } : { kind: 'missing', what: 'controller' };
 	}
 	const item = from.kept.get(place.key) ?? from.items.find((candidate) => candidate.key === place.key);
 	return item ? { kind: 'item', item } : { kind: 'missing', what: 'item' };
