@@ -104,8 +104,16 @@ def publish(workspace, sid, key, title, body):
         raise ValueError('HCOM name has no safe filename characters')
     panel = shared(workspace) / 'questions' / f'{name}.md'
     legacy = workspace / '.lat' / f'questions-{name}.md'
-    if legacy.exists() and re.search(r' · r[1-9][0-9]* · 待答[ \t]*$', legacy.read_text(), re.M):
-        panel = legacy
+    if legacy.exists():
+        config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+        directory = os.environ.get('HERDR_PLUGIN_CONFIG_DIR') or config / 'herdr/plugins/config/lat.panel'
+        bindings = Path(directory).expanduser() / 'bindings.json'
+        data = json.loads(bindings.read_text()) if bindings.exists() else {}
+        bound = data.get('bindings', {}).get(sid, {}) if data.get('version') == 2 else {}
+        if bound.get('workspace') == str(workspace) and bound.get('questions_path') in (str(panel), str(legacy)):
+            panel = Path(bound['questions_path'])
+        elif re.search(r' · r[1-9][0-9]* · 待答[ \t]*$', legacy.read_text(), re.M):
+            panel = legacy
     section = f'## {title}\n{key} · r1 · 待答\n\n'
     if body:
         section += body + '\n\n'
@@ -136,12 +144,39 @@ def with_reasons(card, votes):
         return result
 
 
+def needs_block(workspace, sid, row, key=None):
+    if row is None:
+        return False
+    import lat_ledger
+    path = lat_ledger.current(workspace, sid)
+    items = lat_ledger.read(path)['items'] if path else []
+    if not 1 <= row <= len(items):
+        raise ValueError('Choose an existing ledger row')
+    item = items[row - 1]
+    if item['status'] == 'blocked':
+        if key and item.get('blocks', {}).get(str(row), {}).get('decision') == key:
+            return False
+        raise ValueError('Resolve the existing block on this row before asking again')
+    return item['status'] not in ('done', 'cancelled')
+
+
+def finish_pending(workspace, sid, key, title, body, row):
+    try:
+        if row is not None:
+            import lat_ledger
+            lat_ledger.block_question(workspace, sid, row, key)
+        publish(workspace, sid, key, title, body)
+    except (OSError, ValueError) as error:
+        raise ValueError(f'{key} pending. Stop dependent work and retry ask --publish {key}: {error}') from error
+
+
 def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
-         extra='', history='', row=None):
+         extra='', history='', row=None, round_number=None):
     title, body, options = parse(card)
     listed = ' / '.join(f'{key} {label}' for key, label in options.items()) or '自由作答'
-    if row is not None:
-        extra += f'- blocked-row: {row}\n'
+    block_row = needs_block(workspace, sid, row)
+    if block_row:
+        extra += f'- blocked-round: {round_number}\n- blocked-row: {row}\n'
     directory = shared(workspace) / 'decisions'
     directory.mkdir(parents=True, exist_ok=True)
     number = max((int(p.stem[1:]) for p in directory.glob('D*.md') if p.stem[1:].isdecimal()), default=0)
@@ -169,13 +204,7 @@ def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
         except FileExistsError:
             continue
     if status == 'pending':
-        if row is not None:
-            import lat_ledger
-            lat_ledger.block_question(workspace, sid, row, key)
-        try:
-            publish(workspace, sid, key, title, body)
-        except OSError as error:
-            raise ValueError(f'{key} pending. Stop dependent work and retry ask --publish {key}: {error}') from error
+        finish_pending(workspace, sid, key, title, body, row if block_row else None)
     return key
 
 
@@ -213,7 +242,12 @@ def stop_reason(message, record):
                 replace(path, path.read_text().replace('\n## Card', '- reported: yes\n\n## Card', 1))
 
 
-def reopen(workspace, sid, key):
+def associated_row(data, number):
+    if data.get('blocked-round') == str(number):
+        return int(data['blocked-row'])
+
+
+def reopen(workspace, sid, key, number):
     path = decision(workspace, key)
     with locked(path):
         text = path.read_text()
@@ -223,14 +257,13 @@ def reopen(workspace, sid, key):
             raise ValueError('Reopen an advisor settlement in this session')
         card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
         title, body, _ = parse(card)
+        row = associated_row(data, number)
+        block_row = needs_block(workspace, sid, row, key)
         updated = re.sub(r'^- status: .*\n- advisor: .*', '- status: pending\n- advisor: needs-human',
                          text, count=1, flags=re.M)
         replace(path, updated)
     # Legacy answer writers lock the panel before the decision. Never invert that order.
-    if 'blocked-row' in data:
-        import lat_ledger
-        lat_ledger.block_question(workspace, sid, int(data['blocked-row']), key)
-    publish(workspace, sid, key, title, body)
+    finish_pending(workspace, sid, key, title, body, row if block_row else None)
 
 
 def must_ask(category, subject, card):
@@ -296,11 +329,13 @@ def submit(args):
             raise ValueError('Republish only your own pending r1 question')
         card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
         heading, _, body = card.partition('\n')
-        publish(workspace, sid, args.publish, heading[3:], body.strip('\n'))
+        row = associated_row(data, number)
+        block_row = needs_block(workspace, sid, row, args.publish)
+        finish_pending(workspace, sid, args.publish, heading[3:], body.strip('\n'), row if block_row else None)
         print(f'DECIDE: {args.publish} r1')
         return
     if args.reopen:
-        reopen(workspace, sid, args.reopen)
+        reopen(workspace, sid, args.reopen, number)
         print(f'DECIDE: {args.reopen} r1')
         return
     if args.row is not None and args.row < 1:
@@ -338,7 +373,7 @@ def submit(args):
                 extra += metadata
                 history += opinions
             elif category not in ('ticket-confirmation', 'spec-confirmation', 'preauth-ask',
-                                   'account-quota', 'user-account') and not (grant and category in grants.SCOPES):
+                                   'account-quota', 'user-account'):
                 status, advisor = 'advisor-resolved', 'resolved'
                 extra += f'- authority: {args.authority or "LAT 2 " + category}\n'
         if status != 'pending':
@@ -347,7 +382,7 @@ def submit(args):
             history += '\n## Original\n\n    ' + json.dumps(card, ensure_ascii=False) + '\n'
             card = with_reasons(card, votes)
         blocked = args.blocked_work or (f'row {args.row}' if args.row is not None else '未指定')
-        key = save(workspace, sid, card, blocked, status, advisor, extra, history, args.row)
+        key = save(workspace, sid, card, blocked, status, advisor, extra, history, args.row, number)
     if status == 'pending':
         print(f'Stop dependent work: {blocked}\nDECIDE: {key} r1')
     else:

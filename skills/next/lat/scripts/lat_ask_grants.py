@@ -82,7 +82,7 @@ def command(args):
             if (version or any(v['evidence'] == evidence for v in versions)
                     or not data.get('grant-request', '').startswith(prefix)
                     or data['version'] != 'r1' or not answered(workspace, sid, key)
-                    or '\n- 備註：' in text or not re.search(r'^- 答覆：(A|A[. ]+確認開啟|確認開啟)$', text, re.M)):
+                    or not re.search(r'^- 答覆：(A|A[. ]+確認開啟|確認開啟)\n- 來源：', text, re.M)):
                 raise ValueError('Request a fresh grant and wait for the user to choose A')
             if versions and not versions[-1]['ended_at']:
                 versions[-1].update(ended_at=now().isoformat(), end_reason='time-limit')

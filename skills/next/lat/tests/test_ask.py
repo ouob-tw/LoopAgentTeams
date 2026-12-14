@@ -66,6 +66,17 @@ class Questions(unittest.TestCase):
                 self.assertTrue(ask.answered(self.root, 'sid', 'D1'))
         self.assertEqual(len(list(self.decisions.glob('*.md'))), 1)
 
+    def ledger(self):
+        ledger = unittest.mock.Mock()
+        rows = [dict(id=i, status='in_progress') for i in range(1, 8)]
+        ledger.read.return_value = dict(items=rows)
+        def block(workspace, sid, row, key):
+            self.assertEqual((workspace, sid), (self.root, 'sid'))
+            self.assertEqual(rows[row - 1]['status'], 'in_progress')
+            rows[row - 1].update(status='blocked', blocks={str(row): dict(decision=key)})
+        ledger.block_question.side_effect = block
+        return ledger
+
     def votes(self, choices):
         calls = []
         replies = iter(choices)
@@ -124,7 +135,7 @@ class Questions(unittest.TestCase):
                                   subprocess.CalledProcessError(1, 'agy'),
                                   subprocess.TimeoutExpired('agy', 10)), 1):
             calls = self.votes([*'ABABABAB', vote])
-            with patch.dict(sys.modules, lat_ledger=unittest.mock.Mock()):
+            with patch.dict(sys.modules, lat_ledger=self.ledger()):
                 self.cli('ask', '--category', 'technical', '--blocked-work', 'build', '--row', '1')
             self.assertEqual([t for t, _ in calls], ['codex', 'claude'] * 4 + ['agy'])
             text = (self.decisions / f'D{i}.md').read_text()
@@ -188,7 +199,7 @@ class Questions(unittest.TestCase):
         spec = self.root / 'spec.md'
         spec.write_text('no reason')
         args = ('ask', '--category', 'spec-confirmation', '--ticket', '42', '--spec', str(spec))
-        with patch.dict(sys.modules, lat_ledger=unittest.mock.Mock()) as modules:
+        with patch.dict(sys.modules, lat_ledger=self.ledger()) as modules:
             ledger = modules['lat_ledger']
             row = dict(stage='spec-review', status='done', ticket='43')
             ledger.read.return_value = dict(items=[row])
@@ -228,7 +239,7 @@ class Questions(unittest.TestCase):
         future = ask.grants.now() + ask.grants.timedelta(hours=2)
         with patch('lat_ask_grants.now', return_value=future):
             self.assertIsNone(json.loads(self.cli('unattended', 'status'))['version'])
-            with patch.dict(sys.modules, lat_ledger=unittest.mock.Mock()) as modules:
+            with patch.dict(sys.modules, lat_ledger=self.ledger()) as modules:
                 self.cli('ask', '--category', 'ticket-confirmation', '--row', '2')
                 modules['lat_ledger'].block_question.assert_called_once_with(self.root, 'sid', 2, 'D3')
 
@@ -257,7 +268,7 @@ class Questions(unittest.TestCase):
         self.lat.mkdir()
         obstruction = self.lat / 'questions'
         obstruction.write_text('not a directory')
-        with patch.dict(sys.modules, lat_ledger=unittest.mock.Mock()) as modules:
+        with patch.dict(sys.modules, lat_ledger=self.ledger()) as modules:
             with self.assertRaisesRegex(ValueError, '--publish'):
                 self.cli('ask', '--category', 'technical', '--row', '7', card='## Limit\n' + 'x' * 800)
             modules['lat_ledger'].block_question.assert_called_once_with(self.root, 'sid', 7, 'D1')
@@ -279,3 +290,45 @@ class Questions(unittest.TestCase):
         self.assertTrue(self.panel.is_file())
         self.assertTrue(ask.sent(worktree, 'sid', 'D1'))
         self.assertTrue((self.decisions / 'D1.md').exists())
+
+    def test_multiline_qualification_and_unrelated_scope(self):
+        for key, answer in [('D1', 'A\nOnly one hour'), ('D2', 'A')]:
+            self.cli('unattended', 'request', '--goal', 'test', '--done', 'green',
+                     '--max-hours', '2', '--scope', 'ticket-confirmation')
+            questions.record_chat_answer(self.panel, self.decisions, key, answer, 'chat')
+            if key == 'D1':
+                with self.assertRaises(ValueError):
+                    self.cli('unattended', 'create', '--evidence', key)
+        self.cli('unattended', 'create', '--evidence', 'D2')
+        self.votes('AAAA')
+        for category in ('assumption', 'sample'):
+            self.assertIn('advisor-resolved', self.cli('ask', '--category', category))
+
+    def test_reopen_finished_row_and_refuse_second_block_before_writing(self):
+        self.votes('AA')
+        with patch.dict(sys.modules, lat_ledger=self.ledger()) as modules:
+            ledger = modules['lat_ledger']
+            row = dict(id=1, status='in_progress')
+            ledger.read.return_value = dict(items=[row])
+            self.cli('ask', '--category', 'sample', '--row', '1')
+            row['status'] = 'done'
+            ledger.block_question.side_effect = ValueError('closed row')
+            self.cli('ask', '--reopen', 'D1')
+            self.assertIn('D1 · r1 · 待答', self.panel.read_text())
+            row['status'] = 'blocked'
+            with self.assertRaises(ValueError):
+                self.cli('ask', '--category', 'spend', '--row', '1')
+            self.assertFalse((self.decisions / 'D2.md').exists())
+
+    def test_retained_binding_after_last_answer(self):
+        self.lat.mkdir()
+        old = self.lat / 'questions-orch.md'
+        old.write_text('')
+        import bindings
+        config = self.root / 'panel'
+        os.environ['HERDR_PLUGIN_CONFIG_DIR'] = str(config)
+        old.write_text('## Earlier\nD0 · r1 · 待答\n\n答覆：\n\n- [ ] 送出\n')
+        bindings.bind_controller('orch', 'codex', 'sid', self.root, 'w', 't', 'p')
+        old.write_text(old.read_text().replace('待答', '已記錄'))
+        self.cli('ask', '--category', 'spend')
+        self.assertIn('D1 · r1 · 待答', old.read_text())
