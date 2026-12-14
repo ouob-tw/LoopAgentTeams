@@ -1,0 +1,5 @@
+{
+  "map": [
+    {"paths": ["bench/lat-ab/**"], "tests": ["bench/lat-ab/tests/test_*.py"]}
+  ]
+}
