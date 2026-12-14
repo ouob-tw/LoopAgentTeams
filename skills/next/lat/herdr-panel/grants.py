@@ -44,11 +44,12 @@ def legacy(record, workspace, sid, command):
     mode = settings['mode']
     enabled = record.get('status') == 'active' and mode['value'] == 'unattended'
     current = versions[-1] if versions and not versions[-1]['ended_at'] else None
-    if current and (not enabled or grants.now() >= deadline(versions)):
-        # Reflect expiry in the review without modifying the original grant.
-        expired = grants.now() >= deadline(versions)
-        current.update(ended_at=deadline(versions).isoformat() if expired else None,
-                       end_reason='time-limit' if expired else 'mode-manual')
+    observed = grants.now()
+    if current and (not enabled or observed >= deadline(versions)):
+        # Project the effective end at observation time without changing the old grant.
+        limit = deadline(versions)
+        current.update(ended_at=min(observed, limit).isoformat(),
+                       end_reason='time-limit' if observed >= limit else 'mode-manual')
         current = None
     if command == 'review':
         return review(workspace, sid, number, versions, path)

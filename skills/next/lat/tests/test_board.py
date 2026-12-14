@@ -129,6 +129,17 @@ echo '{"delivered_to":["orch"]}'
         decisions.mkdir(exist_ok=True)
         (decisions / 'D8.md').write_text('- session: old\n- status: assumed\n- grant: r2 v1\n'
                                         '- advisor: proxy assume-defaults\n- choice: A\n')
+        session = folder / 'old.json'
+        record = json.loads(session.read_text())
+        record.pop('unattended')
+        session.write_text(json.dumps(record))
+        defaults = self.root / '.lat/preauth.toml'
+        defaults.write_text('[unattended]\nmode = "manual"\n')
+        [goal] = self.board('review', *opts)['view']['goals']
+        self.assertEqual(goal['end_reason'], 'mode-manual')
+        self.assertIsNotNone(goal['ended_at'])
+        self.assertEqual(grant.read_bytes(), original)
+        defaults.write_text('[unattended]\nmode = "unattended"\n')
         expired = json.loads(original)
         expired['versions'][0]['started_at'] = '2000-01-01T00:00:00+00:00'
         grant.write_text(json.dumps(expired))
