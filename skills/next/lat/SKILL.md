@@ -5,7 +5,7 @@ description: Coordinate a LoopAgentTeams session when the user explicitly select
 
 `L` = `uv run --no-project python <lat2>/scripts/lat.py`; add `--client claude` on Claude. Tools refuse wrong steps and print the fix.
 
-1. `L session activate` from the workspace root. `session deactivate` at delivery or cancel.
+1. `L session activate` from the workspace root. `session deactivate` at delivery or cancel. After compaction or resume, read `ledger show` and your pending decisions before acting.
 2. You coordinate; others implement. Your own changes still need another agent's review.
 3. Discuss with /grill-with-docs. Short flow only if the approach is settled, nothing is open and one ticket fits: an issue with `- [ ]` criteria and a "not doing" list, then `ask --category ticket-confirmation`, unless the user ordered the fix (`preauth do --kind bug-intake|appearance-intake`). Otherwise /to-spec with [consensus](references/consensus.md), a [Spec review](references/review.md), `ask --category spec-confirmation`, then /to-tickets as sub-issues.
 4. `L dispatch` adds the row, writes the brief and prints the launch. Pass `--files` and separate ports or Compose projects per agent. Dispatch a QA draft alongside each code ticket. Use `--isolate-home` for test clients. Name needed skills in `--skills`; never tell an agent to read only certain files. Announce changes to shared Docker or database state first. For a round that will ship, run `preauth check --action deploy-prod` early and schedule the tests it lists.
