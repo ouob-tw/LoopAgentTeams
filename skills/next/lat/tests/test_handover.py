@@ -1,0 +1,133 @@
+"""Exercise #905's public CLI with a temporary controller, verified-ledger fixture and fake tools."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
+# #896 provides the shared modules and registers this parser in lat.py.
+DRIVER = """
+import argparse, json, sys
+from pathlib import Path
+sys.path.append(sys.argv.pop(1))
+import lat_handover as command
+parser = argparse.ArgumentParser()
+command.register(parser.add_subparsers(required=True))
+args = parser.parse_args()
+try:
+    sys.exit(args.func(args))
+except (ValueError, OSError) as error:
+    parser.error(str(error))
+"""
+
+
+class Handover(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = root = Path(tmp.name)
+        self.environment = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=tmp.name,
+                                CODEX_THREAD_ID='old', HCOM_INSTANCE_NAME='orch', HERDR_PANE_ID='pane1')
+        if not (SCRIPTS / 'lat_session.py').exists():
+            (root / 'lat_session.py').write_text('from lat import CLIENTS, session_path, write\n')
+        (root / 'lat_ledger.py').write_text('import json\ndef read(path): return json.loads(path.read_text())\n')
+        for name in ('hcom', 'herdr'):
+            tool = root / name
+            tool.write_text(f'#!{sys.executable}\n' + """
+import sys, pathlib
+with open('calls', 'a') as log:
+    print(pathlib.Path(sys.argv[0]).name, *sys.argv[1:], file=log)
+if sys.argv[1] == 'list':
+    print(pathlib.Path('agents').read_text())
+if sys.argv[1] == 'send' and pathlib.Path('fail').exists():
+    sys.exit(1)
+""")
+            tool.chmod(0o700)
+        agents = [dict(name=name, tool='claude', session_id='new') for name in ('newboss','one','two')]
+        (root / 'agents').write_text(json.dumps(agents))
+        self.log = root / 'calls'
+        sessions = root / 'lat2/sessions'
+        sessions.mkdir(parents=True)
+        self.old = sessions / 'codex-old.json'
+        self.new = sessions / 'claude-new.json'
+        self.ledger = root / 'ledger.json'
+        self.doc = dict(items=[dict(agent=a, status='done') for a in ('one','two','one','orch','newboss','')])
+        self.ledger.write_text(json.dumps(self.doc))
+        self.record = dict(version=2, workspace=tmp.name, client='codex', session_id='old', agent='orch',
+                           status='active', ledger=str(self.ledger), started_at_utc='2026-01-01T00:00:00+00:00')
+        self.old.write_text(json.dumps(self.record))
+        self.successor = dict(self.record, client='claude', session_id='new', agent='newboss')
+        self.new.write_text(json.dumps(self.successor))
+
+    def cli(self, *args, ok=True):
+        p = subprocess.run([sys.executable, '-c', DRIVER, SCRIPTS, *args], env=self.environment,
+                           cwd=self.root, text=True, capture_output=True)
+        self.assertEqual(p.returncode == 0, ok, p.stderr)
+        self.assertNotIn('Traceback', p.stderr)
+        return p.stdout if ok else p.stderr
+
+    def transfer(self, ok=True):
+        return self.cli('handover', '--successor', 'newboss', '--close-self', ok=ok)
+
+    def test_notify_once_record_and_close(self):
+        self.transfer()
+        calls = self.log.read_text().splitlines()
+        recipients = [line.split()[2] for line in calls if line.startswith('hcom send')]
+        self.assertCountEqual(recipients, ['@one', '@two'])
+        self.assertEqual(calls[-1], 'herdr pane close pane1')
+        record = json.loads(self.old.read_text())
+        self.assertEqual((record['status'], record['successor']), ('inactive', 'newboss'))
+
+    def test_inactive_or_unrelated_successor_keeps_controller(self):
+        for field, bad in [('status','inactive'), ('workspace','/other'), ('agent','wrong'),
+                           ('version',1), ('session_id','stale')]:
+            self.new.write_text(json.dumps({**self.successor, field:bad}))
+            self.transfer(ok=False)
+        self.assertNotIn('send', self.log.read_text())
+        self.assertNotIn('close', self.log.read_text())
+        self.assertEqual(json.loads(self.old.read_text()), self.record)
+
+    def test_send_failure_keeps_controller(self):
+        (self.root / 'fail').touch()
+        self.transfer(ok=False)
+        self.assertEqual(json.loads(self.old.read_text()), self.record)
+        self.assertNotIn('close', self.log.read_text())
+
+    def test_retro_delivery_gate(self):
+        # Reuse the legacy delivery cases through the public callback supplied to #896.
+        def check(expected):
+            self.ledger.write_text(json.dumps(self.doc))
+            result = subprocess.run([sys.executable, '-c', """
+import sys,json
+sys.path.append(sys.argv[1])
+from lat_handover import retro_gate
+print(retro_gate(json.load(open('lat2/sessions/codex-old.json')),json.load(open('ledger.json'))))
+""", SCRIPTS], cwd=self.root, env=self.environment, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(expected, result.stdout)
+
+        self.doc.update(problems=[dict(stage='review')], reviews=[dict(final=False, findings=['甲:early']),
+                         dict(final=True, findings=['丙:minor'])])
+        check('None')
+        self.doc['problems'].append(dict(stage='qa'))
+        check('problem')
+        self.doc['problems'].pop()
+        self.doc['reviews'].append(dict(final=True, findings=['乙:lost']))
+        check('reopen')
+        self.doc['reviews'][-1] = dict(decision='D1')
+        check('review limit')
+        self.doc['reviews'].pop()
+        log = self.root / '.lat/v2/watch/orch/nudges.jsonl'
+        log.parent.mkdir(parents=True)
+        log.write_text('{"at":1,"nudges":["stall"]}\n')
+        check('None')
+        with log.open('a') as stream:
+            stream.write('{"at":1800000000,"nudges":["stall"]}\n')
+        check('nudge')
+        self.cli('retro-done', '--by', 'orch', '--summary', 'self', ok=False)
+        self.cli('retro-done', '--skip-retro', '--reason', ' ', ok=False)
+        self.cli('retro-done', '--by', 'reviewer', '--summary', 'checked', '--entry', 'retro #3')
+        check('None')
+        self.assertEqual(json.loads(self.old.read_text())['retro']['entries'], ['retro #3'])
