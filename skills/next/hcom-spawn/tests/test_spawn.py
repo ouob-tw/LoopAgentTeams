@@ -61,6 +61,9 @@ printf "%s\n" "$@"
     def test_selection(self):
         for options, expected in [
             ('qa', 'gpt-6.1-terra medium'),
+            ('advisor-codex', 'gpt-6.3-astra medium'),
+            ('advisor-claude', 'claude-opus-5-5 high'),
+            ('advisor-claude-unattended', 'claude-fable-5-2 medium'),
             ('backend --vendor claude --skill-model gpt-6.3-astra', 'claude-sonnet-5-5 medium'),
             ('backend-complex --vendor claude', 'claude-opus-5-5 medium'),
             ('review --vendor codex', 'gpt-6.3-astra medium'),
