@@ -50,17 +50,17 @@ The tool prints `DECIDE: <ID> r1` for a pending question or `<ID> <status> <choi
 
 - Only a human answer releases a pending question. No reply, an agent's report or an advisor opinion is not consent. Silence after other work finishes is not consent either.
 - Board and panel answers are recorded automatically as `status: answered`. Read the recorded answer and act inside what it covers. If it is ambiguous or covers several questions loosely, ask again with a new card.
-- For an answer given in chat, record it with the original LAT tool, which shares the file formats. Both paths are in the main checkout's `.lat`, also from a worktree; the questions file is the one `ask` published to (`questions/<your HCOM name>.md`, or the bound legacy `questions-<name>.md`):
+- For an answer given in chat, record it with the original LAT tool, which shares the file formats. Decisions are always in the main checkout's `.lat/decisions`. The questions file is the one `ask` published to: `<main>/.lat/questions/<your HCOM name>.md`, or a bound legacy `<workspace>/.lat/questions-<name>.md`:
   `uv run --no-project python ~/.agents/skills/lat/herdr-panel/lat_panel.py question record-chat --questions <file> --decisions <main>/.lat/decisions --id D1 --text '<verbatim answer>' --source '<session and message>'`
 - After the answer, release work blocked with `--row` by `ledger unblock <row>`.
 - A rejection does not authorize an alternative. A materially changed proposal is a new question.
-- The Stop hook makes you list unreported advisor settlements before the final line. If the user overrules one, run `L ask --reopen D1` and follow the new answer.
+- The Stop hook makes you list unreported advisor settlements (status advisor-resolved, proxy-confirmed, assumed or prototype-decided without `- reported: yes`) before the final line; after deactivation list them yourself. If the user overrules one, run `L ask --reopen D1` and follow the new answer.
 - Advisors never widen authority. They cannot release a question the user has already been asked.
 
 ## Preauthorization
 
 - `preauth check --action merge|push|deploy-test|deploy-prod|install-host` returning allow means run `preauth do` without asking. Run the deploy-prod check early in a round that will ship and schedule the tests it lists.
-- When it says ask for merge, push or a deploy, `ask` with `--action '<action> [<branch>] <commit>'` (merge and push name the branch), then run `preauth do --question <ID>` after the answer. install-host never takes `--question`: fix what the check lists, or ask the user for a standing rule and write it with `preauth grant --source <ID>`, until the check says allow.
+- When it says ask for merge, push or a deploy, `ask` with `--action '<action> [<branch>] <commit>'` (merge and push name the branch), then run `preauth do --question <ID>` after the answer. install-host never takes `--question`: fix what the check lists until it says allow; if only a missing setting blocks it, ask the user to allow it and name the setting.
 - When the user chooses merge but not push, run `preauth hold add` right after the merge; later push and deploy questions list the held commits.
 
 ## Unattended mode
