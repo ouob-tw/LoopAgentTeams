@@ -67,6 +67,12 @@ def main():
         brief = a.brief.resolve(strict=True)
         if not brief.is_file():
             parser.error('Pass a task file with --brief')
+        skill = Path(__file__).resolve().parents[1]
+        lat = skill.parent / ('lat2' if skill.name == 'hcom-spawn2' else 'lat') / 'scripts'
+        if (lat / 'lat_dispatch.py').is_file():
+            sys.path.insert(0, str(lat))
+            from lat_dispatch import before_spawn
+            before_spawn(a.name)
         Path(str(brief) + '.route.json').write_text(json.dumps(steps) + '\n')
         model, level = steps[0]
         tool = client(model, a.vendor)

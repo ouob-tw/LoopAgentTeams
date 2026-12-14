@@ -1,0 +1,4 @@
+{"map": [
+  {"paths": ["skills/next/lat/scripts/lat_dispatch*.py", "skills/next/lat/scripts/lat_ledger.py", "skills/next/lat/scripts/lat_session.py", "skills/next/lat/scripts/lat_watch.py", "skills/next/hcom-spawn/scripts/spawn.py", "skills/next/hcom-spawn/scripts/models.json", "skills/next/hcom-spawn/scripts/routing.py", "skills/next/lat/tests/test_dispatch.py"],
+   "tests": ["skills/next/lat/tests/test_dispatch.py"]}
+]}
