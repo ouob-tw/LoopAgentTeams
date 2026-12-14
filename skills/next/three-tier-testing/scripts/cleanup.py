@@ -119,9 +119,12 @@ def cleanup_ticket(unit, reasons):
     title = f"Test cleanup: {Path(unit['project']).name}"
     body = '\n'.join([
         'The suite gate found this project due for a test cleanup.', '', *numbers, '',
-        'Follow the cleanup procedure in the three-tier-testing2 skill '
-        '(`references/cleanup.md`). When closing this ticket, run '
-        '`suite-gate.py cleanup-done` in the project to start a new window.'])
+        'Steps:',
+        '1. Reproduce the slow files and flaky tests above separately and fix their causes.',
+        '2. Keep coverage when combining fixtures or dropping redundant cases.',
+        '3. Verify the changed suite with `suite-gate.py run --reason "cleanup verification" -- <command>`.',
+        '4. When closing this ticket, run `suite-gate.py cleanup-done --command "<command>"` '
+        'in the project to start a new window.'])
     comment = '\n'.join(['Updated numbers from the suite gate:', '', *numbers])
     return title, body, comment
 

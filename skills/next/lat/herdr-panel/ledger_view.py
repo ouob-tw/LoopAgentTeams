@@ -176,8 +176,9 @@ def carrying(repo, sha, tips):
 def owning_checkout(path):
     """The main checkout of the repo `path` is in (a bare repo stands for itself), or None."""
     try:
-        common = Path(run_cli(['git', '-C', str(path), 'rev-parse', '--path-format=absolute',
-                               '--git-common-dir'], timeout=30).strip())
+        # Git before 2.31 echoes --path-format back, so resolve the plain answer here.
+        common = (Path(path) / run_cli(['git', '-C', str(path), 'rev-parse', '--git-common-dir'],
+                                       timeout=30).strip()).resolve()
     except ValueError:
         return None
     return str(common.parent if common.name == '.git' else common)
