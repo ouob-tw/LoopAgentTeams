@@ -352,3 +352,13 @@ class Questions(unittest.TestCase):
                      '## Payment page date format\nA. ISO\nB. Local'):
             self.assertIn('advisor-resolved', self.cli('ask', '--category', 'technical', card=card))
         self.assertEqual(len(calls), 4)
+
+    def test_payment_fields_are_not_an_authorization_to_pay(self):
+        calls = self.votes('AAAA')
+        for title in ('付款日期格式', 'Payment date format'):
+            self.assertIn('advisor-resolved', self.cli('ask', '--category', 'technical',
+                          card=f'## {title}\nA. YYYY-MM-DD\nB. YYYY/MM/DD'))
+        for option in ('立即付款', '支付 200 元', '購買付費方案', 'Make a payment'):
+            self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical',
+                          card=f'## 付款日期格式\nA. {option}\nB. 取消'))
+        self.assertEqual(len(calls), 4)

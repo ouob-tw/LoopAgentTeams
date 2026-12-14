@@ -284,8 +284,10 @@ def must_ask(category, subject, card):
                   ' ', text, flags=re.ASCII)
     # ASCII word boundaries also catch English actions adjacent to CJK text.
     return bool(re.search(
-        r'買|採購|付費|付款|花錢|支付|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|'
-        r'\b(?:buy|purchase|pay|paid|payment|upgrade to premium|subscribe to a paid plan)\b|'
+        r'買|採購|花錢|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|'
+        r'(?:立即|同意|是否|需要|要不要|直接|可以|允許|確認|請)(?:付款|支付|付費)|'
+        r'(?:付款|支付|付費)(?=$|[\s，。？嗎吧：:!?0-9$￥]|新台幣|台幣|美元|費用|方案|訂閱|給)|'
+        r'\b(?:buy|purchase|pay|paid|make (?:a |the )?payment|upgrade to premium)\b|'
         r'(?:刪|清除|清空|移除|抹除|銷毀).{0,20}(?:使用者|用戶|客戶|個人|帳戶|帳號)|'
         r'(?:使用者|用戶|客戶|個人|帳戶|帳號).{0,20}(?:刪|清除|清空|移除|抹除|銷毀)|'
         r'\b(?:delet\w*|eras\w*|purge|wipe|remove)\b.{0,40}\b(?:users?|customers?|personal|account)\b|'
