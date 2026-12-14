@@ -144,15 +144,17 @@ class TrackerWarningTests(TrackerBase):
         self.assertIn('tracker 檢查略過', lines[0])
         self.set_issues({}, logged_out=True)
         lines = self.warnings()
-        self.assertEqual(len(lines), 1)
-        self.assertIn('gh auth login', lines[0])
+        self.assertEqual(len(lines), 3)
+        self.assertIn('gh auth login', lines[1])
+        self.assertIn('待分流議題查詢略過', lines[2])
 
-    def test_missing_gh_is_one_line(self):
+    def test_missing_gh_warns_for_the_ledger_and_backlog_reads(self):
         self.ledger_with('#5')
         os.environ['PATH'] = str(self.root / 'nowhere')
         lines = self.warnings()
-        self.assertEqual(len(lines), 1)
-        self.assertIn('tracker 檢查略過', lines[0])
+        self.assertEqual(len(lines), 3)
+        self.assertIn('tracker 檢查略過', lines[1])
+        self.assertIn('待分流議題查詢略過', lines[2])
 
     def test_no_github_tracker_doc_is_one_line_and_calls_nothing(self):
         (self.work / 'docs/agents/issue-tracker.md').unlink()
@@ -198,6 +200,16 @@ class TriageBacklogWarningTests(TrackerBase):
                 self.set_issues({}, triage_pages={'acme/work': pages})
                 self.assertEqual(self.warnings(), [])
 
+    def test_unreadable_foreign_ticket_does_not_hide_the_project_backlog(self):
+        self.ledger_with('other/place#4')
+        self.set_issues({}, triage_pages={'acme/work': [[{
+            'number': 2, 'html_url': 'https://github.com/acme/work/issues/2',
+            'created_at': datetime.now(timezone.utc).isoformat(),
+        }]]})
+        _, ledger, backlog = self.warnings()
+        self.assertIn('tracker 檢查略過', ledger)
+        self.assertIn('1 張待分流議題（needs-triage）', backlog)
+        self.assertIn('[acme/work#2](https://github.com/acme/work/issues/2)', backlog)
 class CleanupTicketWarningTests(TrackerBase):
     """The extra line for a cleanup ticket open for more than 7 days (#622)."""
 

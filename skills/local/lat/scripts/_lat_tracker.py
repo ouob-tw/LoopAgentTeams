@@ -140,12 +140,13 @@ def triage_backlog_lines(repo):
 
 
 def tracker_warnings(ledger, path, workspace):
-    """Warning lines for the ledger's tickets, [] when all is in order. A read failure is one line."""
+    """Warning lines for the ledger's tickets and project tracker, or [] when all is in order."""
+    default_repo = tracker_repo(workspace)
+    if not default_repo:
+        return ['tracker 檢查略過：docs/agents/issue-tracker.md 沒有指明 GitHub repo']
     lines = []
+    skipped = []
     try:
-        default_repo = tracker_repo(workspace)
-        if not default_repo:
-            return ['tracker 檢查略過：docs/agents/issue-tracker.md 沒有指明 GitHub repo']
         tickets = ledger_tickets(ledger, path, default_repo)
         for repo, number in tickets:
             issue = read_issue(repo, number)
@@ -165,13 +166,14 @@ def tracker_warnings(ledger, path, workspace):
             lines += cleanup_lines(default_repo, workspace)
         except Exception as error:  # noqa: BLE001 - the cleanup check only ever costs one line
             lines.append(f'- 整理票查詢略過（{" ".join(str(error).split()) or repr(error)}）')
-        try:
-            lines += triage_backlog_lines(default_repo)
-        except Exception:  # noqa: BLE001 - a backlog read failure only ever costs one line
-            lines.append('- 待分流議題查詢略過（無法從 GitHub 讀取）')
     except Exception as error:  # noqa: BLE001 - a tracker problem only ever costs one line
         detail = " ".join(str(error).split()) or repr(error)
-        if not lines:
-            return [f'tracker 檢查略過：讀不到 tracker（{detail}）']
-        lines.append(f'tracker 檢查中斷：讀不到 tracker（{detail}）；上面只列出中斷前讀到的票')
-    return (['LAT tracker 警告（只提醒，不擋；不會自動關票或改標籤）：'] + lines) if lines else []
+        if lines:
+            lines.append(f'tracker 檢查中斷：讀不到 tracker（{detail}）；上面只列出中斷前讀到的票')
+        else:
+            skipped.append(f'tracker 檢查略過：讀不到 tracker（{detail}）')
+    try:
+        lines += triage_backlog_lines(default_repo)
+    except Exception:  # noqa: BLE001 - a backlog read failure only ever costs one line
+        lines.append('- 待分流議題查詢略過（無法從 GitHub 讀取）')
+    return ['LAT tracker 警告（只提醒，不擋；不會自動關票或改標籤）：', *skipped, *lines] if lines else skipped

@@ -4247,18 +4247,20 @@ class SessionTests(unittest.TestCase):
         self.assertIn('工作總表核對未通過', refused.stderr)
         self.assertIn('acme/work#5 仍開著', refused.stderr)
 
-    def test_tracker_read_failure_is_one_line_and_does_not_block_done_or_deactivate(self):
+    def test_tracker_read_failures_show_one_line_each_and_do_not_block_delivery(self):
         self.activate()
         self.close_item(self.open_item('#5'))
         self.exempt_qa('#5')
         (self.binary / 'gh').write_text('#!/bin/sh\necho "gh auth login" >&2\nexit 4\n')
         output = json.loads(self.stop_hook('DONE: delivered').stdout)
         self.assertNotIn('decision', output)
-        self.assertEqual(output['systemMessage'].count('\n'), 0)
-        self.assertIn('tracker 檢查略過', output['systemMessage'])
+        _, ledger, backlog = output['systemMessage'].splitlines()
+        self.assertIn('tracker 檢查略過', ledger)
+        self.assertIn('待分流議題查詢略過', backlog)
         result = self.deactivate()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('tracker 檢查略過', result.stdout)
+        self.assertIn('待分流議題查詢略過', result.stdout)
 
     def test_done_stop_holds_an_unreadable_ledger_and_skips_records_without_one(self):
         self.activate()
