@@ -412,5 +412,35 @@ class Watch(unittest.TestCase):
         self.assertFalse(self.status()['running'])
 
 
+    def test_full_controller_alias_and_answered_request_not_replayed(self):
+        self.agents[0].update(name='group-owner', base_name='owner', status='active')
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.tick()
+        self.declare('wait', '--for', 'group-owner', fail=True)
+        self.cli('watch', 'wait', '--workspace', self.root, '--agent', 'worker',
+                 '--for', 'group-owner,other', '--reason', 'instructions')
+        self.assertNotIn('deadline', self.status()['waits'][0])
+        self.events = [dict(id=8, data={'from': 'group-owner', 'intent': 'inform', 'delivered_to': ['worker']})]
+        self.tick(1)
+        self.assertEqual(self.status()['waits'][0]['target'], 'owner')
+        self.events.append(dict(id=9, data={'from': 'group-owner', 'intent': 'request', 'delivered_to': ['worker']}))
+        self.tick(1)
+        self.tick(1)
+        self.assertEqual(self.status()['waits'][0]['target'], 'other')
+
+    def test_pause_by_session_survives_absent_tagged_controller(self):
+        self.agents[0].update(name='group-owner', base_name='owner')
+        self.tick()
+        folder = self.root / 'lat/hcom-paused'
+        folder.mkdir(parents=True)
+        (folder / 'sid.json').write_text(json.dumps(dict(session_id='sid', hcom_name='group-owner',
+            client='codex', pane=None, paused_at='2026-12-13T00:00:00Z')))
+        self.agents.clear()
+        self.tick(1)
+        self.tick(3600)
+        self.assertTrue(self.status()['running'])
+
+
 if __name__ == '__main__':
     unittest.main()

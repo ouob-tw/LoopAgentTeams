@@ -50,10 +50,15 @@ def bind_owner(agents, owner):
         agents[owner] = agents.pop(full)
 
 
+def aliases(agents, key):
+    info = agents.get(key, {})
+    return {key, info.get('name'), info.get('base_name')} - {None}
+
+
 def resolve(agents, target):
     if name(target) in agents:
         return target
-    matches = [k for k, a in agents.items() if a.get('base_name') == target]
+    matches = [k for k in agents if target in aliases(agents, k)]
     if len(matches) > 1:
         raise ValueError(f'Ambiguous agent {target}')
     return matches[0] if matches else target
@@ -105,13 +110,13 @@ def classifier():
 
 
 def terminal(owner, info):
+    screen = classifier()
+    client = info['tool']
+    notice = screen.current_claude_quota_notice(info.get('transcript_path')) if client == 'claude' else None
     try:
         term = json.loads(command('hcom', 'term', info['name'], '--json', '--name', owner))
     except (OSError, ValueError):
         term = {}
-    screen = classifier()
-    client = info['tool']
-    notice = screen.current_claude_quota_notice(info.get('transcript_path')) if client == 'claude' else None
     issue = screen.classify({**term, **info, 'client': client, 'claude_notice': notice})
     return term, issue
 
@@ -326,7 +331,7 @@ def observe(root, owner, agent, agents, state, now, ledger, rows):
         stalled(root, owner, agent, info, stall, status, empty, now)
 
 
-def paused():
+def paused(record):
     base = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
     folder = Path(os.environ.get('LAT_HCOM_PAUSED_DIR', base / 'lat/hcom-paused'))
     result = set()
@@ -335,6 +340,8 @@ def paused():
             pause = read(path)
             if pause.get('session_id') == path.stem and pause.get('paused_at'):
                 result.add(pause['hcom_name'])
+                if pause['session_id'] == record['session_id']:
+                    result.add(record['agent'])
         except (OSError, ValueError, KeyError):
             continue
     return result
@@ -383,7 +390,7 @@ def monitor(args):
                 bind_owner(agents, owner)
                 if owner in agents and agents[owner].get('session_id') != record['session_id']:
                     raise ValueError('Controller HCOM session mismatch')
-                pauses = paused()
+                pauses = paused(record)
                 if agents.get(owner, {}).get('name') in pauses:
                     pauses.add(owner)
                 if owner in agents or owner in pauses:
@@ -558,8 +565,7 @@ def select_target(wait, owner, now):
 
 def release(wait, agents, owner, root, now):
     messages = events(owner, '--type', 'message', '--sql', f"id > {wait['cursor']}")
-    recipient = agents.get(wait['agent'], {})
-    names = {wait['agent'], recipient.get('base_name'), recipient.get('name')} - {None}
+    names = aliases(agents, wait['agent'])
     for event in messages:
         data = event.get('data', event)
         if event['id'] <= wait['cursor'] or not names.intersection(data.get('delivered_to', [])):
@@ -569,7 +575,7 @@ def release(wait, agents, owner, root, now):
             continue
         for entry in wait['targets']:
             info = agents.get(entry['target'], {})
-            if entry['kind'] == 'agent' and sender in (entry['target'], info.get('base_name'), info.get('name')):
+            if entry['kind'] == 'agent' and sender in aliases(agents, entry['target']):
                 if not entry['session'] or entry['session'] == info.get('session_id'):
                     if entry['target'] != owner or data.get('intent') not in ('inform', 'ack'):
                         entry['replied'] = True
@@ -592,9 +598,7 @@ def release(wait, agents, owner, root, now):
         return True
     for entry in wait['targets']:
         if entry not in remaining and entry['kind'] == 'agent':
-            wait.setdefault('answered', []).append(entry['target'])
-            if short := agents.get(entry['target'], {}).get('base_name'):
-                wait['answered'].append(short)
+            wait.setdefault('answered', []).extend(sorted(aliases(agents, entry['target'])))
     wait['targets'] = remaining
     if wait['target'] != remaining[0]['target']:
         select_target(wait, owner, now)

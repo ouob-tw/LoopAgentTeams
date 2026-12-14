@@ -13,7 +13,7 @@ def warm(record):
     owner = name(record['agent'])
     root = Path(record['workspace']) / '.lat/v2/watch'
     now = time.time()
-    if 1 <= datetime.fromtimestamp(now, ZoneInfo('Asia/Taipei')).hour < 9 or owner in paused():
+    if 1 <= datetime.fromtimestamp(now, ZoneInfo('Asia/Taipei')).hour < 9 or owner in paused(record):
         return
     agents = roster(owner)
     bind_owner(agents, owner)
