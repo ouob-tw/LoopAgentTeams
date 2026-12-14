@@ -221,17 +221,20 @@ echo '{"delivered_to":["orch"]}'
         self.form(opts, 'old', 'update')
         [active] = self.board('unattended', *opts)['unattended']
         self.assertEqual(active['version']['version'], 2)
+        review = self.root / '.lat/unattended/old-r1-review.md'
+        self.assertFalse(review.exists())
+        self.assertIn(str(review), active['files'])
         ended = self.board('unattended-grant', *opts, '--', 'close', '--reason=off')
         self.assertEqual(ended['ended']['end_reason'], 'off')
         [closed] = self.board('unattended', *opts, helper=OLD / 'herdr-panel/lat_panel.py')['unattended']
         self.assertEqual(closed['state'], 'none')
         self.assertFalse((self.root / '.lat/v2/unattended/old-r1.json').exists())
-        review = self.root / '.lat/unattended/old-r1-review.md'
         review.write_text('# Existing review\n')
         for directory in (install, self.root / 'retired'):
             self.env.update(LAT_BOARD_LAT_DIR=str(directory))
             [status] = self.board('unattended', *opts)['unattended']
             self.assertEqual(status['review']['state'], 'ok', status)
+            self.assertEqual(status['files'].count(str(review)), 1)
             self.assertEqual(self.board('review', *opts)['path'], str(review))
         unchanged = (session.read_bytes(), review.read_bytes())
         refusal = self.board('unattended-grant', *opts, '--', 'close', '--reason=off', code=1)

@@ -340,8 +340,14 @@ def board_unattended(controllers, seconds=LEDGERS_SECONDS):
         if result.get("status") == "ok" and (result.get("version") or result.get("last_end")):
             # The round had a grant, so it may have a review: its summary rides with the status, and
             # its file joins the files to watch, so a change to it reaches the board's pages.
-            summary, _ = review_summary(workspace, session_id, deadline - time.monotonic())
-            result["review"] = summary
+            result["review"], path = review_summary(workspace, session_id, deadline - time.monotonic())
+            files = result["files"]
+            # Watch the original Markdown review even before its first item creates it.
+            suffix = f"/.lat/unattended/{session_id}-r{result['round']}.json"
+            expected = next((f[:-5] + "-review.md" for f in files if f.endswith(suffix)), None)
+            for source in (path, expected):
+                if source and source not in files:
+                    files.append(source)
         return {**result, "session_id": session_id}
 
     results = _side_by_side(controllers, read, seconds)
