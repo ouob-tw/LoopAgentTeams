@@ -14,7 +14,7 @@ It installs for Claude Code and Codex only and checks both clients' copies byte 
 
 Run `lat.py session install --client codex` and `--client claude` from the installed lat2 scripts. The router hands each hook to LAT 2 for sessions activated with LAT 2 and to legacy LAT otherwise. Restart each client and confirm the router in `/hooks` (Codex also needs the command trusted there).
 
-Also register the hcom-spawn2 hooks (see that skill) and suite-gate's hook (`suite-gate.py install`).
+Also register the hcom-spawn2 hooks (see that skill) and suite-gate's hook with `suite-gate.py install --client claude` and `--client codex`. Projects without the gate's pre-push hook get it with `suite-gate.py install-pre-push --repo <path>`.
 
 ## Git hooks
 

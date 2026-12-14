@@ -14,7 +14,8 @@ A 甲 or 乙 finding states the ordinary user action, the file:line it reaches a
 
 - Review covers the whole change. Commit first if the reviewer compares against HEAD. Later rounds review only the fix diff; merge commits are not reviewed.
 - Findings before the implementer declares a final candidate are fixed as usual. After that, only 甲 or 乙 reopen the candidate; 丙 goes to the ticket as a known limitation.
-- Record every round with `ledger review-result --row N --reviewer NAME`, adding `--final` for a final candidate and one `--finding '<grade>:<text>'` per finding (or `--clean`). The tool turns the third final review that still has 甲 or 乙 into a user question and blocks the row.
+- Record every round on the implementation row while it is still open (the implementer cannot mark it done without one): `ledger review-result --row <impl row> --reviewer NAME`, adding `--final` for a final candidate and one `--finding '<grade>:<text>'` per finding (or `--clean`). The tool turns the third final review that still has 甲 or 乙 into a user question and blocks the row.
+- Problems found by QA, after merge, by a suite or after deploy: `ledger problem --row <an open row> --finding '<grade>:<ticket that caused it, stage, one line>'` on the QA row before it is done, or on the row opened for the fix.
 - `L dispatch --base-commit` prints whether one reviewer (Standards) or two (Standards and Spec) suits the change size.
 
 ## Spec review
@@ -32,6 +33,6 @@ The reviewer checks:
 5. Consensus matches the body and covers scope, non-goals, costs and risks in plain words.
 6. Only when login, sessions or outside access change: every login has a logout and a way to revoke a device or session, and no response an anonymous visitor can get shows host paths, account names, internal addresses or host commands.
 
-Conflicts with the user, missing or added requirements, ambiguity, infeasibility, unverifiable criteria and a missing item 6 are 甲; wording is 丙. The reviewer reports a table `ID | grade | Spec location | basis | problem | fix` and a final verdict line. The Designer fixes each item; a fix that changes requirements becomes a question. Return fixes to the same reviewer, who rechecks only the previous items and the changes.
+Conflicts with the user, missing or added requirements, ambiguity, infeasibility, unverifiable criteria and a missing item 6 are 甲; wording is 丙. The reviewer reports a table `ID | grade | Spec location | basis | problem | fix` and a final verdict line. The Designer fixes each item; a fix that changes requirements becomes a question. Return fixes to the same reviewer, who rechecks only the previous items and the changes. Record each round with `review-result --row <spec-review row>`; the reviewer marks its row done only after the last round.
 
 Post each round and each fix note as comments on the Spec issue. The confirmation question carries one line: passed after N rounds, N items open (listed with both sides' views), or skipped with the reason. The tool turns a third round that still has 甲 or 乙 into a user question.

@@ -42,7 +42,7 @@ Pipe the card to `L ask` on stdin. The tool rejects cards over the limits and pr
 
 Any subject other than `none`, or a card that mentions spending or deleting user data, always goes to the user. Advisors (Codex and Claude) vote independently, debate up to three rounds, then agy casts a third vote. No majority or no agy sends the question to the user with both sides' reasons.
 
-For `other`, pass `--authority` naming the existing authorization you rely on. When `preauth check` says ask for merge, push, deploy or install-host, pass `--action` and, after the answer, run `preauth do --question <ID>`.
+For `other`, pass `--authority` naming the existing authorization you rely on.
 
 The tool prints `DECIDE: <ID> r1` for a pending question or `<ID> <status> <choice>` for a settlement. Act on a settlement at once.
 
@@ -50,8 +50,19 @@ The tool prints `DECIDE: <ID> r1` for a pending question or `<ID> <status> <choi
 
 - Only a human answer releases a pending question. No reply, an agent's report or an advisor opinion is not consent. Silence after other work finishes is not consent either.
 - Board and panel answers are recorded automatically as `status: answered`. Read the recorded answer and act inside what it covers. If it is ambiguous or covers several questions loosely, ask again with a new card.
-- For an answer given in chat, record it with the original LAT tool, which shares the file formats:
-  `uv run --no-project python ~/.agents/skills/lat/herdr-panel/lat_panel.py question record-chat --questions <workspace>/.lat/questions/<your HCOM name>.md --decisions <workspace>/.lat/decisions --id D1 --text '<verbatim answer>' --source '<session and message>'`
+- For an answer given in chat, record it with the original LAT tool, which shares the file formats. Both paths are in the main checkout's `.lat`, also from a worktree; the questions file is the one `ask` published to (`questions/<your HCOM name>.md`, or the bound legacy `questions-<name>.md`):
+  `uv run --no-project python ~/.agents/skills/lat/herdr-panel/lat_panel.py question record-chat --questions <file> --decisions <main>/.lat/decisions --id D1 --text '<verbatim answer>' --source '<session and message>'`
+- After the answer, release work blocked with `--row` by `ledger unblock <row>`.
 - A rejection does not authorize an alternative. A materially changed proposal is a new question.
 - The Stop hook makes you list unreported advisor settlements before the final line. If the user overrules one, run `L ask --reopen D1` and follow the new answer.
 - Advisors never widen authority. They cannot release a question the user has already been asked.
+
+## Preauthorization
+
+- `preauth check --action merge|push|deploy-test|deploy-prod|install-host` returning allow means run `preauth do` without asking. Run the deploy-prod check early in a round that will ship and schedule the tests it lists.
+- When it says ask for merge, push or a deploy, `ask` with `--action '<action> [<branch>] <commit>'` (merge and push name the branch), then run `preauth do --question <ID>` after the answer. install-host never takes `--question`: fix what the check lists, or ask the user for a standing rule and write it with `preauth grant --source <ID>`, until the check says allow.
+- When the user chooses merge but not push, run `preauth hold add` right after the merge; later push and deploy questions list the held commits.
+
+## Unattended mode
+
+When the user asks for it, `L unattended request --goal ... --done ... --scope ... --max-hours N` publishes a grant question. After the user chooses A, `L unattended create --evidence <ID>` starts the grant; check `unattended status`. Under a grant, advisors may settle the scopes it covers: `ticket-confirmation` needs `--confirm-option <letter>` and one `--match 'criterion ← 「user quote」 source'` per criterion, `assumption` needs `--assume-class` and `--revert`, `sample` needs `--sample`. Everything else is asked as usual while unaffected work continues.

@@ -16,5 +16,5 @@ The Designer writes this block at the top of the Spec issue before publishing or
 - One topic per item, in plain Traditional Chinese full sentences, without paths or code details. Keep `已拿掉`, `不做`, `你要留意` last, in that order, and omit empty ones.
 - Raise N whenever the consensus text changes; a body-only change keeps N. Re-review and reconfirm only when requirements, scope or criteria change.
 - After the user has confirmed a version, mark later changed or added items with `（v<M> 改）` (M = the version that last changed it) and list removed items under `已拿掉` with the same mark. Drop the marks of a confirmed version at the next revision. v1 has no marks.
-- The confirmation question links the issue, writes `共識 v<N>` and the one-line review result, and does not repeat the block. A reconfirmation first lists what changed and what was removed.
+- The confirmation question links the issue, writes `共識 v<N>` and the one-line review result, and quotes the block inside `【詳細資訊】` so the decision record keeps what was approved. Write `共識 v<N>` in the chat message too. Before acting on the answer, check the issue's block still matches the quote. A reconfirmation first lists what changed and what was removed.
 - Tickets carry no consensus. An already confirmed Spec gets one only when it is materially revised, starting at v1.

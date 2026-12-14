@@ -52,10 +52,11 @@ Report the passing affected-summary run ID and the fingerprints of the groups it
 Run `compose-lint.py <project-directory>` after changing Compose or env files and fix each reported line. Allowed files: `compose.integration.yml` (values inline, secrets from `TEST_*` variables), `compose.e2e.yml` with `.env.e2e`, `compose.yml` with `.env`, and `.env.example` listing every key (E2E-only keys under `# --- E2E only ---`).
 
 - Every test Compose command passes `-f` and `-p`: `-p <project>_integration_<task>` or `-p <project>_e2e_<task> --env-file .env.e2e`. For CI-injected variables set `COMPOSE_DISABLE_ENV_FILE=1` and clear `COMPOSE_ENV_FILES`. A shared project name lets `--remove-orphans` delete the other side's containers.
+- Test Compose files stand alone (never layered on `compose.yml`) and never mount production data paths.
 - Publish only ports the host needs, on non-default ports, one range per parallel task.
 - Development tests reuse the dev image with mounted code; formal E2E and QA build the production target without mounts. Keep build cache; never prune globally.
 - Save results and logs, then remove your task's containers, networks, test volumes and images, or hand them to a named owner.
-- A long-lived review site lives in `compose.e2e.yml` as `review-*` services with `profiles: [review]`, always run with `-p <project>_e2e_review --profile review`. It never mounts production data, its data lives in its own volumes, and it is never `down -v`'d or included in task cleanup.
+- A long-lived review site lives in `compose.e2e.yml` as `review-*` services with `profiles: [review]`, always run with `-p <project>_e2e_review --profile review`. It never mounts production data or connects to a production database, keeps its data in its own volumes or in a test database and schema that automated E2E never resets, backs up before schema changes, and is never `down -v`'d or included in task cleanup.
 
 ## Isolated client homes
 
