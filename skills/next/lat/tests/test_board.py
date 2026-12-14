@@ -1,6 +1,7 @@
 """Run the board's configured command against disposable sessions and a stub HCOM."""
 import json
 import os
+import shlex
 import shutil
 from pathlib import Path
 import subprocess
@@ -252,7 +253,7 @@ for arg; do
   shift
   if [ "$arg" = --path-format=absolute ]; then echo "$arg"; else set -- "$@" "$arg"; fi
 done
-exec {shutil.which('git')} "$@"
+exec {shlex.quote(shutil.which('git'))} "$@"
 """)
         shim.chmod(0o755)
         self.check_worktree_repository()
