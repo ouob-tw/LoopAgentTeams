@@ -842,12 +842,23 @@ class OffloadTests(RemoteMixin, GateCase):
     def test_remote_uv_prepares_registered_and_no_sync_extras(self):
         host = self.add_host('s3')
         self.brake_here()
-        self.host_tool('s3', 'uv', '''case "$*" in
-  "python find 3.13") exit 0 ;;
-  "sync --frozen --python 3.13 --extra dev --group lint") mkdir -p .venv ;;
-  "run --no-sync --extra dev python -c pass") test "$UV_PYTHON" = 3.13 && test -d .venv ;;
-  *) exit 2 ;;
-esac''')
+        uv = host / 'bin/uv'
+        uv.write_text(f'''#!{sys.executable}
+import os, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args == ['python', 'find', '3.13']:
+    sys.exit(0)
+if args == ['sync', '--frozen', '--python', '3.13', '--extra', 'dev', '--group', 'lint']:
+    Path('.venv').mkdir(exist_ok=True)
+elif args == ['run', '--no-sync', '--extra', 'dev', 'python', '-c', 'pass']:
+    sys.exit(0 if os.getenv('UV_PYTHON') == '3.13' and Path('.venv').is_dir() else 1)
+else:
+    sys.exit(2)
+''')
+        uv.chmod(0o755)
+        bad = [uv, 'sync', '--frozen', '--python', '3.13', '--extra dev', '--group', 'lint']
+        self.assertEqual(subprocess.run(bad, cwd=host).returncode, 2)
         (self.repo / 'uv.lock').write_text('version = 1\n')
         (self.repo / '.python-version').write_text('3.13\n')
         (self.repo / 'pyproject.toml').write_text('[project]\nname = "demo"\n')
