@@ -3,10 +3,14 @@ name: retro-log2
 description: Record, query or update retrospective feedback when explicitly requested or required by LAT 2 delivery. Use after /retro.
 ---
 
-Run `uv run --no-project python <retro-log2>/scripts/retro-log.py COMMAND`. Use a temporary RETRO_BACKLOG_DIR for trials. In 流程 mode process all eligible feedback without questions. Otherwise ask which items to write. For another session pass its --client, --session, --project and --time to add/occur.
+`R` = `uv run --no-project python <retro-log2>/scripts/retro-log.py`. The script owns counts, status, dedupe and commits; you judge sameness and severity and write the text. Set `RETRO_BACKLOG_DIR` to a temporary folder for trials. Write entries and issues in Traditional Chinese, without internal hosts, local paths, accounts or session details. Call entries "retro #N".
 
-Skip one-offs whose cause is gone. When the project has a tracker and the fix belongs entirely there (confirmed bugs only for LoopAgentTeams), search before opening a needs-triage issue or adding new evidence. Use Traditional Chinese and omit private details. If filing fails, record locally and explain why.
+1. Source: this conversation's /retro result. For another session, read its /retro result from that transcript or run /retro on it, and pass its `--client`, `--session`, `--project` and `--time` to `add` and `occur` (the trigger message's timestamp).
+2. Classify each suggestion: severe (a wrong deliverable, damaged data or files, or much time or quota lost), will recur, minor, or one-off (cause gone; skip it).
+3. With `流程` in the arguments, process every non-one-off item without questions. Otherwise let the user pick with a multi-select question, one category per question.
+4. Destination: a project issue only when the source project documents its tracker and the fix lies entirely in that project (for LoopAgentTeams, confirmed bugs only); everything else, including skills, global settings, hooks, host tools and LAT process feedback, goes to the backlog.
+5. Issue: search first; if one exists, comment only with new evidence. Otherwise open one labelled `needs-triage` and `bug` or `enhancement` (if the labels exist) with problem, impact, suggested fix and evidence. If filing fails, record it in the backlog and say why.
+6. Backlog: search two or three keyword variants (synonyms, Chinese and English) and `R show` likely candidates. Same root cause and fix: `R occur ID`. None: `R add --title --description --suggestion --evidence`. Unsure: `R add ... --suspected ID`. Severe: `--severe '<reason>'` on add, or `R severe ID --reason` for an existing entry.
+7. Finish with `R list --summary` (add `--session` for another session, and `--issue`, `--skipped`, `--omitted`, `--unselected` for items outside the backlog) and reply with its output.
 
-For shared tools, process feedback and other local entries, search several keyword variants and inspect candidates with show. Same cause and fix → occur. New → add. Unsure → add --suspected ID. Write evidence and suggestions in Traditional Chinese. Mark incorrect deliveries, data loss and large time or quota losses severe with a reason. Use --help for status changes. Ask the user to resolve conflicting merge timestamps before retime.
-
-Return `list --summary` for the source session (use --session for imports). Supply --issue, --skipped, --omitted and --unselected for facts outside the store. The summary groups by session and the session that created each entry.
+Other commands (`search`, `list --status`, `show`, `merge`, `unsuspect`, `done`, `wontfix`, `ready`, `severe --unset`, `retime`) only on request; see `R --help`. If a merge is refused for equal timestamps, ask the user which came first, `retime` it and rerun the merge. Tell the user which files `R restore` discarded.

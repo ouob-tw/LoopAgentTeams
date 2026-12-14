@@ -5,34 +5,61 @@ description: Use with LAT2 to launch, verify, resume and close HCOM agents, hand
 
 # Delegate through HCOM
 
-Run scripts with `uv run --no-project python` from this skill's `scripts/` directory, or use absolute script paths from the task workspace.
+`S` = `uv run --no-project python <hcom-spawn2>/scripts/spawn.py`; the other scripts sit beside it. Inside LAT 2, `lat.py dispatch` writes the brief and prints the `S spawn` command; use it instead of the steps below.
 
-1. Write a separate Markdown brief per launch. Include goal, acceptance checks, skills, workspace, scope, collaborators, stop conditions and where to report evidence. Require English, addressed HCOM messages and no start acknowledgement. Nobody reads the agent's terminal. Report results or blockers via HCOM. After three failed fix-and-verify rounds on one target, report evidence and the next hypothesis.
-2. Pick the task by work type. Use `security` for security changes, `mechanical` for fully specified edits, and a complex variant when design decisions remain. Use `qa --qa SCENARIO` if any acceptance check involves passkeys, virtual authenticators or session boundaries. See [model routes](scripts/models.json) and `spawn.py plan --help`.
-3. Preview the route, then launch from the working directory. Use a tag starting with your own name. Pass a user request for just a vendor as `--vendor claude` or `--vendor codex`. Use `--model` only for an explicit user choice after verifying the ID and supported effort. Pass the calling skill's choice separately as `--skill-model`. Use `--cap` for an effort ceiling.
+## Pick the route
+
+Name the task type; the tool picks model and effort from `scripts/models.json`, and the launch hook rejects anything else.
+
+| Task | Use when | Route (escalation order) |
+|---|---|---|
+| `frontend` | UI work with clear scope | sonnet medium → opus medium/high/xhigh → fable medium |
+| `frontend-complex` | Cross-module UI, unknown cause, own design choices | opus medium/high/xhigh → fable medium |
+| `backend` | Clear scope, known cause | sol medium → astra medium/high/xhigh → fable medium/high |
+| `backend-complex` | Cross-module, unknown cause, design of data or interfaces | astra medium/high/xhigh → fable medium/high |
+| `mechanical` | Fully specified edits, no design decisions | sonnet low/medium → opus medium/high/xhigh → fable medium |
+| `security` | Touches login, permissions, secrets, crypto or input validation | opus high/xhigh → fable medium |
+| `review` | Any code review | astra medium/high |
+| `qa` | Acceptance testing | terra medium → 6.1 sol medium/high → astra medium |
+| `analyst` | /analyst | fable medium/high/xhigh; `--unavailable` gives astra |
+
+Models: sonnet = claude-sonnet-5-5, opus = claude-opus-5-5, fable = claude-fable-5-2, astra = gpt-6.3-astra, sol = gpt-6.2-sol, terra = gpt-6.1-terra. When unsure between two types, pick the higher one. A mechanical agent that finds the Spec incomplete stops and reports so you can move it up.
+
+- Use `--qa SCENARIO` when an acceptance check involves passkeys, virtual authenticators or session expiry, revocation or anonymous access.
+- The user's choice wins: `--vendor claude|codex` when they only name a vendor, `--model ID` for a named model (verify the ID and its efforts first; Claude launches even with a wrong ID). Pass a calling skill's model as `--skill-model`, an effort ceiling as `--cap`.
+- `S plan <task>` previews the route. `S spawn` saves it beside the brief as `<brief>.route.json`.
+
+## Launch
+
+1. Write the brief as a Markdown file the agent can read: goal and completion evidence, scope and what not to touch, working directory, skills to load, other agents and who does what, report contents and recipient. Do not say "read only these files"; list the skills instead.
+2. Brief rules every agent needs: report to you with `hcom send @<you>`, never broadcast; English between agents; nobody reads its terminal; no start acknowledgement; after three failed fix-and-verify rounds on one target, report the evidence and next hypothesis.
+3. For a task in the user's logged-in browser, add: click through simple "not a robot" checks; stop for passwords, codes and puzzles that fail once; the product's own login checks follow its Spec.
+4. Run from the working directory:
 
    ```sh
-   uv run --no-project python scripts/spawn.py plan review
-   uv run --no-project python scripts/spawn.py spawn review --name "$HCOM_INSTANCE_NAME" --tag "$HCOM_INSTANCE_NAME-review" --brief /absolute/job.md
+   S spawn review --name "$HCOM_INSTANCE_NAME" --tag "$HCOM_INSTANCE_NAME-review" --brief /abs/job.md
    ```
 
-4. Record full name, session ID, directory and results. Verify actual settings in the terminal or latest session record when background verification is inconclusive. Use the saved `job.md.route.json` for escalation. If the analyst model is unavailable, use `--unavailable`. Stop at the end of the route and report.
-5. Resume with `spawn.py resume NAME_OR_SESSION_ID --name CALLER`. Verify the restored conversation, directory, model, effort and permissions. HCOM replays saved flags. Missing launch records require manual inspection.
+   Tags start with your name; one tag per task. Follow-ups use `hcom send @<agent> --name <you>` (`--file` for code or multiple lines).
+5. A background watcher checks the model, effort and permissions on screen and reports mismatches; it types `Continue` once on a Codex capacity screen and tells you if that has not helped after 5 minutes. If it cannot confirm a setting, check `hcom term <agent>` or the latest session record yourself, and report unconfirmed settings as unconfirmed.
 
-## Hooks and monitoring
+## While it works
 
-Register `block-broadcast.py`, `block-start-ack.py` and `spawn-guard.py` as PreToolUse checks on shell commands. Address messages to `@name` or `@tag-`. Read all `hcom listen` output because delivery marks messages read.
-
-For raw launches, prefix the command with `HCOM_TASK=review` (or another route) to enforce its model and effort. Use `HCOM_VENDOR`, `HCOM_QA`, `HCOM_CAP`, `HCOM_SKILL_MODEL` or `HCOM_UNAVAILABLE=1` as needed. Only an explicit verified user selection warrants `HCOM_USER_MODEL=exact-id`. Without a declared task the hook checks membership across default routes. Prefer the wrapper, which applies the same routing before calling HCOM.
-
-The stall watcher can import `screen.classify(data)` or pipe JSON to `screen.py`. Pass `client`, terminal `lines`, prompt fields and HCOM status fields. For Claude primary notices supply `claude_notice` from `current_claude_quota_notice(transcript)`. The result is null or an issue with `kind`, `line` and `reset_time`. Report login failures to the user without typing. Inspect crashes before resuming. The launch watcher handles Codex capacity while its coverage marker is live.
-
-On current Codex quota stops, verify CPA in the latest applied settings, resume through CPA if needed and retry once. Only a fresh quota failure on CPA warrants handing unfinished work to Claude (Astra to Opus or Fable, Sol or Terra to Sonnet). On Claude quota exhaustion hand backend implementation to Codex Sol, otherwise ask the user. Report unknown providers and API errors. Never spend credits or redeem resets.
+- Read `hcom listen` output in full; delivery marks messages read. For a fixed delay use `timeout N tail -f /dev/null || true`, not `sleep`.
+- Stuck means two different approaches without progress, or the three-round report. Move to the next step of the saved route, never skipping. Same model with a higher effort: close it and resume with `hcom r <agent> --go --name <you>` plus `--effort X` (Claude) or `-c 'model_reasoning_effort="X"'` (Codex). A different model: launch a new agent with a hand-off of goal, state, evidence, ruled-out approaches and the next hypothesis. At the end of the route, report.
+- Resume a closed agent with `S resume <name or session ID> --name <you>`; it replays the saved flags. Verify conversation, directory, model, effort and permissions afterwards.
+- Codex quota stop in the current turn: confirm the provider is `cpa` in the latest applied settings (resume with `-c 'model_provider="cpa"'` if not) and continue once. A fresh quota stop on CPA hands unfinished work to Claude (astra → fable or opus; sol or terra → sonnet). Claude quota exhaustion hands backend implementation to the Codex `backend` route; anything else goes to the user. Never buy credits or redeem resets.
+- Report login failures to the user without typing for the agent. Pressing keys or picking menu options for an agent is deciding for it: only do what the brief authorizes, and check the screen after each key.
+- If your own HCOM identity drops, `hcom start --as <you>` when `hcom list <you> -v` shows hooks bound; otherwise the user restarts you with `hcom r`. Then read the events you missed before continuing.
 
 ## Finish
 
-Close only your own agents after verifying and recording results, with no pending work, dependencies, running commands or request to keep them. Preserve transcripts and worktrees.
+Close your own agents once results are verified and recorded, nothing is pending or running, their resources are cleaned or handed over, and the user has not asked to keep them. Preserve transcripts and worktrees. Report only agents you leave open and why.
 
-- `close-agent.py agents --name CALLER TARGET` accepts names or `tag:EXACT_TAG`. Check any remaining names or panes on failure.
-- `close-agent.py panes` previews idle leftovers. Add `--close` to recheck and close them.
-- Run `close-agent.py reap --trigger periodic` during work to record live owners. After closing, use `reap --agent NAME` for confirmed leftovers. Use `scan` to inspect uncertain cases and `keep --help` or `release --help` for time-limited exceptions.
+- `close-agent.py agents --name <you> NAME|tag:EXACT_TAG` closes and verifies. On failure, deal with each name or pane it lists.
+- `close-agent.py panes` lists idle empty panes; add `--close` to close them.
+- `close-agent.py reap --agent NAME` right after closing an agent closes the services it left. `scan` lists the rest; `keep --help` and `release --help` handle time-limited exceptions.
+
+## Hooks
+
+Register `block-broadcast.py`, `block-start-ack.py` and `spawn-guard.py` as PreToolUse checks on shell commands. A raw `hcom N <client>` launch needs `HCOM_TASK=<route>` (and `HCOM_VENDOR`, `HCOM_QA`, `HCOM_CAP`, `HCOM_SKILL_MODEL`, `HCOM_USER_MODEL`, `HCOM_UNAVAILABLE=1` as above); prefer `S spawn`.
