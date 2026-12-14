@@ -1,0 +1,3 @@
+{"map": [
+  {"paths": ["skills/next/three-tier-testing/**"], "tests": ["skills/next/three-tier-testing/tests/test_*.py"]}
+]}
