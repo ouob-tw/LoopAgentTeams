@@ -5,7 +5,7 @@ description: Coordinate a LoopAgentTeams session when the user explicitly select
 
 Run `uv run --no-project python <lat2>/scripts/lat.py session activate --client <codex|claude>` from the workspace root. Use the current client's session ID from its environment. Use `session deactivate` with the same client to return hook control to legacy LAT.
 
-End each turn with one labeled line. Use `DONE: <result>` for delivery, `DECIDE: D1 r1` for a pending question (list all IDs with revisions), or `NO REPLY: <reason>` after declaring a wait or alarm.
+End each turn with one labeled line. Use `DONE: <result>` for delivery, `DECIDE: D1 r1` for a pending question (separate pairs with commas, e.g. `DECIDE: D1 r1, D2 r2`), or `NO REPLY: <reason>` after declaring a wait or alarm.
 
 ## Installing the trial as one set
 

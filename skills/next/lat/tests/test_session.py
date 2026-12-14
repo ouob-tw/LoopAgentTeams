@@ -34,19 +34,24 @@ class Session(unittest.TestCase):
                                cwd=str(self.home), last_assistant_message=message))
         return self.cli('hook', '--client', client, data=data)
 
+    def assert_legacy(self, client='codex'):
+        data = json.dumps(dict(hook_event_name='Stop', session_id='session1',
+                               cwd=str(self.home), last_assistant_message='hello'))
+        self.assertEqual(self.stop('hello', client), f'legacy hook --client {client} {data}\n')
+
     def test_versions_and_deactivation(self):
-        self.assertTrue(self.stop('hello').startswith('legacy hook --client codex {'))
+        self.assert_legacy()
         old = self.home / '.lat/sessions/session1.json'
         old.parent.mkdir(parents=True)
         old.write_text('{"client":"codex","status":"active","session_id":"session1"}')
-        self.assertTrue(self.stop('hello').startswith('legacy'))
+        self.assert_legacy()
         self.cli('activate')
         record, = (self.home / 'lat2/sessions').glob('*.json')
         self.assertEqual(json.loads(record.read_text())['version'], 2)
         self.assertEqual(self.stop('DONE: ok'), '')
-        self.assertTrue(self.stop('hello', 'claude').startswith('legacy hook --client claude'))
+        self.assert_legacy('claude')
         self.cli('deactivate')
-        self.assertTrue(self.stop('hello').startswith('legacy'))
+        self.assert_legacy()
         self.assertEqual(json.loads(old.read_text())['status'], 'active')
 
     def blocked(self, message):
@@ -65,6 +70,9 @@ class Session(unittest.TestCase):
                 self.assertEqual(self.stop('DECIDE: D1 r1'), '')
                 self.blocked('DECIDE: D1 r2')
                 self.blocked('DECIDE: D1 r1, D2 r1')
+                self.blocked('DECIDE: D1 r1, D2')
+                decision.with_name('D2.md').write_text(decision.read_text())
+                self.assertEqual(self.stop('DECIDE: D1 r1, D2 r1'), '')
             else:
                 self.blocked('DECIDE: D1 r1')
 

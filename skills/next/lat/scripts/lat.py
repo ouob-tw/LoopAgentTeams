@@ -77,10 +77,11 @@ def stop_reason(message, record):
 
 
 def check_questions(state, sid, summary):
-    pairs = re.findall(r'(?<![\w.-])([A-Za-z0-9_.-]+)[ \t]+(r[0-9]+)\b', summary)
-    if not pairs:
-        return 'Use DECIDE: <ID> r<revision> for a pending question.'
-    for identifier, revision in pairs:
+    for item in re.split(r'[,，、]', summary):
+        pair = re.fullmatch(r'([A-Za-z0-9_.-]+)[ \t]+(r[0-9]+)', item.strip())
+        if not pair:
+            return 'List every pending ID with its revision, e.g. DECIDE: D1 r1, D2 r2.'
+        identifier, revision = pair.groups()
         path = state / 'decisions' / f'{identifier}.md'
         try:
             header = path.read_text().split('\n## ', 1)[0]
