@@ -88,6 +88,56 @@ echo '{"delivered_to":["orch"]}'
         for counts in (stages, updated['ledger']['finding_summary']):
             self.assertEqual({v['stage']: v['count'] for v in counts}, {'review': 1, 'impl': 1})
 
+    def test_legacy_ticket_display_matches_original_helper(self):
+        # Use an original writer for the sealed row, then change only Git and deployment history.
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=self.root, env=self.env, text=True).strip()
+
+        git('init', '-q', '-b', 'dev')
+        git('config', 'user.name', 'Fixture')
+        git('config', 'user.email', 'fixture@example.invalid')
+        git('commit', '-qm', 'base', '--allow-empty')
+        git('switch', '-qc', 'topic')
+        git('commit', '-qm', 'delivery', '--allow-empty')
+        sha = git('rev-parse', 'HEAD')
+        git('switch', '-q', 'dev')
+        lat = self.root / '.lat'
+        path = lat / 'ledgers/old-r1.json'
+        (lat / 'sessions').mkdir()
+        (lat / 'sessions/old.json').write_text(json.dumps(dict(ledger_path=str(path))))
+        opts = [self.opts[0], '--session-id=old', self.opts[2]]
+        card = lat / 'card.md'
+        card.write_text('- agent：orch\n- model：sample high\n- status：dispatched\n')
+        agents = self.root / 'agents-by-name.json'
+        agents.write_text('{}')
+        self.env.update(LAT_LEDGER_HCOM_AGENTS=str(agents), LAT_LEDGER_NOW='2026-01-01T00:00:00Z')
+
+        def write(*args):
+            self.cli(OLD / 'scripts/lat-ledger.py', *args, '--ledger', path, '--by=orch')
+
+        write('init', self.opts[0], '--integration-branch=dev')
+        write('add', '--ticket=#894', '--stage=impl', '--evidence=commit', '--branch=topic')
+        write('assign', '1', '--agent=orch', '--card', card)
+        write('start', '1', '--eta=+30m')
+        write('review-result', '--row=1', '--reviewer=peer', '--finding=丙:edge')
+        self.env.update(LAT_LEDGER_NOW='2026-01-01T00:15:00Z')
+        write('done', '1', '--commit', sha)
+        for state in ('done', 'merged', 'deployed'):
+            if state == 'merged':
+                git('merge', '-q', '--no-ff', '--no-edit', 'topic')
+            if state == 'deployed':
+                (lat / 'deploy-history.jsonl').write_text(json.dumps(dict(
+                    action='deploy-prod', result='succeeded', commit=git('rev-parse', 'HEAD'))))
+            def display(helper):
+                [result] = self.board('ledger', *opts, helper=helper)['ledgers']
+                self.assertEqual(result['status'], 'ok', result)
+                return result['ledger']
+            expected = display(OLD / 'herdr-panel/lat_panel.py')
+            ticket = expected['tickets'][0]
+            self.assertEqual(ticket['state'], state)
+            self.assertTrue(ticket['settings'] and ticket['times'] and ticket['now'])
+            self.assertEqual(display(HELPER), expected)
+
     def test_legacy_seal_history_reread_and_rollback(self):
         # Adapted from test_lat_panel_board.LedgerTests and LedgerRoundsTests.
         folder = self.root / '.lat/sessions'
