@@ -16,7 +16,7 @@
 	import { answering } from '#lib/board/answering.svelte.ts';
 	import { inboxView } from '#lib/board/inbox-view.ts';
 	import { holdsUnsent } from '#lib/board/build-update.ts';
-	import { depthIn, placeIn, samePlace, searchOf, tabIn, viewOf, withDepth, type Place } from '#lib/board/navigation.ts';
+	import { AgentPages, depthIn, placeIn, samePlace, searchOf, tabIn, viewOf, withDepth, type Place } from '#lib/board/navigation.ts';
 	import { Navigation } from '#lib/board/navigation.svelte.ts';
 	import { nothingToShow, readLastScreen, sourcesRead, uncover, writeLastScreen } from '#lib/board/last-screen.ts';
 	import { appearance } from '#lib/board/appearance.svelte.ts';
@@ -34,7 +34,6 @@
 	import { askRows, type AskRow } from '#lib/board/ask-inbox.ts';
 	import BoardAskCard from '#lib/components/BoardAskCard.svelte';
 	import ClosedAgentInfo from '#lib/components/ClosedAgentInfo.svelte';
-	import { leftAgentOf, type LeftAgent } from '#lib/board/closed-agents.ts';
 	import RecordedAgentInfo from '#lib/components/RecordedAgentInfo.svelte';
 	import { recorded } from '#lib/board/recorded.svelte.ts';
 	import ClosedAgents from '#lib/components/ClosedAgents.svelte';
@@ -181,15 +180,9 @@
 
 	/** Items as they were when opened on this page, so going back shows one that has left the inbox since. */
 	const kept = new Map<string, InboxItem>();
-	/** The agents this page saw in Herdr, as it last saw them: one closed while its page is open keeps
-	 *  its page and conversation, also before or without the 已關閉 section listing it (#869). */
-	const seenHere = new Map<string, LeftAgent>();
-	$effect.pre(() => {
-		for (const candidate of agents) {
-			const seen = leftAgentOf(candidate);
-			if (seen) seenHere.set(seen.id, seen);
-		}
-	});
+	/** Which agent page is shown, and the agents this page saw in Herdr (#869). */
+	const agentPages = new AgentPages();
+	$effect.pre(() => agentPages.see(agents));
 	/** The processed items loaded, without a report marked unread since: it is back in the inbox. */
 	const processed = $derived(
 		typeof board.archive === 'object'
@@ -202,7 +195,7 @@
 	/** A conversation an automation run recorded (#857). */
 	const recordedAt = (sessionId: string) => recorded.at(sessionId, board.automation.tasks);
 	const viewAt = (place: Place) =>
-		viewOf(place, { kept, items: known, controllers, agents, closed: closed.agents, asks: board.snapshot.asks, recorded: (id) => recordedAt(id) !== null, left: (id) => seenHere.has(id), workspaces });
+		viewOf(place, { kept, items: known, controllers, agents, closed: closed.agents, asks: board.snapshot.asks, recorded: (id) => recordedAt(id) !== null, left: agentPages.left, workspaces });
 
 	let detail: HTMLElement;
 	/** The screen shown and the browser's history. The middle column's list is in the address too,
@@ -430,24 +423,33 @@
 		const key = view?.kind === 'agent' ? view.item : undefined;
 		return key === undefined ? null : (known.find((candidate) => candidate.key === key) ?? kept.get(key) ?? null);
 	});
-	const agent = $derived(agentId === null ? undefined : agents.find((candidate): candidate is KnownAgent => candidate.id === agentId));
 	/** The open agent's board asks, oldest first: still shown once it left Herdr's list, so a timed-out
 	 *  one can be answered there and read Agent 已不在 after. */
 	const agentAsks = $derived(agentId === null ? [] : board.snapshot.asks.filter((ask) => ask.sessionId === agentId));
-	/** The open agent while the 已關閉 section lists it instead: once 接回 brings it back to Herdr,
-	 *  its page is the agent's again. */
-	const closedAgent = $derived(agentId === null || agent ? undefined : closed.agents.find((candidate) => candidate.id === agentId));
-	/** The open agent, on neither of those, as an automation run recorded it: its page is read-only (#857). */
-	const recordedAgent = $derived(agentId === null || agent || closedAgent ? null : recordedAt(agentId));
-	/** The open agent, on none of those, as this page last saw it in Herdr: closed while its page was
-	 *  open, its page stays a closed agent's (#869). Not while it restarts to link to hcom. */
-	const leftAgent = $derived(agentId === null || agent || closedAgent || recordedAgent || agentControl.relinking[agentId] ? undefined : seenHere.get(agentId));
-	/** The closed agent's page shown: the 已關閉 section's, or one this page saw leave. */
-	const shownClosed = $derived(closedAgent ?? leftAgent);
 	/** The controllers of the Herdr tab and the command line: the roster's, and the bound ones off it. */
 	const herdrControllers = $derived(everyController(board.snapshot));
+	/** The open agent's page: where it is found and what it shows (navigation.ts). Once 接回 brings a
+	 *  closed one back to Herdr, its page is the agent's again. */
+	const agentPage = $derived(
+		agentId === null
+			? null
+			: agentPages.pageOf(agentId, {
+					agents,
+					agentControllers: herdrControllers,
+					closed: closed.agents,
+					asks: board.snapshot.asks,
+					recorded: recordedAt,
+					relinking: (id) => !!agentControl.relinking[id]
+				})
+	);
+	/** The open agent while Herdr lists it. */
+	const agent = $derived(agentPage?.source === 'live' || agentPage?.source === 'controller' ? agentPage.agent : undefined);
 	/** The open agent as the controller it is, while Herdr lists it: its page is the controller's. */
-	const agentController = $derived(agent?.controller && agent.inHerdr ? herdrControllers.find((candidate) => candidate.id === agent.id) : undefined);
+	const agentController = $derived(agentPage?.source === 'controller' ? agentPage.controller : undefined);
+	/** The closed agent's page shown: the 已關閉 section's, or one this page saw leave. */
+	const shownClosed = $derived(agentPage?.source === 'closed' || agentPage?.source === 'left' ? agentPage.agent : undefined);
+	/** The name shown for a closed agent without an HCOM name: its Herdr tab's title, as this page saw it. */
+	const leftName = $derived(agentPage?.source === 'left' ? agentPage.agent.name : undefined);
 	/** The workspace whose new-agent form is open; null when none is. */
 	const newIn = $derived(view?.kind === 'new-agent' ? view.workspace : null);
 	/** That form's workspace, with the folders its agents work in; undefined once Herdr no longer lists it. */
@@ -641,7 +643,7 @@
 	}
 	const lineTarget = $derived(controller ?? agentController);
 	const lineAgent = $derived(view?.kind === 'agent' && !agentController ? agent : undefined);
-	const lineClosed = $derived(view?.kind === 'agent' && shownClosed ? { id: shownClosed.id, hcomName: shownClosed.hcomName ?? leftAgent?.name ?? '', eventWait: closedAgent?.eventWait } : undefined);
+	const lineClosed = $derived(view?.kind === 'agent' && shownClosed ? { id: shownClosed.id, hcomName: shownClosed.hcomName ?? leftName ?? '', eventWait: agentPage?.source === 'closed' ? agentPage.agent.eventWait : undefined } : undefined);
 	const lineAway = $derived(folderFocused || (phone.current && typingElsewhere && keyboard > 0));
 	/** Where 直打's unsent text of this agent is shown. */
 	function keptPage(id: string) {
@@ -1031,9 +1033,9 @@
 							<span class="handle">{agent.hcomName ? `@${shortName(agent)}` : agent.name}</span>
 						</button>
 					{:else if shownClosed}
-						<button class="whose" title="{shownClosed.folder} {shownClosed.hcomName ? `@${shownClosed.hcomName}` : (leftAgent?.name ?? '')}" onclick={scrollToTop}>
+						<button class="whose" title="{shownClosed.folder} {shownClosed.hcomName ? `@${shownClosed.hcomName}` : (leftName ?? '')}" onclick={scrollToTop}>
 							<strong>{folderName(shownClosed.folder)}</strong>
-							<span class="handle">{shownClosed.hcomName ? `@${lastSegment(shownClosed.hcomName)}` : (leftAgent?.name ?? '')}</span>
+							<span class="handle">{shownClosed.hcomName ? `@${lastSegment(shownClosed.hcomName)}` : (leftName ?? '')}</span>
 						</button>
 					{:else if view.kind === 'alert'}
 						<button class="whose" onclick={scrollToTop}>
@@ -1091,18 +1093,18 @@
 						<p class="empty">這一則已不存在。</p>
 					{/if}
 				{:else if view.kind === 'agent'}
-					{#if agent && agentController}
-						<ControllerPage {board} controller={agentController} {agent} {agentItem} opens={navigation.opens} {known} {openKey} {listed} onopen={openInAgent} oncontroller={openController} />
-					{:else if agent}
-						<AgentInfo {agent} asks={agentAsks} />
+					{#if agentPage?.source === 'controller'}
+						<ControllerPage {board} controller={agentPage.controller} agent={agentPage.agent} {agentItem} opens={navigation.opens} {known} {openKey} {listed} onopen={openInAgent} oncontroller={openController} />
+					{:else if agentPage?.source === 'live'}
+						<AgentInfo agent={agentPage.agent} asks={agentAsks} />
 					{:else}
 						<div class="left-herdr">
 							{#if shownClosed}
 								<!-- One component for both, so the conversation stays put when the section lists it. -->
 								<ClosedAgentInfo agent={shownClosed} timeZone={closed.timeZone} controllers={herdrControllers} />
-							{:else if recordedAgent}
-								{#key recordedAgent.sessionId}
-									<RecordedAgentInfo session={recordedAgent} />
+							{:else if agentPage?.source === 'recorded'}
+								{#key agentPage.session.sessionId}
+									<RecordedAgentInfo session={agentPage.session} />
 								{/key}
 							{:else}
 								<p class="empty">{agentControl.relinking[view.id] ? RELINKING_TEXT : '這個 Agent 已不在 Herdr 的清單上：它已關閉。'}</p>

@@ -4,6 +4,8 @@
 import { expect, test } from 'bun:test';
 import {
 	advance,
+	agentPageOf,
+	AgentPages,
 	arrive,
 	depthIn,
 	listScrollIn,
@@ -17,7 +19,9 @@ import {
 	type Place,
 	type Trail
 } from '../../src/lib/board/navigation.ts';
-import type { Agent, Controller, InboxItem } from '../../src/lib/board/types.ts';
+import type { Agent, Controller, InboxItem, KnownAgent } from '../../src/lib/board/types.ts';
+import type { ClosedAgent } from '../../src/lib/board/closed-agents.ts';
+import type { RecordedSession } from '../../src/lib/board/run-sessions.ts';
 
 class BrowserHistory implements Trail {
 	entries: { search: string; depth?: number }[];
@@ -490,4 +494,72 @@ test('the 事件任務 tab (#765) rides along beside a task, so a reload keeps t
 	expect(searchOf(null, 'events')).toBe('?tab=events');
 	// 週期任務 is a task's own tab: not written.
 	expect(searchOf({ kind: 'automation', id: 't1' }, 'automation')).toBe('?automation=t1');
+});
+
+// Which agent page is shown (#914): one order for every source, and the memory of agents this page saw.
+const herdrAgent = (id: string, fields: Partial<Agent> = {}) =>
+	({ id, name: `tab ${id}`, hcomName: null, client: 'claude', folder: '/p', controller: false, inHerdr: true, herdr: { workspace: 'w1', workspaceLabel: 'ws', tabPlace: { label: 'tab' } }, ...fields }) as unknown as KnownAgent;
+const closedOne = (id: string) => ({ id, hcomName: 'closed-name', eventWait: null }) as unknown as ClosedAgent;
+const run = (sessionId: string) => ({ sessionId }) as unknown as RecordedSession;
+
+test('an agent page comes from Herdr, then 已關閉, then a recorded run, then this page, then asks only', () => {
+	const id = 's-1';
+	const live = herdrAgent(id);
+	const controllerAgent = herdrAgent(id, { controller: true });
+	const controller = { id } as Controller;
+	const every = { agents: [live], closed: [closedOne(id)], recorded: () => run(id), left: () => ({ id, name: 'seen' }), asks: [{ sessionId: id }] };
+	expect(agentPageOf(id, every)).toEqual({ source: 'live', agent: live });
+	expect(agentPageOf(id, { ...every, agents: [controllerAgent], agentControllers: [controller] })).toEqual({ source: 'controller', agent: controllerAgent, controller });
+	// A controller Herdr no longer runs, or one off every controller list, is a plain agent's page.
+	expect(agentPageOf(id, { ...every, agents: [herdrAgent(id, { controller: true, inHerdr: false })], agentControllers: [controller] })?.source).toBe('live');
+	expect(agentPageOf(id, { ...every, agents: [controllerAgent], agentControllers: [] })?.source).toBe('live');
+	expect(agentPageOf(id, { ...every, agents: [] })).toEqual({ source: 'closed', agent: closedOne(id) });
+	expect(agentPageOf(id, { ...every, agents: [], closed: [] })).toEqual({ source: 'recorded', session: run(id) });
+	expect(agentPageOf(id, { ...every, agents: [], closed: [], recorded: () => null })).toEqual({ source: 'left', agent: { id, name: 'seen' } });
+	expect(agentPageOf(id, { agents: [], closed: [], asks: [{ sessionId: id }] })).toEqual({ source: 'asks-only' });
+	expect(agentPageOf(id, { agents: [herdrAgent('other')], closed: [closedOne('other')], asks: [{ sessionId: 'other' }] })).toBeNull();
+});
+
+test('while an agent restarts to link to hcom, the page it was last seen with is not shown', () => {
+	const pages = new AgentPages();
+	pages.see([herdrAgent('s-r')]);
+	const gone = { agents: [], closed: [] };
+	expect(pages.pageOf('s-r', gone)?.source).toBe('left');
+	expect(pages.pageOf('s-r', { ...gone, relinking: (id) => id === 's-r' })).toBeNull();
+	expect(pages.pageOf('s-r', { ...gone, relinking: () => true, asks: [{ sessionId: 's-r' }] })).toEqual({ source: 'asks-only' });
+	// Back in Herdr after the restart: the agent's page again.
+	const back = herdrAgent('s-r');
+	expect(pages.pageOf('s-r', { agents: [back], relinking: () => true })).toEqual({ source: 'live', agent: back });
+	// The address still names a page meanwhile: viewOf counts what this page saw (#869).
+	expect(viewOf({ kind: 'agent', id: 's-r' }, { kept: new Map(), items: [], controllers: [], agents: [], left: pages.left })).toEqual({ kind: 'agent', id: 's-r' });
+});
+
+test('an agent this page saw in Herdr keeps its page once closed, as last seen, and only on this page (#869)', () => {
+	const pages = new AgentPages();
+	expect(pages.pageOf('s-1', { agents: [] })).toBeNull();
+	pages.see([herdrAgent('s-1', { name: 'first', hcomName: 'luna' }), herdrAgent('s-off', { inHerdr: false }), herdrAgent('')]);
+	pages.see([herdrAgent('s-1', { name: 'later', hcomName: 'luna' })]);
+	// Gone from Herdr, before the 已關閉 section lists it: the page keeps what it last saw.
+	expect(pages.pageOf('s-1', { agents: [], closed: [] })).toEqual({
+		source: 'left',
+		agent: { id: 's-1', name: 'later', hcomName: 'luna', client: 'claude', folder: '/p', controller: false, tab: 'tab', workspace: 'w1', workspaceLabel: 'ws', left: true }
+	});
+	// Once the section lists it, the section's entry is shown.
+	expect(pages.pageOf('s-1', { agents: [], closed: [closedOne('s-1')] })?.source).toBe('closed');
+	// One Herdr listed but not running, or without a session ID, is not remembered.
+	expect(pages.pageOf('s-off', { agents: [] })).toBeNull();
+	expect(pages.left('s-off')).toBeUndefined();
+	expect(pages.left('')).toBeUndefined();
+	// Another page (a reload) starts with nothing seen.
+	expect(new AgentPages().pageOf('s-1', { agents: [], closed: [] })).toBeNull();
+});
+
+test('a controller page off the roster turns into the page its agent is found on, not one only asks keep (#868)', () => {
+	const pages = new AgentPages();
+	const controller = { kind: 'controller', id: 's-c' } as const;
+	const gone = { kept: new Map(), items: [], controllers: [] };
+	expect(viewOf(controller, { ...gone, asks: [{ sessionId: 's-c' }] })).toEqual({ kind: 'missing', what: 'controller' });
+	pages.see([herdrAgent('s-c', { controller: true })]);
+	expect(viewOf(controller, { ...gone, agents: [], asks: [{ sessionId: 's-c' }], left: pages.left })).toEqual({ kind: 'agent', id: 's-c' });
+	expect(pages.pageOf('s-c', { agents: [], asks: [{ sessionId: 's-c' }] })?.source).toBe('left');
 });
