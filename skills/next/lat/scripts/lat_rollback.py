@@ -50,14 +50,18 @@ def rollback(args):
     path, record = handover.controller(args.client)
     source = Path(record['ledger'])
     marker = source.with_suffix('.rollback')
-    with _journal.locked(source):
-        doc = ledger.verified(source)
+    with ask.locked(marker):
+        path, record = handover.controller(args.client)
+        if record['ledger'] != str(source):
+            raise ValueError('Controller round changed. Restart rollback.')
         if args.prepare:
             if not LEGACY.is_file():
                 raise ValueError(f'Install legacy LAT at {LEGACY} first')
-            write(path.parents[1] / 'legacy-only', True)
-            if not marker.exists():
-                write(marker, {})
+            with _journal.locked(source):
+                ledger.verified(source)
+                write(path.parents[1] / 'legacy-only', True)
+                if not marker.exists():
+                    write(marker, {})
             print('Dispatch frozen. Activate a fresh legacy controller, then run rollback --successor NAME.')
             return
         if not marker.exists():
@@ -67,7 +71,8 @@ def rollback(args):
         if not target or target['name'] == record['agent']:
             raise ValueError('Choose another controller by full HCOM name.')
         old = successor(target, record)
-        count = transfer(doc, old, agents, marker)
+        count = transfer(ledger.read(source), old, agents, marker)
+        handover.close_grant(record)
         current = watch.roster(record['agent']).get(args.successor, {})
         if successor(current, record)['ledger_path'] != old['ledger_path']:
             raise ValueError('Legacy round changed. Check the successor before retiring.')
@@ -96,6 +101,29 @@ def questions(doc, old):
             source.rename(dest)
 
 
+def single_line(value):
+    return json.dumps(value, ensure_ascii=False) if '\n' in value or '\r' in value else value
+
+
+def replay_reviews(doc, numbers, imported, flags):
+    notes = {entry['note'] for entry in imported['reviews']}
+    for i, review in enumerate(doc['reviews'], 1):
+        key = review['row']
+        note = f"LAT 2 {doc['session_id']} row {key} review {i} at {review['at']}"
+        if key not in numbers or note in notes:
+            continue
+        args = ['review-result', '--row', numbers[key], '--reviewer', review['reviewer'], '--note', note]
+        if review['final'] and doc['items'][key - 1]['stage'] == 'impl':
+            args.append('--final')
+        if review['clean']:
+            args.append('--clean')
+        for finding in review['findings']:
+            args.extend(['--finding', finding[:2] + single_line(finding[2:])])
+        for ack in review['rerun_acks']:
+            args.extend(['--rerun-ack', ack])
+        legacy('ledger', *args, *flags)
+
+
 def transfer(doc, old, agents, marker):
     dest, owner = old['ledger_path'], old['hcom_name']
     state = json.loads(marker.read_text())
@@ -103,7 +131,8 @@ def transfer(doc, old, agents, marker):
     numbers = {key: str(i) for i, key in enumerate(rows, 1)}
     source_owner = watch.resolve(agents, doc['orchestrator'])
     flags = ['--ledger', dest, '--by', owner]
-    existing = json.loads(legacy('ledger', 'show', '--json', *flags))['items']
+    imported = json.loads(legacy('ledger', 'show', '--json', *flags))
+    existing = imported['items']
     if state.get('dest', dest) != dest or len(existing) != len(state.get('cards', [])):
         raise ValueError('Use a fresh empty legacy round or check the interrupted import before retrying.')
     cards = state.setdefault('cards', [])
@@ -112,6 +141,9 @@ def transfer(doc, old, agents, marker):
     recipients = {}
     for key, row in rows.items():
         number = numbers[key]
+        prior = existing[int(number) - 1] if int(number) <= len(existing) else None
+        if prior and prior['status'] in ('done', 'cancelled'):
+            continue
         name = row['agent']
         if not name and row['tag']:
             matches = [a for a in agents if agents[a].get('tag') == row['tag']]
@@ -130,8 +162,8 @@ def transfer(doc, old, agents, marker):
             tag = (agent or {}).get('tag') or row['tag'] or f'rollback-{key}'
             args = ['card', '--tasks', old['tasks_path'], '--orchestrator', owner, '--tag', tag,
                     '--ledger', dest, '--ticket', row['ticket'], '--stage', row['stage'],
-                    '--next-step', f"Continue LAT 2 row {key} in {marker.with_suffix('.json')} "
-                                   f"{row.get('brief', '')} {' '.join(row['files'])}"]
+                    '--next-step', single_line(f"Continue LAT 2 row {key} in {marker.with_suffix('.json')} "
+                                               f"{row.get('brief', '')} {' '.join(row['files'])}")]
             if agent:
                 args.extend(['--agent', agent['name']])
                 if not agent.get('tag'):
@@ -140,7 +172,8 @@ def transfer(doc, old, agents, marker):
                 args.append('--before-launch')
             for field in ledger.CARD:
                 if field != 'tag':
-                    args.append(f"--{field}={row[field.replace('-', '_')] or '無'}")
+                    value = row[field.replace('-', '_')] or '無'
+                    args.append(f'--{field}={single_line(value)}')
             for kind in row['evidence_kinds']:
                 args.extend(['--evidence', kind])
             if row['worktree'] and 'commit' in row['evidence_kinds']:
@@ -153,7 +186,6 @@ def transfer(doc, old, agents, marker):
             cards.append(output.strip().splitlines()[-1].removeprefix('card: '))
             write(marker, state)
         card = cards[int(number) - 1]
-        prior = existing[int(number) - 1] if int(number) <= len(existing) else None
         if prior and (prior['agent'] != name or prior['ticket'] != row['ticket'] or
                       prior['stage'] != row['stage'] or not Path(card).is_file()):
             raise ValueError(f'Check changed legacy row {number} before resuming rollback.')
@@ -168,6 +200,7 @@ def transfer(doc, old, agents, marker):
         if name and name != owner:
             recipients.setdefault(name, []).append(f'{key} -> {number} ({card})')
         print(f'LAT 2 row {key} -> legacy row {number}: {card}')
+    replay_reviews(doc, numbers, imported, flags)
     questions(doc, old)
     for name, mapping in recipients.items():
         handover.run('hcom', 'send', '@' + name, '--intent', 'inform', '--name', doc['orchestrator'], '--',

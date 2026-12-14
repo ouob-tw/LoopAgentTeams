@@ -30,12 +30,21 @@ class Rollback(unittest.TestCase):
             dict(name='orch', session_id='sid', tool='codex'),
             dict(name='boss', session_id='next', tool='codex'),
             dict(name='job-worker', base_name='worker', tag='job', tool='codex')]))
-        for name, script in [('gh', 'exit 1'), ('agy', 'exit 1'), ('uv', 'exit 0'), ('hcom', """
+        for name, script in [('gh', 'exit 1'), ('agy', 'exit 1'), ('uv', '''
+test "$1 $2 $3 $4 $5" = "run --no-project python $HOME/.agents/skills/lat/scripts/lat-watch.py run" &&
+test "$6 $7 $8" = "--workspace $HOME --orchestrator" && test -n "$9" &&
+test "${10} ${11} ${12} ${13}" = "--tasks $HOME/.lat/tasks --decisions $HOME/.lat/decisions" && test "$#" = 13
+'''), ('hcom', """
 echo "$*" >> "$HOME/calls"
-case "$1" in
-list) cat "$HOME/agents";;
-send) test ! -e "$HOME/fail" || exit 1
-      echo '{"delivered_to":["boss"]}';;
+case "$*" in
+"list --json"|"list --json --name orch") cat "$HOME/agents";;
+"list job-worker --json") echo '{"name":"job-worker","tool":"codex"}';;
+"send @job-worker --intent inform --name orch -- Controller changed to boss."*)
+    test "$#" = 8 && test ! -e "$HOME/fail" || exit 1
+    echo '{"delivered_to":["job-worker"]}';;
+"send @boss --from lat-panel --intent inform --json -- Questions file changed:"*)
+    test "$#" = 9 || exit 1
+    echo '{"delivered_to":["boss"]}';;
 *) exit 2;;
 esac
 """)]:
@@ -90,13 +99,15 @@ esac
         self.cli('ledger', 'add', '--ticket=903', '--stage=research')
         self.cli('ledger', 'start', '1')
         self.cli('ledger', 'done', '1', '--file', evidence)
-        self.cli('ledger', 'add', '--ticket=904', '--stage=research', '--agent=worker',
+        self.cli('ledger', 'add', '--ticket=904', '--stage=impl', '--agent=worker', '--preflight=one\ntwo',
                  '--runs', self.root, '--depends=1', '--live-actions=one', '--files=task.py')
         self.cli('ledger', 'start', '2', '--by=worker', '--eta=+30m')
+        self.cli('ledger', 'review-result', '--row=2', '--reviewer=peer', '--clean', '--final')
         self.cli('ledger', 'add', '--ticket=905', '--stage=qa', '--depends=2', '--tag=next-job')
         self.cli('ledger', 'block', '3', '--reason=D1')
         self.cli('ask', '--subject=delete-user-data', '--category=other', data='## 繼續嗎？\n\nA. 好\nB. 不要\n')
-        [question] = board('questions', '--questions', path)['questions']
+        self.cli('ask', '--subject=delete-user-data', '--category=other', data='## 第二題？\n\nA. 好\nB. 不要\n')
+        question = next(q for q in board('questions', '--questions', path)['questions'] if q['id'] == 'D1')
         decision = self.root / '.lat/decisions/D1.md'
         before = decision.read_bytes()
         self.cli('rollback', '--prepare')
@@ -115,16 +126,23 @@ esac
         self.assertIn('send @job-worker', (self.root / 'calls').read_text())
         self.assertEqual(decision.read_bytes(), before)
         self.assertEqual(json.loads(self.source.read_text())['items'][0]['evidence']['file'], [str(evidence)])
-        [row, waiting] = json.loads(old('show', '--json'))['items']
+        imported = json.loads(old('show', '--json'))
+        [review] = imported['reviews']
+        self.assertEqual((review['row'], review['reviewers'], review['result'], review['final']),
+                         (1, ['peer'], 'clean', True))
+        [row, waiting] = imported['items']
         self.assertEqual((row['agent'], row['status'], row['depends_on']), ('job-worker', 'in_progress', []))
         self.assertEqual((waiting['status'], waiting['depends_on'], waiting['blocked_reason']), ('blocked', [1], 'D1'))
         card = Path(row['card']).read_text()
-        for field in ('live actions：one', 'runs：' + str(self.root), 'task.py', 'orchestrator：boss'):
+        for field in ('live actions：one', r'preflight："one\ntwo"', 'runs：' + str(self.root), 'task.py', 'orchestrator：boss'):
             self.assertIn(field, card)
         [view] = board('ledger', '--workspace', self.root, '--session-id=next')['ledgers']
         self.assertEqual(view['status'], 'ok', view)
         self.assertEqual(view['ledger']['items'][0]['agent'], 'job-worker')
-        [pending] = board('questions', '--questions', new)['questions']
+        questions = {q['id']: q for q in board('questions', '--questions', new)['questions']}
+        pending = questions['D1']
+        self.assertTrue(board('answer', '--questions', new, '--id=D2', '--revision=1', '--select=1',
+                        '--expected-section-sha256', questions['D2']['section_sha256'])['notified'])
         self.assertEqual(question['section_sha256'], pending['section_sha256'])
         reply = board('answer', '--questions', new, '--id=D1', '--revision=1', '--select=1',
                       '--expected-section-sha256', pending['section_sha256'],
@@ -151,3 +169,17 @@ esac
         self.cli('rollback', '--restore')
         self.cli('session', 'activate')
         self.assertTrue(self.source.with_name('sid-r2.jsonl').exists())
+
+    def test_retry_after_worker_finished(self):
+        self.cli('ledger', 'add', '--ticket=901', '--stage=other', '--agent=worker')
+        self.cli('ledger', 'start', '1', '--by=worker')
+        self.cli('rollback', '--prepare')
+        self.cli('session', 'activate', env=self.target)
+        (self.root / 'fail').touch()
+        self.assertIn('hcom send', self.cli('rollback', '--successor=boss', fail=True))
+        self.cli('done', '1', '--ledger', self.dest, '--by=job-worker', '--file', self.root / 'calls',
+                 script=self.old / 'scripts/lat-ledger.py')
+        self.cli('rollback', '--successor=boss')
+        self.assertEqual((self.root / 'calls').read_text().count('send @job-worker'), 1)
+        [row] = json.loads(self.dest.read_text())['items']
+        self.assertEqual(row['status'], 'done')

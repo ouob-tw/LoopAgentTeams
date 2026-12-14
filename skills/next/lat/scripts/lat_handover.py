@@ -72,6 +72,7 @@ def handover(args):
         run('hcom', 'send', '@' + name, '--intent', 'inform', '--name', sender, '--',
             f'Controller changed to {target}. Send reports, questions and reviews to {target}.')
         print(f'Notified {name}', flush=True)
+    close_grant(record)
     verify_successor(agents[target], record)
     retire(path, record, target, agents[target]['session_id'], len(recipients))
     if args.close_self:
@@ -79,9 +80,12 @@ def handover(args):
         run('herdr', 'pane', 'close', pane)
 
 
-def retire(path, record, target, sid, count):
+def close_grant(record):
     if ask := sys.modules.get('lat_ask'):
         ask.close_grant(Path(record['workspace']), record['session_id'], record['round'], 'handover')
+
+
+def retire(path, record, target, sid, count):
     record.update(status='inactive', successor=target, successor_session=sid,
                   ended_at_utc=datetime.now(timezone.utc).isoformat())
     write(path, record)
