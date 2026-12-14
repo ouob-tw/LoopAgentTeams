@@ -1,6 +1,7 @@
 // Which delegated decision cards the user has opened (#663): board state, shared by every
 // logged-in device, kept as one file in the board's state directory as inbox.json is.
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { writeJson } from './state-file.ts';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const FILE = 'delegated-seen.json';
@@ -37,8 +38,6 @@ export function markDelegatedSeen(stateDir: string, key: string, now: number): D
 	const kept = Object.fromEntries(Object.entries(seen).filter(([, time]) => now - Date.parse(time) < KEEP_MS));
 	kept[key] = new Date(now).toISOString();
 	const path = join(stateDir, FILE);
-	const temporary = `${path}.${process.pid}.tmp`;
-	writeFileSync(temporary, JSON.stringify({ seen: kept }, null, 2) + '\n', { mode: 0o600 });
-	renameSync(temporary, path);
+	writeJson(path, { seen: kept }, 2);
 	return kept;
 }

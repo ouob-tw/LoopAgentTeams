@@ -12,9 +12,10 @@
 // local socket, verifies the sending agent from the connection itself, and hands each verified
 // request over its standard output; the answer goes back on its standard input. One that ends is
 // logged and started again.
+import { ensureStateDir, cleanTemporaryFiles, writeFirst, writeJson } from './state-file.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -34,7 +35,7 @@ import {
 	type ResultFile,
 	type ResultStatus
 } from '../board/task-proposals.ts';
-import { expandHome, validateTask, writeAtomic, writeFirst, type Automation } from './automation.ts';
+import { expandHome, validateTask, type Automation } from './automation.ts';
 import type { BoardConfig, PasskeySite } from './config.ts';
 import type { ActingVia } from '../board/answers.ts';
 import type { Device } from './devices.ts';
@@ -46,8 +47,6 @@ import { exceptionFields, log } from './log.ts';
 
 /** The largest brief a proposal may carry in full. */
 export const MAX_BRIEF_BYTES = 256 * 1024;
-/** A temporary file left by a write that stopped halfway goes after this long. */
-const STALE_TEMPORARY_MS = 60 * 60 * 1000;
 /** Waits before starting an acceptor that ended again: longer each time it ends soon after starting. */
 const RESTART_WAITS_MS = [500, 1_000, 2_000, 5_000, 10_000, 30_000];
 /** An acceptor that ran this long counts as having started well: the next restart waits the least. */
@@ -130,7 +129,7 @@ export function createProposalStore(options: {
 	const stamp = () => new Date(now()).toISOString();
 
 	function ensureDir() {
-		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		ensureStateDir(dir);
 		chmodSync(dir, 0o700);
 	}
 	ensureDir();
@@ -206,7 +205,7 @@ export function createProposalStore(options: {
 	/** Rewrite 核准中 to what it became; false, leaving 核准中 for the next look, when it cannot be written. */
 	function settle(id: string, next: ResultFile): boolean {
 		try {
-			writeAtomic(resultPath(id), JSON.stringify(next, null, '\t') + '\n');
+			writeJson(resultPath(id), next, '\t');
 		} catch (error) {
 			log('ERROR', 'board.proposals', 'task_proposal_result_unsaved', { proposal_id: id, status: next.status, ...exceptionFields(error) });
 			return false;
@@ -348,20 +347,7 @@ export function createProposalStore(options: {
 				log('INFO', 'board.proposals', 'task_proposal_removed', { proposal_id: id, status: result.status });
 			}
 		}
-		// Left by a write that stopped halfway; real time, as the files' own times are.
-		let names: string[] = [];
-		try {
-			names = readdirSync(dir);
-		} catch {
-			return;
-		}
-		for (const name of names.filter((entry) => entry.endsWith('.tmp'))) {
-			try {
-				if (statSync(join(dir, name)).mtimeMs + STALE_TEMPORARY_MS <= Date.now()) unlinkSync(join(dir, name));
-			} catch {
-				// Gone already.
-			}
-		}
+		cleanTemporaryFiles(dir);
 	}
 
 	/** What the API shows of a proposal file. */
@@ -429,7 +415,7 @@ export function createProposalStore(options: {
 			// Invalid: the result goes first, so the proposal is never seen waiting.
 			const invalid: ResultFile | null = valid ? null : { version: 1, id, status: 'invalid', at: file.createdAt, errors };
 			if (invalid) takeResult(invalid);
-			writeAtomic(proposalPath(id), JSON.stringify(file, null, '\t') + '\n');
+			writeJson(proposalPath(id), file, '\t');
 			if (invalid) ended(id, invalid);
 			log('INFO', 'board.proposals', valid ? 'task_proposal_received' : 'task_proposal_invalid', {
 				proposal_id: id,

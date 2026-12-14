@@ -16,8 +16,9 @@
 // Herdr runs it. Its hcom run waits its turn in the queue of new agents. A controller's is a controller wake,
 // with the wake's options and an optional first message. One closed for its event task is listed
 // without a 接回: only the task brings it back (`event-wait.ts`).
+import { writeJson } from './state-file.ts';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentAction } from '../board/agent-actions.ts';
 import { TIME_ZONE } from '../board/automation.ts';
@@ -205,10 +206,8 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 	const saved = new Map<string, boolean | { untold: number }>();
 
 	function save(): void {
-		const temporary = `${file}.${process.pid}`;
 		try {
-			writeFileSync(temporary, JSON.stringify({ agents: [...seen.values()] }) + '\n', { mode: 0o600 });
-			renameSync(temporary, file);
+			writeJson(file, { agents: [...seen.values()] });
 			fileError = null;
 			unsaved = false;
 		} catch (error) {

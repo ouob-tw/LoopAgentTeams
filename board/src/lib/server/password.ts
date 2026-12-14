@@ -1,7 +1,8 @@
 // The board's login password, kept in the state directory as a salted scrypt hash, never as text.
 // The host command sets it; the server reads the file at every login, so a change applies at once.
+import { writeJson } from './state-file.ts';
 import { randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -56,11 +57,8 @@ export function setPassword(stateDir: string, password: string): void {
 		hash: hash.toString('base64'),
 		setAt: new Date().toISOString()
 	};
-	mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 	const path = join(stateDir, PASSWORD_FILE);
-	const temporary = `${path}.${process.pid}.tmp`;
-	writeFileSync(temporary, JSON.stringify(stored, null, 2) + '\n', { mode: 0o600 });
-	renameSync(temporary, path);
+	writeJson(path, stored, 2);
 }
 
 /** Whether the password matches; null when no password has been set. */

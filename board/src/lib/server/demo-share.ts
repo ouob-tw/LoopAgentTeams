@@ -5,7 +5,8 @@
 // under a shared name, or the same page published again, is not shared until someone turns it on.
 // Board state, shared by every logged-in device, kept as one file in the board's state directory.
 // It is read at each request that needs it, so a change takes effect at once.
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { writeJson } from './state-file.ts';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { demoFolderId, demoName, isDemoName, listDemos } from './demo.ts';
 
@@ -31,10 +32,8 @@ function loadShares(stateDir: string): Shares {
 
 function saveShares(stateDir: string, shares: Shares): void {
 	const path = join(stateDir, FILE);
-	const temporary = `${path}.${process.pid}.tmp`;
 	const shared = [...shares].sort(([a], [b]) => a.localeCompare(b)).map(([name, folder]) => ({ name, folder }));
-	writeFileSync(temporary, JSON.stringify({ shared }) + '\n', { mode: 0o600 });
-	renameSync(temporary, path);
+	writeJson(path, { shared });
 }
 
 /** Whether a share is in force: the demo's folder is still the one that was shared. */

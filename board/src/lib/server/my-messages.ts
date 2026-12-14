@@ -4,9 +4,10 @@
 // Within one branch a record grows at its end, so what was read before is kept, and a later read goes back only
 // as far as what is new. What a finished read holds is also kept in a file per conversation under
 // the board's state folder, so a restarted board does the same instead of reading it all again.
+import { writeJsonAsync } from './state-file.ts';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { myMessages, type MyMessage, type MyMessagesUpdate } from '../board/my-messages.ts';
 import type { BoardConfig } from './config.ts';
 import { readTranscript } from './helper.ts';
@@ -193,12 +194,9 @@ function keep(path: string, found: Seen): Promise<void> {
 /** Written whole to a file beside it first, so a write cut short leaves the old file or none. A
  *  write that fails only costs the next start a full read. */
 async function save(path: string, found: Seen): Promise<void> {
-	const temporary = `${path}.${process.pid}.tmp`;
 	try {
-		await mkdir(dirname(path), { recursive: true, mode: 0o700 });
 		const messages = [...found.messages.values()].sort((a, b) => a.seq - b.seq);
-		await writeFile(temporary, JSON.stringify({ version: 1, last: found.last, revision: found.revision, messages }) + '\n', { mode: 0o600 });
-		await rename(temporary, path);
+		await writeJsonAsync(path, { version: 1, last: found.last, revision: found.revision, messages });
 	} catch (error) {
 		console.error(`my-messages: could not keep ${path}: ${error instanceof Error ? error.message : String(error)}`);
 	}
