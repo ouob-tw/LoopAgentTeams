@@ -168,6 +168,8 @@ def unattended_settings(projects):
 
 
 def board_write(layer, workspace, expected_sha256, changes, *, unattended=False):
+    if unattended and (not isinstance(changes, dict) or not changes or changes.keys() - INITIAL.keys()):
+        return dict(status='refused', reason=f'--changes must set some of {", ".join(INITIAL)}')
     try:
         target = global_path() if layer == 'global' else shared_lat_dir(project_folder(workspace)) / 'preauth.toml'
         with locked(target.with_name(f'.{target.name}.lock')):
@@ -185,14 +187,12 @@ def save(layer, target, expected_sha256, changes, unattended):
     except FileNotFoundError:
         before = None
     if sha256(before or b'').hexdigest() != expected_sha256:
-        return dict(status='conflict', reason='設定檔已被改過，請重新載入', problems=[])
+        return dict(status='conflict', reason='設定檔已被改過，沒有寫入，請重新載入', problems=[])
     text = (before or b'').decode()
     original = tomllib.loads(text)
     if problems := validate(original, str(target)):
-        return dict(status='invalid', reason='設定檔有錯，沒有寫入', problems=problems)
+        return dict(status='invalid', reason='設定檔有錯，沒有寫入，修好檔案後重新載入', problems=problems)
     if unattended:
-        if not isinstance(changes, dict) or not changes or changes.keys() - INITIAL.keys():
-            raise Refused('無人模式設定格式不對')
         if layer == 'global' and changes.get('mode') == 'follow-global':
             raise Refused('只有專案可以跟隨全域設定')
         current = original.get('unattended', {})

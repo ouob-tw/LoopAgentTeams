@@ -19,6 +19,8 @@ SCOPE_WORDS = {word: key for key, _, word in grants.SCOPES.values()}
 SETTING_KEYS = tuple(INITIAL)
 SCOPE_LABELS = {'ticket_confirmation': '短流程票代確認', 'assume_defaults': '在固定清單內選預設',
                 'prototype_decide': '做樣品再決定'}
+SOURCE_LABELS = {'settings-default': '主控擬出（設定預設開啟）', 'board-form': '你在看板開啟',
+                 'chat': '你在聊天確認', 'user-edit': '你修改', 'board-task': '你在看板自動化任務設定'}
 CLOSE_REASONS = {'off': '使用者關掉', 'quota': '額度用完', 'delivered': '交付',
                  'cancelled': '取消', 'handover': '換班'}
 END_LABELS = dict(CLOSE_REASONS, superseded='被新版本取代', **{'time-limit': '時間上限到期',
@@ -215,7 +217,8 @@ def review(workspace, sid, number, versions, path):
     """Project common decision records directly. No second copy of the review on disk."""
     if not versions:
         return dict(status='ok', path=None)
-    goals = [dict(board_version(v), source_label=v['source'], max_hours=v['stop']['max_hours'],
+    goals = [dict(board_version(v), source_label=SOURCE_LABELS.get(v['source'], v['source']),
+                  max_hours=v['stop']['max_hours'],
                   end_label=END_LABELS.get(v['end_reason']),
                   scope=[label for key, label in SCOPE_LABELS.items() if v['scope'].get(key)])
              for v in versions]
@@ -225,21 +228,28 @@ def review(workspace, sid, number, versions, path):
         match = re.fullmatch(fr'r{number} v(\d+)', data.get('grant', ''))
         if not match:
             continue
-        title = data.get('question', key)
         text = lat_ask.decision(workspace, key).read_text()
+        heading = re.match(r'^# (.+)', text)
+        title = (heading[1].removeprefix(key).strip() if heading else '') or data.get('question', key)
         answer = re.findall(r'^- 答覆：(.+)', text, re.M)
+        dates = re.findall(r'^## 答覆（r\d+，[^，]+，(.+)）$', text, re.M)
+        answered_at = dates[-1] if dates and answer else None
         kind = kinds.get(data.get('advisor', '').removeprefix('proxy '))
         if kind or data.get('status') == 'parked':
             decision = data.get('decision') or data.get('choice')
             opinions = [dict(who=who, stance=stance, text=why) for who, stance, why in
-                        re.findall(r'^- (.+?)（.*?）：(agree|disagree)；(.+)', text, re.M)]
-            items.append(dict(id=key, title=title, question=title, decision=decision, did=decision,
+                        re.findall(r'^(?:- )?(\S+?（[^）]*）)：\s*(agree|disagree)\s*；\s*(.+)', text, re.M)]
+            state = ('overturned' if kind else 'answered') if answer else 'open'
+            label = ('已由你推翻' if kind else '已由你回覆') if answer else ('照這樣做了' if kind else '等你回覆')
+            items.append(dict(id=key, title=title, question=data.get('question'), decision=decision, did=decision,
                               kind=kind or 'parked', grant_version=int(match[1]), opinions=opinions,
                               checks=re.findall(r'^- (.+ ← .+)', text, re.M), sample=data.get('sample'),
-                              revert_to=data.get('revert'), state='overturned' if answer else 'open',
+                              revert_to=data.get('revert'), state=state, answered_at=answered_at,
+                              state_label=f'{label}（{answered_at}）' if answered_at else label,
                               answer=answer[-1] if answer else None))
         elif data.get('status') in ('pending', 'answered', 'approved'):
-            asked.append(dict(id=key, title=title, state='answered' if answer else 'open',
+            asked.append(dict(id=key, title=title, state='open' if data['status'] == 'pending' else 'answered',
+                              answered_at=answered_at,
                               answer=answer[-1] if answer else None))
     view = dict(goals=goals, asked=asked, items=items, grant=goals[-1]['goal'])
     return dict(status='ok', path=str(path) if items or asked else None, view=view,

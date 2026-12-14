@@ -327,6 +327,15 @@ echo '{"delivered_to":["orch"]}'
             '- session: sid\n- grant: r1 v2\n- status: advisor-resolved\n- choice: A\n')
         self.assertEqual(self.board('review', *self.opts)['view']['asked'], review['asked'])
         first, second = review['goals']
+        self.assertEqual([first['source_label'], second['source_label']], ['你在看板開啟', '你修改'])
+        (self.root / '.lat/decisions/D3.md').write_text(
+            '# D3 示意頁\n- session: sid\n- grant: r1 v2\n- status: prototype-decided\n'
+            '- advisor: proxy prototype\n- question: 要用哪一頁？\n- choice: A\n'
+            '\n## 參謀意見\n\n- peer（peer model）：agree；符合需求\n')
+        [item] = self.board('review', *self.opts)['view']['items']
+        self.assertEqual((item['title'], item['question']), ('示意頁', '要用哪一頁？'))
+        self.assertEqual(item['state_label'], '照這樣做了')
+        self.assertEqual(item['opinions'][0]['who'], 'peer（peer model）')
         self.assertEqual(first['ended_at'], second['started_at'])
         self.assertGreater(second['started_at'], first['started_at'])
         status = self.board('unattended', *self.opts)['unattended'][0]
@@ -339,7 +348,11 @@ echo '{"delivered_to":["orch"]}'
         args = ['preauth-write', '--layer=global', '--expected-sha256=' + layer['sha256'],
                 '--changes={"actions":{"merge":{"allow":true,"branches":["dev"]}}}']
         saved = self.board(*args)
-        self.assertEqual(self.board(*args, code=1)['status'], 'conflict')
+        old = OLD / 'herdr-panel/lat_panel.py'
+        self.assertEqual(self.board(*args, code=1), self.board(*args, helper=old, code=1))
+        malformed = ['unattended-settings-write', '--layer=global', '--changes={}',
+                     '--expected-sha256=' + layer['sha256']]
+        self.assertEqual(self.board(*malformed, code=1), self.board(*malformed, helper=old, code=1))
         self.assertTrue(saved['settings']['layers']['global']['actions']['merge']['allow'])
         settings = self.board('unattended-settings')['global']
         self.board('unattended-settings-write', '--layer=global',
