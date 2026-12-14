@@ -369,7 +369,9 @@ class Questions(unittest.TestCase):
                  '## 開通服務\nA. 每月 NT$300\nB. 維持免費版',
                  '## Storage\nA. Upgrade for $10/month\nB. Stay free',
                  '## 舊照片怎麼處理？\nA. 永久清空\nB. 保留',
-                 '## Archive\nA. Purge all transaction history\nB. Retain it']
+                 '## Archive\nA. Purge all transaction history\nB. Retain it',
+                 '## Plan upgrade\nA. Accept the monthly fee\nB. Stay free',
+                 '## Plan upgrade\nA. Accept the annual fee\nB. Stay free']
         calls = self.votes('AA' * len(cards))
         for card in cards:
             with self.subTest(card=card):
@@ -377,14 +379,15 @@ class Questions(unittest.TestCase):
         self.assertEqual(len(calls), 0)
 
     def test_technical_cleanup_and_subscription_ui_are_not_actions_on_user_data(self):
-        self.votes('AAAA')
-        for card in ('## 建置快取\nA. 清除暫存檔\nB. 沿用',
+        self.votes('AAAAAA')
+        for card in ('## 付款紀錄頁面\nA. ISO\nB. 本地格式',
+                     '## 建置快取\nA. 清除暫存檔案\nB. 沿用',
                      '## 訂閱頁日期格式\nA. ISO\nB. 本地格式'):
             self.assertIn('advisor-resolved', self.cli('ask', '--category', 'technical', card=card))
 
     def test_payment_history_is_still_protected_when_deleting_it(self):
         calls = self.votes('AAAA')
-        for option in ('刪除所有付款紀錄', 'Delete payment history'):
+        for option in ('刪除所有付款紀錄', 'Delete payment history', 'Delete all billing history'):
             self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical',
                           card=f'## Cleanup\nA. {option}\nB. Cancel'))
         self.assertFalse(calls)

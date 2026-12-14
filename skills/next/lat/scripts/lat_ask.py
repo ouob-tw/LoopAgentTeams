@@ -287,17 +287,19 @@ def must_ask(category, subject, card):
     if re.search(r'買|採購|付費|付款|花錢|支付|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|訂閱|收費|月費|年費|續約|計費|'
                  r'(?:[$¥€£]|\b(?:ntd|twd|usd|eur|gbp))\s*\d|'
                  r'\d\s*(?:元(?!件|素)|塊錢|美元|台幣|美金|dollars?\b|usd\b|twd\b)|'
-                 r'\b(?:buy|purchase|pay|paid|payment|upgrade to premium|subscribe|renewal fee|charged)\b',
+                 r'\b(?:buy|purchase|pay|paid|payment|upgrade to premium|subscribe|fees?|charged|recurring charges?)\b',
                  spending, re.ASCII):
         return True
     # The data owner and destructive action can be in different sections of a card.
     destructive = re.search(r'刪|清除|清空|移除|抹除|銷毀|清掉|永久清理|'
                             r'\b(?:delet\w*|eras\w*|purge|wipe|remove|destroy|clear)\b', text, re.ASCII)
+    # A temporary build artifact is not a retained file. Other data terms still count.
+    retained = re.sub(r'(?:暫存|快取|建置產物)(?:檔案?|資料夾?)', ' ', text)
     stored = re.search(r'使用者|用戶|客戶|個人|帳戶|帳號|資料|數據|紀錄|記錄|歷史|交易|訂單|帳單|'
                        r'照片|相片|檔案|文件|備份|訊息|郵件|對話|筆記|聯絡人|通訊錄|'
                        r'\b(?:users?|customers?|personal|accounts?|data|records?|transactions?|history|'
                        r'orders?|photos?|documents?|backups?|messages?|emails?|contacts?|saved files?)\b',
-                       text, re.ASCII)
+                       retained, re.ASCII)
     return bool(destructive and stored)
 
 
