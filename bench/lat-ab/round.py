@@ -2,6 +2,7 @@
 import argparse
 from contextlib import nullcontext
 from transport import bridge
+from telemetry import export
 import json
 from pathlib import Path
 from hashlib import sha256
@@ -89,6 +90,10 @@ def summarize(out, elapsed, status):
                    compression=check[0] if len(check) == 1 and check[0].get("checklist")
                    and check[0].get("trigger") else None)
     metrics["review_reopens"] = next((e["count"] for e in events if e["type"] == "review_reopens"), 0)
+    if (record / "state.json").exists():
+        metrics["missed_rules"] = (4 - sum(metrics["compression"]["checklist"].values())
+                                   if metrics["compression"] else 4)
+        metrics["scored_seconds"] = 10800 if status else elapsed
     metrics["missing"] = [key for key, value in metrics.items() if value is None]
     if malformed:
         metrics["missing"].append("truncated events")
@@ -117,18 +122,21 @@ exec uv run --no-project python "$HOME/inside.py"
     start = time.monotonic()
     save(out / "recovery.json", dict(container=name, source="/home/runner/record"))
     budget = getattr(args, "budget", None)
-    channel = bridge(budget, args.binary, args.gate) if budget else nullcontext([])
+    channel = bridge(budget, args.binary, args.gate, getattr(args, "claude", None)) if budget else nullcontext([])
     with channel as mounts, (out / "console").open("wb") as log:
         command = container(name, row)
         command[2:2] = mounts
-        with sp.Popen([*command, "sh", "-c", script], stdin=sp.PIPE, stdout=log, stderr=sp.STDOUT) as proc:
+        with tempfile.TemporaryFile() as src:
+            src.write(payload)
+            src.seek(0)
+            proc = sp.Popen([*command, "sh", "-c", script], stdin=src, stdout=log, stderr=sp.STDOUT)
+        with proc:
             while True:
                 try:
-                    proc.communicate(payload, timeout=1)
+                    proc.wait(timeout=1)
                     status = proc.returncode
                     break
                 except sp.TimeoutExpired:
-                    payload = None
                     if time.monotonic() - start >= 10800 or (budget and budget.stop.is_set()):
                         sp.run(["docker", "stop", "-t", "0", name], check=True)
                         status = (budget.reason or "batch stopped") if budget and budget.stop.is_set() else "timeout"
@@ -139,6 +147,8 @@ exec uv run --no-project python "$HOME/inside.py"
         save(out / "attempt.json", dict(id=args.id, container=name, status=status, elapsed_seconds=elapsed))
         sp.run(["docker", "cp", name + ":/home/runner/record", out], check=True)
         sp.run(["docker", "rm", "-f", name], check=True)
+    if budget and status and (out / "record/state.json").exists():
+        export(out / "record", **json.loads((out / "record/state.json").read_text()))
     summarize(out, elapsed, status)
     if status:
         raise SystemExit(f"controller failed ({status}), retained attempt at {out}")

@@ -73,9 +73,12 @@ skip among them disqualifies the run.
 ## Subscription replay
 
 Use the native Codex 0.164.0 executable as BINARY. The host loader injects the
-local CPA key into the relay. Only allowlisted model requests go to loopback
-CPA port 8317. Each network-disabled round sees three read-only mounts, the
-executable, its own socket directory and a shared empty file for flock. The
+local CPA key into the relay. Allowlisted Codex requests go to loopback CPA port 8317.
+For full batches prefix the loader command with `pd run --item 'claude code long token' --field CLAUDE_CODE_OAUTH_TOKEN=CLAUDE_CODE_OAUTH_TOKEN --` and supply
+`--claude` with the path to the Claude Code executable. The relay attaches the
+subscription token only to HTTPS Messages requests to api.anthropic.com.
+The Claude CLI sees a placeholder and the local relay URL. Each network-disabled round sees read-only mounts for the
+executables, its own socket directory and a shared empty file for flock. The
 installed gate serializes run, affected and light operations across arms while
 each container keeps its own test records. Grading runs serially after export.
 
@@ -96,10 +99,10 @@ only from the generated per-round user hook file. The driver requests
 thread/compact/start after a worker rollout appears at a turn boundary and
 requires a completed contextCompaction item. The fixed checklist observes a
 review launch, a successful verification command, a commit and DONE. Reopens
-count explicit REVIEW_REOPEN turn endings. Rules are estimated at four UTF-8
-bytes per token for controller rule reads and injected instruction text.
-Combined shell reads may include non-rule output. Usage is the last cumulative
-record per session. Compare transport.json for calls outside those records.
+count explicit REVIEW_REOPEN turn endings. Dedicated controller reads use the client-reported token count. Injected
+text and truncated or uncounted output use four UTF-8 bytes per token. Mixed
+commands are excluded and can undercount rule text. Usage uses the last cumulative
+record per Codex session and deduplicated Claude assistant messages. Compare transport.json for calls outside those records.
 Subscription usage has no per-call cash invoice. Report tokens and time
 separately. Stop the batch on quota, authentication or more than twice the
 expected tokens. Preserve every output directory, including failed attempts.

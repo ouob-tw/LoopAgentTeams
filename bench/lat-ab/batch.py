@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import json
+import os
 from pathlib import Path
 import threading
 import time
@@ -31,6 +32,9 @@ def batch(args):
     jobs = plan(rows, args.ids, args.old, args.new)
     if args.expected <= 0 or not args.binary.is_file():
         raise ValueError("provide a positive per-round token estimate and Codex executable")
+    if args.new and (not args.claude or not args.claude.is_file()
+                     or not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")):
+        raise ValueError("a full batch requires the Claude executable and pd subscription loader")
     args.out.mkdir(mode=0o700)
     gate = args.out.resolve() / "suite.lock"
     gate.touch(mode=0o644)
@@ -47,7 +51,7 @@ def batch(args):
         try:
             launch(argparse.Namespace(lock=args.lock, id=i, version=arm, ref=ref, out=out,
                                       issue=args.tracker / f"{i}.json", other=args.out / other,
-                                      gate=gate, binary=args.binary.resolve(), controller=HERE / "controller.sh",
+                                      gate=gate, binary=args.binary.resolve(), claude=args.claude.resolve() if args.new else None, controller=HERE / "controller.sh",
                                       budget=Budget(args.expected, stop)))
             return dict(status="delivered", seconds=time.monotonic() - start)
         except (SystemExit, Exception) as error:
@@ -76,6 +80,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     for key in ("lock", "tracker", "out", "binary"):
         parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--claude", type=Path)
     parser.add_argument("--old", required=True)
     parser.add_argument("--new", help="integrated commit, omit for smoke")
     parser.add_argument("--expected", type=int, required=True)

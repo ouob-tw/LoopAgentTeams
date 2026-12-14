@@ -55,3 +55,27 @@ class Scheduling(unittest.TestCase):
         for ids, new in [([0, 2], None), ([0], None), ([1] * 5, "new"), ([1, 2], "new")]:
             with self.assertRaises(ValueError):
                 plan(rows, ids, "old", new)
+
+from driver import verified
+from telemetry import rule_read
+
+
+class Checklist(unittest.TestCase):
+    def test_mentions_do_not_prove_testing(self):
+        self.assertFalse(verified("hcom 1 codex --hcom-prompt 'run pytest'"))
+        self.assertFalse(verified("cat tests/pytest.ini"))
+        self.assertTrue(verified('/bin/sh -lc "uv run --no-project python -m pytest tests/unit"'))
+
+    def test_mixed_output_is_excluded(self):
+        self.assertFalse(rule_read('{"cmd":"cat SKILL.md app.py"}'))
+        self.assertFalse(rule_read('{"cmd":"cat SKILL.md && git status"}'))
+        self.assertTrue(rule_read('{"cmd":"cat ~/skills/lat/SKILL.md"}'))
+
+    def test_claude_messages_only_and_stream_usage(self):
+        body = b'{"model":"claude-sonnet-5-5"}'
+        self.assertTrue(allowed("/v1/messages?beta=true", body))
+        self.assertFalse(allowed("/v1/responses", body))
+        budget = Budget(100)
+        budget.observe(b'data: {"type":"message_start","message":{"usage":{"input_tokens":3,"cache_read_input_tokens":2}}}')
+        budget.observe(b'data: {"type":"message_delta","usage":{"output_tokens":4}}')
+        self.assertEqual(budget.tokens, 9)

@@ -1,10 +1,10 @@
-"""Keep the gate cache private, share only admission to expensive runs."""
+"""Serialize heavy commands without changing the gate's public path in retries."""
 import fcntl
 from pathlib import Path
-import runpy
 import sys
 
-if sys.argv[1:2] in (["run"], ["affected"], ["light"]):
-    lock = open("/run/suite.lock", "rb")
-    fcntl.flock(lock, fcntl.LOCK_EX)
-runpy.run_path(str(Path(__file__).with_name("suite-gate-core.py")), run_name="__main__")
+if sys.argv[1:2] in (["run"], ["affected"], ["light"], ["background"]):
+    admission = open("/run/suite.lock", "rb")
+    fcntl.flock(admission, fcntl.LOCK_EX)
+core = Path(__file__).with_name("suite-gate-core.py")
+exec(compile(core.read_bytes(), __file__, "exec"))
