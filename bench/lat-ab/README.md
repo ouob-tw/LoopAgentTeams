@@ -66,6 +66,6 @@ retries and then invalidates the pair. No agent reruns occur in this command.
 A failed controller still yields a partial summary with missing observations listed.
 If export fails, keep the stopped container named in `recovery.json`. Copy
 `/home/runner/record` again to a fresh destination and verify the recovered
-evidence before removing the container. Bun reports cases outside a name filter
+evidence before removing the container. JS reporters can mark cases outside a name filter
 as skipped in XML. Only cases matching the frozen filter are graded, and any
 skip among them disqualifies the run.

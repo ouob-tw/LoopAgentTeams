@@ -32,6 +32,7 @@ class Bench(unittest.TestCase):
             lock = root / "lock.json"
             data = json.loads(lock.read_text())
             self.assertEqual(len(data["selected"]), 50)
+            self.assertTrue(all(data["substitutes"].values()))
             self.assertEqual(data["excluded"], {"0": "skipped"})
             self.assertEqual(data["dependencies"], ["pinned"])
             selected = next(row for row in data["selected"] if row["project"] == "LAT")

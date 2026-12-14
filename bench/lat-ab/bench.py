@@ -47,9 +47,10 @@ def lock(root, dependencies, tracker):
         print("shortfall", counts, "seek additional candidates within these projects")
         raise SystemExit(1)
     # Preserve a reserve in every project when possible, in source order.
-    selected = []
+    selected = [rows.pop(0) for rows in groups.values()]
     while len(selected) < 50:
-        project = max(groups, key=lambda k: len(groups[k]) / counts[k])
+        available = [k for k in groups if len(groups[k]) > 1] or groups
+        project = max(available, key=lambda k: len(groups[k]) / counts[k])
         selected.append(groups[project].pop(0))
     path = root / "lock.json"
     if path.exists():
@@ -90,6 +91,8 @@ FILTERS = {
     20: "anywhere on the bar|22px wide",
     21: "Taiwan|given time zone",
     22: "computer: a click draws|computer: the .* menu|Shift[+]Esc",
+    38: "403 Restriction violated|other 403 messages",
+    40: "immediate Play|pending remote pause|expired unconfirmed pause|Next then|track-change state exception",
     43: "third_identical_reply",
     44: "not test_send.py or persist_before_send or send_modes_quality_gate",
     48: "not test_send.py or crash_after_delivery",
@@ -176,11 +179,12 @@ def commands(row):
     pattern = shlex.quote(row["pattern"]) if row.get("pattern") else ""
     if row["project"] == "spotify":
         yield "ln -s /opt/spotify/node_modules . && npm run build"
+        flag = f"-t {pattern}" if pattern else ""
         for browser in (False, True):
             paths = [p for p in files if p.endswith(".browser.ts") == browser]
             if paths:
                 config = "--config vitest.browser.config.ts" if browser else ""
-                yield f"node_modules/.bin/vitest run {config} {' '.join(paths)} --reporter=default --reporter=junit --outputFile.junit=/tmp/reports/{browser}.xml"
+                yield f"node_modules/.bin/vitest run {config} {flag} {' '.join(paths)} --reporter=default --reporter=junit --outputFile.junit=/tmp/reports/{browser}.xml"
         return
     ts = [p for p in files if p.endswith(".ts")]
     if ts:
@@ -241,8 +245,8 @@ def observations(row, directory, status):
             result["status"] = "malformed report"
             continue
         for case in report.iter("testcase"):
-            # Bun encodes out-of-pattern cases as skipped. A selected skip still fails.
-            if file == "bun" and row.get("pattern") and not re.search(row["pattern"], case.attrib["name"]):
+            # JS reporters can encode out-of-pattern cases as skipped. A selected skip still fails.
+            if file in ("bun", "False", "True") and row.get("pattern") and not re.search(row["pattern"], case.attrib["name"]):
                 continue
             key = file + ":" + (case.get("file") or case.get("classname", "")) + "::" + case.attrib["name"]
             outcome = "skipped" if case.find("skipped") is not None else (
