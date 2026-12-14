@@ -162,7 +162,14 @@ class Session(unittest.TestCase):
         self.cli('activate')
         self.env['PATH'] = str(self.home) + ':' + self.env['PATH']
         gh = self.home / 'gh'
-        gh.write_text('#!/bin/sh\necho "$*" >> gh.log\ncat body\n')
+        gh.write_text('''#!/bin/sh
+case "$*" in
+  "issue view 5 --json body -q .body"|"issue view 5 --json body -q .body -R o/r") ;;
+  *) exit 99 ;;
+esac
+echo "$*" >> gh.log
+cat body
+''')
         gh.chmod(0o755)
         body = self.home / 'body'
         body.write_text('- [ ] untested\n')
