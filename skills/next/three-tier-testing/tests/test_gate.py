@@ -475,7 +475,8 @@ class CleanupTests(CleanupCase):
         self.assertEqual(create[-2:], ['--repo', 'o/r'])
         body = create[create.index('--body') + 1]
         self.assertIn('31 days since the last cleanup (2026-01-01)', body)
-        self.assertIn('references/cleanup.md', body)
+        self.assertIn('cleanup verification', body)
+        self.assertNotIn('references/', body)
         self.assertIn('cleanup-done', body)
         self.assertIn('opened https://github.com/o/r/issues/7', result.stderr)
         self.assertTrue(self.unit()['due'])

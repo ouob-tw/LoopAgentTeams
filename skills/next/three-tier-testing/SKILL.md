@@ -43,7 +43,7 @@ Gate commands are `suite-gate.py` subcommands.
 | A full suite is truly needed | `run --reason "<why>" -- <command>`. |
 | Investigating | `status --json`; for a pass marked rerun-only, inspect the first failure. |
 | Background timer | `background --repo <project>`. |
-| Cleanup ticket | Follow [cleanup](references/cleanup.md). |
+| Cleanup ticket | Follow the steps in the ticket; `suite-gate.py status --json \| cleanup.py` lists what is due. |
 
 Report the passing affected-summary run ID and the fingerprints of the groups it ran. Passed content is reused; do not rerun it. Keep missing real-service evidence explicit even when fixtures pass.
 
