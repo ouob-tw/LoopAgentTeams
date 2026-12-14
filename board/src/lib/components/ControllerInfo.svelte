@@ -20,7 +20,7 @@
 	import { messaging } from '#lib/board/messaging.svelte.ts';
 	import { withAnswered } from '#lib/board/question-message.ts';
 	import { answering } from '#lib/board/answering.svelte.ts';
-	import { pendingBars } from '#lib/board/pending-bars.ts';
+	import { barCount } from '#lib/board/inbox-view.ts';
 	import { EVENT_WAIT_REASON } from '#lib/board/event-tasks.ts';
 	import { STATUS_LABEL, takesAnswers, type Controller, type InboxItem, type InboxQuestion, type InboxReport, type KnownAgent } from '#lib/board/types.ts';
 	import type { Translation } from '#lib/board/translate.ts';
@@ -117,7 +117,7 @@
 	$effect(() => {
 		if (!folded) unfolded = false;
 	});
-	const pendingCount = $derived(pendingBars(questions, answering).length);
+	const pendingCount = $derived(barCount(questions, answering));
 	const warnings = $derived([
 		...(controller.error ? ['出錯'] : []),
 		// As many as the 待決 bars: a question whose answer is sent counts only when something went wrong.

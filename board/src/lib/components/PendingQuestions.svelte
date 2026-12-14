@@ -6,7 +6,7 @@
 	// for it.
 	import { flushSync, untrack } from 'svelte';
 	import { answering } from '#lib/board/answering.svelte.ts';
-	import { pendingBars } from '#lib/board/pending-bars.ts';
+	import { pendingBars } from '#lib/board/inbox-view.ts';
 	import { summaryPlain } from '#lib/board/summary-links.ts';
 	import { STATUS_LABEL, type Controller, type InboxItem, type InboxQuestion } from '#lib/board/types.ts';
 	import VisualLinks from './VisualLinks.svelte';

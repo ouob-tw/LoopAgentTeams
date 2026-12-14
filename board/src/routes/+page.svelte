@@ -14,6 +14,7 @@
 	import { clock } from '#lib/board/clock.svelte.ts';
 	import { LiveBoard } from '#lib/board/live.svelte.ts';
 	import { answering } from '#lib/board/answering.svelte.ts';
+	import { inboxView } from '#lib/board/inbox-view.ts';
 	import { holdsUnsent } from '#lib/board/build-update.ts';
 	import { depthIn, placeIn, samePlace, searchOf, tabIn, viewOf, withDepth, type Place } from '#lib/board/navigation.ts';
 	import { Navigation } from '#lib/board/navigation.svelte.ts';
@@ -173,15 +174,10 @@
 	const processedCount = $derived(board.snapshot.processedCount + endedAsks.length);
 	const workspaces = $derived(board.snapshot.workspaces);
 	const closed = $derived(board.snapshot.closed);
-	/** What the inbox lists: the questions and the unread reports. */
-	const listedInbox = $derived(inbox.filter((entry) => (entry.kind === 'question' || entry.readAt === null) && !(entry.kind === 'question' && answering.hiding(entry))));
-	/** The roster's controllers, without the questions whose answer is on its way in their count. */
-	const rosterControllers = $derived(
-		controllers.map((controller) => {
-			const hidden = inbox.filter((entry) => entry.kind === 'question' && entry.unsent && entry.controllerId === controller.id && answering.hiding(entry)).length;
-			return hidden ? { ...controller, pendingCount: Math.max(0, controller.pendingCount - hidden) } : controller;
-		})
-	);
+	/** Every pending/unread count and what the inbox lists, from one place (inbox-view.ts). */
+	const inboxState = $derived(inboxView(inbox, controllers, answering));
+	const listedInbox = $derived(inboxState.listed);
+	const rosterControllers = $derived(inboxState.controllers);
 
 	/** Items as they were when opened on this page, so going back shows one that has left the inbox since. */
 	const kept = new Map<string, InboxItem>();
@@ -715,8 +711,8 @@
 		return () => container.removeEventListener('message', opened);
 	});
 
-	const pending = $derived(inbox.filter((entry) => entry.kind === 'question' && entry.unsent && !answering.hiding(entry)).length);
-	const unread = $derived(inbox.filter((entry) => entry.kind === 'report' && entry.readAt === null).length);
+	const pending = $derived(inboxState.pending);
+	const unread = $derived(inboxState.unread);
 
 	// The middle column's tabs: one row when it fits, else one switch button and a menu.
 	const middleTabs = [
