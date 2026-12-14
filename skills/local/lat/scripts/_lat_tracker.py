@@ -124,6 +124,21 @@ def cleanup_lines(repo, workspace, now=None):
     return []
 
 
+def triage_backlog_lines(repo):
+    """Count all open needs-triage issues and link the oldest."""
+    path = f'repos/{repo}/issues?state=open&labels=needs-triage&sort=created&direction=asc&per_page=100'
+    command = ['gh', 'api', path, '--paginate', '--slurp']
+    result = subprocess.run(command, text=True, capture_output=True, timeout=GH_TIMEOUT_SECONDS, check=True)
+    issues = [issue for page in json.loads(result.stdout) for issue in page if 'pull_request' not in issue]
+    if not issues:
+        return []
+    oldest = issues[0]  # The API sorts by creation time, oldest first, across pages.
+    created = datetime.fromisoformat(oldest['created_at'].replace('Z', '+00:00'))
+    days = (datetime.now(timezone.utc) - created).days
+    return [f'- 本專案有 {len(issues)} 張待分流議題（needs-triage），最早的 '
+            f'[{repo}#{oldest["number"]}]({oldest["html_url"]}) 已開 {days} 天']
+
+
 def tracker_warnings(ledger, path, workspace):
     """Warning lines for the ledger's tickets, [] when all is in order. A read failure is one line."""
     lines = []
@@ -150,6 +165,10 @@ def tracker_warnings(ledger, path, workspace):
             lines += cleanup_lines(default_repo, workspace)
         except Exception as error:  # noqa: BLE001 - the cleanup check only ever costs one line
             lines.append(f'- 整理票查詢略過（{" ".join(str(error).split()) or repr(error)}）')
+        try:
+            lines += triage_backlog_lines(default_repo)
+        except Exception:  # noqa: BLE001 - a backlog read failure only ever costs one line
+            lines.append('- 待分流議題查詢略過（無法從 GitHub 讀取）')
     except Exception as error:  # noqa: BLE001 - a tracker problem only ever costs one line
         detail = " ".join(str(error).split()) or repr(error)
         if not lines:

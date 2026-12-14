@@ -82,14 +82,20 @@ class SessionTests(unittest.TestCase):
         self.hcom_events = self.root / 'hcom-events.jsonl'
         hcom.chmod(0o755)
         # The delivery tracker check reads each ledger ticket with `gh api`; by default every
-        # ticket is closed and clean and no cleanup ticket is open. Like the real gh it refuses any other call shape.
+        # ticket is closed and clean, with empty cleanup and triage lists by default.
         (self.work / 'docs/agents').mkdir(parents=True)
         (self.work / 'docs/agents/issue-tracker.md').write_text('always pass `-R acme/work`\n')
         self.tracker_issue = self.root / 'tracker-issue.json'
         self.tracker_issue.write_text('{"state": "closed", "labels": []}')
+        self.triage_backlog = self.root / 'triage-backlog.json'
+        self.triage_backlog.write_text('[[]]')
         gh = self.binary / 'gh'
         gh.write_text(
             '#!/bin/sh\n'
+            'if [ "$#" = 4 ] && [ "$1" = api ] && [ "$3" = --paginate ] && [ "$4" = --slurp ]; then\n'
+            '  case "$2" in "repos/acme/work/issues?state=open&labels=needs-triage&sort=created&direction=asc&per_page=100")\n'
+            '    cat "$FAKE_TRIAGE_BACKLOG"; exit $?;; esac\n'
+            'fi\n'
             '[ $# = 2 ] && [ "$1" = api ] || { echo "unknown gh invocation: $*" >&2; exit 1; }\n'
             'case "$2" in "repos/acme/work/issues?state=open&labels="*) echo "[]"; exit 0;; esac\n'
             'case "$2" in "repos/acme/work/issues/"*[!0-9]*|"repos/acme/work/issues/") ;;\n'
@@ -123,6 +129,7 @@ class SessionTests(unittest.TestCase):
         env['FAKE_UV_LOG'] = str(self.fake_uv_log)
         env['FAKE_HCOM_LIST'] = str(self.hcom_list)
         env['FAKE_TRACKER_ISSUE'] = str(self.tracker_issue)
+        env['FAKE_TRIAGE_BACKLOG'] = str(self.triage_backlog)
         env['FAKE_HCOM_EVENTS'] = str(self.hcom_events)
         env['LAT_REPORTS_DIR'] = str(self.root / 'reports')
         env['PATH'] = f'{self.binary}:{env["PATH"]}'
@@ -4212,13 +4219,19 @@ class SessionTests(unittest.TestCase):
         self.exempt_qa('#5')
         self.tracker_issue.write_text(
             '{"state": "closed", "labels": [{"name": "ready-for-agent"}]}')
+        self.triage_backlog.write_text(
+            '[[{"number": 9, "html_url": "https://github.com/acme/work/issues/9",'
+            ' "created_at": "2026-01-01T00:00:00Z"}]]')
+        warning = '1 張待分流議題（needs-triage），最早的 [acme/work#9](https://github.com/acme/work/issues/9)'
         output = json.loads(self.stop_hook('DONE: delivered').stdout)
         self.assertNotIn('decision', output)
         self.assertIn('gh issue edit 5 -R acme/work --remove-label ready-for-agent',
                       output['systemMessage'])
+        self.assertIn(warning, output['systemMessage'])
         result = self.deactivate()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('acme/work#5 已關閉但仍掛 ready-for-agent', result.stdout)
+        self.assertIn(warning, result.stdout)
 
     def test_tracker_warning_shows_beside_a_failing_ledger_check_at_done_and_deactivate(self):
         self.activate()
