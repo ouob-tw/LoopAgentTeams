@@ -1039,3 +1039,73 @@ class LargeSelectionTests(AffectedCase):
                                               'web/tests/c.test.ts'], 4, 0.5))
         self.assertTrue(web['reusable'])
         self.assertIn('purpose: large selection, 3 of 4 test files', self.gate('status').stdout)
+
+
+class AutomaticRerunTests(GateCase):
+    def run_failure(self, persistent):
+        self.env['PYTHONDONTWRITEBYTECODE'] = '1'
+        runner = f'{shlex.quote(sys.executable)} -m unittest'
+        registry = {'full_suites': [{'command': runner + ' discover -s .'}],
+                    'affected': {'commands': {'.': runner + ' {tests}'},
+                                 'map': [{'paths': ['app.py'], 'tests': ['test_once.py']}]}}
+        (self.repo / '.suite-gate.json').write_text(json.dumps(registry))
+        (self.repo / 'test_once.py').write_text(f'''import unittest
+from pathlib import Path
+
+class Fails(unittest.TestCase):
+    def test_once(self):
+        marker = Path({str(self.counter)!r})
+        with marker.open('a') as out:
+            out.write('attempt\\n')
+        self.assertFalse({persistent} or len(marker.read_text().splitlines()) == 1)
+''')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'failing suite')
+        result = self.gate('run', '--reason', 'automatic retry', '--', runner + ' discover -s .')
+        self.assertEqual(self.runs(), 2, result.stderr)
+        [record] = self.records()
+        [retry] = record['rerun']['runs']
+        self.assertEqual(retry['command'], runner + ' test_once.py')
+        expected = int(persistent)
+        self.assertEqual((result.returncode, record['exit_code'], retry['exit_code']), (expected,) * 3)
+        self.assertEqual(record['rerun_only'], not persistent)
+        self.assertEqual(record['reusable'], not persistent)
+        self.assertEqual('PASSED ONLY ON RERUN' in self.gate('status').stdout, not persistent)
+
+    def test_pass_only_on_retry(self):
+        self.run_failure(False)
+
+    def test_fails_again(self):
+        self.run_failure(True)
+
+
+class MixedGateTests(AffectedCase):
+    def test_one_slot_and_cross_version_reuse(self):
+        from unittest.mock import patch
+
+        old = SCRIPT.parents[3] / 'local/three-tier-testing/scripts/suite-gate.py'
+        if not old.is_file():
+            self.skipTest('v1 gate removed from this checkout')
+        self.env['PYTHONDONTWRITEBYTECODE'] = '1'
+        self.set_config(max_slots=1)
+        args = ('run', '--purpose', 'release', '--', self.full('root'))
+        with patch.object(sys.modules[__name__], 'SCRIPT', old):
+            holder, release = self.blocker('v1')
+        try:
+            self.wait_until(lambda: len(self.status()['running']) == 1)
+            queued = self.start(*args)
+            self.wait_until(lambda: len(self.status()['waiting']) == 1)
+            self.assertIsNone(queued.poll())
+            self.assertEqual(self.full_runs(), [])
+        finally:
+            release.touch()
+        self.assertEqual(self.finish(holder)[0], 0)
+        self.assertEqual(self.finish(queued)[0], 0)
+        record = self.records()[-1]
+        with patch.object(sys.modules[__name__], 'SCRIPT', old):
+            self.assertIn(record, self.status()['records'])
+            reused = self.gate(*args)
+        self.assertEqual(reused.returncode, 0, reused.stderr)
+        self.assertIn('already passed', reused.stdout)
+        self.assertEqual(self.records()[-1]['reused_fingerprint'], record['fingerprint'])
+        self.assertEqual(self.full_runs(), ['root'])
