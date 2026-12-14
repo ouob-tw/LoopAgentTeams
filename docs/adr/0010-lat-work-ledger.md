@@ -24,3 +24,12 @@ LAT 的流程進度原本由主控自己記，壓縮或對話一長就記錯、�
 - 主控宣告 `DONE:` 與 deactivate 都會被程式核對；強制停用須寫原因並留在紀錄。
 - 總表檔不自動刪除，由清理指令列給使用者確認。
 - 預先授權機制（哪些動作免問使用者）另立 Spec（TEVU-REG-10）。
+
+## LAT 2 trial (ouob-tw/LoopAgentTeams-work#896)
+
+For sessions activated with LAT 2, the following decisions supersede points 1 and 5. The original format remains in place for legacy sessions.
+
+- Each round owns a JSON Lines journal under `.lat/v2/ledgers/`. Its entries carry consecutive sequence numbers, the preceding SHA-256 digest and a digest of the canonical entry. Readers and writers take the same exclusive lock. A writer syncs the new entry before replacing the tip file, then publishes a compatible JSON snapshot for the board. The snapshot can help identify lost row numbers but never supplies evidence.
+- Discard an interrupted append after a matching tip. Accept a complete chained append after a stale tip. Archive and enumerate an invalid suffix, then expose only the verified prefix. If the tip is ahead, report the missing range and count and mark every row unverified. Delivery and authorization stay blocked during recovery. The controller reconfirms surviving rows with `ledger confirm ID --reason TEXT` and recreates missing rows with `ledger add --recover ID` in order. Only after the last confirmation does the tool rebuild the tip and resume appends. Lost reviews and evidence must be entered again. A coordinated rewrite of the entire chain and tip is undetectable.
+- Store task fields on the row. A row covers one ticket. Starting or resuming work requires disjoint planned files. Implementation needs an independent review. Repeated blocking findings trigger a human question and block dependent rows until an answer is recorded. Other rows can proceed.
+- Both `DONE:` and deactivation check completion, evidence and QA coverage, with an exception for a tiny documentation or test change confirmed by the reviewer on the delivered commit with passing gate evidence. Tracker warnings, including the open needs-triage count and oldest age, are advisory. Forced deactivation records the reason.
