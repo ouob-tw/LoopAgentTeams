@@ -1,0 +1,330 @@
+"""LAT questions. The panel owns answers, including answers after an override."""
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+
+import lat_ask_grants as grants
+from lat_ask_grants import close_grant
+
+
+@contextmanager
+def locked(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_name(f'.{path.name}.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def replace(path, text):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode='w') as tmp:
+        tmp.write(text)
+    os.replace(tmp.name, path)
+
+
+def session(args):
+    sid = os.environ.get('CODEX_THREAD_ID' if args.client == 'codex' else 'CLAUDE_CODE_SESSION_ID', '')
+    if not re.fullmatch('[A-Za-z0-9_-]+', sid):
+        raise ValueError('Set the current client session ID')
+    state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+    record = json.loads((state / f'lat2/sessions/{args.client}-{sid}.json').read_text())
+    if record['status'] != 'active' or record['session_id'] != sid or record['version'] != 2:
+        raise ValueError('Activate LAT 2 first')
+    return Path(record['workspace']), sid, record.get('round', 1)
+
+
+def parse(card):
+    heading, _, body = card.partition('\n')
+    title = heading.removeprefix('## ')
+    body = body.strip('\n')
+    if title == heading or not title.strip() or re.search(
+            r'^(?:## |### 舊版 |答覆：|- \[[ xX]\] 送出)', body, re.M):
+        raise ValueError('Start with ## <title> and omit panel headings and answer fields')
+    parts = re.split(r'^【詳細資訊(結束)?】[ \t]*$', body, flags=re.M)
+    main, details = body, ''
+    if len(parts) > 1:
+        if len(parts) != 5 or parts[1] or not parts[3] or not parts[2].strip():
+            raise ValueError('Use one 【詳細資訊】 and 【詳細資訊結束】 pair with nonempty details')
+        main = '\n\n'.join(filter(None, (parts[0].rstrip('\n'), parts[4].lstrip('\n'))))
+        details = parts[2].strip('\n')
+    if len(title) > 40 or len(main) > 800 or len(details) > 1500:
+        raise ValueError(f'title {len(title)}/40, body {len(main)}/800, details {len(details)}/1500')
+    options = re.findall(r'^(?:- )?([A-Z])\.[ \t]+(.+)$', main, re.M)
+    return title, body, dict(options)
+
+
+def fields(text):
+    return dict(re.findall(r'^- ([\w -]+): (.+)$', text.split('\n## ', 1)[0], re.M))
+
+
+def decision(workspace, identifier):
+    if not re.fullmatch(r'[A-Za-z0-9][\w.-]*', identifier):
+        raise ValueError('Invalid decision ID')
+    return workspace / '.lat/decisions' / f'{identifier}.md'
+
+
+def answered(workspace, sid, identifier):
+    path = decision(workspace, identifier)
+    if not path.exists():
+        return False
+    text = path.read_text()
+    data = fields(text)
+    return (data.get('session') == sid and data.get('status') in ('answered', 'approved')
+            and f"\n## 答覆（{data.get('version')}，" in text and '\n- 答覆：' in text)
+
+
+def records(workspace, sid):
+    for path in (workspace / '.lat/decisions').glob('*.md'):
+        data = fields(path.read_text())
+        if data.get('session') == sid:
+            yield path.stem, data
+
+
+def pending(workspace, sid):
+    return [key for key, data in records(workspace, sid) if data.get('status') == 'pending']
+
+
+def publish(workspace, sid, key, title, body):
+    name = re.sub('[^a-z0-9]+', '-', os.environ.get('HCOM_INSTANCE_NAME') or sid.lower(),
+                  flags=re.I).strip('-').lower()
+    panel = workspace / '.lat/questions' / f'{name}.md'
+    section = f'## {title}\n{key} · r1 · 待答\n\n'
+    if body:
+        section += body + '\n\n'
+    with locked(panel):
+        old = panel.read_text() if panel.exists() else ''
+        if f'\n{key} · r1 · ' not in old:
+            replace(panel, (old.rstrip('\n') + '\n\n' if old else '') + section + '答覆：\n\n- [ ] 送出\n')
+
+
+def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
+         extra='', history='', reasons=''):
+    title, body, options = parse(card)
+    listed = ' / '.join(f'{key} {label}' for key, label in options.items()) or '自由作答'
+    directory = workspace / '.lat/decisions'
+    directory.mkdir(parents=True, exist_ok=True)
+    number = max((int(p.stem[1:]) for p in directory.glob('D*.md') if p.stem[1:].isdecimal()), default=0)
+    while True:
+        number += 1
+        key = f'D{number}'
+        path = decision(workspace, key)
+        text = (f'# {key} {title}\n\n- status: {status}\n- advisor: {advisor}\n- session: {sid}\n'
+                f'- version: r1\n- question: {title}\n- options: {listed}\n'
+                f'- authority gap: 需使用者決定\n- blocked work: {blocked}\n{extra}'
+                f'\n## Card\n\n    {json.dumps(card + reasons, ensure_ascii=False)}\n{history}')
+        try:
+            with tempfile.NamedTemporaryFile(dir=directory, mode='w') as tmp:
+                tmp.write(text)
+                tmp.flush()
+                if '- action: ' in extra:
+                    import lat_preauth
+                    block, warning = lat_preauth.recheck(Path(tmp.name), workspace, sid, False)
+                    if block:
+                        raise ValueError(block)
+                    if warning:
+                        print(warning, file=sys.stderr)
+                os.link(tmp.name, path)
+            break
+        except FileExistsError:
+            continue
+    if status == 'pending':
+        try:
+            publish(workspace, sid, key, title, body + reasons)
+        except OSError as error:
+            raise ValueError(f'{key} pending. Stop dependent work and retry ask --publish {key}: {error}') from error
+    return key
+
+
+def escalate(workspace, sid, title, body, blocked):
+    return save(workspace, sid, f'## {title}\n\n{body}', blocked)
+
+
+def sent(workspace, sid, identifier):
+    return any(f'\n{identifier} · r' in path.read_text()
+               for pattern in ('questions/*.md', 'questions-*.md')
+               for path in (workspace / '.lat').glob(pattern))
+
+
+def settlements(workspace, sid):
+    for key, data in records(workspace, sid):
+        if data.get('status') in ('advisor-resolved', 'proxy-confirmed', 'assumed', 'prototype-decided'):
+            if data.get('reported') != 'yes' and 'choice' in data:
+                yield key, f"{key} {data['question']} → {data['choice']}"
+
+
+def summary(workspace, sid):
+    lines = [line for _, line in settlements(workspace, sid)]
+    return '參謀定案（可推翻）\n' + '\n'.join(lines) if lines else ''
+
+
+def stop_reason(message, record):
+    workspace, sid = Path(record['workspace']), record['session_id']
+    required = summary(workspace, sid)
+    if required and required not in message:
+        return f'Include this list before the final label:\n{required}'
+    for key, line in settlements(workspace, sid):
+        if line in message:
+            path = decision(workspace, key)
+            with locked(path):
+                replace(path, path.read_text().replace('\n## Card', '- reported: yes\n\n## Card', 1))
+
+
+def reopen(workspace, sid, key):
+    path = decision(workspace, key)
+    with locked(path):
+        text = path.read_text()
+        data = fields(text)
+        if data.get('session') != sid or data.get('status') not in (
+                'advisor-resolved', 'proxy-confirmed', 'assumed', 'prototype-decided'):
+            raise ValueError('Reopen an advisor settlement in this session')
+        card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
+        title, body, _ = parse(card)
+        updated = re.sub(r'^- status: .*\n- advisor: .*', '- status: pending\n- advisor: needs-human',
+                         text, count=1, flags=re.M)
+        replace(path, updated)
+        try:
+            publish(workspace, sid, key, title, body)
+        except OSError:
+            replace(path, text)
+            raise
+
+
+def must_ask(category, subject, card):
+    import tomllib
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'lat/preauth.toml'
+    try:
+        rules = tomllib.loads(config.read_text()).get('advisor', {}).get('must_ask', [])
+    except FileNotFoundError:
+        rules = []
+    if not isinstance(rules, list) or not all(isinstance(rule, str) for rule in rules):
+        raise ValueError('Repair global advisor.must_ask before requesting votes')
+    text = f'{category}\n{subject or ""}\n{card}'.casefold()
+    return any(rule.strip().casefold() in text for rule in [*rules, 'spend', 'delete-user-data',
+               'delete user data', '花錢', '刪使用者資料', '刪除使用者資料', 'must-ask'])
+
+
+def spec_review(workspace, sid, args):
+    if args.spec and re.search(r'(?m)^- (?:skip-review:|跳過審查理由：)[ \t]*\S', args.spec.read_text()):
+        return
+    if args.ticket:
+        import lat_ledger
+        ledger = lat_ledger.current(workspace, sid)
+        if ledger and any(row['stage'] == 'spec-review' and row['status'] == 'done'
+                          and str(row['ticket']) == args.ticket for row in lat_ledger.read(ledger)['items']):
+            return
+    raise ValueError('Provide --ticket with a done spec-review row or --spec containing - skip-review: <reason>')
+
+
+def delegation(args, votes, choice):
+    _, status, word = grants.SCOPES[args.category]
+    extra = f'- decided-at: {grants.now().isoformat()}\n'
+    history = '\n## 參謀意見\n\n' + ''.join(
+        f'- {tool}（{tool} {model}）：agree；{reason}\n'
+        for tool, model, vote, reason in votes if choice == vote)
+    if status == 'proxy-confirmed':
+        if not args.match or not all(re.fullmatch(r'\S.*? ← 「.+?」\s*\S.*', row) for row in args.match):
+            raise ValueError('Provide --match "criterion ← 「user quote」 source" for each acceptance condition')
+        history += '\n## 驗收對照\n\n' + ''.join(f'- {row}\n' for row in args.match)
+    elif status == 'assumed':
+        if not args.assume_class or not args.revert:
+            raise ValueError('Supply --assume-class and --revert for an unattended assumption')
+        extra += f'- assume-class: {args.assume_class}\n- revert: {args.revert}\n'
+    else:
+        if not args.sample:
+            raise ValueError('Supply --sample with the prototype location')
+        extra += f'- sample: {args.sample}\n'
+    return status, 'proxy ' + word, extra, history
+
+
+def line(value):
+    if not value.strip() or len(value.splitlines()) != 1 or value != value.strip():
+        raise ValueError('Expected one nonempty line without surrounding whitespace')
+    return value
+
+
+def submit(args):
+    from lat_ask_votes import consult
+    workspace, sid, number = session(args)
+    if args.publish:
+        text = decision(workspace, args.publish).read_text()
+        data = fields(text)
+        if data.get('session') != sid or data.get('status') != 'pending' or data.get('version') != 'r1':
+            raise ValueError('Republish only your own pending r1 question')
+        card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
+        heading, _, body = card.partition('\n')
+        publish(workspace, sid, args.publish, heading[3:], body.strip('\n'))
+        print(f'DECIDE: {args.publish} r1')
+        return
+    if args.reopen:
+        reopen(workspace, sid, args.reopen)
+        print(f'DECIDE: {args.reopen} r1')
+        return
+    card = sys.stdin.read()
+    _, _, options = parse(card)
+    category = args.category
+    if category == 'spec-confirmation':
+        spec_review(workspace, sid, args)
+    path = grants.file(workspace, sid, number)
+    grant = grants.active(grants.read(path))
+    context = dict(card=card, category=category, subject=args.subject, authority=args.authority,
+                   grant=grant, acceptance=args.match, sample=args.sample, assumption=args.assume_class,
+                   revert=args.revert, action=args.action)
+    choice, votes, history = 'human', [], ''
+    if not must_ask(category, args.subject, card):
+        choice, votes, history = consult(context, options, bool(grant))
+    status, advisor, extra = 'pending', 'needs-human', ''
+    # A grant can expire or be revoked while deliberation is in flight.
+    with locked(path):
+        if grant and grant != grants.active(grants.read(path)):
+            choice, grant = 'human', None
+        if grant:
+            extra = f"- grant: r{number} v{grant['version']}\n"
+        if args.action:
+            extra += f'- action: {args.action}\n'
+        elif choice != 'human' and not must_ask(category, args.subject, card):
+            if grant and category in grants.SCOPES and grant['scope'][grants.SCOPES[category][0]]:
+                status, advisor, metadata, opinions = delegation(args, votes, choice)
+                extra += metadata
+                history += opinions
+            elif category in ('technical', 'assumption', 'sample') or (
+                    args.authority and category not in ('ticket-confirmation', 'spec-confirmation')):
+                status, advisor = 'advisor-resolved', 'resolved'
+                extra += f'- authority: {args.authority or "LAT 2 " + category}\n'
+        if status != 'pending':
+            extra += f'- choice: {choice} {options.get(choice, "")}\n'
+        reasons = ''.join(f'\n\n{tool}：{reason}' for tool, _, _, reason in votes[:2])
+        key = save(workspace, sid, card, args.blocked_work, status, advisor, extra, history,
+                   reasons if status == 'pending' else '')
+    if status == 'pending':
+        print(f'Stop dependent work: {args.blocked_work}\nDECIDE: {key} r1')
+        if args.row:
+            import lat_ledger
+            lat_ledger.block_question(workspace, sid, args.row, key)
+    else:
+        print(f'{key} {status} {choice}')
+
+
+def register(subparsers):
+    grants.configure(subparsers)
+    ask = subparsers.add_parser('ask', help='Read ## title and body from stdin')
+    ask.add_argument('--client', choices=('codex', 'claude'), default='codex')
+    group = ask.add_mutually_exclusive_group(required=True)
+    group.add_argument('--category', type=line, help='technical, assumption, sample, ticket-confirmation, spec-confirmation or other')
+    group.add_argument('--reopen', metavar='ID')
+    group.add_argument('--publish', metavar='ID', help='Recover after a panel write failure')
+    ask.add_argument('--row', type=int, help='Block this ledger row and dependents until answered')
+    ask.add_argument('--subject', type=line, help='Applicable global must_ask term, spend or delete-user-data')
+    ask.add_argument('--authority', type=line, help='Existing authorization for other questions')
+    ask.add_argument('--blocked-work', type=line, default='未指定')
+    ask.add_argument('--ticket')
+    ask.add_argument('--spec', type=Path)
+    ask.add_argument('--action', type=line, help='Preauthorization action requiring a human')
+    ask.add_argument('--match', action='append', type=line)
+    ask.add_argument('--assume-class', choices=('naming', 'ui-detail', 'test', 'setting-default', 'ordering'))
+    ask.add_argument('--revert', type=line)
+    ask.add_argument('--sample', type=line)
+    ask.set_defaults(func=submit)
