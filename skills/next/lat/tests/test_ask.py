@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -71,10 +72,23 @@ class Questions(unittest.TestCase):
 
         def run(command, **kwargs):
             if command[0] == sys.executable:
+                self.assertEqual(len(command), 4)
+                self.assertEqual(Path(command[1]).name, 'spawn.py')
+                self.assertEqual(command[2], 'plan')
+                self.assertIn(command[3], ('advisor-codex', 'advisor-claude', 'advisor-claude-unattended'))
                 tool = command[-1].split('-')[1]
                 model = 'gpt-test' if tool == 'codex' else 'claude-test'
                 return subprocess.CompletedProcess(command, 0, json.dumps([[model, 'medium']]))
             prompt = command[command.index('-p') + 1] if command[0] == 'agy' else kwargs['input']
+            expected = {
+                'codex': ['codex', 'exec', '--ephemeral', '--skip-git-repo-check', '--sandbox',
+                          'read-only', '-c', 'model_reasoning_effort="medium"', '--model', 'gpt-test', '-'],
+                'claude': ['claude', '-p', '--no-session-persistence', '--tools', '',
+                           '--model', 'claude-test', '--effort', 'medium'],
+                'agy': ['agy', '--model', 'gemini-4-hydrogen-medium', '-p', prompt]}
+            self.assertEqual(command, expected[command[0]])
+            self.assertTrue(kwargs['check'])
+            self.assertGreater(kwargs['timeout'], 0)
             calls.append((command[0], prompt))
             vote = next(replies)
             if isinstance(vote, Exception):
@@ -110,7 +124,8 @@ class Questions(unittest.TestCase):
                                   subprocess.CalledProcessError(1, 'agy'),
                                   subprocess.TimeoutExpired('agy', 10)), 1):
             calls = self.votes([*'ABABABAB', vote])
-            self.cli('ask', '--category', 'technical', '--blocked-work', 'build')
+            with patch.dict(sys.modules, lat_ledger=unittest.mock.Mock()):
+                self.cli('ask', '--category', 'technical', '--blocked-work', 'build', '--row', '1')
             self.assertEqual([t for t, _ in calls], ['codex', 'claude'] * 4 + ['agy'])
             text = (self.decisions / f'D{i}.md').read_text()
             for expected in ('gpt-test', 'claude-test', 'gemini-', 'codex reason 7', 'claude reason 8'):
@@ -127,7 +142,7 @@ class Questions(unittest.TestCase):
     def test_routes_and_global_override(self):
         calls = self.votes([*'AAAAAAAA', 'human', 'human'])
         for category in ('technical', 'assumption', 'sample', 'other'):
-            self.cli('ask', '--category', category, '--authority', 'Spec §2')
+            self.cli('ask', '--category', category)
         self.assertFalse(self.panel.exists())
         self.cli('ask', '--category', 'other')
         self.assertEqual(len(calls), 10)
@@ -151,7 +166,7 @@ class Questions(unittest.TestCase):
         self.cli('unattended', 'create', '--evidence', 'D2')
         self.assertEqual(json.loads(self.cli('unattended', 'status'))['version']['goal'], 'ship')
         for i, (category, status, flags) in enumerate((
-                ('ticket-confirmation', 'proxy-confirmed', ['--match', 'green ← 「ship」 chat']),
+                ('ticket-confirmation', 'proxy-confirmed', ['--confirm-option', 'A', '--match', 'green ← 「ship」 chat']),
                 ('assumption', 'assumed', ['--assume-class', 'test', '--revert', 'Beta']),
                 ('sample', 'prototype-decided', ['--sample', 'example.html'])), 3):
             self.cli('ask', '--category', category, *flags)
@@ -185,3 +200,82 @@ class Questions(unittest.TestCase):
             spec.write_text('- skip-review: one module, no format changes')
             self.cli(*args)
         self.assertEqual(len(ask.pending(self.root, 'sid')), 2)
+
+    def test_existing_panel_binding_and_legacy_board(self):
+        os.environ['HCOM_INSTANCE_NAME'] = 'Orch_A'
+        self.lat.mkdir()
+        old = self.lat / 'questions-orch_a.md'
+        old.write_text('## Earlier\nD0 · r1 · 待答\n\n答覆：\n\n- [ ] 送出\n')
+        self.cli('ask', '--category', 'delete-user-data')
+        panel = SKILL.parents[1] / 'local/lat/herdr-panel/lat_panel.py'
+        board = subprocess.run([sys.executable, panel, 'board', 'questions', '--questions', old],
+                               text=True, check=True, capture_output=True)
+        items = json.loads(board.stdout)
+        if isinstance(items, dict):
+            items = items['questions']
+        self.assertEqual([item['id'] for item in items if item['status'] == 'pending'], ['D0', 'D1'])
+
+    def test_rejection_and_expiry_cannot_confirm(self):
+        self.votes('AA')
+        for key, answer in [('D1', 'B'), ('D2', 'A')]:
+            self.cli('unattended', 'request', '--goal', 'test', '--done', 'green',
+                     '--max-hours', '1', '--scope', 'ticket-confirmation')
+            questions.record_chat_answer(self.panel, self.decisions, key, answer, 'chat')
+            if answer == 'B':
+                with self.assertRaises(ValueError):
+                    self.cli('unattended', 'create', '--evidence', key)
+        self.cli('unattended', 'create', '--evidence', 'D2')
+        future = ask.grants.now() + ask.grants.timedelta(hours=2)
+        with patch('lat_ask_grants.now', return_value=future):
+            self.assertIsNone(json.loads(self.cli('unattended', 'status'))['version'])
+            with patch.dict(sys.modules, lat_ledger=unittest.mock.Mock()) as modules:
+                self.cli('ask', '--category', 'ticket-confirmation', '--row', '2')
+                modules['lat_ledger'].block_question.assert_called_once_with(self.root, 'sid', 2, 'D3')
+
+    def test_qualified_approval_and_negative_confirmation(self):
+        for key, note in [('D1', 'Only one hour'), ('D2', '')]:
+            self.cli('unattended', 'request', '--goal', 'test', '--done', 'green',
+                     '--max-hours', '2', '--scope', 'ticket-confirmation')
+            question = questions.parse_questions(self.panel.read_text())[-1]
+            answer = questions.QuestionAnswer('single', ('確認開啟',), '', note)
+            questions.write_question_answer(self.panel, key, 1, questions.question_section_sha256(question), answer)
+            question = questions.parse_questions(self.panel.read_text())[-1]
+            questions.submit_question_answers(self.panel, {key: (1, questions.question_section_sha256(question))})
+            result = questions._record_submitted_answers(self.panel, [key], self.decisions, None)
+            self.assertTrue(result[0]['recorded'], result)
+            if note:
+                with self.assertRaises(ValueError):
+                    self.cli('unattended', 'create', '--evidence', key)
+        self.cli('unattended', 'create', '--evidence', 'D2')
+        self.votes('BB')
+        self.cli('ask', '--category', 'ticket-confirmation', '--confirm-option', 'A', '--match', 'green ← 「test」 chat',
+                 card='## Confirm?\nA. Confirm\nB. Request changes')
+        self.assertEqual(ask.pending(self.root, 'sid'), ['D3'])
+
+    def test_fallback_card_bound_and_missing_panel_recovery(self):
+        self.votes([*'ABABABAB', FileNotFoundError()])
+        self.lat.mkdir()
+        obstruction = self.lat / 'questions'
+        obstruction.write_text('not a directory')
+        with patch.dict(sys.modules, lat_ledger=unittest.mock.Mock()) as modules:
+            with self.assertRaisesRegex(ValueError, '--publish'):
+                self.cli('ask', '--category', 'technical', '--row', '7', card='## Limit\n' + 'x' * 800)
+            modules['lat_ledger'].block_question.assert_called_once_with(self.root, 'sid', 7, 'D1')
+            obstruction.rename(self.lat / 'old')
+            self.cli('ask', '--publish', 'D1')
+        question, = questions.parse_questions(self.panel.read_text())
+        self.assertLessEqual(len(questions.question_context(question)), 800)
+        self.assertIn('codex reason 7', question['body'])
+        self.assertIn('claude reason 8', question['body'])
+
+    def test_linked_worktree_publishes_to_main(self):
+        git = shutil.which('git', path=os.defpath)
+        worktree = self.root / 'linked'
+        for args in [('init', '-q'), ('-c', 'user.name=T', '-c', 'user.email=test@invalid',
+                                     'commit', '-qm', 'base', '--allow-empty'),
+                     ('worktree', 'add', '-q', '--detach', str(worktree))]:
+            subprocess.run([git, *args], cwd=self.root, check=True)
+        ask.escalate(worktree, 'sid', 'Check', 'human decision', 'build')
+        self.assertTrue(self.panel.is_file())
+        self.assertTrue(ask.sent(worktree, 'sid', 'D1'))
+        self.assertTrue((self.decisions / 'D1.md').exists())

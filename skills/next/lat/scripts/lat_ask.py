@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import subprocess
 import tempfile
 
 import lat_ask_grants as grants
@@ -61,10 +62,19 @@ def fields(text):
     return dict(re.findall(r'^- ([\w -]+): (.+)$', text.split('\n## ', 1)[0], re.M))
 
 
+def shared(workspace):
+    if (workspace / '.git').is_file():
+        common = subprocess.check_output(['git', '-C', str(workspace), 'rev-parse',
+                                          '--path-format=absolute', '--git-common-dir'],
+                                         text=True, timeout=10)
+        return Path(common.strip()).parent / '.lat'
+    return workspace / '.lat'
+
+
 def decision(workspace, identifier):
     if not re.fullmatch(r'[A-Za-z0-9][\w.-]*', identifier):
         raise ValueError('Invalid decision ID')
-    return workspace / '.lat/decisions' / f'{identifier}.md'
+    return shared(workspace) / 'decisions' / f'{identifier}.md'
 
 
 def answered(workspace, sid, identifier):
@@ -78,7 +88,7 @@ def answered(workspace, sid, identifier):
 
 
 def records(workspace, sid):
-    for path in (workspace / '.lat/decisions').glob('*.md'):
+    for path in (shared(workspace) / 'decisions').glob('*.md'):
         data = fields(path.read_text())
         if data.get('session') == sid:
             yield path.stem, data
@@ -89,9 +99,13 @@ def pending(workspace, sid):
 
 
 def publish(workspace, sid, key, title, body):
-    name = re.sub('[^a-z0-9]+', '-', os.environ.get('HCOM_INSTANCE_NAME') or sid.lower(),
-                  flags=re.I).strip('-').lower()
-    panel = workspace / '.lat/questions' / f'{name}.md'
+    name = re.sub('[^A-Za-z0-9_-]+', '-', os.environ.get('HCOM_INSTANCE_NAME') or sid).strip('-_').lower()
+    if not name:
+        raise ValueError('HCOM name has no safe filename characters')
+    panel = shared(workspace) / 'questions' / f'{name}.md'
+    legacy = workspace / '.lat' / f'questions-{name}.md'
+    if legacy.exists() and re.search(r' · r[1-9][0-9]* · 待答[ \t]*$', legacy.read_text(), re.M):
+        panel = legacy
     section = f'## {title}\n{key} · r1 · 待答\n\n'
     if body:
         section += body + '\n\n'
@@ -101,11 +115,34 @@ def publish(workspace, sid, key, title, body):
             replace(panel, (old.rstrip('\n') + '\n\n' if old else '') + section + '答覆：\n\n- [ ] 送出\n')
 
 
+def with_reasons(card, votes):
+    # Preserve full ballots in the decision. Keep even a full-size main section intact.
+    reasons = '\n\n'.join(f'{tool}：{reason[:240]}' for tool, _, _, reason in votes[:2])
+    if not reasons:
+        return card
+    try:
+        parse(card.rstrip('\n') + '\n\n' + reasons)
+        return card.rstrip('\n') + '\n\n' + reasons
+    except ValueError:
+        start, _, tail = card.partition('【詳細資訊】')
+        details, _, after = tail.partition('【詳細資訊結束】')
+        details = details.strip('\n')
+        room = 1500 - len(reasons) - 2
+        if len(details) > room:
+            details = details[:room - 12] + '…（原文見決策紀錄）'
+        content = (details + '\n\n' if details else '') + reasons
+        result = start.rstrip('\n') + '\n\n【詳細資訊】\n' + content + '\n【詳細資訊結束】' + after
+        parse(result)
+        return result
+
+
 def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
-         extra='', history='', reasons=''):
+         extra='', history='', row=None):
     title, body, options = parse(card)
     listed = ' / '.join(f'{key} {label}' for key, label in options.items()) or '自由作答'
-    directory = workspace / '.lat/decisions'
+    if row is not None:
+        extra += f'- blocked-row: {row}\n'
+    directory = shared(workspace) / 'decisions'
     directory.mkdir(parents=True, exist_ok=True)
     number = max((int(p.stem[1:]) for p in directory.glob('D*.md') if p.stem[1:].isdecimal()), default=0)
     while True:
@@ -115,12 +152,12 @@ def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
         text = (f'# {key} {title}\n\n- status: {status}\n- advisor: {advisor}\n- session: {sid}\n'
                 f'- version: r1\n- question: {title}\n- options: {listed}\n'
                 f'- authority gap: 需使用者決定\n- blocked work: {blocked}\n{extra}'
-                f'\n## Card\n\n    {json.dumps(card + reasons, ensure_ascii=False)}\n{history}')
+                f'\n## Card\n\n    {json.dumps(card, ensure_ascii=False)}\n{history}')
         try:
             with tempfile.NamedTemporaryFile(dir=directory, mode='w') as tmp:
                 tmp.write(text)
                 tmp.flush()
-                if '- action: ' in extra:
+                if re.search(r'^- action: ', extra, re.M):
                     import lat_preauth
                     block, warning = lat_preauth.recheck(Path(tmp.name), workspace, sid, False)
                     if block:
@@ -132,8 +169,11 @@ def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
         except FileExistsError:
             continue
     if status == 'pending':
+        if row is not None:
+            import lat_ledger
+            lat_ledger.block_question(workspace, sid, row, key)
         try:
-            publish(workspace, sid, key, title, body + reasons)
+            publish(workspace, sid, key, title, body)
         except OSError as error:
             raise ValueError(f'{key} pending. Stop dependent work and retry ask --publish {key}: {error}') from error
     return key
@@ -144,9 +184,9 @@ def escalate(workspace, sid, title, body, blocked):
 
 
 def sent(workspace, sid, identifier):
-    return any(f'\n{identifier} · r' in path.read_text()
-               for pattern in ('questions/*.md', 'questions-*.md')
-               for path in (workspace / '.lat').glob(pattern))
+    roots = {workspace / '.lat', shared(workspace)}
+    return any(f'\n{identifier} · r' in path.read_text() for root in roots
+               for pattern in ('questions/*.md', 'questions-*.md') for path in root.glob(pattern))
 
 
 def settlements(workspace, sid):
@@ -186,11 +226,11 @@ def reopen(workspace, sid, key):
         updated = re.sub(r'^- status: .*\n- advisor: .*', '- status: pending\n- advisor: needs-human',
                          text, count=1, flags=re.M)
         replace(path, updated)
-        try:
-            publish(workspace, sid, key, title, body)
-        except OSError:
-            replace(path, text)
-            raise
+    # Legacy answer writers lock the panel before the decision. Never invert that order.
+    if 'blocked-row' in data:
+        import lat_ledger
+        lat_ledger.block_question(workspace, sid, int(data['blocked-row']), key)
+    publish(workspace, sid, key, title, body)
 
 
 def must_ask(category, subject, card):
@@ -263,6 +303,10 @@ def submit(args):
         reopen(workspace, sid, args.reopen)
         print(f'DECIDE: {args.reopen} r1')
         return
+    if args.row is not None and args.row < 1:
+        raise ValueError('Supply a positive ledger row number')
+    if args.blocked_work and args.row is None:
+        raise ValueError('Supply --row N for dependent work so a pending question blocks its ledger row')
     card = sys.stdin.read()
     _, _, options = parse(card)
     category = args.category
@@ -270,7 +314,8 @@ def submit(args):
         spec_review(workspace, sid, args)
     path = grants.file(workspace, sid, number)
     grant = grants.active(grants.read(path))
-    context = dict(card=card, category=category, subject=args.subject, authority=args.authority,
+    context = dict(card=card, confirm_option=args.confirm_option, category=category,
+                   subject=args.subject, authority=args.authority,
                    grant=grant, acceptance=args.match, sample=args.sample, assumption=args.assume_class,
                    revert=args.revert, action=args.action)
     choice, votes, history = 'human', [], ''
@@ -286,24 +331,25 @@ def submit(args):
         if args.action:
             extra += f'- action: {args.action}\n'
         elif choice != 'human' and not must_ask(category, args.subject, card):
-            if grant and category in grants.SCOPES and grant['scope'][grants.SCOPES[category][0]]:
+            if category == 'ticket-confirmation' and (choice != args.confirm_option or choice not in options):
+                choice = 'human'
+            elif grant and category in grants.SCOPES and grant['scope'][grants.SCOPES[category][0]]:
                 status, advisor, metadata, opinions = delegation(args, votes, choice)
                 extra += metadata
                 history += opinions
-            elif category in ('technical', 'assumption', 'sample') or (
-                    args.authority and category not in ('ticket-confirmation', 'spec-confirmation')):
+            elif category not in ('ticket-confirmation', 'spec-confirmation', 'preauth-ask',
+                                   'account-quota', 'user-account') and not (grant and category in grants.SCOPES):
                 status, advisor = 'advisor-resolved', 'resolved'
                 extra += f'- authority: {args.authority or "LAT 2 " + category}\n'
         if status != 'pending':
             extra += f'- choice: {choice} {options.get(choice, "")}\n'
-        reasons = ''.join(f'\n\n{tool}：{reason}' for tool, _, _, reason in votes[:2])
-        key = save(workspace, sid, card, args.blocked_work, status, advisor, extra, history,
-                   reasons if status == 'pending' else '')
+        else:
+            history += '\n## Original\n\n    ' + json.dumps(card, ensure_ascii=False) + '\n'
+            card = with_reasons(card, votes)
+        blocked = args.blocked_work or (f'row {args.row}' if args.row is not None else '未指定')
+        key = save(workspace, sid, card, blocked, status, advisor, extra, history, args.row)
     if status == 'pending':
-        print(f'Stop dependent work: {args.blocked_work}\nDECIDE: {key} r1')
-        if args.row:
-            import lat_ledger
-            lat_ledger.block_question(workspace, sid, args.row, key)
+        print(f'Stop dependent work: {blocked}\nDECIDE: {key} r1')
     else:
         print(f'{key} {status} {choice}')
 
@@ -313,13 +359,15 @@ def register(subparsers):
     ask = subparsers.add_parser('ask', help='Read ## title and body from stdin')
     ask.add_argument('--client', choices=('codex', 'claude'), default='codex')
     group = ask.add_mutually_exclusive_group(required=True)
-    group.add_argument('--category', type=line, help='technical, assumption, sample, ticket-confirmation, spec-confirmation or other')
+    group.add_argument('--category', type=line, help='technical, assumption, sample, '
+                       'ticket-confirmation, spec-confirmation or other')
     group.add_argument('--reopen', metavar='ID')
     group.add_argument('--publish', metavar='ID', help='Recover after a panel write failure')
     ask.add_argument('--row', type=int, help='Block this ledger row and dependents until answered')
     ask.add_argument('--subject', type=line, help='Applicable global must_ask term, spend or delete-user-data')
     ask.add_argument('--authority', type=line, help='Existing authorization for other questions')
-    ask.add_argument('--blocked-work', type=line, default='未指定')
+    ask.add_argument('--blocked-work', type=line, help='Work description, requires --row')
+    ask.add_argument('--confirm-option', help='Affirmative option letter for a short-flow ticket')
     ask.add_argument('--ticket')
     ask.add_argument('--spec', type=Path)
     ask.add_argument('--action', type=line, help='Preauthorization action requiring a human')
