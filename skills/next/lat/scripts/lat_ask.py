@@ -280,8 +280,8 @@ def must_ask(category, subject, card):
     if any(unicodedata.normalize('NFKC', rule.strip()).casefold() in text for rule in [*rules, 'spend', 'delete-user-data', 'must-ask']):
         return True
     # A named UI surface alone does not authorize a transaction. Still inspect its options.
-    spending = re.sub(r'(?:付款|支付|購買|付費|訂閱|收費)(?:頁面?|畫面|按鈕|欄位|表單|介面|日期|時間|格式|標籤|圖示|文案|紀錄|狀態|金額欄)|'
-                      r'\b(?:payment|purchase|pay|subscription|billing) (?:page|screen|button|field|form|interface|date|time|format|label|icon|history|status)\b',
+    spending = re.sub(r'(?:付款|支付|購買|付費|訂閱|收費|月費|年費|費用)(?:頁面?|畫面|按鈕|欄位|表單|介面|日期|時間|格式|標籤|圖示|文案|紀錄|狀態|金額欄)|'
+                      r'\b(?:payment|purchase|pay|subscription|billing|fees?) (?:page|screen|button|field|form|interface|date|time|format|label|icon|history|status)\b',
                       ' ', text, flags=re.ASCII)
     # Amounts and recurring charges can imply spending without a purchase verb.
     if re.search(r'買|採購|付費|付款|花錢|支付|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|訂閱|收費|月費|年費|續約|計費|'

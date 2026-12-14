@@ -391,3 +391,11 @@ class Questions(unittest.TestCase):
             self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical',
                           card=f'## Cleanup\nA. {option}\nB. Cancel'))
         self.assertFalse(calls)
+
+    def test_fee_field_does_not_hide_an_actual_fee_option(self):
+        calls = self.votes('AAAA')
+        card = '## Fee field format\nA. Two decimals\nB. Whole numbers'
+        self.assertIn('advisor-resolved', self.cli('ask', '--category', 'technical', card=card))
+        self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical',
+                                         card=card + '\nC. Accept the monthly fee'))
+        self.assertEqual(len(calls), 2)
