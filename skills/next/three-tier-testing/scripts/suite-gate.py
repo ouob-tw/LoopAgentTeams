@@ -114,9 +114,7 @@ def state_dir():
     base = os.environ.get('XDG_STATE_HOME') or str(Path.home() / '.local/state')
     return Path(base) / 'suite-gate'
 
-
 def reaper_log():
-    """The LAT service reaper's record of the processes it ended (lat-reap.py); may not exist."""
     state = os.environ.get('XDG_STATE_HOME', '')
     base = Path(state) if state.startswith('/') else Path.home() / '.local/state'
     return base / 'lat/reaper/closed.jsonl'
@@ -129,9 +127,7 @@ REAPED_RESULTS = ('exited after SIGTERM', 'killed')
 # its grace period (10 s) and the kill wait, so a failed run looks for them this long.
 REAP_WAIT_SECONDS = 12.0
 
-
 def reaped_after_failure(cwd, since, until):
-    """reaped_during, retried for a short window: the records may land after the suite exits."""
     try:
         wait = float(os.environ.get('SUITE_GATE_REAP_WAIT', REAP_WAIT_SECONDS))
     except ValueError:
@@ -143,9 +139,7 @@ def reaped_after_failure(cwd, since, until):
             return found
         time.sleep(0.25)
 
-
 def reaped_during(cwd, since, until):
-    """The processes the reaper ended between since and until that ran in or under cwd."""
     try:
         lines = reaper_log().read_text(errors='replace').splitlines()
     except OSError:
@@ -167,17 +161,13 @@ def reaped_during(cwd, since, until):
                           ('time', 'pid', 'command', 'agent', 'why', 'signal', 'result')})
     return found
 
-
 def config_path():
     if os.environ.get('SUITE_GATE_CONFIG'):
         return Path(os.environ['SUITE_GATE_CONFIG'])
     base = os.environ.get('XDG_CONFIG_HOME') or str(Path.home() / '.config')
     return Path(base) / 'suite-gate/config.json'
 
-
 def load_config():
-    """The config file over the defaults. A value it cannot use (wrong type, out of range, a
-    brake low mark above its high mark) keeps the default with a warning; read on every poll."""
     config = dict(DEFAULTS, hosts=[])
     path = config_path()
     try:
@@ -217,15 +207,7 @@ def load_config():
 HOST_NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.@:%+-]*')
 ENV_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 
-
 def remote_hosts(value):
-    """The config's `hosts`: other hosts a test run may go to when this one makes it wait,
-    in order of preference. Each item is an ssh Host alias, or {"host": <alias>,
-    "max_runs": <suites this gate runs there at once, default 1>, "env": {<name>: <value>}
-    (set in the suite's environment there, e.g. the browser a test needs), "local_only":
-    [<repo path glob>] (test files that cannot pass there: a run that runs one never goes to
-    that host)}. An item it cannot use is warned about once and left out; none, an empty
-    list or no usable item turns offloading off."""
     if value is None:
         return []
     if not isinstance(value, list):
@@ -234,8 +216,7 @@ def remote_hosts(value):
     hosts = []
     for i, item in enumerate(value):
         entry = {'host': item, 'max_runs': 1, 'env': {}, LOCAL_ONLY_KEY: []} \
-            if isinstance(item, str) else (
-                {'host': item.get('host'), 'max_runs': item.get('max_runs', 1),
+            if isinstance(item, str) else ({'host': item.get('host'), 'max_runs': item.get('max_runs', 1),
                  'env': item.get('env', {}), LOCAL_ONLY_KEY: item.get(LOCAL_ONLY_KEY, [])}
                 if isinstance(item, dict) else None)
         ok = entry is not None and isinstance(entry['host'], str) \
@@ -254,21 +235,16 @@ def remote_hosts(value):
             hosts.append(entry)
     return hosts
 
-
 def warn(text):
     print(f'suite-gate: {text}', file=sys.stderr, flush=True)
 
 
 _warned = set()
 
-
 def warn_once(text):
-    """warn, but only the first time this process sees the text (the config is reread on
-    every poll)."""
     if text not in _warned:
         _warned.add(text)
         warn(text)
-
 
 def agent_name():
     name = os.environ.get('HCOM_INSTANCE_NAME')
@@ -279,7 +255,6 @@ def agent_name():
         if os.environ.get(var):
             return f'{client}:{os.environ[var]}'
     return 'unknown'
-
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -294,15 +269,12 @@ SHELLS = {'sh', 'bash', 'zsh', 'dash'}
 HEREDOCS = {'<<', '<<-'}
 
 # Per runner: options that take a separate value, and options that narrow the run.
-RUNNERS = {
-    'pytest': {
-        'value': {'-n', '-p', '-c', '-o', '--tb', '--maxfail', '--durations', '--rootdir',
+RUNNERS = {'pytest': {'value': {'-n', '-p', '-c', '-o', '--tb', '--maxfail', '--durations', '--rootdir',
                   '--basetemp', '-W', '--junitxml', '--cov', '--cov-report', '--log-level',
                   '--ignore', '--ignore-glob', '--confcutdir', '--timeout', '--dist',
                   '--import-mode', '--capture', '-r'},
         'filter': {'-k', '-m', '--deselect', '--lf', '--last-failed'},
-    },
-    'unittest': {'value': set(), 'filter': {'-k'}},
+    }, 'unittest': {'value': set(), 'filter': {'-k'}},
     'unittest-discover': {'value': {'-s', '--start-directory', '-t', '--top-level-directory'},
                           'filter': {'-k', '-p', '--pattern'}},
     'bun-test': {'value': {'--timeout', '--preload', '--rerun-each', '--coverage-reporter',
@@ -317,20 +289,17 @@ RUNNERS = {
                         '--selectProjects', '--findRelatedTests', '-o', '--onlyChanged'}},
     'playwright': {'value': {'-c', '--config', '--project', '-j', '--workers', '--reporter',
                              '--retries', '--timeout', '--output', '--repeat-each'},
-                   'filter': {'-g', '--grep', '--grep-invert', '--shard', '--only-changed',
-                              '--last-failed'}},
+                   'filter': {'-g', '--grep', '--grep-invert', '--shard', '--only-changed', '--last-failed'}},
     'go': {'value': {'-count', '-timeout', '-p', '-parallel', '-tags', '-coverprofile', '-cpu',
                      '-o', '-exec', '-covermode', '-coverpkg', '-shuffle'},
            'filter': {'-run', '-skip', '-bench'}},
     'cargo': {'value': {'--features', '-F', '--target', '--manifest-path', '-j', '--jobs',
                         '--profile', '--color', '-Z'},
               'filter': {'-p', '--package', '--test', '--bin', '--example', '--bench', '--lib',
-                         '--doc', '--bins', '--tests', '--examples', '--benches', '--exact',
-                         '--skip'}},
+                         '--doc', '--bins', '--tests', '--examples', '--benches', '--exact', '--skip'}},
     # npm/pnpm/yarn/bun run test: extra arguments go to the project's own runner.
     'script': {'value': {'--workspace', '-w', '--prefix', '-C', '--dir'},
-               'filter': {'--filter', '-F', '-t', '--testNamePattern', '-g', '--grep'}},
-}
+               'filter': {'--filter', '-F', '-t', '--testNamePattern', '-g', '--grep'}}, }
 
 UV_VALUE = {'--with', '--with-requirements', '--python', '-p', '--project', '--directory',
             '--package', '--extra', '--group', '--env-file', '--index', '--default-index',
@@ -344,10 +313,8 @@ UV_VALUE = {'--with', '--with-requirements', '--python', '-p', '--project', '--d
 WRAP_VALUE = {'timeout': {'-s', '--signal', '-k', '--kill-after'}, 'nice': {'-n'},
               'env': {'-u', '--unset', '-C', '--chdir'}}
 
-
 def _operator_at(text, i):
     return next((op for op in OPERATORS if text.startswith(op, i)), None)
-
 
 def _tokens(text):
     """(value, is_operator, start, end) for each word and operator of shell text.
@@ -406,10 +373,7 @@ def _tokens(text):
             tokens.append((''.join(value), False, start, i))
     return tokens
 
-
 def _heredoc_bodies(text, i, pending, tokens):
-    """Append a body token for each pending (delimiter, strip_tabs, expands), reading the
-    lines from i up to the delimiter line; return the index after the last delimiter line."""
     for delimiter, strip_tabs, expands in pending:
         start = i
         while i < len(text):
@@ -426,7 +390,6 @@ def _heredoc_bodies(text, i, pending, tokens):
             i = len(text)
     pending.clear()
     return i
-
 
 def _simple_commands(text):
     """(words, spans, heredocs, sep, depth) for each simple command, without opening `sh -c`.
@@ -469,7 +432,6 @@ def _simple_commands(text):
             spans.append((start, end))
     return commands
 
-
 def split_commands(command):
     """Simple commands a shell string runs, as word lists.
 
@@ -491,22 +453,15 @@ def split_commands(command):
         piped = _piped_text(words, stdin) if sep in ('|', '|&') else []
     return commands
 
-
 def _stdin_heredoc(heredocs):
-    """The heredoc a command reads on stdin, as a list of at most one: the last `<<` to 0."""
     return [heredoc for heredoc in heredocs if heredoc[2]][-1:]
-
 
 class UnreadableShellInput(ValueError):
     """Text the shell runs that the hook does not read: piped echo/printf text with a `%d`
     or `%b` form or an escape other than `\\n`, or a heredoc substitution with an unclosed
     quote or a backtick pair holding a backslash. The command counts as a full suite."""
 
-
 def _piped_text(words, stdin):
-    """What a command writes to a pipe, as heredocs: the text of echo/printf, or its stdin
-    for `cat` without files; a body of None is text that cannot be rendered. Other commands
-    count as writing nothing a shell would run."""
     words = _strip_assignments(words)
     head = os.path.basename(words[0]) if words else ''
     if head in ('echo', 'printf'):
@@ -522,10 +477,7 @@ def _piped_text(words, stdin):
         return stdin
     return []
 
-
 def _printf(form, args):
-    """What printf prints for a form of only `%s`, `%%` and `\\n`: each `%s` takes the next
-    argument, and the form repeats while arguments are left."""
     args, out = list(args), []
     while True:
         taken = []
@@ -539,12 +491,7 @@ def _printf(form, args):
         if not args or not taken:
             return ''.join(out)
 
-
 def _gate_variables(commands):
-    """The words of _simple_commands' commands with `$G`/`${G}` replaced by G's value where
-    an earlier command of the same shell only assigns G (`G=/path/suite-gate.py`) and the
-    value is a suite-gate.py path; assignments in a subshell, pipeline or background job
-    (`(...)`, either side of `|`, `&`) do not count."""
     known, resolved, after = {}, [], None
     for words, _, _, sep, depth in commands:
         if words and not _strip_assignments(words) and not depth \
@@ -567,17 +514,12 @@ TEXT_COMMANDS = {'echo', 'printf', 'gh', 'grep', 'egrep', 'fgrep', 'rg', 'ag', '
                  'tail', 'wc', 'less', 'jq', 'tee'}
 TEXT_SUBCOMMANDS = {'hcom': {'send'}, 'git': {'commit', 'log', 'grep', 'show'}}
 
-
 def _carries_text(words):
-    """True for a command whose arguments are only text (TEXT_COMMANDS, hcom send, ...)."""
     words = _strip_assignments(words)
     head = os.path.basename(words[0]) if words else ''
-    return head in TEXT_COMMANDS or words[1:2] in [[sub] for sub in
-                                                    TEXT_SUBCOMMANDS.get(head, ())]
-
+    return head in TEXT_COMMANDS or words[1:2] in [[sub] for sub in TEXT_SUBCOMMANDS.get(head, ())]
 
 def _reads_stdin_script(words):
-    """True when words start a shell that runs its stdin, such as `bash` or `sh -s`."""
     words = _strip_assignments(words)
     while words and (inner := _strip_launcher(words)) is not None:
         words = inner
@@ -588,9 +530,7 @@ def _reads_stdin_script(words):
         word.startswith('-') and not word.startswith('--') and 's' in word[1:]
         for word in words[1:i])
 
-
 def _shell_body_index(words):
-    """Index of the `-c` text when words run a shell such as `bash -lc '<text>'`, else None."""
     skip = len(words) - len(_strip_assignments(words))
     rest = words[skip:]
     if rest and os.path.basename(rest[0]) in SHELLS:
@@ -600,12 +540,7 @@ def _shell_body_index(words):
                 return skip + i + 1 if i + 1 < len(rest) else None
     return None
 
-
 def _open_shell(words, heredocs=(), stdin=()):
-    """The commands words run, given its heredocs and the heredocs it reads on stdin.
-
-    UnreadableShellInput when a shell reads text, or a heredoc holds a substitution, that
-    cannot be read."""
     index = _shell_body_index(words)
     if index is not None:
         opened = split_commands(words[index])
@@ -620,14 +555,7 @@ def _open_shell(words, heredocs=(), stdin=()):
     return opened + [inner for body, expands, *_ in heredocs if expands
                      for text in _substitutions(body) for inner in split_commands(text)]
 
-
 def _substitutions(text):
-    """The text inside each `$(...)` and backtick pair of a heredoc body the shell expands,
-    and of each one nested in those, quoted or not.
-
-    A `$(...)` ends at the `)` that closes it outside quotes, as the shell reads it.
-    UnreadableShellInput when one holds an unclosed quote, or a backtick pair holds a
-    backslash, which can move its end."""
     found, i = [], 0
     while i < len(text):
         end = _substitution(text, i, found)
@@ -637,10 +565,7 @@ def _substitutions(text):
             i += 2 if text[i] == '\\' else 1
     return found
 
-
 def _substitution(text, i, found):
-    """When a `$(` or backtick starts at i, add its text and every substitution nested in
-    it to found and return the index of its last character; otherwise None."""
     if text.startswith('$(', i):
         end = _substitution_end(text, i + 2, found)
         found.append(text[i + 2:end])
@@ -654,10 +579,7 @@ def _substitution(text, i, found):
         return end
     return None
 
-
 def _substitution_end(text, i, found):
-    """Index of the `)` that closes a `$(` whose text starts at i (len(text) when none),
-    skipping quoted text and escapes; substitutions nested in it are added to found."""
     depth = 1
     while i < len(text):
         c = text[i]
@@ -689,7 +611,6 @@ def _substitution_end(text, i, found):
         i += 1
     return len(text)
 
-
 def _strip_assignments(words):
     i = 0
     while i < len(words) and '=' in words[i] and not words[i].startswith('-') \
@@ -697,9 +618,7 @@ def _strip_assignments(words):
         i += 1
     return words[i:]
 
-
 def _skip_options(words, start, value_options):
-    """Index of the first non-option word from start, skipping known option values."""
     i = start
     while i < len(words) and words[i].startswith('-'):
         if words[i] == '--':
@@ -709,9 +628,7 @@ def _skip_options(words, start, value_options):
         i += 1
     return i
 
-
 def _strip_launcher(words):
-    """words after a leading time/timeout/nice/env/command/exec/xvfb-run, or None."""
     head = os.path.basename(words[0])
     if head not in WRAP_VALUE and head not in ('time', 'command', 'exec', 'xvfb-run'):
         return None
@@ -720,9 +637,7 @@ def _strip_launcher(words):
         i += 1  # the duration
     return _strip_assignments(words[i:])
 
-
 def _unwrap(words):
-    """Strip env assignments and launcher words; return (runner, args) or None."""
     words = _strip_assignments(words)
     while words:
         head = os.path.basename(words[0])
@@ -772,7 +687,6 @@ def _unwrap(words):
             return 'script', [w for w in words[1:i] if w != 'run'] + words[i + 1:]
     return None
 
-
 def _is_targeted(runner, args):
     rules = RUNNERS[runner]
     positional = 0
@@ -801,7 +715,6 @@ def _is_targeted(runner, args):
         i += 1
     return False
 
-
 def load_registry(cwd):
     """The project registry (repo root `.suite-gate.json`) as a dict, or None."""
     root = repo_root(Path(cwd))
@@ -824,10 +737,7 @@ def load_registry(cwd):
         data['map_error'] = str(exc)
     return data
 
-
 def add_map_files(root, data):
-    """Append the rules of each .suite-gate.d/*.json ({"map": [...]}), in name order, to
-    affected.map, so parallel work adds its own file instead of editing the same lines."""
     for path in sorted((root / MAP_DIR).glob('*.json')):
         try:
             rules = json.loads(path.read_text()).get('map')
@@ -846,10 +756,8 @@ def add_map_files(root, data):
             _strings(rule.get('tests'), f'{path}: map[{i}].tests')
         affected['map'].extend(rules)
 
-
 def _normalize_words(words):
     return ' '.join(words)
-
 
 def is_full_suite(command, cwd='.', registry=None):
     """True when a shell command runs a full suite.
@@ -875,9 +783,7 @@ def is_full_suite(command, cwd='.', registry=None):
             return True
     return False
 
-
 def _matches_patterns(commands, patterns):
-    """True when the simple commands (split_commands) match a registry pattern list."""
     runs = [words for words in commands if not _carries_text(words)]
     normalized = [p for p in (_normalize_pattern(p) for p in patterns if isinstance(p, str))
                   if p]
@@ -890,9 +796,7 @@ def _matches_patterns(commands, patterns):
     candidates.append((_normalize_words([w for c in commands for w in c]), named))
     return any(fnmatch.fnmatchcase(c, p) for c, found in candidates for p in found)
 
-
 def _normalize_pattern(pattern):
-    """A registry pattern read the same way as the command it is matched against."""
     return _normalize_words([w for c in split_commands(pattern) for w in c])
 
 
@@ -901,13 +805,11 @@ def _normalize_pattern(pattern):
 def git(args, cwd, env=None):
     return subprocess.run(['git', *args], cwd=cwd, env=env, capture_output=True, text=True)
 
-
 def repo_root(cwd):
     result = git(['rev-parse', '--show-toplevel'], cwd)
     if result.returncode != 0 or not result.stdout.strip():
         return None
     return Path(result.stdout.strip())
-
 
 def content_tree(root, include=(), commit=None, scope=None):
     """Tree hash of tracked plus unignored new files (or of commit's tree when given), plus
@@ -929,10 +831,7 @@ def content_tree(root, include=(), commit=None, scope=None):
             raise RuntimeError(f'git write-tree failed: {result.stderr.strip()}')
         return result.stdout.strip()
 
-
 def _fill_index(root, index, include=(), commit=None):
-    """Fill the throwaway index file with tracked plus unignored new files (or commit's tree)
-    and the `include` paths, as content_tree() counts them: the environment that uses it."""
     env = dict(os.environ, GIT_INDEX_FILE=str(index))
     if commit:
         steps = [['read-tree', commit]]
@@ -952,40 +851,22 @@ def _fill_index(root, index, include=(), commit=None):
             raise RuntimeError(f'git {" ".join(step[:2])} failed: {result.stderr.strip()}')
     return env
 
-
 def _index_entries(root, env):
-    """The entries of the index env names, each "<mode> <object> <stage>\t<path>" (the form
-    --index-info reads)."""
     listed = git(['ls-files', '--stage', '-z'], root, env)
     if listed.returncode != 0:
         raise RuntimeError(f'git ls-files failed: {listed.stderr.strip()}')
     return [e for e in listed.stdout.split('\0') if e]
 
-
 def normalize_command(argv):
-    """The command text: a shell string keeps its own text, since quoting and expansion
-    change what runs; split arguments are quoted back into one string. The fingerprint
-    also keeps the mode, because sh and a direct exec can run the same text differently."""
     if len(argv) == 1:
         return argv[0].strip()
     return shlex.join(argv)
 
-
 @functools.lru_cache(maxsize=None)
 def sh_has_pipefail():
-    return subprocess.run(['/bin/sh', '-c', 'set -o pipefail'],
-                          capture_output=True).returncode == 0
-
+    return subprocess.run(['/bin/sh', '-c', 'set -o pipefail'], capture_output=True).returncode == 0
 
 def shell_argv(command):
-    """The argv that runs a shell string. A command with a pipe runs with pipefail, so a
-    failing earlier stage is the run's failure instead of the last stage's status hiding it;
-    one without a pipe runs under plain /bin/sh as always. /bin/sh is dash on some hosts and
-    has no pipefail there, so bash in POSIX mode (the closest to sh) stands in for it. Any `|`
-    in the text counts, quoted or not. pipefail alone changes nothing without a real
-    pipeline, but where bash stands in for dash a command that relies on dash-only
-    behaviour (e.g. `echo -e`) can behave differently. The fingerprint is made from the
-    command text alone, so it does not change."""
     if '|' not in command:
         return ['/bin/sh', '-c', command]
     if sh_has_pipefail():
@@ -996,25 +877,18 @@ def shell_argv(command):
     raise OSError('the command has a pipe, and neither /bin/sh nor bash supports pipefail, '
                   'so a failing earlier stage could not be told from a pass')
 
-
 def include_patterns(registry):
     return [p for p in registry.get('fingerprint_include') or [] if isinstance(p, str)]
-
 
 def digest(tree, argv, rel):
     mode = 'shell' if len(argv) == 1 else 'exec'
     command = normalize_command(argv)
     return hashlib.sha256(f'{tree}\0{mode}\0{command}\0{rel}'.encode()).hexdigest()
 
-
 def rel_cwd(root, cwd):
     return os.path.relpath(Path(cwd).resolve(), root.resolve())
 
-
 def suite_scope(root, registry, rel, argv):
-    """The path globs the fingerprint of argv run in rel covers: for a registered full suite
-    that declares `depends_on`, its directory, the gate-wide files, the `fingerprint_include`
-    patterns and the declared paths; None (the whole repo) for anything else."""
     if len(argv) != 1 or rel == '.':
         return None
     try:
@@ -1028,7 +902,6 @@ def suite_scope(root, registry, rel, argv):
         return None
     return [f'{rel}/**', *GATE_WIDE, *include_patterns(registry), *suite['depends_on']]
 
-
 def fingerprint(cwd, argv):
     """Dict with fingerprint, tree, repo, relative cwd and profile key; None outside a Git
     work tree."""
@@ -1037,16 +910,11 @@ def fingerprint(cwd, argv):
         return None
     registry = load_registry(cwd) or {}
     rel = rel_cwd(root, cwd)
-    tree = content_tree(root, include_patterns(registry),
-                        scope=suite_scope(root, registry, rel, argv))
+    tree = content_tree(root, include_patterns(registry), scope=suite_scope(root, registry, rel, argv))
     return {'fingerprint': digest(tree, argv, rel), 'tree': tree, 'repo': str(root),
             'rel_cwd': rel, 'profile_key': profile_key(root, rel, normalize_command(argv))}
 
-
 def profile_key(root, rel, command):
-    """What a suite's measured usage is filed under: the repository (the Git common dir its
-    worktrees share), the cwd relative to the worktree, and the command with the worktree's
-    absolute path replaced, so every worktree of a repo shares it and other repos do not."""
     common = git(['rev-parse', '--git-common-dir'], root).stdout.strip()
     for path in sorted({str(root), str(root.resolve())}, key=len, reverse=True):
         command = re.sub(re.escape(path) + r'(?![\w.-])', WORKTREE_PLACEHOLDER, command)
@@ -1057,7 +925,6 @@ def profile_key(root, rel, command):
 # ---------------------------------------------------------------- process liveness
 
 def proc_stat(pid):
-    """(state, session id, start time) of a process, or None."""
     try:
         raw = Path(f'/proc/{pid}/stat').read_text()
     except (OSError, ValueError):
@@ -1065,11 +932,9 @@ def proc_stat(pid):
     fields = raw[raw.rindex(')') + 2:].split()
     return fields[0], int(fields[3]), int(fields[19])
 
-
 def pid_alive(pid, start):
     stat = proc_stat(pid)
     return stat is not None and stat[0] != 'Z' and stat[2] == start
-
 
 def session_pids(sid):
     pids = []
@@ -1080,20 +945,15 @@ def session_pids(sid):
                 pids.append(int(entry))
     return pids
 
-
 def gate_alive(holder):
     return not holder.get('gate_done') and pid_alive(holder['pid'], holder['start'])
 
-
 def holder_alive(holder):
-    """The gate runs, or the suite's group (its session, for a holder without one) has
-    processes."""
     if gate_alive(holder):
         return True
     if holder.get('cgroup'):
         return bool(cgroup_pids(holder['cgroup']))
     return bool(holder.get('sid')) and bool(session_pids(holder['sid']))
-
 
 def _wait_until(done, child):
     deadline = time.monotonic() + KILL_GRACE_SECONDS
@@ -1105,9 +965,7 @@ def _wait_until(done, child):
         time.sleep(0.05)
     return False
 
-
 def end_session(sid, child):
-    """SIGTERM every process of the test session, then SIGKILL what is left."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
         for pid in session_pids(sid):
             try:
@@ -1119,9 +977,7 @@ def end_session(sid, child):
     if child:
         child.poll()
 
-
 def end_group(group, child):
-    """SIGTERM every process of the group, then kill what is left of it, sessions included."""
     for pid in cgroup_pids(group):
         try:
             os.kill(pid, signal.SIGTERM)
@@ -1145,9 +1001,7 @@ def end_group(group, child):
 def proc_root():
     return Path(os.environ.get('SUITE_GATE_PROC_ROOT') or '/proc')
 
-
 def read_pressure(name):
-    """The `some avg10` percentage of /proc/pressure/<name> (io, cpu), or None."""
     try:
         lines = (proc_root() / 'pressure' / name).read_text().splitlines()
     except OSError:
@@ -1163,9 +1017,7 @@ def read_pressure(name):
                         return None
     return None
 
-
 def read_cpu_times():
-    """(cores, total ticks, idle ticks) of the host from /proc/stat, or None."""
     try:
         lines = (proc_root() / 'stat').read_text().splitlines()
     except OSError:
@@ -1181,9 +1033,7 @@ def read_cpu_times():
         return None
     return cores, sum(ticks), ticks[3] + ticks[4]
 
-
 def read_mem_available():
-    """MemAvailable of /proc/meminfo in bytes, or None."""
     try:
         lines = (proc_root() / 'meminfo').read_text().splitlines()
     except OSError:
@@ -1194,39 +1044,29 @@ def read_mem_available():
             return int(fields[1]) * 1024
     return None
 
-
 def cgroup_root():
     return Path(os.environ.get('SUITE_GATE_CGROUP_ROOT') or '/sys/fs/cgroup')
-
 
 def cgroup_dir(group):
     return cgroup_root() / group.lstrip('/')
 
-
 def cgroup_v2():
     return (cgroup_root() / 'cgroup.controllers').is_file()
 
-
 def process_cgroup(pid):
-    """The cgroup v2 path of a process (`/user.slice/...`), or None."""
     try:
         lines = Path(f'/proc/{pid}/cgroup').read_text().splitlines()
     except OSError:
         return None
     return next((line[3:] for line in lines if line.startswith('0::')), None)
 
-
 def cgroup_pids(group):
-    """Processes in the group; none once the group is gone."""
     try:
         return [int(pid) for pid in (cgroup_dir(group) / 'cgroup.procs').read_text().split()]
     except (OSError, ValueError):
         return []
 
-
 def cgroup_value(group, name, key=None):
-    """An integer from a group file (from its `key value` line when key is given), or
-    None when it cannot be read."""
     try:
         text = (cgroup_dir(group) / name).read_text()
     except OSError:
@@ -1239,7 +1079,6 @@ def cgroup_value(group, name, key=None):
     except (ValueError, IndexError):
         return None
 
-
 def command_line(pid):
     try:
         raw = Path(f'/proc/{pid}/cmdline').read_bytes()
@@ -1247,19 +1086,12 @@ def command_line(pid):
         return '?'
     return raw.rstrip(b'\0').replace(b'\0', b' ').decode(errors='replace') or '?'
 
-
 def holder_usage(holder):
-    """Current CPU cores and memory bytes of a running suite (None when unknown).
-
-    Cores come from the gate's latest sample, so they are unknown once the gate is gone;
-    memory is read from the group now.
-    """
     if not holder.get('cgroup'):
         return {'cpu_cores': None, 'mem_bytes': None}
     sample = holder.get('sample') or {}
     return {'cpu_cores': sample.get('cpu_cores') if gate_alive(holder) else None,
             'mem_bytes': cgroup_value(holder['cgroup'], 'memory.current')}
-
 
 class Sampler:
     """Reads the group's CPU time and memory every interval while the suite runs."""
@@ -1290,7 +1122,6 @@ class Sampler:
             self.report(cores, cgroup_value(self.group, 'memory.current'))
 
     def finish(self):
-        """Stop sampling and take the last, partial interval; the peak cores."""
         self.done.set()
         self.thread.join()
         self._sample()
@@ -1304,10 +1135,7 @@ class Interrupted(Exception):
         super().__init__(signum)
         self.signum = signum
 
-
 def _child_setup(fds):
-    """In the forked child: put each pipe on its fd ({target: source}) and reopen the
-    signals the gate blocks."""
     def setup():
         # Move the sources above the targets first, so no dup2 overwrites a later source.
         high = {target: fcntl.fcntl(source, fcntl.F_DUPFD, 10) for target, source in fds.items()}
@@ -1316,10 +1144,8 @@ def _child_setup(fds):
         signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
     return setup
 
-
 def _raise_interrupted(signum, _frame):
     raise Interrupted(signum)
-
 
 def reclaim_leftovers(state, config):
     """Stop what holders whose gate is gone left in their group (session without one) once
@@ -1350,8 +1176,7 @@ def reclaim_leftovers(state, config):
                   'fingerprint': holder.get('fingerprint'), 'cgroup': group, 'sid': sid,
                   'slot': any(h['id'] == holder_id for h in state['slots']), 'lock': lock,
                   'light': any(h['id'] == holder_id for h in state['light']),
-                  'leftover_since': holder['leftover_since'],
-                  'grace_seconds': config['reclaim_grace_seconds'],
+                  'leftover_since': holder['leftover_since'], 'grace_seconds': config['reclaim_grace_seconds'],
                   'process_count': len(processes), 'processes': processes}
         state['reclaims'] = (state.get('reclaims') or [])[-(RECLAIM_HISTORY - 1):] + [record]
         warn(f"reclaimed the slot of {record['agent']} ({record['command']} in "
@@ -1361,7 +1186,6 @@ def reclaim_leftovers(state, config):
     state['locks'] = {k: v for k, v in state['locks'].items() if v['id'] not in expired}
     state['slots'] = [h for h in state['slots'] if h['id'] not in expired]
     state['light'] = [h for h in state['light'] if h['id'] not in expired]
-
 
 def with_state(change):
     """Run change(state) under the host-wide state lock, with dead holders pruned and
@@ -1395,7 +1219,6 @@ def with_state(change):
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
-
 def append_record(record):
     directory = state_dir()
     directory.mkdir(parents=True, exist_ok=True)
@@ -1407,7 +1230,6 @@ def append_record(record):
             ledger.flush()
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
-
 
 def read_records():
     path = state_dir() / 'ledger.jsonl'
@@ -1427,11 +1249,8 @@ def read_records():
             records.append(record)
     return records
 
-
 def record_fingerprint(record):
-    """The content a record is about; a reuse note keeps it as `reused_fingerprint`."""
     return record.get('fingerprint') or record.get('reused_fingerprint')
-
 
 def reusable_record(fp):
     """The latest record for this content when it passed; None when it failed or is absent.
@@ -1452,10 +1271,7 @@ def reusable_record(fp):
 def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
-
 def measured_reservation(key, history):
-    """The highest CPU peak and memory peak of the latest `history` measured runs filed under
-    key, or None when there are none. Unmeasured runs (fallback, missing values) do not count."""
     if key is None:
         return None
     found = []
@@ -1474,30 +1290,20 @@ def measured_reservation(key, history):
     return {'cpu_cores': max(p['cpu_peak_cores'] for p in found),
             'mem_bytes': max(p['mem_peak_bytes'] for p in found)}
 
-
 def reservation_of(holder, config):
-    """(cores, bytes, source) a suite reserves: its measured peak, or the configured default
-    (also for holders written before reservations existed)."""
     measured = holder.get('reservation')
     if isinstance(measured, dict) and _number(measured.get('cpu_cores')) \
             and _number(measured.get('mem_bytes')):
         return measured['cpu_cores'], measured['mem_bytes'], 'measured'
     return config['default_cores'], config['default_mem_gb'] * GIB, 'default'
 
-
 def unused_reservation(holder, config):
-    """(cores, bytes) of a running suite's reservation it does not use yet; all of it when
-    its current use is unknown."""
     cpu, mem, _ = reservation_of(holder, config)
     usage = holder_usage(holder)
     return (cpu if usage['cpu_cores'] is None else max(0.0, cpu - usage['cpu_cores']),
             mem if usage['mem_bytes'] is None else max(0, mem - usage['mem_bytes']))
 
-
 def update_brake(state, pressure, config, now):
-    """The shared brake after this reading: it goes on when disk or CPU wait is above its high
-    mark and off only when both are below their low marks. An unreadable signal counts as
-    neither above nor below."""
     old = state.get('brake') if isinstance(state.get('brake'), dict) else {}
     io, cpu = pressure['io'], pressure['cpu']
     over = (io is not None and io > config['brake_io_high']) \
@@ -1509,14 +1315,7 @@ def update_brake(state, pressure, config, now):
     state['brake'] = {'on': on, 'since': since, 'io': io, 'cpu': cpu, 'time': now}
     return state['brake']
 
-
 def host_view(state, config):
-    """Read the host and update the shared CPU window and brake in state.
-
-    Idle CPU is measured over the last 10-20 s: state keeps up to two /proc/stat readings,
-    the older one is the base. Without a recent base the gate reads twice, 0.25 s apart;
-    readings that do not move (fake files) fall back to the counters since boot.
-    """
     now = time.time()
     unreadable = {'load': [], 'pressure': []}
     pressure = {}
@@ -1558,10 +1357,8 @@ def host_view(state, config):
             'mem_available_bytes': mem, 'pressure': pressure,
             'brake': update_brake(state, pressure, config, now), 'unreadable': unreadable}
 
-
 def fmt_num(value):
     return f'{value:.2f}'.rstrip('0').rstrip('.')
-
 
 def brake_reason(host, config):
     pressure = host['pressure']
@@ -1575,7 +1372,6 @@ def brake_reason(host, config):
                     for name, value, _, _ in marks)
     return ('brake on until ' + ' and '.join(f'{name} < {fmt_num(low)}%'
                                              for name, _, _, low in marks) + f' (now {now})')
-
 
 def admission(config, running, candidate, host, light=()):
     """(admit, reason why not) for the first suite in the queue.
@@ -1592,10 +1388,7 @@ def admission(config, running, candidate, host, light=()):
         return True, None
     return host_fit(config, [*running, *light], candidate, host)
 
-
 def host_fit(config, running, candidate, host):
-    """(admit, reason why not) past the floor: readable host data, the brake off, and the
-    candidate's reservation fits beside the unused reservations in running."""
     if host['unreadable']['load']:
         return False, 'host data unreadable: ' + ', '.join(host['unreadable']['load'])
     if host['brake']['on']:
@@ -1616,16 +1409,10 @@ def host_fit(config, running, candidate, host):
 # ---------------------------------------------------------------- run
 
 def scope_slice_args():
-    """`--slice=` for a suite's scope: empty SUITE_GATE_SLICE puts the scope in no slice. A slice
-    nobody installed is created without limits, so a host without it still runs the suite."""
     name = os.environ.get('SUITE_GATE_SLICE', TESTS_SLICE)
     return [f'--slice={name}'] if name else []
 
-
 def tests_slice_cores():
-    """The CPU cap of lat-tests.slice in cores, from TESTS_CPU_QUOTA (e.g. `2000%` = 20 cores) in
-    the conf the slice installer reads (~/.config/lat-cpu/slices.conf, or $LAT_CPU_CONF);
-    None when the file or key is missing or not a percentage."""
     conf = os.environ.get('LAT_CPU_CONF') or str(
         Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'lat-cpu/slices.conf')
     try:
@@ -1710,20 +1497,14 @@ kill -0 -"$P" 2>/dev/null || mv "$N.pid" "$N.pid.ended"
 mv "$N.wpid" "$N.wpid.ended"
 '''
 
-
 def remote_seconds(value):
-    """value as the whole seconds the watchdog counts in, at least 1."""
     return max(1, math.ceil(value))
-
 
 class RemoteLost(Exception):
     """The run on another host could not be followed to its end (the connection stayed down
     for remote_lost_seconds, or the job there left no result): not a test result."""
 
-
 def _applies_to(directory, rel):
-    """Whether a registry directory key covers rel: rel itself or a directory above it ('.'
-    for the whole repo)."""
     where = _dir_key(directory) if isinstance(directory, str) else None
     return where is not None and (where in ('', '.') or rel == where
                                   or rel.startswith(where + '/'))
@@ -1733,13 +1514,7 @@ def _applies_to(directory, rel):
 # install that asks for admin rights is dropped (its check stays).
 ADMIN_INSTALL = re.compile(r'(?<![\w.-])sudo(?![\w.-])|(?<![\w.-])su\s')
 
-
 def remote_needs(registry, rel):
-    """What another host needs to run a suite in rel: [{'check': <shell>, 'install': <shell>
-    or None}] from the registry's remote_needs and remote_checks (a check without an
-    install) listed under rel or a directory above it. Every directory's items are read: an
-    unusable one is warned about, and an install holding `sudo` or `su ` is warned about and
-    dropped, its check kept."""
     needs = []
     for key in (REMOTE_NEEDS_KEY, REMOTE_CHECKS_KEY):
         found = (registry or {}).get(key)
@@ -1777,15 +1552,10 @@ def remote_needs(registry, rel):
                 if applies:
                     # A remote_checks entry predates check output being kept: its
                     # output stays private (it may have been written for no one).
-                    needs.append({'check': check, 'install': install,
-                                  'output': key == REMOTE_NEEDS_KEY})
+                    needs.append({'check': check, 'install': install, 'output': key == REMOTE_NEEDS_KEY})
     return needs
 
-
 def needs_fingerprint(needs, entry):
-    """What a gap of a host for a directory was recorded under: the needs that apply there
-    and the host entry's env (what the checks and installs see). Either changing makes the
-    host be tried again."""
     return hashlib.sha256(json.dumps({'needs': needs, 'env': entry.get('env') or {}},
                                      sort_keys=True).encode()).hexdigest()[:16]
 
@@ -1803,22 +1573,15 @@ GAP_HINT = ('next step: add a check with an install for it to remote_needs in '
             f'{REGISTRY_NAME}, or install it there with the normal login account; when it needs '
             'admin rights, hand it to the advisor (參謀), who decides whether to ask the user')
 
-
 def gap_project(root):
-    """The project a gap belongs to: the repository (its main work tree), shared by every
-    work tree of it."""
     common = git(['rev-parse', '--git-common-dir'], root).stdout.strip()
     repo = (root / common).resolve() if common else root.resolve()
     return str(repo.parent if repo.name == '.git' else repo)
 
-
 def gap_key(host, project, rel):
     return f'{host}\t{project}\t{rel}'
 
-
 def live_gaps(state, config, now=None):
-    """The gaps of the shared state still kept (not past remote_gap_hours); expired ones are
-    dropped from state."""
     now = time.time() if now is None else now
     keep = config['remote_gap_hours'] * 3600
     gaps = state.get(REMOTE_GAPS)
@@ -1828,10 +1591,7 @@ def live_gaps(state, config, now=None):
     state[REMOTE_GAPS] = gaps
     return gaps
 
-
 def current_gap(host, root, rel, fingerprint, config):
-    """The gap that keeps rel's runs off host now (same needs fingerprint, not expired), or
-    None."""
     key = gap_key(host, gap_project(root), rel)
 
     def look(state):
@@ -1839,10 +1599,7 @@ def current_gap(host, root, rel, fingerprint, config):
         return dict(gap) if gap and gap.get('fingerprint') == fingerprint else None
     return with_state(look)
 
-
 def record_gap(host, root, rel, missing, fingerprint, config, output=None):
-    """Keep (or renew) host's gap for rel: missing says what it lacks; output, the failure
-    file holding that host's output when a run there showed it. The gap as kept."""
     project = gap_project(root)
     key = gap_key(host, project, rel)
 
@@ -1860,7 +1617,6 @@ def record_gap(host, root, rel, missing, fingerprint, config, output=None):
     warn(f'{host} is kept off {rel} for now: {missing}; {GAP_HINT}')
     return gap
 
-
 def clear_gap(host, root, rel, config):
     key = gap_key(host, gap_project(root), rel)
 
@@ -1868,9 +1624,7 @@ def clear_gap(host, root, rel, config):
         live_gaps(state, config).pop(key, None)
     with_state(change)
 
-
 def gap_reason(gap, config):
-    """Why a host with a gap for the directory is not used (the waiting message, status)."""
     return (f"a gap since {gap['first']}: {gap['missing']}; tried again once its needs change "
             f"or {fmt_num(config['remote_gap_hours'])}h after {gap['last']}")
 
@@ -1895,20 +1649,14 @@ ENV_SIGNS = [re.compile(pattern) for pattern in (
     r'No interpreter found for \S',  # `for Python 3.13`; older uv: `for CPython 3.13`
     r'No download found for request',
     # uv: the only Python it finds there cannot be used (s3-swy's /usr/bin/python3)
-    r'Failed to inspect Python interpreter',
-)]
+    r'Failed to inspect Python interpreter', )]
 ENV_SIGN_LINES = 3  # matching lines kept for the gap and the messages
 QUOTES = '\'"`‘“'  # a sign after one of these is quoted, not a program's own message
 # A test runner's report of a failed assertion or raised exception (`AssertionError: ...`,
 # `module.SomeError: ...`, pytest's `E   ...` lines): its words are the test's, not a program's.
 TEST_PAYLOAD = re.compile(r'^(?:E\s|[\w.]*(?:Error|Exception|Failure)\b)')
 
-
 def standalone(line, pattern):
-    """True when the sign pattern matches in line as a program's own message: the line does
-    not start indented (a traceback's source excerpt), is not a runner's report of a failed
-    assertion or exception (TEST_PAYLOAD), and no quote comes before the match (an assertion
-    message or diff quoting the words)."""
     match = pattern.search(line)
     return bool(match) and not line[:1].isspace() and not TEST_PAYLOAD.match(line) and not any(
         q in line[:match.start()] for q in QUOTES)
@@ -1919,11 +1667,9 @@ def standalone(line, pattern):
 ENV_ERROR = '環境錯誤 (environment error)'
 # The program a sign line names: zsh `command not found: vitest`; bash `bash: vitest: command
 # not found` (`vitest：指令找不到` in a Chinese locale); dash `sh: 1: vitest: not found`.
-MISSING_PROGRAM = [
-    re.compile(r'command not found:\s*(\S+)'),
+MISSING_PROGRAM = [re.compile(r'command not found:\s*(\S+)'),
     re.compile(r'([^\s:：]+)\s*[:：]\s*(?:command not found|指令找不到|not found)')]
 ENV_LINE_CAP = 1024 * 1024  # a longer line is looked at in pieces of this size
-
 
 class EnvScan:
     """Looks for environment signs in a run's output line by line while it runs (lines are
@@ -1967,9 +1713,6 @@ class EnvScan:
                 return
 
     def signs(self, code, own_only=False):
-        """The lines that show environment signs, 'exit 127' when only the exit code does;
-        [] when there are none. own_only: only the lines that are a program's own message
-        (standalone())."""
         with self.lock:
             for key in list(self.parts):
                 self._line(self.parts.pop(key))
@@ -1979,9 +1722,7 @@ class EnvScan:
                 return [f'exit {ENV_EXIT}']
             return list(self.found)
 
-
 def missing_programs(signs):
-    """The programs EnvScan sign lines say were not found, in order, without repeats."""
     found = []
     for line in signs:
         for pattern in MISSING_PROGRAM:
@@ -1992,15 +1733,10 @@ def missing_programs(signs):
                 break
     return found
 
-
 def env_error(signs):
-    """What a record keeps of a run here that failed with environment signs (`env_error`)."""
     return {'signs': list(signs), 'missing': missing_programs(signs)}
 
-
 def env_error_text(error):
-    """ENV_ERROR with the missing programs (or the sign lines when they name none); for an
-    error of the failed-test rerun (`on_rerun`), also that the first run failed its tests."""
     missing = error.get('missing') or []
     what = (f"missing program {', '.join(missing)} (not found)" if missing
             else ' | '.join(error.get('signs') or []) or 'environment signs')
@@ -2011,12 +1747,9 @@ def env_error_text(error):
                 f"(exit {error.get('first_exit_code')})")
     return f'{ENV_ERROR}: {what}'
 
-
 MISSING_TEXT = re.compile(r'missing program (.+?) \(not found\)')
 
-
 def env_missing(groups):
-    """The programs the environment-error notes of groups name, in order, without repeats."""
     found = []
     for group in groups:
         note = group.get('not_run') if is_env_error(group) else group.get('rerun_blocked')
@@ -2025,18 +1758,12 @@ def env_missing(groups):
                 found += [n for n in names.split(', ') if n not in found]
     return found
 
-
 def is_env_error(group):
-    """True for a summary group that did not run because of an environment error."""
     return str(group.get('not_run') or '').startswith(ENV_ERROR)
 
-
 def prepare_failed(what, reason):
-    """Warn that what was not run because preparing its directory failed; the group's
-    `not_run` note, an environment error naming the command that failed."""
     warn(f'not run: {ENV_ERROR}: preparing {what} failed ({reason}); this is not a test result')
     return f'{ENV_ERROR}: preparing the directory failed ({reason})'
-
 
 class RemoteEnvGap(Exception):
     """The run on another host failed with environment signs (EnvScan): not recorded as a
@@ -2047,39 +1774,26 @@ class RemoteEnvGap(Exception):
         super().__init__(gap['missing'])
         self.gap = gap
 
-
 def private_checks(needs):
-    """The indexes of needs whose check output is not kept (remote_checks entries)."""
     return {i for i, need in enumerate(needs) if not need.get('output')}
 
-
 def failed_checks(seen, needs, indexes):
-    """The checks of needs at indexes that failed in probe result seen, each with the last
-    lines it wrote to stderr."""
     return '; '.join(needs[i]['check'] + (f" ({' | '.join(seen['output'][i])})"
                                            if seen['output'].get(i) else '')
                      for i in indexes)
 
-
 def output_excerpt(tails):
-    """The last lines of a job's output (its stderr, else its stdout) for a gap, short."""
     for key in ('err', 'out'):
         lines = [line.strip() for line in tails[key].text().splitlines() if line.strip()]
         if lines:
             return ': ' + ' | '.join(line[:200] for line in lines[-3:])
     return ''
 
-
 def prepare_tools(directory):
-    """The programs the preparation of directory (PREPARE_STEPS) runs: the first lockfile
-    found decides, as in prepare_dependencies()."""
     return next(([command[0]] for lockfile, command in PREPARE_STEPS
                  if (directory / lockfile).is_file()), [])
 
-
 def prepare_script():
-    """Shell text that runs PREPARE_STEPS in the current directory, as prepare_dependencies()
-    does here: the first lockfile found decides."""
     lines, word = [], 'if'
     for lockfile, command in PREPARE_STEPS:
         lines.append(f'{word} [ -f {shlex.quote(lockfile)} ]; then {shlex.join(command)}')
@@ -2147,33 +1861,22 @@ done
 exec "$real" "$@"
 '''
 
-
 def python_minor(text):
-    """'X.Y' from a version text naming at least a minor version (`3.13`, `3.13.1`,
-    `cpython-3.13.1-linux...`, `cpython@3.13`); None for a coarser one or a range."""
-    found = re.fullmatch(r'(?:cpython[-@])?(\d+)\.(\d+)(?:\.\d+[^\s]*)?(?:[-+][^\s]*)?',
-                         text.strip())
+    found = re.fullmatch(r'(?:cpython[-@])?(\d+)\.(\d+)(?:\.\d+[^\s]*)?(?:[-+][^\s]*)?', text.strip())
     return f'{found[1]}.{found[2]}' if found else None
 
-
 def uv_projects(root):
-    """The repo-relative directories ('.' for root) holding a tracked uv.lock that is there."""
     found = [p for p in _git_paths(['ls-files', '--', f'{UV_LOCK}', f'*/{UV_LOCK}'], root)
              if os.path.basename(p) == UV_LOCK and (root / p).is_file()]
     return sorted({os.path.dirname(p) or '.' for p in found})
 
-
 def owning_project(projects, rel):
-    """The uv project a directory rel belongs to: rel or the nearest directory above it in
-    projects; None when none is."""
     for where in sorted(projects, key=len, reverse=True):
         if where == '.' or rel == where or rel.startswith(where + '/'):
             return where
     return None
 
-
 def uv_found_python(directory):
-    """The major.minor `uv python find` gives in directory here, or None."""
     try:
         done = subprocess.run(['uv', 'python', 'find', '--show-version'], cwd=directory,
                               capture_output=True, text=True, timeout=60)
@@ -2182,10 +1885,7 @@ def uv_found_python(directory):
     lines = done.stdout.strip().splitlines()
     return python_minor(lines[-1]) if done.returncode == 0 and lines else None
 
-
 def venv_python(directory):
-    """The major.minor of the Python in directory's .venv (its pyvenv.cfg), or None when
-    it has none or its interpreter is gone."""
     if not (directory / '.venv' / 'bin' / 'python').exists():  # its interpreter is gone
         return None
     try:
@@ -2198,12 +1898,7 @@ def venv_python(directory):
             return python_minor(found[1])
     return None
 
-
 def resolve_python(root, rel, tracked):
-    """The Python major.minor the uv project rel uses on this host, or None: (1) its tracked
-    .python-version (one coarser than a minor version, or a range, read through what uv picks
-    for it here), (2) the Python of its .venv, (3) what uv picks in its directory here.
-    tracked: the repo's tracked paths."""
     directory = root / rel
     pinned = os.path.normpath(os.path.join(rel, PYTHON_VERSION_FILE))
     if pinned in tracked:
@@ -2217,19 +1912,13 @@ def resolve_python(root, rel, tracked):
             return found
     return venv_python(directory) or uv_found_python(directory)
 
-
 def uv_run_bounded(words):
-    """words of a uv call cut where the program `uv run` starts (its arguments are not uv's),
-    uv's global options before `run` allowed."""
     i = _skip_options(words, 1, UV_VALUE)
     if words[i:i + 1] == ['run']:
         return words[:_skip_options(words, i + 1, UV_VALUE)]
     return words
 
-
 def uv_target(words, cwd):
-    """The repo-relative directory a bounded uv call works in (cwd moved by its own
-    --directory, then --project), or None when it leaves the repo or cannot be told."""
     where = {'--directory': None, '--project': None}
     for i, word in enumerate(words):
         name, eq, value = word.partition('=')
@@ -2244,27 +1933,10 @@ def uv_target(words, cwd):
     return None if target == '..' or target.startswith('../') else target
 
 
-def uv_sync_options(calls, project, projects, no_sync_only=False):
-    """The extras and groups (`uv sync` options) the uv calls of (shell text, repo-relative
-    directory it runs in) pairs ask for in the uv project `project` (of `projects`: a call
-    whose --directory/--project lands in another project is that one's); with no_sync_only,
-    those of calls with --no-sync alone (they install nothing themselves). A `cd` inside the
-    text is not followed."""
     found = set()
     for text, cwd in calls:
-        try:
-            commands = split_commands(text)
-        except UnreadableShellInput:
-            continue
-        for words in commands:
-            words = _strip_assignments(words)
-            if not words or os.path.basename(words[0]) != 'uv':
-                continue
-            words = uv_run_bounded(words)
-            if no_sync_only and '--no-sync' not in words:
-                continue
-            target = uv_target(words, cwd)
-            if target is None or owning_project(projects, target) != project:
+        for words, owner in uv_calls(text, cwd, projects):
+            if owner != project or (no_sync_only and '--no-sync' not in words):
                 continue
             for i, word in enumerate(words):
                 name, eq, value = word.partition('=')
@@ -2274,30 +1946,24 @@ def uv_sync_options(calls, project, projects, no_sync_only=False):
                     found.add((word,))
     return sorted_options([word for item in found for word in item])
 
-
-def unprepared_no_sync(text, cwd, project, projects):
-    """The uv project (other than `project`, the one prepared) a `uv run --no-sync` call of
-    the shell text run in cwd lands in, or None: such a call installs nothing and the gate
-    prepares only `project`."""
+def uv_calls(text, cwd, projects):
     try:
         commands = split_commands(text)
     except UnreadableShellInput:
-        return None
+        return
     for words in commands:
         words = _strip_assignments(words)
-        if not words or os.path.basename(words[0]) != 'uv':
-            continue
-        words = uv_run_bounded(words)
-        target = uv_target(words, cwd) if '--no-sync' in words else None
-        owner = owning_project(projects, target) if target is not None else None
-        if owner is not None and owner != project:
-            return owner
-    return None
+        if words and os.path.basename(words[0]) == 'uv':
+            words = uv_run_bounded(words)
+            target = uv_target(words, cwd)
+            if target is not None:
+                yield words, owning_project(projects, target)
 
+def unprepared_no_sync(text, cwd, project, projects):
+    return next((owner for words, owner in uv_calls(text, cwd, projects)
+                 if owner is not None and owner != project and '--no-sync' in words), None)
 
 def sorted_options(options):
-    """`uv sync` options (pairs for --extra/--group) deduplicated and sorted; uv refuses
-    --extra beside --all-extras (and --group beside --all-groups), so those are left out."""
     found, i = set(), 0
     while i < len(options):
         size = 2 if options[i] in ('--extra', '--group') else 1
@@ -2308,10 +1974,7 @@ def sorted_options(options):
             found = {item for item in found if item[0] != one}
     return [word for item in sorted(found) for word in item]
 
-
 def registry_commands(registry):
-    """(shell text, its directory) of what the registry runs: its full suites, affected
-    command templates and checks."""
     calls = [(s['command'], s['cwd']) for s in _registered_suites(registry)]
     affected = registry.get('affected') if isinstance(registry, dict) else None
     if isinstance(affected, dict):
@@ -2326,10 +1989,7 @@ def registry_commands(registry):
                 calls.append((check['command'], _dir_key(check.get('cwd', '.'))))
     return calls
 
-
 def uv_setup_script(versions):
-    """Shell text (run there with $C set) that writes the version list and the uv wrapper
-    into the cache, or removes them when the copy has no uv project."""
     mark = f'SUITE_GATE_{uuid.uuid4().hex}'
     listing = ''.join(f'{rel}\t{version}\n' for rel, version in sorted(versions.items()))
     if not versions:
@@ -2340,16 +2000,7 @@ def uv_setup_script(versions):
             f"{UV_WRAPPER.replace('@UV_VALUE@', ' '.join(sorted(UV_VALUE)))}{mark}\n"
             'chmod +x "$C/bin/uv.tmp" && mv "$C/bin/uv.tmp" "$C/bin/uv" || exit 1\n')
 
-
 def uv_prepare_script(project, version, lock, options, needed=()):
-    """Shell text (run there in tree/, $C set) that prepares the uv project: Python version
-    made sure of (installed by uv for this account when it finds none) and the packages of
-    its lockfile (lock: its digest) installed with the `uv sync` options; skipped when the
-    record of the last preparation (in the cache: version, lockfile, options, environment)
-    is the same and the environment is still there, so a changed version prepares again.
-    When uv refuses the options as declared conflicts it installs those this run needs
-    itself (needed: its `--no-sync` calls' options) and records that narrower preparation,
-    which only a run needing the same reuses."""
     key = hashlib.sha256(project.encode()).hexdigest()[:16]
     base = ['uv', 'sync', '--frozen', '--python', version]
     sync = [*base, *options]
@@ -2362,8 +2013,7 @@ def uv_prepare_script(project, version, lock, options, needed=()):
     reuse = (f'{project}: Python {version} and the packages of its {UV_LOCK} are prepared '
              'already (same version, lockfile and options)')
     fresh = f'{project}: preparing Python {version} and the packages of its {UV_LOCK}'
-    return (
-        f'( cd {q(project)} || exit 1\n'
+    return (f'( cd {q(project)} || exit 1\n'
         f'  S="$C/{UV_PREPARED}/{key}" E="${{UV_PROJECT_ENVIRONMENT:-.venv}}"\n'
         f'  T={q(stamp)}" $E" F={q(f" fallback {shlex.join(needed)}")}\n'
         '  R=$(cat "$S" 2>/dev/null)\n'
@@ -2386,25 +2036,16 @@ def uv_prepare_script(project, version, lock, options, needed=()):
         + f'    mkdir -p "$C/{UV_PREPARED}" && printf "%s\\n" "$T" > "$S"\n'
         '  fi ) || exit $?\n')
 
-
 def ignored_includes(root, registry):
-    """The git-ignored files the fingerprint takes in through `fingerprint_include`; they are
-    never sent to another host, so such a run stays here."""
     found = sorted({str(p.relative_to(root)) for pattern in include_patterns(registry)
                     for p in root.glob(pattern) if p.is_file()})
     if not found:
         return []
-    return _git_paths(['ls-files', '--others', '--ignored', '--exclude-standard', '--', *found],
-                      root)
-
+    return _git_paths(['ls-files', '--others', '--ignored', '--exclude-standard', '--', *found], root)
 
 LOCAL_ONLY_KEY = 'local_only'  # registry: {"paths": [<glob>], "commands": [<pattern>]}
 
-
 def read_local_only(registry):
-    """(path globs, command patterns, directories of the full suites marked `local_only`)
-    from the registry: what must run on this host because it needs a service only this host
-    has. ValueError when a mark cannot be read, so nothing is sent on a mark it misreads."""
     marks = registry.get(LOCAL_ONLY_KEY, {})
     if not isinstance(marks, dict) or set(marks) - {'paths', 'commands'}:
         raise ValueError(f'{LOCAL_ONLY_KEY} must be {{"paths": [...], "commands": [...]}}')
@@ -2421,7 +2062,6 @@ def read_local_only(registry):
                             'cwd': _dir_key(str(suite.get('cwd', '.')))})
     return paths, commands, flagged
 
-
 def _registered_suites(registry):
     suites = registry.get('full_suites')
     return [{'command': s['command'].strip(), 'cwd': _dir_key(s.get('cwd', '.'))}
@@ -2429,19 +2069,13 @@ def _registered_suites(registry):
             if isinstance(s, dict) and isinstance(s.get('command'), str)
             and isinstance(s.get('cwd', '.'), str)]
 
-
 def suite_dirs(registry):
-    """The directories of the registry's full suites, a bad list read as none."""
     suites = registry.get('full_suites')
     return [{'cwd': _dir_key(s.get('cwd', '.'))} for s in (suites if isinstance(suites, list)
                                                            else [])
             if isinstance(s, dict) and isinstance(s.get('cwd', '.'), str)]
 
-
 def command_paths(root, cwd, text, files):
-    """The repo files (of files, repo-relative) that the words of a shell command name, as a
-    file or a directory holding them, relative to cwd or absolute; [] when it names none. Words of text
-    commands (echo, cat) count too: naming a marked file keeps a run here."""
     try:
         commands = split_commands(text)
     except UnreadableShellInput:
@@ -2457,7 +2091,6 @@ def command_paths(root, cwd, text, files):
                 continue
             found += [f for f in files if f == target or f.startswith(target + '/')]
     return list(dict.fromkeys(found))
-
 
 def local_only_reason(root, cwd, argv, registry, tests=None, check=False, paths_from=None):
     """Why the run of argv in cwd has to stay on this host by the registry's local_only
@@ -2515,21 +2148,14 @@ def local_only_reason(root, cwd, argv, registry, tests=None, check=False, paths_
                     f'{LOCAL_ONLY_KEY} in {REGISTRY_NAME}')
     return None
 
-
 def sent_files(root):
-    """The files content_tree() counts (tracked plus unignored new, deleted ones left out):
-    what goes to another host, relative to root."""
     listed = git(['ls-files', '-z', '--cached', '--others', '--exclude-standard'], root)
     if listed.returncode != 0:
         raise RuntimeError(f'git ls-files failed: {listed.stderr.strip()}')
     names = dict.fromkeys(n for n in listed.stdout.split('\0') if n)
     return [n for n in names if os.path.lexists(root / n)]
 
-
 def remote_cache(root):
-    """The cache path (under the other host's home) for this work tree: one directory per
-    repository (its Git common dir on this host) and work tree, so two work trees never share
-    one and a work tree always gets its own back."""
     common = git(['rev-parse', '--git-common-dir'], root).stdout.strip()
     repo = (root / common).resolve() if common else root.resolve()
     me = os.uname().nodename
@@ -2540,12 +2166,7 @@ def remote_cache(root):
     return f'{REMOTE_CACHE}/{key(repo, repo.parent.name if repo.name == ".git" else repo.name)}' \
            f'/{key(root.resolve(), root.name)}'
 
-
 class RemoteHost:
-    """The transport to one other host: short non-interactive ssh scripts, rsync for the files,
-    and jobs that run detached there in their own process group, their output, process group
-    and exit code kept as files under the cache's job/ directory (so a later gate could find
-    them again), streamed back while they run. Tests replace `ssh` on PATH."""
 
     def __init__(self, entry, cache, config, run_id):
         self.host, self.env, self.cache = entry['host'], entry.get('env') or {}, cache
@@ -2563,8 +2184,7 @@ class RemoteHost:
 
     def ssh_argv(self, command='sh -s'):
         return ['ssh', '-T', '-o', 'BatchMode=yes', '-o', f'ConnectTimeout={self.connect}',
-                '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4', self.host,
-                command]
+                '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4', self.host, command]
 
     def prelude(self):
         exports = ''.join(f'export {k}={shlex.quote(v)}\n' for k, v in sorted(self.env.items()))
@@ -2576,8 +2196,6 @@ class RemoteHost:
                 'git --git-dir="$C/git" --work-tree=. -c core.bare=false "$@"; }\n')
 
     def script(self, body, timeout=None):
-        """(exit code, stdout, stderr) of body run there under sh; REMOTE_GONE_EXIT when ssh
-        could not run it."""
         try:
             done = subprocess.run(self.ssh_argv(), input=self.prelude() + body, text=True,
                                   capture_output=True, timeout=timeout)
@@ -2588,10 +2206,6 @@ class RemoteHost:
         return done.returncode, done.stdout, done.stderr
 
     def probe(self, checks, tools, private=()):
-        """What this host looks like now: {'pressure': {io, cpu}, 'missing': [tools],
-        'failed': [checks], 'failed_at': [their indexes in checks], 'output': {index: the
-        last lines a failed check wrote to stderr, unless its index is in private}, 'uid': the login account's uid or None}, or a
-        string saying why it could not be read."""
         lines = ['P="${SUITE_GATE_PROC_ROOT:-/proc}"',
                  'for n in io cpu; do v=$(sed -n "s/^some .*avg10=\\([0-9.]*\\).*/\\1/p" '
                  '"$P/pressure/$n" 2>/dev/null); echo "pressure $n ${v:-?}"; done']
@@ -2630,20 +2244,16 @@ class RemoteHost:
                 found['failed'].append(checks[int(words[1])])
                 found['failed_at'].append(int(words[1]))
             elif len(words) >= 3 and words[0] == 'output' and words[1].isdigit():
-                found['output'].setdefault(int(words[1]), []).append(
-                    line.split(' ', 2)[2].strip()[:200])
+                found['output'].setdefault(int(words[1]), []).append(line.split(' ', 2)[2].strip()[:200])
         return found
 
     def sync(self, root, files):
-        """Send files (relative to root) into the cache's tree/; why not, or None."""
-        code, _, err = self.script(
-            'mkdir -p "$C/tree" "$J" || exit 1\n'
+        code, _, err = self.script('mkdir -p "$C/tree" "$J" || exit 1\n'
             '[ -f "$C/git/HEAD" ] || GIT_CONFIG_GLOBAL=/dev/null git init -q --bare "$C/git" '
             '|| exit 1\n'
             'date -u +%Y-%m-%dT%H:%M:%SZ > "$C/used"\n'
             # Who made it, so `clean-remote` removes only this host's caches.
-            f'printf "%s\\n" {shlex.quote(os.uname().nodename)} > "$C/owner"\n',
-            timeout=self.connect + 60)
+            f'printf "%s\\n" {shlex.quote(os.uname().nodename)} > "$C/owner"\n', timeout=self.connect + 60)
         if code:
             return f'could not create its cache {self.cache}: {err.strip() or f"exit {code}"}'
         rsh = shlex.join(self.ssh_argv()[:-2])
@@ -2652,11 +2262,9 @@ class RemoteHost:
             listing.flush()
             for argv in (['rsync', '-a', '--from0', f'--files-from={listing.name}', '-e', rsh,
                           f'{root}/', f'{self.host}:{self.cache}/tree/'],
-                         ['rsync', '-e', rsh, listing.name,
-                          f'{self.host}:{self.cache}/files.list']):
+                         ['rsync', '-e', rsh, listing.name, f'{self.host}:{self.cache}/files.list']):
                 try:
-                    done = subprocess.run(argv, capture_output=True, text=True,
-                                          timeout=self.prepare_limit)
+                    done = subprocess.run(argv, capture_output=True, text=True, timeout=self.prepare_limit)
                 except subprocess.TimeoutExpired:
                     return f'rsync did not finish within {fmt_seconds(self.prepare_limit)}'
                 except OSError as exc:
@@ -2667,15 +2275,7 @@ class RemoteHost:
         return None
 
     def tree(self, clean=False, entries=False):
-        """The Git tree of the cache's content as content_tree() counts it here: the sent files
-        plus unignored new ones there. clean: first remove the unignored files there that were
-        not sent (left by an earlier run), and make tree/ a Git work tree of its own
-        (tree/.git, its index holding that content, no commits) so a test that runs `git` in
-        it (`git ls-files`, `git rev-parse --show-toplevel`) finds the repository as here; the
-        gate's own Git calls never look at it. entries: (tree, its index entries in the form
-        _index_entries() gives). A string saying why not on failure."""
-        code, out, err = self.script(
-            'cd "$C/tree" || exit 1\nrm -f "$C/git/suite-gate-index"\n'
+        code, out, err = self.script('cd "$C/tree" || exit 1\nrm -f "$C/git/suite-gate-index"\n'
             # The sent files still there (a run may delete some), ignored or not.
             'xargs -0 -r sh -c \'for f; do if [ -e "$f" ] || [ -L "$f" ]; then '
             'printf "%s\\0" "$f"; fi; done\' sh < "$C/files.list" > "$C/present.list" '
@@ -2690,8 +2290,7 @@ class RemoteHost:
                't add -A . || exit 1\n'
                if clean else '')
             + 'g add -A . && g write-tree'
-            + (' && g ls-files --stage -z' if entries else '') + '\n',
-            timeout=self.connect + 300)
+            + (' && g ls-files --stage -z' if entries else '') + '\n', timeout=self.connect + 300)
         tree, _, listed = out.partition('\n')
         if code or not re.fullmatch(r'[0-9a-f]{40,64}', tree):
             return 'could not read the content there: ' + (err.strip().splitlines()[-1]
@@ -2702,20 +2301,13 @@ class RemoteHost:
         return f'job-{self.tag}-{job}'
 
     def start(self, rel, command, limit, silence):
-        """Start command (shell text) in tree/rel there as job_name(self.jobs) (counted up
-        first) under the watchdog (REMOTE_WATCHDOG); why it could not, or None, also when
-        the connection dropped meanwhile (follow() then finds out whether it runs). The job
-        runs in its own process group, in a user scope with MemoryMax when that host has one
-        (else the watchdog caps the group's memory), and keeps running when the connection
-        drops. The files of ended jobs in the cache go first."""
         self.jobs += 1
         name = self.job_name(self.jobs)
         unit = f'suite-gate-remote-{self.run_id[:12]}-{self.jobs}'
         mark = f'SUITE_GATE_{uuid.uuid4().hex}'
         directory = shlex.quote('.' if rel in ('', '.') else rel)
         mem_kb = int(self.mem_gb * 1024 * 1024)
-        body = (
-            f'cd "$C/tree" && cd {directory} || exit 1\n'
+        body = (f'cd "$C/tree" && cd {directory} || exit 1\n'
             'for f in "$J"/job-*.cmd; do b=${f%.cmd}\n'
             '  [ -f "$b.pid" ] || [ -f "$b.wpid" ] || rm -f "$b".*; done\n'
             f'N="$J/{name}"; rm -f "$N".*; mkdir -p "$J"\n'
@@ -2747,13 +2339,7 @@ class RemoteHost:
         return None
 
     def attach(self, name, key, offset):
-        """A local ssh process (in its own session) whose stdout carries job name's `key`
-        file ('out' or 'err') from byte offset on, until the job's watchdog ends; only the
-        file's bytes, so ssh's own messages (on its stderr) never shift an offset. A line on
-        its stdin is a heartbeat the watchdog sees; each is answered with REMOTE_ACK on its
-        stderr."""
-        body = (
-            f'N="$J/{name}"\n[ -f "$N.cmd" ] || exit 3\n'
+        body = (f'N="$J/{name}"\n[ -f "$N.cmd" ] || exit 3\n'
             # A background list reads /dev/null unless told otherwise.
             'exec 3<&0\n'
             '( while IFS= read -r _; do date +%s > "$N.alive"; '
@@ -2763,18 +2349,13 @@ class RemoteHost:
             f'  tail -c +{offset + 1} "$N.{key}"\nelse\n'
             f'  tail -c +{offset + 1} -s 0.2 -f --pid="$W" "$N.{key}"\nfi\n'
             'kill "$R" 2>/dev/null\nexit 0\n')
-        child = subprocess.Popen(
-            self.ssh_argv('sh -c ' + shlex.quote(self.prelude() + body)), bufsize=0,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            start_new_session=True)
+        child = subprocess.Popen(self.ssh_argv('sh -c ' + shlex.quote(self.prelude() + body)), bufsize=0,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         self.followers.append(child)
         return child
 
     @staticmethod
     def wait_followers(children):
-        """Wait for the ssh processes following one job; once one has ended (its stream done,
-        or its connection dropped) the others get FOLLOW_GRACE_SECONDS, then are hung up, so
-        a dropped stream is followed again at once. Their exit codes."""
         ended = None
         while True:
             codes = [child.poll() for child in children.values()]
@@ -2794,17 +2375,13 @@ class RemoteHost:
                     pass
 
     def hang_up(self):
-        """End the local ssh processes following a job (the job there runs on)."""
         for child in self.followers:
             if child.poll() is None:
                 end_session(child.pid, child)
         self.followers = []
 
     def job_state(self, name):
-        """('result', [words of job name's result file]), ('running',), ('gone',) for a
-        job whose watchdog ended without a result, or ('unreachable', why)."""
-        code, out, err = self.script(
-            f'N="$J/{name}"\n'
+        code, out, err = self.script(f'N="$J/{name}"\n'
             'if [ -f "$N.result" ]; then echo "result $(cat "$N.result")"\n'
             'elif W=$(cat "$N.wpid" 2>/dev/null) && kill -0 "$W" 2>/dev/null; then echo running\n'
             'else echo gone; fi\n', timeout=self.connect + 20)
@@ -2839,8 +2416,7 @@ class RemoteHost:
                 seen = self.job_state(name)
                 gone_too_long(seen[1] if seen[0] == 'unreachable' else 'it answered again too late')
                 if seen[0] == 'unreachable':
-                    time.sleep(max(0.0, min(self.retry,
-                                            self.lost - (time.monotonic() - contact['at']))))
+                    time.sleep(max(0.0, min(self.retry, self.lost - (time.monotonic() - contact['at']))))
                     continue
                 contact['at'] = time.monotonic()
                 warn(f'reconnected to {self.host}; the output goes on from where it stopped')
@@ -2922,10 +2498,6 @@ class RemoteHost:
             time.sleep(min(self.retry, 1.0))
 
     def stop(self):
-        """End every job this cache has there: each watchdog's and job's process group (TERM,
-        then KILL after the grace) and its user scope; a group seen gone has its pid file
-        renamed to <name>.ended, so it is never signalled again (its number may be reused).
-        Why it could not, or None (everything there confirmed ended)."""
         if not self.live:
             return None
         files = '"$J"/job-*.wpid "$J"/job-*.pid'
@@ -2946,7 +2518,6 @@ class RemoteHost:
         self.live = False
         return None
 
-
 class Gate:
 
     def __init__(self, argv, cwd, rerun, config, extra=None, template=False):
@@ -2957,20 +2528,14 @@ class Gate:
         self.config = config
         self.extra = extra or {}  # written into the record over the defaults
         self.command = normalize_command(argv)
-        self.child = None
-        self.group = None  # the suite's cgroup, None in a plain session
-        self.sampler = None
+        self.child = self.group = self.sampler = None
         self.keeper = self.keeper_pid = None  # holds the group open until it is measured
         self.finished = False  # the suite exited by itself
         self.timed_out = None  # {limit_s, limit_source[, reason]} when the last command hit a limit
         self.key = None  # what its measured usage is filed under
         self.measured = None  # ((profile_history, ledger version), reservation) for self.key
         self.scopes = None  # whether an empty user scope started, probed once before queueing
-        self.ran = None  # a full suite that ran, for the cleanup check
-        self.record = None  # the record this gate wrote: a run's or a reuse note
-        self.reused = None  # the earlier pass this gate reused instead of running
-        # May run on another host when this one makes it wait (every entry point but a run
-        # inside a gate's group); see try_offload() and place_unqueued().
+        self.live = self.ran = self.record = self.reused = None
         self.offload = True
         self.offload_reasons = {}  # {host: why not used} of the last look at the other hosts
         self.remote = None  # the RemoteHost it runs on, from the claim until release()
@@ -3014,12 +2579,11 @@ class Gate:
 
     def acquire_lock(self, fp):
         def attempt(state):
-            mine = [w for w in state['waiters'] if w['id'] == self.me['id']]
             if fp not in state['locks']:
                 state['waiters'] = [w for w in state['waiters'] if w['id'] != self.me['id']]
                 state['locks'][fp] = self._holder()
                 return True
-            if not mine:
+            if not any(w['id'] == self.me['id'] for w in state['waiters']):
                 state['waiters'].append(self._holder(kind='content'))
             return None
 
@@ -3031,9 +2595,6 @@ class Gate:
         self._wait(attempt, describe)
 
     def reservation(self):
-        """The measured reservation for this suite's command, read again when the ledger or
-        profile_history changes; None means the configured default, which is also what a
-        suite that will run without a scope (fallback) reserves."""
         if not self.scopes:
             return None
         try:
@@ -3047,15 +2608,12 @@ class Gate:
         return self.measured[1]
 
     def probe_scopes(self):
-        """Whether a systemd user scope starts here: an empty one is tried once, outside the
-        state lock, so a suite that will fall back to a session queues with the default."""
         if self.scopes is None:
             self.scopes = bool(cgroup_v2() and shutil.which('systemd-run'))
             if self.scopes:
                 prefix = os.environ.get('SUITE_GATE_UNIT_PREFIX') or 'suite-gate'
                 try:
-                    self.scopes = subprocess.run(
-                        ['systemd-run', '--user', '--scope', '--quiet', '--collect',
+                    self.scopes = subprocess.run(['systemd-run', '--user', '--scope', '--quiet', '--collect',
                          f"--unit={prefix}-probe-{self.me['id'][:12]}", 'true'],
                         capture_output=True, timeout=30).returncode == 0
                 except (OSError, subprocess.TimeoutExpired):
@@ -3068,23 +2626,23 @@ class Gate:
         return admission(self.config, running, reservation_of(candidate, self.config)[:2],
                          host_view(state, self.config), legacy)
 
+    def slot_position(self, state, enqueue=False):
+        mine = next((w for w in state['waiters'] if w['id'] == self.me['id'] and w.get('kind') == 'slot'), None)
+        if mine is None and enqueue:
+            state['seq'] += 1
+            mine = self._holder(kind='slot', seq=state['seq'])
+            state['waiters'].append(mine)
+        ahead = sum(w.get('kind') == 'slot' and w['seq'] < mine['seq'] for w in state['waiters']) if mine else 0
+        return mine, ahead
+
     def acquire_slot(self):
-        """Queue first come, first served; only the first in the queue may start, when
-        admission() lets it. Every other waiter records why it waits."""
         self.probe_scopes()
 
         def attempt(state):
-            mine = next((w for w in state['waiters'] if w['id'] == self.me['id']
-                         and w.get('kind') == 'slot'), None)
-            if mine is None:
-                state['seq'] += 1
-                mine = self._holder(kind='slot', seq=state['seq'])
-                state['waiters'].append(mine)
+            mine, ahead = self.slot_position(state, enqueue=True)
             self.me['reservation'] = mine['reservation'] = self.reservation()
-            ahead = [w for w in state['waiters']
-                     if w.get('kind') == 'slot' and w['seq'] < mine['seq']]
             if ahead:
-                mine['reason'] = f'{len(ahead)} suite(s) queued ahead'
+                mine['reason'] = f'{ahead} suite(s) queued ahead'
                 return None
             admit, reason = self.can_start(state, mine)
             if admit:
@@ -3097,9 +2655,7 @@ class Gate:
         def describe(state):
             running = ', '.join(f"{h['agent']} {fmt_seconds(time.time() - h['since'])}"
                                 for h in state['slots']) or 'none'
-            mine = next((w for w in state['waiters'] if w['id'] == self.me['id']), None)
-            ahead = sum(1 for w in state['waiters'] if w.get('kind') == 'slot'
-                        and mine and w['seq'] < mine['seq'])
+            mine, ahead = self.slot_position(state)
             others = (mine or {}).get('remote') or {}
             return (f'waiting for a host slot ({len(state["slots"])}/{self.config["max_slots"]}'
                     f' in use: {running}; {ahead} ahead): {(mine or {}).get("reason")}'
@@ -3110,9 +2666,6 @@ class Gate:
     # -------------------------------------------------- running on another host
 
     def try_offload(self):
-        """While this host makes the suite wait: try the config's other hosts in order and
-        claim the first usable one (True), else note on the waiter why each was not used.
-        Looked at on every poll of the queue."""
         hosts = self.config['hosts']
         self.offload_reasons = reasons = {}
         if not hosts:
@@ -3132,10 +2685,6 @@ class Gate:
         return None
 
     def place_unqueued(self):
-        """For an affected test group or check, which takes no slot and never queues: when a
-        full suite would have to wait here now (suites queued, the cap, the brake or no room),
-        claim the first usable other host as try_offload() does; otherwise, or when none is
-        usable, it runs here at once as before."""
         self.config = load_config()
         if not self.offload or not self.config['hosts']:
             return
@@ -3154,8 +2703,6 @@ class Gate:
                          for host, reason in self.offload_reasons.items()))
 
     def execute_unqueued(self, info):
-        """execute() for an affected test group or check, on another host when this one is
-        busy (place_unqueued()). One cut off from that host queues here as a suite does."""
         self.place_unqueued()
         while True:
             try:
@@ -3170,14 +2717,11 @@ class Gate:
                 self.back_here(exc.gap, 'it runs here at once')
 
     def local_only(self, root, registry, paths_from=None):
-        return local_only_reason(
-            root, self.cwd, self.argv, registry,
+        return local_only_reason(root, self.cwd, self.argv, registry,
             tests=self.extra.get('selected_tests') if self.template else None,
             check='check_fingerprint' in self.extra, paths_from=paths_from)
 
     def host_blocked(self, entry):
-        """Why this run cannot go to entry's host by that entry's local_only paths, or None
-        (offload_blocked() found it in a Git work tree)."""
         if not entry.get(LOCAL_ONLY_KEY):
             return None
         root = repo_root(self.cwd)
@@ -3186,7 +2730,6 @@ class Gate:
         return f'that host cannot run it: {local}' if local else None
 
     def offload_blocked(self):
-        """Why this run cannot go to any other host, or None."""
         root = repo_root(self.cwd)
         if root is None:
             return 'not in a Git work tree'
@@ -3204,17 +2747,13 @@ class Gate:
             return why
         rel = rel_cwd(root, self.cwd)
         command = self.argv[0] if len(self.argv) == 1 else shlex.join(self.argv)
-        other = unprepared_no_sync(command, rel, owning_project(self.uv_versions, rel),
-                                   self.uv_versions)
+        other = unprepared_no_sync(command, rel, owning_project(self.uv_versions, rel), self.uv_versions)
         if other is not None:
             return (f'its uv run --no-sync works in the uv project {other}, which another host '
                     'would not have prepared')
         return None
 
     def python_versions(self, root):
-        """Resolve the Python of every uv project of the copy into self.uv_versions; why the
-        work tree cannot go to another host when one cannot be resolved, or None. A result
-        is kept while what it was read from (.python-version, .venv/pyvenv.cfg) stays."""
         projects = uv_projects(root)
         tracked = set(_git_paths(['ls-files', '--', *(
             os.path.normpath(os.path.join(rel, PYTHON_VERSION_FILE)) for rel in projects)],
@@ -3222,8 +2761,7 @@ class Gate:
         versions = {}
         for rel in projects:
             pinned = os.path.normpath(os.path.join(rel, PYTHON_VERSION_FILE))
-            key = [str(root), rel, pinned in tracked,
-                   (root / rel / '.venv' / 'bin' / 'python').exists()]
+            key = [str(root), rel, pinned in tracked, (root / rel / '.venv' / 'bin' / 'python').exists()]
             for path in (pinned, os.path.join(rel, '.venv', 'pyvenv.cfg')):
                 try:
                     key.append((root / path).read_bytes())
@@ -3297,8 +2835,7 @@ class Gate:
         lacking = [i for i in seen['failed_at'] if not needs[i]['install']]
         if lacking:
             missing = 'the project check failed: ' + failed_checks(seen, needs, lacking)
-            return gap_reason(record_gap(host, root, rel, missing, fingerprint, self.config),
-                              self.config)
+            return gap_reason(record_gap(host, root, rel, missing, fingerprint, self.config), self.config)
         # A tool the preparation needs there (bun, uv) may be what a failing need's install
         # puts there: it is looked for again after the installs. Without any install, or
         # when sending the files itself needs it (REMOTE_TOOLS), it rules the host out.
@@ -3337,11 +2874,6 @@ class Gate:
         return None
 
     def confirm_ended(self, entry):
-        """End the jobs of the unconfirmed holders on entry's host (a gate that died or lost
-        its connection left them) and drop the holders whose cache is then seen empty. Each
-        such holder is taken under the state lock first (`confirming`: this gate), so only
-        one gate at a time ends what is in its cache, and the holder keeps the cache from
-        being claimed until that is done."""
         host = entry['host']
         owner = {k: self.me[k] for k in ('id', 'pid', 'start')}
 
@@ -3375,12 +2907,6 @@ class Gate:
                 warn(f'an earlier run on {host} (cache ~/{cache}) is confirmed ended')
 
     def prepare_remote(self, rel, installs=(), needs=(), tools=()):
-        """Send the content, check it arrived as it is here, run the installs of the needs
-        whose check failed there (install_needs(): then every check of needs and the missing
-        tools are looked at again), prepare the directory there and check
-        again; why not, or None. The installs and the preparation share
-        remote_prepare_seconds. A failure that is a gap (a failed install or preparation)
-        also sets self.remote_gap to what is missing."""
         remote, root = self.remote, self.remote_root
         registry = load_registry(self.cwd) or {}
         tree = content_tree(root)
@@ -3437,8 +2963,6 @@ class Gate:
         return None
 
     def follow_step(self, prefix):
-        """Follow the job just started there to its end, its output shown as it comes,
-        each line with prefix: (its result words, {'out': Tail, 'err': Tail})."""
         relay = LinePrefix(sys.stderr.buffer, prefix.encode())
         tails = {'out': Tail(), 'err': Tail()}
 
@@ -3451,13 +2975,6 @@ class Gate:
             relay.finish()
 
     def install_needs(self, rel, needs, started, every=(), tools=()):
-        """Run there, one after the other, the installs of needs (their checks failed), in
-        the login directory with the host entry's env as the checks run, each line of
-        output shown with `[<host> install]`; then look again at every check of every
-        (all the needs of the directory: an install may break another one) and at tools
-        (the gate's tools that were missing). Why the host cannot
-        be used, or None; a failed install or a check still failing after its install sets
-        self.remote_gap. The time counts from started within remote_prepare_seconds."""
         remote = self.remote
         limit = fmt_seconds(remote.prepare_limit)
         for need in needs:
@@ -3494,8 +3011,7 @@ class Gate:
         if isinstance(seen, str):
             return seen
         if seen['failed'] or seen['missing']:
-            self.remote_gap = '; '.join(
-                (['the project check fails after the installs: '
+            self.remote_gap = '; '.join((['the project check fails after the installs: '
                   + failed_checks(seen, every or needs, seen['failed_at'])]
                  if seen['failed'] else [])
                 + ([f"missing {', '.join(seen['missing'])} after the installs"]
@@ -3504,9 +3020,6 @@ class Gate:
         return None
 
     def remote_prepare_script(self, root, registry, rel):
-        """The preparation job for rel there: the uv wrapper and version list written, the
-        uv project rel belongs to prepared (its lockfile's packages with the extras and
-        groups the registry's commands in that project use), then PREPARE_STEPS in rel."""
         # A job gets none of the gate's shell variables: the cache's path again.
         text = (f'C="$HOME"/{shlex.quote(self.remote.cache)}\n'
                 + uv_setup_script(self.uv_versions))
@@ -3517,18 +3030,14 @@ class Gate:
             # The registry's commands, and this run's `uv run --no-sync` calls: its other uv
             # calls install what they ask for themselves (and may name another project).
             command = self.argv[0] if len(self.argv) == 1 else shlex.join(self.argv)
-            needed = uv_sync_options([(command, rel)], project, self.uv_versions,
-                                     no_sync_only=True)
-            options = sorted_options(
-                uv_sync_options(registry_commands(registry), project, self.uv_versions)
+            needed = uv_sync_options([(command, rel)], project, self.uv_versions, no_sync_only=True)
+            options = sorted_options(uv_sync_options(registry_commands(registry), project, self.uv_versions)
                 + needed)
-            text += f'cd "$C/tree" || exit 1\n' + uv_prepare_script(project, version, lock,
-                                                                     options, needed)
+            text += f'cd "$C/tree" || exit 1\n' + uv_prepare_script(project, version, lock, options, needed)
             text += f'cd "$C/tree" && cd {shlex.quote(rel)} || exit 1\n'
         return text + prepare_script()
 
     def drop_remote(self):
-        """End whatever this run left on its other host and give the host back."""
         remote = self.remote
         if remote is None:
             return
@@ -3558,8 +3067,6 @@ class Gate:
                       if any(glob_match(e.split('\t', 1)[1], p) for p in self.remote_scope))
 
     def remote_changed(self):
-        """True when the content on the other host is no longer what was sent, within the
-        fingerprint's scope as a run here counts it."""
         if self.remote is None:
             return False
         if self.remote_scope is None:
@@ -3574,33 +3081,28 @@ class Gate:
         warn(f'the content on {self.remote.host} changed during the run ({there[:40]})')
         return True
 
-    def set_session(self, sid, group=None):
-        """Record the suite's session and group on this gate's lock and slot. Without a
-        group (fallback) the suite reserves the default."""
+    def update_holders(self, fields, include_lock=False):
         def change(state):
-            for holder in [*state['locks'].values(), *state['slots'], *state['light']]:
+            holders = state['slots']
+            if include_lock:
+                holders = [*holders, *state['locks'].values()]
+            for holder in holders:
                 if holder['id'] == self.me['id']:
-                    holder['sid'], holder['cgroup'] = sid, group
-                    if group is None:
-                        holder['reservation'] = None
-        self.me['sid'], self.me['cgroup'] = sid, group
-        if group is None:
-            self.me['reservation'] = None
+                    holder.update(fields)
         with_state(change)
+
+    def set_session(self, sid, group=None):
+        fields = {'sid': sid, 'cgroup': group}
+        if group is None:
+            fields['reservation'] = None
+        self.me.update(fields)
+        self.update_holders(fields, include_lock=True)
 
     def store_sample(self, cores, mem):
-        def change(state):
-            for holder in [*state['slots'], *state['light']]:
-                if holder['id'] == self.me['id']:
-                    holder['sample'] = {
-                        'cpu_cores': None if cores is None else round(cores, 2),
-                        'mem_bytes': mem, 'time': time.time()}
-        with_state(change)
+        sample = {'cpu_cores': None if cores is None else round(cores, 2), 'mem_bytes': mem, 'time': time.time()}
+        self.update_holders({'sample': sample})
 
     def release(self):
-        """Drop this gate's entries. A lock or slot whose suite was cut short stays held while
-        its group (or session) has processes; processes a finished suite left in its group do
-        not hold it."""
         def still_held(holder):
             if holder['id'] != self.me['id']:
                 return True
@@ -3619,7 +3121,6 @@ class Gate:
             state['waiters'] = [w for w in state['waiters'] if w['id'] != self.me['id']]
             state['locks'] = {k: v for k, v in state['locks'].items() if still_held(v)}
             state['slots'] = [h for h in state['slots'] if still_held(h)]
-            state['light'] = [h for h in state['light'] if still_held(h)]
         with_state(change)
 
     def run(self):
@@ -3657,9 +3158,6 @@ class Gate:
                 self.back_here(exc.gap, 'the suite queues here again')
 
     def remote_env_gap(self, code, tail):
-        """For a run that just ended on another host: when it failed (not a time limit) with
-        environment signs, keep its output as a failure file and return what back_here()
-        needs; None otherwise."""
         if not code or self.remote is None or self.timed_out or self.remote_where is None:
             return None
         signs = self.env_scan.signs(code)
@@ -3671,16 +3169,11 @@ class Gate:
             f'[run on {host}, exit {code}; environment signs in its output: '
             + ' | '.join(signs) + ']\n'))
         return {'host': host, 'root': root, 'rel': rel, 'fingerprint': fingerprint,
-                'tree': self.remote_tree,
-                'exit_code': code, 'signs': signs, 'failure_output': kept,
+                'tree': self.remote_tree, 'exit_code': code, 'signs': signs, 'failure_output': kept,
                 'missing': (f'the run there exited {code} with signs that host lacks '
                             'something: ' + ' | '.join(signs))}
 
     def back_here(self, gap, then):
-        """Give the other host back after a run there failed with environment signs: that
-        run is no result; the same command runs again on this host (never sent to another
-        host again), whose result counts. Once it passes here, finish_env_gap() makes it a
-        gap of that host."""
         kept = gap['failure_output']
         warn(f"the run on {gap['host']} exited {gap['exit_code']} with signs that host lacks "
              f"something ({' | '.join(gap['signs'])}): it is not recorded as a pass or a fail "
@@ -3691,8 +3184,6 @@ class Gate:
         self.release()
 
     def finish_env_gap(self, code):
-        """After the run here that back_here() asked for: a pass makes the other host's
-        signs its gap for the directory; a failure is the test's own."""
         gap = self.env_gap
         if gap is None:
             return
@@ -3701,14 +3192,12 @@ class Gate:
                  f"changed since): no gap of {gap['host']} is recorded")
         elif code == 0:
             record_gap(gap['host'], gap['root'], gap['rel'], gap['missing'],
-                       gap['fingerprint'], self.config,
-                       (gap['failure_output'] or {}).get('path'))
+                       gap['fingerprint'], self.config, (gap['failure_output'] or {}).get('path'))
         else:
             warn(f"it failed here too (exit {code}): a test failure, not a gap of "
                  f"{gap['host']}")
 
     def env_gap_note(self):
-        """What a record of the run here keeps of the run on another host it replaces."""
         gap = self.env_gap
         return gap and {'host': gap['host'], 'exit_code': gap['exit_code'],
                         'signs': gap['signs'], 'failure_output': gap['failure_output']}
@@ -3718,14 +3207,10 @@ class Gate:
              f'infrastructure, not a test result: nothing is recorded and {then}')
 
     def reuse(self, record, info):
-        """Report the earlier pass; a run with a purpose also notes the reuse in the ledger.
-        The note keeps the fingerprint as `reused_fingerprint`, so a reader that ignores
-        `kind` (an older gate) still finds the pass as the latest record for it."""
         print_reuse(record, self.command)
         self.reused = record
         if self.extra.get('purpose'):
-            self.record = {
-                'kind': 'reuse', 'reused_fingerprint': info['fingerprint'], 'tree': info['tree'],
+            self.record = {'kind': 'reuse', 'reused_fingerprint': info['fingerprint'], 'tree': info['tree'],
                 'repo': info['repo'], 'command': self.command, 'cwd': str(self.cwd),
                 'rel_cwd': info['rel_cwd'], 'exit_code': 0, 'agent': self.me['agent'],
                 'time': now_iso(), 'reusable': False, 'reused_time': record.get('time'),
@@ -3735,7 +3220,6 @@ class Gate:
         return 0
 
     def _scope_ready(self):
-        """True when the suite can run in a systemd user scope; warns why not otherwise."""
         if not cgroup_v2():
             warn(f'cgroup v2 is not mounted at {cgroup_root()}: {FALLBACK_NOTE}')
         elif not shutil.which('systemd-run'):
@@ -3813,11 +3297,6 @@ class Gate:
             signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
     def _run_remote(self, argv, cwd, tail, scan, limit, source):
-        """Run argv on the other host in cwd's place in the cache and follow it to its end
-        (RemoteHost.follow), its output passed through: its exit code. The limits are judged
-        there, on the time it ran and the output it wrote (a gate cut off from it sees none);
-        past one it sets self.timed_out and gives TIMEOUT_EXIT. RemoteLost when it could not
-        be followed to its end."""
         remote, silence = self.remote, silence_limit()
         old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         try:
@@ -3865,8 +3344,6 @@ class Gate:
                             f'{fmt_seconds(remote.lost)}' if kind == 'lost' else 'no exit code'))
 
     def measure(self, duration):
-        """The record's profile: the group's final counters, read before the keeper lets the
-        group go. Values that cannot be read are None."""
         if not self.group:
             return dict(PROFILE_UNMEASURED)
         peak = self.sampler.finish()
@@ -3880,17 +3357,13 @@ class Gate:
                  'stopped and no longer hold the slot:\n'
                  + '\n'.join(f'  {pid} {command_line(pid)}' for pid in left))
         seconds = None if usec is None else usec / 1e6
-        return {
-            'cpu_peak_cores': None if peak is None else round(peak, 2),
+        return {'cpu_peak_cores': None if peak is None else round(peak, 2),
             'cpu_avg_cores': None if seconds is None or duration <= 0
-            else round(seconds / duration, 2),
-            'cpu_seconds': None if seconds is None else round(seconds, 2),
+            else round(seconds / duration, 2), 'cpu_seconds': None if seconds is None else round(seconds, 2),
             'mem_peak_bytes': mem_peak, 'sample_seconds': self.config['sample_seconds'],
-            'fallback': False, 'leftover_processes': len(left),
-        }
+            'fallback': False, 'leftover_processes': len(left), }
 
     def end_suite(self):
-        """End an interrupted suite: its whole group, or its session without one."""
         if self.sampler:
             self.sampler.done.set()
         if self.remote:
@@ -3904,8 +3377,8 @@ class Gate:
             end_session(self.child.pid, self.child)
 
     def _run_command(self, argv, cwd, scan=None, command=None, keep=False):
-        """_run_command_inner(), removing the live output file when it ends in an error."""
-        self.live = None if keep else getattr(self, "live", None)
+        if keep:
+            self.live = None
         try:
             return self._run_command_inner(argv, cwd, scan, command, keep)
         except BaseException:
@@ -3927,11 +3400,15 @@ class Gate:
         started = time.monotonic()
         # The reaper logs whole seconds; a kill in the run's first second must still count.
         started_at = datetime.now(timezone.utc).replace(microsecond=0)
+        if not self.remote:
+            child = self._start(argv, True, cwd) if self._scope_ready() else None
+            child = child or self._start(argv, False, cwd)
+        spool_path, spool = spool_open() if keep else (None, None)
+        tail = Tail(spool)
+        tail.spool_path = spool_path
+        if keep:
+            self.live = tail
         if self.remote:
-            spool_path, spool = spool_open() if keep else (None, None)
-            tail = Tail(spool)
-            tail.spool_path = spool_path
-            self.live = tail if keep else getattr(self, "live", None)
             try:
                 code = self._run_remote(argv, cwd, tail, scan, limit, source)
             finally:
@@ -3944,17 +3421,8 @@ class Gate:
                 scan.finish()
             return (code, tail, dict(PROFILE_UNMEASURED), time.monotonic() - started,
                     started_at, datetime.now(timezone.utc))
-        child = self._start(argv, True, cwd) if self._scope_ready() else None
-        child = child or self._start(argv, False, cwd)
-        spool_path, spool = spool_open() if keep else (None, None)
-        tail = Tail(spool)
-        tail.spool_path = spool_path
-        self.live = tail if keep else getattr(self, "live", None)
-        self.env_scan = scan_env = EnvScan()
-        pumps = [threading.Thread(target=pump, args=(stream, out, tail, scan, key, scan_env),
-                                  daemon=True)
-                 for key, stream, out in (('out', child.stdout, sys.stdout.buffer),
-                                          ('err', child.stderr, sys.stderr.buffer))]
+        self.env_scan = EnvScan()
+        pumps = output_pumps(child, tail, scan, self.env_scan)
         for thread in pumps:
             thread.start()
         silence = silence_limit()
@@ -3965,8 +3433,7 @@ class Gate:
             if quiet >= silence:
                 reason = f'no output for {fmt_seconds(silence)}'
                 warn(f'TIMED OUT: {reason}; stopping it and every process it started')
-                self.timed_out = {'limit_s': round(now - started, 1), 'limit_source': reason,
-                                  'reason': reason}
+                self.timed_out = {'limit_s': round(now - started, 1), 'limit_source': reason, 'reason': reason}
             elif now - started >= limit:
                 warn(f'TIMED OUT: still running after its {fmt_seconds(limit)} limit ({source}); '
                      'stopping it and every process it started')
@@ -3974,8 +3441,7 @@ class Gate:
             if self.timed_out:
                 break
             try:
-                code = child.wait(timeout=max(0.05, min(5.0, silence - quiet,
-                                                        limit - (now - started))))
+                code = child.wait(timeout=max(0.05, min(5.0, silence - quiet, limit - (now - started))))
             except subprocess.TimeoutExpired:
                 pass
         if code is None:
@@ -3993,12 +3459,9 @@ class Gate:
         if scan:
             scan.finish()
         profile = self.measure(time.monotonic() - started)
-        return (128 - code if code < 0 else code, tail, profile, time.monotonic() - started,
-                started_at, ended_at)
+        return (128 - code if code < 0 else code, tail, profile, time.monotonic() - started, started_at, ended_at)
 
     def timed_out_report(self, scan, named):
-        """self.timed_out with the test files the output shows had not finished (named: the
-        files the command names, relative to its directory), warned."""
         files, basis = scan.unfinished(named)
         warn('the run timed out, so it counts as failed and is not rerun or reused; '
              + (f"test files that had not finished ({basis}): {', '.join(files)}" if files
@@ -4006,8 +3469,6 @@ class Gate:
         return dict(self.timed_out, unfinished_files=files, unfinished_basis=basis)
 
     def plan_rerun(self, scan):
-        """rerun_plan() for this run's output, with the project's affected.commands; why not
-        when the project has no affected-test map."""
         root = repo_root(self.cwd)
         registry = load_registry(self.cwd) if root else None
         if not is_mapped(registry or {}):
@@ -4022,17 +3483,11 @@ class Gate:
         return plan if isinstance(plan, str) else (root, commands, *plan)
 
     def here_env_signs(self, code, scan):
-        """The environment signs of the run that just ended here (EnvScan), when they make it
-        an environment error: it failed (not a time limit) with exit 127, or with the signs.
-        When its output names failed tests and the exit is not 127, only a program's own
-        message counts (standalone()): a failing test may quote the same words."""
         if not code or self.remote or self.timed_out or self.env_scan is None:
             return []
         return self.env_scan.signs(code, own_only=code != ENV_EXIT and bool(scan.failures))
 
     def rerun_failed(self, root, commands, groups, first_code):
-        """Run the failed test files of each affected.commands directory once with its
-        template: the record's `rerun` entry, its exit_code the first failing one's."""
         runs, started = [], time.monotonic()
         for directory, tests in groups.items():
             text, cwd = affected_text(root, commands, directory, tests)
@@ -4045,14 +3500,11 @@ class Gate:
                 warn(f'could not start the rerun: {exc}')
                 code, tail, seconds = first_code, None, 0.0
             runs.append({'dir': directory, 'command': text, 'tests': tests, 'exit_code': code,
-                         'duration_s': round(seconds, 1),
-                         'output_tail': tail.text() if tail else ''})
+                         'duration_s': round(seconds, 1), 'output_tail': tail.text() if tail else ''})
             if self.timed_out:
-                runs[-1]['timed_out'] = self.timed_out_report(
-                    scan, [dir_relative(t, directory) for t in tests])
+                runs[-1]['timed_out'] = self.timed_out_report(scan, [dir_relative(t, directory) for t in tests])
         return {'exit_code': next((r['exit_code'] for r in runs if r['exit_code']), 0),
-                'first_exit_code': first_code,
-                'duration_s': round(time.monotonic() - started, 1), 'runs': runs}
+                'first_exit_code': first_code, 'duration_s': round(time.monotonic() - started, 1), 'runs': runs}
 
     def execute(self, info):
         start_iso = now_iso()
@@ -4100,8 +3552,7 @@ class Gate:
                     flaky = [{'file': path, 'tests': tests} for path, tests in names.items()]
                     warn('PASSED ONLY ON RERUN: the rerun passed, so the run counts as passed '
                          'but is marked rerun-only for a reviewer to look at; these tests '
-                         'failed first: ' + '; '.join(
-                             f"{f['file']} ({', '.join(f['tests'])})" for f in flaky))
+                         'failed first: ' + '; '.join(f"{f['file']} ({', '.join(f['tests'])})" for f in flaky))
                 elif self.rerun_signs:
                     warn(f'the rerun hit an {ENV_ERROR} (exit {code}; '
                          + ' | '.join(dict.fromkeys(self.rerun_signs))
@@ -4111,16 +3562,14 @@ class Gate:
                     warn(f'the rerun failed too (exit {code}): the run counts as failed')
                 timed_out = next((dict(r['timed_out'], dir=r['dir']) for r in rerun['runs']
                                   if r.get('timed_out')), None)
-        record = {
-            'fingerprint': info and info['fingerprint'], 'tree': info and info['tree'],
+        record = {'fingerprint': info and info['fingerprint'], 'tree': info and info['tree'],
             'repo': info and info['repo'], 'command': self.command, 'cwd': str(self.cwd),
             'rel_cwd': info and info['rel_cwd'], 'exit_code': code, 'duration_s': duration,
             'output_tail': tail.text(), 'agent': self.me['agent'], 'time': start_iso,
             'finished': now_iso(), 'rerun_reason': self.rerun, 'content_changed': changed,
             'reusable': info is not None and code == 0 and not changed,
             'purpose': None, 'purpose_reason': None, 'profile': profile,
-            'profile_key': info and info['profile_key'], 'reaped': reaped, 'host': host,
-        }
+            'profile_key': info and info['profile_key'], 'reaped': reaped, 'host': host, }
         if rerun is not None:
             record.update(rerun=rerun, flaky=flaky or [], rerun_only=bool(flaky))
         if timed_out:
@@ -4159,8 +3608,7 @@ class Gate:
         self.finish_env_gap(code)
         if info is not None and full:
             self.ran = {'info': info, 'seconds': seconds, 'sample': record['reusable'],
-                        'time': start_iso, 'files': files if code == 0 else {},
-                        'flaky': flaky or []}
+                        'time': start_iso, 'files': files if code == 0 else {}, 'flaky': flaky or []}
         elif info is not None and flaky:
             count_flaky_in_project(info, flaky, start_iso)
         if changed:
@@ -4188,11 +3636,8 @@ class Gate:
 # v1 light holders still reserve resources in the shared queue and appear in status.
 LIGHT_BUDGET_FALLBACK = 20.0  # cores, when the test slice's CPU limit cannot be read
 
-
 def light_budget():
-    """The test slice's CPU limit in cores; the light path's reservations stay within it."""
     return tests_slice_cores() or LIGHT_BUDGET_FALLBACK
-
 
 class Tail:
     def __init__(self, spool=None):
@@ -4230,7 +3675,6 @@ class Tail:
 # ---------------------------------------------------------------- failure output files
 
 def sweep_failure_files(directory, now=None):
-    """Remove failure outputs older than CLEANUP_DAYS and live files left by gone runs."""
     now = time.time() if now is None else now
     try:
         entries = list(directory.iterdir())
@@ -4244,10 +3688,7 @@ def sweep_failure_files(directory, now=None):
         except OSError:
             pass
 
-
 def spool_open():
-    """(path, file) of this run's live output, `failures/live-<pid>-<id>.log` in the state dir;
-    (None, None) when it cannot be created. A passing run removes it."""
     directory = state_dir() / FAILURE_DIR
     try:
         directory.mkdir(parents=True, exist_ok=True)
@@ -4255,7 +3696,6 @@ def spool_open():
         return path, open(path, 'wb')
     except OSError:
         return None, None
-
 
 class FailureBlocks:
     """Finds the failure blocks of bun test, pytest and unittest output, line by line: bun's
@@ -4283,9 +3723,6 @@ class FailureBlocks:
             self.open = None
 
     def _add(self, number, text):
-        """Add a line to the open block; past FAILURE_BLOCK_BYTES the middle goes (a marker
-        stays), so the block keeps its start and its end, where pytest and unittest print
-        the assertion message."""
         block = self.open
         block[1].append(text)
         block[4] += len(text.encode()) + 1
@@ -4303,7 +3740,6 @@ class FailureBlocks:
 
     @staticmethod
     def _head_lines(lines):
-        """How many leading lines make up the first quarter of FAILURE_BLOCK_BYTES."""
         size = 0
         for count, line in enumerate(lines):
             size += len(line.encode()) + 1
@@ -4344,15 +3780,11 @@ class FailureBlocks:
         self._close()
         return self.blocks
 
-
 def cut_line(raw, limit=None):
-    """A line of the output as text, at most `limit` bytes (default FAILURE_LINE_BYTES; cut,
-    and marked)."""
     limit = FAILURE_LINE_BYTES if limit is None else limit
     cut = len(raw) > limit
     text = raw[:limit].decode(errors='replace').rstrip('\r\n')
     return text + ' [... line cut ...]' if cut else text
-
 
 def bound_failure_output(source, target, cap=None):
     """Copy the output file `source` to `target`, within about cap bytes: whole when it fits,
@@ -4394,8 +3826,6 @@ def bound_failure_output(source, target, cap=None):
         todo.append((first, lines, cut, end))
 
     def take(lines, share):
-        """lines within share bytes: all of them, else the first quarter and the last
-        three quarters with a marker between (the assertion message is at the end)."""
         if sum(len(x.encode()) + 1 for x in lines) <= share:
             return lines, False
         # The head is exactly the block's first `limit` bytes (the last line may be cut).
@@ -4443,8 +3873,7 @@ def bound_failure_output(source, target, cap=None):
         if index == 0:
             share = FAILURE_BLOCK_BYTES
         else:
-            share = min(FAILURE_BLOCK_BYTES, max(FAILURE_BLOCK_MIN_BYTES,
-                                                 left // (len(todo) - index)))
+            share = min(FAILURE_BLOCK_BYTES, max(FAILURE_BLOCK_MIN_BYTES, left // (len(todo) - index)))
         taken, _ = take(lines, share)
         left -= sum(len(x.encode()) + 1 for x in taken)
         kept += 1
@@ -4465,7 +3894,6 @@ def bound_failure_output(source, target, cap=None):
             sink.write(line + '\n')
     return True
 
-
 def close_spool(tail):
     with tail.lock:
         if tail.spool:
@@ -4476,11 +3904,7 @@ def close_spool(tail):
             tail.spool = None
         tail.spooled = max(tail.spooled, 0)
 
-
 def keep_failure_output(tail, spool_path, note=None):
-    """Close the live output and keep it, bounded, as the failure file: the record's
-    `failure_output` (path, sha256, bytes, truncated), or None when it cannot be kept. note,
-    when given, is the file's first line."""
     close_spool(tail)
     if spool_path is None:
         return None
@@ -4515,14 +3939,11 @@ def keep_failure_output(tail, spool_path, note=None):
     finally:
         spool_path.unlink(missing_ok=True)
 
-
 def drop_spool(tail, spool_path):
-    """A passing run keeps no output file."""
     if tail is not None:
         close_spool(tail)
     if spool_path is not None:
         spool_path.unlink(missing_ok=True)
-
 
 def pump(stream, out, tail, scan=None, key=None, env=None):
     fd = stream.fileno()
@@ -4550,11 +3971,9 @@ RERUN_TOOLS = {'bun-test': 'bun test', 'unittest': 'unittest',
 SHELL_KEYWORDS = {'if', 'then', 'else', 'elif', 'fi', '!', '{', '}'}
 # Commands known not to start a test runner: build tools, text and file commands.
 NO_TEST_COMMANDS = {'vite', 'svelte-kit', 'svelte-check', 'tsc', 'printf', 'echo', 'grep',
-                    'true', 'false', ':', 'exit', 'test', '[', 'mkdir', 'rm', 'cp', 'mv',
-                    'touch', 'cat'}
+                    'true', 'false', ':', 'exit', 'test', '[', 'mkdir', 'rm', 'cp', 'mv', 'touch', 'cat'}
 # Options that run a command in another directory (uv run, the test runners, package managers).
-CWD_OPTIONS = {'-C', '--chdir', '--cwd', '--directory', '--project', '--prefix', '--dir',
-               '--workspace', '-w'}
+CWD_OPTIONS = {'-C', '--chdir', '--cwd', '--directory', '--project', '--prefix', '--dir', '--workspace', '-w'}
 PYTEST_CONFIGS = ('pytest.ini', '.pytest.ini', 'pyproject.toml', 'setup.cfg', 'tox.ini')
 PYTEST_STOP = re.compile(r'(?<![\w-])(?:-[a-wyzA-Z]*x\w*|--exitfirst|--maxfail|--sw|'
                          r'--stepwise\S*|--sw-skip)(?![\w-])')
@@ -4579,16 +3998,7 @@ PT_DURATION = re.compile(r'([\d.]+)s (?:setup|call|teardown) +(\S.*)')
 PT_WORDS = {'failed', 'passed', 'error', 'errors', 'skipped', 'xfailed', 'xpassed',
             'deselected', 'warning', 'warnings', 'rerun'}
 
-
 class TestScan:
-    """What the failed-test rerun needs from a run's output, read line by line while it
-    streams, per output stream (bun and unittest write to stderr, pytest to stdout).
-    failures are (tool, where, name): where is the file (bun, pytest) or test id (unittest)
-    the failure names, None when it names none; counted is how many failures the summary
-    lines report and summaries how many complete summary lines each tool printed; problems
-    are reasons the output shows the run is not just some failed tests. It also adds up
-    each test file's time from bun's per-test times and pytest's `slowest durations`
-    section (file_seconds())."""
 
     def __init__(self):
         self.lock = threading.Lock()  # the stdout and stderr pumps feed it from two threads
@@ -4623,9 +4033,6 @@ class TestScan:
         self.partial = {}
 
     def unfinished(self, named=()):
-        """([test files], how the output shows it) for a run stopped at its time limit:
-        the file under serial bun's last header, or in a parallel run the named files
-        (relative to the command's directory) with no result; ([], why not) otherwise."""
         if not self.bun_started:
             return [], 'only bun test output shows which test files had not finished'
         if not self.bun_passes:
@@ -4645,11 +4052,6 @@ class TestScan:
             self.problems.append(why)
 
     def file_seconds(self, cwd, root=None, pytest=False):
-        """{test file: seconds}, slowest first; a file found in the repository at root is
-        named by its repository path, as the flaky tests are. pytest's times count only
-        when pytest is true (the command passes it --durations=0); bun's only when the
-        output listed every passed and failed test: run by an AI agent (CLAUDECODE=1) bun
-        prints only the failed ones."""
         parts = [('pytest', self.pt_seconds)] if pytest else []
         if self.bun_results and self.bun_results == self.bun_counted:
             parts.append(('bun test', self.bun_seconds))
@@ -4665,8 +4067,6 @@ class TestScan:
                 for path, seconds in sorted(times.items(), key=lambda item: -item[1])}
 
     def _bun_time(self, key, value, unit):
-        """A pass or fail line under a file counts toward the summaries' pass + fail, timed
-        or not: bun prints no time for a very fast test, which adds none."""
         path = self.bun_file.get(key)
         if not path:
             return
@@ -4759,8 +4159,7 @@ class TestScan:
                 self._problem(f'pytest could not collect {m[1]}')
             else:
                 self._fail('pytest', m[1], m[2])
-        elif (m := PT_STATS.fullmatch(line)) and all(
-                part.split()[1] in PT_WORDS for part in m[1].split(', ')):
+        elif (m := PT_STATS.fullmatch(line)) and all(part.split()[1] in PT_WORDS for part in m[1].split(', ')):
             self.summaries['pytest'] += 1
             for part in m[1].split(', '):
                 count, word = part.split()
@@ -4770,10 +4169,7 @@ class TestScan:
 
 DURATIONS_0 = re.compile(r'(?<!\S)--durations(?:=|\s+)0(?!\S)')
 
-
 def pytest_durations_0(argv, cwd):
-    """Whether the command passes --durations=0: in its own words, or to pytest in the
-    package.json script it runs."""
     text = argv[0] if len(argv) == 1 else shlex.join(argv)
     if DURATIONS_0.search(text):
         return True
@@ -4781,20 +4177,14 @@ def pytest_durations_0(argv, cwd):
     return not isinstance(runs, str) and any(
         runner == 'pytest' and DURATIONS_0.search(shlex.join(args)) for runner, args in runs)
 
-
 def package_scripts(cwd):
-    """The scripts of cwd's package.json, or None when it has none that can be read."""
     try:
         scripts = json.loads((Path(cwd) / 'package.json').read_text()).get('scripts')
     except (OSError, ValueError, AttributeError):
         return None
     return scripts if isinstance(scripts, dict) else None
 
-
 def _runner_form(words):
-    """(runner, args) when words, after `VAR=value` assignments, are a test run the rerun
-    trusts: `bun test ...`, `pytest ...` or `python -m unittest|pytest ...`, optionally
-    after `uv run <options>` that keep the directory; None otherwise."""
     words = _strip_assignments(words)
     if words[:2] == ['uv', 'run']:
         i = _skip_options(words, 2, UV_VALUE)
@@ -4810,22 +4200,13 @@ def _runner_form(words):
         return None
     return _unwrap(words)
 
-
 def _bun_script(words):
-    """(script name, forwarded arguments) of `bun run <script> [--] [args]`, or None."""
     if words[:2] != ['bun', 'run'] or len(words) < 3 or words[2].startswith('-'):
         return None
     extra = words[3:]
     return words[2], extra[1:] if extra[:1] == ['--'] else extra
 
-
 def test_runs(command, cwd, depth=0):
-    """[(runner, args)] of the test run a shell string makes in cwd, when the rerun can
-    vouch that a failed test is its only failure; otherwise why not. Trusted is a single
-    command with no shell operators, variables or substitutions (see _runner_form), or
-    `bun run <script>` whose package.json script is such a command, optionally after
-    `bun run <script> &&` steps: each of those runs in its own process, and its failure
-    stops the tests. Arguments after the script name are appended to it, as bun does."""
     if any(c in command for c in '$`'):
         return 'the command expands variables or substitutions, which the gate cannot follow'
     try:
@@ -4864,11 +4245,7 @@ def test_runs(command, cwd, depth=0):
         return f'the package.json script `{script[0]}` runs no test the rerun trusts'
     return runs + inner
 
-
 def script_test_runs(script, cwd, depth):
-    """Every test run `bun run <script> [args]` can reach: its pre<script>, then its body
-    with the arguments appended; [] when neither can start a test runner at all (a build).
-    Why not when one is there that the gate cannot list, or a post<script> runs after."""
     name, extra = script
     scripts = package_scripts(cwd) or {}
     body = scripts.get(name)
@@ -4890,9 +4267,7 @@ def script_test_runs(script, cwd, depth):
         inner = []
     return runs + inner
 
-
 def _plain_words(words):
-    """words without leading shell keywords, assignments and launchers."""
     while words and words[0] in SHELL_KEYWORDS:
         words = words[1:]
     words = _strip_assignments(words)
@@ -4900,13 +4275,7 @@ def _plain_words(words):
         words = inner
     return words
 
-
 def may_run_tests(text, cwd, depth):
-    """Whether text could start a test runner. It cannot only when every command it runs is
-    one of NO_TEST_COMMANDS (after assignments and launchers) or `bun run` of scripts that
-    cannot either (with their pre and post scripts); anything else, including a wrapper,
-    a command or process substitution anywhere in the text (a `${VAR:-value}` expansion is
-    fine) or text that cannot be read, may."""
     if depth > 5 or any(s in text for s in ('$(', '`', '<(', '>(')):
         return True
     try:
@@ -4923,17 +4292,11 @@ def may_run_tests(text, cwd, depth):
         name, extra = script
         bodies = [scripts.get(n) for n in (f'pre{name}', f'post{name}') if n in scripts]
         if any(not isinstance(b, str) or may_run_tests(b, cwd, depth + 1) for b in bodies) \
-                or may_run_tests(' '.join([scripts[name], *map(shlex.quote, extra)]),
-                                 cwd, depth + 1):
+                or may_run_tests(' '.join([scripts[name], *map(shlex.quote, extra)]), cwd, depth + 1):
             return True
     return False
 
-
 def template_runs(command, cwd):
-    """Every test run an affected.commands template the gate filled in can reach. The
-    project registered it and the gate runs it in its own directory, so its shell shape is
-    trusted; each `bun run <script>` in it is listed like a script of `run`. Why not when a
-    runner there is one whose output the gate cannot read, or a test run cannot be listed."""
     try:
         commands = split_commands(command)
     except UnreadableShellInput:
@@ -4958,18 +4321,14 @@ def template_runs(command, cwd):
             return f'`{shlex.join(words)}` may run tests the gate cannot list'
     return runs or 'the command runs no bun test, unittest or pytest'
 
-
 def _short_flags(word, values):
-    """The one-letter options a word such as `-vx` sets, up to one that takes a value."""
     if not word.startswith('-') or word.startswith('--') or not word[1:].isalpha():
         return ''
     flags = word[1:]
     cut = next((i for i, c in enumerate(flags) if c in values), None)
     return flags if cut is None else flags[:cut]
 
-
 def fail_fast(runner, args, cwd):
-    """True when this test run stops at its first failure, by an option or a config file."""
     names = [w.split('=', 1)[0] for w in args]
     if runner == 'bun-test':
         try:
@@ -4996,10 +4355,7 @@ def fail_fast(runner, args, cwd):
             break
     return False
 
-
 def unittest_bases(runs, cwd):
-    """The directories unittest test ids are relative to: the top-level (or start)
-    directory of `discover`, cwd otherwise."""
     bases = []
     for runner, args in runs:
         if runner == 'unittest':
@@ -5009,8 +4365,7 @@ def unittest_bases(runs, cwd):
             while i < len(args):
                 word = args[i]
                 name, _, value = word.partition('=')
-                if name in ('-s', '--start-directory', '-t', '--top-level-directory', '-p',
-                            '--pattern', '-k'):
+                if name in ('-s', '--start-directory', '-t', '--top-level-directory', '-p', '--pattern', '-k'):
                     if not value and i + 1 < len(args):
                         i += 1
                         value = args[i]
@@ -5023,9 +4378,7 @@ def unittest_bases(runs, cwd):
             bases.append(Path(cwd) / (top or start))
     return bases
 
-
 def failure_file(tool, where, scan, runs, cwd):
-    """The file a failure names, as an existing path, or None."""
     if where is None:
         return None
     if tool == 'unittest':
@@ -5038,11 +4391,7 @@ def failure_file(tool, where, scan, runs, cwd):
         candidates = [Path(cwd) / where]
     return next((p for p in candidates if p.is_file()), None)
 
-
 def rerun_plan(scan, tools, cwd, root, commands):
-    """How to rerun the failed test files once: ({affected.commands directory: [repo
-    paths]}, {repo path: [failed test names]}), or why they are not rerun. tools is what
-    test_runs() returned for the command."""
     if isinstance(tools, str):
         return tools
     stopper = next((runner for runner, args in tools if fail_fast(runner, args, cwd)), None)
@@ -5083,19 +4432,13 @@ def rerun_plan(scan, tools, cwd, root, commands):
         groups.setdefault(directory, []).append(path)
     return groups, names
 
-
 def affected_text(root, commands, directory, tests):
-    """(command, cwd) that runs tests (repo paths) with directory's affected.commands
-    template."""
     rel = [t if directory == '.' else t[len(directory) + 1:] for t in tests]
     text = commands[directory].replace('{tests}', ' '.join(map(shlex.quote, rel)))
     return text, root if directory == '.' else root / directory
 
-
 def dir_relative(test, directory):
-    """A repo path relative to directory (a repo-relative directory, '.' for the root)."""
     return test if directory == '.' else os.path.relpath(test, directory)
-
 
 def fmt_seconds(seconds):
     seconds = int(seconds)
@@ -5105,14 +4448,12 @@ def fmt_seconds(seconds):
         return f'{seconds // 60}m{seconds % 60:02d}s'
     return f'{seconds // 3600}h{seconds % 3600 // 60:02d}m'
 
-
 def fmt_bytes(count):
     for unit in ('B', 'KiB', 'MiB'):
         if count < 1024:
             return f'{count:.0f} {unit}' if unit == 'B' else f'{count:.1f} {unit}'
         count /= 1024
     return f'{count:.1f} GiB'
-
 
 def print_reuse(record, command):
     print('suite-gate: this content already passed with the same command; not running it again.')
@@ -5140,7 +4481,6 @@ def print_reuse(record, command):
           'investigated), rerun with:')
     print(f'  suite-gate.py run --rerun "<reason>" -- {command}')
 
-
 def describe_purpose(record):
     purpose = record.get('purpose')
     if purpose == 'reason':
@@ -5151,7 +4491,6 @@ def describe_purpose(record):
         return (f"large selection, {len(record.get('selected_tests') or [])} of "
                 f"{record.get('suite_tests')} test files")
     return purpose
-
 
 def _drive(gate, action):
     """action() with the gate's entries released after, then the cleanup check of a full
@@ -5173,7 +4512,6 @@ def _drive(gate, action):
         check_cleanup(gate.ran, gate.command, gate.cwd)
     return result
 
-
 def _guarded(body):
     """body() with interrupts and gate errors turned into exit codes."""
     for sig in SIGNALS:
@@ -5186,19 +4524,14 @@ def _guarded(body):
         warn(str(exc))
         return 2
 
-
 PURPOSE_CHOICES = ('--purpose release (before a release), --purpose post-merge (after a batch '
                    'is merged, only in a project without an affected-test map), or --reason '
                    '"<why the full suite is needed>"')
 
-
 def post_merge_command():
     return affected_command() + ' --base <commit the batch started from> --purpose post-merge'
 
-
 def post_merge_refused(purpose):
-    """2 after refusing a post-merge full suite in a project with an affected-test map in
-    the current directory; None when it may run."""
     if purpose != 'post-merge' or not is_mapped(load_registry(Path.cwd()) or {}):
         return None
     warn('this project has an affected-test map, so after a batch is merged the gate runs the '
@@ -5208,9 +4541,7 @@ def post_merge_refused(purpose):
          'run it with --reason "<why the full suite is needed>" instead of --purpose post-merge.')
     return 2
 
-
 def run_args_error(rerun, purpose, reason):
-    """What is wrong with run's --rerun, --purpose and --reason, or None."""
     if rerun is not None and not rerun.strip():
         return '--rerun needs a reason'
     if reason is not None and not reason.strip():
@@ -5219,15 +4550,12 @@ def run_args_error(rerun, purpose, reason):
         return 'give either --purpose or --reason, not both'
     return None
 
-
 def purpose_flags(purpose, reason):
     if reason:
         return ('--reason', reason.strip())
     return ('--purpose', purpose) if purpose else ()
 
-
 def command_words(argv):
-    """argv as the words it runs: a shell string split as sh would, None when it cannot be."""
     if len(argv) != 1:
         return list(argv)
     try:
@@ -5235,11 +4563,7 @@ def command_words(argv):
     except ValueError:
         return None
 
-
 def registered_form(cwd, argv):
-    """The registered full suite that argv runs in cwd but written in another form (split
-    arguments or other spelling of the same words), so its fingerprint differs; None when
-    argv matches a registered suite exactly or none."""
     root = repo_root(cwd)
     if root is None:
         return None
@@ -5252,9 +4576,7 @@ def registered_form(cwd, argv):
     if any(len(argv) == 1 and normalize_command(argv) == s['command'] for s in suites):
         return None
     words = command_words(argv)
-    return next((s for s in suites if words and words == command_words([s['command']])),
-                None)
-
+    return next((s for s in suites if words and words == command_words([s['command']])), None)
 
 def cmd_run(rerun, purpose, reason, argv):
     error = run_args_error(rerun, purpose, reason)
@@ -5290,14 +4612,10 @@ def cmd_run(rerun, purpose, reason, argv):
 # Dependencies a suite directory gets installed in a fresh checkout, by the lockfile it holds.
 # The first lockfile found decides, so a directory with a bun lockfile is never `npm ci`ed.
 PREPARE_STEPS = (('bun.lock', ['bun', 'install', '--frozen-lockfile']),
-                 ('bun.lockb', ['bun', 'install', '--frozen-lockfile']),
-                 ('package-lock.json', ['npm', 'ci']))
-
+                 ('bun.lockb', ['bun', 'install', '--frozen-lockfile']), ('package-lock.json', ['npm', 'ci']))
 
 @contextlib.contextmanager
 def clean_checkout(root, commit):
-    """A temporary detached checkout of commit, a worktree of root's repository under the
-    state dir; the directory and its worktree entry are removed however the block ends."""
     parent = state_dir() / 'checkouts'
     parent.mkdir(parents=True, exist_ok=True)
     # No signal between creating the directory and the try that removes it.
@@ -5325,26 +4643,24 @@ def clean_checkout(root, commit):
             warn(f'could not remove the temporary checkout {path}; remove it and run '
                  '`git worktree prune`')
 
-
 def copy_included(root, checkout, registry):
-    """Copy the ignored `fingerprint_include` files of root into checkout. The fingerprint
-    takes these files from the work tree, so the checkout gets the original tree's ignored
-    ones and its records match that tree; tracked and new files stay as checked out."""
     found = sorted({str(p.relative_to(root)) for pattern in include_patterns(registry)
                     for p in root.glob(pattern) if p.is_file()})
     if found:
-        for rel in _git_paths(['ls-files', '--others', '--ignored', '--exclude-standard',
-                               '--', *found], root):
+        for rel in _git_paths(['ls-files', '--others', '--ignored', '--exclude-standard', '--', *found], root):
             target = checkout / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(root / rel, target)
 
+def output_pumps(child, tail, scan, env_scan):
+    return [threading.Thread(target=pump, args=(stream, out, tail, scan, key, env_scan), daemon=True)
+            for key, stream, out in (('out', child.stdout, sys.stdout.buffer), ('err', child.stderr, sys.stderr.buffer))]
 
 def prepare_dependencies(directory):
-    """Install the dependencies directory's lockfile names; what failed, or None. It runs
-    in its own session, ended with whatever it left running however it ends. Its output is
-    passed through and, when it fails, kept as a failure file whose path the reason names,
-    with the programs its environment signs say were not found."""
+    def failure(reason):
+        note = f'[{ENV_ERROR}: preparing {directory} failed ({reason}); the tests did not run: not a test failure]\n'
+        kept = keep_failure_output(tail, spool_path, note=note)
+        return reason + (f"; full output: {kept['path']}" if kept else '')
     for lockfile, command in PREPARE_STEPS:
         if (directory / lockfile).is_file():
             text = shlex.join(command)
@@ -5362,16 +4678,10 @@ def prepare_dependencies(directory):
                 reason = f'{text} could not start: ' + (
                     f'missing program {command[0]} (not found); ' if isinstance(
                         exc, FileNotFoundError) else '') + str(exc)
-                kept = keep_failure_output(tail, spool_path, note=(
-                    f'[{ENV_ERROR}: preparing {directory} failed ({reason}); the tests did not '
-                    'run: not a test failure]\n'))
-                return reason + (f"; full output: {kept['path']}" if kept else '')
+                return failure(reason)
             # Started while the signals are blocked, so the threads keep them blocked and
             # only this thread takes them (none can cut the grace wait below short).
-            pumps = [threading.Thread(target=pump, args=(stream, out, tail, None, key, scan),
-                                      daemon=True)
-                     for key, stream, out in (('out', child.stdout, sys.stdout.buffer),
-                                              ('err', child.stderr, sys.stderr.buffer))]
+            pumps = output_pumps(child, tail, None, scan)
             code = None  # stays None when a signal ends the wait
             try:
                 for thread in pumps:
@@ -5395,18 +4705,10 @@ def prepare_dependencies(directory):
             missing = missing_programs(scan.signs(code))
             reason = f'{text} exited {code}' + (
                 f"; missing program {', '.join(missing)} (not found)" if missing else '')
-            kept = keep_failure_output(tail, spool_path, note=(
-                f'[{ENV_ERROR}: preparing {directory} failed ({reason}); the tests did not '
-                'run: not a test failure]\n'))
-            return reason + (f"; full output: {kept['path']}" if kept else '')
+            return failure(reason)
     return None
 
-
 def start_registered(suite, cwd, flags, started, relay):
-    """Start `run` of a registered suite in cwd as its own gate process, so it queues for a
-    host slot like any other suite while the others run; with relay its output lines carry
-    the suite's directory. The process gets no terminal signals: stop_registered forwards
-    them."""
     argv = [sys.executable, str(SCRIPT), 'run', *flags, '--', suite['command']]
     pipe = subprocess.PIPE if relay else None
     # No signal between starting it and listing it in started with its output read; a
@@ -5419,19 +4721,15 @@ def start_registered(suite, cwd, flags, started, relay):
         started.append(child)
         if relay:
             prefix = f"[{suite['cwd']}] ".encode()
-            for stream, out in ((child.stdout, sys.stdout.buffer),
-                                (child.stderr, sys.stderr.buffer)):
-                thread = threading.Thread(target=relay_lines, args=(stream, out, prefix),
-                                          daemon=True)
+            for stream, out in ((child.stdout, sys.stdout.buffer), (child.stderr, sys.stderr.buffer)):
+                thread = threading.Thread(target=relay_lines, args=(stream, out, prefix), daemon=True)
                 thread.start()
                 child.relays.append(thread)
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
     return child
 
-
 RELAY_LOCK = threading.Lock()
-
 
 class LinePrefix:
     """Chunks of two streams written to out line by line, each line with prefix."""
@@ -5451,13 +4749,11 @@ class LinePrefix:
             if rest:
                 self.add(key, b'\n')
 
-
 def relay_lines(stream, out, prefix):
     for line in iter(stream.readline, b''):
         with RELAY_LOCK:
             out.write(prefix + line + (b'' if line.endswith(b'\n') else b'\n'))
             out.flush()
-
 
 def wait_registered(child):
     code = child.wait()
@@ -5465,11 +4761,7 @@ def wait_registered(child):
         thread.join()
     return 128 - code if code < 0 else code
 
-
 def stop_registered(started, signum):
-    """Pass an interrupt (or SIGTERM when a start failed) on to the registered suites still
-    running and wait until each has ended its suite, so the checkout is removed only after
-    them."""
     for sig in SIGNALS:
         signal.signal(sig, signal.SIG_IGN)
     running = [child for child in started if child.poll() is None]
@@ -5484,12 +4776,16 @@ def stop_registered(started, signum):
                 stream.close()
         wait_registered(child)
 
+@contextlib.contextmanager
+def head_checkout(root, commit):
+    warn(f'testing HEAD {commit[:12]} in a temporary clean checkout; later changes to {root} do not affect the run')
+    if git(['status', '--porcelain'], root).stdout.strip():
+        warn(f'{root} has uncommitted changes; they are not tested. Commit them first to include them.')
+    with clean_checkout(root, commit) as checkout:
+        warn(f'temporary checkout: {checkout} (removed when the run ends)')
+        yield checkout
 
 def cmd_run_registered(names, rerun, purpose, reason):
-    """Run the registered full suites, all or those named by directory or command, in their
-    registered form, each through the gate, in a temporary clean checkout of HEAD. They
-    start together and the gate's host-slot admission decides how many run at once; every
-    suite runs whatever the others do, and the exit code is the first failing one's."""
     error = run_args_error(rerun, purpose, reason)
     if error:
         warn(error)
@@ -5504,13 +4800,10 @@ def cmd_run_registered(names, rerun, purpose, reason):
     if root is None:
         warn('run --registered: not in a Git work tree')
         return 2
-    head = git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], root)
-    if head.returncode != 0:
+    commit = head_commit(root)
+    if commit is None:
         warn('run --registered: HEAD is not a commit yet')
         return 2
-    commit = head.stdout.strip()
-    extra = {'purpose': 'reason' if reason else purpose,
-             'purpose_reason': reason.strip() if reason else None}
 
     def named(suite, name):
         return name.strip() == suite['command'] or _dir_key(name) == suite['cwd']
@@ -5533,15 +4826,14 @@ def cmd_run_registered(names, rerun, purpose, reason):
         if names:
             suites = [s for s in suites if any(named(s, n) for n in names)]
         flags = (*purpose_flags(purpose, reason), *(('--rerun', rerun.strip()) if rerun else ()))
-        started, results, prepared = [], [], {}
+        started, results, prepare = [], [], functools.cache(prepare_dependencies)
         try:
             for suite in suites:
                 warn(f"full suite in {suite['cwd']}: {suite['command']}")
                 cwd = suite_cwd(checkout, suite)
-                if cwd not in prepared:
-                    prepared[cwd] = prepare_dependencies(cwd)
-                if prepared[cwd]:
-                    prepare_failed(suite['cwd'], prepared[cwd])
+                prep_failure = prepare(cwd)
+                if prep_failure:
+                    prepare_failed(suite['cwd'], prep_failure)
                     results.append((suite, None))
                     continue
                 try:
@@ -5565,13 +4857,7 @@ def cmd_run_registered(names, rerun, purpose, reason):
         return next((code for code in codes if code), 0)
 
     def body():
-        warn(f'testing HEAD {commit[:12]} in a temporary clean checkout; later changes to '
-             f'{root} do not affect the run')
-        if git(['status', '--porcelain'], root).stdout.strip():
-            warn(f'{root} has uncommitted changes; they are not tested. Commit them first '
-                 'to include them.')
-        with clean_checkout(root, commit) as checkout:
-            warn(f'temporary checkout: {checkout} (removed when the run ends)')
+        with head_checkout(root, commit) as checkout:
             return run_suites(checkout)
     return _guarded(body)
 
@@ -5579,16 +4865,13 @@ def cmd_run_registered(names, rerun, purpose, reason):
 # ---------------------------------------------------------------- affected tests
 
 def is_mapped(registry):
-    """True when the registry has an affected-test map."""
     if isinstance(registry, dict) and registry.get('map_error'):
         return True
     affected = registry.get('affected') if isinstance(registry, dict) else None
     return isinstance(affected, dict) and bool(affected.get('map'))
 
-
 def affected_command():
     return shlex.join(['uv', 'run', '--no-project', 'python', str(SCRIPT), 'affected'])
-
 
 def _strings(value, what, allow_empty=True):
     if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value) \
@@ -5596,11 +4879,9 @@ def _strings(value, what, allow_empty=True):
         raise ValueError(f'{what} must be a list of non-empty strings')
     return value
 
-
 def _dir_key(path):
     path = path.strip('/')
     return '.' if path in ('', '.') else os.path.normpath(path)
-
 
 def read_map(registry):
     """The checked affected-test map: commands by directory, rules, shared paths, full
@@ -5641,13 +4922,9 @@ def read_map(registry):
             'shared': shared, 'branch': branch, 'suites': suites, 'share': share,
             'checks': [dict(c, cwd=_dir_key(c.get('cwd', '.'))) for c in checks]}
 
-
 def due_checks(amap, changed):
-    """The affected.checks (a command run in a directory, such as a type check) whose paths
-    the changed files touch."""
     return [c for c in amap['checks']
             if any(glob_match(path, p) for path in changed for p in c['paths'])]
-
 
 def read_full_suites(registry):
     """The registry's full suites as [{command, cwd}], plus depends_on where declared.
@@ -5664,16 +4941,11 @@ def read_full_suites(registry):
                  **({'depends_on': s['depends_on']} if 'depends_on' in s else {}))
             for s in suites]
 
-
 def suite_cwd(root, suite):
-    """The directory a registered full suite runs in."""
     return root if suite['cwd'] == '.' else root / suite['cwd']
 
-
 def glob_match(path, pattern):
-    """Path glob: `*` and `?` stay within one directory, `**` spans directories."""
     return _glob_regex(pattern).fullmatch(path) is not None
-
 
 @functools.lru_cache(maxsize=1024)
 def _glob_regex(pattern):
@@ -5690,17 +4962,13 @@ def _glob_regex(pattern):
             i += 1
     return re.compile(''.join(out))
 
-
 def _git_paths(args, root):
     result = git([args[0], '-z', *args[1:]], root)
     if result.returncode != 0:
         raise RuntimeError(f'git {" ".join(args[:2])} failed: {result.stderr.strip()}')
     return [p for p in result.stdout.split('\0') if p]
 
-
 def change_base(root, base, branch):
-    """(commit, description) the change is measured from: base when given, else the
-    merge-base of HEAD and the integration branch."""
     if base is None and branch is None:
         raise RuntimeError('the registry names no integration_branch; add it or pass --base')
     if base is not None:
@@ -5713,44 +4981,31 @@ def change_base(root, base, branch):
         raise RuntimeError(f'no merge-base of HEAD and {branch}: {result.stderr.strip()}')
     return result.stdout.strip(), f'merge-base of HEAD and {branch}'
 
-
 def changed_files(root, base):
-    """Files that differ from base: committed, uncommitted and new files not ignored."""
     diff = _git_paths(['diff', '--name-only', '--no-renames', base, '--'], root)
     new = _git_paths(['ls-files', '--others', '--exclude-standard'], root)
     return sorted(set(diff) | set(new))
 
-
 def _split_registry(data):
-    """(registry without affected.map, [rule as sorted JSON]), or None when it has no map list."""
     affected = data.get('affected') if isinstance(data, dict) else None
     if not isinstance(affected, dict) or not isinstance(affected.get('map'), list):
         return None
     rest = dict(data, affected={k: v for k, v in affected.items() if k != 'map'})
     return rest, [json.dumps(rule, sort_keys=True) for rule in affected['map']]
 
-
 def base_registry(root, base):
-    """The parsed .suite-gate.json at commit base, or None when it is missing or unreadable."""
     result = git(['show', f'{base}:{REGISTRY_NAME}'], root)
     try:
         return json.loads(result.stdout) if result.returncode == 0 else None
     except ValueError:
         return None
 
-
 def shares_registry(data):
-    """True when registry data lists .suite-gate.json itself in affected.shared."""
     affected = data.get('affected') if isinstance(data, dict) else None
     shared = affected.get('shared') if isinstance(affected, dict) else None
-    return isinstance(shared, list) and any(
-        isinstance(p, str) and glob_match(REGISTRY_NAME, p) for p in shared)
-
+    return isinstance(shared, list) and any(isinstance(p, str) and glob_match(REGISTRY_NAME, p) for p in shared)
 
 def registry_map_changes(root, before):
-    """The affected.map rules .suite-gate.json added or changed since before (its parsed
-    base version), or a reason the change needs the full suite: a rule was removed. None
-    means more than the map changed (including a registry new since the base)."""
     try:
         old = _split_registry(before)
         new = _split_registry(json.loads((root / REGISTRY_NAME).read_text()))
@@ -5769,26 +5024,25 @@ def registry_map_changes(root, before):
             added.extend(json.loads(rule) for rule in new[1][j1:j2])
     return added
 
-
 def select_tests(root, changed, amap, base=None):
-    """({test: [why]}, [(file, why)] that need the full suite) for the changed files.
-    base (the commit the change is measured from) lets a changed .suite-gate.json select
-    the tests of its added or changed map rules instead of falling back."""
     files = [p for p in _git_paths(['ls-files', '-co', '--exclude-standard'], root)
              if (root / p).is_file()]
     rules = amap['rules']
     test_patterns = [p for rule in rules for p in rule['tests']]
     selected, fallback = {}, []
 
-    def select_rules(path, new_rules):
-        """Select what each of new_rules (rules added in path) maps to."""
+    @functools.cache
+    def matching_tests(patterns):
+        return [t for t in files if any(glob_match(t, p) for p in patterns)]
+
+    def select_rules(path, new_rules, hit=None):
         for rule in new_rules:
-            tests = [t for t in files if any(glob_match(t, p) for p in rule['tests'])]
+            tests = matching_tests(tuple(rule['tests']))
             if rule['tests'] and not tests:
-                fallback.append((path, f'{path} maps to tests that match no file: '
-                                       + ', '.join(rule['tests'])))
+                fallback.append((path, f"{hit or path} maps to tests that match no file: " + ', '.join(rule['tests'])))
+            why = f'{path} matches {hit}' if hit else f"{path} maps {', '.join(rule['paths'])}"
             for test in tests:
-                selected.setdefault(test, []).append(f"{path} maps {', '.join(rule['paths'])}")
+                selected.setdefault(test, []).append(why)
 
     for path in changed:
         if glob_match(path, f'{MAP_DIR}/*.json') and (root / path).is_file():
@@ -5820,31 +5074,19 @@ def select_tests(root, changed, amap, base=None):
             if hit is None:
                 continue
             handled = True
-            tests = [t for t in files if any(glob_match(t, p) for p in rule['tests'])]
-            if rule['tests'] and not tests:
-                fallback.append((path, f'{hit} maps to tests that match no file: '
-                                       + ', '.join(rule['tests'])))
-            for test in tests:
-                selected.setdefault(test, []).append(f'{path} matches {hit}')
+            select_rules(path, [rule], hit)
         if not handled:
             fallback.append((path, 'not in the affected-test map'))
     return selected, fallback
 
-
 def _test_shape(names):
-    """(prefix, suffix) the test names of one directory share, cut at a word break, such as
-    ('test_', '.py') or ('', '.test.ts'); None when that is no more than an extension."""
     prefix = os.path.commonprefix(names)
     prefix = prefix[:max(prefix.rfind(c) for c in '._-') + 1]
     suffix = os.path.commonprefix([n[::-1] for n in names])[::-1]
     suffix = suffix[suffix.find('.'):] if '.' in suffix else ''
     return (prefix, suffix) if prefix or suffix.count('.') > 1 else None
 
-
 def unselected_new_tests(root, base, changed, amap, selected):
-    """Files the change adds (absent at base) that the map did not select although they match
-    its test patterns or are named like the tests it knows in the same directory (at least
-    two of them)."""
     at_base = set(_git_paths(['ls-tree', '-r', '--name-only', base], root))
     patterns = [p for rule in amap['rules'] for p in rule['tests']]
     known = {}
@@ -5866,27 +5108,19 @@ def unselected_new_tests(root, base, changed, amap, selected):
             missing.append(path)
     return missing
 
-
 def command_dir(test, commands):
-    """The longest directory in commands that holds test, or None."""
     found = [d for d in commands if d == '.' or test.startswith(d + '/')]
     return max(found, key=len) if found else None
 
-
 def head_commit(root):
-    """The full commit HEAD points at, or None before the first commit."""
     result = git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], root)
     return result.stdout.strip() if result.returncode == 0 else None
 
-
 def commits_ahead(root, commit):
-    """How many commits HEAD of root is ahead of commit (0 when it did not move or is not a
-    descendant)."""
     if not commit:
         return 0
     result = git(['rev-list', '--count', f'{commit}..HEAD'], root)
     return int(result.stdout.strip() or 0) if result.returncode == 0 else 0
-
 
 def write_summary(root, checkout, run_id, base, changed, start, results, *, nothing_selected,
                   interrupted, started_at, purpose='post-merge'):
@@ -5898,8 +5132,7 @@ def write_summary(root, checkout, run_id, base, changed, start, results, *, noth
     changed_content = end != start or any(r['content_changed'] for r in results)
     passed = (not interrupted and not changed_content
               and all(r['exit_code'] == 0 for r in results))
-    record = {
-        'kind': 'affected-summary', 'purpose': purpose, 'run_id': run_id,
+    record = {'kind': 'affected-summary', 'purpose': purpose, 'run_id': run_id,
         'repo': str(root), 'base': base, 'commit': start[0], 'tree': start[1],
         'changed_files': changed, 'groups': results, 'nothing_selected': nothing_selected,
         'interrupted': interrupted, 'content_changed': changed_content, 'passed': passed,
@@ -5943,21 +5176,15 @@ def write_summary(root, checkout, run_id, base, changed, start, results, *, noth
              'a reviewer must look at it before the merge')
     return record
 
-
 def env_error_only(summary):
-    """True for a summary that did not pass only because groups had environment errors:
-    every group that did not pass is one, nothing was interrupted and nothing changed."""
     groups = summary.get('groups') or []
     failing = [g for g in groups if g.get('exit_code') != 0]
     return (not summary.get('passed') and not summary.get('interrupted')
             and not summary.get('content_changed') and bool(failing)
             and all(is_env_error(g) for g in failing))
 
-
 def cmd_affected(base, purpose=None):
     def select(root, amap, commit, origin):
-        """(changed, selected, fallback) against commit, or None after naming new test files
-        the map does not select."""
         changed = changed_files(root, commit)
         warn(f'change against {origin} ({commit[:12]}): {len(changed)} file(s)')
         for path in changed:
@@ -5974,19 +5201,11 @@ def cmd_affected(base, purpose=None):
         return changed, selected, fallback
 
     def post_merge(root, commit, origin, mapped=True):
-        """Run the batch's affected tests in a temporary clean checkout of HEAD, so a merge
-        into root during the run does not change what is tested; the summary names root."""
         head = head_commit(root)
         if head is None:
             warn('affected --purpose post-merge: HEAD is not a commit yet')
             return 2
-        warn(f'testing HEAD {head[:12]} in a temporary clean checkout; later changes to '
-             f'{root} do not affect the run')
-        if git(['status', '--porcelain'], root).stdout.strip():
-            warn(f'{root} has uncommitted changes; they are not tested. Commit them first '
-                 'to include them.')
-        with clean_checkout(root, head) as checkout:
-            warn(f'temporary checkout: {checkout} (removed when the run ends)')
+        with head_checkout(root, head) as checkout:
             registry = load_registry(checkout) or {}
             amap = None
             if mapped:
@@ -6000,18 +5219,9 @@ def cmd_affected(base, purpose=None):
                     warn(f'{REGISTRY_NAME} at HEAD {head[:12]}: {exc}')
                     return 2
             copy_included(root, checkout, registry)
-            prepared = {}
-
-            def prepare(cwd):
-                if cwd not in prepared:
-                    prepared[cwd] = prepare_dependencies(cwd)
-                return prepared[cwd]
-            return summarized(root, checkout, amap, commit, origin, prepare)
+            return summarized(root, checkout, amap, commit, origin, functools.cache(prepare_dependencies))
 
     def pre_merge(root, amap, commit, origin):
-        """Run the change's affected tests in the work tree as the final version before it
-        is merged, under one run_id with a summary, so a later run (the post-merge one)
-        reuses the groups whose content stays the same."""
         if head_commit(root) is None:
             warn('affected --purpose pre-merge: HEAD is not a commit yet')
             return 2
@@ -6021,8 +5231,6 @@ def cmd_affected(base, purpose=None):
         return summarized(root, root, amap, commit, origin)
 
     def summarized(root, checkout, amap, commit, origin, prepare=None):
-        """Select and run the change's tests in checkout under one run_id and write the
-        summary of the run for root."""
         start = (head_commit(checkout), content_tree(checkout))
         started_at = now_iso()
         if amap is None:
@@ -6051,12 +5259,10 @@ def cmd_affected(base, purpose=None):
                 extra = {'base': commit, 'changed_files': changed, 'run_id': run_id}
                 if purpose == 'pre-merge':
                     extra['purpose'] = purpose
-                code = run_selected(checkout, amap, selected, fallback, extra, prepare,
-                                    results=results)[0]
+                code = run_selected(checkout, amap, selected, fallback, extra, prepare, results=results)[0]
         except Interrupted:
             write_summary(root, checkout, run_id, commit, changed, start, results,
-                          nothing_selected=False, interrupted=True, started_at=started_at,
-                          purpose=purpose)
+                          nothing_selected=False, interrupted=True, started_at=started_at, purpose=purpose)
             raise
         summary = write_summary(root, checkout, run_id, commit, changed, start, results,
                                 nothing_selected=code is None, interrupted=False,
@@ -6064,29 +5270,14 @@ def cmd_affected(base, purpose=None):
         return code or summary['exit_code']
 
     def full_suites(checkout, suites, prepare, results, run_id):
-        code = 0
-        for suite in suites:
-            warn(f"full suite in {suite['cwd']}: {suite['command']}")
-            cwd = suite_cwd(checkout, suite)
-            # A suite whose content already passed is reused, so it needs no preparing.
-            info = fingerprint(cwd, [suite['command']]) if prepare else None
-            passed = info is not None and reusable_record(info['fingerprint'])
-            reason = prepare(cwd) if prepare and not passed else None
-            if reason:
-                results.append(group_result('full-suite', suite['cwd'], suite['command'],
-                                            2, not_run=prepare_failed(suite['cwd'], reason)))
-                result = 2
-            else:
-                gate = Gate([suite['command']], cwd, None, load_config(),
-                            {'purpose': purpose, 'run_id': run_id})
-                result = drive_group(results, 'full-suite', suite['cwd'], suite['command'],
-                                     gate, gate.run)
-            code = code or result
-        return code
+        def unprepared(cwd, directory):
+            reason = prepare(cwd) if prepare else None
+            return prepare_failed(directory, reason) if reason else None
+
+        plans = ((s, {'purpose': purpose, 'run_id': run_id}) for s in suites)
+        return run_full_groups(checkout, plans, unprepared, results, skip_passed=bool(prepare))[0]
 
     def unmapped(root, registry):
-        """affected in a project without an affected-test map: with a purpose, the registered
-        full suites once (pre-merge in the work tree, post-merge in a clean checkout)."""
         if not purpose:
             warn('no affected-test map in this project (`affected.map` in '
                  f'{REGISTRY_NAME}). While editing, run the test files you choose. Before '
@@ -6125,14 +5316,10 @@ def cmd_affected(base, purpose=None):
         if chosen is None:
             return 2
         changed, selected, fallback = chosen
-        prepared = {}
-
+        @functools.cache
         def prepare(cwd):
-            # Unlike a clean checkout, the work tree may already hold its dependencies.
-            if cwd not in prepared:
-                prepared[cwd] = None if (cwd / 'node_modules').is_dir() \
-                    else prepare_dependencies(cwd)
-            return prepared[cwd]
+            if not (cwd / 'node_modules').is_dir():
+                return prepare_dependencies(cwd)
         code = run_selected(root, amap, selected, fallback,
                             {'base': commit, 'changed_files': changed}, prepare)[0]
         if code is None:
@@ -6143,19 +5330,14 @@ def cmd_affected(base, purpose=None):
         return code
     return _guarded(body)
 
-
 def drive_group(results, kind, directory, command, gate, action, tests=None):
-    """_drive(gate, action) for one group of an affected run, appending its group_result()
-    to results, also when it is interrupted (exit_code None, interrupted true)."""
     try:
         code = _drive(gate, action)
     except Interrupted:
-        results.append(group_result(kind, directory, command, None, gate, tests,
-                                    interrupted=True))
+        results.append(group_result(kind, directory, command, None, gate, tests, interrupted=True))
         raise
     results.append(group_result(kind, directory, command, code, gate, tests))
     return code
-
 
 def group_result(kind, directory, command, code, gate=None, tests=None, not_run=None,
                  interrupted=False, earlier=None):
@@ -6168,39 +5350,29 @@ def group_result(kind, directory, command, code, gate=None, tests=None, not_run=
         not_run = env_error_text(error)
     reused = gate.reused if gate else earlier
     ran = reused or record  # a reused pass keeps the mark of the record it reuses
-    return {
-        'kind': kind, 'dir': directory, 'command': command, 'tests': tests,
-        'exit_code': code,
-        'fingerprint': (gate.me['fingerprint'] if gate
+    return {'kind': kind, 'dir': directory, 'command': command, 'tests': tests,
+        'exit_code': code, 'fingerprint': (gate.me['fingerprint'] if gate
                         else earlier.get('fingerprint') if earlier else None),
         'flaky': bool(ran and ran.get('flaky')),
         'rerun_only': ({'fingerprint': ran.get('fingerprint'), 'failed_first': failed_first(ran)}
                        if ran and failed_first(ran) else None),
         'content_changed': bool(record and record.get('content_changed')),
         'timed_out': bool(record and record.get('timed_out')),
-        'reused': None if reused is None else {
-            'time': reused.get('time'), 'agent': reused.get('agent'),
+        'reused': None if reused is None else {'time': reused.get('time'), 'agent': reused.get('agent'),
             'purpose': reused.get('purpose'), 'fingerprint': reused.get('fingerprint'),
-            'run_id': reused.get('run_id')},
-        'not_run': not_run, 'interrupted': interrupted,
+            'run_id': reused.get('run_id')}, 'not_run': not_run, 'interrupted': interrupted,
         'rerun_blocked': env_error_text(error) if error and error.get('on_rerun') else None}
 
-
 def failed_first(record):
-    """The test files of a pass only on the automatic rerun (`rerun_only`; older records
-    carry only `flaky`), which failed at the first try; [] for any other record."""
-    if record.get('exit_code') != 0 or not (record.get('rerun_only') or record.get('flaky')):
+    if record.get('exit_code') != 0:
         return []
     return [f.get('file') for f in record.get('flaky') or []]
-
 
 def rerun_only_text(files):
     return f"PASSED ONLY ON RERUN (failed first: {', '.join(files)})"
 
-
 def is_gate_config(path):
     return path == REGISTRY_NAME or glob_match(path, f'{MAP_DIR}/**')
-
 
 class MapContent:
     """The content of root as content_tree() counts it, seen through the affected-test map,
@@ -6233,9 +5405,6 @@ class MapContent:
         return hashlib.sha256(json.dumps([what, sorted(kept)]).encode()).hexdigest()
 
     def test(self, directory, test):
-        """Fingerprint of test run with directory's template: the template, the map rules
-        whose tests hold it, and the files it may depend on as the map sees them (itself,
-        shared and unmapped files, and the paths of those rules)."""
         rules = {i for i, rule in enumerate(self.amap['rules'])
                  if any(glob_match(test, p) for p in rule['tests'])}
         kept = [entry for entry, path, hits, shared, unmapped in self.files
@@ -6244,22 +5413,13 @@ class MapContent:
                              [self.amap['rules'][i] for i in sorted(rules)]], kept)
 
     def check(self, check):
-        """Fingerprint of an affected.checks entry: its command and directory, and all of
-        the content (its paths say when it runs, not everything it reads)."""
         return self._digest([check['cwd'], check['command']], self.entries)
 
-
 def passed_affected(record):
-    """True for an affected-test record that passed on unchanged content at the first try
-    (a pass only on the rerun of failed files is not reused)."""
     return (record.get('kind') == 'affected' and record.get('exit_code') == 0
             and not record.get('content_changed') and not record.get('flaky'))
 
-
 def earlier_test_passes(fps):
-    """([passing affected records to reuse], [tests left to run]) for fps ({test:
-    fingerprint}), newest record first: a record counts when every test it ran is still
-    left and has the same fingerprint now."""
     left, found = dict(fps), []
     for record in reversed(read_records()):
         ran = record.get('test_fingerprints')
@@ -6273,12 +5433,9 @@ def earlier_test_passes(fps):
                 del left[test]
     return found, sorted(left)
 
-
 def earlier_check_pass(fp):
-    """The newest passing record of an affected check with this check fingerprint, or None."""
     return next((r for r in reversed(read_records())
                  if r.get('check_fingerprint') == fp and passed_affected(r)), None)
-
 
 def warn_reuse(what, record):
     run = f", run {record['run_id'][:12]}" if record.get('run_id') else ''
@@ -6286,7 +5443,6 @@ def warn_reuse(what, record):
     warn(f"{what}: same tests and content already passed; reusing the record of "
          f"{record.get('time')} by {record.get('agent')} (fingerprint "
          f"{(record.get('fingerprint') or '-')[:12]}{run}{purpose}), not running again")
-
 
 def run_selected(root, amap, selected, fallback, extra, prepare=None, via=None, results=None):
     """Run the selected tests per affected.commands directory, and the full suites a fallback
@@ -6306,14 +5462,17 @@ def run_selected(root, amap, selected, fallback, extra, prepare=None, via=None, 
     checks = due_checks(amap, extra['changed_files'])
 
     def unprepared(cwd, what):
-        """The not_run note when preparing cwd failed (warned), else None."""
         reason = prepare(cwd) if prepare else None
         return prepare_failed(what, reason) if reason else None
 
     if fallback:
         suites = fallback_suites(amap['suites'], [path for path, _ in fallback])
-        code, failed = run_fallback(root, suites, fallback, unprepared, via, extra.get('run_id'),
-                                    results)
+        warn('this change needs the full suite (map fallback):')
+        for path, why in fallback:
+            warn(f'  {path}: {why}')
+        triggers = sorted({path for path, _ in fallback})
+        plans = ((s, {'purpose': 'map-fallback', 'trigger_files': triggers}) for s in suites)
+        code, failed = run_full_groups(root, plans, unprepared, results, via, extra.get('run_id'))
         # The full suites run the tests in their directories; the rest still run here.
         groups = {d: kept for d, tests in groups.items()
                   if (kept := [t for t in tests if not any(
@@ -6330,8 +5489,7 @@ def run_selected(root, amap, selected, fallback, extra, prepare=None, via=None, 
         for record in earlier:
             warn_reuse(f'{len(record["test_fingerprints"])} test(s) in {directory}', record)
             results.append(group_result('affected', directory, record.get('command'), 0,
-                                        tests=sorted(record['test_fingerprints']),
-                                        earlier=record))
+                                        tests=sorted(record['test_fingerprints']), earlier=record))
             taken.append((results[-1], record['test_fingerprints'],
                           lambda now, d=directory, ts=list(record['test_fingerprints']):
                           {t: now.test(d, t) for t in ts}))
@@ -6354,18 +5512,15 @@ def run_selected(root, amap, selected, fallback, extra, prepare=None, via=None, 
                      'during the run; it counts as content changed and fails the run')
     return code, failed
 
-
 def _run_left(root, amap, selected, groups, checks, extra, unprepared, via, results, content,
               taken, code, failed):
-    """The rest of run_selected(): large selections, checks and test groups that were not
-    reused. (exit code, failed)."""
     if not groups and not checks:
         return code, failed
     if amap.get('share') is not None:
         large = large_selections(root, amap, groups)
         if large:
-            result, more = run_large(root, large, amap['share'], unprepared, via,
-                                     extra.get('run_id'), results)
+            plans = large_plans(large, amap['share'])
+            result, more = run_full_groups(root, plans, unprepared, results, via, extra.get('run_id'))
             code, failed = code or result, failed + more
             covered = {t for _, selected, _ in large for t in selected}
             groups = {d: kept for d, tests in groups.items()
@@ -6376,63 +5531,48 @@ def _run_left(root, amap, selected, groups, checks, extra, unprepared, via, resu
         warn('selected tests:')
     for test in sorted(t for tests in groups.values() for t in tests):
         warn(f"  {test}  ({'; '.join(selected[test])})")
+    def execute(directory, text, cwd, tests=None, check=None):
+        nonlocal code
+        kind = 'check' if check else 'affected'
+        note = unprepared(cwd, directory)
+        if note:
+            results.append(group_result(kind, directory, text, 2, tests=tests, not_run=note))
+            result = 2
+        else:
+            verb = 'checking' if check else 'running'
+            warn(f'{verb} in {directory}: {text}')
+            # Earlier checks may have changed files. Fingerprint again immediately before execution.
+            now = MapContent(root, amap)
+            metadata = dict(extra, kind='affected', reusable=False, selected_tests=tests or [],
+                            why={t: selected[t] for t in tests or []})
+            if via:
+                metadata['via'] = via
+            if check:
+                metadata['check_fingerprint'] = now.check(check)
+            else:
+                metadata['test_fingerprints'] = {t: now.test(directory, t) for t in tests}
+            gate = Gate([text], cwd, None, load_config(), metadata, template=not check)
+            result = drive_group(results, kind, directory, text, gate,
+                                 lambda: gate.execute_unqueued(fingerprint(cwd, [text])), tests)
+        if result:
+            failed.append((directory, text, tests or ['check']))
+            code = code or result
+
     for check in checks:
         check_fp = content.check(check)
         earlier = earlier_check_pass(check_fp)
         if earlier:
             warn_reuse(f"check in {check['cwd']}", earlier)
-            results.append(group_result('check', check['cwd'], check['command'], 0,
-                                        earlier=earlier))
+            results.append(group_result('check', check['cwd'], check['command'], 0, earlier=earlier))
             taken.append((results[-1], check_fp, lambda now, c=check: now.check(c)))
-            continue
-        cwd = suite_cwd(root, check)
-        note = unprepared(cwd, check['cwd'])
-        if note:
-            code = code or 2
-            failed.append((check['cwd'], check['command'], ['check']))
-            results.append(group_result('check', check['cwd'], check['command'], 2,
-                                        not_run=note))
-            continue
-        warn(f"checking in {check['cwd']}: {check['command']}")
-        gate = Gate([check['command']], cwd, None, load_config(), dict(
-            extra, kind='affected', reusable=False, selected_tests=[], why={},
-            check_fingerprint=MapContent(root, amap).check(check),
-            **({'via': via} if via else {})))
-        result = drive_group(results, 'check', check['cwd'], check['command'], gate,
-                             lambda: gate.execute_unqueued(fingerprint(cwd, [check['command']])))
-        if result:
-            failed.append((check['cwd'], check['command'], ['check']))
-        code = code or result
+        else:
+            execute(check['cwd'], check['command'], suite_cwd(root, check), check=check)
     for directory, tests in groups.items():
         text, cwd = affected_text(root, amap['commands'], directory, tests)
-        note = unprepared(cwd, directory)
-        if note:
-            code = code or 2
-            failed.append((directory, text, tests))
-            results.append(group_result('affected', directory, text, 2, tests=tests,
-                                        not_run=note))
-            continue
-        warn(f'running in {directory}: {text}')
-        # Taken again right before the run, so the record describes what an earlier group
-        # or check left; a change during the run marks it content_changed (never reused).
-        now = MapContent(root, amap)
-        gate = Gate([text], cwd, None, load_config(), dict(
-            extra, kind='affected', reusable=False, selected_tests=tests,
-            why={t: selected[t] for t in tests},
-            test_fingerprints={t: now.test(directory, t) for t in tests},
-            **({'via': via} if via else {})), template=True)
-        info = fingerprint(cwd, [text])
-        result = drive_group(results, 'affected', directory, text, gate,
-                             lambda: gate.execute_unqueued(info), tests)
-        if result:
-            failed.append((directory, text, tests))
-        code = code or result
+        execute(directory, text, cwd, tests)
     return code, failed
 
-
 def owning_dir(suites, path):
-    """The most specific full-suite directory holding path (a repo path), `.` included, or
-    None."""
     found = [s['cwd'] for s in suites
              if s['cwd'] == '.' or path == s['cwd'] or path.startswith(s['cwd'] + '/')]
     return max(found, key=lambda cwd: -1 if cwd == '.' else len(cwd)) if found else None
@@ -6441,14 +5581,7 @@ def owning_dir(suites, path):
 # File names test runners pick up by default (pytest/unittest, Go, bun/jest/vitest).
 TEST_NAME = re.compile(r'test_.+\.py|.+_test\.(?:py|go)|.+\.(?:test|spec)\.[cm]?[jt]sx?')
 
-
 def large_selections(root, amap, groups):
-    """[(suite, selected, known)] for each full suite whose directory holds more than
-    amap['share'] of its test files among the selected tests. A file belongs to the most
-    specific suite directory holding it (`.` holds what no other suite directory does), so
-    nested suites are not counted twice. selected are the selected tests it holds, known how
-    many test files it holds (existing files named like tests or matching the map's test
-    patterns, plus the selected ones)."""
     patterns = [p for rule in amap['rules'] for p in rule['tests']]
     files = [p for p in _git_paths(['ls-files', '-co', '--exclude-standard'], root)
              if (TEST_NAME.fullmatch(os.path.basename(p))
@@ -6466,39 +5599,13 @@ def large_selections(root, amap, groups):
             large += [(s, selected, len(known)) for s in suites if s['cwd'] == cwd]
     return large
 
-
-def run_large(root, large, share, unprepared, via=None, run_id=None, results=None):
-    """Run (or reuse) the full suite of each large selection through the gate instead of
-    its selected tests: (exit code, [(directory, command, None) that failed])."""
-    code, failed = 0, []
+def large_plans(large, share):
     for suite, selected, known in large:
         warn(f"the selection covers {len(selected)} of {known} test files in {suite['cwd']}, "
-             f'over the share of {share:g} set in affected.full_suite_share; running its full '
-             'suite instead:')
-        warn(f"full suite in {suite['cwd']}: {suite['command']}")
-        cwd = suite_cwd(root, suite)
-        note = unprepared(cwd, suite['cwd'])
-        if note:
-            result = 2
-            results.append(group_result('full-suite', suite['cwd'], suite['command'], 2,
-                                        not_run=note))
-        else:
-            gate = Gate([suite['command']], cwd, None, load_config(),
-                        {'purpose': 'large-selection', 'selected_tests': selected,
-                         'suite_tests': known, 'share': share,
-                         **({'via': via} if via else {}),
-                         **({'run_id': run_id} if run_id else {})})
-            result = drive_group(results, 'full-suite', suite['cwd'], suite['command'], gate,
-                                 gate.run, selected)
-        if result:
-            failed.append((suite['cwd'], suite['command'], None))
-        code = code or result
-    return code, failed
-
+             f'over the share of {share:g} set in affected.full_suite_share; running its full suite instead:')
+        yield suite, {'purpose': 'large-selection', 'selected_tests': selected, 'suite_tests': known, 'share': share}
 
 def fallback_suites(suites, triggers):
-    """The full suites a fallback runs: those whose directory holds a trigger file, or all of
-    them when some trigger lies in no suite directory (a suite run from `.` holds none)."""
     chosen = set()
     for path in triggers:
         holders = {i for i, s in enumerate(suites)
@@ -6508,37 +5615,27 @@ def fallback_suites(suites, triggers):
         chosen |= holders
     return [s for i, s in enumerate(suites) if i in chosen]
 
-
-def run_fallback(root, suites, fallback, unprepared=None, via=None, run_id=None,
-                 results=None):
-    """Run (or reuse) the given full suites through the gate: (exit code, [(directory,
-    command, None) that failed]). unprepared(cwd, what) is the not_run note when a suite's
-    directory could not be prepared; via and run_id are recorded with each suite, and each
-    suite is appended to results as group_result()."""
-    results = [] if results is None else results
-    warn('this change needs the full suite (map fallback):')
-    for path, why in fallback:
-        warn(f'  {path}: {why}')
-    triggers = sorted({path for path, _ in fallback})
+def run_full_groups(root, plans, unprepared, results, via=None, run_id=None, *, skip_passed=False):
     code, failed = 0, []
-    for suite in suites:
-        warn(f"full suite in {suite['cwd']}: {suite['command']}")
+    for suite, metadata in plans:
+        directory, text = suite['cwd'], suite['command']
+        warn(f"full suite in {directory}: {text}")
         cwd = suite_cwd(root, suite)
-        note = unprepared(cwd, suite['cwd']) if unprepared else None
+        info = fingerprint(cwd, [text]) if skip_passed else None
+        note = None if info and reusable_record(info['fingerprint']) else unprepared(cwd, directory)
         if note:
             result = 2
-            results.append(group_result('full-suite', suite['cwd'], suite['command'], 2,
-                                        not_run=note))
+            results.append(group_result('full-suite', directory, text, 2, not_run=note))
         else:
-            gate = Gate([suite['command']], cwd, None, load_config(),
-                        {'purpose': 'map-fallback', 'trigger_files': triggers,
-                         **({'via': via} if via else {}),
-                         **({'run_id': run_id} if run_id else {})})
-            result = drive_group(results, 'full-suite', suite['cwd'], suite['command'], gate,
-                                 gate.run)
+            if via:
+                metadata['via'] = via
+            if run_id:
+                metadata['run_id'] = run_id
+            gate = Gate([text], cwd, None, load_config(), metadata)
+            result = drive_group(results, 'full-suite', directory, text, gate, gate.run, metadata.get('selected_tests'))
         if result:
-            failed.append((suite['cwd'], suite['command'], None))
-        code = code or result
+            failed.append((directory, text, None))
+            code = code or result
     return code, failed
 
 
@@ -6550,42 +5647,28 @@ CLEANUP_READY_LABEL = 'ready-for-agent'  # also put on a ticket the gate opens
 CLEANUP_SLOWEST = 10     # test files listed on the cleanup ticket
 TRACKER_TIMEOUT = 10
 
-
 def project_root(root):
-    """The main work tree of root's repository, shared by all of its worktrees."""
     common = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], root).stdout.strip()
     return Path(common).parent if common and Path(common).name == '.git' else root
-
 
 def unit_key(project, rel, command):
     return json.dumps([str(project), rel, command])
 
-
 def is_registered_suite(cwd, rel, command):
-    """Whether command is a registered full suite of directory rel."""
     try:
         suites = read_full_suites(load_registry(cwd) or {})
     except ValueError:
         return False
     return any(s['cwd'] == rel and s['command'] == command for s in suites)
 
-
 def silence_limit():
-    """Seconds a test command's output may stay still before the gate stops it:
-    SUITE_GATE_SILENCE_SECONDS when it is a number above 0, else SILENCE_LIMIT_SECONDS."""
     try:
         value = float(os.environ.get('SUITE_GATE_SILENCE_SECONDS', SILENCE_LIMIT_SECONDS))
     except ValueError:
         value = 0
     return value if math.isfinite(value) and value > 0 else SILENCE_LIMIT_SECONDS
 
-
 def time_limit(cwd, command):
-    """(seconds, where they come from): the total time command may run in cwd. The
-    registry's `time_limit_minutes` (minutes, or minutes by directory with "*" for the
-    others) comes first; then TIME_LIMIT_FACTOR x the baseline of command's full suite (of
-    every full suite in that directory added up, for another command), at least
-    TIME_LIMIT_FLOOR; then TIME_LIMIT_DEFAULT."""
     root = repo_root(Path(cwd))
     if root is None:
         return TIME_LIMIT_DEFAULT, 'the default, outside a Git work tree'
@@ -6617,32 +5700,23 @@ def time_limit(cwd, command):
                 f'at least {fmt_seconds(TIME_LIMIT_FLOOR)}')
     return TIME_LIMIT_DEFAULT, f'the default: no {TIME_LIMIT_KEY} and no recorded baseline'
 
-
 def new_window(unit, baseline=None):
-    """Start a cleanup window today: the baseline is given or the next pass. The day of
-    the last tracker action stays, so a reset never allows a second action that day."""
     unit.update(last_cleanup=cleanup_policy.today().isoformat(), window_start=now_iso(), baseline=baseline,
                 baseline_source='given' if baseline else None, samples=[], sample_count=0,
                 slowest=None, flaky={}, commented={})
     return unit
 
-
 def new_unit(project, rel, command, baseline=None):
-    return new_window({'project': str(project), 'rel_cwd': rel, 'command': command,
-                       'acted': None}, baseline)
-
+    return new_window({'project': str(project), 'rel_cwd': rel, 'command': command, 'acted': None}, baseline)
 
 def add_sample(unit, seconds):
-    """A reusable pass: the window's first one is the baseline, later ones are samples."""
     if unit['baseline'] is None:
         unit['baseline'], unit['baseline_source'] = seconds, 'first pass'
     else:
         unit['samples'] = (unit['samples'] + [seconds])[-CLEANUP_LATEST:]
         unit['sample_count'] += 1
 
-
 def add_flaky(unit, flaky, time):
-    """Count a run's flaky tests (failed first, passed on the rerun) in the unit's window."""
     counted = unit.setdefault('flaky', {})
     for entry in flaky:
         for test in entry['tests']:
@@ -6650,19 +5724,12 @@ def add_flaky(unit, flaky, time):
                                       {'file': entry['file'], 'test': test, 'count': 0})
             seen.update(count=seen['count'] + 1, last=time)
 
-
 def add_run_details(unit, finished):
-    """Keep the slowest test files of the latest pass that recorded per-file times, and count
-    the run's flaky tests in the window."""
     if finished['files']:
-        unit['slowest'] = {'time': finished['time'],
-                           'files': list(finished['files'].items())[:CLEANUP_SLOWEST]}
+        unit['slowest'] = {'time': finished['time'], 'files': list(finished['files'].items())[:CLEANUP_SLOWEST]}
     add_flaky(unit, finished['flaky'], finished['time'])
 
-
 def count_flaky_in_project(info, flaky, time):
-    """Count an affected run's flaky tests in the window of each full suite of its project
-    the gate has seen; never changes the run's output or exit."""
     try:
         project = str(project_root(Path(info['repo'])))
 
@@ -6676,9 +5743,7 @@ def count_flaky_in_project(info, flaky, time):
     except Exception as exc:  # the cleanup state must never fail the run
         warn(f'flaky tests not counted for the test cleanup: {exc}')
 
-
 def read_tracker(registry):
-    """{'repo', 'label'} from the registry's `cleanup`, or None without a GitHub repo."""
     cleanup = registry.get('cleanup')
     if not isinstance(cleanup, dict):
         return None
@@ -6688,7 +5753,6 @@ def read_tracker(registry):
         return None
     return {'repo': repo.strip(), 'label': label.strip()}
 
-
 def gh(args, tracker):
     result = subprocess.run(['gh', *args, '--repo', tracker['repo']], capture_output=True,
                             text=True, stdin=subprocess.DEVNULL, timeout=TRACKER_TIMEOUT)
@@ -6697,14 +5761,10 @@ def gh(args, tracker):
         raise RuntimeError(f'gh {args[0]} {args[1]} failed: {detail}')
     return result.stdout
 
-
 def tracker_key(tracker):
     return json.dumps([tracker['repo'], tracker['label']])
 
-
 def create_ticket(tracker, title, body):
-    """Open the ticket with the tracker label and `ready-for-agent`; a repo without that
-    label gets the tracker label only. Returns the new issue's URL."""
     command = ['issue', 'create', '--title', title, '--label', tracker['label']]
     try:
         return gh([*command, '--label', CLEANUP_READY_LABEL, '--body', body], tracker).strip()
@@ -6713,13 +5773,7 @@ def create_ticket(tracker, title, body):
             raise
     return gh([*command, '--body', body], tracker).strip()
 
-
 def post_cleanup(tracker, title, body, comment, opened, needed=lambda number: True):
-    """Comment on the open cleanup issue, or open one. Returns (what was done, the number of
-    an issue opened now or None, the number of the issue now carrying this unit's numbers or
-    None when nothing was posted). opened is the issue this gate opened last: it is asked
-    first, since a new issue can be missing from the label list for a while. needed(number)
-    says whether an open issue is worth a comment."""
     target = None
     if opened is not None:
         issue = json.loads(gh(['issue', 'view', str(opened), '--json', 'state,url'], tracker))
@@ -6739,17 +5793,13 @@ def post_cleanup(tracker, title, body, comment, opened, needed=lambda number: Tr
     number = int(number.group(1)) if number else None
     return f'opened {url}', number, number
 
-
 def check_cleanup(finished, command, cwd):
-    """After a full suite ran: count a reusable pass as a speed sample, then open or update
-    the cleanup ticket when the unit is due. Never changes the suite's output or exit."""
     try:
         _check_cleanup(finished, command, cwd)
     except Interrupted:
         raise
     except Exception as exc:  # the cleanup check must never fail the suite
         warn(f'test cleanup check skipped: {exc}')
-
 
 def _check_cleanup(finished, command, cwd):
     info = finished['info']
@@ -6759,8 +5809,7 @@ def _check_cleanup(finished, command, cwd):
     day = cleanup_policy.today().isoformat()
 
     def update(state):
-        unit = state.setdefault('cleanup', {}).setdefault(
-            key, new_unit(project, info['rel_cwd'], command))
+        unit = state.setdefault('cleanup', {}).setdefault(key, new_unit(project, info['rel_cwd'], command))
         if finished['sample']:
             add_sample(unit, finished['seconds'])
         add_run_details(unit, finished)
@@ -6815,7 +5864,6 @@ def _check_cleanup(finished, command, cwd):
         with_state(remember)
     warn(f'test cleanup is due: {done}')
 
-
 def cmd_cleanup_done(command, baseline):
     if baseline is not None and (command is None or baseline <= 0):
         warn('--baseline needs --command and a number of seconds above 0')
@@ -6856,24 +5904,17 @@ def cmd_cleanup_done(command, baseline):
 
 FAILURE_LISTED = 10  # failure outputs `status` lists
 
-
 def failure_text(output):
-    """A failure output as status shows it: the path, then size and sha256, with what is
-    missing or cut marked."""
     path = output.get('path')
     gone = '' if path and Path(path).is_file() else ' EXPIRED (file removed)'
     cut = ', truncated' if output.get('truncated') else ''
     return f"{path} ({output.get('bytes')} bytes{cut}, sha256 {output.get('sha256')}){gone}"
 
-
 def failure_outputs(records):
-    """The failure outputs of the last FAILURE_LISTED failed runs among these records, from
-    all of them (not only the shown ones), so a later pass does not hide them."""
     found = [dict(r['failure_output'], time=r.get('time'), command=r.get('command'),
                   fingerprint=record_fingerprint(r))
              for r in records if isinstance(r.get('failure_output'), dict)]
     return found[-FAILURE_LISTED:]
-
 
 def cmd_status(as_json, fp_prefix, limit):
     config = load_config()
@@ -6883,8 +5924,7 @@ def cmd_status(as_json, fp_prefix, limit):
         def shown(holder, source=None):
             cpu, mem, measured = reservation_of(holder, config)
             return dict(holder, usage=holder_usage(holder), unused=unused_reservation(
-                holder, config), reservation={'cpu_cores': cpu, 'mem_bytes': mem,
-                                              'source': source or measured})
+                holder, config), reservation={'cpu_cores': cpu, 'mem_bytes': mem, 'source': source or measured})
         gaps = [dict(g, reason=gap_reason(g, config), hint=GAP_HINT)
                 for g in live_gaps(state, config).values()]
         return (copy.deepcopy(state), host, [shown(h) for h in state['slots']],
@@ -6893,6 +5933,7 @@ def cmd_status(as_json, fp_prefix, limit):
 
     state, host, running, light, gaps = with_state(look)
     records = read_records()
+    background = unhandled_background(state, records)
     if fp_prefix:
         records = [r for r in records if (record_fingerprint(r) or '').startswith(fp_prefix)]
     kept = failure_outputs(records)
@@ -6902,43 +5943,33 @@ def cmd_status(as_json, fp_prefix, limit):
     unused_mem = sum(h['unused'][1] for h in running + light)
     reserve = config['mem_reserve_gb'] * GIB
     free, avail = host['cpu_free_cores'], host['mem_available_bytes']
-    host.update({
-        'unused_reservation': {'cpu_cores': unused_cpu, 'mem_bytes': unused_mem},
-        'mem_reserve_bytes': reserve,
-        'cpu_left_cores': None if free is None else free - unused_cpu,
+    host.update({'unused_reservation': {'cpu_cores': unused_cpu, 'mem_bytes': unused_mem},
+        'mem_reserve_bytes': reserve, 'cpu_left_cores': None if free is None else free - unused_cpu,
         'mem_left_bytes': None if avail is None else avail - unused_mem - reserve})
     waiting = []
     for waiter in state['waiters']:
         cpu, mem, source = reservation_of(waiter, config)
-        waiting.append(dict(waiter, reservation={'cpu_cores': cpu, 'mem_bytes': mem,
-                                                 'source': source}))
+        waiting.append(dict(waiter, reservation={'cpu_cores': cpu, 'mem_bytes': mem, 'source': source}))
     cleanup = [dict(unit, median=cleanup_policy.cleanup_median(unit), due=cleanup_policy.cleanup_due(unit))
                for unit in state.get('cleanup', {}).values()]
-    background = unhandled_background(state, read_records())
     if as_json:
         shown = [{k: v for k, v in h.items() if k != 'unused'} for h in running]
         print(json.dumps({'min_slots': floor, 'max_slots': cap, 'config': config,
                           'host': host, 'running': shown, 'waiting': waiting,
                           'light': {'running': [{k: v for k, v in h.items() if k != 'unused'}
                                                 for h in light],
-                                    'cpu_budget_cores': light_budget()},
-                          'remote': state.get('remote') or [],
-                          'remote_gaps': gaps,
-                          'locks': state['locks'], 'records': records, 'cleanup': cleanup,
-                          'failure_outputs': kept,
-                          'background_failures': background,
-                          'reclaims': state.get('reclaims') or []},
-                         ensure_ascii=False, indent=1))
+                                    'cpu_budget_cores': light_budget()}, 'remote': state.get('remote') or [],
+                          'remote_gaps': gaps, 'locks': state['locks'], 'records': records, 'cleanup': cleanup,
+                          'failure_outputs': kept, 'background_failures': background,
+                          'reclaims': state.get('reclaims') or []}, ensure_ascii=False, indent=1))
         return 0
     now = time.time()
     brake, pressure = host['brake'], host['pressure']
     waits = ', '.join(f'{name} wait {"?" if pressure[key] is None else fmt_num(pressure[key])}%'
                       for key, name in (('io', 'disk'), ('cpu', 'CPU')))
-    cpu_text = ('CPU unreadable' if free is None else
-                f"CPU {fmt_num(free)} of {host['cores']} cores idle, "
+    cpu_text = ('CPU unreadable' if free is None else f"CPU {fmt_num(free)} of {host['cores']} cores idle, "
                 f"{fmt_num(host['cpu_left_cores'])} left after unused reservations")
-    mem_text = ('memory unreadable' if avail is None else
-                f'memory {fmt_num(avail / GIB)} GiB available, '
+    mem_text = ('memory unreadable' if avail is None else f'memory {fmt_num(avail / GIB)} GiB available, '
                 f"{fmt_num(host['mem_left_bytes'] / GIB)} GiB left after unused reservations "
                 f'and the {fmt_num(config["mem_reserve_gb"])} GiB reserve')
     print(f"Host: {cpu_text}; {mem_text}; brake {'on' if brake['on'] else 'off'} ({waits}); "
@@ -6994,22 +6025,12 @@ def cmd_status(as_json, fp_prefix, limit):
             print(f'    not on {host}: {reason}')
     if not [h for h in waiting if h.get('kind') != 'light']:
         print('  none')
-    reserved = sum(h['reservation']['cpu_cores'] for h in light)
-    print(f"Light path: picked test files and builds, not recorded "
-          f"({len(light)}/{config['light_max_slots']} light slots, reserving "
-          f"{fmt_num(reserved)} of {fmt_num(light_budget())} cores):")
+    # Only v1 can still enqueue a light job. Preserve its reservation and visibility.
     for h in light:
-        cores, mem = h['usage']['cpu_cores'], h['usage']['mem_bytes']
-        print(f"  running  {h['agent']}  {fmt_seconds(now - h['since'])}  "
-              f"cpu {'-' if cores is None else f'{cores:.1f} cores'}, "
-              f"mem {'-' if mem is None else fmt_bytes(mem)}  {h['cwd']}  {h['command']}")
-    for h in sorted((w for w in waiting if w.get('kind') == 'light'), key=lambda w: w['seq']):
-        print(f"  waiting  {h['agent']}  {fmt_seconds(now - h['since'])}  "
-              f"{h.get('reason') or 'not checked yet'}  {h['cwd']}  {h['command']}")
-        for host, reason in (h.get('remote') or {}).items():
-            print(f'    not on {host}: {reason}')
-    if not light and not any(w.get('kind') == 'light' for w in waiting):
-        print('  none')
+        print(f"  legacy light running  {h['agent']}  {fmt_reservation(h)}  {h['cwd']}  {h['command']}")
+    for h in waiting:
+        if h.get('kind') == 'light':
+            print(f"  legacy light waiting  {h['agent']}  {h.get('reason')}  {h['cwd']}  {h['command']}")
     print(f'Recent records ({len(records)}):')
     for r in records:
         if r.get('kind') == 'affected-summary':
@@ -7087,9 +6108,7 @@ def cmd_status(as_json, fp_prefix, limit):
               f"{a['command']}  commit {a['commit'][:12]}  fp {a['fingerprint'][:12]}")
     return 0
 
-
 def print_affected_summary(r):
-    """status lines for an affected summary record."""
     notes = [why for why, on in (('nothing selected', r.get('nothing_selected')),
                                  ('interrupted', r.get('interrupted')),
                                  ('content changed', r.get('content_changed'))) if on]
@@ -7097,23 +6116,19 @@ def print_affected_summary(r):
     if rerun_only:
         notes.append(f'{len(rerun_only)} group(s) PASSED ONLY ON RERUN')
     groups = r.get('groups') or []
-    env = [g for g in groups if is_env_error(g)]
-    if env:
-        missing = env_missing(env)
-        notes.append(f'{len(env)} group(s) not run: {ENV_ERROR}'
-                     + (f" (missing program {', '.join(missing)})" if missing else ''))
-    blocked = [g for g in groups if g.get('rerun_blocked')]
-    if blocked:
-        missing = env_missing(blocked)
-        notes.append(f'{len(blocked)} group(s) failed, rerun hit an {ENV_ERROR}'
-                     + (f" (missing program {', '.join(missing)})" if missing else ''))
+    for subset, label in (([g for g in groups if is_env_error(g)], f'not run: {ENV_ERROR}'),
+                          ([g for g in groups if g.get('rerun_blocked')], f'failed, rerun hit an {ENV_ERROR}')):
+        if subset:
+            missing = env_missing(subset)
+            detail = f" (missing program {', '.join(missing)})" if missing else ''
+            notes.append(f'{len(subset)} group(s) {label}{detail}')
     verdict = 'PASS' if r.get('passed') else ENV_ERROR if env_error_only(r) else 'FAIL'
     print(f"  {r.get('time')}  {verdict} ({r.get('purpose')} summary"
           f"{': ' + ', '.join(notes) if notes else ''})  run {(r.get('run_id') or '-')[:12]}  "
           f"{r.get('agent')}  {r.get('repo')}  base {(r.get('base') or '-')[:12]}  "
           f"commit {(r.get('commit') or '-')[:12]}  tree {(r.get('tree') or '-')[:12]}  "
           f"{len(r.get('changed_files') or [])} changed file(s)")
-    for g in r.get('groups') or []:
+    for g in groups:
         if g.get('not_run'):
             outcome = f"not run ({g['not_run']})"
         elif g.get('interrupted'):
@@ -7122,27 +6137,17 @@ def print_affected_summary(r):
             run = g['reused'].get('run_id')
             outcome = (f"REUSED pass of {g['reused'].get('time')} by {g['reused'].get('agent')}"
                        + (f" (run {run[:12]})" if run else ''))
-            if g.get('rerun_only'):
-                outcome += (f" {rerun_only_text(g['rerun_only']['failed_first'])}  "
-                            f"fp {(g['rerun_only']['fingerprint'] or '-')[:12]}")
         else:
             outcome = 'PASS' if g.get('exit_code') == 0 else f"FAIL exit {g.get('exit_code')}"
-            if g.get('rerun_only'):
-                outcome += (f" {rerun_only_text(g['rerun_only']['failed_first'])}  "
-                            f"fp {(g['rerun_only']['fingerprint'] or '-')[:12]}")
-            elif g.get('flaky') and g.get('exit_code') == 0:
-                outcome += ' after rerun'  # summaries written before rerun_only
-            if g.get('rerun_blocked'):
-                outcome += f": {g['rerun_blocked']}"
+        if rerun := g.get('rerun_only'):
+            outcome += f" {rerun_only_text(rerun['failed_first'])}  fp {(rerun['fingerprint'] or '-')[:12]}"
+        if g.get('rerun_blocked'):
+            outcome += f": {g['rerun_blocked']}"
         print(f"    {g.get('kind')} in {g.get('dir')}: {outcome}  {g.get('command')}")
 
-
 def reclaim_due(holder, config, now):
-    """How long until a leftover holder is reclaimed; one whose gate ended after the state was
-    read is not stamped yet and has the whole grace period."""
     left = config['reclaim_grace_seconds'] - (now - holder.get('leftover_since', now))
     return fmt_seconds(max(0.0, left))
-
 
 def fmt_reservation(holder):
     reservation = holder['reservation']
@@ -7154,27 +6159,19 @@ def fmt_reservation(holder):
 
 SCRIPT = Path(__file__).resolve()
 # Seen when the command text could not be read: block anything that looks like a runner.
-LOOKS_LIKE_TESTS = re.compile(
-    r'\b(pytest|py\.test|unittest|jest|vitest|playwright\s+test|go\s+test|cargo\s+test'
+LOOKS_LIKE_TESTS = re.compile(r'\b(pytest|py\.test|unittest|jest|vitest|playwright\s+test|go\s+test|cargo\s+test'
     r'|bun\s+test|(npm|pnpm|yarn|bun)\s+(run\s+)?(test|t))\b')
-
 
 REASON_FLAGS = ('--reason', '<why the full suite is needed>')
 
-
 def gate_command(text, flags=()):
-    """The ready-to-run command that sends text through the gate."""
-    return shlex.join(['uv', 'run', '--no-project', 'python', str(SCRIPT), 'run', *flags,
-                       '--', text])
-
+    return shlex.join(['uv', 'run', '--no-project', 'python', str(SCRIPT), 'run', *flags, '--', text])
 
 def _is_gate_run(words):
     return any(os.path.basename(word) == SCRIPT.name and words[i + 1:i + 2] == ['run']
                for i, word in enumerate(words))
 
-
 def shell_text(command):
-    """The shell text of a hook's command: Codex may send `["bash", "-lc", "<text>"]`."""
     if isinstance(command, list):
         words = [str(word) for word in command]
         if len(words) == 3 and os.path.basename(words[0]) in SHELLS \
@@ -7182,7 +6179,6 @@ def shell_text(command):
             return words[2]
         return shlex.join(words)
     return command if isinstance(command, str) else ''
-
 
 def _wrap_suites(text, cwd, registry, wrap):
     """text with each full-suite simple command replaced in
@@ -7217,7 +6213,6 @@ def _wrap_suites(text, cwd, registry, wrap):
         last = end
     return ''.join(parts) + text[last:]
 
-
 def gate_rewrite(text, cwd, wrap=gate_command):
     """The command to run instead of text, or None when text runs no full suite outside
     `suite-gate.py run`. wrap turns a suite's text into what replaces it."""
@@ -7226,8 +6221,7 @@ def gate_rewrite(text, cwd, wrap=gate_command):
         if not commands:
             return None
         registry = load_registry(cwd) or {}
-        if not is_full_suite(' ; '.join(shlex.join(words) for words in commands), cwd,
-                             registry):
+        if not is_full_suite(' ; '.join(shlex.join(words) for words in commands), cwd, registry):
             return None
         rewritten = _wrap_suites(text, cwd, registry, wrap)
         # Only the commands together match a registry pattern: send all of them.
@@ -7239,9 +6233,7 @@ def gate_rewrite(text, cwd, wrap=gate_command):
             return wrap(text)
         return None
 
-
 def _variable_gate_hint(text):
-    """A note for the block message when text runs `$VAR run` the hook cannot read as a gate."""
     try:
         commands = split_commands(text)
     except UnreadableShellInput:
@@ -7253,36 +6245,25 @@ def _variable_gate_hint(text):
                 'otherwise call suite-gate.py by its full path.')
     return ''
 
-
 def pre_merge_command(registry):
-    """The pre-merge run; it names --base when the registry gives no integration_branch."""
     base = '' if (registry or {}).get('integration_branch') else \
         ' --base <commit this branch started from>'
     return f'{affected_command()}{base} --purpose pre-merge'
 
-
 def timing_note(final, registry):
-    """When to run what, for the hook's reply; final names what the pre-merge run tests."""
     return ('When to test: while editing, run the test files you choose (naming them is not '
             'blocked). Once, on the final version before merging to the integration branch, '
             f'run {final} through the gate:\n'
             f'  {pre_merge_command(registry)}\n'
             'It is recorded, and a pass on the same content is reused after the merge.')
 
-
 def registered_suites(cwd):
-    """True when the registry in cwd lists full suites."""
     try:
         return bool(read_full_suites(load_registry(cwd) or {}))
     except ValueError:
         return False
 
-
 def cmd_hook():
-    """PreToolUse (matcher Bash) for Claude and Codex: exit 2 with the rewrite on stderr.
-
-    In a project with an affected-test map the rewrite runs the affected tests instead,
-    and the reply shows how to run a full suite with a purpose."""
     try:
         payload = json.load(sys.stdin)
         text = shell_text(payload.get('tool_input', {}).get('command', ''))
@@ -7322,8 +6303,7 @@ def cmd_hook():
           'or a filter.'
           + (('\n' + timing_note('the registered full suites', load_registry(cwd)))
              if registered_suites(cwd) else '')
-          + _variable_gate_hint(text),
-          file=sys.stderr)
+          + _variable_gate_hint(text), file=sys.stderr)
     return 2
 
 
@@ -7333,9 +6313,7 @@ HOOK_COMMAND = shlex.join(['uv', 'run', '--no-project', 'python', str(SCRIPT), '
 GROUP_NAME = 'suite-gate'
 BACKUP_PREFIX = '.suite-gate-backup-'
 
-
 def is_hook_handler(handler):
-    """A handler running some copy of this script's hook, wherever it is installed."""
     if not isinstance(handler, dict) or not isinstance(handler.get('command'), str):
         return False
     try:
@@ -7345,7 +6323,6 @@ def is_hook_handler(handler):
     return any(os.path.basename(word) == SCRIPT.name for word in words) \
         and words[-1:] == ['hook']
 
-
 def settings_path(client, claude_settings, codex_home):
     if client == 'codex':
         home = codex_home or os.environ.get('CODEX_HOME') or '~/.codex'
@@ -7354,7 +6331,6 @@ def settings_path(client, claude_settings, codex_home):
         return Path(claude_settings).expanduser().resolve()
     home = os.environ.get('CLAUDE_CONFIG_DIR') or '~/.claude'
     return Path(home).expanduser().resolve() / 'settings.json'
-
 
 def updated_config(config, client, action):
     """A copy of config with this hook installed or removed under PreToolUse."""
@@ -7396,7 +6372,6 @@ def updated_config(config, client, action):
         del events['PreToolUse']
     return updated
 
-
 def cmd_configure(action, client, claude_settings, codex_home, preview):
     path = settings_path(client, claude_settings, codex_home)
     try:
@@ -7423,10 +6398,7 @@ def cmd_configure(action, client, claude_settings, codex_home, preview):
         print(f'Updated {path}; restart Claude Code and confirm the hook in /hooks')
     return 0
 
-
 def write_file(path, original, after, mode=0o644):
-    """Replace path with after (None removes it) after backing up original; refuses when
-    path changed since original was read. A new file gets mode, an old one keeps its own."""
     path.parent.mkdir(parents=True, exist_ok=True)
     current = path.read_bytes() if path.exists() else None
     if current != original:
@@ -7439,8 +6411,7 @@ def write_file(path, original, after, mode=0o644):
     if after is None:
         path.unlink()
         return
-    with tempfile.NamedTemporaryFile('w', prefix=path.name + '.', dir=path.parent,
-                                     delete=False) as tmp:
+    with tempfile.NamedTemporaryFile('w', prefix=path.name + '.', dir=path.parent, delete=False) as tmp:
         tmp.write(after)
     if original is not None:
         shutil.copymode(path, tmp.name)
@@ -7454,14 +6425,10 @@ def write_file(path, original, after, mode=0o644):
 HOOKS = ('pre-push', 'pre-commit')
 SH_SHEBANG = re.compile(r'#!\s*(?:\S*/)?(?:env\s+)?(?:\S*/)?(?:sh|bash|dash|zsh)(?:\s.*)?')
 
-
 def is_release_ref(ref):
     return ref == 'refs/heads/main' or ref.startswith('refs/tags/')
 
-
 def pushed_commits(root, lines):
-    """{commit: [remote refs]} for pre-push stdin lines that push main or a tag; other
-    branches and deletions are not checked."""
     found = {}
     for line in lines:
         parts = line.split()
@@ -7476,21 +6443,17 @@ def pushed_commits(root, lines):
         found.setdefault(result.stdout.strip(), []).append(remote_ref)
     return found
 
-
 def release_command(root, suite):
     run = gate_command(suite['command'], ('--purpose', 'release'))
     return f'cd {shlex.quote(str(suite_cwd(root, suite)))} && {run}'
-
 
 def suite_fingerprint(root, registry, suite, commit=None):
     """The fingerprint the gate computes for a registered full suite run in its directory:
     commit's content (the work tree's when None) within the suite's scope, plus the
     `fingerprint_include` files from the work tree, the command and its directory."""
     rel, argv = rel_cwd(root, suite_cwd(root, suite)), [suite['command']]
-    tree = content_tree(root, include_patterns(registry), commit,
-                        suite_scope(root, registry, rel, argv))
+    tree = content_tree(root, include_patterns(registry), commit, suite_scope(root, registry, rel, argv))
     return digest(tree, argv, rel)
-
 
 def lacking_full_suites(root, commit, registry):
     """The registered full suites with no reusable pass for commit's content
@@ -7499,9 +6462,7 @@ def lacking_full_suites(root, commit, registry):
     suites = read_full_suites(registry)
     return [s for s in suites if not reusable_record(suite_fingerprint(root, registry, s, commit))]
 
-
 SKILL_NAME = re.compile(r'^name:\s*["\']?([^"\'\s]+)', re.M)
-
 
 def skill_folders(root):
     """{name: folder relative to root} for every SKILL.md under skills/ in the work tree,
@@ -7518,24 +6479,17 @@ def skill_folders(root):
         found[match.group(1)] = rel.as_posix()
     return found
 
-
 def subtrees(root, specs):
-    """The object each `<tree>:<path>` names, or None when it does not exist."""
     if not specs:
         return []
     result = subprocess.run(['git', 'cat-file', '--batch-check=%(objectname)'], cwd=root,
-                            input=''.join(f'{spec}\n' for spec in specs),
-                            capture_output=True, text=True)
+                            input=''.join(f'{spec}\n' for spec in specs), capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(f'git cat-file failed: {result.stderr.strip()}')
     return [None if line.endswith(' missing') else line
             for line in result.stdout.splitlines()]
 
-
 def folder_suite_result(root, records, suite, folder, current):
-    """'passed', 'failed' or 'missing': the latest full run of this suite (records newest
-    first) whose content of folder equals current decides, as reusable_record does for the
-    whole fingerprint."""
     runs = [r for r in records if not r.get('kind') and not r.get('content_changed')
             and r.get('rel_cwd') == suite['cwd'] and r.get('command') == suite['command']
             and isinstance(r.get('tree'), str)]
@@ -7543,7 +6497,6 @@ def folder_suite_result(root, records, suite, folder, current):
         if tree == current:
             return 'passed' if record.get('reusable') else 'failed'
     return 'missing'
-
 
 def lacking_folder_suites(root, registry, folders, commit=None):
     """(content tree, [(folder, suite, 'failed' or 'missing')]) for each registered full suite
@@ -7565,10 +6518,7 @@ def lacking_folder_suites(root, registry, folders, commit=None):
                     lacking.append((folder, suite, result))
     return tree, lacking
 
-
 def cmd_pre_push():
-    """Git pre-push: refuse pushing main or a tag unless every registered full suite has a
-    reusable pass for the pushed commit (lacking_full_suites)."""
     root = repo_root(Path.cwd())
     lines = sys.stdin.read().splitlines()
     if root is None:
@@ -7611,14 +6561,10 @@ def cmd_pre_push():
     warn('`git push --no-verify` skips this check.')
     return 1
 
-
 HOOK_CREATED = '# suite-gate created this file; uninstall removes it.\n'
 
-
 def hook_marks(hook):
-    """The lines that open and close this check's block in a Git hook."""
     return f'# >>> suite-gate {hook} >>>', f'# <<< suite-gate {hook} <<<'
-
 
 def hook_block(hook, created=False):
     run = shlex.join(['uv', 'run', '--no-project', 'python', str(SCRIPT), hook])
@@ -7627,8 +6573,7 @@ def hook_block(hook, created=False):
             f'# Added by suite-gate.py install-{hook}; remove with uninstall-{hook}.\n')
     if hook == 'pre-commit':
         return head + f'{run} || exit 1\n{end}\n'
-    return (head +
-            '# The pushed refs are kept for the rest of this hook on stdin.\n'
+    return (head + '# The pushed refs are kept for the rest of this hook on stdin.\n'
             'suite_gate_refs=$(mktemp) || exit 1\n'
             'trap \'rm -f "$suite_gate_refs"; exit 1\' HUP INT TERM\n'
             'cat > "$suite_gate_refs" || { rm -f "$suite_gate_refs"; exit 1; }\n'
@@ -7638,9 +6583,7 @@ def hook_block(hook, created=False):
             'trap - HUP INT TERM\n'
             f'{end}\n')
 
-
 def updated_hook(text, action, hook='pre-push'):
-    """The hook text with this check installed or removed; None removes the file."""
     lines = (text or '').splitlines(True)
     begin, end = hook_marks(hook)
     marks = [i for i, line in enumerate(lines) if line.rstrip('\n') in (begin, end)]
@@ -7667,9 +6610,7 @@ def updated_hook(text, action, hook='pre-push'):
     head = lines[0] if lines[0].endswith('\n') else lines[0] + '\n'
     return head + block + ''.join(lines[1:])
 
-
 def cmd_hook_configure(hook, action, repo, preview):
-    """Install or remove this check's block in repo's own Git hook (pre-push or pre-commit)."""
     root = repo_root(Path(repo))
     if root is None:
         raise ValueError(f'{repo} is not a Git work tree')
@@ -7712,8 +6653,7 @@ def cmd_hook_configure(hook, action, repo, preview):
         print(f'No changes: {path}')
     else:
         diff = ''.join(difflib.unified_diff((before or '').splitlines(True),
-                                            (after or '').splitlines(True),
-                                            fromfile=str(path), tofile=str(path)))
+                                            (after or '').splitlines(True), fromfile=str(path), tofile=str(path)))
         print(diff, end='')
         if not preview:
             write_file(path, original, after, mode=0o755)
@@ -7726,8 +6666,6 @@ def cmd_hook_configure(hook, action, repo, preview):
 # ---------------------------------------------------------------- pre-commit
 
 def staged_tree(root):
-    """Tree hash of the index the commit records (Git names it in GIT_INDEX_FILE while the
-    hook runs), written from a copy so the index itself is untouched."""
     index = root / git(['rev-parse', '--git-path', 'index'], root).stdout.strip()
     with tempfile.TemporaryDirectory(prefix='suite-gate-') as tmp:
         copy = Path(tmp) / 'index'
@@ -7737,11 +6675,7 @@ def staged_tree(root):
         raise RuntimeError(f'git write-tree failed: {result.stderr.strip()}')
     return result.stdout.strip()
 
-
 def cmd_pre_commit():
-    """Git pre-commit: on the integration branch, run the tests the affected-test map selects
-    for the staged change against HEAD, on the staged content in a temporary checkout, and
-    refuse the commit when any fails. Merge commits are not checked."""
     root = repo_root(Path.cwd())
     if root is None:
         return 0
@@ -7759,8 +6693,7 @@ def cmd_pre_commit():
         if isinstance(registry, dict):
             break
     branch = registry.get('integration_branch') if isinstance(registry, dict) else None
-    if not branch or git(['symbolic-ref', '--quiet', '--short', 'HEAD'],
-                         root).stdout.strip() != branch:
+    if not branch or git(['symbolic-ref', '--quiet', '--short', 'HEAD'], root).stdout.strip() != branch:
         return 0
     if git(['rev-parse', '--quiet', '--verify', 'MERGE_HEAD'], root).returncode == 0:
         warn('pre-commit: a merge commit; not checked')
@@ -7802,16 +6735,10 @@ def cmd_pre_commit():
                 return 0
             warn(f'pre-commit: testing the staged change against HEAD ({len(changed)} '
                  f'file(s)) in a temporary checkout: {checkout}')
-            prepared = {}
-
-            def prepare(cwd):
-                if cwd not in prepared:
-                    prepared[cwd] = prepare_dependencies(cwd)
-                return prepared[cwd]
+            prepare = functools.cache(prepare_dependencies)
             results = []
             code, failed = run_selected(checkout, amap, selected, fallback,
-                                        {'base': head, 'changed_files': changed}, prepare,
-                                        'pre-commit', results)
+                                        {'base': head, 'changed_files': changed}, prepare, 'pre-commit', results)
         if not code:
             return 0
         notes = {(g['dir'], g['command']): g['not_run'] for g in results if is_env_error(g)}
@@ -7851,12 +6778,8 @@ FAILURE_LABEL = 'suite-failure'
 FAILURE_TITLE = 'Background full suite failed'
 UNIT_CREATED = '# suite-gate created this file; uninstall-background removes it.\n'
 
-
 def suite_key(root, suite):
-    """What a registered suite's runs are filed under in every worktree and checkout of its
-    repository: the same key as its measured usage."""
     return profile_key(root, suite['cwd'], suite['command'])
-
 
 def parse_time(text):
     try:
@@ -7864,17 +6787,12 @@ def parse_time(text):
     except (TypeError, ValueError):
         return None
 
-
 def last_pass(records, key):
-    """When the latest reusable pass of the suite filed under key ended (any content, any
-    purpose), as a timestamp; None when it never passed."""
     times = [parse_time(r.get('finished') or r.get('time')) for r in records
              if not r.get('kind') and r.get('reusable') and r.get('profile_key') == key]
     return max((t for t in times if t is not None), default=None)
 
-
 def background_lock(root):
-    """An exclusive lock on this repository's background run, or None when one holds it."""
     directory = state_dir() / 'background'
     directory.mkdir(parents=True, exist_ok=True)
     name = hashlib.sha256(profile_key(root, '.', '')['repo'].encode()).hexdigest()[:16]
@@ -7886,10 +6804,7 @@ def background_lock(root):
         return None
     return lock
 
-
 def background_plan(root, registry, commit):
-    """[(suite, fingerprint, why not run or None)] for the registered full suites on
-    commit's content, by the background steps 2 to 4."""
     records = read_records()
     attempts = with_state(lambda state: copy.deepcopy(state.get('background', {})))
     plan = []
@@ -7910,16 +6825,13 @@ def background_plan(root, registry, commit):
         plan.append((suite, fp, why))
     return plan
 
-
 def failure_ticket(root, suite, commit, fp, code, gate):
-    """(title, body, comment) for the ticket of a failed background suite."""
     project = project_root(root).name
     title = f"{FAILURE_TITLE}: {project} ({suite['cwd']}) {suite['command']}"[:250]
     record = gate.record if gate else None
     facts = [f"- Project: {project}", f"- Directory: {suite['cwd']}",
              f"- Command: `{suite['command']}`", f'- Commit: {commit}',
-             f'- Fingerprint: {fp}', f'- Exit code: {code}',
-             f"- Time: {now_iso()}"]
+             f'- Fingerprint: {fp}', f'- Exit code: {code}', f"- Time: {now_iso()}"]
     if record and record.get('content_changed'):
         facts.append('- The tests changed tracked files during the run, so it does not count '
                      'as a pass')
@@ -7932,18 +6844,12 @@ def failure_ticket(root, suite, commit, fp, code, gate):
     body = '\n'.join(['The hourly background full suite failed on the integration branch, '
                       'after rerunning the failed tests once.', '', *facts, '', look,
                       'Close this ticket when the suite passes again.'])
-    comment = '\n'.join(['The background full suite failed again on new content.', '',
-                         *facts, '', look])
+    comment = '\n'.join(['The background full suite failed again on new content.', '', *facts, '', look])
     return title, body, comment
 
-
 def post_failure(tracker, title, body, comment, opened):
-    """Comment on the open ticket of this suite, or open one; returns (what was done, its
-    URL, its number). opened is the ticket this gate last used for the suite in this
-    tracker, asked first; then open tickets are matched by title, labelled or not."""
     if opened is not None:
-        issue = json.loads(gh(['issue', 'view', str(opened), '--json', 'state,title,url'],
-                              tracker))
+        issue = json.loads(gh(['issue', 'view', str(opened), '--json', 'state,title,url'], tracker))
         if issue['state'] == 'OPEN' and issue.get('title') == title:
             gh(['issue', 'comment', str(opened), '--body', comment], tracker)
             return 'commented on', issue['url'], opened
@@ -7964,10 +6870,7 @@ def post_failure(tracker, title, body, comment, opened):
     number = re.search(r'/issues/(\d+)$', url)
     return 'opened', url, int(number.group(1)) if number else None
 
-
 def report_failure(root, registry, suite, key, commit, fp, code, gate):
-    """Open or update the suite's failure ticket; the ticket URL, or None when the failure
-    stays unhandled (no tracker, or the tracker could not be updated)."""
     tracker = read_tracker(registry)
     if tracker is None:
         warn(f'no tracker (`cleanup.github_repo` in {REGISTRY_NAME}): the failure is kept '
@@ -7989,21 +6892,16 @@ def report_failure(root, registry, suite, key, commit, fp, code, gate):
     warn(f'suite failure ticket: {done} {url}')
     return url
 
-
-def run_background_suite(root, checkout, registry, suite, commit, fp, prepared):
-    """Run one suite through the gate in the checkout (purpose background) and store the
-    attempt under the fingerprint it ran on; the exit code. Files an earlier suite changed
-    or added in the checkout are reset to the commit first."""
+def run_background_suite(root, checkout, registry, suite, commit, fp, prepare):
     for step in (['reset', '-q', '--hard'], ['clean', '-fdq']):
         result = git(step, checkout)
         if result.returncode != 0:
             raise RuntimeError(f'git {step[0]} in the checkout failed: {result.stderr.strip()}')
     cwd = suite_cwd(checkout, suite)
-    if cwd not in prepared:
-        prepared[cwd] = prepare_dependencies(cwd)
     gate = None
-    if prepared[cwd]:
-        prepare_failed(suite['cwd'], prepared[cwd])
+    reason = prepare(cwd)
+    if reason:
+        prepare_failed(suite['cwd'], reason)
         code = 2
     else:
         gate = Gate([suite['command']], cwd, None, load_config(), {'purpose': 'background'})
@@ -8019,8 +6917,7 @@ def run_background_suite(root, checkout, registry, suite, commit, fp, prepared):
     key = json.dumps(suite_key(root, suite), sort_keys=True)
     attempt = {'project': str(project_root(root)), 'rel_cwd': suite['cwd'],
                'command': suite['command'], 'commit': commit, 'fingerprint': fp,
-               'time': now_iso(), 'result': 'failed' if code else 'passed',
-               'exit_code': code, 'ticket': None}
+               'time': now_iso(), 'result': 'failed' if code else 'passed', 'exit_code': code, 'ticket': None}
     if code:
         attempt['ticket'] = report_failure(root, registry, suite, key, commit, fp, code, gate)
 
@@ -8029,9 +6926,7 @@ def run_background_suite(root, checkout, registry, suite, commit, fp, prepared):
     with_state(store)
     return code
 
-
 def cmd_background(repo):
-    """Fill in missing full-suite passes on the local integration branch."""
     root = repo_root(Path(repo))
     if root is None:
         warn(f'background: {repo} is not a Git work tree')
@@ -8045,8 +6940,7 @@ def cmd_background(repo):
         print(f'suite-gate background: another background run of {root} is going; done')
         return 0
     with lock:
-        result = git(['rev-parse', '--verify', '--quiet', f'refs/heads/{branch}^{{commit}}'],
-                     root)
+        result = git(['rev-parse', '--verify', '--quiet', f'refs/heads/{branch}^{{commit}}'], root)
         if result.returncode != 0:
             warn(f'background: no local branch {branch}')
             return 2
@@ -8068,17 +6962,14 @@ def cmd_background(repo):
         def body():
             with clean_checkout(root, commit) as checkout:
                 copy_included(root, checkout, registry)
-                prepared, code = {}, 0
+                prepare, code = functools.cache(prepare_dependencies), 0
                 for suite, fp in due:
-                    result = run_background_suite(root, checkout, registry, suite, commit,
-                                                  fp, prepared)
+                    result = run_background_suite(root, checkout, registry, suite, commit, fp, prepare)
                     code = code or result
                 return code
         return _guarded(body)
 
-
 def unhandled_background(state, records):
-    """The stored background failures with no ticket and no later pass of the suite."""
     out = []
     for key, attempt in (state.get('background') or {}).items():
         if attempt.get('result') != 'failed' or attempt.get('ticket'):
@@ -8089,27 +6980,19 @@ def unhandled_background(state, records):
             out.append(attempt)
     return out
 
-
 def unit_paths(root):
-    """The service and timer files of root's background timer, in the user's systemd dir."""
     base = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'systemd/user'
     slug = re.sub(r'[^A-Za-z0-9]+', '-', root.name).strip('-') or 'repo'
     name = f"suite-gate-background-{slug}-{hashlib.sha256(str(root).encode()).hexdigest()[:8]}"
     return base / f'{name}.service', base / f'{name}.timer'
 
-
 def systemd_word(word):
-    """word as one ExecStart= argument: quoted, with systemd's % and $ escaped."""
     escaped = word.replace('\\', '\\\\').replace('"', '\\"')
     return '"' + escaped.replace('%', '%%').replace('$', '$$') + '"'
 
-
 def unit_texts(root, uv):
-    """(service, timer) text for root's hourly background run; PATH is the installer's, so
-    the suites find the same tools."""
     command = ' '.join(systemd_word(w) for w in [uv, 'run', '--no-project', 'python',
-                                                  str(SCRIPT), 'background', '--repo',
-                                                  str(root)])
+                                                  str(SCRIPT), 'background', '--repo', str(root)])
     path = os.environ.get('PATH', '').replace('%', '%%').replace('\\', '\\\\') \
         .replace('"', '\\"')
     head = (UNIT_CREATED + '# Added by suite-gate.py install-background.\n[Unit]\n'
@@ -8120,7 +7003,6 @@ def unit_texts(root, uv):
              '[Install]\nWantedBy=timers.target\n')
     return service, timer
 
-
 def systemctl(*args):
     result = subprocess.run(['systemctl', '--user', *args], capture_output=True, text=True,
                             stdin=subprocess.DEVNULL, timeout=60)
@@ -8128,9 +7010,7 @@ def systemctl(*args):
         raise RuntimeError(f"systemctl --user {' '.join(args)} failed: "
                            f"{result.stderr.strip() or f'exit {result.returncode}'}")
 
-
 def ensure_failure_label(registry):
-    """Create the suite-failure label in the registry's tracker; skipped when it exists."""
     tracker = read_tracker(registry)
     if tracker is None:
         print(f'No tracker (`cleanup.github_repo` in {REGISTRY_NAME}): no label created; '
@@ -8147,9 +7027,7 @@ def ensure_failure_label(registry):
             warn(f'could not create the {FAILURE_LABEL} label ({exc}); failure tickets are '
                  'then opened without it and found by title')
 
-
 def cmd_background_configure(action, repo, preview):
-    """Install or remove root's hourly background timer (a systemd user timer)."""
     root = repo_root(Path(repo))
     if root is None:
         raise ValueError(f'{repo} is not a Git work tree')
@@ -8181,8 +7059,7 @@ def cmd_background_configure(action, repo, preview):
         print(f'No changes: {paths[0]}, {paths[1]}')
     else:
         for path, before, after in zip(paths, befores, afters):
-            print(''.join(difflib.unified_diff((before or '').splitlines(True),
-                                               (after or '').splitlines(True),
+            print(''.join(difflib.unified_diff((before or '').splitlines(True), (after or '').splitlines(True),
                                                fromfile=str(path), tofile=str(path))), end='')
         if preview:
             print(f'Would run: systemctl --user daemon-reload; systemctl --user '
@@ -8211,10 +7088,6 @@ def cmd_background_configure(action, repo, preview):
 # ---------------------------------------------------------------- other hosts' caches
 
 def clean_remote_script(me, days, keep):
-    """Shell text for one other host: remove the caches under REMOTE_CACHE that this host
-    (me) made, whose `used` stamp is older than days and that no live job and no run here
-    (keep: their cache paths) uses; print `removed <cache> <used>` for each, `kept <cache>
-    <why>` for the others of this host."""
     skip = ''.join(f'{shlex.quote(c)}) echo "kept $r a run from this host uses it"; continue;; '
                    for c in keep)
     return (f'R="$HOME"/{shlex.quote(REMOTE_CACHE)}\n[ -d "$R" ] || exit 0\n'
@@ -8235,12 +7108,7 @@ def clean_remote_script(me, days, keep):
             '|| echo "failed $r"\n'
             '  rmdir "${c%/*}" 2>/dev/null\ndone\nexit 0\n')
 
-
 def cmd_clean_remote(days):
-    """Remove, on each host of the config's `hosts`, the caches this host's gate made there
-    that were last used more than days ago (default: the config's remote_cache_days) and
-    that nothing uses now, listing what was removed. While a host is cleaned no gate here
-    claims a cache on it (it tries the next host). 1 when a host could not be cleaned."""
     config = load_config()
     days = config['remote_cache_days'] if days is None else days
     if days < 1:
@@ -8253,8 +7121,6 @@ def cmd_clean_remote(days):
     mark = {'id': uuid.uuid4().hex, 'pid': os.getpid(), 'start': proc_stat(os.getpid())[2]}
 
     def cleaning(host):
-        """Mark host as being cleaned, so no gate claims a cache there meanwhile (try_host's
-        busy()); the caches runs from here hold at that moment are kept."""
         def change(state):
             state['remote_cleaning'] = [c for c in state.get('remote_cleaning', [])
                                         if gate_alive(c) and c['id'] != mark['id']]
@@ -8268,8 +7134,7 @@ def cmd_clean_remote(days):
         old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         try:
             keep = cleaning(entry['host'])
-            status, out, err = remote.script(clean_remote_script(me, days, keep),
-                                             timeout=remote.connect + 600)
+            status, out, err = remote.script(clean_remote_script(me, days, keep), timeout=remote.connect + 600)
         finally:
             cleaning(None)
             signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
@@ -8292,14 +7157,12 @@ def cmd_clean_remote(days):
             code = 1
     return code
 
-
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     # A hook that exits 2 would block every command, so the hook does not check this.
     if not sys.platform.startswith('linux') and argv[:1] in (
             ['run'], ['status'], ['affected'], ['cleanup-done'], ['pre-commit'],
-            ['background'], ['clean-remote'],
-            ['install-background']):
+            ['background'], ['clean-remote'], ['install-background']):
         warn('only Linux is supported')
         return 2
     command = []
@@ -8310,71 +7173,38 @@ def main(argv=None):
         epilog='The light command was removed. Run individual test files and builds directly '
                'with your usual resource limits. Use affected for merge evidence.')
     sub = parser.add_subparsers(dest='action', required=True)
-    run = sub.add_parser('run', help='run a full suite through the gate: run [--rerun "<reason>"] -- <cmd>, '
-                         'or run --registered [suite ...] --purpose <purpose>')
-    run.add_argument('--rerun', metavar='REASON', help='run even if this content already passed')
-    run.add_argument('--purpose', choices=('post-merge', 'release'),
-                     help='why a full suite runs; required with an affected-test map')
-    run.add_argument('--reason', metavar='TEXT',
-                     help='a free-text purpose instead of --purpose')
-    run.add_argument('--registered', nargs='*', metavar='SUITE',
-                     help='run the registered full suites (all, or those named by directory '
-                          'or command) in their registered form, in a temporary clean '
-                          'checkout of HEAD; needs a purpose')
-    affected = sub.add_parser('affected', help='run the tests the affected-test map selects '
-                                               'for this change: affected [--base <rev>] '
-                                               '[--purpose pre-merge|post-merge]')
-    affected.add_argument('--base', metavar='REV', help='measure the change from this commit '
-                          'instead of the merge-base of HEAD and the integration branch')
-    affected.add_argument('--purpose', choices=('pre-merge', 'post-merge'),
-                          help='pre-merge: the final version of a branch before it is merged; '
-                               'post-merge: after a batch is merged, needs --base (where the '
-                               'batch started). Both write a summary record of the whole run; '
-                               'without an affected-test map they run every registered full '
-                               'suite once')
+    run = sub.add_parser('run', help='run [--rerun REASON] -- COMMAND or run --registered --purpose release')
+    run.add_argument('--rerun', metavar='REASON', help='ignore an existing pass')
+    run.add_argument('--purpose', choices=('post-merge', 'release'))
+    run.add_argument('--reason', metavar='TEXT', help='custom purpose')
+    run.add_argument('--registered', nargs='*', metavar='SUITE', help='all or named suites in a clean HEAD checkout')
+    affected = sub.add_parser('affected', help='select tests for this change')
+    affected.add_argument('--base', metavar='REV', help='override the integration merge base')
+    affected.add_argument('--purpose', choices=('pre-merge', 'post-merge'), help='record a summary (post-merge requires --base)')
     status = sub.add_parser('status', help='show running and queued suites and recent records')
     status.add_argument('--json', action='store_true')
     status.add_argument('--fingerprint', metavar='PREFIX', help='only records for this fingerprint')
     status.add_argument('--limit', type=int, default=10)
-    done = sub.add_parser('cleanup-done', help='a test cleanup of this project is finished: '
-                          'start a new cleanup window for its full suites')
-    done.add_argument('--command', metavar='TEXT', help='only this full-suite command, as '
-                      'run through the gate from the current directory')
-    done.add_argument('--baseline', type=float, metavar='SECONDS', help='the new baseline '
-                      '(needs --command); default: the next passing run')
-    sub.add_parser('hook', help='PreToolUse hook (matcher Bash) for Claude and Codex; '
-                                'reads the payload on stdin')
-    pre_push = sub.add_parser('pre-push', help='Git pre-push hook: refuse pushing main or a '
-                              'tag without a passing record of every registered full suite')
-    pre_push.add_argument('remote', nargs='*', help='remote name and URL, as Git passes them')
-    sub.add_parser('pre-commit', help='Git pre-commit hook: on the integration branch, run '
-                   'the tests the affected-test map selects on the staged content')
-    clean = sub.add_parser('clean-remote', help="remove this host's test caches on the "
-                           "config's other hosts that were not used for some days")
-    clean.add_argument('--days', type=int, metavar='N', help='unused for more than N days '
-                       '(default: the config\'s remote_cache_days, 14)')
-    background = sub.add_parser('background', help='run the registered full suites the local '
-                                'integration branch lacks a recent pass of (the hourly timer '
-                                'runs this)')
-    background.add_argument('--repo', required=True, help='the repo (work tree) to test')
-    for action in ('install-background', 'uninstall-background'):
-        config = sub.add_parser(action, help=f"{action.split('-')[0]} the hourly systemd user "
-                                'timer that runs `background` for a repo with a registry')
-        config.add_argument('--repo', required=True, help='the repo (work tree) to change')
-        config.add_argument('--preview', action='store_true', help='show the diff, write nothing')
-    for action in (f'{a}-{h}' for h in HOOKS for a in ('install', 'uninstall')):
-        config = sub.add_parser(action, help=f'{action.split("-")[0]} the '
-                                f'{action.split("-", 1)[1]} check in a repo with a registry')
-        config.add_argument('--repo', required=True, help='the repo (work tree) to change')
-        config.add_argument('--preview', action='store_true', help='show the diff, write nothing')
+    done = sub.add_parser('cleanup-done', help='reset cleanup windows')
+    done.add_argument('--command', help='one suite in this directory')
+    done.add_argument('--baseline', type=float, metavar='SECONDS', help='requires --command')
+    sub.add_parser('hook', help='PreToolUse hook on stdin')
+    push = sub.add_parser('pre-push', help='require passing suites for main and tags')
+    push.add_argument('remote', nargs='*')
+    sub.add_parser('pre-commit', help='test staged integration changes')
+    clean = sub.add_parser('clean-remote', help='remove inactive remote caches')
+    clean.add_argument('--days', type=int, help='override remote_cache_days')
+    sub.add_parser('background', help='fill missing integration passes').add_argument('--repo', required=True)
     for action in ('install', 'uninstall'):
-        config = sub.add_parser(action, help=f'{action} the hook in a client\'s settings')
+        for target in (*HOOKS, 'background'):
+            config = sub.add_parser(f'{action}-{target}', help=f'{action} {target} in a repository')
+            config.add_argument('--repo', required=True)
+            config.add_argument('--preview', action='store_true')
+        config = sub.add_parser(action, help=f'{action} the client hook')
         config.add_argument('--client', choices=('claude', 'codex'), required=True)
-        config.add_argument('--claude-settings', metavar='PATH',
-                            help='default: $CLAUDE_CONFIG_DIR/settings.json or '
-                                 '~/.claude/settings.json')
-        config.add_argument('--codex-home', metavar='DIR', help='default: $CODEX_HOME or ~/.codex')
-        config.add_argument('--preview', action='store_true', help='show the diff, write nothing')
+        config.add_argument('--claude-settings', metavar='PATH')
+        config.add_argument('--codex-home', metavar='DIR')
+        config.add_argument('--preview', action='store_true')
     args = parser.parse_args(argv)
     if args.action == 'run' and args.registered is not None:
         if command:
@@ -8400,27 +7230,18 @@ def main(argv=None):
         return cmd_background(args.repo)
     if args.action == 'clean-remote':
         return cmd_clean_remote(args.days)
-    if args.action in ('install-background', 'uninstall-background'):
-        try:
-            return cmd_background_configure(args.action.split('-')[0], args.repo, args.preview)
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-            warn(str(exc))
-            return 1
-    if args.action.split('-', 1)[-1] in HOOKS:
-        try:
-            action, hook = args.action.split('-', 1)
+    if args.action == 'status':
+        return cmd_status(args.json, args.fingerprint, args.limit)
+    action, _, hook = args.action.partition('-')
+    try:
+        if hook == 'background':
+            return cmd_background_configure(action, args.repo, args.preview)
+        if hook:
             return cmd_hook_configure(hook, action, args.repo, args.preview)
-        except (OSError, ValueError) as exc:
-            warn(str(exc))
-            return 1
-    if args.action in ('install', 'uninstall'):
-        try:
-            return cmd_configure(args.action, args.client, args.claude_settings,
-                                 args.codex_home, args.preview)
-        except (OSError, ValueError) as exc:
-            warn(str(exc))
-            return 1
-    return cmd_status(args.json, args.fingerprint, args.limit)
+        return cmd_configure(action, args.client, args.claude_settings, args.codex_home, args.preview)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        warn(str(exc))
+        return 1
 
 
 if __name__ == '__main__':
