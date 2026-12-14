@@ -18,8 +18,7 @@ def load(name, file):
     return module
 
 
-# A fake `gh` as strict as the real one: only `gh api repos/<owner>/<repo>/issues/<n>` and the
-# open cleanup tickets list `gh api repos/<owner>/<repo>/issues?...labels=<label>...` are accepted; any other argument shape, an unknown issue or a logged-out state exits non-zero.
+# Accept only the issue lookup and open issue list forms used by the tracker warnings.
 FAKE_GH = r'''#!/usr/bin/env python3
 import json, os, re, sys
 args = sys.argv[1:]
@@ -27,6 +26,13 @@ data = json.load(open(os.environ['FAKE_GH_DATA']))
 open(os.environ['FAKE_GH_LOG'], 'a').write(' '.join(args) + '\n')
 if data.get('logged_out'):
     sys.stderr.write('gh: To get started with GitHub CLI, please run:  gh auth login\n'); sys.exit(4)
+backlog = len(args) == 4 and args[0] == 'api' and args[2:] == ['--paginate', '--slurp'] and re.fullmatch(
+    r'repos/([\w.-]+/[\w.-]+)/issues\?state=open&labels=needs-triage&sort=created&direction=asc&per_page=100',
+    args[1])
+if backlog:
+    if data.get('backlog_failure'):
+        sys.stderr.write('gh: HTTP 503\nPlease try again later\n'); sys.exit(1)
+    print(json.dumps(data.get('triage_pages', {}).get(backlog.group(1), [[]]))); sys.exit(0)
 listing = len(args) == 2 and args[0] == 'api' and re.fullmatch(
     r'repos/([\w.-]+/[\w.-]+)/issues\?state=open&labels=([\w.-]+)&.*', args[1])
 if listing:
@@ -138,15 +144,17 @@ class TrackerWarningTests(TrackerBase):
         self.assertIn('tracker 檢查略過', lines[0])
         self.set_issues({}, logged_out=True)
         lines = self.warnings()
-        self.assertEqual(len(lines), 1)
-        self.assertIn('gh auth login', lines[0])
+        self.assertEqual(len(lines), 3)
+        self.assertIn('gh auth login', lines[1])
+        self.assertIn('待分流議題查詢略過', lines[2])
 
-    def test_missing_gh_is_one_line(self):
+    def test_missing_gh_warns_for_the_ledger_and_backlog_reads(self):
         self.ledger_with('#5')
         os.environ['PATH'] = str(self.root / 'nowhere')
         lines = self.warnings()
-        self.assertEqual(len(lines), 1)
-        self.assertIn('tracker 檢查略過', lines[0])
+        self.assertEqual(len(lines), 3)
+        self.assertIn('tracker 檢查略過', lines[1])
+        self.assertIn('待分流議題查詢略過', lines[2])
 
     def test_no_github_tracker_doc_is_one_line_and_calls_nothing(self):
         (self.work / 'docs/agents/issue-tracker.md').unlink()
@@ -168,6 +176,40 @@ class TrackerWarningTests(TrackerBase):
         self.assertEqual(self.log.read_text().splitlines()[0], 'api repos/acme/work/issues/5')
 
 
+class TriageBacklogWarningTests(TrackerBase):
+    def test_counts_all_pages_and_links_the_oldest_issue_in_the_project_tracker(self):
+        now = datetime.now(timezone.utc)
+        issue = lambda number, age: {
+            'number': number, 'html_url': f'https://github.com/acme/work/issues/{number}',
+            'created_at': (now - age).isoformat(),
+        }
+        pr = dict(issue(1, timedelta(days=40)), pull_request={})
+        oldest = issue(2, timedelta(days=12, hours=12))
+        newest = issue(3, timedelta(hours=2))
+        self.set_issues({'other/place#4': self.issue('closed')},
+                        triage_pages={'acme/work': [[pr, oldest], [newest]]})
+        self.ledger_with('other/place#4')
+        _, line = self.warnings()
+        self.assertEqual(line, '- 本專案有 2 張待分流議題（needs-triage），最早的 '
+                               '[acme/work#2](https://github.com/acme/work/issues/2) 已開 12 天')
+
+    def test_empty_or_pull_request_only_backlog_adds_no_warning(self):
+        self.ledger_with()
+        for pages in ([[]], [[{'pull_request': {}}]]):
+            with self.subTest(pages=pages):
+                self.set_issues({}, triage_pages={'acme/work': pages})
+                self.assertEqual(self.warnings(), [])
+
+    def test_unreadable_foreign_ticket_does_not_hide_the_project_backlog(self):
+        self.ledger_with('other/place#4')
+        self.set_issues({}, triage_pages={'acme/work': [[{
+            'number': 2, 'html_url': 'https://github.com/acme/work/issues/2',
+            'created_at': datetime.now(timezone.utc).isoformat(),
+        }]]})
+        _, ledger, backlog = self.warnings()
+        self.assertIn('tracker 檢查略過', ledger)
+        self.assertIn('1 張待分流議題（needs-triage）', backlog)
+        self.assertIn('[acme/work#2](https://github.com/acme/work/issues/2)', backlog)
 class CleanupTicketWarningTests(TrackerBase):
     """The extra line for a cleanup ticket open for more than 7 days (#622)."""
 
@@ -256,9 +298,21 @@ class CleanupTicketWarningTests(TrackerBase):
         self.ledger_with()
         self.set_issues({}, logged_out=True)
         lines = self.warnings()
-        self.assertEqual(len(lines), 2)
+        self.assertEqual(len(lines), 3)
         self.assertIn('整理票查詢略過', lines[1])
         self.assertIn('gh auth login', lines[1])
+
+    def test_backlog_failure_preserves_ledger_and_cleanup_warnings(self):
+        self.cleanup_ticket(10)
+        data = json.loads(self.data.read_text())
+        data['issues']['acme/work#5'] = self.issue('open')
+        data['backlog_failure'] = True
+        self.data.write_text(json.dumps(data))
+        self.ledger_with('#5')
+        _, ledger, cleanup, backlog = self.warnings()
+        self.assertEqual(ledger, '- acme/work#5 仍開著')
+        self.assertIn('開著超過 7 天的整理票', cleanup)
+        self.assertEqual(backlog, '- 待分流議題查詢略過（無法從 GitHub 讀取）')
 
 
 if __name__ == '__main__':

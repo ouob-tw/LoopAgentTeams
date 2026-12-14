@@ -124,13 +124,29 @@ def cleanup_lines(repo, workspace, now=None):
     return []
 
 
+def triage_backlog_lines(repo):
+    """Count all open needs-triage issues and link the oldest."""
+    path = f'repos/{repo}/issues?state=open&labels=needs-triage&sort=created&direction=asc&per_page=100'
+    command = ['gh', 'api', path, '--paginate', '--slurp']
+    result = subprocess.run(command, text=True, capture_output=True, timeout=GH_TIMEOUT_SECONDS, check=True)
+    issues = [issue for page in json.loads(result.stdout) for issue in page if 'pull_request' not in issue]
+    if not issues:
+        return []
+    oldest = issues[0]  # The API sorts by creation time, oldest first, across pages.
+    created = datetime.fromisoformat(oldest['created_at'].replace('Z', '+00:00'))
+    days = (datetime.now(timezone.utc) - created).days
+    return [f'- 本專案有 {len(issues)} 張待分流議題（needs-triage），最早的 '
+            f'[{repo}#{oldest["number"]}]({oldest["html_url"]}) 已開 {days} 天']
+
+
 def tracker_warnings(ledger, path, workspace):
-    """Warning lines for the ledger's tickets, [] when all is in order. A read failure is one line."""
+    """Warning lines for the ledger's tickets and project tracker, or [] when all is in order."""
+    default_repo = tracker_repo(workspace)
+    if not default_repo:
+        return ['tracker 檢查略過：docs/agents/issue-tracker.md 沒有指明 GitHub repo']
     lines = []
+    skipped = []
     try:
-        default_repo = tracker_repo(workspace)
-        if not default_repo:
-            return ['tracker 檢查略過：docs/agents/issue-tracker.md 沒有指明 GitHub repo']
         tickets = ledger_tickets(ledger, path, default_repo)
         for repo, number in tickets:
             issue = read_issue(repo, number)
@@ -152,7 +168,12 @@ def tracker_warnings(ledger, path, workspace):
             lines.append(f'- 整理票查詢略過（{" ".join(str(error).split()) or repr(error)}）')
     except Exception as error:  # noqa: BLE001 - a tracker problem only ever costs one line
         detail = " ".join(str(error).split()) or repr(error)
-        if not lines:
-            return [f'tracker 檢查略過：讀不到 tracker（{detail}）']
-        lines.append(f'tracker 檢查中斷：讀不到 tracker（{detail}）；上面只列出中斷前讀到的票')
-    return (['LAT tracker 警告（只提醒，不擋；不會自動關票或改標籤）：'] + lines) if lines else []
+        if lines:
+            lines.append(f'tracker 檢查中斷：讀不到 tracker（{detail}）；上面只列出中斷前讀到的票')
+        else:
+            skipped.append(f'tracker 檢查略過：讀不到 tracker（{detail}）')
+    try:
+        lines += triage_backlog_lines(default_repo)
+    except Exception:  # noqa: BLE001 - a backlog read failure only ever costs one line
+        lines.append('- 待分流議題查詢略過（無法從 GitHub 讀取）')
+    return ['LAT tracker 警告（只提醒，不擋；不會自動關票或改標籤）：', *skipped, *lines] if lines else skipped
