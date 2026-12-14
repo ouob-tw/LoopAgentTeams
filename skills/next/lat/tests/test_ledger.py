@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,10 +16,21 @@ class Ledger(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        self.entry = CLI
         self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, CODEX_THREAD_ID='sid',
                         PATH=tmp.name + os.pathsep + os.defpath, HCOM_INSTANCE_NAME='orch')
         gh = self.root / 'gh'
-        gh.write_text('#!/bin/sh\ncat issue\n')
+        gh.write_text('''#!/bin/sh
+if [ "$#" = 7 ] && [ "$6 $7" = '-R owner/private' ]; then
+    set -- "$1" "$2" "$3" "$4" "$5"
+fi
+if [ "$#" = 5 ] && [ "$1 $2 $4 $5" = 'issue view --json body,state,labels' ]; then
+    case "$3" in ''|*[!0-9]*) exit 2;; esac
+    cat issue
+else
+    exit 2
+fi
+''')
         gh.chmod(0o755)
         self.issue = self.root / 'issue'
         self.issue.write_text('{"body":"- [ ] test","state":"OPEN"}')
@@ -30,7 +42,7 @@ class Ledger(unittest.TestCase):
         self.report.write_text('result')
 
     def cli(self, *args, fail=False, data=''):
-        result = subprocess.run([sys.executable, CLI, *args], env=self.env, cwd=self.root,
+        result = subprocess.run([sys.executable, self.entry, *args], env=self.env, cwd=self.root,
                                 input=data, capture_output=True, text=True)
         self.stderr = result.stderr
         self.assertEqual(result.returncode == 0, not fail, (args, result.stdout, result.stderr))
@@ -64,6 +76,8 @@ class Ledger(unittest.TestCase):
             self.assertEqual(a['hash'], b['prev'])
         self.assertEqual(json.loads(self.tip.read_text()), {'seq': 9, 'hash': lines[-1]['hash']})
         self.assertEqual(self.doc(), json.loads(self.run_ledger('show')))
+        self.run_ledger('show', '--ledger', self.log, fail=True)
+        self.assertEqual(len(self.log.read_bytes().splitlines()), 9)
 
     def test_add_start_and_independent_review(self):
         self.add('--files', 'a', './b', '--model', 'm', '--preflight', 'ready',
@@ -98,6 +112,7 @@ class Ledger(unittest.TestCase):
         self.add(fail=True)
         self.issue.unlink()
         self.add()
+        self.assertIn('tracker unavailable', self.stderr)
         self.assertIn('unfinished', self.cli('session', 'deactivate', fail=True))
         self.cli('session', 'deactivate', '--force-unfinished', fail=True)
         self.cli('session', 'deactivate', '--force-unfinished', '--reason', 'abandoned')
@@ -235,8 +250,8 @@ class Ledger(unittest.TestCase):
         (self.root / 'pages').write_text(json.dumps([[{'pull_request': {}}, oldest], [dict(oldest, number=9)]]))
         (self.root / 'gh').write_text(
             '#!/bin/sh\ncase "$*" in\n'
-            '  *needs-triage*--paginate*--slurp*) cat pages;;\n'
-            '  *owner/private*) cat issue;;\n  *) exit 1;;\nesac\n')
+            '  "api repos/owner/private/issues?state=open&labels=needs-triage&sort=created&direction=asc&per_page=100 --paginate --slurp") cat pages;;\n'
+            '  "issue view 1 --json body,state,labels -R owner/private") cat issue;;\n  *) exit 1;;\nesac\n')
         self.complete()
         self.cli('session', 'deactivate')
         self.assertIn('2 張待分流', self.stderr)
@@ -273,10 +288,102 @@ class Ledger(unittest.TestCase):
     def test_done_hook_and_tiny_coverage(self):
         payload = json.dumps(dict(hook_event_name='Stop', session_id='sid',
                                   last_assistant_message='DONE: complete'))
-        self.add('--tiny', stage='impl')
-        self.run_ledger('start', '1')
+        self.entry = self.root / 'scripts/lat.py'
+        shutil.copytree(CLI.parent, self.entry.parent, ignore=shutil.ignore_patterns('__pycache__'))
+        (self.entry.parent / 'lat_preauth_size.py').write_text(
+            "def tiny_check(repo, base, head, integration):\n"
+            "    assert base == 'abc1234' and head == 'HEAD' and not integration\n"
+            "    return dict(files={'code': 0}, hints=[], problems=[], head='def1234', content='docs')\n")
+        gate = self.root / '.agents/skills/three-tier-testing2/scripts/suite-gate.py'
+        gate.parent.mkdir(parents=True)
+        gate.write_text("import sys, json\n"
+                        "assert sys.argv[1:] == ['status', '--json', '--fingerprint', 'a'*64]\n"
+                        "print(json.dumps(dict(records=[dict(fingerprint='a'*64, exit_code=0)])))\n")
+        self.add('--tiny', '--agent', 'impl', '--base-commit', 'abc1234', '--evidence', 'gate', stage='impl')
+        self.run_ledger('start', '1', '--by', 'impl')
         self.assertIn('unfinished', self.cli('session', 'hook', data=payload))
         self.run_ledger('review-result', '--row', '1', '--reviewer', 'peer', '--clean')
-        self.run_ledger('done', '1', '--file', self.report)
+        self.assertIn('QA', self.run_ledger('check', fail=True))
+        self.run_ledger('review-result', '--row', '1', '--reviewer', 'peer', '--clean', '--tiny-confirm')
+        self.run_ledger('done', '1', '--by', 'impl', '--gate', 'a'*64)
         self.assertEqual(self.cli('session', 'hook', data=payload), '')
         self.cli('session', 'deactivate')
+
+    def test_reader_and_writer_wait_for_same_lock(self):
+        import fcntl
+        with self.path.with_suffix('.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            processes = [subprocess.Popen([sys.executable, CLI, 'ledger', *args],
+                                          env=self.env, cwd=self.root, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, text=True)
+                         for args in [('show',), ('add', '--stage', 'other', '--ticket', '1')]]
+            try:
+                for proc in processes:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        proc.wait(timeout=0.3)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                results = [proc.communicate(timeout=20) for proc in processes]
+        self.assertEqual([proc.returncode for proc in processes], [0, 0], results)
+        self.assertIn(len(json.loads(results[0][0])['items']), (0, 1))
+        self.assertEqual(len(self.doc()['items']), 1)
+
+    def test_torn_committed_tail_covers_the_entire_ledger(self):
+        self.complete()
+        self.add(ticket='2')
+        self.run_ledger('start', '2')
+        self.log.write_bytes(self.log.read_bytes()[:-17])
+        self.assertUnverified()
+        self.assertEqual(self.doc()['recovery']['missing'], [6, 6])
+        self.assertEqual(self.doc()['recovery']['count'], 1)
+        self.report.unlink()
+        self.run_ledger('confirm', '1', '--reason', 'old file gone', fail=True)
+        replacement = self.root / 'new'
+        replacement.write_text('new evidence')
+        self.run_ledger('confirm', '1', '--reason', 'replacement', '--file', replacement)
+        self.run_ledger('confirm', '2', '--reason', 'restart')
+        self.assertEqual(self.doc()['items'][0]['evidence'], {'file': [str(replacement)]})
+        self.run_ledger('start', '2')
+
+    def test_commit_requires_reachability_after_branch_cleanup(self):
+        def git(*args):
+            return subprocess.check_output(['git', '-c', 'user.name=Test', '-c', 'user.email=t@example.org',
+                                            *args], env=self.env, cwd=self.root, text=True).strip()
+        git('init', '-q', '-b', 'main')
+        git('commit', '--allow-empty', '-qm', 'base')
+        git('switch', '-qc', 'feature')
+        git('commit', '--allow-empty', '-qm', 'work')
+        sha = git('rev-parse', 'HEAD')
+        self.add('--branch', 'feature', '--evidence', 'commit')
+        self.run_ledger('start', '1')
+        self.run_ledger('done', '1', '--commit', sha)
+        git('switch', '-q', 'main')
+        git('branch', '-D', 'feature')
+        self.run_ledger('check', fail=True)
+        git('merge', '-q', '--ff-only', sha)
+        self.run_ledger('check')
+
+    def test_preliminary_reviews_do_not_count_and_qa_uses_resolved_ticket(self):
+        tracker = self.root / 'docs/agents/issue-tracker.md'
+        tracker.parent.mkdir(parents=True)
+        tracker.write_text('Use gh -R owner/private')
+        self.add(ticket='owner/private#1', stage='impl')
+        self.run_ledger('start', '1')
+        for _ in range(3):
+            self.run_ledger('review-result', '--row', '1', '--reviewer', 'peer', '--finding', '甲:bug')
+        self.run_ledger('review-result', '--row', '1', '--reviewer', 'peer', '--clean', '--final')
+        self.run_ledger('done', '1', '--file', self.report)
+        self.add(ticket='#1', stage='qa')
+        self.run_ledger('start', '2')
+        self.run_ledger('done', '2', '--file', self.report)
+        self.run_ledger('check')
+
+    def test_deactivation_rechecks_after_network_calls(self):
+        self.complete()
+        # Simulate another agent adding a row while gh returns the delivery warning.
+        (self.root / 'gh').write_text(
+            '#!/bin/sh\ncase "$*" in\n'
+            f'  "issue view 1 --json body,state,labels") "{sys.executable}" "{CLI}" ledger add '
+            '--ticket 2 --stage other >/dev/null || exit 2;;\n'
+            '  "issue view 2 --json body,state,labels") :;;\n  *) exit 2;;\nesac\ncat issue\n')
+        self.assertIn('unfinished row 2', self.cli('session', 'deactivate', fail=True))

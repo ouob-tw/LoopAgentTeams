@@ -1,4 +1,5 @@
 """LAT 2 controller. Session actions: activate, deactivate, hook, install."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -15,13 +16,22 @@ EVENTS = {'SessionStart': '^(compact|resume)$', 'Stop': None, 'UserPromptSubmit'
 LEGACY = Path.home() / '.agents/skills/lat/scripts/lat-session.py'
 
 
+def serialize(value):
+    return (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode()
+
+
 def write(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-        tmp.write((json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode())
+        tmp.write(serialize(value))
         tmp.flush()
         os.fsync(tmp.fileno())
     os.replace(tmp.name, path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def session_path(client, sid):
@@ -53,27 +63,40 @@ def session(args):
     elif record.get('status') == 'active':
         if args.force_unfinished and not (args.reason or '').strip():
             raise ValueError('Give --force-unfinished --reason TEXT')
-        reason = delivery(record)
-        if reason and not args.force_unfinished:
-            raise ValueError(f'{reason}\nFinish the work or use --force-unfinished --reason TEXT')
-        if ask := sys.modules.get('lat_ask'):
-            ask.close_grant(Path(record['workspace']), sid, record['round'], args.reason or 'deactivate')
-        write(path, dict(record, status='inactive', force_reason=args.reason, delivery_error=reason))
+        with delivery(record) as reason:
+            if reason and not args.force_unfinished:
+                raise ValueError(f'{reason}\nFinish the work or use --force-unfinished --reason TEXT')
+            if ask := sys.modules.get('lat_ask'):
+                ask.close_grant(Path(record['workspace']), sid, record['round'], args.reason or 'deactivate')
+            write(path, dict(record, status='inactive', force_reason=args.reason, delivery_error=reason))
     print(path)
 
 
+@contextmanager
 def delivery(record):
+    """Hold the lock from final verification through deactivation."""
     import lat_ledger
+    import _journal
+    path = Path(record['ledger'])
     try:
         doc = lat_ledger.read(Path(record['ledger']))
         if preauth := sys.modules.get('lat_preauth'):
             for line in preauth.delivery_check(record):
                 print(line, file=sys.stderr)
-        lat_ledger.check(doc, tracker=True)
-        if handover := sys.modules.get('lat_handover'):
-            return handover.retro_gate(record, doc)
+        lat_ledger.warnings(doc)
     except (OSError, ValueError) as error:
-        return str(error)
+        yield str(error)
+        return
+    with _journal.locked(path):
+        reason = None
+        try:
+            doc = lat_ledger.verified(path)
+            lat_ledger.check(doc)
+            if handover := sys.modules.get('lat_handover'):
+                reason = handover.retro_gate(record, doc)
+        except (OSError, ValueError) as error:
+            reason = str(error)
+        yield reason
 
 
 def hook(client):
@@ -109,7 +132,9 @@ def stop_reason(message, record, repeat):
     elif tag == 'NO REPLY':
         reason = check_wait(state, record)
     else:
-        reason = delivery(record)
+        with delivery(record) as reason:
+            if reason:
+                return reason
     if reason:
         return reason
     if ask := sys.modules.get('lat_ask'):
@@ -124,7 +149,8 @@ def check_questions(state, record, summary, repeat):
         if not pair:
             return 'List every pending ID with its revision, e.g. DECIDE: D1 r1, D2 r2.'
         identifier, revision = pair.groups()
-        path = state.parent / 'decisions' / f'{identifier}.md'
+        ask = sys.modules.get('lat_ask')
+        path = ask.decision(workspace, identifier) if ask else state.parent / 'decisions' / f'{identifier}.md'
         if not path.exists():
             path = state / 'decisions' / f'{identifier}.md'
         try:
@@ -135,7 +161,6 @@ def check_questions(state, record, summary, repeat):
         if fields != dict(status='pending', session=sid, version=revision):
             return f'Check {identifier} {revision} against this session’s pending records in {path.parent}.'
         if preauth := sys.modules.get('lat_preauth'):
-            ask = sys.modules.get('lat_ask')
             sent = identifier in seen or bool(ask and ask.sent(workspace, sid, identifier))
             block, warning = preauth.recheck(path, workspace, sid, sent)
             if block and not repeat:

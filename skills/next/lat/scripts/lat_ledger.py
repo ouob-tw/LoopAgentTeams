@@ -47,6 +47,8 @@ def load(path):
         if doc is None:
             doc = empty(path.resolve().parents[3], path.stem.rsplit('-r', 1)[0],
                         os.environ.get('HCOM_INSTANCE_NAME', 'controller'))
+        for key, values in pending.get('replacements', {}).items():
+            doc['items'][int(key) - 1]['evidence'] = values
         for row in pending.get('restored', []):
             doc['items'].append(row)
             doc['next_id'] += 1
@@ -70,12 +72,16 @@ def block_question(workspace, sid, row_id, identifier):
         _journal.append(path, tip, doc, 'block')
 
 
+def verified(path):
+    _, doc, pending = load(path)
+    if pending:
+        raise ValueError('Unverified ledger. Use ledger show and confirm each row.')
+    return doc
+
+
 def read(path):
     with _journal.locked(path):
-        _, doc, pending = load(path)
-        if pending:
-            raise ValueError('Unverified ledger. Use ledger show and confirm each row.')
-        return doc
+        return verified(path)
 
 
 def tracker_repo(workspace):
@@ -106,12 +112,16 @@ def triage_warning(workspace):
         print('Warning: needs-triage backlog unavailable', file=sys.stderr)
 
 
-def issue(workspace, ticket):
+def ticket_ref(workspace, ticket):
     match = re.fullmatch(r'(?:(?:([\w.-]+/[\w.-]+))?#)?([1-9]\d*)', ticket)
     if not match:
         raise ValueError('Give one ticket number, #N or owner/repo#N')
     repo, number = match.groups()
-    repo = repo or tracker_repo(workspace)
+    return (repo or tracker_repo(workspace) or '').lower(), number
+
+
+def issue(workspace, ticket):
+    repo, number = ticket_ref(workspace, ticket)
     try:
         command = ['gh', 'issue', 'view', number, '--json', 'body,state,labels']
         if repo:
@@ -155,7 +165,7 @@ def add(doc, args):
 
 
 def verify(doc, row):
-    for kind in row['evidence_kinds']:
+    for kind in set(row['evidence_kinds']) | set(row['evidence']):
         values = row['evidence'].get(kind)
         if not values:
             raise ValueError(f"Row {row['id']} needs --{kind} evidence")
@@ -164,21 +174,28 @@ def verify(doc, row):
                 path = Path(doc['workspace']) / value
                 ok = path.is_file() and path.stat().st_size
             elif kind == 'commit':
-                ok = re.fullmatch('[a-fA-F0-9]{7,64}', value) and subprocess.run(
-                    ['git', 'cat-file', '-e', value + '^{commit}'], cwd=doc['workspace'],
-                    capture_output=True).returncode == 0
+                present = row['worktree'] and Path(row['worktree']).is_dir()
+                repo = row['worktree'] if present else doc['workspace']
+                branches = [doc.get('integration_branch') or 'HEAD']
+                if row['branch'] and (present or not row['worktree']):
+                    branches.append('refs/heads/' + row['branch'])
+                ok = re.fullmatch('[a-fA-F0-9]{7,64}', value) and any(
+                    subprocess.run(['git', 'merge-base', '--is-ancestor', value, branch],
+                                   cwd=repo, capture_output=True).returncode == 0 for branch in branches)
             else:
                 gate = Path.home() / '.agents/skills/three-tier-testing2/scripts/suite-gate.py'
                 result = subprocess.run([sys.executable, gate, 'status', '--json', '--fingerprint', value],
                                         capture_output=True, cwd=doc['workspace'])
                 records = json.loads(result.stdout)['records'] if not result.returncode else []
                 latest = next((r for r in reversed(records) if r.get('fingerprint') == value), {})
-                ok = latest.get('exit_code') == 0 and not latest.get('content_changed')
+                ack = any(value in r['rerun_acks'] for r in doc['reviews'] if r['row'] == row['id'])
+                ok = (latest.get('exit_code') == 0 and not latest.get('content_changed')
+                      and (not latest.get('rerun_only') or ack))
             if not ok:
                 raise ValueError(f"Row {row['id']} has invalid {kind} evidence: {value}")
 
 
-def check(doc, tracker=False):
+def check(doc):
     errors = []
     covered = set()
     for row in doc['items']:
@@ -192,24 +209,31 @@ def check(doc, tracker=False):
             except (ValueError, OSError) as error:
                 errors.append(str(error))
         if row['stage'] in ('qa', 'qa-draft'):
-            covered.add(row['ticket'].lstrip('#'))
+            covered.add(ticket_ref(doc['workspace'], row['ticket']))
     for row in doc['items']:
-        if (row['stage'] == 'impl' and row['status'] != 'cancelled' and not row['tiny']
-                and row['ticket'].lstrip('#') not in covered):
-            errors.append(f"Add a QA draft or QA row for {row['ticket']}")
-    if tracker:
-        triage_warning(doc["workspace"])
-        for ticket in dict.fromkeys(r['ticket'] for r in doc['items']):
-            data = issue(doc['workspace'], ticket)
-            if data and data.get('state', '').lower() == 'open':
-                print(f'Warning: tracker ticket {ticket} is open', file=sys.stderr)
-            elif data:
-                stale = {label.get('name') for label in data.get('labels') or [] if isinstance(label, dict)}
-                stale &= {'needs-triage', 'needs-info', 'ready-for-agent', 'ready-for-human'}
-                if stale:
-                    print(f'Warning: remove {sorted(stale)} from closed ticket {ticket}', file=sys.stderr)
+        if row['stage'] != 'impl' or row['status'] == 'cancelled':
+            continue
+        if ticket_ref(doc['workspace'], row['ticket']) in covered:
+            continue
+        tiny = next((r.get('tiny') for r in reversed(doc['reviews']) if r['row'] == row['id']), None)
+        if not (row['tiny'] and tiny and not tiny['files']['code'] and row['evidence'].get('gate')):
+            errors.append(f"Add a QA draft or QA row for {row['ticket']} or confirm a docs/test-only tiny change")
     if errors:
         raise ValueError('\n'.join(errors))
+
+
+def warnings(doc):
+    triage_warning(doc['workspace'])
+    for ticket in dict.fromkeys(r['ticket'] for r in doc['items']):
+        data = issue(doc['workspace'], ticket)
+        if data and str(data.get('state')).lower() == 'open':
+            print(f'Warning: tracker ticket {ticket} is open', file=sys.stderr)
+        elif data:
+            labels = data.get('labels')
+            stale = {str(label.get('name')) for label in labels if isinstance(label, dict)} if isinstance(labels, list) else set()
+            stale &= {'needs-triage', 'needs-info', 'ready-for-agent', 'ready-for-human'}
+            if stale:
+                print(f'Warning: remove {sorted(stale)} from closed ticket {ticket}', file=sys.stderr)
 
 
 def escalate(doc, row, finding):
@@ -308,6 +332,8 @@ def review(doc, row, args):
         result['tiny'] = dict(tiny, commit=tiny['head'], hints_note=args.tiny_hints)
     doc['reviews'].append(result)
     rounds = [r for r in doc['reviews'] if r['row'] == row['id']]
+    if row['stage'] == 'impl':
+        rounds = [r for r in rounds if r['final']]
     blocking = [r for r in rounds if any(f.startswith(('甲:', '乙:')) for f in r['findings'])]
     if result in blocking and len(rounds if row['stage'] == 'spec-review' else blocking) >= 3:
         result['decision'] = escalate(doc, row, '\n'.join(args.finding))
@@ -363,7 +389,11 @@ def command(args):
     path = args.ledger
     if not path:
         session = session_path(args.client, os.environ.get(CLIENTS[args.client]))
-        path = Path(json.loads(session.read_text())['ledger'])
+        record = json.loads(session.read_text())
+        path = Path(record['ledger'])
+        args.by = args.by or record['agent']
+    if not args.by and args.action not in ('show', 'check'):
+        raise ValueError('Give --by NAME or use the active controller session')
     with _journal.locked(path):
         tip, doc, pending = load(path)
         if args.action == 'show':
@@ -379,7 +409,12 @@ def command(args):
             if args.row >= doc['next_id']:
                 raise ValueError(f"Re-register lost rows in order with ledger add --recover {doc['next_id']} --ticket ... --stage ...")
             if args.row > 0 and doc['items'][args.row - 1]['status'] == 'done':
-                verify(doc, doc['items'][args.row - 1])
+                row = doc['items'][args.row - 1]
+                replacements = {k: getattr(args, k) for k in KINDS if getattr(args, k)}
+                if replacements:
+                    row['evidence'].update(replacements)
+                    pending.setdefault('replacements', {})[str(args.row)] = row['evidence']
+                verify(doc, row)
             return _journal.confirm(path, doc, pending, args.row, args.reason, args.by)
         if args.action == 'confirm' or getattr(args, 'recover', None) is not None:
             raise ValueError('Nothing to confirm')
@@ -413,6 +448,8 @@ def register(groups):
     confirm = actions.add_parser('confirm', help='Reconfirm the displayed surviving state of a row')
     confirm.add_argument('row', type=int)
     confirm.add_argument('--reason', required=True)
+    for kind in KINDS:
+        confirm.add_argument('--' + kind, action='append', help='Replace missing evidence')
     for name in ('start', 'done', 'block', 'unblock', 'cancel'):
         action = actions.add_parser(name)
         action.add_argument('row', type=int)
@@ -436,6 +473,6 @@ def register(groups):
             action.add_argument('--rerun-ack', action='append', default=[])
             outcome.add_argument('--clean', action='store_true')
     for action in actions.choices.values():
-        action.add_argument('--by', default=os.environ.get('HCOM_INSTANCE_NAME', 'controller'))
+        action.add_argument('--by', default=os.environ.get('HCOM_INSTANCE_NAME'))
         action.add_argument('--ledger', type=Path)
         action.add_argument('--client', choices=CLIENTS, default='codex')

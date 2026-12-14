@@ -7,7 +7,7 @@ import os
 import sys
 import tempfile
 
-from lat_session import write
+from lat_session import serialize, write
 
 ZERO = dict(seq=0, hash='0' * 64)
 
@@ -27,6 +27,8 @@ def sync(stream):
 
 @contextmanager
 def locked(path):
+    if path.suffix != '.json':
+        raise ValueError('Give the .json snapshot path as --ledger')
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix('.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -84,13 +86,13 @@ def load(path):
                 recent = {r['id']: r for r in json.loads(path.read_text())['items']
                           if isinstance(r['id'], int) and r['id'] > 0}
                 ids.update(recent)
-                if invalid:
+                if invalid and lines[-1].endswith(b'\n'):
                     changed = {i for i in ids if prefix.get(i) != recent.get(i)}
                     ids = changed or ids
             except (OSError, ValueError, TypeError, KeyError):
                 pass
             pending = dict(rows=sorted(ids) or [0], confirmed={}, base=last)
-            if not invalid:
+            if not invalid or (last['seq'] < tip['seq'] and not lines[-1].endswith(b'\n')):
                 pending.update(missing=[last['seq'] + 1, tip['seq']], count=tip['seq'] - last['seq'])
             write(recovery, pending)
         if invalid:
@@ -115,7 +117,7 @@ def load(path):
         raise ValueError(f'No ledger history at {path}')
     if last != tip:
         write(anchor, last)
-    if not path.exists() or path.read_bytes() != (json.dumps(doc, ensure_ascii=False, indent=2) + '\n').encode():
+    if not path.exists() or path.read_bytes() != serialize(doc):
         write(path, doc)
     return last, doc, None
 
