@@ -279,15 +279,13 @@ def must_ask(category, subject, card):
     if any(rule.strip().casefold() in text for rule in [*rules, 'spend', 'delete-user-data', 'must-ask']):
         return True
     # UI nouns describe a surface, not approval to spend. Still check the rest of the card.
-    text = re.sub(r'(?:付款|支付|購買|付費)(?:頁面?|畫面|按鈕|欄位|表單|介面)|'
-                  r'\b(?:payment|purchase|pay) (?:page|screen|button|field|form|interface)\b',
+    text = re.sub(r'(?:付款|支付|購買|付費)(?:頁面?|畫面|按鈕|欄位|表單|介面|日期|時間|格式|標籤|圖示|文案|紀錄|狀態|金額欄)|'
+                  r'\b(?:payment|purchase|pay) (?:page|screen|button|field|form|interface|date|time|format|label|icon|history|status)\b',
                   ' ', text, flags=re.ASCII)
     # ASCII word boundaries also catch English actions adjacent to CJK text.
     return bool(re.search(
-        r'買|採購|花錢|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|'
-        r'(?:立即|同意|是否|需要|要不要|直接|可以|允許|確認|請)(?:付款|支付|付費)|'
-        r'(?:付款|支付|付費)(?=$|[\s，。？嗎吧：:!?0-9$￥]|新台幣|台幣|美元|費用|方案|訂閱|給)|'
-        r'\b(?:buy|purchase|pay|paid|make (?:a |the )?payment|upgrade to premium)\b|'
+        r'買|採購|付費|付款|花錢|支付|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|'
+        r'\b(?:buy|purchase|pay|paid|payment|upgrade to premium)\b|'
         r'(?:刪|清除|清空|移除|抹除|銷毀).{0,20}(?:使用者|用戶|客戶|個人|帳戶|帳號)|'
         r'(?:使用者|用戶|客戶|個人|帳戶|帳號).{0,20}(?:刪|清除|清空|移除|抹除|銷毀)|'
         r'\b(?:delet\w*|eras\w*|purge|wipe|remove)\b.{0,40}\b(?:users?|customers?|personal|account)\b|'

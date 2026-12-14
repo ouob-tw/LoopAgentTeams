@@ -358,7 +358,7 @@ class Questions(unittest.TestCase):
         for title in ('付款日期格式', 'Payment date format'):
             self.assertIn('advisor-resolved', self.cli('ask', '--category', 'technical',
                           card=f'## {title}\nA. YYYY-MM-DD\nB. YYYY/MM/DD'))
-        for option in ('立即付款', '支付 200 元', '購買付費方案', 'Make a payment'):
+        for option in ('立即付款', '支付 200 元', '購買付費方案', 'Make a payment', '支付訂金 200 元', 'Send payment now'):
             self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical',
                           card=f'## 付款日期格式\nA. {option}\nB. 取消'))
         self.assertEqual(len(calls), 4)
