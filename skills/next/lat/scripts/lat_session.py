@@ -197,14 +197,15 @@ def unannounced(summary, record):
     for key in current:
         if re.search(rf'(?<![\w.-]){re.escape(key)}(?![\w-]|\.\w)', summary, re.ASCII):
             named.add(key)
+    request = USER_REQUEST.search(summary)
     for key in named:
         matches = re.findall(rf'(?<![\w.-]){re.escape(key)}(?![\w-]|\.\w)(?:[ \t]+(r\d+))?', summary, re.ASCII)
         data = current.get(key, {})
-        if (data.get('status') != 'pending' or not announced.get(key)
+        if ((request and data.get('status') != 'pending') or not announced.get(key)
                 or any((rev or data.get('version')) != announced[key] for rev in matches)
                 or data.get('version') != announced[key]):
             return f'Announce the pending question first with DECIDE: {key} r<N>.'
-    if not named and USER_REQUEST.search(summary):
+    if not named and request:
         return 'Ask the user with DECIDE: <ID> r<N>, or name the previously announced pending question.'
 
 
@@ -224,6 +225,11 @@ def stop_reason(message, record, repeat):
                 return reason
     if reason:
         return reason
+    if tag in ('DECIDE', 'DONE') and not repeat:
+        from lat_duty import duty_path
+        if not duty_path(record['session_id']).is_file():
+            return (f"Register the board duty with session duty --client {record['client']} "
+                    f"--workspace {shlex.quote(record['workspace'])} --text TEXT --expected RESULT")
     if ask := sys.modules.get('lat_ask'):
         if reason := ask.stop_reason(message, record):
             return reason

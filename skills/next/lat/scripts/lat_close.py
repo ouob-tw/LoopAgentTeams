@@ -5,6 +5,7 @@ import re
 import shlex
 import subprocess
 import sys
+from typing import NamedTuple
 
 from lat_ask import shared
 from lat_preauth import prior_promise_problem
@@ -15,6 +16,19 @@ CITED_DECISION = re.compile(r'(?<![0-9A-Za-z_.-])([A-Za-z0-9][A-Za-z0-9._-]*) r(
                             r'(?![0-9A-Za-z_-])')
 SHELL_OPERATORS = set(';&|()<>')
 GH_TIMEOUT_SECONDS = 20
+
+
+class IssueCommand(NamedTuple):
+    args: list
+    repo: str | None
+    comment: str
+    body: tuple | None
+    plain: bool
+    start: int
+    end: int
+    separator: str
+
+
 def unquoted_newlines_end_commands(command):
     """The text with each newline outside quotes turned into `;`, so a line ends a command."""
     out, quote, escaped = [], None, False
@@ -34,12 +48,7 @@ def unquoted_newlines_end_commands(command):
 
 
 def gh_issue_commands(command):
-    """`(positionals, repo, comment, body, operators, plain, start, end)` for each `gh` command.
-
-    `body` is `('text', <text>)` for `--body`, `('file', <path>)` for `--body-file`, else
-    None; `operators` are the shell operators after the command, in order; `plain` is False
-    when something before it (a variable or `env` prefix, `cd`) can change what it does.
-    Raises ValueError when the text cannot be split."""
+    """Parse gh arguments and retain command boundaries for adjacent edits."""
     lexer = shlex.shlex(unquoted_newlines_end_commands(command), posix=True,
                         punctuation_chars=True)
     lexer.whitespace_split = True
@@ -70,8 +79,8 @@ def gh_issue_commands(command):
                 body = ('text', value)
             elif name in ('-F', '--body-file'):
                 body = ('file', value, index == 0)
-        found.append((positionals, repo, comment, body, [word for word in words[index + 1:] if set(word) <= SHELL_OPERATORS], plain,
-                      index, len(words) - len(rest)))
+        found.append(IssueCommand(positionals, repo, comment, body, plain, index,
+                                  len(words) - len(rest), rest[0] if rest else ''))
     return found
 
 
@@ -93,21 +102,15 @@ def new_body(edit, command, cwd):
 
 
 def issue_closes(command):
-    """`(issue, repo, comment, edits)` for each `gh issue close` in the shell text; `edits`
-    are the `gh issue edit` commands of the same issue that come earlier in the command."""
-    found, closes = gh_issue_commands(command), []
-    for position, (positionals, repo, comment, *_) in enumerate(found):
-        if positionals[:2] == ['issue', 'close'] and positionals[2:]:
-            after = len(found[position][4])
-            # Trust an edit only when it runs right before the close, joined by `&&`, and
-            # neither command is changed by a prefix: nothing in between can alter the body.
-            edits = [edit[:4] + (edit[4][:len(edit[4]) - after],
-                                 edit[5] and found[position][5] and
-                                 edit[7] + 1 == found[position][6])
-                     for edit in found[:position]
-                     if edit[0][:2] == ['issue', 'edit'] and edit[0][2:3] == positionals[2:3]]
-            closes.append((positionals[2], repo, comment, edits))
-    return closes
+    edits = {}
+    for call in gh_issue_commands(command):
+        if len(call.args) < 3:
+            continue
+        issue = call.args[2]
+        if call.args[:2] == ['issue', 'edit'] and call.body:
+            edits[issue] = call
+        if call.args[:2] == ['issue', 'close']:
+            yield call, edits.get(issue)
 
 
 def issue_body(issue, repo, cwd):
@@ -125,23 +128,7 @@ def issue_body(issue, repo, cwd):
     return result.stdout, None
 
 
-EDIT_BODY = 'edit body'
-
-
-def edit_body(edits, repo, command, cwd):
-    """`(body, EDIT_BODY)` when the last earlier `gh issue edit` sets a body the check can
-    read and surely runs before the close; else `(None, None)` and the issue is read from
-    GitHub as before."""
-    setting = [edit for edit in edits if edit[3]]
-    if not setting or setting[-1][1] != repo or not setting[-1][5]:
-        return None, None
-    if set(setting[-1][4]) != {'&&'}:  # the close must run only if the edit succeeded
-        return None, None
-    body = new_body(setting[-1][3], command, cwd)
-    return (body, EDIT_BODY) if body is not None else (None, None)
-
-
-def close_problem(record, issue, body, comment, edited=False, new=False):
+def close_problem(record, issue, body, comment, new):
     """Why closing is refused, or None. Unchecked items pass only when the comment cites a
     decision record holding a human answer for that revision."""
     body = re.sub(r'^[ \t]*```.*?^[ \t]*```', '', body, flags=re.MULTILINE | re.DOTALL)
@@ -161,10 +148,7 @@ def close_problem(record, issue, body, comment, edited=False, new=False):
     why = ('；'.join(problems) if problems else
            'the close comment (-c/--comment) cites no decision record as `<ID> r<N>`')
     note = ('\nThe items above come from the new body this command sets with `gh issue edit`; '
-            'check them off in that body first.' if new else
-            '\nThis command also edits the issue, but the check runs before the command, so '
-            'that edit has not taken effect yet. Run the check-off edit as its own command, '
-            'confirm it, then close in a separate command.' if edited else '')
+            'check them off in that body first.' if new else '')
     return (f'Blocked: issue {issue} still has unchecked acceptance items:\n{items}\n'
             f'Check them off once they have evidence, or close with a comment that cites the '
             f'decision record where the user agreed to drop them ({why}).{note}')
@@ -180,7 +164,7 @@ def close_check(record, payload):
     if not isinstance(command, str):
         return 0
     try:
-        closes = issue_closes(command)
+        closes = list(issue_closes(command))
     except ValueError as error:
         if not re.search(r'\bgh\b.*\bissue\b.*\bclose\b', command, re.DOTALL):
             return 0
@@ -188,15 +172,25 @@ def close_check(record, payload):
               f'read it ({error}). Run `gh issue close` as its own command; for other text '
               'that only mentions it, pass the text from a file or with -m.', file=sys.stderr)
         return 2
-    for issue, repo, comment, edits in closes:
-        body, error = edit_body(edits, repo, command, payload.get('cwd', record['workspace']))
-        if body is None:
-            body, error = issue_body(issue, repo, payload.get('cwd', record['workspace']))
-        if body is None:
-            close_warning(f'讀不到票 {issue} 的內容（{error}）')
-            continue
-        problem = close_problem(record, issue, body, comment, bool(edits),
-                                new=error == EDIT_BODY)
+    cwd = payload.get('cwd', record['workspace'])
+    for close, edit in closes:
+        issue = close.args[2]
+        if edit:
+            # Reading the tracker now would see stale checkboxes. Only trust an
+            # adjacent, unconditional body replacement whose success gates close.
+            adjacent = (edit.plain and close.plain and edit.repo == close.repo
+                        and edit.end + 1 == close.start and edit.separator == '&&')
+            body = new_body(edit.body, command, cwd) if adjacent else None
+            if body is None:
+                print(f'Run the edit of issue {issue} separately, then close after checking its body.',
+                      file=sys.stderr)
+                return 2
+        else:
+            body, error = issue_body(issue, close.repo, cwd)
+            if body is None:
+                close_warning(f'讀不到票 {issue} 的內容（{error}）')
+                continue
+        problem = close_problem(record, issue, body, close.comment, bool(edit))
         if problem:
             print(problem, file=sys.stderr)
             return 2

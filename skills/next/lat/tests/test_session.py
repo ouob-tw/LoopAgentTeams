@@ -45,7 +45,7 @@ class Session(unittest.TestCase):
         old.parent.mkdir(parents=True)
         old.write_text('{"client":"codex","status":"active","session_id":"session1"}')
         self.assert_legacy()
-        self.cli('activate')
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
         record, = (self.home / 'lat2/sessions').glob('*.json')
         self.assertEqual(json.loads(record.read_text())['version'], 2)
         self.assertEqual(self.stop('DONE: ok'), '')
@@ -58,7 +58,7 @@ class Session(unittest.TestCase):
         self.assertEqual(json.loads(self.stop(message))['decision'], 'block')
 
     def test_last_nonblank_line_and_pending_revision(self):
-        self.cli('activate')
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
         for text in ('', 'DONE: ok\nmore', 'HELP: D1 r1', 'DECIDE:', 'DECIDE: D1 r1'):
             self.blocked(text)
         self.assertEqual(self.stop('NO REPLY: example\nDONE: ok\n \n'), '')
@@ -129,7 +129,7 @@ class Session(unittest.TestCase):
 
 
     def test_announcement_revision_help_and_consensus(self):
-        self.cli('activate')
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
         wait = self.state / 'watch/waits/codex-session1.json'
         wait.parent.mkdir(parents=True)
         wait.write_text(json.dumps(dict(active=True, kind='agent', target='qa')))
@@ -155,6 +155,9 @@ class Session(unittest.TestCase):
             self.blocked(prefix + '\nDECIDE: D2 r1')
         self.assertEqual(self.stop('共識 v2\nDECIDE: D2 r1'), '')
         self.assertEqual(self.stop('NO REPLY: D1 r1、D2 r1'), '')
+        first.write_text(base.replace('pending', 'answered'))
+        self.assertEqual(self.stop('NO REPLY: D1 r1 answered, waiting for QA'), '')
+        self.blocked('NO REPLY: 請你確認 D1 r1')
         first.write_text(base.replace('r1', 'r2'))
         self.blocked('NO REPLY: D1')
 
@@ -163,10 +166,9 @@ class Session(unittest.TestCase):
         self.env['PATH'] = str(self.home) + ':' + self.env['PATH']
         gh = self.home / 'gh'
         gh.write_text('''#!/bin/sh
-case "$*" in
-  "issue view 5 --json body -q .body"|"issue view 5 --json body -q .body -R o/r") ;;
-  *) exit 99 ;;
-esac
+[ "$1" = issue ] && [ "$2" = view ] && [ "$3" = 5 ] &&
+[ "$4" = --json ] && [ "$5" = body ] && [ "$6" = -q ] && [ "$7" = .body ] || exit 99
+[ "$#" = 7 ] || { [ "$#" = 9 ] && [ "$8" = -R ] && [ "$9" = o/r ]; } || exit 99
 echo "$*" >> gh.log
 cat body
 ''')
@@ -197,6 +199,7 @@ cat body
         body.write_text('```\n- [ ] example\n```\n- [x] done\n')
         self.assertEqual(close('gh issue close 5').returncode, 0)
         self.assertEqual(close("gh issue edit 5 -b '- [ ] new' && gh issue close 5").returncode, 2)
+        self.assertEqual(close("gh issue edit 5 -b '- [ ] new' && echo updated && gh issue close 5").returncode, 2)
         gh.write_text('#!/bin/sh\nexit 1\n')
         self.assertIn('systemMessage', json.loads(close('gh issue close 5').stdout))
 
@@ -238,6 +241,9 @@ cat body
         self.assertIn('--tried', ask('help').stderr)
         self.assertIn('DECIDE: D1 r1', ask('help', '--tried', '已檢查').stdout)
         self.assertIn('- tried: 已檢查', (self.home / '.lat/decisions/D1.md').read_text())
+        self.assertIn('session duty', self.stop('DECIDE: D1 r1'))
+        self.assertIn('session duty', self.stop('DONE: ok'))
+        self.cli('duty', '--text', '確認', '--expected', '回覆')
         self.assertEqual(self.stop('DECIDE: D1 r1'), '')
         spec = self.home / 'spec.md'
         spec.write_text('# Spec\n- skip-review: small\n')

@@ -81,15 +81,20 @@ def checked(text, expected):
     return text, expected
 
 
-def save(sid, text, expected):
+def duty_path(sid):
     state = Path(os.environ.get('XDG_STATE_HOME') or '.')
     if not state.is_absolute():
         state = Path.home() / '.local/state'
     root = Path(os.environ.get('LAT_REPORTS_DIR') or state / 'lat/reports')
     if not root.is_absolute():
         raise ValueError('LAT_REPORTS_DIR must be absolute')
+    return root / f'{sid}.duty.json'
+
+
+def save(sid, text, expected):
+    path = duty_path(sid)
+    root = path.parent
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = root / f'{sid}.duty.json'
     with (root / f'{sid}.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         write(path, dict(text=text, expected=expected, time=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')))
