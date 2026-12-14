@@ -177,13 +177,22 @@ echo '{"delivered_to":["orch"]}'
         self.board(*args, f'--evidence=board-action:{op}')
 
     def test_grant_from_board_form(self):
+        deadlines = []
         for op in ('create', 'update'):
             self.form(self.opts, 'sid', op)
             actual = json.loads(self.cli(LAT / 'scripts/lat.py', 'unattended', 'status'))
             self.assertEqual(actual['version']['goal'], op)
+            deadlines.append(self.board('unattended', *self.opts)['unattended'][0]['ends_at'])
+        self.assertEqual(deadlines[0], deadlines[1])
         self.cli(LAT / 'scripts/lat.py', 'ask', '--subject=spend', '--category=other',
                  data='## Continue?\n\nA. Yes\nB. No\n')
-        self.assertEqual(self.board('review', *self.opts)['view']['asked'][0]['id'], 'D1')
+        review = self.board('review', *self.opts)['view']
+        self.assertEqual(review['asked'][0]['id'], 'D1')
+        first, second = review['goals']
+        self.assertEqual(first['ended_at'], second['started_at'])
+        self.assertGreater(second['started_at'], first['started_at'])
+        status = self.board('unattended', *self.opts)['unattended'][0]
+        self.assertEqual(status['version']['started_at'], second['started_at'])
         self.board('unattended-grant', *self.opts, '--', 'close', '--reason=off')
         self.assertIsNone(json.loads(self.cli(LAT / 'scripts/lat.py', 'unattended', 'status'))['version'])
 

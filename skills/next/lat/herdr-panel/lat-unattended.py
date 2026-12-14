@@ -1173,6 +1173,13 @@ COMMANDS = dict(status=cmd_status, versions=cmd_versions, create=cmd_create, upd
                 **{'settings-write': cmd_settings_write})
 
 
+def board_version(version):
+    """The board displays the edit time. LAT 2 uses started_at to enforce the time limit."""
+    if version and 'effective_at' in version:
+        return dict(version, started_at=version['effective_at'])
+    return version
+
+
 def journal_command(args, record):
     """Apply the board form to LAT 2 under the same lock as ask and handover."""
     from lat_ask import locked
@@ -1198,13 +1205,13 @@ def journal_command(args, record):
             hours = current['stop']['max_hours'] if current else INITIAL['max_hours']
             settings = dict(mode=mode, max_hours=hours, **(current['scope'] if current else {}))
             result = dict(status='ok', session=sid, round=number, state='active' if current else 'none',
-                          version=current, layer_modes={'controller': mode},
+                          version=board_version(current), layer_modes={'controller': mode},
                           settings={k: dict(value=v, layer='controller') for k, v in settings.items()},
                           files=[record['state_path'], str(path)],
-                          last_end=versions[-1] if versions and not current else None,
+                          last_end=board_version(versions[-1]) if versions and not current else None,
                           ends_at=stamp(deadline(versions)) if current else None)
         elif args.command == 'review':
-            found = Round(record, None, number, {}, [], versions, None)
+            found = Round(record, None, number, {}, [], list(map(board_version, versions)), None)
             result = review_result(refresh_review_locked(workspace / '.lat/v2', sid, found, ledger))
         elif record['status'] != 'active':
             raise Refused('Only an active session can change its grant')
@@ -1212,7 +1219,7 @@ def journal_command(args, record):
             if current:
                 end_version(current, now(), args.reason)
                 grants.store(path, sid, number, versions)
-            result = dict(status='ok', ended=current)
+            result = dict(status='ok', ended=board_version(current))
         else:
             if (args.command == 'update') != bool(current):
                 raise Refused('Grant changed. Reload before retrying.')
@@ -1235,8 +1242,9 @@ def journal_command(args, record):
                 raise Refused(problem)
             if current:
                 end_version(current, moment, 'superseded')
+                version['effective_at'] = stamp(moment)
             grants.store(path, sid, number, [*versions, version])
-            result = dict(status='ok', created=version)
+            result = dict(status='ok', created=board_version(version))
     return report(args, result, '')
 
 
