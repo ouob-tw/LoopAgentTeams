@@ -8,6 +8,7 @@ import re
 import sys
 import subprocess
 import tempfile
+import unicodedata
 
 import lat_ask_grants as grants
 from lat_ask_grants import close_grant
@@ -275,22 +276,29 @@ def must_ask(category, subject, card):
         rules = []
     if not isinstance(rules, list) or not all(isinstance(rule, str) for rule in rules):
         raise ValueError('Repair global advisor.must_ask before requesting votes')
-    text = f'{category}\n{subject or ""}\n{card}'.casefold()
-    if any(rule.strip().casefold() in text for rule in [*rules, 'spend', 'delete-user-data', 'must-ask']):
+    text = unicodedata.normalize('NFKC', f'{category}\n{subject or ""}\n{card}').casefold()
+    if any(unicodedata.normalize('NFKC', rule.strip()).casefold() in text for rule in [*rules, 'spend', 'delete-user-data', 'must-ask']):
         return True
-    # UI nouns describe a surface, not approval to spend. Still check the rest of the card.
-    text = re.sub(r'(?:付款|支付|購買|付費)(?:頁面?|畫面|按鈕|欄位|表單|介面|日期|時間|格式|標籤|圖示|文案|紀錄|狀態|金額欄)|'
-                  r'\b(?:payment|purchase|pay) (?:page|screen|button|field|form|interface|date|time|format|label|icon|history|status)\b',
+    # A named UI surface alone does not authorize a transaction. Still inspect its options.
+    text = re.sub(r'(?:付款|支付|購買|付費|訂閱|收費)(?:頁面?|畫面|按鈕|欄位|表單|介面|日期|時間|格式|標籤|圖示|文案|紀錄|狀態|金額欄)|'
+                  r'\b(?:payment|purchase|pay|subscription|billing) (?:page|screen|button|field|form|interface|date|time|format|label|icon|history|status)\b',
                   ' ', text, flags=re.ASCII)
-    # ASCII word boundaries also catch English actions adjacent to CJK text.
-    return bool(re.search(
-        r'買|採購|付費|付款|花錢|支付|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|'
-        r'\b(?:buy|purchase|pay|paid|payment|upgrade to premium)\b|'
-        r'(?:刪|清除|清空|移除|抹除|銷毀).{0,20}(?:使用者|用戶|客戶|個人|帳戶|帳號)|'
-        r'(?:使用者|用戶|客戶|個人|帳戶|帳號).{0,20}(?:刪|清除|清空|移除|抹除|銷毀)|'
-        r'\b(?:delet\w*|eras\w*|purge|wipe|remove)\b.{0,40}\b(?:users?|customers?|personal|account)\b|'
-        r'\b(?:users?|customers?|personal|account)\b.{0,40}\b(?:delet\w*|eras\w*|purge|wipe|remove)\b',
-        text, re.S | re.ASCII))
+    # Amounts and recurring charges can imply spending without a purchase verb.
+    if re.search(r'買|採購|付費|付款|花錢|支付|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|訂閱|收費|月費|年費|續約|計費|'
+                 r'(?:[$¥€£]|\b(?:ntd|twd|usd|eur|gbp))\s*\d|'
+                 r'\d\s*(?:元(?!件|素)|塊錢|美元|台幣|美金|dollars?\b|usd\b|twd\b)|'
+                 r'\b(?:buy|purchase|pay|paid|payment|upgrade to premium|subscribe|renewal fee|charged)\b',
+                 text, re.ASCII):
+        return True
+    # The data owner and destructive action can be in different sections of a card.
+    destructive = re.search(r'刪|清除|清空|移除|抹除|銷毀|清掉|永久清理|'
+                            r'\b(?:delet\w*|eras\w*|purge|wipe|remove|destroy|clear)\b', text, re.ASCII)
+    stored = re.search(r'使用者|用戶|客戶|個人|帳戶|帳號|資料|數據|紀錄|記錄|歷史|交易|訂單|帳單|'
+                       r'照片|相片|檔案|文件|備份|訊息|郵件|對話|筆記|聯絡人|通訊錄|'
+                       r'\b(?:users?|customers?|personal|accounts?|data|records?|transactions?|history|'
+                       r'orders?|photos?|documents?|backups?|messages?|emails?|contacts?|saved files?)\b',
+                       text, re.ASCII)
+    return bool(destructive and stored)
 
 
 def spec_review(workspace, sid, args):

@@ -362,3 +362,22 @@ class Questions(unittest.TestCase):
             self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical',
                           card=f'## 付款日期格式\nA. {option}\nB. 取消'))
         self.assertEqual(len(calls), 4)
+
+    def test_recurring_cost_and_deleting_records_without_subject(self):
+        cards = ['## 開通方案\nA. 訂閱，每月收費 500 元\nB. 不訂閱',
+                 '## 清理空間\nA. 刪除所有交易紀錄\nB. 保留',
+                 '## 開通服務\nA. 每月 NT$300\nB. 維持免費版',
+                 '## Storage\nA. Upgrade for $10/month\nB. Stay free',
+                 '## 舊照片怎麼處理？\nA. 永久清空\nB. 保留',
+                 '## Archive\nA. Purge all transaction history\nB. Retain it']
+        calls = self.votes('AA' * len(cards))
+        for card in cards:
+            with self.subTest(card=card):
+                self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical', card=card))
+        self.assertEqual(len(calls), 0)
+
+    def test_technical_cleanup_and_subscription_ui_are_not_actions_on_user_data(self):
+        self.votes('AAAA')
+        for card in ('## 建置快取\nA. 清除暫存檔\nB. 沿用',
+                     '## 訂閱頁日期格式\nA. ISO\nB. 本地格式'):
+            self.assertIn('advisor-resolved', self.cli('ask', '--category', 'technical', card=card))
