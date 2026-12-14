@@ -685,3 +685,15 @@ else:
         self.assertEqual(history['result'], 'failed')
         self.assertEqual(self.records()[0]['result'], 'failed')
         self.assertIn('通知失敗', self.run_tool('report').stdout)
+
+
+class ReportTests(WriteCase):
+    def test_failed_after_notice_preserves_before_id_without_printing_none(self):
+        entry = dict(kind='auto', action='deploy-test', target='staging', commit='abc1234',
+                     result='succeeded', basis='allow test', notice_before=21, notice_after=None)
+        self.write(self.repo / '.lat/v2/preauth-records' / f'{SESSION}-r1.jsonl',
+                   json.dumps(entry) + '\n')
+        report = self.run_tool('report')
+        self.assertEqual(report.returncode, 0, report.stderr)
+        self.assertIn('通知 #21 → 通知失敗', report.stdout)
+        self.assertNotIn('None', report.stdout)
