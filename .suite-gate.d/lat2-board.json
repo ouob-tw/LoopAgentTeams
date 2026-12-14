@@ -1,0 +1,7 @@
+{"map": [
+  {"paths": ["docs/lat-board.md", "skills/next/lat/herdr-panel/**", "skills/next/lat/tests/test_board.py",
+             "skills/next/lat/scripts/lat_ledger.py", "skills/next/lat/scripts/_journal.py",
+             "skills/next/lat/scripts/lat_session.py", "skills/next/lat/scripts/lat_preauth.py", "skills/next/lat/scripts/lat_ask*.py",
+             "board/src/lib/server/helper.ts", "board/src/lib/server/config.ts"],
+   "tests": ["skills/next/lat/tests/test_board.py"]}
+]}
