@@ -27,27 +27,53 @@ class Grader(unittest.TestCase):
             f.size = 4
             archive.addfile(f, io.BytesIO(b"old\n"))
         (root / "git").write_text("""#!/bin/sh
-case "$3" in
-archive) cat "$HOME/snapshot";;
-show) printf '%s\\n' '--- a/tests/case.py' '+++ b/tests/case.py' '@@ -1 +1 @@' '-old' '+new';;
-*) exec /usr/bin/git "$@";;
+case "$1" in
+-C) test "$2" = "$HOME/LoopAgentTeams" || exit 2;;
+apply) test "$2 $3" = "--whitespace=nowarn -" || exit 2
+       exec /usr/bin/git "$@";;
+*) exit 2;;
+esac
+case "$3 $4 $5 $6 $7 $8" in
+"archive abc -- . "*) cat "$HOME/snapshot";;
+"show --format= --binary def -- .") printf '%s\\n' '--- a/tests/case.py' '+++ b/tests/case.py' '@@ -1 +1 @@' '-old' '+new';;
+*) exit 2;;
 esac
 """)
         (root / "docker").write_text("""#!/bin/sh
+set -eu
 case "$1" in
-run) cat >/dev/null;
-    printf "%s " "$@" | tr "\\n" " " >>"$HOME/commands"
-    echo >>"$HOME/commands"
+run) test "$2" = --name
+    echo "$3" >"$HOME/name"
+    shift 3
+    test "$1 $2 $3" = "--network=none --cap-drop=ALL --security-opt=no-new-privileges"
+    shift 3
+    test "$1 $2 $3 $4 $5 $6" = "--memory=4g --cpus=2 --pids-limit=512 --user=10001 -w /work"
+    shift 6
+    while test "$1" = -e; do shift 2; done
+    test "$#" = 5 && test "$1 $2 $3 $4" = "-i fixture sh -c" || exit 2
+    case "$5" in *pytest*--junitxml=/tmp/reports/pythonFalse.xml*tests/case.py*) ;; *) exit 2;; esac
+    cat >/dev/null
+    echo run >>"$HOME/commands"
     n=$(wc -l <"$HOME/commands")
+    if test "$(sed -n "${n}p" "$HOME/plan")" = missing; then exit 125; fi
     test "$(sed -n "${n}p" "$HOME/plan")" != fail;;
-cp) n=$(wc -l <"$HOME/commands")
+cp) test "$2" = "$(cat "$HOME/name"):/tmp/reports/."
+    test -d "$3"
+    n=$(wc -l <"$HOME/commands")
     mode=$(sed -n "${n}p" "$HOME/plan")
+    node=''
     case "$mode" in
     skip) node='<skipped/>';;
     fail) node='<failure/>';;
-    absent) exit 1;;
+    absent|missing) exit 1;;
+    ok) ;;
+    *) exit 2;;
     esac
-    echo "<testsuite><testcase name='test'>$node</testcase></testsuite>" >"$3/bun.xml";;
+    echo "<testsuite><testcase name='test'>$node</testcase></testsuite>" >"$3/pythonFalse.xml";;
+rm) test "$2 $3" = "-f $(cat "$HOME/name")"
+    n=$(wc -l <"$HOME/commands")
+    if test "$(sed -n "${n}p" "$HOME/plan")" = missing; then echo "No such container" >&2; exit 1; fi;;
+*) exit 2;;
 esac
 """)
         for name in ("docker", "git"):
@@ -69,7 +95,7 @@ esac
         self.assertEqual(result, expected)
         commands = (self.root / "commands").read_text().splitlines()
         self.assertEqual(len(commands), attempts)
-        self.assertTrue(all("--network=none" in c and "fixture" in c for c in commands))
+        self.assertEqual(self.row["items"], ["pythonFalse:::test"])
 
     def test_skip_is_delivery_failure_if_control_passes(self):
         self.check_grade("skip\nok", "incorrect", 2)
@@ -82,3 +108,6 @@ esac
 
     def test_exhausted_grader(self):
         self.check_grade("fail\n" * 6, "invalid", 6)
+
+    def test_missing_container_retries_only_grading(self):
+        self.check_grade("missing\nmissing\nok", "correct", 3)

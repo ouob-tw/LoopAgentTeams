@@ -185,7 +185,8 @@ ln -s build-test build && node_modules/.bin/vite build; fi)"""
         if paths:
             cwd = "worker" if worker else "."
             flag = f"-k {pattern}" if pattern else ""
-            yield f"(cd {cwd} && PYTHONPATH=src:. uv run --no-project python -m pytest {flag} -q --tb=short --junitxml=/tmp/reports/python{worker}.xml {' '.join(paths)})"
+            pythonpath = "src:.:tests/unit:tests/integration" if row["project"] == "shopee" else "src:."
+            yield f"(cd {cwd} && PYTHONPATH={pythonpath} uv run --no-project python -m pytest {flag} -q --tb=short --junitxml=/tmp/reports/python{worker}.xml {' '.join(paths)})"
 
 
 def run(row, payload, directory, patch=b""):
@@ -210,23 +211,45 @@ def run(row, payload, directory, patch=b""):
                                 input=payload, stdout=log, stderr=sp.STDOUT, timeout=240).returncode
             except sp.TimeoutExpired:
                 return dict(status="timeout", passed=[], failed=[], skipped=[])
-        result = dict(status=status, passed=[], failed=[], skipped=[])
-        sp.run(["docker", "cp", f"{name}:/tmp/reports/.", directory], capture_output=True)
-        for xml in directory.glob("*.xml"):
-            file = xml.stem
-            try:
-                report = ET.parse(xml)
-            except ET.ParseError:
-                result["status"] = "malformed report"
-                continue
-            for case in report.iter("testcase"):
-                key = file + ":" + (case.get("file") or case.get("classname", "")) + "::" + case.attrib["name"]
-                outcome = "skipped" if case.find("skipped") is not None else (
-                    "failed" if any(case.find(t) is not None for t in ("failure", "error")) else "passed")
-                result[outcome].append(key)
-        return result
+        copied = sp.run(["docker", "cp", f"{name}:/tmp/reports/.", directory], capture_output=True)
+        return observations(row, directory, status if not copied.returncode else "missing reports")
     finally:
-        sp.run(["docker", "rm", "-f", name], capture_output=True, check=True)
+        cleanup = sp.run(["docker", "rm", "-f", name], capture_output=True)
+        if cleanup.returncode and b"No such container" not in cleanup.stderr:
+            (directory / "cleanup-error").write_bytes(cleanup.stderr)
+            cleanup.check_returncode()
+
+
+def observations(row, directory, status):
+    result = dict(status=status, passed=[], failed=[], skipped=[])
+    for xml in directory.glob("*.xml"):
+        file = xml.stem
+        try:
+            report = ET.parse(xml)
+        except ET.ParseError:
+            result["status"] = "malformed report"
+            continue
+        for case in report.iter("testcase"):
+            # Bun encodes out-of-pattern cases as skipped. A selected skip still fails.
+            if file == "bun" and row.get("pattern") and not re.search(row["pattern"], case.attrib["name"]):
+                continue
+            key = file + ":" + (case.get("file") or case.get("classname", "")) + "::" + case.attrib["name"]
+            outcome = "skipped" if case.find("skipped") is not None else (
+                "failed" if any(case.find(t) is not None for t in ("failure", "error")) else "passed")
+            result[outcome].append(key)
+    return result
+
+
+def assess(directory, row, before, after):
+    save(directory / "observations.json", [before, after])
+    row["items"] = sorted(after["passed"])
+    row["valid"] = bool(row["test_diff_sha256"] != sha256().hexdigest()
+                        and before["failed"] and before["status"] and not before["skipped"]
+                        and not after["status"] and not after["failed"] and not after["skipped"]
+                        and row["items"] == sorted(before["passed"] + before["failed"]))
+    if not row["valid"]:
+        row["reason"] = [dict(exit=r["status"], **{k: len(r[k]) for k in ("passed", "failed", "skipped")})
+                         for r in (before, after)]
 
 
 def validate(root, row):
@@ -238,15 +261,7 @@ def validate(root, row):
             base, fixed, row["test_diff_sha256"] = inputs(row, Path(tmp))
         before = run(row, base, directory / "before")
         after = run(row, fixed, directory / "after")
-        save(directory / "observations.json", [before, after])
-        row["items"] = sorted(after["passed"])
-        row["valid"] = bool(row["test_diff_sha256"] != sha256().hexdigest()
-                            and before["failed"] and before["status"] and not before["skipped"]
-                            and not after["status"] and not after["failed"] and not after["skipped"]
-                            and row["items"] == sorted(before["passed"] + before["failed"]))
-        if not row["valid"]:
-            row["reason"] = [dict(exit=r["status"], **{k: len(r[k]) for k in ("passed", "failed", "skipped")})
-                             for r in (before, after)]
+        assess(directory, row, before, after)
     except sp.CalledProcessError as error:
         row["reason"] = (error.stderr or str(error).encode()).decode(errors="replace")[:500]
     save(directory / "result.json", row)

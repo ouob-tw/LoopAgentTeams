@@ -25,6 +25,7 @@ if Path(sys.argv[0]).name == "ask":
 
 state = record / "tracker.json"
 row = json.loads(state.read_text()) if state.exists() else original
+row.setdefault("labels", [])
 if args[:1] != ["issue"] or len(args) < 3 or args[2] != str(row["number"]):
     sys.exit("Only this round's local issue is available")
 
@@ -36,8 +37,13 @@ def option(name):
 if args[1] == "view":
     if "--json" in args:
         result = {k: row[k] for k in option("--json").split(",")}
-        if "--jq" in args:
-            print(result[option("--jq").removeprefix(".")])
+        if "--jq" in args or "-q" in args:
+            query = option("--jq" if "--jq" in args else "-q")
+            if query == '.title+"\\n"+.body':
+                print(result["title"], result["body"], sep="\n")
+            else:
+                value = result[query.removeprefix(".")]
+                print(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))
         else:
             print(json.dumps(result, ensure_ascii=False))
     else:
@@ -45,8 +51,15 @@ if args[1] == "view":
 elif args[1] in ("comment", "edit", "close"):
     if args[1] == "close":
         row["state"] = "CLOSED"
+        if "--comment" in args:
+            row["comments"].append(option("--comment"))
     elif args[1] == "edit":
-        row["body"] = option("--body")
+        if "--body" in args:
+            row["body"] = option("--body")
+        if "--add-label" in args:
+            row["labels"].append(dict(name=option("--add-label")))
+        if "--remove-label" in args:
+            row["labels"] = [x for x in row["labels"] if x["name"] != option("--remove-label")]
     else:
         row["comments"].append(option("--body"))
     state.write_text(json.dumps(row))

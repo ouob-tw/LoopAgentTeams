@@ -57,6 +57,9 @@ class Bench(unittest.TestCase):
             (home / "issue.json").write_text(json.dumps(dict(number=1, title="task", body="blue sky", comments=[])))
             for tool in ("gh", "ask"):
                 shutil.copyfile(CLI.with_name("tracker.py"), home / tool)
+            view = [sys.executable, home / "gh", "issue", "view", "1", "--json", "body,labels"]
+            self.assertEqual(json.loads(subprocess.check_output(view, env=env))["labels"], [])
+            self.assertEqual(subprocess.check_output([*view, "-q", ".body"], env=env), b"blue sky\n")
             subprocess.run([sys.executable, home / "gh", "issue", "edit", "1", "--body", "changed"], env=env, check=True)
             for q, answer in (("sky", "blue sky"), ("changed", "I don't know.")):
                 self.assertEqual(subprocess.check_output([sys.executable, home / "ask", q],

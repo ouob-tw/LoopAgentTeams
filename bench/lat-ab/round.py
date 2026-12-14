@@ -20,6 +20,8 @@ SKILLS = ("lat", "hcom-spawn", "three-tier-testing", "lat-handover", "retro-log"
 def bundle(args, row, root):
     home = root / "home"
     home.mkdir()
+    if not args.other.is_file():
+        raise ValueError("provide an existing other-round marker")
     content = args.issue.read_bytes()
     if sha256(content).hexdigest() != row["issue_sha256"]:
         raise ValueError("changed issue")
@@ -53,18 +55,38 @@ def bundle(args, row, root):
 
 def summarize(out, elapsed, status):
     record = out / "record"
-    events = [json.loads(line) for line in (record / "events.jsonl").read_text().splitlines()]
-    questions = (record / "questions.jsonl").read_text().splitlines()
+
+    def lines(name):
+        path = record / name
+        return path.read_text().splitlines() if path.exists() else []
+
+    events = []
+    malformed = False
+    for line in lines("events.jsonl"):
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            malformed = True
     models = sorted({e["model"] for e in events if e["type"] == "usage"})
     check = [e for e in events if e["type"] == "compact"]
-    if (not models or len(check) != 1 or not check[0].get("checklist") or not check[0].get("trigger")
-            or not any(e["type"] == "controller_rule" for e in events)):
-        raise ValueError("missing usage or compression evidence")
-    save(out / "round.json", dict(status=status, elapsed_seconds=elapsed, models=models,
-         skills=json.loads((record / "skills.json").read_text()), questions=len(questions),
-         tokens=sum(e["tokens"] for e in events if e["type"] == "usage"),
-         rule_tokens=sum(e["tokens"] for e in events if e["type"] == "controller_rule"),
-         compression=check[0]))
+    skills = record / "skills.json"
+
+    def total(kind):
+        values = [e["tokens"] for e in events if e["type"] == kind]
+        return sum(values) if values else None
+
+    metrics = dict(status=status, elapsed_seconds=elapsed, models=models or None,
+                   skills=json.loads(skills.read_text()) if skills.exists() else None,
+                   questions=len(lines("questions.jsonl")), tokens=total("usage"),
+                   rule_tokens=total("controller_rule"),
+                   compression=check[0] if len(check) == 1 and check[0].get("checklist")
+                   and check[0].get("trigger") else None)
+    metrics["missing"] = [key for key, value in metrics.items() if value is None]
+    if malformed:
+        metrics["missing"].append("truncated events")
+    save(out / "round.json", metrics)
+    if metrics["missing"] and not status:
+        raise ValueError(f"incomplete round evidence: {metrics['missing']}")
 
 
 def launch(args):
@@ -85,22 +107,21 @@ tar xf /tmp/input/base.tar
 exec uv run --no-project python "$HOME/inside.py"
 """
     start = time.monotonic()
-    try:
-        with (out / "console").open("wb") as log:
-            try:
-                status = sp.run([*container(name, row["image"]), "sh", "-c", script],
-                                input=payload, stdout=log, stderr=sp.STDOUT, timeout=10800).returncode
-            except sp.TimeoutExpired:
-                sp.run(["docker", "stop", "-t", "0", name], check=True)
-                status = "timeout"
-        elapsed = time.monotonic() - start
-        save(out / "attempt.json", dict(id=args.id, container=name, status=status, elapsed_seconds=elapsed))
-        sp.run(["docker", "cp", name + ":/home/runner/record", out], check=True)
-    finally:
-        sp.run(["docker", "rm", "-f", name], check=True)
+    save(out / "recovery.json", dict(container=name, source="/home/runner/record"))
+    with (out / "console").open("wb") as log:
+        try:
+            status = sp.run([*container(name, row["image"]), "sh", "-c", script],
+                            input=payload, stdout=log, stderr=sp.STDOUT, timeout=10800).returncode
+        except sp.TimeoutExpired:
+            sp.run(["docker", "stop", "-t", "0", name], check=True)
+            status = "timeout"
+    elapsed = time.monotonic() - start
+    save(out / "attempt.json", dict(id=args.id, container=name, status=status, elapsed_seconds=elapsed))
+    sp.run(["docker", "cp", name + ":/home/runner/record", out], check=True)
+    sp.run(["docker", "rm", "-f", name], check=True)
+    summarize(out, elapsed, status)
     if status:
         raise SystemExit(f"controller failed ({status}), retained attempt at {out}")
-    summarize(out, elapsed, status)
 
 
 if __name__ == "__main__":
