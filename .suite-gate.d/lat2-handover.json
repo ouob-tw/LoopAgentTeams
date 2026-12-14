@@ -1,0 +1,5 @@
+{"map": [
+  {"paths": ["skills/next/lat/scripts/lat_handover.py", "skills/next/lat-handover/**"],
+   "tests": ["skills/next/lat/tests/test_handover.py", "skills/next/lat-handover/tests/test_*.py"]},
+  {"paths": ["skills/next/retro-log/**"], "tests": ["skills/next/retro-log/tests/test_*.py"]}
+]}
