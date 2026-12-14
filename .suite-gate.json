@@ -96,7 +96,13 @@
       "skills/local/retro-log/tests": "uv run --no-project python -m unittest {tests}",
       "skills/local/ui-choice-demo/tests": "uv run --no-project python -m unittest {tests}",
       "skills/local/vm/tests": "uv run --no-project --with 'ruamel.yaml>=0.18' python -m unittest {tests}",
-      "scripts/tests": "uv run --no-project python -m unittest {tests}"
+      "scripts/tests": "uv run --no-project python -m unittest {tests}",
+      "skills/next/lat/tests": "uv run --no-project python -m unittest {tests}",
+      "skills/next/hcom-spawn/tests": "uv run --no-project python -m unittest {tests}",
+      "skills/next/three-tier-testing/tests": "uv run --no-project python -m unittest {tests}",
+      "skills/next/lat-handover/tests": "uv run --no-project python -m unittest {tests}",
+      "skills/next/retro-log/tests": "uv run --no-project python -m unittest {tests}",
+      "bench/lat-ab/tests": "uv run --no-project python -m unittest {tests}"
     },
     "map": [
       {"paths": ["board/src/lib/server/untracked-stop.ts", "board/src/lib/server/switch.ts", "board/src/lib/server/agent-control.ts", "board/src/lib/server/client-exit.ts", "board/src/lib/server/running-args.ts", "board/src/lib/server/helper.ts"],
