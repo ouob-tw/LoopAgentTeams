@@ -38,8 +38,9 @@ def controller(client):
     if (record.get('version'), record.get('client'), record.get('session_id')) != (2, client, sid):
         raise ValueError('Check the LAT2 session record before dispatch')
     if record['status'] == 'inactive':
+        prior = ledger.read(Path(record['ledger']))
         session.session(argparse.Namespace(action='activate', workspace=Path(record['workspace']),
-                                           client=client, integration_branch=None))
+                                           client=client, integration_branch=prior.get('integration_branch')))
         record = json.loads(path.read_text())
     print('Ledger:', record['ledger'], flush=True)
     if (HERE / 'lat_watch.py').is_file():
@@ -62,7 +63,10 @@ def plan(args):
     result = subprocess.run([sys.executable, SPAWN, 'plan', *flags], text=True, capture_output=True)
     if result.returncode:
         raise ValueError(result.stderr.strip())
-    return flags, json.loads(result.stdout)
+    route = json.loads(result.stdout)
+    sys.path.insert(0, str(SPAWN.parent))
+    from routing import client
+    return flags, route, client(route[0][0], args.vendor)
 
 
 def brief(row, record):
@@ -144,9 +148,8 @@ def isolate(row):
 def dispatch(args):
     if args.tag is not None and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', args.tag):
         raise ValueError('Use letters, numbers, underscores and hyphens for --tag')
-    flags, route = plan(args)
+    flags, route, client = plan(args)
     args.model, effort = route[0]
-    client = args.vendor or ('claude' if args.model.startswith('claude-') else 'codex')
     record = controller(args.client)
     path = Path(record['ledger'])
     workspace = Path(record['workspace'])

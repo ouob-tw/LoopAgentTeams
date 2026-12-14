@@ -34,17 +34,26 @@ def ensure_running(record):
         self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, TMPDIR=tmp.name,
                         CODEX_THREAD_ID='sid', HCOM_INSTANCE_NAME='boss',
                         PATH=tmp.name + os.pathsep + os.defpath)
-        for name, script in [('gh', 'cat "$HOME/issue"'), ('hcom', """
-[ "$1" = 1 ] || exit 1
-printf '%s\\n' "$@" > "$HOME/launch"
+        for name, script in [('gh', '''
+[ "$#" = 5 ] && [ "$*" = "issue view 897 --json body,state,labels" ] || exit 2
+cat "$HOME/issue"
+'''), ('hcom', r'''
+[ "$*" = "events --last 1" ] && exit 0
+[ "$#" = 14 ] && [ "$1" = 1 ] && [ "$3" = --tag ] && [ -n "$4" ] || exit 2
+[ "$5 $6 $7 $8" = "--go --name boss --model" ] && [ -n "$9" ] || exit 2
+[ "${13}" = --hcom-prompt ] && [ -n "${14}" ] || exit 2
+case "$2 ${10} ${11} ${12}" in
+    'codex -c model_reasoning_effort="medium" --yolo'|'claude --effort medium --dangerously-skip-permissions') ;;
+    *) exit 2 ;;
+esac
+printf '%s\n' "$@" > "$HOME/launch"
 echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
-exit "${FAIL:-0}"
-""")]:
+''')]:
             tool = self.root / name
             tool.write_text('#!/bin/sh\n' + script)
             tool.chmod(0o755)
         (self.root / 'issue').write_text('{"body":"- [ ] pass"}')
-        self.record = Path(self.run_cli('session', 'activate').strip())
+        self.record = Path(self.run_cli('session', 'activate', '--integration-branch', 'main').strip())
         self.path = self.work / '.lat/v2/ledgers/sid-r1.json'
 
     def run_cli(self, *args, fail=False, data=''):
@@ -152,3 +161,19 @@ exit "${FAIL:-0}"
             self.assertIn(f'Recommended reviewers: {expected}', out)
         self.assertIn('base', self.dispatch('--base-commit', 'missing', stage='review', fail=True))
         self.assertEqual(len(json.loads(self.path.read_text())['items']), 2)
+
+    def test_session_card_reopens_and_preserves_integration_branch(self):
+        self.run_cli('session', 'deactivate')
+        add = ('ledger', 'add', '--ticket', '897', '--stage', 'qa')
+        self.run_cli(*add, '--recover', '1', fail=True)
+        self.assertEqual(json.loads(self.record.read_text())['status'], 'inactive')
+        self.assert_round(self.run_cli(*add))
+        doc = json.loads(self.path.with_name('sid-r2.json').read_text())
+        self.assertEqual(doc['integration_branch'], 'main')
+        self.assertEqual(doc['items'][0]['ticket'], '897')
+
+    def test_explicit_ledger_does_not_reactivate(self):
+        self.run_cli('session', 'deactivate')
+        self.run_cli('ledger', 'add', '--ticket', '897', '--stage', 'qa', '--ledger', self.path)
+        self.assertEqual(json.loads(self.record.read_text())['status'], 'inactive')
+        self.assertFalse((self.work / 'watch').exists())

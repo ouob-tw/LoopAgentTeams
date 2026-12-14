@@ -393,6 +393,9 @@ def command(args):
     if not path:
         session = session_path(args.client, os.environ.get(CLIENTS[args.client]))
         record = json.loads(session.read_text())
+        if args.action == 'add' and args.recover is None and record['status'] == 'inactive':
+            from lat_dispatch import controller
+            record = controller(args.client)
         path = Path(record['ledger'])
         args.by = args.by or record['agent']
     if not args.by and args.action not in ('show', 'check'):
