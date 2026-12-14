@@ -332,3 +332,14 @@ class Questions(unittest.TestCase):
         old.write_text(old.read_text().replace('待答', '已記錄'))
         self.cli('ask', '--category', 'spend')
         self.assertIn('D1 · r1 · 待答', old.read_text())
+
+    def test_sensitive_card_without_subject_bypasses_even_unanimous_advisors(self):
+        cards = ['## 方案選擇\n\n要購買付費方案嗎？\n\nA. 購買\nB. 不購買',
+                 '## Upgrade?\nA. Buy the premium plan\nB. Stay free',
+                 '## 空間不足\nA. 清除所有使用者的資料\nB. 保留',
+                 '## Storage\nA. Delete the user’s saved files\nB. Keep them']
+        calls = self.votes('AA' * len(cards))
+        for card in cards:
+            self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical', card=card))
+        self.assertEqual(calls, [])
+        self.assertEqual(len(questions.parse_questions(self.panel.read_text())), len(cards))

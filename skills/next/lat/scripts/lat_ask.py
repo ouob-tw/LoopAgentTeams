@@ -276,8 +276,17 @@ def must_ask(category, subject, card):
     if not isinstance(rules, list) or not all(isinstance(rule, str) for rule in rules):
         raise ValueError('Repair global advisor.must_ask before requesting votes')
     text = f'{category}\n{subject or ""}\n{card}'.casefold()
-    return any(rule.strip().casefold() in text for rule in [*rules, 'spend', 'delete-user-data',
-               'delete user data', '花錢', '刪使用者資料', '刪除使用者資料', 'must-ask'])
+    if any(rule.strip().casefold() in text for rule in [*rules, 'spend', 'delete-user-data', 'must-ask']):
+        return True
+    # A routine category or omitted subject must not hide a purchase or deletion option.
+    return bool(re.search(
+        r'買|採購|付費|付款|花錢|支付|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|'
+        r'\b(?:buy|purchase|pay|paid|payment|upgrade to premium|subscribe to a paid plan)\b|'
+        r'(?:刪|清除|清空|移除|抹除|銷毀).{0,20}(?:使用者|用戶|客戶|個人|帳戶|帳號)|'
+        r'(?:使用者|用戶|客戶|個人|帳戶|帳號).{0,20}(?:刪|清除|清空|移除|抹除|銷毀)|'
+        r'\b(?:delet\w*|eras\w*|purge|wipe|remove)\b.{0,40}\b(?:users?|customers?|personal|account)\b|'
+        r'\b(?:users?|customers?|personal|account)\b.{0,40}\b(?:delet\w*|eras\w*|purge|wipe|remove)\b',
+        text, re.S))
 
 
 def spec_review(workspace, sid, args):
