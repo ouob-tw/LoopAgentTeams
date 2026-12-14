@@ -12,7 +12,7 @@ import threading
 MODELS = ("gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra", "gpt-6.1-sol")
 
 
-CLAUDE = ("claude-sonnet-5-5", "claude-opus-5-5")
+CLAUDE = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2")
 MESSAGES = ("/v1/messages", "/v1/messages?beta=true")
 
 
@@ -33,7 +33,11 @@ class Budget:
 
     def halt(self, reason):
         self.reason = self.reason or reason
-        self.stop.set()
+        if reason not in ("tokens", "transport"):
+            self.stop.set()
+
+    def stopped(self):
+        return self.reason is not None or self.stop.is_set()
 
     def request(self, model):
         with self.lock:
@@ -93,7 +97,7 @@ class Relay(BaseHTTPRequestHandler):
     def do_POST(self):
         budget = self.server.budget
         size = int(self.headers.get("Content-Length", "0"))
-        if not 0 < size <= 64 << 20 or budget.stop.is_set():
+        if not 0 < size <= 64 << 20 or budget.stopped():
             return self.send_error(403)
         body = self.rfile.read(size)
         if not allowed(self.path, body):
@@ -114,6 +118,8 @@ class Relay(BaseHTTPRequestHandler):
         try:
             conn.request("POST", self.path, body, headers)
             reply = conn.getresponse()
+            if reply.status >= 500:
+                budget.halt("transport")
             if reply.status in (401, 403, 429):
                 budget.halt("quota" if reply.status == 429 else "authentication")
             if any(reply.getheader(key, "").startswith("allowed_warning") for key in
@@ -125,7 +131,7 @@ class Relay(BaseHTTPRequestHandler):
             self.end_headers()
             for line in reply:
                 budget.observe(line, req)
-                if budget.stop.is_set():
+                if budget.stopped():
                     break
                 try:
                     self.wfile.write(line)

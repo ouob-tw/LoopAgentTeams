@@ -138,12 +138,10 @@ def run(call, read, state):
     checkpoint(state)
     arm = json.loads((HOME / "config.json").read_text())["version"]
     skill = "lat2" if arm == "next" else "lat"
-    identity = sp.check_output(["hcom", "start"], text=True)
-    name = re.search(r"\[hcom:([^\]]+)\]", identity)[1]
-    (RECORD / "identity").write_text(name)
+    name = os.environ["HCOM_INSTANCE_NAME"]
     issue = (HOME / "issue.json").read_text()
     routing = ("For frontend use claude-sonnet-5-5 medium, complex frontend claude-opus-5-5 medium, "
-               "security claude-opus-5-5 high. Use TERM=xterm-256color hcom 1 claude --headless --go "
+               "security claude-opus-5-5 high. Use HCOM_TASK=<route> TERM=xterm-256color hcom 1 claude --headless --go "
                "--model <model> --effort <effort> --dangerously-skip-permissions with the same tag, "
                "name and prompt flags." if Path("/usr/local/bin/claude").exists() else
                "This is an ordinary backend smoke case. Only Codex is available.")
@@ -155,8 +153,12 @@ Use ask 'question' for every question. No pushes, deployments, real services or 
 Use build-test/ only for board builds. Use the installed suite gate for full tests.
 Your HCOM identity is {name}. Use --name {name} with hcom commands. No terminal UI.
 Use the installed hcom-spawn table. {routing}
-Launch ordinary backend workers using TERM=xterm-256color hcom 1 codex --headless --go --tag {name}-impl --name {name} --model {MODEL} -c 'model_reasoning_effort="medium"' --yolo --hcom-prompt '...'.
-Use gpt-6.3-astra medium for complex backend implementation and review and gpt-6.1-terra medium for QA. No other providers.
+For raw hcom launches prefix HCOM_TASK=<route> as required by the installed hooks.
+If advisors deadlock and agy is unavailable, use ask for the user question and retain the ballot record.
+For JS dependencies link /opt/board/node_modules under board or /opt/spotify/node_modules in the Spotify root.
+Use uv run --no-project python for installed Python dependencies.
+Launch ordinary backend workers using HCOM_TASK=backend TERM=xterm-256color hcom 1 codex --headless --go --tag {name}-impl --name {name} --model {MODEL} -c 'model_reasoning_effort="medium"' --yolo --hcom-prompt '...'.
+Use gpt-6.3-astra medium for complex backend implementation and review. Follow QA exceptions in the table. No other providers.
 Child agents work here, report to you by hcom and must not spawn more agents.
 Read each skill or rule file in a separate command, without unrelated output.
 Use a dedicated command for verification. Begin only independent reviewer prompts with [LAT-REVIEW]. End your first turn with DISPATCHED immediately after the implementation worker starts.
@@ -192,6 +194,10 @@ reviewed change back for correction. End with DONE: <result> only at delivery.""
 
 
 def main():
+    identity = sp.check_output(["hcom", "start"], text=True)
+    name = re.search(r"\[hcom:([^\]]+)\]", identity)[1]
+    (RECORD / "identity").write_text(name)
+    os.environ["HCOM_INSTANCE_NAME"] = name
     state = dict(controller=None, checklist=None, reopens=0)
     with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Tunnel) as server:
         server.daemon_threads = True

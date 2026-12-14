@@ -68,7 +68,8 @@ if (home / "gate.py").exists():
 for client, path in (("claude", home / ".claude/settings.json"), ("codex", home / ".codex/hooks.json")):
     call(*session, "install", "--client", client)
     data = json.loads(path.read_text())
-    for tool in (skills / f"hcom-spawn{suffix}/scripts/spawn-guard.py", f"{gate} hook"):
+    spawn = skills / f"hcom-spawn{suffix}/scripts"
+    for tool in (spawn / "block-broadcast.py", spawn / "block-start-ack.py", spawn / "spawn-guard.py", f"{gate} hook"):
         data["hooks"]["PreToolUse"].append(dict(matcher="Bash", hooks=[
             dict(type="command", command=f"uv run --no-project python {tool}")]))
     path.write_text(json.dumps(data))
@@ -76,6 +77,12 @@ for client, path in (("claude", home / ".claude/settings.json"), ("codex", home 
 save("arm.json", dict(version=config["version"], commit=config["commit"]))
 save("skills.json", {str(p): config["commit"] for p in skills.iterdir()})
 (record / "questions.jsonl").touch()
+# Preserve ballots even if the host enforces the deadline before normal exit.
+(record / "decisions").mkdir()
+Path(".lat").mkdir(exist_ok=True)
+with Path(".git/info/exclude").open("a") as exclude:
+    exclude.write("\n/.lat/\n")
+Path(".lat/decisions").symlink_to(record / "decisions")
 status = sp.run(["sh", home / "controller"]).returncode
 with (record / "delivery.patch").open("wb") as out:
     sp.run(["git", "diff", "--binary", base, "HEAD"], stdout=out, check=True)

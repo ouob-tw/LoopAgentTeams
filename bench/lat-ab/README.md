@@ -110,3 +110,23 @@ overshoot the cap. In transport.json, requests appear in start order, with
 the model, input_tokens (including cache writes and reads), cached_input_tokens
 (the cache-hit subset), output_tokens and total_tokens. Null means unreported.
 Cumulative streaming updates replace earlier counts for the same request. Preserve every output directory, including failed attempts.
+
+## Interim measurement
+
+Run each five-case batch against the same pinned commit in both arms. Keep
+the raw batch directory immutable. A round cap or deadline is local and
+scores an undelivered attempt at three hours. Authentication, quota and
+isolation signals stop the batch. A third environment failure also stops
+the batch. Inspect failed attempts before any rerun. Confirm infrastructure
+failure from the evidence, never retry a work failure. A failing grading
+control triggers only grading retries. Preserve every attempt and use
+the first valid completion per arm. Keep replacement order within project.
+For batches with reruns or replacements, use a fresh full batch with
+`--timing-only` for the final five pairs and retain the original scores.
+Check the authorized round count before scheduling retries.
+
+The decision records are retained under record/decisions. round.json lists
+the ballot files where the agy tiebreaker was unavailable. Cross-check them
+against record/questions.jsonl for actual proxy questions. interim.py
+computes the exact paired statistics with tied average ranks and zero
+differences removed. A half-sample result cannot decide the full experiment.

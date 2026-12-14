@@ -89,6 +89,10 @@ def summarize(out, elapsed, status):
                    rule_tokens=total("controller_rule"),
                    compression=check[0] if len(check) == 1 and check[0].get("checklist")
                    and check[0].get("trigger") else None)
+    metrics["agy_deadlocks"] = [
+        p.name for p in sorted((record / "decisions").glob("*.md"))
+        if any(line.startswith("- 4 agy ") and " failed must_ask=" in line
+               for line in p.read_text().splitlines())]
     metrics["review_reopens"] = next((e["count"] for e in events if e["type"] == "review_reopens"), 0)
     if (record / "state.json").exists():
         metrics["missed_rules"] = (4 - sum(metrics["compression"]["checklist"].values())
@@ -137,15 +141,19 @@ exec uv run --no-project python "$HOME/inside.py"
                     status = proc.returncode
                     break
                 except sp.TimeoutExpired:
-                    if time.monotonic() - start >= 10800 or (budget and budget.stop.is_set()):
+                    if time.monotonic() - start >= 10800 or (budget and budget.stopped()):
                         sp.run(["docker", "stop", "-t", "0", name], check=True)
-                        status = (budget.reason or "batch stopped") if budget and budget.stop.is_set() else "timeout"
+                        status = (budget.reason or "batch stopped") if budget and budget.stopped() else "timeout"
                         break
         if budget:
             save(out / "transport.json", budget.record())
         elapsed = time.monotonic() - start
         save(out / "attempt.json", dict(id=args.id, container=name, status=status, elapsed_seconds=elapsed))
         sp.run(["docker", "cp", name + ":/home/runner/record", out], check=True)
+        if budget:
+            isolation = out / "record/isolation.json"
+            if isolation.exists() and not all(json.loads(isolation.read_text()).values()):
+                budget.halt("isolation")
         sp.run(["docker", "rm", "-f", name], check=True)
     if budget and status and (out / "record/state.json").exists():
         export(out / "record", **json.loads((out / "record/state.json").read_text()))

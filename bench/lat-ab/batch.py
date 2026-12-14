@@ -40,6 +40,16 @@ def batch(args):
     gate.touch(mode=0o644)
     gate.chmod(0o444)
     stop = threading.Event()
+    failure_lock = threading.Lock()
+    failures = []
+
+    def environment_failure(source):
+        with failure_lock:
+            failures.append(source)
+            save(args.out / "environment.json", failures)
+            if len(failures) > 2:
+                stop.set()
+
     for i, arm, ref in jobs:
         (args.out / f"{i}-{arm}.marker").touch()
     start = time.monotonic()
@@ -48,14 +58,22 @@ def batch(args):
         i, arm, ref = job
         other = next(f"{j}-{a}.marker" for j, a, _ in jobs if (j, a) != (i, arm))
         out = args.out / f"{i}-{arm}"
+        budget = Budget(args.token_cap, stop)
         try:
             launch(argparse.Namespace(lock=args.lock, id=i, version=arm, ref=ref, out=out,
                                       issue=args.tracker / f"{i}.json", other=args.out / other,
                                       gate=gate, binary=args.binary.resolve(), claude=args.claude.resolve() if args.new else None, controller=HERE / "controller.sh",
-                                      budget=Budget(args.token_cap, stop)))
+                                      budget=budget))
             return dict(status="delivered", seconds=time.monotonic() - start)
         except (SystemExit, Exception) as error:
-            return dict(status=type(error).__name__, seconds=time.monotonic() - start)
+            path = out / "attempt.json"
+            status = json.loads(path.read_text())["status"] if path.exists() else None
+            if budget.reason == "tokens" or status == "timeout":
+                save(out / "verdict.json", "incorrect")
+                return dict(status="undelivered", seconds=10800)
+            if not stop.is_set():
+                environment_failure(out.name)
+            return dict(status=budget.reason or type(error).__name__, seconds=time.monotonic() - start)
 
     with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
         results = list(pool.map(run, jobs))
@@ -64,15 +82,20 @@ def batch(args):
         raise SystemExit("stop condition, see transport.json")
     for (i, arm, _), result in zip(jobs, results):
         out = args.out / f"{i}-{arm}"
-        if result["status"] != "delivered":
+        if args.timing_only or result["status"] != "delivered":
             continue
         with gate.open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             row = next(r for r in rows if r["id"] == i)
-            verdict = grade(row, (out / "record/delivery.patch").read_bytes(), out / "grading")
+            def failed_control():
+                environment_failure(out.name + "/grading")
+                if stop.is_set():
+                    raise SystemExit("third environment failure in batch")
+
+            verdict = grade(row, (out / "record/delivery.patch").read_bytes(), out / "grading", failed_control)
             save(out / "verdict.json", verdict)
             print(i, arm, verdict, flush=True)
-    if any(r["status"] != "delivered" for r in results):
+    if failures or any(r["status"] not in ("delivered", "undelivered") for r in results):
         raise SystemExit("incomplete batch, inspect attempts")
 
 
@@ -81,6 +104,7 @@ if __name__ == "__main__":
     for key in ("lock", "tracker", "out", "binary"):
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--claude", type=Path)
+    parser.add_argument("--timing-only", action="store_true")
     parser.add_argument("--old", required=True)
     parser.add_argument("--new", help="integrated commit, omit for smoke")
     parser.add_argument("--token-cap", type=int, required=True)

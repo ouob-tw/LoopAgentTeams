@@ -7,7 +7,7 @@ import tempfile
 from bench import inputs, run, save
 
 
-def grade(row, patch, out):
+def grade(row, patch, out, on_environment_failure=None):
     out.mkdir()
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         base, fixed, digest = inputs(row, Path(tmp))
@@ -21,6 +21,8 @@ def grade(row, patch, out):
             if (result["status"] == 0 and not result["skipped"] and not result["failed"]
                     and sorted(result["passed"]) == row["items"]):
                 return "correct" if kind == "delivery" else "incorrect"
+        if on_environment_failure:
+            on_environment_failure()
     return "invalid"
 
 
