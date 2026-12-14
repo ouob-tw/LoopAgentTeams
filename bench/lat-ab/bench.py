@@ -124,11 +124,14 @@ def unpack(raw, directory):
         if hasattr(tarfile, "data_filter"):
             tar.extractall(directory, filter="data")
             return
-        # Early Python 3.11 has no extraction filters. Only unpack plain Git
-        # files and directories into the fresh staging tree on that interpreter.
-        for member in tar.getmembers():
+        # Early Python 3.11 lacks filters. Allow only plain entries and
+        # sibling links to archived files (e.g. CLAUDE.md -> AGENTS.md).
+        files = {Path(m.name) for m in tar.getmembers() if m.isfile()}
+        for member in tar:
             path = Path(member.name)
-            if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
+            sibling = (member.issym() and Path(member.linkname).name == member.linkname
+                       and path.parent / member.linkname in files)
+            if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir() or sibling):
                 raise ValueError(f"unsupported archive entry: {path}")
         tar.extractall(directory)
 

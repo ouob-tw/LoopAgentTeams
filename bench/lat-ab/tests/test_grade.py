@@ -27,14 +27,23 @@ class Grader(unittest.TestCase):
             f = tarfile.TarInfo("tests/case.py")
             f.size = 4
             archive.addfile(f, io.BytesIO(b"old\n"))
+            link = tarfile.TarInfo("tests/alias.py")
+            link.type, link.linkname = tarfile.SYMTYPE, "case.py"
+            archive.addfile(link)
         (root / "git").write_text("""#!/bin/sh
 if test "$1 $2" = "-C $REPO"; then
     shift 2
-    case "$*" in
-    'rev-parse --verify fixture^{commit}') echo abc;;
-    'archive abc skills/local/lat skills/local/hcom-spawn skills/local/three-tier-testing skills/local/lat-handover skills/local/retro-log') cat "$HOME/skills";;
-    *) exit 2;;
-    esac
+    if test "$#" = 3 && test "$1" = rev-parse && test "$2" = --verify && test "$3" = 'fixture^{commit}'; then
+        echo abc
+    else
+        test "$#" = 7 && test "$1" = archive && test "$2" = abc || exit 2
+        shift 2
+        for skill in lat hcom-spawn three-tier-testing lat-handover retro-log; do
+            test "$1" = "skills/local/$skill" || exit 2
+            shift
+        done
+        cat "$HOME/skills"
+    fi
     exit
 fi
 case "$1" in
