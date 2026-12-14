@@ -267,17 +267,21 @@ def reopen(workspace, sid, key, number):
     finish_pending(workspace, sid, key, title, body, row if block_row else None)
 
 
-def must_ask(category, subject, card):
+def subjects():
     import tomllib
     config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'lat/preauth.toml'
     try:
         rules = tomllib.loads(config.read_text()).get('advisor', {}).get('must_ask', [])
     except FileNotFoundError:
         rules = []
-    if not isinstance(rules, list) or not all(isinstance(rule, str) for rule in rules):
+    if not isinstance(rules, list) or not all(isinstance(rule, str) and line(rule) != 'none' for rule in rules):
         raise ValueError('Repair global advisor.must_ask before requesting votes')
-    text = unicodedata.normalize('NFKC', f'{category}\n{subject or ""}\n{card}').casefold()
-    if any(unicodedata.normalize('NFKC', rule.strip()).casefold() in text for rule in [*rules, 'spend', 'delete-user-data', 'must-ask']):
+    return list(dict.fromkeys(['spend', 'delete-user-data', *rules]))
+
+
+def keyword_backstop(category, card, rules):
+    text = unicodedata.normalize('NFKC', f'{category}\n{card}').casefold()
+    if any(unicodedata.normalize('NFKC', rule).casefold() in text for rule in [*rules, 'must-ask']):
         return True
     # A named UI surface alone does not authorize a transaction. Still inspect its options.
     spending = re.sub(r'(?:付款|支付|購買|付費|訂閱|收費|月費|年費|費用)(?:頁面?|畫面|按鈕|欄位|表單|介面|日期|時間|格式|標籤|圖示|文案|紀錄|狀態|金額欄)|'
@@ -361,6 +365,10 @@ def submit(args):
         reopen(workspace, sid, args.reopen, number)
         print(f'DECIDE: {args.reopen} r1')
         return
+    rules = subjects()
+    if not args.subject or len(args.subject) != 1 or args.subject[0] not in ['none', *rules]:
+        raise ValueError('Declare exactly one --subject from: none, ' + ', '.join(rules))
+    subject = args.subject[0]
     if args.row is not None and args.row < 1:
         raise ValueError('Supply a positive ledger row number')
     if args.blocked_work and args.row is None:
@@ -373,22 +381,22 @@ def submit(args):
     path = grants.file(workspace, sid, number)
     grant = grants.active(grants.read(path))
     context = dict(card=card, confirm_option=args.confirm_option, category=category,
-                   subject=args.subject, authority=args.authority,
+                   authority=args.authority,
                    grant=grant, acceptance=args.match, sample=args.sample, assumption=args.assume_class,
                    revert=args.revert, action=args.action)
     choice, votes, history = 'human', [], ''
-    if not must_ask(category, args.subject, card):
-        choice, votes, history = consult(context, options, bool(grant))
-    status, advisor, extra = 'pending', 'needs-human', ''
+    if subject == 'none' and not keyword_backstop(category, card, rules):
+        choice, votes, history = consult(context, options, bool(grant), rules)
+    status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n'
     # A grant can expire or be revoked while deliberation is in flight.
     with locked(path):
         if grant and grant != grants.active(grants.read(path)):
             choice, grant = 'human', None
         if grant:
-            extra = f"- grant: r{number} v{grant['version']}\n"
+            extra += f"- grant: r{number} v{grant['version']}\n"
         if args.action:
             extra += f'- action: {args.action}\n'
-        elif choice != 'human' and not must_ask(category, args.subject, card):
+        elif choice != 'human' and rules == subjects():
             if category == 'ticket-confirmation' and (choice != args.confirm_option or choice not in options):
                 choice = 'human'
             elif grant and category in grants.SCOPES and grant['scope'][grants.SCOPES[category][0]]:
@@ -422,7 +430,8 @@ def register(subparsers):
     group.add_argument('--reopen', metavar='ID')
     group.add_argument('--publish', metavar='ID', help='Recover after a panel write failure')
     ask.add_argument('--row', type=int, help='Block this ledger row and dependents until answered')
-    ask.add_argument('--subject', type=line, help='Applicable global must_ask term, spend or delete-user-data')
+    ask.add_argument('--subject', action='append', help='Required for new cards: none, spend, '
+                     'delete-user-data or one global must_ask item')
     ask.add_argument('--authority', type=line, help='Existing authorization for other questions')
     ask.add_argument('--blocked-work', type=line, help='Work description, requires --row')
     ask.add_argument('--confirm-option', help='Affirmative option letter for a short-flow ticket')

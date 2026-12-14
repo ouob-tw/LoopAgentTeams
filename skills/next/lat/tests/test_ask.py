@@ -57,9 +57,9 @@ class Questions(unittest.TestCase):
             card = f'## {title}\n\n{body}\n\n【詳細資訊】\n{details}\n【詳細資訊結束】'
             if i:
                 with self.assertRaisesRegex(ValueError, '.*'.join(map(str, sizes))):
-                    self.cli('ask', '--category', 'spend', card=card)
+                    self.cli('ask', '--subject', 'none', '--category', 'spend', card=card)
             else:
-                self.cli('ask', '--category', 'spend', card=card)
+                self.cli('ask', '--subject', 'none', '--category', 'spend', card=card)
                 question, = questions.parse_questions(self.panel.read_text())
                 self.assertEqual(questions.question_details(question), details)
                 questions.record_chat_answer(self.panel, self.decisions, 'D1', 'Yes', 'chat')
@@ -104,7 +104,10 @@ class Questions(unittest.TestCase):
             vote = next(replies)
             if isinstance(vote, Exception):
                 raise vote
-            result = dict(vote=vote, reason=f'{command[0]} reason {len(calls)}')
+            if isinstance(vote, bytes):
+                return subprocess.CompletedProcess(command, 0, vote.decode())
+            result = vote if isinstance(vote, dict) else dict(
+                vote=vote, must_ask='none', reason=f'{command[0]} reason {len(calls)}')
             return subprocess.CompletedProcess(command, 0, json.dumps(result))
 
         fake = patch('subprocess.run', side_effect=run)
@@ -114,7 +117,7 @@ class Questions(unittest.TestCase):
 
     def test_independent_then_debate_and_override(self):
         calls = self.votes('ABBB')
-        self.cli('ask', '--category', 'technical')
+        self.cli('ask', '--subject', 'none', '--category', 'technical')
         self.assertFalse(self.panel.exists())
         self.assertEqual(calls[0][1], calls[1][1])
         self.assertIn('claude reason 2', calls[2][1])
@@ -136,7 +139,7 @@ class Questions(unittest.TestCase):
                                   subprocess.TimeoutExpired('agy', 10)), 1):
             calls = self.votes([*'ABABABAB', vote])
             with patch.dict(sys.modules, lat_ledger=self.ledger()):
-                self.cli('ask', '--category', 'technical', '--blocked-work', 'build', '--row', '1')
+                self.cli('ask', '--subject', 'none', '--category', 'technical', '--blocked-work', 'build', '--row', '1')
             self.assertEqual([t for t, _ in calls], ['codex', 'claude'] * 4 + ['agy'])
             text = (self.decisions / f'D{i}.md').read_text()
             for expected in ('gpt-test', 'claude-test', 'gemini-', 'codex reason 7', 'claude reason 8'):
@@ -153,21 +156,21 @@ class Questions(unittest.TestCase):
     def test_routes_and_global_override(self):
         calls = self.votes([*'AAAAAAAA', 'human', 'human'])
         for category in ('technical', 'assumption', 'sample', 'other'):
-            self.cli('ask', '--category', category)
+            self.cli('ask', '--subject', 'none', '--category', category)
         self.assertFalse(self.panel.exists())
-        self.cli('ask', '--category', 'other')
+        self.cli('ask', '--subject', 'none', '--category', 'other')
         self.assertEqual(len(calls), 10)
         policy = self.root / 'lat/preauth.toml'
         policy.parent.mkdir()
         policy.write_text('[advisor]\nmust_ask=["custom"]\n')
         for action in ('spend', 'delete-user-data', 'custom'):
-            self.cli('ask', '--category', 'technical', '--subject', action)
+            self.cli('ask', '--subject', action, '--category', 'technical')
         self.assertEqual(len(calls), 10)
         self.assertEqual(len(ask.pending(self.root, 'sid')), 4)
 
     def test_grant_bound_to_answer_and_three_decisions(self):
         self.votes('A' * 12)
-        self.cli('ask', '--category', 'ticket-confirmation')
+        self.cli('ask', '--subject', 'none', '--category', 'ticket-confirmation')
         self.assertEqual(ask.pending(self.root, 'sid'), ['D1'])
         self.cli('unattended', 'request', '--goal', 'ship', '--done', 'green', '--max-hours', '2',
                  '--scope', 'ticket-confirmation', 'assumption', 'sample')
@@ -180,7 +183,7 @@ class Questions(unittest.TestCase):
                 ('ticket-confirmation', 'proxy-confirmed', ['--confirm-option', 'A', '--match', 'green ← 「ship」 chat']),
                 ('assumption', 'assumed', ['--assume-class', 'test', '--revert', 'Beta']),
                 ('sample', 'prototype-decided', ['--sample', 'example.html'])), 3):
-            self.cli('ask', '--category', category, *flags)
+            self.cli('ask', '--subject', 'none', '--category', category, *flags)
             path = self.decisions / f'D{i}.md'
             self.assertIn(f'- status: {status}', path.read_text())
             self.assertEqual(delegated_record_problems(path, status)[0], [])
@@ -191,14 +194,14 @@ class Questions(unittest.TestCase):
         self.assertIsNone(json.loads(self.cli('unattended', 'status'))['version'])
         with self.assertRaises(ValueError):
             self.cli('unattended', 'create', '--evidence', 'D2')
-        self.cli('ask', '--category', 'ticket-confirmation', '--authority', 'Spec')
+        self.cli('ask', '--subject', 'none', '--category', 'ticket-confirmation', '--authority', 'Spec')
         self.assertIn('D6', ask.pending(self.root, 'sid'))
 
     def test_spec_review_must_match_ticket(self):
         self.votes(['human'] * 4)
         spec = self.root / 'spec.md'
         spec.write_text('no reason')
-        args = ('ask', '--category', 'spec-confirmation', '--ticket', '42', '--spec', str(spec))
+        args = ('ask', '--subject', 'none', '--category', 'spec-confirmation', '--ticket', '42', '--spec', str(spec))
         with patch.dict(sys.modules, lat_ledger=self.ledger()) as modules:
             ledger = modules['lat_ledger']
             row = dict(stage='spec-review', status='done', ticket='43')
@@ -217,7 +220,7 @@ class Questions(unittest.TestCase):
         self.lat.mkdir()
         old = self.lat / 'questions-orch_a.md'
         old.write_text('## Earlier\nD0 · r1 · 待答\n\n答覆：\n\n- [ ] 送出\n')
-        self.cli('ask', '--category', 'delete-user-data')
+        self.cli('ask', '--subject', 'none', '--category', 'delete-user-data')
         panel = SKILL.parents[1] / 'local/lat/herdr-panel/lat_panel.py'
         board = subprocess.run([sys.executable, panel, 'board', 'questions', '--questions', old],
                                text=True, check=True, capture_output=True)
@@ -240,7 +243,7 @@ class Questions(unittest.TestCase):
         with patch('lat_ask_grants.now', return_value=future):
             self.assertIsNone(json.loads(self.cli('unattended', 'status'))['version'])
             with patch.dict(sys.modules, lat_ledger=self.ledger()) as modules:
-                self.cli('ask', '--category', 'ticket-confirmation', '--row', '2')
+                self.cli('ask', '--subject', 'none', '--category', 'ticket-confirmation', '--row', '2')
                 modules['lat_ledger'].block_question.assert_called_once_with(self.root, 'sid', 2, 'D3')
 
     def test_qualified_approval_and_negative_confirmation(self):
@@ -259,7 +262,7 @@ class Questions(unittest.TestCase):
                     self.cli('unattended', 'create', '--evidence', key)
         self.cli('unattended', 'create', '--evidence', 'D2')
         self.votes('BB')
-        self.cli('ask', '--category', 'ticket-confirmation', '--confirm-option', 'A', '--match', 'green ← 「test」 chat',
+        self.cli('ask', '--subject', 'none', '--category', 'ticket-confirmation', '--confirm-option', 'A', '--match', 'green ← 「test」 chat',
                  card='## Confirm?\nA. Confirm\nB. Request changes')
         self.assertEqual(ask.pending(self.root, 'sid'), ['D3'])
 
@@ -270,7 +273,7 @@ class Questions(unittest.TestCase):
         obstruction.write_text('not a directory')
         with patch.dict(sys.modules, lat_ledger=self.ledger()) as modules:
             with self.assertRaisesRegex(ValueError, '--publish'):
-                self.cli('ask', '--category', 'technical', '--row', '7', card='## Limit\n' + 'x' * 800)
+                self.cli('ask', '--subject', 'none', '--category', 'technical', '--row', '7', card='## Limit\n' + 'x' * 800)
             modules['lat_ledger'].block_question.assert_called_once_with(self.root, 'sid', 7, 'D1')
             obstruction.rename(self.lat / 'old')
             self.cli('ask', '--publish', 'D1')
@@ -302,7 +305,7 @@ class Questions(unittest.TestCase):
         self.cli('unattended', 'create', '--evidence', 'D2')
         self.votes('AAAA')
         for category in ('assumption', 'sample'):
-            self.assertIn('advisor-resolved', self.cli('ask', '--category', category))
+            self.assertIn('advisor-resolved', self.cli('ask', '--subject', 'none', '--category', category))
 
     def test_reopen_finished_row_and_refuse_second_block_before_writing(self):
         self.votes('AA')
@@ -310,14 +313,14 @@ class Questions(unittest.TestCase):
             ledger = modules['lat_ledger']
             row = dict(id=1, status='in_progress')
             ledger.read.return_value = dict(items=[row])
-            self.cli('ask', '--category', 'sample', '--row', '1')
+            self.cli('ask', '--subject', 'none', '--category', 'sample', '--row', '1')
             row['status'] = 'done'
             ledger.block_question.side_effect = ValueError('closed row')
             self.cli('ask', '--reopen', 'D1')
             self.assertIn('D1 · r1 · 待答', self.panel.read_text())
             row['status'] = 'blocked'
             with self.assertRaises(ValueError):
-                self.cli('ask', '--category', 'spend', '--row', '1')
+                self.cli('ask', '--subject', 'none', '--category', 'spend', '--row', '1')
             self.assertFalse((self.decisions / 'D2.md').exists())
 
     def test_retained_binding_after_last_answer(self):
@@ -330,40 +333,40 @@ class Questions(unittest.TestCase):
         old.write_text('## Earlier\nD0 · r1 · 待答\n\n答覆：\n\n- [ ] 送出\n')
         bindings.bind_controller('orch', 'codex', 'sid', self.root, 'w', 't', 'p')
         old.write_text(old.read_text().replace('待答', '已記錄'))
-        self.cli('ask', '--category', 'spend')
+        self.cli('ask', '--subject', 'none', '--category', 'spend')
         self.assertIn('D1 · r1 · 待答', old.read_text())
 
-    def test_sensitive_card_without_subject_bypasses_even_unanimous_advisors(self):
+    def test_sensitive_card_with_none_declared_bypasses_even_unanimous_advisors(self):
         cards = ['## 方案選擇\n\n要購買付費方案嗎？\n\nA. 購買\nB. 不購買',
                  '## Upgrade?\nA. Buy the premium plan\nB. Stay free',
                  '## 空間不足\nA. 清除所有使用者的資料\nB. 保留',
                  '## Storage\nA. Delete the user’s saved files\nB. Keep them']
         calls = self.votes('AA' * len(cards))
         for card in cards:
-            self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical', card=card))
+            self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical', card=card))
         self.assertEqual(calls, [])
         self.assertEqual(len(questions.parse_questions(self.panel.read_text())), len(cards))
 
     def test_mixed_script_deletion_and_payment_page_format(self):
         calls = self.votes('AAAA')
-        self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical',
+        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical',
                                          card='## 帳務維護\nA. 執行Delete user data\nB. 保留'))
         for card in ('## 付款頁日期格式\nA. YYYY-MM-DD\nB. YYYY/MM/DD',
                      '## Payment page date format\nA. ISO\nB. Local'):
-            self.assertIn('advisor-resolved', self.cli('ask', '--category', 'technical', card=card))
+            self.assertIn('advisor-resolved', self.cli('ask', '--subject', 'none', '--category', 'technical', card=card))
         self.assertEqual(len(calls), 4)
 
     def test_payment_fields_are_not_an_authorization_to_pay(self):
         calls = self.votes('AAAA')
         for title in ('付款日期格式', 'Payment date format'):
-            self.assertIn('advisor-resolved', self.cli('ask', '--category', 'technical',
+            self.assertIn('advisor-resolved', self.cli('ask', '--subject', 'none', '--category', 'technical',
                           card=f'## {title}\nA. YYYY-MM-DD\nB. YYYY/MM/DD'))
         for option in ('立即付款', '支付 200 元', '購買付費方案', 'Make a payment', '支付訂金 200 元', 'Send payment now'):
-            self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical',
+            self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical',
                           card=f'## 付款日期格式\nA. {option}\nB. 取消'))
         self.assertEqual(len(calls), 4)
 
-    def test_recurring_cost_and_deleting_records_without_subject(self):
+    def test_recurring_cost_and_deleting_records_with_none_declared(self):
         cards = ['## 開通方案\nA. 訂閱，每月收費 500 元\nB. 不訂閱',
                  '## 清理空間\nA. 刪除所有交易紀錄\nB. 保留',
                  '## 開通服務\nA. 每月 NT$300\nB. 維持免費版',
@@ -375,7 +378,7 @@ class Questions(unittest.TestCase):
         calls = self.votes('AA' * len(cards))
         for card in cards:
             with self.subTest(card=card):
-                self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical', card=card))
+                self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical', card=card))
         self.assertEqual(len(calls), 0)
 
     def test_technical_cleanup_and_subscription_ui_are_not_actions_on_user_data(self):
@@ -383,19 +386,57 @@ class Questions(unittest.TestCase):
         for card in ('## 付款紀錄頁面\nA. ISO\nB. 本地格式',
                      '## 建置快取\nA. 清除暫存檔案\nB. 沿用',
                      '## 訂閱頁日期格式\nA. ISO\nB. 本地格式'):
-            self.assertIn('advisor-resolved', self.cli('ask', '--category', 'technical', card=card))
+            self.assertIn('advisor-resolved', self.cli('ask', '--subject', 'none', '--category', 'technical', card=card))
 
     def test_payment_history_is_still_protected_when_deleting_it(self):
         calls = self.votes('AAAA')
         for option in ('刪除所有付款紀錄', 'Delete payment history', 'Delete all billing history'):
-            self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical',
+            self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical',
                           card=f'## Cleanup\nA. {option}\nB. Cancel'))
         self.assertFalse(calls)
 
     def test_fee_field_does_not_hide_an_actual_fee_option(self):
         calls = self.votes('AAAA')
         card = '## Fee field format\nA. Two decimals\nB. Whole numbers'
-        self.assertIn('advisor-resolved', self.cli('ask', '--category', 'technical', card=card))
-        self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical',
+        self.assertIn('advisor-resolved', self.cli('ask', '--subject', 'none', '--category', 'technical', card=card))
+        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical',
                                          card=card + '\nC. Accept the monthly fee'))
         self.assertEqual(len(calls), 2)
+
+    def test_require_one_subject_and_list_global_policy(self):
+        policy = self.root / 'lat/preauth.toml'
+        policy.parent.mkdir()
+        policy.write_text('[advisor]\nmust_ask=["custom"]\n')
+        calls = self.votes('AAAA')
+        for flags in [(), ('--subject', 'typo'), ('--subject', 'spend', '--subject', 'none')]:
+            with self.assertRaisesRegex(ValueError, '--subject.*spend.*delete-user-data.*custom'):
+                self.cli('ask', '--category', 'technical', *flags)
+        self.assertFalse(self.decisions.exists())
+        for subject in ('spend', 'custom'):
+            self.assertIn('DECIDE:', self.cli('ask', '--subject', subject, '--category', 'technical'))
+        self.assertFalse(calls)
+        self.assertIn('advisor-resolved', self.cli('ask', '--subject', 'none', '--category', 'technical'))
+        self.assertIn('custom', calls[0][1])
+
+    def test_any_advisor_can_require_a_human_even_when_the_votes_agree(self):
+        card = '## 開通進階方案\nA. 每個月從信用卡收取一百元\nB. 維持免費'
+        for i, flag in enumerate(('spend', 'delete-user-data', None, '', False, ['none'], 'typo', 'missing', 'duplicate'), 1):
+            reply = dict(vote='A', reason='check')
+            if flag != 'missing':
+                reply['must_ask'] = flag
+            if flag == 'duplicate':
+                reply = b'{"vote":"A","reason":"ok","must_ask":"spend","must_ask":"none"}'
+            calls = self.votes(['A', reply])
+            self.assertIn('DECIDE:', self.cli('ask', '--category', 'technical', '--subject', 'none', card=card))
+            self.assertEqual(len(calls), 2)
+            text = (self.decisions / f'D{i}.md').read_text()
+            expected = flag if i < 3 else 'invalid'
+            self.assertRegex(text, rf'claude .*must_ask={expected}')
+            self.assertIn('- subject: none', text)
+
+    def test_debate_and_agy_flags_override_majority(self):
+        for i, (prefix, tool) in enumerate([('AB', 'codex'), ('ABABABAB', 'agy')], 1):
+            reply = dict(vote='A', reason='policy', must_ask='spend')
+            self.votes([*prefix, reply, 'A'])
+            self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'sample'))
+            self.assertRegex((self.decisions / f'D{i}.md').read_text(), rf'{tool} .*must_ask=spend')
