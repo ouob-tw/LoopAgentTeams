@@ -242,6 +242,22 @@ echo '{"delivered_to":["orch"]}'
         self.assertEqual(unchanged, (session.read_bytes(), review.read_bytes()))
 
     def test_worktree_uses_its_own_repository_for_merge_and_deploy(self):
+        self.check_worktree_repository()
+
+    def test_worktree_repository_with_git_before_path_format(self):
+        # Git 2.30 (Debian 11) prints an unknown --path-format option back on stdout.
+        shim = self.root / 'git'
+        shim.write_text(f"""#!/bin/sh
+for arg; do
+  shift
+  if [ "$arg" = --path-format=absolute ]; then echo "$arg"; else set -- "$@" "$arg"; fi
+done
+exec {shutil.which('git')} "$@"
+""")
+        shim.chmod(0o755)
+        self.check_worktree_repository()
+
+    def check_worktree_repository(self):
         repo = self.root / 'other'
         repo.mkdir()
         def git(*args):
