@@ -32,3 +32,11 @@ class ScreenTests(unittest.TestCase):
                 data = json.dumps(dict(client=client, lines=lines, **extra))
                 result = subprocess.check_output([sys.executable, str(SCREEN)], input=data, text=True)
                 self.assertEqual((json.loads(result) or {}).get('kind'), kind)
+
+    def test_working_despite_ready_empty_prompt(self):
+        import runpy
+        working = runpy.run_path(str(SCREEN))['working']
+        for line in ('Working (56s • esc to interrupt) · 1 background terminal running',
+                     '✻ Working… (56s · esc to interrupt)'):
+            self.assertTrue(working(dict(ready=True, prompt_empty=True, lines=[line])))
+        self.assertFalse(working(dict(lines=['• I saw Working (56s • esc to interrupt)', '› '])))

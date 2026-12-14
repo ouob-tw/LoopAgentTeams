@@ -43,6 +43,13 @@ def roster(owner):
     return {name(a['name']): a for a in agents}
 
 
+def bind_owner(agents, owner):
+    # HCOM_INSTANCE_NAME may be the short name. Session files use that spelling.
+    full = resolve(agents, owner)
+    if full != owner:
+        agents[owner] = agents.pop(full)
+
+
 def resolve(agents, target):
     if name(target) in agents:
         return target
@@ -105,12 +112,13 @@ def terminal(owner, info):
     screen = classifier()
     client = info['tool']
     notice = screen.current_claude_quota_notice(info.get('transcript_path')) if client == 'claude' else None
-    issue = screen.classify(dict(info, **term, client=client, claude_notice=notice))
+    issue = screen.classify({**term, **info, 'client': client, 'claude_notice': notice})
     return term, issue
 
 
 def ready(term):
-    return term.get('ready') is True and term.get('prompt_empty') is True and not term.get('input_text')
+    return (term.get('ready') is True and term.get('prompt_empty') is True
+            and not term.get('input_text') and not classifier().working(term))
 
 
 def notify(owner, agent, message, user=False):
@@ -124,8 +132,13 @@ def notify(owner, agent, message, user=False):
             pass  # The conversation still has the notice on hosts without Herdr.
 
 
-def inject(root, owner, agent, now, kind, text):
-    command('hcom', 'term', 'inject', agent, text, '--enter', '--name', owner)
+def inject(root, owner, agent, info, now, kind, text):
+    # Recheck after event/ledger queries and locks. Never submit a newly typed draft.
+    term, issue = terminal(owner, info)
+    expected = 'model-capacity' if kind == 'capacity-continue' else None
+    if not ready(term) or (issue.kind if issue else None) != expected:
+        raise ValueError('Terminal changed before delivery. Retry next cycle.')
+    command('hcom', 'term', 'inject', info['name'], text, '--enter', '--name', owner)
     path = root / agent / 'nudges.jsonl'
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open('a') as stream:
@@ -191,7 +204,7 @@ def turn(info, offset=None):
     return finished, echo
 
 
-def stalled(root, owner, agent, state, status, empty, now):
+def stalled(root, owner, agent, info, state, status, empty, now):
     age = now - state['since']
     if 'nudged' in state:
         if now - state['nudged'] >= 600 and 'reported' not in state:
@@ -205,7 +218,7 @@ def stalled(root, owner, agent, state, status, empty, now):
             notify(owner, agent, 'Waiting for approval' if status == 'blocked' else 'Command still running')
             state['reported'] = now
     elif empty and age >= (600 if status == 'listening' else 1200):
-        inject(root, owner, agent, now, 'nudge', '[lat-watch] Read unread HCOM messages and finish unblocked work.')
+        inject(root, owner, agent, info, now, 'nudge', '[lat-watch] Read unread HCOM messages and finish unblocked work.')
         state['nudged'] = now
 
 
@@ -248,7 +261,7 @@ def capacity(root, owner, info, state, now, term):
         if claim.get('start') and process_start(claim['pid']) == claim['start']:
             return True
         if 'continued' not in state and ready(term) and info['status'] != 'inactive':
-            inject(root, owner, agent, now, 'capacity-continue', 'Continue')
+            inject(root, owner, agent, info, now, 'capacity-continue', 'Continue')
             state['continued'] = now
             write(base / f'{agent}.continued.json', dict(at=now, transcript=info.get('transcript_path'),
                                                          size=state['marker'][1]))
@@ -272,7 +285,7 @@ def observe(root, owner, agent, agents, state, now, ledger, rows):
         if state.get('wait_file'):
             check_wait(root, owner, agent, agents, state, now, False)
         return
-    if state.get('session') != info['session_id'] or state.get('missing'):
+    if state.get('wait_file') != wait_path(root, info).name or state.get('missing'):
         sent = state.pop('sent')
         state.clear()
         state.update(session=info['session_id'], wait_file=wait_path(root, info).name, ledger=ledger, sent=sent)
@@ -306,11 +319,11 @@ def observe(root, owner, agent, agents, state, now, ledger, rows):
         return
     if pending and usable:
         key, text = pending[0]
-        inject(root, owner, agent, now, 'ledger-reminder', text)
+        inject(root, owner, agent, info, now, 'ledger-reminder', text)
         state['sent'][key] = now
         stall['nudged'] = now
     elif status in ('listening', 'active', 'blocked'):
-        stalled(root, owner, agent, stall, status, empty, now)
+        stalled(root, owner, agent, info, stall, status, empty, now)
 
 
 def paused():
@@ -355,16 +368,24 @@ def monitor(args):
         session = session_path(record['client'], record['session_id'])
         while True:
             active = read(session)
-            if active.get('status') != 'active' or active.get('ledger') != record['ledger']:
+            if (active.get('status') != 'active' or active.get('workspace') != record['workspace']
+                    or active.get('agent') != owner):
                 state['running'] = False
                 write(path, state)
                 return
+            if active['ledger'] != record['ledger']:
+                # A new dispatch may have raced this process's last poll and lost the lock.
+                record = active
+                state = dict(ledger=record['ledger'], agents={})
             now = time.time()
             try:
                 agents = roster(owner)
+                bind_owner(agents, owner)
                 if owner in agents and agents[owner].get('session_id') != record['session_id']:
                     raise ValueError('Controller HCOM session mismatch')
                 pauses = paused()
+                if agents.get(owner, {}).get('name') in pauses:
+                    pauses.add(owner)
                 if owner in agents or owner in pauses:
                     state.pop('gone', None)
                 elif now - state.setdefault('gone', now) >= 3600:
@@ -430,6 +451,9 @@ def register(groups):
         parser.set_defaults(func=declare)
 
 
+WAITABLE = ('pending', 'parked')
+
+
 def decisions(root):
     result = {}
     ask = sys.modules.get('lat_ask')
@@ -449,9 +473,16 @@ def declare(args):
         raise ValueError('Provide a listed agent and a nonempty reason')
     path = wait_path(root, agents[agent])
     now = time.time()
-    record = next((r for r in sessions(workspace) if r['agent'] == agent or agent in workers(r, agents)), None)
+    records = list(sessions(workspace))
+    record = next((r for r in records if resolve(agents, r['agent']) == agent
+                   and r['session_id'] == agents[agent].get('session_id')), None)
+    if record:
+        agent = record['agent']
+    else:
+        record = next((r for r in records if agent in workers(r, agents)), None)
     if not record:
         raise ValueError('No active controller monitors this agent')
+    bind_owner(agents, record['agent'])
     wait = dict(agent=agent, active=True, declared_at=now, reason=args.reason.strip(), ledger=record['ledger'])
     if args.action == 'alarm':
         state = read(root / name(record['agent']) / 'state.json')
@@ -478,11 +509,11 @@ def declare(args):
             targets.extend(a for a in workers(record, agents) if a != agent)
         if args.for_pending:
             targets.extend(k for k, v in pending.items() if v.get('session') == record['session_id']
-                           and v.get('status') in ('pending', 'parked'))
+                           and v.get('status') in WAITABLE)
         entries = []
         for target in targets:
             if target in pending and target not in agents:
-                if pending[target].get('status') not in ('pending', 'parked'):
+                if pending[target].get('status') not in WAITABLE:
                     raise ValueError(f'{target} is no longer pending')
                 entry = dict(target=target, kind='decision')
             else:
@@ -519,26 +550,29 @@ def declare(args):
 def select_target(wait, owner, now):
     entry = wait['targets'][0]
     wait.update(target=entry['target'], kind=entry['kind'])
-    wait.pop('deadline', None)
     if entry['kind'] == 'agent' and entry['target'] != owner:
-        wait['deadline'] = now + wait['seconds']
+        wait.setdefault('deadline', now + wait['seconds'])
+    else:
+        wait.pop('deadline', None)
 
 
 def release(wait, agents, owner, root, now):
     messages = events(owner, '--type', 'message', '--sql', f"id > {wait['cursor']}")
-    names = {wait['agent'], agents.get(wait['agent'], {}).get('base_name')}
+    recipient = agents.get(wait['agent'], {})
+    names = {wait['agent'], recipient.get('base_name'), recipient.get('name')} - {None}
     for event in messages:
         data = event.get('data', event)
         if event['id'] <= wait['cursor'] or not names.intersection(data.get('delivered_to', [])):
             continue
         sender = data.get('from')
-        if not sender or sender in ('lat-watch', '[hcom-events]'):
+        if not sender or sender in ('lat-watch', '[hcom-events]') or sender in wait.get('answered', []):
             continue
         for entry in wait['targets']:
             info = agents.get(entry['target'], {})
-            if entry['kind'] == 'agent' and sender in (entry['target'], info.get('base_name')):
+            if entry['kind'] == 'agent' and sender in (entry['target'], info.get('base_name'), info.get('name')):
                 if not entry['session'] or entry['session'] == info.get('session_id'):
-                    entry['replied'] = True
+                    if entry['target'] != owner or data.get('intent') not in ('inform', 'ack'):
+                        entry['replied'] = True
                 break
         else:
             if data.get('intent') not in ('inform', 'ack'):
@@ -548,13 +582,19 @@ def release(wait, agents, owner, root, now):
     for entry in wait['targets']:
         target = entry['target']
         if entry['kind'] == 'decision':
-            if pending.get(target, {}).get('status') not in ('pending', 'parked'):
+            if pending.get(target, {}).get('status') not in WAITABLE:
                 continue
-        elif entry.get('replied') and agents.get(target, {}).get('status') != 'active':
+        elif entry.get('replied') and (target == owner or agents.get(target, {}).get('status') != 'active'
+                                       or turn(agents.get(target, {}))[0]):
             continue
         remaining.append(entry)
     if not remaining:
         return True
+    for entry in wait['targets']:
+        if entry not in remaining and entry['kind'] == 'agent':
+            wait.setdefault('answered', []).append(entry['target'])
+            if short := agents.get(entry['target'], {}).get('base_name'):
+                wait['answered'].append(short)
     wait['targets'] = remaining
     if wait['target'] != remaining[0]['target']:
         select_target(wait, owner, now)
@@ -581,7 +621,7 @@ def check_wait(root, owner, agent, agents, state, now, usable):
             elif not usable:
                 return True
             else:
-                inject(root, owner, agent, now, 'alarm-ring', '[lat-watch] Alarm: ' + wait['reason'])
+                inject(root, owner, agent, agents[agent], now, 'alarm-ring', '[lat-watch] Alarm: ' + wait['reason'])
                 stall['nudged'] = now
         elif release(wait, agents, owner, root, now):
             wait['expiries'] = 0
@@ -600,7 +640,7 @@ def check_wait(root, owner, agent, agents, state, now, usable):
                 notify(owner, agent, 'Repeated wait expiry for ' + wait['target'])
                 wait['reported'] = True
                 write(path, wait)
-            inject(root, owner, agent, now, 'wait-expired', '[lat-watch] Wait expired: ' + wait['target'])
+            inject(root, owner, agent, agents[agent], now, 'wait-expired', '[lat-watch] Wait expired: ' + wait['target'])
             wait['expiries'] = wait.get('expiries', 0) + 1
             stall['nudged'] = now
         else:

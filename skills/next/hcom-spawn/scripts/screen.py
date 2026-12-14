@@ -248,6 +248,13 @@ def capacity_is_current(lines, index, input_text=''):
 
 
 
+def working(data):
+    """A live work indicator overrides HCOM's ready, empty composer hints."""
+    return any(isinstance(line, str) and re.search(
+        r'^(?:Working\s*\(|[✢✳✶✻✽·*]\s+).*esc to interrupt', line.strip(), re.IGNORECASE)
+        for line in data.get('lines', []))
+
+
 def classify(data):
     """Return the current issue or None from a term snapshot plus client and optional status."""
     client, lines = data['client'].lower(), data.get('lines', [])

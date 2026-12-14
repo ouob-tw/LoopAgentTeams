@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 from zoneinfo import ZoneInfo
 
-from lat_watch import inject, locked, name, paused, read, ready, roster, sessions, terminal, wait_path, write
+from lat_watch import bind_owner, inject, locked, name, paused, read, ready, roster, sessions, terminal, wait_path, write
 
 
 def warm(record):
@@ -15,7 +15,9 @@ def warm(record):
     now = time.time()
     if 1 <= datetime.fromtimestamp(now, ZoneInfo('Asia/Taipei')).hour < 9 or owner in paused():
         return
-    info = roster(owner).get(owner, {})
+    agents = roster(owner)
+    bind_owner(agents, owner)
+    info = agents.get(owner, {})
     if (info.get('tool') != 'claude' or info.get('status') != 'listening'
             or info.get('session_id') != record['session_id']):
         return
@@ -36,7 +38,7 @@ def warm(record):
             return
         term, issue = terminal(owner, info)
         if ready(term) and not issue:
-            inject(root, owner, owner, now, 'cache-keepalive',
+            inject(root, owner, owner, info, now, 'cache-keepalive',
                    '[lat-watch] Prompt cache keep-alive. If still waiting, leave the wait in place.')
             write(sent, dict(expires_at=expiry))
 

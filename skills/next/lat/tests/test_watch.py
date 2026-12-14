@@ -35,6 +35,7 @@ class Watch(unittest.TestCase):
 
     def fake(self, args, **kwargs):
         names = {a['name'] for a in self.agents} | {'owner'}
+        names.update(a['base_name'] for a in self.agents if a.get('base_name'))
         if args[0] == 'gh':
             self.assertEqual(args, ['gh', 'issue', 'view', '1', '--json', 'body,state,labels'])
             out = '{"body":"- [ ] test"}'
@@ -44,17 +45,29 @@ class Watch(unittest.TestCase):
             self.assertIn(args[-1], names)
             out = json.dumps(self.agents)
         elif args[:2] == ['hcom', 'events']:
-            self.assertEqual(args[-3:], ['--full', '--name', 'owner'])
+            self.assertEqual(args[-3:-1], ['--full', '--name'])
+            self.assertIn(args[-1], names)
             self.assertIn(args[2:4], (['--type', 'message'], ['--sql', args[3]]))
             if args[2] == '--sql':
                 self.assertEqual(args[4:-3], ['--last', '1'])
-                self.assertTrue(args[3].startswith("json_extract(data, '$.session') = "))
+                self.assertIn(args[3], {
+                    f"json_extract(data, '$.session') = '{a['session_id']}' AND "
+                    "COALESCE(json_extract(data, '$.context'),'') NOT LIKE 'deliver:%'" for a in self.agents})
             else:
-                self.assertRegex(' '.join(args[4:-3]), r'^(--last 1|--sql id > [0-9]+)$')
+                if args[4] == '--sql':
+                    self.assertEqual(len(args[4:-3]), 2)
+                    self.assertRegex(args[5], '^id > [0-9]+$')
+                else:
+                    self.assertEqual(args[4:-3], ['--last', '1'])
             out = '\n'.join(map(json.dumps, self.events))
         elif args[:2] == ['hcom', 'term'] and args[2] != 'inject':
             self.assertIn(args[2], names)
             self.assertEqual(args[3:], ['--json', '--name', 'owner'])
+            if getattr(self, 'change_prompt', False):
+                self.change_prompt = False
+                out = json.dumps(self.term)
+                self.term['input_text'] = 'draft'
+                return subprocess.CompletedProcess(args, 0, out)
             out = json.dumps(self.term)
         else:
             if args[:3] == ['hcom', 'term', 'inject']:
@@ -340,6 +353,64 @@ class Watch(unittest.TestCase):
         self.agents.pop()
         self.assertEqual(self.tick(60), [])
         self.assertIn('Missing', self.tick(60)[0][-1])
+
+    def test_working_screen_defers_alarm_despite_ready_empty_prompt(self):
+        for client, line in [('codex', 'Working (56s • esc to interrupt) · 1 background terminal running'),
+                             ('claude', '✻ Working… (56s · esc to interrupt)')]:
+            self.agents[0]['tool'] = client
+            self.tick()
+            self.declare('alarm', '--after', '1')
+            self.term['lines'] = [line]
+            self.assertEqual(self.tick(60), [])
+            self.term['lines'] = []
+            self.assertIn('Alarm', self.tick(1)[0][3])
+
+    def test_typing_after_observation_prevents_submission(self):
+        self.tick()
+        self.change_prompt = True
+        self.assertEqual(self.tick(600), [])
+        self.term['input_text'] = ''
+        self.assertEqual(self.tick(1)[0][1], 'inject')
+
+    def test_worker_wait_released_by_active_controller_request(self):
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.agents[0]['status'] = 'active'
+        self.tick()
+        self.cli('watch', 'wait', '--workspace', self.root, '--agent', 'worker',
+                 '--for', 'owner', '--reason', 'instruction')
+        self.events = [dict(id=7, data={'from': 'owner', 'intent': 'inform', 'delivered_to': ['worker']})]
+        self.tick()
+        self.assertEqual(len(self.status()['waits']), 1)
+        self.events.append(dict(id=8, data={'from': 'owner', 'intent': 'request', 'delivered_to': ['worker']}))
+        self.tick(1)
+        self.assertEqual(self.status()['waits'], [])
+
+    def test_multi_wait_keeps_deadline_and_tagged_controller(self):
+        self.agents[0].update(name='group-owner', base_name='owner')
+        self.agents.append(dict(name='one', session_id='one', status='listening', tool='codex'))
+        self.tick()
+        self.declare('wait', '--for', 'one,two', '--minutes', '10')
+        self.events = [dict(id=3, data={'from': 'one', 'delivered_to': ['group-owner']})]
+        self.tick(540)
+        self.assertEqual(self.status()['waits'][0]['target'], 'two')
+        self.assertEqual(self.tick(60)[0][:3], ['term', 'inject', 'group-owner'])
+
+    def test_polling_process_follows_fast_reactivation_then_stops(self):
+        seen = []
+        def between_rounds(seconds):
+            self.assertEqual(seconds, 60)
+            seen.append(self.status()['ledger'])
+            self.assertLessEqual(len(seen), 2)
+            current = json.loads(self.record.read_text())
+            self.record.write_text(json.dumps(dict(current, status='inactive')))
+            if len(seen) == 1:
+                self.cli('session', 'activate', '--workspace', self.root)
+        with patch('time.sleep', between_rounds):
+            self.cli('watch', 'run', '--workspace', self.root, '--orchestrator', 'owner')
+        self.assertEqual([Path(p).name for p in seen], ['sid-r1.json', 'sid-r2.json'])
+        self.assertFalse(self.status()['running'])
+
 
 if __name__ == '__main__':
     unittest.main()
