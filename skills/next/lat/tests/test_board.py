@@ -138,6 +138,9 @@ echo '{"delivered_to":["orch"]}'
         [goal] = self.board('review', *opts)['view']['goals']
         self.assertEqual(goal['end_reason'], 'mode-manual')
         self.assertIsNotNone(goal['ended_at'])
+        stamps = [self.board('unattended', *opts)['unattended'][0]['review']['stamp']
+                  for _ in range(2)]
+        self.assertEqual(*stamps)
         self.assertEqual(grant.read_bytes(), original)
         defaults.write_text('[unattended]\nmode = "unattended"\n')
         expired = json.loads(original)

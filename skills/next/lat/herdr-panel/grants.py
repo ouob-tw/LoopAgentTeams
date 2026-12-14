@@ -48,11 +48,15 @@ def legacy(record, workspace, sid, command):
     if current and (not enabled or observed >= deadline(versions)):
         # Project the effective end at observation time without changing the old grant.
         limit = deadline(versions)
-        current.update(ended_at=min(observed, limit).isoformat(),
+        current.update(ended_at=limit.isoformat() if observed >= limit else None,
                        end_reason='time-limit' if observed >= limit else 'mode-manual')
         current = None
     if command == 'review':
-        return review(workspace, sid, number, versions, path)
+        result = review(workspace, sid, number, versions, path)
+        # Keep the observation clock out of the content hash that triggers board refreshes.
+        if versions and not versions[-1]['ended_at'] and versions[-1].get('end_reason') == 'mode-manual':
+            result['view']['goals'][-1]['ended_at'] = observed.isoformat()
+        return result
     pending = enabled and not versions and (mode['layer'] in ('project', 'global')
               or str(mode.get('source')).startswith('board-launch:'))
     draft = path.with_suffix('.draft.json')
