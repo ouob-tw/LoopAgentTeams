@@ -296,7 +296,7 @@ class Backlog:
 
 def backlog_root():
     configured = os.environ.get(ENV_DIR)
-    return Path(configured).expanduser() if configured else Path.home() / 'retro-backlog'
+    return Path(configured).expanduser().resolve() if configured else Path.home() / 'retro-backlog'
 
 
 # ---- commands ----

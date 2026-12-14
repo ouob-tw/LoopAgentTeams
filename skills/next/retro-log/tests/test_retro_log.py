@@ -163,6 +163,7 @@ class RetroLogTests(unittest.TestCase):
             self.assertIn(part, shown)
 
     def test_rollback_preserves_concurrent_unrelated_file(self):
+        self.env['RETRO_BACKLOG_DIR'] = 'backlog'
         self.add()
         hook = self.backlog / '.git/hooks/pre-commit'
         hook.write_text('#!/bin/sh\necho concurrent > note.txt\nexit 1\n')
