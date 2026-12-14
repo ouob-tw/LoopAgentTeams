@@ -286,6 +286,7 @@ fi
         self.assertEqual(self.doc()['items'][1]['status'], 'unassigned')
 
     def test_done_hook_and_tiny_coverage(self):
+        self.cli('session', 'duty', '--text', 'review', '--expected', 'done')
         payload = json.dumps(dict(hook_event_name='Stop', session_id='sid',
                                   last_assistant_message='DONE: complete'))
         self.tiny_fixture()

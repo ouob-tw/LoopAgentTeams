@@ -45,7 +45,7 @@ class Session(unittest.TestCase):
         old.parent.mkdir(parents=True)
         old.write_text('{"client":"codex","status":"active","session_id":"session1"}')
         self.assert_legacy()
-        self.cli('activate')
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
         record, = (self.home / 'lat2/sessions').glob('*.json')
         self.assertEqual(json.loads(record.read_text())['version'], 2)
         self.assertEqual(self.stop('DONE: ok'), '')
@@ -58,7 +58,7 @@ class Session(unittest.TestCase):
         self.assertEqual(json.loads(self.stop(message))['decision'], 'block')
 
     def test_last_nonblank_line_and_pending_revision(self):
-        self.cli('activate')
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
         for text in ('', 'DONE: ok\nmore', 'HELP: D1 r1', 'DECIDE:', 'DECIDE: D1 r1'):
             self.blocked(text)
         self.assertEqual(self.stop('NO REPLY: example\nDONE: ok\n \n'), '')
@@ -111,6 +111,150 @@ class Session(unittest.TestCase):
             self.assertEqual(preserved, other)
             self.assertIn(f'{CLI} session hook --client {client}', router['command'])
 
+    def test_board_duty(self):
+        path = self.home / 'lat/reports/session1.duty.json'
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.cli('activate', '--duty-text', 'X')
+        self.assertFalse((self.home / 'lat2/sessions/codex-session1.json').exists())
+        self.cli('activate', '--duty-text', ' 整理名冊 ', '--duty-expected', '顯示職責')
+        duty = json.loads(path.read_text())
+        self.assertEqual((duty['text'], duty['expected']), ('整理名冊', '顯示職責'))
+        self.assertTrue(duty['time'].endswith('Z'))
+        text = '[修票](https://github.com/org/repo/issues/123)' + '職' * 38
+        self.cli('duty', '--text', text, '--expected', '已修好')
+        for invalid in (' ', '兩行\n職責', text + 'X'):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.cli('duty', '--text', invalid, '--expected', '結果')
+        self.assertEqual(json.loads(path.read_text())['text'], text)
+
+
+    def test_announcement_revision_help_and_consensus(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        wait = self.state / 'watch/waits/codex-session1.json'
+        wait.parent.mkdir(parents=True)
+        wait.write_text(json.dumps(dict(active=True, kind='agent', target='qa')))
+        first = self.home / '.lat/decisions/D1.md'
+        first.parent.mkdir()
+        base = '- status: pending\n- session: session1\n- version: r1\n'
+        first.write_text(base + '- kind: help\n- tried:   \n')
+        second = first.with_name('D2.md')
+        spec = base + '- category: spec-confirmation\n'
+        second.write_text(spec)
+        self.blocked('DECIDE: D1 r1')
+        self.blocked('NO REPLY: D1 r1')
+        self.blocked('NO REPLY: 請你確認')
+        self.assertEqual(self.stop('請你確認\nNO REPLY: waiting'), '')
+        first.write_text(base + '- kind: help\n- tried: checked login\n')
+        self.assertEqual(self.stop('DECIDE: D1 r1'), '')
+        self.assertEqual(self.stop('NO REPLY: 請你確認 D1'), '')
+        self.blocked('NO REPLY: D1 r1, D2 r1')
+        self.blocked('NO REPLY: D1 r2')
+        self.blocked('共識 v2\nDECIDE: D2 r1')
+        second.write_text(spec + '- consensus: v2 ' + 'a' * 64 + '\n')
+        for prefix in ('', '共識 v1', '共識 v2 and 共識 v3', '共識 v20'):
+            self.blocked(prefix + '\nDECIDE: D2 r1')
+        self.assertEqual(self.stop('共識 v2\nDECIDE: D2 r1'), '')
+        self.assertEqual(self.stop('NO REPLY: D1 r1、D2 r1'), '')
+        first.write_text(base.replace('pending', 'answered'))
+        self.assertEqual(self.stop('NO REPLY: D1 r1 answered, waiting for QA'), '')
+        self.blocked('NO REPLY: 請你確認 D1 r1')
+        self.assertEqual(self.stop('NO REPLY: D1 r1 已答覆，請你確認 D2 r1'), '')
+        first.write_text(base.replace('r1', 'r2'))
+        self.blocked('NO REPLY: D1')
+
+    def test_close_uses_tracker_and_cited_revision(self):
+        self.cli('activate')
+        self.env['PATH'] = str(self.home) + ':' + self.env['PATH']
+        gh = self.home / 'gh'
+        gh.write_text('''#!/bin/sh
+[ "$1" = issue ] && [ "$2" = view ] && [ "$3" = 5 ] &&
+[ "$4" = --json ] && [ "$5" = body ] && [ "$6" = -q ] && [ "$7" = .body ] || exit 99
+[ "$#" = 7 ] || { [ "$#" = 9 ] && [ "$8" = -R ] && [ "$9" = o/r ]; } || exit 99
+echo "$*" >> gh.log
+cat body
+''')
+        gh.chmod(0o755)
+        body = self.home / 'body'
+        body.write_text('- [ ] untested\n')
+        def close(command):
+            data = dict(hook_event_name='PreToolUse', session_id='session1', cwd=str(self.home),
+                        tool_name='Bash', tool_input=dict(command=command))
+            return subprocess.run([sys.executable, CLI, 'session', 'hook'], cwd=self.home, env=self.env,
+                                  text=True, input=json.dumps(data), capture_output=True)
+        self.assertEqual(close('gh issue view 5').returncode, 0)
+        self.assertFalse((self.home / 'gh.log').exists())
+        result = close('gh issue --repo=o/r close 5')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('untested', result.stderr)
+        self.assertIn('-R o/r', (self.home / 'gh.log').read_text())
+        answer = self.home / '.lat/decisions/D1.md'
+        answer.parent.mkdir()
+        answer.write_text('- status: pending\n- version: r1\n')
+        cmd = 'gh issue close 5 -c "per D1 r1"'
+        self.assertEqual(close(cmd).returncode, 2)
+        answer.write_text('- status: answered\n- version: r1\n## 答覆\n- 答覆：A\n- 來源：聊天\n')
+        self.assertEqual(close(cmd).returncode, 0)
+        self.assertEqual(close(cmd.replace('r1', 'r2')).returncode, 2)
+        self.assertEqual(close('gh issue close 5\n' + cmd).returncode, 2)
+        self.assertEqual(close("gh issue edit 5 -b '- [x] done' && gh issue close 5").returncode, 0)
+        body.write_text('```\n- [ ] example\n```\n- [x] done\n')
+        self.assertEqual(close('gh issue close 5').returncode, 0)
+        self.assertEqual(close("gh issue edit 5 -b '- [ ] new' && gh issue close 5").returncode, 2)
+        self.assertEqual(close("gh issue edit 5 -b '- [ ] new' && echo updated && gh issue close 5").returncode, 2)
+        self.assertEqual(close("gh issue edit https://github.com/o/r/issues/5 -b '- [ ] verify' "
+                               "&& gh issue close 5 -R o/r").returncode, 2)
+        gh.write_text('#!/bin/sh\nexit 1\n')
+        self.assertIn('systemMessage', json.loads(close('gh issue close 5').stdout))
+
+    def test_resume_compact_and_running_monitor(self):
+        import fcntl
+        import shutil
+        self.cli('activate')
+        cli = self.home / 'lat/scripts/lat.py'
+        shutil.copytree(CLI.parent, cli.parent, ignore=shutil.ignore_patterns('__pycache__'))
+        shutil.copy(SKILL / 'SKILL.md', cli.parents[1])
+        with (cli.parent / 'lat_watch.py').open('a') as script:
+            script.write("\ndef ensure_running(record):\n    with open('starts', 'a') as f: print(record['ledger'], file=f)\n")
+        def recover(source):
+            data = dict(hook_event_name='SessionStart', source=source, session_id='session1')
+            return subprocess.check_output([sys.executable, cli, 'session', 'hook'], cwd=self.home,
+                                           env=self.env, text=True, input=json.dumps(data))
+        self.assertEqual(recover('startup'), '')
+        ledger = self.state / 'ledgers/session1-r1.json'
+        show = subprocess.check_output([sys.executable, CLI, 'ledger', 'show', '--ledger', ledger],
+                                       env=self.env, cwd=self.home, text=True)
+        for source in ('resume', 'compact'):
+            context = json.loads(recover(source))['hookSpecificOutput']
+            self.assertEqual(context['hookEventName'], 'SessionStart')
+            self.assertIn((SKILL / 'SKILL.md').read_text(), context['additionalContext'])
+            self.assertIn(show, context['additionalContext'])
+        lock = self.state / 'watch/session1/run.lock'
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with lock.open('a') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertIn(show, json.loads(recover('resume'))['hookSpecificOutput']['additionalContext'])
+        self.assertEqual((self.home / 'starts').read_text().splitlines(), [str(ledger)] * 2)
+
+    def test_help_and_spec_from_ask_through_stop(self):
+        self.cli('activate')
+        def ask(*args):
+            return subprocess.run([sys.executable, CLI, 'ask', '--subject', 'spend', '--category', *args],
+                                  env=self.env, cwd=self.home, text=True, capture_output=True,
+                                  input='## 請確認\n\n- A. 已完成')
+        self.assertIn('--tried', ask('help').stderr)
+        self.assertIn('DECIDE: D1 r1', ask('help', '--tried', '已檢查').stdout)
+        self.assertIn('- tried: 已檢查', (self.home / '.lat/decisions/D1.md').read_text())
+        self.assertIn('session duty', self.stop('DECIDE: D1 r1'))
+        self.assertIn('session duty', self.stop('DONE: ok'))
+        self.cli('duty', '--text', '確認', '--expected', '回覆')
+        self.assertEqual(self.stop('DECIDE: D1 r1'), '')
+        spec = self.home / 'spec.md'
+        spec.write_text('# Spec\n- skip-review: small\n')
+        self.assertNotEqual(ask('spec-confirmation', '--spec', spec).returncode, 0)
+        spec.write_text('**共識 v3**\n- **範圍**：測試。\n' + spec.read_text())
+        self.assertIn('DECIDE: D2 r1', ask('spec-confirmation', '--spec', spec).stdout)
+        self.blocked('共識 v2\nDECIDE: D2 r1')
+        self.assertEqual(self.stop('共識 v3\nDECIDE: D2 r1'), '')
 
 class Skill(unittest.TestCase):
     def test_offline_character_budget(self):

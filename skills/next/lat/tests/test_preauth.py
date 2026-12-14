@@ -616,6 +616,31 @@ class AutomaticDeploy(WriteCase):
                    'allow=true\ntarget="stage"\n')
         self.write(self.bin / 'hcom', '#!/bin/sh\n[ "$*" = "list --json" ] || exit 99\necho \'[{"name":"orch"}]\'\n')
 
+    def test_git_230_main_and_linked_paths(self):
+        import shlex
+        import shutil
+        shim = self.bin / 'git'
+        shim.write_text(f"""#!/bin/sh
+for arg; do
+  shift
+  if [ "$arg" = --path-format=absolute ]; then echo "$arg"; else set -- "$@" "$arg"; fi
+done
+exec {shlex.quote(shutil.which('git'))} "$@"
+""")
+        shim.chmod(0o755)
+        linked = self.root / 'linked'
+        git(self.repo, 'worktree', 'add', '-q', '--detach', str(linked))
+        self.assertEqual(self.check('deploy-test')['verdict'], 'allow')
+        self.assertIn('not the main checkout', ' '.join(self.check('deploy-test', cwd=linked)['reasons']))
+        self.assertIn('target = "stage"', self.run_tool('show', cwd=linked).stdout)
+        gate = SCRIPTS.parents[1] / 'three-tier-testing/scripts/suite-gate.py'
+        env = dict(HOME=str(self.root), PATH=f'{self.bin}:{os.environ["PATH"]}',
+                   SUITE_GATE_STATE_DIR=str(self.gate_state), GIT_CONFIG_NOSYSTEM='1')
+        for checkout in (self.repo, linked):
+            output = subprocess.check_output([sys.executable, gate, 'cleanup-done', '--command', 'test'],
+                                             cwd=checkout, env=env, text=True)
+            self.assertIn(f'in {self.repo}/', output)
+
     def test_no_recipients_and_failed_result(self):
         result = self.run_tool('do', '--action', 'deploy-test', '--commit', 'HEAD', '--partial',
                                '--', sys.executable, '-c', 'raise SystemExit(8)')

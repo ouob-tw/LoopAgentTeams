@@ -1,0 +1,9 @@
+{"map": [
+  {"paths": ["skills/next/lat/scripts/lat_close.py", "skills/next/lat/scripts/lat_duty.py",
+             "skills/next/lat/scripts/lat_consensus.py", "skills/next/lat/scripts/lat_session.py",
+             "skills/next/lat/scripts/lat_ask.py", "skills/next/lat/tests/test_consensus.py"],
+   "tests": ["skills/next/lat/tests/test_session.py", "skills/next/lat/tests/test_consensus.py",
+             "skills/next/lat/tests/test_ask.py", "skills/next/lat/tests/test_dispatch.py"]},
+  {"paths": ["skills/next/three-tier-testing/scripts/suite-gate.py"],
+   "tests": ["skills/next/lat/tests/test_preauth.py"]}
+]}
