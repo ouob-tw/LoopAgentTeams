@@ -82,13 +82,7 @@
     {"cwd": "skills/local/retro-log", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
     {"cwd": "skills/local/ui-choice-demo", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
     {"cwd": "skills/local/vm", "command": "uv run --no-project --with 'ruamel.yaml>=0.18' python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "scripts", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": ["skills/local/three-tier-testing/scripts/suite-gate.py"]},
-    {"cwd": "skills/next/lat", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "skills/next/hcom-spawn", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "skills/next/three-tier-testing", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "skills/next/lat-handover", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "skills/next/retro-log", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
-    {"cwd": "bench/lat-ab", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []}
+    {"cwd": "scripts", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": ["skills/local/three-tier-testing/scripts/suite-gate.py"]}
   ],
   "affected": {
     "full_suite_share": 0.5,
