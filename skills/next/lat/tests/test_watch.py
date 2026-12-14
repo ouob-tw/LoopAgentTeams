@@ -89,14 +89,14 @@ class Watch(unittest.TestCase):
         return subprocess.CompletedProcess(args, 0, out)
 
     def cli(self, *args, fail=False):
-        out = io.StringIO()
-        with patch.object(sys, 'argv', ['lat.py', *map(str, args)]), redirect_stdout(out), redirect_stderr(out):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sys, 'argv', ['lat.py', *map(str, args)]), redirect_stdout(out), redirect_stderr(err):
             if fail:
                 with self.assertRaises(SystemExit):
                     lat.main()
             else:
                 lat.main()
-        return out.getvalue()
+        return err.getvalue() if fail else out.getvalue()
 
     def tick(self, seconds=0):
         self.now += seconds
