@@ -38,6 +38,8 @@ class Tunnel(socketserver.BaseRequestHandler):
 @contextmanager
 def client():
     with sp.Popen(["codex", "app-server"], stdin=sp.PIPE, stdout=sp.PIPE, text=True) as proc:
+        interrupts = set()
+
         def read():
             line = proc.stdout.readline()
             if not line:
@@ -45,6 +47,11 @@ def client():
             msg = json.loads(line)
             with (RECORD / "rpc.jsonl").open("a") as log:
                 log.write(line)
+            if msg.get("id") in interrupts:
+                # A natural turn end can race the interrupt. Its own completion
+                # and the subsequent compaction must still both be observed.
+                interrupts.remove(msg["id"])
+                return {}
             if "error" in msg:
                 raise RuntimeError("client request failed, inspect rpc.jsonl")
             return msg
@@ -53,6 +60,7 @@ def client():
             call.serial += 1
             print(json.dumps(dict(id=call.serial, method=method, params=params)), file=proc.stdin, flush=True)
             if not wait:
+                interrupts.add(call.serial)
                 return
             while True:
                 msg = read()

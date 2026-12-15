@@ -7,6 +7,7 @@ import socket
 import subprocess as sp
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 home = Path.home()
 record = home / "record"
@@ -84,6 +85,8 @@ Path(".lat").mkdir(exist_ok=True)
 with Path(".git/info/exclude").open("a") as exclude:
     exclude.write("\n/.lat/\n")
 Path(".lat/decisions").symlink_to(record / "decisions")
+
+
 def monitor(stop):
     cgroup = Path("/sys/fs/cgroup")
     peak = {}
@@ -97,20 +100,21 @@ def monitor(stop):
         tmp = record / "resources.tmp"
         tmp.write_text(json.dumps(peak))
         tmp.replace(record / "resources.json")
-        if stop.wait(.2):
+        if stop.is_set():
             return
+        stop.wait(.2)
 
 
 stop = threading.Event()
-watch = threading.Thread(target=monitor, args=(stop,), daemon=True)
-watch.start()
-try:
-    status = sp.run(["sh", home / "controller"]).returncode
-finally:
-    stop.set()
-    watch.join()
-    save("git.json", dict(status=call("git", "status", "--porcelain"),
-                          branches=call("git", "branch", "-a")))
+with ThreadPoolExecutor(1) as pool:
+    watch = pool.submit(monitor, stop)
+    try:
+        status = sp.run(["sh", home / "controller"]).returncode
+    finally:
+        stop.set()
+        save("git.json", dict(status=call("git", "status", "--porcelain"),
+                              branches=call("git", "branch", "-a")))
+        watch.result()
 with (record / "delivery.patch").open("wb") as out:
     sp.run(["git", "diff", "--binary", base, "HEAD"], stdout=out, check=True)
 save("commits.json", call("git", "log", "--oneline", base + "..HEAD").splitlines())

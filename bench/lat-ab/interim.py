@@ -65,7 +65,9 @@ if __name__ == "__main__":
     seen = set()
     for old, new in args.pair:
         pair = [json.loads(p.read_text()) for p in (old, new)]
-        keys = [(s["case"], s["issue_sha256"], s["deciding"]) for s in pair]
+        if [s.get("arm") for s in pair] != ["local", "next"]:
+            parser.error("each pair must be OLD then NEW")
+        keys = [(s["case"], s["issue_sha256"], s["test_diff_sha256"], s["deciding"]) for s in pair]
         if keys[0] != keys[1] or keys[0][0] in seen:
             parser.error("mismatched or repeated case")
         seen.add(keys[0][0])

@@ -1,12 +1,13 @@
 import json
 import argparse
 import tempfile
-from round import launch
+import subprocess
 from pathlib import Path
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from round import launch
 from corpus import curate
 from grade import score
 from interim import correctness
@@ -34,6 +35,17 @@ class D70(unittest.TestCase):
         self.assertTrue(metrics["noninferior_mean"])
         self.assertEqual(metrics["new_regressions"], 1)
         self.assertFalse(metrics["no_regressions"])
+
+    def test_pairs_require_order_and_unique_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = Path(tmp) / "old", Path(tmp) / "new"
+            for path, arm in ((old, "local"), (new, "next")):
+                path.write_text(json.dumps(dict(case=1, arm=arm, issue_sha256="a", test_diff_sha256="b",
+                                                fixed=0, deciding=1, regressions=0, all_pass=False)))
+            cli = [sys.executable, Path(__file__).resolve().parents[1] / "interim.py", "--pair"]
+            subprocess.run([*cli, old, new], check=True, capture_output=True)
+            for args in ([new, old], [old, new, "--pair", old, new]):
+                self.assertEqual(subprocess.run([*cli, *args], capture_output=True).returncode, 2)
 
     def test_compounds(self):
         self.assertTrue(verified('/bin/sh -lc "cd board && bun test foo.test.ts"'))

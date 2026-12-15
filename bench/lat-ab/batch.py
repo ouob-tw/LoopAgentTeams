@@ -9,7 +9,7 @@ import threading
 import time
 
 from bench import save
-from grade import grade, score
+from grade import grade, write_score
 from round import launch, HERE
 from transport import Budget
 
@@ -74,7 +74,7 @@ def batch(args):
             if budget.reason == "tokens" or status in ("timeout", 87):
                 row = next(r for r in rows if r["id"] == i)
                 if "fail_to_pass" in row:
-                    save(out / "score.json", score(row, None))
+                    write_score(out, row, None)
                 save(out / "verdict.json", "incorrect")
                 return dict(status="undelivered", seconds=10800)
             if not stop.is_set() and budget.reason != "transport":

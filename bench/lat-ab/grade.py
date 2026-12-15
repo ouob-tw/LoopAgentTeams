@@ -25,6 +25,13 @@ def score(row, delivery, blind=None):
                               and not delivery["skipped"] and sorted(delivery["passed"]) == row["items"]))
 
 
+def write_score(folder, row, delivery, blind=None):
+    arm = folder / "record/arm.json"
+    identity = json.loads(arm.read_text()) if arm.is_file() else {}
+    save(folder / "score.json", dict(score(row, delivery, blind), arm=identity.get("version"),
+                                     test_diff_sha256=row["test_diff_sha256"]))
+
+
 def grade(row, patch, out, on_environment_failure=None, blind=None):
     out.mkdir()
     with tempfile.TemporaryDirectory(dir=out) as tmp:
@@ -41,7 +48,7 @@ def grade(row, patch, out, on_environment_failure=None, blind=None):
             if (result["status"] == 0 and not result["skipped"] and not result["failed"]
                     and sorted(result["passed"]) == row["items"]):
                 if "fail_to_pass" in row:
-                    save(out.parent / "score.json", score(row, delivery, blind))
+                    write_score(out.parent, row, delivery, blind)
                 return "correct" if kind == "delivery" else "incorrect"
         if on_environment_failure:
             on_environment_failure()
@@ -58,15 +65,20 @@ if __name__ == "__main__":
     lock = json.loads(args.lock.read_text())
     row = next(r for r in lock["selected"] if r["id"] == args.id)
     attempt = json.loads((args.round / "attempt.json").read_text())
-    if attempt["id"] != args.id or attempt["status"] != 0:
+    if attempt["id"] != args.id:
         parser.error("requires a completed matching round")
     previous = args.round / "score.json"
     if args.blind and previous.exists():
         data = json.loads(previous.read_text())
+        if (data["case"] != args.id or data["issue_sha256"] != row.get("issue_sha256")
+                or data["test_diff_sha256"] != row["test_diff_sha256"]):
+            parser.error("score does not match this lock")
         if data["blind"] is not None:
             parser.error("blind verdict already recorded")
         save(previous, dict(data, blind=args.blind))
         raise SystemExit(0)
+    if attempt["status"] != 0:
+        parser.error("requires a completed round to run the grader")
     patch = (args.round / "record/delivery.patch").read_bytes()
     verdict = grade(row, patch, args.round / "grading", blind=args.blind)
     save(args.round / "verdict.json", verdict)

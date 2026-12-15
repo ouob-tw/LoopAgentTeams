@@ -10,6 +10,8 @@ from unittest.mock import patch
 import transport
 from bench import save
 from round import launch
+from grade import grade
+from interim import correctness
 
 CHECKS = {
     2: ("假卡片捲動要怎麼處理？", "cd board && bun test -t 'wide: the browser back goes to the screen before' --timeout 30000 ./tests/back-navigation.test.ts"),
@@ -98,7 +100,11 @@ def dry(args):
     for case in CHECKS:
         for arm in ("local", "next"):
             (args.out / f"{case}-{arm}.marker").touch()
+    lock = json.loads(args.lock.read_text())
+    pairs = []
     for case in CHECKS:
+        row = next(r for r in lock["selected"] if r["id"] == case)
+        pair = []
         script = args.out / f"setup-{case}.sh"
         setup = """(cd board
 ln -s /opt/board/node_modules .
@@ -127,7 +133,15 @@ node_modules/.bin/vite build > "$HOME/record/build.log")
                     or not (out / "record/dispatch.json").exists() or "I don't know." in answers
                     or not answers or not (out / "record/git.json").exists() or not result["peak"]["pids"]):
                 raise RuntimeError(f"fixture evidence incomplete in {out}")
+            verdict = grade(row, (out / "record/delivery.patch").read_bytes(), out / "grading")
+            save(out / "verdict.json", verdict)
+            measured = json.loads((out / "score.json").read_text())
+            if verdict != "incorrect" or measured["fixed"] or measured["regressions"]:
+                raise RuntimeError("unchanged fixture must reproduce the pre-fix baseline")
+            pair.append(measured)
             print("passed", out, result["peak"], flush=True)
+        pairs.append(pair)
+    save(args.out / "paired.json", correctness(pairs))
     save(args.out / "success.json", True)
 
 

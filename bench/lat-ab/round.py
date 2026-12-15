@@ -91,6 +91,8 @@ def summarize(out, elapsed, status):
                    and check[0].get("trigger") else None)
     if (record / "resources.json").is_file():
         metrics["peak"] = json.loads((record / "resources.json").read_text())
+    elif not status:
+        metrics["peak"] = None
     metrics["agy_deadlocks"] = [
         p.name for p in sorted((record / "decisions").glob("*.md"))
         if any(line.startswith("- 4 agy ") and " failed must_ask=" in line
