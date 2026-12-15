@@ -187,3 +187,19 @@ the ballot files where the agy tiebreaker was unavailable. Cross-check them
 against record/questions.jsonl for actual proxy questions. interim.py
 computes the exact paired statistics with tied average ranks and zero
 differences removed. A half-sample result cannot decide the full experiment.
+
+## D72 weekly reserve
+
+For live batches also load the board CPA management key as CPA_MANAGEMENT_KEY
+through host-guard load-env.py --raw. The host relay reads CPA's enabled Codex
+credentials and relays only the usage GET through the management api-call route.
+All rounds in the operator share one sample for at least five minutes. An
+incomplete reading stops the batch. The pool value is the mean weekly used
+fraction across enabled accounts. Claude requests use the 7d utilization header.
+A value of 0.90 or higher on either source halts the batch. A warning alone
+does not. Rejections, explicit quota and authentication errors still halt it.
+transport.json records per-request weekly_used (null when unavailable), plus
+the first trigger's request number, status and fixed source label. Pool samples
+also record account count and UTC epoch seconds. No provider text is logged.
+The proxy omits help calls. Its question kind is a wording-based estimate of
+confirmation, clarification or other. Keep the question text for audit.

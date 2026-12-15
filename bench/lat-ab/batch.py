@@ -36,8 +36,9 @@ def batch(args):
     if args.token_cap <= 0 or not args.binary.is_file():
         raise ValueError("provide a positive per-round token cap and Codex executable")
     if args.new and (not args.claude or not args.claude.is_file()
-                     or not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")):
-        raise ValueError("a full batch requires the Claude executable and pd subscription loader")
+                     or not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
+                     or not os.environ.get("CPA_MANAGEMENT_KEY")):
+        raise ValueError("a full batch requires the Claude executable and both relay and CPA usage credentials")
     args.out.mkdir(mode=0o700)
     gate = args.out.resolve() / "suite.lock"
     gate.touch(mode=0o644)

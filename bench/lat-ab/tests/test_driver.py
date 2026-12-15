@@ -26,6 +26,72 @@ class Transport(unittest.TestCase):
             budget.observe(line, budget.request("gpt-6.2-sol"))
             self.assertEqual(budget.reason, reason)
 
+    def test_normal_content_and_counts_are_not_provider_errors(self):
+        budget = Budget(10000)
+        req = budget.request("gpt-6.2-sol")
+        for obj in [
+            dict(error=None, output="quota usage_limit login authentication 429"),
+            dict(type="response.completed", response=dict(error=None, output="quota")),
+            dict(type="rate_limits.updated", rate_limits=[dict(remaining=429)]),
+            dict(type="error", message="quota", code="other"),
+            dict(type="error", error=dict(message="429", type="other")),
+        ]:
+            budget.observe(json.dumps(obj).encode(), req)
+        self.assertIsNone(budget.reason)
+        self.assertIsNone(budget.record()["trigger"])
+
+    def test_structured_signals_keep_only_known_fields(self):
+        for reason, obj in [
+            ("quota", dict(type="error", error=dict(type="rate_limit_error", message="private"))),
+            ("quota", dict(type="response.failed", response=dict(error=dict(code="insufficient_quota")))),
+            ("authentication", dict(error=dict(code="invalid_api_key", message="private"))),
+        ]:
+            budget = Budget(10000)
+            budget.request("gpt-6.2-sol")
+            req = budget.request("gpt-6.2-sol")
+            req["status"] = 200
+            budget.observe(b"data: " + json.dumps(obj).encode(), req)
+            self.assertEqual(budget.reason, reason)
+            trigger = budget.record()["trigger"]
+            self.assertEqual((trigger["request"], trigger["status"]), (2, 200))
+            self.assertNotIn("private", json.dumps(budget.record()))
+            self.assertTrue(budget.stop.is_set())
+
+    def test_weekly_threshold_and_rejections(self):
+        from unittest.mock import Mock
+        claude, codex = "claude-sonnet-5-5", "gpt-6.2-sol"
+        key = "anthropic-ratelimit-unified-7d-utilization"
+        warning = {"anthropic-ratelimit-unified-status": "allowed_warning",
+                   "anthropic-ratelimit-unified-7d-status": "allowed_warning",
+                   "anthropic-ratelimit-unified-overage-status": "rejected"}
+        for model, status, headers, used, source in [
+            (claude, 200, warning, None, None),
+            (claude, 200, {**warning, key: "0.76"}, .76, None),
+            (claude, 200, {key: "0.90"}, .90, key),
+            (claude, 200, {key: "private"}, None, None),
+            (claude, 200, {"anthropic-ratelimit-unified-status": "rejected"}, None,
+             "anthropic-ratelimit-unified-status"),
+            (codex, 200, {"x-codex-primary-window-minutes": "300",
+                          "x-codex-primary-used-percent": "95"}, None, None),
+            (codex, 200, {"x-codex-secondary-window-minutes": "10080",
+                          "x-codex-secondary-used-percent": "91"}, None, None),
+            (codex, 429, {}, None, "http"), (claude, 403, {}, None, "http"),
+            (codex, 401, {}, None, "http"),
+        ]:
+            budget = Budget(10000)
+            req = budget.request(model)
+            budget.headers(Mock(status=status, getheader=headers.get), req)
+            report = budget.record()
+            self.assertNotIn("private", json.dumps(report))
+            self.assertEqual(report["requests"][0]["weekly_used"], used)
+            if source:
+                self.assertEqual(report["trigger"]["source"], source)
+                self.assertEqual(report["reason"], "authentication" if status in (401, 403) else "quota")
+            else:
+                self.assertIsNone(report["trigger"])
+                self.assertFalse(budget.stopped())
+
+
 from telemetry import observations
 
 
@@ -143,3 +209,53 @@ class Checklist(unittest.TestCase):
         self.assertEqual([(r["input_tokens"], r["cached_input_tokens"], r["output_tokens"])
                           for r in result["requests"]], [(40, 30, 5), (15, 5, 10)])
         self.assertFalse(budget.stop.is_set())
+
+
+class PoolAndProxy(unittest.TestCase):
+    def test_pool_only_reads_enabled_accounts_and_caches_across_rounds(self):
+        from unittest.mock import patch
+        from pool_usage import Pool
+        rows = [dict(provider="codex", auth_index=n, disabled=n == 3) for n in (1, 2, 3)]
+        def read(path, payload=None):
+            if path == "/v8/management/credentials":
+                return dict(files=rows)
+            self.assertEqual(path, "/v8/management/requests/api-call")
+            self.assertEqual(payload["method"], "GET")
+            self.assertEqual(payload["url"], "https://chatgpt.com/backend-api/wham/usage")
+            value = {1: 100, 2: 80}[payload["auth_index"]]
+            week = dict(limit_window_seconds=604800, used_percent=value)
+            short = dict(limit_window_seconds=18000, used_percent=1)
+            windows = dict(primary_window=week) if value == 100 else dict(primary_window=short, secondary_window=week)
+            return dict(status_code=200, body=json.dumps(dict(rate_limit=windows)))
+        with patch("pool_usage.management", side_effect=read) as api, patch("transport.pool", Pool()), \
+                patch("pool_usage.time.monotonic", return_value=1000) as clock:
+            for t in (1000, 1299, 1300):
+                clock.return_value = t
+                budget = Budget(100)
+                budget.check_pool(budget.request("gpt-6.2-sol"))
+                self.assertEqual(budget.record()["trigger"]["source"], "cpa_weekly_pool")
+                self.assertEqual(budget.record()["requests"][0]["weekly_used"], .90)
+                self.assertEqual(api.call_count, 6 if t == 1300 else 3)
+
+    def test_unknown_pool_stops_without_account_details(self):
+        from unittest.mock import patch
+        from pool_usage import Pool
+        with patch("pool_usage.management", side_effect=ValueError("private")), patch("transport.pool", Pool()):
+            budget = Budget(100)
+            budget.check_pool(budget.request("gpt-6.2-sol"))
+            self.assertEqual(budget.reason, "quota_unavailable")
+            self.assertTrue(budget.stop.is_set())
+            self.assertNotIn("private", json.dumps(budget.record()))
+
+    def test_help_is_not_a_question(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "record").mkdir()
+            (root / "issue.json").write_text(json.dumps(dict(title="demo", body="abc", comments=[])))
+            ask = root / "ask"
+            ask.symlink_to(Path(__file__).resolve().parents[1] / "tracker.py")
+            for q in (["--help"], ["question", "--help"], ["是否確認？"], ["What time?"], ["abc"]):
+                subprocess.run([sys.executable, ask, *q], env=dict(os.environ, HOME=tmp), check=True, capture_output=True)
+            lines = (root / "record/questions.jsonl").read_text().splitlines()
+            self.assertEqual([json.loads(line)["kind"] for line in lines], ["confirmation", "clarification", "other"])

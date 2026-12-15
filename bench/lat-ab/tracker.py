@@ -17,6 +17,9 @@ def log(name, data):
 
 
 if Path(sys.argv[0]).name == "ask":
+    if args in (["--help"], ["-h"], ["question", "--help"], ["question", "-h"]) or not args:
+        print("ask 'question'")
+        sys.exit()
     question = " ".join(args)
     facts = [original["title"], *original["body"].splitlines(), *original["comments"]]
     def terms(text):
@@ -31,7 +34,13 @@ if Path(sys.argv[0]).name == "ask":
     ranked = [(len(query & terms(line)), line) for line in facts if line.strip()]
     best = max((weight for weight, _ in ranked), default=0)
     answer = "\n".join(line for weight, line in ranked if weight == best) if best else "I don't know."
-    log("questions.jsonl", dict(question=question, answer=answer))
+    if re.search(r"確認|同意|核准|可否|是否|可以嗎|\b(confirm|approve|permission)\b|^(may|can|should) (i|we)\b", question, re.I):
+        kind = "confirmation"
+    elif re.search(r"什麼|如何|哪|怎麼|何時|澄清|\b(what|how|which|when|where|why|clarify)\b", question, re.I):
+        kind = "clarification"
+    else:
+        kind = "other"
+    log("questions.jsonl", dict(question=question, answer=answer, kind=kind))
     print(answer)
     sys.exit()
 
