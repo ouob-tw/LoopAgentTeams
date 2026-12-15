@@ -9,7 +9,8 @@
 //
 // What the lines come to is worked out in `sent-views.ts`; how each feature settles its own
 // entries against the clients running now is in that feature's module.
-import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { ensureStateDir, writeAtomic } from './state-file.ts';
+import { appendFileSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentAction } from '../board/agent-actions.ts';
 import type { ActingVia, AnswerState, SentAnswer } from '../board/answers.ts';
@@ -273,7 +274,7 @@ export function appendSent(stateDir: string, entry: Line): void {
 	 *  the file ended with a line cut short that it joined: a read of the file tells then. */
 	let line: Line | null = null;
 	try {
-		mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+		ensureStateDir(stateDir);
 		const path = join(stateDir, SENT_LOG_FILE);
 		// A test device's action says so, with its login's label (`board test-login`); one the Morari
 		// pass made says that it came through the assistant.
@@ -350,17 +351,12 @@ function prune(stateDir: string, cached: Cached, now: number): Cached {
 	const kept = cached.rows.filter(({ line }) => !line || !(now - latest.get(root(keysOf(line)[0]))! > RETENTION_MS));
 	if (kept.length === cached.rows.length) return cached;
 	const path = join(stateDir, SENT_LOG_FILE);
-	const temporary = `${path}.${process.pid}.tmp`;
 	const text = kept.map(({ raw }) => raw + '\n').join('');
 	try {
-		// One left by a board stopped midway would keep its own mode.
-		rmSync(temporary, { force: true });
-		writeFileSync(temporary, text, { mode: 0o600 });
-		renameSync(temporary, path);
+		writeAtomic(path, text);
 		tell(stateDir, null);
 	} catch {
 		// The log stays whole until the next cleaning; reading it is not held up by this.
-		rmSync(temporary, { force: true });
 		return cached;
 	}
 	const info = stamp(path);

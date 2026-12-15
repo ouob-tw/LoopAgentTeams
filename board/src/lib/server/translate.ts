@@ -9,8 +9,9 @@
 // while Codex still writes a reply, its complete sentences so far go to every request waiting for
 // it as progress, never saved.
 // While luna's quota is out Haiku translates instead, the whole batch in one answer (luna-fallback.ts).
+import { writeJson } from './state-file.ts';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { MAX_LENGTH, swapCode, type TranslatedLine } from '../board/translate.ts';
 import type { Outcome } from './codex-turn.ts';
@@ -136,10 +137,8 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 	let scheduled = false;
 
 	function save(): void {
-		const temporary = `${file}.${process.pid}`;
 		try {
-			writeFileSync(temporary, JSON.stringify({ translations: Object.fromEntries(saved) }) + '\n', { mode: 0o600 });
-			renameSync(temporary, file);
+			writeJson(file, { translations: Object.fromEntries(saved) });
 		} catch (error) {
 			console.error(`[translate] saving translations failed: ${(error as Error).message}`);
 		}

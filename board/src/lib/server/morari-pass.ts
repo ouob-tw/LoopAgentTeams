@@ -1,11 +1,11 @@
 // The Morari pass (ADR 0017): one secret the Morari assistant sends in a header to use the board on
 // the user's behalf. The board keeps only its hash, in the state directory. It is made, disabled and
 // replaced from the logged-in settings; each use writes when, what and how it ended (no content).
+import { withLock, writeJson } from './state-file.ts';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PassResult, PassStatus, PassUse } from '../board/morari-pass.ts';
-import { withLock } from './devices.ts';
 
 /** The request header the pass comes in. */
 export const PASS_HEADER = 'x-morari-pass';
@@ -40,9 +40,7 @@ function read(stateDir: string): Stored | null {
 
 function write(stateDir: string, stored: Stored): void {
 	const file = path(stateDir);
-	const temporary = `${file}.${process.pid}.tmp`;
-	writeFileSync(temporary, JSON.stringify(stored, null, 2) + '\n', { mode: 0o600 });
-	renameSync(temporary, file);
+	writeJson(file, stored, 2);
 }
 
 const statusOf = (stored: Stored | null): PassStatus =>

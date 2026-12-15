@@ -6,10 +6,10 @@
 // or from the settings of a device already logged in. A passkey logs in alone too, without the
 // password. The file is kept in the board's state directory, readable by its owner only, and every
 // change holds the state directory's lock, which the host commands share.
+import { withLock, writeJson } from './state-file.ts';
 import { createHash, randomBytes, randomInt } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { withLock } from './devices.ts';
 
 export const PASSKEYS_FILE = 'passkeys.json';
 /** How long a code from `board passkey code` can be used. */
@@ -65,11 +65,8 @@ function read(stateDir: string): Stored {
 }
 
 function write(stateDir: string, stored: Stored): void {
-	mkdirSync(stateDir, { recursive: true, mode: 0o700 });
 	const path = join(stateDir, PASSKEYS_FILE);
-	const temporary = `${path}.${process.pid}.tmp`;
-	writeFileSync(temporary, JSON.stringify(stored, null, 2) + '\n', { mode: 0o600 });
-	renameSync(temporary, path);
+	writeJson(path, stored, 2);
 }
 
 /** The registered passkeys; throws when the file cannot be read. */

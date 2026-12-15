@@ -1,7 +1,8 @@
 // Whether conversations open translated, 自動翻譯 or 手動切換. Board state, shared by every logged-in
 // device, kept as one file in the board's state directory.
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeJson } from './state-file.ts';
 import { TRANSLATE_MODES, type TranslateMode } from '../board/translate-mode.ts';
 
 const FILE = 'translate-mode.json';
@@ -22,8 +23,5 @@ export function loadTranslateMode(stateDir: string): TranslateMode {
 }
 
 export function saveTranslateMode(stateDir: string, mode: TranslateMode): void {
-	const path = join(stateDir, FILE);
-	const temporary = `${path}.${process.pid}.tmp`;
-	writeFileSync(temporary, JSON.stringify({ mode }) + '\n', { mode: 0o600 });
-	renameSync(temporary, path);
+	writeJson(join(stateDir, FILE), { mode });
 }

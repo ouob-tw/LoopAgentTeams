@@ -9,7 +9,8 @@
 // watcher reads it as any pause. The board does not (#783): its controller is closed for its event
 // task (`eventWaitOf` in `model.ts`), not a running one with its link paused. The reads' cleanup here (the session on its link again, its pane
 // gone) leaves it alone, and so does closing the agent: only the event task removes it.
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { writeJson } from './state-file.ts';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HerdrAgentList } from './agents.ts';
 import type { BoardConfig } from './config.ts';
@@ -80,11 +81,8 @@ export function readPauses(dir: string): Map<string, PauseRecord> {
 /** Write the record whole: a temporary file renamed into place, so no reader sees half of it. */
 export function writePause(dir: string, record: PauseRecord): void {
 	if (!safeId(record.session_id)) throw new Error(`session ID ${record.session_id} 不能當檔名`);
-	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const file = join(dir, `${record.session_id}.json`);
-	const temporary = `${file}.${process.pid}.tmp`;
-	writeFileSync(temporary, JSON.stringify(record) + '\n', { mode: 0o600 });
-	renameSync(temporary, file);
+	writeJson(file, record);
 }
 
 export function clearPause(dir: string, sessionId: string): void {

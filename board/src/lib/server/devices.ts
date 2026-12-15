@@ -1,7 +1,8 @@
 // Logged-in devices, kept as a file in the board's state directory.
 // The host command and the server both use this, so every change takes the directory lock.
+import { withLock, writeJson } from './state-file.ts';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { SecondStep } from './login-steps.ts';
 
@@ -60,7 +61,6 @@ const seen = new Map<string, number>();
 const written = new Map<string, number>();
 
 export const DEVICES_FILE = 'devices.json';
-const STALE_LOCK_MS = 5_000;
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -77,38 +77,11 @@ function readJson<T>(path: string): T[] {
 	return parsed;
 }
 
-function writeJson(path: string, value: unknown): void {
-	const temporary = `${path}.${process.pid}.tmp`;
-	writeFileSync(temporary, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
-	renameSync(temporary, path);
+function writeDevices(path: string, devices: readonly unknown[]): void {
+	writeJson(path, devices, 2);
 }
 
-/** Run `action` holding the state directory's lock, which the server and the host commands share:
- *  every change to a state file another process may also change goes through it. */
-export function withLock<T>(stateDir: string, action: () => T): T {
-	mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-	const lock = join(stateDir, 'lock');
-	for (;;) {
-		try {
-			mkdirSync(lock);
-			break;
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-			try {
-				// A holder that died leaves the lock behind; every holder finishes in milliseconds.
-				if (Date.now() - statSync(lock).mtimeMs > STALE_LOCK_MS) rmdirSync(lock);
-			} catch {
-				// The holder released it between the two calls.
-			}
-			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-		}
-	}
-	try {
-		return action();
-	} finally {
-		rmdirSync(lock);
-	}
-}
+export { withLock } from './state-file.ts';
 
 /** Register a device that has just passed both login steps and return the token its cookie carries. */
 export function registerDevice(stateDir: string, label: string, now: number, secondStep: SecondStep): { token: string; device: Device } {
@@ -126,7 +99,7 @@ export function registerDevice(stateDir: string, label: string, now: number, sec
 			test: null
 		};
 		const { test: _, ...stored } = device;
-		writeJson(path, [...devices, { ...stored, tokenHash: sha256(token) }]);
+		writeDevices(path, [...devices, { ...stored, tokenHash: sha256(token) }]);
 		return { token, device };
 	});
 }
@@ -176,7 +149,7 @@ function writeSeen(stateDir: string, times: Map<string, number>): void {
 			stored.lastSeenAt = new Date(at).toISOString();
 			changed = true;
 		}
-		if (changed) writeJson(path, devices);
+		if (changed) writeDevices(path, devices);
 	});
 }
 
@@ -223,7 +196,7 @@ export function carryOwnership(stateDir: string, from: string, to: string): void
 			device.test.owned = [...device.test.owned, to];
 			changed = true;
 		}
-		if (changed) writeJson(path, devices);
+		if (changed) writeDevices(path, devices);
 	});
 }
 
@@ -233,7 +206,7 @@ export function revokeDevice(stateDir: string, id: string): boolean {
 		const devices = readJson<StoredDevice>(path);
 		const kept = devices.filter((device) => device.id !== id);
 		if (kept.length === devices.length) return false;
-		writeJson(path, kept);
+		writeDevices(path, kept);
 		return true;
 	});
 }
@@ -253,7 +226,7 @@ export function issueTestLogin(stateDir: string, terms: { label: string; hours: 
 			tokenHash: '',
 			test: { label: terms.label.slice(0, 200), expiresAt, owned: [], codeHash: sha256(code) }
 		};
-		writeJson(path, [...devices, device]);
+		writeDevices(path, [...devices, device]);
 		return { id, code, expiresAt };
 	});
 }
@@ -270,7 +243,7 @@ export function redeemTestLogin(stateDir: string, code: string, userAgent: strin
 		const token = randomBytes(32).toString('base64url');
 		const { codeHash: _, ...test } = match.test;
 		const redeemed: StoredDevice = { ...match, label: userAgent.slice(0, 200), pairedAt: new Date(now).toISOString(), tokenHash: sha256(token), test };
-		writeJson(path, devices.map((device) => (device === match ? redeemed : device)));
+		writeDevices(path, devices.map((device) => (device === match ? redeemed : device)));
 		return { token, device: publicDevice(redeemed) };
 	});
 }
@@ -283,6 +256,6 @@ export function addOwned(stateDir: string, deviceId: string, sessionId: string):
 		const device = devices.find((candidate) => candidate.id === deviceId);
 		if (!device?.test || device.test.owned.includes(sessionId)) return;
 		device.test.owned = [...device.test.owned, sessionId];
-		writeJson(path, devices);
+		writeDevices(path, devices);
 	});
 }

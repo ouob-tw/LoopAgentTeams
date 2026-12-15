@@ -1,6 +1,7 @@
 // Wrong-password limit per source address. The counts and locks are kept in the board's state
 // directory, so a restart does not clear them; attempts still being checked live in memory only.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { writeJson } from './state-file.ts';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const MAX_FAILURES = 5;
@@ -45,10 +46,7 @@ export function fileStore(stateDir: string): LimitStore {
 			}
 		},
 		save(sources) {
-			mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-			const temporary = `${path}.${process.pid}.tmp`;
-			writeFileSync(temporary, JSON.stringify(sources) + '\n', { mode: 0o600 });
-			renameSync(temporary, path);
+			writeJson(path, sources);
 		}
 	};
 }

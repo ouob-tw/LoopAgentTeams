@@ -4,9 +4,9 @@
 // or a clear applies at once. Every read that writes back, and every set or clear, holds the state
 // directory's lock: a login that read the old secret cannot write it back over a new one or a clear.
 import { createHmac, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { withLock } from './devices.ts';
+import { withLock, writeJson } from './state-file.ts';
 
 export const TOTP_FILE = 'totp.json';
 const STEP_MS = 30_000;
@@ -110,12 +110,7 @@ function readStored(stateDir: string): StoredTotp | null {
 }
 
 function writeStored(stateDir: string, stored: StoredTotp): void {
-	mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-	const path = join(stateDir, TOTP_FILE);
-	// A new file each time, made owner-only, then moved over the old one.
-	const temporary = `${path}.${process.pid}.tmp`;
-	writeFileSync(temporary, JSON.stringify(stored, null, 2) + '\n', { mode: 0o600 });
-	renameSync(temporary, path);
+	writeJson(join(stateDir, TOTP_FILE), stored, 2);
 }
 
 /** Whether a TOTP secret is set; throws when the file cannot be read. */

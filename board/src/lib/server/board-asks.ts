@@ -3,8 +3,9 @@
 // the user's answer, which only one writer can do, sending an answer that came after the hook's
 // deadline as a message, marking asks whose hook was ended in the terminal, telling Codex that a
 // tool it was allowed after its turn ended has run, and removing asks 7 days after they ended.
+import { writeAtomic, writeFirst, writeJson } from './state-file.ts';
 import { randomUUID } from 'node:crypto';
-import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentAction } from '../board/agent-actions.ts';
 import {
@@ -269,8 +270,7 @@ export function readAsks(dir: string, { now = Date.now(), executionWaitMs = ASK_
  *  then shows the client's own menu. */
 export function touchHeartbeat(dir: string): void {
 	try {
-		mkdirSync(dir, { recursive: true, mode: 0o700 });
-		writeFileSync(join(dir, HEARTBEAT_FILE), new Date().toISOString() + '\n', { mode: 0o600 });
+		writeAtomic(join(dir, HEARTBEAT_FILE), new Date().toISOString() + '\n');
 	} catch {
 		// Tried again at the next beat.
 	}
@@ -279,24 +279,7 @@ export function touchHeartbeat(dir: string): void {
 /** Write the record to the file only if nobody has: true when this call did. The record is
  *  written whole and then linked into place, which fails when the file exists. */
 function claim(dir: string, name: string, record: object): boolean {
-	const temporary = join(dir, `.${name}.${randomUUID()}.tmp`);
-	writeFileSync(temporary, JSON.stringify(record) + '\n', { mode: 0o600 });
-	try {
-		linkSync(temporary, join(dir, name));
-		return true;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
-		throw error;
-	} finally {
-		rmSync(temporary, { force: true });
-	}
-}
-
-/** The record as the file's whole content: a temporary file renamed into place. */
-function writeWhole(dir: string, name: string, record: object): void {
-	const temporary = join(dir, `.${name}.${randomUUID()}.tmp`);
-	writeFileSync(temporary, JSON.stringify(record) + '\n', { mode: 0o600 });
-	renameSync(temporary, join(dir, name));
+	return writeFirst(join(dir, name), JSON.stringify(record) + '\n');
 }
 
 /** Take the ask with these answers, and the picks they came from for the board to show: true when
@@ -443,7 +426,7 @@ async function relayFor(board: Board, ask: BoardAsk, message: string, file: stri
 		if (relayed.outcome === 'failed') rmSync(join(dir, file), { force: true });
 		else {
 			const taken = readJson(join(dir, file)) as object | null;
-			writeWhole(dir, file, { ...taken, outcome: relayed.outcome === 'sent' ? 'relayed' : 'gone', outcome_at: new Date().toISOString() });
+			writeJson(join(dir, file), { ...taken, outcome: relayed.outcome === 'sent' ? 'relayed' : 'gone', outcome_at: new Date().toISOString() });
 		}
 		const { reason, logError } = relayed.body;
 		if (relayed.outcome === 'sent') return { status: 200, body: { status: 'accepted', reason: null, logError } };

@@ -9,9 +9,10 @@
 // waits on a question (ASK:, 等你回覆) the run stays running: the question and its answer go into
 // the run's record, `notify` hears of both for the yellow card and its push, and the answer the user
 // writes on the board is sent to the agent here (`reply`).
+import { ensureStateDir, writeAtomic, writeJson } from './state-file.ts';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -229,29 +230,7 @@ export type Away =
 const ID = /^[a-z0-9-]{1,64}$/;
 const newId = () => randomBytes(5).toString('hex');
 
-/** Write a whole file so a reader sees the old one or the new one, never half of it. */
-export function writeAtomic(path: string, text: string): void {
-	const temporary = `${path}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
-	writeFileSync(temporary, text, { mode: 0o600 });
-	renameSync(temporary, path);
-}
-
-/** Write a whole file into place unless one is there already, by linking a finished temporary file
- *  (which fails when the name is taken): of several writers, only the first counts. False when it
- *  was not first. */
-export function writeFirst(path: string, text: string): boolean {
-	const temporary = `${path}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
-	writeFileSync(temporary, text, { mode: 0o600 });
-	try {
-		linkSync(temporary, path);
-		return true;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
-		throw error;
-	} finally {
-		rmSync(temporary, { force: true });
-	}
-}
+export { writeAtomic, writeFirst } from './state-file.ts';
 
 /** `~` and `~/…` are the board user's home; anything else is taken as typed. */
 export function expandHome(path: string, home = homedir()): string {
@@ -681,7 +660,7 @@ export function createAutomation(options: {
 	const closings = new Map<string, Promise<void>>();
 	/** When the scheduler last checked: periods that ended after it and by now are looked at for missed. */
 	const checkedFile = join(dir, 'checked-at.txt');
-	for (const folder of [runsDir, outputDir, missedDir, eventsDir, awayDir]) mkdirSync(folder, { recursive: true, mode: 0o700 });
+	for (const folder of [runsDir, outputDir, missedDir, eventsDir, awayDir]) ensureStateDir(folder);
 
 	const tasks = new Map<string, AutomationTask>();
 	let broken: BrokenTask[] = [];
@@ -756,7 +735,7 @@ export function createAutomation(options: {
 	}
 
 	function writeWait(taskId: string, wait: EventWait): void {
-		writeAtomic(waitFile(taskId), JSON.stringify(wait) + '\n');
+		writeJson(waitFile(taskId), wait);
 		waits.set(taskId, wait);
 	}
 
@@ -773,8 +752,7 @@ export function createAutomation(options: {
 	const readAway = (taskId: string): EventAway | null => awayCache.get(taskId) ?? null;
 
 	function writeAway(away: EventAway): void {
-		mkdirSync(awayDir, { recursive: true, mode: 0o700 });
-		writeAtomic(awayFile(away.taskId), JSON.stringify(away) + '\n');
+		writeJson(awayFile(away.taskId), away);
 		awayCache.set(away.taskId, away);
 	}
 
@@ -1005,7 +983,7 @@ export function createAutomation(options: {
 	}
 
 	function save(task: AutomationTask): void {
-		writeAtomic(taskFile(task.id), JSON.stringify(task, null, '\t') + '\n');
+		writeJson(taskFile(task.id), task, '\t');
 		tasks.set(task.id, task);
 		if (!runs.has(task.id)) runs.set(task.id, []);
 	}
@@ -1013,7 +991,7 @@ export function createAutomation(options: {
 	function execute(task: AutomationTask, run: AutomationRun, spec: CommandSpec): Promise<void> {
 		const folder = expandHome(spec.folder, home);
 		const outputName = join('output', task.id, `${run.id}.txt`);
-		mkdirSync(join(outputDir, task.id), { recursive: true, mode: 0o700 });
+		ensureStateDir(join(outputDir, task.id));
 		return new Promise<void>((done) => {
 			const output = outputCollector(spec.checks.flatMap((check) => (check.type === 'output' ? [check.text] : [])));
 			let cut: Cut | null = null;
@@ -1342,7 +1320,6 @@ export function createAutomation(options: {
 				const current = (precheck && (runs.get(task.id) ?? []).find((entry) => entry.id === precheck.of)) || latest(run);
 				const briefName = join('review', task.id, `${run.id}${round === 2 ? '-2' : ''}.md`);
 				const transcript = task.kind === 'agent' && current.sessionId ? await host.transcript(task.agent!.client, current.sessionId).catch(() => null) : undefined;
-				mkdirSync(join(dir, 'review', task.id), { recursive: true, mode: 0o700 });
 				const briefPath = join(dir, briefName);
 				writeAtomic(
 					briefPath,
@@ -1918,7 +1895,6 @@ export function createAutomation(options: {
 			let brief: TaskSource['brief'];
 			try {
 				if (approval.brief && input.agent) {
-					mkdirSync(approvedDir, { recursive: true, mode: 0o700 });
 					writeAtomic(approvedBrief(id), approval.brief.text);
 					brief = { path: approvedBrief(id), from: approval.brief.path, sha256: createHash('sha256').update(approval.brief.text).digest('hex') };
 					input = { ...input, agent: { ...input.agent, brief: brief.path } };

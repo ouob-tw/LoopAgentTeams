@@ -1,0 +1,17 @@
+{
+  "map": [
+    {
+      "paths": ["board/src/lib/server/state-file.ts"],
+      "tests": [
+        "board/tests/unit/state-file.test.ts",
+        "board/tests/unit/suite-gate-map-coverage.test.ts",
+        "board/tests/unit/board-ask-hook.test.ts",
+        "board/tests/unit/device-expiry.test.ts",
+        "board/tests/unit/sent-log-retention.test.ts",
+        "board/tests/unit/task-proposal-race.test.ts",
+        "board/tests/server/board-asks.test.ts",
+        "board/tests/server/my-messages-save.test.ts"
+      ]
+    }
+  ]
+}
