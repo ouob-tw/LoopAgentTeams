@@ -1,7 +1,8 @@
 // How the usage line reads, 詳細 or 精簡. Board state, shared by every logged-in device, kept as
 // one file in the board's state directory.
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeJson } from './state-file.ts';
 import { USAGE_STYLES, type UsageStyle } from '../board/usage.ts';
 
 const FILE = 'usage-style.json';
@@ -22,8 +23,5 @@ export function loadUsageStyle(stateDir: string): UsageStyle {
 }
 
 export function saveUsageStyle(stateDir: string, style: UsageStyle): void {
-	const path = join(stateDir, FILE);
-	const temporary = `${path}.${process.pid}.tmp`;
-	writeFileSync(temporary, JSON.stringify({ style }) + '\n', { mode: 0o600 });
-	renameSync(temporary, path);
+	writeJson(join(stateDir, FILE), { style });
 }
