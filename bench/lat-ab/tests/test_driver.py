@@ -240,12 +240,56 @@ class PoolAndProxy(unittest.TestCase):
     def test_unknown_pool_stops_without_account_details(self):
         from unittest.mock import patch
         from pool_usage import Pool
-        with patch("pool_usage.management", side_effect=ValueError("private")), patch("transport.pool", Pool()):
+        with patch("pool_usage.management", side_effect=ValueError("private")), patch("transport.pool", Pool()), \
+                patch("pool_usage.time.sleep"):
             budget = Budget(100)
             budget.check_pool(budget.request("gpt-6.2-sol"))
             self.assertEqual(budget.reason, "quota_unavailable")
             self.assertTrue(budget.stop.is_set())
             self.assertNotIn("private", json.dumps(budget.record()))
+
+    def test_partial_pool_is_retried_and_never_averaged(self):
+        from unittest.mock import patch
+        from pool_usage import Pool
+        rows = dict(files=[dict(provider="codex", auth_index=n) for n in (1, 2)])
+        def ok(used):
+            window = dict(limit_window_seconds=604800, used_percent=used)
+            return dict(status_code=200, body=json.dumps(dict(rate_limit=dict(primary_window=window))))
+        answers = [rows, ok(0), dict(status_code=503, body="private"), rows, ok(100), ok(80)]
+        with patch("pool_usage.management", side_effect=answers), patch("pool_usage.time.sleep") as backoff:
+            result = Pool().sample()
+            self.assertEqual(result["weekly_used"], .90)
+            self.assertEqual(result["pool_errors"], ["usage_http_503"])
+            self.assertFalse(result["pool_fallback"])
+            backoff.assert_called_once_with(1)
+
+    def test_cached_fallback_expires_even_between_polls(self):
+        from unittest.mock import patch, call
+        from pool_usage import Pool
+        pool = Pool()
+        with patch("pool_usage.time.monotonic", return_value=0) as now, patch("pool_usage.time.sleep") as wait, \
+                patch("pool_usage.read_pool", side_effect=[(.42, 3)] + [TimeoutError("private")] * 3):
+            first = pool.sample()
+            now.return_value = 610
+            fallback = pool.sample()
+            self.assertTrue(fallback["pool_fallback"])
+            self.assertEqual(fallback["sampled_at"], first["sampled_at"])
+            self.assertEqual(wait.call_args_list, [call(1), call(2)])
+            now.return_value = 900
+            self.assertEqual(pool.sample()["pool_stop"], "quota_unavailable")
+
+    def test_rejection_never_retries_or_uses_last_good(self):
+        from unittest.mock import patch
+        from pool_usage import Pool, ReadingError
+        for status, reason in ((401, "authentication"), (403, "authentication"), (429, "quota")):
+            with patch("pool_usage.read_pool", side_effect=[(.20, 3), ReadingError("usage_http", status)]), \
+                    patch("pool_usage.time.monotonic", return_value=0) as now, patch("transport.pool", Pool()) as pool:
+                pool.sample()
+                now.return_value = 300
+                budget = Budget(100)
+                budget.check_pool(budget.request("gpt-6.2-sol"))
+                self.assertEqual(budget.reason, reason)
+                self.assertEqual(budget.record()["requests"][0]["pool_errors"], [f"usage_http_{status}"])
 
     def test_help_is_not_a_question(self):
         import os

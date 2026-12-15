@@ -7,6 +7,18 @@ import threading
 import time
 
 
+class ReadingError(Exception):
+    """Only fixed categories and numeric HTTP statuses may enter the record."""
+
+    def __init__(self, stage, status=None):
+        self.reason = stage
+        self.stop = None
+        if type(status) is int and 100 <= status <= 599:
+            self.reason += f"_{status}"
+            if status in (401, 403, 429):
+                self.stop = "quota" if status == 429 else "authentication"
+
+
 def management(path, payload=None):
     conn = HTTPConnection("127.0.0.1", 8317, timeout=15)
     try:
@@ -18,7 +30,7 @@ def management(path, payload=None):
             conn.request("POST", path, json.dumps(payload), headers)
         response = conn.getresponse()
         if response.status != 200:
-            raise ValueError("CPA management read failed")
+            raise ReadingError("management_http", response.status)
         return json.loads(response.read())
     finally:
         conn.close()
@@ -38,14 +50,22 @@ def read_pool():
         result = management("/v8/management/requests/api-call", dict(
             auth_index=row["auth_index"], method="GET", header=headers,
             url="https://chatgpt.com/backend-api/wham/usage"))
-        if result["status_code"] != 200:
-            raise ValueError("CPA account usage unavailable")
-        limit = json.loads(result["body"])["rate_limit"]
-        value, = [w["used_percent"] for w in (limit["primary_window"], limit.get("secondary_window"))
-                  if w and w["limit_window_seconds"] == 604800]
+        if result.get("status_code") != 200:
+            raise ReadingError("usage_http", result.get("status_code"))
+        try:
+            limit = json.loads(result["body"])["rate_limit"]
+        except (KeyError, ValueError, TypeError):
+            raise ReadingError("invalid_usage_body") from None
+        windows = [w for w in (limit.get("primary_window"), limit.get("secondary_window"))
+                   if isinstance(w, dict) and w.get("limit_window_seconds") == 604800]
+        if len(windows) != 1:
+            raise ReadingError("missing_or_ambiguous_week")
+        value = windows[0].get("used_percent")
         if type(value) not in (float, int) or not 0 <= value <= 100:
-            raise ValueError("invalid weekly reading")
+            raise ReadingError("invalid_weekly_percent")
         used.append(value)
+    if not used:
+        raise ReadingError("empty_pool")
     return math.fsum(used) / (100 * len(used)), len(used)
 
 
@@ -54,18 +74,40 @@ class Pool:
         self.lock = threading.Lock()
         self.next_read = 0
         self.snapshot = None
+        self.good_at = None
+        self.errors = []
+        self.stop = None
+
+    def refresh(self):
+        self.errors = []
+        self.stop = None
+        for delay in (0, 1, 2):
+            if delay:
+                time.sleep(delay)
+            try:
+                used, count = read_pool()
+            except ReadingError as error:
+                self.errors.append(error.reason)
+                if error.stop:
+                    self.stop = error.stop
+                    return
+            except Exception as error:
+                # Never persist exception messages, provider bodies or account identifiers.
+                self.errors.append("connection" if isinstance(error, OSError) else "invalid_pool_response")
+            else:
+                self.good_at = time.monotonic()
+                self.snapshot = dict(weekly_used=used, accounts=count, sampled_at=int(time.time()))
+                return
 
     def sample(self):
         with self.lock:
             if time.monotonic() >= self.next_read:
-                try:
-                    used, count = read_pool()
-                    self.snapshot = dict(weekly_used=used, accounts=count, sampled_at=int(time.time()))
-                except Exception:
-                    # Never include provider payloads or partial averages in reports.
-                    self.snapshot = None
+                self.refresh()
                 self.next_read = time.monotonic() + 300
-            return self.snapshot
+            evidence = dict(pool_errors=self.errors) if self.errors else {}
+            if self.stop or self.good_at is None or time.monotonic() - self.good_at >= 900:
+                return dict(weekly_used=None, pool_stop=self.stop or "quota_unavailable", **evidence)
+            return dict(self.snapshot, pool_fallback=len(self.errors) == 3, **evidence)
 
 
 pool = Pool()

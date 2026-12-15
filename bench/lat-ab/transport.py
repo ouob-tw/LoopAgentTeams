@@ -70,12 +70,11 @@ class Budget:
 
     def check_pool(self, req):
         snapshot = pool.sample()
-        if snapshot is None:
-            self.signal(req, "cpa_pool_unavailable", "quota_unavailable")
-        else:
-            req.update(snapshot)
-            if snapshot["weekly_used"] >= .90:
-                self.signal(req, "cpa_weekly_pool")
+        req.update(snapshot)
+        if snapshot.get("pool_stop"):
+            self.signal(req, "cpa_pool_unavailable", snapshot["pool_stop"])
+        elif snapshot["weekly_used"] >= .90:
+            self.signal(req, "cpa_weekly_pool")
 
     def headers(self, reply, req):
         req["status"] = reply.status

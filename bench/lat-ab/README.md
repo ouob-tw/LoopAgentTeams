@@ -193,8 +193,11 @@ differences removed. A half-sample result cannot decide the full experiment.
 For live batches also load the board CPA management key as CPA_MANAGEMENT_KEY
 through host-guard load-env.py --raw. The host relay reads CPA's enabled Codex
 credentials and relays only the usage GET through the management api-call route.
-All rounds in the operator share one sample for at least five minutes. An
-incomplete reading stops the batch. The pool value is the mean weekly used
+All rounds in the operator share one sample for at least five minutes. On a missing or partial reading, the reader retries the full pool after one
+and then two seconds. It can reuse the last complete sample for strictly
+less than 15 minutes from that sample. The age check also applies between
+polls. Record pool_errors and pool_fallback per request. A missing fresh
+sample after retries or an explicit 401, 403 or 429 stops the batch. The pool value is the mean weekly used
 fraction across enabled accounts. Claude requests use the 7d utilization header.
 A value of 0.90 or higher on either source halts the batch. A warning alone
 does not. Rejections, explicit quota and authentication errors still halt it.
