@@ -174,7 +174,7 @@ class Relay(BaseHTTPRequestHandler):
                 if budget.stopped():
                     return
                 req = budget.request(json.loads(body)["model"])
-                if req["model"] not in CLAUDE and os.environ.get("CPA_MANAGEMENT_KEY"):
+                if req["model"] not in CLAUDE:
                     budget.check_pool(req)
                     if budget.stopped():
                         return self.send_error(503)

@@ -143,7 +143,7 @@ Set LOCK, TRACKER, OUT (new private directory), OLD (commit), and TOKEN_CAP
 smoke use these locked IDs from different projects.
 
 ```sh
-uv run --no-project python ~/.agents/skills/host-guard/scripts/load-env.py --file ~/cliproxyapi/secrets.txt local -- uv run --no-project python detached.py "$LOG" batch.py --lock "$LOCK" --tracker "$TRACKER" --out "$OUT" --binary "$BINARY" --old "$OLD" --token-cap "$TOKEN_CAP" 44 56
+uv run --no-project python ~/.agents/skills/host-guard/scripts/load-env.py --file ~/cliproxyapi/secrets.txt local -- uv run --no-project python ~/.agents/skills/host-guard/scripts/load-env.py --file "$CPA_KEY_FILE" --raw CPA_MANAGEMENT_KEY -- uv run --no-project python detached.py "$LOG" batch.py --lock "$LOCK" --tracker "$TRACKER" --out "$OUT" --binary "$BINARY" --old "$OLD" --token-cap "$TOKEN_CAP" 44 56
 ```
 
 For an authorized full batch add --new with the integrated commit and replace

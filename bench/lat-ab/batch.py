@@ -35,10 +35,11 @@ def batch(args):
     jobs = plan(rows, args.ids, args.old, args.new)
     if args.token_cap <= 0 or not args.binary.is_file():
         raise ValueError("provide a positive per-round token cap and Codex executable")
+    if not os.environ.get("CPA_MANAGEMENT_KEY"):
+        raise ValueError("live batches require the host CPA usage reader")
     if args.new and (not args.claude or not args.claude.is_file()
-                     or not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
-                     or not os.environ.get("CPA_MANAGEMENT_KEY")):
-        raise ValueError("a full batch requires the Claude executable and both relay and CPA usage credentials")
+                     or not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")):
+        raise ValueError("a full batch requires the Claude executable and pd subscription loader")
     args.out.mkdir(mode=0o700)
     gate = args.out.resolve() / "suite.lock"
     gate.touch(mode=0o644)
