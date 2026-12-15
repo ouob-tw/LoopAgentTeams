@@ -77,7 +77,7 @@ run) test "$2" = --name
     shift 3
     test "$1 $2 $3" = "--network=none --cap-drop=ALL --security-opt=no-new-privileges"
     shift 3
-    test "$1 $2 $3 $4 $5 $6" = "--memory=4g --cpus=2 --pids-limit=512 --user=10001 -w /work"
+    test "$1 $2 $3 $4 $5 $6" = "--memory=4g --cpus=2 --pids-limit=4096 --user=10001 -w /work"
     shift 6
     while test "$1" = -e; do shift 2; done
     test "$#" = 5 && test "$1 $2 $3 $4" = "-i fixture sh -c" || exit 2
@@ -136,6 +136,23 @@ esac
         commands = (self.root / "commands").read_text().splitlines()
         self.assertEqual(len(commands), attempts)
         self.assertEqual(self.row["items"], ["pythonFalse:::test"])
+
+    def test_blind_is_supplementary_and_does_not_rerun_grading(self):
+        self.check_grade("fail\nok", "incorrect", 2)
+        self.cli("grade.py", self.root / "lock", "1", self.root, "--blind", "PASS")
+        result = json.loads((self.root / "score.json").read_text())
+        self.assertEqual((result["fixed_fraction"], result["all_pass"], result["blind"]), (0, False, "PASS"))
+        self.assertEqual(len((self.root / "commands").read_text().splitlines()), 2)
+
+    def test_blind_on_undelivered_attempt(self):
+        (self.root / "attempt.json").write_text('{"id": 1, "status": 87}')
+        path = self.root / "score.json"
+        path.write_text(json.dumps(dict(case=1, issue_sha256=None, blind=None, fixed_fraction=0,
+                                        test_diff_sha256=self.row["test_diff_sha256"])))
+        self.cli("grade.py", self.root / "lock", "1", self.root, "--blind", "FAIL")
+        result = json.loads(path.read_text())
+        self.assertEqual((result["blind"], result["fixed_fraction"]), ("FAIL", 0))
+        self.assertFalse((self.root / "grading").exists())
 
     def test_skip_is_delivery_failure_if_control_passes(self):
         self.check_grade("skip\nok", "incorrect", 2)

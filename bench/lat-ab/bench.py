@@ -184,7 +184,7 @@ def container(name, row):
     # Worker startup tests resolve their own hostname even on a loopback-only network.
     host = ["--hostname=localhost"] if row["project"] == "gohakka" and row["issue"] in (80, 42) else []
     return ["docker", "run", "--name", name, *host, "--network=none", "--cap-drop=ALL",
-            "--security-opt=no-new-privileges", "--memory=4g", "--cpus=2", "--pids-limit=512",
+            "--security-opt=no-new-privileges", "--memory=4g", "--cpus=2", "--pids-limit=4096",
             "--user=10001", "-w", "/work", "-e", "HOME=/home/runner", "-e", "TZ=UTC",
             "-e", "PLAYWRIGHT_BROWSERS_PATH=/opt/pw", "-e", "UV_OFFLINE=1", "-i", row["image"]]
 
@@ -221,7 +221,7 @@ ln -s build-test build && node_modules/.bin/vite build; fi)"""
 
 def run(row, payload, directory, patch=b""):
     directory.mkdir()
-    name = "lat2bench-" + uuid.uuid4().hex
+    name = "lat2bench-908-" + uuid.uuid4().hex
     script = "set -e\nmkdir /tmp/reports\ntar xf -\n"
     if patch:
         buf = io.BytesIO(payload)
@@ -273,7 +273,9 @@ def observations(row, directory, status):
 def assess(directory, row, before, after):
     save(directory / "observations.json", [before, after])
     row["items"] = sorted(after["passed"])
+    row["fail_to_pass"] = sorted(before["failed"])
     row["valid"] = bool(row["test_diff_sha256"] != sha256().hexdigest()
+                        and len(row["items"]) == len(set(row["items"]))
                         and before["failed"] and before["status"] and not before["skipped"]
                         and not after["status"] and not after["failed"] and not after["skipped"]
                         and row["items"] == sorted(before["passed"] + before["failed"]))
