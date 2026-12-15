@@ -28,6 +28,17 @@ def plan(rows, ids, old, new):
     return [(i, "local", old) for i in ids]
 
 
+def enforce_deadline(stop, finished):
+    # Independent of the reader lock. A slow management request or backoff
+    # must not extend the deadline while other providers still have traffic.
+    while not stop.is_set() and not finished.is_set():
+        remaining = usage_pool.last_reading + 900 - time.monotonic()
+        if remaining <= 0:
+            stop.set()
+            return
+        finished.wait(remaining)
+
+
 def monitor_pool(out, stop, finished):
     """Poll even during long Claude turns and tool calls without Codex traffic."""
     try:
@@ -104,13 +115,16 @@ def batch(args):
             return dict(status=budget.reason or type(error).__name__, seconds=time.monotonic() - start)
 
     finished = threading.Event()
-    with ThreadPoolExecutor(max_workers=len(jobs) + 1) as pool:
+    usage_pool.begin_batch()
+    with ThreadPoolExecutor(max_workers=len(jobs) + 2) as pool:
+        deadline = pool.submit(enforce_deadline, stop, finished)
         monitor = pool.submit(monitor_pool, args.out, stop, finished)
         try:
             results = list(pool.map(run, jobs))
         finally:
             finished.set()
         monitor.result()
+        deadline.result()
     save(args.out / "batch.json", dict(jobs=jobs, attempts=results, stopped=stop.is_set()))
     if stop.is_set():
         raise SystemExit("stop condition, see transport.json")

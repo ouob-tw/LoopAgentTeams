@@ -313,8 +313,23 @@ class PoolAndProxy(unittest.TestCase):
                 patch("pool_usage.read_pool", side_effect=[(.325, 2), (.40, 2)]):
             pool = Pool()
             self.assertEqual(pool.sample()["weekly_used"], .325)
-            now.return_value = 1209
+            now.return_value = 899
+            pool.begin_batch()
+            now.return_value = 901
             self.assertEqual(pool.sample()["weekly_used"], .40)
+
+    def test_outage_deadline_does_not_wait_for_slow_reader(self):
+        from unittest.mock import patch
+        from threading import Event
+        from batch import enforce_deadline
+        from pool_usage import Pool
+        stop, done = Event(), Event()
+        with patch("batch.usage_pool", Pool()) as pool, patch("pool_usage.time.monotonic", return_value=0) as now:
+            pool.begin_batch()
+            now.return_value = 901
+            with pool.lock:
+                enforce_deadline(stop, done)
+            self.assertTrue(stop.is_set())
 
     def test_monitor_polls_without_any_model_requests(self):
         from unittest.mock import patch

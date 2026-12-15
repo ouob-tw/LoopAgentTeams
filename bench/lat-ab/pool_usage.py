@@ -112,14 +112,19 @@ class Pool:
                 self.fallback = False
                 return
 
-    def sample(self):
+    def begin_batch(self):
         with self.lock:
             now = time.monotonic()
             # No failed poll during a gap between batches. Discard stale data
             # and refresh before dispatch instead of treating silence as an outage.
-            if self.last_reading is None or (not self.fallback and now - self.last_reading >= 900):
+            if self.last_reading is None or (not self.fallback and now >= self.next_read):
                 self.last_reading = now
                 self.snapshot = None
+
+    def sample(self):
+        with self.lock:
+            if self.last_reading is None:
+                self.last_reading = time.monotonic()
             if self.next_read <= time.monotonic() < self.last_reading + 900:
                 self.refresh()
                 self.next_read = time.monotonic() + 300
