@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import type { SentWake } from '../../src/lib/board/wake.ts';
 import { appendSent, openLog, readLines } from '../../src/lib/server/sent-log.ts';
 import { openResume } from '../../src/lib/server/sent-views.ts';
-import { settleResumes } from '../../src/lib/server/wake.ts';
+import { resumeActions } from '../../src/lib/server/wake.ts';
+import { settleResumes } from '../../src/lib/server/resume-record.ts';
 
 const NOW = Date.parse('2026-11-09T08:00:00.000Z');
 const WAIT_MS = 60_000;
@@ -29,7 +30,7 @@ afterEach(() => rmSync(stateDir, { recursive: true, force: true }));
 function settle(listsAskedAt: number) {
 	const log = openLog(stateDir, NOW + 1_000);
 	try {
-		expect(settleResumes(log, listed, null, NOW + 1_000, WAIT_MS, listsAskedAt)).toBeNull();
+		expect(settleResumes(log, listed, null, NOW + 1_000, WAIT_MS, listsAskedAt, resumeActions)).toBeNull();
 	} finally {
 		log.close();
 	}

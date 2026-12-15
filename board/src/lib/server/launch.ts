@@ -46,11 +46,10 @@ import {
 } from './herdr.ts';
 import { queued, typedText } from './send.ts';
 import { launchDefaults } from './client-settings.ts';
-import type { ReportFile } from './reports.ts';
-import { appendSent, readLines, type LaunchFollowed, type SentLog } from './sent-log.ts';
+import { appendTo, readLines } from './sent-log.ts';
+import { appendFollow, appendLaunch, appendMode, LAUNCH, readLaunches, type LaunchFollowed } from './launch-record.ts';
 import { actingTestDevice } from './acting.ts';
 import { addOwned } from './devices.ts';
-import { boundOf, readLaunches } from './sent-views.ts';
 
 /** How many launches the new-controller page lists, and the new-agent form too. */
 const LISTED_LAUNCHES = 20;
@@ -240,7 +239,7 @@ async function attempt(
 	const defaults = launchDefaults(request.folder)[request.client];
 	const entry: SentLaunch = {
 		id,
-		kind: 'launch',
+		kind: LAUNCH,
 		...(agent ? { role: 'agent' as const, tabName: agent.tabName } : {}),
 		time: new Date(config.now()).toISOString(),
 		client: request.client,
@@ -285,7 +284,7 @@ async function attempt(
 		let modeLogged = false;
 		const logMode = (hcomName: string) => {
 			if (!request.mode || modeLogged) return;
-			appendSent(config.stateDir, { kind: 'launch-mode', id: randomUUID(), launchId: entry.id, hcomName, mode: request.mode, time: new Date(config.now()).toISOString() });
+			appendMode(appendTo(config.stateDir), { id: randomUUID(), launchId: entry.id, hcomName, mode: request.mode, time: new Date(config.now()).toISOString() });
 			modeLogged = true;
 		};
 		const launching = launchAgent(config, {
@@ -327,7 +326,7 @@ async function attempt(
 
 	let logError: string | null = null;
 	try {
-		appendSent(config.stateDir, entry);
+		appendLaunch(appendTo(config.stateDir), entry);
 	} catch (error) {
 		// What happened to the launch is what the page must show either way.
 		logError = (error as Error).message;
@@ -376,8 +375,7 @@ async function followAgent(board: Board, entry: SentLaunch, hcomName: string, ta
 		notFound = (error as Error).message;
 		if (found) moveError ??= `移動分頁失敗：${notFound}`;
 	}
-	const line: LaunchFollowed = {
-		kind: 'launch-followed',
+	const line: Omit<LaunchFollowed, 'kind'> = {
 		launchId: entry.id,
 		appearedAt: found ? new Date(config.now()).toISOString() : null,
 		error: found
@@ -390,7 +388,7 @@ async function followAgent(board: Board, entry: SentLaunch, hcomName: string, ta
 		time: new Date(config.now()).toISOString()
 	};
 	try {
-		appendSent(config.stateDir, line);
+		appendFollow(appendTo(config.stateDir), line);
 	} catch (error) {
 		// The launch stays `starting` until its wait runs out; nothing else can tell the page.
 		console.error(`開新 Agent 的追蹤結果寫不進送出紀錄：${(error as Error).message}`);
@@ -525,41 +523,4 @@ async function prepare(board: Board, request: LaunchRequest, pick: WorkspacePick
 	const stop = placed(await placeIn(board.config, pick, listed, scope, folder), entry, '啟動主控');
 	if (stop) return stop;
 	return { startIn: folder, bound: before.controllers };
-}
-
-/**
- * Note which launches have become a controller: a binding with the launch's HCOM name, or a
- * report record with that name written since the launch (the controller may have bound and ended
- * between two reads). The folder is never compared, so two launches in one folder each find their
- * own. A session already bound under the name when the launch began is not it. A name hcom hands
- * out again later belongs to the newest launch that has it.
- *
- * Returns why the log could not be brought up to date, or null.
- */
-export function settleLaunches(log: SentLog, controllers: HelperController[], reportFiles: ReportFile[], now: number): string | null {
-	const lines = log.lines;
-	const bound = boundOf(lines);
-	const seen = new Set<string>();
-	for (const line of lines.toReversed()) {
-		// A plain agent never becomes a controller; its name is not looked for in the bindings.
-		if (line.kind !== 'launch' || line.role === 'agent' || !line.hcomName || line.outcome === 'failed' || seen.has(line.hcomName)) continue;
-		seen.add(line.hcomName);
-		if (bound.has(line.id)) continue;
-		const since = Date.parse(line.time);
-		const earlier = new Set(line.earlierSessions);
-		const controllerId =
-			controllers.find((controller) => controller.hcom_name === line.hcomName && !earlier.has(controller.session_id))?.session_id ??
-			reportFiles.find(
-				(file) =>
-					!earlier.has(file.sessionId) &&
-					file.reports.some((report) => report.hcom_name === line.hcomName && Date.parse(report.time) >= since)
-			)?.sessionId;
-		if (!controllerId) continue;
-		try {
-			log.append({ kind: 'launch-bound', launchId: line.id, controllerId, time: new Date(now).toISOString() });
-		} catch (error) {
-			return (error as Error).message;
-		}
-	}
-	return null;
 }

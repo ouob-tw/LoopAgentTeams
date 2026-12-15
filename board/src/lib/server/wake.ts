@@ -28,7 +28,6 @@ import {
 	RESUME_UNCONFIRMED_REASON,
 	WAKE_UNKNOWN_REASON,
 	type AbandonResponse,
-	type ResumeClose,
 	type SentWake,
 	type WakeRequest,
 	type WakeResponse,
@@ -42,10 +41,12 @@ import { chooseWorkspace, listHerdrAgents, paneExists, tabToFront, type HerdrAge
 import { moveToFront } from './launch.ts';
 import { forClient, inject, queued, typedText } from './send.ts';
 import { modelLock, readCurrent } from './helper.ts';
-import { appendSent, readLines, type ResumeMark, type ResumeResult, type SentLog } from './sent-log.ts';
+import { appendTo, readLines } from './sent-log.ts';
+import { appendWake, WAKE } from './wake-record.ts';
+import { appendPane, appendResult, closeResume, openResume, resumedIn, type ResumeResult } from './resume-record.ts';
+import { openSwitch } from './switch-record.ts';
 import { runsWithoutHooks } from './model.ts';
 import { clientGone } from './process-hooks.ts';
-import { openResume, openResumes, openSwitch, unplacedResumes } from './sent-views.ts';
 import { bypassResumeArgs, keepPermission } from './permission.ts';
 
 /** Where a model switch has stopped its client without seeing it gone. */
@@ -68,7 +69,7 @@ export function abandonResume(board: Board, controllerId: string, wakeId: string
 			return { status: 409, body: { ok: false, reason: '這次接回已經結案，不用放棄。', logError: null } };
 		}
 		try {
-			closeResume(stateDir, wakeId, 'abandoned', now);
+			closeResume(appendTo(stateDir), wakeId, 'abandoned', now);
 		} catch (error) {
 			return { status: 500, body: { ok: false, reason: '寫不進送出紀錄，沒有放棄。', logError: (error as Error).message } };
 		}
@@ -153,7 +154,7 @@ async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeR
 	const controller = await findController(board, request.controllerId);
 	const entry: SentWake = {
 		id: randomUUID(),
-		kind: 'wake',
+		kind: WAKE,
 		time: new Date(now).toISOString(),
 		controllerId: request.controllerId,
 		hcomName: controller?.hcomName ?? '',
@@ -175,7 +176,7 @@ async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeR
 	let logError = delivery.logError;
 	if (!logged && !logError) {
 		try {
-			appendSent(config.stateDir, entry);
+			appendWake(appendTo(config.stateDir), entry);
 		} catch (error) {
 			// What happened to the wake is what the page must show either way.
 			logError = (error as Error).message;
@@ -221,15 +222,15 @@ export async function check(board: Board, controllerId: string, confirm = false)
 		if (open?.switchId) verdict = switchResumeVerdict(open, list.agents, herdr.agents, now, launchWaitMs);
 	}
 	if (open) {
-		if (running) closeResume(stateDir, open.id, 'succeeded', now);
-		else if (verdict && typeof verdict === 'object') closeResume(stateDir, open.id, 'failed', now, verdict.failed);
+		if (running) closeResume(appendTo(stateDir), open.id, 'succeeded', now);
+		else if (verdict && typeof verdict === 'object') closeResume(appendTo(stateDir), open.id, 'failed', now, verdict.failed);
 		else if (findAgent(list.agents, open.controllerId, [open.hcomName, open.resumedName])) return { refuse: RESUME_BUSY_REASON };
 		else if (!open.pane) return { refuse: RESUME_UNCONFIRMED_REASON, abandon: open.id };
 		else {
 			const pane = await paneExists(board.config, open.pane);
 			if ('reason' in pane) return { refuse: `無法確認前一次接回是否已結束，沒有送出：${pane.reason}` };
 			if (pane.exists) return { refuse: RESUME_BUSY_REASON };
-			closeResume(stateDir, open.id, 'ended', now);
+			closeResume(appendTo(stateDir), open.id, 'ended', now);
 		}
 	}
 	return { agent: running };
@@ -294,7 +295,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 	entry.workspaceCreated = workspace.created;
 	entry.outcome = 'pending';
 	try {
-		appendSent(stateDir, entry);
+		appendWake(appendTo(stateDir), entry);
 	} catch (error) {
 		entry.outcome = 'refused';
 		entry.error = `寫不進送出紀錄，沒有接回：${(error as Error).message}`;
@@ -319,8 +320,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 		const list = await listAgents(board.config);
 		if (list.ok) entry.pane = hcomPane(entry, list.agents);
 	}
-	const result: ResumeResult = {
-		kind: 'resume-result',
+	const result: Omit<ResumeResult, 'kind'> = {
 		wakeId: entry.id,
 		outcome: resumed.outcome,
 		error: entry.error,
@@ -329,7 +329,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 		time: new Date(board.config.now()).toISOString()
 	};
 	try {
-		appendSent(stateDir, result);
+		appendResult(appendTo(stateDir), result);
 	} catch (error) {
 		fronting.delete(entry.id);
 		// The attempt stays open as logged; the next wake checks it like any other open one.
@@ -366,7 +366,7 @@ function toFront(board: Board, entry: SentWake, started: boolean): void {
 			const herdr = await listHerdrAgents(config);
 			const runs = herdr.ok ? resumedIn(entry, herdr.agents) : undefined;
 			if (runs) {
-				appendSent(config.stateDir, { kind: 'resume-pane', wakeId: entry.id, pane: runs.pane, time: new Date(config.now()).toISOString() });
+				appendPane(appendTo(config.stateDir), entry.id, runs.pane, config.now());
 				if (runs.pane !== entry.holdPane && (await moveToFront(config, runs.tab)) === null) board.tabMoved();
 				return;
 			}
@@ -378,10 +378,6 @@ function toFront(board: Board, entry: SentWake, started: boolean): void {
 		.catch(() => undefined)
 		.finally(() => fronting.delete(entry.id));
 }
-
-/** The Herdr agent that runs the resumed session: not one in a pane that ran it before. */
-const resumedIn = (wake: Pick<SentWake, 'controllerId' | 'earlierPanes'>, herdr: HerdrAgent[]) =>
-	herdr.find((agent) => agent.sessionId === wake.controllerId && !wake.earlierPanes?.includes(agent.pane));
 
 /** The pane hcom shows the resumed session, or its name, in: not one that ran it before. */
 function hcomPane(wake: Pick<SentWake, 'controllerId' | 'hcomName' | 'resumedName' | 'earlierPanes'>, agents: HcomAgent[]): string | null {
@@ -424,75 +420,5 @@ function switchResumeVerdict(
 	return 'wait';
 }
 
-const resumeClosed = (wakeId: string, result: ResumeClose, now: number, reason?: string): ResumeMark => ({
-	kind: 'resume-closed',
-	wakeId,
-	result,
-	...(reason && { reason }),
-	time: new Date(now).toISOString()
-});
-
-export function closeResume(stateDir: string, wakeId: string, result: ResumeClose, now: number, reason?: string): void {
-	appendSent(stateDir, resumeClosed(wakeId, result, now, reason));
-}
-
-/**
- * Close every open resume whose session is in hcom's agent list now, and note the Herdr pane of
- * those Herdr runs the session of, or else hcom shows under their session or HCOM name (not for
- * a model switch), its tab then moved to the front (`onPane`) unless this board process waits to
- * move it itself (`toFront`); likewise for one that succeeded before its pane was known. Called
- * with every fresh read, so a wake shows as succeeded without the user waking it again.
- *
- * A model switch's resume needs Herdr to run the client too (`herdr`, null when Herdr's list was
- * not read): hcom lists a resumed client for a while that has already exited. One that has not
- * run by the end of the wait failed; the switch is then open to continue or give up.
- *
- * `listsAskedAt`: when the lists were asked for, by the board's clock (`now`'s, which the log's times are in).
- *
- * Returns why the log could not be brought up to date, or null.
- */
-export function settleResumes(
-	log: SentLog,
-	agents: HcomAgent[],
-	herdr: HerdrAgent[] | null,
-	now: number,
-	waitMs: number,
-	listsAskedAt: number,
-	onPane: (pane: string) => void = () => {}
-): string | null {
-	// Lists asked for before a resume was logged show the session as it was before it: its old
-	// pane, or still running. Such a resume waits for a later read.
-	const loggedBefore = (wake: { time: string }) => Date.parse(wake.time) <= listsAskedAt;
-	for (const wake of openResumes(log.lines, now, waitMs).filter(loggedBefore)) {
-		const verdict = wake.switchId ? switchResumeVerdict(wake, agents, herdr, now, waitMs) : null;
-		const running = verdict ? verdict === 'succeeded' : agents.find((agent) => agent.sessionId === wake.controllerId);
-		// The pane Herdr runs the resumed session in, else hcom's; never hcom's for a model switch:
-		// it may still list the session, or its name, in the pane the stop closed.
-		const pane =
-			(herdr && resumedIn(wake, herdr)?.pane) ||
-			(wake.switchId ? null : hcomPane(wake, agents));
-		try {
-			if (!wake.pane && pane) {
-				log.append({ kind: 'resume-pane', wakeId: wake.id, pane, time: new Date(now).toISOString() });
-				if (!fronting.has(wake.id) && pane !== wake.holdPane) onPane(pane);
-			}
-			if (running) log.append(resumeClosed(wake.id, 'succeeded', now));
-			else if (verdict && typeof verdict === 'object') log.append(resumeClosed(wake.id, 'failed', now, verdict.failed));
-		} catch (error) {
-			return (error as Error).message;
-		}
-	}
-	// One closed before Herdr ran its session (by a board restarted meanwhile, say): its pane and
-	// tab once Herdr does, within the wait.
-	for (const wake of unplacedResumes(log.lines, now, waitMs).filter(loggedBefore)) {
-		const pane = herdr && resumedIn(wake, herdr)?.pane;
-		if (!pane) continue;
-		try {
-			log.append({ kind: 'resume-pane', wakeId: wake.id, pane, time: new Date(now).toISOString() });
-		} catch (error) {
-			return (error as Error).message;
-		}
-		if (!fronting.has(wake.id) && pane !== wake.holdPane) onPane(pane);
-	}
-	return null;
-}
+// Runtime lookups stay outside the record modules so reading views loads no command runners.
+export const resumeActions = { fronting, hcomPane, switchResumeVerdict };

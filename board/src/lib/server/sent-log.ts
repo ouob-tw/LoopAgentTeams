@@ -7,19 +7,19 @@
 // when the file's size or time is not what the board left it at. Lines older than 30 days are
 // dropped by the group they belong to, like the reports.
 //
-// What the lines come to is worked out in `sent-views.ts`; how each feature settles its own
-// entries against the clients running now is in that feature's module.
+// The workflow record modules fold and settle their own lines. sent-views.ts combines them.
 import { ensureStateDir, writeAtomic } from './state-file.ts';
 import { appendFileSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentAction } from '../board/agent-actions.ts';
 import type { ActingVia, AnswerState, SentAnswer } from '../board/answers.ts';
-import type { LaunchFollow, SentLaunch } from '../board/launch.ts';
 import type { SentMessage } from '../board/messages.ts';
-import type { ModelChoice, SentSwitch, SwitchState } from '../board/models.ts';
-import type { ResumeClose, SentWake } from '../board/wake.ts';
+import type { WakeLine } from './wake-record.ts';
+import type { SwitchLine } from './switch-record.ts';
+import type { LaunchLine } from './launch-record.ts';
+import type { ResumeLine } from './resume-record.ts';
 import { actingTestDevice, actingVia } from './acting.ts';
-import type { UnattendedMode, UnattendedScope } from '../board/unattended.ts';
+import type { UnattendedScope } from '../board/unattended.ts';
 import type { TaskUnattended } from '../board/automation.ts';
 
 const SENT_LOG_FILE = 'sent-log.jsonl';
@@ -40,91 +40,6 @@ export interface AnswerMark {
 	kind: 'answer-state';
 	answerId: string;
 	state: AnswerState;
-	time: string;
-}
-
-/** The controller a launch became: a binding with the launch's HCOM name appeared. Written once. */
-interface LaunchMark {
-	kind: 'launch-bound';
-	launchId: string;
-	controllerId: string;
-	time: string;
-}
-
-/** The mode the new-controller form chose for a controller (#656), written as soon as hcom names
- *  it, before the controller can activate: activate writes it into the controller layer. */
-export interface LaunchMode {
-	kind: 'launch-mode';
-	id: string;
-	launchId: string;
-	hcomName: string;
-	mode: UnattendedMode;
-	time: string;
-}
-
-/** How a plain agent's launch was followed through: written once, when it appeared in Herdr and
- *  its tab was renamed and moved, or when the wait ran out. */
-export interface LaunchFollowed extends LaunchFollow {
-	kind: 'launch-followed';
-	launchId: string;
-	time: string;
-}
-
-/** How an open resume attempt was closed. Written once. */
-export interface ResumeMark {
-	kind: 'resume-closed';
-	wakeId: string;
-	result: ResumeClose;
-	/** Why it `failed`. */
-	reason?: string;
-	time: string;
-}
-
-/** How the hcom resume of an attempt ended. The attempt is logged before hcom runs, as `pending`,
- *  so a board that stops meanwhile, or this line failing to be written, leaves it open. */
-export interface ResumeResult {
-	kind: 'resume-result';
-	wakeId: string;
-	outcome: 'started' | 'pending' | 'failed';
-	error: string | null;
-	resumedName: string | null;
-	pane: string | null;
-	time: string;
-}
-
-/** The Herdr pane a resume attempt runs in, learned after the attempt was logged. */
-interface ResumePane {
-	kind: 'resume-pane';
-	wakeId: string;
-	pane: string;
-	time: string;
-}
-
-/** A later step of a Codex model switch: where its stop got to, that it is over (`done`, when its
- *  session is found running again outside its own resume; `abandoned`, given up by the user), or
- *  new settings the user chose when continuing it. */
-export interface SwitchStep {
-	kind: 'switch-step';
-	switchId: string;
-	state?: SwitchState;
-	error?: string | null;
-	to?: ModelChoice;
-	/** The pane of a later stop, which replaces the one the switch was logged with. */
-	pane?: string | null;
-	/** The effort carried, resolved again with new settings or a later stop. */
-	carriedEffort?: string | null;
-	/** The HCOM name of the client a relaunch started; empty when a relaunch's hcom run begins. */
-	relaunchedName?: string;
-	/** The shell left beside the client's pane before the stop, which keeps its tab, and that tab's
-	 *  place, for the resumed or relaunched client to run in. Empty: none any more (the one split
-	 *  off for a stop that did not run was closed again). */
-	holdPane?: string;
-	/** hcom has no PID for the client: what the board ends instead, and the arguments it ran with,
-	 *  for a resume, or in place of a relaunch's, which hcom had none of. */
-	untracked?: true;
-	ending?: SentSwitch['ending'];
-	keptArgs?: string[];
-	relaunchArgs?: string[];
 	time: string;
 }
 
@@ -185,16 +100,10 @@ export type Line =
 	| SentMessage
 	| StoredAnswer
 	| AnswerMark
-	| SentLaunch
-	| LaunchMark
-	| LaunchMode
-	| LaunchFollowed
-	| SentWake
-	| ResumeMark
-	| ResumeResult
-	| ResumePane
-	| SentSwitch
-	| SwitchStep
+	| WakeLine
+	| SwitchLine
+	| LaunchLine
+	| ResumeLine
 	| AgentAction;
 
 /** How long a group of lines is kept after its latest line, as the reports are. */
@@ -268,6 +177,9 @@ function cacheRows(stateDir: string, rows: Row[], size: number, mtimeMs: number,
 	cache.set(stateDir, cached);
 	return cached;
 }
+
+// Keep file I/O out of the record modules that also serve the pure views.
+export const appendTo = (stateDir: string): SentLog['append'] => (line) => appendSent(stateDir, line);
 
 export function appendSent(stateDir: string, entry: Line): void {
 	/** The line as the cache now has it; null when the cache could not keep up, the write failed, or
