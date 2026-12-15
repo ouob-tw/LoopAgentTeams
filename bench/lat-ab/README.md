@@ -193,7 +193,10 @@ differences removed. A half-sample result cannot decide the full experiment.
 For live batches also load the board CPA management key as CPA_MANAGEMENT_KEY
 through host-guard load-env.py --raw. The host relay reads CPA's enabled Codex
 credentials and relays only the usage GET through the management api-call route.
-All rounds share a sample for five minutes. Average only enabled accounts
+All rounds share a sample for five minutes. A batch monitor keeps polling
+through long tool calls and Claude-only turns, logging sanitized samples
+to pool.jsonl. A fresh poll after idle time between batches replaces an
+expired successful sample. A failed poll retains the outage deadline. Average only enabled accounts
 with valid weekly readings. Record failed slots by list position and sanitized
 reason. If none report usage, retry after one and two seconds. Stop after 15
 minutes without any good reading, measured from the first poll or latest

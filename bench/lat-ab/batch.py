@@ -12,6 +12,7 @@ from bench import save
 from grade import grade, write_score
 from round import launch, HERE
 from transport import Budget
+from pool_usage import pool as usage_pool
 
 
 def plan(rows, ids, old, new):
@@ -25,6 +26,25 @@ def plan(rows, ids, old, new):
     if len(ids) != 2 or len({projects[i] for i in ids}) != 2:
         raise ValueError("smoke requires two tickets from different projects")
     return [(i, "local", old) for i in ids]
+
+
+def monitor_pool(out, stop, finished):
+    """Poll even during long Claude turns and tool calls without Codex traffic."""
+    try:
+        with (out / "pool.jsonl").open("a") as log:
+            while not stop.is_set() and not finished.is_set():
+                sample = usage_pool.sample()
+                print(json.dumps(dict(checked_at=int(time.time()), **sample)), file=log, flush=True)
+                if finished.is_set():
+                    return
+                if sample.get("pool_stop") or (sample["weekly_used"] is not None and sample["weekly_used"] >= .90):
+                    stop.set()
+                    return
+                deadline = min(usage_pool.next_read, usage_pool.last_reading + 900)
+                finished.wait(max(0, deadline - time.monotonic()))
+    except Exception:
+        stop.set()
+        raise
 
 
 def batch(args):
@@ -83,8 +103,14 @@ def batch(args):
                 environment_failure(out.name)
             return dict(status=budget.reason or type(error).__name__, seconds=time.monotonic() - start)
 
-    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-        results = list(pool.map(run, jobs))
+    finished = threading.Event()
+    with ThreadPoolExecutor(max_workers=len(jobs) + 1) as pool:
+        monitor = pool.submit(monitor_pool, args.out, stop, finished)
+        try:
+            results = list(pool.map(run, jobs))
+        finally:
+            finished.set()
+        monitor.result()
     save(args.out / "batch.json", dict(jobs=jobs, attempts=results, stopped=stop.is_set()))
     if stop.is_set():
         raise SystemExit("stop condition, see transport.json")

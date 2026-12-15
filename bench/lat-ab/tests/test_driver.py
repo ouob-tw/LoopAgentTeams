@@ -306,6 +306,37 @@ class PoolAndProxy(unittest.TestCase):
             self.assertEqual(pool.sample()["pool_stop"], "quota_unavailable")
             self.assertEqual(read.call_count, 2)
 
+    def test_long_idle_gap_after_success_refreshes_before_reuse(self):
+        from unittest.mock import patch
+        from pool_usage import Pool
+        with patch("pool_usage.time.monotonic", return_value=0) as now, \
+                patch("pool_usage.read_pool", side_effect=[(.325, 2), (.40, 2)]):
+            pool = Pool()
+            self.assertEqual(pool.sample()["weekly_used"], .325)
+            now.return_value = 1209
+            self.assertEqual(pool.sample()["weekly_used"], .40)
+
+    def test_monitor_polls_without_any_model_requests(self):
+        from unittest.mock import patch
+        from threading import Event
+        from batch import monitor_pool
+        from pool_usage import Pool
+        stop, done = Event(), Event()
+        with tempfile.TemporaryDirectory() as tmp, patch("batch.usage_pool", Pool()), \
+                patch("pool_usage.time.monotonic", return_value=0) as now, \
+                patch("pool_usage.read_pool", side_effect=[(.325, 2)] * 4 + [(.90, 2)]) as read:
+            def advance(seconds):
+                self.assertEqual(seconds, 300)
+                now.return_value += seconds
+                if now.return_value > 1200:
+                    done.set()
+            with patch.object(done, "wait", side_effect=advance):
+                monitor_pool(Path(tmp), stop, done)
+            self.assertTrue(stop.is_set())
+            self.assertEqual(read.call_count, 5)
+            records = (Path(tmp) / "pool.jsonl").read_text().splitlines()
+            self.assertEqual(json.loads(records[-1])["weekly_used"], .90)
+
     def test_help_is_not_a_question(self):
         import os
         with tempfile.TemporaryDirectory() as tmp:
