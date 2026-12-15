@@ -60,8 +60,9 @@ import { bypassArgs } from './permission.ts';
 import { closePane, listHerdrAgents, paneExists, paneTab, splitPane } from './herdr.ts';
 import { switchPlace } from './agents.ts';
 import { queued } from './send.ts';
-import { appendSent, readLines, type SwitchStep } from './sent-log.ts';
-import { openSwitch, switchView } from './sent-views.ts';
+import { appendTo, readLines } from './sent-log.ts';
+import { appendStep, appendSwitch, openSwitch, SWITCH, switchView, type SwitchStep } from './switch-record.ts';
+import { appendWake, WAKE } from './wake-record.ts';
 import { relaunchSwitch } from './relaunch.ts';
 import { ownLaunchArgs } from './running-args.ts';
 import {
@@ -173,7 +174,7 @@ async function attempt(board: Board, request: SwitchRequest): Promise<Result<Swi
 export function newEntry(board: Board, controllerId: string, controller: SwitchTarget | undefined, choice: ModelChoice): SentSwitch {
 	return {
 		id: randomUUID(),
-		kind: 'switch',
+		kind: SWITCH,
 		time: new Date(board.config.now()).toISOString(),
 		controllerId,
 		hcomName: controller?.hcomName ?? '',
@@ -315,7 +316,7 @@ async function restartTracked(board: Board, controller: SwitchTarget, entry: Sen
 	entry.pane = ready.agent.pane;
 	if (hold) entry.holdPane = hold.pane;
 	try {
-		appendSent(board.config.stateDir, entry);
+		appendSwitch(appendTo(board.config.stateDir), entry);
 	} catch (error) {
 		await dropHold(board, hold);
 		entry.route = null;
@@ -345,7 +346,7 @@ async function restartUntracked(board: Board, controller: SwitchTarget, entry: S
 	entry.state = 'stopping';
 	entry.pane = pane;
 	try {
-		appendSent(board.config.stateDir, entry);
+		appendSwitch(appendTo(board.config.stateDir), entry);
 	} catch (error) {
 		entry.route = null;
 		entry.state = 'refused';
@@ -733,7 +734,7 @@ async function resumeSwitch(board: Board, controller: SwitchTarget, switchId: st
 	const sent = switchResumeChoice(view);
 	const wake: SentWake = {
 		id: randomUUID(),
-		kind: 'wake',
+		kind: WAKE,
 		time: new Date(board.config.now()).toISOString(),
 		controllerId: controller.id,
 		hcomName: controller.hcomName,
@@ -759,7 +760,7 @@ async function resumeSwitch(board: Board, controller: SwitchTarget, switchId: st
 	if (!delivered.logged && !logError) {
 		// The resume did not get as far as hcom: kept in the log so the switch shows why.
 		try {
-			appendSent(stateDir, wake);
+			appendWake(appendTo(stateDir), wake);
 		} catch (error) {
 			logError = (error as Error).message;
 		}
@@ -783,7 +784,7 @@ export function currentSwitch(board: Board, switchId: string): SwitchView | null
 /** Append one step of an open switch; returns why it could not be written, or null. */
 export function step(board: Board, switchId: string, fields: Omit<SwitchStep, 'kind' | 'switchId' | 'time'>): string | null {
 	try {
-		appendSent(board.config.stateDir, { kind: 'switch-step', switchId, ...fields, time: new Date(board.config.now()).toISOString() });
+		appendStep(appendTo(board.config.stateDir), switchId, fields, board.config.now());
 		return null;
 	} catch (error) {
 		return (error as Error).message;
@@ -806,7 +807,7 @@ export function finish(board: Board, entry: SentSwitch, outcome: Outcome): Resul
 	if (outcome.reason !== null && entry.state === 'refused') entry.error = outcome.reason;
 	let logError: string | null = null;
 	try {
-		appendSent(board.config.stateDir, entry);
+		appendSwitch(appendTo(board.config.stateDir), entry);
 	} catch (error) {
 		logError = (error as Error).message;
 	}

@@ -16,7 +16,7 @@ import { launchAgent, listAgents } from './hcom.ts';
 import { chooseWorkspace, listHerdrAgents, moveTab, renameTab, type HerdrAgent } from './herdr.ts';
 import { queued } from './send.ts';
 import type { SentLog } from './sent-log.ts';
-import { switchView } from './sent-views.ts';
+import { settleRelaunches as settle } from './launch-record.ts';
 import { currentSwitch, heldPane, respondLogged, step, type Result, type SwitchTarget } from './switch.ts';
 import { whyRunsAgain } from './wake.ts';
 
@@ -179,29 +179,6 @@ async function finishRelaunch(board: Board, view: SwitchView, found: HerdrAgent)
 	});
 }
 
-/** Settle the relaunches this board process does not wait for (it restarted while one was on its
- *  way): done once the client runs, failed once the launch wait is over. A session relaunch that
- *  failed waiting for its first turn is done too once that turn binds it. Queued per session like
- *  every other step of a switch, against the lines of the read that found them (`log`, still kept
- *  up with). Resolves once each has been looked at. */
 export function settleRelaunches(board: Board, log: SentLog, switches: SwitchView[]): Promise<unknown> {
-	const settling: Promise<unknown>[] = [];
-	for (const open of switches) {
-		const late = (view: SwitchView) => view.state === 'resume-failed' && !!view.relaunch?.session;
-		if (!open.relaunch || (open.state !== 'resuming' && !late(open)) || following.has(open.id)) continue;
-		settling.push(
-			queued(open.controllerId, async () => {
-				// The read's lines, kept up with: what was done to the switch while it waited its turn is in them.
-				const view = switchView(log.lines, open.id, board.config.now(), board.config.launchWaitMs);
-				if (!view || (view.state !== 'resuming' && !late(view)) || following.has(view.id)) return;
-				const standing = await relaunchStanding(board, view);
-				if (typeof standing !== 'object') return;
-				if ('runs' in standing) await finishRelaunch(board, view, standing.runs);
-				else if (view.state === 'resuming') step(board, view.id, { state: 'resume-failed', error: standing.failed });
-				else return;
-				board.agentActed(view.controllerId);
-			})
-		);
-	}
-	return Promise.allSettled(settling);
+	return settle(board, log, switches, { following, queued, relaunchStanding, finishRelaunch, step });
 }

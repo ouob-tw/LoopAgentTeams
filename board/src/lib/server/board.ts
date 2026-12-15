@@ -18,15 +18,16 @@ import { createReportReader, type ReportFile } from './reports.ts';
 import { listAgents, type AgentList } from './hcom.ts';
 import { openLog, type Line, type SentLog } from './sent-log.ts';
 import { exceptionFields, log } from './log.ts';
-import { openSwitches, readLaunches } from './sent-views.ts';
+import { openSwitches } from './switch-record.ts';
+import { launchLinesOf, readLaunches, settleLaunches, withLaunch } from './launch-record.ts';
+import { settleWakes } from './wake-record.ts';
 import { launchCards, type PendingLaunch, type SentLaunch } from '../board/launch.ts';
 import type { SwitchView } from '../board/models.ts';
 import { listHerdrAgents, tabToFront } from './herdr.ts';
 import { settleAnswers } from './answer.ts';
-import { settleLaunches } from './launch.ts';
 import { settleRelaunches } from './relaunch.ts';
 import { settleResumes } from './wake.ts';
-import { createAgentRoster, LAG_CONFIRM_MS, type HerdrAgentList } from './agents.ts';
+import { createAgentRoster, LAG_CONFIRM_MS } from './agents.ts';
 import { createClosedRoster } from './closed-agents.ts';
 import { linkedAgain, ordinaryPauses, settlePauses } from './paused.ts';
 import { createHookWatch, relinking } from './process-hooks.ts';
@@ -156,14 +157,6 @@ export interface Board {
 	/** Save the mode and tell every open page. Throws, leaving the mode as it was, when it cannot be saved. */
 	setTranslateMode(mode: TranslateMode): TranslateModeState;
 	close(): void;
-}
-
-/** Close the resumes whose session hcom's list of this read holds; a list that could not be read
- *  leaves them open until a later read. */
-async function settleWakes(config: BoardConfig, log: SentLog, list: AgentList, herdr: HerdrAgentList, listsAskedAt: number, moved: () => void): Promise<string | null> {
-	// A resume's pane found only now: its new tab is moved to the front like one found at once.
-	const onPane = (pane: string) => void tabToFront(config, pane).then((reason) => reason === null && moved());
-	return list.ok ? settleResumes(log, list.agents, herdr.ok ? herdr.agents : null, config.now(), config.launchWaitMs, listsAskedAt, onPane) : null;
 }
 
 /** The sent log as one read of the sources works from: read once, and kept up with until the read
@@ -598,8 +591,9 @@ function createBoard(): Board {
 				if (log instanceof Error) throw log;
 				if (settled instanceof Error) throw settled;
 				const answersError = settled;
+				const onPane = (pane: string) => void tabToFront(config, pane).then((reason) => reason === null && tabMoved());
 				const launchesError = settleLaunches(log, helper.controllers, reports.files, config.now());
-				sentLogError = answersError ?? launchesError ?? (await settleWakes(config, log, agents, herdrAgents, listedNow, tabMoved));
+				sentLogError = answersError ?? launchesError ?? (await settleWakes(config, log, agents, herdrAgents, listedNow, onPane, settleResumes));
 			} catch (error) {
 				// A sent log that cannot be read or written must not stop the board; its own view says so.
 				sentLogError = (error as Error).message;
@@ -609,7 +603,7 @@ function createBoard(): Board {
 			if (log instanceof Error) throw log;
 			lastSwitches = openSwitches(log.lines, config.now(), config.launchWaitMs);
 			// With the bindings this read settled: the log keeps the lines appended to it.
-			launchLines = log.lines.filter((line) => line.kind === 'launch' || line.kind === 'launch-bound' || line.kind === 'launch-followed');
+			launchLines = launchLinesOf(log.lines);
 			reading.settled = settleRelaunches(board, log, lastSwitches);
 		} catch {
 			// The last ones read stand in; the sent log's own views say why it cannot be read.
@@ -1019,7 +1013,7 @@ function createBoard(): Board {
 		launched(entry) {
 			pendingLaunches = pendingLaunches.filter((card) => card.id !== entry.id);
 			// A read under way has it already, from the log it keeps up.
-			if (!launchLines.some((line) => line.kind === 'launch' && line.id === entry.id)) launchLines = [...launchLines, entry];
+			launchLines = withLaunch(launchLines, entry);
 			// Nothing else changed: the last sources. Before the first read there is nothing to
 			// publish; that read brings the card.
 			if (!closed && sources) publish(sources);

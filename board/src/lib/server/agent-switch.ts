@@ -26,10 +26,10 @@ import { isOwnPane } from './config.ts';
 import { switchPlace } from './agents.ts';
 import { modelLock } from './helper.ts';
 import { queued } from './send.ts';
-import { appendSent, readLines } from './sent-log.ts';
-import { openResume, openSwitch, switchView } from './sent-views.ts';
+import { appendTo, readLines } from './sent-log.ts';
+import { appendStep, openSwitch, switchView } from './switch-record.ts';
+import { closeResume, openResume } from './resume-record.ts';
 import { continueSwitch, finish, newEntry, startSwitch, type SwitchTarget } from './switch.ts';
-import { closeResume } from './wake.ts';
 
 type Result<T> = { status: number; body: T };
 
@@ -136,8 +136,8 @@ async function abandon(board: Board, agentId: string): Promise<Result<SwitchResp
 		// Its resume first: one left open would hold up the next wake or switch of the session. A
 		// failure after it leaves the switch open as `resume-failed`, to give up again.
 		const resume = openResume(readLines(stateDir, now), agentId, now, launchWaitMs);
-		if (resume?.switchId === open.id) closeResume(stateDir, resume.id, 'abandoned', now);
-		appendSent(stateDir, { kind: 'switch-step', switchId: open.id, state: 'abandoned', time: new Date(now).toISOString() });
+		if (resume?.switchId === open.id) closeResume(appendTo(stateDir), resume.id, 'abandoned', now);
+		appendStep(appendTo(stateDir), open.id, { state: 'abandoned' }, now);
 	} catch (error) {
 		return fail(500, '寫不進送出紀錄，沒有放棄。', (error as Error).message, open);
 	}
