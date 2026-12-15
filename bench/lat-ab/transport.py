@@ -73,7 +73,7 @@ class Budget:
         req.update(snapshot)
         if snapshot.get("pool_stop"):
             self.signal(req, "cpa_pool_unavailable", snapshot["pool_stop"])
-        elif snapshot["weekly_used"] >= .90:
+        elif snapshot["weekly_used"] is not None and snapshot["weekly_used"] >= .90:
             self.signal(req, "cpa_weekly_pool")
 
     def headers(self, reply, req):

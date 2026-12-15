@@ -12,11 +12,8 @@ class ReadingError(Exception):
 
     def __init__(self, stage, status=None):
         self.reason = stage
-        self.stop = None
         if type(status) is int and 100 <= status <= 599:
             self.reason += f"_{status}"
-            if status in (401, 403, 429):
-                self.stop = "quota" if status == 429 else "authentication"
 
 
 def management(path, payload=None):
@@ -36,34 +33,51 @@ def management(path, payload=None):
         conn.close()
 
 
-def read_pool():
+def account_usage(row):
+    headers = {"Authorization": "Bearer $TOKEN$", "Accept": "application/json"}
+    account = (row.get("id_token") or {}).get("chatgpt_account_id")
+    if account:
+        headers["Chatgpt-Account-Id"] = account
+    result = management("/v8/management/requests/api-call", dict(
+        auth_index=row["auth_index"], method="GET", header=headers,
+        url="https://chatgpt.com/backend-api/wham/usage"))
+    if result.get("status_code") != 200:
+        raise ReadingError("usage_http", result.get("status_code"))
+    try:
+        limit = json.loads(result["body"])["rate_limit"]
+    except (KeyError, ValueError, TypeError):
+        raise ReadingError("invalid_usage_body") from None
+    windows = [w for w in (limit.get("primary_window"), limit.get("secondary_window"))
+               if isinstance(w, dict) and w.get("limit_window_seconds") == 604800]
+    if len(windows) != 1:
+        raise ReadingError("missing_or_ambiguous_week")
+    value = windows[0].get("used_percent")
+    if type(value) not in (float, int) or not 0 <= value <= 100:
+        raise ReadingError("invalid_weekly_percent")
+    return value
+
+
+def failure(error):
+    if isinstance(error, ReadingError):
+        return error.reason
+    return "connection" if isinstance(error, OSError) else "invalid_pool_response"
+
+
+def read_pool(errors):
     used = []
-    for row in management("/v8/management/credentials")["files"]:
+    for index, row in enumerate(management("/v8/management/credentials")["files"], 1):
+        if not isinstance(row, dict):
+            errors.append(dict(slot=index, reason="invalid_account"))
+            continue
         if "codex" not in (row.get("provider"), row.get("type")):
             continue
         if row.get("disabled") or row.get("status") == "disabled":
             continue
-        headers = {"Authorization": "Bearer $TOKEN$", "Accept": "application/json"}
-        account = (row.get("id_token") or {}).get("chatgpt_account_id")
-        if account:
-            headers["Chatgpt-Account-Id"] = account
-        result = management("/v8/management/requests/api-call", dict(
-            auth_index=row["auth_index"], method="GET", header=headers,
-            url="https://chatgpt.com/backend-api/wham/usage"))
-        if result.get("status_code") != 200:
-            raise ReadingError("usage_http", result.get("status_code"))
         try:
-            limit = json.loads(result["body"])["rate_limit"]
-        except (KeyError, ValueError, TypeError):
-            raise ReadingError("invalid_usage_body") from None
-        windows = [w for w in (limit.get("primary_window"), limit.get("secondary_window"))
-                   if isinstance(w, dict) and w.get("limit_window_seconds") == 604800]
-        if len(windows) != 1:
-            raise ReadingError("missing_or_ambiguous_week")
-        value = windows[0].get("used_percent")
-        if type(value) not in (float, int) or not 0 <= value <= 100:
-            raise ReadingError("invalid_weekly_percent")
-        used.append(value)
+            used.append(account_usage(row))
+        except Exception as error:
+            # The ordinal identifies this slot only within the returned list.
+            errors.append(dict(slot=index, reason=failure(error)))
     if not used:
         raise ReadingError("empty_pool")
     return math.fsum(used) / (100 * len(used)), len(used)
@@ -74,40 +88,39 @@ class Pool:
         self.lock = threading.Lock()
         self.next_read = 0
         self.snapshot = None
-        self.good_at = None
+        self.last_reading = None
+        self.fallback = False
         self.errors = []
-        self.stop = None
 
     def refresh(self):
         self.errors = []
-        self.stop = None
+        self.fallback = True
         for delay in (0, 1, 2):
             if delay:
                 time.sleep(delay)
             try:
-                used, count = read_pool()
-            except ReadingError as error:
-                self.errors.append(error.reason)
-                if error.stop:
-                    self.stop = error.stop
-                    return
+                used, count = read_pool(self.errors)
             except Exception as error:
-                # Never persist exception messages, provider bodies or account identifiers.
-                self.errors.append("connection" if isinstance(error, OSError) else "invalid_pool_response")
+                self.errors.append(dict(reason=failure(error)))
             else:
-                self.good_at = time.monotonic()
+                self.last_reading = time.monotonic()
                 self.snapshot = dict(weekly_used=used, accounts=count, sampled_at=int(time.time()))
+                self.fallback = False
                 return
 
     def sample(self):
         with self.lock:
+            if self.last_reading is None:
+                self.last_reading = time.monotonic()
             if time.monotonic() >= self.next_read:
                 self.refresh()
                 self.next_read = time.monotonic() + 300
             evidence = dict(pool_errors=self.errors) if self.errors else {}
-            if self.stop or self.good_at is None or time.monotonic() - self.good_at >= 900:
-                return dict(weekly_used=None, pool_stop=self.stop or "quota_unavailable", **evidence)
-            return dict(self.snapshot, pool_fallback=len(self.errors) == 3, **evidence)
+            if time.monotonic() - self.last_reading >= 900:
+                return dict(weekly_used=None, pool_stop="quota_unavailable", **evidence)
+            if self.snapshot is None:
+                return dict(weekly_used=None, accounts=0, **evidence)
+            return dict(self.snapshot, pool_fallback=self.fallback, **evidence)
 
 
 pool = Pool()
