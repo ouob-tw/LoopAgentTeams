@@ -9,7 +9,7 @@ import threading
 import time
 
 from bench import save
-from grade import grade
+from grade import grade, score
 from round import launch, HERE
 from transport import Budget
 
@@ -28,7 +28,10 @@ def plan(rows, ids, old, new):
 
 
 def batch(args):
-    rows = json.loads(args.lock.read_text())["selected"]
+    lock = json.loads(args.lock.read_text())
+    if lock.get("complete") is False:
+        raise ValueError("incomplete sample: resolve same-project gaps before a live batch")
+    rows = lock["selected"]
     jobs = plan(rows, args.ids, args.old, args.new)
     if args.token_cap <= 0 or not args.binary.is_file():
         raise ValueError("provide a positive per-round token cap and Codex executable")
@@ -69,6 +72,9 @@ def batch(args):
             path = out / "attempt.json"
             status = json.loads(path.read_text())["status"] if path.exists() else None
             if budget.reason == "tokens" or status in ("timeout", 87):
+                row = next(r for r in rows if r["id"] == i)
+                if "fail_to_pass" in row:
+                    save(out / "score.json", score(row, None))
                 save(out / "verdict.json", "incorrect")
                 return dict(status="undelivered", seconds=10800)
             if not stop.is_set() and budget.reason != "transport":

@@ -1,6 +1,6 @@
 """Host side of a single round's subscription socket. Credentials remain here."""
 from contextlib import contextmanager
-from http.client import HTTPConnection, HTTPSConnection
+from http.client import HTTPConnection, HTTPSConnection, HTTPException
 from http.server import BaseHTTPRequestHandler
 import json
 import os
@@ -8,6 +8,7 @@ from pathlib import Path
 import socketserver
 import tempfile
 import threading
+import time
 
 MODELS = ("gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra", "gpt-6.1-sol")
 
@@ -120,12 +121,26 @@ class Relay(BaseHTTPRequestHandler):
         else:
             conn = HTTPConnection("127.0.0.1", 8317, timeout=600)
             headers["Authorization"] = "Bearer " + self.server.cpa
-        req = budget.request(json.loads(body)["model"])
         try:
-            conn.request("POST", self.path, body, headers)
-            reply = conn.getresponse()
-            if reply.status >= 500:
-                budget.halt("transport")
+            # Retry transient failures before streaming only. Once bytes reach the
+            # client, it owns stream retries. Never retry an auth or quota signal.
+            for attempt in range(3):
+                if budget.stopped():
+                    return
+                req = budget.request(json.loads(body)["model"])
+                try:
+                    conn.request("POST", self.path, body, headers)
+                    reply = conn.getresponse()
+                    req["status"] = reply.status
+                    if reply.status < 500:
+                        break
+                except (OSError, HTTPException):
+                    req["status"] = "connection failure"
+                conn.close()
+                if attempt == 2:
+                    budget.halt("transport")
+                    return self.send_error(502)
+                time.sleep(.25 * (attempt + 1))
             if reply.status in (401, 403, 429):
                 budget.halt("quota" if reply.status == 429 else "authentication")
             if any(reply.getheader(key, "").startswith("allowed_warning") for key in
@@ -144,6 +159,9 @@ class Relay(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError):
                     # A cancelled turn closes the client before the last SSE frame.
                     return
+        except (OSError, HTTPException):
+            # Closing the incomplete stream lets the client perform its bounded retry.
+            req["stream_incomplete"] = True
         finally:
             conn.close()
 

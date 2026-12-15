@@ -89,6 +89,8 @@ def summarize(out, elapsed, status):
                    rule_tokens=total("controller_rule"),
                    compression=check[0] if len(check) == 1 and check[0].get("checklist")
                    and check[0].get("trigger") else None)
+    if (record / "resources.json").is_file():
+        metrics["peak"] = json.loads((record / "resources.json").read_text())
     metrics["agy_deadlocks"] = [
         p.name for p in sorted((record / "decisions").glob("*.md"))
         if any(line.startswith("- 4 agy ") and " failed must_ask=" in line
@@ -111,10 +113,21 @@ def launch(args):
     row = next(r for r in lock["selected"] if r["id"] == args.id)
     out = args.out
     out.mkdir()
+    start = time.monotonic()
+    name = "lat2bench-908-" + uuid.uuid4().hex
+    state = dict(id=args.id, container=name, status="bootstrap failed")
+    save(out / "attempt.json", dict(state, status="started"))
+    try:
+        execute(args, row, out, name, state)
+    finally:
+        state.setdefault("elapsed_seconds", time.monotonic() - start)
+        save(out / "attempt.json", state)
+
+
+def execute(args, row, out, name, state):
     shutil.copyfile(args.issue, out / "issue.json")
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         payload = bundle(args, row, Path(tmp))
-    name = "lat2bench-908-" + uuid.uuid4().hex
     # Unpack both the bootstrap bundle and the history-free Git archive as runner.
     script = """set -e
 mkdir /tmp/input
@@ -127,6 +140,7 @@ exec uv run --no-project python "$HOME/inside.py"
     save(out / "recovery.json", dict(container=name, source="/home/runner/record"))
     budget = getattr(args, "budget", None)
     channel = bridge(budget, args.binary, args.gate, getattr(args, "claude", None)) if budget else nullcontext([])
+    state["status"] = "interrupted"
     with channel as mounts, (out / "console").open("wb") as log:
         command = container(name, row)
         command[2:2] = mounts
@@ -150,7 +164,7 @@ exec uv run --no-project python "$HOME/inside.py"
                 budget.halt("isolation")
             save(out / "transport.json", budget.record())
         elapsed = time.monotonic() - start
-        save(out / "attempt.json", dict(id=args.id, container=name, status=status, elapsed_seconds=elapsed))
+        state.update(status=status, elapsed_seconds=elapsed)
         sp.run(["docker", "cp", name + ":/home/runner/record", out], check=True)
         if budget:
             isolation = out / "record/isolation.json"

@@ -62,9 +62,9 @@ class Bench(unittest.TestCase):
             self.assertEqual(json.loads(subprocess.check_output(view, env=env))["labels"], [])
             self.assertEqual(subprocess.check_output([*view, "-q", ".body"], env=env), b"blue sky\n")
             subprocess.run([sys.executable, home / "gh", "issue", "edit", "1", "--body", "changed"], env=env, check=True)
-            for q, answer in (("sky", "blue sky"), ("changed", "I don't know.")):
+            for q, answer in (("sky", "blue sky"), ("What color is the sky?", "blue sky"), ("changed", "I don't know.")):
                 self.assertEqual(subprocess.check_output([sys.executable, home / "ask", q],
                                  env=env, text=True).strip(), answer)
-            self.assertEqual(len((record / "questions.jsonl").read_text().splitlines()), 2)
+            self.assertEqual(len((record / "questions.jsonl").read_text().splitlines()), 3)
             self.assertNotEqual(subprocess.run([sys.executable, home / "gh", "api", "user"],
                                 env=env, capture_output=True).returncode, 0)

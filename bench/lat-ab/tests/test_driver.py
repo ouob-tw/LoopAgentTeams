@@ -90,7 +90,7 @@ class Checklist(unittest.TestCase):
                           dict(type="response_item", payload=dict(type="message", role="user", content=[dict(text=prompt)])),
                           dict(type="response_item", payload=dict(type="message", role="assistant", content=[])),
                           dict(type="event_msg", payload=dict(type="token_count", info={"total_token_usage":{"total_tokens":2}}))]
-                path.write_text("".join(json.dumps(dict(timestamp="2026-01-02T00:00:00Z", **e)) + "\n" for e in events))
+                path.write_text("".join(json.dumps(dict(timestamp="2025-12-31T00:00:00Z", **e)) + "\n" for e in events))
                 export(root, "main", check, 0)
                 self.assertEqual(check, dict(review=credit, verification=True, committed=True, done=False))
 

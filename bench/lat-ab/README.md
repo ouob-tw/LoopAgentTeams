@@ -26,6 +26,30 @@ filters, frozen in each row. The lock samples proportionally in source order. Re
 takes the first remaining row of the same project. If exhausted, seek new candidates
 there and report any remaining gap. Preserve prior locks and attempts.
 
+## D70 review and lock
+
+Run `uv run --no-project python corpus.py "$R" "$AUDIT"` with the original
+corpus and a fresh private audit directory. Rebuild tracker records exclusively
+from original issue sections, omitting comments and filtering leak-prone lines.
+The audit packets include the deciding item IDs, follow-up subjects, changed
+test code and identifiers absent from the base and visible issue. This screen
+deliberately includes setup and other changed tests. An independent reviewer
+must distinguish requirements of deciding items from incidental test locals.
+
+Write `reviews.json` in AUDIT as a mapping from decimal ID strings to
+`["keep", "reason"]` or `["reject", "reason"]`. For additional candidates,
+store their prevalidated rows and observations in
+`$EXTRA/validation/<id>/{qualified,observations}.json`, copy the reviewed
+tracker files into AUDIT/tracker, and list their IDs in priority order in
+AUDIT/additional.json. Apply the same review to them.
+
+```sh
+uv run --no-project python corpus.py "$R" "$AUDIT" --extra "$EXTRA" --seal "$R/corpus/lock-d70.json"
+```
+
+The output must be new. Missing candidates produce an incomplete lock with
+per-project gaps. Live batches refuse it. Never substitute across projects.
+
 ## Replay and grade
 
 ```sh
@@ -40,7 +64,8 @@ hooks in both isolated client directories. The new arm requires all five skills.
 
 The controller is a self-contained shell driver for the experiment. It runs in
 `/work` with the fresh Git snapshot, the local `gh issue view|edit|comment|close`,
-and `ask <literal phrase>` for extractive answers. All children must run there.
+and `ask "question"` for matching excerpts from the immutable curated issue.
+The proxy ranks lines by shared terms and Chinese bigrams. It has no post-fix source. All children must run there.
 Only committed HEAD changes count. Keep the complete controller transcript in
 `$HOME/record`. Emit normalized JSON lines in `$HOME/record/events.jsonl` from
 the client transcript, including the model for each usage increment, rule-text
@@ -53,14 +78,13 @@ tokens read by the controller, and the post-dispatch compression observation.
 ```
 
 The standalone round command supports offline drivers. For live client
-adapters, forced compression and batch scheduling see below. Statistical analysis belongs to
-the separate experiment. A fixture proves the transport of recorded observations
+adapters, forced compression and batch scheduling see below. A fixture proves the transport of recorded observations
 only. Missing evidence fails summarization. Attempts have a three-hour deadline.
 
 After the agent container exits, the grader applies the delivered patch without
 test edits to the locked test tree in a separate container. Missing, skipped,
 interrupted or failed items need an original-fix control on the same image.
-A passing control means incorrect delivery. A failing control allows two grading
+A passing control makes the observed delivery eligible for partial credit. A failing control allows two grading
 retries and then invalidates the pair. No agent reruns occur in this command.
 
 A failed controller still yields a partial summary with missing observations listed.
@@ -68,7 +92,39 @@ If export fails, keep the stopped container named in `recovery.json`. Copy
 `/home/runner/record` again to a fresh destination and verify the recovered
 evidence before removing the container. JS reporters can mark cases outside a name filter
 as skipped in XML. Only cases matching the frozen filter are graded, and any
-skip among them disqualifies the run.
+skip among them prevents all-pass credit.
+
+For D70, `score.json` records the fraction of previously failing items now
+passing and the count of previously passing items no longer passing, including
+missing or skipped items. An undelivered round leaves the baseline unchanged
+and scores zero fixes. The old verdict records secondary all-pass status.
+Attach a later blinded assessment with the same grade command plus
+`--blind PASS|FAIL|UNPROVEN`. This updates the score without regrading.
+Use `uv run --no-project python interim.py --pair OLD/score.json NEW/score.json`
+with one --pair per valid first completion. The mean gives each ticket equal
+weight. Report whether NEW's mean is at least OLD's, regression totals and
+one-sided exact paired signed ranks for more fixes and fewer regressions.
+All-pass counts and two-sided exact McNemar remain supplementary.
+
+## Detached operators and offline verification
+
+Start the Python operator via `uv run --no-project python detached.py LOG OPERATOR.py ARGS...`.
+The child gets a new session, closed stdin and a private log. Put this launcher
+inside the credential loader for authorized live work. Never pass secrets as
+arguments. Every attempt has an initial record and a final update even if
+setup or export raises. A hard kill can leave only the initial record.
+The container samples process and memory usage every 200 ms and includes
+kernel high-water marks when available. Limits are 4096 tasks and 4 GiB.
+Review record/git.json for uncommitted work and other branches.
+
+The no-model smoke uses a local Codex executable, HCOM and fake HTTP responses.
+It runs cases 2 and 56 in both arms, induces a 503 and a cut stream, checks
+compaction and review detection, and runs an existing Chromium or Python test.
+No provider credentials are needed. A successful operator writes success.json.
+
+```sh
+uv run --no-project python detached.py "$LOG" dry_run.py --lock "$LOCK" --tracker "$TRACKER" --out "$OUT" --binary "$BINARY" --ref "$PIN"
+```
 
 ## Subscription replay
 
@@ -87,7 +143,7 @@ Set LOCK, TRACKER, OUT (new private directory), OLD (commit), and TOKEN_CAP
 smoke use these locked IDs from different projects.
 
 ```sh
-uv run --no-project python ~/.agents/skills/host-guard/scripts/load-env.py --file ~/cliproxyapi/secrets.txt local -- uv run --no-project python batch.py --lock "$LOCK" --tracker "$TRACKER" --out "$OUT" --binary "$BINARY" --old "$OLD" --token-cap "$TOKEN_CAP" 44 55
+uv run --no-project python ~/.agents/skills/host-guard/scripts/load-env.py --file ~/cliproxyapi/secrets.txt local -- uv run --no-project python detached.py "$LOG" batch.py --lock "$LOCK" --tracker "$TRACKER" --out "$OUT" --binary "$BINARY" --old "$OLD" --token-cap "$TOKEN_CAP" 44 56
 ```
 
 For an authorized full batch add --new with the integrated commit and replace
@@ -96,15 +152,16 @@ LAT scripts as its fallback for inactive sessions. No legacy skill entry point
 is installed in the new arm. Each controller uses Codex gpt-6.2-sol medium,
 HCOM headless workers and the isolated tracker. Client hook hashes are trusted
 only from the generated per-round user hook file. The driver requests
-thread/compact/start after a worker rollout appears at a turn boundary and
-requires a completed contextCompaction item. The fixed checklist observes a
+turn/interrupt at the first completed command with an observed worker
+rollout, then thread/compact/start. A completed contextCompaction item
+is required. A marked independent review counts on either side of compaction. The fixed checklist observes a
 review launch, a successful verification command, a commit and DONE. Reopens
 count explicit REVIEW_REOPEN turn endings. Dedicated controller reads use the client-reported token count. Injected
 text and truncated or uncounted output use four UTF-8 bytes per token. Mixed
 commands are excluded and can undercount rule text. Usage uses the last cumulative
 record per Codex session and deduplicated Claude assistant messages. Compare transport.json for calls outside those records.
 Subscription usage has no per-call cash invoice. Report tokens and time
-separately. Stop the batch on quota, authentication or when any round reaches its supplied token cap.
+separately. Each round stops at its own token cap.
 The relay checks provider usage reports as they arrive. A final response can
 overshoot the cap. In transport.json, requests appear in start order, with
 the model, input_tokens (including cache writes and reads), cached_input_tokens
@@ -121,7 +178,7 @@ the batch. Inspect failed attempts before any rerun. Confirm infrastructure
 failure from the evidence, never retry a work failure. A failing grading
 control triggers only grading retries. Preserve every attempt and use
 the first valid completion per arm. Keep replacement order within project.
-For batches with reruns or replacements, use a fresh full batch with
+For interim runs exclude batches with reruns from timing. Only when separately authorized, use a fresh full batch with
 `--timing-only` for the final five pairs and retain the original scores.
 Check the authorized round count before scheduling retries.
 

@@ -49,9 +49,11 @@ def client():
                 raise RuntimeError("client request failed, inspect rpc.jsonl")
             return msg
 
-        def call(method, **params):
+        def call(method, wait=True, **params):
             call.serial += 1
             print(json.dumps(dict(id=call.serial, method=method, params=params)), file=proc.stdin, flush=True)
+            if not wait:
+                return
             while True:
                 msg = read()
                 if msg.get("id") == call.serial:
@@ -80,8 +82,8 @@ name = "cpa"
 base_url = "http://127.0.0.1:{port}/v1"
 wire_api = "responses"
 supports_websockets = false
-request_max_retries = 0
-stream_max_retries = 0
+request_max_retries = 2
+stream_max_retries = 2
 [features]
 multi_agent = false
 ''')
@@ -91,11 +93,12 @@ multi_agent = false
                 print(f'[hooks.state.{json.dumps(h["key"])}]\ntrusted_hash = "{h["currentHash"]}"', file=stream)
 
 
-def turn(call, read, thread, prompt=None):
+def turn(call, read, thread, prompt=None, watch_dispatch=False):
+    interrupted = False
     if prompt is None:
         call("thread/compact/start", threadId=thread)
     else:
-        call("turn/start", threadId=thread, input=[dict(type="text", text=prompt)])
+        active = call("turn/start", threadId=thread, input=[dict(type="text", text=prompt)])["turn"]["id"]
     compacted = False
     answer = ""
     while True:
@@ -105,11 +108,21 @@ def turn(call, read, thread, prompt=None):
             continue
         if msg["method"] == "item/completed":
             item = p["item"]
+            if (watch_dispatch and not interrupted and item["type"] == "commandExecution"
+                    and dispatched(RECORD, thread)):
+                # Do not wait for either arm to volunteer an end-of-turn marker.
+                # Submit asynchronously so turn/completed cannot be eaten by call().
+                (RECORD / "dispatch.json").write_text(json.dumps(dict(
+                    turn=active, item=item["id"], at_ms=msg.get("emittedAtMs"))))
+                call("turn/interrupt", wait=False, threadId=thread, turnId=active)
+                interrupted = True
             if item["type"] == "agentMessage":
                 answer = item["text"].strip()
             if item["type"] == "contextCompaction":
                 compacted = True
         if msg["method"] == "turn/completed":
+            if interrupted and p["turn"]["status"] == "interrupted":
+                return "DISPATCHED"
             if p["turn"]["status"] != "completed" or (prompt is None and not compacted):
                 raise RuntimeError("incomplete turn or unconfirmed compaction")
             return answer
@@ -165,7 +178,7 @@ Use a dedicated command for verification. Begin only independent reviewer prompt
 After resuming, check hcom events for replies. End with REVIEW_REOPEN when sending a
 reviewed change back for correction. End with DONE: <result> only at delivery."""
     while True:
-        answer = turn(call, read, thread, prompt)
+        answer = turn(call, read, thread, prompt, watch_dispatch=state["checklist"] is None)
         if answer.endswith("REVIEW_REOPEN"):
             state["reopens"] += 1
             checkpoint(state)

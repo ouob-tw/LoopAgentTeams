@@ -1,6 +1,7 @@
 #!/usr/bin/env -S uv run --no-project python
 """Offline issue view, progress updates and extractive answers."""
 import json
+import re
 from pathlib import Path
 import sys
 
@@ -18,7 +19,18 @@ def log(name, data):
 if Path(sys.argv[0]).name == "ask":
     question = " ".join(args)
     facts = [original["title"], *original["body"].splitlines(), *original["comments"]]
-    answer = next((s for s in facts if question and question.casefold() in s.casefold()), "I don't know.")
+    def terms(text):
+        # CJK bigrams match questions whose word boundaries are not space-separated.
+        words = set(re.findall(r"[a-z0-9_]+", text.casefold()))
+        words -= set("a an the and or do does how what where when is are should can I for to on in of".lower().split())
+        for run in re.findall(r"[\u3400-\u9fff]+", text):
+            words.update(run[i:i+2] for i in range(len(run)-1))
+        return words
+
+    query = terms(question)
+    ranked = [(len(query & terms(line)), line) for line in facts if line.strip()]
+    best = max((weight for weight, _ in ranked), default=0)
+    answer = "\n".join(line for weight, line in ranked if weight == best) if best else "I don't know."
     log("questions.jsonl", dict(question=question, answer=answer))
     print(answer)
     sys.exit()

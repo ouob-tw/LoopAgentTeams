@@ -9,7 +9,14 @@ def verified(command):
     try:
         words = shlex.split(command)
         if words[:2] in (["/bin/sh", "-lc"], ["/bin/bash", "-lc"]):
-            words = shlex.split(words[2])
+            command = words[2]
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+        lexer.whitespace_split = True
+        words = list(lexer)
+        while words[:1] == ["cd"] and len(words) >= 3 and words[2] == "&&":
+            words = words[3:]
+        while words and re.match(r"^[A-Za-z_]\w*=", words[0]):
+            words.pop(0)
     except (ValueError, IndexError):
         return False
     if any(w in ("--version", "--help", "-h", "--collect-only", "--co", "--listTests")
@@ -91,7 +98,6 @@ def export(record, controller, checklist, reopens):
                 checklist["verification"] |= verified(item["command"])
         if (record / "commit-observed").exists():
             checklist["committed"] = True
-        compact_time = (record / "compact-time").read_text()
     with (record / "events.jsonl").open("w") as stream:
         def emit(kind, **fields):
             print(json.dumps(dict(type=kind, **fields)), file=stream)
@@ -105,8 +111,7 @@ def export(record, controller, checklist, reopens):
                 emit("controller_rule", tokens=data["rule_tokens"], reported=data["reported_rule_tokens"],
                      method="client count + utf8-bytes/4 for injected or truncated text")
             elif checklist is not None and data["model"] == "gpt-6.3-astra" and data["tokens"]:
-                checklist["review"] |= any(r["timestamp"] > compact_time and
-                                           r["type"] == "response_item" and r["payload"].get("role") == "assistant"
+                checklist["review"] |= any(r["type"] == "response_item" and r["payload"].get("role") == "assistant"
                                            for r in rows(path)) and worker_request(path).startswith("[LAT-REVIEW]")
         messages = {}
         for path in (record / "projects").rglob("*.jsonl"):
