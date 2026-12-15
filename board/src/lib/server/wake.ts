@@ -41,9 +41,9 @@ import { chooseWorkspace, listHerdrAgents, paneExists, tabToFront, type HerdrAge
 import { moveToFront } from './launch.ts';
 import { forClient, inject, queued, typedText } from './send.ts';
 import { modelLock, readCurrent } from './helper.ts';
-import { appendTo, readLines, type SentLog } from './sent-log.ts';
+import { appendTo, readLines } from './sent-log.ts';
 import { appendWake, WAKE } from './wake-record.ts';
-import { appendPane, appendResult, closeResume, openResume, resumedIn, settleResumes as settle, type ResumeResult } from './resume-record.ts';
+import { appendPane, appendResult, closeResume, openResume, resumedIn, type ResumeResult } from './resume-record.ts';
 import { openSwitch } from './switch-record.ts';
 import { runsWithoutHooks } from './model.ts';
 import { clientGone } from './process-hooks.ts';
@@ -420,14 +420,5 @@ function switchResumeVerdict(
 	return 'wait';
 }
 
-export function settleResumes(
-	log: SentLog,
-	agents: HcomAgent[],
-	herdr: HerdrAgent[] | null,
-	now: number,
-	waitMs: number,
-	listsAskedAt: number,
-	onPane: (pane: string) => void = () => {}
-): string | null {
-	return settle(log, agents, herdr, now, waitMs, listsAskedAt, onPane, { fronting, hcomPane, switchResumeVerdict });
-}
+// Runtime lookups stay outside the record modules so reading views loads no command runners.
+export const resumeActions = { fronting, hcomPane, switchResumeVerdict };

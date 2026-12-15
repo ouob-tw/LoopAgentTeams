@@ -44,6 +44,36 @@ export function appendPane(append: SentLog['append'], wakeId: string, pane: stri
 	append({ kind: 'resume-pane', wakeId, pane, time: new Date(now).toISOString() });
 }
 
+/** Index the first result and close, and the last pane, once for all wakes in this read. */
+export function resumeViewOf(lines: readonly Line[], now: number, waitMs: number) {
+	const closes = new Map<string, ResumeMark>();
+	const panes = new Map<string, string>();
+	const results = new Map<string, ResumeResult>();
+	for (const line of lines) {
+		if (line.kind === 'resume-closed' && !closes.has(line.wakeId)) closes.set(line.wakeId, line);
+		if (line.kind === 'resume-pane') panes.set(line.wakeId, line.pane);
+		if (line.kind === 'resume-result' && !results.has(line.wakeId)) results.set(line.wakeId, line);
+	}
+	return (logged: SentWake): WakeView => {
+		const result = results.get(logged.id);
+		const wake: SentWake = result
+			? { ...logged, outcome: result.outcome, error: result.error, resumedName: result.resumedName, pane: result.pane }
+			: logged;
+		const close = closes.get(wake.id);
+		const open = wake.route === 'resume' && (wake.outcome === 'started' || wake.outcome === 'pending') && !close;
+		return {
+			...wake,
+			pane: wake.pane ?? panes.get(wake.id) ?? null,
+			open,
+			closed: close?.result ?? null,
+			closedAt: close?.time ?? null,
+			closedReason: close?.reason ?? null,
+			resultAt: result?.time ?? null,
+			overdue: open && now - Date.parse(wake.time) >= waitMs
+		};
+	};
+}
+
 /** The open resume attempts, oldest first. */
 export function openResumes(lines: readonly Line[], now: number, waitMs: number): WakeView[] {
 	return wakesOf(lines, now, waitMs).filter((wake) => wake.open);
@@ -75,6 +105,12 @@ export function closeResume(append: SentLog['append'], wakeId: string, result: R
 	append(resumeClosed(wakeId, result, now, reason));
 }
 
+export interface ResumeActions {
+	fronting: ReadonlySet<string>;
+	hcomPane: (wake: SentWake, agents: HcomAgent[]) => string | null;
+	switchResumeVerdict: (wake: WakeView, agents: HcomAgent[], herdr: HerdrAgent[] | null, now: number, waitMs: number) => 'succeeded' | 'wait' | { failed: string };
+}
+
 /**
  * Close every open resume whose session is in hcom's agent list now, and note the Herdr pane of
  * those Herdr runs the session of, or else hcom shows under their session or HCOM name (not for
@@ -97,12 +133,8 @@ export function settleResumes(
 	now: number,
 	waitMs: number,
 	listsAskedAt: number,
-	onPane: (pane: string) => void,
-	{ fronting, hcomPane, switchResumeVerdict }: {
-		fronting: ReadonlySet<string>;
-		hcomPane: (wake: SentWake, agents: HcomAgent[]) => string | null;
-		switchResumeVerdict: (wake: WakeView, agents: HcomAgent[], herdr: HerdrAgent[] | null, now: number, waitMs: number) => 'succeeded' | 'wait' | { failed: string };
-	}
+	{ fronting, hcomPane, switchResumeVerdict }: ResumeActions,
+	onPane: (pane: string) => void = () => {}
 ): string | null {
 	// Lists asked for before a resume was logged show the session as it was before it: its old
 	// pane, or still running. Such a resume waits for a later read.

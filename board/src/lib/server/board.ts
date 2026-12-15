@@ -26,7 +26,7 @@ import type { SwitchView } from '../board/models.ts';
 import { listHerdrAgents, tabToFront } from './herdr.ts';
 import { settleAnswers } from './answer.ts';
 import { settleRelaunches } from './relaunch.ts';
-import { settleResumes } from './wake.ts';
+import { resumeActions } from './wake.ts';
 import { createAgentRoster, LAG_CONFIRM_MS } from './agents.ts';
 import { createClosedRoster } from './closed-agents.ts';
 import { linkedAgain, ordinaryPauses, settlePauses } from './paused.ts';
@@ -593,7 +593,7 @@ function createBoard(): Board {
 				const answersError = settled;
 				const onPane = (pane: string) => void tabToFront(config, pane).then((reason) => reason === null && tabMoved());
 				const launchesError = settleLaunches(log, helper.controllers, reports.files, config.now());
-				sentLogError = answersError ?? launchesError ?? (await settleWakes(config, log, agents, herdrAgents, listedNow, onPane, settleResumes));
+				sentLogError = answersError ?? launchesError ?? (await settleWakes(config, log, agents, herdrAgents, listedNow, onPane, resumeActions));
 			} catch (error) {
 				// A sent log that cannot be read or written must not stop the board; its own view says so.
 				sentLogError = (error as Error).message;
