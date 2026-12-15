@@ -289,6 +289,23 @@ class PoolAndProxy(unittest.TestCase):
             now.return_value = 900
             self.assertEqual(pool.sample()["pool_stop"], "quota_unavailable")
 
+    def test_late_recovery_cannot_reset_the_deadline(self):
+        from unittest.mock import patch
+        from pool_usage import Pool
+        pool = Pool()
+        with patch("pool_usage.time.monotonic", return_value=0) as now, patch("pool_usage.read_pool") as read:
+            read.return_value = (.2, 2)
+            pool.sample()
+            now.return_value = 899
+            def late(errors):
+                now.return_value = 901
+                return .3, 3
+            read.side_effect = late
+            self.assertEqual(pool.sample()["pool_stop"], "quota_unavailable")
+            now.return_value = 1250
+            self.assertEqual(pool.sample()["pool_stop"], "quota_unavailable")
+            self.assertEqual(read.call_count, 2)
+
     def test_help_is_not_a_question(self):
         import os
         with tempfile.TemporaryDirectory() as tmp:

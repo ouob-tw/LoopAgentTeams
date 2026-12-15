@@ -103,7 +103,11 @@ class Pool:
             except Exception as error:
                 self.errors.append(dict(reason=failure(error)))
             else:
-                self.last_reading = time.monotonic()
+                now = time.monotonic()
+                if now - self.last_reading >= 900:
+                    self.errors.append(dict(reason="reading_after_deadline"))
+                    return
+                self.last_reading = now
                 self.snapshot = dict(weekly_used=used, accounts=count, sampled_at=int(time.time()))
                 self.fallback = False
                 return
@@ -112,7 +116,7 @@ class Pool:
         with self.lock:
             if self.last_reading is None:
                 self.last_reading = time.monotonic()
-            if time.monotonic() >= self.next_read:
+            if self.next_read <= time.monotonic() < self.last_reading + 900:
                 self.refresh()
                 self.next_read = time.monotonic() + 300
             evidence = dict(pool_errors=self.errors) if self.errors else {}
