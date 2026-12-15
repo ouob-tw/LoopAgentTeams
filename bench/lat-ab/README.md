@@ -130,8 +130,16 @@ uv run --no-project python detached.py "$LOG" dry_run.py --lock "$LOCK" --tracke
 
 Use the native Codex 0.164.0 executable as BINARY. The host loader injects the
 local CPA key into the relay. Allowlisted Codex requests go to loopback CPA port 8317.
-For full batches prefix the loader command with `pd run --item 'claude code long token' --field CLAUDE_CODE_OAUTH_TOKEN=CLAUDE_CODE_OAUTH_TOKEN --` and supply
-`--claude` with the path to the Claude Code executable. The relay attaches the
+For full batches set CPA_KEY_FILE to the board management key path and
+run the host launcher from this directory. It uses host-guard to inject
+CLAUDE_CODE_OAUTH_TOKEN from the main checkout's project environment file,
+including when the harness runs in a linked worktree. Keep the file outside Git.
+
+```sh
+./launch.sh "$LOG" batch.py --lock "$LOCK" --tracker "$TRACKER" --out "$OUT" --binary "$BINARY" --claude "$CLAUDE" --old "$OLD" --new "$NEW" --token-cap "$TOKEN_CAP" "$ID1" "$ID2" "$ID3" "$ID4" "$ID5"
+```
+
+The relay attaches the
 subscription token only to HTTPS Messages requests to api.anthropic.com.
 The Claude CLI sees a placeholder and the local relay URL. Each network-disabled round sees read-only mounts for the
 executables, its own socket directory and a shared empty file for flock. The

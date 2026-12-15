@@ -11,6 +11,23 @@ from transport import Budget, allowed
 
 
 class Transport(unittest.TestCase):
+    def test_full_launcher_uses_named_host_loaders_before_detaching(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            uv = Path(tmp) / "uv"
+            uv.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            uv.chmod(0o700)
+            launcher = Path(__file__).resolve().parents[1] / "launch.sh"
+            env = dict(HOME=tmp, PATH=tmp, CPA_KEY_FILE="fake key path")
+            args = subprocess.check_output(["/bin/sh", launcher, "run log", "batch.py", "--new", "ref"],
+                                           env=env, text=True).splitlines()
+            loader = f"{tmp}/.agents/skills/host-guard/scripts/load-env.py"
+            command = ["run", "--no-project", "python", loader, "--file"]
+            self.assertEqual(args, [
+                *command, f"{tmp}/LoopAgentTeams/.env", "CLAUDE_CODE_OAUTH_TOKEN", "--", "uv",
+                *command, f"{tmp}/cliproxyapi/secrets.txt", "local", "--", "uv",
+                *command, "fake key path", "--raw", "CPA_MANAGEMENT_KEY", "--", "uv",
+                "run", "--no-project", "python", "detached.py", "run log", "batch.py", "--new", "ref"])
+
     def test_transport_restricts_path_and_model(self):
         body = json.dumps({"model": "gpt-6.2-sol"}).encode()
         self.assertTrue(allowed("/v1/responses", body))

@@ -70,7 +70,7 @@ def batch(args):
         raise ValueError("live batches require the host CPA usage reader")
     if args.new and (not args.claude or not args.claude.is_file()
                      or not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")):
-        raise ValueError("a full batch requires the Claude executable and pd subscription loader")
+        raise ValueError("a full batch requires the Claude executable and host-loaded subscription token")
     args.out.mkdir(mode=0o700)
     gate = args.out.resolve() / "suite.lock"
     gate.touch(mode=0o644)
