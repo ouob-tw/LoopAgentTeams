@@ -120,6 +120,61 @@ fi
         self.assertEqual(record['force_reason'], 'abandoned')
         self.assertEqual(record['status'], 'inactive')
 
+    def test_final_review_tracks_candidate_and_problem_history(self):
+        self.git('init', '-q', '-b', 'main')
+        self.git('commit', '--allow-empty', '-qm', 'base')
+        self.add('--evidence', 'commit', stage='impl')
+        self.run_ledger('start', '1')
+        review = ('review-result', '--row', '1', '--final', '--reviewer')
+        for peer in ('one', 'two', 'three'):
+            self.run_ledger(*review, peer, '--finding', '甲:broken')
+        self.assertEqual(self.doc()['items'][0]['status'], 'in_progress')
+        done = ('done', '1', '--commit')
+        self.run_ledger(*done, self.git('rev-parse', 'HEAD'), fail=True)
+        self.git('commit', '--allow-empty', '-qm', 'fixed')
+        head = self.git('rev-parse', 'HEAD')
+        self.run_ledger(*done, head, fail=True)
+        self.run_ledger(*review, 'one', '--clean')
+        self.run_ledger(*done, head)
+        problem, = self.doc()['problems']
+        self.assertEqual(problem['reporters'], ['one', 'two', 'three'])
+        self.run_ledger('problem-update', '1', '--superseded', head)
+        self.assertEqual(self.doc()['problems'][0]['description'], 'broken')
+        self.assertEqual(self.doc()['problems'][0]['resolution']['status'], 'superseded')
+        self.run_ledger('problem-update', '1', '--withdrawn', 'invalid', fail=True)
+
+    def test_file_only_git_row_still_needs_final_review_of_current_commit(self):
+        self.git('init', '-q', '-b', 'main')
+        self.git('commit', '--allow-empty', '-qm', 'base')
+        self.add(stage='impl')
+        self.run_ledger('start', '1')
+        review = ('review-result', '--row', '1', '--reviewer', 'peer', '--clean')
+        done = ('done', '1', '--file', self.report)
+        self.run_ledger(*review)
+        self.run_ledger(*done, fail=True)
+        self.run_ledger(*review, '--final')
+        self.git('commit', '--allow-empty', '-qm', 'new version')
+        self.run_ledger(*done, fail=True)
+        self.run_ledger(*review, '--final')
+        self.run_ledger(*done)
+        self.assertEqual(self.doc()['items'][0]['candidate'], self.git('rev-parse', 'HEAD'))
+
+    def test_withdraw_qa_problem_after_done(self):
+        self.add(stage='qa')
+        self.run_ledger('start', '1')
+        self.run_ledger('problem', '--row', '1', '--finding', '乙:mistake')
+        self.run_ledger('done', '1', '--file', self.report)
+        for invalid in ('0', '2'):
+            error = self.run_ledger('problem-update', invalid, '--withdrawn', 'false alarm', fail=True)
+            self.assertIn('existing problem ID', error)
+            self.assertIsNone(self.doc()['problems'][0]['resolution'])
+        self.run_ledger('problem-update', '1', '--withdrawn', '  ', fail=True)
+        self.run_ledger('problem-update', '1', '--withdrawn', 'false alarm')
+        problem, = self.doc()['problems']
+        self.assertEqual(problem['resolution']['status'], 'withdrawn')
+        self.assertEqual(problem['resolution']['reason'], 'false alarm')
+        self.assertEqual(problem['resolution']['by'], 'orch')
+
     def test_review_limit_blocks_transitive_dependents(self):
         for stage in ('impl', 'spec-review'):
             first = self.doc()['next_id']
@@ -290,6 +345,7 @@ fi
         payload = json.dumps(dict(hook_event_name='Stop', session_id='sid',
                                   last_assistant_message='DONE: complete'))
         self.tiny_fixture()
+        self.run_ledger('review-result', '--row', '1', '--reviewer', 'second', '--clean', '--final')
         self.run_ledger('done', '1', '--by', 'impl', '--gate', 'a'*64, '--commit', self.docs)
         self.assertEqual(self.cli('session', 'hook', data=payload), '')
         self.cli('session', 'deactivate')
@@ -297,7 +353,10 @@ fi
     def test_changed_commit_cannot_reuse_tiny_exception(self):
         self.tiny_fixture()
         self.git('commit', '--allow-empty', '-qm', 'later change')
-        self.run_ledger('done', '1', '--by', 'impl', '--gate', 'a'*64, '--commit', self.git('rev-parse', 'HEAD'))
+        done = ('done', '1', '--by', 'impl', '--gate', 'a'*64, '--commit', self.git('rev-parse', 'HEAD'))
+        self.assertIn('review', self.run_ledger(*done, fail=True))
+        self.run_ledger('review-result', '--row', '1', '--reviewer', 'peer', '--clean', '--final')
+        self.run_ledger(*done)
         self.assertIn('QA', self.run_ledger('check', fail=True))
 
     def git(self, *args):

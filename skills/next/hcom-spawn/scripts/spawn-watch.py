@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from screen import classify, capacity_is_current
+from screen import classify, capacity_is_current, hook_review
 
 _spec = importlib.util.spec_from_file_location(
     'spawn_guard', Path(__file__).resolve().parent / 'spawn-guard.py')
@@ -64,6 +64,7 @@ CAPACITY_CONTINUE = 'Continue'
 API_ERROR = re.compile(r'^■\s+\{"type":\s*"error"')
 ERROR_CHARS = 1000         # longest error text quoted to the spawner
 STOP_NOTICE = {
+    'hooks': 'hcom-spawn: {full} (codex) paused at {error}. Review the changed hooks before trusting them.',
     'api': 'hcom-spawn: {full} (codex) stopped on an API error: {error} It was not retried. Inspect the error before retrying.',
     'usage': 'hcom-spawn: {full} (codex) stopped on its usage limit: {error} It was not retried. Follow the quota instructions in hcom-spawn2 SKILL.md.',
 }
@@ -699,8 +700,9 @@ def capacity_step(name, full, spawner):
     issue = classify(dict(screen, client='codex', lines=lines))
     if issue and issue.kind == 'crash':
         return  # never type Continue over a crash, even with a capacity line above it
-    if not issue or issue.kind != 'model-capacity':
-        found = (('usage', issue.line[:ERROR_CHARS]) if issue else
+    hooks = hook_review(lines)
+    if hooks or not issue or issue.kind != 'model-capacity':
+        found = (('hooks', hooks) if hooks else ('usage', issue.line[:ERROR_CHARS]) if issue else
                  stop_error_on_screen(lines, screen.get('input_text')))
         kind, error = found or (None, '')
         # Rows rewrap at another width; compare without whitespace so it is still one error.

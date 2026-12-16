@@ -271,7 +271,7 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         self.cli(entry, 'ledger', 'add', '--ticket=903', '--stage=impl', '--worktree', repo,
                  '--evidence=commit')
         self.cli(entry, 'ledger', 'start', '1')
-        self.cli(entry, 'ledger', 'review-result', '--row=1', '--reviewer=peer', '--clean')
+        self.cli(entry, 'ledger', 'review-result', '--row=1', '--reviewer=peer', '--clean', '--final')
         self.cli(entry, 'ledger', 'done', '1', '--commit', sha)
         (repo / '.lat').mkdir()
         (repo / '.lat/deploy-history.jsonl').write_text(json.dumps(

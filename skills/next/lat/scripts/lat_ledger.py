@@ -196,6 +196,13 @@ def verify(doc, row):
                 raise ValueError(f"Row {row['id']} has invalid {kind} evidence: {value}")
 
 
+def tiny_exempt(doc, row):
+    commits = row['evidence'].get('commit', [])
+    return row['tiny'] and row['evidence'].get('gate') and len(commits) == 1 and any(
+        r['row'] == row['id'] and (tiny := r.get('tiny')) and not tiny['files']['code']
+        and tiny['commit'].startswith(commits[0]) for r in doc['reviews'])
+
+
 def check(doc):
     errors = []
     covered = set()
@@ -216,10 +223,7 @@ def check(doc):
             continue
         if ticket_ref(doc['workspace'], row['ticket']) in covered:
             continue
-        tiny = next((r.get('tiny') for r in reversed(doc['reviews']) if r['row'] == row['id']), None)
-        commits = row['evidence'].get('commit', [])
-        if not (row['tiny'] and tiny and not tiny['files']['code'] and row['evidence'].get('gate')
-                and len(commits) == 1 and tiny['commit'].startswith(commits[0])):
+        if not tiny_exempt(doc, row):
             errors.append(f"Add a QA draft or QA row for {row['ticket']} or confirm a docs/test-only tiny change")
     if errors:
         raise ValueError('\n'.join(errors))
@@ -275,13 +279,15 @@ def block(doc, root, reason, decision=None):
             item.update(status='blocked', blocked_reason=reason)
 
 
-def check_overlap(doc, row):
+def check_overlap(doc, row, *, dispatch=False):
     def paths(item):
         return {(Path(doc['workspace']) / name).resolve() for name in item['files']}
 
     busy = set()
     for other in doc['items']:
-        if other['status'] == 'in_progress':
+        if other is row or other['status'] in ('done', 'cancelled'):
+            continue
+        if other['status'] == 'in_progress' or dispatch:
             busy.update(paths(other))
     overlap = paths(row) & busy
     if overlap:
@@ -305,17 +311,42 @@ def unblock(doc, row):
                 item.update(status=item['blocked_from'], blocked_from=None, blocked_reason=None)
 
 
+def candidate(doc, row):
+    repo = row['worktree'] or doc['workspace']
+    ref = 'HEAD' if row['worktree'] else row['branch'] or 'HEAD'
+    return subprocess.run(['git', 'rev-parse', '--verify', f'{ref}^{{commit}}'],
+                          cwd=repo, capture_output=True, text=True).stdout.strip() or None
+
+
+def independent(row, reviewer):
+    return bool(reviewer.strip().lstrip('@')) and (
+        reviewer.strip().lstrip('@').split('-')[-1] != row['agent'].lstrip('@').split('-')[-1])
+
+
+def reviewed(doc, row, commit):
+    return any(r['row'] == row['id'] and independent(row, r['reviewer'])
+               and (not commit or r['final'] and (r.get('commit') or '').startswith(commit))
+               for r in doc['reviews'])
+
+
 def review(doc, row, args):
     if args.action == 'review-result' and (not args.reviewer.strip() or
-            row['stage'] == 'impl' and args.reviewer.strip().lstrip('@') == row['agent'].lstrip('@')):
+            row['stage'] == 'impl' and not independent(row, args.reviewer)):
         raise ValueError('Use an independent reviewer other than the implementer')
+    sha = candidate(doc, row) if row['stage'] == 'impl' and args.action == 'review-result' else None
     for finding in args.finding:
         level, _, description = finding.partition(':')
         if level not in ('甲', '乙', '丙') or not description.strip():
             raise ValueError('Use --finding 甲|乙|丙:description')
         stage = 'review' if args.action == 'review-result' else row['stage']
-        doc['problems'].append(dict(id=len(doc['problems']) + 1, row=row['id'], stage=stage,
-                                    level=level, description=description, resolution=None))
+        fields = dict(row=row['id'], stage=stage, level=level, description=description,
+                      resolution=None, final=getattr(args, 'final', False), commit=sha)
+        reporter = getattr(args, 'reviewer', args.by).strip()
+        match = next((p for p in doc['problems'] if fields.items() <= p.items()), None)
+        if not match:
+            doc['problems'].append(dict(fields, id=len(doc['problems']) + 1, reporters=[reporter]))
+        elif reporter not in match['reporters']:
+            match['reporters'].append(reporter)
     if args.action == 'problem':
         return
     result = dict(row=row['id'], reviewer=args.reviewer.strip(), findings=args.finding,
@@ -333,12 +364,19 @@ def review(doc, row, args):
         if tiny['problems'] or (tiny['hints'] and not args.tiny_hints):
             raise ValueError(f"Review tiny limits and give --tiny-hints: {tiny['problems']} {tiny['hints']}")
         result['tiny'] = dict(tiny, commit=tiny['head'], hints_note=args.tiny_hints)
+    if row['stage'] == 'impl':
+        result['commit'] = sha
+        if args.tiny_confirm:
+            result.update(final=True, commit=result['tiny']['commit'])
     doc['reviews'].append(result)
     rounds = [r for r in doc['reviews'] if r['row'] == row['id']]
     if row['stage'] == 'impl':
         rounds = [r for r in rounds if r['final']]
     blocking = [r for r in rounds if any(f.startswith(('甲:', '乙:')) for f in r['findings'])]
-    if result in blocking and len(rounds if row['stage'] == 'spec-review' else blocking) >= 3:
+    count = len(rounds if row['stage'] == 'spec-review' else blocking)
+    if row['stage'] == 'impl':
+        count = len({r.get('commit') or r['at'] for r in blocking})
+    if result in blocking and count >= 3:
         result['decision'] = escalate(doc, row, '\n'.join(args.finding))
         block(doc, row, result['decision'], result['decision'])
         print(f"DECIDE: {result['decision']} r1")
@@ -359,6 +397,8 @@ def transition(doc, args):
         check_overlap(doc, row)
         if row['agent'] and row['agent'] != args.by:
             raise ValueError(f"Assigned to {row['agent']}")
+        if row['stage'] == 'qa':
+            row['candidate'] = candidate(doc, row)
         row.update(status='in_progress', agent=args.by, started_at=now())
         if args.eta:
             match = re.fullmatch(r'\+(\d+)([mhd])', args.eta)
@@ -377,9 +417,17 @@ def transition(doc, args):
     elif action == 'done':
         if row['agent'] != args.by:
             raise ValueError(f"Assigned to {row['agent']}")
-        if row['stage'] == 'impl' and not any(r['row'] == args.row and r['reviewer'] != row['agent']
-                                               for r in doc['reviews']):
-            raise ValueError('Record an independent review-result first')
+        if row['stage'] == 'impl':
+            if not args.commit:
+                row['candidate'] = candidate(doc, row)
+            commits = args.commit or [row['candidate']]
+            if not all(reviewed(doc, row, sha) for sha in commits):
+                raise ValueError('Record an independent review-result --final for this commit first')
+            if any(p['row'] == row['id'] and p['level'] in ('甲', '乙') and not p['resolution']
+                   and p.get('final') and any(not sha or (p.get('commit') or '').startswith(sha)
+                                              for sha in commits)
+                   for p in doc['problems']):
+                raise ValueError('Resolve blocking final review findings before done')
         row.update(evidence={k: getattr(args, k) for k in KINDS if getattr(args, k)})
         verify(doc, row)
         row.update(status='done', done_at=now())
@@ -428,6 +476,14 @@ def command(args):
             return check(doc)
         if args.action == 'add':
             add(doc, args)
+        elif args.action == 'problem-update':
+            if not 1 <= args.id <= len(doc['problems']) or not (args.withdrawn or args.superseded or '').strip():
+                raise ValueError('Give an existing problem ID and a reason')
+            problem = doc['problems'][args.id - 1]
+            if problem['resolution']:
+                raise ValueError('Problem already resolved')
+            problem['resolution'] = dict(status='withdrawn' if args.withdrawn else 'superseded',
+                                         reason=args.withdrawn or args.superseded, by=args.by, at=now())
         else:
             transition(doc, args)
         doc['updated_at'] = now()
@@ -466,6 +522,11 @@ def register(groups):
         if name == 'done':
             for kind in KINDS:
                 action.add_argument('--' + kind, action='append')
+    update = actions.add_parser('problem-update')
+    update.add_argument('id', type=int)
+    resolution = update.add_mutually_exclusive_group(required=True)
+    resolution.add_argument('--withdrawn', metavar='REASON')
+    resolution.add_argument('--superseded', metavar='REASON')
     for name in ('problem', 'review-result'):
         action = actions.add_parser(name)
         action.add_argument('--row', type=int, required=True)

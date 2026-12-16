@@ -14,9 +14,11 @@ A 甲 or 乙 finding states the ordinary user action, the file:line it reaches a
 
 - Review covers the whole change. Commit first if the reviewer compares against HEAD. Later rounds review only the fix diff; merge commits are not reviewed.
 - Findings before the implementer declares a final candidate are fixed as usual. After that, only 甲 or 乙 reopen the candidate; 丙 goes to the ticket as a known limitation.
-- Record every round on the implementation row while it is still open (the implementer cannot mark it done without one): `ledger review-result --row <impl row> --reviewer NAME`, adding `--final` for a final candidate and one `--finding '<grade>:<text>'` per finding (or `--clean`). The tool turns the third final review that still has 甲 or 乙 into a user question and blocks the row.
+- Record every round on the implementation row while it is still open (the implementer cannot mark it done without one): `ledger review-result --row <impl row> --reviewer NAME`, adding `--final` for a final candidate and one `--finding '<grade>:<text>'` per finding (or `--clean`). Three distinct final commits with 甲 or 乙 block the row and trigger a user question. Record each review while the reviewed commit is checked out.
 - Problems found by QA, after merge, by a suite or after deploy: `ledger problem --row <an open row> --finding '<grade>:<ticket that caused it, stage, one line>'` on the QA row before it is done, or on the row opened for the fix.
-- `L dispatch --base-commit` prints whether one reviewer (Standards) or two (Standards and Spec) suits the change size.
+- After a correction or retraction, use `ledger problem-update ID --superseded REPLACEMENT` or `--withdrawn REASON`, even after the row closes. The original stays on record.
+- For automatic merge, give `preauth check --action merge --branch BRANCH --commit SHA` a completed implementation with an independent final review, a passing pre-merge summary and no open 甲 or 乙. Complete QA on that commit (checked out at QA start or given with `done --commit`) unless the confirmed tiny change touches only docs or tests.
+- `L dispatch --stage review --base-commit BASE` prints whether one reviewer (Standards) or two (Standards and Spec) suits the change size.
 
 ## Spec review
 
