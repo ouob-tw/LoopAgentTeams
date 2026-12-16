@@ -396,7 +396,7 @@ def issue_text(raw, ticket):
         item, end = json.JSONDecoder().raw_decode(raw, start.end())
     except ValueError:
         return raw
-    if not isinstance(item.get('body'), str):
+    if 'number' not in item or not isinstance(item.get('body'), str):
         return raw
     if str(item.get('number')) != ticket:
         raise ValueError('Use the supplied issue number for --ticket')
@@ -409,8 +409,8 @@ def issue_order(order, ticket):
     if not order or not re.search(rf'(?<!\d){ticket}(?!\d)', order):
         return False
     # Require both scope and completion evidence. Advisors still check intent and conflicts.
-    parts = re.split(r'(?im)^[ \t]*(?:#+[ \t]*)?(?:驗收條件|acceptance criteria|acceptance'
-                     r'(?: \(automatic tests\))?)[^\n]*\n|^[ \t]*[-*] +\[ \] +', order, maxsplit=1)
+    parts = re.split(r'(?im)^[ \t]*(?:#+[ \t]*)?(?:驗收條件|expected behaviou?r|acceptance(?: criteria)?)'
+                     r'(?:[ \t]*[（(][^\n）)]*[）)])?[ \t]*(?:[:：]|$)|^[ \t]*[-*] +\[ \] +', order, maxsplit=1)
     return len(parts) == 2 and all(part.strip() for part in parts)
 
 
