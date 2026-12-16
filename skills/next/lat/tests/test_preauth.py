@@ -114,6 +114,7 @@ class PreauthCase(unittest.TestCase):
                 'import sys,json; sys.path.insert(0,sys.argv[1]); import lat_preauth_size as s; '
                 'print(json.dumps(s.tiny_check(sys.argv[2],sys.argv[3])))', str(SCRIPTS), str(self.repo), base])
             doc['reviews'][0]['tiny'] = dict(json.loads(check), commit=head)
+            doc['reviews'].append(dict(row=1, reviewer='second', final=True, commit=head, findings=[]))
         subprocess.run([sys.executable, '-c',
                         'import sys,json,pathlib; sys.path.insert(0,sys.argv[1]); import _journal as j; '
                         'p=pathlib.Path(sys.argv[2]); p.parent.mkdir(parents=True,exist_ok=True); '

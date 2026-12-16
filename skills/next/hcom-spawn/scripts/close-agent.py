@@ -149,19 +149,26 @@ def agents(args):
     if rows is None:
         print('close-agent: cannot read hcom list --json', file=sys.stderr)
         return 1
-    caller = next((n for n, row in rows.items() if n == f"{row.get('tag')}-{args.name}"), args.name)
+
+    def resolve(target):
+        if target in rows:
+            return target
+        matches = [n for n, row in rows.items() if row.get('tag') and n == f"{row['tag']}-{target}"]
+        if len(matches) > 1:
+            raise ValueError(f'{target}: ambiguous short name, give a full name: {matches}')
+        return matches[0] if matches else target
+
     names = []
-    for target in args.agents:
-        if target.startswith('tag:'):
-            names += sorted(n for n, row in rows.items() if row.get('tag') == target[4:])
-        elif target in rows:
-            names.append(target)
-        else:
-            matches = [n for n, row in rows.items() if row.get('tag') and n == f"{row['tag']}-{target}"]
-            if len(matches) > 1:
-                print(f'{target}: ambiguous short name, give a full name: {matches}', file=sys.stderr)
-                return 1
-            names.extend(matches or [target])
+    try:
+        caller = resolve(args.name)
+        for target in args.agents:
+            if target.startswith('tag:'):
+                names += sorted(n for n, row in rows.items() if row.get('tag') == target[4:])
+            else:
+                names.append(resolve(target))
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 1
     if not names:
         print(f"close-agent: no listed agent matches {' '.join(args.agents)}", file=sys.stderr)
         return 1

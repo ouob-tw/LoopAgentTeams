@@ -136,11 +136,28 @@ fi
         self.run_ledger(*done, head, fail=True)
         self.run_ledger(*review, 'one', '--clean')
         self.run_ledger(*done, head)
-        for i in range(1, 4):
-            self.run_ledger('problem-update', str(i), '--superseded', head)
+        problem, = self.doc()['problems']
+        self.assertEqual(problem['reporters'], ['one', 'two', 'three'])
+        self.run_ledger('problem-update', '1', '--superseded', head)
         self.assertEqual(self.doc()['problems'][0]['description'], 'broken')
         self.assertEqual(self.doc()['problems'][0]['resolution']['status'], 'superseded')
         self.run_ledger('problem-update', '1', '--withdrawn', 'invalid', fail=True)
+
+    def test_file_only_git_row_still_needs_final_review_of_current_commit(self):
+        self.git('init', '-q', '-b', 'main')
+        self.git('commit', '--allow-empty', '-qm', 'base')
+        self.add(stage='impl')
+        self.run_ledger('start', '1')
+        review = ('review-result', '--row', '1', '--reviewer', 'peer', '--clean')
+        done = ('done', '1', '--file', self.report)
+        self.run_ledger(*review)
+        self.run_ledger(*done, fail=True)
+        self.run_ledger(*review, '--final')
+        self.git('commit', '--allow-empty', '-qm', 'new version')
+        self.run_ledger(*done, fail=True)
+        self.run_ledger(*review, '--final')
+        self.run_ledger(*done)
+        self.assertEqual(self.doc()['items'][0]['candidate'], self.git('rev-parse', 'HEAD'))
 
     def test_withdraw_qa_problem_after_done(self):
         self.add(stage='qa')
@@ -324,6 +341,7 @@ fi
         payload = json.dumps(dict(hook_event_name='Stop', session_id='sid',
                                   last_assistant_message='DONE: complete'))
         self.tiny_fixture()
+        self.run_ledger('review-result', '--row', '1', '--reviewer', 'second', '--clean', '--final')
         self.run_ledger('done', '1', '--by', 'impl', '--gate', 'a'*64, '--commit', self.docs)
         self.assertEqual(self.cli('session', 'hook', data=payload), '')
         self.cli('session', 'deactivate')

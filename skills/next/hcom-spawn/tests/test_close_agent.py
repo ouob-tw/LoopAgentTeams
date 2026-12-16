@@ -96,6 +96,12 @@ class CloseAgentTest(unittest.TestCase):
         self.assertEqual(self.run_helper(host, 'kilo')[0], 0)
         self.assertEqual(host.closed_panes(), ['p2'])
 
+    def test_ambiguous_caller_cannot_close_an_agent(self):
+        host = Host([row('a-vare', 'p1', 'a'), row('b-vare', 'p2', 'b'),
+                     row('a-kilo', 'p3', 'a')], {'p1', 'p2', 'p3'})
+        self.assertEqual(self.run_helper(host, 'a-kilo')[0], 1)
+        self.assertEqual([c for c in host.calls if c[1] != 'list'], [])
+
     def test_tracked_agent_is_killed_and_reported_gone(self):
         host = Host([row('vare', 'p1'), row('vare-review-kilo', 'p2')], {'p1', 'p2'},
                     tracked={'vare-review-kilo'})

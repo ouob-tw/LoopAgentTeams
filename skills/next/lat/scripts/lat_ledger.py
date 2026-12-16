@@ -196,6 +196,13 @@ def verify(doc, row):
                 raise ValueError(f"Row {row['id']} has invalid {kind} evidence: {value}")
 
 
+def tiny_exempt(doc, row):
+    commits = row['evidence'].get('commit', [])
+    return row['tiny'] and row['evidence'].get('gate') and len(commits) == 1 and any(
+        r['row'] == row['id'] and (tiny := r.get('tiny')) and not tiny['files']['code']
+        and tiny['commit'].startswith(commits[0]) for r in doc['reviews'])
+
+
 def check(doc):
     errors = []
     covered = set()
@@ -216,10 +223,7 @@ def check(doc):
             continue
         if ticket_ref(doc['workspace'], row['ticket']) in covered:
             continue
-        tiny = next((r.get('tiny') for r in reversed(doc['reviews']) if r['row'] == row['id']), None)
-        commits = row['evidence'].get('commit', [])
-        if not (row['tiny'] and tiny and not tiny['files']['code'] and row['evidence'].get('gate')
-                and len(commits) == 1 and tiny['commit'].startswith(commits[0])):
+        if not tiny_exempt(doc, row):
             errors.append(f"Add a QA draft or QA row for {row['ticket']} or confirm a docs/test-only tiny change")
     if errors:
         raise ValueError('\n'.join(errors))
@@ -335,9 +339,14 @@ def review(doc, row, args):
         if level not in ('甲', '乙', '丙') or not description.strip():
             raise ValueError('Use --finding 甲|乙|丙:description')
         stage = 'review' if args.action == 'review-result' else row['stage']
-        doc['problems'].append(dict(id=len(doc['problems']) + 1, row=row['id'], stage=stage,
-                                    level=level, description=description, resolution=None,
-                                    final=getattr(args, 'final', False), commit=sha))
+        fields = dict(row=row['id'], stage=stage, level=level, description=description,
+                      resolution=None, final=getattr(args, 'final', False), commit=sha)
+        reporter = getattr(args, 'reviewer', args.by).strip()
+        match = next((p for p in doc['problems'] if fields.items() <= p.items()), None)
+        if not match:
+            doc['problems'].append(dict(fields, id=len(doc['problems']) + 1, reporters=[reporter]))
+        elif reporter not in match['reporters']:
+            match['reporters'].append(reporter)
     if args.action == 'problem':
         return
     result = dict(row=row['id'], reviewer=args.reviewer.strip(), findings=args.finding,
@@ -409,11 +418,14 @@ def transition(doc, args):
         if row['agent'] != args.by:
             raise ValueError(f"Assigned to {row['agent']}")
         if row['stage'] == 'impl':
-            if not all(reviewed(doc, row, sha) for sha in args.commit or [None]):
+            if not args.commit:
+                row['candidate'] = candidate(doc, row)
+            commits = args.commit or [row['candidate']]
+            if not all(reviewed(doc, row, sha) for sha in commits):
                 raise ValueError('Record an independent review-result --final for this commit first')
             if any(p['row'] == row['id'] and p['level'] in ('甲', '乙') and not p['resolution']
-                   and p.get('final') and (not args.commit or any(
-                       (p.get('commit') or '').startswith(sha) for sha in args.commit))
+                   and p.get('final') and any(not sha or (p.get('commit') or '').startswith(sha)
+                                              for sha in commits)
                    for p in doc['problems']):
                 raise ValueError('Resolve blocking final review findings before done')
         row.update(evidence={k: getattr(args, k) for k in KINDS if getattr(args, k)})

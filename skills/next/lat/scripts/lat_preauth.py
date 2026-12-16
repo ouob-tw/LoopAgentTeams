@@ -839,7 +839,7 @@ def changed_paths(top, version, action, target):
 
 
 def readiness_problems(top, version, ledger):
-    from lat_ledger import reviewed, ticket_ref
+    from lat_ledger import reviewed, ticket_ref, tiny_exempt
 
     def covers(row):
         commits = row['evidence'].get('commit') or [row.get('candidate')]
@@ -848,17 +848,15 @@ def readiness_problems(top, version, ledger):
     rows = [r for r in (ledger or {}).get('items', []) if r['status'] != 'cancelled']
     impls = [r for r in rows if r['stage'] == 'impl' and r['status'] == 'done' and covers(r)]
     if not impls:
-        return [('condition', f'Finish an impl row with --commit {version} before merging')]
+        return [('condition', f'Finish an impl row with independent final review and QA for {version}')]
     problems = []
     for row in impls:
         ticket = ticket_ref(top, row['ticket'])
         related = [r for r in rows if ticket_ref(top, r['ticket']) == ticket]
         if not reviewed(ledger, row, version):
             problems.append(('condition', f"Row {row['id']} needs an independent final review of {version}"))
-        tiny = any(r['row'] == row['id'] and r.get('tiny', {}).get('commit') == version
-                   and not r['tiny']['files']['code'] for r in ledger['reviews'])
         qa = [r for r in related if r['stage'] == 'qa']
-        if not (row['tiny'] and tiny and row['evidence'].get('gate')) and not any(
+        if not tiny_exempt(ledger, row) and not any(
                 r['status'] == 'done' and covers(r) for r in qa):
             problems.append(('condition', f"Finish QA for {row['ticket']} at {version}"))
         ids = {r['id'] for r in related}
