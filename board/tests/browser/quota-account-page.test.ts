@@ -170,6 +170,9 @@ for (const [round, width] of WIDTHS.entries()) {
 			await press(`${B} .save`);
 			await tab.until(`document.querySelector('${B} input').disabled`, 'the weight on its way');
 			steady(dirty, await tab.eval<number[]>(ROW));
+			// Seen to be on its way: a spinner in 儲存's place, the screen-reader status says so.
+			expect(await tab.eval(`!!document.querySelector('${B} .save .spinner') && getComputedStyle(document.querySelector('${B} .save')).opacity === '1'`)).toBe(true);
+			expect(await text(B, '.sr-only')).toBe('儲存中');
 			await shot(tab, `account-${width}-sending`, { box: B });
 			open();
 			await tab.until(`document.querySelector('${B} .result')?.innerText.includes('已儲存')`, 'the held weight saved');
@@ -178,6 +181,11 @@ for (const [round, width] of WIDTHS.entries()) {
 			await press(`${B} .switch`);
 			await tab.until(`document.querySelector('${B} .switch').disabled`, 'the switch on its way');
 			steady(still, await tab.eval<number[]>(ROW));
+			// The knob spins, and the line that said 已儲存 now says the switch is on its way.
+			expect(await tab.eval(`!!document.querySelector('${B} .knob.spinner')`)).toBe(true);
+			expect(await text(B, '.result')).toBe('切換中…');
+			expect(await text(B, '.sr-only')).toBe('切換中');
+			await shot(tab, `account-${width}-switching`, { box: B });
 			open();
 			cpa.patchGate = null;
 		} finally {
