@@ -3265,7 +3265,7 @@ class ControllerPushHookTests(BranchCase):
         self.hooks = self.root / 'global-hooks'
         self.write(self.hooks / 'pre-push', body.split('```sh\n', 1)[1].split('```', 1)[0])
         (self.hooks / 'pre-push').chmod(0o755)
-        skill = self.root / 'home' / '.agents' / 'skills' / 'lat'
+        skill = self.root / 'home' / '.agents' / 'skills' / 'lat-legacy'
         skill.mkdir(parents=True)
         (skill / 'scripts').symlink_to(SCRIPT.parent)
 
@@ -3569,7 +3569,7 @@ class HoldTests(WriteCase):
         hooks = self.root / 'global-hooks'
         self.write(hooks / 'pre-push', body.split('```sh\n', 1)[1].split('```', 1)[0])
         (hooks / 'pre-push').chmod(0o755)
-        skill = self.root / 'home' / '.agents' / 'skills' / 'lat'
+        skill = self.root / 'home' / '.agents' / 'skills' / 'lat-legacy'
         skill.mkdir(parents=True)
         (skill / 'scripts').symlink_to(SCRIPT.parent)
         return hooks
