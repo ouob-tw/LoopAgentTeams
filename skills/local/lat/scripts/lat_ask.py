@@ -379,9 +379,30 @@ def issue_card(args, body):
             or args.confirm_option != 'A' or args.match or args.authority or not body.strip()):
         raise ValueError('Use --as-requested with ticket-confirmation --ticket N --confirm-option A '
                          'and the full user order and issue on stdin, without --authority or --match')
+    preview = '\n'.join('    ' + row for row in body.splitlines())
+    if len(preview) > 1500:
+        preview = preview[:1450] + '…（完整請求見決策紀錄）'
     return (f'## 依第 {args.ticket} 號票原文執行嗎？\n只按原文範圍和驗收條件執行。\n'
             '- A. 依原文執行\n- B. 暫停\n\n【詳細資訊】\n'
-            + '\n'.join('    ' + row for row in body.splitlines()) + '\n【詳細資訊結束】')
+            + preview + '\n【詳細資訊結束】')
+
+
+def issue_text(raw, ticket):
+    """Decode an embedded tracker object without losing instructions on either side."""
+    start = re.search(r'(?m)^[ \t]*(?=\{)', raw)
+    if not start:
+        return raw
+    try:
+        item, end = json.JSONDecoder().raw_decode(raw, start.end())
+    except ValueError:
+        return raw
+    if not isinstance(item.get('body'), str):
+        return raw
+    if str(item.get('number')) != ticket:
+        raise ValueError('Use the supplied issue number for --ticket')
+    body = item.pop('body')
+    return (raw[:start.end()] + json.dumps(item, ensure_ascii=False) + '\n'
+            + body + '\n' + raw[end:])
 
 
 def issue_order(order, ticket):
@@ -435,7 +456,8 @@ def submit(args):
     if args.blocked_work and args.row is None:
         raise ValueError('Supply --row N for dependent work so a pending question blocks its ledger row')
     raw = sys.stdin.read()
-    card = issue_card(args, raw) if args.as_requested else raw
+    supplied = issue_text(raw, args.ticket) if args.as_requested else None
+    card = issue_card(args, supplied) if args.as_requested else raw
     if args.as_requested:
         args.authority = f'user {args.as_requested} ← ' + json.dumps(raw)
     _, _, options = parse(card)
@@ -455,9 +477,10 @@ def submit(args):
     grant = grants.active(grants.read(path))
     ticket = category == 'ticket-confirmation'
     order = user_order(args.authority) if ticket else None
-    direct = ticket and not grant and (issue_order(order, args.ticket) if args.as_requested
+    direct = ticket and not grant and (issue_order(supplied, args.ticket) if args.as_requested
                                         else direct_ticket(order, card))
-    routing = route(args, card, order, direct, grant, rules)
+    evidence = raw + '\n' + supplied if args.as_requested else order
+    routing = route(args, card, evidence, direct, grant, rules)
     context = dict(card=card, confirm_option=args.confirm_option, category=category,
                    authority=args.authority, direct_ticket=direct,
                    grant=grant, acceptance=args.match, sample=args.sample, assumption=args.assume_class,
@@ -467,7 +490,7 @@ def submit(args):
         context['user_order'] = order
     if args.as_requested:
         context['as_requested'] = True
-    if routing == 'advisors':
+    if routing != 'must-ask-user':
         choice, votes, history = consult(context, options, bool(grant), rules)
     status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n' + metadata
     # A grant can expire or be revoked while deliberation is in flight.
@@ -478,19 +501,21 @@ def submit(args):
             extra += f"- grant: r{number} v{grant['version']}\n"
         if args.action:
             extra += f'- action: {args.action}\n'
-        elif choice != 'human' and rules == subjects():
+        elif routing == 'advisors' and choice != 'human' and rules == subjects():
             if ticket and (choice != args.confirm_option or choice not in options):
                 choice = 'human'
             elif grant and category in grants.SCOPES and grant['scope'][grants.SCOPES[category][0]]:
                 status, advisor, metadata, opinions = delegation(args, votes, choice)
                 extra += metadata
                 history += opinions
-            elif routing == 'advisors':
+            else:
                 status, advisor = 'advisor-resolved', 'resolved'
                 extra += f'- authority: {args.authority or "LAT 2 " + category}\n'
         if status != 'pending':
             extra += f'- choice: {choice} {options.get(choice, "")}\n'
         else:
+            if args.as_requested:
+                history += '\n## Request\n\n    ' + json.dumps(supplied, ensure_ascii=False) + '\n'
             history += '\n## Original\n\n    ' + json.dumps(card, ensure_ascii=False) + '\n'
             card = with_reasons(card, votes)
         blocked = args.blocked_work or (f'row {args.row}' if args.row is not None else '未指定')

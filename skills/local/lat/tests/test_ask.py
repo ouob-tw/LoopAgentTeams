@@ -181,6 +181,23 @@ class Questions(unittest.TestCase):
         result = self.cli(*self.direct_args, '--authority', 'user chat ← ' + json.dumps(order), card=card)
         self.assertIn('advisor-resolved', result)
 
+    def test_dispatch_with_json_issue_and_bounded_preview(self):
+        calls = self.votes([self.approval] * 6)
+        for n, padding in enumerate(('', 'background ' * 160), 1):
+            body = padding + '改日期格式\n驗收條件\n- [ ] 顯示年月日'
+            request = 'Dispatch implementation and deliver committed changes for this issue.\n' + json.dumps(
+                dict(number=497, title='日期', body=body, comments=[], state='OPEN'), indent=2, ensure_ascii=False)
+            result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '497', card=request)
+            self.assertIn('advisor-resolved A', result)
+            self.assertIn('顯示年月日', calls[-1][1])
+            self.assertEqual(json.loads(ask.fields((self.decisions / f'D{n}.md').read_text())['authority']
+                                        .split(' ← ')[1]), request)
+        dangerous = request.replace('顯示年月日', r'\u4ed8\u6b3e')
+        result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '497', card=dangerous)
+        self.assertIn('DECIDE:', result)
+        self.assertEqual(len(calls), 4)
+        self.assertIn('付款', (self.decisions / 'D3.md').read_text())
+
 
     def test_verbatim_issue_becomes_the_entire_proposal(self):
         calls = self.votes([self.approval] * 6)
@@ -203,14 +220,15 @@ class Questions(unittest.TestCase):
         self.assertNotIn('D1 ', ask.summary(self.root, 'sid'))
 
     def test_unchanged_issue_needs_criteria_authority_and_clear_votes(self):
-        calls = self.votes([self.approval, dict(self.approval, clear_order=False)])
+        calls = self.votes([self.approval] * 3 + [dict(self.approval, clear_order=False)])
         for order, issue in [('請實作 #42', '稍微改一下'), ('請實作 #42', '修改\n- [ ] 付款'),
                              ('請實作 #42', '修改\n- [ ] 刪除使用者資料'),
                              ('要不要做 #42？', '改日期格式\n- [ ] 顯示年月日')]:
             result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42',
                               card=order + '\n' + issue)
             self.assertIn('DECIDE:', result)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 4)
+        self.assertIn('## Ballots', (self.decisions / 'D1.md').read_text())
 
     def test_direct_ticket_is_reported_and_reversible(self):
         calls = self.votes([self.approval] * 2)
