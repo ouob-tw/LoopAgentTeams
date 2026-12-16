@@ -10,10 +10,12 @@
 // ouob-tw/LoopAgentTeams-work#796), a few times a day at most; each try writes one log line with
 // its time and result. Each account's reset credits (重置次數) are read with its usage, and the
 // page may redeem one (`redeem`, ouob-tw/LoopAgentTeams-work#822): the credit IDs stay here, and
-// each redeem writes one log line with its time and result; nothing else here writes a log.
+// each redeem writes one log line with its time and result. The page may also change an account
+// in CPA (`change`, ouob-tw/LoopAgentTeams-work#926): its weight, or whether CPA uses it, each
+// change read back from CPA's list and logged with its time and result; nothing else here writes a log.
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { RESET_REASONS, type QuotaAccount, type QuotaGroup, type QuotaSnapshot, type QuotaState, type QuotaWindow, type RedeemResult, type ResetCredits } from '../board/quota.ts';
+import { CHANGE_REASONS, RESET_REASONS, WEIGHT_MAX, WEIGHT_MIN, type AccountChange, type AccountChangeResult, type QuotaAccount, type QuotaGroup, type QuotaSnapshot, type QuotaState, type QuotaWindow, type RedeemResult, type ResetCredits } from '../board/quota.ts';
 import { runCommand } from './external.ts';
 import { log } from './log.ts';
 
@@ -69,6 +71,16 @@ const API_CALL_PATH = '/v8/management/requests/api-call';
  *  internal/api/server_management_v8.go; v0's `/reset-quota` is the same handler); never sent to
  *  the real CPA by a test. */
 const RESET_PATH = '/v8/management/routing/cooldown/reset';
+/** An account's weight: `PATCH {"name", "weight"}`, the name as the list gives it (CPA finds the
+ *  file by its ID or file name only). `weight` an integer up to 1000000 (0 and below leave it out);
+ *  answered 200 `{"status":"ok"}`, 400 for a value it refuses, 404 `auth file not found`. Whether
+ *  CPA uses it: `PATCH {"name", "auth_index", "disabled"}` (both name and index must match),
+ *  answered 200 `{"status":"ok","disabled"}`, 400, 404. Read from CPA v8.1.2's source
+ *  (`PatchAuthFileFields` and `PatchAuthFileStatus` in
+ *  internal/api/handlers/management/auth_files_fields.go) and checked against that CPA in a
+ *  container of its own with made-up accounts (ouob-tw/LoopAgentTeams-work#926). */
+const FIELDS_PATH = '/v8/management/credentials/fields';
+const STATUS_PATH = '/v8/management/credentials/status';
 const USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage';
 /** ChatGPT's reset credits, read and redeemed as Codex does (openai/codex
  *  codex-rs/backend-client/src/client/rate_limit_resets.rs and types.rs): the list answers
@@ -232,10 +244,10 @@ interface CpaSettings {
 
 type Answer = { ok: true; status: number; body: unknown } | { ok: false };
 
-async function ask(base: string, key: string, path: string, body?: unknown, timeoutMs = CPA_TIMEOUT_MS): Promise<Answer> {
+async function ask(base: string, key: string, path: string, body?: unknown, timeoutMs = CPA_TIMEOUT_MS, method: 'GET' | 'POST' | 'PATCH' = body === undefined ? 'GET' : 'POST'): Promise<Answer> {
 	try {
 		const response = await fetch(base + path, {
-			method: body === undefined ? 'GET' : 'POST',
+			method,
 			headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
 			body: body === undefined ? undefined : JSON.stringify(body),
 			signal: AbortSignal.timeout(timeoutMs)
@@ -318,6 +330,16 @@ async function fetchCredentials(settings: CpaSettings, memory: CpaMemory): Promi
 }
 
 const isCodex = (row: Json) => row.provider === 'codex' || row.type === 'codex';
+
+/** An account's weight as CPA's list has it: none set is CPA's default, 1; null when not a number. */
+export function weightOf(row: Json): number | null {
+	if (row.weight === undefined || row.weight === null) return 1;
+	const weight = number(row.weight);
+	return weight !== null && Number.isInteger(weight) ? weight : null;
+}
+
+/** Whether CPA uses the account: anything but disabled counts, as `cpaState` words it. */
+const inUse = (row: Json) => cpaState(row).kind !== 'disabled';
 
 /** The cooldown reasons a spent account may have. Only the account's own `credential_quota` proves
  *  it: CPA v8.1.2 gives a model `quota` for any plain 429 too, such as a short rate limit, and a
@@ -405,6 +427,8 @@ interface CodexReaderOptions {
 	resetTimeoutMs?: number;
 	/** Called once a redeem is over, so the tab reads that account again at once. */
 	onRedeem?(): void;
+	/** Called once a change was sent to CPA, whatever came of it, so the tab reads CPA again at once. */
+	onChange?(): void;
 }
 
 /** The Codex group's reader, and the redeem of one account's reset credit. */
@@ -414,6 +438,9 @@ export interface CodexQuotaReader {
 	 *  still the one `creditKey` names (the one the page showed); else `changed`, nothing sent. One at
 	 *  a time per account; its usage and credits are read again at the next read, which `onRedeem` asks for. */
 	redeem(resetKey: string, creditKey: string): Promise<RedeemResult>;
+	/** Changes the account `resetKey` names in CPA, one change at a time per account, and reads it
+	 *  back from CPA's list; `onChange` has the tab read again after any change sent. */
+	change(resetKey: string, change: AccountChange): Promise<AccountChangeResult>;
 }
 
 /** The Codex group from CPA. Keeps each account's last good usage, so a failed read shows it with
@@ -654,6 +681,7 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 				windows: good?.windows ?? [],
 				observedAt: good?.observedAt ?? null,
 				state: cpaState(row),
+				weight: weightOf(row),
 				...(!memory || memory.failed ? { unreadable: true as const } : {}),
 				// Without CPA's index the account cannot be asked for its credits at all.
 				...(memory?.resets ? { resets: memory.resets } : authIndex ? {} : { resets: { ok: false as const, reason: CPA_REASONS.garbled } }),
@@ -676,7 +704,71 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 		return { ok: true, accounts };
 	}
 
-	return Object.assign(readCodex, { redeem });
+	/** Accounts whose change is under way. */
+	const changing = new Set<string>();
+
+	/** What CPA's answer to a change came to; 401 marks the key refused for every reader. */
+	function changeAnswer(list: Extract<Credentials, { ok: true }>, answer: Answer): AccountChangeResult | null {
+		if (!answer.ok) return { code: 'failed', reason: CPA_REASONS.unreachable };
+		if (answer.status === 401) {
+			cpa.refused = list.keyHash;
+			return { code: 'failed', reason: CPA_REASONS.rejected };
+		}
+		if (answer.status === 403) return { code: 'failed', reason: forbidden(answer.body) };
+		if (answer.status === 404) return { code: 'gone' };
+		if (answer.status === 400) return { code: 'failed', reason: CHANGE_REASONS.refusedValue };
+		if (answer.status !== 200) return { code: 'failed', reason: CHANGE_REASONS.failed };
+		if (!isRecord(answer.body) || answer.body.status !== 'ok') return { code: 'failed', reason: CPA_REASONS.garbled };
+		return null;
+	}
+
+	async function change(resetKey: string, wanted: AccountChange): Promise<AccountChangeResult> {
+		const field = 'weight' in wanted ? 'weight' : 'enabled';
+		const authIndex = resetKeys.get(resetKey);
+		let result: AccountChangeResult = { code: 'failed', reason: CHANGE_REASONS.failed };
+		let sent = false;
+		let status: number | undefined;
+		try {
+			if (authIndex === undefined) return (result = { code: 'gone' });
+			if (changing.has(authIndex)) return (result = { code: 'busy' });
+			if ('weight' in wanted && !(Number.isInteger(wanted.weight) && wanted.weight >= WEIGHT_MIN && wanted.weight <= WEIGHT_MAX)) return (result = { code: 'failed', reason: CHANGE_REASONS.refusedValue });
+			changing.add(authIndex);
+			try {
+				const list = await readCredentials(settings);
+				if (!list.ok) return (result = { code: 'failed', reason: list.reason });
+				const rows = list.files.filter((each): each is Json => isRecord(each) && isCodex(each));
+				const row = rows.find((each) => text(each.auth_index) === authIndex);
+				const name = row ? text(row.name) : null;
+				if (!row || name === null) return (result = { code: 'gone' });
+				if ('enabled' in wanted && !wanted.enabled && !wanted.confirmLast && inUse(row) && !rows.some((each) => each !== row && inUse(each))) return (result = { code: 'last' });
+				// The key refused by another request since this list came back: not sent again.
+				if (cpa.refused === list.keyHash) return (result = { code: 'failed', reason: CPA_REASONS.rejected });
+				sent = true;
+				const answer =
+					'weight' in wanted
+						? await ask(list.base, list.key, FIELDS_PATH, { name, weight: wanted.weight }, CPA_TIMEOUT_MS, 'PATCH')
+						: await ask(list.base, list.key, STATUS_PATH, { name, auth_index: authIndex, disabled: !wanted.enabled }, CPA_TIMEOUT_MS, 'PATCH');
+				if (answer.ok) status = answer.status;
+				const refused = changeAnswer(list, answer);
+				if (refused) return (result = refused);
+				// Read back by a request started after the change: that is what the tab shows next.
+				const after = await readCredentials(settings, cpa.started);
+				if (!after.ok) return (result = { code: 'unsure', reason: after.reason });
+				const fresh = after.files.find((each): each is Json => isRecord(each) && isCodex(each) && text(each.auth_index) === authIndex);
+				if (!fresh) return (result = { code: 'unsure', reason: CPA_REASONS.garbled });
+				const read = { weight: weightOf(fresh), enabled: inUse(fresh) };
+				const matches = 'weight' in wanted ? read.weight === wanted.weight : read.enabled === wanted.enabled;
+				return (result = matches ? { code: 'ok', ...read } : { code: 'failed', reason: CHANGE_REASONS.mismatch });
+			} finally {
+				changing.delete(authIndex);
+			}
+		} finally {
+			writeLog(result.code === 'ok' || result.code === 'last' ? 'INFO' : 'WARNING', 'cpa_account_change', { field, result: result.code, ...(status === undefined ? {} : { http_status: status }) });
+			if (sent) options.onChange?.();
+		}
+	}
+
+	return Object.assign(readCodex, { redeem, change });
 }
 
 /** What `cswap list --json --cached-only` printed, for the tab; see claude-swap's schema version 1.

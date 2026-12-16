@@ -3,9 +3,10 @@
 	// account in use was read, in yellow once that is too old. One card per account, the one in
 	// use first and framed: its email and plan (and for Codex how CPA routes it now), then a line per
 	// quota window with the percent left and when it resets; a Codex account whose latest usage read
-	// failed keeps its last numbers with their time and says so. Read-only: nothing here switches an account or asks for new
-	// data; the server reads the sources by itself. Below them, the Codex accounts' reset credits,
-	// the one thing here that acts (CodexResets.svelte).
+	// failed keeps its last numbers with their time and says so. Nothing here switches the Claude
+	// account or asks for new data; the server reads the sources by itself. Each Codex card has its
+	// weight and on/off in CPA (CodexAccountControls.svelte, #926), usable while the group is read
+	// live. Below them, the Codex accounts' reset credits (CodexResets.svelte).
 	import {
 		agoText,
 		groupObservedAt,
@@ -26,6 +27,7 @@
 		type QuotaSnapshot,
 		type QuotaStateKind
 	} from '#lib/board/quota.ts';
+	import CodexAccountControls from './CodexAccountControls.svelte';
 	import CodexResets from './CodexResets.svelte';
 
 	let { quota }: { quota: QuotaSnapshot | null } = $props();
@@ -46,7 +48,7 @@
 	];
 </script>
 
-{#snippet card(account: QuotaAccount, client: QuotaClient, groupAt: number | null)}
+{#snippet card(account: QuotaAccount, client: QuotaClient, groupAt: number | null, accounts: QuotaAccount[], live: boolean)}
 	{@const plan = planView(account.plan, now)}
 	<!-- An account's own age only when it is not the one the group's header shows. -->
 	{@const ownAge = !account.current && account.observedAt !== null && account.observedAt !== groupAt}
@@ -87,6 +89,9 @@
 		{:else}
 			<p class="none">{account.note ?? '沒有紀錄'}</p>
 		{/if}
+		{#if client === 'codex' && account.resetKey}
+			<CodexAccountControls {account} {live} {now} othersOn={accounts.some((other) => other !== account && other.state?.kind !== 'disabled')} />
+		{/if}
 	</li>
 {/snippet}
 
@@ -112,8 +117,8 @@
 				{@const groupAt = groupObservedAt(group.accounts)}
 				<p class="failed">{group.reason}，以下是上次讀到的資料</p>
 				<ul class="cards">
-					{#each ordered(group.accounts) as account, index (index)}
-						{@render card(account, client, groupAt)}
+					{#each ordered(group.accounts) as account, index (account.resetKey ?? index)}
+						{@render card(account, client, groupAt, group.accounts, false)}
 					{/each}
 				</ul>
 			{:else if !group?.ok}
@@ -123,8 +128,8 @@
 			{:else}
 				{@const groupAt = groupObservedAt(group.accounts)}
 				<ul class="cards">
-					{#each ordered(group.accounts) as account, index (index)}
-						{@render card(account, client, groupAt)}
+					{#each ordered(group.accounts) as account, index (account.resetKey ?? index)}
+						{@render card(account, client, groupAt, group.accounts, true)}
 					{/each}
 				</ul>
 			{/if}

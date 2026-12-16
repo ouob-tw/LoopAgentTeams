@@ -49,9 +49,13 @@ export interface QuotaAccount {
 	unreadable?: true;
 	/** Codex: the account's rate-limit reset credits (重置次數), read with its usage. */
 	resets?: ResetCredits;
-	/** Codex: what the page sends to redeem one of this account's credits; a hash, not CPA's own
-	 *  index, so it means nothing outside this board. */
+	/** Codex: what the page sends to redeem one of this account's credits or to change the account
+	 *  (its weight, or whether CPA uses it); a hash, not CPA's own index, so it means nothing outside
+	 *  this board. */
 	resetKey?: string;
+	/** Codex: the account's weight in CPA's weighted round robin, as CPA lists it (1 when none is
+	 *  set); null when the list's value is not a number. */
+	weight?: number | null;
 }
 
 /** One credit that can still be redeemed: its name as ChatGPT gives it, and when it expires.
@@ -95,6 +99,58 @@ export const REDEEM_TEXT: Record<RedeemCode, string> = {
 
 /** The line a redeem's result shows. */
 export const redeemText = (result: RedeemResult) => (result.code === 'failed' && result.reason ? `${REDEEM_TEXT.failed}：${result.reason}` : REDEEM_TEXT[result.code]);
+
+/** The weights a page may set for a Codex account: CPA's own bounds, integers up to 1000000 (CPA
+ *  takes 0 and below too, as leaving the account out, which 停用 does in words the page shows). */
+export const WEIGHT_MIN = 1;
+export const WEIGHT_MAX = 1_000_000;
+
+/** Why a typed weight cannot be saved, in the words the page shows; null when it can. */
+export function weightProblem(typed: string): string | null {
+	const value = typed.trim();
+	if (!value) return `請輸入 ${WEIGHT_MIN}–${WEIGHT_MAX} 的整數`;
+	if (!/^[+-]?\d+$/.test(value)) return '要是整數';
+	const weight = Number(value);
+	if (weight < WEIGHT_MIN || weight > WEIGHT_MAX) return `範圍是 ${WEIGHT_MIN}–${WEIGHT_MAX}`;
+	return null;
+}
+
+/** One change to a Codex account in CPA (ouob-tw/LoopAgentTeams-work#926): its weight, or whether CPA
+ *  uses it. Turning off the last account in use needs `confirmLast`. */
+export type AccountChange = { weight: number } | { enabled: boolean; confirmLast?: boolean };
+
+/** What a change came to. `ok` carries the account as CPA's list reads after it; `last`: it would
+ *  turn off the last account in use and was not confirmed, nothing sent; `gone`: CPA does not have
+ *  the account; `busy`: a change of it is under way; `failed`: not made, and why in fixed words;
+ *  `unsure`: CPA took it, but its list could not be read after, and why. */
+export type AccountChangeResult =
+	| { code: 'ok'; weight: number | null; enabled: boolean }
+	| { code: 'last' }
+	| { code: 'gone' }
+	| { code: 'busy' }
+	| { code: 'failed'; reason: string }
+	| { code: 'unsure'; reason: string };
+
+/** Why a change failed beyond CPA_REASONS: fixed words, never CPA's own text. */
+export const CHANGE_REASONS = {
+	refusedValue: 'CPA 不接受這個值',
+	failed: 'CPA 回錯',
+	mismatch: 'CPA 讀回的值不一樣'
+} as const;
+
+const CHANGE_TEXT: Record<Exclude<AccountChangeResult['code'], 'failed' | 'unsure'>, string> = {
+	ok: '已儲存',
+	last: '這是唯一啟用中的帳號，需要再確認一次',
+	gone: '找不到這個帳號，請等額度更新後再試',
+	busy: '這個帳號正在更新中'
+};
+
+/** The line a change's result shows. */
+export function changeText(result: AccountChangeResult): string {
+	if (result.code === 'failed') return `沒有儲存：${result.reason}`;
+	if (result.code === 'unsure') return `已送出，但讀不回結果：${result.reason}`;
+	return CHANGE_TEXT[result.code];
+}
 
 /** The day and time a credit expires, on Taiwan's clock, with the year when it is not this one's. */
 export function expiryText(expiresAt: number | null, now: number): string {
