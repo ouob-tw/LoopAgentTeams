@@ -182,9 +182,10 @@ class Questions(unittest.TestCase):
         self.assertIn('advisor-resolved', result)
 
     def test_inline_criteria_and_fenced_examples_are_not_tracker_envelopes(self):
-        self.votes([self.approval] * 6)
+        self.votes([self.approval] * 8)
         for issue in ('請實作 #42，修改日期格式\n驗收條件：顯示年月日，保留 UTC',
                       'Implement #42: show the date\n## Expected behavior\n- Keep UTC',
+                      'Implement #42\n```json\n{"number":7,"body":"sample"}\n```\n- [ ] Keep UTC',
                       'Implement #42\n```json\n{"body":"hello"}\n```\n- [ ] Keep UTC'):
             with self.subTest(issue=issue):
                 result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42', card=issue)

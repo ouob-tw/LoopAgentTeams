@@ -390,7 +390,8 @@ def issue_card(args, body):
 def issue_text(raw, ticket):
     """Decode an embedded tracker object without losing instructions on either side."""
     start = re.search(r'(?m)^[ \t]*(?=\{)', raw)
-    if not start:
+    if not start or re.search(r'(?m)^[ \t]*(?:```|~~~)', raw[:start.start()]):
+        # JSON after a Markdown fence belongs to the issue discussion.
         return raw
     try:
         item, end = json.JSONDecoder().raw_decode(raw, start.end())
