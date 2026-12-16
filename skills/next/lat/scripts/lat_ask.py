@@ -346,6 +346,17 @@ def line(value):
     return value
 
 
+def direct_ticket(authority, card):
+    """Check the quoted evidence. Advisors judge intent and completeness."""
+    request = re.fullmatch(r'user \S.*? ← 「(.+)」', authority or '')
+    if not request:
+        return False
+    changes = re.findall(r'^修改：(.*)$', card, re.M)
+    criteria = re.findall(r'^驗收：(.*)$', card, re.M)
+    return (len(changes) == 1 and bool(criteria)
+            and all(item.strip() and item in request[1] for item in changes + criteria))
+
+
 def submit(args):
     from lat_ask_votes import consult
     workspace, sid, number = session(args)
@@ -389,12 +400,15 @@ def submit(args):
         metadata = f'- kind: help\n- tried: {args.tried}\n'
     path = grants.file(workspace, sid, number)
     grant = grants.active(grants.read(path))
+    ticket = category == 'ticket-confirmation'
+    direct = ticket and not grant and direct_ticket(args.authority, card)
     context = dict(card=card, confirm_option=args.confirm_option, category=category,
-                   authority=args.authority,
+                   authority=args.authority, direct_ticket=direct,
                    grant=grant, acceptance=args.match, sample=args.sample, assumption=args.assume_class,
                    revert=args.revert, action=args.action)
     choice, votes, history = 'human', [], ''
-    if subject == 'none' and not keyword_backstop(category, card, rules):
+    evidence = '\n'.join([card, args.authority or '', *(args.match or [])]) if ticket else card
+    if subject == 'none' and not keyword_backstop(category, evidence, rules):
         choice, votes, history = consult(context, options, bool(grant), rules)
     status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n' + metadata
     # A grant can expire or be revoked while deliberation is in flight.
@@ -406,14 +420,14 @@ def submit(args):
         if args.action:
             extra += f'- action: {args.action}\n'
         elif choice != 'human' and rules == subjects():
-            if category == 'ticket-confirmation' and (choice != args.confirm_option or choice not in options):
+            if ticket and (choice != args.confirm_option or choice not in options):
                 choice = 'human'
             elif grant and category in grants.SCOPES and grant['scope'][grants.SCOPES[category][0]]:
                 status, advisor, metadata, opinions = delegation(args, votes, choice)
                 extra += metadata
                 history += opinions
-            elif category not in ('ticket-confirmation', 'spec-confirmation', 'help', 'preauth-ask',
-                                   'account-quota', 'user-account'):
+            elif direct or category not in ('ticket-confirmation', 'spec-confirmation', 'help', 'preauth-ask',
+                                            'account-quota', 'user-account'):
                 status, advisor = 'advisor-resolved', 'resolved'
                 extra += f'- authority: {args.authority or "LAT 2 " + category}\n'
         if status != 'pending':
@@ -441,7 +455,7 @@ def register(subparsers):
     ask.add_argument('--row', type=int, help='Block this ledger row and dependents until answered')
     ask.add_argument('--subject', action='append', help='Required for new cards: none, spend, '
                      'delete-user-data or one global must_ask item')
-    ask.add_argument('--authority', type=line, help='Existing authorization for other questions')
+    ask.add_argument('--authority', type=line, help='Existing authorization or user SOURCE ← 「verbatim order」 for a short ticket')
     ask.add_argument('--blocked-work', type=line, help='Work description, requires --row')
     ask.add_argument('--confirm-option', help='Affirmative option letter for a short-flow ticket')
     ask.add_argument('--ticket')
