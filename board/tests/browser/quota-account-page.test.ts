@@ -202,19 +202,18 @@ for (const [round, width] of [1280, 390].entries()) {
 		cpa.patch = null;
 		expect(cpa.accounts[0].weight).toBe(250);
 
+		// The other theme: every text and frame still seen.
+		await tab.eval(`document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'`);
+		await shot(tab, `account-${width}-other-theme`, { box: '.quota [data-client="codex"]' });
+		await tab.eval(`document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'`);
 		// CPA refusing the key (last round only: the key stays refused): kept data, the controls shut,
 		// the account that was off shown neither on nor off.
 		if (round === 1) {
 			cpa.key = 'another-key';
 			await tab.until(`document.querySelector('${C} .switch .word')?.innerText === '狀態不明'`, 'the state not known');
-			expect(await on(C)).toBe(false);
+			expect(await tab.eval(`!document.querySelector('${C} [role="switch"]')`)).toBe(true);
 			expect(await tab.eval(`[...document.querySelectorAll('.quota [data-account-settings] :is(input, button)')].every((node) => node.disabled)`)).toBe(true);
 			await shot(tab, `account-${width}-refused`, { box: '.quota [data-client="codex"]' });
-			return;
 		}
-		// The other theme: every text and frame still seen.
-		await tab.eval(`document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'`);
-		await shot(tab, `account-${width}-other-theme`, { box: '.quota [data-client="codex"]' });
-		await tab.eval(`document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'`);
 	}, TEST_MS);
 }

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { CHANGE_REASONS, changeText, weightProblem, type QuotaAccount, type QuotaGroup } from '../../src/lib/board/quota.ts';
 import { CPA_REASONS, createCodexQuotaReader, weightOf } from '../../src/lib/server/quota.ts';
+import { until } from '../harness.ts';
 import { FAKE_CPA_KEY, FAKE_CPA_SECRETS, startFakeCpa, usageBody, type FakeCpa, type FakeCpaAccount } from '../fake-cpa.ts';
 
 const NOW = Date.parse('2026-12-17T08:00:00Z');
@@ -231,10 +232,14 @@ test('two accounts turned off side by side: the second sees the first off and is
 	fake.patchGate = new Promise((resolve) => (release = resolve));
 	const first = read.change(byEmail(group, 'a@example.com').resetKey!, { enabled: false });
 	const second = read.change(byEmail(group, 'b@example.com').resetKey!, { enabled: false });
-	await Bun.sleep(50);
-	// The second waits for the first: one change sent so far.
-	expect(fake.patches()).toHaveLength(1);
-	release();
+	try {
+		// The second waits for the first: one change sent so far.
+		await until(() => fake.patches().length || null, 5_000, 'the first change sent');
+		await Bun.sleep(50);
+		expect(fake.patches()).toHaveLength(1);
+	} finally {
+		release();
+	}
 	expect(await first).toMatchObject({ code: 'ok', enabled: false });
 	expect(await second).toEqual({ code: 'last' });
 	expect(fake.patches()).toHaveLength(1);
@@ -254,4 +259,20 @@ test('an on/off answer without the state it set, or a read-back without `disable
 	expect(await read.change(key, { enabled: true })).toEqual({ code: 'unsure', reason: CPA_REASONS.garbled });
 	fake.patchIgnored = false;
 	expect(await read.change(key, { weight: 3 })).toEqual({ code: 'unsure', reason: CPA_REASONS.garbled });
+});
+
+test('a read-back whose `disabled` and status disagree is unsure; an account of unknown state is not counted as in use', async () => {
+	const fake = await cpa([account('a'), account('b')]);
+	const { read } = reader(fake);
+	const group = await read();
+	const key = byEmail(group, 'a@example.com').resetKey!;
+	// CPA answers ok to turning A off, but lists it `disabled: false` with the status `disabled`.
+	fake.patchIgnored = true;
+	fake.accounts[0].status = 'disabled';
+	expect(await read.change(key, { enabled: false })).toEqual({ code: 'unsure', reason: CPA_REASONS.garbled });
+	fake.patchIgnored = false;
+	fake.accounts[0].status = 'active';
+	// B's list entry no longer says whether it is off: A counts as the last one in use.
+	delete fake.accounts[1].disabled;
+	expect(await read.change(key, { enabled: false })).toEqual({ code: 'last' });
 });

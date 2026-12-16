@@ -338,8 +338,10 @@ export function weightOf(row: Json): number | null {
 	return weight !== null && Number.isInteger(weight) ? weight : null;
 }
 
-/** Whether CPA uses the account: anything but disabled counts, as `cpaState` words it. */
+/** Whether CPA may use the account: anything but disabled counts, as `cpaState` words it. */
 const inUse = (row: Json) => cpaState(row).kind !== 'disabled';
+/** Whether the list says in full that CPA uses the account: `disabled` false and no `disabled` status. */
+const surelyOn = (row: Json) => row.disabled === false && inUse(row);
 
 /** The cooldown reasons a spent account may have. Only the account's own `credential_quota` proves
  *  it: CPA v8.1.2 gives a model `quota` for any plain 429 too, such as a short rate limit, and a
@@ -750,7 +752,7 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 				const row = rows.find((each) => text(each.auth_index) === authIndex);
 				const name = row ? text(row.name) : null;
 				if (!row || name === null) return (result = { code: 'gone' });
-				if ('enabled' in wanted && !wanted.enabled && !wanted.confirmLast && inUse(row) && !rows.some((each) => each !== row && inUse(each))) return (result = { code: 'last' });
+				if ('enabled' in wanted && !wanted.enabled && !wanted.confirmLast && inUse(row) && !rows.some((each) => each !== row && surelyOn(each))) return (result = { code: 'last' });
 				// The key refused by another request since this list came back: not sent again.
 				if (cpa.refused === list.keyHash) return (result = { code: 'failed', reason: CPA_REASONS.rejected });
 				sent = true;
@@ -765,9 +767,10 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 				const after = await readCredentials(settings, cpa.started);
 				if (!after.ok) return (result = { code: 'unsure', reason: after.reason });
 				const fresh = after.files.find((each): each is Json => isRecord(each) && isCodex(each) && text(each.auth_index) === authIndex);
-				// On or off only as the list says in full: `disabled` itself, not a missing field read as on.
-				if (!fresh || typeof fresh.disabled !== 'boolean') return (result = { code: 'unsure', reason: CPA_REASONS.garbled });
-				const read = { weight: weightOf(fresh), enabled: inUse(fresh) };
+				// On or off only as the list says in full: `disabled` itself, never a missing field read as
+				// on, nor a row whose `disabled` and status disagree.
+				if (!fresh || typeof fresh.disabled !== 'boolean' || (fresh.disabled === false) !== inUse(fresh)) return (result = { code: 'unsure', reason: CPA_REASONS.garbled });
+				const read = { weight: weightOf(fresh), enabled: fresh.disabled === false };
 				const matches = 'weight' in wanted ? read.weight === wanted.weight : read.enabled === wanted.enabled;
 				return (result = matches ? { code: 'ok', ...read } : { code: 'failed', reason: CHANGE_REASONS.mismatch });
 			} finally {

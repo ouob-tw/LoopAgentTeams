@@ -20,7 +20,8 @@ function changeOf(body: Record<string, unknown>): AccountChange | null {
 
 /** Change one Codex account in CPA, named by the reset key the 額度 tab got for it: its weight
  *  (an integer 1–1000000) or whether CPA uses it (ouob-tw/LoopAgentTeams-work#926). Only a
- *  logged-in device gets here (hooks.server.ts). Answers the result's code, the account as CPA
+ *  logged-in device or the Morari pass gets here (hooks.server.ts, pass-rules.ts); the test device
+ *  does not (test-device.ts). Answers the result's code, the account as CPA
  *  reads after it, or why not in fixed words. */
 export const POST: RequestHandler = async ({ request }) => {
 	const body = await request.json().catch(() => null);

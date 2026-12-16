@@ -116,19 +116,27 @@
 				<button type="button" class="save" disabled={!live || !!problem || !!sending} onclick={save}>{sending === 'weight' ? '儲存中…' : '儲存'}</button>
 			{/if}
 		</span>
-		<button
-			type="button"
-			class="switch"
-			class:on={on === true}
-			role="switch"
-			aria-checked={on === true}
-			aria-label="CPA 使用這個帳號"
-			disabled={!live || !!sending || confirming || on === null}
-			onclick={toggle}
-		>
-			<span class="track" aria-hidden="true"><span class="knob"></span></span>
-			<span class="word">{sending === 'enabled' ? '切換中…' : on === null ? '狀態不明' : on ? '啟用' : '停用'}</span>
-		</button>
+		{#if on === null}
+			<!-- Not known: shown as a word, not a switch a screen reader would call off. -->
+			<span class="switch unknown">
+				<span class="track" aria-hidden="true"><span class="knob"></span></span>
+				<span class="word">狀態不明</span>
+			</span>
+		{:else}
+			<button
+				type="button"
+				class="switch"
+				class:on
+				role="switch"
+				aria-checked={on}
+				aria-label="CPA 使用這個帳號"
+				disabled={!live || !!sending || confirming}
+				onclick={toggle}
+			>
+				<span class="track" aria-hidden="true"><span class="knob"></span></span>
+				<span class="word">{sending === 'enabled' ? '切換中…' : on ? '啟用' : '停用'}</span>
+			</button>
+		{/if}
 	</div>
 	{#if problem}
 		<p class="problem" id="weight-problem-{key}">⚠ {problem}</p>
@@ -229,6 +237,10 @@
 		color: var(--ok);
 	}
 	/* No frame or strike-through while it waits: the switch keeps its look, only faded. */
+	.switch.unknown {
+		min-height: 44px;
+		opacity: 0.6;
+	}
 	.settings .switch:disabled {
 		border: none;
 		text-decoration: none;
