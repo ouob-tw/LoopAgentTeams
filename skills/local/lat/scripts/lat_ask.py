@@ -369,8 +369,42 @@ def direct_ticket(order, card):
         return False
     changes = re.findall(r'^修改：(.*)$', card, re.M)
     criteria = re.findall(r'^驗收：(.*)$', card, re.M)
-    return (len(changes) == 1 and bool(criteria)
+    return (bool(changes) and bool(criteria)
             and all(item.strip() and item in order for item in changes + criteria))
+
+
+def issue_card(args, body):
+    """The proposal is the supplied issue itself. There is no second scope to rewrite."""
+    if (args.category != 'ticket-confirmation' or not re.fullmatch(r'[0-9]+', args.ticket or '')
+            or args.confirm_option != 'A' or args.match or args.authority or not body.strip()):
+        raise ValueError('Use --as-requested with ticket-confirmation --ticket N --confirm-option A '
+                         'and the full user order and issue on stdin, without --authority or --match')
+    return (f'## 依第 {args.ticket} 號票原文執行嗎？\n只按原文範圍和驗收條件執行。\n'
+            '- A. 依原文執行\n- B. 暫停\n\n【詳細資訊】\n'
+            + '\n'.join('    ' + row for row in body.splitlines()) + '\n【詳細資訊結束】')
+
+
+def issue_order(order, ticket):
+    if not order or not re.search(rf'(?<!\d){ticket}(?!\d)', order):
+        return False
+    # Require both scope and completion evidence. Advisors still check intent and conflicts.
+    parts = re.split(r'(?im)^[ \t]*(?:#+[ \t]*)?(?:驗收條件|acceptance criteria|acceptance'
+                     r'(?: \(automatic tests\))?)[^\n]*\n|^[ \t]*[-*] +\[ \] +', order, maxsplit=1)
+    return len(parts) == 2 and all(part.strip() for part in parts)
+
+
+def route(args, card, order, direct, grant, rules):
+    evidence = card
+    if args.category == 'ticket-confirmation':
+        evidence = '\n'.join([card, order or args.authority or '', *(args.match or [])])
+    if args.subject[0] != 'none' or keyword_backstop(args.category, evidence, rules):
+        return 'must-ask-user'
+    if args.action or args.category in ('spec-confirmation', 'help', 'preauth-ask', 'account-quota', 'user-account'):
+        return 'ask-user'
+    if args.category == 'ticket-confirmation' and not direct:
+        if not (grant and grant['scope']['ticket_confirmation'] and args.match):
+            return 'ask-user'
+    return 'advisors'
 
 
 def submit(args):
@@ -400,7 +434,10 @@ def submit(args):
         raise ValueError('Supply a positive ledger row number')
     if args.blocked_work and args.row is None:
         raise ValueError('Supply --row N for dependent work so a pending question blocks its ledger row')
-    card = sys.stdin.read()
+    raw = sys.stdin.read()
+    card = issue_card(args, raw) if args.as_requested else raw
+    if args.as_requested:
+        args.authority = f'user {args.as_requested} ← ' + json.dumps(raw)
     _, _, options = parse(card)
     category = args.category
     metadata = ''
@@ -418,7 +455,9 @@ def submit(args):
     grant = grants.active(grants.read(path))
     ticket = category == 'ticket-confirmation'
     order = user_order(args.authority) if ticket else None
-    direct = ticket and not grant and direct_ticket(order, card)
+    direct = ticket and not grant and (issue_order(order, args.ticket) if args.as_requested
+                                        else direct_ticket(order, card))
+    routing = route(args, card, order, direct, grant, rules)
     context = dict(card=card, confirm_option=args.confirm_option, category=category,
                    authority=args.authority, direct_ticket=direct,
                    grant=grant, acceptance=args.match, sample=args.sample, assumption=args.assume_class,
@@ -426,8 +465,9 @@ def submit(args):
     choice, votes, history = 'human', [], ''
     if order:
         context['user_order'] = order
-    evidence = '\n'.join([card, order or args.authority or '', *(args.match or [])]) if ticket else card
-    if subject == 'none' and not keyword_backstop(category, evidence, rules):
+    if args.as_requested:
+        context['as_requested'] = True
+    if routing == 'advisors':
         choice, votes, history = consult(context, options, bool(grant), rules)
     status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n' + metadata
     # A grant can expire or be revoked while deliberation is in flight.
@@ -445,8 +485,7 @@ def submit(args):
                 status, advisor, metadata, opinions = delegation(args, votes, choice)
                 extra += metadata
                 history += opinions
-            elif direct or category not in ('ticket-confirmation', 'spec-confirmation', 'help', 'preauth-ask',
-                                            'account-quota', 'user-account'):
+            elif routing == 'advisors':
                 status, advisor = 'advisor-resolved', 'resolved'
                 extra += f'- authority: {args.authority or "LAT 2 " + category}\n'
         if status != 'pending':
@@ -477,6 +516,8 @@ def register(subparsers):
     ask.add_argument('--authority', type=line, help='Existing authorization or user SOURCE ← 「verbatim order」 for a short ticket')
     ask.add_argument('--blocked-work', type=line, help='Work description, requires --row')
     ask.add_argument('--confirm-option', help='Affirmative option letter for a short-flow ticket')
+    ask.add_argument('--as-requested', type=line, metavar='SOURCE',
+                     help='Read the full user order including the unchanged issue on stdin')
     ask.add_argument('--ticket')
     ask.add_argument('--spec', type=Path, help='Spec with consensus block for spec-confirmation')
     ask.add_argument('--tried', type=line, help='Required for --category help')
