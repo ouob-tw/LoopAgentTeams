@@ -470,7 +470,7 @@ def launch_evidence_problem(lat, record, evidence):
 def cited_by_any_grant(lat, evidence):
     """Whether a version of any session's round in this project cites the evidence: a board run
     grants one round of one controller, never a later round."""
-    for path in (lat / 'unattended').glob('*-r*.json'):
+    for path in [*(lat / 'unattended').glob('*-r*.json'), *(lat / 'v2/unattended').glob('*-r*.json')]:
         if not path.name[:-len('.json')].rsplit('-r', 1)[-1].isdigit():
             continue  # a draft or a review, not a grant
         try:

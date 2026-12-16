@@ -38,9 +38,9 @@ The third vote uses [agy](https://antigravity.google/docs/cli/getting-started): 
 ## Board helper
 
 Save the current `LAT_BOARD_HELPER_COMMAND`, set it to the JSON array
-`["uv","run","--no-project","python","/absolute/path/to/lat/herdr-panel/lat_panel.py"]` with the installed path, set `LAT_BOARD_LAT_DIR` to the absolute installed `lat-legacy` directory and restart the board service. The board appends `board` and the subcommand. Keep the Herdr bindings; register a new controller with the helper's `bind --help`.
+`["uv","run","--no-project","python","/absolute/path/to/lat/herdr-panel/lat_panel.py"]` with the installed path, set `LAT_BOARD_LAT_DIR` to the absolute installed `lat` directory and restart the board service. The board appends `board` and the subcommand. Keep the Herdr bindings; register a new controller with the helper's `bind --help`.
 
-Keep legacy LAT at `LAT_BOARD_LAT_DIR` while its controllers run; it handles their grant and review commands. To roll back, restore the saved command (unset it for the default) and restart. The legacy helper cannot show LAT 2 history.
+Keep `lat-legacy` installed beside `lat`. The canonical `lat-unattended.py` handles scheduled task grants for new controllers and forwards legacy commands. To roll back, restore the saved command (unset it for the default) and restart. The legacy helper cannot show LAT 2 history.
 
 
 ## Revert the default

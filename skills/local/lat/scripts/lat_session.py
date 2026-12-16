@@ -171,7 +171,9 @@ def legacy_session(client, sid, cwd, state):
                 old = json.loads((folder / 'sessions' / f'{sid}.json').read_text())
             except FileNotFoundError:
                 continue
-            return old.get('client') == client and old.get('session_id') == sid
+            except (OSError, ValueError):
+                return True  # Let v1 report a damaged recovery record.
+            return not isinstance(old, dict) or (old.get('client') == client and old.get('session_id') == sid)
     return False
 
 

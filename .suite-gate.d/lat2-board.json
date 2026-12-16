@@ -2,6 +2,6 @@
   {"paths": ["docs/lat-board.md", "skills/local/lat/herdr-panel/**", "skills/local/lat/tests/test_board.py",
              "skills/local/lat/scripts/lat_ledger.py", "skills/local/lat/scripts/_journal.py",
              "skills/local/lat/scripts/lat_session.py", "skills/local/lat/scripts/lat_preauth.py", "skills/local/lat/scripts/lat_ask*.py",
-             "board/src/lib/server/helper.ts", "board/src/lib/server/config.ts"],
+             "skills/local/lat-legacy/scripts/lat-unattended.py", "board/src/lib/server/helper.ts", "board/src/lib/server/config.ts"],
    "tests": ["skills/local/lat/tests/test_board.py"]}
 ]}

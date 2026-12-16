@@ -328,6 +328,31 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         self.assertEqual(refused['status'], 'refused')
         self.board(*args, f'--evidence=board-action:{op}', helper=helper)
 
+    def test_scheduled_grant_uses_active_version_and_board_evidence(self):
+        self.env.update(LAT_BOARD_STATE_DIR=str(self.root / 'board'), HCOM_INSTANCE_NAME='auto-t-run-boss',
+                        CODEX_THREAD_ID='scheduled')
+        self.cli(LAT / 'scripts/lat.py', 'session', 'activate')
+        tool = LAT / 'scripts/lat-unattended.py'
+        cmd = ('create', '--source', 'board-task', '--evidence', 'board-task:run')
+        board = self.root / 'board'
+        (board / 'automation').mkdir(parents=True)
+        task = dict(goal='Check', done=['Done'], scope=dict(ticket_confirmation=True))
+        settings = dict(task, maxHours=2)
+        save = dict(kind='automation-task-save', id='saved', taskId='t', unattended=settings)
+        run = dict(settings, kind='unattended-task-run', id='run', taskId='t', tag='auto-t-run',
+                   save='saved', time=datetime.now(timezone.utc).isoformat())
+        (board / 'sent-log.jsonl').write_text(json.dumps(save) + '\n' + json.dumps(run) + '\n')
+        file = board / 'automation/t.json'
+        file.write_text(json.dumps(dict(limitMinutes=180, agent=dict(unattended=task))))
+        self.cli(tool, *cmd, code=1)
+        file.write_text(json.dumps(dict(limitMinutes=90, agent=dict(unattended=task))))
+        self.cli(tool, *cmd)
+        result = json.loads(self.cli(LAT / 'scripts/lat.py', 'unattended', 'status'))
+        self.assertEqual(result['version']['stop']['max_hours'], 2)
+        self.assertEqual(result['version']['source'], 'board-task')
+        self.cli(tool, *cmd, code=1)
+        self.assertFalse((self.root / '.lat/unattended').exists())
+
     def test_grant_from_board_form(self):
         deadlines = []
         for op in ('create', 'update'):
