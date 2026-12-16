@@ -40,6 +40,7 @@ export const procDir = () => proc;
 export interface Board {
 	board: Fixture;
 	ctrl: AgentDouble;
+	sessionPath: string;
 	luna: AgentDouble;
 	cookie: string;
 	passkey: SoftPasskey;
@@ -48,7 +49,7 @@ export interface Board {
 
 /** A board at the https address with a LAT controller (ctrl) and a plain agent (luna), a logged-in
  *  device with the board passkey, and a work folder with the handoff's brief. */
-export async function setup(env: Record<string, string> = {}): Promise<Board> {
+export async function setup(env: Record<string, string> = {}, version: 'legacy' | 'v2' = 'legacy'): Promise<Board> {
 	proc = mkdtempSync(join(tmpdir(), 'lat-board-event-proc-'));
 	inject = mkdtempSync(join(tmpdir(), 'lat-board-event-inject-'));
 	const { board, agents } = await withAgents(
@@ -60,10 +61,12 @@ export async function setup(env: Record<string, string> = {}): Promise<Board> {
 		(started) => (fixture = started)
 	);
 	const [ctrl, luna] = agents;
-	writeFileSync(
-		join(ctrl.folder, '.lat/sessions/session-ctrl.json'),
-		JSON.stringify({ client: 'claude', session_id: 'session-ctrl', role: 'orchestrator', workspace: ctrl.folder, hcom_name: 'ctrl', status: 'active' })
-	);
+	const session = { client: ctrl.client, session_id: 'session-ctrl', workspace: ctrl.folder, status: 'active' };
+	const sessions = version === 'v2' ? join(board.serverEnv().HOME, '.local/state/lat2/sessions') : join(ctrl.folder, '.lat/sessions');
+	mkdirSync(sessions, { recursive: true });
+	const sessionPath = join(sessions, version === 'v2' ? 'claude-session-ctrl.json' : 'session-ctrl.json');
+	const identity = version === 'v2' ? { version: 2, agent: 'ctrl' } : { role: 'orchestrator', hcom_name: 'ctrl' };
+	writeFileSync(sessionPath, JSON.stringify({ ...session, ...identity }));
 	const cookie = await board.login('phone');
 	const passkey = new SoftPasskey(ORIGIN, RP_ID);
 	const { options, enrollment } = await (await call(board, 'POST', '/api/passkeys/options', { cookie })).json();
@@ -73,7 +76,7 @@ export async function setup(env: Record<string, string> = {}): Promise<Board> {
 	writeFileSync(join(work, 'brief.md'), '# 收完 Log 後整理\n');
 	herdrPlan(board, work);
 	hcomPlan(board, agents, []);
-	return { board, ctrl, luna, cookie, passkey, work };
+	return { board, ctrl, sessionPath, luna, cookie, passkey, work };
 }
 
 export function call(board: Fixture, method: string, path: string, { body, cookie }: { body?: unknown; cookie?: string } = {}) {

@@ -14,15 +14,18 @@ import { approved, call, cleanupEventBoard, eventually, handoffRuns, inState, MI
 
 afterEach(cleanupEventBoard);
 
-test('暫停並關閉自己 closes the controller and leaves its LAT session, a 事件等待 record that refreshes keep and the roster text; on the event its session is resumed with the event message and the record goes; a later event while it runs is one HCOM message', async () => {
-	const s = await setup({ LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS: '0.2' });
+test.each(['legacy', 'v2'] as const)('LAT %s 暫停並關閉自己 closes the controller and leaves its LAT session, a 事件等待 record that refreshes keep and the roster text; on the event its session is resumed with the event message and the record goes; a later event while it runs is one HCOM message', async (version) => {
+	const s = await setup({ LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS: '0.2' }, version);
 	const { board, work } = s;
 	ctrlRunning(s);
 	// Its LAT state: the session record, a work ledger and a question file, read back unchanged.
 	mkdirSync(join(s.ctrl.folder, '.lat/ledgers'), { recursive: true });
 	writeFileSync(join(s.ctrl.folder, '.lat/ledgers/ctrl.json'), JSON.stringify({ items: [{ id: 1, status: 'open' }] }));
 	writeFileSync(join(s.ctrl.folder, '.lat/questions-ctrl.md'), '## Q1\n待答\n');
-	const latState = () => Object.fromEntries((readdirSync(join(s.ctrl.folder, '.lat'), { recursive: true }) as string[]).sort().map((name) => [name, statSync(join(s.ctrl.folder, '.lat', name)).isFile() ? readFileSync(join(s.ctrl.folder, '.lat', name), 'utf8') : '']));
+	const latState = () => ({
+		session: readFileSync(s.sessionPath, 'utf8'),
+		files: Object.fromEntries((readdirSync(join(s.ctrl.folder, '.lat'), { recursive: true }) as string[]).sort().map((name) => [name, statSync(join(s.ctrl.folder, '.lat', name)).isFile() ? readFileSync(join(s.ctrl.folder, '.lat', name), 'utf8') : '']))
+	});
 	const before = latState();
 	const task = await resumeTask(s, { type: 'file', path: join(work, 'out.txt') }, { repeat: true });
 	expect((await viewOf(s, task)).task).not.toHaveProperty('agent');
