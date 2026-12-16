@@ -216,6 +216,9 @@ class CapacityWatchTests(unittest.TestCase):
     def test_hook_review_retries_failed_notice_without_typing(self):
         class FailFirstNotice(FakeHcom):
             def __call__(self, *args, timeout=30):
+                if args[0] == 'send' and (args[:-1] != (
+                        'send', '@vare', '--intent', 'inform', '--from', 'hcom-spawn', '--') or not args[-1]):
+                    raise AssertionError(f'invalid notice: {args}')
                 result = super().__call__(*args, timeout=timeout)
                 if args[0] == 'send' and 'Hooks need review' in args[-1] and not self.failed:
                     self.failed = True
