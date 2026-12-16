@@ -86,7 +86,8 @@ test('codex accounts come from CPA: email, plan, state, 5 小時 and 7 天 used 
 				observedAt: NOW,
 				state: { kind: 'ready' },
 				resets: NO_RESETS,
-				resetKey: expect.stringMatching(/^[0-9a-f]{16}$/)
+				resetKey: expect.stringMatching(/^[0-9a-f]{16}$/),
+				weight: 1
 			},
 			{
 				email: 'lite@example.com',
@@ -97,7 +98,8 @@ test('codex accounts come from CPA: email, plan, state, 5 小時 and 7 天 used 
 				observedAt: NOW,
 				state: { kind: 'ready' },
 				resets: NO_RESETS,
-				resetKey: expect.stringMatching(/^[0-9a-f]{16}$/)
+				resetKey: expect.stringMatching(/^[0-9a-f]{16}$/),
+				weight: 1
 			}
 		]
 	});
@@ -199,7 +201,8 @@ test('one account unreadable: the other as ever; it keeps its last numbers and t
 		observedAt: clock.now,
 		state: { kind: 'ready' },
 		resets: NO_RESETS,
-		resetKey: expect.any(String)
+		resetKey: expect.any(String),
+		weight: 1
 	});
 });
 

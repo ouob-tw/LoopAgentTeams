@@ -1,6 +1,6 @@
 // A stand-in for CPA's management API (v8 layout, as CPA v8.1.2 answers it): the credentials list,
 // api-call, which answers each account's ChatGPT usage, reset-credit list and redeem requests from
-// `accounts`, and the cooldown reset. It records every request, so tests can count the usage asks per account. Never the real CPA. The answers carry
+// `accounts`, the cooldown reset, and an account's weight and on/off (#926). It records every request, so tests can count the usage asks per account. Never the real CPA. The answers carry
 // stand-ins for what must never leave the board's server: host paths, account IDs, an upstream
 // cookie and CPA's own status text.
 import { createServer, type IncomingMessage } from 'node:http';
@@ -42,6 +42,8 @@ export interface FakeCpaAccount {
 	requiresSignIn?: boolean;
 	/** None by default, as a credential that is not cooling has it: `[]`. */
 	cooldowns?: unknown;
+	/** Left out of the list entry when undefined, as CPA does for an account with none set. */
+	weight?: unknown;
 	usage: FakeUsage;
 	/** ChatGPT's reset-credit list; none left (`available_count` 0, no credits) by default. */
 	resets?: FakeUsage;
@@ -110,6 +112,14 @@ export interface FakeCpa {
 	reset: { status: number; body: unknown } | null;
 	/** Hold the answer to the reset until this is done. */
 	resetGate: Promise<void> | null;
+	/** Answer the weight and on/off changes with this management status and body instead. */
+	patch: { status: number; body: unknown } | null;
+	/** Hold the answer to those changes until this is done. */
+	patchGate: Promise<void> | null;
+	/** Take a change as asked but list this instead afterwards: CPA saying ok to what it did not keep. */
+	patchIgnored: boolean;
+	/** The weight and on/off changes asked so far: the path's last part and the body, parsed. */
+	patches(): { kind: 'fields' | 'status'; body: unknown }[];
 	calls: FakeCpaCall[];
 	/** Hold api-call's redeem answers until this is done. */
 	consumeGate: Promise<void> | null;
@@ -160,7 +170,8 @@ function entry(account: FakeCpaAccount) {
 		...(account.quotaBlocked === undefined ? {} : { quota_blocked: account.quotaBlocked }),
 		...(account.requiresSignIn === undefined ? {} : { requires_sign_in: account.requiresSignIn }),
 		id_token: { chatgpt_account_id: 'acct-SECRET-id', ...(account.plan ? { plan_type: account.plan } : {}) },
-		cooldowns: account.cooldowns ?? []
+		cooldowns: account.cooldowns ?? [],
+		...(account.weight === undefined ? {} : { weight: account.weight })
 	};
 }
 
@@ -195,6 +206,8 @@ export function limitedAccount(authIndex: string, retryAt: number, reason = 'quo
 }
 
 const RESET_PATH = '/v8/management/routing/cooldown/reset';
+const FIELDS_PATH = '/v8/management/credentials/fields';
+const STATUS_PATH = '/v8/management/credentials/status';
 
 async function bodyOf(request: IncomingMessage): Promise<string> {
 	const chunks: Buffer[] = [];
@@ -218,6 +231,9 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 		apiCallGate: null,
 		reset: null,
 		resetGate: null,
+		patch: null,
+		patchGate: null,
+		patchIgnored: false,
 		consumeGate: null,
 		calls: [],
 		usageCalls: (authIndex) => apiCalls(authIndex, USAGE_URL).length,
@@ -226,7 +242,11 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 			fake.calls
 				.filter((call) => call.path === '/v8/management/requests/api-call' && call.url === CONSUME_URL)
 				.map((call) => ({ authIndex: call.authIndex!, body: call.data === undefined ? undefined : JSON.parse(call.data), header: call.header ?? {} })),
-		resets: () => fake.calls.filter((call) => call.path === RESET_PATH).map((call) => call.authIndex ?? null)
+		resets: () => fake.calls.filter((call) => call.path === RESET_PATH).map((call) => call.authIndex ?? null),
+		patches: () =>
+			fake.calls
+				.filter((call) => call.path === FIELDS_PATH || call.path === STATUS_PATH)
+				.map((call) => ({ kind: call.path === FIELDS_PATH ? ('fields' as const) : ('status' as const), body: call.data === undefined ? null : JSON.parse(call.data) }))
 	};
 	const server = createServer(async (request, response) => {
 		const send = (status: number, body: unknown) => {
@@ -298,6 +318,37 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 			const models = Array.isArray(account.cooldowns) ? account.cooldowns.flatMap((one: { model_key?: string }) => (one.model_key ? [one.model_key] : [])) : [];
 			Object.assign(account, { cooldowns: [], status: 'active', unavailable: false, quotaBlocked: false });
 			return send(200, { status: 'ok', auth_index: authIndex, models });
+		}
+		// CPA v8.1.2's `PatchAuthFileFields` and `PatchAuthFileStatus`
+		// (internal/api/handlers/management/auth_files_fields.go), the answers as that CPA gave them in
+		// a container of its own (#926): the account found by its file name, and for on/off its index too.
+		if (request.method === 'PATCH' && (path === FIELDS_PATH || path === STATUS_PATH)) {
+			call.data = raw;
+			await fake.patchGate;
+			if (fake.patch) return send(fake.patch.status, fake.patch.body);
+			let asked: Record<string, unknown>;
+			try {
+				asked = JSON.parse(raw);
+			} catch {
+				return send(400, { error: 'invalid request body' });
+			}
+			const name = typeof asked.name === 'string' ? asked.name.trim() : '';
+			if (!name) return send(400, { error: 'name is required' });
+			const account = fake.accounts.find((one) => entry(one).name === name && (path === FIELDS_PATH || asked.auth_index === undefined || asked.auth_index === one.authIndex));
+			if (path === STATUS_PATH) {
+				if (typeof asked.disabled !== 'boolean') return send(400, { error: 'disabled is required' });
+				if (!account) return send(404, { error: 'auth file not found' });
+				if (!fake.patchIgnored) Object.assign(account, { disabled: asked.disabled, status: asked.disabled ? 'disabled' : 'active' });
+				return send(200, { status: 'ok', disabled: asked.disabled });
+			}
+			if (!account) return send(404, { error: 'auth file not found' });
+			// Only what the board sends; CPA itself takes other fields too, which the board never asks for.
+			if (Object.keys(asked).sort().join() !== 'name,weight') return send(400, { error: 'raw status text SECRET' });
+			const weight = asked.weight;
+			if (typeof weight !== 'number' || !Number.isInteger(weight)) return send(400, { error: 'weight must be an integer' });
+			if (weight > 1_000_000) return send(400, { error: 'weight must not exceed 1000000' });
+			if (!fake.patchIgnored) account.weight = Math.max(0, weight);
+			return send(200, { status: 'ok' });
 		}
 		send(404, { error: 'not found' });
 	});

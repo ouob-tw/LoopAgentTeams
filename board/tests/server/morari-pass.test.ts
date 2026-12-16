@@ -209,6 +209,7 @@ test('the settings and other actions (#880) are open: each answers a body not it
 		'PUT /api/usage-style',
 		'PUT /api/translate-mode',
 		'POST /api/quota/redeem',
+		'POST /api/quota/account',
 		'POST /api/refresh',
 		'POST /api/translate',
 		'POST /api/uploads',
