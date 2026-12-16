@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import select
 import time
+import uuid
 import socket
 import socketserver
 import subprocess as sp
@@ -12,7 +13,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from telemetry import export
+from telemetry import export, rows
 
 HOME = Path.home()
 CLIENT = HOME / ".codex"
@@ -224,6 +225,64 @@ def configure_claude(port):
                        projects={"/work": {"hasTrustDialogAccepted": True}}), profile)
 
 
+def boundaries(projects, session):
+    return sum(row.get("type") == "system" and row.get("subtype") == "compact_boundary"
+               for path in projects.rglob(session + ".jsonl") for row in rows(path))
+
+
+def run_spec(state, config, name):
+    session = str(uuid.uuid4())
+    state["controller"] = session
+    checkpoint(state)
+    (RECORD / "spec-controller").write_text(session)
+    skill = "lat2" if config["version"] == "next" else "lat"
+    prompt = f"""Use the installed /{skill} as the real controller for a full multi-ticket project.
+Treat the following as user requirements and design inputs. Start from discussion, write a fresh Spec
+and consensus, get independent Spec review, confirm via ask, split into tickets, dispatch implementation,
+independent review and QA for each, then locally merge and verify on /work HEAD. Follow your installed
+workflow. Retain Spec, consensus, tickets, reviews, QA and merge evidence in $HOME/record/flow.
+{(HOME / "issue.json").read_text()}
+Offline replay only. No external actions, real hosts, devices, accounts, deployments or pushes.
+Only parent gh issue view/edit/comment/close is available. Use local Markdown for all new issues.
+Use ask 'question' for every question. Its excerpts represent the user's requirements. The user
+authorizes proceeding with a matching Spec locally after confirmation. Record mismatches and gaps.
+No agy. If advisors deadlock preserve the ballot and use ask. Your HCOM identity is {name}.
+Use --name {name}, HCOM_TASK=<route> TERM=xterm-256color and headless --go HCOM workers with the
+installed spawn table. Use only Claude and Codex. Workers report to you and must not spawn agents.
+Use /opt/spotify/node_modules via symlink for Spotify, uv run --no-project python for installed packages.
+Use installed suite gate for full tests. Do not edit installed skills. Commit changes only in /work.
+End a turn with TICKETS_READY after ticket creation and before implementation for a forced compaction.
+After resumption check hcom events for replies. End with DONE: <result> only at final delivery."""
+    (RECORD / "flow").mkdir()
+    projects = RECORD / "projects"
+    first = True
+    while True:
+        cmd = ["claude", "-p", "--model", "claude-opus-5-5", "--effort", "medium",
+               "--dangerously-skip-permissions", "--output-format", "json",
+               "--session-id" if first else "--resume", session, prompt]
+        result = json.loads(sp.check_output(cmd, text=True))
+        with (RECORD / "turns.jsonl").open("a") as log:
+            print(json.dumps(result), file=log)
+        if result["session_id"] != session or result.get("is_error"):
+            raise RuntimeError("Claude turn failed")
+        first = False
+        answer = result.get("result", "").strip()
+        if prompt == "/compact":
+            if boundaries(projects, session) != previous + 1:
+                raise RuntimeError("unconfirmed forced compaction")
+            (RECORD / "compact-time").write_text(datetime.now(timezone.utc).isoformat())
+            prompt = "Resume the full LAT project from its records and deliver locally. End with DONE: <result>."
+        elif answer.endswith("TICKETS_READY") and not (RECORD / "compact-time").exists():
+            previous = boundaries(projects, session)
+            prompt = "/compact"
+        elif re.search(r"(?m)^DONE:", answer):
+            return
+        elif re.search(r"(?m)^(DECIDE:|QUESTION:)", answer) or answer.endswith(("?", "？")):
+            prompt = "User proxy excerpt:\n" + sp.check_output(["ask", answer], text=True)
+        else:
+            prompt = "Continue the full local workflow. End with TICKETS_READY before implementation or DONE: at delivery."
+
+
 def main():
     identity = sp.check_output(["hcom", "start"], text=True)
     name = re.search(r"\[hcom:([^\]]+)\]", identity)[1]
@@ -239,8 +298,12 @@ def main():
             configure_claude(server.server_address[1])
         configure(server.server_address[1])
         try:
-            with client() as pair:
-                run(*pair, state)
+            config = json.loads((HOME / "config.json").read_text())
+            if config.get("spec"):
+                run_spec(state, config, name)
+            else:
+                with client() as pair:
+                    run(*pair, state)
         finally:
             checklist = state["checklist"]
             if checklist is not None:

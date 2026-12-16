@@ -217,3 +217,29 @@ the first trigger's request number, status and fixed source label. Pool samples
 also record account count and UTC epoch seconds. No provider text is logged.
 The proxy omits help calls. Its question kind is a wording-based estimate of
 confirmation, clarification or other. Keep the question text for audit.
+
+## Supplementary replay (#924)
+
+Use the same loader, executable mounts, limits, relay, and grader. Supply the
+same commit for both refs. Add `--supplement questions` for 2–10 distinct
+locked IDs per batch (next only, 40000000 tokens per round). Use a separate
+lock and `--supplement spec` for exactly two Spec IDs (both arms, 120000000
+tokens per round). Preserve a separate start count across batches and retries.
+
+For a Spec, manually review the original parent requirements and design,
+remove later results, fixes, comments and live instructions, then hash the
+open tracker JSON as for D70. Do not include child tickets in this input.
+Use bench.spec_row with the pre-fix base and 2–4 reviewed tickets, each with
+issue, merges (ordered full commit IDs) and tests (original suite paths).
+Order tickets so first-parent patches apply separately without unrelated
+history. Validate the deduplicated union with bench.validate and inspect
+before and after identities and deciding tests per ticket before locking.
+Only qualified rows with the reviewed issue_sha256 belong in selected.
+
+The Claude controller records new tickets as Markdown under record/flow.
+Its TICKETS_READY turn requests one /compact before implementation. Check
+record/turns.jsonl, the matching session's new compact_boundary in projects,
+and resumed work separately. A missing forced_compaction is a workflow miss.
+Use transport.json for token totals. Inspect each workflow step in transcripts
+and artifacts, including independent review and QA. No Codex checklist or
+rule-token estimate is assigned to a Claude controller.

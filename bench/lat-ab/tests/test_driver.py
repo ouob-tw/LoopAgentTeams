@@ -428,3 +428,49 @@ class PoolAndProxy(unittest.TestCase):
                 subprocess.run([sys.executable, ask, *q], env=dict(os.environ, HOME=tmp), check=True, capture_output=True)
             lines = (root / "record/questions.jsonl").read_text().splitlines()
             self.assertEqual([json.loads(line)["kind"] for line in lines], ["confirmation", "clarification", "other"])
+
+
+class Supplement(unittest.TestCase):
+    def test_scoped_jobs(self):
+        rows = [dict(id=i, project="LAT") for i in range(3)]
+        self.assertEqual(plan(rows, [1, 2], "p", "p", "questions"),
+                         [(1, "next", "p"), (2, "next", "p")])
+        with self.assertRaises(ValueError):
+            plan(rows, [1, 2], "p", "p", "spec")
+        specs = [dict(r, tickets=[1, 2]) for r in rows]
+        self.assertEqual(plan(specs, [1, 2], "p", "p", "spec"),
+                         [(1, "local", "p"), (1, "next", "p"),
+                          (2, "local", "p"), (2, "next", "p")])
+        with self.assertRaises(ValueError):
+            plan(specs, [1, 2], "old", "new", "spec")
+
+    def test_compaction_requires_a_new_controller_boundary(self):
+        from driver import boundaries
+        with tempfile.TemporaryDirectory() as tmp:
+            projects = Path(tmp)
+            child = projects / "worker.jsonl"
+            marker = '{"type":"system","subtype":"compact_boundary"}\n'
+            child.write_text(marker)
+            path = projects / "controller.jsonl"
+            path.write_text('{"type":"assistant"}\n')
+            self.assertEqual(boundaries(projects, "controller"), 0)
+            path.write_text(marker * 2)
+            self.assertEqual(boundaries(projects, "controller"), 2)
+
+    def test_claude_summary_separates_forced_compaction_from_codex_checklist(self):
+        from round import summarize
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            record = out / "record"
+            record.mkdir()
+            for key in ("state.json", "resources.json", "skills.json"):
+                (record / key).write_text("{}")
+            (record / "spec-controller").write_text("controller")
+            (record / "events.jsonl").write_text('{"type":"usage","model":"claude-opus-5-5","tokens":30}\n')
+            for forced in (False, True):
+                if forced:
+                    (record / "compact-time").touch()
+                summarize(out, 10, 0)
+                metrics = json.loads((out / "round.json").read_text())
+                self.assertEqual(metrics["forced_compaction"], forced)
+                self.assertNotIn("compression", metrics)

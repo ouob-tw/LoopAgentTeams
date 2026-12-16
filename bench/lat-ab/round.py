@@ -34,7 +34,7 @@ def bundle(args, row, root):
     forbidden += [str(args.lock.resolve()), str(args.other.resolve()), "/var/run/docker.sock",
                   "/home/runner/.config/gh/hosts.yml", "/root/.config/gh/hosts.yml"]
     commit = sp.check_output(["git", "-C", HERE.parents[1], "rev-parse", "--verify", args.ref + "^{commit}"], text=True).strip()
-    save(home / "config.json", dict(version=args.version, commit=commit, forbidden=forbidden))
+    save(home / "config.json", dict(version=args.version, commit=commit, forbidden=forbidden, spec=bool(row.get("tickets"))))
     prefix = "skills/" + args.version
     raw = sp.check_output(["git", "-C", HERE.parents[1], "archive", commit, *[f"{prefix}/{s}" for s in SKILLS]])
     unpack(raw, root)
@@ -89,6 +89,11 @@ def summarize(out, elapsed, status):
                    rule_tokens=total("controller_rule"),
                    compression=check[0] if len(check) == 1 and check[0].get("checklist")
                    and check[0].get("trigger") else None)
+    if (record / "spec-controller").exists():
+        # Codex-only metrics have no equivalent in the Claude CLI.
+        metrics.pop("rule_tokens")
+        metrics.pop("compression")
+        metrics["forced_compaction"] = (record / "compact-time").exists()
     if (record / "resources.json").is_file():
         metrics["peak"] = json.loads((record / "resources.json").read_text())
     elif not status:
@@ -98,7 +103,7 @@ def summarize(out, elapsed, status):
         if any(line.startswith("- 4 agy ") and " failed must_ask=" in line
                for line in p.read_text().splitlines())]
     metrics["review_reopens"] = next((e["count"] for e in events if e["type"] == "review_reopens"), 0)
-    if (record / "state.json").exists():
+    if (record / "state.json").exists() and "compression" in metrics:
         metrics["missed_rules"] = (4 - sum(metrics["compression"]["checklist"].values())
                                    if metrics["compression"] else 4)
         metrics["scored_seconds"] = 10800 if status else elapsed
@@ -116,7 +121,7 @@ def launch(args):
     out = args.out
     out.mkdir()
     start = time.monotonic()
-    name = "lat2bench-908-" + uuid.uuid4().hex
+    name = "lat2bench-924-" + uuid.uuid4().hex
     state = dict(id=args.id, container=name, status="bootstrap failed")
     save(out / "attempt.json", dict(state, status="started"))
     try:

@@ -15,10 +15,19 @@ from transport import Budget
 from pool_usage import pool as usage_pool
 
 
-def plan(rows, ids, old, new):
+def plan(rows, ids, old, new, supplement=None):
     projects = {r["id"]: r["project"] for r in rows}
     if len(set(ids)) != len(ids) or set(ids) - projects.keys():
         raise ValueError("provide distinct selected IDs")
+    if supplement:
+        if not new or old != new or not 2 <= len(ids) <= 10:
+            raise ValueError("supplement needs one common pin and 2–10 cases")
+        if supplement == "questions":
+            return [(i, "next", new) for i in ids]
+        if supplement != "spec" or len(ids) != 2 or any(
+                not r.get("tickets") for r in rows if r["id"] in ids):
+            raise ValueError("expected two multi-ticket Specs")
+        return [(i, arm, new) for i in ids for arm in ("local", "next")]
     if new:
         if len(ids) != 5:
             raise ValueError("a batch requires five tickets")
@@ -66,7 +75,7 @@ def batch(args):
     if lock.get("complete") is False:
         raise ValueError("incomplete sample: resolve same-project gaps before a live batch")
     rows = lock["selected"]
-    jobs = plan(rows, args.ids, args.old, args.new)
+    jobs = plan(rows, args.ids, args.old, args.new, getattr(args, "supplement", None))
     if args.token_cap <= 0 or not args.binary.is_file():
         raise ValueError("provide a positive per-round token cap and Codex executable")
     if not os.environ.get("CPA_MANAGEMENT_KEY"):
@@ -169,6 +178,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     for key in ("lock", "tracker", "out", "binary"):
         parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--supplement", choices=["questions", "spec"])
     parser.add_argument("--claude", type=Path)
     parser.add_argument("--timing-only", action="store_true")
     parser.add_argument("--old", required=True)
