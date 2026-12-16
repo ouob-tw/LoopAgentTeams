@@ -40,6 +40,9 @@ class FakeHerdr:
             while b'\n' not in data:
                 data += connection.recv(4096)
             self.requests.append(json.loads(data.split(b'\n')[0]))
+            request = self.requests[-1]
+            if request.get('method') != 'tab.move' or not request.get('params', {}).get('tab_id'):
+                return
             for reply in self.replies:
                 connection.sendall(reply if isinstance(reply, bytes) else (json.dumps(reply) + '\n').encode())
 

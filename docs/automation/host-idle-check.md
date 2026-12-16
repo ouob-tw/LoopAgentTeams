@@ -15,7 +15,7 @@ Record load average, `free -h` and swap use for the report, then gather:
 - `ps -eo pid,ppid,etimes,pcpu,rss,user,args` and, for candidates, `/proc/<pid>/cwd` and `/proc/<pid>/cgroup`.
 - `hcom list --json` (`status`, `status_age_seconds`, `tag`, `directory`, `tool`).
 - `docker ps --format '{{.Names}}\t{{.Status}}\t{{.Label "com.docker.compose.project"}}'` and `docker stats --no-stream`.
-- `uv run --no-project python ~/.agents/skills/lat/scripts/lat-reap.py scan --limit 0`.
+- `uv run --no-project python ~/.agents/skills/lat-legacy/scripts/lat-reap.py scan --limit 0`.
 - `ss -ltnp` for listening ports.
 
 ## Never touch
@@ -29,12 +29,12 @@ Record load average, `free -h` and swap use for the report, then gather:
 
 Only when every condition of a rule holds. Close by PID, never by name (`pkill -f` once killed the live board): re-read the process start time right before closing and skip it if it changed; send SIGTERM, wait 10 s, SIGKILL if still there. Log each one (PID, command cut to 120 characters, age, memory, rule).
 
-1. **Agent leftovers**: `uv run --no-project python ~/.agents/skills/lat/scripts/lat-reap.py reap` (it applies its own rules; copy its result into the report).
+1. **Agent leftovers**: `uv run --no-project python ~/.agents/skills/lat-legacy/scripts/lat-reap.py reap` (it applies its own rules; copy its result into the report).
 2. **Orphan test board servers**: `node …/.worktrees/<name>/board/build-test/index.js` (or `…/build/index.js` under `.worktrees/`), parent PID 1, running over 12 hours, and no agent in `hcom list` has its `directory` inside that worktree.
 3. **Orphan headless test browsers**: a `chrome`/`chromium` process with `--headless` and a `--user-data-dir` under `/tmp`, parent PID 1, running over 12 hours. Close the top orphan; its children go with it.
 4. **Stale LAT monitors**: `lat-watch.py run … --orchestrator <name>` with parent PID 1, running over 12 hours, and `<name>` is not in `hcom list` (alive agents).
 5. **Leftover test browser folders**: `/tmp/lat-board-test-chrome-*` and `/tmp/playwright_chromiumdev_profile-*` last modified over 2 days ago and not named in any running process's arguments. Remove with `trash-put`.
-6. **Empty Herdr panes**: `uv run --no-project python ~/.agents/skills/hcom-spawn/scripts/empty-panes.py` lists panes where nothing runs any more, of two kinds only: `hcom` (hcom opened it and its agent is gone) and `deleted` (its working folder is deleted). It judges them by hcom's records and the processes in the pane, never by the pane label or title, and never lists your own pane. A terminal the user opened whose folder still exists is never closed, even when idle. Then run it again with `--close`: it checks each empty pane once more right before closing it and prints closed or kept and why. Copy both outputs into the report.
+6. **Empty Herdr panes**: `uv run --no-project python ~/.agents/skills/hcom-spawn-legacy/scripts/empty-panes.py` lists panes where nothing runs any more, of two kinds only: `hcom` (hcom opened it and its agent is gone) and `deleted` (its working folder is deleted). It judges them by hcom's records and the processes in the pane, never by the pane label or title, and never lists your own pane. A terminal the user opened whose folder still exists is never closed, even when idle. Then run it again with `--close`: it checks each empty pane once more right before closing it and prints closed or kept and why. Copy both outputs into the report.
 
 ## 3. Ask about the rest
 

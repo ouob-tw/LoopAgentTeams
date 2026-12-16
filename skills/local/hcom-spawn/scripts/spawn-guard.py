@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from routing import ROUTES, client, route
 _spec = importlib.util.spec_from_file_location('block_broadcast', HERE / 'block-broadcast.py')
 shell = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(shell)
@@ -136,6 +138,7 @@ def text_launches(text):
 
 def launches(words):
     """Launches in one simple command; behind a wrapper or `bash -c`, look inside it too."""
+    original = words
     words = shell.executable(words)
     if words[0].rsplit('/', 1)[-1] not in shell.WRAPPERS | shell.SHELLS | {'hcom'}:
         return []
@@ -148,6 +151,8 @@ def launches(words):
             launch = hcom_launch(following)
             if launch:
                 launch['repeat'] = xargs
+                launch['policy'] = dict(w.split('=', 1) for w in original[:-len(following)-1]
+                                        if w.startswith('HCOM_') and '=' in w)
             return found + ([launch] if launch else [])
         shell_seen = shell_seen or name in shell.SHELLS
         shell_flag = (shell_seen and word.startswith('-') and not word.startswith('--')
@@ -155,6 +160,27 @@ def launches(words):
         if following and (shell_flag or word in ('-S', '--split-string')):
             found += text_launches(following[0])
     return found
+
+
+def allowed(launch):
+    policy = launch['policy']
+    task = policy.get('HCOM_TASK')
+    vendor = policy.get('HCOM_VENDOR')
+    model = launch['model']
+    try:
+        client(model, launch['client'])
+        if policy.get('HCOM_USER_MODEL') and not vendor:
+            vendor = launch['client']
+        names = [task] if task else (['qa'] if 'HCOM_QA' in policy else ROUTES)
+        explicit = policy.get('HCOM_USER_MODEL') or (not vendor and policy.get('HCOM_SKILL_MODEL'))
+        return any((model, launch['effort']) in route(
+            name, vendor=vendor, model=policy.get('HCOM_USER_MODEL'),
+            effort=launch['effort'] if explicit else None,
+            skill_model=policy.get('HCOM_SKILL_MODEL'), cap=policy.get('HCOM_CAP', 'xhigh'),
+            qa=policy.get('HCOM_QA'), unavailable=policy.get('HCOM_UNAVAILABLE') == '1')
+            for name in names)
+    except ValueError:
+        return False
 
 
 def latest_event_id():
@@ -206,6 +232,10 @@ def main():
                  f'{", ".join(gaps)}. Write it like:\n  {EXAMPLES[launch["client"]]}'
                  for launch, gaps in problems]
         print('\n'.join(lines), file=sys.stderr)
+        return 2
+    if any(not allowed(launch) for launch in found):
+        print('Blocked: model, client or effort outside the route. Use spawn.py plan TASK '
+              'or --model for a verified user override.', file=sys.stderr)
         return 2
     started = [launch for launch in found if launch['go']]  # without --go hcom only previews
     if started:

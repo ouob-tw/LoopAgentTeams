@@ -84,8 +84,23 @@ class CloseAgentTest(unittest.TestCase):
                 mock.patch.object(module, 'clock', host.clock), \
                 mock.patch.object(module, 'sleep', host.sleep), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            code = module.main(['--name', 'vare', *targets])
+            code = module.main(['agents', '--name', 'vare', *targets])
         return code, out.getvalue()
+
+    def test_short_name_requires_unique_match_and_preserves_other_panes(self):
+        host = Host([row('vare', 'p1'), row('vare-review-kilo', 'p2', 'vare-review'),
+                     row('other-kilo', 'p3', 'other')], {'p1', 'p2', 'p3'})
+        self.assertEqual(self.run_helper(host, 'kilo')[0], 1)
+        self.assertEqual(host.closed_panes(), [])
+        del host.agents['other-kilo']
+        self.assertEqual(self.run_helper(host, 'kilo')[0], 0)
+        self.assertEqual(host.closed_panes(), ['p2'])
+
+    def test_ambiguous_caller_cannot_close_an_agent(self):
+        host = Host([row('a-vare', 'p1', 'a'), row('b-vare', 'p2', 'b'),
+                     row('a-kilo', 'p3', 'a')], {'p1', 'p2', 'p3'})
+        self.assertEqual(self.run_helper(host, 'a-kilo')[0], 1)
+        self.assertEqual([c for c in host.calls if c[1] != 'list'], [])
 
     def test_tracked_agent_is_killed_and_reported_gone(self):
         host = Host([row('vare', 'p1'), row('vare-review-kilo', 'p2')], {'p1', 'p2'},
@@ -105,6 +120,22 @@ class CloseAgentTest(unittest.TestCase):
         self.assertIn(('hcom', 'stop', 'vare-board-gazu', '--name', 'vare'), host.calls)
         self.assertEqual(host.closed_panes(), ['p2'])
         self.assertEqual(host.panes, {'p1', 'p3'})
+
+    def test_replacement_during_no_pid_response_is_not_stopped(self):
+        host = Host([row('vare', 'p1'), row('vare-job', 'p2')], {'p1', 'p2'})
+        original = host.hcom
+
+        def replace(*args):
+            result = original(*args)
+            if args[0] == 'kill':
+                host.agents['vare-job']['session_id'] = 'replacement'
+            return result
+
+        host.hcom = replace
+        code, out = self.run_helper(host, 'vare-job')
+        self.assertEqual(code, 1, out)
+        self.assertFalse(any(call[1] == 'stop' for call in host.calls))
+        self.assertEqual(host.closed_panes(), [])
 
     def test_pane_shared_with_another_agent_is_not_touched(self):
         host = Host([row('vare', 'p1'), row('vare-board-gazu', 'p2'), row('other', 'p2')],
@@ -140,7 +171,8 @@ class CloseAgentTest(unittest.TestCase):
         host.stop_leaves_name = True
         code, out = self.run_helper(host, 'vare-board-gazu')
         self.assertEqual(code, 1)
-        self.assertIn('vare-board-gazu: stopped; left: name still in hcom list', out)
+        self.assertIn('left: name still in hcom list; pane p2 still open', out)
+        self.assertEqual(host.closed_panes(), [])
 
     def test_failed_pane_close_still_checks_and_reports_what_is_left(self):
         host = Host([row('vare', 'p1'), row('vare-board-gazu', 'p2')], {'p1', 'p2'})

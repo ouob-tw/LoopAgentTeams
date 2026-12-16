@@ -1,4 +1,4 @@
 {"map": [
-  {"paths": ["skills/next/lat/scripts/lat_watch.py", "skills/next/lat/scripts/keepalive.py", "skills/next/hcom-spawn/scripts/screen.py", "skills/next/lat/tests/test_watch.py", "docs/adr/0001-lat-stall-watcher.md"],
-   "tests": ["skills/next/lat/tests/test_watch.py"]}
+  {"paths": ["skills/local/lat/scripts/lat_watch.py", "skills/local/lat/scripts/keepalive.py", "skills/local/hcom-spawn/scripts/screen.py", "skills/local/lat/tests/test_watch.py", "docs/adr/0001-lat-stall-watcher.md"],
+   "tests": ["skills/local/lat/tests/test_watch.py"]}
 ]}

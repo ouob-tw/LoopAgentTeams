@@ -10,10 +10,10 @@ import subprocess
 import time
 import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from _lat_common import (
-    plugin_directory, run_cli, shared_lat_dir, write_text_atomic as _replace_locked,
-)
+from lat_session import CLIENTS, session_path
+from lat_preauth import run_cli, shared_lat_dir, write_text_atomic as _replace_locked
 from questions import (
     ANSWER_SOURCES,
     QUESTIONS_DIR,
@@ -80,6 +80,25 @@ def panel_enabled(env=None):
         and plugin.get("enabled") is True
         for plugin in plugins
     )
+
+
+def plugin_directory(kind, env=None):
+    """Resolve lat.panel directories; config discovery has a ten second timeout."""
+    env = os.environ if env is None else env
+    variable = f'HERDR_PLUGIN_{kind.upper()}_DIR'
+    if env.get(variable):
+        return Path(env[variable]).expanduser()
+    if kind == 'config':
+        try:
+            output = run_cli(['herdr', 'plugin', 'config-dir', 'lat.panel'], timeout=10, env=env)
+            if output.strip():
+                return Path(output.strip()).expanduser()
+        except ValueError:
+            pass
+        base = Path(env.get('XDG_CONFIG_HOME', Path.home() / '.config'))
+        return base / 'herdr/plugins/config/lat.panel'
+    base = Path(env.get('XDG_STATE_HOME', Path.home() / '.local/state'))
+    return base / 'herdr/plugins/lat.panel'
 
 
 def _bindings_path(config_dir=None):
@@ -305,17 +324,48 @@ def _show_notification(text, env=None):
         return "unknown"
 
 
+class JournalSession(dict):
+    """Only a validated LAT 2 session may select the journal reader or grant writer."""
+
+
 def session_record(workspace, session_id):
     """A controller's session record.
 
-    Records live in the shared .lat; an older one in a worktree's own .lat is still read there.
+    LAT 2 keeps the client record in XDG state and round journals in the workspace.
+    An active original session takes over after rollback. Its record may be shared.
     """
     workspace = Path(workspace)
     name = f"{session_id}.json"
     record_path = shared_lat_dir(workspace) / "sessions" / name
     if not record_path.exists():
         record_path = workspace / ".lat/sessions" / name
-    return json.loads(record_path.read_text(encoding="utf-8"))
+    for client in CLIENTS:
+        state = session_path(client, session_id)
+        if not state.is_file():
+            continue
+        record = json.loads(state.read_text())
+        if not isinstance(record, dict):
+            raise ValueError(f"Invalid session at {state}")
+        if (record.get("version"), record.get("session_id"), record.get("workspace")) != (
+                2, session_id, str(workspace.resolve())):
+            continue
+        if record.get("status") != "active" and record_path.exists():
+            legacy = json.loads(record_path.read_text())
+            if legacy.get("status") == "active":
+                return legacy
+        number = record.get("round")
+        if not isinstance(number, int) or number < 1 or not record.get("agent"):
+            raise ValueError(f"Invalid session record at {state}")
+        directory = workspace.resolve() / ".lat/v2/ledgers"
+        def snapshot(n):
+            return str(directory / f"{session_id}-r{n}.json")
+        if record.get("ledger") != snapshot(number):
+            raise ValueError("Session and ledger paths disagree")
+        history = [{"ledger_path": snapshot(n)} for n in range(1, number)]
+        return JournalSession(record, ledger_path=record["ledger"], history=history,
+                    hcom_name=record["agent"], state_path=str(state),
+                    decisions_path=str(shared_lat_dir(workspace) / "decisions"))
+    return json.loads(record_path.read_text())
 
 
 def _binding_decisions_path(binding):

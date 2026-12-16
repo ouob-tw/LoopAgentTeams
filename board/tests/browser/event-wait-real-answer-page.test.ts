@@ -15,7 +15,7 @@ import { closedForTask } from '../event-away-fixture.ts';
 import { call, cleanupEventBoard, inState, injected, setup, type Board } from '../event-task-fixture.ts';
 import { jsonLines, NODE, runCli, sleep, uvPython } from '../harness.ts';
 
-const PANEL = join(import.meta.dirname, '../../../skills/local/lat/herdr-panel/lat_panel.py');
+const PANEL = join(import.meta.dirname, '../../../skills/local/lat-legacy/herdr-panel/lat_panel.py');
 
 let browser: Browser | undefined;
 let tab: Tab;

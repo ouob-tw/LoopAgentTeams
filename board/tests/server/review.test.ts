@@ -18,7 +18,7 @@ import type { Review } from '../../src/lib/board/review.ts';
 
 setDefaultTimeout(60_000);
 
-const TOOL = join(import.meta.dirname, '../../../skills/local/lat/scripts/lat-unattended.py');
+const TOOL = join(import.meta.dirname, '../../../skills/local/lat-legacy/scripts/lat-unattended.py');
 const json = { 'content-type': 'application/json' };
 const FORM = { goal: '#577 按鈕字改「儲存」', done: ['#577 合併進開發分支', '測試全過'], scope: { ticket_confirmation: true, assume_defaults: true, prototype_decide: true }, maxHours: 12 };
 

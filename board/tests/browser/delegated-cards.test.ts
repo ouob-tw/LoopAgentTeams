@@ -17,8 +17,8 @@ import { CHROME, launchChrome, shot, type Browser, type Tab } from '../browser.t
 import { writeDelegated } from '../review-fixture.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 
-const TOOL = join(import.meta.dirname, '../../../skills/local/lat/scripts/lat-unattended.py');
-const PANEL = join(import.meta.dirname, '../../../skills/local/lat/herdr-panel/lat_panel.py');
+const TOOL = join(import.meta.dirname, '../../../skills/local/lat-legacy/scripts/lat-unattended.py');
+const PANEL = join(import.meta.dirname, '../../../skills/local/lat-legacy/herdr-panel/lat_panel.py');
 const WIDE = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
 const FORM = { goal: '#577 按鈕字改「儲存」', done: ['#577 合併進開發分支'], scope: { ticket_confirmation: true, assume_defaults: true, prototype_decide: true }, maxHours: 12 };

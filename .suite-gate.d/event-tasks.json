@@ -155,7 +155,7 @@
         "board/tests/event-away-fixture.ts",
         "board/tests/event-task-fixture.ts",
         "board/tests/fake-hcom.mjs",
-        "skills/local/lat/herdr-panel/*.py"
+        "skills/local/lat-legacy/herdr-panel/*.py"
       ],
       "tests": [
         "board/tests/browser/event-wait-real-answer-page.test.ts"

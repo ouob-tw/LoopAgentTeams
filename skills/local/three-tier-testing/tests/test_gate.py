@@ -1,0 +1,1112 @@
+import importlib.util
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/suite-gate.py'
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cached_script  # noqa: E402
+
+
+def load():
+    spec = importlib.util.spec_from_file_location('suite_gate', SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+gate = load()
+GIB = 2 ** 30
+
+
+def replace(path, text):
+    """Write atomically, so a gate fingerprinting meanwhile never sees a half-written file."""
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+# The host's global, system and environment Git config (e.g. a shared core.hooksPath) stay
+# out of tests.
+GIT_ENV = dict({k: v for k, v in os.environ.items()
+                if not k.startswith(('GIT_CONFIG', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX'))},
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+               GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t', GIT_COMMITTER_NAME='t',
+               GIT_COMMITTER_EMAIL='t@t')
+
+
+def git(cwd, *args):
+    subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True,
+                   env=GIT_ENV)
+
+
+def run_hook(command, cwd, env=None, hook_cwd=None):
+    payload = json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash',
+                          'tool_input': {'command': command}, 'cwd': str(cwd)})
+    return subprocess.run(cached_script.command(SCRIPT, 'hook'), input=payload, text=True,
+                          capture_output=True, env=env, timeout=60, cwd=hook_cwd)
+
+
+def rewrite_of(stderr):
+    """The ready-to-run command from a block message (it may span lines)."""
+    return stderr.split('\n  ', 1)[1].split('\nOnly the suite', 1)[0]
+
+
+def mapped_reply(stderr):
+    """(affected command, full suite with a purpose) from a mapped project's block message."""
+    affected = stderr.split('Run this instead:\n  ', 1)[1].split('\nIt runs the tests', 1)[0]
+    full = stderr.split('with a purpose:\n  ', 1)[1].split('\nReplace --reason', 1)[0]
+    return affected, full
+
+
+def rev(cwd, name):
+    return subprocess.run(['git', 'rev-parse', name], cwd=cwd, capture_output=True,
+                          text=True).stdout.strip()
+
+
+class GateCase(unittest.TestCase):
+
+    def setUp(self):
+        root = tempfile.TemporaryDirectory(prefix='suite-gate-test-')
+        self.addCleanup(root.cleanup)
+        self.tmp = Path(root.name).resolve()
+        self.assertEqual(self.tmp.parent, Path(tempfile.gettempdir()).resolve())
+        self.state = self.tmp / 'state'
+        self.config = self.tmp / 'config.json'
+        self.set_config(max_slots=2)
+        self.env = dict(GIT_ENV, SUITE_GATE_STATE_DIR=str(self.state), SUITE_GATE_REAP_WAIT='0',
+                        SUITE_GATE_CONFIG=str(self.config), HCOM_INSTANCE_NAME='tester',
+                        HCOM_TAG='t', HOME=str(self.tmp / 'home'),
+                        XDG_CONFIG_HOME=str(self.tmp / 'xdg-config'),
+                        XDG_STATE_HOME=str(self.tmp / 'xdg-state'),
+                        XDG_DATA_HOME=str(self.tmp / 'xdg-data'),
+                        XDG_CACHE_HOME=str(self.tmp / 'xdg-cache'),
+                        GH_CONFIG_DIR=str(self.tmp / 'gh-config'))
+        self.env.pop('CLAUDE_CODE_SESSION_ID', None)
+        self.env.pop('SUITE_GATE_TEST_TODAY', None)
+        self.install_fake_gh()
+        self.install_fake_ssh()
+        self.without_scopes()
+        self.assertTrue(Path(self.env['SUITE_GATE_STATE_DIR']).resolve().is_relative_to(self.tmp))
+        for name in ('gh', 'ssh'):
+            self.assertEqual(shutil.which(name, path=self.env['PATH']), str(self.tmp / 'bin' / name))
+        self.repo = self.tmp / 'repo'
+        self.repo.mkdir()
+        git(self.repo, 'init', '-q', '-b', 'main')
+        (self.repo / 'app.py').write_text('x = 1\n')
+        (self.repo / '.gitignore').write_text('ignored/\n.env.test\n')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'init')
+        self.counter = self.tmp / 'count'
+        self.procs = []
+        self.addCleanup(self.stop_procs)
+
+    def install_fake_gh(self):
+        self.gh_dir = self.tmp / 'gh'
+        self.gh_dir.mkdir()
+        fake = self.tmp / 'bin/gh'
+        fake.parent.mkdir()
+        fake.write_text(f"""#!{sys.executable}
+import json, sys
+from pathlib import Path
+d = Path({str(self.gh_dir)!r})
+with open(d / 'calls.jsonl', 'a') as log:
+    log.write(json.dumps(sys.argv[1:]) + '\\n')
+args = sys.argv[1:]
+if args == ['issue', 'list', '--state', 'open', '--label', 'test-cleanup',
+            '--json', 'number,url', '--limit', '1', '--repo', 'o/r']:
+    print('[]')
+elif (len(args) == 12 and args[:3] == ['issue', 'create', '--title'] and args[3]
+      and args[4:9] == ['--label', 'test-cleanup', '--label', 'ready-for-agent', '--body']
+      and args[9] and args[10:] == ['--repo', 'o/r']):
+    print('https://github.com/o/r/issues/7')
+else:
+    sys.exit('unexpected gh arguments')
+""")
+        fake.chmod(0o755)
+        self.env['PATH'] = f"{fake.parent}{os.pathsep}{self.env['PATH']}"
+
+    def install_fake_ssh(self):
+        self.remotes = self.tmp / 'remotes'
+        self.remotes.mkdir()
+        fake = self.tmp / 'bin/ssh'
+        fake.write_text(f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+remotes = Path({str(self.remotes)!r})
+options = ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=1',
+           '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4', 's3']
+if sys.argv[1:1+len(options)] != options or len(sys.argv) <= len(options) + 1:
+    sys.exit('unexpected ssh arguments')
+host, command = options[-1], ' '.join(sys.argv[1+len(options):])
+base = remotes / host
+if not base.is_dir() or (base / 'down').exists() or (base / 'freeze').exists():
+    print(f'ssh: connect to host {{host}} port 22: Connection timed out', file=sys.stderr)
+    sys.exit(255)
+home = base / 'home'
+home.mkdir(exist_ok=True)
+# A fresh login there: none of this machine's environment (a profile's CHROME, say) but
+# the basics, so what a host entry's `env` sets is all the suite sees beyond them.
+env = {{k: v for k, v in os.environ.items()
+       if k in ('LANG', 'LC_ALL', 'TMPDIR', 'USER', 'LOGNAME', 'SHELL')}}
+env.update(HOME=str(home), SUITE_GATE_PROC_ROOT=str(base / 'proc'),
+           PATH=f"{{base / 'bin'}}:{{os.environ['PATH']}}")
+os.chdir(home)
+os.execve('/bin/sh', ['sh', '-c', command], env)
+""")
+        fake.chmod(0o755)
+
+    def gh_calls(self):
+        path = self.gh_dir / 'calls.jsonl'
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def set_config(self, **values):
+        """Fast polling, and a floor of two, so tests that run two suites at once do not
+        depend on the real host's load."""
+        self.config.write_text(json.dumps(
+            dict({'poll_seconds': 0.05, 'report_seconds': 0.2, 'sample_seconds': 0.1,
+                  'min_slots': 2}, **values)))
+
+    def commit(self, cwd, message):
+        subprocess.run(['git', 'commit', '-qm', message], cwd=cwd, check=True,
+                       capture_output=True, env=getattr(self, 'env', os.environ))
+
+    def suite(self, code=0, sleep=0):
+        """A fake suite: count the run, optionally wait, print, exit with code."""
+        return (f'echo run >> {self.counter}; sleep {sleep}; echo suite-out; '
+                f'echo suite-err >&2; exit {code}')
+
+    def runs(self):
+        return len(self.counter.read_text().splitlines()) if self.counter.exists() else 0
+
+    def gate(self, *args, cwd=None, **kwargs):
+        return subprocess.run(cached_script.command(SCRIPT, *args), cwd=cwd or self.repo,
+                              env=self.env, capture_output=True, text=True, timeout=60, **kwargs)
+
+    def start(self, *args, cwd=None):
+        proc = subprocess.Popen(cached_script.command(SCRIPT, *args), cwd=cwd or self.repo,
+                                env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True)
+        self.procs.append(proc)
+        return proc
+
+    def finish(self, proc, timeout=60):
+        out, err = proc.communicate(timeout=timeout)
+        return proc.returncode, out, err
+
+    def stop_procs(self):
+        for proc in self.procs:
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate()
+
+    def records(self):
+        path = self.state / 'ledger.jsonl'
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def status(self):
+        result = self.gate('status', '--json', '--limit', '100')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def wait_until(self, condition, timeout=20, message='condition'):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if condition():
+                return
+            time.sleep(0.05)
+        self.fail(f'timed out waiting for {message}')
+
+    def blocker(self, name):
+        """A suite in a non-Git dir that holds a slot until its release file exists."""
+        directory = self.tmp / f'plain-{name}'
+        directory.mkdir()
+        release = self.tmp / f'release-{name}'
+        proc = self.start('run', '--', f'while [ ! -f {release} ]; do sleep 0.05; done',
+                          cwd=directory)
+        return proc, release
+
+    def without_scopes(self):
+        """Make the gate see no cgroup v2, so suites run in a plain new session."""
+        empty = self.tmp / 'no-cgroup'
+        empty.mkdir()
+        self.env['SUITE_GATE_CGROUP_ROOT'] = str(empty)
+
+    def fake_host(self, cores=32, idle=0.5, mem_gb=64, io=0.0, cpu=0.0, skip=()):
+        """Point the gate's host readings at fake files: /proc/stat with `cores` CPUs `idle`
+        idle since boot (the file never moves, so that is the idle share the gate sees),
+        MemAvailable in GiB and pressure `some avg10` percentages. Paths in skip are left
+        out; calling again rewrites the files."""
+        root = self.tmp / 'proc'
+        (root / 'pressure').mkdir(parents=True, exist_ok=True)
+        total = 1_000_000 * cores
+        files = {
+            'stat': f'cpu  {total - int(total * idle)} 0 0 {int(total * idle)} 0 0 0 0 0 0\n'
+                    + ''.join(f'cpu{n} 0 0 0 0 0 0 0 0 0 0\n' for n in range(cores)),
+            'meminfo': f'MemTotal: {128 * 2**20} kB\nMemAvailable: {int(mem_gb * 2**20)} kB\n',
+            'pressure/io': f'some avg10={io:.2f} avg60=0.00 avg300=0.00 total=0\n'
+                           'full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n',
+            'pressure/cpu': f'some avg10={cpu:.2f} avg60=0.00 avg300=0.00 total=0\n'
+                            'full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n',
+        }
+        for name, text in files.items():
+            path = root / name
+            if name in skip:
+                path.unlink(missing_ok=True)
+            else:
+                replace(path, text)
+        self.env['SUITE_GATE_PROC_ROOT'] = str(root)
+        return root
+
+
+class RunAndReuseTests(GateCase):
+
+    def test_content_changed_during_the_run_is_recorded_but_not_reused(self):
+        command = f'echo run >> {self.counter}; echo edit >> app.py'
+        result = self.gate('run', '--', command)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('content changed during the run', result.stderr)
+        self.assertIn('git status --porcelain', result.stderr)
+        record = self.records()[-1]
+        self.assertTrue(record['content_changed'])
+        self.assertFalse(record['reusable'])
+        git(self.repo, 'checkout', '--', 'app.py')
+        self.gate('run', '--', command)
+        self.assertEqual(self.runs(), 2)
+
+
+class StatusTests(GateCase):
+
+    def test_status_lists_records_and_filters_by_fingerprint(self):
+        self.gate('run', '--', self.suite())
+        self.gate('run', '--', self.suite(code=2))
+        fp = self.records()[0]['fingerprint']
+        text = self.gate('status').stdout
+        self.assertIn('Running (0/2 host slots)', text)
+        self.assertIn('PASS', text)
+        self.assertIn('FAIL exit 2', text)
+        only = json.loads(self.gate('status', '--json', '--fingerprint', fp[:10]).stdout)
+        self.assertEqual([r['fingerprint'] for r in only['records']], [fp])
+
+    def test_status_shows_running_and_waiting_suites(self):
+        self.set_config(max_slots=1)
+        a, release_a = self.blocker('a')
+        self.wait_until(lambda: len(self.status()['running']) == 1, message='running')
+        b, release_b = self.blocker('b')
+        self.wait_until(lambda: len(self.status()['waiting']) == 1, message='waiting')
+        text = self.gate('status').stdout
+        self.assertIn('Running (1/1 host slots):\n  t-tester', text)
+        self.assertIn('host slot', text)
+        release_a.touch()
+        release_b.touch()
+        self.finish(a)
+        self.finish(b)
+
+
+class AffectedCase(GateCase):
+
+    def setUp(self):
+        super().setUp()
+        self.log = self.tmp / 'affected.log'
+        files = {'src/app.py': '', 'src/util.py': '', 'tests/test_app.py': '',
+                 'tests/test_util.py': '', 'web/src/page.ts': '', 'web/tests/page.test.ts': '',
+                 'docs/guide.md': '', 'deps.lock': '', 'README.md': ''}
+        for name, text in files.items():
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).write_text(text)
+        self.registry = {
+            'integration_branch': 'main',
+            'full_suites': [{'command': self.full('root'), 'cwd': '.'},
+                            {'command': self.full('web'), 'cwd': 'web'}],
+            'affected': {
+                'commands': {'.': f'echo "$PWD {{tests}}" >> {self.log}',
+                             'web': f'echo "$PWD {{tests}}" >> {self.log}'},
+                'map': [
+                    {'paths': ['src/app.py'], 'tests': ['tests/test_app.py']},
+                    {'paths': ['src/util.py'], 'tests': ['tests/test_*.py']},
+                    {'paths': ['web/src/**'], 'tests': ['web/tests/**/*.test.ts']},
+                    {'paths': ['docs/**', '.suite-gate.json', '.suite-gate.d/**', '.gitignore'],
+                     'tests': []},
+                ],
+                'shared': ['deps.lock'],
+            },
+        }
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'mapped project')
+        git(self.repo, 'checkout', '-qb', 'feature')
+
+    def write_registry(self):
+        (self.repo / '.suite-gate.json').write_text(json.dumps(self.registry))
+
+    def full(self, name):
+        return f'echo {name} >> {self.counter}'
+
+    def full_runs(self):
+        return self.counter.read_text().split() if self.counter.exists() else []
+
+    def ran(self):
+        """(directory relative to the repo, [tests]) for each affected command that ran."""
+        if not self.log.exists():
+            return []
+        out = []
+        for line in self.log.read_text().splitlines():
+            directory, *tests = line.split()
+            out.append((os.path.relpath(directory, self.repo), tests))
+        return out
+
+    def touch(self, name, text='changed\n'):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
+class AffectedTests(AffectedCase):
+    def test_a_check_runs_in_its_directory_for_matching_changes_only(self):
+        self.registry['affected']['checks'] = [
+            {'paths': ['web/src/**'], 'cwd': 'web', 'command': f'echo "$PWD check" >> {self.log}'}]
+        self.write_registry()
+        self.touch('docs/guide.md')
+        self.assertEqual(self.gate('affected', '--base', 'main').returncode, 0)
+        self.assertEqual(self.ran(), [])
+        self.touch('web/src/page.ts')
+        result = self.gate('affected', '--base', 'main')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('checking in web:', result.stderr)
+        self.assertIn(('web', ['check']), self.ran())
+
+    def test_mapped_change_runs_selected_tests_per_directory_and_records_them(self):
+        self.touch('src/util.py')
+        self.touch('web/src/page.ts')
+        result = self.gate('affected')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ran(), [('.', ['tests/test_app.py', 'tests/test_util.py']),
+                                      ('web', ['tests/page.test.ts'])])
+        self.assertEqual(self.full_runs(), [])
+        for text in ('src/util.py', 'web/src/page.ts', 'merge-base of HEAD and main',
+                     'tests/test_app.py  (src/util.py matches src/util.py)',
+                     'web/tests/page.test.ts  (web/src/page.ts matches web/src/**)'):
+            self.assertIn(text, result.stderr)
+        root, web = self.records()
+        self.assertEqual((root['kind'], web['kind']), ('affected', 'affected'))
+        self.assertEqual(root['changed_files'], ['src/util.py', 'web/src/page.ts'])
+        self.assertEqual(root['selected_tests'], ['tests/test_app.py', 'tests/test_util.py'])
+        self.assertEqual(web['selected_tests'], ['web/tests/page.test.ts'])
+        self.assertEqual(web['rel_cwd'], 'web')
+        self.assertEqual(root['exit_code'], 0)
+        self.assertFalse(root['reusable'])
+        head = subprocess.run(['git', 'rev-parse', 'main'], cwd=self.repo, capture_output=True,
+                              text=True).stdout.strip()
+        self.assertEqual(root['base'], head)
+        status = self.gate('status').stdout
+        self.assertIn('(affected tests)', status)
+
+
+class CleanupCase(GateCase):
+
+    def setUp(self):
+        super().setUp()
+        self.registry = {'cleanup': {'github_repo': 'o/r', 'label': 'test-cleanup'}}
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'registry')
+        self.delay_file, self.code_file = self.tmp / 'delay', self.tmp / 'code'
+        self.before = self.tmp / 'before.sh'  # runs first; may change the repo mid-run
+        self.before.write_text('')
+        self.command = (f'sh {self.before}; echo run >> {self.counter}; '
+                        f'sleep $(cat {self.delay_file}); '
+                        f'echo suite-out; exit $(cat {self.code_file})')
+
+    def write_registry(self):
+        (self.repo / '.suite-gate.json').write_text(json.dumps(self.registry))
+
+    def run_suite(self, day, delay=0, code=0, rerun=True):
+        """Run the suite on day (YYYY-MM-DD); rerun makes it run even for passed content."""
+        self.delay_file.write_text(str(delay))
+        self.code_file.write_text(str(code))
+        self.env['SUITE_GATE_TEST_TODAY'] = day
+        flags = ['--rerun', 'speed sample'] if rerun else []
+        result = self.gate('run', *flags, '--', self.command)
+        self.assertEqual(result.returncode, code, result.stderr)
+        if 'already passed' not in result.stdout:
+            self.assertEqual(result.stdout, 'suite-out\n', 'the check never touches stdout')
+        return result
+
+    def unit(self):
+        [unit] = self.status()['cleanup']
+        return unit
+
+    def actions(self):
+        """The gh calls other than looking up the open issue."""
+        return [call[:3] for call in self.gh_calls()
+                if call[:2] not in (['issue', 'list'], ['issue', 'view'])]
+
+    def set_speed(self, baseline, samples):
+        """Replace the unit's baseline and later passes with exact numbers of seconds."""
+        path = self.state / 'state.json'
+        state = json.loads(path.read_text())
+        [unit] = state['cleanup'].values()
+        unit.update(baseline=baseline, baseline_source='given', samples=samples,
+                    sample_count=len(samples))
+        path.write_text(json.dumps(state))
+
+
+class CleanupTests(CleanupCase):
+
+    def test_more_than_30_days_triggers_on_any_run_even_a_failed_one(self):
+        self.run_suite('2026-01-01')
+        self.run_suite('2026-01-31', code=1)
+        self.assertEqual(self.gh_calls(), [], 'exactly 30 days is not due')
+        result = self.run_suite('2026-02-01', code=1)
+        list_call, create = self.gh_calls()
+        self.assertEqual(list_call, ['issue', 'list', '--state', 'open', '--label',
+                                     'test-cleanup', '--json', 'number,url', '--limit', '1',
+                                     '--repo', 'o/r'])
+        self.assertEqual(create[:4], ['issue', 'create', '--title', f'Test cleanup: {self.repo.name}'])
+        self.assertEqual(create[4:6], ['--label', 'test-cleanup'])
+        self.assertEqual(create[6:8], ['--label', 'ready-for-agent'])
+        self.assertEqual(create[-2:], ['--repo', 'o/r'])
+        body = create[create.index('--body') + 1]
+        self.assertIn('31 days since the last cleanup (2026-01-01)', body)
+        self.assertIn('cleanup verification', body)
+        self.assertNotIn('references/', body)
+        self.assertIn('cleanup-done', body)
+        self.assertIn('opened https://github.com/o/r/issues/7', result.stderr)
+        self.assertTrue(self.unit()['due'])
+
+    def test_a_median_of_exactly_130_percent_triggers_and_just_below_does_not(self):
+        self.run_suite('2026-01-01')
+        self.set_speed(100, [129, 129, 129])
+        self.run_suite('2026-01-02', code=1)  # a failed run is checked but adds no sample
+        self.assertEqual((self.unit()['median'], self.unit()['due']), (129, []))
+        self.assertEqual(self.gh_calls(), [])
+        self.set_speed(100, [130, 130, 130])
+        self.run_suite('2026-01-02', code=1)
+        [reason] = self.unit()['due']
+        self.assertIn('median 130s of the latest 3 passes is 130% of the baseline 100s', reason)
+        self.assertEqual(self.actions(), [['issue', 'create', '--title']])
+
+
+class HookTests(GateCase):
+
+    def formats(self, text):
+        return {'claude': text, 'codex-list': ['bash', '-lc', text]}
+
+    def test_unwrapped_full_suites_are_blocked_with_a_ready_to_run_rewrite(self):
+        """Only the suite command is replaced; everything around it stays as written."""
+        g, q = gate.gate_command, gate.shlex.quote
+        cases = {
+            'pytest': g('pytest'),
+            'FOO=1 timeout 600 uv run pytest -q': g('FOO=1 timeout 600 uv run pytest -q'),
+            'cd sub && uv run pytest -q': 'cd sub && ' + g('uv run pytest -q'),
+            'npm test 2>&1 | tail -5': g('npm test') + ' 2>&1 | tail -5',
+            'set -o pipefail\npytest 2>&1 | tail -20':
+                'set -o pipefail\n' + g('pytest') + ' 2>&1 | tail -20',
+            'pytest | tail -30; echo "exit=${PIPESTATUS[0]}"':
+                g('pytest') + ' | tail -30; echo "exit=${PIPESTATUS[0]}"',
+            "bash -lc 'go test ./...'": 'bash -lc ' + q(g('go test ./...')),
+            "bash -lc 'cd a && pytest' | tail": 'bash -lc ' + q('cd a && ' + g('pytest')) + ' | tail',
+            "APP_ENV=test bash -c 'pytest'": 'APP_ENV=test bash -c ' + q(g('pytest')),
+            "false && bash -c 'echo prep; pytest'":
+                'false && bash -c ' + q('echo prep; ' + g('pytest')),
+            "bash -c 'cd backend && pytest'; bun test":
+                'bash -c ' + q('cd backend && ' + g('pytest')) + '; ' + g('bun test'),
+            'pytest && cargo test': g('pytest') + ' && ' + g('cargo test'),
+            'cd a && pytest && cd ../b && bun test':
+                'cd a && ' + g('pytest') + ' && cd ../b && ' + g('bun test'),
+            'export APP_ENV=test; pytest': 'export APP_ENV=test; ' + g('pytest'),
+            'cd "$ROOT" && pytest --junitxml="$OUT/r.xml"':
+                'cd "$ROOT" && ' + g('pytest --junitxml="$OUT/r.xml"'),
+            'pytest # comment': g('pytest') + ' # comment',
+            'echo "# note"; pytest': 'echo "# note"; ' + g('pytest'),
+            'pytest "#"; pytest': 'pytest "#"; ' + g('pytest'),
+        }
+        for text, expected in cases.items():
+            for client, command in self.formats(text).items():
+                with self.subTest(client=client, text=text):
+                    result = run_hook(command, self.repo, self.env)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(rewrite_of(result.stderr), expected)
+
+
+class MappedHookTests(AffectedCase):
+    def test_the_affected_reply_passes_the_hook_and_runs_the_selected_tests(self):
+        self.touch('src/app.py')
+        blocked = run_hook('cd web && bun test 2>&1 | tail -30', self.repo, self.env)
+        affected, _ = mapped_reply(blocked.stderr)
+        self.assertEqual(run_hook(affected, self.repo, self.env).returncode, 0)
+        result = subprocess.run(affected, shell=True, cwd=self.repo, env=self.env,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ran(), [('.', ['tests/test_app.py'])])
+        self.assertEqual(self.full_runs(), [])
+
+
+class PrePushCase(AffectedCase):
+
+    def setUp(self):
+        super().setUp()
+        self.remote = self.tmp / 'remote.git'
+        git(self.tmp, 'init', '-q', '--bare', str(self.remote))
+        git(self.repo, 'remote', 'add', 'origin', str(self.remote))
+        self.hook = self.repo / '.git/hooks/pre-push'
+
+    def install(self, *extra, repo=None):
+        return self.gate('install-pre-push', '--repo', str(repo or self.repo), *extra)
+
+    def push(self, *args):
+        return subprocess.run(['git', 'push', '-q', 'origin', *args], cwd=self.repo,
+                              env=self.env, capture_output=True, text=True, timeout=120)
+
+    def fill(self, refused):
+        """Run every release command a refused push printed."""
+        prefix = 'suite-gate:   cd '
+        commands = [line[len(prefix) - 3:] for line in refused.stderr.splitlines()
+                    if line.startswith(prefix)]
+        self.assertTrue(commands, refused.stderr)
+        for command in commands:
+            self.assertIn('run --purpose release --', command)
+            result = subprocess.run(command, shell=True, cwd=self.tmp, env=self.env,
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return commands
+
+
+class PrePushTests(PrePushCase):
+
+    def setUp(self):
+        super().setUp()
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_registered_release(self):
+        result = self.gate('run', '--registered', '--purpose', 'release')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(self.full_runs()), ['root', 'web'])
+        self.assertEqual(self.push('main').returncode, 0)
+
+    def test_main_and_tags_need_a_pass_of_every_registered_suite(self):
+        self.assertEqual(self.push('feature').returncode, 0)
+        refused = self.push('main')
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('push refused', refused.stderr)
+        self.assertIn(f"    .: {self.full('root')}", refused.stderr)
+        self.assertIn(f"    web: {self.full('web')}", refused.stderr)
+        self.assertNotIn('work tree differs', refused.stderr)
+        self.assertEqual(self.full_runs(), [], 'the check itself runs nothing')
+        self.assertEqual(len(self.fill(refused)), 2)
+        self.assertEqual(sorted(self.full_runs()), ['root', 'web'])
+        self.assertEqual({r['purpose'] for r in self.records()}, {'release'})
+        self.assertEqual(self.push('main').returncode, 0)
+        git(self.repo, 'tag', 'v1')
+        self.assertEqual(self.push('v1').returncode, 0)
+        self.touch('src/app.py')
+        git(self.repo, 'commit', '-qam', 'change')
+        self.assertEqual(self.push('feature').returncode, 0, 'other branches are not checked')
+        git(self.repo, 'tag', '-a', 'v2', '-m', 'v2')
+        refused = self.push('v2')
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('refs/tags/v2', refused.stderr)
+        self.assertIn('--no-verify', refused.stderr)
+        self.assertEqual(self.push('--no-verify', 'v2').returncode, 0)
+        self.assertEqual(self.push(':refs/tags/v2').returncode, 0, 'deletions are not checked')
+        for cwd in (self.repo, self.repo / 'web'):
+            suite = self.full('root' if cwd == self.repo else 'web')
+            result = self.gate('run', '--purpose', 'release', '--', suite, cwd=cwd)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        runs = len(self.full_runs())
+        self.assertEqual(self.push('v2').returncode, 0, 'a release pass counts')
+        self.assertEqual(len(self.full_runs()), runs)
+
+
+class LightAdmissionRuleTests(unittest.TestCase):
+
+    def config(self, **values):
+        return dict(gate.DEFAULTS, **values)
+
+    def host(self, free=16.0, mem_gb=32, brake=False, io=0.0):
+        return {'cpu_free_cores': free, 'mem_available_bytes': mem_gb * GIB,
+                'pressure': {'io': io, 'cpu': 0.0}, 'brake': {'on': brake},
+                'unreadable': {'load': [], 'pressure': []}}
+
+    def test_a_full_suite_past_the_floor_counts_unused_light_reservations(self):
+        config, host = self.config(), self.host(free=8)
+        self.assertEqual(gate.admission(config, [(0, 0)], (4, GIB), host), (True, None))
+        self.assertEqual(gate.admission(config, [(0, 0)], (4, GIB), host, [(2, 0), (3, 0)]),
+                         (False, 'not enough CPU: needs 4 cores, 3 available'))
+        self.assertEqual(gate.admission(config, [], (4, GIB), self.host(free=0), [(9, 0)]),
+                         (True, None), 'below the floor light runs do not matter')
+
+
+class PostMergeTests(AffectedCase):
+
+    def post_merge(self, *args):
+        return self.gate('affected', '--base', 'main', '--purpose', 'post-merge', *args)
+
+    def summary(self):
+        found = [r for r in self.records() if r.get('kind') == 'affected-summary']
+        self.assertEqual(len(found), 1, self.records())
+        return found[0]
+
+    def merge(self, *names):
+        for name in names:
+            self.touch(name)
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'batch')
+
+    def checkouts_left(self):
+        """Temporary checkout directories and extra worktree entries still present."""
+        listed = subprocess.run(['git', 'worktree', 'list', '--porcelain'], cwd=self.repo,
+                                capture_output=True, text=True, env=GIT_ENV).stdout
+        entries = [line for line in listed.splitlines() if line.startswith('worktree ')]
+        parent = self.state / 'checkouts'
+        return [p.name for p in parent.iterdir()] if parent.exists() else [], entries[1:]
+
+    def test_one_failing_directory_fails_the_whole_run(self):
+        self.registry['affected']['commands']['web'] = 'true {tests}; exit 3'
+        self.write_registry()
+        self.merge('src/app.py', 'web/src/page.ts')
+        result = self.post_merge()
+        self.assertEqual(result.returncode, 3)
+        summary = self.summary()
+        self.assertFalse(summary['passed'])
+        self.assertEqual(summary['exit_code'], 1)
+        self.assertEqual([(g['dir'], g['exit_code']) for g in summary['groups']],
+                         [('.', 0), ('web', 3)])
+        self.assertEqual(self.checkouts_left(), ([], []))
+
+
+class NoMapTests(AffectedCase):
+
+    def setUp(self):
+        super().setUp()
+        del self.registry['affected']
+        self.write_registry()
+        self.touch('src/app.py')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'feature work')
+
+    def summaries(self):
+        return [r for r in self.records() if r.get('kind') == 'affected-summary']
+
+    def test_pre_merge_runs_every_full_suite_once_and_the_next_steps_reuse_it(self):
+        start = rev(self.repo, 'main')
+        first = self.gate('affected', '--purpose', 'pre-merge')
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn('runs every registered full suite once', first.stderr)
+        self.assertEqual(sorted(self.full_runs()), ['root', 'web'])
+        summary = self.summaries()[-1]
+        self.assertEqual((summary['purpose'], summary['passed'], summary['base']),
+                         ('pre-merge', True, start))
+        self.assertEqual(summary['changed_files'], ['.suite-gate.json', 'src/app.py'])
+        self.assertEqual([(g['kind'], g['dir'], g['reused']) for g in summary['groups']],
+                         [('full-suite', '.', None), ('full-suite', 'web', None)])
+        ran = [r for r in self.records() if not r.get('kind')]
+        self.assertEqual({(r['purpose'], r['run_id']) for r in ran},
+                         {('pre-merge', summary['run_id'])})
+
+        again = self.gate('affected', '--purpose', 'pre-merge')
+        self.assertEqual(again.returncode, 0, again.stderr)
+        git(self.repo, 'checkout', '-q', 'main')
+        git(self.repo, 'merge', '-q', '--ff-only', 'feature')
+        after = self.gate('affected', '--base', start, '--purpose', 'post-merge')
+        self.assertEqual(after.returncode, 0, after.stderr)
+        self.assertEqual(sorted(self.full_runs()), ['root', 'web'], 'nothing ran again')
+        for summary, purpose in zip(self.summaries()[1:], ('pre-merge', 'post-merge')):
+            with self.subTest(purpose=purpose):
+                self.assertEqual((summary['purpose'], summary['passed']), (purpose, True))
+                self.assertEqual([g['reused']['run_id'] for g in summary['groups']],
+                                 [self.summaries()[0]['run_id']] * 2)
+
+    def test_changed_content_runs_again_and_a_failing_suite_fails_the_summary(self):
+        self.assertEqual(self.gate('affected', '--purpose', 'pre-merge').returncode, 0)
+        self.registry['full_suites'][1]['command'] = 'exit 3'
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'fix after review')
+        result = self.gate('affected', '--purpose', 'pre-merge')
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(sorted(self.full_runs()), ['root', 'root', 'web'])
+        summary = self.summaries()[-1]
+        self.assertFalse(summary['passed'])
+        self.assertEqual([g['exit_code'] for g in summary['groups']], [0, 3])
+
+    def test_without_a_purpose_it_points_at_the_pre_merge_run(self):
+        result = self.gate('affected')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('no affected-test map', result.stderr)
+        self.assertIn('While editing, run the test files you choose', result.stderr)
+        self.assertIn('affected --purpose pre-merge', result.stderr)
+        self.assertEqual((self.full_runs(), self.records()), ([], []))
+
+    def test_post_merge_reuses_a_pass_without_preparing_its_directory(self):
+        self.touch('bun.lock', '{}\n')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'lockfile')
+        fake = self.tmp / 'fake-bin'
+        fake.mkdir()
+        (fake / 'bun').write_text(f'#!/bin/sh\necho "$@" >> {self.tmp}/bun.log\nexit 42\n')
+        (fake / 'bun').chmod(0o755)
+        self.env['PATH'] = f"{fake}:{self.env['PATH']}"
+        start = rev(self.repo, 'main')
+        self.assertEqual(self.gate('affected', '--purpose', 'pre-merge').returncode, 0)
+        git(self.repo, 'checkout', '-q', 'main')
+        git(self.repo, 'merge', '-q', '--ff-only', 'feature')
+        after = self.gate('affected', '--base', start, '--purpose', 'post-merge')
+        self.assertEqual(after.returncode, 0, after.stderr)
+        self.assertFalse((self.tmp / 'bun.log').exists(), 'bun install ran')
+        self.assertTrue(all(g['reused'] for g in self.summaries()[-1]['groups']))
+
+    def test_guidance_names_a_base_when_the_registry_has_no_integration_branch(self):
+        del self.registry['integration_branch']
+        self.write_registry()
+        guidance = self.gate('affected').stderr
+        command = guidance.split('\n  ', 1)[1].split('\n', 1)[0]
+        self.assertTrue(command.endswith(' affected --base <commit this branch started from> '
+                                         '--purpose pre-merge'), command)
+        start = rev(self.repo, 'main')
+        result = self.gate(*shlex.split(command.replace(
+            '<commit this branch started from>', start))[5:])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(self.full_runs()), ['root', 'web'])
+
+    def test_without_registered_full_suites_nothing_runs(self):
+        del self.registry['full_suites']
+        self.write_registry()
+        result = self.gate('affected', '--purpose', 'pre-merge')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('full_suites must list', result.stderr)
+        self.assertEqual(self.records(), [])
+
+
+class BackgroundRunTests(PrePushCase):
+    def setUp(self):
+        super().setUp()
+        git(self.repo, 'checkout', '-q', 'main')
+        self.registry['full_suites'][1]['depends_on'] = []
+        self.registry['cleanup'] = {'github_repo': 'o/r'}
+        self.commit_registry()
+
+    def commit_registry(self):
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'registry')
+
+    def test_push_reuses_the_background_pass_of_the_same_content(self):
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(self.gate('background', '--repo', str(self.repo)).returncode, 0)
+        result = self.push('main')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('every registered full suite passed', result.stderr)
+
+
+class RemoteMixin:
+
+    def brake_here(self, hosts=('s3',), **config):
+        self.fake_host(io=90.0)
+        self.set_config(min_slots=0, max_slots=2, remote_connect_seconds=1, hosts=list(hosts),
+                        **config)
+
+    def unbrake_here(self):
+        self.fake_host(io=0.0)
+
+    def add_host(self, name, io=0.0, cpu=0.0):
+        """A reachable host: its home, pressure files and bin/ (a systemd-run that fails, so
+        no test starts a real user scope through it)."""
+        base = self.remotes / name
+        (base / 'home').mkdir(parents=True, exist_ok=True)
+        (base / 'bin').mkdir(exist_ok=True)
+        self.host_tool(name, 'systemd-run', 'exit 1')
+        self.host_pressure(name, io, cpu)
+        return base
+
+    def host_pressure(self, name, io=0.0, cpu=0.0):
+        proc = self.remotes / name / 'proc/pressure'
+        proc.mkdir(parents=True, exist_ok=True)
+        for key, value in (('io', io), ('cpu', cpu)):
+            (proc / key).write_text(f'some avg10={value:.2f} avg60=0.00 avg300=0.00 total=0\n')
+
+    def host_tool(self, name, tool, body):
+        path = self.remotes / name / 'bin' / tool
+        path.write_text(f'#!/bin/sh\n{body}\n')
+        path.chmod(0o755)
+
+
+class OffloadTests(RemoteMixin, GateCase):
+    def test_remote_uv_prepares_registered_and_no_sync_extras(self):
+        host = self.add_host('s3')
+        self.brake_here()
+        uv = host / 'bin/uv'
+        uv.write_text(f'''#!{sys.executable}
+import os, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args == ['python', 'find', '3.13']:
+    sys.exit(0)
+if args == ['sync', '--frozen', '--python', '3.13', '--extra', 'dev', '--group', 'lint']:
+    Path('.venv').mkdir(exist_ok=True)
+elif args == ['run', '--no-sync', '--extra', 'dev', 'python', '-c', 'pass']:
+    sys.exit(0 if os.getenv('UV_PYTHON') == '3.13' and Path('.venv').is_dir() else 1)
+else:
+    sys.exit(2)
+''')
+        uv.chmod(0o755)
+        bad = [uv, 'sync', '--frozen', '--python', '3.13', '--extra dev', '--group', 'lint']
+        self.assertEqual(subprocess.run(bad, cwd=host).returncode, 2)
+        (self.repo / 'uv.lock').write_text('version = 1\n')
+        (self.repo / '.python-version').write_text('3.13\n')
+        (self.repo / 'pyproject.toml').write_text('[project]\nname = "demo"\n')
+        registry = {'full_suites': [{'command': 'uv run --group lint python -c pass'}]}
+        (self.repo / '.suite-gate.json').write_text(json.dumps(registry))
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'pinned project')
+        result = self.gate('run', '--', 'uv run --no-sync --extra dev python -c pass')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.records()[-1]['host'], host.name)
+
+    def test_a_pass_there_is_reused_here_and_status_shows_the_run_there(self):
+        self.add_host('s3')
+        self.brake_here()
+        release = self.tmp / 'release'
+        suite = f'echo run >> {self.counter}; while [ ! -f {release} ]; do sleep 0.05; done'
+        proc = self.start('run', '--', suite)
+        self.wait_until(lambda: [h.get('phase') for h in self.status()['remote']] == ['running'],
+                        message='running on s3')
+        [held] = self.status()['remote']
+        self.assertEqual((held['host'], held['agent'], held['command']), ('s3', 't-tester', suite))
+        shown = self.gate('status').stdout
+        self.assertIn('On other hosts (1 running; hosts: s3):', shown)
+        self.assertIn(f'  s3  running  t-tester  ', shown)
+        release.touch()
+        code, _, err = self.finish(proc)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.records()[-1]['reusable'])
+        self.unbrake_here()
+        again = self.gate('run', '--', suite)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn('already passed', again.stdout)
+        self.assertIn('ran on:      s3 (another host)', again.stdout)
+        self.assertEqual(self.runs(), 1)
+
+
+class RemoteRetryTests(RemoteMixin, AffectedCase):
+    def setUp(self):
+        super().setUp()
+        self.add_host('s3')
+
+    def mark(self, **changes):
+        self.registry.update(changes)
+        self.write_registry()
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'marks')
+
+    def where(self, there, here):
+        """A command running `there` on any other host and `here` on this one. Before it
+        ends there it frees this host (as unbrake_here()), so the run here starts at once."""
+        free = self.tmp / 'proc/pressure/io.free'
+        free.write_text('some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n'
+                        'full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n')
+        unbrake = (f'cp {free} {free}.tmp && mv {free}.tmp {self.tmp}/proc/pressure/io')
+        return (f'echo run >> {self.counter}; case "$PWD" in {self.remotes}/*) {unbrake}; '
+                f'{there};; *) {here};; esac')
+
+    def gaps(self):
+        return {g['host']: g for g in self.status()['remote_gaps']}
+
+    def test_an_affected_group_sent_there_runs_again_here_and_the_summary_has_it(self):
+        self.brake_here()
+        self.mark(affected=dict(self.registry['affected'], commands=dict(
+            self.registry['affected']['commands'],
+            **{'.': self.where('echo "bash: pytest: command not found" >&2; exit 127',
+                               f'echo "$PWD {{tests}}" >> {self.log}')})))
+        self.touch('src/app.py')
+        result = self.gate('affected', '--base', 'HEAD', '--purpose', 'pre-merge')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('it is not recorded as a pass or a fail and it runs here at once',
+                      result.stderr)
+        self.assertEqual(self.ran(), [('.', ['tests/test_app.py'])])
+        [group] = [r for r in self.records() if r.get('kind') == 'affected']
+        self.assertEqual((group['host'], group['exit_code']), (None, 0))
+        [summary] = [r for r in self.records() if r.get('kind') == 'affected-summary']
+        self.assertTrue(summary['passed'])
+        [entry] = summary['groups']
+        self.assertEqual((entry['kind'], entry['dir'], entry['exit_code'], entry['reused']),
+                         ('affected', '.', 0, None))
+        self.assertIn('pytest: command not found', self.gaps()['s3']['missing'])
+
+
+class QueueTests(GateCase):
+    def test_build_runs_directly(self):
+        self.assertIn('directly', self.gate('--help').stdout)
+        (self.repo / '.suite-gate.json').write_text('{"heavy":["*bun run build"]}')
+        self.assertEqual(run_hook('bun run build', self.repo, self.env).returncode, 0)
+        self.assertEqual(self.gate('light', '--', 'true').returncode, 2)
+
+    def test_slot_limit_comes_from_the_config(self):
+        self.set_config(max_slots=1)
+        a, release_a = self.blocker('a')
+        self.wait_until(lambda: len(self.status()['running']) == 1, message='one running')
+        b, release_b = self.blocker('b')
+        self.wait_until(lambda: len(self.status()['waiting']) == 1, message='second queued')
+        release_b.touch()
+        time.sleep(0.3)
+        self.assertIsNone(b.poll(), 'the queued suite must not start while the slot is taken')
+        release_a.touch()
+        self.assertEqual(self.finish(a)[0], 0)
+        self.assertEqual(self.finish(b)[0], 0)
+
+    def test_two_identical_requests_run_once(self):
+        first = self.start('run', '--', self.suite(sleep=1))
+        self.wait_until(lambda: self.runs() == 1, message='first run to start')
+        second = self.start('run', '--', self.suite(sleep=1))
+        self.assertEqual(self.finish(first)[0], 0)
+        code, out, err = self.finish(second)
+        self.assertEqual(code, 0)
+        self.assertIn('already passed', out)
+        self.assertIn('waiting for t-tester', err)
+        self.assertEqual(self.runs(), 1)
+
+
+class MapFallbackTests(AffectedCase):
+    def test_an_unmapped_file_runs_every_full_suite_through_the_gate_then_reuses_it(self):
+        self.touch('README.md')
+        self.touch('src/app.py')
+        result = self.gate('affected')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('needs the full suite (map fallback)', result.stderr)
+        self.assertIn('README.md: not in the affected-test map', result.stderr)
+        self.assertEqual(self.full_runs(), ['root', 'web'])
+        self.assertEqual(self.ran(), [])
+        root, web = self.records()
+        for record in (root, web):
+            self.assertEqual(record['purpose'], 'map-fallback')
+            self.assertEqual(record['trigger_files'], ['README.md'])
+            self.assertTrue(record['reusable'])
+            self.assertNotIn('kind', record)
+        self.assertEqual(web['rel_cwd'], 'web')
+        self.assertEqual(root['fingerprint'],
+                         gate.fingerprint(self.repo, [self.full('root')])['fingerprint'])
+        again = self.gate('affected')
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(again.stdout.count('already passed'), 2)
+        self.assertEqual(self.full_runs(), ['root', 'web'])
+        notes = self.records()[2:]
+        self.assertEqual([(n['kind'], n['purpose'], n['trigger_files'], n['reused_fingerprint'])
+                          for n in notes],
+                         [('reuse', 'map-fallback', ['README.md'], r['fingerprint'])
+                          for r in (root, web)])
+        self.assertIn('REUSED pass of', self.gate('status').stdout)
+        self.gate('affected')
+        self.assertEqual(self.full_runs(), ['root', 'web'], 'reuse notes never block reuse')
+
+class LargeSelectionTests(AffectedCase):
+    """With affected.full_suite_share, a selection over that share of a suite directory's test
+    files runs the directory's full suite instead. Changes are measured from HEAD."""
+
+    def setUp(self):
+        super().setUp()
+        for name in ('a', 'b', 'c'):
+            self.touch(f'web/tests/{name}.test.ts', '')
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-qm', 'more web tests')
+
+    def share(self, value):
+        self.registry['affected']['full_suite_share'] = value
+        self.write_registry()
+        git(self.repo, 'commit', '-qam', 'share set')
+
+    def test_a_selection_over_the_share_runs_the_directory_full_suite_and_records_why(self):
+        self.share(0.5)
+        for name in ('a', 'b', 'c'):
+            self.touch(f'web/tests/{name}.test.ts')
+        self.touch('src/app.py')
+        result = self.gate('affected', '--base', 'HEAD')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('the selection covers 3 of 4 test files in web, over the share of 0.5 '
+                      'set in affected.full_suite_share; running its full suite instead',
+                      result.stderr)
+        self.assertEqual(self.full_runs(), ['web'])
+        self.assertEqual(self.ran(), [('.', ['tests/test_app.py'])])
+        web = next(r for r in self.records() if r.get('rel_cwd') == 'web')
+        self.assertEqual((web['purpose'], web['selected_tests'], web['suite_tests'], web['share']),
+                         ('large-selection', ['web/tests/a.test.ts', 'web/tests/b.test.ts',
+                                              'web/tests/c.test.ts'], 4, 0.5))
+        self.assertTrue(web['reusable'])
+        self.assertIn('purpose: large selection, 3 of 4 test files', self.gate('status').stdout)
+
+
+class AutomaticRerunTests(GateCase):
+    def run_failure(self, persistent):
+        self.env['PYTHONDONTWRITEBYTECODE'] = '1'
+        runner = f'{shlex.quote(sys.executable)} -m unittest'
+        registry = {'full_suites': [{'command': runner + ' discover -s .'}],
+                    'affected': {'commands': {'.': runner + ' {tests}'},
+                                 'map': [{'paths': ['app.py'], 'tests': ['test_once.py']}]}}
+        (self.repo / '.suite-gate.json').write_text(json.dumps(registry))
+        (self.repo / 'test_once.py').write_text(f'''import unittest
+from pathlib import Path
+
+class Fails(unittest.TestCase):
+    def test_once(self):
+        marker = Path({str(self.counter)!r})
+        with marker.open('a') as out:
+            out.write('attempt\\n')
+        self.assertFalse({persistent} or len(marker.read_text().splitlines()) == 1)
+''')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'failing suite')
+        result = self.gate('run', '--reason', 'automatic retry', '--', runner + ' discover -s .')
+        self.assertEqual(self.runs(), 2, result.stderr)
+        [record] = self.records()
+        [retry] = record['rerun']['runs']
+        self.assertEqual(retry['command'], runner + ' test_once.py')
+        expected = int(persistent)
+        self.assertEqual((result.returncode, record['exit_code'], retry['exit_code']), (expected,) * 3)
+        self.assertEqual(record['rerun_only'], not persistent)
+        self.assertEqual(record['reusable'], not persistent)
+        self.assertEqual('PASSED ONLY ON RERUN' in self.gate('status').stdout, not persistent)
+
+    def test_pass_only_on_retry(self):
+        self.run_failure(False)
+
+    def test_fails_again(self):
+        self.run_failure(True)
+
+
+class MixedGateTests(AffectedCase):
+    def test_one_slot_and_cross_version_reuse(self):
+        from unittest.mock import patch
+
+        old = SCRIPT.parents[3] / 'local/three-tier-testing-legacy/scripts/suite-gate.py'
+        if not old.is_file():
+            self.skipTest('v1 gate removed from this checkout')
+        self.env['PYTHONDONTWRITEBYTECODE'] = '1'
+        self.set_config(max_slots=1)
+        args = ('run', '--purpose', 'release', '--', self.full('root'))
+        with patch.object(sys.modules[__name__], 'SCRIPT', old):
+            holder, release = self.blocker('v1')
+        try:
+            self.wait_until(lambda: len(self.status()['running']) == 1)
+            queued = self.start(*args)
+            self.wait_until(lambda: len(self.status()['waiting']) == 1)
+            self.assertIsNone(queued.poll())
+            self.assertEqual(self.full_runs(), [])
+        finally:
+            release.touch()
+        self.assertEqual(self.finish(holder)[0], 0)
+        self.assertEqual(self.finish(queued)[0], 0)
+        record = self.records()[-1]
+        with patch.object(sys.modules[__name__], 'SCRIPT', old):
+            self.assertIn(record, self.status()['records'])
+            reused = self.gate(*args)
+        self.assertEqual(reused.returncode, 0, reused.stderr)
+        self.assertIn('already passed', reused.stdout)
+        self.assertEqual(self.records()[-1]['reused_fingerprint'], record['fingerprint'])
+        self.assertEqual(self.full_runs(), ['root'])

@@ -1,4 +1,6 @@
-# LAT 壓縮後恢復：使用方式
+# 舊版 LAT 壓縮後恢復
+
+兩版並存時請改用[版本分流](../skills/local/lat/references/hook-setup.md)。下列安裝方式只適用於單獨使用舊版的環境。
 
 此功能供 Codex 與 Claude 的 LAT 主控使用。安裝一次後，在專案對 Agent 說「用 LAT 處理這個任務」即可；主控會登記目前對話，結束或取消時停用。以下指令預設為 Codex；Claude 的差異見「Claude Code」一節。
 
@@ -7,7 +9,7 @@
 先依 README 安裝 LAT 技能，確認 `uv` 可執行。以下使用預設技能位置；若位置不同，修改 `lat_dir`。`codex_home` 須指向實際使用的 Codex 設定目錄。
 
 ```bash
-lat_dir="$HOME/.agents/skills/lat"
+lat_dir="$HOME/.agents/skills/lat-legacy"
 codex_home="${CODEX_HOME:-$HOME/.codex}"
 uv run --no-project python "$lat_dir/scripts/lat-session.py" install \
   --codex-home "$codex_home" --preview
@@ -40,7 +42,7 @@ LAT 主控讀完專案設定後，先登記對話，再建立進度清單。可�
 
 手動 `/compact`、自動壓縮或接回同一對話時，hook 會提示主控先完整重讀 LAT 規則、進度與待決紀錄，再核對 tracker 與既有授權，接著繼續原任務。沒有真人答覆的決策仍然等待，缺少獨立審查的工作不能宣告完成。可做一次 `/compact` 後說「繼續」，查看工具紀錄是否先重讀上述檔案。
 
-使用者每次傳新訊息給主控時，hook 會列出主控仍待答的題目，提醒它判斷是否撤回過時的題目或改版（見[撤回過時題目](../skills/local/lat/references/question-panel.md#撤回過時題目)）。這個提醒是後來新增的事件，已安裝過的人要重跑上面的 install，Codex 再到 `/hooks` 信任新項目，主控重開後生效。
+使用者每次傳新訊息給主控時，hook 會列出主控仍待答的題目，提醒它判斷是否撤回過時的題目或改版（見[撤回過時題目](../skills/local/lat-legacy/references/question-panel.md#撤回過時題目)）。這個提醒是後來新增的事件，已安裝過的人要重跑上面的 install，Codex 再到 `/hooks` 信任新項目，主控重開後生效。
 
 啟用前發生的壓縮不受保護。`/clear`、fork 與新對話不繼承主控標記；`/clear` 不會停用舊紀錄，日後接回舊對話仍可恢復。正常交付／取消會停用該筆紀錄。
 
@@ -67,4 +69,4 @@ uv run --no-project python "$lat_dir/scripts/lat-session.py" uninstall \
   --codex-home "$codex_home"
 ```
 
-重新啟動 Codex 後生效。只移除 LAT command；技能、session 紀錄、備份及信任設定仍保留。詳細主控程序見 [主控恢復參考](../skills/local/lat/references/recovery.md)。
+重新啟動 Codex 後生效。只移除 LAT command；技能、session 紀錄、備份及信任設定仍保留。詳細主控程序見 [主控恢復參考](../skills/local/lat-legacy/references/recovery.md)。

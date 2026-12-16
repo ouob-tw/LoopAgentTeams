@@ -17,7 +17,7 @@ notifies the controller. Ctrl+E toggles the V1 raw-file editor.
 """
 import asyncio
 import dataclasses
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -1656,7 +1656,7 @@ class Panel(App):
         self.load(disk)
 
     def archive_now(self):
-        return datetime.now().astimezone()
+        return datetime.now(timezone.utc)
 
     def archive_recorded(self):
         """Archive overdue, unchanged sections without creating a notification."""
@@ -1690,7 +1690,7 @@ class Panel(App):
         self.render_status()
 
     def backup_draft(self, text):
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", dir=self.path.parent,
             prefix=f"{self.path.stem}-draft-{stamp}-", suffix=".md", delete=False,

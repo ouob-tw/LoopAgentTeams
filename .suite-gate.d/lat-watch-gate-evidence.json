@@ -1,4 +1,4 @@
 {"map": [
-  {"paths": ["skills/local/lat/scripts/lat-watch.py", "skills/local/three-tier-testing/scripts/suite-gate.py"],
-   "tests": ["skills/local/lat/tests/test_lat_watch_gate_live.py"]}
+  {"paths": ["skills/local/lat-legacy/scripts/lat-watch.py", "skills/local/three-tier-testing-legacy/scripts/suite-gate.py"],
+   "tests": ["skills/local/lat-legacy/tests/test_lat_watch_gate_live.py"]}
 ]}

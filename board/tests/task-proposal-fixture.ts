@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { logged, runCli, startFixture, until, uvPython, type CliResult, type Fixture } from './harness.ts';
 
 export const CLI = join(import.meta.dir, '../../skills/local/task-proposal/scripts/task-proposal.py');
-export const LAT_DIR = join(import.meta.dir, '../../skills/local/lat');
+export const LAT_DIR = join(import.meta.dir, '../../skills/local/lat-legacy');
 
 export interface AgentDouble {
 	client: 'claude' | 'codex';

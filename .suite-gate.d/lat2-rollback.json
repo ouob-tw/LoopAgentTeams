@@ -1,8 +1,8 @@
 {"map": [
-  {"paths": ["skills/next/lat/scripts/lat_rollback.py", "skills/next/lat/scripts/lat_dispatch.py",
-             "skills/next/lat/scripts/lat_session.py", "skills/next/lat/scripts/lat_handover.py",
-             "skills/next/lat/scripts/_journal.py", "skills/next/lat/scripts/lat_ledger.py",
-             "skills/next/lat/tests/test_rollback.py", "skills/local/lat/scripts/lat-ledger.py",
-             "skills/local/lat/scripts/lat-dispatch.py", "skills/local/lat/scripts/lat-session.py"],
-   "tests": ["skills/next/lat/tests/test_rollback.py"]}
+  {"paths": ["skills/local/lat/scripts/lat_rollback.py", "skills/local/lat/scripts/lat_dispatch.py",
+             "skills/local/lat/scripts/lat_session.py", "skills/local/lat/scripts/lat_handover.py",
+             "skills/local/lat/scripts/_journal.py", "skills/local/lat/scripts/lat_ledger.py",
+             "skills/local/lat/tests/test_rollback.py", "skills/local/lat-legacy/scripts/lat-ledger.py",
+             "skills/local/lat-legacy/scripts/lat-dispatch.py", "skills/local/lat-legacy/scripts/lat-session.py"],
+   "tests": ["skills/local/lat/tests/test_rollback.py"]}
 ]}

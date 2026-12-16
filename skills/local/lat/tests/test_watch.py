@@ -1,0 +1,446 @@
+"""CLI timelines adapted from local/lat-legacy/tests/test_lat_watch.py."""
+from contextlib import redirect_stdout, redirect_stderr
+from datetime import datetime
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
+sys.path.insert(0, str(SCRIPTS))
+import lat
+
+
+class Watch(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.watch = self.root / '.lat/v2/watch'
+        self.enterContext(patch.dict(os.environ, dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name,
+            PATH=tmp.name, CODEX_THREAD_ID='sid', HCOM_INSTANCE_NAME='owner'), clear=True))
+        self.agents = [dict(name='owner', session_id='sid', tool='codex', status='listening')]
+        self.term = dict(ready=True, prompt_empty=True, input_text='', lines=[])
+        self.events, self.calls = [], []
+        self.reject = False
+        self.enterContext(patch('subprocess.run', self.fake))
+        self.record = Path(self.cli('session', 'activate', '--workspace', self.root).strip())
+        self.now = datetime.fromisoformat(json.loads(self.record.read_text())['started_at_utc']).timestamp()
+        self.enterContext(patch('time.time', lambda: self.now))
+
+    def fake(self, args, **kwargs):
+        names = {a['name'] for a in self.agents} | {'owner'}
+        names.update(a['base_name'] for a in self.agents if a.get('base_name'))
+        if args[0] == 'gh':
+            self.assertEqual(args, ['gh', 'issue', 'view', '1', '--json', 'body,state,labels'])
+            out = '{"body":"- [ ] test"}'
+        elif args[:2] == ['hcom', 'list']:
+            self.assertEqual(args[2:4], ['--json', '--name'])
+            self.assertEqual(len(args), 5)
+            self.assertIn(args[-1], names)
+            out = json.dumps(self.agents)
+        elif args[:2] == ['hcom', 'events']:
+            self.assertEqual(args[-3:-1], ['--full', '--name'])
+            self.assertIn(args[-1], names)
+            self.assertIn(args[2:4], (['--type', 'message'], ['--sql', args[3]]))
+            if args[2] == '--sql':
+                self.assertEqual(args[4:-3], ['--last', '1'])
+                self.assertIn(args[3], {
+                    f"json_extract(data, '$.session') = '{a['session_id']}' AND "
+                    "COALESCE(json_extract(data, '$.context'),'') NOT LIKE 'deliver:%'" for a in self.agents})
+            else:
+                if args[4] == '--sql':
+                    self.assertEqual(len(args[4:-3]), 2)
+                    self.assertRegex(args[5], '^id > [0-9]+$')
+                else:
+                    self.assertEqual(args[4:-3], ['--last', '1'])
+            out = '\n'.join(map(json.dumps, self.events))
+        elif args[:2] == ['hcom', 'term'] and args[2] != 'inject':
+            self.assertIn(args[2], names)
+            self.assertEqual(args[3:], ['--json', '--name', 'owner'])
+            if getattr(self, 'change_prompt', False):
+                self.change_prompt = False
+                out = json.dumps(self.term)
+                self.term['input_text'] = 'draft'
+                return subprocess.CompletedProcess(args, 0, out)
+            out = json.dumps(self.term)
+        else:
+            if args[:3] == ['hcom', 'term', 'inject']:
+                self.assertIn(args[3], names)
+                self.assertTrue(args[4])
+                self.assertEqual(args[5:], ['--enter', '--name', 'owner'])
+            elif args[:2] == ['hcom', 'send']:
+                self.assertIn(args[4], ('inform', 'request'))
+                self.assertEqual(args[2:-1], ['@owner', '--intent', args[4], '--from', 'lat-watch',
+                                             '--name', 'owner', '--'])
+                self.assertTrue(args[-1])
+            else:
+                self.assertEqual(args[:3], ['herdr', 'notification', 'show'])
+                self.assertEqual(args[4:], ['--sound', 'request'])
+            self.calls.append(args)
+            if self.reject:
+                raise subprocess.CalledProcessError(1, args)
+            out = ''
+        return subprocess.CompletedProcess(args, 0, out)
+
+    def cli(self, *args, fail=False):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sys, 'argv', ['lat.py', *map(str, args)]), redirect_stdout(out), redirect_stderr(err):
+            if fail:
+                with self.assertRaises(SystemExit):
+                    lat.main()
+            else:
+                lat.main()
+        return err.getvalue() if fail else out.getvalue()
+
+    def tick(self, seconds=0):
+        self.now += seconds
+        self.calls = []
+        self.cli('watch', 'run', '--workspace', self.root, '--orchestrator', 'owner', '--once')
+        return [a[1:] for a in self.calls]
+
+    def test_idle_nudged_once_after_ten_minutes_then_user_notified(self):
+        self.assertEqual(self.tick(), [])
+        self.assertEqual(self.tick(599), [])
+        self.assertEqual(self.tick(1)[0][:3], ['term', 'inject', 'owner'])
+        self.assertEqual(self.tick(599), [])
+        self.assertEqual([a[0] for a in self.tick(1)], ['send', 'notification'])
+        self.assertEqual(self.tick(600), [])
+        event = json.loads((self.watch / 'owner/nudges.jsonl').read_text())
+        self.assertAlmostEqual(event['at'], self.now - 1200)
+        self.assertEqual(event['nudges'], ['nudge'])
+
+
+    def declare(self, kind, *args, **kwargs):
+        return self.cli('watch', kind, '--agent', 'owner', '--reason', 'resume work',
+                        '--workspace', self.root, *args, **kwargs)
+
+    def status(self):
+        return json.loads(self.cli('watch', 'status', '--workspace', self.root, '--orchestrator', 'owner'))
+
+    def worker(self, *args):
+        self.agents.append(dict(name='tag-worker', base_name='worker', session_id='worker-id',
+                                tool='codex', status='listening', tag='tag'))
+        self.cli('ledger', 'add', '--ticket', '1', '--stage', 'other', *args)
+
+    def test_wait_until_all_answered_and_no_self_wait(self):
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.tick()
+        decision = self.root / '.lat/decisions/D1.md'
+        decision.parent.mkdir()
+        decision.write_text('- status: pending\n- session: sid\n')
+        self.declare('wait', '--for', 'owner', fail=True)
+        self.declare('wait', '--for-pending', '--for-my-agents', '--json')
+        self.assertEqual(self.status()['waits'][0]['target'], 'tag-worker')
+        self.assertFalse(any(a[2] == 'owner' for a in self.tick(600)))
+        self.events = [dict(type='message', id=2, data={'from': 'tag-worker', 'delivered_to': ['owner']})]
+        self.tick(1)
+        self.assertEqual(self.status()['waits'][0]['target'], 'D1')
+        decision.write_text('- status: answered\n- session: sid\n')
+        self.tick(1)
+        self.assertEqual(self.status()['waits'], [])
+
+    def test_alarm_busy_retry_and_drop_protection(self):
+        self.tick()
+        self.declare('alarm', '--after', '2')
+        self.declare('wait', '--for', 'worker', fail=True)
+        self.assertEqual(self.tick(119), [])
+        self.term['input_text'] = 'draft'
+        self.assertEqual(self.tick(1), [])
+        self.term['input_text'] = ''
+        self.reject = True
+        self.assertEqual(self.tick(1)[0][1], 'inject')
+        self.reject = False
+        self.assertIn('resume work', self.tick(1)[0][3])
+        self.assertEqual(self.status()['waits'], [])
+        self.assertEqual(self.tick(1), [])
+        self.declare('alarm', '--file', self.root / 'ready', '--timeout', '5')
+        self.declare('wait', '--drop-alarm', '--for', 'worker', '--minutes', '1')
+        self.assertEqual(self.tick(60)[0][1], 'inject')
+
+    def test_worker_event_restart_then_escalate_to_owner_then_user(self):
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.declare('wait', '--for', 'worker')
+        self.tick()
+        self.events = [dict(id=5, data=dict(session='worker-id'))]
+        self.assertEqual(self.tick(590), [])
+        self.events.append(dict(id=6, data=dict(session='other')))
+        self.assertEqual(self.tick(599), [])
+        self.assertEqual(self.tick(1)[0][:3], ['term', 'inject', 'tag-worker'])
+        self.assertEqual(self.tick(600)[0][:4], ['send', '@owner', '--intent', 'request'])
+        self.assertEqual([a[0] for a in self.tick(600)], ['send', 'notification'])
+        self.assertEqual(self.tick(60), [])
+
+    def test_ledger_deadline_even_while_active_and_busy(self):
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker', '--eta', '+1m')
+        self.agents[1]['status'] = 'active'
+        self.term['ready'] = False
+        self.tick()
+        self.assertEqual(self.tick(61), [])
+        self.assertFalse(any('deadline' in a[-1] for a in self.tick(3598)))
+        calls = self.tick(2)
+        self.assertTrue(any('deadline' in a[-1] and 'tag-worker' in a[-1] for a in calls))
+        self.assertEqual(self.tick(599), [])
+        self.assertEqual([a[0] for a in self.tick(1)], ['send', 'notification'])
+        self.assertEqual(self.tick(600), [])
+
+    def test_unstarted_tag_and_estimate_reminders_retry_without_duplicate(self):
+        self.worker('--tag', 'tag')
+        self.declare('wait', '--for', 'worker')
+        self.tick()
+        self.reject = True
+        self.assertIn('start', self.tick(601)[0][3])
+        self.reject = False
+        self.assertIn('start', self.tick(1)[0][3])
+        self.assertEqual(self.tick(1), [])
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker', '--eta', '+1m')
+        self.assertIn('estimate', self.tick(1)[0][3])
+        self.assertEqual(self.tick(1), [])
+
+    def test_blocked_busy_and_stale_active(self):
+        self.agents[0]['status'] = 'blocked'
+        self.tick()
+        self.assertIn('approval', self.tick(600)[0][-1])
+        self.assertEqual(self.tick(1), [])
+        self.agents[0]['status'] = 'active'
+        self.term['ready'] = False
+        self.tick()
+        self.assertIn('running', self.tick(1200)[0][-1])
+        self.term['ready'] = True
+        self.tick()
+        self.assertEqual(self.tick(1199), [])
+        self.assertEqual(self.tick(1)[0][1], 'inject')
+
+    def test_login_quota_capacity_and_crash(self):
+        self.agents[0]['tool'] = 'claude'
+        self.term['lines'] = ['Login expired · Please run /login']
+        self.assertIn('login', self.tick()[0][-1])
+        self.assertEqual(self.tick(1200), [])
+        self.term['lines'] = ['Login expired · Please run /login', '● New reply']
+        self.assertEqual(self.tick(), [])
+        self.assertEqual(self.tick(600)[0][1], 'inject')
+        self.agents[0]['tool'] = 'codex'
+        self.term['lines'] = ['■ Quota exceeded']
+        self.assertIn('usage-limit', self.tick()[0][-1])
+        self.term['lines'] = ['■ Selected model is at capacity']
+        self.assertEqual(self.tick()[0][3], 'Continue')
+        self.assertEqual(self.tick(299), [])
+        self.assertIn('Continue', self.tick(1)[0][-1])
+        self.term['lines'] = ['The application panicked (crashed).']
+        self.events = [dict(id=2, data=dict(session='sid'))]
+        self.assertEqual(self.tick(), [])
+        self.assertEqual(self.tick(1199), [])
+        self.assertIn('crash', self.tick(1)[0][-1])
+
+    def test_controller_gone_one_hour_short_absence_resets(self):
+        self.tick()
+        owner = self.agents.pop()
+        self.tick()
+        self.tick(3599)
+        self.assertTrue(self.status()['running'])
+        self.agents.append(owner)
+        self.tick(1)
+        self.agents.clear()
+        self.tick(1)
+        self.tick(3600)
+        self.assertFalse(self.status()['running'])
+
+    def test_separate_warmer_once_per_expiry_then_alarm_without_warmer(self):
+        import runpy
+        self.agents[0]['tool'] = 'claude'
+        self.now = 1800000000  # 16:00 in Taipei
+        self.tick()
+        self.declare('alarm', '--after', '5')
+        usage = self.root / 'lat/usage/sid.json'
+        usage.parent.mkdir(parents=True)
+        usage.write_text(json.dumps(dict(prompt_cache=dict(warm=True, expires_at=self.now + 500))))
+        self.assertEqual(self.tick(1), [])
+        with patch.object(sys, 'argv', ['keepalive.py', '--workspace', str(self.root),
+                                        '--orchestrator', 'owner', '--once']):
+            for _ in range(2):
+                runpy.run_path(str(SCRIPTS / 'keepalive.py'), run_name='__main__')
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn('keep-alive', self.calls[0][4])
+        self.assertIn('Alarm', self.tick(299)[0][3])
+
+    def test_pause_and_old_cards_and_rules_are_ignored(self):
+        self.tick()
+        folder = self.root / 'lat/hcom-paused'
+        folder.mkdir(parents=True)
+        pause = folder / 'sid.json'
+        pause.write_text(json.dumps(dict(session_id='sid', hcom_name='owner', client='codex',
+                                         pane=None, paused_at='2026-12-13T00:00:00Z')))
+        tasks = self.root / '.lat/tasks'
+        tasks.mkdir()
+        (tasks / 'example.md').write_text('- orchestrator：owner\n- agent：unknown\n- status：active')
+        (self.root / 'SKILL.md').write_text('changed')
+        self.assertEqual(self.tick(600), [])
+        self.assertEqual(self.tick(3600), [])
+        pause.rename(folder / 'resumed')
+        self.tick()
+        self.assertEqual(self.tick(600)[0][1], 'inject')
+
+    def test_file_pid_timeout_and_expired_undelivered(self):
+        self.tick()
+        self.declare('alarm', '--pid', '2147483647')
+        self.assertIn('Alarm', self.tick(1)[0][3])
+        self.declare('alarm', '--file', self.root / 'first', '--timeout', '1')
+        (self.root / 'first').touch()
+        self.assertIn('Alarm', self.tick(1)[0][3])
+        self.declare('alarm', '--file', self.root / 'never', '--timeout', '1')
+        self.term['ready'] = False
+        self.assertEqual(self.tick(659), [])
+        self.assertIn('expired', self.tick(1)[0][-1])
+        self.assertEqual(self.status()['waits'], [])
+
+    def test_inactive_authentication_failure_blocks_due_alarm(self):
+        self.tick()
+        self.declare('alarm', '--after', '1')
+        self.agents[0].update(status='inactive', status_context='failure:authentication_failed')
+        self.assertIn('login', self.tick(60)[0][-1])
+        self.assertEqual(self.tick(1), [])
+        self.agents[0].update(status='listening', status_context='')
+        self.assertIn('Alarm', self.tick(1)[0][3])
+
+    def test_live_turn_defers_alarm_and_real_work_resets_nudge(self):
+        log = self.root / 'turn.jsonl'
+        self.agents[0]['transcript_path'] = str(log)
+        def append(kind, **data):
+            with log.open('a') as stream:
+                print(json.dumps(dict(type='event_msg', payload=dict(type=kind, **data))), file=stream)
+        append('task_started')
+        self.tick()
+        self.declare('alarm', '--after', '1')
+        self.assertEqual(self.tick(60), [])
+        append('task_complete')
+        text = self.tick(1)[0][3]
+        append('user_message', message=text)
+        append('agent_message', message='OK')
+        append('task_complete')
+        self.assertIn('No progress', self.tick(600)[0][-1])
+        append('task_started')
+        self.assertEqual(self.tick(1), [])
+        append('task_complete')
+        self.assertEqual(self.tick(1), [])
+        self.assertEqual(self.tick(600)[0][1], 'inject')
+
+    def test_wait_deadline_extends_only_for_recent_target_work(self):
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.tick()
+        self.declare('wait', '--for', 'worker', '--minutes', '1')
+        self.agents[1]['status'] = 'active'
+        self.events = [dict(id=4, data=dict(session='worker-id'))]
+        self.assertEqual(self.tick(60), [])
+        self.assertTrue(any(a[2] == 'owner' and 'expired' in a[3] for a in self.tick(1800)))
+
+    def test_missing_worker_notifies_after_two_cycles_and_recovers(self):
+        self.worker('--agent', 'tag-worker')
+        worker = self.agents.pop()
+        self.assertEqual(self.tick(), [])
+        self.assertIn('Missing', self.tick(60)[0][-1])
+        self.assertEqual(self.tick(60), [])
+        self.agents.append(worker)
+        self.assertEqual(self.tick(60), [])
+        self.agents.pop()
+        self.assertEqual(self.tick(60), [])
+        self.assertIn('Missing', self.tick(60)[0][-1])
+
+    def test_working_screen_defers_alarm_despite_ready_empty_prompt(self):
+        for client, line in [('codex', 'Working (56s • esc to interrupt) · 1 background terminal running'),
+                             ('claude', '✻ Working… (56s · esc to interrupt)')]:
+            self.agents[0]['tool'] = client
+            self.tick()
+            self.declare('alarm', '--after', '1')
+            self.term['lines'] = [line]
+            self.assertEqual(self.tick(60), [])
+            self.term['lines'] = []
+            self.assertIn('Alarm', self.tick(1)[0][3])
+
+    def test_typing_after_observation_prevents_submission(self):
+        self.tick()
+        self.change_prompt = True
+        self.assertEqual(self.tick(600), [])
+        self.term['input_text'] = ''
+        self.assertEqual(self.tick(1)[0][1], 'inject')
+
+    def test_worker_wait_released_by_active_controller_request(self):
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.agents[0]['status'] = 'active'
+        self.tick()
+        self.cli('watch', 'wait', '--workspace', self.root, '--agent', 'worker',
+                 '--for', 'owner', '--reason', 'instruction')
+        self.events = [dict(id=7, data={'from': 'owner', 'intent': 'inform', 'delivered_to': ['worker']})]
+        self.tick()
+        self.assertEqual(len(self.status()['waits']), 1)
+        self.events.append(dict(id=8, data={'from': 'owner', 'intent': 'request', 'delivered_to': ['worker']}))
+        self.tick(1)
+        self.assertEqual(self.status()['waits'], [])
+
+    def test_multi_wait_keeps_deadline_and_tagged_controller(self):
+        self.agents[0].update(name='group-owner', base_name='owner')
+        self.agents.append(dict(name='one', session_id='one', status='listening', tool='codex'))
+        self.tick()
+        self.declare('wait', '--for', 'one,two', '--minutes', '10')
+        self.events = [dict(id=3, data={'from': 'one', 'delivered_to': ['group-owner']})]
+        self.tick(540)
+        self.assertEqual(self.status()['waits'][0]['target'], 'two')
+        self.assertEqual(self.tick(60)[0][:3], ['term', 'inject', 'group-owner'])
+
+    def test_polling_process_follows_fast_reactivation_then_stops(self):
+        seen = []
+        def between_rounds(seconds):
+            self.assertEqual(seconds, 60)
+            seen.append(self.status()['ledger'])
+            self.assertLessEqual(len(seen), 2)
+            current = json.loads(self.record.read_text())
+            self.record.write_text(json.dumps(dict(current, status='inactive')))
+            if len(seen) == 1:
+                self.cli('session', 'activate', '--workspace', self.root)
+        with patch('time.sleep', between_rounds):
+            self.cli('watch', 'run', '--workspace', self.root, '--orchestrator', 'owner')
+        self.assertEqual([Path(p).name for p in seen], ['sid-r1.json', 'sid-r2.json'])
+        self.assertFalse(self.status()['running'])
+
+
+    def test_full_controller_alias_and_answered_request_not_replayed(self):
+        self.agents[0].update(name='group-owner', base_name='owner', status='active')
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.tick()
+        self.declare('wait', '--for', 'group-owner', fail=True)
+        self.cli('watch', 'wait', '--workspace', self.root, '--agent', 'worker',
+                 '--for', 'group-owner,other', '--reason', 'instructions')
+        self.assertNotIn('deadline', self.status()['waits'][0])
+        self.events = [dict(id=8, data={'from': 'group-owner', 'intent': 'inform', 'delivered_to': ['worker']})]
+        self.tick(1)
+        self.assertEqual(self.status()['waits'][0]['target'], 'owner')
+        self.events.append(dict(id=9, data={'from': 'group-owner', 'intent': 'request', 'delivered_to': ['worker']}))
+        self.tick(1)
+        self.tick(1)
+        self.assertEqual(self.status()['waits'][0]['target'], 'other')
+
+    def test_pause_by_session_survives_absent_tagged_controller(self):
+        self.agents[0].update(name='group-owner', base_name='owner')
+        self.tick()
+        folder = self.root / 'lat/hcom-paused'
+        folder.mkdir(parents=True)
+        (folder / 'sid.json').write_text(json.dumps(dict(session_id='sid', hcom_name='group-owner',
+            client='codex', pane=None, paused_at='2026-12-13T00:00:00Z')))
+        self.agents.clear()
+        self.tick(1)
+        self.tick(3600)
+        self.assertTrue(self.status()['running'])
+
+
+if __name__ == '__main__':
+    unittest.main()

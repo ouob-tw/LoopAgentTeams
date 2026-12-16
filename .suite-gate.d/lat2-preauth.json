@@ -1,3 +1,3 @@
 {"map": [
-  {"paths": ["skills/next/lat/scripts/lat_preauth*.py", "skills/next/lat/tests/test_preauth.py"], "tests": ["skills/next/lat/tests/test_preauth.py"]}
+  {"paths": ["skills/local/lat/scripts/lat_preauth*.py", "skills/local/lat/tests/test_preauth.py"], "tests": ["skills/local/lat/tests/test_preauth.py"]}
 ]}

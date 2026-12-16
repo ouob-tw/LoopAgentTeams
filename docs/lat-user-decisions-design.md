@@ -1,8 +1,8 @@
 # LAT 使用者決策保留方案
 
-> **已被取代（2026-10-22）。** 本文是參謀機制出現前的早期設計，沒有提到參謀與 `lat_decision_status.py`，現行做法以 [ADR 0002](adr/0002-lat-orchestrator-advisors.md) 與 [advisors.md](../skills/local/lat/references/advisors.md) 為準；下方內容只保留作歷史紀錄。
+> **已被取代（2026-10-22）。** 本文是參謀機制出現前的早期設計，沒有提到參謀與 `lat_decision_status.py`，現行做法以 [ADR 0002](adr/0002-lat-orchestrator-advisors.md) 與 [advisors.md](../skills/local/lat-legacy/references/advisors.md) 為準；下方內容只保留作歷史紀錄。
 
-日期：2026-09-18。撰寫當時的狀態：流程重點已寫入 repo 的 `skills/local/lat/SKILL.md`；尚未建立決策工具或實作工具層強制檢查。
+日期：2026-09-18。撰寫當時的狀態：流程重點已寫入 repo 的 `skills/local/lat-legacy/SKILL.md`；尚未建立決策工具或實作工具層強制檢查。
 
 ## 問題與目標
 
@@ -98,7 +98,7 @@ blocks:
 
 ## 面板答覆來源
 
-2026-10-02 補充（Spec ouob-tw/LoopAgentTeams-work#14）：Herdr 已安裝 `lat.panel` 外掛時，使用者也可在待答問題面板作答。主控程序寫在 `skills/local/lat/references/question-panel.md`；聊天作答照舊有效，沒有 Herdr 或未安裝面板時流程不變。
+2026-10-02 補充（Spec ouob-tw/LoopAgentTeams-work#14）：Herdr 已安裝 `lat.panel` 外掛時，使用者也可在待答問題面板作答。主控程序寫在 `skills/local/lat-legacy/references/question-panel.md`；聊天作答照舊有效，沒有 Herdr 或未安裝面板時流程不變。
 
 - **角色分工：** `.lat/decisions/<ID>.md` 仍是唯一的權威紀錄。每個主控各有一份 `.lat/questions-<hcom-name>.md` 給使用者看與作答，題號與決策紀錄 ID 相同；每題以問題本身為標題，下一行顯示 `<ID> · r<N> · <待答|已記錄>`，內文自然說明背景、選項與影響。主控透過 `lat_panel.py question upsert` 提供標題與內文，不覆寫使用者的作答區或送出勾選框。
 - **workspace 與 tab 路由：** 綁定以主控 session 為鍵，保存 HCOM 名稱、client、session、專案、Herdr workspace、tab 與 pane，同一 workspace 可同時保留多個主控。設定的面板快捷鍵先以 Herdr 的即時 pane 位置找目前 tab 內的主控；查詢失敗才使用綁定時的 tab。沒有 tab 相符時，workspace 只有一個主控就直接開啟，有多個就讓使用者按數字選擇；每頁最多九個，超過時用左右方向鍵換頁；完全沒有才顯示未綁定。通知依已開啟檔案自己的 session 重新解析，不會轉送給同 workspace 的其他主控。
