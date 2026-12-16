@@ -15,18 +15,34 @@ from transport import Budget
 from pool_usage import pool as usage_pool
 
 
-def plan(rows, ids, old, new, supplement=None):
+def plan(rows, ids, old, new, supplement=None, retry=None):
     projects = {r["id"]: r["project"] for r in rows}
     if len(set(ids)) != len(ids) or set(ids) - projects.keys():
         raise ValueError("provide distinct selected IDs")
+    if retry and not supplement:
+        raise ValueError("retry requires a supplement")
     if supplement:
-        if not new or old != new or not 2 <= len(ids) <= 10:
-            raise ValueError("supplement needs one common pin and 2–10 cases")
-        if supplement == "questions":
+        if not new or old != new or not 1 <= len(ids) <= 10:
+            raise ValueError("supplement needs one common pin")
+        spec = supplement == "spec"
+        if any(("tickets" in r) != spec for r in rows if r["id"] in ids):
+            raise ValueError("wrong lock for supplement")
+        if retry:
+            if len(ids) != 1:
+                raise ValueError("retry one environment failure at a time")
+            previous = json.loads((retry.parent / "batch.json").read_text())
+            failures = json.loads((retry.parent / "environment.json").read_text())
+            matches = [(i, arm, ref) for i, arm, ref in previous["jobs"]
+                       if i == ids[0] and ref == new and retry.name == f"{i}-{arm}"
+                       and arm in (("local", "next") if spec else ("next",))]
+            if (previous["stopped"] or retry.name not in failures or len(matches) != 1
+                    or (retry / "verdict.json").exists() or not (retry / "attempt.json").exists()):
+                raise ValueError("requires an ungraded environment failure in a non-stopped batch")
+            return matches
+        if not spec and len(ids) >= 2:
             return [(i, "next", new) for i in ids]
-        if supplement != "spec" or len(ids) != 2 or any(
-                not r.get("tickets") for r in rows if r["id"] in ids):
-            raise ValueError("expected two multi-ticket Specs")
+        if not spec or len(ids) != 2:
+            raise ValueError("expected two Specs or 2–10 question cases")
         return [(i, arm, new) for i in ids for arm in ("local", "next")]
     if new:
         if len(ids) != 5:
@@ -70,12 +86,17 @@ def monitor_pool(out, stop, finished, stop_for_pool):
         raise
 
 
+def compaction_result(out):
+    return "observed" if json.loads((out / "round.json").read_text())["forced_compaction"] else "workflow incomplete"
+
+
 def batch(args):
     lock = json.loads(args.lock.read_text())
     if lock.get("complete") is False:
         raise ValueError("incomplete sample: resolve same-project gaps before a live batch")
     rows = lock["selected"]
-    jobs = plan(rows, args.ids, args.old, args.new, getattr(args, "supplement", None))
+    retry = getattr(args, "retry", None)
+    jobs = plan(rows, args.ids, args.old, args.new, getattr(args, "supplement", None), retry)
     if args.token_cap <= 0 or not args.binary.is_file():
         raise ValueError("provide a positive per-round token cap and Codex executable")
     if not os.environ.get("CPA_MANAGEMENT_KEY"):
@@ -113,15 +134,19 @@ def batch(args):
 
     def run(job):
         i, arm, ref = job
-        other = next(f"{j}-{a}.marker" for j, a, _ in jobs if (j, a) != (i, arm))
+        other = (retry.with_suffix(".marker").resolve() if retry else
+                 next(args.out / f"{j}-{a}.marker" for j, a, _ in jobs if (j, a) != (i, arm)))
         out = args.out / f"{i}-{arm}"
         budget = Budget(args.token_cap, stop, lambda: environment_failure(out.name))
         try:
             launch(argparse.Namespace(lock=args.lock, id=i, version=arm, ref=ref, out=out,
-                                      issue=args.tracker / f"{i}.json", other=args.out / other,
+                                      issue=args.tracker / f"{i}.json", other=other,
                                       gate=gate, binary=args.binary.resolve(), claude=args.claude.resolve() if args.new else None, controller=HERE / "controller.sh",
                                       budget=budget))
-            return dict(status="delivered", seconds=time.monotonic() - start)
+            result = dict(status="delivered", seconds=time.monotonic() - start)
+            if getattr(args, "supplement", None) == "spec":
+                result["compaction_requirement"] = compaction_result(out)
+            return result
         except (SystemExit, Exception) as error:
             path = out / "attempt.json"
             status = json.loads(path.read_text())["status"] if path.exists() else None
@@ -178,6 +203,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     for key in ("lock", "tracker", "out", "binary"):
         parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--retry", type=Path, help="previous failed arm directory")
     parser.add_argument("--supplement", choices=["questions", "spec"])
     parser.add_argument("--claude", type=Path)
     parser.add_argument("--timing-only", action="store_true")

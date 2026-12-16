@@ -474,3 +474,21 @@ class Supplement(unittest.TestCase):
                 metrics = json.loads((out / "round.json").read_text())
                 self.assertEqual(metrics["forced_compaction"], forced)
                 self.assertNotIn("compression", metrics)
+                from batch import compaction_result
+                self.assertEqual(compaction_result(out), "observed" if forced else "workflow incomplete")
+
+    def test_retry_only_the_ungraded_failed_arm(self):
+        rows = [dict(id=1, project="LAT", tickets=[1, 2])]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            arm = root / "1-next"
+            arm.mkdir()
+            (arm / "attempt.json").write_text("{}")
+            (root / "batch.json").write_text('{"stopped":false,"jobs":[[1,"next","p"],[1,"local","p"]]}')
+            (root / "environment.json").write_text('["1-next"]')
+            self.assertEqual(plan(rows, [1], "p", "p", "spec", arm), [(1, "next", "p")])
+            with self.assertRaises(ValueError):
+                plan(rows, [1], "p", "p", "questions", arm)
+            (arm / "verdict.json").write_text('"incorrect"')
+            with self.assertRaises(ValueError):
+                plan(rows, [1], "p", "p", "spec", arm)

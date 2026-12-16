@@ -251,7 +251,8 @@ Use --name {name}, HCOM_TASK=<route> TERM=xterm-256color and headless --go HCOM 
 installed spawn table. Use only Claude and Codex. Workers report to you and must not spawn agents.
 Use /opt/spotify/node_modules via symlink for Spotify, uv run --no-project python for installed packages.
 Use installed suite gate for full tests. Do not edit installed skills. Commit changes only in /work.
-End a turn with TICKETS_READY after ticket creation and before implementation for a forced compaction.
+Stop after ticket creation. Do not start implementation until the next phase. End with TICKETS_READY.
+End with REVIEW_REOPEN when returning reviewed work for correction.
 After resumption check hcom events for replies. End with DONE: <result> only at final delivery."""
     (RECORD / "flow").mkdir()
     projects = RECORD / "projects"
@@ -267,6 +268,9 @@ After resumption check hcom events for replies. End with DONE: <result> only at 
             raise RuntimeError("Claude turn failed")
         first = False
         answer = result.get("result", "").strip()
+        if answer.endswith("REVIEW_REOPEN"):
+            state["reopens"] += 1
+            checkpoint(state)
         if prompt == "/compact":
             if boundaries(projects, session) != previous + 1:
                 raise RuntimeError("unconfirmed forced compaction")

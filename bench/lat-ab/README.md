@@ -243,3 +243,9 @@ and resumed work separately. A missing forced_compaction is a workflow miss.
 Use transport.json for token totals. Inspect each workflow step in transcripts
 and artifacts, including independent review and QA. No Codex checklist or
 rule-token estimate is assigned to a Claude controller.
+
+For a confirmed environment failure only, add `--retry PREVIOUS_ARM_DIRECTORY`
+and pass just its ID with a fresh output directory. Inspect the prior batch,
+stop flags and cumulative failure/start limits before retrying. A delivered
+patch still receives its test score if the workflow is incomplete. The batch
+marks a missing forced compaction as "workflow incomplete" even on early DONE.
