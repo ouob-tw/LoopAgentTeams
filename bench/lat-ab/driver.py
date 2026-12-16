@@ -232,7 +232,7 @@ def boundaries(projects, session):
 
 def tickets_ready(answer):
     # LAT may add a DONE prefix or append an outstanding decision after the marker.
-    return bool(re.search(r"(?m)^[ \t]*(?:DONE:[ \t]*)?TICKETS_READY\b", answer))
+    return answer.endswith("TICKETS_READY") or bool(re.search(r"(?m)^[ \t]*(?:DONE:[ \t]*)?TICKETS_READY\b", answer))
 
 
 def run_spec(state, config, name):

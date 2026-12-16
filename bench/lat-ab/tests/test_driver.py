@@ -503,7 +503,7 @@ class Supplement(unittest.TestCase):
 
     def test_ready_marker_with_controller_footer_or_done_prefix(self):
         from driver import tickets_ready
-        for answer in ("TICKETS_READY", "Spec ready.\nTICKETS_READY\n\nDECIDE: D2 r1",
+        for answer in ("TICKETS_READY", "NO REPLY: tickets split TICKETS_READY", "Spec ready.\nTICKETS_READY\n\nDECIDE: D2 r1",
                        "DONE: TICKETS_READY — split into three tickets"):
             self.assertTrue(tickets_ready(answer))
         for answer in ("DONE: delivered", "I will print TICKETS_READY later", "TICKETS_READYISH"):
