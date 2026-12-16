@@ -173,6 +173,9 @@ for (const [round, width] of WIDTHS.entries()) {
 			// Seen to be on its way: a spinner in 儲存's place, the screen-reader status says so.
 			expect(await tab.eval(`!!document.querySelector('${B} .save .spinner') && getComputedStyle(document.querySelector('${B} .save')).opacity === '1'`)).toBe(true);
 			expect(await text(B, '.sr-only')).toBe('儲存中');
+			// Its name for a screen reader stays while the label is hidden.
+			const name = await tab.send('Accessibility.getFullAXTree');
+			expect((name.nodes as { role?: { value: string }; name?: { value: string }; ignored?: boolean }[]).some((node) => !node.ignored && node.role?.value === 'button' && node.name?.value === '儲存')).toBe(true);
 			await shot(tab, `account-${width}-sending`, { box: B });
 			open();
 			await tab.until(`document.querySelector('${B} .result')?.innerText.includes('已儲存')`, 'the held weight saved');

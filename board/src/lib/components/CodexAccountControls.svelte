@@ -114,8 +114,8 @@
 				}}
 			/>
 			{#if dirty || sending === 'weight'}
-				<!-- While it is sent a spinner takes the label's place in the same width: a longer label would push the switch to a new row on a phone. -->
-				<button type="button" class="save" aria-busy={sending === 'weight'} disabled={!live || !!problem || !!sending} onclick={save}>
+				<!-- While it is sent a spinner takes the label's place in the same width (a longer label would push the switch to a new row on a phone); its name stays 儲存 through aria-label. -->
+				<button type="button" class="save" aria-label="儲存" aria-busy={sending === 'weight'} disabled={!live || !!problem || !!sending} onclick={save}>
 					<span class="stack"><span class:gone={sending === 'weight'}>儲存</span>{#if sending === 'weight'}<span class="spinner" aria-hidden="true"></span>{/if}</span>
 				</button>
 			{/if}
