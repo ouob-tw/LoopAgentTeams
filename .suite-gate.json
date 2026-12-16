@@ -73,7 +73,7 @@
   ],
   "integration_branch": "dev",
   "full_suites": [
-    {"cwd": "board", "command": "bun run test:all", "depends_on": ["skills/local/lat-legacy/herdr-panel/**", "skills/local/lat-legacy/scripts/**"]},
+    {"cwd": "board", "command": "bun run test:all", "depends_on": ["skills/local/lat/scripts/_lat_common.py", "skills/local/lat-legacy/herdr-panel/**", "skills/local/lat-legacy/scripts/**"]},
     {"cwd": "skills/local/lat-legacy", "command": "uv run --no-project --with textual==8.2.8 python -m unittest discover -s tests", "depends_on": ["skills/local/three-tier-testing-legacy/scripts/suite-gate.py", "skills/local/hcom-spawn-legacy/scripts/spawn-watch.py", "skills/local/hcom-spawn-legacy/scripts/spawn-guard.py", "scripts/install-skills.py"]},
     {"cwd": "skills/local/three-tier-testing-legacy", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
     {"cwd": "skills/local/hcom-spawn-legacy", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},

@@ -329,6 +329,13 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         self.board(*args, f'--evidence=board-action:{op}', helper=helper)
 
     def test_scheduled_grant_uses_active_version_and_board_evidence(self):
+        main = self.root / 'main'
+        main.mkdir()
+        for args in (['init', '-q'], ['-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+                                      'commit', '-qm', 'init', '--allow-empty'],
+                     ['worktree', 'add', '-q', '--detach', str(self.root / 'linked')]):
+            subprocess.run(['git', *args], cwd=main, env=self.env, check=True)
+        self.root = self.root / 'linked'
         self.env.update(LAT_BOARD_STATE_DIR=str(self.root / 'board'), HCOM_INSTANCE_NAME='auto-t-run-boss',
                         CODEX_THREAD_ID='scheduled')
         self.cli(LAT / 'scripts/lat.py', 'session', 'activate')
@@ -352,6 +359,10 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         self.assertEqual(result['version']['source'], 'board-task')
         self.cli(tool, *cmd, code=1)
         self.assertFalse((self.root / '.lat/unattended').exists())
+        self.cli(LAT / 'scripts/lat.py', 'session', 'deactivate')
+        self.cli(LAT / 'scripts/lat.py', 'session', 'activate')
+        self.cli(tool, *cmd, code=1)
+        self.assertIsNone(json.loads(self.cli(LAT / 'scripts/lat.py', 'unattended', 'status'))['version'])
 
     def test_grant_from_board_form(self):
         deadlines = []

@@ -74,6 +74,12 @@ class Session(unittest.TestCase):
         index.write_text(json.dumps(identity))
         self.assert_legacy()
 
+    def test_damaged_legacy_record_reaches_legacy_diagnostics(self):
+        old = self.home / '.lat/sessions/session1.json'
+        old.parent.mkdir(parents=True)
+        old.write_text('{')
+        self.assert_legacy()
+
     def blocked(self, message):
         self.assertEqual(json.loads(self.stop(message))['decision'], 'block')
 

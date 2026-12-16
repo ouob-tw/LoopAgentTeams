@@ -20,6 +20,7 @@
         "board/src/lib/server/automation-agent.ts",
         "board/src/lib/server/hcom.ts",
         "board/hooks/task-proposal-acceptor.py",
+        "skills/local/lat/scripts/_lat_common.py",
         "skills/local/task-proposal/scripts/task-proposal.py",
         "board/tests/event-away-fixture.ts"
       ],

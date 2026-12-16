@@ -35,8 +35,12 @@ def board_task(evidence):
         with lat_ask.locked(path):
             if json.loads(state.read_text()) != record or grants.read(path):
                 raise ValueError('Session changed or this round already had a grant')
+            shared = lat_ask.shared(workspace)
+            local = workspace / '.lat'
+            if local != shared and legacy['cited_by_any_grant'](local, evidence):
+                raise ValueError('Board run already cited in this worktree')
             fields, problem = legacy['board_task_grant'](
-                lat_ask.shared(workspace), dict(hcom_name=record['agent']), [], evidence)
+                shared, dict(hcom_name=record['agent']), [], evidence)
             if problem:
                 raise ValueError(problem)
             hours = fields.pop('max_hours')
