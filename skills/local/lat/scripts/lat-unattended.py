@@ -36,9 +36,6 @@ def board_task(evidence):
             if json.loads(state.read_text()) != record or grants.read(path):
                 raise ValueError('Session changed or this round already had a grant')
             shared = lat_ask.shared(workspace)
-            local = workspace / '.lat'
-            if local != shared and legacy['cited_by_any_grant'](local, evidence):
-                raise ValueError('Board run already cited in this worktree')
             fields, problem = legacy['board_task_grant'](
                 shared, dict(hcom_name=record['agent']), [], evidence)
             if problem:
@@ -49,6 +46,11 @@ def board_task(evidence):
             version = dict(fields, version=1, source='board-task', evidence=evidence,
                            stop=dict(quota=True, max_hours=hours), started_at=grants.now().isoformat(),
                            ended_at=None, end_reason=None)
+            receipt = legacy['task_receipt'](shared, evidence)
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            # Reserve the run across worktrees before publishing any authorization.
+            with receipt.open('x') as claim:
+                claim.write(str(path))
             grants.store(path, sid, record['round'], [version])
         print('已建立第 1 版無人授權')
         return

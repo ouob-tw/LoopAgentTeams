@@ -363,6 +363,11 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         self.cli(LAT / 'scripts/lat.py', 'session', 'activate')
         self.cli(tool, *cmd, code=1)
         self.assertIsNone(json.loads(self.cli(LAT / 'scripts/lat.py', 'unattended', 'status'))['version'])
+        self.cli(LAT / 'scripts/lat.py', 'session', 'deactivate')
+        self.root = main
+        self.cli(LAT / 'scripts/lat.py', 'session', 'activate')
+        self.cli(tool, *cmd, code=1)
+        self.assertIsNone(json.loads(self.cli(LAT / 'scripts/lat.py', 'unattended', 'status'))['version'])
 
     def test_grant_from_board_form(self):
         deadlines = []
