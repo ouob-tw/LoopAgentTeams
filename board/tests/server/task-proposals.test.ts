@@ -197,6 +197,26 @@ test('the role comes from LAT session records: LAT 主控 for an active match, �
 	void plain;
 });
 
+test('LAT 2 roles require the active Codex session, controller and workspace, with legacy fallback after deactivation', async () => {
+	const { board, agents: [ctrl] } = await withAgents([{ name: 'ctrl', client: 'codex' }]);
+	const sessions = join(board.serverEnv().HOME, '.local/state/lat2/sessions');
+	mkdirSync(sessions, { recursive: true });
+	const session = { version: 2, client: 'codex', session_id: 'session-ctrl', workspace: ctrl.folder, agent: 'grp-ctrl', status: 'active' };
+	const role = async (fields: Record<string, unknown>) => {
+		writeFileSync(join(sessions, 'codex-session-ctrl.json'), JSON.stringify({ ...session, ...fields }));
+		const reply = parsed(await submit(board, ctrl, commandTask(ctrl.folder)));
+		expect(reply.ok).toBe(true);
+		return stored(board, reply.id).proposer.role;
+	};
+	expect(await role({})).toBe('controller');
+	for (const mismatch of [{ version: 1 }, { client: 'claude' }, { session_id: 'other' }, { workspace: board.dir }, { agent: 'other' }, { status: 'inactive' }]) {
+		expect(await role(mismatch)).toBe('agent');
+	}
+	writeFileSync(join(ctrl.folder, '.lat/sessions/session-ctrl.json'), JSON.stringify({ client: 'codex', session_id: 'session-ctrl', workspace: ctrl.folder, hcom_name: 'ctrl', status: 'active' }));
+	expect(await role({ agent: 'other' })).toBe('agent');
+	expect(await role({ status: 'inactive' })).toBe('controller');
+});
+
 test('a proposal the 新增任務 checks refuse is 無效 with the field errors, and never waits', async () => {
 	const { board, agents } = await withAgents([{ name: 'luna', client: 'codex' }]);
 	const [luna] = agents;

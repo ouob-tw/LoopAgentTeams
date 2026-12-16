@@ -48,7 +48,7 @@ export interface Board {
 
 /** A board at the https address with a LAT controller (ctrl) and a plain agent (luna), a logged-in
  *  device with the board passkey, and a work folder with the handoff's brief. */
-export async function setup(env: Record<string, string> = {}): Promise<Board> {
+export async function setup(env: Record<string, string> = {}, version: 'legacy' | 'v2' = 'legacy'): Promise<Board> {
 	proc = mkdtempSync(join(tmpdir(), 'lat-board-event-proc-'));
 	inject = mkdtempSync(join(tmpdir(), 'lat-board-event-inject-'));
 	const { board, agents } = await withAgents(
@@ -60,10 +60,14 @@ export async function setup(env: Record<string, string> = {}): Promise<Board> {
 		(started) => (fixture = started)
 	);
 	const [ctrl, luna] = agents;
-	writeFileSync(
-		join(ctrl.folder, '.lat/sessions/session-ctrl.json'),
-		JSON.stringify({ client: 'claude', session_id: 'session-ctrl', role: 'orchestrator', workspace: ctrl.folder, hcom_name: 'ctrl', status: 'active' })
-	);
+	const session = { client: ctrl.client, session_id: 'session-ctrl', workspace: ctrl.folder, status: 'active' };
+	if (version === 'v2') {
+		const sessions = join(board.serverEnv().HOME, '.local/state/lat2/sessions');
+		mkdirSync(sessions, { recursive: true });
+		writeFileSync(join(sessions, 'claude-session-ctrl.json'), JSON.stringify({ ...session, version: 2, agent: 'ctrl' }));
+	} else {
+		writeFileSync(join(ctrl.folder, '.lat/sessions/session-ctrl.json'), JSON.stringify({ ...session, role: 'orchestrator', hcom_name: 'ctrl' }));
+	}
 	const cookie = await board.login('phone');
 	const passkey = new SoftPasskey(ORIGIN, RP_ID);
 	const { options, enrollment } = await (await call(board, 'POST', '/api/passkeys/options', { cookie })).json();
