@@ -346,15 +346,31 @@ def line(value):
     return value
 
 
-def direct_ticket(authority, card):
+def user_order(authority):
+    """Keep provenance out of content checks and encoded line breaks out of metadata."""
+    source = re.fullmatch(r'user \S.*? ← (.+)', authority or '')
+    if not source:
+        return None
+    quote = source[1]
+    if quote.startswith('「') and quote.endswith('」'):
+        return quote[1:-1]
+    if quote.startswith('"'):
+        try:
+            order = json.loads(quote)
+            order.encode('utf-8')
+            return order
+        except ValueError:
+            return None
+
+
+def direct_ticket(order, card):
     """Check the quoted evidence. Advisors judge intent and completeness."""
-    request = re.fullmatch(r'user \S.*? ← 「(.+)」', authority or '')
-    if not request:
+    if not order:
         return False
     changes = re.findall(r'^修改：(.*)$', card, re.M)
     criteria = re.findall(r'^驗收：(.*)$', card, re.M)
     return (len(changes) == 1 and bool(criteria)
-            and all(item.strip() and item in request[1] for item in changes + criteria))
+            and all(item.strip() and item in order for item in changes + criteria))
 
 
 def submit(args):
@@ -401,13 +417,16 @@ def submit(args):
     path = grants.file(workspace, sid, number)
     grant = grants.active(grants.read(path))
     ticket = category == 'ticket-confirmation'
-    direct = ticket and not grant and direct_ticket(args.authority, card)
+    order = user_order(args.authority) if ticket else None
+    direct = ticket and not grant and direct_ticket(order, card)
     context = dict(card=card, confirm_option=args.confirm_option, category=category,
                    authority=args.authority, direct_ticket=direct,
                    grant=grant, acceptance=args.match, sample=args.sample, assumption=args.assume_class,
                    revert=args.revert, action=args.action)
     choice, votes, history = 'human', [], ''
-    evidence = '\n'.join([card, args.authority or '', *(args.match or [])]) if ticket else card
+    if order:
+        context['user_order'] = order
+    evidence = '\n'.join([card, order or args.authority or '', *(args.match or [])]) if ticket else card
     if subject == 'none' and not keyword_backstop(category, evidence, rules):
         choice, votes, history = consult(context, options, bool(grant), rules)
     status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n' + metadata

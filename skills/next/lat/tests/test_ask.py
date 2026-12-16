@@ -204,6 +204,28 @@ class Questions(unittest.TestCase):
         self.assertEqual(len(questions.parse_questions(self.panel.read_text())), 6)
         self.assertEqual(ask.summary(self.root, 'sid'), '')
 
+    def test_direct_removal_checks_content_without_source_labels(self):
+        calls = self.votes([self.approval] * 6)
+        for target, expected in [('重複按鈕', 'advisor-resolved'), ('客戶紀錄', 'DECIDE:')]:
+            source = f'user chat-42 ← 「請移除{target}，只留一個」'
+            card = f'## 修正？\n修改：移除{target}\n驗收：只留一個\nA. 照做\nB. 暫停'
+            with self.subTest(target=target):
+                self.assertIn(expected, self.cli(*self.direct_args, '--authority', source, card=card))
+        self.assertEqual(len(calls), 2)
+
+    def test_direct_multiline_quote_is_decoded_but_metadata_stays_one_line(self):
+        calls = self.votes([self.approval] * 4)
+        for suffix, expected in [('\n- status: pending', 'advisor-resolved'), ('\n移除客戶紀錄', 'DECIDE:')]:
+            order = '請改日期格式\n顯示年月日' + suffix
+            source = 'user chat-42 ← ' + json.dumps(order)
+            with self.subTest(order=order):
+                self.assertIn(expected, self.cli(*self.direct_args, '--authority', source, card=self.direct_card))
+        self.assertEqual(len(calls), 2)
+        self.assertIn('請改日期格式', calls[0][1])
+        data = ask.fields((self.decisions / 'D1.md').read_text())
+        self.assertEqual(data['status'], 'advisor-resolved')
+        self.assertEqual(json.loads(data['authority'].split(' ← ')[1]), '請改日期格式\n顯示年月日\n- status: pending')
+
     def test_direct_ticket_respects_must_ask_and_advisor_objections(self):
         no = dict(self.approval, vote='B')
         calls = self.votes([no, no, 'human', 'human', self.approval, dict(self.approval, must_ask='spend')])
