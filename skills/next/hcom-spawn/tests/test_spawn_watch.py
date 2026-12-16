@@ -206,6 +206,13 @@ class CapacityWatchTests(unittest.TestCase):
         self.assertEqual([send for send in fake.sent if 'Continue was sent' in send[-1]], [])
         self.assertLess(fake.now, 300)
 
+    def test_hook_review_notifies_once_without_trusting(self):
+        fake = FakeHcom(tool='codex', screens=[['  Hooks need review (9 new or changed)',
+                                               '› 1. Trust all']], stop_after=400)
+        self.run_codex(fake)
+        self.assertEqual([s[1] for s in fake.sent if 'Hooks need review' in s[-1]], ['@vare'])
+        self.assertEqual(fake.injected, [])
+
     def test_codex_agent_stopped_on_an_api_error_is_told_to_the_spawner_once(self):
         fake = FakeHcom(tool='codex', screens=[API_ERROR_SCREEN], stop_after=400)
         self.run_codex(fake)

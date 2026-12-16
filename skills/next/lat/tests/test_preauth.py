@@ -95,7 +95,58 @@ class PreauthCase(unittest.TestCase):
         git(self.repo, 'commit', '-q', '-m', message)
         return git(self.repo, 'rev-parse', 'HEAD')
 
+    def ready_merge(self, *, qa='qa', reviewer='peer', passed=True, problem=False, tiny=False, stale=False):
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        path = self.repo / '.lat/v2/ledgers' / f'{SESSION}-r1.json'
+        self.session(ledger=str(path))
+        impl = dict(id=1, agent='dev', stage='impl', ticket='#1', status='done', tiny=False,
+                    evidence={'commit': [head[:10]]})
+        doc = dict(workspace=str(self.repo), items=[impl, dict(impl, id=2, stage=qa, agent='tester')],
+                   reviews=[dict(row=1, reviewer=reviewer, final=True, commit=head, findings=[])],
+                   problems=[dict(id=1, row=2, level='甲', resolution=None)] if problem else [])
+        if stale:
+            doc['reviews'][0]['commit'] = '0' * 40
+        if tiny:
+            base = git(self.repo, 'rev-parse', 'HEAD^')
+            impl.update(tiny=True, base_commit=base)
+            impl['evidence']['gate'] = ['a' * 64]
+            check = subprocess.check_output([sys.executable, '-c',
+                'import sys,json; sys.path.insert(0,sys.argv[1]); import lat_preauth_size as s; '
+                'print(json.dumps(s.tiny_check(sys.argv[2],sys.argv[3])))', str(SCRIPTS), str(self.repo), base])
+            doc['reviews'][0]['tiny'] = dict(json.loads(check), commit=head)
+        subprocess.run([sys.executable, '-c',
+                        'import sys,json,pathlib; sys.path.insert(0,sys.argv[1]); import _journal as j; '
+                        'p=pathlib.Path(sys.argv[2]); p.parent.mkdir(parents=True,exist_ok=True); '
+                        'j.append(p,j.load(p)[0] if p.exists() else j.ZERO,json.load(sys.stdin),"fixture")',
+                        str(SCRIPTS), str(path)], input=json.dumps(doc), text=True, check=True)
+        if passed is not None:
+            self.write(self.gate_state / 'ledger.jsonl', json.dumps(dict(
+                kind='affected-summary', purpose='pre-merge', commit=head, passed=passed)) + '\n')
+        return head
+
+
 class LayerTests(PreauthCase):
+    def test_merge_requires_current_review_completed_qa_and_passing_summary(self):
+        self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        args = ('merge', '--branch', 'dev')
+        self.assertEqual(self.check(*args)['verdict'], 'ask')
+        for bad in (dict(passed=None), dict(passed=False), dict(qa='qa-draft'),
+                    dict(reviewer='@dev'), dict(problem=True), dict(stale=True)):
+            with self.subTest(bad):
+                head = self.ready_merge(**bad)
+                self.assertEqual(self.check(*args, '--commit', head)['verdict'], 'ask')
+        head = self.ready_merge()
+        self.assertEqual(self.check(*args, '--commit', head)['verdict'], 'allow')
+        self.assertEqual(self.check(*args, '--commit', self.commit('new'))['verdict'], 'ask')
+
+    def test_confirmed_tiny_exception_only_skips_qa_for_docs_or_tests(self):
+        self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        for name, expected in [('readme.md', 'allow'), ('code.py', 'ask')]:
+            self.commit('fix #1', name)
+            head = self.ready_merge(qa='qa-draft', tiny=True)
+            verdict = self.check('merge', '--branch', 'dev', '--commit', head)
+            self.assertEqual(verdict['verdict'], expected, verdict)
+
     def test_no_settings_anywhere_asks_every_action(self):
         for action, extra in (('merge', ['--branch', 'dev']), ('push', ['--branch', 'dev']),
                               ('deploy-test', []), ('deploy-prod', []), ('install-host', [])):
@@ -113,7 +164,7 @@ class LayerTests(PreauthCase):
 
     def test_project_allow_loosens_when_global_is_silent(self):
         self.write(self.project_file, '[actions.merge]\nallow = true\nbranches = ["dev"]\n')
-        verdict = self.check('merge', '--branch', 'dev')
+        verdict = self.check('merge', '--branch', 'dev', '--commit', self.ready_merge())
         self.assertEqual(verdict['verdict'], 'allow')
         self.assertEqual(verdict['reasons'], [])
 
@@ -121,9 +172,10 @@ class LayerTests(PreauthCase):
         self.write(self.global_file,
                    '[actions.merge]\nallow = false\nbranches = ["dev"]\nsource = "G-1"\n')
         self.write(self.project_file, '[actions.merge]\nallow = true\nsource = "P-2"\n')
-        result = self.run_tool('check', '--action', 'merge', '--branch', 'dev')
+        head = self.ready_merge()
+        result = self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head)
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn('allow merge dev — basis: ', result.stdout)
+        self.assertIn(f'allow merge dev {head} — basis: ', result.stdout)
         self.assertIn('allow=true from project (source P-2)', result.stdout)
         self.assertIn('branches=["dev"] from global (source G-1)', result.stdout)
 
@@ -136,7 +188,7 @@ class LayerTests(PreauthCase):
             with self.subTest(label):
                 self.session(preauth=preauth)
                 verdict = self.check('merge', '--branch', 'dev')
-                self.assertEqual(verdict['reason_kinds'], ['allow-false'])
+                self.assertEqual(verdict['reason_kinds'], ['allow-false', 'condition'])
                 self.assertNotIn('controller', self.run_tool('show').stdout)
 
     def test_show_lists_the_two_layers_with_effective_settings_and_origins(self):
@@ -207,7 +259,7 @@ class ErrorTests(PreauthCase):
     def test_an_unattended_section_is_known_and_its_values_checked(self):
         self.write(self.global_file, '[unattended]\nmode = "unattended"\nmax_hours = 8\n'
                                      'ticket_confirmation = false\n')
-        self.assertEqual(self.check('merge', '--branch', 'dev')['verdict'], 'allow')
+        self.assertEqual(self.check('merge', '--branch', 'dev', '--commit', self.ready_merge())['verdict'], 'allow')
         for text, reason in (('[unattended]\nmode = "always"\n', '`mode` must be one of'),
                              ('[unattended]\nmax_hours = 0\n', '`max_hours` must be'),
                              ('[unattended]\nmax_hours = "8"\n', '`max_hours` must be a whole'),
@@ -475,6 +527,7 @@ class DoTests(WriteCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.repo / 'ran').exists())
         self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        flags = (*flags[:-1], self.ready_merge())
         result = self.run_tool(*flags, '--', sys.executable, '-c', 'raise SystemExit(7)')
         self.assertEqual(result.returncode, 7, result.stderr)
         manual, auto = self.records()
@@ -538,7 +591,7 @@ class TimeWindowTests(PreauthCase):
     ALLOW = '[actions.merge]\nallow = true\nbranches = ["dev"]\n'
 
     def merge_at(self, moment, *extra):
-        return self.check('merge', '--branch', 'dev', *extra, moment=moment)
+        return self.check('merge', '--branch', 'dev', '--commit', self.ready_merge(), *extra, moment=moment)
 
     def verdicts(self, cases):
         for moment, verdict in cases:

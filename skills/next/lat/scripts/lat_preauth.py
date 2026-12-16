@@ -838,6 +838,36 @@ def changed_paths(top, version, action, target):
     return sorted({name.split('/', 1)[0] for name in names.splitlines()}), None
 
 
+def readiness_problems(top, version, ledger):
+    from lat_ledger import reviewed, ticket_ref
+
+    def covers(row):
+        commits = row['evidence'].get('commit') or [row.get('candidate')]
+        return any(sha and version.startswith(sha) for sha in commits)
+
+    rows = [r for r in (ledger or {}).get('items', []) if r['status'] != 'cancelled']
+    impls = [r for r in rows if r['stage'] == 'impl' and r['status'] == 'done' and covers(r)]
+    if not impls:
+        return [('condition', f'Finish an impl row with --commit {version} before merging')]
+    problems = []
+    for row in impls:
+        ticket = ticket_ref(top, row['ticket'])
+        related = [r for r in rows if ticket_ref(top, r['ticket']) == ticket]
+        if not reviewed(ledger, row, version):
+            problems.append(('condition', f"Row {row['id']} needs an independent final review of {version}"))
+        tiny = any(r['row'] == row['id'] and r.get('tiny', {}).get('commit') == version
+                   and not r['tiny']['files']['code'] for r in ledger['reviews'])
+        qa = [r for r in related if r['stage'] == 'qa']
+        if not (row['tiny'] and tiny and row['evidence'].get('gate')) and not any(
+                r['status'] == 'done' and covers(r) for r in qa):
+            problems.append(('condition', f"Finish QA for {row['ticket']} at {version}"))
+        ids = {r['id'] for r in related}
+        for problem in ledger['problems']:
+            if problem['row'] in ids and problem['level'] in ('甲', '乙') and not problem['resolution']:
+                problems.append(('condition', f"Resolve problem {problem['id']} with ledger problem-update"))
+    return problems
+
+
 def rerun_only_merge_problems(top, version, ledger):
     """Each group of the newest pre-merge affected summary for the version that passed only on
     the automatic rerun, as a condition, unless a review recorded on the round ledger
@@ -850,8 +880,8 @@ def rerun_only_merge_problems(top, version, ledger):
                      and (record.get('commit') == version or record.get('tree') == tree)]
     except (OSError, RuntimeError, ValueError) as error:
         return [('error', f'pre-merge summary lookup failed: {error}')]
-    if not summaries:
-        return []
+    if not summaries or summaries[-1].get('passed') is not True:
+        return [('condition', f'Run affected --purpose pre-merge for {version}: missing or failed summary')]
     acks = [ack for review in (ledger or {}).get('reviews') or [] if isinstance(review, dict)
             for ack in review.get('rerun_acks') or [] if isinstance(ack, str) and len(ack) >= 12]
     summary = summaries[-1]
@@ -896,7 +926,9 @@ def tiny_merge_problems(top, version, ledger, orchestrator=None):
     problems = []
     for key in tickets:
         rows = [item for item in items if key in keys(item)]
-        if not (any(row.get('branch') and git(top, 'rev-parse', f'refs/heads/{row["branch"]}')
+        if not (any(version.startswith(sha) for row in rows
+                    for sha in row.get('evidence', {}).get('commit', []))
+                or any(row.get('branch') and git(top, 'rev-parse', f'refs/heads/{row["branch"]}')
                     == version for row in rows)
                 or re.search(rf'#{key[1]}\b', messages)):
             continue
@@ -1117,13 +1149,10 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None):
                         f'; {", ".join(f"#{n}" for n in sorted(tickets))} on {name}'
                         for name, tickets in sorted(found.items())))
     merged = resolve_version(top, commit) if action == 'merge' and commit else None
-    if action == 'merge' and not merged and any(
-            isinstance(item, dict) and item.get('tiny')
-            for item in (ledger or {}).get('items') or []):
-        ask('condition', 'the round ledger has tiny-lane tickets, so the tiny check needs the '
-                         'version to merge: give --commit with a commit of '
-                         f'{top}' + (f' (`{commit}` is not one)' if commit else ''))
-    if merged:  # merge never required --commit to resolve; without it there is nothing to look up
+    if action == 'merge' and not merged:
+        ask('condition', 'Give --commit with a resolvable version to merge')
+    if merged:
+        ask_each(readiness_problems(top, merged, ledger))
         ask_each(rerun_only_merge_problems(top, merged, ledger))
         ask_each(tiny_merge_problems(top, merged, ledger, session_name(top, session)))
     if action == 'install-host' and version:

@@ -248,6 +248,11 @@ def capacity_is_current(lines, index, input_text=''):
 
 
 
+def hook_review(lines):
+    return next((line.strip() for line in lines if re.fullmatch(
+        r'\s*Hooks need review(?: \(\d+ new or changed\))?\s*', line)), None)
+
+
 def working(data):
     """A live work indicator overrides HCOM's ready, empty composer hints."""
     return any(isinstance(line, str) and re.search(

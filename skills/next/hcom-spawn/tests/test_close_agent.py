@@ -87,6 +87,15 @@ class CloseAgentTest(unittest.TestCase):
             code = module.main(['agents', '--name', 'vare', *targets])
         return code, out.getvalue()
 
+    def test_short_name_requires_unique_match_and_preserves_other_panes(self):
+        host = Host([row('vare', 'p1'), row('vare-review-kilo', 'p2', 'vare-review'),
+                     row('other-kilo', 'p3', 'other')], {'p1', 'p2', 'p3'})
+        self.assertEqual(self.run_helper(host, 'kilo')[0], 1)
+        self.assertEqual(host.closed_panes(), [])
+        del host.agents['other-kilo']
+        self.assertEqual(self.run_helper(host, 'kilo')[0], 0)
+        self.assertEqual(host.closed_panes(), ['p2'])
+
     def test_tracked_agent_is_killed_and_reported_gone(self):
         host = Host([row('vare', 'p1'), row('vare-review-kilo', 'p2')], {'p1', 'p2'},
                     tracked={'vare-review-kilo'})

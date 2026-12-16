@@ -158,7 +158,7 @@ def dispatch(args):
     path = Path(record['ledger'])
     workspace = Path(record['workspace'])
     args.worktree = str(Path(args.worktree or workspace).resolve(strict=True))
-    if args.base_commit:
+    if args.stage == 'review' and args.base_commit:
         suggest(args.worktree, args.base_commit)
     elif args.stage == 'review':
         print('Supply --base-commit for a reviewer recommendation.')
@@ -174,6 +174,7 @@ def dispatch(args):
         row = doc['items'][-1]
         if row['status'] == 'blocked' or any(doc['items'][i - 1]['status'] != 'done' for i in args.depends):
             raise ValueError('Finish dependencies before dispatch')
+        ledger.check_overlap(doc, row, dispatch=True)
         runs.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile('w', dir=runs, prefix=f"row-{row['id']}-",
                                          suffix='.brief.md', delete=False) as output:

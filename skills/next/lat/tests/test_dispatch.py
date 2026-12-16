@@ -144,6 +144,14 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
             self.assertEqual(launch[8], row['model'])
             self.assertIn(row['brief'], launch[-1])
 
+    def test_dispatch_reserves_before_launch_and_skips_impl_sizing(self):
+        out = self.dispatch('--files', 'a.py', '--base-commit', 'HEAD', stage='impl')
+        self.assertNotIn('Recommended reviewers', out)
+        self.assertIn('Overlapping', self.dispatch('--files', './a.py', stage='impl', fail=True))
+        self.assertEqual(len(json.loads(self.path.read_text())['items']), 1)
+        self.run_cli('ledger', 'cancel', '1', '--reason', 'replaced')
+        self.dispatch('--files', 'a.py', stage='impl')
+
     def test_review_sizing_from_committed_diff(self):
         def git(*args):
             return subprocess.check_output(['git', '-c', 'user.name=t', '-c', 'user.email=t@t',
