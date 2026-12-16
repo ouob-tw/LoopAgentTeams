@@ -517,13 +517,21 @@ class Supplement(unittest.TestCase):
             (root / "issue.json").write_text("{}")
             (root / "projects").mkdir()
             prompts = []
+            session_id = None
 
             def command(argv, *, text):
+                nonlocal session_id
                 if argv[0] == "ask":
-                    self.assertIn("DECIDE: D2 r1", argv[1])
+                    self.assertEqual(argv, ["ask", "TICKETS_READY\nDECIDE: D2 r1"])
                     return "proxy reply"
                 self.assertEqual(argv[0], "claude")
                 session, prompt = argv[-2:]
+                self.assertEqual(argv[:-2], ["claude", "-p", "--model", "claude-opus-5-5", "--effort", "medium",
+                                              "--dangerously-skip-permissions", "--output-format", "json",
+                                              "--resume" if prompts else "--session-id"])
+                if not prompts:
+                    session_id = session
+                self.assertEqual(session, session_id)
                 prompts.append(prompt)
                 if len(prompts) == 1:
                     answer = "TICKETS_READY\nDECIDE: D2 r1"

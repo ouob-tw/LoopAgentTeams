@@ -276,6 +276,7 @@ After resumption check hcom events for replies. End with DONE: <result> only at 
         if answer.endswith("REVIEW_REOPEN"):
             state["reopens"] += 1
             checkpoint(state)
+        question = re.search(r"(?m)^(DECIDE:|QUESTION:)", answer) or answer.endswith(("?", "？"))
         if prompt == "/compact":
             if boundaries(projects, session) != previous + 1:
                 raise RuntimeError("unconfirmed forced compaction")
@@ -284,13 +285,12 @@ After resumption check hcom events for replies. End with DONE: <result> only at 
             if pending:
                 prompt += "\nUser proxy excerpt:\n" + pending
         elif tickets_ready(answer) and not (RECORD / "compact-time").exists():
-            pending = (sp.check_output(["ask", answer], text=True)
-                       if re.search(r"(?m)^(DECIDE:|QUESTION:)", answer) else "")
+            pending = sp.check_output(["ask", answer], text=True) if question else ""
             previous = boundaries(projects, session)
             prompt = "/compact"
         elif re.search(r"(?m)^DONE:", answer):
             return
-        elif re.search(r"(?m)^(DECIDE:|QUESTION:)", answer) or answer.endswith(("?", "？")):
+        elif question:
             prompt = "User proxy excerpt:\n" + sp.check_output(["ask", answer], text=True)
         else:
             prompt = "Continue the full local workflow. End with TICKETS_READY before implementation or DONE: at delivery."
