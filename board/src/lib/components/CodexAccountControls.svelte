@@ -40,7 +40,8 @@
 	async function send(change: AccountChange) {
 		if (sending) return;
 		sending = 'weight' in change ? 'weight' : 'enabled';
-		result = null;
+		// The last answer keeps its line until this one comes (the card does not shrink and grow), but
+		// that line says the change is on its way instead.
 		let answer: AccountChangeResult;
 		try {
 			const response = await fetch('/api/quota/account', {
@@ -113,7 +114,10 @@
 				}}
 			/>
 			{#if dirty || sending === 'weight'}
-				<button type="button" class="save" disabled={!live || !!problem || !!sending} onclick={save}>{sending === 'weight' ? '儲存中…' : '儲存'}</button>
+				<!-- While it is sent a spinner takes the label's place in the same width (a longer label would push the switch to a new row on a phone); its name stays 儲存 through aria-label. -->
+				<button type="button" class="save" aria-label="儲存" aria-busy={sending === 'weight'} disabled={!live || !!problem || !!sending} onclick={save}>
+					<span class="stack"><span class:gone={sending === 'weight'}>儲存</span>{#if sending === 'weight'}<span class="spinner" aria-hidden="true"></span>{/if}</span>
+				</button>
 			{/if}
 		</span>
 		{#if on === null}
@@ -130,11 +134,12 @@
 				role="switch"
 				aria-checked={on}
 				aria-label="CPA 使用這個帳號"
+				aria-busy={sending === 'enabled'}
 				disabled={!live || !!sending || confirming}
 				onclick={toggle}
 			>
-				<span class="track" aria-hidden="true"><span class="knob"></span></span>
-				<span class="word">{sending === 'enabled' ? '切換中…' : on ? '啟用' : '停用'}</span>
+				<span class="track" aria-hidden="true"><span class="knob" class:spinner={sending === 'enabled'}></span></span>
+				<span class="word">{on ? '啟用' : '停用'}</span>
 			</button>
 		{/if}
 	</div>
@@ -158,7 +163,10 @@
 			</div>
 		</div>
 	{/if}
-	{#if result}
+	<span class="sr-only" role="status">{sending === 'weight' ? '儲存中' : sending === 'enabled' ? '切換中' : ''}</span>
+	{#if result && sending}
+		<p class="result pending" aria-hidden="true">{sending === 'weight' ? '儲存中…' : '切換中…'}</p>
+	{:else if result}
 		{@const level = tone(result.answer)}
 		<p class="result {level}" role="status"><span aria-hidden="true">{MARK[level]}</span> {resultText(result)}</p>
 	{/if}
@@ -179,7 +187,7 @@
 		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
-		gap: 0.35rem 0.75rem;
+		gap: 0.35rem 0.5rem;
 	}
 	.weight {
 		display: flex;
@@ -202,7 +210,7 @@
 	input {
 		box-sizing: border-box;
 		/* 1000000 in full: seven digits, the padding and the borders. */
-		width: calc(7ch + 1rem + 2px + 1ch);
+		width: calc(7.25ch + 1rem + 2px);
 		min-height: 44px;
 		padding: 0 0.5rem;
 		border: 1px solid var(--line);
@@ -222,12 +230,13 @@
 	}
 	.save {
 		flex: none;
+		padding: 0 0.6rem;
 	}
 	.switch {
 		display: inline-flex;
 		align-items: center;
 		gap: 0.5rem;
-		padding: 0 0.6rem;
+		padding: 0 0 0 0.25rem;
 		border: none;
 		background: none;
 		color: var(--muted);
@@ -237,15 +246,82 @@
 		color: var(--ok);
 	}
 	/* No frame or strike-through while it waits: the switch keeps its look, only faded. */
+	/* Waiting for CPA is not unavailable: full strength with a spinner, no strike-through. */
+	.settings button[aria-busy='true'] {
+		text-decoration: none;
+		opacity: 1;
+		cursor: progress;
+	}
+	/* The label and the spinner on one spot: the button keeps the label's width. */
+	.stack {
+		display: inline-grid;
+		place-items: center;
+	}
+	.stack > * {
+		grid-area: 1 / 1;
+	}
+	.gone {
+		visibility: hidden;
+	}
+	.spinner {
+		box-sizing: border-box;
+		width: 1.1rem;
+		height: 1.1rem;
+		border: 2px solid currentColor;
+		border-right-color: transparent;
+		border-radius: 50%;
+		animation: spin 0.8s linear infinite;
+	}
+	.knob.spinner {
+		border-color: var(--surface);
+		border-right-color: transparent;
+		background: none;
+	}
+	@keyframes spin {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+	/* Without motion the open ring stays, still unlike the plain knob or label. */
+	@media (prefers-reduced-motion: reduce) {
+		.spinner {
+			animation: none;
+		}
+	}
+	.switch.on .knob.spinner {
+		animation-name: spin-on;
+	}
+	@keyframes spin-on {
+		from {
+			transform: translateX(1.1rem) rotate(0deg);
+		}
+		to {
+			transform: translateX(1.1rem) rotate(360deg);
+		}
+	}
+	.sr-only {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+		white-space: nowrap;
+	}
+	.result.pending {
+		color: var(--muted);
+	}
 	.switch.unknown {
 		min-height: 44px;
-		opacity: 0.6;
+		opacity: var(--disabled-opacity);
 	}
 	.settings .switch:disabled {
 		border: none;
 		text-decoration: none;
 		cursor: default;
-		opacity: 0.6;
+		opacity: var(--disabled-opacity);
+	}
+	.settings .switch[aria-busy='true'] {
+		opacity: 1;
 	}
 	.track {
 		position: relative;

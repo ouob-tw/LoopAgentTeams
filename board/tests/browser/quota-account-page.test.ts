@@ -92,7 +92,8 @@ const SMALLEST = `Math.min(...[...document.querySelectorAll('.quota [data-accoun
 const ONE_ROW = (box: string) =>
 	`(() => { const q = (s) => document.querySelector('${box} ' + s).getBoundingClientRect(); const i = q('input'), s = q('.switch'), c = document.querySelector('${box}').getBoundingClientRect(); return Math.abs((i.top + i.bottom) / 2 - (s.top + s.bottom) / 2) < 2 && c.right - s.right < 2 })()`;
 
-for (const [round, width] of [1280, 390].entries()) {
+const WIDTHS = [1280, 390, 375];
+for (const [round, width] of WIDTHS.entries()) {
 	test.skipIf(!CHROME)(`${width}px: weights shown and saved, bad ones held back, accounts off and on, the last one asked, failures shown and undone`, async () => {
 		// Each round from CPA's first state.
 		cpa.patch = null;
@@ -148,6 +149,55 @@ for (const [round, width] of [1280, 390].entries()) {
 		await press(`${B} .save`);
 		await tab.until(`document.querySelector('${B} .result')?.innerText.includes('已儲存')`, 'the second weight saved');
 		expect(cpa.accounts[1].weight).toBe(7);
+
+		// While a change is on its way the row keeps its height and the switch stays put (P2798: at
+		// 375px a longer 儲存中… label pushed the switch to a second row).
+		const ROW = `(() => { const card = document.querySelector('${B}').closest('.card').getBoundingClientRect(); const s = document.querySelector('${B} .switch').getBoundingClientRect(); const i = document.querySelector('${B} input').getBoundingClientRect(); return [card.height, s.left - card.left, s.top - card.top, Math.abs((i.top + i.bottom) / 2 - (s.top + s.bottom) / 2)]; })()`;
+		const steady = (before: number[], during: number[]) => {
+			expect(Math.abs(during[0] - before[0])).toBeLessThanOrEqual(1);
+			expect(Math.abs(during[1] - before[1])).toBeLessThanOrEqual(1);
+			expect(Math.abs(during[2] - before[2])).toBeLessThanOrEqual(1);
+			expect(during[3]).toBeLessThanOrEqual(2);
+		};
+		let open!: () => void;
+		try {
+			await type(B, '9');
+			await tab.until(`!document.querySelector('${B} .save').disabled`, 'a weight to save');
+			const dirty = await tab.eval<number[]>(ROW);
+			// With 儲存 showing, the weight and the switch still share one row.
+			expect(dirty[3]).toBeLessThanOrEqual(2);
+			cpa.patchGate = new Promise((resolve) => (open = resolve));
+			await press(`${B} .save`);
+			await tab.until(`document.querySelector('${B} input').disabled`, 'the weight on its way');
+			steady(dirty, await tab.eval<number[]>(ROW));
+			// Seen to be on its way: a spinner in 儲存's place, the screen-reader status says so.
+			expect(await tab.eval(`!!document.querySelector('${B} .save .spinner') && getComputedStyle(document.querySelector('${B} .save')).opacity === '1'`)).toBe(true);
+			expect(await text(B, '.sr-only')).toBe('儲存中');
+			// Its name for a screen reader stays while the label is hidden.
+			const name = await tab.send('Accessibility.getFullAXTree');
+			expect((name.nodes as { role?: { value: string }; name?: { value: string }; ignored?: boolean }[]).some((node) => !node.ignored && node.role?.value === 'button' && node.name?.value === '儲存')).toBe(true);
+			await shot(tab, `account-${width}-sending`, { box: B });
+			open();
+			await tab.until(`document.querySelector('${B} .result')?.innerText.includes('已儲存')`, 'the held weight saved');
+			const still = await tab.eval<number[]>(ROW);
+			cpa.patchGate = new Promise((resolve) => (open = resolve));
+			await press(`${B} .switch`);
+			await tab.until(`document.querySelector('${B} .switch').disabled`, 'the switch on its way');
+			steady(still, await tab.eval<number[]>(ROW));
+			// The knob spins, and the line that said 已儲存 now says the switch is on its way.
+			expect(await tab.eval(`!!document.querySelector('${B} .knob.spinner')`)).toBe(true);
+			expect(await text(B, '.result')).toBe('切換中…');
+			expect(await text(B, '.sr-only')).toBe('切換中');
+			await shot(tab, `account-${width}-switching`, { box: B });
+			open();
+			cpa.patchGate = null;
+		} finally {
+			open?.();
+			cpa.patchGate = null;
+		}
+		await tab.until(`document.querySelector('${B} .result')?.innerText.includes('已停用')`, 'the held switch done');
+		await press(`${B} .switch`);
+		await tab.until(`document.querySelector('${B} .result')?.innerText.includes('已啟用')`, 'the second account back on');
 
 		// Off and on again: the account stays on the tab, 停用 in its header and its switch.
 		await press(`${B} .switch`);
@@ -208,7 +258,7 @@ for (const [round, width] of [1280, 390].entries()) {
 		await tab.eval(`document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'`);
 		// CPA refusing the key (last round only: the key stays refused): kept data, the controls shut,
 		// the account that was off shown neither on nor off.
-		if (round === 1) {
+		if (round === WIDTHS.length - 1) {
 			cpa.key = 'another-key';
 			await tab.until(`document.querySelector('${C} .switch .word')?.innerText === '狀態不明'`, 'the state not known');
 			expect(await tab.eval(`!document.querySelector('${C} [role="switch"]')`)).toBe(true);
