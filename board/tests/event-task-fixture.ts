@@ -40,6 +40,7 @@ export const procDir = () => proc;
 export interface Board {
 	board: Fixture;
 	ctrl: AgentDouble;
+	sessionPath: string;
 	luna: AgentDouble;
 	cookie: string;
 	passkey: SoftPasskey;
@@ -61,13 +62,11 @@ export async function setup(env: Record<string, string> = {}, version: 'legacy' 
 	);
 	const [ctrl, luna] = agents;
 	const session = { client: ctrl.client, session_id: 'session-ctrl', workspace: ctrl.folder, status: 'active' };
-	if (version === 'v2') {
-		const sessions = join(board.serverEnv().HOME, '.local/state/lat2/sessions');
-		mkdirSync(sessions, { recursive: true });
-		writeFileSync(join(sessions, 'claude-session-ctrl.json'), JSON.stringify({ ...session, version: 2, agent: 'ctrl' }));
-	} else {
-		writeFileSync(join(ctrl.folder, '.lat/sessions/session-ctrl.json'), JSON.stringify({ ...session, role: 'orchestrator', hcom_name: 'ctrl' }));
-	}
+	const sessions = version === 'v2' ? join(board.serverEnv().HOME, '.local/state/lat2/sessions') : join(ctrl.folder, '.lat/sessions');
+	mkdirSync(sessions, { recursive: true });
+	const sessionPath = join(sessions, version === 'v2' ? 'claude-session-ctrl.json' : 'session-ctrl.json');
+	const identity = version === 'v2' ? { version: 2, agent: 'ctrl' } : { role: 'orchestrator', hcom_name: 'ctrl' };
+	writeFileSync(sessionPath, JSON.stringify({ ...session, ...identity }));
 	const cookie = await board.login('phone');
 	const passkey = new SoftPasskey(ORIGIN, RP_ID);
 	const { options, enrollment } = await (await call(board, 'POST', '/api/passkeys/options', { cookie })).json();
@@ -77,7 +76,7 @@ export async function setup(env: Record<string, string> = {}, version: 'legacy' 
 	writeFileSync(join(work, 'brief.md'), '# 收完 Log 後整理\n');
 	herdrPlan(board, work);
 	hcomPlan(board, agents, []);
-	return { board, ctrl, luna, cookie, passkey, work };
+	return { board, ctrl, sessionPath, luna, cookie, passkey, work };
 }
 
 export function call(board: Fixture, method: string, path: string, { body, cookie }: { body?: unknown; cookie?: string } = {}) {

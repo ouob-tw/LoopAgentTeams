@@ -23,7 +23,7 @@ test.each(['legacy', 'v2'] as const)('LAT %s 暫停並關閉自己 closes the co
 	writeFileSync(join(s.ctrl.folder, '.lat/ledgers/ctrl.json'), JSON.stringify({ items: [{ id: 1, status: 'open' }] }));
 	writeFileSync(join(s.ctrl.folder, '.lat/questions-ctrl.md'), '## Q1\n待答\n');
 	const latState = () => ({
-		session: version === 'v2' ? readFileSync(join(board.serverEnv().HOME, '.local/state/lat2/sessions/claude-session-ctrl.json'), 'utf8') : undefined,
+		session: readFileSync(s.sessionPath, 'utf8'),
 		files: Object.fromEntries((readdirSync(join(s.ctrl.folder, '.lat'), { recursive: true }) as string[]).sort().map((name) => [name, statSync(join(s.ctrl.folder, '.lat', name)).isFile() ? readFileSync(join(s.ctrl.folder, '.lat', name), 'utf8') : '']))
 	});
 	const before = latState();
