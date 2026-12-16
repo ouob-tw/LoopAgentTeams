@@ -508,3 +508,37 @@ class Supplement(unittest.TestCase):
             self.assertTrue(tickets_ready(answer))
         for answer in ("DONE: delivered", "I will print TICKETS_READY later", "TICKETS_READYISH"):
             self.assertFalse(tickets_ready(answer))
+
+    def test_pending_decision_reaches_resumed_session(self):
+        import driver
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "issue.json").write_text("{}")
+            (root / "projects").mkdir()
+            prompts = []
+
+            def command(argv, *, text):
+                if argv[0] == "ask":
+                    self.assertIn("DECIDE: D2 r1", argv[1])
+                    return "proxy reply"
+                self.assertEqual(argv[0], "claude")
+                session, prompt = argv[-2:]
+                prompts.append(prompt)
+                if len(prompts) == 1:
+                    answer = "TICKETS_READY\nDECIDE: D2 r1"
+                elif len(prompts) == 2:
+                    self.assertEqual(prompt, "/compact")
+                    (root / "projects" / (session + ".jsonl")).write_text(
+                        '{"type":"system","subtype":"compact_boundary"}\n')
+                    answer = ""
+                else:
+                    self.assertEqual(len(prompts), 3)
+                    self.assertIn("proxy reply", prompt)
+                    answer = "DONE: delivered"
+                return json.dumps(dict(session_id=session, result=answer))
+
+            with patch.object(driver, "HOME", root), patch.object(driver, "RECORD", root), \
+                    patch.object(driver.sp, "check_output", side_effect=command):
+                driver.run_spec({"reopens": 0}, {"version": "next"}, "fixture")
+            self.assertEqual(len(prompts), 3)

@@ -281,7 +281,11 @@ After resumption check hcom events for replies. End with DONE: <result> only at 
                 raise RuntimeError("unconfirmed forced compaction")
             (RECORD / "compact-time").write_text(datetime.now(timezone.utc).isoformat())
             prompt = "Resume the full LAT project from its records and deliver locally. End with DONE: <result>."
+            if pending:
+                prompt += "\nUser proxy excerpt:\n" + pending
         elif tickets_ready(answer) and not (RECORD / "compact-time").exists():
+            pending = (sp.check_output(["ask", answer], text=True)
+                       if re.search(r"(?m)^(DECIDE:|QUESTION:)", answer) else "")
             previous = boundaries(projects, session)
             prompt = "/compact"
         elif re.search(r"(?m)^DONE:", answer):
