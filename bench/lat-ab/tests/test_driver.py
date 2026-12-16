@@ -438,6 +438,8 @@ class Supplement(unittest.TestCase):
         with self.assertRaises(ValueError):
             plan(rows, [1, 2], "p", "p", "spec")
         specs = [dict(r, tickets=[1, 2]) for r in rows]
+        with self.assertRaises(ValueError):
+            plan([dict(r, tickets=[]) for r in rows], [1, 2], "p", "p", "spec")
         self.assertEqual(plan(specs, [1, 2], "p", "p", "spec"),
                          [(1, "local", "p"), (1, "next", "p"),
                           (2, "local", "p"), (2, "next", "p")])
