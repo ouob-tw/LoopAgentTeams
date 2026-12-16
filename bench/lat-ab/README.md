@@ -130,8 +130,16 @@ uv run --no-project python detached.py "$LOG" dry_run.py --lock "$LOCK" --tracke
 
 Use the native Codex 0.164.0 executable as BINARY. The host loader injects the
 local CPA key into the relay. Allowlisted Codex requests go to loopback CPA port 8317.
-For full batches prefix the loader command with `pd run --item 'claude code long token' --field CLAUDE_CODE_OAUTH_TOKEN=CLAUDE_CODE_OAUTH_TOKEN --` and supply
-`--claude` with the path to the Claude Code executable. The relay attaches the
+For full batches set CPA_KEY_FILE to the board management key path and
+run the host launcher from this directory. It uses host-guard to inject
+CLAUDE_CODE_OAUTH_TOKEN from the main checkout's project environment file,
+including when the harness runs in a linked worktree. Keep the file outside Git.
+
+```sh
+./launch.sh "$LOG" batch.py --lock "$LOCK" --tracker "$TRACKER" --out "$OUT" --binary "$BINARY" --claude "$CLAUDE" --old "$OLD" --new "$NEW" --token-cap "$TOKEN_CAP" "$ID1" "$ID2" "$ID3" "$ID4" "$ID5"
+```
+
+The relay attaches the
 subscription token only to HTTPS Messages requests to api.anthropic.com.
 The Claude CLI sees a placeholder and the local relay URL. Each network-disabled round sees read-only mounts for the
 executables, its own socket directory and a shared empty file for flock. The
@@ -143,7 +151,7 @@ Set LOCK, TRACKER, OUT (new private directory), OLD (commit), and TOKEN_CAP
 smoke use these locked IDs from different projects.
 
 ```sh
-uv run --no-project python ~/.agents/skills/host-guard/scripts/load-env.py --file ~/cliproxyapi/secrets.txt local -- uv run --no-project python detached.py "$LOG" batch.py --lock "$LOCK" --tracker "$TRACKER" --out "$OUT" --binary "$BINARY" --old "$OLD" --token-cap "$TOKEN_CAP" 44 56
+uv run --no-project python ~/.agents/skills/host-guard/scripts/load-env.py --file ~/cliproxyapi/secrets.txt local -- uv run --no-project python ~/.agents/skills/host-guard/scripts/load-env.py --file "$CPA_KEY_FILE" --raw CPA_MANAGEMENT_KEY -- uv run --no-project python detached.py "$LOG" batch.py --lock "$LOCK" --tracker "$TRACKER" --out "$OUT" --binary "$BINARY" --old "$OLD" --token-cap "$TOKEN_CAP" 44 56
 ```
 
 For an authorized full batch add --new with the integrated commit and replace
@@ -187,3 +195,25 @@ the ballot files where the agy tiebreaker was unavailable. Cross-check them
 against record/questions.jsonl for actual proxy questions. interim.py
 computes the exact paired statistics with tied average ranks and zero
 differences removed. A half-sample result cannot decide the full experiment.
+
+## D72 weekly reserve
+
+For live batches also load the board CPA management key as CPA_MANAGEMENT_KEY
+through host-guard load-env.py --raw. The host relay reads CPA's enabled Codex
+credentials and relays only the usage GET through the management api-call route.
+All rounds share a sample for five minutes. A batch monitor keeps polling
+through long tool calls and Claude-only turns, logging sanitized samples
+to pool.jsonl. A fresh poll after idle time between batches replaces an
+expired successful sample. A failed poll retains the outage deadline. Average only enabled accounts
+with valid weekly readings. Record failed slots by list position and sanitized
+reason. If none report usage, retry after one and two seconds. Stop after 15
+minutes without any good reading, measured from the first poll or latest
+success. Until then, use the last good sample when available. Monitoring
+errors remain separate from model rejections. Claude requests use the 7d utilization header.
+A value of 0.90 or higher on either source halts the batch. A warning alone
+does not. Rejections, explicit quota and authentication errors still halt it.
+transport.json records per-request weekly_used (null when unavailable), plus
+the first trigger's request number, status and fixed source label. Pool samples
+also record account count and UTC epoch seconds. No provider text is logged.
+The proxy omits help calls. Its question kind is a wording-based estimate of
+confirmation, clarification or other. Keep the question text for audit.

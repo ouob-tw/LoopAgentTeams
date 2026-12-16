@@ -120,6 +120,7 @@ node_modules/.bin/vite build > "$HOME/record/build.log")
             try:
                 with patch.object(transport, "HTTPConnection", stub.connection), \
                         patch.object(transport, "HTTPSConnection", stub.connection), \
+                        patch.object(transport.pool, "sample", return_value={"weekly_used": 0}), \
                         patch.dict(os.environ, local="offline-fixture"):
                     launch(argparse.Namespace(lock=args.lock, id=case, version=arm, ref=args.ref, out=out,
                           issue=args.tracker / f"{case}.json", other=args.out / f"{case}-{other}.marker",

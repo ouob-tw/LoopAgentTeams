@@ -10,6 +10,8 @@ import tempfile
 import threading
 import time
 
+from pool_usage import pool
+
 MODELS = ("gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra", "gpt-6.1-sol")
 
 
@@ -30,6 +32,7 @@ class Budget:
         self.requests = []
         self.tokens = 0
         self.reason = None
+        self.trigger = None
         self.lock = threading.RLock()
         self.stop = stop or threading.Event()
 
@@ -48,15 +51,49 @@ class Budget:
 
     def request(self, model):
         with self.lock:
-            req = dict(model=model, input_tokens=None, cached_input_tokens=None,
+            req = dict(model=model, weekly_used=None, request=len(self.requests) + 1, input_tokens=None, cached_input_tokens=None,
                        output_tokens=None, total_tokens=0)
             self.requests.append(req)
             return req
 
     def record(self):
         with self.lock:
-            return dict(tokens=self.tokens, limit=self.limit, reason=self.reason,
+            return dict(tokens=self.tokens, limit=self.limit, reason=self.reason, trigger=self.trigger,
                         requests=[r.copy() for r in self.requests])
+
+    def signal(self, req, source, reason="quota"):
+        # Never persist upstream text, unknown error codes or arbitrary headers.
+        with self.lock:
+            if self.trigger is None:
+                self.trigger = dict(request=req["request"], status=req.get("status"), source=source)
+                self.halt(reason)
+
+    def check_pool(self, req):
+        snapshot = pool.sample()
+        req.update(snapshot)
+        if snapshot.get("pool_stop"):
+            self.signal(req, "cpa_pool_unavailable", snapshot["pool_stop"])
+        elif snapshot["weekly_used"] is not None and snapshot["weekly_used"] >= .90:
+            self.signal(req, "cpa_weekly_pool")
+
+    def headers(self, reply, req):
+        req["status"] = reply.status
+        if reply.status in (401, 403, 429):
+            self.signal(req, "http", "quota" if reply.status == 429 else "authentication")
+        if req["model"] in CLAUDE:
+            key = "anthropic-ratelimit-unified-7d-utilization"
+            try:
+                used = float(reply.getheader(key))
+            except (TypeError, ValueError):
+                used = None
+            if used is not None and 0 <= used <= 1:
+                req["weekly_used"] = used
+                if used >= .90:
+                    self.signal(req, key)
+            for window in ("7d-", "5h-", ""):
+                key = f"anthropic-ratelimit-unified-{window}status"
+                if reply.getheader(key) == "rejected":
+                    self.signal(req, key)
 
     def observe(self, line, req):
         if line.startswith(b"data:"):
@@ -67,12 +104,20 @@ class Budget:
             return
         if not isinstance(obj, dict):
             return
-        if obj.get("type") in ("error", "response.failed", "rate_limits.updated") or "error" in obj:
-            error = str(obj).lower()
-            if any(k in error for k in ("usage_limit", "quota", "rate_limit_exceeded", "429")):
-                self.halt("quota")
-            if any(k in error for k in ("authentication", "unauthorized", "login", "verification")):
-                self.halt("authentication")
+        kind = obj.get("type")
+        error = obj.get("error")
+        if kind == "response.failed" and isinstance(obj.get("response"), dict):
+            error = obj["response"].get("error")
+        if kind == "error" and not isinstance(error, dict):
+            error = obj
+        if isinstance(error, dict):
+            for code in (error.get("code"), error.get("type")):
+                if code in ("usage_limit_reached", "usage_limit_exceeded", "insufficient_quota",
+                            "quota_exceeded", "rate_limit_exceeded", "rate_limit_error", "429", 429):
+                    self.signal(req, "quota_error")
+                if code in ("authentication_error", "invalid_api_key", "unauthorized", "login_required",
+                            "verification_required", "invalid_token", "401", "403", 401, 403):
+                    self.signal(req, "authentication_error", "authentication")
         response = obj.get("response") or obj.get("message") or obj
         usage = response.get("usage") if isinstance(response, dict) else None
         if not usage:
@@ -128,11 +173,15 @@ class Relay(BaseHTTPRequestHandler):
                 if budget.stopped():
                     return
                 req = budget.request(json.loads(body)["model"])
+                if req["model"] not in CLAUDE:
+                    budget.check_pool(req)
+                    if budget.stopped():
+                        return self.send_error(503)
                 try:
                     conn.request("POST", self.path, body, headers)
                     reply = conn.getresponse()
-                    req["status"] = reply.status
-                    if reply.status < 500:
+                    budget.headers(reply, req)
+                    if reply.status < 500 or budget.stopped():
                         break
                 except (OSError, HTTPException):
                     req["status"] = "connection failure"
@@ -141,12 +190,6 @@ class Relay(BaseHTTPRequestHandler):
                     budget.halt("transport")
                     return self.send_error(502)
                 time.sleep(.25 * (attempt + 1))
-            if reply.status in (401, 403, 429):
-                budget.halt("quota" if reply.status == 429 else "authentication")
-            if any(reply.getheader(key, "").startswith("allowed_warning") for key in
-                   ("anthropic-ratelimit-unified-status", "anthropic-ratelimit-unified-5h-status",
-                    "anthropic-ratelimit-unified-7d-status")):
-                budget.halt("quota")
             self.send_response(reply.status)
             self.send_header("Content-Type", reply.getheader("Content-Type", "application/json"))
             self.end_headers()
