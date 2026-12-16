@@ -230,6 +230,11 @@ def boundaries(projects, session):
                for path in projects.rglob(session + ".jsonl") for row in rows(path))
 
 
+def tickets_ready(answer):
+    # LAT may add a DONE prefix or append an outstanding decision after the marker.
+    return bool(re.search(r"(?m)^[ \t]*(?:DONE:[ \t]*)?TICKETS_READY\b", answer))
+
+
 def run_spec(state, config, name):
     session = str(uuid.uuid4())
     state["controller"] = session
@@ -276,7 +281,7 @@ After resumption check hcom events for replies. End with DONE: <result> only at 
                 raise RuntimeError("unconfirmed forced compaction")
             (RECORD / "compact-time").write_text(datetime.now(timezone.utc).isoformat())
             prompt = "Resume the full LAT project from its records and deliver locally. End with DONE: <result>."
-        elif answer.endswith("TICKETS_READY") and not (RECORD / "compact-time").exists():
+        elif tickets_ready(answer) and not (RECORD / "compact-time").exists():
             previous = boundaries(projects, session)
             prompt = "/compact"
         elif re.search(r"(?m)^DONE:", answer):

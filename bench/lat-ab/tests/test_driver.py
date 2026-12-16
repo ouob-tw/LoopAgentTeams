@@ -500,3 +500,11 @@ class Supplement(unittest.TestCase):
             (arm / "verdict.json").write_text('"incorrect"')
             with self.assertRaises(ValueError):
                 plan(rows, [1], "p", "p", "spec", arm)
+
+    def test_ready_marker_with_controller_footer_or_done_prefix(self):
+        from driver import tickets_ready
+        for answer in ("TICKETS_READY", "Spec ready.\nTICKETS_READY\n\nDECIDE: D2 r1",
+                       "DONE: TICKETS_READY — split into three tickets"):
+            self.assertTrue(tickets_ready(answer))
+        for answer in ("DONE: delivered", "I will print TICKETS_READY later", "TICKETS_READYISH"):
+            self.assertFalse(tickets_ready(answer))
