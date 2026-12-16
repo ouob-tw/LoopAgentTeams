@@ -345,7 +345,7 @@ class PoolAndProxy(unittest.TestCase):
             pool.begin_batch()
             now.return_value = 901
             with pool.lock:
-                enforce_deadline(stop, done)
+                enforce_deadline(stop, done, lambda *_: stop.set())
             self.assertTrue(stop.is_set())
 
     def test_monitor_polls_without_any_model_requests(self):
@@ -363,11 +363,58 @@ class PoolAndProxy(unittest.TestCase):
                 if now.return_value > 1200:
                     done.set()
             with patch.object(done, "wait", side_effect=advance):
-                monitor_pool(Path(tmp), stop, done)
+                monitor_pool(Path(tmp), stop, done, lambda *_: stop.set())
             self.assertTrue(stop.is_set())
             self.assertEqual(read.call_count, 5)
             records = (Path(tmp) / "pool.jsonl").read_text().splitlines()
             self.assertEqual(json.loads(records[-1])["weekly_used"], .90)
+
+    def test_batch_records_idle_weekly_quota_stop(self):
+        self.check_batch_pool_stop(
+            reading_age=0, weekly_used=.90, reason="quota", source="cpa_weekly_pool_monitor")
+
+    def test_batch_records_idle_outage_deadline_stop(self):
+        self.check_batch_pool_stop(
+            reading_age=901, weekly_used=.325, reason="quota_unavailable", source="cpa_pool_deadline")
+
+    def check_batch_pool_stop(self, reading_age, weekly_used, reason, source):
+        from argparse import Namespace
+        from threading import Event
+        from unittest.mock import Mock, patch
+        from batch import batch
+
+        # Offline launch stands in for a round blocked in a tool call.
+        round_stopped = Event()
+
+        def launch(args):
+            self.assertTrue(args.budget.stop.wait(3))
+            round_stopped.set()
+            raise SystemExit("batch stopped")
+
+        def sample():
+            if reading_age >= 900:
+                # The management read has no result until the deadline stops the round.
+                self.assertTrue(round_stopped.wait(3))
+            return dict(weekly_used=weekly_used)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock = root / "lock.json"
+            lock.write_text(json.dumps(dict(selected=[
+                dict(id=1, project="lat"), dict(id=2, project="morari")])))
+            args = Namespace(lock=lock, ids=[1, 2], old="base", new=None, token_cap=1,
+                             binary=lock, out=root / "batch", tracker=root)
+            pool = Mock(last_reading=-reading_age, sample=Mock(side_effect=sample))
+            with patch("batch.usage_pool", pool), patch("batch.time.monotonic", return_value=0), \
+                    patch("batch.launch", side_effect=launch), \
+                    patch.dict("os.environ", {"CPA_MANAGEMENT_KEY": "offline-fixture"}, clear=True):
+                with self.assertRaises(SystemExit) as exit_status:
+                    batch(args)
+            summary = json.loads((args.out / "batch.json").read_text())
+            self.assertTrue(summary["stopped"])
+            self.assertEqual(summary.get("stop_cause"), dict(reason=reason, source=source))
+            self.assertIn("batch.json", str(exit_status.exception))
+            self.assertIn(reason, str(exit_status.exception))
 
     def test_help_is_not_a_question(self):
         import os

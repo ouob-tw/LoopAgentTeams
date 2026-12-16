@@ -28,18 +28,18 @@ def plan(rows, ids, old, new):
     return [(i, "local", old) for i in ids]
 
 
-def enforce_deadline(stop, finished):
+def enforce_deadline(stop, finished, stop_for_pool):
     # Independent of the reader lock. A slow management request or backoff
     # must not extend the deadline while other providers still have traffic.
     while not stop.is_set() and not finished.is_set():
         remaining = usage_pool.last_reading + 900 - time.monotonic()
         if remaining <= 0:
-            stop.set()
+            stop_for_pool("quota_unavailable", "cpa_pool_deadline")
             return
         finished.wait(remaining)
 
 
-def monitor_pool(out, stop, finished):
+def monitor_pool(out, stop, finished, stop_for_pool):
     """Poll even during long Claude turns and tool calls without Codex traffic."""
     try:
         with (out / "pool.jsonl").open("a") as log:
@@ -48,8 +48,11 @@ def monitor_pool(out, stop, finished):
                 print(json.dumps(dict(checked_at=int(time.time()), **sample)), file=log, flush=True)
                 if finished.is_set():
                     return
-                if sample.get("pool_stop") or (sample["weekly_used"] is not None and sample["weekly_used"] >= .90):
-                    stop.set()
+                if sample.get("pool_stop"):
+                    stop_for_pool(sample["pool_stop"], "cpa_pool_monitor")
+                    return
+                if sample["weekly_used"] is not None and sample["weekly_used"] >= .90:
+                    stop_for_pool("quota", "cpa_weekly_pool_monitor")
                     return
                 deadline = min(usage_pool.next_read, usage_pool.last_reading + 900)
                 finished.wait(max(0, deadline - time.monotonic()))
@@ -76,8 +79,17 @@ def batch(args):
     gate.touch(mode=0o644)
     gate.chmod(0o444)
     stop = threading.Event()
+    pool_stop_lock = threading.Lock()
+    stop_cause = None
     failure_lock = threading.Lock()
     failures = []
+
+    def stop_for_pool(reason, source):
+        nonlocal stop_cause
+        with pool_stop_lock:
+            if not stop.is_set():
+                stop_cause = dict(reason=reason, source=source)
+                stop.set()
 
     def environment_failure(source):
         with failure_lock:
@@ -117,16 +129,21 @@ def batch(args):
     finished = threading.Event()
     usage_pool.begin_batch()
     with ThreadPoolExecutor(max_workers=len(jobs) + 2) as pool:
-        deadline = pool.submit(enforce_deadline, stop, finished)
-        monitor = pool.submit(monitor_pool, args.out, stop, finished)
+        deadline = pool.submit(enforce_deadline, stop, finished, stop_for_pool)
+        monitor = pool.submit(monitor_pool, args.out, stop, finished, stop_for_pool)
         try:
             results = list(pool.map(run, jobs))
         finally:
             finished.set()
         monitor.result()
         deadline.result()
-    save(args.out / "batch.json", dict(jobs=jobs, attempts=results, stopped=stop.is_set()))
+    summary = dict(jobs=jobs, attempts=results, stopped=stop.is_set())
+    if stop_cause is not None:
+        summary["stop_cause"] = stop_cause
+    save(args.out / "batch.json", summary)
     if stop.is_set():
+        if stop_cause is not None:
+            raise SystemExit(f'batch stopped ({stop_cause["reason"]}), see {args.out / "batch.json"}')
         raise SystemExit("stop condition, see transport.json")
     for (i, arm, _), result in zip(jobs, results):
         out = args.out / f"{i}-{arm}"
