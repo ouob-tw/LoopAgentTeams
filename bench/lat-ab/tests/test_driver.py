@@ -484,11 +484,17 @@ class Supplement(unittest.TestCase):
             arm = root / "1-next"
             arm.mkdir()
             (arm / "attempt.json").write_text("{}")
-            (root / "batch.json").write_text('{"stopped":false,"jobs":[[1,"next","p"],[1,"local","p"]]}')
+            from batch import sample_identity
+            previous = dict(stopped=False, jobs=[[1, "next", "p"], [1, "local", "p"]],
+                            sample=sample_identity(rows, "spec"))
+            (root / "batch.json").write_text(json.dumps(previous))
             (root / "environment.json").write_text('["1-next"]')
             self.assertEqual(plan(rows, [1], "p", "p", "spec", arm), [(1, "next", "p")])
             with self.assertRaises(ValueError):
                 plan(rows, [1], "p", "p", "questions", arm)
+            for tickets in ([], [3, 4]):
+                with self.assertRaises(ValueError):
+                    plan([dict(rows[0], tickets=tickets)], [1], "p", "p", "spec", arm)
             (arm / "verdict.json").write_text('"incorrect"')
             with self.assertRaises(ValueError):
                 plan(rows, [1], "p", "p", "spec", arm)

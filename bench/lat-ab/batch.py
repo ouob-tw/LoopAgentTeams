@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,10 @@ from transport import Budget
 from pool_usage import pool as usage_pool
 
 
+def sample_identity(rows, supplement):
+    return dict(supplement=supplement, selected_sha256=sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest())
+
+
 def plan(rows, ids, old, new, supplement=None, retry=None):
     projects = {r["id"]: r["project"] for r in rows}
     if len(set(ids)) != len(ids) or set(ids) - projects.keys():
@@ -25,12 +30,15 @@ def plan(rows, ids, old, new, supplement=None, retry=None):
         if not new or old != new or not 1 <= len(ids) <= 10:
             raise ValueError("supplement needs one common pin")
         spec = supplement == "spec"
-        if any(("tickets" in r) != spec for r in rows if r["id"] in ids):
+        if any(("tickets" in r) != spec or (spec and not 2 <= len(r["tickets"]) <= 4)
+               for r in rows if r["id"] in ids):
             raise ValueError("wrong lock for supplement")
         if retry:
             if len(ids) != 1:
                 raise ValueError("retry one environment failure at a time")
             previous = json.loads((retry.parent / "batch.json").read_text())
+            if previous.get("sample") != sample_identity(rows, supplement):
+                raise ValueError("retry must match the original sample")
             failures = json.loads((retry.parent / "environment.json").read_text())
             matches = [(i, arm, ref) for i, arm, ref in previous["jobs"]
                        if i == ids[0] and ref == new and retry.name == f"{i}-{arm}"
@@ -172,6 +180,8 @@ def batch(args):
         monitor.result()
         deadline.result()
     summary = dict(jobs=jobs, attempts=results, stopped=stop.is_set())
+    if getattr(args, "supplement", None):
+        summary["sample"] = sample_identity(rows, args.supplement)
     if stop_cause is not None:
         summary["stop_cause"] = stop_cause
     save(args.out / "batch.json", summary)
