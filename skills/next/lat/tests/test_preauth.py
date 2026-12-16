@@ -101,9 +101,13 @@ class PreauthCase(unittest.TestCase):
         self.session(ledger=str(path))
         impl = dict(id=1, agent='dev', stage='impl', ticket='#1', status='done', tiny=False,
                     evidence={'commit': [head[:10]]})
-        doc = dict(workspace=str(self.repo), items=[impl, dict(impl, id=2, stage=qa, agent='tester')],
+        doc = dict(workspace=str(self.repo), items=[impl, dict(impl, id=2, stage=qa, agent='tester', ticket='1')],
                    reviews=[dict(row=1, reviewer=reviewer, final=True, commit=head, findings=[])],
                    problems=[dict(id=1, row=2, level='甲', resolution=None)] if problem else [])
+        if qa is None:
+            doc['items'].pop()
+        if reviewer is None:
+            doc['reviews'].clear()
         if stale:
             doc['reviews'][0]['commit'] = '0' * 40
         if tiny:
@@ -139,6 +143,28 @@ class LayerTests(PreauthCase):
         head = self.ready_merge()
         self.assertEqual(self.check(*args, '--commit', head)['verdict'], 'allow')
         self.assertEqual(self.check(*args, '--commit', self.commit('new'))['verdict'], 'ask')
+
+    def test_merge_reports_both_missing_review_and_missing_qa(self):
+        self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        head = self.ready_merge(qa=None, reviewer=None)
+        result = self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('ask merge dev', result.stdout)
+        self.assertIn(f'Row 1 needs an independent final review of {head}', result.stdout)
+        self.assertIn(f'Finish QA for #1 at {head}', result.stdout)
+
+    def test_merge_do_rechecks_aliased_qa_before_running_command(self):
+        self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        head = self.ready_merge()  # Implementation #1 and QA 1 refer to the same ticket.
+        flags = ('--branch', 'dev', '--commit', head)
+        self.assertEqual(self.check('merge', *flags)['verdict'], 'allow')
+        self.ready_merge(problem=True)
+        result = self.run_tool('do', '--action', 'merge', *flags, '--', sys.executable,
+                               '-c', 'open("ran", "w").close()')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('check did not allow merge', result.stderr)
+        self.assertIn('Resolve problem 1', result.stderr)
+        self.assertFalse((self.repo / 'ran').exists())
 
     def test_confirmed_tiny_exception_only_skips_qa_for_docs_or_tests(self):
         self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')

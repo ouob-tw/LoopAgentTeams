@@ -164,6 +164,10 @@ fi
         self.run_ledger('start', '1')
         self.run_ledger('problem', '--row', '1', '--finding', '乙:mistake')
         self.run_ledger('done', '1', '--file', self.report)
+        for invalid in ('0', '2'):
+            error = self.run_ledger('problem-update', invalid, '--withdrawn', 'false alarm', fail=True)
+            self.assertIn('existing problem ID', error)
+            self.assertIsNone(self.doc()['problems'][0]['resolution'])
         self.run_ledger('problem-update', '1', '--withdrawn', '  ', fail=True)
         self.run_ledger('problem-update', '1', '--withdrawn', 'false alarm')
         problem, = self.doc()['problems']

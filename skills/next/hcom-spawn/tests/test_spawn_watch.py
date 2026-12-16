@@ -213,6 +213,24 @@ class CapacityWatchTests(unittest.TestCase):
         self.assertEqual([s[1] for s in fake.sent if 'Hooks need review' in s[-1]], ['@vare'])
         self.assertEqual(fake.injected, [])
 
+    def test_hook_review_retries_failed_notice_without_typing(self):
+        class FailFirstNotice(FakeHcom):
+            def __call__(self, *args, timeout=30):
+                result = super().__call__(*args, timeout=timeout)
+                if args[0] == 'send' and 'Hooks need review' in args[-1] and not self.failed:
+                    self.failed = True
+                    return 1, 'send failed'
+                return result
+
+        fake = FailFirstNotice(tool='codex', screens=[['Hooks need review']], stop_after=400)
+        fake.failed = False
+        self.run_codex(fake)
+        notices = [s for s in fake.sent if 'Hooks need review' in s[-1]]
+        self.assertTrue(fake.failed)
+        self.assertEqual([s[1] for s in notices], ['@vare', '@vare'])
+        self.assertEqual(notices[0], notices[1])
+        self.assertEqual(fake.injected, [])
+
     def test_codex_agent_stopped_on_an_api_error_is_told_to_the_spawner_once(self):
         fake = FakeHcom(tool='codex', screens=[API_ERROR_SCREEN], stop_after=400)
         self.run_codex(fake)
