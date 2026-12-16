@@ -40,7 +40,7 @@
 	async function send(change: AccountChange) {
 		if (sending) return;
 		sending = 'weight' in change ? 'weight' : 'enabled';
-		result = null;
+		// The last answer stays until this one comes: the card does not shrink and grow while it waits.
 		let answer: AccountChangeResult;
 		try {
 			const response = await fetch('/api/quota/account', {
@@ -113,7 +113,8 @@
 				}}
 			/>
 			{#if dirty || sending === 'weight'}
-				<button type="button" class="save" disabled={!live || !!problem || !!sending} onclick={save}>{sending === 'weight' ? '儲存中…' : '儲存'}</button>
+				<!-- The label stays while it is sent (faded and busy): a longer one would push the switch to a new row on a phone. -->
+				<button type="button" class="save" aria-busy={sending === 'weight'} disabled={!live || !!problem || !!sending} onclick={save}>儲存</button>
 			{/if}
 		</span>
 		{#if on === null}
@@ -130,11 +131,12 @@
 				role="switch"
 				aria-checked={on}
 				aria-label="CPA 使用這個帳號"
+				aria-busy={sending === 'enabled'}
 				disabled={!live || !!sending || confirming}
 				onclick={toggle}
 			>
 				<span class="track" aria-hidden="true"><span class="knob"></span></span>
-				<span class="word">{sending === 'enabled' ? '切換中…' : on ? '啟用' : '停用'}</span>
+				<span class="word">{on ? '啟用' : '停用'}</span>
 			</button>
 		{/if}
 	</div>
@@ -179,7 +181,7 @@
 		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
-		gap: 0.35rem 0.75rem;
+		gap: 0.35rem 0.5rem;
 	}
 	.weight {
 		display: flex;
@@ -202,7 +204,7 @@
 	input {
 		box-sizing: border-box;
 		/* 1000000 in full: seven digits, the padding and the borders. */
-		width: calc(7ch + 1rem + 2px + 1ch);
+		width: calc(7.25ch + 1rem + 2px);
 		min-height: 44px;
 		padding: 0 0.5rem;
 		border: 1px solid var(--line);
@@ -222,12 +224,13 @@
 	}
 	.save {
 		flex: none;
+		padding: 0 0.6rem;
 	}
 	.switch {
 		display: inline-flex;
 		align-items: center;
 		gap: 0.5rem;
-		padding: 0 0.6rem;
+		padding: 0 0 0 0.25rem;
 		border: none;
 		background: none;
 		color: var(--muted);
@@ -237,6 +240,12 @@
 		color: var(--ok);
 	}
 	/* No frame or strike-through while it waits: the switch keeps its look, only faded. */
+	/* Waiting for CPA is not unavailable: faded, with no strike-through on the label. */
+	.settings button[aria-busy='true'] {
+		text-decoration: none;
+		opacity: 0.6;
+		cursor: progress;
+	}
 	.switch.unknown {
 		min-height: 44px;
 		opacity: 0.6;
