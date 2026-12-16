@@ -36,11 +36,13 @@ Pipe the card to `L ask` on stdin. The tool rejects cards over the limits and pr
 | `technical` | Implementation details inside confirmed scope | Advisors settle it |
 | `assumption` | A reasonable default the user would rarely notice | Advisors settle it |
 | `sample` | Picking among prototypes or samples | Advisors settle it |
-| `ticket-confirmation` | Confirming a short-flow ticket and its criteria | User; advisors may proxy-confirm under an unattended grant |
+| `ticket-confirmation` | Confirming a short-flow ticket and its criteria | User unless advisors verify a direct order below or proxy-confirm under an unattended grant |
 | `spec-confirmation` | Confirming a Spec and its consensus version | User; needs a done spec-review row or `- skip-review:` in the Spec |
 | `other` | Everything else | Advisors vote; `human` goes to the user |
 
 Any subject other than `none`, or a card that mentions spending or deleting user data, always goes to the user. Advisors (Codex and Claude) vote independently, debate up to three rounds, then agy casts a third vote. No majority or no agy sends the question to the user with both sides' reasons.
+
+For a direct short-flow correction outside unattended mode, pass `--confirm-option A --authority 'user chat-42 ← 「請改日期格式，顯示年月日」'` with the actual affirmative letter, message source and full user order. For multiline orders use a JSON string in place of the corner quotes, e.g. `user chat-42 ← "請改日期格式\n顯示年月日"`. On the card quote the change on one line (`修改：改日期格式`) and each completion condition on its own line (`驗收：顯示年月日`). Advisors must verify the entire scope. For unclear requests ask normally without this authority.
 
 For `other`, pass `--authority` naming the existing authorization you rely on.
 

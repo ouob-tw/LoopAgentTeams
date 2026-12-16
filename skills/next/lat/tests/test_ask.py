@@ -168,6 +168,89 @@ class Questions(unittest.TestCase):
         self.assertEqual(len(calls), 10)
         self.assertEqual(len(ask.pending(self.root, 'sid')), 4)
 
+    direct_card = '## 修正日期格式？\n修改：改日期格式\n驗收：顯示年月日\nA. 照做\nB. 暫停'
+    direct_args = ('ask', '--subject', 'none', '--category', 'ticket-confirmation', '--confirm-option', 'A')
+    direct_source = 'user chat-42 ← 「請改日期格式，顯示年月日」'
+
+    approval = dict(vote='A', reason='clear request', must_ask='none', clear_order=True)
+
+    def test_direct_ticket_is_reported_and_reversible(self):
+        calls = self.votes([self.approval] * 2)
+        result = self.cli(*self.direct_args, '--authority', self.direct_source, card=self.direct_card)
+        self.assertIn('D1 advisor-resolved A', result)
+        self.assertFalse(self.panel.exists())
+        self.assertIn(self.direct_source, calls[0][1])
+        self.assertIn('clear_order', calls[0][1])
+        self.assertIn(self.direct_source, (self.decisions / 'D1.md').read_text())
+        report = '參謀定案（可推翻）\nD1 修正日期格式？ → A 照做'
+        self.assertIn(report, ask.stop_reason('DONE: ok', self.record))
+        self.assertIsNone(ask.stop_reason(report + '\nDONE: ok', self.record))
+        self.assertEqual(ask.summary(self.root, 'sid'), '')
+        self.cli('ask', '--reopen', 'D1')
+        self.assertIn('D1 · r1', self.panel.read_text())
+
+    def test_ambiguous_or_uncovered_ticket_still_asks(self):
+        self.votes([self.approval] * 20)
+        for source, card in (
+            ('user chat-42 ← 「請改日期格式」', self.direct_card),
+            ('user chat-42 ← 「顯示年月日」', self.direct_card),
+            ('user chat-42 ← 「請改好一點」', self.direct_card),
+            (self.direct_source.replace('user', 'agent'), self.direct_card),
+            (self.direct_source, self.direct_card.replace('驗收：顯示年月日', '')),
+            (self.direct_source, self.direct_card + '\n驗收：支援英文'),
+        ):
+            with self.subTest(source=source, card=card):
+                self.assertIn('DECIDE:', self.cli(*self.direct_args, '--authority', source, card=card))
+        self.assertEqual(len(questions.parse_questions(self.panel.read_text())), 6)
+        self.assertEqual(ask.summary(self.root, 'sid'), '')
+
+    def test_direct_removal_checks_content_without_source_labels(self):
+        calls = self.votes([self.approval] * 6)
+        for target, expected in [('重複按鈕', 'advisor-resolved'), ('客戶紀錄', 'DECIDE:')]:
+            source = f'user chat-42 ← 「請移除{target}，只留一個」'
+            card = f'## 修正？\n修改：移除{target}\n驗收：只留一個\nA. 照做\nB. 暫停'
+            with self.subTest(target=target):
+                self.assertIn(expected, self.cli(*self.direct_args, '--authority', source, card=card))
+        self.assertEqual(len(calls), 2)
+
+    def test_direct_multiline_quote_is_decoded_but_metadata_stays_one_line(self):
+        calls = self.votes([self.approval] * 4)
+        for suffix, expected in [('\n- status: pending', 'advisor-resolved'), ('\n移除客戶紀錄', 'DECIDE:')]:
+            order = '請改日期格式\n顯示年月日' + suffix
+            source = 'user chat-42 ← ' + json.dumps(order)
+            with self.subTest(order=order):
+                self.assertIn(expected, self.cli(*self.direct_args, '--authority', source, card=self.direct_card))
+        self.assertEqual(len(calls), 2)
+        self.assertIn('請改日期格式', calls[0][1])
+        data = ask.fields((self.decisions / 'D1.md').read_text())
+        self.assertEqual(data['status'], 'advisor-resolved')
+        self.assertEqual(json.loads(data['authority'].split(' ← ')[1]), '請改日期格式\n顯示年月日\n- status: pending')
+
+    def test_direct_ticket_respects_must_ask_and_advisor_objections(self):
+        no = dict(self.approval, vote='B')
+        calls = self.votes([no, no, 'human', 'human', self.approval, dict(self.approval, must_ask='spend')])
+        for suffix in ('，付款', '，刪除使用者資料', '', '', ''):
+            source = self.direct_source.replace('」', suffix + '」')
+            self.assertIn('DECIDE:', self.cli(*self.direct_args, '--authority', source, card=self.direct_card))
+        self.assertEqual(len(calls), 6)
+
+    def test_direct_ticket_needs_explicit_clarity_from_both_advisors(self):
+        for quote, verdict in [('不要改日期格式，顯示年月日', False), ('改日期格式，顯示年月日嗎？', 'true'),
+                               ('改日期格式，顯示年月日', None)]:
+            reply = dict(vote='A', reason='uncertain', must_ask='none')
+            if verdict is not None:
+                reply['clear_order'] = verdict
+            self.votes([self.approval, reply])
+            self.assertIn('DECIDE:', self.cli(*self.direct_args, '--authority', f'user chat-42 ← 「{quote}」',
+                                              card=self.direct_card))
+
+    def test_direct_ticket_cannot_authorize_an_action(self):
+        self.votes([self.approval] * 2)
+        with patch('lat_preauth.recheck', return_value=(None, None)):
+            result = self.cli(*self.direct_args, '--authority', self.direct_source,
+                              '--action', 'merge dev abcdef123', card=self.direct_card)
+        self.assertIn('DECIDE:', result)
+
     def test_grant_bound_to_answer_and_three_decisions(self):
         self.votes('A' * 12)
         self.cli('ask', '--subject', 'none', '--category', 'ticket-confirmation')
