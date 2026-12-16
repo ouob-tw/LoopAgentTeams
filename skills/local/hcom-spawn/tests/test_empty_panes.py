@@ -10,7 +10,7 @@ from unittest import mock
 
 from test_spawn_watch import FakeHerdr, agent_row, fake_process
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/empty-panes.py'
+SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/close-agent.py'
 HCOM = {'HCOM_INSTANCE_NAME': 'kilo', 'HCOM_TOOL': 'claude'}
 
 
@@ -55,7 +55,7 @@ class EmptyPanesTests(unittest.TestCase):
     def run_cli(self, *args):
         out = io.StringIO()
         with redirect_stdout(out):
-            code = self.cli.main(list(args))
+            code = self.cli.main(['panes', *args])
         return code, [line.split('\t') for line in out.getvalue().splitlines()]
 
     def closes(self):

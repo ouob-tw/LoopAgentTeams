@@ -9,7 +9,7 @@ import { morariPass, startFixture, uvPython, type Fixture } from '../harness.ts'
 
 setDefaultTimeout(30_000);
 
-const TOOL = join(import.meta.dirname, '../../../skills/local/lat/scripts/lat-preauth.py');
+const TOOL = join(import.meta.dirname, '../../../skills/local/lat-legacy/scripts/lat-preauth.py');
 const FILE_TEXT = `# my notes
 [actions.push]
 allow = true

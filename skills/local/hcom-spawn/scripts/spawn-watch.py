@@ -25,6 +25,9 @@ import threading
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from screen import classify, capacity_is_current, hook_review
+
 _spec = importlib.util.spec_from_file_location(
     'spawn_guard', Path(__file__).resolve().parent / 'spawn-guard.py')
 guard = importlib.util.module_from_spec(_spec)
@@ -58,17 +61,12 @@ CODEX_PERMISSION = re.compile(r'permissions:\s+(.+?)\s*(?:│|$)')
 CAPACITY_POLL = 5          # seconds between capacity checks of the watched Codex agents
 CAPACITY_NOTICE = 5 * 60   # seconds after Continue before telling the spawner
 CAPACITY_CONTINUE = 'Continue'
-CAPACITY_ERROR = re.compile(r'^■\s+Selected model is at capacity\b', re.IGNORECASE)
 API_ERROR = re.compile(r'^■\s+\{"type":\s*"error"')
-USAGE_LIMIT = re.compile(r"^■\s+You['’]ve hit your usage limit\b", re.IGNORECASE)
 ERROR_CHARS = 1000         # longest error text quoted to the spawner
 STOP_NOTICE = {
-    'api': ('hcom-spawn: {full} (codex) stopped on an API error: {error} It was not retried. '
-            'Look at it with `hcom term {full}` and report the error; for an upstream stop '
-            'follow "Codex 額度與 CPA 恢復" in references/troubleshooting.md.'),
-    'usage': ('hcom-spawn: {full} (codex) stopped on its usage limit: {error} It was not '
-              'retried. Look at it with `hcom term {full}`; follow "Codex 額度與 CPA 恢復" '
-              'in the hcom-spawn skill\'s references/troubleshooting.md.'),
+    'hooks': 'hcom-spawn: {full} (codex) paused at {error}. Review the changed hooks before trusting them.',
+    'api': 'hcom-spawn: {full} (codex) stopped on an API error: {error} It was not retried. Inspect the error before retrying.',
+    'usage': 'hcom-spawn: {full} (codex) stopped on its usage limit: {error} It was not retried. Follow the quota instructions in hcom-spawn SKILL.md.',
 }
 TRANSCRIPT_TAIL_BYTES = 256 * 1024
 UNREADABLE_ARGS = 'its command line could not be read'
@@ -587,22 +585,13 @@ def check_capacity(watched):
             capacity_step(name, full, spawner)
 
 
-def capacity_on_screen(lines, input_text=''):
-    """True when the last error on a Codex screen is the model-capacity error."""
-    for index in range(len(lines) - 1, -1, -1):
-        if CAPACITY_ERROR.search(lines[index]):
-            return capacity_is_current(lines, index, input_text)
-    return False
-
-
 def stop_error_on_screen(lines, input_text=''):
     """(kind, text) of the last `■` error on a Codex screen that is an API error
     (`■ {"type":"error",...}`) or the usage limit, when it is still current
     (capacity_is_current), else None. Rows the error wrapped onto are joined until an API
     error's JSON is complete, a blank row or the next prompt, reply or error."""
     for index in range(len(lines) - 1, -1, -1):
-        kind = ('api' if API_ERROR.search(lines[index])
-                else 'usage' if USAGE_LIMIT.search(lines[index]) else None)
+        kind = 'api' if API_ERROR.search(lines[index]) else None
         if kind:
             if not capacity_is_current(lines, index, input_text):
                 return None
@@ -618,25 +607,6 @@ def stop_error_on_screen(lines, input_text=''):
                 text += ' ' + line.strip()
             return kind, text[:ERROR_CHARS]
     return None
-
-
-def capacity_is_current(lines, index, input_text=''):
-    """Same rule as lat-watch: any later reply, error, work or submitted prompt replaces it.
-
-    The last prompt row showing the unsent input_text is the input box, not a new prompt.
-    """
-    prompts = [i for i in range(index + 1, len(lines)) if lines[i].startswith('› ')]
-    typed = (input_text or '').strip().split('\n')[0].strip()
-    for i, line in enumerate(lines[index + 1:], index + 1):
-        stripped = line.strip()
-        if stripped.startswith('Working (') or line.startswith(('• ', '■ ')):
-            return False
-        if line.startswith('› ') and stripped != '› Ask Codex to do anything':
-            shown = stripped[2:].strip()
-            if not (typed and shown and i == prompts[-1]
-                    and (typed.startswith(shown) or shown.startswith(typed))):
-                return False
-    return True
 
 
 def transcript_records(transcript, offset, size):
@@ -727,8 +697,13 @@ def capacity_step(name, full, spawner):
     if not isinstance(screen, dict):
         return
     lines = [str(line) for line in screen.get('lines') or []]
-    if not capacity_on_screen(lines, screen.get('input_text')):
-        found = stop_error_on_screen(lines, screen.get('input_text'))
+    issue = classify(dict(screen, client='codex', lines=lines))
+    if issue and issue.kind == 'crash':
+        return  # never type Continue over a crash, even with a capacity line above it
+    hooks = hook_review(lines)
+    if hooks or not issue or issue.kind != 'model-capacity':
+        found = (('hooks', hooks) if hooks else ('usage', issue.line[:ERROR_CHARS]) if issue else
+                 stop_error_on_screen(lines, screen.get('input_text')))
         kind, error = found or (None, '')
         # Rows rewrap at another width; compare without whitespace so it is still one error.
         key = re.sub(r'\s+', '', error)

@@ -1,3 +1,3 @@
 {"map": [
-  {"paths": ["skills/next/lat/**"], "tests": ["skills/next/lat/tests/test_*.py"]}
+  {"paths": ["skills/local/lat/**", "skills/local/lat-handover*/SKILL.md", "skills/local/retro-log*/SKILL.md", "skills/local/three-tier-testing*/SKILL.md", "skills/local/hcom-spawn*/SKILL.md", "skills/local/lat-legacy/SKILL.md"], "tests": ["skills/local/lat/tests/test_*.py"]}
 ]}

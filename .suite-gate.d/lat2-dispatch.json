@@ -1,4 +1,4 @@
 {"map": [
-  {"paths": ["skills/next/lat/scripts/lat_dispatch*.py", "skills/next/lat/scripts/lat_ledger.py", "skills/next/lat/scripts/lat_session.py", "skills/next/lat/scripts/lat_watch.py", "skills/next/hcom-spawn/scripts/spawn.py", "skills/next/hcom-spawn/scripts/models.json", "skills/next/hcom-spawn/scripts/routing.py", "skills/next/lat/tests/test_dispatch.py"],
-   "tests": ["skills/next/lat/tests/test_dispatch.py"]}
+  {"paths": ["skills/local/lat/scripts/lat_dispatch*.py", "skills/local/lat/scripts/lat_ledger.py", "skills/local/lat/scripts/lat_session.py", "skills/local/lat/scripts/lat_watch.py", "skills/local/hcom-spawn/scripts/spawn.py", "skills/local/hcom-spawn/scripts/models.json", "skills/local/hcom-spawn/scripts/routing.py", "skills/local/lat/tests/test_dispatch.py"],
+   "tests": ["skills/local/lat/tests/test_dispatch.py"]}
 ]}

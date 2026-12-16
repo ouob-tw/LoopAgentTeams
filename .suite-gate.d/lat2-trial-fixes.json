@@ -1,10 +1,10 @@
 {"map": [
-  {"paths": ["skills/next/lat/scripts/lat_ledger.py", "skills/next/lat/scripts/lat_dispatch.py",
-             "skills/next/lat/scripts/lat_preauth.py", "skills/next/lat/references/review.md"],
-   "tests": ["skills/next/lat/tests/test_dispatch.py", "skills/next/lat/tests/test_ledger.py",
-             "skills/next/lat/tests/test_preauth.py"]},
-  {"paths": ["skills/next/hcom-spawn/scripts/close-agent.py", "skills/next/hcom-spawn/scripts/screen.py",
-             "skills/next/hcom-spawn/scripts/spawn-watch.py"],
-   "tests": ["skills/next/hcom-spawn/tests/test_close_agent.py", "skills/next/hcom-spawn/tests/test_screen.py",
-             "skills/next/hcom-spawn/tests/test_spawn_watch.py"]}
+  {"paths": ["skills/local/lat/scripts/lat_ledger.py", "skills/local/lat/scripts/lat_dispatch.py",
+             "skills/local/lat/scripts/lat_preauth.py", "skills/local/lat/references/review.md"],
+   "tests": ["skills/local/lat/tests/test_dispatch.py", "skills/local/lat/tests/test_ledger.py",
+             "skills/local/lat/tests/test_preauth.py"]},
+  {"paths": ["skills/local/hcom-spawn/scripts/close-agent.py", "skills/local/hcom-spawn/scripts/screen.py",
+             "skills/local/hcom-spawn/scripts/spawn-watch.py"],
+   "tests": ["skills/local/hcom-spawn/tests/test_close_agent.py", "skills/local/hcom-spawn/tests/test_screen.py",
+             "skills/local/hcom-spawn/tests/test_spawn_watch.py"]}
 ]}

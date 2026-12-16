@@ -4,7 +4,7 @@ status: accepted
 
 # LAT 停住監控：每個主控一支背景監控，用視窗輸入喚醒
 
-LAT 的 Agent 會在還有工作時停住（需求與調查見 ouob-tw/LoopAgentTeams-work#36、ouob-tw/LoopAgentTeams-work#12）。真實案例中，停住時 Agent 都已經結束回合、不在工作，所以只靠技能規則叫不醒它。我們因此決定：每個主控 session 帶一支背景監控程式（`lat-watch`），由它判斷停住並採取行動。細節行為見 `skills/local/lat/references/stall-watch.md`，本文只記錄不看脈絡會覺得奇怪的取捨。
+LAT 的 Agent 會在還有工作時停住（需求與調查見 ouob-tw/LoopAgentTeams-work#36、ouob-tw/LoopAgentTeams-work#12）。真實案例中，停住時 Agent 都已經結束回合、不在工作，所以只靠技能規則叫不醒它。我們因此決定：每個主控 session 帶一支背景監控程式（`lat-watch`），由它判斷停住並採取行動。細節行為見 `skills/local/lat-legacy/references/stall-watch.md`，本文只記錄不看脈絡會覺得奇怪的取捨。
 
 ## 決定
 
@@ -52,6 +52,6 @@ LAT 的 Agent 會在還有工作時停住（需求與調查見 ouob-tw/LoopAgent
 
 以上描述沿用舊版。試行版改用 `lat.py watch run`，每個主控在同一工作區只執行一支監控。每分鐘觀察主控與本輪總表上的工作者。主控解除啟用、換輪或連續一小時不在 HCOM 清單內時自停。看板暫停期間不算消失。`watch status` 可查監控與等待狀態。等待與鬧鐘沿用原參數，紀錄存放在 `.lat/v2/watch`，按用戶端與 session 區分，並核對本輪總表。
 
-- 監控保留停住判斷、空輸入框催促、逐層通知、等待與鬧鐘。遇到草稿或無法確認可輸入時保留原文，不自動刪字。額度、模型滿載、登入失效與崩潰一律交給 hcom-spawn2 的 `screen.py` 判斷，避免兩套規則對同一畫面做出不同處置。登入失效只通知，不代為登入。
+- 監控保留停住判斷、空輸入框催促、逐層通知、等待與鬧鐘。遇到草稿或無法確認可輸入時保留原文，不自動刪字。額度、模型滿載、登入失效與崩潰一律交給 hcom-spawn 的 `screen.py` 判斷，避免兩套規則對同一畫面做出不同處置。登入失效只通知，不代為登入。
 - 總表到期仍由監控檢查。工作者持續執行指令時不會觸發回合結束檢查，此時仍須把逾期列通知主控。已交付、取消或受阻的列不催促。監控不再檢查任務卡欄位或通知技能文字改變。
-- 保溫由另一支選用工具 `uv run --no-project python <lat2>/scripts/keepalive.py --workspace PATH --orchestrator NAME` 執行。只需在希望保溫時啟動，停止該程序即可關閉。它只處理有有效等待的 Claude 主控，台北時間凌晨一點至上午九點暫停。監控本身不啟動或依賴保溫工具。
+- 保溫由另一支選用工具 `uv run --no-project python <lat>/scripts/keepalive.py --workspace PATH --orchestrator NAME` 執行。只需在希望保溫時啟動，停止該程序即可關閉。它只處理有有效等待的 Claude 主控，台北時間凌晨一點至上午九點暫停。監控本身不啟動或依賴保溫工具。

@@ -15,7 +15,7 @@ import { sleep, startFixture, uvPython, type Fixture } from '../harness.ts';
 import { CHROME, launchChrome, shot, type Browser, type Tab } from '../browser.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 
-const TOOL = join(import.meta.dirname, '../../../skills/local/lat/scripts/lat-unattended.py');
+const TOOL = join(import.meta.dirname, '../../../skills/local/lat-legacy/scripts/lat-unattended.py');
 const WIDE = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
 

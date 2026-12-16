@@ -9,7 +9,7 @@ import { HEARTBEAT_MS, readAsks, takeAsk } from '../../src/lib/server/board-asks
 
 const HOOK = join(import.meta.dir, '../../hooks/board-ask.py');
 // The real panel helper, which the hook asks about the session; its bindings live in a temporary folder.
-const LAT_DIR = join(import.meta.dir, '../../../skills/local/lat');
+const LAT_DIR = join(import.meta.dir, '../../../skills/local/lat-legacy');
 
 let dir: string;
 let panelConfig: string;

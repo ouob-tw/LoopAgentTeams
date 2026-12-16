@@ -3,6 +3,7 @@
     {
       "paths": [
         "board/hooks/task-proposal-acceptor.py",
+        "skills/local/lat/scripts/_lat_common.py",
         "board/src/lib/server/task-proposals.ts",
         "board/src/lib/board/task-proposals.ts",
         "board/src/routes/api/task-proposals/**",
@@ -82,6 +83,7 @@
     {
       "paths": [
         "board/hooks/task-proposal-acceptor.py",
+        "skills/local/lat/scripts/_lat_common.py",
         "board/src/lib/server/task-proposals.ts",
         "board/src/lib/board/task-proposals.ts",
         "board/src/routes/api/task-proposals/**",

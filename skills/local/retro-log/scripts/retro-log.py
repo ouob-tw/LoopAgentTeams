@@ -7,13 +7,14 @@ occurrence and processing records, never edited by hand.
 import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 import fcntl
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+from zoneinfo import ZoneInfo
 
 ENV_DIR = 'RETRO_BACKLOG_DIR'
 ENTRIES = 'entries'
@@ -21,7 +22,7 @@ CLIENTS = ('claude', 'codex')
 STATUS_LABELS = {'observing': '觀察中', 'ready': '可處理', 'done': '已完成', 'wontfix': '不做'}
 H_DESC, H_SUGGEST, H_OCC, H_PROC = '## 問題描述', '## 建議做法', '## 出現紀錄', '## 處理紀錄'
 HEADINGS = (H_DESC, H_SUGGEST, H_OCC, H_PROC)
-FRONT_KEYS = ('id', 'title', 'status', 'severe', 'severe_reason', 'recurring', 'merged_into', 'suspected')
+FRONT_KEYS = ('id', 'title', 'status', 'severe', 'severe_reason', 'recurring', 'merged_into', 'suspected', 'created_session')
 GIT_IDENTITY = ('-c', 'user.name=retro-log', '-c', 'user.email=retro-log@localhost')
 
 
@@ -59,6 +60,7 @@ class Entry:
     processing: list = field(default_factory=list)
     merged_into: int | None = None
     suspected: list = field(default_factory=list)
+    created_session: str | None = None
 
     def state(self):
         """Replay the records in time order; processing records sort after occurrences at the same time.
@@ -100,12 +102,14 @@ def when(text):
 
 def normalize_time(text):
     if text is None:
-        return datetime.now().astimezone().isoformat()
+        return datetime.now(timezone.utc).isoformat()
     try:
         value = datetime.fromisoformat(text)
     except ValueError:
         raise Refused(f'時間格式無效：{text}（請用 ISO 8601，例如 2026-10-25T14:30:00+08:00）')
-    return value.astimezone().isoformat() if value.tzinfo is None else value.isoformat()
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=ZoneInfo('Asia/Taipei'))
+    return value.astimezone(timezone.utc).isoformat()
 
 
 def one_line(name, value, allow_pipe=False):
@@ -135,7 +139,7 @@ def render(entry):
     front = {'id': entry.id, 'title': entry.title, 'status': None if merged else state['status'],
              'severe': state['severe'],
              'severe_reason': state['severe_reason'], 'recurring': state['recurring'],
-             'merged_into': entry.merged_into, 'suspected': entry.suspected}
+             'merged_into': entry.merged_into, 'suspected': entry.suspected, 'created_session': entry.created_session}
     lines = ['---', *(f'{k}: {json.dumps(front[k], ensure_ascii=False)}' for k in FRONT_KEYS), '---', '',
              H_DESC, '', entry.description, '', H_SUGGEST, '', entry.suggestion, '', H_OCC, '']
     # records are written in time order, so the file does not depend on the order they were added in
@@ -158,7 +162,8 @@ def parse(path):
         occurrences = [Occurrence(*item[2:].split(' | ', 4)) for item in sections[H_OCC].splitlines() if item]
         processing = [Processing(*item[2:].split(' | ', 2)) for item in sections[H_PROC].splitlines() if item]
         return Entry(front['id'], front['title'], sections[H_DESC], sections[H_SUGGEST], occurrences,
-                     processing, front['merged_into'], front['suspected'])
+                     processing, front['merged_into'], front['suspected'],
+                     front.get('created_session', occurrences[0].session if occurrences else None))
     except (ValueError, KeyError, TypeError) as error:
         raise Refused(f'條目檔格式無法解讀：{path.name}（{error}）')
 
@@ -256,6 +261,7 @@ class Backlog:
         entries, message, output = change()
         if not entries:
             return output
+        written = {}
         try:
             if not self.exists():
                 self.create()
@@ -263,14 +269,24 @@ class Backlog:
             for entry in entries:  # replace whole files so an unlocked reader never sees half of one
                 path = self.path(entry.id)
                 temp = path.with_name(f'.{path.name}.tmp')
-                temp.write_text(render(entry), encoding='utf-8')
+                original = path.read_bytes() if path.exists() else None
+                content = render(entry).encode()
+                temp.write_bytes(content)
                 os.replace(temp, path)
-            self.git('add', '-A')
-            self.git('commit', '-q', '-m', message)
+                written[path] = (original, content)
+            self.git('add', '--', *written)
+            self.git('commit', '-q', '-m', message, '--', *written)
         except (OSError, RuntimeError, ValueError) as error:
             try:
-                if self.exists():
-                    self.discard(start)
+                if written:
+                    self.git('reset', '-q', '--', *written)
+                    for path, (original, content) in written.items():
+                        if path.read_bytes() != content:
+                            raise RuntimeError(f'{path} 在寫入期間有其他變更，保留現況')
+                        if original is None:
+                            path.unlink()
+                        else:
+                            path.write_bytes(original)
             except (OSError, RuntimeError) as restore_error:
                 raise Failed(f'寫入失敗：{error}\n還原也失敗：{restore_error}\n反饋庫可能留有未提交的改動；'
                              '排除原因後執行 restore，再重跑原指令。')
@@ -280,7 +296,7 @@ class Backlog:
 
 def backlog_root():
     configured = os.environ.get(ENV_DIR)
-    return Path(configured).expanduser() if configured else Path.home() / 'retro-backlog'
+    return Path(configured).expanduser().resolve() if configured else Path.home() / 'retro-backlog'
 
 
 # ---- commands ----
@@ -298,7 +314,27 @@ def suspects(entry):
     return '、'.join(f'retro #{n}' for n in entry.suspected)
 
 
+def session_defaults(client=None, session=None):
+    ids = {'codex': os.getenv('CODEX_THREAD_ID'), 'claude': os.getenv('CLAUDE_CODE_SESSION_ID')}
+    if client is None:
+        matches = [key for key, value in ids.items() if value and (session is None or session == value)]
+        if len(matches) != 1:
+            raise Refused('請指定來源 --client 和 --session')
+        client = matches[0]
+    return client, session if session is not None else ids.get(client)
+
+
+def project_name():
+    result = subprocess.run(['git', 'worktree', 'list', '--porcelain', '-z'], capture_output=True, text=True)
+    if result.returncode:
+        return Path.cwd().name
+    return Path(result.stdout.partition('\0')[0].removeprefix('worktree ')).name
+
+
 def occurrence_from(args):
+    args.client, args.session = session_defaults(args.client, args.session)
+    if args.project is None:
+        args.project = project_name()
     if args.client not in CLIENTS:
         raise Refused(f'client 只能是 {"／".join(CLIENTS)}：{args.client}')
     return Occurrence(normalize_time(args.time), one_line('專案', args.project), args.client,
@@ -332,7 +368,8 @@ def cmd_add(backlog, args):
         occurrence = occurrence_from(args)
         entry = Entry(backlog.next_id(), one_line('標題', args.title, allow_pipe=True),
                       free_text('問題描述', args.description), free_text('建議做法', args.suggestion),
-                      [occurrence], suspected=sorted({live(backlog, n).id for n in args.suspected or []}))
+                      [occurrence], suspected=sorted({live(backlog, n).id for n in args.suspected or []}),
+                      created_session=occurrence.session)
         if args.severe is not None:
             add_processing(entry, Processing(occurrence.time, 'severe', one_line('嚴重理由', args.severe, allow_pipe=True)))
         unsure = f'\n拿不準：retro #{entry.id} 疑似與 {suspects(entry)} 相同，候選條目未改動' if entry.suspected else ''
@@ -500,7 +537,39 @@ def rank_key(entry):
     return (not state['severe'], not state['recurring'], -state['sessions'], -entry.latest().timestamp(), entry.id)
 
 
+def report(entries, args):
+    session = args.session or session_defaults()[1]
+    new, existing, unsure = [], [], []
+    ready = []
+    for entry in entries:
+        if entry.state()['status'] == 'ready':
+            ready.append(entry)
+        if any(o.session == session for o in entry.occurrences):
+            target = new if entry.created_session == session else existing
+            target.append(summary(entry))
+            if entry.suspected:
+                unsure.append(f'retro #{entry.id} 疑似 {suspects(entry)}')
+    groups = [('開 issue', args.issue), ('新開', new), ('併入舊條目', existing),
+              ('拿不準', unsure), ('略過', args.skipped), ('未列入選單', args.omitted), ('沒勾', args.unselected)]
+    lines = ['**本次寫入**', *(f'- {label}：{"、".join(values) or "無"}' for label, values in groups),
+             '', '**可處理前三名**']
+    lines.extend(f'{i}. {summary(e)}：{e.description.splitlines()[0]}' for i, e in enumerate(ready[:3], 1))
+    recommendation = '無'
+    if ready:
+        first = ready[0]
+        state = first.state()
+        reason = state['severe_reason'] or ('修好後復發' if state['recurring'] else f'{state["sessions"]} 個 session 遇到')
+        recommendation = f'retro #{first.id}，{reason}'
+    else:
+        lines.append('無')
+    return '\n'.join([*lines, '', '**推薦先做**：' + recommendation])
+
+
 def cmd_list(backlog, args):
+    if args.summary:
+        if args.merged or args.suspected or args.status or args.limit:
+            raise Refused('--summary 自動選出可處理前三名，請移除其他篩選條件')
+        return report(sorted((e for e in backlog.all() if e.merged_into is None), key=rank_key), args)
     if args.merged:
         if args.status or args.suspected:
             raise Refused('--merged 不能和 --status 或 --suspected 一起用：已併入的條目沒有狀態')
@@ -538,6 +607,8 @@ def cmd_restore(backlog, args):
     if not backlog.exists():
         return '反饋庫不存在，沒有需要還原的改動'
     with backlog.locked():
+        if (backlog.root / '.git/index.lock').exists():
+            raise Refused('反饋庫有 .git/index.lock，先確認沒有其他 Git 程序再處理殘留的鎖。')
         leftover = backlog.dirty()
         if not leftover:
             return '沒有未提交的改動'
@@ -558,9 +629,9 @@ def build_parser():
     sub.add_parser('init', help='建立反饋庫（不存在時）')
 
     def occurrence_args(p):
-        p.add_argument('--project', required=True)
-        p.add_argument('--client', required=True, help='claude 或 codex')
-        p.add_argument('--session', required=True)
+        p.add_argument('--project', help='預設為主工作樹名稱')
+        p.add_argument('--client', help='claude 或 codex')
+        p.add_argument('--session')
         p.add_argument('--evidence', required=True, help='一句證據')
         p.add_argument('--time', help='這條反饋在該 session 出現的時間（ISO 8601），預設現在')
 
@@ -604,6 +675,10 @@ def build_parser():
     p.add_argument('--time', help='合併時間（ISO 8601），預設現在；嚴重的合併紀錄用這個時間')
     p = sub.add_parser('list', help='依狀態列清單（不含已併入）')
     p.add_argument('--status', choices=list(STATUS_LABELS))
+    p.add_argument('--summary', action='store_true', help='列出來源 session 的紀錄、可處理前三名與推薦')
+    p.add_argument('--session', help='摘要來源，預設本次 session')
+    for key, label in [('issue', '開 issue'), ('skipped', '略過'), ('omitted', '未列入選單'), ('unselected', '沒勾')]:
+        p.add_argument('--' + key, action='append', default=[], help='摘要補充，可重複：' + label)
     p.add_argument('--suspected', action='store_true', help='只列有疑似相同標記的條目')
     p.add_argument('--merged', action='store_true', help='改列已併入的條目')
     p.add_argument('--limit', type=positive)

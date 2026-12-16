@@ -15,7 +15,7 @@ import type { HelperController } from '../../src/lib/board/types.ts';
 
 setDefaultTimeout(60_000);
 
-const PANEL = join(import.meta.dirname, '../../../skills/local/lat/herdr-panel/lat_panel.py');
+const PANEL = join(import.meta.dirname, '../../../skills/local/lat-legacy/herdr-panel/lat_panel.py');
 const json = { 'content-type': 'application/json' };
 const FORM = { goal: '#577 按鈕字改「儲存」', done: ['#577 合併進開發分支'], scope: { ticket_confirmation: true, assume_defaults: true, prototype_decide: true }, maxHours: 12 };
 
