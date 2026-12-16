@@ -342,6 +342,8 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 				return send(200, { status: 'ok', disabled: asked.disabled });
 			}
 			if (!account) return send(404, { error: 'auth file not found' });
+			// Only what the board sends; CPA itself takes other fields too, which the board never asks for.
+			if (Object.keys(asked).sort().join() !== 'name,weight') return send(400, { error: 'raw status text SECRET' });
 			const weight = asked.weight;
 			if (typeof weight !== 'number' || !Number.isInteger(weight)) return send(400, { error: 'weight must be an integer' });
 			if (weight > 1_000_000) return send(400, { error: 'weight must not exceed 1000000' });

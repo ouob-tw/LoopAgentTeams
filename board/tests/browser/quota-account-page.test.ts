@@ -136,6 +136,13 @@ for (const [round, width] of [1280, 390].entries()) {
 		expect(await value(A)).toBe('250');
 		expect(await tab.eval(`!document.querySelector('${A} .save')`)).toBe(true);
 		await shot(tab, `account-${width}-saved`, { box: A });
+		// Typing again: the old 已儲存 goes, it is not this number's. The largest weight shows in full.
+		await type(A, '1000000');
+		await tab.until(`!document.querySelector('${A} .result')`, 'the saved line gone while typing');
+		expect(await tab.eval(`(() => { const input = document.querySelector('${A} input'); return input.scrollWidth <= input.clientWidth; })()`)).toBe(true);
+		await shot(tab, `account-${width}-max`, { box: A });
+		await tab.eval(`document.querySelector('${A} input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+		await tab.until(`document.querySelector('${A} input').value === '250'`, 'Escape back to the saved weight');
 		// 儲存 pressed works the same.
 		await type(B, '7');
 		await press(`${B} .save`);
@@ -144,7 +151,7 @@ for (const [round, width] of [1280, 390].entries()) {
 
 		// Off and on again: the account stays on the tab, 停用 in its header and its switch.
 		await press(`${B} .switch`);
-		await tab.until(`document.querySelector('${B} .switch').getAttribute('aria-checked') === 'false'`, 'the second account off');
+		await tab.until(`document.querySelector('${B} .switch').getAttribute('aria-checked') === 'false' && document.querySelector('${B} .result')?.innerText.includes('已停用')`, 'the second account off');
 		expect(cpa.accounts[1].disabled).toBe(true);
 		await tab.until(`[...document.querySelectorAll('.quota [data-client="codex"] .state')].filter((node) => node.innerText.includes('停用')).length === 2`, 'two accounts shown off');
 		await shot(tab, `account-${width}-off`, { box: B });
@@ -171,7 +178,7 @@ for (const [round, width] of [1280, 390].entries()) {
 		await press(`${A} .switch`);
 		await tab.until(`document.querySelector('${A} .switch').getAttribute('aria-checked') === 'true'`, 'the first account on');
 		await press(`${B} .switch`);
-		await tab.until(`document.querySelector('${B} .switch').getAttribute('aria-checked') === 'true' && document.querySelector('${B} .result')?.innerText.includes('已儲存')`, 'the second account on');
+		await tab.until(`document.querySelector('${B} .switch').getAttribute('aria-checked') === 'true' && document.querySelector('${B} .result')?.innerText.includes('已啟用')`, 'the second account on');
 		expect([cpa.accounts[0].disabled, cpa.accounts[1].disabled]).toEqual([false, false]);
 
 		// CPA failing: why is shown, and the weight and switch show CPA's own state.
@@ -195,6 +202,16 @@ for (const [round, width] of [1280, 390].entries()) {
 		cpa.patch = null;
 		expect(cpa.accounts[0].weight).toBe(250);
 
+		// CPA refusing the key (last round only: the key stays refused): kept data, the controls shut,
+		// the account that was off shown neither on nor off.
+		if (round === 1) {
+			cpa.key = 'another-key';
+			await tab.until(`document.querySelector('${C} .switch .word')?.innerText === '狀態不明'`, 'the state not known');
+			expect(await on(C)).toBe(false);
+			expect(await tab.eval(`[...document.querySelectorAll('.quota [data-account-settings] :is(input, button)')].every((node) => node.disabled)`)).toBe(true);
+			await shot(tab, `account-${width}-refused`, { box: '.quota [data-client="codex"]' });
+			return;
+		}
 		// The other theme: every text and frame still seen.
 		await tab.eval(`document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'`);
 		await shot(tab, `account-${width}-other-theme`, { box: '.quota [data-client="codex"]' });

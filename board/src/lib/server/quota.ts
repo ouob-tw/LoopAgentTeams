@@ -704,11 +704,14 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 		return { ok: true, accounts };
 	}
 
-	/** Accounts whose change is under way. */
+	/** Accounts whose change is asked for or under way. */
 	const changing = new Set<string>();
+	/** Changes run one after another, each from a list read after the one before: two accounts
+	 *  turned off side by side never both see the other still in use. */
+	let changeTurn: Promise<unknown> = Promise.resolve();
 
 	/** What CPA's answer to a change came to; 401 marks the key refused for every reader. */
-	function changeAnswer(list: Extract<Credentials, { ok: true }>, answer: Answer): AccountChangeResult | null {
+	function changeAnswer(list: Extract<Credentials, { ok: true }>, answer: Answer, wanted: AccountChange): AccountChangeResult | null {
 		if (!answer.ok) return { code: 'failed', reason: CPA_REASONS.unreachable };
 		if (answer.status === 401) {
 			cpa.refused = list.keyHash;
@@ -719,6 +722,8 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 		if (answer.status === 400) return { code: 'failed', reason: CHANGE_REASONS.refusedValue };
 		if (answer.status !== 200) return { code: 'failed', reason: CHANGE_REASONS.failed };
 		if (!isRecord(answer.body) || answer.body.status !== 'ok') return { code: 'failed', reason: CPA_REASONS.garbled };
+		// The on/off answer repeats what it set.
+		if ('enabled' in wanted && answer.body.disabled !== !wanted.enabled) return { code: 'unsure', reason: CPA_REASONS.garbled };
 		return null;
 	}
 
@@ -733,8 +738,13 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 			if (changing.has(authIndex)) return (result = { code: 'busy' });
 			if ('weight' in wanted && !(Number.isInteger(wanted.weight) && wanted.weight >= WEIGHT_MIN && wanted.weight <= WEIGHT_MAX)) return (result = { code: 'failed', reason: CHANGE_REASONS.refusedValue });
 			changing.add(authIndex);
+			const turn = changeTurn;
+			let done!: () => void;
+			changeTurn = new Promise<void>((resolve) => (done = resolve));
 			try {
-				const list = await readCredentials(settings);
+				await turn;
+				// A list started now: not one read before an earlier change went through.
+				const list = await readCredentials(settings, cpa.started);
 				if (!list.ok) return (result = { code: 'failed', reason: list.reason });
 				const rows = list.files.filter((each): each is Json => isRecord(each) && isCodex(each));
 				const row = rows.find((each) => text(each.auth_index) === authIndex);
@@ -749,18 +759,20 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 						? await ask(list.base, list.key, FIELDS_PATH, { name, weight: wanted.weight }, CPA_TIMEOUT_MS, 'PATCH')
 						: await ask(list.base, list.key, STATUS_PATH, { name, auth_index: authIndex, disabled: !wanted.enabled }, CPA_TIMEOUT_MS, 'PATCH');
 				if (answer.ok) status = answer.status;
-				const refused = changeAnswer(list, answer);
+				const refused = changeAnswer(list, answer, wanted);
 				if (refused) return (result = refused);
 				// Read back by a request started after the change: that is what the tab shows next.
 				const after = await readCredentials(settings, cpa.started);
 				if (!after.ok) return (result = { code: 'unsure', reason: after.reason });
 				const fresh = after.files.find((each): each is Json => isRecord(each) && isCodex(each) && text(each.auth_index) === authIndex);
-				if (!fresh) return (result = { code: 'unsure', reason: CPA_REASONS.garbled });
+				// On or off only as the list says in full: `disabled` itself, not a missing field read as on.
+				if (!fresh || typeof fresh.disabled !== 'boolean') return (result = { code: 'unsure', reason: CPA_REASONS.garbled });
 				const read = { weight: weightOf(fresh), enabled: inUse(fresh) };
 				const matches = 'weight' in wanted ? read.weight === wanted.weight : read.enabled === wanted.enabled;
 				return (result = matches ? { code: 'ok', ...read } : { code: 'failed', reason: CHANGE_REASONS.mismatch });
 			} finally {
 				changing.delete(authIndex);
+				done();
 			}
 		} finally {
 			writeLog(result.code === 'ok' || result.code === 'last' ? 'INFO' : 'WARNING', 'cpa_account_change', { field, result: result.code, ...(status === undefined ? {} : { http_status: status }) });

@@ -4,17 +4,19 @@
 	// CPA uses it. A weight that is not an integer 1–1000000 is held back with why. Turning off the
 	// only account in use asks once more. Each change is read back from CPA by the server: once it
 	// is saved, the new value stands until the next reading has it; when it fails, why is shown and
-	// the controls show CPA's own state again.
+	// the controls show CPA's own state again. An account whose state is not known (CPA refused the
+	// key and the tab shows kept data) shows the switch neither on nor off.
 	import { changeText, weightProblem, type AccountChange, type AccountChangeResult, type QuotaAccount } from '#lib/board/quota.ts';
 
 	let { account, live, othersOn, now }: { account: QuotaAccount; live: boolean; othersOn: boolean; now: number } = $props();
 
 	const key = $derived(account.resetKey!);
 	const cpaWeight = $derived(account.weight ?? null);
-	const cpaOn = $derived(account.state?.kind !== 'disabled');
+	/** null: the state is not known, so neither on nor off is shown. */
+	const cpaOn = $derived(account.state?.kind === 'disabled' ? false : !account.state || account.state.kind === 'unknown' ? null : true);
 
 	/** What CPA read back after a saved change, shown until a reading agrees (or a newer one disagrees for good). */
-	let saved = $state<{ weight?: number | null; enabled?: boolean; until: number } | null>(null);
+	let saved = $state<{ weight?: number | null; enabled?: boolean | null; until: number } | null>(null);
 	const SAVED_MS = 30_000;
 	$effect(() => {
 		if (!saved) return;
@@ -32,7 +34,8 @@
 
 	let sending = $state<'weight' | 'enabled' | null>(null);
 	let confirming = $state(false);
-	let result = $state<AccountChangeResult | null>(null);
+	/** The last change's answer, with which of the two it was about. */
+	let result = $state<{ field: 'weight' | 'enabled'; answer: AccountChangeResult } | null>(null);
 
 	async function send(change: AccountChange) {
 		if (sending) return;
@@ -57,7 +60,7 @@
 			confirming = true;
 			return;
 		}
-		result = answer;
+		result = { field: 'weight' in change ? 'weight' : 'enabled', answer };
 		// Saved or not, the typed weight gives way: to what CPA read back, or to CPA's own state.
 		if ('weight' in change) draft = null;
 		if (answer.code === 'ok') saved = { ...('weight' in change ? { weight: answer.weight } : { enabled: answer.enabled }), until: Date.now() + SAVED_MS };
@@ -69,6 +72,7 @@
 	}
 
 	function toggle() {
+		if (on === null) return;
 		if (on && !othersOn) {
 			result = null;
 			confirming = true;
@@ -77,6 +81,9 @@
 		void send({ enabled: !on });
 	}
 
+	/** The switch's answer says what it did, so it is never read as the weight being saved. */
+	const resultText = ({ field, answer }: { field: 'weight' | 'enabled'; answer: AccountChangeResult }) =>
+		field === 'enabled' && answer.code === 'ok' ? (answer.enabled ? '已啟用' : '已停用') : changeText(answer);
 	const tone = (answer: AccountChangeResult) => (answer.code === 'ok' ? 'ok' : answer.code === 'busy' || answer.code === 'gone' || answer.code === 'unsure' ? 'warn' : 'danger');
 	const MARK = { ok: '✓', warn: '!', danger: '✕' } as const;
 </script>
@@ -95,7 +102,11 @@
 				disabled={!live || sending === 'weight'}
 				aria-invalid={problem ? 'true' : undefined}
 				aria-describedby={problem ? `weight-problem-${key}` : undefined}
-				oninput={(event) => (draft = event.currentTarget.value)}
+				oninput={(event) => {
+					draft = event.currentTarget.value;
+					// A weight being typed is not the one saved: its old answer goes.
+					if (result?.field === 'weight') result = null;
+				}}
 				onkeydown={(event) => {
 					if (event.key === 'Enter') save();
 					else if (event.key === 'Escape') draft = null;
@@ -108,15 +119,15 @@
 		<button
 			type="button"
 			class="switch"
-			class:on
+			class:on={on === true}
 			role="switch"
-			aria-checked={on}
+			aria-checked={on === true}
 			aria-label="CPA 使用這個帳號"
-			disabled={!live || !!sending || confirming}
+			disabled={!live || !!sending || confirming || on === null}
 			onclick={toggle}
 		>
 			<span class="track" aria-hidden="true"><span class="knob"></span></span>
-			<span class="word">{sending === 'enabled' ? '切換中…' : on ? '啟用' : '停用'}</span>
+			<span class="word">{sending === 'enabled' ? '切換中…' : on === null ? '狀態不明' : on ? '啟用' : '停用'}</span>
 		</button>
 	</div>
 	{#if problem}
@@ -129,6 +140,7 @@
 				<button
 					type="button"
 					class="danger"
+					disabled={!!sending}
 					onclick={() => {
 						confirming = false;
 						void send({ enabled: false, confirmLast: true });
@@ -139,8 +151,8 @@
 		</div>
 	{/if}
 	{#if result}
-		{@const level = tone(result)}
-		<p class="result {level}" role="status"><span aria-hidden="true">{MARK[level]}</span> {changeText(result)}</p>
+		{@const level = tone(result.answer)}
+		<p class="result {level}" role="status"><span aria-hidden="true">{MARK[level]}</span> {resultText(result)}</p>
 	{/if}
 </div>
 
@@ -181,7 +193,8 @@
 	}
 	input {
 		box-sizing: border-box;
-		width: 8.5ch;
+		/* 1000000 in full: seven digits, the padding and the borders. */
+		width: calc(7ch + 1rem + 2px + 1ch);
 		min-height: 44px;
 		padding: 0 0.5rem;
 		border: 1px solid var(--line);

@@ -222,3 +222,36 @@ test('changeText words each result', () => {
 	expect(changeText({ code: 'unsure', reason: CPA_REASONS.garbled })).toBe('已送出，但讀不回結果：CPA 回應看不懂');
 	expect(changeText({ code: 'gone' })).toBe('找不到這個帳號，請等額度更新後再試');
 });
+
+test('two accounts turned off side by side: the second sees the first off and is the last, unconfirmed', async () => {
+	const fake = await cpa([account('a'), account('b')]);
+	const { read } = reader(fake);
+	const group = await read();
+	let release!: () => void;
+	fake.patchGate = new Promise((resolve) => (release = resolve));
+	const first = read.change(byEmail(group, 'a@example.com').resetKey!, { enabled: false });
+	const second = read.change(byEmail(group, 'b@example.com').resetKey!, { enabled: false });
+	await Bun.sleep(50);
+	// The second waits for the first: one change sent so far.
+	expect(fake.patches()).toHaveLength(1);
+	release();
+	expect(await first).toMatchObject({ code: 'ok', enabled: false });
+	expect(await second).toEqual({ code: 'last' });
+	expect(fake.patches()).toHaveLength(1);
+	expect(fake.accounts.map((each) => each.disabled)).toEqual([true, false]);
+});
+
+test('an on/off answer without the state it set, or a read-back without `disabled`: unsure, never saved', async () => {
+	const fake = await cpa([account('a'), account('b')]);
+	const { read } = reader(fake);
+	const key = byEmail(await read(), 'a@example.com').resetKey!;
+	fake.patch = { status: 200, body: { status: 'ok' } };
+	expect(await read.change(key, { enabled: false })).toEqual({ code: 'unsure', reason: CPA_REASONS.garbled });
+	fake.patch = null;
+	// CPA answers ok, but its list does not say whether the account is off.
+	fake.patchIgnored = true;
+	delete fake.accounts[0].disabled;
+	expect(await read.change(key, { enabled: true })).toEqual({ code: 'unsure', reason: CPA_REASONS.garbled });
+	fake.patchIgnored = false;
+	expect(await read.change(key, { weight: 3 })).toEqual({ code: 'unsure', reason: CPA_REASONS.garbled });
+});

@@ -39,11 +39,14 @@ test('only a logged-in device changes an account; each change is read back and s
 
 	const post = (body: unknown, withCookie = true) =>
 		fixture!.fetch('/api/quota/account', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), ...(withCookie ? { cookie } : {}) });
+	// Refused before any route runs: CPA hears nothing at all, not even a list read.
+	const heard = cpa.calls.length;
 	for (const body of [{ resetKey, weight: 5 }, { resetKey, enabled: false }]) {
 		const refused = await post(body, false);
 		expect(refused.ok).toBe(false);
 		expect([401, 403, 303, 302]).toContain(refused.status);
 	}
+	expect(cpa.calls.length).toBe(heard);
 	for (const body of [
 		{ resetKey: 'idx-a', weight: 5 },
 		{ resetKey, weight: 0 },
