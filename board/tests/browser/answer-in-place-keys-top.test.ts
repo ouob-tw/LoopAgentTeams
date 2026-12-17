@@ -24,6 +24,18 @@ for (const width of [1280, 390]) {
 			// The card is read on screen, not the scroll position: the 待決 bar is gone from the moment
 			// of sending (#870), and its empty room above leaves with the page scrolled to make up
 			// for it, so the scroll position moves by that room less than the 300 asked for.
+			// The key ends the page holding the card, and the page then settles: it scrolls itself by the
+			// room above that went with the bar (#870), and tells the board of that scroll a frame later.
+			// A scroll made before that is told together with it and taken for part of that settling,
+			// and put back, so wait until the card and the page stand still, as a person's scroll would.
+			let still = 0;
+			let last = '';
+			for (let polls = 0; still < 10 && polls < 300; polls++) {
+				await sleep(100);
+				const now = await evaluate<string>(`${cardOf(key('Q-1'))}.getBoundingClientRect().top + ':' + ${scroller}.scrollTop + ':' + ${scroller}.scrollHeight`);
+				still = now === last ? still + 1 : 0;
+				last = now;
+			}
 			const before = await evaluate<number>(`${cardOf(key('Q-1'))}.getBoundingClientRect().top`);
 			await evaluate(`${scroller}.scrollTop += 300`);
 			await sleep(500);
