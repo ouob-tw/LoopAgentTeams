@@ -37,7 +37,7 @@ CHANGE_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'Ag
 READERS = {'ls', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'cut', 'tr', 'pwd', 'echo', 'printf',
            'true', 'false', 'test', '[', 'stat', 'which', 'type', 'du', 'df', 'diff', 'cmp', 'jq', 'realpath',
            'readlink', 'dirname', 'basename', 'id', 'whoami', 'uname', 'ps', 'cd', 'nl', 'column', 'md5sum',
-           'sha256sum', 'sleep'}
+           'sha256sum', 'sleep', 'set'}
 HCOM_READS = {'list', 'events', 'transcript', 'status', 'listen', 'help', '--help'}
 GIT_READS = {'status', 'log', 'diff', 'show', 'blame', 'rev-parse', 'ls-files', 'ls-tree', 'grep', 'describe',
              'shortlog', 'cat-file', 'merge-base', 'for-each-ref', 'name-rev', 'rev-list', 'check-ignore',
@@ -53,6 +53,7 @@ REF_WRITES = {'branch': ('dDmMcCfut', {'--delete', '--move', '--copy', '--force'
                                    '--file', '--edit', '--create-reflog'})}
 REF_VALUES = {'--contains', '--no-contains', '--merged', '--no-merged', '--points-at', '--sort', '--format'}
 REF_READS = {'branch': ('l', {'--list'}), 'tag': ('lv', {'--list', '--verify'})}  # Listing or verifying.
+BINDINGS = {'for', 'select', 'case', 'esac', 'in'}
 KEYWORDS = {'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}'}
 WRAPPERS = {'sudo', 'env', 'command', 'nohup', 'time', 'timeout', 'nice', 'exec', 'xargs'}
 WRAPPER_VALUES = {'sudo': {'-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U', '-T', '--user', '--group', '--chdir'},
@@ -96,8 +97,8 @@ def changes(shell, depth=0):
         shell = shlex.join(map(str, shell))
     if not isinstance(shell, str):
         return False
-    if depth > 3:
-        return True
+    if depth > 3 or re.search(r'\$\(|`|[<>]\(', shell):
+        return True  # Command substitution runs commands this check cannot see.
     try:
         lexer = shlex.shlex(shell, posix=False, punctuation_chars='();<>|&\n')
         lexer.whitespace, lexer.whitespace_split, lexer.commenters = ' \t\r', True, ''
@@ -127,13 +128,17 @@ def changes(shell, depth=0):
 
 def writes(words, depth):
     for index, word in enumerate(words[:-1]):
-        if word in ('>', '>>', '>|', '&>', '&>>') and not (index and words[index - 1].isdigit() and words[index + 1] == '&') \
+        if word in ('>', '>>', '>|', '&>', '&>>', '<>') and not (index and words[index - 1].isdigit() and words[index + 1] == '&') \
                 and not unquote(words[index + 1]).startswith(('/dev/', '/tmp/', '&')):
             return True
     words = [w for w in words if w not in ('<', '>', '>>', '>|', '&')]
+    assigned = False
     while words:
         name = Path(unquote(words[0])).name
+        if words[0] in BINDINGS:
+            return False  # `for x in ...` and `case ... in` only bind names; their bodies are checked.
         if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', words[0]) or words[0] in KEYWORDS:
+            assigned |= '=' in words[0]
             words = words[1:]
             continue
         if name not in WRAPPERS:
@@ -141,21 +146,30 @@ def writes(words, depth):
         words = words[1:]
         while words and unquote(words[0]).startswith('-'):
             option, words = unquote(words[0]), words[1:]
+            if name == 'env' and option.startswith(('-S', '--split-string')):
+                return True
             if option in WRAPPER_VALUES.get(name, ()):
                 words = words[1:]
         if name == 'timeout':
             words = words[1:]  # The duration.
+    if assigned:
+        return True  # Variables such as GIT_EXTERNAL_DIFF or PAGER can make a later read run a program.
     if not words:
         return False
     name, rest = Path(unquote(words[0])).name, [unquote(w) for w in words[1:]]
     if name in SHELLS:
         body = next((rest[i + 1] for i, w in enumerate(rest[:-1]) if re.fullmatch(r'-\w*c\w*', w)), None)
         return body is None or changes(body, depth + 1)  # A script file cannot be inspected.
+    if name == 'rg' and any(w.startswith('--pre') for w in rest):
+        return True
     if name in READERS:
         return False
     if name == 'git':
         while rest and rest[0].startswith('-'):
-            rest = rest[2:] if rest[0] in ('-C', '-c') else rest[1:]
+            if rest[0] not in ('-C', '--no-pager', '-P', '--no-optional-locks') \
+                    and not rest[0].startswith(('--git-dir=', '--work-tree=')):
+                return True  # -c, --exec-path and the like can run programs.
+            rest = rest[2:] if rest[0] == '-C' else rest[1:]
         if any(w.startswith('--output') for w in rest[1:]):
             return True  # diff/log --output and the like write a file.
         if rest and rest[0] in REF_WRITES:
@@ -167,12 +181,12 @@ def writes(words, depth):
             return not rest[1:] or rest[1] not in GIT_LISTS[rest[0]]
         return not rest or rest[0] not in GIT_READS
     if name == 'sed':  # In-place edits and the w/W/e commands or flags write or run things.
-        return any(re.fullmatch(r'-\w*i\S*|--in-place\S*', w) or not w.startswith('-')
-                   and re.search(r'(?:^|[\d$,;{}/!p])\s*[wWe](?:\s|$)|/[gpiImM0-9]*[we]', w) for w in rest)
+        return any(re.fullmatch(r'-\w*[if]\S*|--in-place\S*|--file\S*', w) or
+                   (not w.startswith('-') or w.startswith('--expression=')) and re.search(r'(?:^|[\d$,;{}/!p])\s*[wWe](?:\s|$)|/[gpiImM0-9]*[we]', w) for w in rest)
     if name == 'sort':
-        return any(w.startswith(('-o', '--output')) for w in rest)
+        return any(re.fullmatch(r'-[A-Za-z]*o\S*', w) or w.startswith('--output') for w in rest)
     if name == 'uniq':
-        return len([w for w in rest if not w.startswith('-')]) > 1  # A second name is the output file.
+        return len([w for w in rest if w == '-' or not w.startswith('-')]) > 1  # A second name is the output.
     if name == 'tee':
         return any(not w.startswith(('-', '/dev/', '/tmp/')) for w in rest)
     if name == 'find':
