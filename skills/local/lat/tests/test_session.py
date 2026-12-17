@@ -305,3 +305,43 @@ class Skill(unittest.TestCase):
             help_text = subprocess.check_output([sys.executable, CLI, *args, '--help'], text=True)
             for name in ('activate', 'deactivate', 'install', 'hook'):
                 self.assertIn(name, help_text)
+
+class BoardBinding(unittest.TestCase):
+    """#932: activate registers the controller on the board; deactivate removes it."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='lat932-')
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=os.environ['PATH'],
+                        CODEX_THREAD_ID='session1')
+        self.config = self.home / 'panel-config'
+        self.env.update(HERDR_PLUGIN_CONFIG_DIR=str(self.config), HCOM_INSTANCE_NAME='ctl')
+
+    def cli_full(self, *args):
+        return subprocess.run([sys.executable, CLI, 'session', *args], env=self.env, cwd=self.home,
+                              text=True, capture_output=True, check=True)
+
+    def bound(self):
+        file = self.config / 'bindings.json'
+        return json.loads(file.read_text())['bindings'] if file.exists() else {}
+
+    def in_herdr(self):
+        self.env.update(HERDR_WORKSPACE_ID='w1', HERDR_TAB_ID='t1', HERDR_PANE_ID='p1')
+
+    def test_inside_herdr_activate_binds_once_and_deactivate_unbinds(self):
+        self.in_herdr()
+        self.cli_full('activate')
+        self.cli_full('activate')
+        binding = self.bound()['session1']
+        self.assertEqual(len(self.bound()), 1)
+        self.assertEqual((binding['hcom_name'], binding['client'], binding['workspace'],
+                          binding['herdr_workspace'], binding['herdr_tab'], binding['herdr_pane']),
+                         ('ctl', 'codex', str(self.home.resolve()), 'w1', 't1', 'p1'))
+        self.cli_full('deactivate')
+        self.assertEqual(self.bound(), {})
+
+    def test_outside_herdr_activate_succeeds_with_hint(self):
+        result = self.cli_full('activate')
+        self.assertEqual(self.bound(), {})
+        self.assertIn('Not inside Herdr', result.stderr)
+        self.assertEqual(self.cli_full('deactivate').returncode, 0)

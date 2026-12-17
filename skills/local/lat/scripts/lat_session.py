@@ -41,6 +41,30 @@ def session_path(client, sid):
     return Path(root) / 'lat2/sessions' / f'{client}-{sid}.json'
 
 
+def board_bind(client, sid, agent, workspace):
+    """Register the controller in the board's binding list; never fail the activation."""
+    ids = [os.environ.get(name) for name in ('HERDR_WORKSPACE_ID', 'HERDR_TAB_ID', 'HERDR_PANE_ID')]
+    if not all(ids):
+        print('Not inside Herdr, so the board will not list this controller. Run lat_panel.py bind '
+              '--help inside Herdr to register it.', file=sys.stderr)
+        return
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'herdr-panel'))
+        from bindings import bind_controller
+        bind_controller(agent, client, sid, workspace, *ids)
+    except (ImportError, OSError, ValueError) as error:
+        print(f'Active, but board binding failed: {error}', file=sys.stderr)
+
+
+def board_unbind(sid):
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'herdr-panel'))
+        from bindings import unbind_controller
+        unbind_controller(sid)
+    except (ImportError, OSError, ValueError) as error:
+        print(f'Deactivated, but board unbinding failed: {error}', file=sys.stderr)
+
+
 def session(args):
     if args.action == 'install':
         return install(args)
@@ -72,6 +96,7 @@ def session(args):
                              started_at_utc=lat_ledger.now()))
         elif record['workspace'] != str(workspace):
             raise ValueError('Deactivate the current workspace first')
+        board_bind(args.client, sid, record.get('agent') or os.environ.get('HCOM_INSTANCE_NAME', sid), workspace)
         if duty:
             try:
                 lat_duty.save(sid, *duty)
@@ -90,6 +115,7 @@ def session(args):
             if ask := sys.modules.get('lat_ask'):
                 ask.close_grant(Path(record['workspace']), sid, record['round'], args.reason or 'deactivate')
             write(path, dict(record, status='inactive', force_reason=args.reason, delivery_error=reason))
+            board_unbind(sid)
     print(path)
 
 
