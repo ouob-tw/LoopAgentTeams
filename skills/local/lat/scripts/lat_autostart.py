@@ -53,6 +53,8 @@ REF_WRITES = {'branch': ('dDmMcCfut', {'--delete', '--move', '--copy', '--force'
                                    '--file', '--edit', '--create-reflog'})}
 REF_VALUES = {'--contains', '--no-contains', '--merged', '--no-merged', '--points-at', '--sort', '--format'}
 REF_READS = {'branch': ('l', {'--list'}), 'tag': ('lv', {'--list', '--verify'})}  # Listing or verifying.
+SED_ADDRESS = r'(?:\d+|\$|/[^/\n]*/)'
+SED_READ = re.compile(rf'(?:{SED_ADDRESS}(?:\s*,\s*{SED_ADDRESS})?)?\s*!?\s*[pdq=]?')
 BINDINGS = {'for', 'select', 'case', 'esac', 'in'}
 KEYWORDS = {'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}'}
 WRAPPERS = {'sudo', 'env', 'command', 'nohup', 'time', 'timeout', 'nice', 'exec', 'xargs'}
@@ -128,9 +130,10 @@ def changes(shell, depth=0):
 
 def writes(words, depth):
     for index, word in enumerate(words[:-1]):
-        if word in ('>', '>>', '>|', '&>', '&>>', '<>') and not (index and words[index - 1].isdigit() and words[index + 1] == '&') \
-                and not unquote(words[index + 1]).startswith(('/dev/', '/tmp/', '&')):
-            return True
+        target = unquote(words[index + 1])
+        if word in ('>', '>>', '>|', '>&', '&>', '&>>', '<>') and not target.startswith(('/dev/', '/tmp/')) \
+                and not (word in ('>', '>&') and re.fullmatch(r'&?(?:\d+|-)', target)):
+            return True  # `2>&1` only duplicates a descriptor; `>& file` writes one.
     words = [w for w in words if w not in ('<', '>', '>>', '>|', '&')]
     assigned = False
     while words:
@@ -180,9 +183,15 @@ def writes(words, depth):
         if rest and rest[0] in GIT_LISTS:
             return not rest[1:] or rest[1] not in GIT_LISTS[rest[0]]
         return not rest or rest[0] not in GIT_READS
-    if name == 'sed':  # In-place edits and the w/W/e commands or flags write or run things.
-        return any(re.fullmatch(r'-\w*[if]\S*|--in-place\S*|--file\S*', w) or
-                   (not w.startswith('-') or w.startswith('--expression=')) and re.search(r'(?:^|[\d$,;{}/!p])\s*[wWe](?:\s|$)|/[gpiImM0-9]*[we]', w) for w in rest)
+    if name == 'sed':  # Only print, delete and quit scripts: other commands can write or run things.
+        scripts = [rest[i + 1] for i, w in enumerate(rest[:-1]) if w in ('-e', '--expression')]
+        scripts += [w.split('=', 1)[1] for w in rest if w.startswith('--expression=')]
+        options = [w for w in rest if w.startswith('-')]
+        if any(not re.fullmatch(r'-[nErsuz]+|-e|--expression=.*|--quiet|--silent|--regexp-extended', w) for w in options):
+            return True
+        if not scripts:
+            scripts = [w for w in rest if not w.startswith('-')][:1]
+        return not all(SED_READ.fullmatch(part.strip()) for script in scripts for part in script.split(';'))
     if name == 'sort':
         return any(re.fullmatch(r'-[A-Za-z]*o\S*', w) or w.startswith('--output') for w in rest)
     if name == 'uniq':
