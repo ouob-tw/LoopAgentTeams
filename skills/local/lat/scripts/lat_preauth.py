@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -154,6 +155,16 @@ REASON_KINDS = {'allow-false': 'a layer sets allow=false',
                 'always-ask': 'no setting can pre-authorize it',
                 'error': 'the check could not judge it'}
 USER_ONLY_KINDS = ('allow-false', 'condition')
+# Each reason also carries a fix (reason_fixes) when the agent can settle it alone; a reason
+# without one needs the user. When every reason has a fix the verdict is `fix`: the check sends
+# the action back to the agent instead of asking the user. Each `check` or `do` that sends the
+# same action (branch and version) back counts; past SEND_BACK_LIMIT the verdict is `escalate`
+# and the orchestrator decides. Rechecks of questions and delivery only read the count. A
+# human answer waives a reason that has a fix only when it came after the escalation.
+SEND_BACK_LIMIT = 3
+FULL_SUITE_FIX = 'run that full suite with `suite-gate.py run` on this commit, then check again'
+TINY_FIX = ('get the reviewer confirmation the reason names, or take the ticket through the '
+            'normal flow')
 ACTION_KEYS = {'allow': bool, 'branches': list, 'target': str, 'rollback': str, 'runbook': str,
                'source': str, 'hours': str, 'timezone': str}
 # Only the project knows its environments, how to roll them back and where its deploy doc is.
@@ -467,7 +478,8 @@ def main_checkout_problems(top, branch):
     reasons = []
     common = git(top, 'rev-parse', '--git-common-dir')
     if not common or (top / common).resolve().parent != top.resolve():
-        reasons.append(('condition', f'{top} is not the main checkout'))
+        reasons.append(('condition', f'{top} is not the main checkout',
+                        'run the check and the action from the main checkout'))
     if not branch:
         return reasons + [('condition', 'integration branch unknown (the round ledger names '
                                         'none and no layer sets integration_branch)')]
@@ -476,7 +488,9 @@ def main_checkout_problems(top, branch):
     if tip is None:
         reasons.append(('condition', f'integration branch `{branch}` does not exist'))
     elif head != tip:
-        reasons.append(('condition', f'HEAD is not the tip of integration branch `{branch}`'))
+        reasons.append(('condition', f'HEAD is not the tip of integration branch `{branch}`',
+                        f'check out the tip of `{branch}` in the main checkout, then check '
+                        'again'))
     return reasons
 
 
@@ -573,24 +587,64 @@ def is_round_ticket(ref, tickets, own=None):
 
 
 def repo_ledgers(top):
+    """(file name, ledger, legacy) for each verified LAT ledger of this repo."""
     for path in sorted((shared_lat_dir(top) / 'v2/ledgers').glob('*.json')):
         from lat_ledger import read
         try:
-            yield path.name, read(path)
+            yield path.name, read(path), False
         except (ValueError, OSError):
             continue  # Unverified snapshots never supply evidence.
+    for path in sorted((shared_lat_dir(top) / 'ledgers').glob('*.json')):
+        if (sealed := sealed_legacy_ledger(path)) is not None:
+            yield path.name, sealed, True
 
 
-def unpushed_commit_problems(top, version, ledger):
+def last_line(path, chunk=65536):
+    """The last non-empty line of a file, read backwards from its end (journals grow large)."""
+    with path.open('rb') as stream:
+        end = stream.seek(0, os.SEEK_END)
+        data = b''
+        while end > 0:
+            start = max(0, end - chunk)
+            stream.seek(start)
+            data = stream.read(end - start) + data
+            end = start
+            lines = data.rstrip(b'\n').split(b'\n')
+            if len(lines) > 1 or end == 0:
+                return lines[-1]
+    raise IndexError('empty journal')
+
+
+def sealed_legacy_ledger(path):
+    """A legacy LAT ledger whose bytes match the seal on the last line of its journal, the
+    legacy tool's own check that the last write finished; None when it does not or cannot."""
+    try:
+        raw = path.read_bytes()
+        last = last_line(path.with_name(path.name + '.journal.jsonl'))
+        if json.loads(last).get('seal') != hashlib.sha256(raw).hexdigest():
+            return None
+        doc = json.loads(raw)
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def unpushed_commit_problems(top, version, ledger, branch=None):
     """Commits the remotes lack must each reference a ticket that is on a work ledger of this
-    repo (`ledger`, this round's, or any in `.lat/v2/ledgers/`). A ticket-less merge passes as a
+    repo (`ledger`, this round's, or any in `.lat/v2/ledgers/`; a sealed legacy ledger in
+    `.lat/ledgers/` counts only for the project's own tracker). A ticket-less merge passes as a
     sync merge when each parent is on a remote or an unpushed commit that passed, and at least
     one parent is such an unpushed commit.
-    Returns (problems, found): each problem a (kind, reason) pair; `found` maps the file name
-    of each other ledger to the ticket numbers that were found only there."""
+    A commit with no ticket text whose ticket is still known (derived_tickets) is the agent's to
+    reword; the rest need the user.
+    Returns (problems, found): each problem a (kind, reason[, fix]) tuple; `found` maps the file
+    name of each other ledger to the ticket numbers that were found only there."""
     own = own_tracker(top)
     own_tickets = round_tickets(ledger)
-    others = [(name, round_tickets(other)) for name, other in repo_ledgers(top)]
+    # A legacy ledger speaks only for the project's own tracker, on both sides of the match.
+    others = [(name, {ticket for ticket in round_tickets(other)
+                      if not legacy or ticket[0] in ('', own)}, legacy)
+              for name, other, legacy in repo_ledgers(top)]
     log = git(top, 'log', '--reverse', '--topo-order', '--format=%H%x1f%P%x1f%s%x1f%B%x1e',
               version, '--not', '--remotes')
     if log is None:
@@ -598,15 +652,22 @@ def unpushed_commit_problems(top, version, ledger):
     entries = [entry.split('\x1f', 3)
                for entry in filter(None, (part.strip('\n') for part in log.split('\x1e')))]
     unpushed_shas = {sha for sha, *_ in entries}
-    foreign, passed, found = [], set(), {}
+    foreign, passed, found, reword = [], set(), {}, []
+
+    def on_ledger(ref):
+        return is_round_ticket(ref, own_tickets, own) or any(
+            (not legacy or not ref[0] or ref[0] == own) and is_round_ticket(ref, tickets, own)
+            for _, tickets, legacy in others)
+    derived = derived_tickets(top, version, entries, on_ledger, ledger, branch, own)
     for sha, parents, subject, body in entries:  # parents before children
         refs = {(repo.lower(), number) for repo, number in ISSUE_REF.findall(body)}
         elsewhere = set()
         for ref in refs:
             if is_round_ticket(ref, own_tickets, own):
                 continue
-            home = next((name for name, tickets in others
-                         if is_round_ticket(ref, tickets, own)), None)
+            home = next((name for name, tickets, legacy in others
+                         if (not legacy or not ref[0] or ref[0] == own)
+                         and is_round_ticket(ref, tickets, own)), None)
             if home:
                 found.setdefault(home, set()).add(int(ref[1]))
             else:
@@ -617,14 +678,61 @@ def unpushed_commit_problems(top, version, ledger):
                       and all(p in passed or p not in unpushed_shas for p in parents))
         if names:
             foreign.append(f'{sha[:12]} "{subject}" ({", ".join(names)})')
+        elif not refs and not sync_merge and len(derived.get(sha, ())) == 1:
+            ticket, source = next(iter(derived[sha].items()))
+            reword.append(f'{sha[:12]} "{subject}" (ticket {ticket_name(ticket)} from {source})')
+            passed.add(sha)
         elif not refs and not sync_merge:
             foreign.append(f'{sha[:12]} "{subject}" (no ticket)')
         else:
             passed.add(sha)
-    if not foreign:
-        return [], found
-    return [('condition', 'unpushed commits with no ticket, or a ticket on no LAT ledger in '
-                          'this repo: ' + '; '.join(foreign))], found
+    problems = [('condition', 'unpushed commits whose message lacks the ticket they belong to: '
+                 + '; '.join(reword), 'reword each listed commit to cite its ticket (for example '
+                 '`git rebase -r --exec` or an interactive reword of the unpushed range), then '
+                 'check again')] if reword else []
+    if foreign:
+        problems.append(('condition', 'unpushed commits with no ticket, or a ticket on no LAT '
+                                      'ledger in this repo: ' + '; '.join(foreign)))
+    return problems, found
+
+
+def derived_tickets(top, version, entries, on_ledger, ledger, branch, own):
+    """{sha: {ticket: source}} for unpushed commits whose ticket is known without their own
+    message: a merge on the pushed line's first-parent history whose ledger tickets are its
+    only ones brought them in (`M^2 --not M^1`),
+    or the pushed branch is a ledger row's branch or carries one ledger ticket number in its
+    name and the commit is not on the integration branch."""
+    unpushed = {sha for sha, *_ in entries}
+    derived = {}
+    integration = (ledger or {}).get('integration_branch')
+    # Only merges on the pushed line's own first-parent history bring a feature in.
+    mainline = set((git(top, 'rev-list', '--first-parent', version, '--not', '--remotes')
+                    or '').split())
+    for sha, parents, _, body in entries:
+        parents = parents.split()
+        refs = {(repo.lower(), number) for repo, number in ISSUE_REF.findall(body)}
+        if len(parents) != 2 or not refs or not all(on_ledger(ref) for ref in refs):
+            continue
+        if sha not in mainline:
+            continue  # e.g. the integration branch merged into a feature: not what it brought in
+        brought = git(top, 'rev-list', parents[1], '--not', parents[0])
+        for commit in set((brought or '').split()) & unpushed:
+            for ref in refs:
+                derived.setdefault(commit, {}).setdefault(ref, f'merge {sha[:12]}')
+    if not branch or not integration or branch == integration:
+        return derived
+    rows = round_tickets(dict(items=[item for item in (ledger or {}).get('items') or []
+                                     if isinstance(item, dict) and item.get('branch') == branch]))
+    named = {('', number) for number in re.findall(r'(?<![\d.])(\d+)(?![\d.])', branch)}
+    named = {ref for ref in named if on_ledger(ref)}
+    tickets = rows or named
+    if len(tickets) != 1:
+        return derived
+    ticket = next(iter(tickets))
+    mine = git(top, 'rev-list', version, '--not', f'refs/heads/{integration}', '--remotes')
+    for commit in set((mine or '').split()) & unpushed:
+        derived.setdefault(commit, {}).setdefault(ticket, f'branch {branch}')
+    return derived
 
 
 def load_suite_gate():
@@ -644,7 +752,8 @@ def gate_problems(top, version):
     except (OSError, RuntimeError, ValueError) as error:
         return [('error', f'full-suite gate check failed: {error}')]
     return [('condition', f'no passing full-suite record for {version[:12]}: '
-                          f'{suite["command"]} (in {suite["cwd"]})') for suite in lacking]
+                          f'{suite["command"]} (in {suite["cwd"]})', FULL_SUITE_FIX)
+            for suite in lacking]
 
 
 def install_gate_problems(top, version):
@@ -664,7 +773,7 @@ def install_gate_problems(top, version):
     why = {'failed': 'the latest run of this content failed', 'missing': 'no run of this content'}
     return [('condition', f'no passing full-suite record for {version[:12]}: '
                           f'{suite["command"]} (in {suite["cwd"]}; skill folder {folder}: '
-                          f'{why[result]})')
+                          f'{why[result]})', FULL_SUITE_FIX)
             for folder, suite, result in lacking], folders
 
 
@@ -847,21 +956,27 @@ def readiness_problems(top, version, ledger):
     rows = [r for r in (ledger or {}).get('items', []) if r['status'] != 'cancelled']
     impls = [r for r in rows if r['stage'] == 'impl' and r['status'] == 'done' and covers(r)]
     if not impls:
-        return [('condition', f'Finish an impl row with independent final review and QA for {version}')]
+        return [('condition', f'Finish an impl row with independent final review and QA for {version}',
+                 'close the impl row with this commit as evidence after its final review and QA')]
     problems = []
     for row in impls:
         ticket = ticket_ref(top, row['ticket'])
         related = [r for r in rows if ticket_ref(top, r['ticket']) == ticket]
         if not reviewed(ledger, row, version):
-            problems.append(('condition', f"Row {row['id']} needs an independent final review of {version}"))
+            problems.append(('condition', f"Row {row['id']} needs an independent final review of {version}",
+                             'have an independent reviewer review this commit and record it with '
+                             '`lat.py ledger review-result`'))
         qa = [r for r in related if r['stage'] == 'qa']
         if not tiny_exempt(ledger, row) and not any(
                 r['status'] == 'done' and covers(r) for r in qa):
-            problems.append(('condition', f"Finish QA for {row['ticket']} at {version}"))
+            problems.append(('condition', f"Finish QA for {row['ticket']} at {version}",
+                             'run QA on this commit and close its QA row'))
         ids = {r['id'] for r in related}
         for problem in ledger['problems']:
             if problem['row'] in ids and problem['level'] in ('甲', '乙') and not problem['resolution']:
-                problems.append(('condition', f"Resolve problem {problem['id']} with ledger problem-update"))
+                problems.append(('condition', f"Resolve problem {problem['id']} with ledger problem-update",
+                                 'fix the finding, then record it with `lat.py ledger '
+                                 'problem-update`'))
     return problems
 
 
@@ -878,7 +993,9 @@ def rerun_only_merge_problems(top, version, ledger):
     except (OSError, RuntimeError, ValueError) as error:
         return [('error', f'pre-merge summary lookup failed: {error}')]
     if not summaries or summaries[-1].get('passed') is not True:
-        return [('condition', f'Run affected --purpose pre-merge for {version}: missing or failed summary')]
+        return [('condition', f'Run affected --purpose pre-merge for {version}: missing or failed summary',
+                 'run `suite-gate.py affected --purpose pre-merge` on this commit until it '
+                 'passes, then check again')]
     acks = [ack for review in (ledger or {}).get('reviews') or [] if isinstance(review, dict)
             for ack in review.get('rerun_acks') or [] if isinstance(ack, str) and len(ack) >= 12]
     summary = summaries[-1]
@@ -893,7 +1010,8 @@ def rerun_only_merge_problems(top, version, ledger):
             f"{', '.join(map(str, group.get('failed_first') or []))}; record "
             f"{fingerprint[:12] or 'unknown'}). A reviewer must look at those failures; record "
             'it on the round ledger with `lat.py ledger review-result --row <row> --reviewer '
-            f'<name> --clean --rerun-ack {fingerprint[:12] or "<fingerprint>"}`, then check again')))
+            f'<name> --clean --rerun-ack {fingerprint[:12] or "<fingerprint>"}`, then check again'),
+            'a reviewer looks at the first failures and records `--rerun-ack` as the reason says'))
     return problems
 
 
@@ -937,11 +1055,11 @@ def tiny_merge_problems(top, version, ledger, orchestrator=None):
             check = size.tiny_check(top, impl['base_commit'], version, integration)
         except ValueError as error:
             problems.append(('condition', f'{label}: the tiny check cannot run ({error}); '
-                                          f'{size.NORMAL_FLOW}'))
+                                          f'{size.NORMAL_FLOW}', TINY_FIX))
             continue
         refused = check['problems'] + size.orchestrator_problems(
             rows, ledger.get('orchestrator'), orchestrator)
-        problems += [('condition', f'{label}: {reason}; {size.NORMAL_FLOW}')
+        problems += [('condition', f'{label}: {reason}; {size.NORMAL_FLOW}', TINY_FIX)
                      for reason in refused]
         if refused:
             continue
@@ -958,7 +1076,7 @@ def tiny_merge_problems(top, version, ledger, orchestrator=None):
                 f'{label} has no reviewer confirmation of the four limits (one ticket, at most '
                 f'{size.TINY_CODE_LINES} added code lines, no new feature, no data or storage '
                 f'format change){shown}. The reviewer confirms with {record}; otherwise '
-                f'{size.NORMAL_FLOW}')))
+                f'{size.NORMAL_FLOW}'), TINY_FIX))
             continue
         if confirmed[-1].get('content') != check['content']:
             problems.append(('condition', (
@@ -966,14 +1084,14 @@ def tiny_merge_problems(top, version, ledger, orchestrator=None):
                 f'{str(confirmed[-1].get("content"))[:12]} at commit '
                 f'{str(confirmed[-1].get("commit"))[:12]}, now {check["content"][:12]} at '
                 f'{version[:12]}){shown}. The reviewer looks at the new change and confirms '
-                f'again with {record}; otherwise {size.NORMAL_FLOW}')))
+                f'again with {record}; otherwise {size.NORMAL_FLOW}'), TINY_FIX))
             continue
         missing = [hint for hint in check['hints'] if hint not in confirmed[-1].get('hints', [])]
         if missing:
             problems.append(('condition', (
                 f'{label}: the reviewer confirmation does not cover these hints: '
                 f'{"; ".join(missing)}. The reviewer confirms again with {record}; otherwise '
-                f'{size.NORMAL_FLOW}')))
+                f'{size.NORMAL_FLOW}'), TINY_FIX))
     return problems
 
 
@@ -1045,30 +1163,35 @@ def unpushed(top, version):
     return set(listed.split()).__contains__
 
 
-def evaluate(action, *, branch=None, commit=None, workspace=None, session=None):
-    """The check's verdict as a dict: verdict, action, target, basis lines, reasons, and
-    reason_kinds giving each reason's kind (REASON_KINDS) in the same order."""
+def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, attempt=False):
+    """The check's verdict as a dict: verdict (allow, fix, escalate or ask), action, target,
+    basis lines, reasons, reason_kinds giving each reason's kind (REASON_KINDS) and
+    reason_fixes giving each reason's agent fix or None when it needs the user, both in the
+    same order. `attempt` (check and do) counts a send-back; other callers only read it."""
     workspace = Path(workspace or Path.cwd())
     session = session or next((os.environ[key] for key in SESSION_ENVS if os.environ.get(key)),
                               None)
     target = ' '.join(part for part in (branch, commit) if part)
     result = dict(verdict='ask', action=action, target=target, basis=[], reasons=[],
-                  reason_kinds=[])
+                  reason_kinds=[], reason_fixes=[])
     fixes = []
 
-    def ask(kind, *reasons):
+    def ask(kind, *reasons, fix=None):
         result['reasons'] += reasons
         result['reason_kinds'] += [kind] * len(reasons)
+        result['reason_fixes'] += [fix] * len(reasons)
 
     def ask_each(problems):
-        for kind, reason in problems:
-            ask(kind, reason)
+        for kind, reason, *fix in problems:
+            ask(kind, reason, fix=fix[0] if fix else None)
 
     if action in ALWAYS_ASK:
         ask('always-ask', f'always ask: {ALWAYS_ASK[action]}; no setting can pre-authorize it')
         return result
     if action not in ACTIONS:
-        ask('error', f'unknown action `{action}`; known: {", ".join(ACTIONS)}')
+        ask('error', f'unknown action `{action}`; known: {", ".join(ACTIONS)}',
+            fix='check again with one of the known actions')
+        result['verdict'] = 'fix'
         return result
     layers, problems, top, _ = load_layers(workspace)
     if problems:
@@ -1102,7 +1225,8 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None):
     if action in BRANCH_ACTIONS:
         branches = effective.get('branches')
         if not branch:
-            ask('error', '--branch is required for this action')
+            ask('error', '--branch is required for this action',
+                fix='check again with --branch <branch>')
         elif branches is None:
             ask('unset', f'no layer sets {label}.branches')
         elif branch not in branches[0]:
@@ -1119,7 +1243,8 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None):
             result['basis'].append(f'integration branch `{found[0]}` from {found[1]}')
         version = resolve_version(top, 'HEAD')
         if commit and resolve_version(top, commit) != version:
-            ask('condition', f'commit `{commit}` is not HEAD')
+            ask('condition', f'commit `{commit}` is not HEAD',
+                fix='check out that commit in the main checkout, or give HEAD')
         if action == 'deploy-prod' and version:
             ask_each(held_problems(top, lambda held: contains_strictly(top, held, version)))
     if action == 'deploy-test':
@@ -1131,9 +1256,10 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None):
     if action == 'push' and branch:
         version = resolve_version(top, commit or f'refs/heads/{branch}')
         if version is None:
-            ask('error', f'cannot resolve the version to push (`{commit or branch}`)')
+            ask('error', f'cannot resolve the version to push (`{commit or branch}`)',
+                fix='give a --commit or --branch that exists in this repository')
         else:
-            problems, found = unpushed_commit_problems(top, version, ledger)
+            problems, found = unpushed_commit_problems(top, version, ledger, branch)
             ask_each(problems)
             try:
                 ask_each(held_problems(top, unpushed(top, version)))
@@ -1147,7 +1273,8 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None):
                         for name, tickets in sorted(found.items())))
     merged = resolve_version(top, commit) if action == 'merge' and commit else None
     if action == 'merge' and not merged:
-        ask('condition', 'Give --commit with a resolvable version to merge')
+        ask('condition', 'Give --commit with a resolvable version to merge',
+            fix='check again with --commit <sha> of the version to merge')
     if merged:
         ask_each(readiness_problems(top, merged, ledger))
         ask_each(rerun_only_merge_problems(top, merged, ledger))
@@ -1174,11 +1301,11 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None):
             if problems and affected:
                 ask_each(('condition', 'rollback is set, but the post-merge affected tests do '
                                        f'not cover this deploy: {reason}; a full suite is '
-                                       'required') for reason in affected)
+                                       'required', FULL_SUITE_FIX) for reason in affected)
                 fixes.append(affected_run_step(top, version, action, deploy_target(effective)))
             elif problems and action in DEPLOY_ACTIONS:
                 ask('condition', f'no rollback method is set for {action}; a full suite is '
-                                 'required')
+                                 'required', fix=FULL_SUITE_FIX)
                 fixes += ['to deploy without a full suite, first set `rollback = "<how to roll '
                           f'back>"` under [actions.{action}] in the project layer '
                           f'{layers[0].location} (the global layer\'s `rollback` does not '
@@ -1201,7 +1328,77 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None):
             result['runbook']['changed_paths_unknown'] = why
     if not result['reasons']:
         result['verdict'] = 'allow'
+    elif all(result['reason_fixes']):
+        result['verdict'] = 'fix'
+    if result['verdict'] != 'ask' or any(result['reason_fixes']):
+        # The version asked about: an explicit --commit, else what the check resolved (HEAD).
+        asked = (resolve_version(top, commit) or commit) if commit else None
+        key = ' '.join(filter(None, (action, branch, asked or merged or version)))
+        route(result, top, session, key, attempt)
     return result
+
+
+def send_back_path(top, session):
+    return shared_lat_dir(top) / 'v2/preauth-send-backs' / f'{session}.json'
+
+
+def route(result, top, session, key, attempt):
+    """Send-backs of one action, branch and version in this session: an attempt with a reason
+    the agent can fix adds one, an allow clears them. Past SEND_BACK_LIMIT, or when the count
+    cannot be read or kept, the result is escalated: `fix` becomes `escalate`, a mixed ask
+    shows every reason, and `escalated_at` dates it (an answer after it may waive the fixes)."""
+    if top is None or not session or not DECISION_ID.fullmatch(session):
+        return
+    path = send_back_path(top, session)
+    if not path.exists() and (result['verdict'] == 'allow' or not attempt):
+        return
+    try:
+        if attempt:
+            with locked(path.with_name(path.name + '.lock')):
+                entry = bump(path, key, result['verdict'] != 'allow')
+        else:
+            entry = read_counts(path).get(key) or dict(count=0)
+    except (OSError, ValueError) as error:
+        entry, why = None, f'the send-back count cannot be read or kept ({error})'
+    else:
+        why = f'sent back {entry["count"]} times for {key}'
+    if result['verdict'] == 'allow' or (entry and entry['count'] <= SEND_BACK_LIMIT):
+        return
+    result['escalated'] = why + ('; the orchestrator decides: get it fixed, or ask the user, '
+                                 'whose answer after this may waive the agent fixes')
+    result['escalated_at'] = entry and entry.get('escalated_at')
+    if result['verdict'] == 'fix':
+        result['verdict'] = 'escalate'
+
+
+def read_counts(path):
+    original = _current_bytes(path)
+    counts = {} if original is None else json.loads(original)  # an empty file is unreadable
+    if not isinstance(counts, dict) or not all(
+            isinstance(entry, dict) and type(entry.get('count')) is int and entry['count'] > 0
+            and isinstance(entry.get('escalated_at'), (str, type(None)))
+            for entry in counts.values()):
+        raise ValueError(f'{path} is not a map of send-back counts')
+    return counts
+
+
+def bump(path, key, add):
+    """Add one send-back for `key` (dating the escalation), or clear it; the caller holds the
+    lock. Returns the entry."""
+    original = _current_bytes(path)
+    counts = read_counts(path)
+    entry = dict(count=0, escalated_at=None)
+    if add:
+        entry = counts[key] = dict(counts.get(key) or entry)
+        entry['count'] += 1
+        if entry['count'] > SEND_BACK_LIMIT and not entry.get('escalated_at'):
+            entry['escalated_at'] = current_time().isoformat()
+    else:
+        counts.pop(key, None)
+    text = json.dumps(counts, indent=1)
+    if text.encode() != (original or b'{}'):
+        write_text_atomic(path, text, expected=original)
+    return entry
 
 
 def verdict_line(result):
@@ -1209,7 +1406,16 @@ def verdict_line(result):
         f' {result["target"]}' if result['target'] else '')
     if result['verdict'] == 'allow':
         return f'{head} — basis: ' + '; '.join(result['basis'])
-    return f'{head} — reasons: ' + '; '.join(result['reasons'])
+    if result['verdict'] == 'fix':
+        return (f'{head} — send back to the agent, do not ask the user: '
+                + '; '.join(result['reasons']))
+    if result['verdict'] == 'escalate':
+        return f'{head} — {result["escalated"]}: ' + '; '.join(result['reasons'])
+    # A mixed ask shows the user only the reasons that need them.
+    shown = [reason for reason, fix in zip(result['reasons'], result['reason_fixes'])
+             if fix is None or result.get('escalated')]
+    return f'{head} — reasons: ' + '; '.join(shown or result['reasons']) + (
+        f' ({result["escalated"]})' if result.get('escalated') else '')
 
 
 def check_lines(result):
@@ -1231,6 +1437,12 @@ def check_lines(result):
             lines.append(f'Changed top-level paths since the last successful '
                          f'{result["action"]}: ' + (', '.join(runbook['changed_paths']) or 'none'))
     lines += [f'Fix: {fix}' for fix in result.get('fixes', [])]
+    pairs = list(zip(result['reasons'], result['reason_fixes']))
+    if result['verdict'] in ('fix', 'escalate'):
+        lines += [f'Fix: {reason} → {fix}' for reason, fix in pairs]
+    else:
+        lines += [f'Agent fix first (not for the user): {reason} → {fix}'
+                  for reason, fix in pairs if fix]
     return lines
 
 
@@ -1349,7 +1561,7 @@ def notify(args, text):
 
 def cmd_check(args):
     result = evaluate(args.action, branch=args.branch, commit=args.commit,
-                      workspace=args.workspace, session=args.session_id)
+                      workspace=args.workspace, session=args.session_id, attempt=True)
     if result['verdict'] == 'allow' and args.action in MAIN_CHECKOUT_ACTIONS:
         result['next_steps'] = 'Use lat.py preauth do to notify, execute and record.'
     if args.json:
@@ -1831,6 +2043,28 @@ def deploy_entry(args, **extra):
                      **extra)
 
 
+def asks_about(path, action, branch, commit):
+    """Whether the record's `- action:` line names this action, branch and commit."""
+    try:
+        found = read_decision_action(path)
+    except (OSError, UnicodeDecodeError):
+        return False
+    return bool(found) and found[0] == action and found[1] == branch and same_commit(
+        found[2], commit)
+
+
+def answered_after(path, moment):
+    """Whether the record's latest answer heading (`## 答覆（r…，…，<time>）`) is at or after
+    `moment`, an ISO time; False without a moment or a readable time."""
+    try:
+        since = datetime.fromisoformat(moment)
+        times = [datetime.fromisoformat(found) for found in re.findall(
+            r'^## 答覆（[^）\n]*，([0-9T:+.Z-]+)）', path.read_text(encoding='utf-8'), re.M)]
+        return bool(times) and max(times) >= since
+    except (TypeError, ValueError, OSError):
+        return False
+
+
 def require_human_answer(top, record, question):
     """Refuse unless `question` is in this controller's decisions directory, answered or
     approved, with an answer section that has a `- 來源：` line."""
@@ -1964,22 +2198,39 @@ def cmd_do(args):
         if not args.commit:
             raise Refused('unknown commit in the action repository')
 
-    def check():
+    def check(attempt=False):
         return evaluate(action, branch=args.branch, commit=args.commit,
-                        workspace=args.workspace, session=sid)
+                        workspace=args.workspace, session=sid, attempt=attempt)
 
-    result = check()
+    result = check(attempt=True)
     entry = dict(action=action, target=args.branch, commit=args.commit)
+    if args.question and any(result['reason_fixes']) and not (answered_after(
+            decision_path(top, record, args.question), result.get('escalated_at'))
+            and asks_about(decision_path(top, record, args.question), action, args.branch,
+                           args.commit)):
+        # Before escalation the user saw only the reasons that need them, so an answer waives
+        # the agent's part only when it came after the escalation showed every reason.
+        raise Refused(f'{action} still has reasons the agent must fix before the approved '
+                      f'command runs: {verdict_line(result)}. An answer waives them only after '
+                      f'{SEND_BACK_LIMIT} send-backs escalate. ' + ' '.join(check_lines(result)))
     if args.question:
         require_human_answer(top, record, args.question)
         entry.update(kind='manual', question=args.question)
     elif result['verdict'] == 'allow':
         entry.update(kind='auto', basis=verdict_line(result))
+    elif result['verdict'] == 'fix':
+        raise Refused(f'check sent {action} back to the agent, so the command was not run: '
+                      f'{verdict_line(result)}. Fix each reason, then check again; do not ask '
+                      'the user. ' + ' '.join(check_lines(result)))
+    elif result['verdict'] == 'escalate':
+        raise Refused(f'{action} was not run: {verdict_line(result)}. Get it fixed, or ask the '
+                      'user and add --question <ID> after their answer. '
+                      + ' '.join(check_lines(result)))
     else:
         step = ('Resolve the install conditions first' if action == 'install-host'
                 else 'After human approval add --question <ID>')
         raise Refused(f'check did not allow {action}, so the command was not run: '
-                      f'{verdict_line(result)}. {step}')
+                      f'{verdict_line(result)}. {step}. ' + ' '.join(check_lines(result)))
     if repo:
         entry['action_repo'] = str(repo)
     deploy = None
@@ -2321,6 +2572,9 @@ def recheck(path, workspace, sid, sent):
     except DO_ERRORS as error:
         return None, f'LAT 預先授權重查失敗：{error}'
     detail = f'{Path(path).stem}（{verdict_line(result)}）'
+    if result['verdict'] == 'fix':
+        return (f'{detail} 的原因都是 Agent 可修，退回負責的 Agent 依 check 列的 Fix 修正後重查，'
+                f'不要問使用者；同一動作退回超過 {SEND_BACK_LIMIT} 次才轉主控（escalate）'), None
     if exempt:
         if result['verdict'] == 'allow' or set(result['reason_kinds']) - {*USER_ONLY_KINDS, 'error'}:
             return f'{detail} 不符合免諮詢條件，請改依參謀流程處理', None

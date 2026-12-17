@@ -1,0 +1,351 @@
+"""Ask reasons the agent can fix go back to the agent (verdict `fix`), never to the user (#937)."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+from test_preauth import SCRIPTS, SESSION, PreauthCase, WriteCase, git
+
+MERGE = '[actions.merge]\nallow = true\nbranches = ["dev"]\n'
+RECHECK = """
+import sys, pathlib
+sys.path.insert(0, sys.argv[1])
+import lat_preauth
+block, warning = lat_preauth.recheck(pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv[4], False)
+print(repr((block, warning)))
+"""
+
+
+class Routing(WriteCase):
+    def merge(self, **ready):
+        return self.check('merge', '--branch', 'dev', '--commit', self.ready_merge(**ready))
+
+    def test_only_agent_fixable_reasons_are_sent_back_with_a_fix_each(self):
+        self.write(self.project_file, MERGE)
+        verdict = self.merge(qa=None, reviewer=None)
+        self.assertEqual(verdict['verdict'], 'fix')
+        self.assertEqual(len(verdict['reason_fixes']), len(verdict['reasons']))
+        self.assertTrue(all(verdict['reason_fixes']), verdict)
+        text = self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit',
+                             self.ready_merge(qa=None, reviewer=None))
+        self.assertEqual(text.returncode, 1)
+        self.assertTrue(text.stdout.startswith('fix merge dev'), text.stdout)
+        self.assertIn('do not ask the user', text.stdout)
+        self.assertEqual(text.stdout.count('\nFix: '), len(verdict['reasons']))
+
+    def test_every_agent_family_routes_to_the_agent(self):
+        self.write(self.project_file, MERGE)
+        cases = (dict(passed=None), dict(passed=False), dict(qa='qa-draft'),
+                 dict(reviewer='@dev'), dict(problem=True), dict(stale=True))
+        for bad in cases:
+            with self.subTest(bad):
+                verdict = self.merge(**bad)
+                self.assertTrue(all(verdict['reason_fixes']), verdict)
+        verdict = self.check('merge', '--branch', 'dev')  # no --commit
+        self.assertTrue(all(verdict['reason_fixes']), verdict)
+
+    def test_mixed_reasons_ask_and_show_the_user_only_their_part(self):
+        self.write(self.global_file, MERGE)
+        self.write(self.project_file, '[actions.merge]\nallow = false\nsource = "P-1"\n')
+        head = self.ready_merge(reviewer=None)
+        verdict = self.check('merge', '--branch', 'dev', '--commit', head)
+        self.assertEqual(verdict['verdict'], 'ask')
+        user = [r for r, fix in zip(verdict['reasons'], verdict['reason_fixes']) if fix is None]
+        self.assertEqual(user, ['actions.merge.allow=false from project (source P-1)'])
+        text = self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head)
+        line, *rest = text.stdout.splitlines()
+        self.assertEqual(line, 'ask merge dev ' + head
+                         + ' — reasons: actions.merge.allow=false from project (source P-1)')
+        self.assertTrue(any(item.startswith('Agent fix first (not for the user): ')
+                            and 'independent final review' in item for item in rest), rest)
+
+    def test_must_ask_reasons_are_never_absorbed(self):
+        head = self.ready_merge(reviewer=None)
+        settings = {
+            'allow-false': '[actions.merge]\nallow = false\nbranches = ["dev"]\n',
+            'unset': '[actions.merge]\nbranches = ["dev"]\n',
+            'branch': '[actions.merge]\nallow = true\nbranches = ["main"]\n',
+            'hours': MERGE + 'hours = "01:00-02:00"\ntimezone = "Asia/Taipei"\n',
+        }
+        for name, text in settings.items():
+            with self.subTest(name):
+                self.write(self.project_file, text)
+                for _ in range(6):  # repeated send-backs never turn a must-ask into a fix
+                    verdict = self.check('merge', '--branch', 'dev', '--commit', head,
+                                         moment='2026-10-30T09:00:00+08:00')
+                    self.assertEqual(verdict['verdict'], 'ask', verdict)
+                    self.assertIn(None, verdict['reason_fixes'])
+        for action in ('spend', 'delete-user-data'):
+            verdict = json.loads(self.run_tool('check', '--action', action, '--json').stdout)
+            self.assertEqual((verdict['verdict'], verdict['reason_fixes']), ('ask', [None]))
+
+    def test_more_than_three_send_backs_of_one_action_go_to_the_controller(self):
+        self.write(self.project_file, MERGE)
+        head = self.ready_merge(reviewer=None)
+        args = ('merge', '--branch', 'dev', '--commit', head)
+        # Every attempt counts, even with an unchanged result; question rechecks only read.
+        verdicts = [self.check(*args)['verdict'] for _ in range(3)]
+        for _ in range(3):
+            self.assertIn('退回', self.recheck(f'merge dev {head}')[0] or '')
+        verdicts += [self.check(*args)['verdict'] for _ in range(2)]
+        self.assertEqual(verdicts, ['fix', 'fix', 'fix', 'escalate', 'escalate'])
+        escalated = self.check(*args)
+        self.assertIn('sent back 6 times', escalated['escalated'])
+        self.assertTrue(all(escalated['reason_fixes']))
+        self.assertEqual(self.recheck(f'merge dev {head}'), (None, None))  # may ask the user now
+        text = self.run_tool('check', '--action', *args).stdout
+        self.assertTrue(text.startswith('escalate merge dev'), text)
+        self.assertIn('the orchestrator decides', text.splitlines()[0])
+        # Another candidate version is other work with its own count.
+        other = self.commit('next')
+        self.assertEqual(self.check('merge', '--branch', 'dev', '--commit', other)['verdict'], 'fix')
+        self.assertEqual(self.merge()['verdict'], 'allow')  # an allow clears the count
+        self.assertEqual(self.check('merge', '--branch', 'dev', '--commit',
+                                    self.ready_merge(reviewer=None))['verdict'], 'fix')
+
+    def test_an_unreadable_count_escalates(self):
+        self.write(self.project_file, MERGE)
+        path = self.repo / '.lat/v2/preauth-send-backs' / f'{SESSION}.json'
+        head = self.ready_merge(reviewer=None)
+        for text in ('not json', '{"merge dev": "1"}', '[1]', ''):
+            with self.subTest(text):
+                self.write(path, text)
+                verdict = self.check('merge', '--branch', 'dev', '--commit', head)
+                self.assertEqual(verdict['verdict'], 'escalate')
+                self.assertIn('cannot be read or kept', verdict['escalated'])
+
+    def test_a_mistyped_action_is_sent_back(self):
+        verdict = json.loads(self.run_tool('check', '--action', 'merg', '--json').stdout)
+        self.assertEqual(verdict['verdict'], 'fix')
+
+    def test_an_unknown_integration_branch_needs_the_user(self):
+        self.write(self.project_file, '[actions.install-host]\nallow = true\n')
+        verdict = self.check('install-host')
+        reason = next(i for i, r in enumerate(verdict['reasons']) if 'integration branch unknown' in r)
+        self.assertIsNone(verdict['reason_fixes'][reason])
+        self.assertEqual(verdict['verdict'], 'ask')
+
+    def test_an_approved_mixed_ask_still_needs_the_agent_fixes(self):
+        self.write(self.global_file, MERGE)
+        self.write(self.project_file, '[actions.merge]\nallow = false\n')
+        head = self.ready_merge(reviewer=None)
+        self.decision('D1')
+        run = ('--', sys.executable, '-c', 'open("ran", "w").close()')
+        flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', head, '--question', 'D1')
+        result = self.run_tool(*flags, *run)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('the agent must fix before the approved command runs', result.stderr)
+        self.assertIn('independent final review', result.stderr)
+        self.assertFalse((self.repo / 'ran').exists())
+        result = self.run_tool(*flags[:-3], self.ready_merge(), *flags[-2:], *run)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.repo / 'ran').exists())
+
+    def test_only_an_answer_after_escalation_waives_agent_fixes(self):
+        self.write(self.global_file, MERGE)
+        self.write(self.project_file, '[actions.merge]\nallow = false\n')
+        head = self.ready_merge(reviewer=None)
+        self.decision('D1')  # answered 2026-10-25 while only allow=false was shown
+        run = ('--', sys.executable, '-c', 'open("ran", "w").close()')
+        flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', head)
+        at = '2026-11-01T00:00:00+08:00'
+        self.assertEqual(self.run_tool(*flags, '--question', 'D1', *run, moment=at).returncode, 1)
+        self.project_file.unlink()  # the user's condition clears; the review is still missing
+        results = [self.run_tool(*flags, '--question', 'D1', *run, moment=at) for _ in range(5)]
+        self.assertEqual([r.returncode for r in results], [1] * 5)
+        self.assertIn('escalate merge dev', results[-1].stderr)
+        self.assertIn('waives them only after', results[-1].stderr)
+        plain = self.run_tool(*flags, *run, moment=at)  # without --question
+        self.assertIn('escalate merge dev', plain.stderr)
+        self.assertIn('ask the user and add --question', plain.stderr)
+        self.assertFalse((self.repo / 'ran').exists())
+        self.assertEqual(self.records(), [])
+        # The orchestrator asks again; the user's later answer waives the missing review.
+        self.decision('D2')
+        path = self.decisions / 'D2.md'
+        text = path.read_text().replace('2026-10-25T00:30:34', '2026-11-02T09:00:00')
+        path.write_text(text.replace('- status:', '- action: merge dev 1234567\n- status:', 1))
+        other = self.run_tool(*flags, '--question', 'D2', *run, moment='2026-11-03T00:00:00+08:00')
+        self.assertEqual(other.returncode, 1)  # an answer about another commit waives nothing
+        path.write_text(text.replace('- status:', f'- action: merge dev {head}\n- status:', 1))
+        result = self.run_tool(*flags, '--question', 'D2', *run, moment='2026-11-03T00:00:00+08:00')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.repo / 'ran').exists())
+        self.assertEqual(self.records()[0]['question'], 'D2')
+
+    def test_an_escalated_mixed_ask_shows_every_reason(self):
+        self.write(self.global_file, MERGE)
+        self.write(self.project_file, '[actions.merge]\nallow = false\n')
+        head = self.ready_merge(reviewer=None)
+        args = ('merge', '--branch', 'dev', '--commit', head)
+        verdicts = [self.check(*args) for _ in range(4)]
+        self.assertEqual([v['verdict'] for v in verdicts], ['ask'] * 4)
+        self.assertNotIn('escalated', verdicts[2])
+        line = self.run_tool('check', '--action', *args).stdout.splitlines()[0]
+        self.assertIn('independent final review', line)
+        self.assertIn('sent back 5 times', line)
+
+    def test_do_refuses_a_fix_verdict_without_running(self):
+        self.write(self.project_file, MERGE)
+        head = self.ready_merge(reviewer=None)
+        result = self.run_tool('do', '--action', 'merge', '--branch', 'dev', '--commit', head,
+                               '--', sys.executable, '-c', 'open("ran", "w").close()')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('sent merge back to the agent', result.stderr)
+        self.assertIn('Fix: Row 1 needs an independent final review', result.stderr)
+        self.assertFalse((self.repo / 'ran').exists())
+
+    def recheck(self, action_line):
+        path = self.decisions / 'D9.md'
+        self.write(path, f'# D9\n- status: pending\n- session: {SESSION}\n- action: {action_line}\n')
+        env = dict(XDG_CONFIG_HOME=str(self.config), HOME=str(self.root / 'home'),
+                   XDG_STATE_HOME=str(self.root / 'state'), SUITE_GATE_STATE_DIR=str(self.gate_state),
+                   PATH=f'{self.bin}:/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
+        output = subprocess.run([sys.executable, '-c', RECHECK, str(SCRIPTS), str(path),
+                                 str(self.repo), SESSION], capture_output=True, text=True,
+                                env=env, check=True).stdout
+        return eval(output)  # noqa: S307 - our own repr of two strings or None
+
+    def test_asking_the_user_about_a_fix_verdict_is_refused(self):
+        self.write(self.project_file, MERGE)
+        head = self.ready_merge(reviewer=None)
+        block, _ = self.recheck(f'merge dev {head}')
+        self.assertIn('退回', block or '')
+        self.write(self.project_file, '[actions.merge]\nallow = false\nbranches = ["dev"]\n')
+        self.assertEqual(self.recheck(f'merge dev {head}'), (None, None))
+
+
+class SealedLegacyLedgers(PreauthCase):
+    """A commit whose ticket is on a sealed legacy LAT ledger of this repo passes the push
+    ticket check, like one on a v2 ledger; an unsealed or edited legacy ledger does not count."""
+
+    def setUp(self):
+        super().setUp()
+        self.session()
+        remote = self.root / 'remote.git'
+        git(self.root, 'init', '-q', '--bare', str(remote))
+        git(self.repo, 'remote', 'add', 'origin', str(remote))
+        git(self.repo, 'push', '-q', 'origin', 'dev')
+        self.write(self.project_file, '[actions.push]\nallow = true\nbranches = ["dev"]\n')
+        self.commit('fix(x): thing (#41)')
+        self.ledger = self.repo / '.lat/ledgers/old-session-r1.json'
+
+    def legacy(self, ticket, *, seal=True):
+        text = json.dumps(dict(version=1, items=[dict(id=1, ticket=ticket, stage='impl')]))
+        self.write(self.ledger, text)
+        digest = hashlib.sha256(text.encode()).hexdigest() if seal else '0' * 64
+        self.write(self.ledger.with_name(self.ledger.name + '.journal.jsonl'),
+                   json.dumps(dict(action='add', seal=digest)) + '\n')
+
+    def test_a_sealed_legacy_ledger_ticket_passes(self):
+        self.assertEqual(self.check('push', '--branch', 'dev')['verdict'], 'ask')
+        self.legacy('41')
+        verdict = self.check('push', '--branch', 'dev')
+        self.assertEqual(verdict['verdict'], 'allow', verdict)
+        self.assertTrue(any('#41 on old-session-r1.json' in b for b in verdict['basis']), verdict)
+
+    def test_unsealed_edited_or_other_ticket_ledgers_do_not_count(self):
+        for ticket, seal in (('41', False), ('42', True)):
+            with self.subTest(ticket=ticket, seal=seal):
+                self.legacy(ticket, seal=seal)
+                verdict = self.check('push', '--branch', 'dev')
+                self.assertEqual(verdict['verdict'], 'ask')
+                self.assertEqual(verdict['reason_fixes'], [None])
+        self.legacy('41')
+        self.ledger.write_text(self.ledger.read_text().replace('"impl"', '"qa"'))  # after sealing
+        self.assertEqual(self.check('push', '--branch', 'dev')['verdict'], 'ask')
+
+    def test_a_legacy_ledger_counts_only_for_the_own_tracker(self):
+        self.legacy('41')
+        self.commit('fix(x): upstream (other/repo#41)', 'c.txt')
+        verdict = self.check('push', '--branch', 'dev')
+        self.assertEqual(verdict['verdict'], 'ask')
+        self.assertIn('other/repo#41', verdict['reasons'][0])
+
+    def test_a_foreign_legacy_ticket_does_not_cover_a_bare_reference(self):
+        self.write(self.repo / 'docs/agents/issue-tracker.md', 'gh issue view 1 -R own/tracker\n')
+        for ticket, expected in (('other/repo#41', 'ask'), ('own/tracker#41', 'allow')):
+            with self.subTest(ticket):
+                self.legacy(ticket)
+                self.assertEqual(self.check('push', '--branch', 'dev')['verdict'], expected)
+
+
+
+class TicketlessCommits(WriteCase):
+    """A ticketless unpushed commit whose ticket is known (the merge that brought it in, or the
+    pushed branch's ledger row or name) is the agent's to reword; otherwise the user's."""
+
+    def setUp(self):
+        super().setUp()
+        remote = self.root / 'remote.git'
+        git(self.root, 'init', '-q', '--bare', str(remote))
+        git(self.repo, 'remote', 'add', 'origin', str(remote))
+        git(self.repo, 'push', '-q', 'origin', 'dev')
+        self.write(self.project_file, '[actions.push]\nallow = true\nbranches = ["dev", "feat/7-x"]\n')
+        self.ledger(dict(id=1, ticket='#7', stage='impl', status='in_progress', agent='dev'))
+
+    def ledger(self, *items):
+        path = self.repo / '.lat/v2/ledgers' / f'{SESSION}-r1.json'
+        self.session(ledger=str(path))
+        doc = dict(workspace=str(self.repo), integration_branch='dev', items=list(items),
+                   reviews=[], problems=[])
+        subprocess.run([sys.executable, '-c',
+                        'import sys,json,pathlib; sys.path.insert(0,sys.argv[1]); import _journal as j; '
+                        'p=pathlib.Path(sys.argv[2]); p.parent.mkdir(parents=True,exist_ok=True); '
+                        'j.append(p,j.load(p)[0] if p.exists() else j.ZERO,json.load(sys.stdin),"fixture")',
+                        str(SCRIPTS), str(path)], input=json.dumps(doc), text=True, check=True)
+
+    def merge_feature(self, message):
+        git(self.repo, 'checkout', '-q', '-b', 'feature')
+        bare = self.commit('fix: forgot the ticket', 'f.txt')
+        git(self.repo, 'checkout', '-q', 'dev')
+        git(self.repo, 'merge', '-q', '--no-ff', 'feature', '-m', message)
+        return bare
+
+    def test_a_merge_naming_one_ledger_ticket_makes_its_commits_agent_fixable(self):
+        bare = self.merge_feature('merge: the feature (#7)')
+        verdict = self.check('push', '--branch', 'dev')
+        self.assertEqual(verdict['verdict'], 'fix', verdict)
+        self.assertIn(f'{bare[:12]} "fix: forgot the ticket" (ticket #7 from merge', verdict['reasons'][0])
+        self.assertIn('reword', verdict['reason_fixes'][0])
+
+    def test_unknown_or_ambiguous_tickets_stay_with_the_user(self):
+        self.ledger(dict(id=1, ticket='#7', stage='impl', status='done', agent='dev'),
+                    dict(id=2, ticket='#8', stage='impl', status='done', agent='dev'))
+        # dev merged into a feature, the feature then merged back: only the outer merge counts.
+        git(self.repo, 'checkout', '-q', '-b', 'side')
+        side = self.commit('feat: side work (#8)', 's.txt')
+        git(self.repo, 'checkout', '-q', 'dev')
+        self.commit('fix: on dev, no ticket', 'n.txt')
+        git(self.repo, 'checkout', '-q', 'side')
+        git(self.repo, 'merge', '-q', '--no-ff', 'dev', '-m', 'merge: sync dev into side (#7)')
+        git(self.repo, 'checkout', '-q', 'dev')
+        git(self.repo, 'merge', '-q', '--no-ff', 'side', '-m', 'merge: side (#8)')
+        verdict = self.check('push', '--branch', 'dev')
+        self.assertEqual(verdict['verdict'], 'ask', verdict)
+        self.assertIn('"fix: on dev, no ticket" (no ticket)', ' '.join(verdict['reasons']))
+        git(self.repo, 'branch', '-q', '-D', 'side')
+        for message in ('merge: two tickets (#7, #8)', 'merge: not on a ledger (#9)', 'merge: none'):
+            with self.subTest(message):
+                git(self.repo, 'reset', '-q', '--hard', 'origin/dev')
+                git(self.repo, 'branch', '-q', '-D', 'feature') if 'feature' in git(self.repo, 'branch') else None
+                self.merge_feature(message)
+                verdict = self.check('push', '--branch', 'dev')
+                self.assertEqual(verdict['verdict'], 'ask', verdict)
+                self.assertIn('(no ticket)', ' '.join(verdict['reasons']))
+        git(self.repo, 'reset', '-q', '--hard', 'origin/dev')
+        self.commit('fix: direct on dev', 'd.txt')
+        self.assertEqual(self.check('push', '--branch', 'dev')['verdict'], 'ask')
+
+    def test_the_pushed_branch_name_or_row_names_the_ticket(self):
+        git(self.repo, 'checkout', '-q', '-b', 'feat/7-x')
+        self.commit('fix: no ticket here', 'g.txt')
+        verdict = self.check('push', '--branch', 'feat/7-x')
+        self.assertEqual(verdict['verdict'], 'fix', verdict)
+        self.assertIn('(ticket #7 from branch feat/7-x)', verdict['reasons'][0])
+
+
+if __name__ == '__main__':
+    unittest.main()
