@@ -2168,6 +2168,21 @@ def standing_refusal(action):
                    'an executable action')
 
 
+def merge_branch_refusal(workspace, branch):
+    """The refusal when the checkout the merge runs in (--workspace, else the current folder)
+    is not on the target branch: a merge lands on whatever branch is checked out (#938)."""
+    where = Path(workspace or Path.cwd())
+    if not git(where, 'rev-parse', '--show-toplevel'):
+        return None  # The check itself refuses a merge outside Git.
+    current = git(where, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+    if current == branch:
+        return None
+    now = f'on branch `{current}`' if current else 'at a detached HEAD'
+    return Refused(f'merge targets `{branch}`, but {where} is {now}, so the command was not run. '
+                   f'Check out `{branch}` there (or merge in a worktree on `{branch}`), then run '
+                   'do again')
+
+
 def cmd_do(args):
     top, sid = round_owner(args)
     command = args.run[1:] if args.run[:1] == ['--'] else args.run
@@ -2197,6 +2212,9 @@ def cmd_do(args):
         args.commit = resolve_version(repo_top(args.workspace), args.commit)
         if not args.commit:
             raise Refused('unknown commit in the action repository')
+
+    if action == 'merge' and (refusal := merge_branch_refusal(args.workspace, args.branch)):
+        raise refusal
 
     def check(attempt=False):
         return evaluate(action, branch=args.branch, commit=args.commit,
@@ -2250,6 +2268,8 @@ def cmd_do(args):
             raise Refused(verdict_line(latest))
         entry['basis'] = verdict_line(latest)
         entry['started'] = current_time().isoformat()
+    if action == 'merge' and (refusal := merge_branch_refusal(args.workspace, args.branch)):
+        raise refusal  # Another controller may have switched branches while the check ran.
     status = run_marked(command, dict(action=action, branch=args.branch, commit=args.commit))
     entry['result'] = 'succeeded' if status == 0 else 'failed'
     failures = []
