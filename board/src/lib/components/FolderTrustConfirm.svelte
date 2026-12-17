@@ -13,6 +13,8 @@
 
 	/** The question answered here and the failure to tell, if any. */
 	let busy = $state<string | null>(null);
+	/** Questions answered here: their buttons stay off until the card goes away on the board's event. */
+	let answered = $state<string[]>([]);
 	let failure = $state<{ id: string; text: string } | null>(null);
 	// One at a time, the oldest first; the count says how many more wait.
 	const current = $derived(waiting[0] ?? null);
@@ -22,7 +24,10 @@
 		failure = null;
 		const result = await request('/api/folder-trust', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: item.id, answer: choice }) });
 		busy = null;
-		if (result.ok || result.unpaired) return;
+		if (result.ok || result.unpaired) {
+			answered = [...answered, item.id];
+			return;
+		}
 		failure = { id: item.id, text: result.kind === 'network' ? '看板沒有回應，請確認連線後再試一次。' : result.status === 404 ? '這個詢問已經結束（已回答，或等太久被取消）。' : '送出失敗，請再試一次。' };
 	}
 </script>
@@ -44,8 +49,8 @@
 			{#if waiting.length > 1}<p class="note" data-more>還有 {waiting.length - 1} 個資料夾在等你確認。</p>{/if}
 			{#if failure && failure.id === current.id}<p class="failure" role="status">{failure.text}</p>{/if}
 			<div class="actions">
-				<button type="button" class="primary" disabled={busy === current.id} onclick={() => answer(current, 'trust')}>信任並啟動</button>
-				<button type="button" disabled={busy === current.id} onclick={() => answer(current, 'cancel')}>取消啟動</button>
+				<button type="button" class="primary" disabled={busy === current.id || answered.includes(current.id)} onclick={() => answer(current, 'trust')}>信任並啟動</button>
+				<button type="button" disabled={busy === current.id || answered.includes(current.id)} onclick={() => answer(current, 'cancel')}>取消啟動</button>
 			</div>
 		</div>
 	</div>

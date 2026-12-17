@@ -237,6 +237,8 @@ async function askTrustFirst(board: Board, request: LaunchRequest): Promise<stri
 	if (!isAbsolute(request.folder) || !isFolderThere(request.folder)) return null;
 	const resolved = resolveFolder(request.folder);
 	if ('reason' in resolved) return null;
+	// A controller outside Git without `git init` is refused later: trust nothing and ask nothing for it.
+	if (!request.agent && !request.gitInit && !gitRoot(resolved.folder)) return null;
 	const trusted = await ensureFolderTrust(board.config, request.client, resolved.folder);
 	return trusted.ok ? null : trusted.reason;
 }

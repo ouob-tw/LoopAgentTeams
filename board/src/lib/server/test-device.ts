@@ -48,6 +48,7 @@ export const TEST_DEVICE_RULES: Record<string, TestRule> = {
 	'POST /api/asks/resend': 'deny',
 	'POST /api/inbox/read': 'deny',
 	'POST /api/inbox/unread': 'deny',
+	'POST /api/folder-trust': 'deny',
 	'POST /api/pd/approve': 'deny',
 	'POST /api/pd/challenge': 'deny',
 	'POST /api/pd/deny': 'deny',

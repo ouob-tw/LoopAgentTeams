@@ -100,6 +100,8 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'POST /api/model': ['pass', '換主控模型'],
 	'POST /api/wake': ['pass', '喚醒主控'],
 	'POST /api/wake/abandon': ['pass', '放棄喚醒'],
+	// Answering trusts a folder for real: the user's own device only, not the Morari pass.
+	'POST /api/folder-trust': ['passkey', '回答資料夾信任確認'],
 	'POST /api/delegated/seen': ['pass', '標委派已看'],
 
 	// --- Settings and other actions (#880) -------------------------------------------------------
