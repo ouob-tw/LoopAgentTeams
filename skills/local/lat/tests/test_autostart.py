@@ -1,0 +1,156 @@
+"""LAT start from the user's prompt (#933): Claude and Codex hook payloads through the router."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SKILL = Path(__file__).resolve().parents[1]
+CLI = SKILL / 'scripts/lat.py'
+sys.path.insert(0, str(SKILL / 'scripts'))
+import lat_autostart  # noqa: E402
+
+
+class Autostart(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='lat933-')
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=os.environ['PATH'])
+        self.legacy = self.home / '.agents/skills/lat-legacy/scripts/lat-session.py'
+        self.legacy.parent.mkdir(parents=True)
+        self.legacy.write_text('import sys\nprint("legacy", *sys.argv[1:])\n')
+        self.workspace = self.home / 'project'
+        (self.workspace / '.git').mkdir(parents=True)
+        (self.workspace / '.lat').mkdir()
+        self.sub = self.workspace / 'src'
+        self.sub.mkdir()
+
+    def hook(self, client, event, sid='s1', env=None, **fields):
+        data = json.dumps(dict(hook_event_name=event, session_id=sid, cwd=str(self.sub), **fields))
+        return subprocess.run([sys.executable, CLI, 'session', 'hook', '--client', client],
+                              env=dict(self.env, **(env or {})), input=data, text=True, capture_output=True)
+
+    def say(self, client, prompt, **kwargs):
+        result = self.hook(client, 'UserPromptSubmit', prompt=prompt, **kwargs)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        if not result.stdout:
+            return ''
+        output = json.loads(result.stdout)['hookSpecificOutput']
+        self.assertEqual(output['hookEventName'], 'UserPromptSubmit')
+        return output['additionalContext']
+
+    def record(self, client, sid='s1'):
+        path = self.home / f'lat2/sessions/{client}-{sid}.json'
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def tool(self, client, name, sid='s1', **given):
+        return self.hook(client, 'PreToolUse', sid=sid, tool_name=name, tool_input=given)
+
+    def test_lat_command_activates_in_the_hook(self):
+        for client, sid, prompt in [
+                ('claude', 'c1', '/lat 把額度設定移到最下面'),
+                ('claude', 'c2', '<command-message>lat</command-message>\n<command-name>/lat</command-name>\n'
+                                 '<command-args>修 bug</command-args>'),
+                ('codex', 'x1', '/lat fix the board'), ('codex', 'x2', '$lat')]:
+            text = self.say(client, prompt, sid=sid)
+            self.assertIn('started the LAT 2 controller', text)
+            self.assertIn(f'--client {client}', text)
+            record = self.record(client, sid)
+            self.assertEqual((record['status'], record['workspace']), ('active', str(self.workspace)))
+            self.assertEqual(self.say(client, '/lat again', sid=sid), '')  # Active: never activates twice.
+            self.assertEqual(self.say(client, '修好這個 bug', sid=sid), '')
+        for prompt in ('/lat-handover', '/latte', 'run /lat later'):
+            self.assertEqual(lat_autostart.command(prompt), None)
+
+    def test_failed_activation_tells_the_fix(self):
+        ledgers = self.workspace / '.lat/v2/ledgers'
+        ledgers.parent.mkdir(parents=True)
+        ledgers.write_text('not a folder')
+        for client in ('claude', 'codex'):
+            text = self.say(client, '/lat 加一個開關')
+            self.assertIn('did NOT start', text)
+            self.assertIn(f'session activate --client {client} --workspace {self.workspace}', text)
+            self.assertEqual(self.record(client), {})
+
+    def test_lat_legacy_activates_legacy(self):
+        self.legacy.write_text('import sys\nprint("legacy", *sys.argv[1:4])\nsys.exit(sys.argv[1] != "activate")\n')
+        text = self.say('codex', '/lat-legacy 修 bug', env=dict(HCOM_INSTANCE_NAME='lead'))
+        self.assertIn('started the legacy LAT controller', text)
+        self.assertIn('legacy activate --client codex', text)
+        self.assertEqual(self.record('codex'), {})
+        self.legacy.write_text('import sys\nprint("legacy broke")\nsys.exit(1)\n')
+        text = self.say('claude', '/lat-legacy', env=dict(HCOM_INSTANCE_NAME='lead'))
+        self.assertIn('did NOT start', text)
+        self.assertIn('--legacy', text)
+
+    def test_change_requests_get_a_start_instruction_and_edits_wait(self):
+        for client in ('claude', 'codex'):
+            for prompt in ('為啥沒註冊成主控？', '謝謝', 'What does the hook do?', '這個 bug 為什麼會出現？',
+                           '<hcom>@roguzo fix the bug</hcom>', '1@ouob 已恢復'):
+                self.assertEqual(self.say(client, prompt), '', prompt)
+            self.assertEqual(self.tool(client, 'Edit', file_path='a').returncode, 0)
+            text = self.say(client, '順便修 LAT BOARD UIＢＵＧ　有時候可以捲動整個畫面')
+            self.assertIn('change request', text)
+            self.assertIn(f'session activate --client {client} --workspace {self.workspace}', text)
+            self.assertIn('still waiting', self.say(client, '進度如何？'))
+            edit = 'apply_patch' if client == 'codex' else 'Edit'
+            for name, given in [(edit, dict(file_path='a')), ('Bash', dict(command='git commit -m x')),
+                                ('Bash', dict(command='hcom 1 claude --hcom-prompt x')),
+                                ('Bash', dict(command='echo hi > notes.md'))]:
+                result = self.tool(client, name, **given)
+                self.assertEqual(result.returncode, 2, given)
+                self.assertIn('session activate', result.stderr)
+            for given in ('ls 2>/dev/null', 'git status', 'cat a > /tmp/x'):
+                self.assertEqual(self.tool(client, 'Bash', command=given).returncode, 0, given)
+            self.assertEqual(self.tool(client, 'Read', file_path='a').returncode, 0)
+            self.assertIn('started the LAT 2 controller', self.say(client, '/lat'))
+            self.assertEqual(self.tool(client, edit, file_path='a').returncode, 0)
+
+    def test_questions_with_an_order_still_count(self):
+        for prompt in ('可以幫我修這個 bug 嗎？', 'Can you add a toggle?', '把它放到最下面', '部署到正式機'):
+            self.assertTrue(lat_autostart.change_request(prompt), prompt)
+        for prompt in ('怎麼部署？', 'Is there an update?', '這個要怎麼改', ''):
+            self.assertFalse(lat_autostart.change_request(prompt), prompt)
+
+    def test_agents_other_workspaces_and_opt_out_never_trigger(self):
+        request = '新增一個匯出按鈕'
+        for client in ('claude', 'codex'):
+            self.assertEqual(self.say(client, request, env=dict(HCOM_LAUNCHED_BY='nuneva')), '')
+            self.assertEqual(self.say(client, request, agent_id='sub1'), '')
+        self.assertIn('turned off', self.say('codex', '不用 LAT，直接改就好', sid='o1'))
+        self.assertEqual(self.say('codex', request, sid='o1'), '')
+        self.assertEqual(self.tool('codex', 'apply_patch', sid='o1').returncode, 0)
+        (self.workspace / '.lat/autostart-off').touch()
+        self.assertEqual(self.say('claude', request, sid='o2'), '')
+        (self.workspace / '.lat/autostart-off').unlink()
+        (self.workspace / '.lat').rmdir()
+        self.assertEqual(self.say('claude', request, sid='o3'), '')
+
+    def test_recorded_legacy_sessions_keep_their_hooks(self):
+        old = self.workspace / '.lat/sessions/s1.json'
+        old.parent.mkdir(parents=True)
+        old.write_text('{"client":"codex","status":"active","session_id":"s1"}')
+        result = self.hook('codex', 'UserPromptSubmit', prompt='/lat 修 bug')
+        self.assertTrue(result.stdout.startswith('legacy hook --client codex'))
+        self.assertEqual(self.record('codex'), {})
+        self.assertEqual(self.tool('codex', 'apply_patch').stdout, '')
+
+    def test_install_moves_the_bash_only_matcher(self):
+        for client, config in [('claude', '.claude/settings.json'), ('codex', '.codex/hooks.json')]:
+            path = self.home / config
+            path.parent.mkdir()
+            router = dict(type='command', command=f'uv run --no-project python {CLI} session hook --client {client}')
+            other = dict(type='command', command='echo guard')
+            path.write_text(json.dumps(dict(hooks=dict(PreToolUse=[dict(matcher='Bash', hooks=[other, router])]))))
+            subprocess.run([sys.executable, CLI, 'session', 'install', '--client', client],
+                           env=self.env, check=True, capture_output=True)
+            kept, moved = json.loads(path.read_text())['hooks']['PreToolUse']
+            self.assertEqual(kept, dict(matcher='Bash', hooks=[other]))
+            self.assertEqual(moved['matcher'], 'Bash|Write|Edit|MultiEdit|NotebookEdit|apply_patch')
+
+
+if __name__ == '__main__':
+    unittest.main()
