@@ -36,6 +36,6 @@ Everything else is recorded and the round goes on: one issue that cannot be tria
 
 ## 3. Finish
 
-Deliver as LAT says, with the `preauth report` output in the delivery report, then deactivate the round. Your last reply's last line is only `DONE`; on failure `FAILED: <reason>`. If a question card still blocks a row once all other work is done, the round cannot deactivate yet: end with `DECIDE: <question>` and wait (the board shows the run as waiting for the user), then finish after the answer. While waiting on your agents, end turns with `NO REPLY:` as LAT says. Never end with `ASK:`.
+Deliver as LAT says, with the `preauth report` output in the delivery report, then deactivate the round. Your last reply's last line is only `DONE`; on failure `FAILED: <reason>`. If a question card still blocks a row once all other work is done, the round cannot deactivate yet: end with the pending IDs as LAT prints them (`DECIDE: D1 r1, D2 r1`) and wait (the board shows the run as waiting for the user); after the answer, `ledger unblock` the row and finish. While waiting on your agents, end turns with `NO REPLY:` as LAT says. Never end with `ASK:`.
 
 Stop when quota runs out or the 6-hour limit is reached (the grant ends at its limit and the board stops the run then).
