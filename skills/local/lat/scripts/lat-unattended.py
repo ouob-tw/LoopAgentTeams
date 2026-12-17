@@ -3,10 +3,27 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 
 from _legacy import forward
 from lat_session import CLIENTS, session_path
+
+
+def full_name(sid, agent):
+    """Session records and board bindings keep HCOM's short name (questions files are named by
+    it); a board task run checks the full name of its tagged launch, `<tag>-<name>`. Take it from
+    the HCOM entry of this session, not from the caller's environment."""
+    try:
+        listed = json.loads(subprocess.run(['hcom', 'list', '--json'], text=True, capture_output=True,
+                                           timeout=30, check=True).stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        raise ValueError(f'Cannot read the HCOM list: {error}') from None
+    names = [item['name'] for item in listed if isinstance(item, dict) and isinstance(item.get('name'), str)
+             and item.get('session_id') == sid and agent in (item['name'], item.get('base_name'))]
+    if len(names) != 1:
+        raise ValueError(f'HCOM lists no single agent {agent} for session {sid}')
+    return names[0]
 
 
 def board_task(evidence):
@@ -37,7 +54,7 @@ def board_task(evidence):
                 raise ValueError('Session changed or this round already had a grant')
             shared = lat_ask.shared(workspace)
             fields, problem = legacy['board_task_grant'](
-                shared, dict(hcom_name=record['agent']), [], evidence)
+                shared, dict(hcom_name=full_name(sid, record['agent'])), [], evidence)
             if problem:
                 raise ValueError(problem)
             hours = fields.pop('max_hours')
