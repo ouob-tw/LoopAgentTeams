@@ -1262,8 +1262,8 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
         result['verdict'] = 'fix'
     if result['verdict'] != 'ask':
         # The version asked about: an explicit --commit, else what the check resolved (HEAD).
-        asked = resolve_version(top, commit) if commit else None
-        key = ' '.join(filter(None, (action, branch, asked or merged or version or commit)))
+        asked = (resolve_version(top, commit) or commit) if commit else None
+        key = ' '.join(filter(None, (action, branch, asked or merged or version)))
         route(result, top, session, key, attempt)
     return result
 
@@ -2114,6 +2114,8 @@ def cmd_do(args):
         raise Refused(f'check sent {action} back to the agent, so the command was not run: '
                       f'{verdict_line(result)}. Fix each reason, then check again; do not ask '
                       'the user. ' + ' '.join(check_lines(result)))
+    elif result['verdict'] == 'escalate':
+        raise Refused(f'{action} was not run: {verdict_line(result)}. ' + ' '.join(check_lines(result)))
     else:
         step = ('Resolve the install conditions first' if action == 'install-host'
                 else 'After human approval add --question <ID>')

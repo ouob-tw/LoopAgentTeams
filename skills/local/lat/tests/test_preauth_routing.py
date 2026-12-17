@@ -155,6 +155,9 @@ class Routing(WriteCase):
         results = [self.run_tool(*flags) for _ in range(5)]
         self.assertEqual([r.returncode for r in results], [1] * 5)
         self.assertIn('escalate merge dev', results[-1].stderr)
+        plain = self.run_tool(*flags[:7], *flags[9:])  # without --question
+        self.assertIn('escalate merge dev', plain.stderr)
+        self.assertNotIn('add --question', plain.stderr)
         self.assertFalse((self.repo / 'ran').exists())
         self.assertEqual(self.records(), [])
 

@@ -712,6 +712,8 @@ class AutomaticDeploy(WriteCase):
         for _ in range(3):
             self.check('deploy-test', '--commit', commits[0][:9])  # an alias of the same commit
         self.assertEqual(self.check('deploy-test', '--commit', commits[0])['verdict'], 'escalate')
+        for n in range(4):  # unknown references are each their own request, not HEAD
+            self.assertEqual(self.check('deploy-test', '--commit', f'badref{n}')['verdict'], 'fix')
 
     def test_git_230_main_and_linked_paths(self):
         import shlex
