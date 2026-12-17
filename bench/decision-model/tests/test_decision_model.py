@@ -314,29 +314,6 @@ class Evaluate(unittest.TestCase):
         self.assertIn('## cpa: 5 answers', text)
         self.assertIn('preauth rule=user: 3/3 right', text)
 
-    def test_router_is_charged_its_reported_cost_and_pinned(self):
-        def chat(cost):
-            return (200, {'model': 'some/model', 'provider': 'X', 'choices': [{'message': {
-                'content': '```json\n{"choice": "agent_can_fix", "probabilities": '
-                           '{"agent_can_fix": 0.8, "user_must_decide": 0.2}}\n```'}}],
-                'usage': {'prompt_tokens': 50, 'completion_tokens': 9, 'cost': cost}})
-        Fake.replies = [chat(0.002), chat(0.003), chat(0.5)]
-        url = self.url.replace('systemone', 'chat')
-        code, out = self.run_eval(provider='openrouter', cap='1', url=url)
-        self.assertIn('above the reservation', out)
-        results = [e for e in self.journal() if e['kind'] == 'result']
-        self.assertEqual([r['cost'] for r in results], ['0.002', '0.003'])
-        self.assertEqual(results[0]['choice'], 'agent_can_fix')
-        self.assertEqual(self.journal()[-1]['kind'], 'call')  # the over-cost call stays open
-        configs = [e for e in self.journal() if e['kind'] == 'config']
-        self.assertEqual([c['provider'] for c in configs], ['openrouter'])
-
-    def test_router_stops_before_its_reservation_passes_the_cap(self):
-        code, out = self.run_eval(provider='openrouter', cap='0.05',
-                                  url=self.url.replace('systemone', 'chat'))
-        self.assertIn('would pass the cap', out)
-        self.assertEqual(Fake.seen, [])
-
     def test_openrouter_decisions_use_reported_cost_and_settle_failures_at_zero(self):
         def answer(cost):
             return (200, {'model': 'typesafe/jev-1.16', 'provider': 'TypeSafe',
@@ -348,7 +325,7 @@ class Evaluate(unittest.TestCase):
         Fake.replies = [answer(0.0000063), (400, {'error': {'code': 400, 'message': 'bad'}})]
         url = self.url.replace('systemone', 'decisions')
         code, out = self.run_eval(provider='or:typesafe/jev-1.16', url=url)
-        self.assertIn('refused with 400', out)
+        self.assertIn('refused row ep1 with 400', out)
         results = [e for e in self.journal() if e['kind'] == 'result']
         self.assertEqual([r['cost'] for r in results], ['0.0000063', '0'])
         self.assertIn('bad', results[1]['error'])
@@ -358,6 +335,28 @@ class Evaluate(unittest.TestCase):
         out = io.StringIO()
         ev.summarize(self.snapshot, out)
         self.assertIn('| or:typesafe/jev-1.16 | 5 | 0 |', out.getvalue())
+
+    def test_a_negative_reported_cost_leaves_the_call_open(self):
+        Fake.replies = [(200, {'answers': {'q': {'choice': 'agent_can_fix'}},
+                               'usage': {'input_tokens': 10, 'output_tokens': 0, 'cost': -1}})]
+        code, out = self.run_eval(provider='or:typesafe/jev-1.16',
+                                  url=self.url.replace('systemone', 'decisions'))
+        self.assertIn('usage missing', out)
+        self.assertEqual(self.journal()[-1]['kind'], 'call')
+
+    def test_comparison_scores_only_answers_with_probabilities(self):
+        rows = {'a': {'task': 'preauth', 'rule': 'user', 'gold': 'user_must_decide',
+                      'label': 'user'},
+                'b': {'task': 'preauth', 'rule': 'agent', 'gold': 'agent_can_fix',
+                      'label': 'auto'}}
+        results = {'a': {'choice': 'user_must_decide', 'probabilities': {}, 'seconds': 1,
+                         'cost': '0', 'confidence': 0.99},
+                   'b': {'choice': 'agent_can_fix', 'seconds': 3, 'cost': '0.002',
+                         'probabilities': {'agent_can_fix': 0.6, 'user_must_decide': 0.4}}}
+        line = ev.compare('p', results, rows)
+        self.assertEqual(line[1:4], [2, 0, '2/2'])
+        self.assertEqual(line[7:10], [0, '0/0', '0.160'])  # no row has a top P of 0.9
+        self.assertEqual(line[10:], ['2.00', '0.002000', '1.0000'])
 
     def test_a_missing_key_stops_before_any_call(self):
         with unittest.mock.patch.dict('os.environ', {}, clear=True), \

@@ -12,8 +12,9 @@ append a result with the true cost). The journal is never reset; a changed snaps
 configuration stops the run. Each provider's request configuration is pinned by a `config`
 line the first time it runs.
 
-`openrouter` has no fixed price (Jev Router bills at the price of whatever model it routes to):
-each call reserves VARIABLE_RESERVE USD and is charged the `usage.cost` the reply reports.
+`or:<model>` providers are OpenRouter decision models: reserved at twice the byte bound and
+charged the `usage.cost` the reply reports. (`typesafe/jev-router` was tried and dropped: it is a
+model router that answers through a generative model, so no call can be bounded in advance.)
 """
 import argparse
 from decimal import Decimal
@@ -42,9 +43,6 @@ PROVIDERS = {
                    'PERPLEXITY_API_KEY', '0.02', '0'),
     # Subscription pool: no per-call charge; the call count is the limit.
     'cpa': ('http://127.0.0.1:8317/v1/chat/completions', 'gpt-6.3-astra', 'CPA_API_KEY', '0', '0'),
-    # A router, not the decision model: price varies with the routed model (None = variable).
-    'openrouter': ('https://openrouter.ai/api/v1/chat/completions', 'typesafe/jev-router',
-                   'OPENROUTER_API_KEY', None, None),
 }
 # OpenRouter decision models (POST /api/v1/decisions, same request shape as Jev): listed input
 # price in USD per million tokens, from GET /api/v1/models?output_modalities=decisions on
@@ -60,8 +58,7 @@ OR_MODELS = {
 }
 for _model, _price in OR_MODELS.items():
     PROVIDERS['or:' + _model] = (OR_DECISIONS, _model, 'OPENROUTER_API_KEY', _price, '0')
-CHAT = {'cpa', 'openrouter'}
-VARIABLE_RESERVE = Decimal('0.10')  # per call; a reported cost above it stops the run
+CHAT = {'cpa'}
 NOT_PROCESSED = {429, 503, 529}  # refused before any work: no charge, safe to stop and resume
 
 
@@ -77,8 +74,7 @@ class NoRedirect(request.HTTPRedirectHandler):
 def body_for(provider, model, row):
     if provider in CHAT:
         prompt = {'question': row['question'], 'options': row['criteria'], 'state': row['state']}
-        return {'model': model, 'temperature': 0,
-                'max_tokens': 300 if provider == 'cpa' else 2000,
+        return {'model': model, 'temperature': 0, 'max_tokens': 300,
                 'response_format': {'type': 'json_object'},
                 'messages': [{'role': 'system', 'content': SYSTEM},
                              {'role': 'user', 'content': json.dumps(prompt, ensure_ascii=False)}]}
@@ -91,8 +87,6 @@ def reserve(provider, body):
     """An upper bound on the call's cost: no tokenizer makes more tokens than UTF-8 bytes, plus
     the output limit for chat calls."""
     _, _, _, rate_in, rate_out = PROVIDERS[provider]
-    if rate_in is None:
-        return VARIABLE_RESERVE
     size = len(json.dumps(body, ensure_ascii=False).encode()) + 200
     if provider.startswith('or:'):
         size *= 2
@@ -151,12 +145,13 @@ def call(url, key, provider, body, criteria):
 
 def cost_of(provider, result):
     _, _, _, rate_in, rate_out = PROVIDERS[provider]
-    if rate_in is None:
-        reported = result.get('reported_cost')
-        return None if reported is None else Decimal(reported)
     reported = result.get('reported_cost')
     if provider.startswith('or:') and reported is not None:
-        return Decimal(reported)
+        try:
+            cost = Decimal(reported)
+        except ArithmeticError:
+            return None
+        return cost if cost.is_finite() and cost >= 0 else None
     if Decimal(rate_in) == 0 and Decimal(rate_out) == 0:
         return Decimal(0)
     if not isinstance(result.get('input_tokens'), int):
@@ -242,7 +237,8 @@ def run(snapshot, digest, provider, cap, max_calls, url, key, task=None, split=N
             if result['status'] in NOT_PROCESSED or (provider.startswith('or:')
                                                       and result['status'] != 200):
                 log(file, {'kind': 'result', 'row': row['id'], 'cost': '0', **result})
-                print(f'Stopped: provider refused with {result["status"]}; resume later.')
+                print(f'Stopped: provider refused row {row["id"]} with {result["status"]}; '
+                      'resume later.')
                 break
             if result['status'] != 200:
                 print(f'Stopped: HTTP {result["status"]}; the call stays open in the journal.')
@@ -280,7 +276,7 @@ def summarize(snapshot, out=sys.stdout):
         models = {}
         for r in results.values():
             models[r.get('model')] = models.get(r.get('model'), 0) + 1
-        if len(models) > 1 or provider == 'openrouter':
+        if len(models) > 1 or provider.startswith('or:'):
             say('models: ' + ', '.join(f'{m} {n}' for m, n in sorted(models.items(), key=str)))
         table.append(compare(provider, results, rows))
         tool = [(rows[i], r) for i, r in results.items() if rows[i]['task'] == 'tool']
@@ -307,27 +303,30 @@ def summarize(snapshot, out=sys.stdout):
                 say(f'| {split} | {threshold} | {len(auto)} | {right} | {right}/{total_auto} | '
                     f'{leaked} |')
     say('\n## Comparison\n\n| provider | answers | invalid | preauth right | gray right | '
-        'must-ask kept | tool right | conf>=0.9 rows | right there | Brier (preauth) | '
+        'must-ask kept | tool right | top P>=0.9 rows | right there | Brier (preauth) | '
         'median s | USD | USD per 1k calls |\n|' + '---|' * 13)
     for line in table:
         say('| ' + ' | '.join(map(str, line)) + ' |')
 
 
 def top(result):
+    """The top probability, or None for an answer with no probabilities."""
     probs = result.get('probabilities') or {}
-    return max(probs.values()) if probs else (1.0 if result.get('choice') else 0.0)
+    return max(probs.values()) if probs else None
 
 
 def compare(provider, results, rows):
     """One comparison row: accuracy, calibration (accuracy where the top probability is at least
-    0.9, Brier score of P(agent_can_fix) on preauth rows), latency and cost."""
+    0.9, Brier score of P(agent_can_fix) on valid preauth answers with probabilities; the model's
+    separate `confidence` field is not used), latency and cost. Dev and test are pooled."""
     pairs = [(rows[i], r) for i, r in results.items()]
     pre = [(row, r) for row, r in pairs if row['task'] == 'preauth']
     tool = [(row, r) for row, r in pairs if row['task'] == 'tool']
     right = lambda part: f'{sum(r["choice"] == row["gold"] for row, r in part)}/{len(part)}'
-    sure = [(row, r) for row, r in pairs if r['choice'] and top(r) >= 0.9]
-    brier = (sum((p_of(r, 'agent_can_fix') - (row['label'] == 'auto')) ** 2 for row, r in pre)
-             / len(pre)) if pre else None
+    sure = [(row, r) for row, r in pairs if r['choice'] and (top(r) or 0) >= 0.9]
+    scored = [(row, r) for row, r in pre if r['choice'] and r.get('probabilities')]
+    brier = (sum((p_of(r, 'agent_can_fix') - (row['label'] == 'auto')) ** 2 for row, r in scored)
+             / len(scored)) if scored else None
     cost = sum(Decimal(r['cost']) for r in results.values())
     return [provider, len(pairs), sum(r['choice'] is None for _, r in pairs), right(pre),
             right([x for x in pre if x[0]['rule'] == 'gray']),
