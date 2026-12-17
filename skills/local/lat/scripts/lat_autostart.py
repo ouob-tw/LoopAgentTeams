@@ -42,8 +42,8 @@ REF_WRITES = {'branch': ('dDmMcCfut', {'--delete', '--move', '--copy', '--force'
                                        '--unset-upstream', '--edit-description', '--create-reflog'}),
               'tag': ('asufdmFe', {'--annotate', '--sign', '--local-user', '--force', '--delete', '--message',
                                    '--file', '--edit', '--create-reflog'})}
-REF_VALUES = {'--contains', '--no-contains', '--merged', '--no-merged', '--points-at', '--sort', '--format',
-              '--color', '--column', '-n'}
+REF_VALUES = {'--contains', '--no-contains', '--merged', '--no-merged', '--points-at', '--sort', '--format'}
+REF_READS = {'branch': ('l', {'--list'}), 'tag': ('lv', {'--list', '--verify'})}  # Listing or verifying.
 KEYWORDS = {'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}'}
 WRAPPERS = {'sudo', 'env', 'command', 'nohup', 'time', 'timeout', 'nice', 'exec', 'xargs'}
 WRAPPER_VALUES = {'sudo': {'-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U', '-T', '--user', '--group', '--chdir'},
@@ -175,7 +175,9 @@ def ref_change(sub, args):
     while index < len(args):
         word = args[index]
         index += 1
-        if word in ('-l', '--list'):
+        reads = REF_READS[sub]
+        if word in reads[1] or re.fullmatch(r'-[A-Za-z]+', word) and set(word[1:]) & set(reads[0]) \
+                and not set(word[1:]) & set(shorts):
             listing = True
         elif word.split('=')[0] in longs or re.fullmatch(r'-[A-Za-z]+', word) and set(word[1:]) & set(shorts):
             return True
