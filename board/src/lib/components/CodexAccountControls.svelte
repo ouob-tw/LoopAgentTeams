@@ -31,9 +31,12 @@
 
 	/** The weight as typed; null while it is CPA's. */
 	let draft = $state<string | null>(null);
-	const shownWeight = $derived(draft ?? (weight === null ? '' : String(weight)));
-	const problem = $derived(draft === null ? null : weightProblem(draft));
-	const dirty = $derived(draft !== null && draft.trim() !== (weight === null ? '' : String(weight)));
+	// While the controls are shut (CPA not read live) they show what CPA last read, never a typed
+	// value: the draft is kept apart and comes back once they open again.
+	const typed = $derived(live ? draft : null);
+	const shownWeight = $derived(typed ?? (weight === null ? '' : String(weight)));
+	const problem = $derived(typed === null ? null : weightProblem(typed));
+	const dirty = $derived(typed !== null && typed.trim() !== (weight === null ? '' : String(weight)));
 
 	const boardReserve = $derived(account.reserve?.percent ?? null);
 	/** The reserve as just saved, until a reading has it. */
@@ -44,17 +47,22 @@
 	const reserve = $derived(savedReserve ? savedReserve.percent : boardReserve);
 	/** The reserve as typed; null while it is the board's. */
 	let reserveDraft = $state<string | null>(null);
-	const shownReserve = $derived(reserveDraft ?? (reserve === null ? '' : String(reserve)));
-	const reserveIssue = $derived(reserveDraft === null ? null : reserveProblem(reserveDraft));
-	const reserveDirty = $derived(reserveDraft !== null && (!!reserveIssue || reserveValue(reserveDraft) !== reserve));
+	const typedReserve = $derived(live ? reserveDraft : null);
+	const shownReserve = $derived(typedReserve ?? (reserve === null ? '' : String(reserve)));
+	const reserveIssue = $derived(typedReserve === null ? null : reserveProblem(typedReserve));
+	const reserveDirty = $derived(typedReserve !== null && (!!reserveIssue || reserveValue(typedReserve) !== reserve));
 
 	let sending = $state<'weight' | 'enabled' | 'reserve' | null>(null);
 	let confirming = $state(false);
+	// CPA no longer read live: a confirmation asked on the old reading is dropped, nothing sent.
+	$effect(() => {
+		if (!live) confirming = false;
+	});
 	/** The last change's answer, with which of the three it was about. */
 	let result = $state<{ field: 'weight' | 'enabled'; answer: AccountChangeResult } | { field: 'reserve'; answer: ReserveResult } | null>(null);
 
 	async function send(change: AccountChange) {
-		if (sending) return;
+		if (sending || !live) return;
 		sending = 'weight' in change ? 'weight' : 'enabled';
 		// The last answer keeps its line until this one comes (the card does not shrink and grow), but
 		// that line says the change is on its way instead.
@@ -84,8 +92,8 @@
 	}
 
 	async function saveReserve() {
-		if (sending || reserveDraft === null || reserveIssue || !reserveDirty) return;
-		const percent = reserveValue(reserveDraft);
+		if (sending || !live || typedReserve === null || reserveIssue || !reserveDirty) return;
+		const percent = reserveValue(typedReserve);
 		sending = 'reserve';
 		let answer: ReserveResult;
 		try {
@@ -107,12 +115,12 @@
 	}
 
 	function save() {
-		if (draft === null || problem || !dirty) return;
-		void send({ weight: Number(draft.trim()) });
+		if (typed === null || problem || !dirty) return;
+		void send({ weight: Number(typed.trim()) });
 	}
 
 	function toggle() {
-		if (on === null) return;
+		if (on === null || !live) return;
 		if (on && !othersOn) {
 			result = null;
 			confirming = true;
@@ -224,7 +232,7 @@
 				<button
 					type="button"
 					class="danger"
-					disabled={!!sending}
+					disabled={!live || !!sending}
 					onclick={() => {
 						confirming = false;
 						void send({ enabled: false, confirmLast: true });

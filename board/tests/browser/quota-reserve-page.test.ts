@@ -127,7 +127,9 @@ for (const [round, width] of [1280, 390].entries()) {
 		try {
 			await tab.until(`document.querySelector('.quota [data-codex-settings] .failed')?.innerText.includes('讀不到 CPA')`, 'the section saying why', 15_000);
 			const section = await tab.eval<string>(`document.querySelector('.quota [data-codex-settings]').innerText`);
-			expect(section).toContain('現在不能調整');
+			expect(section).toContain('⚠ 讀不到 CPA（CPA 回應看不懂），現在不能調整');
+			// No good reading is kept for this reason: no rows, nothing to change.
+			expect(await tab.eval<number>(`document.querySelectorAll('.quota [data-codex-settings] .row').length`)).toBe(0);
 			expect(section).not.toContain('SECRET');
 			expect(await tab.eval(`[...document.querySelectorAll('.quota [data-codex-settings] :is(input, button)')].every((node) => node.disabled)`)).toBe(true);
 			expect(await tab.eval<number>(SMALLEST)).toBeGreaterThanOrEqual(16);
@@ -139,3 +141,43 @@ for (const [round, width] of [1280, 390].entries()) {
 		await tab.until(`!document.querySelector('.quota [data-codex-settings] .failed') && document.querySelectorAll('.quota [data-account-settings]').length === 2`, 'the section back', 15_000);
 	}, TEST_MS);
 }
+
+// Last: a refused key stays refused for the rest of this board's life (the board does not send it again).
+test.skipIf(!CHROME)('1280px: CPA refusing the key shuts an open last-account confirmation and shows what CPA last read, not unsaved typing', async () => {
+	const LAST = 'last-on@example.com';
+	const OTHER = 'other@example.com';
+	cpa.accounts.splice(0, cpa.accounts.length, account('last-on', LAST, 20), account('other', OTHER, 20));
+	fixture.setClock(clock + 2 * DAY + 2 * MIN);
+	await visit(1280);
+	const L = row(LAST);
+	const O = row(OTHER);
+	await tab.until(`document.querySelector('${L} .switch')?.getAttribute('aria-checked') === 'true' && document.querySelector('${O} .switch')?.getAttribute('aria-checked') === 'true'`, 'both accounts on');
+	// The other account: a reserve of 20 saved, then turned off by hand, leaving the first the only one on.
+	await type(reserveBox(O), '20');
+	await enter(reserveBox(O));
+	await tab.until(`document.querySelector('${O} .result')?.innerText.includes('剩 20% 以下停用')`, 'the reserve saved');
+	await tab.eval(`document.querySelector('${O} .switch').click()`);
+	await tab.until(`document.querySelector('${O} .switch').getAttribute('aria-checked') === 'false'`, 'the other account off');
+	// Typed but not saved: 90 over the saved 20, and a weight over the read 1.
+	await type(reserveBox(O), '90');
+	await type(`${L} .weight input`, '4321');
+	await tab.until(`document.querySelector(${JSON.stringify(reserveBox(O))}).value === '90' && document.querySelector('${L} .weight input').value === '4321'`, 'the typed values');
+	// The confirmation to turn off the last account in use is open.
+	await tab.eval(`document.querySelector('${L} .switch').click()`);
+	await tab.until(`!!document.querySelector('${L} .confirm .danger')`, 'the last-account confirmation');
+	const sent = cpa.patches().length;
+
+	cpa.key = 'another-key';
+	await tab.until(`document.querySelector('.quota [data-codex-settings] .failed')?.innerText.includes('以下是上次讀到的設定')`, 'the section saying why', 15_000);
+	expect(await tab.eval<string>(`document.querySelector('.quota [data-codex-settings] .failed').innerText`)).toContain('讀不到 CPA（CPA 金鑰被拒），現在不能調整');
+	await tab.until(`!document.querySelector('${L} .confirm')`, 'the confirmation gone');
+	expect(await tab.eval<number>(`document.querySelectorAll('.quota [data-codex-settings] .row').length`)).toBe(2);
+	// What CPA last read, not the typing.
+	expect(await tab.eval<string>(`document.querySelector(${JSON.stringify(reserveBox(O))}).value`)).toBe('20');
+	expect(await tab.eval<string>(`document.querySelector('${L} .weight input').value`)).toBe('1');
+	expect(await tab.eval(`[...document.querySelectorAll('.quota [data-codex-settings] :is(input, button)')].every((node) => node.disabled)`)).toBe(true);
+	expect(await tab.eval(`!document.querySelector('.quota [data-codex-settings] .problem, .quota [data-codex-settings] .save')`)).toBe(true);
+	await shot(tab, 'reserve-1280-key-refused', { box: '.quota [data-codex-settings]' });
+	await Bun.sleep(500);
+	expect(cpa.patches().length).toBe(sent);
+}, TEST_MS);
