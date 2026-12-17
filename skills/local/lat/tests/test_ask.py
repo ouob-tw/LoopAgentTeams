@@ -655,3 +655,11 @@ class Questions(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         text = sorted(self.decisions.glob('D*.md'), key=lambda p: int(p.stem[1:]))[-1].read_text()
         self.assertRegex(text, r'claude .*must_ask=invalid-declared')
+        calls = self.votes(['A', b'{"vote": "human", oops'])
+        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical'))
+        self.assertEqual(len(calls), 2)
+        # A bad vote is retried too. Both main advisors failing leaves agy alone, which is no majority.
+        unknown = dict(vote='Z', reason='x', must_ask='none')
+        calls = self.votes([b'{x', b'{x', unknown, unknown, 'A'])
+        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical'))
+        self.assertEqual([t for t, _ in calls], ['codex', 'codex', 'claude', 'claude', 'agy'])

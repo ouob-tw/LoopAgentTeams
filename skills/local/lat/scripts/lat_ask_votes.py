@@ -79,7 +79,9 @@ def vote(tool, model, effort, prompt, options, rules, direct):
         return choice, reason, flag
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         # An unreadable reply that still names a mandatory item counts as that declaration.
-        if flag == 'invalid' and any(value != 'none' for value in re.findall(r'"must_ask"\s*:\s*"([^"]*)"', stdout)):
+        if flag in ('invalid', 'none') and (
+                any(value != 'none' for value in re.findall(r'"must_ask"\s*:\s*"([^"]*)"', stdout))
+                or re.search(r'"vote"\s*:\s*"human"', stdout)):
             flag = 'invalid-declared'
         return None, type(error).__name__, flag
 
@@ -125,7 +127,7 @@ def consult(context, options, unattended, rules):
         ballots = []
         flagged = False
         for tool in tools:
-            for attempt in range(1 if tool == 'agy' else 2):
+            for _ in range(1 if tool == 'agy' else 2):
                 try:
                     if tool not in models:
                         models[tool] = plan(tool, unattended)
@@ -135,8 +137,9 @@ def consult(context, options, unattended, rules):
                     model, choice, reason, flag = 'unavailable', None, type(error).__name__, 'invalid'
                 history += f'- {number} {tool} {model} {choice or "failed"} must_ask={flag} — {reason}\n'
                 # A declared mandatory item counts even when the rest of the ballot is unusable.
-                if choice or flag != 'invalid':
+                if choice or flag not in ('invalid', 'none'):
                     break
+            # A failed ballot with no readable declaration is a failure, not a veto.
             declared = flag != 'none' and (choice is not None or flag != 'invalid')
             flagged |= declared or (direct and choice == 'human')
             ballots.append((tool, model, choice, reason))
