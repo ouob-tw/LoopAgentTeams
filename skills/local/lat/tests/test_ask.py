@@ -509,6 +509,13 @@ class Questions(unittest.TestCase):
                 result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '283',
                                   card=ui + '\n- [ ] ' + suffix)
                 self.assertIn('DECIDE:', result)
+        # No record term elsewhere: the phrase alone must still reach the user.
+        for order in ('請實作 #283，移除用戶上傳的圖示。', '請實作 #283，移除帳號註銷的確認框。',
+                      '請實作 #34，請替買家暱稱加值。'):
+            with self.subTest(order=order):
+                result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '283',
+                                  card=order + '\n驗收條件\n- [ ] 畫面照常顯示。')
+                self.assertIn('DECIDE:', result)
         self.assertEqual(len(calls), 8)
         result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '283', card=ui)
         self.assertIn('DECIDE:', result)
