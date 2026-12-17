@@ -599,13 +599,28 @@ def repo_ledgers(top):
             yield path.name, sealed, True
 
 
+def last_line(path, chunk=65536):
+    """The last non-empty line of a file, read backwards from its end (journals grow large)."""
+    with path.open('rb') as stream:
+        end = stream.seek(0, os.SEEK_END)
+        data = b''
+        while end > 0:
+            start = max(0, end - chunk)
+            stream.seek(start)
+            data = stream.read(end - start) + data
+            end = start
+            lines = data.rstrip(b'\n').split(b'\n')
+            if len(lines) > 1 or end == 0:
+                return lines[-1]
+    raise IndexError('empty journal')
+
+
 def sealed_legacy_ledger(path):
     """A legacy LAT ledger whose bytes match the seal on the last line of its journal, the
     legacy tool's own check that the last write finished; None when it does not or cannot."""
     try:
         raw = path.read_bytes()
-        with path.with_name(path.name + '.journal.jsonl').open('rb') as journal:
-            last = journal.read().splitlines()[-1]
+        last = last_line(path.with_name(path.name + '.journal.jsonl'))
         if json.loads(last).get('seal') != hashlib.sha256(raw).hexdigest():
             return None
         doc = json.loads(raw)
