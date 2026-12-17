@@ -234,7 +234,8 @@ class Evaluate(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         argv = [str(self.snapshot), '--reviewed-sha256', self.digest, '--provider', provider,
                 '--cap', cap, '--max-calls', calls, '--base-url', url or self.url, *extra]
-        env = {'TYPESAFE_API_KEY': KEY, 'CPA_API_KEY': KEY, 'PERPLEXITY_API_KEY': KEY}
+        env = {'TYPESAFE_API_KEY': KEY, 'CPA_API_KEY': KEY, 'PERPLEXITY_API_KEY': KEY,
+               'OPENROUTER_API_KEY': KEY}
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
                 unittest.mock.patch.dict('os.environ', env):
             code = ev.main(argv)
@@ -252,7 +253,7 @@ class Evaluate(unittest.TestCase):
         self.assertEqual((path, auth), ('/v1/systemone', 'Bearer ' + KEY))
         self.assertEqual(body['questions']['q']['type'], 'choice')
         self.assertNotIn(KEY, out)
-        cost = Decimal(self.journal()[2]['cost'])
+        cost = Decimal(self.journal()[3]['cost'])
         self.assertEqual(cost, 100 * Decimal('0.042') / 1_000_000)
         self.run_eval()
         self.assertEqual(len(Fake.seen), 5)  # nothing left to call
@@ -312,6 +313,29 @@ class Evaluate(unittest.TestCase):
         text = out.getvalue()
         self.assertIn('## cpa: 5 answers', text)
         self.assertIn('preauth rule=user: 3/3 right', text)
+
+    def test_router_is_charged_its_reported_cost_and_pinned(self):
+        def chat(cost):
+            return (200, {'model': 'some/model', 'provider': 'X', 'choices': [{'message': {
+                'content': '```json\n{"choice": "agent_can_fix", "probabilities": '
+                           '{"agent_can_fix": 0.8, "user_must_decide": 0.2}}\n```'}}],
+                'usage': {'prompt_tokens': 50, 'completion_tokens': 9, 'cost': cost}})
+        Fake.replies = [chat(0.002), chat(0.003), chat(0.5)]
+        url = self.url.replace('systemone', 'chat')
+        code, out = self.run_eval(provider='openrouter', cap='1', url=url)
+        self.assertIn('above the reservation', out)
+        results = [e for e in self.journal() if e['kind'] == 'result']
+        self.assertEqual([r['cost'] for r in results], ['0.002', '0.003'])
+        self.assertEqual(results[0]['choice'], 'agent_can_fix')
+        self.assertEqual(self.journal()[-1]['kind'], 'call')  # the over-cost call stays open
+        configs = [e for e in self.journal() if e['kind'] == 'config']
+        self.assertEqual([c['provider'] for c in configs], ['openrouter'])
+
+    def test_router_stops_before_its_reservation_passes_the_cap(self):
+        code, out = self.run_eval(provider='openrouter', cap='0.05',
+                                  url=self.url.replace('systemone', 'chat'))
+        self.assertIn('would pass the cap', out)
+        self.assertEqual(Fake.seen, [])
 
     def test_a_missing_key_stops_before_any_call(self):
         with unittest.mock.patch.dict('os.environ', {}, clear=True), \

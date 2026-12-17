@@ -9,7 +9,11 @@ it is never printed. Every call is journalled in `<snapshot dir>/journal.jsonl` 
 sent: a `call` line, then its `result` line. A `call` with no `result` means the run stopped
 mid-call; the runner refuses to go on until that line is settled by hand (check billing, then
 append a result with the true cost). The journal is never reset; a changed snapshot or request
-configuration stops the run.
+configuration stops the run. Each provider's request configuration is pinned by a `config`
+line the first time it runs.
+
+`openrouter` has no fixed price (Jev Router bills at the price of whatever model it routes to):
+each call reserves VARIABLE_RESERVE USD and is charged the `usage.cost` the reply reports.
 """
 import argparse
 from decimal import Decimal
@@ -38,7 +42,12 @@ PROVIDERS = {
                    'PERPLEXITY_API_KEY', '0.02', '0'),
     # Subscription pool: no per-call charge; the call count is the limit.
     'cpa': ('http://127.0.0.1:8317/v1/chat/completions', 'gpt-6.3-astra', 'CPA_API_KEY', '0', '0'),
+    # A router, not the decision model: price varies with the routed model (None = variable).
+    'openrouter': ('https://openrouter.ai/api/v1/chat/completions', 'typesafe/jev-router',
+                   'OPENROUTER_API_KEY', None, None),
 }
+CHAT = {'cpa', 'openrouter'}
+VARIABLE_RESERVE = Decimal('0.10')  # per call; a reported cost above it stops the run
 NOT_PROCESSED = {429, 503, 529}  # refused before any work: no charge, safe to stop and resume
 
 
@@ -52,9 +61,10 @@ class NoRedirect(request.HTTPRedirectHandler):
 
 
 def body_for(provider, model, row):
-    if provider == 'cpa':
+    if provider in CHAT:
         prompt = {'question': row['question'], 'options': row['criteria'], 'state': row['state']}
-        return {'model': model, 'temperature': 0, 'max_tokens': 300,
+        return {'model': model, 'temperature': 0,
+                'max_tokens': 300 if provider == 'cpa' else 2000,
                 'response_format': {'type': 'json_object'},
                 'messages': [{'role': 'system', 'content': SYSTEM},
                              {'role': 'user', 'content': json.dumps(prompt, ensure_ascii=False)}]}
@@ -67,6 +77,8 @@ def reserve(provider, body):
     """An upper bound on the call's cost: no tokenizer makes more tokens than UTF-8 bytes, plus
     the output limit for chat calls."""
     _, _, _, rate_in, rate_out = PROVIDERS[provider]
+    if rate_in is None:
+        return VARIABLE_RESERVE
     size = len(json.dumps(body, ensure_ascii=False).encode()) + 200
     return (size * Decimal(rate_in) + body.get('max_tokens', 64) * Decimal(rate_out)) / 1_000_000
 
@@ -77,8 +89,11 @@ def parse(provider, reply, criteria):
     tokens_in = usage.get('input_tokens', usage.get('prompt_tokens'))
     tokens_out = usage.get('output_tokens', usage.get('completion_tokens', 0))
     try:
-        if provider == 'cpa':
-            answer = json.loads(reply['choices'][0]['message']['content'])
+        if provider in CHAT:
+            content = reply['choices'][0]['message']['content'].strip()
+            if content.startswith('```'):
+                content = content.strip('`').removeprefix('json').strip()
+            answer = json.loads(content)
             confidence = None
         else:
             answer = reply['answers']['q']
@@ -107,13 +122,18 @@ def call(url, key, provider, body, criteria):
                    'journal until its billing is checked') from None
     seconds = time.monotonic() - start
     choice, probs, confidence, tokens_in, tokens_out = parse(provider, reply, criteria)
+    reported = (reply.get('usage') or {}).get('cost')
     return dict(status=200, seconds=seconds, choice=choice, probabilities=probs,
                 confidence=confidence, input_tokens=tokens_in, output_tokens=tokens_out,
-                model=reply.get('model'))
+                model=reply.get('model'), routed_by=reply.get('provider'),
+                reported_cost=None if reported is None else str(reported))
 
 
 def cost_of(provider, result):
     _, _, _, rate_in, rate_out = PROVIDERS[provider]
+    if rate_in is None:
+        reported = result.get('reported_cost')
+        return None if reported is None else Decimal(reported)
     if Decimal(rate_in) == 0 and Decimal(rate_out) == 0:
         return Decimal(0)
     if not isinstance(result.get('input_tokens'), int):
@@ -136,6 +156,8 @@ def settled(events):
             if open_call:
                 raise Stop('unsettled call in the journal')
             open_call = event
+        elif event['kind'] == 'config':
+            continue
         elif event['kind'] == 'result':
             if not open_call or open_call['row'] != event['row']:
                 raise Stop('result without its call in the journal')
@@ -160,19 +182,24 @@ def run(snapshot, digest, provider, cap, max_calls, url, key, task=None, split=N
     chosen = [r for r in rows if (task is None or r['task'] == task)
               and (split is None or r['split'] == split)]
     _, model, *_ = PROVIDERS[provider]
-    config = hashlib.sha256(json.dumps([SYSTEM, PROVIDERS, body_for('cpa', 'm', rows[0]),
-                                        body_for('jev', 'm', rows[0])]).encode()).hexdigest()
+    config = hashlib.sha256(json.dumps([SYSTEM, PROVIDERS[provider],
+                                        body_for(provider, 'm', rows[0])]).encode()).hexdigest()
     journal = snapshot.with_name('journal.jsonl')
     with journal.open('a+') as file:
         fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         file.seek(0)
         events = [json.loads(line) for line in file if line.strip()]
-        head = {'kind': 'head', 'snapshot': digest, 'config': config}
         if not events:
-            log(file, head)
-        elif events[0] != head:
-            raise Stop('journal belongs to another snapshot or request configuration')
+            events = [{'kind': 'head', 'snapshot': digest}]
+            log(file, events[0])
+        elif events[0].get('kind') != 'head' or events[0].get('snapshot') != digest:
+            raise Stop('journal belongs to another snapshot')
+        pinned = [e['config'] for e in events if e['kind'] == 'config' and e['provider'] == provider]
+        if pinned and pinned[-1] != config:
+            raise Stop(f'{provider} request configuration changed since its first run')
         spent, calls, done = settled(events[1:])
+        if not pinned:
+            log(file, {'kind': 'config', 'provider': provider, 'config': config})
         made = 0
         for row in chosen:
             if (provider, row['id']) in done:
@@ -225,6 +252,11 @@ def summarize(snapshot, out=sys.stdout):
         say(f'\n## {provider}: {len(results)} answers, median {statistics.median(seconds):.2f} s, '
             f'p95 {seconds[int(0.95 * (len(seconds) - 1))]:.2f} s, '
             f'invalid {sum(r["choice"] is None for r in results.values())}')
+        models = {}
+        for r in results.values():
+            models[r.get('model')] = models.get(r.get('model'), 0) + 1
+        if len(models) > 1 or provider == 'openrouter':
+            say('models: ' + ', '.join(f'{m} {n}' for m, n in sorted(models.items(), key=str)))
         tool = [(rows[i], r) for i, r in results.items() if rows[i]['task'] == 'tool']
         if tool:
             right = sum(r['choice'] == row['gold'] for row, r in tool)
