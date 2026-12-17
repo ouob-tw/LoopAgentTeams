@@ -88,6 +88,7 @@
     {"cwd": "skills/local/three-tier-testing", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": ["skills/local/three-tier-testing-legacy/scripts/suite-gate.py"]},
     {"cwd": "skills/local/lat-handover", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
     {"cwd": "skills/local/retro-log", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
+    {"cwd": "bench/decision-eval", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
     {"cwd": "bench/lat-ab", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []}
   ],
   "affected": {
@@ -108,6 +109,7 @@
       "skills/local/three-tier-testing/tests": "uv run --no-project python -m unittest {tests}",
       "skills/local/lat-handover/tests": "uv run --no-project python -m unittest {tests}",
       "skills/local/retro-log/tests": "uv run --no-project python -m unittest {tests}",
+      "bench/decision-eval/tests": "uv run --no-project python -m unittest {tests}",
       "bench/lat-ab/tests": "uv run --no-project python -m unittest {tests}"
     },
     "map": [
