@@ -492,6 +492,28 @@ class Questions(unittest.TestCase):
         self.cli('ask', '--subject', 'none', '--category', 'spend')
         self.assertIn('D1 · r1 · 待答', old.read_text())
 
+    def test_issue_ui_removal_and_buyer_labels_allow_advice_without_waiving_vetoes(self):
+        calls = self.votes([self.approval] * 9 + [dict(self.approval, must_ask='delete-user-data')])
+        ui = '請實作 #283，移除中斷的確認框與只給它用的確認文字。\n驗收條件\n- [ ] 送出紀錄照常記一筆。'
+        buyer = '請實作 #34，買家名稱未知時顯示對話 ID。\n驗收條件\n- [ ] 缺少買家訊息時通知。'
+        widgets = '請實作 #283，移除舊的彈窗和提示文字。\n驗收條件\n- [ ] 送出紀錄照常記一筆。'
+        nickname = '請實作 #34，顯示買家暱稱。\n驗收條件\n- [ ] 缺少買家留言時通知。'
+        for number, order in [('283', ui), ('34', buyer), ('283', widgets), ('34', nickname)]:
+            result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', number, card=order)
+            self.assertIn('advisor-resolved A', result)
+            self.assertIn(order.split('，')[1].split('。')[0], calls[-1][1])
+        for suffix in ('移除使用者資料', '刪除客戶紀錄', '清空所有備份', '買家名稱顯示後購買方案',
+                       '買家用電器', '移除確認框與所有對話', '移除確認框的歷史紀錄',
+                       '移除使用者的按鈕與資料', '刪除彈窗'):
+            with self.subTest(suffix=suffix):
+                result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '283',
+                                  card=ui + '\n- [ ] ' + suffix)
+                self.assertIn('DECIDE:', result)
+        self.assertEqual(len(calls), 8)
+        result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '283', card=ui)
+        self.assertIn('DECIDE:', result)
+        self.assertEqual(len(calls), 10)
+
     def test_sensitive_card_with_none_declared_bypasses_even_unanimous_advisors(self):
         cards = ['## 方案選擇\n\n要購買付費方案嗎？\n\nA. 購買\nB. 不購買',
                  '## Upgrade?\nA. Buy the premium plan\nB. Stay free',

@@ -287,6 +287,8 @@ def keyword_backstop(category, card, rules):
     spending = re.sub(r'(?:付款|支付|購買|付費|訂閱|收費|月費|年費|費用)(?:頁面?|畫面|按鈕|欄位|表單|介面|日期|時間|格式|標籤|圖示|文案|紀錄|狀態|金額欄)|'
                       r'\b(?:payment|purchase|pay|subscription|billing|fees?) (?:page|screen|button|field|form|interface|date|time|format|label|icon|history|status)\b',
                       ' ', text, flags=re.ASCII)
+    # Buyer labels describe the sender, not a purchase. Keep 購買 and other payment verbs.
+    spending = re.sub(r'(?<![購添加])買家(?:名稱|姓名|暱稱|頭像|訊息|留言|評價|id)', ' ', spending, flags=re.ASCII)
     # Amounts and recurring charges can imply spending without a purchase verb.
     if re.search(r'買|採購|付費|付款|花錢|支付|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|訂閱|收費|月費|年費|續約|計費|'
                  r'(?:[$¥€£]|\b(?:ntd|twd|usd|eur|gbp))\s*\d|'
@@ -294,9 +296,13 @@ def keyword_backstop(category, card, rules):
                  r'\b(?:buy|purchase|pay|paid|payment|upgrade to premium|subscribe|fees?|charged|recurring charges?)\b',
                  spending, re.ASCII):
         return True
+    # Ignore only complete UI-only objects. A following data target must still trigger review.
+    widget = r'(?:確認框|對話框|彈窗|提示框|按鈕|圖示|確認文字|提示文字)'
+    actions = re.sub(rf'移除(?:[\u4e00-\u9fff]{{1,4}}的)?{widget}(?:[與和及](?:只給它用的)?{widget})?(?=[。！？!?；;\n]|$)',
+                     ' ', text)
     # The data owner and destructive action can be in different sections of a card.
     destructive = re.search(r'刪|清除|清空|移除|抹除|銷毀|清掉|永久清理|'
-                            r'\b(?:delet\w*|eras\w*|purge|wipe|remove|destroy|clear)\b', text, re.ASCII)
+                            r'\b(?:delet\w*|eras\w*|purge|wipe|remove|destroy|clear)\b', actions, re.ASCII)
     # A temporary build artifact is not a retained file. Other data terms still count.
     retained = re.sub(r'(?:暫存|快取|建置產物)(?:檔案?|資料夾?)', ' ', text)
     stored = re.search(r'使用者|用戶|客戶|個人|帳戶|帳號|資料|數據|紀錄|記錄|歷史|交易|訂單|帳單|'
