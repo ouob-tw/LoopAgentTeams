@@ -62,7 +62,7 @@ The tool prints `DECIDE: <ID> r1` for a pending question or `<ID> <status> <choi
 ## Preauthorization
 
 - `preauth check --action merge|push|deploy-test|deploy-prod|install-host` returning allow means run `preauth do` without asking. Run the deploy-prod check early in a round that will ship and schedule the tests it lists.
-- `fix` means every reason has an agent fix (`Fix:` lines): hand it back to the owning agent and check again; never ask the user. From the fourth send-back of the same action and version it says `escalate`: you fix it or ask the user. A mixed ask lists only the user's reasons; `do --question` still refuses until the `Agent fix first` lines are done.
+- `fix` means every reason has an agent fix (`Fix:` lines): hand it back to the owning agent and check again; never ask the user. From the fourth send-back of the same action and commit it says `escalate`: get it fixed, or ask the user to cancel or change a setting. A mixed ask lists only the user's reasons; `do --question` refuses while any `Agent fix first` line remains.
 - When it says ask for merge, push or a deploy, `ask` with `--action '<action> [<branch>] <commit>'` (merge and push name the branch), then run `preauth do --question <ID>` after the answer. install-host never takes `--question`: fix what the check lists until it says allow; if only a missing setting blocks it, ask the user to allow it and name the setting.
 - When the user chooses merge but not push, run `preauth hold add` right after the merge; later push and deploy questions list the held commits.
 

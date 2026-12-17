@@ -702,6 +702,17 @@ class AutomaticDeploy(WriteCase):
         self.assertEqual(self.records()[0]['action_repo'], str(target))
         self.assertFalse((self.repo / '.lat/deploy-history.jsonl').exists())
 
+    def test_each_requested_deploy_commit_has_its_own_count(self):
+        commits = [self.commit(f'c{n}', f'c{n}.txt') for n in range(4)]
+        self.commit('tip', 'tip.txt')
+        for commit in commits:
+            with self.subTest(commit):
+                verdict = self.check('deploy-test', '--commit', commit)
+                self.assertEqual(verdict['verdict'], 'fix', verdict)
+        for _ in range(3):
+            self.check('deploy-test', '--commit', commits[0][:9])  # an alias of the same commit
+        self.assertEqual(self.check('deploy-test', '--commit', commits[0])['verdict'], 'escalate')
+
     def test_git_230_main_and_linked_paths(self):
         import shlex
         import shutil

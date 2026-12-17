@@ -109,7 +109,7 @@ class Routing(WriteCase):
         self.write(self.project_file, MERGE)
         path = self.repo / '.lat/v2/preauth-send-backs' / f'{SESSION}.json'
         head = self.ready_merge(reviewer=None)
-        for text in ('not json', '{"merge dev": "1"}', '[1]'):
+        for text in ('not json', '{"merge dev": "1"}', '[1]', ''):
             with self.subTest(text):
                 self.write(path, text)
                 verdict = self.check('merge', '--branch', 'dev', '--commit', head)
@@ -142,6 +142,21 @@ class Routing(WriteCase):
         result = self.run_tool(*flags[:-3], self.ready_merge(), *flags[-2:], *run)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.repo / 'ran').exists())
+
+    def test_an_answer_never_waives_agent_fixes_even_after_escalation(self):
+        self.write(self.global_file, MERGE)
+        self.write(self.project_file, '[actions.merge]\nallow = false\n')
+        head = self.ready_merge(reviewer=None)
+        self.decision('D1')  # answered while only allow=false was shown
+        flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', head, '--question', 'D1',
+                 '--', sys.executable, '-c', 'open("ran", "w").close()')
+        self.assertEqual(self.run_tool(*flags).returncode, 1)
+        self.project_file.unlink()  # the user's condition clears; the review is still missing
+        results = [self.run_tool(*flags) for _ in range(5)]
+        self.assertEqual([r.returncode for r in results], [1] * 5)
+        self.assertIn('escalate merge dev', results[-1].stderr)
+        self.assertFalse((self.repo / 'ran').exists())
+        self.assertEqual(self.records(), [])
 
     def test_do_refuses_a_fix_verdict_without_running(self):
         self.write(self.project_file, MERGE)

@@ -159,7 +159,8 @@ USER_ONLY_KINDS = ('allow-false', 'condition')
 # without one needs the user. When every reason has a fix the verdict is `fix`: the check sends
 # the action back to the agent instead of asking the user. Each `check` or `do` that sends the
 # same action (branch and version) back counts; past SEND_BACK_LIMIT the verdict is `escalate`
-# and the orchestrator decides. Rechecks of questions and delivery only read the count.
+# and the orchestrator decides. Rechecks of questions and delivery only read the count. A
+# human answer never waives a reason that has a fix (do --question refuses while one remains).
 SEND_BACK_LIMIT = 3
 FULL_SUITE_FIX = 'run that full suite with `suite-gate.py run` on this commit, then check again'
 TINY_FIX = ('get the reviewer confirmation the reason names, or take the ticket through the '
@@ -1260,7 +1261,9 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
     elif all(result['reason_fixes']):
         result['verdict'] = 'fix'
     if result['verdict'] != 'ask':
-        key = ' '.join(filter(None, (action, branch, merged or version or commit)))
+        # The version asked about: an explicit --commit, else what the check resolved (HEAD).
+        asked = resolve_version(top, commit) if commit else None
+        key = ' '.join(filter(None, (action, branch, asked or merged or version or commit)))
         route(result, top, session, key, attempt)
     return result
 
@@ -1290,12 +1293,13 @@ def route(result, top, session, key, attempt):
         why = f'sent back {count} times for {key}'
     if result['verdict'] == 'fix' and (count is None or count > SEND_BACK_LIMIT):
         result['verdict'] = 'escalate'
-        result['escalated'] = why + '; the orchestrator decides: fix it or ask the user'
+        result['escalated'] = why + ('; the orchestrator decides: get it fixed, or ask the user '
+                                     'to cancel or change a setting (an answer never waives it)')
 
 
 def read_counts(path):
     original = _current_bytes(path)
-    counts = json.loads(original) if original else {}
+    counts = {} if original is None else json.loads(original)  # an empty file is unreadable
     if not isinstance(counts, dict) or not all(
             type(value) is int and value > 0 for value in counts.values()):
         raise ValueError(f'{path} is not a map of positive counts')
@@ -2096,8 +2100,9 @@ def cmd_do(args):
 
     result = check(attempt=True)
     entry = dict(action=action, target=args.branch, commit=args.commit)
-    if args.question and result['verdict'] != 'escalate' and any(result['reason_fixes']):
-        # The user saw only the reasons that need them; the agent's part is never waived.
+    if args.question and any(result['reason_fixes']):
+        # The user saw only the reasons that need them; an answer never waives the agent's
+        # part, not even after escalation.
         raise Refused(f'{action} still has reasons the agent must fix before the approved '
                       f'command runs: {verdict_line(result)}. ' + ' '.join(check_lines(result)))
     if args.question:
