@@ -136,11 +136,24 @@ def unpack(raw, directory):
         tar.extractall(directory)
 
 
+def spec_row(issue, project, base, tickets, image):
+    """Flatten reviewed ticket merges in application order for the existing grader."""
+    if (not 2 <= len(tickets) <= 4 or len({t["issue"] for t in tickets}) != len(tickets)
+            or any(not t["tests"] or not t["merges"] for t in tickets)):
+        raise ValueError("expected two to four distinct tested tickets")
+    return dict(id=issue, issue=issue, project=project, base=base, image=image, tickets=tickets,
+                fixes=[ref for t in tickets for ref in t["merges"]],
+                tests=sorted({path for t in tickets for path in t["tests"]}))
+
+
 def prepare(row, directory, raw):
     # Apply only the cited commits, never the intervening branch history.
     unpack(raw, directory)
     for ref in row["fixes"]:
-        patch = git(row, "show", "--format=", "--binary", ref, "--", ".", *EXCLUDE)
+        if "tickets" in row:
+            patch = git(row, "diff", "--binary", ref + "^1", ref, "--", ".", *EXCLUDE)
+        else:
+            patch = git(row, "show", "--format=", "--binary", ref, "--", ".", *EXCLUDE)
         sp.run(["git", "apply", "--whitespace=nowarn", "-"], cwd=directory,
                input=patch, check=True, capture_output=True,
                env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(directory.parent.resolve())))
@@ -221,7 +234,7 @@ ln -s build-test build && node_modules/.bin/vite build; fi)"""
 
 def run(row, payload, directory, patch=b""):
     directory.mkdir()
-    name = "lat2bench-908-" + uuid.uuid4().hex
+    name = "lat2bench-924-" + uuid.uuid4().hex
     script = "set -e\nmkdir /tmp/reports\ntar xf -\n"
     if patch:
         buf = io.BytesIO(payload)

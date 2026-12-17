@@ -428,3 +428,125 @@ class PoolAndProxy(unittest.TestCase):
                 subprocess.run([sys.executable, ask, *q], env=dict(os.environ, HOME=tmp), check=True, capture_output=True)
             lines = (root / "record/questions.jsonl").read_text().splitlines()
             self.assertEqual([json.loads(line)["kind"] for line in lines], ["confirmation", "clarification", "other"])
+
+
+class Supplement(unittest.TestCase):
+    def test_scoped_jobs(self):
+        rows = [dict(id=i, project="LAT") for i in range(3)]
+        self.assertEqual(plan(rows, [1, 2], "p", "p", "questions"),
+                         [(1, "next", "p"), (2, "next", "p")])
+        with self.assertRaises(ValueError):
+            plan(rows, [1, 2], "p", "p", "spec")
+        specs = [dict(r, tickets=[1, 2]) for r in rows]
+        with self.assertRaises(ValueError):
+            plan([dict(r, tickets=[]) for r in rows], [1, 2], "p", "p", "spec")
+        self.assertEqual(plan(specs, [1, 2], "p", "p", "spec"),
+                         [(1, "local", "p"), (1, "next", "p"),
+                          (2, "local", "p"), (2, "next", "p")])
+        with self.assertRaises(ValueError):
+            plan(specs, [1, 2], "old", "new", "spec")
+
+    def test_compaction_requires_a_new_controller_boundary(self):
+        from driver import boundaries
+        with tempfile.TemporaryDirectory() as tmp:
+            projects = Path(tmp)
+            child = projects / "worker.jsonl"
+            marker = '{"type":"system","subtype":"compact_boundary"}\n'
+            child.write_text(marker)
+            path = projects / "controller.jsonl"
+            path.write_text('{"type":"assistant"}\n')
+            self.assertEqual(boundaries(projects, "controller"), 0)
+            path.write_text(marker * 2)
+            self.assertEqual(boundaries(projects, "controller"), 2)
+
+    def test_claude_summary_separates_forced_compaction_from_codex_checklist(self):
+        from round import summarize
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            record = out / "record"
+            record.mkdir()
+            for key in ("state.json", "resources.json", "skills.json"):
+                (record / key).write_text("{}")
+            (record / "spec-controller").write_text("controller")
+            (record / "events.jsonl").write_text('{"type":"usage","model":"claude-opus-5-5","tokens":30}\n')
+            for forced in (False, True):
+                if forced:
+                    (record / "compact-time").touch()
+                summarize(out, 10, 0)
+                metrics = json.loads((out / "round.json").read_text())
+                self.assertEqual(metrics["forced_compaction"], forced)
+                self.assertNotIn("compression", metrics)
+                from batch import compaction_result
+                self.assertEqual(compaction_result(out), "observed" if forced else "workflow incomplete")
+
+    def test_retry_only_the_ungraded_failed_arm(self):
+        rows = [dict(id=1, project="LAT", tickets=[1, 2])]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            arm = root / "1-next"
+            arm.mkdir()
+            (arm / "attempt.json").write_text("{}")
+            from batch import sample_identity
+            previous = dict(stopped=False, jobs=[[1, "next", "p"], [1, "local", "p"]],
+                            sample=sample_identity(rows, "spec"))
+            (root / "batch.json").write_text(json.dumps(previous))
+            (root / "environment.json").write_text('["1-next"]')
+            self.assertEqual(plan(rows, [1], "p", "p", "spec", arm), [(1, "next", "p")])
+            with self.assertRaises(ValueError):
+                plan(rows, [1], "p", "p", "questions", arm)
+            for tickets in ([], [3, 4]):
+                with self.assertRaises(ValueError):
+                    plan([dict(rows[0], tickets=tickets)], [1], "p", "p", "spec", arm)
+            (arm / "verdict.json").write_text('"incorrect"')
+            with self.assertRaises(ValueError):
+                plan(rows, [1], "p", "p", "spec", arm)
+
+    def test_ready_marker_with_controller_footer_or_done_prefix(self):
+        from driver import tickets_ready
+        for answer in ("TICKETS_READY", "NO REPLY: tickets split TICKETS_READY", "Spec ready.\nTICKETS_READY\n\nDECIDE: D2 r1",
+                       "DONE: TICKETS_READY — split into three tickets"):
+            self.assertTrue(tickets_ready(answer))
+        for answer in ("DONE: delivered", "I will print TICKETS_READY later", "TICKETS_READYISH"):
+            self.assertFalse(tickets_ready(answer))
+
+    def test_pending_decision_reaches_resumed_session(self):
+        import driver
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "issue.json").write_text("{}")
+            (root / "projects").mkdir()
+            prompts = []
+            session_id = None
+
+            def command(argv, *, text):
+                nonlocal session_id
+                if argv[0] == "ask":
+                    self.assertEqual(argv, ["ask", "TICKETS_READY\nDECIDE: D2 r1"])
+                    return "proxy reply"
+                self.assertEqual(argv[0], "claude")
+                session, prompt = argv[-2:]
+                self.assertEqual(argv[:-2], ["claude", "-p", "--model", "claude-opus-5-5", "--effort", "medium",
+                                              "--dangerously-skip-permissions", "--output-format", "json",
+                                              "--resume" if prompts else "--session-id"])
+                if not prompts:
+                    session_id = session
+                self.assertEqual(session, session_id)
+                prompts.append(prompt)
+                if len(prompts) == 1:
+                    answer = "TICKETS_READY\nDECIDE: D2 r1"
+                elif len(prompts) == 2:
+                    self.assertEqual(prompt, "/compact")
+                    (root / "projects" / (session + ".jsonl")).write_text(
+                        '{"type":"system","subtype":"compact_boundary"}\n')
+                    answer = ""
+                else:
+                    self.assertEqual(len(prompts), 3)
+                    self.assertIn("proxy reply", prompt)
+                    answer = "DONE: delivered"
+                return json.dumps(dict(session_id=session, result=answer))
+
+            with patch.object(driver, "HOME", root), patch.object(driver, "RECORD", root), \
+                    patch.object(driver.sp, "check_output", side_effect=command):
+                driver.run_spec({"reopens": 0}, {"version": "next"}, "fixture")
+            self.assertEqual(len(prompts), 3)
