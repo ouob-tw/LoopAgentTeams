@@ -41,6 +41,8 @@ import { wakeController } from './wake.ts';
 
 /** Who may have stopped an agent for it to be listed. */
 const LISTED_BY = new Set(['cli', 'pty', 'session', 'system']);
+/** A stop that closes an agent for the list: by the host, or by the agent itself. */
+const closesAgent = (stop: HcomStop) => LISTED_BY.has(stop.by) || stop.by === stop.name;
 
 const SEEN_FILE = 'seen-agents.json';
 /** How stale the time an agent was last seen may get before the record is written again. */
@@ -115,7 +117,7 @@ export function closedCandidates(seen: SeenAgent[], stops: HcomStop[], present: 
 	const last = lastStops(stops);
 	return seen.flatMap((agent) => {
 		const stop = last.get(agent.sessionId);
-		if (!stop || !(LISTED_BY.has(stop.by) || stop.by === stop.name) || now - stop.time >= CLOSED_KEEP_MS) return [];
+		if (!stop || !closesAgent(stop) || now - stop.time >= CLOSED_KEEP_MS) return [];
 		const id = agent.sessionId;
 		if (present.inHerdr.has(id) || present.running.has(id) || present.switching.has(id)) return [];
 		return [{ agent, stop }];
@@ -380,7 +382,7 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 	const unread = hcomError ?? herdrError ?? (stops.ok ? null : stops.reason);
 	if (unread) return refuse(`無法確認它仍可接回，沒有接回：${unread}`);
 	const last = lastStops(stops.ok ? stops.stops : []).get(sessionId);
-	if (`${last && new Date(last.time).toISOString()}` !== row.stoppedAt || !LISTED_BY.has(last!.by)) return refuse(CLOSED_GONE_REASON);
+	if (`${last && new Date(last.time).toISOString()}` !== row.stoppedAt || !closesAgent(last!)) return refuse(CLOSED_GONE_REASON);
 	if (row.resume?.state === 'resuming') return refuse(CLOSED_BUSY_REASON);
 	// Kept on its row after a 接回 that hcom still lists: running, or stuck starting.
 	if ((await board.sources()).running?.has(sessionId)) return refuse(CLOSED_LISTED_REASON);
