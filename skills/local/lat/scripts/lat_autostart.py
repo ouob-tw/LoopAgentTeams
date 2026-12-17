@@ -34,14 +34,15 @@ QUESTION = re.compile(r'[?？]\s*$|嗎|呢\s*$|為什麼|為啥|怎麼|是不是
 ORDER = re.compile(r'幫我|請(?!問)|麻煩|順便|你去|給我|我要|我想要|需要你|please|can you|could you', re.I)
 CHANGE_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'Agent', 'Task'}
 # While a start instruction is open only these read-only programs run; anything else waits for LAT.
-READERS = {'ls', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'sort', 'uniq', 'cut', 'tr', 'pwd', 'echo',
-           'printf', 'true', 'false', 'test', '[', 'stat', 'file', 'which', 'type', 'tree', 'du', 'df', 'date', 'diff',
-           'cmp', 'jq', 'realpath', 'readlink', 'dirname', 'basename', 'id', 'whoami', 'hostname', 'uname', 'ps', 'cd',
-           'nl', 'column', 'md5sum', 'sha256sum', 'less', 'more', 'sleep'}
+READERS = {'ls', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'cut', 'tr', 'pwd', 'echo', 'printf',
+           'true', 'false', 'test', '[', 'stat', 'which', 'type', 'du', 'df', 'diff', 'cmp', 'jq', 'realpath',
+           'readlink', 'dirname', 'basename', 'id', 'whoami', 'uname', 'ps', 'cd', 'nl', 'column', 'md5sum',
+           'sha256sum', 'sleep'}
+HCOM_READS = {'list', 'events', 'transcript', 'status', 'listen', 'help', '--help'}
 GIT_READS = {'status', 'log', 'diff', 'show', 'blame', 'rev-parse', 'ls-files', 'ls-tree', 'grep', 'describe',
              'shortlog', 'cat-file', 'merge-base', 'for-each-ref', 'name-rev', 'rev-list', 'check-ignore',
              'count-objects', 'var', 'help', 'version'}
-GIT_LISTS = {'stash': {'list', 'show'}, 'worktree': {'list'}, 'remote': {'-v', 'show', 'get-url'},
+GIT_LISTS = {'stash': {'list', 'show'}, 'worktree': {'list'}, 'remote': {'show', 'get-url'},
              'config': {'--get', '--get-all', '--list', '-l', '--get-regexp'}, 'reflog': {'show'}}
 GH_READS = {'view', 'list', 'status', 'diff', 'checks', 'search'}
 FIND_WRITES = {'-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprint0', '-fprintf', '-fls'}
@@ -59,7 +60,6 @@ WRAPPER_VALUES = {'sudo': {'-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U',
                   'nice': {'-n', '--adjustment'},
                   'xargs': {'-I', '-L', '-n', '-P', '-d', '-E', '-s', '-a', '--max-args', '--max-procs'}}
 SHELLS = {'sh', 'bash', 'zsh', 'dash'}
-HCOM_LAUNCH = re.compile(r'\d+|claude|codex|gemini|opencode|pi|f|r')
 OPERATORS = {'|', '||', '&', '&&', ';', ';;', '(', ')', '\n', '|&'}
 
 
@@ -150,7 +150,7 @@ def writes(words, depth):
     name, rest = Path(unquote(words[0])).name, [unquote(w) for w in words[1:]]
     if name in SHELLS:
         body = next((rest[i + 1] for i, w in enumerate(rest[:-1]) if re.fullmatch(r'-\w*c\w*', w)), None)
-        return body is not None and changes(body, depth + 1)
+        return body is None or changes(body, depth + 1)  # A script file cannot be inspected.
     if name in READERS:
         return False
     if name == 'git':
@@ -160,17 +160,25 @@ def writes(words, depth):
             return True  # diff/log --output and the like write a file.
         if rest and rest[0] in REF_WRITES:
             return ref_change(rest[0], rest[1:])
+        if rest and rest[0] == 'remote':
+            rest = [rest[0], *(w for w in rest[1:] if w not in ('-v', '--verbose'))]
+            return bool(rest[1:]) and rest[1] not in GIT_LISTS['remote']
         if rest and rest[0] in GIT_LISTS:
-            return not rest[1:] and rest[0] != 'remote' or bool(rest[1:]) and rest[1] not in GIT_LISTS[rest[0]]
+            return not rest[1:] or rest[1] not in GIT_LISTS[rest[0]]
         return not rest or rest[0] not in GIT_READS
-    if name in ('sed', 'awk'):
-        return name == 'awk' or any(re.fullmatch(r'-\w*i\S*|--in-place\S*', w) for w in rest)
+    if name == 'sed':  # In-place edits and the w/W/e commands or flags write or run things.
+        return any(re.fullmatch(r'-\w*i\S*|--in-place\S*', w) or not w.startswith('-')
+                   and re.search(r'(?:^|[\d$,;{}/!p])\s*[wWe](?:\s|$)|/[gpiImM0-9]*[we]', w) for w in rest)
+    if name == 'sort':
+        return any(w.startswith(('-o', '--output')) for w in rest)
+    if name == 'uniq':
+        return len([w for w in rest if not w.startswith('-')]) > 1  # A second name is the output file.
     if name == 'tee':
         return any(not w.startswith(('-', '/dev/', '/tmp/')) for w in rest)
     if name == 'find':
         return any(w in FIND_WRITES for w in rest)
-    if name == 'hcom':
-        return bool(rest) and bool(HCOM_LAUNCH.fullmatch(rest[0])) or '--hcom-prompt' in rest
+    if name == 'hcom':  # Sending, launching, resuming and typing into agents all hand out work.
+        return not rest or rest[0] not in HCOM_READS and not (rest[0] == 'term' and 'inject' not in rest)
     if name == 'gh':
         return not (len(rest) > 1 and rest[1] in GH_READS)
     # The start command itself: `uv run ... python .../lat.py session activate ...`.
