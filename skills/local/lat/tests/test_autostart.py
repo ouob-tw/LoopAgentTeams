@@ -1,0 +1,240 @@
+"""LAT start from the user's prompt (#933): Claude and Codex hook payloads through the router."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SKILL = Path(__file__).resolve().parents[1]
+CLI = SKILL / 'scripts/lat.py'
+sys.path.insert(0, str(SKILL / 'scripts'))
+import lat_autostart  # noqa: E402
+
+
+class Autostart(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='lat933-')
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=os.environ['PATH'])
+        self.legacy = self.home / '.agents/skills/lat-legacy/scripts/lat-session.py'
+        self.legacy.parent.mkdir(parents=True)
+        self.legacy.write_text('import sys\nprint("legacy", *sys.argv[1:])\n')
+        self.strict = self.legacy.with_name('strict.py')
+        # Legacy activate's real required options and session ID; prints `legacy activate ...` or fails.
+        self.strict.write_text(
+            'import argparse, os, sys\n'
+            'sys.argv[1:2] == ["activate"] or sys.exit(print("legacy", *sys.argv[1:]))\n'
+            'p = argparse.ArgumentParser()\n'
+            'p.add_argument("action"); p.add_argument("--client", required=True)\n'
+            'for name in ("--workspace", "--progress", "--decisions", "--tasks", "--hcom-name"):\n'
+            '    p.add_argument(name, required=True)\n'
+            'a = p.parse_args()\n'
+            'env = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID"}[a.client]\n'
+            'os.environ.get(env) or sys.exit("no session ID")\n'
+            'os.environ.get("FAIL_LEGACY") and sys.exit("legacy broke")\n'
+            'print("legacy activate --client", a.client, a.hcom_name, os.environ[env])\n')
+        self.workspace = self.home / 'project'
+        (self.workspace / '.git').mkdir(parents=True)
+        (self.workspace / '.lat').mkdir()
+        self.sub = self.workspace / 'src'
+        self.sub.mkdir()
+
+    def hook(self, client, event, sid='s1', env=None, **fields):
+        data = json.dumps(dict(hook_event_name=event, session_id=sid, cwd=str(self.sub), **fields))
+        return subprocess.run([sys.executable, CLI, 'session', 'hook', '--client', client],
+                              env=dict(self.env, **(env or {})), input=data, text=True, capture_output=True)
+
+    def say(self, client, prompt, **kwargs):
+        result = self.hook(client, 'UserPromptSubmit', prompt=prompt, **kwargs)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        if not result.stdout:
+            return ''
+        output = json.loads(result.stdout)['hookSpecificOutput']
+        self.assertEqual(output['hookEventName'], 'UserPromptSubmit')
+        return output['additionalContext']
+
+    def record(self, client, sid='s1'):
+        path = self.home / f'lat2/sessions/{client}-{sid}.json'
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def tool(self, client, name, sid='s1', **given):
+        return self.hook(client, 'PreToolUse', sid=sid, tool_name=name, tool_input=given)
+
+    def test_lat_command_activates_in_the_hook(self):
+        for client, sid, prompt in [
+                ('claude', 'c1', '/lat 把額度設定移到最下面'),
+                ('claude', 'c2', '<command-message>lat</command-message>\n<command-name>/lat</command-name>\n'
+                                 '<command-args>修 bug</command-args>'),
+                ('codex', 'x1', '/lat fix the board'), ('codex', 'x2', '$lat')]:
+            text = self.say(client, prompt, sid=sid)
+            self.assertIn('started the LAT 2 controller', text)
+            self.assertIn(f'--client {client}', text)
+            record = self.record(client, sid)
+            self.assertEqual((record['status'], record['workspace']), ('active', str(self.workspace)))
+            self.assertEqual(self.say(client, '/lat again', sid=sid), '')  # Active: never activates twice.
+            self.assertEqual(self.say(client, '修好這個 bug', sid=sid), '')
+        for prompt in ('/lat-handover', '/latte', 'run /lat later'):
+            self.assertEqual(lat_autostart.command(prompt), None)
+
+    def test_failed_activation_tells_the_fix(self):
+        ledgers = self.workspace / '.lat/v2/ledgers'
+        ledgers.parent.mkdir(parents=True)
+        ledgers.write_text('not a folder')
+        for client in ('claude', 'codex'):
+            text = self.say(client, '/lat 加一個開關')
+            self.assertIn('did NOT start', text)
+            self.assertIn(f'session activate --client {client} --workspace {self.workspace}', text)
+            self.assertEqual(self.record(client), {})
+
+    def test_lat_legacy_activates_legacy(self):
+        self.strict.replace(self.legacy)
+        text = self.say('codex', '/lat-legacy 修 bug', env=dict(HCOM_INSTANCE_NAME='lead'))
+        self.assertIn('started the legacy LAT controller', text)
+        self.assertIn('legacy activate --client codex lead s1', text)
+        self.assertEqual(self.record('codex'), {})
+        text = self.say('claude', '/lat-legacy', env=dict(HCOM_INSTANCE_NAME='lead', FAIL_LEGACY='1'))
+        self.assertIn('did NOT start', text)
+        self.assertIn('legacy broke', text)
+        self.assertIn('--legacy', text)
+
+    def test_lat_again_after_an_ended_legacy_controller(self):
+        self.strict.replace(self.legacy)
+        old = self.workspace / '.lat/sessions/s1.json'
+        old.parent.mkdir(parents=True)
+        for client in ('claude', 'codex'):
+            old.write_text(json.dumps(dict(client=client, status='ended', session_id='s1')))
+            self.assertIn('legacy activate', self.say(client, '/lat-legacy', env=dict(HCOM_INSTANCE_NAME='lead')))
+            self.assertIn('started the LAT 2 controller', self.say(client, '/lat'))
+            self.assertEqual(self.record(client)['status'], 'active')
+
+    def test_change_requests_get_a_start_instruction_and_edits_wait(self):
+        for client in ('claude', 'codex'):
+            for prompt in ('為啥沒註冊成主控？', '謝謝', 'What does the hook do?', '這個 bug 為什麼會出現？',
+                           '<hcom>@roguzo fix the bug</hcom>', '1@ouob 已恢復'):
+                self.assertEqual(self.say(client, prompt), '', prompt)
+            self.assertEqual(self.tool(client, 'Edit', file_path='a').returncode, 0)
+            text = self.say(client, '順便修 LAT BOARD UIＢＵＧ　有時候可以捲動整個畫面')
+            self.assertIn('change request', text)
+            self.assertIn(f'session activate --client {client} --workspace {self.workspace}', text)
+            self.assertIn('still waiting', self.say(client, '進度如何？'))
+            edit = 'apply_patch' if client == 'codex' else 'Edit'
+            for name, given in [(edit, dict(file_path='a')), ('Bash', dict(command='git commit -m x')),
+                                ('Bash', dict(command='hcom 1 claude --hcom-prompt x')),
+                                ('Bash', dict(command='echo hi > notes.md'))]:
+                result = self.tool(client, name, **given)
+                self.assertEqual(result.returncode, 2, given)
+                self.assertIn('session activate', result.stderr)
+            for given in ('mv a b', 'tee notes.md'):
+                self.assertEqual(self.tool(client, 'Bash', command=given).returncode, 2, given)
+            if client == 'claude':
+                self.assertEqual(self.tool(client, 'Agent', prompt='implement it').returncode, 2)
+            for given in ('ls 2>/dev/null', 'git status', 'cat a > /tmp/x', 'git log --oneline | grep "git commit"'):
+                self.assertEqual(self.tool(client, 'Bash', command=given).returncode, 0, given)
+            self.assertEqual(self.tool(client, 'Read', file_path='a').returncode, 0)
+            self.assertIn('started the LAT 2 controller', self.say(client, '/lat'))
+            self.assertEqual(self.tool(client, edit, file_path='a').returncode, 0)
+
+    def test_guard_reads_the_program_not_the_text(self):
+        for shell in ('git diff --patch HEAD', 'rg install README.md', 'git log --oneline | grep "git commit"',
+                      'ls 2>/dev/null', 'echo x 2>&1 | tee /dev/null', 'hcom list', 'git diff 2>&1 | head', "sed -n '/foo/,/bar/p' f", "sed -e '1,3d' -e '$p' f", "sed -n '5q' f", 'for f in *.md; do wc -l $f; done', 'set -e; git status', 'git -C /x --no-pager log', 'hcom events --last 5', 'git remote -v', "sed -n '1,5p' README.md", 'sort -u f | uniq -c', 'bash -c "ls"', 'sed -n 1p f',
+                      'rg "lat.py dispatch" README.md', 'rg ">" README.md', 'timeout 5 rg install README.md',
+                      'ls &>/dev/null', 'gh issue view 933 -R a/b', 'git -C /x log --oneline', 'find . -name x', 'uv run --no-project python /h/lat.py session activate --client claude --workspace /w', 'sudo -u root ls', ['rg', '>', 'f'], 'ls &&\nls', 'nice -n 5 ls', 'git stash list', 'git branch', 'git tag -v v1.0', 'git branch -vl "feature/*"', 'git branch --color', 'git branch --contains HEAD', 'git branch --merged', 'git tag --sort=-creatordate', 'git tag -l "v*"', 'ls # rm x', 'echo "#x"; ls', 'if test -f a; then cat a; fi'):
+            self.assertFalse(lat_autostart.changes(shell), shell)
+        for shell in ('bash -lc "git commit -m fix"', ['bash', '-lc', 'git commit -m fix'], 'sudo -u x rm f',
+                      'timeout 5 git push', 'git -C /x commit -m y', 'sed -i s/a/b/ f', 'echo "a" >> notes.md',
+                      'uv run --no-project python spawn.py spawn review', "echo 'unclosed",
+                      'git status\ngit commit -m fix', 'cd src\nmv a b', 'pwd\nhcom 1 codex --hcom-prompt x',
+                      'bash -c "pwd\ngit push"', 'uv run python /x/lat.py dispatch --x', 'git status &&\ngit commit -m x',
+                      'ls;\nmv a b', 'ls |\ntee x.md', 'sudo -n rm file', 'git diff >& changes.patch', 'git diff > 933', 'git status > "&1"', "git status > '&-'", 'git status 2>1', 'git status > -', "sed -n 's|old|new|w updated.txt' README.md", "sed 's#a#b#w x' f", "env -S 'rm x'", 'cat <> f', "sed --expression='1w x' f", 'rg --pre=./x foo', 'GIT_EXTERNAL_DIFF=./x git diff', 'export PAGER=x; git log', 'git -c alias.x=!rm x', 'for f in a; do rm $f; done', 'sort -uo names.txt names.txt', 'sort names.txt | uniq - unique.txt', 'echo "$(git commit -m docs)"', 'echo `git stash`', 'sed -n -f extract.sed README.md', 'bash board/scripts/deploy.sh', 'sort -u -o names.txt names.txt', 'uniq input.txt output.txt', "sed -n '1,5w excerpt.txt' README.md", 'git remote -v update', 'hcom send @x -- do it', 'hcom term inject x go', "uv run python -c 'open(\"a\", \"w\")'", 'bunx prettier --write README.md', 'chmod +x s.sh', 'git diff --output=changes.patch', 'git log -1 --output=h.txt', 'find . -delete', 'gh issue close 1', 'git branch --color feature', 'git tag -a v1.0 -m release', 'git branch -r -d origin/feature', 'git status # check\n> output.txt', 'git add README.md # stage\ngit commit -m docs', 'git add x # c', 'git stash', 'if ! git diff --cached --quiet; then git commit -m fix; fi', 'if test -f a; then mv a b; fi', 'git restore README.md', 'git checkout -- README.md', 'git branch -D x', 'sudo -E git commit -m x', 'git status &> status.log', 'git status &>> status.log', 'uv run python "$HOME/lat.py" dispatch x'):
+            self.assertTrue(lat_autostart.changes(shell), shell)
+
+    def test_activation_answers_the_instruction_and_failure_keeps_it(self):
+        ids = dict(CODEX_THREAD_ID='s1', CLAUDE_CODE_SESSION_ID='s1')
+        for client in ('claude', 'codex'):
+            sid = f'{client}-f'
+            self.say(client, '新增匯出按鈕', sid=sid)
+            ledgers = self.workspace / '.lat/v2/ledgers'
+            ledgers.parent.mkdir(parents=True, exist_ok=True)
+            ledgers.write_text('blocked')
+            self.assertIn('did NOT start', self.say(client, '/lat', sid=sid))
+            self.assertEqual(self.tool(client, 'Edit', sid=sid).returncode, 2)
+            ledgers.unlink()
+        # The printed CLI command answers the instruction too, and deactivation leaves no stale reminder.
+        self.say('codex', '新增匯出按鈕')
+        cli = [sys.executable, CLI, 'session', 'activate', '--client', 'codex', '--workspace', str(self.workspace)]
+        subprocess.run(cli, env=dict(self.env, **ids), check=True, capture_output=True)
+        subprocess.run([sys.executable, CLI, 'session', 'deactivate', '--client', 'codex', '--force-unfinished',
+                        '--reason', 'test'], env=dict(self.env, **ids), check=True, capture_output=True)
+        self.assertEqual(self.say('codex', '進度如何？'), '')
+        self.assertEqual(self.tool('codex', 'apply_patch').returncode, 0)
+
+    def test_questions_with_an_order_still_count(self):
+        for prompt in ('可以幫我修這個 bug 嗎？', 'Can you add a toggle?', '把它放到最下面', '部署到正式機',
+                       '更新首頁文案', '請把按鈕改大', '幫我部署', '先檢查測試結果再部署到正式機',
+                       'Check the build and deploy to staging', '請更新使用說明', '幫我實作查詢功能',
+                       'Please update notes.md', 'Create reports.csv', 'Update status page', '請更新報告'):
+            self.assertTrue(lat_autostart.change_request(prompt), prompt)
+        for prompt in ('怎麼部署？', 'Is there an update?', '這個要怎麼改', '', '請問怎麼部署？', '幫我查一下部署紀錄',
+                       '幫我查一下更新紀錄', '請解釋目前的實作', 'Show the build and deploy logs'):
+            self.assertFalse(lat_autostart.change_request(prompt), prompt)
+
+    def test_agents_other_workspaces_and_opt_out_never_trigger(self):
+        request = '新增一個匯出按鈕'
+        for client in ('claude', 'codex'):
+            self.assertEqual(self.say(client, request, env=dict(HCOM_LAUNCHED_BY='nuneva')), '')
+            self.assertEqual(self.say(client, request, agent_id='sub1'), '')
+        self.assertEqual(self.say('codex', '/lat', env=dict(HCOM_LAUNCHED_BY='nuneva')), '')
+        self.assertEqual(self.record('codex'), {})
+        self.say('claude', request, sid='o4')
+        (self.workspace / '.lat/autostart-off').touch()
+        self.assertEqual(self.tool('claude', 'Edit', sid='o4').returncode, 0)
+        (self.workspace / '.lat/autostart-off').unlink()
+        self.assertIn('turned off', self.say('codex', '不用 LAT，直接改就好', sid='o1'))
+        (self.workspace / '.lat/autostart-off').touch()
+        self.assertEqual(self.say('codex', request, sid='o1'), '')
+        (self.workspace / '.lat/autostart-off').unlink()
+        self.assertEqual(self.say('codex', request, sid='o1'), '')  # The session opt-out outlives the switch.
+        self.assertEqual(self.tool('codex', 'apply_patch', sid='o1').returncode, 0)
+        (self.workspace / '.lat/autostart-off').touch()
+        self.assertEqual(self.say('claude', request, sid='o2'), '')
+        (self.workspace / '.lat/autostart-off').unlink()
+        (self.workspace / '.lat').rmdir()
+        self.assertEqual(self.say('claude', request, sid='o3'), '')
+
+    def test_recorded_legacy_sessions_keep_their_hooks(self):
+        old = self.workspace / '.lat/sessions/s1.json'
+        old.parent.mkdir(parents=True)
+        old.write_text('{"client":"codex","status":"active","session_id":"s1"}')
+        result = self.hook('codex', 'UserPromptSubmit', prompt='/lat 修 bug')
+        self.assertTrue(result.stdout.startswith('legacy hook --client codex'))
+        self.assertEqual(self.record('codex'), {})
+        self.assertEqual(self.tool('codex', 'apply_patch').stdout, '')
+
+    def test_legacy_only_keeps_an_active_legacy_controller(self):
+        (self.home / 'lat2/legacy-only').parent.mkdir(parents=True)
+        (self.home / 'lat2/legacy-only').write_text('true')
+        old = self.workspace / '.lat/sessions/s1.json'
+        old.parent.mkdir(parents=True)
+        old.write_text('{"client":"claude","status":"active","session_id":"s1"}')
+        result = self.hook('claude', 'UserPromptSubmit', prompt='/lat')
+        self.assertTrue(result.stdout.startswith('legacy hook --client claude'))
+
+    def test_install_moves_the_bash_only_matcher(self):
+        for client, config in [('claude', '.claude/settings.json'), ('codex', '.codex/hooks.json')]:
+            path = self.home / config
+            path.parent.mkdir()
+            router = dict(type='command', command=f'uv run --no-project python {CLI} session hook --client {client}')
+            other = dict(type='command', command='echo guard')
+            path.write_text(json.dumps(dict(hooks=dict(PreToolUse=[dict(matcher='Bash', hooks=[other, router])]))))
+            subprocess.run([sys.executable, CLI, 'session', 'install', '--client', client],
+                           env=self.env, check=True, capture_output=True)
+            kept, moved = json.loads(path.read_text())['hooks']['PreToolUse']
+            self.assertEqual(kept, dict(matcher='Bash', hooks=[other]))
+            self.assertEqual(moved['matcher'], 'Bash|Write|Edit|MultiEdit|NotebookEdit|apply_patch|Agent|Task')
+
+
+if __name__ == '__main__':
+    unittest.main()

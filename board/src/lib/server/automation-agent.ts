@@ -19,7 +19,8 @@
 // time it waited on the user (#675).
 import type { AgentSpec, AutomationRun, QuotaContinue, ReviewItem, RunStatus } from '../board/automation.ts';
 import { pastLimit } from '../board/automation.ts';
-import { join } from 'node:path';
+import { readFileSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { latCommand } from '../board/launch.ts';
 
 /** How an agent task's agent ends a turn: done, failed, or asking the user and waiting. */
@@ -39,8 +40,9 @@ export function firstMessage(brief: string, report = ''): string {
 }
 
 /** How a run's LAT controller in unattended mode (#625) ends: DONE only once its round is over;
- *  with no grant to decide, DECIDE: waits for the user (#665). */
-export const CONTROLLER_ENDING = '這一輪做完並 deactivate 之後，最後一行只回覆 DONE；失敗回覆 FAILED: <原因>。中途等其他 Agent 時照 LAT 規則以 NO REPLY: 結尾。需要使用者決定或補資料時，最後一行回覆 DECIDE: <問題> 並等待回覆，收到後接著做；不要回覆 ASK:';
+ *  with no grant to decide, DECIDE: waits for the user (#665), naming its question IDs as the LAT
+ *  Stop hook requires (#936). */
+export const CONTROLLER_ENDING = '這一輪做完並 deactivate 之後，照 LAT 規則最後一行回覆 DONE: <結果>；失敗時也先 deactivate，再回覆 FAILED: <原因>。中途等其他 Agent 時照 LAT 規則以 NO REPLY: 結尾。需要使用者決定或補資料時，照 LAT 規則建題，最後一行回覆 DECIDE: <題號> r<N>（例如 DECIDE: D3 r1）並等待回覆，收到後接著做；不要回覆 ASK:';
 
 /** What an unattended controller gets, once, after a usage limit. */
 export const CONTROLLER_CONTINUE = `剛才額度用完，請接著這一輪做完。${CONTROLLER_ENDING}`;
@@ -83,6 +85,67 @@ export function askOf(reply: string, tags: readonly string[] = ['ASK']): string 
 	return asked ? asked[1].trim() || '（Agent 沒寫問題內容，請打開 Agent 看對話）' : null;
 }
 
+/** The folder a LAT controller working in `folder` keeps its question records in, as LAT's own
+ *  `lat_ask.shared` finds it (#936): a worktree root (its `.git` a file) shares the main checkout's
+ *  `.lat`; any other folder, a repository's subfolder too, has its own. Read from the files, so no
+ *  Git process holds up the board. */
+function sharedLat(folder: string): string {
+	const dotGit = join(folder, '.git');
+	try {
+		if (!statSync(dotGit).isFile()) return join(folder, '.lat');
+		const gitdir = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, 'utf8'))?.[1].trim();
+		if (!gitdir) return join(folder, '.lat');
+		const own = resolve(folder, gitdir);
+		let common = own;
+		try {
+			common = resolve(own, readFileSync(join(own, 'commondir'), 'utf8').trim());
+		} catch {
+			// No commondir: the git folder is its own common one.
+		}
+		return join(dirname(common), '.lat');
+	} catch {
+		return join(folder, '.lat');
+	}
+}
+
+/** A question record's title: its `- question:` field, or its heading without the ID. Only a plain
+ *  file is read. */
+function recordTitle(dirs: readonly string[], id: string): string | null {
+	for (const dir of dirs) {
+		const path = join(dir, `${id}.md`);
+		let text: string;
+		try {
+			if (!statSync(path).isFile()) continue;
+			text = readFileSync(path, 'utf8');
+		} catch {
+			continue;
+		}
+		const header = text.split('\n## ', 1)[0];
+		const field = /^- question: (.+)$/m.exec(header)?.[1].trim();
+		if (field) return field;
+		const heading = new RegExp(`^# ${id.replace(/[.]/g, '\\.')}\\s+(.+)$`, 'm').exec(header)?.[1].trim();
+		if (heading) return heading;
+	}
+	return null;
+}
+
+/** What the user sees of an unattended controller's DECIDE: (#936). The new LAT names question IDs
+ *  (`D3 r1, D4 r2`): each is shown by its title from the controller's question records (the shared
+ *  folder, then the old `.lat/v2`, as the LAT Stop hook looks), the ID kept beside it, one with no
+ *  record as the bare ID. When none has a record, or the text is anything else (an old controller's
+ *  question text, or IDs with the title already written after ` · `), it is shown as written. */
+export function decideQuestion(question: string, folder: string): string {
+	const items = question.trim().split(/[,，、]/).map((item) => /^([A-Za-z0-9][\w.-]*)[ \t]+(r[0-9]+)$/.exec(item.trim()));
+	if (!items.length || items.some((item) => !item)) return question;
+	const dirs = [join(sharedLat(folder), 'decisions'), join(folder, '.lat/v2/decisions')];
+	const shown = items.map((item) => {
+		const [, id, revision] = item!;
+		const title = recordTitle(dirs, id);
+		return { title, text: title ? `${title}（${id} ${revision}）` : `${id} ${revision}` };
+	});
+	return shown.some((each) => each.title) ? shown.map((each) => each.text).join('；') : question;
+}
+
 /** The hcom tag of a run: `auto-<task>-<run>`, so its agent's name says which task and run it is. */
 export function runTag(taskId: string, runId: string): string {
 	return `auto-${taskId}-${runId.split('-').at(-1)!.slice(0, 6)}`;
@@ -114,10 +177,11 @@ export function blockedReason(detail: string): string {
 /** Why a run whose agent never got a session failed. */
 export const NEVER_STARTED = `Agent 開了 ${NO_SESSION_MINUTES} 分鐘仍沒有啟動（hcom 一直沒有它的工作階段）`;
 
-/** How a reply ends a run: its last line alone, `DONE` or `FAILED: <reason>`. */
+/** How a reply ends a run: its last line alone, `DONE` (or the new LAT's `DONE: <result>`, #936)
+ *  or `FAILED: <reason>`. */
 export function verdictOf(reply: string): { status: 'success' } | { status: 'failed'; reason: string } | null {
 	const last = reply.trimEnd().split('\n').at(-1)?.trim() ?? '';
-	if (last === 'DONE') return { status: 'success' };
+	if (/^DONE(?:\s*[:：].*)?$/.test(last)) return { status: 'success' };
 	const failed = /^FAILED\s*:?\s*(.*)$/.exec(last);
 	if (failed) return { status: 'failed', reason: failed[1] ? `Agent 回覆失敗：${failed[1]}` : 'Agent 回覆失敗，沒寫原因' };
 	return null;

@@ -133,6 +133,7 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'PUT /api/translate-mode': ['pass', '改翻譯設定'],
 	'POST /api/quota/redeem': ['pass', '兌換額度'],
 	'POST /api/quota/account': ['pass', '改 Codex 帳號權重或啟用'],
+	'POST /api/quota/reserve': ['pass', '改 Codex 帳號保留額度'],
 	'POST /api/refresh': ['pass', '重新整理看板'],
 	'POST /api/translate': ['pass', '翻譯'],
 	'POST /api/voice': ['pass', '語音轉文字'],

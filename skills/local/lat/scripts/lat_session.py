@@ -12,7 +12,7 @@ import time
 
 CLIENTS = {'codex': 'CODEX_THREAD_ID', 'claude': 'CLAUDE_CODE_SESSION_ID'}
 EVENTS = {'SessionStart': '^(compact|resume)$', 'Stop': None, 'UserPromptSubmit': None,
-          'PreToolUse': 'Bash', 'PostToolUse': 'Write|Edit|MultiEdit|apply_patch'}
+          'PreToolUse': 'Bash|Write|Edit|MultiEdit|NotebookEdit|apply_patch|Agent|Task', 'PostToolUse': 'Write|Edit|MultiEdit|apply_patch'}
 LEGACY = Path.home() / '.agents/skills/lat-legacy/scripts/lat-session.py'
 
 
@@ -39,6 +39,11 @@ def session_path(client, sid):
         raise ValueError(f'Provide a valid session ID via {CLIENTS[client]} or hook payload')
     root = os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state'
     return Path(root) / 'lat2/sessions' / f'{client}-{sid}.json'
+
+
+def clear_start(path):
+    """Activation or deactivation answers the hook's start instruction (#933)."""
+    (path.parents[1] / 'autostart' / path.name).unlink(missing_ok=True)
 
 
 def _bindings():
@@ -91,14 +96,16 @@ def session(args):
         workspace = args.workspace.resolve(strict=True)
         if record.get('status') != 'active':
             agent = os.environ.get('HCOM_INSTANCE_NAME', sid)
-            if (path.parents[1] / 'legacy-only').exists():
+            if getattr(args, 'legacy', False) or (path.parents[1] / 'legacy-only').exists():
                 from lat_rollback import activate_legacy
-                return activate_legacy(args.client, workspace, agent)
+                activate_legacy(args.client, workspace, agent)
+                return clear_start(path)
             number, ledger = lat_ledger.activate(workspace, sid, agent, args.integration_branch)
             write(path, dict(version=2, client=args.client, session_id=sid, status='active',
                              workspace=str(workspace), agent=agent, round=number, ledger=ledger,
                              started_at_utc=lat_ledger.now()))
-        elif record['workspace'] != str(workspace):
+            clear_start(path)
+        elif record['workspace'] != str(workspace) or getattr(args, 'legacy', False):
             raise ValueError('Deactivate the current workspace first')
         else:
             agent = record['agent']
@@ -121,6 +128,7 @@ def session(args):
             if ask := sys.modules.get('lat_ask'):
                 ask.close_grant(Path(record['workspace']), sid, record['round'], args.reason or 'deactivate')
             write(path, dict(record, status='inactive', force_reason=args.reason, delivery_error=reason))
+            clear_start(path)
             board_unbind(sid)
     print(path)
 
@@ -205,7 +213,9 @@ def legacy_session(client, sid, cwd, state):
                 continue
             except (OSError, ValueError):
                 return True  # Let v1 report a damaged recovery record.
-            return not isinstance(old, dict) or (old.get('client') == client and old.get('session_id') == sid)
+            if not isinstance(old, dict):
+                return True
+            return old if (old.get('client'), old.get('session_id')) == (client, sid) else False
     return False
 
 
@@ -220,17 +230,30 @@ def hook(client):
         record = {}
     if (record.get('version'), record.get('client'), record.get('session_id'),
             record.get('status')) != (2, client, sid, 'active'):
-        if (path.parents[1] / 'legacy-only').exists() or legacy_session(
-                client, sid, payload.get('cwd'), path.parents[2]):
-            return subprocess.run([sys.executable, LEGACY, 'hook', '--client', client],
-                                  input=raw).returncode
-        # A fresh session is on the new route, with no controller duties until activation.
+        import lat_autostart
+        event = payload.get('hook_event_name')
+        # Legacy hooks only ever saw Bash here; edits reach the router for the start guard (#933).
+        legacy_edit = event == 'PreToolUse' and payload.get('tool_name', 'Bash') != 'Bash'
+        legacy_only = (path.parents[1] / 'legacy-only').exists()
+        legacy = legacy_session(client, sid, payload.get('cwd'), path.parents[2])
+        # An ended legacy controller ignores prompts, so `/lat` there starts a new one (#933).
+        restart = (event == 'UserPromptSubmit' and lat_autostart.command(payload.get('prompt'))
+                   and lat_autostart.user_facing(payload) and legacy is not True
+                   and not (legacy and legacy.get('status') == 'active'))
+        if (legacy or legacy_only) and not restart:
+            return 0 if legacy_edit else subprocess.run(
+                [sys.executable, LEGACY, 'hook', '--client', client], input=raw).returncode
+        # A fresh session has no controller duties until activation; `/lat` activates it here.
+        if event == 'UserPromptSubmit':
+            return lat_autostart.prompt(client, payload, path, legacy_only)
+        if event == 'PreToolUse':
+            return lat_autostart.guard(client, payload, path)
         return
     if payload.get('hook_event_name') == 'SessionStart' and payload.get('source') in ('compact', 'resume'):
         # A resumed session may sit in a new Herdr pane; keep the board pointing at it.
         board_bind(client, sid, record['agent'], record['workspace'], hint=False)
         return recover(record)
-    if payload.get('hook_event_name') == 'PreToolUse':
+    if payload.get('hook_event_name') == 'PreToolUse' and payload.get('tool_name', 'Bash') == 'Bash':
         from lat_close import close_check
         return close_check(record, payload)
     if payload.get('hook_event_name') == 'Stop':
@@ -396,6 +419,13 @@ def install(args):
             raise ValueError(f'Remove duplicate LAT handlers from {event} in {path} and retry')
         if owned:
             group, handler = owned[0]
+            if group.get('matcher') == 'Bash' and event == 'PreToolUse':
+                # Before #933 only Bash went through the router; leave other handlers on Bash.
+                if len(group['hooks']) > 1:
+                    group['hooks'].remove(handler)
+                    group = dict(matcher=matcher, hooks=[handler])
+                    groups.append(group)
+                group['matcher'] = matcher
             if group.get('matcher') != matcher:
                 raise ValueError(f'Check the LAT matcher for {event} in {path} and retry')
             handler['command'] = command
@@ -419,6 +449,7 @@ def register(groups):
     start.add_argument('--integration-branch')
     start.add_argument('--duty-text')
     start.add_argument('--duty-expected')
+    start.add_argument('--legacy', action='store_true', help='Activate legacy LAT instead (as /lat-legacy does)')
     duty = actions.add_parser('duty', help='Update the active controller’s board duty')
     duty.add_argument('--workspace', type=Path, default=Path.cwd())
     duty.add_argument('--text', required=True)
