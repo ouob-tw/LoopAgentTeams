@@ -41,6 +41,34 @@ def session_path(client, sid):
     return Path(root) / 'lat2/sessions' / f'{client}-{sid}.json'
 
 
+def _bindings():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'herdr-panel'))
+    import bindings
+    return bindings
+
+
+def board_bind(client, sid, agent, workspace, hint=True):
+    """Register the controller in the board's binding list; never fail the caller."""
+    ids = [os.environ.get(name) for name in ('HERDR_WORKSPACE_ID', 'HERDR_TAB_ID', 'HERDR_PANE_ID')]
+    if not all(ids):
+        if hint:
+            print('Not inside Herdr, so the board will not list this controller. Run lat_panel.py bind '
+                  '--help inside Herdr to register it.', file=sys.stderr)
+        return
+    try:
+        _bindings().bind_controller(agent, client, sid, workspace, *ids)
+    except Exception as error:  # A damaged binding file must not undo an activation.
+        print(f'Active, but board binding failed: {error!r}', file=sys.stderr)
+
+
+def board_unbind(sid):
+    """Drop a retired controller from the board list; never fail the caller."""
+    try:
+        _bindings().unbind_controller(sid)
+    except Exception as error:
+        print(f'Retired, but board unbinding failed: {error!r}', file=sys.stderr)
+
+
 def session(args):
     if args.action == 'install':
         return install(args)
@@ -72,6 +100,9 @@ def session(args):
                              started_at_utc=lat_ledger.now()))
         elif record['workspace'] != str(workspace):
             raise ValueError('Deactivate the current workspace first')
+        else:
+            agent = record['agent']
+        board_bind(args.client, sid, agent, workspace)
         if duty:
             try:
                 lat_duty.save(sid, *duty)
@@ -90,6 +121,7 @@ def session(args):
             if ask := sys.modules.get('lat_ask'):
                 ask.close_grant(Path(record['workspace']), sid, record['round'], args.reason or 'deactivate')
             write(path, dict(record, status='inactive', force_reason=args.reason, delivery_error=reason))
+            board_unbind(sid)
     print(path)
 
 
@@ -195,6 +227,8 @@ def hook(client):
         # A fresh session is on the new route, with no controller duties until activation.
         return
     if payload.get('hook_event_name') == 'SessionStart' and payload.get('source') in ('compact', 'resume'):
+        # A resumed session may sit in a new Herdr pane; keep the board pointing at it.
+        board_bind(client, sid, record['agent'], record['workspace'], hint=False)
         return recover(record)
     if payload.get('hook_event_name') == 'PreToolUse':
         from lat_close import close_check

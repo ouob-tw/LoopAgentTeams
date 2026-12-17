@@ -17,7 +17,8 @@ class Session(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
         self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=os.environ['PATH'],
-                        CODEX_THREAD_ID='session1', CLAUDE_CODE_SESSION_ID='session1')
+                        CODEX_THREAD_ID='session1', CLAUDE_CODE_SESSION_ID='session1',
+                        HERDR_PLUGIN_CONFIG_DIR=str(self.home / 'panel-config'))
         self.legacy = self.home / '.agents/skills/lat-legacy/scripts/lat-session.py'
         self.legacy.parent.mkdir(parents=True)
         # A sentinel proves exact forwarding even when v1 would be silent.
@@ -305,3 +306,83 @@ class Skill(unittest.TestCase):
             help_text = subprocess.check_output([sys.executable, CLI, *args, '--help'], text=True)
             for name in ('activate', 'deactivate', 'install', 'hook'):
                 self.assertIn(name, help_text)
+
+class BoardBinding(unittest.TestCase):
+    """#932: activate registers the controller on the board; deactivate removes it."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='lat932-')
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=os.environ['PATH'],
+                        CODEX_THREAD_ID='session1')
+        self.config = self.home / 'panel-config'
+        self.env.update(HERDR_PLUGIN_CONFIG_DIR=str(self.config), HCOM_INSTANCE_NAME='ctl')
+
+    def cli_full(self, *args):
+        return subprocess.run([sys.executable, CLI, 'session', *args], env=self.env, cwd=self.home,
+                              text=True, capture_output=True, check=True)
+
+    def bound(self):
+        file = self.config / 'bindings.json'
+        return json.loads(file.read_text())['bindings'] if file.exists() else {}
+
+    def in_herdr(self):
+        self.env.update(HERDR_WORKSPACE_ID='w1', HERDR_TAB_ID='t1', HERDR_PANE_ID='p1')
+
+    def names(self):
+        out = subprocess.run([sys.executable, SKILL / 'herdr-panel/lat_panel.py', 'board', 'list'],
+                             env=self.env, cwd=self.home, text=True, capture_output=True, check=True).stdout
+        data = json.loads(out)
+        items = data if isinstance(data, list) else next(v for v in data.values() if isinstance(v, list))
+        return [item.get('hcom_name') or item.get('name') for item in items]
+
+    def test_inside_herdr_activate_binds_once_and_deactivate_unbinds(self):
+        self.in_herdr()
+        self.cli_full('activate')
+        self.assertEqual(self.names(), ['ctl'])
+        self.cli_full('activate')
+        binding = self.bound()['session1']
+        self.assertEqual(self.names(), ['ctl'])
+        self.assertEqual((binding['hcom_name'], binding['client'], binding['workspace'],
+                          binding['herdr_workspace'], binding['herdr_tab'], binding['herdr_pane']),
+                         ('ctl', 'codex', str(self.home.resolve()), 'w1', 't1', 'p1'))
+        self.cli_full('deactivate')
+        self.assertEqual(self.names(), [])
+
+    def test_new_round_binds_new_agent_name(self):
+        self.in_herdr()
+        self.cli_full('activate')
+        self.cli_full('deactivate')
+        self.env['HCOM_INSTANCE_NAME'] = 'ctl2'
+        self.cli_full('activate')
+        self.assertEqual(self.names(), ['ctl2'])
+        self.assertIn('ctl2', self.bound()['session1']['questions_path'])
+
+    def test_corrupt_same_sid_entry_does_not_fail_activation(self):
+        self.in_herdr()
+        self.cli_full('activate')
+        file = self.config / 'bindings.json'
+        data = json.loads(file.read_text())
+        good = data['bindings']['session1']
+        for broken in ('text', {k: v for k, v in good.items() if k != 'questions_path'}):
+            data['bindings']['session1'] = broken
+            file.write_text(json.dumps(data))
+            result = self.cli_full('activate')
+            self.assertIn('board binding failed', result.stderr)
+
+    def test_resume_in_new_pane_refreshes_binding(self):
+        self.in_herdr()
+        self.cli_full('activate')
+        self.env['HERDR_PANE_ID'] = 'p2'
+        payload = json.dumps(dict(hook_event_name='SessionStart', source='resume',
+                                  session_id='session1', cwd=str(self.home)))
+        subprocess.run([sys.executable, CLI, 'session', 'hook', '--client', 'codex'], env=self.env,
+                       cwd=self.home, input=payload, text=True, capture_output=True, check=True)
+        self.assertEqual(self.bound()['session1']['herdr_pane'], 'p2')
+
+    def test_outside_herdr_activate_succeeds_with_hint(self):
+        result = self.cli_full('activate')
+        self.assertEqual(self.names(), [])
+        self.assertIn('Not inside Herdr', result.stderr)
+        self.assertIn('lat_panel.py bind', result.stderr)
+        self.assertEqual(self.cli_full('deactivate').returncode, 0)
