@@ -56,6 +56,20 @@ export interface QuotaAccount {
 	/** Codex: the account's weight in CPA's weighted round robin, as CPA lists it (1 when none is
 	 *  set); null when the list's value is not a number. */
 	weight?: number | null;
+	/** Codex: the account's weekly reserve (ouob-tw/LoopAgentTeams-work#931), as the board keeps it. */
+	reserve?: AccountReserve;
+}
+
+/** An account's weekly reserve: CPA stops using it once its weekly quota left is at or under
+ *  `percent`, and uses it again once the weekly window resets above it. `held`: the reserve rule
+ *  turned it off (保留中); `exception`: turned on by hand while under the reserve, left on until the
+ *  weekly reset; `problem`: why the rule did nothing now, in fixed words. */
+export interface AccountReserve {
+	/** null: no reserve. */
+	percent: number | null;
+	held: boolean;
+	exception: boolean;
+	problem?: string;
 }
 
 /** One credit that can still be redeemed: its name as ChatGPT gives it, and when it expires.
@@ -151,6 +165,52 @@ export function changeText(result: AccountChangeResult): string {
 	if (result.code === 'unsure') return `已送出，但讀不回結果：${result.reason}`;
 	return CHANGE_TEXT[result.code];
 }
+
+/** The reserve a page may set: an integer percent of the weekly quota, 0–100; empty is none. */
+export const RESERVE_MIN = 0;
+export const RESERVE_MAX = 100;
+
+/** Why a typed reserve cannot be saved, in the words the page shows; null when it can (empty is no reserve). */
+export function reserveProblem(typed: string): string | null {
+	const value = typed.trim().replace(/%$/, '').trim();
+	if (!value) return null;
+	if (!/^[+-]?\d+$/.test(value)) return `要是 ${RESERVE_MIN}–${RESERVE_MAX} 的整數，或留空不保留`;
+	const percent = Number(value);
+	if (percent < RESERVE_MIN || percent > RESERVE_MAX) return `範圍是 ${RESERVE_MIN}–${RESERVE_MAX}，或留空不保留`;
+	return null;
+}
+
+/** A typed reserve as sent: the percent, or null for none. Only for one `reserveProblem` passed. */
+export const reserveValue = (typed: string): number | null => {
+	const value = typed.trim().replace(/%$/, '').trim();
+	return value ? Number(value) : null;
+};
+
+/** What saving a reserve came to: `ok` with the reserve kept; `gone`: the board does not have the account. */
+export type ReserveResult = { code: 'ok'; percent: number | null } | { code: 'gone' } | { code: 'failed'; reason: string };
+
+/** Why the reserve rule did nothing now, or failed: fixed words, never CPA's text. */
+export const RESERVE_REASONS = {
+	unreadable: '讀不到每週用量，暫不自動切換',
+	noWeekly: '沒有每週額度，保留不適用',
+	unknown: 'CPA 狀態不明，暫不自動切換',
+	disableFailed: '自動停用失敗',
+	enableFailed: '自動啟用失敗',
+	unsaved: '看板存不了保留設定'
+} as const;
+
+/** The state word an account the reserve rule turned off shows on its card. */
+export const RESERVE_NOTE = '保留額度';
+
+/** The line saving a reserve shows. */
+export function reserveText(result: ReserveResult): string {
+	if (result.code === 'ok') return result.percent === null ? '已儲存：不保留' : `已儲存：剩 ${result.percent}% 以下停用`;
+	if (result.code === 'gone') return CHANGE_TEXT.gone;
+	return `沒有儲存：${result.reason}`;
+}
+
+/** The weekly window of an account's windows, by its length (7 天); null without one. */
+export const weeklyWindow = (windows: QuotaWindow[]) => windows.find((window) => window.label === '7 天') ?? null;
 
 /** The day and time a credit expires, on Taiwan's clock, with the year when it is not this one's. */
 export function expiryText(expiresAt: number | null, now: number): string {

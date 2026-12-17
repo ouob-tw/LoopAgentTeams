@@ -37,8 +37,9 @@ import { addFile, createSourceWatcher, type WatchTargets } from './watch.ts';
 import { HEARTBEAT_MS as ASK_HEARTBEAT_MS, isAskFile, notifyExecuted, readAsks, settleAsks, touchHeartbeat } from './board-asks.ts';
 import type { BoardAsk } from '../board/board-asks.ts';
 import { isRequestFile, openRequests } from './demo-share-requests.ts';
-import type { AccountChange, AccountChangeResult, QuotaSnapshot, RedeemResult } from '../board/quota.ts';
+import type { AccountChange, AccountChangeResult, QuotaSnapshot, RedeemResult, ReserveResult } from '../board/quota.ts';
 import { createQuotaPoller, readClaudeQuota, createCodexQuotaReader } from './quota.ts';
+import { fileReserveStore } from './codex-reserve.ts';
 import type { PdSnapshot } from '../board/pd.ts';
 import { createPdPoller, readPdPending } from './pd.ts';
 import { loadUsageStyle, saveUsageStyle } from './usage-style.ts';
@@ -122,6 +123,9 @@ export interface Board {
 	/** Change the Codex account `resetKey` in CPA, its weight or whether CPA uses it, and read it
 	 *  back; the tab is read again at once (ouob-tw/LoopAgentTeams-work#926). */
 	changeCodexAccount(resetKey: string, change: AccountChange): Promise<AccountChangeResult>;
+	/** Set the Codex account `resetKey`'s weekly reserve, 0–100 or null for none, kept in the board's
+	 *  state directory; the tab is read again at once (ouob-tw/LoopAgentTeams-work#931). */
+	setCodexReserve(resetKey: string, percent: number | null): Promise<ReserveResult>;
 	/** pd's waiting requests as last read; null until the first reading is done. */
 	pd(): PdSnapshot | null;
 	/** The 自動化 tab's tasks and runs; every change goes to the open pages as an `automation` event. */
@@ -310,7 +314,8 @@ function createBoard(): Board {
 		now: config.now,
 		onReset: () => quotaPoller.refresh(),
 		onRedeem: () => quotaPoller.refresh(),
-		onChange: () => quotaPoller.refresh()
+		onChange: () => quotaPoller.refresh(),
+		reserves: fileReserveStore(config.stateDir)
 	});
 	// Read on its own timer, not with the board's sources: a slow or failing read leaves the rest alone.
 	const quotaPoller = createQuotaPoller(
@@ -1032,6 +1037,7 @@ function createBoard(): Board {
 		quota: () => quotaPoller.current(),
 		redeemCodexReset: (resetKey, creditKey) => codexQuota.redeem(resetKey, creditKey),
 		changeCodexAccount: (resetKey, change) => codexQuota.change(resetKey, change),
+		setCodexReserve: (resetKey, percent) => codexQuota.setReserve(resetKey, percent),
 		pd: () => pdPoller.current(),
 		automation,
 		taskProposals,

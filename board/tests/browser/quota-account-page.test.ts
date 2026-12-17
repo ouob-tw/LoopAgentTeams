@@ -1,5 +1,6 @@
 // A Codex account's weight and on/off on the 額度 tab in a real browser, on the built board with a
-// fake CPA (ouob-tw/LoopAgentTeams-work#926): each card shows its weight and a switch; a weight that
+// fake CPA (ouob-tw/LoopAgentTeams-work#926): each account's row in 「Codex 帳號設定」 at the bottom
+// of the tab (#931) shows its weight and a switch, the cards none; a weight that
 // is not an integer 1–1000000 is held back with why and nothing is sent; 儲存 and Enter save it and
 // CPA keeps it; the switch turns an account off and on, the account staying on the tab; turning off
 // the only account in use asks first, 取消 sends nothing; CPA failing shows why and the controls go
@@ -50,7 +51,7 @@ afterAll(async () => {
 	await cpa?.close();
 });
 
-const settings = (email: string) => `.quota [data-client="codex"] [data-account-settings="${email}"]`;
+const settings = (email: string) => `.quota [data-codex-settings] [data-account-settings="${email}"]`;
 const A = settings(START[0].email!);
 const B = settings(START[1].email!);
 const C = settings(START[2].email!);
@@ -67,6 +68,10 @@ async function visit(width: number) {
 	await tab.send('Page.navigate', { url: `${fixture.url}/?tab=quota` });
 	await tab.boardStarted();
 	await tab.until(`document.querySelectorAll('.quota [data-account-settings]').length === 3`, 'the account settings');
+	// The cards show usage only: no weight, switch or reserve on them.
+	expect(await tab.eval(`document.querySelectorAll('.quota [data-client="codex"] .card').length === 3 && !document.querySelector('.quota [data-client="codex"] :is(input, button, [data-account-settings])')`)).toBe(true);
+	// The settings come last on the tab, below the reset credits.
+	expect(await tab.eval(`document.querySelector('.quota').lastElementChild.matches('[data-codex-settings]')`)).toBe(true);
 }
 
 async function press(selector: string) {
@@ -82,13 +87,13 @@ const value = (box: string) => tab.eval<string>(`document.querySelector('${box} 
 const on = (box: string) => tab.eval<boolean>(`document.querySelector('${box} .switch').getAttribute('aria-checked') === 'true'`);
 const text = (box: string, part: string) => tab.eval<string>(`document.querySelector('${box} ${part}')?.innerText.replace(/\\s+/g, ' ') ?? ''`);
 /** The card's state word, as the header line shows it. */
-const state = (email: string) => tab.eval<string>(`[...document.querySelectorAll('.quota [data-client="codex"] .card')].find((card) => card.querySelector('[data-account-settings="${email}"]')).querySelector('.state').innerText`);
+const state = (email: string) => tab.eval<string>(`[...document.querySelectorAll('.quota [data-client="codex"] .card')].find((card) => card.querySelector('.email').title === ${JSON.stringify(email)}).querySelector('.state').innerText`);
 
 /** Every control in the settings at least 44px each way. */
 const TAPPABLE = `[...document.querySelectorAll('.quota [data-account-settings] :is(button, input)')].every((node) => { const r = node.getBoundingClientRect(); return r.width >= 44 && r.height >= 44; })`;
 /** Every piece of text in the settings at least 16px (ui-baseline); the smallest found otherwise. */
 const SMALLEST = `Math.min(...[...document.querySelectorAll('.quota [data-account-settings], .quota [data-account-settings] *')].filter((node) => node.tagName === 'INPUT' || [...node.childNodes].some((child) => child.nodeType === 3 && child.textContent.trim())).map((node) => parseFloat(getComputedStyle(node).fontSize)))`;
-/** The weight and the switch share one row, the switch at the card's right. */
+/** The weight and the switch share one row, the switch at the row's right. */
 const ONE_ROW = (box: string) =>
 	`(() => { const q = (s) => document.querySelector('${box} ' + s).getBoundingClientRect(); const i = q('input'), s = q('.switch'), c = document.querySelector('${box}').getBoundingClientRect(); return Math.abs((i.top + i.bottom) / 2 - (s.top + s.bottom) / 2) < 2 && c.right - s.right < 2 })()`;
 
@@ -110,7 +115,7 @@ for (const [round, width] of WIDTHS.entries()) {
 		expect(await tab.eval<number>(SMALLEST)).toBeGreaterThanOrEqual(16);
 		expect(await tab.eval(FITS)).toBe(true);
 		for (const box of [A, B, C]) expect(await tab.eval(ONE_ROW(box))).toBe(true);
-		await shot(tab, `account-${width}-start`, { box: '.quota [data-client="codex"]' });
+		await shot(tab, `account-${width}-start`, { box: '.quota [data-codex-settings]' });
 
 		// A weight that cannot be saved: why, 儲存 held back, Enter sends nothing.
 		for (const [typed, why] of [
@@ -152,7 +157,7 @@ for (const [round, width] of WIDTHS.entries()) {
 
 		// While a change is on its way the row keeps its height and the switch stays put (P2798: at
 		// 375px a longer 儲存中… label pushed the switch to a second row).
-		const ROW = `(() => { const card = document.querySelector('${B}').closest('.card').getBoundingClientRect(); const s = document.querySelector('${B} .switch').getBoundingClientRect(); const i = document.querySelector('${B} input').getBoundingClientRect(); return [card.height, s.left - card.left, s.top - card.top, Math.abs((i.top + i.bottom) / 2 - (s.top + s.bottom) / 2)]; })()`;
+		const ROW = `(() => { const card = document.querySelector('${B}').closest('.row').getBoundingClientRect(); const s = document.querySelector('${B} .switch').getBoundingClientRect(); const i = document.querySelector('${B} input').getBoundingClientRect(); return [card.height, s.left - card.left, s.top - card.top, Math.abs((i.top + i.bottom) / 2 - (s.top + s.bottom) / 2)]; })()`;
 		const steady = (before: number[], during: number[]) => {
 			expect(Math.abs(during[0] - before[0])).toBeLessThanOrEqual(1);
 			expect(Math.abs(during[1] - before[1])).toBeLessThanOrEqual(1);
@@ -172,7 +177,7 @@ for (const [round, width] of WIDTHS.entries()) {
 			steady(dirty, await tab.eval<number[]>(ROW));
 			// Seen to be on its way: a spinner in 儲存's place, the screen-reader status says so.
 			expect(await tab.eval(`!!document.querySelector('${B} .save .spinner') && getComputedStyle(document.querySelector('${B} .save')).opacity === '1'`)).toBe(true);
-			expect(await text(B, '.sr-only')).toBe('儲存中');
+			expect(await text(B, '.sr-only[role="status"]')).toBe('儲存中');
 			// Its name for a screen reader stays while the label is hidden.
 			const name = await tab.send('Accessibility.getFullAXTree');
 			expect((name.nodes as { role?: { value: string }; name?: { value: string }; ignored?: boolean }[]).some((node) => !node.ignored && node.role?.value === 'button' && node.name?.value === '儲存')).toBe(true);
@@ -187,7 +192,7 @@ for (const [round, width] of WIDTHS.entries()) {
 			// The knob spins, and the line that said 已儲存 now says the switch is on its way.
 			expect(await tab.eval(`!!document.querySelector('${B} .knob.spinner')`)).toBe(true);
 			expect(await text(B, '.result')).toBe('切換中…');
-			expect(await text(B, '.sr-only')).toBe('切換中');
+			expect(await text(B, '.sr-only[role="status"]')).toBe('切換中');
 			await shot(tab, `account-${width}-switching`, { box: B });
 			open();
 			cpa.patchGate = null;
@@ -254,7 +259,7 @@ for (const [round, width] of WIDTHS.entries()) {
 
 		// The other theme: every text and frame still seen.
 		await tab.eval(`document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'`);
-		await shot(tab, `account-${width}-other-theme`, { box: '.quota [data-client="codex"]' });
+		await shot(tab, `account-${width}-other-theme`, { box: '.quota [data-codex-settings]' });
 		await tab.eval(`document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'`);
 		// CPA refusing the key (last round only: the key stays refused): kept data, the controls shut,
 		// the account that was off shown neither on nor off.
@@ -263,7 +268,7 @@ for (const [round, width] of WIDTHS.entries()) {
 			await tab.until(`document.querySelector('${C} .switch .word')?.innerText === '狀態不明'`, 'the state not known');
 			expect(await tab.eval(`!document.querySelector('${C} [role="switch"]')`)).toBe(true);
 			expect(await tab.eval(`[...document.querySelectorAll('.quota [data-account-settings] :is(input, button)')].every((node) => node.disabled)`)).toBe(true);
-			await shot(tab, `account-${width}-refused`, { box: '.quota [data-client="codex"]' });
+			await shot(tab, `account-${width}-refused`, { box: '.quota [data-codex-settings]' });
 		}
 	}, TEST_MS);
 }
