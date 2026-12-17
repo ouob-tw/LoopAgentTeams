@@ -19,13 +19,14 @@ SKILL = LAT.parents[1] / 'SKILL.md'
 COMMAND = re.compile(r'\s*(?:<command-message>[^<]*</command-message>\s*)?'
                      r'(?:<command-name>/(lat|lat2|lat-legacy)</command-name>|[/$](lat|lat2|lat-legacy)(?=\s|$))')
 OPT_OUT = re.compile(r'(?:不用|不要|別用|不需要|免|先不)\s*(?:開|啟用|走|用)?\s*LAT|\b(?:no|without|skip)\s+LAT\b', re.I)
-# Per clause: a change verb always counts; a word that also names a thing (部署紀錄, 更新紀錄, the
-# build) counts only when the clause has no lookup verb.
+# Per clause: a change verb always counts. A word that also names a thing counts unless it is followed
+# by a noun (部署紀錄, deploy logs) or comes after a lookup verb (查一下更新紀錄, explain the build).
 CHANGE = re.compile(
     r'修(?:正|復|改|好|掉|一下)|修.{0,30}?(?:bug|錯誤|問題|壞)|改(?:成|為|掉|一下|善|好|寫|版|大|小|用|名)'
     r'|把.{1,30}?(?:改|換|移|放|拿掉|刪|加|調)|新增|加(?:上|入|一個|個)|增加|移除|刪(?:除|掉)|拿掉|調整|換成|移到|放到|搬到'
     r'|做(?:一個|個)|新需求|\b(?:fix|add|implement|change|remove|refactor|rename|migrate)\b', re.I)
 WEAK = re.compile(r'部署|上線|建立|更新|實作|重構|開發|bug|\b(?:deploy|build|create|update)\b', re.I)
+NOUN = re.compile(r'\s*(?:紀錄|記錄|狀態|歷史|日誌|結果|報告|時間|logs?|history|status|notes?|records?|output|results?|reports?)\b', re.I)
 LOOKUP = re.compile(r'查|看看|看一下|找|說明|解釋|告訴我|列出|\b(?:check|look|explain|show|list|find)\b', re.I)
 CLAUSE = re.compile(r'[，。；;,.!！\n]|然後|接著|之後|再|並且?|\b(?:and|then)\b', re.I)
 QUESTION = re.compile(r'[?？]\s*$|嗎|呢\s*$|為什麼|為啥|怎麼|是不是|有沒有|能不能'
@@ -35,9 +36,12 @@ CHANGE_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'Ag
 WRITERS = {'mv', 'cp', 'rm', 'trash', 'trash-put', 'touch', 'mkdir', 'install', 'patch', 'truncate', 'apply_patch'}
 GIT_WRITES = {'commit', 'merge', 'push', 'cherry-pick', 'rebase', 'mv', 'rm', 'apply', 'am'}
 WRAPPERS = {'sudo', 'env', 'command', 'nohup', 'time', 'timeout', 'nice', 'exec', 'xargs'}
+WRAPPER_VALUES = {'-u', '-g', '-s', '-k', '-n', '-C', '-D', '-p', '-I', '-L', '-P', '-d', '-E', '--user', '--group',
+                  '--signal', '--kill-after', '--chdir', '--adjustment', '--max-args', '--max-procs'}
 SHELLS = {'sh', 'bash', 'zsh', 'dash'}
 HCOM_LAUNCH = re.compile(r'\d+|claude|codex|gemini|opencode|pi|f|r')
-OPERATORS = {'|', '||', '&', '&&', ';', ';;', '(', ')', '\n'}
+OPERATORS = {'|', '||', '&', '&&', ';', ';;', '(', ')', '\n', '|&'}
+LAUNCHERS = {('spawn.py', 'spawn'), ('lat.py', 'dispatch'), ('lat-dispatch.py', None)}
 
 
 def command(prompt):
@@ -51,27 +55,36 @@ def change_request(prompt):
     text = unicodedata.normalize('NFKC', prompt)[:4000].strip()
     if not text or text.startswith('<'):
         return False  # HCOM deliveries and client notices are not the user's requests.
-    if not any(CHANGE.search(part) or WEAK.search(part) and not LOOKUP.search(part)
-               for part in CLAUSE.split(text)):
+    if not any(CHANGE.search(part) or any(not NOUN.match(part, word.end()) and not LOOKUP.search(part[:word.start()])
+                                          for word in WEAK.finditer(part)) for part in CLAUSE.split(text)):
         return False
     return not QUESTION.search(text) or bool(ORDER.search(text))
 
 
+def unquote(word):
+    try:
+        return ''.join(shlex.split(word)) if word[:1] in ('"', "'") else word
+    except ValueError:
+        return word
+
+
 def changes(shell, depth=0):
-    """Whether a shell command (string or argv list) writes files, commits or dispatches."""
+    """Whether a shell command (string or argv list) writes files, commits or dispatches.
+
+    Tokens keep their quotes, so quoted text (rg ">" file) is never an operator, redirect or launcher.
+    """
     if isinstance(shell, list):
-        words = [str(word) for word in shell]
-    elif isinstance(shell, str):
-        try:
-            lexer = shlex.shlex(shell, posix=True, punctuation_chars=True)
-            lexer.whitespace_split = True
-            words = list(lexer)
-        except ValueError:
-            return True  # Unreadable while a start instruction is open: ask for LAT first.
-    else:
+        shell = shlex.join(map(str, shell))
+    if not isinstance(shell, str):
         return False
     if depth > 3:
         return True
+    try:
+        lexer = shlex.shlex(shell, posix=False, punctuation_chars='();<>|&\n')
+        lexer.whitespace, lexer.whitespace_split = ' \t\r', True
+        words = list(lexer)
+    except ValueError:
+        return True  # Unreadable while a start instruction is open: ask for LAT first.
     segment = []
     for word in [*words, ';']:
         if word not in OPERATORS:
@@ -85,16 +98,31 @@ def changes(shell, depth=0):
 
 def writes(words, depth):
     for index, word in enumerate(words[:-1]):
-        if word in ('>', '>>', '>|') and not words[index + 1].startswith(('/dev/', '/tmp/')):
+        if word in ('>', '>>', '>|') and not (index and words[index - 1].isdigit() and words[index + 1] == '&') \
+                and not unquote(words[index + 1]).startswith(('/dev/', '/tmp/', '&')):
             return True
-    words = [w for w in words if not re.fullmatch(r'\d*(?:>>?|>\||<|>&|<&|&>)', w)]
-    while words and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', words[0]):
+    for index, word in enumerate(words):
+        if (Path(word).name, words[index + 1] if index + 1 < len(words) else None) in LAUNCHERS \
+                or (Path(word).name, None) in LAUNCHERS:
+            return True
+    words = [w for w in words if w not in ('<', '>', '>>', '>|', '&')]
+    while words:
+        name = Path(unquote(words[0])).name
+        if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', words[0]):
+            words = words[1:]
+            continue
+        if name not in WRAPPERS:
+            break
         words = words[1:]
+        while words and unquote(words[0]).startswith('-'):
+            option, words = unquote(words[0]), words[1:]
+            if option in WRAPPER_VALUES:
+                words = words[1:]
+        if name == 'timeout':
+            words = words[1:]  # The duration.
     if not words:
         return False
-    if Path(words[0]).name in WRAPPERS:  # Wrapper options may take values: try each start.
-        return any(writes(words[i:], depth) for i in range(1, len(words)))
-    name, rest = Path(words[0]).name, words[1:]
+    name, rest = Path(unquote(words[0])).name, [unquote(w) for w in words[1:]]
     if name in SHELLS:
         body = next((rest[i + 1] for i, w in enumerate(rest[:-1]) if re.fullmatch(r'-\w*c\w*', w)), None)
         return body is not None and changes(body, depth + 1)
@@ -110,8 +138,7 @@ def writes(words, depth):
         return any(not w.startswith(('-', '/dev/', '/tmp/')) for w in rest)
     if name == 'hcom':
         return bool(rest) and bool(HCOM_LAUNCH.fullmatch(rest[0])) or '--hcom-prompt' in rest
-    script = ' '.join(rest)
-    return bool(re.search(r'spawn\.py\s+spawn|lat(?:\.py)?\s+dispatch|lat-dispatch', f'{name} {script}'))
+    return False
 
 
 def user_facing(payload):

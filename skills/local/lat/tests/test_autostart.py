@@ -139,11 +139,15 @@ class Autostart(unittest.TestCase):
 
     def test_guard_reads_the_program_not_the_text(self):
         for shell in ('git diff --patch HEAD', 'rg install README.md', 'git log --oneline | grep "git commit"',
-                      'ls 2>/dev/null', 'echo x 2>&1 | tee /dev/null', 'hcom send @x -- hi', 'sed -n 1p f'):
+                      'ls 2>/dev/null', 'echo x 2>&1 | tee /dev/null', 'hcom send @x -- hi', 'sed -n 1p f',
+                      'rg "lat.py dispatch" README.md', 'rg ">" README.md', 'timeout 5 rg install README.md',
+                      'cmd &>/dev/null', 'sudo -u root ls', ['rg', '>', 'f']):
             self.assertFalse(lat_autostart.changes(shell), shell)
         for shell in ('bash -lc "git commit -m fix"', ['bash', '-lc', 'git commit -m fix'], 'sudo -u x rm f',
                       'timeout 5 git push', 'git -C /x commit -m y', 'sed -i s/a/b/ f', 'echo "a" >> notes.md',
-                      'uv run --no-project python spawn.py spawn review', "echo 'unclosed"):
+                      'uv run --no-project python spawn.py spawn review', "echo 'unclosed",
+                      'git status\ngit commit -m fix', 'cd src\nmv a b', 'pwd\nhcom 1 codex --hcom-prompt x',
+                      'bash -c "pwd\ngit push"', 'uv run python /x/lat.py dispatch --x'):
             self.assertTrue(lat_autostart.changes(shell), shell)
 
     def test_activation_answers_the_instruction_and_failure_keeps_it(self):
@@ -169,10 +173,10 @@ class Autostart(unittest.TestCase):
     def test_questions_with_an_order_still_count(self):
         for prompt in ('可以幫我修這個 bug 嗎？', 'Can you add a toggle?', '把它放到最下面', '部署到正式機',
                        '更新首頁文案', '請把按鈕改大', '幫我部署', '先檢查測試結果再部署到正式機',
-                       'Check the build and deploy to staging'):
+                       'Check the build and deploy to staging', '請更新使用說明', '幫我實作查詢功能'):
             self.assertTrue(lat_autostart.change_request(prompt), prompt)
         for prompt in ('怎麼部署？', 'Is there an update?', '這個要怎麼改', '', '請問怎麼部署？', '幫我查一下部署紀錄',
-                       '幫我查一下更新紀錄', '請解釋目前的實作'):
+                       '幫我查一下更新紀錄', '請解釋目前的實作', 'Show the build and deploy logs'):
             self.assertFalse(lat_autostart.change_request(prompt), prompt)
 
     def test_agents_other_workspaces_and_opt_out_never_trigger(self):
