@@ -16,3 +16,9 @@ test('the first and the continue message both carry the three endings', () => {
 		for (const ending of ['DONE', 'FAILED: <原因>', 'ASK: <問題>']) expect(message).toContain(ending);
 	}
 });
+
+test('DONE alone or the new LAT DONE: <result> is success; a word that only starts with DONE is not (#936)', () => {
+	for (const reply of ['DONE', '做完了。\nDONE: 合併了 2 張票', 'DONE：已 deactivate', 'DONE:']) expect(verdictOf(reply)).toEqual({ status: 'success' });
+	for (const reply of ['DONEX', 'DONE 了', 'DONE: 做完\n還有一件事']) expect(verdictOf(reply)).toBeNull();
+	expect(verdictOf('FAILED: 建不起來')).toEqual({ status: 'failed', reason: 'Agent 回覆失敗：建不起來' });
+});

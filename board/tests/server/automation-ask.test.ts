@@ -744,3 +744,36 @@ test.each([
 	expect(ours()).toEqual([{ title: `${task.name} 等你回覆`, body: `${QUESTION.slice(0, 40)}…`, alert: cards[0].id }]);
 	expect((await runsOf(task.id)).find((each) => each.id === run.id)!.status).toBe('running');
 });
+
+test('an unattended controller ending DECIDE with question IDs (the new LAT): the ask, the yellow card and the push show the titles from its question records; an ID with no record stays as written (#936)', async () => {
+	expect((await send('/api/push/subscription', 'PUT', { endpoint: `${PUSH_ORIGIN}/push/phone`, keys: pushKeys.json })).status).toBeLessThan(300);
+	mkdirSync(join(work, '.lat/decisions'), { recursive: true });
+	writeFileSync(join(work, '.lat/decisions/D41.md'), '# D41 發票要開幾張\n\n- status: pending\n- session: s-ids-decide\n- version: r1\n- question: 發票要開幾張\n- options: A 1 張 / B 2 張\n\n## Card\n');
+	const task = await create({ name: '推播-題號', agent: unattendedAgent() });
+	hcomPlan([{ name: 'ids-decide' }]);
+	const started = await runNow(task.id);
+	await runWhen(task.id, started.id, (run) => run.sessionId === 's-ids-decide', 'ids-decide to be listed');
+	const from = pushes.length;
+	typed('ids-decide', '讀取並照做');
+	replies('ids-decide', ['授權範圍外，需要你決定。\nDECIDE: D41 r1, D404 r2']);
+	const run = await waitingOn(task.id, started.id, 1);
+	const shown = '發票要開幾張（D41 r1）；D404 r2';
+	expect(run.asks).toEqual([{ question: shown, askedAt: START }]);
+	const cards = await yellow(run.id);
+	expect(cards).toHaveLength(1);
+	expect(JSON.stringify(cards[0])).toContain(shown);
+	const ours = () => pushes.slice(from).map(openPush).filter((push) => push.alert === cards[0].id);
+	await eventually(async () => ours().length > 0, 3_000, 'the push');
+	expect(ours()[0]).toEqual({ title: `${task.name} 等你回覆`, body: shown, alert: cards[0].id });
+	rmSync(join(work, '.lat'), { recursive: true, force: true });
+});
+
+test('an unattended controller ending with the new LAT DONE: <result> ends the run as success (#936)', async () => {
+	const task = await create({ agent: unattendedAgent() });
+	hcomPlan([{ name: 'new-done' }]);
+	const started = await runNow(task.id);
+	await runWhen(task.id, started.id, (run) => run.sessionId === 's-new-done', 'new-done to be listed');
+	turn('new-done', '這一輪做完，已 deactivate。\nDONE: 合併了 2 張票');
+	const done = await ended(task.id, started.id);
+	expect([done.status, done.asks]).toEqual(['success', undefined]);
+});

@@ -1,0 +1,13 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/server/automation-agent.ts",
+        "board/tests/server/automation-decide.test.ts"
+      ],
+      "tests": [
+        "board/tests/server/automation-decide.test.ts"
+      ]
+    }
+  ]
+}
