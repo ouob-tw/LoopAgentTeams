@@ -392,7 +392,8 @@ export async function ensureFolderTrust(config: Pick<BoardConfig, 'trustFiles' |
 		record('asked', { extras: extras.map((extra) => extra.kind) });
 		const shown = extras.map((extra) => ({ ...extra, shown: shownFile(extra.file, where) }));
 		const answer = await confirmations.ask({ client, folder: where, extras: shown, since: new Date(config.now()).toISOString() }, config.trustConfirmMs);
-		record(answer === 'trust' ? 'user-trusted' : answer === 'cancel' ? 'user-cancelled' : 'user-no-answer');
+		// The choice is logged now; `user-trusted` only once the write is confirmed (or `failed`, with the choice).
+		if (answer !== 'trust') record(answer === 'cancel' ? 'user-cancelled' : 'user-no-answer');
 		if (answer === 'cancel') return { ok: false, reason: '你取消了：資料夾含額外設定，沒有信任，也沒有啟動。' };
 		if (answer === 'timeout') return { ok: false, reason: '資料夾含額外設定，等不到你的確認，沒有信任，也沒有啟動。' };
 	}
@@ -400,9 +401,9 @@ export async function ensureFolderTrust(config: Pick<BoardConfig, 'trustFiles' |
 		const folders = targets(client, where);
 		if (client === 'claude') await writeClaudeTrust(files.claude, folders);
 		else writeCodexTrust(files.codex, folders);
-		if (!extras.length) record('auto-trusted', { trusted: folders });
+		record(extras.length ? 'user-trusted' : 'auto-trusted', { trusted: folders });
 	} catch (error) {
-		record('failed', { reason: (error as Error).message });
+		record('failed', { reason: (error as Error).message, ...(extras.length ? { choice: 'trust' } : {}) });
 	}
 	return { ok: true };
 }

@@ -222,3 +222,36 @@ test('shownFile: relative inside the launch folder, ~ under home, full path else
 	expect(shownFile('/srv/p/.mcp.json', '/srv/p/sub')).toBe('/srv/p/.mcp.json');
 	expect(shownFile(`${home}/work/p/.mcp.json`, `${home}/work/p/sub`)).toBe('~/work/p/.mcp.json');
 });
+
+/** The folder-trust log lines (outcome, choice) written while `run` goes on. */
+async function logged(run: () => Promise<unknown>): Promise<{ outcome: string; choice?: string }[]> {
+	const lines: string[] = [];
+	const write = process.stderr.write.bind(process.stderr);
+	process.stderr.write = ((chunk: string) => (lines.push(String(chunk)), true)) as typeof process.stderr.write;
+	try {
+		await run();
+	} finally {
+		process.stderr.write = write;
+	}
+	return lines.map((line) => JSON.parse(line)).filter((entry) => entry.logger === 'folder-trust');
+}
+
+test('log: user-trusted is written after the write is confirmed; a failed write logs failed with the choice', async () => {
+	mkdirSync(join(work, '.claude'));
+	writeFileSync(join(work, '.claude/settings.json'), JSON.stringify({ hooks: { Stop: [{}] } }));
+	const answerTrust = async () => {
+		await Bun.sleep(30);
+		confirmations.resolve(confirmations.pending()[0].id, 'trust');
+	};
+	const good = await logged(() => Promise.all([ensureFolderTrust(config(), 'claude', work, confirmations), answerTrust()]));
+	expect(good.map((entry) => entry.outcome)).toEqual(['asked', 'user-trusted']);
+
+	// A lock another process holds (fresh, never released): the write fails after the wait.
+	const other = join(root, 'other');
+	mkdirSync(join(other, '.claude'), { recursive: true });
+	writeFileSync(join(other, '.claude/settings.json'), JSON.stringify({ hooks: { Stop: [{}] } }));
+	mkdirSync(`${claude}.lock`);
+	const bad = await logged(() => Promise.all([ensureFolderTrust(config(), 'claude', other, confirmations), answerTrust()]));
+	expect(bad.map((entry) => entry.outcome)).toEqual(['asked', 'failed']);
+	expect(bad[1].choice).toBe('trust');
+}, 20_000);
