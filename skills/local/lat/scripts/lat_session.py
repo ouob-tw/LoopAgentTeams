@@ -12,7 +12,7 @@ import time
 
 CLIENTS = {'codex': 'CODEX_THREAD_ID', 'claude': 'CLAUDE_CODE_SESSION_ID'}
 EVENTS = {'SessionStart': '^(compact|resume)$', 'Stop': None, 'UserPromptSubmit': None,
-          'PreToolUse': 'Bash|Write|Edit|MultiEdit|NotebookEdit|apply_patch', 'PostToolUse': 'Write|Edit|MultiEdit|apply_patch'}
+          'PreToolUse': 'Bash|Write|Edit|MultiEdit|NotebookEdit|apply_patch|Agent|Task', 'PostToolUse': 'Write|Edit|MultiEdit|apply_patch'}
 LEGACY = Path.home() / '.agents/skills/lat-legacy/scripts/lat-session.py'
 
 
@@ -48,6 +48,7 @@ def session(args):
         return hook(args.client)
     sid = os.environ.get(CLIENTS[args.client])
     path = session_path(args.client, sid)
+    import lat_autostart
     import lat_ledger
     record = json.loads(path.read_text()) if path.exists() else {}
     import lat_duty
@@ -65,11 +66,13 @@ def session(args):
             agent = os.environ.get('HCOM_INSTANCE_NAME', sid)
             if getattr(args, 'legacy', False) or (path.parents[1] / 'legacy-only').exists():
                 from lat_rollback import activate_legacy
-                return activate_legacy(args.client, workspace, agent)
+                activate_legacy(args.client, workspace, agent)
+                return lat_autostart.clear(path)
             number, ledger = lat_ledger.activate(workspace, sid, agent, args.integration_branch)
             write(path, dict(version=2, client=args.client, session_id=sid, status='active',
                              workspace=str(workspace), agent=agent, round=number, ledger=ledger,
                              started_at_utc=lat_ledger.now()))
+            lat_autostart.clear(path)
         elif record['workspace'] != str(workspace) or getattr(args, 'legacy', False):
             raise ValueError('Deactivate the current workspace first')
         if duty:
@@ -90,6 +93,7 @@ def session(args):
             if ask := sys.modules.get('lat_ask'):
                 ask.close_grant(Path(record['workspace']), sid, record['round'], args.reason or 'deactivate')
             write(path, dict(record, status='inactive', force_reason=args.reason, delivery_error=reason))
+            lat_autostart.clear(path)
     print(path)
 
 
@@ -173,7 +177,9 @@ def legacy_session(client, sid, cwd, state):
                 continue
             except (OSError, ValueError):
                 return True  # Let v1 report a damaged recovery record.
-            return not isinstance(old, dict) or (old.get('client') == client and old.get('session_id') == sid)
+            if not isinstance(old, dict):
+                return True
+            return old if (old.get('client'), old.get('session_id')) == (client, sid) else False
     return False
 
 
@@ -193,7 +199,11 @@ def hook(client):
         # Legacy hooks only ever saw Bash here; edits reach the router for the start guard (#933).
         legacy_edit = event == 'PreToolUse' and payload.get('tool_name', 'Bash') != 'Bash'
         legacy_only = (path.parents[1] / 'legacy-only').exists()
-        if not legacy_only and legacy_session(client, sid, payload.get('cwd'), path.parents[2]):
+        legacy = not legacy_only and legacy_session(client, sid, payload.get('cwd'), path.parents[2])
+        # An ended legacy controller ignores prompts, so `/lat` there starts a new one (#933).
+        restart = (event == 'UserPromptSubmit' and isinstance(legacy, dict) and legacy.get('status') != 'active'
+                   and lat_autostart.command(payload.get('prompt')))
+        if legacy and not restart:
             return 0 if legacy_edit else subprocess.run(
                 [sys.executable, LEGACY, 'hook', '--client', client], input=raw).returncode
         # A fresh session has no controller duties until activation; `/lat` activates it here.

@@ -22,6 +22,20 @@ class Autostart(unittest.TestCase):
         self.legacy = self.home / '.agents/skills/lat-legacy/scripts/lat-session.py'
         self.legacy.parent.mkdir(parents=True)
         self.legacy.write_text('import sys\nprint("legacy", *sys.argv[1:])\n')
+        self.strict = self.legacy.with_name('strict.py')
+        # Legacy activate's real required options and session ID; prints `legacy activate ...` or fails.
+        self.strict.write_text(
+            'import argparse, os, sys\n'
+            'sys.argv[1:2] == ["activate"] or sys.exit(print("legacy", *sys.argv[1:]))\n'
+            'p = argparse.ArgumentParser()\n'
+            'p.add_argument("action"); p.add_argument("--client", required=True)\n'
+            'for name in ("--workspace", "--progress", "--decisions", "--tasks", "--hcom-name"):\n'
+            '    p.add_argument(name, required=True)\n'
+            'a = p.parse_args()\n'
+            'env = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID"}[a.client]\n'
+            'os.environ.get(env) or sys.exit("no session ID")\n'
+            'os.environ.get("FAIL_LEGACY") and sys.exit("legacy broke")\n'
+            'print("legacy activate --client", a.client, a.hcom_name)\n')
         self.workspace = self.home / 'project'
         (self.workspace / '.git').mkdir(parents=True)
         (self.workspace / '.lat').mkdir()
@@ -76,15 +90,25 @@ class Autostart(unittest.TestCase):
             self.assertEqual(self.record(client), {})
 
     def test_lat_legacy_activates_legacy(self):
-        self.legacy.write_text('import sys\nprint("legacy", *sys.argv[1:4])\nsys.exit(sys.argv[1] != "activate")\n')
+        self.strict.replace(self.legacy)
         text = self.say('codex', '/lat-legacy 修 bug', env=dict(HCOM_INSTANCE_NAME='lead'))
         self.assertIn('started the legacy LAT controller', text)
-        self.assertIn('legacy activate --client codex', text)
+        self.assertIn('legacy activate --client codex lead', text)
         self.assertEqual(self.record('codex'), {})
-        self.legacy.write_text('import sys\nprint("legacy broke")\nsys.exit(1)\n')
-        text = self.say('claude', '/lat-legacy', env=dict(HCOM_INSTANCE_NAME='lead'))
+        text = self.say('claude', '/lat-legacy', env=dict(HCOM_INSTANCE_NAME='lead', FAIL_LEGACY='1'))
         self.assertIn('did NOT start', text)
+        self.assertIn('legacy broke', text)
         self.assertIn('--legacy', text)
+
+    def test_lat_again_after_an_ended_legacy_controller(self):
+        self.strict.replace(self.legacy)
+        old = self.workspace / '.lat/sessions/s1.json'
+        old.parent.mkdir(parents=True)
+        for client in ('claude', 'codex'):
+            old.write_text(json.dumps(dict(client=client, status='ended', session_id='s1')))
+            self.assertIn('legacy activate', self.say(client, '/lat-legacy', env=dict(HCOM_INSTANCE_NAME='lead')))
+            self.assertIn('started the LAT 2 controller', self.say(client, '/lat'))
+            self.assertEqual(self.record(client)['status'], 'active')
 
     def test_change_requests_get_a_start_instruction_and_edits_wait(self):
         for client in ('claude', 'codex'):
@@ -103,16 +127,41 @@ class Autostart(unittest.TestCase):
                 result = self.tool(client, name, **given)
                 self.assertEqual(result.returncode, 2, given)
                 self.assertIn('session activate', result.stderr)
-            for given in ('ls 2>/dev/null', 'git status', 'cat a > /tmp/x'):
+            for given in ('mv a b', 'tee notes.md'):
+                self.assertEqual(self.tool(client, 'Bash', command=given).returncode, 2, given)
+            if client == 'claude':
+                self.assertEqual(self.tool(client, 'Agent', prompt='implement it').returncode, 2)
+            for given in ('ls 2>/dev/null', 'git status', 'cat a > /tmp/x', 'git log --oneline | grep "git commit"'):
                 self.assertEqual(self.tool(client, 'Bash', command=given).returncode, 0, given)
             self.assertEqual(self.tool(client, 'Read', file_path='a').returncode, 0)
             self.assertIn('started the LAT 2 controller', self.say(client, '/lat'))
             self.assertEqual(self.tool(client, edit, file_path='a').returncode, 0)
 
+    def test_activation_answers_the_instruction_and_failure_keeps_it(self):
+        ids = dict(CODEX_THREAD_ID='s1', CLAUDE_CODE_SESSION_ID='s1')
+        for client in ('claude', 'codex'):
+            sid = f'{client}-f'
+            self.say(client, '新增匯出按鈕', sid=sid)
+            ledgers = self.workspace / '.lat/v2/ledgers'
+            ledgers.parent.mkdir(parents=True, exist_ok=True)
+            ledgers.write_text('blocked')
+            self.assertIn('did NOT start', self.say(client, '/lat', sid=sid))
+            self.assertEqual(self.tool(client, 'Edit', sid=sid).returncode, 2)
+            ledgers.unlink()
+        # The printed CLI command answers the instruction too, and deactivation leaves no stale reminder.
+        self.say('codex', '新增匯出按鈕')
+        cli = [sys.executable, CLI, 'session', 'activate', '--client', 'codex', '--workspace', str(self.workspace)]
+        subprocess.run(cli, env=dict(self.env, **ids), check=True, capture_output=True)
+        subprocess.run([sys.executable, CLI, 'session', 'deactivate', '--client', 'codex', '--force-unfinished',
+                        '--reason', 'test'], env=dict(self.env, **ids), check=True, capture_output=True)
+        self.assertEqual(self.say('codex', '進度如何？'), '')
+        self.assertEqual(self.tool('codex', 'apply_patch').returncode, 0)
+
     def test_questions_with_an_order_still_count(self):
-        for prompt in ('可以幫我修這個 bug 嗎？', 'Can you add a toggle?', '把它放到最下面', '部署到正式機'):
+        for prompt in ('可以幫我修這個 bug 嗎？', 'Can you add a toggle?', '把它放到最下面', '部署到正式機',
+                       '更新首頁文案', '請把按鈕改大', '幫我部署'):
             self.assertTrue(lat_autostart.change_request(prompt), prompt)
-        for prompt in ('怎麼部署？', 'Is there an update?', '這個要怎麼改', ''):
+        for prompt in ('怎麼部署？', 'Is there an update?', '這個要怎麼改', '', '請問怎麼部署？', '幫我查一下部署紀錄'):
             self.assertFalse(lat_autostart.change_request(prompt), prompt)
 
     def test_agents_other_workspaces_and_opt_out_never_trigger(self):
@@ -120,6 +169,12 @@ class Autostart(unittest.TestCase):
         for client in ('claude', 'codex'):
             self.assertEqual(self.say(client, request, env=dict(HCOM_LAUNCHED_BY='nuneva')), '')
             self.assertEqual(self.say(client, request, agent_id='sub1'), '')
+        self.assertEqual(self.say('codex', '/lat', env=dict(HCOM_LAUNCHED_BY='nuneva')), '')
+        self.assertEqual(self.record('codex'), {})
+        self.say('claude', request, sid='o4')
+        (self.workspace / '.lat/autostart-off').touch()
+        self.assertEqual(self.tool('claude', 'Edit', sid='o4').returncode, 0)
+        (self.workspace / '.lat/autostart-off').unlink()
         self.assertIn('turned off', self.say('codex', '不用 LAT，直接改就好', sid='o1'))
         self.assertEqual(self.say('codex', request, sid='o1'), '')
         self.assertEqual(self.tool('codex', 'apply_patch', sid='o1').returncode, 0)
@@ -149,7 +204,7 @@ class Autostart(unittest.TestCase):
                            env=self.env, check=True, capture_output=True)
             kept, moved = json.loads(path.read_text())['hooks']['PreToolUse']
             self.assertEqual(kept, dict(matcher='Bash', hooks=[other]))
-            self.assertEqual(moved['matcher'], 'Bash|Write|Edit|MultiEdit|NotebookEdit|apply_patch')
+            self.assertEqual(moved['matcher'], 'Bash|Write|Edit|MultiEdit|NotebookEdit|apply_patch|Agent|Task')
 
 
 if __name__ == '__main__':
