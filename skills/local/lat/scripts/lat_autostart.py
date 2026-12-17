@@ -36,7 +36,14 @@ CHANGE_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'Ag
 WRITERS = {'mv', 'cp', 'rm', 'trash', 'trash-put', 'touch', 'mkdir', 'install', 'patch', 'truncate', 'apply_patch'}
 GIT_WRITES = {'commit', 'merge', 'push', 'cherry-pick', 'rebase', 'mv', 'rm', 'apply', 'am', 'add', 'restore',
               'checkout', 'switch', 'reset', 'clean', 'pull', 'revert', 'init', 'clone'}
-GIT_LISTS = {'stash': {'list', 'show'}, 'worktree': {'list'}, 'branch': None, 'tag': None}
+GIT_LISTS = {'stash': {'list', 'show'}, 'worktree': {'list'}}
+# Short flags (alone or clustered) and long options that make `git branch` or `git tag` change refs.
+REF_WRITES = {'branch': ('dDmMcCfut', {'--delete', '--move', '--copy', '--force', '--set-upstream-to', '--track',
+                                       '--unset-upstream', '--edit-description', '--create-reflog'}),
+              'tag': ('asufdmFe', {'--annotate', '--sign', '--local-user', '--force', '--delete', '--message',
+                                   '--file', '--edit', '--create-reflog'})}
+REF_VALUES = {'--contains', '--no-contains', '--merged', '--no-merged', '--points-at', '--sort', '--format',
+              '--color', '--column', '-n'}
 KEYWORDS = {'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}'}
 WRAPPERS = {'sudo', 'env', 'command', 'nohup', 'time', 'timeout', 'nice', 'exec', 'xargs'}
 WRAPPER_VALUES = {'sudo': {'-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U', '-T', '--user', '--group', '--chdir'},
@@ -87,7 +94,9 @@ def changes(shell, depth=0):
     try:
         lexer = shlex.shlex(shell, posix=False, punctuation_chars='();<>|&\n')
         lexer.whitespace, lexer.whitespace_split, lexer.commenters = ' \t\r', True, ''
-        words = list(lexer)
+        # A newline glued to other operator characters (`&&\n`, `\n>`) is its own boundary.
+        words = [part for word in lexer for part in (re.split(r'(\n)', word) if set(word) <= set('();<>|&\n')
+                                                      else [word]) if part]
     except ValueError:
         return True  # Unreadable while a start instruction is open: ask for LAT first.
     segment, comment = [], False
@@ -145,11 +154,10 @@ def writes(words, depth):
     if name == 'git':
         while rest and rest[0].startswith('-'):
             rest = rest[2:] if rest[0] in ('-C', '-c') else rest[1:]
+        if rest and rest[0] in REF_WRITES:
+            return ref_change(rest[0], rest[1:])
         if rest and rest[0] in GIT_LISTS:
-            reads, sub = GIT_LISTS[rest[0]], rest[1:2]
-            if reads is None:  # branch and tag list unless given a name or a change flag.
-                return bool(sub) and sub[0] not in ('-l', '--list', '-a', '-r', '-v', '-vv', '--show-current')
-            return not sub or sub[0] not in reads
+            return not rest[1:] or rest[1] not in GIT_LISTS[rest[0]]
         return bool(rest) and rest[0] in GIT_WRITES
     if name in ('sed', 'perl'):
         return any(re.fullmatch(r'-\w*i\S*|--in-place\S*', w) for w in rest)
@@ -158,6 +166,24 @@ def writes(words, depth):
     if name == 'hcom':
         return bool(rest) and bool(HCOM_LAUNCH.fullmatch(rest[0])) or '--hcom-prompt' in rest
     return False
+
+
+def ref_change(sub, args):
+    """`git branch` and `git tag` list refs unless a change flag or a new name is given."""
+    shorts, longs = REF_WRITES[sub]
+    listing, named, index = False, False, 0
+    while index < len(args):
+        word = args[index]
+        index += 1
+        if word in ('-l', '--list'):
+            listing = True
+        elif word.split('=')[0] in longs or re.fullmatch(r'-[A-Za-z]+', word) and set(word[1:]) & set(shorts):
+            return True
+        elif word in REF_VALUES:
+            index += index < len(args) and not args[index].startswith('-')  # Its optional value.
+        elif not word.startswith('-'):
+            named = True
+    return named and not listing
 
 
 def user_facing(payload):
