@@ -2140,12 +2140,12 @@ def do_must(*argv):
     return out
 
 
-def run_marked(command, marker):
+def run_marked(command, marker, cwd=None):
     """Run the command with the `do` marker in its environment; its exit status, 127 when it
     cannot start."""
     try:
-        return subprocess.run(command, env=dict(os.environ, **{DO_MARKER: json.dumps(marker)})
-                              ).returncode
+        return subprocess.run(command, env=dict(os.environ, **{DO_MARKER: json.dumps(marker)}),
+                              cwd=cwd).returncode
     except OSError as error:
         print(f'lat-preauth: could not run {command[0]}: {error}', file=sys.stderr)
         return 127
@@ -2206,6 +2206,22 @@ def cmd_do(args):
     return exit_status(status)
 
 
+def merge_branch_refusal(workspace, branch):
+    """The refusal when the checkout the merge runs in (--workspace, else the current folder;
+    do runs the command there) is not on the target branch: a merge lands on whatever branch
+    is checked out (#938)."""
+    where = Path(workspace or Path.cwd())
+    if not git(where, 'rev-parse', '--show-toplevel'):
+        return None  # The check itself refuses a merge outside Git.
+    current = git(where, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+    if current == branch:
+        return None
+    now = f'on branch `{current}`' if current else 'at a detached HEAD'
+    return Refused(f'merge targets `{branch}`, but {where} is {now}, so the command was not run. '
+                   f'Check out `{branch}` there (or merge in a worktree on `{branch}`), then run '
+                   'do again')
+
+
 def do_branch_action(args, command):
     """check -> command -> record for merge and push. An ask runs the command only with a
     --question the user answered, recorded as manual instead of auto."""
@@ -2227,6 +2243,8 @@ def do_branch_action(args, command):
         commit = resolve_version(where, args.commit)
         if not commit:
             raise Refused(f'commit `{args.commit}` is not in {where}')
+    if args.action == 'merge' and (refusal := merge_branch_refusal(args.workspace, args.branch)):
+        raise refusal
     code, checked = do_step('check', '--action', args.action, '--branch', args.branch,
                             '--commit', commit, *scope)
     entry = dict(kind='auto', action=args.action, target=args.branch, commit=commit)
@@ -2240,7 +2258,11 @@ def do_branch_action(args, command):
             _, record, _, _ = current_round(top, session)
             require_human_answer(top, record, args.question)
         entry.update(kind='manual', question=args.question)
-    status = run_marked(command, dict(action=args.action, branch=args.branch, commit=commit))
+    if args.action == 'merge' and (refusal := merge_branch_refusal(args.workspace, args.branch)):
+        raise refusal  # Another controller may have switched branches while the check ran.
+    # A merge runs where its branch was checked: --workspace, else the current folder.
+    status = run_marked(command, dict(action=args.action, branch=args.branch, commit=commit),
+                        cwd=args.workspace if args.action == 'merge' else None)
     entry['result'] = 'succeeded' if status == 0 else 'failed'
     if repo:
         entry['action_repo'] = str(repo)

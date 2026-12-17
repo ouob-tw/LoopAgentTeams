@@ -2822,6 +2822,43 @@ def prompt_reminder(record, payload):
     context('\n'.join(lines), 'UserPromptSubmit')
 
 
+GIT_WORD = re.compile(r'(?<![\w./-])git(?![\w.-])')
+
+
+def branch_drift(record, payload, path):
+    """PreToolUse: before a git command, remind the controller once per drift when the main
+    checkout is not on the integration branch; another controller may have switched it (#938)."""
+    tool_input = payload.get('tool_input')
+    command = tool_input.get('command') if isinstance(tool_input, dict) else None
+    if not isinstance(command, str) or not GIT_WORD.search(command):
+        return
+    preauth = preauth_module()
+    main = shared_lat_dir(Path(record['workspace'])).parent
+    found = preauth.integration_branch(preauth.round_ledger(main, record['session_id']),
+                                       preauth.load_layers(main)[0])
+    if not found:
+        return
+    branch, head = found[0], preauth.git(main, 'rev-parse', '--short', 'HEAD')
+    if not head:
+        return  # Not a Git checkout, or no commit yet.
+    current = preauth.git(main, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+    marker = path.with_name(f'{path.stem}.branch-drift')
+    if current == branch:
+        marker.unlink(missing_ok=True)
+        return
+    now = current or f'a detached HEAD ({head})'
+    try:
+        if marker.read_text().strip() == now:
+            return
+    except FileNotFoundError:
+        pass
+    marker.write_text(now + '\n')
+    context(f'LAT branch reminder: the main checkout {main} is on `{now}`, not the integration '
+            f'branch `{branch}`. Another controller may have switched it. Find out who before '
+            'merging; `preauth do --action merge` refuses to merge on another branch.',
+            'PreToolUse')
+
+
 def warn_reminder(exc):
     print(json.dumps({'systemMessage': f'LAT 待答提醒發生錯誤，未提醒：{exc}'},
                      ensure_ascii=False))
@@ -2885,6 +2922,10 @@ def hook(client):
                 return 0
             refresh_review_before_command(record)
             if 'close' not in str(payload.get('tool_input')):
+                try:
+                    branch_drift(record, payload, path)
+                except Exception as exc:  # noqa: BLE001 - a reminder never blocks the command
+                    print(f'LAT branch reminder skipped: {exc}', file=sys.stderr)
                 return 0
             try:
                 return close_check(record, payload)

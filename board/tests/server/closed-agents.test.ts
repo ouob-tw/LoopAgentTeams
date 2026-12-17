@@ -691,3 +691,22 @@ test('overlapping stop events stay unique, merge with new stops and expire at CL
 	fixture.setClock(now + CLOSED_KEEP_MS);
 	expect(await ids()).toEqual([]);
 });
+
+test("an agent stopped by its own name is listed and its 接回 succeeds; a stop by another agent's name stays refused (#939)", async () => {
+	fixture.setClock(Date.parse('2026-10-22T00:00:00Z'));
+	record('s-self');
+	record('s-other');
+	await seeThenGone('s-self', 's-other');
+	fixture.setHcom({ agents: [] });
+	const ts = '2026-10-21T23:59:00.000Z';
+	stopEvent('s-self', 'self-name', { name: 'self-name', ts });
+	stopEvent('s-other', 'lelu', { name: 'other-name', ts });
+	expect(await ids()).toEqual(['s-self']);
+	fixture.setHcom({ agents: [], resumed: { name: 'self-name', session_id: 's-self', status: 'listening', launch_context: { pane_id: 'wA:p-back' } } });
+	const answer = await resume('s-self');
+	expect(answer.status).toBe(200);
+	expect(await answer.json()).toMatchObject({ ok: true });
+	const refused = await resume('s-other');
+	expect(refused.status).toBe(409);
+	expect((await refused.json()).reason).toBe(CLOSED_GONE_REASON);
+});

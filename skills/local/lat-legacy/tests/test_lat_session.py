@@ -3890,6 +3890,33 @@ class SessionTests(unittest.TestCase):
                         extra_env=dict(FAKE_GH_BODY=str(self.root / 'issue-body.md'),
                                        FAKE_GH_LOG=str(self.root / 'gh.log')))
 
+    def test_git_command_reminds_once_when_the_main_checkout_leaves_the_integration_branch(self):
+        # #938: another controller switched the main checkout and a merge landed there.
+        git = ['git', '-c', 'user.email=t@example.com', '-c', 'user.name=T', '-C', str(self.work)]
+        shutil.rmtree(self.work / '.git')
+        subprocess.run([*git, 'init', '-q', '-b', 'dev'], check=True)
+        subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        (self.work / '.lat/preauth.toml').write_text('integration_branch = "dev"\n')
+        self.activate()
+
+        def reminder(command='git status'):
+            result = self.close_hook(command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return (json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
+                    if result.stdout.strip() else None)
+
+        self.assertIsNone(reminder())
+        subprocess.run([*git, 'switch', '-q', '-c', 'fix/other'], check=True)
+        self.assertIsNone(reminder('ls'))
+        text = reminder()
+        self.assertIn('on `fix/other`', text)
+        self.assertIn('integration branch `dev`', text)
+        self.assertIsNone(reminder())  # once per drift, not on every git command
+        subprocess.run([*git, 'switch', '-q', 'dev'], check=True)
+        self.assertIsNone(reminder())
+        subprocess.run([*git, 'switch', '-q', 'fix/other'], check=True)
+        self.assertIn('on `fix/other`', reminder())
+
     def write_answered(self, identifier, answered=True):
         answer = '## 答覆\n- 答覆：A\n- 來源：聊天\n' if answered else ''
         self.decisions.joinpath(f'{identifier}.md').write_text(

@@ -572,6 +572,37 @@ class DoTests(WriteCase):
                       '已更正：clarified', '人工核准，待決 D1', '依據：allow merge'):
             self.assertIn(field, report.stdout)
 
+    def test_merge_runs_only_on_the_target_branch(self):
+        # #938: a merge must not land on whatever branch another controller switched to.
+        self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
+        flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', self.ready_merge())
+        run = ('--', sys.executable, '-c', 'open("ran", "w").close()')
+        git(self.repo, 'switch', '-q', '-c', 'fix/other')
+        for where in (None, 'detached'):
+            if where:
+                git(self.repo, 'switch', '-q', '--detach', 'dev')
+            result = self.run_tool(*flags, *run)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('merge targets `dev`', result.stderr)
+            self.assertIn('detached HEAD' if where else 'on branch `fix/other`', result.stderr)
+            self.assertFalse((self.repo / 'ran').exists())
+            self.assertEqual(self.records(), [])
+        git(self.repo, 'switch', '-q', 'dev')
+        result = self.run_tool(*flags, *run)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.repo / 'ran').exists())
+        self.assertEqual(self.records()[-1]['result'], 'succeeded')
+        # From a worktree on another branch, --workspace names both the checked folder and
+        # where the merge runs.
+        linked = self.root / 'linked'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'fix/linked', str(linked))
+        where = self.root / 'where'
+        result = self.run_tool(*flags, '--workspace', str(self.repo), '--', sys.executable, '-c',
+                               f'import os; open({str(where)!r}, "w").write(os.getcwd())',
+                               cwd=linked)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(where.read_text()).resolve(), self.repo.resolve())
+
     def test_linked_controller_uses_shared_human_answer(self):
         linked = self.root / 'linked'
         git(self.repo, 'worktree', 'add', '-q', '--detach', str(linked))

@@ -219,6 +219,44 @@ def legacy_session(client, sid, cwd, state):
     return False
 
 
+GIT_WORD = re.compile(r'(?<![\w./-])git(?![\w.-])')
+
+
+def branch_drift(record, payload, path):
+    """Before a git command, remind the controller once per drift when the main checkout is
+    not on the integration branch; another controller may have switched it (#938)."""
+    tool_input = payload.get('tool_input')
+    command = tool_input.get('command') if isinstance(tool_input, dict) else None
+    if (not isinstance(command, str) or not GIT_WORD.search(command)
+            or re.search(r'\bgh\b.*\bissue\b', command, re.DOTALL)):
+        return  # close_check may print its own hook output; one JSON object per hook.
+    import lat_preauth
+    main = lat_preauth.shared_lat_dir(record['workspace']).parent
+    found = lat_preauth.integration_branch(lat_preauth.round_ledger(main, record['session_id']),
+                                           lat_preauth.load_layers(main)[0])
+    if not found:
+        return
+    branch, head = found[0], lat_preauth.git(main, 'rev-parse', '--short', 'HEAD')
+    if not head:
+        return  # Not a Git checkout, or no commit yet.
+    current = lat_preauth.git(main, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+    marker = path.with_name(f'{path.stem}.branch-drift')
+    if current == branch:
+        marker.unlink(missing_ok=True)
+        return
+    now = current or f'a detached HEAD ({head})'
+    try:
+        if marker.read_text().strip() == now:
+            return
+    except FileNotFoundError:
+        pass
+    marker.write_text(now + '\n')
+    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'additionalContext': (
+        f'LAT branch reminder: the main checkout {main} is on `{now}`, not the integration branch '
+        f'`{branch}`. Another controller may have switched it. Find out who before merging; '
+        '`preauth do --action merge` refuses to merge on another branch.')}}))
+
+
 def hook(client):
     raw = sys.stdin.buffer.read()
     payload = json.loads(raw)
@@ -255,6 +293,10 @@ def hook(client):
         return recover(record)
     if payload.get('hook_event_name') == 'PreToolUse' and payload.get('tool_name', 'Bash') == 'Bash':
         from lat_close import close_check
+        try:
+            branch_drift(record, payload, path)
+        except Exception as error:  # noqa: BLE001 - a reminder never blocks the command
+            print(f'LAT branch reminder skipped: {error}', file=sys.stderr)
         return close_check(record, payload)
     if payload.get('hook_event_name') == 'Stop':
         try:

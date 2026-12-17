@@ -233,6 +233,33 @@ cat body
         gh.write_text('#!/bin/sh\nexit 1\n')
         self.assertIn('systemMessage', json.loads(close('gh issue close 5').stdout))
 
+    def test_git_command_reminds_once_when_the_main_checkout_leaves_the_integration_branch(self):
+        # #938: another controller switched the main checkout and a merge landed there.
+        git = ['git', '-c', 'user.email=t@example.com', '-c', 'user.name=T', '-C', str(self.home)]
+        subprocess.run([*git, 'init', '-q', '-b', 'dev'], check=True)
+        subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'init'], check=True)
+        (self.home / '.lat').mkdir(exist_ok=True)
+        (self.home / '.lat/preauth.toml').write_text('integration_branch = "dev"\n')
+        self.cli('activate')
+
+        def reminder(command='git status'):
+            data = dict(hook_event_name='PreToolUse', session_id='session1', cwd=str(self.home),
+                        tool_name='Bash', tool_input=dict(command=command))
+            out = self.cli('hook', data=json.dumps(data))
+            return json.loads(out)['hookSpecificOutput']['additionalContext'] if out.strip() else None
+
+        self.assertIsNone(reminder())
+        subprocess.run([*git, 'switch', '-q', '-c', 'fix/other'], check=True)
+        self.assertIsNone(reminder('ls'))
+        text = reminder()
+        self.assertIn('on `fix/other`', text)
+        self.assertIn('integration branch `dev`', text)
+        self.assertIsNone(reminder())  # once per drift, not on every git command
+        subprocess.run([*git, 'switch', '-q', 'dev'], check=True)
+        self.assertIsNone(reminder())
+        subprocess.run([*git, 'switch', '-q', 'fix/other'], check=True)
+        self.assertIn('on `fix/other`', reminder())
+
     def test_resume_compact_and_running_monitor(self):
         import fcntl
         import shutil
