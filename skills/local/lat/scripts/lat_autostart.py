@@ -132,8 +132,7 @@ def writes(words, depth):
     for index, word in enumerate(words[:-1]):
         target = unquote(words[index + 1])
         if word in ('>', '>>', '>|', '>&', '&>', '&>>', '<>') and not target.startswith(('/dev/', '/tmp/')) \
-                and not (word == '>&' and re.fullmatch(r'\d+|-', target)
-                         or word == '>' and re.fullmatch(r'&(?:\d+|-)', target)):
+                and not (word == '>&' and re.fullmatch(r'\d+|-', words[index + 1])):
             return True  # `2>&1` only duplicates a descriptor; `>& file` writes one.
     words = [w for w in words if w not in ('<', '>', '>>', '>|', '&')]
     assigned = False
