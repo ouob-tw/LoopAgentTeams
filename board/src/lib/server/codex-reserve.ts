@@ -15,6 +15,10 @@ export interface ReserveRecord {
 	percent: number | null;
 	/** The reserve rule turned the account off; only such an account is turned on again by it. */
 	held?: boolean;
+	/** The rule has asked CPA to turn the account off and CPA has not confirmed it yet: recorded
+	 *  before the change is sent, so a board that stops or cannot write the file afterwards still
+	 *  knows. Found off at the next read it becomes `held`; found on it is dropped. */
+	holding?: boolean;
 	/** Turned on by hand while under the reserve: not turned off by the rule before this time, the
 	 *  weekly window's reset as read then. */
 	exceptionUntil?: number;
@@ -22,8 +26,9 @@ export interface ReserveRecord {
 
 export interface ReserveStore {
 	get(key: string): ReserveRecord | undefined;
-	/** undefined forgets the account. */
-	set(key: string, record: ReserveRecord | undefined): void;
+	/** undefined forgets the account. Kept only once it is saved: false, and the record as it was,
+	 *  when it could not be. */
+	set(key: string, record: ReserveRecord | undefined): boolean;
 }
 
 export const isReservePercent = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= RESERVE_MIN && value <= RESERVE_MAX;
@@ -31,16 +36,17 @@ export const isReservePercent = (value: unknown): value is number => typeof valu
 /** A record as read from the file; undefined for anything else. */
 function recordOf(value: unknown): ReserveRecord | undefined {
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-	const { percent, held, exceptionUntil } = value as Record<string, unknown>;
+	const { percent, held, holding, exceptionUntil } = value as Record<string, unknown>;
 	if (percent !== null && !isReservePercent(percent)) return undefined;
 	return {
 		percent,
 		...(held === true ? { held: true } : {}),
+		...(holding === true ? { holding: true } : {}),
 		...(typeof exceptionUntil === 'number' && Number.isFinite(exceptionUntil) ? { exceptionUntil } : {})
 	};
 }
 
-const empty = (record: ReserveRecord) => record.percent === null && !record.held && record.exceptionUntil === undefined;
+const empty = (record: ReserveRecord) => record.percent === null && !record.held && !record.holding && record.exceptionUntil === undefined;
 
 /** The board's reserves in memory, for tests and a board without a state directory. */
 export function memoryReserveStore(initial: Record<string, ReserveRecord> = {}): ReserveStore {
@@ -50,6 +56,7 @@ export function memoryReserveStore(initial: Record<string, ReserveRecord> = {}):
 		set(key, record) {
 			if (!record || empty(record)) records.delete(key);
 			else records.set(key, record);
+			return true;
 		}
 	};
 }
@@ -74,17 +81,27 @@ export function fileReserveStore(stateDir: string): ReserveStore {
 	return {
 		get: (key) => records.get(key),
 		set(key, record) {
-			const before = JSON.stringify(records.get(key) ?? null);
-			if (!record || empty(record)) records.delete(key);
-			else records.set(key, record);
-			if (JSON.stringify(records.get(key) ?? null) !== before) writeJson(path, { accounts: Object.fromEntries(records) }, '\t');
+			const kept = !record || empty(record) ? undefined : record;
+			if (JSON.stringify(records.get(key) ?? null) === JSON.stringify(kept ?? null)) return true;
+			const next = new Map(records);
+			if (kept) next.set(key, kept);
+			else next.delete(key);
+			// Written first: a record that could not be saved is not used either.
+			try {
+				writeJson(path, { accounts: Object.fromEntries(next) }, '\t');
+			} catch {
+				return false;
+			}
+			if (kept) records.set(key, kept);
+			else records.delete(key);
+			return true;
 		}
 	};
 }
 
 export interface ReserveInput {
 	record: ReserveRecord | undefined;
-	/** The weekly window of the account's last good usage; null when it has none. */
+	/** The weekly window of the account's last good usage, however old; null when it has none. */
 	weekly: QuotaWindow | null;
 	/** The latest usage read of the account went through. */
 	readable: boolean;
@@ -109,6 +126,17 @@ export const exceptionEnd = (weekly: QuotaWindow | null, now: number) => (weekly
 /** Whether the weekly quota left, as the tab shows it, is at or under the reserve. */
 export const underReserve = (weekly: QuotaWindow, percent: number) => weekly.used !== null && remaining(weekly.used) <= percent;
 
+/** A held account turned on by hand: an exception until the weekly reset, unless the last good weekly
+ *  numbers (however old the latest read) show it above its reserve. Not known, or waiting for the new
+ *  window: an exception all the same, for a week at most, so the rule never undoes the hand at once. */
+export function handOn(record: ReserveRecord, weekly: QuotaWindow | null, now: number): ReserveRecord {
+	const { held: _, holding: __, exceptionUntil: ___, ...rest } = record;
+	if (rest.percent === null) return rest;
+	const known = weekly !== null && weekly.used !== null && !waiting(weekly, now);
+	if (known && !underReserve(weekly, rest.percent)) return rest;
+	return { ...rest, exceptionUntil: exceptionEnd(known ? weekly : null, now) };
+}
+
 /** The reserve rule for one account at one read. Turns off an account in use at or under its reserve,
  *  unless turned on by hand this week; turns on again only an account it turned off itself, once the
  *  weekly quota left is above the reserve (or the reserve is gone). An account found on though the
@@ -124,11 +152,15 @@ export function decideReserve({ record, weekly, readable, on, now }: ReserveInpu
 	}
 	const settled = (action: ReserveDecision['action'], problem?: string): ReserveDecision => ({ action, record: empty(next) ? undefined : next, ...(problem ? { problem } : {}) });
 	if (on === null) return settled(null, next.percent === null ? undefined : RESERVE_REASONS.unknown);
+	if (next.holding) {
+		// A disable sent but not confirmed: off, it went through; on, it did not.
+		const { holding: _, ...rest } = next;
+		next = on ? rest : { ...rest, held: true };
+	}
 	if (next.held && on) {
 		// Turned on again by hand (here or in CPA itself): no longer the rule's to turn on.
 		const { held: _, ...rest } = next;
-		next = rest;
-		if (next.percent !== null && readable && weekly && !waiting(weekly, now) && underReserve(weekly, next.percent)) next.exceptionUntil = exceptionEnd(weekly, now);
+		next = handOn(rest, weekly, now);
 		return settled(null);
 	}
 	if (next.percent === null) return settled(next.held && !on ? 'enable' : null);

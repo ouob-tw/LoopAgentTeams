@@ -19,7 +19,7 @@
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { CHANGE_REASONS, RESERVE_NOTE, RESERVE_REASONS, RESET_REASONS, WEIGHT_MAX, WEIGHT_MIN, weeklyWindow, type AccountChange, type AccountChangeResult, type AccountReserve, type QuotaAccount, type QuotaGroup, type QuotaSnapshot, type QuotaState, type QuotaWindow, type RedeemResult, type ReserveResult, type ResetCredits } from '../board/quota.ts';
-import { decideReserve, exceptionEnd, isReservePercent, memoryReserveStore, underReserve, type ReserveStore } from './codex-reserve.ts';
+import { decideReserve, handOn, isReservePercent, memoryReserveStore, type ReserveRecord, type ReserveStore } from './codex-reserve.ts';
 import { runCommand } from './external.ts';
 import { log } from './log.ts';
 
@@ -478,6 +478,26 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 	const changedAt = new Map<string, number>();
 	/** A record without the rule's marks. */
 	const plain = ({ percent }: { percent: number | null }) => ({ percent });
+	/** The rule's records the store could not save (a full disk, a state directory gone read-only):
+	 *  used from memory instead, saved again at each read, and shown on the account's row. Never one
+	 *  the user typed: a reserve that cannot be saved is refused (`setReserve`). */
+	const unsaved = new Map<string, ReserveRecord | undefined>();
+	const stored = (key: string) => (unsaved.has(key) ? unsaved.get(key) : reserves.get(key));
+	function save(key: string, record: ReserveRecord | undefined): boolean {
+		let saved = false;
+		try {
+			saved = reserves.set(key, record);
+		} catch {
+			// A store that throws is one that did not save.
+		}
+		if (saved) {
+			unsaved.delete(key);
+			return true;
+		}
+		if (!unsaved.has(key)) writeLog('WARNING', 'codex_reserve_save', { result: 'failed' });
+		unsaved.set(key, record);
+		return false;
+	}
 
 	function mayTry(authIndex: string, now: number): boolean {
 		const recent = (tries.get(authIndex) ?? []).filter((at) => now - at < RESET_WINDOW_MS);
@@ -669,6 +689,8 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 		if (!list.ok) return failed(list.reason);
 		const rows = list.files.filter((row): row is Json => isRecord(row) && isCodex(row));
 		const now = options.now();
+		// The rule's records that could not be saved before: tried again.
+		for (const [key, record] of [...unsaved]) save(key, record);
 		const accounts: QuotaAccount[] = [];
 		const stale: { authIndex: string; cooldowns: string }[] = [];
 		const reserveChanges: { authIndex: string; action: 'disable' | 'enable' }[] = [];
@@ -705,7 +727,7 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 				// Read before a change of it went through, or while the rule changes it: left as it is.
 				const settling = reserving.has(authIndex) || listId < (changedAt.get(authIndex) ?? -1);
 				const decision = decideReserve({
-					record: reserves.get(key),
+					record: stored(key),
 					weekly: good ? weeklyWindow(good.windows) : null,
 					readable: !!memory && !memory.failed && !!good,
 					on: state.kind === 'unknown' ? null : state.kind !== 'disabled',
@@ -713,14 +735,14 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 				});
 				if (settling) {
 					decision.action = null;
-					decision.record = reserves.get(key);
-				} else reserves.set(key, decision.record);
+					decision.record = stored(key);
+				} else if (JSON.stringify(decision.record ?? null) !== JSON.stringify(stored(key) ?? null)) save(key, decision.record);
 				const failure = reserveFailed.get(authIndex);
 				if (failure && now - failure.at >= CODEX_USAGE_INTERVAL_MS) reserveFailed.delete(authIndex);
 				if (decision.action && !reserving.has(authIndex) && !reserveFailed.has(authIndex)) reserveChanges.push({ authIndex, action: decision.action });
 				const record = decision.record;
 				if (record) {
-					const problem = reserveFailed.get(authIndex)?.reason ?? decision.problem;
+					const problem = reserveFailed.get(authIndex)?.reason ?? (unsaved.has(key) ? RESERVE_REASONS.unsaved : decision.problem);
 					reserve = { percent: record.percent, held: !!record.held && state.kind === 'disabled', exception: record.exceptionUntil !== undefined, ...(problem ? { problem } : {}) };
 				}
 			}
@@ -842,15 +864,12 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 	 *  on by the rule; on by hand while under the reserve stays on until the weekly reset. */
 	function handMade(authIndex: string, enabled: boolean) {
 		const key = hashKey('account', authIndex);
-		const record = reserves.get(key);
+		const record = stored(key);
 		if (!record) return;
-		const rest = plain(record);
-		if (!enabled) return reserves.set(key, rest);
-		const now = options.now();
-		const memory = usage.get(authIndex);
-		const weekly = memory && !memory.failed && memory.good ? weeklyWindow(memory.good.windows) : null;
-		const under = rest.percent !== null && weekly !== null && underReserve(weekly, rest.percent);
-		reserves.set(key, under ? { ...rest, exceptionUntil: exceptionEnd(weekly, now) } : record.exceptionUntil !== undefined && now < record.exceptionUntil ? { ...rest, exceptionUntil: record.exceptionUntil } : rest);
+		if (!enabled) return void save(key, plain(record));
+		// Judged on the last good weekly numbers, even when the latest read of them failed.
+		const good = usage.get(authIndex)?.good;
+		save(key, handOn(record, good ? weeklyWindow(good.windows) : null, options.now()));
 	}
 
 	async function change(resetKey: string, wanted: AccountChange): Promise<AccountChangeResult> {
@@ -882,18 +901,29 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 				const key = hashKey('account', authIndex);
 				const enabled = action === 'enable';
 				const still = (row: Json) => {
-					const record = reserves.get(key);
+					const record = stored(key);
 					if (!record) return false;
 					return enabled ? !!record.held && !inUse(row) : !record.held && record.exceptionUntil === undefined && record.percent !== null && inUse(row);
 				};
+				// A disable is marked before it is sent: a board that stops, or cannot save, once CPA took it
+				// still finds the account its own to turn on again (codex-reserve.ts `holding`).
+				const before = stored(key);
+				if (!enabled && before) save(key, { ...before, holding: true });
 				const outcome = await apply(authIndex, { enabled }, { by: 'reserve', still });
 				sent ||= outcome.sent;
 				const { result } = outcome;
+				const record = stored(key);
+				if (result.code !== 'ok' && !enabled && record?.holding) {
+					// Not sent, or not taken: no longer on its way. An unsure answer leaves the mark for the next read to settle.
+					if (result.code !== 'unsure') {
+						const { holding: _, ...rest } = record;
+						save(key, rest);
+					}
+				}
 				if (result.code === 'busy') continue;
 				if (result.code === 'ok') {
 					reserveFailed.delete(authIndex);
-					const record = reserves.get(key);
-					if (record) reserves.set(key, enabled ? plain(record) : { ...plain(record), held: true });
+					if (record) save(key, enabled ? plain(record) : { ...plain(record), held: true });
 				} else {
 					const why = 'reason' in result ? result.reason : CHANGE_REASONS.failed;
 					reserveFailed.set(authIndex, { reason: `${enabled ? RESERVE_REASONS.enableFailed : RESERVE_REASONS.disableFailed}：${why}`, at: options.now() });
@@ -910,12 +940,19 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 		const authIndex = resetKeys.get(resetKey);
 		if (authIndex === undefined) return { code: 'gone' };
 		if (percent !== null && !isReservePercent(percent)) return { code: 'failed', reason: CHANGE_REASONS.refusedValue };
-		const record = reserves.get(resetKey);
+		const record = stored(resetKey);
+		let saved = false;
 		try {
-			reserves.set(resetKey, { ...(record ?? {}), percent });
+			saved = reserves.set(resetKey, { ...(record ?? {}), percent });
 		} catch {
-			return { code: 'failed', reason: '看板存不了設定' };
+			// Not saved.
 		}
+		// Not saved: not used either; the reserve stays what it was.
+		if (!saved) {
+			writeLog('WARNING', 'codex_reserve_set', { result: 'failed' });
+			return { code: 'failed', reason: RESERVE_REASONS.unsaved };
+		}
+		unsaved.delete(resetKey);
 		writeLog('INFO', 'codex_reserve_set', { result: 'ok', reserve: percent });
 		options.onChange?.();
 		return { code: 'ok', percent };

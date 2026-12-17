@@ -195,7 +195,8 @@ export const RESERVE_REASONS = {
 	noWeekly: '沒有每週額度，保留不適用',
 	unknown: 'CPA 狀態不明，暫不自動切換',
 	disableFailed: '自動停用失敗',
-	enableFailed: '自動啟用失敗'
+	enableFailed: '自動啟用失敗',
+	unsaved: '看板存不了保留設定'
 } as const;
 
 /** The state word an account the reserve rule turned off shows on its card. */

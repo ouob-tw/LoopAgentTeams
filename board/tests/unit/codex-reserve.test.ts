@@ -246,3 +246,130 @@ test('setReserve: an account it does not know is gone; a value out of range is r
 	expect(await read.setReserve(key, null)).toEqual({ code: 'ok', percent: null });
 	expect(byEmail(await read(), 'a@example.com').reserve).toBeUndefined();
 });
+
+// Review findings on aff0b2e2 (F1–F3): a store that cannot save, and a hand-made on whose latest usage read failed.
+
+/** A store in memory that refuses every save while `failing`, as a full disk or a read-only state directory would. */
+function flakyStore(initial: Record<string, import('../../src/lib/server/codex-reserve.ts').ReserveRecord> = {}) {
+	const inner = memoryReserveStore(initial);
+	const state = { failing: false, throws: false };
+	const store: ReserveStore = {
+		get: inner.get,
+		set(key, record) {
+			if (state.failing) {
+				if (state.throws) throw new Error('EROFS');
+				return false;
+			}
+			return inner.set(key, record);
+		}
+	};
+	return { store, state, inner };
+}
+
+test('F1: the hold cannot be saved after CPA turned the account off: no throw, kept in memory and shown, saved later, and the account comes back after the reset', async () => {
+	const rejections: unknown[] = [];
+	const onRejection = (reason: unknown) => rejections.push(reason);
+	process.on('unhandledRejection', onRejection);
+	try {
+		const flaky = flakyStore();
+		const { fake, read, clock, logs } = await setup([account('a', 95), account('b', 20)], flaky.store);
+		const key = byEmail(await read(), 'a@example.com').resetKey!;
+		expect(await read.setReserve(key, 10)).toEqual({ code: 'ok', percent: 10 });
+		flaky.state.failing = true;
+		flaky.state.throws = true;
+		const during = await read();
+		expect(during.ok).toBe(true);
+		await until(() => statuses(fake).length === 1, 5_000, 'the reserve turning a off');
+		await until(() => logs.some((line) => line.fields.cause === 'reserve'), 5_000, 'its log line');
+		const held = byEmail(await read(), 'a@example.com');
+		expect(held.reserve).toEqual({ percent: 10, held: true, exception: false, problem: RESERVE_REASONS.unsaved });
+		expect(logs.some((line) => line.message === 'codex_reserve_save' && line.level === 'WARNING')).toBe(true);
+		// The disk is back: the hold is saved at the next read.
+		flaky.state.failing = false;
+		await read();
+		expect(flaky.inner.get(key)).toEqual({ percent: 10, held: true });
+		expect(byEmail(await read(), 'a@example.com').reserve).toEqual({ percent: 10, held: true, exception: false });
+		// Saving fails again before the reset: the account is still the rule's to turn on.
+		flaky.state.failing = true;
+		fake.accounts[0].usage = usage(3, WEEK_RESET + 7 * DAY);
+		clock.now = WEEK_RESET + 1;
+		await read();
+		await until(() => statuses(fake).length === 2, 5_000, 'the reserve turning a on');
+		expect(statuses(fake)[1]).toEqual({ name: 'codex-a.json', auth_index: 'a', disabled: false } as never);
+		await Bun.sleep(50);
+		expect(rejections).toEqual([]);
+	} finally {
+		process.off('unhandledRejection', onRejection);
+	}
+});
+
+test('F1: a board stopped after the disable was sent finds the account off and its own to turn on again', async () => {
+	// Saved before the disable went out; the board stopped before it saved the hold.
+	const store = memoryReserveStore();
+	const { fake, read, clock } = await setup([account('a', 95, { disabled: true, status: 'disabled' }), account('b', 20)], store);
+	const key = byEmail(await read(), 'a@example.com').resetKey!;
+	store.set(key, { percent: 10, holding: true });
+	expect(byEmail(await read(), 'a@example.com').reserve).toEqual({ percent: 10, held: true, exception: false });
+	expect(store.get(key)).toEqual({ percent: 10, held: true });
+	fake.accounts[0].usage = usage(3, WEEK_RESET + 7 * DAY);
+	clock.now = WEEK_RESET + 1;
+	await read();
+	await until(() => statuses(fake).length === 1, 5_000, 'the reserve turning a on');
+	expect(statuses(fake)[0]).toEqual({ name: 'codex-a.json', auth_index: 'a', disabled: false } as never);
+	// Found on instead: the disable never went through, judged afresh.
+	expect(decideReserve({ record: { percent: 10, holding: true }, weekly: weekly(50), readable: true, on: true, now: NOW })).toEqual({ action: null, record: { percent: 10 } });
+});
+
+test('F2: a held account turned on by hand while its latest usage read failed is this week\'s exception', async () => {
+	const { fake, read, clock } = await setup([account('a', 95), account('b', 20)]);
+	const key = byEmail(await read(), 'a@example.com').resetKey!;
+	await read.setReserve(key, 10);
+	await read();
+	await until(() => statuses(fake).length === 1, 5_000, 'the reserve turning a off');
+	await read();
+	// The next usage read of a fails; its last good numbers (5% left) stay.
+	fake.accounts[0].usage = { status: 500, body: 'boom' };
+	clock.now += CODEX_USAGE_INTERVAL_MS;
+	expect(byEmail(await read(), 'a@example.com').unreadable).toBe(true);
+	expect((await read.change(key, { enabled: true })).code).toBe('ok');
+	expect(byEmail(await read(), 'a@example.com').reserve).toEqual({ percent: 10, held: false, exception: true, problem: RESERVE_REASONS.unreadable });
+	// Read well again, still under: left on.
+	fake.accounts[0].usage = usage(96);
+	clock.now += CODEX_USAGE_INTERVAL_MS;
+	await read();
+	await read();
+	await Bun.sleep(100);
+	expect(statuses(fake).length).toBe(2);
+	expect(byEmail(await read(), 'a@example.com').reserve).toEqual({ percent: 10, held: false, exception: true });
+	// The same through CPA itself, with no good numbers at all: an exception all the same, for a week at most.
+	expect(handOnCheck()).toEqual({ percent: 10, exceptionUntil: NOW + 7 * DAY });
+});
+const handOnCheck = () => decideReserve({ record: { percent: 10, held: true }, weekly: null, readable: false, on: true, now: NOW }).record;
+
+test('F3: a reserve that cannot be saved is refused and not used', async () => {
+	const flaky = flakyStore();
+	const { fake, read, logs } = await setup([account('a', 95), account('b', 20)], flaky.store);
+	const key = byEmail(await read(), 'a@example.com').resetKey!;
+	flaky.state.failing = true;
+	expect(await read.setReserve(key, 10)).toEqual({ code: 'failed', reason: RESERVE_REASONS.unsaved });
+	expect(reserveText({ code: 'failed', reason: RESERVE_REASONS.unsaved })).toBe('沒有儲存：看板存不了保留設定');
+	flaky.state.throws = true;
+	expect((await read.setReserve(key, 10)).code).toBe('failed');
+	expect(byEmail(await read(), 'a@example.com').reserve).toBeUndefined();
+	await Bun.sleep(100);
+	expect(statuses(fake)).toEqual([]);
+	expect(logs.filter((line) => line.message === 'codex_reserve_set').map((line) => line.fields.result)).toEqual(['failed', 'failed']);
+});
+
+test('fileReserveStore: a save that cannot be written leaves the record and the file as they were', () => {
+	const dir = tempDir();
+	const store = fileReserveStore(dir);
+	expect(store.set('0123456789abcdef', { percent: 15 })).toBe(true);
+	// The state directory turned into a file: nothing can be written in it.
+	const blocked = join(dir, 'blocked');
+	writeFileSync(blocked, 'x');
+	const broken = fileReserveStore(blocked);
+	expect(broken.set('0123456789abcdef', { percent: 20 })).toBe(false);
+	expect(broken.get('0123456789abcdef')).toBeUndefined();
+	expect(store.get('0123456789abcdef')).toEqual({ percent: 15 });
+});
