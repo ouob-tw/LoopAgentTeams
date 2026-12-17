@@ -342,8 +342,8 @@ export interface AutomationTaskView {
 	runs: AutomationRun[];
 	/** Missed periods still to be handled (not dismissed, no run since), oldest first. */
 	missed: MissedPeriod[];
-	/** An agent task whose client has not trusted its folder: each run stops at the client's trust
-	 *  question (#703). Absent when trusted or when the client's settings cannot tell. */
+	/** An agent task whose client has not trusted its folder (#703). The board trusts it itself
+	 *  before a run starts, and asks the user first when the folder holds extra settings (#775). Absent when trusted or when the client's settings cannot tell. */
 	folderUntrusted?: true;
 	/** An event task's wait and what it offers; absent for a 週期 task. */
 	event?: EventTaskView;

@@ -25,6 +25,10 @@ function defaultSkillsCommand(env: Env): string[] {
 }
 
 export interface BoardConfig {
+	/** Whether a launch writes folder trust into `trustFiles` (#775). Off unless HOME is given, so a config built without one never touches the real files. */
+	trustWrite: boolean;
+	/** How long a launch waits for the user's answer to a trust confirmation. */
+	trustConfirmMs: number;
 	/** Where the board keeps its own state (logged-in devices, password hash, sent log). */
 	stateDir: string;
 	/** Where the turn-end hook appends controller report records. */
@@ -345,8 +349,8 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		helperCommand: helperCommand(env),
 		latDir: env.LAT_BOARD_LAT_DIR || join(homedir(), '.agents/skills/lat'),
 		trustFiles: {
-			claude: join(env.CLAUDE_CONFIG_DIR || homedir(), '.claude.json'),
-			codex: join(env.CODEX_HOME || join(homedir(), '.codex'), 'config.toml')
+			claude: join(env.CLAUDE_CONFIG_DIR || env.HOME || homedir(), '.claude.json'),
+			codex: join(env.CODEX_HOME || join(env.HOME || homedir(), '.codex'), 'config.toml')
 		},
 		// A missed change may wait out one read and then need a second one; both must fit in the
 		// fallback deadline, and each runs the helper twice in a row (the list, then the answered
@@ -425,6 +429,8 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		screenMs: seconds(env.LAT_BOARD_SCREEN_SECONDS, 100),
 		procRoot: env.LAT_BOARD_PROC_ROOT || '/proc',
 		statfsFile: env.LAT_BOARD_STATFS_FILE || null,
+		trustWrite: Boolean(env.HOME && isAbsolute(env.HOME)),
+		trustConfirmMs: seconds(env.LAT_BOARD_TRUST_CONFIRM_SECONDS, 600_000),
 		now: clock(env)
 	};
 }

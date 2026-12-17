@@ -72,7 +72,7 @@ function spellings(folder: string): string[] {
 
 /** The folders, by spelling, whose answer the client takes for `folder`: `[folder, …up to the repository root]`,
  *  the root and the main checkout. */
-function lookedAt(folder: string): { chain: string[]; root: string | null; main: string | null }[] {
+export function folderPlaces(folder: string): { chain: string[]; root: string | null; main: string | null }[] {
 	return spellings(folder).map((at) => {
 		const root = gitRoot(at);
 		const all = upwards(at);
@@ -130,14 +130,14 @@ export function createFolderTrust(files: TrustFiles): (client: AgentClient, fold
 		const projects = projectsOf(files.claude, JSON.parse);
 		if (!projects) return 'unknown';
 		const accepted = (at: string | null) => at !== null && isTable(projects[at]) && projects[at].hasTrustDialogAccepted === true;
-		return lookedAt(folder).some(({ chain, main }) => accepted(main) || chain.some(accepted)) ? 'trusted' : 'untrusted';
+		return folderPlaces(folder).some(({ chain, main }) => accepted(main) || chain.some(accepted)) ? 'trusted' : 'untrusted';
 	}
 
 	function codex(folder: string): FolderTrust {
 		const projects = projectsOf(files.codex, parse);
 		if (!projects) return 'unknown';
 		const level = (at: string | null) => (at !== null && isTable(projects[at]) ? projects[at].trust_level : undefined);
-		const places = lookedAt(folder);
+		const places = folderPlaces(folder);
 		const known = places.flatMap(({ chain, root, main }) => [chain[0], root, main]);
 		if (known.some((at) => level(at) === 'trusted')) return 'trusted';
 		// Any other recorded answer: Codex does not ask again.

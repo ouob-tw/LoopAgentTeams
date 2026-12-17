@@ -1,0 +1,40 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/server/trust-gate.ts",
+        "board/src/lib/server/folder-trust.ts",
+        "board/src/lib/server/hcom.ts",
+        "board/src/lib/server/config.ts"
+      ],
+      "tests": [
+        "board/tests/unit/trust-gate.test.ts",
+        "board/tests/unit/caller-messages.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/trust-gate.ts",
+        "board/src/lib/server/launch.ts",
+        "board/src/lib/board/trust-confirm.ts",
+        "board/src/routes/api/folder-trust/+server.ts",
+        "board/src/routes/api/events/+server.ts"
+      ],
+      "tests": [
+        "board/tests/server/folder-trust-confirm.test.ts",
+        "board/tests/server/test-login.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/components/FolderTrustConfirm.svelte",
+        "board/src/lib/board/trust-confirm.ts",
+        "board/src/lib/board/live.svelte.ts",
+        "board/src/routes/+page.svelte"
+      ],
+      "tests": [
+        "board/tests/browser/folder-trust-confirm-page.test.ts"
+      ]
+    }
+  ]
+}

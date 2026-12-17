@@ -6,6 +6,7 @@ import type { ArchivePage } from './archive.ts';
 import type { AutomationSnapshot } from './automation.ts';
 import type { AlertsSnapshot } from './alerts.ts';
 import type { PdSnapshot } from './pd.ts';
+import type { TrustConfirmation } from './trust-confirm.ts';
 import type { ProposalsSnapshot } from './task-proposals.ts';
 import type { QuotaSnapshot } from './quota.ts';
 import type { TranslateMode } from './translate-mode.ts';
@@ -29,6 +30,8 @@ export interface ConnectionOptions {
 	onPd?(pd: PdSnapshot): void;
 	/** The 任務提案 waiting, sent on connecting and whenever the list changes. */
 	onProposals?(proposals: ProposalsSnapshot): void;
+	/** The folder-trust questions waiting for the user (#775), the whole list at each change. */
+	onTrust?(waiting: TrustConfirmation[]): void;
 	/** How the usage line reads, the same on every device; sent on connecting and at every change. */
 	onUsageStyle?(style: UsageStyle): void;
 	/** The 自動化 tab's tasks, sent on connecting and at every change; only a newer revision is passed on. */
@@ -135,6 +138,7 @@ export function connectBoard(options: ConnectionOptions): Connection {
 		else if (event === 'quota') options.onQuota?.(JSON.parse(data));
 		else if (event === 'pd') options.onPd?.(JSON.parse(data));
 		else if (event === 'proposals') options.onProposals?.(JSON.parse(data));
+		else if (event === 'trust') options.onTrust?.(JSON.parse(data));
 		else if (event === 'usage-style') hearStyle(JSON.parse(data));
 		else if (event === 'automation') hearAutomation(JSON.parse(data));
 		else if (event === 'alerts') hearAlerts(JSON.parse(data));

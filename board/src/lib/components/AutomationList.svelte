@@ -35,10 +35,10 @@
 					<span class="ell muted">{kindText(view.task.kind)} · {scheduleText(view.task.schedule, view.task.time)}</span>
 					<span class="ell next"><span class="muted">下次</span> {view.nextAt === null ? (view.task.paused ? '暫停中不會自動跑' : '—') : `${at.full(view.nextAt)}${view.nextAt <= clock.now ? '（已到時間）' : ''}`}</span>
 					{#if view.folderUntrusted && view.task.agent}
-						<!-- #703: wraps rather than cut off, so the fix is read whole on the card. -->
+						<!-- #703, #775: wraps rather than cut off, so the note is read whole on the card. -->
 						<span class="untrusted" data-folder-untrusted={view.task.agent.client}>
-							<b><TriangleAlert size="1em" aria-hidden="true" />資料夾未被 {clientName(view.task.agent.client)} 信任，執行會卡住</b>
-							<span class="fix">修法：在任務資料夾開一次 {clientName(view.task.agent.client)}，選信任。</span>
+							<b><TriangleAlert size="1em" aria-hidden="true" />資料夾未被 {clientName(view.task.agent.client)} 信任，執行前看板會先處理</b>
+							<span class="fix">看板會替你信任；有額外設定時，執行前會在看板頁面問你。</span>
 						</span>
 					{/if}
 					{#if view.missed.length}
