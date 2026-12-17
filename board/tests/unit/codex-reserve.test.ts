@@ -373,3 +373,27 @@ test('fileReserveStore: a save that cannot be written leaves the record and the 
 	expect(broken.get('0123456789abcdef')).toBeUndefined();
 	expect(store.get('0123456789abcdef')).toEqual({ percent: 15 });
 });
+
+test('N1: a disable CPA answered with an error is still settled from its list: taken, held and turned on after the reset; not taken, judged afresh', async () => {
+	const store = memoryReserveStore();
+	const { fake, read, clock } = await setup([account('a', 95), account('b', 20)], store);
+	const key = byEmail(await read(), 'a@example.com').resetKey!;
+	await read.setReserve(key, 10);
+	// CPA turns the account off but answers 500.
+	fake.patch = { status: 500, body: { error: 'raw status text SECRET' } };
+	await read();
+	await until(() => statuses(fake).length === 1, 5_000, 'the disable sent');
+	await Bun.sleep(100);
+	expect(store.get(key)).toEqual({ percent: 10, holding: true });
+	Object.assign(fake.accounts[0], { disabled: true, status: 'disabled' });
+	fake.patch = null;
+	expect(byEmail(await read(), 'a@example.com').reserve).toMatchObject({ percent: 10, held: true });
+	expect(store.get(key)).toEqual({ percent: 10, held: true });
+	fake.accounts[0].usage = usage(3, WEEK_RESET + 7 * DAY);
+	clock.now = WEEK_RESET + 1;
+	await read();
+	await until(() => statuses(fake).length === 2, 5_000, 'the reserve turning a on');
+	expect(statuses(fake)[1]).toEqual({ name: 'codex-a.json', auth_index: 'a', disabled: false } as never);
+	// Never sent (the key refused before the change went out): the mark goes at once.
+	expect(decideReserve({ record: { percent: 10, holding: true }, weekly: weekly(95), readable: true, on: true, now: NOW })).toEqual({ action: 'disable', record: { percent: 10 } });
+});

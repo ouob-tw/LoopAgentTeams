@@ -913,12 +913,11 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 				sent ||= outcome.sent;
 				const { result } = outcome;
 				const record = stored(key);
-				if (result.code !== 'ok' && !enabled && record?.holding) {
-					// Not sent, or not taken: no longer on its way. An unsure answer leaves the mark for the next read to settle.
-					if (result.code !== 'unsure') {
-						const { holding: _, ...rest } = record;
-						save(key, rest);
-					}
+				// Never sent: no longer on its way. Sent but not ok (refused, unreachable, garbled, unsure),
+				// CPA may still have taken it: the mark stays for the next read to settle from CPA's list.
+				if (result.code !== 'ok' && !enabled && record?.holding && !outcome.sent) {
+					const { holding: _, ...rest } = record;
+					save(key, rest);
 				}
 				if (result.code === 'busy') continue;
 				if (result.code === 'ok') {
