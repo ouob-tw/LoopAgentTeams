@@ -19,7 +19,9 @@
 // time it waited on the user (#675).
 import type { AgentSpec, AutomationRun, QuotaContinue, ReviewItem, RunStatus } from '../board/automation.ts';
 import { pastLimit } from '../board/automation.ts';
-import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { latCommand } from '../board/launch.ts';
 
 /** How an agent task's agent ends a turn: done, failed, or asking the user and waiting. */
@@ -39,8 +41,9 @@ export function firstMessage(brief: string, report = ''): string {
 }
 
 /** How a run's LAT controller in unattended mode (#625) ends: DONE only once its round is over;
- *  with no grant to decide, DECIDE: waits for the user (#665). */
-export const CONTROLLER_ENDING = '這一輪做完並 deactivate 之後，最後一行只回覆 DONE；失敗回覆 FAILED: <原因>。中途等其他 Agent 時照 LAT 規則以 NO REPLY: 結尾。需要使用者決定或補資料時，最後一行回覆 DECIDE: <問題> 並等待回覆，收到後接著做；不要回覆 ASK:';
+ *  with no grant to decide, DECIDE: waits for the user (#665), naming its question IDs as the LAT
+ *  Stop hook requires (#936). */
+export const CONTROLLER_ENDING = '這一輪做完並 deactivate 之後，最後一行只回覆 DONE；失敗回覆 FAILED: <原因>。中途等其他 Agent 時照 LAT 規則以 NO REPLY: 結尾。需要使用者決定或補資料時，照 LAT 規則建題，最後一行回覆 DECIDE: <題號> r<N>（例如 DECIDE: D3 r1）並等待回覆，收到後接著做；不要回覆 ASK:';
 
 /** What an unattended controller gets, once, after a usage limit. */
 export const CONTROLLER_CONTINUE = `剛才額度用完，請接著這一輪做完。${CONTROLLER_ENDING}`;
@@ -81,6 +84,55 @@ export function askOf(reply: string, tags: readonly string[] = ['ASK']): string 
 	const last = reply.trimEnd().split('\n').at(-1)?.trim() ?? '';
 	const asked = new RegExp(`^(?:${tags.join('|')})\\s*[:：]\\s*(.*)$`).exec(last);
 	return asked ? asked[1].trim() || '（Agent 沒寫問題內容，請打開 Agent 看對話）' : null;
+}
+
+/** The question records a LAT controller working in `folder` writes (#936): the shared `.lat` beside
+ *  the main checkout's git folder (a worktree's too), then the folder's own `.lat` and the old v2 one. */
+function decisionDirs(folder: string): string[] {
+	const dirs: string[] = [];
+	try {
+		const common = execFileSync('git', ['-C', folder, 'rev-parse', '--git-common-dir'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+		if (common) dirs.push(join(dirname(resolve(folder, common)), '.lat/decisions'));
+	} catch {
+		// Not a git folder: only its own .lat.
+	}
+	dirs.push(join(folder, '.lat/decisions'), join(folder, '.lat/v2/decisions'));
+	return [...new Set(dirs)];
+}
+
+/** A question record's title: its `- question:` field, or its heading without the ID. */
+function recordTitle(dirs: readonly string[], id: string): string | null {
+	for (const dir of dirs) {
+		let text: string;
+		try {
+			text = readFileSync(join(dir, `${id}.md`), 'utf8');
+		} catch {
+			continue;
+		}
+		const header = text.split('\n## ', 1)[0];
+		const field = /^- question: (.+)$/m.exec(header)?.[1].trim();
+		if (field) return field;
+		const heading = new RegExp(`^# ${id.replace(/[.]/g, '\\.')}\\s+(.+)$`, 'm').exec(header)?.[1].trim();
+		if (heading) return heading;
+	}
+	return null;
+}
+
+/** What the user sees of an unattended controller's DECIDE: (#936). The new LAT names question IDs
+ *  (`D3 r1, D4 r2`): each is shown by its title from the controller's question records, the ID kept
+ *  beside it, and one with no record as the bare ID. Anything else (an old controller's question
+ *  text, or IDs with the title already written after ` · `) is shown as written. */
+export function decideQuestion(question: string, folder: string): string {
+	const items = question.trim().split(/[,，、]/).map((item) => /^([A-Za-z0-9][\w.-]*)[ \t]+(r[0-9]+)$/.exec(item.trim()));
+	if (!items.length || items.some((item) => !item)) return question;
+	const dirs = decisionDirs(folder);
+	return items
+		.map((item) => {
+			const [, id, revision] = item!;
+			const title = recordTitle(dirs, id);
+			return title ? `${title}（${id} ${revision}）` : `${id} ${revision}`;
+		})
+		.join('；');
 }
 
 /** The hcom tag of a run: `auto-<task>-<run>`, so its agent's name says which task and run it is. */

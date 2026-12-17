@@ -66,6 +66,7 @@ import {
 	controllerGoesOn,
 	controllerMessage,
 	cutReason,
+	decideQuestion,
 	firstMessage,
 	reportNote,
 	GONE_AT_RESTART,
@@ -1192,7 +1193,9 @@ export function createAutomation(options: {
 				tags: task.agent!.unattended ? ['DECIDE', 'HELP'] : undefined,
 				waiting: () => openAsk(latest(run)) !== undefined,
 				replying: () => replying.has(run.id),
-				asked: (question) => {
+				asked: (said) => {
+					// The new LAT's DECIDE: names question IDs: the user sees their titles (#936).
+					const question = task.agent!.unattended ? decideQuestion(said, expandHome(task.agent!.folder, home)) : said;
 					const asks = [...(latest(run).asks ?? []), { question, askedAt: now() }];
 					const asked = record(run, { asks });
 					publish();
