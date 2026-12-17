@@ -200,9 +200,10 @@ test('F4: an inline projects table is left alone, and the Codex file is never le
 
 test('F5: trustFiles follow the HOME the config was given', async () => {
 	const { loadConfig } = await import('../../src/lib/server/config.ts');
-	const config = loadConfig({ HOME: '/tmp/some-home' });
+	const home = join(root, 'some-home');
+	const config = loadConfig({ HOME: home });
 	expect(config.trustWrite).toBe(true);
-	expect(config.trustFiles).toEqual({ claude: '/tmp/some-home/.claude.json', codex: '/tmp/some-home/.codex/config.toml' });
+	expect(config.trustFiles).toEqual({ claude: join(home, '.claude.json'), codex: join(home, '.codex', 'config.toml') });
 	expect(loadConfig({}).trustWrite).toBe(false);
 });
 
