@@ -157,8 +157,9 @@ REASON_KINDS = {'allow-false': 'a layer sets allow=false',
 USER_ONLY_KINDS = ('allow-false', 'condition')
 # Each reason also carries a fix (reason_fixes) when the agent can settle it alone; a reason
 # without one needs the user. When every reason has a fix the verdict is `fix`: the check sends
-# the action back to the agent instead of asking the user, until SEND_BACK_LIMIT distinct
-# send-backs of the same action, after which it asks again and the orchestrator decides.
+# the action back to the agent instead of asking the user. Each `check` or `do` that sends the
+# same action (branch and version) back counts; past SEND_BACK_LIMIT the verdict is `escalate`
+# and the orchestrator decides. Rechecks of questions and delivery only read the count.
 SEND_BACK_LIMIT = 3
 FULL_SUITE_FIX = 'run that full suite with `suite-gate.py run` on this commit, then check again'
 TINY_FIX = ('get the reviewer confirmation the reason names, or take the ticket through the '
@@ -480,15 +481,11 @@ def main_checkout_problems(top, branch):
                         'run the check and the action from the main checkout'))
     if not branch:
         return reasons + [('condition', 'integration branch unknown (the round ledger names '
-                                        'none and no layer sets integration_branch)',
-                           'start the round with `lat.py session activate --integration-branch '
-                           '<branch>`, then check again')]
+                                        'none and no layer sets integration_branch)')]
     head = git(top, 'rev-parse', 'HEAD')
     tip = git(top, 'rev-parse', '--verify', '--quiet', f'refs/heads/{branch}')
     if tip is None:
-        reasons.append(('condition', f'integration branch `{branch}` does not exist',
-                        f'create `{branch}` or name the right integration branch, then check '
-                        'again'))
+        reasons.append(('condition', f'integration branch `{branch}` does not exist'))
     elif head != tip:
         reasons.append(('condition', f'HEAD is not the tip of integration branch `{branch}`',
                         f'check out the tip of `{branch}` in the main checkout, then check '
@@ -626,7 +623,10 @@ def unpushed_commit_problems(top, version, ledger):
     of each other ledger to the ticket numbers that were found only there."""
     own = own_tracker(top)
     own_tickets = round_tickets(ledger)
-    others = [(name, round_tickets(other), legacy) for name, other, legacy in repo_ledgers(top)]
+    # A legacy ledger speaks only for the project's own tracker, on both sides of the match.
+    others = [(name, {ticket for ticket in round_tickets(other)
+                      if not legacy or ticket[0] in ('', own)}, legacy)
+              for name, other, legacy in repo_ledgers(top)]
     log = git(top, 'log', '--reverse', '--topo-order', '--format=%H%x1f%P%x1f%s%x1f%B%x1e',
               version, '--not', '--remotes')
     if log is None:
@@ -1092,10 +1092,11 @@ def unpushed(top, version):
     return set(listed.split()).__contains__
 
 
-def evaluate(action, *, branch=None, commit=None, workspace=None, session=None):
-    """The check's verdict as a dict: verdict (allow, fix or ask), action, target, basis lines,
-    reasons, reason_kinds giving each reason's kind (REASON_KINDS) and reason_fixes giving each
-    reason's agent fix or None when it needs the user, both in the same order."""
+def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, attempt=False):
+    """The check's verdict as a dict: verdict (allow, fix, escalate or ask), action, target,
+    basis lines, reasons, reason_kinds giving each reason's kind (REASON_KINDS) and
+    reason_fixes giving each reason's agent fix or None when it needs the user, both in the
+    same order. `attempt` (check and do) counts a send-back; other callers only read it."""
     workspace = Path(workspace or Path.cwd())
     session = session or next((os.environ[key] for key in SESSION_ENVS if os.environ.get(key)),
                               None)
@@ -1119,6 +1120,7 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None):
     if action not in ACTIONS:
         ask('error', f'unknown action `{action}`; known: {", ".join(ACTIONS)}',
             fix='check again with one of the known actions')
+        result['verdict'] = 'fix'
         return result
     layers, problems, top, _ = load_layers(workspace)
     if problems:
@@ -1257,8 +1259,9 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None):
         result['verdict'] = 'allow'
     elif all(result['reason_fixes']):
         result['verdict'] = 'fix'
-    if top is not None and action in ACTIONS:
-        route(result, top, session, branch)
+    if result['verdict'] != 'ask':
+        key = ' '.join(filter(None, (action, branch, merged or version or commit)))
+        route(result, top, session, key, attempt)
     return result
 
 
@@ -1266,34 +1269,51 @@ def send_back_path(top, session):
     return shared_lat_dir(top) / 'v2/preauth-send-backs' / f'{session}.json'
 
 
-def route(result, top, session, branch):
-    """Count distinct send-backs of one action (and branch) in this session: an identical
-    repeat of the last result is not a new one, and an allow starts the count again. Past
-    SEND_BACK_LIMIT the `fix` verdict becomes `ask` with `escalated` set."""
-    if not session or not DECISION_ID.fullmatch(session) or result['verdict'] == 'ask':
+def route(result, top, session, key, attempt):
+    """Send-backs of one action, branch and version in this session: an attempt with a `fix`
+    verdict adds one, an allow clears them. Past SEND_BACK_LIMIT, or when the count cannot be
+    read or kept, `fix` becomes `escalate` for the orchestrator."""
+    if top is None or not session or not DECISION_ID.fullmatch(session):
         return
-    key = ' '.join(filter(None, (result['action'], branch)))
-    seen = hashlib.sha256('\n'.join(result['reasons']).encode()).hexdigest()
     path = send_back_path(top, session)
-    if result['verdict'] == 'allow' and not path.exists():
+    if not path.exists() and (result['verdict'] == 'allow' or not attempt):
         return
     try:
-        with locked(path.with_name(path.name + '.lock')):
-            original = _current_bytes(path)
-            counts = json.loads(original) if original else {}
-            entry = counts.get(key) or dict(count=0, last=None)
-            if result['verdict'] == 'allow':
-                counts.pop(key, None)
-            elif entry['last'] != seen:
-                entry = counts[key] = dict(count=entry['count'] + 1, last=seen)
-            if json.dumps(counts) != (original or b'{}').decode():
-                write_text_atomic(path, json.dumps(counts, indent=1), expected=original)
-    except (OSError, ValueError, AttributeError, KeyError, TypeError):
-        return  # an unreadable count never blocks a send-back
-    if result['verdict'] == 'fix' and entry['count'] > SEND_BACK_LIMIT:
-        result['verdict'] = 'ask'
-        result['escalated'] = (f'sent back {entry["count"]} times for {key}; the orchestrator '
-                               'decides and may ask the user')
+        if attempt:
+            with locked(path.with_name(path.name + '.lock')):
+                count = bump(path, key, result['verdict'] == 'fix')
+        else:
+            count = read_counts(path).get(key, 0)
+    except (OSError, ValueError) as error:
+        count, why = None, f'the send-back count cannot be read or kept ({error})'
+    else:
+        why = f'sent back {count} times for {key}'
+    if result['verdict'] == 'fix' and (count is None or count > SEND_BACK_LIMIT):
+        result['verdict'] = 'escalate'
+        result['escalated'] = why + '; the orchestrator decides: fix it or ask the user'
+
+
+def read_counts(path):
+    original = _current_bytes(path)
+    counts = json.loads(original) if original else {}
+    if not isinstance(counts, dict) or not all(
+            type(value) is int and value > 0 for value in counts.values()):
+        raise ValueError(f'{path} is not a map of positive counts')
+    return counts
+
+
+def bump(path, key, add):
+    """Add one send-back for `key`, or clear it; the caller holds the lock."""
+    original = _current_bytes(path)
+    counts = read_counts(path)
+    if add:
+        counts[key] = counts.get(key, 0) + 1
+    else:
+        counts.pop(key, None)
+    text = json.dumps(counts, indent=1)
+    if text.encode() != (original or b'{}'):
+        write_text_atomic(path, text, expected=original)
+    return counts.get(key, 0)
 
 
 def verdict_line(result):
@@ -1304,6 +1324,8 @@ def verdict_line(result):
     if result['verdict'] == 'fix':
         return (f'{head} — send back to the agent, do not ask the user: '
                 + '; '.join(result['reasons']))
+    if result['verdict'] == 'escalate':
+        return f'{head} — {result["escalated"]}: ' + '; '.join(result['reasons'])
     # A mixed ask shows the user only the reasons that need them.
     shown = [reason for reason, fix in zip(result['reasons'], result['reason_fixes'])
              if fix is None] or result['reasons']
@@ -1330,13 +1352,11 @@ def check_lines(result):
                          f'{result["action"]}: ' + (', '.join(runbook['changed_paths']) or 'none'))
     lines += [f'Fix: {fix}' for fix in result.get('fixes', [])]
     pairs = list(zip(result['reasons'], result['reason_fixes']))
-    if result['verdict'] == 'fix' or result.get('escalated'):
+    if result['verdict'] in ('fix', 'escalate'):
         lines += [f'Fix: {reason} → {fix}' for reason, fix in pairs]
     else:
         lines += [f'Agent fix first (not for the user): {reason} → {fix}'
                   for reason, fix in pairs if fix]
-    if result.get('escalated'):
-        lines.append('Escalated: ' + result['escalated'])
     return lines
 
 
@@ -1455,7 +1475,7 @@ def notify(args, text):
 
 def cmd_check(args):
     result = evaluate(args.action, branch=args.branch, commit=args.commit,
-                      workspace=args.workspace, session=args.session_id)
+                      workspace=args.workspace, session=args.session_id, attempt=True)
     if result['verdict'] == 'allow' and args.action in MAIN_CHECKOUT_ACTIONS:
         result['next_steps'] = 'Use lat.py preauth do to notify, execute and record.'
     if args.json:
@@ -2070,12 +2090,16 @@ def cmd_do(args):
         if not args.commit:
             raise Refused('unknown commit in the action repository')
 
-    def check():
+    def check(attempt=False):
         return evaluate(action, branch=args.branch, commit=args.commit,
-                        workspace=args.workspace, session=sid)
+                        workspace=args.workspace, session=sid, attempt=attempt)
 
-    result = check()
+    result = check(attempt=True)
     entry = dict(action=action, target=args.branch, commit=args.commit)
+    if args.question and result['verdict'] != 'escalate' and any(result['reason_fixes']):
+        # The user saw only the reasons that need them; the agent's part is never waived.
+        raise Refused(f'{action} still has reasons the agent must fix before the approved '
+                      f'command runs: {verdict_line(result)}. ' + ' '.join(check_lines(result)))
     if args.question:
         require_human_answer(top, record, args.question)
         entry.update(kind='manual', question=args.question)
@@ -2089,7 +2113,7 @@ def cmd_do(args):
         step = ('Resolve the install conditions first' if action == 'install-host'
                 else 'After human approval add --question <ID>')
         raise Refused(f'check did not allow {action}, so the command was not run: '
-                      f'{verdict_line(result)}. {step}')
+                      f'{verdict_line(result)}. {step}. ' + ' '.join(check_lines(result)))
     if repo:
         entry['action_repo'] = str(repo)
     deploy = None
@@ -2433,7 +2457,7 @@ def recheck(path, workspace, sid, sent):
     detail = f'{Path(path).stem}（{verdict_line(result)}）'
     if result['verdict'] == 'fix':
         return (f'{detail} 的原因都是 Agent 可修，退回負責的 Agent 依 check 列的 Fix 修正後重查，'
-                f'不要問使用者；同一動作退回超過 {SEND_BACK_LIMIT} 次才轉主控'), None
+                f'不要問使用者；同一動作退回超過 {SEND_BACK_LIMIT} 次才轉主控（escalate）'), None
     if exempt:
         if result['verdict'] == 'allow' or set(result['reason_kinds']) - {*USER_ONLY_KINDS, 'error'}:
             return f'{detail} 不符合免諮詢條件，請改依參謀流程處理', None

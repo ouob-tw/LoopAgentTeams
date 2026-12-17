@@ -140,7 +140,7 @@ class LayerTests(PreauthCase):
             with self.subTest(bad):
                 head = self.ready_merge(**bad)
                 # Agent-fixable; past three send-backs it escalates to ask (test_preauth_routing).
-                self.assertIn(self.check(*args, '--commit', head)['verdict'], ('fix', 'ask'))
+                self.assertIn(self.check(*args, '--commit', head)['verdict'], ('fix', 'escalate'))
         head = self.ready_merge()
         self.assertEqual(self.check(*args, '--commit', head)['verdict'], 'allow')
         self.assertEqual(self.check(*args, '--commit', self.commit('new'))['verdict'], 'fix')
@@ -308,7 +308,7 @@ class ErrorTests(PreauthCase):
                                ('new-ticket', 'always ask')):
             with self.subTest(action=action):
                 verdict = self.check(action)
-                self.assertEqual(verdict['verdict'], 'ask')
+                self.assertEqual(verdict['verdict'], 'fix' if action == 'rebase' else 'ask')
                 self.assertIn(reason, verdict['reasons'][0])
 
     def test_version_must_be_the_integer_one(self):
@@ -542,7 +542,8 @@ class DoTests(WriteCase):
         self.assertFalse((self.repo / 'ran').exists())
 
     def test_auto_manual_denied_failure_and_correction(self):
-        flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', '1234567')
+        # A ready merge leaves only the user's reasons (no layer allows it) under the answer.
+        flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', self.ready_merge())
         run = ('--', sys.executable, '-c', 'open("ran", "w").close()')
         for question in ((), ('--question', 'D1')):
             self.decision('D1', status='pending')
@@ -562,7 +563,8 @@ class DoTests(WriteCase):
         self.assertEqual((manual['kind'], manual['question'], manual['result']), ('manual', 'D1', 'succeeded'))
         self.assertEqual((auto['kind'], auto['result']), ('auto', 'failed'))
         self.assertIn('allow merge', auto['basis'])
-        result = self.run_tool('do', '--kind', 'correction', '--commit', '1234567', '--note', 'clarified')
+        result = self.run_tool('do', '--kind', 'correction', '--commit', manual['commit'][:7],
+                               '--note', 'clarified')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.session(status='inactive')
         report = self.run_tool('report')
@@ -578,7 +580,8 @@ class DoTests(WriteCase):
             version=2, agent='orch', client='claude', session_id=SESSION, round=1,
             workspace=str(linked), status='active')))
         self.write(linked / '.lat/decisions/D1.md', '- status: answered\n## 答覆\n- 來源：local\n')
-        flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', '1234567',
+        # push: its reasons here (unset, a commit with no ticket) all need the user.
+        flags = ('do', '--action', 'push', '--branch', 'dev', '--commit', 'HEAD',
                  '--question', 'D1', '--', sys.executable, '-c', 'pass')
         denied = self.run_tool(*flags, cwd=linked)
         self.assertEqual(denied.returncode, 1, denied.stderr)
@@ -586,23 +589,6 @@ class DoTests(WriteCase):
         self.decision('D1')
         result = self.run_tool(*flags, cwd=linked)
         self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_manual_partial_deploy_across_projects(self):
-        self.decision('D1')
-        target = self.root / 'other'
-        git(self.root, 'clone', '-q', str(self.repo), str(target))
-        self.write(target / '.lat/preauth.toml', '[actions.deploy-test]\ntarget="staging"\n')
-        commit = git(target, 'rev-parse', 'HEAD')
-        result = self.run_tool('do', '--action', 'deploy-test', '--partial', '--workspace', str(target),
-                               '--controller-workspace', str(self.repo), '--question', 'D1',
-                               '--commit', commit[:9], '--', sys.executable, '-c', 'pass', cwd=target)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        history = json.loads((target / '.lat/deploy-history.jsonl').read_text())
-        self.assertTrue(history['partial'])
-        self.assertEqual((history['target'], history['commit'], history['approval'], history['question']),
-                         ('staging', commit, 'manual', 'D1'))
-        self.assertEqual(self.records()[0]['action_repo'], str(target))
-        self.assertFalse((self.repo / '.lat/deploy-history.jsonl').exists())
 
     def test_appearance_intake_and_old_commands(self):
         flags = ('do', '--kind', 'appearance-intake', '--source', 'chat', '--issue', '#313')
@@ -696,6 +682,25 @@ class AutomaticDeploy(WriteCase):
         self.write(self.project_file, 'integration_branch="dev"\n[actions.deploy-test]\n'
                    'allow=true\ntarget="stage"\n')
         self.write(self.bin / 'hcom', '#!/bin/sh\n[ "$*" = "list --json" ] || exit 99\necho \'[{"name":"orch"}]\'\n')
+
+    def test_manual_partial_deploy_across_projects(self):
+        self.decision('D1')
+        target = self.root / 'other'
+        git(self.root, 'clone', '-q', str(self.repo), str(target))
+        self.write(target / '.lat/preauth.toml', '[actions.deploy-test]\ntarget="staging"\n')
+        # Its full suite passed (fake gate), so no agent-fixable reason remains under the answer.
+        self.write(target / '.suite-gate.json', '{"full_suites":[{"cwd":".","command":"test"}]}')
+        commit = git(target, 'rev-parse', 'HEAD')
+        result = self.run_tool('do', '--action', 'deploy-test', '--partial', '--workspace', str(target),
+                               '--controller-workspace', str(self.repo), '--question', 'D1',
+                               '--commit', commit[:9], '--', sys.executable, '-c', 'pass', cwd=target)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        history = json.loads((target / '.lat/deploy-history.jsonl').read_text())
+        self.assertTrue(history['partial'])
+        self.assertEqual((history['target'], history['commit'], history['approval'], history['question']),
+                         ('staging', commit, 'manual', 'D1'))
+        self.assertEqual(self.records()[0]['action_repo'], str(target))
+        self.assertFalse((self.repo / '.lat/deploy-history.jsonl').exists())
 
     def test_git_230_main_and_linked_paths(self):
         import shlex
