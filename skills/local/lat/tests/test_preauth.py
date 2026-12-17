@@ -592,6 +592,16 @@ class DoTests(WriteCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.repo / 'ran').exists())
         self.assertEqual(self.records()[-1]['result'], 'succeeded')
+        # From a worktree on another branch, --workspace names both the checked folder and
+        # where the merge runs.
+        linked = self.root / 'linked'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'fix/linked', str(linked))
+        where = self.root / 'where'
+        result = self.run_tool(*flags, '--workspace', str(self.repo), '--', sys.executable, '-c',
+                               f'import os; open({str(where)!r}, "w").write(os.getcwd())',
+                               cwd=linked)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(where.read_text()).resolve(), self.repo.resolve())
 
     def test_linked_controller_uses_shared_human_answer(self):
         linked = self.root / 'linked'

@@ -2148,12 +2148,12 @@ def report_line(entry):
 
 
 DO_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
-def run_marked(command, marker):
+def run_marked(command, marker, cwd=None):
     """Run the command with the `do` marker in its environment; its exit status, 127 when it
     cannot start."""
     try:
-        return subprocess.run(command, env=dict(os.environ, **{DO_MARKER: json.dumps(marker)})
-                              ).returncode
+        return subprocess.run(command, env=dict(os.environ, **{DO_MARKER: json.dumps(marker)}),
+                              cwd=cwd).returncode
     except OSError as error:
         print(f'lat-preauth: could not run {command[0]}: {error}', file=sys.stderr)
         return 127
@@ -2169,8 +2169,9 @@ def standing_refusal(action):
 
 
 def merge_branch_refusal(workspace, branch):
-    """The refusal when the checkout the merge runs in (--workspace, else the current folder)
-    is not on the target branch: a merge lands on whatever branch is checked out (#938)."""
+    """The refusal when the checkout the merge runs in (--workspace, else the current folder;
+    do runs the command there) is not on the target branch: a merge lands on whatever branch
+    is checked out (#938)."""
     where = Path(workspace or Path.cwd())
     if not git(where, 'rev-parse', '--show-toplevel'):
         return None  # The check itself refuses a merge outside Git.
@@ -2270,7 +2271,9 @@ def cmd_do(args):
         entry['started'] = current_time().isoformat()
     if action == 'merge' and (refusal := merge_branch_refusal(args.workspace, args.branch)):
         raise refusal  # Another controller may have switched branches while the check ran.
-    status = run_marked(command, dict(action=action, branch=args.branch, commit=args.commit))
+    # A merge runs where its branch was checked: --workspace, else the current folder.
+    status = run_marked(command, dict(action=action, branch=args.branch, commit=args.commit),
+                        cwd=args.workspace if action == 'merge' else None)
     entry['result'] = 'succeeded' if status == 0 else 'failed'
     failures = []
     # Deployment history is the next check's safety input, independent of HCOM or round state.

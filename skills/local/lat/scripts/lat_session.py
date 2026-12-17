@@ -227,8 +227,9 @@ def branch_drift(record, payload, path):
     not on the integration branch; another controller may have switched it (#938)."""
     tool_input = payload.get('tool_input')
     command = tool_input.get('command') if isinstance(tool_input, dict) else None
-    if not isinstance(command, str) or not GIT_WORD.search(command) or 'gh issue' in command:
-        return  # A close command may print its own hook output; one JSON object per hook.
+    if (not isinstance(command, str) or not GIT_WORD.search(command)
+            or re.search(r'\bgh\b.*\bissue\b', command, re.DOTALL)):
+        return  # close_check may print its own hook output; one JSON object per hook.
     import lat_preauth
     main = lat_preauth.shared_lat_dir(record['workspace']).parent
     found = lat_preauth.integration_branch(lat_preauth.round_ledger(main, record['session_id']),

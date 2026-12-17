@@ -3053,6 +3053,13 @@ class BranchDoTests(BranchCase):
         result = self.do('merge', command=self.touch())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.marker.exists())
+        linked = self.root / 'linked'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'fix/linked', str(linked))
+        where = self.root / 'where'
+        result = self.do('merge', '--workspace', str(self.repo), cwd=linked, command=[
+            sys.executable, '-c', f'import os; open({str(where)!r}, "w").write(os.getcwd())'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(where.read_text()).resolve(), self.repo.resolve())
 
     def test_an_ask_without_a_human_answered_question_runs_and_records_nothing(self):
         self.sha = self.commit('chore: no ticket', 'c.txt')
