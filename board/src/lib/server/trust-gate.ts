@@ -16,23 +16,9 @@ import type { AgentClient } from '../board/automation.ts';
 import type { BoardConfig } from './config.ts';
 import { createFolderTrust, folderPlaces } from './folder-trust.ts';
 import { log } from './log.ts';
+import type { TrustAnswer, TrustConfirmation, TrustExtra } from '../board/trust-confirm.ts';
 
-/** One kind of extra setting a folder holds, with the file it was found in. */
-export interface TrustExtra {
-	kind: string;
-	file: string;
-}
-
-/** A trust question the user has to answer; `trustConfirmations.pending()` lists these. */
-export interface TrustConfirmation {
-	id: string;
-	client: AgentClient;
-	folder: string;
-	extras: TrustExtra[];
-	since: string;
-}
-
-export type TrustAnswer = 'trust' | 'cancel';
+export type { TrustAnswer, TrustConfirmation, TrustExtra };
 
 const isTable = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const nonEmpty = (value: unknown) => (Array.isArray(value) ? value.length > 0 : isTable(value) ? Object.keys(value).length > 0 : value !== undefined && value !== null && value !== false && value !== '');

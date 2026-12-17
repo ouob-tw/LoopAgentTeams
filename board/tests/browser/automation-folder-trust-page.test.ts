@@ -88,8 +88,10 @@ for (const width of [1400, 390]) {
 		await saveNew(name, 'claude');
 		await tab.until(`!!document.querySelector('.detail [data-saved] [data-folder-untrusted=claude]')`, 'the warning on the form');
 		const warning = await text('.detail [data-saved] [data-folder-untrusted]');
-		expect(warning).toContain('Claude 還沒信任這個資料夾，執行會卡在它的詢問畫面');
-		expect(warning).toContain(`修法：在 ${work} 開一次 Claude，選信任這個資料夾。`);
+		expect(warning).toContain('Claude 還沒信任這個資料夾，執行前看板會先處理');
+		expect(warning).toContain(`執行時看板會替你信任 ${work}，再啟動 Claude。`);
+		expect(warning).toContain('資料夾裡若有 hooks、MCP 伺服器等額外設定，會先在看板頁面問你');
+		expect(warning).not.toContain('卡在');
 		expect(await text('.detail [data-saved] .saved')).toBe('已儲存。');
 		// Saved once: the fields and 儲存 are gone, so nothing typed now is lost and the task is not added twice.
 		expect(await has('.detail form')).toBe(false);
@@ -106,13 +108,13 @@ for (const width of [1400, 390]) {
 
 		await click('.detail [data-saved] .actions button.primary');
 		await tab.until(`!!document.querySelector('.detail .task [data-folder-untrusted=claude]')`, 'the warning on the task page');
-		expect(await text('.detail .task [data-folder-untrusted]')).toContain(`修法：在 ${work} 開一次 Claude`);
+		expect(await text('.detail .task [data-folder-untrusted]')).toContain(`執行時看板會替你信任 ${work}`);
 		expect(await fits()).toBe(true);
 		await shot(tab, `${width}-2-task-warning`);
 
 		await go('/?tab=automation');
 		await tab.until(`!!document.querySelector('.automation [data-folder-untrusted=claude]')`, 'the warning on the card');
-		expect(await text('.automation [data-folder-untrusted]')).toBe('資料夾未被 Claude 信任，執行會卡住\n修法：在任務資料夾開一次 Claude，選信任。');
+		expect(await text('.automation [data-folder-untrusted]')).toBe('資料夾未被 Claude 信任，執行前看板會先處理\n看板會替你信任；有額外設定時，執行前會在看板頁面問你。');
 		expect(await tab.eval<number>(`[...document.querySelectorAll('.automation .card')].filter((card) => card.querySelector('[data-folder-untrusted]')).length`)).toBe(1);
 		expect(await fits()).toBe(true);
 		await shot(tab, `${width}-3-card-warning`, { box: '.automation [data-folder-untrusted]' });

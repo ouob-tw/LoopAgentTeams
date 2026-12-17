@@ -10,6 +10,8 @@
 // its HCOM name: a plain agent's tab is renamed when a name was asked for, and either one's tab is
 // moved to the front of its workspace, as soon as hcom lists its pane.
 import { randomUUID } from 'node:crypto';
+import { isAbsolute } from 'node:path';
+import { ensureFolderTrust } from './trust-gate.ts';
 import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { defaultEffort, modelArgs } from '../board/models.ts';
@@ -216,8 +218,12 @@ export async function startLaunch(board: Board, request: LaunchRequest): Promise
 	const controller = !request.agent;
 	if (controller) board.launchBegun({ id, time: new Date(board.config.now()).toISOString(), client: request.client, folder: request.folder, scope: null, hcomName: null, earlierSessions: [] });
 	try {
+		// A folder holding extra settings waits for the user's answer here, before the queue: the
+		// launches behind it (and the automation runs) go on meanwhile (#775). Once trusted, the gate
+		// in launchAgent finds the folder trusted and does not ask again.
+		const trustStop = await askTrustFirst(board, request);
 		return await inLaunchQueue(async () => {
-			const made = await attempt(board, request, owner, id);
+			const made = await attempt(board, request, owner, id, trustStop);
 			return { value: { status: made.status, body: made.body }, follow: made.follow };
 		});
 	} finally {
@@ -225,11 +231,22 @@ export async function startLaunch(board: Board, request: LaunchRequest): Promise
 	}
 }
 
+/** The user's answer about the folder's extra settings (#775), asked outside the launch queue.
+ *  The reason the launch must stop (cancelled, no answer), or null to go on. */
+async function askTrustFirst(board: Board, request: LaunchRequest): Promise<string | null> {
+	if (!isAbsolute(request.folder) || !isFolderThere(request.folder)) return null;
+	const resolved = resolveFolder(request.folder);
+	if ('reason' in resolved) return null;
+	const trusted = await ensureFolderTrust(board.config, request.client, resolved.folder);
+	return trusted.ok ? null : trusted.reason;
+}
+
 async function attempt(
 	board: Board,
 	request: LaunchRequest,
 	owner: string | null,
-	id: string
+	id: string,
+	trustStop: string | null = null
 ): Promise<{ status: number; body: LaunchResponse; follow?: Promise<void> }> {
 	const config = board.config;
 	const agent = request.agent ?? null;
@@ -263,8 +280,10 @@ async function attempt(
 	// A folder that is not there is created only once the launch is about to go ahead.
 	const create = !isFolderThere(request.folder);
 	const refused = create ? cannotCreate(normalizePath(request.folder)) : null;
-	const prepared: Stop | Prepared = refused
-		? { reason: `資料夾不存在，${refused}；沒有建立資料夾，也沒有${agent ? '開新 Agent' : '啟動主控'}。`, refused: true }
+	const prepared: Stop | Prepared = trustStop
+		? { reason: trustStop }
+		: refused
+			? { reason: `資料夾不存在，${refused}；沒有建立資料夾，也沒有${agent ? '開新 Agent' : '啟動主控'}。`, refused: true }
 		: agent
 			? await prepareAgent(board, request.folder, pick, entry, create)
 			: await prepare(board, request, pick, entry, create);

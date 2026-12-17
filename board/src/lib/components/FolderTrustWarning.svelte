@@ -1,7 +1,9 @@
 <script lang="ts">
-	// An agent task whose client has not trusted its folder (#703): each run stops at the client's
-	// trust question until its limit. The fix is one line: open the client there once and say yes.
-	// Shown on the form once such a task is saved, and on the task's page until the folder is trusted.
+	// An agent task whose client has not trusted its folder (#703, #775): the board trusts the folder
+	// itself right before a run starts, so the client's own question never shows. Only when the
+	// folder holds extra settings (hooks, MCP servers, pre-approved tools, ...) does the run wait
+	// for the user's answer on the board page. Shown on the form once such a task is saved, and on
+	// the task's page until the folder is trusted.
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import { clientName, type AgentClient } from '#lib/board/automation.ts';
 
@@ -10,8 +12,8 @@
 </script>
 
 <section class="trust" role="alert" data-folder-untrusted={client}>
-	<b><TriangleAlert size="1.1em" aria-hidden="true" />{name} 還沒信任這個資料夾，執行會卡在它的詢問畫面</b>
-	<p>修法：在 <span class="mono">{folder}</span> 開一次 {name}，選信任這個資料夾。</p>
+	<b><TriangleAlert size="1.1em" aria-hidden="true" />{name} 還沒信任這個資料夾，執行前看板會先處理</b>
+	<p>執行時看板會替你信任 <span class="mono">{folder}</span>，再啟動 {name}。資料夾裡若有 hooks、MCP 伺服器等額外設定，會先在看板頁面問你，你按下「信任並啟動」才會跑；按「取消啟動」這次就不跑。</p>
 </section>
 
 <style>

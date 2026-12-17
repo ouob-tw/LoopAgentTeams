@@ -47,6 +47,7 @@
 	import NewController from '#lib/components/NewController.svelte';
 	import PdPending from '#lib/components/PdPending.svelte';
 	import TaskProposals from '#lib/components/TaskProposals.svelte';
+	import FolderTrustConfirm from '#lib/components/FolderTrustConfirm.svelte';
 	import { WIDE_QUERY } from '#lib/board/floating-box.svelte.ts';
 	import { pdLooking } from '#lib/board/pd-look.svelte.ts';
 	import { proposerPlace } from '#lib/board/proposer-look.ts';
@@ -1266,6 +1267,7 @@
 
 <Settings bind:this={settings} onusagestyle={(style) => void board.setUsageStyle(style)} ontranslatemode={(mode) => void board.setTranslateMode(mode)} />
 <UnattendedDrawer controllers={herdrControllers} />
+<FolderTrustConfirm waiting={board.trust} />
 
 <style>
 	.dock {

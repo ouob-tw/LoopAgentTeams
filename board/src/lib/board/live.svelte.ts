@@ -8,6 +8,7 @@ import { messaging } from './messaging.svelte.ts';
 import { toasts } from './toasts.svelte.ts';
 import { reaches, withEarlier, withNewest, type ArchivePage } from './archive.ts';
 import type { PdSnapshot } from './pd.ts';
+import type { TrustConfirmation } from './trust-confirm.ts';
 import type { ProposalsSnapshot } from './task-proposals.ts';
 import { EMPTY_AUTOMATION, type AutomationSnapshot } from './automation.ts';
 import { readAutomation } from './automation-actions.ts';
@@ -39,6 +40,8 @@ export class LiveBoard {
 	pd = $state.raw<{ snapshot: PdSnapshot; at: number } | null>(null);
 	/** The 任務提案 waiting for the user as the server last sent them; null until it sends them. */
 	proposals = $state.raw<ProposalsSnapshot | null>(null);
+	/** Folder-trust questions waiting for the user (#775). */
+	trust = $state.raw<TrustConfirmation[]>([]);
 	/** The 自動化 tab's tasks as the server last sent them. */
 	automation = $state.raw<AutomationSnapshot>(EMPTY_AUTOMATION);
 	/** The automation red cards. */
@@ -107,6 +110,7 @@ export class LiveBoard {
 			onQuota: (quota) => (this.quota = quota),
 			onPd: (snapshot) => (this.pd = { snapshot, at: Date.now() }),
 			onProposals: (proposals) => (this.proposals = proposals),
+			onTrust: (waiting) => (this.trust = waiting),
 			onUsageStyle: (style) => (appearance.usageStyle = style),
 			onAlerts: (alerts) => {
 				if (alerts.revision > this.alerts.revision) this.alerts = alerts;
