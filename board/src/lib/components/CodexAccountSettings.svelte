@@ -3,7 +3,9 @@
 	// one row per Codex account with its weight, on/off and weekly reserve (CodexAccountControls.svelte),
 	// apart from the cards, which show usage only. A row says when the reserve rule holds the account
 	// off (保留中), when it was turned on by hand under its reserve (本週例外), and why the rule did
-	// nothing when it could not judge or CPA refused its change. Usable while the group is read live.
+	// nothing when it could not judge or CPA refused its change. Usable while the group is read live;
+	// when CPA cannot be read the section stays, with why: the last accounts read (CPA refusing the
+	// key) with their controls shut, or the reason alone.
 	import type { QuotaAccount, QuotaGroup } from '#lib/board/quota.ts';
 	import CodexAccountControls from './CodexAccountControls.svelte';
 
@@ -14,12 +16,18 @@
 	const othersOn = (account: QuotaAccount) => accounts.some((other) => other !== account && other.state?.kind !== 'disabled');
 </script>
 
-{#if accounts.length}
+{#if group}
 	<section class="group" data-codex-settings>
 		<header>
 			<h2>Codex 帳號設定</h2>
 		</header>
 		<p class="hint" id="codex-reserve-hint">保留：每週額度剩這個 % 以下就停用，重置後自動恢復；留空不保留。</p>
+		{#if !group.ok}
+			<p class="failed" role="status">⚠ 讀不到 CPA（{group.reason}），現在不能調整{accounts.length ? '；以下是上次讀到的設定' : ''}</p>
+		{:else if !accounts.length}
+			<p class="none">沒有可調整的帳號</p>
+		{/if}
+		{#if accounts.length}
 		<ul class="rows">
 			{#each accounts as account (account.resetKey)}
 				<li class="row">
@@ -38,6 +46,7 @@
 				</li>
 			{/each}
 		</ul>
+		{/if}
 	</section>
 {/if}
 
@@ -59,10 +68,19 @@
 		margin: 0;
 		font-size: max(0.95rem, var(--min-font, 0px));
 	}
-	.hint {
+	.hint,
+	.none,
+	.failed {
 		margin: 0;
+		font-size: max(1rem, var(--min-font, 0px));
+		overflow-wrap: anywhere;
+	}
+	.hint,
+	.none {
 		color: var(--muted);
-		font-size: max(0.8rem, var(--min-font, 0px));
+	}
+	.failed {
+		color: var(--warn);
 	}
 	.rows {
 		list-style: none;

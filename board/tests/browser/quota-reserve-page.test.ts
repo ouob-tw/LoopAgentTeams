@@ -14,7 +14,7 @@ const MIN = 60_000;
 const SCREEN = `({ search: location.search, middle: document.querySelector('.inbox')?.innerText ?? '' })`;
 const FITS = `document.documentElement.scrollWidth <= window.innerWidth && [...document.querySelectorAll('.inbox, .inbox *')].every((node) => node.closest('.middle-tabs') || node.scrollWidth <= node.clientWidth + 1 || getComputedStyle(node).textOverflow === 'ellipsis')`;
 const TAPPABLE = `[...document.querySelectorAll('.quota [data-account-settings] :is(button, input)')].every((node) => { const r = node.getBoundingClientRect(); return r.width >= 44 && r.height >= 44; })`;
-const SMALLEST = `Math.min(...[...document.querySelectorAll('.quota [data-codex-settings] .row, .quota [data-codex-settings] .row *')].filter((node) => node.tagName === 'INPUT' || [...node.childNodes].some((child) => child.nodeType === 3 && child.textContent.trim())).map((node) => parseFloat(getComputedStyle(node).fontSize)))`;
+const SMALLEST = `Math.min(...[...document.querySelectorAll('.quota [data-codex-settings], .quota [data-codex-settings] *')].filter((node) => node.tagName !== 'H2').filter((node) => node.tagName === 'INPUT' || [...node.childNodes].some((child) => child.nodeType === 3 && child.textContent.trim())).map((node) => parseFloat(getComputedStyle(node).fontSize)))`;
 
 let fixture: Fixture;
 let cookie: string;
@@ -121,5 +121,21 @@ for (const [round, width] of [1280, 390].entries()) {
 		await tab.until(`document.querySelector('${A} .switch')?.getAttribute('aria-checked') === 'true' && !document.querySelector('${A}').closest('.row').querySelector('.held')`, 'the account back on', 20_000);
 		expect(cpa.accounts[0].disabled).toBe(false);
 		await shot(tab, `reserve-${width}-released`, { box: '.quota [data-codex-settings]' });
+
+		// CPA cannot be read: the section stays, saying why, with nothing to change.
+		cpa.list = { status: 500, body: { error: 'raw status text SECRET' } };
+		try {
+			await tab.until(`document.querySelector('.quota [data-codex-settings] .failed')?.innerText.includes('讀不到 CPA')`, 'the section saying why', 15_000);
+			const section = await tab.eval<string>(`document.querySelector('.quota [data-codex-settings]').innerText`);
+			expect(section).toContain('現在不能調整');
+			expect(section).not.toContain('SECRET');
+			expect(await tab.eval(`[...document.querySelectorAll('.quota [data-codex-settings] :is(input, button)')].every((node) => node.disabled)`)).toBe(true);
+			expect(await tab.eval<number>(SMALLEST)).toBeGreaterThanOrEqual(16);
+			expect(await tab.eval(FITS)).toBe(true);
+			await shot(tab, `reserve-${width}-cpa-unreadable`, { box: '.quota [data-codex-settings]' });
+		} finally {
+			cpa.list = null;
+		}
+		await tab.until(`!document.querySelector('.quota [data-codex-settings] .failed') && document.querySelectorAll('.quota [data-account-settings]').length === 2`, 'the section back', 15_000);
 	}, TEST_MS);
 }
