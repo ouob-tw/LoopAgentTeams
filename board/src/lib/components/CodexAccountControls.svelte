@@ -253,6 +253,7 @@
 
 <style>
 	.settings {
+		position: relative;
 		display: flex;
 		flex-direction: column;
 		gap: 0.35rem;
@@ -391,6 +392,8 @@
 	}
 	.sr-only {
 		position: absolute;
+		top: 0;
+		left: 0;
 		width: 1px;
 		height: 1px;
 		overflow: hidden;
