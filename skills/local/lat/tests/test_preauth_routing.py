@@ -143,23 +143,45 @@ class Routing(WriteCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.repo / 'ran').exists())
 
-    def test_an_answer_never_waives_agent_fixes_even_after_escalation(self):
+    def test_only_an_answer_after_escalation_waives_agent_fixes(self):
         self.write(self.global_file, MERGE)
         self.write(self.project_file, '[actions.merge]\nallow = false\n')
         head = self.ready_merge(reviewer=None)
-        self.decision('D1')  # answered while only allow=false was shown
-        flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', head, '--question', 'D1',
-                 '--', sys.executable, '-c', 'open("ran", "w").close()')
-        self.assertEqual(self.run_tool(*flags).returncode, 1)
+        self.decision('D1')  # answered 2026-10-25 while only allow=false was shown
+        run = ('--', sys.executable, '-c', 'open("ran", "w").close()')
+        flags = ('do', '--action', 'merge', '--branch', 'dev', '--commit', head)
+        at = '2026-11-01T00:00:00+08:00'
+        self.assertEqual(self.run_tool(*flags, '--question', 'D1', *run, moment=at).returncode, 1)
         self.project_file.unlink()  # the user's condition clears; the review is still missing
-        results = [self.run_tool(*flags) for _ in range(5)]
+        results = [self.run_tool(*flags, '--question', 'D1', *run, moment=at) for _ in range(5)]
         self.assertEqual([r.returncode for r in results], [1] * 5)
         self.assertIn('escalate merge dev', results[-1].stderr)
-        plain = self.run_tool(*flags[:7], *flags[9:])  # without --question
+        self.assertIn('waives them only after', results[-1].stderr)
+        plain = self.run_tool(*flags, *run, moment=at)  # without --question
         self.assertIn('escalate merge dev', plain.stderr)
-        self.assertNotIn('add --question', plain.stderr)
+        self.assertIn('ask the user and add --question', plain.stderr)
         self.assertFalse((self.repo / 'ran').exists())
         self.assertEqual(self.records(), [])
+        # The orchestrator asks again; the user's later answer waives the missing review.
+        self.decision('D2')
+        path = self.decisions / 'D2.md'
+        path.write_text(path.read_text().replace('2026-10-25T00:30:34', '2026-11-02T09:00:00'))
+        result = self.run_tool(*flags, '--question', 'D2', *run, moment='2026-11-03T00:00:00+08:00')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.repo / 'ran').exists())
+        self.assertEqual(self.records()[0]['question'], 'D2')
+
+    def test_an_escalated_mixed_ask_shows_every_reason(self):
+        self.write(self.global_file, MERGE)
+        self.write(self.project_file, '[actions.merge]\nallow = false\n')
+        head = self.ready_merge(reviewer=None)
+        args = ('merge', '--branch', 'dev', '--commit', head)
+        verdicts = [self.check(*args) for _ in range(4)]
+        self.assertEqual([v['verdict'] for v in verdicts], ['ask'] * 4)
+        self.assertNotIn('escalated', verdicts[2])
+        line = self.run_tool('check', '--action', *args).stdout.splitlines()[0]
+        self.assertIn('independent final review', line)
+        self.assertIn('sent back 5 times', line)
 
     def test_do_refuses_a_fix_verdict_without_running(self):
         self.write(self.project_file, MERGE)
@@ -244,6 +266,68 @@ class SealedLegacyLedgers(PreauthCase):
             with self.subTest(ticket):
                 self.legacy(ticket)
                 self.assertEqual(self.check('push', '--branch', 'dev')['verdict'], expected)
+
+
+
+class TicketlessCommits(WriteCase):
+    """A ticketless unpushed commit whose ticket is known (the merge that brought it in, or the
+    pushed branch's ledger row or name) is the agent's to reword; otherwise the user's."""
+
+    def setUp(self):
+        super().setUp()
+        remote = self.root / 'remote.git'
+        git(self.root, 'init', '-q', '--bare', str(remote))
+        git(self.repo, 'remote', 'add', 'origin', str(remote))
+        git(self.repo, 'push', '-q', 'origin', 'dev')
+        self.write(self.project_file, '[actions.push]\nallow = true\nbranches = ["dev", "feat/7-x"]\n')
+        self.ledger(dict(id=1, ticket='#7', stage='impl', status='in_progress', agent='dev'))
+
+    def ledger(self, *items):
+        path = self.repo / '.lat/v2/ledgers' / f'{SESSION}-r1.json'
+        self.session(ledger=str(path))
+        doc = dict(workspace=str(self.repo), integration_branch='dev', items=list(items),
+                   reviews=[], problems=[])
+        subprocess.run([sys.executable, '-c',
+                        'import sys,json,pathlib; sys.path.insert(0,sys.argv[1]); import _journal as j; '
+                        'p=pathlib.Path(sys.argv[2]); p.parent.mkdir(parents=True,exist_ok=True); '
+                        'j.append(p,j.load(p)[0] if p.exists() else j.ZERO,json.load(sys.stdin),"fixture")',
+                        str(SCRIPTS), str(path)], input=json.dumps(doc), text=True, check=True)
+
+    def merge_feature(self, message):
+        git(self.repo, 'checkout', '-q', '-b', 'feature')
+        bare = self.commit('fix: forgot the ticket', 'f.txt')
+        git(self.repo, 'checkout', '-q', 'dev')
+        git(self.repo, 'merge', '-q', '--no-ff', 'feature', '-m', message)
+        return bare
+
+    def test_a_merge_naming_one_ledger_ticket_makes_its_commits_agent_fixable(self):
+        bare = self.merge_feature('merge: the feature (#7)')
+        verdict = self.check('push', '--branch', 'dev')
+        self.assertEqual(verdict['verdict'], 'fix', verdict)
+        self.assertIn(f'{bare[:12]} "fix: forgot the ticket" (ticket #7 from merge', verdict['reasons'][0])
+        self.assertIn('reword', verdict['reason_fixes'][0])
+
+    def test_unknown_or_ambiguous_tickets_stay_with_the_user(self):
+        self.ledger(dict(id=1, ticket='#7', stage='impl', status='done', agent='dev'),
+                    dict(id=2, ticket='#8', stage='impl', status='done', agent='dev'))
+        for message in ('merge: two tickets (#7, #8)', 'merge: not on a ledger (#9)', 'merge: none'):
+            with self.subTest(message):
+                git(self.repo, 'reset', '-q', '--hard', 'origin/dev')
+                git(self.repo, 'branch', '-q', '-D', 'feature') if 'feature' in git(self.repo, 'branch') else None
+                self.merge_feature(message)
+                verdict = self.check('push', '--branch', 'dev')
+                self.assertEqual(verdict['verdict'], 'ask', verdict)
+                self.assertIn('(no ticket)', ' '.join(verdict['reasons']))
+        git(self.repo, 'reset', '-q', '--hard', 'origin/dev')
+        self.commit('fix: direct on dev', 'd.txt')
+        self.assertEqual(self.check('push', '--branch', 'dev')['verdict'], 'ask')
+
+    def test_the_pushed_branch_name_or_row_names_the_ticket(self):
+        git(self.repo, 'checkout', '-q', '-b', 'feat/7-x')
+        self.commit('fix: no ticket here', 'g.txt')
+        verdict = self.check('push', '--branch', 'feat/7-x')
+        self.assertEqual(verdict['verdict'], 'fix', verdict)
+        self.assertIn('(ticket #7 from branch feat/7-x)', verdict['reasons'][0])
 
 
 if __name__ == '__main__':

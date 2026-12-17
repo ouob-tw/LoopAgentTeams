@@ -160,7 +160,7 @@ USER_ONLY_KINDS = ('allow-false', 'condition')
 # the action back to the agent instead of asking the user. Each `check` or `do` that sends the
 # same action (branch and version) back counts; past SEND_BACK_LIMIT the verdict is `escalate`
 # and the orchestrator decides. Rechecks of questions and delivery only read the count. A
-# human answer never waives a reason that has a fix (do --question refuses while one remains).
+# human answer waives a reason that has a fix only when it came after the escalation.
 SEND_BACK_LIMIT = 3
 FULL_SUITE_FIX = 'run that full suite with `suite-gate.py run` on this commit, then check again'
 TINY_FIX = ('get the reviewer confirmation the reason names, or take the ticket through the '
@@ -629,14 +629,16 @@ def sealed_legacy_ledger(path):
     return doc if isinstance(doc, dict) else None
 
 
-def unpushed_commit_problems(top, version, ledger):
+def unpushed_commit_problems(top, version, ledger, branch=None):
     """Commits the remotes lack must each reference a ticket that is on a work ledger of this
     repo (`ledger`, this round's, or any in `.lat/v2/ledgers/`; a sealed legacy ledger in
     `.lat/ledgers/` counts only for the project's own tracker). A ticket-less merge passes as a
     sync merge when each parent is on a remote or an unpushed commit that passed, and at least
     one parent is such an unpushed commit.
-    Returns (problems, found): each problem a (kind, reason) pair; `found` maps the file name
-    of each other ledger to the ticket numbers that were found only there."""
+    A commit with no ticket text whose ticket is still known (derived_tickets) is the agent's to
+    reword; the rest need the user.
+    Returns (problems, found): each problem a (kind, reason[, fix]) tuple; `found` maps the file
+    name of each other ledger to the ticket numbers that were found only there."""
     own = own_tracker(top)
     own_tickets = round_tickets(ledger)
     # A legacy ledger speaks only for the project's own tracker, on both sides of the match.
@@ -650,7 +652,13 @@ def unpushed_commit_problems(top, version, ledger):
     entries = [entry.split('\x1f', 3)
                for entry in filter(None, (part.strip('\n') for part in log.split('\x1e')))]
     unpushed_shas = {sha for sha, *_ in entries}
-    foreign, passed, found = [], set(), {}
+    foreign, passed, found, reword = [], set(), {}, []
+
+    def on_ledger(ref):
+        return is_round_ticket(ref, own_tickets, own) or any(
+            (not legacy or not ref[0] or ref[0] == own) and is_round_ticket(ref, tickets, own)
+            for _, tickets, legacy in others)
+    derived = derived_tickets(top, version, entries, on_ledger, ledger, branch, own)
     for sha, parents, subject, body in entries:  # parents before children
         refs = {(repo.lower(), number) for repo, number in ISSUE_REF.findall(body)}
         elsewhere = set()
@@ -670,14 +678,55 @@ def unpushed_commit_problems(top, version, ledger):
                       and all(p in passed or p not in unpushed_shas for p in parents))
         if names:
             foreign.append(f'{sha[:12]} "{subject}" ({", ".join(names)})')
+        elif not refs and not sync_merge and len(derived.get(sha, ())) == 1:
+            ticket, source = next(iter(derived[sha].items()))
+            reword.append(f'{sha[:12]} "{subject}" (ticket {ticket_name(ticket)} from {source})')
+            passed.add(sha)
         elif not refs and not sync_merge:
             foreign.append(f'{sha[:12]} "{subject}" (no ticket)')
         else:
             passed.add(sha)
-    if not foreign:
-        return [], found
-    return [('condition', 'unpushed commits with no ticket, or a ticket on no LAT ledger in '
-                          'this repo: ' + '; '.join(foreign))], found
+    problems = [('condition', 'unpushed commits whose message lacks the ticket they belong to: '
+                 + '; '.join(reword), 'reword each listed commit to cite its ticket (for example '
+                 '`git rebase -r --exec` or an interactive reword of the unpushed range), then '
+                 'check again')] if reword else []
+    if foreign:
+        problems.append(('condition', 'unpushed commits with no ticket, or a ticket on no LAT '
+                                      'ledger in this repo: ' + '; '.join(foreign)))
+    return problems, found
+
+
+def derived_tickets(top, version, entries, on_ledger, ledger, branch, own):
+    """{sha: {ticket: source}} for unpushed commits whose ticket is known without their own
+    message: a merge whose ledger tickets are its only ones brought them in (`M^2 --not M^1`),
+    or the pushed branch is a ledger row's branch or carries one ledger ticket number in its
+    name and the commit is not on the integration branch."""
+    unpushed = {sha for sha, *_ in entries}
+    derived = {}
+    for sha, parents, _, body in entries:
+        parents = parents.split()
+        refs = {(repo.lower(), number) for repo, number in ISSUE_REF.findall(body)}
+        if len(parents) != 2 or not refs or not all(on_ledger(ref) for ref in refs):
+            continue
+        brought = git(top, 'rev-list', parents[1], '--not', parents[0])
+        for commit in set((brought or '').split()) & unpushed:
+            for ref in refs:
+                derived.setdefault(commit, {}).setdefault(ref, f'merge {sha[:12]}')
+    integration = (ledger or {}).get('integration_branch')
+    if not branch or not integration or branch == integration:
+        return derived
+    rows = round_tickets(dict(items=[item for item in (ledger or {}).get('items') or []
+                                     if isinstance(item, dict) and item.get('branch') == branch]))
+    named = {('', number) for number in re.findall(r'(?<![\d.])(\d+)(?![\d.])', branch)}
+    named = {ref for ref in named if on_ledger(ref)}
+    tickets = rows or named
+    if len(tickets) != 1:
+        return derived
+    ticket = next(iter(tickets))
+    mine = git(top, 'rev-list', version, '--not', f'refs/heads/{integration}', '--remotes')
+    for commit in set((mine or '').split()) & unpushed:
+        derived.setdefault(commit, {}).setdefault(ticket, f'branch {branch}')
+    return derived
 
 
 def load_suite_gate():
@@ -1204,7 +1253,7 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
             ask('error', f'cannot resolve the version to push (`{commit or branch}`)',
                 fix='give a --commit or --branch that exists in this repository')
         else:
-            problems, found = unpushed_commit_problems(top, version, ledger)
+            problems, found = unpushed_commit_problems(top, version, ledger, branch)
             ask_each(problems)
             try:
                 ask_each(held_problems(top, unpushed(top, version)))
@@ -1275,7 +1324,7 @@ def evaluate(action, *, branch=None, commit=None, workspace=None, session=None, 
         result['verdict'] = 'allow'
     elif all(result['reason_fixes']):
         result['verdict'] = 'fix'
-    if result['verdict'] != 'ask':
+    if result['verdict'] != 'ask' or any(result['reason_fixes']):
         # The version asked about: an explicit --commit, else what the check resolved (HEAD).
         asked = (resolve_version(top, commit) or commit) if commit else None
         key = ' '.join(filter(None, (action, branch, asked or merged or version)))
@@ -1288,9 +1337,10 @@ def send_back_path(top, session):
 
 
 def route(result, top, session, key, attempt):
-    """Send-backs of one action, branch and version in this session: an attempt with a `fix`
-    verdict adds one, an allow clears them. Past SEND_BACK_LIMIT, or when the count cannot be
-    read or kept, `fix` becomes `escalate` for the orchestrator."""
+    """Send-backs of one action, branch and version in this session: an attempt with a reason
+    the agent can fix adds one, an allow clears them. Past SEND_BACK_LIMIT, or when the count
+    cannot be read or kept, the result is escalated: `fix` becomes `escalate`, a mixed ask
+    shows every reason, and `escalated_at` dates it (an answer after it may waive the fixes)."""
     if top is None or not session or not DECISION_ID.fullmatch(session):
         return
     path = send_back_path(top, session)
@@ -1299,40 +1349,50 @@ def route(result, top, session, key, attempt):
     try:
         if attempt:
             with locked(path.with_name(path.name + '.lock')):
-                count = bump(path, key, result['verdict'] == 'fix')
+                entry = bump(path, key, result['verdict'] != 'allow')
         else:
-            count = read_counts(path).get(key, 0)
+            entry = read_counts(path).get(key) or dict(count=0)
     except (OSError, ValueError) as error:
-        count, why = None, f'the send-back count cannot be read or kept ({error})'
+        entry, why = None, f'the send-back count cannot be read or kept ({error})'
     else:
-        why = f'sent back {count} times for {key}'
-    if result['verdict'] == 'fix' and (count is None or count > SEND_BACK_LIMIT):
+        why = f'sent back {entry["count"]} times for {key}'
+    if result['verdict'] == 'allow' or (entry and entry['count'] <= SEND_BACK_LIMIT):
+        return
+    result['escalated'] = why + ('; the orchestrator decides: get it fixed, or ask the user, '
+                                 'whose answer after this may waive the agent fixes')
+    result['escalated_at'] = entry and entry.get('escalated_at')
+    if result['verdict'] == 'fix':
         result['verdict'] = 'escalate'
-        result['escalated'] = why + ('; the orchestrator decides: get it fixed, or ask the user '
-                                     'to cancel or change a setting (an answer never waives it)')
 
 
 def read_counts(path):
     original = _current_bytes(path)
     counts = {} if original is None else json.loads(original)  # an empty file is unreadable
     if not isinstance(counts, dict) or not all(
-            type(value) is int and value > 0 for value in counts.values()):
-        raise ValueError(f'{path} is not a map of positive counts')
+            isinstance(entry, dict) and type(entry.get('count')) is int and entry['count'] > 0
+            and isinstance(entry.get('escalated_at'), (str, type(None)))
+            for entry in counts.values()):
+        raise ValueError(f'{path} is not a map of send-back counts')
     return counts
 
 
 def bump(path, key, add):
-    """Add one send-back for `key`, or clear it; the caller holds the lock."""
+    """Add one send-back for `key` (dating the escalation), or clear it; the caller holds the
+    lock. Returns the entry."""
     original = _current_bytes(path)
     counts = read_counts(path)
+    entry = dict(count=0, escalated_at=None)
     if add:
-        counts[key] = counts.get(key, 0) + 1
+        entry = counts[key] = dict(counts.get(key) or entry)
+        entry['count'] += 1
+        if entry['count'] > SEND_BACK_LIMIT and not entry.get('escalated_at'):
+            entry['escalated_at'] = current_time().isoformat()
     else:
         counts.pop(key, None)
     text = json.dumps(counts, indent=1)
     if text.encode() != (original or b'{}'):
         write_text_atomic(path, text, expected=original)
-    return counts.get(key, 0)
+    return entry
 
 
 def verdict_line(result):
@@ -1347,8 +1407,9 @@ def verdict_line(result):
         return f'{head} — {result["escalated"]}: ' + '; '.join(result['reasons'])
     # A mixed ask shows the user only the reasons that need them.
     shown = [reason for reason, fix in zip(result['reasons'], result['reason_fixes'])
-             if fix is None] or result['reasons']
-    return f'{head} — reasons: ' + '; '.join(shown)
+             if fix is None or result.get('escalated')]
+    return f'{head} — reasons: ' + '; '.join(shown or result['reasons']) + (
+        f' ({result["escalated"]})' if result.get('escalated') else '')
 
 
 def check_lines(result):
@@ -1976,6 +2037,18 @@ def deploy_entry(args, **extra):
                      **extra)
 
 
+def answered_after(path, moment):
+    """Whether the record's latest answer heading (`## 答覆（r…，…，<time>）`) is at or after
+    `moment`, an ISO time; False without a moment or a readable time."""
+    try:
+        since = datetime.fromisoformat(moment)
+        times = [datetime.fromisoformat(found) for found in re.findall(
+            r'^## 答覆（[^）\n]*，([0-9T:+.Z-]+)）', path.read_text(encoding='utf-8'), re.M)]
+    except (TypeError, ValueError, OSError):
+        return False
+    return bool(times) and max(times) >= since
+
+
 def require_human_answer(top, record, question):
     """Refuse unless `question` is in this controller's decisions directory, answered or
     approved, with an answer section that has a `- 來源：` line."""
@@ -2115,11 +2188,13 @@ def cmd_do(args):
 
     result = check(attempt=True)
     entry = dict(action=action, target=args.branch, commit=args.commit)
-    if args.question and any(result['reason_fixes']):
-        # The user saw only the reasons that need them; an answer never waives the agent's
-        # part, not even after escalation.
+    if args.question and any(result['reason_fixes']) and not answered_after(
+            decision_path(top, record, args.question), result.get('escalated_at')):
+        # Before escalation the user saw only the reasons that need them, so an answer waives
+        # the agent's part only when it came after the escalation showed every reason.
         raise Refused(f'{action} still has reasons the agent must fix before the approved '
-                      f'command runs: {verdict_line(result)}. ' + ' '.join(check_lines(result)))
+                      f'command runs: {verdict_line(result)}. An answer waives them only after '
+                      f'{SEND_BACK_LIMIT} send-backs escalate. ' + ' '.join(check_lines(result)))
     if args.question:
         require_human_answer(top, record, args.question)
         entry.update(kind='manual', question=args.question)
@@ -2130,7 +2205,9 @@ def cmd_do(args):
                       f'{verdict_line(result)}. Fix each reason, then check again; do not ask '
                       'the user. ' + ' '.join(check_lines(result)))
     elif result['verdict'] == 'escalate':
-        raise Refused(f'{action} was not run: {verdict_line(result)}. ' + ' '.join(check_lines(result)))
+        raise Refused(f'{action} was not run: {verdict_line(result)}. Get it fixed, or ask the '
+                      'user and add --question <ID> after their answer. '
+                      + ' '.join(check_lines(result)))
     else:
         step = ('Resolve the install conditions first' if action == 'install-host'
                 else 'After human approval add --question <ID>')
