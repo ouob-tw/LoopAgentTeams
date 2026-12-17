@@ -57,6 +57,8 @@ export const TEST_DEVICE_RULES: Record<string, TestRule> = {
 	'POST /api/quota/redeem': 'deny',
 	// Changes how a real CPA routes the Codex accounts, or turns one off.
 	'POST /api/quota/account': 'deny',
+	// Sets when the board turns a real Codex account off in CPA.
+	'POST /api/quota/reserve': 'deny',
 	'POST /api/task-proposals/[id]/challenge': 'deny',
 	'POST /api/task-proposals/[id]/approve': 'deny',
 	'POST /api/task-proposals/[id]/reject': 'deny',

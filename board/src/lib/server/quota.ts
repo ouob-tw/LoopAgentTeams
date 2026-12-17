@@ -12,10 +12,14 @@
 // page may redeem one (`redeem`, ouob-tw/LoopAgentTeams-work#822): the credit IDs stay here, and
 // each redeem writes one log line with its time and result. The page may also change an account
 // in CPA (`change`, ouob-tw/LoopAgentTeams-work#926): its weight, or whether CPA uses it, each
-// change read back from CPA's list and logged with its time and result; nothing else here writes a log.
+// change read back from CPA's list and logged with its time and result. Each account may have a weekly
+// reserve (`setReserve`, ouob-tw/LoopAgentTeams-work#931), kept by the board (codex-reserve.ts): at
+// each read the reserve rule may turn an account off or on again in CPA by that same change, logged
+// the same way with its cause; nothing else here writes a log.
 import { readFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import { CHANGE_REASONS, RESET_REASONS, WEIGHT_MAX, WEIGHT_MIN, type AccountChange, type AccountChangeResult, type QuotaAccount, type QuotaGroup, type QuotaSnapshot, type QuotaState, type QuotaWindow, type RedeemResult, type ResetCredits } from '../board/quota.ts';
+import { CHANGE_REASONS, RESERVE_NOTE, RESERVE_REASONS, RESET_REASONS, WEIGHT_MAX, WEIGHT_MIN, weeklyWindow, type AccountChange, type AccountChangeResult, type AccountReserve, type QuotaAccount, type QuotaGroup, type QuotaSnapshot, type QuotaState, type QuotaWindow, type RedeemResult, type ReserveResult, type ResetCredits } from '../board/quota.ts';
+import { decideReserve, exceptionEnd, isReservePercent, memoryReserveStore, underReserve, type ReserveStore } from './codex-reserve.ts';
 import { runCommand } from './external.ts';
 import { log } from './log.ts';
 
@@ -429,8 +433,11 @@ interface CodexReaderOptions {
 	resetTimeoutMs?: number;
 	/** Called once a redeem is over, so the tab reads that account again at once. */
 	onRedeem?(): void;
-	/** Called once a change was sent to CPA, whatever came of it, so the tab reads CPA again at once. */
+	/** Called once a change was sent to CPA, whatever came of it, so the tab reads CPA again at once;
+	 *  also once a reserve was saved or the reserve rule changed an account. */
 	onChange?(): void;
+	/** Where the accounts' reserves are kept; in memory by default. */
+	reserves?: ReserveStore;
 }
 
 /** The Codex group's reader, and the redeem of one account's reset credit. */
@@ -443,6 +450,9 @@ export interface CodexQuotaReader {
 	/** Changes the account `resetKey` names in CPA, one change at a time per account, and reads it
 	 *  back from CPA's list; `onChange` has the tab read again after any change sent. */
 	change(resetKey: string, change: AccountChange): Promise<AccountChangeResult>;
+	/** Sets the weekly reserve of the account `resetKey` names, 0–100 or null for none; the tab is
+	 *  read again at once, so the rule applies to it from then on. */
+	setReserve(resetKey: string, percent: number | null): Promise<ReserveResult>;
 }
 
 /** The Codex group from CPA. Keeps each account's last good usage, so a failed read shows it with
@@ -457,6 +467,17 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 	/** Accounts whose clear is under way. */
 	const clearing = new Set<string>();
 	const writeLog = options.log ?? ((level, message, fields) => log(level, 'board.quota', message, fields));
+	const reserves = options.reserves ?? memoryReserveStore();
+	/** The reserve rule's last failed change of an account, by `auth_index`: why, shown on the page, and
+	 *  when, so it is tried again only after CODEX_USAGE_INTERVAL_MS. */
+	const reserveFailed = new Map<string, { reason: string; at: number }>();
+	/** Accounts the reserve rule is changing. */
+	const reserving = new Set<string>();
+	/** For each account changed, the number of the list read that read it back: a list started before
+	 *  it may show the account as it was, so the reserve rule leaves the account be at that read. */
+	const changedAt = new Map<string, number>();
+	/** A record without the rule's marks. */
+	const plain = ({ percent }: { percent: number | null }) => ({ percent });
 
 	function mayTry(authIndex: string, now: number): boolean {
 		const recent = (tries.get(authIndex) ?? []).filter((at) => now - at < RESET_WINDOW_MS);
@@ -641,12 +662,16 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 		reason === CPA_REASONS.rejected && lastGood ? { ok: false, reason, accounts: lastGood.map((account) => ({ ...account, state: { kind: 'unknown' } })) } : { ok: false, reason };
 
 	async function readCodex(): Promise<QuotaGroup> {
-		const list = await readCredentials(settings);
+		const reading = readCredentials(settings);
+		// The number of the list read this answer comes from (readCredentials picks it before any wait).
+		const listId = cpa.readingId;
+		const list = await reading;
 		if (!list.ok) return failed(list.reason);
 		const rows = list.files.filter((row): row is Json => isRecord(row) && isCodex(row));
 		const now = options.now();
 		const accounts: QuotaAccount[] = [];
 		const stale: { authIndex: string; cooldowns: string }[] = [];
+		const reserveChanges: { authIndex: string; action: 'disable' | 'enable' }[] = [];
 		const keys = new Map<string, string>();
 		for (const row of rows) {
 			const authIndex = text(row.auth_index);
@@ -673,6 +698,32 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 				usage.set(authIndex, memory);
 			}
 			const good = memory?.good ?? null;
+			const state = cpaState(row);
+			let reserve: AccountReserve | undefined;
+			if (authIndex) {
+				const key = hashKey('account', authIndex);
+				// Read before a change of it went through, or while the rule changes it: left as it is.
+				const settling = reserving.has(authIndex) || listId < (changedAt.get(authIndex) ?? -1);
+				const decision = decideReserve({
+					record: reserves.get(key),
+					weekly: good ? weeklyWindow(good.windows) : null,
+					readable: !!memory && !memory.failed && !!good,
+					on: state.kind === 'unknown' ? null : state.kind !== 'disabled',
+					now
+				});
+				if (settling) {
+					decision.action = null;
+					decision.record = reserves.get(key);
+				} else reserves.set(key, decision.record);
+				const failure = reserveFailed.get(authIndex);
+				if (failure && now - failure.at >= CODEX_USAGE_INTERVAL_MS) reserveFailed.delete(authIndex);
+				if (decision.action && !reserving.has(authIndex) && !reserveFailed.has(authIndex)) reserveChanges.push({ authIndex, action: decision.action });
+				const record = decision.record;
+				if (record) {
+					const problem = reserveFailed.get(authIndex)?.reason ?? decision.problem;
+					reserve = { percent: record.percent, held: !!record.held && state.kind === 'disabled', exception: record.exceptionUntil !== undefined, ...(problem ? { problem } : {}) };
+				}
+			}
 			const idToken = isRecord(row.id_token) ? row.id_token : {};
 			const plan = planLabel(idToken.plan_type) ?? good?.plan ?? null;
 			accounts.push({
@@ -682,8 +733,9 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 				plan: plan ? { label: plan, source: 'live', observedAt: now } : null,
 				windows: good?.windows ?? [],
 				observedAt: good?.observedAt ?? null,
-				state: cpaState(row),
+				state: reserve?.held ? { kind: 'disabled', note: RESERVE_NOTE } : state,
 				weight: weightOf(row),
+				...(reserve ? { reserve } : {}),
 				...(!memory || memory.failed ? { unreadable: true as const } : {}),
 				// Without CPA's index the account cannot be asked for its credits at all.
 				...(memory?.resets ? { resets: memory.resets } : authIndex ? {} : { resets: { ok: false as const, reason: CPA_REASONS.garbled } }),
@@ -701,6 +753,10 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 		if (stale.length) {
 			for (const { authIndex } of stale) clearing.add(authIndex);
 			void clearStale(stale);
+		}
+		if (reserveChanges.length) {
+			for (const { authIndex } of reserveChanges) reserving.add(authIndex);
+			void applyReserve(reserveChanges);
 		}
 		lastGood = accounts;
 		return { ok: true, accounts };
@@ -729,6 +785,74 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 		return null;
 	}
 
+	/** Who asked for a change: the page, or the reserve rule (which may turn off the last account in
+	 *  use, ouob-tw/LoopAgentTeams-work#931 D87, and is sent only while `still` holds, checked on a list
+	 *  read in its turn). */
+	type Origin = { by: 'user' } | { by: 'reserve'; still(row: Json): boolean };
+
+	/** One change of an account in CPA, in its turn after any under way, read back from CPA's list. */
+	async function apply(authIndex: string, wanted: AccountChange, origin: Origin): Promise<{ result: AccountChangeResult; sent: boolean; status?: number }> {
+		let sent = false;
+		let status: number | undefined;
+		changing.add(authIndex);
+		const turn = changeTurn;
+		let done!: () => void;
+		changeTurn = new Promise<void>((resolve) => (done = resolve));
+		const end = (result: AccountChangeResult) => ({ result, sent, ...(status === undefined ? {} : { status }) });
+		try {
+			await turn;
+			// A list started now: not one read before an earlier change went through.
+			const list = await readCredentials(settings, cpa.started);
+			if (!list.ok) return end({ code: 'failed', reason: list.reason });
+			const rows = list.files.filter((each): each is Json => isRecord(each) && isCodex(each));
+			const row = rows.find((each) => text(each.auth_index) === authIndex);
+			const name = row ? text(row.name) : null;
+			if (!row || name === null) return end({ code: 'gone' });
+			if (origin.by === 'reserve' && !origin.still(row)) return end({ code: 'busy' });
+			if (origin.by === 'user' && 'enabled' in wanted && !wanted.enabled && !wanted.confirmLast && inUse(row) && !rows.some((each) => each !== row && surelyOn(each))) return end({ code: 'last' });
+			// The key refused by another request since this list came back: not sent again.
+			if (cpa.refused === list.keyHash) return end({ code: 'failed', reason: CPA_REASONS.rejected });
+			sent = true;
+			const answer =
+				'weight' in wanted
+					? await ask(list.base, list.key, FIELDS_PATH, { name, weight: wanted.weight }, CPA_TIMEOUT_MS, 'PATCH')
+					: await ask(list.base, list.key, STATUS_PATH, { name, auth_index: authIndex, disabled: !wanted.enabled }, CPA_TIMEOUT_MS, 'PATCH');
+			if (answer.ok) status = answer.status;
+			const refused = changeAnswer(list, answer, wanted);
+			if (refused) return end(refused);
+			// Read back by a request started after the change: that is what the tab shows next.
+			// Every list started before now may have been read before CPA took the change.
+			changedAt.set(authIndex, cpa.started + 1);
+			const after = await readCredentials(settings, cpa.started);
+			if (!after.ok) return end({ code: 'unsure', reason: after.reason });
+			const fresh = after.files.find((each): each is Json => isRecord(each) && isCodex(each) && text(each.auth_index) === authIndex);
+			// On or off only as the list says in full: `disabled` itself, never a missing field read as
+			// on, nor a row whose `disabled` and status disagree.
+			if (!fresh || typeof fresh.disabled !== 'boolean' || (fresh.disabled === false) !== inUse(fresh)) return end({ code: 'unsure', reason: CPA_REASONS.garbled });
+			const read = { weight: weightOf(fresh), enabled: fresh.disabled === false };
+			const matches = 'weight' in wanted ? read.weight === wanted.weight : read.enabled === wanted.enabled;
+			return end(matches ? { code: 'ok', ...read } : { code: 'failed', reason: CHANGE_REASONS.mismatch });
+		} finally {
+			changing.delete(authIndex);
+			done();
+		}
+	}
+
+	/** A change from the page turns the reserve rule's hold into the user's: off by hand is never turned
+	 *  on by the rule; on by hand while under the reserve stays on until the weekly reset. */
+	function handMade(authIndex: string, enabled: boolean) {
+		const key = hashKey('account', authIndex);
+		const record = reserves.get(key);
+		if (!record) return;
+		const rest = plain(record);
+		if (!enabled) return reserves.set(key, rest);
+		const now = options.now();
+		const memory = usage.get(authIndex);
+		const weekly = memory && !memory.failed && memory.good ? weeklyWindow(memory.good.windows) : null;
+		const under = rest.percent !== null && weekly !== null && underReserve(weekly, rest.percent);
+		reserves.set(key, under ? { ...rest, exceptionUntil: exceptionEnd(weekly, now) } : record.exceptionUntil !== undefined && now < record.exceptionUntil ? { ...rest, exceptionUntil: record.exceptionUntil } : rest);
+	}
+
 	async function change(resetKey: string, wanted: AccountChange): Promise<AccountChangeResult> {
 		const field = 'weight' in wanted ? 'weight' : 'enabled';
 		const authIndex = resetKeys.get(resetKey);
@@ -739,51 +863,65 @@ export function createCodexQuotaReader(settings: CpaSettings, options: CodexRead
 			if (authIndex === undefined) return (result = { code: 'gone' });
 			if (changing.has(authIndex)) return (result = { code: 'busy' });
 			if ('weight' in wanted && !(Number.isInteger(wanted.weight) && wanted.weight >= WEIGHT_MIN && wanted.weight <= WEIGHT_MAX)) return (result = { code: 'failed', reason: CHANGE_REASONS.refusedValue });
-			changing.add(authIndex);
-			const turn = changeTurn;
-			let done!: () => void;
-			changeTurn = new Promise<void>((resolve) => (done = resolve));
-			try {
-				await turn;
-				// A list started now: not one read before an earlier change went through.
-				const list = await readCredentials(settings, cpa.started);
-				if (!list.ok) return (result = { code: 'failed', reason: list.reason });
-				const rows = list.files.filter((each): each is Json => isRecord(each) && isCodex(each));
-				const row = rows.find((each) => text(each.auth_index) === authIndex);
-				const name = row ? text(row.name) : null;
-				if (!row || name === null) return (result = { code: 'gone' });
-				if ('enabled' in wanted && !wanted.enabled && !wanted.confirmLast && inUse(row) && !rows.some((each) => each !== row && surelyOn(each))) return (result = { code: 'last' });
-				// The key refused by another request since this list came back: not sent again.
-				if (cpa.refused === list.keyHash) return (result = { code: 'failed', reason: CPA_REASONS.rejected });
-				sent = true;
-				const answer =
-					'weight' in wanted
-						? await ask(list.base, list.key, FIELDS_PATH, { name, weight: wanted.weight }, CPA_TIMEOUT_MS, 'PATCH')
-						: await ask(list.base, list.key, STATUS_PATH, { name, auth_index: authIndex, disabled: !wanted.enabled }, CPA_TIMEOUT_MS, 'PATCH');
-				if (answer.ok) status = answer.status;
-				const refused = changeAnswer(list, answer, wanted);
-				if (refused) return (result = refused);
-				// Read back by a request started after the change: that is what the tab shows next.
-				const after = await readCredentials(settings, cpa.started);
-				if (!after.ok) return (result = { code: 'unsure', reason: after.reason });
-				const fresh = after.files.find((each): each is Json => isRecord(each) && isCodex(each) && text(each.auth_index) === authIndex);
-				// On or off only as the list says in full: `disabled` itself, never a missing field read as
-				// on, nor a row whose `disabled` and status disagree.
-				if (!fresh || typeof fresh.disabled !== 'boolean' || (fresh.disabled === false) !== inUse(fresh)) return (result = { code: 'unsure', reason: CPA_REASONS.garbled });
-				const read = { weight: weightOf(fresh), enabled: fresh.disabled === false };
-				const matches = 'weight' in wanted ? read.weight === wanted.weight : read.enabled === wanted.enabled;
-				return (result = matches ? { code: 'ok', ...read } : { code: 'failed', reason: CHANGE_REASONS.mismatch });
-			} finally {
-				changing.delete(authIndex);
-				done();
-			}
+			({ result, sent, status } = await apply(authIndex, wanted, { by: 'user' }));
+			if (result.code === 'ok' && 'enabled' in wanted) handMade(authIndex, wanted.enabled);
+			return result;
 		} finally {
 			writeLog(result.code === 'ok' || result.code === 'last' ? 'INFO' : 'WARNING', 'cpa_account_change', { field, result: result.code, ...(status === undefined ? {} : { http_status: status }) });
 			if (sent) options.onChange?.();
 		}
 	}
 
-	return Object.assign(readCodex, { redeem, change });
+	/** The reserve rule's changes from one read, one after another, each sent only if the account is
+	 *  still as the rule found it: in use and not excepted to turn off, held and off to turn on. A
+	 *  failure is shown with why and not tried again for CODEX_USAGE_INTERVAL_MS. */
+	async function applyReserve(found: { authIndex: string; action: 'disable' | 'enable' }[]): Promise<void> {
+		let sent = false;
+		try {
+			for (const { authIndex, action } of found) {
+				const key = hashKey('account', authIndex);
+				const enabled = action === 'enable';
+				const still = (row: Json) => {
+					const record = reserves.get(key);
+					if (!record) return false;
+					return enabled ? !!record.held && !inUse(row) : !record.held && record.exceptionUntil === undefined && record.percent !== null && inUse(row);
+				};
+				const outcome = await apply(authIndex, { enabled }, { by: 'reserve', still });
+				sent ||= outcome.sent;
+				const { result } = outcome;
+				if (result.code === 'busy') continue;
+				if (result.code === 'ok') {
+					reserveFailed.delete(authIndex);
+					const record = reserves.get(key);
+					if (record) reserves.set(key, enabled ? plain(record) : { ...plain(record), held: true });
+				} else {
+					const why = 'reason' in result ? result.reason : CHANGE_REASONS.failed;
+					reserveFailed.set(authIndex, { reason: `${enabled ? RESERVE_REASONS.enableFailed : RESERVE_REASONS.disableFailed}：${why}`, at: options.now() });
+				}
+				writeLog(result.code === 'ok' ? 'INFO' : 'WARNING', 'cpa_account_change', { field: 'enabled', cause: 'reserve', action, result: result.code, ...(outcome.status === undefined ? {} : { http_status: outcome.status }) });
+			}
+		} finally {
+			for (const { authIndex } of found) reserving.delete(authIndex);
+			if (sent) options.onChange?.();
+		}
+	}
+
+	async function setReserve(resetKey: string, percent: number | null): Promise<ReserveResult> {
+		const authIndex = resetKeys.get(resetKey);
+		if (authIndex === undefined) return { code: 'gone' };
+		if (percent !== null && !isReservePercent(percent)) return { code: 'failed', reason: CHANGE_REASONS.refusedValue };
+		const record = reserves.get(resetKey);
+		try {
+			reserves.set(resetKey, { ...(record ?? {}), percent });
+		} catch {
+			return { code: 'failed', reason: '看板存不了設定' };
+		}
+		writeLog('INFO', 'codex_reserve_set', { result: 'ok', reserve: percent });
+		options.onChange?.();
+		return { code: 'ok', percent };
+	}
+
+	return Object.assign(readCodex, { redeem, change, setReserve });
 }
 
 /** What `cswap list --json --cached-only` printed, for the tab; see claude-swap's schema version 1.

@@ -1,0 +1,119 @@
+<script lang="ts">
+	// 「Codex 帳號設定」 at the bottom of the 額度 tab (ouob-tw/LoopAgentTeams-work#931, layout D88):
+	// one row per Codex account with its weight, on/off and weekly reserve (CodexAccountControls.svelte),
+	// apart from the cards, which show usage only. A row says when the reserve rule holds the account
+	// off (保留中), when it was turned on by hand under its reserve (本週例外), and why the rule did
+	// nothing when it could not judge or CPA refused its change. Usable while the group is read live.
+	import type { QuotaAccount, QuotaGroup } from '#lib/board/quota.ts';
+	import CodexAccountControls from './CodexAccountControls.svelte';
+
+	let { group, now }: { group: QuotaGroup | undefined; now: number } = $props();
+
+	const accounts = $derived((group?.accounts ?? []).filter((account) => account.resetKey));
+	const live = $derived(!!group?.ok);
+	const othersOn = (account: QuotaAccount) => accounts.some((other) => other !== account && other.state?.kind !== 'disabled');
+</script>
+
+{#if accounts.length}
+	<section class="group" data-codex-settings>
+		<header>
+			<h2>Codex 帳號設定</h2>
+		</header>
+		<p class="hint" id="codex-reserve-hint">保留：每週額度剩這個 % 以下就停用，重置後自動恢復；留空不保留。</p>
+		<ul class="rows">
+			{#each accounts as account (account.resetKey)}
+				<li class="row">
+					<p class="who">
+						<span class="email" title={account.email}>{account.email}</span>
+						{#if account.reserve?.held}
+							<span class="tag held">⊘ 保留中</span>
+						{:else if account.reserve?.exception}
+							<span class="tag exception" title="保留中被手動打開，每週額度重置前不再自動停用">本週例外</span>
+						{/if}
+					</p>
+					<CodexAccountControls {account} {live} {now} othersOn={othersOn(account)} />
+					{#if account.reserve?.problem}
+						<p class="reserve-problem">⚠ {account.reserve.problem}</p>
+					{/if}
+				</li>
+			{/each}
+		</ul>
+	</section>
+{/if}
+
+<style>
+	/* Set apart from the usage above it, as the reset credits are. */
+	.group {
+		display: flex;
+		flex-direction: column;
+		gap: 0.45rem;
+		min-width: 0;
+		padding-top: 0.8rem;
+		border-top: 1px solid var(--line);
+	}
+	header {
+		display: flex;
+		align-items: baseline;
+	}
+	h2 {
+		margin: 0;
+		font-size: max(0.95rem, var(--min-font, 0px));
+	}
+	.hint {
+		margin: 0;
+		color: var(--muted);
+		font-size: max(0.8rem, var(--min-font, 0px));
+	}
+	.rows {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.45rem;
+	}
+	.row {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+		min-width: 0;
+		padding: 0.55rem 0.65rem;
+		border: 1px solid var(--line);
+		border-radius: var(--radius);
+		background: var(--surface);
+	}
+	.who {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0.2rem 0.5rem;
+		margin: 0;
+		min-width: 0;
+	}
+	/* One line: an email too long for the row is cut with an ellipsis (its full text in the title). */
+	.email {
+		min-width: 0;
+		max-width: 100%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-weight: 600;
+	}
+	.tag {
+		font-size: max(1rem, var(--min-font, 0px));
+		white-space: nowrap;
+	}
+	.held {
+		color: var(--warn);
+	}
+	.exception {
+		color: var(--muted);
+		cursor: help;
+	}
+	.reserve-problem {
+		margin: 0;
+		color: var(--warn);
+		font-size: max(1rem, var(--min-font, 0px));
+		overflow-wrap: anywhere;
+	}
+</style>

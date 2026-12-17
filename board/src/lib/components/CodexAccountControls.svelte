@@ -1,12 +1,15 @@
 <script lang="ts">
-	// A Codex account's settings in CPA on its 額度 card (ouob-tw/LoopAgentTeams-work#926): its weight
+	// A Codex account's settings in the 額度 tab's 「Codex 帳號設定」 (ouob-tw/LoopAgentTeams-work#926,
+	// moved off the cards by #931): its weight
 	// in CPA's weighted round robin, typed and saved with 儲存 (or Enter), and a switch for whether
 	// CPA uses it. A weight that is not an integer 1–1000000 is held back with why. Turning off the
 	// only account in use asks once more. Each change is read back from CPA by the server: once it
 	// is saved, the new value stands until the next reading has it; when it fails, why is shown and
 	// the controls show CPA's own state again. An account whose state is not known (CPA refused the
-	// key and the tab shows kept data) shows the switch neither on nor off.
-	import { changeText, weightProblem, type AccountChange, type AccountChangeResult, type QuotaAccount } from '#lib/board/quota.ts';
+	// key and the tab shows kept data) shows the switch neither on nor off. Its weekly reserve (#931),
+	// kept by the board: a percent 0–100 or empty for none, held back with why when it is neither, saved
+	// with its own 儲存 (or Enter).
+	import { changeText, reserveProblem, reserveText, reserveValue, weightProblem, type AccountChange, type AccountChangeResult, type QuotaAccount, type ReserveResult } from '#lib/board/quota.ts';
 
 	let { account, live, othersOn, now }: { account: QuotaAccount; live: boolean; othersOn: boolean; now: number } = $props();
 
@@ -32,10 +35,23 @@
 	const problem = $derived(draft === null ? null : weightProblem(draft));
 	const dirty = $derived(draft !== null && draft.trim() !== (weight === null ? '' : String(weight)));
 
-	let sending = $state<'weight' | 'enabled' | null>(null);
+	const boardReserve = $derived(account.reserve?.percent ?? null);
+	/** The reserve as just saved, until a reading has it. */
+	let savedReserve = $state<{ percent: number | null; until: number } | null>(null);
+	$effect(() => {
+		if (savedReserve && (savedReserve.percent === boardReserve || now > savedReserve.until)) savedReserve = null;
+	});
+	const reserve = $derived(savedReserve ? savedReserve.percent : boardReserve);
+	/** The reserve as typed; null while it is the board's. */
+	let reserveDraft = $state<string | null>(null);
+	const shownReserve = $derived(reserveDraft ?? (reserve === null ? '' : String(reserve)));
+	const reserveIssue = $derived(reserveDraft === null ? null : reserveProblem(reserveDraft));
+	const reserveDirty = $derived(reserveDraft !== null && (!!reserveIssue || reserveValue(reserveDraft) !== reserve));
+
+	let sending = $state<'weight' | 'enabled' | 'reserve' | null>(null);
 	let confirming = $state(false);
-	/** The last change's answer, with which of the two it was about. */
-	let result = $state<{ field: 'weight' | 'enabled'; answer: AccountChangeResult } | null>(null);
+	/** The last change's answer, with which of the three it was about. */
+	let result = $state<{ field: 'weight' | 'enabled'; answer: AccountChangeResult } | { field: 'reserve'; answer: ReserveResult } | null>(null);
 
 	async function send(change: AccountChange) {
 		if (sending) return;
@@ -67,6 +83,29 @@
 		if (answer.code === 'ok') saved = { ...('weight' in change ? { weight: answer.weight } : { enabled: answer.enabled }), until: Date.now() + SAVED_MS };
 	}
 
+	async function saveReserve() {
+		if (sending || reserveDraft === null || reserveIssue || !reserveDirty) return;
+		const percent = reserveValue(reserveDraft);
+		sending = 'reserve';
+		let answer: ReserveResult;
+		try {
+			const response = await fetch('/api/quota/reserve', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ resetKey: key, reserve: percent })
+			});
+			const body = response.ok ? ((await response.json()) as ReserveResult) : null;
+			answer = body && typeof body.code === 'string' ? body : { code: 'failed', reason: '看板沒有回應' };
+		} catch {
+			answer = { code: 'failed', reason: '看板連不上' };
+		} finally {
+			sending = null;
+		}
+		result = { field: 'reserve', answer };
+		reserveDraft = null;
+		if (answer.code === 'ok') savedReserve = { percent: answer.percent, until: Date.now() + SAVED_MS };
+	}
+
 	function save() {
 		if (draft === null || problem || !dirty) return;
 		void send({ weight: Number(draft.trim()) });
@@ -83,9 +122,9 @@
 	}
 
 	/** The switch's answer says what it did, so it is never read as the weight being saved. */
-	const resultText = ({ field, answer }: { field: 'weight' | 'enabled'; answer: AccountChangeResult }) =>
-		field === 'enabled' && answer.code === 'ok' ? (answer.enabled ? '已啟用' : '已停用') : changeText(answer);
-	const tone = (answer: AccountChangeResult) => (answer.code === 'ok' ? 'ok' : answer.code === 'busy' || answer.code === 'gone' || answer.code === 'unsure' ? 'warn' : 'danger');
+	const resultText = (shown: NonNullable<typeof result>) =>
+		shown.field === 'reserve' ? reserveText(shown.answer) : shown.field === 'enabled' && shown.answer.code === 'ok' ? (shown.answer.enabled ? '已啟用' : '已停用') : changeText(shown.answer);
+	const tone = (answer: AccountChangeResult | ReserveResult) => (answer.code === 'ok' ? 'ok' : answer.code === 'failed' || answer.code === 'last' ? 'danger' : 'warn');
 	const MARK = { ok: '✓', warn: '!', danger: '✕' } as const;
 </script>
 
@@ -142,9 +181,41 @@
 				<span class="word">{on ? '啟用' : '停用'}</span>
 			</button>
 		{/if}
+		<span class="reserve">
+			<label for="reserve-{key}">保留</label>
+			<input
+				id="reserve-{key}"
+				class="percent"
+				type="text"
+				inputmode="numeric"
+				autocomplete="off"
+				value={shownReserve}
+				placeholder="不保留"
+				disabled={!live || sending === 'reserve'}
+				aria-invalid={reserveIssue ? 'true' : undefined}
+				aria-describedby="codex-reserve-hint{reserveIssue ? ` reserve-problem-${key}` : ''}"
+				oninput={(event) => {
+					reserveDraft = event.currentTarget.value;
+					if (result?.field === 'reserve') result = null;
+				}}
+				onkeydown={(event) => {
+					if (event.key === 'Enter') void saveReserve();
+					else if (event.key === 'Escape') reserveDraft = null;
+				}}
+			/>
+			<span class="unit" aria-hidden="true">%</span>
+			{#if reserveDirty || sending === 'reserve'}
+				<button type="button" class="save" aria-label="儲存保留" aria-busy={sending === 'reserve'} disabled={!live || !!reserveIssue || !!sending} onclick={() => void saveReserve()}>
+					<span class="stack"><span class:gone={sending === 'reserve'}>儲存</span>{#if sending === 'reserve'}<span class="spinner" aria-hidden="true"></span>{/if}</span>
+				</button>
+			{/if}
+		</span>
 	</div>
 	{#if problem}
 		<p class="problem" id="weight-problem-{key}">⚠ {problem}</p>
+	{/if}
+	{#if reserveIssue}
+		<p class="problem" id="reserve-problem-{key}">⚠ {reserveIssue}</p>
 	{/if}
 	{#if confirming}
 		<div class="confirm" role="group" aria-label="確認停用">
@@ -163,9 +234,9 @@
 			</div>
 		</div>
 	{/if}
-	<span class="sr-only" role="status">{sending === 'weight' ? '儲存中' : sending === 'enabled' ? '切換中' : ''}</span>
+	<span class="sr-only" role="status">{sending === 'enabled' ? '切換中' : sending ? '儲存中' : ''}</span>
 	{#if result && sending}
-		<p class="result pending" aria-hidden="true">{sending === 'weight' ? '儲存中…' : '切換中…'}</p>
+		<p class="result pending" aria-hidden="true">{sending === 'enabled' ? '切換中…' : '儲存中…'}</p>
 	{:else if result}
 		{@const level = tone(result.answer)}
 		<p class="result {level}" role="status"><span aria-hidden="true">{MARK[level]}</span> {resultText(result)}</p>
@@ -178,10 +249,8 @@
 		flex-direction: column;
 		gap: 0.35rem;
 		min-width: 0;
-		padding-top: 0.35rem;
-		border-top: 1px solid var(--line);
 	}
-	/* The weight on the left, the switch on the right; on a narrow card the switch moves below. */
+	/* The weight on the left, the switch on the right; the reserve on a line of its own below. */
 	.controls {
 		display: flex;
 		flex-wrap: wrap;
@@ -189,12 +258,21 @@
 		justify-content: space-between;
 		gap: 0.35rem 0.5rem;
 	}
-	.weight {
+	.weight,
+	.reserve {
 		display: flex;
 		align-items: center;
 		gap: 0.5rem;
 	}
+	.reserve {
+		flex-basis: 100%;
+	}
+	.unit {
+		margin-left: -0.3rem;
+		color: var(--muted);
+	}
 	label,
+	.unit,
 	.word,
 	.problem,
 	.warning,
@@ -219,6 +297,10 @@
 		color: inherit;
 		font-variant-numeric: tabular-nums;
 		text-align: right;
+	}
+	/* 100 in full, or the placeholder 不保留. */
+	input.percent {
+		width: calc(4.5em + 1rem + 2px);
 	}
 	input[aria-invalid='true'] {
 		border-color: var(--warn);
