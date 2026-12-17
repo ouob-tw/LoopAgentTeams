@@ -27,6 +27,7 @@ class Board(unittest.TestCase):
                         PATH=tmp.name + os.pathsep + os.defpath)
         shim = self.root / 'hcom'
         shim.write_text("""#!/bin/sh
+if test "$1 $2" = "list --json"; then cat "$HOME/hcom-list.json"; exit; fi
 test "$#" = 9 && test "$1 $2 $3 $4 $5 $6 $7 $8" = "send @orch --from lat-panel --intent inform --json --" || exit 91
 case "$9" in "Questions file changed: $HOME/.lat/questions/orch.md."*) ;; *) exit 92 ;; esac
 echo '{"delivered_to":["orch"]}'
@@ -338,6 +339,8 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         self.root = self.root / 'linked'
         self.env.update(LAT_BOARD_STATE_DIR=str(self.root / 'board'), HCOM_INSTANCE_NAME='auto-t-run-boss',
                         CODEX_THREAD_ID='scheduled')
+        (Path(self.env['HOME']) / 'hcom-list.json').write_text(
+            json.dumps([dict(name='auto-t-run-boss', session_id='scheduled')]))
         self.cli(LAT / 'scripts/lat.py', 'session', 'activate')
         tool = LAT / 'scripts/lat-unattended.py'
         cmd = ('create', '--source', 'board-task', '--evidence', 'board-task:run')
@@ -370,10 +373,14 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         self.assertIsNone(json.loads(self.cli(LAT / 'scripts/lat.py', 'unattended', 'status'))['version'])
 
     def test_board_task_grant_accepts_the_short_name_of_a_tagged_controller(self):
-        # #934: HCOM gives a tagged controller HCOM_INSTANCE_NAME=livaro and HCOM_TAG=auto-...;
-        # the session record keeps the short name while the board run names the tag.
+        # #934: HCOM gives a tagged controller HCOM_INSTANCE_NAME=livaro; the session record keeps
+        # the short name while the board run names the tag. The full name comes from HCOM's list
+        # entry of this session, whatever HCOM_TAG the caller sets.
         self.env.update(LAT_BOARD_STATE_DIR=str(self.root / 'board'), HCOM_INSTANCE_NAME='livaro',
                         HCOM_TAG='auto-t-run', CODEX_THREAD_ID='tagged')
+        listed = self.root / 'hcom-list.json'
+        entry = lambda tag, sid='tagged': dict(name=f'{tag}-livaro', base_name='livaro', tag=tag,
+                                               session_id=sid)
         self.cli(LAT / 'scripts/lat.py', 'session', 'activate')
         board = self.root / 'board'
         (board / 'automation').mkdir(parents=True)
@@ -387,9 +394,12 @@ exec {shlex.quote(shutil.which('git'))} "$@"
             json.dumps(dict(limitMinutes=90, agent=dict(unattended=task))))
         tool = LAT / 'scripts/lat-unattended.py'
         cmd = ('create', '--source', 'board-task', '--evidence', 'board-task:run')
-        self.env['HCOM_TAG'] = 'auto-other'
+        listed.write_text(json.dumps([entry('auto-other'), entry('auto-t-run', sid='someone-else')]))
         self.assertIn('tagged auto-t-run', self.run_failing(tool, *cmd))
-        self.env['HCOM_TAG'] = 'auto-t-run'
+        listed.write_text(json.dumps([entry('auto-t-run', sid='someone-else')]))
+        self.assertIn('no single agent livaro', self.run_failing(tool, *cmd))
+        listed.write_text(json.dumps([entry('auto-t-run')]))
+        self.env['HCOM_TAG'] = 'auto-other'
         self.cli(tool, *cmd)
         result = json.loads(self.cli(LAT / 'scripts/lat.py', 'unattended', 'status'))
         self.assertEqual(result['version']['source'], 'board-task')

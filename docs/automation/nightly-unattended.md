@@ -21,7 +21,8 @@ Tracker steps go through `scripts/nightly-tickets.py` (run from this repo with `
 1. `pick` prints tonight's tickets (at most 3, in order). Fix only those.
 2. `hold <N>` before any work on ticket N, so a round cut short (time limit, quota) still leaves it skipped.
 3. Fix N by the LAT short flow up to a merge into `dev`, then `release <N>`. Push only as the pre-authorization allows; never push `main`, deploy production or install anything on the host.
-4. N waiting on the user or failed: `blocked <N> --reason '<what the user should decide or fix>'`, cancel its unfinished ledger rows with `ledger cancel <row> --reason`, and go on to the next ticket. Ask the user about it with a question card, as unattended mode says.
+4. N failed: `blocked <N> --reason '<what the user should fix>'`, cancel its unfinished ledger rows (`ledger cancel <row> --reason`), and go on to the next ticket.
+5. N waiting on the user: `blocked <N> --reason '<what the user should decide>'`, ask with a question card as unattended mode says (its ledger row stays blocked until the answer), and go on to the next ticket.
 
 Tickets from the test gate (`test-cleanup`) and retro-log are ordinary tickets; never take entries from the retro feedback store.
 
@@ -31,10 +32,10 @@ Only these end the round with `FAILED:`: the unattended grant cannot be created 
 
 Never relaxed: no work without the grant; no push to `main`, production deploy, host install, data deletion or paid action; anything outside the grant goes to the user as a question card.
 
-Everything else is recorded and the round goes on: one issue that cannot be triaged (label it `needs-info` with a comment), one ticket that fails or waits on the user (step 2.4), a warning or a failed side step that no done condition needs (for example the board binding outside Herdr, a retro or report-page step). List each in the delivery report as not done, with its reason, and still end with `DONE`.
+Everything else is recorded and the round goes on: one issue that cannot be triaged (label it `needs-info` with a comment), one ticket that fails or waits on the user (steps 2.4 and 2.5), a warning or a failed side step that no done condition needs (for example the board binding outside Herdr, or a retrospective that cannot be written: `retro-done --skip-retro --reason`). List each in the delivery report as not done, with its reason.
 
 ## 3. Finish
 
-Deliver as LAT says, with the `preauth report` output in the delivery report, then deactivate the round. Your last reply's last line is only `DONE`; on failure `FAILED: <reason>`. While waiting on your agents, end turns with `NO REPLY:` as LAT says. Never end with `ASK:`.
+Deliver as LAT says, with the `preauth report` output in the delivery report, then deactivate the round. Your last reply's last line is only `DONE`; on failure `FAILED: <reason>`. If a question card still blocks a row once all other work is done, the round cannot deactivate yet: end with `DECIDE: <question>` and wait (the board shows the run as waiting for the user), then finish after the answer. While waiting on your agents, end turns with `NO REPLY:` as LAT says. Never end with `ASK:`.
 
 Stop when quota runs out or the 6-hour limit is reached (the grant ends at its limit and the board stops the run then).
