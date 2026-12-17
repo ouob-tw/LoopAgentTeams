@@ -94,6 +94,18 @@
 		clock.timeZone = board.snapshot.closed.timeZone;
 	});
 	onMount(() => clock.run());
+	// On a wide screen the board is fixed to the window and only its blocks scroll. Anything that
+	// sticks out past the window (a menu, a banner, a block grown by zoom) lets scrollIntoView move
+	// the page itself, even with its overflow hidden: put it back. A phone scrolls as a whole by design.
+	onMount(() => {
+		const wide = matchMedia('(min-width: 761px)');
+		const keepPut = () => {
+			const page = document.scrollingElement;
+			if (wide.matches && page && (page.scrollTop || page.scrollLeft)) page.scrollTo(0, 0);
+		};
+		addEventListener('scroll', keepPut, { passive: true });
+		return () => removeEventListener('scroll', keepPut);
+	});
 	onMount(() => {
 		const close = board.connect();
 		// A reload of the page also re-reads every source, like the refresh button.
