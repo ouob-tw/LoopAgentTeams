@@ -628,6 +628,30 @@ class Questions(unittest.TestCase):
 
     def test_excessive_nesting_is_an_invalid_declaration(self):
         deep = b'{"vote":"A","reason":"ok","must_ask":' + b'[' * 2000 + b']' * 2000 + b'}'
-        self.votes([deep, 'A'])
+        calls = self.votes([deep, 'A'])
         self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical'))
         self.assertRegex((self.decisions / 'D1.md').read_text(), r'codex .*must_ask=invalid')
+        self.assertEqual([t for t, _ in calls], ['codex', 'claude'])
+
+    def test_wrapped_ballots_parse_and_a_failed_voter_is_retried_then_replaced(self):
+        good = json.dumps(dict(vote='A', reason='ok', must_ask='none'))
+        for reply in ('```json\n' + good + '\n```', 'Here is my ballot:\n' + good + '\nDone.'):
+            calls = self.votes(['A', reply.encode()])
+            self.assertIn('advisor-resolved A', self.cli('ask', '--subject', 'none', '--category', 'technical'))
+            self.assertEqual(len(calls), 2)
+        # Garbage, two objects and a parse error are failures. One retry, then the deadlock round decides.
+        for retry, agy, expected in [('A', None, 'advisor-resolved A'),
+                                     (b'not json', 'A', 'advisor-resolved A'),
+                                     ((good + good).encode(), 'B', 'DECIDE:'),
+                                     (b'{"vote": "A",', subprocess.CalledProcessError(1, 'agy'), 'DECIDE:')]:
+            with self.subTest(retry=retry, agy=agy):
+                replies = ['A', b'{broken', retry] + ([] if agy is None else [agy])
+                calls = self.votes(replies)
+                self.assertIn(expected, self.cli('ask', '--subject', 'none', '--category', 'technical'))
+                self.assertEqual([t for t, _ in calls], ['codex', 'claude', 'claude', 'agy'][:len(replies)])
+        # A readable veto inside an unreadable reply still stops at the user, without a retry.
+        calls = self.votes(['A', b'{"vote": "A", "must_ask": "spend", oops}'])
+        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical'))
+        self.assertEqual(len(calls), 2)
+        text = sorted(self.decisions.glob('D*.md'), key=lambda p: int(p.stem[1:]))[-1].read_text()
+        self.assertRegex(text, r'claude .*must_ask=invalid-declared')
