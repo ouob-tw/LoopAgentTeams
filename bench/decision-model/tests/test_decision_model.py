@@ -337,6 +337,28 @@ class Evaluate(unittest.TestCase):
         self.assertIn('would pass the cap', out)
         self.assertEqual(Fake.seen, [])
 
+    def test_openrouter_decisions_use_reported_cost_and_settle_failures_at_zero(self):
+        def answer(cost):
+            return (200, {'model': 'typesafe/jev-1.16', 'provider': 'TypeSafe',
+                          'answers': {'q': {'type': 'choice', 'choice': 'agent_can_fix',
+                                            'confidence': 0.97,
+                                            'probabilities': {'agent_can_fix': 0.97,
+                                                              'user_must_decide': 0.03}}},
+                          'usage': {'input_tokens': 300, 'output_tokens': 0, 'cost': cost}})
+        Fake.replies = [answer(0.0000063), (400, {'error': {'code': 400, 'message': 'bad'}})]
+        url = self.url.replace('systemone', 'decisions')
+        code, out = self.run_eval(provider='or:typesafe/jev-1.16', url=url)
+        self.assertIn('refused with 400', out)
+        results = [e for e in self.journal() if e['kind'] == 'result']
+        self.assertEqual([r['cost'] for r in results], ['0.0000063', '0'])
+        self.assertIn('bad', results[1]['error'])
+        self.assertEqual(Fake.seen[0][2]['questions']['q']['type'], 'choice')
+        self.run_eval(provider='or:typesafe/jev-1.16', url=url)  # resumes; the 400 row again
+        self.assertEqual(len(Fake.seen), 2 + 4)
+        out = io.StringIO()
+        ev.summarize(self.snapshot, out)
+        self.assertIn('| or:typesafe/jev-1.16 | 5 | 0 |', out.getvalue())
+
     def test_a_missing_key_stops_before_any_call(self):
         with unittest.mock.patch.dict('os.environ', {}, clear=True), \
                 contextlib.redirect_stderr(io.StringIO()):

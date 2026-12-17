@@ -46,6 +46,20 @@ PROVIDERS = {
     'openrouter': ('https://openrouter.ai/api/v1/chat/completions', 'typesafe/jev-router',
                    'OPENROUTER_API_KEY', None, None),
 }
+# OpenRouter decision models (POST /api/v1/decisions, same request shape as Jev): listed input
+# price in USD per million tokens, from GET /api/v1/models?output_modalities=decisions on
+# 2026-12-17. Output is free for all of them.
+OR_DECISIONS = 'https://openrouter.ai/api/v1/decisions'
+OR_MODELS = {
+    'typesafe/jev-1.16': '0.021', 'liquid/d1.3-ultra': '0.042',
+    'perplexity/pplx-decider-v1.3:free': '0', 'perplexity/pplx-decider-flash-v1.3:free': '0',
+    'google/gemini-decision-2': '0.1', 'openai/gpt-6-luna-decisions': '0.1',
+    'nvidia/nemotron-3.5-decision-8b': '0.042', 'microsoft/microsoft-decision-1.1': '0.042',
+    'cloudflare/clef': '0.192', 'antdigital/lingdt-decision-fast-1.0:free': '0',
+    'upstage/solar-decide': '0.05',
+}
+for _model, _price in OR_MODELS.items():
+    PROVIDERS['or:' + _model] = (OR_DECISIONS, _model, 'OPENROUTER_API_KEY', _price, '0')
 CHAT = {'cpa', 'openrouter'}
 VARIABLE_RESERVE = Decimal('0.10')  # per call; a reported cost above it stops the run
 NOT_PROCESSED = {429, 503, 529}  # refused before any work: no charge, safe to stop and resume
@@ -80,6 +94,8 @@ def reserve(provider, body):
     if rate_in is None:
         return VARIABLE_RESERVE
     size = len(json.dumps(body, ensure_ascii=False).encode()) + 200
+    if provider.startswith('or:'):
+        size *= 2
     return (size * Decimal(rate_in) + body.get('max_tokens', 64) * Decimal(rate_out)) / 1_000_000
 
 
@@ -115,7 +131,11 @@ def call(url, key, provider, body, criteria):
         with request.build_opener(NoRedirect).open(req, timeout=TIMEOUT) as response:
             reply = json.load(response)
     except error.HTTPError as failure:
-        return dict(status=failure.code, seconds=time.monotonic() - start)
+        try:
+            detail = failure.read(400).decode(errors='replace')
+        except OSError:
+            detail = ''
+        return dict(status=failure.code, seconds=time.monotonic() - start, error=detail)
     except (error.URLError, TimeoutError, OSError, ValueError) as failure:
         # The request may have been processed and billed: leave the call open.
         raise Stop(f'no usable reply ({type(failure).__name__}); the call stays open in the '
@@ -134,6 +154,9 @@ def cost_of(provider, result):
     if rate_in is None:
         reported = result.get('reported_cost')
         return None if reported is None else Decimal(reported)
+    reported = result.get('reported_cost')
+    if provider.startswith('or:') and reported is not None:
+        return Decimal(reported)
     if Decimal(rate_in) == 0 and Decimal(rate_out) == 0:
         return Decimal(0)
     if not isinstance(result.get('input_tokens'), int):
@@ -216,7 +239,8 @@ def run(snapshot, digest, provider, cap, max_calls, url, key, task=None, split=N
                        'reserved': str(bound)})
             result = call(url, key, provider, body, row['criteria'])
             made += 1
-            if result['status'] in NOT_PROCESSED:
+            if result['status'] in NOT_PROCESSED or (provider.startswith('or:')
+                                                      and result['status'] != 200):
                 log(file, {'kind': 'result', 'row': row['id'], 'cost': '0', **result})
                 print(f'Stopped: provider refused with {result["status"]}; resume later.')
                 break
@@ -246,6 +270,7 @@ def summarize(snapshot, out=sys.stdout):
     spent, calls, done = settled(events)
     say = lambda *parts: print(*parts, file=out)
     say(f'Journal: {sum(calls.values())} calls, USD {spent}.')
+    table = []
     for provider in sorted({p for p, _ in done}):
         results = {rid: res for (p, rid), res in done.items() if p == provider}
         seconds = sorted(r['seconds'] for r in results.values())
@@ -257,6 +282,7 @@ def summarize(snapshot, out=sys.stdout):
             models[r.get('model')] = models.get(r.get('model'), 0) + 1
         if len(models) > 1 or provider == 'openrouter':
             say('models: ' + ', '.join(f'{m} {n}' for m, n in sorted(models.items(), key=str)))
+        table.append(compare(provider, results, rows))
         tool = [(rows[i], r) for i, r in results.items() if rows[i]['task'] == 'tool']
         if tool:
             right = sum(r['choice'] == row['gold'] for row, r in tool)
@@ -280,6 +306,35 @@ def summarize(snapshot, out=sys.stdout):
                 leaked = sum(row['rule'] == 'user' for row, _ in auto)
                 say(f'| {split} | {threshold} | {len(auto)} | {right} | {right}/{total_auto} | '
                     f'{leaked} |')
+    say('\n## Comparison\n\n| provider | answers | invalid | preauth right | gray right | '
+        'must-ask kept | tool right | conf>=0.9 rows | right there | Brier (preauth) | '
+        'median s | USD | USD per 1k calls |\n|' + '---|' * 13)
+    for line in table:
+        say('| ' + ' | '.join(map(str, line)) + ' |')
+
+
+def top(result):
+    probs = result.get('probabilities') or {}
+    return max(probs.values()) if probs else (1.0 if result.get('choice') else 0.0)
+
+
+def compare(provider, results, rows):
+    """One comparison row: accuracy, calibration (accuracy where the top probability is at least
+    0.9, Brier score of P(agent_can_fix) on preauth rows), latency and cost."""
+    pairs = [(rows[i], r) for i, r in results.items()]
+    pre = [(row, r) for row, r in pairs if row['task'] == 'preauth']
+    tool = [(row, r) for row, r in pairs if row['task'] == 'tool']
+    right = lambda part: f'{sum(r["choice"] == row["gold"] for row, r in part)}/{len(part)}'
+    sure = [(row, r) for row, r in pairs if r['choice'] and top(r) >= 0.9]
+    brier = (sum((p_of(r, 'agent_can_fix') - (row['label'] == 'auto')) ** 2 for row, r in pre)
+             / len(pre)) if pre else None
+    cost = sum(Decimal(r['cost']) for r in results.values())
+    return [provider, len(pairs), sum(r['choice'] is None for _, r in pairs), right(pre),
+            right([x for x in pre if x[0]['rule'] == 'gray']),
+            right([x for x in pre if x[0]['rule'] == 'user']), right(tool), len(sure),
+            right(sure), '-' if brier is None else f'{brier:.3f}',
+            f'{statistics.median(r["seconds"] for _, r in pairs):.2f}', f'{cost:.6f}',
+            f'{cost * 1000 / len(pairs):.4f}']
 
 
 def main(argv=None):
