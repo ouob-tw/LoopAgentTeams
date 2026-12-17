@@ -141,14 +141,14 @@ class Autostart(unittest.TestCase):
         for shell in ('git diff --patch HEAD', 'rg install README.md', 'git log --oneline | grep "git commit"',
                       'ls 2>/dev/null', 'echo x 2>&1 | tee /dev/null', 'hcom send @x -- hi', 'sed -n 1p f',
                       'rg "lat.py dispatch" README.md', 'rg ">" README.md', 'timeout 5 rg install README.md',
-                      'cmd &>/dev/null', 'sudo -u root ls', ['rg', '>', 'f'], 'ls &&\nls', 'nice -n 5 ls'):
+                      'cmd &>/dev/null', 'sudo -u root ls', ['rg', '>', 'f'], 'ls &&\nls', 'nice -n 5 ls', 'git stash list', 'git branch', 'ls # rm x', 'echo "#x"; ls', 'if test -f a; then cat a; fi'):
             self.assertFalse(lat_autostart.changes(shell), shell)
         for shell in ('bash -lc "git commit -m fix"', ['bash', '-lc', 'git commit -m fix'], 'sudo -u x rm f',
                       'timeout 5 git push', 'git -C /x commit -m y', 'sed -i s/a/b/ f', 'echo "a" >> notes.md',
                       'uv run --no-project python spawn.py spawn review', "echo 'unclosed",
                       'git status\ngit commit -m fix', 'cd src\nmv a b', 'pwd\nhcom 1 codex --hcom-prompt x',
                       'bash -c "pwd\ngit push"', 'uv run python /x/lat.py dispatch --x', 'git status &&\ngit commit -m x',
-                      'ls;\nmv a b', 'ls |\ntee x.md', 'sudo -n rm file', 'sudo -E git commit -m x', 'git status &> status.log', 'uv run python "$HOME/lat.py" dispatch x'):
+                      'ls;\nmv a b', 'ls |\ntee x.md', 'sudo -n rm file', 'git add README.md # stage\ngit commit -m docs', 'git add x # c', 'git stash', 'if ! git diff --cached --quiet; then git commit -m fix; fi', 'if test -f a; then mv a b; fi', 'git restore README.md', 'git checkout -- README.md', 'git branch -D x', 'sudo -E git commit -m x', 'git status &> status.log', 'git status &>> status.log', 'uv run python "$HOME/lat.py" dispatch x'):
             self.assertTrue(lat_autostart.changes(shell), shell)
 
     def test_activation_answers_the_instruction_and_failure_keeps_it(self):

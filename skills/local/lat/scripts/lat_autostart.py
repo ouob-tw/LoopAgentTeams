@@ -34,7 +34,10 @@ QUESTION = re.compile(r'[?？]\s*$|嗎|呢\s*$|為什麼|為啥|怎麼|是不是
 ORDER = re.compile(r'幫我|請(?!問)|麻煩|順便|你去|給我|我要|我想要|需要你|please|can you|could you', re.I)
 CHANGE_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'Agent', 'Task'}
 WRITERS = {'mv', 'cp', 'rm', 'trash', 'trash-put', 'touch', 'mkdir', 'install', 'patch', 'truncate', 'apply_patch'}
-GIT_WRITES = {'commit', 'merge', 'push', 'cherry-pick', 'rebase', 'mv', 'rm', 'apply', 'am'}
+GIT_WRITES = {'commit', 'merge', 'push', 'cherry-pick', 'rebase', 'mv', 'rm', 'apply', 'am', 'add', 'restore',
+              'checkout', 'switch', 'reset', 'clean', 'pull', 'revert', 'init', 'clone'}
+GIT_LISTS = {'stash': {'list', 'show'}, 'worktree': {'list'}, 'branch': None, 'tag': None}
+KEYWORDS = {'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}'}
 WRAPPERS = {'sudo', 'env', 'command', 'nohup', 'time', 'timeout', 'nice', 'exec', 'xargs'}
 WRAPPER_VALUES = {'sudo': {'-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U', '-T', '--user', '--group', '--chdir'},
                   'env': {'-u', '-C', '-S', '--unset', '--chdir'}, 'timeout': {'-s', '-k', '--signal', '--kill-after'},
@@ -83,14 +86,21 @@ def changes(shell, depth=0):
         return True
     try:
         lexer = shlex.shlex(shell, posix=False, punctuation_chars='();<>|&\n')
-        lexer.whitespace, lexer.whitespace_split = ' \t\r', True
+        lexer.whitespace, lexer.whitespace_split, lexer.commenters = ' \t\r', True, ''
         words = list(lexer)
     except ValueError:
         return True  # Unreadable while a start instruction is open: ask for LAT first.
-    segment = []
-    for word in [*words, ';']:
+    segment, comment = [], False
+    for word in [*words, '\n']:
         # Runs of operator characters such as `&&` plus a newline arrive as one token.
-        if not (word in OPERATORS or word and set(word) <= set('();|&\n')):
+        operator = word in OPERATORS or word and set(word) <= set('();|&\n')
+        if comment and not (operator and '\n' in word):
+            continue
+        comment = False
+        if not operator:
+            if word.startswith('#'):  # A comment runs to the end of its line.
+                comment = True
+                continue
             segment.append(word)
             continue
         if segment and writes(segment, depth):
@@ -112,7 +122,7 @@ def writes(words, depth):
     words = [w for w in words if w not in ('<', '>', '>>', '>|', '&')]
     while words:
         name = Path(unquote(words[0])).name
-        if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', words[0]):
+        if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', words[0]) or words[0] in KEYWORDS:
             words = words[1:]
             continue
         if name not in WRAPPERS:
@@ -135,6 +145,11 @@ def writes(words, depth):
     if name == 'git':
         while rest and rest[0].startswith('-'):
             rest = rest[2:] if rest[0] in ('-C', '-c') else rest[1:]
+        if rest and rest[0] in GIT_LISTS:
+            reads, sub = GIT_LISTS[rest[0]], rest[1:2]
+            if reads is None:  # branch and tag list unless given a name or a change flag.
+                return bool(sub) and sub[0] not in ('-l', '--list', '-a', '-r', '-v', '-vv', '--show-current')
+            return not sub or sub[0] not in reads
         return bool(rest) and rest[0] in GIT_WRITES
     if name in ('sed', 'perl'):
         return any(re.fullmatch(r'-\w*i\S*|--in-place\S*', w) for w in rest)
