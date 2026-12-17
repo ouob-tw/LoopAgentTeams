@@ -369,6 +369,37 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         self.cli(tool, *cmd, code=1)
         self.assertIsNone(json.loads(self.cli(LAT / 'scripts/lat.py', 'unattended', 'status'))['version'])
 
+    def test_board_task_grant_accepts_the_short_name_of_a_tagged_controller(self):
+        # #934: HCOM gives a tagged controller HCOM_INSTANCE_NAME=livaro and HCOM_TAG=auto-...;
+        # the session record keeps the short name while the board run names the tag.
+        self.env.update(LAT_BOARD_STATE_DIR=str(self.root / 'board'), HCOM_INSTANCE_NAME='livaro',
+                        HCOM_TAG='auto-t-run', CODEX_THREAD_ID='tagged')
+        self.cli(LAT / 'scripts/lat.py', 'session', 'activate')
+        board = self.root / 'board'
+        (board / 'automation').mkdir(parents=True)
+        task = dict(goal='Check', done=['Done'], scope=dict(ticket_confirmation=True))
+        settings = dict(task, maxHours=2)
+        save = dict(kind='automation-task-save', id='saved', taskId='t', unattended=settings)
+        run = dict(settings, kind='unattended-task-run', id='run', taskId='t', tag='auto-t-run',
+                   save='saved', time=datetime.now(timezone.utc).isoformat())
+        (board / 'sent-log.jsonl').write_text(json.dumps(save) + '\n' + json.dumps(run) + '\n')
+        (board / 'automation/t.json').write_text(
+            json.dumps(dict(limitMinutes=90, agent=dict(unattended=task))))
+        tool = LAT / 'scripts/lat-unattended.py'
+        cmd = ('create', '--source', 'board-task', '--evidence', 'board-task:run')
+        self.env['HCOM_TAG'] = 'auto-other'
+        self.assertIn('tagged auto-t-run', self.run_failing(tool, *cmd))
+        self.env['HCOM_TAG'] = 'auto-t-run'
+        self.cli(tool, *cmd)
+        result = json.loads(self.cli(LAT / 'scripts/lat.py', 'unattended', 'status'))
+        self.assertEqual(result['version']['source'], 'board-task')
+
+    def run_failing(self, entry, *args):
+        result = subprocess.run([sys.executable, entry, *args], env=self.env, cwd=self.root,
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        return result.stderr
+
     def test_grant_from_board_form(self):
         deadlines = []
         for op in ('create', 'update'):

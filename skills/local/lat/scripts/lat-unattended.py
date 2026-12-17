@@ -9,6 +9,13 @@ from _legacy import forward
 from lat_session import CLIENTS, session_path
 
 
+def full_name(agent):
+    """Session records and board bindings keep HCOM's short name (questions files are named by
+    it); a board task run checks the full name of its tagged launch, `<tag>-<name>`."""
+    tag = os.environ.get('HCOM_TAG')
+    return f'{tag}-{agent}' if tag and not agent.startswith(f'{tag}-') else agent
+
+
 def board_task(evidence):
     import lat_ask
     import lat_ask_grants as grants
@@ -37,7 +44,7 @@ def board_task(evidence):
                 raise ValueError('Session changed or this round already had a grant')
             shared = lat_ask.shared(workspace)
             fields, problem = legacy['board_task_grant'](
-                shared, dict(hcom_name=record['agent']), [], evidence)
+                shared, dict(hcom_name=full_name(record['agent'])), [], evidence)
             if problem:
                 raise ValueError(problem)
             hours = fields.pop('max_hours')

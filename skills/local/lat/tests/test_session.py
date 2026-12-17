@@ -349,6 +349,16 @@ class BoardBinding(unittest.TestCase):
         self.cli_full('deactivate')
         self.assertEqual(self.names(), [])
 
+    def test_tagged_controller_binds_the_name_its_questions_file_uses(self):
+        # #934: lat ask names the questions file by HCOM_INSTANCE_NAME (the short name), so the
+        # binding the board reads keeps that name, as does the session record.
+        self.in_herdr()
+        self.env['HCOM_TAG'] = 'auto-t-run'
+        record = json.loads(Path(self.cli_full('activate').stdout.strip()).read_text())
+        self.assertEqual(record['agent'], 'ctl')
+        self.assertEqual(self.names(), ['ctl'])
+        self.assertTrue(self.bound()['session1']['questions_path'].endswith('/ctl.md'))
+
     def test_new_round_binds_new_agent_name(self):
         self.in_herdr()
         self.cli_full('activate')
