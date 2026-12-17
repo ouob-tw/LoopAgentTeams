@@ -129,8 +129,9 @@ for (const width of [1400, 390]) {
 		expect(card).toContain('要先請你確認，才能啟動 Claude');
 		expect(card).toContain(kept);
 		for (const kind of ['hooks', '預先核准的工具', 'MCP 伺服器']) expect(card).toContain(kind);
-		expect(card).toContain(join(kept, '.claude/settings.json'));
-		expect(card).toContain(join(kept, '.mcp.json'));
+		// Files inside the launch folder show relative to it; the folder's path is there once, at the top.
+		expect(await tab.eval<string[]>(`[...document.querySelectorAll('[data-extra] .mono')].map((node) => node.innerText)`)).toEqual(['.claude/settings.json', '.claude/settings.json', '.mcp.json']);
+		expect(card.split(kept).length - 1).toBe(1);
 		expect(await text('[data-trust-confirm] .actions')).toBe('信任並啟動\n取消啟動');
 		expect(await tab.eval<boolean>(FITS)).toBe(true);
 		expect(hcomLaunches()).toBe(0);

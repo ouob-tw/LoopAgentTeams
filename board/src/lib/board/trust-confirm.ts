@@ -6,6 +6,8 @@ import type { AgentClient } from './automation.ts';
 export interface TrustExtra {
 	kind: string;
 	file: string;
+	/** How the card shows `file`: relative to the launch folder, else the full path (`~` for home). */
+	shown?: string;
 }
 
 export interface TrustConfirmation {

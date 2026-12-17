@@ -37,7 +37,7 @@
 			<p class="folder mono" data-folder>{current.folder}</p>
 			<ul>
 				{#each current.extras as extra}
-					<li data-extra><b>{extra.kind}</b><span class="mono">{extra.file}</span></li>
+					<li data-extra><b>{extra.kind}</b><span class="mono">{extra.shown ?? extra.file}</span></li>
 				{/each}
 			</ul>
 			<p class="note">「信任並啟動」會把這個資料夾記為已信任再啟動。「取消啟動」不會信任它，也不會啟動。一直沒回應會當作取消。</p>

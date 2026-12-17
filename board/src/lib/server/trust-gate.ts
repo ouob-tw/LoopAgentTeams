@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parse } from 'smol-toml';
 import type { AgentClient } from '../board/automation.ts';
 import type { BoardConfig } from './config.ts';
@@ -352,6 +352,14 @@ export const trustConfirmations = new TrustConfirmations();
 // ---------------------------------------------------------------------------------------------
 // The gate
 
+/** A settings file as the card names it: relative to the launch folder when it is inside it, else the full path with the home folder as `~`. */
+export function shownFile(file: string, folder: string): string {
+	const inside = relative(folder, file);
+	if (inside && !inside.startsWith('..') && !isAbsolute(inside)) return inside;
+	const home = homedir();
+	return file === home || file.startsWith(`${home}/`) ? `~${file.slice(home.length)}` : file;
+}
+
 export type TrustOutcome = { ok: true } | { ok: false; reason: string };
 
 const trustOfFiles = new Map<string, ReturnType<typeof createFolderTrust>>();
@@ -382,7 +390,8 @@ export async function ensureFolderTrust(config: Pick<BoardConfig, 'trustFiles' |
 	}
 	if (extras.length) {
 		record('asked', { extras: extras.map((extra) => extra.kind) });
-		const answer = await confirmations.ask({ client, folder: where, extras, since: new Date(config.now()).toISOString() }, config.trustConfirmMs);
+		const shown = extras.map((extra) => ({ ...extra, shown: shownFile(extra.file, where) }));
+		const answer = await confirmations.ask({ client, folder: where, extras: shown, since: new Date(config.now()).toISOString() }, config.trustConfirmMs);
 		record(answer === 'trust' ? 'user-trusted' : answer === 'cancel' ? 'user-cancelled' : 'user-no-answer');
 		if (answer === 'cancel') return { ok: false, reason: '你取消了：資料夾含額外設定，沒有信任，也沒有啟動。' };
 		if (answer === 'timeout') return { ok: false, reason: '資料夾含額外設定，等不到你的確認，沒有信任，也沒有啟動。' };

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { ensureFolderTrust, scanExtras, TrustConfirmations } from '../../src/lib/server/trust-gate.ts';
+import { ensureFolderTrust, scanExtras, shownFile, TrustConfirmations } from '../../src/lib/server/trust-gate.ts';
 
 let root: string;
 let claude: string;
@@ -214,4 +214,11 @@ test('F7: a linked settings file keeps its link; the file behind it is written',
 	await ensureFolderTrust(config(), 'claude', work, confirmations);
 	expect(lstatSync(claude).isSymbolicLink()).toBe(true);
 	expect(JSON.parse(readFileSync(real, 'utf8')).projects[work].hasTrustDialogAccepted).toBe(true);
+});
+
+test('shownFile: relative inside the launch folder, ~ under home, full path elsewhere', () => {
+	const home = process.env.HOME!;
+	expect(shownFile('/srv/p/sub/.claude/settings.json', '/srv/p/sub')).toBe('.claude/settings.json');
+	expect(shownFile('/srv/p/.mcp.json', '/srv/p/sub')).toBe('/srv/p/.mcp.json');
+	expect(shownFile(`${home}/work/p/.mcp.json`, `${home}/work/p/sub`)).toBe('~/work/p/.mcp.json');
 });
