@@ -26,7 +26,7 @@ CHANGE = re.compile(
     r'|把.{1,30}?(?:改|換|移|放|拿掉|刪|加|調)|新增|加(?:上|入|一個|個)|增加|移除|刪(?:除|掉)|拿掉|調整|換成|移到|放到|搬到'
     r'|做(?:一個|個)|新需求|\b(?:fix|add|implement|change|remove|refactor|rename|migrate)\b', re.I)
 WEAK = re.compile(r'部署|上線|建立|更新|實作|重構|開發|bug|\b(?:deploy|build|create|update)\b', re.I)
-NOUN = re.compile(r'\s*(?:紀錄|記錄|狀態|歷史|日誌|結果|報告|時間|logs?|history|status|notes?|records?|output|results?|reports?)\b', re.I)
+NOUN = re.compile(r'\s*(?:紀錄|記錄|歷史|日誌|(?:logs?|history)(?![\w.]))', re.I)
 LOOKUP = re.compile(r'查|看看|看一下|找|說明|解釋|告訴我|列出|\b(?:check|look|explain|show|list|find)\b', re.I)
 CLAUSE = re.compile(r'[，。；;,.!！\n]|然後|接著|之後|再|並且?|\b(?:and|then)\b', re.I)
 QUESTION = re.compile(r'[?？]\s*$|嗎|呢\s*$|為什麼|為啥|怎麼|是不是|有沒有|能不能'
@@ -36,8 +36,10 @@ CHANGE_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'Ag
 WRITERS = {'mv', 'cp', 'rm', 'trash', 'trash-put', 'touch', 'mkdir', 'install', 'patch', 'truncate', 'apply_patch'}
 GIT_WRITES = {'commit', 'merge', 'push', 'cherry-pick', 'rebase', 'mv', 'rm', 'apply', 'am'}
 WRAPPERS = {'sudo', 'env', 'command', 'nohup', 'time', 'timeout', 'nice', 'exec', 'xargs'}
-WRAPPER_VALUES = {'-u', '-g', '-s', '-k', '-n', '-C', '-D', '-p', '-I', '-L', '-P', '-d', '-E', '--user', '--group',
-                  '--signal', '--kill-after', '--chdir', '--adjustment', '--max-args', '--max-procs'}
+WRAPPER_VALUES = {'sudo': {'-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U', '-T', '--user', '--group', '--chdir'},
+                  'env': {'-u', '-C', '-S', '--unset', '--chdir'}, 'timeout': {'-s', '-k', '--signal', '--kill-after'},
+                  'nice': {'-n', '--adjustment'},
+                  'xargs': {'-I', '-L', '-n', '-P', '-d', '-E', '-s', '-a', '--max-args', '--max-procs'}}
 SHELLS = {'sh', 'bash', 'zsh', 'dash'}
 HCOM_LAUNCH = re.compile(r'\d+|claude|codex|gemini|opencode|pi|f|r')
 OPERATORS = {'|', '||', '&', '&&', ';', ';;', '(', ')', '\n', '|&'}
@@ -87,7 +89,8 @@ def changes(shell, depth=0):
         return True  # Unreadable while a start instruction is open: ask for LAT first.
     segment = []
     for word in [*words, ';']:
-        if word not in OPERATORS:
+        # Runs of operator characters such as `&&` plus a newline arrive as one token.
+        if not (word in OPERATORS or word and set(word) <= set('();|&\n')):
             segment.append(word)
             continue
         if segment and writes(segment, depth):
@@ -98,12 +101,13 @@ def changes(shell, depth=0):
 
 def writes(words, depth):
     for index, word in enumerate(words[:-1]):
-        if word in ('>', '>>', '>|') and not (index and words[index - 1].isdigit() and words[index + 1] == '&') \
+        if word in ('>', '>>', '>|', '&>', '&>>') and not (index and words[index - 1].isdigit() and words[index + 1] == '&') \
                 and not unquote(words[index + 1]).startswith(('/dev/', '/tmp/', '&')):
             return True
     for index, word in enumerate(words):
-        if (Path(word).name, words[index + 1] if index + 1 < len(words) else None) in LAUNCHERS \
-                or (Path(word).name, None) in LAUNCHERS:
+        name = Path(unquote(word)).name
+        if (name, unquote(words[index + 1]) if index + 1 < len(words) else None) in LAUNCHERS \
+                or (name, None) in LAUNCHERS:
             return True
     words = [w for w in words if w not in ('<', '>', '>>', '>|', '&')]
     while words:
@@ -116,7 +120,7 @@ def writes(words, depth):
         words = words[1:]
         while words and unquote(words[0]).startswith('-'):
             option, words = unquote(words[0]), words[1:]
-            if option in WRAPPER_VALUES:
+            if option in WRAPPER_VALUES.get(name, ()):
                 words = words[1:]
         if name == 'timeout':
             words = words[1:]  # The duration.
