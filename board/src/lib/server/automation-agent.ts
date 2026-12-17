@@ -19,8 +19,7 @@
 // time it waited on the user (#675).
 import type { AgentSpec, AutomationRun, QuotaContinue, ReviewItem, RunStatus } from '../board/automation.ts';
 import { pastLimit } from '../board/automation.ts';
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { latCommand } from '../board/launch.ts';
 
@@ -86,26 +85,38 @@ export function askOf(reply: string, tags: readonly string[] = ['ASK']): string 
 	return asked ? asked[1].trim() || '（Agent 沒寫問題內容，請打開 Agent 看對話）' : null;
 }
 
-/** The question records a LAT controller working in `folder` writes (#936): the shared `.lat` beside
- *  the main checkout's git folder (a worktree's too), then the folder's own `.lat` and the old v2 one. */
-function decisionDirs(folder: string): string[] {
-	const dirs: string[] = [];
+/** The folder a LAT controller working in `folder` keeps its question records in, as LAT's own
+ *  `lat_ask.shared` finds it (#936): a worktree root (its `.git` a file) shares the main checkout's
+ *  `.lat`; any other folder, a repository's subfolder too, has its own. Read from the files, so no
+ *  Git process holds up the board. */
+function sharedLat(folder: string): string {
+	const dotGit = join(folder, '.git');
 	try {
-		const common = execFileSync('git', ['-C', folder, 'rev-parse', '--git-common-dir'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-		if (common) dirs.push(join(dirname(resolve(folder, common)), '.lat/decisions'));
+		if (!statSync(dotGit).isFile()) return join(folder, '.lat');
+		const gitdir = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, 'utf8'))?.[1].trim();
+		if (!gitdir) return join(folder, '.lat');
+		const own = resolve(folder, gitdir);
+		let common = own;
+		try {
+			common = resolve(own, readFileSync(join(own, 'commondir'), 'utf8').trim());
+		} catch {
+			// No commondir: the git folder is its own common one.
+		}
+		return join(dirname(common), '.lat');
 	} catch {
-		// Not a git folder: only its own .lat.
+		return join(folder, '.lat');
 	}
-	dirs.push(join(folder, '.lat/decisions'), join(folder, '.lat/v2/decisions'));
-	return [...new Set(dirs)];
 }
 
-/** A question record's title: its `- question:` field, or its heading without the ID. */
+/** A question record's title: its `- question:` field, or its heading without the ID. Only a plain
+ *  file is read. */
 function recordTitle(dirs: readonly string[], id: string): string | null {
 	for (const dir of dirs) {
+		const path = join(dir, `${id}.md`);
 		let text: string;
 		try {
-			text = readFileSync(join(dir, `${id}.md`), 'utf8');
+			if (!statSync(path).isFile()) continue;
+			text = readFileSync(path, 'utf8');
 		} catch {
 			continue;
 		}
@@ -119,20 +130,20 @@ function recordTitle(dirs: readonly string[], id: string): string | null {
 }
 
 /** What the user sees of an unattended controller's DECIDE: (#936). The new LAT names question IDs
- *  (`D3 r1, D4 r2`): each is shown by its title from the controller's question records, the ID kept
- *  beside it, and one with no record as the bare ID. Anything else (an old controller's question
- *  text, or IDs with the title already written after ` · `) is shown as written. */
+ *  (`D3 r1, D4 r2`): each is shown by its title from the controller's question records (the shared
+ *  folder, then the old `.lat/v2`, as the LAT Stop hook looks), the ID kept beside it, one with no
+ *  record as the bare ID. When none has a record, or the text is anything else (an old controller's
+ *  question text, or IDs with the title already written after ` · `), it is shown as written. */
 export function decideQuestion(question: string, folder: string): string {
 	const items = question.trim().split(/[,，、]/).map((item) => /^([A-Za-z0-9][\w.-]*)[ \t]+(r[0-9]+)$/.exec(item.trim()));
 	if (!items.length || items.some((item) => !item)) return question;
-	const dirs = decisionDirs(folder);
-	return items
-		.map((item) => {
-			const [, id, revision] = item!;
-			const title = recordTitle(dirs, id);
-			return title ? `${title}（${id} ${revision}）` : `${id} ${revision}`;
-		})
-		.join('；');
+	const dirs = [join(sharedLat(folder), 'decisions'), join(folder, '.lat/v2/decisions')];
+	const shown = items.map((item) => {
+		const [, id, revision] = item!;
+		const title = recordTitle(dirs, id);
+		return { title, text: title ? `${title}（${id} ${revision}）` : `${id} ${revision}` };
+	});
+	return shown.some((each) => each.title) ? shown.map((each) => each.text).join('；') : question;
 }
 
 /** The hcom tag of a run: `auto-<task>-<run>`, so its agent's name says which task and run it is. */

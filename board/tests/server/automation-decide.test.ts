@@ -38,12 +38,29 @@ test('a folder outside git, and the old v2 records', () => {
 	const plain = join(root, 'plain');
 	record(join(plain, '.lat/v2/decisions'), 'D9', '# D9 x\n\n- question: 舊版位置的題目\n');
 	expect(decideQuestion('D9 r1、D10 r1', plain)).toBe('舊版位置的題目（D9 r1）；D10 r1');
+	expect(decideQuestion('D10 r1', plain)).toBe('D10 r1');
+});
+
+test('a controller in a repository subfolder reads its own .lat, not the root one with the same ID', () => {
+	const main = join(root, 'nested');
+	mkdirSync(join(main, 'board'), { recursive: true });
+	execFileSync('git', ['-C', main, 'init', '-q'], { stdio: 'ignore' });
+	record(join(main, '.lat/decisions'), 'D1', '# D1 根目錄的題目\n\n- question: 根目錄的題目\n');
+	record(join(main, 'board/.lat/decisions'), 'D1', '# D1 子資料夾的題目\n\n- question: 子資料夾的題目\n');
+	expect(decideQuestion('D1 r1', join(main, 'board'))).toBe('子資料夾的題目（D1 r1）');
+});
+
+test('a record that is not a plain file is skipped', () => {
+	const odd = join(root, 'odd');
+	mkdirSync(join(odd, '.lat/decisions/D5.md'), { recursive: true });
+	expect(decideQuestion('D5 r1', odd)).toBe('D5 r1');
 });
 
 test.each([
 	['an old controller\'s question text', '11 月的維護費要開幾張發票？請回覆 1 張或 2 張。'],
 	['IDs with the title already written', 'X-1 r1 · 標題'],
-	['the placeholder for an empty question', '（Agent 沒寫問題內容，請打開 Agent 看對話）']
+	['the placeholder for an empty question', '（Agent 沒寫問題內容，請打開 Agent 看對話）'],
+	['an old ID-shaped HELP with no records', 'Release r1, Patch r2']
 ])('%s is shown as written', (_label, text) => {
 	expect(decideQuestion(text, join(root, 'nowhere'))).toBe(text);
 });
