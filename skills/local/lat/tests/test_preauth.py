@@ -134,22 +134,23 @@ class LayerTests(PreauthCase):
     def test_merge_requires_current_review_completed_qa_and_passing_summary(self):
         self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
         args = ('merge', '--branch', 'dev')
-        self.assertEqual(self.check(*args)['verdict'], 'ask')
+        self.assertEqual(self.check(*args)['verdict'], 'fix')
         for bad in (dict(passed=None), dict(passed=False), dict(qa='qa-draft'),
                     dict(reviewer='@dev'), dict(problem=True), dict(stale=True)):
             with self.subTest(bad):
                 head = self.ready_merge(**bad)
-                self.assertEqual(self.check(*args, '--commit', head)['verdict'], 'ask')
+                # Agent-fixable; past three send-backs it escalates to ask (test_preauth_routing).
+                self.assertIn(self.check(*args, '--commit', head)['verdict'], ('fix', 'ask'))
         head = self.ready_merge()
         self.assertEqual(self.check(*args, '--commit', head)['verdict'], 'allow')
-        self.assertEqual(self.check(*args, '--commit', self.commit('new'))['verdict'], 'ask')
+        self.assertEqual(self.check(*args, '--commit', self.commit('new'))['verdict'], 'fix')
 
     def test_merge_reports_both_missing_review_and_missing_qa(self):
         self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
         head = self.ready_merge(qa=None, reviewer=None)
         result = self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head)
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn('ask merge dev', result.stdout)
+        self.assertIn('fix merge dev', result.stdout)
         self.assertIn(f'Row 1 needs an independent final review of {head}', result.stdout)
         self.assertIn(f'Finish QA for #1 at {head}', result.stdout)
 
@@ -162,13 +163,13 @@ class LayerTests(PreauthCase):
         result = self.run_tool('do', '--action', 'merge', *flags, '--', sys.executable,
                                '-c', 'open("ran", "w").close()')
         self.assertEqual(result.returncode, 1)
-        self.assertIn('check did not allow merge', result.stderr)
+        self.assertIn('check sent merge back to the agent', result.stderr)
         self.assertIn('Resolve problem 1', result.stderr)
         self.assertFalse((self.repo / 'ran').exists())
 
     def test_confirmed_tiny_exception_only_skips_qa_for_docs_or_tests(self):
         self.write(self.project_file, '[actions.merge]\nallow=true\nbranches=["dev"]\n')
-        for name, expected in [('readme.md', 'allow'), ('code.py', 'ask')]:
+        for name, expected in [('readme.md', 'allow'), ('code.py', 'fix')]:
             self.commit('fix #1', name)
             head = self.ready_merge(qa='qa-draft', tiny=True)
             verdict = self.check('merge', '--branch', 'dev', '--commit', head)

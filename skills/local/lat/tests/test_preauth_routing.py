@@ -1,0 +1,179 @@
+"""Ask reasons the agent can fix go back to the agent (verdict `fix`), never to the user (#937)."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+from test_preauth import SCRIPTS, SESSION, PreauthCase, WriteCase, git
+
+MERGE = '[actions.merge]\nallow = true\nbranches = ["dev"]\n'
+RECHECK = """
+import sys, pathlib
+sys.path.insert(0, sys.argv[1])
+import lat_preauth
+block, warning = lat_preauth.recheck(pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv[4], False)
+print(repr((block, warning)))
+"""
+
+
+class Routing(WriteCase):
+    def merge(self, **ready):
+        return self.check('merge', '--branch', 'dev', '--commit', self.ready_merge(**ready))
+
+    def test_only_agent_fixable_reasons_are_sent_back_with_a_fix_each(self):
+        self.write(self.project_file, MERGE)
+        verdict = self.merge(qa=None, reviewer=None)
+        self.assertEqual(verdict['verdict'], 'fix')
+        self.assertEqual(len(verdict['reason_fixes']), len(verdict['reasons']))
+        self.assertTrue(all(verdict['reason_fixes']), verdict)
+        text = self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit',
+                             self.ready_merge(qa=None, reviewer=None))
+        self.assertEqual(text.returncode, 1)
+        self.assertTrue(text.stdout.startswith('fix merge dev'), text.stdout)
+        self.assertIn('do not ask the user', text.stdout)
+        self.assertEqual(text.stdout.count('\nFix: '), len(verdict['reasons']))
+
+    def test_every_agent_family_routes_to_the_agent(self):
+        self.write(self.project_file, MERGE)
+        cases = (dict(passed=None), dict(passed=False), dict(qa='qa-draft'),
+                 dict(reviewer='@dev'), dict(problem=True), dict(stale=True))
+        for bad in cases:
+            with self.subTest(bad):
+                verdict = self.merge(**bad)
+                self.assertTrue(all(verdict['reason_fixes']), verdict)
+        verdict = self.check('merge', '--branch', 'dev')  # no --commit
+        self.assertTrue(all(verdict['reason_fixes']), verdict)
+
+    def test_mixed_reasons_ask_and_show_the_user_only_their_part(self):
+        self.write(self.global_file, MERGE)
+        self.write(self.project_file, '[actions.merge]\nallow = false\nsource = "P-1"\n')
+        head = self.ready_merge(reviewer=None)
+        verdict = self.check('merge', '--branch', 'dev', '--commit', head)
+        self.assertEqual(verdict['verdict'], 'ask')
+        user = [r for r, fix in zip(verdict['reasons'], verdict['reason_fixes']) if fix is None]
+        self.assertEqual(user, ['actions.merge.allow=false from project (source P-1)'])
+        text = self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit', head)
+        line, *rest = text.stdout.splitlines()
+        self.assertEqual(line, 'ask merge dev ' + head
+                         + ' — reasons: actions.merge.allow=false from project (source P-1)')
+        self.assertTrue(any(item.startswith('Agent fix first (not for the user): ')
+                            and 'independent final review' in item for item in rest), rest)
+
+    def test_must_ask_reasons_are_never_absorbed(self):
+        head = self.ready_merge(reviewer=None)
+        settings = {
+            'allow-false': '[actions.merge]\nallow = false\nbranches = ["dev"]\n',
+            'unset': '[actions.merge]\nbranches = ["dev"]\n',
+            'branch': '[actions.merge]\nallow = true\nbranches = ["main"]\n',
+            'hours': MERGE + 'hours = "01:00-02:00"\ntimezone = "Asia/Taipei"\n',
+        }
+        for name, text in settings.items():
+            with self.subTest(name):
+                self.write(self.project_file, text)
+                for _ in range(6):  # repeated send-backs never turn a must-ask into a fix
+                    verdict = self.check('merge', '--branch', 'dev', '--commit', head,
+                                         moment='2026-10-30T09:00:00+08:00')
+                    self.assertEqual(verdict['verdict'], 'ask', verdict)
+                    self.assertIn(None, verdict['reason_fixes'])
+        for action in ('spend', 'delete-user-data'):
+            verdict = json.loads(self.run_tool('check', '--action', action, '--json').stdout)
+            self.assertEqual((verdict['verdict'], verdict['reason_fixes']), ('ask', [None]))
+
+    def test_more_than_three_send_backs_of_one_action_go_to_the_controller(self):
+        self.write(self.project_file, MERGE)
+        verdicts = []
+        for bad in (dict(reviewer=None), dict(reviewer=None), dict(qa=None), dict(passed=False),
+                    dict(problem=True), dict(problem=True)):
+            verdicts.append(self.merge(**bad))
+        # The repeat of an identical result is not a new send-back.
+        self.assertEqual([v['verdict'] for v in verdicts],
+                         ['fix', 'fix', 'fix', 'fix', 'ask', 'ask'])
+        self.assertIn('sent back 4 times', verdicts[4]['escalated'])
+        self.assertTrue(all(verdicts[4]['reason_fixes']))
+        text = self.run_tool('check', '--action', 'merge', '--branch', 'dev', '--commit',
+                             self.ready_merge(problem=True)).stdout
+        self.assertIn('Resolve problem 1', text.splitlines()[0])  # all reasons shown
+        self.assertEqual(self.merge()['verdict'], 'allow')  # an allow starts the count again
+        self.assertEqual(self.merge(reviewer=None)['verdict'], 'fix')
+
+    def test_do_refuses_a_fix_verdict_without_running(self):
+        self.write(self.project_file, MERGE)
+        head = self.ready_merge(reviewer=None)
+        result = self.run_tool('do', '--action', 'merge', '--branch', 'dev', '--commit', head,
+                               '--', sys.executable, '-c', 'open("ran", "w").close()')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('sent merge back to the agent', result.stderr)
+        self.assertFalse((self.repo / 'ran').exists())
+
+    def recheck(self, action_line):
+        path = self.decisions / 'D9.md'
+        self.write(path, f'# D9\n- status: pending\n- session: {SESSION}\n- action: {action_line}\n')
+        env = dict(XDG_CONFIG_HOME=str(self.config), HOME=str(self.root / 'home'),
+                   XDG_STATE_HOME=str(self.root / 'state'), SUITE_GATE_STATE_DIR=str(self.gate_state),
+                   PATH=f'{self.bin}:/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1')
+        output = subprocess.run([sys.executable, '-c', RECHECK, str(SCRIPTS), str(path),
+                                 str(self.repo), SESSION], capture_output=True, text=True,
+                                env=env, check=True).stdout
+        return eval(output)  # noqa: S307 - our own repr of two strings or None
+
+    def test_asking_the_user_about_a_fix_verdict_is_refused(self):
+        self.write(self.project_file, MERGE)
+        head = self.ready_merge(reviewer=None)
+        block, _ = self.recheck(f'merge dev {head}')
+        self.assertIn('退回', block or '')
+        self.write(self.project_file, '[actions.merge]\nallow = false\nbranches = ["dev"]\n')
+        self.assertEqual(self.recheck(f'merge dev {head}'), (None, None))
+
+
+class SealedLegacyLedgers(PreauthCase):
+    """A commit whose ticket is on a sealed legacy LAT ledger of this repo passes the push
+    ticket check, like one on a v2 ledger; an unsealed or edited legacy ledger does not count."""
+
+    def setUp(self):
+        super().setUp()
+        self.session()
+        remote = self.root / 'remote.git'
+        git(self.root, 'init', '-q', '--bare', str(remote))
+        git(self.repo, 'remote', 'add', 'origin', str(remote))
+        git(self.repo, 'push', '-q', 'origin', 'dev')
+        self.write(self.project_file, '[actions.push]\nallow = true\nbranches = ["dev"]\n')
+        self.commit('fix(x): thing (#41)')
+        self.ledger = self.repo / '.lat/ledgers/old-session-r1.json'
+
+    def legacy(self, ticket, *, seal=True):
+        text = json.dumps(dict(version=1, items=[dict(id=1, ticket=ticket, stage='impl')]))
+        self.write(self.ledger, text)
+        digest = hashlib.sha256(text.encode()).hexdigest() if seal else '0' * 64
+        self.write(self.ledger.with_name(self.ledger.name + '.journal.jsonl'),
+                   json.dumps(dict(action='add', seal=digest)) + '\n')
+
+    def test_a_sealed_legacy_ledger_ticket_passes(self):
+        self.assertEqual(self.check('push', '--branch', 'dev')['verdict'], 'ask')
+        self.legacy('41')
+        verdict = self.check('push', '--branch', 'dev')
+        self.assertEqual(verdict['verdict'], 'allow', verdict)
+        self.assertTrue(any('#41 on old-session-r1.json' in b for b in verdict['basis']), verdict)
+
+    def test_unsealed_edited_or_other_ticket_ledgers_do_not_count(self):
+        for ticket, seal in (('41', False), ('42', True)):
+            with self.subTest(ticket=ticket, seal=seal):
+                self.legacy(ticket, seal=seal)
+                verdict = self.check('push', '--branch', 'dev')
+                self.assertEqual(verdict['verdict'], 'ask')
+                self.assertEqual(verdict['reason_fixes'], [None])
+        self.legacy('41')
+        self.ledger.write_text(self.ledger.read_text().replace('"impl"', '"qa"'))  # after sealing
+        self.assertEqual(self.check('push', '--branch', 'dev')['verdict'], 'ask')
+
+    def test_a_legacy_ledger_counts_only_for_the_own_tracker(self):
+        self.legacy('41')
+        self.commit('fix(x): upstream (other/repo#41)', 'c.txt')
+        verdict = self.check('push', '--branch', 'dev')
+        self.assertEqual(verdict['verdict'], 'ask')
+        self.assertIn('other/repo#41', verdict['reasons'][0])
+
+
+if __name__ == '__main__':
+    unittest.main()
