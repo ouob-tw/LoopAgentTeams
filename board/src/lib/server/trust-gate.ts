@@ -8,7 +8,8 @@
 // tools, added directories or anything not recognised is not trusted until the user confirms it
 // (`trustConfirmations`); cancelling stops the launch before any client starts.
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync, unlinkSync, utimesSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parse } from 'smol-toml';
 import type { AgentClient } from '../board/automation.ts';
@@ -40,7 +41,7 @@ const nonEmpty = (value: unknown) => (Array.isArray(value) ? value.length > 0 : 
 // What the folder holds
 
 const CLAUDE_SAFE_KEYS = new Set(['$schema', 'model', 'theme', 'language', 'cleanupPeriodDays', 'includeCoAuthoredBy', 'outputStyle', 'alwaysThinkingEnabled', 'effortLevel']);
-const CODEX_SAFE_KEYS = new Set(['model', 'model_reasoning_effort', 'model_reasoning_summary', 'model_verbosity', 'personality', 'approval_policy', 'sandbox_mode', 'file_opener', 'hide_agent_reasoning', 'tui', 'profile']);
+const CODEX_SAFE_KEYS = new Set(['model', 'model_reasoning_effort', 'model_reasoning_summary', 'model_verbosity', 'personality', 'file_opener', 'hide_agent_reasoning']);
 
 function readText(path: string): string | null {
 	try {
@@ -94,11 +95,39 @@ function codexConfigExtras(file: string, text: string): TrustExtra[] {
 	return found;
 }
 
+/** Rules that pre-approve commands, and any other file in `.codex` that is not recognised, count as extras. */
+function codexFolderExtras(at: string, found: TrustExtra[]): void {
+	const dir = join(at, '.codex');
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch {
+		return;
+	}
+	for (const name of names) {
+		if (name === 'config.toml' || name === 'hooks.json') continue;
+		if (name === 'rules') {
+			let rules: string[] = [];
+			try {
+				rules = readdirSync(join(dir, 'rules'));
+			} catch {
+				found.push({ kind: '讀不到的設定', file: join(dir, 'rules') });
+			}
+			for (const rule of rules) found.push({ kind: rule.endsWith('.rules') ? '預先核准的指令規則' : '其他設定（rules）', file: join(dir, 'rules', rule) });
+		} else found.push({ kind: `其他設定（.codex/${name}）`, file: join(dir, name) });
+	}
+}
+
 /** The extra settings the client would load from this folder, its git root or its main checkout.
  *  Empty only when every file there was read and holds nothing that can run or reach beyond the folder. */
 export function scanExtras(client: AgentClient, folder: string): TrustExtra[] {
 	const places = new Set<string>();
-	for (const place of folderPlaces(folder)) for (const at of [place.chain[0], place.root, place.main]) if (at) places.add(at);
+	// Codex loads `.codex` layers from every folder between the launch folder and the repository root.
+	const home = homedir();
+	for (const place of folderPlaces(folder)) {
+		for (const at of client === 'codex' ? place.chain : [place.chain[0]]) if (at !== home) places.add(at);
+		for (const at of [place.root, place.main]) if (at) places.add(at);
+	}
 	const found: TrustExtra[] = [];
 	for (const at of places) {
 		const read = (name: string, scan: (file: string, text: string) => TrustExtra[]) => {
@@ -121,6 +150,7 @@ export function scanExtras(client: AgentClient, folder: string): TrustExtra[] {
 			});
 		} else {
 			read('.codex/config.toml', codexConfigExtras);
+			codexFolderExtras(at, found);
 			read('.codex/hooks.json', (file, text) => {
 				try {
 					return nonEmpty(JSON.parse(text)) ? [{ kind: 'hooks', file }] : [];
@@ -151,12 +181,16 @@ async function withClaudeLock<T>(file: string, work: () => T): Promise<T> {
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
 			try {
-				if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) {
-					rmdirSync(lock);
+				const seen = statSync(lock);
+				// Taken over only if it is still the same stale lock just before it is removed.
+				if (Date.now() - seen.mtimeMs > LOCK_STALE_MS) {
+					const again = statSync(lock);
+					if (again.ino === seen.ino && again.mtimeMs === seen.mtimeMs) rmdirSync(lock);
 					continue;
 				}
-			} catch {
-				continue;
+			} catch (inner) {
+				// Gone meanwhile: try again at once. Anything else (a file, a folder with content, no permission) waits out the deadline.
+				if ((inner as NodeJS.ErrnoException).code === 'ENOENT') continue;
 			}
 			if (Date.now() > until) throw new Error('Claude 的設定檔一直被鎖住');
 			await sleep(20);
@@ -192,7 +226,9 @@ const claudeTrusts = (file: string, folders: string[]): boolean => {
 };
 
 /** Record trust for each folder in Claude's file, keeping everything else. Throws when it cannot be done safely. */
-async function writeClaudeTrust(file: string, folders: string[]): Promise<void> {
+async function writeClaudeTrust(given: string, folders: string[]): Promise<void> {
+	// Claude locks and replaces the real file behind a link, not the link.
+	const file = realpathSync(given);
 	for (let attempt = 0; attempt < 2; attempt++) {
 		await withClaudeLock(file, () => {
 			const stat = statSync(file);
@@ -225,16 +261,38 @@ async function writeClaudeTrust(file: string, folders: string[]): Promise<void> 
 
 const tomlKey = (folder: string) => JSON.stringify(folder);
 
-/** Append the table for each folder that has none; the file's other content is not touched. */
-function writeCodexTrust(file: string, folders: string[]): void {
+/** Add the table for each folder that has none, keeping the rest of the file as it is. Written only
+ *  when the result parses and holds the new tables (an inline or dotted `projects` form does not), through
+ *  a temp file and a rename with the file's mode, onto the real file behind a link. */
+function writeCodexTrust(given: string, folders: string[]): void {
+	const file = realpathSync(given);
 	const text = readFileSync(file, 'utf8');
 	const projects = (parse(text) as { projects?: Record<string, unknown> }).projects ?? {};
 	const missing = folders.filter((folder) => projects[folder] === undefined);
 	if (!missing.length) return;
 	const prefix = text.length && !text.endsWith('\n') ? '\n' : '';
-	appendFileSync(file, `${prefix}\n${missing.map((folder) => `[projects.${tomlKey(folder)}]\ntrust_level = "trusted"\n`).join('\n')}`);
-	const after = (parse(readFileSync(file, 'utf8')) as { projects?: Record<string, { trust_level?: unknown }> }).projects;
-	if (!missing.every((folder) => after?.[folder]?.trust_level === 'trusted')) throw new Error('寫入後讀回來沒有信任紀錄');
+	const next = `${text}${prefix}\n${missing.map((folder) => `[projects.${tomlKey(folder)}]\ntrust_level = "trusted"\n`).join('\n')}`;
+	let after: { projects?: Record<string, { trust_level?: unknown }> };
+	try {
+		after = parse(next) as typeof after;
+	} catch {
+		throw new Error('Codex 的設定檔用了無法安全追加的寫法，沒有改動它');
+	}
+	if (!missing.every((folder) => after.projects?.[folder]?.trust_level === 'trusted')) throw new Error('追加後讀不到信任紀錄，沒有改動 Codex 的設定檔');
+	const mode = statSync(file).mode & 0o777;
+	const temp = join(dirname(file), `.${randomUUID()}.trust.tmp`);
+	try {
+		writeFileSync(temp, next, { mode });
+		chmodSync(temp, mode);
+		renameSync(temp, file);
+	} catch (error) {
+		try {
+			unlinkSync(temp);
+		} catch {
+			// Nothing left to remove.
+		}
+		throw error;
+	}
 }
 
 /** The folders a record is written for: the launch folder as given and as the system resolves it;

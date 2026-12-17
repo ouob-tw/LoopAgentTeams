@@ -349,8 +349,8 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		helperCommand: helperCommand(env),
 		latDir: env.LAT_BOARD_LAT_DIR || join(homedir(), '.agents/skills/lat'),
 		trustFiles: {
-			claude: join(env.CLAUDE_CONFIG_DIR || homedir(), '.claude.json'),
-			codex: join(env.CODEX_HOME || join(homedir(), '.codex'), 'config.toml')
+			claude: join(env.CLAUDE_CONFIG_DIR || env.HOME || homedir(), '.claude.json'),
+			codex: join(env.CODEX_HOME || join(env.HOME || homedir(), '.codex'), 'config.toml')
 		},
 		// A missed change may wait out one read and then need a second one; both must fit in the
 		// fallback deadline, and each runs the helper twice in a row (the list, then the answered

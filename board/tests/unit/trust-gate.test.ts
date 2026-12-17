@@ -1,6 +1,6 @@
 // Folder trust written before a launch (#775): temp settings files only, never the real ones.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
@@ -148,4 +148,70 @@ test('launchAgent: a cancelled confirmation never runs hcom; a plain folder is t
 	expect((await launchAgent(full, launch)).outcome).toBe('started');
 	expect(existsSync(marker)).toBe(true);
 	expect(claudeJson().projects[work].hasTrustDialogAccepted).toBe(true);
+});
+
+test('F1: a stale lock that cannot be removed ends in a logged failure, and the event loop keeps running', async () => {
+	writeFileSync(`${claude}.lock`, 'a file, not a folder');
+	const old = new Date(Date.now() - 60_000);
+	utimesSync(`${claude}.lock`, old, old);
+	let ticks = 0;
+	const timer = setInterval(() => ticks++, 20);
+	const started = Date.now();
+	const outcome = await Promise.race([ensureFolderTrust(config(), 'claude', work, confirmations), Bun.sleep(9_000).then(() => 'frozen')]);
+	clearInterval(timer);
+	expect(outcome).toEqual({ ok: true });
+	expect(Date.now() - started).toBeLessThan(8_000);
+	expect(ticks).toBeGreaterThan(10);
+	expect(claudeJson().projects[work]).toBeUndefined();
+}, 12_000);
+
+test('F2: approval_policy and sandbox_mode in a Codex project config ask', () => {
+	mkdirSync(join(work, '.codex'));
+	writeFileSync(join(work, '.codex/config.toml'), 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n');
+	expect(scanExtras('codex', work).map((extra) => extra.kind).sort()).toEqual(['其他設定（approval_policy）', '其他設定（sandbox_mode）'].sort());
+});
+
+test('F3: Codex layers in parent folders and command rules ask', () => {
+	execFileSync('git', ['init', '-q', work]);
+	const deep = join(work, 'a/b');
+	mkdirSync(join(work, 'a/.codex'), { recursive: true });
+	mkdirSync(deep, { recursive: true });
+	writeFileSync(join(work, 'a/.codex/config.toml'), '[mcp_servers.x]\ncommand = "y"\n');
+	expect(scanExtras('codex', deep).map((extra) => extra.kind)).toEqual(['MCP 伺服器']);
+	mkdirSync(join(work, '.codex/rules'), { recursive: true });
+	writeFileSync(join(work, '.codex/rules/default.rules'), 'prefix_rule(pattern=["ls"], decision="allow")\n');
+	writeFileSync(join(work, '.codex/notes.txt'), 'x');
+	const kinds = scanExtras('codex', deep).map((extra) => extra.kind);
+	expect(kinds).toEqual(expect.arrayContaining(['MCP 伺服器', '預先核准的指令規則', '其他設定（.codex/notes.txt）']));
+});
+
+test('F4: an inline projects table is left alone, and the Codex file is never left broken', async () => {
+	const inline = 'projects = { "/a" = { trust_level = "trusted" } }\n';
+	writeFileSync(codex, inline);
+	expect(await ensureFolderTrust(config(), 'codex', work, confirmations)).toEqual({ ok: true });
+	expect(readFileSync(codex, 'utf8')).toBe(inline);
+	writeFileSync(codex, 'model = "x"');
+	await ensureFolderTrust(config(), 'codex', work, confirmations);
+	expect(readFileSync(codex, 'utf8')).toBe(`model = "x"\n\n[projects.${JSON.stringify(work)}]\ntrust_level = "trusted"\n`);
+	chmodSync(codex, 0o600);
+	await ensureFolderTrust(config(), 'codex', join(work, 'x'), confirmations);
+	expect(statSync(codex).mode & 0o777).toBe(0o600);
+});
+
+test('F5: trustFiles follow the HOME the config was given', async () => {
+	const { loadConfig } = await import('../../src/lib/server/config.ts');
+	const config = loadConfig({ HOME: '/tmp/some-home' });
+	expect(config.trustWrite).toBe(true);
+	expect(config.trustFiles).toEqual({ claude: '/tmp/some-home/.claude.json', codex: '/tmp/some-home/.codex/config.toml' });
+	expect(loadConfig({}).trustWrite).toBe(false);
+});
+
+test('F7: a linked settings file keeps its link; the file behind it is written', async () => {
+	const real = join(root, 'real-claude.json');
+	writeFileSync(real, readFileSync(claude));
+	rmSync(claude);
+	symlinkSync(real, claude);
+	await ensureFolderTrust(config(), 'claude', work, confirmations);
+	expect(lstatSync(claude).isSymbolicLink()).toBe(true);
+	expect(JSON.parse(readFileSync(real, 'utf8')).projects[work].hasTrustDialogAccepted).toBe(true);
 });
