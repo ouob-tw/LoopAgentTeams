@@ -39,6 +39,7 @@ p do --action install-host --commit <版本> [--to <名稱>…] -- <動作指令
 p do --action merge|push --branch <分支> --commit <版本> [--question <待決 ID>] -- <指令>
 ```
 
+- `merge` 在 `check` 前與執行指令前，各確認一次執行的工作區（有 `--workspace` 用它，否則用目前資料夾）正在 `--branch` 指定的分支；不是就拒絕、不記錄，並說明現在在哪個分支；指令也在這個工作區執行（#938）。`push` 不看目前分支，由推送前 hook 比對實際推送的分支與版本。主控下 git 指令時若主工作區不在整合分支，hook 會提醒一次。
 - 不發通知。`check` 為 `allow` 就執行指令，記一筆 `kind: auto`，依據是工具自己印的 `check` 那一行。
 - `check` 為 `ask`：給了 `--question`，且該題有真人答覆（在本主控的待決目錄、狀態 `answered` 或 `approved`、答覆段有 `- 來源：` 行），才執行指令並記一筆 `kind: manual` 與題號；否則不執行、不記錄，以非 0 結束並說明。
 - 指令失敗照記 `failed`，結束碼為指令的結束碼。本輪 session 不是進行中時什麼都不執行；指令跑完但記錄寫不進去時以 2 結束並說明。

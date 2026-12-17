@@ -3035,6 +3035,32 @@ class BranchDoTests(BranchCase):
         self.assertTrue(entry['basis'].startswith('allow merge dev'))
         self.assertFalse(self.hcom_calls.exists())
 
+    def test_a_merge_runs_only_with_the_target_branch_checked_out(self):
+        """#938: another controller switched the main checkout, and the merge landed there."""
+        git(self.repo, 'switch', '-q', '-c', 'fix/other')
+        for label in ('another branch', 'detached HEAD'):
+            with self.subTest(label):
+                if label == 'detached HEAD':
+                    git(self.repo, 'switch', '-q', '--detach', 'dev')
+                result = self.do('merge', command=self.touch())
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('merge targets `dev`', result.stderr)
+                self.assertIn('on branch `fix/other`' if label == 'another branch'
+                              else 'detached HEAD', result.stderr)
+                self.assertFalse(self.marker.exists())
+                self.assertEqual(self.records(), [])
+        git(self.repo, 'switch', '-q', 'dev')
+        result = self.do('merge', command=self.touch())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.marker.exists())
+        linked = self.root / 'linked'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'fix/linked', str(linked))
+        where = self.root / 'where'
+        result = self.do('merge', '--workspace', str(self.repo), cwd=linked, command=[
+            sys.executable, '-c', f'import os; open({str(where)!r}, "w").write(os.getcwd())'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(where.read_text()).resolve(), self.repo.resolve())
+
     def test_an_ask_without_a_human_answered_question_runs_and_records_nothing(self):
         self.sha = self.commit('chore: no ticket', 'c.txt')
         self.decision('PENDING', status='pending', answer=False)

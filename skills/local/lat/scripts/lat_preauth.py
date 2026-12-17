@@ -2148,12 +2148,12 @@ def report_line(entry):
 
 
 DO_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
-def run_marked(command, marker):
+def run_marked(command, marker, cwd=None):
     """Run the command with the `do` marker in its environment; its exit status, 127 when it
     cannot start."""
     try:
-        return subprocess.run(command, env=dict(os.environ, **{DO_MARKER: json.dumps(marker)})
-                              ).returncode
+        return subprocess.run(command, env=dict(os.environ, **{DO_MARKER: json.dumps(marker)}),
+                              cwd=cwd).returncode
     except OSError as error:
         print(f'lat-preauth: could not run {command[0]}: {error}', file=sys.stderr)
         return 127
@@ -2166,6 +2166,22 @@ def exit_status(status):
 def standing_refusal(action):
     return Refused(f'{action} is a standing permission to cite (check --action {action}), not '
                    'an executable action')
+
+
+def merge_branch_refusal(workspace, branch):
+    """The refusal when the checkout the merge runs in (--workspace, else the current folder;
+    do runs the command there) is not on the target branch: a merge lands on whatever branch
+    is checked out (#938)."""
+    where = Path(workspace or Path.cwd())
+    if not git(where, 'rev-parse', '--show-toplevel'):
+        return None  # The check itself refuses a merge outside Git.
+    current = git(where, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+    if current == branch:
+        return None
+    now = f'on branch `{current}`' if current else 'at a detached HEAD'
+    return Refused(f'merge targets `{branch}`, but {where} is {now}, so the command was not run. '
+                   f'Check out `{branch}` there (or merge in a worktree on `{branch}`), then run '
+                   'do again')
 
 
 def cmd_do(args):
@@ -2197,6 +2213,9 @@ def cmd_do(args):
         args.commit = resolve_version(repo_top(args.workspace), args.commit)
         if not args.commit:
             raise Refused('unknown commit in the action repository')
+
+    if action == 'merge' and (refusal := merge_branch_refusal(args.workspace, args.branch)):
+        raise refusal
 
     def check(attempt=False):
         return evaluate(action, branch=args.branch, commit=args.commit,
@@ -2250,7 +2269,11 @@ def cmd_do(args):
             raise Refused(verdict_line(latest))
         entry['basis'] = verdict_line(latest)
         entry['started'] = current_time().isoformat()
-    status = run_marked(command, dict(action=action, branch=args.branch, commit=args.commit))
+    if action == 'merge' and (refusal := merge_branch_refusal(args.workspace, args.branch)):
+        raise refusal  # Another controller may have switched branches while the check ran.
+    # A merge runs where its branch was checked: --workspace, else the current folder.
+    status = run_marked(command, dict(action=action, branch=args.branch, commit=args.commit),
+                        cwd=args.workspace if action == 'merge' else None)
     entry['result'] = 'succeeded' if status == 0 else 'failed'
     failures = []
     # Deployment history is the next check's safety input, independent of HCOM or round state.
