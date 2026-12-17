@@ -19,25 +19,25 @@ SKILL = LAT.parents[1] / 'SKILL.md'
 COMMAND = re.compile(r'\s*(?:<command-message>[^<]*</command-message>\s*)?'
                      r'(?:<command-name>/(lat|lat2|lat-legacy)</command-name>|[/$](lat|lat2|lat-legacy)(?=\s|$))')
 OPT_OUT = re.compile(r'(?:不用|不要|別用|不需要|免|先不)\s*(?:開|啟用|走|用)?\s*LAT|\b(?:no|without|skip)\s+LAT\b', re.I)
-# A change verb always counts; a word that also names a thing (部署紀錄, the bug) only without a lookup verb.
+# Per clause: a change verb always counts; a word that also names a thing (部署紀錄, 更新紀錄, the
+# build) counts only when the clause has no lookup verb.
 CHANGE = re.compile(
     r'修(?:正|復|改|好|掉|一下)|修.{0,30}?(?:bug|錯誤|問題|壞)|改(?:成|為|掉|一下|善|好|寫|版|大|小|用|名)'
     r'|把.{1,30}?(?:改|換|移|放|拿掉|刪|加|調)|新增|加(?:上|入|一個|個)|增加|移除|刪(?:除|掉)|拿掉|調整|換成|移到|放到|搬到'
-    r'|更新|實作|重構|做(?:一個|個)|開發|新需求'
-    r'|\b(?:fix|add|implement|change|remove|refactor|rename|migrate)\b', re.I)
-WEAK = re.compile(r'部署|上線|建立|bug|\b(?:deploy|build|create|update)\b', re.I)
+    r'|做(?:一個|個)|新需求|\b(?:fix|add|implement|change|remove|refactor|rename|migrate)\b', re.I)
+WEAK = re.compile(r'部署|上線|建立|更新|實作|重構|開發|bug|\b(?:deploy|build|create|update)\b', re.I)
 LOOKUP = re.compile(r'查|看看|看一下|找|說明|解釋|告訴我|列出|\b(?:check|look|explain|show|list|find)\b', re.I)
+CLAUSE = re.compile(r'[，。；;,.!！\n]|然後|接著|之後|再|並且?|\b(?:and|then)\b', re.I)
 QUESTION = re.compile(r'[?？]\s*$|嗎|呢\s*$|為什麼|為啥|怎麼|是不是|有沒有|能不能'
                       r'|^\s*(?:what|why|how|does|do|is|are|where|which|who)\b', re.I)
 ORDER = re.compile(r'幫我|請(?!問)|麻煩|順便|你去|給我|我要|我想要|需要你|please|can you|could you', re.I)
 CHANGE_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'Agent', 'Task'}
-CHANGE_COMMAND = re.compile(
-    r'\bgit\s+(?:-C\s+\S+\s+)?(?:commit|merge|push|cherry-pick|rebase|mv|rm|apply|am)\b|\bapply_patch\b'
-    r'|\b(?:sed|perl)\s+(?:-\w+\s+)*-\w*i|\b(?:mv|cp|rm|trash|trash-put|touch|mkdir|install|patch|truncate)\s'
-    r'|\btee\s+(?:-\w+\s+)*(?!/dev/|/tmp/)[^\s|&;<>]'
-    r'|\bhcom\s+(?:\d+\s+)?(?:claude|codex|gemini|opencode|pi|f|r)\b|--hcom-prompt|spawn\.py|lat(?:\.py)?\s+dispatch|lat-dispatch'
-    r'|(?<![0-9&>])>>?\s*(?!&|/dev/|/tmp/)[^\s|&;<>]+')
-QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+WRITERS = {'mv', 'cp', 'rm', 'trash', 'trash-put', 'touch', 'mkdir', 'install', 'patch', 'truncate', 'apply_patch'}
+GIT_WRITES = {'commit', 'merge', 'push', 'cherry-pick', 'rebase', 'mv', 'rm', 'apply', 'am'}
+WRAPPERS = {'sudo', 'env', 'command', 'nohup', 'time', 'timeout', 'nice', 'exec', 'xargs'}
+SHELLS = {'sh', 'bash', 'zsh', 'dash'}
+HCOM_LAUNCH = re.compile(r'\d+|claude|codex|gemini|opencode|pi|f|r')
+OPERATORS = {'|', '||', '&', '&&', ';', ';;', '(', ')', '\n'}
 
 
 def command(prompt):
@@ -51,9 +51,67 @@ def change_request(prompt):
     text = unicodedata.normalize('NFKC', prompt)[:4000].strip()
     if not text or text.startswith('<'):
         return False  # HCOM deliveries and client notices are not the user's requests.
-    if not CHANGE.search(text) and not (WEAK.search(text) and not LOOKUP.search(text)):
+    if not any(CHANGE.search(part) or WEAK.search(part) and not LOOKUP.search(part)
+               for part in CLAUSE.split(text)):
         return False
     return not QUESTION.search(text) or bool(ORDER.search(text))
+
+
+def changes(shell, depth=0):
+    """Whether a shell command (string or argv list) writes files, commits or dispatches."""
+    if isinstance(shell, list):
+        words = [str(word) for word in shell]
+    elif isinstance(shell, str):
+        try:
+            lexer = shlex.shlex(shell, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            words = list(lexer)
+        except ValueError:
+            return True  # Unreadable while a start instruction is open: ask for LAT first.
+    else:
+        return False
+    if depth > 3:
+        return True
+    segment = []
+    for word in [*words, ';']:
+        if word not in OPERATORS:
+            segment.append(word)
+            continue
+        if segment and writes(segment, depth):
+            return True
+        segment = []
+    return False
+
+
+def writes(words, depth):
+    for index, word in enumerate(words[:-1]):
+        if word in ('>', '>>', '>|') and not words[index + 1].startswith(('/dev/', '/tmp/')):
+            return True
+    words = [w for w in words if not re.fullmatch(r'\d*(?:>>?|>\||<|>&|<&|&>)', w)]
+    while words and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', words[0]):
+        words = words[1:]
+    if not words:
+        return False
+    if Path(words[0]).name in WRAPPERS:  # Wrapper options may take values: try each start.
+        return any(writes(words[i:], depth) for i in range(1, len(words)))
+    name, rest = Path(words[0]).name, words[1:]
+    if name in SHELLS:
+        body = next((rest[i + 1] for i, w in enumerate(rest[:-1]) if re.fullmatch(r'-\w*c\w*', w)), None)
+        return body is not None and changes(body, depth + 1)
+    if name in WRITERS:
+        return True
+    if name == 'git':
+        while rest and rest[0].startswith('-'):
+            rest = rest[2:] if rest[0] in ('-C', '-c') else rest[1:]
+        return bool(rest) and rest[0] in GIT_WRITES
+    if name in ('sed', 'perl'):
+        return any(re.fullmatch(r'-\w*i\S*|--in-place\S*', w) for w in rest)
+    if name == 'tee':
+        return any(not w.startswith(('-', '/dev/', '/tmp/')) for w in rest)
+    if name == 'hcom':
+        return bool(rest) and bool(HCOM_LAUNCH.fullmatch(rest[0])) or '--hcom-prompt' in rest
+    script = ' '.join(rest)
+    return bool(re.search(r'spawn\.py\s+spawn|lat(?:\.py)?\s+dispatch|lat-dispatch', f'{name} {script}'))
 
 
 def user_facing(payload):
@@ -141,7 +199,7 @@ def prompt(client, payload, session_file, legacy_only):
     if not folder:
         return
     if (folder / 'autostart-off').exists():
-        return clear(session_file)
+        return save(session_file, pending=False) if load(session_file) else None
     if OPT_OUT.search(unicodedata.normalize('NFKC', text)):
         save(session_file, pending=False, opted_out=True)
         return context('LAT hook: the user turned off LAT auto-start for this session; `/lat` turns it back on.')
@@ -171,9 +229,7 @@ def guard(client, payload, session_file):
         return 0
     tool, given = payload.get('tool_name'), payload.get('tool_input') or {}
     shell = given.get('command') if isinstance(given, dict) else None
-    if isinstance(shell, list):
-        shell = shlex.join(map(str, shell))
-    if tool not in CHANGE_TOOLS and not (isinstance(shell, str) and CHANGE_COMMAND.search(QUOTED.sub("''", shell))):
+    if tool not in CHANGE_TOOLS and not changes(shell):
         return 0
     print(f'Blocked: the user asked for a change in a LAT workspace and LAT is not active in this session. '
           f'Start it first with `{activate_command(client, workspace)}`, or ask the user whether to go '

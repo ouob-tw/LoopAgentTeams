@@ -35,7 +35,7 @@ class Autostart(unittest.TestCase):
             'env = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID"}[a.client]\n'
             'os.environ.get(env) or sys.exit("no session ID")\n'
             'os.environ.get("FAIL_LEGACY") and sys.exit("legacy broke")\n'
-            'print("legacy activate --client", a.client, a.hcom_name)\n')
+            'print("legacy activate --client", a.client, a.hcom_name, os.environ[env])\n')
         self.workspace = self.home / 'project'
         (self.workspace / '.git').mkdir(parents=True)
         (self.workspace / '.lat').mkdir()
@@ -93,7 +93,7 @@ class Autostart(unittest.TestCase):
         self.strict.replace(self.legacy)
         text = self.say('codex', '/lat-legacy 修 bug', env=dict(HCOM_INSTANCE_NAME='lead'))
         self.assertIn('started the legacy LAT controller', text)
-        self.assertIn('legacy activate --client codex lead', text)
+        self.assertIn('legacy activate --client codex lead s1', text)
         self.assertEqual(self.record('codex'), {})
         text = self.say('claude', '/lat-legacy', env=dict(HCOM_INSTANCE_NAME='lead', FAIL_LEGACY='1'))
         self.assertIn('did NOT start', text)
@@ -137,6 +137,15 @@ class Autostart(unittest.TestCase):
             self.assertIn('started the LAT 2 controller', self.say(client, '/lat'))
             self.assertEqual(self.tool(client, edit, file_path='a').returncode, 0)
 
+    def test_guard_reads_the_program_not_the_text(self):
+        for shell in ('git diff --patch HEAD', 'rg install README.md', 'git log --oneline | grep "git commit"',
+                      'ls 2>/dev/null', 'echo x 2>&1 | tee /dev/null', 'hcom send @x -- hi', 'sed -n 1p f'):
+            self.assertFalse(lat_autostart.changes(shell), shell)
+        for shell in ('bash -lc "git commit -m fix"', ['bash', '-lc', 'git commit -m fix'], 'sudo -u x rm f',
+                      'timeout 5 git push', 'git -C /x commit -m y', 'sed -i s/a/b/ f', 'echo "a" >> notes.md',
+                      'uv run --no-project python spawn.py spawn review', "echo 'unclosed"):
+            self.assertTrue(lat_autostart.changes(shell), shell)
+
     def test_activation_answers_the_instruction_and_failure_keeps_it(self):
         ids = dict(CODEX_THREAD_ID='s1', CLAUDE_CODE_SESSION_ID='s1')
         for client in ('claude', 'codex'):
@@ -159,9 +168,11 @@ class Autostart(unittest.TestCase):
 
     def test_questions_with_an_order_still_count(self):
         for prompt in ('可以幫我修這個 bug 嗎？', 'Can you add a toggle?', '把它放到最下面', '部署到正式機',
-                       '更新首頁文案', '請把按鈕改大', '幫我部署'):
+                       '更新首頁文案', '請把按鈕改大', '幫我部署', '先檢查測試結果再部署到正式機',
+                       'Check the build and deploy to staging'):
             self.assertTrue(lat_autostart.change_request(prompt), prompt)
-        for prompt in ('怎麼部署？', 'Is there an update?', '這個要怎麼改', '', '請問怎麼部署？', '幫我查一下部署紀錄'):
+        for prompt in ('怎麼部署？', 'Is there an update?', '這個要怎麼改', '', '請問怎麼部署？', '幫我查一下部署紀錄',
+                       '幫我查一下更新紀錄', '請解釋目前的實作'):
             self.assertFalse(lat_autostart.change_request(prompt), prompt)
 
     def test_agents_other_workspaces_and_opt_out_never_trigger(self):
@@ -176,7 +187,10 @@ class Autostart(unittest.TestCase):
         self.assertEqual(self.tool('claude', 'Edit', sid='o4').returncode, 0)
         (self.workspace / '.lat/autostart-off').unlink()
         self.assertIn('turned off', self.say('codex', '不用 LAT，直接改就好', sid='o1'))
+        (self.workspace / '.lat/autostart-off').touch()
         self.assertEqual(self.say('codex', request, sid='o1'), '')
+        (self.workspace / '.lat/autostart-off').unlink()
+        self.assertEqual(self.say('codex', request, sid='o1'), '')  # The session opt-out outlives the switch.
         self.assertEqual(self.tool('codex', 'apply_patch', sid='o1').returncode, 0)
         (self.workspace / '.lat/autostart-off').touch()
         self.assertEqual(self.say('claude', request, sid='o2'), '')
