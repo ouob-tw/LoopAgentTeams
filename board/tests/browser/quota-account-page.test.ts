@@ -76,6 +76,9 @@ async function visit(width: number) {
 
 async function press(selector: string) {
 	await tab.eval(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: 'center' })`);
+	// On a wide screen the board puts a page that scrolled back to the top on the next scroll event
+	// (#930), which moves the control: let that settle, then aim at where the control is now.
+	await tab.eval(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`);
 	await tab.pointerClick(selector);
 }
 /** Replaces the weight typed in a card's box, as a keyboard would. */
