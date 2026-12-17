@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 import lat_ledger
-from lat_session import CLIENTS, session_path, write
+from lat_session import CLIENTS, board_unbind, session_path, write
 
 
 def controller(client):
@@ -89,6 +89,7 @@ def retire(path, record, target, sid, count):
     record.update(status='inactive', successor=target, successor_session=sid,
                   ended_at_utc=datetime.now(timezone.utc).isoformat())
     write(path, record)
+    board_unbind(record['session_id'])
     print(f'Handed over to {target}. Notified {count} agents. Record: {path}', flush=True)
 
 

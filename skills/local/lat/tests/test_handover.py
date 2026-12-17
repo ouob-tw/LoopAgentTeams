@@ -30,11 +30,20 @@ class Handover(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = root = Path(tmp.name)
         self.environment = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=tmp.name,
-                                CODEX_THREAD_ID='old', HCOM_INSTANCE_NAME='orch', HERDR_PANE_ID='pane1')
+                                CODEX_THREAD_ID='old', HCOM_INSTANCE_NAME='orch', HERDR_PANE_ID='pane1',
+                                HERDR_PLUGIN_CONFIG_DIR=tmp.name + '/panel')
         if not (SCRIPTS / 'lat_session.py').exists():
             (root / 'lat_session.py').write_text('from lat import CLIENTS, session_path, write\n')
         (root / 'lat_ledger.py').write_text('import json\ndef read(path): return json.loads(path.read_text())\n')
         (root / 'lat_ask.py').write_text("""
+import fcntl
+from contextlib import contextmanager
+@contextmanager
+def locked(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + '.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 def close_grant(workspace, sid, number, reason):
     (workspace / 'grant').write_text(f'{sid} {number} {reason}')
 """)
@@ -92,6 +101,23 @@ else:
         self.assertEqual((self.root / 'grant').read_text(), 'old 1 handover')
         record = json.loads(self.old.read_text())
         self.assertEqual((record['status'], record['successor']), ('inactive', 'newboss'))
+
+    def seed_bindings(self):
+        file = self.root / 'panel/bindings.json'
+        file.parent.mkdir(parents=True, exist_ok=True)
+        entry = dict(hcom_name='x', client='codex', workspace=str(self.root), questions_path='q',
+                     herdr_workspace='w', herdr_tab='t', herdr_pane='p')
+        file.write_text(json.dumps(dict(version=2, bindings=dict(old=entry, other=entry))))
+        return file
+
+    def test_handover_unbinds_only_the_retired_controller(self):
+        file = self.seed_bindings()
+        (self.root / 'fail').touch()
+        self.transfer(ok=False)
+        self.assertEqual(set(json.loads(file.read_text())['bindings']), {'old', 'other'})
+        (self.root / 'fail').unlink()
+        self.transfer()
+        self.assertEqual(set(json.loads(file.read_text())['bindings']), {'other'})
 
     def test_inactive_or_unrelated_successor_keeps_controller(self):
         for field, bad in [('status','inactive'), ('workspace','/other'), ('agent','wrong'),
