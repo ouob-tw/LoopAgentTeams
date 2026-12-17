@@ -698,21 +698,27 @@ def unpushed_commit_problems(top, version, ledger, branch=None):
 
 def derived_tickets(top, version, entries, on_ledger, ledger, branch, own):
     """{sha: {ticket: source}} for unpushed commits whose ticket is known without their own
-    message: a merge whose ledger tickets are its only ones brought them in (`M^2 --not M^1`),
+    message: a merge on the pushed line's first-parent history whose ledger tickets are its
+    only ones brought them in (`M^2 --not M^1`),
     or the pushed branch is a ledger row's branch or carries one ledger ticket number in its
     name and the commit is not on the integration branch."""
     unpushed = {sha for sha, *_ in entries}
     derived = {}
+    integration = (ledger or {}).get('integration_branch')
+    # Only merges on the pushed line's own first-parent history bring a feature in.
+    mainline = set((git(top, 'rev-list', '--first-parent', version, '--not', '--remotes')
+                    or '').split())
     for sha, parents, _, body in entries:
         parents = parents.split()
         refs = {(repo.lower(), number) for repo, number in ISSUE_REF.findall(body)}
         if len(parents) != 2 or not refs or not all(on_ledger(ref) for ref in refs):
             continue
+        if sha not in mainline:
+            continue  # e.g. the integration branch merged into a feature: not what it brought in
         brought = git(top, 'rev-list', parents[1], '--not', parents[0])
         for commit in set((brought or '').split()) & unpushed:
             for ref in refs:
                 derived.setdefault(commit, {}).setdefault(ref, f'merge {sha[:12]}')
-    integration = (ledger or {}).get('integration_branch')
     if not branch or not integration or branch == integration:
         return derived
     rows = round_tickets(dict(items=[item for item in (ledger or {}).get('items') or []
@@ -2037,6 +2043,16 @@ def deploy_entry(args, **extra):
                      **extra)
 
 
+def asks_about(path, action, branch, commit):
+    """Whether the record's `- action:` line names this action, branch and commit."""
+    try:
+        found = read_decision_action(path)
+    except (OSError, UnicodeDecodeError):
+        return False
+    return bool(found) and found[0] == action and found[1] == branch and same_commit(
+        found[2], commit)
+
+
 def answered_after(path, moment):
     """Whether the record's latest answer heading (`## 答覆（r…，…，<time>）`) is at or after
     `moment`, an ISO time; False without a moment or a readable time."""
@@ -2044,9 +2060,9 @@ def answered_after(path, moment):
         since = datetime.fromisoformat(moment)
         times = [datetime.fromisoformat(found) for found in re.findall(
             r'^## 答覆（[^）\n]*，([0-9T:+.Z-]+)）', path.read_text(encoding='utf-8'), re.M)]
+        return bool(times) and max(times) >= since
     except (TypeError, ValueError, OSError):
         return False
-    return bool(times) and max(times) >= since
 
 
 def require_human_answer(top, record, question):
@@ -2188,8 +2204,10 @@ def cmd_do(args):
 
     result = check(attempt=True)
     entry = dict(action=action, target=args.branch, commit=args.commit)
-    if args.question and any(result['reason_fixes']) and not answered_after(
-            decision_path(top, record, args.question), result.get('escalated_at')):
+    if args.question and any(result['reason_fixes']) and not (answered_after(
+            decision_path(top, record, args.question), result.get('escalated_at'))
+            and asks_about(decision_path(top, record, args.question), action, args.branch,
+                           args.commit)):
         # Before escalation the user saw only the reasons that need them, so an answer waives
         # the agent's part only when it came after the escalation showed every reason.
         raise Refused(f'{action} still has reasons the agent must fix before the approved '

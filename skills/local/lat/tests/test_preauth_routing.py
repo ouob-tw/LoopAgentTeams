@@ -165,7 +165,11 @@ class Routing(WriteCase):
         # The orchestrator asks again; the user's later answer waives the missing review.
         self.decision('D2')
         path = self.decisions / 'D2.md'
-        path.write_text(path.read_text().replace('2026-10-25T00:30:34', '2026-11-02T09:00:00'))
+        text = path.read_text().replace('2026-10-25T00:30:34', '2026-11-02T09:00:00')
+        path.write_text(text.replace('- status:', '- action: merge dev 1234567\n- status:', 1))
+        other = self.run_tool(*flags, '--question', 'D2', *run, moment='2026-11-03T00:00:00+08:00')
+        self.assertEqual(other.returncode, 1)  # an answer about another commit waives nothing
+        path.write_text(text.replace('- status:', f'- action: merge dev {head}\n- status:', 1))
         result = self.run_tool(*flags, '--question', 'D2', *run, moment='2026-11-03T00:00:00+08:00')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.repo / 'ran').exists())
@@ -310,6 +314,19 @@ class TicketlessCommits(WriteCase):
     def test_unknown_or_ambiguous_tickets_stay_with_the_user(self):
         self.ledger(dict(id=1, ticket='#7', stage='impl', status='done', agent='dev'),
                     dict(id=2, ticket='#8', stage='impl', status='done', agent='dev'))
+        # dev merged into a feature, the feature then merged back: only the outer merge counts.
+        git(self.repo, 'checkout', '-q', '-b', 'side')
+        side = self.commit('feat: side work (#8)', 's.txt')
+        git(self.repo, 'checkout', '-q', 'dev')
+        self.commit('fix: on dev, no ticket', 'n.txt')
+        git(self.repo, 'checkout', '-q', 'side')
+        git(self.repo, 'merge', '-q', '--no-ff', 'dev', '-m', 'merge: sync dev into side (#7)')
+        git(self.repo, 'checkout', '-q', 'dev')
+        git(self.repo, 'merge', '-q', '--no-ff', 'side', '-m', 'merge: side (#8)')
+        verdict = self.check('push', '--branch', 'dev')
+        self.assertEqual(verdict['verdict'], 'ask', verdict)
+        self.assertIn('"fix: on dev, no ticket" (no ticket)', ' '.join(verdict['reasons']))
+        git(self.repo, 'branch', '-q', '-D', 'side')
         for message in ('merge: two tickets (#7, #8)', 'merge: not on a ledger (#9)', 'merge: none'):
             with self.subTest(message):
                 git(self.repo, 'reset', '-q', '--hard', 'origin/dev')
