@@ -42,7 +42,7 @@ export function firstMessage(brief: string, report = ''): string {
 /** How a run's LAT controller in unattended mode (#625) ends: DONE only once its round is over;
  *  with no grant to decide, DECIDE: waits for the user (#665), naming its question IDs as the LAT
  *  Stop hook requires (#936). */
-export const CONTROLLER_ENDING = '這一輪做完並 deactivate 之後，最後一行只回覆 DONE；失敗回覆 FAILED: <原因>。中途等其他 Agent 時照 LAT 規則以 NO REPLY: 結尾。需要使用者決定或補資料時，照 LAT 規則建題，最後一行回覆 DECIDE: <題號> r<N>（例如 DECIDE: D3 r1）並等待回覆，收到後接著做；不要回覆 ASK:';
+export const CONTROLLER_ENDING = '這一輪做完並 deactivate 之後，照 LAT 規則最後一行回覆 DONE: <結果>；失敗時也先 deactivate，再回覆 FAILED: <原因>。中途等其他 Agent 時照 LAT 規則以 NO REPLY: 結尾。需要使用者決定或補資料時，照 LAT 規則建題，最後一行回覆 DECIDE: <題號> r<N>（例如 DECIDE: D3 r1）並等待回覆，收到後接著做；不要回覆 ASK:';
 
 /** What an unattended controller gets, once, after a usage limit. */
 export const CONTROLLER_CONTINUE = `剛才額度用完，請接著這一輪做完。${CONTROLLER_ENDING}`;
@@ -177,10 +177,11 @@ export function blockedReason(detail: string): string {
 /** Why a run whose agent never got a session failed. */
 export const NEVER_STARTED = `Agent 開了 ${NO_SESSION_MINUTES} 分鐘仍沒有啟動（hcom 一直沒有它的工作階段）`;
 
-/** How a reply ends a run: its last line alone, `DONE` or `FAILED: <reason>`. */
+/** How a reply ends a run: its last line alone, `DONE` (or the new LAT's `DONE: <result>`, #936)
+ *  or `FAILED: <reason>`. */
 export function verdictOf(reply: string): { status: 'success' } | { status: 'failed'; reason: string } | null {
 	const last = reply.trimEnd().split('\n').at(-1)?.trim() ?? '';
-	if (last === 'DONE') return { status: 'success' };
+	if (/^DONE(?:\s*[:：].*)?$/.test(last)) return { status: 'success' };
 	const failed = /^FAILED\s*:?\s*(.*)$/.exec(last);
 	if (failed) return { status: 'failed', reason: failed[1] ? `Agent 回覆失敗：${failed[1]}` : 'Agent 回覆失敗，沒寫原因' };
 	return null;

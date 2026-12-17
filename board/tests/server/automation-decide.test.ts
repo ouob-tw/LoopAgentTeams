@@ -19,6 +19,8 @@ const record = (dir: string, id: string, body: string) => {
 test('the controller ending asks for question IDs, as the LAT Stop hook requires', () => {
 	expect(CONTROLLER_ENDING).toContain('DECIDE: <題號> r<N>');
 	expect(CONTROLLER_ENDING).not.toContain('DECIDE: <問題>');
+	expect(CONTROLLER_ENDING).toContain('DONE: <結果>');
+	expect(CONTROLLER_ENDING).not.toContain('只回覆 DONE');
 });
 
 test('a controller in a worktree: IDs resolve from the main checkout\'s shared .lat/decisions', () => {

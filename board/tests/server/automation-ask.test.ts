@@ -767,3 +767,13 @@ test('an unattended controller ending DECIDE with question IDs (the new LAT): th
 	expect(ours()[0]).toEqual({ title: `${task.name} 等你回覆`, body: shown, alert: cards[0].id });
 	rmSync(join(work, '.lat'), { recursive: true, force: true });
 });
+
+test('an unattended controller ending with the new LAT DONE: <result> ends the run as success (#936)', async () => {
+	const task = await create({ agent: unattendedAgent() });
+	hcomPlan([{ name: 'new-done' }]);
+	const started = await runNow(task.id);
+	await runWhen(task.id, started.id, (run) => run.sessionId === 's-new-done', 'new-done to be listed');
+	turn('new-done', '這一輪做完，已 deactivate。\nDONE: 合併了 2 張票');
+	const done = await ended(task.id, started.id);
+	expect([done.status, done.asks]).toEqual(['success', undefined]);
+});
