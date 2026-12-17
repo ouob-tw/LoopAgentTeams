@@ -141,14 +141,14 @@ class Autostart(unittest.TestCase):
         for shell in ('git diff --patch HEAD', 'rg install README.md', 'git log --oneline | grep "git commit"',
                       'ls 2>/dev/null', 'echo x 2>&1 | tee /dev/null', 'hcom send @x -- hi', 'sed -n 1p f',
                       'rg "lat.py dispatch" README.md', 'rg ">" README.md', 'timeout 5 rg install README.md',
-                      'cmd &>/dev/null', 'sudo -u root ls', ['rg', '>', 'f'], 'ls &&\nls', 'nice -n 5 ls', 'git stash list', 'git branch', 'git tag -v v1.0', 'git branch -vl "feature/*"', 'git branch --color', 'git branch --contains HEAD', 'git branch --merged', 'git tag --sort=-creatordate', 'git tag -l "v*"', 'ls # rm x', 'echo "#x"; ls', 'if test -f a; then cat a; fi'):
+                      'ls &>/dev/null', 'gh issue view 933 -R a/b', 'git -C /x log --oneline', 'find . -name x', 'uv run --no-project python /h/lat.py session activate --client claude --workspace /w', 'sudo -u root ls', ['rg', '>', 'f'], 'ls &&\nls', 'nice -n 5 ls', 'git stash list', 'git branch', 'git tag -v v1.0', 'git branch -vl "feature/*"', 'git branch --color', 'git branch --contains HEAD', 'git branch --merged', 'git tag --sort=-creatordate', 'git tag -l "v*"', 'ls # rm x', 'echo "#x"; ls', 'if test -f a; then cat a; fi'):
             self.assertFalse(lat_autostart.changes(shell), shell)
         for shell in ('bash -lc "git commit -m fix"', ['bash', '-lc', 'git commit -m fix'], 'sudo -u x rm f',
                       'timeout 5 git push', 'git -C /x commit -m y', 'sed -i s/a/b/ f', 'echo "a" >> notes.md',
                       'uv run --no-project python spawn.py spawn review', "echo 'unclosed",
                       'git status\ngit commit -m fix', 'cd src\nmv a b', 'pwd\nhcom 1 codex --hcom-prompt x',
                       'bash -c "pwd\ngit push"', 'uv run python /x/lat.py dispatch --x', 'git status &&\ngit commit -m x',
-                      'ls;\nmv a b', 'ls |\ntee x.md', 'sudo -n rm file', 'git branch --color feature', 'git tag -a v1.0 -m release', 'git branch -r -d origin/feature', 'git status # check\n> output.txt', 'git add README.md # stage\ngit commit -m docs', 'git add x # c', 'git stash', 'if ! git diff --cached --quiet; then git commit -m fix; fi', 'if test -f a; then mv a b; fi', 'git restore README.md', 'git checkout -- README.md', 'git branch -D x', 'sudo -E git commit -m x', 'git status &> status.log', 'git status &>> status.log', 'uv run python "$HOME/lat.py" dispatch x'):
+                      'ls;\nmv a b', 'ls |\ntee x.md', 'sudo -n rm file', "uv run python -c 'open(\"a\", \"w\")'", 'bunx prettier --write README.md', 'chmod +x s.sh', 'git diff --output=changes.patch', 'git log -1 --output=h.txt', 'find . -delete', 'gh issue close 1', 'git branch --color feature', 'git tag -a v1.0 -m release', 'git branch -r -d origin/feature', 'git status # check\n> output.txt', 'git add README.md # stage\ngit commit -m docs', 'git add x # c', 'git stash', 'if ! git diff --cached --quiet; then git commit -m fix; fi', 'if test -f a; then mv a b; fi', 'git restore README.md', 'git checkout -- README.md', 'git branch -D x', 'sudo -E git commit -m x', 'git status &> status.log', 'git status &>> status.log', 'uv run python "$HOME/lat.py" dispatch x'):
             self.assertTrue(lat_autostart.changes(shell), shell)
 
     def test_activation_answers_the_instruction_and_failure_keeps_it(self):
@@ -212,6 +212,15 @@ class Autostart(unittest.TestCase):
         self.assertTrue(result.stdout.startswith('legacy hook --client codex'))
         self.assertEqual(self.record('codex'), {})
         self.assertEqual(self.tool('codex', 'apply_patch').stdout, '')
+
+    def test_legacy_only_keeps_an_active_legacy_controller(self):
+        (self.home / 'lat2/legacy-only').parent.mkdir(parents=True)
+        (self.home / 'lat2/legacy-only').write_text('true')
+        old = self.workspace / '.lat/sessions/s1.json'
+        old.parent.mkdir(parents=True)
+        old.write_text('{"client":"claude","status":"active","session_id":"s1"}')
+        result = self.hook('claude', 'UserPromptSubmit', prompt='/lat')
+        self.assertTrue(result.stdout.startswith('legacy hook --client claude'))
 
     def test_install_moves_the_bash_only_matcher(self):
         for client, config in [('claude', '.claude/settings.json'), ('codex', '.codex/hooks.json')]:

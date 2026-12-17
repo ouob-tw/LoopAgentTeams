@@ -2,7 +2,7 @@
 
 `/lat` (or `/lat2`, `$lat` on Codex) activates LAT 2 in the hook and `/lat-legacy` activates legacy
 LAT. In a LAT workspace a change request in an inactive user-facing session gets a start
-instruction; until the session activates, file edits, commits and dispatches are refused.
+instruction; until the session activates, only known read-only commands run.
 `.lat/autostart-off` turns this off for a workspace, `不用 LAT` for one session.
 """
 import json
@@ -33,10 +33,18 @@ QUESTION = re.compile(r'[?？]\s*$|嗎|呢\s*$|為什麼|為啥|怎麼|是不是
                       r'|^\s*(?:what|why|how|does|do|is|are|where|which|who)\b', re.I)
 ORDER = re.compile(r'幫我|請(?!問)|麻煩|順便|你去|給我|我要|我想要|需要你|please|can you|could you', re.I)
 CHANGE_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'Agent', 'Task'}
-WRITERS = {'mv', 'cp', 'rm', 'trash', 'trash-put', 'touch', 'mkdir', 'install', 'patch', 'truncate', 'apply_patch'}
-GIT_WRITES = {'commit', 'merge', 'push', 'cherry-pick', 'rebase', 'mv', 'rm', 'apply', 'am', 'add', 'restore',
-              'checkout', 'switch', 'reset', 'clean', 'pull', 'revert', 'init', 'clone'}
-GIT_LISTS = {'stash': {'list', 'show'}, 'worktree': {'list'}}
+# While a start instruction is open only these read-only programs run; anything else waits for LAT.
+READERS = {'ls', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'sort', 'uniq', 'cut', 'tr', 'pwd', 'echo',
+           'printf', 'true', 'false', 'test', '[', 'stat', 'file', 'which', 'type', 'tree', 'du', 'df', 'date', 'diff',
+           'cmp', 'jq', 'realpath', 'readlink', 'dirname', 'basename', 'id', 'whoami', 'hostname', 'uname', 'ps', 'cd',
+           'nl', 'column', 'md5sum', 'sha256sum', 'less', 'more', 'sleep'}
+GIT_READS = {'status', 'log', 'diff', 'show', 'blame', 'rev-parse', 'ls-files', 'ls-tree', 'grep', 'describe',
+             'shortlog', 'cat-file', 'merge-base', 'for-each-ref', 'name-rev', 'rev-list', 'check-ignore',
+             'count-objects', 'var', 'help', 'version'}
+GIT_LISTS = {'stash': {'list', 'show'}, 'worktree': {'list'}, 'remote': {'-v', 'show', 'get-url'},
+             'config': {'--get', '--get-all', '--list', '-l', '--get-regexp'}, 'reflog': {'show'}}
+GH_READS = {'view', 'list', 'status', 'diff', 'checks', 'search'}
+FIND_WRITES = {'-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprint0', '-fprintf', '-fls'}
 # Short flags (alone or clustered) and long options that make `git branch` or `git tag` change refs.
 REF_WRITES = {'branch': ('dDmMcCfut', {'--delete', '--move', '--copy', '--force', '--set-upstream-to', '--track',
                                        '--unset-upstream', '--edit-description', '--create-reflog'}),
@@ -53,7 +61,6 @@ WRAPPER_VALUES = {'sudo': {'-u', '-g', '-h', '-p', '-C', '-D', '-r', '-t', '-U',
 SHELLS = {'sh', 'bash', 'zsh', 'dash'}
 HCOM_LAUNCH = re.compile(r'\d+|claude|codex|gemini|opencode|pi|f|r')
 OPERATORS = {'|', '||', '&', '&&', ';', ';;', '(', ')', '\n', '|&'}
-LAUNCHERS = {('spawn.py', 'spawn'), ('lat.py', 'dispatch'), ('lat-dispatch.py', None)}
 
 
 def command(prompt):
@@ -81,9 +88,9 @@ def unquote(word):
 
 
 def changes(shell, depth=0):
-    """Whether a shell command (string or argv list) writes files, commits or dispatches.
+    """Whether a shell command (string or argv list) may change anything: only known reads say no.
 
-    Tokens keep their quotes, so quoted text (rg ">" file) is never an operator, redirect or launcher.
+    Tokens keep their quotes, so quoted text (rg ">" file) is never an operator or redirect.
     """
     if isinstance(shell, list):
         shell = shlex.join(map(str, shell))
@@ -123,11 +130,6 @@ def writes(words, depth):
         if word in ('>', '>>', '>|', '&>', '&>>') and not (index and words[index - 1].isdigit() and words[index + 1] == '&') \
                 and not unquote(words[index + 1]).startswith(('/dev/', '/tmp/', '&')):
             return True
-    for index, word in enumerate(words):
-        name = Path(unquote(word)).name
-        if (name, unquote(words[index + 1]) if index + 1 < len(words) else None) in LAUNCHERS \
-                or (name, None) in LAUNCHERS:
-            return True
     words = [w for w in words if w not in ('<', '>', '>>', '>|', '&')]
     while words:
         name = Path(unquote(words[0])).name
@@ -149,23 +151,33 @@ def writes(words, depth):
     if name in SHELLS:
         body = next((rest[i + 1] for i, w in enumerate(rest[:-1]) if re.fullmatch(r'-\w*c\w*', w)), None)
         return body is not None and changes(body, depth + 1)
-    if name in WRITERS:
-        return True
+    if name in READERS:
+        return False
     if name == 'git':
         while rest and rest[0].startswith('-'):
             rest = rest[2:] if rest[0] in ('-C', '-c') else rest[1:]
+        if any(w.startswith('--output') for w in rest[1:]):
+            return True  # diff/log --output and the like write a file.
         if rest and rest[0] in REF_WRITES:
             return ref_change(rest[0], rest[1:])
         if rest and rest[0] in GIT_LISTS:
-            return not rest[1:] or rest[1] not in GIT_LISTS[rest[0]]
-        return bool(rest) and rest[0] in GIT_WRITES
-    if name in ('sed', 'perl'):
-        return any(re.fullmatch(r'-\w*i\S*|--in-place\S*', w) for w in rest)
+            return not rest[1:] and rest[0] != 'remote' or bool(rest[1:]) and rest[1] not in GIT_LISTS[rest[0]]
+        return not rest or rest[0] not in GIT_READS
+    if name in ('sed', 'awk'):
+        return name == 'awk' or any(re.fullmatch(r'-\w*i\S*|--in-place\S*', w) for w in rest)
     if name == 'tee':
         return any(not w.startswith(('-', '/dev/', '/tmp/')) for w in rest)
+    if name == 'find':
+        return any(w in FIND_WRITES for w in rest)
     if name == 'hcom':
         return bool(rest) and bool(HCOM_LAUNCH.fullmatch(rest[0])) or '--hcom-prompt' in rest
-    return False
+    if name == 'gh':
+        return not (len(rest) > 1 and rest[1] in GH_READS)
+    # The start command itself: `uv run ... python .../lat.py session activate ...`.
+    for index, word in enumerate(words[:-2]):
+        if Path(unquote(word)).name == 'lat.py' and [unquote(w) for w in words[index + 1:index + 3]] == ['session', 'activate']:
+            return name not in ('uv', 'python', 'python3')
+    return True
 
 
 def ref_change(sub, args):
@@ -259,16 +271,14 @@ def context(text):
 
 
 def prompt(client, payload, session_file, legacy_only):
-    """UserPromptSubmit for a session without an active LAT 2 record. False: hand on to legacy."""
+    """UserPromptSubmit for a session without an active LAT 2 or legacy controller."""
     text, sid = payload.get('prompt'), payload.get('session_id')
     workspace = root(payload.get('cwd'))
     if not isinstance(text, str) or not user_facing(payload):
-        return False if legacy_only else None
+        return
     if skill := command(text):
         # A successful activation clears the start instruction itself; a failed one keeps it.
         return context(activate(client, sid, workspace, skill == 'lat-legacy' or legacy_only)[1])
-    if legacy_only:
-        return False
     folder = lat_folder(workspace)
     if not folder:
         return
@@ -285,7 +295,7 @@ def prompt(client, payload, session_file, legacy_only):
         save(session_file, pending=True)
         return context(f'LAT hook: this is a change request in a LAT workspace and LAT is not active in this '
                        f'session. Before working on it, follow the lat skill ({SKILL}) and start the controller '
-                       f'with `{shown}`. File edits, commits and dispatches are refused until then. If the user '
+                       f'with `{shown}`. Until then only read-only commands run. If the user '
                        f'does not want LAT here, they can say 不用 LAT.')
     if state.get('pending'):
         return context(f'LAT hook: an earlier change request is still waiting for LAT. Start it with `{shown}` '

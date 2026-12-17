@@ -203,19 +203,17 @@ def hook(client):
         # Legacy hooks only ever saw Bash here; edits reach the router for the start guard (#933).
         legacy_edit = event == 'PreToolUse' and payload.get('tool_name', 'Bash') != 'Bash'
         legacy_only = (path.parents[1] / 'legacy-only').exists()
-        legacy = not legacy_only and legacy_session(client, sid, payload.get('cwd'), path.parents[2])
+        legacy = legacy_session(client, sid, payload.get('cwd'), path.parents[2])
         # An ended legacy controller ignores prompts, so `/lat` there starts a new one (#933).
-        restart = (event == 'UserPromptSubmit' and isinstance(legacy, dict) and legacy.get('status') != 'active'
-                   and lat_autostart.command(payload.get('prompt')))
-        if legacy and not restart:
+        restart = (event == 'UserPromptSubmit' and lat_autostart.command(payload.get('prompt'))
+                   and lat_autostart.user_facing(payload) and legacy is not True
+                   and not (legacy and legacy.get('status') == 'active'))
+        if (legacy or legacy_only) and not restart:
             return 0 if legacy_edit else subprocess.run(
                 [sys.executable, LEGACY, 'hook', '--client', client], input=raw).returncode
         # A fresh session has no controller duties until activation; `/lat` activates it here.
-        if event == 'UserPromptSubmit' and lat_autostart.prompt(client, payload, path, legacy_only) is not False:
-            return
-        if legacy_only:
-            return 0 if legacy_edit else subprocess.run(
-                [sys.executable, LEGACY, 'hook', '--client', client], input=raw).returncode
+        if event == 'UserPromptSubmit':
+            return lat_autostart.prompt(client, payload, path, legacy_only)
         if event == 'PreToolUse':
             return lat_autostart.guard(client, payload, path)
         return
