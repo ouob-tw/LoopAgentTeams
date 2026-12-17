@@ -41,6 +41,11 @@ def session_path(client, sid):
     return Path(root) / 'lat2/sessions' / f'{client}-{sid}.json'
 
 
+def clear_start(path):
+    """Activation or deactivation answers the hook's start instruction (#933)."""
+    (path.parents[1] / 'autostart' / path.name).unlink(missing_ok=True)
+
+
 def session(args):
     if args.action == 'install':
         return install(args)
@@ -48,7 +53,6 @@ def session(args):
         return hook(args.client)
     sid = os.environ.get(CLIENTS[args.client])
     path = session_path(args.client, sid)
-    import lat_autostart
     import lat_ledger
     record = json.loads(path.read_text()) if path.exists() else {}
     import lat_duty
@@ -67,12 +71,12 @@ def session(args):
             if getattr(args, 'legacy', False) or (path.parents[1] / 'legacy-only').exists():
                 from lat_rollback import activate_legacy
                 activate_legacy(args.client, workspace, agent)
-                return lat_autostart.clear(path)
+                return clear_start(path)
             number, ledger = lat_ledger.activate(workspace, sid, agent, args.integration_branch)
             write(path, dict(version=2, client=args.client, session_id=sid, status='active',
                              workspace=str(workspace), agent=agent, round=number, ledger=ledger,
                              started_at_utc=lat_ledger.now()))
-            lat_autostart.clear(path)
+            clear_start(path)
         elif record['workspace'] != str(workspace) or getattr(args, 'legacy', False):
             raise ValueError('Deactivate the current workspace first')
         if duty:
@@ -93,7 +97,7 @@ def session(args):
             if ask := sys.modules.get('lat_ask'):
                 ask.close_grant(Path(record['workspace']), sid, record['round'], args.reason or 'deactivate')
             write(path, dict(record, status='inactive', force_reason=args.reason, delivery_error=reason))
-            lat_autostart.clear(path)
+            clear_start(path)
     print(path)
 
 

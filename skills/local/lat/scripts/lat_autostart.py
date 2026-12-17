@@ -76,7 +76,7 @@ def lat_folder(workspace):
 
 
 def state_path(session_file):
-    return session_file.parents[1] / 'autostart' / session_file.name
+    return session_file.parents[1] / 'autostart' / session_file.name  # Also lat_session.clear_start.
 
 
 def load(session_file):
@@ -88,8 +88,8 @@ def load(session_file):
 
 
 def clear(session_file):
-    """Activation or deactivation answers any start instruction."""
-    state_path(session_file).unlink(missing_ok=True)
+    from lat_session import clear_start
+    clear_start(session_file)
 
 
 def save(session_file, **values):
