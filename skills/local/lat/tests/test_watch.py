@@ -547,6 +547,18 @@ class Watch(unittest.TestCase):
         self.tick(1)
         self.assertEqual(self.mine(), [])
 
+    def test_unreadable_own_wait_file_counts_as_no_wait(self):
+        import lat_watch
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.tick()
+        agents = {a['name']: a for a in self.agents}
+        path = self.watch / 'waits/codex-worker-id.json'
+        for text in ('', '{broken'):
+            with self.subTest(text=text):
+                path.write_text(text)
+                self.assertFalse(lat_watch.still_working(self.watch, agents, 'tag-worker', 'owner', 3))
+
     def test_own_wait_registered_before_message_does_not_hold(self):
         self.agents.append(dict(name='reviewer', session_id='rev-id', tool='codex', status='listening'))
         self.worker('--agent', 'tag-worker')

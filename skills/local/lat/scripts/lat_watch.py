@@ -568,7 +568,10 @@ def still_working(root, agents, target, waiter, message_id):
     info = agents.get(target)
     if not info:
         return False
-    own = read(wait_path(root, info))
+    try:
+        own = read(wait_path(root, info))
+    except ValueError:
+        return False
     if not own.get('active') or own.get('cursor', -1) < message_id:
         return False
     targets = own.get('targets', [])
