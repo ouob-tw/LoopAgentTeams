@@ -391,6 +391,10 @@ class FormatNamesAreNotTickets(WriteCase):
         self.ledger(dict(id=1, ticket='own/tracker#36', stage='impl', status='in_progress', agent='dev'))
         self.reasons('fix: x (OWN/TRACKER#36)')
 
+    def test_the_own_tracker_in_capitals_counts_without_a_ledger_repo(self):
+        self.write(self.repo / 'docs/agents/issue-tracker.md', 'gh issue view 1 -R own/tracker\n')
+        self.reasons('fix: x (OWN/TRACKER#36)')
+
     def test_a_capital_repo_named_by_a_ledger_ticket_counts(self):
         self.ledger(dict(id=1, ticket='ABC/DEF#9', stage='impl', status='in_progress', agent='dev'))
         self.reasons('fix: x (ABC/DEF#9)')
