@@ -501,6 +501,52 @@ class Watch(unittest.TestCase):
                 self.tick(1)
                 self.assertEqual(self.mine(), [])
 
+    def test_tick_between_inform_and_own_wait_still_holds(self):
+        for count in (1, 2):
+            with self.subTest(count=count):
+                self.setUp()
+                self.agents.append(dict(name='reviewer', session_id='rev-id', tool='codex', status='listening'))
+                self.worker('--agent', 'tag-worker')
+                self.agents[-1]['status'] = 'active'
+                self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+                self.tick()
+                self.declare('wait', '--for', 'tag-worker')
+                self.msg(3, 'tag-worker', 'inform')
+                self.tick(1)
+                self.assertEqual(len(self.mine()), 1)
+                self.own_wait('wait', 'reviewer')
+                self.agents[-1]['status'] = 'listening'
+                for _ in range(count):
+                    self.tick(1)
+                    self.assertEqual(len(self.mine()), 1)
+                self.msg(5, 'tag-worker', 'request')
+                self.tick(1)
+                self.assertEqual(self.mine(), [])
+
+    def test_final_release_records_every_target_as_answered(self):
+        self.two_targets()
+        self.msg(2, 'qa', 'inform')
+        self.agents[1]['status'] = 'listening'
+        self.tick(1)
+        self.msg(3, 'tag-worker', 'inform')
+        self.agents[-1]['status'] = 'listening'
+        self.tick(1)
+        path = next(p for p in (self.watch / 'waits').glob('*.json') if json.loads(p.read_text())['agent'] == 'owner')
+        self.assertEqual(json.loads(path.read_text()).get('answered'), ['qa', 'tag-worker', 'worker'])
+
+    def test_own_wait_on_a_decision_only_does_not_hold(self):
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.tick()
+        decision = self.root / '.lat/decisions/D1.md'
+        decision.parent.mkdir()
+        decision.write_text('- status: pending\n- session: sid\n')
+        self.declare('wait', '--for', 'tag-worker')
+        self.msg(3, 'tag-worker', 'inform')
+        self.cli('watch', 'wait', '--workspace', self.root, '--agent', 'worker', '--for', 'D1', '--reason', 'question')
+        self.tick(1)
+        self.assertEqual(self.mine(), [])
+
     def test_own_wait_registered_before_message_does_not_hold(self):
         self.agents.append(dict(name='reviewer', session_id='rev-id', tool='codex', status='listening'))
         self.worker('--agent', 'tag-worker')

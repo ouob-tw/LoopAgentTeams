@@ -571,8 +571,11 @@ def still_working(root, agents, target, waiter, message_id):
     own = read(wait_path(root, info))
     if not own.get('active') or own.get('cursor', -1) < message_id:
         return False
+    targets = own.get('targets', [])
+    if targets and not any(e['kind'] == 'agent' for e in targets):
+        return False
     names = aliases(agents, waiter)
-    return not any(e['kind'] == 'agent' and e['target'] in names for e in own.get('targets', []))
+    return not any(e['kind'] == 'agent' and e['target'] in names for e in targets)
 
 
 def release(wait, agents, owner, root, now):
@@ -597,6 +600,10 @@ def release(wait, agents, owner, root, now):
                             entry['held'] = event['id']
                         else:
                             entry['replied'] = True
+                            if progress_only:
+                                entry['soft'] = event['id']
+                            else:
+                                entry.pop('soft', None)
                 break
         else:
             if data.get('intent') not in ('inform', 'ack'):
@@ -605,6 +612,8 @@ def release(wait, agents, owner, root, now):
     remaining = []
     for entry in wait['targets']:
         target = entry['target']
+        if entry.get('soft') and still_working(root, agents, target, wait['agent'], entry['soft']):
+            entry.update(held=entry.pop('soft'), replied=False)
         if entry['kind'] == 'decision':
             if pending.get(target, {}).get('status') not in WAITABLE:
                 continue
@@ -612,11 +621,11 @@ def release(wait, agents, owner, root, now):
                                        or turn(agents.get(target, {}))[0]):
             continue
         remaining.append(entry)
-    if not remaining:
-        return True
     for entry in wait['targets']:
         if entry not in remaining and entry['kind'] == 'agent':
             wait.setdefault('answered', []).extend(sorted(aliases(agents, entry['target'])))
+    if not remaining:
+        return True
     wait['targets'] = remaining
     if wait['target'] != remaining[0]['target']:
         select_target(wait, owner, now)
