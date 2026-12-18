@@ -291,10 +291,9 @@ cat body
 
     def test_help_and_spec_from_ask_through_stop(self):
         self.cli('activate')
-        def ask(*args):
+        def ask(*args, card='## 請確認\n\n- A. 已完成'):
             return subprocess.run([sys.executable, CLI, 'ask', '--subject', 'spend', '--category', *args],
-                                  env=self.env, cwd=self.home, text=True, capture_output=True,
-                                  input='## 請確認\n\n- A. 已完成')
+                                  env=self.env, cwd=self.home, text=True, capture_output=True, input=card)
         self.assertIn('--tried', ask('help').stderr)
         self.assertIn('DECIDE: D1 r1', ask('help', '--tried', '已檢查').stdout)
         self.assertIn('- tried: 已檢查', (self.home / '.lat/decisions/D1.md').read_text())
@@ -304,9 +303,10 @@ cat body
         self.assertEqual(self.stop('DECIDE: D1 r1'), '')
         spec = self.home / 'spec.md'
         spec.write_text('# Spec\n- skip-review: small\n')
-        self.assertNotEqual(ask('spec-confirmation', '--spec', spec).returncode, 0)
+        confirm = '## 請確認\n\n- A. 照規格做\n- B. 暫停'
+        self.assertIn('共識', ask('spec-confirmation', '--spec', spec, card=confirm).stderr)
         spec.write_text('**共識 v3**\n- **範圍**：測試。\n' + spec.read_text())
-        self.assertIn('DECIDE: D2 r1', ask('spec-confirmation', '--spec', spec).stdout)
+        self.assertIn('DECIDE: D2 r1', ask('spec-confirmation', '--spec', spec, card=confirm).stdout)
         self.blocked('共識 v2\nDECIDE: D2 r1')
         self.assertEqual(self.stop('共識 v3\nDECIDE: D2 r1'), '')
 

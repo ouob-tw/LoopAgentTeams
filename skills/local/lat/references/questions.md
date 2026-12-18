@@ -22,8 +22,8 @@ Pipe the card to `L ask` on stdin. The tool rejects cards over the limits and pr
 ```
 
 - Write the card in Traditional Chinese and plain words. The title is the question itself. One sentence of context follows.
-- Single choice uses `- A.` items, multiple choice uses `- [ ]` items. Never mix them. Mark the recommendation with （建議） and explain it in the `➡️` paragraph.
-- `--category help --tried TEXT` asks for one action with the option `已完成`.
+- Single choice uses at least two `- A.` items, multiple choice uses `- [ ]` items. Never mix them; `ask` refuses a card without options unless `--free-text` marks a question the user must type, such as an account name. Mark the recommendation with （建議） and explain it in the `➡️` paragraph.
+- `--category help --tried TEXT` asks for one action; leave out options and `ask` adds `- A. 已完成`.
 - UI choices come with a picture or demo link (see /ui-choice-demo).
 - Pass `--row N` when ledger work waits for the answer. The row and its dependents stay blocked until a human answers.
 

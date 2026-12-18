@@ -39,7 +39,8 @@ def session(args):
     return Path(record['workspace']), sid, record.get('round', 1)
 
 
-def parse(card):
+def sections(card):
+    """Split a card into its title, body, main text and details, enforcing the limits."""
     heading, _, body = card.partition('\n')
     title = heading.removeprefix('## ')
     body = body.strip('\n')
@@ -55,8 +56,87 @@ def parse(card):
         details = parts[2].strip('\n')
     if len(title) > 40 or len(main) > 800 or len(details) > 1500:
         raise ValueError(f'title {len(title)}/40, body {len(main)}/800, details {len(details)}/1500')
-    options = re.findall(r'^(?:- )?([A-Z])\.[ \t]+(.+)$', main, re.M)
-    return title, body, dict(options)
+    return title, body, main, details
+
+
+# The board's selector reads options only from this part of the card (questions.py in lat-legacy).
+# [^\S\n] is any whitespace but a line break, as the panel's \s within a line (e.g. a full-width space).
+SINGLE = r'^(?:- )?([A-Z])\.[^\S\n]+(\S.*)$'
+MULTI = r'^- \[[ xX]\][^\S\n]+(\S.*)$'
+RECOMMENDATION = r'(?:\A|\n[ \t]*\n)(?=➡)'
+VISUALS = r'(?:^【示意】.*\n*)+\Z'
+DONE = '已完成'
+CHOICE_HELP = ('Write a multiple-choice card: single choice as "- A. <option>" lines (at least two), '
+               'or multiple choice as "- [ ] <option>" lines, never both. ')
+
+
+def regions(card):
+    """Title, the selectable text, the ➡️ recommendation, details and trailing 【示意】 links."""
+    title, _, main, details = sections(card)
+    visuals = re.search(VISUALS, main, re.M)
+    if visuals:
+        main, visuals = main[:visuals.start()].rstrip('\n'), visuals[0].strip('\n')
+    marker = re.search(RECOMMENDATION, main)
+    recommendation = main[marker.end():].strip('\n') if marker else ''
+    selectable = main[:marker.start()].rstrip('\n') if marker else main
+    return title, selectable, recommendation, details, visuals or ''
+
+
+def found(selectable):
+    return re.findall(SINGLE, selectable, re.M), re.findall(MULTI, selectable, re.M)
+
+
+def parse(card):
+    title, body, _, _ = sections(card)
+    return title, body, dict(found(regions(card)[1])[0])
+
+
+def listed_options(card):
+    """The decision record's options line: letters, a multiple-choice list or free text."""
+    single, multi = found(regions(card)[1])
+    if single:
+        return ' / '.join(f'{key} {label}' for key, label in dict(single).items())
+    return '多選：' + ' / '.join(multi) if multi else '自由作答'
+
+
+def help_card(card):
+    """A help card's only option is - A. 已完成: add it when missing and correct a bare done line."""
+    title, selectable, recommendation, details, visuals = regions(card)
+    fixed = re.sub(r'^(?:- (?:\[[ xX]\][^\S\n]+)?|(?:- )?[A-Z]\.[^\S\n]+)' + DONE + r'[^\S\n]*$',
+                   f'- A. {DONE}', selectable, flags=re.M)
+    single, multi = found(fixed)
+    if not single and not multi:
+        fixed = fixed.rstrip('\n') + f'\n\n- A. {DONE}'
+    elif multi or single != [('A', DONE)]:
+        raise ValueError(f'A help card has the single option "- A. {DONE}" only; '
+                         'omit the options and the tool adds it')
+    if fixed == selectable:
+        return card
+    parts = [f'## {title}\n{fixed.strip(chr(10))}', recommendation,
+             details and f'【詳細資訊】\n{details}\n【詳細資訊結束】', visuals]
+    card = '\n\n'.join(filter(None, parts))
+    sections(card)
+    return card
+
+
+def choices(card, category, free_text):
+    """Make a new card a choice question the board can answer."""
+    if category == 'help':
+        return help_card(card)
+    single, multi = found(regions(card)[1])
+    if single and multi:
+        raise ValueError(CHOICE_HELP + 'This card mixes "- A." and "- [ ]" items.')
+    if not single and not multi:
+        if free_text:
+            return card
+        raise ValueError(CHOICE_HELP + 'This card has no options before its ➡️ paragraph. Only a question '
+                         'that needs typed input, such as an account name, may pass --free-text.')
+    keys = [key for key, _ in single]
+    if len(set(keys)) != len(keys):
+        raise ValueError(CHOICE_HELP + 'Give each option its own letter.')
+    if single and len(single) < 2:
+        raise ValueError(CHOICE_HELP + 'This card has only one single-choice option.')
+    return card
 
 
 def fields(text):
@@ -173,8 +253,8 @@ def finish_pending(workspace, sid, key, title, body, row):
 
 def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
          extra='', history='', row=None, round_number=None):
-    title, body, options = parse(card)
-    listed = ' / '.join(f'{key} {label}' for key, label in options.items()) or '自由作答'
+    title, body, _ = parse(card)
+    listed = listed_options(card)
     block_row = needs_block(workspace, sid, row)
     if block_row:
         extra += f'- blocked-round: {round_number}\n- blocked-row: {row}\n'
@@ -497,6 +577,7 @@ def submit(args):
     card = issue_card(args, supplied) if args.as_requested else raw
     if args.as_requested:
         args.authority = f'user {args.as_requested} ← ' + json.dumps(raw)
+    card = choices(card, args.category, args.free_text)
     _, _, options = parse(card)
     category = args.category
     metadata = ''
@@ -583,6 +664,8 @@ def register(subparsers):
     ask.add_argument('--ticket')
     ask.add_argument('--spec', type=Path, help='Spec with consensus block for spec-confirmation')
     ask.add_argument('--tried', type=line, help='Required for --category help')
+    ask.add_argument('--free-text', action='store_true',
+                     help='Allow a card without options when the user must type the answer, e.g. an account name')
     ask.add_argument('--action', type=line, help='Preauthorization action requiring a human')
     ask.add_argument('--match', action='append', type=line)
     ask.add_argument('--assume-class', choices=('naming', 'ui-detail', 'test', 'setting-default', 'ordering'))
