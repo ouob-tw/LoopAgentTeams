@@ -232,6 +232,152 @@ class Questions(unittest.TestCase):
         self.assertTrue(ask.answered(self.root, 'sid', 'D1'))
         self.assertNotIn('D1 ', ask.summary(self.root, 'sid'))
 
+    def issue_json(self, number, title, criteria, extra=''):
+        body = f'用戶說的話照抄。{extra}\n\n## 驗收條件\n' + ''.join(f'- [ ] {c}\n' for c in criteria)
+        return json.dumps(dict(number=number, title=title, body=body), ensure_ascii=False)
+
+    def stored_card(self, key):
+        text = (self.decisions / f'{key}.md').read_text()
+        return json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
+
+    def test_ticket_card_names_the_ticket_and_lists_its_criteria(self):
+        self.votes([dict(self.approval, clear_order=False)] * 20)
+        words = '用戶：「請把匯入改名\n    並支援匯出」'
+        criteria = [f'第 {n} 項條件' for n in range(1, 7)]
+        stdin = words + '\n' + self.issue_json(10, '匯入標明 Glextor；匯出設定、還原、每天自動備份', criteria)
+        self.assertIn('DECIDE: D1', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '10',
+                                             card=stdin))
+        card = self.stored_card('D1')
+        title, _, main, details = ask.sections(card)
+        self.assertEqual(title, '照 #10「匯入標明 Glextor；匯出設定、還原、每天自動備份」做嗎？')
+        self.assertIn('驗收：第 1 項條件', main)
+        self.assertIn('（另有 2 項，見詳細資訊）', main)
+        self.assertEqual(details.count('請把匯入改名'), 1)
+        self.assertIn('- 驗收：第 6 項條件', details)
+        self.assertNotRegex(card, r'(?m)^(?: {4}|\t)')
+        self.assertEqual(ask.listed_options(card), 'A 照票做 / B 要調整')
+        question, = questions.parse_questions(self.panel.read_text())
+        self.assertEqual(questions.parse_question_options(question).kind, 'single')
+        # gh's plain page works too, and a long title is cut to fit.
+        page = ('請照做\ntitle:\t' + '很長的票名' * 10 + '\nstate:\tOPEN\nnumber:\t11\n--\n'
+                '## 驗收條件\n- [ ] 顯示年月日\n')
+        self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '11', card=page)
+        title, _, main, details = ask.sections(self.stored_card('D2'))
+        self.assertTrue(title.startswith('照 #11「很長的票名') and title.endswith('…」做嗎？'), title)
+        # gh's plain page cannot show where the issue ends, so all of stdin stays readable.
+        self.assertEqual(main.splitlines()[0], '驗收：顯示年月日')
+        self.assertTrue(details.startswith('請照做\n ## 驗收條件'), details)
+        self.assertNotIn('state:', details)
+        # Words appended after a long page stay visible.
+        long_page = page.replace('## 驗收條件', '背景說明。' * 300 + '\n## 驗收條件') + '另外請保留備份'
+        self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '11', card=long_page)
+        self.assertIn('另外請保留備份', ask.sections(self.stored_card('D3'))[3])
+
+    def test_card_shaped_stdin_is_refused_with_the_fix(self):
+        card = ('## 確認 #10「匯入」照這張票做？\n\n- A. 照票做（建議）\n- B. 要調整\n\n'
+                '【詳細資訊】\n## 驗收條件\n- [ ] 改名\n【詳細資訊結束】')
+        with self.assertRaisesRegex(ValueError, 'gh issue view N --json number,title,body'):
+            self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '10', card=card)
+        self.assertFalse(self.decisions.exists() and any(self.decisions.iterdir()))
+
+    def test_tickets_from_one_order_are_confirmed_together(self):
+        calls = self.votes([dict(self.approval, clear_order=False)] * 20)
+        words = '用戶：「三件事一起做」'
+        stdin = '\n'.join([words, self.issue_json(10, '匯入', ['改名']),
+                           self.issue_json(11, '列出小組件', ['列出', '進設定', '提示']),
+                           self.issue_json(12, '套用到全部', ['勾選'])])
+        self.assertIn('DECIDE: D1', self.cli(*self.direct_args, '--as-requested', 'chat',
+                                             '--ticket', '10,11,12', card=stdin))
+        title, _, main, details = ask.sections(self.stored_card('D1'))
+        self.assertEqual(title, '照 #10、#11、#12 這 3 張票做嗎？')
+        for line in ('**#10「匯入」**：驗收 1 項', '**#11「列出小組件」**：驗收 3 項', '驗收：進設定',
+                     '**#12「套用到全部」**：驗收 1 項'):
+            self.assertIn(line, main)
+        self.assertEqual(details.count('三件事一起做'), 1)
+        self.assertIn('其餘項目（#11）：\n- 驗收：提示', details)
+        self.assertEqual(ask.listed_options(self.stored_card('D1')), 'A 全部照票做 / B 要調整')
+        self.assertIn('提示', calls[-1][1])  # advisors still read every issue in full
+        for tickets, text in (('10,11', words + '\n' + self.issue_json(10, '匯入', ['改名'])),
+                              ('10,10', stdin), ('10,x', stdin)):
+            with self.subTest(tickets=tickets), self.assertRaises(ValueError):
+                self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', tickets, card=text)
+        # A mandatory subject in any one ticket still goes to the user, without advisors.
+        risky = stdin.replace('- [ ] 勾選', '- [ ] 刪除使用者資料')
+        self.assertNotEqual(risky, stdin)
+        before = len(calls)
+        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat',
+                                          '--ticket', '10,11,12', card=risky))
+        self.assertEqual(len(calls), before)
+
+    def test_ticket_card_edges_from_review(self):
+        self.votes([dict(self.approval, clear_order=False)] * 40)
+        run = lambda tickets, stdin: self.cli(*self.direct_args, '--as-requested', 'chat',
+                                              '--ticket', tickets, card=stdin).split('DECIDE: ')[1].split()[0]
+        # A three-digit ticket with a 30-character name still fits the 40-character title.
+        key = run('947', self.issue_json(947, '名' * 30, ['改好']))
+        title, _, _, details = ask.sections(self.stored_card(key))
+        self.assertLessEqual(len(title), 40)
+        self.assertTrue(title.startswith('照 #947「名'), title)
+        # No words around the issue: the details quote its opening paragraph, not the JSON.
+        self.assertEqual(details, '用戶說的話照抄。')
+        # A fenced example before the real issue is skipped, not mistaken for the end of input.
+        stdin = ('請做 #43\n```json\n{"number": 7, "body": "sample"}\n```\n'
+                 + self.issue_json(43, '真的票', ['條件甲']))
+        title, _, main, _ = ask.sections(self.stored_card(run('43', stdin)))
+        self.assertEqual((title, main.splitlines()[0]), ('照 #43「真的票」做嗎？', '驗收：條件甲'))
+        # Fences and indentation in the user's words stay text, not a code block.
+        stdin = '請照做：\n```\nrm -rf build\n```\n        縮排的一行\n' + self.issue_json(44, '票', ['條件'])
+        card = self.stored_card(run('44', stdin))
+        self.assertNotRegex(card, r'(?m)^(?:[ \t]*(?:```|~~~)| {4}|\t)')
+        self.assertIn('\\`\\`\\`', card)
+        stdin = '請照做：\n>     ```\n> code\n> ```\n- ~~~\n' + self.issue_json(46, '票', ['條件'])
+        card = self.stored_card(run('46', stdin))
+        self.assertNotRegex(card, r'(?m)(?<!\\)(?:```|~~~)|^> {2,}')
+        # An issue with prose but no list shows its text in the details, as the body promises.
+        bare = json.dumps(dict(number=47, title='票', body='## Problem\nThe dates are wrong.'))
+        _, _, main, details = ask.sections(self.stored_card(run('47', bare)))
+        self.assertIn('原文在詳細資訊', main)
+        self.assertIn('The dates are wrong.', details)
+        prose = json.dumps(dict(number=49, title='票', body='Please show dates in ISO format.'))
+        self.assertEqual(ask.sections(self.stored_card(run('49', prose)))[3].count('ISO format'), 1)
+        prose = json.dumps(dict(number=50, title='票', body='請改日期格式。\n\n## 問題\n日期顯示不一致。'),
+                           ensure_ascii=False)
+        self.assertEqual(ask.sections(self.stored_card(run('50', prose)))[3].count('請改日期格式'), 1)
+        # A four-backtick example around a three-backtick fence is one example.
+        stdin = ('請做 #48\n````md\n```json\n{"number": 7, "body": "sample"}\n```\n````\n'
+                 + self.issue_json(48, '票', ['條件']))
+        self.assertTrue(run('48', stdin).startswith('D'))
+        # A criterion repeated past the preview is still listed in the details.
+        _, _, main, details = ask.sections(self.stored_card(run('45', self.issue_json(45, '票', ['同一條'] * 6))))
+        self.assertIn('（另有 2 項，見詳細資訊）', main)
+        self.assertEqual(details.count('- 驗收：同一條'), 2)
+
+    def test_one_card_for_several_tickets_needs_the_user_to_name_each(self):
+        calls = self.votes([self.approval] * 20)
+        issues = self.issue_json(42, '甲', ['條件甲']) + '\n' + self.issue_json(43, '乙', ['條件乙'])
+        # The order names only #42: the #43 object alone is no evidence the user asked for it.
+        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
+                                          card='請實作 #42\n' + issues))
+        self.assertIn('advisor-resolved A', self.cli(*self.direct_args, '--as-requested', 'chat',
+                                                     '--ticket', '42,43', card='請實作 #42 和 #43\n' + issues))
+        # A number inside the other ticket's own body does not count as the user naming it.
+        self_named = issues.replace('條件乙', 'show 43 rows')
+        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
+                                          card='請實作 #42\n' + self_named))
+        # A count in the user's words is not a ticket number.
+        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
+                                          card='Implement #42 and show 43 rows\n' + issues))
+        self.assertIn('advisor-resolved A', self.cli(*self.direct_args, '--as-requested', 'chat',
+                                                     '--ticket', '42,43', card='請做 42 號和 issue 43\n' + issues))
+        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
+                                          card='請實作 #42，修正第43列的日期格式\n' + issues))
+        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
+                                          card='請實作 #42，清單每頁顯示 43 張票\n' + issues))
+        # A checklist in the user's words does not stand in for a ticket that has none.
+        bare = self.issue_json(42, '甲', ['條件甲']) + '\n' + json.dumps(dict(number=43, title='乙', body='just do it'))
+        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
+                                          card='請實作 #42 和 #43\n- [ ] date shown\n' + bare))
+
     def test_unchanged_issue_needs_criteria_authority_and_clear_votes(self):
         calls = self.votes([self.approval] * 3 + [dict(self.approval, clear_order=False)])
         for order, issue in [('請實作 #42', '稍微改一下'), ('請實作 #42', '修改\n- [ ] 付款'),
