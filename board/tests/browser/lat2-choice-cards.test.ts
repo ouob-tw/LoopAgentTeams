@@ -87,14 +87,14 @@ for (const width of [390, 1280]) {
 		await browser!.tab.until(`!${sendButton(help)}?.disabled`);
 		await shot(browser!.tab, `942-${width}-2-help-chosen`);
 		await evaluate(`${sendButton(help)}.click()`);
-		await browser!.tab.until(`!${cardOf(help)}?.querySelector('form.answer')`);
+		await browser!.tab.until(`!!${cardOf(help)}?.innerText.includes('已送出')`);
 
 		await evaluate(`[...${cardOf(multi)}.querySelectorAll('input[type=checkbox]')].slice(0, 2).forEach((box) => box.click())`);
 		await browser!.tab.until(`!${sendButton(multi)}?.disabled`);
 		await evaluate(`${cardOf(multi)}.scrollIntoView({ block: 'center' })`);
 		await shot(browser!.tab, `942-${width}-3-multi-ticked`);
 		await evaluate(`${sendButton(multi)}.click()`);
-		await browser!.tab.until(`!${cardOf(multi)}?.querySelector('form.answer')`);
+		await browser!.tab.until(`!!${cardOf(multi)}?.innerText.includes('已送出')`);
 		await shot(browser!.tab, `942-${width}-4-sent`);
 
 		const answers = fixture.helperArgs('answer').map((args) => args.filter((arg) => /^--(?:id|select)=/.test(arg) || /^D\d$/.test(arg)).join(' '));

@@ -703,10 +703,11 @@ class Questions(unittest.TestCase):
         return ask.fields((self.decisions / f'{key}.md').read_text())
 
     def test_cards_must_be_choice_questions(self):
-        self.votes(['human'] * 4)
+        self.votes(['human'] * 20)
         # No options, one option, or mixed single and multiple choice: refused with the fix.
         for card in ('## 帳號叫什麼？\n請告訴我帳號名稱。', '## 要合併嗎？\n\n- A. 合併',
-                     '## 要什麼？\n\n- A. 甲\n- B. 乙\n- [ ] 丙'):
+                     '## 要什麼？\n\n- A. 甲\n- B. 乙\n- [ ] 丙', '## 要哪個？\n\n- A. 同意\n- A. 取消',
+                     '## 要哪個？\n\n- A.  \n- B.  ', '## 要哪個？\n說明。\n\n➡️ 建議：\n- A. 甲\n- B. 乙'):
             with self.assertRaisesRegex(ValueError, r'- A\. <option>.*- \[ \] <option>'):
                 self.cli('ask', '--subject', 'none', '--category', 'other', card=card)
         self.assertFalse(self.decisions.exists())
@@ -720,8 +721,12 @@ class Questions(unittest.TestCase):
         self.assertEqual(self.decision_fields('D2')['options'], '多選：一排幾個 / 圖示大小')
         question = questions.parse_questions(self.panel.read_text())[-1]
         self.assertEqual(questions.parse_question_options(question).kind, 'multi')
+        # A single optional checkbox is a valid multiple-choice card.
+        self.cli('ask', '--subject', 'none', '--category', 'other', card='## 要通知你嗎？\n\n- [ ] 通知我')
+        self.assertEqual(self.decision_fields('D3')['options'], '多選：通知我')
 
     def test_help_cards_get_the_done_option(self):
+        self.votes(['human'] * 40)
         for i, card in enumerate(('## 請登入後台\n請在瀏覽器登入。',
                                   '## 請登入後台\n請在瀏覽器登入。\n\n- 已完成',
                                   '## 請登入後台\n請在瀏覽器登入。\n\n【詳細資訊】\n網址見下\n【詳細資訊結束】'), 1):
@@ -732,6 +737,20 @@ class Questions(unittest.TestCase):
             options = questions.parse_question_options(question)
             self.assertEqual([(o.key, o.label) for o in options.options], [('A', '已完成')])
         self.assertEqual(questions.question_details(question), '網址見下')
+        # The option goes before the ➡️ paragraph and the 【示意】 links, where the board reads options;
+        # done lines quoted in the details stay as written.
+        cards = {'## 請登入\n請登入後台。\n\n➡️ 登入之後告訴我。\n\n【示意】https://example.com/a':
+                     ('➡️ 登入之後告訴我。', None),
+                 '## 請登入\n請登入後台。\n\n- B. 已完成\n\n【詳細資訊】\n清單：\n- [ ] 已完成\n【詳細資訊結束】':
+                     ('', '清單：\n- [ ] 已完成')}
+        for i, (card, (recommendation, details)) in enumerate(cards.items(), 4):
+            self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh', card=card)
+            self.assertEqual(self.decision_fields(f'D{i}')['options'], 'A 已完成')
+            question = questions.parse_questions(self.panel.read_text())[-1]
+            options = questions.parse_question_options(question)
+            self.assertEqual([(o.key, o.label) for o in options.options], [('A', '已完成')])
+            self.assertTrue(questions.question_recommendation(question).startswith(recommendation))
+            self.assertEqual(questions.question_details(question), details)
         for card in ('## 請登入\n\n- A. 已完成\n- B. 做不到', '## 請登入\n\n- A. 好了'):
             with self.assertRaisesRegex(ValueError, 'help card'):
                 self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh', card=card)

@@ -59,55 +59,82 @@ def sections(card):
     return title, body, main, details
 
 
-SINGLE = r'^(?:- )?([A-Z])\.[ \t]+(.+)$'
+# The board's selector reads options only from this part of the card (questions.py in lat-legacy).
+SINGLE = r'^(?:- )?([A-Z])\.[ \t]+(\S.*)$'
 MULTI = r'^- \[[ xX]\][ \t]+(\S.*)$'
+RECOMMENDATION = r'(?:\A|\n[ \t]*\n)(?=➡)'
+VISUALS = r'(?:^【示意】.*\n*)+\Z'
 DONE = '已完成'
 CHOICE_HELP = ('Write a multiple-choice card: single choice as "- A. <option>" lines (at least two), '
                'or multiple choice as "- [ ] <option>" lines, never both. ')
 
 
+def regions(card):
+    """Title, the selectable text, the ➡️ recommendation, details and trailing 【示意】 links."""
+    title, _, main, details = sections(card)
+    visuals = re.search(VISUALS, main, re.M)
+    if visuals:
+        main, visuals = main[:visuals.start()].rstrip('\n'), visuals[0].strip('\n')
+    marker = re.search(RECOMMENDATION, main)
+    recommendation = main[marker.end():].strip('\n') if marker else ''
+    selectable = main[:marker.start()].rstrip('\n') if marker else main
+    return title, selectable, recommendation, details, visuals or ''
+
+
+def found(selectable):
+    return re.findall(SINGLE, selectable, re.M), re.findall(MULTI, selectable, re.M)
+
+
 def parse(card):
-    title, body, main, _ = sections(card)
-    return title, body, dict(re.findall(SINGLE, main, re.M))
+    title, body, _, _ = sections(card)
+    return title, body, dict(found(regions(card)[1])[0])
 
 
 def listed_options(card):
     """The decision record's options line: letters, a multiple-choice list or free text."""
-    _, _, main, _ = sections(card)
-    single = re.findall(SINGLE, main, re.M)
+    single, multi = found(regions(card)[1])
     if single:
         return ' / '.join(f'{key} {label}' for key, label in dict(single).items())
-    multi = re.findall(MULTI, main, re.M)
     return '多選：' + ' / '.join(multi) if multi else '自由作答'
 
 
-def choices(card, category, free_text):
-    """Make a new card a choice question; help cards get the single option A. 已完成."""
-    if category == 'help':
-        # A bare "- 已完成" or "- [ ] 已完成" means the done option; fix it rather than ask again.
-        card = re.sub(r'^- (?:\[[ xX]\] )?' + DONE + r'[ \t]*$', f'- A. {DONE}', card, flags=re.M)
-        _, _, main, _ = sections(card)
-        single, multi = re.findall(SINGLE, main, re.M), re.findall(MULTI, main, re.M)
-        if not single and not multi:
-            head, marker, tail = card.partition('\n【詳細資訊】')
-            card = head.rstrip('\n') + f'\n\n- A. {DONE}\n' + (f'\n{marker.lstrip()}{tail}' if marker else '')
-            sections(card)
-            return card
-        if multi or [label.strip() for _, label in single] != [DONE]:
-            raise ValueError(f'A help card has the single option "- A. {DONE}" only; '
-                             'omit the options and the tool adds it')
+def help_card(card):
+    """A help card's only option is - A. 已完成: add it when missing and correct a bare done line."""
+    title, selectable, recommendation, details, visuals = regions(card)
+    fixed = re.sub(r'^(?:- (?:\[[ xX]\] )?|(?:- )?[A-Z]\.[ \t]+)' + DONE + r'[ \t]*$',
+                   f'- A. {DONE}', selectable, flags=re.M)
+    single, multi = found(fixed)
+    if not single and not multi:
+        fixed = fixed.rstrip('\n') + f'\n\n- A. {DONE}'
+    elif multi or single != [('A', DONE)]:
+        raise ValueError(f'A help card has the single option "- A. {DONE}" only; '
+                         'omit the options and the tool adds it')
+    if fixed == selectable:
         return card
-    _, _, main, _ = sections(card)
-    single, multi = re.findall(SINGLE, main, re.M), re.findall(MULTI, main, re.M)
+    parts = [f'## {title}\n{fixed.strip(chr(10))}', recommendation,
+             details and f'【詳細資訊】\n{details}\n【詳細資訊結束】', visuals]
+    card = '\n\n'.join(filter(None, parts))
+    sections(card)
+    return card
+
+
+def choices(card, category, free_text):
+    """Make a new card a choice question the board can answer."""
+    if category == 'help':
+        return help_card(card)
+    single, multi = found(regions(card)[1])
     if single and multi:
         raise ValueError(CHOICE_HELP + 'This card mixes "- A." and "- [ ]" items.')
     if not single and not multi:
         if free_text:
             return card
-        raise ValueError(CHOICE_HELP + 'This card has no options. Only a question that needs typed '
-                         'input, such as an account name, may pass --free-text.')
-    if len(single or multi) < 2:
-        raise ValueError(CHOICE_HELP + 'This card has only one option.')
+        raise ValueError(CHOICE_HELP + 'This card has no options before its ➡️ paragraph. Only a question '
+                         'that needs typed input, such as an account name, may pass --free-text.')
+    keys = [key for key, _ in single]
+    if len(set(keys)) != len(keys):
+        raise ValueError(CHOICE_HELP + 'Give each option its own letter.')
+    if single and len(single) < 2:
+        raise ValueError(CHOICE_HELP + 'This card has only one single-choice option.')
     return card
 
 
