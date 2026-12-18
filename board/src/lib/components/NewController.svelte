@@ -566,7 +566,7 @@
 					{@const noLat = !target && !isLatClient(client)}
 					<label class:off={noLat} title={noLat ? AGY_NO_LAT_REASON : undefined}>
 						<input type="radio" name="client" value={client} checked={form.client === client} disabled={noLat} onchange={() => chooseClient(client)} />
-						{CLIENT_LABEL[client]}{#if noLat}<small>（不能開 LAT）</small>{/if}
+						{CLIENT_LABEL[client]}{#if noLat}<small>不能開 LAT</small>{/if}
 					</label>
 				{/each}
 			</div>
@@ -858,6 +858,7 @@
 		color: var(--muted);
 	}
 	.clients small {
+		margin-left: 0.3em;
 		font-size: max(0.75rem, var(--min-font, 0px));
 	}
 	.tab-name,

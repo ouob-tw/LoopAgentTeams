@@ -32,6 +32,16 @@
       "tests": [
         "board/tests/server/launch-agy.test.ts"
       ]
+    },
+    {
+      "paths": [
+        "board/src/lib/components/NewController.svelte",
+        "board/src/lib/board/launch.ts",
+        "board/src/lib/board/models.ts"
+      ],
+      "tests": [
+        "board/tests/browser/new-agent-agy-page.test.ts"
+      ]
     }
   ]
 }
