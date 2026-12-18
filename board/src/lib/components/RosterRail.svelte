@@ -20,10 +20,12 @@
 	import { dismissedLaunches } from '#lib/board/launch-cards.svelte.ts';
 	import { folderName } from '#lib/board/folder-search.ts';
 	import { LAUNCH_STATE_TEXT, type LaunchCard } from '#lib/board/launch.ts';
+	import { TRUST_WAIT_TAG } from '#lib/board/trust-confirm.ts';
 
 	let {
 		controllers,
 		launching = [],
+		trusting = new Set(),
 		currentId,
 		onopen,
 		onlaunch,
@@ -33,6 +35,8 @@
 		controllers: Controller[];
 		/** Controllers launched and not bound yet: a mark each above the others, opening the launched agent's page, or the new-controller page while it cannot be found. */
 		launching?: LaunchCard[];
+		/** Launches waiting for a folder-trust answer (#941): their marks are framed yellow. */
+		trusting?: Set<string>;
 		currentId: string | null;
 		onopen: (id: string) => void;
 		onlaunch: (launch: LaunchCard) => void;
@@ -57,7 +61,7 @@
 	const menuLaunch = $derived(menu && launches.find((launch) => launch.id === menu?.id && launch.state !== 'starting'));
 	onMount(() => dismissedLaunches.load());
 	const launchLabel = (launch: LaunchCard) =>
-		`${folderName(launch.scope ?? launch.folder)}${launch.hcomName ? ` @${lastSegment(launch.hcomName)}` : ''}：${LAUNCH_STATE_TEXT[launch.state]}`;
+		`${folderName(launch.scope ?? launch.folder)}${launch.hcomName ? ` @${lastSegment(launch.hcomName)}` : ''}：${trusting.has(launch.id) ? TRUST_WAIT_TAG : LAUNCH_STATE_TEXT[launch.state]}`;
 
 	const label = (controller: Controller) =>
 		`${controller.project} @${lastSegment(controller.hcomName)}：${STATUS_LABEL[controller.status]}` +
@@ -71,7 +75,9 @@
 	{#each launches as launch (launch.id)}
 		<button
 			class="entry"
+			class:trusting={trusting.has(launch.id)}
 			data-launch={launch.id}
+			data-trust-wait={trusting.has(launch.id) ? '' : undefined}
 			aria-label={launchLabel(launch)}
 			title={launch.state === 'starting' ? launchLabel(launch) : `${launchLabel(launch)}（按右鍵可關閉）`}
 			onclick={() => onlaunch(launch)}
@@ -184,6 +190,10 @@
 	}
 	.entry.current {
 		border-color: var(--accent);
+	}
+	/* Waiting for the user's folder-trust answer (#941). */
+	.entry.trusting {
+		border: 2px solid var(--warn);
 	}
 	/* Reaches half the rail's gap (and the border) above and below, so neighbouring marks touch,
 	   and sideways to the edges of the rail (which clips it), so the pointer is over a mark, and

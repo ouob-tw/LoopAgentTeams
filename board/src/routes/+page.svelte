@@ -23,6 +23,7 @@
 	import { voice } from '#lib/board/voice.svelte.ts';
 	import { folderName, lastSegment, shortName, workspaceFolders } from '#lib/board/agents.ts';
 	import { launchLink, type LaunchCard } from '#lib/board/launch.ts';
+	import { onLaunchPage, onTaskPage, onWorkspacePage, trustFrom, trustWaits } from '#lib/board/trust-confirm.ts';
 	import { remember, remembered, type Column } from '#lib/board/prefs.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import { FOCUS_GONE, FOCUS_WAIT_MS, focusIn, focusOf, pdFocusId, type PushFocus } from '#lib/board/push-focus.ts';
@@ -177,6 +178,12 @@
 	const controllers = $derived(board.snapshot.controllers);
 	// Missing from a server from before #689.
 	const launching = $derived(board.snapshot.launching ?? []);
+	/** What waits for a folder-trust answer (#941), for the roster's and the lists' yellow marks. */
+	const trustWaiting = $derived(trustWaits(board.trust));
+	/** Questions the new-controller page shows that no roster launch card marks: 新建 is marked instead. */
+	const trustUnmarked = $derived(
+		trustFrom(board.trust, onLaunchPage).some(({ origin }) => origin.kind !== 'controller' || !launching.some((card) => card.id === origin.launchId))
+	);
 	const inbox = $derived(board.snapshot.inbox);
 	const agents = $derived(board.snapshot.agents);
 	/** The board asks as inbox rows: those not ended are in the inbox, the ended ones among the processed. */
@@ -851,9 +858,11 @@
 		class="tool"
 		class:icon={short}
 		class:current={view?.kind === 'launch'}
+		class:trust-wait={trustUnmarked}
+		data-trust-wait={trustUnmarked ? '' : undefined}
 		onclick={openLaunch}
-		aria-label={short ? '新建主控' : undefined}
-		title="選 client、資料夾與第一句話，在 Herdr 開一個新的主控"
+		aria-label={short ? (trustUnmarked ? '新建主控：有資料夾等你確認' : '新建主控') : trustUnmarked ? '新建：有資料夾等你確認' : undefined}
+		title={trustUnmarked ? '有資料夾等你確認，點進去回答' : '選 client、資料夾與第一句話，在 Herdr 開一個新的主控'}
 	>
 		<Plus size="1.1em" />{short ? '' : '新建'}
 	</button>
@@ -890,6 +899,7 @@
 				<RosterRail
 					controllers={rosterControllers}
 					{launching}
+					trusting={trustWaiting.launches}
 					currentId={view?.kind === 'controller' ? view.id : null}
 					onopen={openController}
 					onlaunch={openLaunchCard}
@@ -924,7 +934,7 @@
 						{@render openSettings()}
 					</span>
 				</header>
-				<Roster controllers={rosterControllers} {launching} currentId={view?.kind === 'controller' ? view.id : null} onopen={openController} onlaunch={openLaunchCard} />
+				<Roster controllers={rosterControllers} {launching} trusting={trustWaiting.launches} currentId={view?.kind === 'controller' ? view.id : null} onopen={openController} onlaunch={openLaunchCard} />
 			</div>
 		</nav>
 		{@render resize('roster')}
@@ -991,11 +1001,11 @@
 			{:else if middle === 'resource'}
 				<ResourceList onopen={openAgent} />
 			{:else if middle === 'automation'}
-				<AutomationList automation={periodicAutomation} currentId={taskId} onopen={openTask} onnew={() => navigation.go({ kind: 'automation-edit', id: null }, true)} />
+				<AutomationList automation={periodicAutomation} trusting={trustWaiting.tasks} currentId={taskId} onopen={openTask} onnew={() => navigation.go({ kind: 'automation-edit', id: null }, true)} />
 			{:else if middle === 'events'}
-				<EventTaskList tasks={eventTasks} timeZone={board.automation.timeZone} currentId={taskId} onopen={openTask} />
+				<EventTaskList tasks={eventTasks} trusting={trustWaiting.tasks} timeZone={board.automation.timeZone} currentId={taskId} onopen={openTask} />
 			{:else if middle === 'agents'}
-				<AgentList {agents} {controllers} {workspaces} currentId={agentId} {newIn} onopen={openAgent} onnew={openNewAgent} />
+				<AgentList {agents} {controllers} {workspaces} trusting={trustWaiting.workspaces} currentId={agentId} {newIn} onopen={openAgent} onnew={openNewAgent} />
 				<ClosedAgents {closed} currentId={agentId} onopen={openAgent} />
 			{:else}
 				{#if board.pd && !board.pd.snapshot.ok}
@@ -1128,6 +1138,7 @@
 						</div>
 					{/if}
 				{:else if view.kind === 'automation'}
+					{#if taskView}<FolderTrustConfirm waiting={trustFrom(board.trust, onTaskPage(taskView.task.id))} />{/if}
 					{#if taskView && isEventView(taskView)}
 						<!-- Another task is a new page: nothing pressed on the last one carries over. -->
 						{#key taskView.task.id}
@@ -1172,9 +1183,11 @@
 						<p class="empty">這個任務已不存在。</p>
 					{/if}
 				{:else if view.kind === 'launch'}
+					<FolderTrustConfirm waiting={trustFrom(board.trust, onLaunchPage)} />
 					<NewController {controllers} {agents} {workspaces} stamp={board.snapshot.generatedAt} onopen={openController} onagent={openAgent} onfolderfocus={(focused) => (folderFocused = focused)} />
 				{:else if view.kind === 'new-agent'}
 					{#if newTarget}
+						<FolderTrustConfirm waiting={trustFrom(board.trust, onWorkspacePage(newTarget.workspace))} />
 						<NewController {controllers} {agents} {workspaces} stamp={board.snapshot.generatedAt} onopen={openController} onagent={openAgent} onfolderfocus={(focused) => (folderFocused = focused)} target={newTarget} />
 					{:else}
 						<p class="empty">Herdr 裡已經沒有這個工作區。</p>
@@ -1267,7 +1280,6 @@
 
 <Settings bind:this={settings} onusagestyle={(style) => void board.setUsageStyle(style)} ontranslatemode={(mode) => void board.setTranslateMode(mode)} />
 <UnattendedDrawer controllers={herdrControllers} />
-<FolderTrustConfirm waiting={board.trust} />
 
 <style>
 	.dock {
@@ -1638,6 +1650,11 @@
 	.tool.icon {
 		width: 2em;
 		padding: 0;
+	}
+	/* A folder-trust question waits on the new-controller page with no roster card to mark it (#941). */
+	.tool.trust-wait {
+		border: 2px solid var(--warn);
+		color: var(--warn);
 	}
 	/* The link is down. On e-ink the light theme's dark red reads as black, so it adds a thick frame;
 	   a disabled button there is grey, but this one is only disabled while it turns. */

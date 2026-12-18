@@ -21,7 +21,10 @@ function agentPart(value: unknown): LaunchRequest['agent'] | undefined {
 	if (value === undefined || value === null) return null;
 	// One line in a tab's title, short enough for Herdr's tab bar.
 	const tabName = titleText((value as Record<string, unknown>).tabName, TAB_NAME_MAX);
-	return tabName === undefined ? undefined : { tabName };
+	if (tabName === undefined) return undefined;
+	// The form's own workspace, where a folder-trust question is shown (#941); anything else is left out.
+	const from = (value as Record<string, unknown>).from;
+	return typeof from === 'string' && from ? { tabName, from } : { tabName };
 }
 
 /** The workspace as the form chose it; null when none was sent, undefined when it is not one. */

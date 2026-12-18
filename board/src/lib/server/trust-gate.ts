@@ -16,7 +16,7 @@ import type { AgentClient } from '../board/automation.ts';
 import type { BoardConfig } from './config.ts';
 import { createFolderTrust, folderPlaces } from './folder-trust.ts';
 import { log } from './log.ts';
-import type { TrustAnswer, TrustConfirmation, TrustExtra } from '../board/trust-confirm.ts';
+import type { TrustAnswer, TrustConfirmation, TrustExtra, TrustOrigin } from '../board/trust-confirm.ts';
 
 export type { TrustAnswer, TrustConfirmation, TrustExtra };
 
@@ -370,7 +370,14 @@ const trustOfFiles = new Map<string, ReturnType<typeof createFolderTrust>>();
  * launch then goes ahead as it did before, with the failure in the log). `ok: false` only when the
  * user cancelled or did not answer a confirmation: nothing was trusted and nothing must start.
  */
-export async function ensureFolderTrust(config: Pick<BoardConfig, 'trustFiles' | 'trustWrite' | 'trustConfirmMs' | 'now'>, client: AgentClient, folder: string, confirmations = trustConfirmations): Promise<TrustOutcome> {
+export async function ensureFolderTrust(
+	config: Pick<BoardConfig, 'trustFiles' | 'trustWrite' | 'trustConfirmMs' | 'now'>,
+	client: AgentClient,
+	folder: string,
+	confirmations = trustConfirmations,
+	/** The launch the question is shown with (#941). */
+	origin: TrustOrigin = { kind: 'other' }
+): Promise<TrustOutcome> {
 	const files = config.trustFiles;
 	if (!config.trustWrite || !isAbsolute(folder)) return { ok: true };
 	const key = `${files.claude}\0${files.codex}`;
@@ -391,7 +398,7 @@ export async function ensureFolderTrust(config: Pick<BoardConfig, 'trustFiles' |
 	if (extras.length) {
 		record('asked', { extras: extras.map((extra) => extra.kind) });
 		const shown = extras.map((extra) => ({ ...extra, shown: shownFile(extra.file, where) }));
-		const answer = await confirmations.ask({ client, folder: where, extras: shown, since: new Date(config.now()).toISOString() }, config.trustConfirmMs);
+		const answer = await confirmations.ask({ origin, client, folder: where, extras: shown, since: new Date(config.now()).toISOString() }, config.trustConfirmMs);
 		// The choice is logged now; `user-trusted` only once the write is confirmed (or `failed`, with the choice).
 		if (answer !== 'trust') record(answer === 'cancel' ? 'user-cancelled' : 'user-no-answer');
 		if (answer === 'cancel') return { ok: false, reason: '你取消了：資料夾含額外設定，沒有信任，也沒有啟動。' };

@@ -8,15 +8,16 @@
 	import { lastSegment } from '#lib/board/agents.ts';
 	import { folderName } from '#lib/board/folder-search.ts';
 	import { CLIENT_LABEL, LAUNCH_CARD_TAG, LAUNCH_STATE_TEXT, type LaunchCard } from '#lib/board/launch.ts';
+	import { TRUST_WAIT_TAG } from '#lib/board/trust-confirm.ts';
 	import LaunchMark from './LaunchMark.svelte';
 	import LaunchMenu from './LaunchMenu.svelte';
 
-	let { launch, onopen, ondismiss }: { launch: LaunchCard; onopen: () => void; ondismiss: (id: string) => void } = $props();
+	let { launch, trusting = false, onopen, ondismiss }: { launch: LaunchCard; /** Waiting for a folder-trust answer (#941): framed yellow, its page asks. */ trusting?: boolean; onopen: () => void; ondismiss: (id: string) => void } = $props();
 
 	const project = $derived(folderName(launch.scope ?? launch.folder));
 	// Without an HCOM name, the client it was started in.
 	const handle = $derived(launch.hcomName ? `@${lastSegment(launch.hcomName)}` : CLIENT_LABEL[launch.client]);
-	const text = $derived(LAUNCH_STATE_TEXT[launch.state]);
+	const text = $derived(trusting ? TRUST_WAIT_TAG : LAUNCH_STATE_TEXT[launch.state]);
 	const label = $derived(`${project} ${launch.hcomName ? `@${launch.hcomName}` : ''}：${text}${launch.error ? `（${launch.error}）` : ''}`);
 	const over = $derived(launch.state !== 'starting');
 	/** Where the right-click menu is open, if it is. */
@@ -26,7 +27,9 @@
 <div
 	class="person launch"
 	class:over
+	class:trusting
 	data-launch={launch.id}
+	data-trust-wait={trusting ? '' : undefined}
 	data-state={launch.state}
 	title={over ? `${label}（按右鍵可關閉）` : label}
 	role="group"
@@ -43,7 +46,7 @@
 	<span class="who">
 		<LaunchMark state={launch.state} />
 		<span class="handle">{handle}</span>
-		<span class="tag">{LAUNCH_CARD_TAG[launch.state]}</span>
+		<span class="tag">{trusting ? TRUST_WAIT_TAG : LAUNCH_CARD_TAG[launch.state]}</span>
 	</span>
 	<span class="phase">{text}</span>
 	{#if over}
@@ -109,6 +112,15 @@
 	.phase {
 		font-size: max(0.8rem, var(--min-font, 0px));
 		color: var(--muted);
+	}
+	/* Waiting for the user's folder-trust answer (#941). */
+	.trusting {
+		border: 2px solid var(--warn);
+	}
+	.trusting .phase,
+	.trusting .tag {
+		color: var(--warn);
+		font-weight: 700;
 	}
 	.over[data-state='failed'] .phase {
 		color: var(--danger);

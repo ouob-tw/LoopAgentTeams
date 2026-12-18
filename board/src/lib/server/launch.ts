@@ -12,6 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { ensureFolderTrust } from './trust-gate.ts';
+import type { TrustOrigin } from '../board/trust-confirm.ts';
 import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { defaultEffort, modelArgs } from '../board/models.ts';
@@ -209,7 +210,7 @@ export async function frontWhileLaunching(
 }
 
 /** Start a launch. A test device's request makes it the owner of the agent once it runs. */
-export async function startLaunch(board: Board, request: LaunchRequest): Promise<{ status: number; body: LaunchResponse }> {
+export async function startLaunch(board: Board, request: LaunchRequest, from: { taskId?: string } = {}): Promise<{ status: number; body: LaunchResponse }> {
 	const owner = actingTestDevice()?.id ?? null;
 	const id = randomUUID();
 	// A controller's card is on the roster from the moment it is sent (#689), also while launches
@@ -221,7 +222,13 @@ export async function startLaunch(board: Board, request: LaunchRequest): Promise
 		// A folder holding extra settings waits for the user's answer here, before the queue: the
 		// launches behind it (and the automation runs) go on meanwhile (#775). Once trusted, the gate
 		// in launchAgent finds the folder trusted and does not ask again.
-		const trustStop = await askTrustFirst(board, request);
+		// The question is shown on the page that started the launch (#941).
+		const origin: TrustOrigin = from.taskId
+			? { kind: 'task', taskId: from.taskId }
+			: controller
+				? { kind: 'controller', launchId: id }
+				: { kind: 'agent', launchId: id, workspace: request.agent?.from ?? (request.workspace?.kind === 'existing' ? request.workspace.id : null) };
+		const trustStop = await askTrustFirst(board, request, origin);
 		return await inLaunchQueue(async () => {
 			const made = await attempt(board, request, owner, id, trustStop);
 			return { value: { status: made.status, body: made.body }, follow: made.follow };
@@ -233,13 +240,13 @@ export async function startLaunch(board: Board, request: LaunchRequest): Promise
 
 /** The user's answer about the folder's extra settings (#775), asked outside the launch queue.
  *  The reason the launch must stop (cancelled, no answer), or null to go on. */
-async function askTrustFirst(board: Board, request: LaunchRequest): Promise<string | null> {
+async function askTrustFirst(board: Board, request: LaunchRequest, origin: TrustOrigin): Promise<string | null> {
 	if (!isAbsolute(request.folder) || !isFolderThere(request.folder)) return null;
 	const resolved = resolveFolder(request.folder);
 	if ('reason' in resolved) return null;
 	// A controller outside Git without `git init` is refused later: trust nothing and ask nothing for it.
 	if (!request.agent && !request.gitInit && !gitRoot(resolved.folder)) return null;
-	const trusted = await ensureFolderTrust(board.config, request.client, resolved.folder);
+	const trusted = await ensureFolderTrust(board.config, request.client, resolved.folder, undefined, origin);
 	return trusted.ok ? null : trusted.reason;
 }
 

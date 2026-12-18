@@ -107,7 +107,7 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 					agent: { tabName: '', tag: spec.tag },
 					model: spec.model,
 					effort: spec.effort
-				});
+				}, { taskId: spec.taskId });
 				if (!body.ok) return { ok: false, reason: body.reason ?? '原因不明' };
 				const name = body.entry?.hcomName;
 				if (!name) return { ok: false, reason: 'hcom 沒有給 Agent 名稱，無法追蹤這次執行；請到 Herdr 分頁查看並自行關閉' };

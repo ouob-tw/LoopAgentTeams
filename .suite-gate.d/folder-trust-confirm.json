@@ -14,10 +14,19 @@
     },
     {
       "paths": [
+        "board/src/lib/board/trust-confirm.ts"
+      ],
+      "tests": [
+        "board/tests/unit/trust-confirm.test.ts"
+      ]
+    },
+    {
+      "paths": [
         "board/src/lib/server/trust-gate.ts",
         "board/src/lib/server/launch.ts",
         "board/src/lib/board/trust-confirm.ts",
         "board/src/routes/api/folder-trust/+server.ts",
+        "board/src/routes/api/launches/+server.ts",
         "board/src/routes/api/events/+server.ts"
       ],
       "tests": [
@@ -28,8 +37,18 @@
     {
       "paths": [
         "board/src/lib/components/FolderTrustConfirm.svelte",
+        "board/src/lib/components/LaunchRosterCard.svelte",
+        "board/src/lib/components/Roster.svelte",
+        "board/src/lib/components/RosterRail.svelte",
+        "board/src/lib/components/AgentList.svelte",
+        "board/src/lib/components/AutomationList.svelte",
+        "board/src/lib/components/EventTaskList.svelte",
         "board/src/lib/board/trust-confirm.ts",
+        "board/src/lib/board/launching.svelte.ts",
         "board/src/lib/board/live.svelte.ts",
+        "board/src/lib/server/automation.ts",
+        "board/src/lib/server/automation-host.ts",
+        "board/src/lib/server/automation-agent.ts",
         "board/src/routes/+page.svelte"
       ],
       "tests": [
