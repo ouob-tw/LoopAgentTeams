@@ -465,6 +465,15 @@ class Questions(unittest.TestCase):
         ask.save(self.root, 'sid', '## Pick\n\n- A. Yes\n- B. No', 'build')
         self.assertIn('\nD1 · r1 · 待答', self.panel.read_text())
         self.assertFalse((self.lat / 'questions/retired.md').exists())
+        # The successor's binding can keep the older root panel file for the round.
+        legacy = self.lat / 'questions-orch.md'
+        legacy.write_text('')
+        bindings = self.root / 'herdr/plugins/config/lat.panel/bindings.json'
+        bindings.parent.mkdir(parents=True)
+        bindings.write_text(json.dumps(dict(version=2, bindings=dict(sid2=dict(
+            workspace=str(self.root), questions_path=str(legacy))))))
+        ask.save(self.root, 'sid', '## Pick\n\n- A. Yes\n- B. No', 'build')
+        self.assertIn('\nD2 · r1 · 待答', legacy.read_text())
 
     def test_linked_worktree_publishes_to_main(self):
         git = shutil.which('git', path=os.defpath)

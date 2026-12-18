@@ -181,20 +181,21 @@ def pending(workspace, sid):
 
 
 def controller(sid, fallback=None):
-    """The HCOM name of the controller that owns this session, whoever runs the command (#946).
+    """The HCOM name and session ID of the controller that owns this session, whoever runs the
+    command (#946).
 
     An executor's ledger command can raise a question; it still belongs on the controller's panel,
     and after a handover on the successor's."""
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'lat2/sessions'
-    name, seen = None, set()
+    name, owner, seen = None, sid, set()
     while re.fullmatch('[A-Za-z0-9_-]+', sid or '') and sid not in seen:
         seen.add(sid)
         record = next((r for path in sorted(state.glob(f'*-{sid}.json')) if (r := _record(path, sid))), None)
         if not record:
             break
-        name = record['agent']
+        name, owner = record['agent'], sid
         sid = record.get('successor_session') if record.get('status') == 'inactive' else None
-    return name or fallback or os.environ.get('HCOM_INSTANCE_NAME') or sid
+    return name or fallback or os.environ.get('HCOM_INSTANCE_NAME') or owner, owner
 
 
 def _record(path, sid):
@@ -207,22 +208,23 @@ def _record(path, sid):
 
 
 def panel_name(sid, owner=None):
-    name = re.sub('[^A-Za-z0-9_-]+', '-', controller(sid, owner)).strip('-_').lower()
+    name, session_id = controller(sid, owner)
+    name = re.sub('[^A-Za-z0-9_-]+', '-', name).strip('-_').lower()
     if not name:
         raise ValueError('HCOM name has no safe filename characters')
-    return name
+    return name, session_id
 
 
 def on_panel(workspace, sid, key, owner=None):
     """Whether the controller's own panel lists this question (either panel file layout)."""
-    name = panel_name(sid, owner)
+    name, _ = panel_name(sid, owner)
     return any(path.exists() and f'\n{key} · r' in path.read_text()
                for path in (shared(workspace) / 'questions' / f'{name}.md',
                             workspace / '.lat' / f'questions-{name}.md'))
 
 
 def publish(workspace, sid, key, title, body, owner=None):
-    name = panel_name(sid, owner)
+    name, owner_sid = panel_name(sid, owner)
     panel = shared(workspace) / 'questions' / f'{name}.md'
     legacy = workspace / '.lat' / f'questions-{name}.md'
     if legacy.exists():
@@ -230,7 +232,7 @@ def publish(workspace, sid, key, title, body, owner=None):
         directory = os.environ.get('HERDR_PLUGIN_CONFIG_DIR') or config / 'herdr/plugins/config/lat.panel'
         bindings = Path(directory).expanduser() / 'bindings.json'
         data = json.loads(bindings.read_text()) if bindings.exists() else {}
-        bound = data.get('bindings', {}).get(sid, {}) if data.get('version') == 2 else {}
+        bound = data.get('bindings', {}).get(owner_sid, {}) if data.get('version') == 2 else {}
         if bound.get('workspace') == str(workspace) and bound.get('questions_path') in (str(panel), str(legacy)):
             panel = Path(bound['questions_path'])
         elif re.search(r' · r[1-9][0-9]* · 待答[ \t]*$', legacy.read_text(), re.M):
@@ -357,7 +359,7 @@ def escalation_card(row_id, ticket, stage, finding):
     return (f'## 第 {row_id} 列審查三輪仍有問題，接下來怎麼處理？\n'
             f'{work}連審三輪都還有會影響使用的問題，這列和依賴它的工作先停住。\n\n'
             '- A. 再修一輪\n- B. 接受目前結果，問題記成後續票\n- C. 放棄這一列\n\n'
-            '➡️ 建議 A：問題還沒解決，再修一輪最穩。\n\n'
+            '➡️ 建議 A：問題還在，先再修一輪。\n\n'
             f'【詳細資訊】\n{work}，最後一輪審查發現：\n{finding}\n【詳細資訊結束】')
 
 
