@@ -340,6 +340,9 @@ class Questions(unittest.TestCase):
         self.assertIn('The dates are wrong.', details)
         prose = json.dumps(dict(number=49, title='票', body='Please show dates in ISO format.'))
         self.assertEqual(ask.sections(self.stored_card(run('49', prose)))[3].count('ISO format'), 1)
+        prose = json.dumps(dict(number=50, title='票', body='請改日期格式。\n\n## 問題\n日期顯示不一致。'),
+                           ensure_ascii=False)
+        self.assertEqual(ask.sections(self.stored_card(run('50', prose)))[3].count('請改日期格式'), 1)
         # A four-backtick example around a three-backtick fence is one example.
         stdin = ('請做 #48\n````md\n```json\n{"number": 7, "body": "sample"}\n```\n````\n'
                  + self.issue_json(48, '票', ['條件']))
@@ -366,6 +369,8 @@ class Questions(unittest.TestCase):
                                           card='Implement #42 and show 43 rows\n' + issues))
         self.assertIn('advisor-resolved A', self.cli(*self.direct_args, '--as-requested', 'chat',
                                                      '--ticket', '42,43', card='請做 42 號和 issue 43\n' + issues))
+        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
+                                          card='請實作 #42，修正第43列的日期格式\n' + issues))
         # A checklist in the user's words does not stand in for a ticket that has none.
         bare = self.issue_json(42, '甲', ['條件甲']) + '\n' + json.dumps(dict(number=43, title='乙', body='just do it'))
         self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',

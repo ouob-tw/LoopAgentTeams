@@ -585,7 +585,7 @@ def direct_ticket(order, card):
 
 def named(words, number):
     """Whether the user's words refer to ticket N as a ticket (#N, N 號, issue N), not as a count."""
-    return re.search(rf'(?i)(?:#|\bissues?\s*#?|\btickets?\s*#?|第\s*)\s*{number}(?!\d)|(?<!\d){number}\s*號',
+    return re.search(rf'(?i)(?:#|\bissues?\s*#?|\btickets?\s*#?)\s*{number}(?!\d)|(?<!\d){number}\s*(?:號|張票)',
                      words) is not None
 
 
@@ -705,8 +705,9 @@ def issue_card(args, supplied, issues, words):
         said = plain_text(words)
     elif issues:
         # No words around the issue: its opening paragraph usually quotes the request.
+        # An issue without a list shows its whole text below instead.
         said = '\n\n'.join(plain_text((f"#{i['number']}：" if several else '') + intro(i['body']))
-                           for i in issues if intro(i['body']))
+                           for i, (_, _, listed) in zip(issues, blocks) if listed and intro(i['body']))
     else:
         said = plain_text(supplied)
     if len(said) > 1000:
