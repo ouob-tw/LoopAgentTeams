@@ -6,7 +6,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from uuid import uuid4
 
 import _journal
 from lat_session import CLIENTS, session_path
@@ -57,7 +56,7 @@ def load(path):
     return tip, doc, pending
 
 
-def block_question(workspace, sid, row_id, identifier):
+def block_question(workspace, sid, row_id, identifier, replaces=None):
     path = current(workspace, sid)
     if not path:
         raise ValueError('Activate this session first')
@@ -66,11 +65,27 @@ def block_question(workspace, sid, row_id, identifier):
         if pending or not 1 <= row_id <= len(doc['items']):
             raise ValueError('Choose an existing row in a verified ledger')
         row = doc['items'][row_id - 1]
-        if row['status'] in ('done', 'cancelled', 'blocked'):
+        if replaces:
+            rebind(doc, row, replaces, identifier)
+        elif row['status'] in ('done', 'cancelled', 'blocked'):
             raise ValueError('Choose an open, unblocked row')
-        block(doc, row, identifier, identifier)
+        else:
+            block(doc, row, identifier, identifier)
         doc['updated_at'] = now()
-        _journal.append(path, tip, doc, 'block')
+        _journal.append(path, tip, doc, 'rebind' if replaces else 'block')
+
+
+def rebind(doc, root, old, new):
+    """Move a block from a withdrawn question to its replacement; the rows stay blocked."""
+    key = str(root['id'])
+    if root['status'] != 'blocked' or root.get('blocks', {}).get(key, {}).get('decision') != old:
+        raise ValueError(f"Row {root['id']} is not blocked by {old}")
+    for item in doc['items']:
+        cause = item.get('blocks', {}).get(key)
+        if cause and cause.get('decision') == old:
+            cause.update(decision=new, reason=new)
+            if item['blocked_reason'] == old:
+                item['blocked_reason'] = new
 
 
 def verified(path):
@@ -211,6 +226,8 @@ def check(doc):
             continue
         if row['status'] != 'done':
             errors.append(f"unfinished row {row['id']} {row['status']} {row['blocked_reason'] or ''}")
+            if hint := misplaced(doc, row):
+                errors.append(hint)
         else:
             try:
                 verify(doc, row)
@@ -229,6 +246,26 @@ def check(doc):
         raise ValueError('\n'.join(errors))
 
 
+def misplaced(doc, row):
+    """How to recover a question this row waits on that the user cannot answer (#946)."""
+    import lat_ask
+    workspace, sid = Path(doc['workspace']), doc['session_id']
+    key = row.get('blocks', {}).get(str(row['id']), {}).get('decision')
+    if not key:
+        return None
+    try:
+        data = lat_ask.fields(lat_ask.decision(workspace, key).read_text())
+        if data.get('session') != sid:
+            return None
+        if data.get('status') == 'withdrawn':
+            return f"{key} was withdrawn: ask its replacement with ask --row {row['id']} --replaces {key}"
+        if data.get('status') != 'pending' or lat_ask.on_panel(workspace, sid, key, doc.get('orchestrator')):
+            return None
+    except (OSError, ValueError):
+        return None
+    return f"{key} is not on the controller's panel: the controller runs ask --publish {key}"
+
+
 def warnings(doc):
     triage_warning(doc['workspace'])
     for ticket in dict.fromkeys(r['ticket'] for r in doc['items']):
@@ -244,17 +281,9 @@ def warnings(doc):
 
 
 def escalate(doc, row, finding):
-    workspace, sid = Path(doc['workspace']), doc['session_id']
-    title = f"第 {row['id']} 列審查三輪仍有問題，接下來怎麼處理？"
-    body = f"{row['ticket']} {row['stage']}\n{finding[:600]}"
-    if ask := sys.modules.get('lat_ask'):
-        return ask.escalate(workspace, sid, title, body, str(row['id']))
-    directory = workspace / '.lat/decisions'
-    directory.mkdir(parents=True, exist_ok=True)
-    key = f'D-{uuid4().hex}'
-    with (directory / f'{key}.md').open('x') as out:
-        out.write(f'# {key} {title}\n- status: pending\n- session: {sid}\n- version: r1\n\n{body}\n')
-    return key
+    # The question goes on the controller's panel even when an executor records the review (#946).
+    import lat_ask
+    return lat_ask.escalate(Path(doc['workspace']), doc['session_id'], row, finding, doc.get('orchestrator'))
 
 
 def answered(doc, key):
@@ -301,6 +330,23 @@ def unblock(doc, row):
         raise ValueError('Unblock the root row that caused the block')
     if cause['decision'] and not answered(doc, cause['decision']):
         raise ValueError(f"Wait for a human answer to {cause['decision']}")
+    release(doc, key)
+
+
+def withdrawn(doc, row):
+    """Every block on this row waits on a question the user withdrew, so nobody can answer it."""
+    def gone(key):
+        import lat_ask
+        try:
+            data = lat_ask.fields(lat_ask.decision(Path(doc['workspace']), key).read_text())
+        except (OSError, ValueError):
+            return False
+        return data.get('session') == doc['session_id'] and data.get('status') == 'withdrawn'
+    causes = row.get('blocks', {}).values()
+    return bool(causes) and all(cause.get('decision') and gone(cause['decision']) for cause in causes)
+
+
+def release(doc, key):
     for item in doc['items']:
         if item.get('blocks', {}).pop(key, None):
             if item['blocks']:
@@ -387,6 +433,16 @@ def transition(doc, args):
         raise ValueError('Choose an existing row')
     row = doc['items'][args.row - 1]
     action = args.action
+    if row['status'] == 'blocked' and action == 'cancel' and withdrawn(doc, row):
+        # Cancelling drops this row's work and never answers the question. Rows this row's own
+        # question blocked stop waiting; a block from another row stays on that row.
+        for key in list(row['blocks']):
+            if key == str(row['id']):
+                release(doc, key)
+            else:
+                row['blocks'].pop(key)
+        if row['status'] == 'blocked':
+            row.update(status=row['blocked_from'], blocked_from=None, blocked_reason=None)
     if row['status'] in ('done', 'cancelled') or row['status'] == 'blocked' and action != 'unblock':
         raise ValueError(f"Row {args.row} is {row['status']} {row['blocked_reason'] or ''}")
     if action == 'start':

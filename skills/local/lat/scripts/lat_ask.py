@@ -180,10 +180,39 @@ def pending(workspace, sid):
     return [key for key, data in records(workspace, sid) if data.get('status') == 'pending']
 
 
-def publish(workspace, sid, key, title, body):
-    name = re.sub('[^A-Za-z0-9_-]+', '-', os.environ.get('HCOM_INSTANCE_NAME') or sid).strip('-_').lower()
+def controller(sid, fallback=None):
+    """The HCOM name of the controller that owns this session, whoever runs the command (#946).
+
+    An executor's ledger command can raise a question; it still belongs on the controller's panel."""
+    state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'lat2/sessions'
+    if re.fullmatch('[A-Za-z0-9_-]+', sid or ''):
+        for path in sorted(state.glob(f'*-{sid}.json')):
+            try:
+                record = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(record, dict) and record.get('session_id') == sid and record.get('agent'):
+                return record['agent']
+    return fallback or os.environ.get('HCOM_INSTANCE_NAME') or sid
+
+
+def panel_name(sid, owner=None):
+    name = re.sub('[^A-Za-z0-9_-]+', '-', controller(sid, owner)).strip('-_').lower()
     if not name:
         raise ValueError('HCOM name has no safe filename characters')
+    return name
+
+
+def on_panel(workspace, sid, key, owner=None):
+    """Whether the controller's own panel lists this question (either panel file layout)."""
+    name = panel_name(sid, owner)
+    return any(path.exists() and f'\n{key} · r' in path.read_text()
+               for path in (shared(workspace) / 'questions' / f'{name}.md',
+                            workspace / '.lat' / f'questions-{name}.md'))
+
+
+def publish(workspace, sid, key, title, body, owner=None):
+    name = panel_name(sid, owner)
     panel = shared(workspace) / 'questions' / f'{name}.md'
     legacy = workspace / '.lat' / f'questions-{name}.md'
     if legacy.exists():
@@ -226,7 +255,7 @@ def with_reasons(card, votes):
         return result
 
 
-def needs_block(workspace, sid, row, key=None):
+def needs_block(workspace, sid, row, key=None, replaces=None):
     if row is None:
         return False
     import lat_ledger
@@ -235,30 +264,43 @@ def needs_block(workspace, sid, row, key=None):
     if not 1 <= row <= len(items):
         raise ValueError('Choose an existing ledger row')
     item = items[row - 1]
+    cause = item.get('blocks', {}).get(str(row), {}).get('decision')
+    if replaces and (item['status'] != 'blocked' or cause not in (replaces, key)):
+        raise ValueError(f'Row {row} is not blocked by {replaces}')
     if item['status'] == 'blocked':
-        if key and item.get('blocks', {}).get(str(row), {}).get('decision') == key:
+        if key and cause == key:
             return False
-        raise ValueError('Resolve the existing block on this row before asking again')
+        if replaces and cause == replaces:
+            return True
+        raise ValueError('Resolve the existing block on this row before asking again; '
+                         'if its question was withdrawn, ask again with --row N --replaces ID')
     return item['status'] not in ('done', 'cancelled')
 
 
-def finish_pending(workspace, sid, key, title, body, row):
+def finish_pending(workspace, sid, key, title, body, row, owner=None, replaces=None):
     try:
         if row is not None:
             import lat_ledger
-            lat_ledger.block_question(workspace, sid, row, key)
-        publish(workspace, sid, key, title, body)
+            lat_ledger.block_question(workspace, sid, row, key, *([replaces] if replaces else []))
+        publish(workspace, sid, key, title, body, owner)
     except (OSError, ValueError) as error:
         raise ValueError(f'{key} pending. Stop dependent work and retry ask --publish {key}: {error}') from error
 
 
 def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
-         extra='', history='', row=None, round_number=None):
+         extra='', history='', row=None, round_number=None, free_text=False, owner=None,
+         replaces=None):
+    # Every path that creates a question obeys the choice rules, not only the ask command (#946).
+    kind = 'help' if re.search(r'^- kind: help$', extra, re.M) else None
+    if choices(card, kind, free_text) != card:
+        raise ValueError(CHOICE_HELP + 'This card is missing its options.')
     title, body, _ = parse(card)
     listed = listed_options(card)
-    block_row = needs_block(workspace, sid, row)
+    block_row = needs_block(workspace, sid, row, replaces=replaces)
     if block_row:
         extra += f'- blocked-round: {round_number}\n- blocked-row: {row}\n'
+        if replaces:
+            extra += f'- replaces: {replaces}\n'
     directory = shared(workspace) / 'decisions'
     directory.mkdir(parents=True, exist_ok=True)
     number = max((int(p.stem[1:]) for p in directory.glob('D*.md') if p.stem[1:].isdecimal()), default=0)
@@ -286,12 +328,46 @@ def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
         except FileExistsError:
             continue
     if status == 'pending':
-        finish_pending(workspace, sid, key, title, body, row if block_row else None)
+        finish_pending(workspace, sid, key, title, body, row if block_row else None, owner, replaces)
     return key
 
 
-def escalate(workspace, sid, title, body, blocked):
-    return save(workspace, sid, f'## {title}\n\n{body}', blocked)
+STAGES = {'impl': '實作', 'spec-review': '規格審查', 'qa': 'QA', 'qa-draft': 'QA 草稿'}
+ESCALATION = r'第 (\d+) 列審查三輪仍有問題'
+
+
+def escalation_card(row_id, ticket, stage, finding):
+    """A fixed choice card: one plain sentence on where it is stuck, the findings as details."""
+    work = f'{ticket} 的{STAGES.get(stage, stage)}'
+    finding = finding.strip() or '（審查沒有附上說明）'
+    if len(finding) > 1400:
+        finding = finding[:1380] + '…（全文見帳本）'
+    return (f'## 第 {row_id} 列審查三輪仍有問題，接下來怎麼處理？\n'
+            f'{work}連審三輪都還有會影響使用的問題，這列和依賴它的工作先停住。\n\n'
+            '- A. 再修一輪\n- B. 接受目前結果，問題記成後續票\n- C. 放棄這一列\n\n'
+            '➡️ 建議 A：問題還沒解決，再修一輪最穩。\n\n'
+            f'【詳細資訊】\n{work}，最後一輪審查發現：\n{finding}\n【詳細資訊結束】')
+
+
+def escalate(workspace, sid, row, finding, owner=None):
+    card = escalation_card(row['id'], row['ticket'], row['stage'], finding)
+    return save(workspace, sid, card, str(row['id']), owner=owner)
+
+
+def upgrade_escalation(path, text, card):
+    """Turn a pre-#946 escalation card (no options) into the choice card before republishing it."""
+    title, _, body = card.partition('\n')
+    match = re.match('## ' + ESCALATION, title)
+    if not match or listed_options(card) != '自由作答':
+        return card
+    head, _, finding = body.strip('\n').partition('\n')
+    ticket, _, stage = head.partition(' ')
+    new = escalation_card(match[1], ticket, stage, finding)
+    text = text.replace('- options: 自由作答\n', f'- options: {listed_options(new)}\n', 1)
+    text = text.replace(f'\n## Card\n\n    {json.dumps(card, ensure_ascii=False)}\n',
+                        f'\n## Card\n\n    {json.dumps(new, ensure_ascii=False)}\n', 1)
+    replace(path, text)
+    return new
 
 
 def sent(workspace, sid, identifier):
@@ -555,10 +631,13 @@ def submit(args):
         if data.get('session') != sid or data.get('status') != 'pending' or data.get('version') != 'r1':
             raise ValueError('Republish only your own pending r1 question')
         card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
+        card = upgrade_escalation(decision(workspace, args.publish), text, card)
         heading, _, body = card.partition('\n')
         row = associated_row(data, number)
-        block_row = needs_block(workspace, sid, row, args.publish)
-        finish_pending(workspace, sid, args.publish, heading[3:], body.strip('\n'), row if block_row else None)
+        replaces = data.get('replaces')
+        block_row = needs_block(workspace, sid, row, args.publish, replaces)
+        finish_pending(workspace, sid, args.publish, heading[3:], body.strip('\n'),
+                       row if block_row else None, replaces=replaces)
         print(f'DECIDE: {args.publish} r1')
         return
     if args.reopen:
@@ -573,6 +652,11 @@ def submit(args):
         raise ValueError('Supply a positive ledger row number')
     if args.blocked_work and args.row is None:
         raise ValueError('Supply --row N for dependent work so a pending question blocks its ledger row')
+    if args.replaces:
+        old = decision(workspace, args.replaces)
+        data = fields(old.read_text()) if old.exists() else {}
+        if args.row is None or data.get('session') != sid or data.get('status') != 'withdrawn':
+            raise ValueError('--replaces takes a withdrawn question of this session and the --row it blocks')
     raw = sys.stdin.read()
     supplied = issue_text(raw, args.ticket) if args.as_requested else None
     card = issue_card(args, supplied) if args.as_requested else raw
@@ -600,6 +684,9 @@ def submit(args):
                                         else direct_ticket(order, card))
     evidence = raw + '\n' + supplied if args.as_requested else order
     routing = route(args, card, evidence, direct, grant, rules)
+    if args.replaces and routing == 'advisors':
+        # A row blocked for a human answer only unblocks after one.
+        routing = 'ask-user'
     context = dict(card=card, confirm_option=args.confirm_option, category=category,
                    authority=args.authority, direct_ticket=direct,
                    grant=grant, acceptance=args.match, sample=args.sample, assumption=args.assume_class,
@@ -638,7 +725,8 @@ def submit(args):
             history += '\n## Original\n\n    ' + json.dumps(card, ensure_ascii=False) + '\n'
             card = with_reasons(card, votes)
         blocked = args.blocked_work or (f'row {args.row}' if args.row is not None else '未指定')
-        key = save(workspace, sid, card, blocked, status, advisor, extra, history, args.row, number)
+        key = save(workspace, sid, card, blocked, status, advisor, extra, history, args.row, number,
+                   args.free_text, replaces=args.replaces)
     if status == 'pending':
         print(f'Stop dependent work: {blocked}\nDECIDE: {key} r1')
     else:
@@ -655,6 +743,8 @@ def register(subparsers):
     group.add_argument('--reopen', metavar='ID')
     group.add_argument('--publish', metavar='ID', help='Recover after a panel write failure')
     ask.add_argument('--row', type=int, help='Block this ledger row and dependents until answered')
+    ask.add_argument('--replaces', metavar='ID',
+                     help='Move the --row block from this withdrawn question to the new one')
     ask.add_argument('--subject', action='append', help='Required for new cards: none, spend, '
                      'delete-user-data or one global must_ask item')
     ask.add_argument('--authority', type=line, help='Existing authorization or user SOURCE ← 「verbatim order」 for a short ticket')
