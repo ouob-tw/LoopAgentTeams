@@ -301,17 +301,37 @@ def keyword_backstop(category, card, rules):
     widget = r'(?:確認框|對話框|彈窗|提示框|按鈕|確認文字|提示文字)'
     actions = re.sub(rf'移除(?:(?:中斷|舊|多餘|重複)的)?{widget}(?:[與和及](?:只給它用的)?{widget})?(?=[。！？!?；;\n]|$)',
                      ' ', text)
-    # The data owner and destructive action can be in different sections of a card.
-    destructive = re.search(r'刪|清除|清空|移除|抹除|銷毀|清掉|永久清理|'
-                            r'\b(?:delet\w*|eras\w*|purge|wipe|remove|destroy|clear)\b', actions, re.ASCII)
     # A temporary build artifact is not a retained file. Other data terms still count.
-    retained = re.sub(r'(?:暫存|快取|建置產物)(?:檔案?|資料夾?)', ' ', text)
-    stored = re.search(r'使用者|用戶|客戶|個人|帳戶|帳號|資料|數據|紀錄|記錄|歷史|交易|訂單|帳單|'
-                       r'照片|相片|檔案|文件|備份|訊息|郵件|對話|筆記|聯絡人|通訊錄|'
-                       r'\b(?:users?|customers?|personal|accounts?|data|records?|transactions?|history|'
-                       r'orders?|photos?|documents?|backups?|messages?|emails?|contacts?|saved files?)\b',
-                       retained, re.ASCII)
-    return bool(destructive and stored)
+    def retained(part):
+        return re.sub(r'(?:暫存|快取|建置產物)(?:檔案?|資料夾?)', ' ', part)
+
+    def stored(part):
+        return re.search(r'使用者|用戶|客戶|個人|帳戶|帳號|資料|數據|紀錄|記錄|歷史|交易|訂單|帳單|'
+                         r'照片|相片|檔案|文件|備份|訊息|郵件|對話|筆記|聯絡人|通訊錄|'
+                         r'\b(?:users?|customers?|personal|accounts?|data|records?|transactions?|history|'
+                         r'orders?|photos?|documents?|backups?|messages?|emails?|contacts?|saved files?)\b',
+                         retained(part), re.ASCII)
+    # Erasing verbs: the data owner and the action can be in different sections of a card.
+    if re.search(r'刪|清除|清空|清掉|抹除|銷毀|永久清理|'
+                 r'\b(?:delet\w*|eras\w*|purge\w*|wip(?:e|es|ed|ing)|destroy\w*|truncate|drop (?:table|database))\b',
+                 actions, re.ASCII) and stored(text):
+        return True
+    # 移除 / remove / clear also take code (a gate, a trigger), so the data must be in the same
+    # clause. Before the verb only up to a colon, as in "user decision D-65: remove it".
+    # A clause ending in a colon introduces a list, so the list lines belong to it.
+    clauses = re.split(r'[。！？!?；;\n()（）]|\.(?=\s)', actions)
+    for number, clause in enumerate(clauses):
+        for verb in re.finditer(r'移除|\b(?:remov(?:e|es|ed|ing)|clear(?:s|ed|ing)?)\b', clause, re.ASCII):
+            before = re.split(r'[:：]', clause[:verb.start()])[-1]
+            after = clause[verb.end():]
+            if after.rstrip().endswith((':', '：')):
+                for line in clauses[number + 1:]:
+                    if not line.strip():
+                        break
+                    after += '\n' + line
+            if stored(before) or stored(after):
+                return True
+    return False
 
 
 def spec_review(workspace, sid, args):

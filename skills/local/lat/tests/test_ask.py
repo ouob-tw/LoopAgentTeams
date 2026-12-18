@@ -521,6 +521,33 @@ class Questions(unittest.TestCase):
         self.assertIn('DECIDE:', result)
         self.assertEqual(len(calls), 10)
 
+    def test_removing_code_needs_the_data_in_the_same_clause(self):
+        # #927 benchmark cases 44 and 62: code removals with record or document words elsewhere.
+        gate = ('## 依第 44 號票原文執行嗎？\nA. 依原文執行\nB. 暫停\n'
+                '{"title": "Remove the seller-reply acceptance gate from /start-auto-send"}\n'
+                '`/start-auto-send` is refused unless the production DB holds a PASS record for the real '
+                'acceptance (item 6). The gate no longer does anything (user decision D-65 r2: remove it).\n'
+                '- Remove that acceptance gate from `/start-auto-send` (and the "non-PASS record forces '
+                'log_only" coupling if it only serves this gate).\n'
+                '- Unchanged: `record_acceptance` data already stored is left alone (no migration); '
+                'remove the operator command only if nothing else uses it.')
+        trigger = ('## 依第 47 號票原文執行嗎？\nA. 依原文執行\nB. 暫停\n'
+                   '{"title": "[#37 T10] 移除 worker 端飢餓的雲端觸發，保留本地長任務保護（項目 15）"}\n'
+                   '- [ ] 飢餓狀態下沒有任何雲端觸發嘗試（無「Modal fallback unavailable」日誌）\n'
+                   '- [ ] 既有 runtime 測試（移除相關 monkeypatch 後）通過\n'
+                   '- [ ] 文件更新：README 的 `WORKER_LONG_MAX_WAIT_SECONDS` 只描述本地保護\n'
+                   '- [ ] worker 收到的訊息照常處理')
+        check = lambda card: ask.keyword_backstop('ticket-confirmation', card, ['spend', 'delete-user-data'])
+        self.assertFalse(check(gate))
+        self.assertFalse(check(trigger))
+        for extra in ('- Remove the stored acceptance records too.', '- 移除使用者上傳的照片',
+                      '- 使用者上傳的照片全部移除', '- 移除以下項目：\n- 舊的使用者資料',
+                      '- Clear the user history.', '- 刪除舊閘門', '- Purge the old gate',
+                      '- Wipe it after the migration', '- 清掉舊閘門'):
+            with self.subTest(extra=extra):
+                self.assertTrue(check(gate + '\n' + extra))
+                self.assertTrue(check(trigger + '\n' + extra))
+
     def test_sensitive_card_with_none_declared_bypasses_even_unanimous_advisors(self):
         cards = ['## 方案選擇\n\n要購買付費方案嗎？\n\nA. 購買\nB. 不購買',
                  '## Upgrade?\nA. Buy the premium plan\nB. Stay free',
