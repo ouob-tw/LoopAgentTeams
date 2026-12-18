@@ -184,6 +184,7 @@ NEEDS_GIT = (*BRANCH_ACTIONS, *MAIN_CHECKOUT_ACTIONS)  # always ask outside a Gi
 SKILLS = Path(__file__).resolve().parents[2]
 SUITE_GATE = SKILLS / 'three-tier-testing/scripts/suite-gate.py'
 ISSUE_REF = re.compile(r'(?<![\w&/])(?:([\w.-]+/[\w.-]+))?#(\d+)\b')
+NO_LOWERCASE = re.compile(r'[^a-z]*')
 TRACKER_DOC = 'docs/agents/issue-tracker.md'
 TRACKER_REPO = re.compile(r'gh issue\b[^`\n]*?(?<!\S)-R\s+([\w.-]+/[\w.-]+)')
 # agy first: an agy session started from a Claude or Codex one inherits their IDs (#945).
@@ -558,6 +559,22 @@ def round_tickets(ledger):
     return tickets
 
 
+def commit_refs(text, known):
+    """The ticket references in a commit message as {(repo lowercased or '', number)}. A
+    qualified `owner/repo#N` whose two names have no lowercase letter (CRLF/PKCS#8, TCP/IP#1)
+    is a format name, not a ticket, unless its repo is one of the `known` repos (lowercased):
+    it is skipped whole, so its #N is not read as a bare one. The shape is judged before
+    lowercasing."""
+    return {(repo.lower(), number) for repo, number in ISSUE_REF.findall(text)
+            if not (repo and NO_LOWERCASE.fullmatch(repo) and repo.lower() not in known)}
+
+
+def known_repos(own, *ticket_sets):
+    """Repos a ticket may legitimately be written against: the own tracker and every repo a
+    ledger ticket names."""
+    return {repo for repo in (own, *(r for tickets in ticket_sets for r, _ in tickets)) if repo}
+
+
 def ticket_name(ticket):
     return f'{ticket[0]}#{ticket[1]}' if ticket[0] else f'#{ticket[1]}'
 
@@ -653,15 +670,16 @@ def unpushed_commit_problems(top, version, ledger, branch=None):
     entries = [entry.split('\x1f', 3)
                for entry in filter(None, (part.strip('\n') for part in log.split('\x1e')))]
     unpushed_shas = {sha for sha, *_ in entries}
+    known = known_repos(own, own_tickets, *(tickets for _, tickets, _ in others))
     foreign, passed, found, reword = [], set(), {}, []
 
     def on_ledger(ref):
         return is_round_ticket(ref, own_tickets, own) or any(
             (not legacy or not ref[0] or ref[0] == own) and is_round_ticket(ref, tickets, own)
             for _, tickets, legacy in others)
-    derived = derived_tickets(top, version, entries, on_ledger, ledger, branch, own)
+    derived = derived_tickets(top, version, entries, on_ledger, ledger, branch, own, known)
     for sha, parents, subject, body in entries:  # parents before children
-        refs = {(repo.lower(), number) for repo, number in ISSUE_REF.findall(body)}
+        refs = commit_refs(body, known)
         elsewhere = set()
         for ref in refs:
             if is_round_ticket(ref, own_tickets, own):
@@ -697,7 +715,7 @@ def unpushed_commit_problems(top, version, ledger, branch=None):
     return problems, found
 
 
-def derived_tickets(top, version, entries, on_ledger, ledger, branch, own):
+def derived_tickets(top, version, entries, on_ledger, ledger, branch, own, known):
     """{sha: {ticket: source}} for unpushed commits whose ticket is known without their own
     message: a merge on the pushed line's first-parent history whose ledger tickets are its
     only ones brought them in (`M^2 --not M^1`),
@@ -711,7 +729,7 @@ def derived_tickets(top, version, entries, on_ledger, ledger, branch, own):
                     or '').split())
     for sha, parents, _, body in entries:
         parents = parents.split()
-        refs = {(repo.lower(), number) for repo, number in ISSUE_REF.findall(body)}
+        refs = commit_refs(body, known)
         if len(parents) != 2 or not refs or not all(on_ledger(ref) for ref in refs):
             continue
         if sha not in mainline:

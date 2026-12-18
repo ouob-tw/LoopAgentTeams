@@ -91,6 +91,7 @@ NEEDS_GIT = (*BRANCH_ACTIONS, *MAIN_CHECKOUT_ACTIONS)  # always ask outside a Gi
 SUITE_GATE = Path(__file__).resolve().parents[2] / 'three-tier-testing-legacy/scripts/suite-gate.py'
 REVIEW_SIZE = Path(__file__).resolve().parent / 'review-size.py'
 ISSUE_REF = re.compile(r'(?<![\w&/])(?:([\w.-]+/[\w.-]+))?#(\d+)\b')
+NO_LOWERCASE = re.compile(r'[^a-z]*')
 TRACKER_DOC = 'docs/agents/issue-tracker.md'
 TRACKER_REPO = re.compile(r'gh issue\b[^`\n]*?(?<!\S)-R\s+([\w.-]+/[\w.-]+)')
 SESSION_ENVS = ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID')
@@ -455,6 +456,21 @@ def round_tickets(ledger):
     return tickets
 
 
+def commit_refs(text, known):
+    """The ticket references in a commit message as {(repo lowercased or '', number)}. A
+    qualified `owner/repo#N` whose two names have no lowercase letter (CRLF/PKCS#8, TCP/IP#1)
+    is a format name, not a ticket, unless its repo is one of the `known` repos (lowercased):
+    it is skipped whole, so its #N is not read as a bare one. The shape is judged before
+    lowercasing."""
+    return {(repo.lower(), number) for repo, number in ISSUE_REF.findall(text)
+            if not (repo and NO_LOWERCASE.fullmatch(repo) and repo.lower() not in known)}
+
+
+def known_repos(own, *ticket_sets):
+    """The own tracker and every repo a ledger ticket names."""
+    return {repo for repo in (own, *(r for tickets in ticket_sets for r, _ in tickets)) if repo}
+
+
 def ticket_name(ticket):
     return f'{ticket[0]}#{ticket[1]}' if ticket[0] else f'#{ticket[1]}'
 
@@ -521,9 +537,10 @@ def unpushed_commit_problems(top, version, ledger):
     entries = [entry.split('\x1f', 3)
                for entry in filter(None, (part.strip('\n') for part in log.split('\x1e')))]
     unpushed_shas = {sha for sha, *_ in entries}
+    known = known_repos(own, own_tickets, *(tickets for _, tickets in others))
     foreign, passed, found = [], set(), {}
     for sha, parents, subject, body in entries:  # parents before children
-        refs = {(repo.lower(), number) for repo, number in ISSUE_REF.findall(body)}
+        refs = commit_refs(body, known)
         elsewhere = set()
         for ref in refs:
             if is_round_ticket(ref, own_tickets, own):
