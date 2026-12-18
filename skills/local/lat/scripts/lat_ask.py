@@ -39,7 +39,8 @@ def session(args):
     return Path(record['workspace']), sid, record.get('round', 1)
 
 
-def parse(card):
+def sections(card):
+    """Split a card into its title, body, main text and details, enforcing the limits."""
     heading, _, body = card.partition('\n')
     title = heading.removeprefix('## ')
     body = body.strip('\n')
@@ -55,8 +56,59 @@ def parse(card):
         details = parts[2].strip('\n')
     if len(title) > 40 or len(main) > 800 or len(details) > 1500:
         raise ValueError(f'title {len(title)}/40, body {len(main)}/800, details {len(details)}/1500')
-    options = re.findall(r'^(?:- )?([A-Z])\.[ \t]+(.+)$', main, re.M)
-    return title, body, dict(options)
+    return title, body, main, details
+
+
+SINGLE = r'^(?:- )?([A-Z])\.[ \t]+(.+)$'
+MULTI = r'^- \[[ xX]\][ \t]+(\S.*)$'
+DONE = '已完成'
+CHOICE_HELP = ('Write a multiple-choice card: single choice as "- A. <option>" lines (at least two), '
+               'or multiple choice as "- [ ] <option>" lines, never both. ')
+
+
+def parse(card):
+    title, body, main, _ = sections(card)
+    return title, body, dict(re.findall(SINGLE, main, re.M))
+
+
+def listed_options(card):
+    """The decision record's options line: letters, a multiple-choice list or free text."""
+    _, _, main, _ = sections(card)
+    single = re.findall(SINGLE, main, re.M)
+    if single:
+        return ' / '.join(f'{key} {label}' for key, label in dict(single).items())
+    multi = re.findall(MULTI, main, re.M)
+    return '多選：' + ' / '.join(multi) if multi else '自由作答'
+
+
+def choices(card, category, free_text):
+    """Make a new card a choice question; help cards get the single option A. 已完成."""
+    if category == 'help':
+        # A bare "- 已完成" or "- [ ] 已完成" means the done option; fix it rather than ask again.
+        card = re.sub(r'^- (?:\[[ xX]\] )?' + DONE + r'[ \t]*$', f'- A. {DONE}', card, flags=re.M)
+        _, _, main, _ = sections(card)
+        single, multi = re.findall(SINGLE, main, re.M), re.findall(MULTI, main, re.M)
+        if not single and not multi:
+            head, marker, tail = card.partition('\n【詳細資訊】')
+            card = head.rstrip('\n') + f'\n\n- A. {DONE}\n' + (f'\n{marker.lstrip()}{tail}' if marker else '')
+            sections(card)
+            return card
+        if multi or [label.strip() for _, label in single] != [DONE]:
+            raise ValueError(f'A help card has the single option "- A. {DONE}" only; '
+                             'omit the options and the tool adds it')
+        return card
+    _, _, main, _ = sections(card)
+    single, multi = re.findall(SINGLE, main, re.M), re.findall(MULTI, main, re.M)
+    if single and multi:
+        raise ValueError(CHOICE_HELP + 'This card mixes "- A." and "- [ ]" items.')
+    if not single and not multi:
+        if free_text:
+            return card
+        raise ValueError(CHOICE_HELP + 'This card has no options. Only a question that needs typed '
+                         'input, such as an account name, may pass --free-text.')
+    if len(single or multi) < 2:
+        raise ValueError(CHOICE_HELP + 'This card has only one option.')
+    return card
 
 
 def fields(text):
@@ -173,8 +225,8 @@ def finish_pending(workspace, sid, key, title, body, row):
 
 def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
          extra='', history='', row=None, round_number=None):
-    title, body, options = parse(card)
-    listed = ' / '.join(f'{key} {label}' for key, label in options.items()) or '自由作答'
+    title, body, _ = parse(card)
+    listed = listed_options(card)
     block_row = needs_block(workspace, sid, row)
     if block_row:
         extra += f'- blocked-round: {round_number}\n- blocked-row: {row}\n'
@@ -497,6 +549,7 @@ def submit(args):
     card = issue_card(args, supplied) if args.as_requested else raw
     if args.as_requested:
         args.authority = f'user {args.as_requested} ← ' + json.dumps(raw)
+    card = choices(card, args.category, args.free_text)
     _, _, options = parse(card)
     category = args.category
     metadata = ''
@@ -583,6 +636,8 @@ def register(subparsers):
     ask.add_argument('--ticket')
     ask.add_argument('--spec', type=Path, help='Spec with consensus block for spec-confirmation')
     ask.add_argument('--tried', type=line, help='Required for --category help')
+    ask.add_argument('--free-text', action='store_true',
+                     help='Allow a card without options when the user must type the answer, e.g. an account name')
     ask.add_argument('--action', type=line, help='Preauthorization action requiring a human')
     ask.add_argument('--match', action='append', type=line)
     ask.add_argument('--assume-class', choices=('naming', 'ui-detail', 'test', 'setting-default', 'ordering'))

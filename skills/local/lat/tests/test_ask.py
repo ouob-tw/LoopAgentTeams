@@ -57,9 +57,9 @@ class Questions(unittest.TestCase):
             card = f'## {title}\n\n{body}\n\n【詳細資訊】\n{details}\n【詳細資訊結束】'
             if i:
                 with self.assertRaisesRegex(ValueError, '.*'.join(map(str, sizes))):
-                    self.cli('ask', '--subject', 'none', '--category', 'spend', card=card)
+                    self.cli('ask', '--subject', 'none', '--category', 'spend', '--free-text', card=card)
             else:
-                self.cli('ask', '--subject', 'none', '--category', 'spend', card=card)
+                self.cli('ask', '--subject', 'none', '--category', 'spend', '--free-text', card=card)
                 question, = questions.parse_questions(self.panel.read_text())
                 self.assertEqual(questions.question_details(question), details)
                 questions.record_chat_answer(self.panel, self.decisions, 'D1', 'Yes', 'chat')
@@ -429,7 +429,8 @@ class Questions(unittest.TestCase):
         obstruction.write_text('not a directory')
         with patch.dict(sys.modules, lat_ledger=self.ledger()) as modules:
             with self.assertRaisesRegex(ValueError, '--publish'):
-                self.cli('ask', '--subject', 'none', '--category', 'technical', '--row', '7', card='## Limit\n' + 'x' * 800)
+                self.cli('ask', '--subject', 'none', '--category', 'technical', '--row', '7', '--free-text',
+                         card='## Limit\n' + 'x' * 800)
             modules['lat_ledger'].block_question.assert_called_once_with(self.root, 'sid', 7, 'D1')
             obstruction.rename(self.lat / 'old')
             self.cli('ask', '--publish', 'D1')
@@ -697,3 +698,40 @@ class Questions(unittest.TestCase):
         calls = self.votes([b'{x', b'{x', unknown, unknown, 'A'])
         self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical'))
         self.assertEqual([t for t, _ in calls], ['codex', 'codex', 'claude', 'claude', 'agy'])
+
+    def decision_fields(self, key):
+        return ask.fields((self.decisions / f'{key}.md').read_text())
+
+    def test_cards_must_be_choice_questions(self):
+        self.votes(['human'] * 4)
+        # No options, one option, or mixed single and multiple choice: refused with the fix.
+        for card in ('## 帳號叫什麼？\n請告訴我帳號名稱。', '## 要合併嗎？\n\n- A. 合併',
+                     '## 要什麼？\n\n- A. 甲\n- B. 乙\n- [ ] 丙'):
+            with self.assertRaisesRegex(ValueError, r'- A\. <option>.*- \[ \] <option>'):
+                self.cli('ask', '--subject', 'none', '--category', 'other', card=card)
+        self.assertFalse(self.decisions.exists())
+        # Typed input is allowed only behind an explicit flag.
+        self.cli('ask', '--subject', 'none', '--category', 'user-account', '--free-text',
+                 card='## 帳號叫什麼？\n請告訴我帳號名稱。')
+        self.assertEqual(self.decision_fields('D1')['options'], '自由作答')
+        # A multiple-choice record lists its items.
+        self.cli('ask', '--subject', 'none', '--category', 'other',
+                 card='## 要調整哪些？\n\n- [ ] 一排幾個\n- [ ] 圖示大小')
+        self.assertEqual(self.decision_fields('D2')['options'], '多選：一排幾個 / 圖示大小')
+        question = questions.parse_questions(self.panel.read_text())[-1]
+        self.assertEqual(questions.parse_question_options(question).kind, 'multi')
+
+    def test_help_cards_get_the_done_option(self):
+        for i, card in enumerate(('## 請登入後台\n請在瀏覽器登入。',
+                                  '## 請登入後台\n請在瀏覽器登入。\n\n- 已完成',
+                                  '## 請登入後台\n請在瀏覽器登入。\n\n【詳細資訊】\n網址見下\n【詳細資訊結束】'), 1):
+            self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh', card=card)
+            self.assertEqual(self.decision_fields(f'D{i}')['options'], 'A 已完成')
+            question = questions.parse_questions(self.panel.read_text())[-1]
+            questions.check_done_option(f'D{i}', question)
+            options = questions.parse_question_options(question)
+            self.assertEqual([(o.key, o.label) for o in options.options], [('A', '已完成')])
+        self.assertEqual(questions.question_details(question), '網址見下')
+        for card in ('## 請登入\n\n- A. 已完成\n- B. 做不到', '## 請登入\n\n- A. 好了'):
+            with self.assertRaisesRegex(ValueError, 'help card'):
+                self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh', card=card)
