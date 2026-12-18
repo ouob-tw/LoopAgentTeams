@@ -1,6 +1,7 @@
 // Haiku standing in for Codex luna in translation and tidy (luna-fallback.ts), with a fake Codex app
-// server and a fake Claude CLI: only Codex's usage limit switches; the next 30 minutes go straight
-// to Haiku for both, whatever Haiku answers; then luna is tried again. A 429 counts as that limit
+// server and a fake Claude CLI: any failed Codex turn is retried once on Haiku; only Codex's usage
+// limit switches, and the next 30 minutes go straight to Haiku for both, whatever Haiku answers;
+// then luna is tried again. A 429 counts as that limit
 // only when a fake CPA says every account's quota is spent (which data says so: quota.test.ts). Haiku's failures say so and
 // keep the conversation out of the journal. No server, no real Codex or Claude.
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
@@ -183,6 +184,8 @@ test("Codex's usage limit is known by its error code or by its words alone, in a
 
 test("Haiku's own answer never reaches the journal when the CLI exits non-zero after it", async () => {
 	const config = board();
+	// Haiku alone after the switch: no Codex reason joins its own.
+	expect((await tidy(config, SPEECH)).by).toBe('Haiku');
 	claudePlan({ reply: '這是海酷整理出來的私人語音內容', exitCode: 1 });
 	const result = await tidy(config, SPEECH);
 	expect(result).toEqual({ ok: false, reason: 'Haiku 沒有完成：這是海酷整理出來的私人語音內容', by: 'Haiku' });
@@ -194,32 +197,70 @@ test("Haiku's own answer never reaches the journal when the CLI exits non-zero a
 	if (!long.ok) expect(long.reason).toBe(`Haiku 沒有完成：API Error: ${'x'.repeat(189)}…`);
 });
 
-test('a Codex timeout, early exit, garbled answer or other failure fails as before: no Haiku and no hold', async () => {
+/** What a Codex turn that failed for another reason than the quota gives: Haiku's retry. */
+const RETRIED = { ok: true, value: '譯：這是一段不該出現在日誌裡的語音辨識結果請整理', by: 'Haiku' } as const;
+const OVERLOADED = 'stream error: unexpected status 503 Service Unavailable: Our servers are currently overloaded';
+const NO_AUTH = 'unexpected status 503 Service Unavailable: auth_unavailable: no auth available';
+
+test('a Codex timeout, overload, CPA without an account, early exit, garbled answer or other failure retries that turn on Haiku, with no hold', async () => {
 	const config = board('1');
 	for (const [plan, reason] of [
-		[{ fail: true }, 'Codex 沒有完成：usage limit reached'],
 		[{ hang: true }, 'Codex 逾時（1 秒）'],
+		[{ fail: OVERLOADED }, `Codex 沒有完成：${OVERLOADED}`],
+		[{ fail: NO_AUTH }, `Codex 沒有完成：${NO_AUTH}`],
+		[{ fail: true }, 'Codex 沒有完成：usage limit reached'],
 		[{ exit: true }, 'Codex 提前結束'],
 		[{ garbled: true }, 'Codex 回應看不懂'],
 		[{ junk: 'not json' }, 'Codex 回應看不懂']
 	] as const) {
 		codexPlan(plan);
-		const result = await tidy(config, SPEECH);
-		expect(result.ok).toBe(false);
-		expect(result.by).toBe('Codex');
-		if (!result.ok) expect(result.reason).toStartWith(reason);
+		lines.length = 0;
+		expect(await tidy(config, SPEECH)).toEqual({ ok: true, value: '譯：這是一段不該出現在日誌裡的語音辨識結果請整理', by: 'Haiku' });
+		expect(lines.some((line) => line.startsWith('[voice] Codex tidy failed: ') && line.includes(reason))).toBe(true);
+		journalIsClean();
 	}
-	// Each one asked Codex: none opened a hold.
-	expect(codexCalls()).toHaveLength(5);
-	expect(claudeCalls()).toEqual([]);
-	codexPlan({ fail: true });
-	expect(await translate(config, ['Some reply to translate now.'])).toEqual([{ ok: false, reason: 'Codex 沒有完成：usage limit reached' }]);
-	expect(claudeCalls()).toEqual([]);
+	// Each turn asked Codex first and Haiku once: none opened the hold.
+	expect(codexCalls()).toHaveLength(7);
+	expect(claudeCalls()).toHaveLength(7);
 	expect(lines.some((line) => line.startsWith('[luna-fallback]'))).toBe(false);
+	codexPlan({ fail: OVERLOADED });
+	expect(await translate(config, [ENGLISH])).toEqual([{ ok: true, value: `譯：${ENGLISH}` }]);
+	expect(codexCalls()).toHaveLength(8);
+	// The next turn goes to luna, which answers.
+	codexPlan({ reply: '整理好了。' });
+	expect(await tidy(config, SPEECH)).toEqual({ ok: true, value: '整理好了。', by: 'Codex' });
+	expect(codexCalls()).toHaveLength(9);
+	expect(claudeCalls()).toHaveLength(8);
+	journalIsClean();
+});
+
+test('when Codex and Haiku both fail, the reason gives each one once, nothing of the conversation logged; the next turn tries luna', async () => {
+	const config = board('1');
+	codexPlan({ fail: OVERLOADED });
+	claudePlan({ error: `API Error: 500 while reading ${SPEECH}` });
+	expect(await tidy(config, SPEECH)).toEqual({ ok: false, reason: `Codex 沒有完成：${OVERLOADED}；Haiku 沒有完成：API Error: 500 while reading ${SPEECH}`, by: 'Codex 與 Haiku' });
+	codexPlan({ hang: true });
+	claudePlan({ error: 'overloaded' });
+	expect(await translate(config, [ENGLISH])).toEqual([{ ok: false, reason: 'Codex 與 Haiku 都失敗：Codex 逾時（1 秒）；Haiku 沒有完成：overloaded' }]);
+	expect(codexCalls()).toHaveLength(2);
+	expect(claudeCalls()).toHaveLength(2);
+	expect(lines.some((line) => line.startsWith('[luna-fallback]'))).toBe(false);
+	journalIsClean();
+	// A usage limit with Haiku failing too fails the turn the same way, and still opens the hold.
+	codexPlan({ usageLimit: true });
+	const limited = await tidy(config, SPEECH);
+	expect(limited.by).toBe('Codex 與 Haiku');
+	if (!limited.ok) expect(limited.reason).toStartWith("Codex 沒有完成：You've hit your usage limit");
+	if (!limited.ok) expect(limited.reason).toEndWith('；Haiku 沒有完成：overloaded');
+	claudePlan({ prefix: '譯：' });
+	expect((await tidy(config, SPEECH)).by).toBe('Haiku');
+	expect(codexCalls()).toHaveLength(3);
+	journalIsClean();
 });
 
 test('Haiku failing after the switch fails as before with the reason naming Haiku, nothing of the conversation logged, and the hold kept', async () => {
 	const config = board('1');
+	expect((await tidy(config, SPEECH)).by).toBe('Haiku');
 	for (const [plan, reason] of [
 		[{ error: `API Error: 500 while reading ${SPEECH}` }, 'Haiku 沒有完成：API Error: 500'],
 		[{ limit: true }, "Haiku 沒有完成：You've hit your limit"],
@@ -335,11 +376,12 @@ test("a 429 CPA does not confirm as the quota leaves the turn alone: Codex's lat
 		codexPlan({ reconnect: [429], delayMs: 300, reply: '整理好了。' });
 		expect([name, await tidy(config, SPEECH)]).toEqual([name, { ok: true, value: '整理好了。', by: 'Codex' }]);
 		codexPlan({ reconnect: [429], hang: true });
-		expect([name, await tidy(config, SPEECH)]).toEqual([name, { ok: false, reason: 'Codex 逾時（1 秒）', by: 'Codex' }]);
+		expect([name, await tidy(config, SPEECH)]).toEqual([name, RETRIED]);
+		expect(lines.some((line) => line.includes('Codex 逾時（1 秒）'))).toBe(true);
 	}
-	// Every turn asked Codex: no hold.
+	// Every turn asked Codex: no hold. Only the timeouts were retried on Haiku.
 	expect(codexCalls()).toHaveLength(cases.length * 2);
-	expect(claudeCalls()).toEqual([]);
+	expect(claudeCalls()).toHaveLength(cases.length);
 	expect(lines.filter((line) => line.startsWith('[luna-fallback]'))).toEqual([]);
 	journalIsClean();
 }, 30_000);
@@ -352,7 +394,7 @@ for (const [name, accounts] of [
 ] as const) {
 	for (const [ending, plan, expected] of [
 		['a later success', { delayMs: 300, reply: '整理好了。' }, { ok: true, value: '整理好了。', by: 'Codex' }],
-		['a timeout', { hang: true }, { ok: false, reason: 'Codex 逾時（1 秒）', by: 'Codex' }]
+		['a timeout', { hang: true }, RETRIED]
 	] as const) {
 		test(`a 429 while ${name} is not a spent quota: no switch and no hold, with ${ending}`, async () => {
 			cpa.accounts = accounts();
@@ -363,7 +405,7 @@ for (const [name, accounts] of [
 			// The next turn asks Codex again.
 			codexPlan({ reply: '下一次。' });
 			expect((await tidy(config, SPEECH)).by).toBe('Codex');
-			expect(claudeCalls()).toEqual([]);
+			expect(claudeCalls()).toHaveLength('hang' in plan ? 1 : 0);
 			expect(lines.filter((line) => line.startsWith('[luna-fallback]'))).toEqual([]);
 		});
 	}
@@ -373,7 +415,7 @@ test("CPA's late answer neither extends the turn nor changes one that has ended,
 	const config = board('1', cpa);
 	for (const [plan, expected] of [
 		[{ reconnect: [429], reply: '整理好了。', delayMs: 200 }, { ok: true, value: '整理好了。', by: 'Codex' }],
-		[{ reconnect: [429], hang: true }, { ok: false, reason: 'Codex 逾時（1 秒）', by: 'Codex' }]
+		[{ reconnect: [429], hang: true }, RETRIED]
 	] as const) {
 		let open!: () => void;
 		cpa.listGate = new Promise((resolve) => (open = resolve));
@@ -388,24 +430,24 @@ test("CPA's late answer neither extends the turn nor changes one that has ended,
 		cpa.listGate = null;
 		await new Promise((resolve) => setTimeout(resolve, 200));
 	}
-	expect(claudeCalls()).toEqual([]);
+	expect(claudeCalls()).toHaveLength(1);
 	expect(lines.filter((line) => line.startsWith('[luna-fallback]'))).toEqual([]);
 	codexPlan({ reply: '下一次。' });
 	expect((await tidy(config, SPEECH)).by).toBe('Codex');
 	expect(codexCalls()).toHaveLength(3);
 }, 30_000);
 
-test('without a 429 CPA is not asked: other statuses, notifications that make no sense, timeouts and failures are as before', async () => {
+test('without a 429 CPA is not asked: other statuses, notifications that make no sense, timeouts and failures go to Haiku for that turn', async () => {
 	const config = board('1', cpa);
 	const odd = [null, {}, { error: null }, { error: 'text' }, { error: { codexErrorInfo: null } }, { error: { codexErrorInfo: 'other' } }, { error: { codexErrorInfo: { responseStreamDisconnected: null } } }];
 	codexPlan({ reconnect: [503, ...odd], reply: '整理好了。' });
 	expect(await tidy(config, SPEECH)).toEqual({ ok: true, value: '整理好了。', by: 'Codex' });
-	codexPlan({ reconnect: [503], hang: true });
-	expect(await tidy(config, SPEECH)).toEqual({ ok: false, reason: 'Codex 逾時（1 秒）', by: 'Codex' });
-	codexPlan({ hang: true });
-	expect(await tidy(config, SPEECH)).toEqual({ ok: false, reason: 'Codex 逾時（1 秒）', by: 'Codex' });
-	codexPlan({ fail: true });
-	expect(await tidy(config, SPEECH)).toEqual({ ok: false, reason: 'Codex 沒有完成：usage limit reached', by: 'Codex' });
+	for (const plan of [{ reconnect: [503], hang: true }, { hang: true }, { fail: true }]) {
+		codexPlan(plan);
+		expect(await tidy(config, SPEECH)).toEqual(RETRIED);
+	}
 	expect(cpa.calls).toEqual([]);
-	expect(claudeCalls()).toEqual([]);
+	expect(claudeCalls()).toHaveLength(3);
+	expect(codexCalls()).toHaveLength(4);
+	expect(lines.filter((line) => line.startsWith('[luna-fallback]'))).toEqual([]);
 }, 30_000);

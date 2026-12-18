@@ -8,7 +8,8 @@
 // Each translation is answered as soon as Codex closes its reply, before the rest of the batch;
 // while Codex still writes a reply, its complete sentences so far go to every request waiting for
 // it as progress, never saved.
-// While luna's quota is out Haiku translates instead, the whole batch in one answer (luna-fallback.ts).
+// When luna fails, or while its quota is out, Haiku translates instead, the whole batch in one answer
+// (luna-fallback.ts).
 import { writeJson } from './state-file.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -16,7 +17,7 @@ import { join } from 'node:path';
 import { MAX_LENGTH, swapCode, type TranslatedLine } from '../board/translate.ts';
 import type { Outcome } from './codex-turn.ts';
 import type { BoardConfig } from './config.ts';
-import { textTurn, type TextTurn } from './luna-fallback.ts';
+import { BOTH, textTurn, type TextTurn } from './luna-fallback.ts';
 import { toTraditional } from './traditional.ts';
 
 const FILE = 'translations.json';
@@ -237,7 +238,9 @@ export function createTranslator(config: BoardConfig, turn: Turn = (asked) => te
 			});
 			if ('by' in done) by = String(done.by);
 			if (!done.ok) {
-				batch.forEach((job) => answered.has(job) || finish(job, { ok: false, reason: done.reason }));
+				// The page puts it after 「翻譯失敗，顯示原文」, so it does not say 翻譯失敗 again.
+				const reason = by === BOTH ? `${BOTH} 都失敗：${done.reason}` : done.reason;
+				batch.forEach((job) => answered.has(job) || finish(job, { ok: false, reason }));
 				return;
 			}
 			const replies = repliesIn(done.value);

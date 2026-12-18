@@ -1,5 +1,5 @@
 // Translating a conversation's English replies: which texts count as English, code and links kept
-// as written, translations saved and expired, and the page's requests. No server and no Codex.
+// as written, translations saved and expired, and the page's requests. No server, no Codex and no Claude.
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -74,12 +74,18 @@ test('a translation that dropped or repeated a marker is refused', () => {
 	expect(restore(`${text} ⟦7⟧`, kept)).toBeNull();
 });
 
+/** The journal lines left once the fake Haiku's own failure line, which holds nothing of the text, is taken out. */
+const codexLines = (lines: string[]) => lines.filter((line) => line !== '[translate] Haiku translation failed: Haiku 沒有完成：fake Haiku is down (exit 1)');
+
 /** A translator on a fresh state directory and a clock the test moves; Codex answers as `answer` says. */
 function setUp(answer: (turn: CodexTurn) => Promise<Outcome<string>> = async (turn) => ({ ok: true, value: turn.input.replace(/(<reply id="\d+">)\n?/g, '$1譯：').replace(/\n<\/reply>/g, '</reply>') }), env: Record<string, string> = {}) {
 	const dir = mkdtempSync(join(tmpdir(), 'lat-board-translate-'));
 	dirs.push(dir);
 	let now = Date.parse('2026-10-21T00:00:00Z');
-	const config = { ...loadConfig({ LAT_BOARD_STATE_DIR: dir, ...env }), now: () => now };
+	// Haiku's retry of a failed Codex turn (luna-fallback.ts) is a fake Claude CLI that fails, never the real one.
+	writeFileSync(join(dir, 'claude.json'), JSON.stringify({ error: 'fake Haiku is down' }));
+	const haiku = JSON.stringify([NODE, join(import.meta.dir, '../fake-claude.mjs'), dir]);
+	const config = { ...loadConfig({ LAT_BOARD_STATE_DIR: dir, LAT_BOARD_HAIKU_COMMAND: haiku, ...env }), now: () => now };
 	const calls: CodexTurn[] = [];
 	const turn = (given: CodexTurn) => {
 		calls.push(given);
@@ -214,7 +220,7 @@ test('a failed fake Codex batch echoing each original and masked reply keeps the
 	} finally {
 		spy.mockRestore();
 	}
-	expect(lines).toHaveLength(1);
+	expect(codexLines(lines)).toHaveLength(1);
 	expect(lines[0]).toContain('fatal batch quit');
 	for (const privatePart of ['Private', 'secret-one', 'secret-two', '⟦0⟧']) expect(lines[0]).not.toContain(privatePart);
 });
@@ -235,7 +241,7 @@ test('overlapping batched replies stay private in either order and across stderr
 			} finally {
 				spy.mockRestore();
 			}
-			expect(lines).toHaveLength(1);
+			expect(codexLines(lines)).toHaveLength(1);
 			expect(lines[0]).not.toContain('Shared');
 			expect(lines[0]).not.toContain('PRIVATE_CONTINUATION_223');
 		}
@@ -253,7 +259,7 @@ test('stderr redaction preserves overlapping secret ranges across window boundar
 	} finally {
 		spy.mockRestore();
 	}
-	expect(lines).toHaveLength(1);
+	expect(codexLines(lines)).toHaveLength(1);
 	for (const part of ['ABCDE', 'PRIVATE', 'FGHIJ']) expect(lines[0]).not.toContain(part);
 	expect(lines[0]).toContain('fatal overlap quit');
 });
@@ -271,7 +277,7 @@ test('provider failure reasons redact the union of overlapping batched replies i
 		} finally {
 			spy.mockRestore();
 		}
-		expect(lines).toHaveLength(1);
+		expect(codexLines(lines)).toHaveLength(1);
 		expect(lines[0]).toContain('Codex initialize');
 		for (const part of ['ABCDE', 'PRIVATE', 'FGHIJ']) expect(lines[0]).not.toContain(part);
 	}

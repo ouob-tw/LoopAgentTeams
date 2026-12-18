@@ -162,11 +162,13 @@ test.skipIf(!CHROME)('a reply pushed while on is translated; a failure leaves th
 	appendFileSync(record, line('assistant', 'A newly pushed English reply for the page.'));
 	await tab.until(`${said('譯：A newly pushed')}?.dataset.translation === 'done'`, 'the pushed reply translated');
 
+	// Codex fails and Haiku's retry of the turn fails too.
 	codexPlan({ fail: true });
+	writeFileSync(join(fixture.dir, 'claude.json'), JSON.stringify({ error: 'API Error: 529 overloaded' }));
 	appendFileSync(record, line('assistant', 'This reply will fail to translate today.'));
 	await tab.until(`${said('fail to translate')}?.dataset.translation === 'failed'`, 'the failure');
 	const failed = said('fail to translate');
-	expect(await tab.eval<string>(`${failed}.querySelector('.untranslated').innerText`)).toBe('翻譯失敗，顯示原文（Codex 沒有完成：usage limit reached）');
+	expect(await tab.eval<string>(`${failed}.querySelector('.untranslated').innerText`)).toBe('翻譯失敗，顯示原文（Codex 與 Haiku 都失敗：Codex 沒有完成：usage limit reached；Haiku 沒有完成：API Error: 529 overloaded）');
 	expect(await tab.eval<string>(`${failed}.querySelector('.text').innerText`)).toContain('This reply will fail to translate today.');
 	expect(await tab.eval(`document.querySelectorAll('.toast').length`)).toBe(0);
 
