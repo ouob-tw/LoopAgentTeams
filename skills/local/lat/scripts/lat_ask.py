@@ -583,6 +583,12 @@ def direct_ticket(order, card):
             and all(item.strip() and item in order for item in changes + criteria))
 
 
+def named(words, number):
+    """Whether the user's words refer to ticket N as a ticket (#N, N 號, issue N), not as a count."""
+    return re.search(rf'(?i)(?:#|\bissues?\s*#?|\btickets?\s*#?|第\s*)\s*{number}(?!\d)|(?<!\d){number}\s*號',
+                     words) is not None
+
+
 def ticket_numbers(value):
     numbers = (value or '').split(',')
     if not all(re.fullmatch('[0-9]+', n) for n in numbers) or len(set(numbers)) != len(numbers):
@@ -706,7 +712,10 @@ def issue_card(args, supplied, issues, words):
     if len(said) > 1000:
         # Keep both ends: words appended after a long paste matter as much as the opening.
         said = said[:480] + '\n…（中間省略，全文見決策紀錄）…\n' + said[-480:]
-    quote = '\n\n'.join(filter(None, [said, *(plain_text(hidden) for _, hidden, _ in blocks)]))
+    # An issue's own text already quoted above is not repeated.
+    extra = [plain_text(hidden) for issue, (_, hidden, listed) in zip(sources, blocks)
+             if hidden and (listed or plain_text(issue['body']) not in said)]
+    quote = '\n\n'.join(filter(None, [said, *extra]))
     if len(quote) > 1500:
         quote = quote[:1480] + '…（全文見決策紀錄）'
     details = f'\n\n【詳細資訊】\n{quote}\n【詳細資訊結束】' if quote else ''
@@ -855,7 +864,7 @@ def submit(args):
         # The user's own words must name every ticket; the issue objects alone always would.
         each = issues if len(issues) > 1 else []
         direct = ticket and not grant and all(issue_order(supplied, n) for n in tickets) and all(
-            re.search(rf"(?<!\d){i['number']}(?!\d)", words) and issue_order(f"#{i['number']}\n{i['body']}",
+            named(words, i['number']) and issue_order(f"#{i['number']}\n{i['body']}",
                                                                            str(i['number'])) for i in each)
     else:
         direct = ticket and not grant and direct_ticket(order, card)
