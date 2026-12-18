@@ -62,7 +62,7 @@ async function open(project: string, width: number) {
 		JSON.stringify({ kind: 'assistant', time: '2026-10-20T01:00:30.000Z', text: MESSAGE }) + '\n'
 	);
 	fixture.report(controller.session_id, { tag: 'DECIDE', summary: '等你決定', message: MESSAGE, hcom_name: 'rana', workspace: controller.workspace, time: '2026-10-20T01:00:31.000Z' });
-	fixture.setHelper({ output: { controllers: [controller] } });
+	fixture.setHelper({ output: { controllers: [controller] }, answerSleepMs: 0 });
 	await fixture.refresh(cookie);
 	await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
 	await send('Page.navigate', { url: `${fixture.url}/?controller=${encodeURIComponent(controller.session_id)}` });
