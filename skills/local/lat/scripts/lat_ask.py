@@ -628,9 +628,11 @@ def ticket_lines(body):
 def plain_text(text):
     """User words as plain lines: no indentation or fence the panel would show as code, and no
     line the panel would read as its own structure."""
-    lines = [line.strip() for line in text.strip().splitlines()]
+    lines = [re.sub(r'^(?:>\s*)+', lambda quote: '> ' * quote[0].count('>'), line.strip())
+             for line in text.strip().splitlines()]
     text = re.sub(r'\n{3,}', '\n\n', '\n'.join(lines))
-    text = re.sub(r'^(?:`{3,}|~{3,})', lambda fence: ''.join('\\' + mark for mark in fence[0]), text, flags=re.M)
+    # A fence anywhere (in a quote or a list too) could open a code block: escape every mark.
+    text = re.sub(r'`{3,}|~{3,}', lambda fence: ''.join('\\' + mark for mark in fence[0]), text)
     return re.sub(r'^(?=#|答覆：|- \[[ xX]\] 送出|【)', ' ', text, flags=re.M)
 
 
@@ -650,7 +652,7 @@ def ticket_block(issue, per_ticket, several):
     if several:
         name = issue.get('title') if isinstance(issue.get('title'), str) else ''
         lines.append(f"**#{issue['number']}" + (f'「{clip(name, 30)}」' if name.strip() else '')
-                     + f'**：驗收 {len(criteria)} 項')
+                     + f'**：驗收 {len(criteria)} 項' + ('' if items else '，原文在詳細資訊'))
     lines += [clip(item, 120) for i, item in enumerate(items) if i in picked]
     if len(items) > len(picked):
         lines.append(f'（另有 {len(items) - len(picked)} 項，見詳細資訊）')
@@ -660,6 +662,8 @@ def ticket_block(issue, per_ticket, several):
     if rest:
         hidden = (f"其餘項目（#{issue['number']}）：\n" if several else '其餘項目：\n') + '\n'.join(
             f'- {clip(item, 300)}' for item in rest)
+    elif not items and not issue.get('quoted'):
+        hidden = (f"#{issue['number']} 原文：\n" if several else '票的原文：\n') + issue['body'].strip()
     return lines, hidden, bool(items)
 
 
@@ -669,7 +673,8 @@ def issue_card(args, supplied, issues, words):
             or args.authority or not supplied.strip()):
         raise ValueError('Use --as-requested with ticket-confirmation --ticket N --confirm-option A '
                          'and the full user order and issue on stdin, without --authority or --match')
-    sources = issues or [dict(number=args.ticket, title='', body=supplied)]
+    # Without a tracker object the whole of stdin is the user's words, quoted in full below.
+    sources = issues or [dict(number=args.ticket, title=None, body=supplied, quoted=True)]
     several = len(sources) > 1
     if several:
         title = f"照 {'、'.join('#' + str(i['number']) for i in sources)} 這 {len(sources)} 張票做嗎？"
@@ -698,6 +703,9 @@ def issue_card(args, supplied, issues, words):
                            for i in issues if intro(i['body']))
     else:
         said = plain_text(supplied)
+    if len(said) > 1000:
+        # Keep both ends: words appended after a long paste matter as much as the opening.
+        said = said[:480] + '\n…（中間省略，全文見決策紀錄）…\n' + said[-480:]
     quote = '\n\n'.join(filter(None, [said, *(plain_text(hidden) for _, hidden, _ in blocks)]))
     if len(quote) > 1500:
         quote = quote[:1480] + '…（全文見決策紀錄）'
@@ -708,13 +716,13 @@ def issue_card(args, supplied, issues, words):
 def fenced(raw):
     """Spans of Markdown code fences: JSON inside one is an example, not the tracker issue."""
     spans, opening = [], None
-    for fence in re.finditer(r'(?m)^[ \t]*(?:```|~~~)', raw):
+    for fence in re.finditer(r'(?m)^[ \t]*(`{3,}|~{3,})(.*)$', raw):
         if opening is None:
-            opening = fence.start()
-        else:
-            spans.append((opening, fence.end()))
+            opening = fence
+        elif fence[1][0] == opening[1][0] and len(fence[1]) >= len(opening[1]) and not fence[2].strip():
+            spans.append((opening.start(), fence.end()))
             opening = None
-    return spans + ([(opening, len(raw))] if opening is not None else [])
+    return spans + ([(opening.start(), len(raw))] if opening is not None else [])
 
 
 def issue_text(raw, tickets):
@@ -747,8 +755,10 @@ def issue_text(raw, tickets):
     if not issues and len(tickets) == 1 and number:
         if number[1] != tickets[0]:
             raise ValueError('Use the supplied issue number for --ticket')
-        # gh's plain page cannot show where the issue ends, so every word of stdin stays visible.
-        return raw, [dict(number=tickets[0], title=page[1], body=raw[page.end():])], raw
+        # gh's plain page cannot show where the issue ends, so every word of stdin but gh's own
+        # header lines stays visible.
+        return raw, [dict(number=tickets[0], title=page[1], body=raw[page.end():])], \
+            raw[:page.start()] + raw[page.end():]
     if (issues or len(tickets) > 1) and sorted(str(i['number']) for i in issues) != sorted(tickets):
         raise ValueError('Pipe one gh issue view N --json number,title,body object per --ticket number')
     words.append(raw[position:])
@@ -845,7 +855,8 @@ def submit(args):
         # The user's own words must name every ticket; the issue objects alone always would.
         each = issues if len(issues) > 1 else []
         direct = ticket and not grant and all(issue_order(supplied, n) for n in tickets) and all(
-            issue_order(f"{words}\n{i['body']}", str(i['number'])) for i in each)
+            re.search(rf"(?<!\d){i['number']}(?!\d)", words) and issue_order(f"#{i['number']}\n{i['body']}",
+                                                                           str(i['number'])) for i in each)
     else:
         direct = ticket and not grant and direct_ticket(order, card)
     evidence = raw + '\n' + supplied if args.as_requested else order

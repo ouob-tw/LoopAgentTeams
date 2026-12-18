@@ -266,7 +266,12 @@ class Questions(unittest.TestCase):
         self.assertTrue(title.startswith('照 #11「很長的票名') and title.endswith('…」做嗎？'), title)
         # gh's plain page cannot show where the issue ends, so all of stdin stays readable.
         self.assertEqual(main.splitlines()[0], '驗收：顯示年月日')
-        self.assertTrue(details.startswith('請照做\ntitle:'), details)
+        self.assertTrue(details.startswith('請照做\n ## 驗收條件'), details)
+        self.assertNotIn('state:', details)
+        # Words appended after a long page stay visible.
+        long_page = page.replace('## 驗收條件', '背景說明。' * 300 + '\n## 驗收條件') + '另外請保留備份'
+        self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '11', card=long_page)
+        self.assertIn('另外請保留備份', ask.sections(self.stored_card('D3'))[3])
 
     def test_card_shaped_stdin_is_refused_with_the_fix(self):
         card = ('## 確認 #10「匯入」照這張票做？\n\n- A. 照票做（建議）\n- B. 要調整\n\n'
@@ -325,6 +330,18 @@ class Questions(unittest.TestCase):
         card = self.stored_card(run('44', stdin))
         self.assertNotRegex(card, r'(?m)^(?:[ \t]*(?:```|~~~)| {4}|\t)')
         self.assertIn('\\`\\`\\`', card)
+        stdin = '請照做：\n>     ```\n> code\n> ```\n- ~~~\n' + self.issue_json(46, '票', ['條件'])
+        card = self.stored_card(run('46', stdin))
+        self.assertNotRegex(card, r'(?m)(?<!\\)(?:```|~~~)|^> {2,}')
+        # An issue with prose but no list shows its text in the details, as the body promises.
+        bare = json.dumps(dict(number=47, title='票', body='## Problem\nThe dates are wrong.'))
+        _, _, main, details = ask.sections(self.stored_card(run('47', bare)))
+        self.assertIn('原文在詳細資訊', main)
+        self.assertIn('The dates are wrong.', details)
+        # A four-backtick example around a three-backtick fence is one example.
+        stdin = ('請做 #48\n````md\n```json\n{"number": 7, "body": "sample"}\n```\n````\n'
+                 + self.issue_json(48, '票', ['條件']))
+        self.assertTrue(run('48', stdin).startswith('D'))
         # A criterion repeated past the preview is still listed in the details.
         _, _, main, details = ask.sections(self.stored_card(run('45', self.issue_json(45, '票', ['同一條'] * 6))))
         self.assertIn('（另有 2 項，見詳細資訊）', main)
@@ -338,6 +355,14 @@ class Questions(unittest.TestCase):
                                           card='請實作 #42\n' + issues))
         self.assertIn('advisor-resolved A', self.cli(*self.direct_args, '--as-requested', 'chat',
                                                      '--ticket', '42,43', card='請實作 #42 和 #43\n' + issues))
+        # A number inside the other ticket's own body does not count as the user naming it.
+        self_named = issues.replace('條件乙', 'show 43 rows')
+        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
+                                          card='請實作 #42\n' + self_named))
+        # A checklist in the user's words does not stand in for a ticket that has none.
+        bare = self.issue_json(42, '甲', ['條件甲']) + '\n' + json.dumps(dict(number=43, title='乙', body='just do it'))
+        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
+                                          card='請實作 #42 和 #43\n- [ ] date shown\n' + bare))
 
     def test_unchanged_issue_needs_criteria_authority_and_clear_votes(self):
         calls = self.votes([self.approval] * 3 + [dict(self.approval, clear_order=False)])
