@@ -248,7 +248,9 @@ def check(doc):
 
 def misplaced(doc, row):
     """How to recover a question this row waits on that the user cannot answer (#946)."""
-    import lat_ask
+    lat_ask = sys.modules.get('lat_ask')
+    if not lat_ask:
+        return None
     workspace, sid = Path(doc['workspace']), doc['session_id']
     key = row.get('blocks', {}).get(str(row['id']), {}).get('decision')
     if not key:
@@ -336,7 +338,9 @@ def unblock(doc, row):
 def withdrawn(doc, row):
     """Every block on this row waits on a question the user withdrew, so nobody can answer it."""
     def gone(key):
-        import lat_ask
+        lat_ask = sys.modules.get('lat_ask')
+        if not lat_ask:
+            return False
         try:
             data = lat_ask.fields(lat_ask.decision(Path(doc['workspace']), key).read_text())
         except (OSError, ValueError):
