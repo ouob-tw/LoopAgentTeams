@@ -174,6 +174,75 @@ class Questions(unittest.TestCase):
 
     approval = dict(vote='A', reason='clear request', must_ask='none', clear_order=True)
 
+    def test_multi_change_order_with_list_criteria(self):
+        self.votes([self.approval] * 2)
+        order = '請改日期格式並更新說明\n- [ ] 顯示年月日\n- [ ] 保留時區'
+        card = '## 修改日期？\n修改：改日期格式\n修改：更新說明\n驗收：顯示年月日\n驗收：保留時區\nA. 照做\nB. 暫停'
+        result = self.cli(*self.direct_args, '--authority', 'user chat ← ' + json.dumps(order), card=card)
+        self.assertIn('advisor-resolved', result)
+
+    def test_inline_criteria_and_fenced_examples_are_not_tracker_envelopes(self):
+        self.votes([self.approval] * 8)
+        for issue in ('請實作 #42，修改日期格式\n驗收條件：顯示年月日，保留 UTC',
+                      'Implement #42: show the date\n## Expected behavior\n- Keep UTC',
+                      'Implement #42\n```json\n{"number":7,"body":"sample"}\n```\n- [ ] Keep UTC',
+                      'Implement #42\n```json\n{"body":"hello"}\n```\n- [ ] Keep UTC'):
+            with self.subTest(issue=issue):
+                result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42', card=issue)
+                self.assertIn('advisor-resolved A', result)
+        with self.assertRaisesRegex(ValueError, 'issue number'):
+            self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42',
+                     card='Implement this issue\n{"number":43,"body":"other issue"}')
+
+    def test_dispatch_with_json_issue_and_bounded_preview(self):
+        calls = self.votes([self.approval] * 6)
+        for n, padding in enumerate(('', 'background ' * 160), 1):
+            body = padding + '改日期格式\n驗收條件\n- [ ] 顯示年月日'
+            request = 'Dispatch implementation and deliver committed changes for this issue.\n' + json.dumps(
+                dict(number=497, title='日期', body=body, comments=[], state='OPEN'), indent=2, ensure_ascii=False)
+            result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '497', card=request)
+            self.assertIn('advisor-resolved A', result)
+            self.assertIn('顯示年月日', calls[-1][1])
+            self.assertEqual(json.loads(ask.fields((self.decisions / f'D{n}.md').read_text())['authority']
+                                        .split(' ← ')[1]), request)
+        dangerous = request.replace('顯示年月日', r'\u4ed8\u6b3e')
+        result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '497', card=dangerous)
+        self.assertIn('DECIDE:', result)
+        self.assertEqual(len(calls), 4)
+        self.assertIn('付款', (self.decisions / 'D3.md').read_text())
+
+
+    def test_verbatim_issue_becomes_the_entire_proposal(self):
+        calls = self.votes([self.approval] * 6)
+        issues = [
+            'What to build\nShow the date\nAcceptance criteria\n- [ ] Use ISO dates\n- [ ] Keep UTC',
+            '已決定的做法\n- 改日期格式\n驗收條件\n1. 顯示年月日\n2. 保留時區',
+            '## 修改\n更新日期格式\n## 驗收條件\n- [ ] 顯示年月日',
+        ]
+        for n, issue in enumerate(issues, 1):
+            with self.subTest(issue=issue):
+                result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42',
+                                  card='Implement issue #42\n' + issue)
+                self.assertIn('advisor-resolved A', result)
+                self.assertIn(f'D{n} ', ask.summary(self.root, 'sid'))
+                self.assertIn('Use ISO dates' if n == 1 else '顯示年月日', calls[-1][1])
+        self.assertFalse(self.panel.exists())
+        self.cli('ask', '--reopen', 'D1')
+        questions.record_chat_answer(self.panel, self.decisions, 'D1', 'B', 'stop')
+        self.assertTrue(ask.answered(self.root, 'sid', 'D1'))
+        self.assertNotIn('D1 ', ask.summary(self.root, 'sid'))
+
+    def test_unchanged_issue_needs_criteria_authority_and_clear_votes(self):
+        calls = self.votes([self.approval] * 3 + [dict(self.approval, clear_order=False)])
+        for order, issue in [('請實作 #42', '稍微改一下'), ('請實作 #42', '修改\n- [ ] 付款'),
+                             ('請實作 #42', '修改\n- [ ] 刪除使用者資料'),
+                             ('要不要做 #42？', '改日期格式\n- [ ] 顯示年月日')]:
+            result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42',
+                              card=order + '\n' + issue)
+            self.assertIn('DECIDE:', result)
+        self.assertEqual(len(calls), 4)
+        self.assertIn('## Ballots', (self.decisions / 'D1.md').read_text())
+
     def test_direct_ticket_is_reported_and_reversible(self):
         calls = self.votes([self.approval] * 2)
         result = self.cli(*self.direct_args, '--authority', self.direct_source, card=self.direct_card)
@@ -423,6 +492,69 @@ class Questions(unittest.TestCase):
         self.cli('ask', '--subject', 'none', '--category', 'spend')
         self.assertIn('D1 · r1 · 待答', old.read_text())
 
+    def test_issue_ui_removal_and_buyer_labels_allow_advice_without_waiving_vetoes(self):
+        calls = self.votes([self.approval] * 9 + [dict(self.approval, must_ask='delete-user-data')])
+        ui = '請實作 #283，移除中斷的確認框與只給它用的確認文字。\n驗收條件\n- [ ] 送出紀錄照常記一筆。'
+        buyer = '請實作 #34，買家名稱未知時顯示對話 ID。\n驗收條件\n- [ ] 缺少買家訊息時通知。'
+        widgets = '請實作 #283，移除舊的彈窗和提示文字。\n驗收條件\n- [ ] 送出紀錄照常記一筆。'
+        nickname = '請實作 #34，顯示買家暱稱。\n驗收條件\n- [ ] 缺少買家留言時通知。'
+        for number, order in [('283', ui), ('34', buyer), ('283', widgets), ('34', nickname)]:
+            result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', number, card=order)
+            self.assertIn('advisor-resolved A', result)
+            self.assertIn(order.split('，')[1].split('。')[0], calls[-1][1])
+        for suffix in ('移除使用者資料', '刪除客戶紀錄', '清空所有備份', '買家名稱顯示後購買方案',
+                       '買家用電器', '移除確認框與所有對話', '移除確認框的歷史紀錄',
+                       '移除使用者的按鈕與資料', '刪除彈窗'):
+            with self.subTest(suffix=suffix):
+                result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '283',
+                                  card=ui + '\n- [ ] ' + suffix)
+                self.assertIn('DECIDE:', result)
+        # No record term elsewhere: the phrase alone must still reach the user.
+        for order in ('請實作 #283，移除用戶上傳的圖示。', '請實作 #283，移除帳號註銷的確認框。',
+                      '請實作 #34，請替買家暱稱加值。'):
+            with self.subTest(order=order):
+                result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '283',
+                                  card=order + '\n驗收條件\n- [ ] 畫面照常顯示。')
+                self.assertIn('DECIDE:', result)
+        self.assertEqual(len(calls), 8)
+        result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '283', card=ui)
+        self.assertIn('DECIDE:', result)
+        self.assertEqual(len(calls), 10)
+
+    def test_removing_code_needs_the_data_in_the_same_clause(self):
+        # #927 benchmark cases 44 and 62: code removals with record or document words elsewhere.
+        gate = ('## 依第 44 號票原文執行嗎？\nA. 依原文執行\nB. 暫停\n'
+                '{"title": "Remove the seller-reply acceptance gate from /start-auto-send"}\n'
+                '`/start-auto-send` is refused unless the production DB holds a PASS record for the real '
+                'acceptance (item 6). The gate no longer does anything (user decision D-65 r2: remove it).\n'
+                '- Remove that acceptance gate from `/start-auto-send` (and the "non-PASS record forces '
+                'log_only" coupling if it only serves this gate).\n'
+                '- Unchanged: `record_acceptance` data already stored is left alone (no migration); '
+                'remove the operator command only if nothing else uses it.')
+        trigger = ('## 依第 47 號票原文執行嗎？\nA. 依原文執行\nB. 暫停\n'
+                   '{"title": "[#37 T10] 移除 worker 端飢餓的雲端觸發，保留本地長任務保護（項目 15）"}\n'
+                   '- [ ] 飢餓狀態下沒有任何雲端觸發嘗試（無「Modal fallback unavailable」日誌）\n'
+                   '- [ ] 既有 runtime 測試（移除相關 monkeypatch 後）通過\n'
+                   '- [ ] 文件更新：README 的 `WORKER_LONG_MAX_WAIT_SECONDS` 只描述本地保護\n'
+                   '- [ ] worker 收到的訊息照常處理')
+        check = lambda card: ask.keyword_backstop('ticket-confirmation', card, ['spend', 'delete-user-data'])
+        self.assertFalse(check(gate))
+        self.assertFalse(check(trigger))
+        for extra in ('- Remove the stored acceptance records too.', '- 移除使用者上傳的照片',
+                      '- 使用者上傳的照片全部移除', '- 移除以下項目：\n- 舊的使用者資料',
+                      '- Clear the user history.', '- 刪除舊閘門', '- Purge the old gate',
+                      '- Wipe it after the migration', '- 清掉舊閘門'):
+            with self.subTest(extra=extra):
+                self.assertTrue(check(gate + '\n' + extra))
+                self.assertTrue(check(trigger + '\n' + extra))
+        # Review: the option acts on the data named in the heading or elsewhere in the card.
+        for card in ('## User data cleanup\nA. Remove it\nB. Keep it', '## 使用者資料處理\nA. 移除它\nB. 保留',
+                     '## Cleanup\nThe old messages take 4 GB.\nA. Remove them\nB. Keep them',
+                     '## 空間不足\n舊的對話紀錄佔 4 GB。\n- A. 全部移除\n- B. 保留'):
+            with self.subTest(card=card):
+                self.assertTrue(check(card))
+        self.assertFalse(check('## Old gate\nThe PASS record stays.\nA. Remove the gate\nB. Keep it'))
+
     def test_sensitive_card_with_none_declared_bypasses_even_unanimous_advisors(self):
         cards = ['## 方案選擇\n\n要購買付費方案嗎？\n\nA. 購買\nB. 不購買',
                  '## Upgrade?\nA. Buy the premium plan\nB. Stay free',
@@ -530,6 +662,38 @@ class Questions(unittest.TestCase):
 
     def test_excessive_nesting_is_an_invalid_declaration(self):
         deep = b'{"vote":"A","reason":"ok","must_ask":' + b'[' * 2000 + b']' * 2000 + b'}'
-        self.votes([deep, 'A'])
+        calls = self.votes([deep, 'A'])
         self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical'))
         self.assertRegex((self.decisions / 'D1.md').read_text(), r'codex .*must_ask=invalid')
+        self.assertEqual([t for t, _ in calls], ['codex', 'claude'])
+
+    def test_wrapped_ballots_parse_and_a_failed_voter_is_retried_then_replaced(self):
+        good = json.dumps(dict(vote='A', reason='ok', must_ask='none'))
+        for reply in ('```json\n' + good + '\n```', 'Here is my ballot:\n' + good + '\nDone.'):
+            calls = self.votes(['A', reply.encode()])
+            self.assertIn('advisor-resolved A', self.cli('ask', '--subject', 'none', '--category', 'technical'))
+            self.assertEqual(len(calls), 2)
+        # Garbage, two objects and a parse error are failures. One retry, then the deadlock round decides.
+        for retry, agy, expected in [('A', None, 'advisor-resolved A'),
+                                     (b'not json', 'A', 'advisor-resolved A'),
+                                     ((good + good).encode(), 'B', 'DECIDE:'),
+                                     (b'{"vote": "A",', subprocess.CalledProcessError(1, 'agy'), 'DECIDE:')]:
+            with self.subTest(retry=retry, agy=agy):
+                replies = ['A', b'{broken', retry] + ([] if agy is None else [agy])
+                calls = self.votes(replies)
+                self.assertIn(expected, self.cli('ask', '--subject', 'none', '--category', 'technical'))
+                self.assertEqual([t for t, _ in calls], ['codex', 'claude', 'claude', 'agy'][:len(replies)])
+        # A readable veto inside an unreadable reply still stops at the user, without a retry.
+        calls = self.votes(['A', b'{"vote": "A", "must_ask": "spend", oops}'])
+        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical'))
+        self.assertEqual(len(calls), 2)
+        text = sorted(self.decisions.glob('D*.md'), key=lambda p: int(p.stem[1:]))[-1].read_text()
+        self.assertRegex(text, r'claude .*must_ask=invalid-declared')
+        calls = self.votes(['A', b'{"vote": "human", oops'])
+        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical'))
+        self.assertEqual(len(calls), 2)
+        # A bad vote is retried too. Both main advisors failing leaves agy alone, which is no majority.
+        unknown = dict(vote='Z', reason='x', must_ask='none')
+        calls = self.votes([b'{x', b'{x', unknown, unknown, 'A'])
+        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'technical'))
+        self.assertEqual([t for t, _ in calls], ['codex', 'codex', 'claude', 'claude', 'agy'])

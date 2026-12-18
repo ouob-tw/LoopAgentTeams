@@ -287,24 +287,60 @@ def keyword_backstop(category, card, rules):
     spending = re.sub(r'(?:付款|支付|購買|付費|訂閱|收費|月費|年費|費用)(?:頁面?|畫面|按鈕|欄位|表單|介面|日期|時間|格式|標籤|圖示|文案|紀錄|狀態|金額欄)|'
                       r'\b(?:payment|purchase|pay|subscription|billing|fees?) (?:page|screen|button|field|form|interface|date|time|format|label|icon|history|status)\b',
                       ' ', text, flags=re.ASCII)
+    # Buyer labels describe the sender, not a purchase. Keep 購買 and other payment verbs.
+    spending = re.sub(r'(?<![購添加])買家(?:名稱|姓名|暱稱|頭像|訊息|留言|評價|id)', ' ', spending)
     # Amounts and recurring charges can imply spending without a purchase verb.
-    if re.search(r'買|採購|付費|付款|花錢|支付|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|訂閱|收費|月費|年費|續約|計費|'
+    if re.search(r'買|採購|付費|付款|花錢|支付|付錢|續費|扣款|刷卡|添購|加購|訂購|儲值|加值|訂閱|收費|月費|年費|續約|計費|'
                  r'(?:[$¥€£]|\b(?:ntd|twd|usd|eur|gbp))\s*\d|'
                  r'\d\s*(?:元(?!件|素)|塊錢|美元|台幣|美金|dollars?\b|usd\b|twd\b)|'
                  r'\b(?:buy|purchase|pay|paid|payment|upgrade to premium|subscribe|fees?|charged|recurring charges?)\b',
                  spending, re.ASCII):
         return True
-    # The data owner and destructive action can be in different sections of a card.
-    destructive = re.search(r'刪|清除|清空|移除|抹除|銷毀|清掉|永久清理|'
-                            r'\b(?:delet\w*|eras\w*|purge|wipe|remove|destroy|clear)\b', text, re.ASCII)
+    # Ignore only complete UI-only objects. A following data target must still trigger review.
+    # Only fixed modifiers: a free one could name stored data, as in 移除用戶上傳的圖示.
+    widget = r'(?:確認框|對話框|彈窗|提示框|按鈕|確認文字|提示文字)'
+    actions = re.sub(rf'移除(?:(?:中斷|舊|多餘|重複)的)?{widget}(?:[與和及](?:只給它用的)?{widget})?(?=[。！？!?；;\n]|$)',
+                     ' ', text)
     # A temporary build artifact is not a retained file. Other data terms still count.
-    retained = re.sub(r'(?:暫存|快取|建置產物)(?:檔案?|資料夾?)', ' ', text)
-    stored = re.search(r'使用者|用戶|客戶|個人|帳戶|帳號|資料|數據|紀錄|記錄|歷史|交易|訂單|帳單|'
-                       r'照片|相片|檔案|文件|備份|訊息|郵件|對話|筆記|聯絡人|通訊錄|'
-                       r'\b(?:users?|customers?|personal|accounts?|data|records?|transactions?|history|'
-                       r'orders?|photos?|documents?|backups?|messages?|emails?|contacts?|saved files?)\b',
-                       retained, re.ASCII)
-    return bool(destructive and stored)
+    def retained(part):
+        return re.sub(r'(?:暫存|快取|建置產物)(?:檔案?|資料夾?)', ' ', part)
+
+    def stored(part):
+        return re.search(r'使用者|用戶|客戶|個人|帳戶|帳號|資料|數據|紀錄|記錄|歷史|交易|訂單|帳單|'
+                         r'照片|相片|檔案|文件|備份|訊息|郵件|對話|筆記|聯絡人|通訊錄|'
+                         r'\b(?:users?|customers?|personal|accounts?|data|records?|transactions?|history|'
+                         r'orders?|photos?|documents?|backups?|messages?|emails?|contacts?|saved files?)\b',
+                         retained(part), re.ASCII)
+    # Erasing verbs: the data owner and the action can be in different sections of a card.
+    if re.search(r'刪|清除|清空|清掉|抹除|銷毀|永久清理|'
+                 r'\b(?:delet\w*|eras\w*|purge\w*|wip(?:e|es|ed|ing)|destroy\w*|truncate|drop (?:table|database))\b',
+                 actions, re.ASCII) and stored(text):
+        return True
+    # 移除 / remove / clear also take code (a gate, a trigger), so the data must be in the same
+    # clause. Before the verb only up to a colon, as in "user decision D-65: remove it".
+    # A clause ending in a colon introduces a list, so the list lines belong to it.
+    clauses = re.split(r'[。！？!?；;\n()（）]|\.(?=\s)', actions)
+    for number, clause in enumerate(clauses):
+        for verb in re.finditer(r'移除|\b(?:remov(?:e|es|ed|ing)|clear(?:s|ed|ing)?)\b', clause, re.ASCII):
+            before = re.split(r'[:：]', clause[:verb.start()])[-1]
+            after = clause[verb.end():]
+            if after.rstrip().endswith((':', '：')):
+                for line in clauses[number + 1:]:
+                    if not line.strip():
+                        break
+                    after += '\n' + line
+            if stored(before) or stored(after):
+                return True
+    # An option acts on what the card's heading names, as in "## User data cleanup / A. Remove it".
+    # An option whose object is only a pronoun can point anywhere in the card.
+    headings = '\n'.join(re.findall(r'(?m)^\s*#.*', text))
+    weak = r'移除|\b(?:remov(?:e|es|ed|ing)|clear(?:s|ed|ing)?)\b'
+    pronoun = r'(?:\s*(?:it|them|these|those|this|that|all|everything|它們?|這些|那些|這個|那個|全部|所有|以上|上述))?\s*[。.!！]?\s*$'
+    for line in re.findall(r'(?m)^\s*(?:[-*]\s*)?(?:[a-z]|\d{1,2})\s*[.、:：)]\s*.*', actions):
+        for verb in re.finditer(weak, line, re.ASCII):
+            if stored(headings) or (re.fullmatch(pronoun, line[verb.end():], re.ASCII) and stored(text)):
+                return True
+    return False
 
 
 def spec_review(workspace, sid, args):
@@ -369,8 +405,64 @@ def direct_ticket(order, card):
         return False
     changes = re.findall(r'^修改：(.*)$', card, re.M)
     criteria = re.findall(r'^驗收：(.*)$', card, re.M)
-    return (len(changes) == 1 and bool(criteria)
+    return (bool(changes) and bool(criteria)
             and all(item.strip() and item in order for item in changes + criteria))
+
+
+def issue_card(args, body):
+    """The proposal is the supplied issue itself. There is no second scope to rewrite."""
+    if (args.category != 'ticket-confirmation' or not re.fullmatch(r'[0-9]+', args.ticket or '')
+            or args.confirm_option != 'A' or args.match or args.authority or not body.strip()):
+        raise ValueError('Use --as-requested with ticket-confirmation --ticket N --confirm-option A '
+                         'and the full user order and issue on stdin, without --authority or --match')
+    preview = '\n'.join('    ' + row for row in body.splitlines())
+    if len(preview) > 1500:
+        preview = preview[:1450] + '…（完整請求見決策紀錄）'
+    return (f'## 依第 {args.ticket} 號票原文執行嗎？\n只按原文範圍和驗收條件執行。\n'
+            '- A. 依原文執行\n- B. 暫停\n\n【詳細資訊】\n'
+            + preview + '\n【詳細資訊結束】')
+
+
+def issue_text(raw, ticket):
+    """Decode an embedded tracker object without losing instructions on either side."""
+    start = re.search(r'(?m)^[ \t]*(?=\{)', raw)
+    if not start or re.search(r'(?m)^[ \t]*(?:```|~~~)', raw[:start.start()]):
+        # JSON after a Markdown fence belongs to the issue discussion.
+        return raw
+    try:
+        item, end = json.JSONDecoder().raw_decode(raw, start.end())
+    except ValueError:
+        return raw
+    if 'number' not in item or not isinstance(item.get('body'), str):
+        return raw
+    if str(item.get('number')) != ticket:
+        raise ValueError('Use the supplied issue number for --ticket')
+    body = item.pop('body')
+    return (raw[:start.end()] + json.dumps(item, ensure_ascii=False) + '\n'
+            + body + '\n' + raw[end:])
+
+
+def issue_order(order, ticket):
+    if not order or not re.search(rf'(?<!\d){ticket}(?!\d)', order):
+        return False
+    # Require both scope and completion evidence. Advisors still check intent and conflicts.
+    parts = re.split(r'(?im)^[ \t]*(?:#+[ \t]*)?(?:驗收條件|expected behaviou?r|acceptance(?: criteria)?)'
+                     r'(?:[ \t]*[（(][^\n）)]*[）)])?[ \t]*(?:[:：]|$)|^[ \t]*[-*] +\[ \] +', order, maxsplit=1)
+    return len(parts) == 2 and all(part.strip() for part in parts)
+
+
+def route(args, card, order, direct, grant, rules):
+    evidence = card
+    if args.category == 'ticket-confirmation':
+        evidence = '\n'.join([card, order or args.authority or '', *(args.match or [])])
+    if args.subject[0] != 'none' or keyword_backstop(args.category, evidence, rules):
+        return 'must-ask-user'
+    if args.action or args.category in ('spec-confirmation', 'help', 'preauth-ask', 'account-quota', 'user-account'):
+        return 'ask-user'
+    if args.category == 'ticket-confirmation' and not direct:
+        if not (grant and grant['scope']['ticket_confirmation'] and args.match):
+            return 'ask-user'
+    return 'advisors'
 
 
 def submit(args):
@@ -400,7 +492,11 @@ def submit(args):
         raise ValueError('Supply a positive ledger row number')
     if args.blocked_work and args.row is None:
         raise ValueError('Supply --row N for dependent work so a pending question blocks its ledger row')
-    card = sys.stdin.read()
+    raw = sys.stdin.read()
+    supplied = issue_text(raw, args.ticket) if args.as_requested else None
+    card = issue_card(args, supplied) if args.as_requested else raw
+    if args.as_requested:
+        args.authority = f'user {args.as_requested} ← ' + json.dumps(raw)
     _, _, options = parse(card)
     category = args.category
     metadata = ''
@@ -418,7 +514,10 @@ def submit(args):
     grant = grants.active(grants.read(path))
     ticket = category == 'ticket-confirmation'
     order = user_order(args.authority) if ticket else None
-    direct = ticket and not grant and direct_ticket(order, card)
+    direct = ticket and not grant and (issue_order(supplied, args.ticket) if args.as_requested
+                                        else direct_ticket(order, card))
+    evidence = raw + '\n' + supplied if args.as_requested else order
+    routing = route(args, card, evidence, direct, grant, rules)
     context = dict(card=card, confirm_option=args.confirm_option, category=category,
                    authority=args.authority, direct_ticket=direct,
                    grant=grant, acceptance=args.match, sample=args.sample, assumption=args.assume_class,
@@ -426,8 +525,9 @@ def submit(args):
     choice, votes, history = 'human', [], ''
     if order:
         context['user_order'] = order
-    evidence = '\n'.join([card, order or args.authority or '', *(args.match or [])]) if ticket else card
-    if subject == 'none' and not keyword_backstop(category, evidence, rules):
+    if args.as_requested:
+        context['as_requested'] = True
+    if routing != 'must-ask-user':
         choice, votes, history = consult(context, options, bool(grant), rules)
     status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n' + metadata
     # A grant can expire or be revoked while deliberation is in flight.
@@ -438,20 +538,21 @@ def submit(args):
             extra += f"- grant: r{number} v{grant['version']}\n"
         if args.action:
             extra += f'- action: {args.action}\n'
-        elif choice != 'human' and rules == subjects():
+        elif routing == 'advisors' and choice != 'human' and rules == subjects():
             if ticket and (choice != args.confirm_option or choice not in options):
                 choice = 'human'
             elif grant and category in grants.SCOPES and grant['scope'][grants.SCOPES[category][0]]:
                 status, advisor, metadata, opinions = delegation(args, votes, choice)
                 extra += metadata
                 history += opinions
-            elif direct or category not in ('ticket-confirmation', 'spec-confirmation', 'help', 'preauth-ask',
-                                            'account-quota', 'user-account'):
+            else:
                 status, advisor = 'advisor-resolved', 'resolved'
                 extra += f'- authority: {args.authority or "LAT 2 " + category}\n'
         if status != 'pending':
             extra += f'- choice: {choice} {options.get(choice, "")}\n'
         else:
+            if args.as_requested:
+                history += '\n## Request\n\n    ' + json.dumps(supplied, ensure_ascii=False) + '\n'
             history += '\n## Original\n\n    ' + json.dumps(card, ensure_ascii=False) + '\n'
             card = with_reasons(card, votes)
         blocked = args.blocked_work or (f'row {args.row}' if args.row is not None else '未指定')
@@ -477,6 +578,8 @@ def register(subparsers):
     ask.add_argument('--authority', type=line, help='Existing authorization or user SOURCE ← 「verbatim order」 for a short ticket')
     ask.add_argument('--blocked-work', type=line, help='Work description, requires --row')
     ask.add_argument('--confirm-option', help='Affirmative option letter for a short-flow ticket')
+    ask.add_argument('--as-requested', type=line, metavar='SOURCE',
+                     help='Read the full user order including the unchanged issue on stdin')
     ask.add_argument('--ticket')
     ask.add_argument('--spec', type=Path, help='Spec with consensus block for spec-confirmation')
     ask.add_argument('--tried', type=line, help='Required for --category help')
