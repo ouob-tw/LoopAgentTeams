@@ -10,7 +10,8 @@ import sys
 import tempfile
 import time
 
-CLIENTS = {'codex': 'CODEX_THREAD_ID', 'claude': 'CLAUDE_CODE_SESSION_ID'}
+# agy (Antigravity CLI) reaches the router through host-guard's agy-hook.py adapter (#945).
+CLIENTS = {'codex': 'CODEX_THREAD_ID', 'claude': 'CLAUDE_CODE_SESSION_ID', 'agy': 'ANTIGRAVITY_CONVERSATION_ID'}
 EVENTS = {'SessionStart': '^(compact|resume)$', 'Stop': None, 'UserPromptSubmit': None,
           'PreToolUse': 'Bash|Write|Edit|MultiEdit|NotebookEdit|apply_patch|Agent|Task', 'PostToolUse': 'Write|Edit|MultiEdit|apply_patch'}
 LEGACY = Path.home() / '.agents/skills/lat-legacy/scripts/lat-session.py'
@@ -96,7 +97,10 @@ def session(args):
         workspace = args.workspace.resolve(strict=True)
         if record.get('status') != 'active':
             agent = os.environ.get('HCOM_INSTANCE_NAME', sid)
-            if getattr(args, 'legacy', False) or (path.parents[1] / 'legacy-only').exists():
+            if args.client == 'agy' and getattr(args, 'legacy', False):
+                raise ValueError('Legacy LAT has no agy client; activate LAT 2 instead')
+            if args.client != 'agy' and (getattr(args, 'legacy', False)
+                                         or (path.parents[1] / 'legacy-only').exists()):
                 from lat_rollback import activate_legacy
                 activate_legacy(args.client, workspace, agent)
                 return clear_start(path)
@@ -272,8 +276,9 @@ def hook(client):
         event = payload.get('hook_event_name')
         # Legacy hooks only ever saw Bash here; edits reach the router for the start guard (#933).
         legacy_edit = event == 'PreToolUse' and payload.get('tool_name', 'Bash') != 'Bash'
-        legacy_only = (path.parents[1] / 'legacy-only').exists()
-        legacy = legacy_session(client, sid, payload.get('cwd'), path.parents[2])
+        # Legacy LAT predates agy and has no agy client, so agy sessions only use LAT 2 (#945).
+        legacy_only = client != 'agy' and (path.parents[1] / 'legacy-only').exists()
+        legacy = client != 'agy' and legacy_session(client, sid, payload.get('cwd'), path.parents[2])
         # An ended legacy controller ignores prompts, so `/lat` there starts a new one (#933).
         restart = (event == 'UserPromptSubmit' and lat_autostart.command(payload.get('prompt'))
                    and lat_autostart.user_facing(payload) and legacy is not True
@@ -445,6 +450,8 @@ def lat_handler(handler):
 
 
 def install(args):
+    if args.client == 'agy':
+        raise ValueError('Install agy hooks with host-guard/scripts/agy-hook.py install')
     if not LEGACY.is_file():
         raise ValueError(f'Install legacy LAT at {LEGACY} before enabling the router')
     path = (args.codex_home / 'hooks.json' if args.client == 'codex'

@@ -9,7 +9,8 @@ the gate command that runs them. Skills without a full suite are installed as th
 bunx reads a snapshot of the checked content, so a change made meanwhile is not installed.
 A SKILL.md whose frontmatter has an unquoted value holding `: ` is refused before bunx runs,
 since bunx skips such a skill and still exits 0. After bunx, every chosen skill must sit in
-~/.agents/skills (Codex) and the Claude skills folder with the snapshot's exact content;
+~/.agents/skills (Codex), the Claude skills folder and ~/.gemini/config/skills (Antigravity
+CLI) with the snapshot's exact content;
 otherwise the missing or different skills are listed and the exit code is 1.
 """
 import argparse
@@ -92,9 +93,11 @@ def folder_files(folder):
 
 
 def install_places():
-    """The folders a global install for claude-code and codex writes each skill into."""
+    """The folders a global install for claude-code, codex and antigravity-cli writes each
+    skill into."""
     claude = os.environ.get('CLAUDE_CONFIG_DIR', '').strip() or Path.home() / '.claude'
-    return [Path.home() / '.agents/skills', Path(claude) / 'skills']
+    return [Path.home() / '.agents/skills', Path(claude) / 'skills',
+            Path.home() / '.gemini/config/skills']
 
 
 def not_installed(snapshot, names, folders):
@@ -133,7 +136,7 @@ def install(tree, names, folders):
             raise RuntimeError('SKILL.md frontmatter that bunx would skip:\n  '
                                + '\n  '.join(problems))
         command = [bunx, 'skills', 'add', snapshot, '--skill', *names,
-                   '--global', '--agent', 'claude-code', 'codex', '--yes']
+                   '--global', '--agent', 'claude-code', 'codex', 'antigravity-cli', '--yes']
         print(shlex.join(command), flush=True)
         code = subprocess.run(command).returncode
         if code != 0:

@@ -18,6 +18,7 @@ class Session(unittest.TestCase):
         self.home = Path(tmp.name)
         self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=os.environ['PATH'],
                         CODEX_THREAD_ID='session1', CLAUDE_CODE_SESSION_ID='session1',
+                        ANTIGRAVITY_CONVERSATION_ID='session1',
                         HERDR_PLUGIN_CONFIG_DIR=str(self.home / 'panel-config'))
         self.legacy = self.home / '.agents/skills/lat-legacy/scripts/lat-session.py'
         self.legacy.parent.mkdir(parents=True)
@@ -80,6 +81,25 @@ class Session(unittest.TestCase):
         old.parent.mkdir(parents=True)
         old.write_text('{')
         self.assert_legacy()
+
+    def test_agy_client_uses_lat2_only(self):
+        """agy has no legacy LAT: neither the legacy marker nor a legacy record reroutes it (#945)."""
+        old = self.home / '.lat/sessions/session1.json'
+        old.parent.mkdir(parents=True)
+        old.write_text('{"client":"agy","status":"active","session_id":"session1"}')
+        (self.home / 'lat2').mkdir()
+        (self.home / 'lat2/legacy-only').write_text('true')
+        self.assertEqual(self.stop('hello', 'agy'), '')
+        for args in (['activate', '--client', 'agy', '--legacy'], ['install', '--client', 'agy']):
+            result = subprocess.run([sys.executable, CLI, 'session', *args], env=self.env,
+                                    cwd=self.home, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('agy', result.stderr)
+        self.cli('activate', '--client', 'agy', '--duty-text', '測試', '--duty-expected', '通過')
+        record = json.loads((self.home / 'lat2/sessions/agy-session1.json').read_text())
+        self.assertEqual((record['version'], record['client'], record['status']), (2, 'agy', 'active'))
+        self.assertEqual(json.loads(self.stop('hello', 'agy'))['decision'], 'block')
+        self.assertEqual(self.stop('DONE: ok', 'agy'), '')
 
     def blocked(self, message):
         self.assertEqual(json.loads(self.stop(message))['decision'], 'block')
