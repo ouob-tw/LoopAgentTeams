@@ -15,6 +15,7 @@
 	import { formatTime } from '#lib/board/format.ts';
 	import {
 		AGENT_LAUNCH_STATE_TEXT,
+		AGY_DEFAULT_TEXT,
 		AGY_NO_LAT_REASON,
 		CLIENT_LABEL,
 		isLatClient,
@@ -103,7 +104,7 @@
 	/** The first option of a field: the value the client's settings give, said outright. */
 	function defaultOption(value: string | null | undefined): string {
 		if (!defaults) return form.defaultsFailed ? '預設：看板讀取 client 設定失敗' : '預設：讀取中…';
-		return `預設：${value ?? DEFAULT_UNREADABLE_TEXT}`;
+		return `預設：${value ?? (form.client === 'agy' ? AGY_DEFAULT_TEXT : DEFAULT_UNREADABLE_TEXT)}`;
 	}
 	/** The option that is the default, when the value is known and listed: it carries the mark itself. */
 	const markedDefault = (value: string | null | undefined, list: string[] | undefined) => (defaults && value && list?.includes(value) ? value : null);
@@ -845,7 +846,9 @@
 		border-left: 0;
 		border-radius: 0 var(--radius) var(--radius) 0;
 	}
+	/* A row of its own: three clients beside the selects wrap them unevenly. */
 	.clients {
+		flex: 1 0 100%;
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.2rem 0.8rem;

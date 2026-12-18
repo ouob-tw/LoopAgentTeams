@@ -85,7 +85,7 @@ test('hooks or MCP servers in .agents ask first; cancelling trusts nothing', asy
 
 test('model families from `agy models`, and --model with --effort', () => {
 	const listed = 'Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\nclaude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n';
-	expect(agyFamilies(listed)).toEqual(['gemini-4-neon', 'gemini-pro-orchestrator', 'claude-opus-5-5']);
+	expect(agyFamilies(listed)).toEqual(['gemini-4-neon', 'claude-opus-5-5']);
 	expect(agyModelParts('gemini-4-neon-xhigh')).toEqual({ model: 'gemini-4-neon', effort: 'xhigh' });
 	expect(modelArgs('agy', { model: 'gemini-4-neon', effort: 'high' })).toEqual(['--model', 'gemini-4-neon', '--effort', 'high']);
 	expect(modelArgs('agy', { model: null, effort: null })).toEqual([]);
@@ -139,4 +139,27 @@ test('a command shows in full only when it cannot carry quoted text or redirecti
 	expect(commandSummary('git status --short')).toBe('git status --short');
 	expect(commandSummary('FOO=1 curl -H "x: y" https://a')).toBe('curl …');
 	expect(commandSummary('$(rm -rf /)')).toBe('');
+});
+
+test("agy's launch-time `blocked` from hcom gives way to Herdr's status; a real block still shows", async () => {
+	const { createAgentRoster } = await import('../../src/lib/server/agents.ts');
+	const herdr = (client: string) => ({
+		ok: true as const,
+		workspaces: [],
+		agents: [{ sessionId: 's-a', client, status: 'idle', cwd: '/w', pane: 'wA:p', tab: 'wA:t', workspace: 'wA', title: 'a', tabPlace: null, workspaceLabel: 'A', workspaceNumber: 1 }]
+	});
+	const hcom = (launchBlocked: boolean) => ({ ok: true as const, agents: [{ name: 'a', sessionId: 's-a', pane: 'wA:p', status: 'blocked', ...(launchBlocked ? { launchBlocked } : {}) }] });
+	const status = (client: string, launchBlocked: boolean) => createAgentRoster().update(herdr(client), hcom(launchBlocked), new Set(), []).agents[0];
+	expect(status('agy', true)).toMatchObject({ status: 'idle', statusSource: 'herdr', hcom: 'linked', hcomName: 'a' });
+	expect(status('agy', false)).toMatchObject({ status: 'blocked', statusSource: 'hcom' });
+	expect(status('claude', true)).toMatchObject({ status: 'blocked', statusSource: 'hcom' });
+});
+
+test("hcom's stop records name agy `antigravity`; the board reads them as agy", async () => {
+	const { listStops } = await import('../../src/lib/server/hcom.ts');
+	const script = join(root, 'fake-hcom.mjs');
+	const event = { id: 7, instance: 'virudo', ts: '2026-12-18T12:45:07', data: { action: 'stopped', by: 'cli', reason: 'killed', snapshot: { session_id: 's-1', tool: 'antigravity', directory: '/home/a', created_at: 1797597568 } } };
+	writeFileSync(script, `process.stdout.write(${JSON.stringify(JSON.stringify(event) + '\n')});`);
+	const stops = await listStops({ hcomCommand: [process.execPath, script], hcomListTimeoutMs: 5_000 } as never, 0);
+	expect(stops.ok && stops.stops[0]).toMatchObject({ sessionId: 's-1', client: 'agy' });
 });

@@ -23,6 +23,9 @@ export const AGY_NO_LAT_REASON = 'LAT 主控只能用 Claude 或 Codex：LAT 的
 /** The clients whose model and effort the board can switch on a running agent: agy is only started with them. */
 export const isSwitchClient = isLatClient;
 
+/** What agy uses when a field is left to it: its own account settings, which the board does not read. */
+export const AGY_DEFAULT_TEXT = 'agy 預設';
+
 /** Why an agy agent's model and effort cannot be switched from the board. */
 export const AGY_NO_SWITCH_REASON = '看板還不能切換 agy 的模型與思考強度；請在 agy 裡用 /model。';
 
@@ -175,11 +178,12 @@ export const LAUNCH_STATE_TEXT: Record<LaunchState, string> = {
 /** The model and effort a launch started with, as its record shows them: a value left to the
  *  client is the default its settings gave then. Null for a launch logged before the defaults
  *  were kept that chose neither. */
-export function launchSettingsText(launch: Pick<SentLaunch, 'model' | 'effort' | 'defaults'>): string | null {
+export function launchSettingsText(launch: Pick<SentLaunch, 'model' | 'effort' | 'defaults'> & { client?: string }): string | null {
 	const { model = null, effort = null, defaults } = launch;
 	if (!defaults) return model || effort ? `模型 ${model ?? 'client 預設'}・思考強度 ${effort ?? 'client 預設'}` : null;
-	if (model === null && effort === null && defaults.model === null && defaults.effort === null) return `模型與思考強度：${DEFAULT_UNREADABLE_TEXT}`;
-	const part = (chosen: string | null, given: string | null) => chosen ?? (given === null ? DEFAULT_UNREADABLE_TEXT : `${given}（預設）`);
+	const unread = launch.client === 'agy' ? AGY_DEFAULT_TEXT : DEFAULT_UNREADABLE_TEXT;
+	if (model === null && effort === null && defaults.model === null && defaults.effort === null) return `模型與思考強度：${unread}`;
+	const part = (chosen: string | null, given: string | null) => chosen ?? (given === null ? unread : `${given}（預設）`);
 	return `模型 ${part(model, defaults.model)}・思考強度 ${part(effort, defaults.effort)}`;
 }
 

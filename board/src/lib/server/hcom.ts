@@ -162,6 +162,9 @@ export interface HcomAgent {
 	tag?: string | null;
 	/** hcom holds the client's process, which only a launch through hcom gives. */
 	processBound?: boolean;
+	/** `blocked` only because hcom's launch wait saw the screen settle before the client said it was
+	 *  ready; agy answers a short first message that fast, and hcom keeps the status until its next turn. */
+	launchBlocked?: boolean;
 }
 
 /** The agent with this session ID, or else one with any of these names. */
@@ -188,11 +191,12 @@ export async function listAgents(config: Pick<BoardConfig, 'hcomCommand' | 'hcom
 	if (!valid) return { ok: false, reason: 'hcom 的 Agent 清單不是預期的格式' };
 	return {
 		ok: true,
-		agents: (parsed as { name: string; session_id?: string | null; status?: unknown; tag?: unknown; process_bound?: unknown; launch_context?: { pane_id?: unknown } | null }[]).map((agent) => ({
+		agents: (parsed as { name: string; session_id?: string | null; status?: unknown; status_context?: unknown; tag?: unknown; process_bound?: unknown; launch_context?: { pane_id?: unknown } | null }[]).map((agent) => ({
 			name: agent.name,
 			sessionId: agent.session_id || null,
 			pane: typeof agent.launch_context?.pane_id === 'string' ? agent.launch_context.pane_id : null,
 			status: typeof agent.status === 'string' ? agent.status : null,
+			...(agent.status === 'blocked' && agent.status_context === 'launch_blocked' ? { launchBlocked: true } : {}),
 			tag: typeof agent.tag === 'string' && agent.tag ? agent.tag : null,
 			processBound: agent.process_bound === true
 		}))
@@ -335,7 +339,8 @@ export async function listStops(config: BoardConfig, since: number): Promise<Sto
 			reason: typeof data.reason === 'string' ? data.reason : '',
 			time,
 			sessionId: textOf(snapshot.session_id),
-			client: textOf(snapshot.tool),
+			// hcom names agy `antigravity`; Herdr and the board name it `agy` (#944).
+			client: snapshot.tool === 'antigravity' ? 'agy' : textOf(snapshot.tool),
 			folder: textOf(snapshot.directory),
 			createdAt: typeof snapshot.created_at === 'number' && Number.isFinite(snapshot.created_at) ? Math.round(snapshot.created_at * 1000) : null
 		});

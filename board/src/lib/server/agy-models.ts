@@ -1,6 +1,6 @@
 // The model families the forms offer agy, from `agy models` (#944). agy lists each family once per
 // effort (`gemini-4-neon-high`, `gemini-4-neon-low`, ...); `--model` takes the family and `--effort`
-// the level, so the list is the families in the order agy gives them. Read in the background and
+// the level, so the list is the families in the order agy gives them, without its orchestrators. Read in the background and
 // kept for an hour; until a read succeeds, or when `LAT_BOARD_MODEL_OPTIONS` sets agy's list, or
 // without an agy command (`agyCommand`), the built-in list stands.
 import type { ModelOptions } from '../board/models.ts';
@@ -17,7 +17,8 @@ export function agyFamilies(output: string): string[] {
 	const families: string[] = [];
 	for (const line of output.split('\n')) {
 		const id = line.split('\t')[0].trim();
-		if (!/^[a-z0-9][a-z0-9.-]*$/.test(id)) continue;
+		// An orchestrator is agy's plan-and-execute pairing of two models, set up in its own /model.
+		if (!/^[a-z0-9][a-z0-9.-]*$/.test(id) || id.includes('orchestrator')) continue;
 		const { model } = agyModelParts(id);
 		if (!families.includes(model)) families.push(model);
 	}
