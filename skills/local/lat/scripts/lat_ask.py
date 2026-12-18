@@ -626,10 +626,41 @@ def ticket_lines(body):
 
 
 def plain_text(text):
-    """User words as plain lines: no indentation the panel would show as code, no panel structure."""
+    """User words as plain lines: no indentation or fence the panel would show as code, and no
+    line the panel would read as its own structure."""
     lines = [line.strip() for line in text.strip().splitlines()]
     text = re.sub(r'\n{3,}', '\n\n', '\n'.join(lines))
+    text = re.sub(r'^(?:`{3,}|~{3,})', lambda fence: ''.join('\\' + mark for mark in fence[0]), text, flags=re.M)
     return re.sub(r'^(?=#|答覆：|- \[[ xX]\] 送出|【)', ' ', text, flags=re.M)
+
+
+def intro(body):
+    """The issue's opening words, before its first heading or list."""
+    found = re.search(r'(?m)^[ \t]*(?:#|[-*][ \t]|\d{1,2}[.)、][ \t])', body)
+    return body[:found.start() if found else len(body)].strip()
+
+
+def ticket_block(issue, per_ticket, several):
+    """The issue's 修改 and 驗收 lines for the card body, and the full list of what it leaves out."""
+    changes, criteria = ticket_lines(issue['body'])
+    items = [f'修改：{c}' for c in changes] + [f'驗收：{c}' for c in criteria]
+    picked = set(range(min(len(changes), max(per_ticket - 1, 0) if several else 3)))
+    picked |= {len(changes) + i for i in range(min(len(criteria), per_ticket))}
+    lines = []
+    if several:
+        name = issue.get('title') if isinstance(issue.get('title'), str) else ''
+        lines.append(f"**#{issue['number']}" + (f'「{clip(name, 30)}」' if name.strip() else '')
+                     + f'**：驗收 {len(criteria)} 項')
+    lines += [clip(item, 120) for i, item in enumerate(items) if i in picked]
+    if len(items) > len(picked):
+        lines.append(f'（另有 {len(items) - len(picked)} 項，見詳細資訊）')
+    # Whatever the body leaves out or cuts short is in the details, where the user can read it.
+    rest = [item for i, item in enumerate(items) if i not in picked or len(' '.join(item.split())) > 120]
+    hidden = ''
+    if rest:
+        hidden = (f"其餘項目（#{issue['number']}）：\n" if several else '其餘項目：\n') + '\n'.join(
+            f'- {clip(item, 300)}' for item in rest)
+    return lines, hidden, bool(items)
 
 
 def issue_card(args, supplied, issues, words):
@@ -638,49 +669,52 @@ def issue_card(args, supplied, issues, words):
             or args.authority or not supplied.strip()):
         raise ValueError('Use --as-requested with ticket-confirmation --ticket N --confirm-option A '
                          'and the full user order and issue on stdin, without --authority or --match')
-    if len(issues) > 1:
-        title = f"照 {'、'.join('#' + str(i['number']) for i in issues)} 這 {len(issues)} 張票做嗎？"
-        if len(title) > 40:
-            title = f'照同一則要求的這 {len(issues)} 張票做嗎？'
-        options = '- A. 全部照票做\n- B. 要調整'
-        per_ticket = 2
-    else:
-        name = issues[0].get('title') if issues else ''
-        name = f'「{clip(name, 30)}」' if isinstance(name, str) and name.strip() else ' '
-        title = f'照 #{issues[0]["number"] if issues else args.ticket}{name}做嗎？'
-        options = '- A. 照票做\n- B. 要調整'
-        per_ticket = 4
     sources = issues or [dict(number=args.ticket, title='', body=supplied)]
+    several = len(sources) > 1
+    if several:
+        title = f"照 {'、'.join('#' + str(i['number']) for i in sources)} 這 {len(sources)} 張票做嗎？"
+        if len(title) > 40:
+            title = f'照同一則要求的這 {len(sources)} 張票做嗎？'
+        options, per_ticket = '- A. 全部照票做\n- B. 要調整', 2
+    else:
+        number, name = sources[0]['number'], sources[0].get('title')
+        room = 40 - len(f'照 #{number}「」做嗎？')
+        name = f'「{clip(name, room)}」' if isinstance(name, str) and name.strip() and room > 1 else ' '
+        title = clip(f'照 #{number}{name}做嗎？', 40)
+        options, per_ticket = '- A. 照票做\n- B. 要調整', 4
     while True:
-        lines, hidden = [], []
-        for issue in sources:
-            changes, criteria = ticket_lines(issue['body'])
-            if len(sources) > 1:
-                name = issue.get('title') if isinstance(issue.get('title'), str) else ''
-                lines.append(f"#{issue['number']}" + (f'「{clip(name, 30)}」' if name.strip() else '')
-                             + f'：驗收 {len(criteria)} 項')
-            items = [f'修改：{c}' for c in changes] + [f'驗收：{c}' for c in criteria]
-            picked = (changes[:max(per_ticket - 1, 0) if len(sources) > 1 else 3], criteria[:per_ticket])
-            shown = [f'修改：{c}' for c in picked[0]] + [f'驗收：{c}' for c in picked[1]]
-            lines += [clip(item, 120) for item in shown]
-            # Whatever the body leaves out or cuts short is in the details, where the user can read it.
-            rest = [item for item in items if item not in shown or clip(item, 120) != item]
-            if len(items) > len(shown):
-                lines.append(f'（另有 {len(items) - len(shown)} 項，見詳細資訊）')
-            if rest:
-                hidden.append((f"其餘項目（#{issue['number']}）：\n" if len(sources) > 1 else '其餘項目：\n')
-                              + '\n'.join(f'- {clip(item, 300)}' for item in rest))
-        if not any(line.startswith(('修改：', '驗收：')) for line in lines) and len(sources) == 1:
-            lines.append('票裡沒有列出修改或驗收項目，請看原文。')
-        main = '\n'.join(lines)
+        blocks = [ticket_block(issue, per_ticket, several) for issue in sources]
+        main = '\n\n'.join('\n'.join(lines) for lines, _, _ in blocks)
         if len(main) <= 700 or per_ticket == 0:
             break
         per_ticket -= 1
-    quote = '\n\n'.join(filter(None, [plain_text(words) or plain_text(supplied), *map(plain_text, hidden)]))
+    if not several and not blocks[0][2]:
+        main += '\n票裡沒有列出修改或驗收項目，原文在詳細資訊。'
+    if words.strip():
+        said = plain_text(words)
+    elif issues:
+        # No words around the issue: its opening paragraph usually quotes the request.
+        said = '\n\n'.join(plain_text((f"#{i['number']}：" if several else '') + intro(i['body']))
+                           for i in issues if intro(i['body']))
+    else:
+        said = plain_text(supplied)
+    quote = '\n\n'.join(filter(None, [said, *(plain_text(hidden) for _, hidden, _ in blocks)]))
     if len(quote) > 1500:
         quote = quote[:1480] + '…（全文見決策紀錄）'
     details = f'\n\n【詳細資訊】\n{quote}\n【詳細資訊結束】' if quote else ''
-    return f'## {title}\n{main}\n\n{options}{details}'
+    return f'## {title}\n{main.strip()}\n\n{options}{details}'
+
+
+def fenced(raw):
+    """Spans of Markdown code fences: JSON inside one is an example, not the tracker issue."""
+    spans, opening = [], None
+    for fence in re.finditer(r'(?m)^[ \t]*(?:```|~~~)', raw):
+        if opening is None:
+            opening = fence.start()
+        else:
+            spans.append((opening, fence.end()))
+            opening = None
+    return spans + ([(opening, len(raw))] if opening is not None else [])
 
 
 def issue_text(raw, tickets):
@@ -691,18 +725,16 @@ def issue_text(raw, tickets):
     if re.match(r'\s*## ', raw) and re.search(SINGLE, raw, re.M):
         raise ValueError(CARD_INPUT)
     issues, pieces, words, position = [], [], [], 0
-    fence = re.search(r'(?m)^[ \t]*(?:```|~~~)', raw)
+    spans = fenced(raw)
     for start in re.finditer(r'(?m)^[ \t]*(?=\{)', raw):
-        if fence and fence.start() < start.start():
-            break  # JSON after a Markdown fence belongs to the issue discussion.
-        if start.start() < position:
+        if start.start() < position or any(a <= start.start() < b for a, b in spans):
             continue
         try:
             item, end = json.JSONDecoder().raw_decode(raw, start.end())
         except ValueError:
-            break
+            continue
         if not isinstance(item, dict) or 'number' not in item or not isinstance(item.get('body'), str):
-            break
+            continue
         if str(item['number']) not in tickets:
             raise ValueError('Use the supplied issue number for --ticket')
         body = item.pop('body')
@@ -710,15 +742,14 @@ def issue_text(raw, tickets):
         pieces += [raw[position:start.end()], json.dumps(item, ensure_ascii=False) + '\n' + body + '\n']
         words.append(raw[position:start.start()])
         position = end
-    if not issues and len(tickets) == 1:
-        page = re.search(r'(?m)^title:\t(.*)\n(?:[\w-]+:\t?.*\n)*?--\n', raw)
-        number = page and re.search(r'(?m)^number:\t(\d+)$', page[0])
-        if page and number and number[1] != tickets[0]:
+    page = re.search(r'(?m)^title:\t(.*)\n(?:[\w-]+:\t?.*\n)*?--\n', raw)
+    number = page and re.search(r'(?m)^number:\t(\d+)$', page[0])
+    if not issues and len(tickets) == 1 and number:
+        if number[1] != tickets[0]:
             raise ValueError('Use the supplied issue number for --ticket')
-        if page:
-            issues.append(dict(number=tickets[0], title=page[1], body=raw[page.end():]))
-            return raw, issues, raw[:page.start()]
-    if sorted(str(i['number']) for i in issues) != sorted(tickets) and (issues or len(tickets) > 1):
+        # gh's plain page cannot show where the issue ends, so every word of stdin stays visible.
+        return raw, [dict(number=tickets[0], title=page[1], body=raw[page.end():])], raw
+    if (issues or len(tickets) > 1) and sorted(str(i['number']) for i in issues) != sorted(tickets):
         raise ValueError('Pipe one gh issue view N --json number,title,body object per --ticket number')
     words.append(raw[position:])
     return ''.join(pieces) + raw[position:], issues, '\n'.join(w.strip() for w in words if w.strip())
@@ -811,9 +842,10 @@ def submit(args):
     order = user_order(args.authority) if ticket else None
     if args.as_requested:
         # Several tickets: each needs its own completion evidence, not one shared criteria list.
+        # The user's own words must name every ticket; the issue objects alone always would.
         each = issues if len(issues) > 1 else []
         direct = ticket and not grant and all(issue_order(supplied, n) for n in tickets) and all(
-            issue_order(f"#{i['number']}\n{i['body']}", str(i['number'])) for i in each)
+            issue_order(f"{words}\n{i['body']}", str(i['number'])) for i in each)
     else:
         direct = ticket and not grant and direct_ticket(order, card)
     evidence = raw + '\n' + supplied if args.as_requested else order

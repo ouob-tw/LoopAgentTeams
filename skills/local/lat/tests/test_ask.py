@@ -264,7 +264,9 @@ class Questions(unittest.TestCase):
         self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '11', card=page)
         title, _, main, details = ask.sections(self.stored_card('D2'))
         self.assertTrue(title.startswith('照 #11「很長的票名') and title.endswith('…」做嗎？'), title)
-        self.assertEqual((main.splitlines()[0], details), ('驗收：顯示年月日', '請照做'))
+        # gh's plain page cannot show where the issue ends, so all of stdin stays readable.
+        self.assertEqual(main.splitlines()[0], '驗收：顯示年月日')
+        self.assertTrue(details.startswith('請照做\ntitle:'), details)
 
     def test_card_shaped_stdin_is_refused_with_the_fix(self):
         card = ('## 確認 #10「匯入」照這張票做？\n\n- A. 照票做（建議）\n- B. 要調整\n\n'
@@ -283,7 +285,8 @@ class Questions(unittest.TestCase):
                                              '--ticket', '10,11,12', card=stdin))
         title, _, main, details = ask.sections(self.stored_card('D1'))
         self.assertEqual(title, '照 #10、#11、#12 這 3 張票做嗎？')
-        for line in ('#10「匯入」：驗收 1 項', '#11「列出小組件」：驗收 3 項', '驗收：進設定', '#12「套用到全部」：驗收 1 項'):
+        for line in ('**#10「匯入」**：驗收 1 項', '**#11「列出小組件」**：驗收 3 項', '驗收：進設定',
+                     '**#12「套用到全部」**：驗收 1 項'):
             self.assertIn(line, main)
         self.assertEqual(details.count('三件事一起做'), 1)
         self.assertIn('其餘項目（#11）：\n- 驗收：提示', details)
@@ -300,6 +303,41 @@ class Questions(unittest.TestCase):
         self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat',
                                           '--ticket', '10,11,12', card=risky))
         self.assertEqual(len(calls), before)
+
+    def test_ticket_card_edges_from_review(self):
+        self.votes([dict(self.approval, clear_order=False)] * 40)
+        run = lambda tickets, stdin: self.cli(*self.direct_args, '--as-requested', 'chat',
+                                              '--ticket', tickets, card=stdin).split('DECIDE: ')[1].split()[0]
+        # A three-digit ticket with a 30-character name still fits the 40-character title.
+        key = run('947', self.issue_json(947, '名' * 30, ['改好']))
+        title, _, _, details = ask.sections(self.stored_card(key))
+        self.assertLessEqual(len(title), 40)
+        self.assertTrue(title.startswith('照 #947「名'), title)
+        # No words around the issue: the details quote its opening paragraph, not the JSON.
+        self.assertEqual(details, '用戶說的話照抄。')
+        # A fenced example before the real issue is skipped, not mistaken for the end of input.
+        stdin = ('請做 #43\n```json\n{"number": 7, "body": "sample"}\n```\n'
+                 + self.issue_json(43, '真的票', ['條件甲']))
+        title, _, main, _ = ask.sections(self.stored_card(run('43', stdin)))
+        self.assertEqual((title, main.splitlines()[0]), ('照 #43「真的票」做嗎？', '驗收：條件甲'))
+        # Fences and indentation in the user's words stay text, not a code block.
+        stdin = '請照做：\n```\nrm -rf build\n```\n        縮排的一行\n' + self.issue_json(44, '票', ['條件'])
+        card = self.stored_card(run('44', stdin))
+        self.assertNotRegex(card, r'(?m)^(?:[ \t]*(?:```|~~~)| {4}|\t)')
+        self.assertIn('\\`\\`\\`', card)
+        # A criterion repeated past the preview is still listed in the details.
+        _, _, main, details = ask.sections(self.stored_card(run('45', self.issue_json(45, '票', ['同一條'] * 6))))
+        self.assertIn('（另有 2 項，見詳細資訊）', main)
+        self.assertEqual(details.count('- 驗收：同一條'), 2)
+
+    def test_one_card_for_several_tickets_needs_the_user_to_name_each(self):
+        calls = self.votes([self.approval] * 20)
+        issues = self.issue_json(42, '甲', ['條件甲']) + '\n' + self.issue_json(43, '乙', ['條件乙'])
+        # The order names only #42: the #43 object alone is no evidence the user asked for it.
+        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
+                                          card='請實作 #42\n' + issues))
+        self.assertIn('advisor-resolved A', self.cli(*self.direct_args, '--as-requested', 'chat',
+                                                     '--ticket', '42,43', card='請實作 #42 和 #43\n' + issues))
 
     def test_unchanged_issue_needs_criteria_authority_and_clear_votes(self):
         calls = self.votes([self.approval] * 3 + [dict(self.approval, clear_order=False)])
