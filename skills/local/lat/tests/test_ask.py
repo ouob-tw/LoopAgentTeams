@@ -707,7 +707,7 @@ class Questions(unittest.TestCase):
         # No options, one option, or mixed single and multiple choice: refused with the fix.
         for card in ('## 帳號叫什麼？\n請告訴我帳號名稱。', '## 要合併嗎？\n\n- A. 合併',
                      '## 要什麼？\n\n- A. 甲\n- B. 乙\n- [ ] 丙', '## 要哪個？\n\n- A. 同意\n- A. 取消',
-                     '## 要哪個？\n\n- A.  \n- B.  ', '## 要哪個？\n說明。\n\n➡️ 建議：\n- A. 甲\n- B. 乙'):
+                     '## 要哪個？\n\n- A.  \n- B.  ', '## 要哪個？\n\n- A. 甲\n- B. 乙\n- [ ]\u3000通知我', '## 要哪個？\n說明。\n\n➡️ 建議：\n- A. 甲\n- B. 乙'):
             with self.assertRaisesRegex(ValueError, r'- A\. <option>.*- \[ \] <option>'):
                 self.cli('ask', '--subject', 'none', '--category', 'other', card=card)
         self.assertFalse(self.decisions.exists())

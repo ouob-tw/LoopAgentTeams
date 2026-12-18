@@ -60,8 +60,9 @@ def sections(card):
 
 
 # The board's selector reads options only from this part of the card (questions.py in lat-legacy).
-SINGLE = r'^(?:- )?([A-Z])\.[ \t]+(\S.*)$'
-MULTI = r'^- \[[ xX]\][ \t]+(\S.*)$'
+# [^\S\n] is any whitespace but a line break, as the panel's \s within a line (e.g. a full-width space).
+SINGLE = r'^(?:- )?([A-Z])\.[^\S\n]+(\S.*)$'
+MULTI = r'^- \[[ xX]\][^\S\n]+(\S.*)$'
 RECOMMENDATION = r'(?:\A|\n[ \t]*\n)(?=➡)'
 VISUALS = r'(?:^【示意】.*\n*)+\Z'
 DONE = '已完成'
@@ -101,7 +102,7 @@ def listed_options(card):
 def help_card(card):
     """A help card's only option is - A. 已完成: add it when missing and correct a bare done line."""
     title, selectable, recommendation, details, visuals = regions(card)
-    fixed = re.sub(r'^(?:- (?:\[[ xX]\] )?|(?:- )?[A-Z]\.[ \t]+)' + DONE + r'[ \t]*$',
+    fixed = re.sub(r'^(?:- (?:\[[ xX]\][^\S\n]+)?|(?:- )?[A-Z]\.[^\S\n]+)' + DONE + r'[^\S\n]*$',
                    f'- A. {DONE}', selectable, flags=re.M)
     single, multi = found(fixed)
     if not single and not multi:
