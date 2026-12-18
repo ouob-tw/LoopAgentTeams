@@ -1,5 +1,6 @@
 // What a failed Codex tidy leaves in the service journal: one line with the reason, how Codex
-// ended and the tail of its own stderr, and never the speech or the service's token.
+// ended and the tail of its own stderr, and never the speech or the service's token. Haiku's retry
+// of the failed turn (luna-fallback.ts) is a fake Claude CLI that fails, never the real one.
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,10 +17,12 @@ const config = (tidyCommand: string[], seconds = '2') =>
 		LAT_BOARD_ASR_URL: 'http://127.0.0.1:1',
 		LAT_BOARD_ASR_TOKEN: TOKEN,
 		LAT_BOARD_TIDY_TIMEOUT_SECONDS: seconds,
-		LAT_BOARD_TIDY_COMMAND: JSON.stringify(tidyCommand)
+		LAT_BOARD_TIDY_COMMAND: JSON.stringify(tidyCommand),
+		LAT_BOARD_HAIKU_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-claude.mjs'), codexDir])
 	});
 const fakeCodex = [NODE, join(import.meta.dir, '../fake-codex.mjs'), codexDir];
 const plan = (value: object) => writeFileSync(join(codexDir, 'codex.json'), JSON.stringify(value));
+writeFileSync(join(codexDir, 'claude.json'), JSON.stringify({ error: 'fake Haiku is down' }));
 
 let lines: string[];
 let spy: ReturnType<typeof spyOn>;
@@ -30,19 +33,22 @@ beforeEach(() => {
 afterEach(() => spy.mockRestore());
 afterAll(() => rmSync(codexDir, { recursive: true, force: true }));
 
-/** The one line a failure wrote, with the check that nothing private is in it. */
+/** The one line Codex's failure wrote, with the check that nothing private is in any line. */
 function onlyLine(): string {
-	expect(lines).toHaveLength(1);
-	expect(lines[0]).not.toContain('\n');
-	expect(lines[0]).not.toContain(SPEECH);
-	expect(lines[0]).not.toContain(TOKEN);
-	return lines[0];
+	for (const line of lines) {
+		expect(line).not.toContain('\n');
+		expect(line).not.toContain(SPEECH);
+		expect(line).not.toContain(TOKEN);
+	}
+	const codex = lines.filter((line) => line.startsWith('[voice] Codex tidy'));
+	expect(codex).toHaveLength(1);
+	return codex[0];
 }
 
 test('Codex quitting early logs the reason, the exit code and its stderr', async () => {
 	plan({ exit: true, stderr: 'fatal: not logged in' });
 	const result = await tidy(config(fakeCodex), SPEECH);
-	expect(result).toEqual({ ok: false, reason: 'Codex 提前結束', by: 'Codex' });
+	expect(result).toEqual({ ok: false, reason: 'Codex 提前結束；Haiku 沒有完成：fake Haiku is down', by: 'Codex 與 Haiku' });
 	expect(onlyLine()).toBe('[voice] Codex tidy failed: Codex 提前結束 (exit 1) stderr: fatal: not logged in');
 });
 

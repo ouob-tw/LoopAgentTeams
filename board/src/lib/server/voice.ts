@@ -1,12 +1,12 @@
 // Voice input: a recording goes to the speech recognition service, comes back in Simplified or
 // Traditional Chinese and is turned into Taiwan's Traditional Chinese here. Long speech is then
-// tidied by a Codex app server started for the one request (codex-turn.ts), or by Haiku while
-// luna's quota is out (luna-fallback.ts). The service's token
+// tidied by a Codex app server started for the one request (codex-turn.ts), or by Haiku when
+// that fails (luna-fallback.ts). The service's token
 // never leaves the server: no answer to the page carries it.
 import { isShort, type VoiceResult } from '../board/voice.ts';
 import type { Outcome } from './codex-turn.ts';
 import type { BoardConfig } from './config.ts';
-import { textTurn, type TextOutcome } from './luna-fallback.ts';
+import { BOTH, textTurn, type TextOutcome } from './luna-fallback.ts';
 import { toTraditionalChars } from './traditional.ts';
 
 const MODEL_ID = 'whisper-large-v3-turbo';
@@ -57,7 +57,7 @@ const TIDY_INSTRUCTIONS = [
 	"Write Chinese in Traditional characters as used in Taiwan, keeping the speaker's own words (do not swap mainland terms for Taiwan ones). Reply with the tidied text only, without tags, quotes or comments."
 ].join('\n');
 
-/** The transcript tidied by a Codex app server, or by Haiku while luna's quota is out (luna-fallback.ts). */
+/** The transcript tidied by a Codex app server, or by Haiku when luna fails (luna-fallback.ts). */
 export async function tidy(config: BoardConfig, text: string): Promise<TextOutcome> {
 	const tidied = await textTurn(config, {
 		command: config.tidyCommand,
@@ -86,5 +86,6 @@ export async function voiceText(config: BoardConfig, audio: Blob): Promise<{ sta
 	if (isShort(text)) return { status: 200, body: { text, notice: null } };
 	const tidied = await tidy(config, text);
 	if (tidied.ok) return { status: 200, body: { text: tidied.value, notice: null } };
-	return { status: 200, body: { text, notice: `${tidied.by} 整理失敗，已放入原始辨識文字（${tidied.reason}）` } };
+	const who = tidied.by === BOTH ? `${BOTH} 都` : `${tidied.by} `;
+	return { status: 200, body: { text, notice: `${who}整理失敗，已放入原始辨識文字（${tidied.reason}）` } };
 }

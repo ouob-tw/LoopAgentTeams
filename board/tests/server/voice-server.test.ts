@@ -147,25 +147,35 @@ test('a reply sent only as a completed item is read too', async () => {
 	expect(await speak()).toEqual({ status: 200, body: { text: '這是語音辨識結果。', notice: null } });
 });
 
-test('when Codex fails, quits or runs out of time, the converted text comes back with a notice', async () => {
+test('when Codex fails, quits or runs out of time, Haiku retries the same turn', async () => {
 	answer = transcript('这是一段超过二十个字的语音辨识结果,请交给大模型整理一下');
-	const raw = '這是一段超過二十個字的語音辨識結果,請交給大模型整理一下';
 	for (const [plan, reason] of [
-		[{ fail: true }, 'usage limit reached'],
 		[{ exit: true }, 'Codex 提前結束'],
+		[{ fail: 'stream error: unexpected status 503 Service Unavailable: Our servers are currently overloaded' }, 'currently overloaded'],
+		[{ fail: 'unexpected status 503 Service Unavailable: auth_unavailable: no auth available' }, 'auth_unavailable'],
 		[{ hang: true }, 'Codex 逾時（2 秒）'],
 		[{ garbled: true }, 'Codex 回應看不懂']
 	] as const) {
 		codexPlan(plan);
+		writeFileSync(join(fixture.dir, 'claude.json'), JSON.stringify({ reply: '这是语音辨识结果。' }));
 		const started = Date.now();
 		const { status, body } = await speak();
-		expect(status).toBe(200);
-		expect(body.text).toBe(raw);
-		expect(body.notice).toContain('Codex 整理失敗');
-		expect(body.notice).toContain(reason);
+		expect({ status, body }).toEqual({ status: 200, body: { text: '這是語音辨識結果。', notice: null } });
 		// Only a hang waits out the time limit.
 		if (!('hang' in plan)) expect(Date.now() - started).toBeLessThan(1_500);
+		expect(fixture.serverOutput()).toContain(reason);
 	}
+	// A non-quota failure does not hold the next turn on Haiku; both failures are reported together.
+	codexPlan({ exit: true });
+	writeFileSync(join(fixture.dir, 'claude.json'), JSON.stringify({ error: 'API Error: 529 overloaded' }));
+	const failed = await speak();
+	expect(failed.body).toEqual({
+		text: '這是一段超過二十個字的語音辨識結果,請交給大模型整理一下',
+		notice: 'Codex 與 Haiku 都整理失敗，已放入原始辨識文字（Codex 提前結束；Haiku 沒有完成：API Error: 529 overloaded）'
+	});
+	// The speech stays out of the journal.
+	expect(fixture.serverOutput()).not.toContain('语音辨识结果');
+	expect(fixture.serverOutput()).not.toContain('語音辨識結果');
 });
 
 test('a service that refuses or fails is reported without the token', async () => {

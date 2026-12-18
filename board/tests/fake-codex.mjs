@@ -1,7 +1,7 @@
 // Stands in for `codex app-server`: speaks just enough of its JSON-RPC over standard input and
 // output for one tidy turn. Logs each turn's input text to <dir>/codex-calls.jsonl and behaves as
 // <dir>/codex.json says: `reply` is the agent message it answers with; `fail` ends the turn as
-// failed, `usageLimit` ends it failed the way Codex does when the account's quota ran out, before
+// failed (with that message when it is a string), `usageLimit` ends it failed the way Codex does when the account's quota ran out, before
 // any reply (its own words and `codexErrorInfo`; `usageLimit: "message"` or `"code"` sends only
 // that one; `usageLimitOnStart` refuses turn/start itself with those words), `hang` never ends it, `exit` quits as soon as the turn starts, `itemOnly` sends the reply
 // only as a completed item (the finished turn lists none) and `garbled` ends the turn with no turn,
@@ -94,7 +94,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
 			return write({ method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed', items: [], error: null } } });
 		}
 		const turn = plan.fail
-			? { id: 'turn-1', status: 'failed', items: [], error: { message: 'usage limit reached' } }
+			? { id: 'turn-1', status: 'failed', items: [], error: { message: typeof plan.fail === 'string' ? plan.fail : 'usage limit reached' } }
 			: { id: 'turn-1', status: 'completed', items: [item], error: null };
 		write({ method: 'turn/completed', params: { threadId: 'thread-1', turn } });
 	}

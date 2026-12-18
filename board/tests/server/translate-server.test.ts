@@ -211,18 +211,21 @@ test('a page that leaves drops what it alone wanted and Codex has not started; w
 	expect(codexCalls().map((call) => call.text)).toEqual([['Busy one is running.', 'Busy two is running.', 'Busy three is running.'].map((text, index) => `<reply id="${index + 1}">\n${text}\n</reply>`).join('\n')]);
 });
 
-test('Codex failing or timing out gives a reason for that text, and nothing is saved for it; the failure is answered as it was for 5 minutes', async () => {
-	codexPlan({ fail: true });
-	expect(await lines(['This one fails.'])).toEqual({ 0: { error: 'Codex 沒有完成：usage limit reached' } });
+test('Codex failing or timing out retries Haiku, and both failures give a combined reason', async () => {
+	writeFileSync(join(fixture.dir, 'claude.json'), JSON.stringify({ prefix: '譯：' }));
 	codexPlan({ hang: true });
-	expect(await lines(['This one hangs.'])).toEqual({ 0: { error: 'Codex 逾時（2 秒）' } });
+	expect(await lines(['This one hangs.'])).toEqual({ 0: { text: '譯：This one hangs.' } });
+	codexPlan({ exit: true });
+	expect(await lines(['This one exits.'])).toEqual({ 0: { text: '譯：This one exits.' } });
 	codexPlan({ reply: '丟掉了程式碼' });
 	expect(await lines(['Run `make` please.'])).toEqual({ 0: { error: '譯文少了原文的程式碼、網址或路徑' } });
-	codexPlan({ prefix: '譯：' });
-	expect(await lines(['This one fails.'])).toEqual({ 0: { error: 'Codex 沒有完成：usage limit reached' } });
-	expect(codexCalls()).toHaveLength(3);
+	codexPlan({ exit: true });
+	writeFileSync(join(fixture.dir, 'claude.json'), JSON.stringify({ error: 'API Error: 529 overloaded' }));
+	expect(await lines(['This one fails.'])).toEqual({ 0: { error: 'Codex 與 Haiku 都失敗：Codex 提前結束；Haiku 沒有完成：API Error: 529 overloaded' } });
+	expect(codexCalls()).toHaveLength(4);
 	fixture.setClock(START + 31 * DAY + 5 * 60_000 + 1000);
 	cookie = await fixture.login();
+	codexPlan({ prefix: '譯：' });
 	expect((await lines(['This one fails.']))[0].text).toBe('譯：This one fails.');
 	// The conversation stays out of the journal.
 	expect(fixture.serverOutput()).toContain('[translate] Codex translation failed');
@@ -231,6 +234,8 @@ test('Codex failing or timing out gives a reason for that text, and nothing is s
 
 // The last two in the file: each leaves the board on Haiku for 30 minutes.
 test('luna out of quota: the same batch is translated by Haiku, sent and saved, with the switch logged without the text', async () => {
+	// Earlier tests' Haiku retries are not this one's.
+	rmSync(join(fixture.dir, 'claude-calls.jsonl'), { force: true });
 	codexPlan({ usageLimit: true });
 	writeFileSync(join(fixture.dir, 'claude.json'), JSON.stringify({ prefix: '譯：' }));
 	expect(await lines(['Quota one is translated.', 'Quota two is translated.'])).toEqual({
