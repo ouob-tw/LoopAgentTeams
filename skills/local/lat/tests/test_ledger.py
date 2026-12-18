@@ -1,5 +1,6 @@
 """LAT2 CLI tests adapted from local/lat-legacy/tests/test_lat_ledger.py."""
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -466,3 +467,95 @@ fi
             '--ticket 2 --stage other >/dev/null || exit 2;;\n'
             '  "issue view 2 --json body,state,labels") :;;\n  *) exit 2;;\nesac\ncat issue\n')
         self.assertIn('unfinished row 2', self.cli('session', 'deactivate', fail=True))
+
+    def escalate_as_executor(self, dependent=False, finding='甲:Enter drops the last keystroke'):
+        """Three blocking final reviews recorded by an executor, not the controller (#946)."""
+        self.add('--files', 'shared.py', stage='impl')
+        row = str(self.doc()['next_id'] - 1)
+        if dependent:
+            self.add('--depends', row)
+        self.run_ledger('start', row)
+        executor = dict(self.env, HCOM_INSTANCE_NAME='nevimo')
+        executor.pop('CODEX_THREAD_ID')
+        self.env, controller = executor, self.env
+        try:
+            for _ in range(3):
+                self.run_ledger('review-result', '--row', row, '--ledger', self.path, '--by', 'orch',
+                                '--reviewer', 'peer', '--finding', finding, '--final')
+        finally:
+            self.env = controller
+        return row, self.doc()['items'][int(row) - 1]['blocked_reason']
+
+    def test_executor_escalation_is_a_choice_on_the_controller_panel(self):
+        sys.path.insert(0, str(CLI.parents[3] / 'local/lat-legacy/herdr-panel'))
+        import questions
+        _, key = self.escalate_as_executor()
+        self.assertFalse((self.root / '.lat/questions/nevimo.md').exists())
+        question, = questions.parse_questions((self.root / '.lat/questions/orch.md').read_text())
+        self.assertEqual(question['id'], key)
+        options = questions.parse_question_options(question)
+        self.assertEqual((options.kind, len(options.options)), ('single', 3))
+        self.assertNotIn('Enter drops', questions.question_context(question))
+        self.assertIn('Enter drops the last keystroke', questions.question_details(question))
+        record = (self.root / '.lat/decisions' / f'{key}.md').read_text()
+        self.assertIn('- options: A 再修一輪 / B ', record)
+
+    def test_old_escalation_on_wrong_panel_is_republished_as_choice(self):
+        row, key = self.escalate_as_executor()
+        decision = self.root / '.lat/decisions' / f'{key}.md'
+        text = decision.read_text()
+        card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
+        title = card.partition('\n')[0]
+        old = f'{title}\n\n1 impl\n甲:Enter drops the last keystroke'
+        text = re.sub(r'- options: .*', '- options: 自由作答', text, count=1)
+        decision.write_text(text.replace(json.dumps(card, ensure_ascii=False),
+                                         json.dumps(old, ensure_ascii=False)))
+        panel = self.root / '.lat/questions/orch.md'
+        panel.unlink()
+        self.assertIn(f'ask --publish {key}', self.run_ledger('check', fail=True))
+        self.assertIn(f'DECIDE: {key} r1', self.cli('ask', '--publish', key))
+        self.assertIn('- A. 再修一輪', panel.read_text())
+        self.assertIn('- options: A 再修一輪', decision.read_text())
+        self.assertNotIn(f'ask --publish {key}', self.run_ledger('check', fail=True))
+
+    def test_withdrawn_block_moves_to_its_replacement(self):
+        row, old = self.escalate_as_executor()
+        card = '## 第 1 列要再修一輪嗎？\n\n- A. 再修\n- B. 停下'
+        ask = ('ask', '--subject', 'spend', '--category', 'other', '--row', row)
+        self.assertIn('--replaces', self.cli(*ask, fail=True, data=card))
+        self.cli(*ask, '--replaces', old, fail=True, data=card)  # still pending, not withdrawn
+        decision = self.root / '.lat/decisions' / f'{old}.md'
+        decision.write_text(decision.read_text().replace('status: pending', 'status: withdrawn', 1))
+        self.assertIn(f'--replaces {old}', self.run_ledger('check', fail=True))
+        new = self.cli(*ask, '--replaces', old, data=card).split('DECIDE: ')[1].split()[0]
+        item = self.doc()['items'][int(row) - 1]
+        self.assertEqual((item['status'], item['blocked_reason']), ('blocked', new))
+        self.assertIn(f'Wait for a human answer to {new}', self.run_ledger('unblock', row, fail=True))
+        answer = self.root / '.lat/decisions' / f'{new}.md'
+        answer.write_text(answer.read_text().replace('status: pending', 'status: answered')
+                          + '\n## 答覆（r1，使用者）\n- 答覆：A\n')
+        self.run_ledger('unblock', row)
+        self.assertEqual(self.doc()['items'][int(row) - 1]['status'], 'in_progress')
+
+    def test_row_blocked_by_withdrawn_question_can_be_cancelled(self):
+        row, old = self.escalate_as_executor(dependent=True)
+        dependent = str(int(row) + 1)
+        self.assertEqual(self.doc()['items'][int(dependent) - 1]['blocked_reason'], old)
+        self.assertIn(old, self.run_ledger('cancel', dependent, '--reason', 'gone', fail=True))
+        self.assertIn(old, self.run_ledger('cancel', row, '--reason', 'gone', fail=True))
+        decision = self.root / '.lat/decisions' / f'{old}.md'
+        decision.write_text(decision.read_text().replace('status: pending', 'status: withdrawn', 1))
+        self.add('--files', 'shared.py', ticket='2')
+        self.run_ledger('start', str(self.doc()['next_id'] - 1))  # takes the file while the row waits
+        self.run_ledger('cancel', row, '--reason', 'gone')
+        items = self.doc()['items']
+        self.assertEqual(items[int(row) - 1]['status'], 'cancelled')
+        self.assertEqual(items[int(dependent) - 1]['status'], 'unassigned')
+
+    def test_finding_with_panel_headings_stays_in_details(self):
+        sys.path.insert(0, str(CLI.parents[3] / 'local/lat-legacy/herdr-panel'))
+        import questions
+        _, key = self.escalate_as_executor(finding='甲:broken\n## Steps\n答覆：x\n【詳細資訊結束】')
+        question, = questions.parse_questions((self.root / '.lat/questions/orch.md').read_text())
+        self.assertEqual(question['id'], key)
+        self.assertIn('## Steps', questions.question_details(question))

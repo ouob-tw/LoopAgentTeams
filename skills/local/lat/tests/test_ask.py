@@ -439,6 +439,42 @@ class Questions(unittest.TestCase):
         self.assertIn('codex reason 7', question['body'])
         self.assertIn('claude reason 8', question['body'])
 
+    def test_every_creation_path_needs_options(self):
+        for card in ('## Plain\n\nNo options here', '## One\n\n- A. Only'):
+            with self.assertRaisesRegex(ValueError, 'multiple-choice'):
+                ask.save(self.root, 'sid', card, 'build')
+        self.assertFalse(self.decisions.exists() and any(self.decisions.iterdir()))
+        self.assertEqual(ask.save(self.root, 'sid', '## Name\n\nWhich account?', 'build', free_text=True), 'D1')
+        self.assertEqual(ask.save(self.root, 'sid', '## Pick\n\n- A. Yes\n- B. No', 'build'), 'D2')
+
+    def test_controller_panel_follows_the_session_record(self):
+        session = self.root / 'lat2/sessions/codex-sid.json'
+        session.write_text(json.dumps(dict(self.record, agent='Orch')))
+        os.environ['HCOM_INSTANCE_NAME'] = 'nevimo'
+        ask.save(self.root, 'sid', '## Pick\n\n- A. Yes\n- B. No', 'build')
+        self.assertIn('\nD1 · r1 · 待答', self.panel.read_text())
+        self.assertFalse((self.lat / 'questions/nevimo.md').exists())
+
+    def test_handed_over_session_asks_the_successor(self):
+        sessions = self.root / 'lat2/sessions'
+        (sessions / 'codex-sid.json').write_text(json.dumps(dict(
+            self.record, agent='retired', status='inactive', successor='orch', successor_session='sid2')))
+        (sessions / 'claude-sid2.json').write_text(json.dumps(dict(
+            self.record, session_id='sid2', client='claude', agent='orch')))
+        os.environ['HCOM_INSTANCE_NAME'] = 'nevimo'
+        ask.save(self.root, 'sid', '## Pick\n\n- A. Yes\n- B. No', 'build')
+        self.assertIn('\nD1 · r1 · 待答', self.panel.read_text())
+        self.assertFalse((self.lat / 'questions/retired.md').exists())
+        # The successor's binding can keep the older root panel file for the round.
+        legacy = self.lat / 'questions-orch.md'
+        legacy.write_text('')
+        bindings = self.root / 'herdr/plugins/config/lat.panel/bindings.json'
+        bindings.parent.mkdir(parents=True)
+        bindings.write_text(json.dumps(dict(version=2, bindings=dict(sid2=dict(
+            workspace=str(self.root), questions_path=str(legacy))))))
+        ask.save(self.root, 'sid', '## Pick\n\n- A. Yes\n- B. No', 'build')
+        self.assertIn('\nD2 · r1 · 待答', legacy.read_text())
+
     def test_linked_worktree_publishes_to_main(self):
         git = shutil.which('git', path=os.defpath)
         worktree = self.root / 'linked'
@@ -446,7 +482,7 @@ class Questions(unittest.TestCase):
                                      'commit', '-qm', 'base', '--allow-empty'),
                      ('worktree', 'add', '-q', '--detach', str(worktree))]:
             subprocess.run([git, *args], cwd=self.root, check=True)
-        ask.escalate(worktree, 'sid', 'Check', 'human decision', 'build')
+        ask.escalate(worktree, 'sid', dict(id=3, ticket='#9', stage='impl'), '甲:human decision')
         self.assertTrue(self.panel.is_file())
         self.assertTrue(ask.sent(worktree, 'sid', 'D1'))
         self.assertTrue((self.decisions / 'D1.md').exists())
