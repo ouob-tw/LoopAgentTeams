@@ -331,6 +331,15 @@ def keyword_backstop(category, card, rules):
                     after += '\n' + line
             if stored(before) or stored(after):
                 return True
+    # An option acts on what the card's heading names, as in "## User data cleanup / A. Remove it".
+    # An option whose object is only a pronoun can point anywhere in the card.
+    headings = '\n'.join(re.findall(r'(?m)^\s*#.*', text))
+    weak = r'移除|\b(?:remov(?:e|es|ed|ing)|clear(?:s|ed|ing)?)\b'
+    pronoun = r'(?:\s*(?:it|them|these|those|this|that|all|everything|它們?|這些|那些|這個|那個|全部|所有|以上|上述))?\s*[。.!！]?\s*$'
+    for line in re.findall(r'(?m)^\s*(?:[-*]\s*)?(?:[a-z]|\d{1,2})\s*[.、:：)]\s*.*', actions):
+        for verb in re.finditer(weak, line, re.ASCII):
+            if stored(headings) or (re.fullmatch(pronoun, line[verb.end():], re.ASCII) and stored(text)):
+                return True
     return False
 
 

@@ -547,6 +547,13 @@ class Questions(unittest.TestCase):
             with self.subTest(extra=extra):
                 self.assertTrue(check(gate + '\n' + extra))
                 self.assertTrue(check(trigger + '\n' + extra))
+        # Review: the option acts on the data named in the heading or elsewhere in the card.
+        for card in ('## User data cleanup\nA. Remove it\nB. Keep it', '## 使用者資料處理\nA. 移除它\nB. 保留',
+                     '## Cleanup\nThe old messages take 4 GB.\nA. Remove them\nB. Keep them',
+                     '## 空間不足\n舊的對話紀錄佔 4 GB。\n- A. 全部移除\n- B. 保留'):
+            with self.subTest(card=card):
+                self.assertTrue(check(card))
+        self.assertFalse(check('## Old gate\nThe PASS record stays.\nA. Remove the gate\nB. Keep it'))
 
     def test_sensitive_card_with_none_declared_bypasses_even_unanimous_advisors(self):
         cards = ['## 方案選擇\n\n要購買付費方案嗎？\n\nA. 購買\nB. 不購買',
