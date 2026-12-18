@@ -15,7 +15,9 @@
 	import { formatTime } from '#lib/board/format.ts';
 	import {
 		AGENT_LAUNCH_STATE_TEXT,
+		AGY_NO_LAT_REASON,
 		CLIENT_LABEL,
+		isLatClient,
 		defaultWorkspaceOption,
 		LAUNCH_CLIENTS,
 		LAUNCH_STATE_TEXT,
@@ -560,9 +562,10 @@
 		<div class="settings">
 			<div class="clients" role="radiogroup" aria-label="Client">
 				{#each LAUNCH_CLIENTS as client (client)}
-					<label>
-						<input type="radio" name="client" value={client} checked={form.client === client} onchange={() => chooseClient(client)} />
-						{CLIENT_LABEL[client]}
+					{@const noLat = !target && !isLatClient(client)}
+					<label class:off={noLat} title={noLat ? AGY_NO_LAT_REASON : undefined}>
+						<input type="radio" name="client" value={client} checked={form.client === client} disabled={noLat} onchange={() => chooseClient(client)} />
+						{CLIENT_LABEL[client]}{#if noLat}<small>（不能開 LAT）</small>{/if}
 					</label>
 				{/each}
 			</div>
@@ -844,8 +847,15 @@
 	}
 	.clients {
 		display: flex;
-		gap: 0.8rem;
+		flex-wrap: wrap;
+		gap: 0.2rem 0.8rem;
 		padding-bottom: 0.4rem;
+	}
+	.clients .off {
+		color: var(--muted);
+	}
+	.clients small {
+		font-size: max(0.75rem, var(--min-font, 0px));
 	}
 	.tab-name,
 	.workspace-name {

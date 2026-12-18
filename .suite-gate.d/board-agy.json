@@ -1,0 +1,32 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/server/agy-transcript.ts",
+        "board/src/lib/server/agy-models.ts",
+        "board/src/lib/server/trust-gate.ts",
+        "board/src/lib/server/folder-trust.ts",
+        "board/src/lib/server/helper.ts",
+        "board/src/lib/server/herdr.ts",
+        "board/src/lib/server/client-settings.ts",
+        "board/src/lib/board/launch.ts",
+        "board/src/lib/board/models.ts"
+      ],
+      "tests": [
+        "board/tests/unit/agy.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/launch.ts",
+        "board/src/lib/server/agy-models.ts",
+        "board/src/lib/server/herdr.ts",
+        "board/src/routes/api/launches/+server.ts",
+        "board/src/lib/components/NewController.svelte"
+      ],
+      "tests": [
+        "board/tests/server/launch-agy.test.ts"
+      ]
+    }
+  ]
+}

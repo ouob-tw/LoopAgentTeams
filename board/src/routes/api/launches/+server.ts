@@ -4,6 +4,7 @@ import { isLaunchClient, TAB_NAME_MAX, WORKSPACE_NAME_MAX, type LaunchRequest, t
 import { offered } from '#lib/board/models.ts';
 import { getBoard } from '#lib/server/board.ts';
 import { listLaunches, startLaunch } from '#lib/server/launch.ts';
+import { modelOptionsNow } from '#lib/server/agy-models.ts';
 import { typedText } from '#lib/server/send.ts';
 import type { UnattendedMode } from '#lib/board/unattended.ts';
 import type { RequestHandler } from './$types';
@@ -64,7 +65,7 @@ export const POST: RequestHandler = async ({ request }) => {
 		(mode !== null && (agent || (mode !== 'manual' && mode !== 'unattended'))) ||
 		(model !== null && typeof model !== 'string') ||
 		(effort !== null && typeof effort !== 'string') ||
-		!offered(board.config.modelOptions[client], { model, effort })
+		!offered(modelOptionsNow(board.config)[client], { model, effort })
 	) {
 		return json({ error: 'invalid_launch' }, { status: 400 });
 	}

@@ -7,7 +7,7 @@
 // The wait runs in the background of the request that launched it; a relaunch no board process
 // waits for (the board restarted meanwhile) is settled by the board's reads.
 import { carryOwnership } from './devices.ts';
-import { isLaunchClient } from '../board/launch.ts';
+import { isSwitchClient } from '../board/launch.ts';
 import { modelArgs, type SwitchResponse, type SwitchView } from '../board/models.ts';
 import { codexFirstTurnText, isCodexMode } from '../board/permissions.ts';
 import type { Board } from './board.ts';
@@ -89,7 +89,7 @@ export async function relaunchSwitch(board: Board, controller: SwitchTarget, vie
 		return respondLogged(board, view.id, { reason: `${standing.failed}；沒有再啟動一次，請到 Herdr 查看它的畫面，或放棄這次切換`, status: 409 }, null);
 	}
 	const fail = (error: string, status = 502) => respondLogged(board, view.id, { reason: error, status }, step(board, view.id, { state: 'resume-failed', error }));
-	if (!isLaunchClient(controller.client)) return fail(`看板不會重新啟動 ${controller.client || '這個 client'}。`, 409);
+	if (!isSwitchClient(controller.client)) return fail(`看板不會重新啟動 ${controller.client || '這個 client'}。`, 409);
 	// In the shell the stop left in its old tab while it is still open, else in a new tab.
 	const held = await heldPane(config, view.holdPane);
 	const workspace = await chooseWorkspace(config, controller.workspace, held?.workspace ?? view.agent?.workspace);

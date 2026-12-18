@@ -5,7 +5,9 @@
 //   folder or any folder above it up to its git repository's root (every folder up to `/` outside a
 //   repository), or for the repository's main checkout when the folder is in a worktree.
 // - Codex: `[projects."<folder>"] trust_level` in `~/.codex/config.toml`, for the folder, its
-//   repository's root or the main checkout. A folder with any recorded answer is not asked again,
+//   repository's root or the main checkout.
+// - agy (Antigravity CLI 1.6): the folder itself in `trustedWorkspaces` of
+//   `~/.gemini/antigravity-cli/settings.json`; a folder above it does not count (checked live, #944). A folder with any recorded answer is not asked again,
 //   so only "no answer at all" warns; a trusted folder further up, which Codex is not known to
 //   honour, counts as "cannot tell" rather than warn falsely.
 // A settings file that is missing or cannot be read or parsed is "cannot tell": no warning.
@@ -16,11 +18,18 @@ import type { AgentClient } from '../board/automation.ts';
 
 export type FolderTrust = 'trusted' | 'untrusted' | 'unknown';
 
-/** The clients' settings files: Claude's `.claude.json` and Codex's `config.toml`. */
+/** The clients' settings files: Claude's `.claude.json`, Codex's `config.toml` and agy's
+ *  `settings.json`; without agy's, agy's trust is never told. */
 export interface TrustFiles {
 	claude: string;
 	codex: string;
+	agy?: string;
+	/** The home folder agy is trusted under; the system's when missing. */
+	home?: string;
 }
+
+/** A client whose folder trust the board reads and writes. */
+export type TrustClient = AgentClient | 'agy';
 
 const isTable = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -90,7 +99,7 @@ interface Cached {
  * The check, with each settings file parsed again only when its size or time changed: Claude's file
  * is large and the list is built on every change and every minute.
  */
-export function createFolderTrust(files: TrustFiles): (client: AgentClient, folder: string) => FolderTrust {
+export function createFolderTrust(files: TrustFiles): (client: TrustClient, folder: string) => FolderTrust {
 	const cache = new Map<string, Cached>();
 
 	/** The file's `projects` table; undefined when the file is missing or cannot be read or parsed.
@@ -147,10 +156,20 @@ export function createFolderTrust(files: TrustFiles): (client: AgentClient, fold
 		return 'untrusted';
 	}
 
+	function agy(folder: string): FolderTrust {
+		if (!files.agy) return 'unknown';
+		// No settings file yet: agy asks, and the board may write the first one.
+		if (!exists(files.agy)) return 'untrusted';
+		const settings = projectsOf(files.agy, (text) => ({ projects: { list: (JSON.parse(text) as { trustedWorkspaces?: unknown } | null)?.trustedWorkspaces } }));
+		if (!settings) return 'unknown';
+		const list = Array.isArray(settings.list) ? settings.list : [];
+		return folderPlaces(folder).every(({ chain }) => list.includes(chain[0])) ? 'trusted' : 'untrusted';
+	}
+
 	return (client, folder) => {
 		if (!isAbsolute(folder)) return 'unknown';
 		try {
-			return client === 'claude' ? claude(folder) : codex(folder);
+			return client === 'claude' ? claude(folder) : client === 'agy' ? agy(folder) : codex(folder);
 		} catch {
 			return 'unknown';
 		}

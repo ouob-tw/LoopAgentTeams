@@ -6,7 +6,7 @@
 // twice. Wakes share the per-controller queue of messages, and an event task's hand-back is in it
 // too; a controller closed for its event task is not woken (`event-wait.ts`).
 import { randomUUID } from 'node:crypto';
-import { isLaunchClient } from '../board/launch.ts';
+import { isSwitchClient } from '../board/launch.ts';
 import {
 	chose,
 	FIXED_MODEL_REASON,
@@ -102,7 +102,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	entry.text = forClient(client, entry.text);
 	const choice = { model: request.model, effort: request.effort };
 	if (chose(choice)) {
-		if (!isLaunchClient(client)) return refuse(`不知道怎麼替 ${client || '這個 client'} 選模型與思考強度，沒有送出。`);
+		if (!isSwitchClient(client)) return refuse(`不知道怎麼替 ${client || '這個 client'} 選模型與思考強度，沒有送出。`);
 		if (!offered(board.config.modelOptions[client], choice)) return refuse(NOT_OFFERED_REASON);
 	}
 	if (await eventWaitNow(board, controller.id)) return refuse(EVENT_WAIT_REASON);
@@ -127,7 +127,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 			return refuse(`讀不到送出紀錄，沒有送出：${(error as Error).message}`);
 		}
 		if (switching && UNSETTLED_STOP.has(switching.state)) return refuse(SWITCH_UNSETTLED_REASON);
-		if (chose(choice) && isLaunchClient(client)) {
+		if (chose(choice) && isSwitchClient(client)) {
 			if (client === 'codex' && choice.model !== null && (await modelLock(board.config, controller.id)).lock === 'fixed') {
 				return refuse(FIXED_MODEL_REASON);
 			}

@@ -208,7 +208,12 @@ test('F5: trustFiles follow the HOME the config was given', async () => {
 	const home = join(root, 'some-home');
 	const config = loadConfig({ HOME: home });
 	expect(config.trustWrite).toBe(true);
-	expect(config.trustFiles).toEqual({ claude: join(home, '.claude.json'), codex: join(home, '.codex', 'config.toml') });
+	expect(config.trustFiles).toEqual({
+		claude: join(home, '.claude.json'),
+		codex: join(home, '.codex', 'config.toml'),
+		agy: join(home, '.gemini', 'antigravity-cli', 'settings.json'),
+		home
+	});
 	expect(loadConfig({}).trustWrite).toBe(false);
 });
 

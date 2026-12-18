@@ -43,7 +43,13 @@ export interface BoardConfig {
 	latDir: string;
 	/** The clients' settings files an agent task's folder trust is read from, never written (#703):
 	 *  `$CLAUDE_CONFIG_DIR/.claude.json` or `~/.claude.json`, `$CODEX_HOME/config.toml` or `~/.codex/config.toml`. */
-	trustFiles: { claude: string; codex: string };
+	trustFiles: { claude: string; codex: string; agy?: string; home?: string };
+	/** agy's `brain` folder, holding each conversation's record (#944). */
+	agyBrainDir: string;
+	/** Command that runs agy, for `agy models`; null when there is none to run (`agy-models.ts`). */
+	agyCommand: string[] | null;
+	/** `LAT_BOARD_MODEL_OPTIONS` sets agy's models: `agy models` is not read. */
+	agyModelsFixed: boolean;
 	helperTimeoutMs: number;
 	/** Command that types into a controller's client; the board appends `<HCOM name> <text> --enter`. */
 	injectCommand: string[];
@@ -296,6 +302,25 @@ const TEXT_ONLY_CLAUDE = [
 	'json'
 ];
 
+/** `LAT_BOARD_AGY_COMMAND`, else agy where its installer puts it under the given HOME; null without
+ *  either, so a config built for a test never runs the real agy. */
+function agyCommand(env: Env): string[] | null {
+	const given = commandFrom(env, 'LAT_BOARD_AGY_COMMAND');
+	if (given) return given;
+	if (!env.HOME || !isAbsolute(env.HOME)) return null;
+	const installed = join(env.HOME, '.local/bin/agy');
+	return existsSync(installed) ? [installed] : null;
+}
+
+const agyModelsFixed = (text: string | undefined): boolean => {
+	try {
+		const parsed: unknown = text ? JSON.parse(text) : null;
+		return typeof parsed === 'object' && parsed !== null && Array.isArray((parsed as { agy?: { models?: unknown } }).agy?.models);
+	} catch {
+		return false;
+	}
+};
+
 function helperCommand(env: Env): string[] {
 	const given = commandFrom(env, 'LAT_BOARD_HELPER_COMMAND');
 	if (given) return given;
@@ -350,8 +375,13 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		latDir: env.LAT_BOARD_LAT_DIR || join(homedir(), '.agents/skills/lat'),
 		trustFiles: {
 			claude: join(env.CLAUDE_CONFIG_DIR || env.HOME || homedir(), '.claude.json'),
-			codex: join(env.CODEX_HOME || join(env.HOME || homedir(), '.codex'), 'config.toml')
+			codex: join(env.CODEX_HOME || join(env.HOME || homedir(), '.codex'), 'config.toml'),
+			agy: join(env.HOME || homedir(), '.gemini/antigravity-cli/settings.json'),
+			home: env.HOME || homedir()
 		},
+		agyBrainDir: join(env.HOME || homedir(), '.gemini/antigravity-cli/brain'),
+		agyCommand: agyCommand(env),
+		agyModelsFixed: agyModelsFixed(env.LAT_BOARD_MODEL_OPTIONS),
 		// A missed change may wait out one read and then need a second one; both must fit in the
 		// fallback deadline, and each runs the helper twice in a row (the list, then the answered
 		// questions and sent answers), so the helper never gets more than a quarter of it.

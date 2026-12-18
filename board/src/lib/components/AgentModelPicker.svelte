@@ -17,6 +17,7 @@
 	import Check from '@lucide/svelte/icons/check';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import X from '@lucide/svelte/icons/x';
+	import { AGY_NO_SWITCH_REASON } from '#lib/board/launch.ts';
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
 	import {
 		AGENT_ABANDON_CONFIRM_TEXT,
@@ -64,7 +65,7 @@
 		if (agent.hcom === 'paused') return agent.noHooks ? AGENT_NO_HOOKS_SWITCH_REASON : AGENT_PAUSED_SWITCH_REASON;
 		if (agent.hcom === 'unknown') return AGENT_HCOM_UNKNOWN_SWITCH_REASON;
 		if (!modelStatus) return '讀取中…';
-		if (!modelStatus.options) return `看板不會切換 ${agent.client} 的模型與思考強度`;
+		if (!modelStatus.options) return agent.client === 'agy' ? AGY_NO_SWITCH_REASON : `看板不會切換 ${agent.client} 的模型與思考強度`;
 		if (agent.status !== 'idle') return AGENT_BUSY_REASON;
 		if (switching[id]) return '切換中…';
 		return null;

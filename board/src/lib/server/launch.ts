@@ -18,6 +18,8 @@ import { homedir } from 'node:os';
 import { defaultEffort, modelArgs } from '../board/models.ts';
 import { normalizePath } from '../board/folder-search.ts';
 import {
+	AGY_NO_LAT_REASON,
+	isLatClient,
 	latCommand,
 	NOT_GIT_REASON,
 	type LaunchList,
@@ -49,6 +51,7 @@ import {
 } from './herdr.ts';
 import { queued, typedText } from './send.ts';
 import { launchDefaults } from './client-settings.ts';
+import { modelOptionsNow } from './agy-models.ts';
 import { appendTo, readLines } from './sent-log.ts';
 import { appendFollow, appendLaunch, appendMode, LAUNCH, readLaunches, type LaunchFollowed } from './launch-record.ts';
 import { actingTestDevice } from './acting.ts';
@@ -112,9 +115,9 @@ export async function listLaunches(board: Board): Promise<LaunchList> {
 		const launches = [...all.filter((launch) => launch.role !== 'agent').slice(0, LISTED_LAUNCHES), ...all.filter((launch) => launch.role === 'agent').slice(0, LISTED_LAUNCHES)];
 		const deadlines = launches.filter((launch) => launch.state === 'starting').map((launch) => Date.parse(launch.time) + launchWaitMs);
 		const refreshAfterMs = deadlines.length ? Math.max(0, Math.min(...deadlines) - board.config.now()) : null;
-		return { refreshAfterMs, projects, projectsError, launches, workspaceFolders: workspaceFolders(all), logError: null, modelOptions: board.config.modelOptions, home: homedir() };
+		return { refreshAfterMs, projects, projectsError, launches, workspaceFolders: workspaceFolders(all), logError: null, modelOptions: modelOptionsNow(board.config), home: homedir() };
 	} catch (error) {
-		return { refreshAfterMs: null, projects, projectsError, launches: [], workspaceFolders: {}, logError: (error as Error).message, modelOptions: board.config.modelOptions, home: homedir() };
+		return { refreshAfterMs: null, projects, projectsError, launches: [], workspaceFolders: {}, logError: (error as Error).message, modelOptions: modelOptionsNow(board.config), home: homedir() };
 	}
 }
 
@@ -211,6 +214,8 @@ export async function frontWhileLaunching(
 
 /** Start a launch. A test device's request makes it the owner of the agent once it runs. */
 export async function startLaunch(board: Board, request: LaunchRequest, from: { taskId?: string } = {}): Promise<{ status: number; body: LaunchResponse }> {
+	// LAT runs only in the clients its session scripts know: nothing is started or logged (#944).
+	if (!request.agent && !isLatClient(request.client)) return { status: 409, body: { ok: false, reason: AGY_NO_LAT_REASON, entry: null, logError: null } };
 	const owner = actingTestDevice()?.id ?? null;
 	const id = randomUUID();
 	// A controller's card is on the roster from the moment it is sent (#689), also while launches
