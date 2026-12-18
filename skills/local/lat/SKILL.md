@@ -3,7 +3,7 @@ name: lat
 description: Coordinate a LoopAgentTeams session when the user selects LAT or LoopAgentTeams.
 ---
 
-`L` = `uv run --no-project python <lat>/scripts/lat.py`; on Claude add `--client claude` where `--help` lists it. Tools refuse wrong steps and print the fix.
+`L` = `uv run --no-project python <lat>/scripts/lat.py`; on Claude add `--client claude`, on agy `--client agy`, where `--help` lists it. Tools refuse wrong steps and print the fix.
 
 1. `L session activate` from the workspace root (for a `/lat` prompt the hook already ran it; read its note). After compaction or resume, check your pending decisions first.
 2. You coordinate; others implement. Your own changes still need another agent's review.

@@ -48,7 +48,7 @@ class InstallSkillsTests(unittest.TestCase):
         # Records its arguments, the alpha SKILL.md it was given (after an optional change to
         # the repo's copy: a merge landing while bunx starts) and the snapshot's files, then
         # installs each chosen skill the way the skills tool does: a copy in
-        # ~/.agents/skills and a link in ~/.claude/skills. SKIP leaves one skill out and
+        # ~/.agents/skills and a link in ~/.claude/skills and ~/.gemini/config/skills. SKIP leaves one skill out and
         # ALTER installs one with changed content, both still exiting 0.
         bunx.write_text(f'''#!{sys.executable}
 import os, shutil, subprocess, sys
@@ -74,10 +74,11 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
     shutil.copytree(next(snapshot.glob('skills/*/' + name)), canonical)
     if name == os.environ.get('ALTER'):
         (canonical / 'SKILL.md').write_text('changed\\n')
-    link = home / '.claude/skills' / name
-    link.parent.mkdir(parents=True, exist_ok=True)
-    if not link.is_symlink():
-        link.symlink_to(canonical)
+    for folder in ('.claude/skills', '.gemini/config/skills'):
+        link = home / folder / name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if not link.is_symlink():
+            link.symlink_to(canonical)
 ''')
         bunx.chmod(0o755)
         self.env = dict(GIT_ENV, SUITE_GATE_STATE_DIR=str(self.state),
@@ -130,14 +131,14 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
         args = self.bunx_args()
         self.assertEqual(args[:2] + args[3:],
                          ['skills', 'add', '--skill', *skills, '--global',
-                          '--agent', 'claude-code', 'codex', '--yes'])
+                          '--agent', 'claude-code', 'codex', 'antigravity-cli', '--yes'])
         self.assertIn('lat-skills-', args[2])
         self.assertFalse(Path(args[2]).exists())  # the snapshot is removed afterwards
 
     def assert_installed_as_in_repo(self, *skills):
         for name, folder in skills:
             source = self.repo / folder / 'SKILL.md'
-            for place in ('.agents/skills', '.claude/skills'):
+            for place in ('.agents/skills', '.claude/skills', '.gemini/config/skills'):
                 self.assertEqual((self.home / place / name / 'SKILL.md').read_text(),
                                  source.read_text())
 
@@ -168,6 +169,7 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
         self.assertIn('not installed as checked', result.stderr)
         self.assertIn(f"beta: missing at {self.home / '.agents/skills/beta'}", result.stderr)
         self.assertIn(f"beta: missing at {self.home / '.claude/skills/beta'}", result.stderr)
+        self.assertIn(f"beta: missing at {self.home / '.gemini/config/skills/beta'}", result.stderr)
         self.assertNotIn('alpha:', result.stderr)
 
     def test_a_skill_installed_with_other_content_fails_and_is_named(self):

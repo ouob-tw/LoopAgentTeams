@@ -207,3 +207,16 @@ uv run --no-project python <skill>/scripts/host-guard.py install --client codex
 - `uninstall --client claude|codex` 只移除這筆 hook。
 - Claude Code 重啟後在 `/hooks` 確認；Codex 重啟後須在 `/hooks` 信任這個 command。第一次安裝時，已在執行的 Agent 重啟後才生效。之後更新技能時，hook 每次都執行安裝後的最新程式，新的 shell 規則對已在執行的 Agent 立即生效；matcher 寫在 client 設定裡，改了 matcher（例如新加的 Read）要重跑 install，Agent 重啟後才確定生效。
 - 使用者在終端機自己打的指令不經 hook。
+
+### Antigravity CLI（agy）
+
+`scripts/agy-hook.py` 把本機給 Claude／Codex 的 hook（host-guard、suite-gate、LAT、hcom-spawn 的三個檢查，有 `~/.agents/hooks/dockerignore-env.py` 時也算）原樣搬到 agy：`run` 把 agy 的事件與工具名（`run_command`→Bash、`write_file`→Write、`edit_file`→Edit、`read_file`→Read 等）轉成 Claude 格式交給原腳本，再把「exit 2＋stderr」或 JSON 回覆轉回 agy 的格式（擋下是 `{"decision":"deny"}`，Stop 要求繼續是 `{"decision":"continue"}`）。腳本出錯、逾時或不存在時一律放行。
+
+```bash
+uv run --no-project python <skill>/scripts/agy-hook.py install --preview
+uv run --no-project python <skill>/scripts/agy-hook.py install
+```
+
+- 寫入 `~/.gemini/config/hooks.json`（`--config-dir` 可改），每個 hook 一個具名項目；不是本工具寫的項目（如 `hcom-lifecycle`）原樣保留，同名但不是本工具寫的會拒絕。寫入前備份為同目錄的 `hooks.json.agy-hook-backup-*`。`uninstall` 只移除本工具寫的項目；在項目上設的 `"enabled": false` 重跑 install 會保留。
+- agy 沒有對應事件的不裝：看板問答（PermissionRequest、AskUserQuestion）、Herdr 狀態回報。LAT 的使用者提示改掛 `PreInvocation`（每輪只看第一次）；Stop 只在模型正常結束時跑，使用者中斷不會被要求繼續，恢復用的 SessionStart（compact／resume）agy 沒有對應訊號，不裝。
+- 新開的 agy session 才會載入。

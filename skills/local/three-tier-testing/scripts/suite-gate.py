@@ -251,7 +251,8 @@ def agent_name():
     if name:
         tag = os.environ.get('HCOM_TAG')
         return f'{tag}-{name}' if tag else name
-    for var, client in (('CLAUDE_CODE_SESSION_ID', 'claude'), ('CODEX_THREAD_ID', 'codex')):
+    for var, client in (('ANTIGRAVITY_CONVERSATION_ID', 'agy'), ('CLAUDE_CODE_SESSION_ID', 'claude'),
+                        ('CODEX_THREAD_ID', 'codex')):
         if os.environ.get(var):
             return f'{client}:{os.environ[var]}'
     return 'unknown'

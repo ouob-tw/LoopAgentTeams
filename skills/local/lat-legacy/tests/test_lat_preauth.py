@@ -1245,9 +1245,10 @@ class InstallHostGateTests(PreauthCase):
         # installer's after-install check passes: args are skills add <snapshot> --skill ...
         self.write(bunx, '#!/bin/sh\nsnapshot=$3\nshift 4\nfor name; do\n'
                          '  [ "$name" = --global ] && break\n'
-                         '  mkdir -p "$HOME/.agents/skills" "$HOME/.claude/skills"\n'
+                         '  mkdir -p "$HOME/.agents/skills" "$HOME/.claude/skills" "$HOME/.gemini/config/skills"\n'
                          '  cp -r "$snapshot"/skills/*/"$name" "$HOME/.agents/skills/"\n'
                          '  ln -s "$HOME/.agents/skills/$name" "$HOME/.claude/skills/$name"\n'
+                         '  ln -s "$HOME/.agents/skills/$name" "$HOME/.gemini/config/skills/$name"\n'
                          'done\n')
         bunx.chmod(0o755)
 

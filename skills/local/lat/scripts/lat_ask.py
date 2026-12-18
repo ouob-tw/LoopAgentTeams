@@ -29,7 +29,8 @@ def replace(path, text):
 
 
 def session(args):
-    sid = os.environ.get('CODEX_THREAD_ID' if args.client == 'codex' else 'CLAUDE_CODE_SESSION_ID', '')
+    from lat_session import CLIENTS
+    sid = os.environ.get(CLIENTS[args.client], '')
     if not re.fullmatch('[A-Za-z0-9_-]+', sid):
         raise ValueError('Set the current client session ID')
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
@@ -647,7 +648,7 @@ def submit(args):
 def register(subparsers):
     grants.configure(subparsers)
     ask = subparsers.add_parser('ask', help='Read ## title and body from stdin')
-    ask.add_argument('--client', choices=('codex', 'claude'), default='codex')
+    ask.add_argument('--client', choices=('codex', 'claude', 'agy'), default='codex')
     group = ask.add_mutually_exclusive_group(required=True)
     group.add_argument('--category', type=line, help='technical, assumption, sample, '
                        'ticket-confirmation, spec-confirmation or other')
