@@ -429,6 +429,89 @@ class Watch(unittest.TestCase):
         self.tick(1)
         self.assertEqual(self.status()['waits'][0]['target'], 'other')
 
+    def msg(self, id, sender, intent, to='owner'):
+        self.events.append(dict(id=id, data={'from': sender, 'intent': intent, 'delivered_to': [to]}))
+
+    def mine(self):
+        return [w for w in self.status()['waits'] if w['agent'] == 'owner']
+
+    def own_wait(self, kind, *targets):
+        args = ('wait', '--for', ','.join(targets)) if kind == 'wait' else ('alarm', '--after', '30')
+        self.cli('watch', *args, '--workspace', self.root, '--agent', 'worker', '--reason', 'review')
+
+    def two_targets(self):
+        self.agents.append(dict(name='qa', session_id='qa-id', tool='codex', status='active'))
+        self.agents.append(dict(name='reviewer', session_id='rev-id', tool='codex', status='listening'))
+        self.worker('--agent', 'tag-worker')
+        self.agents[-1]['status'] = 'active'
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.tick()
+        self.declare('wait', '--for', 'qa,tag-worker')
+
+    def test_progress_inform_with_own_wait_is_not_an_answer(self):
+        for kind in ('wait', 'alarm'):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.two_targets()
+                self.msg(2, 'qa', 'inform')
+                self.agents[1]['status'] = 'listening'
+                self.tick(1)
+                self.msg(3, 'tag-worker', 'inform')
+                self.agents[-1]['status'] = 'listening'
+                self.own_wait(kind, 'reviewer')
+                for _ in range(2):
+                    self.tick(1)
+                    wait = self.mine()[0]
+                    self.assertEqual(wait['target'], 'tag-worker')
+                    self.assertEqual(wait['answered'], ['qa'])
+                own = self.watch / 'waits/codex-worker-id.json'
+                own.write_text(json.dumps(dict(json.loads(own.read_text()), active=False)))
+                self.tick(1)
+                self.assertEqual(self.mine()[0]['target'], 'tag-worker')
+                self.msg(5, 'tag-worker', 'inform')
+                self.tick(1)
+                self.assertEqual(self.mine(), [])
+
+    def test_single_target_progress_inform_with_own_wait_holds(self):
+        self.agents.append(dict(name='reviewer', session_id='rev-id', tool='codex', status='listening'))
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.tick()
+        self.declare('wait', '--for', 'tag-worker')
+        self.msg(3, 'tag-worker', 'inform')
+        self.own_wait('wait', 'reviewer')
+        self.tick(1)
+        self.assertEqual(len(self.mine()), 1)
+        self.msg(4, 'tag-worker', 'request')
+        self.tick(1)
+        self.assertEqual(self.mine(), [])
+
+    def test_inform_without_own_wait_or_with_wait_on_controller_still_answers(self):
+        for targets in ((), ('reviewer', 'owner')):
+            with self.subTest(targets=targets):
+                self.setUp()
+                self.agents.append(dict(name='reviewer', session_id='rev-id', tool='codex', status='listening'))
+                self.worker('--agent', 'tag-worker')
+                self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+                self.tick()
+                self.declare('wait', '--for', 'tag-worker')
+                self.msg(3, 'tag-worker', 'inform')
+                if targets:
+                    self.own_wait('wait', *targets)
+                self.tick(1)
+                self.assertEqual(self.mine(), [])
+
+    def test_own_wait_registered_before_message_does_not_hold(self):
+        self.agents.append(dict(name='reviewer', session_id='rev-id', tool='codex', status='listening'))
+        self.worker('--agent', 'tag-worker')
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker')
+        self.tick()
+        self.declare('wait', '--for', 'tag-worker')
+        self.own_wait('wait', 'reviewer')
+        self.msg(3, 'tag-worker', 'inform')
+        self.tick(1)
+        self.assertEqual(self.mine(), [])
+
     def test_pause_by_session_survives_absent_tagged_controller(self):
         self.agents[0].update(name='group-owner', base_name='owner')
         self.tick()

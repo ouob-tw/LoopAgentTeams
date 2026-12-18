@@ -501,6 +501,7 @@ def declare(args):
             raise ValueError('--file must be absolute')
         if args.pid is not None and args.pid <= 0:
             raise ValueError('--pid must be positive')
+        wait['cursor'] = max((e['id'] for e in events(agent, '--type', 'message', '--last', '1')), default=0)
         wait.update(kind='alarm', due_at=now + 60 * (args.after or args.timeout or 60))
         if args.file:
             wait['file'] = str(args.file)
@@ -562,6 +563,18 @@ def select_target(wait, owner, now):
         wait.pop('deadline', None)
 
 
+def still_working(root, agents, target, waiter, message_id):
+    """True when the target registered its own wait or alarm after the message, aimed at someone else."""
+    info = agents.get(target)
+    if not info:
+        return False
+    own = read(wait_path(root, info))
+    if not own.get('active') or own.get('cursor', -1) < message_id:
+        return False
+    names = aliases(agents, waiter)
+    return not any(e['kind'] == 'agent' and e['target'] in names for e in own.get('targets', []))
+
+
 def release(wait, agents, owner, root, now):
     messages = events(owner, '--type', 'message', '--sql', f"id > {wait['cursor']}")
     names = aliases(agents, wait['agent'])
@@ -575,9 +588,15 @@ def release(wait, agents, owner, root, now):
         for entry in wait['targets']:
             info = agents.get(entry['target'], {})
             if entry['kind'] == 'agent' and sender in aliases(agents, entry['target']):
+                if event['id'] <= entry.get('held', 0):
+                    break
                 if not entry['session'] or entry['session'] == info.get('session_id'):
-                    if entry['target'] != owner or data.get('intent') not in ('inform', 'ack'):
-                        entry['replied'] = True
+                    progress_only = data.get('intent') in ('inform', 'ack')
+                    if entry['target'] != owner or not progress_only:
+                        if progress_only and still_working(root, agents, entry['target'], wait['agent'], event['id']):
+                            entry['held'] = event['id']
+                        else:
+                            entry['replied'] = True
                 break
         else:
             if data.get('intent') not in ('inform', 'ack'):
