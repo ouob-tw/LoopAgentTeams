@@ -347,5 +347,57 @@ class TicketlessCommits(WriteCase):
         self.assertIn('(ticket #7 from branch feat/7-x)', verdict['reasons'][0])
 
 
+class FormatNamesAreNotTickets(WriteCase):
+    """#888: an `OWNER/REPO#N` whose two names have no lowercase letter is a format name."""
+    ledger = TicketlessCommits.ledger
+
+    def setUp(self):
+        super().setUp()
+        remote = self.root / 'remote.git'
+        git(self.root, 'init', '-q', '--bare', str(remote))
+        git(self.repo, 'remote', 'add', 'origin', str(remote))
+        git(self.repo, 'push', '-q', 'origin', 'dev')
+        self.write(self.project_file, '[actions.push]\nallow = true\nbranches = ["dev"]\n')
+        self.ledger(dict(id=1, ticket='#36', stage='impl', status='in_progress', agent='dev'))
+
+    def reasons(self, message, expected='allow'):
+        self.commit(message, 'f.txt')
+        verdict = self.check('push', '--branch', 'dev')
+        self.assertEqual(verdict['verdict'], expected, verdict)
+        return ' '.join(verdict['reasons'])
+
+    def test_format_names_beside_the_real_ticket_are_not_listed(self):
+        for message in ('fix(sshkey): import Ed25519 PKCS#8 and CRLF keys, hide stderr of a failed '
+                        'key source (owner/repo#36)',
+                        'fix: normalize CRLF/PKCS#8 keys (#36)',
+                        'fix: parse PEM/PKCS#8 input\n\nTCP/IP#1 too (#36)'):
+            with self.subTest(message):
+                self.reasons(message)
+
+    def test_a_bare_pkcs_name_is_not_a_ticket(self):
+        self.assertIn('(no ticket)', self.reasons('fix: parse PKCS#8 keys', 'ask'))
+
+    def test_only_a_format_name_is_still_no_ticket(self):
+        reasons = self.reasons('fix: normalize CRLF/PKCS#8 keys', 'ask')
+        self.assertIn('(no ticket)', reasons)
+        self.assertNotIn('crlf/pkcs', reasons)
+
+    def test_an_explicit_external_ticket_is_still_listed(self):
+        reasons = self.reasons('fix: upstream (other-owner/some-repo#5)', 'ask')
+        self.assertIn('other-owner/some-repo#5', reasons)
+
+    def test_a_known_repo_written_in_capitals_still_counts(self):
+        self.write(self.repo / 'docs/agents/issue-tracker.md', 'gh issue view 1 -R own/tracker\n')
+        self.ledger(dict(id=1, ticket='own/tracker#36', stage='impl', status='in_progress', agent='dev'))
+        self.reasons('fix: x (OWN/TRACKER#36)')
+
+    def test_a_capital_repo_named_by_a_ledger_ticket_counts(self):
+        self.ledger(dict(id=1, ticket='ABC/DEF#9', stage='impl', status='in_progress', agent='dev'))
+        self.reasons('fix: x (ABC/DEF#9)')
+
+    def test_a_capital_repo_on_no_ledger_is_a_format_name_even_for_a_ticket_number(self):
+        self.assertIn('(no ticket)', self.reasons('fix: x (ABC/DEF#9)', 'ask'))
+
+
 if __name__ == '__main__':
     unittest.main()
