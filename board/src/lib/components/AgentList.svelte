@@ -27,12 +27,14 @@
 	import DutyText from './DutyText.svelte';
 	import ExplainTip from './ExplainTip.svelte';
 	import HcomBadge from './HcomBadge.svelte';
+	import { TRUST_WAIT_TAG } from '#lib/board/trust-confirm.ts';
 	import StatusMark from './StatusMark.svelte';
 
 	let {
 		agents,
 		controllers,
 		workspaces,
+		trusting = new Set(),
 		currentId,
 		newIn,
 		onopen,
@@ -42,6 +44,8 @@
 		/** The roster's controllers, for the duty of a card that is one. */
 		controllers: Controller[];
 		workspaces: HerdrWorkspace[];
+		/** Workspaces whose new-agent form has a launch waiting for a folder-trust answer (#941). */
+		trusting?: Set<string>;
 		currentId: string | null;
 		/** The workspace whose new-agent form is open; null when none is. */
 		newIn: string | null;
@@ -591,6 +595,10 @@
 				</button>
 			{/if}
 		</div>
+		{#if trusting.has(group.workspace)}
+			<!-- A launch from this workspace's new-agent form waits for the user's folder-trust answer there (#941). -->
+			<button type="button" class="trust-wait" data-trust-wait onclick={() => onnew(group.workspace)}>{TRUST_WAIT_TAG} ›</button>
+		{/if}
 		{#if confirming?.workspace === group.workspace}
 			<div class="confirm" role="group" aria-label="確認關閉工作區">
 				<p class="warn">{workspaceCloseConfirmText(confirming.contents)}</p>
@@ -785,6 +793,20 @@
 	.heading {
 		-webkit-touch-callout: none;
 		user-select: none;
+	}
+	.trust-wait {
+		display: block;
+		box-sizing: border-box;
+		width: 100%;
+		min-height: 44px;
+		margin: 0.2rem 0;
+		padding: 0.4rem 0.6rem;
+		border: 2px solid var(--warn);
+		border-radius: var(--radius);
+		background: var(--surface);
+		color: var(--warn);
+		font-weight: 700;
+		text-align: start;
 	}
 	.group:first-child > .heading {
 		margin-top: 0.2rem;

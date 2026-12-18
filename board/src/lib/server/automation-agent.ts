@@ -207,7 +207,7 @@ export interface ListedAgent {
 export interface AgentHost {
 	/** `halted` tells whether the run was stopped or ran out of time; a launch that waits to retry
 	 *  (#657) gives up then, with `cut`. */
-	launch(spec: AgentSpec & { folder: string; prompt: string; tag: string; halted?: () => Cut | null }): Promise<{ ok: true; name: string; workspace: string | null } | { ok: false; reason: string; cut?: Cut }>;
+	launch(spec: AgentSpec & { folder: string; prompt: string; tag: string; halted?: () => Cut | null; /** The task the run is of: a folder-trust question shows on its page (#941). */ taskId?: string }): Promise<{ ok: true; name: string; workspace: string | null } | { ok: false; reason: string; cut?: Cut }>;
 	list(): Promise<{ ok: true; agents: ListedAgent[] } | { ok: false; reason: string }>;
 	/** The conversation's last reply, its position and when it was written (epoch ms, null when the
 	 *  record does not say); null text when there is none yet. */

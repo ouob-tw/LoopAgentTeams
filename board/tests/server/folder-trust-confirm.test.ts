@@ -170,3 +170,38 @@ test('an answer that is not trust or cancel, or has no id, is refused', async ()
 	expect((await answer({ answer: 'trust' })).status).toBe(400);
 	expect((await answer({ id: 'nope', answer: 'cancel' })).status).toBe(404);
 });
+
+test('each question names the launch that raised it, for the page that shows it (#941)', async () => {
+	// A plain agent from a workspace's new-agent form: that workspace, and the launch's own id.
+	const fromForm = fixture
+		.fetch('/api/launches', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ client: 'claude', folder: folder(true), text: '', gitInit: false, model: null, effort: null, workspace: { kind: 'auto' }, agent: { tabName: '', from: 'wA' } }),
+			cookie
+		})
+		.then(async (response) => ({ status: response.status, body: (await response.json()) as LaunchResponse }));
+	const [agentQuestion] = await waiting((list) => list.length === 1);
+	expect(agentQuestion.origin).toMatchObject({ kind: 'agent', workspace: 'wA' });
+	await answer({ id: agentQuestion.id, answer: 'cancel' });
+	expect((await fromForm).body.entry!.id).toBe((agentQuestion.origin as { launchId: string }).launchId);
+
+	// A controller: its roster launch card's id, the card on the board while the question waits.
+	const controller = fixture
+		.fetch('/api/launches', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ client: 'claude', folder: folder(true), text: '請開始', gitInit: false, model: null, effort: null, mode: 'manual' }),
+			cookie
+		})
+		.then(async (response) => ({ status: response.status, body: (await response.json()) as LaunchResponse }));
+	const [controllerQuestion] = await waiting((list) => list.length === 1);
+	expect(controllerQuestion.origin.kind).toBe('controller');
+	const launchId = (controllerQuestion.origin as { launchId: string }).launchId;
+	expect((await fixture.refresh(cookie)).launching.map((card) => card.id)).toContain(launchId);
+	await answer({ id: controllerQuestion.id, answer: 'cancel' });
+	const { status, body } = await controller;
+	expect(status).toBe(502);
+	expect(body.entry!.id).toBe(launchId);
+	expect(hcomLaunches()).toEqual([]);
+});

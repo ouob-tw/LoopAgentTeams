@@ -6,9 +6,16 @@
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import { clock } from '#lib/board/clock.svelte.ts';
 	import { clientName, kindText, lastRunText, missedText, scheduleText, timeFormat, type AutomationSnapshot } from '#lib/board/automation.ts';
+	import { TRUST_WAIT_TAG } from '#lib/board/trust-confirm.ts';
 	import AutomationState from './AutomationState.svelte';
 
-	let { automation, currentId, onopen, onnew }: { automation: AutomationSnapshot; currentId: string | null; onopen: (id: string) => void; onnew: () => void } = $props();
+	let {
+		automation,
+		trusting = new Set(),
+		currentId,
+		onopen,
+		onnew
+	}: { automation: AutomationSnapshot; /** Tasks whose run waits for a folder-trust answer (#941). */ trusting?: Set<string>; currentId: string | null; onopen: (id: string) => void; onnew: () => void } = $props();
 
 	const at = $derived(timeFormat(automation.timeZone));
 </script>
@@ -29,8 +36,9 @@
 	<ul>
 		{#each automation.tasks as view (view.task.id)}
 			<li>
-				<button type="button" class="card" class:current={view.task.id === currentId} aria-current={view.task.id === currentId ? 'true' : undefined} data-task={view.task.id} onclick={() => onopen(view.task.id)}>
+				<button type="button" class="card" class:current={view.task.id === currentId} class:trusting={trusting.has(view.task.id)} aria-current={view.task.id === currentId ? 'true' : undefined} data-task={view.task.id} onclick={() => onopen(view.task.id)}>
 					<strong class="ell name">{view.task.name}</strong>
+					{#if trusting.has(view.task.id)}<span class="ell trust-wait" data-trust-wait>{TRUST_WAIT_TAG}</span>{/if}
 					<span class="state"><AutomationState state={view.state} /></span>
 					<span class="ell muted">{kindText(view.task.kind)} · {scheduleText(view.task.schedule, view.task.time)}</span>
 					<span class="ell next"><span class="muted">下次</span> {view.nextAt === null ? (view.task.paused ? '暫停中不會自動跑' : '—') : `${at.full(view.nextAt)}${view.nextAt <= clock.now ? '（已到時間）' : ''}`}</span>
@@ -97,6 +105,16 @@
 	.card.current {
 		border: 2px solid var(--text);
 		padding: calc(0.5rem - 1px) calc(0.7rem - 1px);
+	}
+	/* A run waits for the user's folder-trust answer on the task's page (#941). */
+	.card.trusting,
+	.card.trusting.current {
+		border: 2px solid var(--warn);
+		padding: calc(0.5rem - 1px) calc(0.7rem - 1px);
+	}
+	.trust-wait {
+		color: var(--warn);
+		font-weight: 700;
 	}
 	.ell {
 		display: block;

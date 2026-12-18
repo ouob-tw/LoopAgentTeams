@@ -128,7 +128,7 @@ class Launching {
 				model: this.model || null,
 				effort: this.effort || null,
 				workspace,
-				agent: this.workspace === null ? null : { tabName: this.tabName.trim() },
+				agent: this.workspace === null ? null : { tabName: this.tabName.trim(), from: this.workspace },
 				...(this.workspace === null ? { mode: this.mode } : {})
 			})
 		});

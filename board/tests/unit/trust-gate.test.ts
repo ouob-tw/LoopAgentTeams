@@ -124,8 +124,13 @@ test('cancel and no answer stop the launch and trust nothing', async () => {
 	await Bun.sleep(30);
 	confirmations.resolve(confirmations.pending()[0].id, 'cancel');
 	expect((await cancelled).ok).toBe(false);
-	const silent = await ensureFolderTrust({ ...config(), trustConfirmMs: 50 }, 'claude', work, confirmations);
+	// No answer: the launch is cancelled at the timeout, its question tied to its launch until then (#941).
+	const unanswered = ensureFolderTrust({ ...config(), trustConfirmMs: 50 }, 'claude', work, confirmations, { kind: 'task', taskId: 'T1' });
+	await Bun.sleep(10);
+	expect(confirmations.pending().map((item) => item.origin)).toEqual([{ kind: 'task', taskId: 'T1' }]);
+	const silent = await unanswered;
 	expect(silent.ok).toBe(false);
+	expect(confirmations.pending()).toEqual([]);
 	expect(claudeJson().projects[work]).toBeUndefined();
 });
 

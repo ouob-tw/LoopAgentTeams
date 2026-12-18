@@ -4,9 +4,16 @@
 	// task comes only from a controller's proposal the user approved.
 	import { eventLines, type EventTaskViewOf } from '#lib/board/event-task-view.ts';
 	import { repeatText } from '#lib/board/event-tasks.ts';
+	import { TRUST_WAIT_TAG } from '#lib/board/trust-confirm.ts';
 	import EventMark from './EventMark.svelte';
 
-	let { tasks, timeZone, currentId, onopen }: { tasks: EventTaskViewOf[]; timeZone: string; currentId: string | null; onopen: (id: string) => void } = $props();
+	let {
+		tasks,
+		trusting = new Set(),
+		timeZone,
+		currentId,
+		onopen
+	}: { tasks: EventTaskViewOf[]; /** Tasks whose run waits for a folder-trust answer (#941). */ trusting?: Set<string>; timeZone: string; currentId: string | null; onopen: (id: string) => void } = $props();
 </script>
 
 <div class="events">
@@ -17,8 +24,9 @@
 		{#each tasks as view (view.task.id)}
 			{@const lines = eventLines(view, timeZone)}
 			<li>
-				<button type="button" class="card" class:current={view.task.id === currentId} aria-current={view.task.id === currentId ? 'true' : undefined} data-task={view.task.id} onclick={() => onopen(view.task.id)}>
+				<button type="button" class="card" class:current={view.task.id === currentId} class:trusting={trusting.has(view.task.id)} aria-current={view.task.id === currentId ? 'true' : undefined} data-task={view.task.id} onclick={() => onopen(view.task.id)}>
 					<strong class="ell">{view.task.name}</strong>
+					{#if trusting.has(view.task.id)}<span class="ell trust-wait" data-trust-wait>{TRUST_WAIT_TAG}</span>{/if}
 					<span class="state"><EventMark mark={lines.mark} state={view.event.state} /></span>
 					<span class="row"><span class="chip">{repeatText(view.task.event.repeat)}</span><span class="ell">{lines.line}</span></span>
 					{#if view.event.readError}
@@ -68,6 +76,16 @@
 	.card.current {
 		border: 2px solid var(--text);
 		padding: calc(0.5rem - 1px) calc(0.7rem - 1px);
+	}
+	/* A run waits for the user's folder-trust answer on the task's page (#941). */
+	.card.trusting,
+	.card.trusting.current {
+		border: 2px solid var(--warn);
+		padding: calc(0.5rem - 1px) calc(0.7rem - 1px);
+	}
+	.trust-wait {
+		color: var(--warn);
+		font-weight: 700;
 	}
 	.ell {
 		display: block;

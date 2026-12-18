@@ -1,23 +1,26 @@
 <script lang="ts">
-	// A folder-trust question the board raised before a launch (#775): the folder holds settings the
-	// board will not trust on its own (hooks, MCP servers, pre-approved tools, ...). 信任並啟動 saves
-	// the folder as trusted and starts the agent; 取消啟動 leaves the folder untrusted and starts
-	// nothing. A sheet from the bottom on a phone, a centred card on a wide screen; it stays until
-	// answered (the launch times out on its own and the card then goes away).
+	// The folder-trust questions (#775) a page started, shown in place on that page (#941): the
+	// new-controller page for a controller launch, a workspace's new-agent form for its plain agent,
+	// an automation task's page for its runs. The folder holds settings the board will not trust on
+	// its own (hooks, MCP servers, pre-approved tools, ...). 信任並啟動 saves the folder as trusted and
+	// starts the agent; 取消啟動 leaves it untrusted and starts nothing. Nothing covers the page; the
+	// launch times out on its own and the block then goes away. A test device sees the same, its
+	// buttons off, with who can answer instead.
+	import Lock from '@lucide/svelte/icons/lock';
 	import ShieldAlert from '@lucide/svelte/icons/shield-alert';
 	import { request } from '#lib/board/api.ts';
 	import { clientName } from '#lib/board/automation.ts';
+	import { testDevice } from '#lib/board/test-device.svelte.ts';
 	import type { TrustAnswer, TrustConfirmation } from '#lib/board/trust-confirm.ts';
 
 	let { waiting }: { waiting: TrustConfirmation[] } = $props();
 
-	/** The question answered here and the failure to tell, if any. */
+	/** The question being sent, if any. */
 	let busy = $state<string | null>(null);
-	/** Questions answered here: their buttons stay off until the card goes away on the board's event. */
+	/** Questions answered here: their buttons stay off until the block goes away on the board's event. */
 	let answered = $state<string[]>([]);
 	let failure = $state<{ id: string; text: string } | null>(null);
-	// One at a time, the oldest first; the count says how many more wait.
-	const current = $derived(waiting[0] ?? null);
+	const testing = $derived(testDevice.view !== null);
 
 	async function answer(item: TrustConfirmation, choice: TrustAnswer) {
 		busy = item.id;
@@ -32,51 +35,40 @@
 	}
 </script>
 
-{#if current}
-	<div class="backdrop">
-		<div class="confirm" role="alertdialog" aria-labelledby="trust-title" data-trust-confirm={current.id} data-client={current.client}>
-			<h2 id="trust-title"><ShieldAlert size="1.1em" aria-hidden="true" />要先請你確認，才能啟動 {clientName(current.client)}</h2>
-			<p>
-				這個資料夾裡有額外的設定，{clientName(current.client)} 啟動時會照著做。確認前看板沒有信任它，也沒有啟動 Agent。
-			</p>
-			<p class="folder mono" data-folder>{current.folder}</p>
-			<ul>
-				{#each current.extras as extra}
-					<li data-extra><b>{extra.kind}</b><span class="mono">{extra.shown ?? extra.file}</span></li>
-				{/each}
-			</ul>
-			<p class="note">「信任並啟動」會把這個資料夾記為已信任再啟動。「取消啟動」不會信任它，也不會啟動。一直沒回應會當作取消。</p>
-			{#if waiting.length > 1}<p class="note" data-more>還有 {waiting.length - 1} 個資料夾在等你確認。</p>{/if}
-			{#if failure && failure.id === current.id}<p class="failure" role="status">{failure.text}</p>{/if}
-			<div class="actions">
-				<button type="button" class="primary" disabled={busy === current.id || answered.includes(current.id)} onclick={() => answer(current, 'trust')}>信任並啟動</button>
-				<button type="button" disabled={busy === current.id || answered.includes(current.id)} onclick={() => answer(current, 'cancel')}>取消啟動</button>
-			</div>
+{#each waiting as item (item.id)}
+	{@const off = testing || busy === item.id || answered.includes(item.id)}
+	<section class="confirm" aria-labelledby="trust-title-{item.id}" data-trust-confirm={item.id} data-client={item.client}>
+		<h2 id="trust-title-{item.id}"><ShieldAlert size="1.1em" aria-hidden="true" />要先請你確認，才能啟動 {clientName(item.client)}</h2>
+		<p>這個資料夾裡有額外的設定，{clientName(item.client)} 啟動時會照著做。確認前看板沒有信任它，也沒有啟動 Agent。</p>
+		<p class="folder mono" data-folder>{item.folder}</p>
+		<ul>
+			{#each item.extras as extra}
+				<li data-extra><b>{extra.kind}</b><span class="mono">{extra.shown ?? extra.file}</span></li>
+			{/each}
+		</ul>
+		<p class="note">「信任並啟動」會把這個資料夾記為已信任再啟動。「取消啟動」不會信任它，也不會啟動。一直沒回應會當作取消。</p>
+		{#if testing}
+			<p class="test-denied" data-note="test-device"><Lock size="1em" aria-hidden="true" />測試裝置不能回答，請用你自己的裝置確認。</p>
+		{/if}
+		{#if failure && failure.id === item.id}<p class="failure" role="status">{failure.text}</p>{/if}
+		<div class="actions">
+			<button type="button" class="primary" disabled={off} onclick={() => answer(item, 'trust')}>信任並啟動</button>
+			<button type="button" disabled={off} onclick={() => answer(item, 'cancel')}>取消啟動</button>
 		</div>
-	</div>
-{/if}
+	</section>
+{/each}
 
 <style>
-	.backdrop {
-		position: fixed;
-		inset: 0;
-		z-index: 60;
-		display: flex;
-		align-items: flex-end;
-		justify-content: center;
-		background: color-mix(in srgb, var(--bg) 60%, transparent);
-	}
 	.confirm {
 		display: flex;
 		flex-direction: column;
 		gap: 0.6rem;
 		box-sizing: border-box;
-		width: 100%;
-		max-height: 90dvh;
-		overflow-y: auto;
+		min-width: 0;
+		margin-bottom: 1rem;
 		padding: 1rem;
 		border: 2px solid var(--warn);
-		border-radius: var(--radius) var(--radius) 0 0;
+		border-radius: var(--radius);
 		background: var(--surface);
 		color: var(--text);
 		line-height: 1.6;
@@ -117,6 +109,13 @@
 	.note {
 		color: var(--muted);
 	}
+	.test-denied {
+		display: flex;
+		align-items: center;
+		gap: 0.35em;
+		color: var(--warn);
+		font-weight: 700;
+	}
 	.failure {
 		color: var(--danger);
 		font-weight: 700;
@@ -132,14 +131,5 @@
 	}
 	.actions button.primary {
 		font-weight: 700;
-	}
-	@media (min-width: 761px) {
-		.backdrop {
-			align-items: center;
-		}
-		.confirm {
-			width: min(36rem, calc(100vw - 2rem));
-			border-radius: var(--radius);
-		}
 	}
 </style>

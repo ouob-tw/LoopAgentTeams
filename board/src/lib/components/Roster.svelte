@@ -15,12 +15,15 @@
 	let {
 		controllers,
 		launching = [],
+		trusting = new Set(),
 		currentId,
 		onopen,
 		onlaunch
 	}: {
 		controllers: Controller[];
 		launching?: LaunchCard[];
+		/** Launches waiting for a folder-trust answer (#941): their cards are marked. */
+		trusting?: Set<string>;
 		currentId: string | null;
 		onopen: (id: string) => void;
 		/** Opens the launched agent's page, or the new-controller page while it cannot be found. */
@@ -36,7 +39,7 @@
 
 <div class="people">
 	{#each launches as launch (launch.id)}
-		<LaunchRosterCard {launch} onopen={() => onlaunch(launch)} ondismiss={(id) => dismissedLaunches.dismiss(id)} />
+		<LaunchRosterCard {launch} trusting={trusting.has(launch.id)} onopen={() => onlaunch(launch)} ondismiss={(id) => dismissedLaunches.dismiss(id)} />
 	{/each}
 	{#if launches.length && (parts.groups.length || parts.older.length)}<hr class="sep" />{/if}
 	{#each parts.groups as group, index (group[0].id)}
