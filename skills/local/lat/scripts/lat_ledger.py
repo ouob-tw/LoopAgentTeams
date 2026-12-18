@@ -436,13 +436,12 @@ def transition(doc, args):
     if row['status'] == 'blocked' and action == 'cancel' and withdrawn(doc, row):
         # Cancelling drops this row's work and never answers the question. Rows this row's own
         # question blocked stop waiting; a block from another row stays on that row.
-        for key in list(row['blocks']):
-            if key == str(row['id']):
-                release(doc, key)
-            else:
-                row['blocks'].pop(key)
-        if row['status'] == 'blocked':
-            row.update(status=row['blocked_from'], blocked_from=None, blocked_reason=None)
+        # The cancelled row resumes nothing, so neither it nor its files count in overlap checks.
+        own = row['blocks'].pop(str(row['id']), None)
+        row['blocks'].clear()
+        if own:
+            release(doc, str(row['id']))
+        row.update(status=row['blocked_from'], blocked_from=None, blocked_reason=None)
     if row['status'] in ('done', 'cancelled') or row['status'] == 'blocked' and action != 'unblock':
         raise ValueError(f"Row {args.row} is {row['status']} {row['blocked_reason'] or ''}")
     if action == 'start':

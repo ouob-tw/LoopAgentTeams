@@ -455,6 +455,17 @@ class Questions(unittest.TestCase):
         self.assertIn('\nD1 · r1 · 待答', self.panel.read_text())
         self.assertFalse((self.lat / 'questions/nevimo.md').exists())
 
+    def test_handed_over_session_asks_the_successor(self):
+        sessions = self.root / 'lat2/sessions'
+        (sessions / 'codex-sid.json').write_text(json.dumps(dict(
+            self.record, agent='retired', status='inactive', successor='orch', successor_session='sid2')))
+        (sessions / 'claude-sid2.json').write_text(json.dumps(dict(
+            self.record, session_id='sid2', client='claude', agent='orch')))
+        os.environ['HCOM_INSTANCE_NAME'] = 'nevimo'
+        ask.save(self.root, 'sid', '## Pick\n\n- A. Yes\n- B. No', 'build')
+        self.assertIn('\nD1 · r1 · 待答', self.panel.read_text())
+        self.assertFalse((self.lat / 'questions/retired.md').exists())
+
     def test_linked_worktree_publishes_to_main(self):
         git = shutil.which('git', path=os.defpath)
         worktree = self.root / 'linked'

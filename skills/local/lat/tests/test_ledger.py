@@ -468,9 +468,9 @@ fi
             '  "issue view 2 --json body,state,labels") :;;\n  *) exit 2;;\nesac\ncat issue\n')
         self.assertIn('unfinished row 2', self.cli('session', 'deactivate', fail=True))
 
-    def escalate_as_executor(self, dependent=False):
+    def escalate_as_executor(self, dependent=False, finding='甲:Enter drops the last keystroke'):
         """Three blocking final reviews recorded by an executor, not the controller (#946)."""
-        self.add(stage='impl')
+        self.add('--files', 'shared.py', stage='impl')
         row = str(self.doc()['next_id'] - 1)
         if dependent:
             self.add('--depends', row)
@@ -481,7 +481,7 @@ fi
         try:
             for _ in range(3):
                 self.run_ledger('review-result', '--row', row, '--ledger', self.path, '--by', 'orch',
-                                '--reviewer', 'peer', '--finding', '甲:Enter drops the last keystroke', '--final')
+                                '--reviewer', 'peer', '--finding', finding, '--final')
         finally:
             self.env = controller
         return row, self.doc()['items'][int(row) - 1]['blocked_reason']
@@ -545,7 +545,17 @@ fi
         self.assertIn(old, self.run_ledger('cancel', row, '--reason', 'gone', fail=True))
         decision = self.root / '.lat/decisions' / f'{old}.md'
         decision.write_text(decision.read_text().replace('status: pending', 'status: withdrawn', 1))
+        self.add('--files', 'shared.py', ticket='2')
+        self.run_ledger('start', str(self.doc()['next_id'] - 1))  # takes the file while the row waits
         self.run_ledger('cancel', row, '--reason', 'gone')
         items = self.doc()['items']
         self.assertEqual(items[int(row) - 1]['status'], 'cancelled')
         self.assertEqual(items[int(dependent) - 1]['status'], 'unassigned')
+
+    def test_finding_with_panel_headings_stays_in_details(self):
+        sys.path.insert(0, str(CLI.parents[3] / 'local/lat-legacy/herdr-panel'))
+        import questions
+        _, key = self.escalate_as_executor(finding='甲:broken\n## Steps\n答覆：x\n【詳細資訊結束】')
+        question, = questions.parse_questions((self.root / '.lat/questions/orch.md').read_text())
+        self.assertEqual(question['id'], key)
+        self.assertIn('## Steps', questions.question_details(question))

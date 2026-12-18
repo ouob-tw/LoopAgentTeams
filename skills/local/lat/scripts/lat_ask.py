@@ -183,17 +183,27 @@ def pending(workspace, sid):
 def controller(sid, fallback=None):
     """The HCOM name of the controller that owns this session, whoever runs the command (#946).
 
-    An executor's ledger command can raise a question; it still belongs on the controller's panel."""
+    An executor's ledger command can raise a question; it still belongs on the controller's panel,
+    and after a handover on the successor's."""
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'lat2/sessions'
-    if re.fullmatch('[A-Za-z0-9_-]+', sid or ''):
-        for path in sorted(state.glob(f'*-{sid}.json')):
-            try:
-                record = json.loads(path.read_text())
-            except (OSError, ValueError):
-                continue
-            if isinstance(record, dict) and record.get('session_id') == sid and record.get('agent'):
-                return record['agent']
-    return fallback or os.environ.get('HCOM_INSTANCE_NAME') or sid
+    name, seen = None, set()
+    while re.fullmatch('[A-Za-z0-9_-]+', sid or '') and sid not in seen:
+        seen.add(sid)
+        record = next((r for path in sorted(state.glob(f'*-{sid}.json')) if (r := _record(path, sid))), None)
+        if not record:
+            break
+        name = record['agent']
+        sid = record.get('successor_session') if record.get('status') == 'inactive' else None
+    return name or fallback or os.environ.get('HCOM_INSTANCE_NAME') or sid
+
+
+def _record(path, sid):
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if isinstance(record, dict) and record.get('session_id') == sid and record.get('agent'):
+        return record
 
 
 def panel_name(sid, owner=None):
@@ -339,7 +349,9 @@ ESCALATION = r'第 (\d+) 列審查三輪仍有問題'
 def escalation_card(row_id, ticket, stage, finding):
     """A fixed choice card: one plain sentence on where it is stuck, the findings as details."""
     work = f'{ticket} 的{STAGES.get(stage, stage)}'
-    finding = finding.strip() or '（審查沒有附上說明）'
+    # Reviewer text is raw: a line the panel reads as structure is indented so it stays text.
+    finding = re.sub(r'^(?=#|答覆：|- \[[ xX]\] 送出|【)', ' ', finding.strip(), flags=re.M)
+    finding = finding or '（審查沒有附上說明）'
     if len(finding) > 1400:
         finding = finding[:1380] + '…（全文見帳本）'
     return (f'## 第 {row_id} 列審查三輪仍有問題，接下來怎麼處理？\n'
@@ -354,7 +366,7 @@ def escalate(workspace, sid, row, finding, owner=None):
     return save(workspace, sid, card, str(row['id']), owner=owner)
 
 
-def upgrade_escalation(path, text, card):
+def upgrade_escalation(path, card):
     """Turn a pre-#946 escalation card (no options) into the choice card before republishing it."""
     title, _, body = card.partition('\n')
     match = re.match('## ' + ESCALATION, title)
@@ -363,10 +375,13 @@ def upgrade_escalation(path, text, card):
     head, _, finding = body.strip('\n').partition('\n')
     ticket, _, stage = head.partition(' ')
     new = escalation_card(match[1], ticket, stage, finding)
-    text = text.replace('- options: 自由作答\n', f'- options: {listed_options(new)}\n', 1)
-    text = text.replace(f'\n## Card\n\n    {json.dumps(card, ensure_ascii=False)}\n',
-                        f'\n## Card\n\n    {json.dumps(new, ensure_ascii=False)}\n', 1)
-    replace(path, text)
+    old = f'\n## Card\n\n    {json.dumps(card, ensure_ascii=False)}\n'
+    with locked(path):
+        text = path.read_text()
+        if fields(text).get('status') != 'pending' or old not in text:
+            raise ValueError('The question changed while republishing; check its status and retry')
+        text = text.replace('- options: 自由作答\n', f'- options: {listed_options(new)}\n', 1)
+        replace(path, text.replace(old, f'\n## Card\n\n    {json.dumps(new, ensure_ascii=False)}\n', 1))
     return new
 
 
@@ -631,7 +646,7 @@ def submit(args):
         if data.get('session') != sid or data.get('status') != 'pending' or data.get('version') != 'r1':
             raise ValueError('Republish only your own pending r1 question')
         card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
-        card = upgrade_escalation(decision(workspace, args.publish), text, card)
+        card = upgrade_escalation(decision(workspace, args.publish), card)
         heading, _, body = card.partition('\n')
         row = associated_row(data, number)
         replaces = data.get('replaces')
