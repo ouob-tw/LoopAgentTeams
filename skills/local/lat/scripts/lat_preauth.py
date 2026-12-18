@@ -186,7 +186,8 @@ SUITE_GATE = SKILLS / 'three-tier-testing/scripts/suite-gate.py'
 ISSUE_REF = re.compile(r'(?<![\w&/])(?:([\w.-]+/[\w.-]+))?#(\d+)\b')
 TRACKER_DOC = 'docs/agents/issue-tracker.md'
 TRACKER_REPO = re.compile(r'gh issue\b[^`\n]*?(?<!\S)-R\s+([\w.-]+/[\w.-]+)')
-SESSION_ENVS = ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID')
+# agy first: an agy session started from a Claude or Codex one inherits their IDs (#945).
+SESSION_ENVS = ('ANTIGRAVITY_CONVERSATION_ID', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID')
 HUMAN_ANSWERED = ('answered', 'approved')
 # Older records head the answer section `## 真人答覆`.
 ANSWER_HEADINGS = ('答覆', '真人答覆')
@@ -1647,8 +1648,8 @@ def round_owner(args):
     folder outside Git, whose own .lat holds its session records (locate_project)."""
     root, session = project_folder(controller_workspace(args)), session_of(args)
     if not session or not DECISION_ID.fullmatch(session):
-        raise Refused('no valid session ID (--session-id, $CLAUDE_CODE_SESSION_ID or '
-                      '$CODEX_THREAD_ID)')
+        raise Refused('no valid session ID (--session-id, $ANTIGRAVITY_CONVERSATION_ID, '
+                      '$CLAUDE_CODE_SESSION_ID or $CODEX_THREAD_ID)')
     return root, session
 
 

@@ -100,6 +100,18 @@ class Session(unittest.TestCase):
         self.assertEqual((record['version'], record['client'], record['status']), (2, 'agy', 'active'))
         self.assertEqual(json.loads(self.stop('hello', 'agy'))['decision'], 'block')
         self.assertEqual(self.stop('DONE: ok', 'agy'), '')
+        env = {k: v for k, v in self.env.items() if k not in ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID')}
+        sys.path.insert(0, str(CLI.parent))
+        try:
+            import lat_ask
+            import lat_preauth
+            from unittest import mock
+            with mock.patch.dict(os.environ, env, clear=True):
+                workspace, sid, _ = lat_ask.session(type('Args', (), {'client': 'agy'}))
+                self.assertEqual((workspace, sid), (self.home, 'session1'))
+                self.assertEqual(lat_preauth.session_of(type('Args', (), {'session_id': None})), 'session1')
+        finally:
+            sys.path.remove(str(CLI.parent))
 
     def blocked(self, message):
         self.assertEqual(json.loads(self.stop(message))['decision'], 'block')

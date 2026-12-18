@@ -47,6 +47,7 @@ GLOB = ('find_by_name', 'list_dir')
 SUBAGENT = ('invoke_subagent',)
 FILE_KEYS = ('Path', 'TargetFile', 'AbsolutePath', 'File', 'FilePath')
 DIR_KEYS = ('SearchPath', 'SearchDirectory', 'DirectoryPath', 'Path')
+TURN_ENDS = ('NO_TOOL_CALL', 'TERMINAL_STEP_TYPE', '')
 
 
 def first(args, keys):
@@ -121,6 +122,10 @@ def claude_payload(agy):
             payload['tool_response'] = {'output': agy.get('result', ''), 'error': agy.get('error', '')}
         return payload
     if event == 'Stop':
+        # Claude runs Stop hooks only when the model ends its turn, never on a cancel, an error
+        # or a limit; asking agy to continue then would override the user's Esc.
+        if agy.get('terminationReason', 'NO_TOOL_CALL') not in TURN_ENDS:
+            return None
         return dict(base, hook_event_name='Stop',
                     stop_hook_active=bool(agy.get('continuationActive')),
                     last_assistant_message=last_reply(agy.get('transcriptPath')))

@@ -163,6 +163,14 @@ class AnswerTests(Case):
         self.assertEqual(self.run_hook(payload, self.fake('print("x", file=sys.stderr); sys.exit(2)')),
                          {'decision': 'continue', 'reason': 'x'})
         self.assertEqual(self.run_hook(payload, self.fake('pass')), {'decision': 'allow'})
+        for reason in ('USER_CANCELED', 'ERROR', 'MAX_INVOCATIONS', 'MAX_TOKEN_BUDGET_EXCEEDED'):
+            with self.subTest(reason=reason):
+                (self.tmp / 'seen.json').unlink(missing_ok=True)
+                cancelled = dict(payload, terminationReason=reason)
+                self.assertEqual(self.run_hook(cancelled, self.fake(
+                    'print(json.dumps({"decision": "block", "reason": "label it"}))')),
+                    {'decision': 'allow'})
+                self.assertFalse((self.tmp / 'seen.json').exists())
 
     def test_prompt_and_session_start_inject_context(self):
         prompt = agy_payload('PreInvocation', self.tmp, invocationNum=0, lastUserInput='hi')

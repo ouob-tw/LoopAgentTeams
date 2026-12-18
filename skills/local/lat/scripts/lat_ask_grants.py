@@ -108,5 +108,5 @@ def configure(subparsers):
     actions.add_parser('close').add_argument('--reason', choices=['off', 'quota', 'delivered', 'cancelled',
                                                                 'handover'], default='off')
     for action in actions.choices.values():
-        action.add_argument('--client', choices=['codex', 'claude'], default='codex')
+        action.add_argument('--client', choices=['codex', 'claude', 'agy'], default='codex')
         action.set_defaults(func=command)
