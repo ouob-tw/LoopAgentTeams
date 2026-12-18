@@ -371,6 +371,8 @@ class Questions(unittest.TestCase):
                                                      '--ticket', '42,43', card='請做 42 號和 issue 43\n' + issues))
         self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
                                           card='請實作 #42，修正第43列的日期格式\n' + issues))
+        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
+                                          card='請實作 #42，清單每頁顯示 43 張票\n' + issues))
         # A checklist in the user's words does not stand in for a ticket that has none.
         bare = self.issue_json(42, '甲', ['條件甲']) + '\n' + json.dumps(dict(number=43, title='乙', body='just do it'))
         self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',

@@ -585,7 +585,7 @@ def direct_ticket(order, card):
 
 def named(words, number):
     """Whether the user's words refer to ticket N as a ticket (#N, N 號, issue N), not as a count."""
-    return re.search(rf'(?i)(?:#|\bissues?\s*#?|\btickets?\s*#?)\s*{number}(?!\d)|(?<!\d){number}\s*(?:號|張票)',
+    return re.search(rf'(?i)(?:#|\bissues?\s*#?|\btickets?\s*#?)\s*{number}(?!\d)|(?<!\d){number}\s*號',
                      words) is not None
 
 
