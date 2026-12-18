@@ -501,6 +501,7 @@ def declare(args):
             raise ValueError('--file must be absolute')
         if args.pid is not None and args.pid <= 0:
             raise ValueError('--pid must be positive')
+        wait['cursor'] = max((e['id'] for e in events(agent, '--type', 'message', '--last', '1')), default=0)
         wait.update(kind='alarm', due_at=now + 60 * (args.after or args.timeout or 60))
         if args.file:
             wait['file'] = str(args.file)
@@ -562,6 +563,24 @@ def select_target(wait, owner, now):
         wait.pop('deadline', None)
 
 
+def still_working(root, agents, target, waiter, message_id):
+    """True when the target registered its own wait or alarm after the message, aimed at someone else."""
+    info = agents.get(target)
+    if not info:
+        return False
+    try:
+        own = read(wait_path(root, info))
+    except ValueError:
+        return False
+    if not own.get('active') or own.get('cursor', -1) < message_id:
+        return False
+    targets = own.get('targets', [])
+    if targets and not any(e['kind'] == 'agent' for e in targets):
+        return False
+    names = aliases(agents, waiter)
+    return not any(e['kind'] == 'agent' and e['target'] in names for e in targets)
+
+
 def release(wait, agents, owner, root, now):
     messages = events(owner, '--type', 'message', '--sql', f"id > {wait['cursor']}")
     names = aliases(agents, wait['agent'])
@@ -575,9 +594,19 @@ def release(wait, agents, owner, root, now):
         for entry in wait['targets']:
             info = agents.get(entry['target'], {})
             if entry['kind'] == 'agent' and sender in aliases(agents, entry['target']):
+                if event['id'] <= entry.get('held', 0):
+                    break
                 if not entry['session'] or entry['session'] == info.get('session_id'):
-                    if entry['target'] != owner or data.get('intent') not in ('inform', 'ack'):
-                        entry['replied'] = True
+                    progress_only = data.get('intent') in ('inform', 'ack')
+                    if entry['target'] != owner or not progress_only:
+                        if progress_only and still_working(root, agents, entry['target'], wait['agent'], event['id']):
+                            entry['held'] = event['id']
+                        else:
+                            entry['replied'] = True
+                            if progress_only:
+                                entry['soft'] = event['id']
+                            else:
+                                entry.pop('soft', None)
                 break
         else:
             if data.get('intent') not in ('inform', 'ack'):
@@ -586,6 +615,8 @@ def release(wait, agents, owner, root, now):
     remaining = []
     for entry in wait['targets']:
         target = entry['target']
+        if entry.get('soft') and still_working(root, agents, target, wait['agent'], entry['soft']):
+            entry.update(held=entry.pop('soft'), replied=False)
         if entry['kind'] == 'decision':
             if pending.get(target, {}).get('status') not in WAITABLE:
                 continue
@@ -593,11 +624,11 @@ def release(wait, agents, owner, root, now):
                                        or turn(agents.get(target, {}))[0]):
             continue
         remaining.append(entry)
-    if not remaining:
-        return True
     for entry in wait['targets']:
         if entry not in remaining and entry['kind'] == 'agent':
             wait.setdefault('answered', []).extend(sorted(aliases(agents, entry['target'])))
+    if not remaining:
+        return True
     wait['targets'] = remaining
     if wait['target'] != remaining[0]['target']:
         select_target(wait, owner, now)
