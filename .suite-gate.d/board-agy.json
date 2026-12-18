@@ -1,0 +1,47 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/server/agy-transcript.ts",
+        "board/src/lib/server/agy-models.ts",
+        "board/src/lib/server/trust-gate.ts",
+        "board/src/lib/server/folder-trust.ts",
+        "board/src/lib/server/helper.ts",
+        "board/src/lib/server/herdr.ts",
+        "board/src/lib/server/client-settings.ts",
+        "board/src/lib/board/launch.ts",
+        "board/src/lib/board/models.ts",
+        "board/src/lib/server/agents.ts",
+        "board/src/lib/server/hcom.ts",
+        "board/src/lib/server/closed-agents.ts"
+      ],
+      "tests": [
+        "board/tests/unit/agy.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/launch.ts",
+        "board/src/lib/server/agy-models.ts",
+        "board/src/lib/server/herdr.ts",
+        "board/src/routes/api/launches/+server.ts",
+        "board/src/lib/components/NewController.svelte",
+        "board/src/lib/components/AgentModelPicker.svelte",
+        "board/src/lib/components/FolderTrustConfirm.svelte"
+      ],
+      "tests": [
+        "board/tests/server/launch-agy.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/components/NewController.svelte",
+        "board/src/lib/board/launch.ts",
+        "board/src/lib/board/models.ts"
+      ],
+      "tests": [
+        "board/tests/browser/new-agent-agy-page.test.ts"
+      ]
+    }
+  ]
+}

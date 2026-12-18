@@ -88,8 +88,10 @@ export function codexDefaults(home = homedir()): ClientDefaults {
 	};
 }
 
-/** Both clients' defaults for a launch in this folder (the user's settings only when null). */
+/** Every client's defaults for a launch in this folder (the user's settings only when null). agy
+ *  keeps its default model in its own account settings, not in a file the board reads: unknown. */
 export const launchDefaults = (folder: string | null, home = homedir()): LaunchDefaults => ({
 	claude: claudeDefaults(folder, home),
-	codex: codexDefaults(home)
+	codex: codexDefaults(home),
+	agy: none()
 });

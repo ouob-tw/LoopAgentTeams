@@ -190,7 +190,8 @@ test("the defaults are what the user's settings give, then the folder's, for eac
 	try {
 		expect(await defaultsFor(null)).toEqual({
 			claude: { model: 'claude-opus-5-5', effort: 'medium', modelEfforts: { 'claude-sonnet-5-5': 'low' } },
-			codex: { model: 'gpt-6.1-sol', effort: 'medium', modelEfforts: {} }
+			codex: { model: 'gpt-6.1-sol', effort: 'medium', modelEfforts: {} },
+			agy: { model: null, effort: null, modelEfforts: {} }
 		});
 		const project = folder('own-settings', true);
 		mkdirSync(join(project, '.claude'));
@@ -238,7 +239,11 @@ test('a launch left to the defaults runs as before and logs the defaults its set
 		expect(launchSettingsText(unread.body.entry!)).toBe(`模型與思考強度：${DEFAULT_UNREADABLE_TEXT}`);
 		const halfUnread = await launch({ client: 'codex', folder: repo, model: null, effort: 'low' });
 		expect(launchSettingsText(halfUnread.body.entry!)).toBe(`模型 ${DEFAULT_UNREADABLE_TEXT}・思考強度 low`);
-		expect(await defaultsFor(repo)).toEqual({ claude: { model: null, effort: null, modelEfforts: {} }, codex: { model: null, effort: null, modelEfforts: {} } });
+		expect(await defaultsFor(repo)).toEqual({
+			claude: { model: null, effort: null, modelEfforts: {} },
+			codex: { model: null, effort: null, modelEfforts: {} },
+			agy: { model: null, effort: null, modelEfforts: {} }
+		});
 	} finally {
 		homeSettings({ claude: null, codex: null });
 	}

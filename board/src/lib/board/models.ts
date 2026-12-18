@@ -22,6 +22,12 @@ export const DEFAULT_MODEL_OPTIONS: ModelOptions = {
 	codex: {
 		models: ['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6.2-sol', 'gpt-6.2-astra'],
 		efforts: ['low', 'medium', 'high', 'xhigh']
+	},
+	// The model families `agy models` lists, each without its effort suffix: `--model` takes the
+	// family and `--effort` its level. The server reads `agy models` again (`agy-models.ts`).
+	agy: {
+		models: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'claude-opus-5-5', 'claude-sonnet-5-5'],
+		efforts: ['low', 'medium', 'high', 'xhigh', 'max']
 	}
 };
 
@@ -50,13 +56,13 @@ export function offered(options: ClientOptions, choice: ModelChoice, client?: st
 }
 
 /**
- * The client arguments for a choice. Claude takes `--model` and `--effort`. Codex only ever gets
+ * The client arguments for a choice. Claude and agy take `--model` and `--effort`. Codex only ever gets
  * `-c` overrides: an explicit `--model` would beat every later `-c model=`, and of several `-c`
  * for one key the last counts, so a switch can still override what the board set before.
  */
 export function modelArgs(client: LaunchClient, choice: ModelChoice): string[] {
 	const args: string[] = [];
-	if (client === 'claude') {
+	if (client === 'claude' || client === 'agy') {
 		if (choice.model !== null) args.push('--model', choice.model);
 		if (choice.effort !== null) args.push('--effort', choice.effort);
 	} else {
@@ -392,7 +398,7 @@ export function parseModelOptions(text: string | undefined): ModelOptions {
 	const given = parsed as Record<string, unknown>;
 	const result = structuredClone(DEFAULT_MODEL_OPTIONS);
 	for (const client of Object.keys(given)) {
-		if (client !== 'claude' && client !== 'codex') fail();
+		if (client !== 'claude' && client !== 'codex' && client !== 'agy') fail();
 		const lists = given[client] as Record<string, unknown>;
 		if (typeof lists !== 'object' || lists === null || Array.isArray(lists)) fail();
 		for (const key of Object.keys(lists)) {

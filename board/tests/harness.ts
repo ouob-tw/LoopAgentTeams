@@ -191,7 +191,7 @@ export function checkRunHere(commandDir: string): void {
 		});
 	};
 	for (const args of lines('hcom-calls.jsonl')) {
-		const starts = args[0] === 'r' || args[0] === 'claude' || args[0] === 'codex';
+		const starts = args[0] === 'r' || args[0] === 'claude' || args[0] === 'codex' || args[0] === 'agy';
 		if (args.includes('--no-run-here') !== starts) throw new Error(`--no-run-here ${starts ? 'missing from' : 'given to'} hcom ${args.join(' ')}`);
 	}
 	for (const args of [...lines('hcom-list-calls.jsonl'), ...lines('inject-calls.jsonl')]) {

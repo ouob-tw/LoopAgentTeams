@@ -3,7 +3,7 @@
 // open switch keeps the agent listed while Herdr does not list it (`agents.ts`); from there it is
 // only continued or given up. Giving it up writes the sent log and runs nothing.
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
-import { isLaunchClient } from '../board/launch.ts';
+import { AGY_NO_SWITCH_REASON, isSwitchClient } from '../board/launch.ts';
 import {
 	AGENT_HCOM_UNKNOWN_SWITCH_REASON,
 	AGENT_NO_OPEN_SWITCH_REASON,
@@ -49,7 +49,7 @@ export async function agentModelStatus(board: Board, agentId: string, signal?: A
 	const agent = (await board.current()).agents.find((candidate) => candidate.id === agentId);
 	if (!agent) return null;
 	const client = agent.client;
-	const status: AgentModelStatus = { options: isLaunchClient(client) ? board.config.modelOptions[client] : null, lock: null, lockReason: null };
+	const status: AgentModelStatus = { options: isSwitchClient(client) ? board.config.modelOptions[client] : null, lock: null, lockReason: null };
 	if (client === 'codex' && agent.hcom === 'linked') ({ lock: status.lock, reason: status.lockReason } = await modelLock(board.config, agentId, signal));
 	return status;
 }
@@ -99,7 +99,7 @@ async function attempt(board: Board, agentId: string, choice: ModelChoice): Prom
 				: null;
 		const refused = (reason: string) => ({ status: 409, body: { ok: false, reason, entry: open, abandon: null, logError: null } });
 		if (!target) return refused(AGENT_GONE_REASON);
-		if (!isLaunchClient(target.client) || !offered(config.modelOptions[target.client], choice, target.client)) return refused(NOT_OFFERED_REASON);
+		if (!isSwitchClient(target.client) || !offered(config.modelOptions[target.client], choice, target.client)) return refused(NOT_OFFERED_REASON);
 		return continueSwitch(board, target, open, choice);
 	}
 
@@ -113,7 +113,7 @@ async function attempt(board: Board, agentId: string, choice: ModelChoice): Prom
 	// Stopping closes its pane; never the one the board itself runs in (hcom's is checked before the stop).
 	if (isOwnPane(config, agent.herdr.pane)) return refused(AGENT_SWITCH_OWN_PANE_REASON);
 	const client = agent.client;
-	if (!isLaunchClient(client)) return refused(`看板不會切換 ${client || '這個 client'} 的模型與思考強度。`);
+	if (!isSwitchClient(client)) return refused(client === 'agy' ? AGY_NO_SWITCH_REASON : `看板不會切換 ${client || '這個 client'} 的模型與思考強度。`);
 	if (!offered(config.modelOptions[client], choice, client)) return refused(NOT_OFFERED_REASON);
 	return startSwitch(board, targetOf(agent), entry);
 }

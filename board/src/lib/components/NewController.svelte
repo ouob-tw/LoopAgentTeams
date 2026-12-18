@@ -15,7 +15,10 @@
 	import { formatTime } from '#lib/board/format.ts';
 	import {
 		AGENT_LAUNCH_STATE_TEXT,
+		AGY_DEFAULT_TEXT,
+		AGY_NO_LAT_REASON,
 		CLIENT_LABEL,
+		isLatClient,
 		defaultWorkspaceOption,
 		LAUNCH_CLIENTS,
 		LAUNCH_STATE_TEXT,
@@ -101,7 +104,7 @@
 	/** The first option of a field: the value the client's settings give, said outright. */
 	function defaultOption(value: string | null | undefined): string {
 		if (!defaults) return form.defaultsFailed ? '預設：看板讀取 client 設定失敗' : '預設：讀取中…';
-		return `預設：${value ?? DEFAULT_UNREADABLE_TEXT}`;
+		return `預設：${value ?? (form.client === 'agy' ? AGY_DEFAULT_TEXT : DEFAULT_UNREADABLE_TEXT)}`;
 	}
 	/** The option that is the default, when the value is known and listed: it carries the mark itself. */
 	const markedDefault = (value: string | null | undefined, list: string[] | undefined) => (defaults && value && list?.includes(value) ? value : null);
@@ -560,9 +563,10 @@
 		<div class="settings">
 			<div class="clients" role="radiogroup" aria-label="Client">
 				{#each LAUNCH_CLIENTS as client (client)}
-					<label>
-						<input type="radio" name="client" value={client} checked={form.client === client} onchange={() => chooseClient(client)} />
-						{CLIENT_LABEL[client]}
+					{@const noLat = !target && !isLatClient(client)}
+					<label class:off={noLat} title={noLat ? AGY_NO_LAT_REASON : undefined}>
+						<input type="radio" name="client" value={client} checked={form.client === client} disabled={noLat} onchange={() => chooseClient(client)} />
+						{CLIENT_LABEL[client]}{#if noLat}<small>不能開 LAT</small>{/if}
 					</label>
 				{/each}
 			</div>
@@ -842,10 +846,20 @@
 		border-left: 0;
 		border-radius: 0 var(--radius) var(--radius) 0;
 	}
+	/* A row of its own: three clients beside the selects wrap them unevenly. */
 	.clients {
+		flex: 1 0 100%;
 		display: flex;
-		gap: 0.8rem;
+		flex-wrap: wrap;
+		gap: 0.2rem 0.8rem;
 		padding-bottom: 0.4rem;
+	}
+	.clients .off {
+		color: var(--muted);
+	}
+	.clients small {
+		margin-left: 0.3em;
+		font-size: max(0.75rem, var(--min-font, 0px));
 	}
 	.tab-name,
 	.workspace-name {

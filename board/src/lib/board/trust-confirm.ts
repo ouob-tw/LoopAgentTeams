@@ -1,6 +1,6 @@
 // A folder-trust question waiting for the user (#775): the board is about to start a client in a
 // folder whose own settings (hooks, MCP servers, pre-approved tools, ...) it will not trust alone.
-import type { AgentClient } from './automation.ts';
+import type { LaunchClient } from './launch.ts';
 
 /** One kind of extra setting a folder holds, with the file it was found in. */
 export interface TrustExtra {
@@ -26,7 +26,7 @@ export type TrustOrigin =
 export interface TrustConfirmation {
 	id: string;
 	origin: TrustOrigin;
-	client: AgentClient;
+	client: LaunchClient;
 	folder: string;
 	extras: TrustExtra[];
 	/** ISO time the question was raised. */

@@ -9,7 +9,7 @@
 	import Lock from '@lucide/svelte/icons/lock';
 	import ShieldAlert from '@lucide/svelte/icons/shield-alert';
 	import { request } from '#lib/board/api.ts';
-	import { clientName } from '#lib/board/automation.ts';
+	import { clientLabel } from '#lib/board/launch.ts';
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
 	import type { TrustAnswer, TrustConfirmation } from '#lib/board/trust-confirm.ts';
 
@@ -38,8 +38,8 @@
 {#each waiting as item (item.id)}
 	{@const off = testing || busy === item.id || answered.includes(item.id)}
 	<section class="confirm" aria-labelledby="trust-title-{item.id}" data-trust-confirm={item.id} data-client={item.client}>
-		<h2 id="trust-title-{item.id}"><ShieldAlert size="1.1em" aria-hidden="true" />要先請你確認，才能啟動 {clientName(item.client)}</h2>
-		<p>這個資料夾裡有額外的設定，{clientName(item.client)} 啟動時會照著做。確認前看板沒有信任它，也沒有啟動 Agent。</p>
+		<h2 id="trust-title-{item.id}"><ShieldAlert size="1.1em" aria-hidden="true" />要先請你確認，才能啟動 {clientLabel(item.client)}</h2>
+		<p>這個資料夾裡有額外的設定，{clientLabel(item.client)} 啟動時會照著做。確認前看板沒有信任它，也沒有啟動 Agent。</p>
 		<p class="folder mono" data-folder>{item.folder}</p>
 		<ul>
 			{#each item.extras as extra}

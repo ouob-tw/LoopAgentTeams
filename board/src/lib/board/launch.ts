@@ -7,12 +7,32 @@ import { DEFAULT_UNREADABLE_TEXT, type ModelChoice, type ModelOptions } from './
 import type { Agent, Controller } from './types.ts';
 import type { UnattendedMode } from './unattended.ts';
 
-export const LAUNCH_CLIENTS = ['claude', 'codex'] as const;
+export const LAUNCH_CLIENTS = ['claude', 'codex', 'agy'] as const;
 export type LaunchClient = (typeof LAUNCH_CLIENTS)[number];
 
 export const isLaunchClient = (value: unknown): value is LaunchClient => LAUNCH_CLIENTS.includes(value as LaunchClient);
 
-export const CLIENT_LABEL: Record<LaunchClient, string> = { claude: 'Claude', codex: 'Codex' };
+/** The clients a controller runs in: LAT's session scripts and hooks know only these (#944). */
+export const LAT_CLIENTS = ['claude', 'codex'] as const;
+export type LatClient = (typeof LAT_CLIENTS)[number];
+export const isLatClient = (value: unknown): value is LatClient => LAT_CLIENTS.includes(value as LatClient);
+
+/** Why the new-controller form does not offer Antigravity (agy). */
+export const AGY_NO_LAT_REASON = 'LAT 主控只能用 Claude 或 Codex：LAT 的工作階段紀錄與 hooks 目前不支援 agy。';
+
+/** The clients whose model and effort the board can switch on a running agent: agy is only started with them. */
+export const isSwitchClient = isLatClient;
+
+/** What agy uses when a field is left to it: its own account settings, which the board does not read. */
+export const AGY_DEFAULT_TEXT = 'agy 預設';
+
+/** Why an agy agent's model and effort cannot be switched from the board. */
+export const AGY_NO_SWITCH_REASON = '看板還不能切換 agy 的模型與思考強度；請在 agy 裡用 /model。';
+
+export const CLIENT_LABEL: Record<LaunchClient, string> = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
+
+/** A client by name as the pages show it: `agy` as Antigravity; one the board does not start as it is. */
+export const clientLabel = (client: string): string => (isLaunchClient(client) ? CLIENT_LABEL[client] : client);
 
 /** The text that starts a LAT round in this client: Claude's slash command, Codex's skill mention. */
 export function latCommand(client: LaunchClient, text: string): string {
@@ -158,11 +178,12 @@ export const LAUNCH_STATE_TEXT: Record<LaunchState, string> = {
 /** The model and effort a launch started with, as its record shows them: a value left to the
  *  client is the default its settings gave then. Null for a launch logged before the defaults
  *  were kept that chose neither. */
-export function launchSettingsText(launch: Pick<SentLaunch, 'model' | 'effort' | 'defaults'>): string | null {
+export function launchSettingsText(launch: Pick<SentLaunch, 'model' | 'effort' | 'defaults'> & { client?: string }): string | null {
 	const { model = null, effort = null, defaults } = launch;
 	if (!defaults) return model || effort ? `模型 ${model ?? 'client 預設'}・思考強度 ${effort ?? 'client 預設'}` : null;
-	if (model === null && effort === null && defaults.model === null && defaults.effort === null) return `模型與思考強度：${DEFAULT_UNREADABLE_TEXT}`;
-	const part = (chosen: string | null, given: string | null) => chosen ?? (given === null ? DEFAULT_UNREADABLE_TEXT : `${given}（預設）`);
+	const unread = launch.client === 'agy' ? AGY_DEFAULT_TEXT : DEFAULT_UNREADABLE_TEXT;
+	if (model === null && effort === null && defaults.model === null && defaults.effort === null) return `模型與思考強度：${unread}`;
+	const part = (chosen: string | null, given: string | null) => chosen ?? (given === null ? unread : `${given}（預設）`);
 	return `模型 ${part(model, defaults.model)}・思考強度 ${part(effort, defaults.effort)}`;
 }
 

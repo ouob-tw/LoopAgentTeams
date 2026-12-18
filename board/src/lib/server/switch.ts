@@ -20,7 +20,7 @@
 // stop does not make it one closed for its task, so the switch goes on to its resume.
 import { randomUUID } from 'node:crypto';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
-import { isLaunchClient, type LaunchClient } from '../board/launch.ts';
+import { AGY_NO_SWITCH_REASON, isSwitchClient, type LaunchClient } from '../board/launch.ts';
 import { UNKNOWN_CONTROLLER_REASON } from '../board/messages.ts';
 import {
 	AGENT_BUSY_REASON,
@@ -111,7 +111,7 @@ export async function modelStatus(board: Board, controller: Controller, signal?:
 	const client = controller.client;
 	const status: ModelStatus = {
 		client,
-		options: isLaunchClient(client) ? board.config.modelOptions[client] : null,
+		options: isSwitchClient(client) ? board.config.modelOptions[client] : null,
 		running: null,
 		status: null,
 		reason: null,
@@ -157,7 +157,7 @@ async function attempt(board: Board, request: SwitchRequest): Promise<Result<Swi
 
 	if (!controller) return refused(UNKNOWN_CONTROLLER_REASON);
 	const client = controller.client;
-	if (!isLaunchClient(client)) return refused(`看板不會切換 ${client || '這個 client'} 的模型與思考強度。`);
+	if (!isSwitchClient(client)) return refused(client === 'agy' ? AGY_NO_SWITCH_REASON : `看板不會切換 ${client || '這個 client'} 的模型與思考強度。`);
 	if (!offered(config.modelOptions[client], choice)) return refused(NOT_OFFERED_REASON);
 
 	let open: SwitchView | null;
@@ -650,7 +650,7 @@ export async function continueSwitch(board: Board, controller: SwitchTarget, ope
 		return respondLogged(board, open.id, { reason, status: 409 }, null);
 	}
 	// Ended by hand, its command line can no longer be read: what its record tells is kept.
-	const told = untracked && !open.keptArgs && !open.relaunch && isLaunchClient(controller.client) ? await readCurrent(board.config, controller.client, controller.id) : null;
+	const told = untracked && !open.keptArgs && !open.relaunch && isSwitchClient(controller.client) ? await readCurrent(board.config, controller.client, controller.id) : null;
 	const keptArgs = told && modelArgs(controller.client as LaunchClient, { model: told.model, effort: told.effort });
 	const logError = step(board, open.id, { state: 'stopped', error: null, ...(untracked && { untracked }), ...(keptArgs && { keptArgs }) });
 	if (logError) return respondLogged(board, open.id, { reason: `寫不進送出紀錄，沒有接回：${logError}`, status: 500 }, logError);

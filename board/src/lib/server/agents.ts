@@ -130,6 +130,8 @@ export function createAgentRoster(now: () => number = Date.now): AgentRoster {
 				const linked = pausedNow ? undefined : (paired ?? undefined);
 				const hcomState = pausedNow ? (hcom.ok ? 'paused' : 'unknown') : linked ? 'linked' : paired === null ? 'none' : 'unknown';
 				const hcomName = pausedNow ? record.hcom_name : (linked?.name ?? null);
+				// agy's stale launch-time `blocked` (`launchBlocked`) says nothing: Herdr sees its screen.
+				const hcomStatus = !!linked && !(agent.client === 'agy' && linked.launchBlocked);
 				return {
 					id: agent.sessionId,
 					name: hcomName ?? agent.title ?? agent.pane,
@@ -146,8 +148,8 @@ export function createAgentRoster(now: () => number = Date.now): AgentRoster {
 						tabPlace: agent.tabPlace,
 						pane: agent.pane
 					},
-					status: linked ? (hcomBehind(agent, linked) ? 'idle' : (HCOM_STATUS[linked.status ?? ''] ?? 'unknown')) : asStatus(agent.status),
-					statusSource: linked ? 'hcom' : 'herdr',
+					status: hcomStatus ? (hcomBehind(agent, linked!) ? 'idle' : (HCOM_STATUS[linked!.status ?? ''] ?? 'unknown')) : asStatus(agent.status),
+					statusSource: hcomStatus ? 'hcom' : 'herdr',
 					controller: agent.sessionId !== null && controllers.has(agent.sessionId),
 					inHerdr: true,
 					switch: switchOf(switches.find((view) => view.controllerId === agent.sessionId)),

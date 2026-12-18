@@ -4,6 +4,8 @@
 //   lock folder Claude itself takes (`<file>.lock`), through a temp file and a rename, and read back.
 //   Without the lock a running Claude's own rewrite lost 27 of 417 records in a check (#775).
 // - Codex: one `[projects."<folder>"]` table appended to `config.toml`; nothing existing is rewritten.
+// - agy: the folder added to `trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json`, only
+//   for a folder inside the home folder; agy is not started in any other (#944).
 // The folder's own settings are scanned first. A folder holding hooks, MCP servers, pre-approved
 // tools, added directories or anything not recognised is not trusted until the user confirms it
 // (`trustConfirmations`); cancelling stops the launch before any client starts.
@@ -12,9 +14,8 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSy
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parse } from 'smol-toml';
-import type { AgentClient } from '../board/automation.ts';
 import type { BoardConfig } from './config.ts';
-import { createFolderTrust, folderPlaces } from './folder-trust.ts';
+import { createFolderTrust, folderPlaces, type TrustClient } from './folder-trust.ts';
 import { log } from './log.ts';
 import type { TrustAnswer, TrustConfirmation, TrustExtra, TrustOrigin } from '../board/trust-confirm.ts';
 
@@ -81,6 +82,35 @@ function codexConfigExtras(file: string, text: string): TrustExtra[] {
 	return found;
 }
 
+/** agy's workspace settings: hooks, MCP servers, plugins and settings in `.agents` or `.gemini` count as
+ *  extras when they hold anything; rules, skills and workflows are text the agent reads. */
+const AGY_FILES: Record<string, string> = {
+	'hooks.json': 'hooks',
+	'mcp_config.json': 'MCP 伺服器',
+	'plugins.json': '外掛',
+	'settings.json': '其他設定（settings.json）',
+	'config.json': '其他設定（config.json）'
+};
+
+function agyFolderExtras(at: string, found: TrustExtra[]): void {
+	for (const dir of ['.agents', '.gemini']) {
+		for (const [name, kind] of Object.entries(AGY_FILES)) {
+			const file = join(at, dir, name);
+			const text = readText(file);
+			if (text === null) continue;
+			if (text === '\0unreadable') {
+				found.push({ kind: '讀不到的設定', file });
+				continue;
+			}
+			try {
+				if (nonEmpty(JSON.parse(text))) found.push({ kind, file });
+			} catch {
+				found.push({ kind: '讀不懂的設定', file });
+			}
+		}
+	}
+}
+
 /** Rules that pre-approve commands, and any other file in `.codex` that is not recognised, count as extras. */
 function codexFolderExtras(at: string, found: TrustExtra[]): void {
 	const dir = join(at, '.codex');
@@ -106,7 +136,7 @@ function codexFolderExtras(at: string, found: TrustExtra[]): void {
 
 /** The extra settings the client would load from this folder, its git root or its main checkout.
  *  Empty only when every file there was read and holds nothing that can run or reach beyond the folder. */
-export function scanExtras(client: AgentClient, folder: string): TrustExtra[] {
+export function scanExtras(client: TrustClient, folder: string): TrustExtra[] {
 	const places = new Set<string>();
 	// Codex loads `.codex` layers from every folder between the launch folder and the repository root.
 	const home = homedir();
@@ -123,7 +153,8 @@ export function scanExtras(client: AgentClient, folder: string): TrustExtra[] {
 			if (text === '\0unreadable') found.push({ kind: '讀不到的設定', file });
 			else found.push(...scan(file, text));
 		};
-		if (client === 'claude') {
+		if (client === 'agy') agyFolderExtras(at, found);
+		else if (client === 'claude') {
 			read('.claude/settings.json', claudeSettingsExtras);
 			read('.claude/settings.local.json', claudeSettingsExtras);
 			read('.mcp.json', (file, text) => {
@@ -281,9 +312,53 @@ function writeCodexTrust(given: string, folders: string[]): void {
 	}
 }
 
+/** Add each folder agy's `trustedWorkspaces` lacks, keeping everything else in its settings file,
+ *  through a temp file and a rename with the file's mode, onto the real file behind a link. A file
+ *  that is not there is created with only this list. */
+function writeAgyTrust(given: string, folders: string[]): void {
+	let file = given;
+	let text: string | null = null;
+	try {
+		file = realpathSync(given);
+		text = readFileSync(file, 'utf8');
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+	}
+	const value = text === null ? {} : (JSON.parse(text) as unknown);
+	if (!isTable(value)) throw new Error('agy 的設定檔不是預期的格式');
+	const list = value.trustedWorkspaces === undefined ? [] : value.trustedWorkspaces;
+	if (!Array.isArray(list)) throw new Error('agy 設定檔的 trustedWorkspaces 不是清單，沒有改動它');
+	const missing = folders.filter((folder) => !list.includes(folder));
+	if (!missing.length) return;
+	value.trustedWorkspaces = [...list, ...missing];
+	const mode = text === null ? 0o600 : statSync(file).mode & 0o777;
+	mkdirSync(dirname(file), { recursive: true });
+	const temp = join(dirname(file), `.${randomUUID()}.trust.tmp`);
+	try {
+		writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { mode });
+		chmodSync(temp, mode);
+		renameSync(temp, file);
+	} catch (error) {
+		try {
+			unlinkSync(temp);
+		} catch {
+			// Nothing left to remove.
+		}
+		throw error;
+	}
+}
+
+/** Whether a folder is inside the home folder, by every spelling: the only places agy gets trusted in. */
+export function insideHome(folder: string, home: string = homedir()): boolean {
+	return folderPlaces(folder).every(({ chain }) => chain[0].startsWith(`${home}/`));
+}
+
+/** Why agy is not started in a folder outside the home folder. */
+export const AGY_OUTSIDE_HOME_REASON = 'agy 只能開在家目錄底下的資料夾：看板不替家目錄以外的資料夾信任 agy，沒有啟動。';
+
 /** The folders a record is written for: the launch folder as given and as the system resolves it;
  *  for Codex also the git root, which is what its own question saves. */
-function targets(client: AgentClient, folder: string): string[] {
+function targets(client: TrustClient, folder: string): string[] {
 	const list = new Set<string>();
 	for (const place of folderPlaces(folder)) {
 		list.add(place.chain[0]);
@@ -372,7 +447,7 @@ const trustOfFiles = new Map<string, ReturnType<typeof createFolderTrust>>();
  */
 export async function ensureFolderTrust(
 	config: Pick<BoardConfig, 'trustFiles' | 'trustWrite' | 'trustConfirmMs' | 'now'>,
-	client: AgentClient,
+	client: TrustClient,
 	folder: string,
 	confirmations = trustConfirmations,
 	/** The launch the question is shown with (#941). */
@@ -380,10 +455,12 @@ export async function ensureFolderTrust(
 ): Promise<TrustOutcome> {
 	const files = config.trustFiles;
 	if (!config.trustWrite || !isAbsolute(folder)) return { ok: true };
-	const key = `${files.claude}\0${files.codex}`;
+	const key = `${files.claude}\0${files.codex}\0${files.agy ?? ''}`;
 	let trustOf = trustOfFiles.get(key);
 	if (!trustOf) trustOfFiles.set(key, (trustOf = createFolderTrust(files)));
 	const where = resolve(folder);
+	// agy asks in its own tab for any other folder, and the board must not answer for it.
+	if (client === 'agy' && !insideHome(where, files.home)) return { ok: false, reason: AGY_OUTSIDE_HOME_REASON };
 	if (trustOf(client, where) !== 'untrusted') return { ok: true };
 
 	const record = (outcome: string, extra: Record<string, unknown> = {}) =>
@@ -407,6 +484,7 @@ export async function ensureFolderTrust(
 	try {
 		const folders = targets(client, where);
 		if (client === 'claude') await writeClaudeTrust(files.claude, folders);
+		else if (client === 'agy') writeAgyTrust(files.agy!, folders);
 		else writeCodexTrust(files.codex, folders);
 		record(extras.length ? 'user-trusted' : 'auto-trusted', { trusted: folders });
 	} catch (error) {
