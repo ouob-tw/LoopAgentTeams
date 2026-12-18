@@ -35,6 +35,16 @@ export function commandSummary(command: string): string {
 	return program ? oneLine(`${program} …`) : '';
 }
 
+/** A web address without its query or fragment, which can carry tokens; nothing when it is not one. */
+export function urlSummary(url: string): string {
+	try {
+		const parsed = new URL(url);
+		return oneLine(`${parsed.host}${parsed.pathname}`);
+	} catch {
+		return '';
+	}
+}
+
 /** agy's tools whose main argument is safe to show: label, the argument's keys, and whether it is a path. */
 const TOOLS: Record<string, [label: string, keys: string[], path: boolean]> = {
 	run_command: ['執行指令', ['CommandLine'], false],
@@ -61,7 +71,7 @@ function toolItem(time: string | null, call: unknown): TranscriptItem | null {
 	if (!known) return { seq: 0, kind: 'tool', time, name: call.name, label: call.name, detail: '', error: false };
 	const [label, keys, path] = known;
 	const value = keys.map((key) => text(args[key])).find(Boolean) ?? '';
-	const detail = call.name === 'run_command' ? commandSummary(value) : path ? oneLine(value.replace(/^file:\/\//, '')) : oneLine(value);
+	const detail = call.name === 'run_command' ? commandSummary(value) : call.name === 'read_url_content' ? urlSummary(value) : path ? oneLine(value.replace(/^file:\/\//, '')) : oneLine(value);
 	return { seq: 0, kind: 'tool', time, name: call.name, label, detail, error: false };
 }
 

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { createFolderTrust } from '../../src/lib/server/folder-trust.ts';
 import { AGY_OUTSIDE_HOME_REASON, ensureFolderTrust, scanExtras, TrustConfirmations } from '../../src/lib/server/trust-gate.ts';
 import { agyFamilies } from '../../src/lib/server/agy-models.ts';
-import { agyItems, agyModelParts, commandSummary, readAgyTranscript } from '../../src/lib/server/agy-transcript.ts';
+import { agyItems, agyModelParts, commandSummary, readAgyTranscript, urlSummary } from '../../src/lib/server/agy-transcript.ts';
 import { DEFAULT_MODEL_OPTIONS, modelArgs, offered } from '../../src/lib/board/models.ts';
 import { AGY_NO_LAT_REASON, clientLabel, isLatClient, isSwitchClient, LAUNCH_CLIENTS } from '../../src/lib/board/launch.ts';
 
@@ -139,6 +139,8 @@ test('a command shows in full only when it cannot carry quoted text or redirecti
 	expect(commandSummary('git status --short')).toBe('git status --short');
 	expect(commandSummary('FOO=1 curl -H "x: y" https://a')).toBe('curl …');
 	expect(commandSummary('$(rm -rf /)')).toBe('');
+	expect(urlSummary('https://example.com/a/b?token=secret#x')).toBe('example.com/a/b');
+	expect(urlSummary('not a url')).toBe('');
 });
 
 test("agy's launch-time `blocked` from hcom gives way to Herdr's status; a real block still shows", async () => {
