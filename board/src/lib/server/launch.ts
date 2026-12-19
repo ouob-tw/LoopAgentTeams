@@ -19,6 +19,7 @@ import { defaultEffort, modelArgs } from '../board/models.ts';
 import { normalizePath } from '../board/folder-search.ts';
 import {
 	AGY_NO_LAT_REASON,
+	AGY_UNGUARDED_NOTE,
 	isLatClient,
 	latCommand,
 	NOT_GIT_REASON,
@@ -33,6 +34,7 @@ import {
 import type { HelperController } from '../board/types.ts';
 import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
+import { agyGuarded } from './agy-guard.ts';
 import { cannotCreate, createFolder } from './browse.ts';
 import { gitInit, gitRoot } from './git.ts';
 import { listControllers } from './helper.ts';
@@ -320,14 +322,16 @@ async function attempt(
 			appendMode(appendTo(config.stateDir), { id: randomUUID(), launchId: entry.id, hcomName, mode: request.mode, time: new Date(config.now()).toISOString() });
 			modeLogged = true;
 		};
+		const skipApprovals = entry.client === 'claude' || (entry.client === 'agy' && agyGuarded(config.agyHooksFile));
+		if (entry.client === 'agy' && !skipApprovals) entry.note = AGY_UNGUARDED_NOTE;
 		const launching = launchAgent(config, {
 			client: entry.client,
 			folder: prepared.startIn,
 			herdrWorkspace: entry.herdrWorkspace!,
 			prompt: agent ? entry.text : latCommand(entry.client, entry.text),
 			...(agent?.tag ? { tag: agent.tag } : {}),
-			// A new Claude starts in bypass-permissions mode. Not in modelArgs: hcom repeats it on resumes (see permission.ts).
-			extraArgs: [...(entry.client === 'claude' ? ['--dangerously-skip-permissions'] : []), ...modelArgs(entry.client, request)],
+			// A new Claude starts in bypass-permissions mode, and agy with its approvals off when host-guard watches it. Not in modelArgs: hcom repeats it on resumes (see permission.ts).
+			extraArgs: [...(skipApprovals ? ['--dangerously-skip-permissions'] : []), ...modelArgs(entry.client, request)],
 			onName: (name) => {
 				named = name;
 				// Named before hcom is done; a session bound under the name before is not this one.

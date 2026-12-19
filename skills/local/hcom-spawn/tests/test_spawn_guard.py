@@ -24,6 +24,82 @@ def run_hook(command):
 
 
 
+AGY_HOOK = Path(__file__).resolve().parents[2] / 'host-guard/scripts/agy-hook.py'
+
+
+def install_agy_hooks(home, change=lambda hooks: None):
+    """Install agy's hooks under home as a host does, then let change edit them."""
+    config = Path(home) / '.gemini/config'
+    subprocess.run([sys.executable, str(AGY_HOOK), 'install', '--config-dir', str(config)],
+                   check=True, capture_output=True, env=dict(os.environ, HOME=str(home)))
+    path = config / 'hooks.json'
+    hooks = json.loads(path.read_text())
+    change(hooks)
+    path.write_text(json.dumps(hooks))
+
+
+class AgyLaunchTests(unittest.TestCase):
+    """agy runs with its approvals off only while host-guard watches its commands."""
+    FLAG = ' --dangerously-skip-permissions'
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+
+    def hook(self, command):
+        env = dict(os.environ, PATH=str(self.home), HOME=str(self.home))
+        payload = json.dumps({'tool_name': 'Bash', 'tool_input': {'command': command}})
+        return subprocess.run([sys.executable, str(SCRIPT)], input=payload, text=True,
+                              capture_output=True, env=env)
+
+    def test_guarded_agy_must_carry_the_flag(self):
+        install_agy_hooks(self.home)
+        for command in ('hcom 1 agy --tag vare-x --go --name vare', 'hcom antigravity --go',
+                        'hcom --name vare 2 agy --model gemini-4-neon --effort low',
+                        "hcom 1 agy --go --hcom-prompt 'use --dangerously-skip-permissions'"):
+            with self.subTest(command=command):
+                blocked = self.hook(command)
+                self.assertEqual(blocked.returncode, 2)
+                self.assertIn('missing --dangerously-skip-permissions', blocked.stderr)
+                self.assertIn('hcom 1 agy ', blocked.stderr)
+                passed = self.hook(command + self.FLAG)
+                self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertEqual(self.hook('hcom agy --help').returncode, 0)
+
+    def test_unguarded_agy_must_not_carry_the_flag(self):
+        command = 'hcom 1 agy --tag vare-x --go --name vare'
+
+        def drop(hooks):
+            del hooks['host-guard']
+
+        def disable(hooks):
+            hooks['host-guard']['enabled'] = False
+
+        def files_only(hooks):
+            hooks['host-guard']['PreToolUse'][0]['matcher'] = '^(view_file)$'
+
+        def missing_script(hooks):
+            handler = hooks['host-guard']['PreToolUse'][0]['hooks'][0]
+            handler['command'] = handler['command'].replace('host-guard.py', 'gone/host-guard.py')
+
+        def no_adapter(hooks):
+            handler = hooks['host-guard']['PreToolUse'][0]['hooks'][0]
+            handler['command'] = 'python ' + str(AGY_HOOK.with_name('host-guard.py')) + ' hook'
+
+        for change in (None, drop, disable, files_only, missing_script, no_adapter):
+            with self.subTest(change=change and change.__name__):
+                if change:
+                    install_agy_hooks(self.home, change)
+                self.assertEqual(self.hook(command).returncode, 0)
+                for flag in (self.FLAG, ' -dangerously-skip-permissions=true'):
+                    blocked = self.hook(command + flag)
+                    self.assertEqual(blocked.returncode, 2)
+                    self.assertIn('no working host-guard hook', blocked.stderr)
+        (self.home / '.gemini/config/hooks.json').write_text('not json')
+        self.assertEqual(self.hook(command + self.FLAG).returncode, 2)
+
+
 class SpawnGuardTests(unittest.TestCase):
     def test_launch_missing_a_flag_is_blocked_with_the_gap_and_an_example(self):
         for command, gap in (

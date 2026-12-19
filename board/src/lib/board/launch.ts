@@ -26,6 +26,9 @@ export const isSwitchClient = isLatClient;
 /** What agy uses when a field is left to it: its own account settings, which the board does not read. */
 export const AGY_DEFAULT_TEXT = 'agy 預設';
 
+/** Why an agy agent was started with its approvals on. */
+export const AGY_UNGUARDED_NOTE = 'agy 沒有裝好 host-guard，這次會逐一詢問權限。';
+
 /** Why an agy agent's model and effort cannot be switched from the board. */
 export const AGY_NO_SWITCH_REASON = '看板還不能切換 agy 的模型與思考強度；請在 agy 裡用 /model。';
 
@@ -133,6 +136,8 @@ export interface SentLaunch {
 	outcome: LaunchOutcome;
 	/** Why it failed, or what hcom said about a launch that is not known to be ready; null otherwise. */
 	error: string | null;
+	/** What else the user should know about how it was started; missing when nothing. */
+	note?: string;
 	/** Set when the Morari pass made it for the user (ADR 0017); absent for the user's own. */
 	via?: ActingVia;
 }

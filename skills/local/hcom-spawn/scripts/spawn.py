@@ -30,7 +30,12 @@ def resume(target, name):
     if tool not in PERMISSION or not isinstance(flags, list) or not all(isinstance(x, str) for x in flags):
         raise ValueError('No usable launch arguments in the stopped snapshot')
     saved = guard.read_launch(tool, flags)
-    if not saved or not saved['model']:
+    if tool == 'antigravity':
+        if not saved:
+            raise ValueError('Cannot read the saved launch arguments')
+        if saved['permission'] and not guard.agy_guarded():
+            raise ValueError('hcom would replay --dangerously-skip-permissions. ' + guard.AGY_UNGUARDED)
+    elif not saved or not saved['model']:
         raise ValueError('Cannot verify the original model. Inspect the stopped session.')
     # hcom r already replays launch_args. Duplicating options breaks Codex.
     return subprocess.call(['hcom', 'r', target, '--go', '--name', name])
@@ -42,7 +47,9 @@ def main():
     for action in ('plan', 'spawn'):
         p = sub.add_parser(action)
         p.add_argument('task', choices=ROUTES)
-        p.add_argument('--vendor', choices=PERMISSION)
+        p.add_argument('--vendor', choices=PERMISSION,
+                       type=lambda name: guard.CLIENTS.get(name, name),
+                       help='antigravity (agy) also needs --model')
         p.add_argument('--model', help='explicit user selection, including verified off-table IDs')
         p.add_argument('--skill-model', help='model requested by the calling skill')
         p.add_argument('--effort', choices=LEVELS)
@@ -76,9 +83,13 @@ def main():
         Path(str(brief) + '.route.json').write_text(json.dumps(steps) + '\n')
         model, level = steps[0]
         tool = client(model, a.vendor)
-        flags = ['--effort', level] if tool == 'claude' else ['-c', f'model_reasoning_effort="{level}"']
+        flags = ['--effort', level] if tool != 'codex' else ['-c', f'model_reasoning_effort="{level}"']
+        permission = [PERMISSION[tool]]
+        if tool == 'antigravity' and not guard.agy_guarded():
+            permission = []
+            print(f'Launching agy with approvals on: {guard.AGY_UNGUARDED}', file=sys.stderr)
         args = ['--tag', a.tag, '--go', '--name', a.name, '--model', model, *flags,
-                PERMISSION[tool], '--hcom-prompt', f'Your task from {a.name} is in {brief}. Read that file and follow it.']
+                *permission, '--hcom-prompt', f'Your task from {a.name} is in {brief}. Read that file and follow it.']
         guard.start_watch(guard.read_launch(tool, args), guard.latest_event_id())
         return subprocess.call(['hcom', '1', tool, *args])
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:

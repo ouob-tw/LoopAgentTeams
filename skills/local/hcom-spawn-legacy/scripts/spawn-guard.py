@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """PreToolUse hook: refuse `hcom N claude|codex` launches without permission, model and
-effort flags; for launches it lets through, start spawn-watch.py in the background."""
+effort flags, and `hcom N agy` launches whose permission flag does not fit agy's hooks;
+for launches it lets through, start spawn-watch.py in the background."""
 import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -14,7 +16,9 @@ _spec = importlib.util.spec_from_file_location('block_broadcast', HERE / 'block-
 shell = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(shell)
 
-CLIENTS = ('claude', 'codex')
+# Words hcom takes for a client -> the tool name it records.
+CLIENTS = {'claude': 'claude', 'codex': 'codex', 'agy': 'antigravity',
+           'antigravity': 'antigravity'}
 HCOM_VALUE_OPTIONS = {'--tag', '--terminal', '--dir', '--hcom-prompt', '--hcom-system-prompt',
                       '--device', '--name'}
 EXAMPLES = {
@@ -22,8 +26,13 @@ EXAMPLES = {
                '--model claude-opus-5-5 --effort medium --dangerously-skip-permissions'),
     'codex': ('hcom 1 codex --tag <name>-<topic> --go --name <name> '
               "--model gpt-6.1-sol -c 'model_reasoning_effort=\"medium\"' --yolo"),
+    'antigravity': ('hcom 1 agy --tag <name>-<topic> --go --name <name> '
+                    '--dangerously-skip-permissions'),
 }
-UNREADABLE = re.compile(r'\bhcom\s+(\d+\s+)?(claude|codex)\b')
+AGY_UNGUARDED = ('agy has no working host-guard hook in ~/.gemini/config/hooks.json, so it must '
+                 'keep asking for approval: leave out --dangerously-skip-permissions, or install '
+                 'the hooks first (host-guard skill, scripts/agy-hook.py install).')
+UNREADABLE = re.compile(r'\bhcom\s+(\d+\s+)?(claude|codex|agy|antigravity)\b')
 SPAWNER = re.compile(r'^[A-Za-z0-9_-]+$')
 LOOPS = {'for', 'while', 'until', 'select'}
 
@@ -67,8 +76,10 @@ def read_launch(client, args):
         model = option_value(args, index, ['--model', '-m'] if client == 'codex' else ['--model'])
         if model is not None:
             found['model'] = model
-        if client == 'claude':
-            found['permission'] |= word == '--dangerously-skip-permissions'
+        if client != 'codex':
+            found['permission'] |= word == '--dangerously-skip-permissions' or (
+                client == 'antigravity'  # agy also takes one dash, and =true
+                and bool(re.match(r'--?dangerously-skip-permissions(=|$)', word)))
             effort = option_value(args, index, ['--effort'])
             if effort is not None:
                 found['effort'] = effort
@@ -81,8 +92,39 @@ def read_launch(client, args):
     return found
 
 
+def agy_guarded():
+    """True when agy's own hooks run host-guard before shell commands.
+
+    agy is started with its approvals off only then: host-guard is what still stops a
+    dangerous command. The hook must be enabled, cover run_command, and run host-guard.py
+    through agy-hook.py, with both files there (a missing one lets everything pass).
+    """
+    try:
+        hooks = json.loads((Path.home() / '.gemini/config/hooks.json').read_text())
+        return any(_runs_host_guard(group) for hook in hooks.values()
+                   if isinstance(hook, dict) and hook.get('enabled') is not False
+                   for group in hook.get('PreToolUse') or [])
+    except (OSError, ValueError, AttributeError, TypeError, re.error):
+        return False
+
+
+def _runs_host_guard(group):
+    matcher = group.get('matcher') or ''
+    if matcher not in ('', '*') and not re.search(matcher, 'run_command'):
+        return False
+    for handler in group.get('hooks') or []:
+        words = shlex.split(handler.get('command') or '')
+        scripts = [Path(word) for word in words if word.endswith('.py')]
+        if ({'agy-hook.py', 'host-guard.py'} <= {script.name for script in scripts}
+                and all(script.is_file() for script in scripts)):
+            return True
+    return False
+
+
 def missing(launch):
-    if launch['client'] == 'claude':
+    if launch['client'] == 'antigravity':  # model and effort may stay agy's own defaults
+        need = [('--dangerously-skip-permissions', launch['permission'] or not agy_guarded())]
+    elif launch['client'] == 'claude':
         need = [('--dangerously-skip-permissions', launch['permission']),
                 ('--model <id>', launch['model']), ('--effort <level>', launch['effort'])]
     else:
@@ -92,7 +134,7 @@ def missing(launch):
 
 
 def hcom_launch(args):
-    """Launch arguments when args (the words after `hcom`) start a new claude or codex agent.
+    """Launch arguments when args (the words after `hcom`) start a new claude, codex or agy agent.
 
     hcom accepts global options before the count and client (`hcom --name x 1 claude`).
     Reading left to right, an option takes the next word as its value when it is a known
@@ -104,7 +146,7 @@ def hcom_launch(args):
     while index < len(args):
         word, following = args[index], args[index + 1:index + 2]
         if word in CLIENTS:
-            return read_launch(word, args[:index] + args[index + 1:])
+            return read_launch(CLIENTS[word], args[:index] + args[index + 1:])
         if word.isdigit() and following and following[0] in CLIENTS:
             index += 1
         elif word.startswith('-'):
@@ -178,7 +220,8 @@ def start_watch(launch, after_id):
              '--tool', launch['client'], '--model', launch['model'],
              '--effort', launch['effort'], '--after-id', str(after_id)]
             + (['--tag', launch['tag']] if launch['tag'] else [])
-            + (['--repeat'] if launch.get('repeat') else []),
+            + (['--repeat'] if launch.get('repeat') else [])
+            + ([] if launch['permission'] else ['--approvals-on']),
             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
 
 
@@ -206,6 +249,10 @@ def main():
                  f'{", ".join(gaps)}. Write it like:\n  {EXAMPLES[launch["client"]]}'
                  for launch, gaps in problems]
         print('\n'.join(lines), file=sys.stderr)
+        return 2
+    if (any(launch['client'] == 'antigravity' and launch['permission'] for launch in found)
+            and not agy_guarded()):
+        print(f'Blocked: {AGY_UNGUARDED}', file=sys.stderr)
         return 2
     started = [launch for launch in found if launch['go']]  # without --go hcom only previews
     if started:

@@ -27,6 +27,7 @@ Models: sonnet = claude-sonnet-5-5, opus = claude-opus-5-5, fable = claude-fable
 
 - Use `--qa SCENARIO` when an acceptance check involves passkeys, virtual authenticators or session expiry, revocation or anonymous access.
 - The user's choice wins: `--vendor claude|codex` when they only name a vendor, `--model ID` for a named model (verify the ID and its efforts first; Claude launches even with a wrong ID). Pass a calling skill's model as `--skill-model`, an effort ceiling as `--cap`.
+- agy (Antigravity) has no route: use it only when the user names it, with `--vendor agy --model ID` (IDs from `agy models`, without the effort suffix). The tool turns its approvals off only when agy's hooks run host-guard; otherwise it says so and agy asks for each approval.
 - `S plan <task>` previews the route. `S spawn` saves it beside the brief as `<brief>.route.json`.
 
 ## Launch
@@ -41,7 +42,7 @@ Models: sonnet = claude-sonnet-5-5, opus = claude-opus-5-5, fable = claude-fable
    ```
 
    Tags start with your name; one tag per task. Follow-ups use `hcom send @<agent> --name <you>` (`--file` for code or multiple lines).
-5. A background watcher checks the model, effort and permissions on screen and reports mismatches; it types `Continue` once on a Codex capacity screen and tells you if that has not helped after 5 minutes. If it cannot confirm a setting, check `hcom term <agent>` or the latest session record yourself, and report unconfirmed settings as unconfirmed.
+5. A background watcher checks the model, effort and permissions on screen (for agy only the permissions, from its log) and reports mismatches; it types `Continue` once on a Codex capacity screen and tells you if that has not helped after 5 minutes. If it cannot confirm a setting, check `hcom term <agent>` or the latest session record yourself, and report unconfirmed settings as unconfirmed.
 
 ## While it works
 

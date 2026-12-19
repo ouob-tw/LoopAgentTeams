@@ -25,7 +25,12 @@ case "$1" in
         [ "$#" = 12 ] && [ "$9 ${10} ${11} ${12}" = '--last 1 --name me' ] || exit 2
         printf "%s" "$EVENT"
         exit ;;
-    1) [ "$#" = 14 ] && [ "$3 $4" = "--tag me-job" -o "$3 $4" = "--tag me-review" ] || exit 2
+    1) if [ "$2" = antigravity ]; then
+           [ "${10}" = --effort ] && [ "${12}" = --dangerously-skip-permissions -o "${12}" = --hcom-prompt ] || exit 2
+           printf "%s\n" "$@"
+           exit
+       fi
+       [ "$#" = 14 ] && [ "$3 $4" = "--tag me-job" -o "$3 $4" = "--tag me-review" ] || exit 2
        [ "$5 $6 $7 $8" = "--go --name me --model" ] && [ -n "$9" ] || exit 2
        [ "${13}" = --hcom-prompt ] && [ -n "${14}" ] && [ -n "${11}" ] || exit 2
        case "$2 ${10} ${12}" in
@@ -103,6 +108,36 @@ printf "%s\n" "$@"
                      '--qa': 'QA', '--skill-model': 'SKILL_MODEL'}
             prefix = [f'HCOM_TASK={task}', *(f'HCOM_{names[k]}={v}' for k, v in zip(args[::2], args[1::2]))]
             self.cli(script='spawn-guard.py', payload={'tool_input': {'command': [*prefix, 'hcom', *lines]}})
+
+    def test_agy_gets_its_flag_only_when_host_guard_watches_it(self):
+        brief = self.root / 'job.md'
+        brief.touch()
+        launch = ['spawn', 'backend', '--vendor', 'agy', '--model', 'claude-opus-5-5',
+                  '--name', 'me', '--tag', 'me-job', '--brief', str(brief)]
+        head = ['1', 'antigravity', '--tag', 'me-job', '--go', '--name', 'me', '--model',
+                'claude-opus-5-5', '--effort', 'medium']
+        self.assertEqual(self.cli(*launch)[:12], [*head, '--hcom-prompt'])
+        flags = ['--model', 'gemini-4-neon', '--dangerously-skip-permissions']
+        self.env['EVENT'] = json.dumps({'data': {'snapshot': {'tool': 'antigravity',
+                                                              'launch_args': flags}}})
+        self.cli('resume', 'old', '--name', 'me', code=2)
+        subprocess.run([sys.executable, str(SCRIPTS.parents[1] / 'host-guard/scripts/agy-hook.py'),
+                        'install', '--config-dir', str(self.root / '.gemini/config')],
+                       check=True, capture_output=True, env=self.env)
+        self.assertEqual(self.cli(*launch)[:13],
+                         [*head, '--dangerously-skip-permissions', '--hcom-prompt'])
+        self.assertEqual(self.cli('resume', 'old', '--name', 'me'), ['r', 'old', '--go', '--name', 'me'])
+
+    def test_agy_is_never_picked_without_a_model(self):
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        from routing import ROUTES, TABLE, VENDORS, client, route
+        for task in ROUTES:
+            for model, _ in route(task):
+                self.assertIn(client(model), VENDORS)
+            self.cli('plan', task, '--vendor', 'agy', code=2)
+        self.cli('plan', 'review', '--vendor', 'antigravity', '--skill-model', 'gpt-6.2-sol', code=2)
+        self.assertNotIn('antigravity', TABLE)
 
     def test_hook(self):
         launch = """hcom 1 codex --model gpt-6.3-astra -c 'model_reasoning_effort="medium"' --yolo"""

@@ -645,6 +645,7 @@
 					<p class="state" class:failed={launch.state === 'failed'} class:warn={launch.state === 'overdue' || launch.state === 'uncertain'}>
 						{stateText(launch)}
 					</p>
+					{#if launch.note}<p class="state warn">{launch.note}</p>{/if}
 					<!-- Neither step failing undoes the launch. A controller's state goes by its binding,
 					     so why its tab was not moved is said apart. -->
 					{#each [launch.follow?.renameError, launch.follow?.moveError] as stepError, index (index)}

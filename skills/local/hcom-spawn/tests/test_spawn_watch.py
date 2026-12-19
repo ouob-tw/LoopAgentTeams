@@ -160,6 +160,57 @@ def agent_row(name, pane=None, preset='herdr', tag='vare-review'):
     return {'base_name': name, 'name': f'{tag}-{name}', 'launch_context': context}
 
 
+class AgyWatchTests(unittest.TestCase):
+    """agy's permission state comes from the log its own process writes."""
+
+    def watch(self, log, extra=(), argv=('/bin/agy', '--model', 'gemini-4-neon', '--effort', 'low')):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        fake_process(root / 'proc', FakeHerdr(), 10, argv=('python', 'mcp-server'), HCOM_PROCESS_ID='p1')
+        fake_process(root / 'proc', FakeHerdr(), 11, argv=argv, HCOM_PROCESS_ID='p1')
+        (root / 'cli.log').write_text(log)
+        (root / 'proc/11/fd').mkdir()
+        (root / 'proc/11/fd/1').symlink_to(root / 'cli.log')
+        fake = FakeHcom(tool='antigravity', screens=[['Gemini Neon L']], stop_after=400)
+        module = load()
+        module.PROC, module.herdr = root / 'proc', FakeHerdr()
+        module.LABEL_WAIT, module.LABEL_POLL = 0.05, 0.01
+        module.hcom, module.clock, module.sleep = fake, fake.clock, fake.sleep
+        module.process_ids = lambda: {'kilo': 'p1'}
+        with mock.patch.dict(os.environ, {'XDG_STATE_HOME': tmp.name}):
+            module.main(['--spawner', 'vare', '--tool', 'antigravity', '--model', 'gemini-4-neon',
+                         '--effort', 'low', '--after-id', '99', *extra])
+        return fake
+
+    def test_approved_agy_is_recognized_without_a_notice(self):
+        fake = self.watch('I1219 overrides.go:64] --dangerously-skip-permissions: auto-approving '
+                          'all tool permissions\nI1219 common.go:586] Starting CLI program\n')
+        self.assertEqual(fake.sent, [])
+
+    def test_agy_still_asking_is_told_to_the_spawner(self):
+        fake = self.watch('I1219 common.go:586] Starting CLI program\n')
+        self.assertEqual(len(fake.sent), 1)
+        self.assertIn('permission: expected auto-approving all tool permissions, agy log shows '
+                      'approvals still on', fake.sent[0][-1])
+
+    def test_agy_launched_with_approvals_on_is_not_a_mismatch(self):
+        fake = self.watch('Starting CLI program\n', extra=['--approvals-on'])
+        self.assertEqual(fake.sent, [])
+
+    def test_agy_without_a_log_is_unconfirmed(self):
+        fake = self.watch('')
+        self.assertIn('could not be checked', fake.sent[0][-1])
+
+    def test_launch_without_a_model_is_still_attributed(self):
+        module = load()
+        with tempfile.TemporaryDirectory() as root:
+            fake_process(root, FakeHerdr(), 11, argv=('/bin/agy', '--dangerously-skip-permissions'),
+                         HCOM_PROCESS_ID='p1')
+            module.PROC = Path(root)
+            self.assertEqual(module.launched_with('antigravity', 'p1'), ('', ''))
+
+
 class CapacityWatchTests(unittest.TestCase):
     """The whole watch: covers its Codex agents until they stop."""
 
