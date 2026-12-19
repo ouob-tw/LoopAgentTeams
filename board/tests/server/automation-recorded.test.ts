@@ -81,7 +81,7 @@ test('each conversation an old run recorded is found and read with the client it
 		expect(response.status).toBe(200);
 		return response.json();
 	};
-	expect(await found('s-old')).toEqual({ sessionId: 's-old', client: 'codex', role: 'task', agentName: 'auto-old', taskId: task.id, taskName: '每日整理客服信件', runId: 'r-old', startedAt: now - 40 * 86_400_000 });
+	expect(await found('s-old')).toEqual({ sessionId: 's-old', client: 'codex', role: 'task', agentName: 'auto-old', taskId: task.id, taskName: '每日整理客服信件', runId: 'r-old', startedAt: now - 40 * 86_400_000, folder: join(fixture.dir, 'work') });
 	expect(await found('s-old-fix')).toMatchObject({ client: 'codex', role: 'fix' });
 	expect(await found('s-old-chk1')).toMatchObject({ client: 'claude', role: 'first-review' });
 	expect(await found('s-old-chk2')).toMatchObject({ client: 'claude', role: 'review' });

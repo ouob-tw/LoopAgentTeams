@@ -35,6 +35,7 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'GET /api/board': ['pass', '讀看板狀態'],
 	'GET /api/browse': ['pass', '讀資料夾'],
 	'GET /api/demo-share': ['pass', '讀示意頁分享'],
+	'GET /api/issue-tracker': ['pass', '讀票號連結設定'],
 	'GET /api/launches': ['pass', '讀新建紀錄'],
 	'GET /api/launches/defaults': ['pass', '讀新建預設'],
 	'GET /api/ledger/evidence': ['pass', '讀任務總表證據'],

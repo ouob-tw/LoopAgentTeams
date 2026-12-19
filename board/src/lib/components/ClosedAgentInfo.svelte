@@ -84,7 +84,7 @@
 <RecordTabs tabs={TABS} bind:tab ariaLabel="Agent 的紀錄" translateTab="transcript">
 	{#snippet panel(id)}
 		{#if id === 'transcript'}
-			<Transcript controller={speaker} feed="agent" />
+			<Transcript controller={speaker} folder={agent.folder} feed="agent" />
 		{:else}
 			<ScreenPanel agentId={agent.id} active={false} unavailable={closed?.eventWait ? EVENT_WAIT_REASON : SCREEN_CLOSED_TEXT} />
 		{/if}

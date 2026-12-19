@@ -42,7 +42,7 @@
 	</dl>
 </article>
 
-<Transcript controller={speaker} feed="agent" />
+<Transcript controller={speaker} folder={session.folder} feed="agent" />
 
 <style>
 	.profile {

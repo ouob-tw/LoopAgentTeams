@@ -9,6 +9,7 @@
 	import { answering, complete } from '#lib/board/answering.svelte.ts';
 	import { clock } from '#lib/board/clock.svelte.ts';
 	import { noticeTime } from '#lib/board/format.ts';
+	import { issueTrackers } from '#lib/board/issue-trackers.svelte.ts';
 	import { renderMarkdown, renderTitle } from '#lib/board/markdown.ts';
 	import CopyButton from './CopyButton.svelte';
 	import VisualLinks from './VisualLinks.svelte';
@@ -63,6 +64,9 @@
 		if (listed) lastListed = current;
 	});
 	const item = $derived(listed ? current : lastListed);
+	/** Where the ticket numbers its controller wrote lead. */
+	const tracker = $derived(issueTrackers.get(item.workspace));
+	$effect(() => void issueTrackers.load(item.workspace));
 
 	let marking = $state(false);
 
@@ -167,7 +171,7 @@
 	<div>
 		<span class="option">{option.label}</span>
 		{#if option.recommended}<em>建議</em>{/if}
-		{#if option.impact}<div class="impact md">{@html renderMarkdown(option.impact)}</div>{/if}
+		{#if option.impact}<div class="impact md">{@html renderMarkdown(option.impact, tracker)}</div>{/if}
 	</div>
 {/snippet}
 
@@ -182,7 +186,7 @@
 		{#if handle}<span class="handle" title="@{handle}">@{lastSegment(handle)}</span>{/if}
 		<time datetime={item.time}>{noticeTime(item.time, clock.now, clock.timeZone)}</time>
 	</header>
-	<h2>{@html item.title ? renderTitle(item.title) : '（沒有標題）'}</h2>
+	<h2>{@html item.title ? renderTitle(item.title, tracker) : '（沒有標題）'}</h2>
 
 	{#if item.kind === 'question'}
 		{@const question = item.question}
@@ -197,7 +201,7 @@
 		{/if}
 		{@render note?.()}
 		{#if question.context}
-			<div class="text md">{@html renderMarkdown(question.context)}</div>
+			<div class="text md">{@html renderMarkdown(question.context, tracker)}</div>
 		{/if}
 		{#if question.visuals?.length}
 			<div class="visual-row"><VisualLinks urls={question.visuals} labels={question.visual_labels} /></div>
@@ -270,11 +274,11 @@
 		{#if question.recommendation}
 			<section class="recommendation">
 				<h3>推薦</h3>
-				<div class="text md">{@html renderMarkdown(question.recommendation)}</div>
+				<div class="text md">{@html renderMarkdown(question.recommendation, tracker)}</div>
 			</section>
 		{/if}
 		{#if question.details}
-			<div class="text md">{@html renderMarkdown(question.details)}</div>
+			<div class="text md">{@html renderMarkdown(question.details, tracker)}</div>
 		{/if}
 
 		{#if answerable}
@@ -336,16 +340,16 @@
 		{/if}
 	{:else}
 		{#if translation?.status === 'done'}
-			<div class="text message md" lang="zh-Hant-TW">{@html renderMarkdown(translation.text)}</div>
+			<div class="text message md" lang="zh-Hant-TW">{@html renderMarkdown(translation.text, tracker)}</div>
 			<button class="original-toggle" aria-expanded={showOriginal} onclick={() => (showOriginal = !showOriginal)}>{showOriginal ? '收起原文' : '看原文'}</button>
-			{#if showOriginal}<div class="text message md original" lang="en">{@html renderMarkdown(item.message)}</div>{/if}
+			{#if showOriginal}<div class="text message md original" lang="en">{@html renderMarkdown(item.message, tracker)}</div>{/if}
 		{:else if translation?.status === 'pending' && translation.partial}
 			<!-- Codex is still writing it: its complete sentences so far, in place of the original. -->
 			<p class="state" role="status">翻譯中</p>
-			<div class="text message md" lang="zh-Hant-TW" data-partial>{@html renderMarkdown(translation.partial)}</div>
+			<div class="text message md" lang="zh-Hant-TW" data-partial>{@html renderMarkdown(translation.partial, tracker)}</div>
 		{:else if item.message}
 			{#if translation?.status === 'pending'}<p class="state" role="status">翻譯中</p>{/if}
-			<div class="text message md">{@html renderMarkdown(item.message)}</div>
+			<div class="text message md">{@html renderMarkdown(item.message, tracker)}</div>
 			{#if translation?.status === 'failed'}<p class="state">翻譯失敗，顯示原文（{translation.reason}）</p>{/if}
 		{:else}
 			<p class="text message">（這筆回報沒有內容）</p>

@@ -572,6 +572,8 @@ export async function startFixture(
 		LAT_BOARD_PROPOSALS_DIR: join(dir, 'task-proposals'),
 		LAT_BOARD_PROPOSAL_SOCKET: join(dir, 'task-proposal.sock'),
 		LAT_BOARD_PROPOSAL_ACCEPTOR_COMMAND: JSON.stringify([uvPython(), PROPOSAL_ACCEPTOR]),
+		// A tracker's newest ticket number comes from GitHub's CLI; never the real one.
+		LAT_BOARD_GH_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-gh.mjs'), dir]),
 		// The pd section reads and denies through pd; never the real one or its socket.
 		LAT_BOARD_PD_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-pd.mjs'), dir]),
 		HERDR_PLUGIN_CONFIG_DIR: configDir,

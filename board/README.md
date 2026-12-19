@@ -67,6 +67,7 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 | `LAT_BOARD_HAIKU_COMMAND` | luna 額度用完時代替 Codex 翻譯與整理語音的 Claude CLI 指令（JSON 字串陣列），每次啟動一個、跑一回合就結束；看板在後面加上 `--system-prompt <提示>`，文字從標準輸入送進去，讀它最後印出的 JSON 的 `result`。預設是 Haiku（`claude-haiku-5-5`）的純文字回合：`--safe-mode`（不載入 CLAUDE.md、skills、plugins、hooks 與 MCP）、`--tools ""`（不開工具）、`--strict-mcp-config`、`--disable-slash-commands`、`--no-session-persistence`、`--output-format json`（`config.ts` 的 `TEXT_ONLY_CLAUDE`）；自訂時照用所設的值、不會自動補上。逾時沿用 `LAT_BOARD_TRANSLATE_TIMEOUT_SECONDS` 與 `LAT_BOARD_TIDY_TIMEOUT_SECONDS`（見「對話翻譯」的 Haiku 備援） | `["claude","-p","--model","claude-haiku-5-5","--safe-mode",…]` |
 | `LAT_BOARD_SKILLS_COMMAND` | 列出 Codex 在某資料夾能用的 skill 時啟動的 Codex app server 指令（JSON 字串陣列），以 `skills/list` 詢問，用完即結束（見「傳話給主控」的 skill 名稱提示）；未設定時先用 PATH 上的 Codex，找不到才用可執行的 `~/.bun/bin/codex`，背景服務也能讀取同一份技能 | `["codex","app-server"]` |
 | `LAT_BOARD_SKILLS_TIMEOUT_SECONDS` | 等 Codex 回 skill 清單多久，逾時就不提示 | `15` |
+| `LAT_BOARD_GH_COMMAND` | GitHub CLI 指令（JSON 字串陣列），看板只在後面加上 `api repos/<repo>/issues?…` 讀 tracker 目前最大的票號（見「對話紀錄」的票號連結）；背景服務的 PATH 要找得到 `gh`，而且已登入 | `["gh"]` |
 | `LAT_BOARD_TRANSLATE_TIMEOUT_SECONDS` | 一段翻譯（Codex，或 luna 額度用完時的 Haiku）多久沒完成就算失敗，該段留著原文並小字註明 | `60` |
 | `LAT_BOARD_TRANSLATE_CONCURRENCY` | 同時最多幾個 Codex 在翻譯，其餘排隊；所有頁面共用 | `3` |
 | `LAT_BOARD_TRANSLATE_KEEP_DAYS` | 存下的譯文多久沒用到就清掉 | `30` |
@@ -240,6 +241,8 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 - 一頁是最後 50 段文字（你的訊息加主控文字）和其間的操作；捲到清單底部時自動取再早的 50 段，底部的「載入更早」按鈕也可以手動載入，載入失敗後只能用按鈕重試。每個項目帶著它在整段對話裡的位置（`seq`），頁與頁之間不重複也不漏。
 - 頁面開著時，伺服器監看那個紀錄檔，有變動 5 秒內推送最新一頁（`/api/transcript/events`）；一次多出超過 50 段時只留新的一頁，更早的可再載入。紀錄檔還不存在時（輔助工具回 `not_found`，例如剛開的 session）推送空的對話、不跳通知；讀不出來時以浮動通知顯示原因，資訊頁其他區塊不受影響。兩者之後都每幾秒再試。關掉頁面時，還在讀的輔助工具連同它開的 Python 一起結束。
 - 讀不出來的行會略過，這一區上方註明「有 N 行紀錄讀不出來，已略過」：不是 JSON 物件的行，以及欄位型別不對的紀錄（只略過那一筆，前後照常）；client 還在寫的最後一行不算。
+- 票號連結（`src/lib/board/issue-links.ts`）：對話紀錄、題目與回報卡片、主控標頭裡沒加連結的 `#927` 顯示成 tracker 票的連結，只改顯示。程式碼、既有連結與網址、前面緊接英數字的（`C#8`、`owner/repo#12`）、開頭是 0 的、大於目前最大票號的（hcom 訊息編號），以及整則訊息裡標成別份清單或別的專案的（`pd #5`、`Morari #34`）都不轉；規則與回覆結束檢查（LAT 的 `lat_links.py`）相同，改一邊要同時改另一邊。
+  - 頁面以 `GET /api/issue-tracker?folder=<工作資料夾>` 問 tracker（`server/issue-tracker.ts`）：讀專案根目錄的 `docs/agents/issue-tracker.md`，取指令裡第一個 `-R owner/repo`；沒寫而標題是 `# Issue tracker: GitHub` 時，取 `git remote -v` 唯一的 GitHub repo；其他情況不轉。最大票號每天向 GitHub 問一次，存在狀態目錄的 `issue-trackers.json`，問不到就用上次的值、10 分鐘後再試，從來沒有就不轉。當天新開、號碼比存下的值大的票，要到下次更新才有連結。
 
 ## 對話翻譯
 

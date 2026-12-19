@@ -52,7 +52,7 @@
 		</button>
 	</header>
 	<p class="phase">
-		{#if controller.eventWait}<EventTaskLink task={controller.eventWait} text={phaseText(controller)} />{:else}<SummaryText text={phaseText(controller)} />{/if}
+		{#if controller.eventWait}<EventTaskLink task={controller.eventWait} text={phaseText(controller)} />{:else}<SummaryText text={phaseText(controller)} folder={controller.workspace} />{/if}
 	</p>
 	<UnattendedCard controllerId={controller.id} view={controller.unattended} />
 	<UsageLine {usage} />

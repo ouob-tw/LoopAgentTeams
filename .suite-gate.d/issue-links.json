@@ -1,0 +1,23 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/board/issue-links.ts",
+        "board/src/lib/board/issue-trackers.svelte.ts",
+        "board/src/lib/server/issue-tracker.ts",
+        "board/src/routes/api/issue-tracker/**",
+        "board/src/lib/board/markdown.ts",
+        "board/src/lib/board/summary-links.ts",
+        "board/src/lib/components/SummaryText.svelte",
+        "board/src/lib/components/Transcript.svelte",
+        "board/src/lib/components/ItemContent.svelte",
+        "board/tests/fake-gh.mjs"
+      ],
+      "tests": [
+        "board/tests/unit/issue-links.test.ts",
+        "board/tests/server/issue-tracker.test.ts",
+        "board/tests/browser/issue-links-page.test.ts"
+      ]
+    }
+  ]
+}
