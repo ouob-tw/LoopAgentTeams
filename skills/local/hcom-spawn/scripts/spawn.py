@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from launch import launch
 from routing import LEVELS, PERMISSION, REASONS, ROUTES, TABLE, check_reason, client, route
 
 spec = importlib.util.spec_from_file_location('guard', Path(__file__).with_name('spawn-guard.py'))
@@ -94,8 +95,8 @@ def main():
             print(f'Launching agy with approvals on: {guard.AGY_UNGUARDED}', file=sys.stderr)
         args = ['--tag', a.tag, '--go', '--name', a.name, '--model', model, *flags,
                 *permission, '--hcom-prompt', f'Your task from {a.name} is in {brief}. Read that file and follow it.']
-        guard.start_watch(guard.read_launch(tool, args), guard.latest_event_id())
-        return subprocess.call(['hcom', '1', tool, *args])
+        return launch(['hcom', '1', tool, *args], tool=tool, tag=a.tag, event_id=guard.latest_event_id,
+                      start_watch=lambda after: guard.start_watch(guard.read_launch(tool, args), after))
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as error:
         parser.error(f'Check the task or HCOM launch record: {error}')
 
