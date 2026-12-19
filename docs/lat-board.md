@@ -572,10 +572,12 @@ Agent 頁與主控頁的分頁列在「對話紀錄」後面有「終端」（�
 
 ## 額度分頁
 
-中間欄的「額度」分頁列出 Claude 與 Codex 的每一個帳號和它們的額度：看板不切換帳號、不要求更新額度。會動到帳號的只有四件事：CPA 過期的額度冷卻，看板會自動解除（見下方「自動解除過期的冷卻」）；你在最下面的「Codex 帳號設定」改權重或啟用開關；帳號碰到你設的保留額度時看板自動停用、重置後再啟用（同一段）；以及你在「Codex 重置次數」按兌換。左欄（展開或收合）不放任何額度數字，手機上也用這個分頁看。
+中間欄的「額度」分頁列出 Claude 與 Codex 的每一個帳號、Antigravity（agy）目前登入的帳號，和它們的額度：看板不切換帳號、不要求更新額度。會動到帳號的只有四件事：CPA 過期的額度冷卻，看板會自動解除（見下方「自動解除過期的冷卻」）；你在最下面的「Codex 帳號設定」改權重或啟用開關；帳號碰到你設的保留額度時看板自動停用、重置後再啟用（同一段）；以及你在「Codex 重置次數」按兌換。左欄（展開或收合）不放任何額度數字，手機上也用這個分頁看。
 
 - **資料從哪來**：Claude 讀 claude-swap 的 `cswap list --json --cached-only`，不連網、不刷新登入，數字是 `cswap auto` 上次記下的值。Codex 讀 CPA（CLIProxyAPI）的管理介面（設定見 [board/README.md](../board/README.md)）：帳號清單取每個 Codex 帳號的 email、方案與 CPA 目前的狀態；用量由 CPA 帶該帳號自己的權杖向 ChatGPT 查（`api-call` 的 `$TOKEN$`），看板只送管理金鑰、拿不到權杖。看板伺服器每 30 秒讀一次，所有已登入的瀏覽器共用；向 ChatGPT 查用量每個帳號最多每 5 分鐘一次，其間沿用上次結果。只有額度頁要的欄位會離開伺服器，金鑰、權杖、主機路徑與 CPA 或 ChatGPT 的原文不送到瀏覽器、不寫日誌。
   - **CPA 的版本依據**（ouob-tw/LoopAgentTeams-work#711）：主機固定 CPA v8.1.2，`/v0/management` 與 `/v8/management` 都能用；看板用 v8（`GET /v8/management/credentials`、`POST /v8/management/requests/api-call`），因為 v0 已接近停用，而 v8 的清單有看板要的執行中狀態欄位。實際回應：可用帳號的 `status` 是 `active`（文件範例寫 `ready`，兩者都算可用）；用量端點 `https://chatgpt.com/backend-api/wham/usage` 回 `rate_limit.primary_window`／`secondary_window`，各有 `used_percent`、`limit_window_seconds`、`reset_at`（秒）；只有一個時段的方案（例如 Pro Lite 只有 7 天）`secondary_window` 是 `null`。時段名稱照長度寫（5 小時、7 天）。
+- **Antigravity 額度**：主機上有 `agy` 時，Codex 下方多一組「Antigravity」，列出目前登入的帳號。agy 把模型分成兩組，各有自己的 5 小時與 7 天額度：Gemini，以及 Claude／GPT；四個都列出剩餘百分比，已開始計算的另列重置時間。數字來自 agy 自己的 `agy usage`，每 5 分鐘查一次（失敗時 1 分鐘後再試），看板不讀 agy 的登入檔。查不到時保留上次的數字並標「⚠ 額度查不到」；沒登入時寫「agy 沒有登入」。agy 一次只有一個帳號，看板不切換它；agy 不提供方案名稱，所以不顯示。主機沒有 agy 時不顯示這一組。
+- **讓 Agent 查額度**：在主機上執行 `lat-quota`，列出上面所有帳號的剩餘額度與重置時間；`lat-quota --json` 給程式讀（剩餘百分比、UTC 時間）。它讀看板最近一次讀到的結果，不登入、不用金鑰、不另外查詢。看板超過 5 分鐘沒更新時照樣印出，但會註明可能過舊並以結束碼 1 結束。安裝：`ln -s <專案>/board/scripts/lat-quota ~/.local/bin/lat-quota`。
 - **Codex 帳號的狀態**：方案旁標一個狀態，用形狀加顏色：● 可用、◐ 冷卻中（後面接固定的原因：需要重新登入、額度用完、正在更新登入、上次請求出錯、暫停使用，不照抄 CPA 的原文）、⊘ 停用、? 狀態不明（CPA 清單的 `status`、`disabled`、`unavailable` 缺任一個或格式不對，又看不出是冷卻或停用時）。CPA 的池子沒有「使用中」的帳號，Codex 卡片都不加框，組標題寫最新一次讀取的時間。
 - **自動解除過期的冷卻**（ouob-tw/LoopAgentTeams-work#796）：OpenAI 提早重置額度時，CPA 可能還照之前的 429 擋著帳號。看板查用量時，如果這一輪剛查到的結果寫明可用，而且 CPA 擋著它的原因只有額度用完，就請 CPA 解除這個帳號的冷卻，再重新讀取，「額度」分頁接著顯示新的狀態；沒開網頁也會執行。
   - 不會解除的帳號：額度真的用完、用量查不到或看不懂、已停用、需要重新登入，以及 CPA 還記著其他原因（例如短暫限流或滿載）的帳號。

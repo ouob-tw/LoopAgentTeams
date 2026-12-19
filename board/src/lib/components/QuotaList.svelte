@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The 額度 tab: the Claude and the Codex accounts one above the other, each group with when its
+	// The 額度 tab: the Claude, the Codex and (on a host with agy) the Antigravity accounts one above the other, each group with when its
 	// account in use was read, in yellow once that is too old. One card per account, the one in
 	// use first and framed: its email and plan (and for Codex how CPA routes it now), then a line per
 	// quota window with the percent left and when it resets; a Codex account whose latest usage read
@@ -44,7 +44,8 @@
 
 	const GROUPS: { client: QuotaClient; title: string }[] = [
 		{ client: 'claude', title: 'Claude' },
-		{ client: 'codex', title: 'Codex' }
+		{ client: 'codex', title: 'Codex' },
+		{ client: 'agy', title: 'Antigravity' }
 	];
 </script>
 
@@ -93,7 +94,7 @@
 {/snippet}
 
 <div class="quota">
-	{#each GROUPS as { client, title } (client)}
+	{#each GROUPS.filter(({ client }) => client !== 'agy' || quota?.agy) as { client, title } (client)}
 		{@const group = quota?.[client]}
 		<section class="group" data-client={client}>
 			<header>
@@ -279,7 +280,7 @@
 		font-size: max(0.8rem, var(--min-font, 0px));
 	}
 	.label {
-		max-width: 8em;
+		max-width: 10em;
 		overflow-wrap: anywhere;
 		color: var(--muted);
 	}

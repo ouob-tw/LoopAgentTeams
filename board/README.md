@@ -75,6 +75,7 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 | `LAT_BOARD_TRANSLATE_KEEP_DAYS` | 存下的譯文多久沒用到就清掉 | `30` |
 | `LAT_BOARD_CSWAP_COMMAND` | claude-swap 指令（JSON 字串陣列），「額度」分頁讀 Claude 帳號時在後面加上 `list --json --cached-only`（只讀 claude-swap 自己的檔案，不連網、不刷新登入）；看板不會執行其他 cswap 指令 | `["cswap"]` |
 | `LAT_BOARD_CSWAP_TIMEOUT_SECONDS` | 上一項多久沒結束就放棄 | `10` |
+| `LAT_BOARD_AGY_COMMAND` | agy 指令（JSON 字串陣列）：新建 Agent 時以 `models` 讀模型，「額度」分頁以 `login --status` 與 `usage --json` 讀帳號與額度（`src/lib/server/agy-quota.ts`，每次最多等 15 秒）。看板是背景服務，沒有 SSH 連線，agy 會改找桌面鑰匙圈而看不到經 SSH 做的登入，所以讀額度時看板替它設 `SSH_CONNECTION` | 主機的 `~/.local/bin/agy`，沒有就不讀 |
 | `LAT_BOARD_CPA_URL` | CPA（CLIProxyAPI）管理介面的位址，例如 `http://127.0.0.1:8317`；「額度」分頁的 Codex 帳號從這裡讀（v8 的 `credentials` 與 `requests/api-call`），額度已恢復卻還在冷卻的帳號也從這裡解除（`routing/cooldown/reset`，見「額度分頁：解除過期的冷卻」），Codex 重置次數也經這裡讀取與兌換（見「額度分頁：Codex 重置次數」），翻譯與語音整理遇到 429 時也從這裡確認是不是額度用完（見「對話翻譯」）。沒設定時 Codex 那組寫「CPA 未設定」，遇到 429 不會改用 Haiku | 不設定 |
 | `LAT_BOARD_CPA_MANAGEMENT_KEY_FILE` | 只放 CPA 管理金鑰一行的檔案，權限 600、放在 repo 之外；看板只把這把金鑰送給 CPA，不讀帳號憑證。CPA 跑在 Docker 等不算本機連線的環境時，要在 CPA 設定開啟遠端管理（`management.allow-remote`，舊版設定叫 `remote-management.allow-remote`），否則寫「CPA 未開放遠端管理」。金鑰被拒後不再重送同一把，改好檔案內容才再試（CPA 連續 5 次拒絕會封鎖來源約 30 分鐘） | 不設定 |
 | `LAT_BOARD_COOKIE_NAME` | 登入 cookie 的名稱；同一個主機名稱下要並存的第二個看板（例如示意看板）才需要改 | `lat_board_device` |
@@ -193,6 +194,10 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 使用方式見[使用說明](../docs/lat-board.md#資料怎麼更新)。實作上：伺服器監看面板綁定登記、各主控的問題檔與回報紀錄目錄，有變動才重讀；保底重讀的間隔見設定表的 `LAT_BOARD_FALLBACK_SECONDS`，為什麼有固定間隔見 ADR 0003 決定 1 的補記。
 
 浮動通知分成一次性的（操作結果）與持續中的（讀取錯誤、送出紀錄讀寫失敗、作答途中題目被改版），後者在狀況解除後自動移除。連線中斷不發通知，刷新鈕變紅，恢復連線後變回原色；這段期間頁面自己的讀取失敗也不發（`toasts.standRead`、`toasts.readFailed`），連上後重讀讀不到的紀錄，仍失敗才顯示；刷新時圖示轉圈，至少一圈。回報內容、題目說明、選項內容與推薦、對話紀錄的 Markdown 顯示在 `src/lib/board/markdown.ts`：文字裡的 HTML 一律當成文字，不安全的連結與圖片不顯示。
+
+## 額度分頁：給 Agent 的 `lat-quota`
+
+使用方式見[使用說明](../docs/lat-board.md#額度分頁)。每次讀完額度，看板把結果寫進狀態目錄的 `quota.json`（權限 600，`src/lib/server/quota-file.ts`）；`scripts/lat-quota` 執行 `src/cli.ts quota [--json]` 把它印出來。檔案只有帳號、方案、狀態、時段與時間，沒有兌換重置用的 key、金鑰或權杖。看板用 `LAT_BOARD_STATE_DIR` 改過狀態目錄時，執行 `lat-quota` 也要設同一個值。
 
 ## 額度分頁：解除過期的冷卻
 

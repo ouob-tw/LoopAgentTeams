@@ -21,6 +21,7 @@ import { listHerdrAgents } from './lib/server/herdr.ts';
 import type { BoardConfig } from './lib/server/config.ts';
 import { formatInboxStatus, readInboxStatus } from './lib/server/inbox-status.ts';
 import { readLoginSettings, startAdvice } from './lib/server/login-setup.ts';
+import { isFileStale, quotaJson, quotaText, readQuotaFile } from './lib/server/quota-file.ts';
 import { hasPassword, setPassword } from './lib/server/password.ts';
 import { deletePasskey, ENROLL_CODE_MINUTES, issueEnrollCode, listPasskeys } from './lib/server/passkeys.ts';
 import { clearTotp, hasTotp, matchingStep, newTotpSecret, otpauthUrl, saveTotp } from './lib/server/totp.ts';
@@ -39,7 +40,8 @@ const USAGE = `用法：
   test-login [--hours <時數>] [--label <名稱>] [--url <看板網址>]
                                             發一組測試用登入，印出只能用一次的登入網址
                                             （預設 4 小時、上限 24 小時）
-  inbox                                     列出待辦與已處理的現況（只讀，不需登入）`;
+  inbox                                     列出待辦與已處理的現況（只讀，不需登入）
+  quota [--json]                            列出各帳號剩餘額度（看板最近一次讀到的；只讀，不需登入）`;
 
 const DEFAULT_PORT = '7100';
 /** How many tries `totp` gives to type the app's code before it gives up. */
@@ -297,6 +299,20 @@ async function main(argv: string[]): Promise<number> {
 		const status = await readInboxStatus(config);
 		console.log(formatInboxStatus(status));
 		return status.problems.length ? 1 : 0;
+	}
+
+	if (command === 'quota' && (!args.length || (args.length === 1 && args[0] === '--json'))) {
+		const quota = readQuotaFile(config.stateDir);
+		if (!quota) {
+			console.error('沒有額度資料：看板沒有在執行，或還沒讀到第一次。');
+			return 1;
+		}
+		const now = config.now();
+		console.log(args.length ? JSON.stringify(quotaJson(quota, now), null, 2) : quotaText(quota, now));
+		// Old numbers are still printed, but never pass for current ones.
+		if (!isFileStale(quota, now)) return 0;
+		console.error('注意：看板已超過 5 分鐘沒有更新額度，以上可能過舊。');
+		return 1;
 	}
 
 	console.error(USAGE);

@@ -1024,6 +1024,8 @@ export async function readClaudeQuota(command: string[], timeoutMs: number): Pro
 interface QuotaSources {
 	claude(): Promise<QuotaGroup>;
 	codex(): Promise<QuotaGroup>;
+	/** Left out on a host without agy. */
+	agy?(): Promise<QuotaGroup>;
 }
 
 interface QuotaPoller {
@@ -1034,9 +1036,9 @@ interface QuotaPoller {
 	close(): void;
 }
 
-/** Read both sources now and then every `intervalMs`; a read still under way is not started again.
- *  `onChange` gets each reading that differs from the one before. */
-export function createQuotaPoller(sources: QuotaSources, options: { intervalMs: number; now(): number; onChange(snapshot: QuotaSnapshot): void }): QuotaPoller {
+/** Read the sources now and then every `intervalMs`; a read still under way is not started again.
+ *  `onRead` gets every reading, `onChange` each that differs from the one before. */
+export function createQuotaPoller(sources: QuotaSources, options: { intervalMs: number; now(): number; onChange(snapshot: QuotaSnapshot): void; onRead?(snapshot: QuotaSnapshot): void }): QuotaPoller {
 	let latest: QuotaSnapshot | null = null;
 	let reading = false;
 	let again = false;
@@ -1047,10 +1049,11 @@ export function createQuotaPoller(sources: QuotaSources, options: { intervalMs: 
 		if (reading || closed) return;
 		reading = true;
 		try {
-			const [claude, codex] = await Promise.all([settle(sources.claude), settle(sources.codex)]);
-			const next: QuotaSnapshot = { readAt: options.now(), claude, codex };
+			const [claude, codex, agy] = await Promise.all([settle(sources.claude), settle(sources.codex), sources.agy && settle(sources.agy)]);
+			const next: QuotaSnapshot = { readAt: options.now(), claude, codex, ...(agy ? { agy } : {}) };
 			const changed = !latest || JSON.stringify({ ...latest, readAt: 0 }) !== JSON.stringify({ ...next, readAt: 0 });
 			latest = next;
+			if (!closed) options.onRead?.(next);
 			if (changed && !closed) options.onChange(next);
 		} finally {
 			reading = false;
