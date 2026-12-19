@@ -1,0 +1,13 @@
+{
+  "map": [
+    {
+      "paths": ["board/src/lib/server/launch-retry.ts"],
+      "tests": [
+        "board/tests/*/launch*.test.ts",
+        "board/tests/server/agent-launch.test.ts",
+        "board/tests/unit/automation-launch-retry.test.ts",
+        "board/tests/server/automation-launch-retry.test.ts"
+      ]
+    }
+  ]
+}
