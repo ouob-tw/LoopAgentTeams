@@ -50,3 +50,7 @@ Keep `lat-legacy` installed beside `lat`. The canonical `lat-unattended.py` hand
 ## Revert the default
 
 Run `lat.py rollback --legacy-default` from the installed LAT scripts to route new activations and unrecorded hooks to legacy. Use /lat-legacy for subsequent commands. Keep the dual reader and both checks. Run `lat.py rollback --restore` to restore the new default. Neither step transfers an active controller. For an in-progress transfer use `lat.py rollback --help`.
+
+## Project settings
+
+Activation creates missing project settings and lists each file it wrote. If a public GitHub repository needs a private issue tracker, announce the pending decision printed by activation. Use `lat.py session setup-project --workspace DIRECTORY` to write missing settings without starting a session.

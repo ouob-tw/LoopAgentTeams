@@ -16,6 +16,7 @@ CLIENTS = {'codex': 'CODEX_THREAD_ID', 'claude': 'CLAUDE_CODE_SESSION_ID', 'agy'
 EVENTS = {'SessionStart': '^(compact|resume)$', 'Stop': None, 'UserPromptSubmit': None,
           'PreToolUse': 'Bash|Write|Edit|MultiEdit|NotebookEdit|apply_patch|Agent|Task', 'PostToolUse': 'Write|Edit|MultiEdit|apply_patch'}
 LEGACY = Path.home() / '.agents/skills/lat-legacy/scripts/lat-session.py'
+SETUP_TEMPLATES = Path(__file__).resolve().parents[1] / 'templates'
 
 
 def serialize(value):
@@ -48,6 +49,156 @@ def clear_start(path):
     (path.parents[1] / 'autostart' / path.name).unlink(missing_ok=True)
 
 
+def _github_repo(remote):
+    match = re.fullmatch(r'(?:https://github\.com/|(?:ssh://)?git@github\.com[:/])'
+                         r'([\w.-]+/[\w.-]+?)(?:\.git)?/?', remote, re.ASCII | re.I)
+    return match[1] if match else None
+
+
+def _gh_visibility(repo, workspace):
+    try:
+        result = subprocess.run(['gh', 'api', '--hostname', 'github.com', f'repos/{repo}',
+                                 '--jq', '.visibility'], cwd=workspace, text=True, capture_output=True,
+                                timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode == 0:
+        return result.stdout.strip().upper()
+    if 'HTTP 404' in result.stderr:
+        return 'MISSING'
+    return None
+
+
+def _agent_skills_block(tracker):
+    return ("## Agent skills\n\n### Issue tracker\n\n"
+            f"Issues live in {tracker}. See `docs/agents/issue-tracker.md`.\n\n"
+            "### Triage labels\n\n"
+            "Default vocabulary: categories `bug`, `enhancement`; states `needs-triage`, `needs-info`, "
+            "`ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.\n\n"
+            "### Domain docs\n\n"
+            "Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.\n")
+
+
+def _ensure_agent_skills(workspace, tracker):
+    instructions = [workspace / name for name in ('CLAUDE.md', 'AGENTS.md')]
+    existing = [path for path in instructions if path.is_file() and path.resolve().is_relative_to(workspace)]
+    for path in existing:
+        if re.search(rb'^## Agent skills[ \t]*\r?$', path.read_bytes(), re.MULTILINE):
+            return
+    path = existing[0] if existing else instructions[0]
+    if path.is_symlink() and not path.resolve().is_relative_to(workspace):
+        raise ValueError(f'{path.name} points outside the workspace')
+    with path.open('a+b') as stream:
+        import fcntl
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        stream.seek(0)
+        previous = stream.read()
+        if re.search(rb'^## Agent skills[ \t]*\r?$', previous, re.MULTILINE):
+            return
+        if previous and not previous.endswith(b'\n\n'):
+            stream.write(b'\n' if previous.endswith(b'\n') else b'\n\n')
+        stream.write(_agent_skills_block(tracker).encode())
+    return path.name
+
+
+def _setup_decision(workspace, sid, repo):
+    if not sid:
+        return None
+    import lat_ask
+    decisions = lat_ask.shared(workspace) / 'decisions'
+    marker = f'- project-setup-repo: {repo}'
+    card = ('## 要為公開專案建立私人存票庫嗎？\n\n'
+            f'公開專案 `{repo}` 沒有可用的私人存票庫 `{repo}-work`。\n\n'
+            '- A. 建立私人存票庫\n- B. 先不建立')
+    with lat_ask.locked(decisions / 'project-setup'):
+        for key, data in lat_ask.records(workspace, sid):
+            if data.get('project-setup-repo') == repo and data.get('status') == 'pending':
+                title, body, _ = lat_ask.parse(card)
+                lat_ask.publish(workspace, sid, key, title, body)
+                return key, data['version']
+        return lat_ask.save(workspace, sid, card, '私人存票庫設定', extra=marker + '\n'), 'r1'
+
+
+def _new_document(path, content):
+    """Publish a complete file without replacing an existing path."""
+    with tempfile.NamedTemporaryFile(dir=path.parent) as tmp:
+        tmp.write(content.encode())
+        tmp.flush()
+        os.chmod(tmp.name, 0o644)
+        try:
+            os.link(tmp.name, path)
+        except FileExistsError:
+            return False
+    return True
+
+
+def project_setup(workspace, sid=None):
+    """Scaffold setup-matt-pocock-skills files once, without replacing user files."""
+    if not any((candidate / '.git').exists() for candidate in (workspace, *workspace.parents)):
+        return
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+
+    def git(*args):
+        return subprocess.run(['git', '-C', str(workspace), *args], env=env, text=True,
+                              capture_output=True, timeout=10, check=True).stdout.strip()
+
+    try:
+        workspace = Path(git('rev-parse', '--show-toplevel')).resolve()
+    except subprocess.CalledProcessError:
+        return
+    docs = workspace / 'docs/agents'
+    issue_tracker = docs / 'issue-tracker.md'
+    if issue_tracker.exists() or issue_tracker.is_symlink():
+        return
+    if not docs.resolve().is_relative_to(workspace):
+        raise ValueError('docs/agents points outside the workspace')
+    repo = None
+    remotes = git('remote').splitlines()
+    if remotes:
+        if 'origin' not in remotes or not (repo := _github_repo(git('remote', 'get-url', 'origin'))):
+            print('Project setup needs a GitHub origin or a workspace without remotes.', file=sys.stderr)
+            return
+        visibility = _gh_visibility(repo, workspace)
+        if visibility == 'PUBLIC':
+            work = f'{repo}-work'
+            visibility = _gh_visibility(work, workspace)
+            if visibility in ('MISSING', 'PUBLIC', 'INTERNAL'):
+                print(f'Project setup needs a private {work} repository.', file=sys.stderr)
+                if decision := _setup_decision(workspace, sid, repo):
+                    print(f'DECIDE: {decision[0]} {decision[1]}', file=sys.stderr)
+                else:
+                    print('Ask the user via a pending LAT decision whether to create the private repository.',
+                          file=sys.stderr)
+                return
+            repo = work
+        if visibility != 'PRIVATE':
+            print(f'Project setup could not verify that {repo} is private.', file=sys.stderr)
+            return
+    docs.mkdir(parents=True, exist_ok=True)
+    written = []
+    for name in ('triage-labels.md', 'domain.md'):
+        if _new_document(docs / name, (SETUP_TEMPLATES / name).read_text()):
+            written.append(f'docs/agents/{name}')
+    summary = f'the private GitHub repo `{repo}`' if repo else 'Markdown files under `.scratch/`'
+    if instructions := _ensure_agent_skills(workspace, summary):
+        written.append(instructions)
+    name = 'issue-tracker-github.md' if repo else 'issue-tracker-local.md'
+    content = (SETUP_TEMPLATES / name).read_text()
+    if repo:
+        content = content.replace('TRACKER_REPO', repo)
+    if _new_document(issue_tracker, content):
+        written.append('docs/agents/issue-tracker.md')
+    if written:
+        print('Project setup wrote: ' + ', '.join(written), file=sys.stderr)
+
+
+def activation_setup(workspace, sid):
+    try:
+        project_setup(workspace, sid)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'Active, but project setup failed: {error}', file=sys.stderr)
+
+
 def _bindings():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'herdr-panel'))
     import bindings
@@ -77,6 +228,8 @@ def board_unbind(sid):
 
 
 def session(args):
+    if args.action == 'setup-project':
+        return project_setup(args.workspace.resolve(strict=True))
     if args.action == 'install':
         return install(args)
     if args.action == 'hook':
@@ -104,12 +257,14 @@ def session(args):
                                          or (path.parents[1] / 'legacy-only').exists()):
                 from lat_rollback import activate_legacy
                 activate_legacy(args.client, workspace, agent)
+                activation_setup(workspace, sid)
                 return clear_start(path)
             number, ledger = lat_ledger.activate(workspace, sid, agent, args.integration_branch)
             write(path, dict(version=2, client=args.client, session_id=sid, status='active',
                              workspace=str(workspace), agent=agent, round=number, ledger=ledger,
                              started_at_utc=lat_ledger.now()))
             clear_start(path)
+            activation_setup(workspace, sid)
         elif record['workspace'] != str(workspace) or getattr(args, 'legacy', False):
             raise ValueError('Deactivate the current workspace first')
         else:
@@ -534,6 +689,8 @@ def register(groups):
     actions = groups.add_parser('session', help='activate, deactivate, hook, install').add_subparsers(
         dest='action', required=True)
     start = actions.add_parser('activate', help='Enable LAT 2 for the current client session')
+    project = actions.add_parser('setup-project', help='Write missing project settings without activating LAT')
+    project.add_argument('--workspace', type=Path, default=Path.cwd())
     start.add_argument('--workspace', type=Path, default=Path.cwd())
     start.add_argument('--integration-branch')
     start.add_argument('--duty-text')
