@@ -1949,7 +1949,7 @@ def uv_sync_options(calls, project, projects, no_sync_only=False):
 
 def uv_calls(text, cwd, projects):
     try:
-        commands = [words for words, *_ in _simple_commands(text)] + split_commands(text)
+        commands = split_commands(text)
     except UnreadableShellInput:
         return
     for words in commands:
@@ -2090,18 +2090,7 @@ def required_absolute_paths(argv):
         while command:
             head = os.path.basename(command[0])
             paths.append(command[0])
-            if head in ('timeout', 'nice', 'command', 'exec', 'xvfb-run'):
-                command = command[1:]
-                if head == 'timeout':
-                    while command and command[0].startswith('-'):
-                        command = command[2:] if command[0] in ('-s', '--signal', '-k', '--kill-after') else command[1:]
-                    command = command[1:]
-                else:
-                    if head == 'nice' and command and command[0] == '-n':
-                        command = command[2:]
-                    while command and command[0].startswith('-') and head in ('command', 'exec', 'nice'):
-                        command = command[1:]
-            elif head == 'env':
+            if head == 'env':
                 env_words = command[1:]
                 i = 0
                 while i < len(env_words) and env_words[i].startswith('-'):
@@ -2118,10 +2107,14 @@ def required_absolute_paths(argv):
                 env_words = env_words[i:]
                 command = _strip_assignments(env_words)
                 assignments += env_words[:len(env_words) - len(command)]
+            elif (inner := _strip_launcher(command)) is not None:
+                command = inner
             else:
                 break
         for word in assignments:
-            paths.extend(word.split('=', 1)[1].split(':'))
+            value = word.split('=', 1)[1]
+            parts = value.split(':')
+            paths.extend(parts if all(p.startswith('/') for p in parts) else [value])
     # Absolute paths are passed unchanged even if they name something inside the local
     # checkout. Paths with shell expansions cannot be checked before the command runs.
     return list(dict.fromkeys(path for path in paths
@@ -2129,7 +2122,7 @@ def required_absolute_paths(argv):
 
 def command_paths(root, cwd, text, files):
     try:
-        commands = [words for words, *_ in _simple_commands(text)] + split_commands(text)
+        commands = split_commands(text)
     except UnreadableShellInput:
         return []
     found, base = [], Path(cwd).resolve()
@@ -4342,7 +4335,7 @@ def may_run_tests(text, cwd, depth):
     if depth > 5 or any(s in text for s in ('$(', '`', '<(', '>(')):
         return True
     try:
-        commands = [words for words, *_ in _simple_commands(text)] + split_commands(text)
+        commands = split_commands(text)
     except UnreadableShellInput:
         return True
     scripts = package_scripts(cwd) or {}
@@ -6298,7 +6291,7 @@ def gate_rewrite(text, cwd, wrap=gate_command):
 
 def _variable_gate_hint(text):
     try:
-        commands = [words for words, *_ in _simple_commands(text)] + split_commands(text)
+        commands = split_commands(text)
     except UnreadableShellInput:
         return ''
     if any(word.startswith('$') and words[i + 1:i + 2] == ['run']

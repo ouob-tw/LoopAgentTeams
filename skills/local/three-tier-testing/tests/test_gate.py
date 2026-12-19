@@ -880,6 +880,8 @@ class OffloadTests(RemoteMixin, GateCase):
         gate = self.gate_module()
         cases = {
             'command -p /opt/lt/tool --check': ['/opt/lt/tool'],
+            'xvfb-run -a /opt/lt/x': ['/opt/lt/x'],
+            'time /opt/lt/t': ['/opt/lt/t'],
             'env FOO=bar timeout 30 /home/u/lt': ['/home/u/lt'],
             'PATH=/opt/sdk/bin:/usr/bin /bin/sh -c tool': ['/opt/sdk/bin', '/usr/bin', '/bin/sh'],
         }
@@ -888,6 +890,7 @@ class OffloadTests(RemoteMixin, GateCase):
                 got = gate.required_absolute_paths([suite])
                 for path in expected:
                     self.assertIn(path, got)
+        self.assertEqual(gate.required_absolute_paths(['API_URL=http://localhost:3000 /bin/true']), ['/bin/true'])
 
     def test_a_suite_with_existing_absolute_paths_still_goes(self):
         self.add_host('s3')
