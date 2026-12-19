@@ -41,6 +41,12 @@ def scope_unavailable():
         return 'systemd-run is not installed'
     if probe.returncode != 0:
         return f'no systemd user scope: {probe.stderr.strip()}'
+    # memory.peak (Linux 5.19) and cgroup.kill (5.14) are what the profile and the group kill
+    # read; an older kernel, such as the 5.13 remote runner, has neither.
+    own = Path('/sys/fs/cgroup') / Path('/proc/self/cgroup').read_text().split('::', 1)[-1].strip().lstrip('/')
+    missing = [name for name in ('memory.peak', 'cgroup.kill') if not (own / name).exists()]
+    if missing:
+        return f'kernel {os.uname().release} lacks {", ".join(missing)}'
     return None
 
 
