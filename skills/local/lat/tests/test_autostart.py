@@ -1,4 +1,4 @@
-"""LAT start from the user's prompt (#933): Claude and Codex hook payloads through the router."""
+"""LAT start from the user's prompt (#933) and the size guard (#950): hook payloads through the router."""
 import json
 import os
 from pathlib import Path
@@ -37,10 +37,25 @@ class Autostart(unittest.TestCase):
             'os.environ.get("FAIL_LEGACY") and sys.exit("legacy broke")\n'
             'print("legacy activate --client", a.client, a.hcom_name, os.environ[env])\n')
         self.workspace = self.home / 'project'
-        (self.workspace / '.git').mkdir(parents=True)
+        self.workspace.mkdir()
+        self.git('init', '-q')
+        for name in 'abcdef':
+            (self.workspace / name).write_text('one\ntwo\n')
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'start')
         (self.workspace / '.lat').mkdir()
         self.sub = self.workspace / 'src'
         self.sub.mkdir()
+
+    def git(self, *args, cwd=None):
+        subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', *args],
+                       cwd=cwd or self.workspace, env=self.env, check=True, capture_output=True)
+
+    def lines(self, name, count, folder=None):
+        ((folder or self.workspace) / name).write_text(''.join(f'line {n}\n' for n in range(count)))
+
+    def bash(self, client, command, **kwargs):
+        return self.tool(client, 'Bash', command=command, **kwargs)
 
     def hook(self, client, event, sid='s1', env=None, **fields):
         data = json.dumps(dict(hook_event_name=event, session_id=sid, cwd=str(self.sub), **fields))
@@ -60,8 +75,8 @@ class Autostart(unittest.TestCase):
         path = self.home / f'lat2/sessions/{client}-{sid}.json'
         return json.loads(path.read_text()) if path.exists() else {}
 
-    def tool(self, client, name, sid='s1', **given):
-        return self.hook(client, 'PreToolUse', sid=sid, tool_name=name, tool_input=given)
+    def tool(self, client, name, sid='s1', env=None, **given):
+        return self.hook(client, 'PreToolUse', sid=sid, env=env, tool_name=name, tool_input=given)
 
     def test_lat_command_activates_in_the_hook(self):
         for client, sid, prompt in [
@@ -110,32 +125,192 @@ class Autostart(unittest.TestCase):
             self.assertIn('started the LAT 2 controller', self.say(client, '/lat'))
             self.assertEqual(self.record(client)['status'], 'active')
 
-    def test_change_requests_get_a_start_instruction_and_edits_wait(self):
+    def test_a_change_request_gets_one_sentence_and_small_changes_run(self):
         for client in ('claude', 'codex'):
             for prompt in ('為啥沒註冊成主控？', '謝謝', 'What does the hook do?', '這個 bug 為什麼會出現？',
                            '<hcom>@roguzo fix the bug</hcom>', '1@ouob 已恢復'):
                 self.assertEqual(self.say(client, prompt), '', prompt)
-            self.assertEqual(self.tool(client, 'Edit', file_path='a').returncode, 0)
             text = self.say(client, '順便修 LAT BOARD UIＢＵＧ　有時候可以捲動整個畫面')
-            self.assertIn('change request', text)
-            self.assertIn(f'session activate --client {client} --workspace {self.workspace}', text)
-            self.assertIn('still waiting', self.say(client, '進度如何？'))
+            self.assertIn('`/lat`', text)
+            self.assertEqual(text.count('\n'), 0)
+            self.assertEqual(self.say(client, '再修一個 bug'), '')
+            self.assertEqual(self.say(client, '進度如何？'), '')
             edit = 'apply_patch' if client == 'codex' else 'Edit'
             for name, given in [(edit, dict(file_path='a')), ('Bash', dict(command='git commit -m x')),
-                                ('Bash', dict(command='hcom 1 claude --hcom-prompt x')),
-                                ('Bash', dict(command='echo hi > notes.md'))]:
+                                ('Bash', dict(command='hcom 1 claude --hcom-prompt x')), ('Agent', dict(prompt='x')),
+                                ('Bash', dict(command='echo hi > notes.md')), ('Read', dict(file_path='a'))]:
                 result = self.tool(client, name, **given)
-                self.assertEqual(result.returncode, 2, given)
-                self.assertIn('session activate', result.stderr)
-            for given in ('mv a b', 'tee notes.md'):
-                self.assertEqual(self.tool(client, 'Bash', command=given).returncode, 2, given)
-            if client == 'claude':
-                self.assertEqual(self.tool(client, 'Agent', prompt='implement it').returncode, 2)
-            for given in ('ls 2>/dev/null', 'git status', 'cat a > /tmp/x', 'git log --oneline | grep "git commit"'):
-                self.assertEqual(self.tool(client, 'Bash', command=given).returncode, 0, given)
-            self.assertEqual(self.tool(client, 'Read', file_path='a').returncode, 0)
-            self.assertIn('started the LAT 2 controller', self.say(client, '/lat'))
-            self.assertEqual(self.tool(client, edit, file_path='a').returncode, 0)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''), given)
+
+    def test_recorded_false_blocks_now_run(self):
+        """The five cases of #950, with the prompts and commands from their transcripts."""
+        outside = self.home / 'elsewhere'
+        outside.mkdir()
+        for sid, prompts, tools in [
+                ('morari', ['所以你要在 Morari 新增一個 Morari 託管的密鑰，但我覺得不需要，直接用 bitwarden的就行了。',
+                            '然後團隊成員也要支援技能，現在開始，如果是 Morali 就在那邊開個主控讓他來實作。'],
+                 [('Bash', dict(command="cd /tmp && uv run --no-project python - <<'EOF'\np='/tmp/spec581.md'; "
+                                        "s=open(p).read()\nopen(p,'w').write(s.replace('git push','x'))\nEOF")),
+                  ('Bash', dict(command='cd /h/skills/lat; cat SKILL.md; uv run --no-project python scripts/lat.py --help 2>&1 | head -40')),
+                  ('Write', dict(file_path=str(outside / 'handoff.md'), content='install, deploy\n' * 300)),
+                  ('Edit', dict(file_path=str(outside / 'MEMORY.md'), old_string='a', new_string='b'))]),
+                ('demo', ['確認卡改成只在開 Agent 的裝置顯示 看不懂 給範例', 'DO DEMO'],
+                 [('Bash', dict(command="mkdir -p /tmp/demo941 && cat > /tmp/demo941/index.html <<'EOF'\n<style>\n"
+                                        ".demo{color:red}\n</style>\nEOF\nuv run --no-project python /h/ui-choice-demo/scripts/demo.py publish /tmp/demo941 --name trust-card-941"))]),
+                ('agy', ['另外，明顯跟 AGY 無關的 skill 要移除，比如說 Claude API  之類的。', '好 移除'],
+                 [('Bash', dict(command="ls ~/.gemini/config/skills | tr '\\n' ' '; ~/.bun/bin/bunx skills remove --help 2>&1 | head -20")),
+                  ('Bash', dict(command='~/.bun/bin/bunx skills remove claude-api -g -y'))]),
+                ('zoho', ['好，那你在家目錄建立一個 zoho-mail-cli 資料夾，然後在裡面開啟主控，專門用來製作這個 CLI 工具。'],
+                 [('Bash', dict(command='mkdir -p ~/zoho-mail-cli && ls -la ~/zoho-mail-cli; hcom claude --help 2>&1 | head -60')),
+                  ('Bash', dict(command='L="uv run --no-project python /h/lat/scripts/lat.py"; $L session activate --client claude --workspace /w 2>&1 | tail -30'))])]:
+            for prompt in prompts:
+                self.say('claude', prompt, sid=sid)
+            for name, given in tools:
+                result = self.tool('claude', name, sid=sid, **given)
+                self.assertEqual((result.returncode, result.stderr), (0, ''), given)
+        prompt = ('讀取並照做 /s/mxtcs89z-dfc9713f28.md：你是只讀的檢查 Agent，不得修改檔案、不得寄送或開票。'
+                  '照說明檔的格式逐條判定，最後一行只回覆 PASS 或 FAIL')
+        reads = ["uv run python - <<'PY'\nprint(open('x').read())\nPY",
+                 "for n in 887 888 889; do\n  printf '#%s\\n' \"$n\"\n  gh api \"repos/o/r/issues/$n/timeline\"; done",
+                 "GH_PROMPT_DISABLED=1 gh api --method GET repos/o/r/issues/comments/1 --jq '{id}'",
+                 'TZ=Asia/Taipei git reflog show --date=iso -6 origin/main', 'git ls-remote origin refs/heads/main']
+        for sid, env in [('check', dict(HCOM_LAUNCHED_BY='user', HCOM_TAG='autochk-bf579a568c-dfc971-2')), ('plain', {})]:
+            self.say('codex', prompt, sid=sid, env=env)
+            for command in reads:
+                self.assertEqual(self.bash('codex', command, sid=sid, env=env).returncode, 0, command)
+
+    def test_board_automation_is_exempt_but_can_start_lat(self):
+        for number, tag in enumerate(('auto-bf579a568c-dfc971', 'autochk-bf579a568c-dfc971')):
+            env = dict(HCOM_LAUNCHED_BY='user', HCOM_TAG=tag)
+            self.assertEqual(self.say('claude', '修好這個 bug', sid=f'b{number}', env=env), '')
+            self.lines('a', 500)
+            self.assertEqual(self.bash('claude', 'git push', sid=f'b{number}', env=env).returncode, 0)
+            self.assertIn('started the LAT 2', self.say('claude', '/lat 做完', sid=f'b{number}', env=env))
+        self.say('claude', '進度如何？', env=dict(HCOM_TAG='automation'))  # A user's own tag is not the board's.
+        for name in 'bcde':
+            self.lines(name, 1)
+        self.assertEqual(self.bash('claude', 'mv x y', env=dict(HCOM_TAG='automation')).returncode, 2)
+
+    def test_a_fourth_file_is_refused(self):
+        for client, sid in [('claude', 'n1'), ('codex', 'n2')]:
+            self.say(client, '修 bug', sid=sid)
+            self.lines('a', 1)
+            self.assertEqual(self.bash(client, 'touch x', sid=sid).stdout, '')
+            self.lines('new', 3)
+            self.lines('b', 3)
+            warning = self.bash(client, 'uv run x.py', sid=sid)
+            self.assertEqual(warning.returncode, 0)
+            self.assertIn('3 files', json.loads(warning.stdout)['hookSpecificOutput']['additionalContext'])
+            self.assertEqual(self.bash(client, 'uv run x.py', sid=sid).stdout, '')  # Said once.
+            for path, code in [('b', 0), ('c', 2), (str(self.home / 'other.txt'), 0), ('.lat/note.md', 0)]:
+                path = str(self.workspace / path)
+                given = (dict(command=f'*** Begin Patch\n*** Add File: {path}\n+x\n*** End Patch') if client == 'codex'
+                         else dict(file_path=path, content='x\n'))
+                result = self.tool(client, 'apply_patch' if client == 'codex' else 'Write', sid=sid, **given)
+                self.assertEqual(result.returncode, code, (path, result.stderr))
+                self.assertEqual('4 files' in result.stderr, code == 2)
+            self.lines('c', 1)
+            result = self.bash(client, 'uv run x.py', sid=sid)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('不用 LAT', result.stderr)
+            self.assertIn('session activate', result.stderr)
+            self.assertEqual(self.bash(client, 'git diff', sid=sid).returncode, 0)
+            self.assertIn('turned off', self.say(client, '不用 LAT', sid=sid))
+            self.assertEqual(self.bash(client, 'uv run x.py', sid=sid).returncode, 0)
+            self.git('checkout', '-q', '.')
+            (self.workspace / 'new').unlink()
+
+    def test_line_limit_counts_the_result_of_an_edit(self):
+        self.say('claude', '修 bug')
+        path = str(self.workspace / 'a')
+        self.assertEqual(self.tool('claude', 'Write', file_path=path, content='x\n' * 99).returncode, 2)  # 99 + 2 deleted.
+        self.assertEqual(self.tool('claude', 'Write', file_path=path, content='x\n' * 98).returncode, 0)
+        self.lines('a', 98)
+        # Rewriting its own lines does not add up; the result still differs from the start by 100 lines.
+        self.assertEqual(self.tool('claude', 'Edit', file_path=path, old_string='line 5\n', new_string='other\n').returncode, 0)
+        self.assertEqual(self.tool('claude', 'Edit', file_path=path, old_string='line 5\n', new_string='a\nb\n').returncode, 2)
+        patch = f'*** Begin Patch\n*** Update File: {path}\n@@\n-line 5\n+a\n%s*** End Patch'
+        self.say('codex', '修 bug', sid='p')
+        self.assertEqual(self.tool('codex', 'apply_patch', sid='p', command=patch % '').returncode, 0)
+        self.assertEqual(self.tool('codex', 'apply_patch', sid='p', command=patch % ('+x\n' * 99)).returncode, 2)
+        self.assertEqual(self.tool('codex', 'apply_patch', sid='p',
+                                   command=f'*** Begin Patch\n*** Delete File: {path}\n*** End Patch').returncode, 0)
+
+    def test_files_dirty_before_the_conversation_do_not_count(self):
+        for name in 'abcd':
+            self.lines(name, 200)
+        self.lines('untracked', 500)
+        (self.workspace / 'image').write_bytes(b'\0' * 50)
+        (self.workspace / 'f').unlink()
+        self.say('claude', '修 bug')
+        self.assertEqual(self.bash('claude', 'uv run x.py').stdout, '')
+        state = (self.home / 'lat2/autostart/claude-s1.json').read_text()
+        self.assertNotIn('line 1', state)  # The baseline keeps no file text.
+        with (self.workspace / 'untracked').open('a') as file:
+            file.write('mine\n' * 60)
+        self.git('add', '-A')
+        self.assertEqual(self.bash('claude', 'git commit -m x').returncode, 0)
+        self.git('commit', '-qm', 'the user files and mine')
+        self.assertEqual(self.bash('claude', 'uv run x.py').stdout, '')
+        with (self.workspace / 'a').open('a') as file:
+            file.write('mine\n' * 41)
+        result = self.bash('claude', 'uv run x.py')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('2 files and 101 lines', result.stderr)
+
+    def test_own_commits_count_and_commits_from_elsewhere_do_not(self):
+        self.say('claude', '修 bug')
+        self.lines('a', 60)
+        self.assertEqual(self.bash('claude', 'git add -A && git commit -m mine').returncode, 0)
+        self.git('commit', '-qam', 'mine')
+        self.assertEqual(self.bash('claude', 'uv run x.py').stdout, '')
+        for name in 'bcdef':
+            self.lines(name, 300)
+        self.git('commit', '-qam', 'another session')
+        self.assertEqual(self.bash('claude', 'uv run x.py').stdout, '')
+        self.lines('a', 97)
+        self.assertIn('99 lines', self.bash('claude', 'uv run x.py').stdout)
+        self.lines('a', 99)
+        self.assertIn('1 files and 101 lines', self.bash('claude', 'uv run x.py').stderr)
+        self.git('checkout', '-q', 'HEAD~2', '--', 'a')  # Reverting brings the total down again.
+        self.assertEqual(self.bash('claude', 'uv run x.py').returncode, 0)
+
+    def test_ignored_files_and_worktrees_of_the_same_repository(self):
+        (self.workspace / '.gitignore').write_text('.worktrees/\nout/\n')
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'ignore')
+        self.git('worktree', 'add', '-q', '.worktrees/w')
+        self.say('claude', '修 bug')
+        big = dict(content='x\n' * 300)
+        self.assertEqual(self.tool('claude', 'Write', file_path=str(self.workspace / 'out/x'), **big).returncode, 0)
+        self.assertEqual(self.tool('claude', 'Write', file_path=str(self.workspace / '.worktrees/w/new'), **big).returncode, 2)
+        other = self.home / 'other'
+        other.mkdir()
+        self.git('init', '-q', cwd=other)
+        self.assertEqual(self.tool('claude', 'Write', file_path=str(other / 'x'), **big).returncode, 0)
+
+    def test_merge_push_deploy_and_install_still_wait_after_a_change_request(self):
+        gated = ('git push', 'git -C /x merge --no-ff y', 'bash -lc "git push origin dev"', 'bash board/scripts/deploy.sh',
+                 'bunx skills add . -g', 'npm install', 'npm publish', 'uv sync', 'npm run deploy', 'cd x && gh pr merge 3',
+                 'sudo apt-get install -y x', 'echo "$(git push)"', 'FOO=1 timeout 5 git pull', "bash <<'E'\ngit push\nE")
+        for command in gated:
+            self.assertEqual(self.bash('claude', command).returncode, 0, command)
+        self.say('claude', '修 bug')
+        for command in gated:
+            result = self.bash('claude', command)
+            self.assertEqual(result.returncode, 2, command)
+            self.assertIn('session activate', result.stderr)
+        for command in ('git commit -m "push and merge"', "cat > /tmp/x <<'E'\ngit push\nE", 'mkdir deploy',
+                        'uv run python tests/install.py', 'git merge-base a b', 'rg "git push" .', 'npm test'):
+            self.assertEqual(self.bash('claude', command).returncode, 0, command)
+
+    def test_a_folder_that_is_not_a_repository_is_not_measured(self):
+        subprocess.run(['rm', '-rf', str(self.workspace / '.git')], check=True)
+        (self.workspace / '.git').mkdir()
+        self.say('claude', '修 bug')
+        for name in 'abcdef':
+            self.lines(name, 300)
+        self.assertEqual(self.bash('claude', 'uv run x.py').returncode, 0)
 
     def test_guard_reads_the_program_not_the_text(self):
         for shell in ('git diff --patch HEAD', 'rg install README.md', 'git log --oneline | grep "git commit"',
@@ -160,7 +335,7 @@ class Autostart(unittest.TestCase):
             ledgers.parent.mkdir(parents=True, exist_ok=True)
             ledgers.write_text('blocked')
             self.assertIn('did NOT start', self.say(client, '/lat', sid=sid))
-            self.assertEqual(self.tool(client, 'Edit', sid=sid).returncode, 2)
+            self.assertEqual(self.bash(client, 'git push', sid=sid).returncode, 2)
             ledgers.unlink()
         # The printed CLI command answers the instruction too, and deactivation leaves no stale reminder.
         self.say('codex', '新增匯出按鈕')
@@ -169,7 +344,7 @@ class Autostart(unittest.TestCase):
         subprocess.run([sys.executable, CLI, 'session', 'deactivate', '--client', 'codex', '--force-unfinished',
                         '--reason', 'test'], env=dict(self.env, **ids), check=True, capture_output=True)
         self.assertEqual(self.say('codex', '進度如何？'), '')
-        self.assertEqual(self.tool('codex', 'apply_patch').returncode, 0)
+        self.assertEqual(self.bash('codex', 'git push').returncode, 0)
 
     def test_questions_with_an_order_still_count(self):
         for prompt in ('可以幫我修這個 bug 嗎？', 'Can you add a toggle?', '把它放到最下面', '部署到正式機',
