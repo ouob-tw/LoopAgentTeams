@@ -161,6 +161,10 @@ export interface BoardConfig {
 	eventAwayCloseMs: number;
 	/** How often a running agent task's agent is looked at (hcom's list, its last reply). */
 	automationAgentPollMs: number;
+	/** Waits before each retry of a launch from a form that hcom failed for a moment; one retry each. */
+	launchRetryWaitsMs: number[];
+	/** How long a launch is watched for hcom giving it up before the client ran. */
+	launchCheckMs: number;
 	/** Waits before each retry of a launch hcom failed on its database lock; null for the fixed 1, 2, 4 minutes. Only tests set it. */
 	automationLaunchRetryWaitsMs: number[] | null;
 	/** An origin taken as a Web Push service besides the browsers' real ones: only the tests' fake service sets it. */
@@ -456,6 +460,8 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		automationTickMs: seconds(env.LAT_BOARD_AUTOMATION_TICK_SECONDS, 60_000),
 		eventAwayCloseMs: seconds(env.LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS, 3_000),
 		automationAgentPollMs: seconds(env.LAT_BOARD_AUTOMATION_AGENT_POLL_SECONDS, 10_000),
+		launchRetryWaitsMs: (env.LAT_BOARD_LAUNCH_RETRY_WAITS_SECONDS || '1,3,6').split(',').map((value) => seconds(value, 0)),
+		launchCheckMs: seconds(env.LAT_BOARD_LAUNCH_CHECK_SECONDS, 15_000),
 		automationLaunchRetryWaitsMs: env.LAT_BOARD_AUTOMATION_LAUNCH_RETRY_WAITS_SECONDS ? env.LAT_BOARD_AUTOMATION_LAUNCH_RETRY_WAITS_SECONDS.split(',').map((value) => seconds(value, 0)) : null,
 		pushTestOrigin: env.LAT_BOARD_PUSH_TEST_ORIGIN?.trim() || null,
 		statusPollMs: seconds(env.LAT_BOARD_STATUS_POLL_SECONDS, 2_000),

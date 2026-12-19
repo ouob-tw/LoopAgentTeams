@@ -62,7 +62,9 @@ function launchResult(run: ExternalResult, action = '啟動'): LaunchResult {
 	if (run.code === 0) return { outcome: 'started', hcomName, reason: null };
 	if (run.code === 2) return { outcome: 'pending', hcomName, reason: 'hcom 回報主控仍在啟動，或在等你到 Herdr 分頁處理' };
 	if (run.timedOut) return { outcome: 'pending', hcomName, reason: `hcom ${action}指令${run.failure}，分頁可能已經開了` };
-	return { outcome: 'failed', hcomName, reason: `hcom ${action}失敗：${run.failure}` };
+	// A caller hcom waits for gets the reason on standard output, after the launch's own lines.
+	const said = /^Launch failed:[ \t]*(.+)$/m.exec(run.stdout)?.[1];
+	return { outcome: 'failed', hcomName, reason: `hcom ${action}失敗：${said ?? run.failure}` };
 }
 
 /**
@@ -165,6 +167,10 @@ export interface HcomAgent {
 	/** `blocked` only because hcom's launch wait saw the screen settle before the client said it was
 	 *  ready; agy answers a short first message that fast, and hcom keeps the status until its next turn. */
 	launchBlocked?: boolean;
+	/** Why hcom gave this launch up (`launch_failed`), in its words: its client does not run. */
+	launchFailed?: string;
+	/** hcom recorded the client's process: the client was started. */
+	processStarted?: boolean;
 }
 
 /** The agent with this session ID, or else one with any of these names. */
@@ -191,12 +197,14 @@ export async function listAgents(config: Pick<BoardConfig, 'hcomCommand' | 'hcom
 	if (!valid) return { ok: false, reason: 'hcom 的 Agent 清單不是預期的格式' };
 	return {
 		ok: true,
-		agents: (parsed as { name: string; session_id?: string | null; status?: unknown; status_context?: unknown; tag?: unknown; process_bound?: unknown; launch_context?: { pane_id?: unknown } | null }[]).map((agent) => ({
+		agents: (parsed as { name: string; session_id?: string | null; status?: unknown; status_context?: unknown; status_detail?: unknown; tag?: unknown; process_bound?: unknown; launch_context?: { pane_id?: unknown; pid_identity?: unknown } | null }[]).map((agent) => ({
 			name: agent.name,
 			sessionId: agent.session_id || null,
 			pane: typeof agent.launch_context?.pane_id === 'string' ? agent.launch_context.pane_id : null,
 			status: typeof agent.status === 'string' ? agent.status : null,
 			...(agent.status === 'blocked' && agent.status_context === 'launch_blocked' ? { launchBlocked: true } : {}),
+			...(agent.status_context === 'launch_failed' ? { launchFailed: (textOf(agent.status_detail) ?? 'launch_failed').replace(/\s*\n\s*/g, ' ') } : {}),
+			...(agent.launch_context?.pid_identity ? { processStarted: true } : {}),
 			tag: typeof agent.tag === 'string' && agent.tag ? agent.tag : null,
 			processBound: agent.process_bound === true
 		}))

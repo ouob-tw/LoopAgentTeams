@@ -12,6 +12,7 @@ import { killAgent, launchBlocked, listAgents, resumeAgent, sendMessage, stopAge
 import { readProvider, readTranscript } from './helper.ts';
 import { automationWorkspace, readScreen } from './herdr.ts';
 import { startLaunch } from './launch.ts';
+import { launchWithRetry } from './launch-retry.ts';
 import { queued } from './send.ts';
 
 /** The sender an event task's message to its controller carries (#764). */
@@ -19,57 +20,9 @@ export const EVENT_SENDER = 'lat-board';
 
 /** hcom's launch failed on its own database lock (#657): the wait before each retry, so at most three. */
 export const LAUNCH_LOCK_WAITS_MS: readonly number[] = [60_000, 120_000, 240_000];
-/** How often a wait before a retry looks for 停止這次 or the time limit. */
-const WAIT_LOOK_MS = 1000;
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-export const isLockedFailure = (reason: string) => /database is locked/i.test(reason);
-
-/** Wait `ms`, looking every second whether the run was stopped or ran out of time; ends at once then. */
-export async function pauseUnlessHalted(ms: number, halted: () => Cut | null): Promise<void> {
-	for (let left = ms; left > 0 && !halted(); left -= WAIT_LOOK_MS) await sleep(Math.min(left, WAIT_LOOK_MS));
-}
-
-type Launched = { ok: true; name: string; workspace: string | null } | { ok: false; reason: string; cut?: Cut };
-
-/** Run `attempt`; when hcom failed on `database is locked`, clean up what that left, wait and try
- *  again, once per wait in `waitsMs`. Only that error retries. A stop or the time limit, seen
- *  before or during a wait, ends it at once with `cut`; running out of retries says so. */
-export async function launchWithLockRetry(deps: {
-	attempt: () => Promise<Launched>;
-	cleanup: () => Promise<string | null>;
-	halted: () => Cut | null;
-	waitsMs?: readonly number[];
-	pause?: (ms: number, halted: () => Cut | null) => Promise<void>;
-}): Promise<Launched> {
-	const waits = deps.waitsMs ?? LAUNCH_LOCK_WAITS_MS;
-	const pause = deps.pause ?? pauseUnlessHalted;
-	let result = await deps.attempt();
-	for (const wait of waits) {
-		if (result.ok || !isLockedFailure(result.reason)) return result;
-		let left = await deps.cleanup();
-		if (left && !isLockedFailure(left)) return { ok: false, reason: `${result.reason}；清不掉這次留下的半開 Agent：${left}` };
-		await pause(wait, deps.halted);
-		const cut = deps.halted();
-		if (cut) return { ok: false, reason: result.reason, cut };
-		// The lock hit the cleanup too: it is done again after the wait, before anything is launched.
-		if (left && (left = await deps.cleanup())) {
-			if (!isLockedFailure(left)) return { ok: false, reason: `${result.reason}；清不掉這次留下的半開 Agent：${left}` };
-			result = { ok: false, reason: `${result.reason}；清理也遇到：${left}` };
-			continue;
-		}
-		// Looked at again right before launching: a stop during the cleanup is not launched over.
-		const late = deps.halted();
-		if (late) return { ok: false, reason: result.reason, cut: late };
-		result = await deps.attempt();
-	}
-	if (result.ok || !isLockedFailure(result.reason)) return result;
-	// The last launch left its half-opened agent too; the run fails without an agent to close it.
-	const left = await deps.cleanup();
-	return { ok: false, reason: `已重試 ${waits.length} 次仍失敗，最後一次：${result.reason}${left ? `；清不掉這次留下的半開 Agent：${left}` : ''}` };
-}
+type Launched = { name: string; workspace: string | null };
 
 /** The agent a failed launch left: same tag, listed by hcom, no terminal. `hcom kill` ends it;
  *  when that fails (hcom has no process tracked for it), `hcom stop`. Why one is left, or null. */
@@ -97,7 +50,8 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 			// Always the AUTOMATION workspace, made first when Herdr has none; the folder stays the task's.
 			const place = await automationWorkspace(config, spec.folder);
 			if (!place.ok) return { ok: false, reason: place.reason };
-			const attempt = async (): Promise<Launched> => {
+			// The run retries by itself, minutes apart and stoppable: the launch does not on top of it.
+			const attempt = async (): Promise<({ ok: true } & Launched) | { ok: false; reason: string }> => {
 				const { body } = await startLaunch(board(), {
 					client: spec.client,
 					folder: spec.folder,
@@ -107,13 +61,13 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 					agent: { tabName: '', tag: spec.tag },
 					model: spec.model,
 					effort: spec.effort
-				}, { taskId: spec.taskId });
+				}, { taskId: spec.taskId, retryWaitsMs: [] });
 				if (!body.ok) return { ok: false, reason: body.reason ?? '原因不明' };
 				const name = body.entry?.hcomName;
 				if (!name) return { ok: false, reason: 'hcom 沒有給 Agent 名稱，無法追蹤這次執行；請到 Herdr 分頁查看並自行關閉' };
 				return { ok: true, name, workspace: body.entry?.herdrWorkspace ?? null };
 			};
-			return launchWithLockRetry({ attempt, cleanup: () => closeHalfLaunched(config, spec.tag), halted: spec.halted ?? (() => null), ...retry });
+			return launchWithRetry<Launched>({ attempt, cleanup: () => closeHalfLaunched(config, spec.tag), halted: spec.halted, waitsMs: LAUNCH_LOCK_WAITS_MS, ...retry });
 		},
 		async list() {
 			const listed = await listAgents(config);

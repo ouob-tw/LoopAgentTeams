@@ -22,6 +22,10 @@
 // A launch with `--tag <tag>` lists its `launched` agent as `<tag>-<name>`, with `base_name` and `tag`, as hcom does.
 // `launchLocked: { tagPrefix, times }`: the first `times` launches whose `--tag` starts with `tagPrefix` fail
 // with `database is locked (attempt n)`, each leaving a listed agent with that tag and no terminal, as hcom does.
+// `launchGivesUp: { times, detail, afterMs, waits }`: the first `times` launches open a tab labelled with the name they
+// print (`gone<n>`) in the fake Herdr, its pane at a shell, and fail as hcom 0.7.31 does for a caller that is no agent:
+// exit code 0 at once, the agent `launching` in the list, then (`afterMs` later) `launch_failed` with `detail` and no
+// pane. With `waits`, as for a caller hcom waits for: exit code 1, the reason on standard output.
 // Each launch or resume also logs to <dir>/hcom-env.jsonl the names of the variables it got that
 // look like an agent's, hcom's or Herdr's own (HCOM_*, CLAUDE*, CODEX_*, HERDR_*, AI_AGENT), and
 // the values of those it must still get (HCOM_DIR, CODEX_HOME, HERDR_SOCKET_PATH, HOME, PATH), with
@@ -130,7 +134,11 @@ if (args[0] === 'list') {
 		}
 	}
 	if (plan.listDelayMs) await new Promise((resolve) => setTimeout(resolve, plan.listDelayMs));
-	process.stdout.write(JSON.stringify([...listed, ...added()].map(({ untracked: _, ...agent }) => agent)));
+	process.stdout.write(JSON.stringify(
+			[...listed, ...added()].map(({ untracked: _, givesUp, ...agent }) =>
+				givesUp && Date.now() >= givesUp.at ? { ...agent, status: 'inactive', status_context: 'launch_failed', status_detail: givesUp.detail } : agent
+			)
+		));
 	process.exit(0);
 }
 
@@ -341,6 +349,23 @@ if (args[0] === 'stop') {
 		write(addedFile, JSON.stringify([...added(), { name: `${tagged}-half${attempt}`, base_name: `half${attempt}`, tag: tagged, session_id: null, status: 'inactive', tool: 'codex' }]));
 		process.stderr.write(`Launch failed: Failed to spawn PTY: failed to persist PTY process: database is locked: Error code 5 (attempt ${attempt})\n`);
 		process.exit(1);
+	}
+	const gaveUpFile = join(dir, 'hcom-gave-up-count.txt');
+	const gaveUp = existsSync(gaveUpFile) ? Number(readFileSync(gaveUpFile, 'utf8')) : 0;
+	if (args[0] !== 'r' && plan.launchGivesUp && gaveUp < plan.launchGivesUp.times) {
+		const { detail, afterMs = 0, waits = false } = plan.launchGivesUp;
+		const base = `gone${gaveUp + 1}`;
+		const workspace = process.env.HERDR_WORKSPACE_ID;
+		write(gaveUpFile, String(gaveUp + 1));
+		const entry = { name: tagged ? `${tagged}-${base}` : base, base_name: base, tag: tagged, session_id: '', status: 'launching', status_context: 'new', tool: args[0], launch_context: { process_id: 'x' } };
+		write(addedFile, JSON.stringify([...added(), { ...entry, givesUp: { at: Date.now() + afterMs, detail } }]));
+		const herdrFile = join(dir, 'herdr.json');
+		const herdr = JSON.parse(readFileSync(herdrFile, 'utf8'));
+		herdr.tabs = [...(herdr.tabs ?? []), { tab_id: `${workspace}:t-${base}`, label: entry.name, workspace_id: workspace }];
+		herdr.panes = [...(herdr.panes ?? []), { pane_id: `${workspace}:p-${base}`, workspace_id: workspace, cwd: '/', tab_id: `${workspace}:t-${base}` }];
+		write(herdrFile, JSON.stringify(herdr));
+		process.stdout.write(`Started the launch process for 1 Claude agent\nNames: ${base}\nBatch id: 0000\n\n[info] Terminal: herdr (managed)\n${waits ? `Launch failed: ${base}: ${detail} (batch: 0000).\n` : ''}`);
+		process.exit(waits ? 1 : 0);
 	}
 	const given = args[0] === 'r' ? null : plan.launched?.[call - 1];
 	const listedLaunch = given && tagged && !given.name.startsWith(`${tagged}-`) ? { ...given, name: `${tagged}-${given.name}`, base_name: given.name, tag: tagged } : given;
