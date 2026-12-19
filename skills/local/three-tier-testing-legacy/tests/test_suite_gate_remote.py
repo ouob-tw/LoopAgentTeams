@@ -141,6 +141,8 @@ class OffloadTests(RemoteMixin, GateCase):
         self.add_host('s3')
         self.brake_here(report_seconds=20)
         missing_tool = self.tmp / 'nested-tool'
+        missing_tool.write_text('#!/bin/sh\nexit 0\n')
+        missing_tool.chmod(0o755)
         suite = f"/bin/sh -c {shlex.quote(str(missing_tool) + ' --check')}"
         proc = self.start('run', '--', suite)
         reason = f'missing absolute path(s): {shlex.quote(str(missing_tool))}'
