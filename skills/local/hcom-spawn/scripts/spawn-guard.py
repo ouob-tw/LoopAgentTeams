@@ -11,7 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from routing import ROUTES, client, route
+from routing import ROUTES, check_reason, client, route
 _spec = importlib.util.spec_from_file_location('block_broadcast', HERE / 'block-broadcast.py')
 shell = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(shell)
@@ -171,6 +171,8 @@ def allowed(launch):
         client(model, launch['client'])
         if policy.get('HCOM_USER_MODEL') and not vendor:
             vendor = launch['client']
+        if task:
+            check_reason(task, policy.get('HCOM_COMPLEX_REASON'))
         names = [task] if task else (['qa'] if 'HCOM_QA' in policy else ROUTES)
         explicit = policy.get('HCOM_USER_MODEL') or (not vendor and policy.get('HCOM_SKILL_MODEL'))
         return any((model, launch['effort']) in route(
@@ -234,7 +236,8 @@ def main():
         print('\n'.join(lines), file=sys.stderr)
         return 2
     if any(not allowed(launch) for launch in found):
-        print('Blocked: model, client or effort outside the route. Use spawn.py plan TASK '
+        print('Blocked: model, client or effort outside the route, or backend-complex without '
+              'HCOM_COMPLEX_REASON=modules|interface|unknown-cause. Use spawn.py plan TASK '
               'or --model for a verified user override.', file=sys.stderr)
         return 2
     started = [launch for launch in found if launch['go']]  # without --go hcom only previews

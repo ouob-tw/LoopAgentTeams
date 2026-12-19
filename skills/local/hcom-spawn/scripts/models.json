@@ -12,8 +12,8 @@
   "routes": {
     "frontend": ["sonnet medium", "opus medium high xhigh", "fable medium"],
     "frontend-complex": ["opus medium high xhigh", "fable medium"],
-    "backend": ["sol medium", "astra medium high xhigh", "fable medium high"],
-    "backend-complex": ["astra medium high xhigh", "fable medium high"],
+    "backend": ["sol medium", "opus medium high", "astra high", "fable medium high"],
+    "backend-complex": ["opus medium high", "astra high", "fable medium high"],
     "mechanical": ["sonnet low medium", "opus medium high xhigh", "fable medium"],
     "security": ["opus high xhigh", "fable medium"],
     "review": ["astra medium high"],
@@ -24,6 +24,7 @@
     "advisor-claude-unattended": ["fable medium"],
     "analyst": ["fable medium high xhigh"]
   },
+  "complex_reasons": ["modules", "interface", "unknown-cause"],
   "qa_sol": ["passkey", "virtual-authenticator", "expiry", "revocation", "unauthenticated"],
   "unavailable": {"analyst": ["astra medium"]},
   "claude": {
@@ -31,5 +32,5 @@
     "review": ["opus medium high"], "qa": ["sonnet medium high xhigh"],
     "qa-sol": ["sonnet medium high xhigh"]
   },
-  "codex": {"advisor-codex": "advisor-codex", "review": "review", "qa-sol": "qa-sol", "default": ["qa-sol medium high xhigh"]}
+  "codex": {"advisor-codex": "advisor-codex", "backend": ["sol medium", "astra high"], "backend-complex": ["astra high"], "review": "review", "qa-sol": "qa-sol", "default": ["qa-sol medium high xhigh"]}
 }

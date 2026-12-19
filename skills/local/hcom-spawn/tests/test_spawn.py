@@ -65,7 +65,7 @@ printf "%s\n" "$@"
             ('advisor-claude', 'claude-opus-5-5 high'),
             ('advisor-claude-unattended', 'claude-fable-5-2 medium'),
             ('backend --vendor claude --skill-model gpt-6.3-astra', 'claude-sonnet-5-5 medium'),
-            ('backend-complex --vendor claude', 'claude-opus-5-5 medium'),
+            ('backend-complex --vendor claude --complex-reason modules', 'claude-opus-5-5 medium'),
             ('review --vendor codex', 'gpt-6.3-astra medium'),
             ('review --vendor claude', 'claude-opus-5-5 medium'),
             ('security --vendor codex', 'gpt-6.1-sol medium'),
@@ -77,6 +77,20 @@ printf "%s\n" "$@"
         ]:
             with self.subTest(options=options):
                 self.assertEqual(json.loads(self.cli('plan', *options.split())[0])[0], expected.split())
+        for options, expected in [
+            ('backend', [['gpt-6.2-sol', 'medium'], ['claude-opus-5-5', 'medium'],
+                         ['claude-opus-5-5', 'high'], ['gpt-6.3-astra', 'high'],
+                         ['claude-fable-5-2', 'medium'], ['claude-fable-5-2', 'high']]),
+            ('backend-complex --complex-reason interface', [['claude-opus-5-5', 'medium'], ['claude-opus-5-5', 'high'],
+                                 ['gpt-6.3-astra', 'high'], ['claude-fable-5-2', 'medium'],
+                                 ['claude-fable-5-2', 'high']]),
+            ('backend --vendor codex', [['gpt-6.2-sol', 'medium'], ['gpt-6.3-astra', 'high']]),
+            ('backend-complex --vendor codex --complex-reason unknown-cause', [['gpt-6.3-astra', 'high']]),
+        ]:
+            with self.subTest(options=options):
+                self.assertEqual(json.loads(self.cli('plan', *options.split())[0]), expected)
+        self.cli('plan', 'backend-complex', code=2)
+        self.cli('plan', 'backend-complex', '--complex-reason', 'big', code=2)
         for reason in ['passkey', 'virtual-authenticator', 'expiry', 'revocation', 'unauthenticated']:
             self.assertEqual(json.loads(self.cli('plan', 'qa', '--qa', reason, '--vendor', 'codex')[0]),
                              [['gpt-6.1-sol', 'medium'], ['gpt-6.1-sol', 'high'], ['gpt-6.3-astra', 'medium']])

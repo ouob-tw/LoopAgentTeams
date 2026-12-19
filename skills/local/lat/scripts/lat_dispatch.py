@@ -15,7 +15,8 @@ import lat_session as session
 
 HERE = Path(__file__).resolve().parent
 SPAWN = HERE.parents[1] / 'hcom-spawn/scripts/spawn.py'
-OPTIONS = ('vendor', 'model', 'skill-model', 'effort', 'cap', 'qa')
+OPTIONS = ('vendor', 'model', 'skill-model', 'effort', 'cap', 'qa', 'complex-reason')
+SPLIT_AT = 6  # normal tickets carry 4-5 acceptance items; #903 had 8 and #908 had 11
 
 
 def before_spawn(name):
@@ -170,7 +171,7 @@ def dispatch(args):
         if pending:
             raise ValueError('Unverified ledger. Use ledger show and confirm each row.')
         args.tag = args.tag or f"{record['agent']}-r{record['round']}-{doc['next_id']}"
-        ledger.add(doc, args)
+        ledger.add(doc, args, split_at=SPLIT_AT if args.stage == 'impl' else None)
         row = doc['items'][-1]
         if row['status'] == 'blocked' or any(doc['items'][i - 1]['status'] != 'done' for i in args.depends):
             raise ValueError('Finish dependencies before dispatch')
