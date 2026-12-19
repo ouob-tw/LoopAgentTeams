@@ -208,7 +208,7 @@
 <RecordTabs {tabs} bind:tab ariaLabel="主控的紀錄" translateTab="transcript">
 	{#snippet panel(id)}
 		{#if id === 'transcript'}
-			<Transcript {controller} {asks} {reports} questions={withAnswered(questions, answered)} {questionCards} {reportCard} {target} {opens} {onplaced} {onunplaced} {card} {copy} {sentLook} {onseen} onsentdone={() => (sentLook = null)} bind:usage />
+			<Transcript {controller} folder={controller.workspace} {asks} {reports} questions={withAnswered(questions, answered)} {questionCards} {reportCard} {target} {opens} {onplaced} {onunplaced} {card} {copy} {sentLook} {onseen} onsentdone={() => (sentLook = null)} bind:usage />
 		{:else if id === 'review'}
 			{#key controller.id}<ReviewPanel {controller} {questions} {onopen} />{/key}
 		{:else if id === 'screen'}

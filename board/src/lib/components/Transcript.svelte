@@ -22,6 +22,7 @@
 	import { formatTime } from '#lib/board/format.ts';
 	import { splitAttachments } from '#lib/board/attachments.ts';
 	import { answering } from '#lib/board/answering.svelte.ts';
+	import { issueTrackers } from '#lib/board/issue-trackers.svelte.ts';
 	import { RenderedMarkdown } from '#lib/board/markdown.ts';
 	import { watchSeen } from '#lib/board/seen-reports.ts';
 	import { keepReadingPlace, type ReadingPlace } from '#lib/board/reading-place.ts';
@@ -68,6 +69,7 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 
 	let {
 		controller,
+		folder = null,
 		feed = 'controller',
 		reports = [],
 		questions = [],
@@ -87,6 +89,8 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	}: {
 		/** Whose conversation; an agent's is its session ID, its HCOM name or else its tab's title, and no report time. */
 		controller: Pick<Controller, 'id' | 'hcomName' | 'lastReportAt'>;
+		/** The folder it works in, whose tracker its ticket numbers link to; null when not known. */
+		folder?: string | null;
 		/** A controller's conversation, or an agent's on the Herdr 分頁. */
 		feed?: TranscriptFeed;
 		/** This controller's reports in the inbox: the texts they carry are marked as reports. */
@@ -194,6 +198,12 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 	/** The texts' HTML and their translations', by `seq`: a push renders only what is new. */
 	const markdown = new RenderedMarkdown();
 	const translatedMarkdown = new RenderedMarkdown();
+	const tracker = $derived(issueTrackers.get(folder));
+	// With each page that comes in too: a conversation left open for days hears of newer tickets.
+	$effect(() => {
+		void view;
+		void issueTrackers.load(folder);
+	});
 
 	/** The same list as last time while its entries are the same: every board push hands the page
 	 *  new copies of them, and what is worked out from them is worked out again only when they change. */
@@ -921,17 +931,17 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 					<p class="meta translating" role="status"><span class="spinning" aria-hidden="true"><LoaderCircle size="1em" /></span>翻譯中</p>
 				{/if}
 				{#if translation?.status === 'pending' && translation.partial}
-					<div class="text md" lang="zh-Hant-TW" data-partial>{@html translatedMarkdown.html(seq, translation.partial)}</div>
+					<div class="text md" lang="zh-Hant-TW" data-partial>{@html translatedMarkdown.html(seq, translation.partial, tracker)}</div>
 				{:else if translation?.status === 'done'}
-					<div class="text md" lang="zh-Hant-TW">{@html translatedMarkdown.html(seq, translation.text)}</div>
+					<div class="text md" lang="zh-Hant-TW">{@html translatedMarkdown.html(seq, translation.text, tracker)}</div>
 					<button class="fold original-toggle" aria-expanded={!!originals[`n${seq}`]} onclick={() => (originals[`n${seq}`] = !originals[`n${seq}`])}>
 						{originals[`n${seq}`] ? '收起原文' : '看原文'}
 					</button>
 					{#if originals[`n${seq}`]}
-						<div class="text md original" lang="en">{@html markdown.html(seq, note)}</div>
+						<div class="text md original" lang="en">{@html markdown.html(seq, note, tracker)}</div>
 					{/if}
 				{:else}
-					<div class="text md">{@html markdown.html(seq, note)}</div>
+					<div class="text md">{@html markdown.html(seq, note, tracker)}</div>
 					{#if translation?.status === 'failed'}
 						<p class="untranslated">翻譯失敗，顯示原文（{translation.reason}）</p>
 					{/if}
@@ -1011,22 +1021,22 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 							<CopyButton text={segment.item.text} />
 							{#if translation?.status === 'pending' && translation.partial}
 								<!-- Codex is still writing it: its complete sentences so far, in place of the original. -->
-								<div class="text md" lang="zh-Hant-TW" data-partial>{@html translatedMarkdown.html(segment.item.seq, translation.partial)}</div>
+								<div class="text md" lang="zh-Hant-TW" data-partial>{@html translatedMarkdown.html(segment.item.seq, translation.partial, tracker)}</div>
 							{:else if translation?.status === 'done'}
-								<div class="text md" lang="zh-Hant-TW">{@html translatedMarkdown.html(segment.item.seq, translation.text)}</div>
+								<div class="text md" lang="zh-Hant-TW">{@html translatedMarkdown.html(segment.item.seq, translation.text, tracker)}</div>
 								<button class="fold original-toggle" aria-expanded={!!originals[segment.key]} onclick={() => (originals[segment.key] = !originals[segment.key])}>
 									{originals[segment.key] ? '收起原文' : '看原文'}
 								</button>
 								{#if originals[segment.key]}
-									<div class="text md original" lang="en">{@html markdown.html(segment.item.seq, segment.item.text)}</div>
+									<div class="text md original" lang="en">{@html markdown.html(segment.item.seq, segment.item.text, tracker)}</div>
 								{/if}
 							{:else if segment.item.kind === 'user'}
 								<!-- What the user attached from the board shows as the files themselves. -->
 								{@const parts = splitAttachments(segment.item.text)}
-								{#if parts.body.trim()}<div class="text md">{@html markdown.html(segment.item.seq, parts.body)}</div>{/if}
+								{#if parts.body.trim()}<div class="text md">{@html markdown.html(segment.item.seq, parts.body, tracker)}</div>{/if}
 								<AttachmentList paths={parts.paths} />
 							{:else}
-								<div class="text md">{@html markdown.html(segment.item.seq, segment.item.text)}</div>
+								<div class="text md">{@html markdown.html(segment.item.seq, segment.item.text, tracker)}</div>
 								{#if translation?.status === 'failed'}
 									<p class="untranslated">翻譯失敗，顯示原文（{translation.reason}）</p>
 								{/if}

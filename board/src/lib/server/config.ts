@@ -131,6 +131,8 @@ export interface BoardConfig {
 	/** Command that runs a Codex app server as the user's own, to list the skills Codex can call in a folder. */
 	skillsCommand: string[];
 	skillsTimeoutMs: number;
+	/** Command that runs the GitHub CLI; the board appends `api …` to read a tracker's newest number, nothing else. */
+	ghCommand: string[];
 	/** How many Codex app servers translate at once; more requests wait their turn. */
 	translateConcurrency: number;
 	/** How long a saved translation is kept after it was last used. */
@@ -431,6 +433,7 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		translateTimeoutMs: seconds(env.LAT_BOARD_TRANSLATE_TIMEOUT_SECONDS, 60_000),
 		haikuCommand: commandFrom(env, 'LAT_BOARD_HAIKU_COMMAND') ?? [...TEXT_ONLY_CLAUDE],
 		skillsCommand: commandFrom(env, 'LAT_BOARD_SKILLS_COMMAND') ?? defaultSkillsCommand(env),
+		ghCommand: commandFrom(env, 'LAT_BOARD_GH_COMMAND') ?? ['gh'],
 		skillsTimeoutMs: seconds(env.LAT_BOARD_SKILLS_TIMEOUT_SECONDS, 15_000),
 		translateConcurrency: Math.max(1, Math.floor(Number(env.LAT_BOARD_TRANSLATE_CONCURRENCY)) || 3),
 		// Days: read as seconds, then a second becomes a day.

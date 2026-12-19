@@ -27,6 +27,8 @@ export interface RecordedSession extends RunSession {
 	taskName: string;
 	runId: string;
 	startedAt: number;
+	/** The folder the task's agent works in. */
+	folder?: string;
 }
 
 /**
@@ -50,7 +52,7 @@ type TaskOf = Pick<AutomationTask, 'id' | 'name' | 'agent'>;
 
 /** The run's conversations, each with its task and run. */
 export const recordedOf = (task: TaskOf, run: AutomationRun): RecordedSession[] =>
-	runSessions(run, task.agent?.client).map((session) => ({ ...session, taskId: task.id, taskName: task.name, runId: run.id, startedAt: run.startedAt }));
+	runSessions(run, task.agent?.client).map((session) => ({ ...session, taskId: task.id, taskName: task.name, runId: run.id, startedAt: run.startedAt, ...(task.agent?.folder ? { folder: task.agent.folder } : {}) }));
 
 /** The recorded conversation with this session ID among the tasks' runs; null when none recorded it. */
 export function findRecorded(sessionId: string, tasks: Iterable<{ task: TaskOf; runs: Iterable<AutomationRun> }>): RecordedSession | null {

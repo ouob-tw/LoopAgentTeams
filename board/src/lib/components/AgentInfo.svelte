@@ -177,7 +177,7 @@
 
 <!-- All stay mounted, so the conversation keeps its place and its live feed. -->
 <div class="tabpanel" role="tabpanel" id="agent-panel-transcript" aria-labelledby="agent-tab-transcript" hidden={tab !== 'transcript'}>
-	<Transcript controller={speaker} feed="agent" {asks} bind:usage />
+	<Transcript controller={speaker} folder={agent.folder} feed="agent" {asks} bind:usage />
 </div>
 <div class="tabpanel" role="tabpanel" id="agent-panel-screen" aria-labelledby="agent-tab-screen" hidden={tab !== 'screen'}>
 	<ScreenPanel agentId={agent.id} active={tab === 'screen'} unavailable={agent.inHerdr ? null : SCREEN_NOT_LISTED_TEXT} />
