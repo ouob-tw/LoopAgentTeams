@@ -169,6 +169,17 @@ export async function paneTab(config: BoardConfig, paneId: string): Promise<{ ta
 	return { tab: pane.tab_id, workspace: pane.workspace_id };
 }
 
+/** Every open pane: its tab, and whether Herdr sees an agent in it; or why they cannot be told. */
+export async function openPanes(config: BoardConfig): Promise<{ panes: { id: string; tab: string; agent: boolean }[] } | { reason: string }> {
+	const panes = await herdr(config, ['pane', 'list']);
+	if ('reason' in panes) return { reason: `讀不到 Herdr 的窗格清單：${panes.reason}` };
+	const paneList = panes.result.panes;
+	if (!Array.isArray(paneList) || !paneList.every((pane) => typeof pane?.pane_id === 'string' && typeof pane?.tab_id === 'string')) {
+		return { reason: '讀不到 Herdr 的窗格清單：輸出不是預期的格式' };
+	}
+	return { panes: paneList.map((pane) => ({ id: pane.pane_id, tab: pane.tab_id, agent: Boolean(pane.agent) })) };
+}
+
 /** A workspace's tabs, all of them in the order Herdr shows them, plain terminal tabs included;
  *  or why they cannot be told. */
 export async function workspaceTabs(

@@ -40,7 +40,7 @@ afterAll(async () => {
 });
 beforeEach(() => {
 	fixture.setClock(START);
-	for (const name of ['hcom-calls.jsonl', 'hcom.json', 'hcom-added.json', 'hcom-locked-count.txt']) rmSync(join(dir, name), { force: true });
+	for (const name of ['hcom-calls.jsonl', 'hcom.json', 'hcom-added.json', 'hcom-locked-count.txt', 'hcom-gave-up-count.txt']) rmSync(join(dir, name), { force: true });
 	writeFileSync(
 		join(dir, 'herdr.json'),
 		JSON.stringify({
@@ -165,4 +165,19 @@ test('four locks in a row launch the checker four times and fail the check namin
 	const launches = hcomCalls().filter((call) => call.args[0] === 'codex');
 	expect(launches).toHaveLength(4);
 	expect(addedAgents().filter((agent) => agent.tag === tagOf(launches[0]!))).toHaveLength(0);
+});
+
+test('a task agent hcom names and then gives up on the lock is retried by the run, its empty tab closed', async () => {
+	const task = await create();
+	// Calls: 1 task agent (named, then given up), 2 its `stop`, 3 the retry.
+	hcomPlan([null, null, { name: 'auto-b' }], { tagPrefix: 'none', times: 0 });
+	const plan = JSON.parse(readFileSync(join(dir, 'hcom.json'), 'utf8'));
+	writeFileSync(join(dir, 'hcom.json'), JSON.stringify({ ...plan, launchGivesUp: { times: 1, detail: 'Failed to spawn PTY: failed to persist PTY process: database is locked: Error code 5: database is locked' } }));
+	const response = await send(`/api/automation/${task.id}/run`, 'POST');
+	const started = (await response.json()) as AutomationRun;
+	await runWhen(task.id, started.id, (run) => run.sessionId === 's-auto-b', 'the retried task agent to be listed');
+	expect(hcomCalls().map((call) => call.args[0])).toEqual(['claude', 'stop', 'claude']);
+	const tabs = (JSON.parse(readFileSync(join(dir, 'herdr.json'), 'utf8')).tabs as { label: string }[]).map((tab) => tab.label);
+	expect(tabs.filter((label) => label.includes('gone'))).toEqual([]);
+	replyAndWait('auto-b', '報告做好了\nFAIL');
 });

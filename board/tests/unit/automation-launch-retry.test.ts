@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import type { Cut } from '../../src/lib/server/automation-agent.ts';
-import { closeHalfLaunched, launchWithLockRetry, LAUNCH_LOCK_WAITS_MS, pauseUnlessHalted } from '../../src/lib/server/automation-host.ts';
+import { closeHalfLaunched, LAUNCH_LOCK_WAITS_MS } from '../../src/lib/server/automation-host.ts';
+import { launchWithRetry, pauseUnlessHalted } from '../../src/lib/server/launch-retry.ts';
 import type { BoardConfig } from '../../src/lib/server/config.ts';
 
 const LOCKED = 'hcom 啟動失敗：Failed to spawn PTY: failed to persist PTY process: database is locked: Error code 5';
 const MIN = 60_000;
-type Result = Awaited<ReturnType<Parameters<typeof launchWithLockRetry>[0]['attempt']>>;
+type Result = Awaited<ReturnType<Parameters<typeof launchWithRetry<{ name: string; workspace: string | null }>>[0]['attempt']>>;
 
 /** A launch whose answers come in turn; records the waits and how many times it was cleaned up. */
 function rig(answers: Result[], haltDuring?: { atWait: number; cut: Cut }, cleanups: (string | null)[] = []) {
@@ -19,7 +20,8 @@ function rig(answers: Result[], haltDuring?: { atWait: number; cut: Cut }, clean
 	return {
 		seen,
 		run: () =>
-			launchWithLockRetry({
+			launchWithRetry({
+				waitsMs: LAUNCH_LOCK_WAITS_MS,
 				attempt: async () => answers[seen.attempts++]!,
 				cleanup: async () => (seen.cleanups++, cleanups.length ? (cleanups.shift() ?? null) : seen.cleanupAnswer),
 				halted: () => cut,
@@ -101,7 +103,8 @@ test('a stop arriving while the second cleanup runs is not launched over', async
 	let attempts = 0;
 	const answers = [...locked(1), { ok: true as const, name: 'n', workspace: null }];
 	const cleanups: (string | null)[] = ['hcom: database is locked', null];
-	const result = await launchWithLockRetry({
+	const result = await launchWithRetry({
+				waitsMs: LAUNCH_LOCK_WAITS_MS,
 		attempt: async () => answers[attempts++]!,
 		cleanup: async () => {
 			const answer = cleanups.shift() ?? null;

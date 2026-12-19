@@ -52,6 +52,7 @@ import {
 	type WorkspaceChoice
 } from './herdr.ts';
 import { queued, typedText } from './send.ts';
+import { clearFailedLaunch, launchWithRetry, startFailure } from './launch-retry.ts';
 import { launchDefaults } from './client-settings.ts';
 import { modelOptionsNow } from './agy-models.ts';
 import { appendTo, readLines } from './sent-log.ts';
@@ -214,8 +215,9 @@ export async function frontWhileLaunching(
 	}
 }
 
-/** Start a launch. A test device's request makes it the owner of the agent once it runs. */
-export async function startLaunch(board: Board, request: LaunchRequest, from: { taskId?: string } = {}): Promise<{ status: number; body: LaunchResponse }> {
+/** Start a launch. A test device's request makes it the owner of the agent once it runs.
+ *  `retryWaitsMs`: the waits before each retry of one hcom failed for a moment, else the board's. */
+export async function startLaunch(board: Board, request: LaunchRequest, from: { taskId?: string; retryWaitsMs?: readonly number[] } = {}): Promise<{ status: number; body: LaunchResponse }> {
 	// LAT runs only in the clients its session scripts know: nothing is started or logged (#944).
 	if (!request.agent && !isLatClient(request.client)) return { status: 409, body: { ok: false, reason: AGY_NO_LAT_REASON, entry: null, logError: null } };
 	const owner = actingTestDevice()?.id ?? null;
@@ -237,7 +239,7 @@ export async function startLaunch(board: Board, request: LaunchRequest, from: { 
 				: { kind: 'agent', launchId: id, workspace: request.agent?.from ?? (request.workspace?.kind === 'existing' ? request.workspace.id : null) };
 		const trustStop = await askTrustFirst(board, request, origin);
 		return await inLaunchQueue(async () => {
-			const made = await attempt(board, request, owner, id, trustStop);
+			const made = await attempt(board, request, owner, id, from.retryWaitsMs ?? board.config.launchRetryWaitsMs, trustStop);
 			return { value: { status: made.status, body: made.body }, follow: made.follow };
 		});
 	} finally {
@@ -262,6 +264,7 @@ async function attempt(
 	request: LaunchRequest,
 	owner: string | null,
 	id: string,
+	retryWaitsMs: readonly number[],
 	trustStop: string | null = null
 ): Promise<{ status: number; body: LaunchResponse; follow?: Promise<void> }> {
 	const config = board.config;
@@ -313,51 +316,69 @@ async function attempt(
 	else {
 		// Its project is known now.
 		if (!agent) board.launchBegun(entry);
-		front = frontTab(config, entry.herdrWorkspace!, await tabsBefore(config, entry.herdrWorkspace!));
+		const workspace = entry.herdrWorkspace!;
+		const before = await tabsBefore(config, workspace);
 		let named: string | null = null;
 		// The form's mode goes in the log as soon as hcom names the controller, before it can activate.
-		let modeLogged = false;
+		let modeLoggedFor: string | null = null;
 		const logMode = (hcomName: string) => {
-			if (!request.mode || modeLogged) return;
+			if (!request.mode || modeLoggedFor === hcomName) return;
 			appendMode(appendTo(config.stateDir), { id: randomUUID(), launchId: entry.id, hcomName, mode: request.mode, time: new Date(config.now()).toISOString() });
-			modeLogged = true;
+			modeLoggedFor = hcomName;
 		};
 		const skipApprovals = entry.client === 'claude' || (entry.client === 'agy' && agyGuarded(config.agyHooksFile));
 		if (entry.client === 'agy' && !skipApprovals) entry.note = AGY_UNGUARDED_NOTE;
-		const launching = launchAgent(config, {
-			client: entry.client,
-			folder: prepared.startIn,
-			herdrWorkspace: entry.herdrWorkspace!,
-			prompt: agent ? entry.text : latCommand(entry.client, entry.text),
-			...(agent?.tag ? { tag: agent.tag } : {}),
-			// A new Claude starts in bypass-permissions mode, and agy with its approvals off when host-guard watches it. Not in modelArgs: hcom repeats it on resumes (see permission.ts).
-			extraArgs: [...(skipApprovals ? ['--dangerously-skip-permissions'] : []), ...modelArgs(entry.client, request)],
-			onName: (name) => {
-				named = name;
-				// Named before hcom is done; a session bound under the name before is not this one.
-				const earlierSessions = prepared.bound.filter((controller) => controller.hcom_name === name).map((controller) => controller.session_id);
-				if (!agent) board.launchBegun({ ...entry, hcomName: name, earlierSessions });
-				try {
-					logMode(name);
-				} catch {
-					// Tried again once the launch command is done.
+		const open = async () => {
+			named = null;
+			const tab = (front = frontTab(config, workspace, before));
+			const launching = launchAgent(config, {
+				client: entry.client,
+				folder: prepared.startIn,
+				herdrWorkspace: workspace,
+				prompt: agent ? entry.text : latCommand(entry.client, entry.text),
+				...(agent?.tag ? { tag: agent.tag } : {}),
+				// A new Claude starts in bypass-permissions mode, and agy with its approvals off when host-guard watches it. Not in modelArgs: hcom repeats it on resumes (see permission.ts).
+				extraArgs: [...(skipApprovals ? ['--dangerously-skip-permissions'] : []), ...modelArgs(entry.client, request)],
+				onName: (name) => {
+					named = name;
+					// Named before hcom is done; a session bound under the name before is not this one.
+					const earlierSessions = prepared.bound.filter((controller) => controller.hcom_name === name).map((controller) => controller.session_id);
+					if (!agent) board.launchBegun({ ...entry, hcomName: name, earlierSessions });
+					try {
+						logMode(name);
+					} catch {
+						// Tried again once the launch command is done.
+					}
 				}
+			});
+			early = frontWhileLaunching(config, () => (named ? { name: named } : null), tab, launching);
+			const launched = await launching;
+			entry.outcome = launched.outcome;
+			entry.hcomName = launched.hcomName;
+			entry.error = launched.reason;
+			// hcom answers before the client runs: what it says of the agent after that counts.
+			const gaveUp = launched.outcome === 'started' && launched.hcomName ? await startFailure(config, launched.hcomName) : null;
+			if (gaveUp) {
+				entry.outcome = 'failed';
+				entry.error = `hcom 啟動失敗：${gaveUp}`;
 			}
+			return entry.outcome === 'failed' ? { ok: false as const, reason: entry.error ?? '原因不明' } : { ok: true as const };
+		};
+		const opened = await launchWithRetry<object>({
+			attempt: open,
+			cleanup: () => clearFailedLaunch(config, { name: entry.hcomName, workspace, before, folder: prepared.startIn }),
+			waitsMs: retryWaitsMs
 		});
-		early = frontWhileLaunching(config, () => (named ? { name: named } : null), front, launching);
-		const launched = await launching;
-		entry.outcome = launched.outcome;
-		entry.hcomName = launched.hcomName;
-		entry.error = launched.reason;
-		if (launched.hcomName && !modeLogged) {
+		if (!opened.ok) entry.error = opened.reason;
+		if (entry.hcomName) {
 			try {
-				logMode(launched.hcomName);
+				logMode(entry.hcomName);
 			} catch (error) {
 				entry.error ??= `模式紀錄寫入失敗：${(error as Error).message}`;
 			}
 		}
 		entry.earlierSessions = prepared.bound
-			.filter((controller) => controller.hcom_name === launched.hcomName)
+			.filter((controller) => controller.hcom_name === entry.hcomName)
 			.map((controller) => controller.session_id);
 	}
 
