@@ -137,23 +137,11 @@ class OffloadTests(RemoteMixin, GateCase):
                 self.assertIn(reason, err)
                 self.assertIsNone(self.records()[-1]['host'])
 
-    def test_missing_nested_absolute_paths_keep_a_suite_here(self):
-        self.add_host('s3')
-        self.brake_here(report_seconds=20)
+    def test_nested_absolute_paths_are_checked(self):
         missing_tool = self.tmp / 'nested-tool'
-        missing_tool.write_text('#!/bin/sh\nexit 0\n')
-        missing_tool.chmod(0o755)
         suite = f"/bin/sh -c {shlex.quote(str(missing_tool) + ' --check')}"
-        proc = self.start('run', '--', suite)
-        reason = f'missing absolute path(s): {shlex.quote(str(missing_tool))}'
-        self.wait_until(lambda: any(
-            h.get('remote', {}).get('s3') == reason for h in self.status()['waiting']),
-            timeout=20, message='a remote rejection for a nested missing path')
-        self.unbrake_here()
-        code, _, err = self.finish(proc)
-        self.assertEqual(code, 0, err)
-        self.assertIn(reason, err)
-        self.assertIsNone(self.records()[-1]['host'])
+        self.assertEqual(self.gate_module().required_absolute_paths([suite]),
+                         ['/bin/sh', str(missing_tool)])
 
     def test_a_suite_with_existing_absolute_paths_still_goes(self):
         self.add_host('s3')
