@@ -152,6 +152,24 @@ echo "$CLAUDE_CONFIG_DIR$CODEX_HOME" > "$HOME/home"
         self.run_cli('ledger', 'cancel', '1', '--reason', 'replaced')
         self.dispatch('--files', 'a.py', stage='impl')
 
+    def test_large_impl_ticket_warns_and_complex_needs_reason(self):
+        def run(*args, stage='impl'):
+            return subprocess.run([sys.executable, self.cli, 'dispatch', '--ticket', '#897',
+                                   '--stage', stage, '--goal', 'Build', '--skills', 'lat', *args],
+                                  cwd=self.work, env=self.env, capture_output=True, text=True)
+        (self.root / 'issue').write_text(json.dumps({'body': '- [ ] a\n' * 7}))
+        result = run('--files', 'a.py')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('7 acceptance items', result.stderr)
+        self.assertNotIn('acceptance items', run('--files', 'b.py', stage='qa').stderr)
+        (self.root / 'issue').write_text(json.dumps({'body': '- [ ] a\n' * 6}))
+        self.assertNotIn('acceptance items', run('--files', 'c.py').stderr)
+        refused = run('--files', 'd.py', '--task', 'backend-complex')
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('--complex-reason', refused.stderr)
+        self.assertEqual(run('--files', 'e.py', '--task', 'backend-complex',
+                             '--complex-reason', 'modules').returncode, 0)
+
     def test_review_sizing_from_committed_diff(self):
         def git(*args):
             return subprocess.check_output(['git', '-c', 'user.name=t', '-c', 'user.email=t@t',

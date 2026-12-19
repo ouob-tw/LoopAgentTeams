@@ -158,10 +158,14 @@ STAGES = 'impl review qa-draft qa merge spec-review research advisor other'.spli
 KINDS = ('file', 'commit', 'gate')
 
 
-def add(doc, args):
+def add(doc, args, split_at=None):
     data = issue(doc['workspace'], args.ticket)
     if data and not re.search(r'^\s*- \[ \]\s+\S', data['body'], re.M):
         raise ValueError('Add a - [ ] acceptance criterion to the ticket first')
+    items = len(re.findall(r'^\s*- \[[ xX]\]\s+\S', data['body'], re.M)) if data else 0
+    if split_at and items > split_at:
+        print(f'Warning: {args.ticket} has {items} acceptance items (over {split_at}). '
+              'Consider splitting it into smaller tickets before implementation.', file=sys.stderr)
     if any(dep < 1 or dep >= doc['next_id'] for dep in args.depends):
         raise ValueError('Choose existing dependency IDs')
     fields = {key.replace('-', '_'): getattr(args, key.replace('-', '_')) for key in CARD}

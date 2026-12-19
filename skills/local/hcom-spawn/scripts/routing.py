@@ -8,6 +8,15 @@ LEVELS = TABLE['efforts']
 MODELS = TABLE['models']
 ROUTES = TABLE['routes']
 PERMISSION = {'codex': '--yolo', 'claude': '--dangerously-skip-permissions'}
+REASONS = TABLE['complex_reasons']
+
+
+def check_reason(task, reason):
+    """backend-complex costs the most; dispatch must say which condition makes it complex."""
+    if task == 'backend-complex' and reason not in REASONS:
+        raise ValueError('backend-complex needs --complex-reason ' + '|'.join(REASONS)
+                         + ' (3+ modules, data or interface change, cause unknown after one attempt);'
+                         + ' otherwise use backend')
 
 
 def client(model, vendor=None):
