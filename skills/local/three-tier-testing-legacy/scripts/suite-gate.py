@@ -2510,6 +2510,9 @@ def required_absolute_paths(argv):
         while command:
             head = os.path.basename(command[0])
             paths.append(command[0])
+            if (body := _shell_body_index(command)) is not None:
+                paths.extend(required_absolute_paths([command[body]]))
+                break
             if head == 'env':
                 env_words = command[1:]
                 i = 0
@@ -2533,8 +2536,7 @@ def required_absolute_paths(argv):
                 break
         for word in assignments:
             value = word.split('=', 1)[1]
-            parts = value.split(':')
-            paths.extend(parts if all(p.startswith('/') for p in parts) else [value])
+            paths.extend([value] if '://' in value else value.split(':'))
     # Absolute paths are passed unchanged even if they name something inside the local
     # checkout. Paths with shell expansions cannot be checked before the command runs.
     return list(dict.fromkeys(path for path in paths

@@ -148,6 +148,9 @@ class OffloadTests(RemoteMixin, GateCase):
         gate = self.gate_module()
         cases = {
             'command -p /opt/lt/tool --check': ['/opt/lt/tool'],
+            'env PATH=/opt/sdk/bin:$PATH flutter test': ['/opt/sdk/bin'],
+            "timeout 600 bash -c 'JAVA_HOME=/opt/jdk ./gradlew test'": ['/opt/jdk'],
+            "env FOO=1 sh -c '/opt/t'": ['/opt/t'],
             'xvfb-run -a /opt/lt/x': ['/opt/lt/x'],
             'time /opt/lt/t': ['/opt/lt/t'],
             'env FOO=bar timeout 30 /home/u/lt': ['/home/u/lt'],
