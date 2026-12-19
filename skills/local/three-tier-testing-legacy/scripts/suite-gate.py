@@ -2338,7 +2338,7 @@ def unprepared_no_sync(text, cwd, project, projects):
     the shell text run in cwd lands in, or None: such a call installs nothing and the gate
     prepares only `project`."""
     try:
-        commands = split_commands(text)
+        commands = [words for words, *_ in _simple_commands(text)] + split_commands(text)
     except UnreadableShellInput:
         return None
     for words in commands:
@@ -2500,29 +2500,28 @@ def required_absolute_paths(argv):
     """Literal executable and environment paths that must exist off-host as written."""
     try:
         text = argv[0] if len(argv) == 1 else shlex.join(argv)
-        commands = split_commands(text)
+        commands = [words for words, *_ in _simple_commands(text)] + split_commands(text)
     except (UnreadableShellInput, ValueError):
         return []
     paths = []
     for words in commands:
         command = _strip_assignments(words)
         assignments = words[:len(words) - len(command)]
-        while command and os.path.basename(command[0]) in ('timeout', 'nice', 'command', 'exec', 'xvfb-run'):
+        while command:
             head = os.path.basename(command[0])
-            if head == 'timeout':
-                command = command[1:]
-                while command and command[0].startswith('-'):
-                    command = command[2:] if command[0] in ('-s', '--signal', '-k', '--kill-after') else command[1:]
-                command = command[1:] if command else command
-            elif head == 'nice':
-                command = command[1:]
-                if command and command[0] == '-n':
-                    command = command[2:]
-            else:
-                command = command[1:]
-        if command:
             paths.append(command[0])
-            if os.path.basename(command[0]) == 'env':
+            if head in ('timeout', 'nice', 'command', 'exec', 'xvfb-run'):
+                command = command[1:]
+                if head == 'timeout':
+                    while command and command[0].startswith('-'):
+                        command = command[2:] if command[0] in ('-s', '--signal', '-k', '--kill-after') else command[1:]
+                    command = command[1:]
+                else:
+                    if head == 'nice' and command and command[0] == '-n':
+                        command = command[2:]
+                    while command and command[0].startswith('-') and head in ('command', 'exec', 'nice'):
+                        command = command[1:]
+            elif head == 'env':
                 env_words = command[1:]
                 i = 0
                 while i < len(env_words) and env_words[i].startswith('-'):
@@ -2537,10 +2536,12 @@ def required_absolute_paths(argv):
                     else:
                         i += 1
                 env_words = env_words[i:]
-                program = _strip_assignments(env_words)
-                assignments += env_words[:len(env_words) - len(program)]
-                paths.extend(program[:1])
-        paths.extend(word.split('=', 1)[1] for word in assignments)
+                command = _strip_assignments(env_words)
+                assignments += env_words[:len(env_words) - len(command)]
+            else:
+                break
+        for word in assignments:
+            paths.extend(word.split('=', 1)[1].split(':'))
     # Absolute paths are passed unchanged even if they name something inside the local
     # checkout. Paths with shell expansions cannot be checked before the command runs.
     return list(dict.fromkeys(path for path in paths
@@ -2551,7 +2552,7 @@ def command_paths(root, cwd, text, files):
     file or a directory holding them, relative to cwd or absolute; [] when it names none. Words of text
     commands (echo, cat) count too: naming a marked file keeps a run here."""
     try:
-        commands = split_commands(text)
+        commands = [words for words, *_ in _simple_commands(text)] + split_commands(text)
     except UnreadableShellInput:
         return []
     found, base = [], Path(cwd).resolve()
@@ -5166,7 +5167,7 @@ def may_run_tests(text, cwd, depth):
     if depth > 5 or any(s in text for s in ('$(', '`', '<(', '>(')):
         return True
     try:
-        commands = split_commands(text)
+        commands = [words for words, *_ in _simple_commands(text)] + split_commands(text)
     except UnreadableShellInput:
         return True
     scripts = package_scripts(cwd) or {}
@@ -7697,7 +7698,7 @@ def read_state():
 def _variable_gate_hint(text):
     """A note for the block message when text runs `$VAR run` the hook cannot read as a gate."""
     try:
-        commands = split_commands(text)
+        commands = [words for words, *_ in _simple_commands(text)] + split_commands(text)
     except UnreadableShellInput:
         return ''
     if any(word.startswith('$') and words[i + 1:i + 2] == ['run']

@@ -141,7 +141,21 @@ class OffloadTests(RemoteMixin, GateCase):
         missing_tool = self.tmp / 'nested-tool'
         suite = f"/bin/sh -c {shlex.quote(str(missing_tool) + ' --check')}"
         self.assertEqual(self.gate_module().required_absolute_paths([suite]),
-                         [str(missing_tool)])
+                         ["/bin/sh", str(missing_tool)])
+
+
+    def test_wrapped_and_colon_paths_are_checked(self):
+        gate = self.gate_module()
+        cases = {
+            'command -p /opt/lt/tool --check': ['/opt/lt/tool'],
+            'env FOO=bar timeout 30 /home/u/lt': ['/home/u/lt'],
+            'PATH=/opt/sdk/bin:/usr/bin /bin/sh -c tool': ['/opt/sdk/bin', '/usr/bin', '/bin/sh'],
+        }
+        for suite, expected in cases.items():
+            with self.subTest(suite=suite):
+                got = gate.required_absolute_paths([suite])
+                for path in expected:
+                    self.assertIn(path, got)
 
     def test_a_suite_with_existing_absolute_paths_still_goes(self):
         self.add_host('s3')
