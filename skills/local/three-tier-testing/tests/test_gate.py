@@ -841,8 +841,11 @@ class RemoteMixin:
 
 class OffloadTests(RemoteMixin, GateCase):
     def gate_module(self):
-        from test_suite_gate import gate
-        return gate
+        try:
+            return gate
+        except NameError:
+            from test_suite_gate import gate as loaded_gate
+            return loaded_gate
 
     def test_missing_absolute_paths_keep_a_suite_here(self):
         self.add_host('s3')

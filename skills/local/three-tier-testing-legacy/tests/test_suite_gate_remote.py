@@ -362,8 +362,11 @@ class OffloadTests(RemoteMixin, GateCase):
             self.assertTrue(any(o.startswith('ConnectTimeout=') for o in call['options']))
 
     def gate_module(self):
-        from test_suite_gate import gate
-        return gate
+        try:
+            return gate
+        except NameError:
+            from test_suite_gate import gate as loaded_gate
+            return loaded_gate
 
     def test_a_pass_there_is_reused_here_and_status_shows_the_run_there(self):
         self.add_host('s3')
