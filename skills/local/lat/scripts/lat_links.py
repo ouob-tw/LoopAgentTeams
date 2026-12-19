@@ -23,6 +23,7 @@ OTHERS = ('pd', 'requests?', 'PRs?', 'retro', 'feedback items?', '請求', '編�
 REPO = re.compile(r'(?:-R|--repo)[\s=]+`?([\w.-]+/[\w.-]+)')
 GITHUB = re.compile(r'github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?\s')
 AUTOMATION = re.compile(r'auto(?:chk)?-[0-9a-f]{10}-[0-9a-f]{6}')  # The board's automation and checking agents.
+ISSUE_URL = re.compile(r'https?://github\.com/[\w.-]+/[\w.-]+/issues/[0-9]+')
 DAY, RETRY = 86400, 3600
 
 
@@ -115,8 +116,8 @@ def line(client, payload, workspace, state):
     if (client not in ('claude', 'codex') or payload.get('stop_hook_active') or not isinstance(message, str)
             or not to_user(client, payload)):
         return None
-    if not bare(message):
-        return None  # The usual case, before any file or network access.
+    if not bare(message) or ISSUE_URL.search(message):
+        return None  # One ticket link anywhere is enough: holding again for the rest only repeats the reply.
     folder = workspace()
     numbers = bare(message, neighbours(folder))
     repo = tracker(folder) if numbers else None

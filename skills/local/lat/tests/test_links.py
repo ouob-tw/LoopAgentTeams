@@ -86,6 +86,9 @@ class Stop(unittest.TestCase):
             self.assertEqual(self.stop(LINE, client, stop_hook_active=True), {})
             self.assertEqual(self.stop('#7 again', client, stop_hook_active=True), {})
             self.assertEqual(self.stop('Nothing named', client), {})
+            # One ticket link anywhere passes the whole reply, the other numbers included.
+            linked = '[#7](https://github.com/o/w/issues/7) done, #9 open'
+            self.assertEqual(self.stop(linked, client), {})
         self.assertEqual(self.calls.read_text(), 'call\n')  # One query a day, shared by the sessions.
 
     def test_only_replies_to_the_user(self):
