@@ -1,0 +1,158 @@
+"""Ticket numbers without a link in replies to the user (#948), through the Stop router."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SKILL = Path(__file__).resolve().parents[1]
+CLI = SKILL / 'scripts/lat.py'
+sys.path.insert(0, str(SKILL / 'scripts'))
+import lat_links  # noqa: E402
+
+QUERY = 'repos/o/work/issues?state=all&per_page=1&sort=created&direction=desc'
+LINE = '票號連結：[#7](https://github.com/o/work/issues/7)、[#9](https://github.com/o/work/issues/9)'
+
+
+class Bare(unittest.TestCase):
+    def test_numbers(self):
+        for text, found in [
+                ('NO REPLY: #927 等重跑，#12後面接中文，#927', [927, 12]),
+                ('#887/#888（#5）、**#6**', [887, 888, 5, 6]),
+                ('[#9](https://github.com/o/r/issues/9) and #9', [9]),
+                ('見 https://x.test/a#1，#2', [2]),
+                ('```\n#1\n```\n#2\n~~~sh\n#3\n```\n#4\n~~~\n  ```\n  #5\n  ```\n```\n#6', [2]),
+                ('`#1` ``a ` #2`` ` #3', [3]),
+                ('> #1\n  > #2', []),
+                ('[#1](https://x.test/1) [修 [#2] 好](https://x.test/2) [#3][ref] https://x.test/#4', []),
+                ('C#8 C# PKCS#8 o/r#8 repo/#8 &#39; #000 #12ab #1234567 ##5', []),
+                ('等 pd #5 與 #732；pd request (#6)、你核准的 #8 請求、第 #3 項；#5 過期', [732]),
+                ('retro #111、#112；PR #45', [])]:
+            with self.subTest(text):
+                self.assertEqual(lat_links.bare(text), found)
+        self.assertEqual(lat_links.bare('Morari #34、#41，spotify 的 #8；#50；#41 關了', ['Morari', 'spotify']), [50])
+
+
+class Stop(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='lat948-')
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        fakes = self.home / 'bin'
+        fakes.mkdir()
+        self.calls, self.newest = self.home / 'gh-calls', self.home / 'newest'
+        self.newest.write_text('100')
+        gh = fakes / 'gh'
+        gh.write_text(f'#!{sys.executable}\nimport json, sys\nfrom pathlib import Path\n'
+                      f'open({str(self.calls)!r}, "a").write("call\\n")\n'
+                      f'sys.argv[1:] == ["api", {QUERY!r}] or sys.exit("unexpected gh call")\n'
+                      f'top = Path({str(self.newest)!r})\ntop.exists() or sys.exit("offline")\n'
+                      'print(json.dumps([dict(number=int(top.read_text()))]))\n')
+        gh.chmod(0o755)
+        self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=f"{fakes}:{os.environ['PATH']}",
+                        CODEX_THREAD_ID='s1', CLAUDE_CODE_SESSION_ID='s1')
+        self.legacy = self.home / '.agents/skills/lat-legacy/scripts/lat-session.py'
+        self.legacy.parent.mkdir(parents=True)
+        self.legacy_says('')
+        self.workspace = self.home / 'project'
+        (self.workspace / '.git').mkdir(parents=True)
+        self.doc = self.workspace / 'docs/agents/issue-tracker.md'
+        self.doc.parent.mkdir(parents=True)
+        self.doc.write_text('# Issue tracker: GitHub\nUse `gh issue list -R o/work`; PRs: `gh pr list -R o/code`.\n')
+
+    def legacy_says(self, text):
+        self.legacy.write_text(f'import sys\nsys.stdin.read()\nopen({str(self.home / "legacy-ran")!r}, "a").write("x")\n'
+                               f'print({text!r}, end="")\n')
+
+    def stop(self, message, client='claude', env=None, **fields):
+        data = json.dumps(dict(hook_event_name='Stop', session_id='s1', cwd=str(self.workspace),
+                               last_assistant_message=message, **fields))
+        result = subprocess.run([sys.executable, CLI, 'session', 'hook', '--client', client], input=data, text=True,
+                                env=dict(self.env, **(env or {})), capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('link check skipped', result.stderr)
+        return json.loads(result.stdout) if result.stdout else {}
+
+    def held(self, answer):
+        self.assertEqual(answer.get('decision'), 'block', answer)
+        self.assertTrue(answer['reason'].endswith(':\n' + LINE), answer['reason'])
+        return answer['reason']
+
+    def test_holds_once_with_the_finished_line(self):
+        for client in ('claude', 'codex'):
+            self.assertIn('nothing else', self.held(self.stop('#7 done, #9 open, hcom #895901', client)))
+            self.assertEqual(self.stop(LINE, client, stop_hook_active=True), {})
+            self.assertEqual(self.stop('#7 again', client, stop_hook_active=True), {})
+            self.assertEqual(self.stop('Nothing named', client), {})
+        self.assertEqual(self.calls.read_text(), 'call\n')  # One query a day, shared by the sessions.
+
+    def test_only_replies_to_the_user(self):
+        for env in (dict(HCOM_LAUNCHED_BY='nuneva'), dict(CLAUDE_CODE_ENTRYPOINT='sdk-cli'),
+                    dict(HCOM_LAUNCHED_BY='user', HCOM_TAG='auto-ad49005ede-d96cda'),
+                    dict(HCOM_LAUNCHED_BY='user', HCOM_TAG='autochk-ad49005ede-d96cda-2')):
+            self.assertEqual(self.stop('#7 #9', env=env), {})
+        self.assertEqual(self.stop('#7 #9', agent_id='a1'), {})
+        rollout = self.home / 'rollout.jsonl'
+        for source in ('exec', dict(subagent=dict(thread_spawn={}))):
+            rollout.write_text(json.dumps(dict(type='session_meta', payload=dict(source=source))) + '\n')
+            self.assertEqual(self.stop('#7 #9', 'codex', transcript_path=str(rollout)), {})
+        self.assertFalse(self.calls.exists())
+        rollout.write_text(json.dumps(dict(type='session_meta', payload=dict(source='cli'))) + '\n')
+        self.held(self.stop('#7 #9', 'codex', transcript_path=str(rollout)))
+        self.held(self.stop('#7 #9', env=dict(HCOM_LAUNCHED_BY='user', HCOM_TAG='plug2')))
+
+    def test_tracker_repo(self):
+        self.doc.write_text('# Issue tracker: Local Markdown\n')
+        self.assertEqual(self.stop('#7 #9'), {})
+        self.doc.write_text('# Issue tracker: GitHub\n\nInfer the repo from `git remote -v`.\n')
+        self.assertEqual(self.stop('#7 #9'), {})
+        (self.workspace / '.git').rmdir()
+        for command in (['init', '-q'], ['remote', 'add', 'origin', 'git@github.com:o/work.git']):
+            subprocess.run(['git', *command], cwd=self.workspace, check=True)
+        self.held(self.stop('#7 #9'))
+        self.doc.unlink()
+        self.assertEqual(self.stop('#7 #9'), {})
+
+    def test_highest_number_cache(self):
+        cache = self.home / 'lat2/newest-ticket.json'
+        self.newest.unlink()
+        self.assertEqual(self.stop('#7 #9'), {})  # Never known: no check, and no new query for a while.
+        self.assertEqual(self.stop('#7 #9'), {})
+        self.assertEqual(self.calls.read_text(), 'call\n')
+        cache.write_text(json.dumps({'o/work': dict(max=9, next=0)}))
+        self.held(self.stop('#7 #9 #10'))  # The query fails: the last value still counts.
+        self.newest.write_text('8')
+        cache.write_text(json.dumps({'o/work': dict(max=9, next=0)}))
+        self.assertNotIn('#9', self.stop('#7 #9')['reason'])
+
+    def test_joins_the_lat2_checks(self):
+        for client in ('claude', 'codex'):
+            subprocess.run([sys.executable, CLI, 'session', 'activate', '--client', client, '--duty-text', 't',
+                            '--duty-expected', 'r'], cwd=self.workspace, env=self.env, check=True, capture_output=True)
+            reason = self.held(self.stop('#7 #9', client))
+            self.assertIn('End the last nonblank line with a labeled report', reason)
+            # The label was missing too, so the link line alone does not end the turn.
+            self.assertIn('labeled report', self.stop(LINE, client, stop_hook_active=True)['reason'])
+            self.held(self.stop('#7\nDONE: #9', client))
+            self.assertEqual(self.stop(LINE, client, stop_hook_active=True), {})
+
+    def test_joins_the_legacy_checks(self):
+        (self.home / 'lat2').mkdir()
+        (self.home / 'lat2/legacy-only').touch()
+        self.legacy_says(json.dumps(dict(decision='block', reason='legacy reason')))
+        self.assertIn('legacy reason', self.held(self.stop('#7 #9')))
+        self.assertEqual(self.stop('fine')['reason'], 'legacy reason')
+        self.legacy_says(json.dumps(dict(systemMessage='shown')))
+        answer = self.stop('#7 #9')
+        self.held(answer)
+        self.assertEqual(answer['systemMessage'], 'shown')
+        ran = self.home / 'legacy-ran'
+        ran.unlink()
+        self.assertEqual(self.stop(LINE, stop_hook_active=True), {})
+        self.assertFalse(ran.exists())  # Its report log keeps the full reply, not this line.
+
+
+if __name__ == '__main__':
+    unittest.main()
