@@ -2507,6 +2507,19 @@ def required_absolute_paths(argv):
     for words in commands:
         command = _strip_assignments(words)
         assignments = words[:len(words) - len(command)]
+        while command and os.path.basename(command[0]) in ('timeout', 'nice', 'command', 'exec', 'xvfb-run'):
+            head = os.path.basename(command[0])
+            if head == 'timeout':
+                command = command[1:]
+                while command and command[0].startswith('-'):
+                    command = command[2:] if command[0] in ('-s', '--signal', '-k', '--kill-after') else command[1:]
+                command = command[1:] if command else command
+            elif head == 'nice':
+                command = command[1:]
+                if command and command[0] == '-n':
+                    command = command[2:]
+            else:
+                command = command[1:]
         if command:
             paths.append(command[0])
             if os.path.basename(command[0]) == 'env':
@@ -2516,6 +2529,9 @@ def required_absolute_paths(argv):
                     if env_words[i] in ('-C', '--chdir') and i + 1 < len(env_words):
                         assignments.append('ENV_CHDIR=' + env_words[i + 1])
                         i += 2
+                    elif env_words[i].startswith(('--chdir=', '-C=')):
+                        assignments.append('ENV_CHDIR=' + env_words[i].split('=', 1)[1])
+                        i += 1
                     elif env_words[i] in ('-u', '--unset'):
                         i += 2
                     else:
