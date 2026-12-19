@@ -6,7 +6,8 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { startFixture, type Fixture } from '../harness.ts';
-import { CHROME, launchChrome, type Browser } from '../browser.ts';
+import { CHROME, launchChrome, shot, type Browser } from '../browser.ts';
+import { AGY_UNGUARDED_NOTE } from '../../src/lib/board/launch.ts';
 
 let fixture: Fixture;
 let browser: Browser | undefined;
@@ -38,7 +39,7 @@ const launchRow = (hcomName: string, state: string, time: string) => ({
 });
 /** The rows the form lists, whatever the log holds: `plain` is the agent Herdr lists below. */
 const ROWS = [
-	launchRow('plain', 'appeared', '2026-10-25T10:00:00Z'),
+	{ ...launchRow('plain', 'appeared', '2026-10-25T10:00:00Z'), client: 'agy', note: AGY_UNGUARDED_NOTE },
 	launchRow('ghost', 'starting', '2026-10-25T10:01:00Z'),
 	launchRow('lost', 'overdue', '2026-10-25T10:02:00Z'),
 	{ ...launchRow('broken', 'failed', '2026-10-25T10:03:00Z'), outcome: 'failed', error: '開不起來' }
@@ -106,6 +107,13 @@ test.skipIf(!CHROME)("a plain agent's launch row leads to its page once Herdr li
 	const rows = await evaluate<[string, string[]][]>(BUTTON);
 	const byName = Object.fromEntries(rows.map(([meta, buttons]) => [ROWS.find((row) => meta.includes(`@${row.hcomName}`))!.hcomName, buttons]));
 	expect(byName).toEqual({ plain: ['看這個 Agent →'], ghost: [], lost: [], broken: [] });
+
+	// How it was started stays in the row after it appeared.
+	const states = await evaluate<string[][]>(`[...document.querySelectorAll('.launches ol li')].map((li) => [...li.querySelectorAll('.state')].map((p) => p.innerText))`);
+	expect(states[0]).toEqual(['已出現在 Herdr', AGY_UNGUARDED_NOTE]);
+	expect(states.slice(1).map((lines) => lines.length)).toEqual([1, 1, 1]);
+	await shot(browser!.tab, 'agy-note-desktop', { box: '.launches ol li' });
+	await shot(browser!.tab, 'agy-note-phone', { phone: true, box: '.launches ol li', back: { width: 1200, height: 800 } });
 
 	await evaluate(`[...document.querySelectorAll('.launches ol li button.open')][0].click()`);
 	await until(`location.search.includes('agent=s-plain')`);
