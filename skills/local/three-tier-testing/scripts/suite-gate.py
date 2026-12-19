@@ -2076,6 +2076,29 @@ def suite_dirs(registry):
                                                            else [])
             if isinstance(s, dict) and isinstance(s.get('cwd', '.'), str)]
 
+def required_absolute_paths(argv):
+    """Literal executable and environment paths that must exist off-host as written."""
+    try:
+        commands = [words for words, *_ in _simple_commands(argv[0])] if len(argv) == 1 else [argv]
+    except ValueError:
+        return []
+    paths = []
+    for words in commands:
+        command = _strip_assignments(words)
+        assignments = words[:len(words) - len(command)]
+        if command:
+            paths.append(command[0])
+            if os.path.basename(command[0]) == 'env':
+                env_words = command[_skip_options(command, 1, WRAP_VALUE['env']):]
+                program = _strip_assignments(env_words)
+                assignments += env_words[:len(env_words) - len(program)]
+                paths.extend(program[:1])
+        paths.extend(word.split('=', 1)[1] for word in assignments)
+    # Absolute paths are passed unchanged even if they name something inside the local
+    # checkout. Paths with shell expansions cannot be checked before the command runs.
+    return list(dict.fromkeys(path for path in paths
+                              if path.startswith('/') and not re.search(r"[$`*?\[{:]", path)))
+
 def command_paths(root, cwd, text, files):
     try:
         commands = split_commands(text)
@@ -2206,7 +2229,7 @@ class RemoteHost:
             return REMOTE_GONE_EXIT, '', str(exc)
         return done.returncode, done.stdout, done.stderr
 
-    def probe(self, checks, tools, private=()):
+    def probe(self, checks, tools, private=(), paths=()):
         lines = ['P="${SUITE_GATE_PROC_ROOT:-/proc}"',
                  'for n in io cpu; do v=$(sed -n "s/^some .*avg10=\\([0-9.]*\\).*/\\1/p" '
                  '"$P/pressure/$n" 2>/dev/null); echo "pressure $n ${v:-?}"; done']
@@ -2215,6 +2238,8 @@ class RemoteHost:
                          f'echo "missing {tool}"')
         # The account first: a uid 0 host is not used, so its project checks never run.
         lines.append('U=$(id -u 2>/dev/null); echo "uid $U"')
+        for i, path in enumerate(paths):
+            lines.append(f'[ "$U" = 0 ] || [ -e {shlex.quote(path)} ] || echo "missing-path {i}"')
         for i, check in enumerate(checks):
             # Only its stderr is kept (where a missing tool is reported): a check's stdout
             # may show what it compared (a config, a token) and goes nowhere.
@@ -2228,7 +2253,7 @@ class RemoteHost:
             return 'cannot reach it over ssh' + (f": {err.strip().splitlines()[-1]}"
                                                  if err.strip() else f' (exit {code})')
         found = {'pressure': {'io': None, 'cpu': None}, 'missing': [], 'failed': [],
-                 'failed_at': [], 'output': {}, 'uid': None}
+                 'failed_at': [], 'output': {}, 'uid': None, 'missing_paths': []}
         for line in out.splitlines():
             words = line.split()
             if len(words) == 3 and words[0] == 'pressure' and words[1] in ('io', 'cpu'):
@@ -2240,6 +2265,9 @@ class RemoteHost:
                 found['uid'] = int(words[1])
             elif len(words) == 2 and words[0] == 'missing':
                 found['missing'].append(words[1])
+            elif len(words) == 2 and words[0] == 'missing-path' and words[1].isdigit() \
+                    and int(words[1]) < len(paths):
+                found['missing_paths'].append(paths[int(words[1])])
             elif len(words) == 2 and words[0] == 'failed' and words[1].isdigit() \
                     and int(words[1]) < len(checks):
                 found['failed'].append(checks[int(words[1])])
@@ -2663,6 +2691,9 @@ class Gate:
                     + ''.join(f'; not on {host}: {why}' for host, why in others.items()))
 
         self._wait(attempt, describe, self.try_offload if self.offload else None)
+        if self.remote is None and self.offload_reasons:
+            warn('running here now: ' + '; '.join(
+                f'not on {host}: {why}' for host, why in self.offload_reasons.items()))
 
     # -------------------------------------------------- running on another host
 
@@ -2816,7 +2847,8 @@ class Gate:
         # The preparation of a uv project also runs tee and grep.
         uv = ['uv', 'tee', 'grep'] if owning_project(self.uv_versions, rel) else []
         seen = remote.probe([n['check'] for n in needs],
-                            [*REMOTE_TOOLS, *prepare_tools(self.cwd), *uv], private_checks(needs))
+                            [*REMOTE_TOOLS, *prepare_tools(self.cwd), *uv], private_checks(needs),
+                            paths=required_absolute_paths(self.argv))
         if isinstance(seen, str):
             return seen
         if seen['uid'] is None:
@@ -2842,6 +2874,8 @@ class Gate:
         # when sending the files itself needs it (REMOTE_TOOLS), it rules the host out.
         if seen['missing'] and (not failed or any(t in REMOTE_TOOLS for t in seen['missing'])):
             return 'missing ' + ', '.join(seen['missing'])
+        if seen['missing_paths']:
+            return 'missing absolute path(s): ' + shlex.join(seen['missing_paths'])
 
         def claim(state):
             why = busy(state)

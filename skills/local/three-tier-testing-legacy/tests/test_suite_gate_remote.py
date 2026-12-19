@@ -6,6 +6,7 @@ import json
 import os
 import re
 import select
+import shlex
 import signal
 import sys
 import time
@@ -112,6 +113,39 @@ class OffloadTests(RemoteMixin, GateCase):
         (self.repo / 'ignored/secret.txt').write_text('do not send\n')
         (self.repo / '.env.test').write_text('TOKEN=1\n')
         (self.repo / 'new.py').write_text('y = 2\n')  # unignored, not committed
+
+    def test_missing_absolute_paths_keep_a_suite_here(self):
+        self.add_host('s3')
+        self.brake_here(report_seconds=20)
+        missing_sdk = self.tmp / "local SDK's directory"
+        missing_tool = self.tmp / 'local-tool'
+        for path, suite in (
+            (missing_sdk, f'env ANDROID_HOME={shlex.quote(str(missing_sdk))} /bin/true'),
+            (missing_tool, f'{shlex.quote(str(missing_tool))} || test "$PWD" = {self.repo}'),
+        ):
+            with self.subTest(path=path):
+                self.brake_here(report_seconds=20)
+                proc = self.start('run', '--', suite)
+                reason = f'missing absolute path(s): {shlex.quote(str(path))}'
+                self.wait_until(
+                    lambda: proc.poll() is not None or any(
+                        h.get('remote', {}).get('s3') == reason for h in self.status()['waiting']),
+                    timeout=20, message='a remote rejection for the missing path')
+                self.unbrake_here()
+                code, _, err = self.finish(proc)
+                self.assertEqual(code, 0, err)
+                self.assertIn(reason, err)
+                self.assertIsNone(self.records()[-1]['host'])
+
+    def test_a_suite_with_existing_absolute_paths_still_goes(self):
+        self.add_host('s3')
+        self.brake_here()
+        sdk = self.tmp / "shared SDK's directory"
+        sdk.mkdir()
+        suite = f"""env ANDROID_HOME={shlex.quote(str(sdk))} /bin/sh -c 'test -d "$ANDROID_HOME"'"""
+        result = self.gate('run', '--', suite)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.records()[-1]['host'], 's3')
 
     def test_without_a_host_list_a_braked_host_queues_as_before(self):
         for hosts in (None, [], [5, {'host': '-oProxyCommand=x'}, {'host': 's3', 'max_runs': 0}]):
