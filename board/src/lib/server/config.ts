@@ -46,6 +46,8 @@ export interface BoardConfig {
 	trustFiles: { claude: string; codex: string; agy?: string; home?: string };
 	/** agy's `brain` folder, holding each conversation's record (#944). */
 	agyBrainDir: string;
+	/** agy's hooks, where host-guard must be for agy to start with its approvals off (`agy-guard.ts`). */
+	agyHooksFile: string;
 	/** Command that runs agy, for `agy models`; null when there is none to run (`agy-models.ts`). */
 	agyCommand: string[] | null;
 	/** `LAT_BOARD_MODEL_OPTIONS` sets agy's models: `agy models` is not read. */
@@ -382,6 +384,7 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 			home: env.HOME || homedir()
 		},
 		agyBrainDir: join(env.HOME || homedir(), '.gemini/antigravity-cli/brain'),
+		agyHooksFile: join(env.HOME || homedir(), '.gemini/config/hooks.json'),
 		agyCommand: agyCommand(env),
 		agyModelsFixed: agyModelsFixed(env.LAT_BOARD_MODEL_OPTIONS),
 		// A missed change may wait out one read and then need a second one; both must fit in the

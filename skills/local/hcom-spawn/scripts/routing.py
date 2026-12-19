@@ -7,7 +7,10 @@ TABLE = json.loads(Path(__file__).with_name('models.json').read_text())
 LEVELS = TABLE['efforts']
 MODELS = TABLE['models']
 ROUTES = TABLE['routes']
-PERMISSION = {'codex': '--yolo', 'claude': '--dangerously-skip-permissions'}
+VENDORS = ('codex', 'claude')  # the vendors the route table can pick a model from
+PERMISSION = {'codex': '--yolo', 'claude': '--dangerously-skip-permissions',
+              'antigravity': '--dangerously-skip-permissions'}
+MODEL_ID = r'[A-Za-z0-9][A-Za-z0-9._:/-]*'
 REASONS = TABLE['complex_reasons']
 
 
@@ -20,8 +23,10 @@ def check_reason(task, reason):
 
 
 def client(model, vendor=None):
+    if vendor == 'antigravity' and re.fullmatch(MODEL_ID, model):
+        return vendor  # agy also runs Claude models under their own names
     known = 'claude' if model.startswith('claude-') else 'codex' if model.startswith('gpt-') else None
-    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]*', model) or not (vendor or known):
+    if not re.fullmatch(MODEL_ID, model) or not (vendor or known):
         raise ValueError('Use a verified model ID and specify its --vendor')
     if vendor and known and known != vendor:
         raise ValueError('Model does not belong to the selected vendor')
@@ -32,6 +37,8 @@ def route(task, *, vendor=None, model=None, skill_model=None, effort=None, cap='
           qa=None, unavailable=False):
     if task not in ROUTES or vendor and vendor not in PERMISSION:
         raise ValueError('Unknown task or vendor, see spawn.py plan --help')
+    if vendor and vendor not in VENDORS and not model:
+        raise ValueError(f'No route uses {vendor}. Name its model with --model')
     if qa:
         if task != 'qa' or qa not in TABLE['qa_sol']:
             raise ValueError('Use --qa only with qa and a listed authentication scenario')

@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:te
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AGY_NO_LAT_REASON, type LaunchList, type LaunchResponse } from '../../src/lib/board/launch.ts';
+import { AGY_NO_LAT_REASON, AGY_UNGUARDED_NOTE, type LaunchList, type LaunchResponse } from '../../src/lib/board/launch.ts';
 import { AGY_OUTSIDE_HOME_REASON } from '../../src/lib/server/trust-gate.ts';
 import { checkRunHere, NODE, sleep, startFixture, type Fixture } from '../harness.ts';
 
@@ -75,6 +75,16 @@ async function launch(body: object): Promise<{ status: number; body: LaunchRespo
 	return { status: response.status, body: await response.json() };
 }
 
+/** Give agy's hooks.json the host-guard entry agy-hook.py installs, or take the file away. */
+function guardAgy(on: boolean) {
+	const config = join(home, '.gemini/config');
+	mkdirSync(config, { recursive: true });
+	if (!on) return rmSync(join(config, 'hooks.json'), { force: true });
+	const [adapter, guard] = ['agy-hook.py', 'host-guard.py'].map((name) => join(import.meta.dir, '../../../skills/local/host-guard/scripts', name));
+	const command = `uv run --no-project python ${adapter} run --timeout 25 ${guard} hook`;
+	writeFileSync(join(config, 'hooks.json'), JSON.stringify({ 'host-guard': { PreToolUse: [{ matcher: '^(run_command|view_file)$', hooks: [{ type: 'command', command }] }] } }));
+}
+
 const asAgent = { workspace: { kind: 'existing', id: 'wA' }, agent: { tabName: '' } };
 
 test('the form lists the model families `agy models` gives, once read', async () => {
@@ -93,13 +103,15 @@ test('a plain agy agent opens through hcom with --model and --effort, its folder
 	const folder = join(home, 'proj-agy');
 	mkdirSync(folder, { recursive: true });
 	hcomPlan('agyone', folder);
+	guardAgy(true);
 
 	const { status, body } = await launch({ folder, text: '看一下', model: 'gemini-4-neon', effort: 'high', ...asAgent });
 
 	expect(status).toBe(200);
 	expect(body.entry).toMatchObject({ client: 'agy', role: 'agent', hcomName: 'agyone', model: 'gemini-4-neon', effort: 'high' });
+	expect(body.entry).not.toHaveProperty('note');
 	expect(hcomCalls().map((call) => call.args)).toEqual([
-		['agy', '--dir', folder, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '看一下', '--model', 'gemini-4-neon', '--effort', 'high']
+		['agy', '--dir', folder, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '看一下', '--dangerously-skip-permissions', '--model', 'gemini-4-neon', '--effort', 'high']
 	]);
 	const settings = JSON.parse(readFileSync(join(home, '.gemini/antigravity-cli/settings.json'), 'utf8'));
 	expect(settings.trustedWorkspaces).toEqual([folder]);
@@ -110,6 +122,21 @@ test('a plain agy agent opens through hcom with --model and --effort, its folder
 		if (!agent) await sleep(100);
 	}
 	expect(agent).toMatchObject({ id: 's-agyone', client: 'agy', hcomName: 'agyone', hcom: 'linked' });
+});
+
+test('without host-guard in its hooks agy opens with its approvals on, and the launch says so', async () => {
+	const folder = join(home, 'proj-unguarded');
+	mkdirSync(folder, { recursive: true });
+	hcomPlan('agytwo', folder);
+	guardAgy(false);
+
+	const { status, body } = await launch({ folder, ...asAgent });
+
+	expect(status).toBe(200);
+	expect(hcomCalls().flatMap((call) => call.args)).not.toContain('--dangerously-skip-permissions');
+	expect(body.entry?.note).toBe(AGY_UNGUARDED_NOTE);
+	const listed: LaunchList = await (await fixture.fetch('/api/launches', { cookie })).json();
+	expect(listed.launches.find((entry) => entry.hcomName === 'agytwo')?.note).toBe(AGY_UNGUARDED_NOTE);
 });
 
 test('agy is refused as a LAT controller: nothing is started or logged', async () => {

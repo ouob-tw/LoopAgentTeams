@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Background check started by spawn-guard.py for one `hcom N claude|codex` launch.
+"""Background check started by spawn-guard.py for one `hcom N claude|codex|agy` launch.
 
 Finds the launch batch, subscribes the spawner to each new agent's approval-blocked status,
 renames each new agent's Herdr tab to <spawner>-<agent>, compares model, effort and
@@ -44,8 +44,11 @@ POLL = 0.3
 STOP_POLL = 5
 LABEL_WAIT = 180       # seconds to keep looking up new agents' panes for tab labels
 LABEL_POLL = 1
-ITEMS = ('model', 'effort', 'permission')
-EXPECTED_PERMISSION = {'claude': 'bypass permissions on', 'codex': 'YOLO'}
+EXPECTED_PERMISSION = {'claude': 'bypass permissions on', 'codex': 'YOLO',
+                       'antigravity': 'auto-approving all tool permissions'}
+# agy shows no permission state on its screen; it writes these lines to its own log as it starts.
+AGY_APPROVED = '--dangerously-skip-permissions: ' + EXPECTED_PERMISSION['antigravity']
+AGY_STARTED = 'Starting CLI program'
 EFFORTS = 'none|minimal|low|medium|high|xhigh|max'
 CLAUDE_BANNER = re.compile(r'\b([A-Z][a-z]+ \d+(?:\.\d+)?) with (\w+) effort')
 # Claude's status bar, e.g. `  Opus 5.5 M · ~/work`: only the model name is read, and only for
@@ -159,8 +162,20 @@ def launched_with(tool, process_id):
     hcom puts HCOM_PROCESS_ID in the agent's environment, so the agent's own process
     tells which launch it came from.
     """
+    for _, argv in agent_processes(process_id):
+        names = [word.rsplit('/', 1)[-1] for word in argv]
+        command = 'agy' if tool == 'antigravity' else tool  # the program's name
+        if command in names:
+            launch = guard.read_launch(tool, argv[names.index(command) + 1:])
+            if launch and (launch['model'] or tool == 'antigravity'):
+                return launch['model'], launch['effort'].lower()
+    return None
+
+
+def agent_processes(process_id):
+    """(/proc folder, argv) of each process with this hcom process id in its environment."""
     if not process_id:
-        return None
+        return
     marker = f'HCOM_PROCESS_ID={process_id}'.encode()
     for proc in PROC.glob('[0-9]*'):
         try:
@@ -169,12 +184,23 @@ def launched_with(tool, process_id):
             argv = (proc / 'cmdline').read_bytes().decode(errors='replace').split('\0')
         except OSError:
             continue
-        names = [word.rsplit('/', 1)[-1] for word in argv]
-        if tool in names:
-            launch = guard.read_launch(tool, argv[names.index(tool) + 1:])
-            if launch and launch['model']:
-                return launch['model'], launch['effort'].lower()
-    return None
+        yield proc, argv
+
+
+def read_agy_log(process_id, seen):
+    """Record agy's permission state from the log its process writes to (its stdout)."""
+    for proc, argv in agent_processes(process_id):
+        if argv[0].rsplit('/', 1)[-1] != 'agy':
+            continue
+        try:
+            path = (proc / 'fd' / '1').resolve(strict=True)
+            text = path.read_text(errors='replace') if path.is_file() else ''
+        except OSError:
+            continue
+        if AGY_APPROVED in text:
+            seen.setdefault('permission', (EXPECTED_PERMISSION['antigravity'], 'agy log'))
+        elif AGY_STARTED in text:
+            seen.setdefault('permission', ('approvals still on', 'agy log'))
 
 
 def tag_pattern(tag):
@@ -423,7 +449,7 @@ def read_screen(tool, lines, seen):
                 note('effort', match.group(1))
             if match := CLAUDE_MODES.search(line):
                 note('permission', match.group(1))
-        else:
+        elif tool == 'codex':
             if match := CODEX_STATUS.search(line) or CODEX_BANNER.search(line):
                 note('model', match.group(1))
                 note('effort', match.group(2))
@@ -469,6 +495,8 @@ def matches(tool, item, expected, actual):
         return actual.lower() == expected.lower()
     if tool == 'claude':
         return actual in ('bypass permissions on', 'bypassPermissions')
+    if tool == 'antigravity':
+        return actual == expected
     return 'YOLO' in actual
 
 
@@ -478,10 +506,10 @@ def report(tool, full, expected, seen, reason, unattributed=None):
     Unattributed agents expect no model or effort (listed as seen, a finding when the
     command line was readable), or, for a command with a shell variable in them, the ones
     they were started with. Being unattributed alone is no finding, so without problems it
-    only goes to watch.log.
+    only goes to watch.log. An item missing from expected is not checked at all.
     """
     unknown, problems, differs = [], [], False
-    for item in ITEMS:
+    for item in expected:
         if expected[item] is None:
             value, source = seen.get(item, ('nothing', 'screen'))
             unknown.append(f'{item}: launch command unknown, {source} shows {value}')
@@ -779,7 +807,9 @@ def check(tool, agents, expected, watched, launch_id, start, unattributed=None, 
                         logs[name] = ''
                 if logs.get(name):
                     read_session_log(tool, logs[name], seen[name])
-            if all(item in seen[name] for item in ITEMS):
+            if tool == 'antigravity' and 'permission' not in seen[name]:
+                read_agy_log(process_ids().get(name, ''), seen[name])
+            if all(item in seen[name] for item in expected):
                 pending.discard(name)
         sleep(POLL)
     stopped |= {name for name in agents if stopped_since(name, launch_id)}
@@ -1018,6 +1048,7 @@ def hand_on(args):
             [sys.executable, str(Path(__file__).resolve()), '--spawner', args.spawner,
              '--tool', args.tool, '--model', args.model, '--effort', args.effort,
              '--after-id', str(args.after_id)] + (['--tag', args.tag] if args.tag else [])
+            + (['--approvals-on'] if args.approvals_on else [])
             + ['--repeat', '--found', str(args.found + 1)],
             stdin=subprocess.DEVNULL, start_new_session=True)
     except OSError as error:
@@ -1047,6 +1078,8 @@ def main(argv=None):
                         help='the launch runs in a loop: hand on to a watch for the next batch')
     parser.add_argument('--found', type=int, default=0,
                         help='batches earlier watches of the same loop already took')
+    parser.add_argument('--approvals-on', action='store_true',
+                        help='launched without its permission flag: do not check the permission')
     args = parser.parse_args(argv)
     if not NAME.match(args.spawner):
         return 1
@@ -1077,6 +1110,11 @@ def main(argv=None):
                 model, effort = None, None
         expected = {'model': model, 'effort': effort,
                     'permission': EXPECTED_PERMISSION[args.tool]}
+        if args.tool == 'antigravity':
+            # agy shows its model only by display name, so only its permission is checked
+            del expected['model'], expected['effort']
+        if args.approvals_on:
+            del expected['permission']
         for text in check(args.tool, agents, expected, watched, launch_id, start,
                           unattributed, batch).values():
             if text:
