@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Every Claude, Codex and Antigravity account's quota left, as the board last read it:
+#   lat-quota          for reading
+#   lat-quota --json   for a program (percents left, times in UTC)
+# Link it into a folder on PATH. It reads one file the board keeps; no login, key or request.
+here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+PATH=$PATH:$HOME/.bun/bin
+exec bun "$here/../src/cli.ts" quota "$@"

@@ -1,0 +1,27 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/server/agy-quota.ts",
+        "board/src/lib/server/quota-file.ts",
+        "board/src/lib/server/quota.ts",
+        "board/src/lib/board/quota.ts",
+        "board/tests/fake-agy-quota.mjs"
+      ],
+      "tests": [
+        "board/tests/unit/agy-quota.test.ts",
+        "board/tests/browser/quota-agy-page.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/components/QuotaList.svelte",
+        "board/src/cli.ts",
+        "board/scripts/lat-quota"
+      ],
+      "tests": [
+        "board/tests/browser/quota-agy-page.test.ts"
+      ]
+    }
+  ]
+}

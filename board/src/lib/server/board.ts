@@ -39,6 +39,8 @@ import type { BoardAsk } from '../board/board-asks.ts';
 import { isRequestFile, openRequests } from './demo-share-requests.ts';
 import type { AccountChange, AccountChangeResult, QuotaSnapshot, RedeemResult, ReserveResult } from '../board/quota.ts';
 import { createQuotaPoller, readClaudeQuota, createCodexQuotaReader } from './quota.ts';
+import { createAgyQuotaReader } from './agy-quota.ts';
+import { writeQuotaFile } from './quota-file.ts';
 import { fileReserveStore } from './codex-reserve.ts';
 import type { PdSnapshot } from '../board/pd.ts';
 import { createPdPoller, readPdPending } from './pd.ts';
@@ -321,11 +323,20 @@ function createBoard(): Board {
 	const quotaPoller = createQuotaPoller(
 		{
 			claude: () => readClaudeQuota(config.cswapCommand, config.cswapTimeoutMs),
-			codex: codexQuota
+			codex: codexQuota,
+			...(config.agyCommand ? { agy: createAgyQuotaReader(config.agyCommand, { now: config.now }) } : {})
 		},
 		{
 			intervalMs: config.quotaIntervalMs,
 			now: config.now,
+			// For `lat-quota`; a state folder that cannot be written leaves the tab as it is.
+			onRead: (quota) => {
+				try {
+					writeQuotaFile(config.stateDir, quota);
+				} catch {
+					// The file's own age tells its reader.
+				}
+			},
 			onChange: (quota) => {
 				for (const stream of streams) stream.send('quota', JSON.stringify(quota));
 			}

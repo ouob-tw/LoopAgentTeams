@@ -48,7 +48,7 @@ export interface BoardConfig {
 	agyBrainDir: string;
 	/** agy's hooks, where host-guard must be for agy to start with its approvals off (`agy-guard.ts`). */
 	agyHooksFile: string;
-	/** Command that runs agy, for `agy models`; null when there is none to run (`agy-models.ts`). */
+	/** Command that runs agy, for `agy models` and the 額度 tab (`agy-quota.ts`); null when there is none to run (`agy-models.ts`). */
 	agyCommand: string[] | null;
 	/** `LAT_BOARD_MODEL_OPTIONS` sets agy's models: `agy models` is not read. */
 	agyModelsFixed: boolean;

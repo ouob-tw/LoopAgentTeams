@@ -1,8 +1,9 @@
-// The 額度 tab's data: every Claude and Codex account with its quota windows, as the server last
-// read them from claude-swap's cached list and CPA's management API, and how the tab words them.
+// The 額度 tab's data: every Claude and Codex account and agy's signed-in one with its quota
+// windows, as the server last read them from claude-swap's cached list, CPA's management API and
+// `agy usage`, and how the tab words them.
 // Only these fields ever reach a page: no token, no key, no upstream response text.
 
-export type QuotaClient = 'claude' | 'codex';
+export type QuotaClient = 'claude' | 'codex' | 'agy';
 
 /** One quota window: 5 小時, 7 天, or a model's own. */
 export interface QuotaWindow {
@@ -45,7 +46,7 @@ export interface QuotaAccount {
 	note?: string;
 	/** Codex: how CPA routes the account now. */
 	state?: QuotaState;
-	/** Codex: the latest usage read failed; the windows, if any, are the last good ones, read at `observedAt`. */
+	/** Codex and agy: the latest usage read failed; the windows, if any, are the last good ones, read at `observedAt`. */
 	unreadable?: true;
 	/** Codex: the account's rate-limit reset credits (重置次數), read with its usage. */
 	resets?: ResetCredits;
@@ -230,6 +231,8 @@ export interface QuotaSnapshot {
 	readAt: number;
 	claude: QuotaGroup;
 	codex: QuotaGroup;
+	/** Absent on a host without agy: the tab shows no such group. */
+	agy?: QuotaGroup;
 }
 
 export const STATE_TEXT: Record<QuotaStateKind, string> = { ready: '可用', cooling: '冷卻中', disabled: '停用', unknown: '狀態不明' };
@@ -238,7 +241,7 @@ export const STATE_TEXT: Record<QuotaStateKind, string> = { ready: '可用', coo
 export const UNREADABLE_TEXT = '額度查不到';
 
 /** Past this age a reading's time turns yellow. */
-export const STALE_MS: Record<QuotaClient, number> = { claude: 3 * 60_000, codex: 15 * 60_000 };
+export const STALE_MS: Record<QuotaClient, number> = { claude: 3 * 60_000, codex: 15 * 60_000, agy: 15 * 60_000 };
 
 export const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
