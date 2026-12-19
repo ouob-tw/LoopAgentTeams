@@ -2090,7 +2090,17 @@ def required_absolute_paths(argv):
         if command:
             paths.append(command[0])
             if os.path.basename(command[0]) == 'env':
-                env_words = command[_skip_options(command, 1, WRAP_VALUE['env']):]
+                env_words = command[1:]
+                i = 0
+                while i < len(env_words) and env_words[i].startswith('-'):
+                    if env_words[i] in ('-C', '--chdir') and i + 1 < len(env_words):
+                        assignments.append('ENV_CHDIR=' + env_words[i + 1])
+                        i += 2
+                    elif env_words[i] in ('-u', '--unset'):
+                        i += 2
+                    else:
+                        i += 1
+                env_words = env_words[i:]
                 program = _strip_assignments(env_words)
                 assignments += env_words[:len(env_words) - len(program)]
                 paths.extend(program[:1])

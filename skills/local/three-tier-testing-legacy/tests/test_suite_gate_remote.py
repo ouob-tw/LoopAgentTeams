@@ -141,7 +141,7 @@ class OffloadTests(RemoteMixin, GateCase):
         missing_tool = self.tmp / 'nested-tool'
         suite = f"/bin/sh -c {shlex.quote(str(missing_tool) + ' --check')}"
         self.assertEqual(self.gate_module().required_absolute_paths([suite]),
-                         ['/bin/sh', str(missing_tool)])
+                         [str(missing_tool)])
 
     def test_a_suite_with_existing_absolute_paths_still_goes(self):
         self.add_host('s3')
