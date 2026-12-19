@@ -2079,8 +2079,9 @@ def suite_dirs(registry):
 def required_absolute_paths(argv):
     """Literal executable and environment paths that must exist off-host as written."""
     try:
-        commands = [words for words, *_ in _simple_commands(argv[0])] if len(argv) == 1 else [argv]
-    except ValueError:
+        text = argv[0] if len(argv) == 1 else shlex.join(argv)
+        commands = split_commands(text)
+    except (UnreadableShellInput, ValueError):
         return []
     paths = []
     for words in commands:
