@@ -2,6 +2,15 @@
   "map": [
     {
       "paths": [
+        "board/src/lib/server/agy-guard.ts"
+      ],
+      "tests": [
+        "board/tests/unit/agy-guard.test.ts",
+        "board/tests/server/launch-agy.test.ts"
+      ]
+    },
+    {
+      "paths": [
         "board/src/lib/server/agy-transcript.ts",
         "board/src/lib/server/agy-models.ts",
         "board/src/lib/server/trust-gate.ts",

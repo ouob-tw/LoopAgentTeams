@@ -205,18 +205,18 @@ def launches(words):
 
 
 def allowed(launch):
-    if launch['client'] == 'antigravity':
-        return True  # no route uses agy; whoever starts it names its model
     policy = launch['policy']
     task = policy.get('HCOM_TASK')
     vendor = policy.get('HCOM_VENDOR')
     model = launch['model']
     try:
+        if task:
+            check_reason(task, policy.get('HCOM_COMPLEX_REASON'))
+        if launch['client'] == 'antigravity':
+            return True  # no route uses agy; whoever starts it names its model
         client(model, launch['client'])
         if policy.get('HCOM_USER_MODEL') and not vendor:
             vendor = launch['client']
-        if task:
-            check_reason(task, policy.get('HCOM_COMPLEX_REASON'))
         names = [task] if task else (['qa'] if 'HCOM_QA' in policy else ROUTES)
         explicit = policy.get('HCOM_USER_MODEL') or (not vendor and policy.get('HCOM_SKILL_MODEL'))
         return any((model, launch['effort']) in route(

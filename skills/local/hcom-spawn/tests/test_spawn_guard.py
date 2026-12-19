@@ -67,6 +67,15 @@ class AgyLaunchTests(unittest.TestCase):
                 self.assertEqual(passed.returncode, 0, passed.stderr)
         self.assertEqual(self.hook('hcom agy --help').returncode, 0)
 
+    def test_agy_launch_for_complex_backend_work_needs_a_reason(self):
+        install_agy_hooks(self.home)
+        command = 'hcom 1 agy --tag vare-x --go --name vare --dangerously-skip-permissions'
+        blocked = self.hook('HCOM_TASK=backend-complex ' + command)
+        self.assertEqual(blocked.returncode, 2)
+        self.assertIn('HCOM_COMPLEX_REASON', blocked.stderr)
+        passed = self.hook('HCOM_TASK=backend-complex HCOM_COMPLEX_REASON=modules ' + command)
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+
     def test_unguarded_agy_must_not_carry_the_flag(self):
         command = 'hcom 1 agy --tag vare-x --go --name vare'
 
