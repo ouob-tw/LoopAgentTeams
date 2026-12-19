@@ -17,8 +17,8 @@ description: "僅供舊版 LAT 或明確指定舊版時使用。召喚其他 cli
 | --- | --- | --- | --- |
 | 前端，複雜以外 | `claude-sonnet-5-5` | `medium` | 換 `claude-opus-5-5` `medium` → `high` → `xhigh` → 換 `claude-fable-5-2` `medium` |
 | 前端，複雜 | `claude-opus-5-5` | `medium` | `high` → `xhigh` → 換 `claude-fable-5-2` `medium` |
-| 後端實作，複雜 | `gpt-6.3-astra` | `medium` | `high` → `xhigh` → 換 `claude-fable-5-2` `medium` → `high` |
-| 後端實作，複雜以外 | `gpt-6.2-sol` | `medium` | 改走「後端實作，複雜」列，從它的起始 effort 開始 |
+| 後端實作，複雜（須符合其一：跨三個以上模組、改資料結構或對外介面、試過一次仍找不出原因；否則走「複雜以外」） | `claude-opus-5-5` | `medium` | `high` → 換 `gpt-6.3-astra` `high` → 換 `claude-fable-5-2` `medium` → `high` |
+| 後端實作，複雜以外 | `gpt-6.2-sol` | `medium` | 換 `claude-opus-5-5` `medium` → `high` → 換 `gpt-6.3-astra` `high` → 換 `claude-fable-5-2` `medium` → `high` |
 | 機械性工作 | `claude-sonnet-5-5` | `low` | `medium` → 換 `claude-opus-5-5` `medium` → `high` → `xhigh` → 換 `claude-fable-5-2` `medium` |
 | 資安相關實作 | `claude-opus-5-5` | `high` | `xhigh` → 換 `claude-fable-5-2` `medium` |
 | 程式審查（前後端都適用） | `gpt-6.3-astra` | `medium` | `high` |

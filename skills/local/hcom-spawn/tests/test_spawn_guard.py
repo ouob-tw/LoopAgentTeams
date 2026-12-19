@@ -144,6 +144,19 @@ class SpawnGuardTests(unittest.TestCase):
                 self.assertIn(gap, result.stderr)
                 self.assertIn('hcom 1 ', result.stderr)
 
+    def test_backend_complex_launch_needs_a_listed_reason(self):
+        opus = CLAUDE.replace('--tag vare-review', '--tag vare-impl')
+        for command, code in [
+            ('HCOM_TASK=backend-complex ' + opus, 2),
+            ('HCOM_TASK=backend-complex HCOM_COMPLEX_REASON=big ' + opus, 2),
+            ('HCOM_TASK=backend-complex HCOM_COMPLEX_REASON=modules ' + opus, 0),
+            ('HCOM_TASK=backend ' + CODEX.replace('gpt-6.1-sol', 'gpt-6.2-sol'), 0),
+        ]:
+            with self.subTest(command=command):
+                result = run_hook(command)
+                self.assertEqual(result.returncode, code, result.stderr)
+        self.assertIn('HCOM_COMPLEX_REASON', run_hook('HCOM_TASK=backend-complex ' + opus).stderr)
+
     def test_complete_launches_and_other_commands_pass(self):
         for command in (
             CLAUDE,

@@ -15,15 +15,15 @@ Name the task type; the tool picks model and effort from `scripts/models.json`, 
 |---|---|---|
 | `frontend` | UI work with clear scope | sonnet medium → opus medium/high/xhigh → fable medium |
 | `frontend-complex` | Cross-module UI, unknown cause, own design choices | opus medium/high/xhigh → fable medium |
-| `backend` | Clear scope, known cause | sol medium → astra medium/high/xhigh → fable medium/high |
-| `backend-complex` | Cross-module, unknown cause, design of data or interfaces | astra medium/high/xhigh → fable medium/high |
+| `backend` | Clear scope, known cause | sol medium → opus medium/high → astra high → fable medium/high |
+| `backend-complex` | Cross-module, unknown cause, design of data or interfaces | opus medium/high → astra high → fable medium/high |
 | `mechanical` | Fully specified edits, no design decisions | sonnet low/medium → opus medium/high/xhigh → fable medium |
 | `security` | Touches login, permissions, secrets, crypto or input validation | opus high/xhigh → fable medium |
 | `review` | Any code review | astra medium/high |
 | `qa` | Acceptance testing | terra medium → 6.1 sol medium/high → astra medium |
 | `analyst` | /analyst | fable medium/high/xhigh; `--unavailable` gives astra |
 
-Models: sonnet = claude-sonnet-5-5, opus = claude-opus-5-5, fable = claude-fable-5-2, astra = gpt-6.3-astra, sol = gpt-6.2-sol, terra = gpt-6.1-terra. When unsure between two types, pick the higher one. A mechanical agent that finds the Spec incomplete stops and reports so you can move it up.
+Models: sonnet = claude-sonnet-5-5, opus = claude-opus-5-5, fable = claude-fable-5-2, astra = gpt-6.3-astra, sol = gpt-6.2-sol, terra = gpt-6.1-terra. `backend-complex` needs `--complex-reason modules|interface|unknown-cause` (3+ modules; data or interface change; cause still unknown after one attempt); without one of these, use `backend`. When unsure between two types, pick the higher one. A mechanical agent that finds the Spec incomplete stops and reports so you can move it up.
 
 - Use `--qa SCENARIO` when an acceptance check involves passkeys, virtual authenticators or session expiry, revocation or anonymous access.
 - The user's choice wins: `--vendor claude|codex` when they only name a vendor, `--model ID` for a named model (verify the ID and its efforts first; Claude launches even with a wrong ID). Pass a calling skill's model as `--skill-model`, an effort ceiling as `--cap`.
@@ -49,7 +49,7 @@ Models: sonnet = claude-sonnet-5-5, opus = claude-opus-5-5, fable = claude-fable
 - Read `hcom listen` output in full; delivery marks messages read. For a fixed delay use `timeout N tail -f /dev/null || true`, not `sleep`.
 - Stuck means two different approaches without progress, or the three-round report. Move to the next step of the saved route, never skipping. Same model with a higher effort: close it and resume with `hcom r <agent> --go --name <you>` plus `--effort X` (Claude) or `-c 'model_reasoning_effort="X"'` (Codex). A different model: launch a new agent with a hand-off of goal, state, evidence, ruled-out approaches and the next hypothesis. At the end of the route, report.
 - Resume a closed agent with `S resume <name or session ID> --name <you>`; it replays the saved flags. Verify conversation, directory, model, effort and permissions afterwards.
-- Codex quota stop in the current turn: confirm the provider is `cpa` in the latest applied settings (resume with `-c 'model_provider="cpa"'` if not) and continue once. A fresh quota stop on CPA hands unfinished work to Claude (astra → fable or opus; sol or terra → sonnet). Claude quota exhaustion hands backend implementation to the Codex `backend` route; anything else goes to the user. Never buy credits or redeem resets.
+- Codex quota stop in the current turn: confirm the provider is `cpa` in the latest applied settings (resume with `-c 'model_provider="cpa"'` if not) and continue once. A fresh quota stop on CPA hands unfinished work to Claude (astra → fable or opus; sol or terra → sonnet). Claude quota exhaustion hands backend implementation to `backend --vendor codex` (sol medium → astra high) or `backend-complex --vendor codex` (astra high); anything else goes to the user. Never buy credits or redeem resets.
 - Report login failures to the user without typing for the agent. Pressing keys or picking menu options for an agent is deciding for it: only do what the brief authorizes, and check the screen after each key.
 - If your own HCOM identity drops, `hcom start --as <you>` when `hcom list <you> -v` shows hooks bound; otherwise the user restarts you with `hcom r`. Then read the events you missed before continuing.
 
@@ -63,4 +63,4 @@ Close your own agents once results are verified and recorded, nothing is pending
 
 ## Hooks
 
-Register `block-broadcast.py`, `block-start-ack.py` and `spawn-guard.py` as PreToolUse checks on shell commands. A raw `hcom N <client>` launch needs `HCOM_TASK=<route>` (and `HCOM_VENDOR`, `HCOM_QA`, `HCOM_CAP`, `HCOM_SKILL_MODEL`, `HCOM_USER_MODEL`, `HCOM_UNAVAILABLE=1` as above); prefer `S spawn`.
+Register `block-broadcast.py`, `block-start-ack.py` and `spawn-guard.py` as PreToolUse checks on shell commands. A raw `hcom N <client>` launch needs `HCOM_TASK=<route>` (`HCOM_COMPLEX_REASON` for `backend-complex`, and `HCOM_VENDOR`, `HCOM_QA`, `HCOM_CAP`, `HCOM_SKILL_MODEL`, `HCOM_USER_MODEL`, `HCOM_UNAVAILABLE=1` as above); prefer `S spawn`.

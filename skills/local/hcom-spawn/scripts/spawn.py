@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from routing import LEVELS, PERMISSION, ROUTES, TABLE, client, route
+from routing import LEVELS, PERMISSION, REASONS, ROUTES, TABLE, check_reason, client, route
 
 spec = importlib.util.spec_from_file_location('guard', Path(__file__).with_name('spawn-guard.py'))
 guard = importlib.util.module_from_spec(spec)
@@ -56,6 +56,9 @@ def main():
         p.add_argument('--cap', choices=LEVELS, default='xhigh')
         p.add_argument('--qa', choices=TABLE['qa_sol'])
         p.add_argument('--unavailable', action='store_true', help='analyst fallback only')
+        p.add_argument('--complex-reason', choices=REASONS,
+                       help='required for backend-complex: modules = 3+ modules, interface = data or '
+                            'interface change, unknown-cause = cause unknown after one attempt')
     p.add_argument('--name', required=True)
     p.add_argument('--tag', required=True)
     p.add_argument('--brief', required=True, type=Path)
@@ -66,6 +69,7 @@ def main():
     try:
         if a.action == 'resume':
             return resume(a.target, a.name)
+        check_reason(a.task, a.complex_reason)
         steps = route(a.task, vendor=a.vendor, model=a.model, skill_model=a.skill_model,
                       effort=a.effort, cap=a.cap, qa=a.qa, unavailable=a.unavailable)
         if a.action == 'plan':

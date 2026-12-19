@@ -89,5 +89,5 @@ Codex 回合因 `You've hit your usage limit` 或上游錯誤停止時，先核�
 
 ## Claude 額度
 
-- **Claude 額度耗盡，受影響的是後端實作任務**：不必等使用者選擇，照「換模型交接」改派 `gpt-6.1-sol` `medium` 接手，事後回報哪些任務換了。不換 Claude 帳號。
+- **Claude 額度耗盡，受影響的是後端實作任務**：不必等使用者選擇，照「換模型交接」改派 Codex 接手：複雜以外用 `gpt-6.2-sol` `medium`（卡住再換 `gpt-6.3-astra` `high`），複雜的用 `gpt-6.3-astra` `high`，事後回報哪些任務換了。不換 Claude 帳號。
 - **其餘情況的 Claude 額度耗盡**（審查、參謀、前端、召喚者自己額度用完）：保留成果並回報使用者，由使用者決定等待、兌換 reset 或其他做法。

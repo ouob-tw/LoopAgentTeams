@@ -11,6 +11,15 @@ VENDORS = ('codex', 'claude')  # the vendors the route table can pick a model fr
 PERMISSION = {'codex': '--yolo', 'claude': '--dangerously-skip-permissions',
               'antigravity': '--dangerously-skip-permissions'}
 MODEL_ID = r'[A-Za-z0-9][A-Za-z0-9._:/-]*'
+REASONS = TABLE['complex_reasons']
+
+
+def check_reason(task, reason):
+    """backend-complex costs the most; dispatch must say which condition makes it complex."""
+    if task == 'backend-complex' and reason not in REASONS:
+        raise ValueError('backend-complex needs --complex-reason ' + '|'.join(REASONS)
+                         + ' (3+ modules, data or interface change, cause unknown after one attempt);'
+                         + ' otherwise use backend')
 
 
 def client(model, vendor=None):

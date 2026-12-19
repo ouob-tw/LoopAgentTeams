@@ -1270,14 +1270,16 @@ class RealShellTests(unittest.TestCase):
         self.assertIsNone(self.verdict(pid, None))
 
     def test_shell_waiting_in_read_keeps_its_pane(self):
-        for command, why in ((b'read -r -t 20 answer\n', 'is not waiting at its prompt'),
-                             (b'read -r answer\n', 'is busy')):
+        # `read -t` waits in select on most kernels (line mode decides); on older ones such as
+        # 5.13 its wait channel is not a prompt wait, so it reads as busy. Either keeps the pane.
+        for command, whys in ((b'read -r -t 20 answer\n', ('is not waiting at its prompt', 'is busy')),
+                              (b'read -r answer\n', ('is busy',))):
             with self.subTest(command=command):
                 pid, fd = self.bash()
                 self.verdict(pid, None)
                 os.write(fd, command)
-                self.assertEqual(self.verdict(pid, f'its shell (process {pid}) {why}'),
-                                 f'its shell (process {pid}) {why}')
+                wanted = f'its shell (process {pid}) {whys[0]}'
+                self.assertIn(self.verdict(pid, wanted), [f'its shell (process {pid}) {why}' for why in whys])
 
 
 if __name__ == '__main__':

@@ -1,10 +1,13 @@
 """Start LAT from the user's own prompt (#933), decided by code rather than the model.
 
 `/lat` (or `/lat2`, `$lat` on Codex) activates LAT 2 in the hook and `/lat-legacy` activates legacy
-LAT. In a LAT workspace a change request in an inactive user-facing session gets a start
-instruction; until the session activates, only known read-only commands run.
+LAT. In a LAT workspace an inactive user-facing session may make small changes: the hook measures
+what the conversation changed in the workspace's repository and refuses more past FILES or LINES (#950).
+After a change request, merging, pushing, deploying and installing also wait for LAT.
 `.lat/autostart-off` turns this off for a workspace, `不用 LAT` for one session.
 """
+from collections import Counter
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,8 +35,21 @@ CLAUSE = re.compile(r'[，。；;,.!！\n]|然後|接著|之後|再|並且?|\b(?
 QUESTION = re.compile(r'[?？]\s*$|嗎|呢\s*$|為什麼|為啥|怎麼|是不是|有沒有|能不能'
                       r'|^\s*(?:what|why|how|does|do|is|are|where|which|who)\b', re.I)
 ORDER = re.compile(r'幫我|請(?!問)|麻煩|順便|你去|給我|我要|我想要|需要你|please|can you|could you', re.I)
-CHANGE_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'Agent', 'Task'}
-# While a start instruction is open only these read-only programs run; anything else waits for LAT.
+FILES, LINES, NEAR_LINES = 3, 100, 80  # What a conversation may change without LAT, and when to say so.
+EDIT_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch'}
+CHANGE_TOOLS = EDIT_TOOLS | {'Agent', 'Task'}
+AUTOMATION = re.compile(r'auto(?:chk)?-[\w]+-[\w-]+')  # The board's runTag and reviewTag.
+EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+DIRTY_LIMIT, READ_LIMIT, TALLY_LIMIT = 2000, 2_000_000, 5000
+HEREDOC = re.compile(r'^(.*)<<-?[ \t]*(["\']?)(\w+)\2(.*)\n(?:.*\n)*?[ \t]*\3[ \t]*$', re.M)
+COMMITS = re.compile(r'\bgit\b[^\n;|&]*\s(?:commit|cherry-pick|revert|am)\b')
+RUNNERS = {'sh', 'bash', 'zsh', 'dash', 'uv', 'uvx', 'python', 'python3', 'pip', 'pip3', 'npm', 'npx', 'pnpm', 'yarn',
+           'bun', 'bunx', 'node', 'make', 'just', 'cargo', 'go', 'gem', 'brew', 'apt', 'apt-get', 'docker', 'vercel',
+           'wrangler', 'fly', 'flyctl'}
+DELIVERY = re.compile(r'(?:deploy|install)(?:\.sh)?')
+PACKAGES = {'npm', 'npx', 'pnpm', 'yarn', 'bun', 'bunx', 'cargo', 'uv'}
+PACKAGE_WORDS = {'add', 'i', 'ci', 'sync', 'update', 'upgrade', 'publish'}  # Publishing a demo page is not one.
+# Past the limit only these read-only programs run; anything else waits for LAT.
 READERS = {'ls', 'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'wc', 'cut', 'tr', 'pwd', 'echo', 'printf',
            'true', 'false', 'test', '[', 'stat', 'which', 'type', 'du', 'df', 'diff', 'cmp', 'jq', 'realpath',
            'readlink', 'dirname', 'basename', 'id', 'whoami', 'uname', 'ps', 'cd', 'nl', 'column', 'md5sum',
@@ -102,14 +118,19 @@ def changes(shell, depth=0):
     if depth > 3 or re.search(r'\$\(|`|[<>]\(', shell):
         return True  # Command substitution runs commands this check cannot see.
     try:
-        lexer = shlex.shlex(shell, posix=False, punctuation_chars='();<>|&\n')
-        lexer.whitespace, lexer.whitespace_split, lexer.commenters = ' \t\r', True, ''
-        # A newline glued to other operator characters (`&&\n`, `\n>`) is its own boundary.
-        words = [part for word in lexer for part in (re.split(r'(\n)', word) if set(word) <= set('();<>|&\n')
-                                                      else [word]) if part]
+        return any(writes(segment, depth) for segment in segments(shell))
     except ValueError:
-        return True  # Unreadable while a start instruction is open: ask for LAT first.
-    segment, comment = [], False
+        return True  # Unreadable, so it may be anything.
+
+
+def segments(shell):
+    """The simple commands of a shell line as lists of words; ValueError when it cannot be read."""
+    lexer = shlex.shlex(shell, posix=False, punctuation_chars='();<>|&\n')
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters = ' \t\r', True, ''
+    # A newline glued to other operator characters (`&&\n`, `\n>`) is its own boundary.
+    words = [part for word in lexer for part in (re.split(r'(\n)', word) if set(word) <= set('();<>|&\n')
+                                                  else [word]) if part]
+    found, segment, comment = [], [], False
     for word in [*words, '\n']:
         # Runs of operator characters such as `&&` plus a newline arrive as one token.
         operator = word in OPERATORS or word and set(word) <= set('();|&\n')
@@ -122,10 +143,55 @@ def changes(shell, depth=0):
                 continue
             segment.append(word)
             continue
-        if segment and writes(segment, depth):
-            return True
+        if segment:
+            found.append(segment)
         segment = []
-    return False
+    return found
+
+
+def delivers(shell, depth=0):
+    """Whether a shell command merges, pushes, deploys or installs; text it only writes does not count."""
+    if isinstance(shell, list):
+        shell = shlex.join(map(str, shell))
+    if not isinstance(shell, str) or depth > 3:
+        return False
+    # A heredoc is text unless a shell reads it.
+    shell = HEREDOC.sub(lambda m: m[0] if re.search(r'\b(?:sh|bash|zsh|ssh)\b', m[1]) else m[1] + m[4], shell)
+    if any(delivers(a or b, depth + 1) for a, b in re.findall(r'\$\(([^()]*)\)|`([^`]*)`', shell)):
+        return True
+    try:
+        found = segments(shell)
+    except ValueError:
+        return bool(re.search(r'\bgit\b[^\n;|&]*\s(?:merge|push|pull)\b', shell))
+    return any(delivery(segment, depth) for segment in found)
+
+
+def delivery(words, depth):
+    while words and (words[0] in KEYWORDS or re.match(r'[A-Za-z_]\w*=', words[0])
+                     or Path(unquote(words[0])).name in WRAPPERS):
+        name, words = Path(unquote(words[0])).name, words[1:]
+        while name in WRAPPERS and words and words[0].startswith('-'):
+            words = words[2 if words[0] in WRAPPER_VALUES.get(name, ()) else 1:]
+        if name == 'timeout':
+            words = words[1:]
+    if not words:
+        return False
+    name, rest = Path(unquote(words[0])).name, [unquote(w) for w in words[1:]]
+    if name in SHELLS:
+        body = next((rest[i + 1] for i, w in enumerate(rest[:-1]) if re.fullmatch(r'-\w*c\w*', w)), None)
+        if body is not None:
+            return delivers(body, depth + 1)
+    if name == 'git':
+        while rest and rest[0].startswith('-'):
+            rest = rest[2:] if rest[0] in ('-C', '-c') else rest[1:]
+        return rest[:1] in (['merge'], ['push'], ['pull'])
+    if name == 'gh':
+        return rest[:2] == ['pr', 'merge']
+    if DELIVERY.fullmatch(name):
+        return True
+    plain = [Path(w).name for w in rest if not w.startswith('-')][:5]
+    return name in RUNNERS and any(DELIVERY.fullmatch(w) for w in plain) \
+        or name in PACKAGES and any(w in PACKAGE_WORDS for w in plain[:2])
 
 
 def writes(words, depth):
@@ -236,6 +302,11 @@ def user_facing(payload):
     return os.environ.get('HCOM_LAUNCHED_BY', '') in ('', 'user') and not payload.get('agent_id')
 
 
+def automated():
+    """The board's automation runs and their checkers; a run may still start LAT with `/lat`."""
+    return bool(AUTOMATION.fullmatch(os.environ.get('HCOM_TAG', '')))
+
+
 def root(cwd):
     start = Path(cwd if isinstance(cwd, str) and Path(cwd).is_absolute() else os.getcwd()).resolve()
     return next((p for p in (start, *start.parents) if (p / '.git').exists()), start)
@@ -301,6 +372,232 @@ def context(text):
                      ensure_ascii=False))
 
 
+def git(repo, *args, raw=False):
+    env = {name: value for name, value in os.environ.items() if not name.startswith('GIT_')}
+    output = subprocess.run(['git', '--no-optional-locks', '-C', str(repo), *args], capture_output=True,
+                            check=True, timeout=10, env=env).stdout
+    return output if raw else output.decode('utf-8', 'replace')
+
+
+def names(text):
+    return {name for part in text.split('\0') if (name := part.lstrip('\n')) and counted(name)}
+
+
+def counted(name):
+    """LAT's own records are not the conversation's changes, and a nested repository is not a file."""
+    return not name.startswith(('.lat/', '.git/')) and not name.endswith('/')
+
+
+def tally(data):
+    """A file as hashed line counts, so the saved baseline holds no file text. '' marks that it
+    exists; a '=' key stands for a binary or very long file with its number of lines."""
+    if data is None:
+        return {}
+    digest = hashlib.blake2b(data, digest_size=8).hexdigest()
+    if b'\0' in data[:8000]:
+        return {'': 0, f'={digest}': 0}
+    lines = data.splitlines()
+    if len(lines) > TALLY_LIMIT:
+        return {'': 0, f'={digest}': len(lines)}
+    return {'': 0, **Counter(hashlib.blake2b(line, digest_size=8).hexdigest() for line in lines)}
+
+
+def read(path):
+    try:
+        if path.is_symlink():
+            return os.fsencode(os.readlink(path))
+        if not path.is_file():
+            return None
+        if path.stat().st_size > READ_LIMIT:
+            return b'\0%d %d' % (path.stat().st_size, path.stat().st_mtime_ns)
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def delta(before, after):
+    """Added plus deleted lines, or None when nothing changed."""
+    if before == after:
+        return None
+    whole = any(key.startswith('=') for key in (*before, *after))
+    if whole and sum(before.values()) and sum(after.values()):
+        return 0  # Its lines cannot be compared; the file still counts.
+    return sum(abs(after.get(key, 0) - before.get(key, 0)) for key in {*before, *after})
+
+
+def head(repo):
+    try:
+        return git(repo, 'rev-parse', '--quiet', '--verify', 'HEAD^{commit}').strip()
+    except subprocess.CalledProcessError:
+        return EMPTY_TREE  # No commit yet.
+
+
+def uncommitted(repo):
+    """{path: whether it is untracked}"""
+    text = git(repo, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames',
+               '--ignore-submodules=all')
+    return {part[3:]: part[:2] == '??' for part in text.split('\0') if part and counted(part[3:])}
+
+
+def common(repo):
+    """The repository a checkout belongs to, shared by its worktrees; None when `repo` is not one."""
+    try:
+        top, folder = git(repo, 'rev-parse', '--show-toplevel', '--git-common-dir').splitlines()
+    except (subprocess.CalledProcessError, ValueError):
+        return None
+    return str((repo / folder).resolve()) if Path(top).resolve() == repo.resolve() else None
+
+
+def baseline(repo):
+    """What the checkout held before this conversation changed it. `kept` maps the paths this
+    conversation committed to the commit that held them before."""
+    if not (shared := common(repo)):
+        return None
+    dirty = uncommitted(repo)
+    if len(dirty) > DIRTY_LIMIT:
+        return dict(common=shared, off=True)  # Too many files to compare on every command.
+    return dict(common=shared, head=head(repo), kept={}, dirty={name: tally(read(repo / name)) for name in dirty})
+
+
+def measure(repo, base, own):
+    """{path: lines} changed since the baseline. Commits that arrived without this conversation's own
+    commit command (another session's merge, the user's commit, a branch switch) move the baseline."""
+    now = head(repo)
+    if now != base['head']:
+        moved = names(git(repo, 'diff', '--name-only', '-z', '--no-renames', base['head'], now))
+        mine = moved & names(git(repo, 'log', '--first-parent', '--no-merges', '--format=', '--name-only', '-z',
+                                 '--no-renames', *([f"{base['head']}..{now}"] if base['head'] != EMPTY_TREE
+                                                   else [now]))) if own else set()
+        for name in mine:
+            base['kept'].setdefault(name, base['head'])
+        for name in moved - mine:
+            base['kept'].pop(name, None)
+            base['dirty'].pop(name, None)
+        base['head'] = now
+    found = {}
+    for commit in {now, *base['kept'].values()}:
+        for part in git(repo, 'diff', '--numstat', '-z', '--no-renames', '--no-ext-diff', '--no-textconv',
+                        '--ignore-submodules=all', commit, '--').split('\0'):
+            added, _, rest = part.partition('\t')
+            deleted, _, name = rest.partition('\t')
+            if name and counted(name) and base['kept'].get(name, now) == commit:
+                found[name] = sum(int(n) for n in (added, deleted) if n.isdigit())
+    for name, untracked in uncommitted(repo).items():
+        if untracked and name not in base['dirty']:
+            found[name] = delta(original(repo, base, name), tally(read(repo / name))) or 0
+    for name, before in base['dirty'].items():
+        found.pop(name, None)
+        if (lines := delta(before, tally(read(repo / name)))) is not None:
+            found[name] = lines
+    return found
+
+
+def original(repo, base, name):
+    if name in base['dirty']:
+        return base['dirty'][name]
+    commit = base['kept'].get(name, base['head'])
+    try:
+        size = int(git(repo, 'cat-file', '-s', f'{commit}:{name}'))
+        return tally(b'\0' if size > READ_LIMIT else git(repo, 'cat-file', 'blob', f'{commit}:{name}', raw=True))
+    except subprocess.CalledProcessError:
+        return {}
+
+
+def edits(tool, given, cwd):
+    """{path: its line tally after the edit} for a file tool call."""
+    if tool == 'apply_patch':
+        patch, found, path = given.get('command') or given.get('input') or '', {}, None
+        for line in ('\n'.join(map(str, patch)) if isinstance(patch, list) else str(patch)).splitlines():
+            if match := re.match(r'\*\*\* (Add File|Update File|Delete File|Move to): (.+)', line):
+                target = Path(cwd, match[2].strip()).resolve()
+                if match[1] == 'Move to' and path:
+                    found[target], found[path] = found[path], {}
+                else:
+                    found[target] = Counter(tally(read(target)) if match[1] == 'Update File' else
+                                            tally(b'') if match[1] == 'Add File' else {})
+                path = target
+            elif path and line[:1] in ('+', '-') and found[path]:
+                for key in tally(line[1:].encode() + b'\n').keys() - {''}:
+                    found[path][key] += 1 if line[0] == '+' else -1
+        if not found and isinstance(given.get('file_path'), str):
+            found[Path(cwd, given['file_path']).resolve()] = None
+        return {path: after and {key: n for key, n in after.items() if n > 0 or key == ''}
+                for path, after in found.items()}
+    name = given.get('file_path') or given.get('notebook_path')
+    if not isinstance(name, str):
+        return {}
+    path = Path(cwd, name).resolve()
+    data = read(path)
+    if tool == 'Write':
+        return {path: tally(given['content'].encode()) if isinstance(given.get('content'), str) else None}
+    if tool == 'NotebookEdit' or b'\0' in (data or b''):
+        return {path: None}
+    text = (data or b'').decode('utf-8', 'surrogateescape')
+    for edit in given['edits'] if isinstance(given.get('edits'), list) else [given]:
+        old, new = (edit.get('old_string'), edit.get('new_string')) if isinstance(edit, dict) else (None, None)
+        if not isinstance(old, str) or not isinstance(new, str):
+            return {path: None}
+        text = (text.replace(old, new) if edit.get('replace_all') else text.replace(old, new, 1)) if old else text + new
+    return {path: tally(text.encode('utf-8', 'surrogateescape'))}
+
+
+def ignored(repo, name):
+    try:
+        git(repo, 'check-ignore', '-q', '--', name)
+        return True
+    except subprocess.CalledProcessError:
+        return False
+
+
+def remember(bases, repo):
+    """The repository's baseline, taken the first time this conversation is seen in it."""
+    if str(repo) not in bases:
+        try:
+            base = baseline(repo)
+        except subprocess.TimeoutExpired:
+            base = dict(common=None, off=True)  # Do not make every later command wait again.
+        if not base:
+            return None
+        bases[str(repo)] = base
+    return bases[str(repo)]
+
+
+def changed(bases, workspace, targets, own):
+    """{(checkout, path): lines} this conversation changed in the workspace's repository, with the
+    edits in `targets` as if done; None when those edits all land outside it or in ignored files."""
+    here = remember(bases, workspace)
+    if not here or here.get('off'):
+        return {} if not targets else None
+    inside = {}
+    for path, after in targets.items():
+        repo = root(str(path.parent))
+        try:
+            name = path.relative_to(repo).as_posix()
+        except ValueError:
+            continue
+        if not (repo / '.git').exists() or repo != workspace and common(repo) != here['common'] \
+                or not counted(name) or ignored(repo, name):
+            continue
+        base = remember(bases, repo)
+        if base and not base.get('off'):
+            inside[repo, name] = after
+    if targets and not inside:
+        return None
+    found = {}
+    for place, base in bases.items():
+        if base.get('off') or base['common'] != here['common'] or not Path(place).is_dir():
+            continue
+        found.update({(Path(place), name): lines for name, lines in measure(Path(place), base, own).items()})
+    for (repo, name), after in inside.items():
+        if after is None:
+            found.setdefault((repo, name), 0)  # The size of the edit is not known.
+        elif (lines := delta(original(repo, bases[str(repo)], name), after)) is None:
+            found.pop((repo, name), None)
+        else:
+            found[repo, name] = lines
+    return found
+
+
 def prompt(client, payload, session_file, legacy_only):
     """UserPromptSubmit for a session without an active LAT 2 or legacy controller."""
     text, sid = payload.get('prompt'), payload.get('session_id')
@@ -311,42 +608,75 @@ def prompt(client, payload, session_file, legacy_only):
         # A successful activation clears the start instruction itself; a failed one keeps it.
         return context(activate(client, sid, workspace, skill == 'lat-legacy' or legacy_only)[1])
     folder = lat_folder(workspace)
-    if not folder:
+    if not folder or automated():
         return
     if (folder / 'autostart-off').exists():
-        return save(session_file, pending=False) if load(session_file) else None
+        return save(session_file, pending=False, bases={}) if load(session_file) else None
     if OPT_OUT.search(unicodedata.normalize('NFKC', text)):
-        save(session_file, pending=False, opted_out=True)
+        save(session_file, pending=False, opted_out=True, bases={})
         return context('LAT hook: the user turned off LAT auto-start for this session; `/lat` turns it back on.')
     state = load(session_file)
     if state.get('opted_out'):
         return
-    shown = activate_command(client, workspace)
+    bases = state.get('bases') or {}
+    if str(workspace) not in bases:
+        try:
+            if remember(bases, workspace):
+                save(session_file, bases=bases)
+        except (OSError, subprocess.SubprocessError):
+            pass  # The guard tries again before the first change.
     if change_request(text):
         save(session_file, pending=True)
-        return context(f'LAT hook: this is a change request in a LAT workspace and LAT is not active in this '
-                       f'session. Before working on it, follow the lat skill ({SKILL}) and start the controller '
-                       f'with `{shown}`. Until then only read-only commands run. If the user '
-                       f'does not want LAT here, they can say 不用 LAT.')
-    if state.get('pending'):
-        return context(f'LAT hook: an earlier change request is still waiting for LAT. Start it with `{shown}` '
-                       f'before changing files or dispatching.')
+        if not state.get('hinted'):
+            save(session_file, hinted=True)
+            return context('LAT hook: small changes go ahead without LAT; the user can start it with `/lat` if '
+                           'this one needs it.')
 
 
 def guard(client, payload, session_file):
-    """PreToolUse for an inactive session: refuse changes after an unanswered start instruction."""
-    state = load(session_file)
-    if not state.get('pending') or state.get('opted_out') or not user_facing(payload):
+    """PreToolUse for an inactive session: refuse changes once the conversation's total is past the limit."""
+    if not user_facing(payload) or automated():
+        return 0
+    tool, given = payload.get('tool_name'), payload.get('tool_input')
+    given = given if isinstance(given, dict) else {}
+    shell = None if tool in CHANGE_TOOLS else given.get('command')
+    if tool not in CHANGE_TOOLS and not changes(shell):
         return 0
     workspace = root(payload.get('cwd'))
     folder = lat_folder(workspace)
-    if not folder or (folder / 'autostart-off').exists():
+    state = load(session_file)
+    if not folder or (folder / 'autostart-off').exists() or state.get('opted_out'):
         return 0
-    tool, given = payload.get('tool_name'), payload.get('tool_input') or {}
-    shell = given.get('command') if isinstance(given, dict) else None
-    if tool not in CHANGE_TOOLS and not changes(shell):
+    ways = (f'Start it first with `{activate_command(client, workspace)}`, or ask the user whether to go '
+            f'without LAT (they say 不用 LAT).')
+    if state.get('pending') and delivers(shell):
+        print(f'Blocked: after a change request, merging, pushing, deploying and installing wait for LAT, and LAT '
+              f'is not active in this session. {ways}', file=sys.stderr)
+        return 2
+    bases = state.get('bases') or {}
+    saved = json.dumps(bases, sort_keys=True)
+    try:
+        targets = edits(tool, given, payload.get('cwd') or os.getcwd()) if tool in EDIT_TOOLS else {}
+        found = changed(bases, workspace, targets, state.get('committing'))
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'LAT hook: could not measure the changes: {error}', file=sys.stderr)
         return 0
-    print(f'Blocked: the user asked for a change in a LAT workspace and LAT is not active in this session. '
-          f'Start it first with `{activate_command(client, workspace)}`, or ask the user whether to go '
-          f'without LAT (they say 不用 LAT).', file=sys.stderr)
-    return 2
+    committing = isinstance(shell, (str, list)) and bool(COMMITS.search(shell if isinstance(shell, str)
+                                                                        else ' '.join(map(str, shell))))
+    # A call that measured nothing leaves the last commit command to the next measurement.
+    committing = committing or found is None and bool(state.get('committing'))
+    files, lines = len(found or {}), sum((found or {}).values())
+    over = files > FILES or lines > LINES
+    near = not over and (files == FILES or lines >= NEAR_LINES) and not state.get('warned')
+    if json.dumps(bases, sort_keys=True) != saved or committing != bool(state.get('committing')) or near:
+        save(session_file, bases=bases, committing=committing and not over, warned=near or bool(state.get('warned')))
+    if over:
+        print(f'Blocked: without LAT a conversation may change up to {FILES} files and {LINES} lines in this '
+              f'repository; this one is at {files} files and {lines} lines{" with this edit" if targets else ""}. '
+              f'{ways}', file=sys.stderr)
+        return 2
+    if near:
+        print(json.dumps(dict(hookSpecificOutput=dict(hookEventName='PreToolUse', additionalContext=(
+            f'LAT hook: this conversation has changed {files} files and {lines} lines without LAT; past {FILES} '
+            f'files or {LINES} lines it must start LAT or the user must say 不用 LAT.'))), ensure_ascii=False))
+    return 0

@@ -1,5 +1,6 @@
 """LAT 2 controller. Session actions: activate, deactivate, hook, install."""
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -264,6 +265,41 @@ def branch_drift(record, payload, path):
 def hook(client):
     raw = sys.stdin.buffer.read()
     payload = json.loads(raw)
+    if payload.get('hook_event_name') != 'Stop':
+        return route(client, raw, payload)
+    import lat_links
+    path = session_path(client, payload.get('session_id'))
+    marker = path.parents[1] / 'links' / path.name
+    if lat_links.added(marker, payload):
+        return  # The reply before it passed every check and was recorded.
+    with redirect_stdout(io.StringIO()) as answer:
+        code = route(client, raw, payload)
+    output = answer.getvalue()
+    if not code:
+        try:
+            needed = lat_links.line(client, payload, lambda: stop_workspace(client, payload, path), path.parents[1])
+            output = lat_links.merge(output, needed, marker) if needed else output
+        except Exception as error:  # noqa: BLE001 - a broken link check never holds the reply
+            print(f'LAT ticket link check skipped: {error}', file=sys.stderr)
+    print(output, end='')
+    return code
+
+
+def stop_workspace(client, payload, path):
+    """The controller's workspace, else the project this session was opened in."""
+    from lat_autostart import root
+    try:
+        record = json.loads(path.read_text())
+    except FileNotFoundError:
+        record = {}
+    if record.get('status') != 'active':
+        record = legacy_session(client, payload['session_id'], payload.get('cwd'), path.parents[2])
+    if isinstance(record, dict) and record.get('workspace'):
+        return record['workspace']
+    return root(client == 'claude' and os.environ.get('CLAUDE_PROJECT_DIR') or payload.get('cwd'))
+
+
+def route(client, raw, payload):
     sid = payload.get('session_id')
     path = session_path(client, sid)
     try:
@@ -284,8 +320,12 @@ def hook(client):
                    and lat_autostart.user_facing(payload) and legacy is not True
                    and not (legacy and legacy.get('status') == 'active'))
         if (legacy or legacy_only) and not restart:
-            return 0 if legacy_edit else subprocess.run(
-                [sys.executable, LEGACY, 'hook', '--client', client], input=raw).returncode
+            if legacy_edit:
+                return 0
+            result = subprocess.run([sys.executable, LEGACY, 'hook', '--client', client], input=raw,
+                                    stdout=subprocess.PIPE)
+            print(result.stdout.decode(), end='')
+            return result.returncode
         # A fresh session has no controller duties until activation; `/lat` activates it here.
         if event == 'UserPromptSubmit':
             return lat_autostart.prompt(client, payload, path, legacy_only)
