@@ -26,7 +26,13 @@ case "$1" in
         printf "%s" "$EVENT"
         exit ;;
     1) if [ "$2" = antigravity ]; then
-           [ "${10}" = --effort ] && [ "${12}" = --dangerously-skip-permissions -o "${12}" = --hcom-prompt ] || exit 2
+           [ "$3 $5 $6 $7 $8 ${10}" = "--tag --go --name me --model --effort" ] || exit 2
+           [ "$4" = me-job ] && [ -n "$9" ] && [ -n "${11}" ] || exit 2
+           case "$# ${12} ${13}" in
+               '13 --hcom-prompt '?*) ;;
+               '14 --dangerously-skip-permissions --hcom-prompt') [ -n "${14}" ] || exit 2 ;;
+               *) exit 2 ;;
+           esac
            printf "%s\n" "$@"
            exit
        fi
