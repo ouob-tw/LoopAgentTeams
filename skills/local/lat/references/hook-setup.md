@@ -16,6 +16,8 @@ Run `lat.py session install --client codex` and `--client claude` from the insta
 
 The router also starts LAT from the user's prompt: `/lat` (Codex also `$lat`) activates LAT 2 and `/lat-legacy` legacy LAT. In a workspace with `.lat/`, a change request in an inactive user-facing session gets a start instruction, and until it activates only a fixed list of read-only commands runs; edits, commits, dispatches and other commands are refused. HCOM agents and sub-agents never trigger it. Turn it off with `.lat/autostart-off` for a workspace, or `不用 LAT` in a message for one session. Rerun `session install` after upgrading so PreToolUse also covers edits.
 
+On Stop the router also holds a reply to the user that names tickets (`#N`) without a link, with or without LAT, and hands the model the finished `票號連結：…` line to add; it holds once per turn. The ticket repo comes from the workspace's `docs/agents/issue-tracker.md` and the highest ticket number from `gh`, once a day; without either, nothing is checked. HCOM workers, board automations, sub-agents and print-mode runs are never checked.
+
 Also register the hcom-spawn hooks (see that skill) and suite-gate's hook with `suite-gate.py install --client claude` and `--client codex`. Projects without the gate's pre-push hook get it with `suite-gate.py install-pre-push --repo <path>`.
 
 ## Git hooks
