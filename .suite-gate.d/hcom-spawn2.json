@@ -9,6 +9,7 @@
         "skills/local/hcom-spawn/tests/test_block_start_ack.py",
         "skills/local/hcom-spawn/tests/test_close_agent.py",
         "skills/local/hcom-spawn/tests/test_empty_panes.py",
+        "skills/local/hcom-spawn/tests/test_launch.py",
         "skills/local/hcom-spawn/tests/test_reap.py",
         "skills/local/hcom-spawn/tests/test_screen.py",
         "skills/local/hcom-spawn/tests/test_spawn.py",

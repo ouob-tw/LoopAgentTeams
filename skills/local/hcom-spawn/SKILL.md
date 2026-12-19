@@ -41,6 +41,8 @@ Models: sonnet = claude-sonnet-5-5, opus = claude-opus-5-5, fable = claude-fable
    S spawn review --name "$HCOM_INSTANCE_NAME" --tag "$HCOM_INSTANCE_NAME-review" --brief /abs/job.md
    ```
 
+   If hcom's database is locked for a moment, `S spawn` clears the failed agent and its pane and retries up to 3 times (about 10 s). Wait for it to exit and use the last name it prints; ignore `[hcom-launcher]` failure messages for the earlier names.
+
    Tags start with your name; one tag per task. Follow-ups use `hcom send @<agent> --name <you>` (`--file` for code or multiple lines).
 5. A background watcher checks the model, effort and permissions on screen (for agy only the permissions, from its log) and reports mismatches; it types `Continue` once on a Codex capacity screen and tells you if that has not helped after 5 minutes. If it cannot confirm a setting, check `hcom term <agent>` or the latest session record yourself, and report unconfirmed settings as unconfirmed.
 
