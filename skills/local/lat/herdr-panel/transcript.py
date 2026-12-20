@@ -647,7 +647,8 @@ def _name_cards(items, session_id, env):
     """Give a reply that ended in a bare ``DECIDE:`` the question IDs its report names.
 
     The LAT Stop hook makes the cards after the client wrote the reply, so only the report has the
-    IDs the board ties the cards to their message by (#975).
+    IDs the board ties the cards to their message by (#975). The reply also takes the report's time,
+    a moment later: the board ties no card to a message older than the card.
     """
     bare = [item for item in items if item["kind"] == "assistant"
             and _BARE_LABEL.fullmatch(item["text"].rstrip().rpartition("\n")[2])]
@@ -675,8 +676,10 @@ def _name_cards(items, session_id, env):
         body = _above_label(item["text"])
         try:
             said = datetime.fromisoformat(item["time"])
-            item["text"] = next((message for at, message in named.get(body, ())
-                                 if said <= at and (body not in later or at < later[body])), item["text"])
+            at, item["text"] = next(((at, message) for at, message in named.get(body, ())
+                                     if said <= at and (body not in later or at < later[body])), (None, item["text"]))
+            if at:
+                item["time"] = at.isoformat().replace("+00:00", "Z")
         except (ValueError, TypeError):
             continue
         later[body] = said

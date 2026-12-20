@@ -1,5 +1,6 @@
 """LAT questions. The panel owns answers, including answers after an override."""
 from contextlib import contextmanager
+from datetime import datetime
 import fcntl
 import json
 import os
@@ -239,6 +240,22 @@ def on_panel(workspace, sid, key, owner=None):
     return path.exists() and f'\n{key} · r' in path.read_text()
 
 
+def journal_ask(workspace, panel, key, before, after):
+    """Record when the question was asked: the board shows it and places the card by it. A card that waited
+    for its vote was asked when it was written, not when it reached the panel."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'herdr-panel'))
+    try:
+        import questions
+        path = decision(workspace, key)
+        asked = fields(path.read_text()).get('asked-at') if path.exists() else None
+        questions._append_journal(
+            questions.panel_journal_path(panel), before, after, kind='upsert', panel_write=False,
+            details=dict(upsert_question=key, revision=1, questions_path=questions._question_key(panel)),
+            now=datetime.fromisoformat(asked) if asked else None)
+    except (ImportError, OSError, ValueError) as error:
+        print(f'{key} is listed without its time: {error}', file=sys.stderr)
+
+
 def publish(workspace, sid, key, title, body, owner=None):
     panel = shared(workspace) / 'questions' / f'{panel_name(sid, owner)}.md'
     section = f'## {title}\n{key} · r1 · 待答\n\n'
@@ -247,7 +264,9 @@ def publish(workspace, sid, key, title, body, owner=None):
     with locked(panel):
         old = panel.read_text() if panel.exists() else ''
         if f'\n{key} · r1 · ' not in old:
-            replace(panel, (old.rstrip('\n') + '\n\n' if old else '') + section + '答覆：\n\n- [ ] 送出\n')
+            new = (old.rstrip('\n') + '\n\n' if old else '') + section + '答覆：\n\n- [ ] 送出\n'
+            journal_ask(workspace, panel, key, old, new)
+            replace(panel, new)
 
 
 def with_reasons(card, votes):

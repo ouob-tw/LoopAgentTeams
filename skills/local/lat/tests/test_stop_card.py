@@ -16,6 +16,7 @@ sys.path.insert(0, str(CLI.parent))
 sys.path.insert(0, str(CLI.parents[1] / 'herdr-panel'))
 import lat_ask  # noqa: E402
 import lat_stop_card as cards  # noqa: E402
+import board  # noqa: E402
 import transcript  # noqa: E402
 
 CHOICE = ('兩種都做好了。\n\n## 要用哪一種版面？\n#21 的兩種樣張都通過審查。\n\n- A. 單欄（建議）\n- B. 雙欄\n\n'
@@ -115,6 +116,26 @@ class StopCard(Base):
         self.assertEqual(len((self.bin / 'voters').read_text().split()), 3)
         self.assertEqual(self.stop('DECIDE: D1 r1'), '')
 
+    def asked(self):
+        panel, = (self.home / '.lat/questions').glob('*.md')
+        return {key: datetime.fromisoformat(at) for (key, _), at in board._asked_times(panel).items()}
+
+    def test_cards_carry_the_time_they_were_asked(self):
+        start = datetime.now(timezone.utc)
+        self.stop(HELP)
+        self.stop(CHOICE)
+        written = datetime.now(timezone.utc)
+        self.finish()
+        times = self.asked()
+        self.assertEqual(sorted(times), ['D1', 'D2'])
+        # The choice reached the board after its vote, but was asked in its reply; the message is never older.
+        self.assertTrue(start < times['D1'] < times['D2'] < written, times)
+        self.assertEqual(self.named((CHOICE, start.timestamp())), ['DECIDE: D2 r1'])
+        self.assertTrue(times['D2'] < self.times[0] < written)
+        (self.bin / 'go').touch()
+        self.lat('ask', '--category', 'help', '--subject', 'none', '--tried', '試過', data='## 請登入 gh\n要用。')
+        self.assertGreater(self.asked()['D3'], written)
+
     def test_lost_panel_write_is_repaired(self):
         self.row('21')
         self.stop(HELP + ' row 1')
@@ -161,6 +182,7 @@ class StopCard(Base):
         items = [dict(kind='assistant', text=text, time=datetime.fromtimestamp(at, timezone.utc).isoformat())
                  for text, at in replies]
         transcript._name_cards(items, 'session1', self.env)
+        self.times = [datetime.fromisoformat(item['time']) for item in items]
         return [item['text'].splitlines()[-1] for item in items]
 
     def test_same_request_after_an_answer_is_a_new_card_with_its_own_message(self):
