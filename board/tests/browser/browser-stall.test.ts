@@ -81,6 +81,40 @@ test('Tab.boardStarted waits START_MS, and its timeout says how long it waited a
 	expect(started).toBeLessThanOrEqual(waited);
 });
 
+test('Tab.boardStarted in a real Chrome waits for the new page when the same address loads again, which keeps the history state of the page before', async () => {
+	// As a page of the board starts: marked hydrated, then its depth written. The second load starts only
+	// when the test says so, so a slow host cannot make this fail.
+	let loads = 0;
+	const server = Bun.serve({
+		hostname: '127.0.0.1',
+		port: 0,
+		fetch(request) {
+			if (new URL(request.url).pathname !== '/') return new Response(null, { status: 404 });
+			const start = `window.start = () => { document.body.dataset.hydrated = ''; history.replaceState({ depth: 0 }, ''); };${++loads === 1 ? ' start();' : ''}`;
+			return new Response(`<!doctype html><body><script>${start}</script>`, { headers: { 'content-type': 'text/html' } });
+		}
+	});
+	try {
+		browser = await launchChrome();
+		const { tab } = browser;
+		const url = `http://127.0.0.1:${server.port}/`;
+		await tab.navigate(url);
+		await tab.boardStarted();
+		await tab.navigate(url);
+		// What makes the state alone no sign of a start: it is there before the new page wrote any.
+		expect(await tab.eval('[history.state?.depth, document.body.dataset.hydrated === undefined]')).toEqual([0, true]);
+		let started = false;
+		const waiting = tab.boardStarted().then(() => (started = true));
+		await Bun.sleep(300);
+		expect(started).toBe(false);
+		await tab.eval('start()');
+		await waiting;
+		expect(loads).toBe(2);
+	} finally {
+		await server.stop(true);
+	}
+}, TEST_MS);
+
 test('Tab.until in a real Chrome: a never answered check ends near the deadline, and one check gets at most REQUEST_MS', async () => {
 	browser = await launchChrome();
 	const wait = (ms: number) => browser!.tab.until('new Promise(() => {})', 'the check', ms).catch((error: Error) => String(error));
