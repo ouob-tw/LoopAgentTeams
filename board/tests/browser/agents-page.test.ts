@@ -1496,19 +1496,17 @@ for (const width of [1280, 390]) {
 
 		// Letting go stops the scrolling; a card is taken only once its move is over.
 		await tab.until(`!document.querySelector('.inbox .card.busy')`, 'the move to finish');
-		await tab.eval(`document.scrollingElement.scrollTop = 200; document.querySelector('.inbox').scrollTop = 200`);
+		// In the middle: nearer the bottom a phone's command line covers it, and the finger would pan the page instead.
+		await tab.eval(`document.querySelector(${JSON.stringify(CARD(bottomCard))}).scrollIntoView({ block: 'center' })`);
 		const hold = await point(GRIP(bottomCard));
 		const before = await scrolled();
 		await drag(touch, hold, { x: hold.x, y: await edge('bottom', 10) }, async () => {
+			expect(await hasClass(CARD(bottomCard), 'dragging')).toBe(true);
 			await tab.until(`Math.max(document.scrollingElement.scrollTop, document.querySelector('.inbox').scrollTop) > ${before}`, 'the list scrolling');
 		});
 		const rest = await scrolled();
 		await sleep(300);
-		// Still scrolling would move it many pixels. On a phone the page settles one pixel once after
-		// the drop since #862's taller roster (probably the browser rounding the rail's fractional
-		// height as the dropped card moves; not isolated); a wide screen stays exact.
-		if (width < 761) expect(Math.abs((await scrolled()) - rest)).toBeLessThanOrEqual(1);
-		else expect(await scrolled()).toBe(rest);
+		expect(await scrolled()).toBe(rest);
 		expect(await tab.eval(FITS)).toBe(true);
 		setHerdr(AGENTS);
 	}, TEST_MS);
