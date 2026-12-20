@@ -11,7 +11,6 @@
     },
     {
       "paths": [
-        "board/src/lib/server/agy-transcript.ts",
         "board/src/lib/server/agy-models.ts",
         "board/src/lib/server/trust-gate.ts",
         "board/src/lib/server/folder-trust.ts",

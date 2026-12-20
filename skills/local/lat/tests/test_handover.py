@@ -140,6 +140,17 @@ else:
         self.assertIn('activate LAT 2', self.transfer(ok=False))
         self.assertEqual(json.loads(self.old.read_text()), self.record)
 
+    def test_agy_successor_under_hcoms_name_for_it(self):
+        agents = self.root / 'agents'
+        people = json.loads(agents.read_text())
+        people[0]['tool'] = 'antigravity'
+        agents.write_text(json.dumps(people))
+        self.new.rename(self.new.with_name('agy-new.json'))
+        self.transfer(ok=False)  # Its record still names another client.
+        self.new.with_name('agy-new.json').write_text(json.dumps(dict(self.successor, client='agy')))
+        self.transfer()
+        self.assertEqual(json.loads(self.old.read_text())['successor'], 'newboss')
+
     def test_tagged_successor_with_base_name_in_activation(self):
         agents = self.root / 'agents'
         people = json.loads(agents.read_text())

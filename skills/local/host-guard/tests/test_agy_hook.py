@@ -227,6 +227,12 @@ class RealHookTests(Case):
         def stop(reply):
             transcript.write_text(json.dumps({'type': 'PLANNER_RESPONSE', 'content': reply}) + '\n')
             return self.run_hook(agy_payload('Stop', workspace), LAT, 'session', 'hook', '--client', 'agy')
+        transcript.write_text(''.join(json.dumps(step) + '\n' for step in (
+            {'type': 'PLANNER_RESPONSE', 'content': 'DONE: earlier'}, {'type': 'USER_INPUT', 'content': 'next'},
+            {'type': 'PLANNER_RESPONSE', 'content': '', 'tool_calls': []})))
+        # The turn ended without text: the reply before the prompt does not count for it.
+        self.assertEqual(self.run_hook(agy_payload('Stop', workspace), LAT, 'session', 'hook',
+                                       '--client', 'agy')['decision'], 'continue')
         held = stop('all finished')
         self.assertEqual(held['decision'], 'continue')
         self.assertIn('labeled report', held['reason'])

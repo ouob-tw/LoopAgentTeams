@@ -51,6 +51,38 @@ def session_path(client, sid):
     return Path(root) / 'lat2/sessions' / f'{client}-{sid}.json'
 
 
+def agy_process():
+    """The agy process this command runs under as `PID:start time`, or None.
+
+    agy sends no event when a conversation is resumed (#968), but hooks and tools run below the
+    client, so an active controller found under another process has been resumed.
+    """
+    pid = os.getppid()
+    try:
+        while pid > 1:
+            head, _, rest = Path(f'/proc/{pid}/stat').read_text().rpartition(')')
+            fields = rest.split()
+            if head.partition('(')[2] == 'agy':
+                return f'{pid}:{fields[19]}'
+            pid = int(fields[1])
+    except (OSError, IndexError, ValueError):
+        pass
+    return None
+
+
+def agy_resumed(path, record):
+    """Whether this prompt is the first one since agy resumed the conversation; records the process."""
+    process = agy_process()
+    if not process or process == record.get('process'):
+        return False
+    from lat_ask import locked
+    with locked(path):
+        latest = json.loads(path.read_text())
+        if latest.get('status') == 'active':
+            write(path, dict(latest, process=process))
+    return bool(record.get('process'))
+
+
 def clear_start(path):
     """Activation or deactivation answers the hook's start instruction (#933)."""
     (path.parents[1] / 'autostart' / path.name).unlink(missing_ok=True)
@@ -278,6 +310,8 @@ def session_change(args, sid, path):
             agent = os.environ.get('HCOM_INSTANCE_NAME', sid)
             new_record = dict(version=2, client=args.client, session_id=sid, status='active',
                               workspace=str(workspace), agent=agent)
+            if args.client == 'agy' and (process := agy_process()):
+                new_record['process'] = process
             try:
                 prepare(path, new_record, not record)
             except (OSError, ValueError) as error:
@@ -437,7 +471,8 @@ def hook(client):
     defer_report = False
     if not code:
         try:
-            needed = lat_links.line(client, payload, lambda: stop_workspace(client, payload, path), path.parents[1])
+            needed = lat_links.line(client, payload, lambda: stop_workspace(client, payload, path), path.parents[1],
+                                    controller=active_workspace(path) is not None)
             output = lat_links.merge(output, needed, marker) if needed else output
             cards = sys.modules.get('lat_stop_card')
             # A reply whose cards are made is filed now: the link line that follows names no question.
@@ -494,16 +529,18 @@ def append_report(record, message):
             os.fsync(stream.fileno())
 
 
-def stop_workspace(client, payload, path):
-    """The controller's workspace, else the project this session was opened in."""
-    from lat_autostart import root
+def active_workspace(path):
     try:
         record = json.loads(path.read_text())
     except FileNotFoundError:
-        record = {}
-    if record.get('status') == 'active' and record.get('workspace'):
-        return record['workspace']
-    return root(client == 'claude' and os.environ.get('CLAUDE_PROJECT_DIR') or payload.get('cwd'))
+        return None
+    return record.get('workspace') if record.get('status') == 'active' else None
+
+
+def stop_workspace(client, payload, path):
+    """The controller's workspace, else the project this session was opened in."""
+    from lat_autostart import root
+    return active_workspace(path) or root(client == 'claude' and os.environ.get('CLAUDE_PROJECT_DIR') or payload.get('cwd'))
 
 
 def reopen_for_label(client, payload, record):
@@ -543,7 +580,8 @@ def route(client, payload):
         if event == 'PreToolUse':
             return lat_autostart.guard(client, payload, path)
         return
-    if payload.get('hook_event_name') == 'SessionStart' and payload.get('source') in ('compact', 'resume'):
+    if (payload.get('hook_event_name') == 'SessionStart' and payload.get('source') in ('compact', 'resume')
+            or client == 'agy' and payload.get('hook_event_name') == 'UserPromptSubmit' and agy_resumed(path, record)):
         # A resumed session may sit in a new Herdr pane; keep the board pointing at it.
         board_bind(client, sid, record['agent'], record['workspace'], hint=False)
         return recover(record)

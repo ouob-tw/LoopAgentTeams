@@ -110,10 +110,12 @@ def to_user(client, payload):
     return source != 'exec' and not isinstance(source, dict)  # A dict names the parent of a sub-agent.
 
 
-def line(client, payload, workspace, state):
-    """The link line this Stop has to be held for, or None. `workspace` is only called when needed."""
+def line(client, payload, workspace, state, controller=False):
+    """The link line this Stop has to be held for, or None. `workspace` is only called when needed.
+    agy does not tell a print-mode run (an advisor's vote) from a conversation, so there only an
+    active controller's replies are checked."""
     message = payload.get('last_assistant_message')
-    if (client not in ('claude', 'codex') or payload.get('stop_hook_active') or not isinstance(message, str)
+    if (client == 'agy' and not controller or payload.get('stop_hook_active') or not isinstance(message, str)
             or not to_user(client, payload)):
         return None
     if not bare(message) or ISSUE_URL.search(message):

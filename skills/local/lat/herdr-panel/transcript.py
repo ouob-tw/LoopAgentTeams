@@ -1,4 +1,4 @@
-"""Standalone Claude and Codex transcript readers."""
+"""Standalone Claude, Codex and Antigravity (agy) transcript readers."""
 
 from datetime import datetime
 import json
@@ -56,6 +56,8 @@ def _transcript_paths(client, session_id, *, env=None):
     under ``CODEX_HOME`` (default ``~/.codex``), and moves old ones to
     ``archived_sessions``. A Codex resume appends ``_<UUID>`` before ``.jsonl``;
     those segments must identify this session in their opening ``session_meta``.
+    agy keeps ``<session>/.system_generated/logs/`` under its ``brain`` folder in the
+    home directory, with the untruncated record in ``transcript_full.jsonl``.
     """
     env = os.environ if env is None else env
     if not _SESSION_ID.fullmatch(session_id or ""):
@@ -75,8 +77,14 @@ def _transcript_paths(client, session_id, *, env=None):
         found = [path for _, path in sorted(candidates.items())
                  if _codex_session_matches(path, session_id)]
         label = "Codex 的 rollout 紀錄檔"
+    elif client == "agy":
+        root = Path(env.get("HOME") or Path.home()) / ".gemini/antigravity-cli/brain"
+        logs = root / session_id / ".system_generated/logs"
+        found = [path for name in ("transcript_full.jsonl", "transcript.jsonl")
+                 if (path := logs / name).is_file()][:1]
+        label = "Antigravity 對話紀錄檔"
     else:
-        raise ValueError(f"對話紀錄只支援 Claude 與 Codex，這個主控的 client 是 {client}")
+        raise ValueError(f"對話紀錄只支援 Claude、Codex 與 Antigravity，這個主控的 client 是 {client}")
     if not found:
         raise FileNotFoundError(f"在 {root} 找不到 session {session_id} 的{label}")
     # Claude's duplicate project records keep the existing newest-file behavior.
@@ -515,6 +523,115 @@ def _codex_items(records):
         return [], 0
 
 
+# agy tools whose main argument is safe to show: (label, argument keys, kind of value).
+_AGY_TOOLS = {
+    "run_command": ("執行指令", ("CommandLine",), "command"),
+    "read_file": ("讀檔", ("Path",), "path"),
+    "view_file": ("讀檔", ("AbsolutePath", "File"), "path"),
+    "view_file_outline": ("讀檔", ("AbsolutePath", "File"), "path"),
+    "view_code_item": ("讀檔", ("File", "AbsolutePath"), "path"),
+    "write_file": ("寫檔", ("Path",), "path"),
+    "write_to_file": ("寫檔", ("TargetFile", "AbsolutePath"), "path"),
+    "edit_file": ("改檔", ("Path",), "path"),
+    "replace_file_content": ("改檔", ("TargetFile", "AbsolutePath"), "path"),
+    "multi_replace_file_content": ("改檔", ("TargetFile", "AbsolutePath"), "path"),
+    "grep_search": ("搜尋", ("Query",), "text"),
+    "find_by_name": ("找檔", ("Pattern",), "text"),
+    "list_dir": ("看資料夾", ("DirectoryPath",), "path"),
+    "search_web": ("搜尋網頁", ("query", "Query"), "text"),
+    "read_url_content": ("讀網頁", ("Url", "url"), "url"),
+}
+
+
+def _agy_tool(call, time):
+    name = _text_field(call.get("name")) or "工具"
+    arguments = call.get("args") if isinstance(call.get("args"), dict) else {}
+    label, keys, kind = _AGY_TOOLS.get(name, (name, (), "text"))
+    value = next((arguments[key] for key in keys if isinstance(arguments.get(key), str)), "")
+    if kind == "command":
+        detail = _command_summary(value)
+    elif kind == "path":
+        detail = _shown_path(value, None)
+    elif kind == "url":
+        detail = _one_line(value.split("?", 1)[0].split("#", 1)[0])
+    else:
+        detail = _one_line(value)
+    return _tool(time, name, label, detail)
+
+
+_AGY_REQUEST = re.compile(r"<USER_REQUEST>\n?(.*?)\n?</USER_REQUEST>", re.DOTALL)
+
+
+# How agy words a hook's message to the model, inside the last <SYSTEM_MESSAGE> of the record.
+_AGY_HOOK = re.compile(
+    r".*<SYSTEM_MESSAGE>\s*(?:Stop hook blocked termination:|"
+    r"The following system message was injected by a \w+ hook:)(.*?)(?:</SYSTEM_MESSAGE>\s*)?", re.DOTALL
+)
+
+
+_HCOM_NOTES = re.compile(r"<hcom_system_context>.*?(?:</hcom_system_context>|\Z)", re.DOTALL)
+
+
+def _agy_system(content, time):
+    """A hook's message as a notice; hcom's session notes and agy's own messages show nothing."""
+    hook = _AGY_HOOK.fullmatch(content)
+    text = _HCOM_NOTES.sub("", hook.group(1)).strip() if hook else ""
+    if not text:
+        return None
+    delivery = re.search(r"<hcom>\s*\[", text)
+    return _hcom_notice(time, text[delivery.start():]) if delivery else _tool(time, "hook", "hook 提示")
+
+
+def _agy_items(records):
+    waiting = []  # The latest reply's tools without a result yet; agy writes results in call order.
+
+    def handle(record, items):
+        kind, time = record.get("type"), _text_field(record.get("created_at"))
+        content = _text_field(record.get("content")) or ""
+        if kind == "USER_INPUT":
+            request = _AGY_REQUEST.search(content)
+            text = (request.group(1) if request else content).strip()
+            if _INJECTED_INPUT.match(text) or _HCOM_DELIVERY.match(text):
+                if notice := _injected(time, text):
+                    items.append(notice)
+            elif text:
+                items.append({"kind": "user", "time": time, "text": text})
+        elif kind == "SYSTEM_MESSAGE":
+            if notice := _agy_system(content, time):
+                items.append(notice)
+        elif kind == "PLANNER_RESPONSE":
+            if content.strip():
+                items.append({"kind": "assistant", "time": time, "text": content})
+            calls = record.get("tool_calls")
+            tools = [_agy_tool(call, time) for call in calls if isinstance(call, dict)] if isinstance(calls, list) else []
+            items.extend(tools)
+            waiting[:] = tools
+        elif kind == "GENERIC" and waiting:
+            tool = waiting.pop(0)
+            tool["error"] = record.get("status") == "ERROR" or record.get("exit_code") not in (0, None)
+
+    return _each_record(records, handle)
+
+
+_AGY_EFFORT = re.compile(r"(.+)-(none|minimal|low|medium|high|xhigh|max)")
+
+
+def _agy_current(records):
+    """The last reply's model, recorded with its effort as in ``gemini-4-neon-high``; its turn
+    starts at the prompt before it."""
+    current, prompt_time = None, None
+    for record in records:
+        time = record.get("created_at") if isinstance(record.get("created_at"), str) else None
+        model = record.get("model")
+        if record.get("type") == "USER_INPUT":
+            prompt_time = time
+        elif record.get("type") == "PLANNER_RESPONSE" and isinstance(model, str) and model:
+            parts = _AGY_EFFORT.fullmatch(model)
+            current = {"model": parts.group(1) if parts else model, "effort": parts.group(2) if parts else None,
+                       "time": prompt_time or time}
+    return current
+
+
 def _claude_current(records):
     """The last reply's model and effort; its turn starts at the prompt before it."""
     current, prompt_time = None, None
@@ -630,10 +747,18 @@ def _codex_permission(records):
     return permission
 
 
+# Per client: the items of a record, its latest settings, usage and permission mode.
+_CLIENT_READERS = {
+    "claude": (_claude_items, _claude_current, lambda records: None, _claude_permission),
+    "codex": (_codex_items, _codex_current, _codex_usage, _codex_permission),
+    "agy": (_agy_items, _agy_current, lambda records: None, lambda records: None),
+}
+
+
 def current_settings(client, records):
     """The model and effort the latest turn ran with, and when that turn started; None when
     the record has no turn yet. A record with a field of the wrong type is passed over."""
-    return _claude_current(records) if client == "claude" else _codex_current(records)
+    return _CLIENT_READERS[client][1](records)
 
 
 _BARE_LABEL = re.compile(r"DECIDE:(?!.*\br[0-9]+\b).*")
@@ -698,14 +823,15 @@ def board_transcript(client, session_id, *, before=None, limit=TRANSCRIPT_PAGE_T
     ones that are not JSON objects, and records whose fields have the wrong types.
     ``current`` is ``current_settings`` of the whole record, whatever the page.
     ``usage`` is a Codex record's context use, quota and prompt cache
-    (``_codex_usage``); None for Claude, whose record does not hold them.
+    (``_codex_usage``); None for Claude and agy, whose records do not hold them.
     ``permission`` is the latest turn's permission mode: ``{"mode"}`` for Claude,
     ``{"approval", "sandbox", "reviewer"}`` for Codex; None when the record has none.
     """
     paths = _transcript_paths(client, session_id, env=env)
     path = paths[-1]
     records, skipped = _codex_history(paths, session_id) if client == "codex" else _read_records(path)
-    items, dropped = _claude_items(records) if client == "claude" else _codex_items(records)
+    read_items, _, read_usage, read_permission = _CLIENT_READERS[client]
+    items, dropped = read_items(records)
     skipped += dropped
     for seq, item in enumerate(items):
         item["seq"] = seq
@@ -720,8 +846,8 @@ def board_transcript(client, session_id, *, before=None, limit=TRANSCRIPT_PAGE_T
         "before": start or None,
         "skipped": skipped,
         "current": current_settings(client, records),
-        "usage": _codex_usage(records) if client == "codex" else None,
-        "permission": _claude_permission(records) if client == "claude" else _codex_permission(records),
+        "usage": read_usage(records),
+        "permission": read_permission(records),
         **({"revision": _codex_rollout_id(path, session_id)} if client == "codex" else {}),
     }
 

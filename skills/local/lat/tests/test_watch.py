@@ -178,6 +178,41 @@ class Watch(unittest.TestCase):
         self.assertEqual([a[0] for a in self.tick(600)], ['send', 'notification'])
         self.assertEqual(self.tick(60), [])
 
+    def agy_owner(self):
+        """An idle agy controller as hcom shows it: its empty input box holds a greyed hint."""
+        self.record.unlink()
+        with patch.dict(os.environ, ANTIGRAVITY_CONVERSATION_ID='sid'):
+            self.cli('session', 'activate', '--client', 'agy', '--workspace', self.root)
+        self.agents[0].update(tool='antigravity', unread_count=0)
+        hint = 'Auto mode: edits & safe commands auto-approved ...'
+        self.term = dict(ready=False, prompt_empty=False, input_text=hint, cursor=[1, 2],
+                         lines=['────', f'> {hint}', '────'])
+
+    def test_agy_wait_satisfies_the_stop_check(self):
+        self.agy_owner()
+        self.tick()
+        self.declare('alarm', '--after', '2')
+        stop = json.dumps(dict(hook_event_name='Stop', session_id='sid', last_assistant_message='NO REPLY: 等鬧鐘'))
+        with patch('sys.stdin', io.TextIOWrapper(io.BytesIO(stop.encode()))):
+            self.assertEqual(self.cli('session', 'hook', '--client', 'agy'), '')
+
+    def test_idle_agy_is_woken_for_unread_messages_and_never_over_a_draft(self):
+        self.agy_owner()
+        self.assertEqual(self.tick(), [])
+        self.agents[0]['unread_count'] = 1
+        self.assertEqual(self.tick(60), [['term', 'inject', 'owner', '<hcom>', '--enter', '--name', 'owner']])
+        self.assertEqual(self.tick(60), [])  # Once; again only when five minutes did not help.
+        self.assertEqual(self.tick(240)[0][3], '<hcom>')
+        for change in (dict(cursor=[1, 7], input_text='draft'), dict(cursor=[0, 2]), dict(cursor=None)):
+            with self.subTest(change), patch.dict(self.term, change):
+                self.assertEqual(self.tick(300), [])
+        self.agents[0]['status'] = 'active'
+        self.assertEqual(self.tick(300), [])
+        self.agents[0].update(status='listening', unread_count=0)
+        self.assertEqual(self.tick(300), [])
+        self.declare('alarm', '--after', '1')
+        self.assertIn('Alarm', self.tick(60)[0][3])
+
     def test_ledger_deadline_even_while_active_and_busy(self):
         self.worker('--agent', 'tag-worker')
         self.cli('ledger', 'start', '1', '--by', 'tag-worker', '--eta', '+1m')

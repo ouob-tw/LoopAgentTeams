@@ -88,7 +88,7 @@ def claude_tool(name, args, cwd):
 
 
 def last_reply(transcript):
-    """The model's last text reply in an agy transcript, or ''."""
+    """The model's last text reply to the latest prompt in an agy transcript, or ''."""
     try:
         with open(transcript, 'rb') as handle:
             handle.seek(0, os.SEEK_END)
@@ -101,6 +101,8 @@ def last_reply(transcript):
             step = json.loads(line)
         except ValueError:
             continue
+        if isinstance(step, dict) and step.get('type') == 'USER_INPUT':
+            return ''  # An earlier turn's reply was judged when that turn ended.
         if isinstance(step, dict) and step.get('type') == 'PLANNER_RESPONSE' \
                 and isinstance(step.get('content'), str) and step['content'].strip():
             return step['content']

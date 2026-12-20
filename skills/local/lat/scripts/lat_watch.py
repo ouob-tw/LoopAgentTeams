@@ -40,7 +40,8 @@ def roster(owner):
     agents = json.loads(command('hcom', 'list', '--json', '--name', name(owner)))
     if not isinstance(agents, list):
         raise ValueError('Invalid HCOM list')
-    return {name(a['name']): a for a in agents}
+    # hcom calls agy `antigravity`; session records and wait files use LAT's client name.
+    return {name(a['name']): dict(a, tool='agy') if a.get('tool') == 'antigravity' else a for a in agents}
 
 
 def bind_owner(agents, owner):
@@ -116,8 +117,23 @@ def terminal(owner, info):
         term = json.loads(command('hcom', 'term', info['name'], '--json', '--name', owner))
     except (OSError, ValueError):
         term = {}
+    if client == 'agy':
+        term = agy_prompt(term, info)
     issue = screen.classify({**term, **info, 'client': client, 'claude_notice': notice})
     return term, issue
+
+
+def agy_prompt(term, info):
+    """hcom takes the hint agy shows in its empty input box for typed text, so it never calls agy
+    ready nor wakes it for a message (#968). The cursor stays at the start of the box under a hint
+    and moves behind typed text."""
+    lines, cursor = term.get('lines'), term.get('cursor')
+    if info['status'] != 'listening' or not isinstance(lines, list) or not isinstance(cursor, list):
+        return term
+    row, column = (cursor + [None, None])[:2]
+    if column != 2 or type(row) is not int or not 0 <= row < len(lines) or not str(lines[row]).startswith('>'):
+        return term
+    return dict(term, ready=True, prompt_empty=True, input_text='')
 
 
 def ready(term):
@@ -319,6 +335,11 @@ def observe(root, owner, agent, agents, state, now, ledger, rows):
     if state.pop('error', None) or 'continued' in state:
         state.pop('continued', None)
         state['stall'] = stall = dict(since=now)
+    if info['tool'] == 'agy' and usable and info.get('unread_count') and now - state.get('woken', 0) >= 300:
+        # hcom's own wake does not reach an idle agy; its prompt hook then delivers the messages.
+        inject(root, owner, agent, info, now, 'wake', '<hcom>')
+        state['woken'] = now
+        return
     if check_wait(root, owner, agent, agents, state, now, usable):
         return
     if pending and usable:

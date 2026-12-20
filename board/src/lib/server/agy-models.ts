@@ -5,8 +5,15 @@
 // without an agy command (`agyCommand`), the built-in list stands.
 import type { ModelOptions } from '../board/models.ts';
 import type { BoardConfig } from './config.ts';
-import { agyModelParts } from './agy-transcript.ts';
 import { runCommand } from './external.ts';
+
+const EFFORT_SUFFIX = /-(none|minimal|low|medium|high|xhigh|max)$/;
+
+/** A model as `agy models` lists it, `gemini-4-neon-high`, as the family `--model` takes and its effort. */
+export function agyModelParts(model: string): { model: string; effort: string | null } {
+	const suffix = EFFORT_SUFFIX.exec(model);
+	return suffix ? { model: model.slice(0, suffix.index), effort: suffix[1] } : { model, effort: null };
+}
 
 const KEEP_MS = 60 * 60_000;
 const RETRY_MS = 5 * 60_000;
