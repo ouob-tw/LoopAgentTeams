@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { question, sleep, startFixture, type Fixture } from '../harness.ts';
-import { CHROME, holdRequests, launchChrome, shot, type Browser } from '../browser.ts';
+import { CHROME, fakeMic, holdRequests, micOf, launchChrome, shot, type Browser } from '../browser.ts';
 import type { HelperController, HelperQuestion } from '../../src/lib/board/types.ts';
 
 let fixture: Fixture;
@@ -212,3 +212,45 @@ test.skipIf(!CHROME)('a question still to be answered keeps its copy past 8 s wh
 	await sleep(9_000);
 	expect(await tab().eval(`document.querySelector('${COPY} ${option(2)}')?.checked`)).toBe(true);
 }, 30_000);
+
+test.skipIf(!CHROME)('the words above the question, unfolded on the copy, stay unfolded on the card', async () => {
+	await open('unfolded', 390);
+	await tab().pointerClick(`${COPY} .asking-note .fold`);
+	const tops = (where: string) => tab().eval<number>(`document.querySelector('${where} ${option(1)}').getBoundingClientRect().top`);
+	const before = await tops(COPY);
+	await place();
+	expect(await tab().eval(`document.querySelector('${REAL} .asking-note .note-body').innerText.trim()`)).toBe('請決定。');
+	expect(Math.abs((await tops(REAL)) - before)).toBeLessThanOrEqual(2);
+}, 30_000);
+
+test.skipIf(!CHROME)('speech begun on the copy replaces the words selected there, in the card; speech just put in keeps the focus', async () => {
+	await tab().navigate(fixture.url);
+	await tab().eval(`localStorage.setItem('lat-board-voice', '1')`);
+	try {
+		await open('voice', 390);
+		await tab().eval(fakeMic('語音'));
+		const write = async () => {
+			await tab().pointerClick(`${COPY} ${NOTE}`);
+			await tab().send('Input.insertText', { text: '前舊字後' });
+			await tab().eval(`document.activeElement.setSelectionRange(1, 3)`);
+			await tab().eval(`${micOf(`${COPY} ${NOTE}`)}.focus(), ${micOf(`${COPY} ${NOTE}`)}.click()`);
+			await tab().until(`${micOf(`${COPY} ${NOTE}`)}.dataset.voice === 'recording'`, 'recording');
+		};
+		await write();
+		await place();
+		await tab().eval(`${micOf(`${REAL} ${NOTE}`)}.click()`);
+		await tab().until(`document.querySelector('${REAL} ${NOTE}').value === '前語音後'`, 'the speech in place of the selected words');
+
+		await open('voice-done', 390);
+		await tab().eval(fakeMic('語音'));
+		await write();
+		await tab().eval(`${micOf(`${COPY} ${NOTE}`)}.click()`);
+		await tab().until(`document.querySelector('${COPY} ${NOTE}').value === '前語音後' && document.activeElement.matches('textarea')`, 'the speech on the copy');
+		await place();
+		expect(await tab().eval(`document.activeElement === document.querySelector('${REAL} ${NOTE}') && document.activeElement.inputMode`)).toBe('none');
+		await tab().send('Input.insertText', { text: '，' });
+		expect(await tab().eval(`document.querySelector('${REAL} ${NOTE}').value`)).toBe('前語音，後');
+	} finally {
+		await tab().eval(`localStorage.removeItem('lat-board-voice')`);
+	}
+}, 60_000);

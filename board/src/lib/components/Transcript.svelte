@@ -18,6 +18,7 @@
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { EarlierReads, transcriptUrl, type TranscriptFeed } from '#lib/board/earlier.ts';
+	import { copyNote } from '#lib/board/copy-note.svelte.ts';
 	import { askingNote } from '#lib/board/question-message.ts';
 	import { formatTime } from '#lib/board/format.ts';
 	import { splitAttachments } from '#lib/board/attachments.ts';
@@ -338,6 +339,12 @@ import { translatePref } from '#lib/board/translate-pref.svelte.ts';
 		void targetId;
 		void opens;
 		notesOpen = {};
+	});
+	// While a copy of the opened question's card covers the page, its words are folded as on the copy.
+	$effect(() => {
+		void opens;
+		const open = copyNote.open;
+		if (copy && typeof place === 'number' && target && isQuestion(target)) untrack(() => (notesOpen[place] = open));
 	});
 	// Another question or report is judged on the pages already read.
 	$effect(() => {

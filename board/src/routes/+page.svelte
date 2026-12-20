@@ -2,6 +2,8 @@
 	// Wide: roster, inbox and content side by side, the roster foldable into a rail and both
 	// column borders draggable. Narrow: the roster strip above the inbox, and one content screen
 	// at a time once something is opened.
+	import { copyNote } from '#lib/board/copy-note.svelte.ts';
+	import { focusQuietly } from '#lib/board/quiet-focus.ts';
 	import CopyNote from '#lib/components/CopyNote.svelte';
 	import { askedTogether, askingNote, withAnswered } from '#lib/board/question-message.ts';
 	import { issueTrackers } from '#lib/board/issue-trackers.svelte.ts';
@@ -565,7 +567,7 @@
 	let locating = $state(false);
 	/** What the asking message says above its tag line, when the card will show it: on the first of
 	 *  the cards that message asked. */
-	const copyNote = $derived.by(() => {
+	const noteAbove = $derived.by(() => {
 		if (!locating || item?.kind !== 'question' || !item.askedIn) return '';
 		const answered = board.answered.questions.filter((entry) => entry.controllerId === item.controllerId);
 		return askedTogether(item, withAnswered(inbox, answered))[0]?.key === item.key ? askingNote(item.askedIn.message) : '';
@@ -578,6 +580,7 @@
 		clearTimeout(pressTimer);
 		locating = on;
 		pressed = composing = placedMeanwhile = false;
+		if (on) copyNote.open = false;
 		if (on) locateTimer = setTimeout(expire, 8_000);
 	}
 	/** Taken away after a while anyway, so it can never stay; a question still to be answered is
@@ -612,26 +615,32 @@
 		composing = false;
 		setTimeout(() => placedMeanwhile && placed());
 	}
-	/** The card is in its place: the copy goes, and the box or option focused in it stays focused. */
+	/** The card is in its place: the copy goes, the box or option focused in it stays focused, and
+	 *  each text box's cursor stays where it was. */
 	function placed() {
 		if (!locating) return;
 		if (pressed || composing) {
 			placedMeanwhile = true;
 			return;
 		}
-		const CONTROLS = 'input, textarea';
+		const controlsIn = (root?: Element | null) => [...(root?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea') ?? [])];
 		const key = item?.key;
-		const focused = document.activeElement;
-		const at = copy && focused ? [...copy.querySelectorAll(CONTROLS)].indexOf(focused) : -1;
-		const caret = focused instanceof HTMLTextAreaElement ? ([focused.selectionStart, focused.selectionEnd, focused.selectionDirection] as const) : null;
-		// Set while spoken text went in: the focus would bring up a phone's keyboard.
-		const quiet = focused instanceof HTMLElement && focused.inputMode === 'none';
+		// Each text box's selection, focused or not: spoken text goes in there, the focus on the mic.
+		const was = controlsIn(copy).map((control) => ({
+			focused: control === document.activeElement,
+			// Set while spoken text went in: the focus brings up no phone's keyboard.
+			quiet: control.inputMode === 'none',
+			caret: control instanceof HTMLTextAreaElement ? ([control.selectionStart, control.selectionEnd, control.selectionDirection] as const) : null
+		}));
 		locate(false);
-		if (at < 0 || key === undefined || quiet) return;
+		if (key === undefined || item?.kind !== 'question') return;
 		void tick().then(() => {
-			const control = detail.querySelector(`[data-content="${CSS.escape(key)}"]`)?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(CONTROLS)[at];
-			control?.focus({ preventScroll: true });
-			if (caret && control instanceof HTMLTextAreaElement) control.setSelectionRange(...caret);
+			const now = controlsIn(detail.querySelector(`[data-content="${CSS.escape(key)}"]`));
+			for (const [at, { focused, quiet, caret }] of was.entries()) {
+				const control = now[at];
+				if (focused && control) (quiet ? focusQuietly(control) : control.focus.bind(control))({ preventScroll: true });
+				if (caret && control instanceof HTMLTextAreaElement) control.setSelectionRange(...caret);
+			}
 		});
 	}
 
@@ -1303,12 +1312,12 @@
 			     to be read meanwhile, and the card is placed where it is read. A question can be
 			     answered here already; a report's copy is only read. -->
 			{@const answerable = item.kind === 'question'}
-			{#snippet noteOnCopy()}<CopyNote note={copyNote} tracker={issueTrackers.get(item.workspace)} />{/snippet}
+			{#snippet noteOnCopy()}<CopyNote note={noteAbove} tracker={issueTrackers.get(item.workspace)} />{/snippet}
 			<div class="placeholder" data-covered aria-hidden={answerable ? undefined : 'true'} bind:this={copy}>
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div inert={!answerable} onpointerdown={press} oncompositionstart={() => (composing = true)} oncompositionend={composed}>
 					{#key item.key}
-						<ItemContent {item} {listed} recorded={board.snapshot.recordedKeys.includes(item.key)} readOnReturn={board.snapshot.readOnReturnKeys.includes(item.key)} handle={item.hcomName} note={copyNote ? noteOnCopy : undefined} onunread={async () => {}} />
+						<ItemContent {item} {listed} recorded={board.snapshot.recordedKeys.includes(item.key)} readOnReturn={board.snapshot.readOnReturnKeys.includes(item.key)} handle={item.hcomName} note={noteAbove ? noteOnCopy : undefined} onunread={async () => {}} />
 					{/key}
 				</div>
 			</div>
