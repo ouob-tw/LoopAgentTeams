@@ -151,11 +151,15 @@ class BlockStartAckTests(unittest.TestCase):
                 self.assertTrue(hook.only_acknowledges(
                     f'Staging DB: postgresql://reviewer:{fixture_value}@db:5432/app\n'
                     'The temporary password is maple cabin seven.\n'
+                    'Password is: apple tree eight.\n'
+                    'Password is\nriver stone nine.\n'
                     'Contact user@example.com, reference test-key-123'))
             payload = json.loads(opener.request.data)
             self.assertEqual(payload['state'],
                              'Staging DB: postgresql://[MASKED]@db:5432/app\n'
                              'The temporary password is [MASKED]\n'
+                             'Password is: [MASKED]\n'
+                             'Password is\n[MASKED]\n'
                              'Contact [EMAIL], reference [MASKED]')
             row = json.loads((key_dir / 'noreply-decisions.jsonl').read_text())
             self.assertEqual(set(row), {'model', 'probability', 'cost', 'latency_ms'})
@@ -177,6 +181,7 @@ class BlockStartAckTests(unittest.TestCase):
             opener.open.side_effect = urllib.error.HTTPError(
                 'https://openrouter.ai/api/v1/decisions', 503, 'unavailable', {}, None)
             self.assertFalse(hook.only_acknowledges('Understood; using the issue.'))
+            opener.open.reset_mock()
             opener.open.side_effect = stall
             try:
                 start = hook.time.monotonic()
