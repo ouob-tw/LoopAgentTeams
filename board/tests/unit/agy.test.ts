@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { createFolderTrust } from '../../src/lib/server/folder-trust.ts';
 import { AGY_OUTSIDE_HOME_REASON, ensureFolderTrust, scanExtras, TrustConfirmations } from '../../src/lib/server/trust-gate.ts';
-import { agyFamilies } from '../../src/lib/server/agy-models.ts';
+import { agyDisplayNames, agyFamilies } from '../../src/lib/server/agy-models.ts';
 import { agyItems, agyModelParts, commandSummary, readAgyTranscript, urlSummary } from '../../src/lib/server/agy-transcript.ts';
 import { DEFAULT_MODEL_OPTIONS, modelArgs, offered } from '../../src/lib/board/models.ts';
 import { AGY_NO_LAT_REASON, clientLabel, isLatClient, isSwitchClient, LAUNCH_CLIENTS } from '../../src/lib/board/launch.ts';
@@ -86,6 +86,7 @@ test('hooks or MCP servers in .agents ask first; cancelling trusts nothing', asy
 test('model families from `agy models`, and --model with --effort', () => {
 	const listed = 'Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\nclaude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n';
 	expect(agyFamilies(listed)).toEqual(['gemini-4-neon', 'claude-opus-5-5']);
+	expect(agyDisplayNames(listed)).toEqual({ 'Gemini 4 Neon': 'gemini-4-neon', 'Claude Opus 5.5': 'claude-opus-5-5' });
 	expect(agyModelParts('gemini-4-neon-xhigh')).toEqual({ model: 'gemini-4-neon', effort: 'xhigh' });
 	expect(modelArgs('agy', { model: 'gemini-4-neon', effort: 'high' })).toEqual(['--model', 'gemini-4-neon', '--effort', 'high']);
 	expect(modelArgs('agy', { model: null, effort: null })).toEqual([]);

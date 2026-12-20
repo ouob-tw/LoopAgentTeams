@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'smol-toml';
-import type { ClientDefaults, LaunchDefaults } from '../board/models.ts';
+import { DEFAULT_MODEL_OPTIONS, type ClientDefaults, type LaunchDefaults } from '../board/models.ts';
 
 /** The models Claude Code's aliases stand for, as its `/model` lists them. */
 const CLAUDE_ALIASES: Record<string, string> = {
@@ -88,10 +88,30 @@ export function codexDefaults(home = homedir()): ClientDefaults {
 	};
 }
 
-/** Every client's defaults for a launch in this folder (the user's settings only when null). agy
- *  keeps its default model in its own account settings, not in a file the board reads: unknown. */
-export const launchDefaults = (folder: string | null, home = homedir()): LaunchDefaults => ({
+/** Before `agy models` has been read: the built-in family a display name matches, `Gemini Neon` for
+ *  `gemini-4-neon` (the version number is not in the name), `Claude Opus 5.5` for `claude-opus-5-5`. */
+function builtInFamily(name: string): string | undefined {
+	const slug = name.toLowerCase().replace(/\./g, '-').replace(/\s+/g, '-');
+	const bare = (id: string) => id.split('-').filter((part) => !/^\d+$/.test(part)).join('-');
+	return DEFAULT_MODEL_OPTIONS.agy.models.find((id) => id === slug || bare(id) === slug);
+}
+
+/**
+ * agy's: the `model` of `~/.gemini/antigravity-cli/settings.json`, a display name with its effort
+ * in brackets (`Gemini Neon (Medium)`). The family is the one `agy models` lists under that name
+ * (`families`, by display name); one it does not list stays as the name. A file that is missing
+ * leaves both unknown, since agy then has no default to name; so does one in another form.
+ */
+export function agyDefaults(home = homedir(), families: Record<string, string> = {}): ClientDefaults {
+	const settings = readSettings(join(home, '.gemini/antigravity-cli/settings.json'), JSON.parse);
+	const parts = /^(.+?)\s*\(([A-Za-z]+)\)$/.exec(text(settings?.model) ?? '');
+	if (!parts) return none();
+	return { model: families[parts[1]] ?? builtInFamily(parts[1]) ?? parts[1], effort: parts[2].toLowerCase(), modelEfforts: {} };
+}
+
+/** Every client's defaults for a launch in this folder (the user's settings only when null). */
+export const launchDefaults = (folder: string | null, home = homedir(), agyFamilies: Record<string, string> = {}): LaunchDefaults => ({
 	claude: claudeDefaults(folder, home),
 	codex: codexDefaults(home),
-	agy: none()
+	agy: agyDefaults(home, agyFamilies)
 });
