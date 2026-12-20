@@ -241,7 +241,7 @@ export function expandHome(path: string, home = homedir()): string {
 	return path.startsWith('~/') ? join(home, path.slice(2)) : path;
 }
 
-const isDirectory = (path: string) => {
+export const isDirectory = (path: string) => {
 	try {
 		return statSync(path).isDirectory();
 	} catch {

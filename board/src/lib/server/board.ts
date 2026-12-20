@@ -33,7 +33,7 @@ import { linkedAgain, ordinaryPauses, settlePauses } from './paused.ts';
 import { createHookWatch, relinking } from './process-hooks.ts';
 import { EMPTY_CLOSED } from '../board/closed-agents.ts';
 import { helperDirectories } from './sources.ts';
-import { addFile, createSourceWatcher, type WatchTargets } from './watch.ts';
+import { addFile, addMatching, createSourceWatcher, type WatchTargets } from './watch.ts';
 import { HEARTBEAT_MS as ASK_HEARTBEAT_MS, isAskFile, notifyExecuted, readAsks, settleAsks, touchHeartbeat } from './board-asks.ts';
 import type { BoardAsk } from '../board/board-asks.ts';
 import { isRequestFile, openRequests } from './demo-share-requests.ts';
@@ -47,7 +47,7 @@ import { createPdPoller, readPdPending } from './pd.ts';
 import { loadUsageStyle, saveUsageStyle } from './usage-style.ts';
 import type { UsageStyle } from '../board/usage.ts';
 import { loadTranslateMode, saveTranslateMode } from './translate-mode.ts';
-import { createAutomation, eventNoticeText, type Automation, type AutomationEvent } from './automation.ts';
+import { createAutomation, eventNoticeText, isDirectory, type Automation, type AutomationEvent } from './automation.ts';
 import { closeAgent } from './agent-control.ts';
 import type { EventAway } from '../board/event-tasks.ts';
 import { createTaskProposals, type TaskProposals } from './task-proposals.ts';
@@ -299,6 +299,9 @@ function createBoard(): Board {
 		for (const controller of lastActive) addFile(targets, controller.questions_path);
 		for (const path of ledgerPaths) addFile(targets, path);
 		for (const path of unattendedPaths) addFile(targets, path);
+		// Last, as no file can be added to a directory watched by a rule. The helper names the decisions
+		// directory too: a record written later is in no list yet, so its name alone must count (#976).
+		for (const path of new Set(unattendedPaths)) if (isDirectory(path)) addMatching(targets, path, (name) => name.endsWith('.md'));
 		return targets;
 	}
 	void helperDirectories(config).then((dirs) => {
