@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { startFixture, type Fixture } from '../harness.ts';
-import { CHROME, launchChrome, type Browser } from '../browser.ts';
+import { CHROME, launchChrome, shot, type Browser } from '../browser.ts';
 
 let fixture: Fixture;
 let browser: Browser | undefined;
@@ -61,6 +61,8 @@ beforeAll(async () => {
 	fixture.report(luna.session_id, { tag: 'DONE', summary: '好了', hcom_name: 'luna', workspace: luna.workspace });
 	fixture.list([luna]);
 	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ workspaces: [{ workspace_id: 'wA', number: 1, label: 'Alpha' }] }));
+	mkdirSync(join(fixture.dir, 'home/.gemini/antigravity-cli'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'home/.gemini/antigravity-cli/settings.json'), JSON.stringify({ model: 'Gemini Neon (Medium)' }));
 	await fixture.refresh(cookie);
 	browser = await launchChrome();
 	const [name, value] = cookie.split('=');
@@ -93,17 +95,29 @@ test.skipIf(!CHROME)('the new-controller form shows Antigravity disabled with wh
 }, 30_000);
 
 test.skipIf(!CHROME)('the new-agent form sends agy with its own model and effort lists', async () => {
-	await open('?new-agent=wA');
+	await open('?new-agent=wA', 1280);
 	expect((await clients()).map((client) => client.disabled)).toEqual([false, false, false]);
 	await evaluate(`${CLIENTS}[2].querySelector('input').click()`);
-	await until(`[...document.querySelectorAll('.settings select')][0].textContent.includes('gemini-4-neon')`);
-	expect(await evaluate<string>(`[...document.querySelectorAll('.settings select')][0].options[0].textContent`)).toBe('預設：agy 預設');
+	await until(`[...document.querySelectorAll('.settings select')].map((select) => select.selectedOptions[0].textContent).join() === 'gemini-4-neon：預設,medium：預設'`);
+	// The fixture's own HOME holds agy's settings: `Gemini Neon (Medium)`, so both fields name it.
+	const shown = await evaluate<string[]>(`[...document.querySelectorAll('.settings select')].map((select) => select.selectedOptions[0].textContent)`);
+	expect(shown).toEqual(['gemini-4-neon：預設', 'medium：預設']);
+	await shot(browser!.tab, 'agy-defaults-1280', { box: '.settings' });
+	await open('?new-agent=wA', 390);
+	await evaluate(`${CLIENTS}[2].querySelector('input').click()`);
+	await until(`[...document.querySelectorAll('.settings select')].map((select) => select.selectedOptions[0].textContent).join() === 'gemini-4-neon：預設,medium：預設'`);
+	await shot(browser!.tab, 'agy-defaults-390', { box: '.settings' });
+	// The two fields stay side by side-or-stacked inside the window, never cut off.
+	expect(await evaluate<boolean>(`[...document.querySelectorAll('.settings select')].every((select) => select.getBoundingClientRect().right <= innerWidth)`)).toBe(true);
+	await open('?new-agent=wA', 1280);
+	await evaluate(`${CLIENTS}[2].querySelector('input').click()`);
+	await until(`[...document.querySelectorAll('.settings select')].map((select) => select.selectedOptions[0].textContent).join() === 'gemini-4-neon：預設,medium：預設'`);
 	await evaluate(`(() => {
 		const [model, effort] = document.querySelectorAll('.settings select');
-		model.value = 'gemini-4-neon'; model.dispatchEvent(new Event('change', { bubbles: true }));
+		model.value = 'gemini-4-carbon'; model.dispatchEvent(new Event('change', { bubbles: true }));
 		effort.value = 'max'; effort.dispatchEvent(new Event('change', { bubbles: true }));
 	})()`);
 	const sent = await sendForm('hello agy');
-	expect(sent).toMatchObject({ client: 'agy', model: 'gemini-4-neon', effort: 'max', text: 'hello agy' });
+	expect(sent).toMatchObject({ client: 'agy', model: 'gemini-4-carbon', effort: 'max', text: 'hello agy' });
 	expect(sent.mode).toBeUndefined();
 }, 30_000);

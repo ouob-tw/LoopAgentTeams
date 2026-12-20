@@ -54,7 +54,7 @@ import {
 import { queued, typedText } from './send.ts';
 import { clearFailedLaunch, launchWithRetry, startFailure } from './launch-retry.ts';
 import { launchDefaults } from './client-settings.ts';
-import { modelOptionsNow } from './agy-models.ts';
+import { agyFamilyNames, modelOptionsNow } from './agy-models.ts';
 import { appendTo, readLines } from './sent-log.ts';
 import { appendFollow, appendLaunch, appendMode, LAUNCH, readLaunches, type LaunchFollowed } from './launch-record.ts';
 import { actingTestDevice } from './acting.ts';
@@ -272,7 +272,7 @@ async function attempt(
 	const pick = request.workspace ?? { kind: 'auto' };
 	const text = typedText(request.text);
 	// What the client's settings give for what the form left to them, as they are now.
-	const defaults = launchDefaults(request.folder)[request.client];
+	const defaults = launchDefaults(request.folder, undefined, agyFamilyNames(config))[request.client];
 	const entry: SentLaunch = {
 		id,
 		kind: LAUNCH,

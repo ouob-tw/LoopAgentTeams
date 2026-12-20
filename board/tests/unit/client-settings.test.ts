@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { defaultEffort, readsCurrentAgain } from '../../src/lib/board/models.ts';
-import { claudeDefaults, claudeModel, codexDefaults } from '../../src/lib/server/client-settings.ts';
+import { agyDefaults, claudeDefaults, claudeModel, codexDefaults, launchDefaults } from '../../src/lib/server/client-settings.ts';
 
 const base = mkdtempSync(join(tmpdir(), 'lat-board-client-settings-'));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -123,4 +123,22 @@ test('the command line reads the settings again while none were read, and while 
 	expect(readsCurrentAgain({ model: 'claude-opus-5-5', effort: 'medium', time: '2026-10-20T00:00:00Z' }, true)).toBe(true);
 	// Never read yet: the first read is the one made when the recipient is shown.
 	expect(readsCurrentAgain(undefined, false)).toBe(false);
+});
+
+test('agy: the model and effort of its settings file, the family from `agy models` by display name', () => {
+	const home = tree({ '.gemini/antigravity-cli/settings.json': { model: 'Gemini Neon (Medium)', other: 'x' } });
+	expect(agyDefaults(home, { 'Gemini Neon': 'gemini-4-neon' })).toEqual({ model: 'gemini-4-neon', effort: 'medium', modelEfforts: {} });
+	expect(agyDefaults(home).model).toBe('gemini-4-neon');
+	const other = tree({ '.gemini/antigravity-cli/settings.json': { model: 'Gemini Helium (High)' } });
+	expect(agyDefaults(other).model).toBe('Gemini Helium');
+	expect(launchDefaults(null, home).agy.effort).toBe('medium');
+});
+
+test('agy: a missing file, a broken one or an unknown form leaves both unknown', () => {
+	const none = { model: null, effort: null, modelEfforts: {} };
+	expect(agyDefaults(tree({}))).toEqual(none);
+	expect(agyDefaults(tree({ '.gemini/antigravity-cli/settings.json': '{broken' }))).toEqual(none);
+	expect(agyDefaults(tree({ '.gemini/antigravity-cli/settings.json': { model: 'neon' } }))).toEqual(none);
+	expect(agyDefaults(tree({ '.gemini/antigravity-cli/settings.json': {} }))).toEqual(none);
+	expect(agyDefaults(tree({ '.gemini/antigravity-cli/settings.json': { model: ' (Medium)' } }))).toEqual(none);
 });
