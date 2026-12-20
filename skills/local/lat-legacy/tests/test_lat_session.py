@@ -394,7 +394,8 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             self.assertNotIn(secret, request['state'])
             self.assertNotIn(secret, log.read_text())
         row = json.loads(log.read_text().splitlines()[-1])
-        self.assertEqual(set(row), {'model', 'probability', 'cost', 'latency_ms'})
+        self.assertEqual(set(row), {'ts', 'model', 'probability', 'cost', 'latency_ms'})
+        self.assertRegex(row['ts'], r'^20[0-9]{2}-[0-9]{2}-[0-9]{2}T.*Z$')
         self.assertEqual((row['probability'], row['cost']), (0.5, 0.00002))
         self.assertGreaterEqual(row['latency_ms'], 0)
 
@@ -447,6 +448,51 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             (self.decisions / 'D12.md').write_text(f'- status: pending\n- session: {SESSION}\n')
 
         self.check_decision_hook(key, fake, log, stop, announce, '--help-question')
+
+    def test_done_decision_model_holds_only_at_seven_tenths(self):
+        self.activate()
+        env, key, fake, log = self.setup_decision_hook(self.root)
+        message = '請你確認\nDONE: 已更新'
+        payload = dict(hook_event_name='Stop', cwd=str(self.work), session_id=SESSION,
+                       stop_hook_active=False, last_assistant_message=message)
+
+        def stop():
+            result = self.cli('hook', '--client', 'codex', payload=payload, session=OTHER, extra_env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        self.assertEqual(stop(), '')
+        self.assertEqual(json.loads(log.read_text())['fallback'], 'missing_key')
+        key.touch(mode=0o600)
+        key.write_text('OPENROUTER_API_KEY=fixture-key\n')
+        (fake / 'reply').write_text('{"answers":{"q":{"noul":0.7}}}')
+        held = json.loads(stop())
+        self.assertEqual(held['decision'], 'block')
+        self.assertIn('--help-question', held['reason'])
+        self.assertEqual(json.loads((fake / 'requests.jsonl').read_text())['state'], message)
+        (fake / 'reply').write_text('{"answers":{"q":{"noul":0.6999}}}')
+        self.assertEqual(stop(), '')
+        for response, fallback in [('http_error', 'http_error'), ('stall', 'timeout')]:
+            with self.subTest(response=response):
+                (fake / 'reply').write_text(response)
+                self.assertEqual(stop(), '')
+                self.assertEqual(json.loads(log.read_text().splitlines()[-1])['fallback'], fallback)
+
+    def test_done_with_own_pending_question_skips_model(self):
+        self.activate()
+        decision = self.decisions / 'D12.md'
+        decision.write_text(f'- status: pending\n- session: {SESSION}\n- version: r1\n')
+        env, key, fake, log = self.setup_decision_hook(self.root)
+        key.touch(mode=0o600)
+        key.write_text('OPENROUTER_API_KEY=fixture-key\n')
+        (fake / 'reply').write_text('{"answers":{"q":{"noul":1.0}}}')
+        payload = dict(hook_event_name='Stop', cwd=str(self.work), session_id=SESSION,
+                       stop_hook_active=False, last_assistant_message='等你回覆 D12 r1\nDONE: 已更新')
+        result = self.cli('hook', '--client', 'codex', payload=payload, session=OTHER,
+                          extra_env=env)
+        self.assertEqual(result.stdout, '')
+        self.assertFalse((fake / 'requests.jsonl').exists())
+        self.assertFalse(log.exists())
 
     def test_no_reply_without_active_wait_is_held_once_with_the_wait_command(self):
         for client in ('codex', 'claude'):

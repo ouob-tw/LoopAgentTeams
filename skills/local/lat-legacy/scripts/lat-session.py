@@ -2404,7 +2404,8 @@ def request_decision(request, result):
 def log_decision(probability=None, cost=None, latency_ms=None, fallback=None):
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
     path = state / 'lat/noreply-decisions.jsonl'
-    row = dict(model=DECISION_MODEL, probability=probability, cost=cost, latency_ms=latency_ms)
+    row = dict(ts=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
+               model=DECISION_MODEL, probability=probability, cost=cost, latency_ms=latency_ms)
     if fallback:
         row['fallback'] = fallback
     try:
@@ -2450,12 +2451,12 @@ def decision_probability(message):
     return probability
 
 
-def names_own_pending_question(record, summary):
-    """Whether the summary writes the ID of a pending question this controller may cite."""
+def names_own_pending_question(record, text):
+    """Whether the text names a pending question this controller may cite."""
     decisions = Path(record['decisions_path'])
     named = [path for path in sorted(decisions.glob('*.md'))
              if re.search(rf'(?<![A-Za-z0-9_.-]){re.escape(path.stem)}(?![A-Za-z0-9_-]|\.[A-Za-z0-9])',
-                          summary)]
+                          text)]
     if not named:
         return False
     foreign = panel_module('questions').foreign_decision_ids(
@@ -2481,6 +2482,21 @@ def unasked_request_check(record, message):
             '要使用者行動時，用 `question ask` 發待決題（求助題加 `--help-question`），'
             '並以 `DECIDE: <題號> r<版本>` 結尾；'
             '已經問過的，在摘要行寫出仍待答的題號。其實不需要使用者做事就照原樣結束回合。')
+
+
+def done_decision_check(record, message):
+    """Why a DONE Stop should be held for an unannounced user action, or None."""
+    lines = [line for line in message.splitlines() if line.strip()]
+    if not lines or not lines[-1].startswith('DONE:'):
+        return None
+    if names_own_pending_question(record, message):
+        return None
+    probability = decision_probability(message)
+    if probability is None or probability < 0.7:
+        return None
+    return ('LAT DONE 檢查未通過：這則以 `DONE:` 結尾，但訊息要使用者做事。'
+            '要使用者行動時，先用 `question ask` 發待決題（求助題加 `--help-question`），'
+            '再以 `DECIDE: <題號> r<版本>` 結尾；不需要使用者做事就照原樣結束回合。')
 
 
 def background_wait_reason(record, background):
@@ -2641,6 +2657,13 @@ def report_stop(record, payload):
         else:
             if unasked:
                 reasons.append(unasked)
+        try:
+            done_decision = done_decision_check(record, message)
+        except Exception as exc:  # noqa: BLE001 - a broken check never holds the Stop
+            notes.append(f'LAT DONE 檢查發生錯誤，未攔下：{exc}')
+        else:
+            if done_decision:
+                reasons.append(done_decision)
         try:
             refresh_review_at_stop(record)
         except Exception as exc:  # noqa: BLE001 - a broken rebuild never holds the Stop

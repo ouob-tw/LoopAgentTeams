@@ -258,7 +258,8 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             self.assertNotIn(secret, request['state'])
             self.assertNotIn(secret, log.read_text())
         row = json.loads(log.read_text().splitlines()[-1])
-        self.assertEqual(set(row), {'model', 'probability', 'cost', 'latency_ms'})
+        self.assertEqual(set(row), {'ts', 'model', 'probability', 'cost', 'latency_ms'})
+        self.assertRegex(row['ts'], r'^20[0-9]{2}-[0-9]{2}-[0-9]{2}T.*Z$')
         self.assertEqual((row['probability'], row['cost']), (0.5, 0.00002))
         self.assertGreaterEqual(row['latency_ms'], 0)
 
@@ -310,6 +311,42 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             self.assertEqual(self.stop('DECIDE: D12 r1'), '')
 
         self.check_decision_hook(key, fake, log, self.stop, announce, '--category help')
+
+    def test_done_decision_model_holds_only_at_seven_tenths(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        env, key, fake, log = self.setup_decision_hook(self.home)
+        self.env.update(env)
+        message = '請你確認\nDONE: 已更新'
+        self.assertEqual(self.stop(message), '')
+        self.assertEqual(json.loads(log.read_text())['fallback'], 'missing_key')
+        key.touch(mode=0o600)
+        key.write_text('OPENROUTER_API_KEY=fixture-key\n')
+        (fake / 'reply').write_text('{"answers":{"q":{"noul":0.7}}}')
+        held = json.loads(self.stop(message))
+        self.assertEqual(held['decision'], 'block')
+        self.assertIn('--category help', held['reason'])
+        self.assertEqual(json.loads((fake / 'requests.jsonl').read_text())['state'], message)
+        (fake / 'reply').write_text('{"answers":{"q":{"noul":0.6999}}}')
+        self.assertEqual(self.stop(message), '')
+        for response, fallback in [('http_error', 'http_error'), ('stall', 'timeout')]:
+            with self.subTest(response=response):
+                (fake / 'reply').write_text(response)
+                self.assertEqual(self.stop(message), '')
+                self.assertEqual(json.loads(log.read_text().splitlines()[-1])['fallback'], fallback)
+
+    def test_done_with_own_pending_question_skips_model(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        decision = self.state / 'decisions/D12.md'
+        decision.parent.mkdir(parents=True, exist_ok=True)
+        decision.write_text('- status: pending\n- session: session1\n- version: r1\n')
+        env, key, fake, log = self.setup_decision_hook(self.home)
+        self.env.update(env)
+        key.touch(mode=0o600)
+        key.write_text('OPENROUTER_API_KEY=fixture-key\n')
+        (fake / 'reply').write_text('{"answers":{"q":{"noul":1.0}}}')
+        self.assertEqual(self.stop('等你回覆 D12 r1\nDONE: 已更新'), '')
+        self.assertFalse((fake / 'requests.jsonl').exists())
+        self.assertFalse(log.exists())
 
     def test_install_migrates_once_and_preserves_other_handlers(self):
         for client, config in [('claude', '.claude/settings.json'), ('codex', '.codex/hooks.json')]:

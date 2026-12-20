@@ -1,5 +1,6 @@
 """LAT 2 controller. Session actions: activate, deactivate, hook, install."""
 from contextlib import contextmanager, redirect_stdout
+from datetime import datetime, timezone
 import http.client
 import io
 import json
@@ -629,7 +630,8 @@ def request_decision(request, result):
 def log_decision(probability=None, cost=None, latency_ms=None, fallback=None):
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
     path = state / 'lat/noreply-decisions.jsonl'
-    row = dict(model=DECISION_MODEL, probability=probability, cost=cost, latency_ms=latency_ms)
+    row = dict(ts=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
+               model=DECISION_MODEL, probability=probability, cost=cost, latency_ms=latency_ms)
     if fallback:
         row['fallback'] = fallback
     try:
@@ -675,16 +677,21 @@ def decision_probability(message):
     return probability
 
 
-def unannounced(summary, record, message):
+def current_questions(record):
     from lat_ask import fields, records
-    announced = record.get('announced', {})
-    named = set(re.findall(r'(?<![\w.-])(D[0-9]+)(?![\w-])', summary, re.ASCII))
     workspace = Path(record['workspace'])
     current = dict(records(workspace, record['session_id']))
     for path in (workspace / '.lat/v2/decisions').glob('*.md'):
         data = fields(path.read_text())
         if data.get('session') == record['session_id']:
             current.setdefault(path.stem, data)
+    return current
+
+
+def unannounced(summary, record, message):
+    announced = record.get('announced', {})
+    named = set(re.findall(r'(?<![\w.-])(D[0-9]+)(?![\w-])', summary, re.ASCII))
+    current = current_questions(record)
     for key in current:
         if re.search(rf'(?<![\w.-]){re.escape(key)}(?![\w-]|\.\w)', summary, re.ASCII):
             named.add(key)
@@ -704,6 +711,19 @@ def unannounced(summary, record, message):
                 'DECIDE: <ID> r<N>, or name the previously announced pending question.')
 
 
+def done_decision_check(record, message):
+    """Why a DONE Stop should be held for an unannounced user action, or None."""
+    if any(data.get('status') == 'pending'
+           and re.search(rf'(?<![\w.-]){re.escape(key)}(?![\w-]|\.\w)', message, re.ASCII)
+           for key, data in current_questions(record).items()):
+        return None
+    probability = decision_probability(message)
+    if probability is None or probability < 0.7:
+        return None
+    return ('Publish a question with L ask (--category help --tried TEXT for help) '
+            'and end this turn with DECIDE: <ID> r<N>.')
+
+
 def stop_reason(message, record, repeat):
     lines = message.rstrip().splitlines() if isinstance(message, str) else []
     tag, separator, summary = lines[-1].partition(':') if lines else ('', '', '')
@@ -718,6 +738,8 @@ def stop_reason(message, record, repeat):
         with delivery(record) as reason:
             if reason:
                 return reason
+        if not repeat:
+            reason = done_decision_check(record, message)
     if reason:
         return reason
     if tag in ('DECIDE', 'DONE') and not repeat:
