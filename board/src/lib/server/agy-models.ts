@@ -25,14 +25,29 @@ export function agyFamilies(output: string): string[] {
 	return families;
 }
 
-const read = new WeakMap<object, { at: number; models: string[] | null; running: boolean }>();
+/** Each family's display name without its effort, as `agy models` shows it (`Gemini Neon` for `gemini-4-neon`). */
+export function agyDisplayNames(output: string): Record<string, string> {
+	const names: Record<string, string> = {};
+	for (const line of output.split('\n')) {
+		const [id = '', label = ''] = line.split('\t').map((part) => part.trim());
+		if (!id || id.includes('orchestrator')) continue;
+		const name = /^(.*?)\s*\([^)]*\)$/.exec(label)?.[1];
+		if (name) names[name] ??= agyModelParts(id).model;
+	}
+	return names;
+}
+
+const read = new WeakMap<object, { at: number; models: string[] | null; names: Record<string, string>; running: boolean }>();
+
+/** The families by display name from the latest `agy models` read: empty until one succeeds. */
+export const agyFamilyNames = (config: object): Record<string, string> => read.get(config)?.names ?? {};
 
 /** The lists to offer now: the config's, with agy's models from its latest `agy models` read. A
  *  read that is due starts in the background; this one answers with what is known. */
 export function modelOptionsNow(config: Pick<BoardConfig, 'modelOptions' | 'agyCommand' | 'agyModelsFixed'>): ModelOptions {
 	if (!config.agyCommand || config.agyModelsFixed) return config.modelOptions;
 	let state = read.get(config);
-	if (!state) read.set(config, (state = { at: 0, models: null, running: false }));
+	if (!state) read.set(config, (state = { at: 0, models: null, names: {}, running: false }));
 	const due = Date.now() - state.at > (state.models ? KEEP_MS : RETRY_MS);
 	if (due && !state.running) {
 		const kept = state;
@@ -40,7 +55,10 @@ export function modelOptionsNow(config: Pick<BoardConfig, 'modelOptions' | 'agyC
 		void runCommand(config.agyCommand, ['models'], { timeoutMs: READ_TIMEOUT_MS })
 			.then((run) => {
 				const families = run.failure ? [] : agyFamilies(run.stdout);
-				if (families.length) kept.models = families;
+				if (families.length) {
+					kept.models = families;
+					kept.names = agyDisplayNames(run.stdout);
+				}
 			})
 			.catch(() => undefined)
 			.finally(() => {
