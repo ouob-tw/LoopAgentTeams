@@ -122,7 +122,9 @@ class SessionTests(unittest.TestCase):
 
     def cli_environment(self, session=SESSION, claude_session='', extra_env=None):
         env = dict(os.environ, CODEX_THREAD_ID=session,
-                   CLAUDE_CODE_SESSION_ID=claude_session)
+                   CLAUDE_CODE_SESSION_ID=claude_session,
+                   XDG_CONFIG_HOME=str(self.root / '.config'),
+                   XDG_STATE_HOME=str(self.root / '.local/state'))
         for variable in ('HERDR_WORKSPACE_ID', 'HERDR_TAB_ID', 'HERDR_PANE_ID',
                          'HERDR_PLUGIN_CONFIG_DIR', 'HCOM_INSTANCE_NAME'):
             env.pop(variable, None)
@@ -292,6 +294,7 @@ class SessionTests(unittest.TestCase):
         fake.mkdir()
         wrapper = fake / 'fake_http.py'
         wrapper.write_text("""
+import hashlib
 import io
 import json
 import os
@@ -312,9 +315,17 @@ def fake_open(self, request, data=None, timeout=None):
     assert request.get_header('Authorization') == 'Bearer fixture-key'
     assert request.get_header('Content-type') == 'application/json'
     assert timeout == 2
+    body = json.loads(request.data)
+    assert set(body) == {'model', 'state', 'questions', 'provider'}
+    assert body['model'] == 'liquid/d1.3-20261210'
+    assert isinstance(body['state'], str) and 0 < len(body['state']) <= 4000
+    assert body['provider'] == {'data_collection': 'deny'}
+    # SHA-256 of the question from the final #957 report, with sorted JSON keys.
+    question = json.dumps(body['questions'], sort_keys=True).encode()
+    assert hashlib.sha256(question).hexdigest() == '47d3fc33cb0b61ab9af98186176a7a4ad32801bc4d6e99f11bb53e376852298a'
     root = Path(os.environ['DECISION_FIXTURE'])
     with (root / 'requests.jsonl').open('a') as stream:
-        stream.write(json.dumps(json.loads(request.data)) + '\\n')
+        stream.write(json.dumps(body) + '\\n')
     reply = (root / 'reply').read_text()
     if reply == 'stall':
         time.sleep(10)
@@ -353,7 +364,11 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         key.write_text('OPENROUTER_API_KEY=fixture-key\n')
         reply.write_text('{"answers":{"q":{"type":"noul","noul":0.5}},"usage":{"cost":0.00002}}')
         phrase = 'two private words'
+        unquoted_phrase = 'open zebra gates'
+        demo_value = 'Blue-Finch42!'
         secret_data = (f'password="{phrase}"\n'
+                       f'臨時密碼：{unquoted_phrase}\n'
+                       f'請使用密碼 `{demo_value}` 登入\n'
                        'Authorization: Bearer abc123\n'
                        'sk-or-v1-demonstrationtoken\n'
                        'fixture-key\n'
@@ -368,7 +383,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(request['provider'], {'data_collection': 'deny'})
         self.assertEqual(len(request['state']), 4000)
         self.assertTrue(request['state'].endswith(body))
-        for secret in ('discarded', phrase, 'abc123', 'demonstrationtoken',
+        for secret in ('discarded', phrase, unquoted_phrase, demo_value, 'abc123', 'demonstrationtoken',
                        'fixture-key', 'contact@example.org', 'q' * 20):
             self.assertNotIn(secret, request['state'])
             self.assertNotIn(secret, log.read_text())
@@ -390,11 +405,12 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 row = json.loads(log.read_text().splitlines()[-1])
                 self.assertEqual(row['fallback'], fallback)
                 if response == 'stall':
-                    self.assertTrue(1900 <= row['latency_ms'] < 5000, row)
+                    self.assertTrue(1900 <= row['latency_ms'] < 2500, row)
                 self.assertNotIn('fixture private error', log.read_text())
 
         reply.write_text('http_error')
         self.assertEqual(stop(body), '')
+        self.assertEqual(len(requests.read_text().splitlines()), 9)
         key.chmod(0o644)
         before = requests.read_bytes()
         self.assertIn(help_hint, stop(rule_message))

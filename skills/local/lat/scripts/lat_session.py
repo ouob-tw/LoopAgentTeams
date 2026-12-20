@@ -548,15 +548,24 @@ DECISION_QUESTION = {
         ),
     },
 }
-DECISION_SECRET_FIELD = r'(?:password|passwd|pwd|密碼|口令|secret|token|api[_ -]?key|金鑰|驗證碼|PIN)'
+DECISION_PASSWORD_FIELD = r'(?:password|passwd|pwd|密碼|口令|驗證碼|PIN)'
+DECISION_TOKEN_FIELD = r'(?:secret|token|api[_ -]?key|金鑰)'
+DECISION_FIELD_SEPARATOR = r'["`\']?[ \t]*(?:[:=：＝]|是|為)[ \t]*'
+DECISION_QUOTED_VALUE = r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`)'''
 DECISION_MASKS = [
     (re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)', re.S),
      '[MASKED-KEY]'),
     (re.compile(r'(?<![A-Za-z0-9_])(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[abprs]|glpat|hf|AIza|AKIA|ya29|eyJ)'
                 r'[-_A-Za-z0-9.]{12,}'), '[MASKED-TOKEN]'),
     (re.compile(r'(?i)(bearer[^\S\n]+)[A-Za-z0-9._~+/=-]+'), r'\1[MASKED]'),
-    (re.compile(rf'''(?i)({DECISION_SECRET_FIELD}["'`]?[ \t]*(?:[:=：]|是|為)\s*)'''
-                r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`|[^\s`"'，。；、）)]+)'''), r'\1[MASKED]'),
+    # A labeled, unquoted passphrase can contain spaces. Mask the rest of its clause.
+    (re.compile(rf'''(?i)({DECISION_PASSWORD_FIELD}(?:{DECISION_FIELD_SEPARATOR}|[ \t]+(?=[A-Za-z0-9])'''
+                r'''|[ \t]*(?=["'`])))'''
+                rf'(?:{DECISION_QUOTED_VALUE}|[^\r\n，。；、）)]+)'), r'\1[MASKED]'),
+    (re.compile(rf'(?i)({DECISION_TOKEN_FIELD}(?:{DECISION_FIELD_SEPARATOR}|[ \t]*))'
+                rf'{DECISION_QUOTED_VALUE}'), r'\1[MASKED]'),
+    (re.compile(rf'(?i)({DECISION_TOKEN_FIELD}{DECISION_FIELD_SEPARATOR})'
+                r'[^\s`"\'，。；、）)]+'), r'\1[MASKED]'),
     (re.compile(r'(https?://)[^/\s:@]+:[^/\s@]+@'), r'\1[MASKED]@'),
     (re.compile(r'([?&](?:key|token|k|s|sig|secret|code|auth)=)[^&\s)]+', re.I), r'\1[MASKED]'),
     (re.compile(r'(?<![A-Za-z0-9_/.-])(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[a-z])'
