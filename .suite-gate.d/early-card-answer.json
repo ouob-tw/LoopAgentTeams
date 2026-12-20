@@ -1,0 +1,7 @@
+{
+  "map": [
+    {"paths": ["board/src/lib/board/copy-note.svelte.ts", "board/src/lib/components/CopyNote.svelte"], "tests": ["board/tests/browser/early-card-answer.test.ts", "board/tests/browser/asking-note.test.ts"]},
+    {"paths": ["board/src/lib/board/quiet-focus.ts"], "tests": ["board/tests/browser/early-card-answer.test.ts", "board/tests/browser/answer-voice.test.ts", "board/tests/browser/voice-remount.test.ts"]},
+    {"paths": ["board/src/lib/board/answering.svelte.ts", "board/src/lib/components/ItemContent.svelte", "board/src/lib/components/Transcript.svelte", "board/src/lib/components/VoiceField.svelte"], "tests": ["board/tests/browser/early-card-answer.test.ts"]}
+  ]
+}
