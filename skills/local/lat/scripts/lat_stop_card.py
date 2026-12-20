@@ -192,7 +192,9 @@ def publish(record, card, row, name, user):
     waits = f"row {row['id']}" if row else '未指定'
     place = dict(row=row and row['id'], round_number=number, share=True)
     if user or user_only(card) or lat_ask.keyword_backstop('other', card, lat_ask.subjects()):
-        return lat_ask.save(workspace, sid, card, waits, extra=extra, **place)
+        key = lat_ask.save(workspace, sid, card, waits, advisor='publishing', extra=extra, **place)
+        lat_ask.set_advisor(lat_ask.decision(workspace, key), 'publishing', 'needs-human')
+        return key
     lock, fd = hold(workspace)
     try:
         key = lat_ask.save(workspace, sid, card, waits, advisor='voting', extra=extra + f'- vote-lock: {lock}\n',
@@ -290,32 +292,33 @@ def conclude(path, status, advisor, card, extra='', history=''):
 
 
 def to_user(workspace, sid, key, ballots=(), history=''):
-    """Put a card on the board. The record changes last, so a sweep finishes a half-done publication."""
+    """End the vote and put its card on the board, with the advisors' reasons."""
+    path = lat_ask.decision(workspace, key)
+    original = stored(path.read_text())
+    if conclude(path, 'pending', 'publishing', lat_ask.with_reasons(original, ballots), history=history
+                + '\n## Original\n\n    ' + lat_ask.json.dumps(original, ensure_ascii=False) + '\n'):
+        to_board(workspace, sid, key)
+
+
+def to_board(workspace, sid, key):
+    """Finish a card whose record says `advisor: publishing`: block its row, then list it. Safe to repeat."""
+    import lat_ledger
     path = lat_ask.decision(workspace, key)
     text = path.read_text()
-    if not lat_ask.voting(lat_ask.fields(text)):
-        return
-    original = stored(text)
-    card = lat_ask.with_reasons(original, ballots)
-    title, body, _ = lat_ask.parse(card)
-    lat_ask.publish(workspace, sid, key, title, body)
-    conclude(path, 'pending', 'needs-human', card, history=history + '\n## Original\n\n    '
-             + lat_ask.json.dumps(original, ensure_ascii=False) + '\n')
+    title, body, _ = lat_ask.parse(stored(text))
+    ledger = lat_ledger.current(workspace, sid)
+    row = lat_ask.associated_row(lat_ask.fields(text), ledger.stem.rsplit('-r', 1)[1]) if ledger else None
+    lat_ask.finish_pending(workspace, sid, key, title, body,
+                           row if lat_ask.needs_block(workspace, sid, row, share=True) else None, share=True)
+    lat_ask.set_advisor(path, 'publishing', 'needs-human')
 
 
 def sweep(workspace, sid):
     """Finish what a vote process left undone, e.g. after a reboot: a vote, a publication or a delivery."""
-    import lat_ledger
     for key, data in list(lat_ask.records(workspace, sid)):
         status, advisor = data.get('status'), data.get('advisor')
         if status == 'pending' and advisor == 'publishing':
-            path = lat_ask.decision(workspace, key)
-            title, body, _ = lat_ask.parse(stored(path.read_text()))
-            ledger = lat_ledger.current(workspace, sid)
-            row = lat_ask.associated_row(data, ledger.stem.rsplit('-r', 1)[1]) if ledger else None
-            lat_ask.finish_pending(workspace, sid, key, title, body,
-                                   row if lat_ask.needs_block(workspace, sid, row, share=True) else None, share=True)
-            lat_ask.set_advisor(path, 'publishing', 'needs-human')
+            to_board(workspace, sid, key)
         elif lat_ask.voting(data) or status == 'advisor-resolved' and 'delivery' in data:
             path = lat_ask.shared(workspace) / 'decisions' / f".vote-{data.get('vote-lock', 'lost')}.lock"
             with path.open('a') as lock:
@@ -379,8 +382,9 @@ def card_vote(args):
     from lat_ask_votes import consult
     workspace, sid, key = args.workspace, args.session_id, args.id
     text = lat_ask.decision(workspace, key).read_text()
+    lock = lat_ask.shared(workspace) / 'decisions' / f".vote-{lat_ask.fields(text).get('vote-lock')}.lock"
     if not lat_ask.voting(lat_ask.fields(text)):
-        return
+        return lock.unlink(missing_ok=True)
     card, path = stored(text), grants.file(workspace, sid, args.round)
     try:
         rules = lat_ask.subjects()
@@ -398,7 +402,7 @@ def card_vote(args):
         ballots, history = [], f'\n## Ballots\n- vote failed: {type(error).__name__}\n'
     to_user(workspace, sid, key, ballots, history)  # Does nothing for a settled card, as `deliver` for an open one.
     deliver(workspace, sid, key)
-    (lat_ask.shared(workspace) / 'decisions' / f".vote-{lat_ask.fields(text)['vote-lock']}.lock").unlink(missing_ok=True)
+    lock.unlink(missing_ok=True)
 
 
 def register(groups):

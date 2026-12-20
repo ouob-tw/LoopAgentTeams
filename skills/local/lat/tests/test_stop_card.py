@@ -35,7 +35,7 @@ class StopCard(Base):
         self.env.update(PATH=f"{self.bin}:{os.environ['PATH']}", FAKE=str(self.bin), HCOM_INSTANCE_NAME='orch')
         # Advisors answer once `go` exists, so a test decides when the vote ends.
         for tool, usage in (
-                ('codex', '11 exec --ephemeral --skip-git-repo-check --sandbox read-only -c model_reasoning_effort=*'
+                ('codex', '10 exec --ephemeral --skip-git-repo-check --sandbox read-only -c model_reasoning_effort=*'
                           ' --model gpt-* -'),
                 ('claude', '8 -p --no-session-persistence --tools  --model claude-* --effort *'),
                 ('agy', '4 --model gemini-* -p *')):
@@ -112,7 +112,19 @@ class StopCard(Base):
         self.assertEqual((self.data()['status'], self.data()['advisor']), ('pending', 'needs-human'))
         self.assertIn('D1 · r1 · 待答', self.board())
         self.assertIn('測試意見', self.board())
+        self.assertEqual(len((self.bin / 'voters').read_text().split()), 3)
         self.assertEqual(self.stop('DECIDE: D1 r1'), '')
+
+    def test_lost_panel_write_is_repaired(self):
+        self.row('21')
+        self.stop(HELP + ' row 1')
+        path = self.home / '.lat/decisions/D1.md'
+        path.write_text(path.read_text().replace('- advisor: needs-human', '- advisor: publishing'))
+        for panel in (self.home / '.lat/questions').glob('*.md'):
+            panel.unlink()
+        self.stop(HELP + ' row 1')
+        self.assertEqual((len(self.made()), self.data()['advisor']), (1, 'needs-human'))
+        self.assertEqual(self.board().count('D1 · r1 · 待答'), 1)
 
     def test_report_names_the_card_for_the_board(self):
         self.stop(HELP)

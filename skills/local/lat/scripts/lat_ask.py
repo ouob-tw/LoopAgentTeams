@@ -286,7 +286,7 @@ def needs_block(workspace, sid, row, key=None, replaces=None, share=False):
     if replaces and (item['status'] != 'blocked' or cause not in (replaces, key)):
         raise ValueError(f'Row {row} is not blocked by {replaces}')
     if item['status'] == 'blocked':
-        if key and cause == key:
+        if key and cause == key and not share:  # A shared block is decided again under the ledger lock.
             return False
         if replaces and cause == replaces:
             return True
