@@ -12,8 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_session import CLI, Session as Base  # noqa: E402
 
 sys.path.insert(0, str(CLI.parent))
+sys.path.insert(0, str(CLI.parents[1] / 'herdr-panel'))
 import lat_ask  # noqa: E402
 import lat_stop_card as cards  # noqa: E402
+import transcript  # noqa: E402
 
 CHOICE = ('兩種都做好了。\n\n## 要用哪一種版面？\n#21 的兩種樣張都通過審查。\n\n- A. 單欄（建議）\n- B. 雙欄\n\n'
           '➡️ A：手機好讀。\n\nDECIDE:')
@@ -103,6 +105,20 @@ class StopCard(Base):
         report = json.loads(next((self.home / 'lat/reports').glob('*.jsonl')).read_text())
         self.assertEqual((report['tag'], report['summary']), ('DECIDE', 'D1 r1'))
         self.assertTrue(report['message'].endswith('\nDECIDE: D1 r1'))
+
+    def test_card_is_tied_to_its_message_also_when_the_reply_lacks_a_ticket_link(self):
+        (self.home / 'docs/agents').mkdir(parents=True)
+        (self.home / 'docs/agents/issue-tracker.md').write_text('Use `gh issue view N -R o/r`.\n')
+        self.fake('gh', 'echo \'[{"number":99}]\'')
+        data = dict(hook_event_name='Stop', session_id='session1', cwd=str(self.home), last_assistant_message=CHOICE)
+        held = json.loads(self.cli('hook', '--client', 'codex', data=json.dumps(data)))
+        self.assertIn('issues/21', held['reason'])
+        data.update(stop_hook_active=True, last_assistant_message='票號連結：[#21](https://github.com/o/r/issues/21)')
+        self.assertEqual(self.cli('hook', '--client', 'codex', data=json.dumps(data)), '')
+        self.assertEqual(len(self.made()), 1)
+        items = [dict(kind='assistant', text=text) for text in ('別的訊息\n\nDECIDE:', CHOICE, 'DECIDE: D7 r1')]
+        transcript._name_cards(items, 'session1', self.env)
+        self.assertEqual([item['text'].splitlines()[-1] for item in items], ['DECIDE:', 'DECIDE: D1 r1', 'DECIDE: D7 r1'])
 
     def test_settlement_wakes_the_controller_and_releases_the_row(self):
         self.row('21')

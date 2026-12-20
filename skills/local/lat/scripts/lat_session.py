@@ -431,7 +431,9 @@ def hook(client):
         try:
             needed = lat_links.line(client, payload, lambda: stop_workspace(client, payload, path), path.parents[1])
             output = lat_links.merge(output, needed, marker) if needed else output
-            report = report and not needed
+            cards = sys.modules.get('lat_stop_card')
+            # A reply whose cards are made is filed now: the link line that follows names no question.
+            report = report and bool(not needed or cards and cards.made)
         except Exception as error:  # noqa: BLE001 - a broken link check never holds the reply
             print(f'LAT ticket link check skipped: {error}', file=sys.stderr)
     if report and path.exists():

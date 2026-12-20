@@ -635,6 +635,38 @@ def current_settings(client, records):
     return _claude_current(records) if client == "claude" else _codex_current(records)
 
 
+_BARE_LABEL = re.compile(r"DECIDE:(?!.*\br[0-9]+\b).*")
+
+
+def _name_cards(items, session_id, env):
+    """Give a reply that ended in a bare ``DECIDE:`` the question IDs its report names.
+
+    The LAT Stop hook makes the cards after the client wrote the reply, so only the report has the
+    IDs the board ties the cards to their message by (#975).
+    """
+    bare = [item for item in items if item["kind"] == "assistant"
+            and _BARE_LABEL.fullmatch(item["text"].rstrip().rpartition("\n")[2])]
+    if not bare:
+        return
+    env = os.environ if env is None else env
+    state = env.get("XDG_STATE_HOME") or Path(env.get("HOME") or Path.home()) / ".local/state"
+    folder = Path(env.get("LAT_REPORTS_DIR") or Path(state) / "lat/reports")
+    named = {}
+    try:
+        with (folder / f"{session_id}.jsonl").open(encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    report = json.loads(line)
+                    if report["tag"] == "DECIDE":
+                        named[report["message"].rstrip().rpartition("\n")[0].rstrip()] = report["message"]
+                except (ValueError, LookupError, TypeError, AttributeError):
+                    continue
+    except OSError:
+        return
+    for item in bare:
+        item["text"] = named.get(item["text"].rstrip().rpartition("\n")[0].rstrip(), item["text"])
+
+
 def board_transcript(client, session_id, *, before=None, limit=TRANSCRIPT_PAGE_TEXTS, env=None):
     """One page of a session's conversation, read from the client's own record.
 
@@ -662,6 +694,7 @@ def board_transcript(client, session_id, *, before=None, limit=TRANSCRIPT_PAGE_T
     end = len(items) if before is None else max(0, min(before, len(items)))
     texts = [item["seq"] for item in items[:end] if item["kind"] != "tool"]
     start = texts[-limit] if len(texts) > limit else 0
+    _name_cards(items[start:end], session_id, env)
     return {
         "status": "ok",
         "path": str(path),
