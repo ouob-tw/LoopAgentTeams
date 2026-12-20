@@ -1,5 +1,8 @@
 """demo.py contracts: publish, overwrite, key, fragment vs full document, 14-day cleanup."""
 import http.client
+import contextlib
+import io
+import json
 import importlib.util
 import os
 import re
@@ -26,8 +29,12 @@ class DemoTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        board_state = self.root / '.local/state/lat/board'
+        board_state.mkdir(parents=True)
+        (board_state / 'demo-share.json').write_text('{"shared": []}')
         self.env = {**os.environ, 'HOME': self.temp.name, 'DEMO_PORT': str(PORT), 'DEMO_BIND': '127.0.0.1',
-                    'DEMO_HOST': '127.0.0.1', 'DEMO_DATA': str(self.root / 'data')}
+                    'DEMO_HOST': '127.0.0.1', 'DEMO_DATA': str(self.root / 'data'),
+                    'LAT_BOARD_STATE_DIR': str(board_state)}
         self.server = subprocess.Popen([sys.executable, str(SCRIPT), 'serve'], env=self.env)
         self.addCleanup(self.server.wait)
         self.addCleanup(self.server.terminate)
@@ -53,6 +60,12 @@ class DemoTests(unittest.TestCase):
         d.mkdir(exist_ok=True)
         (d / 'index.html').write_text(text)
         return d
+
+    def board_folder_id(self, path):
+        st = path.stat()
+        birth = subprocess.run(['stat', '-c', '%W', str(path)], capture_output=True, text=True,
+                               check=True).stdout.strip()
+        return f'{st.st_dev}:{st.st_ino}:{int(birth) * 1000}'
 
     def test_publish_prints_one_verified_url(self):
         r = self.publish(self.make('<p>hi</p>'))
@@ -167,6 +180,69 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(demo.cleanup(site, now), ['old'])
         self.assertTrue((site / 'fresh').exists())
         self.assertFalse((site / 'old').exists())
+
+    def test_shared_demo_is_kept_until_90_days_then_removed(self):
+        demo = load()
+        site = self.root / 'site'
+        shared = site / 'shared'
+        shared.mkdir(parents=True)
+        state = self.root / 'board-state'
+        state.mkdir()
+        now = time.time()
+        old = now - 15 * 86400
+        os.utime(shared, (old, old))
+        folder = self.board_folder_id(shared)
+        (state / 'demo-share.json').write_text(json.dumps({'shared': [{'name': 'shared', 'folder': folder}]}))
+        self.assertEqual(demo.cleanup(site, now, state), [])
+        self.assertTrue(shared.exists())
+
+        old = now - 90 * 86400
+        os.utime(shared, (old, old))
+        folder = self.board_folder_id(shared)
+        (state / 'demo-share.json').write_text(json.dumps({'shared': [{'name': 'shared', 'folder': folder}]}))
+        self.assertEqual(demo.cleanup(site, now, state), ['shared'])
+        self.assertFalse(shared.exists())
+
+    def test_unshared_and_replaced_shared_demo_use_14_day_cleanup(self):
+        demo = load()
+        site = self.root / 'site'
+        for name in ('unshared', 'replaced'):
+            (site / name).mkdir(parents=True)
+        now = time.time()
+        old = now - 15 * 86400
+        for name in ('unshared', 'replaced'):
+            os.utime(site / name, (old, old))
+        state = self.root / 'board-state'
+        state.mkdir()
+        (state / 'demo-share.json').write_text(json.dumps({'shared': [{'name': 'replaced', 'folder': 'different'}]}))
+        self.assertEqual(set(demo.cleanup(site, now, state)), {'unshared', 'replaced'})
+
+    def test_unreadable_share_state_falls_back_to_14_days(self):
+        demo = load()
+        site = self.root / 'site'
+        old = site / 'old'
+        old.mkdir(parents=True)
+        now = time.time()
+        os.utime(old, (now - 15 * 86400, now - 15 * 86400))
+        state = self.root / 'board-state'
+        state.mkdir()
+        (state / 'demo-share.json').write_text('{broken')
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output):
+            self.assertEqual(demo.cleanup(site, now, state), ['old'])
+        self.assertIn('cannot read share state', output.getvalue())
+
+    def test_invalid_share_state_shape_falls_back_without_stopping_cleanup(self):
+        demo = load()
+        site = self.root / 'site'
+        old = site / 'old'
+        old.mkdir(parents=True)
+        now = time.time()
+        os.utime(old, (now - 15 * 86400, now - 15 * 86400))
+        state = self.root / 'board-state'
+        state.mkdir()
+        (state / 'demo-share.json').write_text('{"shared": {}}')
+        self.assertEqual(demo.cleanup(site, now, state), ['old'])
 
     def test_republish_refreshes_age(self):
         self.publish(self.make('<p>a</p>'))

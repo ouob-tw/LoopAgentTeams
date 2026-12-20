@@ -132,7 +132,10 @@ class PublishMdTests(unittest.TestCase):
     def test_publishes_framed_page_with_escaped_title(self):
         with tempfile.TemporaryDirectory() as t:
             data = Path(t) / 'data'
-            env = {**os.environ, 'HOME': t, 'DEMO_PORT': '7163', 'DEMO_BIND': '127.0.0.1', 'DEMO_HOST': '127.0.0.1', 'DEMO_DATA': str(data)}
+            board_state = Path(t) / '.local/state/lat/board'
+            board_state.mkdir(parents=True)
+            (board_state / 'demo-share.json').write_text('{"shared": []}')
+            env = {**os.environ, 'HOME': t, 'DEMO_PORT': '7163', 'DEMO_BIND': '127.0.0.1', 'DEMO_HOST': '127.0.0.1', 'DEMO_DATA': str(data), 'LAT_BOARD_STATE_DIR': str(board_state)}
             server = subprocess.Popen([sys.executable, str(SCRIPT), 'serve'], env=env)
             try:
                 import http.client, time
