@@ -1,4 +1,4 @@
-"""Versioned, round-local grants. Only a human answer can activate a proposal."""
+"""Versioned, round-local grants. Chat proposals need a human answer."""
 from datetime import datetime, timedelta, timezone
 import json
 import re
@@ -33,7 +33,7 @@ def store(path, sid, number, versions):
     replace(path, json.dumps(dict(session=sid, round=number, versions=versions), ensure_ascii=False) + '\n')
 
 
-def close_grant(workspace, sid, number, reason):
+def close_grant(workspace, sid, number, reason, *, cancel_pending=False):
     from lat_ask import locked
     path = file(workspace, sid, number)
     with locked(path):
@@ -41,6 +41,9 @@ def close_grant(workspace, sid, number, reason):
         if versions and not versions[-1]['ended_at']:
             versions[-1].update(ended_at=now().isoformat(), end_reason=reason)
             store(path, sid, number, versions)
+        elif cancel_pending and not path.exists():
+            # An empty journal cancels this round's pending startup without issuing a grant.
+            store(path, sid, number, [])
 
 
 def request(workspace, sid, number, args):
@@ -61,10 +64,17 @@ def command(args):
     from lat_ask import answered, decision, fields, locked, records, session
     workspace, sid, number = session(args)
     path = file(workspace, sid, number)
+    record = {}
+    if args.op in ('close', 'status'):
+        from lat_session import session_path
+        record = json.loads(session_path(args.client, sid).read_text())
+        if record.get('round', 1) != number:
+            raise ValueError('The controller round changed. Retry.')
     if args.op == 'request':
         return request(workspace, sid, number, args)
     if args.op == 'close':
-        return close_grant(workspace, sid, number, args.reason)
+        return close_grant(workspace, sid, number, args.reason,
+                           cancel_pending=record.get('unattended_start') is True)
     if args.op == 'review':
         for key, data in records(workspace, sid):
             if data.get('grant', '').startswith(f'r{number} v') and data['status'] in ('proxy-confirmed', 'pending'):
@@ -91,8 +101,15 @@ def command(args):
                            ended_at=None, end_reason=None)
             versions.append(version)
             store(path, sid, number, versions)
-        print(json.dumps(dict(session=sid, round=number, version=version,
-                              state='active' if version else 'manual'), ensure_ascii=False))
+        state = 'active' if version else 'manual'
+        if args.op == 'status' and record.get('unattended_start') is True and not path.exists():
+            from lat_unattended_start import resolve_mode
+            import lat_preauth
+            values, _, _ = resolve_mode(lat_preauth.shared_lat_dir(workspace), record)
+            if record.get('status') == 'active' and values['mode']['value'] == 'unattended':
+                state = 'pending-goal'
+        print(json.dumps(dict(session=sid, round=number, version=version, state=state),
+                         ensure_ascii=False))
 
 
 def configure(subparsers):

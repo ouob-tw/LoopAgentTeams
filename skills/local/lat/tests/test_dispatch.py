@@ -21,7 +21,9 @@ class Dispatch(unittest.TestCase):
         self.work.mkdir()
         scripts = self.root / 'lat/scripts'
         scripts.mkdir(parents=True)
-        for name in ('lat.py', 'lat_session.py', 'lat_links.py', 'lat_autostart.py', 'lat_duty.py', 'lat_ledger.py', '_journal.py', 'lat_dispatch*.py'):
+        for name in ('lat.py', 'lat_session.py', 'lat_links.py', 'lat_autostart.py', 'lat_duty.py',
+                     'lat_ledger.py', '_journal.py', 'lat_dispatch*.py', 'lat_unattended_start.py',
+                     'lat_ask.py', 'lat_ask_grants.py', 'lat_preauth.py', '_lat_common.py'):
             for source in (NEXT / 'lat/scripts').glob(name):
                 shutil.copy(source, scripts)
         (scripts / 'lat_watch.py').write_text("""

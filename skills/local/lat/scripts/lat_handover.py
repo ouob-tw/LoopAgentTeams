@@ -82,7 +82,8 @@ def handover(args):
 
 def close_grant(record):
     if ask := sys.modules.get('lat_ask'):
-        ask.close_grant(Path(record['workspace']), record['session_id'], record['round'], 'handover')
+        ask.close_grant(Path(record['workspace']), record['session_id'], record['round'], 'handover',
+                        cancel_pending=record.get('unattended_start') is True)
 
 
 def retire(path, record, target, sid, count):

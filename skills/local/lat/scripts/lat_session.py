@@ -243,6 +243,21 @@ def session(args):
         return hook(args.client)
     sid = os.environ.get(CLIENTS[args.client])
     path = session_path(args.client, sid)
+    from lat_ask import locked
+    with locked(path):
+        return session_change(args, sid, path)
+
+
+def start_grant(record, duty):
+    from lat_unattended_start import apply_duty
+    try:
+        if note := apply_duty(record, duty):
+            print(note, file=sys.stderr)
+    except (OSError, ValueError) as error:
+        print(f'無人授權未開啟：{error}', file=sys.stderr)
+
+
+def session_change(args, sid, path):
     import lat_ledger
     record = json.loads(path.read_text()) if path.exists() else {}
     import lat_duty
@@ -250,18 +265,26 @@ def session(args):
         if (record.get('status'), record.get('workspace'), record.get('session_id'), record.get('client')) != (
                 'active', str(args.workspace.resolve()), sid, args.client):
             raise ValueError('Activate this workspace first')
-        print(lat_duty.save(sid, *lat_duty.checked(args.text, args.expected)))
+        duty = lat_duty.checked(args.text, args.expected)
+        print(lat_duty.save(sid, *duty))
+        start_grant(record, duty)
         return
     if args.action == 'activate':
         pair = getattr(args, 'duty_text', None), getattr(args, 'duty_expected', None)
         duty = lat_duty.checked(*pair) if pair != (None, None) else None
         workspace = args.workspace.resolve(strict=True)
         if record.get('status') != 'active':
+            from lat_unattended_start import prepare
             agent = os.environ.get('HCOM_INSTANCE_NAME', sid)
+            new_record = dict(version=2, client=args.client, session_id=sid, status='active',
+                              workspace=str(workspace), agent=agent)
+            try:
+                prepare(path, new_record, not record)
+            except (OSError, ValueError) as error:
+                print(f'無法套用無人啟動設定，先以人工確認開始：{error}', file=sys.stderr)
             number, ledger = lat_ledger.activate(workspace, sid, agent, args.integration_branch)
-            write(path, dict(version=2, client=args.client, session_id=sid, status='active',
-                             workspace=str(workspace), agent=agent, round=number, ledger=ledger,
-                             started_at_utc=lat_ledger.now()))
+            record = dict(new_record, round=number, ledger=ledger, started_at_utc=lat_ledger.now())
+            write(path, record)
             clear_start(path)
             activation_setup(workspace, sid)
         elif record['workspace'] != str(workspace):
@@ -278,6 +301,7 @@ def session(args):
         if not duty:
             print(f'Register board duty with session duty --client {args.client} --workspace '
                   f'{shlex.quote(str(workspace))} --text TEXT --expected RESULT', file=sys.stderr)
+        start_grant(record, duty)
     elif record.get('status') == 'active':
         if args.force_unfinished and not (args.reason or '').strip():
             raise ValueError('Give --force-unfinished --reason TEXT')
