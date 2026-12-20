@@ -187,7 +187,7 @@ test('a LAT controller is denied at once with the panel reminder and no ask is w
 			hookEventName: 'PreToolUse',
 			permissionDecision: 'deny',
 			permissionDecisionReason:
-				"You are the LAT controller, so do not ask with AskUserQuestion. Write the question with the question panel's `question upsert` and end your message with DECIDE."
+				"You are the LAT controller, so do not ask with AskUserQuestion. Write the question with `lat.py ask` and end your message with DECIDE."
 		}
 	});
 	expect(askFiles()).toEqual([]);

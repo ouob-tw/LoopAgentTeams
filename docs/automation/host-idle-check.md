@@ -15,26 +15,26 @@ Record load average, `free -h` and swap use for the report, then gather:
 - `ps -eo pid,ppid,etimes,pcpu,rss,user,args` and, for candidates, `/proc/<pid>/cwd` and `/proc/<pid>/cgroup`.
 - `hcom list --json` (`status`, `status_age_seconds`, `tag`, `directory`, `tool`).
 - `docker ps --format '{{.Names}}\t{{.Status}}\t{{.Label "com.docker.compose.project"}}'` and `docker stats --no-stream`.
-- `uv run --no-project python ~/.agents/skills/lat/scripts/lat-reap.py scan --limit 0`.
+- `uv run --no-project python ~/.agents/skills/hcom-spawn/scripts/close-agent.py scan --limit 0`.
 - `ss -ltnp` for listening ports.
 
 ## Never touch
 
 - Processes of other users or root; anything whose cgroup is a systemd `.service` (e.g. `lat-board.service`, the live board on port 7100 run from `~/LoopAgentTeams/board` as `node build`); docker, herdr, hcom, pdd, rslsync (rule 6 closes Herdr panes through its script; it never touches the herdr process).
 - Your own process tree, and every agent or process of a running automation run (hcom tags starting `auto-` or `autochk-`).
-- Processes kept by `lat-reap` (listed as keeps in the scan).
+- Processes kept by `close-agent.py keep` (listed as keeps in the scan).
 - Docker volumes, images and stopped containers (host timers already clean those). Never `docker rm` or `docker compose down -v`.
 
 ## 2. Close without asking
 
 Only when every condition of a rule holds. Close by PID, never by name (`pkill -f` once killed the live board): re-read the process start time right before closing and skip it if it changed; send SIGTERM, wait 10 s, SIGKILL if still there. Log each one (PID, command cut to 120 characters, age, memory, rule).
 
-1. **Agent leftovers**: `uv run --no-project python ~/.agents/skills/lat/scripts/lat-reap.py reap` (it applies its own rules; copy its result into the report).
+1. **Agent leftovers**: `uv run --no-project python ~/.agents/skills/hcom-spawn/scripts/close-agent.py reap` (it applies its own rules; copy its result into the report).
 2. **Orphan test board servers**: `node …/.worktrees/<name>/board/build-test/index.js` (or `…/build/index.js` under `.worktrees/`), parent PID 1, running over 12 hours, and no agent in `hcom list` has its `directory` inside that worktree.
 3. **Orphan headless test browsers**: a `chrome`/`chromium` process with `--headless` and a `--user-data-dir` under `/tmp`, parent PID 1, running over 12 hours. Close the top orphan; its children go with it.
-4. **Stale LAT monitors**: `lat-watch.py run … --orchestrator <name>` with parent PID 1, running over 12 hours, and `<name>` is not in `hcom list` (alive agents).
+4. **Stale LAT monitors**: `lat.py watch run … --orchestrator <name>` with parent PID 1, running over 12 hours, and `<name>` is not in `hcom list` (alive agents).
 5. **Leftover test browser folders**: `/tmp/lat-board-test-chrome-*` and `/tmp/playwright_chromiumdev_profile-*` last modified over 2 days ago and not named in any running process's arguments. Remove with `trash-put`.
-6. **Empty Herdr panes**: `uv run --no-project python ~/.agents/skills/hcom-spawn/scripts/empty-panes.py` lists panes where nothing runs any more, of two kinds only: `hcom` (hcom opened it and its agent is gone) and `deleted` (its working folder is deleted). It judges them by hcom's records and the processes in the pane, never by the pane label or title, and never lists your own pane. A terminal the user opened whose folder still exists is never closed, even when idle. Then run it again with `--close`: it checks each empty pane once more right before closing it and prints closed or kept and why. Copy both outputs into the report.
+6. **Empty Herdr panes**: `uv run --no-project python ~/.agents/skills/hcom-spawn/scripts/close-agent.py panes` lists panes where nothing runs any more, of two kinds only: `hcom` (hcom opened it and its agent is gone) and `deleted` (its working folder is deleted). It judges them by hcom's records and the processes in the pane, never by the pane label or title, and never lists your own pane. A terminal the user opened whose folder still exists is never closed, even when idle. Then run it again with `--close`: it checks each empty pane once more right before closing it and prints closed or kept and why. Copy both outputs into the report.
 
 ## 3. Ask about the rest
 
@@ -48,7 +48,7 @@ Write `last-check` now (the auto-close step is done, so an unanswered question d
 
 If there are no candidates, skip to step 4. Otherwise end the turn with one question. Write it in Traditional Chinese, plainly: a numbered list, each line saying what it is, how long idle, memory used and your suggestion (close / keep), then how to answer (for example 「回覆要關的編號，如 1,3,5-7；全部保留就回 0」). The last line is `ASK: 要關掉哪些閒置資源？（清單在上方）`.
 
-When the answer comes, close only the numbers chosen: an hcom agent with `hcom kill <name>` then `lat-reap.py reap --agent <name>`; a container with `docker stop <name>` (a whole compose project with `docker compose -p <project> stop`); a process as in step 2. Anything not chosen stays.
+When the answer comes, close only the numbers chosen: an hcom agent with `hcom kill <name>` then `close-agent.py reap --agent <name>`; a container with `docker stop <name>` (a whole compose project with `docker compose -p <project> stop`); a process as in step 2. Anything not chosen stays.
 
 ## 4. Report and finish
 

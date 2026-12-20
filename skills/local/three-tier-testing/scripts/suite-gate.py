@@ -119,10 +119,10 @@ def reaper_log():
     return base / 'lat/reaper/closed.jsonl'
 
 
-# Results lat-reap logs for a process it really ended; the other results (gone before the
+# Results `close-agent.py reap` logs for a process it really ended; the other results (gone before the
 # signal, a signalling error, still running after SIGKILL) are not kills.
 REAPED_RESULTS = ('exited after SIGTERM', 'killed')
-# lat-reap writes its records only after it has waited out the whole signalled batch, up to
+# It writes its records only after it has waited out the whole signalled batch, up to
 # its grace period (10 s) and the kill wait, so a failed run looks for them this long.
 REAP_WAIT_SECONDS = 12.0
 

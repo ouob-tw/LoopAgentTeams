@@ -18,4 +18,4 @@ description: Coordinate a LoopAgentTeams session when the user selects LAT or Lo
 
 The last line of every turn: `DONE: <result>`, `DECIDE: D1 r1, D2 r1` for new or revised questions, or `NO REPLY: <status>` after `watch wait` or `watch alarm`.
 
-/lat-handover changes controllers; `L rollback --help` falls back to legacy LAT. Setup: [hook setup](references/hook-setup.md).
+/lat-handover changes controllers. Setup: [hook setup](references/hook-setup.md).

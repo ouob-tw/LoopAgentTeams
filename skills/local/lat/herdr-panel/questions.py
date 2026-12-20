@@ -285,7 +285,7 @@ def _split_details(body):
     """Return ``(body without the details block, details or None)``.
 
     An unbalanced or out-of-order marker pair is left in the body as text;
-    ``question upsert`` refuses such input before it is written.
+    ``lat.py ask`` refuses such input before it is written.
     """
     markers = list(_DETAILS_MARKER.finditer(body))
     if (
