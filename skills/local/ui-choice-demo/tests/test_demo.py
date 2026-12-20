@@ -61,6 +61,12 @@ class DemoTests(unittest.TestCase):
         (d / 'index.html').write_text(text)
         return d
 
+    def board_folder_id(self, path):
+        st = path.stat()
+        birth = subprocess.run(['stat', '-c', '%W', str(path)], capture_output=True, text=True,
+                               check=True).stdout.strip()
+        return f'{st.st_dev}:{st.st_ino}:{int(birth) * 1000}'
+
     def test_publish_prints_one_verified_url(self):
         r = self.publish(self.make('<p>hi</p>'))
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -185,14 +191,14 @@ class DemoTests(unittest.TestCase):
         now = time.time()
         old = now - 15 * 86400
         os.utime(shared, (old, old))
-        folder = f'{shared.stat().st_dev}:{shared.stat().st_ino}:{shared.stat().st_mtime_ns}'
+        folder = self.board_folder_id(shared)
         (state / 'demo-share.json').write_text(json.dumps({'shared': [{'name': 'shared', 'folder': folder}]}))
         self.assertEqual(demo.cleanup(site, now, state), [])
         self.assertTrue(shared.exists())
 
         old = now - 90 * 86400
         os.utime(shared, (old, old))
-        folder = f'{shared.stat().st_dev}:{shared.stat().st_ino}:{shared.stat().st_mtime_ns}'
+        folder = self.board_folder_id(shared)
         (state / 'demo-share.json').write_text(json.dumps({'shared': [{'name': 'shared', 'folder': folder}]}))
         self.assertEqual(demo.cleanup(site, now, state), ['shared'])
         self.assertFalse(shared.exists())
@@ -225,6 +231,18 @@ class DemoTests(unittest.TestCase):
         with contextlib.redirect_stderr(output):
             self.assertEqual(demo.cleanup(site, now, state), ['old'])
         self.assertIn('cannot read share state', output.getvalue())
+
+    def test_invalid_share_state_shape_falls_back_without_stopping_cleanup(self):
+        demo = load()
+        site = self.root / 'site'
+        old = site / 'old'
+        old.mkdir(parents=True)
+        now = time.time()
+        os.utime(old, (now - 15 * 86400, now - 15 * 86400))
+        state = self.root / 'board-state'
+        state.mkdir()
+        (state / 'demo-share.json').write_text('{"shared": {}}')
+        self.assertEqual(demo.cleanup(site, now, state), ['old'])
 
     def test_republish_refreshes_age(self):
         self.publish(self.make('<p>a</p>'))

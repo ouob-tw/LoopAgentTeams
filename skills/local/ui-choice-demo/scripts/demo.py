@@ -20,6 +20,7 @@ import secrets
 import shlex
 import shutil
 import sys
+import subprocess
 import tempfile
 import threading
 import time
@@ -351,7 +352,27 @@ def get_key(data):
 
 def _share_folder_id(path):
     st = path.stat()
-    return f'{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}'
+    try:
+        birth = subprocess.run(['stat', '-c', '%W', str(path)], capture_output=True, text=True,
+                               check=True, timeout=2).stdout.strip()
+        if birth and int(birth) >= 0:
+            return f'{st.st_dev}:{st.st_ino}:{int(birth) * 1000}'
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return f'{st.st_dev}:{st.st_ino}:{st.st_ctime_ns / 1_000_000}'
+
+
+def _shared_folder_matches(path, saved):
+    try:
+        device, inode, timestamp = saved.split(':')
+        timestamp = float(timestamp)
+        stat = path.stat()
+        if int(device) != stat.st_dev or int(inode) != stat.st_ino:
+            return False
+        current = float(_share_folder_id(path).rsplit(':', 1)[1])
+        return abs(current - timestamp) <= 1000
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
 
 
 def _shared_folders(state_dir):
@@ -359,8 +380,8 @@ def _shared_folders(state_dir):
     try:
         raw = json.loads(path.read_text(encoding='utf-8'))
         entries = raw.get('shared', []) if isinstance(raw, dict) else []
-        if not isinstance(entries, list):
-            return set(), None
+        if not isinstance(raw, dict) or not isinstance(entries, list):
+            raise ValueError('shared must be a list')
         return {entry['name']: entry['folder'] for entry in entries
                 if isinstance(entry, dict) and isinstance(entry.get('name'), str)
                 and isinstance(entry.get('folder'), str)}, None
@@ -382,8 +403,8 @@ def cleanup(site, now=None, state_dir=None):
             continue
         age = now - d.stat().st_mtime
         try:
-            is_shared = shared is not None and shared.get(d.name) == _share_folder_id(d)
-        except OSError:
+            is_shared = shared is not None and _shared_folder_matches(d, shared.get(d.name))
+        except (OSError, TypeError, ValueError):
             is_shared = False
         expired = age >= SHARED_MAX_AGE if is_shared else age > MAX_AGE
         if expired:
