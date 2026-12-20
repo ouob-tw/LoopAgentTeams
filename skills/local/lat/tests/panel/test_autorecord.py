@@ -204,6 +204,10 @@ class MorariAnswerTests(AutoRecordTestCase):
         self.assertIn("- 來源：面板，", self.decision("Q2").read_text())
         self.assertEqual(self.board("find-answer", "--request-id", "req-2")["answer"], "第一行\n第二行")
         self.assertEqual(self.board("find-answer", "--request-id", "req-3"), {"status": "not_found", "unreadable": []})
+        # A controller of a removed LAT version leaves a binding without a session record (#962).
+        self.core.bind_controller("ctl-old", "claude", "s-old", self.root / "old", "ws-a", "tab-o", "pane-o",
+                                  config_dir=self.config)
+        self.assertEqual(self.board("find-answer", "--request-id", "req-3"), {"status": "not_found", "unreadable": []})
         # A prefix of an ID is another ID.
         self.assertEqual(self.board("find-answer", "--request-id", "req")["status"], "not_found")
 

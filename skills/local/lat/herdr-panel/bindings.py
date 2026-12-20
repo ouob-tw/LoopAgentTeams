@@ -213,7 +213,7 @@ def resolve_session_binding(session_id, *, config_dir=None):
 
 def resolve_binding(herdr_workspace=None, *, config_dir=None):
     """Resolve a workspace only when it has exactly one controller."""
-    bindings = list_bindings(herdr_workspace, config_dir=config_dir)
+    bindings = controller_bindings(herdr_workspace, config_dir=config_dir)
     if len(bindings) == 1:
         return bindings[0]
     if len(bindings) > 1:
@@ -306,6 +306,20 @@ def session_record(workspace, session_id):
                     hcom_name=record["agent"], state_path=str(state),
                     decisions_path=str(shared_lat_dir(workspace) / "decisions"))
     return None
+
+
+def controller_bindings(herdr_workspace=None, *, config_dir=None):
+    """``list_bindings`` without those no session record backs, such as ones a removed LAT version
+    left. A damaged record still belongs to a controller; whoever reads it says what is wrong."""
+    kept = []
+    for binding in list_bindings(herdr_workspace, config_dir=config_dir):
+        try:
+            if session_record(binding["workspace"], binding["session_id"]) is None:
+                continue
+        except (OSError, ValueError):
+            pass
+        kept.append(binding)
+    return kept
 
 
 def _binding_decisions_path(binding):

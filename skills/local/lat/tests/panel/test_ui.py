@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from rich.cells import cell_len
-from agent_writes import mark_recorded, questions, write_question
+from agent_writes import mark_recorded, questions, write_question, write_session
 
 HERDR_PANEL = Path(__file__).resolve().parents[2] / "herdr-panel"
 HAS_TEXTUAL = importlib.util.find_spec("textual") is not None
@@ -378,6 +378,14 @@ class RawEditorTests(PanelTestCase):
 
 
 class OpenActionTests(PanelTestCase):
+    def setUp(self):
+        super().setUp()
+        write_session(self.root / "state", self.project, "s-a", "ctl-a")
+
+    def bind(self, name, client, session, workspace, *herdr):
+        write_session(self.root / "state", workspace, session, name)
+        self.core.bind_controller(name, client, session, workspace, *herdr)
+
     def open(self, workspace, tab, panes=None, *, snapshot_error=None, tabs=None):
         requests = []
 
@@ -404,7 +412,7 @@ class OpenActionTests(PanelTestCase):
 
     def test_tab_match_uses_current_pane_tab_instead_of_recorded_tab(self):
         other = self.root / "other"
-        self.core.bind_controller(
+        self.bind(
             "ctl-b", "codex", "s-b", other, "ws-a", "old-tab", "pane-b"
         )
         opened = self.open("ws-a", "new-tab", [
@@ -414,6 +422,17 @@ class OpenActionTests(PanelTestCase):
         self.assertEqual(opened["LAT_PANEL_SESSION_ID"], "s-b")
         self.assertEqual(opened["LAT_PANEL_FILE"], str(other / ".lat/questions/ctl-b.md"))
 
+    def test_a_binding_without_a_session_record_is_passed_by(self):
+        """A removed LAT version left it (#962): never opened, even in its own tab, and kept."""
+        self.core.bind_controller(
+            "ctl-old", "claude", "s-old", self.root / "old", "ws-a", "tab-old", "pane-old"
+        )
+        before = self.core.bindings._bindings_path().read_bytes()
+        opened = self.open("ws-a", "tab-old", [])
+        self.assertEqual(opened["LAT_PANEL_SESSION_ID"], "s-a")
+        self.assertEqual(self.core.resolve_binding("ws-a")["session_id"], "s-a")
+        self.assertEqual(self.core.bindings._bindings_path().read_bytes(), before)
+
     def test_snapshot_failure_falls_back_to_recorded_tab(self):
         opened = self.open("ws-a", "tab-a", snapshot_error="unavailable")
         self.assertEqual(opened["LAT_PANEL_SESSION_ID"], "s-a")
@@ -421,7 +440,7 @@ class OpenActionTests(PanelTestCase):
     def test_single_picker_and_none_routes(self):
         self.assertEqual(self.open("ws-a", "third", [])["LAT_PANEL_SESSION_ID"], "s-a")
         other = self.root / "other"
-        self.core.bind_controller(
+        self.bind(
             "ctl-b", "codex", "s-b", other, "ws-a", "tab-b", "pane-b"
         )
         picker = self.open("ws-a", "third", [])
@@ -443,10 +462,10 @@ class OpenActionTests(PanelTestCase):
         )
 
     def test_picker_choices_carry_live_tab_name_and_missing_pane(self):
-        self.core.bind_controller(
+        self.bind(
             "ctl-b", "codex", "s-b", self.root / "other", "ws-a", "old-tab", "pane-b"
         )
-        self.core.bind_controller(
+        self.bind(
             "ctl-c", "codex", "s-c", self.root / "third", "ws-a", "tab-c", "pane-gone"
         )
         panes = [

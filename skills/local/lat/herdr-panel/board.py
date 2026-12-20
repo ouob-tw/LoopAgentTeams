@@ -44,6 +44,7 @@ from bindings import (
     _submitted_answers,
     _undelivered_answers,
     controller_questions_path,
+    controller_bindings,
     list_bindings,
     mark_notification_pending,
     notification_is_pending,
@@ -236,12 +237,7 @@ def board_controllers(*, config_dir=None, state_dir=None):
         # The state cannot be used at all; the question files still tell what is owed.
         pending = {}
     controllers = []
-    for binding in list_bindings(config_dir=config_dir):
-        try:
-            if session_record(binding["workspace"], binding["session_id"]) is None:
-                continue
-        except (OSError, ValueError):
-            pass  # A damaged record still belongs to a controller; its reads say what is wrong.
+    for binding in controller_bindings(config_dir=config_dir):
         controller = {
             **binding,
             "notification_pending": (
@@ -423,8 +419,8 @@ def board_ledger(workspace, session_id, *, deadline=None):
 
 
 def _ledger_files(path):
-    """The snapshot a write renews and the journal the rows are read from."""
-    return [str(path), str(Path(path).with_suffix(".jsonl"))]
+    """The snapshot a write renews, the journal the rows are read from and what vouches for it."""
+    return [str(path), *(str(Path(path).with_suffix(suffix)) for suffix in (".jsonl", ".tip", ".recovery"))]
 
 
 def _show_ledger(path, deadline):
@@ -645,7 +641,7 @@ def board_find_answer(request_id, *, config_dir=None):
     """
     unreadable = []
     seen = set()
-    for binding in list_bindings(config_dir=config_dir):
+    for binding in controller_bindings(config_dir=config_dir):
         try:
             decisions = _binding_decisions_path(binding)
         except (KeyError, TypeError, ValueError, OSError):

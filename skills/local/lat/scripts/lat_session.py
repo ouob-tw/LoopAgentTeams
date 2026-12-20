@@ -767,6 +767,8 @@ def lat_handler(handler):
     name, action = Path(words[4]).name, words[5:]
     if action[-2:] in (['--client', 'claude'], ['--client', 'codex']):
         action = action[:-2]
+    # `install` takes over the hook an earlier LAT left in the client's settings; left beside the
+    # router it would fail on every event once that version is uninstalled.
     return (name in ('lat-session.py', 'codex-lat-session.py') and action == ['hook']
             or name == 'lat.py' and action == ['session', 'hook'])
 

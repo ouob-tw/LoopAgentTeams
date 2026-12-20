@@ -11,7 +11,7 @@ here = Path(__file__).resolve().parent
 sys.path[:0] = [str(here), str(here.parent / 'scripts')]
 import bindings
 from bindings import (bind_controller, unbind_controller, resolve_session_binding, resolve_binding,
-                      list_bindings, mark_notification_pending, mark_submit_notification_pending,
+                      controller_bindings, list_bindings, mark_notification_pending, mark_submit_notification_pending,
                       notification_is_pending, record_submitted_answers, refresh_status_display,
                       send_pending_notification)
 from questions import (ANSWER_SOURCES, QuestionAnswer, AnswerFormatError, parse_questions,
