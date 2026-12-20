@@ -631,10 +631,11 @@ async function pickSetting(kind: 'model' | 'effort', value: string) {
 		`[...document.querySelectorAll('.dock .picker [role="menuitemradio"]')].find((item) => item.querySelector('small')?.innerText === ${JSON.stringify(value)}).click()`
 	);
 }
-/** Click what the ⚠'s pop-up offers, opening it first. */
+/** Click what the ⚠'s pop-up offers, opening it first. The ⚠ comes with the list, which may be before
+ *  the page hears the answer to its own switch: until then what it offers is off, and a click does nothing. */
 async function fromStatus(action: string) {
 	if (!(await tab.eval(`!!document.querySelector('.dock [data-action="${action}"]')`))) await click(SWITCH_STATUS);
-	await tab.until(`!!document.querySelector('.dock [data-action="${action}"]')`, action);
+	await tab.until(`!!document.querySelector('.dock [data-action="${action}"]:enabled')`, `${action}, on`);
 	await click(`.dock [data-action="${action}"]`);
 }
 
@@ -1239,12 +1240,14 @@ const key = async (name: 'Enter' | 'Escape') => {
 	const code = { Enter: 13, Escape: 27 }[name];
 	for (const type of ['keyDown', 'keyUp']) await tab.send('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode: code });
 };
-/** Open a card's menu: a right click with the mouse, a long press with a finger. */
+/** Open a card's menu: a right click with the mouse, a long press with a finger. It presses where the
+ *  card is now, so after a change to the list wait for the page to show that change first. */
 async function openMenu(touch: boolean, id: string) {
 	const at = await point(CARD(id), 40);
 	if (touch) {
 		await tab.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
-		await sleep(700);
+		// Held until the menu is there, not for a set time: a busy page may take the lift before its own timer.
+		await tab.until(`!!document.querySelector('.menu')`, 'the card menu');
 		await tab.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 	} else {
 		await tab.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'right', buttons: 2, clickCount: 1 });
@@ -1606,7 +1609,8 @@ for (const [width, touch] of [
 			const stderr = JSON.stringify({ error: { code: 'pane_not_found', message: 'pane went away' } });
 			setHerdr(AGENTS, { fail: { 'pane close': { exit: 1, stderr } } });
 			await fixture.refresh(cookie);
-			await tab.until(`!!document.querySelector(${JSON.stringify(CARD('s-other'))})`, 'the list again');
+			// s-plain back above it, which moves s-other down: pressed before that, the press would miss it.
+			await tab.until(`!!document.querySelector(${JSON.stringify(CARD('s-plain'))})`, 'the list again');
 			await openMenu(touch, 's-other');
 			await click(CLOSE_ITEM);
 			await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('pane went away')`, 'the reason');
