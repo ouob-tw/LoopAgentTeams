@@ -329,6 +329,41 @@ def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
     return key
 
 
+# Advisors answer these in the user's place. The user sees the settlement and can overrule it.
+ON_BEHALF = ('spec-confirmation', 'ticket-confirmation', 'requirement')
+
+
+def ballots(votes, choice):
+    """'參謀 2:1 定案' and each advisor's last vote with its reason."""
+    cast = [vote for _, _, vote, _ in votes if vote is not None]
+    verdict = f'參謀 {cast.count(choice)}:{len(cast) - cast.count(choice)} 定案'
+    stances = ['沒有有效票' if vote is None else '投給使用者決定' if vote == 'human' else f'投 {vote}'
+               for _, _, vote, _ in votes]
+    return verdict, [(f'{tool}（{stance}）', model, vote, reason)
+                     for (tool, model, vote, reason), stance in zip(votes, stances)]
+
+
+def show_settlement(workspace, sid, key, card, choice, votes):
+    """List the settlement among the controller's answered questions on the board.
+
+    It goes to the panel's archive, which holds only settled sections. A reopened question is
+    published on the panel itself, and the board takes that one over the archived one."""
+    verdict, opinions = ballots(votes, choice)
+    title, body, options = parse(card)
+    # Before the options: the board drops text it finds between them and the ➡️ paragraph.
+    reasons = '\n\n'.join(f'{who}：{reason}' for who, _, _, reason in opinions)
+    label = options[choice].removesuffix('（建議）').rstrip()
+    panel = shared(workspace) / 'questions' / f'{panel_name(sid)}.md'
+    archive = panel.with_name(f'{panel.stem}-archive.md')
+    section = (f'## {title}\n{key} · r1 · 已記錄 · {grants.now().isoformat(timespec="seconds")}\n\n'
+               f'**{verdict}**，不是你的答覆。要推翻就告訴主控 {key} 改成什麼。\n\n{reasons}\n\n{body}\n\n'
+               f'答覆：\n\n{verdict}：{choice}. {label}\n\n- [x] 送出\n')
+    # The panel moves its own sections to the archive under the panel's lock.
+    with locked(panel):
+        old = archive.read_text() if archive.exists() else ''
+        replace(archive, (old.rstrip('\n') + '\n\n' if old else '') + section)
+
+
 STAGES = {'impl': '實作', 'spec-review': '規格審查', 'qa': 'QA', 'qa-draft': 'QA 草稿'}
 ESCALATION = r'第 (\d+) 列審查三輪仍有問題'
 
@@ -435,7 +470,7 @@ def subjects():
         rules = []
     if not isinstance(rules, list) or not all(isinstance(rule, str) and line(rule) != 'none' for rule in rules):
         raise ValueError('Repair global advisor.must_ask before requesting votes')
-    return list(dict.fromkeys(['spend', 'delete-user-data', *rules]))
+    return list(dict.fromkeys(['spend', 'delete-user-data', 'account-quota', 'publish', *rules]))
 
 
 def keyword_backstop(category, card, rules):
@@ -771,17 +806,16 @@ def issue_order(order, ticket):
     return len(parts) == 2 and all(part.strip() for part in parts)
 
 
-def route(args, card, order, direct, grant, rules):
+def route(args, card, order, consensus, rules):
     evidence = card
     if args.category == 'ticket-confirmation':
         evidence = '\n'.join([card, order or args.authority or '', *(args.match or [])])
+    elif args.category == 'spec-confirmation':
+        evidence = card + '\n' + consensus
     if args.subject[0] != 'none' or keyword_backstop(args.category, evidence, rules):
         return 'must-ask-user'
-    if args.action or args.category in ('spec-confirmation', 'help', 'preauth-ask', 'account-quota', 'user-account'):
+    if args.action or args.category in ('help', 'preauth-ask', 'account-quota', 'user-account'):
         return 'ask-user'
-    if args.category == 'ticket-confirmation' and not direct:
-        if not (grant and grant['scope']['ticket_confirmation'] and args.match):
-            return 'ask-user'
     return 'advisors'
 
 
@@ -832,13 +866,15 @@ def submit(args):
     card = choices(card, args.category, args.free_text)
     _, _, options = parse(card)
     category = args.category
-    metadata = ''
+    metadata = spec = consensus = ''
     if category == 'spec-confirmation':
         from lat_consensus import validate
         spec_review(workspace, sid, args)
         if not args.spec:
             raise ValueError('Give --spec FILE to record its consensus')
-        metadata = '- category: spec-confirmation\n' + validate(args.spec.read_text()) + '\n'
+        spec = args.spec.read_text()
+        metadata = '- category: spec-confirmation\n' + validate(spec) + '\n'
+        consensus = re.split(r'(?m)^#', spec, maxsplit=1)[0]
     if category == 'help':
         if not args.tried:
             raise ValueError('Give --tried with the steps already attempted')
@@ -857,7 +893,7 @@ def submit(args):
     else:
         direct = ticket and not grant and direct_ticket(order, card)
     evidence = raw + '\n' + supplied if args.as_requested else order
-    routing = route(args, card, evidence, direct, grant, rules)
+    routing = route(args, card, evidence, consensus, rules)
     if args.replaces and routing == 'advisors':
         # A row blocked for a human answer only unblocks after one.
         routing = 'ask-user'
@@ -868,10 +904,12 @@ def submit(args):
     choice, votes, history = 'human', [], ''
     if order:
         context['user_order'] = order
+    if spec:
+        context['spec'] = spec
     if args.as_requested:
         context['as_requested'] = True
     if routing != 'must-ask-user':
-        choice, votes, history = consult(context, options, bool(grant), rules)
+        choice, votes, history = consult(context, options, bool(grant), rules, category in ON_BEHALF)
     status, advisor, extra = 'pending', 'needs-human', f'- subject: {subject}\n' + metadata
     # A grant can expire or be revoked while deliberation is in flight.
     with locked(path):
@@ -882,15 +920,22 @@ def submit(args):
         if args.action:
             extra += f'- action: {args.action}\n'
         elif routing == 'advisors' and choice != 'human' and rules == subjects():
-            if ticket and (choice != args.confirm_option or choice not in options):
+            # A grant's proxy confirmation needs the affirmative option and its evidence.
+            confirmed = not ticket or (choice == args.confirm_option and args.match)
+            if category in ON_BEHALF and choice not in options:
                 choice = 'human'
-            elif grant and category in grants.SCOPES and grant['scope'][grants.SCOPES[category][0]]:
+            elif (grant and category in grants.SCOPES and grant['scope'][grants.SCOPES[category][0]]
+                    and confirmed):
                 status, advisor, metadata, opinions = delegation(args, votes, choice)
                 extra += metadata
                 history += opinions
             else:
                 status, advisor = 'advisor-resolved', 'resolved'
-                extra += f'- authority: {args.authority or "LAT 2 " + category}\n'
+                verdict, opinions = ballots(votes, choice)
+                extra += (f'- authority: {args.authority or "LAT 2 " + category}\n'
+                          f'- settled-by: {verdict}\n')
+                history += '\n## 參謀意見\n\n' + ''.join(
+                    f'- {who}，{model}：{reason}\n' for who, model, _, reason in opinions)
         if status != 'pending':
             extra += f'- choice: {choice} {options.get(choice, "")}\n'
         else:
@@ -905,6 +950,11 @@ def submit(args):
         print(f'Stop dependent work: {blocked}\nDECIDE: {key} r1')
     else:
         print(f'{key} {status} {choice}')
+        if status == 'advisor-resolved' and category in ON_BEHALF:
+            try:
+                show_settlement(workspace, sid, key, card, choice, votes)
+            except (OSError, ValueError) as error:
+                print(f'{key} is settled but not listed on the board; tell the user: {error}', file=sys.stderr)
 
 
 def register(subparsers):
@@ -913,17 +963,17 @@ def register(subparsers):
     ask.add_argument('--client', choices=('codex', 'claude', 'agy'), default='codex')
     group = ask.add_mutually_exclusive_group(required=True)
     group.add_argument('--category', type=line, help='technical, assumption, sample, '
-                       'ticket-confirmation, spec-confirmation or other')
+                       'ticket-confirmation, spec-confirmation, requirement or other')
     group.add_argument('--reopen', metavar='ID')
     group.add_argument('--publish', metavar='ID', help='Recover after a panel write failure')
     ask.add_argument('--row', type=int, help='Block this ledger row and dependents until answered')
     ask.add_argument('--replaces', metavar='ID',
                      help='Move the --row block from this withdrawn question to the new one')
     ask.add_argument('--subject', action='append', help='Required for new cards: none, spend, '
-                     'delete-user-data or one global must_ask item')
+                     'delete-user-data, account-quota, publish or one global must_ask item')
     ask.add_argument('--authority', type=line, help='Existing authorization or user SOURCE ← 「verbatim order」 for a short ticket')
     ask.add_argument('--blocked-work', type=line, help='Work description, requires --row')
-    ask.add_argument('--confirm-option', help='Affirmative option letter for a short-flow ticket')
+    ask.add_argument('--confirm-option', help='Affirmative option letter for a short-flow ticket; a grant needs it')
     ask.add_argument('--as-requested', type=line, metavar='SOURCE',
                      help='Read the full user order including the unchanged issue on stdin')
     ask.add_argument('--ticket')

@@ -305,7 +305,7 @@ class Questions(unittest.TestCase):
         self.assertFalse(self.decisions.exists() and any(self.decisions.iterdir()))
 
     def test_tickets_from_one_order_are_confirmed_together(self):
-        calls = self.votes([dict(self.approval, clear_order=False)] * 20)
+        calls = self.votes(['human'] * 20)
         words = '用戶：「三件事一起做」'
         stdin = '\n'.join([words, self.issue_json(10, '匯入', ['改名']),
                            self.issue_json(11, '列出小組件', ['列出', '進設定', '提示']),
@@ -334,7 +334,7 @@ class Questions(unittest.TestCase):
         self.assertEqual(len(calls), before)
 
     def test_ticket_card_edges_from_review(self):
-        self.votes([dict(self.approval, clear_order=False)] * 40)
+        self.votes(['human'] * 40)
         run = lambda tickets, stdin: self.cli(*self.direct_args, '--as-requested', 'chat',
                                               '--ticket', tickets, card=stdin).split('DECIDE: ')[1].split()[0]
         # A three-digit ticket with a 30-character name still fits the 40-character title.
@@ -376,34 +376,30 @@ class Questions(unittest.TestCase):
         self.assertIn('（另有 2 項，見詳細資訊）', main)
         self.assertEqual(details.count('- 驗收：同一條'), 2)
 
-    def test_one_card_for_several_tickets_needs_the_user_to_name_each(self):
+    def test_one_card_for_several_tickets_is_a_direct_order_only_when_each_is_named(self):
         calls = self.votes([self.approval] * 20)
         issues = self.issue_json(42, '甲', ['條件甲']) + '\n' + self.issue_json(43, '乙', ['條件乙'])
-        # The order names only #42: the #43 object alone is no evidence the user asked for it.
-        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
-                                          card='請實作 #42\n' + issues))
-        self.assertIn('advisor-resolved A', self.cli(*self.direct_args, '--as-requested', 'chat',
-                                                     '--ticket', '42,43', card='請實作 #42 和 #43\n' + issues))
-        # A number inside the other ticket's own body does not count as the user naming it.
-        self_named = issues.replace('條件乙', 'show 43 rows')
-        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
-                                          card='請實作 #42\n' + self_named))
-        # A count in the user's words is not a ticket number.
-        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
-                                          card='Implement #42 and show 43 rows\n' + issues))
-        self.assertIn('advisor-resolved A', self.cli(*self.direct_args, '--as-requested', 'chat',
-                                                     '--ticket', '42,43', card='請做 42 號和 issue 43\n' + issues))
-        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
-                                          card='請實作 #42，修正第43列的日期格式\n' + issues))
-        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
-                                          card='請實作 #42，清單每頁顯示 43 張票\n' + issues))
-        # A checklist in the user's words does not stand in for a ticket that has none.
         bare = self.issue_json(42, '甲', ['條件甲']) + '\n' + json.dumps(dict(number=43, title='乙', body='just do it'))
-        self.assertIn('DECIDE:', self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43',
-                                          card='請實作 #42 和 #43\n- [ ] date shown\n' + bare))
+        for direct, card in (
+                # The #43 object alone is no evidence the user asked for it.
+                (False, '請實作 #42\n' + issues),
+                (True, '請實作 #42 和 #43\n' + issues),
+                # A number inside the other ticket's own body does not count as the user naming it.
+                (False, '請實作 #42\n' + issues.replace('條件乙', 'show 43 rows')),
+                # A count in the user's words is not a ticket number.
+                (False, 'Implement #42 and show 43 rows\n' + issues),
+                (True, '請做 42 號和 issue 43\n' + issues),
+                (False, '請實作 #42，修正第43列的日期格式\n' + issues),
+                (False, '請實作 #42，清單每頁顯示 43 張票\n' + issues),
+                # A checklist in the user's words does not stand in for a ticket that has none.
+                (False, '請實作 #42 和 #43\n- [ ] date shown\n' + bare)):
+            with self.subTest(card=card):
+                self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42,43', card=card)
+                self.assertIn(f'"direct_ticket": {json.dumps(direct)}', calls[-1][1])
 
-    def test_unchanged_issue_needs_criteria_authority_and_clear_votes(self):
-        calls = self.votes([self.approval] * 2, claude=[self.approval, dict(self.approval, clear_order=False)])
+    def test_unchanged_issue_without_clear_evidence_goes_to_the_user(self):
+        unclear = dict(self.approval, clear_order=False)
+        calls = self.votes(['human', unclear], agy=[self.approval] * 2)
         for order, issue in [('請實作 #42', '稍微改一下'), ('請實作 #42', '修改\n- [ ] 付款'),
                              ('請實作 #42', '修改\n- [ ] 刪除使用者資料'),
                              ('要不要做 #42？', '改日期格式\n- [ ] 顯示年月日')]:
@@ -428,8 +424,8 @@ class Questions(unittest.TestCase):
         self.cli('ask', '--reopen', 'D1')
         self.assertIn('D1 · r1', self.panel.read_text())
 
-    def test_ambiguous_or_uncovered_ticket_still_asks(self):
-        self.votes([self.approval] * 20)
+    def test_ambiguous_or_uncovered_ticket_is_judged_without_a_direct_order(self):
+        calls = self.votes([self.approval] * 20)
         for source, card in (
             ('user chat-42 ← 「請改日期格式」', self.direct_card),
             ('user chat-42 ← 「顯示年月日」', self.direct_card),
@@ -439,9 +435,9 @@ class Questions(unittest.TestCase):
             (self.direct_source, self.direct_card + '\n驗收：支援英文'),
         ):
             with self.subTest(source=source, card=card):
-                self.assertIn('DECIDE:', self.cli(*self.direct_args, '--authority', source, card=card))
-        self.assertEqual(len(questions.parse_questions(self.panel.read_text())), 6)
-        self.assertEqual(ask.summary(self.root, 'sid'), '')
+                self.cli(*self.direct_args, '--authority', source, card=card)
+                self.assertIn('"direct_ticket": false', calls[-1][1])
+                self.assertNotIn('clear_order', calls[-1][1])
 
     def test_direct_removal_checks_content_without_source_labels(self):
         calls = self.votes([self.approval] * 6)
@@ -466,22 +462,23 @@ class Questions(unittest.TestCase):
         self.assertEqual(json.loads(data['authority'].split(' ← ')[1]), '請改日期格式\n顯示年月日\n- status: pending')
 
     def test_direct_ticket_respects_must_ask_and_advisor_objections(self):
-        no = dict(self.approval, vote='B')
-        calls = self.votes([no, 'human', self.approval], agy=[no, 'human', dict(self.approval, must_ask='spend')])
-        for suffix in ('，付款', '，刪除使用者資料', '', '', ''):
+        calls = self.votes(['human', self.approval], agy=['human', dict(self.approval, must_ask='spend')])
+        for suffix in ('，付款', '，刪除使用者資料', '', ''):
             source = self.direct_source.replace('」', suffix + '」')
             self.assertIn('DECIDE:', self.cli(*self.direct_args, '--authority', source, card=self.direct_card))
-        self.assertEqual(len(calls), 9)
+        self.assertEqual(len(calls), 6)
 
-    def test_direct_ticket_rejects_an_unclear_vote_from_any_advisor(self):
+    def test_an_unclear_direct_order_counts_as_one_vote_for_the_user(self):
         for quote, verdict in [('不要改日期格式，顯示年月日', False), ('改日期格式，顯示年月日嗎？', 'true'),
                                ('改日期格式，顯示年月日', None)]:
             reply = dict(vote='A', reason='uncertain', must_ask='none')
             if verdict is not None:
                 reply['clear_order'] = verdict
-            self.votes([self.approval], agy=[reply])
-            self.assertIn('DECIDE:', self.cli(*self.direct_args, '--authority', f'user chat-42 ← 「{quote}」',
-                                              card=self.direct_card))
+            for unclear, expected in ((1, 'advisor-resolved A'), (2, 'DECIDE:')):
+                with self.subTest(quote=quote, unclear=unclear):
+                    self.votes([self.approval], agy=[reply], claude=[reply if unclear == 2 else self.approval])
+                    self.assertIn(expected, self.cli(*self.direct_args, '--authority', f'user chat-42 ← 「{quote}」',
+                                                     card=self.direct_card))
 
     def test_direct_ticket_cannot_authorize_an_action(self):
         self.votes([self.approval] * 2)
@@ -491,7 +488,7 @@ class Questions(unittest.TestCase):
         self.assertIn('DECIDE:', result)
 
     def test_grant_bound_to_answer_and_three_decisions(self):
-        self.votes('AAAAA', codex='AAABA')
+        self.votes(['human', *'AAA', 'human'], codex=['human', *'AAB', 'human'])
         self.cli('ask', '--subject', 'none', '--category', 'ticket-confirmation')
         self.assertEqual(ask.pending(self.root, 'sid'), ['D1'])
         self.cli('unattended', 'request', '--goal', 'ship', '--done', 'green', '--max-hours', '2',
@@ -527,7 +524,7 @@ class Questions(unittest.TestCase):
         self.assertIn('D6', ask.pending(self.root, 'sid'))
 
     def test_spec_review_must_match_ticket(self):
-        self.votes(['human'] * 4)
+        calls = self.votes(['human'] * 4)
         spec = self.root / 'spec.md'
         block = '**共識 v2**\n- **目標**：完成。'
         spec.write_text(block + '\n# Spec\n')
@@ -538,6 +535,7 @@ class Questions(unittest.TestCase):
             ledger.read.return_value = dict(items=[row])
             with self.assertRaisesRegex(ValueError, 'spec-review'):
                 self.cli(*args)
+            self.assertEqual(calls, [])
             row['ticket'] = '42'
             self.cli(*args)
             row['status'] = 'open'
@@ -548,8 +546,100 @@ class Questions(unittest.TestCase):
         for path in self.decisions.glob('*.md'):
             self.assertIn('- consensus: v2 ' + hashlib.sha256(block.encode()).hexdigest(), path.read_text())
 
-    def test_rejection_and_expiry_cannot_confirm(self):
+    confirm_card = ('## 照這份規格做嗎？\n共識 v1，審查通過。\n\n- A. 照規格做（建議）\n- B. 要調整\n\n'
+                    '➡️ A：和你說的一致。\n\n【詳細資訊】\n背景說明\n【詳細資訊結束】')
+
+    def on_behalf(self):
+        """The three kinds of question advisors settle in the user's place, as ask arguments."""
+        spec = self.root / 'spec.md'
+        spec.write_text('**共識 v1**\n- **目標**：改日期格式。\n\n# Spec\n- skip-review: small\nBODY-ONLY-DETAIL\n')
+        return {'spec-confirmation': ('--spec', str(spec)), 'ticket-confirmation': (), 'requirement': ()}
+
+    def answered_on_board(self):
+        import board
+        entry, = board.board_answered([self.panel])
+        self.assertIsNone(entry['error'])
+        return {question['id']: question for question in entry['questions']}
+
+    def test_majority_settles_what_the_user_would_confirm(self):
+        for n, (category, flags) in enumerate(self.on_behalf().items(), 1):
+            with self.subTest(category=category):
+                calls = self.votes(codex='A', claude='A', agy='B')
+                result = self.cli('ask', '--subject', 'none', '--category', category, *flags, card=self.confirm_card)
+                self.assertEqual(result, f'D{n} advisor-resolved A\n')
+                self.assertEqual(len(calls), 3)
+                self.assertIn('depart from an intent the user already stated', calls[0][1])
+                self.assertEqual('BODY-ONLY-DETAIL' in calls[0][1], category == 'spec-confirmation')
+                text = (self.decisions / f'D{n}.md').read_text()
+                self.assertEqual(ask.fields(text)['settled-by'], '參謀 2:1 定案')
+                for opinion in ('- codex（投 A），gpt-test：codex reason 1', '- claude（投 A），claude-test：claude reason 1',
+                                '- agy（投 B），gemini-4-hydrogen-medium：agy reason 1'):
+                    self.assertIn(opinion, text.split('\n## 參謀意見\n', 1)[1])
+                shown = self.answered_on_board()[f'D{n}']
+                self.assertEqual((shown['title'], shown['status'], shown['kind']),
+                                 ('照這份規格做嗎？', 'recorded', 'single'))
+                self.assertEqual(shown['answer'], '參謀 2:1 定案：A. 照規格做')
+                self.assertIn('不是你的答覆', shown['context'])
+                for reason in ('codex（投 A）：codex reason 1', 'claude（投 A）：claude reason 1',
+                               'agy（投 B）：agy reason 1'):
+                    self.assertIn(reason, shown['context'])
+                self.assertEqual(shown['details'], '背景說明')
+                self.assertEqual([option['label'] for option in shown['options']], ['照規格做', '要調整'])
+        self.assertFalse(self.panel.exists())
+        self.assertEqual(ask.pending(self.root, 'sid'), [])
+        self.assertIn('- consensus: v1 ', (self.decisions / 'D1.md').read_text())
+        self.assertFalse(ask.answered(self.root, 'sid', 'D1'))
+
+    def test_no_majority_or_one_mandatory_item_still_asks_the_user(self):
+        for category, flags in self.on_behalf().items():
+            for item in ('spend', 'delete-user-data', 'account-quota', 'publish'):
+                with self.subTest(category=category, declared=item):
+                    calls = self.votes('A')
+                    self.assertIn('DECIDE:', self.cli('ask', '--subject', item, '--category', category, *flags,
+                                                      card=self.confirm_card))
+                    self.assertEqual(calls, [])
+                with self.subTest(category=category, flagged=item):
+                    self.votes('A', agy=[dict(vote='A', reason='policy', must_ask=item)])
+                    self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', category, *flags,
+                                                      card=self.confirm_card))
+            for votes in (dict(codex='AAAA', claude='BBBB', agy=['human'] * 4), dict(codex=['human'], claude=['human'], agy='A')):
+                with self.subTest(category=category, votes=votes):
+                    self.votes(**votes)
+                    self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', category, *flags,
+                                                      card=self.confirm_card))
+        self.assertEqual(self.answered_on_board(), {})
+
+    def test_sensitive_consensus_skips_the_vote(self):
+        flags = self.on_behalf()['spec-confirmation']
+        spec = Path(flags[1])
+        spec.write_text(spec.read_text().replace('改日期格式', '刪除使用者資料'))
+        calls = self.votes('A')
+        self.assertIn('DECIDE:', self.cli('ask', '--subject', 'none', '--category', 'spec-confirmation', *flags,
+                                          card=self.confirm_card))
+        self.assertEqual(calls, [])
+
+    def test_overruled_settlement_leaves_the_board(self):
         self.votes('AA')
+        for _ in range(2):
+            self.cli('ask', '--subject', 'none', '--category', 'requirement', card=self.confirm_card)
+        self.cli('ask', '--reopen', 'D1')
+        self.assertEqual(list(self.answered_on_board()), ['D2'])
+        questions.record_chat_answer(self.panel, self.decisions, 'D1', 'B. 要調整', 'chat')
+        self.assertEqual(list(self.answered_on_board()), ['D2'])
+        self.assertTrue(ask.answered(self.root, 'sid', 'D1'))
+
+    def test_settlement_survives_a_board_listing_failure(self):
+        self.votes('A')
+        self.lat.mkdir()
+        (self.lat / 'questions').write_text('not a directory')
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            result = self.cli('ask', '--subject', 'none', '--category', 'requirement', card=self.confirm_card)
+        self.assertEqual(result, 'D1 advisor-resolved A\n')
+        self.assertIn('D1 is settled but not listed on the board', err.getvalue())
+
+    def test_rejection_and_expiry_cannot_confirm(self):
+        self.votes(['human'])
         for key, answer in [('D1', 'B'), ('D2', 'A')]:
             self.cli('unattended', 'request', '--goal', 'test', '--done', 'green',
                      '--max-hours', '1', '--scope', 'ticket-confirmation')
@@ -581,9 +671,10 @@ class Questions(unittest.TestCase):
                     self.cli('unattended', 'create', '--evidence', key)
         self.cli('unattended', 'create', '--evidence', 'D2')
         self.votes('BB')
-        self.cli('ask', '--subject', 'none', '--category', 'ticket-confirmation', '--confirm-option', 'A', '--match', 'green ← 「test」 chat',
-                 card='## Confirm?\nA. Confirm\nB. Request changes')
-        self.assertEqual(ask.pending(self.root, 'sid'), ['D3'])
+        # Advisors asking for changes settle the question, but never as a proxy confirmation.
+        result = self.cli('ask', '--subject', 'none', '--category', 'ticket-confirmation', '--confirm-option', 'A',
+                          '--match', 'green ← 「test」 chat', card='## Confirm?\nA. Confirm\nB. Request changes')
+        self.assertEqual(result, 'D3 advisor-resolved B\n')
 
     def test_fallback_card_bound_and_missing_panel_recovery(self):
         self.votes(codex=['first answer'], claude=['second answer'], agy=[FileNotFoundError(), FileNotFoundError()])
@@ -809,7 +900,7 @@ class Questions(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '--subject.*spend.*delete-user-data.*custom'):
                 self.cli('ask', '--category', 'technical', *flags)
         self.assertFalse(self.decisions.exists())
-        for subject in ('spend', 'custom'):
+        for subject in ('spend', 'account-quota', 'publish', 'custom'):
             self.assertIn('DECIDE:', self.cli('ask', '--subject', subject, '--category', 'technical'))
         self.assertFalse(calls)
         self.assertIn('advisor-resolved', self.cli('ask', '--subject', 'none', '--category', 'technical'))
