@@ -10,9 +10,9 @@ from lat_preauth import (ACTIONS, BRANCH_ACTIONS, Refused, action_settings, advi
                          locked, project_folder, restore, section, shared_lat_dir, toml_value,
                          validate, write_text_atomic)
 
+from lat_unattended_start import INITIAL
+
 ADVISOR_LISTS = ('may_settle', 'must_ask')
-INITIAL = dict(mode='manual', ticket_confirmation=True, assume_defaults=True,
-               prototype_decide=True, max_hours=12)
 
 
 def digest(layer):

@@ -12,13 +12,13 @@ import lat_ask
 import lat_ask_grants as grants
 import lat_preauth as preauth
 from lat_preauth import Refused
-from settings import INITIAL
+from lat_unattended_start import pending, resolve_mode
 
 SCOPE_WORDS = {word: key for key, _, word in grants.SCOPES.values()}
-SETTING_KEYS = tuple(INITIAL)
 SCOPE_LABELS = {'ticket_confirmation': '短流程票代確認', 'assume_defaults': '在固定清單內選預設',
                 'prototype_decide': '做樣品再決定'}
-SOURCE_LABELS = {'board-form': '你在看板開啟', 'chat': '你在聊天確認', 'user-edit': '你修改', 'board-task': '你在看板自動化任務設定'}
+SOURCE_LABELS = {'board-form': '你在看板開啟', 'chat': '你在聊天確認', 'user-edit': '你修改',
+                 'board-task': '你在看板自動化任務設定', 'settings-default': '啟動設定'}
 CLOSE_REASONS = {'off': '使用者關掉', 'quota': '額度用完', 'delivered': '交付',
                  'cancelled': '取消', 'handover': '換班'}
 END_LABELS = dict(CLOSE_REASONS, superseded='被新版本取代', **{'time-limit': '時間上限到期'})
@@ -27,52 +27,6 @@ BOARD_EVIDENCE = 'board-action:'
 BOARD_REQUEST_OPS = {'board-form': 'create', 'user-edit': 'update'}
 # How long before the grant the user's request may have been made.
 REQUEST_WINDOW = timedelta(minutes=10)
-
-
-def layer_problems(layer, problems):
-    """Problems of one file layer that matter here: all of them when the file could not be
-    read at all, else only those of its [unattended] section."""
-    if problems and not layer.data:
-        return problems
-    values = layer.data.get('unattended')
-    if values is None:
-        return []
-    found = preauth.unattended_problems(values, f'{layer.name} layer {layer.location} [unattended]')
-    if layer.name == 'global' and isinstance(values, dict) and values.get('mode') == 'follow-global':
-        found.append(f'global layer {layer.location}: `mode = "follow-global"` is only for a project')
-    return found
-
-
-def without_follow(layer):
-    """The layer as `resolve` reads it, with `mode = "follow-global"` counted as not set."""
-    values = preauth.section(layer, ('unattended',)) if layer.present else None
-    if values and values.get('mode') == 'follow-global':
-        values = {key: value for key, value in values.items() if key != 'mode'}
-        return preauth.Layer(layer.name, layer.location, {'unattended': values}, True)
-    return layer
-
-
-def resolve_mode(lat, record):
-    """({key: dict(value, layer, source)}, problems). Problems fall back to manual."""
-    controller = record.get('unattended', {}) if isinstance(record, dict) else {}
-    problems = preauth.unattended_problems(controller, 'session record `unattended`')
-    if isinstance(controller, dict) and controller.get('mode') == 'follow-global':
-        problems.append('session record `unattended`: `mode = "follow-global"` is only for a project')
-    layers = [preauth.Layer('controller', 'session record', {'unattended': controller},
-                            isinstance(controller, dict))]
-    for name, path in (('project', lat / 'preauth.toml'), ('global', preauth.global_path())):
-        layer, found = preauth.file_layer(name, path)
-        problems += layer_problems(layer, found)
-        layers.append(layer)
-    found = preauth.resolve([without_follow(layer) for layer in layers], ('unattended',),
-                            SETTING_KEYS)
-    values = {key: dict(value=INITIAL[key], layer='default', source=None) for key in SETTING_KEYS}
-    values.update({key: dict(value=value, layer=name, source=source)
-                   for key, (value, name, source) in found.items()})
-    if problems:
-        values['mode'] = dict(value='manual', layer='default', source=None)
-    modes = {layer.name: (preauth.section(layer, ('unattended',)) or {}).get('mode') for layer in layers}
-    return values, problems, modes
 
 
 def parse(value):
@@ -222,13 +176,15 @@ def journal_command(args, record):
             versions[-1].update(ended_at=deadline(versions).isoformat(), end_reason='time-limit')
             grants.store(path, sid, number, versions)
         if args.command == 'status':
-            mode = 'unattended' if current else 'manual'
             lat = preauth.shared_lat_dir(workspace)
             settings, problems, modes = resolve_mode(lat, record)
-            modes['controller'] = mode
-            overrides = dict(mode=mode)
+            overrides = {}
             if current:
-                overrides.update(current['scope'], max_hours=current['stop']['max_hours'])
+                overrides.update(current['scope'], mode='unattended', max_hours=current['stop']['max_hours'])
+                modes['controller'] = 'unattended'
+            elif not pending(record, versions, settings):
+                overrides['mode'] = 'manual'
+                modes['controller'] = 'manual'
             for key, value in overrides.items():
                 settings[key] = dict(value=value, layer='controller')
             result = dict(status='ok', session=sid, round=number, state='active' if current else 'none',

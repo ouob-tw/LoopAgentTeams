@@ -1,4 +1,4 @@
-"""Versioned, round-local grants. Only a human answer can activate a proposal."""
+"""Versioned, round-local grants. Chat proposals need a human answer."""
 from datetime import datetime, timedelta, timezone
 import json
 import re
@@ -91,8 +91,18 @@ def command(args):
                            ended_at=None, end_reason=None)
             versions.append(version)
             store(path, sid, number, versions)
-        print(json.dumps(dict(session=sid, round=number, version=version,
-                              state='active' if version else 'manual'), ensure_ascii=False))
+        state = 'active' if version else 'manual'
+        if args.op == 'status' and not versions:
+            from lat_session import CLIENTS, session_path
+            from lat_unattended_start import pending, resolve_mode
+            import lat_preauth
+            record = json.loads(session_path(args.client, sid).read_text())
+            if record.get('unattended_start') is True:
+                values, _, _ = resolve_mode(lat_preauth.shared_lat_dir(workspace), record)
+                if record.get('round') == number and pending(record, versions, values):
+                    state = 'pending-goal'
+        print(json.dumps(dict(session=sid, round=number, version=version, state=state),
+                         ensure_ascii=False))
 
 
 def configure(subparsers):
