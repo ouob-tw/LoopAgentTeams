@@ -121,21 +121,24 @@ test('the user\'s goal change adds a version', async () => {
 	expect(review.goals[0].endedAt).not.toBeNull();
 });
 
-test('a decision the controller records reaches an open page within five seconds', async () => {
-	await startRound();
+// The first record of a round also creates the decisions folder (#976).
+test.each([['a decision', 3], ['the first decision', 0]])('%s the controller records reaches an open page within five seconds', async (_, before) => {
+	if (before) await startRound();
+	else expect((await grant({ op: 'create', ...FORM })).status).toBe(200);
 	const page = fixture.watch(cookie);
 	await until(() => page.latest(), 5_000, 'the first snapshot');
 	const count = () => {
 		const view = named(page.latest(), 'luna')?.unattended;
-		return view && 'review' in view && view.review?.state === 'ok' ? view.review.count : null;
+		if (!view || !('review' in view)) return null;
+		return view.review?.state === 'ok' ? view.review.count : view.review?.state === 'none' ? 0 : null;
 	};
-	await until(() => count() === 3, 5_000, 'the review in the snapshot');
+	await until(() => count() === before, 5_000, 'the review in the snapshot');
 	// A read still under way or queued would pick the record up by luck: only a quiet board shows
 	// that the new file itself is noticed (#976).
 	await quiet();
 	const wrote = Date.now();
 	writeDelegated(luna.workspace, luna.session_id, 'LAT-PR', 'prototype-decided', 1);
-	await until(() => count() === 4, 5_000, 'the new decision');
+	await until(() => count() === before + 1, 5_000, 'the new decision');
 	expect(Date.now() - wrote).toBeLessThan(5_000);
 });
 
