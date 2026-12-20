@@ -706,6 +706,25 @@ class BoardBinding(unittest.TestCase):
         self.assertIn('max_hours', result.stderr)
         self.assertFalse(self.grant_path().exists())
 
+    def test_closing_pending_start_keeps_later_duty_manual(self):
+        self.defaults(global_='[unattended]\nmode = "unattended"\n')
+        for sid, from_board in (('session1', True), ('session2', False)):
+            with self.subTest(from_board=from_board):
+                self.env.update(CODEX_THREAD_ID=sid, HCOM_INSTANCE_NAME=sid)
+                if from_board:
+                    self.launch_choice('unattended', name=sid)
+                self.cli_full('activate')
+                def unattended(*args):
+                    output = subprocess.check_output([sys.executable, CLI, 'unattended', *args],
+                                                     env=self.env, cwd=self.home, text=True)
+                    return json.loads(output) if output else None
+                self.assertEqual(unattended('status')['state'], 'pending-goal')
+                unattended('close', '--reason', 'off')
+                self.cli_full('duty', '--text', 'Verify launch', '--expected', 'Stay manual')
+                self.assertEqual(unattended('status')['state'], 'manual')
+                path = self.grant_path().with_name(f'{sid}-r1.json')
+                self.assertEqual(json.loads(path.read_text())['versions'], [])
+
     def test_new_round_binds_new_agent_name(self):
         self.in_herdr()
         self.cli_full('activate')

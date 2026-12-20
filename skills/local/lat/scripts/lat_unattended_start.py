@@ -118,11 +118,6 @@ def prepare(state, record, first_activation):
         record['unattended_start'] = True
 
 
-def pending(record, versions, values):
-    return (record.get('status') == 'active' and record.get('unattended_start') is True
-            and not versions and values['mode']['value'] == 'unattended')
-
-
 def apply_duty(record, duty):
     """Complete the pending startup grant at most once, under the normal grant lock."""
     if record.get('unattended_start') is not True:
@@ -131,14 +126,13 @@ def apply_duty(record, duty):
     workspace, sid, number = Path(record['workspace']), record['session_id'], record['round']
     path = grants.file(workspace, sid, number)
     with locked(path):
-        versions = grants.read(path)
-        if versions:
+        if path.exists():
             return
         lat = preauth.shared_lat_dir(workspace)
         values, problems, _ = resolve_mode(lat, record)
         if problems:
             raise ValueError('; '.join(problems))
-        if not pending(record, versions, values):
+        if values['mode']['value'] != 'unattended':
             return
         if duty is None:
             return '無人模式，尚待目標。填寫 session duty 的目標與預期結果後，才會開啟授權。'

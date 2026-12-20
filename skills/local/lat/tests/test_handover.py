@@ -44,7 +44,7 @@ def locked(path):
     with open(str(path) + '.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
-def close_grant(workspace, sid, number, reason):
+def close_grant(workspace, sid, number, reason, *, cancel_pending=False):
     (workspace / 'grant').write_text(f'{sid} {number} {reason}')
 """)
         for name in ('hcom', 'herdr'):

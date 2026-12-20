@@ -12,7 +12,7 @@ import lat_ask
 import lat_ask_grants as grants
 import lat_preauth as preauth
 from lat_preauth import Refused
-from lat_unattended_start import pending, resolve_mode
+from lat_unattended_start import resolve_mode
 
 SCOPE_WORDS = {word: key for key, _, word in grants.SCOPES.values()}
 SCOPE_LABELS = {'ticket_confirmation': '短流程票代確認', 'assume_defaults': '在固定清單內選預設',
@@ -165,7 +165,8 @@ def journal_command(args, record):
     if args.command == 'close':
         if not args.reason or record['status'] != 'active':
             raise Refused('Specify an active session and close reason')
-        grants.close_grant(workspace, sid, number, args.reason)
+        grants.close_grant(workspace, sid, number, args.reason,
+                           cancel_pending=record.get('unattended_start') is True)
         return dict(status='ok')
     with lat_ask.locked(path):
         if bindings.session_record(workspace, sid) != record:
@@ -176,15 +177,13 @@ def journal_command(args, record):
             versions[-1].update(ended_at=deadline(versions).isoformat(), end_reason='time-limit')
             grants.store(path, sid, number, versions)
         if args.command == 'status':
+            mode = 'unattended' if current else 'manual'
             lat = preauth.shared_lat_dir(workspace)
             settings, problems, modes = resolve_mode(lat, record)
-            overrides = {}
+            modes['controller'] = mode
+            overrides = dict(mode=mode)
             if current:
-                overrides.update(current['scope'], mode='unattended', max_hours=current['stop']['max_hours'])
-                modes['controller'] = 'unattended'
-            elif not pending(record, versions, settings):
-                overrides['mode'] = 'manual'
-                modes['controller'] = 'manual'
+                overrides.update(current['scope'], max_hours=current['stop']['max_hours'])
             for key, value in overrides.items():
                 settings[key] = dict(value=value, layer='controller')
             result = dict(status='ok', session=sid, round=number, state='active' if current else 'none',
