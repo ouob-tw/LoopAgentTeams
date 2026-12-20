@@ -355,7 +355,7 @@ def _share_folder_id(path):
     try:
         birth = subprocess.run(['stat', '-c', '%W', str(path)], capture_output=True, text=True,
                                check=True, timeout=2).stdout.strip()
-        if birth and int(birth) >= 0:
+        if birth and int(birth) > 0:
             return f'{st.st_dev}:{st.st_ino}:{int(birth) * 1000}'
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
@@ -369,7 +369,16 @@ def _shared_folder_matches(path, saved):
         stat = path.stat()
         if int(device) != stat.st_dev or int(inode) != stat.st_ino:
             return False
-        current = float(_share_folder_id(path).rsplit(':', 1)[1])
+        try:
+            birth = subprocess.run(['stat', '-c', '%W', str(path)], capture_output=True, text=True,
+                                   check=True, timeout=2).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return True
+        try:
+            birth_seconds = int(birth)
+        except ValueError:
+            birth_seconds = 0
+        current = birth_seconds * 1000 if birth_seconds > 0 else stat.st_ctime_ns / 1_000_000
         return abs(current - timestamp) <= 1000
     except (AttributeError, OSError, TypeError, ValueError):
         return False
