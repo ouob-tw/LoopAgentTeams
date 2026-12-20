@@ -421,30 +421,47 @@ def hook(client):
     import lat_links
     path = session_path(client, payload.get('session_id'))
     marker = path.parents[1] / 'links' / path.name
-    if lat_links.added(marker, payload):
-        return  # The reply before it passed every check and was recorded.
+    try:
+        with marker.open(encoding='utf-8') as pending:
+            fcntl.flock(pending, fcntl.LOCK_EX)
+            if lat_links.added(marker, payload):
+                if saved := pending.read():
+                    record_stop_report(path, json.loads(saved))
+                return  # The original reply already passed the other Stop checks.
+    except FileNotFoundError:
+        pass
     with redirect_stdout(io.StringIO()) as answer:
         code = route(client, payload)
     output = answer.getvalue()
     report = not output or json.loads(output).get('decision') != 'block'
+    defer_report = False
     if not code:
         try:
             needed = lat_links.line(client, payload, lambda: stop_workspace(client, payload, path), path.parents[1])
             output = lat_links.merge(output, needed, marker) if needed else output
             cards = sys.modules.get('lat_stop_card')
             # A reply whose cards are made is filed now: the link line that follows names no question.
-            report = report and bool(not needed or cards and cards.made)
+            defer_report = bool(needed and not (cards and cards.made))
         except Exception as error:  # noqa: BLE001 - a broken link check never holds the reply
             print(f'LAT ticket link check skipped: {error}', file=sys.stderr)
-    if report and path.exists():
-        try:
-            record = json.loads(path.read_text())
-            if record.get('status') == 'active':
-                append_report(record, payload.get('last_assistant_message'))
-        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-            print(f'LAT report warning: {error}', file=sys.stderr)
+    if report:
+        record_stop_report(path, payload.get('last_assistant_message'), marker if defer_report else None)
     print(output, end='')
     return code
+
+
+def record_stop_report(path, message, pending=None):
+    try:
+        record = json.loads(path.read_text())
+        if record.get('status') == 'active':
+            if pending is not None:
+                write(pending, message)
+            else:
+                append_report(record, message)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        print(f'LAT report warning: {error}', file=sys.stderr)
 
 
 def append_report(record, message):
