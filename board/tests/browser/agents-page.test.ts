@@ -1678,7 +1678,7 @@ test.skipIf(!CHROME)('a tall explanation stays inside the window at its top and 
 			await tab.until(`!!document.querySelector(${JSON.stringify(CARD('s-lead'))})`, 'the card');
 			const card = await tab.eval<{ top: number; bottom: number }>(`(() => { const box = document.querySelector(${JSON.stringify(CARD('s-lead'))}).getBoundingClientRect(); return { top: box.top, bottom: box.bottom }; })()`);
 			await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...(await point(CARD('s-lead'), 40)) });
-			await tab.until(`document.querySelector('#agent-tip')?.innerText.includes(${JSON.stringify(text.slice(0, 4))})`, 'the explanation');
+			await tab.until(`document.querySelector('#agent-tip')?.innerText.includes(${JSON.stringify(text.split('\n').at(-1))})`, 'the explanation, with this duty');
 			await tab.until(`!!document.querySelector('#agent-tip') && document.querySelector('#agent-tip').getBoundingClientRect().height > 0`, 'it drawn');
 			return { card, ...(await tab.eval<{ top: number; bottom: number; height: number }>(TIP_EDGES)) };
 		};
