@@ -352,7 +352,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         requests = fake / 'requests.jsonl'
         reply = fake / 'reply'
         rule_message = 'NO REPLY: 請你確認'
-        body = '請在手機掃碼\nNO REPLY: 處理中'
+        body = 'Password reset: please check your inbox\n請在手機掃碼\nNO REPLY: 處理中'
 
         self.assertIn(help_hint, stop(rule_message))
         self.assertEqual(stop(body), '')

@@ -2334,8 +2334,7 @@ DECISION_MASKS = [
                 r'[-_A-Za-z0-9.]{12,}'), '[MASKED-TOKEN]'),
     (re.compile(r'(?i)(bearer[^\S\n]+)[A-Za-z0-9._~+/=-]+'), r'\1[MASKED]'),
     # A labeled, unquoted passphrase can contain spaces. Mask the rest of its clause.
-    (re.compile(rf'''(?i)({DECISION_PASSWORD_FIELD}(?:{DECISION_FIELD_SEPARATOR}|[ \t]+(?=[A-Za-z0-9])'''
-                r'''|[ \t]*(?=["'`])))'''
+    (re.compile(rf'''(?i)({DECISION_PASSWORD_FIELD}(?:{DECISION_FIELD_SEPARATOR}|[ \t]*(?=["'`])))'''
                 rf'(?:{DECISION_QUOTED_VALUE}|[^\r\n，。；、）)]+)'), r'\1[MASKED]'),
     (re.compile(rf'(?i)({DECISION_TOKEN_FIELD}(?:{DECISION_FIELD_SEPARATOR}|[ \t]*))'
                 rf'{DECISION_QUOTED_VALUE}'), r'\1[MASKED]'),
