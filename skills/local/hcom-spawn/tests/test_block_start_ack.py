@@ -111,6 +111,30 @@ class BlockStartAckTests(unittest.TestCase):
                 self.request = None
 
             def open(self, request, timeout):
+                if (request.full_url != 'https://openrouter.ai/api/v1/decisions'
+                        or request.method != 'POST' or timeout != 2
+                        or request.get_header('Authorization') != 'Bearer test-key-123'
+                        or request.get_header('Content-type') != 'application/json'):
+                    raise urllib.error.URLError('unexpected request envelope')
+                payload = json.loads(request.data)
+                question = payload['questions']['q']
+                if (payload['model'] != 'liquid/d1.3-20261210'
+                        or payload['provider'] != {'data_collection': 'deny'}
+                        or not isinstance(payload['state'], str)
+                        or question != {
+                            'type': 'noul',
+                            'instructions': 'The text is a message an AI agent sent to the agent that gave it a task. '
+                                            'Does it only acknowledge the task or announce that work is starting '
+                                            'or under way, with nothing else the receiver can use?',
+                            'criteria': {
+                                'true': 'It only says received, understood, starting or still working, or restates '
+                                        'the task, scope, limits, plan or estimated time.',
+                                'false': 'It carries any result, finding, verdict, delivered file or commit, blocker, '
+                                         'question, request, correction, disagreement, decision, risk, change of '
+                                         'plan, or a state change others wait for.',
+                            },
+                        }):
+                    raise urllib.error.URLError('unexpected request body')
                 self.request = request
                 return Response()
 
@@ -121,19 +145,18 @@ class BlockStartAckTests(unittest.TestCase):
             key.write_text('OPENROUTER_API_KEY=test-key-123\n')
             key.chmod(0o600)
             opener = Opener()
+            fixture_value = 'demo1234'
             with patch.dict(os.environ, {'XDG_CONFIG_HOME': home, 'XDG_STATE_HOME': home}, clear=False), \
                     patch.object(hook.urllib.request, 'build_opener', return_value=opener):
                 self.assertTrue(hook.only_acknowledges(
-                    'Understood test-key-123 user@example.com password: example passphrase'))
+                    f'Staging DB: postgresql://reviewer:{fixture_value}@db:5432/app\n'
+                    'The temporary password is maple cabin seven.\n'
+                    'Contact user@example.com, reference test-key-123'))
             payload = json.loads(opener.request.data)
-            self.assertEqual(payload['model'], hook.DECISION_MODEL)
-            self.assertNotIn('test-key-123', opener.request.data.decode())
-            self.assertNotIn('user@example.com', opener.request.data.decode())
-            self.assertNotIn('example passphrase', opener.request.data.decode())
-            self.assertEqual(opener.request.full_url, 'https://openrouter.ai/api/v1/decisions')
-            self.assertEqual(opener.request.method, 'POST')
-            self.assertEqual(payload['provider'], {'data_collection': 'deny'})
-            self.assertEqual(payload['questions'], {'q': hook.DECISION_QUESTION})
+            self.assertEqual(payload['state'],
+                             'Staging DB: postgresql://[MASKED]@db:5432/app\n'
+                             'The temporary password is [MASKED]\n'
+                             'Contact [EMAIL], reference [MASKED]')
             row = json.loads((key_dir / 'noreply-decisions.jsonl').read_text())
             self.assertEqual(set(row), {'model', 'probability', 'cost', 'latency_ms'})
             self.assertEqual((row['probability'], row['cost']), (0.85, 0.01))
@@ -143,7 +166,6 @@ class BlockStartAckTests(unittest.TestCase):
         release = Event()
 
         def stall(request, timeout):
-            self.assertEqual(timeout, 2)
             release.wait(5)
             raise TimeoutError
 
@@ -162,6 +184,7 @@ class BlockStartAckTests(unittest.TestCase):
                 self.assertLess(hook.time.monotonic() - start, 4)
             finally:
                 release.set()
+            self.assertEqual(opener.open.call_args.kwargs['timeout'], 2)
             log = Path(home) / 'lat/noreply-decisions.jsonl'
             self.assertEqual([json.loads(line)['fallback'] for line in log.read_text().splitlines()],
                              ['http_error', 'timeout'])

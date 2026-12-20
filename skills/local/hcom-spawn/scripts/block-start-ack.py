@@ -39,7 +39,7 @@ DECISION_QUESTION = {
 }
 DECISION_PASSWORD_FIELD = r'(?:password|passwd|pwd|密碼|口令|驗證碼|PIN)'
 DECISION_TOKEN_FIELD = r'(?:secret|token|api[_ -]?key|金鑰)'
-DECISION_FIELD_SEPARATOR = r'["`\']?[ \t]*(?:[:=：＝]|是|為)\s*'
+DECISION_FIELD_SEPARATOR = r'["`\']?(?:[ \t]*(?:[:=：＝]|是|為)\s*|[ \t]+is[ \t]+)'
 DECISION_QUOTED_VALUE = r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`)'''
 DECISION_MASKS = [
     (re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)', re.S),
@@ -56,7 +56,7 @@ DECISION_MASKS = [
                 rf'{DECISION_QUOTED_VALUE}'), r'\1[MASKED]'),
     (re.compile(rf'(?i)({DECISION_TOKEN_FIELD}{DECISION_FIELD_SEPARATOR})'
                 r'[^\s`"\'，。；、）)]+'), r'\1[MASKED]'),
-    (re.compile(r'(https?://)[^/\s:@]+:[^/\s@]+@'), r'\1[MASKED]@'),
+    (re.compile(r'([A-Za-z][A-Za-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@'), r'\1[MASKED]@'),
     (re.compile(r'([?&](?:key|token|k|s|sig|secret|code|auth)=)[^&\s)]+', re.I), r'\1[MASKED]'),
     (re.compile(r'(?<![A-Za-z0-9_/.-])(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[a-z])'
                 r'(?=[A-Za-z0-9_-]*[A-Z])[A-Za-z0-9_-]{24,}(?![A-Za-z0-9_/.-])'), '[MASKED-TOKEN]'),
