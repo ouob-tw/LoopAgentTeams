@@ -4,7 +4,9 @@ Before asking, check the facts and existing authority yourself. For help questio
 
 ## Writing a card
 
-Pipe the card to `L ask` on stdin. The tool rejects cards over the limits and prints each section's length.
+By default write the card in your reply and end with `DECIDE:`. The Stop hook records it, blocks the first open row of the ticket it names and ends your turn. The advisors then vote in the background as for category `other`: a question for the user appears on the board, and a settlement comes to you as a message from `lat-ask`, with the row released. Actions, and checks only the user can make (does it look right, did it arrive), skip the vote and carry no recommendation: list the outcomes as options and end with `DECIDE: user`. `DECIDE: row N` names the waiting ledger row, `DECIDE: none` says no work waits; both combine, as in `DECIDE: user, row 3`.
+
+Use `L ask` when you need another category, `--action`, a subject other than `none`, `--authority` or `--replaces`: pipe the same card to it on stdin. Both ways reject cards over the limits.
 
 ```markdown
 ## 正式版要怎麼併入？
@@ -25,7 +27,7 @@ Pipe the card to `L ask` on stdin. The tool rejects cards over the limits and pr
 - Single choice uses at least two `- A.` items, multiple choice uses `- [ ]` items. Never mix them; `ask` refuses a card without options unless `--free-text` marks a question the user must type, such as an account name. Mark the recommendation with （建議） and explain it in the `➡️` paragraph.
 - `--category help --tried TEXT` asks for one action; leave out options and `ask` adds `- A. 已完成`.
 - UI choices come with a picture or demo link (see /ui-choice-demo).
-- Pass `--row N` when ledger work waits for the answer. The row and its dependents stay blocked until a human answers.
+- With `L ask`, pass `--row N` when ledger work waits for the answer. The row and its dependents stay blocked until a human answers.
 
 ## Categories
 

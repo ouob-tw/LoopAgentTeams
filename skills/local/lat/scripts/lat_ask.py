@@ -1,5 +1,6 @@
 """LAT questions. The panel owns answers, including answers after an override."""
 from contextlib import contextmanager
+from datetime import datetime
 import fcntl
 import json
 import os
@@ -83,6 +84,15 @@ def regions(card):
     return title, selectable, recommendation, details, visuals or ''
 
 
+def assemble(title, body, recommendation, details, visuals):
+    """Put the parts `regions` took apart back into one card."""
+    card = '\n\n'.join(filter(None, [
+        f'## {title}\n' + body.strip('\n'), recommendation,
+        details and f'【詳細資訊】\n{details}\n【詳細資訊結束】', visuals]))
+    sections(card)
+    return card
+
+
 def found(selectable):
     return re.findall(SINGLE, selectable, re.M), re.findall(MULTI, selectable, re.M)
 
@@ -113,11 +123,7 @@ def help_card(card):
                          'omit the options and the tool adds it')
     if fixed == selectable:
         return card
-    parts = [f'## {title}\n{fixed.strip(chr(10))}', recommendation,
-             details and f'【詳細資訊】\n{details}\n【詳細資訊結束】', visuals]
-    card = '\n\n'.join(filter(None, parts))
-    sections(card)
-    return card
+    return assemble(title, fixed, recommendation, details, visuals)
 
 
 def choices(card, category, free_text):
@@ -142,6 +148,20 @@ def choices(card, category, free_text):
 
 def fields(text):
     return dict(re.findall(r'^- ([\w -]+): (.+)$', text.split('\n## ', 1)[0], re.M))
+
+
+def voting(data):
+    """Whether a background vote still decides who answers this question (#975)."""
+    return data.get('status') == 'pending' and data.get('advisor') == 'voting'
+
+
+def set_advisor(path, old, new):
+    with locked(path):
+        text = path.read_text()
+        if fields(text).get('advisor') != old or fields(text).get('status') != 'pending':
+            return False
+        replace(path, text.replace(f'- advisor: {old}\n', f'- advisor: {new}\n', 1))
+        return True
 
 
 def shared(workspace):
@@ -220,6 +240,22 @@ def on_panel(workspace, sid, key, owner=None):
     return path.exists() and f'\n{key} · r' in path.read_text()
 
 
+def journal_ask(workspace, panel, key, before, after):
+    """Record when the question was asked: the board shows it and places the card by it. That is when its record
+    was made, also for a card that waited for its vote or whose first publication failed."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'herdr-panel'))
+    try:
+        import questions
+        path = decision(workspace, key)
+        asked = fields(path.read_text()).get('asked-at') if path.exists() else None
+        questions._append_journal(
+            questions.panel_journal_path(panel), before, after, kind='upsert', panel_write=False,
+            details=dict(upsert_question=key, revision=1, questions_path=questions._question_key(panel)),
+            now=datetime.fromisoformat(asked) if asked else None)
+    except (ImportError, OSError, ValueError) as error:
+        print(f'{key} is listed without its time: {error}', file=sys.stderr)
+
+
 def publish(workspace, sid, key, title, body, owner=None):
     panel = shared(workspace) / 'questions' / f'{panel_name(sid, owner)}.md'
     section = f'## {title}\n{key} · r1 · 待答\n\n'
@@ -228,7 +264,9 @@ def publish(workspace, sid, key, title, body, owner=None):
     with locked(panel):
         old = panel.read_text() if panel.exists() else ''
         if f'\n{key} · r1 · ' not in old:
-            replace(panel, (old.rstrip('\n') + '\n\n' if old else '') + section + '答覆：\n\n- [ ] 送出\n')
+            new = (old.rstrip('\n') + '\n\n' if old else '') + section + '答覆：\n\n- [ ] 送出\n'
+            journal_ask(workspace, panel, key, old, new)
+            replace(panel, new)
 
 
 def with_reasons(card, votes):
@@ -252,7 +290,9 @@ def with_reasons(card, votes):
         return result
 
 
-def needs_block(workspace, sid, row, key=None, replaces=None):
+def needs_block(workspace, sid, row, key=None, replaces=None, share=False):
+    """Whether this question has to block the row. One that shares the row leaves another question's block in
+    place: `ledger unblock` also waits for every pending question whose record names the row."""
     if row is None:
         return False
     import lat_ledger
@@ -265,35 +305,41 @@ def needs_block(workspace, sid, row, key=None, replaces=None):
     if replaces and (item['status'] != 'blocked' or cause not in (replaces, key)):
         raise ValueError(f'Row {row} is not blocked by {replaces}')
     if item['status'] == 'blocked':
-        if key and cause == key:
+        if key and cause == key and not share:  # A shared block is decided again under the ledger lock.
             return False
         if replaces and cause == replaces:
+            return True
+        if item.get('blocks') and str(row) not in item['blocks']:
+            return True  # Only another row's question holds it, and releasing that one must not free this row.
+        if share:
             return True
         raise ValueError('Resolve the existing block on this row before asking again; '
                          'if its question was withdrawn, ask again with --row N --replaces ID')
     return item['status'] not in ('done', 'cancelled')
 
 
-def finish_pending(workspace, sid, key, title, body, row, owner=None, replaces=None):
+def finish_pending(workspace, sid, key, title, body, row, owner=None, replaces=None, listed=True, share=False):
     try:
         if row is not None:
             import lat_ledger
-            lat_ledger.block_question(workspace, sid, row, key, *([replaces] if replaces else []))
-        publish(workspace, sid, key, title, body, owner)
+            lat_ledger.block_question(workspace, sid, row, key, *([replaces] if replaces else []),
+                                      **(dict(share=True) if share else {}))
+        if listed:
+            publish(workspace, sid, key, title, body, owner)
     except (OSError, ValueError) as error:
         raise ValueError(f'{key} pending. Stop dependent work and retry ask --publish {key}: {error}') from error
 
 
 def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
          extra='', history='', row=None, round_number=None, free_text=False, owner=None,
-         replaces=None):
+         replaces=None, share=False):
     # Every path that creates a question obeys the choice rules, not only the ask command (#946).
     kind = 'help' if re.search(r'^- kind: help$', extra, re.M) else None
     if choices(card, kind, free_text) != card:
         raise ValueError(CHOICE_HELP + 'This card is missing its options.')
     title, body, _ = parse(card)
     listed = listed_options(card)
-    block_row = needs_block(workspace, sid, row, replaces=replaces)
+    block_row = needs_block(workspace, sid, row, replaces=replaces, share=share)
     if block_row:
         extra += f'- blocked-round: {round_number}\n- blocked-row: {row}\n'
         if replaces:
@@ -306,7 +352,7 @@ def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
         key = f'D{number}'
         path = decision(workspace, key)
         text = (f'# {key} {title}\n\n- status: {status}\n- advisor: {advisor}\n- session: {sid}\n'
-                f'- version: r1\n- question: {title}\n- options: {listed}\n'
+                f'- version: r1\n- asked-at: {grants.now().isoformat()}\n- question: {title}\n- options: {listed}\n'
                 f'- authority gap: 需使用者決定\n- blocked work: {blocked}\n{extra}'
                 f'\n## Card\n\n    {json.dumps(card, ensure_ascii=False)}\n{history}')
         try:
@@ -325,7 +371,8 @@ def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
         except FileExistsError:
             continue
     if status == 'pending':
-        finish_pending(workspace, sid, key, title, body, row if block_row else None, owner, replaces)
+        finish_pending(workspace, sid, key, title, body, row if block_row else None, owner, replaces,
+                       listed=advisor != 'voting', share=share)
     return key
 
 
@@ -442,7 +489,7 @@ def associated_row(data, number):
         return int(data['blocked-row'])
 
 
-def reopen(workspace, sid, key, number):
+def reopen(workspace, sid, key, number, asked=None):
     path = decision(workspace, key)
     with locked(path):
         text = path.read_text()
@@ -453,12 +500,17 @@ def reopen(workspace, sid, key, number):
         card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
         title, body, _ = parse(card)
         row = associated_row(data, number)
-        block_row = needs_block(workspace, sid, row, key)
-        updated = re.sub(r'^- status: .*\n- advisor: .*', '- status: pending\n- advisor: needs-human',
+        share = 'label-card' in data
+        block_row = needs_block(workspace, sid, row, key, share=share)
+        # A sweep finishes the publication when this process stops before the card is on the panel.
+        updated = re.sub(r'^- status: .*\n- advisor: .*', '- status: pending\n- advisor: publishing',
                          text, count=1, flags=re.M)
+        if asked:  # The user is asked only now. A failed delivery keeps the time of the reply that asked.
+            updated = re.sub(r'^- asked-at: .*', f'- asked-at: {asked.isoformat()}', updated, count=1, flags=re.M)
         replace(path, updated)
     # Answer writers lock the panel before the decision. Never invert that order.
-    finish_pending(workspace, sid, key, title, body, row if block_row else None)
+    finish_pending(workspace, sid, key, title, body, row if block_row else None, share=share)
+    set_advisor(path, 'publishing', 'needs-human')
 
 
 def subjects():
@@ -827,18 +879,22 @@ def submit(args):
         data = fields(text)
         if data.get('session') != sid or data.get('status') != 'pending' or data.get('version') != 'r1':
             raise ValueError('Republish only your own pending r1 question')
+        # The user answers it now, so its vote may no longer settle it. `publishing` lets a sweep finish this.
+        if voting(data) and not set_advisor(decision(workspace, args.publish), 'voting', 'publishing'):
+            raise ValueError(f'The vote on {args.publish} just ended. Read its record and retry')
         card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
         card = upgrade_escalation(decision(workspace, args.publish), card)
         heading, _, body = card.partition('\n')
         row = associated_row(data, number)
         replaces = data.get('replaces')
-        block_row = needs_block(workspace, sid, row, args.publish, replaces)
+        block_row = needs_block(workspace, sid, row, args.publish, replaces, share='label-card' in data)
         finish_pending(workspace, sid, args.publish, heading[3:], body.strip('\n'),
-                       row if block_row else None, replaces=replaces)
+                       row if block_row else None, replaces=replaces, share='label-card' in data)
+        set_advisor(decision(workspace, args.publish), 'publishing', 'needs-human')
         print(f'DECIDE: {args.publish} r1')
         return
     if args.reopen:
-        reopen(workspace, sid, args.reopen, number)
+        reopen(workspace, sid, args.reopen, number, grants.now())
         print(f'DECIDE: {args.reopen} r1')
         return
     rules = subjects()
