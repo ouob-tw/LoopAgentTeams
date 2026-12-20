@@ -5,7 +5,7 @@
 	import TestDenied from './TestDenied.svelte';
 	import { lastSegment } from '#lib/board/agents.ts';
 	import { READ_ON_RETURN_TEXT } from '#lib/board/event-tasks.ts';
-	import { ANSWER_STATE_TEXT, chosenIn } from '#lib/board/answers.ts';
+	import { ANSWER_STATE_TEXT, chosenIn, QUESTION_GONE } from '#lib/board/answers.ts';
 	import { answering, complete } from '#lib/board/answering.svelte.ts';
 	import { clock } from '#lib/board/clock.svelte.ts';
 	import { noticeTime } from '#lib/board/format.ts';
@@ -49,7 +49,9 @@
 		/** Given where opening the report does not read it: an unread report offers to be marked read. */
 		onread?: (key: string) => Promise<void>;
 	} = $props();
-	// The labels name their boxes by id: the mic inside a label would otherwise take its name.
+	// The labels name their boxes by id: the mic inside a label would otherwise take its name. The
+	// options are grouped by it too: the page may draw a card and its copy at once, and radios of one
+	// name would untick each other.
 	const fieldId = $props.id();
 
 	let showOriginal = $state(false);
@@ -130,7 +132,9 @@
 		const result = answering.outcomes[key];
 		const logError = answering.submitted[key]?.logError;
 		if (logError) toasts.show('failed', `答覆已經送出，但送出紀錄寫入失敗：${logError}。看板的送出紀錄裡不會有這一筆。`);
-		if (result?.status === 'question_changed') {
+		if (result?.status === 'question_changed' && result.reason === QUESTION_GONE) {
+			toasts.show('failed', '這一題已被撤回，剛才的答覆沒有送出。');
+		} else if (result?.status === 'question_changed') {
 			toasts.show('failed', '題目已變更，剛才的答覆沒有送出。畫面上是目前的版本，請確認後重新作答。');
 		} else if (result?.status === 'not_pending') {
 			toasts.show('info', '這一題已經送出過答覆（例如在 Herdr 待答面板），不能再作答。');
@@ -215,7 +219,7 @@
 							<label>
 								<input
 									type={single ? 'radio' : 'checkbox'}
-									name="answer-{item.key}"
+									name="{fieldId}-answer"
 									checked={draft.select.includes(position)}
 									disabled={sending}
 									onchange={() => choose(position, single)}
@@ -240,7 +244,7 @@
 						<label>
 							<input
 								type={single ? 'radio' : 'checkbox'}
-								name="answer-{item.key}"
+								name="{fieldId}-answer"
 								checked={draft.other}
 								disabled={sending}
 								onchange={() => chooseOther(single)}

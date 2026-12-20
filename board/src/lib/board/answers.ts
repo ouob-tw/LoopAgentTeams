@@ -132,6 +132,10 @@ export interface NotifyResponse {
 	reason: string | null;
 }
 
+/** The helper's reason with `question_changed` when the question was taken out of its file, as its
+ *  `board.py` words it. */
+export const QUESTION_GONE = 'question is no longer in the file';
+
 export const ENDED_ANSWER_REASON = '這個主控已停用 LAT，它的待決題不能再作答。';
 export const CLOSED_ANSWER_REASON = '這個主控已關閉，它的待決題不能再作答。';
 

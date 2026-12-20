@@ -94,7 +94,7 @@ test('voice input on: each box has a mic that puts what was said at the cursor; 
 	expect(tab().errors).toEqual([]);
 }, 30_000);
 
-test('a question opened from the inbox while recording into it: the copy shown while the page scrolls to it never shows a recording mic', async () => {
+test('a question opened from the inbox while recording into it: the copy shown while the page scrolls to it shows the recording, which goes on into the card', async () => {
 	await tab().navigate(`${fixture.url}/?controller=s-voice`);
 	await tab().until(`!!document.querySelector('${card('Q-2')} form.answer')`, 'the second card');
 	await tab().eval(`[...document.querySelectorAll('${card('Q-2')} label')].find((label) => label.innerText.trim().startsWith('其他')).querySelector('input').click()`);
@@ -103,16 +103,20 @@ test('a question opened from the inbox while recording into it: the copy shown w
 	await tab().until(`${mic} && !${mic}.disabled`, 'the mic of 其他');
 	await tab().eval(`${mic}.click()`);
 	await tab().until(`${mic}.dataset.voice === 'recording'`, 'recording');
-	// Every change to the page while the card is located: how many mics show a recording, in all and
-	// in the copy.
+	// Every change to the page while the card is located: the mics on the copy, which covers the
+	// conversation, and how many of them show the recording. It is answered as the card is (#964).
 	await tab().eval(`(() => {
 		window.observed = [];
-		new MutationObserver(() => observed.push({ recording: document.querySelectorAll('button.mic[data-voice="recording"]').length, copy: document.querySelector('.placeholder')?.querySelectorAll('button.mic').length ?? null, inCopy: document.querySelectorAll('.placeholder button.mic[data-voice="recording"]').length })).observe(document.body, { subtree: true, childList: true, attributes: true });
+		new MutationObserver(() => observed.push({ copy: document.querySelector('.placeholder')?.querySelectorAll('button.mic').length ?? null, inCopy: document.querySelectorAll('.placeholder button.mic[data-voice="recording"]').length })).observe(document.body, { subtree: true, childList: true, attributes: true });
 		document.querySelector('.row[data-item="q:s-voice:Q-2"] .main').click();
 	})()`);
 	await tab().until(`location.search.includes('item=') && !document.querySelector('.placeholder')`, 'the card located');
 	expect(await tab().eval(`observed.some((seen) => seen.copy > 0)`)).toBe(true);
-	expect(await tab().eval<number>(`Math.max(...observed.map((seen) => seen.inCopy))`)).toBe(0);
-	expect(await tab().eval<number>(`Math.max(...observed.map((seen) => seen.recording))`)).toBe(1);
+	// The one recording, on the one mic it is for.
+	expect(await tab().eval<number>(`Math.max(...observed.map((seen) => seen.inCopy))`)).toBe(1);
+	expect(await tab().eval<number>(`document.querySelectorAll('button.mic[data-voice="recording"]').length`)).toBe(1);
+	// Stopped on the card, what was said goes into its box.
+	await tab().eval(`${mic}.click()`);
+	await tab().until(`document.querySelector('${BOXES.其他}').value === '語音'`, 'the speech in the box of the card');
 	expect(tab().errors).toEqual([]);
 }, 30_000);

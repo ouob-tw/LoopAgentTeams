@@ -2,6 +2,9 @@
 	// Wide: roster, inbox and content side by side, the roster foldable into a rail and both
 	// column borders draggable. Narrow: the roster strip above the inbox, and one content screen
 	// at a time once something is opened.
+	import CopyNote from '#lib/components/CopyNote.svelte';
+	import { askedTogether, askingNote, withAnswered } from '#lib/board/question-message.ts';
+	import { issueTrackers } from '#lib/board/issue-trackers.svelte.ts';
 	import { onMount, setContext, tick, untrack } from 'svelte';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { afterNavigate, goto } from '$app/navigation';
@@ -557,16 +560,79 @@
 	});
 	/** Set while an opened report, or a question's asking message, is being found in its
 	 *  conversation: a copy of its card covers the content where it will be, so the page never
-	 *  shows its top first. */
+	 *  shows its top first. A question's copy is answered as its card is: both draw the same draft
+	 *  and the same sending (answering.svelte.ts), so either goes on where the other was. */
 	let locating = $state(false);
+	/** What the asking message says above its tag line, when the card will show it: on the first of
+	 *  the cards that message asked. */
+	const copyNote = $derived.by(() => {
+		if (!locating || item?.kind !== 'question' || !item.askedIn) return '';
+		const answered = board.answered.questions.filter((entry) => entry.controllerId === item.controllerId);
+		return askedTogether(item, withAnswered(inbox, answered))[0]?.key === item.key ? askingNote(item.askedIn.message) : '';
+	});
 	/** The box showing that copy. */
 	let copy = $state<HTMLElement | null>(null);
 	let locateTimer: ReturnType<typeof setTimeout> | undefined;
 	function locate(on: boolean) {
 		clearTimeout(locateTimer);
+		clearTimeout(pressTimer);
 		locating = on;
-		// Taken away after a while anyway, so it can never stay.
-		if (on) locateTimer = setTimeout(() => locate(false), 8_000);
+		pressed = composing = placedMeanwhile = false;
+		if (on) locateTimer = setTimeout(expire, 8_000);
+	}
+	/** Taken away after a while anyway, so it can never stay; a question still to be answered is
+	 *  kept, as there is no other card to answer it on yet. */
+	function expire() {
+		if (item?.kind === 'question' && item.unsent && listed && controller) locateTimer = setTimeout(expire, 8_000);
+		else locate(false);
+	}
+	/** A press or an input method's composition under way in the copy, which would be lost with it:
+	 *  the card takes its place right after. */
+	let pressed = false;
+	let composing = false;
+	let placedMeanwhile = false;
+	let pressTimer: ReturnType<typeof setTimeout> | undefined;
+	function press() {
+		pressed = true;
+		clearTimeout(pressTimer);
+		for (const type of ['pointerup', 'pointercancel']) addEventListener(type, release, { capture: true, once: true });
+		// A press whose end is never told, as one on a text box's scrollbar, does not keep the copy.
+		pressTimer = setTimeout(release, 1_000);
+	}
+	function release() {
+		if (!pressed) return;
+		clearTimeout(pressTimer);
+		// After the click the press ends in.
+		pressTimer = setTimeout(() => {
+			pressed = false;
+			if (placedMeanwhile) placed();
+		});
+	}
+	function composed() {
+		composing = false;
+		setTimeout(() => placedMeanwhile && placed());
+	}
+	/** The card is in its place: the copy goes, and the box or option focused in it stays focused. */
+	function placed() {
+		if (!locating) return;
+		if (pressed || composing) {
+			placedMeanwhile = true;
+			return;
+		}
+		const CONTROLS = 'input, textarea';
+		const key = item?.key;
+		const focused = document.activeElement;
+		const at = copy && focused ? [...copy.querySelectorAll(CONTROLS)].indexOf(focused) : -1;
+		const caret = focused instanceof HTMLTextAreaElement ? ([focused.selectionStart, focused.selectionEnd, focused.selectionDirection] as const) : null;
+		// Set while spoken text went in: the focus would bring up a phone's keyboard.
+		const quiet = focused instanceof HTMLElement && focused.inputMode === 'none';
+		locate(false);
+		if (at < 0 || key === undefined || quiet) return;
+		void tick().then(() => {
+			const control = detail.querySelector(`[data-content="${CSS.escape(key)}"]`)?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(CONTROLS)[at];
+			control?.focus({ preventScroll: true });
+			if (caret && control instanceof HTMLTextAreaElement) control.setSelectionRange(...caret);
+		});
 	}
 
 	function openItem(next: InboxItem, fromList = false) {
@@ -1211,7 +1277,7 @@
 						{item}
 						opens={navigation.opens}
 						{copy}
-						onplaced={() => locate(false)}
+						onplaced={placed}
 						bind:lost
 					/>
 				{:else if item}
@@ -1233,11 +1299,17 @@
 			{/if}
 		</section>
 		{#if locating && item}
-			<!-- Where the report's card will be once its conversation is scrolled to it. It scrolls
-			     to be read meanwhile, and the card is placed where it is read. -->
-			<div class="placeholder" data-covered aria-hidden="true" bind:this={copy}>
-				<div inert>
-					<ItemContent {item} {listed} recorded={board.snapshot.recordedKeys.includes(item.key)} readOnReturn={board.snapshot.readOnReturnKeys.includes(item.key)} handle={item.hcomName} onunread={async () => {}} />
+			<!-- Where the item's card will be once its conversation is scrolled to it. It scrolls
+			     to be read meanwhile, and the card is placed where it is read. A question can be
+			     answered here already; a report's copy is only read. -->
+			{@const answerable = item.kind === 'question'}
+			{#snippet noteOnCopy()}<CopyNote note={copyNote} tracker={issueTrackers.get(item.workspace)} />{/snippet}
+			<div class="placeholder" data-covered aria-hidden={answerable ? undefined : 'true'} bind:this={copy}>
+				<!-- svelte-ignore a11y_no_static_element_interactions -->
+				<div inert={!answerable} onpointerdown={press} oncompositionstart={() => (composing = true)} oncompositionend={composed}>
+					{#key item.key}
+						<ItemContent {item} {listed} recorded={board.snapshot.recordedKeys.includes(item.key)} readOnReturn={board.snapshot.readOnReturnKeys.includes(item.key)} handle={item.hcomName} note={copyNote ? noteOnCopy : undefined} onunread={async () => {}} />
+					{/key}
 				</div>
 			</div>
 		{/if}
@@ -1747,9 +1819,11 @@
 		padding: 1rem 0.25rem 1rem 0.9rem;
 		background: var(--bg);
 	}
-	/* Scrolled through, never clicked: the copy's buttons do nothing. */
 	.placeholder > div {
 		max-width: 46rem;
+	}
+	/* A report's copy is scrolled through, never clicked: its buttons do nothing. */
+	.placeholder > div[inert] {
 		pointer-events: none;
 	}
 	.detail > :global(*) {
