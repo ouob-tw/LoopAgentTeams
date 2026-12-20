@@ -20,6 +20,23 @@ On Stop the router also holds a reply to the user that names tickets (`#N`) with
 
 Also register the hcom-spawn hooks (see that skill) and suite-gate's hook with `suite-gate.py install --client claude` and `--client codex`. Projects without the gate's pre-push hook get it with `suite-gate.py install-pre-push --repo <path>`.
 
+## NO REPLY decision model
+
+With a local key, the Stop hook masks suspected credentials and sends up to the last 4,000 characters of an eligible `NO REPLY:` message to OpenRouter. A summary that names an already announced pending question skips the request. A missing key, request failure or two-second timeout falls back to the summary wording check.
+
+After the user approves access to the stored OpenRouter key, create `~/.config/lat/openrouter.env` (under `$XDG_CONFIG_HOME/lat` when set) outside the repository. The hook expects mode `600` and one `OPENROUTER_API_KEY=value` line. Replace the placeholder with the approved password-manager item name and match the hook's configuration directory.
+
+```sh
+pd run --item 'OPENROUTER ITEM' --field password=KEY -- sh -c '
+  umask 077
+  set -C
+  dir=${XDG_CONFIG_HOME:-"$HOME/.config"}/lat
+  mkdir -p "$dir" && printf "OPENROUTER_API_KEY=%s\n" "$KEY" > "$dir/openrouter.env"
+'
+```
+
+The local log at `${XDG_STATE_HOME:-$HOME/.local/state}/lat/noreply-decisions.jsonl` contains the model, probability, cost, latency and any fallback reason.
+
 ## Git hooks
 
 The global `pre-push` in `$(git config --global core.hooksPath)` must call `~/.agents/skills/lat-legacy/scripts/lat-preauth.py pre-push` first. Put the following check after it, before the repository hook runs:
