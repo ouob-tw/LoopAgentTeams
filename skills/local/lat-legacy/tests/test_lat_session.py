@@ -366,9 +366,11 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         phrase = 'two private words'
         unquoted_phrase = 'open zebra gates'
         demo_value = 'Blue-Finch42!'
+        multiline_value = 'Copper-Wren73?'
         secret_data = (f'password="{phrase}"\n'
                        f'臨時密碼：{unquoted_phrase}\n'
                        f'請使用密碼 `{demo_value}` 登入\n'
+                       f'臨時密碼：\n  `{multiline_value}`\n'
                        'Authorization: Bearer abc123\n'
                        'sk-or-v1-demonstrationtoken\n'
                        'fixture-key\n'
@@ -383,7 +385,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(request['provider'], {'data_collection': 'deny'})
         self.assertEqual(len(request['state']), 4000)
         self.assertTrue(request['state'].endswith(body))
-        for secret in ('discarded', phrase, unquoted_phrase, demo_value, 'abc123', 'demonstrationtoken',
+        for secret in ('discarded', phrase, 'zebra gates', demo_value, multiline_value, 'abc123', 'demonstrationtoken',
                        'fixture-key', 'contact@example.org', 'q' * 20):
             self.assertNotIn(secret, request['state'])
             self.assertNotIn(secret, log.read_text())
