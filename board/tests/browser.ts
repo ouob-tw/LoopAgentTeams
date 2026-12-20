@@ -33,8 +33,10 @@ export const START_MS = 30_000;
  */
 export const TEST_MS = START_MS + 30_000;
 setDefaultTimeout(TEST_MS);
-/** What a page of the board has started by default: its first history write is done. */
-export const BOARD_STARTED = `JSON.stringify(history.state ?? {}).includes('depth')`;
+/** What a page of the board has started by default: its scripts run and its first history write is
+ *  done. The write alone is no sign: the same address loaded again keeps the history state of the page
+ *  before, so it is there while the new page does not listen yet. */
+export const BOARD_STARTED = `(document.body?.dataset.hydrated !== undefined && JSON.stringify(history.state ?? {}).includes('depth'))`;
 /** The stages a page of the board goes through to start, as a timeout names the one it was stuck at. */
 const START_STAGES = ['loading the page', "starting the page's scripts (hydration)", 'its start check after hydration'];
 /** How long `Tab.until` waits for its `screen` after a timeout: a page that stopped answering may not show it. */

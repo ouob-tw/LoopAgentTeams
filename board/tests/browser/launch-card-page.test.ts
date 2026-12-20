@@ -316,8 +316,8 @@ test.skipIf(!CHROME)('a right click opens a menu whose 關閉 removes just that 
 	const ids = (place: string) => evaluate<string[]>(`[...document.querySelectorAll('${place} [data-launch]')].map((element) => element.dataset.launch)`);
 	const one = (place: string, id: string) => `document.querySelector('${place} [data-launch="${id}"]')`;
 	const reload = async () => {
-		// Through a blank page: loading the same address again keeps its history state, and
-		// BOARD_STARTED would hold before the new page runs.
+		// Through a blank page: this does not wait for the load, and BOARD_STARTED holds in the page
+		// being left.
 		await send('Page.navigate', { url: 'about:blank' });
 		await until(`location.href === 'about:blank'`);
 		await send('Page.navigate', { url: fixture.url });
