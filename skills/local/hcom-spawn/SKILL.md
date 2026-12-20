@@ -66,3 +66,7 @@ Close your own agents once results are verified and recorded, nothing is pending
 ## Hooks
 
 Register `block-broadcast.py`, `block-start-ack.py` and `spawn-guard.py` as PreToolUse checks on shell commands. A raw `hcom N <client>` launch needs `HCOM_TASK=<route>` (`HCOM_COMPLEX_REASON` for `backend-complex`, and `HCOM_VENDOR`, `HCOM_QA`, `HCOM_CAP`, `HCOM_SKILL_MODEL`, `HCOM_USER_MODEL`, `HCOM_UNAVAILABLE=1` as above); prefer `S spawn`.
+
+With the LAT OpenRouter key configured, the acknowledgement hook sends masked text from eligible
+short or acknowledgement-like launcher messages to OpenRouter. Prefix a send with `ACK_GUARD=off`
+to skip the check.

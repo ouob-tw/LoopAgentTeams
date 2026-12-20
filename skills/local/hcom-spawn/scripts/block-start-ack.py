@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 """PreToolUse hook: refuse an `hcom send` to the agent's own launcher that only says
 "received" or "starting". Anything the check cannot read is let through."""
+import http.client
 import importlib.util
 import json
 import os
 import re
+import stat
 import sys
+import time
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Thread
+import urllib.error
+import urllib.request
 
 _spec = importlib.util.spec_from_file_location(
     'block_broadcast', Path(__file__).resolve().parent / 'block-broadcast.py')
@@ -14,6 +21,49 @@ shell = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(shell)
 
 BYPASS = 'ACK_GUARD=off'
+DECISION_MODEL = 'liquid/d1.3-20261210'
+DECISION_TIMEOUT = 2
+DECISION_THRESHOLD = 0.8
+DECISION_QUESTION = {
+    'type': 'noul',
+    'instructions': ('The text is a message an AI agent sent to the agent that gave it a task. '
+                     'Does it only acknowledge the task or announce that work is starting or under way, '
+                     'with nothing else the receiver can use?'),
+    'criteria': {
+        'true': ('It only says received, understood, starting or still working, or restates the task, '
+                 'scope, limits, plan or estimated time.'),
+        'false': ('It carries any result, finding, verdict, delivered file or commit, blocker, question, '
+                  'request, correction, disagreement, decision, risk, change of plan, or a state change '
+                  'others wait for.'),
+    },
+}
+DECISION_PASSWORD_FIELD = r'(?:password|passwd|pwd|密碼|口令|驗證碼|PIN)'
+DECISION_TOKEN_FIELD = r'(?:secret|token|api[_ -]?key|金鑰)'
+DECISION_FIELD_SEPARATOR = r'["`\']?(?:[ \t]*(?:[:=：＝]|是|為)\s*|[ \t]+is\b(?:[ \t]*[:=：＝]\s*|\s+))'
+DECISION_QUOTED_VALUE = r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`)'''
+DECISION_MASKS = [
+    (re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)', re.S),
+     '[MASKED-KEY]'),
+    (re.compile(r'(?<![A-Za-z0-9_])(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[abprs]|glpat|hf|AIza|AKIA|ya29|eyJ)'
+                r'[-_A-Za-z0-9.]{12,}'), '[MASKED-TOKEN]'),
+    (re.compile(r'(?i)(bearer[^\S\n]+)[A-Za-z0-9._~+/=-]+'), r'\1[MASKED]'),
+    # A labeled, unquoted passphrase can contain spaces. Mask the rest of its clause.
+    (re.compile(rf'''(?i)({DECISION_PASSWORD_FIELD}(?:{DECISION_FIELD_SEPARATOR}|[ \t]*(?=["'`])))'''
+                rf'(?:{DECISION_QUOTED_VALUE}|[^\r\n，。；、）)]+)'), r'\1[MASKED]'),
+    (re.compile(rf'(?i)({DECISION_PASSWORD_FIELD}[ \t]+)'
+                r'(?=[!-~]*[0-9!@$%^*_=+?])[!-~]+'), r'\1[MASKED]'),
+    (re.compile(rf'(?i)({DECISION_TOKEN_FIELD}(?:{DECISION_FIELD_SEPARATOR}|[ \t]*))'
+                rf'{DECISION_QUOTED_VALUE}'), r'\1[MASKED]'),
+    (re.compile(rf'(?i)({DECISION_TOKEN_FIELD}{DECISION_FIELD_SEPARATOR})'
+                r'[^\s`"\'，。；、）)]+'), r'\1[MASKED]'),
+    (re.compile(r'([A-Za-z][A-Za-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@'), r'\1[MASKED]@'),
+    (re.compile(r'([?&](?:key|token|k|s|sig|secret|code|auth)=)[^&\s)]+', re.I), r'\1[MASKED]'),
+    (re.compile(r'(?<![A-Za-z0-9_/.-])(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[a-z])'
+                r'(?=[A-Za-z0-9_-]*[A-Z])[A-Za-z0-9_-]{24,}(?![A-Za-z0-9_/.-])'), '[MASKED-TOKEN]'),
+    (re.compile(r'(?<![A-Za-z0-9])[0-9a-f]{48,}(?![A-Za-z0-9])', re.I), '[MASKED-HEX]'),
+    (re.compile(r'(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.]+'), '[EMAIL]'),
+]
+
 REASON = ('Blocked: this message to {launcher} only acknowledges or announces a start, '
           'and it would wake {launcher} for nothing. Report when you have a result, '
           'are stuck, or have a question. If the message does carry one of those, '
@@ -46,12 +96,112 @@ SIGNAL = re.compile(r"""(
 def only_acknowledges(text):
     """True when the text is a bare acknowledgement or a start notice with no result in it."""
     text = text.strip()
+    if not text:
+        return False
     ack = ACK.match(text)
-    if ack:
-        text = text[ack.end():]
-        if not text:
-            return True
-    return bool(START.match(text)) and not SIGNAL.search(text)
+    remainder = text[ack.end():] if ack else text
+    start = START.match(remainder)
+    if (ack and not remainder) or (start and not SIGNAL.search(remainder)):
+        return True
+    # Match the short and acknowledgement-like groups evaluated in #959.
+    if len(text) >= 250 and not (ack or start):
+        return False
+    probability = decision_probability(text)
+    return probability is not None and probability >= DECISION_THRESHOLD
+
+
+class NoDecisionRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def decision_key():
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    path = config / 'lat/openrouter.env'
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), encoding='utf-8') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
+            raise PermissionError
+        line = stream.read(1024).strip()
+    match = re.fullmatch(r'OPENROUTER_API_KEY=([A-Za-z0-9._~+/=-]{1,512})', line)
+    if not match:
+        raise ValueError
+    return match[1]
+
+
+def request_decision(request, result):
+    try:
+        opener = urllib.request.build_opener(NoDecisionRedirect)
+        with opener.open(request, timeout=DECISION_TIMEOUT) as response:
+            if response.status != 200:
+                result.put((None, None, 'http_error'))
+                return
+            data = json.loads(response.read(64 * 1024))
+        probability = data['answers']['q']['noul']
+        if type(probability) not in (int, float) or not 0 <= probability <= 1:
+            raise ValueError
+        usage = data.get('usage')
+        cost = usage.get('cost') if isinstance(usage, dict) else None
+        if type(cost) not in (int, float) or not 0 <= cost < float('inf'):
+            cost = None
+        result.put((probability, cost, None))
+    except urllib.error.HTTPError as error:
+        error.close()
+        result.put((None, None, 'http_error'))
+    except urllib.error.URLError as error:
+        reason = 'timeout' if isinstance(error.reason, TimeoutError) else 'network_error'
+        result.put((None, None, reason))
+    except TimeoutError:
+        result.put((None, None, 'timeout'))
+    except (OSError, http.client.HTTPException):
+        result.put((None, None, 'network_error'))
+    except (KeyError, TypeError, ValueError, RecursionError):
+        result.put((None, None, 'invalid_response'))
+
+
+def log_decision(probability=None, cost=None, latency_ms=None, fallback=None):
+    state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+    path = state / 'lat/noreply-decisions.jsonl'
+    row = dict(model=DECISION_MODEL, probability=probability, cost=cost, latency_ms=latency_ms)
+    if fallback:
+        row['fallback'] = fallback
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(row) + '\n')
+    except OSError:
+        pass
+
+
+def decision_probability(message):
+    try:
+        key = decision_key()
+    except FileNotFoundError:
+        log_decision(fallback='missing_key')
+        return None
+    except (OSError, ValueError):
+        log_decision(fallback='invalid_key')
+        return None
+    state = message.strip().replace(key, '[MASKED]')
+    for pattern, replacement in DECISION_MASKS:
+        state = pattern.sub(replacement, state)
+    data = dict(model=DECISION_MODEL, state=state[:4000], questions={'q': DECISION_QUESTION},
+                provider={'data_collection': 'deny'})
+    request = urllib.request.Request('https://openrouter.ai/api/v1/decisions',
+                                     data=json.dumps(data).encode(),
+                                     headers={'Authorization': f'Bearer {key}',
+                                              'Content-Type': 'application/json'}, method='POST')
+    # Bound the whole HTTP wait, including DNS and slow response reads.
+    result = Queue(maxsize=1)
+    started = time.monotonic()
+    Thread(target=request_decision, args=(request, result), daemon=True).start()
+    try:
+        remaining = max(0, DECISION_TIMEOUT - (time.monotonic() - started))
+        probability, cost, fallback = result.get(timeout=remaining)
+    except Empty:
+        probability, cost, fallback = None, None, 'timeout'
+    log_decision(probability, cost, round((time.monotonic() - started) * 1000), fallback)
+    return probability
 
 
 def addressed_to(name, launcher):

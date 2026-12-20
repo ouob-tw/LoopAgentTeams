@@ -209,6 +209,8 @@ HCOM 0.7.27 / Codex CLI 0.159.3 實測：未附 effort 接回保留原 low，附
 
 ## 不發開工確認
 
+已設定 LAT 的 OpenRouter 金鑰時，開工確認檢查會把符合條件的訊息遮罩後送到 OpenRouter。
+
 被召喚後不要對主控只回「收到」「開始做」：主控閒置時每則訊息都會叫醒它。完成、卡住或有問題時再回報。主機裝有攔截 hook 時，這類訊息會被擋下；被誤擋時在指令前加 `ACK_GUARD=off` 重送。安裝方式見 [references/broadcast-guard.md](references/broadcast-guard.md) 的「開工確認攔截 hook」。
 
 ## Agent 沉默、卡住或額度耗盡
