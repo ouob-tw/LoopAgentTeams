@@ -56,6 +56,17 @@ async function startRound() {
 	writeRound(luna.workspace, luna.session_id);
 }
 
+/** Wait until the board has not run its helper for a second: nothing is left to re-read. */
+async function quiet() {
+	let calls = fixture.helperCalls();
+	let since = Date.now();
+	await until(() => {
+		const now = fixture.helperCalls();
+		if (now !== calls) [calls, since] = [now, Date.now()];
+		return Date.now() - since >= 1_000;
+	}, 15_000, 'the board to be quiet');
+}
+
 test('not logged in, or for a controller the board does not list, nothing is read', async () => {
 	expect((await fixture.fetch(`/api/review?controller=${luna.session_id}`)).status).toBe(401);
 	expect((await fixture.fetch('/api/review?controller=nobody', { cookie })).status).toBe(404);
@@ -119,6 +130,9 @@ test('a decision the controller records reaches an open page within five seconds
 		return view && 'review' in view && view.review?.state === 'ok' ? view.review.count : null;
 	};
 	await until(() => count() === 3, 5_000, 'the review in the snapshot');
+	// A read still under way or queued would pick the record up by luck: only a quiet board shows
+	// that the new file itself is noticed (#976).
+	await quiet();
 	const wrote = Date.now();
 	writeDelegated(luna.workspace, luna.session_id, 'LAT-PR', 'prototype-decided', 1);
 	await until(() => count() === 4, 5_000, 'the new decision');
