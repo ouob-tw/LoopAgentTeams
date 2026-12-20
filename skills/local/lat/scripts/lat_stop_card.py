@@ -174,14 +174,19 @@ def hold(workspace):
     return name, fd
 
 
+def grant_name(workspace, sid, number):
+    grant = grants.active(grants.read(grants.file(workspace, sid, number)))
+    return f"r{number} v{grant['version']}" if grant else None
+
+
 def publish(record, card, row, name, user):
     """Record the card and block its row. A question for the advisors stays off the board until they voted."""
     workspace, sid, number = Path(record['workspace']), record['session_id'], record.get('round', 1)
     help_kind = not has_options(card)
     extra = '- subject: none\n' + ('- kind: help\n- tried: 見卡片內文\n' if help_kind else '')
     extra += f'- label-card: {name}\n'
-    if grant := grants.active(grants.read(grants.file(workspace, sid, number))):
-        extra += f"- grant: r{number} v{grant['version']}\n"
+    if grant := grant_name(workspace, sid, number):
+        extra += f'- grant: {grant}\n'
     waits, root = '未指定', None
     if row:
         waits = f"row {row['id']}"
@@ -371,7 +376,9 @@ def card_vote(args):
         context = dict(card=card, category='other', authority=None, direct_ticket=False, grant=grant)
         choice, ballots, history = consult(context, lat_ask.parse(card)[2], bool(grant), rules)
         with lat_ask.locked(path):
-            if choice != 'human' and rules == lat_ask.subjects() and grant == grants.active(grants.read(path)):
+            # The grant the card was asked under, not the one the vote found: it may have ended before that.
+            if (choice != 'human' and rules == lat_ask.subjects()
+                    and lat_ask.fields(text).get('grant') == grant_name(workspace, sid, args.round)):
                 settle(args, choice, ballots, history)
     except Exception as error:  # noqa: BLE001 - a failed vote still has to reach the user
         ballots, history = [], f'\n## Ballots\n- vote failed: {type(error).__name__}\n'
