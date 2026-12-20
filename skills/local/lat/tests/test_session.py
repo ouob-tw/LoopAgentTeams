@@ -282,7 +282,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             question.write_text('- status: pending\n- session: session1\n- version: r1\n')
             self.assertEqual(self.stop('DECIDE: D12 r1'), '')
 
-        self.check_decision_hook(key, fake, log, self.stop, announce, '--category help')
+        self.check_decision_hook(key, fake, log, self.stop, announce, 'DECIDE: alone')
 
     def test_done_decision_model_holds_only_at_seven_tenths(self):
         self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
@@ -296,7 +296,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         (fake / 'reply').write_text('{"answers":{"q":{"noul":0.7}}}')
         held = json.loads(self.stop(message))
         self.assertEqual(held['decision'], 'block')
-        self.assertIn('--category help', held['reason'])
+        self.assertIn('DECIDE: alone', held['reason'])
         self.assertEqual(json.loads((fake / 'requests.jsonl').read_text())['state'], message)
         (fake / 'reply').write_text('{"answers":{"q":{"noul":0.6999}}}')
         self.assertEqual(self.stop(message), '')

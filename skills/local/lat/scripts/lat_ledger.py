@@ -75,6 +75,22 @@ def block_question(workspace, sid, row_id, identifier, replaces=None):
         _journal.append(path, tip, doc, 'rebind' if replaces else 'block')
 
 
+def release_question(workspace, sid, row_id):
+    """Unblock a row whose question the advisors settled before the user was asked (#975)."""
+    path = current(workspace, sid)
+    with _journal.locked(path):
+        tip, doc, pending = load(path)
+        if pending or not 1 <= row_id <= len(doc['items']):
+            raise ValueError('Choose an existing row in a verified ledger')
+        row = doc['items'][row_id - 1]
+        key = row.get('blocks', {}).get(str(row_id), {}).get('decision')
+        if not key or not settled(doc, key):
+            raise ValueError(f"{key or row['blocked_reason'] or 'nothing'} blocks it")
+        unblock(doc, row)
+        doc['updated_at'] = now()
+        _journal.append(path, tip, doc, 'unblock')
+
+
 def rebind(doc, root, old, new):
     """Move a block from a withdrawn question to its replacement; the rows stay blocked."""
     key = str(root['id'])
@@ -265,6 +281,8 @@ def misplaced(doc, row):
             return None
         if data.get('status') == 'withdrawn':
             return f"{key} was withdrawn: ask its replacement with ask --row {row['id']} --replaces {key}"
+        if lat_ask.voting(data):
+            return f'The advisors are voting on {key}; it is settled or goes to the user without you'
         if data.get('status') != 'pending' or lat_ask.on_panel(workspace, sid, key, doc.get('orchestrator')):
             return None
     except (OSError, ValueError):
@@ -301,6 +319,21 @@ def answered(doc, key):
             and '\n## 答覆（r1，' in text and re.search(r'^- 答覆：\S', text, re.M))
 
 
+def settled(doc, key):
+    """Advisors settled this question. It blocked the row only while they voted; `ask --reopen` blocks it again."""
+    ask = sys.modules.get('lat_ask')
+    path = ask and ask.decision(Path(doc['workspace']), key)
+    data = ask.fields(path.read_text()) if path and path.exists() else {}
+    return data.get('session') == doc['session_id'] and data.get('status') == 'advisor-resolved'
+
+
+def also_asked(doc, row):
+    """Other questions still open on a row that one question already blocks."""
+    ask = sys.modules.get('lat_ask')
+    return [key for key, data in ask.records(Path(doc['workspace']), doc['session_id'])
+            if data.get('status') == 'pending' and data.get('also-blocks') == str(row['id'])] if ask else []
+
+
 def block(doc, root, reason, decision=None):
     affected = {root['id']}
     for item in doc['items']:
@@ -334,8 +367,10 @@ def unblock(doc, row):
     cause = row.get('blocks', {}).get(key)
     if not cause:
         raise ValueError('Unblock the root row that caused the block')
-    if cause['decision'] and not answered(doc, cause['decision']):
+    if cause['decision'] and not answered(doc, cause['decision']) and not settled(doc, cause['decision']):
         raise ValueError(f"Wait for a human answer to {cause['decision']}")
+    if also := also_asked(doc, row):
+        raise ValueError(f"Wait for an answer to {', '.join(also)}")
     release(doc, key)
 
 

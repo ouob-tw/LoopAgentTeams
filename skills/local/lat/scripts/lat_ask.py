@@ -83,6 +83,15 @@ def regions(card):
     return title, selectable, recommendation, details, visuals or ''
 
 
+def assemble(title, body, recommendation, details, visuals):
+    """Put the parts `regions` took apart back into one card."""
+    card = '\n\n'.join(filter(None, [
+        f'## {title}\n' + body.strip('\n'), recommendation,
+        details and f'【詳細資訊】\n{details}\n【詳細資訊結束】', visuals]))
+    sections(card)
+    return card
+
+
 def found(selectable):
     return re.findall(SINGLE, selectable, re.M), re.findall(MULTI, selectable, re.M)
 
@@ -113,11 +122,7 @@ def help_card(card):
                          'omit the options and the tool adds it')
     if fixed == selectable:
         return card
-    parts = [f'## {title}\n{fixed.strip(chr(10))}', recommendation,
-             details and f'【詳細資訊】\n{details}\n【詳細資訊結束】', visuals]
-    card = '\n\n'.join(filter(None, parts))
-    sections(card)
-    return card
+    return assemble(title, fixed, recommendation, details, visuals)
 
 
 def choices(card, category, free_text):
@@ -142,6 +147,11 @@ def choices(card, category, free_text):
 
 def fields(text):
     return dict(re.findall(r'^- ([\w -]+): (.+)$', text.split('\n## ', 1)[0], re.M))
+
+
+def voting(data):
+    """Whether a background vote still decides who answers this question (#975)."""
+    return data.get('status') == 'pending' and data.get('advisor') == 'voting'
 
 
 def shared(workspace):
@@ -274,12 +284,13 @@ def needs_block(workspace, sid, row, key=None, replaces=None):
     return item['status'] not in ('done', 'cancelled')
 
 
-def finish_pending(workspace, sid, key, title, body, row, owner=None, replaces=None):
+def finish_pending(workspace, sid, key, title, body, row, owner=None, replaces=None, listed=True):
     try:
         if row is not None:
             import lat_ledger
             lat_ledger.block_question(workspace, sid, row, key, *([replaces] if replaces else []))
-        publish(workspace, sid, key, title, body, owner)
+        if listed:
+            publish(workspace, sid, key, title, body, owner)
     except (OSError, ValueError) as error:
         raise ValueError(f'{key} pending. Stop dependent work and retry ask --publish {key}: {error}') from error
 
@@ -325,7 +336,8 @@ def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
         except FileExistsError:
             continue
     if status == 'pending':
-        finish_pending(workspace, sid, key, title, body, row if block_row else None, owner, replaces)
+        finish_pending(workspace, sid, key, title, body, row if block_row else None, owner, replaces,
+                       listed=advisor != 'voting')
     return key
 
 
@@ -827,6 +839,13 @@ def submit(args):
         data = fields(text)
         if data.get('session') != sid or data.get('status') != 'pending' or data.get('version') != 'r1':
             raise ValueError('Republish only your own pending r1 question')
+        if voting(data):  # The user answers this one now, so its vote may no longer settle it.
+            with locked(decision(workspace, args.publish)):
+                current = decision(workspace, args.publish).read_text()
+                if not voting(fields(current)):
+                    raise ValueError(f'The vote on {args.publish} just ended. Read its record and retry')
+                replace(decision(workspace, args.publish),
+                        current.replace('- advisor: voting\n', '- advisor: needs-human\n', 1))
         card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
         card = upgrade_escalation(decision(workspace, args.publish), card)
         heading, _, body = card.partition('\n')
