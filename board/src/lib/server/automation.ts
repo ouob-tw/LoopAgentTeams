@@ -67,6 +67,8 @@ import {
 	controllerMessage,
 	cutReason,
 	decideQuestion,
+	NO_QUESTION,
+	openCards,
 	firstMessage,
 	reportNote,
 	GONE_AT_RESTART,
@@ -1195,7 +1197,11 @@ export function createAutomation(options: {
 				replying: () => replying.has(run.id),
 				asked: (said) => {
 					// The new LAT's DECIDE: names question IDs: the user sees their titles (#936).
-					const question = task.agent!.unattended ? decideQuestion(said, expandHome(task.agent!.folder, home)) : said;
+					const folder = expandHome(task.agent!.folder, home);
+					// A bare DECIDE: (#977): the cards the hook made for it are this session's pending records.
+					const sessionId = latest(run).sessionId;
+					const cards = task.agent!.unattended && said === NO_QUESTION && sessionId ? openCards(folder, sessionId) : null;
+					const question = task.agent!.unattended ? decideQuestion(cards ?? said, folder) : said;
 					const asks = [...(latest(run).asks ?? []), { question, askedAt: now() }];
 					const asked = record(run, { asks });
 					publish();
