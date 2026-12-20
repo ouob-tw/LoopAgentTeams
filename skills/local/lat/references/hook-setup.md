@@ -50,11 +50,11 @@ fi
 
 It refuses held commits and controller pushes that `preauth do` did not start. Never use `--no-verify`. The legacy commit-msg hook (`lat-commit-ref.py`) keeps checking that ticket-branch commits cite the ticket.
 
-## Advisors and the third vote
+## Advisor setup
 
-Check that `hcom-spawn/scripts/spawn.py plan advisor-codex`, `plan advisor-claude` and `plan advisor-claude-unattended` print the expected models. Advisors run Codex and Claude in print mode.
+Check that `hcom-spawn/scripts/spawn.py plan advisor-codex`, `plan advisor-claude` and `plan advisor-claude-unattended` print the expected models. LAT runs Codex, Claude and Antigravity in parallel for each advisor vote.
 
-The third vote uses [agy](https://antigravity.google/docs/cli/getting-started): install it with `curl -fsSL https://antigravity.google/cli/install.sh | bash`, put `~/.local/bin` on the controller's PATH, run `agy login` interactively and confirm `agy models` lists `gemini-4-hydrogen-medium`. LAT calls `agy --model gemini-4-hydrogen-medium -p <prompt>`. Without it, deadlocks go to the user.
+Antigravity uses [agy](https://antigravity.google/docs/cli/getting-started): install it with `curl -fsSL https://antigravity.google/cli/install.sh | bash`, put `~/.local/bin` on the controller's PATH, run `agy login` interactively and confirm `agy models` lists `gemini-4-hydrogen-medium`. LAT calls `agy --model gemini-4-hydrogen-medium -p <prompt>`. If agy is unavailable, including when it runs out of quota, Codex and Claude both have to agree. See [Questions and advisors](questions.md#categories) for the voting rules.
 
 ## Board helper
 
