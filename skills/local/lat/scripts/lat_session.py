@@ -22,7 +22,6 @@ import urllib.request
 CLIENTS = {'codex': 'CODEX_THREAD_ID', 'claude': 'CLAUDE_CODE_SESSION_ID', 'agy': 'ANTIGRAVITY_CONVERSATION_ID'}
 EVENTS = {'SessionStart': '^(compact|resume)$', 'Stop': None, 'UserPromptSubmit': None,
           'PreToolUse': 'Bash|Write|Edit|MultiEdit|NotebookEdit|apply_patch|Agent|Task', 'PostToolUse': 'Write|Edit|MultiEdit|apply_patch'}
-LEGACY = Path.home() / '.agents/skills/lat-legacy/scripts/lat-session.py'
 SETUP_TEMPLATES = Path(__file__).resolve().parents[1] / 'templates'
 
 
@@ -258,21 +257,13 @@ def session(args):
         workspace = args.workspace.resolve(strict=True)
         if record.get('status') != 'active':
             agent = os.environ.get('HCOM_INSTANCE_NAME', sid)
-            if args.client == 'agy' and getattr(args, 'legacy', False):
-                raise ValueError('Legacy LAT has no agy client; activate LAT 2 instead')
-            if args.client != 'agy' and (getattr(args, 'legacy', False)
-                                         or (path.parents[1] / 'legacy-only').exists()):
-                from lat_rollback import activate_legacy
-                activate_legacy(args.client, workspace, agent)
-                activation_setup(workspace, sid)
-                return clear_start(path)
             number, ledger = lat_ledger.activate(workspace, sid, agent, args.integration_branch)
             write(path, dict(version=2, client=args.client, session_id=sid, status='active',
                              workspace=str(workspace), agent=agent, round=number, ledger=ledger,
                              started_at_utc=lat_ledger.now()))
             clear_start(path)
             activation_setup(workspace, sid)
-        elif record['workspace'] != str(workspace) or getattr(args, 'legacy', False):
+        elif record['workspace'] != str(workspace):
             raise ValueError('Deactivate the current workspace first')
         else:
             agent = record['agent']
@@ -355,37 +346,6 @@ def recover(record):
                                                   additionalContext='\n'.join(parts))), ensure_ascii=False))
 
 
-def legacy_session(client, sid, cwd, state):
-    """Look in the shared checkout, older local records and the v1 workspace index."""
-    from lat_ask import shared
-    reports = Path(os.environ.get('LAT_REPORTS_DIR') or state / 'lat/reports')
-    index = reports / f'{sid}.workspace.json'
-    roots = []
-    if cwd and Path(cwd).is_absolute():
-        start = Path(cwd).resolve()
-        roots.append(next((p for p in (start, *start.parents) if (p / '.git').exists()), start))
-    try:
-        entry = json.loads(index.read_text())
-        if entry.get('client') == client and entry.get('session_id') == sid:
-            roots.append(Path(entry['workspace']))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        pass
-    for root in roots:
-        if not root.is_absolute():
-            continue
-        for folder in (shared(root), root / '.lat'):
-            try:
-                old = json.loads((folder / 'sessions' / f'{sid}.json').read_text())
-            except FileNotFoundError:
-                continue
-            except (OSError, ValueError):
-                return True  # Let v1 report a damaged recovery record.
-            if not isinstance(old, dict):
-                return True
-            return old if (old.get('client'), old.get('session_id')) == (client, sid) else False
-    return False
-
-
 GIT_WORD = re.compile(r'(?<![\w./-])git(?![\w.-])')
 
 
@@ -425,17 +385,16 @@ def branch_drift(record, payload, path):
 
 
 def hook(client):
-    raw = sys.stdin.buffer.read()
-    payload = json.loads(raw)
+    payload = json.loads(sys.stdin.buffer.read())
     if payload.get('hook_event_name') != 'Stop':
-        return route(client, raw, payload)
+        return route(client, payload)
     import lat_links
     path = session_path(client, payload.get('session_id'))
     marker = path.parents[1] / 'links' / path.name
     if lat_links.added(marker, payload):
         return  # The reply before it passed every check and was recorded.
     with redirect_stdout(io.StringIO()) as answer:
-        code = route(client, raw, payload)
+        code = route(client, payload)
     output = answer.getvalue()
     if not code:
         try:
@@ -454,14 +413,12 @@ def stop_workspace(client, payload, path):
         record = json.loads(path.read_text())
     except FileNotFoundError:
         record = {}
-    if record.get('status') != 'active':
-        record = legacy_session(client, payload['session_id'], payload.get('cwd'), path.parents[2])
-    if isinstance(record, dict) and record.get('workspace'):
+    if record.get('status') == 'active' and record.get('workspace'):
         return record['workspace']
     return root(client == 'claude' and os.environ.get('CLAUDE_PROJECT_DIR') or payload.get('cwd'))
 
 
-def route(client, raw, payload):
+def route(client, payload):
     sid = payload.get('session_id')
     path = session_path(client, sid)
     try:
@@ -472,25 +429,9 @@ def route(client, raw, payload):
             record.get('status')) != (2, client, sid, 'active'):
         import lat_autostart
         event = payload.get('hook_event_name')
-        # Legacy hooks only ever saw Bash here; edits reach the router for the start guard (#933).
-        legacy_edit = event == 'PreToolUse' and payload.get('tool_name', 'Bash') != 'Bash'
-        # Legacy LAT predates agy and has no agy client, so agy sessions only use LAT 2 (#945).
-        legacy_only = client != 'agy' and (path.parents[1] / 'legacy-only').exists()
-        legacy = client != 'agy' and legacy_session(client, sid, payload.get('cwd'), path.parents[2])
-        # An ended legacy controller ignores prompts, so `/lat` there starts a new one (#933).
-        restart = (event == 'UserPromptSubmit' and lat_autostart.command(payload.get('prompt'))
-                   and lat_autostart.user_facing(payload) and legacy is not True
-                   and not (legacy and legacy.get('status') == 'active'))
-        if (legacy or legacy_only) and not restart:
-            if legacy_edit:
-                return 0
-            result = subprocess.run([sys.executable, LEGACY, 'hook', '--client', client], input=raw,
-                                    stdout=subprocess.PIPE)
-            print(result.stdout.decode(), end='')
-            return result.returncode
         # A fresh session has no controller duties until activation; `/lat` activates it here.
         if event == 'UserPromptSubmit':
-            return lat_autostart.prompt(client, payload, path, legacy_only)
+            return lat_autostart.prompt(client, payload, path)
         if event == 'PreToolUse':
             return lat_autostart.guard(client, payload, path)
         return
@@ -523,7 +464,7 @@ USER_REQUEST = re.compile(
     r'|(?<!沒有)(?<!沒)(?<!不需要)(?<!不需)(?<!不用)(?<!不必)(?<!無需)(?:等|待)[你您][^，。；,;]{0,6}?(?:看|確認|回覆|回答|答|核准|決定|選|處理|解鎖)')
 
 
-# The question and masks come from experiment #957. Keep this block in sync with LAT legacy.
+# The question and masks come from experiment #957.
 DECISION_MODEL = 'liquid/d1.3-20261210'
 DECISION_TIMEOUT = 2
 DECISION_QUESTION = {
@@ -833,8 +774,6 @@ def lat_handler(handler):
 def install(args):
     if args.client == 'agy':
         raise ValueError('Install agy hooks with host-guard/scripts/agy-hook.py install')
-    if not LEGACY.is_file():
-        raise ValueError(f'Install legacy LAT at {LEGACY} before enabling the router')
     path = (args.codex_home / 'hooks.json' if args.client == 'codex'
             else args.claude_settings).expanduser()
     original = path.read_bytes() if path.exists() else None
@@ -881,7 +820,6 @@ def register(groups):
     start.add_argument('--integration-branch')
     start.add_argument('--duty-text')
     start.add_argument('--duty-expected')
-    start.add_argument('--legacy', action='store_true', help='Activate legacy LAT instead (as /lat-legacy does)')
     duty = actions.add_parser('duty', help='Update the active controller’s board duty')
     duty.add_argument('--workspace', type=Path, default=Path.cwd())
     duty.add_argument('--text', required=True)
@@ -890,7 +828,7 @@ def register(groups):
     stop.add_argument('--force-unfinished', action='store_true')
     stop.add_argument('--reason')
     actions.add_parser('hook', help='Route a client hook payload from stdin')
-    setup = actions.add_parser('install', help='Replace legacy hook commands with the router')
+    setup = actions.add_parser('install', help='Register the router in the client hooks')
     setup.add_argument('--codex-home', type=Path, default=os.environ.get('CODEX_HOME', '~/.codex'))
     setup.add_argument('--claude-settings', type=Path, default='~/.claude/settings.json')
     for action in actions.choices.values():

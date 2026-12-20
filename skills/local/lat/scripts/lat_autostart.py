@@ -1,7 +1,6 @@
 """Start LAT from the user's own prompt (#933), decided by code rather than the model.
 
-`/lat` (or `/lat2`, `$lat` on Codex) activates LAT 2 in the hook and `/lat-legacy` activates legacy
-LAT. In a LAT workspace an inactive user-facing session may make small changes: the hook measures
+`/lat` (or `/lat2`, `$lat` on Codex) activates LAT in the hook. In a LAT workspace an inactive user-facing session may make small changes: the hook measures
 what the conversation changed in the workspace's repository and refuses more past FILES or LINES (#950).
 After a change request, merging, pushing, deploying and installing also wait for LAT.
 `.lat/autostart-off` turns this off for a workspace, `不用 LAT` for one session.
@@ -20,7 +19,7 @@ import unicodedata
 LAT = Path(__file__).resolve().with_name('lat.py')
 SKILL = LAT.parents[1] / 'SKILL.md'
 COMMAND = re.compile(r'\s*(?:<command-message>[^<]*</command-message>\s*)?'
-                     r'(?:<command-name>/(lat|lat2|lat-legacy)</command-name>|[/$](lat|lat2|lat-legacy)(?=\s|$))')
+                     r'(?:<command-name>/lat2?</command-name>|[/$]lat2?(?=\s|$))')
 OPT_OUT = re.compile(r'(?:不用|不要|別用|不需要|免|先不)\s*(?:開|啟用|走|用)?\s*LAT|\b(?:no|without|skip)\s+LAT\b', re.I)
 # Per clause: a change verb always counts. A word that also names a thing counts unless it is followed
 # by a noun (部署紀錄, deploy logs) or comes after a lookup verb (查一下更新紀錄, explain the build).
@@ -83,10 +82,8 @@ OPERATORS = {'|', '||', '&', '&&', ';', ';;', '(', ')', '\n', '|&'}
 
 
 def command(prompt):
-    """The skill a prompt starts with: 'lat' (LAT 2), 'lat-legacy' or None."""
-    match = COMMAND.match(prompt) if isinstance(prompt, str) else None
-    if match:
-        return 'lat-legacy' if 'lat-legacy' in match.groups() else 'lat'
+    """Whether a prompt starts with the LAT command."""
+    return isinstance(prompt, str) and bool(COMMAND.match(prompt))
 
 
 def change_request(prompt):
@@ -343,15 +340,14 @@ def save(session_file, **values):
     write(state_path(session_file), dict(load(session_file), **values))
 
 
-def activate_command(client, workspace, legacy=False):
+def activate_command(client, workspace):
     return shlex.join(['uv', 'run', '--no-project', 'python', str(LAT), 'session', 'activate',
-                       '--client', client, '--workspace', str(workspace), *(['--legacy'] if legacy else [])])
+                       '--client', client, '--workspace', str(workspace)])
 
 
-def activate(client, sid, workspace, legacy):
+def activate(client, sid, workspace):
     from lat_session import CLIENTS
-    shown = activate_command(client, workspace, legacy)
-    name = 'legacy LAT' if legacy else 'LAT 2'
+    shown = activate_command(client, workspace)
     try:
         result = subprocess.run([sys.executable, str(LAT), *shlex.split(shown)[5:]], text=True,
                                 capture_output=True, timeout=120, cwd=workspace,
@@ -360,11 +356,10 @@ def activate(client, sid, workspace, legacy):
     except (OSError, subprocess.SubprocessError) as error:
         output, failed = str(error), True
     if failed:
-        return False, (f'LAT hook: the {name} controller did NOT start for this session.\n{output}\n'
+        return False, (f'LAT hook: the LAT 2 controller did NOT start for this session.\n{output}\n'
                 f'Fix the cause above, then run `{shown}` before working on the request.')
-    rules = '' if legacy else f' Rules: {SKILL}.'
-    return True, (f'LAT hook: started the {name} controller for this session with `{shown}`; do not run it again.'
-            f'{rules}\n{output}')
+    return True, (f'LAT hook: started the LAT 2 controller for this session with `{shown}`; do not run it again. '
+            f'Rules: {SKILL}.\n{output}')
 
 
 def context(text):
@@ -598,15 +593,15 @@ def changed(bases, workspace, targets, own):
     return found
 
 
-def prompt(client, payload, session_file, legacy_only):
-    """UserPromptSubmit for a session without an active LAT 2 or legacy controller."""
+def prompt(client, payload, session_file):
+    """UserPromptSubmit for a session without an active LAT controller."""
     text, sid = payload.get('prompt'), payload.get('session_id')
     workspace = root(payload.get('cwd'))
     if not isinstance(text, str) or not user_facing(payload):
         return
-    if skill := command(text):
+    if command(text):
         # A successful activation clears the start instruction itself; a failed one keeps it.
-        return context(activate(client, sid, workspace, skill == 'lat-legacy' or legacy_only)[1])
+        return context(activate(client, sid, workspace)[1])
     folder = lat_folder(workspace)
     if not folder or automated():
         return

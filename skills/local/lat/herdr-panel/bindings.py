@@ -106,14 +106,6 @@ def _bindings_path(config_dir=None):
     return directory / "bindings.json"
 
 
-class LegacyBindingsError(ValueError):
-    def __init__(self, count):
-        self.count = count
-        super().__init__(
-            f"legacy bindings ignored ({count}); each LAT controller must rebind"
-        )
-
-
 def _read_bindings(path):
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -121,10 +113,8 @@ def _read_bindings(path):
         return {}
     if not isinstance(payload, dict) or not isinstance(payload.get("bindings", {}), dict):
         raise ValueError("invalid bindings file")
-    bindings = payload.get("bindings", {})
-    if payload.get("version") != 2 and bindings:
-        raise LegacyBindingsError(len(bindings))
-    return bindings
+    # Entries of another version name no session; each controller binds again on activation.
+    return payload.get("bindings", {}) if payload.get("version") == 2 else {}
 
 
 def _write_bindings(path, bindings):
@@ -143,34 +133,10 @@ def _safe_controller_name(hcom_name):
     return safe
 
 
-def legacy_questions_path(workspace, hcom_name):
-    """The root ``.lat`` file bindings made before ``.lat/questions/``; never moved or rewritten."""
-    workspace = Path(workspace).expanduser().resolve()
-    return workspace / ".lat" / f"questions-{_safe_controller_name(hcom_name)}.md"
-
-
-def new_questions_path(workspace, hcom_name):
+def controller_questions_path(workspace, hcom_name):
     """The ``.lat/questions/`` file of this name, in the ``.lat`` every worktree shares."""
     workspace = Path(workspace).expanduser().resolve()
     return shared_lat_dir(workspace) / QUESTIONS_DIR / f"{_safe_controller_name(hcom_name)}.md"
-
-
-def controller_questions_path(workspace, hcom_name):
-    """The questions file a new binding of this name in this workspace gets.
-
-    That is the ``.lat/questions/`` file, unless the older root file still has a
-    question waiting for an answer or for recording: that one stays in use until
-    they are done.
-    """
-    legacy = legacy_questions_path(workspace, hcom_name)
-    try:
-        open_questions = any(
-            question["status_label"] == "待答"
-            for question in parse_questions(legacy.read_text(encoding="utf-8"))
-        )
-    except FileNotFoundError:
-        open_questions = False
-    return legacy if open_questions else new_questions_path(workspace, hcom_name)
 
 
 def bind_controller(
@@ -193,31 +159,18 @@ def bind_controller(
         "client": client,
         "session_id": session_id,
         "workspace": str(workspace),
-        "questions_path": None,
+        "questions_path": str(controller_questions_path(workspace, hcom_name)),
         "herdr_workspace": herdr_workspace,
         "herdr_tab": herdr_tab,
         "herdr_pane": herdr_pane,
     }
     path = _bindings_path(config_dir)
     with _path_lock(path):
-        legacy_ignored = 0
-        try:
-            bindings = _read_bindings(path)
-        except LegacyBindingsError as error:
-            legacy_ignored = error.count
-            bindings = {}
+        bindings = _read_bindings(path)
         replaced = bindings.get(session_id)
-        # A session already bound is in the same round, which keeps its file.
-        same_round = replaced and all(
-            replaced.get(key) == binding[key] for key in ("hcom_name", "workspace")
-        )
-        binding["questions_path"] = (
-            replaced["questions_path"] if same_round
-            else str(controller_questions_path(workspace, hcom_name))
-        )
         bindings[session_id] = binding
         _write_bindings(path, bindings)
-    return binding, replaced, legacy_ignored
+    return binding, replaced
 
 
 def unbind_controller(session_id, *, config_dir=None):
@@ -324,21 +277,12 @@ def _show_notification(text, env=None):
         return "unknown"
 
 
-class JournalSession(dict):
-    """Only a validated LAT 2 session may select the journal reader or grant writer."""
-
-
 def session_record(workspace, session_id):
-    """A controller's session record.
+    """A controller's session record, or None when this workspace has none.
 
-    LAT 2 keeps the client record in XDG state and round journals in the workspace.
-    An active original session takes over after rollback. Its record may be shared.
+    LAT keeps the client record in XDG state and round journals in the workspace.
     """
     workspace = Path(workspace)
-    name = f"{session_id}.json"
-    record_path = shared_lat_dir(workspace) / "sessions" / name
-    if not record_path.exists():
-        record_path = workspace / ".lat/sessions" / name
     for client in CLIENTS:
         state = session_path(client, session_id)
         if not state.is_file():
@@ -349,10 +293,6 @@ def session_record(workspace, session_id):
         if (record.get("version"), record.get("session_id"), record.get("workspace")) != (
                 2, session_id, str(workspace.resolve())):
             continue
-        if record.get("status") != "active" and record_path.exists():
-            legacy = json.loads(record_path.read_text())
-            if legacy.get("status") == "active":
-                return legacy
         number = record.get("round")
         if not isinstance(number, int) or number < 1 or not record.get("agent"):
             raise ValueError(f"Invalid session record at {state}")
@@ -362,15 +302,18 @@ def session_record(workspace, session_id):
         if record.get("ledger") != snapshot(number):
             raise ValueError("Session and ledger paths disagree")
         history = [{"ledger_path": snapshot(n)} for n in range(1, number)]
-        return JournalSession(record, ledger_path=record["ledger"], history=history,
+        return dict(record, ledger_path=record["ledger"], history=history,
                     hcom_name=record["agent"], state_path=str(state),
                     decisions_path=str(shared_lat_dir(workspace) / "decisions"))
-    return json.loads(record_path.read_text())
+    return None
 
 
 def _binding_decisions_path(binding):
     """The decisions directory in the bound controller's session record."""
-    return Path(session_record(binding["workspace"], binding["session_id"])["decisions_path"])
+    record = session_record(binding["workspace"], binding["session_id"])
+    if record is None:
+        raise ValueError(f"no session record for {binding['session_id']}")
+    return Path(record["decisions_path"])
 
 
 def _bound_decisions_path(questions_path, config_dir=None):

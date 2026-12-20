@@ -11,7 +11,6 @@ import unittest
 from datetime import datetime, timezone
 
 LAT = Path(__file__).resolve().parents[1]
-OLD = LAT.parents[1] / 'local/lat-legacy'
 HELPER = LAT / 'herdr-panel/lat_panel.py'
 
 
@@ -90,8 +89,7 @@ echo '{"delivered_to":["orch"]}'
         for counts in (stages, updated['ledger']['finding_summary']):
             self.assertEqual({v['stage']: v['count'] for v in counts}, {'review': 1, 'impl': 1})
 
-    def test_legacy_ticket_display_matches_original_helper(self):
-        # Use an original writer for the sealed row, then change only Git and deployment history.
+    def test_ticket_state_follows_git_and_deploy_history(self):
         def git(*args):
             return subprocess.check_output(['git', *args], cwd=self.root, env=self.env, text=True).strip()
 
@@ -103,145 +101,53 @@ echo '{"delivered_to":["orch"]}'
         git('commit', '-qm', 'delivery', '--allow-empty')
         sha = git('rev-parse', 'HEAD')
         git('switch', '-q', 'dev')
-        lat = self.root / '.lat'
-        path = lat / 'ledgers/old-r1.json'
-        (lat / 'sessions').mkdir()
-        (lat / 'sessions/old.json').write_text(json.dumps(dict(ledger_path=str(path))))
-        opts = [self.opts[0], '--session-id=old', self.opts[2]]
-        card = lat / 'card.md'
-        card.write_text('- agent：orch\n- model：sample high\n- status：dispatched\n')
-        agents = self.root / 'agents-by-name.json'
-        agents.write_text('{}')
-        self.env.update(LAT_LEDGER_HCOM_AGENTS=str(agents), LAT_LEDGER_NOW='2026-01-01T00:00:00Z')
-
-        def write(*args):
-            self.cli(OLD / 'scripts/lat-ledger.py', *args, '--ledger', path, '--by=orch')
-
-        write('init', self.opts[0], '--integration-branch=dev')
-        write('add', '--ticket=#894', '--stage=impl', '--evidence=commit', '--branch=topic')
-        write('assign', '1', '--agent=orch', '--card', card)
-        write('start', '1', '--eta=+30m')
-        write('review-result', '--row=1', '--reviewer=peer', '--finding=丙:edge')
-        self.env.update(LAT_LEDGER_NOW='2026-01-01T00:15:00Z')
-        write('done', '1', '--commit', sha)
+        self.cli(LAT / 'scripts/lat.py', 'session', 'deactivate')
+        self.cli(LAT / 'scripts/lat.py', 'session', 'activate', '--integration-branch=dev')
+        for args in (['add', '--ticket=#894', '--stage=impl', '--evidence=commit', '--branch=topic', '--model=sample'],
+                     ['start', '1', '--eta=+30m'],
+                     ['review-result', '--row=1', '--reviewer=peer', '--finding=丙:edge', '--final'],
+                     ['done', '1', '--commit', sha]):
+            self.cli(LAT / 'scripts/lat.py', 'ledger', *args)
         for state in ('done', 'merged', 'deployed'):
             if state == 'merged':
                 git('merge', '-q', '--no-ff', '--no-edit', 'topic')
             if state == 'deployed':
-                (lat / 'deploy-history.jsonl').write_text(json.dumps(dict(
+                (self.root / '.lat/deploy-history.jsonl').write_text(json.dumps(dict(
                     action='deploy-prod', result='succeeded', commit=git('rev-parse', 'HEAD'))))
-            def display(helper):
-                [result] = self.board('ledger', *opts, helper=helper)['ledgers']
-                self.assertEqual(result['status'], 'ok', result)
-                return result['ledger']
-            expected = display(OLD / 'herdr-panel/lat_panel.py')
-            ticket = expected['tickets'][0]
+            [result] = self.board('ledger', *self.opts)['ledgers']
+            self.assertEqual(result['status'], 'ok', result)
+            [ticket] = result['ledger']['tickets']
             self.assertEqual(ticket['state'], state)
-            self.assertTrue(ticket['settings'] and ticket['times'] and ticket['now'])
-            self.assertEqual(display(HELPER), expected)
+            self.assertTrue(ticket['times'] and ticket['now'])
 
-    def test_legacy_seal_history_reread_and_rollback(self):
-        # Adapted from test_lat_panel_board.LedgerTests and LedgerRoundsTests.
-        folder = self.root / '.lat/sessions'
-        folder.mkdir()
-        first, second = [self.root / f'.lat/ledgers/old-r{n}.json' for n in (1, 2)]
-        (folder / 'old.json').write_text(json.dumps(dict(
-            session_id='old', status='active', workspace=str(self.root), ledger_path=str(second),
-            history=[dict(ledger_path=str(first))])))
+    def test_data_of_removed_lat_versions_is_passed_by(self):
+        """A v1 session record, ledger, grant and binding stay on disk and show nothing (#962)."""
+        files = {'sessions/old.json': dict(session_id='old', client='codex', status='active', hcom_name='gone',
+                                           workspace=str(self.root), ledger_path=str(self.root / '.lat/ledgers/old-r1.json'),
+                                           decisions_path=str(self.root / '.lat/decisions'), history=[]),
+                 'ledgers/old-r1.json': dict(version=1, items=[]), 'unattended/old-r1.json': dict(versions=[])}
+        for name, value in files.items():
+            path = self.root / '.lat' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(value))
+        (self.root / '.lat/questions-gone.md').write_text('## Old\nD0 · r1 · 待答\n\n答覆：\n\n- [ ] 送出\n')
+        for sid, name in (('old', 'gone'), ('sid', 'orch')):
+            self.cli(HELPER, 'bind', '--hcom-name', name, '--client=codex', self.opts[0], f'--session-id={sid}',
+                     '--herdr-workspace=w', '--herdr-tab=t', '--herdr-pane=p')
+        self.assertEqual([c['hcom_name'] for c in self.board('list')['controllers']], ['orch'])
         opts = [self.opts[0], '--session-id=old', self.opts[2]]
-        def legacy(path, *args):
-            self.cli(OLD / 'scripts/lat-ledger.py', *args, '--ledger', path, '--by=orch')
-        for path in (first, second):
-            legacy(path, 'init', self.opts[0])
-        [earlier] = self.board('ledger-rounds', *opts)['earlier']
-        self.assertEqual((earlier['round'], earlier['status']), (1, 'ok'))
-        [current] = self.board('ledger', *opts)['ledgers']
-        self.assertEqual(current['ledger']['items'], [])
-        legacy(second, 'add', '--ticket=#903', '--stage=impl', '--evidence=commit')
-        broken = self.root / 'offline.py'
-        broken.write_text('raise SystemExit(1)')
-        self.cli(broken, 'board', 'ledger', *opts, code=1)
-        for helper in (HELPER, OLD / 'herdr-panel/lat_panel.py'):
-            [result] = self.board('ledger', *opts, helper=helper)['ledgers']
-            self.assertEqual(result['ledger']['items'][0]['ticket'], '#903')
-            [status] = self.board('unattended', *opts, helper=helper)['unattended']
-            self.assertEqual(status['state'], 'none', status)
-        [unsupported] = self.board('ledger', *self.opts, helper=OLD / 'herdr-panel/lat_panel.py')['ledgers']
-        self.assertEqual(unsupported['status'], 'error')
-        self.form(opts, 'old', 'create', helper=OLD / 'herdr-panel/lat_panel.py')
-        grant = self.root / '.lat/unattended/old-r2.json'
-        original = grant.read_bytes()
-        refusal = self.board('unattended-grant', *opts, '--', 'close', '--reason=off', code=1)
-        self.assertEqual(refusal['status'], 'refused')
-        self.assertIn('lat-unattended.py', refusal['reason'])
-        for helper in (HELPER, OLD / 'herdr-panel/lat_panel.py'):
-            [status] = self.board('unattended', *opts, helper=helper)['unattended']
-            self.assertEqual(status['state'], 'active', status)
-        self.assertEqual(grant.read_bytes(), original)
-        decisions = self.root / '.lat/decisions'
-        decisions.mkdir(exist_ok=True)
-        (decisions / 'D8.md').write_text('- session: old\n- status: assumed\n- grant: r2 v1\n'
-                                        '- advisor: proxy assume-defaults\n- choice: A\n')
-        session = folder / 'old.json'
-        record = json.loads(session.read_text())
-        record.pop('unattended')
-        session.write_text(json.dumps(record))
-        defaults = self.root / '.lat/preauth.toml'
-        defaults.write_text('[unattended]\nmode = "manual"\n')
-        [goal] = self.board('review', *opts)['view']['goals']
-        self.assertEqual(goal['end_reason'], 'mode-manual')
-        self.assertIsNotNone(goal['ended_at'])
-        stamps = [self.board('unattended', *opts)['unattended'][0]['review']['stamp']
-                  for _ in range(2)]
-        self.assertEqual(*stamps)
-        self.assertEqual(grant.read_bytes(), original)
-        defaults.write_text('[unattended]\nmode = "unattended"\n')
-        expired = json.loads(original)
-        expired['versions'][0]['started_at'] = '2000-01-01T00:00:00+00:00'
-        grant.write_text(json.dumps(expired))
+        self.assertEqual(self.board('ledger', *opts)['ledgers'], [dict(session_id='old', status='none')])
+        rounds = self.board('ledger-rounds', *opts)
+        self.assertEqual((rounds['status'], rounds['earlier']), ('ok', []))
         [status] = self.board('unattended', *opts)['unattended']
-        self.assertEqual(status['state'], 'none')
-        self.assertEqual(status['review']['delegated'], [])
-        self.assertEqual(json.loads(grant.read_text()), expired)
-        second.write_text(second.read_text() + ' ')
-        [bad] = self.board('ledger', *opts)['ledgers']
-        self.assertIn('seal mismatch', bad['reason'])
-        first.with_suffix('.json.journal.jsonl').write_text('{}\n')
-        [bad] = self.board('ledger-rounds', *opts)['earlier']
-        self.assertIn('journal does not end', bad['reason'])
-
-    def test_legacy_grant_writes_use_the_installed_delegate(self):
-        session = self.root / '.lat/sessions/old.json'
-        session.parent.mkdir()
-        install = self.root / '.agents/skills/lat-legacy'
-        install.parent.mkdir(parents=True)
-        install.symlink_to(OLD, target_is_directory=True)
-        session.write_text(json.dumps(dict(session_id='old', status='active', skill_dir=str(install),
-                                           workspace=str(self.root), history=[])))
-        opts = [self.opts[0], '--session-id=old', self.opts[2]]
-        self.form(opts, 'old', 'create')
-        self.form(opts, 'old', 'update')
-        [active] = self.board('unattended', *opts)['unattended']
-        self.assertEqual(active['version']['version'], 2)
-        review = self.root / '.lat/unattended/old-r1-review.md'
-        self.assertFalse(review.exists())
-        self.assertIn(str(review), active['files'])
-        ended = self.board('unattended-grant', *opts, '--', 'close', '--reason=off')
-        self.assertEqual(ended['ended']['end_reason'], 'off')
-        [closed] = self.board('unattended', *opts, helper=OLD / 'herdr-panel/lat_panel.py')['unattended']
-        self.assertEqual(closed['state'], 'none')
-        self.assertFalse((self.root / '.lat/v2/unattended/old-r1.json').exists())
-        review.write_text('# Existing review\n')
-        for directory in (install, self.root / 'retired'):
-            self.env.update(LAT_BOARD_LAT_DIR=str(directory))
-            [status] = self.board('unattended', *opts)['unattended']
-            self.assertEqual(status['review']['state'], 'ok', status)
-            self.assertEqual(status['files'].count(str(review)), 1)
-            self.assertEqual(self.board('review', *opts)['path'], str(review))
-        unchanged = (session.read_bytes(), review.read_bytes())
-        refusal = self.board('unattended-grant', *opts, '--', 'close', '--reason=off', code=1)
-        self.assertIn('lat-unattended.py', refusal['reason'])
-        self.assertEqual(unchanged, (session.read_bytes(), review.read_bytes()))
+        self.assertEqual((status['status'], status['state']), ('ok', 'none'))
+        self.assertEqual(self.board('review', *opts)['path'], None)
+        [entry] = self.board('answered', self.opts[0], '--hcom-name=gone')['files']
+        self.assertEqual((entry['questions'], entry['error']), ([], None))
+        self.assertEqual(self.board('unattended-grant', *opts, '--', 'close', '--reason=off', code=1)['status'], 'refused')
+        bindings = self.root / 'plugin/bindings.json'
+        bindings.write_text(json.dumps(dict(bindings={'/work': dict(hcom_name='gone')})))
+        self.assertEqual(self.board('list')['controllers'], [])
 
     def test_worktree_uses_its_own_repository_for_merge_and_deploy(self):
         self.check_worktree_repository()
@@ -296,9 +202,8 @@ exec {shlex.quote(shutil.which('git'))} "$@"
             self.assertIn('- status: answered', (decisions / f'{key}.md').read_text())
         key = 'D1'
         answer()
-        for helper in (HELPER, OLD / 'herdr-panel/lat_panel.py'):
-            [question] = self.board('questions', f'--questions={path}', helper=helper)['questions']
-            self.assertEqual(question['status'], 'recorded')
+        [question] = self.board('questions', f'--questions={path}')['questions']
+        self.assertEqual(question['status'], 'recorded')
         [manual] = self.board('unattended', *self.opts)['unattended']
         self.assertEqual(manual['state'], 'none')
         entry = LAT / 'scripts/lat.py'
@@ -314,7 +219,7 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         self.board('unattended-grant', *self.opts, '--', 'close', '--reason=off')
         self.assertEqual(self.board('unattended', *self.opts)['unattended'][0]['state'], 'none')
 
-    def form(self, opts, sid, op, helper=HELPER):
+    def form(self, opts, sid, op):
         log = self.root / 'lat/board/sent-log.jsonl'
         log.parent.mkdir(parents=True, exist_ok=True)
         request = dict(kind='unattended-request', id=op, controllerId=sid, op=op,
@@ -325,9 +230,9 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         source = 'board-form' if op == 'create' else 'user-edit'
         args = ['unattended-grant', *opts, '--', op, f'--goal={op}', '--done=ok',
                 '--scope', 'prototype', '--max-hours=2', f'--source={source}']
-        refused = self.board(*args, '--evidence=board-action:missing', helper=helper, code=1)
+        refused = self.board(*args, '--evidence=board-action:missing', code=1)
         self.assertEqual(refused['status'], 'refused')
-        self.board(*args, f'--evidence=board-action:{op}', helper=helper)
+        self.board(*args, f'--evidence=board-action:{op}')
 
     def test_scheduled_grant_uses_active_version_and_board_evidence(self):
         main = self.root / 'main'
@@ -447,11 +352,10 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         args = ['preauth-write', '--layer=global', '--expected-sha256=' + layer['sha256'],
                 '--changes={"actions":{"merge":{"allow":true,"branches":["dev"]}}}']
         saved = self.board(*args)
-        old = OLD / 'herdr-panel/lat_panel.py'
-        self.assertEqual(self.board(*args, code=1), self.board(*args, helper=old, code=1))
+        self.assertEqual(self.board(*args, code=1)['status'], 'conflict')
         malformed = ['unattended-settings-write', '--layer=global', '--changes={}',
                      '--expected-sha256=' + layer['sha256']]
-        self.assertEqual(self.board(*malformed, code=1), self.board(*malformed, helper=old, code=1))
+        self.assertEqual(self.board(*malformed, code=1)['status'], 'refused')
         self.assertTrue(saved['settings']['layers']['global']['actions']['merge']['allow'])
         settings = self.board('unattended-settings')['global']
         self.board('unattended-settings-write', '--layer=global',
@@ -468,7 +372,6 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         for command in (args, ['unattended-settings-write', '--layer=global',
                                '--expected-sha256=' + settings['sha256'], '--changes={"max_hours":7}']):
             invalid = self.board(*command, code=1)
-            self.assertEqual(invalid, self.board(*command, helper=old, code=1))
             self.assertEqual(invalid['status'], 'invalid')
             self.assertIn('malformed TOML', invalid['problems'][0])
             self.assertEqual(config.read_text(), '[broken')

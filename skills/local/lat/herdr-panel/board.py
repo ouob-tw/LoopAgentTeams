@@ -10,7 +10,6 @@ import threading
 import time
 
 from questions import (
-    QUESTIONS_DIR,
     QuestionAnswer,
     _RECOMMENDED,
     _answer_label,
@@ -45,13 +44,12 @@ from bindings import (
     _submitted_answers,
     _undelivered_answers,
     controller_questions_path,
-    legacy_questions_path,
     list_bindings,
     mark_notification_pending,
     notification_is_pending,
     record_submitted_answers,
     send_pending_notification,
-    JournalSession, session_record,
+    session_record,
 )
 from lat_preauth import run_cli
 
@@ -158,35 +156,23 @@ def board_questions(questions_path):
     ]
 
 
-def _name_files(questions_path):
-    """The root file and the ``questions/`` file of one name in one ``.lat``, older first."""
-    path = Path(questions_path)
-    if path.parent.name == QUESTIONS_DIR:
-        return [path.parent.parent / f"questions-{path.stem}.md", path]
-    if path.name.startswith("questions-"):
-        return [path, path.parent / QUESTIONS_DIR / path.name.removeprefix("questions-")]
-    return [path]
-
-
-def _answered_questions(questions_path, older=()):
-    """The answered questions of this file, of the other location's file of its name and of
-    ``older`` files: a controller's earlier rounds may have used another one."""
+def _answered_questions(questions_path):
+    """The answered questions of this file and its archive."""
     latest = {}
-    asked_times = {}
     # The archive holds older sections than the file; a later section of an ID replaces any
     # earlier one, and one that is not an answered, recorded question leaves nothing for it.
-    for questions in dict.fromkeys([*map(Path, older), *_name_files(questions_path)]):
-        for path in (_archive_path(questions), questions):
-            try:
-                document = path.read_text(encoding="utf-8")
-            except FileNotFoundError:
-                continue
-            for section in _sections(document):
-                latest.pop(section["id"], None)
-                answer, _ = _answer_text_and_note(section["answer"] or "")
-                if section["status"] == "recorded" and answer:
-                    latest[section["id"]] = section
-        asked_times.update(_asked_times(questions))
+    questions = Path(questions_path)
+    for path in (_archive_path(questions), questions):
+        try:
+            document = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        for section in _sections(document):
+            latest.pop(section["id"], None)
+            answer, _ = _answer_text_and_note(section["answer"] or "")
+            if section["status"] == "recorded" and answer:
+                latest[section["id"]] = section
+    asked_times = _asked_times(questions)
     return [_board_question(section, asked_times) for section in latest.values()]
 
 
@@ -197,10 +183,8 @@ def board_answered(questions_paths, controllers=()):
     hcom_name)`` in ``controllers`` as ``controller_questions_path`` names it;
     those entries also carry their ``workspace`` and ``hcom_name``, so the board
     finds an unbound controller's file without naming it itself. Each file gets
-    the latest section of every question ID in it or its ``-archive`` file, or in
-    the other location's file of the same name (root ``.lat`` or
-    ``.lat/questions/``) and its archive, when that section is recorded with an
-    answer. A file that cannot be read, or a
+    the latest section of every question ID in it or its ``-archive`` file when
+    that section is recorded with an answer. A file that cannot be read, or a
     name that makes no file name, sets only its own ``error``; a file that does
     not exist has no questions.
     """
@@ -211,17 +195,16 @@ def board_answered(questions_paths, controllers=()):
         entry = {"questions_path": None, "workspace": workspace, "hcom_name": hcom_name}
         try:
             path = controller_questions_path(workspace, hcom_name)
-            older = [legacy_questions_path(workspace, hcom_name)]
         except (OSError, ValueError) as error:
             files.append({**entry, "questions": [], "error": str(error)})
             continue
-        files.append(_answered_entry(path, {**entry, "questions_path": str(path)}, older))
+        files.append(_answered_entry(path, {**entry, "questions_path": str(path)}))
     return files
 
 
-def _answered_entry(path, entry, older=()):
+def _answered_entry(path, entry):
     try:
-        return {**entry, "questions": _answered_questions(path, older), "error": None}
+        return {**entry, "questions": _answered_questions(path), "error": None}
     except (OSError, ValueError) as error:
         return {**entry, "questions": [], "error": str(error)}
 
@@ -236,6 +219,8 @@ def _notification_owed(questions_path, state_dir):
 
 def board_controllers(*, config_dir=None, state_dir=None):
     """Return every bound controller with the current revision of each question.
+
+    A binding without a session record is left out: its controller belongs to a LAT that is gone.
 
     A questions file that cannot be read sets only its own controller's
     ``error``; a controller that has not asked anything yet has no questions.
@@ -252,6 +237,11 @@ def board_controllers(*, config_dir=None, state_dir=None):
         pending = {}
     controllers = []
     for binding in list_bindings(config_dir=config_dir):
+        try:
+            if session_record(binding["workspace"], binding["session_id"]) is None:
+                continue
+        except (OSError, ValueError):
+            pass  # A damaged record still belongs to a controller; its reads say what is wrong.
         controller = {
             **binding,
             "notification_pending": (
@@ -341,13 +331,8 @@ def board_unattended(controllers, seconds=LEDGERS_SECONDS):
             # The round had a grant, so it may have a review: its summary rides with the status, and
             # its file joins the files to watch, so a change to it reaches the board's pages.
             result["review"], path = review_summary(workspace, session_id, deadline - time.monotonic())
-            files = result["files"]
-            # Watch the original Markdown review even before its first item creates it.
-            suffix = f"/.lat/unattended/{session_id}-r{result['round']}.json"
-            expected = next((f[:-5] + "-review.md" for f in files if f.endswith(suffix)), None)
-            for source in (path, expected):
-                if source and source not in files:
-                    files.append(source)
+            if path and path not in result["files"]:
+                result["files"].append(path)
         return {**result, "session_id": session_id}
 
     results = _side_by_side(controllers, read, seconds)
@@ -421,7 +406,7 @@ def board_review(workspace, session_id, seconds=LEDGERS_SECONDS):
 def board_ledger(workspace, session_id, *, deadline=None):
     """One controller's work ledger, as ``lat-ledger show --json`` prints it.
 
-    ``status`` is ``ok`` with ``ledger``, ``none`` when the session record names no ledger,
+    ``status`` is ``ok`` with ``ledger``, ``none`` when there is no session record,
     or ``error`` with the ``reason`` the record or the ledger could not be read.
     ``ledger_path`` is there whenever the record names one, so the board can watch it.
     """
@@ -433,20 +418,19 @@ def board_ledger(workspace, session_id, *, deadline=None):
         record = session_record(workspace, session_id)
     except (OSError, ValueError) as error:
         return {"session_id": session_id, "status": "error", "reason": f"讀不到 session 紀錄：{error}"}
-    path = record.get("ledger_path") if isinstance(record, dict) else None
-    if not path:
+    if record is None:
         return {"session_id": session_id, "status": "none"}
-    return {"session_id": session_id, "ledger_path": str(path),
-            **_show_ledger(path, deadline, isinstance(record, JournalSession))}
+    path = record["ledger_path"]
+    return {"session_id": session_id, "ledger_path": path, **_show_ledger(path, deadline)}
 
 
-def _show_ledger(path, deadline, modern):
-    """Use the session format, never fall back to unsigned snapshots on a failed check."""
+def _show_ledger(path, deadline):
+    """Never fall back to unsigned snapshots on a failed check."""
     left = LEDGER_READ_SECONDS if deadline is None else min(LEDGER_READ_SECONDS, deadline - time.monotonic())
     if left <= 0:
         return {"status": "error", "reason": _TIME_UP}
     try:
-        output = run_cli([sys.executable, str(LEDGER_TOOL), str(path), "v2" if modern else "v1"],
+        output = run_cli([sys.executable, str(LEDGER_TOOL), str(path)],
                          timeout=left, failure="lat-ledger show")
         return {"status": "ok", "ledger": json.loads(output)}
     except ValueError as error:
@@ -467,9 +451,7 @@ def board_ledger_rounds(workspace, session_id, known=(), seconds=LEDGERS_SECONDS
     if not _SESSION_ID.fullmatch(session_id):
         return {"session_id": session_id, "status": "error", "reason": f"不是 session ID：{session_id}"}
     try:
-        record = session_record(workspace, session_id)
-        if not isinstance(record, dict):
-            raise ValueError("不是 JSON 物件")
+        record = session_record(workspace, session_id) or {}
     except (OSError, ValueError) as error:
         return {"session_id": session_id, "status": "error", "reason": f"讀不到 session 紀錄：{error}"}
     history = record.get("history")
@@ -484,7 +466,7 @@ def board_ledger_rounds(workspace, session_id, known=(), seconds=LEDGERS_SECONDS
     known = {str(path) for path in known}
     unread = [entry for entry in earlier if entry["ledger_path"] not in known]
     reads = _side_by_side([(entry["ledger_path"], None) for entry in unread],
-                          lambda path, _, *, deadline: _show_ledger(path, deadline, isinstance(record, JournalSession)), seconds)
+                          lambda path, _, *, deadline: _show_ledger(path, deadline), seconds)
     shown = {entry["ledger_path"]: read or {"status": "error", "reason": _TIME_UP}
              for entry, read in zip(unread, reads)}
     return {"session_id": session_id, "status": "ok",

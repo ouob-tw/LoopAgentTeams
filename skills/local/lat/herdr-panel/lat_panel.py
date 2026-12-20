@@ -1,4 +1,4 @@
-"""Herdr bindings and the board's JSON commands. Publish questions with lat.py ask."""
+"""Herdr bindings, chat answers and the board's JSON commands. Publish questions with lat.py ask."""
 import argparse
 from datetime import datetime
 import json
@@ -12,12 +12,14 @@ sys.path[:0] = [str(here), str(here.parent / 'scripts')]
 import bindings
 from bindings import (bind_controller, unbind_controller, resolve_session_binding, resolve_binding,
                       list_bindings, mark_notification_pending, mark_submit_notification_pending,
-                      notification_is_pending, record_submitted_answers, send_pending_notification)
+                      notification_is_pending, record_submitted_answers, refresh_status_display,
+                      send_pending_notification)
 from questions import (ANSWER_SOURCES, QuestionAnswer, AnswerFormatError, parse_questions,
                        malformed_submission_ids, question_section_sha256, parse_question_options,
                        question_context, question_details, question_visuals, question_recommendation,
                        parse_question_answer, render_answer_area, write_question_answer,
-                       submit_question_answers, save_panel_edit, archive_recorded_questions, prune_reports)
+                       submit_question_answers, save_panel_edit, archive_recorded_questions, prune_reports,
+                       record_chat_answer)
 from transcript import board_launch_args, board_provider, board_tracked_pid, board_transcript
 from board import (LEDGERS_SECONDS, answer_and_notify, board_answered, board_controllers,
                    board_find_answer, board_ledger_rounds, board_ledgers, board_questions,
@@ -157,6 +159,13 @@ def _build_parser():
     resolve = commands.add_parser("resolve")
     resolve.add_argument("--herdr-workspace", default=os.environ.get("HERDR_WORKSPACE_ID"))
     resolve.add_argument("--session-id")
+    question = commands.add_parser("question").add_subparsers(dest="question_command", required=True)
+    record_chat = question.add_parser("record-chat", help="Record an answer the user gave in chat")
+    record_chat.add_argument("--questions", required=True, type=Path)
+    record_chat.add_argument("--decisions", required=True, type=Path)
+    record_chat.add_argument("--id", required=True)
+    record_chat.add_argument("--text", required=True, help="The user's words, verbatim")
+    record_chat.add_argument("--source", required=True, help="Session and message the answer came from")
     board = commands.add_parser("board")
     board_commands = board.add_subparsers(dest="board_command", required=True)
     board_commands.add_parser("list")
@@ -243,15 +252,21 @@ def main(argv=None):
     if args.command == "board":
         return _run_board(args)
     try:
+        if args.command == "question":
+            print(json.dumps(record_chat_answer(args.questions, args.decisions, args.id, args.text,
+                                                args.source), ensure_ascii=False))
+            shown = refresh_status_display(args.questions)
+            if shown["status"] == "failed":
+                print(f"lat-panel: sidebar not updated: {shown['reason']}", file=sys.stderr)
+            return 0
         if args.command == "bind":
-            binding, replaced, legacy_ignored = bind_controller(
+            binding, replaced = bind_controller(
                 args.hcom_name, args.client, args.session_id, args.workspace,
                 args.herdr_workspace, args.herdr_tab, args.herdr_pane,
             )
             print(json.dumps({
                 "binding": binding,
                 "replaced": replaced,
-                "legacy_ignored": legacy_ignored,
             }, ensure_ascii=False))
             return 0
         if args.command == "unbind":

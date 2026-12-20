@@ -1,4 +1,4 @@
-"""CLI timelines adapted from local/lat-legacy/tests/test_lat_watch.py."""
+"""Stall watch timelines through the CLI."""
 from contextlib import redirect_stdout, redirect_stderr
 from datetime import datetime
 import io

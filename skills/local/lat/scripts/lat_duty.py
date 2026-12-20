@@ -1,4 +1,4 @@
-"""Board duty uses the same report directory, lock and displayed length as legacy LAT."""
+"""Board duty uses the same report directory, lock and displayed length as the board."""
 from datetime import datetime, timezone
 import fcntl
 import ipaddress

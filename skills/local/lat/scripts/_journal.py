@@ -36,8 +36,6 @@ def locked(path):
 
 
 def append(path, tip, doc, action):
-    if path.with_suffix('.rollback').exists():
-        raise ValueError('Round frozen for rollback. Continue on the legacy ledger.')
     entry = dict(seq=tip['seq'] + 1, prev=tip['hash'], action=action, doc=doc)
     entry['hash'] = digest(entry)
     with path.with_suffix('.jsonl').open('ab') as log:

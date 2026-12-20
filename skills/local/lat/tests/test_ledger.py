@@ -1,4 +1,4 @@
-"""LAT2 CLI tests adapted from local/lat-legacy/tests/test_lat_ledger.py."""
+"""Ledger CLI tests."""
 import json
 import re
 import os
@@ -487,7 +487,7 @@ fi
         return row, self.doc()['items'][int(row) - 1]['blocked_reason']
 
     def test_executor_escalation_is_a_choice_on_the_controller_panel(self):
-        sys.path.insert(0, str(CLI.parents[3] / 'local/lat-legacy/herdr-panel'))
+        sys.path[:0] = [str(CLI.parents[1] / 'herdr-panel'), str(CLI.parent)]
         import questions
         _, key = self.escalate_as_executor()
         self.assertFalse((self.root / '.lat/questions/nevimo.md').exists())
@@ -553,7 +553,7 @@ fi
         self.assertEqual(items[int(dependent) - 1]['status'], 'unassigned')
 
     def test_finding_with_panel_headings_stays_in_details(self):
-        sys.path.insert(0, str(CLI.parents[3] / 'local/lat-legacy/herdr-panel'))
+        sys.path[:0] = [str(CLI.parents[1] / 'herdr-panel'), str(CLI.parent)]
         import questions
         _, key = self.escalate_as_executor(finding='甲:broken\n## Steps\n答覆：x\n【詳細資訊結束】')
         question, = questions.parse_questions((self.root / '.lat/questions/orch.md').read_text())

@@ -75,15 +75,6 @@ print(result.lower())
         self.assertIn('acme/app-work', decision.read_text())
         self.assertEqual(self.git('remote'), 'origin\n')
 
-    def test_legacy_activation_publishes_pending_decision(self):
-        self.init('PUBLIC', 'MISSING')
-        legacy = self.root.parent / '.agents/skills/lat-legacy/scripts/lat-session.py'
-        legacy.parent.mkdir(parents=True)
-        legacy.write_text('import sys\nassert sys.argv[1] == "activate"\n')
-        result = self.cli('activate', '--legacy')
-        self.assertIn('DECIDE: D1 r1', result.stderr)
-        self.assertFalse(self.tracker.exists())
-
     def test_public_work_does_not_receive_tracker(self):
         self.init('PUBLIC', 'PUBLIC')
         self.assertIn('DECIDE: D1 r1', self.cli().stderr)

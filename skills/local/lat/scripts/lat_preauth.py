@@ -4,7 +4,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import fcntl
-import hashlib
 import importlib.util
 import json
 import os
@@ -22,6 +21,7 @@ try:
     from lat_session import CLIENTS, session_path
 except ModuleNotFoundError:
     from lat import CLIENTS, session_path
+from _lat_common import run_cli, shared_lat_dir
 
 _UNSET = object()
 
@@ -63,20 +63,6 @@ def write_text_atomic(path, text, *, expected=_UNSET, mode=None):
             temporary.unlink(missing_ok=True)
 
 
-def run_cli(command, *, timeout, failure=None, env=None):
-    """Return stdout or raise ValueError using the watcher's error format."""
-    try:
-        result = subprocess.run(command, text=True, capture_output=True, timeout=timeout, env=env)
-    except subprocess.TimeoutExpired as error:
-        raise ValueError(f'{" ".join(command[:2])} timed out after {timeout} seconds') from error
-    except OSError as error:
-        raise ValueError(f'{failure or command[0] + " failed"}: {error}') from error
-    if result.returncode:
-        detail = result.stderr.strip() or result.stdout.strip() or f'exit {result.returncode}'
-        raise ValueError(f'{failure or command[0] + " failed"}: {detail}')
-    return result.stdout
-
-
 def hcom_send_name(name, agents):
     """The name HCOM records as the sender for `name` in `hcom list --json` output: the base
     name of a tagged instance, else `name` itself."""
@@ -84,16 +70,6 @@ def hcom_send_name(name, agents):
         if item.get('name') == name and isinstance(item.get('base_name'), str):
             return item['base_name']
     return name
-
-
-def shared_lat_dir(workspace):
-    """One .lat per repository, in the main checkout; linked worktrees share it."""
-    workspace = Path(workspace)
-    if (workspace / '.git').is_file():
-        common = run_cli(['git', '-C', str(workspace), 'rev-parse',
-                          '--git-common-dir'], timeout=10).strip()
-        return (workspace / common).resolve().parent / '.lat'
-    return workspace / '.lat'
 
 
 class DecisionStatus(NamedTuple):
@@ -605,52 +581,18 @@ def is_round_ticket(ref, tickets, own=None):
 
 
 def repo_ledgers(top):
-    """(file name, ledger, legacy) for each verified LAT ledger of this repo."""
+    """(file name, ledger) for each verified LAT ledger of this repo."""
     for path in sorted((shared_lat_dir(top) / 'v2/ledgers').glob('*.json')):
         from lat_ledger import read
         try:
-            yield path.name, read(path), False
+            yield path.name, read(path)
         except (ValueError, OSError):
             continue  # Unverified snapshots never supply evidence.
-    for path in sorted((shared_lat_dir(top) / 'ledgers').glob('*.json')):
-        if (sealed := sealed_legacy_ledger(path)) is not None:
-            yield path.name, sealed, True
-
-
-def last_line(path, chunk=65536):
-    """The last non-empty line of a file, read backwards from its end (journals grow large)."""
-    with path.open('rb') as stream:
-        end = stream.seek(0, os.SEEK_END)
-        data = b''
-        while end > 0:
-            start = max(0, end - chunk)
-            stream.seek(start)
-            data = stream.read(end - start) + data
-            end = start
-            lines = data.rstrip(b'\n').split(b'\n')
-            if len(lines) > 1 or end == 0:
-                return lines[-1]
-    raise IndexError('empty journal')
-
-
-def sealed_legacy_ledger(path):
-    """A legacy LAT ledger whose bytes match the seal on the last line of its journal, the
-    legacy tool's own check that the last write finished; None when it does not or cannot."""
-    try:
-        raw = path.read_bytes()
-        last = last_line(path.with_name(path.name + '.journal.jsonl'))
-        if json.loads(last).get('seal') != hashlib.sha256(raw).hexdigest():
-            return None
-        doc = json.loads(raw)
-    except (OSError, ValueError, IndexError, AttributeError):
-        return None
-    return doc if isinstance(doc, dict) else None
 
 
 def unpushed_commit_problems(top, version, ledger, branch=None):
     """Commits the remotes lack must each reference a ticket that is on a work ledger of this
-    repo (`ledger`, this round's, or any in `.lat/v2/ledgers/`; a sealed legacy ledger in
-    `.lat/ledgers/` counts only for the project's own tracker). A ticket-less merge passes as a
+    repo (`ledger`, this round's, or any in `.lat/v2/ledgers/`). A ticket-less merge passes as a
     sync merge when each parent is on a remote or an unpushed commit that passed, and at least
     one parent is such an unpushed commit.
     A commit with no ticket text whose ticket is still known (derived_tickets) is the agent's to
@@ -659,10 +601,7 @@ def unpushed_commit_problems(top, version, ledger, branch=None):
     name of each other ledger to the ticket numbers that were found only there."""
     own = own_tracker(top)
     own_tickets = round_tickets(ledger)
-    # A legacy ledger speaks only for the project's own tracker, on both sides of the match.
-    others = [(name, {ticket for ticket in round_tickets(other)
-                      if not legacy or ticket[0] in ('', own)}, legacy)
-              for name, other, legacy in repo_ledgers(top)]
+    others = [(name, round_tickets(other)) for name, other in repo_ledgers(top)]
     log = git(top, 'log', '--reverse', '--topo-order', '--format=%H%x1f%P%x1f%s%x1f%B%x1e',
               version, '--not', '--remotes')
     if log is None:
@@ -670,13 +609,13 @@ def unpushed_commit_problems(top, version, ledger, branch=None):
     entries = [entry.split('\x1f', 3)
                for entry in filter(None, (part.strip('\n') for part in log.split('\x1e')))]
     unpushed_shas = {sha for sha, *_ in entries}
-    known = known_repos(own, own_tickets, *(tickets for _, tickets, _ in others))
+    known = known_repos(own, own_tickets, *(tickets for _, tickets in others))
     foreign, passed, found, reword = [], set(), {}, []
 
     def on_ledger(ref):
-        return is_round_ticket(ref, own_tickets, own) or any(
-            (not legacy or not ref[0] or ref[0] == own) and is_round_ticket(ref, tickets, own)
-            for _, tickets, legacy in others)
+        return any(is_round_ticket(ref, tickets, own)
+                   for tickets in (own_tickets, *(tickets for _, tickets in others)))
+
     derived = derived_tickets(top, version, entries, on_ledger, ledger, branch, own, known)
     for sha, parents, subject, body in entries:  # parents before children
         refs = commit_refs(body, known)
@@ -684,9 +623,7 @@ def unpushed_commit_problems(top, version, ledger, branch=None):
         for ref in refs:
             if is_round_ticket(ref, own_tickets, own):
                 continue
-            home = next((name for name, tickets, legacy in others
-                         if (not legacy or not ref[0] or ref[0] == own)
-                         and is_round_ticket(ref, tickets, own)), None)
+            home = next((name for name, tickets in others if is_round_ticket(ref, tickets, own)), None)
             if home:
                 found.setdefault(home, set()).add(int(ref[1]))
             else:
@@ -1471,16 +1408,6 @@ def other_controllers(workspace, session, action_repo=None):
     for top in filter(None, (workspace, action_repo)):
         others.extend(r['agent'] for r in session_records(top) if r.get('status') == 'active'
                       and r.get('agent') and r['agent'] != own)
-        # Coexisting LAT 1 controllers need notices too. Never use their grants or ledgers.
-        for path in (shared_lat_dir(top) / 'sessions').glob('*.json'):
-            try:
-                peer = json.loads(path.read_text())
-            except (OSError, ValueError):
-                continue
-            if isinstance(peer, dict) and peer.get('status') == 'active':
-                name = peer.get('hcom_name')
-                if isinstance(name, str) and name and name != own:
-                    others.append(name)
     return own, others
 
 

@@ -150,7 +150,7 @@ else:
         self.assertNotIn('herdr', self.log.read_text())
 
     def test_retro_delivery_gate(self):
-        # Reuse the legacy delivery cases through the public callback supplied to #896.
+        # Delivery cases through the public callback supplied to #896.
         def check(expected):
             self.ledger.write_text(json.dumps(self.doc))
             result = subprocess.run([sys.executable, '-c', """

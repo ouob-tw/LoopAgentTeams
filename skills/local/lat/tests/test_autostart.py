@@ -19,23 +19,6 @@ class Autostart(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
         self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=os.environ['PATH'])
-        self.legacy = self.home / '.agents/skills/lat-legacy/scripts/lat-session.py'
-        self.legacy.parent.mkdir(parents=True)
-        self.legacy.write_text('import sys\nprint("legacy", *sys.argv[1:])\n')
-        self.strict = self.legacy.with_name('strict.py')
-        # Legacy activate's real required options and session ID; prints `legacy activate ...` or fails.
-        self.strict.write_text(
-            'import argparse, os, sys\n'
-            'sys.argv[1:2] == ["activate"] or sys.exit(print("legacy", *sys.argv[1:]))\n'
-            'p = argparse.ArgumentParser()\n'
-            'p.add_argument("action"); p.add_argument("--client", required=True)\n'
-            'for name in ("--workspace", "--progress", "--decisions", "--tasks", "--hcom-name"):\n'
-            '    p.add_argument(name, required=True)\n'
-            'a = p.parse_args()\n'
-            'env = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID"}[a.client]\n'
-            'os.environ.get(env) or sys.exit("no session ID")\n'
-            'os.environ.get("FAIL_LEGACY") and sys.exit("legacy broke")\n'
-            'print("legacy activate --client", a.client, a.hcom_name, os.environ[env])\n')
         self.workspace = self.home / 'project'
         self.workspace.mkdir()
         self.git('init', '-q')
@@ -92,7 +75,7 @@ class Autostart(unittest.TestCase):
             self.assertEqual(self.say(client, '/lat again', sid=sid), '')  # Active: never activates twice.
             self.assertEqual(self.say(client, '修好這個 bug', sid=sid), '')
         for prompt in ('/lat-handover', '/latte', 'run /lat later'):
-            self.assertEqual(lat_autostart.command(prompt), None)
+            self.assertFalse(lat_autostart.command(prompt))
 
     def test_failed_activation_tells_the_fix(self):
         ledgers = self.workspace / '.lat/v2/ledgers'
@@ -103,27 +86,6 @@ class Autostart(unittest.TestCase):
             self.assertIn('did NOT start', text)
             self.assertIn(f'session activate --client {client} --workspace {self.workspace}', text)
             self.assertEqual(self.record(client), {})
-
-    def test_lat_legacy_activates_legacy(self):
-        self.strict.replace(self.legacy)
-        text = self.say('codex', '/lat-legacy 修 bug', env=dict(HCOM_INSTANCE_NAME='lead'))
-        self.assertIn('started the legacy LAT controller', text)
-        self.assertIn('legacy activate --client codex lead s1', text)
-        self.assertEqual(self.record('codex'), {})
-        text = self.say('claude', '/lat-legacy', env=dict(HCOM_INSTANCE_NAME='lead', FAIL_LEGACY='1'))
-        self.assertIn('did NOT start', text)
-        self.assertIn('legacy broke', text)
-        self.assertIn('--legacy', text)
-
-    def test_lat_again_after_an_ended_legacy_controller(self):
-        self.strict.replace(self.legacy)
-        old = self.workspace / '.lat/sessions/s1.json'
-        old.parent.mkdir(parents=True)
-        for client in ('claude', 'codex'):
-            old.write_text(json.dumps(dict(client=client, status='ended', session_id='s1')))
-            self.assertIn('legacy activate', self.say(client, '/lat-legacy', env=dict(HCOM_INSTANCE_NAME='lead')))
-            self.assertIn('started the LAT 2 controller', self.say(client, '/lat'))
-            self.assertEqual(self.record(client)['status'], 'active')
 
     def test_a_change_request_gets_one_sentence_and_small_changes_run(self):
         for client in ('claude', 'codex'):
@@ -378,24 +340,6 @@ class Autostart(unittest.TestCase):
         (self.workspace / '.lat/autostart-off').unlink()
         (self.workspace / '.lat').rmdir()
         self.assertEqual(self.say('claude', request, sid='o3'), '')
-
-    def test_recorded_legacy_sessions_keep_their_hooks(self):
-        old = self.workspace / '.lat/sessions/s1.json'
-        old.parent.mkdir(parents=True)
-        old.write_text('{"client":"codex","status":"active","session_id":"s1"}')
-        result = self.hook('codex', 'UserPromptSubmit', prompt='/lat 修 bug')
-        self.assertTrue(result.stdout.startswith('legacy hook --client codex'))
-        self.assertEqual(self.record('codex'), {})
-        self.assertEqual(self.tool('codex', 'apply_patch').stdout, '')
-
-    def test_legacy_only_keeps_an_active_legacy_controller(self):
-        (self.home / 'lat2/legacy-only').parent.mkdir(parents=True)
-        (self.home / 'lat2/legacy-only').write_text('true')
-        old = self.workspace / '.lat/sessions/s1.json'
-        old.parent.mkdir(parents=True)
-        old.write_text('{"client":"claude","status":"active","session_id":"s1"}')
-        result = self.hook('claude', 'UserPromptSubmit', prompt='/lat')
-        self.assertTrue(result.stdout.startswith('legacy hook --client claude'))
 
     def test_install_moves_the_bash_only_matcher(self):
         for client, config in [('claude', '.claude/settings.json'), ('codex', '.codex/hooks.json')]:

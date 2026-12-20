@@ -1,10 +1,7 @@
-"""Read a sealed original ledger or a verified LAT 2 journal, then group rows for the board."""
+"""Read a verified ledger journal, then group rows for the board."""
 from collections import Counter
 from datetime import datetime, timezone
-import fcntl
-import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -13,7 +10,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import lat_ledger
 from lat_preauth import deploy_history_path, full_success, run_cli, shared_lat_dir
 
-VERSION = 1
 STAGES = {'impl': '實作', 'review': '審查', 'qa-draft': 'QA 草稿', 'qa': '驗收',
           'merge': '整合', 'spec-review': 'Spec 審查', 'research': '研究', 'advisor': '參謀',
           'other': '其他'}
@@ -31,76 +27,10 @@ LEVELS = ('甲', '乙', '丙')
 ZERO_SHOWN = {'review': 'review', 'qa': 'qa', 'post-deploy-user': 'deployed'}
 
 
-def validate(doc):
-    """Raise ValueError naming the first structural problem."""
-    if not isinstance(doc, dict) or doc.get('version') != VERSION:
-        raise ValueError(f'expected an object with version {VERSION}')
-    for key in ('workspace', 'created_at'):
-        if not isinstance(doc.get(key), str):
-            raise ValueError(f'{key} must be a string')
-    if not isinstance(doc.get('history'), list) or not isinstance(doc.get('next_id'), int):
-        raise ValueError('history must be a list and next_id a number')
-    titles = doc.get('titles', {})  # ledgers made before ticket titles have none
-    if not isinstance(titles, dict) or not all(isinstance(v, str) for v in titles.values()):
-        raise ValueError('titles must map tickets to text')
-    for key in ('reviews', 'participants'):  # ledgers made before review results have none
-        entries = doc.get(key, [])
-        if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
-            raise ValueError(f'{key} must be a list of objects')
-    items = doc.get('items')
-    if not isinstance(items, list):
-        raise ValueError('items must be a list')
-    seen = set()
-    for item in items:
-        if not isinstance(item, dict) or not isinstance(item.get('id'), int):
-            raise ValueError('every item needs a numeric id')
-        if item['id'] in seen or item['id'] >= doc['next_id']:
-            raise ValueError(f'item {item["id"]}: duplicate or out-of-range id')
-        seen.add(item['id'])
-        if item.get('status') not in STATUSES or item.get('stage') not in STAGES:
-            raise ValueError(f'item {item["id"]}: unknown status or stage')
-        kinds = item.get('evidence_kinds')
-        if not isinstance(kinds, list) or not kinds or any(k not in KINDS for k in kinds):
-            raise ValueError(f'item {item["id"]}: invalid evidence kinds')
-        if not isinstance(item.get('depends_on'), list) or not isinstance(item.get('history'), list):
-            raise ValueError(f'item {item["id"]}: depends_on and history must be lists')
-        if not isinstance(item.get('evidence'), dict):
-            raise ValueError(f'item {item["id"]}: evidence must be an object')
-    for item in items:
-        if any(dep not in seen for dep in item['depends_on']):
-            raise ValueError(f'item {item["id"]}: depends on a missing item')
-
-def legacy(path):
-    if not path.is_absolute() or not path.is_file():
-        raise ValueError(f'no ledger at {path}')
-    with open(str(path) + '.lock', 'rb') as lock:
-        fcntl.flock(lock, fcntl.LOCK_SH)
-        data = path.read_bytes()
-        doc = json.loads(data)
-        validate(doc)
-        seal = hashlib.sha256(data).hexdigest()
-        if Path(str(path) + '.seal').read_text().strip() != seal:
-            raise ValueError(f'seal mismatch: {path}')
-        with open(str(path) + '.journal.jsonl', 'rb') as stream:
-            stream.seek(0, 2)
-            end = position = stream.tell()
-            tail = b''
-            while position and tail.count(b'\n') < 2:
-                position = max(0, position - 65536)
-                stream.seek(position)
-                tail = stream.read(end - position)
-        if json.loads(tail.rstrip(b'\n').rpartition(b'\n')[2]).get('seal') != seal:
-            raise ValueError(f'journal does not end with this ledger state: {path}')
-    return doc
-
-
-CARD_FIELD = re.compile(r'-\s+([^：:\n]+)[：:]\s*(.*)')
-CARD_CLOSED = ('committed', 'merged', 'completed')
 TICKET_STATES = dict(STATUSES, deployed='已上線', merged='已合併')
 DEPLOY_ACTION = 'deploy-prod'
 QUALIFIED_TICKET = re.compile(r'([\w.-]+/[\w.-]+)#(\d+)')
 UNVERIFIED = '未查證'
-PROBLEMS_FILE = 'problems.jsonl'
 
 loads_time = datetime.fromisoformat
 
@@ -196,34 +126,6 @@ def main_checkouts(doc, item):
     return list(dict.fromkeys(place for place in places if place))
 
 
-def card_status(path):
-    if not path:
-        return None, 'no task card'
-    try:
-        text = Path(path).read_text(encoding='utf-8')
-    except (OSError, UnicodeError):
-        return None, f'task card unreadable: {path}'
-    for line in text.splitlines():
-        match = CARD_FIELD.fullmatch(line.strip())
-        if match and match.group(1).strip().lower() == 'status':
-            return match.group(2).strip(), None
-    return None, f'task card has no status: {path}'
-
-
-def card_mismatch(item):
-    if item['status'] in ('unassigned', 'cancelled'):
-        return None
-    status, problem = card_status(item.get('card'))
-    if problem:
-        return problem
-    closed = status in CARD_CLOSED
-    if item['status'] == 'done' and not closed:
-        return f'card says {status}, ledger says done'
-    if item['status'] != 'done' and closed:
-        return f'card says {status}, ledger says {item["status"]}'
-    return None
-
-
 def settings_text(first, last=None):
     """"model・effort", "model・low→high" when two verified readings differ, with 未查證 when
     the latest reading is not verified."""
@@ -281,44 +183,6 @@ def tests_text(tests):
     if tests.get('reuses'):
         text += f'、沿用先前結果 {tests["reuses"]} 次'
     return text + '，排隊時間沒有紀錄'
-
-
-def read_problem_lines(path):
-    try:
-        raw = path.read_bytes().splitlines()
-    except FileNotFoundError:
-        return []
-    lines = []
-    for number, line in enumerate(raw, 1):
-        try:
-            entry = json.loads(line)
-            if not isinstance(entry, dict) or not isinstance(entry.get('id'), str):
-                raise ValueError('not a problem line')
-            lines.append(entry)
-        except (ValueError, UnicodeError):
-            print(f'lat-ledger: warning: skipped unreadable line {number} of {path}',
-                  file=sys.stderr)
-    return lines
-
-
-def collapse_problems(lines):
-    """{id: problem} in recording order: the record line's fields with each update applied,
-    the resolution of the latest update that gave one, and every line as history."""
-    problems = {}
-    for line in lines:
-        if line.get('op') == 'record':
-            if line['id'] in problems:
-                continue  # an id is given once; a repeat would be a hand edit
-            problem = {key: value for key, value in line.items() if key != 'op'}
-            problem.update(resolution=None, history=[line])
-            problems[line['id']] = problem
-        elif line.get('op') == 'update' and line['id'] in problems:
-            problem = problems[line['id']]
-            problem.update(line.get('changes') or {})
-            if line.get('resolution'):
-                problem['resolution'] = line['resolution']
-            problem['history'].append(line)
-    return problems
 
 
 def problem_view(problem):
@@ -895,16 +759,14 @@ def lateness(item, at):
     return {key: int(value) for key, value in late.items() if value > 0}
 
 
-def show(path, modern):
-    doc = lat_ledger.read(path) if modern else legacy(path)
-    # LAT 2 stores reviews in order without an id and only records a reason on cancellation.
-    if modern:
-        for index, review in enumerate(doc['reviews'], 1):
-            review.setdefault('id', index)
-        for row in doc['items']:
-            row.setdefault('cancel_reason', None)
-    fixed = None if modern else os.environ.get("LAT_LEDGER_NOW")
-    at = optional_time(fixed) or datetime.now(timezone.utc)
+def show(path):
+    doc = lat_ledger.read(path)
+    # The ledger stores reviews in order without an id and only records a reason on cancellation.
+    for index, review in enumerate(doc['reviews'], 1):
+        review.setdefault('id', index)
+    for row in doc['items']:
+        row.setdefault('cancel_reason', None)
+    at = datetime.now(timezone.utc)
     default_repo = lat_ledger.tracker_repo(doc['workspace'])
     groups, rows = {}, []
     for item in doc['items']:
@@ -913,24 +775,17 @@ def show(path, modern):
             groups.setdefault(key, []).append(item)
         view = dict(item, ticket_keys=keys, late_minutes=lateness(item, at),
                     stage_label=STAGES[item['stage']], status_label=STATUSES[item['status']],
-                    card_mismatch=None if modern else card_mismatch(item),
                     change_size_text=size_text(item.get('change_size')), tests_text=tests_text(item.get('tests')),
-                    settings_text=row_settings_text(item))
-        if modern:
-            view['settings_text'] = '・'.join(filter(None, (item.get('model'), item.get('effort'))))
-            parts = [item['progress']] if item['progress'] else []
-            for field in (*lat_ledger.CARD, 'files'):
-                if field != 'model' and (value := item.get(field.replace('-', '_'))):
-                    parts.append(f"{field}: {', '.join(value) if isinstance(value, list) else value}")
-            view['progress'] = ' · '.join(parts)
+                    settings_text='・'.join(filter(None, (item.get('model'), item.get('effort')))))
+        parts = [item['progress']] if item['progress'] else []
+        for field in (*lat_ledger.CARD, 'files'):
+            if field != 'model' and (value := item.get(field.replace('-', '_'))):
+                parts.append(f"{field}: {', '.join(value) if isinstance(value, list) else value}")
+        view['progress'] = ' · '.join(parts)
         rows.append(view)
-    problem_path = shared_lat_dir(doc['workspace']) / PROBLEMS_FILE
-    if modern:
-        keys = {row['id']: row['ticket_keys'][0] for row in rows}
-        problems = {p['id']: dict(p, id=str(p['id']), ticket=keys[p['row']], text=p['description'])
-                    for p in doc['problems']}
-    else:
-        problems = collapse_problems(read_problem_lines(problem_path))
+    keys = {row['id']: row['ticket_keys'][0] for row in rows}
+    problems = {p['id']: dict(p, id=str(p['id']), ticket=keys[p['row']], text=p['description'])
+                for p in doc['problems']}
     tickets = build_tickets(doc, at, problems, groups, default_repo)
     mine = [p for p in problems.values() if p['ticket'] in groups or p.get('ledger') == str(path)]
     summary = stage_counts(mine, {p['stage'] for p in mine} | {
@@ -939,13 +794,13 @@ def show(path, modern):
                 created_at=doc['created_at'], updated_at=doc['updated_at'], items=rows,
                 tickets=tickets, ticket_counts=Counter(t['state'] for t in tickets),
                 reviews=doc.get('reviews', []), participants=doc.get('participants', []),
-                problems=[problem_view(p) for p in mine], problems_path=None if modern else str(problem_path),
+                problems=[problem_view(p) for p in mine],
                 finding_summary=summary, deploy_step=any(step['key'] == 'deployed' for ticket in tickets
                                                        for step in ticket['steps']))
 
 
 if __name__ == '__main__':
     try:
-        print(json.dumps(show(Path(sys.argv[1]), sys.argv[2] == 'v2'), ensure_ascii=False))
+        print(json.dumps(show(Path(sys.argv[1])), ensure_ascii=False))
     except (OSError, ValueError, KeyError, TypeError) as error:
         sys.exit(str(error))

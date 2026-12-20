@@ -1,4 +1,4 @@
-"""PreToolUse checks adapted from legacy LAT's gh issue close hook."""
+"""PreToolUse checks on gh issue close."""
 import json
 from pathlib import Path
 import re
