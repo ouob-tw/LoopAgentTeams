@@ -1,5 +1,6 @@
 """Standalone Claude and Codex transcript readers."""
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -638,6 +639,10 @@ def current_settings(client, records):
 _BARE_LABEL = re.compile(r"DECIDE:(?!.*\br[0-9]+\b).*")
 
 
+def _above_label(text):
+    return text.rstrip().rpartition("\n")[0].rstrip()
+
+
 def _name_cards(items, session_id, env):
     """Give a reply that ended in a bare ``DECIDE:`` the question IDs its report names.
 
@@ -658,13 +663,23 @@ def _name_cards(items, session_id, env):
                 try:
                     report = json.loads(line)
                     if report["tag"] == "DECIDE":
-                        named[report["message"].rstrip().rpartition("\n")[0].rstrip()] = report["message"]
+                        named.setdefault(_above_label(report["message"]), []).append(
+                            (datetime.fromisoformat(report["time"]), report["message"]))
                 except (ValueError, LookupError, TypeError, AttributeError):
                     continue
     except OSError:
         return
-    for item in bare:
-        item["text"] = named.get(item["text"].rstrip().rpartition("\n")[0].rstrip(), item["text"])
+    # The same words can be sent twice: a reply's report comes after it and before its next copy.
+    later = {}
+    for item in reversed(bare):
+        body = _above_label(item["text"])
+        try:
+            said = datetime.fromisoformat(item["time"])
+            item["text"] = next((message for at, message in named.get(body, ())
+                                 if said <= at and (body not in later or at < later[body])), item["text"])
+        except (ValueError, TypeError):
+            continue
+        later[body] = said
 
 
 def board_transcript(client, session_id, *, before=None, limit=TRANSCRIPT_PAGE_TEXTS, env=None):
@@ -691,10 +706,10 @@ def board_transcript(client, session_id, *, before=None, limit=TRANSCRIPT_PAGE_T
     skipped += dropped
     for seq, item in enumerate(items):
         item["seq"] = seq
+    _name_cards(items, session_id, env)
     end = len(items) if before is None else max(0, min(before, len(items)))
     texts = [item["seq"] for item in items[:end] if item["kind"] != "tool"]
     start = texts[-limit] if len(texts) > limit else 0
-    _name_cards(items[start:end], session_id, env)
     return {
         "status": "ok",
         "path": str(path),

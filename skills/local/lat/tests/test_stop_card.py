@@ -1,4 +1,5 @@
 """Question cards written in the reply (#975). Fake advisors, hcom and gh; temporary home only."""
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -33,12 +34,16 @@ class StopCard(Base):
         self.bin.mkdir()
         self.env.update(PATH=f"{self.bin}:{os.environ['PATH']}", FAKE=str(self.bin), HCOM_INSTANCE_NAME='orch')
         # Advisors answer once `go` exists, so a test decides when the vote ends.
-        for tool in ('codex', 'claude', 'agy'):
-            self.fake(tool, 'cat >/dev/null; echo $$ >> "$FAKE/voters"\n'
+        for tool, usage in (('codex', '"exec --ephemeral "*" -"'), ('claude', '"-p --no-session-persistence "*'),
+                            ('agy', '"--model "*" -p "*')):
+            self.fake(tool, f'case "$*" in {usage}) ;; *) exit 2;; esac\n'
+                            'cat >/dev/null; echo $$ >> "$FAKE/voters"\n'
                             'while [ -d "$FAKE" ] && [ ! -e "$FAKE/go" ]; do sleep 0.02; done; cat "$FAKE/vote"')
-        self.fake('hcom', 'printf "%s\\n" "$*" >> "$FAKE/hcom.log"; [ ! -e "$FAKE/hcom-down" ]')
+        self.fake('hcom', 'case "$*" in "send @orch --intent inform --from lat-ask --name orch -- "?*) ;; *) exit 2;; esac\n'
+                          'printf "%s\\n" "$*" >> "$FAKE/hcom.log"; [ ! -e "$FAKE/hcom-down" ]')
         self.fake('herdr', 'exit 1')
-        self.fake('gh', 'echo \'{"body":"- [ ] works","state":"OPEN","labels":[]}\'')
+        self.fake('gh', 'case "$*" in "issue view "[0-9]*" --json "*|"api repos/"*) ;; *) exit 2;; esac\n'
+                        'echo \'{"body":"- [ ] works","state":"OPEN","labels":[]}\'')
         self.vote('human')
         self.addCleanup(self.finish)
         self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
@@ -60,6 +65,11 @@ class StopCard(Base):
 
     def rows(self):
         return [(r['status'], r['blocked_reason']) for r in json.loads(self.lat('ledger', 'show').stdout)['items']]
+
+    def answer(self, key):
+        path = self.home / f'.lat/decisions/{key}.md'
+        path.write_text(path.read_text().replace('- status: pending', '- status: answered')
+                        + '\n## 答覆（r1，測試）\n\n- 答覆：A\n')
 
     def made(self):
         return sorted((self.home / '.lat/decisions').glob('D*.md'))
@@ -116,9 +126,95 @@ class StopCard(Base):
         data.update(stop_hook_active=True, last_assistant_message='票號連結：[#21](https://github.com/o/r/issues/21)')
         self.assertEqual(self.cli('hook', '--client', 'codex', data=json.dumps(data)), '')
         self.assertEqual(len(self.made()), 1)
-        items = [dict(kind='assistant', text=text) for text in ('別的訊息\n\nDECIDE:', CHOICE, 'DECIDE: D7 r1')]
+        self.assertEqual(self.named(('別的訊息\n\nDECIDE:', 0), (CHOICE, 0), ('DECIDE: D7 r1', 0)),
+                         ['DECIDE:', 'DECIDE: D1 r1', 'DECIDE: D7 r1'])
+
+    def named(self, *replies):
+        items = [dict(kind='assistant', text=text, time=datetime.fromtimestamp(at, timezone.utc).isoformat())
+                 for text, at in replies]
         transcript._name_cards(items, 'session1', self.env)
-        self.assertEqual([item['text'].splitlines()[-1] for item in items], ['DECIDE:', 'DECIDE: D1 r1', 'DECIDE: D7 r1'])
+        return [item['text'].splitlines()[-1] for item in items]
+
+    def test_same_request_after_an_answer_is_a_new_card_with_its_own_message(self):
+        self.stop(HELP)
+        path = self.home / '.lat/decisions/D1.md'
+        path.write_text(path.read_text().replace('- status: pending', '- status: answered'))
+        between = time.time()
+        self.stop(HELP)
+        self.assertEqual(len(self.made()), 2)
+        self.assertEqual(self.named((HELP, 0), (HELP, between), (HELP, time.time() + 60)),
+                         ['DECIDE: D1 r1', 'DECIDE: D2 r1', 'DECIDE:'])
+
+    def test_only_the_same_question_shares_a_card(self):
+        self.row('21')
+        self.row('21', 'qa')
+        self.stop(CHOICE + ' row 1')
+        self.stop(CHOICE.replace('樣張', '外框') + ' row 1')
+        self.stop(CHOICE + ' row 2')
+        self.assertEqual(len(self.made()), 3)
+        self.assertEqual(self.rows(), [('blocked', 'D1'), ('blocked', 'D3')])
+        twice = HELP.partition('\n\n')[2].rpartition('\n')[0].strip()
+        self.stop(f'{twice}\n\n{twice}\n\nDECIDE: none')
+        self.assertEqual(len(self.made()), 4)
+
+    def test_dependent_row_waits_for_its_own_question(self):
+        self.row('20')
+        self.row('21', 'impl', '--depends', '1')
+        self.stop(HELP + ' row 1')
+        self.stop(HELP.replace('agy', 'codex') + ' row 2')
+        self.answer('D1')
+        self.lat('ledger', 'unblock', '1')
+        self.assertEqual(self.rows(), [('unassigned', None), ('blocked', 'D2')])
+
+    def test_reopened_second_question_blocks_the_row_again(self):
+        self.row('21')
+        self.vote('A')
+        (self.bin / 'go').touch()
+        self.stop(CHOICE.replace('\n\nDECIDE:', '\n\n## 要用哪種字體？\n#21 要用。\n\n- A. 黑體\n- B. 明體\n\nDECIDE:'))
+        self.finish()
+        self.assertEqual(self.rows(), [('unassigned', None)])
+        self.assertEqual(self.lat('ask', '--reopen', 'D2').stdout, 'DECIDE: D2 r1\n')
+        self.assertEqual(self.rows(), [('blocked', 'D2')])
+
+    def test_grant_is_named_on_cards_for_the_user(self):
+        path = self.home / '.lat/v2/unattended/session1-r1.json'
+        path.parent.mkdir(parents=True)
+        scope = dict.fromkeys(('ticket_confirmation', 'assume_defaults', 'prototype_decide'), True)
+        path.write_text(json.dumps(dict(session='session1', round=1, versions=[dict(
+            version=1, ended_at=None, started_at=datetime.now(timezone.utc).isoformat(), scope=scope,
+            stop=dict(quota=True, max_hours=1))])))
+        self.stop(HELP)
+        self.stop(CHOICE)
+        self.assertEqual((self.data()['grant'], self.data('D2')['grant']), ('r1 v1', 'r1 v1'))
+        self.finish()
+        self.assertEqual(self.data('D2')['advisor'], 'needs-human')
+        # A grant that ends during the vote settles nothing.
+        self.vote('A')
+        (self.bin / 'go').unlink()
+        self.stop(CHOICE.replace('版面', '字體'))
+        doc = json.loads(path.read_text())
+        doc['versions'][0]['ended_at'] = datetime.now(timezone.utc).isoformat()
+        path.write_text(json.dumps(doc))
+        self.finish()
+        self.assertEqual(self.data('D3')['status'], 'pending')
+
+    def test_sweep_finishes_an_interrupted_publication_or_delivery(self):
+        (self.bin / 'go').touch()
+        self.row('21')
+        self.vote('A')
+        self.stop(CHOICE)
+        self.finish()
+        path = self.home / '.lat/decisions/D1.md'
+        (self.bin / 'hcom.log').unlink()
+        path.write_text(path.read_text().replace('- choice:', '- delivery: r1\n- choice:'))
+        self.stop('還沒好')
+        self.assertIn('D1', (self.bin / 'hcom.log').read_text())
+        self.assertNotIn('delivery', self.data())
+        path.write_text(path.read_text().replace('- status: advisor-resolved\n- advisor: resolved',
+                                                 '- status: pending\n- advisor: publishing'))
+        self.stop('還沒好')
+        self.assertIn('D1 · r1 · 待答', self.board())
+        self.assertEqual(self.data()['advisor'], 'needs-human')
 
     def test_settlement_wakes_the_controller_and_releases_the_row(self):
         self.row('21')
@@ -177,6 +273,12 @@ class StopCard(Base):
         self.assertEqual(self.board().count('待答'), 2)
         self.assertFalse((self.bin / 'voters').exists())
 
+    def test_user_label_skips_the_vote(self):
+        self.stop('## 這個配色你喜歡嗎？\n樣張已放上。\n\n- A. 喜歡（建議）\n- B. 不喜歡\n\nDECIDE: user, none')
+        self.assertEqual(self.data()['options'], 'A 喜歡 / B 不喜歡')
+        self.assertIn('待答', self.board())
+        self.assertFalse((self.bin / 'voters').exists())
+
     def test_spending_goes_to_the_user_without_vote(self):
         self.stop('## 要購買進階方案嗎？\n每月 300 元。\n\n- A. 購買\n- B. 不買\n\nDECIDE:')
         self.assertIn('D1 · r1 · 待答', self.board())
@@ -205,13 +307,11 @@ class StopCard(Base):
     def test_two_questions_on_one_row_both_hold_it(self):
         self.row('21')
         self.stop('## 請登入 agy\n#21 要用。\n\n## 請解鎖手機\n#21 要裝。\n\nDECIDE:')
-        self.assertEqual((self.data()['blocked-row'], self.data('D2')['also-blocks']), ('1', '1'))
+        self.assertEqual((self.data()['blocked-row'], self.data('D2')['blocked-row']), ('1', '1'))
         for key in ('D1', 'D2'):
             refused = self.lat('ledger', 'unblock', '1', check=False)
             self.assertIn('Wait for', refused.stderr)
-            path = self.home / f'.lat/decisions/{key}.md'
-            path.write_text(path.read_text().replace('- status: pending', '- status: answered')
-                            + '\n## 答覆（r1，測試）\n\n- 答覆：A\n')
+            self.answer(key)
         self.lat('ledger', 'unblock', '1')
         self.assertEqual(self.rows(), [('unassigned', None)])
 
@@ -248,7 +348,8 @@ class Drafts(unittest.TestCase):
 
     def test_which_headings_are_questions(self):
         self.assertEqual(self.titles('## 進度\n都好了。\n\n## 問一？\n\n- A. 是\n- B. 否\n\n## 問二？\n\n- [ ] 甲\n- [ ] 乙\n\n'
-                                     '## 請登入 agy\n要用。\n\nDECIDE:'), ['## 問一？', '## 問二？', '## 請登入 agy'])
+                                     '## 請確認手機權限\n要用。\n\nDECIDE:'), ['## 問一？', '## 問二？', '## 請確認手機權限'])
+        self.assertTrue(cards.user_only(cards.drafts('## 請確認手機權限\n\nDECIDE:')[0]))
         self.assertEqual(self.titles('## 要哪個？\n### 做法\n- A. 甲\n- B. 乙\n\nDECIDE:'), ['## 要哪個？'])
         self.assertEqual(self.titles('## 請登入\n```bash\n# 在主機執行\nagy login\n```\n\nDECIDE:'), ['## 請登入'])
 
@@ -260,6 +361,7 @@ class Drafts(unittest.TestCase):
         for found in (card('實機字體是否清楚', '清楚（建議）', '不清楚'),
                       card('請確認客廳電子紙字體', '清楚，可以結案（建議）', '不清楚，請描述哪裡有問題'),
                       card('請解鎖手機並按「允許安裝」', '我現在按允許（建議）', '先不裝'),
+                      card('手機有震動嗎？', '有（建議）', '沒有'),
                       card('有聽到通知聲嗎？', '有聲音', '沒聲音')):
             self.assertTrue(cards.user_only(found), found)
             self.assertNotIn('建議', cards.finished(found))

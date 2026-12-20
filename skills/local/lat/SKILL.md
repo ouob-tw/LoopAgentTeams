@@ -30,6 +30,6 @@ To ask the user or have them act, end the reply like this. The hook makes the ca
 DECIDE:
 ```
 
-Actions need no options. User-only checks list outcomes without （建議）. `DECIDE: row N` (or `none`) names the waiting row. [`L ask`](references/questions.md) covers ticket and Spec confirmation, `--action` and must_ask subjects; then `DECIDE: D1 r1`.
+Actions need no options. End user-only checks with `DECIDE: user`. `DECIDE: row N` (or `none`) names the waiting row. [`L ask`](references/questions.md) covers ticket and Spec confirmation, `--action` and must_ask subjects; then `DECIDE: D1 r1`.
 
 /lat-handover changes controllers. Setup: [hook setup](references/hook-setup.md).

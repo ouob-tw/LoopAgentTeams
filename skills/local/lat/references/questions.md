@@ -4,7 +4,7 @@ Before asking, check the facts and existing authority yourself. For help questio
 
 ## Writing a card
 
-By default write the card in your reply and end with `DECIDE:`. The Stop hook records it, blocks the first open row of the ticket it names and ends your turn. The advisors then vote in the background as for category `other`: a question for the user appears on the board, and a settlement comes to you as a message from `lat-ask`, with the row released. Actions and checks only the user can make skip the vote and carry no recommendation.
+By default write the card in your reply and end with `DECIDE:`. The Stop hook records it, blocks the first open row of the ticket it names and ends your turn. The advisors then vote in the background as for category `other`: a question for the user appears on the board, and a settlement comes to you as a message from `lat-ask`, with the row released. Actions, and checks only the user can make (does it look right, did it arrive), skip the vote and carry no recommendation: list the outcomes as options and end with `DECIDE: user`. `DECIDE: row N` names the waiting ledger row, `DECIDE: none` says no work waits; both combine, as in `DECIDE: user, row 3`.
 
 Use `L ask` when you need another category, `--action`, a subject other than `none`, `--authority` or `--replaces`: pipe the same card to it on stdin. Both ways reject cards over the limits.
 

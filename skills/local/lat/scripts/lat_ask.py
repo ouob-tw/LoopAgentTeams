@@ -154,6 +154,15 @@ def voting(data):
     return data.get('status') == 'pending' and data.get('advisor') == 'voting'
 
 
+def set_advisor(path, old, new):
+    with locked(path):
+        text = path.read_text()
+        if fields(text).get('advisor') != old or fields(text).get('status') != 'pending':
+            return False
+        replace(path, text.replace(f'- advisor: {old}\n', f'- advisor: {new}\n', 1))
+        return True
+
+
 def shared(workspace):
     if (workspace / '.git').is_file():
         # Older Git echoes unknown rev-parse options into stdout, including --path-format.
@@ -262,7 +271,9 @@ def with_reasons(card, votes):
         return result
 
 
-def needs_block(workspace, sid, row, key=None, replaces=None):
+def needs_block(workspace, sid, row, key=None, replaces=None, share=False):
+    """Whether this question has to block the row. A shared row that another question already blocks needs no
+    second block: `ledger unblock` also waits for every pending question whose record names the row."""
     if row is None:
         return False
     import lat_ledger
@@ -279,6 +290,10 @@ def needs_block(workspace, sid, row, key=None, replaces=None):
             return False
         if replaces and cause == replaces:
             return True
+        if item.get('blocks') and str(row) not in item['blocks']:
+            return True  # Only another row's question holds it, and releasing that one must not free this row.
+        if share:
+            return False
         raise ValueError('Resolve the existing block on this row before asking again; '
                          'if its question was withdrawn, ask again with --row N --replaces ID')
     return item['status'] not in ('done', 'cancelled')
@@ -465,7 +480,7 @@ def reopen(workspace, sid, key, number):
         card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
         title, body, _ = parse(card)
         row = associated_row(data, number)
-        block_row = needs_block(workspace, sid, row, key)
+        block_row = needs_block(workspace, sid, row, key, share='label-card' in data)
         updated = re.sub(r'^- status: .*\n- advisor: .*', '- status: pending\n- advisor: needs-human',
                          text, count=1, flags=re.M)
         replace(path, updated)
@@ -839,21 +854,18 @@ def submit(args):
         data = fields(text)
         if data.get('session') != sid or data.get('status') != 'pending' or data.get('version') != 'r1':
             raise ValueError('Republish only your own pending r1 question')
-        if voting(data):  # The user answers this one now, so its vote may no longer settle it.
-            with locked(decision(workspace, args.publish)):
-                current = decision(workspace, args.publish).read_text()
-                if not voting(fields(current)):
-                    raise ValueError(f'The vote on {args.publish} just ended. Read its record and retry')
-                replace(decision(workspace, args.publish),
-                        current.replace('- advisor: voting\n', '- advisor: needs-human\n', 1))
+        # The user answers it now, so its vote may no longer settle it. `publishing` lets a sweep finish this.
+        if voting(data) and not set_advisor(decision(workspace, args.publish), 'voting', 'publishing'):
+            raise ValueError(f'The vote on {args.publish} just ended. Read its record and retry')
         card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
         card = upgrade_escalation(decision(workspace, args.publish), card)
         heading, _, body = card.partition('\n')
         row = associated_row(data, number)
         replaces = data.get('replaces')
-        block_row = needs_block(workspace, sid, row, args.publish, replaces)
+        block_row = needs_block(workspace, sid, row, args.publish, replaces, share='label-card' in data)
         finish_pending(workspace, sid, args.publish, heading[3:], body.strip('\n'),
                        row if block_row else None, replaces=replaces)
+        set_advisor(decision(workspace, args.publish), 'publishing', 'needs-human')
         print(f'DECIDE: {args.publish} r1')
         return
     if args.reopen:

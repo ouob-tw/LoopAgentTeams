@@ -67,7 +67,8 @@ def block_question(workspace, sid, row_id, identifier, replaces=None):
         row = doc['items'][row_id - 1]
         if replaces:
             rebind(doc, row, replaces, identifier)
-        elif row['status'] in ('done', 'cancelled', 'blocked'):
+        elif (row['status'] in ('done', 'cancelled')
+              or row['status'] == 'blocked' and (not row.get('blocks') or str(row_id) in row['blocks'])):
             raise ValueError('Choose an open, unblocked row')
         else:
             block(doc, row, identifier, identifier)
@@ -328,10 +329,16 @@ def settled(doc, key):
 
 
 def also_asked(doc, row):
-    """Other questions still open on a row that one question already blocks."""
+    """Other questions of this round still open on a row that one question already blocks."""
     ask = sys.modules.get('lat_ask')
+    path = current(doc['workspace'], doc['session_id'])
+    if not ask or not path:
+        return []
+    cause = row.get('blocks', {}).get(str(row['id']), {}).get('decision')
+    where = (path.stem.rsplit('-r', 1)[1], str(row['id']))
     return [key for key, data in ask.records(Path(doc['workspace']), doc['session_id'])
-            if data.get('status') == 'pending' and data.get('also-blocks') == str(row['id'])] if ask else []
+            if data.get('status') == 'pending' and key != cause
+            and (data.get('blocked-round'), data.get('blocked-row')) == where]
 
 
 def block(doc, root, reason, decision=None):
