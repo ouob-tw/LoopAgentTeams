@@ -181,8 +181,9 @@ class Watch(unittest.TestCase):
     def agy_owner(self):
         """An idle agy controller as hcom shows it: its empty input box holds a greyed hint."""
         self.record.unlink()
-        with patch.dict(os.environ, ANTIGRAVITY_CONVERSATION_ID='sid'):
+        with patch.dict(os.environ, ANTIGRAVITY_CONVERSATION_ID='sid'), patch('lat_watch.ensure_running') as started:
             self.cli('session', 'activate', '--client', 'agy', '--workspace', self.root)
+        self.assertEqual(started.call_args.args[0]['agent'], 'owner')  # Nothing else wakes an idle agy.
         self.agents[0].update(tool='antigravity', unread_count=0)
         hint = 'Auto mode: edits & safe commands auto-approved ...'
         self.term = dict(ready=False, prompt_empty=False, input_text=hint, cursor=[1, 2],
@@ -202,7 +203,11 @@ class Watch(unittest.TestCase):
         self.agents[0]['unread_count'] = 1
         self.assertEqual(self.tick(60), [['term', 'inject', 'owner', '<hcom>', '--enter', '--name', 'owner']])
         self.assertEqual(self.tick(60), [])  # Once; again only when five minutes did not help.
+        self.agents[0].update(status='blocked', status_context='launch_blocked')  # Left over from its start.
         self.assertEqual(self.tick(240)[0][3], '<hcom>')
+        self.agents[0].update(status='blocked', status_context='tool:run_command')
+        self.assertEqual(self.tick(300), [])
+        self.agents[0].update(status='listening', status_context='')
         for change in (dict(cursor=[1, 7], input_text='draft'), dict(cursor=[0, 2]), dict(cursor=None)):
             with self.subTest(change), patch.dict(self.term, change):
                 self.assertEqual(self.tick(300), [])

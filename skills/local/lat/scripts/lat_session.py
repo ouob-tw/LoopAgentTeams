@@ -336,6 +336,13 @@ def session_change(args, sid, path):
             print(f'Register board duty with session duty --client {args.client} --workspace '
                   f'{shlex.quote(str(workspace))} --text TEXT --expected RESULT', file=sys.stderr)
         start_grant(record, duty)
+        if args.client == 'agy' and os.environ.get('HCOM_INSTANCE_NAME'):
+            # Other clients get the watcher at the first dispatch; only it can wake an idle agy for an answer.
+            import lat_watch
+            try:
+                lat_watch.ensure_running(record)
+            except OSError as error:
+                print(f'Active, but start watch run manually: {error}', file=sys.stderr)
     elif record.get('status') == 'active':
         if args.force_unfinished and not (args.reason or '').strip():
             raise ValueError('Give --force-unfinished --reason TEXT')

@@ -40,8 +40,14 @@ def roster(owner):
     agents = json.loads(command('hcom', 'list', '--json', '--name', name(owner)))
     if not isinstance(agents, list):
         raise ValueError('Invalid HCOM list')
-    # hcom calls agy `antigravity`; session records and wait files use LAT's client name.
-    return {name(a['name']): dict(a, tool='agy') if a.get('tool') == 'antigravity' else a for a in agents}
+    return {name(a['name']): agy_entry(a) if a.get('tool') == 'antigravity' else a for a in agents}
+
+
+def agy_entry(agent):
+    """hcom's entry for agy under LAT's name for it, as session records and wait files have it. One that
+    answered its first prompt before hcom saw it ready stays `launch_blocked` until its next turn (#968)."""
+    idle = agent.get('status_context') == 'launch_blocked' and agent.get('session_id')
+    return dict(agent, tool='agy', **(dict(status='listening') if idle else {}))
 
 
 def bind_owner(agents, owner):
