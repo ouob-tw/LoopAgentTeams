@@ -383,7 +383,7 @@ class OpenActionTests(PanelTestCase):
         write_session(self.root / "state", self.project, "s-a", "ctl-a")
 
     def bind(self, name, client, session, workspace, *herdr):
-        write_session(self.root / "state", workspace, session, name)
+        write_session(self.root / "state", workspace, session, name, client)
         self.core.bind_controller(name, client, session, workspace, *herdr)
 
     def open(self, workspace, tab, panes=None, *, snapshot_error=None, tabs=None):

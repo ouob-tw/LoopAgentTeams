@@ -36,11 +36,11 @@ def mark_recorded(path, question_id, now=None):
                                        questions._section_sha256(item), now=now)
 
 
-def write_session(state_home, workspace, session_id, agent):
-    """The record session activate leaves for a Claude controller."""
-    path = Path(state_home) / "lat2/sessions" / f"claude-{session_id}.json"
+def write_session(state_home, workspace, session_id, agent, client="claude"):
+    """The record session activate leaves for a controller."""
+    path = Path(state_home) / "lat2/sessions" / f"{client}-{session_id}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     workspace = Path(workspace).resolve()
     path.write_text(json.dumps(dict(
-        version=2, client="claude", session_id=session_id, status="active", workspace=str(workspace),
+        version=2, client=client, session_id=session_id, status="active", workspace=str(workspace),
         agent=agent, round=1, ledger=str(workspace / f".lat/v2/ledgers/{session_id}-r1.json"))))
