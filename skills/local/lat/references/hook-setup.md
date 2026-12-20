@@ -20,9 +20,9 @@ On Stop the router also holds a reply to the user that names tickets (`#N`) with
 
 Also register the hcom-spawn hooks (see that skill) and suite-gate's hook with `suite-gate.py install --client claude` and `--client codex`. Projects without the gate's pre-push hook get it with `suite-gate.py install-pre-push --repo <path>`.
 
-## NO REPLY decision model
+## NO REPLY and DONE decision model
 
-With a local key, the Stop hook masks suspected credentials and sends up to the last 4,000 characters of an eligible `NO REPLY:` message to OpenRouter. A summary that names an already announced pending question skips the request. A missing key, request failure or two-second timeout falls back to the summary wording check.
+With a local key, the Stop hook masks suspected credentials and sends up to the last 4,000 characters of an eligible `NO REPLY:` or `DONE:` message to OpenRouter. The request is skipped if the `NO REPLY:` summary names an already announced pending question or the `DONE:` message names one of the controller's pending questions. On the first Stop, the model check holds `DONE:` at probability 0.7 or above. A missing key, request failure or two-second timeout lets `DONE:` through this check. `NO REPLY:` keeps its summary wording fallback.
 
 After the user approves access to the stored OpenRouter key, create `~/.config/lat/openrouter.env` (under `$XDG_CONFIG_HOME/lat` when set) outside the repository. The hook expects mode `600` and one `OPENROUTER_API_KEY=value` line. Replace the placeholder with the approved password-manager item name and match the hook's configuration directory.
 
@@ -35,7 +35,7 @@ pd run --item 'OPENROUTER ITEM' --field password=KEY -- sh -c '
 '
 ```
 
-The local log at `${XDG_STATE_HOME:-$HOME/.local/state}/lat/noreply-decisions.jsonl` contains the model, probability, cost, latency and any fallback reason.
+The local log at `${XDG_STATE_HOME:-$HOME/.local/state}/lat/noreply-decisions.jsonl` contains the UTC timestamp (`ts`), model, probability, cost, latency and any fallback reason.
 
 ## Git hooks
 
