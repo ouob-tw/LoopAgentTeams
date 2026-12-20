@@ -33,7 +33,7 @@ export const listed = (agent: AgentDouble, overrides: Record<string, unknown> = 
 /** A folder of its own for each agent, outside any git checkout. */
 export function agentFolder(board: Fixture, name: string): string {
 	const folder = join(board.dir, 'workspaces', name);
-	mkdirSync(join(folder, '.lat/sessions'), { recursive: true });
+	mkdirSync(folder, { recursive: true });
 	return folder;
 }
 

@@ -1,9 +1,9 @@
 <script lang="ts">
 	// A controller's review tab (#664): the latest round's review as cards, in groups: the goal and
 	// what counts as done (the version in effect, earlier ones folded), the delegated decisions not
-	// seen yet, those seen or whose grant ended (left alone they count as agreed), the questions
-	// asked during the grant (answered with the answer, or waiting with a way to the question), and
-	// parked items from before #661. A group with nothing in it is left out. The 代決 rows are the
+	// seen yet, those seen or whose grant ended (left alone they count as agreed), and the questions
+	// asked during the grant (answered with the answer, or waiting with a way to the question).
+	// A group with nothing in it is left out. The 代決 rows are the
 	// controller page's own (DelegatedRow), and stay open to 推翻 after the controller has ended.
 	// The review changes on its own, so it is read again whenever the status read says its content
 	// changed.
@@ -15,8 +15,6 @@
 	import { summaryPlain } from '#lib/board/summary-links.ts';
 	import { needsWake, takesAnswers, type Controller, type InboxItem, type InboxQuestion } from '#lib/board/types.ts';
 	import DelegatedRow from './DelegatedRow.svelte';
-	import EvidenceWindow from './EvidenceWindow.svelte';
-	import ReviewItem from './ReviewItem.svelte';
 
 	let {
 		controller,
@@ -69,7 +67,7 @@
 	const groups = $derived(review ? reviewGroups(review, fresh) : null);
 	const current = $derived(review?.goals.at(-1) ?? null);
 	const earlier = $derived(review ? review.goals.slice(0, -1).reverse() : []);
-	const nothing = $derived(!!groups && !groups.unseen.length && !groups.settled.length && !groups.asked.length && !groups.parked.length);
+	const nothing = $derived(!!groups && !groups.unseen.length && !groups.settled.length && !groups.asked.length);
 	const inactive = $derived(!takesAnswers(controller));
 
 	function toggle(card: DelegatedCard, unseen: boolean) {
@@ -170,14 +168,6 @@
 				</div>
 			</div>
 		{/if}
-		{#if groups.parked.length}
-			<div class="group" data-group="parked">
-				<h4>擱置等你的事 <span class="count">{groups.parked.length}</span></h4>
-				<ul class="items">
-					{#each groups.parked as item (item.id)}<ReviewItem controllerId={controller.id} {wake} {item} />{/each}
-				</ul>
-			</div>
-		{/if}
 		{#if review.problems.length}
 			<div class="unread" role="alert" data-group="problems">
 				<b>讀不出的來源（上面可能少了項目）：</b>
@@ -189,7 +179,6 @@
 		{#if nothing}<p class="note">還沒有要看的項目。</p>{/if}
 	{/if}
 </section>
-<EvidenceWindow />
 
 <style>
 	.review {
@@ -315,10 +304,6 @@
 	}
 	.ask.done .ask-state {
 		color: var(--muted);
-	}
-	.items {
-		margin: 0;
-		padding: 0;
 	}
 	.unread {
 		padding: 0.4rem 0.8rem;

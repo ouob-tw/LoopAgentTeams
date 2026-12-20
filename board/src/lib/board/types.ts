@@ -158,7 +158,7 @@ export interface Controller {
 	error: string | null;
 }
 
-/** A controller's duty, as it recorded it with `lat-session.py duty`. */
+/** A controller's duty, as it recorded it with `lat.py session duty`. */
 export interface Duty {
 	/** One line: what the controller is responsible for. */
 	text: string;

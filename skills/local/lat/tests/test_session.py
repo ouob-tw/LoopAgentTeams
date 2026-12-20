@@ -1,4 +1,4 @@
-"""CLI cases adapted from local/lat-legacy/tests/test_lat_session.py. No host hooks."""
+"""Session CLI and hook cases. No host hooks."""
 import json
 import os
 from pathlib import Path
@@ -21,10 +21,6 @@ class Session(unittest.TestCase):
                         CODEX_THREAD_ID='session1', CLAUDE_CODE_SESSION_ID='session1',
                         ANTIGRAVITY_CONVERSATION_ID='session1',
                         HERDR_PLUGIN_CONFIG_DIR=str(self.home / 'panel-config'))
-        self.legacy = self.home / '.agents/skills/lat-legacy/scripts/lat-session.py'
-        self.legacy.parent.mkdir(parents=True)
-        # A sentinel proves exact forwarding even when v1 would be silent.
-        self.legacy.write_text('import sys\nprint("legacy", *sys.argv[1:], sys.stdin.read())\n')
         self.state = self.home / '.lat/v2'
 
     def cli(self, *args, data=''):
@@ -37,65 +33,40 @@ class Session(unittest.TestCase):
                                cwd=str(self.home), last_assistant_message=message))
         return self.cli('hook', '--client', client, data=data)
 
-    def assert_legacy(self, client='codex'):
-        data = json.dumps(dict(hook_event_name='Stop', session_id='session1',
-                               cwd=str(self.home), last_assistant_message='hello'))
-        self.assertEqual(self.stop('hello', client), f'legacy hook --client {client} {data}\n')
-
-    def test_versions_and_deactivation(self):
+    def test_activation_and_deactivation(self):
         self.assertEqual(self.stop('hello'), '')
-        old = self.home / '.lat/sessions/session1.json'
-        old.parent.mkdir(parents=True)
-        old.write_text('{"client":"codex","status":"active","session_id":"session1"}')
-        self.assert_legacy()
         self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
         record, = (self.home / 'lat2/sessions').glob('*.json')
         self.assertEqual(json.loads(record.read_text())['version'], 2)
         self.assertEqual(self.stop('DONE: ok'), '')
         self.assertEqual(self.stop('hello', 'claude'), '')
         self.cli('deactivate')
-        self.assert_legacy()
-        self.assertEqual(json.loads(old.read_text())['status'], 'active')
+        self.assertEqual(self.stop('hello'), '')
 
-    def test_rollback_default_does_not_replace_an_active_controller(self):
-        self.cli('activate')
-        for flag, expected in [('--legacy-default', True), ('--restore', False)]:
-            subprocess.run([sys.executable, CLI, 'rollback', flag], env=self.env, check=True)
-            self.blocked('hello')
-            if expected:
-                self.assert_legacy('claude')
-            else:
-                self.assertEqual(self.stop('hello', 'claude'), '')
-
-    def test_legacy_index_outside_workspace(self):
-        old = self.home / 'project/.lat/sessions/session1.json'
-        old.parent.mkdir(parents=True)
-        identity = dict(client='codex', session_id='session1', workspace=str(self.home / 'project'))
-        old.write_text(json.dumps(dict(identity, status='active')))
-        index = self.home / 'lat/reports/session1.workspace.json'
-        index.parent.mkdir(parents=True)
-        index.write_text(json.dumps(identity))
-        self.assert_legacy()
-
-    def test_damaged_legacy_record_reaches_legacy_diagnostics(self):
+    def test_records_of_removed_lat_versions_are_ignored(self):
+        """Projects keep `.lat/sessions` files and the old router marker; hooks pass them by (#962)."""
         old = self.home / '.lat/sessions/session1.json'
         old.parent.mkdir(parents=True)
-        old.write_text('{')
-        self.assert_legacy()
-
-    def test_agy_client_uses_lat2_only(self):
-        """agy has no legacy LAT: neither the legacy marker nor a legacy record reroutes it (#945)."""
-        old = self.home / '.lat/sessions/session1.json'
-        old.parent.mkdir(parents=True)
-        old.write_text('{"client":"agy","status":"active","session_id":"session1"}')
         (self.home / 'lat2').mkdir()
         (self.home / 'lat2/legacy-only').write_text('true')
+        for text in ('{"client":"codex","status":"active","session_id":"session1"}', '{', '[]'):
+            old.write_text(text)
+            for event in ('Stop', 'SessionStart', 'PreToolUse', 'UserPromptSubmit'):
+                data = json.dumps(dict(hook_event_name=event, session_id='session1', cwd=str(self.home),
+                                       source='resume', prompt='hi', tool_name='Bash', tool_input=dict(command='ls')))
+                result = subprocess.run([sys.executable, CLI, 'session', 'hook'], env=self.env, cwd=self.home,
+                                        input=data, text=True, capture_output=True)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''), (event, text))
+        self.cli('activate')
+        self.blocked('hello')
+        self.assertEqual(old.read_text(), '[]')
+
+    def test_agy_client(self):
         self.assertEqual(self.stop('hello', 'agy'), '')
-        for args in (['activate', '--client', 'agy', '--legacy'], ['install', '--client', 'agy']):
-            result = subprocess.run([sys.executable, CLI, 'session', *args], env=self.env,
-                                    cwd=self.home, text=True, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn('agy', result.stderr)
+        result = subprocess.run([sys.executable, CLI, 'session', 'install', '--client', 'agy'], env=self.env,
+                                cwd=self.home, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('agy', result.stderr)
         self.cli('activate', '--client', 'agy', '--duty-text', '測試', '--duty-expected', '通過')
         record = json.loads((self.home / 'lat2/sessions/agy-session1.json').read_text())
         self.assertEqual((record['version'], record['client'], record['status']), (2, 'agy', 'active'))
@@ -353,7 +324,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             path = self.home / config
             path.parent.mkdir()
             other = dict(type='command', command='echo third-party')
-            legacy = f'uv run --no-project python {self.legacy} hook'
+            legacy = f'uv run --no-project python {self.home}/lat-session.py hook'
             if client == 'claude':
                 legacy += ' --client claude'
             group = dict(hooks=[dict(type='command', command=legacy), other])
@@ -548,13 +519,11 @@ class Skill(unittest.TestCase):
         self.assertIn('\nname: lat\n', text)
         self.assertLessEqual(len(text), 4000)
 
-    def test_formal_and_legacy_names_and_rule_budget(self):
+    def test_skill_names_and_rule_budget(self):
         lines = 0
         for name in ('lat', 'lat-handover', 'three-tier-testing', 'hcom-spawn', 'retro-log'):
             folder = SKILL.parent / name
-            for installed in (name, name + '-legacy'):
-                skill = SKILL.parent / installed / 'SKILL.md'
-                self.assertEqual(skill.read_text().splitlines()[1], 'name: ' + installed)
+            self.assertEqual((folder / 'SKILL.md').read_text().splitlines()[1], 'name: ' + name)
             for path in [folder / 'SKILL.md', *(folder / 'references').rglob('*')]:
                 if path.is_file():
                     lines += len(path.read_text().splitlines())
@@ -627,7 +596,7 @@ class BoardBinding(unittest.TestCase):
         self.assertEqual(self.names(), ['ctl2'])
         self.assertIn('ctl2', self.bound()['session1']['questions_path'])
 
-    def test_corrupt_same_sid_entry_does_not_fail_activation(self):
+    def test_damaged_bindings_do_not_fail_activation(self):
         self.in_herdr()
         self.cli_full('activate')
         file = self.config / 'bindings.json'
@@ -636,8 +605,10 @@ class BoardBinding(unittest.TestCase):
         for broken in ('text', {k: v for k, v in good.items() if k != 'questions_path'}):
             data['bindings']['session1'] = broken
             file.write_text(json.dumps(data))
-            result = self.cli_full('activate')
-            self.assertIn('board binding failed', result.stderr)
+            self.cli_full('activate')
+            self.assertEqual(self.bound()['session1'], good)
+        file.write_text('[]')
+        self.assertIn('board binding failed', self.cli_full('activate').stderr)
 
     def test_resume_in_new_pane_refreshes_binding(self):
         self.in_herdr()

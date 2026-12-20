@@ -16,8 +16,8 @@
 	let open = $state(false);
 	let wrap = $state<HTMLElement>();
 	let toggle = $state<HTMLButtonElement>();
-	/** On while it holds a grant or waits for the controller's goal. */
-	const on = $derived(view.state === 'active' || view.state === 'pending-goal');
+	/** On while it holds a grant. */
+	const on = $derived(view.state === 'active');
 	const updating = $derived(unattendedUi.updating[controllerId] === true);
 	const label = $derived(updating ? '更新中' : on ? '無人' : '手動');
 	/** The tap opens the form itself: the same test as the menu's 開啟無人模式… being enabled. */

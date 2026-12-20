@@ -378,7 +378,6 @@ const MANUAL = {
 	),
 	layer_modes: { controller: null, project: null, global: null },
 	version: null,
-	draft: null,
 	problems: [],
 	files: []
 };
@@ -407,7 +406,7 @@ function unattended() {
 
 /** The real helper's command, with the arguments the board gave. @param {string} python */
 function real(python) {
-	const helper = join(import.meta.dirname, '../../skills/local/lat-legacy/herdr-panel/lat_panel.py');
+	const helper = join(import.meta.dirname, '../../skills/local/lat/herdr-panel/lat_panel.py');
 	const run = spawnSync(python, [helper, ...args], { encoding: 'utf8' });
 	return { raw: run.stdout, exit: run.status ?? 1 };
 }

@@ -48,7 +48,7 @@ function withBareDone(report: Report): Report {
 	return { ...report, tag: 'DONE', summary: report.summary || (lines.length > 1 ? lines[0] : '') };
 }
 
-/** A controller's `<session-id>.duty.json`, as `lat-session.py duty` writes it. */
+/** A controller's `<session-id>.duty.json`, as `lat.py session duty` writes it. */
 export interface RecordedDuty {
 	text: string;
 	expected: string;

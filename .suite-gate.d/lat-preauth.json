@@ -1,7 +1,0 @@
-{"map": [
-  {"paths": ["skills/local/lat-legacy/scripts/lat-preauth.py"], "tests": ["skills/local/lat-legacy/tests/test_lat_preauth.py"]},
-  {"paths": ["skills/local/lat-legacy/scripts/lat-preauth.py"], "tests": ["skills/local/lat-legacy/tests/test_lat_session.py"]},
-  {"paths": ["skills/local/three-tier-testing-legacy/scripts/suite-gate.py"], "tests": ["skills/local/lat-legacy/tests/test_lat_preauth.py"]},
-  {"paths": ["skills/local/lat-legacy/scripts/lat_decision_status.py"], "tests": ["skills/local/lat-legacy/tests/test_lat_preauth.py"]},
-  {"paths": ["scripts/install-skills.py"], "tests": ["skills/local/lat-legacy/tests/test_lat_preauth.py"]}
-]}

@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { sleep, startFixture, uvPython, type Fixture } from '../harness.ts';
+import { writeSession } from '../lat-session.ts';
 import { CHROME, launchChrome, shot, type Browser, type Tab } from '../browser.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 
@@ -50,9 +51,8 @@ beforeAll(async () => {
 	// No `git init`: the controller's folder keeps its own .lat, as lat-session does there. It has
 	// the empty `.git` folder Git cannot read that lat-session activation needs (as /home/swy/workspace).
 	mkdirSync(join(luna.workspace, '.git'), { recursive: true });
-	mkdirSync(join(luna.workspace, '.lat/sessions'), { recursive: true });
-	writeFileSync(join(luna.workspace, `.lat/sessions/${luna.session_id}.json`), JSON.stringify({ status: 'active', history: [] }));
-	grantFile = join(luna.workspace, `.lat/unattended/${luna.session_id}-r1.json`);
+	writeSession(fixture, { sessionId: luna.session_id, workspace: luna.workspace, agent: 'luna' });
+	grantFile = join(luna.workspace, `.lat/v2/unattended/${luna.session_id}-r1.json`);
 	fixture.setHelper({ output: { controllers: [luna] }, realUnattended: uvPython(), realPreauth: uvPython() });
 	cookie = await fixture.login('unattended-nogit');
 	await fixture.refresh(cookie);
@@ -82,7 +82,7 @@ const openMenu = (tab: Tab) => tab.until(`${MENU_TEXT}.includes('現在：') || 
 test.skipIf(!CHROME)('the menu shows the mode, and the form turns it on, edits it and turns it off in the folder’s own .lat', async () => {
 	const a = await browse();
 	await openMenu(a);
-	expect(await a.eval<string>(MENU_TEXT)).toContain('現在：人工確認（來自初始值）');
+	expect(await a.eval<string>(MENU_TEXT)).toContain('現在：人工確認（來自這個主控）');
 	expect(await a.eval<string>(MENU_TEXT)).not.toContain('讀不到');
 	expect(await a.eval<string>('document.body.innerText')).not.toContain('not in a Git repository');
 	await shot(a, '1280-nogit-menu');

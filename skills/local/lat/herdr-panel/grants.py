@@ -1,9 +1,8 @@
-"""Board grant forms, status and review with a read-only fallback for retired controllers."""
+"""Board grant forms, status and review."""
 import argparse
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -19,66 +18,15 @@ SCOPE_WORDS = {word: key for key, _, word in grants.SCOPES.values()}
 SETTING_KEYS = tuple(INITIAL)
 SCOPE_LABELS = {'ticket_confirmation': '短流程票代確認', 'assume_defaults': '在固定清單內選預設',
                 'prototype_decide': '做樣品再決定'}
-SOURCE_LABELS = {'settings-default': '主控擬出（設定預設開啟）', 'board-form': '你在看板開啟',
-                 'chat': '你在聊天確認', 'user-edit': '你修改', 'board-task': '你在看板自動化任務設定'}
+SOURCE_LABELS = {'board-form': '你在看板開啟', 'chat': '你在聊天確認', 'user-edit': '你修改', 'board-task': '你在看板自動化任務設定'}
 CLOSE_REASONS = {'off': '使用者關掉', 'quota': '額度用完', 'delivered': '交付',
                  'cancelled': '取消', 'handover': '換班'}
-END_LABELS = dict(CLOSE_REASONS, superseded='被新版本取代', **{'time-limit': '時間上限到期',
-                                                          'mode-manual': '模式改為人工確認',
-                                                          'settings-error': '設定有錯'})
+END_LABELS = dict(CLOSE_REASONS, superseded='被新版本取代', **{'time-limit': '時間上限到期'})
 SENT_LOG = 'sent-log.jsonl'
 BOARD_EVIDENCE = 'board-action:'
 BOARD_REQUEST_OPS = {'board-form': 'create', 'user-edit': 'update'}
 # How long before the grant the user's request may have been made.
 REQUEST_WINDOW = timedelta(minutes=10)
-
-
-def legacy(record, workspace, sid, command):
-    """Keep the original grant controls for as long as the board's LAT install exists."""
-    # Workspace records identify the format, but must never select arbitrary executable code.
-    install = Path(os.environ.get('LAT_BOARD_LAT_DIR') or Path.home() / '.agents/skills/lat-legacy')
-    tool = install / 'scripts/lat-unattended.py'
-    if install.is_absolute() and tool.is_file():
-        action = ['review', 'show'] if command == 'review' else [command]
-        os.execv(sys.executable, [sys.executable, str(tool), *action, *sys.argv[2:], '--json'])
-    if command not in ('review', 'status'):
-        raise Refused('找不到舊版 lat-unattended.py，無法修改授權。請檢查 LAT_BOARD_LAT_DIR。')
-    lat = preauth.shared_lat_dir(workspace)
-    if not (lat / 'sessions' / f'{sid}.json').exists():
-        lat = workspace / '.lat'
-    number = len(record.get('history', [])) + 1
-    path = lat / 'unattended' / f'{sid}-r{number}.json'
-    versions = grants.read(path)
-    settings, problems, modes = resolve_mode(lat, record)
-    mode = settings['mode']
-    enabled = record.get('status') == 'active' and mode['value'] == 'unattended'
-    current = versions[-1] if versions and not versions[-1]['ended_at'] else None
-    observed = grants.now()
-    if current and (not enabled or observed >= deadline(versions)):
-        # Project the effective end at observation time without changing the old grant.
-        limit = deadline(versions)
-        current.update(ended_at=limit.isoformat() if observed >= limit else None,
-                       end_reason='time-limit' if observed >= limit else 'mode-manual')
-        current = None
-    if command == 'review':
-        result = review(workspace, sid, number, versions, path)
-        existing = path.with_name(path.stem + '-review.md')
-        if versions and existing.is_file():
-            result['path'] = str(existing)
-        # Keep the observation clock out of the content hash that triggers board refreshes.
-        if versions and not versions[-1]['ended_at'] and versions[-1].get('end_reason') == 'mode-manual':
-            result['view']['goals'][-1]['ended_at'] = observed.isoformat()
-        return result
-    pending = enabled and not versions and (mode['layer'] in ('project', 'global')
-              or str(mode.get('source')).startswith('board-launch:'))
-    draft = path.with_suffix('.draft.json')
-    return dict(status='ok', session=sid, round=number, settings=settings, problems=problems,
-                state='active' if current else 'pending-goal' if pending else 'none',
-                version=current, ends_at=deadline(versions).isoformat() if current else None,
-                draft=json.loads(draft.read_text()) if draft.exists() else None,
-                layer_modes=modes, last_end=versions[-1] if versions and not current else None,
-                files=list(map(str, [lat / 'sessions' / f'{sid}.json', path, draft,
-                                     lat / 'preauth.toml', preauth.global_path()])))
 
 
 def layer_problems(layer, problems):
@@ -235,16 +183,13 @@ def review(workspace, sid, number, versions, path):
         dates = re.findall(r'^## 答覆（r\d+，[^，]+，(.+)）$', text, re.M)
         answered_at = dates[-1] if dates and answer else None
         kind = kinds.get(data.get('advisor', '').removeprefix('proxy '))
-        if kind or data.get('status') == 'parked':
+        if kind:
             decision = data.get('decision') or data.get('choice')
             opinions = [dict(who=who, stance=stance, text=why) for who, stance, why in
                         re.findall(r'^(?:- )?(\S+?（[^）]*）)：\s*(agree|disagree)\s*；\s*(.+)', text, re.M)]
-            if answer:
-                state, label = ('overturned', '已由你推翻') if kind else ('answered', '已由你回覆')
-            else:
-                state, label = 'open', '照這樣做了' if kind else '等你回覆'
+            state, label = ('overturned', '已由你推翻') if answer else ('open', '照這樣做了')
             items.append(dict(id=key, title=title, question=data.get('question'), decision=decision, did=decision,
-                              kind=kind or 'parked', grant_version=int(match[1]), opinions=opinions,
+                              kind=kind, grant_version=int(match[1]), opinions=opinions,
                               checks=re.findall(r'^- (.+ ← .+)', text, re.M), sample=data.get('sample'),
                               revert_to=data.get('revert'), state=state, answered_at=answered_at,
                               state_label=f'{label}（{answered_at}）' if answered_at else label,
@@ -324,6 +269,17 @@ def journal_command(args, record):
     return result
 
 
+def no_record(args):
+    """A session without a LAT record has no grant, and nothing here can give it one."""
+    if args.command == 'review':
+        return dict(status='ok', path=None)
+    if args.command != 'status':
+        raise Refused('這個主控沒有 LAT 紀錄，無法修改授權')
+    settings, problems, modes = resolve_mode(preauth.shared_lat_dir(args.workspace), {})
+    return dict(status='ok', session=args.session_id, round=1, state='none', version=None, last_end=None,
+                ends_at=None, settings=settings, layer_modes=modes, problems=problems, files=[])
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('command', choices=['status', 'review', 'create', 'update', 'close'])
@@ -338,12 +294,11 @@ def main():
     parser.add_argument('--reason', choices=CLOSE_REASONS)
     args = parser.parse_args()
     record = bindings.session_record(args.workspace, args.session_id)
-    if isinstance(record, bindings.JournalSession):
-        result = journal_command(args, record)
-    else:
-        result = legacy(record, args.workspace, args.session_id, args.command)
+    if record is None:
+        return no_record(args)
+    result = journal_command(args, record)
     if args.command == 'status' and (result.get('version') or result.get('last_end')):
-        directory = Path(record.get('decisions_path') or lat_ask.shared(args.workspace) / 'decisions')
+        directory = Path(record['decisions_path'])
         result['files'] += [str(directory), *map(str, directory.glob('*.md'))]
     return result
 

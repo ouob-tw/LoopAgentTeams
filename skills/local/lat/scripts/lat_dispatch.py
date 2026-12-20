@@ -43,10 +43,6 @@ def controller(client):
         session.session(argparse.Namespace(action='activate', workspace=Path(record['workspace']),
                                            client=client, integration_branch=prior.get('integration_branch')))
         record = json.loads(path.read_text())
-        if record['status'] != 'active':
-            raise ValueError('Use legacy lat-dispatch.py and hcom-spawn-legacy for this legacy session.')
-    if Path(record['ledger']).with_suffix('.rollback').exists():
-        raise ValueError('Dispatch stopped for rollback. Finish the handover first.')
     print('Ledger:', record['ledger'], flush=True)
     if (HERE / 'lat_watch.py').is_file():
         import lat_watch

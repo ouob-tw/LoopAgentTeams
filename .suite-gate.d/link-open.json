@@ -13,7 +13,6 @@
         "board/src/lib/board/attaching.svelte.ts",
         "board/src/lib/board/voice-recording.svelte.ts",
         "board/src/lib/components/ItemContent.svelte",
-        "board/src/lib/components/ReviewItem.svelte",
         "board/src/lib/components/DelegatedRow.svelte",
         "board/src/lib/components/BoardAskCard.svelte",
         "board/src/lib/components/PermissionAskCard.svelte"

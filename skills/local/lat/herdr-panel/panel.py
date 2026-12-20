@@ -188,7 +188,7 @@ def open_popup(env=None, *, request=rpc):
     current_tab = env.get("HERDR_TAB_ID", "")
     pane_env = {"LAT_PANEL_HERDR_WORKSPACE": workspace}
     try:
-        bindings = lat_panel.list_bindings(workspace or None)
+        bindings = lat_panel.controller_bindings(workspace or None)
         if not bindings:
             raise ValueError("no LAT controller is bound to this Herdr workspace")
         try:

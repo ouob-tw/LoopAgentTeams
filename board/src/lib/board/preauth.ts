@@ -115,7 +115,7 @@ export interface PreauthOutcome {
 	fromGlobal: boolean;
 }
 
-/** The answer `lat-preauth.py check` would give, as far as settings alone tell: the fixed conditions
+/** The answer `lat.py preauth check` would give, as far as settings alone tell: the fixed conditions
  *  and whether it is inside a time window are for when it runs. It wants a branch from the list, so
  *  an empty list is as good as none, but only that a target is written, even blank. `broken` means a
  *  file has errors, which makes every query ask. */

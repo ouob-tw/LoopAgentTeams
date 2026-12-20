@@ -48,7 +48,6 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'GET /api/reports': ['pass', '讀主控最近回報'],
 	'GET /api/resources': ['pass', '讀資源'],
 	'GET /api/review': ['pass', '讀審查'],
-	'GET /api/review/file': ['pass', '讀審查檔案'],
 	'GET /api/skills': ['pass', '讀技能'],
 	'GET /api/task-proposals': ['pass', '讀任務提案'],
 	'GET /api/task-proposals/[id]': ['pass', '讀一筆任務提案'],

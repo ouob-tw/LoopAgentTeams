@@ -1,3 +1,0 @@
-{"map": [
-  {"paths": ["skills/local/retro-log-legacy/scripts/**"], "tests": ["skills/local/retro-log-legacy/tests/test_*.py"]}
-]}

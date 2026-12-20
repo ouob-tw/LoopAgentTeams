@@ -9,7 +9,7 @@ import { HEARTBEAT_MS, readAsks, takeAsk } from '../../src/lib/server/board-asks
 
 const HOOK = join(import.meta.dir, '../../hooks/board-ask.py');
 // The real panel helper, which the hook asks about the session; its bindings live in a temporary folder.
-const LAT_DIR = join(import.meta.dir, '../../../skills/local/lat-legacy');
+const LAT_DIR = join(import.meta.dir, '../../../skills/local/lat');
 
 let dir: string;
 let panelConfig: string;
@@ -187,7 +187,7 @@ test('a LAT controller is denied at once with the panel reminder and no ask is w
 			hookEventName: 'PreToolUse',
 			permissionDecision: 'deny',
 			permissionDecisionReason:
-				"You are the LAT controller, so do not ask with AskUserQuestion. Write the question with the question panel's `question upsert` and end your message with DECIDE."
+				"You are the LAT controller, so do not ask with AskUserQuestion. Write the question with `lat.py ask` and end your message with DECIDE."
 		}
 	});
 	expect(askFiles()).toEqual([]);

@@ -314,7 +314,7 @@ test('a LAT controller asking through the menu is denied: no card on the board a
 	const cards = () => tab.eval(`document.querySelectorAll('${card}').length`);
 	const cardsBefore = await cards();
 
-	const { code, stdout } = await ask(QUESTIONS, { LAT_BOARD_LAT_DIR: join(import.meta.dir, '../../../skills/local/lat-legacy'), HERDR_PLUGIN_CONFIG_DIR: panel });
+	const { code, stdout } = await ask(QUESTIONS, { LAT_BOARD_LAT_DIR: join(import.meta.dir, '../../../skills/local/lat'), HERDR_PLUGIN_CONFIG_DIR: panel });
 	expect(code).toBe(0);
 	expect(JSON.parse(stdout).hookSpecificOutput).toMatchObject({ hookEventName: 'PreToolUse', permissionDecision: 'deny' });
 	expect(files()).toEqual(filesBefore);

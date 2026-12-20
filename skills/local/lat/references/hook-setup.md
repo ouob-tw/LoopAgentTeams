@@ -2,19 +2,19 @@
 
 ## The skill set
 
-From a LoopAgentTeams checkout containing both sets, run
+From a LoopAgentTeams checkout, run
 
 ```sh
-uv run --no-project python scripts/install-skills.py --skill lat-legacy hcom-spawn-legacy three-tier-testing-legacy lat-handover-legacy retro-log-legacy lat hcom-spawn three-tier-testing lat-handover retro-log
+uv run --no-project python scripts/install-skills.py --skill lat hcom-spawn three-tier-testing lat-handover retro-log
 ```
 
-It installs for Claude Code and Codex only and checks both clients' copies byte for byte against one tested Git snapshot. On any reported problem, fix it and rerun the whole command before switching. Keep legacy LAT installed for fallback.
+It installs for Claude Code and Codex only and checks both clients' copies byte for byte against one tested Git snapshot. On any reported problem, fix it and rerun the whole command before switching.
 
 ## Client hooks
 
-Run `lat.py session install --client codex` and `--client claude` from the installed lat scripts. An active v2 session takes precedence. Existing legacy sessions keep their hooks. New sessions default to v2. Restart each client and confirm the router in `/hooks` (Codex also needs the command trusted there).
+Run `lat.py session install --client codex` and `--client claude` from the installed lat scripts. Restart each client and confirm the router in `/hooks` (Codex also needs the command trusted there).
 
-The router also starts LAT from the user's prompt: `/lat` (Codex also `$lat`) activates LAT 2 and `/lat-legacy` legacy LAT. In a workspace with `.lat/`, an inactive user-facing session may change up to 3 files and 100 lines (added plus deleted) of the workspace's repository in one conversation. Files already uncommitted when it began, ignored files, `.lat/` and anything outside the repository do not count. Past the limit only a fixed list of read-only commands and edits outside the repository run. After a change request, merging, pushing, deploying and installing also wait for LAT. HCOM agents, sub-agents and the board's automation agents (`HCOM_TAG` `auto-…` or `autochk-…`) are exempt. Turn it off with `.lat/autostart-off` for a workspace, or `不用 LAT` in a message for one session. Rerun `session install` after upgrading so PreToolUse also covers edits.
+The router also starts LAT from the user's prompt: `/lat` (Codex also `$lat`) activates LAT. In a workspace with `.lat/`, an inactive user-facing session may change up to 3 files and 100 lines (added plus deleted) of the workspace's repository in one conversation. Files already uncommitted when it began, ignored files, `.lat/` and anything outside the repository do not count. Past the limit only a fixed list of read-only commands and edits outside the repository run. After a change request, merging, pushing, deploying and installing also wait for LAT. HCOM agents, sub-agents and the board's automation agents (`HCOM_TAG` `auto-…` or `autochk-…`) are exempt. Turn it off with `.lat/autostart-off` for a workspace, or `不用 LAT` in a message for one session. Rerun `session install` after upgrading so PreToolUse also covers edits.
 
 On Stop the router also holds a reply to the user that names tickets (`#N`) without a link, with or without LAT, and hands the model the finished `票號連結：…` line to add; it holds once per turn, and a reply that already holds any ticket link passes. The ticket repo comes from the workspace's `docs/agents/issue-tracker.md` and the highest ticket number from `gh`, once a day; without either, nothing is checked. HCOM workers, board automations, sub-agents and print-mode runs are never checked.
 
@@ -39,7 +39,7 @@ The local log at `${XDG_STATE_HOME:-$HOME/.local/state}/lat/noreply-decisions.js
 
 ## Git hooks
 
-The global `pre-push` in `$(git config --global core.hooksPath)` must call `~/.agents/skills/lat-legacy/scripts/lat-preauth.py pre-push` first. Put the following check after it, before the repository hook runs:
+The global `pre-push` in `$(git config --global core.hooksPath)` must run this check before the repository hook:
 
 ```sh
 lat="$HOME/.agents/skills/lat/scripts/lat.py"
@@ -48,7 +48,7 @@ if [ -f "$lat" ]; then
 fi
 ```
 
-It refuses held commits and controller pushes that `preauth do` did not start. Never use `--no-verify`. The legacy commit-msg hook (`lat-commit-ref.py`) keeps checking that ticket-branch commits cite the ticket.
+It refuses held commits and controller pushes that `preauth do` did not start. Never use `--no-verify`. The commit-msg hook (`lat-commit-ref.py`) checks that ticket-branch commits cite the ticket.
 
 ## Advisor setup
 
@@ -61,12 +61,7 @@ Antigravity uses [agy](https://antigravity.google/docs/cli/getting-started): ins
 Save the current `LAT_BOARD_HELPER_COMMAND`, set it to the JSON array
 `["uv","run","--no-project","python","/absolute/path/to/lat/herdr-panel/lat_panel.py"]` with the installed path, set `LAT_BOARD_LAT_DIR` to the absolute installed `lat` directory and restart the board service. The board appends `board` and the subcommand. Keep the Herdr bindings. `session activate` registers the controller on the board when run inside Herdr and `session deactivate` removes it; outside Herdr it prints a hint and the board will not list that controller.
 
-Keep `lat-legacy` installed beside `lat`. The canonical `lat-unattended.py` handles scheduled task grants for new controllers and forwards legacy commands. To roll back, restore the saved command (unset it for the default) and restart. The legacy helper cannot show LAT 2 history.
-
-
-## Revert the default
-
-Run `lat.py rollback --legacy-default` from the installed LAT scripts to route new activations and unrecorded hooks to legacy. Use /lat-legacy for subsequent commands. Keep the dual reader and both checks. Run `lat.py rollback --restore` to restore the new default. Neither step transfers an active controller. For an in-progress transfer use `lat.py rollback --help`.
+`lat-unattended.py` handles scheduled task grants. To go back to another helper, restore the saved command (unset it for the default) and restart.
 
 ## Project settings
 

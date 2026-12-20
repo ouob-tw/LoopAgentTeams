@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { startFixture, uvPython, type Fixture } from '../harness.ts';
+import { writeSession } from '../lat-session.ts';
 import { CHROME, launchChrome, shot, type Browser, type Tab } from '../browser.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 import { addOwned } from '../../src/lib/server/devices.ts';
@@ -42,8 +43,7 @@ beforeAll(async () => {
 	fixture = await startFixture({ env: { XDG_CONFIG_HOME: config } });
 	luna = fixture.bound('alpha', 'luna', { session_id: SESSION });
 	spawnSync('git', ['init', '-q', '-b', 'dev', luna.workspace]);
-	mkdirSync(join(luna.workspace, '.lat/sessions'), { recursive: true });
-	writeFileSync(join(luna.workspace, `.lat/sessions/${luna.session_id}.json`), JSON.stringify({ status: 'active', history: [] }));
+	writeSession(fixture, { sessionId: luna.session_id, workspace: luna.workspace, agent: 'luna' });
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
 	writeFileSync(join(fixture.dir, 'transcripts', `${SESSION}.jsonl`), JSON.stringify({ kind: 'user', time: null, text: '請開始。' }) + '\n');
 	fixture.setHelper({ output: { controllers: [luna] }, realUnattended: uvPython(), realPreauth: uvPython() });
@@ -173,15 +173,14 @@ test.skipIf(!CHROME)("an ordinary agent's page has no 無人模式 button, and E
 });
 
 /** The page controller's `board unattended` entry, printed by the fake helper instead of the real one. */
-const entry = (state: 'none' | 'pending-goal', mode: 'manual' | 'unattended') => ({
+const entry = (mode: 'manual' | 'unattended') => ({
 	status: 'ok',
-	state,
+	state: 'none',
 	settings: Object.fromEntries(
 		Object.entries({ mode, ticket_confirmation: true, assume_defaults: true, prototype_decide: true, max_hours: 12 }).map(([key, value]) => [key, { value, layer: 'controller', source: null }])
 	),
 	layer_modes: { controller: mode, project: null, global: null },
 	version: null,
-	draft: null,
 	problems: [],
 	files: []
 });
@@ -193,35 +192,11 @@ async function plan(unattended: unknown) {
 	await fixture.refresh(cookie);
 }
 
-test.skipIf(!CHROME)('waiting for the goal, unreadable, or on a test device the button opens the menu, never the form', async () => {
+test.skipIf(!CHROME)('unreadable, or on a test device the button opens the menu, never the form', async () => {
 	try {
-		// Waiting for the controller's goal: the menu, with 自己寫目標… and 關掉無人模式 working.
-		await plan(entry('pending-goal', 'unattended'));
-		let tab = await visit(390);
-		await tab.until(`${button(ROW, '無人')} !== undefined`, 'unattended on the button');
-		expect(await tab.eval(`document.querySelector('${TOGGLE}').hasAttribute('aria-haspopup')`)).toBe(false);
-		await tab.eval(`${button(ROW, '無人')}.click()`);
-		await tab.until(`document.querySelector('${MENU}')?.innerText.includes('等主控擬目標')`, 'the menu waiting for the goal');
-		expect(await tab.eval(`!!document.querySelector('${DRAWER}')`)).toBe(false);
-		expect(await tab.eval(`${button(MENU, '自己寫目標…')}.disabled`)).toBe(false);
-		expect(await tab.eval(`${button(MENU, '關掉無人模式')}.disabled`)).toBe(false);
-		await shot(tab, '390-shortcut-menu-pending-goal');
-		// Escape or a tap elsewhere closes the menu.
-		await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-		await tab.until(`!document.querySelector('${MENU}')`, 'closed by Escape');
-		await tab.eval(`document.querySelector('${TOGGLE}').click()`);
-		await tab.until(`!!document.querySelector('${MENU}')`, 'the menu again');
-		await tab.eval(`document.querySelector('.detail .profile').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`);
-		await tab.until(`!document.querySelector('${MENU}')`, 'closed by a tap elsewhere');
-		await tab.eval(`document.querySelector('${TOGGLE}').click()`);
-		await tab.until(`!!document.querySelector('${MENU}')`, 'the menu once more');
-		await tab.eval(`${button(MENU, '自己寫目標…')}.click()`);
-		await tab.until(`!!document.querySelector('${DRAWER} input[type="text"]') && !document.querySelector('${MENU}')`, 'the form from 自己寫目標…, the menu closed');
-		await browser?.close();
-
 		// Unreadable: the menu says why, with no button to the form.
 		await plan({ status: 'error', reason: '設定檔壞了' });
-		tab = await visit(1280);
+		let tab = await visit(1280);
 		await tab.until(`${button(ROW, '手動')} !== undefined`, 'manual on the button');
 		await tab.eval(`${button(ROW, '手動')}.click()`);
 		await tab.until(`document.querySelector('${MENU}')?.innerText.includes('讀不到：設定檔壞了')`, 'the menu saying why');
@@ -230,7 +205,7 @@ test.skipIf(!CHROME)('waiting for the goal, unreadable, or on a test device the 
 		await browser?.close();
 
 		// A test device in manual: the menu with 開啟無人模式… greyed out, not the form.
-		await plan(entry('none', 'manual'));
+		await plan(entry('manual'));
 		const issued = await fixture.cli('test-login', '--label', 'qa-853', '--url', fixture.url);
 		const code = issued.stdout.match(/login\/test#(\S+)/)![1];
 		const id = issued.stdout.match(/裝置 ([0-9a-f]{8})/)![1];
@@ -243,6 +218,13 @@ test.skipIf(!CHROME)('waiting for the goal, unreadable, or on a test device the 
 		expect(await tab.eval(`${button(MENU, '開啟無人模式…')}.disabled`)).toBe(true);
 		expect(await tab.eval(`!!document.querySelector('${DRAWER}')`)).toBe(false);
 		await shot(tab, '390-shortcut-menu-test-device');
+		// Escape or a tap elsewhere closes the menu.
+		await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+		await tab.until(`!document.querySelector('${MENU}')`, 'closed by Escape');
+		await tab.eval(`document.querySelector('${TOGGLE}').click()`);
+		await tab.until(`!!document.querySelector('${MENU}')`, 'the menu again');
+		await tab.eval(`document.querySelector('.detail .profile').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`);
+		await tab.until(`!document.querySelector('${MENU}')`, 'closed by a tap elsewhere');
 	} finally {
 		fixture.setHelper({ output: { controllers: [luna] }, realUnattended: uvPython(), realPreauth: uvPython() });
 		await fixture.refresh(cookie);

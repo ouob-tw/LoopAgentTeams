@@ -151,8 +151,6 @@ export type LedgerView =
 			problems: LedgerProblem[];
 			/** "Which stage found how many problems": one entry per stage, each problem once. */
 			summary: FindingCount[];
-			/** The project's problem log, watched with the ledger; null from a lat-ledger before it. */
-			problemsPath: string | null;
 	  };
 
 /** One earlier round of a controller's LAT, as its session record lists it, with its ledger. */
@@ -335,8 +333,7 @@ export function ledgerFrom(entry: { status?: unknown; reason?: unknown; ledger?:
 			return typeof count === 'number' && count > 0 ? [{ state, label: labels.get(state) ?? state, count }] : [];
 		}),
 		problems: (Array.isArray(ledger.problems) ? ledger.problems : []).flatMap(problemFrom),
-		summary: findingCounts(ledger.finding_summary),
-		problemsPath: text(ledger.problems_path)
+		summary: findingCounts(ledger.finding_summary)
 	};
 }
 

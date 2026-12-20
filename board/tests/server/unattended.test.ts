@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from 'bun:test';
 import { morariPass, named, startFixture, until, uvPython, type Fixture } from '../harness.ts';
+import { writeSession } from '../lat-session.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 
 setDefaultTimeout(30_000);
@@ -28,7 +29,7 @@ beforeAll(async () => {
 	fixture = await startFixture({ env: { XDG_CONFIG_HOME: config } });
 	luna = fixture.bound('alpha', 'luna');
 	spawnSync('git', ['init', '-q', '-b', 'dev', luna.workspace]);
-	grantFile = join(luna.workspace, `.lat/unattended/${luna.session_id}-r1.json`);
+	grantFile = join(luna.workspace, `.lat/v2/unattended/${luna.session_id}-r1.json`);
 	fixture.setHelper({ output: { controllers: [luna] }, realUnattended: uvPython() });
 	cookie = await fixture.login();
 });
@@ -38,10 +39,9 @@ afterAll(async () => {
 });
 beforeEach(async () => {
 	rmSync(join(config, 'lat'), { recursive: true, force: true });
-	rmSync(join(luna.workspace, '.lat/unattended'), { recursive: true, force: true });
+	rmSync(join(luna.workspace, '.lat/v2/unattended'), { recursive: true, force: true });
 	rmSync(join(luna.workspace, '.lat/preauth.toml'), { force: true });
-	mkdirSync(join(luna.workspace, '.lat/sessions'), { recursive: true });
-	writeFileSync(join(luna.workspace, `.lat/sessions/${luna.session_id}.json`), JSON.stringify({ status: 'active', history: [] }));
+	writeSession(fixture, { sessionId: luna.session_id, workspace: luna.workspace, agent: 'luna' });
 	await fixture.refresh(cookie);
 });
 
@@ -76,14 +76,17 @@ test('the settings page reads and writes the global and project layers, and ever
 	expect(after.global.values).toMatchObject({ mode: 'unattended', assume_defaults: false, max_hours: 8 });
 	expect(readFileSync(globalFile, 'utf8')).toContain('mode = "unattended"');
 	await until(() => page.unattendedChanges > 0, 5_000, 'the change announced');
-	// A default start before the controller wrote its goal: waiting, and no grant.
-	await until(() => named(page.latest(), 'luna')?.unattended.state === 'pending-goal', 5_000, 'the controller waiting for its goal');
-	expect(named(page.latest(), 'luna')!.unattended).toMatchObject({ layer: 'global', version: null, maxHours: 8 });
+	// The setting alone starts no grant; the time limit is the form's default.
+	await until(() => {
+		const view = named(page.latest(), 'luna')?.unattended;
+		return view && 'maxHours' in view && view.maxHours === 8;
+	}, 5_000, 'the new time limit');
+	expect(named(page.latest(), 'luna')!.unattended).toMatchObject({ state: 'none', version: null });
 	page.close();
 	// The project, by the root the page was given; null follows the global again.
 	const project = after.projects[0];
 	expect((await putSettings({ layer: 'project', project: project.root, sha256: project.sha256, changes: { mode: 'manual' } })).status).toBe(200);
-	expect(await lunaNow()).toMatchObject({ state: 'none', mode: 'manual', layer: 'project' });
+	expect(await lunaNow()).toMatchObject({ state: 'none', mode: 'manual', layerModes: { project: 'manual', global: 'unattended' } });
 });
 
 test('a write against a changed file, a bad change or another project is refused and changes nothing', async () => {
@@ -100,7 +103,7 @@ test('a write against a changed file, a bad change or another project is refused
 });
 
 test('the form turns the grant on, 修改 makes a new version, 關掉 turns it off; each is in the action log', async () => {
-	expect(await lunaNow()).toMatchObject({ state: 'none', mode: 'manual', layer: 'default' });
+	expect(await lunaNow()).toMatchObject({ state: 'none', mode: 'manual', layerModes: { project: null, global: null } });
 	const created = await grant({ op: 'create', ...FORM });
 	expect(created.status).toBe(200);
 	const view = await lunaNow();
@@ -177,7 +180,7 @@ test('a refusal of the tool is the outcome logged and shown', async () => {
 	expect((await grant({ op: 'update', ...FORM })).status).toBe(409);
 	const action = sentLog().at(-1);
 	expect(action).toMatchObject({ action: 'unattended', ok: false });
-	expect(action.error).toContain('no grant in effect');
+	expect(action.error).toContain('Grant changed');
 	expect(existsSync(grantFile)).toBe(false);
 });
 

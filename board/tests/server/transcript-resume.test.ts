@@ -45,7 +45,7 @@ for (const restarted of [false, true]) test(`my messages discard an unchanged-lo
 	writeFileSync(helperRuns, '');
 	const config = loadConfig({
 		LAT_BOARD_STATE_DIR: join(dir, 'state'),
-		LAT_BOARD_HELPER_COMMAND: JSON.stringify(['sh', '-c', 'echo >> "$0"; exec "$@"', helperRuns, 'env', `CODEX_HOME=${dir}`, 'uv', 'run', '--no-project', 'python', resolve(import.meta.dir, '../../../skills/local/lat-legacy/herdr-panel/lat_panel.py')])
+		LAT_BOARD_HELPER_COMMAND: JSON.stringify(['sh', '-c', 'echo >> "$0"; exec "$@"', helperRuns, 'env', `CODEX_HOME=${dir}`, 'uv', 'run', '--no-project', 'python', resolve(import.meta.dir, '../../../skills/local/lat/herdr-panel/lat_panel.py')])
 	});
 	const runs = () => readFileSync(helperRuns, 'utf8').length;
 	// Each page is a new `uv run python` process, a few hundred milliseconds when the host is busy.
@@ -93,7 +93,7 @@ test('a blocked old pagination job identifies its snapshot, then restarts cohere
 	const original = join(folder, `rollout-2026-10-14T09-00-00-${sessionId}.jsonl`);
 	const rewritten = join(folder, `rollout-2026-10-14T10-00-00-${sessionId}_01a13a74-0000-7000-8000-00000000c0de.jsonl`);
 	segment(original, Array.from({ length: 80 }, (_, i) => `withdrawn ${i}`));
-	const helper = resolve(import.meta.dir, '../../../skills/local/lat-legacy/herdr-panel/lat_panel.py');
+	const helper = resolve(import.meta.dir, '../../../skills/local/lat/herdr-panel/lat_panel.py');
 	const wrapper = join(dir, 'held-helper.py');
 	writeFileSync(wrapper, `import pathlib, subprocess, sys, time\nroot = pathlib.Path(${JSON.stringify(dir)})\nif any(arg.startswith('--before=') for arg in sys.argv) and not (root / 'claimed').exists():\n (root / 'claimed').touch()\n deadline = time.monotonic() + 10\n while not (root / 'release').exists() and time.monotonic() < deadline: time.sleep(0.01)\nsys.exit(subprocess.call([sys.executable, ${JSON.stringify(helper)}, *sys.argv[1:]]))\n`);
 	const config = loadConfig({ LAT_BOARD_STATE_DIR: join(dir, 'state'), LAT_BOARD_HELPER_COMMAND: JSON.stringify(['env', `CODEX_HOME=${dir}`, 'uv', 'run', '--no-project', 'python', wrapper]) });
@@ -140,7 +140,7 @@ test('an already-open conversation replaces rewound history within five seconds,
 	const config = loadConfig({
 		LAT_BOARD_HELPER_COMMAND: JSON.stringify([
 			'env', `CODEX_HOME=${dir}`, 'uv', 'run', '--no-project', 'python',
-			resolve(import.meta.dir, '../../../skills/local/lat-legacy/herdr-panel/lat_panel.py')
+			resolve(import.meta.dir, '../../../skills/local/lat/herdr-panel/lat_panel.py')
 		])
 	});
 	const board = { config: { ...config, fallbackMs: 60_000, debounceMs: 10 } } as Board;

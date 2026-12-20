@@ -60,7 +60,7 @@ def sections(card):
     return title, body, main, details
 
 
-# The board's selector reads options only from this part of the card (questions.py in lat-legacy).
+# The board's selector reads options only from this part of the card (herdr-panel/questions.py).
 # [^\S\n] is any whitespace but a line break, as the panel's \s within a line (e.g. a full-width space).
 SINGLE = r'^(?:- )?([A-Z])\.[^\S\n]+(\S.*)$'
 MULTI = r'^- \[[ xX]\][^\S\n]+(\S.*)$'
@@ -208,35 +208,20 @@ def _record(path, sid):
 
 
 def panel_name(sid, owner=None):
-    name, session_id = controller(sid, owner)
-    name = re.sub('[^A-Za-z0-9_-]+', '-', name).strip('-_').lower()
+    name = re.sub('[^A-Za-z0-9_-]+', '-', controller(sid, owner)[0]).strip('-_').lower()
     if not name:
         raise ValueError('HCOM name has no safe filename characters')
-    return name, session_id
+    return name
 
 
 def on_panel(workspace, sid, key, owner=None):
-    """Whether the controller's own panel lists this question (either panel file layout)."""
-    name, _ = panel_name(sid, owner)
-    return any(path.exists() and f'\n{key} · r' in path.read_text()
-               for path in (shared(workspace) / 'questions' / f'{name}.md',
-                            workspace / '.lat' / f'questions-{name}.md'))
+    """Whether the controller's own panel lists this question."""
+    path = shared(workspace) / 'questions' / f'{panel_name(sid, owner)}.md'
+    return path.exists() and f'\n{key} · r' in path.read_text()
 
 
 def publish(workspace, sid, key, title, body, owner=None):
-    name, owner_sid = panel_name(sid, owner)
-    panel = shared(workspace) / 'questions' / f'{name}.md'
-    legacy = workspace / '.lat' / f'questions-{name}.md'
-    if legacy.exists():
-        config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
-        directory = os.environ.get('HERDR_PLUGIN_CONFIG_DIR') or config / 'herdr/plugins/config/lat.panel'
-        bindings = Path(directory).expanduser() / 'bindings.json'
-        data = json.loads(bindings.read_text()) if bindings.exists() else {}
-        bound = data.get('bindings', {}).get(owner_sid, {}) if data.get('version') == 2 else {}
-        if bound.get('workspace') == str(workspace) and bound.get('questions_path') in (str(panel), str(legacy)):
-            panel = Path(bound['questions_path'])
-        elif re.search(r' · r[1-9][0-9]* · 待答[ \t]*$', legacy.read_text(), re.M):
-            panel = legacy
+    panel = shared(workspace) / 'questions' / f'{panel_name(sid, owner)}.md'
     section = f'## {title}\n{key} · r1 · 待答\n\n'
     if body:
         section += body + '\n\n'
@@ -437,7 +422,7 @@ def reopen(workspace, sid, key, number):
         updated = re.sub(r'^- status: .*\n- advisor: .*', '- status: pending\n- advisor: needs-human',
                          text, count=1, flags=re.M)
         replace(path, updated)
-    # Legacy answer writers lock the panel before the decision. Never invert that order.
+    # Answer writers lock the panel before the decision. Never invert that order.
     finish_pending(workspace, sid, key, title, body, row if block_row else None)
 
 

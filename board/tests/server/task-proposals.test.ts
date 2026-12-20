@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
 import { DAY, logged, runCli, until, uvPython, type Fixture } from '../harness.ts';
+import { writeSession, type LatSession } from '../lat-session.ts';
 import { agentFolder, asAgent, CLI, clientBinary, commandEnv, commandTask, filesIn, listed, parsed, proposalsDir, stored, submit, agentTask, withAgents as startWithAgents, type AgentDouble } from '../task-proposal-fixture.ts';
 
 let fixture: Fixture | undefined;
@@ -169,24 +170,22 @@ test('the role comes from LAT session records: LAT 主控 for an active match, �
 		{ name: 'plain', client: 'codex' },
 		{ name: 'broken', client: 'claude' }
 	]);
-	const record = (agent: AgentDouble, fields: Record<string, unknown>) =>
-		writeFileSync(
-			join(agent.folder, '.lat/sessions', `session-${agent.name}.json`),
-			JSON.stringify({ client: agent.client, session_id: `session-${agent.name}`, role: 'orchestrator', workspace: agent.folder, hcom_name: agent.name, status: 'active', ...fields })
-		);
+	const record = (agent: AgentDouble, fields: Partial<LatSession> = {}) => writeSession(board, { sessionId: `session-${agent.name}`, client: agent.client, workspace: agent.folder, agent: agent.name, ...fields });
 	const [ctrl, done, other, plain, broken] = agents;
-	record(ctrl, {});
-	record(done, { status: 'ended' });
-	record(other, { hcom_name: 'someone-else' });
-	writeFileSync(join(broken.folder, '.lat/sessions', 'session-broken.json'), '{"status": "act');
+	record(ctrl);
+	record(done, { status: 'inactive' });
+	record(other, { agent: 'someone-else' });
+	writeFileSync(record(broken), '{"status": "act');
+	// The record file of a LAT that is gone makes no one a controller.
+	mkdirSync(join(plain.folder, '.lat/sessions'), { recursive: true });
+	writeFileSync(join(plain.folder, '.lat/sessions/session-plain.json'), JSON.stringify({ client: 'codex', session_id: 'session-plain', hcom_name: 'plain', workspace: plain.folder, status: 'active' }));
 	// A controller working in a subfolder of its git checkout: its record is at the checkout's top.
 	const checkout = join(board.dir, 'checkout');
 	mkdirSync(join(checkout, 'board'), { recursive: true });
 	expect(Bun.spawnSync(['git', 'init', '-q', checkout]).exitCode).toBe(0);
 	const sub: AgentDouble = { name: 'sub', client: 'claude', processId: 'process-sub', folder: join(checkout, 'board') };
 	board.setHcom({ agents: [...agents, sub].map((agent) => listed(agent)) });
-	mkdirSync(join(checkout, '.lat/sessions'), { recursive: true });
-	writeFileSync(join(checkout, '.lat/sessions/session-sub.json'), JSON.stringify({ client: 'claude', session_id: 'session-sub', role: 'orchestrator', workspace: checkout, hcom_name: 'sub', status: 'active' }));
+	record(sub, { workspace: checkout });
 	const roles: Record<string, string> = {};
 	for (const agent of [...agents, sub]) {
 		const reply = parsed(await submit(board, agent, commandTask(agent.folder)));
@@ -194,10 +193,9 @@ test('the role comes from LAT session records: LAT 主控 for an active match, �
 		roles[agent.name] = stored(board, reply.id).proposer.role;
 	}
 	expect(roles).toEqual({ ctrl: 'controller', done: 'agent', other: 'agent', plain: 'agent', broken: 'unknown', sub: 'controller' });
-	void plain;
 });
 
-test('LAT 2 roles require the active Codex session, controller and workspace, with legacy fallback after deactivation', async () => {
+test('the role requires the active Codex session, controller and workspace', async () => {
 	const { board, agents: [ctrl] } = await withAgents([{ name: 'ctrl', client: 'codex' }]);
 	const sessions = join(board.serverEnv().HOME, '.local/state/lat2/sessions');
 	mkdirSync(sessions, { recursive: true });
@@ -212,9 +210,6 @@ test('LAT 2 roles require the active Codex session, controller and workspace, wi
 	for (const mismatch of [{ version: 1 }, { client: 'claude' }, { session_id: 'other' }, { workspace: board.dir }, { agent: 'other' }, { status: 'inactive' }]) {
 		expect(await role(mismatch)).toBe('agent');
 	}
-	writeFileSync(join(ctrl.folder, '.lat/sessions/session-ctrl.json'), JSON.stringify({ client: 'codex', session_id: 'session-ctrl', workspace: ctrl.folder, hcom_name: 'ctrl', status: 'active' }));
-	expect(await role({ agent: 'other' })).toBe('agent');
-	expect(await role({ status: 'inactive' })).toBe('controller');
 });
 
 test('a proposal the 新增任務 checks refuse is 無效 with the field errors, and never waits', async () => {

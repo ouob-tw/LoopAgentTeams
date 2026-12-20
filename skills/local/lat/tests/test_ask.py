@@ -1,4 +1,4 @@
-"""CLI and old panel interoperability, adapted from test_lat_unattended_decisions."""
+"""Ask CLI and its questions on the panel."""
 import argparse
 from collections import Counter
 import contextlib
@@ -16,9 +16,8 @@ from unittest.mock import patch
 
 SKILL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SKILL / 'scripts'))
-sys.path.insert(0, str(SKILL.parents[1] / 'local/lat-legacy/herdr-panel'))
+sys.path.insert(0, str(SKILL / 'herdr-panel'))
 import questions
-from lat_decision_status import delegated_record_problems
 import lat_ask as ask
 
 
@@ -61,7 +60,7 @@ class Questions(unittest.TestCase):
             ns.func(ns)
         return out.getvalue()
 
-    def test_card_limits_and_legacy_answer(self):
+    def test_card_limits_and_answer(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.cli('ask')
         for i, sizes in enumerate(((40, 800, 1500), (41, 800, 1500),
@@ -509,13 +508,14 @@ class Questions(unittest.TestCase):
             self.cli('ask', '--subject', 'none', '--category', category, *flags)
             path = self.decisions / f'D{i}.md'
             text = path.read_text()
-            self.assertIn(f'- status: {status}', text)
-            self.assertEqual(delegated_record_problems(path, status)[0], [])
+            for line in (f'- status: {status}', '- advisor: proxy ', '- session: sid', '- grant: r1 v1', '- decided-at: '):
+                self.assertIn(line, text)
             self.assertRegex(text, r'0 agy .* A must_ask=none')
             opinions = text.split('## 參謀意見\n\n', 1)[1].split('\n## ', 1)[0]
             expected = ('claude', 'agy') if category == 'sample' else ('codex', 'claude')
             self.assertEqual([line.split('（')[0] for line in opinions.splitlines() if line],
                              [f'- {tool}' for tool in expected])
+            self.assertEqual(opinions.count('：agree；'), 2)
         review = self.cli('unattended', 'review')
         self.assertIn('D3', review)
         self.assertNotIn('D4', review)
@@ -547,20 +547,6 @@ class Questions(unittest.TestCase):
         import hashlib
         for path in self.decisions.glob('*.md'):
             self.assertIn('- consensus: v2 ' + hashlib.sha256(block.encode()).hexdigest(), path.read_text())
-
-    def test_existing_panel_binding_and_legacy_board(self):
-        os.environ['HCOM_INSTANCE_NAME'] = 'Orch_A'
-        self.lat.mkdir()
-        old = self.lat / 'questions-orch_a.md'
-        old.write_text('## Earlier\nD0 · r1 · 待答\n\n答覆：\n\n- [ ] 送出\n')
-        self.cli('ask', '--subject', 'none', '--category', 'delete-user-data')
-        panel = SKILL.parents[1] / 'local/lat-legacy/herdr-panel/lat_panel.py'
-        board = subprocess.run([sys.executable, panel, 'board', 'questions', '--questions', old],
-                               text=True, check=True, capture_output=True)
-        items = json.loads(board.stdout)
-        if isinstance(items, dict):
-            items = items['questions']
-        self.assertEqual([item['id'] for item in items if item['status'] == 'pending'], ['D0', 'D1'])
 
     def test_rejection_and_expiry_cannot_confirm(self):
         self.votes('AA')
@@ -642,15 +628,6 @@ class Questions(unittest.TestCase):
         ask.save(self.root, 'sid', '## Pick\n\n- A. Yes\n- B. No', 'build')
         self.assertIn('\nD1 · r1 · 待答', self.panel.read_text())
         self.assertFalse((self.lat / 'questions/retired.md').exists())
-        # The successor's binding can keep the older root panel file for the round.
-        legacy = self.lat / 'questions-orch.md'
-        legacy.write_text('')
-        bindings = self.root / 'herdr/plugins/config/lat.panel/bindings.json'
-        bindings.parent.mkdir(parents=True)
-        bindings.write_text(json.dumps(dict(version=2, bindings=dict(sid2=dict(
-            workspace=str(self.root), questions_path=str(legacy))))))
-        ask.save(self.root, 'sid', '## Pick\n\n- A. Yes\n- B. No', 'build')
-        self.assertIn('\nD2 · r1 · 待答', legacy.read_text())
 
     def test_linked_worktree_publishes_to_main(self):
         git = shutil.which('git', path=os.defpath)
@@ -692,19 +669,6 @@ class Questions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.cli('ask', '--subject', 'none', '--category', 'spend', '--row', '1')
             self.assertFalse((self.decisions / 'D2.md').exists())
-
-    def test_retained_binding_after_last_answer(self):
-        self.lat.mkdir()
-        old = self.lat / 'questions-orch.md'
-        old.write_text('')
-        import bindings
-        config = self.root / 'panel'
-        os.environ['HERDR_PLUGIN_CONFIG_DIR'] = str(config)
-        old.write_text('## Earlier\nD0 · r1 · 待答\n\n答覆：\n\n- [ ] 送出\n')
-        bindings.bind_controller('orch', 'codex', 'sid', self.root, 'w', 't', 'p')
-        old.write_text(old.read_text().replace('待答', '已記錄'))
-        self.cli('ask', '--subject', 'none', '--category', 'spend')
-        self.assertIn('D1 · r1 · 待答', old.read_text())
 
     def test_issue_ui_removal_and_buyer_labels_allow_advice_without_waiving_vetoes(self):
         calls = self.votes([self.approval] * 5, agy=[self.approval] * 4 + [dict(self.approval, must_ask='delete-user-data')])
@@ -963,7 +927,6 @@ class Questions(unittest.TestCase):
             self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh', card=card)
             self.assertEqual(self.decision_fields(f'D{i}')['options'], 'A 已完成')
             question = questions.parse_questions(self.panel.read_text())[-1]
-            questions.check_done_option(f'D{i}', question)
             options = questions.parse_question_options(question)
             self.assertEqual([(o.key, o.label) for o in options.options], [('A', '已完成')])
         self.assertEqual(questions.question_details(question), '網址見下')

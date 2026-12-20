@@ -375,7 +375,7 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 	const proposalsDir = env.LAT_BOARD_PROPOSALS_DIR && isAbsolute(env.LAT_BOARD_PROPOSALS_DIR) ? env.LAT_BOARD_PROPOSALS_DIR : join(stateHome(env), 'lat/task-proposals');
 	return {
 		stateDir: env.LAT_BOARD_STATE_DIR || join(stateHome(env), 'lat/board'),
-		// 須與 `skills/local/lat/scripts/_lat_common.py` 一致
+		// 須與 `skills/local/lat/scripts/lat_duty.py` 一致
 		reportsDir: env.LAT_REPORTS_DIR || join(stateHome(env), 'lat/reports'),
 		usageDir: env.LAT_USAGE_DIR || join(stateHome(env), 'lat/usage'),
 		userStylePath: join(env.LAT_BOARD_CONFIG_DIR || join(configHome(env), 'lat/board'), 'user.css'),
@@ -409,7 +409,7 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		herdrSocket: env.HERDR_SOCKET_PATH || join(configHome(env), 'herdr/herdr.sock'),
 		launchWaitMs: seconds(env.LAT_BOARD_LAUNCH_WAIT_SECONDS, 180_000),
 		ownPane: env.HERDR_PANE_ID || null,
-		// The same folder LAT's `lat-watch.py` and `lat-reap.py` read.
+		// The same folder LAT's watch and hcom-spawn's `reaper.py` read.
 		pausedDir: env.LAT_HCOM_PAUSED_DIR && isAbsolute(env.LAT_HCOM_PAUSED_DIR) ? env.LAT_HCOM_PAUSED_DIR : join(stateHome(env), 'lat/hcom-paused'),
 		// Next to the pause records; `hooks/board-ask.py` works it out the same way.
 		asksDir: env.LAT_BOARD_ASKS_DIR && isAbsolute(env.LAT_BOARD_ASKS_DIR) ? env.LAT_BOARD_ASKS_DIR : join(stateHome(env), 'lat/board-asks'),

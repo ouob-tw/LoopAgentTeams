@@ -1,7 +1,7 @@
 // Answers through the Morari pass (#873, ADR 0017): the user's own answer, written by the helper
 // with the source Morari 助理 and the assistant's request ID, marked so in the sent log, and found
 // again by that ID. The helper is the fake one; the decision record it writes is tested with the
-// real helper in skills/local/lat-legacy/tests/test_lat_panel_autorecord.py.
+// real helper in skills/local/lat/tests/panel/test_autorecord.py.
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

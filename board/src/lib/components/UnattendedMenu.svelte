@@ -34,13 +34,12 @@
 		<p class="note">讀不到：{view.reason}</p>
 	{:else if view.state !== 'unknown'}
 		<p class="now">
-			現在：{view.state === 'pending-goal' ? '無人模式，等主控擬目標' : view.state === 'active' ? MODE_LABEL.unattended : view.mode === 'unattended' ? '無人模式，授權已結束' : MODE_LABEL.manual}（來自{FROM_LABEL[view.layer]}）
+			現在：{view.state === 'active' ? MODE_LABEL.unattended : view.mode === 'unattended' ? '無人模式，授權已結束' : MODE_LABEL.manual}（來自{FROM_LABEL[view.layer]}）
 		</p>
 		{#if view.state === 'none'}
 			<button type="button" class="primary" disabled={locked || updating} onclick={openForm}>開啟無人模式…</button>
 		{:else}
 			<div class="actions">
-				{#if view.state === 'pending-goal'}<button type="button" disabled={locked || updating} onclick={openForm}>自己寫目標…</button>{/if}
 				<!-- While a change is under way it says 更新中 in the room the wider label keeps, so nothing in the menu moves. -->
 				<button type="button" class="danger" disabled={closing || locked || updating} onclick={turnOff}>
 					<span class="swap"><span class="sizer" aria-hidden="true">關掉無人模式</span><span>{#if updating}<UnattendedUpdating />{:else}關掉無人模式{/if}</span></span>

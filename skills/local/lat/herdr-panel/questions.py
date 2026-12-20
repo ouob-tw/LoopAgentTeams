@@ -285,7 +285,7 @@ def _split_details(body):
     """Return ``(body without the details block, details or None)``.
 
     An unbalanced or out-of-order marker pair is left in the body as text;
-    ``question upsert`` refuses such input before it is written.
+    ``lat.py ask`` refuses such input before it is written.
     """
     markers = list(_DETAILS_MARKER.finditer(body))
     if (
@@ -1032,6 +1032,61 @@ def _restore_decision(decision_path, written, previous):
             return False
         _replace_locked(decision_path, previous)
         return True
+
+
+# Delegated decisions reach the user on the review page, never as a panel question, so an
+# override of one is recorded without a question section.
+REVIEW_STATUSES = ("proxy-confirmed", "assumed", "prototype-decided")
+
+
+def _record_review_answer(decision_path, question_id, text, source, *, now=None):
+    revision = _record_revision(_read_text_exact(decision_path)) or 1
+    _write_decision_answer(
+        decision_path, {"id": question_id, "revision": revision}, text, "", channel="聊天",
+        source=f"{source}（回顧項目）", recorded_by="由 question record-chat 記錄", now=now,
+        statuses=REVIEW_STATUSES)
+    return {"id": question_id, "revision": revision, "status": ANSWERED_STATUS,
+            "section_sha256": None}
+
+
+def record_chat_answer(questions_path, decisions_path, question_id, text, source, *, now=None):
+    """Record a chat answer the way a panel submit is recorded, then mark the question.
+
+    The question's current section is read once under the questions lock; the record
+    must be pending at the same revision, and the question is marked recorded only if
+    that section is unchanged, else the record is put back. ``text`` is kept verbatim.
+    """
+    if not text.strip():
+        raise ValueError("--text must not be blank")
+    if not source.strip():
+        raise ValueError("--source must not be blank")
+    decision_path = Path(decisions_path) / f"{question_id}.md"
+    if decision_path.is_file() and read_decision_status(decision_path).status in REVIEW_STATUSES:
+        return _record_review_answer(decision_path, question_id, text, source, now=now)
+    questions_path = Path(questions_path)
+    with _path_lock(questions_path):
+        document = _read_text_exact(questions_path)
+        section = _question_section(document, question_id)
+        if section["status"] == "recorded":
+            raise ValueError(f"question {question_id} r{section['revision']} is already recorded")
+        section_sha256 = _section_sha256(section)
+        previous, written = _write_decision_answer(
+            decision_path, section, text, "", channel="聊天",
+            source=f"{source}，section_sha256 {section_sha256}",
+            recorded_by="由 question record-chat 記錄", now=now)
+        try:
+            _set_recorded_locked(questions_path, question_id, section["revision"],
+                                 section_sha256, now=now)
+        except (OSError, ValueError) as error:
+            # The mark may be written with its journal entry missing; undo both halves.
+            if _read_text_exact(questions_path) != document:
+                _replace_locked(questions_path, document)
+            if not _restore_decision(decision_path, written, previous):
+                raise ValueError(f"the question could not be marked recorded: {error}; "
+                                 f"{decision_path} already has the answer") from error
+            raise
+    return {"id": question_id, "revision": section["revision"], "status": ANSWERED_STATUS,
+            "section_sha256": section_sha256}
 
 
 def _record_submitted_answers(questions_path, question_ids, decisions_path, unknown, *, now=None):

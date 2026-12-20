@@ -69,7 +69,7 @@ POLL_SECONDS = 0.2
 HELPER_SECONDS = 10
 CONTROLLER_REASON = (
     'You are the LAT controller, so do not ask with AskUserQuestion. Write the question with '
-    "the question panel's `question upsert` and end your message with DECIDE.")
+    '`lat.py ask` and end your message with DECIDE.')
 STATUS_MESSAGE = '正在等看板作答，按 Esc 可中斷改在終端機回答'
 # Shown in the terminal and given to the model when the wait runs out and the turn ends.
 STOP_REASON = '看板作答等太久，先結束這一回合；使用者會在看板上回答，答案會以訊息傳給你，收到前不要自己猜答案。'

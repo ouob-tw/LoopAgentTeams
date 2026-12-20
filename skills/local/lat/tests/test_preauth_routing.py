@@ -1,12 +1,10 @@
 """Ask reasons the agent can fix go back to the agent (verdict `fix`), never to the user (#937)."""
-import hashlib
 import json
-from pathlib import Path
 import subprocess
 import sys
 import unittest
 
-from test_preauth import SCRIPTS, SESSION, PreauthCase, WriteCase, git
+from test_preauth import SCRIPTS, SESSION, WriteCase, git
 
 MERGE = '[actions.merge]\nallow = true\nbranches = ["dev"]\n'
 RECHECK = """
@@ -215,62 +213,6 @@ class Routing(WriteCase):
         self.assertIn('退回', block or '')
         self.write(self.project_file, '[actions.merge]\nallow = false\nbranches = ["dev"]\n')
         self.assertEqual(self.recheck(f'merge dev {head}'), (None, None))
-
-
-class SealedLegacyLedgers(PreauthCase):
-    """A commit whose ticket is on a sealed legacy LAT ledger of this repo passes the push
-    ticket check, like one on a v2 ledger; an unsealed or edited legacy ledger does not count."""
-
-    def setUp(self):
-        super().setUp()
-        self.session()
-        remote = self.root / 'remote.git'
-        git(self.root, 'init', '-q', '--bare', str(remote))
-        git(self.repo, 'remote', 'add', 'origin', str(remote))
-        git(self.repo, 'push', '-q', 'origin', 'dev')
-        self.write(self.project_file, '[actions.push]\nallow = true\nbranches = ["dev"]\n')
-        self.commit('fix(x): thing (#41)')
-        self.ledger = self.repo / '.lat/ledgers/old-session-r1.json'
-
-    def legacy(self, ticket, *, seal=True):
-        text = json.dumps(dict(version=1, items=[dict(id=1, ticket=ticket, stage='impl')]))
-        self.write(self.ledger, text)
-        digest = hashlib.sha256(text.encode()).hexdigest() if seal else '0' * 64
-        self.write(self.ledger.with_name(self.ledger.name + '.journal.jsonl'),
-                   json.dumps(dict(action='add', seal=digest)) + '\n')
-
-    def test_a_sealed_legacy_ledger_ticket_passes(self):
-        self.assertEqual(self.check('push', '--branch', 'dev')['verdict'], 'ask')
-        self.legacy('41')
-        verdict = self.check('push', '--branch', 'dev')
-        self.assertEqual(verdict['verdict'], 'allow', verdict)
-        self.assertTrue(any('#41 on old-session-r1.json' in b for b in verdict['basis']), verdict)
-
-    def test_unsealed_edited_or_other_ticket_ledgers_do_not_count(self):
-        for ticket, seal in (('41', False), ('42', True)):
-            with self.subTest(ticket=ticket, seal=seal):
-                self.legacy(ticket, seal=seal)
-                verdict = self.check('push', '--branch', 'dev')
-                self.assertEqual(verdict['verdict'], 'ask')
-                self.assertEqual(verdict['reason_fixes'], [None])
-        self.legacy('41')
-        self.ledger.write_text(self.ledger.read_text().replace('"impl"', '"qa"'))  # after sealing
-        self.assertEqual(self.check('push', '--branch', 'dev')['verdict'], 'ask')
-
-    def test_a_legacy_ledger_counts_only_for_the_own_tracker(self):
-        self.legacy('41')
-        self.commit('fix(x): upstream (other/repo#41)', 'c.txt')
-        verdict = self.check('push', '--branch', 'dev')
-        self.assertEqual(verdict['verdict'], 'ask')
-        self.assertIn('other/repo#41', verdict['reasons'][0])
-
-    def test_a_foreign_legacy_ticket_does_not_cover_a_bare_reference(self):
-        self.write(self.repo / 'docs/agents/issue-tracker.md', 'gh issue view 1 -R own/tracker\n')
-        for ticket, expected in (('other/repo#41', 'ask'), ('own/tracker#41', 'allow')):
-            with self.subTest(ticket):
-                self.legacy(ticket)
-                self.assertEqual(self.check('push', '--branch', 'dev')['verdict'], expected)
-
 
 
 class TicketlessCommits(WriteCase):

@@ -52,8 +52,8 @@ The tool prints `DECIDE: <ID> r1` for a pending question or `<ID> <status> <choi
 
 - Only a human answer releases a pending question. No reply, an agent's report or an advisor opinion is not consent. Silence after other work finishes is not consent either.
 - Board and panel answers are recorded automatically as `status: answered`. Read the recorded answer and act inside what it covers. If it is ambiguous or covers several questions loosely, ask again with a new card.
-- For an answer given in chat, record it with the original LAT tool, which shares the file formats. Decisions are always in the main checkout's `.lat/decisions`. The questions file is the one `ask` published to: `<main>/.lat/questions/<your HCOM name>.md`, or a bound legacy `<workspace>/.lat/questions-<name>.md`:
-  `uv run --no-project python ~/.agents/skills/lat-legacy/herdr-panel/lat_panel.py question record-chat --questions <file> --decisions <main>/.lat/decisions --id D1 --text '<verbatim answer>' --source '<session and message>'`
+- For an answer given in chat, record it. Both paths are in the main checkout:
+  `uv run --no-project python <lat>/herdr-panel/lat_panel.py question record-chat --questions <main>/.lat/questions/<your HCOM name>.md --decisions <main>/.lat/decisions --id D1 --text '<verbatim answer>' --source '<session and message>'`
 - After the answer, release work blocked with `--row` by `ledger unblock <row>`.
 - A rejection does not authorize an alternative. A materially changed proposal is a new question.
 - The Stop hook makes you list unreported advisor settlements (status advisor-resolved, proxy-confirmed, assumed or prototype-decided without `- reported: yes`) before the final line; after deactivation list them yourself. If the user overrules one, run `L ask --reopen D1` and follow the new answer.

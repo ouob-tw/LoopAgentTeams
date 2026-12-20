@@ -53,18 +53,11 @@ class Stop(unittest.TestCase):
         gh.chmod(0o755)
         self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=f"{fakes}:{os.environ['PATH']}",
                         CODEX_THREAD_ID='s1', CLAUDE_CODE_SESSION_ID='s1')
-        self.legacy = self.home / '.agents/skills/lat-legacy/scripts/lat-session.py'
-        self.legacy.parent.mkdir(parents=True)
-        self.legacy_says('')
         self.workspace = self.home / 'project'
         (self.workspace / '.git').mkdir(parents=True)
         self.doc = self.workspace / 'docs/agents/issue-tracker.md'
         self.doc.parent.mkdir(parents=True)
         self.doc.write_text('# Issue tracker: GitHub\nUse `gh issue list -R o/work`; PRs: `gh pr list -R o/code`.\n')
-
-    def legacy_says(self, text):
-        self.legacy.write_text(f'import sys\nsys.stdin.read()\nopen({str(self.home / "legacy-ran")!r}, "a").write("x")\n'
-                               f'print({text!r}, end="")\n')
 
     def stop(self, message, client='claude', env=None, **fields):
         data = json.dumps(dict(hook_event_name='Stop', session_id='s1', cwd=str(self.workspace),
@@ -140,21 +133,6 @@ class Stop(unittest.TestCase):
             self.assertIn('labeled report', self.stop(LINE, client, stop_hook_active=True)['reason'])
             self.held(self.stop('#7\nDONE: #9', client))
             self.assertEqual(self.stop(LINE, client, stop_hook_active=True), {})
-
-    def test_joins_the_legacy_checks(self):
-        (self.home / 'lat2').mkdir()
-        (self.home / 'lat2/legacy-only').touch()
-        self.legacy_says(json.dumps(dict(decision='block', reason='legacy reason')))
-        self.assertIn('legacy reason', self.held(self.stop('#7 #9')))
-        self.assertEqual(self.stop('fine')['reason'], 'legacy reason')
-        self.legacy_says(json.dumps(dict(systemMessage='shown')))
-        answer = self.stop('#7 #9')
-        self.held(answer)
-        self.assertEqual(answer['systemMessage'], 'shown')
-        ran = self.home / 'legacy-ran'
-        ran.unlink()
-        self.assertEqual(self.stop(LINE, stop_hook_active=True), {})
-        self.assertFalse(ran.exists())  # Its report log keeps the full reply, not this line.
 
 
 if __name__ == '__main__':

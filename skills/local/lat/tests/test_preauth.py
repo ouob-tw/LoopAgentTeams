@@ -699,7 +699,7 @@ class AutomaticDeploy(WriteCase):
     def setUp(self):
         super().setUp()
         self.scripts = self.root / 'skills/lat/scripts'
-        for name in ('lat.py', 'lat_session.py', 'lat_preauth.py'):
+        for name in ('lat.py', '_lat_common.py', 'lat_session.py', 'lat_preauth.py'):
             if (SCRIPTS / name).exists():
                 self.write(self.scripts / name, (SCRIPTS / name).read_text())
         self.write(self.root / 'skills/three-tier-testing/scripts/suite-gate.py',
@@ -816,7 +816,8 @@ elif (args[:7] == ["events", "--type", "message", "--from", "orch", "--full", "-
 else:
     sys.exit(99)
 """)
-        self.write(self.repo / '.lat/sessions/old.json', '{"status":"active","hcom_name":"other"}')
+        self.write(self.sessions / 'codex-peer.json', json.dumps(dict(
+            version=2, agent='other', client='codex', session_id='peer', workspace=str(self.repo), status='active')))
         flags = ('do', '--action', 'deploy-test', '--commit', 'HEAD',
                  '--', sys.executable, '-c', 'open("actions", "a").write("run")')
         result = self.run_tool(*flags)

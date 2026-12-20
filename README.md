@@ -100,7 +100,7 @@ Spec 確認後，已授權範圍內的實作、修正、測試與排程由 Orche
 - 事先保留須由使用者核准的事項。
 - Codex 無可用的訂閱帳號，或 Claude 額度耗盡，須決定等待、兌換額度重置或改採替代方案。Codex 額度耗盡時會先自動切換至其他仍有額度的訂閱帳號，不切換至 API 計費帳號，也不自動兌換額度重置。Claude 額度耗盡時，唯一例外是後端實作任務自動改派 GPT 並事後回報。參謀缺一家時改用兩位同家參謀、不問使用者；兩家都不可用才就帳號、等待或替代方案詢問，原本要諮詢的事暫停。
 
-待決事項記錄於專案的 `.lat/decisions/`，只阻擋相依工作，其餘已授權工作持續進行；僅採信使用者本人的答覆，其他 Agent 轉述不視為核准。這些是技能層的流程約束，工具只在主控結束回合時核對 DECIDE（見下段），不阻擋檔案或指令。設計取捨見 [ADR 0002](docs/adr/0002-lat-orchestrator-advisors.md)，參謀的做法見 [advisors.md](skills/local/lat-legacy/references/advisors.md)。
+待決事項記錄於專案的 `.lat/decisions/`，只阻擋相依工作，其餘已授權工作持續進行；僅採信使用者本人的答覆，其他 Agent 轉述不視為核准。這些是技能層的流程約束，工具只在主控結束回合時核對 DECIDE（見下段），不阻擋檔案或指令。設計取捨見 [ADR 0002](docs/adr/0002-lat-orchestrator-advisors.md)，參謀的做法見 [questions.md](skills/local/lat/references/questions.md)。
 
 參謀定案的事同樣留下待決紀錄，含兩位參謀的意見與引用的授權來源；參謀定案不是真人核准，引用不到已確認的 Spec 或使用者答覆就不能定案。主控不即時通知這些定案，改在每批 Tickets 整合完成的成果回報與交付回報列出參謀定案清單，使用者可隨時推翻。已問過使用者的事只有使用者答覆能解除，參謀不能改判。安裝[壓縮恢復 hook](#安裝) 後，主控結束回合時若 DECIDE 的題目缺少待決紀錄、參謀結論或例外類別，會被攔下並要求補做。
 
@@ -140,7 +140,7 @@ LAT 看板是跑在主機上的網頁服務，電腦與手機用同一個網址�
 
 ```bash
 bunx skills add ouob-tw/LoopAgentTeams \
-  --skill lat hcom-spawn lat-handover retro-log three-tier-testing lat-legacy hcom-spawn-legacy lat-handover-legacy retro-log-legacy three-tier-testing-legacy analyst host-guard retro task-proposal to-spec to-tickets implement grill-with-docs wayfinder handoff \
+  --skill lat hcom-spawn lat-handover retro-log three-tier-testing analyst host-guard retro task-proposal to-spec to-tickets implement grill-with-docs wayfinder handoff \
   --skill setup-matt-pocock-skills triage to-questionnaire \
   --global --agent claude-code codex
 ```
@@ -161,9 +161,9 @@ uv run scripts/install-matt-skills.py
 
 腳本需在[本地 clone](#本地開發) 的 repo 目錄執行，並需要 `uv`、`gh`、`bunx` 與 `trash-put`；加上 `--dry-run` 可先預覽。預設全域安裝至 Claude Code 與 Codex，使用其他 client 時加上 `--agent`。其他選項見 [skills 安裝說明](https://github.com/vercel-labs/skills#readme)。
 
-**3. 安裝主控恢復與版本分流**
+**3. 安裝主控 hook**（壓縮後恢復、結束回合檢查）
 
-新版使用正式名稱，舊版技能名稱加上 `-legacy`。請先備份兩個用戶端的 hook 設定，再執行下列指令。
+請先備份兩個用戶端的 hook 設定，再執行下列指令。
 
 ```bash
 lat="$HOME/.agents/skills/lat/scripts/lat.py"
@@ -171,7 +171,7 @@ uv run --no-project python "$lat" session install --client codex
 uv run --no-project python "$lat" session install --client claude
 ```
 
-重新啟動用戶端後在 `/hooks` 檢查指令，Codex 還需確認信任。新對話預設使用新版，已啟用的主控沿用原版本。看板、推送前檢查和退回步驟見[安裝說明](skills/local/lat/references/hook-setup.md)。[舊版恢復說明](docs/lat-recovery.md)只適用於舊版單獨運作的環境。
+重新啟動用戶端後在 `/hooks` 檢查指令，Codex 還需確認信任。看板與推送前檢查見[安裝說明](skills/local/lat/references/hook-setup.md)。
 
 **4. 共用主機保護 hook**（多個 Agent 共用一台主機時建議安裝）：擋下讀出 `.env`、`.keys/` 等金鑰檔內容的指令（改用不印值的 `load-env.py`）、從根目錄搜尋整個磁碟的指令、沒有限制 CPU 核心的壓力測試，以及 Agent 直接從本 repo 的本地 clone 執行 `bunx skills add`（改用下方[本地開發](#本地開發)的安裝腳本）。需要 `uv`。
 
@@ -192,7 +192,7 @@ Codex 重啟後在 `/hooks` 信任 command 結尾為 `host-guard.py hook` 的項
 ## 可選工具
 
 - **[HERDR](docs/hcom-herdr-setup.md)**：集中監看多個 Agent，包括透過 HCOM 啟動的外部 Agent，並以 workspace 整理工作視窗；整合方式見連結說明。LAT 問題面板（Herdr 外掛，`prefix+a`）以 A./B./C. 列選項、按字母鍵作答。Herdr 彈出通知經 SSH 送到外層終端機，需設定 `[ui.toast] delivery = "terminal"`；提示音在執行 Herdr client 的機器上播放，透過 SSH 時聽不到。
-- **[CLIProxyAPI（CPA）](https://github.com/router-for-me/CLIProxyAPI)**：把多個 ChatGPT 訂閱帳號合成一個池子給 Codex 用，某個帳號額度用完時由 CPA 自己換到下一個，Agent 不必關掉再接回。Codex 以 `model_provider` 指向 CPA；CPA 本身的安裝與設定在 repo 之外，照 [CPA 的文件](https://help.router-for.me/)。額度停住時的處理見 hcom-spawn 的[Codex 額度與 CPA 恢復](skills/local/hcom-spawn-legacy/references/troubleshooting.md#codex-額度與-cpa-恢復)；看板「額度」分頁讀 CPA 管理介面的設定見 [board/README.md](board/README.md)。
+- **[CLIProxyAPI（CPA）](https://github.com/router-for-me/CLIProxyAPI)**：把多個 ChatGPT 訂閱帳號合成一個池子給 Codex 用，某個帳號額度用完時由 CPA 自己換到下一個，Agent 不必關掉再接回。Codex 以 `model_provider` 指向 CPA；CPA 本身的安裝與設定在 repo 之外，照 [CPA 的文件](https://help.router-for.me/)。額度停住時的處理見 [hcom-spawn](skills/local/hcom-spawn/SKILL.md) 的 Codex quota stop 一條；看板「額度」分頁讀 CPA 管理介面的設定見 [board/README.md](board/README.md)。
 
 - **[cswap（claude-swap）](https://github.com/realiti4/claude-swap#automatic-switching)**：切換 Claude Code 帳號。加入帳號並啟動自動切換後，接近額度上限時會自動換到還有額度的帳號。Linux／Windows 通常不需重啟 Claude Code；macOS 須等待 Keychain 快取更新。需先安裝 [uv](https://docs.astral.sh/uv/getting-started/installation/)：
 
@@ -205,16 +205,15 @@ Codex 重啟後在 `/hooks` 信任 command 結尾為 `host-guard.py hook` 的項
 ## 文件
 
 - [LAT 流程與規則](skills/local/lat/SKILL.md)
-- [LAT 停住監控](skills/local/lat-legacy/references/stall-watch.md)、[設計取捨](docs/adr/0001-lat-stall-watcher.md)
+- [LAT 停住監控：設計取捨](docs/adr/0001-lat-stall-watcher.md)
 - [LAT 參謀機制：設計取捨](docs/adr/0002-lat-orchestrator-advisors.md)
 - [LAT 看板：安裝與使用](docs/lat-board.md)、[資料界線與取捨](docs/adr/0003-lat-board-data-boundaries.md)、[啟動與切換取捨](docs/adr/0004-lat-board-launch-and-switch.md)
 - [整機測試閘門：設計取捨](docs/adr/0005-host-wide-suite-gate.md)、[每票只跑受影響的測試](docs/adr/0006-affected-tests-per-ticket.md)、[閘門的預約與放行](docs/adr/0007-suite-gate-reservation-admission.md)
-- [LAT 的派工與收尾規則](skills/local/lat-legacy/references/agents.md)
 - [hcom-spawn：召喚 Agent 協作](skills/local/hcom-spawn/SKILL.md)
 - [三層測試](skills/local/three-tier-testing/SKILL.md)
 - [共用主機保護](skills/local/host-guard/SKILL.md)
 - [HCOM／HERDR workspace 設定](docs/hcom-herdr-setup.md)
-- [LAT 壓縮後恢復：安裝與使用](docs/lat-recovery.md)
+- [LAT 的 hook 安裝](skills/local/lat/references/hook-setup.md)
 - [HCOM 疑難排解](docs/hcom-troubleshooting.md)
 - 研究紀錄：[Herdr 工作區路由](docs/herdr-workspace-routing-research.md)、[Herdr 與 HCOM 的狀態落差](docs/herdr-hcom-status-research.md)
 - [已被取代的早期決策設計](docs/lat-user-decisions-design.md)（現行做法見 ADR 0002）

@@ -602,9 +602,7 @@ function createBoard(): Board {
 		if (herdrAgents.ok) herdrPlaces = herdrAgents;
 		herdrPlaceError = herdrAgents.ok ? null : herdrAgents.reason;
 		if (answered.ok) lastAnswered = answered.files;
-		// The problem log beside them too: recording a problem changes the counts without a ledger write.
-		if (ledgers.ok)
-			ledgerPaths = [...ledgers.ledgers.values()].flatMap((read) => [read.path, read.view.state === 'ok' ? read.view.problemsPath : null].filter((path): path is string => path !== null));
+		if (ledgers.ok) ledgerPaths = [...ledgers.ledgers.values()].flatMap((read) => read.path ?? []);
 		// The settings and grant files each controller's mode comes from, so a change to one is read in.
 		if (unattended.ok) unattendedPaths = [...unattended.views.values()].flatMap((read) => read.files);
 		// A list that cannot be read must not close every controller: the last one read stands in.

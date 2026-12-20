@@ -16,7 +16,7 @@ const RAW = [
 	{ id: 'LAT-AS', kind: 'assumed', title: '元件叫 SignIn', question: '元件要叫什麼', decision: '叫 SignIn', opinions: OPINIONS, revert_to: '改成 LoginPanel', checks: [], sample: null, state: 'open', state_label: '照這樣做了', grant_version: 1 },
 	{ id: 'LAT-PC', kind: 'proxy-confirmed', title: '#577 開工', question: '可以開工嗎', decision: null, opinions: OPINIONS, revert_to: null, checks: ['按鈕叫儲存 ← 「改成儲存」'], sample: null, state: 'open', state_label: '照這樣做了', grant_version: 1 },
 	{ id: 'LAT-PR', kind: 'prototype-decided', title: '用卡片版', question: null, decision: '卡片版', opinions: [], revert_to: null, checks: [], sample: '.lat/runs/issue-1/proto/', state: 'overturned', state_label: '已由你推翻（2026-11-16T01:00:00+00:00）', grant_version: 1 },
-	{ id: 'LAT-X', kind: 'parked' },
+	{ id: 'LAT-X', kind: 'mystery' },
 	'not a card'
 ];
 
@@ -47,7 +47,7 @@ const status = (delegated: unknown) =>
 		state: 'active',
 		settings: { mode: { value: 'unattended', layer: 'controller' }, max_hours: { value: 12 } },
 		layer_modes: {},
-		review: { state: 'ok', path: '/r.md', count: 3, parked: 0, stamp: 1, delegated }
+		review: { state: 'ok', path: '/r.md', count: 3, stamp: 1, delegated }
 	});
 
 test('the status read carries the cards, and the seen marks count for 代決 N', () => {
@@ -80,18 +80,18 @@ test('the seen marks are kept in the state folder, and an unusable file is not s
 	}
 });
 
-test('the 回顧 tab counts what still needs the user: unseen 代決, unanswered questions while the controller runs, open parked items (#664)', async () => {
+test('the 回顧 tab counts what still needs the user: unseen 代決, unanswered questions while the controller runs (#664)', async () => {
 	const { reviewTabCount } = await import('../../src/lib/board/review.ts');
 	const view = (review: Record<string, unknown>) => unattendedFrom({ status: 'ok', state: 'active', settings: { mode: { value: 'unattended', layer: 'controller' }, max_hours: { value: 12 } }, layer_modes: {}, review });
 	const base = { state: 'ok', path: '/r.md', count: 3, stamp: 1 };
-	// One of the three cards seen: two unseen, plus two questions and one parked item.
-	const both = withSeen({ id: 's-1', unattended: view({ ...base, parked: 1, asked_open: 2, delegated: RAW }) }, { 's-1:LAT-AS': 'x' });
-	expect(reviewTabCount(both, false)).toBe(5);
+	// One of the three cards seen: two unseen, plus two questions.
+	const both = withSeen({ id: 's-1', unattended: view({ ...base, asked_open: 2, delegated: RAW }) }, { 's-1:LAT-AS': 'x' });
+	expect(reviewTabCount(both, false)).toBe(4);
 	// The controller has ended: its questions can no longer be answered, the 代決 still can be overturned.
-	expect(reviewTabCount(both, true)).toBe(3);
+	expect(reviewTabCount(both, true)).toBe(2);
 	// A round after #661 that only asked: not 0.
-	expect(reviewTabCount({ unattended: view({ ...base, parked: 0, asked_open: 1, delegated: [] }) }, false)).toBe(1);
+	expect(reviewTabCount({ unattended: view({ ...base, asked_open: 1, delegated: [] }) }, false)).toBe(1);
 	// A helper from before #664 sends no asked_open.
-	expect(reviewTabCount({ unattended: view({ ...base, parked: 2, delegated: [] }) }, false)).toBe(2);
+	expect(reviewTabCount({ unattended: view({ ...base, delegated: [] }) }, false)).toBe(0);
 	expect(reviewTabCount({ unattended: view({ state: 'none' }) }, false)).toBeNull();
 });

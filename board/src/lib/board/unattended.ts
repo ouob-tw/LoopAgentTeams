@@ -43,13 +43,6 @@ export interface GrantVersion {
 	source: string;
 	started_at: string;
 	ended_at: string | null;
-	/** Set on a default start: the controller drafted the goal. */
-	note?: string;
-}
-
-export interface UnattendedDraft {
-	goal: string;
-	done: string[];
 }
 
 /** One controller's unattended mode, as the board snapshot carries it. */
@@ -58,9 +51,8 @@ export type UnattendedView =
 	| { state: 'unknown'; review?: ReviewSummary }
 	| { state: 'error'; reason: string }
 	| {
-			/** `active`: a grant is in effect. `pending-goal`: a default start whose goal the controller has
-			 *  not written yet; no grant counts. `none`: manual, or the grant ended. */
-			state: 'active' | 'pending-goal' | 'none';
+			/** `active`: a grant is in effect. `none`: manual, or the grant ended. */
+			state: 'active' | 'none';
 			mode: UnattendedMode;
 			/** The layer the mode comes from. */
 			layer: UnattendedLayer;
@@ -70,7 +62,6 @@ export type UnattendedView =
 			layerModes: { controller: string | null; project: string | null; global: string | null };
 			version: GrantVersion | null;
 			endsAt: string | null;
-			draft: UnattendedDraft | null;
 			/** The settings have errors, so the mode counts as manual. */
 			problems: string[];
 			/** This round's review as the status read found it; absent before the round had a grant. */
@@ -85,8 +76,6 @@ export type ReviewSummary =
 			state: 'ok';
 			path: string;
 			count: number;
-			/** Parked items still open (reviews from before #661). */
-			parked: number;
 			/** Questions asked during the grant still unanswered (#664); 0 from a helper that does not count them. */
 			askedOpen: number;
 			stamp: number;
@@ -94,7 +83,7 @@ export type ReviewSummary =
 	  };
 
 /** Whether the controller is in unattended mode: what the roster's 無人 mark and the badge show. */
-export const isUnattended = (view: UnattendedView | undefined): boolean => view?.state === 'active' || view?.state === 'pending-goal';
+export const isUnattended = (view: UnattendedView | undefined): boolean => view?.state === 'active';
 
 const record = (value: unknown): Record<string, unknown> => (typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {});
 const textOf = (value: unknown) => (typeof value === 'string' ? value : null);
@@ -109,8 +98,7 @@ export function unattendedFrom(entry: unknown): UnattendedView {
 	const layer = textOf(record(settings.mode).layer) as UnattendedLayer;
 	const state = given.state;
 	const modes = record(given.layer_modes);
-	const draft = record(given.draft);
-	if ((state !== 'active' && state !== 'pending-goal' && state !== 'none') || !LAYERS.includes(layer) || typeof value('max_hours') !== 'number') {
+	if ((state !== 'active' && state !== 'none') || !LAYERS.includes(layer) || typeof value('max_hours') !== 'number') {
 		return { state: 'error', reason: '無人模式工具的輸出不是預期的格式' };
 	}
 	return {
@@ -122,7 +110,6 @@ export function unattendedFrom(entry: unknown): UnattendedView {
 		layerModes: { controller: textOf(modes.controller), project: textOf(modes.project), global: textOf(modes.global) },
 		version: given.version ? (given.version as GrantVersion) : null,
 		endsAt: textOf(given.ends_at),
-		draft: typeof draft.goal === 'string' && Array.isArray(draft.done) ? { goal: draft.goal, done: draft.done.filter((item) => typeof item === 'string') } : null,
 		problems: Array.isArray(given.problems) ? given.problems.filter((item) => typeof item === 'string') : [],
 		...reviewOf(given.review)
 	};
@@ -132,13 +119,12 @@ function reviewOf(value: unknown): { review?: ReviewSummary } {
 	const given = record(value);
 	if (given.state === 'none') return { review: { state: 'none' } };
 	if (given.state === 'error') return { review: { state: 'error', reason: textOf(given.reason) ?? '讀不出回顧' } };
-	if (given.state !== 'ok' || typeof given.path !== 'string' || typeof given.count !== 'number' || typeof given.parked !== 'number') return {};
+	if (given.state !== 'ok' || typeof given.path !== 'string' || typeof given.count !== 'number') return {};
 	return {
 		review: {
 			state: 'ok',
 			path: given.path,
 			count: given.count,
-			parked: given.parked,
 			askedOpen: typeof given.asked_open === 'number' ? given.asked_open : 0,
 			stamp: typeof given.stamp === 'number' ? given.stamp : 0,
 			delegated: cardsFrom(given.delegated)
@@ -191,14 +177,13 @@ export function formProblem(form: GrantForm): string | null {
 	return null;
 }
 
-/** The form for turning it on, from the controller's draft and the settings in effect; for 修改,
+/** The form for turning it on, from the settings in effect; for 修改,
  *  from the version in effect. */
 export function formFor(view: Extract<UnattendedView, { mode: UnattendedMode }>, editing: boolean): GrantForm {
 	const from = editing && view.version ? view.version : null;
-	const draft = from ?? view.draft;
 	return {
-		goal: draft?.goal ?? '',
-		done: draft?.done.join('\n') ?? '',
+		goal: from?.goal ?? '',
+		done: from?.done.join('\n') ?? '',
 		scope: { ...(from?.scope ?? view.scope) },
 		maxHours: from?.stop.max_hours ?? view.maxHours
 	};
