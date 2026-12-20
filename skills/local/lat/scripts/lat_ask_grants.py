@@ -68,7 +68,7 @@ def command(args):
     if args.op in ('close', 'status'):
         from lat_session import session_path
         record = json.loads(session_path(args.client, sid).read_text())
-        if record.get('round') != number:
+        if record.get('round', 1) != number:
             raise ValueError('The controller round changed. Retry.')
     if args.op == 'request':
         return request(workspace, sid, number, args)

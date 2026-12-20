@@ -631,6 +631,11 @@ class BoardBinding(unittest.TestCase):
     def grant(self):
         return json.loads(self.grant_path().read_text())['versions'][0]
 
+    def unattended(self, *args):
+        output = subprocess.check_output([sys.executable, CLI, 'unattended', *args],
+                                         env=self.env, cwd=self.home, text=True)
+        return json.loads(output) if output else None
+
     def test_board_unattended_starts_pending_then_uses_duty_and_selected_settings(self):
         self.in_herdr()
         self.env['HCOM_TAG'] = 'test-launch'
@@ -714,16 +719,27 @@ class BoardBinding(unittest.TestCase):
                 if from_board:
                     self.launch_choice('unattended', name=sid)
                 self.cli_full('activate')
-                def unattended(*args):
-                    output = subprocess.check_output([sys.executable, CLI, 'unattended', *args],
-                                                     env=self.env, cwd=self.home, text=True)
-                    return json.loads(output) if output else None
-                self.assertEqual(unattended('status')['state'], 'pending-goal')
-                unattended('close', '--reason', 'off')
+                self.assertEqual(self.unattended('status')['state'], 'pending-goal')
+                self.unattended('close', '--reason', 'off')
                 self.cli_full('duty', '--text', 'Verify launch', '--expected', 'Stay manual')
-                self.assertEqual(unattended('status')['state'], 'manual')
+                self.assertEqual(self.unattended('status')['state'], 'manual')
                 path = self.grant_path().with_name(f'{sid}-r1.json')
                 self.assertEqual(json.loads(path.read_text())['versions'], [])
+
+    def test_older_lat2_record_without_round_can_read_and_close_grant(self):
+        state = self.home / 'lat2/sessions/codex-session1.json'
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps(dict(version=2, status='active', session_id='session1',
+                                        client='codex', workspace=str(self.home))))
+        path = self.grant_path()
+        path.parent.mkdir(parents=True)
+        version = dict(version=1, ended_at=None, started_at=datetime.now(timezone.utc).isoformat(),
+                       stop=dict(max_hours=1))
+        path.write_text(json.dumps(dict(session='session1', round=1, versions=[version])))
+        self.assertEqual(self.unattended('status')['state'], 'active')
+        self.unattended('close', '--reason', 'off')
+        self.assertEqual(self.unattended('status')['state'], 'manual')
+        self.assertEqual(self.grant()['end_reason'], 'off')
 
     def test_new_round_binds_new_agent_name(self):
         self.in_herdr()
