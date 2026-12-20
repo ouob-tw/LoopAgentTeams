@@ -104,7 +104,7 @@ function builtInFamily(name: string): string | undefined {
  */
 export function agyDefaults(home = homedir(), families: Record<string, string> = {}): ClientDefaults {
 	const settings = readSettings(join(home, '.gemini/antigravity-cli/settings.json'), JSON.parse);
-	const parts = /^(.+?)\s*\(([A-Za-z]+)\)$/.exec(text(settings?.model) ?? '');
+	const parts = /^(\S.*?)\s*\(([A-Za-z]+)\)$/.exec(text(settings?.model)?.trim() ?? '');
 	if (!parts) return none();
 	return { model: families[parts[1]] ?? builtInFamily(parts[1]) ?? parts[1], effort: parts[2].toLowerCase(), modelEfforts: {} };
 }

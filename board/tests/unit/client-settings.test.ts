@@ -140,4 +140,5 @@ test('agy: a missing file, a broken one or an unknown form leaves both unknown',
 	expect(agyDefaults(tree({ '.gemini/antigravity-cli/settings.json': '{broken' }))).toEqual(none);
 	expect(agyDefaults(tree({ '.gemini/antigravity-cli/settings.json': { model: 'neon' } }))).toEqual(none);
 	expect(agyDefaults(tree({ '.gemini/antigravity-cli/settings.json': {} }))).toEqual(none);
+	expect(agyDefaults(tree({ '.gemini/antigravity-cli/settings.json': { model: ' (Medium)' } }))).toEqual(none);
 });

@@ -98,20 +98,20 @@ test.skipIf(!CHROME)('the new-agent form sends agy with its own model and effort
 	await open('?new-agent=wA', 1280);
 	expect((await clients()).map((client) => client.disabled)).toEqual([false, false, false]);
 	await evaluate(`${CLIENTS}[2].querySelector('input').click()`);
-	await until(`[...document.querySelectorAll('.settings select')][0].textContent.includes('gemini-4-neon')`);
+	await until(`[...document.querySelectorAll('.settings select')].map((select) => select.selectedOptions[0].textContent).join() === 'gemini-4-neon：預設,medium：預設'`);
 	// The fixture's own HOME holds agy's settings: `Gemini Neon (Medium)`, so both fields name it.
 	const shown = await evaluate<string[]>(`[...document.querySelectorAll('.settings select')].map((select) => select.selectedOptions[0].textContent)`);
 	expect(shown).toEqual(['gemini-4-neon：預設', 'medium：預設']);
 	await shot(browser!.tab, 'agy-defaults-1280', { box: '.settings' });
 	await open('?new-agent=wA', 390);
 	await evaluate(`${CLIENTS}[2].querySelector('input').click()`);
-	await until(`[...document.querySelectorAll('.settings select')][0].textContent.includes('gemini-4-neon')`);
+	await until(`[...document.querySelectorAll('.settings select')].map((select) => select.selectedOptions[0].textContent).join() === 'gemini-4-neon：預設,medium：預設'`);
 	await shot(browser!.tab, 'agy-defaults-390', { box: '.settings' });
 	// The two fields stay side by side-or-stacked inside the window, never cut off.
 	expect(await evaluate<boolean>(`[...document.querySelectorAll('.settings select')].every((select) => select.getBoundingClientRect().right <= innerWidth)`)).toBe(true);
 	await open('?new-agent=wA', 1280);
 	await evaluate(`${CLIENTS}[2].querySelector('input').click()`);
-	await until(`[...document.querySelectorAll('.settings select')][0].textContent.includes('gemini-4-neon')`);
+	await until(`[...document.querySelectorAll('.settings select')].map((select) => select.selectedOptions[0].textContent).join() === 'gemini-4-neon：預設,medium：預設'`);
 	await evaluate(`(() => {
 		const [model, effort] = document.querySelectorAll('.settings select');
 		model.value = 'gemini-4-carbon'; model.dispatchEvent(new Event('change', { bubbles: true }));
