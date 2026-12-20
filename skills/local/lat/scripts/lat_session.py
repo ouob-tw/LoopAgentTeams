@@ -1,6 +1,7 @@
 """LAT 2 controller. Session actions: activate, deactivate, hook, install."""
 from contextlib import contextmanager, redirect_stdout
 from datetime import datetime, timezone
+import fcntl
 import http.client
 import io
 import json
@@ -396,14 +397,53 @@ def hook(client):
     with redirect_stdout(io.StringIO()) as answer:
         code = route(client, payload)
     output = answer.getvalue()
+    report = not output
     if not code:
         try:
             needed = lat_links.line(client, payload, lambda: stop_workspace(client, payload, path), path.parents[1])
             output = lat_links.merge(output, needed, marker) if needed else output
+            report = report and not needed
         except Exception as error:  # noqa: BLE001 - a broken link check never holds the reply
             print(f'LAT ticket link check skipped: {error}', file=sys.stderr)
+    if report and path.exists():
+        try:
+            record = json.loads(path.read_text())
+            if record.get('status') == 'active':
+                append_report(record, payload.get('last_assistant_message'))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+            print(f'LAT report warning: {error}', file=sys.stderr)
     print(output, end='')
     return code
+
+
+def append_report(record, message):
+    """Append a passing Stop hook reply in the format consumed by the board inbox."""
+    if not isinstance(message, str):
+        return
+    lines = [line for line in message.splitlines() if line.strip()]
+    match = re.fullmatch(r'(DONE|DECIDE|NO REPLY):[ \t]*(.*)', lines[-1]) if lines else None
+    if not match:
+        return
+    state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+    directory = Path(os.environ.get('LAT_REPORTS_DIR') or state / 'lat/reports')
+    if not directory.is_absolute():
+        raise ValueError('LAT_REPORTS_DIR must be absolute')
+    path = directory / f'{record["session_id"]}.jsonl'
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (directory / f'{record["session_id"]}.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        round_number = 1
+        if path.exists():
+            with path.open(encoding='utf-8') as stream:
+                round_number += sum(1 for _ in stream)
+        report = dict(time=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
+                      session_id=record['session_id'], hcom_name=record.get('agent', record['session_id']),
+                      client=record['client'], workspace=record['workspace'], round=round_number,
+                      tag=match[1], summary=match[2], message=message, final=False)
+        with path.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(report, ensure_ascii=False) + '\n')
+            stream.flush()
+            os.fsync(stream.fileno())
 
 
 def stop_workspace(client, payload, path):
