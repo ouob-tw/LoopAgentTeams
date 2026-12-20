@@ -1,4 +1,5 @@
 """Session CLI and hook cases. No host hooks."""
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -607,6 +608,138 @@ class BoardBinding(unittest.TestCase):
         self.assertEqual(record['agent'], 'ctl')
         self.assertEqual(self.names(), ['ctl'])
         self.assertTrue(self.bound()['session1']['questions_path'].endswith('/ctl.md'))
+
+    def launch_choice(self, mode, name='ctl', age=0):
+        log = self.home / 'lat/board/sent-log.jsonl'
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open('a') as stream:
+            stream.write(json.dumps(dict(kind='launch-mode', mode=mode, hcomName=name,
+                                        launchId='launch-one',
+                                        time=(datetime.now(timezone.utc)
+                                              - timedelta(minutes=age)).isoformat())) + '\n')
+
+    def defaults(self, *, project='', global_=''):
+        self.env['XDG_CONFIG_HOME'] = str(self.home / 'config')
+        for path, content in ((self.home / '.lat/preauth.toml', project),
+                              (self.home / 'config/lat/preauth.toml', global_)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+
+    def grant_path(self, round_=1):
+        return self.home / f'.lat/v2/unattended/session1-r{round_}.json'
+
+    def grant(self):
+        return json.loads(self.grant_path().read_text())['versions'][0]
+
+    def unattended(self, *args):
+        output = subprocess.check_output([sys.executable, CLI, 'unattended', *args],
+                                         env=self.env, cwd=self.home, text=True)
+        return json.loads(output) if output else None
+
+    def test_board_unattended_starts_pending_then_uses_duty_and_selected_settings(self):
+        self.in_herdr()
+        self.env['HCOM_TAG'] = 'test-launch'
+        self.defaults(project='[unattended]\nmode = "manual"\nmax_hours = 3\n',
+                      global_='[unattended]\nassume_defaults = false\n')
+        self.launch_choice('unattended', name='test-launch-ctl')
+        result = self.cli_full('activate')
+        self.assertIn('尚待目標', result.stderr)
+        self.assertFalse(self.grant_path().exists())
+        self.cli_full('duty', '--text', 'Verify launch', '--expected', 'Check both modes')
+        grant = self.grant()
+        self.assertEqual((grant['goal'], grant['done']), ('Verify launch', ['Check both modes']))
+        self.assertEqual(grant['source'], 'settings-default')
+        self.assertEqual(grant['evidence'], 'board-launch:launch-one')
+        self.assertEqual(grant['scope'], dict(ticket_confirmation=True, assume_defaults=False,
+                                              prototype_decide=True))
+        self.assertEqual(grant['stop'], dict(quota=True, max_hours=3))
+        self.cli_full('duty', '--text', 'New board label', '--expected', 'Another result')
+        self.cli_full('activate', '--duty-text', 'Try again', '--duty-expected', 'Keep the grant')
+        self.assertEqual(json.loads(self.grant_path().read_text())['versions'], [grant])
+
+    def test_global_default_follows_project_inheritance_and_accepts_activation_duty(self):
+        self.defaults(project='[unattended]\nmode = "follow-global"\nprototype_decide = false\n',
+                      global_='[unattended]\nmode = "unattended"\nmax_hours = 4\n')
+        self.cli_full('activate', '--duty-text', 'Verify launch', '--duty-expected', 'Start granted')
+        grant = self.grant()
+        self.assertEqual(grant['evidence'], str(self.home / 'config/lat/preauth.toml'))
+        self.assertEqual(grant['stop']['max_hours'], 4)
+        self.assertFalse(grant['scope']['prototype_decide'])
+
+    def test_project_unattended_overrides_global_manual(self):
+        self.defaults(project='[unattended]\nmode = "unattended"\n',
+                      global_='[unattended]\nmode = "manual"\n')
+        self.cli_full('activate', '--duty-text', 'Verify launch', '--duty-expected', 'Start granted')
+        self.assertEqual(self.grant()['evidence'], str(self.home / '.lat/preauth.toml'))
+        self.assertEqual(self.grant()['stop']['max_hours'], 12)
+
+    def test_board_manual_overrides_unattended_default(self):
+        self.defaults(global_='[unattended]\nmode = "unattended"\n')
+        self.launch_choice('manual')
+        self.cli_full('activate', '--duty-text', 'Verify launch', '--duty-expected', 'Stay manual')
+        self.assertFalse(self.grant_path().exists())
+
+    def test_stale_or_other_controllers_launch_leaves_default_manual(self):
+        self.launch_choice('unattended', age=61)
+        self.launch_choice('unattended', name='unrelated')
+        self.cli_full('activate', '--duty-text', 'Verify launch', '--duty-expected', 'Stay manual')
+        self.assertFalse(self.grant_path().exists())
+
+    def test_automation_duty_leaves_grant_to_board_task_command(self):
+        self.env['HCOM_TAG'] = 'auto-test-abcdef'
+        self.defaults(global_='[unattended]\nmode = "unattended"\n')
+        self.cli_full('activate', '--duty-text', 'Scheduled work', '--duty-expected', 'Finish work')
+        self.cli_full('duty', '--text', 'Scheduled work', '--expected', 'Finish work')
+        self.assertFalse(self.grant_path().exists())
+
+    def test_board_launch_applies_to_one_session_and_its_first_round_only(self):
+        self.launch_choice('unattended')
+        duty = ('--duty-text', 'Verify launch', '--duty-expected', 'Check the grant')
+        self.cli_full('activate', *duty)
+        self.assertEqual(self.grant()['version'], 1)
+        self.cli_full('deactivate')
+        self.cli_full('activate', *duty)
+        self.assertFalse(self.grant_path(2).exists())
+        self.env['CODEX_THREAD_ID'] = 'session2'
+        self.cli_full('activate', *duty)
+        self.assertFalse(self.grant_path().with_name('session2-r1.json').exists())
+
+    def test_invalid_settings_remain_manual_even_with_board_selection(self):
+        self.defaults(global_='[unattended]\nmax_hours = 0\n')
+        self.launch_choice('unattended')
+        result = self.cli_full('activate', '--duty-text', 'Verify launch', '--duty-expected', 'Stay manual')
+        self.assertIn('max_hours', result.stderr)
+        self.assertFalse(self.grant_path().exists())
+
+    def test_closing_pending_start_keeps_later_duty_manual(self):
+        self.defaults(global_='[unattended]\nmode = "unattended"\n')
+        for sid, from_board in (('session1', True), ('session2', False)):
+            with self.subTest(from_board=from_board):
+                self.env.update(CODEX_THREAD_ID=sid, HCOM_INSTANCE_NAME=sid)
+                if from_board:
+                    self.launch_choice('unattended', name=sid)
+                self.cli_full('activate')
+                self.assertEqual(self.unattended('status')['state'], 'pending-goal')
+                self.unattended('close', '--reason', 'off')
+                self.cli_full('duty', '--text', 'Verify launch', '--expected', 'Stay manual')
+                self.assertEqual(self.unattended('status')['state'], 'manual')
+                path = self.grant_path().with_name(f'{sid}-r1.json')
+                self.assertEqual(json.loads(path.read_text())['versions'], [])
+
+    def test_older_lat2_record_without_round_can_read_and_close_grant(self):
+        state = self.home / 'lat2/sessions/codex-session1.json'
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps(dict(version=2, status='active', session_id='session1',
+                                        client='codex', workspace=str(self.home))))
+        path = self.grant_path()
+        path.parent.mkdir(parents=True)
+        version = dict(version=1, ended_at=None, started_at=datetime.now(timezone.utc).isoformat(),
+                       stop=dict(max_hours=1))
+        path.write_text(json.dumps(dict(session='session1', round=1, versions=[version])))
+        self.assertEqual(self.unattended('status')['state'], 'active')
+        self.unattended('close', '--reason', 'off')
+        self.assertEqual(self.unattended('status')['state'], 'manual')
+        self.assertEqual(self.grant()['end_reason'], 'off')
 
     def test_new_round_binds_new_agent_name(self):
         self.in_herdr()
