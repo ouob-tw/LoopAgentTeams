@@ -224,7 +224,9 @@ test.skipIf(!CHROME)('the words above the question, unfolded on the copy, stay u
 }, 30_000);
 
 test.skipIf(!CHROME)('speech begun on the copy replaces the words selected there, in the card; speech just put in keeps the focus', async () => {
-	await tab().navigate(fixture.url);
+	// Not the address `open` loads: loading the same one again keeps its history state, by which the
+	// page would pass for started before it is, and the click on the inbox be lost.
+	await tab().navigate(`${fixture.url}/?controller=none`);
 	await tab().eval(`localStorage.setItem('lat-board-voice', '1')`);
 	try {
 		await open('voice', 390);
