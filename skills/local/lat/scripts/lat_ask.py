@@ -532,9 +532,11 @@ def spec_review(workspace, sid, args):
 def delegation(args, votes, choice):
     _, status, word = grants.SCOPES[args.category]
     extra = f'- decided-at: {grants.now().isoformat()}\n'
+    # The board shows two supporting opinions. The ballot log retains every vote.
+    supporting = [(tool, model, reason) for tool, model, vote, reason in votes if choice == vote]
     history = '\n## 參謀意見\n\n' + ''.join(
         f'- {tool}（{tool} {model}）：agree；{reason}\n'
-        for tool, model, vote, reason in votes if choice == vote)
+        for tool, model, reason in supporting[:2])
     if status == 'proxy-confirmed':
         if not args.match or not all(re.fullmatch(r'\S.*? ← 「.+?」\s*\S.*', row) for row in args.match):
             raise ValueError('Provide --match "criterion ← 「user quote」 source" for each acceptance condition')

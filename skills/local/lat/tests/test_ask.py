@@ -492,7 +492,7 @@ class Questions(unittest.TestCase):
         self.assertIn('DECIDE:', result)
 
     def test_grant_bound_to_answer_and_three_decisions(self):
-        self.votes('A' * 12)
+        self.votes('AAAAA', codex='AAABA')
         self.cli('ask', '--subject', 'none', '--category', 'ticket-confirmation')
         self.assertEqual(ask.pending(self.root, 'sid'), ['D1'])
         self.cli('unattended', 'request', '--goal', 'ship', '--done', 'green', '--max-hours', '2',
@@ -508,8 +508,14 @@ class Questions(unittest.TestCase):
                 ('sample', 'prototype-decided', ['--sample', 'example.html'])), 3):
             self.cli('ask', '--subject', 'none', '--category', category, *flags)
             path = self.decisions / f'D{i}.md'
-            self.assertIn(f'- status: {status}', path.read_text())
+            text = path.read_text()
+            self.assertIn(f'- status: {status}', text)
             self.assertEqual(delegated_record_problems(path, status)[0], [])
+            self.assertRegex(text, r'0 agy .* A must_ask=none')
+            opinions = text.split('## 參謀意見\n\n', 1)[1].split('\n## ', 1)[0]
+            expected = ('claude', 'agy') if category == 'sample' else ('codex', 'claude')
+            self.assertEqual([line.split('（')[0] for line in opinions.splitlines() if line],
+                             [f'- {tool}' for tool in expected])
         review = self.cli('unattended', 'review')
         self.assertIn('D3', review)
         self.assertNotIn('D4', review)
