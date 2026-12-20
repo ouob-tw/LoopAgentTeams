@@ -37,6 +37,23 @@ PreToolUse 只對啟用中的主控生效：要執行 `gh issue close` 時先用
 
 PostToolUse 只對啟用中的主控生效：主控用檔案工具（Claude 的 Write／Edit／MultiEdit、Codex 的 apply_patch）寫入、搬移或刪除待決目錄裡的 `.md` 後，立刻重建本輪回顧檔，讓剛寫的擱置或代決紀錄馬上出現在回顧（見 [回顧](unattended.md#回顧)）；其他檔案不處理，失敗只警告、不擋。新增此事件後須重跑 install，Codex 另到 `/hooks` 信任，主控重開後才生效。
 
+## NO REPLY 訊息判斷
+
+設定本機金鑰後，Stop hook 會先遮掉疑似機密字串，再把符合條件的 `NO REPLY:` 訊息末尾最多 4,000 字元送到外部服務 OpenRouter。摘要已寫出自己仍待答的題號時，略過外部請求。缺少金鑰、請求失敗或超過兩秒時，改用原本的摘要字詞規則。
+
+主控取得使用者核准後，在專案外建立 `~/.config/lat/openrouter.env`。若有設定 `XDG_CONFIG_HOME`，檔案放在該目錄下的 `lat/`。檔案權限須為 `600`，內容只有一行 `OPENROUTER_API_KEY=value`。將範例中的項目名稱換成已核准的密碼庫項目，並使用與 hook 相同的設定目錄。
+
+```sh
+pd run --item 'OPENROUTER ITEM' --field password=KEY -- sh -c '
+  umask 077
+  set -C
+  dir=${XDG_CONFIG_HOME:-"$HOME/.config"}/lat
+  mkdir -p "$dir" && printf "OPENROUTER_API_KEY=%s\n" "$KEY" > "$dir/openrouter.env"
+'
+```
+
+本機紀錄 `${XDG_STATE_HOME:-$HOME/.local/state}/lat/noreply-decisions.jsonl` 只包含模型、機率、花費、延遲與退回原因。
+
 ## 提交訊息票號檢查
 
 `scripts/lat-commit-ref.py` 是 Git commit-msg hook：分支名稱帶票號（`fix/370`、`fix/issue-366-x`、`issue-366`）時，提交訊息沒有 `#<票號>`（可寫 `owner/repo#<票號>`；`#<別的號碼>` 不算）就拒絕並說明缺哪個號碼。分支名看不出票號（`dev`、`main`、分離 HEAD）與合併提交不檢查；`git commit --no-verify` 可略過。

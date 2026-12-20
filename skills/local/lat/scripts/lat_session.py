@@ -1,15 +1,21 @@
 """LAT 2 controller. Session actions: activate, deactivate, hook, install."""
 from contextlib import contextmanager, redirect_stdout
+import http.client
 import io
 import json
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import time
+import urllib.error
+import urllib.request
 
 # agy (Antigravity CLI) reaches the router through host-guard's agy-hook.py adapter (#945).
 CLIENTS = {'codex': 'CODEX_THREAD_ID', 'claude': 'CLAUDE_CODE_SESSION_ID', 'agy': 'ANTIGRAVITY_CONVERSATION_ID'}
@@ -516,7 +522,160 @@ USER_REQUEST = re.compile(
     r'|(?<!沒有)(?<!沒)(?<!不需要)(?<!不需)(?<!不用)(?<!不必)(?<!無需)(?:等|待)[你您][^，。；,;]{0,6}?(?:看|確認|回覆|回答|答|核准|決定|選|處理|解鎖)')
 
 
-def unannounced(summary, record):
+# The question and masks come from experiment #957. Keep this block in sync with LAT legacy.
+DECISION_MODEL = 'liquid/d1.3-20261210'
+DECISION_TIMEOUT = 2
+DECISION_QUESTION = {
+    'type': 'noul',
+    'instructions': (
+        'The text is a status message (Traditional Chinese or English) from an AI agent to its user. '
+        '你 / 您 / 使用者 / you is the user. Is something waiting right now for the user to act or '
+        'answer, without an issued question ID being given for it?'
+    ),
+    'criteria': {
+        'true': (
+            'Right now the user has to do or answer something: log in, scan, tap, unlock, approve a '
+            'request, supply data, choose, confirm, reply, or try something and report back. Also true '
+            'if this appears only in one sentence of a longer report, if other work continues meanwhile, '
+            'or if it says an unnamed question is still open (e.g. 那一題仍待答, 四題等你回答). Ticket '
+            'numbers (#123) and pd request numbers (請求 #14) are not question IDs.'
+        ),
+        'false': (
+            'It waits for agents, advisors, reviewers, tests, timers or other people; or the user will '
+            'be asked only later (審完再請你確認, 會請你決定, 好了請你核准); or an advisor merely suggests '
+            'asking; or the user already answered; or it is optional; or nothing is needed; or the wait '
+            'on the user names an issued question ID (e.g. D149, q9, HEMU-776-CLAUDE, zohona-test-adc).'
+        ),
+    },
+}
+DECISION_PASSWORD_FIELD = r'(?:password|passwd|pwd|密碼|口令|驗證碼|PIN)'
+DECISION_TOKEN_FIELD = r'(?:secret|token|api[_ -]?key|金鑰)'
+DECISION_FIELD_SEPARATOR = r'["`\']?[ \t]*(?:[:=：＝]|是|為)\s*'
+DECISION_QUOTED_VALUE = r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`)'''
+DECISION_MASKS = [
+    (re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)', re.S),
+     '[MASKED-KEY]'),
+    (re.compile(r'(?<![A-Za-z0-9_])(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[abprs]|glpat|hf|AIza|AKIA|ya29|eyJ)'
+                r'[-_A-Za-z0-9.]{12,}'), '[MASKED-TOKEN]'),
+    (re.compile(r'(?i)(bearer[^\S\n]+)[A-Za-z0-9._~+/=-]+'), r'\1[MASKED]'),
+    # A labeled, unquoted passphrase can contain spaces. Mask the rest of its clause.
+    (re.compile(rf'''(?i)({DECISION_PASSWORD_FIELD}(?:{DECISION_FIELD_SEPARATOR}|[ \t]*(?=["'`])))'''
+                rf'(?:{DECISION_QUOTED_VALUE}|[^\r\n，。；、）)]+)'), r'\1[MASKED]'),
+    (re.compile(rf'(?i)({DECISION_PASSWORD_FIELD}[ \t]+)'
+                r'(?=[!-~]*[0-9!@$%^*_=+?])[!-~]+'), r'\1[MASKED]'),
+    (re.compile(rf'(?i)({DECISION_TOKEN_FIELD}(?:{DECISION_FIELD_SEPARATOR}|[ \t]*))'
+                rf'{DECISION_QUOTED_VALUE}'), r'\1[MASKED]'),
+    (re.compile(rf'(?i)({DECISION_TOKEN_FIELD}{DECISION_FIELD_SEPARATOR})'
+                r'[^\s`"\'，。；、）)]+'), r'\1[MASKED]'),
+    (re.compile(r'(https?://)[^/\s:@]+:[^/\s@]+@'), r'\1[MASKED]@'),
+    (re.compile(r'([?&](?:key|token|k|s|sig|secret|code|auth)=)[^&\s)]+', re.I), r'\1[MASKED]'),
+    (re.compile(r'(?<![A-Za-z0-9_/.-])(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[a-z])'
+                r'(?=[A-Za-z0-9_-]*[A-Z])[A-Za-z0-9_-]{24,}(?![A-Za-z0-9_/.-])'), '[MASKED-TOKEN]'),
+    (re.compile(r'(?<![A-Za-z0-9])[0-9a-f]{48,}(?![A-Za-z0-9])', re.I), '[MASKED-HEX]'),
+    (re.compile(r'(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.]+'), '[EMAIL]'),
+]
+
+
+def decision_key():
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    path = config / 'lat/openrouter.env'
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),
+                   encoding='utf-8') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
+            raise PermissionError
+        line = stream.read(1024).strip()
+    match = re.fullmatch(r'OPENROUTER_API_KEY=([A-Za-z0-9._~+/=-]{1,512})', line)
+    if not match:
+        raise ValueError
+    return match[1]
+
+
+class NoDecisionRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def request_decision(request, result):
+    try:
+        opener = urllib.request.build_opener(NoDecisionRedirect)
+        with opener.open(request, timeout=DECISION_TIMEOUT) as response:
+            if response.status != 200:
+                result.put((None, None, 'http_error'))
+                return
+            data = json.loads(response.read(64 * 1024))
+        probability = data['answers']['q']['noul']
+        if type(probability) not in (int, float) or not 0 <= probability <= 1:
+            raise ValueError
+        usage = data.get('usage')
+        cost = usage.get('cost') if isinstance(usage, dict) else None
+        if type(cost) not in (int, float) or not 0 <= cost < float('inf'):
+            cost = None
+        result.put((probability, cost, None))
+    except urllib.error.HTTPError as error:
+        error.close()
+        result.put((None, None, 'http_error'))
+    except urllib.error.URLError as error:
+        reason = 'timeout' if isinstance(error.reason, TimeoutError) else 'network_error'
+        result.put((None, None, reason))
+    except TimeoutError:
+        result.put((None, None, 'timeout'))
+    except (OSError, http.client.HTTPException):
+        result.put((None, None, 'network_error'))
+    except (KeyError, TypeError, ValueError, RecursionError):
+        result.put((None, None, 'invalid_response'))
+
+
+def log_decision(probability=None, cost=None, latency_ms=None, fallback=None):
+    state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+    path = state / 'lat/noreply-decisions.jsonl'
+    row = dict(model=DECISION_MODEL, probability=probability, cost=cost, latency_ms=latency_ms)
+    if fallback:
+        row['fallback'] = fallback
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(row) + '\n')
+    except OSError:
+        pass
+
+
+def decision_probability(message):
+    try:
+        key = decision_key()
+    except FileNotFoundError:
+        log_decision(fallback='missing_key')
+        return None
+    except (OSError, ValueError):
+        log_decision(fallback='invalid_key')
+        return None
+
+    state = message.strip().replace(key, '[MASKED]')
+    for pattern, replacement in DECISION_MASKS:
+        state = pattern.sub(replacement, state)
+    data = dict(model=DECISION_MODEL, state=state[-4000:], questions={'q': DECISION_QUESTION},
+                provider={'data_collection': 'deny'})
+    request = urllib.request.Request(
+        'https://openrouter.ai/api/v1/decisions',
+        data=json.dumps(data).encode(),
+        headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
+        method='POST',
+    )
+
+    # A socket timeout is per operation. Bound the hook's wait across DNS, connect and reads.
+    result = Queue(maxsize=1)
+    started = time.monotonic()
+    Thread(target=request_decision, args=(request, result), daemon=True).start()
+    try:
+        remaining = max(0, DECISION_TIMEOUT - (time.monotonic() - started))
+        probability, cost, fallback = result.get(timeout=remaining)
+    except Empty:
+        probability, cost, fallback = None, None, 'timeout'
+    log_decision(probability, cost, round((time.monotonic() - started) * 1000), fallback)
+    return probability
+
+
+def unannounced(summary, record, message):
     from lat_ask import fields, records
     announced = record.get('announced', {})
     named = set(re.findall(r'(?<![\w.-])(D[0-9]+)(?![\w-])', summary, re.ASCII))
@@ -536,8 +695,13 @@ def unannounced(summary, record):
                 or any((rev or data.get('version')) != announced[key] for rev in matches)
                 or data.get('version') != announced[key]):
             return f'Announce the pending question first with DECIDE: {key} r<N>.'
-    if USER_REQUEST.search(summary) and not any(current[key].get('status') == 'pending' for key in named):
-        return 'Ask the user with DECIDE: <ID> r<N>, or name the previously announced pending question.'
+    if any(current[key].get('status') == 'pending' for key in named):
+        return None
+    probability = decision_probability(message)
+    asks_user = USER_REQUEST.search(summary) if probability is None else probability >= 0.5
+    if asks_user:
+        return ('Publish a question with L ask (--category help --tried TEXT for help), then use '
+                'DECIDE: <ID> r<N>, or name the previously announced pending question.')
 
 
 def stop_reason(message, record, repeat):
@@ -549,7 +713,7 @@ def stop_reason(message, record, repeat):
     if tag == 'DECIDE':
         reason = check_questions(state, record, summary, repeat, message)
     elif tag == 'NO REPLY':
-        reason = check_wait(state, record) or unannounced(summary, record)
+        reason = check_wait(state, record) or unannounced(summary, record, message)
     else:
         with delivery(record) as reason:
             if reason:

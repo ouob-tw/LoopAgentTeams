@@ -16,7 +16,8 @@ class Session(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix='lat895-')
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
-        self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=os.environ['PATH'],
+        self.env = dict(HOME=tmp.name, XDG_CONFIG_HOME=str(self.home / '.config'),
+                        XDG_STATE_HOME=tmp.name, PATH=os.environ['PATH'],
                         CODEX_THREAD_ID='session1', CLAUDE_CODE_SESSION_ID='session1',
                         ANTIGRAVITY_CONVERSATION_ID='session1',
                         HERDR_PLUGIN_CONFIG_DIR=str(self.home / 'panel-config'))
@@ -27,7 +28,7 @@ class Session(unittest.TestCase):
         self.state = self.home / '.lat/v2'
 
     def cli(self, *args, data=''):
-        return subprocess.run([sys.executable, CLI, 'session', *args], env=self.env,
+        return subprocess.run([sys.executable, *getattr(self, 'cli_prefix', ()), CLI, 'session', *args], env=self.env,
                               cwd=self.home, input=data, text=True, capture_output=True,
                               check=True).stdout
 
@@ -147,6 +148,168 @@ class Session(unittest.TestCase):
                 self.assertEqual(self.stop('NO REPLY: waiting'), '')
             else:
                 self.blocked('NO REPLY: waiting')
+
+    def setup_decision_hook(self, root):
+        config = root / '.config'
+        test_state = root
+        key = config / 'lat/openrouter.env'
+        key.parent.mkdir(parents=True, exist_ok=True)
+        fake = root / 'fake-decision-http'
+        fake.mkdir()
+        wrapper = fake / 'fake_http.py'
+        wrapper.write_text("""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import socket
+import sys
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import OpenerDirector
+
+def no_network(*args, **kwargs):
+    raise AssertionError('Network access is forbidden in this test')
+
+def fake_open(self, request, data=None, timeout=None):
+    assert request.full_url == 'https://openrouter.ai/api/v1/decisions'
+    assert request.get_method() == 'POST'
+    assert request.get_header('Authorization') == 'Bearer fixture-key'
+    assert request.get_header('Content-type') == 'application/json'
+    assert timeout == 2
+    body = json.loads(request.data)
+    assert set(body) == {'model', 'state', 'questions', 'provider'}
+    assert body['model'] == 'liquid/d1.3-20261210'
+    assert isinstance(body['state'], str) and 0 < len(body['state']) <= 4000
+    assert body['provider'] == {'data_collection': 'deny'}
+    # SHA-256 of the question from the final #957 report, with sorted JSON keys.
+    question = json.dumps(body['questions'], sort_keys=True).encode()
+    assert hashlib.sha256(question).hexdigest() == '47d3fc33cb0b61ab9af98186176a7a4ad32801bc4d6e99f11bb53e376852298a'
+    root = Path(os.environ['DECISION_FIXTURE'])
+    with (root / 'requests.jsonl').open('a') as stream:
+        stream.write(json.dumps(body) + '\\n')
+    reply = (root / 'reply').read_text()
+    if reply == 'stall':
+        time.sleep(10)
+    if reply == 'http_error':
+        raise HTTPError(request.full_url, 503, 'fixture private error', {}, io.BytesIO())
+    if reply == 'socket_timeout':
+        raise URLError(TimeoutError())
+    response = io.BytesIO(reply.encode())
+    response.status = 200
+    return response
+
+socket.socket.connect = no_network
+OpenerDirector.open = fake_open
+sys.argv.pop(0)
+sys.path[0] = str(Path(sys.argv[0]).parent)
+runpy.run_path(sys.argv[0], run_name='__main__')
+""")
+        self.cli_prefix = (wrapper,)
+        env = dict(HOME=str(root), XDG_CONFIG_HOME=str(config), XDG_STATE_HOME=str(test_state),
+                   DECISION_FIXTURE=str(fake))
+        return env, key, fake, test_state / 'lat/noreply-decisions.jsonl'
+
+    def check_decision_hook(self, key, fake, log, stop, announce, help_hint):
+        requests = fake / 'requests.jsonl'
+        reply = fake / 'reply'
+        rule_message = 'NO REPLY: 請你確認'
+        body = 'Password reset: please check your inbox\n請在手機掃碼\nNO REPLY: 處理中'
+
+        self.assertIn(help_hint, stop(rule_message))
+        self.assertEqual(stop(body), '')
+        self.assertFalse(requests.exists())
+        self.assertEqual([json.loads(line)['fallback'] for line in log.read_text().splitlines()],
+                         ['missing_key', 'missing_key'])
+
+        key.touch(mode=0o600)
+        key.write_text('OPENROUTER_API_KEY=fixture-key\n')
+        reply.write_text('{"answers":{"q":{"type":"noul","noul":0.5}},"usage":{"cost":0.00002}}')
+        phrase = 'two private words'
+        unquoted_phrase = 'open zebra gates'
+        demo_value = 'Blue-Finch42!'
+        multiline_value = 'Copper-Wren73?'
+        bare_value = 'Amber-Owl59!'
+        secret_data = (f'password="{phrase}"\n'
+                       f'臨時密碼：{unquoted_phrase}\n'
+                       f'請使用密碼 `{demo_value}` 登入\n'
+                       f'臨時密碼：\n  `{multiline_value}`\n'
+                       f'請使用密碼 {bare_value} 登入\n'
+                       'Authorization: Bearer abc123\n'
+                       'sk-or-v1-demonstrationtoken\n'
+                       'fixture-key\n'
+                       'contact@example.org\n')
+        # Mask before truncating, even when the start of the key is outside the retained tail.
+        message = ('discarded\n' + '前' * 600 + '\n-----BEGIN PRIVATE KEY-----\n' + 'q' * 4100
+                   + '\n-----END PRIVATE KEY-----\n' + '台' * 3700 + '\n' + secret_data + body)
+        self.assertIn(help_hint, stop(message))
+        request = json.loads(requests.read_text())
+        self.assertEqual(request['model'], 'liquid/d1.3-20261210')
+        self.assertEqual(request['questions']['q']['type'], 'noul')
+        self.assertEqual(request['provider'], {'data_collection': 'deny'})
+        self.assertEqual(len(request['state']), 4000)
+        self.assertTrue(request['state'].endswith(body))
+        self.assertIn('請使用密碼 [MASKED] 登入', request['state'])
+        for secret in ('discarded', phrase, 'zebra gates', demo_value, multiline_value, bare_value,
+                       'abc123', 'demonstrationtoken',
+                       'fixture-key', 'contact@example.org', 'q' * 20):
+            self.assertNotIn(secret, request['state'])
+            self.assertNotIn(secret, log.read_text())
+        row = json.loads(log.read_text().splitlines()[-1])
+        self.assertEqual(set(row), {'model', 'probability', 'cost', 'latency_ms'})
+        self.assertEqual((row['probability'], row['cost']), (0.5, 0.00002))
+        self.assertGreaterEqual(row['latency_ms'], 0)
+
+        reply.write_text('{"answers":{"q":{"noul":0.4999}}}')
+        self.assertEqual(stop(rule_message), '')
+        for response, fallback in [('http_error', 'http_error'), ('bad json', 'invalid_response'),
+                                   ('{"answers":{"q":{"noul":true}}}', 'invalid_response'),
+                                   ('{"answers":{"q":{"type":"refusal"}}}', 'invalid_response'),
+                                   ('socket_timeout', 'timeout'),
+                                   ('stall', 'timeout')]:
+            with self.subTest(response=response):
+                reply.write_text(response)
+                self.assertIn(help_hint, stop(rule_message))
+                row = json.loads(log.read_text().splitlines()[-1])
+                self.assertEqual(row['fallback'], fallback)
+                if response == 'stall':
+                    self.assertTrue(1900 <= row['latency_ms'] < 2500, row)
+                self.assertNotIn('fixture private error', log.read_text())
+
+        reply.write_text('http_error')
+        self.assertEqual(stop(body), '')
+        self.assertEqual(len(requests.read_text().splitlines()), 9)
+        key.chmod(0o644)
+        before = requests.read_bytes()
+        self.assertIn(help_hint, stop(rule_message))
+        self.assertEqual(requests.read_bytes(), before)
+        self.assertEqual(json.loads(log.read_text().splitlines()[-1])['fallback'], 'invalid_key')
+        key.chmod(0o600)
+
+        announce()
+        before = requests.read_bytes()
+        previous_log = log.read_bytes()
+        self.assertEqual(stop('NO REPLY: 請你確認 D12 r1'), '')
+        self.assertEqual(requests.read_bytes(), before)
+        self.assertEqual(log.read_bytes(), previous_log)
+
+    def test_no_reply_decision_model_through_stop_hook(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        wait = self.state / 'watch/waits/codex-session1.json'
+        wait.parent.mkdir(parents=True, exist_ok=True)
+        wait.write_text(json.dumps(dict(active=True, kind='agent', target='qa')))
+        env, key, fake, log = self.setup_decision_hook(self.home)
+        self.env.update(env)
+
+        def announce():
+            question = self.home / '.lat/decisions/D12.md'
+            question.parent.mkdir(exist_ok=True)
+            question.write_text('- status: pending\n- session: session1\n- version: r1\n')
+            self.assertEqual(self.stop('DECIDE: D12 r1'), '')
+
+        self.check_decision_hook(key, fake, log, self.stop, announce, '--category help')
 
     def test_install_migrates_once_and_preserves_other_handlers(self):
         for client, config in [('claude', '.claude/settings.json'), ('codex', '.codex/hooks.json')]:
