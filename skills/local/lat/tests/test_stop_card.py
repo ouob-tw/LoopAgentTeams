@@ -34,9 +34,13 @@ class StopCard(Base):
         self.bin.mkdir()
         self.env.update(PATH=f"{self.bin}:{os.environ['PATH']}", FAKE=str(self.bin), HCOM_INSTANCE_NAME='orch')
         # Advisors answer once `go` exists, so a test decides when the vote ends.
-        for tool, usage in (('codex', '"exec --ephemeral "*" -"'), ('claude', '"-p --no-session-persistence "*'),
-                            ('agy', '"--model "*" -p "*')):
-            self.fake(tool, f'case "$*" in {usage}) ;; *) exit 2;; esac\n'
+        for tool, usage in (
+                ('codex', '11 exec --ephemeral --skip-git-repo-check --sandbox read-only -c model_reasoning_effort=*'
+                          ' --model gpt-* -'),
+                ('claude', '8 -p --no-session-persistence --tools  --model claude-* --effort *'),
+                ('agy', '4 --model gemini-* -p *')):
+            usage = usage.replace(' ', '\\ ')
+            self.fake(tool, f'case "$# $*" in {usage}) ;; *) exit 2;; esac\n'
                             'cat >/dev/null; echo $$ >> "$FAKE/voters"\n'
                             'while [ -d "$FAKE" ] && [ ! -e "$FAKE/go" ]; do sleep 0.02; done; cat "$FAKE/vote"')
         self.fake('hcom', 'case "$*" in "send @orch --intent inform --from lat-ask --name orch -- "?*) ;; *) exit 2;; esac\n'
@@ -119,7 +123,7 @@ class StopCard(Base):
     def test_card_is_tied_to_its_message_also_when_the_reply_lacks_a_ticket_link(self):
         (self.home / 'docs/agents').mkdir(parents=True)
         (self.home / 'docs/agents/issue-tracker.md').write_text('Use `gh issue view N -R o/r`.\n')
-        self.fake('gh', 'echo \'[{"number":99}]\'')
+        self.fake('gh', 'case "$*" in "api repos/o/r/issues?"*) ;; *) exit 2;; esac; echo \'[{"number":99}]\'')
         data = dict(hook_event_name='Stop', session_id='session1', cwd=str(self.home), last_assistant_message=CHOICE)
         held = json.loads(self.cli('hook', '--client', 'codex', data=json.dumps(data)))
         self.assertIn('issues/21', held['reason'])
@@ -156,6 +160,39 @@ class StopCard(Base):
         twice = HELP.partition('\n\n')[2].rpartition('\n')[0].strip()
         self.stop(f'{twice}\n\n{twice}\n\nDECIDE: none')
         self.assertEqual(len(self.made()), 4)
+
+    def test_same_card_for_another_ticket_or_round_is_a_new_question(self):
+        self.row('21')
+        self.row('22')
+        self.stop('#21 卡住。\n\n' + HELP.partition('\n\n')[2])
+        self.stop('#22 卡住。\n\n' + HELP.partition('\n\n')[2])
+        self.assertEqual(self.rows(), [('blocked', 'D1'), ('blocked', 'D2')])
+        self.cli('deactivate', '--force-unfinished', '--reason', 'test')
+        self.cli('activate')
+        self.row('21')
+        self.stop('#21 卡住。\n\n' + HELP.partition('\n\n')[2])
+        self.assertEqual(self.rows(), [('blocked', 'D3')])
+
+    def test_two_questions_for_one_ticket_stay_on_its_first_row(self):
+        self.row('21')
+        self.row('21', 'qa', '--depends', '1')
+        self.stop('## 請登入 agy\n#21 要用。\n\n## 請解鎖手機\n#21 要裝。\n\nDECIDE:')
+        self.answer('D1')
+        self.assertIn('Wait for an answer to D2', self.lat('ledger', 'unblock', '1', check=False).stderr)
+        self.answer('D2')
+        self.lat('ledger', 'unblock', '1')
+        self.assertEqual(self.rows(), [('unassigned', None)] * 2)
+
+    def test_asking_again_with_user_ends_the_vote(self):
+        self.vote('A')
+        self.stop(CHOICE + ' none')
+        self.assertEqual(self.data()['advisor'], 'voting')
+        self.stop(CHOICE + ' user, none')
+        self.assertEqual((self.data()['advisor'], self.data()['options']), ('needs-human', 'A 單欄 / B 雙欄'))
+        self.assertIn('D1 · r1 · 待答', self.board())
+        self.assertNotIn('建議', self.board())
+        self.finish()
+        self.assertEqual((len(self.made()), self.data()['status']), (1, 'pending'))
 
     def test_dependent_row_waits_for_its_own_question(self):
         self.row('20')
@@ -212,7 +249,9 @@ class StopCard(Base):
         self.assertNotIn('delivery', self.data())
         path.write_text(path.read_text().replace('- status: advisor-resolved\n- advisor: resolved',
                                                  '- status: pending\n- advisor: publishing'))
+        self.assertEqual(self.rows(), [('unassigned', None)])
         self.stop('還沒好')
+        self.assertEqual(self.rows(), [('blocked', 'D1')])
         self.assertIn('D1 · r1 · 待答', self.board())
         self.assertEqual(self.data()['advisor'], 'needs-human')
 

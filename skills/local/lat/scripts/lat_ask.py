@@ -272,8 +272,8 @@ def with_reasons(card, votes):
 
 
 def needs_block(workspace, sid, row, key=None, replaces=None, share=False):
-    """Whether this question has to block the row. A shared row that another question already blocks needs no
-    second block: `ledger unblock` also waits for every pending question whose record names the row."""
+    """Whether this question has to block the row. One that shares the row leaves another question's block in
+    place: `ledger unblock` also waits for every pending question whose record names the row."""
     if row is None:
         return False
     import lat_ledger
@@ -293,17 +293,18 @@ def needs_block(workspace, sid, row, key=None, replaces=None, share=False):
         if item.get('blocks') and str(row) not in item['blocks']:
             return True  # Only another row's question holds it, and releasing that one must not free this row.
         if share:
-            return False
+            return True
         raise ValueError('Resolve the existing block on this row before asking again; '
                          'if its question was withdrawn, ask again with --row N --replaces ID')
     return item['status'] not in ('done', 'cancelled')
 
 
-def finish_pending(workspace, sid, key, title, body, row, owner=None, replaces=None, listed=True):
+def finish_pending(workspace, sid, key, title, body, row, owner=None, replaces=None, listed=True, share=False):
     try:
         if row is not None:
             import lat_ledger
-            lat_ledger.block_question(workspace, sid, row, key, *([replaces] if replaces else []))
+            lat_ledger.block_question(workspace, sid, row, key, *([replaces] if replaces else []),
+                                      **(dict(share=True) if share else {}))
         if listed:
             publish(workspace, sid, key, title, body, owner)
     except (OSError, ValueError) as error:
@@ -312,14 +313,14 @@ def finish_pending(workspace, sid, key, title, body, row, owner=None, replaces=N
 
 def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
          extra='', history='', row=None, round_number=None, free_text=False, owner=None,
-         replaces=None):
+         replaces=None, share=False):
     # Every path that creates a question obeys the choice rules, not only the ask command (#946).
     kind = 'help' if re.search(r'^- kind: help$', extra, re.M) else None
     if choices(card, kind, free_text) != card:
         raise ValueError(CHOICE_HELP + 'This card is missing its options.')
     title, body, _ = parse(card)
     listed = listed_options(card)
-    block_row = needs_block(workspace, sid, row, replaces=replaces)
+    block_row = needs_block(workspace, sid, row, replaces=replaces, share=share)
     if block_row:
         extra += f'- blocked-round: {round_number}\n- blocked-row: {row}\n'
         if replaces:
@@ -352,7 +353,7 @@ def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
             continue
     if status == 'pending':
         finish_pending(workspace, sid, key, title, body, row if block_row else None, owner, replaces,
-                       listed=advisor != 'voting')
+                       listed=advisor != 'voting', share=share)
     return key
 
 
@@ -480,12 +481,15 @@ def reopen(workspace, sid, key, number):
         card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
         title, body, _ = parse(card)
         row = associated_row(data, number)
-        block_row = needs_block(workspace, sid, row, key, share='label-card' in data)
-        updated = re.sub(r'^- status: .*\n- advisor: .*', '- status: pending\n- advisor: needs-human',
+        share = 'label-card' in data
+        block_row = needs_block(workspace, sid, row, key, share=share)
+        # A sweep finishes the publication when this process stops before the card is on the panel.
+        updated = re.sub(r'^- status: .*\n- advisor: .*', '- status: pending\n- advisor: publishing',
                          text, count=1, flags=re.M)
         replace(path, updated)
     # Answer writers lock the panel before the decision. Never invert that order.
-    finish_pending(workspace, sid, key, title, body, row if block_row else None)
+    finish_pending(workspace, sid, key, title, body, row if block_row else None, share=share)
+    set_advisor(path, 'publishing', 'needs-human')
 
 
 def subjects():
@@ -864,7 +868,7 @@ def submit(args):
         replaces = data.get('replaces')
         block_row = needs_block(workspace, sid, row, args.publish, replaces, share='label-card' in data)
         finish_pending(workspace, sid, args.publish, heading[3:], body.strip('\n'),
-                       row if block_row else None, replaces=replaces)
+                       row if block_row else None, replaces=replaces, share='label-card' in data)
         set_advisor(decision(workspace, args.publish), 'publishing', 'needs-human')
         print(f'DECIDE: {args.publish} r1')
         return

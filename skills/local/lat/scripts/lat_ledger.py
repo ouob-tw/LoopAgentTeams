@@ -56,7 +56,7 @@ def load(path):
     return tip, doc, pending
 
 
-def block_question(workspace, sid, row_id, identifier, replaces=None):
+def block_question(workspace, sid, row_id, identifier, replaces=None, share=False):
     path = current(workspace, sid)
     if not path:
         raise ValueError('Activate this session first')
@@ -65,6 +65,8 @@ def block_question(workspace, sid, row_id, identifier, replaces=None):
         if pending or not 1 <= row_id <= len(doc['items']):
             raise ValueError('Choose an existing row in a verified ledger')
         row = doc['items'][row_id - 1]
+        if share and str(row_id) in row.get('blocks', {}):
+            return  # `also_asked` keeps this block until the new question is answered too.
         if replaces:
             rebind(doc, row, replaces, identifier)
         elif (row['status'] in ('done', 'cancelled')

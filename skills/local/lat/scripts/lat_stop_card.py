@@ -4,6 +4,7 @@ The Stop hook records the card and blocks its ledger row, then ends. A detached 
 the advisors. Until it publishes or settles the card, the record says `- advisor: voting` and the board
 does not list it. The process holds the card's vote lock, so `sweep` can tell when it died.
 """
+from datetime import datetime
 import fcntl
 import hashlib
 import os
@@ -112,11 +113,12 @@ def finished(card, user=False):
     return lat_ask.choices(card, None if has_options(card) else 'help', False)
 
 
-def identity(card, summary):
-    """The same question sent again keeps its card, also when the reply around it or a link changed."""
-    row = ROW.search(summary)
-    text = ' '.join(LINK.sub(r'\1', ADVICE.sub('', card)).split())
-    return hashlib.sha256(f"{row[1] if row else ''} {text}".encode()).hexdigest()[:16]
+def identity(record, card, row):
+    """The same question for the same row and round keeps its card, also when a link in it changed."""
+    title, selectable, advice, *rest = lat_ask.regions(card)
+    parts = [title, ADVICE.sub('', selectable), advice.partition('\n\n')[2], *rest]
+    text = ' '.join(LINK.sub(r'\1', '\n'.join(parts)).split())
+    return hashlib.sha256(f"r{record.get('round', 1)} {row and row['id']} {text}".encode()).hexdigest()[:16]
 
 
 def asked_before(workspace, sid, name):
@@ -156,7 +158,7 @@ def row_for(record, card, message, summary):
             refs = {ticket(ref) for ref in TICKET.findall(LINK.sub(r'\1', text))} - {None}
             found = [row for row in rows if ticket(row['ticket']) in refs]
             if len({ticket(row['ticket']) for row in found}) == 1:
-                return min(found, key=lambda row: (str(row['id']) in row.get('blocks', {}), row['status'] == 'blocked'))
+                return found[0]  # The same one whatever blocks it now, so two questions meet on it.
             if found:
                 break
     listed = '\n'.join(f"row {row['id']} {row['ticket']} {row['stage']} {row['status']}" for row in rows[:20])
@@ -187,19 +189,14 @@ def publish(record, card, row, name, user):
     extra += f'- label-card: {name}\n'
     if grant := grant_name(workspace, sid, number):
         extra += f'- grant: {grant}\n'
-    waits, root = '未指定', None
-    if row:
-        waits = f"row {row['id']}"
-        if str(row['id']) in row.get('blocks', {}):  # Another question holds it: `ledger unblock` checks both.
-            extra += f"- blocked-round: {number}\n- blocked-row: {row['id']}\n"
-        else:
-            root = row['id']
+    waits = f"row {row['id']}" if row else '未指定'
+    place = dict(row=row and row['id'], round_number=number, share=True)
     if user or user_only(card) or lat_ask.keyword_backstop('other', card, lat_ask.subjects()):
-        return lat_ask.save(workspace, sid, card, waits, extra=extra, row=root, round_number=number)
+        return lat_ask.save(workspace, sid, card, waits, extra=extra, **place)
     lock, fd = hold(workspace)
     try:
         key = lat_ask.save(workspace, sid, card, waits, advisor='voting', extra=extra + f'- vote-lock: {lock}\n',
-                           row=root, round_number=number)
+                           **place)
     except BaseException:
         os.close(fd)
         (lat_ask.shared(workspace) / 'decisions' / f'.vote-{lock}.lock').unlink(missing_ok=True)
@@ -211,27 +208,35 @@ def publish(record, card, row, name, user):
 def label(record, message, summary):
     """Publish the questions of a reply that ends in `DECIDE:`. Returns why the turn is held, or None."""
     workspace, sid = Path(record['workspace']), record['session_id']
-    unnamed = [key for key in lat_ask.pending(workspace, sid) if key not in record.get('announced', {})]
+    started = datetime.fromisoformat(record.get('started_at_utc') or '1970-01-01T00:00Z').timestamp()  # Earlier rounds announced their own.
+    unnamed = [key for key, data in lat_ask.records(workspace, sid)
+               if data.get('status') == 'pending' and 'label-card' not in data and key not in record.get('announced', {})
+               and lat_ask.decision(workspace, key).stat().st_mtime > started]
     if unnamed:  # `L ask` already published it this turn; a second card would ask the same thing twice.
         return (f"{', '.join(unnamed)} is already published and waits for the user. If it is this question, end with "
                 f"DECIDE: {', '.join(f'{key} r1' for key in unnamed)}. Announce it that way before asking another.")
     user = bool(USER.search(summary))
     try:
-        cards = {identity(card, summary): card for card in drafts(message, user)}  # One card per question.
+        written = drafts(message, user)
     except ValueError as error:
         return f'{error}\n{FORM}'
-    if not cards:
+    if not written:
         return FORM
-    before = {name: asked_before(workspace, sid, name) for name in cards}
-    for key, data in before.values():
-        if data.get('status') == 'advisor-resolved':
-            return (f"The advisors already settled this as {key}: {data.get('choice')}. Carry that out instead of asking "
-                    f'again, or put it to the user with ask --reopen {key}.')
     try:
-        for name, card in cards.items():  # Find every row before the first card is recorded.
-            before[name][0] or row_for(record, card, message, summary)
-        for name, card in cards.items():
-            made.append(before[name][0] or publish(record, card, row_for(record, card, message, summary), name, user))
+        cards = {}  # Every row is found before the first card is recorded; one card per question.
+        for card in written:
+            row = row_for(record, card, message, summary)
+            cards[identity(record, card, row)] = card, row
+        before = {name: asked_before(workspace, sid, name) for name in cards}
+        for key, data in before.values():
+            if data.get('status') == 'advisor-resolved':
+                return (f"The advisors already settled this as {key}: {data.get('choice')}. Carry that out instead of "
+                        f'asking again, or put it to the user with ask --reopen {key}.')
+        for name, (card, row) in cards.items():
+            key = before[name][0]
+            if key and user:  # Asked again for the user alone: end its vote; the sweep after this puts it on the board.
+                conclude(lat_ask.decision(workspace, key), 'pending', 'publishing', card)
+            made.append(key or publish(record, card, row, name, user))
     except (ValueError, OSError) as error:
         return str(error)
 
@@ -278,6 +283,7 @@ def conclude(path, status, advisor, card, extra='', history=''):
             return False
         header, _, rest = text.partition('\n## Card\n\n    ')
         header = header.replace('- status: pending\n- advisor: voting\n', f'- status: {status}\n- advisor: {advisor}\n', 1)
+        header = re.sub(r'^- options: .*', lambda _: f'- options: {lat_ask.listed_options(card)}', header, flags=re.M)
         lat_ask.replace(path, f'{header}{extra}\n## Card\n\n    {lat_ask.json.dumps(card, ensure_ascii=False)}\n'
                               f'{rest.partition(chr(10))[2]}{history}')
         return True
@@ -299,12 +305,16 @@ def to_user(workspace, sid, key, ballots=(), history=''):
 
 def sweep(workspace, sid):
     """Finish what a vote process left undone, e.g. after a reboot: a vote, a publication or a delivery."""
+    import lat_ledger
     for key, data in list(lat_ask.records(workspace, sid)):
         status, advisor = data.get('status'), data.get('advisor')
         if status == 'pending' and advisor == 'publishing':
             path = lat_ask.decision(workspace, key)
             title, body, _ = lat_ask.parse(stored(path.read_text()))
-            lat_ask.publish(workspace, sid, key, title, body)
+            ledger = lat_ledger.current(workspace, sid)
+            row = lat_ask.associated_row(data, ledger.stem.rsplit('-r', 1)[1]) if ledger else None
+            lat_ask.finish_pending(workspace, sid, key, title, body,
+                                   row if lat_ask.needs_block(workspace, sid, row, share=True) else None, share=True)
             lat_ask.set_advisor(path, 'publishing', 'needs-human')
         elif lat_ask.voting(data) or status == 'advisor-resolved' and 'delivery' in data:
             path = lat_ask.shared(workspace) / 'decisions' / f".vote-{data.get('vote-lock', 'lost')}.lock"
@@ -354,12 +364,14 @@ def deliver(workspace, sid, key):
             text = path.read_text()
             if lat_ask.fields(text).get('status') != 'advisor-resolved':
                 return
+            # Sent twice when this process stops before the next line; never lost.
             wake(sid, f"{key} 「{data['question']}」: the advisors settled it ({data['settled-by']}): {data['choice']}."
                       f'{released} Carry it out now.')
-            lat_ask.replace(path, text.replace(f"- delivery: {data['delivery']}\n", '', 1))
     except (OSError, ValueError) as error:
         print(f'{key}: controller not reached, so the user gets the question: {error}', file=sys.stderr)
-        lat_ask.reopen(workspace, sid, key, int(data['delivery'][1:]))
+        return lat_ask.reopen(workspace, sid, key, int(data['delivery'][1:]))
+    with lat_ask.locked(path):
+        lat_ask.replace(path, path.read_text().replace(f"- delivery: {data['delivery']}\n", '', 1))
 
 
 def card_vote(args):
@@ -374,6 +386,8 @@ def card_vote(args):
         rules = lat_ask.subjects()
         grant = grants.active(grants.read(path))
         context = dict(card=card, category='other', authority=None, direct_ticket=False, grant=grant)
+        if lat_ask.fields(text).get('grant') != (grant and f"r{args.round} v{grant['version']}"):
+            raise ValueError('The unattended grant changed')
         choice, ballots, history = consult(context, lat_ask.parse(card)[2], bool(grant), rules)
         with lat_ask.locked(path):
             # The grant the card was asked under, not the one the vote found: it may have ended before that.
