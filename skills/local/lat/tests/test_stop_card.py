@@ -134,7 +134,16 @@ class StopCard(Base):
         self.assertTrue(times['D2'] < self.times[0] < written)
         (self.bin / 'go').touch()
         self.lat('ask', '--category', 'help', '--subject', 'none', '--tried', '試過', data='## 請登入 gh\n要用。')
-        self.assertGreater(self.asked()['D3'], written)
+        third = self.asked()['D3']
+        self.assertGreater(third, written)
+        next((self.home / '.lat/questions').glob('*.md')).write_text('')  # As if the panel write had failed.
+        self.lat('ask', '--publish', 'D3')
+        self.assertEqual(self.asked()['D3'], third)
+        self.vote('A')
+        self.lat('ask', '--category', 'technical', '--subject', 'none', data='## 用哪個？\n\n- A. 甲\n- B. 乙')
+        settled = datetime.now(timezone.utc)
+        self.lat('ask', '--reopen', 'D4')
+        self.assertGreater(self.asked()['D4'], settled)
 
     def test_lost_panel_write_is_repaired(self):
         self.row('21')

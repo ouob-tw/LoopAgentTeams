@@ -241,8 +241,8 @@ def on_panel(workspace, sid, key, owner=None):
 
 
 def journal_ask(workspace, panel, key, before, after):
-    """Record when the question was asked: the board shows it and places the card by it. A card that waited
-    for its vote was asked when it was written, not when it reached the panel."""
+    """Record when the question was asked: the board shows it and places the card by it. That is when its record
+    was made, also for a card that waited for its vote or whose first publication failed."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'herdr-panel'))
     try:
         import questions
@@ -352,7 +352,7 @@ def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
         key = f'D{number}'
         path = decision(workspace, key)
         text = (f'# {key} {title}\n\n- status: {status}\n- advisor: {advisor}\n- session: {sid}\n'
-                f'- version: r1\n- question: {title}\n- options: {listed}\n'
+                f'- version: r1\n- asked-at: {grants.now().isoformat()}\n- question: {title}\n- options: {listed}\n'
                 f'- authority gap: 需使用者決定\n- blocked work: {blocked}\n{extra}'
                 f'\n## Card\n\n    {json.dumps(card, ensure_ascii=False)}\n{history}')
         try:
@@ -489,7 +489,7 @@ def associated_row(data, number):
         return int(data['blocked-row'])
 
 
-def reopen(workspace, sid, key, number):
+def reopen(workspace, sid, key, number, asked=None):
     path = decision(workspace, key)
     with locked(path):
         text = path.read_text()
@@ -505,6 +505,8 @@ def reopen(workspace, sid, key, number):
         # A sweep finishes the publication when this process stops before the card is on the panel.
         updated = re.sub(r'^- status: .*\n- advisor: .*', '- status: pending\n- advisor: publishing',
                          text, count=1, flags=re.M)
+        if asked:  # The user is asked only now. A failed delivery keeps the time of the reply that asked.
+            updated = re.sub(r'^- asked-at: .*', f'- asked-at: {asked.isoformat()}', updated, count=1, flags=re.M)
         replace(path, updated)
     # Answer writers lock the panel before the decision. Never invert that order.
     finish_pending(workspace, sid, key, title, body, row if block_row else None, share=share)
@@ -892,7 +894,7 @@ def submit(args):
         print(f'DECIDE: {args.publish} r1')
         return
     if args.reopen:
-        reopen(workspace, sid, args.reopen, number)
+        reopen(workspace, sid, args.reopen, number, grants.now())
         print(f'DECIDE: {args.reopen} r1')
         return
     rules = subjects()

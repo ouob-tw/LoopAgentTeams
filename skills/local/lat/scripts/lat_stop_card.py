@@ -186,7 +186,7 @@ def publish(record, card, row, name, user):
     workspace, sid, number = Path(record['workspace']), record['session_id'], record.get('round', 1)
     help_kind = not has_options(card)
     extra = '- subject: none\n' + ('- kind: help\n- tried: 見卡片內文\n' if help_kind else '')
-    extra += f'- label-card: {name}\n- asked-at: {grants.now().isoformat()}\n'
+    extra += f'- label-card: {name}\n'
     if grant := grant_name(workspace, sid, number):
         extra += f'- grant: {grant}\n'
     waits = f"row {row['id']}" if row else '未指定'
