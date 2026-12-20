@@ -768,6 +768,20 @@ test('an unattended controller ending DECIDE with question IDs (the new LAT): th
 	rmSync(join(work, '.lat'), { recursive: true, force: true });
 });
 
+test('an unattended controller ending a bare DECIDE: waits on the cards the hook made for it, shown by title (#977)', async () => {
+	mkdirSync(join(work, '.lat/decisions'), { recursive: true });
+	writeFileSync(join(work, '.lat/decisions/D51.md'), '# D51 要不要發布\n\n- status: pending\n- session: s-bare-decide\n- version: r1\n- question: 要不要發布\n\n## Card\n');
+	const task = await create({ name: '無題號', agent: unattendedAgent() });
+	hcomPlan([{ name: 'bare-decide' }]);
+	const started = await runNow(task.id);
+	await runWhen(task.id, started.id, (run) => run.sessionId === 's-bare-decide', 'bare-decide to be listed');
+	typed('bare-decide', '讀取並照做');
+	replies('bare-decide', ['選項 A 或 B。\nDECIDE:']);
+	const run = await waitingOn(task.id, started.id, 1);
+	expect(run.asks).toEqual([{ question: '要不要發布（D51 r1）', askedAt: START }]);
+	rmSync(join(work, '.lat'), { recursive: true, force: true });
+});
+
 test('an unattended controller ending with the new LAT DONE: <result> ends the run as success (#936)', async () => {
 	const task = await create({ agent: unattendedAgent() });
 	hcomPlan([{ name: 'new-done' }]);
