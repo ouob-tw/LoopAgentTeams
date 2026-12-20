@@ -86,6 +86,41 @@ class Session(unittest.TestCase):
         finally:
             sys.path.remove(str(CLI.parent))
 
+    def test_agy_resume_is_found_by_its_new_process(self):
+        """agy sends no event for a resumed conversation: its first prompt in a new process is one."""
+        import fcntl
+        import shutil
+        agy = self.home / 'bin/agy'
+        agy.parent.mkdir()
+        shutil.copy(shutil.which('bash'), agy)
+        prompt = json.dumps(dict(hook_event_name='UserPromptSubmit', session_id='session1', cwd=str(self.home),
+                                 prompt='next'))
+
+        def under_agy(*steps):
+            """Each step's stdout, all run below one process named agy, as its hooks and tools are."""
+            script = ''.join(f'"$PY" "$CLI" session {step} <<<"$PROMPT" >"$OUT/{n}"\n' for n, step in enumerate(steps))
+            subprocess.run([agy, '-c', script], cwd=self.home, check=True, capture_output=True,
+                           env=dict(self.env, PY=sys.executable, CLI=str(CLI), PROMPT=prompt, OUT=str(self.home)))
+            return [(self.home / str(n)).read_text() for n in range(len(steps))]
+
+        hook = 'hook --client agy'
+        lock = self.state / 'watch/session1/run.lock'  # A running watcher: recovery starts no second one.
+        lock.parent.mkdir(parents=True)
+        with lock.open('a') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(under_agy('activate --client agy', hook, hook)[1:], ['', ''])
+            first, second = under_agy(hook, hook)
+            context = json.loads(first)['hookSpecificOutput']['additionalContext']
+            self.assertIn((SKILL / 'SKILL.md').read_text(), context)
+            self.assertIn('session1', context)
+            self.assertEqual(second, '')  # Once per resume.
+            # Outside agy, and for the other clients, a prompt says nothing about a resume.
+            for client in ('agy', 'codex'):
+                self.cli('activate', '--client', client)
+                self.assertEqual(self.cli('hook', '--client', client, data=prompt), '')
+            self.cli('deactivate', '--client', 'agy')
+            self.assertEqual(under_agy(hook), [''])
+
     def blocked(self, message):
         self.assertEqual(json.loads(self.stop(message))['decision'], 'block')
 

@@ -1,6 +1,6 @@
-// The forms' client picker with agy (Antigravity, #944) in a real browser: the new-controller form
-// shows it disabled with its reason, the Herdr new-agent form offers it with agy's own lists and
-// sends it, and the three clients stay on one line on a phone. Launching is answered in the page,
+// The forms' client picker with agy (Antigravity, #944, #968) in a real browser: the new-controller
+// form and the Herdr new-agent form offer it with agy's own lists and send it, and the three clients
+// stay on one line on a phone. Launching is answered in the page,
 // so nothing is started. Skipped when the host has no Chrome.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -80,7 +80,7 @@ const clients = () =>
 		`${CLIENTS}.map((label) => { const box = label.getBoundingClientRect(); return { text: label.textContent.trim(), disabled: label.querySelector('input').disabled, top: Math.round(box.top), right: box.right }; })`
 	);
 
-test.skipIf(!CHROME)('the new-controller form shows Antigravity disabled with why, on one line with the others at 390', async () => {
+test.skipIf(!CHROME)('the new-controller form offers Antigravity, on one line with the others at 390, and sends it', async () => {
 	await open('?launch', 390);
 	const shown = await clients();
 	// The defect seen at 390: Antigravity alone on a second line.
@@ -88,10 +88,13 @@ test.skipIf(!CHROME)('the new-controller form shows Antigravity disabled with wh
 	expect(shown.map((client) => [client.text, client.disabled])).toEqual([
 		['Claude', false],
 		['Codex', false],
-		['Antigravity不能開 LAT', true]
+		['Antigravity', false]
 	]);
-	expect(await evaluate<string>(`${CLIENTS}[2].title`)).toContain('agy');
 	for (const client of shown) expect(client.right).toBeLessThanOrEqual(390);
+	await evaluate(`${CLIENTS}[2].querySelector('input').click()`);
+	await until(`[...document.querySelectorAll('.settings select')].map((select) => select.selectedOptions[0].textContent).join() === 'gemini-4-neon：預設,medium：預設'`);
+	await shot(browser!.tab, 'agy-controller-390', { box: '.settings' });
+	expect(await sendForm('做事')).toMatchObject({ client: 'agy', text: '做事', mode: 'manual' });
 }, 30_000);
 
 test.skipIf(!CHROME)('the new-agent form sends agy with its own model and effort lists', async () => {

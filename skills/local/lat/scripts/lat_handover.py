@@ -29,6 +29,7 @@ def run(*args):
 
 def verify_successor(agent, record):
     client, sid = agent.get('tool'), agent.get('session_id')
+    client = 'agy' if client == 'antigravity' else client  # hcom's name for it.
     if client not in CLIENTS or sid == record['session_id'] or agent.get('status') == 'inactive':
         raise ValueError('Choose a different active LAT 2 session.')
     path = session_path(client, sid)

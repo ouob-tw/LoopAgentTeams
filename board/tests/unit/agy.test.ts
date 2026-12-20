@@ -1,15 +1,14 @@
-// agy (Antigravity CLI) on the board (#944): its folder trust, model list and arguments, and its
-// conversation record. Temp files only, never the real ~/.gemini.
+// agy (Antigravity CLI) on the board (#944): its folder trust, model list and arguments. Temp files
+// only, never the real ~/.gemini.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { createFolderTrust } from '../../src/lib/server/folder-trust.ts';
 import { AGY_OUTSIDE_HOME_REASON, ensureFolderTrust, scanExtras, TrustConfirmations } from '../../src/lib/server/trust-gate.ts';
-import { agyDisplayNames, agyFamilies } from '../../src/lib/server/agy-models.ts';
-import { agyItems, agyModelParts, commandSummary, readAgyTranscript, urlSummary } from '../../src/lib/server/agy-transcript.ts';
+import { agyDisplayNames, agyFamilies, agyModelParts } from '../../src/lib/server/agy-models.ts';
 import { DEFAULT_MODEL_OPTIONS, modelArgs, offered } from '../../src/lib/board/models.ts';
-import { AGY_NO_LAT_REASON, clientLabel, isLatClient, isSwitchClient, LAUNCH_CLIENTS } from '../../src/lib/board/launch.ts';
+import { clientLabel, isSwitchClient, latCommand, LAUNCH_CLIENTS } from '../../src/lib/board/launch.ts';
 
 let root: string;
 let home: string;
@@ -30,13 +29,12 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-test('agy is offered for a plain agent only, with its own label, and is never switched', () => {
+test('agy is offered with its own label and LAT command, and is never switched', () => {
 	expect(LAUNCH_CLIENTS).toContain('agy');
-	expect(isLatClient('agy')).toBe(false);
+	expect(latCommand('agy', '做事')).toBe('/lat 做事');
 	expect(isSwitchClient('agy')).toBe(false);
-	expect(isLatClient('claude') && isLatClient('codex')).toBe(true);
+	expect(isSwitchClient('claude') && isSwitchClient('codex')).toBe(true);
 	expect(clientLabel('agy')).toBe('Antigravity');
-	expect(AGY_NO_LAT_REASON).toContain('agy');
 });
 
 test('a folder above does not count: only the folder itself in trustedWorkspaces', () => {
@@ -92,56 +90,6 @@ test('model families from `agy models`, and --model with --effort', () => {
 	expect(modelArgs('agy', { model: null, effort: null })).toEqual([]);
 	expect(offered(DEFAULT_MODEL_OPTIONS.agy, { model: 'gemini-4-neon', effort: 'max' })).toBe(true);
 	expect(offered(DEFAULT_MODEL_OPTIONS.agy, { model: 'gpt-6.1-sol', effort: null })).toBe(false);
-});
-
-const step = (value: Record<string, unknown>) => JSON.stringify({ status: 'DONE', created_at: '2026-12-18T12:20:18Z', ...value });
-
-test('the record reads as texts, tools without their output, and hcom notices without their text', () => {
-	const raw = [
-		step({ type: 'USER_INPUT', content: '<USER_REQUEST>\nHello there\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>' }),
-		step({ type: 'SYSTEM_MESSAGE', content: '<hcom_system_context>\nYour name: x\n<hcom> inside the notes\n</hcom_system_context>' }),
-		step({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-low', tool_calls: [{ name: 'run_command', args: { CommandLine: "echo 'secret' > out.txt" } }, { name: 'view_file', args: { AbsolutePath: '/home/a/b.ts' } }] }),
-		step({ type: 'GENERIC', exit_code: 1, content: 'Command output: secret stuff' }),
-		'not json',
-		step({ type: 'SYSTEM_MESSAGE', content: 'injected by a PreInvocation hook:\n<hcom>[request #5] nuneva → x: do the thing</hcom>' }),
-		step({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high', content: 'PONG' })
-	].join('\n');
-	const { items, current, skipped } = agyItems(raw);
-	expect(skipped).toBe(1);
-	expect(items.map((item) => [item.seq, item.kind, item.kind === 'tool' ? `${item.label}|${item.detail}|${item.error}` : item.text])).toEqual([
-		[0, 'user', 'Hello there'],
-		[1, 'tool', '執行指令|echo …|false'],
-		[2, 'tool', '讀檔|/home/a/b.ts|true'],
-		[3, 'tool', '收到 hcom 通知||false'],
-		[4, 'assistant', 'PONG']
-	]);
-	expect(current).toEqual({ model: 'gemini-4-neon', effort: 'high', time: '2026-12-18T12:20:18Z' });
-	expect(JSON.stringify(items)).not.toContain('secret');
-	expect(JSON.stringify(items)).not.toContain('do the thing');
-});
-
-test('a page holds the last 50 texts; a missing record says so; a bad ID reads nothing', () => {
-	const brain = join(root, 'brain');
-	const session = '5679fef5-5d75-4eaa-bbab-1aeab1a634ae';
-	expect(readAgyTranscript(brain, session)).toMatchObject({ ok: false, missing: true });
-	expect(readAgyTranscript(brain, '../etc')).toMatchObject({ ok: false });
-	const dir = join(brain, session, '.system_generated/logs');
-	mkdirSync(dir, { recursive: true });
-	writeFileSync(join(dir, 'transcript_full.jsonl'), Array.from({ length: 60 }, (_, n) => step({ type: 'USER_INPUT', content: `<USER_REQUEST>m${n}</USER_REQUEST>` })).join('\n'));
-	const page = readAgyTranscript(brain, session);
-	expect(page.ok && page.page.items.length).toBe(50);
-	expect(page.ok && page.page.before).toBe(10);
-	const earlier = readAgyTranscript(brain, session, 10);
-	expect(earlier.ok && earlier.page.items.map((item) => item.seq)).toEqual(Array.from({ length: 10 }, (_, n) => n));
-	expect(earlier.ok && earlier.page.before).toBeNull();
-});
-
-test('a command shows in full only when it cannot carry quoted text or redirections', () => {
-	expect(commandSummary('git status --short')).toBe('git status --short');
-	expect(commandSummary('FOO=1 curl -H "x: y" https://a')).toBe('curl …');
-	expect(commandSummary('$(rm -rf /)')).toBe('');
-	expect(urlSummary('https://example.com/a/b?token=secret#x')).toBe('example.com/a/b');
-	expect(urlSummary('not a url')).toBe('');
 });
 
 test("agy's launch-time `blocked` from hcom gives way to Herdr's status; a real block still shows", async () => {

@@ -18,9 +18,7 @@ import { homedir } from 'node:os';
 import { defaultEffort, modelArgs } from '../board/models.ts';
 import { normalizePath } from '../board/folder-search.ts';
 import {
-	AGY_NO_LAT_REASON,
 	AGY_UNGUARDED_NOTE,
-	isLatClient,
 	latCommand,
 	NOT_GIT_REASON,
 	type LaunchList,
@@ -218,8 +216,6 @@ export async function frontWhileLaunching(
 /** Start a launch. A test device's request makes it the owner of the agent once it runs.
  *  `retryWaitsMs`: the waits before each retry of one hcom failed for a moment, else the board's. */
 export async function startLaunch(board: Board, request: LaunchRequest, from: { taskId?: string; retryWaitsMs?: readonly number[] } = {}): Promise<{ status: number; body: LaunchResponse }> {
-	// LAT runs only in the clients its session scripts know: nothing is started or logged (#944).
-	if (!request.agent && !isLatClient(request.client)) return { status: 409, body: { ok: false, reason: AGY_NO_LAT_REASON, entry: null, logError: null } };
 	const owner = actingTestDevice()?.id ?? null;
 	const id = randomUUID();
 	// A controller's card is on the roster from the moment it is sent (#689), also while launches

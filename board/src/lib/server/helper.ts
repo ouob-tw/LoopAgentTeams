@@ -3,7 +3,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { ledgerFrom, type LedgerRounds, type LedgerView } from '../board/ledger.ts';
-import { readAgyTranscript } from './agy-transcript.ts';
 import { forgetEvidence, linkEvidence } from './ledger-evidence.ts';
 import type { HelperController, HelperQuestion } from '../board/types.ts';
 import type { PreauthSettings } from '../board/preauth.ts';
@@ -262,8 +261,6 @@ export async function readTranscript(
 	before: number | null = null,
 	signal?: AbortSignal
 ): Promise<HelperTranscript> {
-	// agy's record is read here: the helper knows only Claude's and Codex's (#944).
-	if (client === 'agy') return readAgyTranscript(config.agyBrainDir, sessionId, before);
 	const args = ['transcript', `--client=${client}`, `--session-id=${sessionId}`];
 	if (before !== null) args.push(`--before=${before}`);
 	const read = await run(config, args, signal);

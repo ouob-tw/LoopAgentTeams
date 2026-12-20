@@ -135,6 +135,16 @@ class Stop(unittest.TestCase):
             self.held(self.stop('#7\nDONE: #9', client))
             self.assertEqual(self.stop(LINE, client, stop_hook_active=True), {})
 
+    def test_agy_is_checked_only_for_an_active_controller(self):
+        """Its hooks look the same for a print-mode run, such as an advisor's vote."""
+        self.assertEqual(self.stop('#7 #9', 'agy'), {})
+        self.assertFalse(self.calls.exists())
+        subprocess.run([sys.executable, CLI, 'session', 'activate', '--client', 'agy', '--duty-text', 't',
+                        '--duty-expected', 'r'], cwd=self.workspace, check=True, capture_output=True,
+                       env=dict(self.env, ANTIGRAVITY_CONVERSATION_ID='s1'))
+        self.held(self.stop('#7\nDONE: #9', 'agy'))
+        self.assertEqual(self.stop(LINE, 'agy', stop_hook_active=True), {})
+
     def test_link_only_retry_records_the_held_report_once(self):
         reports = self.home / 'lat/reports/s1.jsonl'
         for client in ('claude', 'codex'):

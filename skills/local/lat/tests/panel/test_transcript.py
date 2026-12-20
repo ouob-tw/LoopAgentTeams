@@ -18,6 +18,7 @@ MODULE = Path(__file__).resolve().parents[2] / "herdr-panel/lat_panel.py"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 CLAUDE_SESSION = "5e1c0b7a-0000-4000-8000-00000000c1a0"
 CODEX_SESSION = "01a13a73-0000-7000-8000-00000000c0de"
+AGY_SESSION = "5679fef5-0000-4000-8000-0000000000a9"
 
 
 def shown(item):
@@ -289,6 +290,86 @@ class CodexSampleTests(TranscriptTestCase):
         page = self.transcript("codex", CODEX_SESSION)
         self.assertEqual(page["path"], str(archived))
         self.assertEqual(page["items"], self.page["items"])
+
+
+class AgyTests(TranscriptTestCase):
+    """Antigravity CLI (agy) records, in the shapes agy 1.6 writes."""
+
+    def write(self, *steps, name="transcript_full.jsonl"):
+        path = self.root / "home/.gemini/antigravity-cli/brain" / AGY_SESSION / ".system_generated/logs" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(
+            step if isinstance(step, str) else json.dumps(
+                {"status": "DONE", "created_at": "2026-12-18T12:20:18Z", **step}) + "\n" for step in steps))
+        return path
+
+    @staticmethod
+    def system(text):
+        return {"type": "SYSTEM_MESSAGE", "content":
+                "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system.\n\n"
+                f"<SYSTEM_MESSAGE>\n{text}\n</SYSTEM_MESSAGE>"}
+
+    INJECTED = "The following system message was injected by a PreInvocation hook:\n"
+
+    def test_texts_and_operations_come_in_the_order_they_happened(self):
+        path = self.write(
+            {"type": "USER_INPUT", "content": "<USER_REQUEST>\n/lat 修好匯出\n</USER_REQUEST>\n"
+                                              "<ADDITIONAL_METADATA>\nSECRET\n</ADDITIONAL_METADATA>"},
+            self.system(self.INJECTED + "<hcom_system_context>\nSECRET <hcom>[request #1] a → b: x\n</hcom_system_context>"),
+            {"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-low", "content": "我先看。", "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "echo 'SECRET' > out.txt"}},
+                {"name": "read_file", "args": {"Path": "/work/a.ts"}},
+                {"name": "read_url_content", "args": {"Url": "https://example.com/a?token=SECRET#x"}},
+                {"name": "manage_task", "args": {"Action": "SECRET"}}]},
+            {"type": "GENERIC", "content": "SECRET", "exit_code": 0},
+            {"type": "GENERIC", "status": "ERROR", "error": "SECRET"},
+            {"type": "GENERIC", "content": "SECRET"},
+            "not json\n",
+            self.system(self.INJECTED + "## HCOM MESSAGE — SECRET\n<hcom>[inform #5] lat-panel → x: SECRET</hcom>"),
+            self.system(self.INJECTED + "LAT hook: SECRET"),
+            self.system("Stop hook blocked termination: SECRET"),
+            self.system("[Message] sender=task-1 content=SECRET"),
+            {"type": "USER_INPUT", "content": "<USER_REQUEST>\n<hcom>\n</USER_REQUEST>"},
+            {"type": "USER_INPUT", "content": "<USER_REQUEST>[lat-watch] Alarm: SECRET</USER_REQUEST>"},
+            {"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high", "content": "改好了。\nDONE: 匯出正常",
+             "created_at": "2026-12-18T12:30:00Z"})
+        page = self.transcript("agy", AGY_SESSION)
+        self.assertEqual([shown(item) for item in page["items"]], [
+            ("user", "/lat 修好匯出"),
+            ("assistant", "我先看。"),
+            ("tool", "執行指令：echo …"),
+            ("tool", "✗ 讀檔：/work/a.ts"),
+            ("tool", "讀網頁：https://example.com/a"),
+            ("tool", "manage_task"),
+            ("tool", "收到 hcom 通知"),
+            ("tool", "hook 提示"),
+            ("tool", "hook 提示"),
+            ("tool", "收到 lat-watch 提醒"),
+            ("assistant", "改好了。\nDONE: 匯出正常"),
+        ])
+        self.assertEqual([item["name"] for item in page["items"] if item.get("label") == "收到 hcom 通知"], ["lat-panel"])
+        self.assertNotIn("SECRET", json.dumps(page, ensure_ascii=False))
+        self.assertEqual((page["path"], page["skipped"]), (str(path), 1))
+        self.assertEqual(page["current"], {"model": "gemini-4-neon", "effort": "high", "time": "2026-12-18T12:20:18Z"})
+        self.assertEqual((page["usage"], page["permission"]), (None, None))
+
+    def test_missing_shorter_and_malformed_records(self):
+        self.assertEqual(self.transcript("agy", AGY_SESSION, code=1)["status"], "not_found")
+        self.write({"type": "USER_INPUT", "content": "一"}, {"type": "PLANNER_RESPONSE", "content": ["SECRET"]},
+                   {"type": "PLANNER_RESPONSE", "content": "二"}, name="transcript.jsonl")
+        page = self.transcript("agy", AGY_SESSION)
+        self.assertEqual([shown(item) for item in page["items"]], [("user", "一"), ("assistant", "二")])
+        self.assertEqual(page["skipped"], 1)
+
+    def test_a_bare_decide_takes_the_ids_its_report_names(self):
+        self.write({"type": "PLANNER_RESPONSE", "content": "## 要哪一個？\n\nDECIDE:"})
+        reports = self.root / "reports"
+        reports.mkdir()
+        self.env["LAT_REPORTS_DIR"] = str(reports)
+        (reports / f"{AGY_SESSION}.jsonl").write_text(json.dumps(dict(
+            tag="DECIDE", time="2026-12-18T12:20:19Z", message="## 要哪一個？\n\nDECIDE: D3 r1")) + "\n")
+        (item,) = self.transcript("agy", AGY_SESSION)["items"]
+        self.assertTrue(item["text"].endswith("DECIDE: D3 r1"))
 
 
 class ToolSummaryTests(TranscriptTestCase):

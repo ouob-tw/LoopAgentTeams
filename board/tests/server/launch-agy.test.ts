@@ -4,7 +4,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:te
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AGY_NO_LAT_REASON, AGY_UNGUARDED_NOTE, type LaunchList, type LaunchResponse } from '../../src/lib/board/launch.ts';
+import { AGY_UNGUARDED_NOTE, type LaunchList, type LaunchResponse } from '../../src/lib/board/launch.ts';
+import { everyController } from '../../src/lib/board/types.ts';
 import { AGY_OUTSIDE_HOME_REASON } from '../../src/lib/server/trust-gate.ts';
 import { checkRunHere, NODE, sleep, startFixture, type Fixture } from '../harness.ts';
 
@@ -139,15 +140,30 @@ test('without host-guard in its hooks agy opens with its approvals on, and the l
 	expect(listed.launches.find((entry) => entry.hcomName === 'agytwo')?.note).toBe(AGY_UNGUARDED_NOTE);
 });
 
-test('agy is refused as a LAT controller: nothing is started or logged', async () => {
+test('agy opens as a LAT controller: its first message starts LAT, and its conversation reads through the helper', async () => {
 	const folder = join(home, 'proj-lat');
 	mkdirSync(join(folder, '.git'), { recursive: true });
+	hcomPlan('agylat', folder);
+	guardAgy(true);
 
-	const { status, body } = await launch({ folder, text: '做事' });
+	const { status, body } = await launch({ folder, text: '做事', model: 'gemini-4-neon', effort: 'high', mode: 'manual', workspace: { kind: 'existing', id: 'wA' } });
 
-	expect(status).toBe(409);
-	expect(body).toEqual({ ok: false, reason: AGY_NO_LAT_REASON, entry: null, logError: null });
-	expect(hcomCalls()).toEqual([]);
+	expect(status).toBe(200);
+	expect(body.entry).toMatchObject({ client: 'agy', hcomName: 'agylat' });
+	expect(body.entry).not.toHaveProperty('role');
+	expect(hcomCalls().map((call) => call.args)).toEqual([
+		['agy', '--dir', folder, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '/lat 做事', '--dangerously-skip-permissions', '--model', 'gemini-4-neon', '--effort', 'high']
+	]);
+
+	// Once `session activate` has bound it, it is a controller on the roster like any other.
+	const bound = fixture.bound('proj-lat', 'agylat', { client: 'agy', workspace: folder, session_id: 's-agylat' });
+	fixture.list([bound]);
+	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
+	writeFileSync(join(fixture.dir, 'transcripts/s-agylat.jsonl'), JSON.stringify({ kind: 'assistant', time: '2026-12-20T12:00:00Z', text: 'DONE: 好了' }) + '\n');
+	const controllers = everyController(await fixture.refresh(cookie));
+	expect(controllers.find((controller) => controller.id === 's-agylat')).toMatchObject({ client: 'agy', hcomName: 'agylat' });
+	const page = await (await fixture.fetch('/api/transcript?controller=s-agylat', { cookie })).json();
+	expect(page.page.items.map((item: { text: string }) => item.text)).toEqual(['DONE: 好了']);
 });
 
 test('agy in a folder outside the home folder fails with the reason and never reaches hcom', async () => {
