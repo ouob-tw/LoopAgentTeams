@@ -11,7 +11,7 @@ test('markdown is rendered, raw HTML is escaped and unsafe links are dropped', (
 });
 
 test('a link to a file shows its text only: a page cannot open it', () => {
-	expect(renderMarkdown('已改 [README.md](file:///tmp/a/README.md)，見 [票](https://example.com)')).toBe(
+	expect(renderMarkdown('已改 [README.md](file:///srv/a/README.md)，見 [票](https://example.com)')).toBe(
 		'<p>已改 README.md，見 <a href="https://example.com" target="_blank" rel="noopener noreferrer">票</a></p>\n'
 	);
 	expect(renderMarkdown('[**粗** `碼`](FILE:///etc/passwd) <file:///etc/hosts>')).toBe('<p><strong>粗</strong> <code>碼</code> file:///etc/hosts</p>\n');

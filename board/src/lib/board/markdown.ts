@@ -51,13 +51,13 @@ md.core.ruler.push('table_column_width', (state) => {
 // Gemini names files as `[README.md](file:///…)` (#968). A page cannot open those, so only the link's
 // text shows, where an unsafe link is otherwise left as it was written.
 const validateLink = md.validateLink.bind(md);
-const isFile = (url: string) => /^file:/i.test(url);
+const isFile = (url: string | number | null) => /^file:/i.test(String(url));
 md.validateLink = (url) => isFile(url) || validateLink(url);
 md.core.ruler.push('file_links', (state) => {
 	for (const block of state.tokens) {
 		const dropped: boolean[] = [];
 		block.children = block.children?.filter((token) => {
-			if (token.type === 'link_open') dropped.push(isFile(token.attrGet('href') ?? ''));
+			if (token.type === 'link_open') dropped.push(isFile(token.attrGet('href')));
 			else if (token.type !== 'link_close') return true;
 			return token.type === 'link_open' ? !dropped.at(-1) : !dropped.pop();
 		}) ?? null;
