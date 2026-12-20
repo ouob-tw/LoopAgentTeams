@@ -357,6 +357,27 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 self.cli('duty', '--text', invalid, '--expected', '結果')
         self.assertEqual(json.loads(path.read_text())['text'], text)
 
+    def test_stop_reports_allowed_tags_but_not_blocked_replies(self):
+        self.env['LAT_REPORTS_DIR'] = str(self.home / 'reports')
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        reports = self.home / 'reports/session1.jsonl'
+
+        self.assertEqual(self.stop('DONE: finished'), '')
+        decision = self.state / 'decisions/D1.md'
+        decision.parent.mkdir(parents=True)
+        decision.write_text('- status: pending\n- session: session1\n- version: r1\n')
+        self.assertEqual(self.stop('DECIDE: D1 r1'), '')
+        wait = self.state / 'watch/waits/codex-session1.json'
+        wait.parent.mkdir(parents=True, exist_ok=True)
+        wait.write_text(json.dumps({'active': True, 'kind': 'agent', 'target': 'qa'}))
+        self.assertEqual(self.stop('NO REPLY: waiting'), '')
+
+        self.blocked('unfinished')
+        rows = [json.loads(line) for line in reports.read_text().splitlines()]
+        self.assertEqual([row['tag'] for row in rows], ['DONE', 'DECIDE', 'NO REPLY'])
+        self.assertEqual([row['round'] for row in rows], [1, 2, 3])
+        self.assertTrue(all(row['session_id'] == 'session1' for row in rows))
+
 
     def test_announcement_revision_help_and_consensus(self):
         self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
