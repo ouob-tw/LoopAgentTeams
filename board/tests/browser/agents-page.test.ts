@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { AGENT_HCOM_UNKNOWN_REASON } from '../../src/lib/board/agent-actions.ts';
 import { AGENT_FIXED_MODEL_REASON, AGENT_HCOM_UNKNOWN_SWITCH_REASON, AGENT_NOT_LINKED_SWITCH_REASON, LOCK_UNKNOWN_TEXT } from '../../src/lib/board/models.ts';
 import { BYPASS_RESTART_NOTE, PERMISSION_NOT_LINKED_REASON } from '../../src/lib/board/permissions.ts';
+import { AGENT_DRAFTS_KEY } from '../../src/lib/board/prefs.ts';
 import { moveFakeWorkspace, NODE, sleep, startFixture, type Fixture } from '../harness.ts';
 
 
@@ -631,10 +632,11 @@ async function pickSetting(kind: 'model' | 'effort', value: string) {
 		`[...document.querySelectorAll('.dock .picker [role="menuitemradio"]')].find((item) => item.querySelector('small')?.innerText === ${JSON.stringify(value)}).click()`
 	);
 }
-/** Click what the ⚠'s pop-up offers, opening it first. */
+/** Click what the ⚠'s pop-up offers, opening it first. The ⚠ is there from a switch's start: until the
+ *  page hears the switch's answer what it offers is off, and a click does nothing. */
 async function fromStatus(action: string) {
 	if (!(await tab.eval(`!!document.querySelector('.dock [data-action="${action}"]')`))) await click(SWITCH_STATUS);
-	await tab.until(`!!document.querySelector('.dock [data-action="${action}"]')`, action);
+	await tab.until(`!!document.querySelector('.dock [data-action="${action}"]:enabled')`, `${action}, on`);
 	await click(`.dock [data-action="${action}"]`);
 }
 
@@ -795,6 +797,8 @@ test.skipIf(!CHROME)('繼續切換 asks first and resumes an unfinished switch; 
 		await click(APPLY);
 		await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
 		await click('.dock [data-action="confirm-switch"]');
+		// The ⚠ is there from the switch's start: its notice says this resume has failed, so the one set up next is for 繼續切換.
+		await tab.until(`document.querySelector('.dock')?.innerText.includes('resume refused')`, 'the resume failure');
 		await tab.until(`!!document.querySelector(${JSON.stringify(SWITCH_STATUS)})`, 'the unfinished switch');
 
 		// The resume goes through this time and puts it back in Herdr.
@@ -840,10 +844,11 @@ test.skipIf(!CHROME)('an agent still in Herdr whose switch did not stop it offer
 		await click(APPLY);
 		await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
 		await click('.dock [data-action="confirm-switch"]');
+		// The ⚠ is there from the switch's start: its notice says the stop has failed.
+		await tab.until(`document.querySelector('.dock')?.innerText.includes('no such agent')`, 'the stop failure');
 		await tab.until(`!!document.querySelector(${JSON.stringify(SWITCH_STATUS)})`, 'the unfinished switch');
 		await click(SWITCH_STATUS);
-		await tab.until(`!!document.querySelector('.dock [data-action="abandon"]')`, 'what it offers');
-		expect(await pickerText()).toContain('停止失敗');
+		await tab.until(`!!document.querySelector('.dock [data-action="abandon"]') && document.querySelector('.dock .picker .menu').innerText.includes('停止失敗')`, 'what it offers, with why');
 		expect(await tab.eval(`!!document.querySelector('.detail [data-action="close"], ${STOP}')`)).toBe(false);
 		expect(await tab.eval(`document.querySelector(${JSON.stringify(BOX)}).disabled`)).toBe(true);
 		expect(await tab.eval(FITS)).toBe(true);
@@ -995,8 +1000,8 @@ test.skipIf(!CHROME)('text typed for one agent stays with it: another agent open
 		await openAgent('s-plain');
 		await tab.until(shown('s-plain'), 'the first agent again');
 		expect(await boxText()).toBe('只給 plain 的話');
-		// Herdr answers the send meanwhile.
-		await sleep(2_000);
+		// Herdr answers the send meanwhile: the other one's text, kept until then, goes.
+		await tab.until(`!(localStorage.getItem(${JSON.stringify(AGENT_DRAFTS_KEY)}) ?? '').includes('給 other 的話')`, "the other agent's send answered");
 		expect(herdrCalls()).toEqual([['agent', 'prompt', 'wB:p-s-other', '給 other 的話']]);
 		expect(await boxText()).toBe('只給 plain 的話');
 
@@ -1239,12 +1244,14 @@ const key = async (name: 'Enter' | 'Escape') => {
 	const code = { Enter: 13, Escape: 27 }[name];
 	for (const type of ['keyDown', 'keyUp']) await tab.send('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode: code });
 };
-/** Open a card's menu: a right click with the mouse, a long press with a finger. */
+/** Open a card's menu: a right click with the mouse, a long press with a finger. It presses where the
+ *  card is now, so after a change to the list wait for the page to show that change first. */
 async function openMenu(touch: boolean, id: string) {
 	const at = await point(CARD(id), 40);
 	if (touch) {
 		await tab.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
-		await sleep(700);
+		// Held until the menu is there, not for a set time: a busy page may take the lift before its own timer.
+		await tab.until(`!!document.querySelector('.menu')`, 'the card menu');
 		await tab.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 	} else {
 		await tab.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'right', buttons: 2, clickCount: 1 });
@@ -1490,19 +1497,17 @@ for (const width of [1280, 390]) {
 
 		// Letting go stops the scrolling; a card is taken only once its move is over.
 		await tab.until(`!document.querySelector('.inbox .card.busy')`, 'the move to finish');
-		await tab.eval(`document.scrollingElement.scrollTop = 200; document.querySelector('.inbox').scrollTop = 200`);
+		// In the middle: nearer the bottom a phone's command line covers it, and the finger would pan the page instead.
+		await tab.eval(`document.querySelector(${JSON.stringify(CARD(bottomCard))}).scrollIntoView({ block: 'center' })`);
 		const hold = await point(GRIP(bottomCard));
 		const before = await scrolled();
 		await drag(touch, hold, { x: hold.x, y: await edge('bottom', 10) }, async () => {
+			expect(await hasClass(CARD(bottomCard), 'dragging')).toBe(true);
 			await tab.until(`Math.max(document.scrollingElement.scrollTop, document.querySelector('.inbox').scrollTop) > ${before}`, 'the list scrolling');
 		});
 		const rest = await scrolled();
 		await sleep(300);
-		// Still scrolling would move it many pixels. On a phone the page settles one pixel once after
-		// the drop since #862's taller roster (probably the browser rounding the rail's fractional
-		// height as the dropped card moves; not isolated); a wide screen stays exact.
-		if (width < 761) expect(Math.abs((await scrolled()) - rest)).toBeLessThanOrEqual(1);
-		else expect(await scrolled()).toBe(rest);
+		expect(await scrolled()).toBe(rest);
 		expect(await tab.eval(FITS)).toBe(true);
 		setHerdr(AGENTS);
 	}, TEST_MS);
@@ -1606,7 +1611,8 @@ for (const [width, touch] of [
 			const stderr = JSON.stringify({ error: { code: 'pane_not_found', message: 'pane went away' } });
 			setHerdr(AGENTS, { fail: { 'pane close': { exit: 1, stderr } } });
 			await fixture.refresh(cookie);
-			await tab.until(`!!document.querySelector(${JSON.stringify(CARD('s-other'))})`, 'the list again');
+			// s-plain back above it, which moves s-other down: pressed before that, the press would miss it.
+			await tab.until(`!!document.querySelector(${JSON.stringify(CARD('s-plain'))})`, 'the list again');
 			await openMenu(touch, 's-other');
 			await click(CLOSE_ITEM);
 			await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('pane went away')`, 'the reason');
@@ -1671,7 +1677,7 @@ test.skipIf(!CHROME)('a tall explanation stays inside the window at its top and 
 			await tab.until(`!!document.querySelector(${JSON.stringify(CARD('s-lead'))})`, 'the card');
 			const card = await tab.eval<{ top: number; bottom: number }>(`(() => { const box = document.querySelector(${JSON.stringify(CARD('s-lead'))}).getBoundingClientRect(); return { top: box.top, bottom: box.bottom }; })()`);
 			await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...(await point(CARD('s-lead'), 40)) });
-			await tab.until(`document.querySelector('#agent-tip')?.innerText.includes(${JSON.stringify(text.slice(0, 4))})`, 'the explanation');
+			await tab.until(`document.querySelector('#agent-tip')?.innerText.includes(${JSON.stringify(text.split('\n').at(-1))})`, 'the explanation, with this duty');
 			await tab.until(`!!document.querySelector('#agent-tip') && document.querySelector('#agent-tip').getBoundingClientRect().height > 0`, 'it drawn');
 			return { card, ...(await tab.eval<{ top: number; bottom: number; height: number }>(TIP_EDGES)) };
 		};
