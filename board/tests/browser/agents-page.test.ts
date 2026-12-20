@@ -631,8 +631,8 @@ async function pickSetting(kind: 'model' | 'effort', value: string) {
 		`[...document.querySelectorAll('.dock .picker [role="menuitemradio"]')].find((item) => item.querySelector('small')?.innerText === ${JSON.stringify(value)}).click()`
 	);
 }
-/** Click what the ⚠'s pop-up offers, opening it first. The ⚠ comes with the list, which may be before
- *  the page hears the answer to its own switch: until then what it offers is off, and a click does nothing. */
+/** Click what the ⚠'s pop-up offers, opening it first. The ⚠ is there from a switch's start: until the
+ *  page hears the switch's answer what it offers is off, and a click does nothing. */
 async function fromStatus(action: string) {
 	if (!(await tab.eval(`!!document.querySelector('.dock [data-action="${action}"]')`))) await click(SWITCH_STATUS);
 	await tab.until(`!!document.querySelector('.dock [data-action="${action}"]:enabled')`, `${action}, on`);
@@ -796,6 +796,8 @@ test.skipIf(!CHROME)('繼續切換 asks first and resumes an unfinished switch; 
 		await click(APPLY);
 		await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
 		await click('.dock [data-action="confirm-switch"]');
+		// The ⚠ is there from the switch's start: its notice says this resume has failed, so the one set up next is for 繼續切換.
+		await tab.until(`document.querySelector('.dock')?.innerText.includes('resume refused')`, 'the resume failure');
 		await tab.until(`!!document.querySelector(${JSON.stringify(SWITCH_STATUS)})`, 'the unfinished switch');
 
 		// The resume goes through this time and puts it back in Herdr.
@@ -841,10 +843,11 @@ test.skipIf(!CHROME)('an agent still in Herdr whose switch did not stop it offer
 		await click(APPLY);
 		await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
 		await click('.dock [data-action="confirm-switch"]');
+		// The ⚠ is there from the switch's start: its notice says the stop has failed.
+		await tab.until(`document.querySelector('.dock')?.innerText.includes('no such agent')`, 'the stop failure');
 		await tab.until(`!!document.querySelector(${JSON.stringify(SWITCH_STATUS)})`, 'the unfinished switch');
 		await click(SWITCH_STATUS);
-		await tab.until(`!!document.querySelector('.dock [data-action="abandon"]')`, 'what it offers');
-		expect(await pickerText()).toContain('停止失敗');
+		await tab.until(`!!document.querySelector('.dock [data-action="abandon"]') && document.querySelector('.dock .picker .menu').innerText.includes('停止失敗')`, 'what it offers, with why');
 		expect(await tab.eval(`!!document.querySelector('.detail [data-action="close"], ${STOP}')`)).toBe(false);
 		expect(await tab.eval(`document.querySelector(${JSON.stringify(BOX)}).disabled`)).toBe(true);
 		expect(await tab.eval(FITS)).toBe(true);
