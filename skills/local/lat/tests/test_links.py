@@ -51,7 +51,8 @@ class Stop(unittest.TestCase):
                       f'top = Path({str(self.newest)!r})\ntop.exists() or sys.exit("offline")\n'
                       'print(json.dumps([dict(number=int(top.read_text()))]))\n')
         gh.chmod(0o755)
-        self.env = dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name, PATH=f"{fakes}:{os.environ['PATH']}",
+        self.env = dict(HOME=tmp.name, XDG_CONFIG_HOME=tmp.name, XDG_STATE_HOME=tmp.name,
+                        PATH=f"{fakes}:{os.environ['PATH']}",
                         CODEX_THREAD_ID='s1', CLAUDE_CODE_SESSION_ID='s1')
         self.workspace = self.home / 'project'
         (self.workspace / '.git').mkdir(parents=True)
@@ -133,6 +134,27 @@ class Stop(unittest.TestCase):
             self.assertIn('labeled report', self.stop(LINE, client, stop_hook_active=True)['reason'])
             self.held(self.stop('#7\nDONE: #9', client))
             self.assertEqual(self.stop(LINE, client, stop_hook_active=True), {})
+
+    def test_link_only_retry_records_the_held_report_once(self):
+        reports = self.home / 'lat/reports/s1.jsonl'
+        for client in ('claude', 'codex'):
+            subprocess.run([sys.executable, CLI, 'session', 'activate', '--client', client, '--duty-text', 't',
+                            '--duty-expected', 'r'], cwd=self.workspace, env=self.env, check=True, capture_output=True)
+            wait = self.workspace / '.lat/v2/watch/waits' / f'{client}-s1.json'
+            wait.parent.mkdir(parents=True, exist_ok=True)
+            wait.write_text(json.dumps(dict(active=True, kind='agent', target='qa')))
+            for tag in ('DONE', 'NO REPLY'):
+                with self.subTest(client=client, tag=tag):
+                    reports.unlink(missing_ok=True)
+                    message = f'Checked #7.\n{tag}: #9 status'
+                    self.held(self.stop(message, client))
+                    self.assertFalse(reports.exists())
+                    self.assertEqual(self.stop(LINE, client, stop_hook_active=True), {})
+                    self.stop(LINE, client, stop_hook_active=True)
+                    rows = [json.loads(line) for line in reports.read_text().splitlines()] if reports.exists() else []
+                    self.assertEqual(len(rows), 1)
+                    self.assertEqual((rows[0]['round'], rows[0]['tag'], rows[0]['summary'], rows[0]['message']),
+                                     (1, tag, '#9 status', message))
 
 
 if __name__ == '__main__':
