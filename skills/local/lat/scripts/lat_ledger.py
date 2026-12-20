@@ -65,8 +65,12 @@ def block_question(workspace, sid, row_id, identifier, replaces=None, share=Fals
         if pending or not 1 <= row_id <= len(doc['items']):
             raise ValueError('Choose an existing row in a verified ledger')
         row = doc['items'][row_id - 1]
-        if share and str(row_id) in row.get('blocks', {}):
-            return  # `also_asked` keeps this block until the new question is answered too.
+        if share:
+            import lat_ask
+            if str(row_id) in row.get('blocks', {}):
+                return  # `also_asked` keeps this block until the new question is answered too.
+            if lat_ask.fields(lat_ask.decision(Path(workspace), identifier).read_text()).get('status') != 'pending':
+                return  # Answered meanwhile, so the row may already be free again.
         if replaces:
             rebind(doc, row, replaces, identifier)
         elif (row['status'] in ('done', 'cancelled')

@@ -305,9 +305,12 @@ def to_board(workspace, sid, key):
     import lat_ledger
     path = lat_ask.decision(workspace, key)
     text = path.read_text()
+    data = lat_ask.fields(text)
+    if (data.get('status'), data.get('advisor')) != ('pending', 'publishing'):
+        return  # Another process finished it.
     title, body, _ = lat_ask.parse(stored(text))
     ledger = lat_ledger.current(workspace, sid)
-    row = lat_ask.associated_row(lat_ask.fields(text), ledger.stem.rsplit('-r', 1)[1]) if ledger else None
+    row = lat_ask.associated_row(data, ledger.stem.rsplit('-r', 1)[1]) if ledger else None
     lat_ask.finish_pending(workspace, sid, key, title, body,
                            row if lat_ask.needs_block(workspace, sid, row, share=True) else None, share=True)
     lat_ask.set_advisor(path, 'publishing', 'needs-human')

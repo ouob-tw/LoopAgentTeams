@@ -126,6 +126,18 @@ class StopCard(Base):
         self.assertEqual((len(self.made()), self.data()['advisor']), (1, 'needs-human'))
         self.assertEqual(self.board().count('D1 · r1 · 待答'), 1)
 
+    def test_late_publication_leaves_an_answered_question_alone(self):
+        self.row('21')
+        self.stop(HELP + ' row 1')
+        self.answer('D1')
+        self.lat('ledger', 'unblock', '1')
+        before = self.board()
+        code = ('import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import lat_ask, lat_ledger, '
+                'lat_stop_card as c; w = Path(sys.argv[2]); c.to_board(w, "session1", "D1"); '
+                'lat_ledger.block_question(w, "session1", 1, "D1", share=True)')
+        subprocess.run([sys.executable, '-c', code, CLI.parent, self.home], env=self.env, check=True)
+        self.assertEqual((self.rows(), self.board()), ([('unassigned', None)], before))
+
     def test_report_names_the_card_for_the_board(self):
         self.stop(HELP)
         report = json.loads(next((self.home / 'lat/reports').glob('*.jsonl')).read_text())
