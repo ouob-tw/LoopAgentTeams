@@ -11,6 +11,14 @@ export function addFile(targets: WatchTargets, path: string): void {
 	targets.set(dirname(path), (names ?? new Set()).add(basename(path)));
 }
 
+/** Also watch the files in `directory` that `matches` accepts, those not there yet included. */
+export function addMatching(targets: WatchTargets, directory: string, matches: (name: string) => boolean): void {
+	const names = targets.get(directory);
+	if (names === null) return;
+	const named = typeof names === 'function' ? names : (name: string) => names?.has(name) ?? false;
+	targets.set(directory, (name) => named(name) || matches(name));
+}
+
 export function createSourceWatcher(onChange: () => void) {
 	const watchers = new Map<string, FSWatcher>();
 	/** The watched directories' parents, which see a watched directory itself go and come back. */
