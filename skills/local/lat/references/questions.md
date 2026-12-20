@@ -29,20 +29,23 @@ Pipe the card to `L ask` on stdin. The tool rejects cards over the limits and pr
 
 ## Categories
 
-`--category` decides the route. `--subject` names what the question touches: `none`, `spend`, `delete-user-data` or one global `must_ask` item.
+`--category` decides the route. `--subject` names what the question touches: `none`, `spend`, `delete-user-data`, `account-quota` (changing accounts or quota), `publish` (releasing outside or to a public place) or one global `must_ask` item.
 
 | Category | Use for | Route |
 |---|---|---|
 | `technical` | Implementation details inside confirmed scope | Advisors settle it |
 | `assumption` | A reasonable default the user would rarely notice | Advisors settle it |
 | `sample` | Picking among prototypes or samples | Advisors settle it |
-| `ticket-confirmation` | Confirming a short-flow ticket and its criteria | User unless advisors verify a direct order below or proxy-confirm under an unattended grant |
-| `spec-confirmation` | Confirming a Spec and its consensus version | User; needs a done spec-review row or `- skip-review:` in the Spec |
+| `ticket-confirmation` | Confirming a short-flow ticket and its criteria, ordered by the user or not | Advisors settle it in the user's place |
+| `spec-confirmation` | Confirming a Spec and its consensus version | Same; the vote needs a done spec-review row or `- skip-review:` in the Spec |
+| `requirement` | Trade-offs while discussing requirements | Same |
 | `other` | Everything else | Advisors vote; `human` goes to the user |
 
-Any subject other than `none`, or a card that mentions spending or deleting user data, always goes to the user. When LAT consults advisors, Codex, Claude and Antigravity vote independently in parallel. Two matching votes decide. With three different votes, all three see the previous round’s reasons and vote again, for up to three debate rounds. Any `must_ask` declaration sends the question to the user. A failed or unreadable ballot gets one retry. With one voter unavailable, both remaining votes must agree. If there is still no majority, the user sees the advisors’ reasons.
+Any subject other than `none`, or a card (or Spec consensus) that mentions spending or deleting user data, always goes to the user. Otherwise Codex, Claude and Antigravity vote independently in parallel. Two matching votes decide. With three different votes, all three see the previous round’s reasons and vote again, for up to three debate rounds. Any `must_ask` declaration sends the question to the user. A failed or unreadable ballot gets one retry. With one voter unavailable, both remaining votes must agree. If there is still no majority, the user sees the advisors’ reasons.
 
-Outside unattended mode, for an unchanged user-supplied issue pipe the verbatim order including its issue number and entire body to `L ask --category ticket-confirmation --ticket N --confirm-option A --subject none --as-requested chat` (replace chat with the source and none with any mandatory subject), e.g. `{ echo '<user words>'; gh issue view N --json number,title,body; }`. The tool writes the card from that text (ticket title, its criteria, the user's words once) and refuses a ready-made card on stdin. Tickets split from one user order are confirmed in one card: `--ticket N,M,...` with one JSON object per ticket. For other direct corrections pass `--confirm-option A --authority 'user chat-42 ← 「請改日期格式，顯示年月日」'` with the actual affirmative letter, message source and full user order. For multiline orders use a JSON string in place of the corner quotes, e.g. `user chat-42 ← "請改日期格式\n顯示年月日"`. On the card quote each change on its own line (`修改：改日期格式`) and each completion condition on its own line (`驗收：顯示年月日`). Advisors must verify the entire scope. For unclear requests or changed scope or criteria submit a normal card without direct authority.
+For the three kinds settled in the user's place, carry out the winning option, also when it asks for changes: revise, then ask again. Advisors see only the card, `--authority` and the whole Spec, so quote there what the user said about the matter. They vote `human` when the options depart from it. The board lists these settlements among the answered questions as `參謀 2:1 定案` with every reason.
+
+Outside unattended mode, for an unchanged user-supplied issue pipe the verbatim order including its issue number and entire body to `L ask --category ticket-confirmation --ticket N --confirm-option A --subject none --as-requested chat` (replace chat with the source and none with any mandatory subject), e.g. `{ echo '<user words>'; gh issue view N --json number,title,body; }`. The tool writes the card from that text (ticket title, its criteria, the user's words once) and refuses a ready-made card on stdin. Tickets split from one user order are confirmed in one card: `--ticket N,M,...` with one JSON object per ticket. For other direct corrections pass `--confirm-option A --authority 'user chat-42 ← 「請改日期格式，顯示年月日」'` with the actual affirmative letter, message source and full user order. For multiline orders use a JSON string in place of the corner quotes, e.g. `user chat-42 ← "請改日期格式\n顯示年月日"`. On the card quote each change on its own line (`修改：改日期格式`) and each completion condition on its own line (`驗收：顯示年月日`). Advisors check the entire scope against the order. For unclear requests or changed scope or criteria submit a normal card without direct authority.
 
 For `other`, pass `--authority` naming the existing authorization you rely on.
 
@@ -57,7 +60,7 @@ The tool prints `DECIDE: <ID> r1` for a pending question or `<ID> <status> <choi
 - After the answer, release work blocked with `--row` by `ledger unblock <row>`.
 - A rejection does not authorize an alternative. A materially changed proposal is a new question.
 - The Stop hook makes you list unreported advisor settlements (status advisor-resolved, proxy-confirmed, assumed or prototype-decided without `- reported: yes`) before the final line; after deactivation list them yourself. If the user overrules one, run `L ask --reopen D1` and follow the new answer.
-- Advisors never widen authority. They cannot release a question the user has already been asked.
+- Outside those three kinds advisors never widen authority. They cannot release a question the user has already been asked.
 
 ## Preauthorization
 
