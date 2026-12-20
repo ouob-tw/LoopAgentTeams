@@ -103,7 +103,18 @@ def collect_vote(tool, model_for, prompt, options, rules, direct):
     return attempts
 
 
-def consult(context, options, unattended, rules):
+DELEGATED = ('Technical details, reasonable assumptions and sample selection are delegated within scope. '
+             'For other questions cite existing authority in your reason or vote "human". '
+             'Vote "human" if outside authority or if user input is needed. ')
+BEHALF = ('You are deciding this in the user\'s place: the majority is carried out without asking them. '
+          'Choose what the user would choose, judging from what the data shows they said and want, '
+          'and check the whole ticket or Spec against it. An option that asks for changes is a normal vote. '
+          'A false direct_ticket means no user order covers the whole ticket. '
+          'Vote "human" when the options depart from an intent the user already stated, or when only '
+          'the user can supply a fact the choice depends on. ')
+
+
+def consult(context, options, unattended, rules, on_behalf=False):
     direct = context['direct_ticket']
     ballot = dict(vote='A', reason='brief Traditional Chinese', must_ask='none')
     if direct:
@@ -122,14 +133,13 @@ def consult(context, options, unattended, rules):
               'Independently classify every option. If any requires a human, set must_ask to '
               'the applicable item, regardless of your vote. Otherwise explicitly return "none". '
               'The mandatory items are ' + json.dumps(rules, ensure_ascii=False) + '. '
-              'Use spend for any cost or charge and delete-user-data for deletion of user records. '
-              'Vote an option letter (or a concrete answer for free text). Technical details, '
-              'reasonable assumptions and sample selection are delegated within scope. For other '
-              'questions cite existing authority in your reason or vote "human". For a short ticket '
-              'only confirm if each criterion matches the user quote and the grant covers it, '
-              'or direct_ticket is true and the user explicitly ordered the entire correction. '
-              + check + 'Vote "human" if outside '
-              'authority, user input is needed, or spending or deletion of user data is possible.\n'
+              'Use spend for any cost or charge, delete-user-data for deletion of user records, '
+              'account-quota for changing accounts or quota, and publish for releasing anything outside '
+              'or to a public place. Merges, pushes and deployments that only appear as later steps '
+              'have their own check and are not publish. '
+              'Vote an option letter (or a concrete answer for free text). '
+              + (BEHALF if on_behalf else DELEGATED) + check
+              + 'Vote "human" if spending or deletion of user data is possible.\n'
               + json.dumps(context, ensure_ascii=False))
     @cache
     def model_for(tool):
@@ -149,9 +159,8 @@ def consult(context, options, unattended, rules):
             for tool, future in zip(tools, pending):
                 for model, choice, reason, flag in future.result():
                     history += f'- {number} {tool} {model} {choice or "failed"} must_ask={flag} — {reason}\n'
-                # Preserve the mandatory-field and explicit-order checks before counting votes.
-                declared = flag != 'none' and (choice is not None or flag != 'invalid')
-                flagged |= declared or (direct and choice == 'human')
+                # A mandatory item from any advisor outranks the count.
+                flagged |= flag != 'none' and (choice is not None or flag != 'invalid')
                 last.append((tool, model, choice, reason))
             if flagged:
                 break
