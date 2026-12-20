@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import sys
 import tempfile
@@ -31,6 +32,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 MAX_AGE = 14 * 86400
+SHARED_MAX_AGE = 90 * 86400
+_SHARE_STATE_WARNINGS = set()
 NAME_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{0,63}$')
 VIEWER_MARK = '<!--demo-viewer-->'
 FULL_DOC = re.compile(r'\s*(<!doctype|<html)', re.I)
@@ -287,7 +290,53 @@ def settings():
         raise SystemExit('demo: no host; set DEMO_HOST or "host" in ~/.agents/demo.json (see ~/.agents/lat-private.md)')
     return {'port': int(port), 'host': host,
             'bind': pick('DEMO_BIND', 'bind', '0.0.0.0'), 'data': data,
-            'board': pick('DEMO_BOARD', 'board')}
+            'board': pick('DEMO_BOARD', 'board'),
+            'board_state': (pick('LAT_BOARD_STATE_DIR', 'board_state')
+                            or conf.get('board_state_dir') or conf.get('state_dir'))}
+
+
+def _board_service_state_dir():
+    """Read LAT_BOARD_STATE_DIR from the board's user service when it is not exported here."""
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'systemd/user'
+    units = [config / 'lat-board.service', *sorted((config / 'lat-board.service.d').glob('*.conf'))]
+    value = None
+    for unit in units:
+        try:
+            lines = unit.read_text(encoding='utf-8').splitlines()
+        except (OSError, UnicodeError):
+            continue
+        for line in lines:
+            key, equals, written = line.strip().partition('=')
+            if key.strip() != 'Environment' or not equals:
+                continue
+            try:
+                assignments = shlex.split(written)
+            except ValueError:
+                continue
+            for assignment in assignments:
+                name, separator, given = assignment.partition('=')
+                if name == 'LAT_BOARD_STATE_DIR' and separator:
+                    value = given
+    return value
+
+
+def _board_state_dir():
+    """Find the board state directory without requiring the board to be running."""
+    if os.environ.get('LAT_BOARD_STATE_DIR'):
+        return Path(os.environ['LAT_BOARD_STATE_DIR'])
+    path = Path(os.environ.get('DEMO_CONFIG', Path.home() / '.agents/demo.json'))
+    try:
+        conf = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, UnicodeError, ValueError):
+        conf = {}
+    if isinstance(conf, dict):
+        for key in ('board_state', 'board_state_dir', 'state_dir'):
+            if conf.get(key):
+                return Path(conf[key])
+    service = _board_service_state_dir()
+    if service:
+        return Path(service)
+    return Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'lat/board'
 
 
 def get_key(data):
@@ -300,11 +349,44 @@ def get_key(data):
     return kf.read_text().strip()
 
 
-def cleanup(site, now=None):
+def _share_folder_id(path):
+    st = path.stat()
+    return f'{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}'
+
+
+def _shared_folders(state_dir):
+    path = Path(state_dir) / 'demo-share.json'
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+        entries = raw.get('shared', []) if isinstance(raw, dict) else []
+        if not isinstance(entries, list):
+            return set(), None
+        return {entry['name']: entry['folder'] for entry in entries
+                if isinstance(entry, dict) and isinstance(entry.get('name'), str)
+                and isinstance(entry.get('folder'), str)}, None
+    except (OSError, UnicodeError, ValueError, TypeError) as exc:
+        return None, f'{path}: {exc}'
+
+
+def cleanup(site, now=None, state_dir=None):
     now = time.time() if now is None else now
+    state_path = state_dir or _board_state_dir()
+    shared, error = _shared_folders(state_path)
+    warning_key = str(state_path)
+    if error and warning_key not in _SHARE_STATE_WARNINGS:
+        _SHARE_STATE_WARNINGS.add(warning_key)
+        print(f'demo: cannot read share state ({error}); using 14-day cleanup', file=sys.stderr)
     removed = []
     for d in site.iterdir() if site.is_dir() else []:
-        if d.is_dir() and now - d.stat().st_mtime > MAX_AGE:
+        if not d.is_dir():
+            continue
+        age = now - d.stat().st_mtime
+        try:
+            is_shared = shared is not None and shared.get(d.name) == _share_folder_id(d)
+        except OSError:
+            is_shared = False
+        expired = age >= SHARED_MAX_AGE if is_shared else age > MAX_AGE
+        if expired:
             shutil.rmtree(d, ignore_errors=True)
             removed.append(d.name)
     return removed
@@ -366,7 +448,7 @@ def serve():
     srv = make_server(conf, key)
     def sweep():
         while True:
-            cleanup(site)
+            cleanup(site, state_dir=conf['board_state'])
             time.sleep(3600)
     threading.Thread(target=sweep, daemon=True).start()
     srv.serve_forever()
