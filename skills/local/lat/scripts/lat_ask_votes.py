@@ -1,5 +1,7 @@
 """One-shot votes. No tool use, shared conversation, or same-family replacement."""
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 import json
 import re
 from pathlib import Path
@@ -86,6 +88,21 @@ def vote(tool, model, effort, prompt, options, rules, direct):
         return None, type(error).__name__, flag
 
 
+def collect_vote(tool, model_for, prompt, options, rules, direct):
+    attempts = []
+    for _ in range(2):
+        try:
+            model, effort = model_for(tool)
+            choice, reason, flag = vote(tool, model, effort, prompt, options, rules, direct)
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError, TypeError) as error:
+            model, choice, reason, flag = 'unavailable', None, type(error).__name__, 'invalid'
+        attempts.append((model, choice, reason, flag))
+        # A readable mandatory declaration survives an otherwise unusable ballot.
+        if choice or flag not in ('invalid', 'none'):
+            break
+    return attempts
+
+
 def consult(context, options, unattended, rules):
     direct = context['direct_ticket']
     ballot = dict(vote='A', reason='brief Traditional Chinese', must_ask='none')
@@ -114,45 +131,34 @@ def consult(context, options, unattended, rules):
               + check + 'Vote "human" if outside '
               'authority, user input is needed, or spending or deletion of user data is possible.\n'
               + json.dumps(context, ensure_ascii=False))
+    @cache
+    def model_for(tool):
+        return plan(tool, unattended)
+
+    tools = ('codex', 'claude', 'agy')
     history = '\n## Ballots\n'
-    models = {}
     last = []
-    failed = False
-    # Round zero is independent. Both voters in each debate see the same prior round.
-    for number in range(5):
-        if failed and number < 4:
-            continue
-        tools = ['agy'] if number == 4 else ['codex', 'claude']
-        request = prompt + ('\nPrevious opinions: ' + json.dumps(last, ensure_ascii=False) if last else '')
-        ballots = []
-        flagged = False
-        for tool in tools:
-            for _ in range(1 if tool == 'agy' else 2):
-                try:
-                    if tool not in models:
-                        models[tool] = plan(tool, unattended)
-                    model, effort = models[tool]
-                    choice, reason, flag = vote(tool, model, effort, request, options, rules, direct)
-                except (OSError, subprocess.SubprocessError, ValueError, IndexError, TypeError) as error:
-                    model, choice, reason, flag = 'unavailable', None, type(error).__name__, 'invalid'
-                history += f'- {number} {tool} {model} {choice or "failed"} must_ask={flag} — {reason}\n'
-                # A declared mandatory item counts even when the rest of the ballot is unusable.
-                if choice or flag not in ('invalid', 'none'):
-                    break
-            # A failed ballot with no readable declaration is a failure, not a veto.
-            declared = flag != 'none' and (choice is not None or flag != 'invalid')
-            flagged |= declared or (direct and choice == 'human')
-            ballots.append((tool, model, choice, reason))
-        last = last + ballots if number == 4 else ballots
-        if flagged:
-            break
-        valid = [row for row in last if row[2]]
-        if valid:
-            winner, count = Counter(row[2] for row in valid).most_common(1)[0]
-            if count >= 2:
-                return winner, last, history
-        if len(valid) < len(last) and number < 4:
-            # A voter failed twice. Its partner's ballot goes to the deadlock round, never straight to the user.
-            failed = True
-            last = valid
+    with ThreadPoolExecutor(max_workers=len(tools)) as pool:
+        # The first round is independent. Each debate round sees the same previous ballots.
+        for number in range(4):
+            request = prompt + ('\nPrevious opinions: ' + json.dumps(last, ensure_ascii=False) if last else '')
+            pending = [pool.submit(collect_vote, tool, model_for, request, options, rules, direct)
+                       for tool in tools]
+            last = []
+            flagged = False
+            for tool, future in zip(tools, pending):
+                for model, choice, reason, flag in future.result():
+                    history += f'- {number} {tool} {model} {choice or "failed"} must_ask={flag} — {reason}\n'
+                # Preserve the mandatory-field and explicit-order checks before counting votes.
+                declared = flag != 'none' and (choice is not None or flag != 'invalid')
+                flagged |= declared or (direct and choice == 'human')
+                last.append((tool, model, choice, reason))
+            if flagged:
+                break
+            counts = Counter(choice for _, _, choice, _ in last if choice is not None)
+            for choice, count in counts.items():
+                if count >= 2:
+                    return choice, last, history
+            if counts.total() < len(tools):
+                break
     return 'human', last, history

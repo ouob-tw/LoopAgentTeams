@@ -248,7 +248,7 @@ def publish(workspace, sid, key, title, body, owner=None):
 
 def with_reasons(card, votes):
     # Preserve full ballots in the decision. Keep even a full-size main section intact.
-    reasons = '\n\n'.join(f'{tool}：{reason[:240]}' for tool, _, _, reason in votes[:2])
+    reasons = '\n\n'.join(f'{tool}：{reason[:240]}' for tool, _, _, reason in votes)
     if not reasons:
         return card
     try:
