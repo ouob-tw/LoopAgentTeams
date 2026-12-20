@@ -26,7 +26,7 @@ test('a read arriving while the finished read writes its file gets what was said
 		Array.from({ length: 10 }, (_, i) => record(`said ${i}`, i + 1, i % 2 ? 'AgentMessage' : 'UserMessage')).join(''));
 	const config = loadConfig({
 		LAT_BOARD_STATE_DIR: join(dir, 'state'),
-		LAT_BOARD_HELPER_COMMAND: JSON.stringify(['env', `CODEX_HOME=${dir}`, 'uv', 'run', '--no-project', 'python', resolve(import.meta.dir, '../../../skills/local/lat-legacy/herdr-panel/lat_panel.py')])
+		LAT_BOARD_HELPER_COMMAND: JSON.stringify(['env', `CODEX_HOME=${dir}`, 'uv', 'run', '--no-project', 'python', resolve(import.meta.dir, '../../../skills/local/lat/herdr-panel/lat_panel.py')])
 	});
 	const cacheDir = join(dir, 'state/my-messages');
 	const file = join(cacheDir, `${createHash('sha256').update(`${config.helperCommand.join('\0')}\0codex\0${sessionId}`).digest('hex')}.json`);

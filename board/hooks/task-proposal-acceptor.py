@@ -272,8 +272,7 @@ def checkout_top(folder):
 
 
 def role(proposer, lat):
-    """`controller`, `agent` or `unknown` from LAT's session record of the proposer's session, found
-    in LAT 2 state first, then legacy shared and checkout-local records."""
+    """`controller`, `agent` or `unknown` from LAT's session record of the proposer's session."""
     session_id = proposer.get('sessionId')
     if not session_id:
         return 'agent'
@@ -284,50 +283,22 @@ def role(proposer, lat):
         shared = Path(lat.shared_lat_dir(top))
     except Exception:  # noqa: BLE001 - git failing in an unexpected way
         return 'unknown'
-    # LAT 2 keys sessions by client and conversation across all workspaces. As in
-    # lat_session.hook, an inactive record can coexist with a reactivated legacy session.
+    # LAT keys sessions by client and conversation across all workspaces.
     state = os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state'
     client = proposer['client']
     path = Path(state) / 'lat2/sessions' / f'{client}-{session_id}.json'
     try:
         record = json.loads(path.read_text(encoding='utf-8'))
     except FileNotFoundError:
-        pass
-    except (OSError, ValueError):
-        return 'unknown'
-    else:
-        if not isinstance(record, dict) or record.get('status') not in ('active', 'inactive'):
-            return 'unknown'
-        if record['status'] == 'active':
-            if (record.get('version') == 2 and record.get('client') == client
-                    and record.get('session_id') == session_id
-                    and record.get('workspace') in (proposer['folder'], top, str(shared.parent))
-                    and label(record.get('agent')) and lat.same_controller(record['agent'], proposer['name'])):
-                return 'controller'
-            return 'agent'
-
-    paths = [shared / 'sessions' / f'{session_id}.json', Path(top) / '.lat/sessions' / f'{session_id}.json']
-    found = None
-    for path in paths:
-        try:
-            if path.exists():
-                found = path
-                break
-            if path.parent.exists() and not os.access(path.parent, os.R_OK | os.X_OK):
-                return 'unknown'
-        except OSError:
-            return 'unknown'
-    if found is None:
         return 'agent'
-    try:
-        record = json.loads(found.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return 'unknown'
-    if not isinstance(record, dict) or not isinstance(record.get('status'), str):
+    if not isinstance(record, dict) or record.get('status') not in ('active', 'inactive'):
         return 'unknown'
-    if (record['status'] == 'active' and record.get('session_id') == session_id
-            and isinstance(record.get('hcom_name'), str) and record['hcom_name']
-            and lat.same_controller(record['hcom_name'], proposer['name'])):
+    if (record['status'] == 'active' and record.get('version') == 2 and record.get('client') == client
+            and record.get('session_id') == session_id
+            and record.get('workspace') in (proposer['folder'], top, str(shared.parent))
+            and label(record.get('agent')) and lat.same_controller(record['agent'], proposer['name'])):
         return 'controller'
     return 'agent'
 

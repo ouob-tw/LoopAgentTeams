@@ -1,11 +1,11 @@
-// The 回顧 tab in real browsers on one built board, the real helper and lat-unattended (#664): no
+// The 回顧 tab in real browsers on one built board, the real helper (#664): no
 // tab before a review exists; the tab right after 對話紀錄; cards in groups, in order: the goal and
 // what counts as done, the 代決 not seen yet, those seen or whose grant ended (「沒推翻，算同意」, or
 // 「已由你推翻（time）：words」 once the controller recorded the 推翻), the questions asked during
-// the grant (the answer, or 「等你回答」 leading to the question), parked items from before #661;
+// the grant (the answer, or 「等你回答」 leading to the question);
 // a group with nothing in it left out. A 代決 opened here is marked seen; 推翻 sends its ID, title
 // and words to the controller. The rows are the controller page's 代決 rows. After the grant ends
-// and after the controller has ended the cards still open to 推翻; an old review file opens. At
+// and after the controller has ended the cards still open to 推翻. At
 // 1280 and 390 wide, dark and light, text is 16px or more, buttons 44px, nothing scrolls sideways.
 // With LAT_BOARD_SHOTS set every look is saved there. Headless Chrome over its DevTools protocol;
 // skipped when the host has no Chrome.
@@ -15,19 +15,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { NODE, question, sleep, startFixture, uvPython, type Fixture } from '../harness.ts';
+import { writeSession } from '../lat-session.ts';
 import { CHROME, launchChrome, shot, type Browser, type Tab } from '../browser.ts';
 import { writeRound } from '../review-fixture.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 
-const TOOL = join(import.meta.dirname, '../../../skills/local/lat-legacy/scripts/lat-unattended.py');
-const PANEL_TOOL = join(import.meta.dirname, '../../../skills/local/lat-legacy/herdr-panel/lat_panel.py');
+const PANEL_TOOL = join(import.meta.dirname, '../../../skills/local/lat/herdr-panel/lat_panel.py');
 const WIDE = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
 const FORM = { goal: '#577 按鈕字改「儲存」、#578 修錯字，明早 07:30 前做完', done: ['#577、#578 都合併進開發分支', '測試全過'], scope: { ticket_confirmation: true, assume_defaults: true, prototype_decide: true }, maxHours: 12 };
 
 const TAB = '[data-tab="review"]';
 const PANEL = '#panel-review';
-const item = (id: string) => `${PANEL} [data-item="${id}"]`;
 const card = (id: string) => `${PANEL} [data-delegated="${id}"]`;
 const asked = (id: string) => `${PANEL} [data-asked="${id}"]`;
 const group = (key: string) => `${PANEL} [data-group="${key}"]`;
@@ -52,8 +51,7 @@ beforeAll(async () => {
 	fixture = await startFixture({ env: { XDG_CONFIG_HOME: config, LAT_BOARD_INJECT_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-inject.mjs'), injectDir]), LAT_BOARD_INJECT_TIMEOUT_SECONDS: '5' } });
 	luna = fixture.bound('alpha', 'luna', { questions: [question({ id: 'Q-OPEN', title: '通知卡片要不要加關閉鈕？' })] });
 	spawnSync('git', ['init', '-q', '-b', 'dev', luna.workspace]);
-	mkdirSync(join(luna.workspace, '.lat/sessions'), { recursive: true });
-	writeFileSync(join(luna.workspace, `.lat/sessions/${luna.session_id}.json`), JSON.stringify({ status: 'active', client: 'claude', history: [] }));
+	writeSession(fixture, { sessionId: luna.session_id, workspace: luna.workspace, agent: 'luna' });
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
 	writeFileSync(join(fixture.dir, 'transcripts', `${luna.session_id}.jsonl`), JSON.stringify({ kind: 'user', time: null, text: '#577 的按鈕字改成「儲存」，#578 修錯字。我先睡了，明早 07:30 前做完。' }) + '\n');
 	fixture.setHelper({ output: { controllers: [luna] }, realUnattended: uvPython(), realPreauth: uvPython() });
@@ -68,11 +66,6 @@ afterAll(async () => {
 	rmSync(injectDir, { recursive: true, force: true });
 });
 
-/** The controller's own tool, as it runs at a turn end. */
-function tool(...args: string[]) {
-	const run = spawnSync(uvPython(), [TOOL, ...args, `--workspace=${luna.workspace}`, `--session-id=${luna.session_id}`, '--json'], { encoding: 'utf8', env: fixture.serverEnv() });
-	expect(run.status, run.stdout + run.stderr).toBe(0);
-}
 /** A question the controller asked the user during the grant (#661), waiting or answered. */
 function askedRecord(id: string, title: string, answer?: string) {
 	const lines = [`# ${id} ${title}`, '', `- status: ${answer ? 'approved' : 'pending'}`, '- advisor: needs-human', `- session: ${luna.session_id}`, '- grant: r1 v1', '- version: r1', `- question: ${title}`, '- options: A 要加 / B 不加', ''];
@@ -124,7 +117,7 @@ async function looks(tab: Tab, name: string, box: string) {
 	await theme(tab, 'dark');
 }
 const groups = (tab: Tab) => tab.eval<string[]>(`[...document.querySelectorAll('${PANEL} [data-group]')].map((entry) => entry.dataset.group)`);
-const ids = (tab: Tab, key: string) => tab.eval<string[]>(`[...document.querySelectorAll('${group(key)} [data-delegated], ${group(key)} [data-asked], ${group(key)} [data-item]')].map((entry) => entry.dataset.delegated ?? entry.dataset.asked ?? entry.dataset.item)`);
+const ids = (tab: Tab, key: string) => tab.eval<string[]>(`[...document.querySelectorAll('${group(key)} [data-delegated], ${group(key)} [data-asked]')].map((entry) => entry.dataset.delegated ?? entry.dataset.asked)`);
 const tabNames = (tab: Tab) => tab.eval<string[]>(`[...document.querySelectorAll('.tabs [role="tab"]')].map((tab) => tab.dataset.tab)`);
 /** Type into a textarea the way a user does: the value, then an input event. */
 const type = (tab: Tab, selector: string, value: string) => tab.eval(`(() => { const box = document.querySelector(${JSON.stringify(selector)}); box.value = ${JSON.stringify(value)}; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
@@ -133,7 +126,7 @@ const click = (tab: Tab, selector: string) => tab.eval(`document.querySelector($
 test.skipIf(!CHROME)('before the round has a review there is no 回顧 tab', async () => {
 	const tab = await browse();
 	expect(await tabNames(tab)).not.toContain('review');
-	// A grant with nothing parked or decided yet has no review file, so still no tab.
+	// A grant with nothing decided or asked yet has no review, so still no tab.
 	expect((await grant({ op: 'create', ...FORM })).status).toBe(200);
 	await sleep(1500);
 	expect(await tabNames(tab)).not.toContain('review');
@@ -144,20 +137,18 @@ test.skipIf(!CHROME)('the cards come in groups, in order, and an empty group is 
 	writeRound(luna.workspace, luna.session_id);
 	askedRecord('Q-DONE', '設定頁要不要加深色模式？', 'A. 要加');
 	askedRecord('Q-OPEN', '通知卡片要不要加關閉鈕？');
-	tool('review', 'update');
 	await tab.until(`!!document.querySelector('${TAB}')`, 'the 回顧 tab appearing without a reload');
 	expect((await tabNames(tab)).slice(0, 2)).toEqual(['transcript', 'review']);
-	// The number is what still needs the user: 3 unseen 代決, 1 question waiting, 3 parked items.
-	await tab.until(`${text(TAB)}.replace(/\\s+/g, '') === '回顧7'`, 'the tab counting what waits');
+	// The number is what still needs the user: 3 unseen 代決, 1 question waiting.
+	await tab.until(`${text(TAB)}.replace(/\\s+/g, '') === '回顧4'`, 'the tab counting what waits');
 	await openTab(tab);
 	await tab.until(`!!document.querySelector('${group('asked')}')`, 'the questions read');
 
 	// Nothing seen or ended yet: no such group.
-	expect(await groups(tab)).toEqual(['goal', 'unseen', 'asked', 'parked']);
-	expect(await tab.eval<string[]>(`[...document.querySelectorAll('${PANEL} h4')].map((h) => h.innerText.replace(/\\s+\\d+$/, ''))`)).toEqual(['本輪目標與做完條件', '還沒看過的代決', '這輪無人期間問過你的題', '擱置等你的事']);
+	expect(await groups(tab)).toEqual(['goal', 'unseen', 'asked']);
+	expect(await tab.eval<string[]>(`[...document.querySelectorAll('${PANEL} h4')].map((h) => h.innerText.replace(/\\s+\\d+$/, ''))`)).toEqual(['本輪目標與做完條件', '還沒看過的代決', '這輪無人期間問過你的題']);
 	expect(await ids(tab, 'unseen')).toEqual(['LAT-AN', 'LAT-AU', 'LAT-PC']);
 	expect(await ids(tab, 'asked')).toEqual(['Q-DONE', 'Q-OPEN']);
-	expect(await ids(tab, 'parked')).toEqual(['LAT-P1', 'LAT-P2', 'row-3']);
 
 	// The goal in effect, with what counts as done, not folded.
 	const goal = await tab.eval<string>(text(group('goal')));
@@ -207,8 +198,8 @@ test.skipIf(!CHROME)('a 代決 opened here shows its record and is marked seen; 
 	await reload(tab);
 	await tab.until(`!!document.querySelector('${group('settled')}')`, 'the settled group');
 	// One 代決 seen: one less to look at.
-	await tab.until(`${text(TAB)}.replace(/\\s+/g, '') === '回顧6'`, 'the tab count after one was seen');
-	expect(await groups(tab)).toEqual(['goal', 'unseen', 'settled', 'asked', 'parked']);
+	await tab.until(`${text(TAB)}.replace(/\\s+/g, '') === '回顧3'`, 'the tab count after one was seen');
+	expect(await groups(tab)).toEqual(['goal', 'unseen', 'settled', 'asked']);
 	expect(await ids(tab, 'unseen')).toEqual(['LAT-AN', 'LAT-PC']);
 	expect(await ids(tab, 'settled')).toEqual(['LAT-AU']);
 	expect(await tab.eval<string>(text(`${card('LAT-AU')} [data-settled]`))).toBe('沒推翻，算同意');
@@ -229,10 +220,9 @@ test.skipIf(!CHROME)('推翻 from the review sends the item to the controller, a
 	await click(tab, `${card('LAT-AN')} button.send`);
 	await tab.until(`!document.querySelector('${card('LAT-AN')} textarea')`, 'the box closed after sending');
 	expect(typed().at(-1)?.text).toBe('回顧項目 LAT-AN「元件叫 LoginPanel」推翻：改叫 SignIn');
-	// The controller records it the way a review answer is recorded, and its turn end rebuilds the review.
+	// The controller records it the way a review answer is recorded.
 	const run = spawnSync(uvPython(), [PANEL_TOOL, 'question', 'record-chat', '--id', 'LAT-AN', '--text', '推翻：改叫 SignIn', '--source', 'session s-1 看板回顧', '--questions', luna.questions_path, '--decisions', join(luna.workspace, '.lat/decisions')], { encoding: 'utf8', env: fixture.serverEnv() });
 	expect(run.status, run.stdout + run.stderr).toBe(0);
-	tool('review', 'update');
 	await tab.until(`${text(`${card('LAT-AN')} [data-settled]`)}.startsWith('已由你推翻（')`, 'the card overturned', 8_000);
 	expect(await tab.eval<string>(text(`${card('LAT-AN')} [data-settled]`))).toMatch(/^已由你推翻（\d{1,2}\/\d{1,2} \d{2}:\d{2}）：改叫 SignIn$/);
 	expect(await ids(tab, 'settled')).toEqual(['LAT-AN', 'LAT-AU']);
@@ -299,46 +289,6 @@ test.skipIf(!CHROME)('at 390 wide, dark and light, nothing scrolls sideways, tex
 	await theme(tab, 'dark');
 });
 
-/** Open a parked item's evidence, press its file link and read the file in the window; Esc closes it. */
-async function evidenceWindow(size: typeof WIDE, name: string) {
-	const tab = await browse(size);
-	await openTab(tab);
-	await tab.until(`!!document.querySelector('${item('LAT-P1')} .toggle')`, 'the items');
-	await tab.until(`(() => { const box = document.querySelector('${item('LAT-P1')}'); if (!box.querySelector('.reasons')) box.querySelector('.toggle').click(); return !!box.querySelector('.reasons'); })()`, 'the evidence opened');
-	const link = `${item('LAT-P1')} .reasons button.link`;
-	expect(await tab.eval<string>(text(link))).toBe('.lat/decisions/LAT-P1.md');
-	expect(await tab.eval<number>(`document.querySelector('${link}').getBoundingClientRect().height`)).toBeGreaterThanOrEqual(44);
-	await click(tab, link);
-	await tab.until(`!!document.querySelector('dialog.evidence[open] .md')`, 'the record laid out in the window');
-	expect(await tab.eval<string>(text('dialog.evidence .content'))).toContain('屬 Spec 確認，一定擱置');
-	expect(await tab.eval(NO_SIDEWAYS)).toBe(true);
-	await shot(tab, `${name}-review-evidence-window`);
-	await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-	await tab.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-	await tab.until(`!document.querySelector('dialog.evidence[open]')`, 'the window closed by Esc');
-}
-
-test.skipIf(!CHROME)('a parked item from before #661 keeps 回覆 and opens its cited record, at 1280 and 390', async () => {
-	expect(await browsers[0].tab.eval<string>(text(`${item('LAT-P1')} button.act`))).toBe('回覆');
-	await evidenceWindow(WIDE, '1280');
-	await evidenceWindow(PHONE, '390');
-});
-
-test.skipIf(!CHROME)('a review file from before #662 opens with its cards, no error and not blank', async () => {
-	const state = join(luna.workspace, `.lat/unattended/${luna.session_id}-r1-review.json`);
-	const md = state.replace(/\.json$/, '.md');
-	// The review as it was written before #662, with its cross-check: never rewritten again.
-	writeFileSync(md, '# 無人模式回顧：舊版\n\n- 核對：kiwi 已核對\n');
-	writeFileSync(state, JSON.stringify({ body_sha: 'x', verification: { checker: 'kiwi', total: 1, matched: 1, mismatches: [] }, content_sha: 'y' }));
-	await fixture.refresh(cookie);
-	const tab = await browse();
-	await openTab(tab);
-	expect(await tab.eval(`!!document.querySelector('${PANEL} .failed')`)).toBe(false);
-	expect((await groups(tab)).length).toBeGreaterThan(0);
-	expect(readFileSync(md, 'utf8')).toContain('- 核對：kiwi 已核對');
-	await shot(tab, '1280-dark-old-review', { box: PANEL });
-});
-
 test.skipIf(!CHROME)('once the controller has ended the tab stays, its 代決 still open, and 推翻 wakes it with the words', async () => {
 	// Deactivated, its final report a bare DONE as an automation task's controller ends.
 	fixture.setHelper({ output: { controllers: [] }, realUnattended: uvPython(), realPreauth: uvPython() });
@@ -358,7 +308,6 @@ test.skipIf(!CHROME)('once the controller has ended the tab stays, its 代決 st
 	expect(typed().map((line) => line.text)).toContain('回顧項目 LAT-AU「備份預設留 30 天」推翻：改成 7 天');
 	// A question it asked and never had answered says it can no longer be answered, instead of waiting.
 	askedRecord('Q-LATE', '匯出要不要分頁？');
-	tool('review', 'update');
 	await fixture.refresh(cookie);
 	await tab.until(`!!document.querySelector('${asked('Q-LATE')}')`, 'the late question', 8_000);
 	expect(await tab.eval<string>(text(asked('Q-LATE')))).toMatch(/沒答到，主控已結束$/);

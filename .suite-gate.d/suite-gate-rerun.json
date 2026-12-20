@@ -1,3 +1,0 @@
-{"map": [
-  {"paths": ["skills/local/three-tier-testing-legacy/tests/fixtures/**"], "tests": ["skills/local/three-tier-testing-legacy/tests/test_suite_gate_rerun.py"]}
-]}

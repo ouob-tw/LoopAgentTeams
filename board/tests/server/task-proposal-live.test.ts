@@ -5,6 +5,7 @@
 // the task's name, command or folder.
 import { afterAll, afterEach, expect, test } from 'bun:test';
 import { until, type Fixture } from '../harness.ts';
+import { writeSession } from '../lat-session.ts';
 import { decrypt, deviceKeys } from '../push-keys.ts';
 import { commandTask, parsed, submit, withAgents, type AgentDouble } from '../task-proposal-fixture.ts';
 import { join } from 'node:path';
@@ -39,10 +40,7 @@ test('a new proposal reaches open pages at once and pushes a set sentence with i
 		(started) => (fixture = started)
 	);
 	const [ctrl, luna] = agents;
-	writeFileSync(
-		join(ctrl.folder, '.lat/sessions', 'session-ctrl.json'),
-		JSON.stringify({ client: 'claude', session_id: 'session-ctrl', role: 'orchestrator', workspace: ctrl.folder, hcom_name: 'ctrl', status: 'active' })
-	);
+	writeSession(board, { sessionId: 'session-ctrl', workspace: ctrl.folder, agent: 'ctrl' });
 	const cookie = await board.login('phone');
 	const keys = deviceKeys();
 	const subscribed = await board.fetch('/api/push/subscription', { method: 'PUT', cookie, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ endpoint: `${ORIGIN}/push/phone`, keys: keys.json }) });

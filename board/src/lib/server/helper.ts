@@ -1,7 +1,7 @@
 // The only way the board reads and writes question files, and reads a controller's conversation
 // and work ledger: the LAT panel helper's `board` commands.
-import { existsSync, realpathSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { ledgerFrom, type LedgerRounds, type LedgerView } from '../board/ledger.ts';
 import { readAgyTranscript } from './agy-transcript.ts';
 import { forgetEvidence, linkEvidence } from './ledger-evidence.ts';
@@ -113,27 +113,10 @@ export interface AnsweredSources {
 	controllers: { workspace: string; hcomName: string }[];
 }
 
-/** The files `board answered` reads for a controller that is not bound, from the file it named:
- *  the root `.lat` file and the `.lat/questions/` file of its name, both in the `.lat` that file is
- *  in and in the workspace's own `.lat`, each with its archive. Null when the name of the file does
- *  not follow either form. */
-function answeredFiles(workspace: string, questionsPath: string): string[] | null {
-	const name = basename(questionsPath, '.md');
-	const inFolder = basename(dirname(questionsPath)) === 'questions';
-	if (!questionsPath.endsWith('.md') || (!inFolder && !name.startsWith('questions-'))) return null;
-	const safe = inFolder ? name : name.slice('questions-'.length);
-	const lat = inFolder ? dirname(dirname(questionsPath)) : dirname(questionsPath);
-	let own: string;
-	try {
-		own = realpathSync(workspace);
-	} catch {
-		own = resolve(workspace);
-	}
-	const lats = new Set([lat, join(own, '.lat')]);
-	return [...lats].flatMap((dir) =>
-		[join(dir, `questions-${safe}`), join(dir, 'questions', safe)].flatMap((stem) => [`${stem}.md`, `${stem}-archive.md`])
-	);
-}
+/** The files `board answered` reads for a controller that is not bound: the file it named and its
+ *  archive. Null when that is not a Markdown file. */
+const answeredFiles = (questionsPath: string): string[] | null =>
+	questionsPath.endsWith('.md') ? [questionsPath, `${questionsPath.slice(0, -'.md'.length)}-archive.md`] : null;
 
 const answeredKey = (controller: { workspace?: string; hcomName?: string; hcom_name?: string }) =>
 	`${controller.workspace}\n${controller.hcomName ?? controller.hcom_name}`;
@@ -171,7 +154,7 @@ export async function readAnswered(config: BoardConfig, { paths, controllers }: 
 	const byName = files.slice(paths.length);
 	for (const file of byName) {
 		if (file.workspace === undefined || file.questions_path === null || file.error !== null) continue;
-		const sources = answeredFiles(file.workspace, file.questions_path);
+		const sources = answeredFiles(file.questions_path);
 		if (sources) cache.set(answeredKey(file), file, sources, startedAt);
 	}
 	if (!kept.size) return { ok: true, files };
@@ -417,7 +400,7 @@ export interface ReadLedger {
 type HelperLedgers = { ok: true; ledgers: Map<string, ReadLedger> } | { ok: false; reason: string };
 
 /** One controller's entry as `board ledger` prints it. */
-export type LedgerEntry = { session_id: string; ledger_path?: unknown; status?: unknown; reason?: unknown; ledger?: unknown };
+export type LedgerEntry = { session_id: string; ledger_path?: unknown; files?: unknown; status?: unknown; reason?: unknown; ledger?: unknown };
 
 /** What a full read keeps of the ledgers of controllers that are not bound, and which are bound:
  *  those are always read again. */
@@ -437,27 +420,16 @@ const SETTLED_STEPS = new Set(['done', 'skipped']);
  *  of it from git, so it is read again after one to two minutes. */
 const MOVING_LEDGER_MAX_AGE_MS = 2 * 60_000;
 
-/** The files a read ledger came from, when what was printed can be kept: the session record in
- *  either place, the ledger, the problem log and each row's task card; and how long it may be kept,
- *  shorter for one that still moves. Null for one that cannot be kept: not read, gone already, or
- *  naming a task card by a relative path (the helper resolves it from its own folder). */
-function ledgerFiles(workspace: string, sessionId: string, entry: LedgerEntry): { files: string[]; maxAgeMs?: number } | null {
-	const kept = keptFiles(entry);
-	if (!kept) return null;
-	const record = `${sessionId}.json`;
-	const problemsPath = (entry.ledger as { problems_path: string }).problems_path;
-	return { ...kept, files: [join(dirname(problemsPath), 'sessions', record), join(workspace, '.lat', 'sessions', record), ...kept.files] };
-}
-
-/** The files one read ledger came from (the ledger, the problem log and each row's task card) and
- *  how long it may be kept, as for `ledgerFiles`; null for one that cannot be kept. */
-function keptFiles(entry: { status?: unknown; ledger_path?: unknown; ledger?: unknown }): { files: string[]; maxAgeMs?: number } | null {
-	const ledger = entry.ledger as { problems_path?: unknown; items?: unknown; tickets?: unknown } | undefined;
+/** The files a read ledger came from, as the helper names them, when what was printed can be kept;
+ *  and how long it may be kept, shorter for one that still moves. Null for one that cannot be kept:
+ *  not read, or gone already. */
+function keptFiles(entry: { status?: unknown; ledger_path?: unknown; files?: unknown; ledger?: unknown }): { files: string[]; maxAgeMs?: number } | null {
+	const ledger = entry.ledger as { items?: unknown; tickets?: unknown } | undefined;
+	const files = entry.files;
 	if (entry.status !== 'ok' || typeof entry.ledger_path !== 'string' || !existsSync(entry.ledger_path)) return null;
-	if (typeof ledger?.problems_path !== 'string' || !Array.isArray(ledger.items) || !Array.isArray(ledger.tickets)) return null;
-	const items = ledger.items as { status?: unknown; card?: unknown }[];
-	const cards = items.flatMap((item) => (typeof item?.card === 'string' && item.card ? [item.card] : []));
-	if (!cards.every((card) => isAbsolute(card))) return null;
+	if (!Array.isArray(files) || !files.length || !files.every((file): file is string => typeof file === 'string')) return null;
+	if (!Array.isArray(ledger?.items) || !Array.isArray(ledger.tickets)) return null;
+	const items = ledger.items as { status?: unknown }[];
 	const tickets = ledger.tickets as { running?: unknown; times?: unknown; steps?: unknown }[];
 	const settled = (list: unknown, done: (value: { running?: unknown; state?: unknown }) => boolean) =>
 		!Array.isArray(list) || list.every((value) => typeof value === 'object' && value !== null && done(value));
@@ -469,7 +441,6 @@ function keptFiles(entry: { status?: unknown; ledger_path?: unknown; ledger?: un
 				settled(ticket.times, (segment) => segment.running === false) &&
 				settled(ticket.steps, (step) => typeof step.state === 'string' && SETTLED_STEPS.has(step.state))
 		);
-	const files = [entry.ledger_path, ledger.problems_path, ...cards];
 	return moving ? { files, maxAgeMs: MOVING_LEDGER_MAX_AGE_MS } : { files };
 }
 
@@ -511,7 +482,7 @@ export async function readLedgers(config: BoardConfig, controllers: { workspace:
 			for (const entry of read) {
 				const workspace = workspaces.get(entry.session_id);
 				if (workspace === undefined || cache.bound.has(entry.session_id)) continue;
-				const kept = ledgerFiles(workspace, entry.session_id, entry);
+				const kept = keptFiles(entry);
 				if (kept) cache.store.set(keyOf({ workspace, sessionId: entry.session_id }), entry, kept.files, startedAt, kept.maxAgeMs);
 			}
 		}
@@ -527,7 +498,7 @@ export async function readLedgers(config: BoardConfig, controllers: { workspace:
 }
 
 /** One earlier round as `board ledger-rounds` prints it. */
-export type RoundEntry = { round: number; ledger_path: string; started_at?: unknown; ended_at?: unknown; status?: unknown; reason?: unknown; ledger?: unknown };
+export type RoundEntry = { round: number; ledger_path: string; files?: unknown; started_at?: unknown; ended_at?: unknown; status?: unknown; reason?: unknown; ledger?: unknown };
 
 /** What the earlier rounds' reads keep: each ended round's ledger by its path, and which paths
  *  each controller's earlier rounds had at its last read. */

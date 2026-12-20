@@ -14,7 +14,7 @@ STAGES = {'impl': '實作', 'review': '審查', 'qa-draft': 'QA 草稿', 'qa': '
           'merge': '整合', 'spec-review': 'Spec 審查', 'research': '研究', 'advisor': '參謀',
           'other': '其他'}
 STATUSES = {'unassigned': '未派', 'assigned': '已派', 'in_progress': '進行中',
-            'blocked': '受阻', 'parked': '擱置', 'done': '已結案', 'cancelled': '已取消'}
+            'blocked': '受阻', 'done': '已結案', 'cancelled': '已取消'}
 KINDS = lat_ledger.KINDS
 OPEN = ('assigned', 'in_progress', 'blocked')
 STEPS = {'draft': '草稿', 'impl': '實作', 'review': '審查', 'qa': '驗收', 'merged': '合併',
@@ -427,7 +427,7 @@ def rows_step(rows):
         return None
     if statuses & set(OPEN):
         return 'active'
-    if statuses & {'unassigned', 'parked'}:
+    if 'unassigned' in statuses:
         return 'pending'
     return 'done' if 'done' in statuses else 'skipped'
 
@@ -481,7 +481,7 @@ def ticket_state(rows, steps):
     statuses = {row['status'] for row in rows} - {'cancelled'}
     if not statuses:
         return 'cancelled'
-    for status in ('parked', 'in_progress', 'blocked', 'assigned', 'unassigned'):
+    for status in ('in_progress', 'blocked', 'assigned', 'unassigned'):
         if status in statuses:
             return status
     if steps.get('deployed') == 'done':
@@ -507,8 +507,6 @@ def ticket_now(rows, state, steps, at):
             row['progress'] and f'「{row["progress"]}」',
             row['blocked_reason'] and f'受阻：{row["blocked_reason"]}',
             late and f'超過預計 {late} 分') if text))
-    parts += [f'{STAGES[row["stage"]]}擱置：{row["parked_reason"]}' for row in rows
-              if row['status'] == 'parked']
     if parts:
         return '／'.join(parts)
     waiting = [STAGES[row['stage']] for row in rows if row['status'] == 'unassigned']
@@ -595,10 +593,7 @@ def row_span(row):
     if not start:
         return None
     end = closed_at(row)
-    if row['status'] == 'parked':  # the work stopped when it was parked
-        end = next(entry['at'] for entry in reversed(row['history'])
-                   if entry.get('action') == 'park' and 'status' in entry['changes'])
-    running = row['status'] not in ('done', 'cancelled', 'parked')
+    running = row['status'] not in ('done', 'cancelled')
     return loads_time(start), end and loads_time(end), running
 
 

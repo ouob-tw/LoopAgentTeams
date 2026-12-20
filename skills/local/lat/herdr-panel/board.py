@@ -340,7 +340,6 @@ def board_unattended(controllers, seconds=LEDGERS_SECONDS):
             for result, (_, session_id) in zip(results, controllers)]
 
 
-PARKED_KINDS = ("parked", "parked-row")
 DELEGATED_KINDS = ("proxy-confirmed", "assumed", "prototype-decided")
 CARD_FIELDS = ("id", "kind", "title", "question", "decision", "opinions", "revert_to", "checks",
                "sample", "state", "state_label", "grant_version")
@@ -364,11 +363,10 @@ def delegated_cards(view):
 
 def review_summary(workspace, session_id, seconds):
     """(summary, path) of one controller's review: ``{state: none}`` when the round has none yet,
-    ``{state: ok, path, count, parked, asked_open, stamp, delegated}`` when it has one (``delegated``: the
+    ``{state: ok, path, count, asked_open, stamp, delegated}`` when it has one (``delegated``: the
     cards ``delegated_cards`` keeps), ``{state: error, reason}``
-    when it could not be read. ``stamp`` changes whenever the review's content does, also for
-    an old review file that is no longer rewritten; the file lists the questions asked during
-    the grant, so asking or answering one changes it too. ``asked_open``: those not answered."""
+    when it could not be read. ``stamp`` changes whenever the review's content does,
+    also when a question of the grant is asked or answered. ``asked_open``: those not answered."""
     seconds = min(LEDGER_READ_SECONDS, seconds)
     if seconds <= 0:
         return {"state": "error", "reason": _TIME_UP}, None
@@ -385,11 +383,9 @@ def review_summary(workspace, session_id, seconds):
     asked = view.get("asked") if isinstance(view.get("asked"), list) else []
     # 13 hex digits fit a JavaScript number exactly.
     stamp = int(digest[:13], 16) if isinstance(digest, str) and len(digest) >= 13 else 0
-    parked = sum(1 for item in items
-                 if item.get("kind") in PARKED_KINDS and item.get("state") == "open")
     asked_open = sum(1 for question in asked
                      if isinstance(question, dict) and question.get("state") == "open")
-    return {"state": "ok", "path": path, "count": len(items), "parked": parked,
+    return {"state": "ok", "path": path, "count": len(items),
             "asked_open": asked_open, "stamp": stamp, "delegated": delegated_cards(view)}, path
 
 
@@ -408,7 +404,8 @@ def board_ledger(workspace, session_id, *, deadline=None):
 
     ``status`` is ``ok`` with ``ledger``, ``none`` when there is no session record,
     or ``error`` with the ``reason`` the record or the ledger could not be read.
-    ``ledger_path`` is there whenever the record names one, so the board can watch it.
+    ``ledger_path`` is there whenever the record names one, so the board can watch it, and
+    ``files`` are those the entry was read from.
     """
     if deadline is not None and time.monotonic() >= deadline:
         return {"session_id": session_id, "status": "error", "reason": _TIME_UP}
@@ -421,7 +418,13 @@ def board_ledger(workspace, session_id, *, deadline=None):
     if record is None:
         return {"session_id": session_id, "status": "none"}
     path = record["ledger_path"]
-    return {"session_id": session_id, "ledger_path": path, **_show_ledger(path, deadline)}
+    return {"session_id": session_id, "ledger_path": path, "files": [record["state_path"], *_ledger_files(path)],
+            **_show_ledger(path, deadline)}
+
+
+def _ledger_files(path):
+    """The snapshot a write renews and the journal the rows are read from."""
+    return [str(path), str(Path(path).with_suffix(".jsonl"))]
 
 
 def _show_ledger(path, deadline):
@@ -457,7 +460,7 @@ def board_ledger_rounds(workspace, session_id, known=(), seconds=LEDGERS_SECONDS
     history = record.get("history")
     history = [entry for entry in history if isinstance(entry, dict)] if isinstance(history, list) else []
     current = record.get("ledger_path") or None
-    earlier = [{"round": number, "ledger_path": str(entry["ledger_path"]),
+    earlier = [{"round": number, "ledger_path": str(entry["ledger_path"]), "files": _ledger_files(entry["ledger_path"]),
                 "started_at": entry.get("started_at_utc"), "ended_at": entry.get("ended_at_utc")}
                for number, entry in enumerate(history, start=1)
                if isinstance(entry.get("ledger_path"), str) and entry["ledger_path"]

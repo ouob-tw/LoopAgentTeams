@@ -114,7 +114,7 @@ test('only owner/repo#N tickets link to their tracker page', () => {
 	expect(ticketHref('ledger-fields')).toBeNull();
 });
 
-test('problems found: per-stage counts on each line, each problem, the stage summary and the log to watch', () => {
+test('problems found: per-stage counts on each line, each problem, the stage summary', () => {
 	const view = ok(ticketLedger('/w'));
 	const [inProgress, deployed, blocked] = view.tickets;
 
@@ -131,7 +131,6 @@ test('problems found: per-stage counts on each line, each problem, the stage sum
 		['驗收', 1, 0, 0, 1, 0],
 		['上線後（使用者）', 0, 1, 0, 1, 0]
 	]);
-	expect(view.problemsPath).toBe('/w/.lat/problems.jsonl');
 	expect(findingText({ stage: 'qa', label: '驗收', count: 3, levels: { 甲: 1, 乙: 1, 丙: 1 }, caught: 0, severe: true })).toBe('驗收 3（甲 1、乙 1）');
 });
 
@@ -140,7 +139,7 @@ test('a lat-ledger before the problem log reads with no counts, problems or summ
 	const view = ok({ ...ledger, tickets: (ledger.tickets as Record<string, unknown>[]).map(({ findings: _, ...ticket }) => ticket) });
 
 	expect(view.tickets[0].findings).toEqual([]);
-	expect([view.problems, view.summary, view.problemsPath]).toEqual([[], [], null]);
+	expect([view.problems, view.summary]).toEqual([[], []]);
 });
 
 

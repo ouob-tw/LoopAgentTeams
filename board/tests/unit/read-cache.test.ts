@@ -104,11 +104,11 @@ function ledgerPlan(workspace: string, status: string, title: string) {
 	return {
 		status: 'ok',
 		ledger_path: join(lat, 'ledgers', 'l.json'),
+		files: [join(lat, 'state/ended.json'), join(lat, 'ledgers/l.json'), join(lat, 'ledgers/l.jsonl')],
 		ledger: {
 			now: '2026-11-22T00:00:00Z',
 			workspace,
-			problems_path: join(lat, 'problems.jsonl'),
-			items: [{ id: 1, ticket: title, status, card: join(lat, 'tasks', 'card.md') }],
+			items: [{ id: 1, ticket: title, status }],
 			tickets: []
 		}
 	};
@@ -117,7 +117,7 @@ function ledgerPlan(workspace: string, status: string, title: string) {
 test('an ended controller\'s ledger is read again only when one of its files changes, and never a bound one\'s', async () => {
 	const workspace = join(dir, 'ws');
 	const lat = join(workspace, '.lat');
-	for (const file of ['ledgers/l.json', 'problems.jsonl', 'tasks/card.md', 'sessions/ended.json']) old(join(lat, file), '{}');
+	for (const file of ['ledgers/l.json', 'ledgers/l.jsonl', 'state/ended.json']) old(join(lat, file), '{}');
 	plan({ ledgers: { ended: ledgerPlan(workspace, 'done', 'one'), bound: ledgerPlan(workspace, 'done', 'b') } });
 	const cache = { store: createFileCache<LedgerEntry>(), bound: new Set(['bound']) };
 	const controllers = [
@@ -143,7 +143,7 @@ test('an ended controller\'s ledger is read again only when one of its files cha
 
 	// The session record changed (it may name another ledger now).
 	await titles();
-	touched(join(lat, 'sessions/ended.json'), '{"y":1}');
+	touched(join(lat, 'state/ended.json'), '{"y":1}');
 	await titles();
 	expect(calls('session-id').slice(-2)).toEqual([['bound'], ['bound', 'ended']]);
 
@@ -158,7 +158,7 @@ test('an ended controller\'s ledger is read again only when one of its files cha
 test('a ledger still counting up or waiting for a merge is read again after two minutes, a settled one is kept', async () => {
 	const workspace = join(dir, 'ws');
 	const lat = join(workspace, '.lat');
-	for (const file of ['ledgers/l.json', 'problems.jsonl', 'tasks/card.md']) old(join(lat, file), '{}');
+	for (const file of ['ledgers/l.json', 'ledgers/l.jsonl']) old(join(lat, file), '{}');
 	const waiting = ledgerPlan(workspace, 'done', 'w');
 	waiting.ledger.tickets = [{ key: 'w', running: true, times: [{ key: 'wait_merge', running: true }] }] as never;
 	// Done but not merged yet: lat-ledger does not call the ticket running, but its merge comes from git.
@@ -186,7 +186,7 @@ test('a ledger still counting up or waiting for a merge is read again after two 
 test('a session no longer read leaves the ledger cache', async () => {
 	const workspace = join(dir, 'ws');
 	const lat = join(workspace, '.lat');
-	for (const file of ['ledgers/l.json', 'problems.jsonl', 'tasks/card.md']) old(join(lat, file), '{}');
+	for (const file of ['ledgers/l.json', 'ledgers/l.jsonl']) old(join(lat, file), '{}');
 	plan({ ledgers: { ended: ledgerPlan(workspace, 'done', 'one') } });
 	const cache = { store: createFileCache<LedgerEntry>(), bound: new Set<string>() };
 	await readLedgers(config(), [{ workspace, sessionId: 'ended' }], cache);

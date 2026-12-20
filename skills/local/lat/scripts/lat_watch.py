@@ -457,9 +457,6 @@ def register(groups):
         parser.set_defaults(func=declare)
 
 
-WAITABLE = ('pending', 'parked')
-
-
 def decisions(root):
     result = {}
     ask = sys.modules.get('lat_ask')
@@ -516,11 +513,11 @@ def declare(args):
             targets.extend(a for a in workers(record, agents) if a != agent)
         if args.for_pending:
             targets.extend(k for k, v in pending.items() if v.get('session') == record['session_id']
-                           and v.get('status') in WAITABLE)
+                           and v.get('status') == 'pending')
         entries = []
         for target in targets:
             if target in pending and target not in agents:
-                if pending[target].get('status') not in WAITABLE:
+                if pending[target].get('status') != 'pending':
                     raise ValueError(f'{target} is no longer pending')
                 entry = dict(target=target, kind='decision')
             else:
@@ -618,7 +615,7 @@ def release(wait, agents, owner, root, now):
         if entry.get('soft') and still_working(root, agents, target, wait['agent'], entry['soft']):
             entry.update(held=entry.pop('soft'), replied=False)
         if entry['kind'] == 'decision':
-            if pending.get(target, {}).get('status') not in WAITABLE:
+            if pending.get(target, {}).get('status') != 'pending':
                 continue
         elif entry.get('replied') and (target == owner or agents.get(target, {}).get('status') != 'active'
                                        or turn(agents.get(target, {}))[0]):

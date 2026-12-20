@@ -1,8 +1,8 @@
 <script lang="ts">
 	// The form that turns a controller's unattended mode on, or changes the grant in effect (修改):
 	// this round's goal, what counts as done, what the advisors may decide and when it stops. It
-	// slides in from the right, or up from the bottom on a phone, starting from the goal the
-	// controller drafted (修改: from the version in effect). Nothing is written until 確認開啟.
+	// slides in from the right, or up from the bottom on a phone; 修改 starts from the version in
+	// effect. Nothing is written until 確認開啟.
 	import { tick } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
 	import { MediaQuery } from 'svelte/reactivity';
@@ -19,8 +19,6 @@
 	const view = $derived(controller?.unattended);
 
 	let form = $state<GrantForm | null>(null);
-	/** Whether the form starts from something the controller wrote. */
-	let drafted = $state(false);
 	let sending = $state(false);
 	let refusal = $state<string | null>(null);
 	let panel = $state<HTMLElement>();
@@ -36,7 +34,6 @@
 			return;
 		}
 		form = formFor(view, open.editing);
-		drafted = open.editing ? view.version !== null : view.draft !== null;
 		void tick().then(() => panel?.querySelector<HTMLElement>('input, textarea')?.focus());
 	});
 
@@ -83,7 +80,7 @@
 			<div class="actions"><button type="button" onclick={close}>關閉</button></div>
 		{:else}
 			<p class="hint">
-				{#if editing}送出後成為新版本，立即生效；舊版本保留在紀錄裡。{:else if drafted}已依你的第一句話先擬好，請改成你要的。{:else}主控還沒擬好目標，請自己寫。{/if}
+				{#if editing}送出後成為新版本，立即生效；舊版本保留在紀錄裡。{:else}寫下這一輪的目標，主控會照它判斷什麼時候算做完。{/if}
 			</p>
 			<form
 				onsubmit={(event) => {

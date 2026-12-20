@@ -1,6 +1,0 @@
-{"map": [
-  {"paths": ["skills/local/lat-legacy/references/agents.md", "skills/local/lat-legacy/references/task-cards.md"],
-   "tests": ["skills/local/lat-legacy/tests/test_lat_session_references.py"]},
-  {"paths": ["skills/local/lat-legacy/scripts/lat-session.py"],
-   "tests": ["skills/local/lat-legacy/tests/test_lat_session_references.py"]}
-]}

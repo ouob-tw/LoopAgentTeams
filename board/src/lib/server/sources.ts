@@ -7,7 +7,7 @@ import { runCommand } from './external.ts';
 
 /** Mirrors the helper's own lookup order for its config and state directories. Herdr is asked
  *  through the configured command, so tests put a fake in its place. */
-// 須與 `skills/local/lat/scripts/_lat_common.py` 一致
+// 須與 `skills/local/lat/herdr-panel/bindings.py` 一致
 export async function helperDirectories(config: BoardConfig): Promise<{ config: string; state: string }> {
 	const env = process.env;
 	let configDir = env.HERDR_PLUGIN_CONFIG_DIR;

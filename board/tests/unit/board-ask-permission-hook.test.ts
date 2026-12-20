@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { readAsks, settleAsks, takePermission } from '../../src/lib/server/board-asks.ts';
 
 const HOOK = join(import.meta.dir, '../../hooks/board-ask.py');
-const LAT_DIR = join(import.meta.dir, '../../../skills/local/lat-legacy');
+const LAT_DIR = join(import.meta.dir, '../../../skills/local/lat');
 
 let dir: string;
 let panelConfig: string;

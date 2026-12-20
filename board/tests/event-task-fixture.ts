@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect } from 'bun:test';
 import { jsonLines, logged, NODE, sleep, type Fixture } from './harness.ts';
+import { writeSession } from './lat-session.ts';
 import { SoftPasskey } from './soft-passkey.ts';
 import { listed, parsed, submit, withAgents, type AgentDouble } from './task-proposal-fixture.ts';
 import type { AutomationRun, AutomationSnapshot, AutomationTaskView } from '../src/lib/board/automation.ts';
@@ -49,7 +50,7 @@ export interface Board {
 
 /** A board at the https address with a LAT controller (ctrl) and a plain agent (luna), a logged-in
  *  device with the board passkey, and a work folder with the handoff's brief. */
-export async function setup(env: Record<string, string> = {}, version: 'legacy' | 'v2' = 'legacy'): Promise<Board> {
+export async function setup(env: Record<string, string> = {}): Promise<Board> {
 	proc = mkdtempSync(join(tmpdir(), 'lat-board-event-proc-'));
 	inject = mkdtempSync(join(tmpdir(), 'lat-board-event-inject-'));
 	const { board, agents } = await withAgents(
@@ -61,12 +62,7 @@ export async function setup(env: Record<string, string> = {}, version: 'legacy' 
 		(started) => (fixture = started)
 	);
 	const [ctrl, luna] = agents;
-	const session = { client: ctrl.client, session_id: 'session-ctrl', workspace: ctrl.folder, status: 'active' };
-	const sessions = version === 'v2' ? join(board.serverEnv().HOME, '.local/state/lat2/sessions') : join(ctrl.folder, '.lat/sessions');
-	mkdirSync(sessions, { recursive: true });
-	const sessionPath = join(sessions, version === 'v2' ? 'claude-session-ctrl.json' : 'session-ctrl.json');
-	const identity = version === 'v2' ? { version: 2, agent: 'ctrl' } : { role: 'orchestrator', hcom_name: 'ctrl' };
-	writeFileSync(sessionPath, JSON.stringify({ ...session, ...identity }));
+	const sessionPath = writeSession(board, { sessionId: 'session-ctrl', workspace: ctrl.folder, agent: 'ctrl' });
 	const cookie = await board.login('phone');
 	const passkey = new SoftPasskey(ORIGIN, RP_ID);
 	const { options, enrollment } = await (await call(board, 'POST', '/api/passkeys/options', { cookie })).json();

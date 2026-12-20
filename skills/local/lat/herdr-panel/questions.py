@@ -1034,9 +1034,9 @@ def _restore_decision(decision_path, written, previous):
         return True
 
 
-# Parked items and delegated decisions reach the user on the review page, never as a panel
-# question, so a reply or override to one is recorded without a question section.
-REVIEW_STATUSES = ("parked", "proxy-confirmed", "assumed", "prototype-decided")
+# Delegated decisions reach the user on the review page, never as a panel question, so an
+# override of one is recorded without a question section.
+REVIEW_STATUSES = ("proxy-confirmed", "assumed", "prototype-decided")
 
 
 def _record_review_answer(decision_path, question_id, text, source, *, now=None):

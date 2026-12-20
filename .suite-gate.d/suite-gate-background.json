@@ -1,3 +1,0 @@
-{"map": [
-  {"paths": ["skills/local/three-tier-testing-legacy/tests/test_suite_gate.py"], "tests": ["skills/local/three-tier-testing-legacy/tests/test_suite_gate_background.py"]}
-]}

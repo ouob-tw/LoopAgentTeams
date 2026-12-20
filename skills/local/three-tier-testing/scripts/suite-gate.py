@@ -40,14 +40,13 @@ DEFAULTS = {'min_slots': 1, 'max_slots': 8, 'poll_seconds': 1.0, 'report_seconds
             'sample_seconds': 2.0, 'brake_io_high': 40.0, 'brake_io_low': 20.0,
             'brake_cpu_high': 50.0, 'brake_cpu_low': 25.0, 'default_cores': 4.0,
             'default_mem_gb': 4.0, 'mem_reserve_gb': 8.0, 'profile_history': 5,
-            'reclaim_grace_seconds': 600.0, 'light_min_slots': 1, 'light_max_slots': 4,
-            'light_cores': 2.0, 'light_mem_gb': 2.0, 'remote_connect_seconds': 5, 'remote_mem_gb': 16.0,
+            'reclaim_grace_seconds': 600.0, 'remote_connect_seconds': 5, 'remote_mem_gb': 16.0,
             'remote_prepare_seconds': 1800.0, 'remote_lost_seconds': 600.0,
             'remote_retry_seconds': 30.0, 'remote_heartbeat_seconds': 30.0,
             'remote_cache_days': 14, 'remote_gap_hours': 24.0}
 # The smallest value each key accepts; an int default takes whole numbers only.
 MINIMUMS = {'min_slots': 0, 'max_slots': 1, 'profile_history': 1, 'poll_seconds': 0.01,
-            'report_seconds': 0.01, 'sample_seconds': 0.01, 'light_max_slots': 1,
+            'report_seconds': 0.01, 'sample_seconds': 0.01,
             'remote_connect_seconds': 1, 'remote_mem_gb': 0.01,
             'remote_prepare_seconds': 0.01, 'remote_lost_seconds': 1,
             'remote_retry_seconds': 0.01, 'remote_heartbeat_seconds': 0.01,
@@ -1153,7 +1152,7 @@ def reclaim_leftovers(state, config):
     it has been seen for the grace period, and drop those holders. The first time a holder is
     seen that way stamps `leftover_since` on it; a holder whose gate runs is never touched."""
     now = time.time()
-    holders = [*state['locks'].values(), *state['slots'], *state['light']]
+    holders = [*state['locks'].values(), *state['slots']]
     expired = {}
     for holder in holders:
         if gate_alive(holder):
@@ -1176,7 +1175,6 @@ def reclaim_leftovers(state, config):
                   'command': holder.get('command'), 'cwd': holder.get('cwd'),
                   'fingerprint': holder.get('fingerprint'), 'cgroup': group, 'sid': sid,
                   'slot': any(h['id'] == holder_id for h in state['slots']), 'lock': lock,
-                  'light': any(h['id'] == holder_id for h in state['light']),
                   'leftover_since': holder['leftover_since'], 'grace_seconds': config['reclaim_grace_seconds'],
                   'process_count': len(processes), 'processes': processes}
         state['reclaims'] = (state.get('reclaims') or [])[-(RECLAIM_HISTORY - 1):] + [record]
@@ -1186,7 +1184,6 @@ def reclaim_leftovers(state, config):
              'process(es):\n' + '\n'.join(f"  {p['pid']} {p['command']}" for p in processes))
     state['locks'] = {k: v for k, v in state['locks'].items() if v['id'] not in expired}
     state['slots'] = [h for h in state['slots'] if h['id'] not in expired]
-    state['light'] = [h for h in state['light'] if h['id'] not in expired]
 
 def with_state(change):
     """Run change(state) under the host-wide state lock, with dead holders pruned and
@@ -1205,7 +1202,6 @@ def with_state(change):
             state.setdefault('seq', 0)
             state['locks'] = {k: v for k, v in state.get('locks', {}).items() if holder_alive(v)}
             state['slots'] = [h for h in state.get('slots', []) if holder_alive(h)]
-            state['light'] = [h for h in state.get('light', []) if holder_alive(h)]
             state['waiters'] = [h for h in state.get('waiters', []) if holder_alive(h)]
             state['remote'] = state.get('remote', [])
             for holder in state['remote']:  # its job there may run on: held until confirmed
@@ -1374,12 +1370,11 @@ def brake_reason(host, config):
     return ('brake on until ' + ' and '.join(f'{name} < {fmt_num(low)}%'
                                              for name, _, _, low in marks) + f' (now {now})')
 
-def admission(config, running, candidate, host, light=()):
+def admission(config, running, candidate, host):
     """(admit, reason why not) for the first suite in the queue.
 
     running: (cores, bytes) of unused reservation per running suite; candidate: (cores, bytes)
-    it reserves; host: from host_view; light: the same for light-path runs, which count only
-    in whether the reservation fits. The cap comes first, then the floor (below it nothing
+    it reserves; host: from host_view. The cap comes first, then the floor (below it nothing
     else is checked), then the brake, then whether the reservation fits.
     """
     count, cap = len(running), config['max_slots']
@@ -1387,7 +1382,7 @@ def admission(config, running, candidate, host, light=()):
         return False, f'host cap reached: {count}/{cap} suites running'
     if count < min(config['min_slots'], cap):
         return True, None
-    return host_fit(config, [*running, *light], candidate, host)
+    return host_fit(config, running, candidate, host)
 
 def host_fit(config, running, candidate, host):
     if host['unreadable']['load']:
@@ -1412,16 +1407,6 @@ def host_fit(config, running, candidate, host):
 def scope_slice_args():
     name = os.environ.get('SUITE_GATE_SLICE', TESTS_SLICE)
     return [f'--slice={name}'] if name else []
-
-def tests_slice_cores():
-    conf = os.environ.get('LAT_CPU_CONF') or str(
-        Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'lat-cpu/slices.conf')
-    try:
-        text = Path(conf).read_text()
-    except OSError:
-        return None
-    found = re.findall(r'^TESTS_CPU_QUOTA=["\']?(\d+(?:\.\d+)?)%', text, re.M)
-    return float(found[-1]) / 100 if found else None
 
 
 # ---------------------------------------------------------------- other hosts
@@ -2674,9 +2659,8 @@ class Gate:
 
     def can_start(self, state, candidate):
         running = [unused_reservation(h, self.config) for h in state['slots']]
-        legacy = [unused_reservation(h, self.config) for h in state['light']]
         return admission(self.config, running, reservation_of(candidate, self.config)[:2],
-                         host_view(state, self.config), legacy)
+                         host_view(state, self.config))
 
     def slot_position(self, state, enqueue=False):
         mine = next((w for w in state['waiters'] if w['id'] == self.me['id'] and w.get('kind') == 'slot'), None)
@@ -3690,12 +3674,6 @@ class Gate:
              + (f' as {ENV_ERROR}' if error else ''))
         return code
 
-
-# v1 light holders still reserve resources in the shared queue and appear in status.
-LIGHT_BUDGET_FALLBACK = 20.0  # cores, when the test slice's CPU limit cannot be read
-
-def light_budget():
-    return tests_slice_cores() or LIGHT_BUDGET_FALLBACK
 
 class Tail:
     def __init__(self, spool=None):
@@ -5979,17 +5957,16 @@ def cmd_status(as_json, fp_prefix, limit):
 
     def look(state):
         host = host_view(state, config)
-        def shown(holder, source=None):
-            cpu, mem, measured = reservation_of(holder, config)
+        def shown(holder):
+            cpu, mem, source = reservation_of(holder, config)
             return dict(holder, usage=holder_usage(holder), unused=unused_reservation(
-                holder, config), reservation={'cpu_cores': cpu, 'mem_bytes': mem, 'source': source or measured})
+                holder, config), reservation={'cpu_cores': cpu, 'mem_bytes': mem, 'source': source})
         gaps = [dict(g, reason=gap_reason(g, config), hint=GAP_HINT)
                 for g in live_gaps(state, config).values()]
         return (copy.deepcopy(state), host, [shown(h) for h in state['slots']],
-                [shown(h, 'light') for h in state['light']],
                 sorted(gaps, key=lambda g: (g['host'], g['project'], g['dir'])))
 
-    state, host, running, light, gaps = with_state(look)
+    state, host, running, gaps = with_state(look)
     records = read_records()
     background = unhandled_background(state, records)
     if fp_prefix:
@@ -5997,8 +5974,8 @@ def cmd_status(as_json, fp_prefix, limit):
     kept = failure_outputs(records)
     records = records[-limit:]
     cap, floor = config['max_slots'], min(config['min_slots'], config['max_slots'])
-    unused_cpu = sum(h['unused'][0] for h in running + light)
-    unused_mem = sum(h['unused'][1] for h in running + light)
+    unused_cpu = sum(h['unused'][0] for h in running)
+    unused_mem = sum(h['unused'][1] for h in running)
     reserve = config['mem_reserve_gb'] * GIB
     free, avail = host['cpu_free_cores'], host['mem_available_bytes']
     host.update({'unused_reservation': {'cpu_cores': unused_cpu, 'mem_bytes': unused_mem},
@@ -6014,9 +5991,7 @@ def cmd_status(as_json, fp_prefix, limit):
         shown = [{k: v for k, v in h.items() if k != 'unused'} for h in running]
         print(json.dumps({'min_slots': floor, 'max_slots': cap, 'config': config,
                           'host': host, 'running': shown, 'waiting': waiting,
-                          'light': {'running': [{k: v for k, v in h.items() if k != 'unused'}
-                                                for h in light],
-                                    'cpu_budget_cores': light_budget()}, 'remote': state.get('remote') or [],
+                          'remote': state.get('remote') or [],
                           'remote_gaps': gaps, 'locks': state['locks'], 'records': records, 'cleanup': cleanup,
                           'failure_outputs': kept, 'background_failures': background,
                           'reclaims': state.get('reclaims') or []}, ensure_ascii=False, indent=1))
@@ -6071,8 +6046,6 @@ def cmd_status(as_json, fp_prefix, limit):
                   + (f"  its output: {g['output']}" if g.get('output') else ''))
     print('Waiting:')
     for h in sorted(waiting, key=lambda w: w['since']):
-        if h.get('kind') == 'light':
-            continue
         if h.get('kind') == 'slot':
             why = f"host slot: {h.get('reason') or 'not checked yet'}  {fmt_reservation(h)}"
         else:
@@ -6081,14 +6054,8 @@ def cmd_status(as_json, fp_prefix, limit):
               f"fp {(h.get('fingerprint') or '-')[:12]}  {h['cwd']}  {h['command']}")
         for host, reason in (h.get('remote') or {}).items():
             print(f'    not on {host}: {reason}')
-    if not [h for h in waiting if h.get('kind') != 'light']:
+    if not waiting:
         print('  none')
-    # Only v1 can still enqueue a light job. Preserve its reservation and visibility.
-    for h in light:
-        print(f"  legacy light running  {h['agent']}  {fmt_reservation(h)}  {h['cwd']}  {h['command']}")
-    for h in waiting:
-        if h.get('kind') == 'light':
-            print(f"  legacy light waiting  {h['agent']}  {h.get('reason')}  {h['cwd']}  {h['command']}")
     print(f'Recent records ({len(records)}):')
     for r in records:
         if r.get('kind') == 'affected-summary':

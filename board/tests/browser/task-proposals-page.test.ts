@@ -11,6 +11,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { sleep, type Fixture } from '../harness.ts';
+import { writeSession } from '../lat-session.ts';
 import { BOARD_STARTED, CHROME, holdRequests, launchChrome, shot, TEST_MS, type Browser, type Tab } from '../browser.ts';
 import { httpsProxy, PROXY_CHROME_ARGS } from '../https-proxy.ts';
 import { agentTask, commandTask, listed, parsed, submit, withAgents, type AgentDouble } from '../task-proposal-fixture.ts';
@@ -103,10 +104,7 @@ async function registerPasskey() {
 
 /** Make `agent` an active LAT controller, as its session record says. */
 function controller(agent: AgentDouble) {
-	writeFileSync(
-		join(agent.folder, '.lat/sessions', `session-${agent.name}.json`),
-		JSON.stringify({ client: agent.client, session_id: `session-${agent.name}`, role: 'orchestrator', workspace: agent.folder, hcom_name: agent.name, status: 'active' })
-	);
+	writeSession(fixture!, { sessionId: `session-${agent.name}`, client: agent.client, workspace: agent.folder, agent: agent.name });
 }
 
 const BRIEF = '# 整理過夜錯誤\n\n1. 讀 logs/ 昨天 18:00 之後的 ERROR。\n2. 依原因分組，能修的開修正分支。\n3. 把結果寫到 reports/overnight.md。';

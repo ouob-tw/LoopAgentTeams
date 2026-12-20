@@ -1,0 +1,6 @@
+{"map": [
+  {"paths": ["skills/local/lat/herdr-panel/**", "skills/local/lat/tests/panel/**"],
+   "tests": ["skills/local/lat/tests/panel/test_*.py"]},
+  {"paths": ["skills/local/lat/scripts/_lat_common.py", "skills/local/lat/scripts/lat_ledger.py", "skills/local/lat/scripts/lat_preauth.py"],
+   "tests": ["skills/local/lat/tests/panel/test_board_helper.py", "skills/local/lat/tests/panel/test_autorecord.py"]}
+]}

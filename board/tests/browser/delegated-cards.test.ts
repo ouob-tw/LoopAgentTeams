@@ -13,12 +13,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { NODE, question, startFixture, uvPython, type Fixture } from '../harness.ts';
+import { writeSession } from '../lat-session.ts';
 import { CHROME, launchChrome, shot, type Browser, type Tab } from '../browser.ts';
 import { writeDelegated } from '../review-fixture.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 
-const TOOL = join(import.meta.dirname, '../../../skills/local/lat-legacy/scripts/lat-unattended.py');
-const PANEL = join(import.meta.dirname, '../../../skills/local/lat-legacy/herdr-panel/lat_panel.py');
+const PANEL = join(import.meta.dirname, '../../../skills/local/lat/herdr-panel/lat_panel.py');
 const WIDE = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
 const FORM = { goal: '#577 按鈕字改「儲存」', done: ['#577 合併進開發分支'], scope: { ticket_confirmation: true, assume_defaults: true, prototype_decide: true }, maxHours: 12 };
@@ -56,8 +56,7 @@ beforeAll(async () => {
 	fixture = await startFixture({ env: { XDG_CONFIG_HOME: config, LAT_BOARD_INJECT_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-inject.mjs'), injectDir]), LAT_BOARD_INJECT_TIMEOUT_SECONDS: '5' } });
 	luna = fixture.bound('alpha', 'luna', { questions: [question({ id: 'Q-1', title: '通知卡片要不要加關閉鈕' })] });
 	spawnSync('git', ['init', '-q', '-b', 'dev', luna.workspace]);
-	mkdirSync(join(luna.workspace, '.lat/sessions'), { recursive: true });
-	writeFileSync(join(luna.workspace, `.lat/sessions/${luna.session_id}.json`), JSON.stringify({ status: 'active', client: 'claude', history: [] }));
+	writeSession(fixture, { sessionId: luna.session_id, workspace: luna.workspace, agent: 'luna' });
 	fixture.setHelper({ output: { controllers: [luna] }, realUnattended: uvPython() });
 	cookie = await fixture.login('delegated-cards');
 	await fixture.refresh(cookie);
@@ -170,9 +169,6 @@ test.skipIf(!CHROME)('推翻 sends the item to the controller, and the recorded 
 	// The controller records it the way a review answer is recorded.
 	const run = spawnSync(uvPython(), [PANEL, 'question', 'record-chat', '--id', 'LAT-AS', '--text', '推翻：改成「套用」', '--source', 'session s-1 看板代決', '--questions', luna.questions_path, '--decisions', join(luna.workspace, '.lat/decisions')], { encoding: 'utf8', env: fixture.serverEnv() });
 	expect(run.status, run.stdout + run.stderr).toBe(0);
-	// Its turn end rebuilds the review, which the board watches.
-	const update = spawnSync(uvPython(), [TOOL, 'review', 'update', `--workspace=${luna.workspace}`, `--session-id=${luna.session_id}`, '--json'], { encoding: 'utf8', env: fixture.serverEnv() });
-	expect(update.status, update.stdout + update.stderr).toBe(0);
 	await tab.until(`${text(`${card('LAT-AS')} .state`)}.startsWith('已由你推翻（')`, 'the card marked overturned');
 	expect(await tab.eval(`!!document.querySelector('${card('LAT-AS')} .overturn')`)).toBe(false);
 	expect(await tab.eval(text(`${card('LAT-AS')} .go`))).toBe('已推翻 ›');

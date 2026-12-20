@@ -176,7 +176,7 @@ export function ticketLedger(workspace: string, reportPath = `${workspace}/.lat/
 		ticket('ledger-fields', { state: 'done', label: '已結案', steps: steps('ssssss'), now: '已結案', items: [7], minutes: 30 })
 	];
 	return {
-		ledger: `${workspace}/.lat/ledgers/s-r1.json`,
+		ledger: `${workspace}/.lat/v2/ledgers/s-r1.json`,
 		now: '2026-11-12T10:00:00Z',
 		workspace,
 		created_at: '2026-11-12T08:00:00Z',
@@ -195,7 +195,6 @@ export function ticketLedger(workspace: string, reportPath = `${workspace}/.lat/
 			problem('P6', '不明', 'post-deploy-user', '乙', '上線後首頁空白一次', { finder: 'user', candidate: null })
 		],
 		finding_summary: [stageCount('test', [0, 0, 1], 1), stageCount('review', [0, 1, 2]), stageCount('qa', [1, 0, 0]), stageCount('post-deploy-user', [0, 1, 0])],
-		problems_path: `${workspace}/.lat/problems.jsonl`,
 		deploy_step: true
 	};
 }
@@ -203,7 +202,7 @@ export function ticketLedger(workspace: string, reportPath = `${workspace}/.lat/
 /** A ledger of a project without deploy history: five steps. */
 export function fiveStepLedger(workspace: string) {
 	return {
-		ledger: `${workspace}/.lat/ledgers/s-r1.json`,
+		ledger: `${workspace}/.lat/v2/ledgers/s-r1.json`,
 		now: '2026-11-12T10:00:00Z',
 		workspace,
 		created_at: '2026-11-12T08:00:00Z',

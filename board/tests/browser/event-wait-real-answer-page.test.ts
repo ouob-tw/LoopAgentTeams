@@ -15,7 +15,7 @@ import { closedForTask } from '../event-away-fixture.ts';
 import { call, cleanupEventBoard, inState, injected, setup, type Board } from '../event-task-fixture.ts';
 import { jsonLines, NODE, runCli, sleep, uvPython } from '../harness.ts';
 
-const PANEL = join(import.meta.dirname, '../../../skills/local/lat-legacy/herdr-panel/lat_panel.py');
+const PANEL = join(import.meta.dirname, '../../../skills/local/lat/herdr-panel/lat_panel.py');
 
 let browser: Browser | undefined;
 let tab: Tab;
@@ -106,16 +106,14 @@ async function twoQuestions(s: Board, wrapper: string): Promise<{ questions: str
 	const questions = join(s.ctrl.folder, '.lat/questions/grp-ctrl.md');
 	const decisions = join(s.ctrl.folder, '.lat/decisions');
 	for (const folder of [decisions, join(s.ctrl.folder, '.lat/questions')]) mkdirSync(folder, { recursive: true });
-	writeFileSync(
-		join(s.ctrl.folder, '.lat/sessions/session-ctrl.json'),
-		JSON.stringify({ client: 'claude', session_id: 'session-ctrl', role: 'orchestrator', workspace: s.ctrl.folder, hcom_name: 'ctrl', status: 'active', questions_path: questions, decisions_path: decisions })
-	);
 	await tool('bind', '--hcom-name', 'grp-ctrl', '--client', 'claude', '--session-id', 'session-ctrl', '--workspace', s.ctrl.folder, '--herdr-workspace', 'wW', '--herdr-tab', 'wW:t-ctrl', '--herdr-pane', 'wW:p-ctrl');
-	const section = join(s.board.dir, 'question.md');
+	const sections: string[] = [];
 	for (const id of [OLD, NEW]) {
-		writeFileSync(section, `## 先處理哪一項（${id}）？\n\n請選一項。\n\nA. 先補驗收（建議）\nB. 先整理文件\n`);
-		await tool('question', 'ask', '--questions', questions, '--decisions', decisions, '--id', id, '--file', section, '--advisor', 'exempt requirement-discussion', '--session-id', 'session-ctrl');
+		const title = `先處理哪一項（${id}）？`;
+		sections.push(`## ${title}\n${id} · r1 · 待答\n\n請選一項。\n\nA. 先補驗收（建議）\nB. 先整理文件\n\n答覆：\n\n- [ ] 送出\n`);
+		writeFileSync(join(decisions, `${id}.md`), `# ${id} ${title}\n\n- status: pending\n- advisor: exempt requirement-discussion\n- session: session-ctrl\n- version: r1\n- question: ${title}\n- options: A 先補驗收（建議） / B 先整理文件\n`);
 	}
+	writeFileSync(questions, sections.join('\n'));
 	return { questions, decisions };
 }
 

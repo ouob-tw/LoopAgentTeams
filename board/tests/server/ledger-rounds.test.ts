@@ -28,17 +28,17 @@ function oldFile(path: string, text = '') {
 
 test('earlier rounds come newest first with their ledgers, an unreadable one with its reason, and a kept one is not read again', async () => {
 	const luna = fixture.bound('alpha', 'luna');
-	const ledgers = join(luna.workspace, '.lat/ledgers');
+	const ledgers = join(luna.workspace, '.lat/v2/ledgers');
 	const [first, second] = [join(ledgers, 's-r1.json'), join(ledgers, 's-r2.json')];
 	oldFile(second, '{}');
-	oldFile(join(luna.workspace, '.lat/problems.jsonl'));
+	oldFile(second.replace('.json', '.jsonl'));
 	fixture.setHelper({
 		output: { controllers: [luna] },
 		rounds: {
 			[luna.session_id]: {
 				current: { round: 3, started_at: '2026-11-12T08:00:00Z' },
 				earlier: [
-					{ round: 2, ledger_path: second, started_at: '2026-11-11T09:00:00Z', ended_at: '2026-11-11T12:30:00Z', status: 'ok', ledger: { ...ticketLedger(luna.workspace), ledger: second } },
+					{ round: 2, ledger_path: second, files: [second, second.replace('.json', '.jsonl')], started_at: '2026-11-11T09:00:00Z', ended_at: '2026-11-11T12:30:00Z', status: 'ok', ledger: { ...ticketLedger(luna.workspace), ledger: second } },
 					{ round: 1, ledger_path: first, started_at: '2026-11-10T15:00:00Z', ended_at: '2026-11-10T17:00:00Z', status: 'error', reason: 'no ledger at s-r1.json' }
 				]
 			}

@@ -1,5 +1,0 @@
-{"map": [
-  {"paths": ["skills/local/lat-legacy/scripts/lat-dispatch.py"], "tests": ["skills/local/lat-legacy/tests/test_lat_dispatch.py"]},
-  {"paths": ["skills/local/lat-legacy/scripts/lat-ledger.py"], "tests": ["skills/local/lat-legacy/tests/test_lat_dispatch.py"]},
-  {"paths": ["skills/local/lat-legacy/scripts/lat-preauth.py"], "tests": ["skills/local/lat-legacy/tests/test_lat_dispatch.py"]}
-]}

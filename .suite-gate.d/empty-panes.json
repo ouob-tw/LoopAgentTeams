@@ -1,6 +1,0 @@
-{"map": [
-  {"paths": ["skills/local/hcom-spawn-legacy/scripts/empty-panes.py",
-             "skills/local/hcom-spawn-legacy/scripts/spawn-watch.py",
-             "skills/local/hcom-spawn-legacy/tests/test_spawn_watch.py"],
-   "tests": ["skills/local/hcom-spawn-legacy/tests/test_empty_panes.py"]}
-]}

@@ -34,10 +34,9 @@ const UNATTENDED = {
 	settings: Object.fromEntries(Object.entries({ mode: 'unattended', ticket_confirmation: true, assume_defaults: true, prototype_decide: true, max_hours: 12 }).map(([key, value]) => [key, { value, layer: 'controller', source: null }])),
 	layer_modes: { controller: 'unattended', project: null, global: null },
 	version: null,
-	draft: null,
 	problems: [],
 	files: [],
-	review: { state: 'ok', path: '/nonexistent/lat/review.md', count: 1, parked: 0, delegated: [{ id: 'LAT-AS', kind: 'assumed', title: '設定頁按鈕文字用「儲存」' }] }
+	review: { state: 'ok', path: '/nonexistent/lat/review.md', count: 1, delegated: [{ id: 'LAT-AS', kind: 'assumed', title: '設定頁按鈕文字用「儲存」' }] }
 };
 
 /** nefoka's: manual again (its grant ended), one delegated decision still not opened, so 代決 but no 無人. */

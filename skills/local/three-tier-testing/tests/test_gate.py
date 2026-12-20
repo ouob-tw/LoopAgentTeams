@@ -626,25 +626,6 @@ class PrePushTests(PrePushCase):
         self.assertEqual(len(self.full_runs()), runs)
 
 
-class LightAdmissionRuleTests(unittest.TestCase):
-
-    def config(self, **values):
-        return dict(gate.DEFAULTS, **values)
-
-    def host(self, free=16.0, mem_gb=32, brake=False, io=0.0):
-        return {'cpu_free_cores': free, 'mem_available_bytes': mem_gb * GIB,
-                'pressure': {'io': io, 'cpu': 0.0}, 'brake': {'on': brake},
-                'unreadable': {'load': [], 'pressure': []}}
-
-    def test_a_full_suite_past_the_floor_counts_unused_light_reservations(self):
-        config, host = self.config(), self.host(free=8)
-        self.assertEqual(gate.admission(config, [(0, 0)], (4, GIB), host), (True, None))
-        self.assertEqual(gate.admission(config, [(0, 0)], (4, GIB), host, [(2, 0), (3, 0)]),
-                         (False, 'not enough CPU: needs 4 cores, 3 available'))
-        self.assertEqual(gate.admission(config, [], (4, GIB), self.host(free=0), [(9, 0)]),
-                         (True, None), 'below the floor light runs do not matter')
-
-
 class PostMergeTests(AffectedCase):
 
     def post_merge(self, *args):
@@ -1145,33 +1126,14 @@ class Fails(unittest.TestCase):
         self.run_failure(True)
 
 
-class MixedGateTests(AffectedCase):
-    def test_one_slot_and_cross_version_reuse(self):
-        from unittest.mock import patch
-
-        old = SCRIPT.parents[3] / 'local/three-tier-testing-legacy/scripts/suite-gate.py'
-        if not old.is_file():
-            self.skipTest('v1 gate removed from this checkout')
-        self.env['PYTHONDONTWRITEBYTECODE'] = '1'
-        self.set_config(max_slots=1)
-        args = ('run', '--purpose', 'release', '--', self.full('root'))
-        with patch.object(sys.modules[__name__], 'SCRIPT', old):
-            holder, release = self.blocker('v1')
-        try:
-            self.wait_until(lambda: len(self.status()['running']) == 1)
-            queued = self.start(*args)
-            self.wait_until(lambda: len(self.status()['waiting']) == 1)
-            self.assertIsNone(queued.poll())
-            self.assertEqual(self.full_runs(), [])
-        finally:
-            release.touch()
-        self.assertEqual(self.finish(holder)[0], 0)
-        self.assertEqual(self.finish(queued)[0], 0)
-        record = self.records()[-1]
-        with patch.object(sys.modules[__name__], 'SCRIPT', old):
-            self.assertIn(record, self.status()['records'])
-            reused = self.gate(*args)
-        self.assertEqual(reused.returncode, 0, reused.stderr)
-        self.assertIn('already passed', reused.stdout)
-        self.assertEqual(self.records()[-1]['reused_fingerprint'], record['fingerprint'])
+class OldStateTests(AffectedCase):
+    def test_light_jobs_of_the_removed_gate_are_passed_by(self):
+        """They stay in the shared state file and count for nothing (#962)."""
+        job = {'id': 'old', 'pid': os.getpid(), 'agent': 'old', 'cwd': '/w', 'command': 'true',
+               'since': time.time(), 'reservation': {'cpu_cores': 999, 'mem_bytes': 1}}
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / 'state.json').write_text(json.dumps({'light': [job]}))
+        self.assertEqual(self.status()['running'], [])
+        self.assertEqual(self.gate('run', '--purpose', 'release', '--', self.full('root')).returncode, 0)
         self.assertEqual(self.full_runs(), ['root'])
+        self.assertEqual(json.loads((self.state / 'state.json').read_text())['light'], [job])

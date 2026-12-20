@@ -1,3 +1,0 @@
-{"map": [
-  {"paths": ["skills/local/lat-legacy/tests/in_process.py"], "tests": ["skills/local/lat-legacy/tests/test_lat_ledger.py"]}
-]}

@@ -9,13 +9,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from 'bun:test';
 import { named, startFixture, uvPython, type Fixture } from '../harness.ts';
+import { writeSession } from '../lat-session.ts';
 import { writeDelegated } from '../review-fixture.ts';
 import { delegatedOf, unseenCount } from '../../src/lib/board/delegated.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 
 setDefaultTimeout(60_000);
 
-const PANEL = join(import.meta.dirname, '../../../skills/local/lat-legacy/herdr-panel/lat_panel.py');
+const PANEL = join(import.meta.dirname, '../../../skills/local/lat/herdr-panel/lat_panel.py');
 const json = { 'content-type': 'application/json' };
 const FORM = { goal: '#577 按鈕字改「儲存」', done: ['#577 合併進開發分支'], scope: { ticket_confirmation: true, assume_defaults: true, prototype_decide: true }, maxHours: 12 };
 
@@ -40,10 +41,9 @@ afterAll(async () => {
 });
 beforeEach(async () => {
 	rmSync(join(config, 'lat'), { recursive: true, force: true });
-	for (const folder of ['unattended', 'decisions', 'ledgers']) rmSync(join(luna.workspace, '.lat', folder), { recursive: true, force: true });
+	for (const folder of ['v2/unattended', 'decisions']) rmSync(join(luna.workspace, '.lat', folder), { recursive: true, force: true });
 	rmSync(join(fixture.dir, 'board-state', 'delegated-seen.json'), { force: true });
-	mkdirSync(join(luna.workspace, '.lat/sessions'), { recursive: true });
-	writeFileSync(join(luna.workspace, `.lat/sessions/${luna.session_id}.json`), JSON.stringify({ status: 'active', client: 'claude', history: [] }));
+	writeSession(fixture, { sessionId: luna.session_id, workspace: luna.workspace, agent: 'luna' });
 	await fixture.refresh(cookie);
 });
 

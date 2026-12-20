@@ -12,10 +12,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { sleep, startFixture, uvPython, type Fixture } from '../harness.ts';
+import { writeSession } from '../lat-session.ts';
 import { CHROME, launchChrome, shot, type Browser, type Tab } from '../browser.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 
-const TOOL = join(import.meta.dirname, '../../../skills/local/lat-legacy/scripts/lat-unattended.py');
 const WIDE = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 2, mobile: true };
 
@@ -59,9 +59,8 @@ beforeAll(async () => {
 	fixture = await startFixture({ env: { XDG_CONFIG_HOME: config } });
 	luna = fixture.bound('alpha', 'luna');
 	spawnSync('git', ['init', '-q', '-b', 'dev', luna.workspace]);
-	mkdirSync(join(luna.workspace, '.lat/sessions'), { recursive: true });
-	writeFileSync(join(luna.workspace, `.lat/sessions/${luna.session_id}.json`), JSON.stringify({ status: 'active', history: [] }));
-	grantFile = join(luna.workspace, `.lat/unattended/${luna.session_id}-r1.json`);
+	writeSession(fixture, { sessionId: luna.session_id, workspace: luna.workspace, agent: 'luna' });
+	grantFile = join(luna.workspace, `.lat/v2/unattended/${luna.session_id}-r1.json`);
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });
 	writeFileSync(join(fixture.dir, 'transcripts', `${luna.session_id}.jsonl`), JSON.stringify({ kind: 'user', time: null, text: '#577 的按鈕字改成「儲存」，#578 修錯字。我先睡了，明早 07:30 前做完。' }) + '\n');
 	fixture.setHelper({ output: { controllers: [luna] }, realUnattended: uvPython(), realPreauth: uvPython() });
@@ -74,12 +73,6 @@ afterAll(async () => {
 	await fixture?.cleanup();
 	if (config) rmSync(config, { recursive: true, force: true });
 });
-
-/** The controller's own tool, as the controller runs it. */
-function tool(...args: string[]) {
-	const run = spawnSync(uvPython(), [TOOL, ...args, `--workspace=${luna.workspace}`, `--session-id=${luna.session_id}`], { encoding: 'utf8', env: fixture.serverEnv() });
-	expect(run.status).toBe(0);
-}
 
 /** A new Chrome with a profile of its own, logged in, on the controller's page. */
 async function browse(size = WIDE): Promise<Tab> {
@@ -115,14 +108,8 @@ test.skipIf(!CHROME)('the settings dialog sets the global mode, delegations, tim
 	await a.eval(`${button(GLOBAL, '無人模式')}.click()`);
 	await a.until(`${GLOBAL_PRESSED} === '無人模式'`, 'the global mode saved');
 	await b.until(`${GLOBAL_PRESSED} === '無人模式'`, 'the global mode in the other browser, without a reload');
-	// A default start: the controller has written no goal, so it waits and holds no grant.
-	await b.until(`${MARK} === '無人' && ${BADGE} === '無人模式（來自全域預設）'`, 'the roster mark and the badge');
-	expect(await b.eval<string>(`document.querySelector('${CARD}').innerText`)).toContain('等主控擬目標');
-	expect(await b.eval(`!!document.querySelector('${CARD} .summary')`)).toBe(false);
-	await b.eval(`document.querySelector('${DIALOG}').close()`);
-	await save(b, '1280-card-waiting-for-goal');
-	await shot(b, '390-card-waiting-for-goal', { phone: true, back: WIDE });
-	await openSettings(b);
+	// The setting alone starts no grant.
+	expect(await b.eval<string[]>(`[${MARK}, ${BADGE}]`)).toEqual(['', '']);
 
 	await a.eval(`document.querySelector('${DIALOG} input[type="checkbox"]').click()`);
 	await a.eval(`(() => { const box = document.querySelector('${DIALOG} input[aria-label="時間上限（小時）"]'); box.value = '8'; box.dispatchEvent(new Event('input', { bubbles: true })); box.dispatchEvent(new Event('blur')); })()`);
@@ -137,7 +124,6 @@ test.skipIf(!CHROME)('the settings dialog sets the global mode, delegations, tim
 	// The project's own mode wins over the global one.
 	await a.eval(`${button(project('alpha'), '人工確認')}.click()`);
 	await b.until(`${PROJECT_PRESSED('alpha')} === '人工確認'`, 'the project in the other browser');
-	await b.until(`${MARK} === '' && ${BADGE} === ''`, 'the mark and badge gone');
 	// After a reload too.
 	await b.send('Page.reload');
 	await b.until(`document.querySelector('.detail .profile h2')?.innerText === 'alpha'`, 'the page again');
@@ -151,17 +137,9 @@ test.skipIf(!CHROME)('the settings dialog sets the global mode, delegations, tim
 
 test.skipIf(!CHROME)('the options menu opens the form; cancel writes nothing, a blank goal cannot be sent, 確認開啟 grants', async () => {
 	const [a, b] = [browsers[0].tab, browsers[1].tab];
-	tool('draft', '--goal=#577 按鈕字改「儲存」、#578 修錯字，明早 07:30 前做完', '--done=#577、#578 都合併進開發分支', '--done=測試全過');
-	// The board reads the draft in when the file watch sees it.
-	for (let tries = 0; ; tries++) {
-		const read = (await fixture.board(cookie)).controllers.find((controller) => controller.id === luna.session_id)!.unattended;
-		if ('draft' in read && read.draft) break;
-		if (tries > 50) throw new Error('the draft never reached the board');
-		await sleep(100);
-	}
 	await a.until(`${MARK} === ''`, 'manual');
 	await a.eval(`document.querySelector('.cmd button[aria-label="選項"]').click()`);
-	await a.until(`document.querySelector('${MENU}')?.innerText.includes('現在：人工確認（來自全域預設）')`, 'the mode in the menu');
+	await a.until(`document.querySelector('${MENU}')?.innerText.includes('現在：人工確認（來自這個主控）')`, 'the mode in the menu');
 	await save(a, '1280-menu-manual');
 	await a.eval(`${button(MENU, '開啟無人模式…')}.click()`);
 	await a.until(`!!document.querySelector('${DRAWER}')`, 'the drawer');
@@ -173,8 +151,7 @@ test.skipIf(!CHROME)('the options menu opens the form; cancel writes nothing, a 
 	const rect = await a.eval<{ right: number; top: number; bottom: number; width: number }>(`(() => { const r = document.querySelector('${DRAWER}').getBoundingClientRect(); return { right: r.right, top: r.top, bottom: r.bottom, width: r.width }; })()`);
 	expect(rect).toEqual({ right: 1280, top: 0, bottom: 800, width: 520 });
 	expect(await a.eval(SMALL(DRAWER))).toEqual([]);
-	expect(await a.eval(`document.querySelector('${DRAWER} input[type="text"]').value`)).toBe('#577 按鈕字改「儲存」、#578 修錯字，明早 07:30 前做完');
-	expect(await a.eval(`document.querySelector('${DRAWER} textarea').value`)).toBe('#577、#578 都合併進開發分支\n測試全過');
+	expect(await a.eval(`[...document.querySelectorAll('${DRAWER} :is(input[type="text"], textarea)')].map((box) => box.value)`)).toEqual(['', '']);
 	// The delegations and time limit from the settings: the first one is off there.
 	expect(await a.eval(`[...document.querySelectorAll('${DRAWER} fieldset input[type="checkbox"]:not(:disabled)')].map((box) => box.checked).join()`)).toBe('false,true,true');
 	expect(await a.eval(`document.querySelector('${DRAWER} input[type="number"]').value`)).toBe('8');
@@ -187,7 +164,7 @@ test.skipIf(!CHROME)('the options menu opens the form; cancel writes nothing, a 
 	await a.eval(`document.querySelector('.cmd button[aria-label="選項"]').click()`);
 	await a.eval(`${button(MENU, '開啟無人模式…')}.click()`);
 	await a.until(`!!document.querySelector('${DRAWER} input[type="text"]')`, 'the drawer again');
-	await a.eval(`(() => { const box = document.querySelector('${DRAWER} input[type="text"]'); box.value = ' '; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+	await a.eval(`(() => { for (const [box, value] of [['input[type="text"]', ' '], ['textarea', '#577、#578 都合併進開發分支\\n測試全過']]) { const node = document.querySelector('${DRAWER} ' + box); node.value = value; node.dispatchEvent(new Event('input', { bubbles: true })); } })()`);
 	await a.until(`document.querySelector('${DRAWER} button[type="submit"]').disabled`, 'the send button off');
 	expect(await a.eval<string>(`document.querySelector('${DRAWER} .why').innerText`)).toContain('還沒寫這一輪的目標');
 	await save(a, '1280-drawer-blank-goal');

@@ -1,4 +1,0 @@
-{"map": [
-  {"paths": ["skills/local/hcom-spawn-legacy/scripts/spawn-watch.py"],
-   "tests": ["skills/local/lat-legacy/tests/test_lat_watch.py"]}
-]}

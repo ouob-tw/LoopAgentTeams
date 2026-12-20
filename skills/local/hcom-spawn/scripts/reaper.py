@@ -410,7 +410,7 @@ def is_lat_skill(directory):
             head = [stream.readline().strip() for _ in range(3)]
     except (OSError, UnicodeDecodeError):
         return False
-    return head[0] == '---' and bool({'name: lat', 'name: lat-legacy', 'name: hcom-spawn'}.intersection(head[1:]))
+    return head[0] == '---' and bool({'name: lat', 'name: hcom-spawn'}.intersection(head[1:]))
 
 
 def in_skill_dir(process):

@@ -6,10 +6,11 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
 import { morariPass, startFixture, uvPython, type Fixture } from '../harness.ts';
+import { writeSession } from '../lat-session.ts';
 
 setDefaultTimeout(30_000);
 
-const TOOL = join(import.meta.dirname, '../../../skills/local/lat-legacy/scripts/lat-preauth.py');
+const TOOL = join(import.meta.dirname, '../../../skills/local/lat/scripts/lat.py');
 const FILE_TEXT = `# my notes
 [actions.push]
 allow = true
@@ -55,7 +56,7 @@ const put = (sha256: string, changes: unknown, device: string | null = cookie) =
 		body: JSON.stringify({ layer: 'global', sha256, changes })
 	});
 const tool = (...args: string[]) =>
-	spawnSync(python, [TOOL, ...args], { cwd: repo, encoding: 'utf8', env: { ...fixture.serverEnv(), CLAUDE_CODE_SESSION_ID: 'SESSION-1' } });
+	spawnSync(python, [TOOL, 'preauth', ...args], { cwd: repo, encoding: 'utf8', env: { ...fixture.serverEnv(), CLAUDE_CODE_SESSION_ID: 'SESSION-1' } });
 function reset(text = FILE_TEXT) {
 	mkdirSync(join(config, 'lat'), { recursive: true });
 	writeFileSync(file, text);
@@ -188,9 +189,7 @@ test('a listed controller reads and writes its own project file; an unknown one 
 
 test('the controller report lists a board write', async () => {
 	reset();
-	const sessions = join(repo, '.lat/sessions');
-	mkdirSync(sessions, { recursive: true });
-	writeFileSync(join(sessions, 'SESSION-1.json'), JSON.stringify({ status: 'active', history: [], started_at_utc: new Date().toISOString() }));
+	writeSession(fixture, { sessionId: 'SESSION-1', workspace: repo, agent: 'kira' });
 	const { sha256 } = await load();
 	expect((await put(sha256, { actions: { 'install-host': { allow: true } } })).status).toBe(200);
 	const report = tool('report');
@@ -224,11 +223,9 @@ test('a project file: what it says over the global file, a section emptied by a 
 	expect(text).toContain('# project notes\n[actions.push]\nallow = true\n');
 	expect(text).not.toMatch(/target|allow = false/);
 
-	// A controller sees its report on the workspace's own session record.
-	const sessions = join(kira.workspace, '.lat/sessions');
-	mkdirSync(sessions, { recursive: true });
-	writeFileSync(join(sessions, 'SESSION-2.json'), JSON.stringify({ status: 'active', history: [], started_at_utc: new Date(Date.now() - 60_000).toISOString() }));
-	const report = spawnSync(python, [TOOL, 'report'], { cwd: kira.workspace, encoding: 'utf8', env: { ...fixture.serverEnv(), CLAUDE_CODE_SESSION_ID: 'SESSION-2' } });
+	// Its controller sees the write in its report.
+	writeSession(fixture, { sessionId: 'SESSION-2', workspace: kira.workspace, agent: 'kira' });
+	const report = spawnSync(python, [TOOL, 'preauth', 'report'], { cwd: kira.workspace, encoding: 'utf8', env: { ...fixture.serverEnv(), CLAUDE_CODE_SESSION_ID: 'SESSION-2' } });
 	expect(report.stdout.split('### 設定寫入')[1]).toContain('[actions.deploy-test] allow 移除');
 
 	// `[advisor]` in the project file is not refused, but a save may not change it.

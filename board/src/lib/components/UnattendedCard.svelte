@@ -1,8 +1,7 @@
 <script lang="ts">
 	// A controller's unattended mode on its status card: a badge naming the layer it comes from, a
 	// 關掉 button and one line of the goal, opened for the whole goal, what counts as done, when it
-	// stops, each layer's setting and 修改. Before the controller has written the goal of a default
-	// start, it says it is waiting for one; no grant is in effect then.
+	// stops, each layer's setting and 修改.
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import { clock } from '#lib/board/clock.svelte.ts';
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
@@ -33,7 +32,8 @@
 	}
 </script>
 
-{#if view.state === 'active' || view.state === 'pending-goal'}
+{#if view.state === 'active' && view.version}
+	{@const version = view.version}
 	<div class="unattended" data-state={view.state}>
 		<div class="row">
 			<span class="badge">無人模式（來自{FROM_LABEL[view.layer]}）</span>
@@ -42,34 +42,29 @@
 				<span class="swap"><span class="sizer" aria-hidden="true"><UnattendedUpdating sizer /></span><span>{#if updating}<UnattendedUpdating />{:else}關掉{/if}</span></span>
 			</button>
 		</div>
-		{#if view.state === 'pending-goal' || !view.version}
-			<p class="waiting">等主控擬目標，還沒有生效的授權。</p>
-		{:else}
-			{@const version = view.version}
-			<button type="button" class="summary" aria-expanded={opened} onclick={() => (opened = !opened)}>
-				<span class="line"><b>目標：</b>{version.goal} · 條件 {version.done.length} 條</span>
-				<span class="chevron" class:open={opened}><ChevronRight size="1em" /></span>
-			</button>
-			{#if opened}
-				<div class="details">
-					<p class="goal">{version.goal}</p>
-					<b>做完的條件</b>
-					<ul>
-						{#each version.done as item, index (index)}<li>{item}</li>{/each}
-					</ul>
-					<p><b>什麼時候停：</b>額度用完，或跑滿 {version.stop.max_hours} 小時{#if view.endsAt}（到 {endTime(view.endsAt)}）{/if}就停。</p>
-					<p>
-						<b>參謀可以替你決定：</b>{SCOPE_KEYS.filter((key) => version.scope[key])
-							.map((key) => SCOPE_LABEL[key])
-							.join('；') || '都不代決'}
-					</p>
-					<p class="muted">第 {version.version} 版{version.note ? '，依你的第一句話擬的' : ''}。</p>
-					<p class="muted layers">
-						哪一層算數：全域預設 {view.layerModes.global ? layerModeText(view.layerModes.global) : `沒有設（${MODE_LABEL.manual}）`} → 這個專案 {layerModeText(view.layerModes.project)} → 這個主控 {layerModeText(view.layerModes.controller)}。<b>生效的是「{FROM_LABEL[view.layer]}」。</b>
-					</p>
-					<div><button type="button" disabled={updating || testDevice.view !== null} onclick={() => (unattendedUi.form = { controllerId, editing: true })}>修改</button></div>
-				</div>
-			{/if}
+		<button type="button" class="summary" aria-expanded={opened} onclick={() => (opened = !opened)}>
+			<span class="line"><b>目標：</b>{version.goal} · 條件 {version.done.length} 條</span>
+			<span class="chevron" class:open={opened}><ChevronRight size="1em" /></span>
+		</button>
+		{#if opened}
+			<div class="details">
+				<p class="goal">{version.goal}</p>
+				<b>做完的條件</b>
+				<ul>
+					{#each version.done as item, index (index)}<li>{item}</li>{/each}
+				</ul>
+				<p><b>什麼時候停：</b>額度用完，或跑滿 {version.stop.max_hours} 小時{#if view.endsAt}（到 {endTime(view.endsAt)}）{/if}就停。</p>
+				<p>
+					<b>參謀可以替你決定：</b>{SCOPE_KEYS.filter((key) => version.scope[key])
+						.map((key) => SCOPE_LABEL[key])
+						.join('；') || '都不代決'}
+				</p>
+				<p class="muted">第 {version.version} 版。</p>
+				<p class="muted layers">
+					哪一層算數：全域預設 {view.layerModes.global ? layerModeText(view.layerModes.global) : `沒有設（${MODE_LABEL.manual}）`} → 這個專案 {layerModeText(view.layerModes.project)} → 這個主控 {layerModeText(view.layerModes.controller)}。<b>生效的是「{FROM_LABEL[view.layer]}」。</b>
+				</p>
+				<div><button type="button" disabled={updating || testDevice.view !== null} onclick={() => (unattendedUi.form = { controllerId, editing: true })}>修改</button></div>
+			</div>
 		{/if}
 	</div>
 {/if}
@@ -114,10 +109,6 @@
 	}
 	.sizer {
 		visibility: hidden;
-	}
-	.waiting {
-		margin: 0;
-		color: var(--muted);
 	}
 	.summary {
 		display: flex;
