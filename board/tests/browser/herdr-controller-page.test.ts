@@ -186,7 +186,7 @@ for (const width of [1280, 390]) {
 		await openAgent('s-lead');
 		await tab.until(leadPage, "the controller's header");
 		expect(await tab.eval(`document.querySelector('[data-middle="agents"]').getAttribute('aria-pressed')`)).toBe('true');
-		expect(await tab.eval(TABS)).toEqual(['對話紀錄', '終端', '回報', '工作總表', '送出紀錄', '預先授權', '操作紀錄']);
+		expect(await tab.eval(TABS)).toEqual(['對話紀錄', '回顧', '終端', '工作總表', '送出紀錄', '預先授權', '操作紀錄']);
 		const detail = await tab.eval<string>(`document.querySelector('.detail').innerText`);
 		// Its phase, its questions' bars and its close.
 		expect(detail).toContain(SAID.noReply);
@@ -205,8 +205,8 @@ for (const width of [1280, 390]) {
 		expect(await tab.eval(FITS)).toBe(true);
 
 		// Each tab shows its records.
-		await tab.eval(click('.detail [role="tablist"]', '回報'));
-		await tab.until(`document.querySelector('#panel-reports:not([hidden])')?.innerText.includes(${JSON.stringify(SAID.done2)})`, 'the reports');
+		await tab.eval(click('.detail [role="tablist"]', '回顧'));
+		await tab.until(`document.querySelector('#panel-review:not([hidden])')?.innerText.includes(${JSON.stringify(SAID.done2)})`, 'the reports');
 		await tab.eval(click('.detail [role="tablist"]', '送出紀錄'));
 		await tab.until(`!!document.querySelector('#panel-sent:not([hidden])')`, 'the sent log');
 		await tab.eval(click('.detail [role="tablist"]', '操作紀錄'));
@@ -218,7 +218,7 @@ for (const width of [1280, 390]) {
 		await openAgent('s-luna');
 		await tab.until(`document.querySelector('.detail .profile h2')?.innerText === 'moon'`, "the idle controller's header");
 		expect(await tab.eval<string>(`document.querySelector('.detail .profile').innerText`)).toContain('閒置');
-		expect(await tab.eval(TABS)).toEqual(['對話紀錄', '終端', '回報', '工作總表', '送出紀錄', '預先授權', '操作紀錄']);
+		expect(await tab.eval(TABS)).toEqual(['對話紀錄', '回顧', '終端', '工作總表', '送出紀錄', '預先授權', '操作紀錄']);
 		await tab.until(`document.querySelectorAll('.history li.report article').length === 1`, 'its report card');
 
 		// An ordinary agent's page is as it was.
@@ -231,7 +231,7 @@ for (const width of [1280, 390]) {
 		await tab.until(`!document.querySelector('.detail button.translate')`, 'no translation button on the log tab');
 		await tab.eval(`document.querySelector('#agent-tab-transcript').click()`);
 		expect(await tab.eval(`!!document.querySelector('.detail .tabbar > button.translate')`)).toBe(true);
-		expect(await tab.eval(`!!document.querySelector('.detail .questions, .history li.report, #panel-reports')`)).toBe(false);
+		expect(await tab.eval(`!!document.querySelector('.detail .questions, .history li.report, #panel-review')`)).toBe(false);
 		await tab.until(`!!document.querySelector('.dock .pill-slot [data-pick="model"]')`, "the agent's model picker");
 		expect(await tab.eval(FITS)).toBe(true);
 	}, 60_000);
@@ -258,7 +258,7 @@ test.skipIf(!CHROME)('on the 終端 tab the header, its close and its questions 
 	expect(await tab.eval<string>(`document.querySelector('.detail .screen-bar').innerText`)).toContain('2 題待決');
 	await tab.eval(click('.detail .screen-bar', '展開'));
 	await tab.until(`!!document.querySelector('.detail .profile') && !!document.querySelector('.detail .questions') && !!document.querySelector('.detail [data-action="close"]')`, 'the card unfolded');
-	await tab.eval(click('.detail [role="tablist"]', '回報'));
+	await tab.eval(click('.detail [role="tablist"]', '回顧'));
 	await tab.until(`!document.querySelector('.detail .screen-bar') && !!document.querySelector('.detail .profile')`, 'the card back');
 	expect(await tab.eval(FITS)).toBe(true);
 }, 60_000);
@@ -441,10 +441,10 @@ for (const width of [1280, 390]) {
 		await visit(width, '?agent=s-lead');
 		await tab.until(`${leadPage} && ${CARDS_IN}`, 'the cards');
 		expect(await tab.eval<string>(`${historyCard('report', SAID.done2)}.innerText`)).toContain('標為已讀');
-		await tab.eval(click('.detail [role="tablist"]', '回報'));
-		await tab.until(`!!document.querySelector('#panel-reports:not([hidden]) .row')`, 'the report list');
+		await tab.eval(click('.detail [role="tablist"]', '回顧'));
+		await tab.until(`!!document.querySelector('#panel-review:not([hidden]) .row')`, 'the report list');
 		const clicked = Date.now();
-		await tab.eval(click('#panel-reports', SAID.done2));
+		await tab.eval(click('#panel-review', SAID.done2));
 		await tab.until(`!document.querySelector('#panel-transcript').hidden && ${OPENED}?.innerText.includes(${JSON.stringify(SAID.done2)})`, 'the report in the conversation');
 		await tab.until(`${OPENED}.innerText.includes('已讀（')`, 'read by the click');
 		// At once, not after 6 s seen.
@@ -481,8 +481,8 @@ for (const width of [1280, 390]) {
 		expect(await unread()).toBe(true);
 
 		// Off screen (another tab) and back: counted again.
-		await tab.eval(click('.detail [role="tablist"]', '回報'));
-		await tab.until(`!!document.querySelector('#panel-reports:not([hidden]) .row')`, 'the report list');
+		await tab.eval(click('.detail [role="tablist"]', '回顧'));
+		await tab.until(`!!document.querySelector('#panel-review:not([hidden]) .row')`, 'the report list');
 		await tab.eval(click('.detail [role="tablist"]', '對話紀錄'));
 		await tab.until(`!document.querySelector('#panel-transcript').hidden && !!${done2}`, 'the conversation again');
 		await tab.eval(`${done2}.scrollIntoView({ block: 'center' })`);
@@ -495,7 +495,7 @@ for (const width of [1280, 390]) {
 test.skipIf(!CHROME)("the controller's information page is as it was: no operation record, reports as marked text", async () => {
 	await visit(1280, '?controller=s-lead');
 	await tab.until(`${leadPage} && document.querySelectorAll('.history li.asking article').length === 2`, 'the information page');
-	expect(await tab.eval(TABS)).toEqual(['對話紀錄', '終端', '回報', '工作總表', '送出紀錄', '預先授權']);
+	expect(await tab.eval(TABS)).toEqual(['對話紀錄', '回顧', '終端', '工作總表', '送出紀錄', '預先授權']);
 	expect(await tab.eval(`!!document.querySelector('.history li.report')`)).toBe(false);
 	expect(await tab.eval(`document.querySelectorAll('.history li.said.reported').length`)).toBe(2);
 	expect(await tab.eval(`!!document.querySelector('.dock .pill-slot [data-pick="model"]')`)).toBe(false);

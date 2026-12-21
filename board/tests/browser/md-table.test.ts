@@ -52,16 +52,16 @@ type Measured = { cells: { width: number; lines: number }[]; scrolls: boolean; b
 for (const width of [1280, 390]) {
 	test.skipIf(!CHROME)(`${width}px: columns are at least five characters, long cells about three lines, wide tables scroll inside`, async () => {
 		await browser?.close();
-		browser = await launchChrome({ screen: `document.querySelector('#panel-reports')?.innerHTML.slice(0, 1500)` });
+		browser = await launchChrome({ screen: `document.querySelector('#panel-review')?.innerHTML.slice(0, 1500)` });
 		tab = browser.tab;
 		const [name, value] = cookie.split('=');
 		await tab.send('Network.setCookie', { name, value, url: fixture.url });
 		await tab.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 761 });
 		await tab.navigate(`${fixture.url}/?controller=${luna.session_id}`);
 		await tab.until(`document.querySelector('.detail [role="tablist"]')`, 'the controller page');
-		await tab.eval(`[...document.querySelectorAll('.detail [role="tab"]')].find((b) => b.innerText.includes('回報')).click()`);
+		await tab.eval(`[...document.querySelectorAll('.detail [role="tab"]')].find((b) => b.innerText.includes('回顧')).click()`);
 		// Clicked again until the board, still starting, takes it.
-		await tab.until(`(document.querySelector('.md table') || document.querySelector('#panel-reports .row .main')?.click(), document.querySelectorAll('.md table').length > 0)`, 'the report open');
+		await tab.until(`(document.querySelector('.md table') || document.querySelector('#panel-review .row .main')?.click(), document.querySelectorAll('.md table').length > 0)`, 'the report open');
 		const [narrow, wide] = await tab.eval<Measured>(MEASURE);
 		for (const table of [narrow, wide]) {
 			expect(table.pageFits).toBe(true);

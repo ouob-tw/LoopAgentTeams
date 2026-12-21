@@ -11,7 +11,7 @@ import { listControllers, pruneReports, readAnswered, readLedgers, readQuestions
 import { createFileCache } from './read-cache.ts';
 import { loadInboxState, saveInboxState, type InboxState } from './inbox-state.ts';
 import { loadDelegatedSeen, markDelegatedSeen, type DelegatedSeen } from './delegated-state.ts';
-import { delegatedOf, seenKey, withSeen } from '../board/delegated.ts';
+import { delegatedOf, reviewCardsOf, seenKey, withSeen } from '../board/delegated.ts';
 import { answeredOf, answeredSources, archiveDue, buildSnapshot, dropSessions, expiredSessions, ledgerSources, mark, processedPage, recentReports, type MarkResult, type RecentReport, type Sources, unattendedSources, withRecorded } from './model.ts';
 import type { UnattendedView } from '../board/unattended.ts';
 import { createReportReader, type ReportFile } from './reports.ts';
@@ -997,7 +997,7 @@ function createBoard(): Board {
 		sources: readSources,
 		mark: async (key, read) => publish(await readSources(), { key, read })!,
 		async markDelegatedSeen(controllerId, cardId) {
-			const listed = (from: BoardSnapshot) => everyController(from).some((controller) => controller.id === controllerId && delegatedOf(controller).some((card) => card.id === cardId));
+			const listed = (from: BoardSnapshot) => everyController(from).some((controller) => controller.id === controllerId && [...delegatedOf(controller), ...reviewCardsOf(controller)].some((card) => card.id === cardId));
 			// A card written a moment ago may not be in the last read yet: read once more before refusing.
 			if (!listed(await board.current()) && !listed(await board.refresh())) return 'unknown';
 			lastSeen = markDelegatedSeen(config.stateDir, seenKey(controllerId, cardId), config.now());

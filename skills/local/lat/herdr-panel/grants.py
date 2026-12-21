@@ -115,24 +115,70 @@ def board_version(version):
     return version
 
 
-def review(workspace, sid, number, versions, path):
-    """Project common decision records directly. No second copy of the review on disk."""
-    if not versions:
-        return dict(status='ok', path=None)
+def ballot_opinions(text, chosen):
+    """Every advisor's last vote of the record's `## Ballots` log, dissent and a failed ballot
+    included, or [] when it has none. A vote counts as agreeing when it is the chosen answer: the
+    option letter, or the whole free-text answer. A failed ballot is `missing`, not dissent."""
+    section = re.search(r'^## Ballots\n(.*?)(?=^## |\Z)', text, re.M | re.S)
+    if not section:
+        return []
+    chosen = chosen.strip()
+    final = {}
+    for _, tool, model, vote, _, why in re.findall(r'^- (\d+) (\S+) (\S+) (.+?) must_ask=(\S+) — (.*)$', section[1], re.M):
+        final[(tool, model)] = (vote, why)
+    opinions = []
+    for (tool, model), (vote, why) in final.items():
+        if vote == 'failed':
+            stance, why = 'missing', ''
+        else:
+            stance = 'agree' if vote == chosen or chosen.startswith(vote + ' ') else 'disagree'
+        opinions.append(dict(who=f'{tool}（{tool} {model}）', stance=stance, vote=None if vote == 'failed' else vote, text=why))
+    return opinions
+
+
+def legacy_opinions(text, chosen):
+    """Records from before the ballot log: `- tool（投 A），model：reason`."""
+    letter = chosen.split(' ', 1)[0]
+    return [dict(who=f'{tool}，{model}', stance='agree' if tool.endswith(f'（投 {letter}）') else 'disagree', text=why)
+            for tool, model, why in re.findall(r'^- (\S+?（[^）]*）)，([^：\n]+)：(.+)', text, re.M)]
+
+
+def settled_item(key, data, text, title, since):
+    """An advisor-resolved decision of this round as a review item (#984), or None. Its record
+    carries no grant, so the round is told by when it was asked."""
+    asked_at = parse(data['asked-at']) if re.match(r'\d{4}-', data.get('asked-at', '')) else None
+    began = parse(since) if since else None
+    if data.get('status') != 'advisor-resolved' or 'choice' not in data or (began and asked_at and asked_at < began):
+        return None
+    opinions = ballot_opinions(text, data['choice']) or legacy_opinions(text, data['choice'])
+    decision = data['choice'].strip()
+    return dict(id=key, title=title, question=data.get('question'), decision=decision, kind='advisor-resolved',
+                grant_version=0, opinions=opinions, checks=[], sample=None, revert_to=None, state='open',
+                state_label=data.get('settled-by', '照這樣做了'), answered_at=None, answer=None)
+
+
+def review(workspace, sid, number, versions, path, since=None):
+    """Project common decision records directly. No second copy of the review on disk.
+    ``settlements``: the round's advisor-resolved decisions, with or without a grant (#984)."""
     goals = [dict(board_version(v), source_label=SOURCE_LABELS.get(v['source'], v['source']),
                   max_hours=v['stop']['max_hours'],
                   end_label=END_LABELS.get(v['end_reason']),
                   scope=[label for key, label in SCOPE_LABELS.items() if v['scope'].get(key)])
              for v in versions]
-    asked, items = [], []
+    asked, items, settlements = [], [], []
     kinds = {word: kind for _, kind, word in grants.SCOPES.values()}
     for key, data in sorted(lat_ask.records(workspace, sid)):
         match = re.fullmatch(fr'r{number} v(\d+)', data.get('grant', ''))
-        if not match:
+        if not match and data.get('status') != 'advisor-resolved':
             continue
         text = lat_ask.decision(workspace, key).read_text()
         heading = re.match(r'^# (.+)', text)
         title = (heading[1].removeprefix(key).strip() if heading else '') or data.get('question', key)
+        settled = settled_item(key, data, text, title, since)
+        if settled:
+            settlements.append(settled)
+        if not match:
+            continue
         answer = re.findall(r'^- 答覆：(.+)', text, re.M)
         dates = re.findall(r'^## 答覆（r\d+，[^，]+，(.+)）$', text, re.M)
         answered_at = dates[-1] if dates and answer else None
@@ -142,7 +188,8 @@ def review(workspace, sid, number, versions, path):
             opinions = [dict(who=who, stance=stance, text=why) for who, stance, why in
                         re.findall(r'^(?:- )?(\S+?（[^）]*）)：\s*(agree|disagree)\s*；\s*(.+)', text, re.M)]
             state, label = ('overturned', '已由你推翻') if answer else ('open', '照這樣做了')
-            items.append(dict(id=key, title=title, question=data.get('question'), decision=decision, did=decision,
+            ballots = ballot_opinions(text, data.get('choice', ''))
+            items.append(dict(id=key, title=title, ballots=ballots, question=data.get('question'), decision=decision, did=decision,
                               kind=kind, grant_version=int(match[1]), opinions=opinions,
                               checks=re.findall(r'^- (.+ ← .+)', text, re.M), sample=data.get('sample'),
                               revert_to=data.get('revert'), state=state, answered_at=answered_at,
@@ -152,8 +199,9 @@ def review(workspace, sid, number, versions, path):
             asked.append(dict(id=key, title=title, state='open' if data['status'] == 'pending' else 'answered',
                               answered_at=answered_at,
                               answer=answer[-1] if answer else None))
-    view = dict(goals=goals, asked=asked, items=items, grant=goals[-1]['goal'])
-    return dict(status='ok', path=str(path) if items or asked else None, view=view,
+    view = dict(goals=goals, asked=asked, items=items, settlements=settlements,
+                grant=goals[-1]['goal'] if goals else '')
+    return dict(status='ok', path=str(path) if items or asked or settlements else None, view=view,
                 body_sha=sha256(json.dumps(view, sort_keys=True).encode()).hexdigest())
 
 
@@ -193,7 +241,7 @@ def journal_command(args, record):
                           last_end=board_version(versions[-1]) if versions and not current else None,
                           ends_at=deadline(versions).isoformat() if current else None)
         elif args.command == 'review':
-            result = review(workspace, sid, number, versions, path)
+            result = review(workspace, sid, number, versions, path, record.get('started_at_utc'))
         elif record['status'] != 'active':
             raise Refused('Only an active session can change its grant')
         else:
@@ -252,7 +300,7 @@ def main():
     if record is None:
         return no_record(args)
     result = journal_command(args, record)
-    if args.command == 'status' and (result.get('version') or result.get('last_end')):
+    if args.command == 'status':
         directory = Path(record['decisions_path'])
         result['files'] += [str(directory), *map(str, directory.glob('*.md'))]
     return result

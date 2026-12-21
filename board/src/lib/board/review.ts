@@ -1,7 +1,7 @@
 // A round's unattended review as the board shows it: what `lat-unattended review show --json`
 // prints, kept to what a page needs, and the words of the message 推翻 sends. The review tab
 // groups them (reviewGroups).
-import { cardsFrom, shortTime, unseenCount, type DelegatedCard } from './delegated.ts';
+import { cardsFrom, shortTime, unseenReviewCards, type DelegatedCard } from './delegated.ts';
 import type { UnattendedView } from './unattended.ts';
 
 export interface ReviewGoal {
@@ -32,6 +32,8 @@ export interface Review {
 	goals: ReviewGoal[];
 	/** The delegated items in full, in the review's order (the review tab's 代決 rows). */
 	delegated: DelegatedCard[];
+	/** The round's advisor-resolved decisions (#984): listed with or without a grant. */
+	settlements: DelegatedCard[];
 	/** The questions asked during this round's grant, in the tool's order. */
 	asked: AskedQuestion[];
 	/** Sources the tool could not read, and a line for review items the board could not show. */
@@ -67,6 +69,7 @@ export function reviewFrom(payload: unknown): Review | null {
 			};
 		}),
 		delegated,
+		settlements: cardsFrom(view.settlements),
 		asked: list(view.asked).flatMap((raw): AskedQuestion[] => {
 			const asked = record(raw);
 			if (typeof asked.id !== 'string') return [];
@@ -80,11 +83,12 @@ export function reviewFrom(payload: unknown): Review | null {
 /** The review tab's groups, in order (#664); a group with nothing in it is left out by the page.
  *  `fresh`: the IDs of the delegated cards the controller page still lists as not seen (a grant
  *  ending takes them off it). */
-export function reviewGroups(review: Pick<Review, 'delegated' | 'asked'>, fresh: ReadonlySet<string>) {
+export function reviewGroups(review: Pick<Review, 'delegated' | 'settlements' | 'asked'>, fresh: ReadonlySet<string>) {
 	const unseen = review.delegated.filter((card) => card.state === 'open' && fresh.has(card.id));
 	return {
 		unseen,
 		settled: review.delegated.filter((card) => !unseen.includes(card)),
+		settlements: review.settlements,
 		asked: review.asked
 	};
 }
@@ -114,18 +118,20 @@ export function overturnWords(card: Pick<DelegatedCard, 'id' | 'title' | 'answer
 }
 
 /** A card that is no longer new, as the review tab says it: left alone it counts as agreed. */
-export function settledLabel(card: Pick<DelegatedCard, 'id' | 'title' | 'state' | 'answer' | 'answeredAt'>): string {
+export function settledLabel(card: Pick<DelegatedCard, 'id' | 'title' | 'kind' | 'state' | 'answer' | 'answeredAt'>): string {
+	// A settlement keeps no record of an overturn, so seen is all that can be said of it.
+	if (card.kind === 'advisor-resolved') return '已看過';
 	if (card.state !== 'overturned') return '沒推翻，算同意';
 	const when = card.answeredAt ? `（${shortTime(card.answeredAt)}）` : '';
 	const words = overturnWords(card);
 	return `已由你推翻${when}${words ? `：${words}` : ''}`;
 }
 
-/** The 回顧 tab's number (#664): what still needs the user: 代決 not opened yet, questions asked
+/** The 回顧 tab's number (#664): what still needs the user: 代決 and advisor settlements not opened yet, questions asked
  *  during the grant and not answered (only while the controller can still take an answer). Null
  *  without a review. */
 export function reviewTabCount(controller: { unattended: UnattendedView }, inactive: boolean): number | null {
 	const review = 'review' in controller.unattended ? controller.unattended.review : undefined;
 	if (review?.state !== 'ok') return null;
-	return unseenCount(controller) + (inactive ? 0 : review.askedOpen);
+	return unseenReviewCards(controller) + (inactive ? 0 : review.askedOpen);
 }

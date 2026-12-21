@@ -323,9 +323,10 @@ def board_unattended(controllers, seconds=LEDGERS_SECONDS):
             return {"session_id": session_id, "status": "error", "reason": _TIME_UP}
         result = unattended_tool(["status", f"--workspace={workspace}", f"--session-id={session_id}"],
                                  timeout=left)
-        if result.get("status") == "ok" and (result.get("version") or result.get("last_end")):
-            # The round had a grant, so it may have a review: its summary rides with the status, and
-            # its file joins the files to watch, so a change to it reaches the board's pages.
+        if result.get("status") == "ok":
+            # The round may have a review, with a grant or not (advisor settlements, #984): its
+            # summary rides with the status, and its file joins the files to watch, so a change to
+            # it reaches the board's pages.
             result["review"], path = review_summary(workspace, session_id, deadline - time.monotonic())
             if path and path not in result["files"]:
                 result["files"].append(path)
@@ -339,6 +340,14 @@ def board_unattended(controllers, seconds=LEDGERS_SECONDS):
 DELEGATED_KINDS = ("proxy-confirmed", "assumed", "prototype-decided")
 CARD_FIELDS = ("id", "kind", "title", "question", "decision", "opinions", "revert_to", "checks",
                "sample", "state", "state_label", "grant_version")
+
+
+def round_delegated_cards(view):
+    """Every 代決 of the round, also those a grant ending took off the controller page: the review
+    tab counts and marks them seen (#984). The page's strip still uses ``delegated_cards``."""
+    items = view.get("items") if isinstance(view.get("items"), list) else []
+    return [{key: item.get(key) for key in CARD_FIELDS} for item in items
+            if isinstance(item, dict) and item.get("kind") in DELEGATED_KINDS]
 
 
 def delegated_cards(view):
@@ -355,6 +364,14 @@ def delegated_cards(view):
     return [{key: item.get(key) for key in CARD_FIELDS} for item in items
             if isinstance(item, dict) and item.get("kind") in DELEGATED_KINDS
             and isinstance(item.get("grant_version"), int) and item["grant_version"] > last_end]
+
+
+def settlement_cards(view):
+    """The round's advisor-resolved decisions as cards (#984): the review tab lists them with or
+    without an unattended grant."""
+    items = view.get("settlements") if isinstance(view.get("settlements"), list) else []
+    return [{key: item.get(key) for key in CARD_FIELDS} for item in items
+            if isinstance(item, dict) and item.get("kind") == "advisor-resolved"]
 
 
 def review_summary(workspace, session_id, seconds):
@@ -382,7 +399,8 @@ def review_summary(workspace, session_id, seconds):
     asked_open = sum(1 for question in asked
                      if isinstance(question, dict) and question.get("state") == "open")
     return {"state": "ok", "path": path, "count": len(items),
-            "asked_open": asked_open, "stamp": stamp, "delegated": delegated_cards(view)}, path
+            "asked_open": asked_open, "stamp": stamp, "delegated": delegated_cards(view),
+            "round_delegated": round_delegated_cards(view), "settlements": settlement_cards(view)}, path
 
 
 def board_review(workspace, session_id, seconds=LEDGERS_SECONDS):

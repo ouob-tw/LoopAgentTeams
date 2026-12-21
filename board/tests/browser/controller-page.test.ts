@@ -99,18 +99,20 @@ test.skipIf(!CHROME)('the header names the controller and its phase; the details
 test.skipIf(!CHROME)('the tabs: conversation first, report count, switched by click and by the arrow keys, wrapping round', async () => {
 	await visit(1280);
 	const tabs = await tab.eval<{ text: string; selected: boolean }[]>(TABS);
-	expect(tabs.map((entry) => entry.text.replace(/ \d+$/, ''))).toEqual(['對話紀錄', '終端', '回報', '工作總表', '送出紀錄', '預先授權']);
-	expect(tabs[2].text).toBe('回報 2');
+	expect(tabs.map((entry) => entry.text.replace(/ \d+$/, ''))).toEqual(['對話紀錄', '回顧', '終端', '工作總表', '送出紀錄', '預先授權']);
+	expect(tabs[1].text).toBe('回顧 2');
 	expect(tabs.map((entry) => entry.selected)).toEqual([true, false, false, false, false, false]);
 	expect(await tab.eval(SHOWN)).toEqual(['panel-transcript']);
 
-	await tab.eval(`${tabButton('回報')}.click()`);
-	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-reports"]'`, 'the reports panel');
-	const reports = await tab.eval<string>(`document.querySelector('#panel-reports').innerText`);
+	await tab.eval(`${tabButton('回顧')}.click()`);
+	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-review"]'`, 'the review panel (reports)');
+	const reports = await tab.eval<string>(`document.querySelector('#panel-review').innerText`);
 	expect(reports).toContain('交付第一張票');
 	expect(reports).toContain('交付第二張票');
 
 	const key = (name: string) => `document.querySelector('.detail [role="tablist"]').dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(name)}, bubbles: true }))`;
+	await tab.eval(key('ArrowRight'));
+	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-screen"]'`, 'the screen panel');
 	await tab.eval(key('ArrowRight'));
 	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-ledger"]'`, 'the ledger panel');
 	expect((await tab.eval<{ focused: boolean }[]>(TABS)).map((entry) => entry.focused)).toEqual([false, false, false, true, false, false]);
@@ -122,7 +124,7 @@ test.skipIf(!CHROME)('the tabs: conversation first, report count, switched by cl
 	await tab.eval(key('ArrowRight'));
 	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-transcript"]'`, 'the conversation, wrapped round');
 	await tab.eval(key('ArrowRight'));
-	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-screen"]'`, 'the screen panel, after the conversation');
+	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-review"]'`, 'the review panel, after the conversation');
 	await tab.eval(key('ArrowLeft'));
 	await tab.eval(key('ArrowLeft'));
 	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-preauth"]'`, 'the pre-authorization panel, wrapped back');
@@ -134,9 +136,9 @@ test.skipIf(!CHROME)("a report row opens the report in the conversation; a quest
 	expect(bar).toContain('待決：要不要先合併');
 	expect(bar).toContain('作答 ›');
 
-	await tab.eval(`${tabButton('回報')}.click()`);
-	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-reports"]'`, 'the reports panel');
-	await tab.eval(`[...document.querySelectorAll('#panel-reports button')].find((b) => b.innerText.includes('交付第一張票')).click()`);
+	await tab.eval(`${tabButton('回顧')}.click()`);
+	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-review"]'`, 'the review panel (reports)');
+	await tab.eval(`[...document.querySelectorAll('#panel-review button')].find((b) => b.innerText.includes('交付第一張票')).click()`);
 	await tab.until(`location.search.startsWith('?item=') && !location.search.startsWith('?item=q')`, 'the report');
 	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-transcript"]'`, 'the conversation, opened at the report');
 
@@ -175,8 +177,8 @@ test.skipIf(!CHROME)("at a phone's width the tabs share the width and nothing sc
 		if (entry.width > share + 1) expect(entry.width).toBeCloseTo(entry.natural, 0);
 	}
 	expect(await tab.eval(FITS)).toBe(true);
-	await tab.eval(`${tabButton('回報')}.click()`);
-	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-reports"]'`, 'the reports panel');
+	await tab.eval(`${tabButton('回顧')}.click()`);
+	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-review"]'`, 'the review panel (reports)');
 	expect(await tab.eval(FITS)).toBe(true);
 }, 60_000);
 
@@ -315,9 +317,9 @@ test.skipIf(!CHROME)("at a phone's width the tag shows the duty; a long press ex
 
 test.skipIf(!CHROME)('opened at a report, another tab stays open when the board data refreshes, and a new opening comes back to the conversation', async () => {
 	await visit(1280);
-	await tab.eval(`${tabButton('回報')}.click()`);
-	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-reports"]'`, 'the reports panel');
-	await tab.eval(`[...document.querySelectorAll('#panel-reports button')].find((b) => b.innerText.includes('交付第一張票')).click()`);
+	await tab.eval(`${tabButton('回顧')}.click()`);
+	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-review"]'`, 'the review panel (reports)');
+	await tab.eval(`[...document.querySelectorAll('#panel-review button')].find((b) => b.innerText.includes('交付第一張票')).click()`);
 	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-transcript"]'`, 'the conversation, opened at the report');
 
 	await tab.eval(`${tabButton('工作總表')}.click()`);
@@ -325,12 +327,12 @@ test.skipIf(!CHROME)('opened at a report, another tab stays open when the board 
 	// New data reaches the page: the same report comes back as a new object.
 	fixture.report(luna.session_id, { tag: 'DONE', summary: '交付第三張票', hcom_name: 'luna', workspace: luna.workspace });
 	await fixture.refresh(cookie);
-	await tab.until(`${tabButton('回報')}.innerText.includes('3')`, 'the new report counted');
+	await tab.until(`${tabButton('回顧')}.innerText.includes('3')`, 'the new report counted');
 	await sleep(300);
 	expect(await tab.eval(SHOWN)).toEqual(['panel-ledger']);
 
-	await tab.eval(`${tabButton('回報')}.click()`);
-	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-reports"]'`, 'the reports panel');
-	await tab.eval(`[...document.querySelectorAll('#panel-reports button')].find((b) => b.innerText.includes('交付第一張票')).click()`);
+	await tab.eval(`${tabButton('回顧')}.click()`);
+	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-review"]'`, 'the review panel (reports)');
+	await tab.eval(`[...document.querySelectorAll('#panel-review button')].find((b) => b.innerText.includes('交付第一張票')).click()`);
 	await tab.until(`JSON.stringify(${SHOWN}) === '["panel-transcript"]'`, 'the conversation, opened at the report again');
 }, 60_000);
