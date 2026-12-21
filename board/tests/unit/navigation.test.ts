@@ -563,3 +563,24 @@ test('a controller page off the roster turns into the page its agent is found on
 	expect(viewOf(controller, { ...gone, agents: [], asks: [{ sessionId: 's-c' }], left: pages.left })).toEqual({ kind: 'agent', id: 's-c' });
 	expect(pages.pageOf('s-c', { agents: [], asks: [{ sessionId: 's-c' }] })?.source).toBe('left');
 });
+
+test('the 示意頁 tab and a demo are in the address; the 分享 button\'s link opens the same screen', () => {
+	const demo: Place = { kind: 'demo', name: 'my-demo.v2' };
+	expect(searchOf(demo)).toBe('?demo=my-demo.v2');
+	expect(searchOf(null, 'demos')).toBe('?tab=demos');
+	for (const query of ['?demo=my-demo.v2', '?demo-share=my-demo.v2']) {
+		const params = new URLSearchParams(query);
+		expect(samePlace(placeIn(params), demo)).toBe(true);
+		expect(tabIn(params)).toBe('demos');
+	}
+	expect(tabIn(new URLSearchParams('?tab=demos'))).toBe('demos');
+	// A demo opened beside another tab says that tab.
+	expect(searchOf(demo, 'inbox')).toBe('?demo=my-demo.v2&tab=inbox');
+	// A name no demo has is no place and no tab: it is never shown back.
+	for (const bad of ['?demo=<b>x</b>', '?demo-share=../etc', '?demo=A_B', `?demo-share=${'a'.repeat(65)}`]) {
+		const params = new URLSearchParams(bad);
+		expect(placeIn(params)).toBeNull();
+		expect(tabIn(params)).toBeNull();
+	}
+	expect(viewOf(demo, { kept: new Map(), items: [], controllers: [] })).toEqual(demo);
+});

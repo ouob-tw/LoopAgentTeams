@@ -75,7 +75,9 @@
 	import Roster from '#lib/components/Roster.svelte';
 	import RosterRail from '#lib/components/RosterRail.svelte';
 	import Settings from '#lib/components/Settings.svelte';
-	import { demoShareIn } from '#lib/board/demo-share-link.ts';
+	import { demoPages } from '#lib/board/demo-pages.svelte.ts';
+	import DemoList from '#lib/components/DemoList.svelte';
+	import DemoDetail from '#lib/components/DemoDetail.svelte';
 	import UnattendedDrawer from '#lib/components/UnattendedDrawer.svelte';
 	import Toasts from '#lib/components/Toasts.svelte';
 	import DirectKept from '#lib/components/DirectKept.svelte';
@@ -144,12 +146,11 @@
 	onMount(() => appearance.restore());
 	onMount(() => voice.restore());
 	let settings: Settings;
-	// A demo page's 分享 button opens the board at that demo's share switch (demo-share-button.ts).
-	// The address is read before the board's first history entry replaces it with the list's.
-	const demoShareAt = typeof location !== 'undefined' ? demoShareIn(location.search) : null;
-	onMount(() => {
-		if (demoShareAt) settings.open({ demo: demoShareAt });
-	});
+	// A demo page's 分享 button opens the board at the 示意頁 tab with that demo selected
+	// (`/?demo-share=<name>`, navigation.ts reads it like `?demo=<name>`). The list of demos is read
+	// at the start, for the tab's count, and again each time the tab or one of its demos is shown.
+	onMount(() => void demoPages.load());
+	const openDemo = (name: string) => navigation.go({ kind: 'demo', name }, true);
 
 	/** Drag a column's right border. Only a real move changes the width, so a double click is free to reset it. */
 	function drag(event: PointerEvent, column: Column) {
@@ -305,6 +306,13 @@
 		if (shown?.kind !== 'controller') return shown;
 		const fallback = viewAt(shown);
 		return fallback?.kind === 'agent' ? fallback : shown;
+	});
+	const demoName = $derived(view?.kind === 'demo' ? view.name : null);
+	let demosShown = false;
+	$effect(() => {
+		const on = middle === 'demos' || demoName !== null;
+		if (on && !demosShown) untrack(() => void demoPages.load());
+		demosShown = on;
 	});
 	// An agent the page knows nothing of may be one an older automation run recorded (#857): ask the
 	// board, and show its page once it says so.
@@ -818,7 +826,8 @@
 		{ id: 'quota', label: '額度' },
 		{ id: 'automation', label: '週期任務' },
 		{ id: 'events', label: '事件任務' },
-		{ id: 'resource', label: '資源' }
+		{ id: 'resource', label: '資源' },
+		{ id: 'demos', label: '示意頁' }
 	] as const;
 	const currentTab = $derived(middleTabs.find((tab) => tab.id === middle) ?? middleTabs[0]);
 	let tabBar = $state<HTMLElement>();
@@ -910,7 +919,7 @@
 
 <!-- A tab's number: Herdr's agents, and the event tasks waiting for their event (none: no mark). -->
 {#snippet tabCount(id: (typeof middleTabs)[number]['id'])}
-	{#if id === 'agents'}<small>{agents.length}</small>{:else if id === 'events' && eventsWaiting}<small class="waiting">{eventsWaiting}<span class="sr-only"> 個等待中</span></small>{/if}
+	{#if id === 'agents'}<small>{agents.length}</small>{:else if id === 'demos' && demoPages.sharedCount}<small>{demoPages.sharedCount}<span class="sr-only"> 頁已分享</span></small>{:else if id === 'events' && eventsWaiting}<small class="waiting">{eventsWaiting}<span class="sr-only"> 個等待中</span></small>{/if}
 {/snippet}
 
 {#snippet refresh()}
@@ -1075,6 +1084,8 @@
 				<QuotaList quota={board.quota} />
 			{:else if middle === 'resource'}
 				<ResourceList onopen={openAgent} />
+			{:else if middle === 'demos'}
+				<DemoList currentName={demoName} timeZone={clock.timeZone} now={clock.now} onopen={openDemo} />
 			{:else if middle === 'automation'}
 				<AutomationList automation={periodicAutomation} trusting={trustWaiting.tasks} currentId={taskId} onopen={openTask} onnew={() => navigation.go({ kind: 'automation-edit', id: null }, true)} />
 			{:else if middle === 'events'}
@@ -1120,7 +1131,7 @@
 		<section class="detail" bind:this={detail} tabindex="-1">
 			{#if view === null}
 				<p class="empty">
-					{middle === 'agents' ? '從 Herdr 清單選一個 Agent，看它的對話紀錄。' : middle === 'automation' || middle === 'events' ? '從清單選一個任務看內容。' : '從待辦選一則，或點主控名稱看它的資訊。'}
+					{middle === 'agents' ? '從 Herdr 清單選一個 Agent，看它的對話紀錄。' : middle === 'automation' || middle === 'events' ? '從清單選一個任務看內容。' : middle === 'demos' ? '從清單選一個示意頁，看預覽與分享設定。' : '從待辦選一則，或點主控名稱看它的資訊。'}
 				</p>
 			{:else}
 				<div class="topbar" data-covers="top">
@@ -1134,6 +1145,10 @@
 						<button class="whose" title="{shownClosed.folder} {shownClosed.hcomName ? `@${shownClosed.hcomName}` : (leftName ?? '')}" onclick={scrollToTop}>
 							<strong>{folderName(shownClosed.folder)}</strong>
 							<span class="handle">{shownClosed.hcomName ? `@${lastSegment(shownClosed.hcomName)}` : (leftName ?? '')}</span>
+						</button>
+					{:else if view.kind === 'demo'}
+						<button class="whose" onclick={scrollToTop}>
+							<strong>{demoPages.pages?.find((each) => each.name === view.name)?.title ?? view.name}</strong>
 						</button>
 					{:else if view.kind === 'alert'}
 						<button class="whose" onclick={scrollToTop}>
@@ -1190,6 +1205,10 @@
 					{:else if !navigation.seeking}
 						<p class="empty">這一則已不存在。</p>
 					{/if}
+				{:else if view.kind === 'demo'}
+					{#key view.name}
+						<DemoDetail name={view.name} timeZone={clock.timeZone} now={clock.now} />
+					{/key}
 				{:else if view.kind === 'agent'}
 					{#if agentPage?.source === 'controller'}
 						<ControllerPage {board} controller={agentPage.controller} agent={agentPage.agent} {agentItem} opens={navigation.opens} {known} {openKey} {listed} onopen={openInAgent} oncontroller={openController} />
@@ -1359,7 +1378,7 @@
 	</div>
 </div>
 
-<Settings bind:this={settings} onusagestyle={(style) => void board.setUsageStyle(style)} ontranslatemode={(mode) => void board.setTranslateMode(mode)} />
+<Settings bind:this={settings} ondemos={() => navigation.setMiddle('demos')} onusagestyle={(style) => void board.setUsageStyle(style)} ontranslatemode={(mode) => void board.setTranslateMode(mode)} />
 <UnattendedDrawer controllers={herdrControllers} />
 
 <style>

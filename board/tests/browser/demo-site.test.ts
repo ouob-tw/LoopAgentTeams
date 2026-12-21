@@ -68,7 +68,7 @@ body{margin:0;font:18px/1.6 sans-serif}
 #variants button{font:inherit;padding:6px 14px}
 </style>
 <nav id="variants">${['一眼看懂', '重點報告', '盤點', '品質標準', '實測結果', '補充條文'].map((tab) => `<button>${tab}</button>`).join('')}</nav>
-<main><h1 id="title">TAIHAKKA 客語品質資料報告</h1></main>`;
+<main><h1 id="title">TAIHAKKA 客語品質資料報告</h1></main><div style="height:3000px"></div>`;
 
 let fixture: Fixture;
 let proxy: ReturnType<typeof httpsProxy>;
@@ -183,7 +183,7 @@ test('the 分享 button stays clear of the switch bar and opens the board in a n
 			const meets = (r) => r.left < box.right && r.right > box.left && r.top < box.bottom && r.bottom > box.top;
 			const first = document.querySelector('#variants button').getBoundingClientRect();
 			return {
-				box: { right: Math.round(innerWidth - box.right), width: Math.round(box.width), height: Math.round(box.height) },
+				box: { right: Math.round(document.documentElement.clientWidth - box.right), width: Math.round(box.width), height: Math.round(box.height) },
 				offRow: Math.abs(first.top + first.height / 2 - (box.top + box.height / 2)),
 				onTop: document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === host,
 				overTabs: [...document.querySelectorAll('#variants button')].filter((tab) => meets(tab.getBoundingClientRect())).map((tab) => tab.textContent),
@@ -198,7 +198,12 @@ test('the 分享 button stays clear of the switch bar and opens the board in a n
 		expect(seen.box.width).toBeGreaterThan(60);
 		expect(seen.box.width).toBeLessThan(110);
 	}
+	// Where the reader is on the page: scrolled down, one tab chosen. The button must not disturb it.
+	await tab.eval(`(() => { history.replaceState(null, '', '#variant-3'); document.querySelectorAll('#variants button')[2].classList.add('chosen'); scrollTo(0, 400); })()`);
+	const place = `({ href: location.href, y: Math.round(scrollY), chosen: document.querySelector('#variants button.chosen')?.textContent })`;
 	const original = await tab.eval('location.href');
+	const before = await tab.eval(place);
+	expect(before).toMatchObject({ y: 400, chosen: '盤點' });
 	await tab.pointerClick('lat-demo-share');
 	const deadline = Date.now() + 10_000;
 	let opened: { webSocketDebuggerUrl: string } | undefined;
@@ -211,6 +216,8 @@ test('the 分享 button stays clear of the switch bar and opens the board in a n
 		await sleep(25);
 	}
 	expect(await tab.eval('location.href')).toBe(original);
+	await sleep(300);
+	expect(await tab.eval(place)).toEqual(before);
 	const socket = new WebSocket(opened.webSocketDebuggerUrl);
 	try {
 		await new Promise<void>((resolve, reject) => {
@@ -219,19 +226,26 @@ test('the 分享 button stays clear of the switch bar and opens the board in a n
 		});
 		const boardTab = new Tab(socket);
 		await boardTab.start();
-		await boardTab.until(`document.querySelector('dialog[aria-labelledby="settings-title"]')?.open && document.activeElement?.dataset?.demo === 'd3'`, 'the board’s settings at d3’s switch');
-		expect(await boardTab.eval(`({ marked: document.querySelector('li[aria-current="true"]')?.textContent.trim(), search: location.search })`)).toEqual({ marked: 'd3', search: '' });
+		// The 示意頁 tab with d3 selected, the settings left shut.
+		await boardTab.until(`document.querySelector('[data-middle="demos"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('button.card[aria-current="true"]')?.dataset.demo === 'd3'`, 'the 示意頁 tab at d3');
+		expect(await boardTab.eval(`({ settings: document.querySelector('dialog[aria-labelledby="settings-title"]').open, detail: document.querySelector('.detail section.demo h2')?.innerText, search: location.search })`)).toEqual({ settings: false, detail: 'd3', search: '?demo=d3' });
+		// The copied address is the demo address (LAT_BOARD_DEMO_URL), not the board's.
+		await boardTab.send('Browser.grantPermissions', { origin: proxy.origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+		await boardTab.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+		await boardTab.pointerClick('.detail section.demo button.copy');
+		await boardTab.until(`document.querySelector('.detail section.demo button.copy').innerText.includes('已複製')`, '已複製');
+		expect(await boardTab.eval<string>('navigator.clipboard.readText()')).toBe(`${proxy.originOf(NAMES[1])}/d3/`);
 	} finally {
 		socket.close();
 	}
 }, 30_000);
 
-test('a board address naming a demo that is not published says so in settings; one naming no demo at all opens the board as usual (#745)', async () => {
+test('a board address naming a demo that is not published says so on the 示意頁 tab; one naming no demo at all opens the board as usual (#994)', async () => {
 	const { tab } = await loggedInChrome('demo-site-gone');
 	await tab.navigate(`${proxy.origin}/?demo-share=gone-demo`);
-	await tab.until(`document.querySelector('dialog[aria-labelledby="settings-title"]')?.open && document.querySelector('[role="status"]')?.textContent.includes('gone-demo')`, 'the notice for gone-demo');
-	expect(await tab.eval(`document.querySelector('li[aria-current="true"]')`)).toBeNull();
+	await tab.until(`document.querySelector('.detail section.demo [role="status"]')?.innerText.includes('清單裡沒有 gone-demo，這一頁可能已經刪除。')`, 'the notice for gone-demo');
+	expect(await tab.eval(`document.querySelector('dialog[aria-labelledby="settings-title"]').open`)).toBe(false);
 	await tab.navigate(`${proxy.origin}/?demo-share=${encodeURIComponent('請到 x.com 重新登入')}`);
 	await tab.started();
-	expect(await tab.eval(`({ open: document.querySelector('dialog[aria-labelledby="settings-title"]').open, said: document.body.innerText.includes('x.com') })`)).toEqual({ open: false, said: false });
+	expect(await tab.eval(`({ said: document.body.innerText.includes('x.com'), demo: !!document.querySelector('.detail section.demo') })`)).toEqual({ said: false, demo: false });
 }, 30_000);
