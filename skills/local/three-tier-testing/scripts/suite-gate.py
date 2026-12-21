@@ -1441,6 +1441,17 @@ REMOTE_GONE_EXIT = 255  # what ssh exits with when the connection fails
 UNCONFIRMED = 'unconfirmed'
 FOLLOW_GRACE_SECONDS = 2.0  # a job's other stream may still finish after one has ended
 REMOTE_ACK = b'SUITE-GATE-ACK'  # the answer to a heartbeat, on the following ssh's stderr
+REMOVE_CONTAINER = r'''remove_container() {
+  [ -f "$1.container" ] || return 0
+  K=suite-gate-${1##*/}
+  timeout 10 docker kill "$K" >/dev/null 2>&1
+  if ! timeout 10 docker rm -f "$K" >/dev/null 2>&1; then
+    names=$(timeout 10 docker ps -a --filter "name=^/$K$" --format '{{.Names}}') || return 1
+    [ -z "$names" ] || return 1
+  fi
+  rm -f "$1.container"
+}
+'''
 # The watchdog a job runs under there (sh; args: job path prefix, time limit, silence limit,
 # heartbeat limit in whole seconds, memory cap in KiB or 0 when a user scope caps it). It
 # starts the job in its own process group and ends that whole group when the job has run
@@ -1451,9 +1462,15 @@ REMOTE_ACK = b'SUITE-GATE-ACK'  # the answer to a heartbeat, on the following ss
 # `silence`, `lost` (no heartbeat: the gate here is gone or cut off) or `memory`, followed
 # by the seconds the job ran. The times are that host's, so a gate cut off from it never
 # judges them.
-REMOTE_WATCHDOG = r'''N=$1 LIMIT=$2 SILENCE=$3 LOST=$4 MEM=$5
+REMOTE_WATCHDOG = REMOVE_CONTAINER + r'''N=$1 LIMIT=$2 SILENCE=$3 LOST=$4 MEM=$5
 start=$(date +%s)
 echo "$start" > "$N.alive"
+events=
+if [ -f "$N.container" ]; then
+  docker events --since "$start" --filter type=container --filter event=oom \
+    --filter "container=suite-gate-${N##*/}" --format '{{.Action}}' > "$N.oom" 2>/dev/null &
+  events=$!
+fi
 ( setsid /bin/sh "$N.run" </dev/null >/dev/null 2>&1 & echo $! > "$N.pid.tmp" )
 mv "$N.pid.tmp" "$N.pid"
 P=$(cat "$N.pid") size=-1 changed=$start why=
@@ -1466,7 +1483,7 @@ while [ ! -f "$N.exit" ]; do
   if [ $((t - start)) -ge "$LIMIT" ]; then why=limit
   elif [ $((t - changed)) -ge "$SILENCE" ]; then why=silence
   elif [ $((t - a)) -ge "$LOST" ]; then why=lost
-  elif [ "$MEM" -gt 0 ] && [ "$(ps -o rss= -s "$P" 2>/dev/null | awk '{s += $1} END {print s + 0}')" -gt "$MEM" ]; then why=memory
+  elif [ -s "$N.oom" ] || { [ "$MEM" -gt 0 ] && [ "$(ps -o rss= -s "$P" 2>/dev/null | awk '{s += $1} END {print s + 0}')" -gt "$MEM" ]; }; then why=memory
   fi
   [ -n "$why" ] && break
   sleep 0.5
@@ -1475,7 +1492,10 @@ kill -TERM -"$P" 2>/dev/null
 [ -f "$N.unit" ] && systemctl --user stop "$(cat "$N.unit")" >/dev/null 2>&1
 i=0; while [ $i -lt 25 ] && kill -0 -"$P" 2>/dev/null; do sleep 0.2; i=$((i+1)); done
 kill -KILL -"$P" 2>/dev/null
-[ "$why" = memory ] && echo "suite-gate: stopped on this host: its processes used more than $((MEM / 1024)) MiB" >> "$N.err"
+[ -z "$events" ] || kill "$events" 2>/dev/null
+[ -n "$why" ] || [ ! -s "$N.oom" ] || why=memory
+remove_container "$N"
+[ "$why" = memory ] && [ "$MEM" -gt 0 ] && echo "suite-gate: stopped on this host: its processes used more than $((MEM / 1024)) MiB" >> "$N.err"
 if [ -n "$why" ]; then r=$why; else r="exit $(cat "$N.exit")"; fi
 echo "$r $(( $(date +%s) - start ))" > "$N.result.tmp" && mv "$N.result.tmp" "$N.result"
 sleep 0.2
@@ -2030,6 +2050,65 @@ def ignored_includes(root, registry):
     return _git_paths(['ls-files', '--others', '--ignored', '--exclude-standard', '--', *found], root)
 
 LOCAL_ONLY_KEY = 'local_only'  # registry: {"paths": [<glob>], "commands": [<pattern>]}
+ENV_DIR = '.suite-gate/env'
+ENV_DOCKERFILE = f'{ENV_DIR}/Dockerfile'
+ENV_INPUTS = f'{ENV_DIR}/inputs.txt'
+
+
+def suite_container_enabled(registry, rel):
+    suites = registry.get('full_suites')
+    if not isinstance(suites, list):
+        return True
+    return not any(isinstance(suite, dict) and suite.get('container') is False
+                   and isinstance(suite.get('cwd', '.'), str)
+                   and _dir_key(suite.get('cwd', '.')) == rel
+                   for suite in suites)
+
+
+def environment_spec(root, project, context):
+    """Take a snapshot of the build context and hash the inputs in contract order."""
+    source = root / ENV_DIR
+    if not os.path.lexists(root / ENV_DOCKERFILE):
+        return None
+    try:
+        for name in ('Dockerfile', 'inputs.txt'):
+            path = source / name
+            if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
+                raise ValueError(f'{ENV_DIR}/{name} must be an ordinary file')
+        shutil.copytree(source, context, symlinks=True)
+        inputs = context / 'inputs'
+        if inputs.is_symlink() or inputs.is_file():
+            inputs.unlink()
+        elif inputs.is_dir():
+            shutil.rmtree(inputs)
+        listing = (context / 'inputs.txt').read_bytes()
+        digest = hashlib.sha256()
+        digest.update((context / 'Dockerfile').read_bytes())
+        digest.update(listing)
+        for number, line in enumerate(listing.decode().splitlines(), 1):
+            item = line.strip()
+            if not item or item.startswith('#'):
+                continue
+            path = Path(item)
+            target = root / path
+            if path.is_absolute() or '..' in path.parts or not target.is_file() \
+                    or target.is_symlink() or not target.resolve().is_relative_to(root):
+                raise ValueError(f'{ENV_INPUTS}:{number} must name a repository-relative ordinary file')
+            content = target.read_bytes()
+            digest.update(content)
+            copied = inputs / path
+            copied.parent.mkdir(parents=True, exist_ok=True)
+            copied.write_bytes(content)
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f'cannot read environment contract: {exc}') from None
+    version = digest.hexdigest()[:12]
+    # Docker repository components only allow lowercase letters and restricted separators.
+    image_project = project.lower()
+    if not re.fullmatch(r'[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*', image_project):
+        image_project = re.sub(r'[^a-z0-9]+', '-', image_project).strip('-') or 'project'
+    return {'project': project, 'envversion': version,
+            'image': f'suite-gate-env/{image_project}:{version}'}
+
 
 def read_local_only(registry):
     marks = registry.get(LOCAL_ONLY_KEY, {})
@@ -2213,6 +2292,8 @@ class RemoteHost:
         self.tag = uuid.uuid4().hex[:8]  # in this claim's job names: no older job's files match
         self.live = False  # a job may be running there
         self.followers = []  # the local ssh processes following a job now
+        self.environment = self.container_account = None
+        self.container_cpus = None
 
     def ssh_argv(self, command='sh -s'):
         return ['ssh', '-T', '-o', 'BatchMode=yes', '-o', f'ConnectTimeout={self.connect}',
@@ -2245,7 +2326,7 @@ class RemoteHost:
             lines.append(f'command -v {shlex.quote(tool)} >/dev/null 2>&1 || '
                          f'echo "missing {tool}"')
         # The account first: a uid 0 host is not used, so its project checks never run.
-        lines.append('U=$(id -u 2>/dev/null); echo "uid $U"')
+        lines.append('U=$(id -u 2>/dev/null); G=$(id -g 2>/dev/null); echo "uid $U $G"')
         for i, path in enumerate(paths):
             lines.append(f'[ "$U" = 0 ] || [ -e {shlex.quote(path)} ] || echo "missing-path {i}"')
         for i, check in enumerate(checks):
@@ -2261,7 +2342,7 @@ class RemoteHost:
             return 'cannot reach it over ssh' + (f": {err.strip().splitlines()[-1]}"
                                                  if err.strip() else f' (exit {code})')
         found = {'pressure': {'io': None, 'cpu': None}, 'missing': [], 'failed': [],
-                 'failed_at': [], 'output': {}, 'uid': None, 'missing_paths': []}
+                 'failed_at': [], 'output': {}, 'uid': None, 'gid': None, 'missing_paths': []}
         for line in out.splitlines():
             words = line.split()
             if len(words) == 3 and words[0] == 'pressure' and words[1] in ('io', 'cpu'):
@@ -2269,8 +2350,10 @@ class RemoteHost:
                     found['pressure'][words[1]] = float(words[2])
                 except ValueError:
                     pass
-            elif len(words) == 2 and words[0] == 'uid' and words[1].isdigit():
+            elif len(words) >= 2 and words[0] == 'uid' and words[1].isdigit():
                 found['uid'] = int(words[1])
+                if len(words) > 2 and words[2].isdigit():
+                    found['gid'] = int(words[2])
             elif len(words) == 2 and words[0] == 'missing':
                 found['missing'].append(words[1])
             elif len(words) == 2 and words[0] == 'missing-path' and words[1].isdigit() \
@@ -2334,30 +2417,96 @@ class RemoteHost:
                                                              if err.strip() else f'exit {code}')
         return (tree, [e for e in listed.split('\0') if e]) if entries else tree
 
+    def sync_environment(self, context, limit):
+        if limit <= 0:
+            return 'image preparation timed out'
+        started = time.monotonic()
+        code, _, err = self.script('rm -rf "$C/env-context"\n', timeout=min(self.connect + 30, limit))
+        if code:
+            return f'could not reset build context: {err.strip() or code}'
+        left = limit - (time.monotonic() - started)
+        if left <= 0:
+            return 'image preparation timed out'
+        rsh = shlex.join(self.ssh_argv()[:-2])
+        try:
+            done = subprocess.run(['rsync', '-a', '-e', rsh, f'{context}/',
+                                   f'{self.host}:{self.cache}/env-context/'],
+                                  capture_output=True, text=True, timeout=left)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return f'could not send build context: {exc}'
+        if done.returncode:
+            return f'could not send build context: {done.stderr.strip() or done.returncode}'
+        return None
+
+    def build_command(self, spec):
+        q = shlex.quote
+        project, version = spec['project'], spec['envversion']
+        image = q(spec['image'])
+        return (f'C="$HOME"/{q(self.cache)}\n'
+                'L="$HOME/.cache/suite-gate/env-build"\n'
+                'mkdir -p "$L" || exit 1\n'
+                f'exec 9>"$L"/{q(project + "-" + version)} || exit 1\n'
+                'flock -x 9 || exit 1\n'
+                f'if docker image inspect {image} >/dev/null 2>&1; then\n'
+                f'  echo "suite-gate: reusing environment {version}"\n'
+                'else\n'
+                f'  docker build --label {q("suitegate.project=" + project)} '
+                f'--label suitegate.envversion={version} -t {image} "$C/env-context" || exit $?\n'
+                'fi\nrm -rf "$C/env-context"\n')
+
+    def container_command(self, name, rel, command):
+        q = shlex.quote
+        uid, gid = self.container_account
+        spec = self.environment
+        marker = q(spec['project'] + '-' + spec['envversion'])
+        # Pass the host home as an argument to the check without exporting the host environment.
+        check = ('test ! -e "$1" && test ! -e "$HOME/.ssh" && '
+                 'test ! -e "$HOME/.config" && test ! -e "$HOME/.claude" && '
+                 'test ! -e "$HOME/.claude.json" && test ! -e "$HOME/.codex" && '
+                 'test ! -e "$HOME/.gemini" && test ! -e "$HOME/.hcom" && '
+                 'test ! -e /var/run/docker.sock && test ! -e /run/docker.sock || exit 125\n'
+                 'mkdir -p "$HOME" || exit 125\n'
+                 'exec /bin/sh -c "$2"')
+        mem = int(self.mem_gb * GIB)
+        updates = ('U="$HOME/.cache/suite-gate/env-used"\n'
+                   f'mkdir -p "$U" && touch "$U"/{marker} || exit 125\n')
+        return (f'C="$HOME"/{q(self.cache)}\n' + updates
+                + f'exec docker run --rm --init --name suite-gate-{name} --user {uid}:{gid} '
+                '--env HOME=/tmp/suite-gate-home --tmpfs /tmp '
+                '--mount "type=bind,source=$C/tree,target=/work" --cap-drop ALL '
+                '--security-opt no-new-privileges --pids-limit 512 '
+                f'--memory={mem} --memory-swap={mem} --cpus={self.container_cpus:g} '
+                f'--network bridge --workdir {q("/work" if rel == "." else "/work/" + rel)} '
+                f'--entrypoint /bin/sh {q(spec["image"])} -c {q(check)} suite-gate "$HOME" {q(command)}')
+
     def job_name(self, job):
         return f'job-{self.tag}-{job}'
 
-    def start(self, rel, command, limit, silence):
+    def start(self, rel, command, limit, silence, container=None):
         self.jobs += 1
         name = self.job_name(self.jobs)
         unit = f'suite-gate-remote-{self.run_id[:12]}-{self.jobs}'
         mark = f'SUITE_GATE_{uuid.uuid4().hex}'
         directory = shlex.quote('.' if rel in ('', '.') else rel)
         mem_kb = int(self.mem_gb * 1024 * 1024)
-        body = (f'cd "$C/tree" && cd {directory} || exit 1\n'
-            'for f in "$J"/job-*.cmd; do b=${f%.cmd}\n'
-            '  [ -f "$b.pid" ] || [ -f "$b.wpid" ] || rm -f "$b".*; done\n'
-            f'N="$J/{name}"; rm -f "$N".*; mkdir -p "$J"\n'
-            f"cat > \"$N.cmd\" <<'{mark}'\n{command}\n{mark}\n"
+        if container:
+            command = self.container_command(name, rel, command)
+        scope = ('S=""; M=0\n: > "$N.container" || exit 1\n' if container else
             f'S=""; M={mem_kb}\n'
             'if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope --quiet '
             '--collect true >/dev/null 2>&1; then\n'
             f'  S="systemd-run --user --scope --quiet --collect --unit={unit} '
-            f'-p MemoryMax={int(self.mem_gb * 1024)}M"; echo {unit} > "$N.unit"; M=0\nfi\n'
+            f'-p MemoryMax={int(self.mem_gb * 1024)}M"; echo {unit} > "$N.unit"; M=0\nfi\n')
+        body = (f'cd "$C/tree" && cd {directory} || exit 1\n'
+            'for f in "$J"/job-*.cmd; do b=${f%.cmd}\n'
+            '  [ -f "$b.pid" ] || [ -f "$b.wpid" ] || [ -f "$b.container" ] || rm -f "$b".*; done\n'
+            f'N="$J/{name}"; rm -f "$N".*; mkdir -p "$J"\n'
+            f"cat > \"$N.cmd\" <<'{mark}'\n{command}\n{mark}\n"
+            + scope +
             ': > "$N.out"; : > "$N.err"\n'
             # The uv wrapper (UV_WRAPPER) in front of the jobs' uv; the gate's own scripts
             # (the probe's tool check) never see it.
-            'export PATH="$C/bin:$PATH"\n'
+            + ('' if container or self.container_account else 'export PATH="$C/bin:$PATH"\n') +
             'cat > "$N.run" <<EOF\n'
             '$S /bin/sh "$N.cmd" > "$N.out" 2> "$N.err" < /dev/null\n'
             'echo \\$? > "$N.exit.tmp" && mv "$N.exit.tmp" "$N.exit"\nEOF\n'
@@ -2549,7 +2698,9 @@ class RemoteHost:
             'sleep 0.2\n'
             f'for f in {files}; do [ -f "$f" ] || continue\n'
             '  kill -0 "-$(cat "$f")" 2>/dev/null && exit 3; mv "$f" "$f.ended"\n'
-            'done\nexit 0\n', timeout=self.connect + KILL_GRACE_SECONDS + 30)
+            'done\n' + REMOVE_CONTAINER
+            + 'for marker in "$J"/job-*.container; do remove_container "${marker%.container}" '
+              '|| exit 3; done\nexit 0\n', timeout=self.connect + KILL_GRACE_SECONDS + 45)
         if code:
             return err.strip() or f'exit {code}'
         self.live = False
@@ -2781,10 +2932,12 @@ class Gate:
             return ('its fingerprint takes in git-ignored files (fingerprint_include: '
                     + ', '.join(ignored[:3]) + (', ...' if len(ignored) > 3 else '')
                     + '), which are never sent to another host')
+        rel = rel_cwd(root, self.cwd)
+        if suite_container_enabled(registry, rel) and os.path.lexists(root / ENV_DOCKERFILE):
+            return None
         why = self.python_versions(root)
         if why:
             return why
-        rel = rel_cwd(root, self.cwd)
         command = self.argv[0] if len(self.argv) == 1 else shlex.join(self.argv)
         other = unprepared_no_sync(command, rel, owning_project(self.uv_versions, rel), self.uv_versions)
         if other is not None:
@@ -2824,12 +2977,15 @@ class Gate:
         host = entry['host']
         root = repo_root(self.cwd)
         rel = rel_cwd(root, self.cwd)
+        registry = load_registry(self.cwd) or {}
+        use_container = suite_container_enabled(registry, rel) and os.path.lexists(root / ENV_DOCKERFILE)
         cache = remote_cache(root)
-        needs = remote_needs(load_registry(self.cwd), rel)
+        needs = [] if use_container else remote_needs(registry, rel)
         fingerprint = needs_fingerprint(needs, entry)
-        gap = current_gap(host, root, rel, fingerprint, self.config)
-        if gap:
-            return gap_reason(gap, self.config)
+        if not use_container:
+            gap = current_gap(host, root, rel, fingerprint, self.config)
+            if gap:
+                return gap_reason(gap, self.config)
         self.remote_gap = None
 
         def busy(state):
@@ -2851,15 +3007,16 @@ class Gate:
         if why:
             return why
         remote = RemoteHost(entry, cache, self.config, self.me['id'])
-        # The preparation of a uv project also runs tee and grep.
+        # Only host transport tools are needed for a container suite.
         uv = ['uv', 'tee', 'grep'] if owning_project(self.uv_versions, rel) else []
-        seen = remote.probe([n['check'] for n in needs],
-                            [*REMOTE_TOOLS, *prepare_tools(self.cwd), *uv], private_checks(needs),
-                            paths=required_absolute_paths(self.argv))
+        tools = [] if use_container else [*prepare_tools(self.cwd), *uv]
+        seen = remote.probe([n['check'] for n in needs], [*REMOTE_TOOLS, *tools],
+                            private_checks(needs),
+                            paths=() if use_container else required_absolute_paths(self.argv))
         if isinstance(seen, str):
             return seen
-        if seen['uid'] is None:
-            return 'cannot read the uid of its login account (id -u)'
+        if seen['uid'] is None or (use_container and seen['gid'] is None):
+            return 'cannot read the uid or gid of its login account'
         if seen['uid'] == 0:
             return ADMIN_ACCOUNT
 
@@ -2894,6 +3051,9 @@ class Gate:
         if why:
             return why
         self.remote, self.remote_root = remote, root
+        if use_container:
+            remote.container_account = (seen['uid'], seen['gid'])
+            remote.container_cpus = reservation_of(self.me, self.config)[0]
         why = self.prepare_remote(rel, failed, needs, seen['missing'])
         if why:
             self.drop_remote()
@@ -2902,7 +3062,8 @@ class Gate:
                 return gap_reason(record_gap(host, root, rel, self.remote_gap, fingerprint,
                                              self.config), self.config)
             return why
-        clear_gap(host, root, rel, self.config)
+        if not use_container:
+            clear_gap(host, root, rel, self.config)
         self.remote_where = (host, root, rel, fingerprint)
 
         def running(state):
@@ -2969,6 +3130,9 @@ class Gate:
                     if not re.fullmatch(r'[0-9a-f]+', there) else
                     f'the content there differs from this work tree after sending it '
                     f'(tree {there[:12]} there, {tree[:12]} here)')
+        if remote.container_account:
+            self.remote_tree = tree
+            return self.prepare_environment()
         started = time.monotonic()
         if installs:
             why = self.install_needs(rel, installs, started, needs, tools)
@@ -3002,6 +3166,39 @@ class Gate:
         if there != tree:
             return f'the content there changed during the preparation ({there[:40]})'
         self.remote_tree = tree
+        return None
+
+    def prepare_environment(self):
+        remote, root = self.remote, self.remote_root
+        started = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix='suite-gate-env-') as temporary:
+            context = Path(temporary) / 'context'
+            try:
+                spec = environment_spec(root, project_root(root).name, context)
+                if spec is None:
+                    raise ValueError('Dockerfile disappeared during preparation')
+            except ValueError as exc:
+                return f'environment fault: {exc}'
+            remaining = remote.prepare_limit - (time.monotonic() - started)
+            why = remote.sync_environment(context, remaining)
+            if why:
+                return f'environment fault: {why}'
+        remaining = remote.prepare_limit - (time.monotonic() - started)
+        if remaining <= 0:
+            return 'environment fault: image preparation timed out'
+        why = remote.start('.', remote.build_command(spec), remaining, remaining)
+        if why:
+            return f'environment fault: could not start image build: {why}'
+        try:
+            result, tails = self.follow_step(f'[{remote.host} environment] ')
+        except RemoteLost as exc:
+            return f'environment fault: image build was cut off: {exc}'
+        stopped = remote.stop()
+        if stopped:
+            return f'environment fault: could not stop image build: {stopped}'
+        if result[0] != 'exit' or result[1:2] != ['0']:
+            return f'environment fault: image build failed ({result[0]})' + output_excerpt(tails)
+        remote.environment = spec
         return None
 
     def follow_step(self, prefix):
@@ -3200,7 +3397,8 @@ class Gate:
                 self.back_here(exc.gap, 'the suite queues here again')
 
     def remote_env_gap(self, code, tail):
-        if not code or self.remote is None or self.timed_out or self.remote_where is None:
+        if not code or self.remote is None or self.remote.environment or self.timed_out \
+                or self.remote_where is None:
             return None
         signs = self.env_scan.signs(code)
         if not signs:
@@ -3257,6 +3455,10 @@ class Gate:
                 'rel_cwd': info['rel_cwd'], 'exit_code': 0, 'agent': self.me['agent'],
                 'time': now_iso(), 'reusable': False, 'reused_time': record.get('time'),
                 'reused_agent': record.get('agent'), 'purpose': None, 'purpose_reason': None,
+                'mode': record.get('mode', 'remote-host' if record.get('host') else 'local'),
+                'host': record.get('host'), 'envversion': record.get('envversion'),
+                'reused_from': record.get('record_id') or {
+                    key: record.get(key) for key in ('fingerprint', 'time', 'agent')},
                 'reused_failed_first': failed_first(record), **self.extra}
             append_record(self.record)
         return 0
@@ -3338,11 +3540,15 @@ class Gate:
                 os.close(go_write)
             signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
-    def _run_remote(self, argv, cwd, tail, scan, limit, source):
+    def _run_remote(self, argv, cwd, tail, scan, limit, source, command):
         remote, silence = self.remote, silence_limit()
+        rel = rel_cwd(self.remote_root, cwd)
         old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         try:
-            why = remote.start(rel_cwd(self.remote_root, cwd), shlex.join(argv), limit, silence)
+            if remote.environment:
+                why = remote.start(rel, command, limit, silence, container=True)
+            else:
+                why = remote.start(rel, shlex.join(argv), limit, silence)
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
         if why:
@@ -3452,7 +3658,8 @@ class Gate:
             self.live = tail
         if self.remote:
             try:
-                code = self._run_remote(argv, cwd, tail, scan, limit, source)
+                code = self._run_remote(argv, cwd, tail, scan, limit, source,
+                                        command or normalize_command(argv))
             finally:
                 self.finished = True
             why = self.remote.stop()  # confirms the group there ended
@@ -3536,7 +3743,7 @@ class Gate:
             warn(f'rerunning {len(tests)} failed test file(s) once in {directory}: {text}')
             scan = TestScan()
             try:
-                code, tail, _, seconds, _, _ = self._run_command(shell_argv(text), cwd, scan)
+                code, tail, _, seconds, _, _ = self._run_command(shell_argv(text), cwd, scan, text)
                 self.rerun_signs += self.here_env_signs(code, scan)
             except OSError as exc:
                 warn(f'could not start the rerun: {exc}')
@@ -3572,6 +3779,7 @@ class Gate:
                   if code == 0 else reaped_after_failure(self.cwd, started_at, ended_at))
         duration = round(seconds, 1)
         host = self.remote.host if self.remote else None
+        environment = self.remote.environment if self.remote else None
         after = fingerprint(self.cwd, self.argv) if info else None
         changed = info is not None and (after['fingerprint'] != info['fingerprint']
                                         or self.remote_changed())
@@ -3611,7 +3819,10 @@ class Gate:
             'finished': now_iso(), 'rerun_reason': self.rerun, 'content_changed': changed,
             'reusable': info is not None and code == 0 and not changed,
             'purpose': None, 'purpose_reason': None, 'profile': profile,
-            'profile_key': info and info['profile_key'], 'reaped': reaped, 'host': host, }
+            'profile_key': info and info['profile_key'], 'reaped': reaped, 'host': host,
+            'mode': 'container' if environment else 'remote-host' if host else 'local',
+            'envversion': environment and environment['envversion'],
+            'reused_from': None, 'record_id': self.me['id']}
         if rerun is not None:
             record.update(rerun=rerun, flaky=flaky or [], rerun_only=bool(flaky))
         if timed_out:

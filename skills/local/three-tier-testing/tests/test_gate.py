@@ -1,4 +1,5 @@
 import importlib.util
+import hashlib
 import json
 import os
 import shlex
@@ -88,14 +89,15 @@ class GateCase(unittest.TestCase):
                         XDG_STATE_HOME=str(self.tmp / 'xdg-state'),
                         XDG_DATA_HOME=str(self.tmp / 'xdg-data'),
                         XDG_CACHE_HOME=str(self.tmp / 'xdg-cache'),
-                        GH_CONFIG_DIR=str(self.tmp / 'gh-config'))
+                        GH_CONFIG_DIR=str(self.tmp / 'gh-config'), TMPDIR=str(self.tmp))
         self.env.pop('CLAUDE_CODE_SESSION_ID', None)
         self.env.pop('SUITE_GATE_TEST_TODAY', None)
         self.install_fake_gh()
         self.install_fake_ssh()
+        self.install_fake_transfers()
         self.without_scopes()
         self.assertTrue(Path(self.env['SUITE_GATE_STATE_DIR']).resolve().is_relative_to(self.tmp))
-        for name in ('gh', 'ssh'):
+        for name in ('gh', 'ssh', 'rsync', 'docker'):
             self.assertEqual(shutil.which(name, path=self.env['PATH']), str(self.tmp / 'bin' / name))
         self.repo = self.tmp / 'repo'
         self.repo.mkdir()
@@ -142,15 +144,20 @@ import json, os, sys
 from pathlib import Path
 remotes = Path({str(self.remotes)!r})
 options = ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=1',
-           '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4', 's3']
-if sys.argv[1:1+len(options)] != options or len(sys.argv) <= len(options) + 1:
+           '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4']
+if sys.argv[1:1+len(options)] != options or len(sys.argv) <= len(options) + 2:
     sys.exit('unexpected ssh arguments')
-host, command = options[-1], ' '.join(sys.argv[1+len(options):])
+host, *parts = sys.argv[1+len(options):]
+if host not in ('s3', 's3-two'):
+    sys.exit('unexpected simulated host')
+command = ' '.join(parts)
 base = remotes / host
-if not base.is_dir() or (base / 'down').exists() or (base / 'freeze').exists():
+if not base.resolve().is_relative_to(remotes) or not base.is_dir() or (base / 'down').exists() or (base / 'freeze').exists():
     print(f'ssh: connect to host {{host}} port 22: Connection timed out', file=sys.stderr)
     sys.exit(255)
 home = base / 'home'
+if not home.resolve().is_relative_to(base):
+    sys.exit('ssh home outside fixture')
 home.mkdir(exist_ok=True)
 # A fresh login there: none of this machine's environment (a profile's CHROME, say) but
 # the basics, so what a host entry's `env` sets is all the suite sees beyond them.
@@ -161,6 +168,44 @@ env.update(HOME=str(home), SUITE_GATE_PROC_ROOT=str(base / 'proc'),
 os.chdir(home)
 os.execve('/bin/sh', ['sh', '-c', command], env)
 """)
+        fake.chmod(0o755)
+
+    def install_fake_transfers(self):
+        fake = self.tmp / 'bin/rsync'
+        fake.write_text(f"""#!{sys.executable}
+import os, shutil, sys
+from pathlib import Path
+root = Path({str(self.tmp)!r})
+remotes = root / 'remotes'
+source, address = sys.argv[-2:]
+host, sep, destination = address.partition(':')
+home = remotes / host / 'home'
+target = home / destination
+source = Path(source)
+if (not sep or host not in ('s3', 's3-two') or not home.is_dir()
+        or not target.resolve().is_relative_to(home)
+        or not source.resolve().is_relative_to(root)):
+    sys.exit('rsync outside fixture')
+listing = next((arg.split('=', 1)[1] for arg in sys.argv if arg.startswith('--files-from=')), None)
+if listing:
+    for name in Path(listing).read_text().split(chr(0)):
+        if not name:
+            continue
+        src, dst = source / name, target / name
+        if not src.parent.resolve().is_relative_to(source) or not dst.parent.resolve().is_relative_to(target):
+            sys.exit('rsync entry outside fixture')
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.is_symlink():
+            dst.unlink()
+        shutil.copy2(src, dst, follow_symlinks=False)
+elif source.is_dir():
+    shutil.copytree(source, target, dirs_exist_ok=True, symlinks=True)
+else:
+    shutil.copy2(source, target)
+""")
+        fake.chmod(0o755)
+        fake = self.tmp / 'bin/docker'
+        fake.write_text('#!/bin/sh\necho "unexpected Docker outside fake host" >&2\nexit 99\n')
         fake.chmod(0o755)
 
     def gh_calls(self):
@@ -818,6 +863,233 @@ class RemoteMixin:
         path = self.remotes / name / 'bin' / tool
         path.write_text(f'#!/bin/sh\n{body}\n')
         path.chmod(0o755)
+
+
+class ContainerOffloadTests(RemoteMixin, GateCase):
+    def setUp(self):
+        super().setUp()
+        self.host = self.add_host('s3')
+        self.brake_here()
+        self.context = self.repo / '.suite-gate/env'
+        self.context.mkdir(parents=True)
+        (self.context / 'Dockerfile').write_text('FROM scratch\n')
+        (self.context / 'inputs.txt').write_text('# locks\nfiles/a lock\n\nfiles/b.lock\n')
+        (self.repo / 'files').mkdir()
+        (self.repo / 'files/a lock').write_text('first\n')
+        (self.repo / 'files/b.lock').write_text('second\n')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'container environment')
+        self.docker_log = self.host / 'docker.jsonl'
+        fake = self.host / 'bin/docker'
+        fake.write_text(f"""#!{sys.executable}
+import json, os, re, subprocess, sys, tempfile, time
+from pathlib import Path
+base = Path({str(self.host)!r})
+home = base / 'home'
+args = sys.argv[1:]
+if Path(os.environ['HOME']) != home or not home.is_dir():
+    sys.exit('docker outside simulated host')
+with (base / 'docker.jsonl').open('a') as log:
+    print(json.dumps(args), file=log)
+if (base / 'cleanup-down').exists() and args[0] in ('kill', 'rm', 'ps'):
+    sys.exit(1)
+if args[:2] == ['image', 'inspect'] or args[0] == 'build':
+    image = args[-1] if args[0] == 'image' else args[args.index('-t') + 1]
+    assert re.fullmatch(r'suite-gate-env/repo:[0-9a-f]{{12}}', image), image
+    saved = base / image.split(':')[1]
+    if args[0] == 'image':
+        sys.exit(0 if saved.exists() else 1)
+    context = Path(args[-1]).resolve()
+    assert context.is_relative_to(home) and context.name == 'env-context'
+    assert (context / 'Dockerfile').read_text() == 'FROM scratch\\n'
+    saved.write_text((context / 'inputs/files/a lock').read_text()
+                     + (context / 'inputs/files/b.lock').read_text())
+elif args[0] == 'run':
+    pairs = [arg for arg in args[3:args.index('--entrypoint')] if '=' not in arg
+             or not arg.startswith('--')]
+    switches = dict(zip(pairs[::2], pairs[1::2]))
+    mount = switches['--mount']
+    source = Path(mount.split(',')[1].removeprefix('source=')).resolve()
+    assert source.is_relative_to(home) and source.name == 'tree', mount
+    cwd = source / switches['--workdir'].removeprefix('/work').lstrip('/')
+    assert cwd.resolve().is_relative_to(source)
+    name = switches['--name']
+    assert re.fullmatch(r'suite-gate-job-[0-9a-f]{{8}}-[0-9]+', name)
+    shell, image, flag, body, arg0, host_home, command = args[args.index('--entrypoint') + 1:]
+    assert (shell, flag, arg0, host_home) == ('/bin/sh', '-c', 'suite-gate', str(home))
+    assert (base / image.split(':')[1]).is_file()
+    running = base / name
+    running.touch()
+    if (base / 'oom').exists():
+        (base / f'{{name}}.oom').touch()
+    with tempfile.TemporaryDirectory(dir=base) as tmp:
+        env = {{'HOME': str(Path(tmp) / 'home'), 'PATH': os.environ['PATH']}}
+        missing_home = str(Path(tmp) / 'hidden-host-home')
+        body = ("test() {{ case \\"$3\\" in /var/run/docker.sock|/run/docker.sock) return 0;; "
+                "esac; command test \\"$@\\"; }}\\n" + body)
+        code = subprocess.run([shell, flag, body, arg0, missing_home, command], cwd=cwd,
+                              env=env).returncode
+    running.unlink()
+    sys.exit(code)
+elif args[0] in ('kill', 'rm'):
+    name = args[-1]
+    assert re.fullmatch(r'suite-gate-job-[0-9a-f]{{8}}-[0-9]+', name)
+    running = base / name
+    if not running.exists():
+        sys.exit(1)
+    if args[0] == 'rm':
+        running.unlink()
+elif args[0] == 'events':
+    name = next(a.removeprefix('container=') for a in args if a.startswith('container='))
+    assert re.fullmatch(r'suite-gate-job-[0-9a-f]{{8}}-[0-9]+', name)
+    while not (base / f'{{name}}.oom').exists():
+        time.sleep(0.05)
+    print('oom', flush=True)
+elif args[0] == 'ps':
+    pattern = args[args.index('--filter') + 1]
+    for path in base.glob('suite-gate-job-*'):
+        if re.fullmatch(pattern.removeprefix('name='), '/' + path.name):
+            print(path.name)
+else:
+    sys.exit('unexpected Docker arguments')
+""")
+        fake.chmod(0o755)
+        self.assertEqual(shutil.which('docker', path=f'{fake.parent}:{self.env["PATH"]}'), str(fake))
+
+    def docker_calls(self):
+        return [json.loads(line) for line in self.docker_log.read_text().splitlines()] \
+            if self.docker_log.exists() else []
+
+    def test_container_build_is_reused_and_record_identifies_the_source_run(self):
+        (self.host / 'home/.ssh').mkdir()
+        (self.host / 'home/.codex').mkdir()
+        git(self.repo, 'add', '-A')
+        suite = 'test -d "$HOME" && test ! -e "$HOME/.ssh" && echo inside'
+        for options in ((), ('--rerun', 'fresh run')):
+            result = self.gate('run', *options, '--', suite)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('inside', result.stdout)
+        first, second = self.records()
+        version = hashlib.sha256(b'FROM scratch\n# locks\nfiles/a lock\n\nfiles/b.lock\n'
+                                 b'first\nsecond\n').hexdigest()[:12]
+        self.assertEqual((first['mode'], first['host'], first['envversion'], first['reused_from']),
+                         ('container', 's3', version, None))
+        self.assertEqual(second['envversion'], version)
+        self.assertTrue((self.host / 'home/.cache/suite-gate/env-used' / f'repo-{version}').is_file())
+        calls = self.docker_calls()
+        self.assertEqual(sum(c[0] == 'build' for c in calls), 1)
+        [run, _] = [c for c in calls if c[0] == 'run']
+        self.assertEqual(run[:3], ['run', '--rm', '--init'])
+        for option, value in {
+            '--user': f'{os.getuid()}:{os.getgid()}', '--env': 'HOME=/tmp/suite-gate-home',
+            '--tmpfs': '/tmp', '--cap-drop': 'ALL', '--security-opt': 'no-new-privileges',
+            '--pids-limit': '512', '--network': 'bridge', '--workdir': '/work',
+        }.items():
+            self.assertEqual(run[run.index(option) + 1], value)
+        self.assertIn('--memory=17179869184', run)
+        self.assertIn('--memory-swap=17179869184', run)
+        self.assertIn('--cpus=4', run)
+        (self.repo / 'files/b.lock').write_text('changed\n')
+        self.assertEqual(self.gate('run', '--', suite).returncode, 0)
+        self.assertNotEqual(self.records()[-1]['envversion'], version)
+        self.assertEqual(sum(c[0] == 'build' for c in self.docker_calls()), 2)
+        (self.repo / '.suite-gate.json').write_text(json.dumps({'full_suites': [{'command': suite}]}))
+        self.assertEqual(self.gate('run', '--', suite).returncode, 0)
+        original = self.records()[-1]
+        self.unbrake_here()
+        result = self.gate('run', '--purpose', 'release', '--', suite)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        reused = self.records()[-1]
+        self.assertEqual((reused['kind'], reused['reused_from']), ('reuse', original['record_id']))
+
+    def test_directory_opt_out_runs_on_remote_host_without_reading_bad_contract(self):
+        (self.context / 'inputs.txt').write_text('../outside\n')
+        (self.repo / '.suite-gate.json').write_text(json.dumps({
+            'full_suites': [{'command': 'echo registered', 'container': False}]}))
+        result = self.gate('run', '--', 'echo manual')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.records()[-1]['mode'], 'remote-host')
+        self.assertEqual(self.docker_calls(), [])
+
+    def test_local_only_precedes_container(self):
+        (self.repo / '.suite-gate.json').write_text(json.dumps({
+            'full_suites': [{'command': 'echo local', 'local_only': True}]}))
+        proc = self.start('run', '--', 'echo local')
+        self.wait_until(lambda: any(w.get('remote') for w in self.status()['waiting']))
+        self.unbrake_here()
+        code, _, err = self.finish(proc)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.records()[-1]['mode'], 'local')
+        self.assertEqual(self.docker_calls(), [])
+
+    def test_invalid_input_cannot_run_on_the_remote_host(self):
+        (self.context / 'inputs.txt').write_text('files/../app.py\n')
+        proc = self.start('run', '--', 'echo local')
+        self.wait_until(lambda: any('repository-relative ordinary file' in
+                                    w.get('remote', {}).get('s3', '')
+                                    for w in self.status()['waiting']))
+        self.assertEqual(self.records(), [])
+        self.unbrake_here()
+        code, _, err = self.finish(proc)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.records()[-1]['mode'], 'local')
+        self.assertEqual(self.docker_calls(), [])
+
+    def test_watchdog_removes_the_container_on_silence(self):
+        self.env['SUITE_GATE_SILENCE_SECONDS'] = '1'
+        result = self.gate('run', '--', 'sleep 30')
+        self.assertEqual(result.returncode, 124, result.stderr)
+        [run] = [c for c in self.docker_calls() if c[0] == 'run']
+        name = run[run.index('--name') + 1]
+        self.assertIn(['kill', name], self.docker_calls())
+        self.assertIn(['rm', '-f', name], self.docker_calls())
+        self.assertFalse((self.host / name).exists())
+
+    def test_watchdog_removes_the_container_when_docker_reports_oom(self):
+        (self.host / 'oom').touch()
+        result = self.gate('run', '--', 'sleep 30')
+        self.assertEqual(result.returncode, 137, result.stderr)
+        [run] = [c for c in self.docker_calls() if c[0] == 'run']
+        name = run[run.index('--name') + 1]
+        self.assertIn(['kill', name], self.docker_calls())
+        self.assertIn(['rm', '-f', name], self.docker_calls())
+        self.assertFalse((self.host / name).exists())
+
+    def test_watchdog_removes_the_container_on_time_limit(self):
+        suite = 'echo launched; sleep 30'
+        (self.repo / '.suite-gate.json').write_text(json.dumps({
+            'full_suites': [{'command': suite}], 'time_limit_minutes': 0.04}))
+        result = self.gate('run', '--', suite)
+        self.assertEqual(result.returncode, 124, result.stderr)
+        self.assertIn('limit', result.stderr)
+        [run] = [c for c in self.docker_calls() if c[0] == 'run']
+        name = run[run.index('--name') + 1]
+        self.assertIn(['kill', name], self.docker_calls())
+        self.assertIn(['rm', '-f', name], self.docker_calls())
+        self.assertFalse((self.host / name).exists())
+
+    def test_reconnecting_gate_removes_only_the_unconfirmed_container(self):
+        self.brake_here(remote_lost_seconds=2, remote_heartbeat_seconds=0.15,
+                        remote_retry_seconds=0.1)
+        proc = self.start('run', '--', 'sleep 30')
+        self.wait_until(lambda: any(c[0] == 'run' for c in self.docker_calls()))
+        [run] = [c for c in self.docker_calls() if c[0] == 'run']
+        name = run[run.index('--name') + 1]
+        residual = self.host / name
+        self.wait_until(residual.exists)
+        unrelated = self.host / 'suite-gate-job-12345678-42'
+        unrelated.touch()
+        (self.host / 'cleanup-down').touch()
+        (self.host / 'down').touch()
+        self.wait_until(lambda: ['kill', name] in self.docker_calls())
+        self.wait_until(lambda: any(h.get('phase') == 'unconfirmed' for h in self.status()['remote']))
+        self.assertTrue(residual.exists())
+        (self.host / 'cleanup-down').unlink()
+        (self.host / 'down').unlink()
+        self.wait_until(lambda: not residual.exists())
+        self.assertTrue(unrelated.exists())
+        proc.terminate()
+        self.finish(proc)
 
 
 class OffloadTests(RemoteMixin, GateCase):
