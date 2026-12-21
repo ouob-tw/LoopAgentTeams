@@ -31,8 +31,13 @@ CLIENT_PROFILES = {
 }
 # Raw crash output starts at column 0; client replies and tool output are prefixed or indented.
 CRASH = re.compile(r'^(?:[A-Za-z].*\bpanicked\b|(?:stack )?backtrace\b)', re.IGNORECASE)
-LOGIN_LINE = re.compile(r'^[●⎿\s]*Login expired\s+·\s+Please run /login\b', re.IGNORECASE)
+LOGIN_LINE = re.compile(r'·\s+Please run /login\s*$', re.IGNORECASE)
+LOGIN_COMMAND = re.compile(r'/login\b', re.IGNORECASE)
 LOGIN_STATUS_CONTEXT = 'failure:authentication_failed'
+LOGIN_MENUS = {
+    'codex': ('Choose how you want to use Codex.', '1. Sign in with ChatGPT', 'Press enter to continue'),
+    'agy': ('Select login method:', '1. Continue with Google', '↑/↓ Navigate · enter Select'),
+}
 
 
 class QuotaIssue(NamedTuple):
@@ -85,10 +90,13 @@ def claude_primary_is_current(lines, index):
     return True
 
 
-def current_claude_quota_notice(transcript):
-    """Return an unsuperseded Claude system quota notice near transcript EOF."""
+def claude_transcript_evidence(transcript):
+    """Return login status and the current quota notice from Claude's transcript tail.
+
+    The login status is None when the transcript could not be read.
+    """
     if not isinstance(transcript, (str, Path)):
-        return None
+        return None, None
     path = Path(transcript)
     try:
         with path.open('rb') as stream:
@@ -97,11 +105,12 @@ def current_claude_quota_notice(transcript):
             start = max(0, size - TRANSCRIPT_TAIL_BYTES)
             stream.seek(start)
             data = stream.read()
-    except (FileNotFoundError, OSError):
-        return None
+    except OSError:
+        return None, None
     lines = data.splitlines()
     if start:
         lines = lines[1:]
+    assistant = {}
     notice = None
     pattern = CLIENT_PROFILES['claude']['notice']
     for raw in lines:
@@ -111,6 +120,8 @@ def current_claude_quota_notice(transcript):
             continue
         if not isinstance(record, dict):
             continue
+        if record.get('type') == 'assistant':
+            assistant = record
         content = record.get('content')
         if (record.get('type') == 'system'
                 and record.get('subtype') == 'informational'
@@ -119,7 +130,19 @@ def current_claude_quota_notice(transcript):
             notice = content
         elif notice is not None and record.get('type') in ('user', 'assistant'):
             notice = None
-    return notice
+    return claude_api_login_error(assistant), notice
+
+
+def claude_api_login_error(assistant):
+    if assistant.get('isApiErrorMessage') is not True:
+        return False
+    message = assistant.get('message')
+    content = message.get('content') if isinstance(message, dict) else None
+    if not isinstance(content, list):
+        return False
+    return any(isinstance(block, dict) and block.get('type') == 'text'
+               and isinstance(block.get('text'), str) and LOGIN_COMMAND.search(block['text'])
+               for block in content)
 
 
 def crash_is_current(lines, index):
@@ -177,17 +200,31 @@ def detect_screen_quota(lines, client, claude_notice=None, input_text=""):
 
 
 def detect_screen_login(lines, client):
-    """Match Claude's login-expired error only while it is the last thing on the screen."""
-    if client.lower() != 'claude' or not isinstance(lines, list):
+    """Match the current login error or sign-in menu."""
+    if not isinstance(lines, list):
+        return None
+    client = client.lower()
+    if client in LOGIN_MENUS:
+        title, option, footer = LOGIN_MENUS[client]
+        visible = [line.strip() for line in lines if isinstance(line, str) and line.strip()]
+        if visible and visible[-1] == footer and title in visible:
+            if any(line.lstrip('> ') == option for line in visible[visible.index(title) + 1:-1]):
+                return f'{title} {option}'
+        return None
+    if client != 'claude':
         return None
     for index in range(len(lines) - 1, -1, -1):
         line = lines[index]
-        if isinstance(line, str) and LOGIN_LINE.search(line):
-            later = [text for text in lines[index + 1:] if isinstance(text, str)]
-            if not claude_primary_is_current(lines, index) or any(
-                    re.search(r'^[✢✳✶✻✽·*]\s+.*esc to interrupt', text.strip()) for text in later):
-                return None
-            return screen_message(lines, index)
+        if not isinstance(line, str) or not LOGIN_LINE.search(line):
+            continue
+        message = line.strip().lstrip('●⎿ ')
+        if message.startswith(('❯', '>')):
+            continue
+        later = [text for text in lines[index + 1:] if isinstance(text, str)]
+        if not claude_primary_is_current(lines, index) or any(
+                re.search(r'^[✢✳✶✻✽·*]\s+.*esc to interrupt', text.strip()) for text in later):
+            return None
+        return screen_message(lines, index)
     return None
 
 
@@ -263,13 +300,26 @@ def working(data):
 def classify(data):
     """Return the current issue or None from a term snapshot plus client and optional status."""
     client, lines = data['client'].lower(), data.get('lines', [])
-    login = hcom_login_issue(data) or detect_screen_login(lines, client)
+    login = hcom_login_issue(data)
+    if not login and client != 'claude':
+        login = detect_screen_login(lines, client)
     if login:
         return QuotaIssue('login', login)
     if client == 'claude' and claude_quota_menu(data):
         return QuotaIssue('usage-limit', 'Claude quota menu')
-    return hcom_quota_issue(data) or detect_screen_quota(
+    issue = hcom_quota_issue(data) or detect_screen_quota(
         lines, client, data.get('claude_notice'), data.get('input_text'))
+    if issue:
+        return issue
+    if client == 'claude':
+        transcript_login = data.get('claude_login')
+        if transcript_login is None:
+            login = detect_screen_login(lines, client)
+        elif transcript_login:
+            login = 'Please run /login'
+        if login:
+            return QuotaIssue('login', login)
+    return None
 
 
 if __name__ == '__main__':
