@@ -152,16 +152,10 @@ class Questions(unittest.TestCase):
         self.assertEqual(len({prompt for _, prompt in second}), 1)
         for tool in ('codex', 'claude', 'agy'):
             self.assertIn(f'{tool} reason 1', second[0][1])
-        message = ask.stop_reason('DONE: ok', self.record)
-        self.assertIn('D1', message)
-        self.assertIn('Beta', message)
-        self.assertIsNone(ask.stop_reason(ask.summary(self.root, 'sid') + '\nDONE: ok', self.record))
-        self.assertEqual(ask.summary(self.root, 'sid'), '')
         self.cli('ask', '--reopen', 'D1')
         self.assertEqual(ask.pending(self.root, 'sid'), ['D1'])
         questions.record_chat_answer(self.panel, self.decisions, 'D1', 'A', 'user correction')
         self.assertTrue(ask.answered(self.root, 'sid', 'D1'))
-        self.assertNotIn('Beta', ask.summary(self.root, 'sid'))
 
     def test_three_tied_debate_rounds_send_all_reasons_to_user(self):
         calls = self.votes(codex='AAAA', claude='BBBB', agy='CCCC')
@@ -247,14 +241,12 @@ class Questions(unittest.TestCase):
             with self.subTest(issue=issue):
                 result = self.cli(*self.direct_args, '--as-requested', 'chat', '--ticket', '42',
                                   card='Implement issue #42\n' + issue)
-                self.assertIn('advisor-resolved A', result)
-                self.assertIn(f'D{n} ', ask.summary(self.root, 'sid'))
+                self.assertIn(f'D{n} advisor-resolved A', result)
                 self.assertIn('Use ISO dates' if n == 1 else '顯示年月日', calls[-1][1])
         self.assertFalse(self.panel.exists())
         self.cli('ask', '--reopen', 'D1')
         questions.record_chat_answer(self.panel, self.decisions, 'D1', 'B', 'stop')
         self.assertTrue(ask.answered(self.root, 'sid', 'D1'))
-        self.assertNotIn('D1 ', ask.summary(self.root, 'sid'))
 
     def issue_json(self, number, title, criteria, extra=''):
         body = f'用戶說的話照抄。{extra}\n\n## 驗收條件\n' + ''.join(f'- [ ] {c}\n' for c in criteria)
@@ -409,7 +401,7 @@ class Questions(unittest.TestCase):
         self.assertEqual(len(calls), 6)
         self.assertIn('## Ballots', (self.decisions / 'D1.md').read_text())
 
-    def test_direct_ticket_is_reported_and_reversible(self):
+    def test_direct_ticket_is_reversible(self):
         calls = self.votes([self.approval] * 2)
         result = self.cli(*self.direct_args, '--authority', self.direct_source, card=self.direct_card)
         self.assertIn('D1 advisor-resolved A', result)
@@ -417,10 +409,6 @@ class Questions(unittest.TestCase):
         self.assertIn(self.direct_source, calls[0][1])
         self.assertIn('clear_order', calls[0][1])
         self.assertIn(self.direct_source, (self.decisions / 'D1.md').read_text())
-        report = '參謀定案（可推翻）\nD1 修正日期格式？ → A 照做'
-        self.assertIn(report, ask.stop_reason('DONE: ok', self.record))
-        self.assertIsNone(ask.stop_reason(report + '\nDONE: ok', self.record))
-        self.assertEqual(ask.summary(self.root, 'sid'), '')
         self.cli('ask', '--reopen', 'D1')
         self.assertIn('D1 · r1', self.panel.read_text())
 

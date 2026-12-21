@@ -14,7 +14,7 @@ description: Coordinate a LoopAgentTeams session when the user selects LAT or Lo
 7. Record reviews and problems per [review](references/review.md).
 8. QA tests UI through the real UI and maps each requirement and changed path to PASS, FAIL, UNPROVEN or NOT_EXECUTED. Changed visuals need [visual acceptance](references/visual-acceptance.md).
 9. Close the Spec when all children are closed with nothing FAIL or UNPROVEN in scope. ADRs for lasting decisions. Commits cite `#N`.
-10. Tell the user only questions, decisions and milestones. To deliver or cancel: run `preauth report` and `close-agent.py scan`, note unreported advisor settlements, `session deactivate` (only a user-cancelled round with open work uses `--force-unfinished --reason`), then end with a report containing all three.
+10. Tell the user only questions, decisions and milestones. At closeout, run `preauth report`, `close-agent.py scan` and `session deactivate` (`--force-unfinished --reason` only if the user cancels open work). Report all three, including the [settlement count](references/questions.md).
 
 The last line of every turn: `DONE: <result>`, `DECIDE:`, or `NO REPLY: <status>` after `watch wait` or `watch alarm`.
 

@@ -323,7 +323,7 @@ class StopCard(Base):
         self.assertIn('send @orch --intent inform --from lat-ask', sent)
         self.assertIn('A 單欄', sent)
         self.assertEqual(self.board(), '')
-        self.assertIn('ask --reopen D1', self.hold('參謀定案（可推翻）\nD1 要用哪一種版面？ → A 單欄（建議）\n\n' + CHOICE))
+        self.assertIn('ask --reopen D1', self.hold(CHOICE))
 
     def test_unreachable_controller_sends_a_settled_question_to_the_user(self):
         self.row('21')
