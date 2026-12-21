@@ -95,9 +95,10 @@ class GateCase(unittest.TestCase):
         self.install_fake_gh()
         self.install_fake_ssh()
         self.install_fake_transfers()
+        self.install_fake_hcom()
         self.without_scopes()
         self.assertTrue(Path(self.env['SUITE_GATE_STATE_DIR']).resolve().is_relative_to(self.tmp))
-        for name in ('gh', 'ssh', 'rsync', 'docker'):
+        for name in ('gh', 'ssh', 'rsync', 'docker', 'hcom'):
             self.assertEqual(shutil.which(name, path=self.env['PATH']), str(self.tmp / 'bin' / name))
         self.repo = self.tmp / 'repo'
         self.repo.mkdir()
@@ -206,6 +207,21 @@ else:
         fake.chmod(0o755)
         fake = self.tmp / 'bin/docker'
         fake.write_text('#!/bin/sh\necho "unexpected Docker outside fake host" >&2\nexit 99\n')
+        fake.chmod(0o755)
+
+    def install_fake_hcom(self):
+        self.notices = self.tmp / 'notices.jsonl'
+        fake = self.tmp / 'bin/hcom'
+        fake.write_text(f"""#!{sys.executable}
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+if len(args) != 8 or args[:7] != ['send', '@controller', '--intent', 'inform',
+                                  '--name', 'tester', '--']:
+    sys.exit('unexpected HCOM command')
+with Path({str(self.notices)!r}).open('a') as log:
+    print(json.dumps(args[-1], ensure_ascii=False), file=log)
+""")
         fake.chmod(0o755)
 
     def gh_calls(self):
@@ -902,9 +918,17 @@ if args[:2] == ['image', 'inspect'] or args[0] == 'build':
     context = Path(args[-1]).resolve()
     assert context.is_relative_to(home) and context.name == 'env-context'
     assert (context / 'Dockerfile').read_text() == 'FROM scratch\\n'
+    if (base / 'build-fails').exists():
+        print('builder failed', file=sys.stderr)
+        sys.exit(1)
+    if (base / 'build-stalls').exists():
+        time.sleep(30)
     saved.write_text((context / 'inputs/files/a lock').read_text()
                      + (context / 'inputs/files/b.lock').read_text())
 elif args[0] == 'run':
+    if (base / 'start-fails').exists():
+        print('docker: Error response from daemon: failed to start', file=sys.stderr)
+        sys.exit(125)
     pairs = [arg for arg in args[3:args.index('--entrypoint')] if '=' not in arg
              or not arg.startswith('--')]
     switches = dict(zip(pairs[::2], pairs[1::2]))
@@ -959,6 +983,117 @@ else:
     def docker_calls(self):
         return [json.loads(line) for line in self.docker_log.read_text().splitlines()] \
             if self.docker_log.exists() else []
+
+    def enable_controller(self):
+        sessions = self.tmp / 'xdg-state/lat2/sessions'
+        sessions.mkdir(parents=True)
+        (sessions / 'codex-fixture.json').write_text(json.dumps({
+            'version': 2, 'status': 'active', 'client': 'codex', 'session_id': 'fixture',
+            'workspace': str(self.repo), 'agent': 'controller', 'round': 1,
+        }))
+
+    def run_fallback(self, *args):
+        before = len(self.status()['environment_faults'])
+        proc = self.start('run', *args)
+        self.wait_until(lambda: len(self.status()['environment_faults']) > before)
+        self.unbrake_here()
+        return self.finish(proc)
+
+    def test_build_fault_falls_back_and_notifies_once_per_version(self):
+        self.enable_controller()
+        (self.host / 'build-fails').touch()
+        for options in ((), ('--rerun', 'fresh')):
+            self.brake_here()
+            code, _, err = self.run_fallback(*options, '--', 'echo local')
+            self.assertEqual(code, 0, err)
+            self.assertIn('環境故障，已改本機跑：通過', err)
+        first, second = self.status()['environment_faults']
+        self.assertEqual((first['project'], first['host'], first['stage']),
+                         (str(self.repo), 's3', 'build'))
+        self.assertRegex(first['envversion'], '^[0-9a-f]{12}$')
+        self.assertEqual(first['envversion'], second['envversion'])
+        self.assertEqual([(r['mode'], r['exit_code']) for r in self.records()],
+                         [('local', 0), ('local', 0)])
+        message, = self.notices.read_text().splitlines()
+        self.assertIn('環境故障，已改本機跑：通過', json.loads(message))
+        self.assertIn(str(self.repo), json.loads(message))
+        again = self.gate('run', '--', 'echo local')
+        self.assertIn('already passed', again.stdout)
+        self.assertEqual(len(self.status()['environment_faults']), 2)
+        (self.repo / 'files/b.lock').write_text('new version')
+        self.brake_here()
+        self.assertEqual(self.run_fallback('--', 'echo local')[0], 0)
+        self.assertEqual(len(self.notices.read_text().splitlines()), 2)
+
+    def test_notice_window_allows_a_new_notice_after_24_hours(self):
+        self.enable_controller()
+        (self.host / 'build-fails').touch()
+        self.assertEqual(self.run_fallback('--', 'echo local')[0], 0)
+        # Age the persisted send time so the fixture can exercise the next day's request.
+        state = self.state / 'state.json'
+        data = json.loads(state.read_text())
+        for key in data['environment_notices']:
+            data['environment_notices'][key] -= 24 * 60 * 60
+        replace(state, json.dumps(data))
+        self.brake_here()
+        self.assertEqual(self.run_fallback('--rerun', 'new day', '--', 'echo local')[0], 0)
+        self.assertEqual(len(self.notices.read_text().splitlines()), 2)
+
+    def test_affected_group_counts_the_local_result_and_links_the_fault(self):
+        (self.host / 'start-fails').touch()
+        (self.repo / 'test_app.py').touch()
+        (self.repo / '.suite-gate.json').write_text(json.dumps({
+            'full_suites': [{'command': 'echo full'}],
+            'affected': {'full_suite_share': 1, 'commands': {'.': 'echo selected {tests}'},
+                         'map': [{'paths': ['app.py'], 'tests': ['test_app.py']}]},
+        }))
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'registered test')
+        (self.repo / 'app.py').write_text('x = 2\n')
+        result = self.gate('affected', '--base', 'HEAD', '--purpose', 'pre-merge')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('環境故障，已改本機跑：通過', result.stderr)
+        event, = self.status()['environment_faults']
+        record, summary = self.records()
+        self.assertEqual((record['kind'], record['mode']), ('affected', 'local'))
+        self.assertTrue(summary['passed'])
+        self.assertEqual(summary['groups'][0]['environment_fault'], event['id'])
+        self.assertIn('環境故障，已改本機跑：PASS', self.gate('status').stdout)
+
+    def test_build_timeout_records_event_and_runs_here(self):
+        self.brake_here(remote_prepare_seconds=2)
+        (self.host / 'build-stalls').touch()
+        code, _, err = self.run_fallback('--', 'echo fallback')
+        self.assertEqual(code, 0, err)
+        event, = self.status()['environment_faults']
+        self.assertEqual(event['stage'], 'build')
+        self.assertIn('limit', event['summary'])
+        self.assertRegex(event['envversion'], '^[0-9a-f]{12}$')
+        record, = self.records()
+        self.assertEqual((record['mode'], record['environment_fault']), ('local', event['id']))
+
+    def test_startup_fault_falls_back_and_records_the_real_local_failure(self):
+        self.enable_controller()
+        (self.host / 'start-fails').touch()
+        code, _, err = self.run_fallback('--', 'exit 7')
+        self.assertEqual(code, 7, err)
+        self.assertIn('環境故障，已改本機跑：失敗（exit 7）', err)
+        event, = self.status()['environment_faults']
+        self.assertEqual(event['stage'], 'startup')
+        self.assertIn('125', event['summary'])
+        record, = self.records()
+        self.assertEqual((record['mode'], record['exit_code'], record['environment_fault']),
+                         ('local', 7, event['id']))
+        self.assertFalse(record['reusable'])
+        self.assertIn('環境故障，已改本機跑：失敗', self.notices.read_text())
+
+    def test_suite_can_exit_125_without_becoming_a_startup_fault(self):
+        result = self.gate('run', '--', 'echo test-output; exit 125')
+        self.assertEqual(result.returncode, 125, result.stderr)
+        self.assertEqual(result.stdout, 'test-output\n')
+        self.assertEqual(self.status()['environment_faults'], [])
+        record, = self.records()
+        self.assertEqual(record['mode'], 'container')
 
     def test_container_build_is_reused_and_record_identifies_the_source_run(self):
         (self.host / 'home/.ssh').mkdir()
@@ -1024,14 +1159,11 @@ else:
 
     def test_invalid_input_cannot_run_on_the_remote_host(self):
         (self.context / 'inputs.txt').write_text('files/../app.py\n')
-        proc = self.start('run', '--', 'echo local')
-        self.wait_until(lambda: any('repository-relative ordinary file' in
-                                    w.get('remote', {}).get('s3', '')
-                                    for w in self.status()['waiting']))
-        self.assertEqual(self.records(), [])
-        self.unbrake_here()
-        code, _, err = self.finish(proc)
+        code, _, err = self.run_fallback('--', 'echo local')
         self.assertEqual(code, 0, err)
+        event, = self.status()['environment_faults']
+        self.assertEqual((event['stage'], event['envversion']), ('description', None))
+        self.assertIn('repository-relative ordinary file', event['summary'])
         self.assertEqual(self.records()[-1]['mode'], 'local')
         self.assertEqual(self.docker_calls(), [])
 

@@ -1216,20 +1216,20 @@ def with_state(change):
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
-def append_record(record):
+def append_record(record, filename='ledger.jsonl'):
     directory = state_dir()
     directory.mkdir(parents=True, exist_ok=True)
     old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
     try:
-        with open(directory / 'ledger.jsonl', 'a') as ledger:
+        with open(directory / filename, 'a') as ledger:
             fcntl.flock(ledger, fcntl.LOCK_EX)
             ledger.write(json.dumps(record, ensure_ascii=False) + '\n')
             ledger.flush()
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
-def read_records():
-    path = state_dir() / 'ledger.jsonl'
+def read_records(filename='ledger.jsonl'):
+    path = state_dir() / filename
     try:
         with open(path) as ledger:
             fcntl.flock(ledger, fcntl.LOCK_SH)
@@ -1245,6 +1245,73 @@ def read_records():
         if isinstance(record, dict):
             records.append(record)
     return records
+
+ENVIRONMENT_FAULTS = 'environment-faults.jsonl'
+ENV_NOTICE_SECONDS = 24 * 60 * 60
+
+
+class ContainerEnvironmentFault(Exception):
+    def __init__(self, stage, summary, envversion=None):
+        super().__init__(summary)
+        self.stage, self.envversion = stage, envversion
+
+
+def environment_controller(project, agent):
+    state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
+    controllers, assigned = set(), set()
+    for path in (state / 'lat2/sessions').glob('*.json'):
+        try:
+            session = json.loads(path.read_text())
+            if session.get('version') != 2 or session.get('status') != 'active':
+                continue
+            owner, workspace = session['agent'], Path(session['workspace'])
+            if not isinstance(owner, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', owner):
+                continue
+            if workspace.resolve() != project and project_root(workspace) != project:
+                continue
+            controllers.add(owner)
+            ledger_path = session.get('ledger')
+            if ledger_path and Path(ledger_path).resolve().is_relative_to(project / '.lat/v2/ledgers'):
+                ledger = json.loads(Path(ledger_path).read_text())
+                if any(row.get('agent') in agent and row.get('status') in ('assigned', 'in_progress')
+                       for row in ledger.get('items', []) if isinstance(row, dict)):
+                    assigned.add(owner)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    matches = assigned or controllers
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def notify_environment_fault(event, message):
+    sender = os.environ.get('HCOM_INSTANCE_NAME')
+    if not sender:
+        return
+    sender_names = {sender, sender.rsplit('-', 1)[-1], agent_name()}
+    controller = environment_controller(Path(event['project']), sender_names)
+    if not controller or controller in sender_names:
+        return
+    key = json.dumps([event['project'], event['envversion']])
+
+    def claim(state):
+        now = time.time()
+        notices = {k: sent for k, sent in state.get('environment_notices', {}).items()
+                   if now - sent < ENV_NOTICE_SECONDS}
+        state['environment_notices'] = notices
+        if key in notices:
+            return False
+        notices[key] = now
+        return True
+
+    if not with_state(claim):
+        return
+    try:
+        done = subprocess.run(['hcom', 'send', '@' + controller, '--intent', 'inform',
+                               '--name', sender, '--', message], capture_output=True, timeout=10)
+        if done.returncode:
+            warn(f'could not send the environment notice (HCOM exit {done.returncode})')
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        warn(f'could not confirm delivery of the environment notice ({type(exc).__name__})')
+
 
 def record_fingerprint(record):
     return record.get('fingerprint') or record.get('reused_fingerprint')
@@ -1440,6 +1507,7 @@ REMOTE_GONE_EXIT = 255  # what ssh exits with when the connection fails
 # share of that host's max_runs and its cache until a gate reaches the host and ends it.
 UNCONFIRMED = 'unconfirmed'
 FOLLOW_GRACE_SECONDS = 2.0  # a job's other stream may still finish after one has ended
+CONTAINER_STARTED = 'SUITE-GATE-CONTAINER-STARTED'
 REMOTE_ACK = b'SUITE-GATE-ACK'  # the answer to a heartbeat, on the following ssh's stderr
 REMOVE_CONTAINER = r'''remove_container() {
   [ -f "$1.container" ] || return 0
@@ -1494,14 +1562,22 @@ i=0; while [ $i -lt 25 ] && kill -0 -"$P" 2>/dev/null; do sleep 0.2; i=$((i+1));
 kill -KILL -"$P" 2>/dev/null
 [ -z "$events" ] || kill "$events" 2>/dev/null
 [ -n "$why" ] || [ ! -s "$N.oom" ] || why=memory
+container=
+if [ -f "$N.container" ]; then
+  container=1
+  IFS= read -r ready < "$N.out"
+fi
 remove_container "$N"
 [ "$why" = memory ] && [ "$MEM" -gt 0 ] && echo "suite-gate: stopped on this host: its processes used more than $((MEM / 1024)) MiB" >> "$N.err"
 if [ -n "$why" ]; then r=$why; else r="exit $(cat "$N.exit")"; fi
+if [ -n "$container" ] && [ "$ready" != @CONTAINER_STARTED@ ] && [ "$why" != lost ]; then
+  r="startup $r"
+fi
 echo "$r $(( $(date +%s) - start ))" > "$N.result.tmp" && mv "$N.result.tmp" "$N.result"
 sleep 0.2
 kill -0 -"$P" 2>/dev/null || mv "$N.pid" "$N.pid.ended"
 mv "$N.wpid" "$N.wpid.ended"
-'''
+'''.replace('@CONTAINER_STARTED@', CONTAINER_STARTED)
 
 def remote_seconds(value):
     return max(1, math.ceil(value))
@@ -2464,8 +2540,10 @@ class RemoteHost:
                  'test ! -e "$HOME/.config" && test ! -e "$HOME/.claude" && '
                  'test ! -e "$HOME/.claude.json" && test ! -e "$HOME/.codex" && '
                  'test ! -e "$HOME/.gemini" && test ! -e "$HOME/.hcom" && '
-                 'test ! -e /var/run/docker.sock && test ! -e /run/docker.sock || exit 125\n'
+                 'test ! -e /var/run/docker.sock && test ! -e /run/docker.sock || '
+                 '{ echo "suite-gate: container isolation check failed" >&2; exit 125; }\n'
                  'mkdir -p "$HOME" || exit 125\n'
+                 f'printf "%s\\n" {CONTAINER_STARTED}\n'
                  'exec /bin/sh -c "$2"')
         mem = int(self.mem_gb * GIB)
         updates = ('U="$HOME/.cache/suite-gate/env-used"\n'
@@ -2739,6 +2817,7 @@ class Gate:
         # signs, missing, failure_output}; a pass here on that content makes it that host's
         # gap.
         self.env_gap = None
+        self.environment_fault = None
         remote_needs(load_registry(cwd), '.')  # read for its warnings, wherever it runs
         self.me = {'id': uuid.uuid4().hex, 'pid': os.getpid(),
                    'start': proc_stat(os.getpid())[2], 'sid': None, 'cgroup': None,
@@ -2858,11 +2937,15 @@ class Gate:
     def try_offload(self):
         hosts = self.config['hosts']
         self.offload_reasons = reasons = {}
-        if not hosts:
+        if not self.offload or not hosts:
             return None
         blocked = self.offload_blocked()
         for entry in hosts:
-            why = blocked or self.host_blocked(entry) or self.try_host(entry)
+            try:
+                why = blocked or self.host_blocked(entry) or self.try_host(entry)
+            except ContainerEnvironmentFault as exc:
+                self.fallback_environment(exc)
+                break
             if why is None:
                 return True
             reasons[entry['host']] = why
@@ -2886,7 +2969,7 @@ class Gate:
             admit, reason = self.can_start(state, {})
             return None if admit else reason
         why = with_state(busy)
-        if why is None or self.try_offload():
+        if why is None or self.try_offload() or self.environment_fault:
             return
         warn(f'this host is busy ({why}) and no other host is usable, so it runs here at once: '
              + '; '.join(f'not on {host}: {reason}'
@@ -2902,6 +2985,8 @@ class Gate:
                 self.cut_off(exc, 'it queues here again')
                 self.release()
                 self.acquire_slot()
+            except ContainerEnvironmentFault as exc:
+                self.fallback_environment(exc)
             except RemoteEnvGap as exc:
                 # Here at once, as when no other host is usable.
                 self.back_here(exc.gap, 'it runs here at once')
@@ -3178,26 +3263,30 @@ class Gate:
                 if spec is None:
                     raise ValueError('Dockerfile disappeared during preparation')
             except ValueError as exc:
-                return f'environment fault: {exc}'
+                raise ContainerEnvironmentFault('description', str(exc)) from None
+            version = spec['envversion']
             remaining = remote.prepare_limit - (time.monotonic() - started)
             why = remote.sync_environment(context, remaining)
             if why:
-                return f'environment fault: {why}'
+                raise ContainerEnvironmentFault('context', why, version)
         remaining = remote.prepare_limit - (time.monotonic() - started)
         if remaining <= 0:
-            return 'environment fault: image preparation timed out'
+            raise ContainerEnvironmentFault('build', 'image preparation timed out', version)
         why = remote.start('.', remote.build_command(spec), remaining, remaining)
         if why:
-            return f'environment fault: could not start image build: {why}'
+            raise ContainerEnvironmentFault('build', f'could not start image build: {why}', version)
         try:
-            result, tails = self.follow_step(f'[{remote.host} environment] ')
+            result, _ = self.follow_step(f'[{remote.host} environment] ')
         except RemoteLost as exc:
-            return f'environment fault: image build was cut off: {exc}'
+            raise ContainerEnvironmentFault('build', f'image build was cut off: {exc}', version) from None
         stopped = remote.stop()
         if stopped:
-            return f'environment fault: could not stop image build: {stopped}'
+            raise ContainerEnvironmentFault('build', f'could not stop image build: {stopped}', version)
+        if result[0] in ('limit', 'silence'):
+            raise ContainerEnvironmentFault('build', f'image build timed out ({result[0]})', version)
         if result[0] != 'exit' or result[1:2] != ['0']:
-            return f'environment fault: image build failed ({result[0]})' + output_excerpt(tails)
+            detail = ' '.join(result[:2]) if result[0] == 'exit' else result[0]
+            raise ContainerEnvironmentFault('build', f'image build failed ({detail})', version)
         remote.environment = spec
         return None
 
@@ -3370,31 +3459,57 @@ class Gate:
             self.key = info and info['profile_key']
             if info is None:
                 warn('not in a Git work tree: queueing only, the result will not be reused')
-            elif not self.rerun:
+            elif not self.rerun and not self.environment_fault:
                 record = reusable_record(fp)
                 if record:
                     return self.reuse(record, info)
             if fp:
                 self.acquire_lock(fp)
-                if not self.rerun:
+                if not self.rerun and not self.environment_fault:
                     record = reusable_record(fp)
                     if record:
                         self.release()
                         return self.reuse(record, info)
-            self.acquire_slot()
-            if info is not None:
-                again = fingerprint(self.cwd, self.argv)
-                if again['fingerprint'] != fp:
-                    warn('content changed while queued; starting over with the new content')
+            while True:
+                self.acquire_slot()
+                if info is not None:
+                    again = fingerprint(self.cwd, self.argv)
+                    if again['fingerprint'] != fp:
+                        warn('content changed while queued; starting over with the new content')
+                        self.release()
+                        break
+                try:
+                    return self.execute(info)
+                except ContainerEnvironmentFault as exc:
+                    self.fallback_environment(exc)
+                except RemoteLost as exc:
+                    self.cut_off(exc, 'the suite queues here again')
                     self.release()
-                    continue
-            try:
-                return self.execute(info)
-            except RemoteLost as exc:
-                self.cut_off(exc, 'the suite queues here again')
-                self.release()
-            except RemoteEnvGap as exc:
-                self.back_here(exc.gap, 'the suite queues here again')
+                    break
+                except RemoteEnvGap as exc:
+                    self.back_here(exc.gap, 'the suite queues here again')
+                    break
+
+    def fallback_environment(self, fault):
+        event = {'id': self.me['id'], 'time': now_iso(), 'project': str(project_root(self.remote_root)),
+                 'host': self.remote.host, 'envversion': fault.envversion,
+                 'stage': fault.stage, 'summary': str(fault)}
+        append_record(event, ENVIRONMENT_FAULTS)
+        self.environment_fault = event
+        self.offload = False
+        self.drop_remote()
+        warn(f"環境故障，改回本機排程 ({event['host']}, {fault.stage}): {fault}")
+
+    def finish_environment(self, code):
+        event = self.environment_fault
+        if event is None:
+            return
+        outcome = f'失敗（exit {code}）' if code else '通過'
+        message = (f"環境故障，已改本機跑：{outcome}\n"
+                   f"{event['project']} · {event['host']} · {event['envversion'] or 'unknown'} "
+                   f"· {event['stage']} · {event['summary']}")
+        warn(message)
+        notify_environment_fault(event, message)
 
     def remote_env_gap(self, code, tail):
         if not code or self.remote is None or self.remote.environment or self.timed_out \
@@ -3552,11 +3667,25 @@ class Gate:
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
         if why:
+            if remote.environment:
+                raise ContainerEnvironmentFault('startup', why, remote.environment['envversion'])
             raise RemoteLost(f'could not start the suite on {remote.host}: {why}')
         outs = {'out': sys.stdout.buffer, 'err': sys.stderr.buffer}
         self.env_scan = scan_env = EnvScan()
 
+        marker = (CONTAINER_STARTED + '\n').encode() if remote.environment else b''
+        prefix = b''
+
         def consume(key, chunk):
+            nonlocal marker, prefix
+            if key == 'out' and marker:
+                prefix += chunk
+                if len(prefix) < len(marker) and marker.startswith(prefix):
+                    return
+                chunk = prefix.removeprefix(marker)
+                marker = prefix = b''
+                if not chunk:
+                    return
             scan_env.add(key, chunk)
             tail.add(chunk)
             if scan:
@@ -3570,6 +3699,10 @@ class Gate:
         result = remote.follow(remote.jobs, consume, attached)
         kind, ran = result[0], result[-1]
         ran = float(ran) if ran.isdigit() else None
+        if kind == 'startup':
+            detail = ' '.join(result[1:-1])
+            raise ContainerEnvironmentFault('startup', f'container did not start ({detail})',
+                                            remote.environment['envversion'])
         if kind == 'exit' and len(result) == 3 and result[1].isdigit():
             return int(result[1])
         if kind == 'memory':
@@ -3829,6 +3962,8 @@ class Gate:
             record['timed_out'] = timed_out
         if self.env_gap:
             record['replaces_remote_run'] = self.env_gap_note()
+        if self.environment_fault:
+            record['environment_fault'] = self.environment_fault['id']
         on_rerun = not signs and bool(self.rerun_signs)
         signs = signs or list(dict.fromkeys(self.rerun_signs))[:ENV_SIGN_LINES]
         error = env_error(signs) if code and signs else None
@@ -3859,6 +3994,7 @@ class Gate:
         append_record(record)
         self.record = record
         self.finish_env_gap(code)
+        self.finish_environment(code)
         if info is not None and full:
             self.ran = {'info': info, 'seconds': seconds, 'sample': record['reusable'],
                         'time': start_iso, 'files': files if code == 0 else {}, 'flaky': flaky or []}
@@ -5603,6 +5739,8 @@ def group_result(kind, directory, command, code, gate=None, tests=None, not_run=
         'flaky': bool(ran and ran.get('flaky')),
         'rerun_only': ({'fingerprint': ran.get('fingerprint'), 'failed_first': failed_first(ran)}
                        if ran and failed_first(ran) else None),
+        **({'environment_fault': record['environment_fault']}
+           if record and record.get('environment_fault') else {}),
         'content_changed': bool(record and record.get('content_changed')),
         'timed_out': bool(record and record.get('timed_out')),
         'reused': None if reused is None else {'time': reused.get('time'), 'agent': reused.get('agent'),
@@ -6183,6 +6321,7 @@ def cmd_status(as_json, fp_prefix, limit):
     if fp_prefix:
         records = [r for r in records if (record_fingerprint(r) or '').startswith(fp_prefix)]
     kept = failure_outputs(records)
+    faults = read_records(ENVIRONMENT_FAULTS)[-limit:]
     records = records[-limit:]
     cap, floor = config['max_slots'], min(config['min_slots'], config['max_slots'])
     unused_cpu = sum(h['unused'][0] for h in running)
@@ -6203,7 +6342,7 @@ def cmd_status(as_json, fp_prefix, limit):
         print(json.dumps({'min_slots': floor, 'max_slots': cap, 'config': config,
                           'host': host, 'running': shown, 'waiting': waiting,
                           'remote': state.get('remote') or [],
-                          'remote_gaps': gaps, 'locks': state['locks'], 'records': records, 'cleanup': cleanup,
+                          'remote_gaps': gaps, 'environment_faults': faults, 'locks': state['locks'], 'records': records, 'cleanup': cleanup,
                           'failure_outputs': kept, 'background_failures': background,
                           'reclaims': state.get('reclaims') or []}, ensure_ascii=False, indent=1))
         return 0
@@ -6267,6 +6406,11 @@ def cmd_status(as_json, fp_prefix, limit):
             print(f'    not on {host}: {reason}')
     if not waiting:
         print('  none')
+    if faults:
+        print(f'Environment faults ({len(faults)}):')
+        for event in faults:
+            print(f"  {event['time']}  {event['project']}  {event['host']}  "
+                  f"{event['envversion'] or '-'}  {event['stage']}: {event['summary']}")
     print(f'Recent records ({len(records)}):')
     for r in records:
         if r.get('kind') == 'affected-summary':
@@ -6290,6 +6434,8 @@ def cmd_status(as_json, fp_prefix, limit):
                       f"{env_error_text(r['env_error'])}" if r['env_error'].get('on_rerun')
                       else f"{env_error_text(r['env_error'])}, exit {r.get('exit_code')}, not a "
                       f'test failure{affected}')
+        if r.get('environment_fault'):
+            result = f'環境故障，已改本機跑：{result}'
         files = r.get('reused_failed_first') if r.get('kind') == 'reuse' else failed_first(r)
         if files:
             result += ' ' + rerun_only_text(files)
@@ -6375,6 +6521,8 @@ def print_affected_summary(r):
                        + (f" (run {run[:12]})" if run else ''))
         else:
             outcome = 'PASS' if g.get('exit_code') == 0 else f"FAIL exit {g.get('exit_code')}"
+        if g.get('environment_fault'):
+            outcome = f'環境故障，已改本機跑：{outcome}'
         if rerun := g.get('rerun_only'):
             outcome += f" {rerun_only_text(rerun['failed_first'])}  fp {(rerun['fingerprint'] or '-')[:12]}"
         if g.get('rerun_blocked'):
