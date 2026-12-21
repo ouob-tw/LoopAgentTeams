@@ -28,20 +28,24 @@ Also register the hcom-spawn hooks (see that skill) and suite-gate's hook with `
 
 ## Restart an agy watcher after upgrading
 
-An existing watcher keeps running the code it loaded at startup. After installing the update, use the installed LAT CLI and set `workspace` and `owner` to the active controller's workspace and HCOM name.
+An existing watcher keeps running the code it loaded at startup. After installing the update, set `workspace` and `owner` to the active controller's workspace and HCOM name. Use the lock to identify the old watcher even when its first poll failed before it could save its PID.
 
 ```sh
 lat="$HOME/.agents/skills/lat/scripts/lat.py"
+workspace=$(realpath -- "$workspace")
+lock="$workspace/.lat/v2/watch/$owner/run.lock"
 uv run --no-project python "$lat" watch status --workspace "$workspace" --orchestrator "$owner"
+lslocks --json --notruncate --output PID,TYPE,MODE,PATH |
+  jq --arg lock "$lock" '.locks[]? | select(.type == "FLOCK" and .mode == "WRITE" and .path == $lock) | .pid'
 ```
 
-Inspect the watcher PID from `watch status`. Confirm with `ps -p <PID> -o args=` that it runs `watch run` for that workspace and controller. Send `kill -TERM <PID>` to that watcher and wait for it to exit so it releases the singleton lock. Start the replacement from the installed copy.
+For the PID returned by the lock query, use `ps -ww -p <PID> -o args=` to verify that it runs `lat.py watch run` with the exact workspace and orchestrator. Send `kill -TERM <PID>` only after that check. Wait for it to exit and confirm `flock -n "$lock" true` succeeds before you start the replacement. If the query returns no PID, check that the lock is free before starting. If the lock is still held and you cannot verify its owner, investigate the holder before proceeding.
 
 ```sh
 nohup uv run --no-project python "$lat" watch run --workspace "$workspace" --orchestrator "$owner" </dev/null >/dev/null 2>&1 &
 ```
 
-Run `watch status` again after the first poll. Confirm `running` is `true`, the PID changed, `checked` advanced, and the mismatch failure cleared.
+Repeat the lock query and `watch status` after startup. Confirm the new lock holder matches the status PID, `running` is `true`, and `failure` is absent. Check again after the next poll to confirm `checked` advances.
 
 ## NO REPLY and DONE decision model
 
