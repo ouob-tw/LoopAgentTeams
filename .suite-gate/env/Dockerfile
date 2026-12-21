@@ -59,9 +59,19 @@ RUN uv run --no-project --with 'ruamel.yaml>=0.18' python -c 'import ruamel.yaml
  && uv run --no-project --with textual==8.2.8 python -c 'import textual' \
  && chmod -R a+rwX /opt/suite-gate/uv-cache
 
-# Match the board's terminal font families and run the real jq-based recorder.
+# The composer checks terminal font geometry without changing font selection in other tests.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-mono jq \
- && rm -rf /var/lib/apt/lists/*
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /opt/suite-gate/terminal-fonts \
+ && mv /usr/share/fonts/truetype/dejavu /opt/suite-gate/terminal-fonts/ \
+ && mv /usr/share/fonts/truetype/noto/NotoSansMono-*.ttf /opt/suite-gate/terminal-fonts/ \
+ && printf '%s\n' '<?xml version="1.0"?>' '<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">' \
+      '<fontconfig>' '<include>/etc/fonts/fonts.conf</include>' \
+      '<dir>/opt/suite-gate/terminal-fonts</dir>' '</fontconfig>' \
+      > /opt/suite-gate/terminal-fonts.conf \
+ && fc-cache -f
+
+ENV LAT_SCREEN_TEST_FONTCONFIG=/opt/suite-gate/terminal-fonts.conf
 
 WORKDIR /work
