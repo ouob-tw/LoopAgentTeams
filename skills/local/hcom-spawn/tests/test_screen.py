@@ -62,6 +62,12 @@ class ScreenTests(unittest.TestCase):
             ('claude', ['● ' + notice], {'claude_notice': notice}, 'usage-limit'),
             ('claude', [login], {}, 'login'),
             ('claude', ['● Authentication required · Please run /login'], {}, 'login'),
+            ('claude', ['⎿ Session ended · Please run /login'], {}, 'login'),
+            ('claude', ['⎿ Session ended · Please run /login'],
+             {'claude_reply': 'The task is finished.'}, 'login'),
+            ('claude', ['● > Session ended · Please run /login'], {}, None),
+            ('claude', ['● Session ended · Please run /login'],
+             {'claude_reply': 'Here is the fixture:\nSession ended · Please run /login'}, None),
             ('claude', ['● Authentication required · Please run /login now'], {}, None),
             ('claude', [login, '❯ new task'], {}, None),
             ('claude', [login, '✻ Running esc to interrupt'], {}, None),
@@ -71,6 +77,20 @@ class ScreenTests(unittest.TestCase):
         ]:
             with self.subTest(lines=lines):
                 data = json.dumps(dict(client=client, lines=lines, **extra))
+                result = subprocess.check_output([sys.executable, str(SCREEN)], input=data, text=True)
+                self.assertEqual((json.loads(result) or {}).get('kind'), kind)
+
+    def test_current_failures_take_precedence_over_claude_transcript_login(self):
+        for lines, extra, kind in [
+            ([], {}, 'login'),
+            (["thread 'main' panicked at foo"], {}, 'crash'),
+            (['───', '  ⚠ Usage limit reached'], {}, 'usage-limit'),
+            (['───', 'What do you want to do?', '1. Stop and wait for limit to reset',
+              '2. Continue with usage credits'], {'ready': False}, 'usage-limit'),
+            ([], {'status': 'inactive', 'status_context': 'failure:rate_limit'}, 'rate-limit'),
+        ]:
+            with self.subTest(kind=kind, lines=lines):
+                data = json.dumps(dict(client='claude', lines=lines, claude_login='Please run /login', **extra))
                 result = subprocess.check_output([sys.executable, str(SCREEN)], input=data, text=True)
                 self.assertEqual((json.loads(result) or {}).get('kind'), kind)
 

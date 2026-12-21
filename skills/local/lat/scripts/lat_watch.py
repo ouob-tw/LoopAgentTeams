@@ -119,8 +119,8 @@ def terminal(owner, info):
     screen = classifier()
     client = info['tool']
     transcript = info.get('transcript_path')
-    login = screen.current_claude_login_issue(transcript) if client == 'claude' else None
-    notice = screen.current_claude_quota_notice(transcript) if client == 'claude' and not login else None
+    login, reply = screen.claude_login_context(transcript) if client == 'claude' else (None, '')
+    notice = screen.current_claude_quota_notice(transcript) if client == 'claude' else None
     try:
         term = json.loads(command('hcom', 'term', info['name'], '--json', '--name', owner))
     except (OSError, ValueError):
@@ -128,7 +128,7 @@ def terminal(owner, info):
     if client == 'agy':
         term = agy_prompt(term, info)
     issue = screen.classify({**term, **info, 'client': client, 'claude_login': login,
-                             'claude_notice': notice})
+                             'claude_reply': reply, 'claude_notice': notice})
     return term, issue
 
 

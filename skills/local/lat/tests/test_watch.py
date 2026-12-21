@@ -300,9 +300,16 @@ class Watch(unittest.TestCase):
                                  for call in self.tick(1300)))
         self.assertFalse((self.watch / 'tag-worker/nudges.jsonl').exists())
 
+        quoted_error = 'Login reached its time limit · Please run /login'
+        reply = f'The fixture reads:\n> {quoted_error}'
         with log.open('a') as stream:
-            print(json.dumps(dict(type='assistant', message=error['message'])), file=stream)
-        self.assertEqual([call for call in self.tick() if 'tag-worker' in call], [])
+            print(json.dumps(dict(type='assistant', message=dict(content=[
+                dict(type='text', text=reply),
+            ]))), file=stream)
+        self.term['lines'] = ['● The fixture reads:', f'  > {quoted_error}', '───', '❯']
+        self.assertFalse(any('tag-worker' in call or 'tag-worker:' in call[-1]
+                             for call in self.tick()))
+        self.term['lines'][1] = f'  {quoted_error}'
         self.assertIn(['term', 'inject', 'tag-worker'],
                       [call[:3] for call in self.tick(600)])
 
