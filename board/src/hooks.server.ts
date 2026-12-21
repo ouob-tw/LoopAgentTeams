@@ -177,6 +177,10 @@ export const handle: Handle = async ({ event, resolve }) => {
 	// server's connection guard decided which requests are to it; `vite dev` has no guard.
 	const toDemoAddress = event.platform?.req ? event.request.headers.get(DEMO_MARK) === '1' : event.url.host === config.demoSite?.host;
 	if (config.demoSite && toDemoAddress) return secured(await answerDemoAddress(config, event), https, 'site');
+	// The built server rejects preview writes at the connection guard; the dev server rejects them here.
+	if (preview !== null && !isDemoPreviewRead(event.request.method)) {
+		return secured(new Response(null, { status: 405, headers: { allow: DEMO_PREVIEW_ALLOW } }), https, 'preview');
+	}
 	// A demo page there runs as the user's browser: what it sends to the board must not change anything.
 	if (config.demoSite && !READ_METHODS.has(event.request.method) && event.request.headers.get('origin') === config.demoSite.origin) {
 		log('WARNING', 'board.http', 'demo_origin_refused', where(event));
@@ -223,10 +227,6 @@ const handleAllowed: Handle = ({ event, resolve }) => {
 				const method = event.request.method;
 				if (!device) return new Response(method === 'HEAD' ? null : 'Unauthorized', {
 					status: 401, headers: { 'content-type': 'text/plain; charset=utf-8' }
-				});
-				// Enforce read-only before the test-device mutation gate. All devices get the same 405.
-				if (!isDemoPreviewRead(method)) return new Response(null, {
-					status: 405, headers: { allow: DEMO_PREVIEW_ALLOW }
 				});
 				if (!isDemoAddress(preview)) return new Response(method === 'HEAD' ? null : 'not found', {
 					status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' }

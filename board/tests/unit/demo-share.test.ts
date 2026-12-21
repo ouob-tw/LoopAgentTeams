@@ -44,16 +44,17 @@ test('published demos use the directory date and bounded HTML metadata, and foll
 	};
 	try {
 		publish('titled', '<!-- <title>Wrong</title> --><TITLE>  示意 &amp; &#x7248;\n 次 </TITLE><h1>Fallback</h1>');
-		publish('heading', '<title> &nbsp; </title><h1 class="hero"> A <b>heading</b> </h1><h1>Later</h1>', new Date('2026-02-26T08:30:00Z'));
+		publish('heading', '<textarea><title>Wrong</title></textarea><div data-label="<title>Also wrong</title>"></div><h1 class="hero"> A <b>heading</b> </h1><h1>Later</h1>', new Date('2026-02-26T08:30:00Z'));
 		publish('truncated', '中'.repeat(5_462) + '<title>Past the byte limit</title>');
 		publish('missing');
+		publish('partial', '<title>' + 'a'.repeat(16_384) + '</title>');
 		publish('linked');
 		symlinkSync(join(site, 'titled', 'index.html'), join(site, 'linked', 'index.html'));
 		utimesSync(join(site, 'linked'), folderDate, folderDate);
 
 		const listed = sharedDemoList(state, site);
 		expect(listed.map((demo) => [demo.name, demo.title])).toEqual([
-			['heading', 'A heading'], ['linked', null], ['missing', null], ['titled', '示意 & 版 次'], ['truncated', null]
+			['heading', 'A heading'], ['linked', null], ['missing', null], ['partial', null], ['titled', '示意 & 版 次'], ['truncated', null]
 		]);
 		expect(listed.find((demo) => demo.name === 'titled')).toEqual({
 			name: 'titled', title: '示意 & 版 次', shared: false, publishedAt,

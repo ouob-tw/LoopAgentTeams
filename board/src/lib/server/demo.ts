@@ -7,7 +7,7 @@
 import { closeSync, constants, fstatSync, openSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, sep } from 'node:path';
-import MarkdownIt from 'markdown-it';
+import { defaultTreeAdapter, html, parse, type DefaultTreeAdapterTypes } from 'parse5';
 import { DEMO_NAME as NAME } from '#lib/board/demo-share-link.ts';
 import { withShareButton, type ShareButton } from './demo-share-button.ts';
 
@@ -103,13 +103,41 @@ export function demoFolderId(siteDir: string, name: string): string | null {
 }
 
 const TITLE_READ_LIMIT = 16 * 1024;
-const { unescapeAll } = new MarkdownIt().utils;
 
-function titleText(text: string): string {
-	return text.replace(/&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);/gi, unescapeAll).replace(/\s+/g, ' ').trim();
+function* htmlNodes(root: DefaultTreeAdapterTypes.ParentNode) {
+	const pending = root.childNodes.slice().reverse();
+	while (pending.length) {
+		const node = pending.pop()!;
+		yield node;
+		if (defaultTreeAdapter.isElementNode(node) && node.tagName !== 'script' && node.tagName !== 'style') {
+			for (let i = node.childNodes.length - 1; i >= 0; i--) pending.push(node.childNodes[i]);
+		}
+	}
 }
 
-/** Read a bounded prefix of the served index, ignoring tags in comments and raw script/style text. */
+function titleText(element: DefaultTreeAdapterTypes.Element): string | null {
+	const parts: string[] = [];
+	for (const node of htmlNodes(element)) {
+		if (defaultTreeAdapter.isTextNode(node)) parts.push(node.value);
+	}
+	return parts.join('').replace(/\s+/g, ' ').trim() || null;
+}
+
+function titleFromHtml(source: string): string | null {
+	let title: DefaultTreeAdapterTypes.Element | undefined;
+	let heading: DefaultTreeAdapterTypes.Element | undefined;
+	for (const node of htmlNodes(parse(source, { sourceCodeLocationInfo: true }))) {
+		if (!defaultTreeAdapter.isElementNode(node) || node.namespaceURI !== html.NS.HTML) continue;
+		if (node.tagName === 'title') title ??= node;
+		if (node.tagName === 'h1') heading ??= node;
+		if (title && heading) break;
+	}
+	// The parser closes open elements at EOF, including a title that crossed the read limit.
+	const text = title?.sourceCodeLocation?.endTag ? titleText(title) : null;
+	return text ?? (heading?.sourceCodeLocation?.endTag ? titleText(heading) : null);
+}
+
+/** Read a bounded prefix of the served index. */
 function demoTitle(folder: string): string | null {
 	try {
 		const index = realpathSync(join(folder, 'index.html'));
@@ -119,15 +147,7 @@ function demoTitle(folder: string): string | null {
 			if (!fstatSync(fd).isFile()) return null;
 			const bytes = Buffer.alloc(TITLE_READ_LIMIT);
 			const length = readSync(fd, bytes);
-			const html = bytes.toString('utf8', 0, length);
-			const content = html.replace(/<!--.*?(?:-->|$)|<(script|style)\b[^>]*>.*?(?:<\/\1\s*>|$)/gis, '');
-			const title = content.match(/<title(?:\s[^>]*)?>(.*?)<\/title\s*>/is)?.[1];
-			if (title) {
-				const text = titleText(title);
-				if (text) return text;
-			}
-			const heading = content.match(/<h1(?:\s[^>]*)?>(.*?)<\/h1\s*>/is)?.[1];
-			return heading ? titleText(heading.replace(/<\/?[a-z][^>]*>/gi, '')) || null : null;
+			return titleFromHtml(bytes.toString('utf8', 0, length));
 		} finally {
 			closeSync(fd);
 		}
