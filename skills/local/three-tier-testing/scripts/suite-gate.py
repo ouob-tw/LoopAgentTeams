@@ -1571,6 +1571,31 @@ def scope_slice_args():
 # job keeps its place in the host's `max_runs` and its cache (holder phase UNCONFIRMED).
 
 REMOTE_CACHE = '.cache/suite-gate/remote'  # under the other host's home
+REMOTE_ENV_USED = '.cache/suite-gate/env-used'
+REMOTE_ENV_LOCKS = '.cache/suite-gate/env-build'
+REMOTE_ENV_RETENTION_SECONDS = 14 * 24 * 60 * 60
+EXPIRED_ENVIRONMENT = 'expired-environment '
+# Compare mtime to the receiving host's clock for both discovery and the locked recheck.
+EXPIRED_ENVIRONMENT_TEST = r'''
+expired_environment() {
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  used=$(stat -c %Y -- "$1" 2>/dev/null) || return 1
+  now=$(date +%s) || return 1
+  [ "$((now - used))" -gt @RETENTION@ ]
+}
+'''.replace('@RETENTION@', str(REMOTE_ENV_RETENTION_SECONDS))
+
+
+def expired_environment_script():
+    return ('(\n'
+            f'U="$HOME"/{shlex.quote(REMOTE_ENV_USED)}\n'
+            '[ -d "$U" ] && [ "$(id -u)" -gt 0 ] || exit 0\n'
+            + EXPIRED_ENVIRONMENT_TEST
+            + 'for stamp in "$U"/*; do\n'
+              f'  expired_environment "$stamp" && printf "{EXPIRED_ENVIRONMENT}%s\\n" "${{stamp##*/}}"\n'
+              'done\n)\n')
+
+
 REMOTE_TOOLS = ('git', 'rsync', 'setsid', 'tail', 'xargs', 'ps', 'awk')  # every offloaded run needs these
 REMOTE_CHECKS_KEY = 'remote_checks'  # registry: {"<dir>": ["<shell check>", ...]}
 # registry: {"<dir>": [{"check": "<shell check>", "install": "<shell install>"}, ...]}
@@ -2251,12 +2276,16 @@ def environment_spec(root, project, context):
     except (OSError, UnicodeError) as exc:
         raise ValueError(f'cannot read environment contract: {exc}') from None
     version = digest.hexdigest()[:12]
+    return {'project': project, 'envversion': version,
+            'image': environment_image(project, version)}
+
+
+def environment_image(project, version):
     # Docker repository components only allow lowercase letters and restricted separators.
     image_project = project.lower()
     if not re.fullmatch(r'[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*', image_project):
         image_project = re.sub(r'[^a-z0-9]+', '-', image_project).strip('-') or 'project'
-    return {'project': project, 'envversion': version,
-            'image': f'suite-gate-env/{image_project}:{version}'}
+    return f'suite-gate-env/{image_project}:{version}'
 
 
 def read_local_only(registry):
@@ -2485,11 +2514,12 @@ class RemoteHost:
             lines.append(f'if [ "$U" = 0 ]; then :; elif o=$( ( {check}\n) </dev/null {keep} '
                          f'); then :; else echo "failed {i}"; printf "%s\\n" "$o" '
                          f'| awk NF | tail -n 2 | sed "s/^/output {i} /"; fi')
-        lines.append('echo probe-done')
+        lines.extend([expired_environment_script(), 'echo probe-done'])
         code, out, err = self.script('\n'.join(lines) + '\n', timeout=self.connect + 20)
         if code != 0 or 'probe-done' not in out.split('\n'):
             return 'cannot reach it over ssh' + (f": {err.strip().splitlines()[-1]}"
                                                  if err.strip() else f' (exit {code})')
+        self.clean_environments(out)
         found = {'pressure': {'io': None, 'cpu': None}, 'missing': [], 'failed': [],
                  'failed_at': [], 'output': {}, 'uid': None, 'gid': None, 'missing_paths': []}
         for line in out.splitlines():
@@ -2587,27 +2617,81 @@ class RemoteHost:
             return f'could not send build context: {done.stderr.strip() or done.returncode}'
         return None
 
+    def clean_environments(self, output):
+        scheduled = set()
+        for line in output.splitlines():
+            if not line.startswith(EXPIRED_ENVIRONMENT):
+                continue
+            key = line.removeprefix(EXPIRED_ENVIRONMENT)
+            project, _, version = key.rpartition('-')
+            if project in ('', '.', '..') or '/' in project or not re.fullmatch(r'[0-9a-f]{12}', version):
+                continue
+            scheduled.add((key, project, version))
+        if not scheduled:
+            return
+        # Use the same lock as the builder and runner. Verify ownership and recheck use
+        # under that lock before removing a tag without forcing or pruning other images.
+        shell = (f'U="$HOME"/{shlex.quote(REMOTE_ENV_USED)}\n'
+                 f'L="$HOME"/{shlex.quote(REMOTE_ENV_LOCKS)}\n'
+                 '[ "$(id -u)" -gt 0 ] && command -v docker >/dev/null 2>&1 || exit 0\n'
+                 'mkdir -p "$L" || exit 1\n'
+                 + EXPIRED_ENVIRONMENT_TEST + r'''
+remove_environment() (
+  key=$1 image=$2 expected=$3
+  flock -xn 9 || exit 0
+  stamp="$U/$key"
+  expired_environment "$stamp" || exit 0
+  labels=$(docker image inspect --format '{{index .Config.Labels "suitegate.project"}}/{{index .Config.Labels "suitegate.envversion"}}' "$image") || exit 0
+  [ "$labels" = "$expected" ] || exit 0
+  containers=$(docker ps --filter "ancestor=$image" --quiet) || exit 0
+  [ -z "$containers" ] || exit 0
+  docker image rm --no-prune "$image" >/dev/null || exit 0
+  rm -f -- "$stamp"
+  printf 'removed unused environment image %s\n' "$image"
+) 9>>"$L/$1"
+''')
+        for key, project, version in sorted(scheduled):
+            shell += shlex.join(['remove_environment', key, environment_image(project, version),
+                                 f'{project}/{version}']) + '\n'
+        code, out, _ = self.script('timeout 20 sh -c ' + shlex.quote(shell) + '\n',
+                                   timeout=self.connect + 25)
+        for line in out.splitlines():
+            if line.startswith('removed unused environment image '):
+                warn(f'[{self.host}] {line}')
+        if code:
+            warn(f'[{self.host}] environment image cleanup did not finish (exit {code})')
+
+    def environment_lock(self, spec, shared=False):
+        marker = shlex.quote(f"{spec['project']}-{spec['envversion']}")
+        code = 125 if shared else 1
+        return (f'L="$HOME"/{shlex.quote(REMOTE_ENV_LOCKS)}\n'
+                f'mkdir -p "$L" || exit {code}\n'
+                f'exec 9>>"$L"/{marker} || exit {code}\n'
+                f'flock {"-s" if shared else "-x"} 9 || exit {code}\n')
+
+    def mark_environment_used(self, spec, code):
+        marker = shlex.quote(f"{spec['project']}-{spec['envversion']}")
+        return (f'U="$HOME"/{shlex.quote(REMOTE_ENV_USED)}\n'
+                f'mkdir -p "$U" && [ ! -L "$U"/{marker} ] && touch "$U"/{marker} || exit {code}\n')
+
     def build_command(self, spec):
         q = shlex.quote
         project, version = spec['project'], spec['envversion']
         image = q(spec['image'])
         return (f'C="$HOME"/{q(self.cache)}\n'
-                'L="$HOME/.cache/suite-gate/env-build"\n'
-                'mkdir -p "$L" || exit 1\n'
-                f'exec 9>"$L"/{q(project + "-" + version)} || exit 1\n'
-                'flock -x 9 || exit 1\n'
+                + self.environment_lock(spec) +
                 f'if docker image inspect {image} >/dev/null 2>&1; then\n'
                 f'  echo "suite-gate: reusing environment {version}"\n'
                 'else\n'
                 f'  docker build --label {q("suitegate.project=" + project)} '
                 f'--label suitegate.envversion={version} -t {image} "$C/env-context" || exit $?\n'
-                'fi\nrm -rf "$C/env-context"\n')
+                'fi\n'
+                + self.mark_environment_used(spec, 1) + 'rm -rf "$C/env-context"\n')
 
     def container_command(self, name, rel, command):
         q = shlex.quote
         uid, gid = self.container_account
         spec = self.environment
-        marker = q(spec['project'] + '-' + spec['envversion'])
         # Pass the host home as an argument to the check without exporting the host environment.
         check = ('test ! -e "$1" && test ! -e "$HOME/.ssh" && '
                  'test ! -e "$HOME/.config" && test ! -e "$HOME/.claude" && '
@@ -2619,8 +2703,8 @@ class RemoteHost:
                  f'printf "%s\\n" {CONTAINER_STARTED}\n'
                  'exec /bin/sh -c "$2"')
         mem = int(self.mem_gb * GIB)
-        updates = ('U="$HOME/.cache/suite-gate/env-used"\n'
-                   f'mkdir -p "$U" && touch "$U"/{marker} || exit 125\n')
+        updates = (self.environment_lock(spec, shared=True) + self.mark_environment_used(spec, 125)
+                   + 'exec 9>&-\n')
         return (f'C="$HOME"/{q(self.cache)}\n' + updates
                 + f'exec docker run --rm --init --name suite-gate-{name} --user {uid}:{gid} '
                 '--env HOME=/tmp/suite-gate-home --tmpfs /tmp '
@@ -7595,7 +7679,10 @@ def cmd_clean_remote(days):
         old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         try:
             keep = cleaning(entry['host'])
-            status, out, err = remote.script(clean_remote_script(me, days, keep), timeout=remote.connect + 600)
+            status, out, err = remote.script(expired_environment_script() + clean_remote_script(me, days, keep),
+                                             timeout=remote.connect + 600)
+            if status == 0:
+                remote.clean_environments(out)
         finally:
             cleaning(None)
             signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
