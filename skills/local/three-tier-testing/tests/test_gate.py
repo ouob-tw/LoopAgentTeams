@@ -1078,7 +1078,9 @@ else:
 
     def test_clean_remote_checks_age_running_containers_labels_and_image_lock(self):
         now = 2_000_000_000
-        self.host_tool('s3', 'date', f'[ "$1" = +%s ] && echo {now} || exec /bin/date "$@"')
+        self.host_tool('s3', 'date',
+                       f'if [ "$#" -eq 1 ] && [ "$1" = +%s ]; then echo {now}; '
+                       'else exec /bin/date "$@"; fi')
         usage = self.host / 'home/.cache/suite-gate/env-used'
         locks = usage.with_name('env-build')
         usage.mkdir(parents=True)
@@ -1108,6 +1110,50 @@ else:
                       self.docker_calls())
         self.assertEqual([c for c in self.docker_calls() if c[:2] == ['image', 'rm']],
                          [['image', 'rm', '--no-prune', images['expired']]])
+
+    def test_case_only_rename_uses_one_stamp_and_preserves_newer_legacy_usage(self):
+        first = self.gate('run', '--', 'echo inside')
+        self.assertEqual(first.returncode, 0, first.stderr)
+        version = self.records()[-1]['envversion']
+        renamed = self.repo.with_name('Repo')
+        self.repo.rename(renamed)
+        self.repo = renamed
+        second = self.gate('run', '--rerun', 'renamed project', '--', 'echo inside')
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.records()[-1]['envversion'], version)
+        self.assertEqual(sum(c[0] == 'build' for c in self.docker_calls()), 1)
+        usage = self.host / 'home/.cache/suite-gate/env-used'
+        canonical = usage / f'repo-{version}'
+        self.assertEqual(list(usage.iterdir()), [canonical])
+
+        # Simulate a split left by the older runner. The original spelling is stale, and
+        # the later rename already wrote a fresh alias for the same Docker image.
+        legacy = usage / f'Repo-{version}'
+        legacy.touch()
+        fresh = legacy.stat().st_mtime_ns
+        old = time.time() - 15 * 86400
+        os.utime(canonical, (old, old))
+        result = self.gate('clean-remote')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.fake_image_list(), {f'suite-gate-env/repo:{version}'})
+        self.assertEqual(list(usage.iterdir()), [canonical])
+        self.assertEqual(canonical.stat().st_mtime_ns, fresh)
+
+    def test_clean_remote_discovers_an_expired_legacy_hidden_stamp(self):
+        version = 'a' * 12
+        image = f'suite-gate-env/repo:{version}'
+        (self.host / version).write_text(json.dumps({'image': image, 'labels': {
+            'suitegate.project': '.repo', 'suitegate.envversion': version}}))
+        usage = self.host / 'home/.cache/suite-gate/env-used'
+        usage.mkdir(parents=True)
+        stamp = usage / f'.repo-{version}'
+        stamp.touch()
+        old = time.time() - 15 * 86400
+        os.utime(stamp, (old, old))
+        result = self.gate('clean-remote')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.fake_image_list(), set())
+        self.assertEqual(list(usage.iterdir()), [])
 
     def test_running_worktree_does_not_block_reuse_by_another_worktree(self):
         self.brake_here(hosts=({'host': 's3', 'max_runs': 2},))

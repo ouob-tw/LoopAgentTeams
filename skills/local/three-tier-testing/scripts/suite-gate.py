@@ -1574,7 +1574,9 @@ REMOTE_CACHE = '.cache/suite-gate/remote'  # under the other host's home
 REMOTE_ENV_USED = '.cache/suite-gate/env-used'
 REMOTE_ENV_LOCKS = '.cache/suite-gate/env-build'
 REMOTE_ENV_RETENTION_SECONDS = 14 * 24 * 60 * 60
-EXPIRED_ENVIRONMENT = 'expired-environment '
+ENVIRONMENT_STAMP = 'environment-stamp '
+ENVIRONMENT_LABELS = 'environment-labels '
+ENVIRONMENT_LABEL_FORMAT = '{{index .Config.Labels "suitegate.project"}}/{{index .Config.Labels "suitegate.envversion"}}'
 # Compare mtime to the receiving host's clock for both discovery and the locked recheck.
 EXPIRED_ENVIRONMENT_TEST = r'''
 expired_environment() {
@@ -1586,13 +1588,15 @@ expired_environment() {
 '''.replace('@RETENTION@', str(REMOTE_ENV_RETENTION_SECONDS))
 
 
-def expired_environment_script():
+def environment_stamps_script():
     return ('(\n'
             f'U="$HOME"/{shlex.quote(REMOTE_ENV_USED)}\n'
             '[ -d "$U" ] && [ "$(id -u)" -gt 0 ] || exit 0\n'
             + EXPIRED_ENVIRONMENT_TEST
-            + 'for stamp in "$U"/*; do\n'
-              f'  expired_environment "$stamp" && printf "{EXPIRED_ENVIRONMENT}%s\\n" "${{stamp##*/}}"\n'
+            + 'for stamp in "$U"/* "$U"/.[!.]* "$U"/..?*; do\n'
+              '  [ -f "$stamp" ] && [ ! -L "$stamp" ] || continue\n'
+              '  age=fresh; expired_environment "$stamp" && age=expired\n'
+              f'  printf "{ENVIRONMENT_STAMP}%s %s\\n" "$age" "${{stamp##*/}}"\n'
               'done\n)\n')
 
 
@@ -2288,6 +2292,10 @@ def environment_image(project, version):
     return f'suite-gate-env/{image_project}:{version}'
 
 
+def environment_stamp_key(image):
+    return image.removeprefix('suite-gate-env/').replace(':', '-')
+
+
 def read_local_only(registry):
     marks = registry.get(LOCAL_ONLY_KEY, {})
     if not isinstance(marks, dict) or set(marks) - {'paths', 'commands'}:
@@ -2514,7 +2522,7 @@ class RemoteHost:
             lines.append(f'if [ "$U" = 0 ]; then :; elif o=$( ( {check}\n) </dev/null {keep} '
                          f'); then :; else echo "failed {i}"; printf "%s\\n" "$o" '
                          f'| awk NF | tail -n 2 | sed "s/^/output {i} /"; fi')
-        lines.extend([expired_environment_script(), 'echo probe-done'])
+        lines.extend([environment_stamps_script(), 'echo probe-done'])
         code, out, err = self.script('\n'.join(lines) + '\n', timeout=self.connect + 20)
         if code != 0 or 'probe-done' not in out.split('\n'):
             return 'cannot reach it over ssh' + (f": {err.strip().splitlines()[-1]}"
@@ -2618,41 +2626,88 @@ class RemoteHost:
         return None
 
     def clean_environments(self, output):
-        scheduled = set()
+        groups = collections.defaultdict(dict)
         for line in output.splitlines():
-            if not line.startswith(EXPIRED_ENVIRONMENT):
+            if not line.startswith(ENVIRONMENT_STAMP):
                 continue
-            key = line.removeprefix(EXPIRED_ENVIRONMENT)
-            project, _, version = key.rpartition('-')
+            age, _, stamp = line.removeprefix(ENVIRONMENT_STAMP).partition(' ')
+            project, _, version = stamp.rpartition('-')
             if project in ('', '.', '..') or '/' in project or not re.fullmatch(r'[0-9a-f]{12}', version):
                 continue
-            scheduled.add((key, project, version))
+            image = environment_image(project, version)
+            groups[image][stamp] = age == 'expired'
+        scheduled = [(image, environment_stamp_key(image), stamps)
+                     for image, stamps in sorted(groups.items())
+                     if set(stamps) != {environment_stamp_key(image)} or all(stamps.values())]
         if not scheduled:
             return
-        # Use the same lock as the builder and runner. Verify ownership and recheck use
-        # under that lock before removing a tag without forcing or pruning other images.
+        # Older gates used the raw project name in both the stamp and the labels. Resolve
+        # labels with the same normalization as the builder, then verify them under lock.
+        expired = [image for image, _, stamps in scheduled if all(stamps.values())]
+        labels = self.environment_image_labels(expired)
         shell = (f'U="$HOME"/{shlex.quote(REMOTE_ENV_USED)}\n'
                  f'L="$HOME"/{shlex.quote(REMOTE_ENV_LOCKS)}\n'
-                 '[ "$(id -u)" -gt 0 ] && command -v docker >/dev/null 2>&1 || exit 0\n'
+                 '[ "$(id -u)" -gt 0 ] || exit 0\n'
                  'mkdir -p "$L" || exit 1\n'
+                 + f'F={shlex.quote(ENVIRONMENT_LABEL_FORMAT)}\n'
                  + EXPIRED_ENVIRONMENT_TEST + r'''
 remove_environment() (
   key=$1 image=$2 expected=$3
+  shift 3
   flock -xn 9 || exit 0
-  stamp="$U/$key"
-  expired_environment "$stamp" || exit 0
-  labels=$(docker image inspect --format '{{index .Config.Labels "suitegate.project"}}/{{index .Config.Labels "suitegate.envversion"}}' "$image") || exit 0
+  canonical="$U/$key"
+  newest=
+  for name in "$key" "$@"; do
+    stamp="$U/$name"
+    [ ! -L "$stamp" ] || exit 0
+    [ -f "$stamp" ] || continue
+    if [ -z "$newest" ] || [ "$stamp" -nt "$newest" ]; then newest=$stamp; fi
+  done
+  [ -n "$newest" ] || exit 0
+  if [ "$newest" != "$canonical" ]; then touch -r "$newest" -- "$canonical" || exit 0; fi
+  for alias; do rm -f -- "$U/$alias" || exit 0; done
+  [ -n "$expected" ] && expired_environment "$canonical" || exit 0
+  labels=$(docker image inspect --format "$F" "$image" 2>/dev/null) || exit 0
   [ "$labels" = "$expected" ] || exit 0
   containers=$(docker ps --filter "ancestor=$image" --quiet) || exit 0
   [ -z "$containers" ] || exit 0
   docker image rm --no-prune "$image" >/dev/null || exit 0
-  rm -f -- "$stamp"
+  rm -f -- "$canonical"
   printf 'removed unused environment image %s\n' "$image"
 ) 9>>"$L/$1"
 ''')
-        for key, project, version in sorted(scheduled):
-            shell += shlex.join(['remove_environment', key, environment_image(project, version),
-                                 f'{project}/{version}']) + '\n'
+        commands = []
+        for image, key, stamps in scheduled:
+            aliases = sorted(set(stamps) - {key})
+            if aliases or image in labels:
+                commands.append(shlex.join(['remove_environment', key, image, labels.get(image, ''), *aliases]))
+        if commands:
+            self.environment_maintenance(shell + '\n'.join(commands) + '\n')
+
+    def environment_image_labels(self, images):
+        if not images:
+            return {}
+        shell = (f'F={shlex.quote(ENVIRONMENT_LABEL_FORMAT)}\n'
+                 '[ "$(id -u)" -gt 0 ] && command -v docker >/dev/null 2>&1 || exit 0\n'
+                 'for image do\n'
+                 '  labels=$(docker image inspect --format "$F" "$image" 2>/dev/null) || continue\n'
+                 f'  printf "{ENVIRONMENT_LABELS}%s %s\\n" "$image" "$labels"\n'
+                 'done\n')
+        command = shlex.join(['sh', '-c', shell, 'suite-gate', *images])
+        output = self.environment_maintenance(command)
+        found = {}
+        for line in output.splitlines():
+            if not line.startswith(ENVIRONMENT_LABELS):
+                continue
+            image, _, labels = line.removeprefix(ENVIRONMENT_LABELS).partition(' ')
+            project, _, version = labels.rpartition('/')
+            if (image in images and project and '/' not in project
+                    and re.fullmatch(r'[0-9a-f]{12}', version)
+                    and environment_image(project, version) == image):
+                found[image] = labels
+        return found
+
+    def environment_maintenance(self, shell):
         code, out, _ = self.script('timeout 20 sh -c ' + shlex.quote(shell) + '\n',
                                    timeout=self.connect + 25)
         for line in out.splitlines():
@@ -2660,9 +2715,10 @@ remove_environment() (
                 warn(f'[{self.host}] {line}')
         if code:
             warn(f'[{self.host}] environment image cleanup did not finish (exit {code})')
+        return out
 
     def environment_lock(self, spec, shared=False):
-        marker = shlex.quote(f"{spec['project']}-{spec['envversion']}")
+        marker = shlex.quote(environment_stamp_key(spec['image']))
         code = 125 if shared else 1
         return (f'L="$HOME"/{shlex.quote(REMOTE_ENV_LOCKS)}\n'
                 f'mkdir -p "$L" || exit {code}\n'
@@ -2670,7 +2726,7 @@ remove_environment() (
                 f'flock {"-s" if shared else "-x"} 9 || exit {code}\n')
 
     def mark_environment_used(self, spec, code):
-        marker = shlex.quote(f"{spec['project']}-{spec['envversion']}")
+        marker = shlex.quote(environment_stamp_key(spec['image']))
         return (f'U="$HOME"/{shlex.quote(REMOTE_ENV_USED)}\n'
                 f'mkdir -p "$U" && [ ! -L "$U"/{marker} ] && touch "$U"/{marker} || exit {code}\n')
 
@@ -7679,7 +7735,7 @@ def cmd_clean_remote(days):
         old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         try:
             keep = cleaning(entry['host'])
-            status, out, err = remote.script(expired_environment_script() + clean_remote_script(me, days, keep),
+            status, out, err = remote.script(environment_stamps_script() + clean_remote_script(me, days, keep),
                                              timeout=remote.connect + 600)
             if status == 0:
                 remote.clean_environments(out)
