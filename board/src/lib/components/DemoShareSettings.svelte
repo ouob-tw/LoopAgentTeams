@@ -31,14 +31,19 @@
 	}
 	h4 {
 		margin: 0;
-		font-size: max(0.8rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 		color: var(--muted);
 	}
 	.note,
 	.count {
 		margin: 0;
-		font-size: max(0.8rem, var(--min-font, 0px));
+		font-size: max(1rem, var(--min-font, 0px));
 		color: var(--muted);
+	}
+	:global(:root[data-theme='light']) h4,
+	:global(:root[data-theme='light']) .note,
+	:global(:root[data-theme='light']) .count {
+		color: var(--text);
 	}
 	.failed {
 		margin: 0;

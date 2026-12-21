@@ -1967,6 +1967,9 @@
 	}
 	button.whose {
 		align-items: flex-start;
+		justify-content: center;
+		min-height: 44px;
+		min-width: 44px;
 		padding: 0;
 		border: 0;
 		background: none;

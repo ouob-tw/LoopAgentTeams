@@ -53,6 +53,9 @@ afterEach(async () => {
 
 /** The board in a fresh Chrome; `scripts` run first in every document. */
 async function visit(width: number, search: string, { scripts = [], login = cookie, theme }: { scripts?: string[]; login?: string; theme?: 'dark' | 'light' } = {}): Promise<Tab> {
+	// One Chrome at a time: the one before goes before the next starts.
+	await browser?.close();
+	browser = undefined;
 	const themed = theme ? [`localStorage.setItem('lat-board-theme', ${JSON.stringify(theme)})`] : [];
 	browser = await launchChrome({ scripts: [...themed, ...scripts] });
 	const tab = browser.tab;
@@ -131,6 +134,18 @@ for (const width of WIDTHS) {
 		await tab.eval(`(() => { const box = document.querySelector('${LIST} input[type=search]'); box.value = 'nothing-like-it'; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 		await tab.until(`document.querySelector('${LIST} ul').innerText.includes('沒有符合的示意頁')`, 'the no-match line');
 		await tab.eval(`(() => { const box = document.querySelector('${LIST} input[type=search]'); box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+		// A row picked while it is shown keeps the search as it is (the list does not widen under the finger).
+		await tab.eval(`(() => { const box = document.querySelector('${LIST} input[type=search]'); box.value = 'THIRD'; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+		await rowsAre(tab, ['third-demo']);
+		await tab.eval(`document.querySelector('${ROWS}[data-demo="third-demo"]').click()`);
+		await tab.until(`location.search === '?demo=third-demo' && !!document.querySelector('${DETAIL} h2')`, 'the picked demo');
+		if (phone) {
+			await tab.eval(`document.querySelector('.topbar button[aria-label="返回"]').click()`);
+			await tab.until(`location.search === '?tab=demos'`, 'back at the list');
+		}
+		expect(await tab.eval<string>(`document.querySelector('${LIST} input[type=search]').value`)).toBe('THIRD');
+		await rowsAre(tab, ['third-demo']);
+		await tab.eval(`(() => { const box = document.querySelector('${LIST} input[type=search]'); box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 		await press(tab, `${LIST} .filters`, '已分享');
 		await tab.until(`document.querySelectorAll('${ROWS}').length === 0`, 'no shared demo yet');
 		// Controls a finger can hit, and nothing that pushes the page sideways.
@@ -155,8 +170,21 @@ for (const width of WIDTHS) {
 		expect(await tab.eval<boolean>(`document.querySelector('${DETAIL} .hint').getBoundingClientRect().bottom <= document.querySelector('${DETAIL} iframe').getBoundingClientRect().top`)).toBe(true);
 		// The new-tab link names the page itself, not the preview.
 		expect(await tab.eval(`(() => { const a = [...document.querySelectorAll('${DETAIL} a')].find((el) => el.innerText.includes('新分頁開啟')); return { href: a.getAttribute('href'), target: a.target, rel: a.rel }; })()`)).toEqual({ href: '/demo/d1/', target: '_blank', rel: 'noopener noreferrer' });
+		// Every control of the detail is a finger high, the phone's title button too.
+		const targets = await tab.eval<number[]>(`[...document.querySelectorAll('${DETAIL} .actions .act, ${DETAIL} .switch, .topbar .whose')].filter((el) => el.offsetParent !== null).map((el) => Math.round(el.getBoundingClientRect().height))`);
+		expect(targets.length).toBeGreaterThanOrEqual(phone ? 4 : 3);
+		for (const height of targets) expect(height).toBeGreaterThanOrEqual(44);
 		if (phone) expect(await tab.eval<boolean>(`document.querySelector('section.inbox')?.offsetParent === null || getComputedStyle(document.querySelector('section.inbox')).display === 'none'`)).toBe(true);
 		else expect(await names(tab)).toHaveLength(4);
+		// 新分頁開啟 ↗ really opens the demo in a new tab.
+		await tab.pointerClick(`${DETAIL} .actions a.act`);
+		const opened = Date.now() + 10_000;
+		for (;;) {
+			const targets = (await (await fetch(`http://127.0.0.1:${browser!.debugPort}/json/list`)).json()) as { type: string; url: string }[];
+			if (targets.some((target) => target.type === 'page' && target.url === `${fixture.url}/demo/d1/`)) break;
+			if (Date.now() > opened) throw new Error('新分頁開啟 did not open the demo');
+			await sleep(50);
+		}
 		// Copy: the clipboard holds the whole address, the button says so.
 		await tab.pointerClick(`${DETAIL} button.copy`);
 		await tab.until(`[...document.querySelectorAll('${DETAIL} button')].some((b) => b.innerText.includes('已複製'))`, '已複製');
@@ -175,18 +203,34 @@ for (const width of WIDTHS) {
 		expect(await tab.eval<string>(`document.querySelector('[data-middle="demos"]').innerText`)).toContain('1');
 		expect(await tab.eval<string>(`document.querySelector('${DETAIL} .meta .badge').innerText`)).toBe('已公開');
 		expect(((await (await fixture.fetch('/api/demo-share', { cookie })).json()) as { demos: { name: string; shared: boolean }[] }).demos.find((d) => d.name === 'd1')?.shared).toBe(true);
-		// A save that fails: the switch goes back, with the reason and no change on the server.
+		// A save in flight keeps the switch from a second press; the answer is adopted whole.
+		await tab.eval(`(() => { const fetch = window.fetch; window.fetch = (input, init) => String(input).includes('/api/demo-share') && init?.method === 'PUT' ? new Promise((resolve) => setTimeout(resolve, 700)).then(() => fetch(input, init)) : fetch(input, init); })()`);
+		await tab.eval(`document.querySelector('${switchOf}').click()`);
+		await tab.until(`document.querySelector('${switchOf}').disabled`, 'the switch disabled while saving');
+		await tab.until(`!document.querySelector('${switchOf}').disabled && document.querySelector('${DETAIL} .keep').innerText.startsWith('未分享')`, 'the unshare saved');
+		expect(await tab.eval<boolean>(`document.querySelector('${switchOf}').checked`)).toBe(false);
+		expect(await tab.eval<string>(`document.querySelector('${DETAIL} .keep').innerText`)).toMatch(/剩 1[34] 天/);
+		expect(await tab.eval<string>(`document.querySelector('[data-middle="demos"]').innerText`)).not.toContain('已分享');
+		expect(((await (await fixture.fetch('/api/demo-share', { cookie })).json()) as { demos: { name: string; shared: boolean }[] }).demos.find((d) => d.name === 'd1')?.shared).toBe(false);
+		// A save that fails: the switch goes back, with the reason, no change on the server...
 		await tab.eval(`(() => { const fetch = window.fetch; window.fetch = (input, init) => String(input).includes('/api/demo-share') && init?.method === 'PUT' ? Promise.reject(new TypeError('offline')) : fetch(input, init); })()`);
 		await tab.eval(`document.querySelector('${switchOf}').click()`);
 		await tab.until(`document.querySelector('${DETAIL} [role="alert"]')?.innerText.includes('沒有改到')`, 'the failed save said');
-		expect(await tab.eval<boolean>(`document.querySelector('${switchOf}').checked`)).toBe(true);
-		expect(((await (await fixture.fetch('/api/demo-share', { cookie })).json()) as { demos: { name: string; shared: boolean }[] }).demos.find((d) => d.name === 'd1')?.shared).toBe(true);
+		expect(await tab.eval<boolean>(`document.querySelector('${switchOf}').checked`)).toBe(false);
+		expect(((await (await fixture.fetch('/api/demo-share', { cookie })).json()) as { demos: { name: string; shared: boolean }[] }).demos.find((d) => d.name === 'd1')?.shared).toBe(false);
+		// ...and another demo does not show it.
+		if (phone) {
+			await tab.eval(`document.querySelector('.topbar button[aria-label="返回"]').click()`);
+			await tab.until(`location.search === '?tab=demos'`, 'back at the list');
+		}
+		await tab.eval(`document.querySelector('${ROWS}[data-demo="d2"]').click()`);
+		await tab.until(`location.search === '?demo=d2' && document.querySelector('${DETAIL} h2')?.innerText === '第二頁標題'`, 'the other demo');
+		expect(await tab.eval<boolean>(`!document.querySelector('${DETAIL}').innerText.includes('沒有改到')`)).toBe(true);
+		if (phone) await tab.eval(`document.querySelector('.topbar button[aria-label="返回"]').click()`);
+		if (phone) await tab.until(`location.search === '?tab=demos'`, 'back at the list');
 		if (phone) {
 			expect(await overflow(tab)).toBe(false);
-			await tab.eval(`document.querySelector('.topbar button[aria-label="返回"]').click()`);
-			await tab.until(`location.search === '?tab=demos' && document.querySelectorAll('${ROWS}').length === 4`, 'back at the list');
-			// The shared one is marked in the list too.
-			expect(await tab.eval<string>(`document.querySelector('${ROWS}[data-demo="d1"]').innerText`)).toContain('已公開');
+			await tab.eval(`document.querySelector('${ROWS}[data-demo="d1"]').scrollIntoView()`);
 		}
 	}, 60_000);
 
@@ -256,6 +300,20 @@ test('a preview whose frame does not load in 10 seconds is failed, and 重試預
 	await tab.send('Fetch.continueRequest', { requestId: tab.paused.shift()! });
 	await tab.until(`!!document.querySelector('${DETAIL} .preview [role="alert"]')`, 'the timeout notice', 20_000);
 	expect(await tab.eval<string>(`document.querySelector('${DETAIL} .preview [role="alert"]').innerText`)).toContain('無法載入預覽');
+	await tab.send('Fetch.disable');
+	await press(tab, `${DETAIL} .preview`, '重試預覽');
+	await previewShows(tab, 'd1', 'preview body d1');
+}, 60_000);
+
+test('a preview check whose HEAD never answers fails after 10 seconds, and 重試預覽 brings it back', async () => {
+	const tab = await visit(1280, '?tab=demos');
+	await tab.until(`document.querySelectorAll('${ROWS}').length === 4`, 'the list');
+	await tab.send('Fetch.enable', { patterns: [{ urlPattern: '*/demo-preview/d1/*', requestStage: 'Request' }] });
+	tab.paused.length = 0;
+	await tab.eval(`document.querySelector('${ROWS}[data-demo="d1"]').click()`);
+	// The HEAD is held and never let through.
+	await tab.until(`!!document.querySelector('${DETAIL} .preview [role="alert"]')`, 'the timeout notice', 20_000);
+	expect(await tab.eval<number>(`document.querySelectorAll('${DETAIL} iframe').length`)).toBe(0);
 	await tab.send('Fetch.disable');
 	await press(tab, `${DETAIL} .preview`, '重試預覽');
 	await previewShows(tab, 'd1', 'preview body d1');

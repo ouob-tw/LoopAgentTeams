@@ -25,8 +25,11 @@
 		if (name === null) return void (revealed = null);
 		if (!ready || revealed === name || !pages.some((page) => page.name === name)) return;
 		revealed = name;
-		filter = 'all';
-		search = '';
+		// Only a demo the filter or the search hides makes them give way; one picked in view keeps them.
+		if (!visible(pages, filter, search).some((page) => page.name === name)) {
+			filter = 'all';
+			search = '';
+		}
 		void tick().then(() => list?.querySelector(`[data-demo="${CSS.escape(name)}"]`)?.scrollIntoView({ block: 'center' }));
 	});
 </script>
@@ -161,6 +164,15 @@
 	}
 	.name {
 		color: var(--muted);
+	}
+	/* E-ink light theme: solid text, the warning keeps its glyph and weight. */
+	:global(:root[data-theme='light']) .name,
+	:global(:root[data-theme='light']) .meta,
+	:global(:root[data-theme='light']) .warn,
+	:global(:root[data-theme='light']) .none,
+	:global(:root[data-theme='light']) input[type='search']::placeholder {
+		color: var(--text);
+		opacity: 1;
 	}
 	.badge {
 		flex: none;

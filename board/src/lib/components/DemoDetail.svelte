@@ -25,27 +25,42 @@
 	let attempt = $state(0);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let checking = 0;
+	let aborter: AbortController | undefined;
+	let destroyed = false;
 
-	/** Check that the preview can be read, then let the frame load it. */
-	async function check(forName: string) {
-		const mine = ++checking;
+	/** Stop whatever the last try still waits for: its timer and its HEAD request. */
+	function stop() {
 		clearTimeout(timer);
+		aborter?.abort();
+		aborter = undefined;
+	}
+
+	/** Check that the preview can be read, then let the frame load it. The ten seconds start with the
+	 *  check: a HEAD that never answers fails the preview too. */
+	async function check(forName: string) {
+		stop();
+		const mine = ++checking;
 		phase = 'checking';
-		const result = await request(`/demo-preview/${encodeURIComponent(forName)}/`, { method: 'HEAD', cache: 'no-store' }, async () => null);
-		if (mine !== checking) return;
+		const control = (aborter = new AbortController());
+		timer = setTimeout(() => {
+			if (mine !== checking || destroyed) return;
+			control.abort();
+			if (phase === 'checking' || phase === 'loading') phase = 'failed';
+		}, LOAD_TIMEOUT_MS);
+		const result = await request(`/demo-preview/${encodeURIComponent(forName)}/`, { method: 'HEAD', cache: 'no-store', signal: control.signal }, async () => null);
+		if (mine !== checking || destroyed) return;
 		if (!result.ok) {
+			clearTimeout(timer);
 			if (!result.unpaired) phase = 'failed';
 			return;
 		}
 		attempt++;
 		phase = 'loading';
-		timer = setTimeout(() => {
-			if (mine === checking && phase === 'loading') phase = 'failed';
-		}, LOAD_TIMEOUT_MS);
 	}
 	function loaded() {
+		if (phase !== 'loading') return;
 		clearTimeout(timer);
-		if (phase === 'loading') phase = 'ready';
+		phase = 'ready';
 	}
 	// A page found in the list starts its preview; another demo starts over.
 	let started: string | null = null;
@@ -53,12 +68,11 @@
 		const target = page ? name : null;
 		if (target === started) return;
 		started = target;
-		clearTimeout(timer);
+		stop();
 		checking++;
 		copied = null;
 		if (target !== null) void check(target);
 	});
-	onDestroy(() => clearTimeout(timer));
 
 	let copied = $state<'done' | 'refused' | null>(null);
 	let copiedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -67,13 +81,19 @@
 		clearTimeout(copiedTimer);
 		try {
 			await navigator.clipboard.writeText(address);
+			if (destroyed) return;
 			copied = 'done';
 			copiedTimer = setTimeout(() => (copied = null), COPIED_MS);
 		} catch {
-			copied = 'refused';
+			if (!destroyed) copied = 'refused';
 		}
 	}
-	onDestroy(() => clearTimeout(copiedTimer));
+	onDestroy(() => {
+		destroyed = true;
+		checking++;
+		stop();
+		clearTimeout(copiedTimer);
+	});
 
 	async function toggle(event: Event & { currentTarget: HTMLInputElement }) {
 		const box = event.currentTarget;
@@ -116,7 +136,7 @@
 			<button type="button" class="act copy" onclick={() => void copy()}>{copied === 'done' ? '已複製 ✓' : '複製網址'}</button>
 			<a class="act" href="/demo/{encodeURIComponent(page.name)}/" target="_blank" rel="noopener noreferrer">新分頁開啟 ↗</a>
 		</div>
-		{#if demoPages.saveError}<p class="problem" role="alert">{demoPages.saveError}</p>{/if}
+		{#if demoPages.saveError?.name === name}<p class="problem" role="alert">{demoPages.saveError.message}</p>{/if}
 		{#if copied === 'refused'}
 			<p class="problem" role="alert">瀏覽器不讓這個頁面使用剪貼簿，請自己複製下面的網址：<input class="manual" readonly value={address} aria-label="對外網址" onfocus={(event) => event.currentTarget.select()} /></p>
 		{/if}
@@ -159,7 +179,7 @@
 	}
 	h2 {
 		margin: 0;
-		font-size: 1.2rem;
+		font-size: max(1.2rem, var(--min-font, 0px));
 		overflow-wrap: anywhere;
 	}
 	p {
@@ -263,7 +283,15 @@
 		width: 1px;
 		height: 1px;
 		min-height: 0;
-		opacity: 0;
+		visibility: hidden;
 		pointer-events: none;
+	}
+	/* E-ink light theme: solid text; the warning glyph and weight stay. */
+	:global(:root[data-theme='light']) .name,
+	:global(:root[data-theme='light']) .meta,
+	:global(:root[data-theme='light']) .note,
+	:global(:root[data-theme='light']) .hint,
+	:global(:root[data-theme='light']) .loading {
+		color: var(--text);
 	}
 </style>

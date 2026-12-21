@@ -10,8 +10,8 @@ class DemoPages {
 	status = $state<'idle' | 'loading' | 'ready' | 'failed'>('idle');
 	/** The demo whose switch is being saved. */
 	saving = $state<string | null>(null);
-	/** Why the last save did not go through. */
-	saveError = $state<string | null>(null);
+	/** Why the last save did not go through, and for which demo: another demo does not show it. */
+	saveError = $state<{ name: string; message: string } | null>(null);
 	#read = 0;
 
 	get sharedCount(): number {
@@ -43,14 +43,14 @@ class DemoPages {
 		});
 		this.saving = null;
 		if (result.ok && Array.isArray(result.value.demos)) {
-			// Each row keeps its place, so the one just switched stays under the finger; the facts
-			// that follow the share (keeping time, address) come from the server.
-			const fresh = new Map(result.value.demos.map((page) => [page.name, page]));
-			this.pages = (this.pages ?? result.value.demos).map((page) => fresh.get(page.name) ?? page);
+			// The answer is the list as the server holds it now (order, added and removed demos too);
+			// reads still on their way are older than it.
+			++this.#read;
+			this.pages = result.value.demos;
 			this.status = 'ready';
 			return true;
 		}
-		if (!(!result.ok && result.unpaired)) this.saveError = '沒有改到，請檢查網路後再按一次。';
+		if (!(!result.ok && result.unpaired)) this.saveError = { name, message: '沒有改到，請檢查網路後再按一次。' };
 		return false;
 	}
 }
