@@ -32,8 +32,15 @@ const PLANTED = {
 
 const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const word = (text: string) => new RegExp(`(?<![\\w$.-])${escapeRegex(text)}(?![\\w$-])`);
-// A directory name or a path under it is private. A public route such as /workspace isn't /work.
-const hostPath = (path: string) => new RegExp(`${escapeRegex(path)}(?![\\w.-])`);
+// Match the repository root itself or a path under it, not a route with the same prefix.
+const hostRoot = (path: string) => new RegExp(`${escapeRegex(path)}(?![\\w-])`);
+
+test('the host root is recognized before sentence punctuation and in child paths', () => {
+	const check = hostRoot('/work');
+	expect(check.test('Error in /work. Please retry.')).toBe(true);
+	expect(check.test('Cannot open /work/board.')).toBe(true);
+	expect(check.test('POST /workspace/close')).toBe(false);
+});
 
 /** What no guest answer may carry, by kind. */
 function forbidden(fixture: Fixture): [string, RegExp | string][] {
@@ -42,10 +49,10 @@ function forbidden(fixture: Fixture): [string, RegExp | string][] {
 		['host command', '主機的看板資料夾'],
 		['host command', /\bLAT_BOARD_\w+/],
 		['host command', /\b(systemctl|journalctl)\b/],
-		['host path', hostPath(BOARD_DIR)],
-		['host path', hostPath(dirname(BOARD_DIR))],
-		['host path', hostPath(homedir())],
-		['host path', hostPath(fixture.dir)],
+		['host path', BOARD_DIR],
+		['host path', hostRoot(dirname(BOARD_DIR))],
+		['host path', homedir()],
+		['host path', fixture.dir],
 		['account name', word(userInfo().username)],
 		['account name', ACCOUNT],
 		['internal address', INTERNAL],
