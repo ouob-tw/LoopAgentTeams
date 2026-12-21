@@ -187,6 +187,34 @@ def unbind_controller(session_id, *, config_dir=None):
         return len(bindings) - len(kept)
 
 
+def close_controller(session_id, *, config_dir=None):
+    """Remove a board binding and end its LAT session when it is still active."""
+    from lat_ask import locked
+    from lat_session import user_close
+    path = _bindings_path(config_dir)
+    with _path_lock(path):
+        binding = _read_bindings(path).get(session_id)
+    if binding is None:
+        return {"status": "unbound", "removed": 0}
+    client = binding.get("client")
+    if client not in CLIENTS:
+        raise ValueError("invalid controller client")
+    state = session_path(client, session_id)
+    # Activation also takes the session lock before writing its binding.
+    with locked(state), _path_lock(path):
+        bindings = _read_bindings(path)
+        if bindings.get(session_id) != binding:
+            raise ValueError("controller binding changed during close")
+        record = json.loads(state.read_text()) if state.exists() else {}
+        if record and (record.get("session_id"), record.get("workspace")) != (
+                session_id, binding.get("workspace")):
+            raise ValueError("controller session changed during close")
+        active = user_close(state, record)
+        del bindings[session_id]
+        _write_bindings(path, bindings)
+    return {"status": "closed" if active else "unbound", "removed": 1}
+
+
 def list_bindings(herdr_workspace=None, *, config_dir=None):
     """Return version-2 bindings, optionally restricted to one workspace."""
     path = _bindings_path(config_dir)
@@ -308,14 +336,19 @@ def session_record(workspace, session_id):
     return None
 
 
-def controller_bindings(herdr_workspace=None, *, config_dir=None):
+def controller_bindings(herdr_workspace=None, *, config_dir=None, include_inactive=False):
     """``list_bindings`` without those no session record backs, such as ones a removed LAT version
     left. A damaged record still belongs to a controller; whoever reads it says what is wrong."""
     kept = []
     for binding in list_bindings(herdr_workspace, config_dir=config_dir):
         try:
-            if session_record(binding["workspace"], binding["session_id"]) is None:
+            record = session_record(binding["workspace"], binding["session_id"])
+            if record is None:
                 continue
+            if record.get("status") == "inactive":
+                if not include_inactive:
+                    continue
+                binding = {**binding, "session_status": "inactive"}
         except (OSError, ValueError):
             pass
         kept.append(binding)

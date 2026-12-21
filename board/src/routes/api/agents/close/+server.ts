@@ -8,6 +8,6 @@ export const POST: RequestHandler = async ({ request }) => {
 	const body = await request.json().catch(() => null);
 	const session = body?.session;
 	if (typeof session !== 'string' || !session) return json({ error: 'invalid_session' }, { status: 400 });
-	const result = await closeAgent(getBoard(), session);
+	const result = await closeAgent(getBoard(), session, { userClose: true });
 	return json(result.body, { status: result.status });
 };

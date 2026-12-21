@@ -38,7 +38,8 @@ export function needsWake(controller: Pick<Controller, 'status' | 'herdr' | 'eve
 }
 
 /** Whether the controller's questions can be answered: it runs, or will again after its event task. */
-export const takesAnswers = (controller: Pick<Controller, 'status' | 'eventWait'>): boolean => !isInactive(controller.status) || !!controller.eventWait;
+export const takesAnswers = (controller: Pick<Controller, 'status' | 'eventWait' | 'session_status'>): boolean =>
+	controller.session_status !== 'inactive' && (!isInactive(controller.status) || !!controller.eventWait);
 
 /** What the roster shows as a controller's current phase. */
 export function phaseText(controller: Pick<Controller, 'phase' | 'eventWait'>): string {
@@ -109,6 +110,7 @@ export interface HelperController {
 	herdr_workspace: string;
 	herdr_tab: string;
 	herdr_pane: string;
+	session_status?: string;
 	notification_pending: boolean;
 	error: string | null;
 	questions: HelperQuestion[];
@@ -131,6 +133,7 @@ export interface Controller {
 	workspace: string;
 	client: string;
 	status: ControllerStatus;
+	session_status?: string;
 	/** Summary of the latest report; null when there is no report yet. */
 	phase: string | null;
 	/** Questions waiting for an answer that has not been sent. */

@@ -14,6 +14,8 @@
 	import { untrack, type Snippet } from 'svelte';
 	import type { BoardAsk } from '#lib/board/board-asks.ts';
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
+	import { toasts } from '#lib/board/toasts.svelte.ts';
+	import { testDevice } from '#lib/board/test-device.svelte.ts';
 	import { agentWarnings, lastSegment } from '#lib/board/agents.ts';
 	import { reviewTabCount } from '#lib/board/review.ts';
 	import { sortByTime } from '#lib/board/inbox.ts';
@@ -113,6 +115,15 @@
 	/** On a 終端分頁 with a screen, the status card, its buttons and its questions fold into one line. */
 	const folded = $derived(tab === 'screen' && !!paneAgent?.inHerdr);
 	let unfolded = $state(false);
+	let confirmInactive = $state<string | null>(null);
+	let closingInactive = $state(false);
+	async function closeInactiveController() {
+		closingInactive = true;
+		const result = await agentControl.close(controller.id);
+		closingInactive = false;
+		confirmInactive = null;
+		if (!result.ok) toasts.show('failed', result.reason ?? '關閉主控失敗');
+	}
 	$effect(() => {
 		if (!folded) unfolded = false;
 	});
@@ -184,7 +195,16 @@
 
 <!-- An ended controller (idle, or at work again with LAT off): no pane of LAT's own. Opened from the
      Herdr tab, the agent's own close below stands for this one. -->
-{#if !controller.herdr && controller.status !== 'closed' && !agent}
+{#if controller.session_status === 'inactive' && !agent && !idleAgent}
+	<section class="controls" aria-label="操作">
+		{#if confirmInactive === controller.id}
+			<button type="button" class="danger" data-action="confirm-close" disabled={closingInactive} onclick={closeInactiveController}>確認關閉</button>
+			<button type="button" disabled={closingInactive} onclick={() => (confirmInactive = null)}>取消</button>
+		{:else}
+			<button type="button" data-action="close" disabled={testDevice.locks(controller.id)} onclick={() => (confirmInactive = controller.id)}>關閉</button>
+		{/if}
+	</section>
+{:else if !controller.herdr && controller.status !== 'closed' && !agent}
 	{#if idleAgent}
 		<AgentClose agent={idleAgent} label="關閉" {before} />
 	{:else}

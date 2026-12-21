@@ -35,6 +35,7 @@ export interface Sources {
 	/** Set when `active` is the last list that could be read rather than a fresh one. */
 	helperError: string | null;
 	reportFiles: ReportFile[];
+	userClosedControllers?: ReadonlySet<string>;
 	/** The duty each controller recorded, by session ID. */
 	duties: Map<string, RecordedDuty>;
 	reportsError: string | null;
@@ -425,16 +426,18 @@ function unattendedOf(sources: Pick<Sources, 'unattended' | 'unattendedError'>, 
 
 function activeController(binding: HelperController, file: ReportFile | undefined, duty: RecordedDuty | undefined, ledger: LedgerView, unattended: UnattendedView): Controller {
 	const latest = file?.reports.at(-1);
-	const pendingCount = binding.questions.filter((question) => question.status === 'pending').length;
+	const inactive = binding.session_status === 'inactive';
+	const pendingCount = inactive ? 0 : binding.questions.filter((question) => question.status === 'pending').length;
 
 	// Only an unsent question waits on the user: a DECIDE or HELP whose questions are all answered
 	// leaves the controller working on them.
 	let status: ControllerStatus = 'working';
 	if (pendingCount > 0) status = 'waiting';
-	else if (latest?.tag === 'DONE') status = 'delivered';
+	else if (inactive || latest?.tag === 'DONE') status = 'delivered';
 
 	return {
 		id: binding.session_id,
+		session_status: binding.session_status,
 		hcomName: binding.hcom_name,
 		project: basename(binding.workspace),
 		workspace: binding.workspace,
@@ -462,7 +465,8 @@ function endedUnattended(sources: Pick<Sources, 'unattended'>, sessionId: string
 
 /** A bound controller whose client is gone: shown like an unbound one, from its binding. */
 function closedController(binding: HelperController, file: ReportFile | undefined, duty: RecordedDuty | undefined, ledger: LedgerView, unattended: UnattendedView): Controller {
-	return { ...activeController(binding, file, duty, ledger, unattended), status: 'closed', running: false, pendingCount: 0, herdr: null, error: reportError(file) };
+	const delivered = binding.session_status === 'inactive';
+	return { ...activeController(binding, file, duty, ledger, unattended), status: delivered ? 'delivered' : 'closed', running: false, pendingCount: 0, herdr: null, error: reportError(file) };
 }
 
 /** A bound controller closed for its event task: closed, its questions still waiting for answers. */
@@ -535,7 +539,7 @@ export function buildSnapshot(sources: Sources, state: InboxState | null, now: n
 	const files = new Map(sources.reportFiles.map((file) => [file.sessionId, file]));
 	const errors = [sources.reportsError].filter((error): error is string => error !== null);
 
-	const live = sources.active.filter((binding) => !isClosed(sources, binding.session_id));
+	const live = sources.active.filter((binding) => binding.session_status !== 'inactive' && !isClosed(sources, binding.session_id));
 	const controllers: Controller[] = [];
 	const offRoster: Controller[] = [];
 	for (const binding of sources.active) {
@@ -556,7 +560,8 @@ export function buildSnapshot(sources: Sources, state: InboxState | null, now: n
 		if (sources.helperError) {
 			controller.error = joinErrors(`資料可能過期，輔助工具失敗：${sources.helperError}`, controller.error);
 		}
-		(closed && !withInboxReport.has(binding.session_id) ? offRoster : controllers).push(controller);
+		const retained = binding.session_status === 'inactive';
+		(closed && !retained && !withInboxReport.has(binding.session_id) ? offRoster : controllers).push(controller);
 	}
 	if (sources.helperError) errors.push(`輔助工具失敗：${sources.helperError}`);
 	if (sources.hcomError) {
@@ -577,6 +582,7 @@ export function buildSnapshot(sources: Sources, state: InboxState | null, now: n
 	// on the roster only while one of their reports is not yet archived (read ones count) or they
 	// are closed for their event task.
 	for (const file of files.values()) {
+		if (sources.userClosedControllers?.has(file.sessionId) && !eventWaitOf(sources, file.sessionId)) continue;
 		if (withInboxReport.has(file.sessionId) || (file.reports.length && eventWaitOf(sources, file.sessionId))) {
 			const controller = endedController(file, sources, sources.duties.get(file.sessionId));
 			if (sources.helperError) {
@@ -596,7 +602,7 @@ export function buildSnapshot(sources: Sources, state: InboxState | null, now: n
 	// it stops. Waiting stays waiting: its questions still wait on the user.
 	const atWork = new Set(sources.agents.filter((agent) => agent.inHerdr && agent.status === 'working' && agent.id).map((agent) => agent.id));
 	for (const controller of controllers) {
-		if ((controller.status === 'idle' || controller.status === 'delivered') && atWork.has(controller.id)) controller.status = 'working';
+		if (controller.session_status !== 'inactive' && (controller.status === 'idle' || controller.status === 'delivered') && atWork.has(controller.id)) controller.status = 'working';
 	}
 
 	// Who needs the user first, then by latest report, newest first; no report goes last.

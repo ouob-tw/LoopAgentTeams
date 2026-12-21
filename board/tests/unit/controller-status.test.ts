@@ -46,6 +46,18 @@ const bound = (id: string): HelperController => ({
 	questions: []
 });
 
+test('a delivered inactive session stays delivered while its binding remains', () => {
+	const binding = { ...bound('delivered-inactive'), session_status: 'inactive' };
+	const snapshot = buildSnapshot({ ...sources(new Set()), active: [binding], reportFiles: [file('delivered-inactive', 'DONE')] }, { read: {}, archived: {} }, NOW);
+	expect(snapshot.controllers.map((controller) => [controller.id, controller.status])).toEqual([['delivered-inactive', 'delivered']]);
+});
+
+test('an inactive bound session stays delivered before its report is read', () => {
+	const binding = { ...bound('delivered-without-report'), session_status: 'inactive' };
+	const snapshot = buildSnapshot({ ...sources(new Set()), active: [binding], reportFiles: [] }, { read: {}, archived: {} }, NOW);
+	expect(snapshot.controllers.map((controller) => [controller.id, controller.status])).toEqual([['delivered-without-report', 'delivered']]);
+});
+
 /** `bound-*` still have their LAT round bound, `done-*` deactivated it; `*-on` are in hcom's list. */
 function sources(running: Set<string> | null, agents: Agent[] = [], extraBound: HelperController[] = []): Sources {
 	return {

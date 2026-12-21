@@ -705,6 +705,17 @@ export function changeUnattendedGrant(config: BoardConfig, controller: { workspa
 	return unattendedCommand(config, ['unattended-grant', `--workspace=${controller.workspace}`, `--session-id=${controller.sessionId}`, '--', ...args]);
 }
 
+/** Remove a controller's board binding and close its LAT session if it is still active. */
+export async function closeController(config: BoardConfig, sessionId: string): Promise<{ status: string; reason: string | null }> {
+	const result = await run(config, ['close-controller', `--session-id=${sessionId}`]);
+	const parsed = parseJsonOutput<{ status?: unknown; reason?: unknown }>(result, '輔助工具的輸出不是預期的格式');
+	const payload = parsed.ok ? parsed.value : null;
+	if (result.failure || (payload?.status !== 'closed' && payload?.status !== 'unbound')) {
+		return { status: 'error', reason: typeof payload?.reason === 'string' ? payload.reason : result.failure ?? '輔助工具的輸出不是預期的格式' };
+	}
+	return { status: payload.status, reason: null };
+}
+
 /** One controller's whole review as `lat-unattended review show --json` prints it; `review` is null
  *  while the round has no review file yet. */
 export async function readReview(config: BoardConfig, controller: { workspace: string; sessionId: string }): Promise<{ ok: true; review: Review | null } | { ok: false; reason: string }> {
