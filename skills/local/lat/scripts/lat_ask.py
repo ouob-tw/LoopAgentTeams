@@ -318,28 +318,27 @@ def needs_block(workspace, sid, row, key=None, replaces=None, share=False):
     return item['status'] not in ('done', 'cancelled')
 
 
-def finish_pending(workspace, sid, key, title, body, row, owner=None, replaces=None, listed=True, share=False):
+def finish_pending(workspace, sid, key, title, body, row, owner=None, replaces=None, share=False):
     try:
         if row is not None:
             import lat_ledger
             lat_ledger.block_question(workspace, sid, row, key, *([replaces] if replaces else []),
                                       **(dict(share=True) if share else {}))
-        if listed:
-            publish(workspace, sid, key, title, body, owner)
+        publish(workspace, sid, key, title, body, owner)
     except (OSError, ValueError) as error:
         raise ValueError(f'{key} pending. Stop dependent work and retry ask --publish {key}: {error}') from error
 
 
 def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
          extra='', history='', row=None, round_number=None, free_text=False, owner=None,
-         replaces=None, share=False):
+         replaces=None):
     # Every path that creates a question obeys the choice rules, not only the ask command (#946).
     kind = 'help' if re.search(r'^- kind: help$', extra, re.M) else None
     if choices(card, kind, free_text) != card:
         raise ValueError(CHOICE_HELP + 'This card is missing its options.')
     title, body, _ = parse(card)
     listed = listed_options(card)
-    block_row = needs_block(workspace, sid, row, replaces=replaces, share=share)
+    block_row = needs_block(workspace, sid, row, replaces=replaces)
     if block_row:
         extra += f'- blocked-round: {round_number}\n- blocked-row: {row}\n'
         if replaces:
@@ -371,8 +370,7 @@ def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
         except FileExistsError:
             continue
     if status == 'pending':
-        finish_pending(workspace, sid, key, title, body, row if block_row else None, owner, replaces,
-                       listed=advisor != 'voting', share=share)
+        finish_pending(workspace, sid, key, title, body, row if block_row else None, owner, replaces)
     return key
 
 

@@ -414,8 +414,8 @@ def monitor(args):
                 state = dict(ledger=record['ledger'], agents={})
             now = time.time()
             try:
-                if cards := sys.modules.get('lat_stop_card'):
-                    cards.sweep(Path(record['workspace']), record['session_id'])
+                from lat_stop_card import recover_cards
+                recover_cards(Path(record['workspace']), record['session_id'])
                 agents = roster(owner)
                 bind_owner(agents, owner)
                 if owner in agents and agents[owner].get('session_id') != record['session_id']:

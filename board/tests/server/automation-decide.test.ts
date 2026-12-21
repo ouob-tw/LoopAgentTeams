@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, test } from 'bun:test';
-import { CONTROLLER_ENDING, decideQuestion, openCards } from '../../src/lib/server/automation-agent.ts';
+import { askOf, CONTROLLER_ENDING, decideQuestion } from '../../src/lib/server/automation-agent.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'lat-board-decide-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -18,7 +18,7 @@ const record = (dir: string, id: string, body: string) => {
 
 test('the controller ending asks for question IDs, as the LAT Stop hook requires', () => {
 	expect(CONTROLLER_ENDING).toContain('DECIDE: <題號> r<N>');
-	expect(CONTROLLER_ENDING).toContain('回覆 DECIDE:（問題與選項寫在這一行之前');
+	expect(CONTROLLER_ENDING).toContain('先用 L ask 建立問題卡片');
 	expect(CONTROLLER_ENDING).not.toContain('DECIDE: <問題>');
 	expect(CONTROLLER_ENDING).toContain('DONE: <結果>');
 	expect(CONTROLLER_ENDING).not.toContain('只回覆 DONE');
@@ -68,15 +68,9 @@ test.each([
 	expect(decideQuestion(text, join(root, 'nowhere'))).toBe(text);
 });
 
-test('a bare DECIDE: finds this session\'s pending cards, in order; answered ones and other sessions\' are left out (#977)', () => {
-	const dir = join(root, 'bare');
-	const card = (id: string, session: string, status: string) => record(join(dir, '.lat/decisions'), id, `# ${id} 題\n\n- status: ${status}\n- session: ${session}\n- version: r1\n- question: 題 ${id}\n`);
-	card('D12', 's-1', 'pending');
-	card('D3', 's-1', 'pending');
-	card('D5', 's-1', 'answered');
-	card('D6', 's-2', 'pending');
-	expect(openCards(dir, 's-1')).toBe('D3 r1, D12 r1');
-	expect(decideQuestion(openCards(dir, 's-1')!, dir)).toBe('題 D3（D3 r1）；題 D12（D12 r1）');
-	expect(openCards(dir, 's-9')).toBeNull();
-	expect(openCards(join(root, 'nowhere'), 's-1')).toBeNull();
+test('unattended questions require explicit IDs and revisions', () => {
+	expect(askOf('問題。\nDECIDE: D3 r1、D4 r2', ['DECIDE'])).toBe('D3 r1、D4 r2');
+	for (const invalid of ['DECIDE:', 'DECIDE: user', 'DECIDE: D3', 'DECIDE: D3 r1, D4', 'HELP: D3 r1']) {
+		expect(askOf(invalid, ['DECIDE'])).toBeNull();
+	}
 });

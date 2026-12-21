@@ -513,18 +513,19 @@ test('a run that ends with a question still open does not carry its wait into th
 });
 
 const grant = { goal: '處理已知問題', done: ['挑出的票已合併到 dev'], scope: { ticket_confirmation: true, assume_defaults: false, prototype_decide: true } };
+const DECISION = 'D91 r1';
 const unattendedAgent = () => ({ client: 'claude', model: 'claude-haiku-5-5', effort: 'low', folder: work, brief: 'docs/brief.md', unattended: grant });
 
-test.each(['DECIDE', 'HELP'])('an unattended controller ending %s waits as 等你回覆, not failed; the answer sends it on and DONE ends it (#665)', async (tag) => {
+test('an unattended controller ending DECIDE with an ID waits as 等你回覆; the answer sends it on and DONE ends it (#665)', async () => {
 	const task = await create({ agent: unattendedAgent() });
-	const name = `un-${tag.toLowerCase()}`;
+	const name = 'un-decide';
 	hcomPlan([{ name }]);
 	const started = await runNow(task.id);
 	await runWhen(task.id, started.id, (run) => run.sessionId === `s-${name}`, `${name} to be listed`);
-	turn(name, `授權範圍外，需要你決定。\n${tag}: ${QUESTION}`);
+	turn(name, `授權範圍外，需要你決定。\nDECIDE: ${DECISION}`);
 	const run = await runWhen(task.id, started.id, (each) => each.asks?.length === 1, 'the question to be recorded');
 	expect(run.status).toBe('running');
-	expect(run.asks).toEqual([{ question: QUESTION, askedAt: START }]);
+	expect(run.asks).toEqual([{ question: DECISION, askedAt: START }]);
 	await sleep(500);
 	expect(listed(name)).toBe(true);
 	expect((await viewOf(task.id)).state).toBe('asking');
@@ -556,7 +557,7 @@ test('a manual run ending DECIDE: still fails (#665)', async () => {
 	hcomPlan([{ name: 'man-decide' }]);
 	const run = await runNow(manual.id);
 	await runWhen(manual.id, run.id, (each) => each.sessionId === 's-man-decide', 'man-decide to be listed');
-	turn('man-decide', `DECIDE: ${QUESTION}`);
+	turn('man-decide', `DECIDE: ${DECISION}`);
 	const ranOut = await ended(manual.id, run.id);
 	expect(ranOut.status).toBe('failed');
 	expect(ranOut.asks).toBeUndefined();
@@ -564,7 +565,6 @@ test('a manual run ending DECIDE: still fails (#665)', async () => {
 
 test.each([
 	['unattended DECIDE', 'DECIDE', true],
-	['unattended HELP', 'HELP', true],
 	['manual ASK', 'ASK', false]
 ])('%s: a hcom message from another agent does not answer it, the panel answer (lat-panel) does, and the wait stays off the limit (#678)', async (_label, tag, unattended) => {
 	const task = await create({ limitMinutes: 60, ...(unattended ? { agent: unattendedAgent() } : {}) });
@@ -572,7 +572,7 @@ test.each([
 	hcomPlan([{ name }]);
 	const started = await runNow(task.id);
 	await runWhen(task.id, started.id, (run) => run.sessionId === `s-${name}`, `${name} to be listed`);
-	turn(name, `需要你決定。\n${tag}: ${QUESTION}`);
+	turn(name, `需要你決定。\n${tag}: ${unattended ? DECISION : QUESTION}`);
 	const run = await waitingOn(task.id, started.id, 1);
 
 	// A helper agent reports in and the controller starts working: still waiting, hours later too.
@@ -646,9 +646,9 @@ test('an unattended controller ending DECIDE: and, before the next look, another
 	const started = await runNow(task.id);
 	await runWhen(task.id, started.id, (run) => run.sessionId === 's-quick-decide', 'quick-decide to be listed');
 	typed('quick-decide', '讀取並照做');
-	replies('quick-decide', [`授權範圍外，需要你決定。\nDECIDE: ${QUESTION}`, '等 Agent 回報。\nNO REPLY: 等 Agent 回報']);
+	replies('quick-decide', [`授權範圍外，需要你決定。\nDECIDE: ${DECISION}`, '等 Agent 回報。\nNO REPLY: 等 Agent 回報']);
 	const run = await waitingOn(task.id, started.id, 1);
-	expect(run.asks).toEqual([{ question: QUESTION, askedAt: START }]);
+	expect(run.asks).toEqual([{ question: DECISION, askedAt: START }]);
 	await sleep(500);
 	expect((await runsOf(task.id)).find((each) => each.id === run.id)!.status).toBe('running');
 	expect((await viewOf(task.id)).state).toBe('asking');
@@ -677,7 +677,7 @@ test('a DECIDE: already answered in the terminal before the board looked is not 
 	const started = await runNow(task.id);
 	await runWhen(task.id, started.id, (run) => run.sessionId === 's-quick-answered', 'quick-answered to be listed');
 	typed('quick-answered', '讀取並照做');
-	appendFileSync(join(dir, 'transcripts', 's-quick-answered.jsonl'), JSON.stringify({ kind: 'assistant', time: null, text: `DECIDE: ${QUESTION}` }) + '\n');
+	appendFileSync(join(dir, 'transcripts', 's-quick-answered.jsonl'), JSON.stringify({ kind: 'assistant', time: null, text: `DECIDE: ${DECISION}` }) + '\n');
 	typed('quick-answered', '2 張');
 	replies('quick-answered', ['照 2 張開。\nNO REPLY: 等 Agent 回報']);
 	await sleep(800);
@@ -714,34 +714,33 @@ test('an unattended controller ending DECIDE: and then DONE before the board loo
 	const started = await runNow(task.id);
 	await runWhen(task.id, started.id, (run) => run.sessionId === 's-decide-done', 'decide-done to be listed');
 	typed('decide-done', '讀取並照做');
-	replies('decide-done', [`DECIDE: ${QUESTION}`, '照預設做完了。\nDONE']);
+	replies('decide-done', [`DECIDE: ${DECISION}`, '照預設做完了。\nDONE']);
 	const done = await ended(task.id, started.id);
 	expect([done.status, done.asks]).toEqual(['success', undefined]);
 });
 
 test.each([
-	['DECIDE as the latest reply', 'DECIDE', false],
-	['DECIDE then NO REPLY before the board looked', 'DECIDE', true],
-	['HELP then NO REPLY before the board looked', 'HELP', true]
-])('an unattended controller ending %s: the ask is recorded, one yellow card, and one push to the device naming the task and the card (#700)', async (_label, tag, quick) => {
+	['DECIDE as the latest reply', false],
+	['DECIDE then NO REPLY before the board looked', true]
+])('an unattended controller ending %s: the ask is recorded, one yellow card, and one push to the device naming the task and the card (#700)', async (_label, quick) => {
 	expect((await send('/api/push/subscription', 'PUT', { endpoint: `${PUSH_ORIGIN}/push/phone`, keys: pushKeys.json })).status).toBeLessThan(300);
-	const task = await create({ name: `推播-${tag}-${quick}`, agent: unattendedAgent() });
-	const name = `push-${tag.toLowerCase()}-${quick ? 'quick' : 'single'}`;
+	const task = await create({ name: `推播-${quick}`, agent: unattendedAgent() });
+	const name = `push-decide-${quick ? 'quick' : 'single'}`;
 	hcomPlan([{ name }]);
 	const started = await runNow(task.id);
 	await runWhen(task.id, started.id, (run) => run.sessionId === `s-${name}`, `${name} to be listed`);
 	const from = pushes.length;
 	typed(name, '讀取並照做');
-	replies(name, quick ? [`需要你決定。\n${tag}: ${QUESTION}`, '等 Agent 回報。\nNO REPLY: 等 Agent 回報'] : [`需要你決定。\n${tag}: ${QUESTION}`]);
+	replies(name, quick ? [`需要你決定。\nDECIDE: ${DECISION}`, '等 Agent 回報。\nNO REPLY: 等 Agent 回報'] : [`需要你決定。\nDECIDE: ${DECISION}`]);
 	const run = await waitingOn(task.id, started.id, 1);
-	expect(run.asks).toEqual([{ question: QUESTION, askedAt: START }]);
+	expect(run.asks).toEqual([{ question: DECISION, askedAt: START }]);
 	expect((await viewOf(task.id)).state).toBe('asking');
 	const cards = await yellow(run.id);
 	expect(cards).toHaveLength(1);
 	const ours = () => pushes.slice(from).map(openPush).filter((push) => push.alert === cards[0].id);
 	await eventually(async () => ours().length > 0, 3_000, 'the push');
 	await sleep(300);
-	expect(ours()).toEqual([{ title: `${task.name} 等你回覆`, body: `${QUESTION.slice(0, 40)}…`, alert: cards[0].id }]);
+	expect(ours()).toEqual([{ title: `${task.name} 等你回覆`, body: DECISION, alert: cards[0].id }]);
 	expect((await runsOf(task.id)).find((each) => each.id === run.id)!.status).toBe('running');
 });
 
@@ -768,7 +767,7 @@ test('an unattended controller ending DECIDE with question IDs (the new LAT): th
 	rmSync(join(work, '.lat'), { recursive: true, force: true });
 });
 
-test('an unattended controller ending a bare DECIDE: waits on the cards the hook made for it, shown by title (#977)', async () => {
+test('an unattended controller ending a bare DECIDE: fails even when the session has a pending card (#986)', async () => {
 	mkdirSync(join(work, '.lat/decisions'), { recursive: true });
 	writeFileSync(join(work, '.lat/decisions/D51.md'), '# D51 要不要發布\n\n- status: pending\n- session: s-bare-decide\n- version: r1\n- question: 要不要發布\n\n## Card\n');
 	const task = await create({ name: '無題號', agent: unattendedAgent() });
@@ -777,8 +776,9 @@ test('an unattended controller ending a bare DECIDE: waits on the cards the hook
 	await runWhen(task.id, started.id, (run) => run.sessionId === 's-bare-decide', 'bare-decide to be listed');
 	typed('bare-decide', '讀取並照做');
 	replies('bare-decide', ['選項 A 或 B。\nDECIDE:']);
-	const run = await waitingOn(task.id, started.id, 1);
-	expect(run.asks).toEqual([{ question: '要不要發布（D51 r1）', askedAt: START }]);
+	const run = await ended(task.id, started.id);
+	expect([run.status, run.asks]).toEqual(['failed', undefined]);
+	expect(await yellow(run.id)).toHaveLength(0);
 	rmSync(join(work, '.lat'), { recursive: true, force: true });
 });
 

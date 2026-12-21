@@ -19,7 +19,7 @@
 // time it waited on the user (#675).
 import type { AgentSpec, AutomationRun, QuotaContinue, ReviewItem, RunStatus } from '../board/automation.ts';
 import { pastLimit } from '../board/automation.ts';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { latCommand } from '../board/launch.ts';
 
@@ -42,7 +42,7 @@ export function firstMessage(brief: string, report = ''): string {
 /** How a run's LAT controller in unattended mode (#625) ends: DONE only once its round is over;
  *  with no grant to decide, DECIDE: waits for the user (#665), naming its question IDs as the LAT
  *  Stop hook requires (#936). */
-export const CONTROLLER_ENDING = '這一輪做完並 deactivate 之後，照 LAT 規則最後一行回覆 DONE: <結果>；失敗時也先 deactivate，再回覆 FAILED: <原因>。中途等其他 Agent 時照 LAT 規則以 NO REPLY: 結尾。需要使用者決定或補資料時，照 LAT 規則建題，最後一行回覆 DECIDE:（問題與選項寫在這一行之前，LAT 會自動建卡；已有卡片時也可寫 DECIDE: <題號> r<N>，例如 DECIDE: D3 r1）並等待回覆，收到後接著做；不要回覆 ASK:';
+export const CONTROLLER_ENDING = '這一輪做完並 deactivate 之後，照 LAT 規則最後一行回覆 DONE: <結果>；失敗時也先 deactivate，再回覆 FAILED: <原因>。中途等其他 Agent 時照 LAT 規則以 NO REPLY: 結尾。需要使用者決定或補資料時，先用 L ask 建立問題卡片，最後一行回覆 DECIDE: <題號> r<N>（例如 DECIDE: D3 r1）並等待回覆，收到後接著做；不要回覆 ASK:';
 
 /** What an unattended controller gets, once, after a usage limit. */
 export const CONTROLLER_CONTINUE = `剛才額度用完，請接著這一輪做完。${CONTROLLER_ENDING}`;
@@ -77,15 +77,21 @@ export const CPA_POOL_SPENT = 'CPA 池內帳號都用完';
 /** Why a run not through CPA (another provider, or none readable) ended on a second usage limit. */
 export const NOT_THROUGH_CPA = '額度用完；這次執行沒有走 CPA，未判定池內帳號用完';
 
-/** What a reply ending a tag with nothing after it is shown as. */
-export const NO_QUESTION = '（Agent 沒寫問題內容，請打開 Agent 看對話）';
+const QUESTION_REVISION = /^([A-Za-z0-9_.-]+)[ \t]+(r[0-9]+)$/;
+
+function questionRevisions(text: string) {
+	return text.split(/[,，、]/).map((item) => QUESTION_REVISION.exec(item.trim()));
+}
 
 /** The question of a reply whose last line is `ASK: <question>` (or another of `tags`, as an
  *  unattended controller's DECIDE:); null otherwise. */
 export function askOf(reply: string, tags: readonly string[] = ['ASK']): string | null {
 	const last = reply.trimEnd().split('\n').at(-1)?.trim() ?? '';
-	const asked = new RegExp(`^(?:${tags.join('|')})\\s*[:：]\\s*(.*)$`).exec(last);
-	return asked ? asked[1].trim() || NO_QUESTION : null;
+	const asked = new RegExp(`^(${tags.join('|')})\\s*[:：]\\s*(.*)$`).exec(last);
+	if (!asked) return null;
+	const text = asked[2].trim();
+	if (asked[1] === 'DECIDE') return questionRevisions(text).every(Boolean) ? text : null;
+	return text || '（Agent 沒寫問題內容，請打開 Agent 看對話）';
 }
 
 /** The folder a LAT controller working in `folder` keeps its question records in, as LAT's own
@@ -138,7 +144,7 @@ function recordTitle(dirs: readonly string[], id: string): string | null {
  *  record as the bare ID. When none has a record, or the text is anything else (an old controller's
  *  question text, or IDs with the title already written after ` · `), it is shown as written. */
 export function decideQuestion(question: string, folder: string): string {
-	const items = question.trim().split(/[,，、]/).map((item) => /^([A-Za-z0-9][\w.-]*)[ \t]+(r[0-9]+)$/.exec(item.trim()));
+	const items = questionRevisions(question);
 	if (!items.length || items.some((item) => !item)) return question;
 	const dirs = [join(sharedLat(folder), 'decisions'), join(folder, '.lat/v2/decisions')];
 	const shown = items.map((item) => {
@@ -147,35 +153,6 @@ export function decideQuestion(question: string, folder: string): string {
 		return { title, text: title ? `${title}（${id} ${revision}）` : `${id} ${revision}` };
 	});
 	return shown.some((each) => each.title) ? shown.map((each) => each.text).join('；') : question;
-}
-
-/** The open questions a controller's reply ending a bare `DECIDE:` made: the LAT Stop hook files a
- *  card for it without naming it in the reply (#975), so they are read from the question records
- *  that name this session and are still pending, as `D3 r1, D4 r1`; null when there are none. */
-export function openCards(folder: string, sessionId: string): string | null {
-	const found: { n: number; text: string }[] = [];
-	for (const dir of [join(sharedLat(folder), 'decisions'), join(folder, '.lat/v2/decisions')]) {
-		let names: string[];
-		try {
-			names = readdirSync(dir);
-		} catch {
-			continue;
-		}
-		for (const name of names) {
-			const id = /^(D[0-9]+)\.md$/.exec(name)?.[1];
-			if (!id || found.some((each) => each.text.startsWith(`${id} `))) continue;
-			try {
-				const path = join(dir, name);
-				if (!statSync(path).isFile()) continue;
-				const header = readFileSync(path, 'utf8').split('\n## ', 1)[0];
-				const field = (key: string) => new RegExp(`^- ${key}: (.+)$`, 'm').exec(header)?.[1].trim();
-				if (field('session') === sessionId && field('status') === 'pending') found.push({ n: Number(id.slice(1)), text: `${id} ${field('version') ?? 'r1'}` });
-			} catch {
-				// An unreadable record is no card.
-			}
-		}
-	}
-	return found.length ? found.sort((a, b) => a.n - b.n).map((each) => each.text).join(', ') : null;
 }
 
 /** The hcom tag of a run: `auto-<task>-<run>`, so its agent's name says which task and run it is. */
@@ -324,7 +301,7 @@ export interface Watched {
 
 /** What the watcher does with a task agent's questions, through the automation. */
 export interface Asking {
-	/** The last-line tags that ask; ASK by default, DECIDE and the retired HELP for an unattended controller. */
+	/** The last-line tags that ask: ASK by default, DECIDE with question IDs for an unattended controller. */
 	tags?: readonly string[];
 	/** Whether the run waits on a question now (the record says so). */
 	waiting(): boolean;

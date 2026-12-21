@@ -34,6 +34,18 @@ class Session(unittest.TestCase):
                                cwd=str(self.home), last_assistant_message=message))
         return self.cli('hook', '--client', client, data=data)
 
+    def test_bare_decide_requires_ask_and_creates_no_card(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        card = '## 請在終端機登入\n登入後繼續。'
+        for marker in ('DECIDE:', 'DECIDE: user', 'DECIDE: row 1', 'DECIDE: none'):
+            with self.subTest(marker=marker):
+                held = json.loads(self.stop(f'{card}\n\n{marker}'))
+                self.assertEqual(held.get('decision'), 'block')
+                self.assertIn('L ask', held['reason'])
+                self.assertEqual(list((self.home / '.lat/decisions').glob('D*.md')), [])
+                self.assertEqual(list((self.home / '.lat/questions').glob('*.md')), [])
+                self.assertEqual(list((self.home / 'lat/reports').glob('*.jsonl')), [])
+
     def test_activation_and_deactivation(self):
         self.assertEqual(self.stop('hello'), '')
         self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
@@ -343,7 +355,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             question.write_text('- status: pending\n- session: session1\n- version: r1\n')
             self.assertEqual(self.stop('DECIDE: D12 r1'), '')
 
-        self.check_decision_hook(key, fake, log, self.stop, announce, 'DECIDE: alone')
+        self.check_decision_hook(key, fake, log, self.stop, announce, 'Publish a question with L ask')
 
     def test_done_decision_model_holds_only_at_seven_tenths(self):
         self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
@@ -357,7 +369,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         (fake / 'reply').write_text('{"answers":{"q":{"noul":0.7}}}')
         held = json.loads(self.stop(message))
         self.assertEqual(held['decision'], 'block')
-        self.assertIn('DECIDE: alone', held['reason'])
+        self.assertIn('Publish a question with L ask', held['reason'])
         self.assertEqual(json.loads((fake / 'requests.jsonl').read_text())['state'], message)
         (fake / 'reply').write_text('{"answers":{"q":{"noul":0.6999}}}')
         self.assertEqual(self.stop(message), '')

@@ -67,8 +67,6 @@ import {
 	controllerMessage,
 	cutReason,
 	decideQuestion,
-	NO_QUESTION,
-	openCards,
 	firstMessage,
 	reportNote,
 	GONE_AT_RESTART,
@@ -1188,20 +1186,16 @@ export function createAutomation(options: {
 			note: (fields) => noted(task, run, fields),
 			closing: () => closed,
 			adopted,
-			// An unattended controller's turn waiting on its agents goes on; one ending DECIDE: (or the old HELP:)
+			// An unattended controller's turn waiting on its agents goes on; one ending DECIDE: <ID> r<N>
 			// waits for the user like a manual run's ASK: (#665).
 			...(task.agent!.unattended ? { goesOn: controllerGoesOn, ending: 'DONE、FAILED 或 DECIDE', continueMessage: CONTROLLER_CONTINUE } : {}),
 			asking: {
-				tags: task.agent!.unattended ? ['DECIDE', 'HELP'] : undefined,
+				tags: task.agent!.unattended ? ['DECIDE'] : undefined,
 				waiting: () => openAsk(latest(run)) !== undefined,
 				replying: () => replying.has(run.id),
 				asked: (said) => {
 					// The new LAT's DECIDE: names question IDs: the user sees their titles (#936).
-					const folder = expandHome(task.agent!.folder, home);
-					// A bare DECIDE: (#977): the cards the hook made for it are this session's pending records.
-					const sessionId = latest(run).sessionId;
-					const cards = task.agent!.unattended && said === NO_QUESTION && sessionId ? openCards(folder, sessionId) : null;
-					const question = task.agent!.unattended ? decideQuestion(cards ?? said, folder) : said;
+					const question = task.agent!.unattended ? decideQuestion(said, expandHome(task.agent!.folder, home)) : said;
 					const asks = [...(latest(run).asks ?? []), { question, askedAt: now() }];
 					const asked = record(run, { asks });
 					publish();

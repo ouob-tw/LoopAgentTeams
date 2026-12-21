@@ -769,15 +769,10 @@ def _above_label(text):
 
 
 def _name_cards(items, session_id, env):
-    """Give a reply that ended in a bare ``DECIDE:`` the question IDs its report names.
-
-    The LAT Stop hook makes the cards after the client wrote the reply, so only the report has the
-    IDs the board ties the cards to their message by (#975). The reply also takes the report's time,
-    a moment later: the board ties no card to a message older than the card.
-    """
-    bare = [item for item in items if item["kind"] == "assistant"
-            and _BARE_LABEL.fullmatch(item["text"].rstrip().rpartition("\n")[2])]
-    if not bare:
+    """Link historical label cards to their replies using the IDs and times in their reports (#975)."""
+    replies = [item for item in items if item["kind"] == "assistant"
+               and item["text"].rstrip().rpartition("\n")[2].startswith("DECIDE:")]
+    if not any(_BARE_LABEL.fullmatch(item["text"].rstrip().rpartition("\n")[2]) for item in replies):
         return
     env = os.environ if env is None else env
     state = env.get("XDG_STATE_HOME") or Path(env.get("HOME") or Path.home()) / ".local/state"
@@ -797,10 +792,13 @@ def _name_cards(items, session_id, env):
         return
     # The same words can be sent twice: a reply's report comes after it and before its next copy.
     later = {}
-    for item in reversed(bare):
+    for item in reversed(replies):
         body = _above_label(item["text"])
         try:
             said = datetime.fromisoformat(item["time"])
+            if not _BARE_LABEL.fullmatch(item["text"].rstrip().rpartition("\n")[2]):
+                later[body] = said
+                continue
             at, item["text"] = next(((at, message) for at, message in named.get(body, ())
                                      if said <= at and (body not in later or at < later[body])), (None, item["text"]))
             if at:
