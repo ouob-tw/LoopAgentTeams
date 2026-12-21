@@ -7097,20 +7097,37 @@ def subtrees(root, specs):
     return [None if line.endswith(' missing') else line
             for line in result.stdout.splitlines()]
 
-def folder_suite_result(root, records, suite, folder, current):
+def folder_suite_result(root, records, suite, folder, tree, scope):
     runs = [r for r in records if not r.get('kind') and not r.get('content_changed')
             and r.get('rel_cwd') == suite['cwd'] and r.get('command') == suite['command']
             and isinstance(r.get('tree'), str)]
-    for record, tree in zip(runs, subtrees(root, [f"{r['tree']}:{folder}" for r in runs])):
-        if tree == current:
-            return 'passed' if record.get('reusable') else 'failed'
+    if scope is None:
+        current, *recorded = subtrees(root, [f'{tree}:{folder}',
+                                            *(f"{r['tree']}:{folder}" for r in runs)])
+        for record, previous in zip(runs, recorded):
+            if previous == current:
+                return 'passed' if record.get('reusable') else 'failed'
+    else:
+        current = content_tree(root, commit=tree, scope=scope)
+        registration, *recorded = subtrees(root, [f'{tree}:{REGISTRY_NAME}',
+                                                *(f"{r['tree']}:{REGISTRY_NAME}" for r in runs)])
+        for record, previous in zip(runs, recorded):
+            saved = record['tree']
+            # Project older whole-tree records through the same scope. The registry is in
+            # the scope, so a different or unavailable registry already rules out a match.
+            if (saved == current or registration is not None and previous == registration
+                    and content_tree(root, commit=saved, scope=scope) == current):
+                return 'passed' if record.get('reusable') else 'failed'
     return 'missing'
 
 def lacking_folder_suites(root, registry, folders, commit=None):
-    """(content tree, [(folder, suite, 'failed' or 'missing')]) for each registered full suite
-    run inside one of folders whose latest run on the same folder content did not pass.
-    Content is commit's (the work tree's when None). Changes outside a folder keep its
-    suites' passes. The skill installer and LAT's install-host check both call this."""
+    """The install snapshot and its missing evidence, as (folder, suite, reason) entries.
+
+    Every registered suite in a skill needs a pass on its declared scope, or on the
+    skill folder for an unscoped suite. A skill with suites also needs coverage of all
+    its files. A coverage gap is reported as (folder, None, 'uncovered'). Both the
+    installer and LAT's install-host check use this function.
+    """
     suites = read_full_suites(registry)
     tree = content_tree(root, include_patterns(registry), commit)
     records = list(reversed(read_records()))
@@ -7119,11 +7136,21 @@ def lacking_folder_suites(root, registry, folders, commit=None):
         current = subtrees(root, [f'{tree}:{folder}'])[0]
         if current is None:
             raise RuntimeError(f'{folder} is not in the content the gate fingerprints')
+        scopes = []
         for suite in suites:
-            if suite['cwd'] == folder or suite['cwd'].startswith(folder + '/'):
-                result = folder_suite_result(root, records, suite, folder, current)
-                if result != 'passed':
-                    lacking.append((folder, suite, result))
+            rel = suite['cwd']
+            if rel != folder and not rel.startswith(folder + '/'):
+                continue
+            scope = suite_scope(root, registry, rel, [suite['command']])
+            scopes.append(scope)
+            result = folder_suite_result(root, records, suite, folder, tree, scope)
+            if result != 'passed':
+                lacking.append((folder, suite, result))
+        if scopes and all(scope is not None for scope in scopes):
+            patterns = [pattern for scope in scopes for pattern in scope]
+            paths = _git_paths(['ls-tree', '-r', '--name-only', tree, '--', folder], root)
+            if any(not any(glob_match(path, pattern) for pattern in patterns) for path in paths):
+                lacking.append((folder, None, 'uncovered'))
     return tree, lacking
 
 def cmd_pre_push():

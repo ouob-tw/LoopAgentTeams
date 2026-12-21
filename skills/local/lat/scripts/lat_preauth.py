@@ -713,24 +713,26 @@ def gate_problems(top, version):
 
 
 def install_gate_problems(top, version):
-    """(problems, skill folders checked). Only the full suites inside the skill folders the
-    installer would install count, judged by the same suite-gate code the installer uses: the
-    latest run on the same folder content must have passed. Without skill folders every
-    registered suite counts (gate_problems)."""
+    """Check the install target using the same scoped evidence as the skill installer."""
     try:
         gate = load_suite_gate()
         folders = list(gate.skill_folders(top).values())
         if not folders:
             return gate_problems(top, version), None
-        _, lacking = gate.lacking_folder_suites(top, gate.load_registry(top) or {}, folders,
-                                                version)
+        _, lacking = gate.lacking_folder_suites(top, gate.base_registry(top, version) or {},
+                                                folders, version)
     except (OSError, RuntimeError, ValueError) as error:
         return [('error', f'full-suite gate check failed: {error}')], None
     why = {'failed': 'the latest run of this content failed', 'missing': 'no run of this content'}
-    return [('condition', f'no passing full-suite record for {version[:12]}: '
-                          f'{suite["command"]} (in {suite["cwd"]}; skill folder {folder}: '
-                          f'{why[result]})', FULL_SUITE_FIX)
-            for folder, suite, result in lacking], folders
+    problems = []
+    for folder, suite, result in lacking:
+        if suite is None:
+            problems.append(('error', f'registered full-suite scopes do not cover every file in {folder}'))
+        else:
+            problems.append(('condition', f'no passing full-suite record for {version[:12]}: '
+                            f'{suite["command"]} (in {suite["cwd"]}; skill folder {folder}: '
+                            f'{why[result]})', FULL_SUITE_FIX))
+    return problems, folders
 
 
 def resolve_version(top, ref):
