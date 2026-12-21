@@ -257,8 +257,13 @@ test.skipIf(!CHROME)('when the grant ends the 代決 not seen move to the seen o
 	expect(await ids(tab, 'settled')).toEqual(['LAT-AN', 'LAT-AU', 'LAT-PC']);
 	expect(await tab.eval<string>(text(`${card('LAT-PC')} [data-settled]`))).toBe('沒推翻，算同意');
 	await tab.until(`${text(group('goal'))}.includes('已結束（使用者關掉）')`, 'the goal showing the grant ended', 8_000);
+	// Still not opened, so still on the tab's number; opening it here marks it seen (#984).
+	const counted = () => tab.eval<number>(`Number(${text(TAB)}.replace(/\\D/g, '')) || 0`);
+	const before = await counted();
+	expect(before).toBeGreaterThan(0);
 	await click(tab, `${card('LAT-PC')} .row`);
 	await tab.until(`!!document.querySelector('${card('LAT-PC')} .overturn')`, 'LAT-PC still overturnable');
+	await tab.until(`(Number(${text(TAB)}.replace(/\\D/g, '')) || 0) === ${before - 1}`, 'the tab number dropping after the ended-grant card was opened', 8_000);
 	await click(tab, `${card('LAT-PC')} .row`);
 	// A new grant version is listed; the earlier one folds below it.
 	expect((await grant({ op: 'create', ...FORM, goal: '#579 也做完' })).status).toBe(200);

@@ -115,6 +115,34 @@ def board_version(version):
     return version
 
 
+def ballot_opinions(text, chosen):
+    """Every advisor's last vote of the record's `## Ballots` log, dissent and a failed ballot
+    included, or [] when it has none. A vote counts as agreeing when it is the chosen answer: the
+    option letter, or the whole free-text answer. A failed ballot is `missing`, not dissent."""
+    section = re.search(r'^## Ballots\n(.*?)(?=^## |\Z)', text, re.M | re.S)
+    if not section:
+        return []
+    chosen = chosen.strip()
+    final = {}
+    for _, tool, model, vote, _, why in re.findall(r'^- (\d+) (\S+) (\S+) (.+?) must_ask=(\S+) — (.*)$', section[1], re.M):
+        final[(tool, model)] = (vote, why)
+    opinions = []
+    for (tool, model), (vote, why) in final.items():
+        if vote == 'failed':
+            stance, why = 'missing', ''
+        else:
+            stance = 'agree' if vote == chosen or chosen.startswith(vote + ' ') else 'disagree'
+        opinions.append(dict(who=f'{tool}（{tool} {model}）', stance=stance, vote=None if vote == 'failed' else vote, text=why))
+    return opinions
+
+
+def legacy_opinions(text, chosen):
+    """Records from before the ballot log: `- tool（投 A），model：reason`."""
+    letter = chosen.split(' ', 1)[0]
+    return [dict(who=f'{tool}，{model}', stance='agree' if tool.endswith(f'（投 {letter}）') else 'disagree', text=why)
+            for tool, model, why in re.findall(r'^- (\S+?（[^）]*）)，([^：\n]+)：(.+)', text, re.M)]
+
+
 def settled_item(key, data, text, title, since):
     """An advisor-resolved decision of this round as a review item (#984), or None. Its record
     carries no grant, so the round is told by when it was asked."""
@@ -122,10 +150,7 @@ def settled_item(key, data, text, title, since):
     began = parse(since) if since else None
     if data.get('status') != 'advisor-resolved' or 'choice' not in data or (began and asked_at and asked_at < began):
         return None
-    choice = data['choice'].split(' ', 1)
-    # The record lists each advisor as `- tool（投 A），model：reason`.
-    opinions = [dict(who=f'{tool}，{model}', stance='agree' if tool.endswith(f'（投 {choice[0]}）') else 'disagree', text=why)
-                for tool, model, why in re.findall(r'^- (\S+?（[^）]*）)，([^：\n]+)：(.+)', text, re.M)]
+    opinions = ballot_opinions(text, data['choice']) or legacy_opinions(text, data['choice'])
     decision = data['choice'].strip()
     return dict(id=key, title=title, question=data.get('question'), decision=decision, kind='advisor-resolved',
                 grant_version=0, opinions=opinions, checks=[], sample=None, revert_to=None, state='open',
@@ -163,7 +188,8 @@ def review(workspace, sid, number, versions, path, since=None):
             opinions = [dict(who=who, stance=stance, text=why) for who, stance, why in
                         re.findall(r'^(?:- )?(\S+?（[^）]*）)：\s*(agree|disagree)\s*；\s*(.+)', text, re.M)]
             state, label = ('overturned', '已由你推翻') if answer else ('open', '照這樣做了')
-            items.append(dict(id=key, title=title, question=data.get('question'), decision=decision, did=decision,
+            ballots = ballot_opinions(text, data.get('choice', ''))
+            items.append(dict(id=key, title=title, ballots=ballots, question=data.get('question'), decision=decision, did=decision,
                               kind=kind, grant_version=int(match[1]), opinions=opinions,
                               checks=re.findall(r'^- (.+ ← .+)', text, re.M), sample=data.get('sample'),
                               revert_to=data.get('revert'), state=state, answered_at=answered_at,

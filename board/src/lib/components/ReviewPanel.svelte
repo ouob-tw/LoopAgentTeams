@@ -10,7 +10,7 @@
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import { request } from '#lib/board/api.ts';
 	import { delegatedUi } from '#lib/board/delegated-ui.svelte.ts';
-	import { delegatedOf, seenKey, settlementsOf, type DelegatedCard } from '#lib/board/delegated.ts';
+	import { delegatedOf, reviewCardsOf, seenKey, settlementsOf, type DelegatedCard } from '#lib/board/delegated.ts';
 	import { askedLabel, reviewGroups, settledLabel, type AskedQuestion, type Review, type ReviewGoal } from '#lib/board/review.ts';
 	import { summaryPlain } from '#lib/board/summary-links.ts';
 	import { needsWake, takesAnswers, type Controller, type InboxItem, type InboxQuestion, type InboxReport } from '#lib/board/types.ts';
@@ -66,23 +66,24 @@
 		if (hasReview) void load(controller.id);
 	});
 
-	/** The controller page's cards, with whether the user has opened each one; a grant ending takes them off it. */
-	const pageCards = $derived(new Map([...delegatedOf(controller), ...settlementsOf(controller)].map((card) => [card.id, card])));
-	/** Not opened yet, or opened on this page: like the strip, a card stays in its group until the page closes. */
-	const fresh = $derived(new Set([...pageCards.values()].filter((card) => !card.seen || delegatedUi.opened[seenKey(controller.id, card.id)]).map((card) => card.id)));
+	/** Every card the review can mark seen, with whether the user has opened it: the round's 代決, also those a grant ending took off the page, and the settlements. */
+	const pageCards = $derived(new Map(reviewCardsOf(controller).map((card) => [card.id, card])));
+	/** Not opened yet, or opened on this page: like the strip, a card stays in its group until the page closes. Only the page's own cards and the settlements move between groups. */
+	const fresh = $derived(new Set([...delegatedOf(controller), ...settlementsOf(controller)].filter((card) => !card.seen || delegatedUi.opened[seenKey(controller.id, card.id)]).map((card) => card.id)));
 	const groups = $derived(review ? reviewGroups(review, fresh) : null);
 	const current = $derived(review?.goals.at(-1) ?? null);
 	const earlier = $derived(review ? review.goals.slice(0, -1).reverse() : []);
 	const nothing = $derived(!!groups && !groups.unseen.length && !groups.settled.length && !groups.settlements.length && !groups.asked.length);
 	const inactive = $derived(!takesAnswers(controller));
 
-	function toggle(card: DelegatedCard, unseen: boolean) {
+	function toggle(card: DelegatedCard) {
 		if (shown === card.id) {
 			shown = null;
 			return;
 		}
 		shown = card.id;
-		if (unseen) void delegatedUi.markSeen(controller.id, card.id, pageCards.get(card.id)?.seen ?? true);
+		// Whatever the user had not opened is marked, also a card of an ended grant.
+		if (pageCards.get(card.id)?.seen === false) void delegatedUi.markSeen(controller.id, card.id, false);
 	}
 
 	/** The inbox card of a question still waiting, by its ID. */
@@ -138,7 +139,7 @@
 				<h4>還沒看過的代決 <span class="count">{groups.unseen.length}</span></h4>
 				<div class="rows">
 					{#each groups.unseen as card (card.id)}
-						<DelegatedRow controllerId={controller.id} {card} place="review" shown={shown === card.id} ontoggle={() => toggle(card, true)} {wake} unsaved={!!delegatedUi.unsaved[seenKey(controller.id, card.id)]} />
+						<DelegatedRow controllerId={controller.id} {card} place="review" shown={shown === card.id} ontoggle={() => toggle(card)} {wake} unsaved={!!delegatedUi.unsaved[seenKey(controller.id, card.id)]} />
 					{/each}
 				</div>
 			</div>
@@ -148,7 +149,7 @@
 				<h4>看過或已結束的代決 <span class="count">{groups.settled.length}</span></h4>
 				<div class="rows">
 					{#each groups.settled as card (card.id)}
-						<DelegatedRow controllerId={controller.id} {card} place="review" shown={shown === card.id} ontoggle={() => toggle(card, false)} {wake} settled={settledLabel(card)} />
+						<DelegatedRow controllerId={controller.id} {card} place="review" shown={shown === card.id} ontoggle={() => toggle(card)} {wake} settled={settledLabel(card)} />
 					{/each}
 				</div>
 			</div>
@@ -164,7 +165,7 @@
 							{card}
 							place="review"
 							shown={shown === card.id}
-							ontoggle={() => toggle(card, isNew)}
+							ontoggle={() => toggle(card)}
 							{wake}
 							settled={isNew ? null : settledLabel(card)}
 							unsaved={isNew && !!delegatedUi.unsaved[seenKey(controller.id, card.id)]}

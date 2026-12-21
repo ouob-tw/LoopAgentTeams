@@ -342,6 +342,14 @@ CARD_FIELDS = ("id", "kind", "title", "question", "decision", "opinions", "rever
                "sample", "state", "state_label", "grant_version")
 
 
+def round_delegated_cards(view):
+    """Every 代決 of the round, also those a grant ending took off the controller page: the review
+    tab counts and marks them seen (#984). The page's strip still uses ``delegated_cards``."""
+    items = view.get("items") if isinstance(view.get("items"), list) else []
+    return [{key: item.get(key) for key in CARD_FIELDS} for item in items
+            if isinstance(item, dict) and item.get("kind") in DELEGATED_KINDS]
+
+
 def delegated_cards(view):
     """The round's delegated decisions as the board's 代決 cards (#663), in the review's order.
     A grant ending (anything but an ``update``, which supersedes its version) takes every card
@@ -392,7 +400,7 @@ def review_summary(workspace, session_id, seconds):
                      if isinstance(question, dict) and question.get("state") == "open")
     return {"state": "ok", "path": path, "count": len(items),
             "asked_open": asked_open, "stamp": stamp, "delegated": delegated_cards(view),
-            "settlements": settlement_cards(view)}, path
+            "round_delegated": round_delegated_cards(view), "settlements": settlement_cards(view)}, path
 
 
 def board_review(workspace, session_id, seconds=LEDGERS_SECONDS):

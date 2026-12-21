@@ -1,7 +1,7 @@
 // A round's unattended review as the board shows it: what `lat-unattended review show --json`
 // prints, kept to what a page needs, and the words of the message 推翻 sends. The review tab
 // groups them (reviewGroups).
-import { cardsFrom, shortTime, unseenCount, unseenSettlements, type DelegatedCard } from './delegated.ts';
+import { cardsFrom, shortTime, unseenReviewCards, type DelegatedCard } from './delegated.ts';
 import type { UnattendedView } from './unattended.ts';
 
 export interface ReviewGoal {
@@ -118,7 +118,9 @@ export function overturnWords(card: Pick<DelegatedCard, 'id' | 'title' | 'answer
 }
 
 /** A card that is no longer new, as the review tab says it: left alone it counts as agreed. */
-export function settledLabel(card: Pick<DelegatedCard, 'id' | 'title' | 'state' | 'answer' | 'answeredAt'>): string {
+export function settledLabel(card: Pick<DelegatedCard, 'id' | 'title' | 'kind' | 'state' | 'answer' | 'answeredAt'>): string {
+	// A settlement keeps no record of an overturn, so seen is all that can be said of it.
+	if (card.kind === 'advisor-resolved') return '已看過';
 	if (card.state !== 'overturned') return '沒推翻，算同意';
 	const when = card.answeredAt ? `（${shortTime(card.answeredAt)}）` : '';
 	const words = overturnWords(card);
@@ -131,5 +133,5 @@ export function settledLabel(card: Pick<DelegatedCard, 'id' | 'title' | 'state' 
 export function reviewTabCount(controller: { unattended: UnattendedView }, inactive: boolean): number | null {
 	const review = 'review' in controller.unattended ? controller.unattended.review : undefined;
 	if (review?.state !== 'ok') return null;
-	return unseenCount(controller) + unseenSettlements(controller) + (inactive ? 0 : review.askedOpen);
+	return unseenReviewCards(controller) + (inactive ? 0 : review.askedOpen);
 }

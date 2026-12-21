@@ -81,6 +81,8 @@ export type ReviewSummary =
 			stamp: number;
 			delegated: DelegatedCard[];
 			/** The round's advisor-resolved decisions (#984), with or without a grant. */
+			/** Every 代決 of the round, also those a grant ending took off the strip. */
+			roundDelegated: DelegatedCard[];
 			settlements: DelegatedCard[];
 	  };
 
@@ -130,6 +132,7 @@ function reviewOf(value: unknown): { review?: ReviewSummary } {
 			askedOpen: typeof given.asked_open === 'number' ? given.asked_open : 0,
 			stamp: typeof given.stamp === 'number' ? given.stamp : 0,
 			delegated: cardsFrom(given.delegated),
+			roundDelegated: cardsFrom(given.round_delegated),
 			settlements: cardsFrom(given.settlements)
 		}
 	};

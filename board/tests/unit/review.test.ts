@@ -78,3 +78,24 @@ test('a question asked during the grant says whether it waits, was answered, or 
 	expect(askedLabel({ state: 'open', answer: null }, true, { sent: false })).toBe('沒答到，主控已結束');
 	expect(askedLabel({ state: 'open', answer: null }, true, null)).toBe('沒答到，主控已結束');
 });
+
+test('the review shows every advisor ballot, a failed one as missing, and never claims agreement for a settlement (#984)', async () => {
+	const { detailRows } = await import('../../src/lib/board/delegated.ts');
+	const { settledLabel, reviewTabCount } = await import('../../src/lib/board/review.ts');
+	const { unattendedFrom } = await import('../../src/lib/board/unattended.ts');
+	const ballots = [
+		{ who: 'codex（codex gpt-6）', stance: 'agree', vote: 'dark blue', text: '深色' },
+		{ who: 'claude（claude opus）', stance: 'disagree', vote: 'light blue', text: '淺色' },
+		{ who: 'agy（agy gemini）', stance: 'missing', text: '' }
+	];
+	const read = reviewFrom(payload([item('P1', 'prototype-decided', { ballots, opinions: [ballots[0]] })]))!;
+	expect(detailRows(read.delegated[0]).find((row) => row.label === '兩位參謀')!.lines).toEqual(['codex（codex gpt-6）：同意；深色', 'claude（claude opus）：不同意（投 light blue）；淺色', 'agy（agy gemini）：沒有有效票']);
+	// Without ballots the page's own two supporting opinions are used, as before.
+	expect(reviewFrom(payload([item('P1', 'prototype-decided', { opinions: [ballots[0]] })]))!.delegated[0].opinions).toHaveLength(1);
+	expect(settledLabel({ id: 'D1', title: 't', kind: 'advisor-resolved', state: 'open', answer: null, answeredAt: null })).toBe('已看過');
+	expect(settledLabel({ id: 'A1', title: 't', kind: 'assumed', state: 'open', answer: null, answeredAt: null })).toBe('沒推翻，算同意');
+	// A grant ended: the strip's cards are gone but the round's still count on the tab.
+	const card = { id: 'A1', kind: 'assumed', title: 't', state: 'open', state_label: '' };
+	const status = unattendedFrom({ status: 'ok', state: 'none', settings: { mode: { value: 'manual', layer: 'default' }, max_hours: { value: 12 } }, layer_modes: {}, review: { state: 'ok', path: '/g.json', count: 1, stamp: 1, delegated: [], round_delegated: [card], settlements: [] } });
+	expect(reviewTabCount({ unattended: status }, false)).toBe(1);
+});
