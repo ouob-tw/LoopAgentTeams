@@ -46,8 +46,13 @@ def roster(owner):
 def agy_entry(agent):
     """hcom's entry for agy under LAT's name for it, as session records and wait files have it. One that
     answered its first prompt before hcom saw it ready stays `launch_blocked` until its next turn (#968)."""
-    idle = agent.get('status_context') == 'launch_blocked' and agent.get('session_id')
-    return dict(agent, tool='agy', **(dict(status='listening') if idle else {}))
+    sid = agent.get('session_id')
+    if not sid:
+        match = re.search(r'(?:^|/)brain/([A-Za-z0-9][A-Za-z0-9_-]{0,127})/',
+                          agent.get('transcript_path') or '')
+        sid = match.group(1) if match else None
+    idle = agent.get('status_context') == 'launch_blocked' and sid
+    return dict(agent, tool='agy', session_id=sid, **(dict(status='listening') if idle else {}))
 
 
 def bind_owner(agents, owner):
@@ -418,8 +423,13 @@ def monitor(args):
                 recover_cards(Path(record['workspace']), record['session_id'])
                 agents = roster(owner)
                 bind_owner(agents, owner)
-                if owner in agents and agents[owner].get('session_id') != record['session_id']:
-                    raise ValueError('Controller HCOM session mismatch')
+                if owner in agents:
+                    controller = agents[owner]
+                    sid = controller.get('session_id')
+                    if record['client'] == controller.get('tool') == 'agy' and sid is None:
+                        raise ValueError('Controller agy session ID unavailable')
+                    if sid != record['session_id']:
+                        raise ValueError('Controller HCOM session mismatch')
                 pauses = paused(record)
                 if agents.get(owner, {}).get('name') in pauses:
                     pauses.add(owner)

@@ -26,6 +26,27 @@ On Stop the router also holds a reply to the user that names tickets (`#N`) with
 
 Also register the hcom-spawn hooks (see that skill) and suite-gate's hook with `suite-gate.py install --client claude` and `--client codex`. Projects without the gate's pre-push hook get it with `suite-gate.py install-pre-push --repo <path>`.
 
+## Restart an agy watcher after upgrading
+
+An existing watcher keeps running the code it loaded at startup. After installing the update, set `workspace` and `owner` to the active controller's workspace and HCOM name. Use the lock to identify the old watcher even when its first poll failed before it could save its PID.
+
+```sh
+lat="$HOME/.agents/skills/lat/scripts/lat.py"
+workspace=$(realpath -- "$workspace")
+lock="$workspace/.lat/v2/watch/$owner/run.lock"
+uv run --no-project python "$lat" watch status --workspace "$workspace" --orchestrator "$owner"
+lslocks --json --notruncate --output PID,TYPE,MODE,PATH |
+  jq --arg lock "$lock" '.locks[]? | select(.type == "FLOCK" and .mode == "WRITE" and .path == $lock) | .pid'
+```
+
+For the PID returned by the lock query, use `ps -ww -p <PID> -o args=` to verify that it runs `lat.py watch run` with the exact workspace and orchestrator. Send `kill -TERM <PID>` only after that check. Wait for it to exit and confirm `flock -n "$lock" true` succeeds before you start the replacement. If the query returns no PID, check that the lock is free before starting. If the lock is still held and you cannot verify its owner, investigate the holder before proceeding.
+
+```sh
+nohup uv run --no-project python "$lat" watch run --workspace "$workspace" --orchestrator "$owner" </dev/null >/dev/null 2>&1 &
+```
+
+Repeat the lock query and `watch status` after startup. Confirm the new lock holder matches the status PID, `running` is `true`, and `failure` is absent. Check again after the next poll to confirm `checked` advances.
+
 ## NO REPLY and DONE decision model
 
 With a local key, the Stop hook masks suspected credentials and sends up to the last 4,000 characters of an eligible `NO REPLY:` or `DONE:` message to OpenRouter. The request is skipped if the `NO REPLY:` summary names an already announced pending question or the `DONE:` message names one of the controller's pending questions. On the first Stop, the model check holds `DONE:` at probability 0.7 or above. A missing key, request failure or two-second timeout lets `DONE:` through this check. `NO REPLY:` keeps its summary wording fallback.
