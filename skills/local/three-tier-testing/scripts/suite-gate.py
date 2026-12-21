@@ -1643,16 +1643,17 @@ if [ -f "$N.container" ]; then
 fi
 ( setsid /bin/sh "$N.run" </dev/null >/dev/null 2>&1 & echo $! > "$N.pid.tmp" )
 mv "$N.pid.tmp" "$N.pid"
-P=$(cat "$N.pid") size=-1 changed=$start why=
+P=$(cat "$N.pid") size=-1 changed=$start last_alive=$start why=
 while [ ! -f "$N.exit" ]; do
   t=$(date +%s)
   s=$(( $(wc -c < "$N.out") + $(wc -c < "$N.err") ))
   if [ "$s" != "$size" ]; then size=$s changed=$t; fi
-  a=$(cat "$N.alive" 2>/dev/null)
-  case $a in ''|*[!0-9]*) a=$start ;; esac
+  if a=$(cat "$N.alive" 2>/dev/null); then
+    case $a in ''|*[!0-9]*) ;; *) last_alive=$a ;; esac
+  fi
   if [ $((t - start)) -ge "$LIMIT" ]; then why=limit
   elif [ $((t - changed)) -ge "$SILENCE" ]; then why=silence
-  elif [ $((t - a)) -ge "$LOST" ]; then why=lost
+  elif [ $((t - last_alive)) -ge "$LOST" ]; then why=lost
   elif [ -s "$N.oom" ] || { [ "$MEM" -gt 0 ] && [ "$(ps -o rss= -s "$P" 2>/dev/null | awk '{s += $1} END {print s + 0}')" -gt "$MEM" ]; }; then why=memory
   fi
   [ -n "$why" ] && break
@@ -2818,11 +2819,16 @@ remove_environment() (
 
     def attach(self, name, key, offset):
         body = (f'N="$J/{name}"\n[ -f "$N.cmd" ] || exit 3\n'
+            # The two SSH followers have separate shell PIDs. Publish complete timestamps.
+            'heartbeat() {\n'
+            '  stamp="$N.alive.$$.$1.tmp"\n'
+            '  date +%s > "$stamp" && mv -f "$stamp" "$N.alive" && '
+            f'echo {REMOTE_ACK.decode()} >&2\n'
+            '}\n'
             # A background list reads /dev/null unless told otherwise.
             'exec 3<&0\n'
-            '( while IFS= read -r _; do date +%s > "$N.alive"; '
-            f'echo {REMOTE_ACK.decode()} >&2; done ) <&3 >/dev/null &\n'
-            f'R=$!; exec 3<&-; date +%s > "$N.alive"; echo {REMOTE_ACK.decode()} >&2\n'
+            '( while IFS= read -r _; do heartbeat follow; done ) <&3 >/dev/null &\n'
+            'R=$!; exec 3<&-; heartbeat attach\n'
             'if [ -f "$N.result" ] || ! W=$(cat "$N.wpid" 2>/dev/null); then\n'
             f'  tail -c +{offset + 1} "$N.{key}"\nelse\n'
             f'  tail -c +{offset + 1} -s 0.2 -f --pid="$W" "$N.{key}"\nfi\n'

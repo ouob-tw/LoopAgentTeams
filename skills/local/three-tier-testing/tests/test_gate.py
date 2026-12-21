@@ -901,6 +901,46 @@ class RemoteMixin:
         path.chmod(0o755)
 
 
+class RemoteWatchdogTests(unittest.TestCase):
+    def test_missing_heartbeat_keeps_the_last_valid_timestamp(self):
+        with tempfile.TemporaryDirectory(prefix='suite-gate-heartbeat-') as directory:
+            root = Path(directory)
+            job = root / 'job'
+            clock = root / 'clock'
+            clock.write_text('100\n')
+            for stream in ('out', 'err'):
+                job.with_suffix(f'.{stream}').touch()
+            job.with_suffix('.wpid').touch()
+            job.with_suffix('.run').write_text('exec sleep 30\n')
+            date = root / 'date'
+            date.write_text(f'#!/bin/sh\nexec /bin/cat {shlex.quote(str(clock))}\n')
+            date.chmod(0o755)
+            cat = root / 'cat'
+            # A heartbeat at 109 keeps the job alive through failed reads at 109–114.
+            # Once the clock reaches 120, the watchdog must still enforce the 10-second limit.
+            cat.write_text(f'''#!/bin/sh
+clock={shlex.quote(str(clock))}
+case "$1" in
+    *.alive)
+        case "$(/bin/cat "$clock")" in
+            100) echo 109 > "$clock"; echo 109 ;;
+            109) echo 112 > "$clock" ;;
+            112) echo 114 > "$clock"; exit 1 ;;
+            114) echo 120 > "$clock"; echo malformed ;;
+            120) exit 1 ;;
+        esac
+        ;;
+    *) exec /bin/cat "$@" ;;
+esac
+''')
+            cat.chmod(0o755)
+            env = dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}")
+            result = subprocess.run(['/bin/sh', '-s', str(job), '40', '40', '10', '0'],
+                                    input=gate.REMOTE_WATCHDOG, text=True, env=env,
+                                    capture_output=True, timeout=12, check=True)
+            self.assertEqual(job.with_suffix('.result').read_text(), 'lost 20\n', result.stderr)
+
+
 class ContainerOffloadTests(RemoteMixin, GateCase):
     def setUp(self):
         super().setUp()
