@@ -59,4 +59,9 @@ RUN uv run --no-project --with 'ruamel.yaml>=0.18' python -c 'import ruamel.yaml
  && uv run --no-project --with textual==8.2.8 python -c 'import textual' \
  && chmod -R a+rwX /opt/suite-gate/uv-cache
 
+# The board's usage-recorder integration tests run the real jq-based shell script.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends jq \
+ && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /work
