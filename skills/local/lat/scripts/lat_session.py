@@ -814,7 +814,7 @@ def stop_reason(message, record, repeat):
     lines = message.rstrip().splitlines() if isinstance(message, str) else []
     tag, separator, summary = lines[-1].partition(':') if lines else ('', '', '')
     if not separator or tag not in ('DONE', 'DECIDE', 'NO REPLY'):
-        return 'End the last nonblank line with DONE:, DECIDE: <ID> r<N>, or NO REPLY:.'
+        return 'End the last nonblank line with a labeled report (DONE:, DECIDE: <ID> r<N>, or NO REPLY:).'
     state = Path(record['workspace']) / '.lat/v2'
     if tag == 'DECIDE':
         reason = check_questions(state, record, summary, repeat, message)
