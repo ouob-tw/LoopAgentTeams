@@ -47,6 +47,14 @@ Gate commands are `suite-gate.py` subcommands.
 
 Report the passing affected-summary run ID and the fingerprints of the groups it ran. Passed content is reused; do not rerun it. Keep missing real-service evidence explicit even when fixtures pass.
 
+## Offloaded test environments
+
+When a project needs a repeatable environment on other hosts, put a Dockerfile and `inputs.txt` in `.suite-gate/env/`. The gate builds on the receiving host using that directory as the build context. In `inputs.txt`, list one repository-relative regular file per line, in hash order. Blank lines and lines starting with `#` are skipped. Use `COPY inputs/<repo-relative-path> …` for listed files. The gate hashes the Dockerfile, the list itself and the listed files in order to select the image. Include build dependencies in these hash inputs.
+
+Include `/bin/sh` in the image and use paths under `/work` in offloaded commands. The gate mounts the synced checkout there, runs as the receiving account's UID and GID, and assigns a temporary home. Mark tests that need host tools or paths `local_only`. Set `"container": false` in the corresponding `full_suites` directory entry to use legacy remote-host execution for that directory. The `local_only` rules take precedence.
+
+Use a fresh record with `mode: "container"` to verify a run on a real container host. Read `host` and `envversion` to identify the environment. A reuse entry's `reused_from` identifies the earlier result. When changing the remote runner, verify that SSH, rsync and Docker resolve to test doubles and that their destinations stay inside the test fixture before running its tests.
+
 ## Compose and env files
 
 Run `compose-lint.py <project-directory>` after changing Compose or env files and fix each reported line. Allowed files: `compose.integration.yml` (values inline, secrets from `TEST_*` variables), `compose.e2e.yml` with `.env.e2e`, `compose.yml` with `.env`, and `.env.example` listing every key (E2E-only keys under `# --- E2E only ---`).
