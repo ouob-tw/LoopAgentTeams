@@ -61,7 +61,7 @@ The tool prints `DECIDE: <ID> r1` for a pending question or `<ID> <status> <choi
   `uv run --no-project python <lat>/herdr-panel/lat_panel.py question record-chat --questions <main>/.lat/questions/<your HCOM name>.md --decisions <main>/.lat/decisions --id D1 --text '<verbatim answer>' --source '<session and message>'`
 - After the answer, release work blocked with `--row` by `ledger unblock <row>`.
 - A rejection does not authorize an alternative. A materially changed proposal is a new question.
-- The Stop hook makes you list unreported advisor settlements (status advisor-resolved, proxy-confirmed, assumed or prototype-decided without `- reported: yes`) before the final line; after deactivation list them yourself. If the user overrules one, run `L ask --reopen D1` and follow the new answer.
+- Include the one-line settlement count from `L session deactivate` in the delivery report. The board's 回顧 tab holds the details. If the user overrules a settlement, run `L ask --reopen D1` and follow the new answer.
 - Outside those three kinds advisors never widen authority. They cannot release a question the user has already been asked.
 
 ## Preauthorization

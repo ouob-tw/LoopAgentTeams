@@ -349,8 +349,11 @@ def session_change(args, sid, path):
         with delivery(record) as reason:
             if reason and not args.force_unfinished:
                 raise ValueError(f'{reason}\nFinish the work or use --force-unfinished --reason TEXT')
-            if ask := sys.modules.get('lat_ask'):
-                ask.close_grant(Path(record['workspace']), sid, record['round'], args.reason or 'deactivate')
+            import lat_ask
+            workspace = Path(record['workspace'])
+            settlements = lat_ask.summary(workspace, sid, record.get('started_at_utc', ''))
+            lat_ask.close_grant(workspace, sid, record['round'], args.reason or 'deactivate')
+            print(settlements, file=sys.stderr)
             write(path, dict(record, status='inactive', force_reason=args.reason, delivery_error=reason))
             clear_start(path)
             board_unbind(sid)
@@ -851,9 +854,6 @@ def stop_reason(message, record, repeat):
         if not duty_path(record['session_id']).is_file():
             return (f"Register the board duty with session duty --client {record['client']} "
                     f"--workspace {shlex.quote(record['workspace'])} --text TEXT --expected RESULT")
-    if ask := sys.modules.get('lat_ask'):
-        if reason := ask.stop_reason(message, record):
-            return reason
     if new_card:
         # Cards come last, so a turn held for another reason never leaves one behind.
         reason = cards.label(record, message, summary)

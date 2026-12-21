@@ -460,28 +460,19 @@ def sent(workspace, sid, identifier):
                for pattern in ('questions/*.md', 'questions-*.md') for path in root.glob(pattern))
 
 
-def settlements(workspace, sid):
-    for key, data in records(workspace, sid):
-        if data.get('status') in ('advisor-resolved', 'proxy-confirmed', 'assumed', 'prototype-decided'):
-            if data.get('reported') != 'yes' and 'choice' in data:
-                yield key, f"{key} {data['question']} → {data['choice']}"
+SETTLED = ('advisor-resolved', 'proxy-confirmed', 'assumed', 'prototype-decided')
 
 
-def summary(workspace, sid):
-    lines = [line for _, line in settlements(workspace, sid)]
-    return '參謀定案（可推翻）\n' + '\n'.join(lines) if lines else ''
-
-
-def stop_reason(message, record):
-    workspace, sid = Path(record['workspace']), record['session_id']
-    required = summary(workspace, sid)
-    if required and required not in message:
-        return f'Include this list before the final label:\n{required}'
-    for key, line in settlements(workspace, sid):
-        if line in message:
-            path = decision(workspace, key)
-            with locked(path):
-                replace(path, path.read_text().replace('\n## Card', '- reported: yes\n\n## Card', 1))
+def summary(workspace, sid, started_at):
+    from lat_preauth import parse_time
+    since = parse_time(started_at)
+    count = 0
+    for _, data in records(workspace, sid):
+        if data.get('status') in SETTLED and 'choice' in data:
+            asked = parse_time(data.get('asked-at', ''))
+            if since is None or (asked is not None and asked >= since):
+                count += 1
+    return f'本輪有 {count} 筆參謀定案，詳見看板「回顧」分頁。'
 
 
 def associated_row(data, number):
@@ -494,8 +485,7 @@ def reopen(workspace, sid, key, number, asked=None):
     with locked(path):
         text = path.read_text()
         data = fields(text)
-        if data.get('session') != sid or data.get('status') not in (
-                'advisor-resolved', 'proxy-confirmed', 'assumed', 'prototype-decided'):
+        if data.get('session') != sid or data.get('status') not in SETTLED:
             raise ValueError('Reopen an advisor settlement in this session')
         card = json.loads(text.split('\n## Card\n\n    ', 1)[1].splitlines()[0])
         title, body, _ = parse(card)

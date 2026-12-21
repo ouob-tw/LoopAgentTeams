@@ -44,6 +44,32 @@ class Session(unittest.TestCase):
         self.cli('deactivate')
         self.assertEqual(self.stop('hello'), '')
 
+    def test_stop_hook_does_not_require_settlement_list(self):
+        self.cli('activate', '--duty-text', '測試', '--duty-expected', '通過')
+        decisions = self.home / '.lat/decisions'
+        decisions.mkdir(parents=True)
+        (decisions / 'D1.md').write_text(
+            '# D1 決定\n\n- status: advisor-resolved\n- session: session1\n- question: 決定\n- choice: A 照做\n')
+        self.assertEqual(self.stop('DONE: finished'), '')
+
+    def test_deactivate_reports_only_current_round_settlement_count(self):
+        self.cli('activate')
+        start = json.loads((self.home / 'lat2/sessions/codex-session1.json').read_text())['started_at_utc']
+        decisions = self.home / '.lat/decisions'
+        decisions.mkdir(parents=True)
+        earlier = (datetime.fromisoformat(start) - timedelta(days=1)).isoformat()
+        for n, (sid, asked, status) in enumerate([
+                ('session1', start, 'advisor-resolved'), ('session1', start, 'assumed'),
+                ('session1', earlier, 'advisor-resolved'), ('someone-else', start, 'advisor-resolved'),
+                ('session1', start, 'answered')], 1):
+            (decisions / f'D{n}.md').write_text(
+                f'- status: {status}\n- session: {sid}\n- asked-at: {asked}\n- choice: A 照做\n'
+                '- reported: yes\n')
+        result = subprocess.run([sys.executable, CLI, 'session', 'deactivate'], env=self.env,
+                                cwd=self.home, text=True, capture_output=True, check=True)
+        self.assertEqual([line for line in result.stderr.splitlines() if '參謀定案' in line],
+                         ['本輪有 2 筆參謀定案，詳見看板「回顧」分頁。'])
+
     def test_records_of_removed_lat_versions_are_ignored(self):
         """Projects keep `.lat/sessions` files and the old router marker; hooks pass them by (#962)."""
         old = self.home / '.lat/sessions/session1.json'
