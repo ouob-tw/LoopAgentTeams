@@ -123,6 +123,13 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
                                *args], cwd=self.tmp, env=self.env, capture_output=True,
                               text=True)
 
+    def install_host_problems(self):
+        source = REPO / 'skills/local/lat/scripts'
+        with mock.patch.object(sys, 'path', [str(source), *sys.path]), \
+                mock.patch.dict(os.environ, self.env, clear=True):
+            import lat_preauth
+            return lat_preauth.install_gate_problems(self.repo, 'HEAD')
+
     def bunx_args(self):
         return self.bunx_log.read_text().splitlines() if self.bunx_log.exists() else None
 
@@ -295,6 +302,45 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
         self.assertIsNone(self.bunx_args())
         self.assertIn('alpha: registered full-suite scopes do not cover every file', result.stderr)
         self.assertNotIn('run --registered', result.stderr)
+
+    def test_scoped_pass_cannot_certify_an_unscoped_registration(self):
+        folder = 'skills/local/alpha'
+        registered = {'cwd': folder, 'command': SUITE, 'depends_on': ['shared.txt']}
+        self.write('.suite-gate.json', json.dumps({'full_suites': [registered]}))
+        self.write('shared.txt', 'dependency\n')
+        run = subprocess.run([sys.executable, str(GATE), 'run', '--purpose', 'release', '--', SUITE],
+                             cwd=self.repo / folder, env=self.env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.write('shared.txt', 'untested dependency change\n')
+        del registered['depends_on']
+        self.write('.suite-gate.json', json.dumps({'full_suites': [registered]}))
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'expand the scope')
+
+        def assert_refused_by_both():
+            problems, folders = self.install_host_problems()
+            self.assertIn(folder, folders)
+            self.assertTrue(any(f'skill folder {folder}' in p[1] for p in problems), problems)
+            self.assert_refused(self.install('--skill', 'alpha'), 'no run of this content')
+
+        ledger = self.state / 'ledger.jsonl'
+        records = [json.loads(line) for line in ledger.read_text().splitlines()]
+        with self.subTest(record_format='explicit scope'):
+            self.assertTrue(any('shared.txt' in (r.get('scope') or []) for r in records))
+            assert_refused_by_both()
+        for record in records:
+            record.pop('scope', None)
+        ledger.write_text(''.join(json.dumps(record) + '\n' for record in records))
+        with self.subTest(record_format='scope inferred from the old tree'):
+            assert_refused_by_both()
+
+    def test_install_host_checks_skills_in_the_target_commit_despite_a_local_rename(self):
+        folder = 'skills/local/alpha'
+        manifest = self.repo / folder / 'SKILL.md'
+        manifest.rename(manifest.with_name('SKILL.md.off'))
+        problems, folders = self.install_host_problems()
+        self.assertCountEqual(folders, [folder, 'skills/matt/beta'])
+        self.assertTrue(any(f'skill folder {folder}' in p[1] for p in problems), problems)
 
     def test_no_record_refuses_and_lists_the_suite_to_run(self):
         result = self.install()

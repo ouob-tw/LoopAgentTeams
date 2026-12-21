@@ -716,7 +716,7 @@ def install_gate_problems(top, version):
     """Check the install target using the same scoped evidence as the skill installer."""
     try:
         gate = load_suite_gate()
-        folders = list(gate.skill_folders(top).values())
+        folders = list(gate.skill_folders(top, version).values())
         if not folders:
             return gate_problems(top, version), None
         _, lacking = gate.lacking_folder_suites(top, gate.base_registry(top, version) or {},
