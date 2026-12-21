@@ -63,9 +63,11 @@ class DemoTests(unittest.TestCase):
 
     def board_folder_id(self, path):
         st = path.stat()
-        birth = subprocess.run(['stat', '-c', '%W', str(path)], capture_output=True, text=True,
-                               check=True).stdout.strip()
-        return f'{st.st_dev}:{st.st_ino}:{int(birth) * 1000}'
+        birth = int(subprocess.run(['stat', '-c', '%W', str(path)], capture_output=True, text=True,
+                                   check=True).stdout.strip())
+        # Board uses ctime when the filesystem cannot report a birth time.
+        timestamp = birth * 1000 if birth > 0 else st.st_ctime_ns / 1_000_000
+        return f'{st.st_dev}:{st.st_ino}:{timestamp}'
 
     def test_publish_prints_one_verified_url(self):
         r = self.publish(self.make('<p>hi</p>'))

@@ -2763,9 +2763,9 @@ remove_environment() (
                    + 'exec 9>&-\n')
         return (f'C="$HOME"/{q(self.cache)}\n' + updates
                 + f'exec docker run --rm --init --name suite-gate-{name} --user {uid}:{gid} '
-                '--env HOME=/tmp/suite-gate-home --tmpfs /tmp '
+                '--env HOME=/tmp/suite-gate-home --tmpfs /tmp:exec,nosuid,nodev '
                 '--mount "type=bind,source=$C/tree,target=/work" --cap-drop ALL '
-                '--security-opt no-new-privileges --pids-limit 512 '
+                '--security-opt no-new-privileges --pids-limit 2048 '
                 f'--memory={mem} --memory-swap={mem} --cpus={self.container_cpus:g} '
                 f'--network bridge --workdir {q("/work" if rel == "." else "/work/" + rel)} '
                 f'--entrypoint /bin/sh {q(spec["image"])} -c {q(check)} suite-gate "$HOME" {q(command)}')

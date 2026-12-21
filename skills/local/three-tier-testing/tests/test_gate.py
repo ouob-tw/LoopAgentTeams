@@ -1353,8 +1353,9 @@ else:
         self.assertEqual(run[:3], ['run', '--rm', '--init'])
         for option, value in {
             '--user': f'{os.getuid()}:{os.getgid()}', '--env': 'HOME=/tmp/suite-gate-home',
-            '--tmpfs': '/tmp', '--cap-drop': 'ALL', '--security-opt': 'no-new-privileges',
-            '--pids-limit': '512', '--network': 'bridge', '--workdir': '/work',
+            '--tmpfs': '/tmp:exec,nosuid,nodev', '--cap-drop': 'ALL',
+            '--security-opt': 'no-new-privileges', '--pids-limit': '2048',
+            '--network': 'bridge', '--workdir': '/work',
         }.items():
             self.assertEqual(run[run.index(option) + 1], value)
         self.assertIn('--memory=17179869184', run)
