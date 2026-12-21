@@ -1248,6 +1248,7 @@ def read_records(filename='ledger.jsonl'):
 
 ENVIRONMENT_FAULTS = 'environment-faults.jsonl'
 ENV_NOTICE_SECONDS = 24 * 60 * 60
+ENV_NOTICE_TIMEOUT = 10
 
 
 class ContainerEnvironmentFault(Exception):
@@ -1256,30 +1257,63 @@ class ContainerEnvironmentFault(Exception):
         self.stage, self.envversion = stage, envversion
 
 
-def environment_controller(project, agent):
+def environment_controller(project, worktree, agent):
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
-    controllers, assigned = set(), set()
+    controllers, assigned, owns_worktree, worktree_assignments = set(), set(), set(), set()
     for path in (state / 'lat2/sessions').glob('*.json'):
         try:
             session = json.loads(path.read_text())
             if session.get('version') != 2 or session.get('status') != 'active':
                 continue
-            owner, workspace = session['agent'], Path(session['workspace'])
+            owner, workspace = session['agent'], Path(session['workspace']).resolve()
             if not isinstance(owner, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', owner):
                 continue
-            if workspace.resolve() != project and project_root(workspace) != project:
+            if workspace != project and project_root(workspace) != project:
                 continue
             controllers.add(owner)
+            if workspace == worktree:
+                owns_worktree.add(owner)
             ledger_path = session.get('ledger')
-            if ledger_path and Path(ledger_path).resolve().is_relative_to(project / '.lat/v2/ledgers'):
-                ledger = json.loads(Path(ledger_path).read_text())
-                if any(row.get('agent') in agent and row.get('status') in ('assigned', 'in_progress')
-                       for row in ledger.get('items', []) if isinstance(row, dict)):
+            if ledger_path:
+                ledger_path = Path(ledger_path).resolve()
+                if not ledger_path.is_relative_to(workspace / '.lat/v2/ledgers'):
+                    continue
+                ledger = json.loads(ledger_path.read_text())
+                for row in ledger.get('items', []):
+                    if not isinstance(row, dict) or row.get('agent') not in agent \
+                            or row.get('status') not in ('assigned', 'in_progress'):
+                        continue
                     assigned.add(owner)
+                    path = row.get('worktree')
+                    if isinstance(path, str) and Path(path).resolve() == worktree:
+                        worktree_assignments.add(owner)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
-    matches = assigned or controllers
+    matches = worktree_assignments or owns_worktree or assigned or controllers
     return next(iter(matches)) if len(matches) == 1 else None
+
+
+def notice_delivered(to, receipt):
+    targets = {to, to.rsplit('-', 1)[-1]}
+    delivered = receipt['delivered_to']
+    if not isinstance(delivered, list) or not all(isinstance(name, str) for name in delivered):
+        raise ValueError('invalid HCOM delivery receipt')
+    return any(target in targets for target in delivered)
+
+
+def recover_environment_notice(sender, attempt):
+    after = datetime.fromtimestamp(attempt['started'], timezone.utc).isoformat()
+    logs = subprocess.run(['hcom', 'events', '--type', 'message', '--from', attempt['sender'],
+                           '--after', after, '--last', '100', '--full', '--name', sender],
+                          capture_output=True, text=True, timeout=ENV_NOTICE_TIMEOUT, check=True)
+    records = [json.loads(line) for line in logs.stdout.splitlines()]
+    for record in records:
+        if record.get('data', {}).get('text') == attempt['text'] \
+                and notice_delivered(attempt['to'], record['data']):
+            return datetime.fromisoformat(record['ts']).timestamp()
+    if len(records) >= 100 or any(r.get('truncated') for r in records):
+        raise ValueError('HCOM event history is incomplete')
+    return None
 
 
 def notify_environment_fault(event, message):
@@ -1287,30 +1321,69 @@ def notify_environment_fault(event, message):
     if not sender:
         return
     sender_names = {sender, sender.rsplit('-', 1)[-1], agent_name()}
-    controller = environment_controller(Path(event['project']), sender_names)
+    controller = environment_controller(Path(event['project']), Path(event['worktree']), sender_names)
     if not controller or controller in sender_names:
         return
     key = json.dumps([event['project'], event['envversion']])
 
-    def claim(state):
+    def previous(state):
         now = time.time()
-        notices = {k: sent for k, sent in state.get('environment_notices', {}).items()
-                   if now - sent < ENV_NOTICE_SECONDS}
-        state['environment_notices'] = notices
-        if key in notices:
-            return False
-        notices[key] = now
-        return True
+        sent = state['environment_notices'] = {
+            k: at for k, at in state.get('environment_notices', {}).items() if now - at < ENV_NOTICE_SECONDS}
+        pending = state['environment_notice_pending'] = {
+            k: attempt for k, attempt in state.get('environment_notice_pending', {}).items()
+            if now - attempt['started'] < ENV_NOTICE_SECONDS + ENV_NOTICE_TIMEOUT}
+        return key in sent, pending.get(key)
 
-    if not with_state(claim):
-        return
-    try:
-        done = subprocess.run(['hcom', 'send', '@' + controller, '--intent', 'inform',
-                               '--name', sender, '--', message], capture_output=True, timeout=10)
+    def complete(at=None):
+        def change(state):
+            state['environment_notice_pending'].pop(key, None)
+            if at is not None:
+                state['environment_notices'][key] = at
+        with_state(change)
+
+    # Serialize notification I/O separately from admission and reconcile an uncertain receipt
+    # before retrying. Only confirmed deliveries enter the 24-hour quiet window.
+    with open(state_dir() / 'environment-notices.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        sent, pending = with_state(previous)
+        if sent:
+            return
+        if pending:
+            try:
+                delivered_at = recover_environment_notice(sender, pending)
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                warn(f'could not verify the prior environment notice ({type(exc).__name__})')
+                return
+            complete(delivered_at)
+            if delivered_at is not None:
+                return
+        attempt = {'started': time.time(), 'sender': sender.rsplit('-', 1)[-1], 'to': controller,
+                   'text': f"{message}\nEvent {event['id']}"}
+        with_state(lambda state: state['environment_notice_pending'].update({key: attempt}))
+        try:
+            done = subprocess.run(['hcom', 'send', '@' + controller, '--intent', 'inform',
+                                   '--name', sender, '--json', '--', attempt['text']],
+                                  capture_output=True, text=True, timeout=ENV_NOTICE_TIMEOUT)
+        except OSError as exc:
+            complete()
+            warn(f'could not launch HCOM ({type(exc).__name__})')
+            return
+        except subprocess.TimeoutExpired:
+            warn('could not confirm delivery of the environment notice (HCOM timed out)')
+            return
         if done.returncode:
+            complete()
             warn(f'could not send the environment notice (HCOM exit {done.returncode})')
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        warn(f'could not confirm delivery of the environment notice ({type(exc).__name__})')
+            return
+        try:
+            delivered = notice_delivered(controller, json.loads(done.stdout))
+        except (ValueError, KeyError, TypeError):
+            warn('could not confirm delivery of the environment notice (invalid HCOM receipt)')
+            return
+        complete(time.time() if delivered else None)
+        if not delivered:
+            warn('HCOM did not deliver the environment notice to the controller')
 
 
 def record_fingerprint(record):
@@ -3492,6 +3565,7 @@ class Gate:
 
     def fallback_environment(self, fault):
         event = {'id': self.me['id'], 'time': now_iso(), 'project': str(project_root(self.remote_root)),
+                 'worktree': str(self.remote_root.resolve()),
                  'host': self.remote.host, 'envversion': fault.envversion,
                  'stage': fault.stage, 'summary': str(fault)}
         append_record(event, ENVIRONMENT_FAULTS)
@@ -3509,7 +3583,10 @@ class Gate:
                    f"{event['project']} · {event['host']} · {event['envversion'] or 'unknown'} "
                    f"· {event['stage']} · {event['summary']}")
         warn(message)
-        notify_environment_fault(event, message)
+        try:
+            notify_environment_fault(event, message)
+        except OSError as exc:
+            warn(f'could not record the environment notice ({type(exc).__name__})')
 
     def remote_env_gap(self, code, tail):
         if not code or self.remote is None or self.remote.environment or self.timed_out \

@@ -213,14 +213,33 @@ else:
         self.notices = self.tmp / 'notices.jsonl'
         fake = self.tmp / 'bin/hcom'
         fake.write_text(f"""#!{sys.executable}
+from datetime import datetime, timezone
 import json, sys
 from pathlib import Path
+root = Path({str(self.tmp)!r})
+log = root / 'notices.jsonl'
 args = sys.argv[1:]
-if len(args) != 8 or args[:7] != ['send', '@controller', '--intent', 'inform',
-                                  '--name', 'tester', '--']:
+if args[:2] == ['events', '--type']:
+    assert args[:5] == ['events', '--type', 'message', '--from', 'tester']
+    assert args[5] == '--after' and args[7:] == ['--last', '100', '--full', '--name', 'tester']
+    for line in log.read_text().splitlines() if log.exists() else []:
+        event = json.loads(line)
+        print(json.dumps({{'ts': event['ts'],
+                          'data': {{'text': event['message'], 'delivered_to': [event['to']]}}}}))
+    sys.exit(0)
+if (len(args) != 9 or args[0] != 'send'
+        or args[1] not in ('@controller', '@linked-controller')
+        or args[2:6] != ['--intent', 'inform', '--name', 'tester']
+        or args[6:8] != ['--json', '--'] or not args[-1]):
     sys.exit('unexpected HCOM command')
-with Path({str(self.notices)!r}).open('a') as log:
-    print(json.dumps(args[-1], ensure_ascii=False), file=log)
+if (root / 'hcom-fails').exists():
+    sys.exit('HCOM send failed')
+target, message = args[1].removeprefix('@'), args[-1]
+with log.open('a') as out:
+    print(json.dumps({{'to': target, 'message': message,
+                      'ts': datetime.now(timezone.utc).isoformat()}}, ensure_ascii=False), file=out)
+if not (root / 'hcom-unconfirmed').exists():
+    print(json.dumps({{'event_id': 1, 'delivered_to': [target]}}))
 """)
         fake.chmod(0o755)
 
@@ -992,9 +1011,9 @@ else:
             'workspace': str(self.repo), 'agent': 'controller', 'round': 1,
         }))
 
-    def run_fallback(self, *args):
+    def run_fallback(self, *args, cwd=None):
         before = len(self.status()['environment_faults'])
-        proc = self.start('run', *args)
+        proc = self.start('run', *args, cwd=cwd)
         self.wait_until(lambda: len(self.status()['environment_faults']) > before)
         self.unbrake_here()
         return self.finish(proc)
@@ -1015,8 +1034,8 @@ else:
         self.assertEqual([(r['mode'], r['exit_code']) for r in self.records()],
                          [('local', 0), ('local', 0)])
         message, = self.notices.read_text().splitlines()
-        self.assertIn('環境故障，已改本機跑：通過', json.loads(message))
-        self.assertIn(str(self.repo), json.loads(message))
+        self.assertIn('環境故障，已改本機跑：通過', json.loads(message)['message'])
+        self.assertIn(str(self.repo), json.loads(message)['message'])
         again = self.gate('run', '--', 'echo local')
         self.assertIn('already passed', again.stdout)
         self.assertEqual(len(self.status()['environment_faults']), 2)
@@ -1024,6 +1043,54 @@ else:
         self.brake_here()
         self.assertEqual(self.run_fallback('--', 'echo local')[0], 0)
         self.assertEqual(len(self.notices.read_text().splitlines()), 2)
+
+    def test_linked_worktree_fault_notifies_the_assigned_controller(self):
+        self.enable_controller()
+        linked = self.tmp / 'linked'
+        git(self.repo, 'worktree', 'add', '-qb', 'linked', str(linked))
+        ledger = linked / '.lat/v2/ledgers/linked-r1.json'
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text(json.dumps({'items': [
+            {'agent': 'tester', 'worktree': str(linked), 'status': 'in_progress'},
+        ]}))
+        (self.tmp / 'xdg-state/lat2/sessions/codex-linked.json').write_text(json.dumps({
+            'version': 2, 'status': 'active', 'client': 'codex', 'session_id': 'linked',
+            'workspace': str(linked), 'agent': 'linked-controller', 'ledger': str(ledger), 'round': 1,
+        }))
+        (self.host / 'build-fails').touch()
+        code, _, err = self.run_fallback('--', 'echo local', cwd=linked)
+        self.assertEqual(code, 0, err)
+        notice, = self.notices.read_text().splitlines()
+        self.assertEqual(json.loads(notice)['to'], 'linked-controller')
+        event, = self.status()['environment_faults']
+        self.assertEqual(event['project'], str(self.repo))
+
+    def test_failed_notice_retries_for_the_same_environment(self):
+        self.enable_controller()
+        (self.host / 'build-fails').touch()
+        fails = self.tmp / 'hcom-fails'
+        fails.touch()
+        self.assertEqual(self.run_fallback('--', 'echo local')[0], 0)
+        self.assertFalse(self.notices.exists())
+        fails.unlink()
+        self.brake_here()
+        self.assertEqual(self.run_fallback('--rerun', 'retry notice', '--', 'echo local')[0], 0)
+        self.assertEqual(len(self.notices.read_text().splitlines()), 1)
+
+    def test_unconfirmed_receipt_checks_the_delivered_event_before_resending(self):
+        self.enable_controller()
+        (self.host / 'build-fails').touch()
+        (self.tmp / 'hcom-unconfirmed').touch()
+        self.assertEqual(self.run_fallback('--', 'echo local')[0], 0)
+        self.brake_here()
+        self.assertEqual(self.run_fallback('--rerun', 'check prior notice', '--', 'echo local')[0], 0)
+        self.assertEqual(len(self.notices.read_text().splitlines()), 1)
+
+    def test_fake_hcom_rejects_an_empty_notice(self):
+        run = subprocess.run(['hcom', 'send', '@controller', '--intent', 'inform',
+                              '--name', 'tester', '--json', '--', ''], env=self.env, capture_output=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertFalse(self.notices.exists())
 
     def test_notice_window_allows_a_new_notice_after_24_hours(self):
         self.enable_controller()

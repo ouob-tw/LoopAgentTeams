@@ -55,7 +55,7 @@ Include `/bin/sh` in the image and use paths under `/work` in offloaded commands
 
 Use a fresh record with `mode: "container"` to verify a run on a real container host. Read `host` and `envversion` to identify the environment. A reuse entry's `reused_from` identifies the earlier result. When changing the remote runner, verify that SSH, rsync and Docker resolve to test doubles and that their destinations stay inside the test fixture before running its tests.
 
-When the environment description, image build or container startup fails, check `environment_faults` in `suite-gate.py status --json` for the host, version, stage and summary. The gate runs the suite locally and links the event to its normal test result. In an active LAT project, the controller gets one notice per project and environment version per 24 hours. Fix the failing environment and use an explicit rerun when checking it again, since the local result follows the existing reuse rules.
+When the environment description, image build or container startup fails, check `environment_faults` in `suite-gate.py status --json` for the host, version, stage and summary. The gate runs the suite locally and links the event to its normal test result. An active LAT controller receives the notice for its assigned worktree. Confirmed delivery starts a 24-hour quiet period for the project and environment version. Fix the failing environment and use an explicit rerun when checking it again, since the local result follows the existing reuse rules.
 
 ## Compose and env files
 
