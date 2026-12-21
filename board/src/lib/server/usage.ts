@@ -1,5 +1,5 @@
-// A Claude controller's context use, quota and prompt cache, from the file the status line
-// recorder (scripts/usage-recorder.sh) keeps for its session. Codex ones come from the helper.
+// A Claude or Antigravity controller's context use, quota and prompt cache, from the file the
+// status line recorder (scripts/usage-recorder.sh) keeps for its session. Codex ones come from the helper.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { usageFrom, type Usage } from '../board/usage.ts';
@@ -11,7 +11,7 @@ const field = (value: unknown, key: string): unknown =>
 	typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined;
 
 /** What the status line last received, as a usage; null without a file or anything usable in it. */
-export function readClaudeUsage(config: BoardConfig, sessionId: string): Usage | null {
+export function readStatusLineUsage(config: BoardConfig, sessionId: string): Usage | null {
 	let snapshot: unknown;
 	try {
 		snapshot = JSON.parse(readFileSync(usagePath(config, sessionId), 'utf8'));
@@ -39,4 +39,14 @@ export function readClaudeUsage(config: BoardConfig, sessionId: string): Usage |
 					}
 				: null
 	});
+}
+
+/** Backward-compatible name for callers that only handled Claude status lines. */
+export const readClaudeUsage = readStatusLineUsage;
+
+/** Antigravity exposes context only on the board. Its status-line payload may contain unrelated
+ * quota or cache fields, which must stay out of the agy usage line. */
+export function readAgyUsage(config: BoardConfig, sessionId: string): Usage | null {
+	const usage = readStatusLineUsage(config, sessionId);
+	return usage ? { context: usage.context, limits: [], cache: null, permission: null } : null;
 }

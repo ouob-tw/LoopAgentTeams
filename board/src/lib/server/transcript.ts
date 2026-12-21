@@ -1,13 +1,13 @@
 // A controller's or another agent's conversation history: which client and session an ID stands for, and
 // a live feed that re-reads the client's record file whenever it changes, and a Claude
-// controller's usage file whenever the status line rewrites it.
+// status-line controller's usage file whenever the status line rewrites it.
 import type { TranscriptUpdate } from '../board/transcript.ts';
 import { everyController } from '../board/types.ts';
 import { usageFrom, type Usage } from '../board/usage.ts';
 import type { Board } from './board.ts';
 import { readTranscript } from './helper.ts';
 import { exceptionFields, log } from './log.ts';
-import { readClaudeUsage, usagePath } from './usage.ts';
+import { readAgyUsage, readStatusLineUsage, usagePath } from './usage.ts';
 import { addFile, createSourceWatcher, type WatchTargets } from './watch.ts';
 
 /** How soon a record that could not be found or read is tried again. */
@@ -125,9 +125,9 @@ function startFollower(
 	let watched: string | null = null;
 	let debounce: ReturnType<typeof setTimeout> | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	/** The helper's last answer, and a Claude controller's usage, read apart from it. */
+	/** The helper's last answer, and a status-line controller's usage, read apart from it. */
 	let latest: TranscriptUpdate | null = null;
-	const claude = source.client === 'claude';
+	const statusLine = source.client === 'claude' || source.client === 'agy';
 	let usage: Usage | null = null;
 	let usageDebounce: ReturnType<typeof setTimeout> | undefined;
 
@@ -137,11 +137,11 @@ function startFollower(
 			void read();
 		}, config.debounceMs);
 	});
-	const usageWatcher = claude
+	const usageWatcher = statusLine
 		? createSourceWatcher(() => {
 				usageDebounce ??= setTimeout(() => {
 					usageDebounce = undefined;
-					usage = readClaudeUsage(config, source.sessionId);
+					usage = source.client === 'agy' ? readAgyUsage(config, source.sessionId) : readStatusLineUsage(config, source.sessionId);
 					send();
 				}, config.debounceMs);
 			})
@@ -151,7 +151,7 @@ function startFollower(
 		if (!latest) return;
 		// The permission mode is the record's, read with the page.
 		const update: TranscriptUpdate =
-			latest.ok && claude ? { ok: true, page: { ...latest.page, usage: usageFrom({ ...usage, permission: latest.page.usage?.permission }) } } : latest;
+			latest.ok && statusLine ? { ok: true, page: { ...latest.page, usage: usageFrom({ ...usage, permission: latest.page.usage?.permission }) } } : latest;
 		const text = JSON.stringify(update);
 		if (text !== last) {
 			last = text;
@@ -178,7 +178,7 @@ function startFollower(
 		watched = path;
 		if (usageWatcher) {
 			// Read with every record read too, which also covers a missed watch event.
-			usage = readClaudeUsage(config, source.sessionId);
+			usage = source.client === 'agy' ? readAgyUsage(config, source.sessionId) : readStatusLineUsage(config, source.sessionId);
 			const usageTargets: WatchTargets = new Map();
 			addFile(usageTargets, usagePath(config, source.sessionId));
 			usageWatcher.sync(usageTargets);

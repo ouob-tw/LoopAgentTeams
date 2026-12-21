@@ -714,6 +714,21 @@ def _codex_usage(records):
     return usage if usage["context"] is not None or usage["limits"] or usage["cache"] else None
 
 
+def _agy_usage(session_id, env=None):
+    """Context use from agy's status-line recorder, keyed by its brain folder ID."""
+    env = os.environ if env is None else env
+    state = env.get("XDG_STATE_HOME") or Path(env.get("HOME") or Path.home()) / ".local/state"
+    folder = Path(env.get("LAT_USAGE_DIR") or Path(state) / "lat/usage")
+    try:
+        with (folder / f"{session_id}.json").open(encoding="utf-8") as stream:
+            snapshot = json.load(stream)
+    except (OSError, ValueError, TypeError):
+        return None
+    context = snapshot.get("context_window") if isinstance(snapshot, dict) else None
+    used = context.get("used_percentage") if isinstance(context, dict) else None
+    return {"context": used, "limits": [], "cache": None} if _amount(used) is not None else None
+
+
 def _claude_permission(records):
     """The permission mode of the last prompt, which Claude writes on each one: a mode changed
     since shows from the next prompt on."""
@@ -844,7 +859,7 @@ def board_transcript(client, session_id, *, before=None, limit=TRANSCRIPT_PAGE_T
         "before": start or None,
         "skipped": skipped,
         "current": current_settings(client, records),
-        "usage": read_usage(records),
+        "usage": _agy_usage(session_id, env) if client == "agy" else read_usage(records),
         "permission": read_permission(records),
         **({"revision": _codex_rollout_id(path, session_id)} if client == "codex" else {}),
     }

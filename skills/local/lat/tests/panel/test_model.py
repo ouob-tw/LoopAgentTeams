@@ -19,6 +19,7 @@ import unittest
 MODULE = Path(__file__).resolve().parents[2] / "herdr-panel/lat_panel.py"
 CLAUDE_SESSION = "5e1c0b7a-0000-4000-8000-00000000c1a1"
 CODEX_SESSION = "01a13a73-0000-7000-8000-00000000c0df"
+AGY_SESSION = "5679fef5-0000-4000-8000-0000000000af"
 
 
 def claude_user(time, text):
@@ -266,6 +267,27 @@ class CodexUsageTests(ModelTestCase):
         ])
         self.assertIsNotNone(page)
         self.assertIsNone(self.board("transcript", "--client", "claude", "--session-id", CLAUDE_SESSION)["usage"])
+
+
+class AgyUsageTests(ModelTestCase):
+    def agy_usage(self, value):
+        path = self.root / "home/.gemini/antigravity-cli/brain" / AGY_SESSION / ".system_generated/logs/transcript_full.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"type": "user", "text": "hello"}) + "\n")
+        usage = self.root / "usage"
+        usage.mkdir(parents=True, exist_ok=True)
+        if value is not None:
+            (usage / f"{AGY_SESSION}.json").write_text(value)
+        self.env["LAT_USAGE_DIR"] = str(usage)
+        return self.board("transcript", "--client", "agy", "--session-id", AGY_SESSION)["usage"]
+
+    def test_context_only_usage_ignores_quota_and_cache(self):
+        self.assertEqual(self.agy_usage(json.dumps({"context_window": {"used_percentage": 84, "context_window_size": 512000}, "rate_limits": {"five_hour": {"used_percentage": 1}}, "prompt_cache": {"warm": True, "hit_ratio": 0.9}})), {"context": 84, "limits": [], "cache": None})
+
+    def test_missing_malformed_and_missing_used_percentage_files_have_no_usage(self):
+        self.assertIsNone(self.agy_usage(None))
+        self.assertIsNone(self.agy_usage("{"))
+        self.assertIsNone(self.agy_usage(json.dumps({"context_window": {"context_window_size": 512000}})))
 
 
 class PermissionTests(ModelTestCase):

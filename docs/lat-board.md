@@ -389,7 +389,7 @@ systemctl --user show lat-board.service -p CPUWeight
 - **變色**：上下文已用到 80%、額度剩不到 20%、快取剩 5 分鐘以內會變黃；倒數每分鐘自動更新，主控有新回合後整行也會自動更新。Codex 主控沒有失效倒數，額度依它回報的期間標示（例如只有週額度時只有 `7 天額度剩`）。
 - **權限模式**：放在最後。Claude 取自對話紀錄裡最後一則使用者訊息當時的模式，所以用 Shift+Tab 切換後，要等下一則訊息才會更新；Codex 顯示 rollout 裡的核准與沙箱設定。
 
-Claude 主控的這些數字只有狀態列拿得到，要先在 `~/.claude/settings.json` 的 `statusLine.command` 原本的指令前面串上看板附的記錄程式，沒裝之前 Claude 主控不顯示這一行（Codex 主控不需要）。它需要 `bash` 與 `jq`，只記下用量數字，不存訊息、路徑或憑證，記錄失敗時不影響狀態列。
+Claude 與 Antigravity（agy）主控的這些數字只有狀態列拿得到，要先在 `~/.claude/settings.json` 或 `~/.gemini/antigravity-cli/settings.json` 的 `statusLine.command` 原本的指令前面串上看板附的記錄程式，沒裝之前這兩種主控不顯示這一行（Codex 主控不需要）。它需要 `bash` 與 `jq`，只記下用量數字，不存訊息、路徑或憑證，記錄失敗時不影響狀態列。
 
 **安裝**：在原本的指令前面加上 `bash <看板目錄>/scripts/usage-recorder.sh `，其餘不動。例如原本是
 
@@ -402,6 +402,8 @@ Claude 主控的這些數字只有狀態列拿得到，要先在 `~/.claude/sett
 ```json
 "statusLine": { "type": "command", "command": "bash /path/to/LoopAgentTeams/board/scripts/usage-recorder.sh bash ~/.claude/statusline-command.sh" }
 ```
+
+Antigravity 的設定同樣只需把原本的指令接在記錄程式後面，例如 `bash /path/to/LoopAgentTeams/board/scripts/usage-recorder.sh bash ~/.gemini/antigravity-cli/statusline-command.sh`。
 
 後面的指令照樣由 shell 拆成程式與參數，引號寫法不用改。但原本的指令若以環境變數設定開頭（例如 `FOO=1 cmd`），或用了 `|`、`&&`、`;` 這類組合，要整段包成 `bash -c '<原指令>'` 再接在後面，否則狀態列會變空白。只想記錄、不要狀態列時，後面可以不接指令。新的設定在下一次狀態列更新時生效，不用重啟 client。你改了 `LAT_USAGE_DIR` 時，狀態列與看板服務都要設定相同的值（見 [board/README.md](../board/README.md) 的設定表）。
 
