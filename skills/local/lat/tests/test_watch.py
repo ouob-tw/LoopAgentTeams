@@ -261,6 +261,7 @@ class Watch(unittest.TestCase):
 
     def test_login_quota_capacity_and_crash(self):
         self.agents[0]['tool'] = 'claude'
+        self.agents[0]['transcript_path'] = str(self.root / 'missing-claude.jsonl')
         self.term['lines'] = ['Login expired · Please run /login']
         self.assertIn('login', self.tick()[0][-1])
         self.assertEqual(self.tick(1200), [])
@@ -289,7 +290,8 @@ class Watch(unittest.TestCase):
         error = dict(type='assistant', isApiErrorMessage=True, message=dict(content=[
             dict(type='text', text='Login reached its time limit · Please run /login'),
         ]))
-        log.write_text(json.dumps(error) + '\n')
+        metadata = dict(type='queue-operation', operation='dequeue')
+        log.write_text(json.dumps(error) + '\n' + json.dumps(metadata) + '\n')
 
         calls = self.tick()
         self.assertEqual(len(calls), 1)
@@ -301,15 +303,15 @@ class Watch(unittest.TestCase):
         self.assertFalse((self.watch / 'tag-worker/nudges.jsonl').exists())
 
         quoted_error = 'Login reached its time limit · Please run /login'
-        reply = f'The fixture reads:\n> {quoted_error}'
+        reply = f'The fixture reads: `{quoted_error}`'
         with log.open('a') as stream:
             print(json.dumps(dict(type='assistant', message=dict(content=[
                 dict(type='text', text=reply),
             ]))), file=stream)
-        self.term['lines'] = ['● The fixture reads:', f'  > {quoted_error}', '───', '❯']
+            print(json.dumps(metadata), file=stream)
+        self.term['lines'] = [f'● The fixture reads: {quoted_error}', '───', '❯']
         self.assertFalse(any('tag-worker' in call or 'tag-worker:' in call[-1]
                              for call in self.tick()))
-        self.term['lines'][1] = f'  {quoted_error}'
         self.assertIn(['term', 'inject', 'tag-worker'],
                       [call[:3] for call in self.tick(600)])
 

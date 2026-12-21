@@ -63,11 +63,9 @@ class ScreenTests(unittest.TestCase):
             ('claude', [login], {}, 'login'),
             ('claude', ['● Authentication required · Please run /login'], {}, 'login'),
             ('claude', ['⎿ Session ended · Please run /login'], {}, 'login'),
-            ('claude', ['⎿ Session ended · Please run /login'],
-             {'claude_reply': 'The task is finished.'}, 'login'),
             ('claude', ['● > Session ended · Please run /login'], {}, None),
             ('claude', ['● Session ended · Please run /login'],
-             {'claude_reply': 'Here is the fixture:\nSession ended · Please run /login'}, None),
+             {'claude_login': False}, None),
             ('claude', ['● Authentication required · Please run /login now'], {}, None),
             ('claude', [login, '❯ new task'], {}, None),
             ('claude', [login, '✻ Running esc to interrupt'], {}, None),
@@ -90,7 +88,7 @@ class ScreenTests(unittest.TestCase):
             ([], {'status': 'inactive', 'status_context': 'failure:rate_limit'}, 'rate-limit'),
         ]:
             with self.subTest(kind=kind, lines=lines):
-                data = json.dumps(dict(client='claude', lines=lines, claude_login='Please run /login', **extra))
+                data = json.dumps(dict(client='claude', lines=lines, claude_login=True, **extra))
                 result = subprocess.check_output([sys.executable, str(SCREEN)], input=data, text=True)
                 self.assertEqual((json.loads(result) or {}).get('kind'), kind)
 
