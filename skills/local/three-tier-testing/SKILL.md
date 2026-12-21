@@ -57,6 +57,8 @@ Use a fresh record with `mode: "container"` to verify a run on a real container 
 
 When the environment description, image build or container startup fails, check `environment_faults` in `suite-gate.py status --json` for the host, version, stage and summary. The gate runs the suite locally and links the event to its normal test result. An active LAT controller receives the notice for its assigned worktree. Confirmed delivery starts a 24-hour quiet period for the project and environment version. Fix the failing environment and use an explicit rerun when checking it again, since the local result follows the existing reuse rules.
 
+Each remote environment image has one shared last-use stamp under `~/.cache/suite-gate/env-used/` on the receiving host. The stamp uses the project name and version from the image tag. A host probe or `clean-remote` merges older stamp names while keeping the latest use time, checks stamps older than 14 days, verifies the image's project and environment version labels, and removes its tag only when no running container uses it. The `clean-remote --days` option applies to checkout caches.
+
 ## Compose and env files
 
 Run `compose-lint.py <project-directory>` after changing Compose or env files and fix each reported line. Allowed files: `compose.integration.yml` (values inline, secrets from `TEST_*` variables), `compose.e2e.yml` with `.env.e2e`, `compose.yml` with `.env`, and `.env.example` listing every key (E2E-only keys under `# --- E2E only ---`).

@@ -1,5 +1,6 @@
-import importlib.util
+import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 import shlex
@@ -928,12 +929,31 @@ with (base / 'docker.jsonl').open('a') as log:
     print(json.dumps(args), file=log)
 if (base / 'cleanup-down').exists() and args[0] in ('kill', 'rm', 'ps'):
     sys.exit(1)
-if args[:2] == ['image', 'inspect'] or args[0] == 'build':
+image_pattern = r'suite-gate-env/repo:[0-9a-f]{{12}}'
+if args[:2] == ['image', 'ls']:
+    assert args[2:] == ['--format', '{{{{.Repository}}}}:{{{{.Tag}}}}']
+    for entry in sorted(base.iterdir()):
+        if re.fullmatch(r'[0-9a-f]{{12}}', entry.name):
+            print(json.loads(entry.read_text())['image'])
+elif args[:2] == ['image', 'rm']:
+    assert args[2:-1] == ['--no-prune']
+    assert re.fullmatch(image_pattern, args[-1])
+    assert not any(p.read_text() == args[-1] for p in base.glob('suite-gate-job-*')
+                   if not p.name.endswith('.oom'))
+    (base / args[-1].split(':')[1]).unlink()
+elif args[:2] == ['image', 'inspect'] or args[0] == 'build':
     image = args[-1] if args[0] == 'image' else args[args.index('-t') + 1]
-    assert re.fullmatch(r'suite-gate-env/repo:[0-9a-f]{{12}}', image), image
+    assert re.fullmatch(image_pattern, image), image
     saved = base / image.split(':')[1]
     if args[0] == 'image':
-        sys.exit(0 if saved.exists() else 1)
+        if not saved.is_file():
+            sys.exit(1)
+        if args[2:-1]:
+            assert args[2:-1] == ['--format',
+                                 '{{{{index .Config.Labels "suitegate.project"}}}}/{{{{index .Config.Labels "suitegate.envversion"}}}}']
+            labels = json.loads(saved.read_text())['labels']
+            print(labels.get('suitegate.project', '') + '/' + labels.get('suitegate.envversion', ''))
+        sys.exit(0)
     context = Path(args[-1]).resolve()
     assert context.is_relative_to(home) and context.name == 'env-context'
     assert (context / 'Dockerfile').read_text() == 'FROM scratch\\n'
@@ -942,8 +962,11 @@ if args[:2] == ['image', 'inspect'] or args[0] == 'build':
         sys.exit(1)
     if (base / 'build-stalls').exists():
         time.sleep(30)
-    saved.write_text((context / 'inputs/files/a lock').read_text()
-                     + (context / 'inputs/files/b.lock').read_text())
+    labels = dict(arg.split('=', 1) for i, arg in enumerate(args) if args[i - 1] == '--label')
+    assert labels == {{'suitegate.project': 'repo', 'suitegate.envversion': image.split(':')[1]}}
+    (context / 'inputs/files/a lock').read_bytes()
+    (context / 'inputs/files/b.lock').read_bytes()
+    saved.write_text(json.dumps({{'image': image, 'labels': labels}}))
 elif args[0] == 'run':
     if (base / 'start-fails').exists():
         print('docker: Error response from daemon: failed to start', file=sys.stderr)
@@ -962,7 +985,7 @@ elif args[0] == 'run':
     assert (shell, flag, arg0, host_home) == ('/bin/sh', '-c', 'suite-gate', str(home))
     assert (base / image.split(':')[1]).is_file()
     running = base / name
-    running.touch()
+    running.write_text(image)
     if (base / 'oom').exists():
         (base / f'{{name}}.oom').touch()
     with tempfile.TemporaryDirectory(dir=base) as tmp:
@@ -990,8 +1013,17 @@ elif args[0] == 'events':
     print('oom', flush=True)
 elif args[0] == 'ps':
     pattern = args[args.index('--filter') + 1]
+    ancestor = pattern.removeprefix('ancestor=') if pattern.startswith('ancestor=') else None
+    if ancestor:
+        assert args == ['ps', '--filter', pattern, '--quiet'] and re.fullmatch(image_pattern, ancestor)
+    else:
+        assert pattern.startswith('name=') and args == [
+            'ps', '-a', '--filter', pattern, '--format', '{{{{.Names}}}}']
     for path in base.glob('suite-gate-job-*'):
-        if re.fullmatch(pattern.removeprefix('name='), '/' + path.name):
+        if ancestor:
+            if path.read_text() == ancestor:
+                print(path.name.removeprefix('suite-gate-job-').replace('-', '').zfill(12))
+        elif re.fullmatch(pattern.removeprefix('name='), '/' + path.name):
             print(path.name)
 else:
     sys.exit('unexpected Docker arguments')
@@ -1002,6 +1034,143 @@ else:
     def docker_calls(self):
         return [json.loads(line) for line in self.docker_log.read_text().splitlines()] \
             if self.docker_log.exists() else []
+
+    def fake_image_list(self):
+        result = subprocess.run([str(self.host / 'bin/docker'), 'image', 'ls', '--format',
+                                 '{{.Repository}}:{{.Tag}}'],
+                                env=dict(self.env, HOME=str(self.host / 'home')),
+                                capture_output=True, text=True, check=True, timeout=10)
+        return set(result.stdout.splitlines())
+
+    def test_remote_contact_keeps_a_shared_image_and_removes_an_expired_one(self):
+        def run(cwd=None):
+            result = self.gate('run', '--rerun', 'image lifecycle', '--', 'echo inside', cwd=cwd)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return self.records()[-1]['envversion']
+
+        def age(path, days):
+            at = time.time() - days * 24 * 3600
+            os.utime(path, (at, at))
+
+        old = run()
+        (self.repo / 'files/b.lock').write_text('shared environment')
+        git(self.repo, 'add', '-A')
+        self.commit(self.repo, 'shared environment')
+        shared = run()
+        linked = self.tmp / 'linked'
+        git(self.repo, 'worktree', 'add', '-qb', 'linked', str(linked))
+        cache = self.host / 'home/.cache/suite-gate'
+        usage = cache / 'env-used'
+        shared_stamp = usage / f'repo-{shared}'
+        age(shared_stamp, 13)
+        earlier = shared_stamp.stat().st_mtime
+        self.assertEqual(run(cwd=linked), shared)
+        self.assertGreater(shared_stamp.stat().st_mtime, earlier)
+        [first_cache] = [path for path in (cache / 'remote').glob('*/repo-*/used')]
+        age(first_cache, 15)
+        age(usage / f'repo-{old}', 15)
+        self.assertEqual(self.fake_image_list(), {f'suite-gate-env/repo:{v}' for v in (old, shared)})
+
+        self.assertEqual(run(cwd=linked), shared)
+        self.assertEqual(self.fake_image_list(), {f'suite-gate-env/repo:{shared}'})
+        self.assertFalse((usage / f'repo-{old}').exists())
+        self.assertEqual(len(list(usage.iterdir())), 1)
+
+    def test_clean_remote_checks_age_running_containers_labels_and_image_lock(self):
+        now = 2_000_000_000
+        self.host_tool('s3', 'date',
+                       f'if [ "$#" -eq 1 ] && [ "$1" = +%s ]; then echo {now}; '
+                       'else exec /bin/date "$@"; fi')
+        usage = self.host / 'home/.cache/suite-gate/env-used'
+        locks = usage.with_name('env-build')
+        usage.mkdir(parents=True)
+        locks.mkdir()
+        versions = {name: digit * 12 for name, digit in zip(
+            ('expired', 'boundary', 'running', 'unmanaged', 'locked', 'untracked'), 'abcdef')}
+        images = {key: f'suite-gate-env/repo:{version}' for key, version in versions.items()}
+        for key, version in versions.items():
+            labels = {} if key == 'unmanaged' else {
+                'suitegate.project': 'repo', 'suitegate.envversion': version}
+            (self.host / version).write_text(json.dumps({'image': images[key], 'labels': labels}))
+            if key == 'untracked':
+                continue
+            marker = usage / f'repo-{version}'
+            marker.touch()
+            used = now - 14 * 86400 - (key != 'boundary')
+            os.utime(marker, (used, used))
+        (self.host / 'suite-gate-job-0123abcd-1').write_text(images['running'])
+        self.assertEqual(self.fake_image_list(), set(images.values()))
+        with (locks / f"repo-{versions['locked']}").open('w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result = self.gate('clean-remote', '--days', '1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.fake_image_list(), set(images.values()) - {images['expired']})
+        self.assertIn(f"removed unused environment image {images['expired']}", result.stderr)
+        self.assertIn(['ps', '--filter', f"ancestor={images['running']}", '--quiet'],
+                      self.docker_calls())
+        self.assertEqual([c for c in self.docker_calls() if c[:2] == ['image', 'rm']],
+                         [['image', 'rm', '--no-prune', images['expired']]])
+
+    def test_case_only_rename_uses_one_stamp_and_preserves_newer_legacy_usage(self):
+        first = self.gate('run', '--', 'echo inside')
+        self.assertEqual(first.returncode, 0, first.stderr)
+        version = self.records()[-1]['envversion']
+        renamed = self.repo.with_name('Repo')
+        self.repo.rename(renamed)
+        self.repo = renamed
+        second = self.gate('run', '--rerun', 'renamed project', '--', 'echo inside')
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.records()[-1]['envversion'], version)
+        self.assertEqual(sum(c[0] == 'build' for c in self.docker_calls()), 1)
+        usage = self.host / 'home/.cache/suite-gate/env-used'
+        canonical = usage / f'repo-{version}'
+        self.assertEqual(list(usage.iterdir()), [canonical])
+
+        # Simulate a split left by the older runner. The original spelling is stale, and
+        # the later rename already wrote a fresh alias for the same Docker image.
+        legacy = usage / f'Repo-{version}'
+        legacy.touch()
+        fresh = legacy.stat().st_mtime_ns
+        old = time.time() - 15 * 86400
+        os.utime(canonical, (old, old))
+        result = self.gate('clean-remote')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.fake_image_list(), {f'suite-gate-env/repo:{version}'})
+        self.assertEqual(list(usage.iterdir()), [canonical])
+        self.assertEqual(canonical.stat().st_mtime_ns, fresh)
+
+    def test_clean_remote_discovers_an_expired_legacy_hidden_stamp(self):
+        version = 'a' * 12
+        image = f'suite-gate-env/repo:{version}'
+        (self.host / version).write_text(json.dumps({'image': image, 'labels': {
+            'suitegate.project': '.repo', 'suitegate.envversion': version}}))
+        usage = self.host / 'home/.cache/suite-gate/env-used'
+        usage.mkdir(parents=True)
+        stamp = usage / f'.repo-{version}'
+        stamp.touch()
+        old = time.time() - 15 * 86400
+        os.utime(stamp, (old, old))
+        result = self.gate('clean-remote')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.fake_image_list(), set())
+        self.assertEqual(list(usage.iterdir()), [])
+
+    def test_running_worktree_does_not_block_reuse_by_another_worktree(self):
+        self.brake_here(hosts=({'host': 's3', 'max_runs': 2},))
+        linked = self.tmp / 'linked'
+        git(self.repo, 'worktree', 'add', '-qb', 'linked', str(linked))
+        release = self.tmp / 'release'
+        first = self.start('run', '--', f'while [ ! -f {release} ]; do sleep 0.05; done')
+        try:
+            self.wait_until(lambda: any(c[0] == 'run' for c in self.docker_calls()))
+            second = self.gate('run', '--', 'echo concurrent', cwd=linked)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertIsNone(first.poll())
+        finally:
+            release.touch()
+        code, _, err = self.finish(first)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(sum(c[0] == 'build' for c in self.docker_calls()), 1)
 
     def enable_controller(self):
         sessions = self.tmp / 'xdg-state/lat2/sessions'
