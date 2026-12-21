@@ -315,6 +315,24 @@ exec {shlex.quote(shutil.which('git'))} "$@"
         self.assertEqual(result.returncode, 1, result.stdout)
         return result.stderr
 
+    def test_advisor_settlements_are_listed_without_a_grant(self):
+        self.assertIsNone(self.board('review', *self.opts)['path'])
+        (self.root / '.lat/decisions').mkdir(parents=True, exist_ok=True)
+        (self.root / '.lat/decisions/D1.md').write_text(
+            '# D1 欄位命名\n- session: sid\n- status: advisor-resolved\n- question: 欄位要叫什麼？\n'
+            '- choice: A 叫 name\n- settled-by: 參謀 2:1 定案\n'
+            '\n## 參謀意見\n\n- codex（投 A），gpt-6：沿用既有欄位\n- claude（投 B），opus：改用 title\n')
+        (self.root / '.lat/decisions/D2.md').write_text(
+            '- session: sid\n- status: advisor-resolved\n- asked-at: 2000-01-01T00:00:00+00:00\n- choice: A\n')
+        read = self.board('review', *self.opts)
+        [item] = read['view']['settlements']
+        self.assertEqual((item['id'], item['title'], item['kind'], item['question']), ('D1', '欄位命名', 'advisor-resolved', '欄位要叫什麼？'))
+        self.assertEqual(item['decision'], 'A 叫 name')
+        self.assertEqual([(o['who'], o['stance']) for o in item['opinions']],
+                         [('codex（投 A），gpt-6', 'agree'), ('claude（投 B），opus', 'disagree')])
+        self.assertTrue(read['path'])
+        self.assertEqual(self.board('unattended', *self.opts)['unattended'][0]['review']['settlements'][0]['id'], 'D1')
+
     def test_grant_from_board_form(self):
         deadlines = []
         for op in ('create', 'update'):

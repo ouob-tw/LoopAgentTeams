@@ -5,7 +5,7 @@
 // device agrees.
 import type { UnattendedView } from './unattended.ts';
 
-export type DelegatedKind = 'proxy-confirmed' | 'assumed' | 'prototype-decided';
+export type DelegatedKind = 'proxy-confirmed' | 'assumed' | 'prototype-decided' | 'advisor-resolved';
 
 export interface AdvisorOpinion {
 	/** The advisor with its client and model, as the record names it. */
@@ -45,7 +45,8 @@ export interface DelegatedCard {
 export const KIND_WORD: Record<DelegatedKind, string> = {
 	assumed: '已代決',
 	'proxy-confirmed': '已代確認',
-	'prototype-decided': '樣品決定'
+	'prototype-decided': '樣品決定',
+	'advisor-resolved': '參謀定案'
 };
 
 const KINDS: readonly string[] = Object.keys(KIND_WORD);
@@ -92,6 +93,16 @@ export function delegatedOf(controller: { unattended: UnattendedView }): Delegat
 	return review?.state === 'ok' ? review.delegated : [];
 }
 
+/** The round's advisor-resolved settlements (#984), seen or not. The review tab lists them with
+ *  or without an unattended grant; the controller page's strip and the roster's 代決 N leave them out. */
+export function settlementsOf(controller: { unattended: UnattendedView }): DelegatedCard[] {
+	const review = 'review' in controller.unattended ? controller.unattended.review : undefined;
+	return review?.state === 'ok' ? review.settlements : [];
+}
+
+/** How many settlements the user has not opened yet. */
+export const unseenSettlements = (controller: { unattended: UnattendedView }): number => settlementsOf(controller).filter((card) => !card.seen).length;
+
 /** How many of its cards the user has not opened yet: the roster's 代決 N. */
 export const unseenCount = (controller: { unattended: UnattendedView }): number => delegatedOf(controller).filter((card) => !card.seen).length;
 
@@ -99,9 +110,9 @@ export const unseenCount = (controller: { unattended: UnattendedView }): number 
 export function withSeen<T extends { id: string; unattended: UnattendedView }>(controller: T, seen: Record<string, string>): T {
 	const view = controller.unattended;
 	const review = 'review' in view ? view.review : undefined;
-	if (review?.state !== 'ok' || !review.delegated.length) return controller;
-	const delegated = review.delegated.map((card) => ({ ...card, seen: seenKey(controller.id, card.id) in seen }));
-	return { ...controller, unattended: { ...view, review: { ...review, delegated } } };
+	if (review?.state !== 'ok' || !(review.delegated.length || review.settlements.length)) return controller;
+	const mark = (card: DelegatedCard) => ({ ...card, seen: seenKey(controller.id, card.id) in seen });
+	return { ...controller, unattended: { ...view, review: { ...review, delegated: review.delegated.map(mark), settlements: review.settlements.map(mark) } } };
 }
 
 /** One line of a card's detail: a label with one text or a list of lines. */
@@ -113,7 +124,7 @@ export function detailRows(card: DelegatedCard): DetailRow[] {
 	const rows: DetailRow[] = [];
 	if (card.question) rows.push({ label: '原本要問', text: card.question });
 	if (card.decision) rows.push({ label: '參謀決定', text: card.decision });
-	if (card.opinions.length) rows.push({ label: '兩位參謀', lines: card.opinions.map((opinion) => `${opinion.who}：${opinion.agree ? '同意' : '不同意'}；${opinion.text}`) });
+	if (card.opinions.length) rows.push({ label: card.kind === 'advisor-resolved' ? '各參謀理由' : '兩位參謀', lines: card.opinions.map((opinion) => `${opinion.who}：${opinion.agree ? '同意' : '不同意'}；${opinion.text}`) });
 	if (card.revertTo) rows.push({ label: '可以改成', text: card.revertTo });
 	if (card.checks.length) rows.push({ label: '驗收對照', lines: card.checks });
 	if (card.sample) rows.push({ label: '樣品', text: card.sample });

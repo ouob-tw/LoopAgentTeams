@@ -80,6 +80,8 @@ export type ReviewSummary =
 			askedOpen: number;
 			stamp: number;
 			delegated: DelegatedCard[];
+			/** The round's advisor-resolved decisions (#984), with or without a grant. */
+			settlements: DelegatedCard[];
 	  };
 
 /** Whether the controller is in unattended mode: what the roster's 無人 mark and the badge show. */
@@ -127,7 +129,8 @@ function reviewOf(value: unknown): { review?: ReviewSummary } {
 			count: given.count,
 			askedOpen: typeof given.asked_open === 'number' ? given.asked_open : 0,
 			stamp: typeof given.stamp === 'number' ? given.stamp : 0,
-			delegated: cardsFrom(given.delegated)
+			delegated: cardsFrom(given.delegated),
+			settlements: cardsFrom(given.settlements)
 		}
 	};
 }

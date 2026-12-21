@@ -124,7 +124,7 @@
 		...(pendingCount ? [`${pendingCount} 題待決`] : []),
 		...(paneAgent ? agentWarnings(paneAgent) : [])
 	]);
-	/** The tab shows only while the latest round has a review file; its count is what still needs the user (reviewTabCount). */
+	/** The tab shows while the latest round has a review: a grant's, or any advisor settlement (#984); its count is what still needs the user (reviewTabCount). */
 	const reviewSummary = $derived(controller.unattended.state === 'error' ? null : (controller.unattended.review ?? null));
 	const tabs = $derived([
 		{ id: 'transcript', label: '對話紀錄', count: null },

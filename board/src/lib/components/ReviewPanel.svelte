@@ -3,14 +3,14 @@
 	// what counts as done (the version in effect, earlier ones folded), the delegated decisions not
 	// seen yet, those seen or whose grant ended (left alone they count as agreed), and the questions
 	// asked during the grant (answered with the answer, or waiting with a way to the question).
-	// A group with nothing in it is left out. The 代決 rows are the
+	// The round's advisor settlements (#984) are a group of their own, with or without a grant. A group with nothing in it is left out. The 代決 rows are the
 	// controller page's own (DelegatedRow), and stay open to 推翻 after the controller has ended.
 	// The review changes on its own, so it is read again whenever the status read says its content
 	// changed.
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import { request } from '#lib/board/api.ts';
 	import { delegatedUi } from '#lib/board/delegated-ui.svelte.ts';
-	import { delegatedOf, seenKey, type DelegatedCard } from '#lib/board/delegated.ts';
+	import { delegatedOf, seenKey, settlementsOf, type DelegatedCard } from '#lib/board/delegated.ts';
 	import { askedLabel, reviewGroups, settledLabel, type AskedQuestion, type Review, type ReviewGoal } from '#lib/board/review.ts';
 	import { summaryPlain } from '#lib/board/summary-links.ts';
 	import { needsWake, takesAnswers, type Controller, type InboxItem, type InboxQuestion } from '#lib/board/types.ts';
@@ -61,13 +61,13 @@
 	});
 
 	/** The controller page's cards, with whether the user has opened each one; a grant ending takes them off it. */
-	const pageCards = $derived(new Map(delegatedOf(controller).map((card) => [card.id, card])));
+	const pageCards = $derived(new Map([...delegatedOf(controller), ...settlementsOf(controller)].map((card) => [card.id, card])));
 	/** Not opened yet, or opened on this page: like the strip, a card stays in its group until the page closes. */
 	const fresh = $derived(new Set([...pageCards.values()].filter((card) => !card.seen || delegatedUi.opened[seenKey(controller.id, card.id)]).map((card) => card.id)));
 	const groups = $derived(review ? reviewGroups(review, fresh) : null);
 	const current = $derived(review?.goals.at(-1) ?? null);
 	const earlier = $derived(review ? review.goals.slice(0, -1).reverse() : []);
-	const nothing = $derived(!!groups && !groups.unseen.length && !groups.settled.length && !groups.asked.length);
+	const nothing = $derived(!!groups && !groups.unseen.length && !groups.settled.length && !groups.settlements.length && !groups.asked.length);
 	const inactive = $derived(!takesAnswers(controller));
 
 	function toggle(card: DelegatedCard, unseen: boolean) {
@@ -141,6 +141,26 @@
 				<div class="rows">
 					{#each groups.settled as card (card.id)}
 						<DelegatedRow controllerId={controller.id} {card} place="review" shown={shown === card.id} ontoggle={() => toggle(card, false)} {wake} settled={settledLabel(card)} />
+					{/each}
+				</div>
+			</div>
+		{/if}
+		{#if groups.settlements.length}
+			<div class="group" data-group="settlements">
+				<h4>參謀定案 <span class="count">{groups.settlements.length}</span></h4>
+				<div class="rows">
+					{#each groups.settlements as card (card.id)}
+						{@const isNew = fresh.has(card.id)}
+						<DelegatedRow
+							controllerId={controller.id}
+							{card}
+							place="review"
+							shown={shown === card.id}
+							ontoggle={() => toggle(card, isNew)}
+							{wake}
+							settled={isNew ? null : settledLabel(card)}
+							unsaved={isNew && !!delegatedUi.unsaved[seenKey(controller.id, card.id)]}
+						/>
 					{/each}
 				</div>
 			</div>
