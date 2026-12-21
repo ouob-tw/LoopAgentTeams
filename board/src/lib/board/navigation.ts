@@ -6,6 +6,7 @@ import type { Agent, Controller, HerdrWorkspace, InboxItem, KnownAgent } from '.
 import type { BoardAsk } from './board-asks.ts';
 import { leftAgentOf, type ClosedAgent, type LeftAgent } from './closed-agents.ts';
 import type { RecordedSession } from './run-sessions.ts';
+import { DEMO_NAME } from './demo-share-link.ts';
 
 /** What the address names: an inbox item, a controller, the new-controller form, an agent of the
  *  Herdr 分頁 or its 已關閉 section, or one an automation run recorded, by session ID, with the item its page has opened in place if
@@ -20,6 +21,7 @@ export type Place =
 	| { kind: 'automation'; id: string }
 	| { kind: 'automation-edit'; id: string | null }
 	| { kind: 'alert'; id: string }
+	| { kind: 'demo'; name: string }
 	| null;
 
 /** The screen shown for a place. An item is the copy it had when opened, so it stays up after it
@@ -33,6 +35,7 @@ export type View =
 	| { kind: 'automation'; id: string }
 	| { kind: 'automation-edit'; id: string | null }
 	| { kind: 'alert'; id: string }
+	| { kind: 'demo'; name: string }
 	| { kind: 'missing'; what: 'item' | 'controller' | 'agent' | 'workspace' }
 	| null;
 
@@ -56,27 +59,32 @@ export function placeIn(search: Pick<URLSearchParams, 'get' | 'has'>): Place {
 	if (task) return { kind: 'automation', id: task };
 	const alert = search.get('alert');
 	if (alert) return { kind: 'alert', id: alert };
+	// A demo page's 分享 button (`demo-share`, demo-share-link.ts) opens the same screen as `demo`;
+	// a name that is no demo name is ignored, as the screen shows the name back.
+	const demo = search.get('demo') ?? search.get('demo-share');
+	if (demo && DEMO_NAME.test(demo)) return { kind: 'demo', name: demo };
 	return null;
 }
 
 /** The middle column's list: the inbox, every agent Herdr lists, the 週期任務 (`automation`), the
  *  事件任務 (`events`, #765), the accounts' quotas or the host's resources. */
-export type MiddleTab = 'inbox' | 'agents' | 'automation' | 'events' | 'quota' | 'resource';
+export type MiddleTab = 'inbox' | 'agents' | 'automation' | 'events' | 'quota' | 'resource' | 'demos';
 
 /** The middle tab the address names; null when it names none. An agent, or a workspace's
  *  new-agent form, is on the Herdr tab and a red card on the inbox unless the address says otherwise. */
 export function tabIn(search: Pick<URLSearchParams, 'get' | 'has'>): MiddleTab | null {
 	const tab = search.get('tab');
-	if (tab === 'agents' || tab === 'inbox' || tab === 'quota' || tab === 'automation' || tab === 'events' || tab === 'resource') return tab;
+	if (tab === 'agents' || tab === 'inbox' || tab === 'quota' || tab === 'automation' || tab === 'events' || tab === 'resource' || tab === 'demos') return tab;
 	if (search.has('agent') || search.has('new-agent')) return 'agents';
 	// A red card opened from a push shows beside the 待辦 list it sits in.
 	if (search.has('alert')) return 'inbox';
-	return search.has('automation') || search.has('automation-edit') ? 'automation' : null;
+	if (search.has('automation') || search.has('automation-edit')) return 'automation';
+	return placeIn(search)?.kind === 'demo' ? 'demos' : null;
 }
 
 /** The tab a place belongs to: an agent's to Herdr, a task's to 自動化, the rest to the inbox. */
 const homeTab = (place: Place): MiddleTab =>
-	place?.kind === 'agent' || place?.kind === 'new-agent' ? 'agents' : place?.kind === 'automation' || place?.kind === 'automation-edit' ? 'automation' : 'inbox';
+	place?.kind === 'agent' || place?.kind === 'new-agent' ? 'agents' : place?.kind === 'automation' || place?.kind === 'automation-edit' ? 'automation' : place?.kind === 'demo' ? 'demos' : 'inbox';
 
 /** The query that names a place, with the Herdr or 額度 tab when that one is shown (an agent's
  *  place says the Herdr tab already, and so says the inbox when that one is), so a reload draws the
@@ -93,11 +101,13 @@ export function searchOf(place: Place, tab?: MiddleTab): string {
 						? { automation: place.id }
 						: place.kind === 'alert'
 							? { alert: place.id }
-						: place.kind === 'automation-edit'
-							? { 'automation-edit': place.id ?? NEW_TASK }
-							: place.kind === 'item'
-								? { item: place.key }
-								: { controller: place.id }
+							: place.kind === 'demo'
+								? { demo: place.name }
+								: place.kind === 'automation-edit'
+									? { 'automation-edit': place.id ?? NEW_TASK }
+									: place.kind === 'item'
+										? { item: place.key }
+										: { controller: place.id }
 	);
 	if (tab && tab !== homeTab(place)) params.set('tab', tab);
 	const query = `${params}`;
@@ -192,7 +202,7 @@ export function viewOf(
 		workspaces?: readonly HerdrWorkspace[];
 	} & Omit<AgentSources<Pick<Agent, 'id'>, boolean | RecordedSession, boolean | LeftAgent>, 'agentControllers' | 'relinking'>
 ): View {
-	if (place === null || place.kind === 'launch' || place.kind === 'automation' || place.kind === 'automation-edit' || place.kind === 'alert') return place;
+	if (place === null || place.kind === 'launch' || place.kind === 'automation' || place.kind === 'automation-edit' || place.kind === 'alert' || place.kind === 'demo') return place;
 	if (place.kind === 'new-agent') {
 		return from.workspaces?.some((workspace) => workspace.id === place.workspace) ? place : { kind: 'missing', what: 'workspace' };
 	}

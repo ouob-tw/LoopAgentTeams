@@ -168,15 +168,6 @@ async function openSettings() {
 	await tab.until(`!!${DIALOG}.querySelector('section.preauth h4') && !!${DIALOG}.querySelector('section.unattended input') && !${DIALOG}.innerHTML.includes('讀取中')`, 'the settings read');
 }
 
-async function noMatch(frame: string) {
-	await tab.eval(`(() => { const input = ${DIALOG}.querySelector('section.share input[type=search]'); input.value = 'no-match-746'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-	await tab.until(`${DIALOG}.querySelector('section.share li.note')?.textContent.includes('沒有符合')`, 'no match');
-	expect(await tab.eval(layoutProblems)).toEqual([]);
-	await shot(tab, frame);
-	await tab.eval(`(() => { const input = ${DIALOG}.querySelector('section.share input[type=search]'); input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-	await tab.until(`${DIALOG}.querySelectorAll('section.share input[role=switch]').length === 9`, 'rows restored');
-}
-
 async function key(name: string, code: number) {
 	for (const type of ['keyDown', 'keyUp']) await tab.send('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode: code });
 }
@@ -204,7 +195,7 @@ for (const size of SIZES) {
 		const top = await listTop();
 		for (const [at, category] of CATEGORIES.entries()) {
 			await tab.pointerClick(`#settings-tab-${category.id}`);
-			if (category.id === 'account') await tab.until(`${DIALOG}.querySelectorAll('section.share input[role="switch"]').length === 9`, 'published demo rows');
+			if (category.id === 'account') await tab.until(`${DIALOG}.querySelector('section.share .count')?.textContent.includes('目前已分享 1 頁，共 9 頁')`, 'the shared count');
 			await tab.until(`${DIALOG}.querySelector('#settings-tab-${category.id}').getAttribute('aria-selected') === 'true'`, category.label);
 			expect(await tab.eval(state)).toEqual(expected(at));
 			for (const scheme of ['light', 'dark'] as const) {
@@ -212,10 +203,9 @@ for (const size of SIZES) {
 				expect([category.label, scheme, await tab.eval(layoutProblems)]).toEqual([category.label, scheme, []]);
 				if (category.id === 'account') {
 					await tab.eval(`${DIALOG}.querySelector('section.share').scrollIntoView({ block: 'start' })`);
-					expect(await tab.eval(`${DIALOG}.querySelector('section.share .count').textContent.includes('1') && !!${DIALOG}.querySelector('section.share input[type=search]')`)).toBe(true);
+					expect(await tab.eval(`${DIALOG}.querySelector('section.share .count').textContent.includes('1') && !!${DIALOG}.querySelector('section.share button') && !${DIALOG}.querySelector('section.share input[type=search], section.share ul')`)).toBe(true);
 				}
 				await shot(tab, `${size.width}-${at + 1}-${category.id}-${scheme}`);
-				if (category.id === 'account') await noMatch(`${size.width}-account-no-match-${scheme}`);
 			}
 			// The list stays under the finger as categories of other heights show.
 			expect(await listTop()).toBe(top);
@@ -267,7 +257,6 @@ for (const size of SIZES) {
 				if (category.id === 'account') {
 					await tab.eval(`${DIALOG}.querySelector('section.share').scrollIntoView({ block: 'start' })`);
 					await shot(tab, `${size.width}-account-largest-${scheme}`);
-					await noMatch(`${size.width}-account-largest-no-match-${scheme}`);
 				}
 			}
 		}
@@ -276,28 +265,6 @@ for (const size of SIZES) {
 		expect(tab.errors).toEqual([]);
 	}, 90_000);
 }
-
-test.skipIf(!CHROME)('the share switch saves its page and updates the panel', async () => {
-	const cookie = await fixture.login('settings-share-switch');
-	browser = await launchChrome();
-	tab = browser.tab;
-	const [name, value] = cookie.split('=');
-	await tab.send('Network.setCookie', { name, value, url: fixture.url });
-	await tab.navigate(`${fixture.url}/`);
-	await tab.started();
-	await openSettings();
-	await tab.pointerClick('#settings-tab-account');
-	const box = `${DIALOG}.querySelector('input[data-demo="demo-0"]')`;
-	await tab.until(`!!${box}`, 'demo switch');
-	expect(await tab.eval(`${box}.checked`)).toBe(false);
-	await tab.eval(`${box}.click()`);
-	await tab.until(`${box}.checked && !${box}.disabled && ${DIALOG}.querySelector('section.share .count').textContent.includes('2')`, 'share saved');
-	const listed = await (await fixture.fetch('/api/demo-share', { cookie })).json() as { demos: { name: string; shared: boolean }[] };
-	expect(listed.demos.find((demo) => demo.name === 'demo-0')?.shared).toBe(true);
-	await tab.eval(`${box}.click()`);
-	await tab.until(`!${box}.checked && !${box}.disabled && ${DIALOG}.querySelector('section.share .count').textContent.includes('1')`, 'share removed');
-	expect(tab.errors).toEqual([]);
-}, 30_000);
 
 test.skipIf(!CHROME)('a test device sees why each category refuses it, and can still switch between them', async () => {
 	const issued = await fixture.cli('test-login', '--label', 'settings-tabs-test', '--url', fixture.url);

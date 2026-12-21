@@ -25,7 +25,7 @@
 	import type { TranslateMode } from '#lib/board/translate-mode.ts';
 	import type { UsageStyle } from '#lib/board/usage.ts';
 
-	let { onusagestyle, ontranslatemode }: { onusagestyle: (style: UsageStyle) => void; ontranslatemode: (mode: TranslateMode) => void } = $props();
+	let { onusagestyle, ontranslatemode, ondemos }: { onusagestyle: (style: UsageStyle) => void; ontranslatemode: (mode: TranslateMode) => void; /** Switch the board to its 示意頁 tab. */ ondemos: () => void } = $props();
 
 	const CATEGORIES = [
 		{ id: 'look', label: '外觀', shared: false },
@@ -70,19 +70,18 @@
 	let push = $state() as PushSettings;
 
 	/** Opens at 外觀, or at `start`. With an anchor, at that pre-authorization action, once the file is
-	 *  read; with `{ demo }`, in 帳號與分享 at that demo's 示意頁分享 switch, once the list is read. */
-	export function open(at?: string | { demo: string }, start: Category = 'look') {
-		const anchor = typeof at === 'string' ? at : undefined;
+	 *  read. */
+	export function open(anchor?: string, start: Category = 'look') {
 		if (!dialog.open) {
 			dialog.showModal();
 			// Not the first button, 登出: a second Enter must not end the login.
 			closeButton.focus();
 		}
-		void select(typeof at === 'object' ? 'account' : start);
+		void select(start);
 		void unattended.load();
 		void passkeys.load();
 		void morariPass.load();
-		void demoShare.load(typeof at === 'object' ? at.demo : undefined);
+		void demoShare.load();
 		void push.load();
 		void preauth.opened().then(() => {
 			if (anchor) void preauth.reveal(anchor);
@@ -259,7 +258,7 @@
 							<TestDenied />
 							<PasskeySettings bind:this={passkeys} />
 							<MorariPassSettings bind:this={morariPass} />
-							<DemoShareSettings bind:this={demoShare} />
+							<DemoShareSettings bind:this={demoShare} onopen={() => (dialog.close(), ondemos())} />
 						{/if}
 					</div>
 				{/each}

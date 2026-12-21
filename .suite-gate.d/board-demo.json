@@ -31,7 +31,13 @@
         "board/src/lib/server/demo-share-button.ts",
         "board/src/lib/board/demo-share-link.ts",
         "board/src/lib/components/Settings.svelte",
-        "board/tests/unit/demo-share-button.test.ts"
+        "board/tests/unit/demo-share-button.test.ts",
+        "board/src/lib/components/DemoList.svelte",
+        "board/src/lib/components/DemoDetail.svelte",
+        "board/src/lib/board/demo-pages.ts",
+        "board/src/lib/board/demo-pages.svelte.ts",
+        "board/tests/unit/demo-pages.test.ts",
+        "board/tests/browser/demo-share-tab-page.test.ts"
       ],
       "tests": [
         "board/tests/server/demo.test.ts",
@@ -42,7 +48,9 @@
         "board/tests/browser/demo-site.test.ts",
         "board/tests/server/demo-share-request.test.ts",
         "board/tests/browser/demo-share-request-page.test.ts",
-        "board/tests/unit/demo-share-button.test.ts"
+        "board/tests/unit/demo-share-button.test.ts",
+        "board/tests/unit/demo-pages.test.ts",
+        "board/tests/browser/demo-share-tab-page.test.ts"
       ]
     }
   ]
