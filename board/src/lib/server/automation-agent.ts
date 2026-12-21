@@ -301,7 +301,7 @@ export interface Watched {
 
 /** What the watcher does with a task agent's questions, through the automation. */
 export interface Asking {
-	/** The last-line tags that ask; ASK by default, DECIDE and the retired HELP for an unattended controller. */
+	/** The last-line tags that ask: ASK by default, DECIDE with question IDs for an unattended controller. */
 	tags?: readonly string[];
 	/** Whether the run waits on a question now (the record says so). */
 	waiting(): boolean;

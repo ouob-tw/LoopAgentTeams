@@ -41,10 +41,10 @@ class ExistingCards(test_session.Session):
         first = self.historical_card('D1', 'needs-human')
         second = self.historical_card('D2', 'voting')
         self.assertEqual(self.lat('ask', '--publish', 'D1').stdout.strip(), 'DECIDE: D1 r1')
-        data = json.dumps(dict(hook_event_name='SessionStart', source='resume', session_id='session1'))
-        self.cli('hook', '--client', 'codex', data=data)
-        self.assertIn('- advisor: needs-human', second.read_text())
+        self.assertIn('L ask', json.loads(self.stop('DECIDE:'))['reason'])
+        self.assertIn('- advisor: voting', second.read_text())
         self.assertEqual(self.stop('DECIDE: D1 r1, D2 r1'), '')
+        self.assertIn('- advisor: needs-human', second.read_text())
 
         panel, = (self.home / '.lat/questions').glob('*.md')
         for index, decision in enumerate((first, second)):

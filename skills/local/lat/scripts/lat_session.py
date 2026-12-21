@@ -594,6 +594,9 @@ def route(client, payload):
     if payload.get('hook_event_name') == 'Stop':
         try:
             reason = stop_reason(payload.get('last_assistant_message'), record, payload.get('stop_hook_active'))
+            if not reason:
+                from lat_stop_card import recover_cards
+                recover_cards(Path(record['workspace']), sid)
         except (OSError, ValueError) as error:
             reason = str(error)
         if reason:
