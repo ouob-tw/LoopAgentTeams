@@ -26,6 +26,23 @@ On Stop the router also holds a reply to the user that names tickets (`#N`) with
 
 Also register the hcom-spawn hooks (see that skill) and suite-gate's hook with `suite-gate.py install --client claude` and `--client codex`. Projects without the gate's pre-push hook get it with `suite-gate.py install-pre-push --repo <path>`.
 
+## Restart an agy watcher after upgrading
+
+An existing watcher keeps running the code it loaded at startup. After installing the update, use the installed LAT CLI and set `workspace` and `owner` to the active controller's workspace and HCOM name.
+
+```sh
+lat="$HOME/.agents/skills/lat/scripts/lat.py"
+uv run --no-project python "$lat" watch status --workspace "$workspace" --orchestrator "$owner"
+```
+
+Inspect the watcher PID from `watch status`. Confirm with `ps -p <PID> -o args=` that it runs `watch run` for that workspace and controller. Send `kill -TERM <PID>` to that watcher and wait for it to exit so it releases the singleton lock. Start the replacement from the installed copy.
+
+```sh
+nohup uv run --no-project python "$lat" watch run --workspace "$workspace" --orchestrator "$owner" </dev/null >/dev/null 2>&1 &
+```
+
+Run `watch status` again after the first poll. Confirm `running` is `true`, the PID changed, `checked` advanced, and the mismatch failure cleared.
+
 ## NO REPLY and DONE decision model
 
 With a local key, the Stop hook masks suspected credentials and sends up to the last 4,000 characters of an eligible `NO REPLY:` or `DONE:` message to OpenRouter. The request is skipped if the `NO REPLY:` summary names an already announced pending question or the `DONE:` message names one of the controller's pending questions. On the first Stop, the model check holds `DONE:` at probability 0.7 or above. A missing key, request failure or two-second timeout lets `DONE:` through this check. `NO REPLY:` keeps its summary wording fallback.

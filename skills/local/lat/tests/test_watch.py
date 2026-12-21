@@ -51,7 +51,7 @@ class Watch(unittest.TestCase):
             if args[2] == '--sql':
                 self.assertEqual(args[4:-3], ['--last', '1'])
                 self.assertIn(args[3], {
-                    f"json_extract(data, '$.session') = '{a['session_id']}' AND "
+                    f"json_extract(data, '$.session') = '{a['session_id'] or 'sid'}' AND "
                     "COALESCE(json_extract(data, '$.context'),'') NOT LIKE 'deliver:%'" for a in self.agents})
             else:
                 if args[4] == '--sql':
@@ -184,7 +184,8 @@ class Watch(unittest.TestCase):
         with patch.dict(os.environ, ANTIGRAVITY_CONVERSATION_ID='sid'), patch('lat_watch.ensure_running') as started:
             self.cli('session', 'activate', '--client', 'agy', '--workspace', self.root)
         self.assertEqual(started.call_args.args[0]['agent'], 'owner')  # Nothing else wakes an idle agy.
-        self.agents[0].update(tool='antigravity', unread_count=0)
+        self.agents[0].update(tool='antigravity', session_id=None, unread_count=0,
+                              transcript_path=str(self.root / 'brain/sid/.system_generated/logs/transcript_full.jsonl'))
         hint = 'Auto mode: edits & safe commands auto-approved ...'
         self.term = dict(ready=False, prompt_empty=False, input_text=hint, cursor=[1, 2],
                          lines=['────', f'> {hint}', '────'])
@@ -202,6 +203,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.tick(), [])
         self.agents[0]['unread_count'] = 1
         self.assertEqual(self.tick(60), [['term', 'inject', 'owner', '<hcom>', '--enter', '--name', 'owner']])
+        self.assertNotIn('failure', self.status())
         self.assertEqual(self.tick(60), [])  # Once; again only when five minutes did not help.
         self.agents[0].update(status='blocked', status_context='launch_blocked')  # Left over from its start.
         self.assertEqual(self.tick(240)[0][3], '<hcom>')
@@ -217,6 +219,21 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.tick(300), [])
         self.declare('alarm', '--after', '1')
         self.assertIn('Alarm', self.tick(60)[0][3])
+
+    def test_agy_watcher_requires_matching_session_identity(self):
+        self.agy_owner()
+        self.agents[0]['unread_count'] = 1
+        for change, failure in (
+            (dict(transcript_path=str(self.root / 'brain/old-sid/transcript_full.jsonl')),
+             'Controller HCOM session mismatch'),
+            (dict(session_id='old-sid'), 'Controller HCOM session mismatch'),
+            (dict(transcript_path=None), 'Controller agy session ID unavailable'),
+        ):
+            with self.subTest(change), patch.dict(self.agents[0], change):
+                self.assertEqual(self.tick(), [])
+                self.assertEqual(self.status()['failure'], failure)
+        self.assertEqual(self.tick()[0][3], '<hcom>')
+        self.assertNotIn('failure', self.status())
 
     def test_ledger_deadline_even_while_active_and_busy(self):
         self.worker('--agent', 'tag-worker')
