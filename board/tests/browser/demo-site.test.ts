@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startFixture, type Fixture } from '../harness.ts';
+import { sleep, startFixture, type Fixture } from '../harness.ts';
 import { launchChrome, type Browser } from '../browser.ts';
 import { httpsProxy } from '../https-proxy.ts';
 
@@ -171,7 +171,7 @@ test('a demo page shows its own pages in frames, each with its stylesheet and im
 	expect(tab.errors).toEqual([]);
 }, 30_000);
 
-test('the 分享 button stays at the top right as it is, clear of the switch bar’s tabs and the title, on a phone and a desktop, and opens the board’s settings at the demo (#745)', async () => {
+test('the 分享 button stays clear of the switch bar and opens the board in a new tab', async () => {
 	const { tab } = await loggedInChrome('demo-site-button');
 	for (const width of [390, 1280]) {
 		await tab.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 600 });
@@ -198,9 +198,17 @@ test('the 分享 button stays at the top right as it is, clear of the switch bar
 		expect(seen.box.width).toBeGreaterThan(60);
 		expect(seen.box.width).toBeLessThan(110);
 	}
+	const original = await tab.eval('location.href');
 	await tab.pointerClick('lat-demo-share');
-	await tab.until(`location.origin === ${JSON.stringify(proxy.origin)} && document.activeElement?.dataset?.demo === 'd3'`, 'the board’s settings at d3’s switch');
-	expect(await tab.eval(`({ open: document.querySelector('dialog[aria-labelledby="settings-title"]').open, marked: document.querySelector('li[aria-current="true"]')?.textContent.trim(), search: location.search })`)).toEqual({ open: true, marked: 'd3', search: '' });
+	const deadline = Date.now() + 10_000;
+	for (;;) {
+		const { targetInfos } = await tab.send('Target.getTargets');
+		if (targetInfos.some((target: { type: string; url: string }) =>
+			target.type === 'page' && (target.url === `${proxy.origin}/` || target.url === `${proxy.origin}/?demo-share=d3`))) break;
+		if (Date.now() >= deadline) throw new Error('The share button did not open a tab on the board');
+		await sleep(25);
+	}
+	expect(await tab.eval('location.href')).toBe(original);
 }, 30_000);
 
 test('a board address naming a demo that is not published says so in settings; one naming no demo at all opens the board as usual (#745)', async () => {

@@ -4,9 +4,10 @@
 // `allow-same-origin` (security-headers.ts, set for the path by hooks.server.ts and the connection
 // guard), so the page runs as an origin of its own, which gets no board cookie and cannot read any
 // board answer; the demo address is such an origin already.
-import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, sep } from 'node:path';
+import MarkdownIt from 'markdown-it';
 import { DEMO_NAME as NAME } from '#lib/board/demo-share-link.ts';
 import { withShareButton, type ShareButton } from './demo-share-button.ts';
 
@@ -81,17 +82,55 @@ export function demoName(rest: string): string | null {
 
 export const isDemoName = (value: unknown): value is string => typeof value === 'string' && NAME.test(value);
 
+function demoFolder(root: string, name: string) {
+	const path = realpathSync(join(root, name));
+	if (!path.startsWith(root + sep)) return null;
+	const stat = statSync(path);
+	if (!stat.isDirectory()) return null;
+	return { path, modified: stat.mtimeMs, id: `${stat.dev}:${stat.ino}:${stat.birthtimeMs || stat.ctimeMs}` };
+}
+
 /** Which folder the demo `name` is right now, as `<device>:<inode>:<created>`: `demo.py publish`
  *  puts a new folder in place each time, so a page published again, or another page under a reused
  *  name, is a different folder. Null when it is not a published demo. */
 export function demoFolderId(siteDir: string, name: string): string | null {
 	if (!NAME.test(name)) return null;
 	try {
-		const root = realpathSync(siteDir);
-		const own = realpathSync(join(root, name));
-		const stat = statSync(own);
-		if (!own.startsWith(root + sep) || !stat.isDirectory()) return null;
-		return `${stat.dev}:${stat.ino}:${stat.birthtimeMs || stat.ctimeMs}`;
+		return demoFolder(realpathSync(siteDir), name)?.id ?? null;
+	} catch {
+		return null;
+	}
+}
+
+const TITLE_READ_LIMIT = 16 * 1024;
+const { unescapeAll } = new MarkdownIt().utils;
+
+function titleText(text: string): string {
+	return text.replace(/&(?:#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]+);/gi, unescapeAll).replace(/\s+/g, ' ').trim();
+}
+
+/** Read a bounded prefix of the served index, ignoring tags in comments and raw script/style text. */
+function demoTitle(folder: string): string | null {
+	try {
+		const index = realpathSync(join(folder, 'index.html'));
+		if (!index.startsWith(folder + sep)) return null;
+		const fd = openSync(index, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+		try {
+			if (!fstatSync(fd).isFile()) return null;
+			const bytes = Buffer.alloc(TITLE_READ_LIMIT);
+			const length = readSync(fd, bytes);
+			const html = bytes.toString('utf8', 0, length);
+			const content = html.replace(/<!--.*?(?:-->|$)|<(script|style)\b[^>]*>.*?(?:<\/\1\s*>|$)/gis, '');
+			const title = content.match(/<title(?:\s[^>]*)?>(.*?)<\/title\s*>/is)?.[1];
+			if (title) {
+				const text = titleText(title);
+				if (text) return text;
+			}
+			const heading = content.match(/<h1(?:\s[^>]*)?>(.*?)<\/h1\s*>/is)?.[1];
+			return heading ? titleText(heading.replace(/<\/?[a-z][^>]*>/gi, '')) || null : null;
+		} finally {
+			closeSync(fd);
+		}
 	} catch {
 		return null;
 	}
@@ -99,28 +138,27 @@ export function demoFolderId(siteDir: string, name: string): string | null {
 
 /** The published demos: each folder of the site directory a demo address can name, newest change
  *  first. None when the directory cannot be read. */
-export function listDemos(siteDir: string): string[] {
+export function listDemos(siteDir: string): { name: string; id: string; modified: number; title: string | null }[] {
 	try {
 		const root = realpathSync(siteDir);
-		const found: { name: string; modified: number }[] = [];
+		const found: ReturnType<typeof listDemos> = [];
 		for (const name of readdirSync(root)) {
 			if (!NAME.test(name)) continue;
 			try {
-				const own = realpathSync(join(root, name));
-				const stat = statSync(own);
-				if (own.startsWith(root + sep) && stat.isDirectory()) found.push({ name, modified: stat.mtimeMs });
+				const folder = demoFolder(root, name);
+				if (folder) found.push({ name, id: folder.id, modified: folder.modified, title: demoTitle(folder.path) });
 			} catch {
 				// Gone or unreadable since the directory was read: not listed.
 			}
 		}
-		return found.sort((a, b) => b.modified - a.modified || a.name.localeCompare(b.name)).map((demo) => demo.name);
+		return found.sort((a, b) => b.modified - a.modified || a.name.localeCompare(b.name));
 	} catch {
 		return [];
 	}
 }
 
 /** The answer to `GET <base><rest>`, `rest` as the address has it (still percent-encoded); `base`
- *  is `/demo/` on the board's address and `/` on the demo address. A folder's address serves its
+ *  is `/demo/` or `/demo-preview/` on the board's address and `/` on the demo address. A folder's address serves its
  *  `index.html`; nothing is listed. `<base><name>` goes to `<base><name>/` so the page's relative
  *  addresses resolve inside its folder. Anything that is not a file inside the demo's own folder
  *  once links are followed answers 404. With `button` (a logged-in viewer), an HTML file gets the 分享
@@ -133,11 +171,11 @@ export async function serveDemo(siteDir: string, rest: string, search: string, b
 	if (inside.some((part) => part === '')) return missing();
 	try {
 		const root = realpathSync(siteDir);
-		const own = realpathSync(join(root, name));
-		if (!own.startsWith(root + sep) || !statSync(own).isDirectory()) return missing();
+		const folder = demoFolder(root, name);
+		if (!folder) return missing();
 		if (!inside.length) return new Response(null, { status: 308, headers: { location: `${base}${name}/${search}` } });
-		const file = realpathSync(join(own, ...inside));
-		if (!file.startsWith(own + sep) || !statSync(file).isFile()) return missing();
+		const file = realpathSync(join(folder.path, ...inside));
+		if (!file.startsWith(folder.path + sep) || !statSync(file).isFile()) return missing();
 		const type = demoType(file);
 		const bytes = await readFile(file);
 		return new Response(button && type.startsWith('text/html') ? withShareButton(bytes, name, button) : bytes, { headers: { 'content-type': type } });

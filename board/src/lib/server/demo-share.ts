@@ -39,11 +39,6 @@ function saveShares(stateDir: string, shares: Shares): void {
 /** Whether a share is in force: the demo's folder is still the one that was shared. */
 const inForce = (siteDir: string, name: string, folder: string | undefined) => folder !== undefined && demoFolderId(siteDir, name) === folder;
 
-/** The names shared right now. */
-function sharedNow(stateDir: string, siteDir: string): Set<string> {
-	return new Set([...loadShares(stateDir)].filter(([name, folder]) => inForce(siteDir, name, folder)).map(([name]) => name));
-}
-
 /** Whether `rest` (as the address has it, after the demo base) is inside a shared demo. */
 export function isSharedDemo(stateDir: string, siteDir: string, rest: string): boolean {
 	const name = demoName(rest);
@@ -51,11 +46,22 @@ export function isSharedDemo(stateDir: string, siteDir: string, rest: string): b
 	return inForce(siteDir, name, loadShares(stateDir).get(name));
 }
 
-/** Each published demo with whether it is shared: shared ones first, then the newest. */
-export function sharedDemoList(stateDir: string, siteDir: string): { name: string; shared: boolean }[] {
-	const shared = sharedNow(stateDir, siteDir);
-	const listed = listDemos(siteDir);
-	return [...listed.filter((name) => shared.has(name)), ...listed.filter((name) => !shared.has(name))].map((name) => ({ name, shared: shared.has(name) }));
+/** Retention uses the directory mtime and the same 14/90-day periods as demo.py. */
+const DAY_MS = 86_400_000;
+
+/** Each published demo and its share details: shared ones first, then the newest. */
+export function sharedDemoList(stateDir: string, siteDir: string, origins: { board?: string; demo?: string } = {}) {
+	const shares = loadShares(stateDir);
+	const base = origins.demo ? `${origins.demo}/` : `${origins.board ?? ''}/demo/`;
+	return listDemos(siteDir).map(({ name, id, modified, title }) => {
+		const shared = shares.get(name) === id;
+		return {
+			name, shared, title,
+			publishedAt: new Date(modified).toISOString(),
+			expiresAt: new Date(modified + (shared ? 90 : 14) * DAY_MS).toISOString(),
+			shareUrl: `${base}${name}/`
+		};
+	}).sort((a, b) => Number(b.shared) - Number(a.shared));
 }
 
 /** Share the demo `name` as it is published now, or stop sharing it. `as` pins the share to a

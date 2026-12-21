@@ -26,7 +26,10 @@ beforeAll(async () => {
 	writeFileSync(join(site, 'app.js'), 'export {}');
 	mkdirSync(join(dir, 'data', 'site', 'd2'));
 	writeFileSync(join(dir, 'data', 'site', 'd2', 'index.html'), 'second demo');
-	fixture = await startFixture({ env: { LAT_BOARD_DEMO_DIR: join(dir, 'data'), LAT_BOARD_URL: BOARD, LAT_BOARD_DEMO_URL: DEMO } });
+	fixture = await startFixture({ env: {
+		LAT_BOARD_DEMO_DIR: join(dir, 'data'), LAT_BOARD_URL: BOARD, LAT_BOARD_DEMO_URL: DEMO,
+		LAT_BOARD_TRUSTED_PROXIES: '127.0.0.1'
+	} });
 	fixture.setClock(time);
 	cookie = await fixture.login();
 }, 30_000);
@@ -99,6 +102,30 @@ test('the board’s /demo/<name>/ sends a logged-in browser to the demo address,
 	expect((await fixture.fetch('/demo/..%2fx/', { cookie })).status).toBe(404);
 });
 
+test('the API prefers the dedicated demo URL while preview serves the files on the logged-in board', async () => {
+	const listed = await fixture.fetch('/api/demo-share', { cookie });
+	expect(listed.status).toBe(200);
+	expect((await listed.json()).demos).toContainEqual(expect.objectContaining({ name: 'd1', shareUrl: `${DEMO}/d1/` }));
+	const preview = await fixture.fetch('/demo-preview/d1/', { cookie, headers: { 'x-forwarded-proto': 'https' } });
+	expect(preview.status).toBe(200);
+	expect(preview.headers.get('location')).toBeNull();
+	expect(preview.headers.get('strict-transport-security')).toBe('max-age=31536000');
+	expect(await preview.text()).toBe('<!doctype html><title>d1</title><script type="module" src="app.js"></script><p>hello demo</p>');
+	const outside = await fixture.fetch('/demo-preview/d1/', { cookie: await demoLogin() });
+	expect(outside.status).toBe(401);
+});
+
+test('the API uses the board URL when a dedicated demo URL is absent', async () => {
+	const local = await startFixture({ env: { LAT_BOARD_DEMO_DIR: join(dir, 'data'), LAT_BOARD_URL: BOARD } });
+	try {
+		const response = await local.fetch('/api/demo-share', { cookie: await local.login() });
+		expect(response.status).toBe(200);
+		expect((await response.json()).demos).toContainEqual(expect.objectContaining({ name: 'd1', shareUrl: `${BOARD}/demo/d1/` }));
+	} finally {
+		await local.cleanup();
+	}
+}, 30_000);
+
 test('the handover: state cookie, one-time code, then the demo address’s own login cookie', async () => {
 	const { state, stateValue, first } = await start('/d1/?v=2');
 	expect(attributes(first.cookies[0])).toEqual(['httponly', 'max-age=34560000', 'path=/__login', 'samesite=lax', 'secure']);
@@ -144,7 +171,7 @@ test('logged in there, an HTML page carries the 分享 button to the board; othe
 	expect(page.startsWith(published)).toBe(true);
 	const button = page.slice(published.length);
 	expect(button).toMatch(/^<script>.*<\/script>$/);
-	expect(button).toContain(`href=\\"${BOARD}/?demo-share=d1\\"`);
+	expect(button).toContain(`href=\\"${BOARD}/?demo-share=d1\\" target=\\"_blank\\" rel=\\"noopener\\"`);
 	expect(button).toContain('\\u5206\\u4eab');
 	expect(button).not.toContain('\\u5df2');
 	expect((await demo('/d1/app.js', [login])).body).toBe('export {}');

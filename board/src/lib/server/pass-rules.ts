@@ -58,6 +58,7 @@ export const PASS_RULES: Record<string, [PassClass, string]> = {
 	'GET /api/uploads/file': ['pass', '讀附件'],
 	'GET /api/usage-style': ['pass', '讀用量列設定'],
 	'GET /demo/[...path]': ['pass', '讀示意頁'],
+	'GET /demo-preview/[...path]': ['later', '預覽示意頁'],
 	'GET /user.css': ['pass', '讀自訂樣式'],
 	'GET /': ['later', '開看板頁面'],
 	'GET /api/events': ['later', '看板即時更新'],

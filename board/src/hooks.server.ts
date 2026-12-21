@@ -8,10 +8,10 @@ import type { BoardConfig } from '#lib/server/config.ts';
 import { actingAs } from '#lib/server/acting.ts';
 import { clientAddress, viaHttps } from '#lib/server/client-address.ts';
 import { findDevice, markSeen, saveSeen } from '#lib/server/devices.ts';
-import { isDemoPath, securityHeaders, type DemoAnswer } from '#lib/server/security-headers.ts';
+import { DEMO_PREVIEW_ALLOW, demoPreviewRest, isDemoPath, isDemoPreviewRead, securityHeaders, type DemoAnswer } from '#lib/server/security-headers.ts';
 import { answerDemoAddress } from '#lib/server/demo-site.ts';
 import { isSharedDemo } from '#lib/server/demo-share.ts';
-import { demoRest } from '#lib/server/demo.ts';
+import { demoRest, isDemoAddress } from '#lib/server/demo.ts';
 import { DEMO_MARK } from '#lib/server/demo-address.ts';
 import { testDeviceRefusal } from '#lib/server/test-device.ts';
 import { exceptionFields, log, withRequestId } from '#lib/server/log.ts';
@@ -165,7 +165,8 @@ export const handle: Handle = async ({ event, resolve }) => {
 	// The connection's own address, whatever ADDRESS_HEADER says; `vite dev` has no Node request.
 	const peer = event.platform?.req?.socket.remoteAddress ?? event.getClientAddress();
 	const https = viaHttps(peer, event.request.headers.get('x-forwarded-proto'), config.trustedProxies);
-	const demo: DemoAnswer = isDemoPath(event.url.pathname) ? 'sandbox' : null;
+	const preview = demoPreviewRest(event.url.pathname);
+	const demo: DemoAnswer = preview !== null ? 'preview-private' : isDemoPath(event.url.pathname) ? 'sandbox' : null;
 	// The built server refused it before anything was served (instrumentation.server.ts); `vite dev`
 	// has no such guard, so the check is made here too.
 	if (!config.allowedSources.has(peer)) {
@@ -184,6 +185,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 	event.locals.clientAddress = clientAddress(peer, event.request.headers.get('x-forwarded-for'), config.trustedProxies);
 	event.locals.https = https;
 	const response = await handleAllowed({ event, resolve });
+	if (preview !== null && event.locals.device) return secured(response, https, 'preview');
 	return secured(response, https, reloads.has(response) ? null : demo);
 };
 
@@ -216,6 +218,20 @@ const handleAllowed: Handle = ({ event, resolve }) => {
 			event.locals.device = device;
 
 			const path = event.url.pathname;
+			const preview = demoPreviewRest(path);
+			if (preview !== null) {
+				const method = event.request.method;
+				if (!device) return new Response(method === 'HEAD' ? null : 'Unauthorized', {
+					status: 401, headers: { 'content-type': 'text/plain; charset=utf-8' }
+				});
+				// Enforce read-only before the test-device mutation gate. All devices get the same 405.
+				if (!isDemoPreviewRead(method)) return new Response(null, {
+					status: 405, headers: { allow: DEMO_PREVIEW_ALLOW }
+				});
+				if (!isDemoAddress(preview)) return new Response(method === 'HEAD' ? null : 'not found', {
+					status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' }
+				});
+			}
 			if (!device && !OPEN_PATHS.has(path) && !sharedDemoRead(event, board.config)) {
 				if (path.startsWith('/api/')) return json({ error: 'unpaired' }, { status: 401 });
 				if (openedFromOutside(event.request)) return reloadFromHere();
