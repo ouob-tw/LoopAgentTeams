@@ -301,6 +301,14 @@ class CapacityWatchTests(unittest.TestCase):
         self.assertIn(USAGE_LIMIT, notices[0][-1])
         self.assertEqual(fake.injected, [])
 
+    def test_codex_login_menu_does_not_send_a_spawn_watch_notice(self):
+        login = ['  Choose how you want to use Codex.', '> 1. Sign in with ChatGPT',
+                 '  Press enter to continue']
+        fake = FakeHcom(tool='codex', screens=[login], stop_after=400)
+        self.run_codex(fake)
+        self.assertFalse(any('Choose how you want to use Codex.' in send[-1] for send in fake.sent))
+        self.assertEqual(fake.injected, [])
+
     def test_agent_that_already_ended_gets_nothing(self):
         fake = FakeHcom(tool='codex', screens=[CAPACITY_SCREEN], stop_after=0)
         self.run_codex(fake)

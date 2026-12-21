@@ -118,14 +118,17 @@ def classifier():
 def terminal(owner, info):
     screen = classifier()
     client = info['tool']
-    notice = screen.current_claude_quota_notice(info.get('transcript_path')) if client == 'claude' else None
+    transcript = info.get('transcript_path')
+    login = screen.current_claude_login_issue(transcript) if client == 'claude' else None
+    notice = screen.current_claude_quota_notice(transcript) if client == 'claude' and not login else None
     try:
         term = json.loads(command('hcom', 'term', info['name'], '--json', '--name', owner))
     except (OSError, ValueError):
         term = {}
     if client == 'agy':
         term = agy_prompt(term, info)
-    issue = screen.classify({**term, **info, 'client': client, 'claude_notice': notice})
+    issue = screen.classify({**term, **info, 'client': client, 'claude_login': login,
+                             'claude_notice': notice})
     return term, issue
 
 

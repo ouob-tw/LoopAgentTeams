@@ -31,8 +31,13 @@ CLIENT_PROFILES = {
 }
 # Raw crash output starts at column 0; client replies and tool output are prefixed or indented.
 CRASH = re.compile(r'^(?:[A-Za-z].*\bpanicked\b|(?:stack )?backtrace\b)', re.IGNORECASE)
-LOGIN_LINE = re.compile(r'^[●⎿\s]*Login expired\s+·\s+Please run /login\b', re.IGNORECASE)
+LOGIN_LINE = re.compile(r'·\s+Please run /login\s*$', re.IGNORECASE)
+LOGIN_COMMAND = re.compile(r'/login\b', re.IGNORECASE)
 LOGIN_STATUS_CONTEXT = 'failure:authentication_failed'
+LOGIN_MENUS = {
+    'codex': ('Choose how you want to use Codex.', '1. Sign in with ChatGPT', 'Press enter to continue'),
+    'agy': ('Select login method:', '1. Continue with Google', '↑/↓ Navigate · enter Select'),
+}
 
 
 class QuotaIssue(NamedTuple):
@@ -85,10 +90,9 @@ def claude_primary_is_current(lines, index):
     return True
 
 
-def current_claude_quota_notice(transcript):
-    """Return an unsuperseded Claude system quota notice near transcript EOF."""
+def claude_transcript_records(transcript, *, newest_first=False):
     if not isinstance(transcript, (str, Path)):
-        return None
+        return
     path = Path(transcript)
     try:
         with path.open('rb') as stream:
@@ -97,20 +101,25 @@ def current_claude_quota_notice(transcript):
             start = max(0, size - TRANSCRIPT_TAIL_BYTES)
             stream.seek(start)
             data = stream.read()
-    except (FileNotFoundError, OSError):
-        return None
+    except OSError:
+        return
     lines = data.splitlines()
     if start:
         lines = lines[1:]
-    notice = None
-    pattern = CLIENT_PROFILES['claude']['notice']
-    for raw in lines:
+    for raw in reversed(lines) if newest_first else lines:
         try:
             record = json.loads(raw)
         except (ValueError, TypeError, RecursionError):
             continue
-        if not isinstance(record, dict):
-            continue
+        if isinstance(record, dict):
+            yield record
+
+
+def current_claude_quota_notice(transcript):
+    """Return an unsuperseded Claude system quota notice near transcript EOF."""
+    notice = None
+    pattern = CLIENT_PROFILES['claude']['notice']
+    for record in claude_transcript_records(transcript):
         content = record.get('content')
         if (record.get('type') == 'system'
                 and record.get('subtype') == 'informational'
@@ -120,6 +129,22 @@ def current_claude_quota_notice(transcript):
         elif notice is not None and record.get('type') in ('user', 'assistant'):
             notice = None
     return notice
+
+
+def current_claude_login_issue(transcript):
+    """Recognize Claude's last transcript entry when it is an API login error."""
+    latest = next(claude_transcript_records(transcript, newest_first=True), {})
+    if latest.get('type') != 'assistant' or latest.get('isApiErrorMessage') is not True:
+        return None
+    message = latest.get('message')
+    content = message.get('content') if isinstance(message, dict) else None
+    if isinstance(content, list) and any(
+        isinstance(block, dict) and block.get('type') == 'text'
+        and isinstance(block.get('text'), str) and LOGIN_COMMAND.search(block['text'])
+        for block in content
+    ):
+        return 'Please run /login'
+    return None
 
 
 def crash_is_current(lines, index):
@@ -177,12 +202,22 @@ def detect_screen_quota(lines, client, claude_notice=None, input_text=""):
 
 
 def detect_screen_login(lines, client):
-    """Match Claude's login-expired error only while it is the last thing on the screen."""
-    if client.lower() != 'claude' or not isinstance(lines, list):
+    """Match the current login error or sign-in menu."""
+    if not isinstance(lines, list):
+        return None
+    client = client.lower()
+    if client in LOGIN_MENUS:
+        title, option, footer = LOGIN_MENUS[client]
+        visible = [line.strip() for line in lines if isinstance(line, str) and line.strip()]
+        if visible and visible[-1] == footer and title in visible:
+            if any(line.lstrip('> ') == option for line in visible[visible.index(title) + 1:-1]):
+                return f'{title} {option}'
+        return None
+    if client != 'claude':
         return None
     for index in range(len(lines) - 1, -1, -1):
         line = lines[index]
-        if isinstance(line, str) and LOGIN_LINE.search(line):
+        if isinstance(line, str) and not line.lstrip().startswith('❯') and LOGIN_LINE.search(line):
             later = [text for text in lines[index + 1:] if isinstance(text, str)]
             if not claude_primary_is_current(lines, index) or any(
                     re.search(r'^[✢✳✶✻✽·*]\s+.*esc to interrupt', text.strip()) for text in later):
@@ -264,6 +299,8 @@ def classify(data):
     """Return the current issue or None from a term snapshot plus client and optional status."""
     client, lines = data['client'].lower(), data.get('lines', [])
     login = hcom_login_issue(data) or detect_screen_login(lines, client)
+    if not login and client == 'claude':
+        login = data.get('claude_login')
     if login:
         return QuotaIssue('login', login)
     if client == 'claude' and claude_quota_menu(data):

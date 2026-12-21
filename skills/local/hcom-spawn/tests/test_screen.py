@@ -8,6 +8,45 @@ SCREEN = Path(__file__).resolve().parents[1] / 'scripts/screen.py'
 
 
 class ScreenTests(unittest.TestCase):
+    def test_current_login_screens(self):
+        # Claude's incident wording from #982. Codex and agy are terminal excerpts
+        # captured from the installed clients with an empty, isolated home.
+        fixtures = [
+            ('claude', ['Login reached its time limit · Please run /login'], '● New reply'),
+            ('codex', [
+                '  Choose how you want to use Codex.',
+                '',
+                '> 1. Sign in with ChatGPT',
+                '     Usage included with Plus, Pro, Business, and Enterprise plans',
+                '',
+                '  2. Sign in with Device Code',
+                '     Sign in from another device with a one-time code',
+                '',
+                '  3. Use an OpenAI API key',
+                '     Pay for what you use',
+                '',
+                '  4. Use Amazon Bedrock',
+                '     Connect using your AWS credentials',
+                '',
+                '  Press enter to continue',
+            ], '› Ask Codex to do anything'),
+            ('agy', [
+                ' Welcome to the Antigravity CLI. You are currently not signed in.',
+                '',
+                ' Select login method:',
+                ' > 1. Continue with Google',
+                '   2. Use enterprise SSO',
+                '',
+                '   ↑/↓ Navigate · enter Select',
+            ], '> Type your message'),
+        ]
+        for client, lines, recovered in fixtures:
+            for snapshot, expected in [(lines + [''], 'login'), (lines + [recovered], None)]:
+                with self.subTest(client=client, recovered=expected is None):
+                    data = json.dumps(dict(client=client, lines=snapshot))
+                    result = subprocess.check_output([sys.executable, str(SCREEN)], input=data, text=True)
+                    self.assertEqual((json.loads(result) or {}).get('kind'), expected)
+
     def test_current_error(self):
         login = '● Login expired · Please run /login'
         capacity = '■ Selected model is at capacity.'
@@ -22,6 +61,8 @@ class ScreenTests(unittest.TestCase):
             ('claude', ['● ' + notice], {}, None),
             ('claude', ['● ' + notice], {'claude_notice': notice}, 'usage-limit'),
             ('claude', [login], {}, 'login'),
+            ('claude', ['● Authentication required · Please run /login'], {}, 'login'),
+            ('claude', ['● Authentication required · Please run /login now'], {}, None),
             ('claude', [login, '❯ new task'], {}, None),
             ('claude', [login, '✻ Running esc to interrupt'], {}, None),
             ('codex', [], {'status': 'inactive', 'status_context': 'failure:authentication_failed'}, 'login'),

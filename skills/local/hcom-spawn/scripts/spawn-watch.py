@@ -726,8 +726,8 @@ def capacity_step(name, full, spawner):
         return
     lines = [str(line) for line in screen.get('lines') or []]
     issue = classify(dict(screen, client='codex', lines=lines))
-    if issue and issue.kind == 'crash':
-        return  # never type Continue over a crash, even with a capacity line above it
+    if issue and issue.kind in ('crash', 'login'):
+        return  # Leave login reporting to LAT and never type Continue over either state.
     hooks = hook_review(lines)
     if hooks or not issue or issue.kind != 'model-capacity':
         found = (('hooks', hooks) if hooks else ('usage', issue.line[:ERROR_CHARS]) if issue else

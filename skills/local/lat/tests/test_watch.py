@@ -280,6 +280,32 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.tick(1199), [])
         self.assertIn('crash', self.tick(1)[0][-1])
 
+    def test_worker_login_from_transcript_is_reported_once_and_recovers(self):
+        log = self.root / 'claude.jsonl'
+        self.worker('--agent', 'tag-worker')
+        self.agents[1].update(tool='claude', transcript_path=str(log))
+        self.cli('ledger', 'start', '1', '--by', 'tag-worker', '--eta', '+2h')
+        # The API-error marker and content shape come from the #982 transcript.
+        error = dict(type='assistant', isApiErrorMessage=True, message=dict(content=[
+            dict(type='text', text='Login reached its time limit · Please run /login'),
+        ]))
+        log.write_text(json.dumps(error) + '\n')
+
+        calls = self.tick()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:4], ['send', '@owner', '--intent', 'request'])
+        self.assertIn('tag-worker: login', calls[0][-1])
+        for _ in range(3):
+            self.assertFalse(any('tag-worker' in call or 'tag-worker:' in call[-1]
+                                 for call in self.tick(1300)))
+        self.assertFalse((self.watch / 'tag-worker/nudges.jsonl').exists())
+
+        with log.open('a') as stream:
+            print(json.dumps(dict(type='assistant', message=error['message'])), file=stream)
+        self.assertEqual([call for call in self.tick() if 'tag-worker' in call], [])
+        self.assertIn(['term', 'inject', 'tag-worker'],
+                      [call[:3] for call in self.tick(600)])
+
     def test_controller_gone_one_hour_short_absence_resets(self):
         self.tick()
         owner = self.agents.pop()
