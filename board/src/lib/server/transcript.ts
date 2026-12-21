@@ -7,7 +7,7 @@ import { usageFrom, type Usage } from '../board/usage.ts';
 import type { Board } from './board.ts';
 import { readTranscript } from './helper.ts';
 import { exceptionFields, log } from './log.ts';
-import { readStatusLineUsage, usagePath } from './usage.ts';
+import { readAgyUsage, readStatusLineUsage, usagePath } from './usage.ts';
 import { addFile, createSourceWatcher, type WatchTargets } from './watch.ts';
 
 /** How soon a record that could not be found or read is tried again. */
@@ -141,7 +141,7 @@ function startFollower(
 		? createSourceWatcher(() => {
 				usageDebounce ??= setTimeout(() => {
 					usageDebounce = undefined;
-					usage = readStatusLineUsage(config, source.sessionId);
+					usage = source.client === 'agy' ? readAgyUsage(config, source.sessionId) : readStatusLineUsage(config, source.sessionId);
 					send();
 				}, config.debounceMs);
 			})
@@ -178,7 +178,7 @@ function startFollower(
 		watched = path;
 		if (usageWatcher) {
 			// Read with every record read too, which also covers a missed watch event.
-			usage = readStatusLineUsage(config, source.sessionId);
+			usage = source.client === 'agy' ? readAgyUsage(config, source.sessionId) : readStatusLineUsage(config, source.sessionId);
 			const usageTargets: WatchTargets = new Map();
 			addFile(usageTargets, usagePath(config, source.sessionId));
 			usageWatcher.sync(usageTargets);

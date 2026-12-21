@@ -43,3 +43,10 @@ export function readStatusLineUsage(config: BoardConfig, sessionId: string): Usa
 
 /** Backward-compatible name for callers that only handled Claude status lines. */
 export const readClaudeUsage = readStatusLineUsage;
+
+/** Antigravity exposes context only on the board. Its status-line payload may contain unrelated
+ * quota or cache fields, which must stay out of the agy usage line. */
+export function readAgyUsage(config: BoardConfig, sessionId: string): Usage | null {
+	const usage = readStatusLineUsage(config, sessionId);
+	return usage ? { context: usage.context, limits: [], cache: null, permission: null } : null;
+}
