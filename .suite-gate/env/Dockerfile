@@ -59,9 +59,9 @@ RUN uv run --no-project --with 'ruamel.yaml>=0.18' python -c 'import ruamel.yaml
  && uv run --no-project --with textual==8.2.8 python -c 'import textual' \
  && chmod -R a+rwX /opt/suite-gate/uv-cache
 
-# The board's usage-recorder integration tests run the real jq-based shell script.
+# Match the board's terminal font families and run the real jq-based recorder.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends jq \
+ && apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-mono jq \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /work
