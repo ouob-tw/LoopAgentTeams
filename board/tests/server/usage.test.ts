@@ -334,7 +334,7 @@ describe('the recorder', () => {
 		expect(run.stdout).toBe(`${input}|arg`);
 		const kept = JSON.parse(readFileSync(join(dir, 'usage/claude-session-1.json'), 'utf8'));
 		expect(Object.keys(kept).sort()).toEqual(['context_window', 'observed_at', 'prompt_cache', 'rate_limits', 'session_id']);
-		expect(kept.context_window).toEqual({ used_percentage: 42 });
+		expect(kept.context_window).toEqual({ used_percentage: 42, context_window_size: 200000 });
 		expect(kept.rate_limits.five_hour).toEqual({ used_percentage: 37, resets_at: 1792250000 });
 		expect(JSON.stringify(kept)).not.toContain('/home/someone');
 		expect(Math.abs(kept.observed_at * 1000 - Date.now())).toBeLessThan(60_000);
@@ -381,6 +381,17 @@ describe('the recorder', () => {
 		expect(readClaudeUsage(config, 'no-such-session')).toBeNull();
 		writeFileSync(join(dir, 'usage/broken.json'), '{');
 		expect(readClaudeUsage(config, 'broken')).toBeNull();
+	});
+
+	test('records an Antigravity context window size without changing the status line input', () => {
+		const input = JSON.stringify(statusInput({ session_id: 'agy-session-1' }));
+		const run = record(input, ['cat']);
+		expect(run.status).toBe(0);
+		expect(run.stdout).toBe(input);
+		expect(JSON.parse(readFileSync(join(dir, 'usage/agy-session-1.json'), 'utf8')).context_window).toEqual({
+			used_percentage: 42,
+			context_window_size: 200000
+		});
 	});
 });
 
@@ -463,6 +474,20 @@ describe('the live feed', () => {
 			expect(usageOf(feeds[1].updates[0])).toBeNull();
 		} finally {
 			for (const feed of feeds) feed.close();
+		}
+	});
+
+	test('an Antigravity controller’s usage comes from the recorder file and updates live', async () => {
+		const tezuma = await bind('delta', 'tezuma', 'agy');
+		const input = (used: number) => JSON.stringify(statusInput({ session_id: tezuma.session_id, context_window: { used_percentage: used, context_window_size: 1048576 } }));
+		spawnSync('bash', [RECORDER], { input: input(42), env: { PATH: process.env.PATH ?? '', LAT_USAGE_DIR: join(fixture.dir, 'usage') } });
+		const feed = follow(tezuma.session_id);
+		try {
+			await until(() => usageOf(feed.updates.at(-1))?.context === 42, 5_000, 'the first agy usage');
+			spawnSync('bash', [RECORDER], { input: input(57), env: { PATH: process.env.PATH ?? '', LAT_USAGE_DIR: join(fixture.dir, 'usage') } });
+			await until(() => usageOf(feed.updates.at(-1))?.context === 57, 5_000, 'the new agy usage');
+		} finally {
+			feed.close();
 		}
 	});
 });
