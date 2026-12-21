@@ -1481,6 +1481,18 @@ else:
     def test_reconnecting_gate_removes_only_the_unconfirmed_container(self):
         self.brake_here(remote_lost_seconds=2, remote_heartbeat_seconds=0.15,
                         remote_retry_seconds=0.1)
+        # The fake SSH client checks "down" at connect time. Close existing
+        # followers too so the simulated disconnect stops their heartbeats.
+        self.host_tool('s3', 'tail', '''for output do :; done
+for arg do
+    case "$arg" in
+        --pid=*)
+            [ -f "${output%.*}.container" ] || break
+            while [ ! -f "$HOME/../down" ]; do sleep 0.05; done
+            exit 0 ;;
+    esac
+done
+exec /usr/bin/tail "$@"''')
         proc = self.start('run', '--', 'sleep 30')
         self.wait_until(lambda: any(c[0] == 'run' for c in self.docker_calls()))
         [run] = [c for c in self.docker_calls() if c[0] == 'run']
