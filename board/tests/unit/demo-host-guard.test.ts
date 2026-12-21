@@ -5,6 +5,7 @@ import { afterEach, expect, test } from 'bun:test';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { parseAddressList } from '../../src/lib/server/client-address.ts';
 import { guardConnection } from '../../src/lib/server/connection-guard.ts';
+import { securityHeaders } from '../../src/lib/server/security-headers.ts';
 
 const settings = { allowedSources: parseAddressList('127.0.0.1', 'test'), trustedProxies: parseAddressList('', 'test'), demoHost: 'demo.example.test' };
 
@@ -42,4 +43,23 @@ test('with HOST_HEADER the host comes from it, and from Host when it is not sent
 	expect(guarded({ host: 'board.example.test', 'x-forwarded-host': 'demo.example.test' }).mark).toBe('1');
 	expect(guarded({ host: 'demo.example.test' }).mark).toBe('1');
 	expect(guarded({ host: 'demo.example.test', 'x-forwarded-host': 'board.example.test' }).mark).toBeUndefined();
+});
+
+test('the connection defaults to private preview headers and the authenticated policy adds a sandbox', () => {
+	const { set } = guarded({ host: 'board.example.test' }, '/demo-preview/d1/');
+	expect(set).toMatchObject({
+		'content-security-policy': "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+		'x-frame-options': 'DENY',
+		'x-content-type-options': 'nosniff',
+		'cache-control': 'no-store',
+		'referrer-policy': 'no-referrer'
+	});
+	expect(Object.fromEntries(securityHeaders(true, 'default-src *', 'preview'))).toEqual({
+		'content-security-policy': "sandbox allow-scripts allow-popups; frame-ancestors 'self'; object-src 'none'; base-uri 'self'",
+		'x-frame-options': 'SAMEORIGIN',
+		'x-content-type-options': 'nosniff',
+		'cache-control': 'no-store',
+		'referrer-policy': 'no-referrer',
+		'strict-transport-security': 'max-age=31536000'
+	});
 });

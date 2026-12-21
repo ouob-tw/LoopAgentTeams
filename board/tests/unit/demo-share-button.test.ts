@@ -23,11 +23,10 @@ test('the page comes first, as published, and the script after it is ASCII alone
 
 test('the button leads to the board at the demo, reading 分享 or 已分享', () => {
 	const unshared = markup(shareButtonScript('d1', { board: 'https://board.example', shared: false }));
-	// The window itself, whatever <base target> the page sets: never a frame or a sandboxed popup.
-	expect(unshared).toContain('href="https://board.example/?demo-share=d1" target="_top"');
+	expect(unshared).toContain('href="https://board.example/?demo-share=d1" target="_blank" rel="noopener"');
 	expect(unshared).toContain('<span>分享</span>');
 	const shared = markup(shareButtonScript('d1', { board: '', shared: true }));
-	expect(shared).toContain('href="/?demo-share=d1"');
+	expect(shared).toContain('href="/?demo-share=d1" target="_top"');
 	expect(shared).toContain('class="shared"');
 	expect(shared).toContain('<span>已分享</span>');
 });

@@ -1,6 +1,6 @@
 import { error, json } from '@sveltejs/kit';
 import { getBoard } from '#lib/server/board.ts';
-import { isDemoName } from '#lib/server/demo.ts';
+import { demoFolderId, isDemoName } from '#lib/server/demo.ts';
 import { setDemoShared, sharedDemoList } from '#lib/server/demo-share.ts';
 import { removeRequest, requestState } from '#lib/server/demo-share-requests.ts';
 import { log } from '#lib/server/log.ts';
@@ -8,7 +8,10 @@ import type { RequestHandler } from './$types';
 
 const answer = () => {
 	const { config } = getBoard();
-	return json({ demos: sharedDemoList(config.stateDir, config.demoSiteDir) });
+	return json({ demos: sharedDemoList(config.stateDir, config.demoSiteDir, {
+		board: config.passkeySite?.origin,
+		demo: config.demoSite?.origin
+	}) });
 };
 
 /** Which published demos open without login, the same on every logged-in device. */
@@ -28,6 +31,8 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
 	const body: { name?: unknown; shared?: unknown } | null = await request.json().catch(() => null);
 	if (!isDemoName(body?.name) || typeof body.shared !== 'boolean') error(400, '示意頁分享的改動格式不對');
 	const { config } = getBoard();
+	const folder = demoFolderId(config.demoSiteDir, body.name);
+	if (folder === null) error(404, '沒有這個示意頁');
 	if (locals.viaPass && body.shared) {
 		const state = requestState(config, body.name);
 		if (state !== 'none') {
@@ -35,13 +40,11 @@ export const PUT: RequestHandler = async ({ request, locals }) => {
 			return json(PASS_HELD[state], { status: 409 });
 		}
 	}
-	let changed: boolean;
 	try {
-		changed = setDemoShared(config.stateDir, config.demoSiteDir, body.name, body.shared);
+		setDemoShared(config.stateDir, config.demoSiteDir, body.name, body.shared, folder);
 	} catch (cause) {
 		error(500, `示意頁分享設定存不進去：${(cause as Error).message}`);
 	}
-	if (!changed) error(404, '沒有這個示意頁');
 	try {
 		if (body.shared && removeRequest(config.demoRequestsDir, body.name)) void getBoard().refresh();
 	} catch {

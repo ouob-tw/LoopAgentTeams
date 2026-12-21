@@ -32,6 +32,7 @@
 		"markdown-it": "^15.0.2",
 		"markdown-it-cjk-friendly": "3.0.0",
 		"opencc-js": "^1.4.2",
+		"parse5": "7.3.0",
 		"smol-toml": "^1.9.1",
 		"svelte": "^5.57.1",
 		"svelte-check": "^4.6.0",

@@ -7,8 +7,8 @@ import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startFixture, type Fixture } from '../harness.ts';
-import { launchChrome, type Browser } from '../browser.ts';
+import { sleep, startFixture, type Fixture } from '../harness.ts';
+import { launchChrome, Tab, type Browser } from '../browser.ts';
 import { httpsProxy } from '../https-proxy.ts';
 
 const NAMES = ['board.example.test', 'demo.example.test'];
@@ -116,7 +116,7 @@ async function loggedInChrome(label: string) {
 	const [name, value] = (await fixture.login(label)).split('=');
 	// As the board sets it over HTTPS (connection.test.ts checks the server's Set-Cookie).
 	await tab.send('Network.setCookie', { name, value, url: proxy.origin, httpOnly: true, secure: true, sameSite: 'Strict' });
-	return { tab, name };
+	return { tab, name, debugPort: browser.debugPort };
 }
 
 test('the board’s demo address lands on the demo address, where modules, fetch, images, styles and fonts load', async () => {
@@ -171,8 +171,8 @@ test('a demo page shows its own pages in frames, each with its stylesheet and im
 	expect(tab.errors).toEqual([]);
 }, 30_000);
 
-test('the 分享 button stays at the top right as it is, clear of the switch bar’s tabs and the title, on a phone and a desktop, and opens the board’s settings at the demo (#745)', async () => {
-	const { tab } = await loggedInChrome('demo-site-button');
+test('the 分享 button stays clear of the switch bar and opens the board in a new tab', async () => {
+	const { tab, debugPort } = await loggedInChrome('demo-site-button');
 	for (const width of [390, 1280]) {
 		await tab.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 600 });
 		await tab.navigate(`${proxy.origin}/demo/d3/`);
@@ -198,9 +198,32 @@ test('the 分享 button stays at the top right as it is, clear of the switch bar
 		expect(seen.box.width).toBeGreaterThan(60);
 		expect(seen.box.width).toBeLessThan(110);
 	}
+	const original = await tab.eval('location.href');
 	await tab.pointerClick('lat-demo-share');
-	await tab.until(`location.origin === ${JSON.stringify(proxy.origin)} && document.activeElement?.dataset?.demo === 'd3'`, 'the board’s settings at d3’s switch');
-	expect(await tab.eval(`({ open: document.querySelector('dialog[aria-labelledby="settings-title"]').open, marked: document.querySelector('li[aria-current="true"]')?.textContent.trim(), search: location.search })`)).toEqual({ open: true, marked: 'd3', search: '' });
+	const deadline = Date.now() + 10_000;
+	let opened: { webSocketDebuggerUrl: string } | undefined;
+	for (;;) {
+		const targets = (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()) as { type: string; url: string; webSocketDebuggerUrl: string }[];
+		opened = targets.find((target) =>
+			target.type === 'page' && (target.url === `${proxy.origin}/` || target.url === `${proxy.origin}/?demo-share=d3`));
+		if (opened) break;
+		if (Date.now() >= deadline) throw new Error('The share button did not open a tab on the board');
+		await sleep(25);
+	}
+	expect(await tab.eval('location.href')).toBe(original);
+	const socket = new WebSocket(opened.webSocketDebuggerUrl);
+	try {
+		await new Promise<void>((resolve, reject) => {
+			socket.addEventListener('open', () => resolve(), { once: true });
+			socket.addEventListener('error', () => reject(new Error('The board tab did not open')), { once: true });
+		});
+		const boardTab = new Tab(socket);
+		await boardTab.start();
+		await boardTab.until(`document.querySelector('dialog[aria-labelledby="settings-title"]')?.open && document.activeElement?.dataset?.demo === 'd3'`, 'the board’s settings at d3’s switch');
+		expect(await boardTab.eval(`({ marked: document.querySelector('li[aria-current="true"]')?.textContent.trim(), search: location.search })`)).toEqual({ marked: 'd3', search: '' });
+	} finally {
+		socket.close();
+	}
 }, 30_000);
 
 test('a board address naming a demo that is not published says so in settings; one naming no demo at all opens the board as usual (#745)', async () => {

@@ -14,6 +14,7 @@
         "board/src/instrumentation.server.ts",
         "board/src/hooks.server.ts",
         "board/src/routes/demo/**",
+        "board/src/routes/demo-preview/**",
         "board/src/routes/demo-login/**",
         "board/tests/https-proxy.ts",
         "skills/local/ui-choice-demo/scripts/demo.py",

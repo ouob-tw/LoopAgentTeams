@@ -251,9 +251,9 @@ test('a page error the pass reports is logged as the pass\'s, with no device', a
 	expect(line.device_id).toBeUndefined();
 });
 
-test('only the page and the streams stay not yet open; nothing else waits for a later ticket', () => {
+test('the board page, preview and streams are reserved for devices', () => {
 	const later = Object.entries(PASS_RULES).filter(([, [rule]]) => rule === 'later').map(([key]) => key);
-	expect(later.sort()).toEqual(['GET /', 'GET /api/agents/screen/events', 'GET /api/agents/transcript/events', 'GET /api/events', 'GET /api/transcript/events']);
+	expect(later.sort()).toEqual(['GET /', 'GET /api/agents/screen/events', 'GET /api/agents/transcript/events', 'GET /api/events', 'GET /api/transcript/events', 'GET /demo-preview/[...path]']);
 });
 
 test('a disabled or replaced pass gets 401 on its next request, saying only that', async () => {

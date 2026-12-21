@@ -112,6 +112,7 @@ export const TEST_DEVICE_RULES: Record<string, TestRule> = {
 	'POST /api/login/passkey-error': 'open'
 };
 
+// Preview GET and HEAD use the same read access as the board. Sharing stays a denied PUT above.
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 const refuse = (reason: string) => json({ ok: false, error: 'test_device', reason }, { status: 403 });

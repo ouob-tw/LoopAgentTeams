@@ -7,7 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { viaHttps, type AddressList } from './client-address.ts';
 import { log } from './log.ts';
 import { DEMO_HOST_PREFIX, DEMO_MARK, normalHost } from './demo-address.ts';
-import { isDemoPath, securityHeaders } from './security-headers.ts';
+import { DEMO_PREVIEW_ALLOW, demoPreviewRest, isDemoPath, isDemoPreviewRead, securityHeaders } from './security-headers.ts';
 
 export interface ConnectionSettings {
 	allowedSources: AddressList;
@@ -32,9 +32,19 @@ export function guardConnection(req: IncomingMessage, res: ServerResponse, setti
 	// Compared as URLs write hosts, so `:443` or upper case cannot slip by.
 	const demoHost = settings.demoHost !== null && normalHost(hostOf(req)) === settings.demoHost;
 	delete req.headers[DEMO_MARK];
-	const demo = demoHost ? 'site' : isDemoPath((req.url ?? '').split('?')[0]) ? 'sandbox' : null;
+	const path = (req.url ?? '').split('?')[0];
+	const preview = !demoHost && demoPreviewRest(path) !== null;
+	const allowed = settings.allowedSources.has(peer);
+	const previewWrite = allowed && preview && !isDemoPreviewRead(req.method);
+	const demo = demoHost ? 'site' : preview ? (previewWrite ? 'preview' : 'preview-private') : isDemoPath(path) ? 'sandbox' : null;
 	for (const [name, value] of securityHeaders(https, null, demo)) res.setHeader(name, value);
-	if (settings.allowedSources.has(peer)) {
+	if (allowed) {
+		// This endpoint never accepts a write. Answer before the framework's form-origin check.
+		if (previewWrite) {
+			res.writeHead(405, { allow: DEMO_PREVIEW_ALLOW });
+			res.end();
+			return false;
+		}
 		if (demoHost) {
 			req.url = DEMO_HOST_PREFIX + (req.url ?? '/');
 			req.headers[DEMO_MARK] = '1';

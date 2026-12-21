@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isSharedDemo, setDemoShared, sharedDemoList } from '#lib/server/demo-share.ts';
@@ -19,6 +19,58 @@ test('shares default off, survive rereading, and fail closed for a broken file',
 		writeFileSync(join(state, 'demo-share.json'), '{broken');
 		expect(sharedDemoList(state, site).every((demo) => !demo.shared)).toBe(true);
 		expect(isSharedDemo(state, site, 'first/index.html')).toBe(false);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test('published demos use the directory date and bounded HTML metadata, and follow the share URL priority', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'lat-demo-metadata-'));
+	const state = join(dir, 'state');
+	const site = join(dir, 'site');
+	mkdirSync(state);
+	mkdirSync(site);
+	const publishedAt = '2026-02-25T08:30:00.125Z';
+	const folderDate = new Date(publishedAt);
+	const htmlDate = new Date('2020-01-01T00:00:00Z');
+	const publish = (name: string, html?: string, date = folderDate) => {
+		const folder = join(site, name);
+		mkdirSync(folder);
+		if (html !== undefined) {
+			writeFileSync(join(folder, 'index.html'), html);
+			utimesSync(join(folder, 'index.html'), htmlDate, htmlDate);
+		}
+		utimesSync(folder, date, date);
+	};
+	try {
+		publish('titled', '<!-- <title>Wrong</title> --><TITLE>  示意 &amp; &#x7248;\n 次 </TITLE><h1>Fallback</h1>');
+		publish('heading', '<textarea><title>Wrong</title></textarea><div data-label="<title>Also wrong</title>"></div><h1 class="hero"> A <b>heading</b> </h1><h1>Later</h1>', new Date('2026-02-26T08:30:00Z'));
+		publish('truncated', '中'.repeat(5_462) + '<title>Past the byte limit</title>');
+		publish('missing');
+		publish('partial', '<title>' + 'a'.repeat(16_384) + '</title>');
+		publish('linked');
+		symlinkSync(join(site, 'titled', 'index.html'), join(site, 'linked', 'index.html'));
+		utimesSync(join(site, 'linked'), folderDate, folderDate);
+
+		const listed = sharedDemoList(state, site);
+		expect(listed.map((demo) => [demo.name, demo.title])).toEqual([
+			['heading', 'A heading'], ['linked', null], ['missing', null], ['partial', null], ['titled', '示意 & 版 次'], ['truncated', null]
+		]);
+		expect(listed.find((demo) => demo.name === 'titled')).toEqual({
+			name: 'titled', title: '示意 & 版 次', shared: false, publishedAt,
+			expiresAt: '2026-03-11T08:30:00.125Z', shareUrl: '/demo/titled/'
+		});
+		expect(setDemoShared(state, site, 'titled', true)).toBe(true);
+		expect(sharedDemoList(state, site, { board: 'https://board.example' })[0]).toMatchObject({
+			name: 'titled', shared: true, publishedAt, expiresAt: '2026-05-26T08:30:00.125Z', shareUrl: 'https://board.example/demo/titled/'
+		});
+		expect(sharedDemoList(state, site, { board: 'https://board.example', demo: 'https://demo.example' })[0].shareUrl).toBe('https://demo.example/titled/');
+		renameSync(join(site, 'titled'), join(dir, 'previous'));
+		publish('titled', '<h1>New version</h1>', new Date('2026-02-27T08:30:00Z'));
+		expect(sharedDemoList(state, site)[0]).toMatchObject({
+			name: 'titled', title: 'New version', shared: false,
+			publishedAt: '2026-02-27T08:30:00.000Z', expiresAt: '2026-03-13T08:30:00.000Z'
+		});
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

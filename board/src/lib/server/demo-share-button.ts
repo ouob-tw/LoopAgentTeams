@@ -53,7 +53,7 @@ export function shareButtonScript(name: string, button: ShareButton): string {
 	const label = button.shared ? '已分享' : '分享';
 	const markup =
 		`<style>${STYLE}</style>` +
-		`<a href="${demoShareHref(button.board, name)}" target="_top"${button.shared ? ' class="shared"' : ''} title="到看板設定分享">` +
+		`<a href="${demoShareHref(button.board, name)}" ${button.board ? 'target="_blank" rel="noopener"' : 'target="_top"'}${button.shared ? ' class="shared"' : ''} title="到看板設定分享">` +
 		`${button.shared ? SHARED_ICON : SHARE_ICON}<span>${label}</span></a>`;
 	return (
 		'<script>(function(){if(window.top!==window.self)return;' +
