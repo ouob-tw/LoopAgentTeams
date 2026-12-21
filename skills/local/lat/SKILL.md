@@ -16,20 +16,8 @@ description: Coordinate a LoopAgentTeams session when the user selects LAT or Lo
 9. Close the Spec when all children are closed with nothing FAIL or UNPROVEN in scope. ADRs for lasting decisions. Commits cite `#N`.
 10. Tell the user only questions, decisions and milestones. At closeout, run `preauth report`, `close-agent.py scan` and `session deactivate` (`--force-unfinished --reason` only if the user cancels open work). Report all three, including the [settlement count](references/questions.md).
 
-The last line of every turn: `DONE: <result>`, `DECIDE:`, or `NO REPLY: <status>` after `watch wait` or `watch alarm`.
+The last line of every turn: `DONE: <result>`, `DECIDE: <ID> r<N>`, or `NO REPLY: <status>` after `watch wait` or `watch alarm`.
 
-To ask the user or have them act, end the reply like this. The hook makes the card, blocks the ticket's row and starts the vote:
-
-```markdown
-## <question or action, 40 characters>
-<one sentence with ticket>
-
-- A. <option>（建議）
-- B. <option>
-
-DECIDE:
-```
-
-Actions need no options. End user-only checks with `DECIDE: user`. `DECIDE: row N` (or `none`) names the waiting row. [`L ask`](references/questions.md) covers ticket and Spec confirmation, `--action` and must_ask subjects; then `DECIDE: D1 r1`.
+Use [`L ask`](references/questions.md) to ask the user for a decision, information or action. End the reply with the pending ID and revision it prints, for example `DECIDE: D1 r1`. List multiple pending cards as `DECIDE: D1 r1, D2 r1`.
 
 /lat-handover changes controllers. Setup: [hook setup](references/hook-setup.md).

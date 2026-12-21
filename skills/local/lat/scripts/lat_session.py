@@ -404,8 +404,8 @@ def recover(record):
     here = Path(__file__).resolve()
     parts = [(here.parents[1] / 'SKILL.md').read_text()]
     try:
-        if cards := sys.modules.get('lat_stop_card'):
-            cards.sweep(Path(record['workspace']), record['session_id'])
+        from lat_stop_card import recover_cards
+        recover_cards(Path(record['workspace']), record['session_id'])
     except (OSError, ValueError) as error:
         parts.append(f'Question cards were not checked: {error}')
     try:
@@ -495,9 +495,7 @@ def hook(client):
             needed = lat_links.line(client, payload, lambda: stop_workspace(client, payload, path), path.parents[1],
                                     controller=active_workspace(path) is not None)
             output = lat_links.merge(output, needed, marker) if needed else output
-            cards = sys.modules.get('lat_stop_card')
-            # A reply whose cards are made is filed now: the link line that follows names no question.
-            defer_report = bool(needed and not (cards and cards.made))
+            defer_report = bool(needed)
         except Exception as error:  # noqa: BLE001 - a broken link check never holds the reply
             print(f'LAT ticket link check skipped: {error}', file=sys.stderr)
     if report:
@@ -564,24 +562,6 @@ def stop_workspace(client, payload, path):
     return active_workspace(path) or root(client == 'claude' and os.environ.get('CLAUDE_PROJECT_DIR') or payload.get('cwd'))
 
 
-def reopen_for_label(client, payload, record):
-    """A controller that closed LAT and then asks with `DECIDE:` still has work: start LAT again so the
-    question gets its card (#974). A controller that handed over stays closed."""
-    if (payload.get('hook_event_name') != 'Stop' or record.get('status') != 'inactive'
-            or record.get('successor_session') or (record.get('version'), record.get('client')) != (2, client)
-            or not (cards := sys.modules.get('lat_stop_card'))):
-        return False
-    import lat_autostart
-    lines = (payload.get('last_assistant_message') or '').rstrip().splitlines()
-    tag, separator, summary = lines[-1].partition(':') if lines else ('', '', '')
-    if not separator or tag != 'DECIDE' or not cards.asks(summary):
-        return False
-    started, text = lat_autostart.activate(client, payload['session_id'], Path(record['workspace']))
-    if not started:
-        print(text, file=sys.stderr)
-    return started
-
-
 def route(client, payload):
     sid = payload.get('session_id')
     path = session_path(client, sid)
@@ -589,8 +569,6 @@ def route(client, payload):
         record = json.loads(path.read_text())
     except FileNotFoundError:
         record = {}
-    if reopen_for_label(client, payload, record):
-        record = json.loads(path.read_text())
     if (record.get('version'), record.get('client'), record.get('session_id'),
             record.get('status')) != (2, client, sid, 'active'):
         import lat_autostart
@@ -614,18 +592,12 @@ def route(client, payload):
             print(f'LAT branch reminder skipped: {error}', file=sys.stderr)
         return close_check(record, payload)
     if payload.get('hook_event_name') == 'Stop':
-        cards = sys.modules.get('lat_stop_card')
         try:
-            if cards:
-                cards.sweep(Path(record['workspace']), sid)
             reason = stop_reason(payload.get('last_assistant_message'), record, payload.get('stop_hook_active'))
         except (OSError, ValueError) as error:
             reason = str(error)
         if reason:
             print(json.dumps(dict(decision='block', reason=reason), ensure_ascii=False))
-        elif cards and cards.made:
-            payload['last_assistant_message'] = cards.announced(payload['last_assistant_message'])
-            print(json.dumps(dict(systemMessage=cards.note()), ensure_ascii=False))
 
 
 # Wording in a `NO REPLY:` summary line that asks the user to act (#813): `請…` opening a
@@ -821,8 +793,8 @@ def unannounced(summary, record, message):
     probability = decision_probability(message)
     asks_user = USER_REQUEST.search(summary) if probability is None else probability >= 0.5
     if asks_user:
-        return ('Put what the user must do or decide above the last line and end with DECIDE: alone; the hook makes '
-                'the card. Or name the previously announced pending question.')
+        return ('Publish a question with L ask (--category help --tried TEXT for help), then use '
+                'DECIDE: <ID> r<N>, or name the previously announced pending question.')
 
 
 def done_decision_check(record, message):
@@ -834,21 +806,17 @@ def done_decision_check(record, message):
     probability = decision_probability(message)
     if probability is None or probability < 0.7:
         return None
-    return ('Put what the user must do or decide above the last line and end this turn with DECIDE: alone; '
-            'the hook makes the card.')
+    return ('Publish a question with L ask (--category help --tried TEXT for help) '
+            'and end this turn with DECIDE: <ID> r<N>.')
 
 
 def stop_reason(message, record, repeat):
     lines = message.rstrip().splitlines() if isinstance(message, str) else []
     tag, separator, summary = lines[-1].partition(':') if lines else ('', '', '')
     if not separator or tag not in ('DONE', 'DECIDE', 'NO REPLY'):
-        return 'End the last nonblank line with a labeled report (DONE:, DECIDE: or NO REPLY:).'
+        return 'End the last nonblank line with DONE:, DECIDE: <ID> r<N>, or NO REPLY:.'
     state = Path(record['workspace']) / '.lat/v2'
-    cards = sys.modules.get('lat_stop_card')
-    new_card = tag == 'DECIDE' and cards and cards.asks(summary)
-    if new_card:
-        reason = None
-    elif tag == 'DECIDE':
+    if tag == 'DECIDE':
         reason = check_questions(state, record, summary, repeat, message)
     elif tag == 'NO REPLY':
         reason = check_wait(state, record) or unannounced(summary, record, message)
@@ -865,15 +833,6 @@ def stop_reason(message, record, repeat):
         if not duty_path(record['session_id']).is_file():
             return (f"Register the board duty with session duty --client {record['client']} "
                     f"--workspace {shlex.quote(record['workspace'])} --text TEXT --expected RESULT")
-    if new_card:
-        # Cards come last, so a turn held for another reason never leaves one behind.
-        reason = cards.label(record, message, summary)
-        if cards.made:
-            names = ', '.join(f'{key} r1' for key in cards.made)
-            reason = check_questions(state, record, names, repeat, message) or reason
-            write(session_path(record['client'], record['session_id']), record)
-            cards.start_votes(record)
-        return reason
     if tag == 'DECIDE':
         write(session_path(record['client'], record['session_id']), record)
 
@@ -887,7 +846,8 @@ def check_questions(state, record, summary, repeat, message):
     for item in re.split(r'[,，、]', summary):
         pair = re.fullmatch(r'([A-Za-z0-9_.-]+)[ \t]+(r[0-9]+)', item.strip())
         if not pair:
-            return 'List every pending ID with its revision, e.g. DECIDE: D1 r1, D2 r2.'
+            return ('Publish a question with L ask, then list every pending ID with its revision, '
+                    'e.g. DECIDE: D1 r1, D2 r2.')
         identifier, revision = pair.groups()
         ask = sys.modules.get('lat_ask')
         path = ask.decision(workspace, identifier) if ask else state.parent / 'decisions' / f'{identifier}.md'
