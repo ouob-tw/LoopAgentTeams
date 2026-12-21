@@ -71,7 +71,7 @@ afterAll(async () => {
 
 /** The two strips: the page of the controller Herdr runs, with its seven tabs, and an agent's, with three; the pre-authorization tab has no count. */
 const PAGES = [
-	{ page: 'controller', search: '?agent=s-lead', ids: ['transcript', 'screen', 'reports', 'ledger', 'sent', 'preauth', 'log'], counts: 4, prefix: 'tab-' },
+	{ page: 'controller', search: '?agent=s-lead', ids: ['transcript', 'review', 'screen', 'ledger', 'sent', 'preauth', 'log'], counts: 4, prefix: 'tab-' },
 	{ page: 'agent', search: '?agent=s-plain', ids: ['transcript', 'screen', 'log'], counts: 1, prefix: 'agent-tab-' }
 ] as const;
 
@@ -225,10 +225,10 @@ test.skipIf(!CHROME)('opening a report from the controller page brings the conve
 	await visit('?agent=s-lead', 390, 24);
 	await tab.until(`document.querySelectorAll('.tabbar [role="tab"] small').length === 4`, 'the tab strip and its counts');
 	// Clicked until its panel shows: a click before the page is ready does nothing.
-	await tab.until(`(document.querySelector('#tab-reports').click(), !!document.querySelector('#panel-reports:not([hidden]) button.main'))`, 'the reports');
+	await tab.until(`(document.querySelector('#tab-review').click(), !!document.querySelector('#panel-review:not([hidden]) button.main'))`, 'the reports');
 	await tab.eval(`document.querySelector('.tabbar [role="tablist"]').scrollLeft = 1e6`);
 	expect(shownWhole(await strip(), 'transcript')).toBe(false);
-	await tab.eval(`document.querySelector('#panel-reports button.main').click()`);
+	await tab.eval(`document.querySelector('#panel-review button.main').click()`);
 	await tab.until(`document.querySelector('#tab-transcript').getAttribute('aria-selected') === 'true'`, 'the conversation open');
 	await untilShownWhole('transcript');
 }, 60_000);
@@ -265,7 +265,7 @@ test.skipIf(!CHROME)('counts that arrive after the last tab opened bring it back
 	const before = (await strip()).strip.scrollLeft;
 	fixture.report('s-lead', { tag: 'DONE', summary: '交付第二張票', hcom_name: 'lead', workspace: fixture.listed()[0].workspace });
 	await fixture.refresh(cookie);
-	await tab.until(`document.querySelector('#tab-reports small')?.textContent === '2'`, 'the report count up by one');
+	await tab.until(`document.querySelector('#tab-review small')?.textContent === '2'`, 'the report count up by one');
 	await Bun.sleep(300);
 	expect((await strip()).strip.scrollLeft).toBe(before);
 	expect(shownWhole(await strip(), 'log')).toBe(false);

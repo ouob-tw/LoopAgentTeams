@@ -1,6 +1,6 @@
 // The 回顧 tab lists the round's advisor settlements without an unattended grant (#984): the tab
 // shows once any exists, each row has its question, the chosen answer, every advisor's reason and
-// 推翻; the tab's number counts the ones not opened and drops when one is. At 1280 and 390 wide,
+// 推翻, with the last 7 days' reports under them; the tab's number counts the ones not opened and drops when one is. At 1280 and 390 wide,
 // dark and light, nothing scrolls sideways and text is 16px or more. With LAT_BOARD_SHOTS set
 // every look is saved there. Skipped when the host has no Chrome.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -81,12 +81,25 @@ test.skipIf(!CHROME)('a settlement outside unattended mode brings the tab, its c
 	await tab.until(`${text(TAB)}.replace(/\\s+/g, '') === '回顧1'`, 'the count dropping once one was opened');
 	expect(await tab.eval(`!!document.querySelector('.delegated-strip')`)).toBe(false);
 
+	// Reports of the last 7 days sit under the settlements (D123); the separate 回報 tab is gone.
+	expect(await tab.eval(`!!document.querySelector('[data-tab="reports"]')`)).toBe(false);
+	fixture.report(luna.session_id, { tag: 'DONE', summary: '交付第一張票', hcom_name: 'luna', workspace: luna.workspace });
+	await tab.until(`!!document.querySelector('${PANEL} [data-group="reports"]')`, 'the reports listed under the review');
+	expect(await tab.eval<string[]>(`[...document.querySelectorAll('${PANEL} [data-group]')].map((entry) => entry.dataset.group)`)).toEqual(['settlements', 'reports']);
+	expect(await tab.eval<string>(text(`${PANEL} [data-group="reports"]`))).toContain('交付第一張票');
+	await tab.until(`${text(TAB)}.replace(/\\s+/g, '') === '回顧2'`, 'the report counted with the unopened settlement');
+	await tab.eval(`document.querySelector('${PANEL} [data-group="reports"] button.main').click()`);
+	await tab.until(`document.querySelector('#tab-transcript').getAttribute('aria-selected') === 'true'`, 'the report opened in the conversation');
+	await tab.eval(`document.querySelector('${TAB}').click()`);
+	await tab.until(`!!document.querySelector('${PANEL} [data-group="settlements"]')`, 'back on the review');
+
 	expect(await tab.eval(NO_SIDEWAYS)).toBe(true);
-	expect(await tab.eval<number>(`Math.min(...[...document.querySelectorAll('${PANEL}, ${PANEL} *')].filter((node) => node.offsetParent !== null && [...node.childNodes].some((child) => child.nodeType === 3 && child.textContent.trim())).map((node) => parseFloat(getComputedStyle(node).fontSize)))`)).toBeGreaterThanOrEqual(16);
+	// The report rows are the shared ItemRow, whose small labels predate this tab.
+	expect(await tab.eval<number>(`Math.min(...[...document.querySelectorAll('${PANEL} [data-group="settlements"], ${PANEL} [data-group="settlements"] *')].filter((node) => node.offsetParent !== null && [...node.childNodes].some((child) => child.nodeType === 3 && child.textContent.trim())).map((node) => parseFloat(getComputedStyle(node).fontSize)))`)).toBeGreaterThanOrEqual(16);
 	for (const scheme of ['dark', 'light'] as const) {
 		await tab.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
 		await tab.until(`document.documentElement.dataset.theme === ${JSON.stringify(scheme)}`, `the ${scheme} theme`);
-		await shot(tab, `settlements-1280-${scheme}`, { box: `${PANEL} [data-group="settlements"]` });
-		await shot(tab, `settlements-390-${scheme}`, { phone: true, box: `${PANEL} [data-group="settlements"]`, back: WIDE });
+		await shot(tab, `settlements-1280-${scheme}`, { box: `${PANEL} [data-group="reports"]` });
+		await shot(tab, `settlements-390-${scheme}`, { phone: true, box: `${PANEL} [data-group="reports"]`, back: WIDE });
 	}
 });

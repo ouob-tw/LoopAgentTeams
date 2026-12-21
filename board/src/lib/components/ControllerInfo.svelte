@@ -34,7 +34,6 @@
 	import LedgerTab from './LedgerTab.svelte';
 	import PendingQuestions from './PendingQuestions.svelte';
 	import RecordTabs from './RecordTabs.svelte';
-	import ReportList from './ReportList.svelte';
 	import ReviewPanel from './ReviewPanel.svelte';
 	import ScreenBar from './ScreenBar.svelte';
 	import ScreenPanel from './ScreenPanel.svelte';
@@ -109,7 +108,7 @@
 	let usage = $state<Usage | null>(null);
 	const shown = $derived(usage && controller.running ? usage : null);
 
-	type Tab = 'transcript' | 'review' | 'screen' | 'reports' | 'ledger' | 'sent' | 'preauth' | 'log';
+	type Tab = 'transcript' | 'review' | 'screen' | 'ledger' | 'sent' | 'preauth' | 'log';
 	let tab = $state<Tab>('transcript');
 	/** On a 終端分頁 with a screen, the status card, its buttons and its questions fold into one line. */
 	const folded = $derived(tab === 'screen' && !!paneAgent?.inHerdr);
@@ -129,9 +128,9 @@
 	const tabs = $derived([
 		{ id: 'transcript', label: '對話紀錄', count: null },
 		// A failed read keeps the tab, so a slow poll never throws the user off it.
-		...(reviewSummary?.state === 'ok' || reviewSummary?.state === 'error' ? [{ id: 'review', label: '回顧', count: reviewTabCount(controller, !takesAnswers(controller)) } as const] : []),
+		// The reports of the last 7 days sit under the review (D123), so they bring the tab too.
+		...(reviewSummary?.state === 'ok' || reviewSummary?.state === 'error' || reports.length ? [{ id: 'review', label: '回顧', count: (reviewTabCount(controller, !takesAnswers(controller)) ?? 0) + reports.length } as const] : []),
 		{ id: 'screen', label: '終端', count: null },
-		{ id: 'reports', label: '回報', count: reports.length },
 		{ id: 'ledger', label: '工作總表', count: controller.ledger.state === 'ok' ? controller.ledger.tickets.length : null },
 		{ id: 'sent', label: '送出紀錄', count: messaging.sent[controller.id]?.length ?? null },
 		{ id: 'preauth', label: '預先授權', count: null },
@@ -210,11 +209,9 @@
 		{#if id === 'transcript'}
 			<Transcript {controller} folder={controller.workspace} {asks} {reports} questions={withAnswered(questions, answered)} {questionCards} {reportCard} {target} {opens} {onplaced} {onunplaced} {card} {copy} {sentLook} {onseen} onsentdone={() => (sentLook = null)} bind:usage />
 		{:else if id === 'review'}
-			{#key controller.id}<ReviewPanel {controller} {questions} {onopen} />{/key}
+			{#key controller.id}<ReviewPanel {controller} {questions} {reports} {onopen} />{/key}
 		{:else if id === 'screen'}
 			<ScreenPanel agentId={paneAgent?.id ?? controller.id} active={tab === 'screen'} unavailable={paneAgent?.inHerdr ? null : controller.eventWait ? EVENT_WAIT_REASON : controller.status === 'closed' ? SCREEN_CLOSED_TEXT : SCREEN_NOT_LISTED_TEXT} />
-		{:else if id === 'reports'}
-			<ReportList {reports} {onopen} />
 		{:else if id === 'ledger'}
 			<LedgerTab {controller} active={tab === 'ledger'} />
 		{:else if id === 'sent'}

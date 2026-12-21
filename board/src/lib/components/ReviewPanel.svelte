@@ -13,18 +13,22 @@
 	import { delegatedOf, seenKey, settlementsOf, type DelegatedCard } from '#lib/board/delegated.ts';
 	import { askedLabel, reviewGroups, settledLabel, type AskedQuestion, type Review, type ReviewGoal } from '#lib/board/review.ts';
 	import { summaryPlain } from '#lib/board/summary-links.ts';
-	import { needsWake, takesAnswers, type Controller, type InboxItem, type InboxQuestion } from '#lib/board/types.ts';
+	import { needsWake, takesAnswers, type Controller, type InboxItem, type InboxQuestion, type InboxReport } from '#lib/board/types.ts';
 	import DelegatedRow from './DelegatedRow.svelte';
+	import ReportList from './ReportList.svelte';
 
 	let {
 		controller,
 		questions = [],
+		reports = [],
 		onopen
 	}: {
 		controller: Controller;
 		/** The controller's questions in the inbox: a question asked during the grant and still
 		 *  waiting leads to its card. */
 		questions?: InboxQuestion[];
+		/** The controller's reports of the last 7 days (D123): listed under the review, each opening its card. */
+		reports?: InboxReport[];
 		onopen?: (item: InboxItem) => void;
 	} = $props();
 
@@ -32,6 +36,8 @@
 	const wake = $derived(needsWake(controller));
 	const summary = $derived(controller.unattended.state === 'error' ? null : (controller.unattended.review ?? null));
 	/** Changes whenever the review's content does. */
+	/** A round with only reports has no review to read. */
+	const hasReview = $derived(summary?.state === 'ok' || summary?.state === 'error');
 	const written = $derived(summary?.state === 'ok' ? String(summary.stamp) : null);
 
 	let review = $state<Review | null>(null);
@@ -57,7 +63,7 @@
 	}
 	$effect(() => {
 		void written;
-		void load(controller.id);
+		if (hasReview) void load(controller.id);
 	});
 
 	/** The controller page's cards, with whether the user has opened each one; a grant ending takes them off it. */
@@ -102,10 +108,12 @@
 {/snippet}
 
 <section class="review" aria-label="回顧">
-	{#if problem}
+	{#if hasReview && problem}
 		<p class="failed" role="alert">{problem}</p>
 	{/if}
-	{#if !review || !groups}
+	{#if !hasReview}
+		<!-- Only reports: nothing to read above them. -->
+	{:else if !review || !groups}
 		{#if !problem}<p class="note">讀取中…</p>{/if}
 	{:else}
 		{#if current}
@@ -196,7 +204,13 @@
 				</ul>
 			</div>
 		{/if}
-		{#if nothing}<p class="note">還沒有要看的項目。</p>{/if}
+		{#if nothing && !reports.length}<p class="note">還沒有要看的項目。</p>{/if}
+	{/if}
+	{#if reports.length && onopen}
+		<div class="group" data-group="reports">
+			<h4>近 7 天回報 <span class="count">{reports.length}</span></h4>
+			<ReportList {reports} {onopen} />
+		</div>
 	{/if}
 </section>
 
@@ -217,7 +231,9 @@
 		color: var(--muted);
 	}
 	.group + .group,
-	.group + .unread {
+	.group + .unread,
+	.unread + .group,
+	.review > .group:not(:first-child) {
 		margin-top: 1.2rem;
 	}
 	h4 {
