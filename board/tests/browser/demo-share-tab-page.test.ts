@@ -290,14 +290,18 @@ test('a preview whose frame does not load in 10 seconds is failed, and 重試預
 	await previewShows(tab, 'd2', 'preview body d2');
 	await tab.navigate(`${fixture.url}/?tab=demos`);
 	await tab.boardStarted();
+	// The demo list is fetched separately after the board starts.
+	const card = `${ROWS}[data-demo="d1"]`;
+	await tab.until(`!!document.querySelector('${card}')`, 'the d1 demo card');
 	// Hold the frame's own request (the HEAD check goes through first).
 	await tab.send('Fetch.enable', { patterns: [{ urlPattern: '*/demo-preview/d1/*', requestStage: 'Request' }] });
 	tab.paused.length = 0;
-	await tab.eval(`document.querySelector('${ROWS}[data-demo="d1"]').click()`);
+	await tab.eval(`document.querySelector('${card}').click()`);
 	const deadline = Date.now() + 10_000;
 	while (tab.paused.length < 1 && Date.now() < deadline) await sleep(20);
 	// The first held request is the HEAD check: let it through; the frame's GET stays held.
 	await tab.send('Fetch.continueRequest', { requestId: tab.paused.shift()! });
+	await tab.until(`!!document.querySelector('${DETAIL} iframe.hidden[src="/demo-preview/d1/"]')`, 'the d1 preview frame to start loading');
 	await tab.until(`!!document.querySelector('${DETAIL} .preview [role="alert"]')`, 'the timeout notice', 20_000);
 	expect(await tab.eval<string>(`document.querySelector('${DETAIL} .preview [role="alert"]').innerText`)).toContain('無法載入預覽');
 	await tab.send('Fetch.disable');
