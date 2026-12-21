@@ -9,7 +9,7 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates curl dbus-bin dbus-daemon git iproute2 openssl procps \
+      ca-certificates curl dbus-bin dbus-daemon ffmpeg git iproute2 openssl procps \
       python3-dbus python3-gi ripgrep rsync unzip \
       fonts-liberation fonts-noto-cjk \
       libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 \
@@ -23,11 +23,11 @@ RUN apt-get update \
 RUN groupadd --gid 1000 suite-gate \
  && useradd --uid 1000 --gid 1000 --no-create-home --home-dir /tmp/suite-gate-home suite-gate
 
-# Both receiving hosts are Linux x86-64. Keep the tested browser and its download fixed.
+# Match the Chrome series used by the board's private Secret Service test.
 RUN curl --fail --silent --show-error --location --retry 3 \
-      https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-linux64.zip \
+      https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/linux64/chrome-linux64.zip \
       --output /tmp/chrome.zip \
- && printf '%s  /tmp/chrome.zip\n' 6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb \
+ && printf '%s  /tmp/chrome.zip\n' 6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7 \
       | sha256sum --check \
  && unzip -q /tmp/chrome.zip -d /opt \
  && rm /tmp/chrome.zip \
