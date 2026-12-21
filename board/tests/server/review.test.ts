@@ -73,7 +73,7 @@ test('not logged in, or for a controller the board does not list, nothing is rea
 });
 
 test('a round with no grant and one with a grant but no items have no review: the tab is not shown', async () => {
-	expect(await summary()).toBeUndefined();
+	expect(await summary()).toEqual({ state: 'none' });
 	expect(await readReview()).toEqual({ status: 200, review: null });
 	expect((await grant({ op: 'create', ...FORM })).status).toBe(200);
 	expect(await summary()).toEqual({ state: 'none' });
