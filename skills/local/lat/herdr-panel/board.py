@@ -237,7 +237,10 @@ def board_controllers(*, config_dir=None, state_dir=None):
         # The state cannot be used at all; the question files still tell what is owed.
         pending = {}
     controllers = []
-    for binding in controller_bindings(config_dir=config_dir):
+    for binding in controller_bindings(config_dir=config_dir, include_inactive=True):
+        if binding.get("session_status") == "inactive":
+            controllers.append({**binding, "notification_pending": False, "error": None, "questions": []})
+            continue
         controller = {
             **binding,
             "notification_pending": (
@@ -641,7 +644,7 @@ def board_find_answer(request_id, *, config_dir=None):
     """
     unreadable = []
     seen = set()
-    for binding in controller_bindings(config_dir=config_dir):
+    for binding in controller_bindings(config_dir=config_dir, include_inactive=True):
         try:
             decisions = _binding_decisions_path(binding)
         except (KeyError, TypeError, ValueError, OSError):

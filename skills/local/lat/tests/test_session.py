@@ -647,7 +647,7 @@ class BoardBinding(unittest.TestCase):
         items = data if isinstance(data, list) else next(v for v in data.values() if isinstance(v, list))
         return [item.get('hcom_name') or item.get('name') for item in items]
 
-    def test_inside_herdr_activate_binds_once_and_deactivate_unbinds(self):
+    def test_inside_herdr_activate_keeps_binding_after_deactivate_until_board_close(self):
         self.in_herdr()
         self.cli_full('activate')
         self.assertEqual(self.names(), ['ctl'])
@@ -658,6 +658,27 @@ class BoardBinding(unittest.TestCase):
                           binding['herdr_workspace'], binding['herdr_tab'], binding['herdr_pane']),
                          ('ctl', 'codex', str(self.home.resolve()), 'w1', 't1', 'p1'))
         self.cli_full('deactivate')
+        self.assertEqual(self.names(), ['ctl'])
+        self.assertEqual(json.loads(Path(self.cli_full('deactivate').stdout.strip()).read_text())['status'], 'inactive')
+        close = subprocess.run(
+            [sys.executable, SKILL / 'herdr-panel/lat_panel.py', 'board', 'close-controller',
+             '--session-id=session1'], env=self.env, cwd=self.home, text=True,
+            capture_output=True, check=True,
+        )
+        self.assertEqual(json.loads(close.stdout)['status'], 'unbound')
+        self.assertEqual(self.names(), [])
+
+    def test_board_close_ends_an_active_session_as_user_close(self):
+        self.in_herdr()
+        self.cli_full('activate')
+        close = subprocess.run(
+            [sys.executable, SKILL / 'herdr-panel/lat_panel.py', 'board', 'close-controller',
+             '--session-id=session1'], env=self.env, cwd=self.home, text=True,
+            capture_output=True, check=True,
+        )
+        self.assertEqual(json.loads(close.stdout)['status'], 'closed')
+        record = json.loads((self.home / 'lat2/sessions/codex-session1.json').read_text())
+        self.assertEqual((record['status'], record['force_reason']), ('inactive', 'user-close'))
         self.assertEqual(self.names(), [])
 
     def test_tagged_controller_binds_the_name_its_questions_file_uses(self):

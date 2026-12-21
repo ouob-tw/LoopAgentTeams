@@ -113,7 +113,7 @@ async function attempt(board: Board, controllerId: string, rawText: string) {
 	let reason: string | null;
 	if (!registry.ok) {
 		reason = `無法確認主控是否仍啟用，沒有送出：${registry.reason}`;
-	} else if (!binding) {
+	} else if (!binding || binding.session_status === 'inactive') {
 		// The pages may still show it as running; the re-read also tells them otherwise.
 		const known = (await board.refresh()).controllers.find((candidate) => candidate.id === controllerId);
 		hcomName = known?.hcomName ?? '';

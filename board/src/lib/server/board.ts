@@ -667,6 +667,9 @@ function createBoard(): Board {
 			active: lastActive,
 			helperError: helper.ok ? null : helper.reason,
 			reportFiles: reports.files,
+			userClosedControllers: log instanceof Error ? sources?.userClosedControllers : new Set(
+				log.lines.flatMap((entry) => entry.kind === 'agent-action' && entry.action === 'close' && entry.ok && entry.controllerClosed ? [entry.agentId] : [])
+			),
 			duties: reports.duties,
 			reportsError: reports.error,
 			running: lastRunning,

@@ -40,6 +40,8 @@ export interface AgentAction {
 	 *  ask's questions with their answers; null for an interrupt, a close or a pause. */
 	text: string | null;
 	ok: boolean;
+	/** The user removed this LAT controller's binding after its pane was gone. */
+	controllerClosed?: true;
 	/** Why it was not done; null when it was. */
 	error: string | null;
 	/** Set on a permission switch. */

@@ -26,6 +26,7 @@ import { killAgent, listAgents, stopAgent, type HcomAgent } from './hcom.ts';
 import { countKeys, type KeyCounts, type KeyInput, type KeyResult, type KeysResponse } from '../board/screen.ts';
 import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgents, paneExists, paneProcess, sendPaneInput, type HerdrAct } from './herdr.ts';
 import { recover, readScreenSoon } from './screen.ts';
+import { closeController as closeLatController } from './helper.ts';
 import { clearOrdinaryPause, clearPause, isConnected, linkedAgain, pausing, readPauses, writePause, type PauseRecord } from './paused.ts';
 import { judgeHooks, relinkable } from './process-hooks.ts';
 import { inject, queued, typedText } from './send.ts';
@@ -87,12 +88,15 @@ function herdrReason(act: Extract<HerdrAct, { ok: false }>, action: Exclude<Agen
 /** One action on an agent listed in Herdr's list as read now, logged in the sent log either way.
  *  Refused while the agent has a model switch open. Every source is read again first (`listedNow`),
  *  but for `keys`, which reads only Herdr's agent list (`inHerdrNow`): presses come fast, one after another. */
+type ActionResult = { route: AgentAction['route']; reason: string | null; text?: string; permission?: PermissionSwitch; keys?: KeyCounts; controllerClosed?: true };
+
 export async function attempt(
 	board: Board,
 	agentId: string,
 	action: AgentActionKind,
 	text: string | null,
-	act: (agent: Agent) => Promise<{ route: AgentAction['route']; reason: string | null; text?: string; permission?: PermissionSwitch; keys?: KeyCounts }>
+	act: (agent: Agent) => Promise<ActionResult>,
+	onGone?: () => Promise<ActionResult | null>
 ): Promise<{ status: number; body: AgentActionResponse; gone: boolean }> {
 	const listed = await (action === 'keys' ? inHerdrNow : listedNow)(board, agentId);
 	let status = 409;
@@ -100,12 +104,20 @@ export async function attempt(
 	let reason: string | null;
 	let permission: PermissionSwitch | undefined;
 	let keys: KeyCounts | undefined;
-	if ('reason' in listed) reason = listed.reason;
+	let controllerClosed: true | undefined;
+	if ('reason' in listed) {
+		reason = listed.reason;
+		const done = reason === AGENT_GONE_REASON && !listed.agent?.switch ? await onGone?.() : null;
+		if (done) {
+			({ reason, controllerClosed } = done);
+			status = reason ? 502 : 200;
+		}
+	}
 	// Its open model switch comes first: only continued or given up until it is over.
 	else if (listed.agent.switch) reason = AGENT_SWITCH_UNFINISHED_REASON;
 	else {
 		const done = await act(listed.agent);
-		({ route, reason, permission, keys } = done);
+		({ route, reason, permission, keys, controllerClosed } = done);
 		// What was typed, when the action itself decided it.
 		text = done.text ?? text;
 		if (route) status = reason ? 502 : 200;
@@ -122,6 +134,7 @@ export async function attempt(
 		text,
 		ok: reason === null,
 		error: reason,
+		...(controllerClosed && { controllerClosed }),
 		...(permission && { permission }),
 		...(keys && { keys })
 	};
@@ -259,9 +272,21 @@ async function hcomTarget(board: Board, name: string, pane: string): Promise<{ p
  * pane is gone; the list is read again then, so it leaves the tab at once. Queued like a send, and
  * with every other close that may take a workspace's last pane.
  */
-export function closeAgent(board: Board, agentId: string) {
-	return queued(agentId, () =>
-		attempt(board, agentId, 'close', null, async (agent) => {
+export function closeAgent(board: Board, agentId: string, { userClose = false } = {}) {
+	return queued(agentId, async () => {
+		const finishController = async (): Promise<Pick<ActionResult, 'reason' | 'controllerClosed'>> => {
+			const result = await closeLatController(board.config, agentId);
+			return result.status === 'error'
+				? { reason: `LAT 主控關閉失敗：${result.reason ?? '未知錯誤'}` }
+				: { reason: null, controllerClosed: true };
+		};
+		const bindingForClose = async () => {
+			const sources = await board.sources();
+			return !sources.helperError && !eventRecordNow(board, agentId)
+				? sources.active.find((binding) => binding.session_id === agentId)
+				: undefined;
+		};
+		const result = await attempt(board, agentId, 'close', null, async (agent) => {
 			const pane = agent.herdr.pane;
 			// Neither the pane Herdr lists it in nor the one hcom has for it may be the board's own.
 			if (isOwnPane(board.config, pane)) return { route: null, reason: AGENT_OWN_PANE_REASON };
@@ -329,16 +354,28 @@ export function closeAgent(board: Board, agentId: string) {
 				}
 				const closed = await paneGone(board, pane);
 				if (closed !== true) return { route, reason: `已送出關閉指令，但無法確認已關閉：${closed}；請到 Herdr 查看。${cmdTabNote}` };
+				const controller = userClose && await bindingForClose() ? await finishController() : { reason: null };
+				if (controller.reason) return { route, reason: controller.reason + cmdTabNote };
 				// A paused one is over: nothing is left to resume. One that cannot be removed now goes at a read, its pane gone.
 				// A 事件等待 record stays: its controller is closed to wait for its event task (#764).
 				try {
 					clearOrdinaryPause(board.config.pausedDir, agentId);
 				} catch {}
-				await board.refresh();
-				return { route, reason: null };
+				if (!controller.controllerClosed) await board.refresh();
+				return { route, ...controller };
 			});
-		})
-	);
+		}, userClose ? async () => {
+			const binding = await bindingForClose();
+			if (!binding || isOwnPane(board.config, binding.herdr_pane)) return null;
+			const sources = await board.sources();
+			if (sources.hcomError || sources.running?.has(agentId) || sources.paused.has(agentId)) return null;
+			const pane = await paneExists(board.config, binding.herdr_pane);
+			if ('reason' in pane || pane.exists) return null;
+			return { route: null, ...await finishController() };
+		} : undefined);
+		if (result.body.entry.controllerClosed) await board.refresh();
+		return result;
+	});
 }
 
 /** Why a close of one hcom has no PID for stops when Herdr has it in another pane than it was asked for. */

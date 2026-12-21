@@ -10,7 +10,7 @@ import sys
 here = Path(__file__).resolve().parent
 sys.path[:0] = [str(here), str(here.parent / 'scripts')]
 import bindings
-from bindings import (bind_controller, unbind_controller, resolve_session_binding, resolve_binding,
+from bindings import (bind_controller, unbind_controller, close_controller, resolve_session_binding, resolve_binding,
                       controller_bindings, list_bindings, mark_notification_pending, mark_submit_notification_pending,
                       notification_is_pending, record_submitted_answers, refresh_status_display,
                       send_pending_notification)
@@ -114,6 +114,9 @@ def _run_board(args):
         elif args.board_command == "review":
             result = board_review(args.workspace, args.session_id, args.seconds)
             code = 0 if result["status"] == "ok" else 1
+        elif args.board_command == "close-controller":
+            result = close_controller(args.session_id)
+            code = 0
         elif args.board_command == "unattended-settings":
             result, code = settings.unattended_settings(args.project), 0
         elif args.board_command == "unattended-settings-write":
@@ -230,6 +233,8 @@ def _build_parser():
     review.add_argument("--workspace", required=True, type=Path)
     review.add_argument("--session-id", required=True)
     review.add_argument("--seconds", type=float, default=LEDGERS_SECONDS)
+    close_controller_parser = board_commands.add_parser("close-controller")
+    close_controller_parser.add_argument("--session-id", required=True)
     unattended_settings = board_commands.add_parser("unattended-settings")
     unattended_settings.add_argument("--project", type=Path, action="append", default=[])
     unattended_settings.add_argument("--seconds", type=float, default=UNATTENDED_WRITE_SECONDS)

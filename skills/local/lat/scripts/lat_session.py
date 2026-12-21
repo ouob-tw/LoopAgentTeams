@@ -266,6 +266,18 @@ def board_unbind(sid):
         print(f'Retired, but board unbinding failed: {error!r}', file=sys.stderr)
 
 
+def user_close(path, record):
+    """End an active controller under its session lock."""
+    if record.get('status') != 'active':
+        return False
+    import lat_ask
+    lat_ask.close_grant(Path(record['workspace']), record['session_id'],
+                        record.get('round', 1), 'user-close')
+    write(path, dict(record, status='inactive', force_reason='user-close'))
+    clear_start(path)
+    return True
+
+
 def session(args):
     if args.action == 'setup-project':
         return project_setup(args.workspace.resolve(strict=True))
@@ -356,7 +368,6 @@ def session_change(args, sid, path):
             print(settlements, file=sys.stderr)
             write(path, dict(record, status='inactive', force_reason=args.reason, delivery_error=reason))
             clear_start(path)
-            board_unbind(sid)
     print(path)
 
 

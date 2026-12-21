@@ -60,7 +60,7 @@ async function boundNow(board: Board, controllerId: string): Promise<Bound> {
 		// As after the first list: a read that ended meanwhile may have found it closed.
 		if (binding && isClosed(await board.sources(), controllerId)) return closed;
 	}
-	if (binding) return { binding };
+	if (binding && binding.session_status !== 'inactive') return { binding };
 	// The pages may still show it as running; the re-read also tells them otherwise.
 	const known = (await board.refresh()).controllers.some((candidate) => candidate.id === controllerId);
 	return { binding: null, status: 'ended', reason: known ? ENDED_ANSWER_REASON : '看板目前的資料裡沒有這個主控，沒有送出。' };

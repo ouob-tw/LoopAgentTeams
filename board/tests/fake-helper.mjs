@@ -180,6 +180,16 @@ function notify() {
 	return { output: { status: 'delivered' } };
 }
 
+function closeController() {
+	const id = options()['session-id']?.[0];
+	/** @type {{ session_id: string }[]} */
+	const controllers = plan.output.controllers;
+	const remaining = controllers.filter((controller) => controller.session_id !== id);
+	plan.output.controllers = remaining;
+	save();
+	return { output: { status: 'unbound', removed: controllers.length - remaining.length } };
+}
+
 /** The answer kept under a request ID. */
 function findAnswer() {
 	const requestId = options()['request-id']?.[0];
@@ -422,6 +432,8 @@ const act =
 		? preauth
 		: command.startsWith('unattended') || command === 'review'
 		? unattended
+		: command === 'close-controller'
+		? closeController
 		: command === 'answer'
 		? answer
 		: command === 'find-answer'
