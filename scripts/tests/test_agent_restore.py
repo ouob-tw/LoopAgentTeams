@@ -725,10 +725,13 @@ class StaleRowTests(unittest.TestCase):
 
     def test_named_processes_reads_environment(self):
         root = Path(self.dir) / 'proc'
-        for pid, env in ((11, b'A=1\0HCOM_INSTANCE_NAME=tugi\0'), (12, b'HCOM_INSTANCE_NAME=tugix\0'), (13, b'')):
+        # The test runner itself can have PID 11 in a container's PID namespace.
+        other_pid = os.getpid() + 1
+        for pid, env in ((other_pid, b'A=1\0HCOM_INSTANCE_NAME=tugi\0'),
+                         (other_pid + 1, b'HCOM_INSTANCE_NAME=tugix\0'), (other_pid + 2, b'')):
             (root / str(pid)).mkdir(parents=True)
             (root / str(pid) / 'environ').write_bytes(env)
-        self.assertEqual(restore.named_processes('tugi', root=str(root)), [11])
+        self.assertEqual(restore.named_processes('tugi', root=str(root)), [other_pid])
 
 
 class InstallTests(unittest.TestCase):
