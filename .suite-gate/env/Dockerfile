@@ -8,15 +8,20 @@ COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends \
-      ca-certificates curl git iproute2 openssl procps ripgrep rsync unzip \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates curl dbus-bin dbus-daemon git iproute2 openssl procps \
+      python3-dbus python3-gi ripgrep rsync unzip \
       fonts-liberation fonts-noto-cjk \
       libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 \
       libdbus-1-3 libdrm2 libgbm1 libglib2.0-0 libgtk-3-0 libnspr4 libnss3 \
-      libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 \
+      libpango-1.0-0 libsecret-1-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 \
       libxfixes3 libxkbcommon0 libxrandr2 \
- && rm -rf /var/lib/apt/lists/* \
- && if [ ! -e /usr/bin/python3 ]; then ln -s /usr/local/bin/python3 /usr/bin/python3; fi
+ && rm -rf /var/lib/apt/lists/*
+
+# Both remote accounts use UID/GID 1000. The private D-Bus fixture resolves its
+# own UID through passwd even though suite-gate already starts it as non-root.
+RUN groupadd --gid 1000 suite-gate \
+ && useradd --uid 1000 --gid 1000 --no-create-home --home-dir /tmp/suite-gate-home suite-gate
 
 # Both receiving hosts are Linux x86-64. Keep the tested browser and its download fixed.
 RUN curl --fail --silent --show-error --location --retry 3 \
@@ -26,7 +31,9 @@ RUN curl --fail --silent --show-error --location --retry 3 \
       | sha256sum --check \
  && unzip -q /tmp/chrome.zip -d /opt \
  && rm /tmp/chrome.zip \
- && printf '%s\n' '#!/bin/sh' 'exec /opt/chrome-linux64/chrome --disable-dev-shm-usage "$@"' \
+ && printf '%s\n' '#!/bin/sh' \
+      'export XDG_CURRENT_DESKTOP=GNOME' \
+      'exec /opt/chrome-linux64/chrome --disable-dev-shm-usage "$@"' \
       > /usr/local/bin/suite-gate-chrome \
  && chmod 755 /usr/local/bin/suite-gate-chrome \
  && /usr/local/bin/suite-gate-chrome --version
@@ -38,7 +45,9 @@ RUN bun install --frozen-lockfile --ignore-scripts \
  && ln -s /opt/suite-gate/board/node_modules /node_modules \
  && chmod a+w /opt/suite-gate/board/node_modules
 
+# Browser processes and Bun workers share the container's PID budget.
 ENV CHROME=/usr/local/bin/suite-gate-chrome \
+    LAT_BOARD_TEST_WORKERS=2 \
     PATH=/opt/suite-gate/board/node_modules/.bin:${PATH} \
     UV_CACHE_DIR=/opt/suite-gate/uv-cache \
     UV_LINK_MODE=copy \

@@ -1355,6 +1355,7 @@ else:
             '--user': f'{os.getuid()}:{os.getgid()}', '--env': 'HOME=/tmp/suite-gate-home',
             '--tmpfs': '/tmp:exec,nosuid,nodev', '--cap-drop': 'ALL',
             '--security-opt': 'no-new-privileges', '--pids-limit': '2048',
+            '--ulimit': 'core=0:0',
             '--network': 'bridge', '--workdir': '/work',
         }.items():
             self.assertEqual(run[run.index(option) + 1], value)

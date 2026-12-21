@@ -2766,6 +2766,7 @@ remove_environment() (
                 '--env HOME=/tmp/suite-gate-home --tmpfs /tmp:exec,nosuid,nodev '
                 '--mount "type=bind,source=$C/tree,target=/work" --cap-drop ALL '
                 '--security-opt no-new-privileges --pids-limit 2048 '
+                '--ulimit core=0:0 '
                 f'--memory={mem} --memory-swap={mem} --cpus={self.container_cpus:g} '
                 f'--network bridge --workdir {q("/work" if rel == "." else "/work/" + rel)} '
                 f'--entrypoint /bin/sh {q(spec["image"])} -c {q(check)} suite-gate "$HOME" {q(command)}')
