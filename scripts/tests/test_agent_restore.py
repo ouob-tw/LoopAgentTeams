@@ -458,13 +458,14 @@ class SocketTests(unittest.TestCase):
                 herdr.report('w1:p1', 'claude', ['claude', '--resume', 'S'])
             self.assertEqual(caught.exception.code, 'resume_not_accepted')
             connection, rest = restore.Watcher(herdr).subscribe()
-            connection.close()
+            with connection:
+                event, _ = restore.read_line(connection, rest)
             thread.join(2)
             server.close()
         self.assertEqual(seen[0]['params']['source'], 'lat:restore')
         self.assertEqual(seen[0]['params']['resume_argv'], ['claude', '--resume', 'S'])
         self.assertEqual({s['type'] for s in seen[1]['params']['subscriptions']}, set(restore.EVENTS))
-        self.assertIn(b'agent_detected', rest)
+        self.assertEqual(event['event'], 'pane.agent_detected')
 
 
 class LegacyTests(unittest.TestCase):
