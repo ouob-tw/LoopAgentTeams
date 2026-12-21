@@ -72,6 +72,8 @@ RUN apt-get update \
       > /opt/suite-gate/terminal-fonts.conf \
  && fc-cache -f
 
-ENV LAT_SCREEN_TEST_FONTCONFIG=/opt/suite-gate/terminal-fonts.conf
+ENV LAT_SCREEN_TEST_FONTCONFIG=/opt/suite-gate/terminal-fonts.conf \
+    USER=suite-gate \
+    LOGNAME=suite-gate
 
 WORKDIR /work

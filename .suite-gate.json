@@ -72,6 +72,7 @@
     "*svelte-check *"
   ],
   "integration_branch": "dev",
+  "time_limit_minutes": { "board": 70 },
   "local_only": {
     "paths": ["board/local-tests/browser/attachment-pdf.test.ts"]
   },

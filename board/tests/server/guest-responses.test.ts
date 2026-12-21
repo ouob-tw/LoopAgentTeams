@@ -30,7 +30,10 @@ const PLANTED = {
 	LAT_BOARD_TRUSTED_PROXIES: '127.0.0.1'
 };
 
-const word = (text: string) => new RegExp(`(?<![\\w$.-])${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$-])`);
+const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const word = (text: string) => new RegExp(`(?<![\\w$.-])${escapeRegex(text)}(?![\\w$-])`);
+// A directory name or a path under it is private. A public route such as /workspace isn't /work.
+const hostPath = (path: string) => new RegExp(`${escapeRegex(path)}(?![\\w.-])`);
 
 /** What no guest answer may carry, by kind. */
 function forbidden(fixture: Fixture): [string, RegExp | string][] {
@@ -39,10 +42,10 @@ function forbidden(fixture: Fixture): [string, RegExp | string][] {
 		['host command', '主機的看板資料夾'],
 		['host command', /\bLAT_BOARD_\w+/],
 		['host command', /\b(systemctl|journalctl)\b/],
-		['host path', BOARD_DIR],
-		['host path', dirname(BOARD_DIR)],
-		['host path', homedir()],
-		['host path', fixture.dir],
+		['host path', hostPath(BOARD_DIR)],
+		['host path', hostPath(dirname(BOARD_DIR))],
+		['host path', hostPath(homedir())],
+		['host path', hostPath(fixture.dir)],
 		['account name', word(userInfo().username)],
 		['account name', ACCOUNT],
 		['internal address', INTERNAL],
