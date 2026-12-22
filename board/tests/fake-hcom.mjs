@@ -77,7 +77,8 @@
 // `events` (the board asks for `stopped` and `batch_launched` life events in full form, `--after` a time) prints the
 // events of <dir>/hcom-events.jsonl, one JSON object per line as `hcom events --full` does, those
 // at or after `--after` with one of the `--action`s asked for alone; it is logged to <dir>/hcom-events-calls.jsonl. `eventsFail:
-// { exit, stderr }` acts out a failure; `eventsRaw` is printed instead of the events.
+// { exit, stderr }` acts out a failure; `eventsRaw` is printed instead of the events. With `--type status --agent
+// <name>` it prints that agent's status events of the same file.
 import { appendFileSync, chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -177,8 +178,14 @@ if (args[0] === 'events') {
 	const zoned = (/** @type {string} */ ts) => (/[zZ]|[+-]\d\d:?\d\d$/.test(ts) ? ts : `${ts}Z`);
 	// As hcom: repeated `--action`s are one filter, any of them; events with no action are not filtered.
 	const actions = args.flatMap((arg, index) => (args[index - 1] === '--action' ? [arg] : []));
+	const option = (/** @type {string} */ name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+	const [type, agent] = [option('--type'), option('--agent')];
 	for (const line of lines) {
 		const event = JSON.parse(line);
+		// Some tests write their life events without a type.
+		if (type && (event.type ?? 'life') !== type) continue;
+		// As hcom: an agent's events are under its name without the tag.
+		if (type === 'status' && agent && event.instance !== agent.split('-').at(-1)) continue;
 		if (actions.length && event.data?.action && !actions.includes(event.data.action)) continue;
 		if (Date.parse(zoned(event.ts)) >= after) process.stdout.write(line + '\n');
 	}

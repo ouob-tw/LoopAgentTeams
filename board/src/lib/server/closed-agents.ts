@@ -23,7 +23,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentAction } from '../board/agent-actions.ts';
 import { TIME_ZONE } from '../board/automation.ts';
-import { lastSegment } from '../board/agents.ts';
 import { CLOSED_KEEP_MS, type ClosedAgent, type ClosedList, type ClosedResume, type ClosedResumeResponse } from '../board/closed-agents.ts';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import type { Agent } from '../board/types.ts';
@@ -33,6 +32,7 @@ import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
 import { eventWaitRead } from './event-wait.ts';
 import { listStops, type HcomLaunch, type HcomStop, type StopList } from './hcom.ts';
+import { LAUNCH_AFTER_MS, launcherOf } from './launched-by.ts';
 import { readTranscript } from './helper.ts';
 import { chooseWorkspace, restoreTabLabel } from './herdr.ts';
 import { frontTab, frontWhileLaunching, inLaunchQueue, tabsBefore } from './launch.ts';
@@ -77,33 +77,6 @@ export interface Present {
 	inHerdr: Set<string>;
 	running: Set<string>;
 	switching: Set<string>;
-}
-
-/** How far hcom's launch record may be from when the run it launched began, as hcom records them:
- *  the record comes a moment after the start, and a resumed client may start a little before it. */
-const LAUNCH_BEFORE_MS = 30 * 1000;
-const LAUNCH_AFTER_MS = 120 * 1000;
-
-/** Who launched the run a stop ended, by hcom's launch records of its name (they hold names
- *  without a tag): the one nearest the run's start. hcom may record a run as started again later
- *  without a launch (when it registers the running agents anew): then the newest record before the
- *  start, unless another session ran under that name since. Null when the stop does not say when
- *  the run began, or no record fits (one older than the stops read, or a client started outside hcom). */
-export function launcherOf(stop: Pick<HcomStop, 'name' | 'createdAt' | 'sessionId'>, launches: HcomLaunch[], stops: HcomStop[] = []): string | null {
-	if (stop.createdAt === null) return null;
-	const start = stop.createdAt;
-	const name = lastSegment(stop.name);
-	const ofName = launches.filter((launch) => launch.time <= start + LAUNCH_AFTER_MS && launch.names.some((launched) => lastSegment(launched) === name));
-	let nearest: HcomLaunch | null = null;
-	for (const launch of ofName) {
-		if (launch.time < start - LAUNCH_BEFORE_MS) continue;
-		if (!nearest || Math.abs(launch.time - start) < Math.abs(nearest.time - start)) nearest = launch;
-	}
-	if (nearest) return nearest.by;
-	const before = ofName.reduce<HcomLaunch | null>((newest, launch) => (!newest || launch.time > newest.time ? launch : newest), null);
-	if (!before) return null;
-	const reused = stops.some((other) => lastSegment(other.name) === name && other.sessionId !== null && other.sessionId !== stop.sessionId && other.time >= before.time && other.time <= start);
-	return reused ? null : before.by;
 }
 
 /** The last stop of each session among these. */
@@ -172,7 +145,7 @@ async function hasConversation(config: BoardConfig, client: string, sessionId: s
 const resumes = new Map<string, ClosedResume>();
 
 interface ClosedRoster {
-	readStops(): Promise<StopList>;
+	readStops(timeoutMs?: number): Promise<StopList>;
 	/** Record the agents Herdr lists now, between full reads: one that leaves before the next one is
 	 *  still known (#869). */
 	see(agents: Agent[], now: number): void;
@@ -181,6 +154,10 @@ interface ClosedRoster {
 	seen(sessionId: string): SeenAgent | null;
 	/** When hcom last recorded each session's stop (milliseconds), as the last list read and kept has it. */
 	stoppedAt(): Map<string, number>;
+	/** Keep the records of a `readStops` made between two updates. */
+	learn(read: StopList): void;
+	/** hcom's launch and stop records of the last 7 days, as last read and kept. */
+	records(): { launches: HcomLaunch[]; stops: HcomStop[] };
 	/** Record the agents Herdr lists now and work out the closed ones. `agents` is null while no
 	 *  Herdr list has been read, `running` while no hcom list has: then none is listed. */
 	update(input: {
@@ -246,6 +223,13 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 		return changed;
 	}
 
+	function learn(read: StopList): void {
+		if (!read.ok) return;
+		for (const event of [...read.stops, ...read.launches]) latestEventTime = Math.max(latestEventTime ?? event.time, event.time);
+		lastStopList = [...new Map([...(lastStopList ?? []), ...read.stops].map((stop) => [stop.id, stop])).values()];
+		lastLaunchList = [...new Map([...lastLaunchList, ...read.launches].map((launch) => [launch.id, launch])).values()];
+	}
+
 	/** Why the list may be out of date or short, after this read's stop list. */
 	function errorText(stops: StopList): string | null {
 		const errors = [fileError];
@@ -264,6 +248,8 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 	}
 
 	return {
+		learn,
+		records: () => ({ launches: lastLaunchList, stops: lastStopList ?? [] }),
 		stoppedAt: () => new Map([...lastStops(lastStopList ?? [])].map(([id, stop]) => [id, stop.time])),
 		see(agents, now) {
 			if (remember(agents, now) || unsaved) save();
@@ -274,14 +260,10 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 			const stop = agent && lastStops(lastStopList ?? []).get(sessionId);
 			return agent && config.now() - (stop?.time ?? agent.seenAt) < CLOSED_KEEP_MS ? agent : null;
 		},
-		readStops: () => listStops(config, latestEventTime === null ? config.now() - CLOSED_KEEP_MS : latestEventTime - 1000),
+		readStops: (timeoutMs = config.hcomListTimeoutMs) => listStops({ ...config, hcomListTimeoutMs: timeoutMs }, latestEventTime === null ? config.now() - CLOSED_KEEP_MS : latestEventTime - 1000),
 		async update({ agents, controllers = [], running, stops, switching, now }) {
 			if (agents && remember(agents, now)) unsaved = true;
-			if (stops.ok) {
-				for (const event of [...stops.stops, ...stops.launches]) latestEventTime = Math.max(latestEventTime ?? event.time, event.time);
-				lastStopList = [...new Map([...(lastStopList ?? []), ...stops.stops].map((stop) => [stop.id, stop])).values()];
-				lastLaunchList = [...new Map([...lastLaunchList, ...stops.launches].map((launch) => [launch.id, launch])).values()];
-			}
+			learn(stops);
 			if (!agents || !running || !lastStopList) {
 				if (unsaved) save();
 				return { agents: [], error: errorText(stops), timeZone: TIME_ZONE };

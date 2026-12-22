@@ -1,0 +1,60 @@
+// The controllers the board just sent a message to, or is resuming with one, taken to be at work
+// until they are seen so (#1017): a client takes a moment to start its turn, a resumed one longer.
+import { sessionsAtWork } from './launched-by.ts';
+import { isClosed, type Sources } from './model.ts';
+
+/** How long after a message went in: a turn that short may also be over between two reads. */
+const SENT_WAIT_MS = 15_000;
+
+export interface SentWait {
+	/** A message reached this controller's client, or (`resuming`) its closed client is being resumed
+	 *  with one. `since`: just before it was typed in, as its turn may start before that returns. */
+	add(id: string, resuming: boolean, since: number): void;
+	/** It does not come with the message after all. Whether it was waited for. */
+	drop(id: string): boolean;
+	/** Drop those over by these sources, whose hcom and Herdr lists were both asked for at `listedAt` or
+	 *  later: seen at work since the message, closed since, or waited for long enough. Returns the rest. */
+	settle(from: Sources, listedAt: number): Set<string>;
+	/** Those to look up now for a turn that came and went between two reads: listed by hcom and not at
+	 *  work, by an hcom list asked for (at `listedAt`) after the message. Each is given again only after a while, longer each time. */
+	toLookUp(from: Sources, listedAt: number): { id: string; name: string; since: number }[];
+	/** Its turn is over; nothing when another message went to it after `since`. Whether it was waited for. */
+	ended(id: string, since: number): boolean;
+}
+
+/** The first wait before the same message is looked up again, doubled up to the longest. */
+const LOOK_AGAIN_MS = 2_000;
+const LOOK_AGAIN_MAX_MS = 10_000;
+
+/** `resumeWaitMs`: how long a resume may take from its start until its client is seen at work. A
+ *  Codex reads its first message some 10 s after hcom lists it (#1007), more on a busy host, so
+ *  being listed ends nothing. */
+export function createSentWait(resumeWaitMs: number, now: () => number = Date.now): SentWait {
+	const waiting = new Map<string, { at: number; since: number; resuming: boolean; lookAt: number; gap: number }>();
+	return {
+		add: (id, resuming, since) => void waiting.set(id, { at: now(), since, resuming, lookAt: 0, gap: LOOK_AGAIN_MS }),
+		drop: (id) => waiting.delete(id),
+		settle(from, listedAt) {
+			const working = new Set(sessionsAtWork(from));
+			const inHerdr = (id: string) => from.agents.some((agent) => agent.id === id && agent.inHerdr);
+			for (const [id, { at, resuming }] of waiting) {
+				const over = now() - at >= (resuming ? resumeWaitMs : SENT_WAIT_MS);
+				// Lists from before the message may still show the turn before it.
+				const seen = listedAt > at && (working.has(id) || (!resuming && isClosed(from, id) && !inHerdr(id)));
+				if (over || seen) waiting.delete(id);
+			}
+			return new Set(waiting.keys());
+		},
+		toLookUp(from, listedAt) {
+			const working = new Set(sessionsAtWork(from));
+			return [...waiting].flatMap(([id, sent]) => {
+				const name = from.hcomAgents?.find((agent) => agent.sessionId === id)?.name;
+				if (!name || working.has(id) || listedAt <= sent.at || now() < sent.lookAt) return [];
+				sent.lookAt = now() + sent.gap;
+				sent.gap = Math.min(sent.gap * 2, LOOK_AGAIN_MAX_MS);
+				return [{ id, name, since: sent.since }];
+			});
+		},
+		ended: (id, since) => waiting.get(id)?.since === since && waiting.delete(id)
+	};
+}
