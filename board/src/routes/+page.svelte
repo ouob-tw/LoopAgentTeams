@@ -44,6 +44,7 @@
 	import { recorded } from '#lib/board/recorded.svelte.ts';
 	import ClosedAgents from '#lib/components/ClosedAgents.svelte';
 	import CommandLine from '#lib/components/CommandLine.svelte';
+	import type { LineClosed } from '#lib/board/closed-agents.ts';
 	import ControllerPage from '#lib/components/ControllerPage.svelte';
 	import Inbox from '#lib/components/Inbox.svelte';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
@@ -749,7 +750,12 @@
 	}
 	const lineTarget = $derived(controller ?? agentController);
 	const lineAgent = $derived(view?.kind === 'agent' && !agentController ? agent : undefined);
-	const lineClosed = $derived(view?.kind === 'agent' && shownClosed ? { id: shownClosed.id, hcomName: shownClosed.hcomName ?? leftName ?? '', eventWait: agentPage?.source === 'closed' ? agentPage.agent.eventWait : undefined } : undefined);
+	const lineClosed = $derived.by((): LineClosed | undefined => {
+		if (view?.kind !== 'agent' || !shownClosed) return undefined;
+		const { id, client, folder, controller } = shownClosed;
+		const line = { id, client, folder, controller, hcomName: shownClosed.hcomName ?? leftName ?? '' };
+		return 'left' in shownClosed ? { ...line, listed: false } : { ...line, listed: true, eventWait: shownClosed.eventWait, resume: shownClosed.resume };
+	});
 	const lineAway = $derived(folderFocused || (phone.current && typingElsewhere && keyboard > 0));
 	/** Where 直打's unsent text of this agent is shown. */
 	function keptPage(id: string) {

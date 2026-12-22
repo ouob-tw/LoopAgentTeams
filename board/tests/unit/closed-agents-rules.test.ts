@@ -3,7 +3,8 @@
 // 主控開的, each is under.
 import { expect, test } from 'bun:test';
 import { EMPTY_CLOSED, CLOSED_KEEP_MS, closedGroups, closedTab, stoppedText, type ClosedAgent } from '../../src/lib/board/closed-agents.ts';
-import { closedCandidates, kept, launcherOf, type Present, type SeenAgent } from '../../src/lib/server/closed-agents.ts';
+import { launcherOf } from '../../src/lib/server/launched-by.ts';
+import { closedCandidates, kept, type Present, type SeenAgent } from '../../src/lib/server/closed-agents.ts';
 import type { HcomLaunch, HcomStop } from '../../src/lib/server/hcom.ts';
 
 const NOW = Date.parse('2026-10-20T12:00:00Z');

@@ -1,10 +1,10 @@
 import type { Line, SentLog } from './sent-log.ts';
-import type { ResumeClose, SentWake, WakeView } from '../board/wake.ts';
+import type { ResumeClose, SentWake, WakeMessage, WakeView } from '../board/wake.ts';
 import type { HcomAgent } from './hcom.ts';
 import type { HerdrAgent } from './herdr.ts';
 import { wakesOf } from './wake-record.ts';
 
-export type ResumeLine = ResumeMark | ResumeResult | ResumePane | ResumeTab;
+export type ResumeLine = ResumeMark | ResumeResult | ResumePane | ResumeTab | ResumeMessage;
 
 /** How an open resume attempt was closed. Written once. */
 export interface ResumeMark {
@@ -36,6 +36,19 @@ interface ResumePane {
 	time: string;
 }
 
+/** What became of the attempt's text (`wake-message.ts`). `delivered` may follow `lost`, and wins. */
+interface ResumeMessage {
+	kind: 'resume-message';
+	wakeId: string;
+	result: 'delivered' | 'lost';
+	reason?: string;
+	time: string;
+}
+
+export function appendMessage(append: SentLog['append'], wakeId: string, result: ResumeMessage['result'], now: number, reason?: string): void {
+	append({ kind: 'resume-message', wakeId, result, ...(reason && { reason }), time: new Date(now).toISOString() });
+}
+
 /** Why the resumed client's tab did not get its old name back; written only on failure. */
 interface ResumeTab {
 	kind: 'resume-tab';
@@ -62,8 +75,10 @@ export function resumeViewOf(lines: readonly Line[], now: number, waitMs: number
 	const panes = new Map<string, string>();
 	const results = new Map<string, ResumeResult>();
 	const tabErrors = new Map<string, string>();
+	const messages = new Map<string, ResumeMessage>();
 	for (const line of lines) {
 		if (line.kind === 'resume-closed' && !closes.has(line.wakeId)) closes.set(line.wakeId, line);
+		if (line.kind === 'resume-message' && messages.get(line.wakeId)?.result !== 'delivered') messages.set(line.wakeId, line);
 		if (line.kind === 'resume-tab') tabErrors.set(line.wakeId, line.error);
 		if (line.kind === 'resume-pane') panes.set(line.wakeId, line.pane);
 		if (line.kind === 'resume-result' && !results.has(line.wakeId)) results.set(line.wakeId, line);
@@ -75,8 +90,16 @@ export function resumeViewOf(lines: readonly Line[], now: number, waitMs: number
 			: logged;
 		const close = closes.get(wake.id);
 		const open = wake.route === 'resume' && (wake.outcome === 'started' || wake.outcome === 'pending') && !close;
+		const told = messages.get(wake.id);
+		// Failed as hcom said, given up or ended: not known to have arrived, nor awaited any more.
+		const over = wake.outcome === 'failed' || wake.outcome === 'refused' || (close && close.result !== 'succeeded');
+		const message: WakeMessage | null = !wake.messageClient
+			? null
+			: (told?.result ?? (over ? 'lost' : now - Date.parse(wake.time) >= waitMs ? 'unknown' : 'waiting'));
 		return {
 			...wake,
+			message,
+			messageReason: message === 'lost' ? (told?.reason ?? wake.error) : null,
 			pane: wake.pane ?? panes.get(wake.id) ?? null,
 			open,
 			closed: close?.result ?? null,

@@ -1,7 +1,7 @@
 // Turns the three LAT sources (binding registry and question files through the helper, report
-// records) into the board's data model. A controller's status comes from LAT; the agent list only
-// tells that an idle or delivered one is really at work, and which bound controllers' clients are gone. The Herdr 分頁's
-// list is made apart (`agents.ts`) and passed through, its agents on the controller roster marked so.
+// records) into the board's data model. A controller's status comes from LAT; the agent lists only
+// tell that an idle or delivered one, or an agent it launched, is really at work, and which bound
+// controllers' clients are gone. The Herdr 分頁's list is made apart (`agents.ts`) and passed through, its agents on the controller roster marked so.
 import { isConsentClass } from '../board/answers.ts';
 import { basename } from 'node:path';
 import type {
@@ -25,6 +25,8 @@ import { reportedAt } from '../board/roster.ts';
 import type { ClosedAgent, ClosedList } from '../board/closed-agents.ts';
 import type { LedgerView } from '../board/ledger.ts';
 import type { UnattendedView } from '../board/unattended.ts';
+import type { HcomAgent, HcomLaunch, HcomStop } from './hcom.ts';
+import { controllersAtWork, sessionsAtWork } from './launched-by.ts';
 import { relinking } from './process-hooks.ts';
 import type { AnsweredFile, AnsweredSources } from './helper.ts';
 import type { InboxState } from './inbox-state.ts';
@@ -77,6 +79,13 @@ export interface Sources {
 	 *  stops could not be read or a status poll since could not read hcom's list, and without one
 	 *  seen running again since. */
 	stoppedAt?: Map<string, number>;
+	/** hcom's last list that could be read, and its launch and stop records of the last 7 days: which
+	 *  agents each controller launched, and who works that Herdr does not list. */
+	hcomAgents?: HcomAgent[];
+	launches?: HcomLaunch[];
+	stops?: HcomStop[];
+	/** Controllers the board just sent to or is resuming with a message, not seen at work since. */
+	sentTo?: ReadonlySet<string>;
 }
 
 /** The controllers with every question that the answered list of the same read already has
@@ -600,11 +609,16 @@ export function buildSnapshot(sources: Sources, state: InboxState | null, now: n
 		}
 	}
 
-	// An idle or delivered controller whose live agent (same session ID) is at work is working, until
-	// it stops. Waiting stays waiting: its questions still wait on the user.
-	const atWork = new Set(sources.agents.filter((agent) => agent.inHerdr && agent.status === 'working' && agent.id).map((agent) => agent.id));
+	// An idle or delivered controller whose own client is at work is working, until it stops. Waiting
+	// stays waiting: its questions still wait on the user. A delivered one is working too while an
+	// agent it launched is, unless its own client is closed, and right after the board sent to it (#1017).
+	const itself = new Set(sessionsAtWork(sources));
+	const withAgents = controllersAtWork(sources, new Set([...controllers, ...offRoster].map((controller) => controller.id)));
 	for (const controller of controllers) {
-		if (controller.session_status !== 'inactive' && (controller.status === 'idle' || controller.status === 'delivered') && atWork.has(controller.id)) controller.status = 'working';
+		const delivered = controller.status === 'delivered';
+		if (!delivered && controller.status !== 'idle') continue;
+		const working = itself.has(controller.id) || (delivered && ((controller.running && withAgents.has(controller.id)) || sources.sentTo?.has(controller.id)));
+		if (working) controller.status = 'working';
 	}
 
 	// Who needs the user first, then by latest report, newest first; no report goes last.

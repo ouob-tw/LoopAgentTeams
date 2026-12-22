@@ -1,0 +1,46 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/server/launched-by.ts",
+        "board/src/lib/server/closed-agents.ts"
+      ],
+      "tests": [
+        "board/tests/unit/controller-at-work.test.ts",
+        "board/tests/unit/closed-agents-rules.test.ts",
+        "board/tests/server/closed.test.ts",
+        "board/tests/server/delivered-working.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/sent-wait.ts"
+      ],
+      "tests": [
+        "board/tests/unit/sent-wait.test.ts",
+        "board/tests/server/delivered-working.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/model.ts",
+        "board/src/lib/server/send.ts",
+        "board/src/lib/server/wake.ts",
+        "board/src/lib/server/wake-message.ts",
+        "board/tests/fake-prompt.mjs",
+        "board/src/lib/server/board.ts",
+        "board/src/lib/server/hcom.ts",
+        "board/src/lib/server/agent-control.ts",
+        "board/src/lib/server/launched-by.ts",
+        "board/src/lib/server/sent-wait.ts",
+        "board/src/routes/api/agents/send/+server.ts",
+        "board/tests/delivered-working-fixture.ts"
+      ],
+      "tests": [
+        "board/tests/unit/controller-at-work.test.ts",
+        "board/tests/server/delivered-working.test.ts",
+        "board/tests/browser/delivered-working-page.test.ts"
+      ]
+    }
+  ]
+}

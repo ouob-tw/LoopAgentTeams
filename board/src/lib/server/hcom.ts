@@ -177,6 +177,8 @@ export interface HcomAgent {
 	launchFailed?: string;
 	/** hcom recorded the client's process: the client was started. */
 	processStarted?: boolean;
+	/** When this run of it was launched or resumed (milliseconds); missing when hcom gave none. */
+	createdAt?: number;
 }
 
 /** The agent with this session ID, or else one with any of these names. */
@@ -203,7 +205,7 @@ export async function listAgents(config: Pick<BoardConfig, 'hcomCommand' | 'hcom
 	if (!valid) return { ok: false, reason: 'hcom 的 Agent 清單不是預期的格式' };
 	return {
 		ok: true,
-		agents: (parsed as { name: string; session_id?: string | null; status?: unknown; status_context?: unknown; status_detail?: unknown; tag?: unknown; process_bound?: unknown; launch_context?: { pane_id?: unknown; pid_identity?: unknown } | null }[]).map((agent) => ({
+		agents: (parsed as { name: string; session_id?: string | null; status?: unknown; status_context?: unknown; status_detail?: unknown; tag?: unknown; process_bound?: unknown; created_at?: unknown; launch_context?: { pane_id?: unknown; pid_identity?: unknown } | null }[]).map((agent) => ({
 			name: agent.name,
 			sessionId: agent.session_id || null,
 			pane: typeof agent.launch_context?.pane_id === 'string' ? agent.launch_context.pane_id : null,
@@ -211,6 +213,7 @@ export async function listAgents(config: Pick<BoardConfig, 'hcomCommand' | 'hcom
 			...(agent.status === 'blocked' && agent.status_context === 'launch_blocked' ? { launchBlocked: true } : {}),
 			...(agent.status_context === 'launch_failed' ? { launchFailed: (textOf(agent.status_detail) ?? 'launch_failed').replace(/\s*\n\s*/g, ' ') } : {}),
 			...(agent.launch_context?.pid_identity ? { processStarted: true } : {}),
+			...(typeof agent.created_at === 'number' && Number.isFinite(agent.created_at) ? { createdAt: Math.round(agent.created_at * 1000) } : {}),
 			tag: typeof agent.tag === 'string' && agent.tag ? agent.tag : null,
 			processBound: agent.process_bound === true
 		}))
@@ -360,6 +363,48 @@ export async function listStops(config: BoardConfig, since: number): Promise<Sto
 		});
 	}
 	return { ok: true, stops, launches };
+}
+
+/** One status change of an agent, as hcom recorded it. */
+export interface HcomStatus {
+	status: string;
+	/** What it did, e.g. `prompt`, `tool:Bash`; `start` when its client started, empty at a turn's end. */
+	context: string;
+	sessionId: string | null;
+	/** Board clock milliseconds. */
+	time: number;
+}
+
+/** hcom's last status changes of this agent since this time, oldest first; null when they cannot be
+ *  read. In full form: only that has the time to the millisecond. */
+export async function statusesSince(config: Pick<BoardConfig, 'hcomCommand' | 'hcomListTimeoutMs'>, name: string, since: number): Promise<HcomStatus[] | null> {
+	const args = ['events', '--type', 'status', '--agent', name, '--full', '--after', new Date(since).toISOString(), '--last', '200'];
+	const run = await runCommand(config.hcomCommand, args, { timeoutMs: config.hcomListTimeoutMs });
+	if (run.failure) return null;
+	const statuses: HcomStatus[] = [];
+	for (const line of run.stdout.split('\n')) {
+		if (!line.trim()) continue;
+		let event: { ts?: unknown; data?: Record<string, unknown> };
+		try {
+			event = JSON.parse(line);
+		} catch {
+			return null;
+		}
+		const ts = textOf(event?.ts);
+		const status = textOf(event?.data?.status);
+		const time = ts ? Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(ts) ? ts : `${ts}Z`) : Number.NaN;
+		if (status && time >= since) statuses.push({ status, context: textOf(event.data?.context) ?? '', sessionId: textOf(event.data?.session), time });
+	}
+	return statuses;
+}
+
+/** Whether these status changes of a session, since a message went to it, show a turn that is over:
+ *  at work, then listening. agy records no start of a turn, only its tools (hcom 0.7.31), but nothing
+ *  else than a turn's end makes it listen with no context; Claude repeats that while idle. */
+export function turnEnded(client: string, session: string, statuses: HcomStatus[]): boolean {
+	const own = statuses.filter((status) => status.sessionId === session);
+	const began = client === 'agy' ? 0 : own.findIndex((status) => status.status === 'active');
+	return began >= 0 && own.slice(began).some((status) => status.status === 'listening' && status.context !== 'start');
 }
 
 /** What hcom recorded when it gave up waiting for this agent's launch (`launch_blocked`, #702): the

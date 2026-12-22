@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { totpCode } from '../../src/lib/server/totp.ts';
 import { PASSWORD, TOTP_SECRET } from '../harness.ts';
+import { withOwner } from '../with-owner.ts';
 
 const SCRIPT = join(import.meta.dir, '../../scripts/demo-board.ts');
 const CSS = ':root { --accent: #ff00aa; }';
@@ -18,7 +19,7 @@ let output = '';
 beforeAll(async () => {
 	dir = mkdtempSync(join(tmpdir(), 'lat-board-demo-run-'));
 	writeFileSync(join(dir, 'proposed.css'), CSS);
-	child = spawn('bun', [SCRIPT, '--css', join(dir, 'proposed.css'), '--port', '0', '--host', '127.0.0.1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+	child = spawn(...withOwner(['bun', SCRIPT, '--css', join(dir, 'proposed.css'), '--port', '0', '--host', '127.0.0.1']), { stdio: ['ignore', 'pipe', 'pipe'] });
 	child.stdout!.on('data', (chunk) => (output += chunk));
 	child.stderr!.on('data', (chunk) => (output += chunk));
 	const deadline = Date.now() + 40_000;

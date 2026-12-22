@@ -184,6 +184,7 @@ def bind_controller(
 
 LOCATION = ("herdr_workspace", "herdr_tab", "herdr_pane")
 CONFIRMED = "pane_confirmed_at"
+CONFIRM_SECONDS = 600
 
 
 def _same(one, other):
@@ -192,12 +193,23 @@ def _same(one, other):
             if isinstance(one, dict) and isinstance(other, dict) else one == other)
 
 
+def _recently_confirmed(binding, now):
+    """Whether the stored confirmation is readable and less than ``CONFIRM_SECONDS`` old."""
+    try:
+        seen = datetime.fromisoformat(binding[CONFIRMED].replace("Z", "+00:00"))
+        return 0 <= (now - seen).total_seconds() < CONFIRM_SECONDS
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def record_pane(session_id, pane, *, expected, source=None, config_dir=None):
     """Store ``pane``, one of Herdr's pane records, as the confirmed location of a controller.
 
     ``expected`` is the binding the caller read before asking Herdr. A binding changed since then is
     newer and stays, unless it still names ``source``, the launch pane the caller has just moved.
-    Return ``recorded``, ``kept`` or ``missing``; a missing binding is never created.
+    Return ``recorded``, ``kept`` or ``missing``; a missing binding is never created. The board
+    rereads everything on each write, so an unchanged location confirmed in the last
+    ``CONFIRM_SECONDS`` is ``recorded`` without one.
     """
     location = dict(zip(LOCATION, (pane["workspace_id"], pane["tab_id"], pane["pane_id"])))
     if not all(isinstance(value, str) and value for value in location.values()):
@@ -212,8 +224,11 @@ def record_pane(session_id, pane, *, expected, source=None, config_dir=None):
             return "kept"
         # Entries from before launch panes were stored hold the launch IDs until their first refresh.
         location["launch_pane"] = source or binding.get("launch_pane") or binding.get("herdr_pane")
-        seen = datetime.fromtimestamp(time.time(), timezone.utc).isoformat(timespec="seconds")
-        bindings[session_id] = {**binding, **location, CONFIRMED: seen.replace("+00:00", "Z")}
+        now = datetime.fromtimestamp(time.time(), timezone.utc)
+        if {**binding, **location} == binding and _recently_confirmed(binding, now):
+            return "recorded"
+        seen = now.isoformat(timespec="seconds").replace("+00:00", "Z")
+        bindings[session_id] = {**binding, **location, CONFIRMED: seen}
         _write_bindings(path, bindings)
     return "recorded"
 
