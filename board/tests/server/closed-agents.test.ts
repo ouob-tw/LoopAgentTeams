@@ -278,7 +278,7 @@ test('an agent with an open model switch is not listed, until the switch is give
 		hcomName: 'n-s-switch',
 		client: 'claude',
 		from: null,
-		to: { model: 'claude-sonnet-5-6', effort: null },
+		to: { model: 'claude-sonnet-5-5', effort: null },
 		route: 'restart',
 		state: 'resume-failed',
 		error: '接回失敗',

@@ -253,7 +253,7 @@ test('a launch left to the defaults runs as before and logs the defaults its set
 test('a launch logged before the defaults were kept reads as it did', () => {
 	expect(launchSettingsText({ model: null, effort: null })).toBeNull();
 	expect(launchSettingsText({})).toBeNull();
-	expect(launchSettingsText({ model: 'claude-opus-5-6', effort: null })).toBe('模型 claude-opus-5-6・思考強度 client 預設');
+	expect(launchSettingsText({ model: 'claude-opus-5-5', effort: null })).toBe('模型 claude-opus-5-5・思考強度 client 預設');
 });
 
 test('the lists are offered with the launches, and a value they do not offer is rejected without running anything', async () => {

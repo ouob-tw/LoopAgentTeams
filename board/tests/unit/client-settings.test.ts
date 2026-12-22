@@ -28,7 +28,7 @@ test('aliases stand for the full model ID; a full ID or an unknown name stays as
 	expect(claudeModel('haiku')).toBe('claude-haiku-5-5');
 	expect(claudeModel('fable')).toBe('claude-fable-5-2');
 	expect(claudeModel('opus[1m]')).toBe('claude-opus-5-6[1m]');
-	expect(claudeModel('claude-sonnet-5-6')).toBe('claude-sonnet-5-6');
+	expect(claudeModel('claude-sonnet-5-5')).toBe('claude-sonnet-5-5');
 	expect(claudeModel('opusplan')).toBe('opusplan');
 });
 

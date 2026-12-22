@@ -314,12 +314,12 @@ test('PASS settles the period with no card; a PASS over an item judged FAIL or l
 		kind: 'command',
 		agent: undefined,
 		command: { command: 'echo 備份完成', folder: work, checks: [{ type: 'output', text: '備份完成' }] },
-		review: { enabled: true, checklist: ['輸出說備份完成'], client: 'claude', model: 'claude-sonnet-5-5', effort: 'low' }
+		review: { enabled: true, checklist: ['輸出說備份完成'], client: 'claude', model: 'claude-sonnet-5-6', effort: 'low' }
 	});
 	const ran = await runNow(command.id);
 	const checking = await checkerListed(command.id, ran.id, 'chk-c');
 	const launch = hcomCalls().find((call) => call.args[0] === 'claude')!;
-	expect(launch.args).toEqual(expect.arrayContaining(['--model', 'claude-sonnet-5-5', '--effort', 'low']));
+	expect(launch.args).toEqual(expect.arrayContaining(['--model', 'claude-sonnet-5-6', '--effort', 'low']));
 	const text = readFileSync(join(dir, 'board-state/automation', checking.review!.brief!), 'utf8');
 	expect(text).toContain(`指令輸出存檔：${join(dir, 'board-state/automation', checking.output!)}`);
 	expect(text).toContain('結束碼：0');
