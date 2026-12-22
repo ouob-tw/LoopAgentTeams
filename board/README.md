@@ -222,7 +222,7 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 - 題目、回報、看板提問、決策紀錄與其他檔案立刻讀（`prompt`），並把等著的總表變動一起讀進來。
 - 綁定登記只更新 `pane_confirmed_at`（主控每次確認窗格都會寫）時不讀（`sources.ts` 的 `createBindingsCheck`）。
 - Agent 離開 Herdr 清單時讀一次；窗格還在、只是一時（6 秒內）沒有 session ID 的不算離開，一分鐘內反覆離開的併入總表那種間隔（`agents.ts` 的 `createDepartures`）。
-- 接回中的主控出現在 hcom 清單時讀一次（`board.ts` 的 `resumed`）：只有完整讀取會把接回記為完成。
+- 接回中的主控出現在 hcom 清單時讀一次，換模型的則是 Herdr 開始執行它時（`board.ts` 的 `cameBack`）：只有完整讀取會把接回記為完成。
 - 無人模式與回顧（`board unattended`，每個主控要開兩個程式）：依據的檔案都沒變、授權還沒到期的主控不重問（`helper.ts` 的 `readUnattended`），最久 10 分鐘。
 
 浮動通知分成一次性的（操作結果）與持續中的（讀取錯誤、送出紀錄讀寫失敗、作答途中題目被改版），後者在狀況解除後自動移除。連線中斷不發通知，刷新鈕變紅，恢復連線後變回原色；這段期間頁面自己的讀取失敗也不發（`toasts.standRead`、`toasts.readFailed`），連上後重讀讀不到的紀錄，仍失敗才顯示；刷新時圖示轉圈，至少一圈。回報內容、題目說明、選項內容與推薦、對話紀錄的 Markdown 顯示在 `src/lib/board/markdown.ts`：文字裡的 HTML 一律當成文字，不安全的連結與圖片不顯示。

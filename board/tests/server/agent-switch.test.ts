@@ -16,7 +16,7 @@ import {
 	type SwitchView
 } from '../../src/lib/board/models.ts';
 import type { Agent } from '../../src/lib/board/types.ts';
-import { checkRunHere, jsonLines, startFixture, until, type Fixture } from '../harness.ts';
+import { checkRunHere, sleep, startFixture, until, type Fixture } from '../harness.ts';
 
 let fixture: Fixture;
 let cookie: string;
@@ -785,7 +785,7 @@ test("a pane hcom still has the resumed Codex in, once another session's agent r
 	}
 });
 
-test('a connected page whose status poll sees the resumed Codex pane before its switch settles is pushed one row for it', async () => {
+test('a connected page whose status poll sees the resumed Codex pane before its switch settles is pushed one row for it, and the switch done at once', async () => {
 	hcomPlan({ resumed: hcomAgent('coxa', 's-codex', 'listening', 'wA:p-new'), resumedExits: true });
 	expect((await change('s-codex', null, 'high')).status).toBe(200);
 	await fixture.refresh(cookie);
@@ -794,12 +794,15 @@ test('a connected page whose status poll sees the resumed Codex pane before its 
 	await until(() => pushed().length > 0, 5_000, 'the first snapshot');
 	expect(pushed()).toEqual([['s-codex', false, 'resuming']]);
 
-	// Only the status poll reads the lists from here: no full read settles the switch meanwhile.
+	// Only the status poll reads the lists from here. Herdr has no session for the client yet; the
+	// full read that closes the resume is asked for by that poll, not left to the fallback (#1025).
+	const first = page.snapshots.length;
+	const reads = fixture.helperArgs('list').length;
 	herdrRuns({ ...herdrAgent('s-codex', 'wA:p-new'), agent_session: null });
-	const polls = () => jsonLines(join(fixture.dir, 'hcom-list-calls.jsonl')).length;
-	const before = polls();
-	await until(() => polls() >= before + 2, 8_000, 'two status polls');
-	expect(pushed()).toEqual([['s-codex', false, 'resuming']]);
-	expect(sentLog().some((line) => line.kind === 'resume-closed')).toBe(false);
+	await until(() => sentLog().some((line) => line.kind === 'resume-closed' && line.result === 'succeeded'), 8_000, 'the resume to be closed');
+	await until(() => pushed()[0]?.[2] === null, 2_000, 'the switch to be shown as done');
+	await sleep(3_000);
+	expect(fixture.helperArgs('list').length).toBe(reads + 1);
+	for (const snapshot of page.snapshots.slice(first)) expect(snapshot.agents.filter((agent) => agent.client === 'codex')).toHaveLength(1);
 	page.close();
 });

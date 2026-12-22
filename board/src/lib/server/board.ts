@@ -20,7 +20,7 @@ import { openLog, readLines, type Line, type SentLog } from './sent-log.ts';
 import { exceptionFields, log } from './log.ts';
 import { openSwitches } from './switch-record.ts';
 import { launchLinesOf, readLaunches, settleLaunches, withLaunch } from './launch-record.ts';
-import { openResumes } from './resume-record.ts';
+import { resumeRuns } from './resume-record.ts';
 import { settleWakes } from './wake-record.ts';
 import { launchCards, type PendingLaunch, type SentLaunch } from '../board/launch.ts';
 import type { SwitchView } from '../board/models.ts';
@@ -28,7 +28,7 @@ import { listHerdrAgents, tabToFront } from './herdr.ts';
 import { settleAnswers } from './answer.ts';
 import { settleRelaunches } from './relaunch.ts';
 import { resumeActions } from './wake.ts';
-import { createAgentRoster, createDepartures, LAG_CONFIRM_MS } from './agents.ts';
+import { createAgentRoster, createDepartures, LAG_CONFIRM_MS, type HerdrAgentList } from './agents.ts';
 import { awaitsRecord } from './launched-by.ts';
 import { createReadPace } from './read-pace.ts';
 import { createSentWait } from './sent-wait.ts';
@@ -668,6 +668,7 @@ function createBoard(): Board {
 				const answersError = settled;
 				const onPane = (pane: string) => void tabToFront(config, pane).then((reason) => reason === null && tabMoved());
 				const launchesError = settleLaunches(log, helper.controllers, reports.files, config.now());
+				anyNew(agents, herdrAgents);
 				sentLogError = answersError ?? launchesError ?? (await settleWakes(config, log, agents, herdrAgents, listedNow, onPane, resumeActions));
 			} catch (error) {
 				// A sent log that cannot be read or written must not stop the board; its own view says so.
@@ -974,7 +975,6 @@ function createBoard(): Board {
 			const useHerdr = newer(herdrAgents, began, newest.herdr);
 			if (useHerdr.ok) herdrPlaces = useHerdr;
 			herdrPlaceError = useHerdr.ok ? null : useHerdr.reason;
-			const before = lastRunning;
 			if (useAgents.ok) lastRunning = new Set(useAgents.agents.flatMap((agent) => (agent.sessionId ? [agent.sessionId] : [])));
 			const rostered = agentRoster.update(useHerdr, useAgents, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, ordinaryPauses(paused), hookless);
 			// Recorded now, not at the next full read: an agent closed before then keeps its conversation (#869).
@@ -993,7 +993,8 @@ function createBoard(): Board {
 			void learnLaunches();
 			void endSentTurns();
 			confirmLater();
-			if (left === 'left' || resumed(before)) pace.prompt();
+			const resumed = cameBack(useAgents, useHerdr);
+			if (left === 'left' || resumed) pace.prompt();
 			else if (left === 'again') pace.gather();
 		} catch {
 			// The last statuses stand; the next tick reads again.
@@ -1006,14 +1007,23 @@ function createBoard(): Board {
 		}
 	}
 
-	/** Whether hcom lists a session it did not at `before` that a resume is open for: only a full read
-	 *  closes that resume, and nothing else may ask for one until the fallback does. */
-	function resumed(before: ReadonlySet<string> | null): boolean {
-		const came = new Set([...(lastRunning ?? [])].filter((id) => !before?.has(id)));
-		if (!came.size) return false;
+	/** The sessions hcom listed and the clients Herdr ran, each with its pane, by the lists the resumes were last looked at with. */
+	const known = { hcom: new Set<string>(), herdr: new Set<string>() };
+	/** Whether these lists have one that was not known; they are known from here on. */
+	function anyNew(agents: AgentList, herdr: HerdrAgentList): boolean {
+		const before = { ...known };
+		if (agents.ok) known.hcom = new Set(agents.agents.map((agent) => `${agent.sessionId} ${agent.pane}`));
+		if (herdr.ok) known.herdr = new Set(herdr.agents.map((agent) => `${agent.pane} ${agent.sessionId}`));
+		return [...known.hcom].some((key) => !before.hcom.has(key)) || [...known.herdr].some((key) => !before.herdr.has(key));
+	}
+
+	/** Whether a client that just came is one an open resume waits for. Only a full read closes that
+	 *  resume, and nothing else may ask for one until the fallback does. */
+	function cameBack(agents: AgentList, herdr: HerdrAgentList): boolean {
+		if (!anyNew(agents, herdr) || !agents.ok) return false;
 		try {
 			const now = config.now();
-			return openResumes(readLines(config.stateDir, now), now, config.launchWaitMs).some((wake) => came.has(wake.controllerId));
+			return resumeRuns(readLines(config.stateDir, now), agents.agents, herdr.ok ? herdr.agents : null, now, config.launchWaitMs, resumeActions);
 		} catch {
 			// The full read says why the sent log cannot be read.
 			return false;
