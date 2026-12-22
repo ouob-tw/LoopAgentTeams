@@ -13,6 +13,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 	const board = getBoard();
 	const result = await sendToAgent(board, session, text);
+	if (result.body.ok) board.sentTo(session);
 	board.pollSoon();
 	return json(result.body, { status: result.status });
 };

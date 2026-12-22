@@ -171,6 +171,8 @@ export interface HcomAgent {
 	launchFailed?: string;
 	/** hcom recorded the client's process: the client was started. */
 	processStarted?: boolean;
+	/** When this run of it was launched or resumed (milliseconds); missing when hcom gave none. */
+	createdAt?: number;
 }
 
 /** The agent with this session ID, or else one with any of these names. */
@@ -197,7 +199,7 @@ export async function listAgents(config: Pick<BoardConfig, 'hcomCommand' | 'hcom
 	if (!valid) return { ok: false, reason: 'hcom 的 Agent 清單不是預期的格式' };
 	return {
 		ok: true,
-		agents: (parsed as { name: string; session_id?: string | null; status?: unknown; status_context?: unknown; status_detail?: unknown; tag?: unknown; process_bound?: unknown; launch_context?: { pane_id?: unknown; pid_identity?: unknown } | null }[]).map((agent) => ({
+		agents: (parsed as { name: string; session_id?: string | null; status?: unknown; status_context?: unknown; status_detail?: unknown; tag?: unknown; process_bound?: unknown; created_at?: unknown; launch_context?: { pane_id?: unknown; pid_identity?: unknown } | null }[]).map((agent) => ({
 			name: agent.name,
 			sessionId: agent.session_id || null,
 			pane: typeof agent.launch_context?.pane_id === 'string' ? agent.launch_context.pane_id : null,
@@ -205,6 +207,7 @@ export async function listAgents(config: Pick<BoardConfig, 'hcomCommand' | 'hcom
 			...(agent.status === 'blocked' && agent.status_context === 'launch_blocked' ? { launchBlocked: true } : {}),
 			...(agent.status_context === 'launch_failed' ? { launchFailed: (textOf(agent.status_detail) ?? 'launch_failed').replace(/\s*\n\s*/g, ' ') } : {}),
 			...(agent.launch_context?.pid_identity ? { processStarted: true } : {}),
+			...(typeof agent.created_at === 'number' && Number.isFinite(agent.created_at) ? { createdAt: Math.round(agent.created_at * 1000) } : {}),
 			tag: typeof agent.tag === 'string' && agent.tag ? agent.tag : null,
 			processBound: agent.process_bound === true
 		}))

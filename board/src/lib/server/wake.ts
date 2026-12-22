@@ -148,7 +148,12 @@ async function deliver(board: Board, controller: Controller | undefined, request
 			entry.carriedEffort = carriesEffort(choice) ? sent.effort : null;
 			entry.extraArgs = modelArgs(client, sent);
 		}
-		return resume(board, controller, entry);
+		// Without a message it comes back to wait, not to work.
+		const withMessage = entry.text.trim() !== '';
+		if (withMessage) board.sentTo(controller.id, true);
+		const delivery = await resume(board, controller, entry);
+		if (withMessage && (entry.outcome === 'failed' || entry.outcome === 'refused')) board.sentToFailed(controller.id);
+		return delivery;
 	}
 	// A running client keeps its settings: the information page's 修改 changes them.
 	if (chose(choice)) return refuse(WAKE_RUNNING_CHOICE_REASON);
@@ -185,6 +190,7 @@ async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeR
 	};
 
 	const { abandon, logged, ...delivery } = await deliver(board, controller, request, entry);
+	if (entry.outcome === 'sent') board.sentTo(entry.controllerId);
 	let logError = delivery.logError;
 	if (!logged && !logError) {
 		try {

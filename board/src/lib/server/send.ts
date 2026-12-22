@@ -169,6 +169,7 @@ async function attempt(board: Board, controllerId: string, rawText: string) {
 		ok: reason === null,
 		error: reason
 	};
+	if (entry.ok) board.sentTo(controllerId);
 	let logError: string | null = null;
 	try {
 		appendSent(board.config.stateDir, entry);
