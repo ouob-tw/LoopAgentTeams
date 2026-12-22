@@ -178,7 +178,11 @@ export class AgentPages {
 	see(agents: readonly Agent[]): void {
 		for (const candidate of agents) {
 			const seen = leftAgentOf(candidate);
-			if (seen) this.#seen.set(seen.id, seen);
+			if (!seen) continue;
+			// One closing can still be in Herdr's list after hcom let go of it or its tab left Herdr's
+			// tab list: the name and tab this page saw are kept.
+			const before = this.#seen.get(seen.id);
+			this.#seen.set(seen.id, before ? { ...seen, hcomName: seen.hcomName ?? before.hcomName, tab: seen.tab ?? before.tab } : seen);
 		}
 	}
 
