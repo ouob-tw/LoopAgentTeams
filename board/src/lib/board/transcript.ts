@@ -5,12 +5,14 @@ import { askingTexts } from './question-message.ts';
 import type { AskingMessage, InboxQuestion } from './types.ts';
 import type { Usage } from './usage.ts';
 
-/** The person's message or the controller's text reply. */
+/** A message shown in the conversation. */
 export interface TranscriptText {
 	seq: number;
 	kind: 'user' | 'assistant';
 	time: string | null;
 	text: string;
+	/** Claude narration, an away recap or an API error, shown without acting as a reply. */
+	displayOnly?: true;
 }
 
 /** One operation between two texts: a tool call, an HCOM delivery or a hook's prompt. Carries
@@ -28,8 +30,12 @@ export interface TranscriptTool {
 
 export type TranscriptItem = TranscriptText | TranscriptTool;
 
-/** Up to 50 texts and every operation after the first of them. `seq` is an item's position in the
- *  whole conversation, so pages join without overlap. */
+export function isAssistantReply(item: TranscriptItem): item is TranscriptText & { kind: 'assistant'; displayOnly?: undefined } {
+	return item.kind === 'assistant' && !item.displayOnly;
+}
+
+/** Up to 50 user messages and replies, plus operations and display-only text in that range.
+ *  `seq` is an item's position in the whole conversation, so pages join without overlap. */
 export interface TranscriptPage {
 	items: TranscriptItem[];
 	/** Physical Codex branch identity; a rewind changes it even when item positions repeat. */
@@ -205,7 +211,7 @@ const SEARCH_MS = 60 * 60_000;
  */
 export function reportPlace(view: TranscriptView, report: { time: string; message: string }): number | null | undefined {
 	const at = Date.parse(report.time);
-	const texts = view.items.filter((item): item is TranscriptText => item.kind === 'assistant');
+	const texts = view.items.filter(isAssistantReply);
 	const gap = (item: TranscriptText) => (item.time ? Math.abs(Date.parse(item.time) - at) : Infinity);
 	const message = report.message.trim();
 	const same = texts.filter((item) => item.text.trim() === message);
@@ -223,7 +229,7 @@ export function turnEnded(question: InboxQuestion, lastReportAt: string | null):
 	return Number.isNaN(asked) || (!!lastReportAt && Date.parse(lastReportAt) >= asked);
 }
 
-const assistantTexts = (view: TranscriptView) => view.items.filter((item): item is TranscriptText => item.kind === 'assistant');
+const assistantTexts = (view: TranscriptView) => view.items.filter(isAssistantReply);
 
 /** Whether the question can be placed by its time: it is known when it was asked, and the
  *  conversation has times. One whose record is missing is read as an empty one. */

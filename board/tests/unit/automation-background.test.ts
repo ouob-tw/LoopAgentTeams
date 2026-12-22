@@ -120,6 +120,27 @@ test('the board host reads the record the helper names; one it cannot find or re
 	}
 });
 
+test('Claude progress and a recap after a DECIDE reply do not replace it', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'automation-replies-'));
+	try {
+		mkdirSync(join(dir, 'transcripts'));
+		writeFileSync(join(dir, 'helper.json'), '{}');
+		const config = { helperCommand: [NODE, join(import.meta.dir, '../fake-helper.mjs'), dir], helperTimeoutMs: 10_000 } as BoardConfig;
+		const host = boardAgentHost(config, () => ({}) as Board);
+		const time = '2026-12-22T00:00:00Z';
+		const decision = '請選擇匯出格式。\n\nDECIDE: D1 r1';
+		writeFileSync(join(dir, 'transcripts', 's-decide.jsonl'), record(
+			line({ kind: 'assistant', time, text: decision }),
+			line({ kind: 'assistant', time, text: '正在等待回覆。', displayOnly: true }),
+			line({ kind: 'assistant', time, text: '離開摘要\n\n待選匯出格式。', displayOnly: true })
+		));
+		expect(await host.lastReply('claude', 's-decide')).toEqual({ ok: true, text: decision, seq: 0, time: Date.parse(time) });
+		expect(await host.repliesAfter('claude', 's-decide', -1)).toEqual({ ok: true, replies: [{ text: decision, seq: 0 }] });
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 const START = Date.UTC(2026, 10, 24, 18);
 const NAME = 'auto-a60ed939a0-5bea28-vemona';
 
