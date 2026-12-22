@@ -84,6 +84,8 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 | `LAT_BOARD_PD_COMMAND` | pd 指令（JSON 字串陣列），看板只會在後面加上 `pending --json`（讀待核准請求）、`deny <編號>`（拒絕），或 passkey 轉送的 `passkey challenge <編號>`、`passkey approve <編號>`（簽章從標準輸入給）；不會執行要確認碼的 pd 指令。正式環境指向以 pdclient 群組執行 pd 的包裝指令 | `["pd"]` |
 | `LAT_BOARD_PD_TIMEOUT_SECONDS` | 上一項多久沒結束就放棄 | `5` |
 | `LAT_BOARD_PD_SECONDS` | pd 待核准請求多久讀一次，所有瀏覽器共用 | `5` |
+| `LAT_BOARD_RESIDENTS_SECONDS` | 有頁面開著時多久檢查一次常駐 Agent，也是 API 讀取時資料的有效期 | `10` |
+| `LAT_BOARD_SYSTEMCTL_COMMAND` | 查詢與重新啟動常駐 Agent 服務的指令（JSON 字串陣列） | `["systemctl"]` |
 | `LAT_BOARD_AUTOMATION_TICK_SECONDS` | 「自動化」排程多久檢查一次（到點的任務、結束的期別、執行上限）；測試用較短的值 | `60` |
 | `LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS` | 主控執行「為事件任務暫停並關閉自己」後，看板回覆完隔多久關掉它；測試用較短的值 | `3` |
 | `LAT_BOARD_AUTOMATION_AGENT_POLL_SECONDS` | 執行中的 Agent 任務多久看一次（hcom 清單、最後一則回覆、Codex 畫面）；測試用較短的值 | `10` |
@@ -188,6 +190,10 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 | `LAT_DEPLOY_WAIT` | 等登入頁回 200、等 `inbox` 印完各自的秒數 | `60` |
 
 測試在 `tests/unit/deploy-script.test.ts`：用暫存的 git 倉庫與看板目錄、複製檔案當建置、寫紀錄當重啟、測試內的假伺服器當登入頁，不碰正在跑的服務與 7100。
+
+## 常駐 Agent
+
+使用方式與狀態格式見[使用說明](../docs/lat-board.md#常駐-agent-分頁)。實作在 `server/residents.ts`（登記檔在狀態目錄的 `residents/`、檢查、操作與紀錄）與 `board/residents.ts`（狀態優先順序與顯示文字）；每次檢查以 `residents` 事件推給所有頁面。指令的輸出與錯誤訊息不寫進紀錄，也不送到頁面。
 
 ## 資料怎麼更新
 

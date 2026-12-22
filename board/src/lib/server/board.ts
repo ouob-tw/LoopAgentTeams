@@ -54,6 +54,7 @@ import { createTaskProposals, type TaskProposals } from './task-proposals.ts';
 import { proposalPush, type ProposalsSnapshot } from '../board/task-proposals.ts';
 import { boardAgentHost } from './automation-host.ts';
 import { createAlerts, type Alerts } from './alerts.ts';
+import { createResidents, type Residents } from './residents.ts';
 import { createPush, type Push } from './push.ts';
 import { pushOf, type AutomationAlert } from '../board/alerts.ts';
 import type { TranslateMode } from '../board/translate-mode.ts';
@@ -138,6 +139,8 @@ export interface Board {
 	proposals(): ProposalsSnapshot;
 	/** The automation red cards; every change goes to the open pages as an `alerts` event. */
 	readonly alerts: Alerts;
+	/** The resident agents; every check goes to the open pages as a `residents` event. */
+	readonly residents: Residents;
 	/** The devices' Web Push subscriptions and the board's VAPID key. */
 	readonly push: Push;
 	/** Read pd's waiting requests now, as after a denial; resolves once every open page was told. */
@@ -352,6 +355,16 @@ function createBoard(): Board {
 		now: config.now,
 		publish: (snapshot) => {
 			for (const stream of streams) stream.send('alerts', JSON.stringify(snapshot));
+		}
+	});
+	const residents = createResidents({
+		stateDir: config.stateDir,
+		systemctl: config.systemctlCommand,
+		intervalMs: config.residentsIntervalMs,
+		now: config.now,
+		watched: () => streams.size > 0,
+		publish: (snapshot) => {
+			for (const stream of streams) stream.send('residents', JSON.stringify(snapshot));
 		}
 	});
 	const push = createPush({
@@ -1058,6 +1071,7 @@ function createBoard(): Board {
 		taskProposals,
 		proposals: proposalsNow,
 		alerts,
+		residents,
 		push,
 		refreshPd: () => pdPoller.refresh(),
 		usageStyle: () => (usageStyle ??= { style: loadUsageStyle(config.stateDir), revision: Date.now() }),
@@ -1086,6 +1100,7 @@ function createBoard(): Board {
 			quotaPoller.close();
 			pdPoller.close();
 			automation.close();
+			residents.close();
 			taskProposals.close();
 			clearTimeout(debounce);
 			clearTimeout(fallback);

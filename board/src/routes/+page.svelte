@@ -77,6 +77,9 @@
 	import Settings from '#lib/components/Settings.svelte';
 	import { demoPages } from '#lib/board/demo-pages.svelte.ts';
 	import DemoList from '#lib/components/DemoList.svelte';
+	import ResidentList from '#lib/components/ResidentList.svelte';
+	import ResidentPage from '#lib/components/ResidentPage.svelte';
+	import { wantsYou } from '#lib/board/residents.ts';
 	import DemoDetail from '#lib/components/DemoDetail.svelte';
 	import UnattendedDrawer from '#lib/components/UnattendedDrawer.svelte';
 	import Toasts from '#lib/components/Toasts.svelte';
@@ -793,6 +796,11 @@
 		navigation.go({ kind: 'automation', id });
 	}
 
+	const residentId = $derived(view?.kind === 'resident' ? view.id : null);
+	const residentShown = $derived(board.residents.residents.find((candidate) => candidate.id === residentId));
+	const residentsWanting = $derived(board.residents.residents.filter(wantsYou).length);
+	const openResident = (id: string) => navigation.go({ kind: 'resident', id }, true);
+
 	/** The red cards: the open ones are on top of the inbox; a closed one still opens from a push. */
 	const openAlerts = $derived(board.alerts.alerts.filter((alert) => alert.dismissedAt === undefined));
 	const alertId = $derived(view?.kind === 'alert' ? view.id : null);
@@ -826,6 +834,7 @@
 		{ id: 'quota', label: '額度' },
 		{ id: 'automation', label: '週期任務' },
 		{ id: 'events', label: '事件任務' },
+		{ id: 'residents', label: '常駐 Agent' },
 		{ id: 'resource', label: '資源' },
 		{ id: 'demos', label: '示意頁' }
 	] as const;
@@ -877,6 +886,7 @@
 		void middle;
 		void tabsCollapsed;
 		void eventsWaiting;
+		void residentsWanting;
 		untrack(() => tick().then(showSelectedTab));
 	});
 	onMount(() => {
@@ -919,7 +929,7 @@
 
 <!-- A tab's number: Herdr's agents, and the event tasks waiting for their event (none: no mark). -->
 {#snippet tabCount(id: (typeof middleTabs)[number]['id'])}
-	{#if id === 'agents'}<small>{agents.length}</small>{:else if id === 'demos' && demoPages.sharedCount}<small>{demoPages.sharedCount}<span class="sr-only"> 頁已分享</span></small>{:else if id === 'events' && eventsWaiting}<small class="waiting">{eventsWaiting}<span class="sr-only"> 個等待中</span></small>{/if}
+	{#if id === 'agents'}<small>{agents.length}</small>{:else if id === 'demos' && demoPages.sharedCount}<small>{demoPages.sharedCount}<span class="sr-only"> 頁已分享</span></small>{:else if id === 'events' && eventsWaiting}<small class="waiting">{eventsWaiting}<span class="sr-only"> 個等待中</span></small>{:else if id === 'residents' && residentsWanting}<small class="waiting">{residentsWanting}<span class="sr-only"> 個需要你</span></small>{/if}
 {/snippet}
 
 {#snippet refresh()}
@@ -1090,6 +1100,8 @@
 				<AutomationList automation={periodicAutomation} trusting={trustWaiting.tasks} currentId={taskId} onopen={openTask} onnew={() => navigation.go({ kind: 'automation-edit', id: null }, true)} />
 			{:else if middle === 'events'}
 				<EventTaskList tasks={eventTasks} trusting={trustWaiting.tasks} timeZone={board.automation.timeZone} currentId={taskId} onopen={openTask} />
+			{:else if middle === 'residents'}
+				<ResidentList residents={board.residents} timeZone={clock.timeZone} currentId={residentId} onopen={openResident} />
 			{:else if middle === 'agents'}
 				<AgentList {agents} {controllers} {workspaces} trusting={trustWaiting.workspaces} currentId={agentId} {newIn} onopen={openAgent} onnew={openNewAgent} />
 				<ClosedAgents {closed} currentId={agentId} onopen={openAgent} />
@@ -1131,7 +1143,7 @@
 		<section class="detail" bind:this={detail} tabindex="-1">
 			{#if view === null}
 				<p class="empty">
-					{middle === 'agents' ? '從 Herdr 清單選一個 Agent，看它的對話紀錄。' : middle === 'automation' || middle === 'events' ? '從清單選一個任務看內容。' : middle === 'demos' ? '從清單選一個示意頁，看預覽與分享設定。' : '從待辦選一則，或點主控名稱看它的資訊。'}
+					{middle === 'agents' ? '從 Herdr 清單選一個 Agent，看它的對話紀錄。' : middle === 'automation' || middle === 'events' ? '從清單選一個任務看內容。' : middle === 'residents' ? '從清單選一個常駐 Agent 看內容。' : middle === 'demos' ? '從清單選一個示意頁，看預覽與分享設定。' : '從待辦選一則，或點主控名稱看它的資訊。'}
 				</p>
 			{:else}
 				<div class="topbar" data-covers="top">
@@ -1153,6 +1165,10 @@
 					{:else if view.kind === 'alert'}
 						<button class="whose" onclick={scrollToTop}>
 							<strong>{alertShown?.taskName ?? '自動化紅卡'}</strong>
+						</button>
+					{:else if view.kind === 'resident'}
+						<button class="whose" onclick={scrollToTop}>
+							<strong>{residentShown?.name ?? '常駐 Agent'}</strong>
 						</button>
 					{:else if view.kind === 'automation' || view.kind === 'automation-edit'}
 						<button class="whose" onclick={scrollToTop}>
@@ -1230,6 +1246,14 @@
 								<BoardAskCard {ask} />
 							{/each}
 						</div>
+					{/if}
+				{:else if view.kind === 'resident'}
+					{#if residentShown}
+						{#key residentShown.id}
+							<ResidentPage view={residentShown} timeZone={clock.timeZone} onchanged={(residents) => { if (residents.revision > board.residents.revision) board.residents = residents; }} />
+						{/key}
+					{:else}
+						<p class="empty">{board.residents.revision === 0 ? '讀取中…' : '這個常駐 Agent 已不存在。'}</p>
 					{/if}
 				{:else if view.kind === 'automation'}
 					{#if taskView}<FolderTrustConfirm waiting={trustFrom(board.trust, onTaskPage(taskView.task.id))} />{/if}

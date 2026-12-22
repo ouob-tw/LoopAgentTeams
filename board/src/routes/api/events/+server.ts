@@ -5,7 +5,7 @@ import type { RequestHandler } from './$types';
 
 /** Event stream: `board` carries a full snapshot, `quota` the 額度 tab's reading, `pd` pd's
  *  waiting requests, `proposals` the 任務提案 waiting, `usage-style` how the usage line reads, `translate-mode` whether
- *  conversations open translated, `automation` the 自動化 tab's tasks, `alerts` its red cards, `trust` the folder-trust questions waiting for the user, `unattended-settings` that
+ *  conversations open translated, `automation` the 自動化 tab's tasks, `alerts` its red cards, `residents` the 常駐 Agent tab, `trust` the folder-trust questions waiting for the user, `unattended-settings` that
  *  an unattended setting or grant changed, `ping` keeps the
  *  connection alive, `unpaired` tells a revoked device to go back to the login screen. */
 export const GET: RequestHandler = async ({ cookies }) => {
@@ -48,6 +48,9 @@ export const GET: RequestHandler = async ({ cookies }) => {
 			send('translate-mode', JSON.stringify(board.translateMode()));
 			send('automation', JSON.stringify(board.automation.snapshot()));
 			send('alerts', JSON.stringify(board.alerts.snapshot()));
+			// What is known now at once; stale data is checked and published after it.
+			send('residents', JSON.stringify(board.residents.snapshot()));
+			void board.residents.read().then((residents) => send('residents', JSON.stringify(residents)));
 		},
 		cancel: () => {
 			unsubscribe();
