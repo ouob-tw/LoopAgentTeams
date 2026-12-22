@@ -5,6 +5,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { startTime, withOwner } from './with-owner.ts';
 
 /** Where a Chrome may be; `CHROME` in the environment names the only one to use. */
 export const CHROME_PATHS = process.env.CHROME ? [process.env.CHROME] : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
@@ -387,17 +388,6 @@ export const PROFILE_PREFIX = 'lat-board-test-chrome-';
  *  process that started it (`owner`) and of the Chrome (`chrome`). A sweep goes by it and by nothing else. */
 export const OWNER_FILE = 'lat-test-owner.json';
 
-/** When the process `pid` started, in clock ticks since boot (field 22 of /proc/<pid>/stat), or
- *  undefined once it is gone: a PID with the start time it was recorded with is still that process. */
-export function startTime(pid: number): string | undefined {
-	try {
-		const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-		return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
-	} catch {
-		return undefined;
-	}
-}
-
 interface Owner {
 	owner: number;
 	ownerStart: string;
@@ -475,9 +465,6 @@ export function sweepLeftovers(dir = tmpdir()) {
 }
 let swept = false;
 
-/** Linux's way to have the kernel kill a process when the one that started it ends (see `startChrome`). */
-const SETPRIV = ['/usr/bin/setpriv', '/bin/setpriv'].find((path) => existsSync(path));
-
 /** A test Chrome as started: the process, its profile, the end of its stderr, and `end`, which
  *  ends it and everything it started and removes its profile. */
 export interface Started {
@@ -489,9 +476,9 @@ export interface Started {
 
 /**
  * Start Chrome with `flags`, a profile of its own and its DevTools on a port it picks. It leads its
- * own process group, which `end` ends. Where `setpriv` is found it starts with `--pdeathsig KILL`:
- * the kernel kills it the moment the test process ends, however it ends (a SIGKILL included), and
- * the rest of its group follows it. Without `dbus` it gets no session bus, so it stays in the test's
+ * own process group, which `end` ends. It is started through `withOwner`: the kernel kills it the
+ * moment the test process ends, however it ends (a SIGKILL included), and the rest of its group
+ * follows it. Without `dbus` it gets no session bus, so it stays in the test's
  * own systemd scope instead of asking systemd for one of its own, and a run killed by its scope
  * takes it too; it then also has no system colour preference and draws light unless a test emulates
  * one. Its profile records whose it is (`OWNER_FILE`), and the first start in a process sweeps what
@@ -513,10 +500,9 @@ export function startChrome(flags: string[], { dbus = false, profile: kept, env 
 	};
 	const owner: Owner = { owner: process.pid, ownerStart: startTime(process.pid) ?? '' };
 	mark(owner);
-	const command = [CHROME, ...flags, `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank'];
-	if (SETPRIV) command.unshift(SETPRIV, '--pdeathsig', 'KILL');
+	const command = withOwner([CHROME, ...flags, `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank']);
 	const chromeEnv = dbus ? env : { ...env, DBUS_SESSION_BUS_ADDRESS: 'disabled:' };
-	const chrome = spawn(command[0], command.slice(1), { stdio: ['ignore', 'ignore', 'pipe'], detached: true, env: chromeEnv });
+	const chrome = spawn(...command, { stdio: ['ignore', 'ignore', 'pipe'], detached: true, env: chromeEnv });
 	if (chrome.pid !== undefined) mark({ ...owner, chrome: chrome.pid, chromeStart: startTime(chrome.pid) });
 	// The end of what Chrome wrote to stderr, to say why it ended.
 	let stderr = '';
