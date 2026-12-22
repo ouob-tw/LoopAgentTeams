@@ -45,9 +45,19 @@ const PAGES_MS = 4_000;
  *  the change, not to when this test's polling and DevTools round trips noticed it. */
 const EPOCH = `(performance.timeOrigin + performance.now())`;
 /** In `tab`, note the moment `condition` first holds (read it with `shownAt`): looked at after every
- *  change of the page's DOM, and on every frame for what only a style change shows. */
+ *  change of the page's DOM, and on every frame for what only a style change shows. A new watch ends
+ *  the older ones of that page, so an older condition that is still true cannot note a later change. */
 const watchFor = (tab: Tab, condition: string) =>
-	tab.eval(`(() => { window.__shownAt = null; const check = () => { if (window.__shownAt === null && (${condition})) window.__shownAt = ${EPOCH}; }; new MutationObserver(check).observe(document, { subtree: true, childList: true, attributes: true, characterData: true }); const frame = () => { check(); if (window.__shownAt === null) requestAnimationFrame(frame); }; frame(); })()`);
+	tab.eval(`(() => {
+		const id = (window.__watchId = (window.__watchId ?? 0) + 1);
+		window.__shownAt = null;
+		const watching = () => window.__watchId === id && window.__shownAt === null;
+		const check = () => { if (watching() && (${condition})) window.__shownAt = ${EPOCH}; if (!watching()) stop.disconnect(); };
+		const stop = new MutationObserver(check);
+		stop.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+		const frame = () => { check(); if (watching()) requestAnimationFrame(frame); };
+		frame();
+	})()`);
 /** The moment the watched change showed in `tab`; a change that was never seen fails the test. */
 const shownAt = async (tab: Tab) => {
 	const at = await tab.eval<number | null>(`window.__shownAt`);
@@ -204,6 +214,7 @@ test.skipIf(!CHROME)('the options menu opens the form; cancel writes nothing, a 
 	// Both pages show it soon after the tap (#688), the time logged.
 	const took = Math.max(await shownAt(a), await shownAt(b)) - sentAt;
 	console.log(`timing: 確認開啟 → both pages ${Math.round(took)} ms`);
+	expect(took).toBeGreaterThan(0);
 	expect(took).toBeLessThan(PAGES_MS);
 	expect(JSON.parse(readFileSync(grantFile, 'utf8')).versions[0]).toMatchObject({ goal: '#577 按鈕字改「儲存」、#578 修錯字', source: 'board-form' });
 	expect(await a.eval<string>(`document.querySelector('${CARD} .summary').innerText`)).toContain('條件 2 條');
@@ -228,6 +239,7 @@ test.skipIf(!CHROME)('the card opens to the goal, conditions, stop and layers; �
 	await Promise.all([a.until(edited, 'the new version on the card'), b.until(edited, 'the new version in the other browser')]);
 	const took = Math.max(await shownAt(a), await shownAt(b)) - sentAt;
 	console.log(`timing: 送出修改 → both pages ${Math.round(took)} ms`);
+	expect(took).toBeGreaterThan(0);
 	expect(took).toBeLessThan(PAGES_MS);
 	const versions = JSON.parse(readFileSync(grantFile, 'utf8')).versions;
 	expect(versions.map((version: { source: string }) => version.source)).toEqual(['board-form', 'user-edit']);
@@ -322,6 +334,7 @@ test.skipIf(!CHROME)('關掉 on the card says 更新中, then turns it back to m
 	// Less the 700 ms this page held the write back for.
 	const took = (await shownAt(b)) - at - 700;
 	console.log(`timing: 關掉 → other page ${Math.round(took)} ms`);
+	expect(took).toBeGreaterThan(0);
 	expect(took).toBeLessThan(PAGES_MS);
 	await b.eval(`document.querySelector('.cmd button[aria-label="選項"]').click()`);
 	await b.until(`document.querySelector('${MENU}')?.innerText.includes('現在：人工確認（來自這個主控）')`, 'the menu back to manual');
