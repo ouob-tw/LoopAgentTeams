@@ -89,6 +89,8 @@ for (const [label, width, height, mobile] of [['phone', 390, 900, true], ['deskt
 		// The server draws the cards with their details folded; they open when the page's scripts start.
 		await tab.boardStarted();
 		await tab.until(`document.querySelectorAll('.inbox .pd .card').length === ${ALL.length} && ${SETTLED}`, 'six cards');
+		// Each card's details are open (the read one stays folded) before a card is read.
+		await tab.until(`[1, 2, 3, 4, 5].every((id) => document.querySelector('.pd [data-pd-request="' + id + '"] details')?.open)`, 'the details of the cards open');
 
 		const chip = (id: number) => tab.eval<string>(`${card(id)}.querySelector('.action').innerText`);
 		expect(await Promise.all([1, 2, 3, 4, 5, 6].map(chip))).toEqual(['上傳附件', '上傳附件', '取代附件', '新增', '刪除附件', '讀取']);
