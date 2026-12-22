@@ -19,16 +19,16 @@ test('each known reason has its code, whether or not the attempt was logged', ()
 		[NOT_GIT_REASON, 'not_git']
 	];
 	for (const [reason, code] of cases) {
-		expect([reason, lineCode({ ok: false, reason, entry: null })]).toEqual([reason, code]);
-		expect([reason, lineCode({ ok: false, reason, entry: { id: 'x' } })]).toEqual([reason, code]);
+		expect([reason, lineCode({ ok: false, reason, entry: null }, 409)]).toEqual([reason, code]);
+		expect([reason, lineCode({ ok: false, reason, entry: { id: 'x' } }, 502)]).toEqual([reason, code]);
 		expect(LINE_CODES).toContain(code);
 	}
 });
 
-test('any other refusal is `refused` when nothing was tried and `failed` when the attempt was logged; an error word is its own code', () => {
-	expect(lineCode({ ok: false, reason: 'Herdr 沒有回應', entry: null })).toBe('refused');
-	expect(lineCode({ ok: false, reason: 'Herdr 沒有回應', entry: { id: 'x' } })).toBe('failed');
-	expect(lineCode({ ok: false, reason: null, entry: null })).toBe('refused');
-	expect(lineCode({ error: 'invalid_message' })).toBe('invalid_message');
-	for (const body of [{ ok: true, reason: null, entry: { id: 'x' } }, null, 'text', { status: 'submitted' }]) expect(lineCode(body)).toBeNull();
+test('any other refusal is `refused` below 500, logged or not, and `failed` from 500; an error word is its own code', () => {
+	expect(lineCode({ ok: false, reason: '無法確認主控是否仍啟用，沒有送出', entry: { id: 'x' } }, 409)).toBe('refused');
+	expect(lineCode({ ok: false, reason: null, entry: null }, 409)).toBe('refused');
+	expect(lineCode({ ok: false, reason: 'Herdr 沒有回應', entry: { id: 'x' } }, 502)).toBe('failed');
+	expect(lineCode({ error: 'invalid_message' }, 400)).toBe('invalid_message');
+	for (const body of [{ ok: true, reason: null, entry: { id: 'x' } }, null, 'text', { status: 'submitted' }]) expect(lineCode(body, 200)).toBeNull();
 });

@@ -66,7 +66,7 @@ async function once(event: RequestEvent, action: string, resolve: (ownerConsent:
 				? refusal(403, 'consent_required', LINE_PASS_REFUSALS.consent)
 				: withoutCookies(await resolve(ownerConsent));
 		kept = response.headers.get('content-type')?.includes('application/json') ? await response.clone().json().catch(() => null) : null;
-		const code = CODED.has(action) ? lineCode(kept) : null;
+		const code = CODED.has(action) ? lineCode(kept, response.status) : null;
 		if (code && !('code' in (kept as object))) {
 			kept = { ...(kept as object), code };
 			response = json(kept, { status: response.status });

@@ -28,14 +28,15 @@ const CODES = new Map<string, string>([
 ]);
 
 /** The code of an answer's body, or null for one that refuses nothing. A body with an `error` word
- *  has that word; one with `ok: false` the code of its reason, else `refused` when nothing was
- *  tried (no log entry) and `failed` when the attempt was made and logged. */
-export function lineCode(body: unknown): string | null {
+ *  has that word; one with `ok: false` the code of its reason, else by its status: `refused` below
+ *  500 (the routes answer 409 when they did not try, whether or not they logged the refusal) and
+ *  `failed` from 500 (tried, and it did not work). */
+export function lineCode(body: unknown, status: number): string | null {
 	if (!body || typeof body !== 'object') return null;
-	const { ok, error, reason, entry } = body as Record<string, unknown>;
+	const { ok, error, reason } = body as Record<string, unknown>;
 	if (typeof error === 'string') return error;
 	if (ok !== false) return null;
-	return (typeof reason === 'string' && CODES.get(reason)) || (entry ? 'failed' : 'refused');
+	return (typeof reason === 'string' && CODES.get(reason)) || (status >= 500 ? 'failed' : 'refused');
 }
 
 /** Every code `lineCode` gives for an `ok: false` body, for the usage doc's list. */

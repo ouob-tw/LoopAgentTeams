@@ -239,13 +239,13 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 | `folder_missing` | 資料夾不存在 |
 | `folder_untrusted` | 無法確認資料夾已受信任 |
 | `not_git` | 資料夾不在 Git 專案裡 |
-| `refused` | 其他拒絕：沒有執行，也沒有寫進送出紀錄（`entry` 是 `null`） |
-| `failed` | 其他失敗：試過了，寫進了送出紀錄（`entry` 有內容），`reason` 說明原因 |
+| `refused` | 其他拒絕（狀態低於 500）：沒有執行，`reason` 說明原因 |
+| `failed` | 其他失敗（狀態 500 以上）：試過了但沒成功，`reason` 說明原因 |
 
 怎麼判斷有沒有執行：
 
-- 一定沒有執行：401、429、403（`pass_refused`、`line_pass_limit`、`consent_required`）、400、413、409 的 `request_id_reused` 與 `request_expired`、500 的 `pass_unreadable` 與 `request_log_failed`，以及上表 `failed` 以外的 `code`。
-- 結果不明：其他 500 以上的狀態，以及 409 `request_unknown`。
+- 一定沒有執行：401、429、403（`pass_refused`、`line_pass_limit`、`consent_required`）、400、413、409 的 `request_id_reused` 與 `request_expired`、500 的 `pass_unreadable` 與 `request_log_failed`，以及其他低於 500 的拒絕（上表 `failed` 以外的 `code`）。
+- 結果不明：其他 500 以上的狀態（含 `failed`：文字可能已打進去一部分），以及 409 `request_unknown`。
 - 409 `request_running`：還在執行，稍後再查詢。
 
 ### 請求編號
