@@ -877,10 +877,11 @@ test('through the LINE agent pass only a controller starts, where nothing is cre
 		expect((await first).body.ok).toBe(true);
 		return answer;
 	};
-	// Its trust is gone meanwhile: refused, and nothing puts the trust back.
+	// Its trust is gone meanwhile: refused, and nothing puts the trust back. The device's launch ahead
+	// may write its own folder's trust again; only that one.
 	const emptied = JSON.stringify({ projects: {} });
 	expect(await behind(['ahead-a', 'never-a'], () => writeFileSync(settings, emptied))).toMatchObject({ status: 409, body: { ok: false, entry: null, code: 'folder_untrusted' } });
-	expect(readFileSync(settings, 'utf8')).toBe(emptied);
+	expect(Object.keys(JSON.parse(readFileSync(settings, 'utf8')).projects).filter((path) => path !== ahead)).toEqual([]);
 	expect(hcomCalls()).toHaveLength(4);
 	// The folder itself is gone meanwhile: refused, and nothing is created in its place.
 	hcomPlan({ names: ['own-again'] });
