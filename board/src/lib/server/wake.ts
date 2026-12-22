@@ -44,6 +44,7 @@ import { modelLock, readCurrent } from './helper.ts';
 import { appendTo, readLines } from './sent-log.ts';
 import { appendWake, WAKE } from './wake-record.ts';
 import { appendPane, appendResult, appendTabError, closeResume, openResume, resumedIn, type ResumeResult } from './resume-record.ts';
+import { followMessage, messageAwaited } from './wake-message.ts';
 import { openSwitch } from './switch-record.ts';
 import { runsWithoutHooks } from './model.ts';
 import { clientGone } from './process-hooks.ts';
@@ -129,6 +130,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	}
 	if (hookless) return refuse(AGENT_NO_HOOKS_WAKE_REASON);
 	if (!plan.agent) {
+		if (messageAwaited(board, controller.id)) return refuse(RESUME_BUSY_REASON);
 		// A model switch that stopped this client without seeing it gone may have left it running:
 		// resuming now could make a second copy, so 繼續切換 has to settle it first.
 		let switching;
@@ -206,6 +208,7 @@ async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeR
 		open: logged && (ok || logError !== null),
 		closed: null,
 		closedAt: null,
+		message: !entry.messageClient ? null : ok ? 'waiting' : 'lost',
 		overdue: false
 	};
 	return {
@@ -309,7 +312,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 	}
 	// Read before hcom runs: the board's record of its tab follows the new tab's default name after.
 	const tabLabel = board.seenAgent(entry.controllerId)?.tab ?? null;
-	const run = await runResume(board, entry, workspace);
+	const run = await runResume(board, entry, controller.client, workspace);
 	if (!run.logged || run.logError) fronting.delete(entry.id);
 	else toFront(board, entry, entry.outcome !== 'failed', entry.switchId ? null : tabLabel);
 	return { abandon: null, ...run };
@@ -318,15 +321,17 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 /**
  * Run hcom's resume of the entry's session in this Herdr workspace, with the entry's text as its
  * first message, and fill in how it went. The attempt is in the sent log before hcom runs, or hcom
- * does not run (`logged` false, the entry `refused`). From then on the board's reads leave its tab
+ * does not run (`logged` false, the entry `refused`). Whether the text arrives is followed from
+ * then on (`wake-message.ts`). From then on the board's reads leave its tab
  * to the caller, which takes the entry off `fronting` once it is done with the tab.
  */
-async function runResume(board: Board, entry: SentWake, workspace: { id: string; label: string | null; created: boolean }): Promise<Omit<Delivery, 'abandon'>> {
+async function runResume(board: Board, entry: SentWake, client: string, workspace: { id: string; label: string | null; created: boolean }): Promise<Omit<Delivery, 'abandon'>> {
 	const { stateDir } = board.config;
 	entry.herdrWorkspace = workspace.id;
 	entry.herdrWorkspaceLabel = workspace.label;
 	entry.workspaceCreated = workspace.created;
 	entry.outcome = 'pending';
+	if (client && entry.text.trim() && !entry.switchId) entry.messageClient = client;
 	try {
 		appendWake(appendTo(stateDir), entry);
 	} catch (error) {
@@ -364,8 +369,10 @@ async function runResume(board: Board, entry: SentWake, workspace: { id: string;
 		appendResult(appendTo(stateDir), result);
 	} catch (error) {
 		// The attempt stays open as logged; the next wake checks it like any other open one.
+		if (entry.messageClient) void followMessage(board, entry);
 		return { logged: true, logError: (error as Error).message };
 	}
+	if (entry.messageClient) void followMessage(board, entry);
 	return { logged: true, logError: null };
 }
 
@@ -390,10 +397,11 @@ export function resumePlain(
 		const plan: Plan = await check(board, agent.sessionId).catch((error: Error) => ({ refuse: `寫不進送出紀錄，沒有接回：${error.message}` }));
 		if ('refuse' in plan) return refuse(plan.refuse, plan.abandon);
 		if (plan.agent) return refuse(AGENT_RUNNING_WAKE_REASON);
+		if (messageAwaited(board, agent.sessionId)) return refuse(RESUME_BUSY_REASON);
 		// Written since the caller's checks: it is left to its event task.
 		if (eventRecordNow(board, agent.sessionId)) return refuse(EVENT_WAIT_REASON);
 		entry.route = 'resume';
-		const { logError } = await runResume(board, entry, workspace);
+		const { logError } = await runResume(board, entry, agent.client, workspace);
 		return { entry, abandon: null, logError, settled };
 	});
 }

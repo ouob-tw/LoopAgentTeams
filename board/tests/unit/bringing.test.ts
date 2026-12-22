@@ -10,12 +10,13 @@ const file = { name: 'a.png', size: 3, path: '/tmp/up/a.png' };
 const attempt = (id: string, text = id): Attempt => ({ id, text, files: [file] });
 const wake = (id: string, fields: object) => ({ id, kind: 'wake', route: 'resume', open: false, closed: null, ...fields }) as unknown as SentEntry;
 
-test("a send's own entry decides: a resume that succeeded or text typed into the client is delivered, whatever came after", () => {
-	expect(outcomeOf([wake('two', { route: null, outcome: 'refused' }), wake('one', { closed: 'succeeded' })], 'one')).toBe('delivered');
+test("a send's own entry decides: text seen in the conversation or typed into the client is delivered, a client that only started is not", () => {
+	expect(outcomeOf([wake('two', { route: null, outcome: 'refused' }), wake('one', { message: 'delivered' })], 'one')).toBe('delivered');
+	expect(outcomeOf([wake('one', { closed: 'succeeded', message: 'lost' })], 'one')).toBe('not');
+	for (const message of ['waiting', 'unknown']) expect(outcomeOf([wake('one', { closed: 'succeeded', message })], 'one')).toBe('waiting');
 	expect(outcomeOf([wake('one', { route: 'inject', outcome: 'sent' })], 'one')).toBe('delivered');
-	expect(outcomeOf([wake('one', { open: true })], 'one')).toBe('waiting');
 	for (const entry of [{ closed: 'abandoned' }, { outcome: 'failed' }, { route: 'inject', outcome: 'failed' }]) expect(outcomeOf([wake('one', entry)], 'one')).toBe('not');
-	expect(outcomeOf([wake('other', { closed: 'succeeded' })], 'one')).toBe('not');
+	expect(outcomeOf([wake('other', { message: 'delivered' })], 'one')).toBe('not');
 });
 
 test('the box is unedited only with the same text and the same files', () => {

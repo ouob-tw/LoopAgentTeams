@@ -87,7 +87,8 @@ async function reload() {
 	await tab.boardStarted({ started: `!window.beforeReload && ${BOARD_STARTED}`, what: 'the board to start again' });
 }
 /** Herdr and hcom run it, without the board having brought it back. */
-async function runsAgain(session: string, name: string) {
+async function runsAgain(session: string, name: string, said?: string) {
+	if (said) appendFileSync(join(fixture.dir, 'transcripts', `${session}.jsonl`), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: said }) + '\n');
 	fixture.setHcom({ agents: [back(session, name)] });
 	setHerdr([session]);
 	await fixture.refresh(cookie);
@@ -220,7 +221,7 @@ for (const width of [1280, 375]) for (const reloaded of [false, true]) {
 		if (width === 375 || reloaded) {
 			// It shows up after all: what it was sent is not left to be sent twice, unless edited since.
 			if (reloaded) await type('只做一次，改過了');
-			await runsAgain(session, `lost${width}${reloaded ? 'r' : ''}`);
+			await runsAgain(session, `lost${width}${reloaded ? 'r' : ''}`, resumes(session)[0].at(-1));
 			await tab.until(`!!document.querySelector('.detail [data-agent="${session}"]') && !${BOX}.disabled`, "the running agent's page", 15_000);
 			expect(await tab.eval(`${BOX}.value`)).toBe(reloaded ? '只做一次，改過了' : '');
 			expect(await tab.eval(TRAY)).toBe(reloaded ? 1 : 0);
@@ -401,7 +402,7 @@ test.skipIf(!CHROME)('a log read that was out when another send took over does n
 		const first = window.reads++ === 0;
 		if (first) await new Promise((done) => (window.answer = done));
 		const answer = await (await real(input, init)).json();
-		if (!first) answer.entries.unshift({ ...answer.entries.find((entry) => entry.kind === 'wake'), id: 'newer', closed: 'succeeded', open: false });
+		if (!first) answer.entries.unshift({ ...answer.entries.find((entry) => entry.kind === 'wake'), id: 'newer', closed: 'succeeded', message: 'delivered', open: false });
 		return Response.json(answer);
 	}; })()`);
 	fixture.setHcom({ agents: [], resumed: back(session, 'swap') });
@@ -415,3 +416,47 @@ test.skipIf(!CHROME)('a log read that was out when another send took over does n
 	await tab.until(`window.reads > 1`, 'the log read again', 15_000);
 	await tab.until(`${BOX}.value === '' && !${BOX}.disabled`, 'the newer send seen delivered', 15_000);
 }, TEST_MS);
+
+for (const width of [1280, 375]) {
+	test.skipIf(!CHROME)(`${width}px: a client that starts and dies before its first message keeps the text and the file, says why, and a press sends it again`, async () => {
+		const session = `s-dies-${width}`;
+		await closed(session, `dies${width}`);
+		await open(session, width);
+		await attach();
+		await type('別弄丟這則');
+		await tab.eval(`(() => { window.sentMarks = 0; new MutationObserver(() => { if (document.querySelector('.dock .send [aria-label="已送出"]')) window.sentMarks++; }).observe(document.querySelector('.dock'), { subtree: true, childList: true, attributes: true }); })()`);
+		fixture.setHcom({ agents: [], resumed: back(session, `dies${width}`), prompt: { lost: true, afterMs: 2_000 } } as object);
+		await send();
+		await tab.until(`!!document.querySelector('.detail [data-agent="${session}"]')`, 'the client running', 15_000);
+		expect(await tab.eval(`${BOX}.value`)).toBe('別弄丟這則');
+		expect(await tab.eval(`${BOX}.disabled`)).toBe(true);
+		await tab.until(`${CONTROLS}.includes('接回失敗') && ${CONTROLS}.includes('database is locked') && !${BOX}.disabled`, 'the failure with its reason', 25_000);
+		expect(await tab.eval(`${BOX}.value`)).toBe('別弄丟這則');
+		expect(await tab.eval(TRAY)).toBe(1);
+		expect(await tab.eval(`window.sentMarks`)).toBe(0);
+		expect(await tab.eval(FITS)).toBe(true);
+		await shot(tab, `closed-agent-died-${width}`);
+		expect(resumes(session)).toHaveLength(1);
+		fixture.setHcom({ agents: [], resumed: back(session, `dies${width}`), prompt: { delayMs: 2_000 } } as object);
+		await send();
+		await tab.until(`!!document.querySelector('.detail [data-agent="${session}"]') && ${BOX}.value === '' && ${TRAY} === 0 && !${BOX}.disabled`, 'delivered, nothing left', 25_000);
+		expect(resumes(session)).toHaveLength(2);
+	}, TEST_MS + 30_000);
+}
+
+test.skipIf(!CHROME)('while hcom calls it ready and Herdr does not know its session yet, the page and the text stay; delivered, the box empties', async () => {
+	const session = 's-lateid';
+	await closed(session, 'lateid');
+	await open(session, 1280);
+	await type('慢慢來');
+	fixture.setHcom({ agents: [], resumed: back(session, 'lateid'), sessionLateMs: 3_500, prompt: { delayMs: 3_000 } } as object);
+	await tab.eval(`(() => { window.lostSight = 0; setInterval(() => { const closedPage = !!document.querySelector('.detail [data-closed-agent="${session}"]'); const running = !!document.querySelector('.detail [data-agent="${session}"]'); if (!closedPage && !running) window.lostSight++; }, 50); })()`);
+	await send();
+	await until(() => resumes(session).length === 1, 10_000, 'the resume');
+	await Bun.sleep(1_500);
+	expect(await tab.eval(`${BOX}.value`)).toBe('慢慢來');
+	expect(await tab.eval(`${BOX}.disabled`)).toBe(true);
+	await tab.until(`!!document.querySelector('.detail [data-agent="${session}"]') && ${BOX}.value === '' && !${BOX}.disabled`, 'back, the box empty', 25_000);
+	expect(await tab.eval(`window.lostSight`)).toBe(0);
+	expect(resumes(session)).toHaveLength(1);
+}, TEST_MS + 20_000);

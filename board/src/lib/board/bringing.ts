@@ -20,13 +20,13 @@ export interface Attempt {
 	files: KeptFile[];
 }
 
-/** What the board's record of the session says of the send with this ID, now that Herdr runs it. One
- *  typed into the client, found running after all, is delivered as one a resume started with. */
+/** What the board's record of the session says of the send with this ID, now that Herdr runs it:
+ *  delivered only once the conversation has it, or typed into the client, found running after all. */
 export function outcomeOf(entries: SentEntry[], id: string): 'delivered' | 'waiting' | 'not' {
 	const entry = entries.find((one) => one.kind === 'wake' && one.id === id);
 	if (entry?.kind !== 'wake') return 'not';
-	if (entry.closed === 'succeeded' || (entry.route === 'inject' && entry.outcome === 'sent')) return 'delivered';
-	return entry.open ? 'waiting' : 'not';
+	if (entry.message === 'delivered' || (entry.route === 'inject' && entry.outcome === 'sent')) return 'delivered';
+	return entry.message === 'waiting' || entry.message === 'unknown' ? 'waiting' : 'not';
 }
 
 /** Whether the box still holds just what went with the attempt. */

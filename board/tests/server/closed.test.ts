@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { CLOSED_ANSWER_REASON, ENDED_ANSWER_REASON } from '../../src/lib/board/answers.ts';
 import { CLOSED_REASON } from '../../src/lib/board/messages.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
-import { named, NODE, question, sleep, startFixture, titled, type Fixture } from '../harness.ts';
+import { named, NODE, question, sleep, startFixture, titled, untilTold, type Fixture } from '../harness.ts';
 
 // Herdr and the input command log outside the fixture directory: their command lines have to be
 // known before the fixture exists. hcom is the harness's own fake, in the fixture directory.
@@ -125,6 +125,10 @@ test('a closed controller\'s question cannot be answered and a message is refuse
 	expect(resumes().map((call) => call.args.slice(0, 2))).toEqual([['r', orin.session_id]]);
 	expect(injects()).toEqual([]);
 
+	// Its text is followed by reads of its own until it arrived.
+	const told = async () => (await (await fixture.fetch(`/api/messages?controller=${orin.session_id}`, { cookie })).json()).entries[0]?.message;
+	await untilTold(async () => (await told()) === 'delivered', 10_000, 'the text seen in the conversation');
+	await Bun.sleep(300);
 	// The resume is still open: a read settles it with the same list it judges the roster by.
 	const lists = () => readLog<string[]>(fixture.dir, 'hcom-list-calls.jsonl').length;
 	const before = lists();

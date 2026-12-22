@@ -27,7 +27,7 @@ import { lastSegment } from '../board/agents.ts';
 import { CLOSED_KEEP_MS, type ClosedAgent, type ClosedList, type ClosedResume, type ClosedResumeResponse } from '../board/closed-agents.ts';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import type { Agent } from '../board/types.ts';
-import type { WakeRequest } from '../board/wake.ts';
+import { MESSAGE_TEXT, type SentWake, type WakeRequest } from '../board/wake.ts';
 import { waitToAppear } from './appear.ts';
 import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
@@ -39,6 +39,7 @@ import { frontTab, frontWhileLaunching, inLaunchQueue, tabsBefore } from './laun
 import { keepPermission } from './permission.ts';
 import { appendSent, readLines } from './sent-log.ts';
 import { resumePlain, wakeController } from './wake.ts';
+import { messageOutcome } from './wake-message.ts';
 
 /** Who may have stopped an agent for it to be listed. */
 const LISTED_BY = new Set(['cli', 'pty', 'session', 'system']);
@@ -408,22 +409,36 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 
 	/** Wait until Herdr runs it, then log it back; or log why not. With `front` (`frontTab`), its tab
 	 *  goes first as soon as hcom lists its pane. */
-	const followBack = async (where: string, front: ReturnType<typeof frontTab> | null, tabLabel: string | null = null) => {
+	const followBack = async (where: string, front: ReturnType<typeof frontTab> | null, sent: Pick<SentWake, 'id' | 'controllerId' | 'messageClient'> | null, tabLabel: string | null = null) => {
 		let appeared: Awaited<ReturnType<typeof waitToAppear>>;
 		try {
 			appeared = await waitToAppear(config, { sessionId }, started + config.launchWaitMs, `@${row.hcomName}`, front ?? undefined);
 		} catch (error) {
 			appeared = { found: null, reason: `確認不了它有沒有在執行：${(error as Error).message}` };
 		}
-		if (!appeared.found) return void fail(`接回後${appeared.reason}`, 'hcom');
+		const awaited = async () => (sent ? messageOutcome(board, sent) : null);
+		if (!appeared.found) {
+			// hcom's list can lack a client that runs: with a message out, whether it arrived tells.
+			if (sent?.messageClient) uncertain();
+			const told = await awaited();
+			if (told?.message !== 'delivered') return void fail(`接回後${told?.messageReason ?? appeared.reason}`, 'hcom');
+			resumes.delete(sessionId);
+			logResume(board, row, 'hcom', where, null);
+			return void (await board.refresh());
+		}
 		const moveError = front ? await front.atAppear(appeared.found) : null;
 		// The agent is running; a tab that keeps its default name is noted, not a failure.
 		const renameError = await restoreTabLabel(config, appeared.found.tab, tabLabel);
+		if (front) board.tabMoved();
+		// It runs; its message may still not get there.
+		// Until then its row stays as it is while Herdr does not know its session yet (a Codex takes a while).
+		const told = await awaited();
 		resumes.delete(sessionId);
+		if (told?.message === 'lost') return void fail(`接回後${told.messageReason}`, 'hcom');
+		if (told?.message === 'unknown') where += `（${MESSAGE_TEXT.unknown}）`;
 		const notes = [moveError, renameError && `沒有改回原本的分頁名稱「${tabLabel}」（${renameError}）`].filter(Boolean);
 		logResume(board, row, 'hcom', notes.length ? `${where}；${notes.join('；')}` : where, null);
 		await board.refresh();
-		if (front) board.tabMoved();
 	};
 
 	if (row.controller) {
@@ -434,7 +449,7 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 		const body = { ok: true, reason: entry?.outcome === 'pending' ? entry.error : null, logError: woken.body.logError, abandon: null };
 		// The wake's resume moves its tab to the front itself.
 		const where = `以主控喚醒接回${entry?.herdrWorkspaceLabel ? `，開在工作區「${entry.herdrWorkspaceLabel}」` : ''}`;
-		return { value: { status: 200, body }, follow: followBack(where, null) };
+		return { value: { status: 200, body }, follow: followBack(where, null, entry) };
 	}
 
 	const workspace = await chooseWorkspace(config, row.folder, row.workspace);
@@ -452,5 +467,5 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 	if (entry.outcome === 'pending') uncertain();
 	const body = { ok: true, reason: entry.outcome === 'pending' ? entry.error : null, logError, abandon: null };
 	const where = `開在工作區「${workspace.label}」${entry.text ? `；第一則訊息：${entry.text}` : ''}`;
-	return { value: { status: 200, body }, follow: early.then(() => followBack(where, front, row.tab)).finally(settled) };
+	return { value: { status: 200, body }, follow: early.then(() => followBack(where, front, entry, row.tab)).finally(settled) };
 }

@@ -563,6 +563,32 @@ test.skipIf(!CHROME)('an ended controller still running in its pane is woken by 
 	expect((await sentLog('s-luna')).find((entry) => said(entry, '還在嗎'))).toMatchObject({ kind: 'wake', route: 'inject', outcome: 'sent' });
 }, 60_000);
 
+test.skipIf(!CHROME)("a controller's wake whose client dies before its text keeps the text and the file, says why, and a press sends it again", async () => {
+	const again = { agents: HCOM_AGENTS, resumed: { ...hcomAgent('gone', 's-gone'), launch_context: { pane_id: 'wA:p-again' } } };
+	fixture.setHcom({ ...again, prompt: { lost: true, afterMs: 1_500 } });
+	try {
+		await visit(1280, '?agent=s-gone');
+		await tab.until(`${pageOf('dusk')} && document.querySelector(${JSON.stringify(SEND)})?.innerText.trim() === '喚醒'`, "the closed controller's page");
+		await type('主控別弄丟');
+		await tab.eval(`document.querySelector(${JSON.stringify(SEND)}).click()`);
+		await tab.until(`document.querySelector('.dock').innerText.includes('client 在收到訊息前就結束了') && document.querySelector('.dock').innerText.includes('文字還在輸入框裡')`, 'the loss told', 25_000);
+		expect(await boxText()).toBe('主控別弄丟');
+		expect(resumes()).toHaveLength(1);
+		setHerdr();
+		fixture.setHcom({ ...again, prompt: { delayMs: 1_500 } });
+		await fixture.refresh(cookie);
+		await tab.until(`document.querySelector(${JSON.stringify(SEND)})?.innerText.trim() === '喚醒' && !document.querySelector(${JSON.stringify(SEND)}).disabled`, 'the wake button again');
+		await tab.eval(`document.querySelector(${JSON.stringify(SEND)}).click()`);
+		await tab.until(`document.querySelector(${JSON.stringify(BOX)}).value === ''`, 'delivered', 25_000);
+		expect(resumes()).toHaveLength(2);
+	} finally {
+		rmSync(join(fixture.dir, 'hcom-added.json'), { force: true });
+		fixture.setHcom({ agents: HCOM_AGENTS });
+		setHerdr();
+		await fixture.refresh(cookie);
+	}
+}, 90_000);
+
 test.skipIf(!CHROME)('a resume that is still open refuses a second wake, and can be given up from the wake options', async () => {
 	// The resume runs past hcom's time limit: open, its pane unknown.
 	fixture.setHcom({ agents: HCOM_AGENTS, sleepMs: 2_000 });
@@ -571,7 +597,9 @@ test.skipIf(!CHROME)('a resume that is still open refuses a second wake, and can
 		await tab.until(`${pageOf('dusk')} && document.querySelector(${JSON.stringify(SEND)})?.innerText.trim() === '喚醒'`, "the closed controller's page");
 		await type('第一次');
 		await tab.eval(`document.querySelector(${JSON.stringify(SEND)}).click()`);
-		await tab.until(`document.querySelector(${JSON.stringify(BOX)}).value === ''`, 'the first wake');
+		await tab.until(`document.querySelector('.dock').innerText.includes('結果尚未確定')`, 'the first wake told uncertain');
+		// Not known to have arrived: it stays.
+		expect(await boxText()).toBe('第一次');
 		await type('第二次');
 		await tab.eval(`document.querySelector(${JSON.stringify(SEND)}).click()`);
 		// Refused: the text stays and the options open on the give-up.
@@ -874,7 +902,7 @@ for (const width of [1280, 390]) {
 			if (!left) {
 				await type('第一次');
 				await send();
-				await tab.until(`document.querySelector(${JSON.stringify(BOX)}).value === ''`, 'the first wake');
+				await tab.until(`document.querySelector('.dock').innerText.includes('結果尚未確定')`, 'the first wake told uncertain');
 			}
 			await type('第二次');
 			await tab.eval(`(() => { const d = new DataTransfer(); d.items.add(new File(['kept'], 'keep.txt')); document.querySelector(${JSON.stringify(BOX)}).dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); })()`);

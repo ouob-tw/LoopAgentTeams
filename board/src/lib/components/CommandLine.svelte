@@ -146,6 +146,22 @@
 		attaching.move(boxOf(id), 'controllers');
 	}
 
+	/** A text whose wake was lost, with the controller it was for. */
+	let lostFor = $state<{ id: string; text: string } | null>(null);
+	// Its client gone, the controller's page is the closed agent's, with a box of its own: the text and
+	// files go there, or the box shown would look emptied.
+	$effect(() => {
+		if (!lostFor || closed?.id !== lostFor.id) return;
+		const { id, text: lost } = lostFor;
+		untrack(() => {
+			lostFor = null;
+			if (text !== lost || agentBoxes.text[id] || attaching.list(boxOf(id)).length) return;
+			agentBoxes.write(id, text);
+			attaching.move('controllers', boxOf(id));
+			text = '';
+		});
+	});
+
 	async function setHidden(next: boolean) {
 		hidden = next;
 		if (next) directTyping.stop();
@@ -328,6 +344,7 @@
 		if (!parsed.ok) return toasts.show('failed', parsed.reason);
 		const to = parsed.controller;
 		const wake = needsWake(to);
+		lostFor = null;
 		sending = true;
 		const choice = wake ? wakeChoice(status, model[to.id], effort[to.id]) : NO_CHOICE;
 		const result = wake
@@ -350,6 +367,17 @@
 			optionsOpen = true;
 		}
 		toasts.show('failed', `${result.reason}（文字還在輸入框裡）`);
+		if (!result.entryId) {
+			if (wake && !result.abandon && from === null) lostFor = { id: to.id, text: sentText };
+			return;
+		}
+		// It may still arrive: then what is left in the box, if not edited, is not the user's to send again.
+		const same = () => read(from) === sentText && attaching.list(files).map((file) => file.path).join('\n') === paths.join('\n');
+		const late = await messaging.arrival(to.id, result.entryId, LATE_LOOKS, SETTLE_SLOW_MS, () => same() && !sending);
+		if (late?.message !== 'delivered' || !same() || sending) return;
+		write(from, '');
+		attaching.sent(files, paths);
+		sent++;
 	}
 
 	async function sendAgent(id: string, sentText: string, files: string, paths: string[]) {
@@ -397,9 +425,12 @@
 	const SETTLE_MS = 1_000;
 	const SETTLE_LOOKS = 30;
 	const SETTLE_SLOW_MS = 10_000;
+	/** For how many slow looks a wake's text is still looked for: an hour. */
+	const LATE_LOOKS = 360;
 	const looking = new Set<string>();
-	const runs = (id: string) => agents.some((one) => one.inHerdr && one.id === id);
-	// Once Herdr runs an agent a message was sent to while closed.
+	/** Herdr runs it, or its open page says it is on its way: Herdr may not know its session yet. */
+	const runs = (id: string) => agents.some((one) => one.inHerdr && one.id === id) || (closed?.id === id && closedResuming);
+	// Once an agent a message was sent to while closed is coming back.
 	$effect(() => {
 		for (const id of Object.keys(agentBoxes.pending)) if (runs(id) && !looking.has(id)) void settleBringing(id);
 	});
@@ -426,7 +457,11 @@
 				agentBoxes.take(id);
 				attaching.sent(box, now.files.map((file) => file.path));
 				if (agent?.id === id || target?.id === id) sent++;
-			} else agentBoxes.settled(id);
+			} else {
+				agentBoxes.settled(id);
+				const lost = entries?.find((one) => one.kind === 'wake' && one.id === sentId);
+				if (lost?.kind === 'wake' && lost.message === 'lost' && lost.messageReason) toasts.show('failed', `${lost.messageReason}（文字還在輸入框裡）`);
+			}
 		}
 		looking.delete(id);
 		delete released[id];

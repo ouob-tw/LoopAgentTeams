@@ -5,7 +5,7 @@ import type { SentEntry } from './answers.ts';
 import { request } from './api.ts';
 import { CLOSED_REASON, ENTER_NEWLINE_QUERY, type SendResponse } from './messages.ts';
 import { NO_CHOICE, type ModelChoice } from './models.ts';
-import { wakeText, type AbandonResponse, type WakeResponse } from './wake.ts';
+import { MESSAGE_TEXT, RESUME_PENDING_TEXT, wakeText, type AbandonResponse, type WakeResponse, type WakeView } from './wake.ts';
 
 /** True when Enter makes a new line and only the button sends. */
 export const enterMakesNewline = new MediaQuery(ENTER_NEWLINE_QUERY, false);
@@ -15,8 +15,10 @@ export interface Outcome {
 	reason: string | null;
 	/** After a refused wake: the open resume attempt the user may give up. */
 	abandon?: string | null;
-	/** No usable answer came: it may have been done. */
+	/** No usable answer came, or a wake's text was not seen to arrive: it may have been done. */
 	unknown?: true;
+	/** A wake's entry in the sent log, whose text is still looked for. */
+	entryId?: string;
 	/** A permission pick only: the agent was restarted for it (a switch or a relink), not switched in place. */
 	restarted?: boolean;
 }
@@ -26,6 +28,9 @@ const UNKNOWN_OUTCOME = '沒有收到看板伺服器的回應，不確定有沒�
 
 /** A log read with no answer by then has failed. */
 const LOAD_MS = 30_000;
+/** How often, and how many times, a wake's text is looked for before the box is let go. */
+const ARRIVAL_MS = 1_000;
+const ARRIVAL_LOOKS = 30;
 
 class Messaging {
 	/** Sent log by controller ID, newest first; a controller is missing until its log is loaded. */
@@ -98,8 +103,27 @@ class Messaging {
 
 		void this.load(controllerId);
 		const logNote = body.logError ? `（送出紀錄寫入失敗：${body.logError}）` : '';
-		if (body.ok) return { ok: true, reason: wakeText(body.entry) + logNote };
+		if (body.ok) {
+			// One hcom could not tell about may take long: the box is let go at once, its text kept.
+			const entry = body.entry.message === 'waiting' && body.entry.outcome !== 'pending' ? await this.arrival(controllerId, body.entry.id, ARRIVAL_LOOKS) : body.entry;
+			if (entry?.message === 'lost') return { ok: false, reason: entry.messageReason ?? '沒有送達。' };
+			if (!entry || entry.message === 'waiting' || entry.message === 'unknown') return { ok: false, unknown: true, reason: `${body.entry.outcome === 'pending' ? RESUME_PENDING_TEXT : MESSAGE_TEXT.unknown}。`, entryId: body.entry.id };
+			return { ok: true, reason: wakeText(entry) + logNote };
+		}
 		return { ok: false, reason: body.reason + logNote, abandon: body.abandon };
+	}
+
+	/** Follow a wake's text in the sent log, for so many looks, until it arrived or is lost; its entry as last
+	 *  read, or null when it never was. */
+	async arrival(controllerId: string, entryId: string, looks: number, everyMs = ARRIVAL_MS, wanted = () => true): Promise<WakeView | null> {
+		let seen: WakeView | null = null;
+		for (let look = 0; look < looks && wanted(); look++) {
+			await new Promise((resolve) => setTimeout(resolve, everyMs));
+			const entry = (await this.load(controllerId))?.find((one) => one.kind === 'wake' && one.id === entryId);
+			if (entry?.kind === 'wake') seen = entry;
+			if (seen && seen.message !== 'waiting' && seen.message !== 'unknown') return seen;
+		}
+		return seen;
 	}
 
 	/** Give up an open resume attempt, after the user confirmed it. */
