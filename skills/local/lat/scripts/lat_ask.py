@@ -68,8 +68,15 @@ MULTI = r'^- \[[ xX]\][^\S\n]+(\S.*)$'
 RECOMMENDATION = r'(?:\A|\n[ \t]*\n)(?=➡)'
 VISUALS = r'(?:^【示意】.*\n*)+\Z'
 DONE = '已完成'
+BARE_HELP_STATUS = {DONE, '完成', '好了', '已處理', '繼續', '已確認', '確認',
+                    'done', 'ok', 'finished', 'completed'}
+RECOMMENDATION_SUFFIX = re.compile(r'(?:[^\S\n]*(?:（建議）|\(建議\)))+\Z')
 CHOICE_HELP = ('Write a multiple-choice card: single choice as "- A. <option>" lines (at least two), '
                'or multiple choice as "- [ ] <option>" lines, never both. ')
+HELP_OPTIONS = ('A help card needs at least two outcome options, for example '
+                '"- A. 測試過沒問題" and "- B. 測試過有問題（請寫哪裡）". '
+                'For a plain one-action card with no options, pass --action-only. '
+                'If the user must type a value, pass --free-text and omit the options.')
 
 
 def regions(card):
@@ -110,26 +117,38 @@ def listed_options(card):
     return '多選：' + ' / '.join(multi) if multi else '自由作答'
 
 
-def help_card(card):
-    """A help card's only option is - A. 已完成: add it when missing and correct a bare done line."""
+def help_card(card, action_only=False, free_text=False):
+    """Validate help outcomes and handle explicit completion or typed input."""
     title, selectable, recommendation, details, visuals = regions(card)
-    fixed = re.sub(r'^(?:- (?:\[[ xX]\][^\S\n]+)?|(?:- )?[A-Z]\.[^\S\n]+)' + DONE + r'[^\S\n]*$',
-                   f'- A. {DONE}', selectable, flags=re.M)
-    single, multi = found(fixed)
+    single, multi = found(selectable)
     if not single and not multi:
-        fixed = fixed.rstrip('\n') + f'\n\n- A. {DONE}'
-    elif multi or single != [('A', DONE)]:
-        raise ValueError(f'A help card has the single option "- A. {DONE}" only; '
-                         'omit the options and the tool adds it')
-    if fixed == selectable:
-        return card
-    return assemble(title, fixed, recommendation, details, visuals)
+        if free_text:
+            return card
+        if not action_only:
+            raise ValueError(HELP_OPTIONS)
+        fixed = selectable.rstrip('\n') + f'\n\n- A. {DONE}'
+        return assemble(title, fixed, recommendation, details, visuals)
+    if action_only:
+        raise ValueError('--action-only applies to a help card with no options; use outcome options instead')
+    if single and multi:
+        raise ValueError(CHOICE_HELP + 'This help card mixes single and multiple-choice options.')
+    options = [label for _, label in single] or multi
+    if len(options) < 2:
+        raise ValueError(HELP_OPTIONS)
+    if single and len(dict(single)) != len(single):
+        raise ValueError(CHOICE_HELP + 'Give each option its own letter.')
+    if any(RECOMMENDATION_SUFFIX.sub('', label.strip()).strip().casefold() in BARE_HELP_STATUS
+           for label in options):
+        raise ValueError(HELP_OPTIONS + ' Bare status labels cannot be options when the card lists its own outcomes.')
+    return card
 
 
-def choices(card, category, free_text):
+def choices(card, category, free_text, action_only=False):
     """Make a new card a choice question the board can answer."""
     if category == 'help':
-        return help_card(card)
+        return help_card(card, action_only, free_text)
+    if action_only:
+        raise ValueError('--action-only is only valid with --category help')
     single, multi = found(regions(card)[1])
     if single and multi:
         raise ValueError(CHOICE_HELP + 'This card mixes "- A." and "- [ ]" items.')
@@ -331,11 +350,14 @@ def finish_pending(workspace, sid, key, title, body, row, owner=None, replaces=N
 
 def save(workspace, sid, card, blocked, status='pending', advisor='needs-human',
          extra='', history='', row=None, round_number=None, free_text=False, owner=None,
-         replaces=None):
+         replaces=None, action_only=False):
     # Every path that creates a question obeys the choice rules, not only the ask command (#946).
     kind = 'help' if re.search(r'^- kind: help$', extra, re.M) else None
-    if choices(card, kind, free_text) != card:
-        raise ValueError(CHOICE_HELP + 'This card is missing its options.')
+    if action_only:
+        if kind != 'help' or found(regions(card)[1]) != ([('A', DONE)], []):
+            raise ValueError('An action-only help card must have the generated done option.')
+    else:
+        choices(card, kind, free_text)
     title, body, _ = parse(card)
     listed = listed_options(card)
     block_row = needs_block(workspace, sid, row, replaces=replaces)
@@ -907,7 +929,7 @@ def submit(args):
         supplied, card = None, raw
     if args.as_requested:
         args.authority = f'user {args.as_requested} ← ' + json.dumps(raw)
-    card = choices(card, args.category, args.free_text)
+    card = choices(card, args.category, args.free_text, args.action_only)
     _, _, options = parse(card)
     category = args.category
     metadata = spec = consensus = ''
@@ -989,7 +1011,7 @@ def submit(args):
             card = with_reasons(card, votes)
         blocked = args.blocked_work or (f'row {args.row}' if args.row is not None else '未指定')
         key = save(workspace, sid, card, blocked, status, advisor, extra, history, args.row, number,
-                   args.free_text, replaces=args.replaces)
+                   args.free_text, replaces=args.replaces, action_only=args.action_only)
     if status == 'pending':
         print(f'Stop dependent work: {blocked}\nDECIDE: {key} r1')
     else:
@@ -1023,8 +1045,11 @@ def register(subparsers):
     ask.add_argument('--ticket')
     ask.add_argument('--spec', type=Path, help='Spec with consensus block for spec-confirmation')
     ask.add_argument('--tried', type=line, help='Required for --category help')
-    ask.add_argument('--free-text', action='store_true',
-                     help='Allow a card without options when the user must type the answer, e.g. an account name')
+    answer = ask.add_mutually_exclusive_group()
+    answer.add_argument('--action-only', action='store_true',
+                        help='For --category help, mark a plain one-action card with 已完成')
+    answer.add_argument('--free-text', action='store_true',
+                        help='Allow a card without options when the user must type the answer, e.g. an account name')
     ask.add_argument('--action', type=line, help='Preauthorization action requiring a human')
     ask.add_argument('--match', action='append', type=line)
     ask.add_argument('--assume-class', choices=('naming', 'ui-detail', 'test', 'setting-default', 'ordering'))

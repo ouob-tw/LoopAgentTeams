@@ -777,6 +777,10 @@ def current_questions(record):
     return current
 
 
+HELP_ASK_HINT = ('Publish a question with L ask (--category help --tried TEXT with outcome options, '
+                 '--action-only for a plain action, or --free-text for a typed value)')
+
+
 def unannounced(summary, record, message):
     announced = record.get('announced', {})
     named = set(re.findall(r'(?<![\w.-])(D[0-9]+)(?![\w-])', summary, re.ASCII))
@@ -796,7 +800,7 @@ def unannounced(summary, record, message):
     probability = decision_probability(message)
     asks_user = USER_REQUEST.search(summary) if probability is None else probability >= 0.5
     if asks_user:
-        return ('Publish a question with L ask (--category help --tried TEXT for help), then use '
+        return (f'{HELP_ASK_HINT}, then use '
                 'DECIDE: <ID> r<N>, or name the previously announced pending question.')
 
 
@@ -809,8 +813,7 @@ def done_decision_check(record, message):
     probability = decision_probability(message)
     if probability is None or probability < 0.7:
         return None
-    return ('Publish a question with L ask (--category help --tried TEXT for help) '
-            'and end this turn with DECIDE: <ID> r<N>.')
+    return f'{HELP_ASK_HINT} and end this turn with DECIDE: <ID> r<N>.'
 
 
 def stop_reason(message, record, repeat):
