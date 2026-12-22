@@ -15,11 +15,12 @@ import { delegatedOf, reviewCardsOf, seenKey, withSeen } from '../board/delegate
 import { answeredOf, answeredSources, archiveDue, buildSnapshot, dropSessions, expiredSessions, ledgerSources, mark, processedPage, recentReports, type MarkResult, type RecentReport, type Sources, unattendedSources, withRecorded } from './model.ts';
 import type { UnattendedView } from '../board/unattended.ts';
 import { createReportReader, type ReportFile } from './reports.ts';
-import { listAgents, type AgentList } from './hcom.ts';
-import { openLog, type Line, type SentLog } from './sent-log.ts';
+import { listAgents, type AgentList, statusesSince, turnEnded } from './hcom.ts';
+import { openLog, readLines, type Line, type SentLog } from './sent-log.ts';
 import { exceptionFields, log } from './log.ts';
 import { openSwitches } from './switch-record.ts';
 import { launchLinesOf, readLaunches, settleLaunches, withLaunch } from './launch-record.ts';
+import { openResumes } from './resume-record.ts';
 import { settleWakes } from './wake-record.ts';
 import { launchCards, type PendingLaunch, type SentLaunch } from '../board/launch.ts';
 import type { SwitchView } from '../board/models.ts';
@@ -28,7 +29,9 @@ import { settleAnswers } from './answer.ts';
 import { settleRelaunches } from './relaunch.ts';
 import { resumeActions } from './wake.ts';
 import { createAgentRoster, createDepartures, LAG_CONFIRM_MS } from './agents.ts';
+import { awaitsRecord } from './launched-by.ts';
 import { createReadPace } from './read-pace.ts';
+import { createSentWait } from './sent-wait.ts';
 import { createClosedRoster } from './closed-agents.ts';
 import { linkedAgain, ordinaryPauses, settlePauses } from './paused.ts';
 import { createHookWatch, relinking } from './process-hooks.ts';
@@ -112,6 +115,13 @@ export interface Board {
 	/** Read the agents' statuses once more soon (within `statusAfterActionMs`): an agent takes a moment
 	 *  to start or end a turn after the board sent to it or interrupted it. */
 	pollSoon(): void;
+	/** A message reached this controller's client, or its closed client is being resumed with one by the
+	 *  wake `wakeId`: it shows 進行中 from now, until it is seen at work, its turn is known to be
+	 *  over or it takes too long (#1017). `since`: just before the message was typed in. */
+	sentTo(controllerId: string, since: number, wakeId?: string): void;
+	/** What became of that wake's message: the conversation has it (`arrived`), or it never will, and the
+	 *  controller no longer counts as at work for it. */
+	resumeTold(controllerId: string, wakeId: string, arrived: boolean): void;
 	/** Tell every open page that a Herdr tab moved: nothing in the snapshot shows tab order. */
 	tabMoved(): void;
 	/** Tell every open page that an agent's operation record grew: the snapshot does not hold it,
@@ -707,15 +717,58 @@ function createBoard(): Board {
 			unattendedError: unattended.ok ? null : unattended.reason,
 			aways,
 			// None from earlier reads: since then it may have been back, told of an answer and stopped again.
-			stoppedAt: stops.ok ? closedRoster.stoppedAt() : new Map()
+			stoppedAt: stops.ok ? closedRoster.stoppedAt() : new Map(),
+			hcomAgents: newest.agents?.list.agents,
+			...closedRoster.records()
 		};
+		sourcesListedAt = listedSince();
 
 		if (!closed) sourceWatcher.sync(watchTargets());
 
 		publish(sources);
+		void endSentTurns();
 		confirmLater();
 		pruneAfter(reports.files);
 		return snapshot!;
+	}
+
+	const sentWait = createSentWait(config.launchWaitMs);
+	/** When the older of the hcom and Herdr lists in `sources` was asked for. */
+	let sourcesListedAt = 0;
+	const listedSince = () => Math.min(newest.agents?.at ?? 0, newest.herdr?.at ?? 0);
+
+	let learning = false;
+	/** hcom lists an agent whose launch record is not read yet: read the records now, not at the next
+	 *  full read, so the controller that launched it is known to be at work (#1017). Beside the status
+	 *  poll, which does not wait for it, one read at a time, and only while such an agent is new. */
+	async function learnLaunches(): Promise<void> {
+		if (learning || !sources?.hcomAgents || !awaitsRecord(sources.hcomAgents, closedRoster.records().launches, Date.now())) return;
+		learning = true;
+		try {
+			const read = await closedRoster.readStops(config.statusPollTimeoutMs);
+			if (closed || !read.ok) return;
+			closedRoster.learn(read);
+			sources = { ...sources, ...closedRoster.records() };
+			publish(sources);
+		} finally {
+			learning = false;
+		}
+	}
+
+	/** A turn too short for any list to show, or one no page was open for: hcom's status records of a
+	 *  controller still waited for tell that it is over, also while Herdr's list cannot be read. Beside
+	 *  the read, like `learnLaunches`. */
+	async function endSentTurns(): Promise<void> {
+		if (closed || !sources) return;
+		const { active, reportFiles } = sources;
+		const over = await Promise.all(
+			sentWait.toLookUp(sources, newest.agents?.at ?? 0).map(async ({ id, name, since }) => {
+				const client = active.find((binding) => binding.session_id === id)?.client ?? reportFiles.find((file) => file.sessionId === id)?.reports.at(-1)?.client ?? '';
+				const statuses = await statusesSince({ ...config, hcomListTimeoutMs: config.statusPollTimeoutMs }, name, since);
+				return statuses !== null && turnEnded(client, id, statuses) && sentWait.ended(id, since);
+			})
+		);
+		if (over.includes(true) && !closed && sources) publish(sources);
 	}
 
 	/** Bring the archive up to date, optionally mark one report read or unread, and push the result. */
@@ -749,7 +802,7 @@ function createBoard(): Board {
 
 		if (!problem) lastState = state;
 
-		const built = buildSnapshot(from, state, now);
+		const built = buildSnapshot({ ...from, sentTo: sentWait.settle(from, sourcesListedAt) }, state, now);
 		try {
 			lastSeen = loadDelegatedSeen(config.stateDir);
 		} catch (error) {
@@ -895,6 +948,7 @@ function createBoard(): Board {
 			const useHerdr = newer(herdrAgents, began, newest.herdr);
 			if (useHerdr.ok) herdrPlaces = useHerdr;
 			herdrPlaceError = useHerdr.ok ? null : useHerdr.reason;
+			const before = lastRunning;
 			if (useAgents.ok) lastRunning = new Set(useAgents.agents.flatMap((agent) => (agent.sessionId ? [agent.sessionId] : [])));
 			const rostered = agentRoster.update(useHerdr, useAgents, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, ordinaryPauses(paused), hookless);
 			// Recorded now, not at the next full read: an agent closed before then keeps its conversation (#869).
@@ -907,10 +961,13 @@ function createBoard(): Board {
 			// A stop from before it was seen back says nothing once it is gone again: the next full read has the new one.
 			const back = lastRunning ?? new Set<string>();
 			const stoppedAt = new Map([...(sources.stoppedAt ?? [])].filter(([id]) => !back.has(id)));
-			sources = { ...sources, agents: rostered.agents, workspaces: rostered.workspaces, running: lastRunning, aways, stoppedAt };
+			sources = { ...sources, agents: rostered.agents, workspaces: rostered.workspaces, running: lastRunning, aways, stoppedAt, hcomAgents: newest.agents?.list.agents };
+			sourcesListedAt = listedSince();
 			publish(sources);
+			void learnLaunches();
+			void endSentTurns();
 			confirmLater();
-			if (left === 'left') pace.prompt();
+			if (left === 'left' || resumed(before)) pace.prompt();
 			else if (left === 'again') pace.gather();
 		} catch {
 			// The last statuses stand; the next tick reads again.
@@ -920,6 +977,20 @@ function createBoard(): Board {
 				pollAgain = false;
 				void pollStatus();
 			}
+		}
+	}
+
+	/** Whether hcom lists a session it did not at `before` that a resume is open for: only a full read
+	 *  closes that resume, and nothing else may ask for one until the fallback does. */
+	function resumed(before: ReadonlySet<string> | null): boolean {
+		const came = new Set([...(lastRunning ?? [])].filter((id) => !before?.has(id)));
+		if (!came.size) return false;
+		try {
+			const now = config.now();
+			return openResumes(readLines(config.stateDir, now), now, config.launchWaitMs).some((wake) => came.has(wake.controllerId));
+		} catch {
+			// The full read says why the sent log cannot be read.
+			return false;
 		}
 	}
 
@@ -1046,6 +1117,13 @@ function createBoard(): Board {
 				soonTimer = undefined;
 				void pollStatus();
 			}, config.statusAfterActionMs);
+		},
+		sentTo(controllerId, since, wakeId) {
+			sentWait.add(controllerId, since, wakeId);
+			if (!closed && sources) publish(sources);
+		},
+		resumeTold(controllerId, wakeId, arrived) {
+			if (sentWait.told(controllerId, wakeId, arrived) && !closed && sources) publish(sources);
 		},
 		tabMoved,
 		launchBegun(launch) {

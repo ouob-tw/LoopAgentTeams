@@ -16,7 +16,7 @@ import {
 	type WakeResponse,
 	type WakeView
 } from '../../src/lib/board/wake.ts';
-import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, morariPass, named, NODE, startFixture, until, type Fixture } from '../harness.ts';
+import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, morariPass, named, NODE, sleep, startFixture, until, untilTold, type Fixture } from '../harness.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-wake-'));
 const commandEnv = {
@@ -362,6 +362,21 @@ test('a board restarted before Herdr ran the resumed session moves its tab by it
 	expect(moves()).toHaveLength(1);
 });
 
+test("a controller's wake is delivered only once its conversation has the text; a client that ends first loses it, and a wake may try again (#1007)", async () => {
+	const target = await ended();
+	const told = async () => (await wakes(target.id))[0] as WakeView;
+	const plan = { agents: [], resumed: agent(target.name, target.id, 'wP:p7') };
+	writeFileSync(join(commandDir, 'hcom.json'), JSON.stringify({ ...plan, prompt: { lost: true, afterMs: 1_500 } }));
+	expect((await wake(target.id, '接著做')).body).toMatchObject({ ok: true, entry: { message: 'waiting' } });
+	await untilTold(async () => (await told()).message === 'lost', 15_000, 'the text told lost');
+	expect(await told()).toMatchObject({ closed: 'succeeded', messageReason: 'client 在收到訊息前就結束了' });
+
+	writeFileSync(join(commandDir, 'hcom.json'), JSON.stringify({ ...plan, prompt: { delayMs: 1_500 } }));
+	expect((await wake(target.id, '接著做')).body.ok).toBe(true);
+	await untilTold(async () => (await told()).message === 'delivered', 15_000, 'the text seen');
+	expect(resumes()).toHaveLength(2);
+}, 45_000);
+
 test('a resume of a Codex controller turns a leading /lat into $lat in its first message', async () => {
 	const target = await ended('codex');
 	hcomPlan({});
@@ -371,11 +386,14 @@ test('a resume of a Codex controller turns a leading /lat into $lat in its first
 	expect(resumes()[0].args).toEqual(['r', target.id, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '$lat 開始']);
 });
 
-test('the sent log says 已喚醒 for a wake that went through', async () => {
+test('the sent log says 已喚醒 only for a wake whose text arrived', async () => {
 	const plain = await ended();
 	await wake(plain.id, '問一下');
 
-	expect(wakeText((await wakes(plain.id))[0])).toBe('已喚醒');
+	const [entry] = await wakes(plain.id);
+	expect(wakeText({ ...entry, message: 'waiting' })).toBe('已接回，等它收到訊息…');
+	expect(wakeText({ ...entry, message: 'delivered' })).toBe('已喚醒，訊息已送達');
+	expect(wakeText({ ...entry, message: 'unknown' })).not.toContain('已喚醒');
 });
 
 test('a woken controller stays 閒置 until a LAT round starts and it binds again', async () => {
@@ -444,6 +462,25 @@ test('the board settles an attempt as succeeded by itself once the session shows
 	expect((await wakes(target.id))[0]).toMatchObject({ id: target.first.id, open: false, closed: 'succeeded', pane: 'wP:p3' });
 	expect(resumes()).toHaveLength(1);
 });
+
+test('with a page open the attempt is settled within a few seconds of its session being listed, not at the next full read a minute later', async () => {
+	const target = await openAttempt();
+	const page = fixture.watch(cookie);
+	try {
+		await until(() => !!page.latest(), 5_000, 'the first snapshot');
+		await fixture.refresh(cookie);
+		// Two polls without it, and no file changes from here on.
+		await sleep(5_000);
+		expect((await wakes(target.id))[0]).toMatchObject({ id: target.first.id, open: true });
+		const reads = fixture.helperArgs('list').length;
+		hcomPlan({ agents: [agent(target.name, target.id, 'wP:p3')] });
+		for (const from = Date.now(); (await wakes(target.id))[0].closed !== 'succeeded'; await sleep(200)) if (Date.now() - from > 8_000) throw new Error('the attempt stayed open');
+		await sleep(3_000);
+		expect(fixture.helperArgs('list').length).toBe(reads + 1);
+	} finally {
+		page.close();
+	}
+}, 40_000);
 
 test('the same HCOM name in the agent list, not yet bound, refuses a second resume', async () => {
 	const target = await openAttempt({ exit: 0 });

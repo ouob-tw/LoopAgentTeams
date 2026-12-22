@@ -50,7 +50,7 @@ spyOn(paused, 'settlePauses').mockImplementation(async (_config, _hcom, _herdr, 
 spyOn(hcom, 'listAgents').mockResolvedValue({ ok: true, agents: [] });
 spyOn(herdr, 'listHerdrAgents').mockImplementation(async () => ({ ok: true, agents, workspaces: [], places: {} }));
 spyOn(closed, 'createClosedRoster').mockReturnValue({
-	stoppedAt: () => new Map(), readStops: async () => ({ ok: true, stops: [], launches: [] }), see() {}, seen: () => null,
+	stoppedAt: () => new Map(), readStops: async () => ({ ok: true, stops: [], launches: [] }), see() {}, seen: () => null, records: () => ({ launches: [], stops: [] }), learn() {},
 	update: async () => {
 		if (hold) await new Promise<void>((resolve) => (release = resolve));
 		return EMPTY_CLOSED;

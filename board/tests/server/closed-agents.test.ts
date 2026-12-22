@@ -7,10 +7,11 @@ import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CLOSED_KEEP_MS, closedGroups, stoppedText, type ClosedAgent } from '../../src/lib/board/closed-agents.ts';
+import { RESUME_UNCONFIRMED_REASON } from '../../src/lib/board/wake.ts';
 import { noticeTime } from '../../src/lib/board/format.ts';
 import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
 import { CLOSED_GONE_REASON, CLOSED_LISTED_REASON } from '../../src/lib/server/closed-agents.ts';
-import { answerHerdrList, DAY, morariPass, startFixture, until, type Fixture } from '../harness.ts';
+import { answerHerdrList, DAY, morariPass, startFixture, until, untilTold, type Fixture } from '../harness.ts';
 
 let fixture: Fixture;
 let cookie: string;
@@ -76,7 +77,7 @@ const closedOf = async (): Promise<ClosedAgent[]> => (await fixture.refresh(cook
 const ids = async () => (await closedOf()).map((agent) => agent.id);
 /** The board sees these agents in Herdr, then Herdr no longer lists them. */
 async function seeThenGone(...sessions: string[]) {
-	setHerdr(sessions.map((session) => herdrAgent(session, 'wA', session.endsWith('-codex') ? 'codex' : 'claude')));
+	setHerdr(sessions.map((session) => herdrAgent(session, 'wA', session.endsWith('-codex') ? 'codex' : session.endsWith('-agy') ? 'agy' : 'claude')));
 	await fixture.refresh(cookie);
 	setHerdr([]);
 }
@@ -590,6 +591,151 @@ test('with its old workspace gone, 接回 opens where its folder is', async () =
 	await until(() => sentLog().find((line) => line.action === 'resume'), 10_000, 'the resume to be logged');
 	expect(sentLog().find((line) => line.action === 'resume')).toMatchObject({ ok: true, text: '開在工作區「Beta」' });
 });
+
+/** A plain agent closed in its Herdr pane, listed in the section. */
+async function closedPlain(session = 's-a', name = 'aaaa') {
+	record(session);
+	await seeThenGone(session);
+	stopEvent(session, 'pty', { name, reason: 'closed' });
+	expect(await ids()).toEqual([session]);
+}
+const wakesOf = async (session: string): Promise<any[]> => (await (await fixture.fetch(`/api/messages?controller=${session}`, { cookie })).json()).entries.filter((entry: any) => entry.kind === 'wake');
+const resumeCalls = () => hcomCalls().filter((call) => call.args[0] === 'r');
+
+test("a plain agent's 接回 with a message gives it to the resumed client as its first message, once (#1007)", async () => {
+	await closedPlain();
+	fixture.setHcom({ agents: [], resumed: { name: 'aaaa', session_id: 's-a', status: 'listening', launch_context: { pane_id: 'wA:p-new' } } });
+	// Pressed twice: the second finds the first under way or done.
+	const answers = await Promise.all([resume('s-a', { text: '繼續\r\n做完' }), resume('s-a', { text: '繼續\r\n做完' })]);
+	expect(answers.map((answer) => answer.status).sort()).toEqual([200, 409]);
+	expect(resumeCalls()).toEqual([{ args: ['r', 's-a', '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '繼續\n做完'], workspace: 'wA', tag: null }]);
+	const done = await until(() => sentLog().find((line) => line.action === 'resume' && line.ok), 10_000, 'the resume to be logged');
+	expect(done.text).toBe('開在工作區「Alpha」；第一則訊息：繼續\n做完');
+	expect(await ids()).toEqual([]);
+});
+
+for (const [client, lat] of [['claude', '/lat 繼續'], ['codex', '$lat 繼續'], ['agy', '/lat 繼續']]) {
+	test(`a message brings back a closed ${client} agent as typed, but for /lat to Codex; only white space is no message (#1007)`, async () => {
+		const session = `s-a-${client}`;
+		await closedPlain(session);
+		fixture.setHcom({ agents: [], exit: 1, stderr: 'no' });
+		// A leading dash goes behind a line break, or hcom takes it for an option.
+		for (const [typed, given] of [['/lat 繼續', lat], ['/compact', '/compact'], ['!ls -la', '!ls -la'], ['- 第一點', '\n- 第一點']]) {
+			expect((await resume(session, { text: typed })).status).toBe(502);
+			const { args } = resumeCalls().at(-1)!;
+			expect(args.slice(0, 2)).toEqual(['r', session]);
+			expect(args[args.indexOf('--hcom-prompt') + 1]).toBe(given);
+		}
+		expect((await resume(session, { text: ' \n' })).status).toBe(502);
+		expect(resumeCalls().at(-1)!.args).not.toContain('--hcom-prompt');
+	});
+}
+
+for (const client of ['claude', 'codex', 'agy']) {
+	test(`${client}: started is not delivered: the client that dies before its first message fails with hcom's reason, and a press tries again (#1007)`, async () => {
+		const session = `s-dies-${client}`;
+		await closedPlain(session);
+		const resumed = { name: 'aaaa', session_id: session, status: 'listening', launch_context: { pane_id: 'wA:p-dies' } };
+		fixture.setHcom({ agents: [], resumed, prompt: { lost: true, afterMs: 1_500 } });
+		expect((await resume(session, { text: '別弄丟' })).status).toBe(200);
+		const message = async () => (await wakesOf(session))[0];
+		// Running, as hcom and Herdr say, and still not delivered.
+		await untilTold(async () => (await fixture.refresh(cookie)).agents.some((agent) => agent.id === session && agent.inHerdr), 10_000, 'the client running');
+		expect((await message()).message).toBe('waiting');
+		await untilTold(async () => (await message()).message === 'lost', 15_000, 'the message told lost');
+		expect((await message()).messageReason).toContain('database is locked');
+		await untilTold(async () => (await closedOf()).some((agent) => agent.id === session && agent.resume?.state === 'failed'), 10_000, 'the row to say it failed');
+		expect((await closedOf()).find((agent) => agent.id === session)!.resume).toMatchObject({ reason: expect.stringContaining('database is locked') });
+		expect(sentLog().some((line) => line.action === 'resume' && line.ok)).toBe(false);
+		expect(resumeCalls()).toHaveLength(1);
+
+		// Slow, then there: the same text again counts for the second attempt alone.
+		fixture.setHcom({ agents: [], resumed, prompt: { delayMs: 2_500 } });
+		expect((await resume(session, { text: '別弄丟' })).status).toBe(200);
+		expect((await message()).message).toBe('waiting');
+		await untilTold(async () => (await message()).message === 'delivered', 15_000, 'the message seen');
+		expect((await wakesOf(session)).map((wake) => wake.message)).toEqual(['delivered', 'lost']);
+		expect(resumeCalls()).toHaveLength(2);
+		await until(() => sentLog().some((line) => line.action === 'resume' && line.ok), 10_000, 'the resume to be logged');
+	}, 60_000);
+}
+
+test('hcom and Herdr losing sight of a client whose message is awaited: no failure said once it arrives, and no second resume meanwhile (#1007)', async () => {
+	await closedPlain();
+	fixture.setHcom({ agents: [], resumed: { name: 'aaaa', session_id: 's-a', status: 'listening', launch_context: { pane_id: 'wA:p-gap' } }, resumedExits: true, exit: 2, stderr: 'still launching' });
+	expect((await resume('s-a', { text: '有空窗' })).status).toBe(200);
+	rmSync(join(fixture.dir, 'hcom-added.json'), { force: true });
+	await fixture.refresh(cookie);
+	await Bun.sleep(2_000);
+	expect((await resume('s-a', { text: '有空窗' })).status).not.toBe(200);
+	expect(resumeCalls()).toHaveLength(1);
+	appendFileSync(join(fixture.dir, 'transcripts', 's-a.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: '有空窗' }) + '\n');
+	await until(() => sentLog().some((line) => line.action === 'resume' && line.ok), 15_000, 'the resume to be logged');
+	expect(sentLog().filter((line) => line.action === 'resume' && !line.ok).every((line) => line.error !== null && line.route === null)).toBe(true);
+	expect((await wakesOf('s-a')).find((wake) => wake.route === 'resume').message).toBe('delivered');
+}, 40_000);
+
+test('a message never seen in the conversation is unknown after the wait, not sent again, and seen when it comes late, after a restart too (#1007)', async () => {
+	await closedPlain();
+	fixture.setHcom({ agents: [], resumed: { name: 'aaaa', session_id: 's-a', status: 'listening', launch_context: { pane_id: 'wA:p-late' } }, prompt: { silent: true } });
+	expect((await resume('s-a', { text: '晚到' })).status).toBe(200);
+	await untilTold(async () => (await wakesOf('s-a'))[0].message === 'unknown', 15_000, 'the wait to run out');
+	await fixture.stop();
+	await fixture.start({ anyPort: true });
+	expect((await wakesOf('s-a'))[0].message).toBe('unknown');
+	expect(resumeCalls()).toHaveLength(1);
+	// Somebody else's text, and the same one from before the resume, are not it.
+	const line = (time: number, text: string) => appendFileSync(join(fixture.dir, 'transcripts', 's-a.jsonl'), JSON.stringify({ kind: 'user', time: new Date(time).toISOString(), text }) + '\n');
+	line(Date.now() - 3_600_000, '晚到');
+	line(Date.now(), '別的');
+	await Bun.sleep(6_000);
+	await wakesOf('s-a');
+	await Bun.sleep(1_000);
+	expect((await wakesOf('s-a'))[0].message).toBe('unknown');
+	// As agy writes it, to the second.
+	appendFileSync(join(fixture.dir, 'transcripts', 's-a.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString().replace(/\.\d+/, ''), text: '晚到' }) + '\n');
+	await untilTold(async () => (await wakesOf('s-a'))[0].message === 'delivered', 15_000, 'the late one seen');
+	expect(resumeCalls()).toHaveLength(1);
+}, 60_000);
+
+test("the page's own ID names the attempt in the sent log, and the same request again is not made twice (#1007)", async () => {
+	await closedPlain();
+	fixture.setHcom({ agents: [], exit: 1, stderr: 'no' });
+	const id = '3f0c1f3e-7f0a-4c55-9a53-0a2f6f6f7a11';
+	expect((await resume('s-a', { text: '繼續', id })).status).toBe(502);
+	expect(sentLog().find((line) => line.kind === 'wake')).toMatchObject({ id, controllerId: 's-a', text: '繼續' });
+	expect((await resume('s-a', { text: '繼續', id })).status).toBe(409);
+	expect(resumeCalls()).toHaveLength(1);
+	expect((await resume('s-a', { text: '繼續', id: 'not-a-uuid' })).status).toBe(400);
+});
+
+test("a plain agent's 接回 that hcom could not confirm, and never shows up, is not made twice until given up (#1007)", async () => {
+	await closedPlain();
+	// hcom's exit 2: started, not known to be ready; and nothing lists it after.
+	fixture.setHcom({ agents: [], exit: 2, stderr: 'still launching' });
+	const pending = await resume('s-a', { text: '只做一次' });
+	expect(pending.status).toBe(200);
+	expect((await pending.json()).reason).toBeTruthy();
+	expect(await closedOf()).toMatchObject([{ id: 's-a', resume: { state: 'resuming', uncertain: true } }]);
+	await until(() => sentLog().find((line) => line.action === 'resume' && !line.ok), 15_000, 'the wait to run out');
+
+	const again = await resume('s-a', { text: '只做一次' });
+	expect(again.status).toBe(502);
+	const body = await again.json();
+	expect(body.reason).toBe(RESUME_UNCONFIRMED_REASON);
+	expect(resumeCalls()).toHaveLength(1);
+	// Still so after a restart of the board.
+	await fixture.stop();
+	await fixture.start({ anyPort: true });
+	expect((await (await resume('s-a', { text: '只做一次' })).json()).abandon).toBe(body.abandon);
+	expect(resumeCalls()).toHaveLength(1);
+
+	const given = await fixture.fetch('/api/wake/abandon', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ controllerId: 's-a', wakeId: body.abandon }), cookie });
+	expect(given.status).toBe(200);
+	fixture.setHcom({ agents: [], resumed: { name: 'aaaa', session_id: 's-a', status: 'listening', launch_context: { pane_id: 'wA:p-new' } } });
+	expect((await resume('s-a', { text: '只做一次' })).status).toBe(200);
+	expect(resumeCalls()).toHaveLength(2);
+}, 40_000);
 
 test('a 接回 that fails keeps the row with why, and logs it', async () => {
 	record('s-a');
