@@ -90,6 +90,18 @@ async function list(as = cookie): Promise<LaunchList> {
 	return (await fixture.fetch('/api/launches', { cookie: as })).json();
 }
 
+/** Wait until every launch in the list that is followed has been followed through. The wait
+ *  gives up after 3 one-second polls (appear.ts), so 12 s is far more than it needs. */
+async function settled(): Promise<void> {
+	const deadline = Date.now() + 12_000;
+	for (;;) {
+		const open = (await list()).launches.filter((entry) => entry.hcomName && entry.outcome !== 'failed' && entry.follow === null);
+		if (open.length === 0) return;
+		if (Date.now() > deadline) throw new Error(`launches still followed: ${open.map((entry) => entry.id).join(', ')}`);
+		await new Promise((resolve) => setTimeout(resolve, 200));
+	}
+}
+
 async function launchOf(id: string, as = cookie): Promise<LaunchView | undefined> {
 	return (await list(as)).launches.find((entry) => entry.id === id);
 }
@@ -655,6 +667,11 @@ test('the launch records are the same on every device and are still there after 
 	herdrPlan({ panes: [{ workspace_id: 'wA', cwd: repo }], workspaces: [['wA', 1, 'a']] });
 	hcomPlan({ names: ['keta'] });
 	const waiting = (await launch({ folder: repo })).body.entry!;
+	// The board follows every launch in the background and writes a follow-up line when it gives up
+	// (about 3 s after the launch here: hcom never lists these names). That line changes the
+	// launch's `follow`, so it must not land between the two reads. It is this launch's own, and the
+	// one of the earlier tests' launches whose line is still to come. Read once none is left.
+	await settled();
 
 	const phone = await fixture.login('phone');
 	const onPhone = await list(phone);

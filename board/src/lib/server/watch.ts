@@ -1,6 +1,6 @@
 // Watches the source files so a change triggers a re-read instead of polling the helper.
 import { watch, type FSWatcher } from 'node:fs';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 /** Directory → file names that matter in it, or which of them do; null means every file. */
 export type WatchTargets = Map<string, Set<string> | ((name: string) => boolean) | null>;
@@ -19,7 +19,8 @@ export function addMatching(targets: WatchTargets, directory: string, matches: (
 	targets.set(directory, (name) => named(name) || matches(name));
 }
 
-export function createSourceWatcher(onChange: () => void) {
+/** `onChange` gets the file that changed; null when a watched directory itself went or came back. */
+export function createSourceWatcher(onChange: (path: string | null) => void) {
 	const watchers = new Map<string, FSWatcher>();
 	/** The watched directories' parents, which see a watched directory itself go and come back. */
 	const parents = new Map<string, FSWatcher>();
@@ -49,10 +50,10 @@ export function createSourceWatcher(onChange: () => void) {
 				forget(watchers, directory);
 				forget(parents, dirname(directory));
 				openMissing();
-				return onChange();
+				return onChange(null);
 			}
 			const names = targets.get(directory);
-			if (names === null || (typeof names === 'function' ? names(name) : names?.has(name))) onChange();
+			if (names === null || (typeof names === 'function' ? names(name) : names?.has(name))) onChange(join(directory, name));
 		});
 	}
 
@@ -65,7 +66,7 @@ export function createSourceWatcher(onChange: () => void) {
 				if (dirname(directory) !== parent || (name != null && name !== basename(directory))) continue;
 				forget(watchers, directory);
 				openMissing();
-				onChange();
+				onChange(null);
 			}
 		});
 	}

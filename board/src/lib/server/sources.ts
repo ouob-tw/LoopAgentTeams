@@ -1,5 +1,7 @@
 // Where the panel helper keeps the binding registry and the pending notifications. The board
-// reads neither file; it only needs to know which directories to watch.
+// shows nothing of either file; it only needs to know which directories to watch, and whether a
+// write to the registry changed anything.
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { BoardConfig } from './config.ts';
@@ -21,4 +23,22 @@ export async function helperDirectories(config: BoardConfig): Promise<{ config: 
 		env.HERDR_PLUGIN_STATE_DIR ||
 		join(env.XDG_STATE_HOME || join(homedir(), '.local/state'), 'herdr/plugins/lat.panel');
 	return { config: configDir, state };
+}
+
+/** Whether the binding registry changed since the last call in anything but when the panes were last
+ *  seen: every running controller renews that time all day, and the board shows nothing of it.
+ *  One that cannot be read counts as changed. */
+export function createBindingsCheck(path: string): () => boolean {
+	let last: string | null = null;
+	return () => {
+		let now: string | null = null;
+		try {
+			now = JSON.stringify(JSON.parse(readFileSync(path, 'utf8')), (key, value) => (key === 'pane_confirmed_at' ? undefined : value));
+		} catch {
+			// Missing, or not JSON: the helper says what is wrong with it.
+		}
+		const changed = now === null || now !== last;
+		last = now;
+		return changed;
+	};
 }

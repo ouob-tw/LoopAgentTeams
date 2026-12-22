@@ -7,7 +7,7 @@ import { everyController, type Agent, type BoardSnapshot, type DemoShareRequest,
 import { loadConfig, READ_SLACK_MS, type BoardConfig } from './config.ts';
 import { outsideRequest } from './acting.ts';
 import { DEVICES_FILE, findDevice, findDeviceById } from './devices.ts';
-import { listControllers, pruneReports, readAnswered, readLedgers, readQuestions, readUnattended, type AnsweredFile, type LedgerEntry } from './helper.ts';
+import { listControllers, pruneReports, readAnswered, readLedgers, readQuestions, readUnattended, type AnsweredFile, type LedgerEntry, type UnattendedEntry } from './helper.ts';
 import { createFileCache } from './read-cache.ts';
 import { loadInboxState, saveInboxState, type InboxState } from './inbox-state.ts';
 import { loadDelegatedSeen, markDelegatedSeen, type DelegatedSeen } from './delegated-state.ts';
@@ -16,10 +16,11 @@ import { answeredOf, answeredSources, archiveDue, buildSnapshot, dropSessions, e
 import type { UnattendedView } from '../board/unattended.ts';
 import { createReportReader, type ReportFile } from './reports.ts';
 import { listAgents, type AgentList, statusesSince, turnEnded } from './hcom.ts';
-import { openLog, type Line, type SentLog } from './sent-log.ts';
+import { openLog, readLines, type Line, type SentLog } from './sent-log.ts';
 import { exceptionFields, log } from './log.ts';
 import { openSwitches } from './switch-record.ts';
 import { launchLinesOf, readLaunches, settleLaunches, withLaunch } from './launch-record.ts';
+import { resumeRuns } from './resume-record.ts';
 import { settleWakes } from './wake-record.ts';
 import { launchCards, type PendingLaunch, type SentLaunch } from '../board/launch.ts';
 import type { SwitchView } from '../board/models.ts';
@@ -27,14 +28,15 @@ import { listHerdrAgents, paneExists, tabToFront } from './herdr.ts';
 import { settleAnswers } from './answer.ts';
 import { settleRelaunches } from './relaunch.ts';
 import { resumeActions } from './wake.ts';
-import { createAgentRoster, LAG_CONFIRM_MS } from './agents.ts';
+import { createAgentRoster, createDepartures, LAG_CONFIRM_MS, type HerdrAgentList } from './agents.ts';
 import { awaitsRecord } from './launched-by.ts';
+import { createReadPace } from './read-pace.ts';
 import { createSentWait } from './sent-wait.ts';
 import { createClosedRoster } from './closed-agents.ts';
 import { linkedAgain, ordinaryPauses, settlePauses } from './paused.ts';
 import { createHookWatch, relinking } from './process-hooks.ts';
 import { EMPTY_CLOSED } from '../board/closed-agents.ts';
-import { helperDirectories } from './sources.ts';
+import { createBindingsCheck, helperDirectories } from './sources.ts';
 import { addFile, addMatching, createSourceWatcher, type WatchTargets } from './watch.ts';
 import { HEARTBEAT_MS as ASK_HEARTBEAT_MS, isAskFile, notifyExecuted, readAsks, settleAsks, touchHeartbeat } from './board-asks.ts';
 import type { BoardAsk } from '../board/board-asks.ts';
@@ -226,6 +228,7 @@ function createBoard(): Board {
 	// What the helper printed for controllers that are not bound, kept while their files stay the same.
 	const answeredCache = createFileCache<AnsweredFile>();
 	const ledgerCache = createFileCache<LedgerEntry>();
+	const unattendedCache = createFileCache<UnattendedEntry>();
 	/** Session IDs in hcom's last list that could be read; null until one could. */
 	let lastRunning: Set<string> | null = null;
 	/** What the last read found; read state changes rebuild the snapshot from it. */
@@ -290,10 +293,19 @@ function createBoard(): Board {
 		}
 	}
 
-	const sourceWatcher = createSourceWatcher(() => {
+	const pace = createReadPace(config.ledgerGapMs, () => {
+		if (!closed) void refresh();
+	});
+	const departures = createDepartures();
+	/** Whether a write to the binding registry changed what the board reads; null until its place is known. */
+	let bindings: { path: string; changed: () => boolean } | null = null;
+	const sourceWatcher = createSourceWatcher((path) => {
+		if (path !== null && path === bindings?.path && !bindings.changed()) return;
+		// Busy controllers write their ledgers all the time; nobody waits for one as for a question or a report.
+		if (path !== null && ledgerPaths.includes(path)) return pace.gather();
 		debounce ??= setTimeout(() => {
 			debounce = undefined;
-			void refresh();
+			pace.prompt();
 		}, config.debounceMs);
 	});
 	/** What the last read says to watch: the reports, the board asks, the helper's files once their directories
@@ -317,6 +329,9 @@ function createBoard(): Board {
 	}
 	void helperDirectories(config).then((dirs) => {
 		helperDirs = dirs;
+		const path = join(dirs.config, 'bindings.json');
+		bindings = { path, changed: createBindingsCheck(path) };
+		bindings.changed();
 		if (!closed) sourceWatcher.sync(watchTargets());
 	});
 	// Created up front so the device list can be watched before the first device logs in.
@@ -652,7 +667,7 @@ function createBoard(): Board {
 						? settleAnswers(log, helper.controllers, config.now(), (path) => readQuestions(config, path)).catch((error: Error) => error)
 						: null,
 					readLedgers(config, ledgerSources(bound, reports.files), { store: ledgerCache, bound: new Set(bound.map((binding) => binding.session_id)) }),
-					readUnattended(config, unattendedSources(bound, reports.files, config.now()))
+					readUnattended(config, unattendedSources(bound, reports.files, config.now()), unattendedCache)
 				]);
 				return [helper, reports, answered, settled, log, ledgers, unattended] as const;
 			}),
@@ -681,6 +696,7 @@ function createBoard(): Board {
 				const answersError = settled;
 				const onPane = (pane: string) => void tabToFront(config, pane).then((reason) => reason === null && tabMoved());
 				const launchesError = settleLaunches(log, helper.controllers, reports.files, config.now());
+				anyNew(agents, herdrAgents);
 				sentLogError = answersError ?? launchesError ?? (await settleWakes(config, log, agents, herdrAgents, listedNow, onPane, resumeActions));
 			} catch (error) {
 				// A sent log that cannot be read or written must not stop the board; its own view says so.
@@ -701,6 +717,10 @@ function createBoard(): Board {
 		// Pausing and the sent log took time too: the newest lists as of now go into the roster.
 		const rosterNow = () => agentRoster.update(newer(herdrAgents, listedAt, newest.herdr), newer(agents, listedAt, newest.agents), new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, ordinaryPauses(paused), hookless);
 		const allAgents = rosterNow();
+		// Those gone by now are in this read's 已關閉 section: no poll reads again for them. One that goes
+		// while the section is worked out below is left to the poll that sees it.
+		const herdrNow = newer(herdrAgents, listedAt, newest.herdr);
+		if (herdrNow.ok) departures(allAgents.agents, herdrNow.agents);
 		settleAsks(config, allAgents.agents);
 		lastAsks = readAsks(config.asksDir, { executionWaitMs: config.askExecutionWaitMs });
 		lastShareRequests = openRequests(config);
@@ -987,10 +1007,9 @@ function createBoard(): Board {
 			const rostered = agentRoster.update(useHerdr, useAgents, new Set(lastActive.map((binding) => binding.session_id)), lastSwitches, ordinaryPauses(paused), hookless);
 			// Recorded now, not at the next full read: an agent closed before then keeps its conversation (#869).
 			if (useHerdr.ok) closedRoster.see(rostered.agents, config.now());
-			const inHerdr = (list: readonly Agent[]) => new Set(list.flatMap((agent) => (agent.inHerdr && agent.id ? [agent.id] : [])));
-			const stillIn = inHerdr(rostered.agents);
-			// One gone from Herdr's list may be closed: the 已關閉 section is read now, not at the next full read.
-			const left = useHerdr.ok && [...inHerdr(sources.agents)].some((id) => !stillIn.has(id));
+			// One gone from Herdr's list may be closed: the 已關閉 section is read now, not at the next full
+			// read. One that keeps coming and going is not read for each time.
+			const left = useHerdr.ok ? departures(rostered.agents, useHerdr.agents) : 'none';
 			// With a 事件等待 record written since the last full read; one gone is that read's to take out, with lists that have its controller back.
 			const aways = new Map([...(sources.aways ?? []), ...automation.aways()]);
 			// A stop from before it was seen back says nothing once it is gone again: the next full read has the new one.
@@ -1002,7 +1021,9 @@ function createBoard(): Board {
 			void learnLaunches();
 			void endSentTurns();
 			confirmLater();
-			if (left) void refresh();
+			const resumed = cameBack(useAgents, useHerdr);
+			if (left === 'left' || resumed) pace.prompt();
+			else if (left === 'again') pace.gather();
 		} catch {
 			// The last statuses stand; the next tick reads again.
 		} finally {
@@ -1011,6 +1032,29 @@ function createBoard(): Board {
 				pollAgain = false;
 				void pollStatus();
 			}
+		}
+	}
+
+	/** The sessions hcom listed and the clients Herdr ran, each with its pane, by the lists the resumes were last looked at with. */
+	const known = { hcom: new Set<string>(), herdr: new Set<string>() };
+	/** Whether these lists have one that was not known; they are known from here on. */
+	function anyNew(agents: AgentList, herdr: HerdrAgentList): boolean {
+		const before = { ...known };
+		if (agents.ok) known.hcom = new Set(agents.agents.map((agent) => `${agent.sessionId} ${agent.pane}`));
+		if (herdr.ok) known.herdr = new Set(herdr.agents.map((agent) => `${agent.pane} ${agent.sessionId}`));
+		return [...known.hcom].some((key) => !before.hcom.has(key)) || [...known.herdr].some((key) => !before.herdr.has(key));
+	}
+
+	/** Whether a client that just came is one an open resume waits for. Only a full read closes that
+	 *  resume, and nothing else may ask for one until the fallback does. */
+	function cameBack(agents: AgentList, herdr: HerdrAgentList): boolean {
+		if (!anyNew(agents, herdr) || !agents.ok) return false;
+		try {
+			const now = config.now();
+			return resumeRuns(readLines(config.stateDir, now), agents.agents, herdr.ok ? herdr.agents : null, now, config.launchWaitMs, resumeActions);
+		} catch {
+			// The full read says why the sent log cannot be read.
+			return false;
 		}
 	}
 
@@ -1068,7 +1112,8 @@ function createBoard(): Board {
 	function start(): Promise<BoardSnapshot> {
 		queued = null;
 		clearTimeout(fallback);
-		if (!closed) fallback = setTimeout(() => void refresh(), fallbackGapMs);
+		if (!closed) fallback = setTimeout(() => pace.prompt(), fallbackGapMs);
+		pace.began();
 		// A request may set it going: what the read writes is the board's own, not that request's.
 		running = outsideRequest(read)
 			.catch((error: Error) => {
@@ -1096,6 +1141,7 @@ function createBoard(): Board {
 			})
 			.finally(() => {
 				running = null;
+				pace.ended();
 			});
 		return running;
 	}
@@ -1205,6 +1251,7 @@ function createBoard(): Board {
 			taskProposals.close();
 			clearTimeout(debounce);
 			clearTimeout(fallback);
+			pace.close();
 			clearTimeout(pollTimer);
 			clearTimeout(soonTimer);
 			clearTimeout(confirmTimer);

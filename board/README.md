@@ -25,6 +25,7 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 | `LAT_REPORTS_DIR` | 主控回報紀錄目錄，須與 LAT hook 寫入的位置相同 | `$XDG_STATE_HOME/lat/reports` |
 | `LAT_USAGE_DIR` | Claude 主控用量檔的目錄，須與狀態列記錄程式寫入的位置相同（見「用量與快取」） | `$XDG_STATE_HOME/lat/usage` |
 | `LAT_BOARD_FALLBACK_SECONDS` | 漏掉檔案變動時，最慢幾秒內補上（從變動到畫面更新）；5 到 60 | `60` |
+| `LAT_BOARD_LEDGER_GAP_SECONDS` | 主控總表連續變動時，兩次因此而起的讀取至少隔幾秒（見「資料怎麼更新」） | `10` |
 | `LAT_BOARD_HELPER_TIMEOUT_SECONDS` | 輔助工具多久沒回應就放棄；最多是（上一項 − 1）秒的四分之一（每次讀取會連續用兩次輔助工具） | `15`（保底時限 60 秒時實際最多 14.75） |
 | `LAT_BOARD_LOGIN_LOCK_SECONDS` | 同一來源輸錯 5 次（密碼、TOTP 數字、passkey 驗證、登記碼合計）後拒絕登入的秒數 | `60` |
 | `LAT_BOARD_ALLOWED_SOURCES` | 可以連到看板的位址（IP 或 CIDR，逗號或空白分隔）；清單外的連線在任何路由之前回 403 | `127.0.0.0/8,::1` |
@@ -197,6 +198,15 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 ## 資料怎麼更新
 
 使用方式見[使用說明](../docs/lat-board.md#資料怎麼更新)。實作上：伺服器監看面板綁定登記、各主控的問題檔與回報紀錄目錄，有變動才重讀；保底重讀的間隔見設定表的 `LAT_BOARD_FALLBACK_SECONDS`，為什麼有固定間隔見 ADR 0003 決定 1 的補記。
+
+一次完整讀取要替每個主控執行輔助工具，要花幾秒；忙的時候總表與綁定每隔幾秒就有人寫，所以不是每次變動都立刻讀：
+
+- 總表（`read-pace.ts` 的 `gather`）：安靜一段時間後的第一次變動立刻讀，之後的合併成一次，和上一次自動讀取的開始至少隔 `LAT_BOARD_LEDGER_GAP_SECONDS`，也至少隔上一次讀取所花時間的兩倍。使用者自己按的重新整理照樣立刻讀，不影響這個間隔。
+- 題目、回報、看板提問、決策紀錄與其他檔案立刻讀（`prompt`），並把等著的總表變動一起讀進來。
+- 綁定登記只更新 `pane_confirmed_at`（主控每次確認窗格都會寫）時不讀（`sources.ts` 的 `createBindingsCheck`）。
+- Agent 離開 Herdr 清單時讀一次；窗格還在、只是一時（6 秒內）沒有 session ID 的不算離開，一分鐘內反覆離開的併入總表那種間隔（`agents.ts` 的 `createDepartures`）。
+- 接回中的主控出現在 hcom 清單時讀一次，換模型的則是 Herdr 開始執行它時（`board.ts` 的 `cameBack`）：只有完整讀取會把接回記為完成。
+- 無人模式與回顧（`board unattended`，每個主控要開兩個程式）：依據的檔案都沒變、授權還沒到期的主控不重問（`helper.ts` 的 `readUnattended`），最久 10 分鐘。
 
 浮動通知分成一次性的（操作結果）與持續中的（讀取錯誤、送出紀錄讀寫失敗、作答途中題目被改版），後者在狀況解除後自動移除。連線中斷不發通知，刷新鈕變紅，恢復連線後變回原色；這段期間頁面自己的讀取失敗也不發（`toasts.standRead`、`toasts.readFailed`），連上後重讀讀不到的紀錄，仍失敗才顯示；刷新時圖示轉圈，至少一圈。回報內容、題目說明、選項內容與推薦、對話紀錄的 Markdown 顯示在 `src/lib/board/markdown.ts`：文字裡的 HTML 一律當成文字，不安全的連結與圖片不顯示。
 

@@ -124,6 +124,8 @@ export interface AbandonResponse {
 	logError: string | null;
 }
 
+/** Resuming might open the conversation a second time. */
+export const RUNNING_UNSURE_REASON = '無法確定它是不是還在執行，沒有送出，請先到 Herdr 查看';
 export const WAKE_UNKNOWN_REASON = '無法確認主控是否還在，沒有送出';
 export const RESUME_BUSY_REASON = '前一次接回還沒結束，請到 Herdr 分頁查看';
 export const RESUME_UNCONFIRMED_REASON = '無法確認前一次接回是否已結束，沒有送出；確定 Herdr 裡沒有前一次的分頁後，可以按「放棄前一次接回」';

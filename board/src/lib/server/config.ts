@@ -97,6 +97,8 @@ export interface BoardConfig {
 	/** Longest a change the file watch missed may take to be read and pushed to the pages. */
 	fallbackMs: number;
 	debounceMs: number;
+	/** Least time between the reads that ledger writes cause (`read-pace.ts`). */
+	ledgerGapMs: number;
 	/** How long a source address is refused after too many wrong passwords in a row. */
 	loginLockMs: number;
 	/** Who may connect at all, checked before anything else; only the host itself when not set. */
@@ -428,6 +430,7 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		unpauseWaitMs: seconds(env.LAT_BOARD_UNPAUSE_WAIT_SECONDS, 60_000),
 		fallbackMs,
 		debounceMs: 200,
+		ledgerGapMs: seconds(env.LAT_BOARD_LEDGER_GAP_SECONDS, 10_000),
 		loginLockMs: seconds(env.LAT_BOARD_LOGIN_LOCK_SECONDS, 60_000),
 		...connectionSettings(env),
 		passkeySite: board,
