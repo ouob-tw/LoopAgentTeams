@@ -9,14 +9,14 @@ import { DEFAULT_MODEL_OPTIONS, type ClientDefaults, type LaunchDefaults } from 
 
 /** The models Claude Code's aliases stand for, as its `/model` lists them. */
 const CLAUDE_ALIASES: Record<string, string> = {
-	opus: 'claude-opus-5-5',
-	sonnet: 'claude-sonnet-5-5',
+	opus: 'claude-opus-5-6',
+	sonnet: 'claude-sonnet-5-6',
 	haiku: 'claude-haiku-5-5',
 	fable: 'claude-fable-5-2'
 };
 
 /** A model as Claude names it, an alias as the model it stands for: `opus` and `opus[1m]` as
- *  `claude-opus-5-5` and `claude-opus-5-5[1m]`. */
+ *  `claude-opus-5-6` and `claude-opus-5-6[1m]`. */
 export function claudeModel(name: string): string {
 	const alias = /^([a-z]+)(\[[^\]]*\])?$/.exec(name);
 	return alias && CLAUDE_ALIASES[alias[1]] ? CLAUDE_ALIASES[alias[1]] + (alias[2] ?? '') : name;
