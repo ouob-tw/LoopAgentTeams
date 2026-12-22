@@ -192,7 +192,7 @@ test('a listening agent linked to hcom is stopped and resumed in its own workspa
 	hcomPlan({ resumed: hcomAgent('clio', 's-claude', 'listening', 'wA:p-new'), resumedHerdr: herdrAgent('s-claude', 'wA:p-new') });
 	const switched = await change('s-claude', 'claude-sonnet-5-6', 'high');
 	expect(switched.status).toBe(200);
-	expect(switched.body.entry).toMatchObject({ route: 'restart', controllerId: 's-claude', to: { model: 'claude-sonnet-5-6', effort: 'high' }, from: { model: 'claude-opus-5-6', effort: 'medium' } });
+	expect(switched.body.entry).toMatchObject({ route: 'restart', controllerId: 's-claude', to: { model: 'claude-sonnet-5-6', effort: 'high' }, from: { model: 'claude-opus-5-5', effort: 'medium' } });
 	const [kill, resume] = hcomCalls();
 	expect(kill).toEqual(['kill', 'clio']);
 	expect(resume.slice(0, 2)).toEqual(['r', 's-claude']);
