@@ -266,6 +266,20 @@ def board_unbind(sid):
         print(f'Retired, but board unbinding failed: {error!r}', file=sys.stderr)
 
 
+def warn_shared_name(client, sid, workspace, agent):
+    """The watcher's lock and state go by name, so of two controllers with one name only the first is watched."""
+    for path in session_path(client, sid).parent.glob('*.json'):
+        try:
+            other = json.loads(path.read_text())
+            same = (other['version'], other['status'], other['workspace'], other['agent']) == (
+                2, 'active', str(workspace), agent)
+            if same and (other['client'], other['session_id']) != (client, sid):
+                print(f"警告：{other['client']} session {other['session_id']} 在這個工作區也以 {agent} 啟用中，"
+                      '監控只能看顧其中一個；它不再使用時請在看板關閉它，再重新啟用這個主控。', file=sys.stderr)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+
+
 def user_close(path, record):
     """End an active controller under its session lock."""
     if record.get('status') != 'active':
@@ -332,6 +346,7 @@ def session_change(args, sid, path):
             record = dict(new_record, round=number, ledger=ledger, started_at_utc=lat_ledger.now())
             write(path, record)
             clear_start(path)
+            warn_shared_name(args.client, sid, workspace, agent)
             activation_setup(workspace, sid)
         elif record['workspace'] != str(workspace):
             raise ValueError('Deactivate the current workspace first')

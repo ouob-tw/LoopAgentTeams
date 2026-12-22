@@ -1241,11 +1241,11 @@ def _append_archive(path, sections, *, exact_match=False):
 
 
 def archive_recorded_questions(
-    questions_path, older_than, *, expected_text=None, now=None
+    questions_path, older_than, *, expected_text=None, now=None, keep=()
 ):
     """Move unchanged recorded sections older than ``older_than`` seconds.
 
-    Returns archived question IDs. If ``expected_text`` no longer matches the
+    Question IDs in ``keep`` stay. Returns archived question IDs. If ``expected_text`` no longer matches the
     file, returns ``None`` without changing either file.
     """
     questions_path = Path(questions_path)
@@ -1261,7 +1261,7 @@ def archive_recorded_questions(
         recorded_hashes = _recorded_hashes(journal_path, questions_path)
         eligible = []
         for section in _sections(document):
-            if section["status"] != "recorded" or not section["recorded_at"]:
+            if section["status"] != "recorded" or not section["recorded_at"] or section["id"] in keep:
                 continue
             recorded_at = datetime.fromisoformat(section["recorded_at"])
             if (current_time - recorded_at).total_seconds() <= older_than:

@@ -777,21 +777,109 @@ def _hcom_receipt_names(target):
     return {target, target.rsplit("-", 1)[-1]}
 
 
-def send_pending_notification(questions_path, binding, *, state_dir=None, env=None, timeout=10):
-    """Send one persisted notification; return ``(ok, reason)`` and clear on success."""
+HELD = "答覆保留待送"  # Ends every reason an answer is kept for the session that asked.
+
+
+def _current_name(binding, env, timeout):
+    """The HCOM name the bound conversation runs under now; a resume can have changed it."""
+    import lat_watch
+    name = binding["hcom_name"]
+    listed = lat_watch.entries(run_cli(["hcom", "list", "--json"], timeout=timeout, env=env))
+    current = lat_watch.locate(listed, binding.get("client"), binding.get("session_id"), name)
+    if not current:
+        raise ValueError(f"No active agent for @{name}: HCOM does not list its {binding.get('client')} "
+                         f"session {binding.get('session_id')}")
+    return current
+
+
+def _asker_record(session_id):
+    """The session record of the controller that asked, or of the last one LAT handed it over to;
+    without a record, only its ``session_id``."""
+    seen = set()
+    while True:
+        seen.add(session_id)
+        records = []
+        for client in CLIENTS:
+            try:
+                record = json.loads(session_path(client, session_id).read_text())
+            except FileNotFoundError:
+                continue
+            if isinstance(record, dict) and record.get("session_id") == session_id:
+                records.append(record)
+        if len(records) > 1:
+            raise ValueError(f"session {session_id} 同時屬於多個用戶端，無法確認是誰問的，{HELD}")
+        if not records:
+            return {"session_id": session_id}
+        successor = records[0].get("successor_session") if records[0].get("status") == "inactive" else None
+        if not successor or successor in seen:
+            return records[0]
+        session_id = successor
+
+
+def _asker_binding(questions_path, question_id, bindings):
+    """The binding of the controller an answer belongs to: the session its decision record says asked,
+    or that session's successor. The name and the questions file say nothing: both can be shared."""
+    questions_path = Path(_question_key(questions_path))
+    folder = questions_path.parent
+    if folder.name == Path(QUESTIONS_DIR).name:
+        folder = folder.parent
+    try:
+        record = (folder / "decisions" / f"{question_id}.md").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise ValueError(f"找不到待決紀錄，無法確認是誰問的，{HELD}") from None
+    except (OSError, UnicodeError) as error:
+        raise ValueError(f"讀不到待決紀錄，無法確認是誰問的（{error}），{HELD}") from None
+    asked = re.search(r"^- session: *(\S+) *$", record.split("\n## ", 1)[0], re.M)
+    if not asked:
+        return _only_binding(questions_path, bindings)
+    asker = _asker_record(asked[1])
+    session_id = asker["session_id"]
+    binding = next((item for item in bindings if item.get("session_id") == session_id), None)
+    if not binding or asker.get("client") not in (None, binding.get("client")):
+        name = f"@{asker['agent']} " if asker.get("agent") else ""
+        raise ValueError(f"提問的主控 {name}（session {session_id}）已關閉或不在看板上，{HELD}")
+    return binding
+
+
+def _only_binding(questions_path, bindings):
+    """The one controller that uses this file, for what names no session."""
+    key = _question_key(questions_path)
+    using = [item for item in bindings if _question_key(item.get("questions_path", "")) == key]
+    if not using:
+        raise ValueError("no LAT controller is bound to this questions file")
+    if len(using) > 1:
+        raise ValueError(f"沒有記錄是哪個 session 問的，而有 {len(using)} 個主控共用這個問題檔，{HELD}")
+    return using[0]
+
+
+def held_question_ids(questions_path, *, state_dir=None):
+    """The questions whose answer no delivered notification has covered; they are not archived yet."""
+    owed = _owed_answers(questions_path)
+    if not owed:
+        return set()
+    if notification_is_pending(questions_path, state_dir=state_dir):
+        # The next send covers every answer not delivered yet, those from before the delivery record too.
+        delivered = _delivered_hashes(questions_path, state_dir)
+        return {item["id"] for item in owed if item["hash"] not in delivered}
+    undelivered = _undelivered_answers(questions_path, state_dir=state_dir)
+    return {item["id"] for item in owed if item["hash"] in undelivered}
+
+
+def send_pending_notification(questions_path, *, state_dir=None, config_dir=None, env=None, timeout=10):
+    """Send one persisted notification and clear it on success; returns as ``_send_notification``."""
     state_path = _notification_path(state_dir)
     with _path_lock(state_path):
         pending = _read_pending(state_path).get(_question_key(questions_path))
     if not pending:
-        return True, "no pending notification"
-    ok, reason = _send_notification(
-        questions_path, binding, state_dir=state_dir, env=env, timeout=timeout
+        return True, "no pending notification", []
+    ok, reason, held = _send_notification(
+        questions_path, state_dir=state_dir, config_dir=config_dir, env=env, timeout=timeout
     )
     if ok:
         clear_pending_notification(
             questions_path, state_dir=state_dir, expected_generation=pending.get("generation")
         )
-    return ok, reason
+    return ok, reason, held
 
 
 def _delivered_hashes(questions_path, state_dir):
@@ -840,29 +928,69 @@ def _notification_message(questions_key, owed, delivered):
     return " ".join(parts)
 
 
-def _send_notification(questions_path, binding, *, state_dir=None, env=None, timeout=10):
-    """Tell the bound controller to re-read its questions file; return ``(ok, reason)``.
+def _send_notification(questions_path, *, state_dir=None, config_dir=None, env=None, timeout=10):
+    """Tell each controller of the answers to its own questions; return ``(ok, reason, held)``.
 
-    A delivery is noted with the submitted answers it covered.
+    ``held`` lists the IDs of the answers not delivered, each with its reason in ``reason``; the
+    others were delivered all the same. Every delivery is noted with the answers it covered.
     """
-    questions_key = _question_key(questions_path)
-    if _question_key(binding.get("questions_path", "")) != questions_key:
-        return False, "binding does not match the questions path"
-    target = binding.get("hcom_name", "")
-    if not target:
-        return False, "binding has no HCOM name"
+    env = os.environ if env is None else env
+    deadline = time.monotonic() + timeout
+    bindings = list_bindings(config_dir=config_dir)
     # Read before sending: an answer submitted while the message is under way is not covered.
     owed = _owed_answers(questions_path)
-    covered = {item["hash"]: item["time"] for item in owed}
-    message = _notification_message(questions_key, owed, _delivered_hashes(questions_path, state_dir))
+    delivered = _delivered_hashes(questions_path, state_dir)
+    fresh = [item for item in owed if item["hash"] not in delivered]
+    if not fresh:
+        try:
+            binding = _only_binding(questions_path, bindings)
+        except ValueError as error:
+            return False, str(error), []
+        ok, reason = _send_to(binding, questions_path, [], env, deadline)
+        return ok, reason, []
+    groups, held = {}, []
+    for item in fresh:
+        try:
+            binding = _asker_binding(questions_path, item["id"], bindings)
+        except (OSError, ValueError) as error:
+            held.append((item["id"], str(error)))
+        else:
+            groups.setdefault(binding["session_id"], (binding, []))[1].append(item)
+    covered = {item["hash"] for item in owed} & delivered
+    for binding, items in groups.values():
+        ok, reason = _send_to(binding, questions_path, items, env, deadline)
+        if ok:
+            covered |= {item["hash"] for item in items}
+            _record_delivered(questions_path, covered, state_dir=state_dir)
+        else:
+            held += [(item["id"], reason) for item in items]
+    if not held:
+        return True, "delivered", []
+    reasons = {}
+    for question_id, reason in held:
+        reasons.setdefault(reason, []).append(question_id)
+    if len(reasons) == 1 and len(held) == len(fresh):
+        text = next(iter(reasons))
+    else:
+        text = "; ".join(f"{', '.join(ids)}: {reason}" for reason, ids in reasons.items())
+    return False, text, [question_id for question_id, _ in held]
+
+
+def _send_to(binding, questions_path, items, env, deadline):
+    """Send one controller its notice; return ``(ok, reason)``."""
+    if not binding.get("hcom_name"):
+        return False, "binding has no HCOM name"
+    try:
+        target = _current_name(binding, env, max(0.1, deadline - time.monotonic()))
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        return False, str(error) or repr(error)
     command = [
-        "hcom", "send", f"@{target}", "--from", "lat-panel",
-        "--intent", "inform", "--json", "--", message,
+        "hcom", "send", f"@{target}", "--from", "lat-panel", "--intent", "inform", "--json", "--",
+        _notification_message(_question_key(questions_path), items, set()),
     ]
     try:
         result = subprocess.run(
-            command, text=True, capture_output=True, timeout=timeout,
-            env=os.environ if env is None else env,
+            command, text=True, capture_output=True, timeout=max(0.1, deadline - time.monotonic()), env=env,
         )
     except subprocess.TimeoutExpired:
         return False, "notification timed out"
@@ -877,5 +1005,4 @@ def _send_notification(questions_path, binding, *, state_dir=None, env=None, tim
     delivered = {item.removeprefix("@") for item in _delivered_targets(payload)}
     if _hcom_receipt_names(target).isdisjoint(delivered):
         return False, f"notification not delivered to {target}"
-    _record_delivered(questions_path, covered, state_dir=state_dir)
     return True, "delivered"

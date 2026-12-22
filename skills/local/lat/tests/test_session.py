@@ -702,6 +702,14 @@ class BoardBinding(unittest.TestCase):
         items = data if isinstance(data, list) else next(v for v in data.values() if isinstance(v, list))
         return [item.get('hcom_name') or item.get('name') for item in items]
 
+    def test_activation_warns_when_another_controller_has_the_name(self):
+        self.in_herdr()
+        self.assertNotIn('警告', self.cli_full('activate').stderr)
+        self.env['CODEX_THREAD_ID'] = 'session2'
+        result = self.cli_full('activate')
+        self.assertIn('session session1 在這個工作區也以 ctl 啟用中', result.stderr)
+        self.assertEqual(json.loads(Path(result.stdout.split()[-1]).read_text())['agent'], 'ctl')
+
     def test_inside_herdr_activate_keeps_binding_after_deactivate_until_board_close(self):
         self.in_herdr()
         self.cli_full('activate')
