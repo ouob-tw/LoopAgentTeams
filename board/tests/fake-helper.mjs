@@ -49,13 +49,15 @@ const plan = JSON.parse(readFileSync(planFile, 'utf8'));
 const command = args[1];
 
 /** Options as `--name value` or `--name=value`; a repeated option keeps every value. */
+const FLAGS = new Set(['owner-consent']);
 function options() {
 	/** @type {Record<string, string[]>} */
 	const found = {};
 	const rest = args.slice(2);
 	while (rest.length) {
 		const [, name, joined] = /^--([^=]+)(?:=([\s\S]*))?$/.exec(rest.shift() ?? '') ?? [];
-		if (name) (found[name] ??= []).push(joined ?? rest.shift() ?? '');
+		// A flag takes no value, as in the real command.
+		if (name) (found[name] ??= []).push(FLAGS.has(name) ? '' : (joined ?? rest.shift() ?? ''));
 	}
 	return found;
 }

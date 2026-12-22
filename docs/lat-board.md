@@ -120,6 +120,8 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 | `logout` | 在瀏覽器登出 |
 | `morari_pass_create`、`morari_pass_disable` | 在設定頁產生（含換新）或停用 Morari 通行證 |
 | `morari_pass` | 帶通行證的請求被擋在驗證：`reason` 是 `pass_invalid`（錯誤、停用或已換新）、`locked` 或 `pass_unreadable` |
+| `line_agent_pass_create`、`line_agent_pass_disable` | 在設定頁產生（含換新）或停用 LINE agent 通行證 |
+| `line_agent_pass` | 帶 LINE agent 通行證的請求被擋在驗證，`reason` 同上 |
 | `login_locked` | 同一位址輸錯太多次被鎖（`WARNING`，`during` 是觸發鎖定的動作，`lock_seconds` 是鎖多久） |
 
 每行都有 `result`（`start`、`success` 或 `failure`）、瀏覽器的真實位址 `client_ip`（經信任代理時是代理轉來的位址）、`user_agent`，有裝置時另有 `device_id`（登入成功的那行是新登入的裝置），用到 passkey 時另有 `passkey_id`（同 `bun run board passkey list` 的 ID）。失敗的那行有 `reason`：伺服器回給頁面的錯誤碼，例如 `wrong_password`、`wrong_code`、`wrong_enroll_code`、`passkey_failed`、`enroll_expired`，被鎖時是 `locked`；passkey 驗證沒通過時 `cause` 再寫原因（`passkey_unavailable` 看板沒有設定網址、`unknown_passkey` 看板上沒有這把、`not_verified` 簽章或持有人檢查沒過、`no_challenge` 沒有先拿題目、`counter_rejected` 計數器倒退）。瀏覽器自己拒絕建立或使用 passkey 時（例如使用者取消、或這台裝置已經有看板的 passkey），頁面會回報錯誤名稱，記成該動作的 `failure`，`source` 是 `browser`，`reason` 是錯誤名稱，例如 `NotAllowedError`（取消或逾時）、`InvalidStateError`（這台裝置已經登記過）；不在已知清單的名稱記成 `other`。這種回報同一位址每分鐘最多記 10 行。密碼、數字、登記碼、cookie、token 與 passkey 的內容一律不記。
@@ -139,6 +141,88 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 - 查詢：`GET /api/answers/request?id=<請求編號>` 回傳有沒有記下（`found`）、記下的題號與答案、在主控那邊的狀態，以及主控通知狀態（`delivered`、`failed`、`unknown`）。先看送出紀錄，沒有時從目前綁定中主控的待決紀錄找，所以送出紀錄寫入失敗也查得到（主控之後停用 LAT 就查不到）；別人送的答覆沒有這個編號，查不到。`found: false` 且 `complete: false` 表示有主控的待決紀錄讀不到，不能斷定沒記下；讀不出待決紀錄時回 502 `lookup_failed`，結果仍不明。
 - 請使用者處理：需要 passkey 的核准（任務提案、密碼庫請求、Agent 送來的 demo 分享請求）通行證一律被拒（403），只能用 `POST /api/ask-user` 請看板推播給使用者本人。內容 `{"kind": "task-proposal" | "pd" | "demo-share", "id": …}`，`id` 分別是提案編號、pd 請求編號（數字）與 demo 名稱；要讀到這些編號，可用 `GET /api/task-proposals`、`GET /api/pd` 與 `GET /api/board` 的 `demoShareRequests`。回應：200 `{"ok": true, "devices": N}`（N 台裝置的推播服務收下；手機有沒有顯示看板無從得知）、404 `not_waiting`（這一筆不在待處理清單）、409 `no_devices`（「沒有可推播的裝置。」：沒有裝置允許通知，或看板推播暫停）、502 `push_failed`（有裝置但推播服務都沒收下）、400 `bad_request`。推播寫「Morari 助理請你處理…」，不帶任務名稱、密碼庫項目或指令；點開直接定位到那一筆（見「通知點開定位」）。
 - 設定頁顯示啟用／停用狀態與最近一次使用（時間、動作、結果，動作是分類表每一列寫的簡短名稱，例如「讀任務總表」）；每次使用另在服務紀錄留一行 `"logger":"board.pass"`、`"message":"pass_used"`（含接口 `route` 與動作名稱），不含題目內容或傳話全文。
+
+## LINE agent 通行證
+
+讓常駐的 LINE agent 代替你查看板、傳話、開主控、喚醒主控與回答待決題（ADR 0018）。在「設定 → 帳號與分享 → LINE agent 通行證」產生；原文只顯示這一次，看板只存雜湊。同一處可以停用或換新，停用或換新後舊通行證的下一個請求就回 401。它與 Morari 通行證各自獨立：產生、停用或換新其中一張，另一張不受影響。
+
+- 以標頭 `X-Line-Agent-Pass` 送出。不建立登入裝置、不發 Cookie；錯誤的通行證和輸錯密碼共用同一個登入失敗計數與鎖定。同時帶兩張通行證的標頭一律回 401。
+- 權限比 Morari 通行證小，由獨立的允許清單 `board/src/lib/server/line-pass-rules.ts` 決定；清單上沒有的一律拒絕，新增接口沒分類時測試失敗。
+- 經這張通行證做的事，送出紀錄標「LINE agent」；待決題的答覆算你本人的，待決紀錄的來源寫「經 LINE agent」與請求編號。
+- 設定頁顯示啟用／停用狀態與最近一次使用；每次使用另在服務紀錄寫一行 `line_pass_used`（動作與結果，不含內容）。
+
+固定回應（不論呼叫哪個接口，內容都不含主機路徑、帳號名稱、內部位址或主機指令）：
+
+| 情況 | 狀態 | 內容 |
+|---|---|---|
+| 沒帶通行證 | 401 | `{"error":"unpaired"}` |
+| 錯誤、已停用或已換新 | 401 | `{"error":"pass_invalid","reason":…}` |
+| 來源被鎖定 | 429 | `{"error":"locked","retryAfterSeconds":N}` |
+| 看板讀不出通行證設定 | 500 | `{"error":"pass_unreadable","reason":…}` |
+| 接口不在允許清單 | 403 | `{"error":"pass_refused","reason":…}` |
+
+### 讀取
+
+| 接口 | 內容 |
+|---|---|
+| `GET /api/board` | 看板狀態：`controllers`（主控）與 `inbox`（待決題與回報） |
+| `GET /api/agents` | Agent 清單 |
+| `GET /api/reports[?controller=<主控 ID>]` | 主控最近的各種回報 |
+| `GET /api/launches` | 可新建的資料夾與新建紀錄 |
+| `GET /api/messages?controller=<主控 ID>` | 傳給該主控的紀錄 |
+| `GET /api/line-agent/requests?id=<請求編號>` | 某個請求的結果（見「請求編號」） |
+
+待決題是 `inbox` 裡 `kind` 為 `question` 的項目，它的 `question` 帶 `id`、`revision`、`section_sha256`、`kind`、`options` 與分類 `consent_class`：
+
+| `consent_class` | 意思 | 判定 |
+|---|---|---|
+| `ordinary` | 一般 | 待決紀錄寫明 `subject: none`，而且沒有記錄動作 |
+| `consent` | 需要同意 | 紀錄的 `subject` 不是 `none`（花錢、刪資料、帳號或額度、對外公開，或你自訂的主題），或有記錄動作（合併、推送、部署、安裝到主機等） |
+| `unclassified` | 無法分類 | 沒有紀錄、讀不出來、紀錄不是這個版本，或沒寫 `subject`；一律當作需要同意 |
+
+分類由面板輔助工具從待決紀錄算出，`category` 不影響分類。
+
+### 動作
+
+內容是 JSON 物件，一律帶 `requestId`（英數字與 `. _ : -`，開頭是英數字，最長 128 字）；擁有者同意過的請求再加 `"ownerConsent": true`。
+
+| 接口 | 參數（另加 `requestId`） | 這張通行證的限制 |
+|---|---|---|
+| `POST /api/messages` | `controllerId`、`text` | |
+| `POST /api/agents/send` | `session`、`text` | |
+| `POST /api/wake` | `controllerId`、`text` | 不能帶 `model`、`effort` |
+| `POST /api/launches` | `client`（`claude`、`codex`、`agy`）、`folder`（絕對路徑）、`text`、`gitInit: false`、`mode`（`manual` 或 `unattended`，預設 `manual`） | 只能新建主控（不能帶 `agent`）；不能帶 `workspace`、`model`、`effort`；`gitInit` 必須是 `false`；資料夾必須已存在，而且該 client 已信任；`mode: "unattended"` 必須帶 `ownerConsent: true` |
+| `POST /api/answers` | `controllerId`、`questionId`、`revision`、`sectionSha256`、`select`（選項位置，從 1 起）、`text`、`note`、`consentClass`（讀到題目時的 `consent_class`） | `consentClass` 不是 `ordinary` 時必須帶 `ownerConsent: true` |
+
+新建主控時看板照平常的做法把主控放進該專案的 Herdr 工作區，專案還沒有工作區時由看板開一個；通行證不能自己選或新建。資料夾尚未信任時回 409，請先在看板上從那個資料夾新建一次。
+
+回答待決題時，輔助工具在寫入答案的同一次讀取中再核對一次題號、版本與分類：分類已和 `consentClass` 不同就拒絕，帶了同意標記也一樣。
+
+這張通行證另外會回的錯誤（接口原本的回應不變）：
+
+| 狀態 | 代碼 | 意思 |
+|---|---|---|
+| 400 | `invalid_request` | 內容不是 JSON 物件 |
+| 400 | `invalid_request_id` | 沒帶 `requestId` 或格式錯誤 |
+| 400 | `invalid_owner_consent` | `ownerConsent` 不是布林值 |
+| 400 | `invalid_consent_class` | 回答時沒帶有效的 `consentClass` |
+| 403 | `line_pass_limit` | 帶了上表「限制」不允許的內容 |
+| 403 | `consent_required` | 無人模式新建主控沒帶同意標記 |
+| 403 | `status: "consent_required"`（附 `consentClass`） | 回答「需要同意」或「無法分類」的題目沒帶同意標記 |
+| 409 | `status: "question_changed"`（附 `consentClass`） | 題目的分類、版本或內容已和送來的不同，什麼都沒寫 |
+| 409 | `request_id_reused` | 這個請求編號已用在另一個請求 |
+| 409 | `request_running` | 這個編號的請求還在執行 |
+| 409 | `request_unknown` | 看板在那個請求執行時停止了，結果不明，不會重做 |
+| 500 | `request_log_failed` | 請求紀錄讀寫失敗，沒有執行 |
+| 500 | `request_failed` | 執行時出錯，結果不明 |
+
+### 請求編號
+
+- 看板在執行前先寫下編號與請求內容，所以同一個編號只執行一次，看板重啟後仍然有效。被拒絕、失敗或接口回 4xx 的請求也用掉編號；要再試請換新編號。
+- 同一編號、同一接口、同樣內容（鍵的順序不拘）再送一次，回上次的狀態與內容，並帶標頭 `X-Lat-Replayed: 1`，不會再執行。
+- 查詢 `GET /api/line-agent/requests?id=<請求編號>`：`{"requestId", "found": false}` 表示看板沒收過這個編號，也就是沒有執行；找到時回 `state`（`running` 執行中、`done` 已結束、`unknown` 結果不明）、`action`、`ownerConsent`、`time`、`endedAt`，以及結束時的 `status` 與 `body`。`done` 但 `status` 是 500 以上時，無法確定有沒有做。讀不出紀錄時回 500 `lookup_failed`。
+- 逾時或斷線後先查詢：`found: false` 可以用同一個編號重送；`unknown` 請告訴擁有者結果不明。
+- 紀錄在看板狀態目錄的 `line-agent-requests.jsonl`（只有看板的使用者可讀），保留 30 天；同意標記與請求內容都記在裡面。帶同意標記的動作，送出紀錄那一筆另有 `ownerConsent: true`，待決紀錄的答覆段落多一行「擁有者同意」。
 
 ## 通知點開定位
 

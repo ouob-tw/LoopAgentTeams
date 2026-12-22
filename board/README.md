@@ -173,6 +173,17 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 - 經看板送出的答案記在 `sent-log.jsonl`，和傳話紀錄一起顯示在該主控的資訊頁，狀態會從「已送出，等主控記錄」變成「已記錄」；送出後題目被主控改版則顯示「題目已改版」。在 Herdr 面板作答的不在這份紀錄裡。
 - 主控停用 LAT 時還在等記錄的答覆，看板會再讀一次它留下的問題檔：已記錄就顯示「已記錄」，題目已改版照樣顯示「題目已改版」，沒有記錄則顯示「主控已停用 LAT，沒有記錄這份答覆」；問題檔或那一題讀不到時顯示「主控已停用 LAT，無法確認這份答覆有沒有被記錄」。之後不再重讀，除非同一個主控再次啟用。
 
+## LINE agent 通行證
+
+接口、參數與錯誤代碼見[使用說明](../docs/lat-board.md#line-agent-通行證)，決定見 ADR 0018。實作上：
+
+- 兩張通行證共用 `src/lib/server/morari-pass.ts` 的儲存（`MORARI_PASS`、`LINE_PASS` 各有標頭、檔案與開頭字串）與 `pass-gate.ts` 的驗證 `admitPass`；`hooks.server.ts` 先看 LINE agent 的標頭，兩個標頭都帶就回 401。
+- `line-gate.ts` 依 `line-pass-rules.ts` 的清單放行：`read` 直接進接口；`act` 先讀內容（複本）核對 `requestId` 與 `ownerConsent`，在 `line-requests.ts` 登記後才檢查 `lineLimit`、`needsConsent` 並進接口，結束時記下狀態與內容。登記與查重在同一段同步程式裡完成，中間不等待任何東西。
+- `line-requests.ts` 把 `start`、`end` 兩種行附加到狀態目錄的 `line-agent-requests.jsonl`，第一次用到時讀進記憶體；只有 `start` 的編號在重啟後是 `unknown`。超過 30 天的在讀檔時清掉。
+- `locals.via` 是 `'morari'`、`'line'` 或 `null`；`acting.ts` 另帶同意標記，`sent-log.ts` 寫 `via` 與 `ownerConsent`。新建主控經 `startLaunch` 的 `existingOnly` 擋下不存在或未信任的資料夾（`trust-gate.ts` 的 `wouldTrustFolder`）。
+- 題目分類由面板輔助工具算（`skills/local/lat/herdr-panel/questions.py` 的 `consent_class`）：`board list` 每題帶 `consent_class`，`board answer` 收 `--expected-class` 與 `--owner-consent`，在問題檔的鎖內、寫入前重算。看板對沒帶分類的題目補上 `unclassified`（`model.ts`）。
+- 測試：`tests/server/line-agent-pass.test.ts`（產生、停用、互不影響、允許清單、未登入者的回應、鎖定）、`tests/server/line-agent-actions.test.ts`（請求編號、同意標記、分類、重啟）、`tests/server/launch.test.ts` 與 `tests/server/wake.test.ts` 的 LINE agent 測試、`tests/browser/morari-pass-settings-page.test.ts`（兩個設定區塊）；輔助工具在 `skills/local/lat/tests/panel/test_autorecord.py`。
+
 ## 部署
 
 使用說明：[更新](../docs/lat-board.md#更新)。
