@@ -15,6 +15,23 @@
     },
     {
       "paths": [
+        "board/src/lib/server/wake.ts"
+      ],
+      "tests": [
+        "board/tests/server/close-moved-pane.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/held-conversation.ts"
+      ],
+      "tests": [
+        "board/tests/server/wake.test.ts",
+        "board/tests/server/closed-agents.test.ts"
+      ]
+    },
+    {
+      "paths": [
         "board/src/lib/server/held-conversation.ts"
       ],
       "tests": [
