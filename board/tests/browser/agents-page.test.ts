@@ -26,6 +26,10 @@ async function notice(text: string, what: string, ms?: number) {
 	await tab.until(`(() => { const at = window.noticesShown.findIndex((shown) => shown.includes(${JSON.stringify(text)})); return at >= 0 && !!(window.noticeTaken = window.noticesShown.splice(at, 1)[0]); })()`, what, ms);
 	return tab.eval<string>('window.noticeTaken');
 }
+/** How many of the page's requests that act (any but a GET) the board has not answered yet. One
+ *  still open when its test ends, as when the test failed waiting for it on a busy host, would
+ *  carry on into the next test: its Herdr command logged among that test's calls. */
+const ACTIONS_OPEN = `window.actionsOpen = 0; { const send = window.fetch; window.fetch = (input, init) => { if ((init?.method ?? 'GET').toUpperCase() === 'GET') return send(input, init); window.actionsOpen++; return send(input, init).finally(() => window.actionsOpen--); }; }`;
 /** Nothing on the page reaches past the window's width, so nothing scrolls sideways. */
 const FITS = `document.documentElement.scrollWidth <= window.innerWidth`;
 
@@ -134,6 +138,8 @@ beforeAll(async () => {
 	await fixture.refresh(cookie);
 }, 30_000);
 afterEach(async () => {
+	// What the test asked of the board is done before the next test starts.
+	if (browser) await tab.until('!window.actionsOpen', 'the board to answer what the test asked of it');
 	await browser?.close();
 	expect(unknownTabs.splice(0)).toEqual([]);
 });
@@ -150,6 +156,7 @@ async function visit(width: number, search = '') {
 	const [name, value] = cookie.split('=');
 	await tab.send('Network.setCookie', { name, value, url: fixture.url });
 	await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: NOTICES_SHOWN });
+	await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: ACTIONS_OPEN });
 	await tab.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: width < 761 });
 	await tab.send('Page.navigate', { url: `${fixture.url}/${search}` });
 	// Started: the board's first history write is done, so its buttons work.
