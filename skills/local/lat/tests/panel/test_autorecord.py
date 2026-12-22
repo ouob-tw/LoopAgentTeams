@@ -16,7 +16,6 @@ class AutoRecordTestCase(BoardTestCase):
     def setUp(self):
         super().setUp()
         self.decisions = self.root / "project-a/.lat/decisions"
-        self.decisions.mkdir()
         for question_id, revision in (("Q1", 2), ("Q2", 1), ("Q3", 1), ("Q4", 1)):
             self.decision(question_id).write_text(PENDING.format(id=question_id, revision=revision))
 
@@ -159,6 +158,39 @@ class AskerTests(AutoRecordTestCase):
             self.questions, 60, now=later,
             keep=self.core.bindings.held_question_ids(self.questions, state_dir=self.state)), ["Q4"])
 
+    def test_missing_record_keeps_the_answer_when_the_name_is_reused(self):
+        self.list_agents()
+        self.answer(self.questions, "Q3", 1, "--text", "想法", "--note", "私下")
+        self.board("close-controller", "--session-id", "s-a")
+        self.decision("Q3").unlink()
+        self.bind("ctl-a", "s-new", "project-a")
+        self.decision("Q3").unlink(missing_ok=True)
+        self.list_agents(self.agent("ctl-a", "s-new"))
+        failed = self.notify(code=1)
+        self.assertEqual(failed["held"], ["Q3"])
+        self.assertIn("找不到待決紀錄", failed["reason"])
+        self.assertEqual(self.sent(), [])
+        self.assertTrue(self.pending())
+
+    def test_first_answer_whose_delivery_failed_is_not_archived_before_it_is_delivered(self):
+        self.list_agents()
+        self.answer(self.questions, "Q3", 1, "--text", "想法")
+        # First use: no delivery record yet, so its history starts at the pending file's own time.
+        (self.state / "delivered-notifications.json").unlink()
+        submitted = datetime.fromisoformat(self.question("Q3")["recorded_at"])
+        at = submitted.timestamp() + 1
+        os.utime(self.state / "pending-notifications.json", (at, at))
+        def archive():
+            return self.core.archive_recorded_questions(
+                self.questions, 300, now=submitted + timedelta(seconds=302),
+                keep=self.core.bindings.held_question_ids(self.questions, state_dir=self.state))
+        self.assertEqual(archive(), [])
+        self.list_agents(self.agent("renamed", "s-a"))
+        self.assertEqual(self.notify(), {"status": "delivered"})
+        self.assertEqual(self.sent(), [("@renamed", ["Q3"])])
+        self.assertIn("想法", self.message())
+        self.assertEqual(archive(), ["Q3"])
+
     def test_two_askers_in_one_file_each_get_their_own_answers(self):
         self.bind("ctl-a", "s-new", "project-a")
         self.asked_by("s-new", "Q4")
@@ -221,7 +253,12 @@ class NotRecordedTests(AutoRecordTestCase):
 
     def test_missing_decision_record(self):
         self.decision("Q3").unlink()
-        self.assert_not_recorded("Q3", 1, "--text", "想法", reason="decision record not found")
+        result = self.answer(self.questions, "Q3", 1, "--text", "想法")
+        self.assertIn("decision record not found", result["record_reason"])
+        self.assertFalse(result["notified"])  # Nothing says who asked.
+        self.assertIn("找不到待決紀錄", result["reason"])
+        self.assertEqual(self.calls(), [])
+        self.assertTrue(self.pending())
         self.assertEqual(sorted(path.name for path in self.decisions.iterdir()),
                          ["Q1.md", "Q2.md", "Q4.md"])
 
@@ -338,7 +375,7 @@ class MorariAnswerTests(AutoRecordTestCase):
                          {"status": "not_found", "unreadable": ["ctl-a"]})
 
     def test_an_answer_recorded_later_still_names_morari_and_its_request_id(self):
-        self.decision("Q3").unlink()
+        self.decision("Q3").write_text("# Q3\n")
         result = self.answer(self.questions, "Q3", 1, "--text", "想法", *self.via("req-late"))
         self.assertFalse(result["recorded"])
         # The controller, told to record it by hand, is told who sent it.

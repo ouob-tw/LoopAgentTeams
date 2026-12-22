@@ -826,7 +826,7 @@ def _asker_binding(questions_path, question_id, bindings):
     try:
         record = (folder / "decisions" / f"{question_id}.md").read_text(encoding="utf-8")
     except FileNotFoundError:
-        record = ""
+        raise ValueError(f"找不到待決紀錄，無法確認是誰問的，{HELD}") from None
     except (OSError, UnicodeError) as error:
         raise ValueError(f"讀不到待決紀錄，無法確認是誰問的（{error}），{HELD}") from None
     asked = re.search(r"^- session: *(\S+) *$", record.split("\n## ", 1)[0], re.M)
@@ -857,6 +857,10 @@ def held_question_ids(questions_path, *, state_dir=None):
     owed = _owed_answers(questions_path)
     if not owed:
         return set()
+    if notification_is_pending(questions_path, state_dir=state_dir):
+        # The next send covers every answer not delivered yet, those from before the delivery record too.
+        delivered = _delivered_hashes(questions_path, state_dir)
+        return {item["id"] for item in owed if item["hash"] not in delivered}
     undelivered = _undelivered_answers(questions_path, state_dir=state_dir)
     return {item["id"] for item in owed if item["hash"] in undelivered}
 

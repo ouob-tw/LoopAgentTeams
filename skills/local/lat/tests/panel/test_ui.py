@@ -105,6 +105,10 @@ class PanelTestCase(unittest.IsolatedAsyncioTestCase):
         self.questions = self.project / ".lat/questions/ctl-a.md"
         self.questions.parent.mkdir(parents=True)
         self.questions.write_text(QUESTIONS)
+        # Old-format records: no session, and no status, so an answer stays submitted.
+        (self.project / ".lat/decisions").mkdir()
+        for question_id in ("Q1", "Q2", "Q3"):
+            (self.project / f".lat/decisions/{question_id}.md").write_text(f"# {question_id}\n")
         self.hcom_dir = self.root / "hcom"
         (self.hcom_dir / "bin").mkdir(parents=True)
         shim = self.hcom_dir / "bin/hcom"

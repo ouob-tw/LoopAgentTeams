@@ -463,7 +463,7 @@ def monitor(args):
             return
         state = read(path)
         records = [r for r in sessions(args.workspace.resolve()) if r['agent'] == owner]
-        # Records from before names were kept apart can share one: go on with the controller this state is of.
+        # Two active controllers can have the same name: go on with the one this state is of.
         record = next((r for r in records if r['ledger'] == state.get('ledger')), records[0] if records else None)
         if not record:
             raise ValueError('No active controller in this workspace')

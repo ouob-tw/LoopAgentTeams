@@ -319,6 +319,8 @@ class Watch(unittest.TestCase):
                 file = self.root / '.lat/questions/owner.md'
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text('## Why?\nQ1 · r1 · 待答\n\nSay.\n\n答覆：\n\n- [ ] 送出\n')
+                (self.root / '.lat/decisions').mkdir(exist_ok=True)
+                (self.root / '.lat/decisions/Q1.md').write_text('- status: pending\n- version: r1\n- session: sid\n')
                 section, = questions.parse_questions(file.read_text())
                 away = [a for a in self.agents if a['name'] == 'owner']
                 here, self.agents = self.agents, away

@@ -151,6 +151,12 @@ class BoardTestCase(BoardCli, unittest.TestCase):
         questions = Path(binding["questions_path"])
         questions.parent.mkdir(exist_ok=True)
         write_session(self.env["XDG_STATE_HOME"], workspace, session, name)
+        # Old-format records: no session, and no status, so an answer stays submitted.
+        decisions = workspace / ".lat/decisions"
+        decisions.mkdir(exist_ok=True)
+        for question_id in ("Q1", "Q2", "Q3", "Q4"):
+            if not (decisions / f"{question_id}.md").exists():
+                (decisions / f"{question_id}.md").write_text(f"# {question_id}\n")
         self.list_agents(*self.agents, dict(name=name, tool="claude", session_id=session, status="listening"))
         return questions
 
@@ -364,9 +370,9 @@ class AnswerTests(BoardTestCase):
                 "id": question_id,
                 "revision": revision,
                 "section_sha256": self.section_hash(self.questions, question_id),
-                # This workspace has no decisions directory, so the answer stays submitted.
+                # The old-format record has no status, so the answer stays submitted.
                 "recorded": False,
-                "record_reason": f"decisions directory does not exist: {self.root / 'project-a/.lat/decisions'}",
+                "record_reason": "decision record status unreadable: 沒有狀態行（- status:）",
                 "notified": True,
             })
         self.assertEqual(self.questions.read_text(), FOUR_ANSWERED)
