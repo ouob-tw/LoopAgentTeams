@@ -179,8 +179,8 @@ printf "%s\n" "$@"
         for tool, flags in [
             ('codex', ['--model', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="medium"', '--yolo']),
             ('codex', ['--model', 'gpt-6.3-astra', '--sandbox', 'read-only']),
-            ('claude', ['--model', 'claude-opus-5-6', '--effort', 'medium']),
-            ('claude', ['--model', 'claude-opus-5-6', '--dangerously-skip-permissions']),
+            ('claude', ['--model', 'claude-opus-5-5', '--effort', 'medium']),
+            ('claude', ['--model', 'claude-opus-5-5', '--dangerously-skip-permissions']),
         ]:
             snapshot = dict(tool=tool, launch_args=json.dumps(flags))
             self.env['EVENT'] = json.dumps({'data': {'snapshot': snapshot}})
