@@ -19,10 +19,14 @@ HAS_TEXTUAL = importlib.util.find_spec("textual") is not None
 HCOM_SHIM = """#!/usr/bin/env python3
 import json, os, pathlib, sys
 root = pathlib.Path(os.environ["LAT_TEST_HCOM_DIR"])
+if sys.argv[1] == "list":
+    print((root / "agents.json").read_text())
+    sys.exit()
 with (root / "calls.jsonl").open("a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 target = sys.argv[2].removeprefix("@")
-if (root / "mode").read_text().strip() == "deliver":
+listed = {agent["name"] for agent in json.loads((root / "agents.json").read_text())}
+if (root / "mode").read_text().strip() == "deliver" and target in listed:
     print(json.dumps({"delivered_to": [target]}))
 else:
     print(f"Error: No active agent for @{target}", file=sys.stderr)
@@ -116,6 +120,7 @@ class BoardTestCase(BoardCli, unittest.TestCase):
         shim.write_text(HCOM_SHIM)
         shim.chmod(0o755)
         self.set_hcom("deliver")
+        self.agents = []
         self.env = dict(
             os.environ,
             PATH=f"{self.hcom_dir / 'bin'}:{os.environ['PATH']}",
@@ -144,7 +149,13 @@ class BoardTestCase(BoardCli, unittest.TestCase):
         questions = Path(binding["questions_path"])
         questions.parent.mkdir(exist_ok=True)
         write_session(self.env["XDG_STATE_HOME"], workspace, session, name)
+        self.list_agents(*self.agents, dict(name=name, tool="claude", session_id=session, status="listening"))
         return questions
+
+    def list_agents(self, *agents):
+        """What hcom lists now."""
+        self.agents = list(agents)
+        (self.hcom_dir / "agents.json").write_text(json.dumps(self.agents))
 
     def set_hcom(self, mode):
         (self.hcom_dir / "mode").write_text(mode)
@@ -469,6 +480,37 @@ class NotificationTests(BoardTestCase):
         self.assertEqual(len(self.calls()), calls + 1)
         self.assertEqual(self.questions.read_bytes(), written)
         self.assertEqual(self.journal(), journal)
+
+    def test_answer_reaches_the_controller_under_the_name_it_has_now(self):
+        stranger = dict(name="ctl-a", tool="claude", session_id="stranger", status="listening")
+        for number, agents in enumerate(([], [stranger])):
+            with self.subTest(taken=bool(agents)):
+                self.list_agents(*agents, dict(name="renamed", tool="claude", session_id="s-a", status="listening"))
+                question = ("Q3", "Q4")[number]
+                self.assertTrue(self.answer(self.questions, question, 1, "--text", "想法")["notified"])
+                self.assertEqual(self.calls()[-1][1], "@renamed")
+
+    def test_answer_reaches_an_agy_controller_hcom_lists_without_a_session(self):
+        self.core.bind_controller("ctl-a", "agy", "s-a", self.root / "project-a", "ws-1", "tab-1", "pane-1",
+                                  config_dir=self.config)
+        self.list_agents(
+            dict(name="between", tool="antigravity", session_id="", status="inactive",
+                 transcript_path="/h/brain/s-a/.system_generated/logs/transcript_full.jsonl"),
+            dict(name="renamed", tool="antigravity", session_id=None, status="listening",
+                 transcript_path="/h/brain/s-a/.system_generated/logs/transcript_full.jsonl"))
+        self.assertTrue(self.answer(self.questions, "Q3", 1, "--text", "想法")["notified"])
+        self.assertEqual(self.calls()[-1][1], "@renamed")
+
+    def test_answer_is_never_sent_to_another_session_under_the_old_name(self):
+        for tool, session in (("claude", "stranger"), ("codex", "s-a")):
+            with self.subTest(tool=tool):
+                self.list_agents(dict(name="ctl-a", tool=tool, session_id=session, status="listening"))
+                self.questions.write_text(FOUR_KINDS)
+                result = self.answer(self.questions, "Q3", 1, "--text", "想法")
+                self.assertFalse(result["notified"])
+                self.assertIn("No active agent for @ctl-a", result["reason"])
+                self.assertEqual(self.calls(), [])
+                self.assertTrue(self.pending())
 
     def test_answer_for_a_questions_file_without_a_controller_reports_the_failure(self):
         self.core.unbind_controller("s-a", config_dir=self.config)

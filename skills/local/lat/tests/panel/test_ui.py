@@ -23,6 +23,11 @@ HAS_TEXTUAL = importlib.util.find_spec("textual") is not None
 HCOM_SHIM = """#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 root = pathlib.Path(os.environ["LAT_TEST_HCOM_DIR"])
+if sys.argv[1] == "list":  # Every controller these tests bind is listed.
+    bound = json.loads((pathlib.Path(os.environ["HERDR_PLUGIN_CONFIG_DIR"]) / "bindings.json").read_text())
+    print(json.dumps([dict(name=item["hcom_name"], tool=item["client"], session_id=item["session_id"],
+                           status="listening") for item in bound["bindings"].values()]))
+    sys.exit()
 with (root / "calls.jsonl").open("a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 mode = (root / "mode").read_text().strip()

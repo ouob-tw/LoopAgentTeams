@@ -777,6 +777,17 @@ def _hcom_receipt_names(target):
     return {target, target.rsplit("-", 1)[-1]}
 
 
+def _current_name(binding, env, timeout):
+    """The HCOM name the bound conversation runs under now; a resume can have changed it."""
+    import lat_watch
+    name = binding["hcom_name"]
+    listed = lat_watch.entries(run_cli(["hcom", "list", "--json"], timeout=timeout, env=env))
+    current = lat_watch.locate(listed, binding.get("client"), binding.get("session_id"), name)
+    if not current:
+        raise ValueError(f"No active agent for @{name}: HCOM does not list its {binding.get('client')} session")
+    return current
+
+
 def send_pending_notification(questions_path, binding, *, state_dir=None, env=None, timeout=10):
     """Send one persisted notification; return ``(ok, reason)`` and clear on success."""
     state_path = _notification_path(state_dir)
@@ -848,9 +859,14 @@ def _send_notification(questions_path, binding, *, state_dir=None, env=None, tim
     questions_key = _question_key(questions_path)
     if _question_key(binding.get("questions_path", "")) != questions_key:
         return False, "binding does not match the questions path"
-    target = binding.get("hcom_name", "")
-    if not target:
+    if not binding.get("hcom_name"):
         return False, "binding has no HCOM name"
+    env = os.environ if env is None else env
+    deadline = time.monotonic() + timeout
+    try:
+        target = _current_name(binding, env, timeout)
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        return False, str(error) or repr(error)
     # Read before sending: an answer submitted while the message is under way is not covered.
     owed = _owed_answers(questions_path)
     covered = {item["hash"]: item["time"] for item in owed}
@@ -861,8 +877,7 @@ def _send_notification(questions_path, binding, *, state_dir=None, env=None, tim
     ]
     try:
         result = subprocess.run(
-            command, text=True, capture_output=True, timeout=timeout,
-            env=os.environ if env is None else env,
+            command, text=True, capture_output=True, timeout=max(0.1, deadline - time.monotonic()), env=env,
         )
     except subprocess.TimeoutExpired:
         return False, "notification timed out"
