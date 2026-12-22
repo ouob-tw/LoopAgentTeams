@@ -35,6 +35,8 @@ QUESTION = re.compile(r'[?？]\s*$|嗎|呢\s*$|為什麼|為啥|怎麼|是不是
                       r'|^\s*(?:what|why|how|does|do|is|are|where|which|who)\b', re.I)
 ORDER = re.compile(r'幫我|請(?!問)|麻煩|順便|你去|給我|我要|我想要|需要你|please|can you|could you', re.I)
 FILES, LINES, NEAR_LINES = 3, 100, 80  # What a conversation may change without LAT, and when to say so.
+START_LAT, SKIP_LAT = '啟動 LAT', '不用 LAT，直接改'
+LAT_QUESTION = '要為這次修改啟動 LAT 嗎？'
 EDIT_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch'}
 CHANGE_TOOLS = EDIT_TOOLS | {'Agent', 'Task'}
 AUTOMATION = re.compile(r'auto(?:chk)?-[\w]+-[\w-]+')  # The board's runTag and reviewTag.
@@ -340,6 +342,64 @@ def save(session_file, **values):
     write(state_path(session_file), dict(load(session_file), **values))
 
 
+def opt_out(session_file):
+    save(session_file, pending=False, opted_out=True, bases={})
+    return 'LAT hook: the user turned off LAT auto-start for this session; `/lat` turns it back on.'
+
+
+def question_answer(client, payload, session_file):
+    """Use the structured reply from the native card, never the model's tool arguments as consent."""
+    if not user_facing(payload) or automated():
+        return
+    tool = payload.get('tool_name')
+    response = payload.get('tool_response')
+    if (client, tool) == ('claude', 'AskUserQuestion') and isinstance(response, dict):
+        answers = response.get('answers')
+        opted_out = isinstance(answers, dict) and answers.get(LAT_QUESTION) == SKIP_LAT
+    elif (client, tool) in (('agy', 'ask_question'), ('codex', 'request_user_input')):
+        arguments = payload.get('tool_input')
+        questions = arguments.get('questions') if isinstance(arguments, dict) else None
+        if not isinstance(questions, list) or len(questions) != 1 or not isinstance(questions[0], dict):
+            return
+        question = questions[0]
+        if question.get('question') != LAT_QUESTION:
+            return
+        if client == 'agy':
+            # Antigravity 1.6 formats the first selected answer as "A1: <option>".
+            opted_out = (question.get('options') == [START_LAT, SKIP_LAT]
+                         and isinstance(response, dict) and not response.get('error')
+                         and response.get('output') == f'A1: {SKIP_LAT}')
+        else:
+            try:
+                answers = json.loads(response).get('answers')
+                opted_out = answers.get(question.get('id')) == {'answers': [SKIP_LAT]}
+            except (AttributeError, TypeError, ValueError):
+                return
+    else:
+        return
+    if not opted_out:
+        return
+    folder = lat_folder(root(payload.get('cwd')))
+    if folder and not (folder / 'autostart-off').exists():
+        print(json.dumps(dict(hookSpecificOutput=dict(
+            hookEventName='PostToolUse', additionalContext=opt_out(session_file))), ensure_ascii=False))
+
+
+def ask_to_start(client, workspace):
+    start = f'If the user chooses {START_LAT}, run `{activate_command(client, workspace)}`.'
+    tool = {
+        'claude': 'AskUserQuestion',
+        'agy': 'ask_question',
+        'codex': 'request_user_input if available in the current mode, otherwise request_user_input_async if available',
+    }[client]
+    return (f'Ask the user with {tool}. Ask exactly "{LAT_QUESTION}" '
+            f'as a single-choice question with exactly these two option labels in this order: "{START_LAT}" and "{SKIP_LAT}". '
+            f'Wait for the answer before choosing how to proceed. {start} '
+            f'If the user chooses "{SKIP_LAT}", continue the requested work after the hook records it. '
+            f'If no question tool is available, ask in text with the same options and have the user reply 不用 LAT '
+            f'to continue without LAT.')
+
+
 def activate_command(client, workspace):
     return shlex.join(['uv', 'run', '--no-project', 'python', str(LAT), 'session', 'activate',
                        '--client', client, '--workspace', str(workspace)])
@@ -608,8 +668,7 @@ def prompt(client, payload, session_file):
     if (folder / 'autostart-off').exists():
         return save(session_file, pending=False, bases={}) if load(session_file) else None
     if OPT_OUT.search(unicodedata.normalize('NFKC', text)):
-        save(session_file, pending=False, opted_out=True, bases={})
-        return context('LAT hook: the user turned off LAT auto-start for this session; `/lat` turns it back on.')
+        return context(opt_out(session_file))
     state = load(session_file)
     if state.get('opted_out'):
         return
@@ -642,8 +701,7 @@ def guard(client, payload, session_file):
     state = load(session_file)
     if not folder or (folder / 'autostart-off').exists() or state.get('opted_out'):
         return 0
-    ways = (f'Start it first with `{activate_command(client, workspace)}`, or ask the user whether to go '
-            f'without LAT (they say 不用 LAT).')
+    ways = ask_to_start(client, workspace)
     if state.get('pending') and delivers(shell):
         print(f'Blocked: after a change request, merging, pushing, deploying and installing wait for LAT, and LAT '
               f'is not active in this session. {ways}', file=sys.stderr)
@@ -672,6 +730,6 @@ def guard(client, payload, session_file):
         return 2
     if near:
         print(json.dumps(dict(hookSpecificOutput=dict(hookEventName='PreToolUse', additionalContext=(
-            f'LAT hook: this conversation has changed {files} files and {lines} lines without LAT; past {FILES} '
-            f'files or {LINES} lines it must start LAT or the user must say 不用 LAT.'))), ensure_ascii=False))
+            f'LAT hook: this conversation has changed {files} files and {lines} lines without LAT; the limit is '
+            f'{FILES} files and {LINES} lines. {ways}'))), ensure_ascii=False))
     return 0

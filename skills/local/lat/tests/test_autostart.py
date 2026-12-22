@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -197,6 +198,63 @@ class Autostart(unittest.TestCase):
         self.assertEqual(self.tool('codex', 'apply_patch', sid='p', command=patch % ('+x\n' * 99)).returncode, 2)
         self.assertEqual(self.tool('codex', 'apply_patch', sid='p',
                                    command=f'*** Begin Patch\n*** Delete File: {path}\n*** End Patch').returncode, 0)
+
+    def test_card_choice_unblocks_the_same_session(self):
+        question = '要為這次修改啟動 LAT 嗎？'
+        start, skip = '啟動 LAT', '不用 LAT，直接改'
+        for client, tool_name in [('claude', 'AskUserQuestion'), ('codex', 'request_user_input'),
+                                  ('agy', 'ask_question')]:
+            with self.subTest(client=client):
+                self.say(client, 'Fix the files')
+                path = str(self.workspace / 'new')
+                warning = self.tool(client, 'Write', file_path=path, content='x\n' * 80)
+                self.assertEqual(warning.returncode, 0)
+                self.assertIn(tool_name, warning.stdout)
+                block = self.tool(client, 'Write', file_path=path, content='x\n' * 101)
+                self.assertEqual(block.returncode, 2)
+                self.assertIn(tool_name, block.stderr)
+                for choice in (start, skip):
+                    if client == 'claude':
+                        response = {'answers': {question: choice}}
+                    elif client == 'codex':
+                        response = json.dumps({'answers': {'lat': {'answers': [choice]}}})
+                    else:
+                        response = {'output': f'A1: {choice}', 'error': ''}
+                    fields = dict(tool_name=tool_name, tool_input={'questions': [
+                        {'question': question, 'id': 'lat', 'options': [start, skip]}]}, tool_response=response)
+                    self.assertEqual(self.hook(client, 'PostToolUse', agent_id='child', **fields).stdout, '')
+                    self.assertEqual(self.tool(client, 'Write', file_path=path, content='x\n' * 101).returncode, 2)
+                    result = self.hook(client, 'PostToolUse', **fields)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual('turned off' in result.stdout, choice == skip)
+                self.assertEqual(self.tool(client, 'Write', file_path=path, content='x\n' * 101).returncode, 0)
+                self.assertEqual(self.tool(client, 'Write', sid='other', file_path=path, content='x\n' * 101).returncode, 2)
+
+    def test_codex_async_card_answer_is_a_user_message(self):
+        self.say('codex', 'Fix the files')
+        payload = '[{"answer":"不用 LAT，直接改","question":"要為這次修改啟動 LAT 嗎？","questionItemId":"fixture"}]'
+        self.assertIn('turned off', self.say(
+            'codex', f'<send_user_message_question_reply>\n{payload}\n</send_user_message_question_reply>'))
+        self.assertEqual(self.tool('codex', 'Write', file_path='one', content='x\n' * 101).returncode, 0)
+
+    def test_install_adds_card_matcher_without_widening_other_hooks(self):
+        old = 'Write|Edit|MultiEdit|apply_patch'
+        shared = dict(type='command', command='echo other')
+        for client, tool in [('claude', 'AskUserQuestion'), ('codex', 'request_user_input')]:
+            settings = self.home / f'{client}.json'
+            if client == 'codex':
+                settings = self.home / 'hooks.json'
+            handler = dict(type='command', command=f'uv run --no-project python {CLI} session hook --client {client}')
+            settings.write_text(json.dumps({'hooks': {'PostToolUse': [
+                {'matcher': old, 'hooks': [handler, shared]}]}}))
+            args = ('--claude-settings', settings) if client == 'claude' else ('--codex-home', self.home)
+            for _ in range(2):
+                subprocess.run([sys.executable, CLI, 'session', 'install', '--client', client, *args],
+                               env=self.env, check=True, capture_output=True)
+            original, widened = json.loads(settings.read_text())['hooks']['PostToolUse']
+            self.assertEqual(original, {'matcher': old, 'hooks': [shared]})
+            self.assertIsNotNone(re.fullmatch(widened['matcher'], tool))
+            self.assertEqual(widened['hooks'], [handler])
 
     def test_files_dirty_before_the_conversation_do_not_count(self):
         for name in 'abcd':

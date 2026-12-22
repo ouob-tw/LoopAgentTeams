@@ -578,6 +578,8 @@ def route(client, payload):
             return lat_autostart.prompt(client, payload, path)
         if event == 'PreToolUse':
             return lat_autostart.guard(client, payload, path)
+        if event == 'PostToolUse':
+            return lat_autostart.question_answer(client, payload, path)
         return
     if (payload.get('hook_event_name') == 'SessionStart' and payload.get('source') in ('compact', 'resume')
             or client == 'agy' and payload.get('hook_event_name') == 'UserPromptSubmit' and agy_resumed(path, record)):
@@ -930,14 +932,20 @@ def install(args):
     command = shlex.join(['uv', 'run', '--no-project', 'python', str(Path(__file__).resolve().with_name("lat.py")),
                           'session', 'hook', '--client', args.client])
     for event, matcher in EVENTS.items():
+        previous = None
+        if event == 'PreToolUse':
+            previous = 'Bash'
+        if event == 'PostToolUse':
+            previous = matcher
+            matcher += '|AskUserQuestion' if args.client == 'claude' else '|request_user_input'
         groups = hooks.setdefault(event, [])
         owned = [(g, h) for g in groups for h in g['hooks'] if lat_handler(h)]
         if len(owned) > 1:
             raise ValueError(f'Remove duplicate LAT handlers from {event} in {path} and retry')
         if owned:
             group, handler = owned[0]
-            if group.get('matcher') == 'Bash' and event == 'PreToolUse':
-                # Before #933 only Bash went through the router; leave other handlers on Bash.
+            if previous and group.get('matcher') == previous:
+                # Widen only LAT's matcher, preserving any other handlers on the original one.
                 if len(group['hooks']) > 1:
                     group['hooks'].remove(handler)
                     group = dict(matcher=matcher, hooks=[handler])

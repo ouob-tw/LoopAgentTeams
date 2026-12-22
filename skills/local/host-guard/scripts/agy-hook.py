@@ -122,6 +122,8 @@ def claude_payload(agy):
                        tool_input=tool_input)
         if event == 'PostToolUse':
             payload['tool_response'] = {'output': agy.get('result', ''), 'error': agy.get('error', '')}
+            if name == 'ask_question' and (top := agy.get('rootConversationId')) and top != base['session_id']:
+                payload['agent_id'] = base['session_id']
         return payload
     if event == 'Stop':
         # Claude runs Stop hooks only when the model ends its turn, never on a cancel, an error
@@ -271,7 +273,7 @@ def handler(script, args=(), timeout=30):
 def wanted_hooks(skills=SKILLS, home=None):
     """{hook name: hook spec}: what Claude and Codex run on this host, in agy's terms.
 
-    Left out: board-ask (agy has no PermissionRequest or AskUserQuestion hook) and
+    Left out: board-ask (agy has no PermissionRequest and uses a different question tool) and
     herdr-agent-state (Herdr's own client integration, not part of this repo).
     """
     home = Path(home or Path.home())
@@ -286,7 +288,7 @@ def wanted_hooks(skills=SKILLS, home=None):
         'host-guard': {'PreToolUse': [
             (FILES, handler(skills / 'host-guard/scripts/host-guard.py', ['hook']))]},
         'lat-session': {'PreInvocation': [lat], 'PreToolUse': [(LAT_TOOLS, lat)],
-                        'PostToolUse': [(CHANGES, lat)], 'Stop': [lat]},
+                        'PostToolUse': [(CHANGES, lat), ('^ask_question$', lat)], 'Stop': [lat]},
         'block-start-ack': {'PreToolUse': [
             (BASH, handler(skills / 'hcom-spawn/scripts/block-start-ack.py'))]},
     }
