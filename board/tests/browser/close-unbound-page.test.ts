@@ -11,6 +11,7 @@ import { CHROME, launchChrome, shot, type Browser, type Tab } from '../browser.t
 import { closedForTask, ctrlClosed } from '../event-away-fixture.ts';
 import { cleanupEventBoard, eventually, setup } from '../event-task-fixture.ts';
 import { NODE, startFixture, until, type Fixture } from '../harness.ts';
+import { withOwner } from '../with-owner.ts';
 
 let fixture: Fixture | undefined;
 let browser: Browser | undefined;
@@ -46,7 +47,7 @@ for (const state of ['idle', 'closed'] as const) {
 		if (state === 'idle') {
 			for (const dir of ['bin', 'presence']) mkdirSync(join(fixture.dir, dir));
 			writeFileSync(join(fixture.dir, 'bin', 'agy'), `require('node:fs').openSync(process.argv[2], 'a'); console.log('up'); setInterval(() => {}, 1e6);`);
-			agy = spawn(NODE, [join(fixture.dir, 'bin', 'agy'), join(fixture.dir, 'presence', `${id}.lock`)], { stdio: ['ignore', 'pipe', 'ignore'] });
+			agy = spawn(...withOwner([NODE, join(fixture.dir, 'bin', 'agy'), join(fixture.dir, 'presence', `${id}.lock`)]), { stdio: ['ignore', 'pipe', 'ignore'] });
 			let up = false;
 			agy.stdout!.on('data', () => (up = true));
 			await until(() => up, 5_000, 'the stand-in agy');
@@ -84,7 +85,7 @@ test.skipIf(!CHROME)('a close stopped by a client nothing tells the conversation
 	fixture.setHcom({ agents: [] });
 	mkdirSync(join(fixture.dir, 'bin'));
 	writeFileSync(join(fixture.dir, 'bin', 'agy'), `console.log('up'); setInterval(() => {}, 1e6);`);
-	agy = spawn(NODE, [join(fixture.dir, 'bin', 'agy')], { stdio: ['ignore', 'pipe', 'ignore'] });
+	agy = spawn(...withOwner([NODE, join(fixture.dir, 'bin', 'agy')]), { stdio: ['ignore', 'pipe', 'ignore'] });
 	let up = false;
 	agy.stdout!.on('data', () => (up = true));
 	await until(() => up, 5_000, 'the stand-in agy');
