@@ -177,7 +177,7 @@ test('an agent task keeps its fields', async () => {
 	expect(task.agent).toEqual({ client: 'codex', model: 'gpt-6.1-sol', effort: 'medium', folder: work, brief: 'docs/brief.md' });
 	expect(task.command).toBeUndefined();
 	// The checking agent defaults to the other client than the task's own.
-	expect(task.review).toEqual({ enabled: true, checklist: ['PDF 中文與圖片正常', '發票已開立'], client: 'claude', model: 'claude-opus-5-5', effort: 'medium' });
+	expect(task.review).toEqual({ enabled: true, checklist: ['PDF 中文與圖片正常', '發票已開立'], client: 'claude', model: 'claude-opus-5-6', effort: 'medium' });
 });
 
 test('the checking agent\'s client, model and effort are saved as chosen, and checked', async () => {
