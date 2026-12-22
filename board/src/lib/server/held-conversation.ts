@@ -24,8 +24,8 @@ interface Target {
 
 /** What a client process is to the conversation: `holds` it open (and maybe others too, `open`), has
  *  only `other` ones open, is the `launcher` of a Codex (`launcherOf`), or a
- *  `service` with no conversation of its own (`codex app-server`, which opens the file of one it
- *  runs like any other). `named`: only its command line or an unknown file of its names it.
+ *  `service` with no saved conversation of its own (`codex exec --ephemeral`, and `codex app-server`,
+ *  which opens the file of one it runs like any other). `named`: only its command line or an unknown file of its names it.
  *  `unknown`: nothing tells which it runs. */
 type State = 'holds' | 'other' | 'launcher' | 'service' | 'named' | 'unknown';
 interface ClientProcess extends ProcessRun {
@@ -80,15 +80,26 @@ function conversationsOf({ pid, ticks }: ProcessRun, { id, client }: Target, cla
 	return { open: [...open], named };
 }
 
-/** Whether this Codex command line runs `app-server`: its first word after Codex's own options. One
- *  with an option not known here is not taken for it. */
-export function isAppServer(argv: string[]): boolean {
+/** A Codex command line from its first word after Codex's own options on. With an option not known here
+ *  that word is not told, so it is empty. */
+function codexCommand(argv: string[]): string[] {
 	const words = argv.slice(basename(argv[0] ?? '') === 'codex' ? 1 : 2);
 	for (let at = 0; at < words.length; at++) {
 		if (['-c', '--config', '--enable', '--disable'].includes(words[at])) at++;
-		else if (!/^--(?:config|enable|disable)=/.test(words[at])) return words[at] === 'app-server';
+		else if (!/^--(?:config|enable|disable)=/.test(words[at])) return words[at].startsWith('-') ? [] : words.slice(at);
 	}
-	return false;
+	return [];
+}
+
+/** Whether this Codex command line runs `app-server`. */
+export const isAppServer = (argv: string[]): boolean => codexCommand(argv)[0] === 'app-server';
+
+/** Whether it is a `codex exec --ephemeral`, which saves no conversation and so has none of ours, however
+ *  long it runs (47 at once here, 2026-12-23). One that resumes or forks a saved one is not taken for it. */
+export function isEphemeral(argv: string[]): boolean {
+	const [command, ...rest] = codexCommand(argv);
+	const options = rest.includes('--') ? rest.slice(0, rest.indexOf('--')) : rest;
+	return command === 'exec' && options.includes('--ephemeral') && !rest.includes('resume') && !rest.includes('fork');
 }
 
 /** The client this process is the launcher of: Codex's program under Node or Bun, whose one child is
@@ -116,7 +127,7 @@ function look(pid: number, argv: string[], target: Target, claudeSessionsDir: st
 		return { ...run, open: [], state: byName ? 'named' : 'unknown' };
 	}
 	if (byName) return { ...run, open: [], state: 'named' };
-	return { ...run, open: [], state: target.client === 'codex' && isAppServer(argv) ? 'service' : 'unknown' };
+	return { ...run, open: [], state: target.client === 'codex' && (isAppServer(argv) || isEphemeral(argv)) ? 'service' : 'unknown' };
 }
 
 /** Every process of this client on the host, this user's. Throws when that cannot be told. */
@@ -197,8 +208,7 @@ export const findHeld = (board: Board, target: Target, act: Act): Promise<HeldCl
 /**
  * The same for a message (#1014): the pane to type it into, `gone` when the conversation may be resumed,
  * or why neither can be told. What only hcom or Herdr still lists does not count here: the wake has
- * asked them itself. Nor does a `codex exec --ephemeral` that nothing tells the conversation of: it
- * keeps none, and dozens may run on a host for hours (46 seen, 2026-12-23).
+ * asked them itself.
  */
 export async function findRunning(board: Board, target: Target): Promise<{ pane: string } | { gone: true } | { unsure: string }> {
 	if (!CLIENTS.includes(target.client)) return { gone: true };
@@ -207,7 +217,6 @@ export async function findRunning(board: Board, target: Target): Promise<{ pane:
 }
 
 const NOT_SEEN = '找不到它的程序';
-const isEphemeral = (argv: string[]) => argv.includes('exec') && argv.includes('--ephemeral');
 
 /** `act` null: for a message. `why` is the reason alone, without what a close tells to do. */
 async function find(board: Board, target: Target, act: Act | null): Promise<HeldClient | { gone: true } | { refuse: string; why: string }> {
@@ -255,7 +264,7 @@ async function find(board: Board, target: Target, act: Act | null): Promise<Held
 		const place = places.find(({ pids }) => pids.includes(pid));
 		return `${folderOf(pid, config)}，${startOf(pid)} 啟動，${place ? `在 ${tabOf(place.agent)}` : '不在 Herdr 的分頁裡'}（PID ${pid}）`;
 	};
-	const unsure = clients.filter(({ state, argv }) => state === 'named' || (!holders.length && state === 'unknown' && (act || !isEphemeral(argv))));
+	const unsure = clients.filter(({ state }) => state === 'named' || (!holders.length && state === 'unknown'));
 	if (unsure.length) {
 		return { why: `有 ${unsure.length} 個 ${CLIENT_NAME[target.client]} 看不出在跑哪段對話，可能就是它：${unsure.map(about).join('；')}`, refuse: `有 ${unsure.length} 個 ${CLIENT_NAME[target.client]} 看不出在跑哪段對話，可能就是它，所以沒有關閉：${unsure.map(about).join('；')}。是你開的，就讓它正常結束，再按一次關閉；不確定就別動它，卡片先留著。` };
 	}

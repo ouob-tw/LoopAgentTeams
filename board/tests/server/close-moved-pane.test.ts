@@ -425,6 +425,35 @@ function other(name: string, dir = 'other'): string {
 	return join(fixture.dir, dir, name);
 }
 
+test('a codex exec --ephemeral, which saves no conversation, does not stop closing a controller whose client ended, nor one that runs', async () => {
+	const ephemeral = () => startClient('codex', ['exec', '--ephemeral', '--skip-git-repo-check', '-'], null);
+	await delivered('codex');
+	const one = await ephemeral();
+	setHerdr([]);
+	const { status, body } = await close();
+	expect(body.reason).toBeNull();
+	expect(status).toBe(200);
+	expect(await onRoster()).toBe(false);
+	expect(alive(one.client)).toBe(true);
+
+	await delivered('codex');
+	const own = await startClient('codex', resuming('codex', controller.session_id), controller.session_id);
+	setHerdr([{ pane: PANE, client: 'codex', pty: own.pty }]);
+	expect((await close()).body.reason).toBeNull();
+	expect(alive(own.client)).toBe(false);
+	expect(alive(one.client)).toBe(true);
+});
+
+for (const args of [[], ['exec', 'say --ephemeral'], ['exec', 'resume', '--last', '--ephemeral'], ['exec', '--ephemeral', 'fork', 'x'], ['tell', 'exec', '--ephemeral']]) {
+	test(`codex ${args.join(' ')}: may have the conversation, so it stops a close and a resume`, async () => {
+		await delivered('codex');
+		const unknown = await startClient('codex', args, null);
+		setHerdr([]);
+		await expectRefused(await close(), unknown.client);
+		expectNotSent(await wake());
+	});
+}
+
 test('Codex\'s background service, which runs no conversation, does not stop a close', async () => {
 	await delivered('codex');
 	const service = await startClient('codex', ['app-server', '--listen', 'x'], null);
