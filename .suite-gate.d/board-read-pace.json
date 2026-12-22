@@ -1,0 +1,25 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/server/read-pace.ts",
+        "board/src/lib/server/sources.ts",
+        "board/src/lib/server/agents.ts",
+        "board/src/lib/server/watch.ts"
+      ],
+      "tests": [
+        "board/tests/unit/read-pace.test.ts",
+        "board/tests/server/read-pace.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/server/helper.ts",
+        "board/src/lib/server/read-cache.ts"
+      ],
+      "tests": [
+        "board/tests/unit/unattended-cache.test.ts"
+      ]
+    }
+  ]
+}

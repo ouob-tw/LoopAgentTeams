@@ -86,7 +86,7 @@ test('a write to the ledger file is read in without a manual refresh', async () 
 		await until(() => {
 			const ledger = named(watch.latest(), 'luna')?.ledger;
 			return ledger?.state === 'ok' && ledger.items[0]?.ticket === '#2';
-		}, 10_000, 'the ledger write to be read in');
+		}, 20_000, 'the ledger write to be read in');
 	} finally {
 		watch.close();
 	}

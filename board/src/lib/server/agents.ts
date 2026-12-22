@@ -206,3 +206,28 @@ export function createAgentRoster(now: () => number = Date.now): AgentRoster {
 		}
 	};
 }
+
+/** How long after an agent left Herdr's list it may leave again without that being news. */
+const FLAP_MS = 60_000;
+
+/** Tells which agents left Herdr's list since the last update. One whose pane Herdr still lists, only
+ *  without a session for now, has not left. */
+export function createDepartures(now: () => number = Date.now): (agents: readonly Agent[], herdr: readonly HerdrAgent[]) => 'none' | 'left' | 'again' {
+	const seen = new Map<string, string>();
+	const leftAt = new Map<string, number>();
+	return (agents, herdr) => {
+		const here = new Map(agents.flatMap((agent) => (agent.inHerdr && agent.id ? [[agent.id, agent.herdr.pane] as const] : [])));
+		const unknown = new Set(herdr.flatMap((agent) => (agent.sessionId === null ? [agent.pane] : [])));
+		for (const [id, pane] of here) seen.set(id, pane);
+		for (const [id, at] of leftAt) if (now() - at >= FLAP_MS) leftAt.delete(id);
+		let found: 'none' | 'left' | 'again' = 'none';
+		for (const [id, pane] of seen) {
+			if (here.has(id) || unknown.has(pane)) continue;
+			seen.delete(id);
+			if (!leftAt.has(id)) found = 'left';
+			else if (found === 'none') found = 'again';
+			leftAt.set(id, now());
+		}
+		return found;
+	};
+}
