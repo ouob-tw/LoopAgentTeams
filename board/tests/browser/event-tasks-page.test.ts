@@ -66,13 +66,13 @@ async function tasks(s: Board) {
 }
 
 test.skipIf(!CHROME)(
-	'390px: the six tabs scroll with the picked one in view; 事件任務 with its count and no 新增任務; the task page with 詳細資料 folded, 立即觸發 recorded as 手動觸發, and 重試接手 after 接手失敗',
+	'390px: the tabs scroll with the picked one in view; 事件任務 with its count and no 新增任務; the task page with 詳細資料 folded, 立即觸發 recorded as 手動觸發, and 重試接手 after 接手失敗',
 	async () => {
 		const s = await setup();
 		const { waiting, failing } = await tasks(s);
 		await visit(s, 390, '/?tab=events');
 		await tab.until(`document.querySelectorAll('.events [data-task]').length === 2`, 'the two event tasks');
-		expect(await tab.eval(TABS)).toEqual(['待辦', 'Herdr', '額度', '週期任務', '事件任務', '資源', '示意頁']);
+		expect(await tab.eval(TABS)).toEqual(['待辦', 'Herdr', '額度', '週期任務', '事件任務', '常駐 Agent', '資源', '示意頁']);
 		// The row is wider than the phone: it scrolls, and the picked tab is wholly in view.
 		expect(await tab.eval(`document.querySelector('.middle-tabs').scrollWidth > document.querySelector('.middle-tabs').clientWidth`)).toBe(true);
 		expect(await tab.eval(PICKED_SHOWN)).toBe(true);
