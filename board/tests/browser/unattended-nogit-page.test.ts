@@ -107,6 +107,8 @@ test.skipIf(!CHROME)('the menu shows the mode, and the form turns it on, edits i
 	await a.until(`document.querySelector('${CARD} .summary')?.innerText.includes('條件 1 條')`, 'the new version on the card');
 	expect(JSON.parse(readFileSync(grantFile, 'utf8')).versions.map((version: { source: string }) => version.source)).toEqual(['board-form', 'user-edit']);
 
+	// The card shows the new version first; the button says 更新中 (and is off) until the change is through.
+	await a.until(`${button(CARD, '關掉')}?.disabled === false`, 'the 關掉 button, ready');
 	await a.eval(`${button(CARD, '關掉')}.click()`);
 	await a.until(`${MARK} === '' && ${BADGE} === ''`, 'manual again');
 	expect(JSON.parse(readFileSync(grantFile, 'utf8')).versions.at(-1).end_reason).toBe('off');
