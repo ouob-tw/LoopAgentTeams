@@ -14,7 +14,7 @@ import { isOwnPane } from './config.ts';
 import type { ExternalResult } from './external.ts';
 import { readTranscript, readTrackedPid } from './helper.ts';
 import { listAgents, stopAgent, type HcomAgent } from './hcom.ts';
-import { agentCommand, closePane, listHerdrAgents, paneProcess, type PaneProcess } from './herdr.ts';
+import { agentCommand, closePane, listHerdrAgents, paneProcess, paneWorkspace, type PaneProcess } from './herdr.ts';
 import { clearOrdinaryPause, clearPause, isConnected, isEventWait, pausing, readPauses, writePause } from './paused.ts';
 import { clientGone, isClient, isIdleShell, judgeHooks, relinkable } from './process-hooks.ts';
 
@@ -129,7 +129,7 @@ function clientLeft(target: { id: string; client: string }, pane: string, shellP
 
 /** The client's processes in the pane, its own first: `hcom pty` runs it on a terminal of its own, so
  *  the pane's foreground does not list it; Codex is one under Node and one under that. */
-export function clientsIn(info: PaneProcess, client: string): { pid: number; ticks: number; argv: string[] }[] {
+function clientsIn(info: PaneProcess, client: string): { pid: number; ticks: number; argv: string[] }[] {
 	const pids = [...new Set(info.foreground.flatMap(({ pid }) => {
 		try {
 			return tree(pid);
@@ -286,6 +286,13 @@ async function closeLeftPane(board: Board, pane: string, shellPid: number | null
 	}
 	const closed = await closePane(board.config, pane);
 	return closed.ok ? null : `原本的窗格沒有關掉：${closed.reason}`;
+}
+
+/** Take back the CMD tab opened to keep a workspace: only while another pane keeps it, by a count made
+ *  now, as the agent's own pane may have gone meanwhile. Whether it was closed. */
+export async function takeBackTab(board: Board, pane: string): Promise<boolean> {
+	const place = await paneWorkspace(board.config, pane);
+	return place !== null && !('reason' in place) && place.panes > 1 && (await closeOpened(board, pane));
 }
 
 /** Close a pane the board opened itself a moment ago, while nothing but a waiting shell is in it.

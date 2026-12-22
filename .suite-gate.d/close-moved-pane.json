@@ -8,11 +8,29 @@
         "board/src/lib/server/process-hooks.ts",
         "board/tests/fake-herdr.mjs"
       ],
-      "tests": ["board/tests/server/close-moved-pane.test.ts"]
+      "tests": [
+        "board/tests/server/close-moved-pane.test.ts",
+        "board/tests/unit/held-conversation.test.ts"
+      ]
     },
     {
-      "paths": ["board/src/lib/server/held-conversation.ts"],
-      "tests": ["board/tests/server/agent-close.test.ts", "board/tests/server/closed.test.ts"]
+      "paths": [
+        "board/src/lib/server/held-conversation.ts"
+      ],
+      "tests": [
+        "board/tests/server/agent-close.test.ts",
+        "board/tests/server/closed.test.ts"
+      ]
+    },
+    {
+      "paths": [
+        "board/src/lib/components/ControllerInfo.svelte",
+        "board/src/lib/server/held-conversation.ts",
+        "board/src/lib/server/agent-control.ts"
+      ],
+      "tests": [
+        "board/tests/browser/close-unbound-page.test.ts"
+      ]
     }
   ]
 }
