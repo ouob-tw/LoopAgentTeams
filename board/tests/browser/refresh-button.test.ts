@@ -102,8 +102,10 @@ test('the icon makes at least a whole turn for a quick answer, and stops; with r
 	expect(await tab.eval<number>(`${SHOWN}[0].querySelector('svg').getAnimations().length`)).toBe(0);
 	expect(await tab.eval(`[${SHOWN}[0].ariaLabel, ${SHOWN}[0].disabled]`)).toEqual(['讀取中', true]);
 	const busyFor = await tab.eval<number>(`window.busyFor`);
+	// The end of the whole turn the answer fell in (the answer's own time, read in the page).
+	const answered = await tab.eval<number>(`(() => { const read = performance.getEntriesByType('resource').filter((entry) => entry.name.endsWith('/api/refresh')).at(-1); return read.responseEnd - read.startTime; })()`);
 	expect(busyFor).toBeGreaterThanOrEqual(1_000);
-	expect(busyFor).toBeLessThan(1_500);
+	expect(busyFor).toBeLessThan(Math.max(1, Math.ceil(answered / 1_000)) * 1_000 + 500);
 	await idle();
 	await tab.send('Emulation.setEmulatedMedia', { features: [] });
 }, TEST_MS);

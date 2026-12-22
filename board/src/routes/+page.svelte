@@ -935,7 +935,7 @@
 		class:spinning={board.refreshing}
 		class:offline
 		onclick={() => board.refresh()}
-		onanimationiteration={() => board.turnEnded()}
+		onanimationiteration={(event) => event.target instanceof SVGElement && board.turnEnded()}
 		disabled={board.refreshing}
 		aria-label={board.refreshing ? '讀取中' : offline ? '連線中斷，重新整理' : '重新整理'}
 		title={offline ? '連線中斷，正在重新連線。按一下立即重新讀取所有資料' : '立即重新讀取所有資料'}
