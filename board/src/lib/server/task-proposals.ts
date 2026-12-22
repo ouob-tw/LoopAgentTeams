@@ -52,13 +52,15 @@ const RESTART_WAITS_MS = [500, 1_000, 2_000, 5_000, 10_000, 30_000];
 /** An acceptor that ran this long counts as having started well: the next restart waits the least. */
 const STARTED_WELL_MS = 60_000;
 
-/** Why a request was not taken; the acceptor itself adds `refused` (sender not verified) and
- *  `board-timeout` (no reply in 30 s). */
-export type RefusalCode = 'bad-request' | 'not-found' | 'not-yours' | 'ended' | 'board' | 'not-controller' | 'not-resume' | 'busy' | 'other-wait' | 'no-place';
+/** Why a request was not taken; the acceptor itself adds `refused` (sender not verified),
+ *  `board-timeout` (no reply in 30 s) and `failed` (a `close` it could not handle). */
+export type RefusalCode = 'bad-request' | 'not-found' | 'not-yours' | 'ended' | 'board' | 'not-controller' | 'not-resume' | 'busy' | 'other-wait' | 'no-place' | 'cannot-close';
 export type AcceptorReply =
 	| { ok: true; id: string; status: 'pending' | 'invalid' | 'withdrawn'; errors?: Record<string, string> }
 	/** 為事件任務暫停並關閉自己 (#764): `id` is the event task's; the board closes the controller next. */
 	| { ok: true; id: string; status: 'away'; existed: boolean }
+	/** An agent closing itself (#1021): `id` is its session; the board closes it next. */
+	| { ok: true; id: string; status: 'closing' }
 	| { ok: false; error: RefusalCode; reason: string; status?: string };
 
 export interface TaskProposals {
@@ -541,6 +543,8 @@ export function createTaskProposals(options: {
 	changed?(): void;
 	/** A verified controller's 為事件任務暫停並關閉自己 (the acceptor's `away`, #764). */
 	away?(proposer: Proposer, taskId: unknown): AcceptorReply;
+	/** A verified agent closes itself (the acceptor's `close`, #1021). */
+	closeSelf?(proposer: Proposer): Promise<AcceptorReply>;
 	procDir?: string;
 	sweepMs?: number;
 }): TaskProposals {
@@ -561,10 +565,21 @@ export function createTaskProposals(options: {
 	};
 
 	/** The board's reply to one verified request from the acceptor; the pages hear of it after. */
-	function replyTo(request: any): AcceptorReply {
+	async function replyTo(request: any): Promise<AcceptorReply> {
+		if (request.op === 'close') return closeReply(request.proposer);
 		const reply = answer(request);
 		changed();
 		return reply;
+	}
+	async function closeReply(proposer: unknown): Promise<AcceptorReply> {
+		// Never `bad-request`: to the sender that is a board without this request.
+		if (!isProposer(proposer) || !options.closeSelf) return { ok: false, error: 'cannot-close', reason: '看板不能關閉送出這個請求的 Agent' };
+		try {
+			return await options.closeSelf(proposer);
+		} catch (error) {
+			log('ERROR', 'board.proposals', 'self_close_failed', { agent: proposer.name, ...exceptionFields(error) });
+			return { ok: false, error: 'cannot-close', reason: `看板沒能處理關閉：${(error as Error).message}` };
+		}
 	}
 	function answer(request: any): AcceptorReply {
 		try {
@@ -603,7 +618,10 @@ export function createTaskProposals(options: {
 			if (request?.event === 'ready') log('INFO', 'board.proposals', 'proposal_acceptor_ready', { pid: request.pid });
 			else if (request?.event === 'lat-rules-unavailable') log('WARNING', 'board.proposals', 'proposal_roles_unknown', { lat_dir: request.lat_dir });
 			else if (request?.event === 'refused') log('WARNING', 'board.proposals', 'task_proposal_refused', { reason: request.reason, peer_pid: request.peer_pid });
-			else if (Number.isInteger(request?.seq) && !started.stdin!.destroyed) started.stdin!.write(JSON.stringify({ seq: request.seq, reply: replyTo(request) }) + '\n');
+			else if (Number.isInteger(request?.seq))
+				void replyTo(request).then((reply) => {
+					if (!started.stdin!.destroyed) started.stdin!.write(JSON.stringify({ seq: request.seq, reply }) + '\n');
+				});
 		});
 		createInterface({ input: started.stderr! }).on('line', (line) => log('WARNING', 'board.proposals', 'proposal_acceptor_stderr', { line: line.slice(0, 2000) }));
 		started.on('error', (error) => log('ERROR', 'board.proposals', 'proposal_acceptor_unstarted', exceptionFields(error)));

@@ -251,6 +251,43 @@ export async function sendKeysToAgent(board: Board, agentId: string, inputs: Key
 	return { status: done.status, body: { ...done.body, results, ...(typingMs !== undefined && { typingMs }) } };
 }
 
+/** Why an agent listed in Herdr is not closed whatever else is found, or null. */
+function closeRefusal(board: Board, agent: Agent): string | null {
+	// Neither the pane Herdr lists it in nor the one hcom has for it (`hcomTarget`) may be the board's own.
+	if (isOwnPane(board.config, agent.herdr.pane)) return AGENT_OWN_PANE_REASON;
+	if (agent.hcom === 'unknown') return AGENT_HCOM_UNKNOWN_CLOSE_REASON;
+	// `hcom kill` reads `all` and `tag:…` as many agents, never one name.
+	const name = agent.hcom === 'linked' ? agent.hcomName! : null;
+	return name !== null && (name === 'all' || name.startsWith('tag:')) ? `HCOM 名稱 ${name} 會被 hcom kill 當成多個 Agent，沒有關閉。` : null;
+}
+
+/** What `closeAgent` with `userClose` is known to come to, from every source read now, for an agent
+ *  asking the board to close it (#1021): why it would not be closed, or the pane it is in (null: a
+ *  controller Herdr's list does not have) and whether it is a controller whose card is to go too. */
+export async function closeOutlook(board: Board, agentId: string): Promise<{ refuse: string } | { pane: string | null; controller: boolean }> {
+	const listed = await listedNow(board, agentId);
+	const controller = await closesAsController(board, agentId);
+	const { helperError } = await board.sources();
+	if (controller && helperError) return { refuse: `讀不到 LAT 主控的資料（${helperError}），沒有關閉：現在關閉的話，看板卡片會留著。` };
+	if (listed.agent?.switch) return { refuse: AGENT_SWITCH_UNFINISHED_REASON };
+	if ('reason' in listed) return listed.reason === AGENT_GONE_REASON && controller ? { pane: null, controller } : { refuse: listed.reason };
+	const { agent } = listed;
+	const refuse = closeRefusal(board, agent);
+	if (refuse) return { refuse };
+	if (agent.hcom === 'linked') {
+		const target = await hcomTarget(board, agent.hcomName!, agent.herdr.pane);
+		if ('reason' in target) return { refuse: target.reason };
+	}
+	return { pane: agent.herdr.pane, controller };
+}
+
+/** Whether the user's close of it ends a controller too: bound, or on the roster by its reports
+ *  alone, and not waiting for its event task (its binding and record stay then). */
+async function closesAsController(board: Board, agentId: string): Promise<boolean> {
+	if (eventRecordNow(board, agentId)) return false;
+	return everyController(await board.current()).some((known) => known.id === agentId) || (await board.sources()).active.some((binding) => binding.session_id === agentId);
+}
+
 /** The pane `hcom kill` would close for this name, as hcom's list read now has it, or why it is
  *  not closed. hcom's pane may not be the one Herdr lists the agent in. */
 async function hcomTarget(board: Board, name: string, pane: string): Promise<{ pane: string; agent: HcomAgent } | { reason: string }> {
@@ -283,22 +320,12 @@ export function closeAgent(board: Board, agentId: string, { userClose = false } 
 				? { reason: `LAT 主控關閉失敗：${result.reason ?? '未知錯誤'}` }
 				: { reason: null, controllerClosed: true };
 		};
-		const bindingForClose = async () => {
-			const sources = await board.sources();
-			return !sources.helperError && !eventRecordNow(board, agentId)
-				? sources.active.find((binding) => binding.session_id === agentId)
-				: undefined;
-		};
+		const endsController = async () => !(await board.sources()).helperError && (await closesAsController(board, agentId));
 		const result = await attempt(board, agentId, 'close', null, async (agent) => {
 			const pane = agent.herdr.pane;
-			// Neither the pane Herdr lists it in nor the one hcom has for it may be the board's own.
-			if (isOwnPane(board.config, pane)) return { route: null, reason: AGENT_OWN_PANE_REASON };
-			if (agent.hcom === 'unknown') return { route: null, reason: AGENT_HCOM_UNKNOWN_CLOSE_REASON };
-			// `hcom kill` reads `all` and `tag:…` as many agents, never one name.
+			const refusal = closeRefusal(board, agent);
+			if (refusal) return { route: null, reason: refusal };
 			const name = agent.hcom === 'linked' ? agent.hcomName! : null;
-			if (name !== null && (name === 'all' || name.startsWith('tag:'))) {
-				return { route: null, reason: `HCOM 名稱 ${name} 會被 hcom kill 當成多個 Agent，沒有關閉。` };
-			}
 			return queued(HERDR_CLOSES, async () => {
 				// The pane that will close: hcom's for a linked one.
 				const closing = name !== null ? await hcomTarget(board, name, pane) : { pane };
@@ -357,7 +384,7 @@ export function closeAgent(board: Board, agentId: string, { userClose = false } 
 				}
 				const closed = await paneGone(board, pane);
 				if (closed !== true) return { route, reason: `已送出關閉指令，但無法確認已關閉：${closed}；請到 Herdr 查看。${cmdTabNote}` };
-				const controller = userClose && await bindingForClose() ? await finishController() : { reason: null };
+				const controller = userClose && (await endsController()) ? await finishController() : { reason: null };
 				if (controller.reason) return { route, reason: controller.reason + cmdTabNote };
 				// A paused one is over: nothing is left to resume. One that cannot be removed now goes at a read, its pane gone.
 				// A 事件等待 record stays: its controller is closed to wait for its event task (#764).
