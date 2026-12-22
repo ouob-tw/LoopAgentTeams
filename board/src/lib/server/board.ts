@@ -15,7 +15,7 @@ import { delegatedOf, reviewCardsOf, seenKey, withSeen } from '../board/delegate
 import { answeredOf, answeredSources, archiveDue, buildSnapshot, dropSessions, expiredSessions, ledgerSources, mark, processedPage, recentReports, type MarkResult, type RecentReport, type Sources, unattendedSources, withRecorded } from './model.ts';
 import type { UnattendedView } from '../board/unattended.ts';
 import { createReportReader, type ReportFile } from './reports.ts';
-import { listAgents, type AgentList } from './hcom.ts';
+import { listAgents, type AgentList, statusesSince, turnEnded } from './hcom.ts';
 import { openLog, type Line, type SentLog } from './sent-log.ts';
 import { exceptionFields, log } from './log.ts';
 import { openSwitches } from './switch-record.ts';
@@ -114,8 +114,9 @@ export interface Board {
 	 *  to start or end a turn after the board sent to it or interrupted it. */
 	pollSoon(): void;
 	/** A message reached this controller's client, or (`resuming`) its closed client is being resumed
-	 *  with one: it shows 進行中 from now, until it is seen at work or it takes too long (#1017). */
-	sentTo(controllerId: string, resuming?: boolean): void;
+	 *  with one: it shows 進行中 from now, until it is seen at work, its turn is known to be
+	 *  over or it takes too long (#1017). `since`: just before the message was typed in. */
+	sentTo(controllerId: string, since: number, resuming?: boolean): void;
 	/** That resume failed: it does not come back with the message. */
 	sentToFailed(controllerId: string): void;
 	/** Tell every open page that a Herdr tab moved: nothing in the snapshot shows tab order. */
@@ -705,6 +706,7 @@ function createBoard(): Board {
 		if (!closed) sourceWatcher.sync(watchTargets());
 
 		publish(sources);
+		void endSentTurns();
 		confirmLater();
 		pruneAfter(reports.files);
 		return snapshot!;
@@ -731,6 +733,22 @@ function createBoard(): Board {
 		} finally {
 			learning = false;
 		}
+	}
+
+	/** A turn too short for any list to show, or one no page was open for: hcom's status records of a
+	 *  controller still waited for tell that it is over, also while Herdr's list cannot be read. Beside
+	 *  the read, like `learnLaunches`. */
+	async function endSentTurns(): Promise<void> {
+		if (closed || !sources) return;
+		const { active, reportFiles } = sources;
+		const over = await Promise.all(
+			sentWait.toLookUp(sources, newest.agents?.at ?? 0).map(async ({ id, name, since }) => {
+				const client = active.find((binding) => binding.session_id === id)?.client ?? reportFiles.find((file) => file.sessionId === id)?.reports.at(-1)?.client ?? '';
+				const statuses = await statusesSince({ ...config, hcomListTimeoutMs: config.statusPollTimeoutMs }, name, since);
+				return statuses !== null && turnEnded(client, id, statuses) && sentWait.ended(id, since);
+			})
+		);
+		if (over.includes(true) && !closed && sources) publish(sources);
 	}
 
 	/** Bring the archive up to date, optionally mark one report read or unread, and push the result. */
@@ -927,6 +945,7 @@ function createBoard(): Board {
 			sourcesListedAt = listedSince();
 			publish(sources);
 			void learnLaunches();
+			void endSentTurns();
 			confirmLater();
 			if (left) void refresh();
 		} catch {
@@ -1062,8 +1081,8 @@ function createBoard(): Board {
 				void pollStatus();
 			}, config.statusAfterActionMs);
 		},
-		sentTo(controllerId, resuming = false) {
-			sentWait.add(controllerId, resuming);
+		sentTo(controllerId, since, resuming = false) {
+			sentWait.add(controllerId, resuming, since);
 			if (!closed && sources) publish(sources);
 		},
 		sentToFailed(controllerId) {

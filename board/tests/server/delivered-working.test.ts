@@ -1,7 +1,7 @@
 // A delivered controller is sent to and works again (#1017): 進行中 from the moment the message is
 // accepted until it and the agents it launched have stopped, then 已交付; LAT is not started again.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { delivered, lists, recordLaunch, type Client } from '../delivered-working-fixture.ts';
+import { delivered, lists, recordLaunch, recordTurn, type Client } from '../delivered-working-fixture.ts';
 import { jsonLines, NODE, sleep, startFixture, until, type Fixture } from '../harness.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -123,3 +123,43 @@ test('an agent launched after the last full read counts within seconds, its laun
 	await until(() => now() === 'delivered', 5_000, 'delivered again');
 	page.close();
 }, 40_000);
+
+for (const [client, herdr] of [['claude', true], ['codex', true], ['agy', true], ['claude', false]] as [Client, boolean][]) {
+	test(`${client}${herdr ? '' : ", Herdr's list unreadable once it is back"}: a turn no read sees at work ends 進行中 by hcom's records, for a message typed in and for one that brings it back`, async () => {
+		const lead = delivered(board, client);
+		lists(board, lead, { lead: 'listening', worker: 'listening' });
+		await board.refresh(cookie);
+		const { page, now, of, seen } = follow(lead.session_id);
+		await until(() => now() === 'delivered', 5_000, 'delivered');
+		const statusReads = () => jsonLines(join(board.dir, 'hcom-events-calls.jsonl')).filter((args: string[]) => args.includes('status')).length;
+
+		expect((await post('/api/messages', { controllerId: lead.session_id, text: '好嗎' })).status).toBe(200);
+		await until(() => now() === 'working', 5_000, 'working at once');
+		recordTurn(board, lead);
+		// Well inside the 15 seconds a message is waited for without any sign.
+		await until(() => now() === 'delivered', 9_000, 'its turn over');
+
+		lists(board, lead, { lead: null, worker: 'listening' }, {
+			resumed: { name: 'lead', session_id: lead.session_id, status: 'listening', process_bound: true, created_at: Date.now() / 1000, launch_context: { pane_id: 'wA:p-new' } },
+			// An incomplete row makes the board refuse Herdr's whole list.
+			resumedHerdr: { agent: client, agent_status: 'idle', pane_id: 'wA:p-new', ...(herdr ? { cwd: lead.workspace, tab_id: 'wA:t-new', workspace_id: 'wA' } : {}), ...(client === 'agy' ? {} : { agent_session: { kind: 'id', value: lead.session_id } }) }
+		});
+		await board.refresh(cookie);
+		await until(() => of()?.running === false, 5_000, 'its client closed');
+		expect((await post('/api/wake', { controllerId: lead.session_id, text: '好嗎' })).status).toBe(200);
+		await until(() => now() === 'working' && of()?.running === true, 8_000, 'back, not at work yet');
+		// Listed and idle, its turn still to come: it stays.
+		await sleep(1_000);
+		expect(now()).toBe('working');
+		recordTurn(board, lead, true);
+		await until(() => now() === 'delivered', 15_000, 'its turn over');
+		expect(seen()).toEqual(['delivered', 'working', 'delivered', 'working', 'delivered']);
+
+		// Settled: no poll asks again.
+		const before = statusReads();
+		await sleep(2_500);
+		expect(statusReads()).toBe(before);
+		page.close();
+		await Bun.file(join(board.dir, 'hcom-added.json')).delete().catch(() => {});
+	}, 60_000);
+}

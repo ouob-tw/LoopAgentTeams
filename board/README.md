@@ -152,7 +152,7 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 - 已交付的主控又在工作時改列「進行中」（#1017，`model.ts` 的 `buildSnapshot`），以下任一項成立即是：
   - 它自己在工作：`launched-by.ts` 的 `sessionsAtWork`，Herdr 列出的看 Agent 清單的狀態，沒列出的看 hcom 的 `active`。
   - 它派出的 Agent 在工作：`controllersAtWork` 從每個在工作的 Agent 依啟動紀錄（`launcherOf`）往上找到最近的主控。啟動紀錄隨每次完整讀取更新；狀態輪詢看到啟動未滿 2 分鐘、還沒有啟動紀錄的 Agent 時另外讀一次（`board.ts` 的 `learnLaunches`，不擋輪詢，同時只跑一個）。
-  - 看板剛送到訊息，或正在帶著訊息接回它：`sent-wait.ts`，從送到起 15 秒，接回從開始起 `LAT_BOARD_LAUNCH_WAIT_SECONDS`（預設 180）；送出之後才讀的清單顯示它在工作就結束。只存在記憶體，看板重啟即消失。
+  - 看板剛送到訊息，或正在帶著訊息接回它：`sent-wait.ts`，從送到起 15 秒，接回從開始起 `LAT_BOARD_LAUNCH_WAIT_SECONDS`（預設 180）；送出之後才讀的清單顯示它在工作就結束。清單顯示它閒置時，另外讀它從送出前一刻起的 hcom 狀態紀錄（`board.ts` 的 `endSentTurns`，輪詢與完整讀取之後各問一次，不擋讀取；同一則訊息隔 2、4、8、10 秒再查），已經做完一輪也結束（`hcom.ts` 的 `turnEnded`）：Claude 與 Codex 看 `active` 之後的 `listening`；agy 不記回合開始，看不是 `start` 的 `listening`。只存在記憶體，看板重啟即消失。
 - 看板每次讀取資料（檔案變動、保底重讀、手動重新整理、載入頁面）都讀一次 `hcom list --json`，不在工作的主控依 session ID 在不在清單上分兩種（`types.ts` 的 `isInactive`）：
   - 閒置：不在面板綁定裡（LAT 已停用）、session ID 在清單上。
   - 已關閉：session ID 不在清單上，不論還有沒有面板綁定。

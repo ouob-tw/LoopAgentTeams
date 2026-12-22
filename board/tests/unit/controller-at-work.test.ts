@@ -141,6 +141,8 @@ test('the launch records are read again only for an agent started in the last 2 
 	expect(awaitsRecord([LEAD, fresh], [launch('lead', 'worker', -1)], NOW)).toBe(false);
 	// Its name's record is of an earlier run: it was resumed, and by whom is not known yet.
 	expect(awaitsRecord([fresh], [launch('lead', 'worker', -30)], NOW)).toBe(true);
-	// Started outside hcom: no record comes.
-	expect(awaitsRecord([linked('s-own', 'own', 'active', -3), LEAD], [], NOW)).toBe(false);
+	expect(awaitsRecord([linked('s-worker', 'worker', 'active', -3), LEAD], [], NOW)).toBe(false);
+	// Started outside hcom, or a Claude subagent, which has no session: no record comes.
+	expect(awaitsRecord([{ ...fresh, processBound: false }], [], NOW)).toBe(false);
+	expect(awaitsRecord([{ ...fresh, sessionId: null }], [], NOW)).toBe(false);
 });

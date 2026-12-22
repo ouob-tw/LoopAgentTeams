@@ -148,9 +148,9 @@ interface ClosedRoster {
 	seen(sessionId: string): SeenAgent | null;
 	/** When hcom last recorded each session's stop (milliseconds), as the last list read and kept has it. */
 	stoppedAt(): Map<string, number>;
-	/** hcom's launch and stop records of the last 7 days, as last read and kept. */
 	/** Keep the records of a `readStops` made between two updates. */
 	learn(read: StopList): void;
+	/** hcom's launch and stop records of the last 7 days, as last read and kept. */
 	records(): { launches: HcomLaunch[]; stops: HcomStop[] };
 	/** Record the agents Herdr lists now and work out the closed ones. `agents` is null while no
 	 *  Herdr list has been read, `running` while no hcom list has: then none is listed. */

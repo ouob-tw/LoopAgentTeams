@@ -359,6 +359,48 @@ export async function listStops(config: BoardConfig, since: number): Promise<Sto
 	return { ok: true, stops, launches };
 }
 
+/** One status change of an agent, as hcom recorded it. */
+export interface HcomStatus {
+	status: string;
+	/** What it did, e.g. `prompt`, `tool:Bash`; `start` when its client started, empty at a turn's end. */
+	context: string;
+	sessionId: string | null;
+	/** Board clock milliseconds. */
+	time: number;
+}
+
+/** hcom's last status changes of this agent since this time, oldest first; null when they cannot be
+ *  read. In full form: only that has the time to the millisecond. */
+export async function statusesSince(config: Pick<BoardConfig, 'hcomCommand' | 'hcomListTimeoutMs'>, name: string, since: number): Promise<HcomStatus[] | null> {
+	const args = ['events', '--type', 'status', '--agent', name, '--full', '--after', new Date(since).toISOString(), '--last', '200'];
+	const run = await runCommand(config.hcomCommand, args, { timeoutMs: config.hcomListTimeoutMs });
+	if (run.failure) return null;
+	const statuses: HcomStatus[] = [];
+	for (const line of run.stdout.split('\n')) {
+		if (!line.trim()) continue;
+		let event: { ts?: unknown; data?: Record<string, unknown> };
+		try {
+			event = JSON.parse(line);
+		} catch {
+			return null;
+		}
+		const ts = textOf(event?.ts);
+		const status = textOf(event?.data?.status);
+		const time = ts ? Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(ts) ? ts : `${ts}Z`) : Number.NaN;
+		if (status && time >= since) statuses.push({ status, context: textOf(event.data?.context) ?? '', sessionId: textOf(event.data?.session), time });
+	}
+	return statuses;
+}
+
+/** Whether these status changes of a session, since a message went to it, show a turn that is over:
+ *  at work, then listening. agy records no start of a turn, only its tools (hcom 0.7.31), but nothing
+ *  else than a turn's end makes it listen with no context; Claude repeats that while idle. */
+export function turnEnded(client: string, session: string, statuses: HcomStatus[]): boolean {
+	const own = statuses.filter((status) => status.sessionId === session);
+	const began = client === 'agy' ? 0 : own.findIndex((status) => status.status === 'active');
+	return began >= 0 && own.slice(began).some((status) => status.status === 'listening' && status.context !== 'start');
+}
+
 /** What hcom recorded when it gave up waiting for this agent's launch (`launch_blocked`, #702): the
  *  screen it settled on, such as Claude Code's folder trust prompt. Null when it recorded none since
  *  `since` (board clock milliseconds), or the record cannot be read: nothing is assumed then. */

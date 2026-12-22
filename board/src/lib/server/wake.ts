@@ -92,6 +92,8 @@ interface Delivery {
 	abandon: string | null;
 	logged: boolean;
 	logError: string | null;
+	/** Just before the text was typed into the running client. */
+	typedAt?: number;
 }
 
 /** Type the text in or resume, filling in the entry. */
@@ -121,11 +123,12 @@ async function deliver(board: Board, controller: Controller | undefined, request
 		if (controller.session_status !== 'inactive' || chose(choice) || !typedText(request.text).trim()) {
 			return refuse(hookless ? AGENT_NO_HOOKS_WAKE_REASON : AGENT_RUNNING_WAKE_REASON);
 		}
+		const typedAt = Date.now();
 		const typed = await agentCommand(board.config, ['prompt', listed.herdr.pane, entry.text]);
 		entry.route = 'inject';
 		entry.outcome = typed.ok ? 'sent' : 'failed';
 		entry.error = typed.ok ? null : `hcom 的清單上沒有它，改由 Herdr 輸入也沒有送出：${typed.reason}`;
-		return { abandon: null, logged: false, logError: null };
+		return { abandon: null, logged: false, logError: null, typedAt };
 	}
 	if (hookless) return refuse(AGENT_NO_HOOKS_WAKE_REASON);
 	if (!plan.agent) {
@@ -150,7 +153,7 @@ async function deliver(board: Board, controller: Controller | undefined, request
 		}
 		// Without a message it comes back to wait, not to work.
 		const withMessage = entry.text.trim() !== '';
-		if (withMessage) board.sentTo(controller.id, true);
+		if (withMessage) board.sentTo(controller.id, Date.now(), true);
 		const delivery = await resume(board, controller, entry);
 		if (withMessage && (entry.outcome === 'failed' || entry.outcome === 'refused')) board.sentToFailed(controller.id);
 		return delivery;
@@ -160,9 +163,10 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	// Only a resume from the 已關閉 section goes without a message; there is nothing to type in.
 	if (!typedText(request.text).trim()) return refuse('主控已經在執行，沒有接回。');
 	entry.route = 'inject';
+	const typedAt = Date.now();
 	entry.error = await inject(board.config, plan.agent.name, entry.text);
 	entry.outcome = entry.error ? 'failed' : 'sent';
-	return { abandon: null, logged: false, logError: null };
+	return { abandon: null, logged: false, logError: null, typedAt };
 }
 
 async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeResponse>> {
@@ -189,8 +193,8 @@ async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeR
 		error: null
 	};
 
-	const { abandon, logged, ...delivery } = await deliver(board, controller, request, entry);
-	if (entry.outcome === 'sent') board.sentTo(entry.controllerId);
+	const { abandon, logged, typedAt = Date.now(), ...delivery } = await deliver(board, controller, request, entry);
+	if (entry.outcome === 'sent') board.sentTo(entry.controllerId, typedAt);
 	let logError = delivery.logError;
 	if (!logged && !logError) {
 		try {

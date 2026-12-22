@@ -171,25 +171,27 @@ export type RelayOutcome = 'sent' | 'gone' | 'failed';
 export function relayToAgent(board: Board, agentId: string, action: AgentActionKind, rawText: string) {
 	const text = typedText(rawText);
 	return queued(agentId, async () => {
+		let typedAt = 0;
 		const done = await attempt(board, agentId, action, text, async (agent) => {
 			if (await eventWaitRead(board, agentId)) return { route: null, reason: EVENT_WAIT_REASON };
 			// A paused one is typed into through Herdr, whether or not hcom's list can be read now.
 			const paused = agent.hcom === 'paused' || (agent.hcom === 'unknown' && readPauses(board.config.pausedDir).has(agent.id!));
 			if (agent.hcom === 'unknown' && !paused) return { route: null, reason: AGENT_HCOM_UNKNOWN_REASON };
+			typedAt = Date.now();
 			if (agent.hcom === 'linked') return { route: 'hcom', reason: await inject(board.config, agent.hcomName!, text) };
 			// Herdr takes the argument after the pane as the text, whatever it looks like.
 			const act = await agentCommand(board.config, ['prompt', agent.herdr.pane, text]);
 			return { route: 'herdr', reason: act.ok ? null : herdrReason(act, 'send') };
 		});
 		const outcome: RelayOutcome = done.body.ok ? 'sent' : done.gone ? 'gone' : 'failed';
-		return { status: done.status, body: done.body, outcome };
+		return { status: done.status, body: done.body, outcome, typedAt };
 	});
 }
 
 /** Type the text the user wrote on the agent's page into its input box and submit it. */
 export async function sendToAgent(board: Board, agentId: string, rawText: string) {
-	const { status, body } = await relayToAgent(board, agentId, 'send', rawText);
-	if (body.ok) board.sentTo(agentId);
+	const { status, body, typedAt } = await relayToAgent(board, agentId, 'send', rawText);
+	if (body.ok) board.sentTo(agentId, typedAt);
 	return { status, body };
 }
 

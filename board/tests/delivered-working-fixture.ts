@@ -1,6 +1,6 @@
 // A delivered controller (LAT over, still bound) and an agent it launched, in fake Herdr and hcom
 // lists, for the tests of its status (#1017).
-import { rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HelperController } from '../src/lib/board/types.ts';
 import type { Fixture } from './harness.ts';
@@ -24,6 +24,15 @@ export function delivered(board: Fixture, client: Client, launched = true): Help
 	return lead;
 }
 
+/** Write hcom's record of a whole turn of `lead` just now, which no list ever shows: as each client's
+ *  hooks do (hcom 0.7.31), so agy has none of its start. */
+export function recordTurn(board: Fixture, lead: HelperController, started = false): void {
+	const steps = [...(started ? [['listening', 'start']] : []), ...(lead.client === 'agy' ? [] : [['active', 'prompt']]), ['listening', '']];
+	for (const [status, context] of steps) {
+		appendFileSync(join(board.dir, 'hcom-events.jsonl'), JSON.stringify({ id: 2, ts: new Date().toISOString(), instance: 'lead', type: 'status', data: { status, context, session: lead.session_id } }) + '\n');
+	}
+}
+
 /** What hcom and Herdr list now; a null `lead` has its client closed. */
 export function lists(board: Fixture, lead: HelperController, states: { lead: State | null; worker: State | null; workerAgo?: number }, plan: object = {}): void {
 	const agents = [
@@ -32,7 +41,7 @@ export function lists(board: Fixture, lead: HelperController, states: { lead: St
 	].filter((agent) => agent.state !== null);
 	board.setHcom({
 		...plan,
-		agents: agents.map(({ session, name, pane, state, startedAgo }) => ({ name, session_id: session, status: state, created_at: Date.now() / 1000 - startedAgo, launch_context: { pane_id: pane } }))
+		agents: agents.map(({ session, name, pane, state, startedAgo }) => ({ name, session_id: session, status: state, process_bound: true, created_at: Date.now() / 1000 - startedAgo, launch_context: { pane_id: pane } }))
 	});
 	writeFileSync(
 		join(board.dir, 'herdr.json'),

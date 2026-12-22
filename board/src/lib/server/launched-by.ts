@@ -32,10 +32,11 @@ export function launcherOf(stop: Pick<HcomStop, 'name' | 'createdAt' | 'sessionI
 }
 
 /** Whether hcom lists an agent that started so lately that its launch record may still come, and none
- *  read so far fits its start. One started outside hcom never has one, so it is waited for no longer. */
+ *  read so far fits its start. Not one started outside hcom, nor one with no session (a Claude
+ *  subagent): they never have one. */
 export function awaitsRecord(agents: HcomAgent[], launches: HcomLaunch[], now: number): boolean {
-	return agents.some(({ name, createdAt }) => {
-		if (createdAt === undefined || now - createdAt > LAUNCH_AFTER_MS) return false;
+	return agents.some(({ name, sessionId, processBound, createdAt }) => {
+		if (!sessionId || processBound === false || createdAt === undefined || now - createdAt > LAUNCH_AFTER_MS) return false;
 		return !launches.some((launch) => launch.time >= createdAt - LAUNCH_BEFORE_MS && launch.names.some((launched) => lastSegment(launched) === lastSegment(name)));
 	});
 }
