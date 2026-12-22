@@ -1,6 +1,6 @@
 """Stall watch timelines through the CLI."""
 from contextlib import redirect_stdout, redirect_stderr
-from datetime import datetime
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -125,7 +125,20 @@ class Watch(unittest.TestCase):
         self.cli('watch', 'run', '--workspace', self.root, '--orchestrator', 'owner', '--once')
         return [a[1:] for a in self.calls]
 
+    def dispatched(self):
+        """Give the round one closed row."""
+        self.cli('ledger', 'add', '--ticket', '1', '--stage', 'other')
+        self.cli('ledger', 'cancel', '1', '--reason', 'finished')
+
+    def test_controller_without_a_dispatch_is_not_nudged_while_the_user_thinks(self):
+        for _ in range(4):
+            self.assertEqual(self.tick(1200), [])
+        self.declare('alarm', '--after', '2')
+        self.assertEqual(self.tick(60), [])
+        self.assertIn('Alarm: resume work', self.tick(60)[0][3])
+
     def test_idle_nudged_once_after_ten_minutes_then_user_notified(self):
+        self.dispatched()
         self.assertEqual(self.tick(), [])
         self.assertEqual(self.tick(599), [])
         self.assertEqual(self.tick(1)[0][:3], ['term', 'inject', 'owner'])
@@ -284,6 +297,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.tick(1), [])
 
     def test_blocked_busy_and_stale_active(self):
+        self.dispatched()
         self.agents[0]['status'] = 'blocked'
         self.tick()
         self.assertIn('approval', self.tick(600)[0][-1])
@@ -298,6 +312,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.tick(1)[0][1], 'inject')
 
     def test_login_quota_capacity_and_crash(self):
+        self.dispatched()
         self.agents[0]['tool'] = 'claude'
         self.agents[0]['transcript_path'] = str(self.root / 'missing-claude.jsonl')
         self.term['lines'] = ['Login expired · Please run /login']
@@ -385,6 +400,7 @@ class Watch(unittest.TestCase):
         self.assertIn('Alarm', self.tick(299)[0][3])
 
     def test_pause_and_old_cards_and_rules_are_ignored(self):
+        self.dispatched()
         self.tick()
         folder = self.root / 'lat/hcom-paused'
         folder.mkdir(parents=True)
@@ -424,6 +440,7 @@ class Watch(unittest.TestCase):
         self.assertIn('Alarm', self.tick(1)[0][3])
 
     def test_live_turn_defers_alarm_and_real_work_resets_nudge(self):
+        self.dispatched()
         log = self.root / 'turn.jsonl'
         self.agents[0]['transcript_path'] = str(log)
         def append(kind, **data):
@@ -479,6 +496,7 @@ class Watch(unittest.TestCase):
             self.assertIn('Alarm', self.tick(1)[0][3])
 
     def test_typing_after_observation_prevents_submission(self):
+        self.dispatched()
         self.tick()
         self.change_prompt = True
         self.assertEqual(self.tick(600), [])
@@ -719,11 +737,13 @@ class Watch(unittest.TestCase):
     def test_binding_follows_controller_pane_moved_to_another_workspace(self):
         entry, other = self.bind()
         self.panes = [self.pane('w1', 1), self.pane('w1', 7, 'other-sid')]
+        def confirmed():
+            return datetime.fromtimestamp(self.now, timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
         self.tick()
-        self.assertEqual(self.bound(), {'sid': entry, 'other-sid': other})
+        self.assertEqual(self.bound(), {'sid': dict(entry, pane_confirmed_at=confirmed()), 'other-sid': other})
         self.panes[0] = self.pane('w2', 5)
         self.tick(60)
-        moved = dict(entry, herdr_workspace='w2', herdr_tab='w2:t5', herdr_pane='w2:p5')
+        moved = dict(entry, herdr_workspace='w2', herdr_tab='w2:t5', herdr_pane='w2:p5', pane_confirmed_at=confirmed())
         self.assertEqual(self.bound(), {'sid': moved, 'other-sid': other})
 
     def test_binding_keeps_last_pane_once_the_controller_stopped(self):
@@ -757,6 +777,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.bound()['sid']['herdr_pane'], 'w2:p5')
 
     def test_binding_failure_is_reported_without_stopping_the_watch(self):
+        self.dispatched()
         entry, _ = self.bind()
         self.panes = None
         self.tick()

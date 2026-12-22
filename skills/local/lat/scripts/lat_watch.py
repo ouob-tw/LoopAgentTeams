@@ -303,7 +303,7 @@ def capacity(root, owner, info, state, now, term):
         os.close(fd)
 
 
-def observe(root, owner, agent, agents, state, now, ledger, rows):
+def observe(root, owner, agent, agents, state, now, ledger, rows, quiet=False):
     info = agents.get(agent)
     pending = ledger_due(owner, agent, rows, state, now)
     if info:
@@ -360,7 +360,7 @@ def observe(root, owner, agent, agents, state, now, ledger, rows):
         inject(root, owner, agent, info, now, 'ledger-reminder', text)
         state['sent'][key] = now
         stall['nudged'] = now
-    elif status in ('listening', 'active', 'blocked'):
+    elif status in ('listening', 'active', 'blocked') and not quiet:
         stalled(root, owner, agent, info, stall, status, empty, now)
 
 
@@ -457,6 +457,8 @@ def monitor(args):
                     return
                 rows = workers(record, agents)
                 rows.setdefault(owner, [])
+                # Before the first dispatch the controller is usually talking with the user.
+                talking = record['client'] != 'agy' and not lat_ledger.read(Path(record['ledger']))['items']
                 state.update(running=True, checked=now, pid=os.getpid(), start=process_start(os.getpid()),
                              agents={a: state['agents'].get(a, {}) for a in rows})
                 for agent, saved in state['agents'].items():
@@ -464,7 +466,8 @@ def monitor(args):
                         if agent in pauses:
                             saved.pop('marker', None)
                             continue
-                        observe(root, owner, agent, agents, saved, now, record['ledger'], rows[agent])
+                        observe(root, owner, agent, agents, saved, now, record['ledger'], rows[agent],
+                                quiet=talking and agent == owner)
                         if saved.get('stall', {}).get('nudged') == now:
                             saved['echo_offset'] = saved['marker'][1]
                         saved.pop('failure', None)

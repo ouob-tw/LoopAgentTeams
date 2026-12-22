@@ -17,7 +17,7 @@ Run `lat.py session install --client codex` and `--client claude` from the insta
 For Antigravity (agy), run `agy-hook.py install` from the installed host-guard scripts instead and start a new agy session. The same checks run there, with these differences:
 
 - agy sends no event for a resumed conversation. The first prompt under a new agy process reloads the rules and ledger instead. A compacted conversation is not detected: read this skill and `ledger show` again if the rules are gone.
-- HCOM cannot wake an idle agy. Activation inside HCOM starts the watcher, which wakes it for unread messages within about a minute unless its input box holds a draft. If messages stay unread, check `watch status`.
+- HCOM cannot wake an idle agy. Activation inside HCOM starts the watcher (for other clients, also inside Herdr), which wakes it for unread messages within about a minute unless its input box holds a draft. If messages stay unread, check `watch status`.
 - Ticket links are checked only for active controllers.
 
 The router also starts LAT from the user's prompt: `/lat` (Codex also `$lat`) activates LAT. In a workspace with `.lat/`, an inactive user-facing session may change up to 3 files and 100 lines (added plus deleted) of the workspace's repository in one conversation. Files already uncommitted when it began, ignored files, `.lat/` and anything outside the repository do not count. Past the limit only a fixed list of read-only commands and edits outside the repository run. After a change request, merging, pushing, deploying and installing also wait for LAT. HCOM agents, sub-agents and the board's automation agents (`HCOM_TAG` `auto-…` or `autochk-…`) are exempt.
