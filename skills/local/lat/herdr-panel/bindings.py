@@ -202,8 +202,6 @@ def record_pane(session_id, pane, *, expected, source=None, config_dir=None):
     location = dict(zip(LOCATION, (pane["workspace_id"], pane["tab_id"], pane["pane_id"])))
     if not all(isinstance(value, str) and value for value in location.values()):
         raise ValueError("Herdr returned an incomplete pane record")
-    if source:
-        location["launch_pane"] = source
     path = _bindings_path(config_dir)
     with _path_lock(path):
         bindings = _read_bindings(path)
@@ -212,6 +210,8 @@ def record_pane(session_id, pane, *, expected, source=None, config_dir=None):
             return "missing"
         if not _same(binding, expected) and not (source and binding.get("herdr_pane") == source):
             return "kept"
+        # Entries from before launch panes were stored hold the launch IDs until their first refresh.
+        location["launch_pane"] = source or binding.get("launch_pane") or binding.get("herdr_pane")
         seen = datetime.fromtimestamp(time.time(), timezone.utc).isoformat(timespec="seconds")
         bindings[session_id] = {**binding, **location, CONFIRMED: seen.replace("+00:00", "Z")}
         _write_bindings(path, bindings)

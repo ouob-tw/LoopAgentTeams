@@ -33,6 +33,11 @@ def pane(workspace, number, sid=SID):
             'agent_session': {'agent': 'claude', 'kind': 'id', 'source': 'herdr:claude', 'value': sid}}
 
 
+def session_status(number, name, sid, time='2026-12-22T06:13:25.603187+00:00'):
+    return {'id': number, 'instance': name, 'ts': time, 'type': 'status',
+            'data': {'context': 'start', 'session': sid, 'status': 'listening'}}
+
+
 class MassResumeTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -71,7 +76,7 @@ if tool == 'hcom':
     args = args[:-2]
     if args[:5] == ['events', '--type', 'life', '--action', 'stopped']:
         assert args[:6] == ['events', '--type', 'life', '--action', 'stopped', '--full'], args
-        events = [row for row in fixture['events'] if row['data']['action'] == 'stopped']
+        events = [row for row in fixture['events'] if row['data'].get('action') == 'stopped']
         if len(args) == 12 and args[6:12:2] == ['--after', '--before', '--last']:
             start, end, count = args[7:12:2]
             assert all(re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}', value)
@@ -99,9 +104,23 @@ if tool == 'hcom':
         names = [name.strip("'") for name in match[2].split(', ')]
         rows = [row for row in sorted(fixture['events'], key=lambda event: event['id'])
                 if row['id'] > int(match[1]) and row['instance'] in names
-                and row['data']['action'] in ('created', 'ready', 'started')]
+                and row['data'].get('action') in ('created', 'ready', 'started')]
         for row in rows[-int(args[12]):]:
             print(json.dumps(row))
+    elif args[:4] == ['events', '--type', 'status', '--sql']:
+        assert len(args) == 8 and args[5] == '--last' and args[7] == '--full' and int(args[6]) > 0, args
+        one = (r"SELECT MIN\(id\) FROM events WHERE type = 'status' AND id > (\d+) AND instance <> '([\w-]+)' "
+               r"AND json_extract\(data, '\$\.session'\) = '([\w-]+)'")
+        assert re.fullmatch(rf"id IN \({one}(?: UNION ALL {one})*\)", args[4]), args
+        found = {}
+        for first, name, sid in re.findall(one, args[4]):
+            for row in sorted(fixture['events'], key=lambda event: event['id']):
+                if (row['type'] == 'status' and row['id'] > int(first) and row['instance'] != name
+                        and row['data']['session'] == sid):
+                    found[row['id']] = row
+                    break
+        for number in sorted(found)[-int(args[6]):]:
+            print(json.dumps(found[number]))
     elif args == ['list', '--json']:
         print(json.dumps(fixture['running']))
     elif len(args) == 3 and args[0] == 'r' and args[2] == '--go':
@@ -112,7 +131,7 @@ if tool == 'hcom':
             print('resume error', file=sys.stderr)
             sys.exit(1)
         row = max((row for row in fixture['events']
-                   if row['instance'] == args[1] and row['data']['action'] == 'stopped'),
+                   if row['instance'] == args[1] and row['data'].get('action') == 'stopped'),
                   key=lambda event: event['id'])
         snapshot = row['data']['snapshot']
         if not snapshot.get('session_id'):
@@ -210,7 +229,7 @@ else:
         self.assertNotIn('child', controllers)
         self.assertIn('unknown', others)
         self.assertNotIn('outside', result.stdout)
-        self.assertEqual([call[:2] for call in self.calls()], [['hcom', 'events']] * 2)
+        self.assertEqual([call[:2] for call in self.calls()], [['hcom', 'events']] * 3)
 
     def test_resume_skips_live_superseded_and_child_agents_then_moves_the_new_pane(self):
         self.controller('takolu', SID, 'work-a')
@@ -336,6 +355,26 @@ else:
             self.bindings[SID], herdr_workspace='new', herdr_pane='new:takolu', launch_pane='new:takolu')}}
         self.cli('--resume')
         self.assertEqual(self.saved_bindings()[SID]['herdr_pane'], 'work-a:p99')
+
+    def test_controller_resumed_under_another_name_is_marked_and_skipped(self):
+        transcript = f'/home/u/.gemini/antigravity-cli/brain/{SID}/.system_generated/logs/transcript_full.jsonl'
+        self.controller('kelova', SID, 'work-new', client='agy')
+        self.controller('takolu', 'claude-sid', 'work-a')
+        self.controller('down', 'down-sid', 'work-c')
+        self.events = [session_status(1, 'before', 'down-sid'),
+                       stop(2, 'kelova', None, tool='antigravity', transcript_path=transcript),
+                       stop(3, 'takolu', 'claude-sid'), stop(4, 'down', 'down-sid'), stop(5, 'plain', 'plain-sid'),
+                       session_status(6, 'down', 'down-sid'),  # A late report of the stopped agent itself.
+                       session_status(7, 'disu', SID), session_status(8, 'verume', SID, '2026-12-22T07:00:00+00:00'),
+                       session_status(9, 'second', 'claude-sid'), session_status(10, 'third', 'plain-sid')]
+        result = self.cli('--resume')
+        note = 'already resumed at 2026-12-22T06:13:25.603187Z as '
+        for name, later in (('kelova', 'disu'), ('takolu', 'second')):
+            self.assertRegex(result.stdout, rf'{name}\t.*{note}{later}, so this workspace may not be the original')
+        self.assertRegex(result.stdout, rf'plain\t.*{note}third')
+        self.assertRegex(result.stdout, r'down\twork-c\t.*\tpending live check')
+        self.assertIn('takolu: skipped (resumed later as second)', result.stdout)
+        self.assertEqual([call[2] for call in self.calls() if call[:2] == ['hcom', 'r']], ['down'])
 
     def test_listing_shows_when_the_pane_was_last_confirmed(self):
         self.controller('takolu', SID, 'work-a')

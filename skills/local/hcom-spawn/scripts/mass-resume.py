@@ -30,6 +30,7 @@ class Stop:
     resumed: datetime | None = None
     confirmed: str | None = None
     client: str | None = None
+    later_name: str | None = None
 
 
 def cli(*args, timeout=30):
@@ -129,9 +130,28 @@ def newest(stops, key, stop):
         stops[key] = stop
 
 
+def renamed_starts(name, stops):
+    """Return the first status after each stop that another HCOM name reported for the same session."""
+    found = []
+    for index in range(0, len(stops), 100):  # SQLite limits the terms of one compound SELECT.
+        first = ' UNION ALL '.join(
+            f"SELECT MIN(id) FROM events WHERE type = 'status' AND id > {stop.event_id} AND instance <> "
+            f"'{stop.name}' AND json_extract(data, '$.session') = '{stop.session_id}'"
+            for stop in stops[index:index + 100])
+        lines = query_hcom(name, 'events', '--type', 'status', '--sql', f'id IN ({first})',
+                           '--last', '100', '--full').splitlines()
+        found += [json.loads(line) for line in lines]
+    return found
+
+
+def resumed_note(stop):
+    return f'already resumed at {shown(stop.resumed)}' + (f' as {stop.later_name}' if stop.later_name else '')
+
+
 def mark_resumed(name, *groups):
     """Order each group by stop time and note the first start after each stop."""
     names = sorted({stop.name for group in groups for stop in group})
+    renamed = renamed_starts(name, [stop for group in groups for stop in group if stop.session_id])
     starts = []
     if names:
         first = min(stop.event_id for group in groups for stop in group)
@@ -142,10 +162,19 @@ def mark_resumed(name, *groups):
             print('Warning: HCOM reached the event limit, so some agents resumed after their stop may not '
                   'be marked. Use a shorter window.', file=sys.stderr)
         starts = [json.loads(line) for line in lines]
-    return [[replace(stop, resumed=min((utc(event['ts']) for event in starts
-                                        if event['instance'] == stop.name and event['id'] > stop.event_id),
-                                       default=None))
-             for stop in sorted(group, key=lambda stop: (stop.time, stop.event_id))] for group in groups]
+
+    def marked(stop):
+        found = [event for event in starts if event['instance'] == stop.name and event['id'] > stop.event_id]
+        found += [event for event in renamed if event['data']['session'] == stop.session_id
+                  and event['instance'] != stop.name and event['id'] > stop.event_id]
+        if not found:
+            return stop
+        first = min(found, key=lambda event: event['id'])
+        return replace(stop, resumed=utc(first['ts']),
+                       later_name=first['instance'] if first['instance'] != stop.name else None)
+
+    return [[marked(stop) for stop in sorted(group, key=lambda stop: (stop.time, stop.event_id))]
+            for group in groups]
 
 
 def window_stops(name, start, end):
@@ -220,6 +249,8 @@ def find_pane(stop, operator):
 def recover(stop, operator):
     if stop.skip:
         return True, f'skipped ({stop.skip})'
+    if stop.later_name:
+        return True, f'skipped (resumed later as {stop.later_name})'
 
     # Resuming by name uses HCOM's newest stopped snapshot. Verify it before launch
     # so an older stop in the requested window cannot select a new one.
@@ -276,7 +307,7 @@ def print_others(others):
     for stop in sorted(others, key=lambda stop: 'uncertain' in stop.skip):
         notes = [stop.skip] if stop.skip else []
         if stop.resumed:
-            notes.append(f'already resumed at {shown(stop.resumed)}')
+            notes.append(resumed_note(stop))
         print(f'{stop.name}\t{shown(stop.time)}\t{stop.reason}\thcom r {stop.name} --go\t{"; ".join(notes)}')
 
 
@@ -304,7 +335,7 @@ def main():
     for stop in stops:
         recovery = f'skipped ({stop.skip})' if stop.skip else 'pending live check'
         if stop.resumed:
-            recovery = (f'skipped ({stop.skip}); ' if stop.skip else '') + f'already resumed at {shown(stop.resumed)}'
+            recovery = (f'skipped ({stop.skip}); ' if stop.skip else '') + resumed_note(stop)
             if stop.workspace:
                 recovery += ', so this workspace may not be the original'
         print(f'{stop.name}\t{stop.workspace or "unknown"}\t{shown(stop.time)}\t{stop.reason}\t{recovery}\t'

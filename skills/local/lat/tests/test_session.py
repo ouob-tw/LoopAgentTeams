@@ -939,6 +939,31 @@ class BoardBinding(unittest.TestCase):
         self.assertEqual((bound['herdr_workspace'], bound['herdr_pane']), ('w3', 'w3:p3'))
         self.assertNotIn('pane_confirmed_at', bound)
 
+    def test_confirmed_move_of_an_older_binding_survives_reactivation_in_the_same_launch(self):
+        self.in_herdr()
+        for client, variable in (('codex', 'CODEX_THREAD_ID'), ('claude', 'CLAUDE_CODE_SESSION_ID'),
+                                 ('agy', 'ANTIGRAVITY_CONVERSATION_ID')):
+            with self.subTest(client=client):
+                sid = client + '-old'
+                self.env[variable] = sid
+                self.cli_full('activate', '--client', client)
+                file = self.config / 'bindings.json'
+                data = json.loads(file.read_text())
+                del data['bindings'][sid]['launch_pane']  # Written by an earlier version.
+                file.write_text(json.dumps(data))
+                pane = dict(workspace_id='w9', tab_id='w9:t9', pane_id='w9:p9')
+                subprocess.run([sys.executable, '-c', '''
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import bindings
+before = bindings.resolve_session_binding(sys.argv[2])
+assert bindings.record_pane(sys.argv[2], json.loads(sys.argv[3]), expected=before) == "recorded"
+''', str(SKILL / 'herdr-panel'), sid, json.dumps(pane)], env=self.env, check=True)
+                self.cli_full('activate', '--client', client)
+                bound = self.bound()[sid]
+                self.assertEqual((bound['herdr_workspace'], bound['herdr_pane']), ('w9', 'w9:p9'))
+                self.assertIn('pane_confirmed_at', bound)
+
     def test_activation_inside_herdr_starts_the_watcher_for_every_client(self):
         import shutil
         cli = self.home / 'copy/lat/scripts/lat.py'

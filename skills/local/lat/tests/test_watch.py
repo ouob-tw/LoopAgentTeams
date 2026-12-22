@@ -26,6 +26,7 @@ class Watch(unittest.TestCase):
             PATH=tmp.name, CODEX_THREAD_ID='sid', HCOM_INSTANCE_NAME='owner',
             HERDR_PLUGIN_CONFIG_DIR=str(self.root / 'panel')), clear=True))
         self.panes, self.moved, self.herdr_reads = [], {}, []
+        self.owner_gone = False
         self.agents = [dict(name='owner', session_id='sid', tool='codex', status='listening')]
         self.term = dict(ready=True, prompt_empty=True, input_text='', lines=[])
         self.events, self.calls = [], []
@@ -41,7 +42,11 @@ class Watch(unittest.TestCase):
         if args[0] == 'gh':
             self.assertEqual(args, ['gh', 'issue', 'view', '1', '--json', 'body,state,labels'])
             out = '{"body":"- [ ] test"}'
+        elif args == ['hcom', 'list', '--json']:
+            out = json.dumps(self.agents)
         elif args[:2] == ['hcom', 'list']:
+            if self.owner_gone and args[-1] == 'owner':
+                raise subprocess.CalledProcessError(1, args, '', "Error: Instance 'owner' not found.")
             self.assertEqual(args[2:4], ['--json', '--name'])
             self.assertEqual(len(args), 5)
             self.assertIn(args[-1], names)
@@ -740,6 +745,8 @@ class Watch(unittest.TestCase):
         def confirmed():
             return datetime.fromtimestamp(self.now, timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
         self.tick()
+        # The entry comes from a version without launch_pane, which always stored the launch IDs.
+        entry['launch_pane'] = 'w1:p1'
         self.assertEqual(self.bound(), {'sid': dict(entry, pane_confirmed_at=confirmed()), 'other-sid': other})
         self.panes[0] = self.pane('w2', 5)
         self.tick(60)
@@ -775,6 +782,36 @@ class Watch(unittest.TestCase):
         self.panes, self.moved = [self.pane('w2', 5, None, 'agy')], {'w1:p1': 'w2:p5'}
         self.tick()
         self.assertEqual(self.bound()['sid']['herdr_pane'], 'w2:p5')
+
+    def test_binding_follows_the_session_after_a_resume_under_another_name(self):
+        entry, _ = self.bind()
+        transcript = str(self.root / 'brain/sid/.system_generated/logs/transcript_full.jsonl')
+        stale = dict(name='between', session_id='', tool='antigravity', status='inactive', transcript_path=transcript)
+        for client, agent in (('codex', dict(session_id='sid', tool='codex')),
+                              ('claude', dict(session_id='sid', tool='claude')),
+                              ('agy', dict(session_id='', tool='antigravity', transcript_path=transcript))):
+            with self.subTest(client=client):
+                record = json.loads(self.record.read_text())
+                self.record.unlink()
+                self.record = self.record.with_name(f'{client}-sid.json')
+                self.record.write_text(json.dumps(dict(record, client=client)))
+                self.bind(client=client)
+                self.owner_gone = True
+                self.agents = [stale, dict(agent, name='renamed', status='listening')]
+                self.panes = [self.pane('w2', 5, None if client == 'agy' else 'sid', client)]
+                self.moved = {'w1:p1': 'w2:p5'}
+                self.assertEqual(self.tick(60), [])  # Nothing is typed or sent on the strength of a session.
+                self.assertEqual(self.bound()['sid']['herdr_pane'], 'w2:p5')
+                self.panes, self.moved = [self.pane('w3', 6, None if client == 'agy' else 'sid', client)], {'w2:p5': 'w3:p6'}
+                self.owner_gone = False
+                self.tick(60)
+                self.assertEqual(self.bound()['sid']['herdr_pane'], 'w3:p6')
+                self.tick(3700)  # A controller that still runs is not given up as missing.
+                self.assertTrue(self.status()['running'])
+        self.agents[1].update(transcript_path=transcript.replace('/sid/', '/unrelated/'))
+        self.panes, self.moved = [self.pane('w4', 7, None, 'agy')], {'w3:p6': 'w4:p7'}
+        self.tick(60)
+        self.assertEqual(self.bound()['sid']['herdr_pane'], 'w3:p6')
 
     def test_binding_failure_is_reported_without_stopping_the_watch(self):
         self.dispatched()

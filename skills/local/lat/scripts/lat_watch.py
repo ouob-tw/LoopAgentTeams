@@ -36,8 +36,8 @@ def command(*args):
         raise ValueError(f'{args[0]} {args[1]} failed') from error
 
 
-def roster(owner):
-    agents = json.loads(command('hcom', 'list', '--json', '--name', name(owner)))
+def roster(owner=None):
+    agents = json.loads(command('hcom', 'list', '--json', *(('--name', name(owner)) if owner else ())))
     if not isinstance(agents, list):
         raise ValueError('Invalid HCOM list')
     return {name(a['name']): agy_entry(a) if a.get('tool') == 'antigravity' else a for a in agents}
@@ -369,13 +369,21 @@ def panel():
     return _bindings()
 
 
-def follow_binding(record, state):
-    """Keep the board binding on the controller's pane. mass-resume.py reads it after a stop."""
+def follow_binding(record, agents, state):
+    """Keep the board binding on the controller's pane, which mass-resume.py reads after a stop.
+
+    Return whether HCOM lists the session as running. A resume can give the controller another name,
+    so only the session counts here; nothing is typed or sent on that ground.
+    """
+    if not any((agent.get('tool'), agent.get('session_id')) == (record['client'], record['session_id'])
+               and agent.get('status') != 'inactive' for agent in agents.values()):
+        return False
     try:
         panel().follow_pane(record['session_id'])
         state.pop('binding_failure', None)
     except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         state['binding_failure'] = str(error) or repr(error)
+    return True
 
 
 def paused(record):
@@ -435,7 +443,13 @@ def monitor(args):
             try:
                 from lat_stop_card import recover_cards
                 recover_cards(Path(record['workspace']), record['session_id'])
-                agents = roster(owner)
+                try:
+                    agents = roster(owner)
+                except ValueError:
+                    # HCOM refuses a name it no longer lists.
+                    follow_binding(record, roster(), state)
+                    raise
+                running = follow_binding(record, agents, state)
                 bind_owner(agents, owner)
                 if owner in agents:
                     controller = agents[owner]
@@ -444,12 +458,10 @@ def monitor(args):
                         raise ValueError('Controller agy session ID unavailable')
                     if sid != record['session_id']:
                         raise ValueError('Controller HCOM session mismatch')
-                    if controller.get('status') != 'inactive':
-                        follow_binding(record, state)
                 pauses = paused(record)
                 if agents.get(owner, {}).get('name') in pauses:
                     pauses.add(owner)
-                if owner in agents or owner in pauses:
+                if running or owner in agents or owner in pauses:
                     state.pop('gone', None)
                 elif now - state.setdefault('gone', now) >= 3600:
                     state.update(running=False, reason='controller missing for one hour')
