@@ -157,28 +157,33 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	return { abandon: null, logged: false, logError: null };
 }
 
+/** The entry of a wake before anything is tried. */
+const untried = (id: string | undefined, now: number, sessionId: string, hcomName: string, text: string): SentWake => ({
+	id: id ?? randomUUID(),
+	kind: WAKE,
+	time: new Date(now).toISOString(),
+	controllerId: sessionId,
+	hcomName,
+	text,
+	route: null,
+	herdrWorkspace: null,
+	herdrWorkspaceLabel: null,
+	workspaceCreated: false,
+	resumedName: null,
+	pane: null,
+	extraArgs: [],
+	switchId: null,
+	outcome: 'refused',
+	error: null
+});
+
 async function attempt(board: Board, request: WakeRequest): Promise<Result<WakeResponse>> {
 	const config = board.config;
 	const now = config.now();
 	const controller = await findController(board, request.controllerId);
 	const entry: SentWake = {
-		id: randomUUID(),
-		kind: WAKE,
-		time: new Date(now).toISOString(),
-		controllerId: request.controllerId,
-		hcomName: controller?.hcomName ?? '',
-		text: typedText(request.text),
-		route: null,
-		herdrWorkspace: null,
-		herdrWorkspaceLabel: null,
-		workspaceCreated: false,
-		resumedName: null,
-		pane: null,
-		extraArgs: [],
-		choice: { model: request.model, effort: request.effort },
-		switchId: null,
-		outcome: 'refused',
-		error: null
+		...untried(request.id, now, request.controllerId, controller?.hcomName ?? '', typedText(request.text)),
+		choice: { model: request.model, effort: request.effort }
 	};
 
 	const { abandon, logged, ...delivery } = await deliver(board, controller, request, entry);
@@ -370,30 +375,13 @@ async function runResume(board: Board, entry: SentWake, workspace: { id: string;
 export function resumePlain(
 	board: Board,
 	agent: { sessionId: string; hcomName: string; client: string },
-	rawText: string,
+	message: Pick<WakeRequest, 'text' | 'id'>,
 	workspace: { id: string; label: string | null; created: boolean },
 	extraArgs: string[]
 ): Promise<{ entry: SentWake; abandon: string | null; logError: string | null; settled: () => void }> {
 	return queued(agent.sessionId, async () => {
-		const text = typedText(rawText);
-		const entry: SentWake = {
-			id: randomUUID(),
-			kind: WAKE,
-			time: new Date(board.config.now()).toISOString(),
-			controllerId: agent.sessionId,
-			hcomName: agent.hcomName,
-			text: text.trim() ? forClient(agent.client, text) : '',
-			route: null,
-			herdrWorkspace: null,
-			herdrWorkspaceLabel: null,
-			workspaceCreated: false,
-			resumedName: null,
-			pane: null,
-			extraArgs,
-			switchId: null,
-			outcome: 'refused',
-			error: null
-		};
+		const text = typedText(message.text);
+		const entry: SentWake = { ...untried(message.id, board.config.now(), agent.sessionId, agent.hcomName, text.trim() ? forClient(agent.client, text) : ''), extraArgs };
 		const settled = () => void fronting.delete(entry.id);
 		const refuse = (reason: string, abandon: string | null = null) => ((entry.error = reason), { entry, abandon, logError: null, settled });
 		const plan: Plan = await check(board, agent.sessionId).catch((error: Error) => ({ refuse: `寫不進送出紀錄，沒有接回：${error.message}` }));

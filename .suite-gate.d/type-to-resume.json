@@ -11,5 +11,12 @@
       "board/tests/browser/type-to-resume-page.test.ts"
     ],
     "tests": ["board/tests/browser/type-to-resume-page.test.ts"]
+  },
+  {
+    "paths": [
+      "board/src/lib/board/bringing.ts",
+      "board/tests/unit/bringing.test.ts"
+    ],
+    "tests": ["board/tests/unit/bringing.test.ts", "board/tests/browser/type-to-resume-page.test.ts"]
   }
 ]}

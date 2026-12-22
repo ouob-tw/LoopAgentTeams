@@ -4,12 +4,14 @@
 
 import { TIME_ZONE } from './automation.ts';
 import type { Agent, EventWaiting } from './types.ts';
+import { RESUME_PENDING_TEXT } from './wake.ts';
 
 /** How long a closed agent stays listed, from when it stopped: 7×24 hours. */
 export const CLOSED_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Where a 接回 of a closed agent stands: under way, or failed and why. Gone once it is back. */
-export type ClosedResume = { state: 'resuming'; time: string } | { state: 'failed'; reason: string; time: string };
+/** `uncertain`: hcom could not tell that the client is ready (still starting, waiting for the user, or out of time). */
+export type ClosedResume = { state: 'resuming'; time: string; uncertain?: true } | { state: 'failed'; reason: string; time: string };
 
 /** One closed agent, as the board last saw it in Herdr and hcom recorded its stop. */
 export interface ClosedAgent {
@@ -65,8 +67,12 @@ export interface ClosedList {
 
 /** Why nothing is sent to a closed agent the section does not list (yet, or ever): no 接回 either. */
 export const CLOSED_SEND_TEXT = '已關閉，目前無法接回。';
-/** A 接回 under way: on its page, and in the command line, which sends nothing more meanwhile. */
-export const CLOSED_RESUMING_TEXT = '接回中，等它出現在 Herdr…';
+/** How a 接回 stands, on its row, its page and in the command line, which sends nothing more while it
+ *  is under way; an uncertain one reads as a controller's wake does. */
+export function closedResumeText(resume: ClosedResume): string {
+	if (resume.state === 'resuming') return resume.uncertain ? RESUME_PENDING_TEXT : '接回中，等它出現在 Herdr…';
+	return resume.reason.includes('接回失敗') ? resume.reason : `接回失敗：${resume.reason}`;
+}
 /** The command line's button on a closed agent's page. */
 export const CLOSED_SEND_LABEL = '接回並送出';
 

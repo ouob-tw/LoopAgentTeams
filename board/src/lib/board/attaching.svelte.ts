@@ -1,9 +1,9 @@
 // Files attached to a message box, by the box's owner (the controllers' draft or an agent's), so
 // files picked for one recipient never go to another opened meanwhile. Each starts uploading as
 // soon as it is picked; the box shows it from the browser's own copy until it is sent or removed.
-// They are not kept across a reload.
+// They are not kept across a reload, but for those sent to a closed agent (bringing.ts).
 import { request } from './api.ts';
-import { attachmentKind, CHUNK_BYTES, type AttachmentKind } from './attachments.ts';
+import { attachmentKind, attachmentUrl, CHUNK_BYTES, type AttachmentKind } from './attachments.ts';
 import { holdsUnsent } from './build-update.ts';
 import { holdsLoose } from './link-open.ts';
 
@@ -67,6 +67,19 @@ class Attaching {
 		const file = list.find((item) => item.key === key);
 		if (file) URL.revokeObjectURL(file.preview);
 		this.byOwner[owner] = list.filter((item) => item.key !== key);
+	}
+
+	/** Put files the board already has back in a box that lost them to a reload, shown from the board. */
+	restore(owner: string, files: { name: string; size: number; path: string }[]): void {
+		const back = files.map(({ name, size, path }) => ({ key: ++this.#next, name, size, kind: attachmentKind(name), preview: attachmentUrl(path), received: size, path, error: null }));
+		this.byOwner[owner] = [...back, ...this.list(owner)];
+	}
+
+	/** Move the files of one box to another's, after its own. */
+	move(from: string, to: string): void {
+		if (!this.list(from).length) return;
+		this.byOwner[to] = [...this.list(to), ...this.list(from)];
+		this.byOwner[from] = [];
 	}
 
 	/** Forget the files that went out with a message; ones added while it was sending stay. */

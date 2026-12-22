@@ -135,6 +135,13 @@ export interface ModelStatus {
 	lockReason: string | null;
 }
 
+/** What a wake is given of the model and effort picked ('' or missing keeps the current one). They
+ *  apply only when the client is known not to be running, and a model fixed at launch stays. */
+export function wakeChoice(status: ModelStatus | undefined, model: string | undefined, effort: string | undefined): ModelChoice {
+	if (status?.running !== false || status.options === null) return NO_CHOICE;
+	return { model: status.lock === 'fixed' ? null : model || null, effort: effort || null };
+}
+
 /** What `GET /api/agents/model` answers for one agent of the Herdr 分頁. */
 export interface AgentModelStatus {
 	/** What the form offers its client; null for a client the board cannot switch. */

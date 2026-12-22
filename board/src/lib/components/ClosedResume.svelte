@@ -8,9 +8,9 @@
 	import TestDenied from './TestDenied.svelte';
 	import { lastSegment } from '#lib/board/agents.ts';
 	import { agentControl } from '#lib/board/agent-control.svelte.ts';
-	import { CLOSED_RESUMING_TEXT, type ClosedAgent } from '#lib/board/closed-agents.ts';
+	import { closedResumeText, type ClosedAgent } from '#lib/board/closed-agents.ts';
 	import { messaging } from '#lib/board/messaging.svelte.ts';
-	import { NO_CHOICE } from '#lib/board/models.ts';
+	import { wakeChoice } from '#lib/board/models.ts';
 	import { switching } from '#lib/board/switching.svelte.ts';
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import type { Controller } from '#lib/board/types.ts';
@@ -44,15 +44,7 @@
 
 	async function resume(agent: ClosedAgent) {
 		const id = agent.id;
-		let wake = {};
-		if (agent.controller) {
-			// A new model and effort only apply when the client is known not to be running, as on the
-			// command line.
-			const status = switching.status[id];
-			const resumes = status?.running === false && status.options !== null;
-			const choice = resumes ? { model: status.lock === 'fixed' ? null : model[id] || null, effort: effort[id] || null } : NO_CHOICE;
-			wake = choice;
-		}
+		const wake = agent.controller ? wakeChoice(switching.status[id], model[id], effort[id]) : {};
 		asking[id] = true;
 		const outcome = await agentControl.resumeClosed(id, wake);
 		delete asking[id];
@@ -80,10 +72,8 @@
 </script>
 
 <section class="controls" aria-label="操作">
-	{#if agent.resume?.state === 'failed'}
-		<p class="failed">接回失敗：{agent.resume.reason}</p>
-	{:else if agent.resume?.state === 'resuming'}
-		<p class="progress">{CLOSED_RESUMING_TEXT}</p>
+	{#if agent.resume}
+		<p class={agent.resume.state === 'failed' ? 'failed' : 'progress'}>{closedResumeText(agent.resume)}</p>
 	{/if}
 	{#if agent.eventWait}
 		<!-- Only its event task brings it back; the server refuses the rest too. -->

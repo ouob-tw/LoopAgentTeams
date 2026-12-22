@@ -37,7 +37,7 @@ import { readTranscript } from './helper.ts';
 import { chooseWorkspace, restoreTabLabel } from './herdr.ts';
 import { frontTab, frontWhileLaunching, inLaunchQueue, tabsBefore } from './launch.ts';
 import { keepPermission } from './permission.ts';
-import { appendSent } from './sent-log.ts';
+import { appendSent, readLines } from './sent-log.ts';
 import { resumePlain, wakeController } from './wake.ts';
 
 /** Who may have stopped an agent for it to be listed. */
@@ -358,7 +358,7 @@ export const CLOSED_LISTED_REASON = 'hcom 的清單上還有它（可能仍在�
 
 /** What a 接回 goes with: a first message (may be empty) and, for a controller only, a model and
  *  effort (null keeps the current one). */
-type ClosedWake = Pick<WakeRequest, 'text' | 'model' | 'effort'>;
+type ClosedWake = Pick<WakeRequest, 'text' | 'model' | 'effort' | 'id'>;
 
 /** Bring a closed agent back (see the top of this file). A plain agent's answers once hcom has run;
  *  the rest is followed in the background. A controller is woken (`wakeController`). Either's
@@ -385,6 +385,8 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 	const last = lastStops(stops.ok ? stops.stops : []).get(sessionId);
 	if (`${last && new Date(last.time).toISOString()}` !== row.stoppedAt || !closesAgent(last!)) return refuse(CLOSED_GONE_REASON);
 	if (row.resume?.state === 'resuming') return refuse(CLOSED_BUSY_REASON);
+	// The same request again: its attempt was made.
+	if (wake.id && readLines(config.stateDir, config.now()).some((line) => line.kind === 'wake' && line.id === wake.id)) return refuse(CLOSED_BUSY_REASON);
 	// Kept on its row after a 接回 that hcom still lists: running, or stuck starting.
 	if ((await board.sources()).running?.has(sessionId)) return refuse(CLOSED_LISTED_REASON);
 
@@ -396,6 +398,12 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 		void board.refresh();
 		const { logError } = logResume(board, row, route, null, reason);
 		return { status: 502, body: { ok: false, reason, logError, abandon } };
+	};
+
+	/** hcom could not tell that it is ready: its row says so until it shows up or the wait is over. */
+	const uncertain = () => {
+		resumes.set(sessionId, { state: 'resuming', time: new Date(started).toISOString(), uncertain: true });
+		void board.refresh();
 	};
 
 	/** Wait until Herdr runs it, then log it back; or log why not. With `front` (`frontTab`), its tab
@@ -422,6 +430,7 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 		const woken = await wakeController(board, { controllerId: sessionId, ...wake });
 		const { entry } = woken.body;
 		if (!woken.body.ok) return { value: fail(woken.body.reason ?? '喚醒失敗', entry?.route === 'resume' ? 'hcom' : null, woken.body.abandon) };
+		if (entry?.outcome === 'pending') uncertain();
 		const body = { ok: true, reason: entry?.outcome === 'pending' ? entry.error : null, logError: woken.body.logError, abandon: null };
 		// The wake's resume moves its tab to the front itself.
 		const where = `以主控喚醒接回${entry?.herdrWorkspaceLabel ? `，開在工作區「${entry.herdrWorkspaceLabel}」` : ''}`;
@@ -432,7 +441,7 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 	if (!workspace.ok) return { value: fail(`沒有接回：${workspace.reason}`) };
 	const extraArgs = await keepPermission(config, row.client, sessionId);
 	const front = frontTab(config, workspace.id, await tabsBefore(config, workspace.id));
-	const resuming = resumePlain(board, { sessionId, hcomName: row.hcomName, client: row.client }, wake.text, workspace, extraArgs);
+	const resuming = resumePlain(board, { sessionId, hcomName: row.hcomName, client: row.client }, wake, workspace, extraArgs);
 	// hcom's command waits until the client is ready; its tab goes first before that.
 	const early = frontWhileLaunching(config, () => ({ sessionId }), front, resuming);
 	const { entry, abandon, logError, settled } = await resuming;
@@ -440,6 +449,7 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 		settled();
 		return { value: fail(entry.error ?? '接回失敗', entry.route === 'resume' ? 'hcom' : null, abandon) };
 	}
+	if (entry.outcome === 'pending') uncertain();
 	const body = { ok: true, reason: entry.outcome === 'pending' ? entry.error : null, logError, abandon: null };
 	const where = `開在工作區「${workspace.label}」${entry.text ? `；第一則訊息：${entry.text}` : ''}`;
 	return { value: { status: 200, body }, follow: early.then(() => followBack(where, front, row.tab)).finally(settled) };

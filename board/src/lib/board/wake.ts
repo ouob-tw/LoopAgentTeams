@@ -88,6 +88,8 @@ export interface WakeRequest {
 	/** Used only when the conversation is resumed; null keeps what the controller had. */
 	model: string | null;
 	effort: string | null;
+	/** The ID its sent-log entry gets, when the page chose one to find it by (`bringing.ts`). */
+	id?: string;
 }
 
 /** What `POST /api/wake` answers. */

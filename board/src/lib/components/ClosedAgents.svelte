@@ -7,7 +7,7 @@
 	// with no launch record) and 主控開的; each shows its count, and 我開的 is open first.
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import { folderName, lastSegment } from '#lib/board/agents.ts';
-	import { CLOSED_TABS, closedGroups, closedTab, stoppedText, type ClosedList, type ClosedTab } from '#lib/board/closed-agents.ts';
+	import { closedResumeText, CLOSED_TABS, closedGroups, closedTab, stoppedText, type ClosedList, type ClosedTab } from '#lib/board/closed-agents.ts';
 	import StatusMark from './StatusMark.svelte';
 
 	let {
@@ -104,10 +104,8 @@
 							<span title="原工作區">{agent.workspaceLabel ?? agent.workspace}</span>
 							<time datetime={agent.stoppedAt}>{stoppedText(agent.stoppedAt, now, closed.timeZone)}</time>
 						</span>
-						{#if agent.resume?.state === 'failed'}
-							<span class="failed">接回失敗：{agent.resume.reason}</span>
-						{:else if agent.resume?.state === 'resuming'}
-							<span class="progress">接回中，等它出現在 Herdr…</span>
+						{#if agent.resume}
+							<span class={agent.resume.state === 'failed' ? 'failed' : 'progress'}>{closedResumeText(agent.resume)}</span>
 						{/if}
 					</button>
 				{/each}

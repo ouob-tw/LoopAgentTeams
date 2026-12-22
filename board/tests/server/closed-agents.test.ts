@@ -77,7 +77,7 @@ const closedOf = async (): Promise<ClosedAgent[]> => (await fixture.refresh(cook
 const ids = async () => (await closedOf()).map((agent) => agent.id);
 /** The board sees these agents in Herdr, then Herdr no longer lists them. */
 async function seeThenGone(...sessions: string[]) {
-	setHerdr(sessions.map((session) => herdrAgent(session, 'wA', session.endsWith('-codex') ? 'codex' : 'claude')));
+	setHerdr(sessions.map((session) => herdrAgent(session, 'wA', session.endsWith('-codex') ? 'codex' : session.endsWith('-agy') ? 'agy' : 'claude')));
 	await fixture.refresh(cookie);
 	setHerdr([]);
 }
@@ -613,13 +613,32 @@ test("a plain agent's 接回 with a message gives it to the resumed client as it
 	expect(await ids()).toEqual([]);
 });
 
-test('a message starting with /lat reaches a closed Codex agent as $lat; only white space is no message (#1007)', async () => {
-	await closedPlain('s-a-codex');
+for (const [client, lat] of [['claude', '/lat 繼續'], ['codex', '$lat 繼續'], ['agy', '/lat 繼續']]) {
+	test(`a message brings back a closed ${client} agent as typed, but for /lat to Codex; only white space is no message (#1007)`, async () => {
+		const session = `s-a-${client}`;
+		await closedPlain(session);
+		fixture.setHcom({ agents: [], exit: 1, stderr: 'no' });
+		// A leading dash goes behind a line break, or hcom takes it for an option.
+		for (const [typed, given] of [['/lat 繼續', lat], ['/compact', '/compact'], ['!ls -la', '!ls -la'], ['- 第一點', '\n- 第一點']]) {
+			expect((await resume(session, { text: typed })).status).toBe(502);
+			const { args } = resumeCalls().at(-1)!;
+			expect(args.slice(0, 2)).toEqual(['r', session]);
+			expect(args[args.indexOf('--hcom-prompt') + 1]).toBe(given);
+		}
+		expect((await resume(session, { text: ' \n' })).status).toBe(502);
+		expect(resumeCalls().at(-1)!.args).not.toContain('--hcom-prompt');
+	});
+}
+
+test("the page's own ID names the attempt in the sent log, and the same request again is not made twice (#1007)", async () => {
+	await closedPlain();
 	fixture.setHcom({ agents: [], exit: 1, stderr: 'no' });
-	expect((await resume('s-a-codex', { text: '/lat 繼續' })).status).toBe(502);
-	expect(resumeCalls().at(-1)!.args).toContain('$lat 繼續');
-	expect((await resume('s-a-codex', { text: ' \n' })).status).toBe(502);
-	expect(resumeCalls().at(-1)!.args).not.toContain('--hcom-prompt');
+	const id = '3f0c1f3e-7f0a-4c55-9a53-0a2f6f6f7a11';
+	expect((await resume('s-a', { text: '繼續', id })).status).toBe(502);
+	expect(sentLog().find((line) => line.kind === 'wake')).toMatchObject({ id, controllerId: 's-a', text: '繼續' });
+	expect((await resume('s-a', { text: '繼續', id })).status).toBe(409);
+	expect(resumeCalls()).toHaveLength(1);
+	expect((await resume('s-a', { text: '繼續', id: 'not-a-uuid' })).status).toBe(400);
 });
 
 test("a plain agent's 接回 that hcom could not confirm, and never shows up, is not made twice until given up (#1007)", async () => {
@@ -629,6 +648,7 @@ test("a plain agent's 接回 that hcom could not confirm, and never shows up, is
 	const pending = await resume('s-a', { text: '只做一次' });
 	expect(pending.status).toBe(200);
 	expect((await pending.json()).reason).toBeTruthy();
+	expect(await closedOf()).toMatchObject([{ id: 's-a', resume: { state: 'resuming', uncertain: true } }]);
 	await until(() => sentLog().find((line) => line.action === 'resume' && !line.ok), 15_000, 'the wait to run out');
 
 	const again = await resume('s-a', { text: '只做一次' });
