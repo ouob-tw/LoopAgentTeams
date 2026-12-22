@@ -1,5 +1,6 @@
 """Standalone Claude, Codex and Antigravity (agy) transcript readers."""
 
+import base64
 from datetime import datetime
 import json
 import os
@@ -333,7 +334,7 @@ def _claude_tool(block, time, cwd):
     return _tool(time, name, label, detail)
 
 
-def _claude_user_text(content):
+def _claude_text(content):
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -384,6 +385,28 @@ def _each_record(records, handle):
     return items, dropped
 
 
+def _claude_narration(block):
+    text = _text_field(block.get("thinking")) or ""
+    if not text.strip():
+        return None
+    signature = block.get("signature")
+    if isinstance(signature, str):
+        # Claude puts the block's label near the start of its base64 signature.
+        # Look only at the header, since the rest of the signature is opaque.
+        try:
+            header = base64.b64decode(signature[:44], validate=True)
+        except ValueError:
+            header = b""
+        label = re.search(rb"thinking|narration", header)
+        if label and label[0] == b"thinking":
+            return None
+    return text
+
+
+def _claude_display_text(time, text):
+    return {"kind": "assistant", "time": time, "text": text, "displayOnly": True}
+
+
 def _claude_items(records):
     tools, seen = {}, set()
 
@@ -396,23 +419,36 @@ def _claude_items(records):
         time, kind = _text_field(record.get("timestamp")), record.get("type")
         message = record.get("message") if isinstance(record.get("message"), dict) else {}
         content = message.get("content")
-        if kind == "assistant" and message.get("model") != "<synthetic>" and isinstance(content, list):
+        if kind == "assistant":
+            if message.get("model") == "<synthetic>":
+                if record.get("isApiErrorMessage") is True and (text := _claude_text(content)).strip():
+                    items.append(_claude_display_text(time, text))
+                return
+            if not isinstance(content, list):
+                return
             for block in content:
                 if not isinstance(block, dict):
                     continue
                 if block.get("type") == "text" and (_text_field(block.get("text")) or "").strip():
                     items.append({"kind": "assistant", "time": time, "text": block["text"]})
+                elif block.get("type") == "thinking" and (text := _claude_narration(block)):
+                    items.append(_claude_display_text(time, text))
                 elif block.get("type") == "tool_use":
                     item = _claude_tool(block, time, _text_field(record.get("cwd")))
                     tools[_text_field(block.get("id"))] = item
                     items.append(item)
+        elif kind == "system" and record.get("subtype") == "away_summary":
+            text = (_text_field(record.get("content")) or "").rstrip()
+            text = text.removesuffix(" (turn off recaps in /config)").rstrip()
+            if text:
+                items.append(_claude_display_text(time, f"離開摘要\n\n{text}"))
         elif kind == "user":
             if isinstance(content, list):
                 for block in content:
                     if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("is_error"):
                         if _text_field(block.get("tool_use_id")) in tools:
                             tools[block["tool_use_id"]]["error"] = True
-            text = _claude_user_text(content)
+            text = _claude_text(content)
             if not text.strip():
                 return
             if text.startswith("Stop hook feedback"):
@@ -428,7 +464,7 @@ def _claude_items(records):
             attached = attachment.get("type")
             if attached == "queued_command":
                 # Typed while the client was busy; recorded only here.
-                text = _claude_user_text(attachment.get("prompt"))
+                text = _claude_text(attachment.get("prompt"))
                 origin = attachment.get("origin")
                 human = isinstance(origin, dict) and origin.get("kind") == "human"
                 if attachment.get("commandMode") != "prompt" or not human or not text.strip():
@@ -785,7 +821,7 @@ def _above_label(text):
 
 def _name_cards(items, session_id, env):
     """Link historical label cards to their replies using the IDs and times in their reports (#975)."""
-    replies = [item for item in items if item["kind"] == "assistant"
+    replies = [item for item in items if item["kind"] == "assistant" and not item.get("displayOnly")
                and item["text"].rstrip().rpartition("\n")[2].startswith("DECIDE:")]
     if not any(_BARE_LABEL.fullmatch(item["text"].rstrip().rpartition("\n")[2]) for item in replies):
         return
@@ -829,8 +865,9 @@ def board_transcript(client, session_id, *, before=None, limit=TRANSCRIPT_PAGE_T
     Items are the person's messages (``user``), the controller's text replies
     (``assistant``) and one line per operation in between (``tool``), oldest
     first; each has ``seq``, its position in the whole conversation. A page holds
-    the last ``limit`` text items before ``before`` (the end when None) and every
-    operation after the first of them, so pages never overlap or leave a gap.
+    the last ``limit`` user messages and replies before ``before`` (the end when None),
+    plus operations and display-only text in that range, so pages never overlap
+    or leave a gap.
     ``before`` in the result is the cursor for the page just earlier, or None
     when this one starts the conversation. ``skipped`` counts unusable lines:
     ones that are not JSON objects, and records whose fields have the wrong types.
@@ -850,7 +887,8 @@ def board_transcript(client, session_id, *, before=None, limit=TRANSCRIPT_PAGE_T
         item["seq"] = seq
     _name_cards(items, session_id, env)
     end = len(items) if before is None else max(0, min(before, len(items)))
-    texts = [item["seq"] for item in items[:end] if item["kind"] != "tool"]
+    # Display-only text must not push replies off the latest page used to detect decisions.
+    texts = [item["seq"] for item in items[:end] if item["kind"] != "tool" and not item.get("displayOnly")]
     start = texts[-limit] if len(texts) > limit else 0
     return {
         "status": "ok",

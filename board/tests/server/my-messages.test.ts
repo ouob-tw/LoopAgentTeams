@@ -230,8 +230,8 @@ test('a broken, unreadable or deleted file is read through again and written ane
 	record(luna.session_id, alternating(240));
 	const file = await readAndKeep(luna.session_id);
 	const spoils = [
-		() => writeFileSync(file, '{"version":1,"last":'),
-		() => writeFileSync(file, JSON.stringify({ version: 1, last: 10, messages: [{ seq: 99, time: null, line: 'x' }] })),
+		() => writeFileSync(file, '{"version":2,"last":'),
+		() => writeFileSync(file, JSON.stringify({ version: 2, last: 10, messages: [{ seq: 99, time: null, line: 'x' }] })),
 		() => rmSync(file)
 	];
 	for (const spoil of spoils) {
@@ -270,4 +270,19 @@ test('a write cut short leaves no broken file: a half-written file beside it is 
 	expect(messagesOf(await mine(luna.session_id))).toHaveLength(120);
 	expect(transcriptReads(luna.session_id, calls)).toBe(1);
 	expect(readFileSync(file, 'utf8')).toBe(whole);
+});
+
+// A version 1 file was written before Claude's progress notes and recaps became items (#1018): its
+// positions below the newest page are stale, and that page may hold no user message to show it.
+test('a version 1 file whose positions shifted is not used', async () => {
+	const luna = await bind('alpha', 'kept-old-version');
+	record(luna.session_id, [...Array.from({ length: 60 }, (_, index) => line('user', `我說 ${index}`)), ...Array.from({ length: 60 }, (_, index) => line('assistant', `回覆 ${index}`))]);
+	const file = await readAndKeep(luna.session_id);
+	const stored = kept(file);
+	await restart(() => writeFileSync(file, JSON.stringify({ ...stored, version: 1, last: stored.last - 1, messages: stored.messages.map((message: { seq: number }) => ({ ...message, seq: Math.max(0, message.seq - 1) })) })));
+
+	const messages = messagesOf(await mine(luna.session_id));
+
+	expect(messages.map((message) => message.seq)).toEqual(Array.from({ length: 60 }, (_, index) => 59 - index));
+	expect(await eventually(() => kept(file).version, (version) => version === 2)).toBe(2);
 });
