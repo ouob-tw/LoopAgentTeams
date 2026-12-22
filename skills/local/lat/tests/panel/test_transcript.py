@@ -4,6 +4,7 @@ The samples in fixtures/ keep the record shapes of real Claude session and Codex
 files, with every piece of content replaced; whatever must never reach the board is
 marked SECRET.
 """
+import base64
 import json
 import os
 from pathlib import Path
@@ -194,6 +195,80 @@ class CodexResumeTests(TranscriptTestCase):
         self.assertEqual(page["current"]["model"], "resumed-model")
         self.assertEqual(page["usage"]["context"], 20)
         self.assertEqual(page["permission"]["approval"], "never")
+
+
+class ClaudeDisplayTextTests(TranscriptTestCase):
+    def write_records(self, records):
+        self.claude_file().write_text("".join(json.dumps(record) + "\n" for record in records))
+
+    def test_terminal_text_appears_in_order_and_private_thinking_stays_hidden(self):
+        def thinking(text, signature):
+            return {"type": "thinking", "thinking": text, "signature": signature}
+
+        narration = base64.b64encode(b"\x08\x04\x42\x09narration").decode()
+        private = base64.b64encode(b"\x08\x04\x42\x08thinking").decode()
+        self.write_records([
+            {"type": "assistant", "message": {"model": "claude-test", "content": [
+                thinking("先檢查設定。", narration),
+                {"type": "tool_use", "id": "read-1", "name": "Read", "input": {"file_path": "config.txt"}},
+                thinking("private text", private),
+                thinking("", narration),
+                thinking("另一段進度。", "unfamiliar!"),
+                {"type": "text", "text": "設定已確認。"},
+            ]}, "timestamp": "2026-12-22T00:00:01Z", "effort": "high"},
+            {"type": "system", "subtype": "turn_duration", "content": "hidden system record"},
+            {"type": "system", "subtype": "away_summary", "content": "已確認設定。 (turn off recaps in /config)"},
+            {"type": "assistant", "isApiErrorMessage": True, "message": {"model": "<synthetic>", "content": [
+                {"type": "text", "text": "API Error: Service unavailable"},
+            ]}},
+            {"type": "assistant", "message": {"model": "<synthetic>", "content": [
+                {"type": "text", "text": "No response requested."},
+            ]}},
+        ])
+
+        page = self.transcript("claude", CLAUDE_SESSION)
+        self.assertEqual([shown(item) for item in page["items"]], [
+            ("assistant", "先檢查設定。"),
+            ("tool", "讀檔：config.txt"),
+            ("assistant", "另一段進度。"),
+            ("assistant", "設定已確認。"),
+            ("assistant", "離開摘要\n\n已確認設定。"),
+            ("assistant", "API Error: Service unavailable"),
+        ])
+        self.assertEqual(page["current"], {"model": "claude-test", "effort": "high", "time": "2026-12-22T00:00:01Z"})
+
+    def test_trailing_progress_keeps_the_decision_on_its_page_and_report_on_its_reply(self):
+        reports = self.root / "reports"
+        reports.mkdir()
+        self.env["LAT_REPORTS_DIR"] = str(reports)
+        question = "選擇匯出格式。\n\nDECIDE:"
+        named = f"{question} D1 r1"
+        (reports / f"{CLAUDE_SESSION}.jsonl").write_text(json.dumps({
+            "tag": "DECIDE", "time": "2026-12-22T00:00:04Z", "message": named,
+        }) + "\n")
+        records = [{"type": "user", "message": {"content": f"問題 {i}"}} for i in range(50)]
+        records.extend([
+            {"type": "assistant", "timestamp": "2026-12-22T00:00:01Z", "message": {
+                "content": [{"type": "text", "text": question}],
+            }},
+            {"type": "assistant", "timestamp": "2026-12-22T00:00:02Z", "message": {
+                "content": [{"type": "thinking", "thinking": text}
+                            for text in [question, *(f"進度 {i}" for i in range(50))]],
+            }},
+            {"type": "system", "subtype": "away_summary", "content": "待選匯出格式。"},
+        ])
+        self.write_records(records)
+
+        latest = self.transcript("claude", CLAUDE_SESSION)
+        self.assertEqual(latest["before"], 1)
+        earlier = self.transcript("claude", CLAUDE_SESSION, "--before", latest["before"])
+        self.assertIsNone(earlier["before"])
+        joined = earlier["items"] + latest["items"]
+        self.assertEqual([item["seq"] for item in joined], list(range(103)))
+        self.assertEqual([item["text"] for item in joined], [
+            *(f"問題 {i}" for i in range(50)), named, question,
+            *(f"進度 {i}" for i in range(50)), "離開摘要\n\n待選匯出格式。",
+        ])
 
 
 class ClaudeSampleTests(TranscriptTestCase):

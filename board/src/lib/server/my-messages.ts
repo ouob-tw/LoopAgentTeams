@@ -38,6 +38,9 @@ interface Job {
 
 /** The folder under the board's state folder with one file per conversation. */
 const MY_MESSAGES_DIR = 'my-messages';
+/** Raised when item positions change, so kept files are read again. 2: Claude's progress notes, recaps
+ *  and API errors became items (#1018). */
+const CACHE_VERSION = 2;
 
 const seen = new Map<string, Seen>();
 const jobs = new Map<string, Job>();
@@ -169,7 +172,7 @@ const cachePath = (config: BoardConfig, key: string) => join(config.stateDir, MY
 async function load(path: string): Promise<Seen | undefined> {
 	try {
 		const stored = JSON.parse(await readFile(path, 'utf8'));
-		if (stored?.version !== 1 || !Number.isInteger(stored.last) || !Array.isArray(stored.messages) || (stored.revision !== undefined && typeof stored.revision !== 'string')) return undefined;
+		if (stored?.version !== CACHE_VERSION || !Number.isInteger(stored.last) || !Array.isArray(stored.messages) || (stored.revision !== undefined && typeof stored.revision !== 'string')) return undefined;
 		const messages = new Map<number, MyMessage>();
 		for (const message of stored.messages) {
 			if (!Number.isInteger(message?.seq) || message.seq < 0 || message.seq > stored.last || typeof message.line !== 'string' || (message.time !== null && typeof message.time !== 'string')) return undefined;
@@ -196,7 +199,7 @@ function keep(path: string, found: Seen): Promise<void> {
 async function save(path: string, found: Seen): Promise<void> {
 	try {
 		const messages = [...found.messages.values()].sort((a, b) => a.seq - b.seq);
-		await writeJsonAsync(path, { version: 1, last: found.last, revision: found.revision, messages });
+		await writeJsonAsync(path, { version: CACHE_VERSION, last: found.last, revision: found.revision, messages });
 	} catch (error) {
 		console.error(`my-messages: could not keep ${path}: ${error instanceof Error ? error.message : String(error)}`);
 	}

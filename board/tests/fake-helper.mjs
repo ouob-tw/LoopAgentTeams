@@ -263,7 +263,8 @@ function transcript() {
 		}
 	}
 	const end = given.before ? Math.min(Number(given.before[0]), items.length) : items.length;
-	const texts = items.slice(0, end).filter((item) => item.kind !== 'tool');
+	// Display-only text does not count towards a page's 50, as in the real helper.
+	const texts = items.slice(0, end).filter((item) => item.kind !== 'tool' && !item.displayOnly);
 	const start = texts.length > 50 ? texts[texts.length - 50].seq : 0;
 	let current = null;
 	try {

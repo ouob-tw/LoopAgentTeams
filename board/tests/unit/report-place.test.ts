@@ -38,6 +38,17 @@ const question = (time: string | null, askedIn: { time: string; message: string 
 	({ kind: 'question', key: 'q', time, question: { id: 'X-1', revision: 2 }, askedIn }) as unknown as InboxQuestion;
 const asking = (seq: number, time: string, revision = 2) => text(seq, time, `說明。\n\nDECIDE: X-1 r${revision} · 標題`);
 
+test('Claude progress and recaps cannot take the question or its report from the reply', () => {
+	const asked = question('2026-10-17T10:00:00Z');
+	const ended = '2026-10-17T10:05:00Z';
+	const progress = { ...asking(1, '2026-10-17T10:01:00Z'), displayOnly: true as const };
+	const recap = { ...asking(3, '2026-10-17T10:03:00Z'), displayOnly: true as const };
+	const shown = view([progress, asking(2, '2026-10-17T10:02:00Z'), recap]);
+	expect(questionPlace(shown, asked, ended)).toBe(2);
+	expect([...askingInView(shown, [asked]).keys()]).toEqual([2]);
+	expect(reportPlace(shown, { time: ended, message: 'An unmatched report' })).toBe(2);
+});
+
 test('a question is at the first text that asked its revision, never a near one', () => {
 	const asked = question('2026-10-17T10:00:00Z');
 	const ended = '2026-10-17T10:05:00Z';
