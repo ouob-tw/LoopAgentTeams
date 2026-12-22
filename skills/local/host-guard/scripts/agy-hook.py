@@ -26,6 +26,7 @@ import datetime
 import difflib
 import json
 import os
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -122,7 +123,7 @@ def claude_payload(agy):
                        tool_input=tool_input)
         if event == 'PostToolUse':
             payload['tool_response'] = {'output': agy.get('result', ''), 'error': agy.get('error', '')}
-            if name == 'ask_question' and (top := agy.get('rootConversationId')) and top != base['session_id']:
+            if (top := agy.get('rootConversationId')) and top != base['session_id']:
                 payload['agent_id'] = base['session_id']
         return payload
     if event == 'Stop':
@@ -278,6 +279,11 @@ def wanted_hooks(skills=SKILLS, home=None):
     """
     home = Path(home or Path.home())
     lat = handler(skills / 'lat/scripts/lat.py', ['session', 'hook', '--client', 'agy'], 120)
+    lat_post = [(CHANGES, lat)]
+    autostart = skills / 'lat/scripts/lat_autostart.py'
+    if autostart.is_file():
+        if question_tool := runpy.run_path(str(autostart)).get('QUESTION_TOOLS', {}).get('agy'):
+            lat_post.append((f'^{question_tool}$', lat))
     hooks = {
         'block-broadcast': {'PreToolUse': [
             (BASH, handler(skills / 'hcom-spawn/scripts/block-broadcast.py'))]},
@@ -288,7 +294,7 @@ def wanted_hooks(skills=SKILLS, home=None):
         'host-guard': {'PreToolUse': [
             (FILES, handler(skills / 'host-guard/scripts/host-guard.py', ['hook']))]},
         'lat-session': {'PreInvocation': [lat], 'PreToolUse': [(LAT_TOOLS, lat)],
-                        'PostToolUse': [(CHANGES, lat), ('^ask_question$', lat)], 'Stop': [lat]},
+                        'PostToolUse': lat_post, 'Stop': [lat]},
         'block-start-ack': {'PreToolUse': [
             (BASH, handler(skills / 'hcom-spawn/scripts/block-start-ack.py'))]},
     }

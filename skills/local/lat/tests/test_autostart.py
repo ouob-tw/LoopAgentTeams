@@ -231,11 +231,39 @@ class Autostart(unittest.TestCase):
                 self.assertEqual(self.tool(client, 'Write', sid='other', file_path=path, content='x\n' * 101).returncode, 2)
 
     def test_codex_async_card_answer_is_a_user_message(self):
-        self.say('codex', 'Fix the files')
-        payload = '[{"answer":"不用 LAT，直接改","question":"要為這次修改啟動 LAT 嗎？","questionItemId":"fixture"}]'
-        self.assertIn('turned off', self.say(
-            'codex', f'<send_user_message_question_reply>\n{payload}\n</send_user_message_question_reply>'))
-        self.assertEqual(self.tool('codex', 'Write', file_path='one', content='x\n' * 101).returncode, 0)
+        reply = dict(answer='不用 LAT，直接改', question='要為這次修改啟動 LAT 嗎？', questionItemId='fixture')
+        for sid, payload, prefix in [
+                ('array', [reply], ''),
+                ('object', reply, '# Context from my IDE setup:\nexample\n## My request for Codex:\n')]:
+            self.say('codex', 'Fix the files', sid=sid)
+            given = dict(sid=sid, file_path='one', content='x\n' * 101)
+            self.assertEqual(self.tool('codex', 'Write', **given).returncode, 2)
+            body = json.dumps(payload, ensure_ascii=False)
+            self.assertIn('turned off', self.say(
+                'codex', f'{prefix}<send_user_message_question_reply>\n{body}\n</send_user_message_question_reply>', sid=sid))
+            self.assertEqual(self.tool('codex', 'Write', **given).returncode, 0)
+
+    def test_codex_async_card_metadata_cannot_opt_out(self):
+        question = '要為這次修改啟動 LAT 嗎？'
+        start, skip = '啟動 LAT', '不用 LAT，直接改'
+        cases = [
+            ('review repro', [dict(question='要啟動 LAT 還是不用 LAT，直接改？', answer=start, questionItemId='fixture')]),
+            ('start', [dict(question=question, answer=start, questionItemId='fixture', options=[start, skip])]),
+            ('unrelated', [dict(question='How should I edit the file?', answer=skip, questionItemId='fixture')]),
+            ('malformed', 'broken JSON with 不用 LAT'),
+            ('missing answer', [dict(question=question, options=[start, skip], questionItemId='fixture')]),
+        ]
+        for index, (name, reply) in enumerate(cases):
+            with self.subTest(name=name):
+                sid = f'async{index}'
+                self.say('codex', 'Fix the files', sid=sid)
+                given = dict(sid=sid, file_path='one', content='x\n' * 101)
+                self.assertEqual(self.tool('codex', 'Write', **given).returncode, 2)
+                payload = json.dumps(reply, ensure_ascii=False) if isinstance(reply, list) else reply
+                result = self.say('codex', f'<send_user_message_question_reply>\n{payload}\n'
+                                  '</send_user_message_question_reply>', sid=sid)
+                self.assertEqual(self.tool('codex', 'Write', **given).returncode, 2, result)
+                self.assertNotIn('turned off', result)
 
     def test_install_adds_card_matcher_without_widening_other_hooks(self):
         old = 'Write|Edit|MultiEdit|apply_patch'

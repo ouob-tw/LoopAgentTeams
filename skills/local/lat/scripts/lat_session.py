@@ -922,6 +922,8 @@ def lat_handler(handler):
 
 
 def install(args):
+    from lat_autostart import QUESTION_TOOLS
+
     if args.client == 'agy':
         raise ValueError('Install agy hooks with host-guard/scripts/agy-hook.py install')
     path = (args.codex_home / 'hooks.json' if args.client == 'codex'
@@ -937,7 +939,7 @@ def install(args):
             previous = 'Bash'
         if event == 'PostToolUse':
             previous = matcher
-            matcher += '|AskUserQuestion' if args.client == 'claude' else '|request_user_input'
+            matcher += '|' + QUESTION_TOOLS[args.client]
         groups = hooks.setdefault(event, [])
         owned = [(g, h) for g in groups for h in g['hooks'] if lat_handler(h)]
         if len(owned) > 1:

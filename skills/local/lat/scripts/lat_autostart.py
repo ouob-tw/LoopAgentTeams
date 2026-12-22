@@ -37,6 +37,7 @@ ORDER = re.compile(r'幫我|請(?!問)|麻煩|順便|你去|給我|我要|我想
 FILES, LINES, NEAR_LINES = 3, 100, 80  # What a conversation may change without LAT, and when to say so.
 START_LAT, SKIP_LAT = '啟動 LAT', '不用 LAT，直接改'
 LAT_QUESTION = '要為這次修改啟動 LAT 嗎？'
+QUESTION_TOOLS = {'claude': 'AskUserQuestion', 'codex': 'request_user_input', 'agy': 'ask_question'}
 EDIT_TOOLS = {'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch'}
 CHANGE_TOOLS = EDIT_TOOLS | {'Agent', 'Task'}
 AUTOMATION = re.compile(r'auto(?:chk)?-[\w]+-[\w-]+')  # The board's runTag and reviewTag.
@@ -348,15 +349,14 @@ def opt_out(session_file):
 
 
 def question_answer(client, payload, session_file):
-    """Use the structured reply from the native card, never the model's tool arguments as consent."""
-    if not user_facing(payload) or automated():
+    """Use the selected answer from a blocking native card."""
+    if payload.get('tool_name') != QUESTION_TOOLS[client] or not user_facing(payload) or automated():
         return
-    tool = payload.get('tool_name')
     response = payload.get('tool_response')
-    if (client, tool) == ('claude', 'AskUserQuestion') and isinstance(response, dict):
-        answers = response.get('answers')
+    if client == 'claude':
+        answers = response.get('answers') if isinstance(response, dict) else None
         opted_out = isinstance(answers, dict) and answers.get(LAT_QUESTION) == SKIP_LAT
-    elif (client, tool) in (('agy', 'ask_question'), ('codex', 'request_user_input')):
+    else:
         arguments = payload.get('tool_input')
         questions = arguments.get('questions') if isinstance(arguments, dict) else None
         if not isinstance(questions, list) or len(questions) != 1 or not isinstance(questions[0], dict):
@@ -375,8 +375,6 @@ def question_answer(client, payload, session_file):
                 opted_out = answers.get(question.get('id')) == {'answers': [SKIP_LAT]}
             except (AttributeError, TypeError, ValueError):
                 return
-    else:
-        return
     if not opted_out:
         return
     folder = lat_folder(root(payload.get('cwd')))
@@ -385,13 +383,35 @@ def question_answer(client, payload, session_file):
             hookEventName='PostToolUse', additionalContext=opt_out(session_file))), ensure_ascii=False))
 
 
+def codex_async_opt_out(text):
+    """Return None for ordinary messages and otherwise check only the selected LAT card answer."""
+    text = text.strip()
+    if text.startswith('# Context from my IDE setup:\n'):
+        text = text.rpartition('\n## My request for Codex:\n')[2].strip()
+    opening = '<send_user_message_question_reply>'
+    closing = '</send_user_message_question_reply>'
+    if not text.startswith('<send_user_message_question_reply'):
+        return None
+    if not text.startswith(opening) or not text.endswith(closing):
+        return False
+    try:
+        replies = json.loads(text[len(opening):-len(closing)])
+    except ValueError:
+        return False
+    if isinstance(replies, dict):
+        replies = [replies]
+    if not isinstance(replies, list) or len(replies) != 1 or not isinstance(replies[0], dict):
+        return False
+    reply = replies[0]
+    return (reply.get('question') == LAT_QUESTION and reply.get('answer') == SKIP_LAT
+            and isinstance(reply.get('questionItemId'), str) and bool(reply['questionItemId']))
+
+
 def ask_to_start(client, workspace):
     start = f'If the user chooses {START_LAT}, run `{activate_command(client, workspace)}`.'
-    tool = {
-        'claude': 'AskUserQuestion',
-        'agy': 'ask_question',
-        'codex': 'request_user_input if available in the current mode, otherwise request_user_input_async if available',
-    }[client]
+    tool = QUESTION_TOOLS[client]
+    if client == 'codex':
+        tool += ' if available in the current mode, otherwise request_user_input_async if available'
     return (f'Ask the user with {tool}. Ask exactly "{LAT_QUESTION}" '
             f'as a single-choice question with exactly these two option labels in this order: "{START_LAT}" and "{SKIP_LAT}". '
             f'Wait for the answer before choosing how to proceed. {start} '
@@ -667,6 +687,8 @@ def prompt(client, payload, session_file):
         return
     if (folder / 'autostart-off').exists():
         return save(session_file, pending=False, bases={}) if load(session_file) else None
+    if client == 'codex' and (skip := codex_async_opt_out(text)) is not None:
+        return context(opt_out(session_file)) if skip else None
     if OPT_OUT.search(unicodedata.normalize('NFKC', text)):
         return context(opt_out(session_file))
     state = load(session_file)
