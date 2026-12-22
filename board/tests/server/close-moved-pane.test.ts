@@ -34,13 +34,17 @@ beforeAll(async () => {
 	for (const client of CLIENTS) {
 		writeFileSync(join(fixture.dir, 'bin', client), `for (const file of (process.env.HOLD ?? '').split(':').filter(Boolean)) require('node:fs').openSync(file, 'a'); console.log(process.pid); setInterval(() => {}, 1e6);`);
 	}
+	// As Codex's own: a Node program whose one child is the native program, with the same arguments
+	// (EXTRA: one more). The agy one stands for an agy with another under it.
 	mkdirSync(join(fixture.dir, 'bin', 'launch'));
-	writeFileSync(
-		join(fixture.dir, 'bin', 'launch', 'codex'),
-		`const child = require('node:child_process').spawn(process.execPath, process.argv.slice(2), { stdio: ['ignore', 'inherit', 'ignore'] });
-		child.on('exit', () => process.exit());
-		process.on('SIGTERM', () => child.kill());`
-	);
+	for (const client of ['codex', 'agy']) {
+		writeFileSync(
+			join(fixture.dir, 'bin', 'launch', client),
+			`const child = require('node:child_process').spawn(process.execPath, [...process.argv.slice(2), ...(process.env.EXTRA ? [process.env.EXTRA] : [])], { argv0: '${client}', stdio: ['ignore', 'inherit', 'ignore'] });
+			child.on('exit', () => process.exit());
+			process.on('SIGTERM', () => child.kill());`
+		);
+	}
 	writeFileSync(
 		join(fixture.dir, 'bin', 'hcom'),
 		`const child = require('node:child_process').spawn(process.execPath, [require('node:path').join(__dirname, process.argv[3]), ...process.argv.slice(4)], { stdio: ['ignore', 'inherit', 'ignore'] });
@@ -140,6 +144,9 @@ const closes = () => lines('herdr-calls.jsonl').filter((call) => call[1] === 'cl
 async function expectRefused(result: Awaited<ReturnType<typeof close>>, ...pids: number[]) {
 	expect(result.body.ok).toBe(false);
 	expect(result.body.reason).toContain('沒有關閉');
+	// Whatever stops it, the user is told how to get the card closed, and never to end something by PID.
+	expect(result.body.reason).toMatch(/再按一次關閉|再關閉一次/);
+	expect(result.body.reason).not.toMatch(/kill|分不出來就都留著/);
 	expect(closes()).toEqual([]);
 	expect(lines('hcom-calls.jsonl')).toEqual([]);
 	for (const pid of pids) expect(alive(pid)).toBe(true);
@@ -298,21 +305,95 @@ test('a client of another kind beside it in the pane: it is not closed', async (
 	await expectRefused(await close(), own.client, beside.client);
 });
 
+/** A client under a parent of its own kind that names the controller's conversation; the client has `conversation` open. */
+async function nested(client: 'codex' | 'agy', conversation: string, extra = ''): Promise<{ parent: number; child: number }> {
+	const parent = spawn(NODE, [join(fixture.dir, 'bin', 'launch', client), join(fixture.dir, 'bin', client), ...resuming(client, controller.session_id)], { env: { PATH: process.env.PATH ?? '', HOLD: heldFile(client, conversation)!, EXTRA: extra }, stdio: ['ignore', 'pipe', 'ignore'] });
+	ptys.push(parent);
+	let printed = '';
+	parent.stdout!.on('data', (chunk) => (printed += chunk));
+	await until(() => printed.includes('\n'), 5_000, 'the client under its parent');
+	for (const pid of [parent.pid!, Number(printed)]) show(pid);
+	return { parent: parent.pid!, child: Number(printed) };
+}
+
 test('a Codex under its launcher, which names the conversation and holds nothing, is closed', async () => {
 	await delivered('codex');
-	// The launcher is a `codex` of its own that starts the client under it, as `node …/bin/codex` does.
-	const launcher = spawn(NODE, [join(fixture.dir, 'bin', 'launch', 'codex'), join(fixture.dir, 'bin', 'codex'), 'resume', controller.session_id], { env: { PATH: process.env.PATH ?? '', HOLD: heldFile('codex', controller.session_id)! }, stdio: ['ignore', 'pipe', 'ignore'] });
-	ptys.push(launcher);
-	let printed = '';
-	launcher.stdout!.on('data', (chunk) => (printed += chunk));
-	await until(() => printed.includes('\n'), 5_000, 'the client under its launcher');
-	show(launcher.pid!);
-	show(Number(printed));
-	setHerdr([{ pane: PANE, client: 'codex', pty: launcher.pid! }]);
+	const { parent, child } = await nested('codex', controller.session_id);
+	setHerdr([{ pane: PANE, client: 'codex', pty: parent }]);
 	const { body } = await close();
 	expect(body.reason).toBeNull();
 	expect(closes()).toEqual([['pane', 'close', PANE]]);
-	expect(alive(Number(printed))).toBe(false);
+	expect(alive(child)).toBe(false);
+});
+
+for (const [what, client, extra] of [
+	['an agy', 'agy', ''],
+	['a Codex that is not the launcher of the one under it', 'codex', '--other']
+] as const) {
+	for (const holds of ['another conversation', 'this conversation']) {
+		test(`${what} names the conversation and one under it has ${holds} open: the outer one still counts, nothing is closed`, async () => {
+			await delivered(client);
+			const { parent, child } = await nested(client, holds === 'this conversation' ? controller.session_id : randomUUID(), extra);
+			setHerdr([{ pane: PANE, client, pty: parent }]);
+			const refused = await close();
+			await expectRefused(refused, parent, child);
+			expect(refused.body.reason).toContain(`PID ${parent}`);
+		});
+	}
+}
+
+/** Ends a client as its user would, and waits until it is gone. */
+async function endNormally(own: { pty: number; client: number }) {
+	process.kill(own.pty, 'SIGTERM');
+	await until(() => !alive(own.client) && !alive(own.pty), 5_000, 'the client to end');
+}
+
+test('one client with several conversations: its tab is named, and once the user closed it in Herdr the card closes', async () => {
+	await delivered('codex');
+	const both = await startClient('codex', [], controller.session_id, { files: [heldFile('codex', randomUUID())!] });
+	setHerdr([{ pane: PANE, client: 'codex', pty: both.pty }]);
+	const refused = await close();
+	expect(refused.body.reason).toBe(`Herdr 工作區「Beta」的分頁「mimi」（PID ${both.client}）除了這段對話，還開著別的對話，所以沒有關閉。等裡面的對話都做完，請自己在 Herdr 關掉那個分頁，再按一次關閉。`);
+	await expectRefused(refused, both.client);
+
+	await endNormally(both);
+	setHerdr([]);
+	expect((await close()).body.reason).toBeNull();
+	expect(await onRoster()).toBe(false);
+});
+
+for (const inHerdr of [true, false]) {
+	test(`a client nothing tells the conversation of, ${inHerdr ? 'in a Herdr tab' : 'outside Herdr'}: it is described, and once it ended the card closes`, async () => {
+		await delivered('agy');
+		const unknown = await startClient('agy', [], null);
+		setHerdr(inHerdr ? [{ pane: PANE, client: 'agy', pty: unknown.pty }] : []);
+		const refused = await close();
+		const [, started] = /，(\d+\/\d+ \d\d:\d\d) 啟動/.exec(refused.body.reason!)!;
+		const taipei = (ago: number) => {
+			const at = new Date(Date.now() + 8 * 3_600_000 - ago * 60_000);
+			return `${at.getUTCMonth() + 1}/${at.getUTCDate()} ${String(at.getUTCHours()).padStart(2, '0')}:${String(at.getUTCMinutes()).padStart(2, '0')}`;
+		};
+		expect([taipei(0), taipei(1)]).toContain(started);
+		expect(refused.body.reason).toBe(
+			`有 1 個 Agy 看不出在跑哪段對話，可能就是它，所以沒有關閉：資料夾 ${process.cwd()}，${started} 啟動，${inHerdr ? '在 Herdr 工作區「Beta」的分頁「mimi」' : '不在 Herdr 的分頁裡'}（PID ${unknown.client}）。是你開的，就讓它正常結束，再按一次關閉；不確定就別動它，卡片先留著。`
+		);
+		await expectRefused(refused, unknown.client);
+
+		await endNormally(unknown);
+		setHerdr([]);
+		expect((await close()).body.reason).toBeNull();
+		expect(await onRoster()).toBe(false);
+	});
+}
+
+test('an unknown client does not stop the close of a controller whose own client is found', async () => {
+	await delivered('agy');
+	const own = await startClient('agy', [], controller.session_id);
+	const unknown = await startClient('agy', [], null);
+	setHerdr([{ pane: PANE, client: 'agy', pty: own.pty }]);
+	expect((await close()).body.reason).toBeNull();
+	expect(closes()).toEqual([['pane', 'close', PANE]]);
+	expect(alive(unknown.client)).toBe(true);
 });
 
 for (const [what, client, start] of [
@@ -405,7 +486,7 @@ test('another run took its place in the same pane between the two looks: refused
 	const plan = JSON.parse(readFileSync(file, 'utf8'));
 	writeFileSync(file, JSON.stringify({ ...plan, swapLinks: { remove: join(processes(), String(own.client)), add: [`/proc/${next.client}`, join(processes(), String(next.client))] } }));
 	const refused = await close();
-	expect(refused.body.reason).toContain('剛剛換了');
+	expect(refused.body.reason).toContain('它剛剛換了分頁或程序，所以沒有關閉。請再按一次關閉。');
 	expect(closes().filter((call) => call[2] === PANE)).toEqual([]);
 	expect(panesNow()).toContain(PANE);
 	expect(panesNow()).not.toContain('wC:p-new3');

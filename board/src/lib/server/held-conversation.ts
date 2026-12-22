@@ -7,14 +7,15 @@
 // and what cannot be told is never taken for ended. Only /proc/<pid>/cmdline, stat, children and fd are read, never environ.
 import { readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { TIME_ZONE } from '../board/automation.ts';
 import type { Board } from './board.ts';
-import { startTicks } from './client-exit.ts';
+import { startedAt, startTicks } from './client-exit.ts';
 import { isOwnPane, type BoardConfig } from './config.ts';
 import { listAgents, type HcomAgent } from './hcom.ts';
 import { listHerdrAgents, paneProcess, type HerdrAgent } from './herdr.ts';
 import { isConnected } from './paused.ts';
 import { isClient } from './process-hooks.ts';
-import { argvOf, RETRY, stillRuns, tell, tree, UNSURE_PLACE, type Act, type ProcessRun } from './untracked-stop.ts';
+import { argvOf, RETRY, stillRuns, tell, tree, type Act, type ProcessRun } from './untracked-stop.ts';
 
 interface Target {
 	id: string;
@@ -22,14 +23,17 @@ interface Target {
 }
 
 /** What a client process is to the conversation: `holds` it open (and maybe others too, `open`), has
- *  only `other` ones open, is the `launcher` of a client that tells (Codex under Node), or a
+ *  only `other` ones open, is the `launcher` of a Codex (`launcherOf`), or a
  *  `service` with no conversation of its own (`codex app-server`, which opens the file of one it
  *  runs like any other). `named`: only its command line or an unknown file of its names it.
  *  `unknown`: nothing tells which it runs. */
 type State = 'holds' | 'other' | 'launcher' | 'service' | 'named' | 'unknown';
 interface ClientProcess extends ProcessRun {
+	argv: string[];
 	state: State;
 	open: string[];
+	/** The client a `launcher` runs: what that one is counts for both. */
+	runs?: number;
 }
 
 const CLIENTS = ['claude', 'codex', 'agy'];
@@ -76,8 +80,29 @@ function conversationsOf({ pid, ticks }: ProcessRun, { id, client }: Target, cla
 	return { open: [...open], named };
 }
 
+/** Whether this Codex command line runs `app-server`: its first word after Codex's own options. One
+ *  with an option not known here is not taken for it. */
+export function isAppServer(argv: string[]): boolean {
+	const words = argv.slice(basename(argv[0] ?? '') === 'codex' ? 1 : 2);
+	for (let at = 0; at < words.length; at++) {
+		if (['-c', '--config', '--enable', '--disable'].includes(words[at])) at++;
+		else if (!/^--(?:config|enable|disable)=/.test(words[at])) return words[at] === 'app-server';
+	}
+	return false;
+}
+
+/** The client this process is the launcher of: Codex's program under Node or Bun, whose one child is
+ *  the native Codex with the very same arguments (as all 20 running here were, 2026-12-22). Undefined
+ *  for any other process, whatever runs under it. */
+function launcherOf({ pid, argv }: ClientProcess, found: Map<number, ClientProcess>): number | undefined {
+	if (!['node', 'bun'].includes(basename(argv[0])) || basename(argv[1] ?? '') !== 'codex') return undefined;
+	const children = readdirSync(`/proc/${pid}/task`).flatMap((thread) => readFileSync(`/proc/${pid}/task/${thread}/children`, 'utf8').split(' ').filter(Boolean).map(Number));
+	const child = children.length === 1 ? found.get(children[0]) : undefined;
+	return child && basename(child.argv[0]) === 'codex' && JSON.stringify(child.argv.slice(1)) === JSON.stringify(argv.slice(2)) ? child.pid : undefined;
+}
+
 function look(pid: number, argv: string[], target: Target, claudeSessionsDir: string): ClientProcess {
-	const run = { pid, ticks: startTicks(pid).ticks };
+	const run = { pid, ticks: startTicks(pid).ticks, argv };
 	const byName = argv.includes(target.id);
 	try {
 		const { open, named } = conversationsOf(run, target, claudeSessionsDir);
@@ -91,7 +116,7 @@ function look(pid: number, argv: string[], target: Target, claudeSessionsDir: st
 		return { ...run, open: [], state: byName ? 'named' : 'unknown' };
 	}
 	if (byName) return { ...run, open: [], state: 'named' };
-	return { ...run, open: [], state: target.client === 'codex' && argv.includes('app-server') ? 'service' : 'unknown' };
+	return { ...run, open: [], state: target.client === 'codex' && isAppServer(argv) ? 'service' : 'unknown' };
 }
 
 /** Every process of this client on the host, this user's. Throws when that cannot be told. */
@@ -110,10 +135,11 @@ function clientsOnHost(target: Target, { claudeSessionsDir, processesDir }: Boar
 			if (!ended(error)) throw error;
 		}
 	}
-	for (const client of found.values()) {
-		if (client.open.length || !['named', 'unknown'].includes(client.state)) continue;
+	for (const client of target.client === 'codex' ? found.values() : []) {
+		if (client.open.length) continue;
 		try {
-			if (tree(client.pid).some((pid) => ['holds', 'other', 'service'].includes(found.get(pid)?.state ?? ''))) client.state = 'launcher';
+			const runs = launcherOf(client, found);
+			if (runs !== undefined) Object.assign(client, { state: 'launcher', runs });
 		} catch (error) {
 			if (!ended(error)) throw error;
 			found.delete(client.pid);
@@ -128,8 +154,29 @@ export interface HeldClient {
 	shellPid: number | null;
 	processes: ProcessRun[];
 	linked: string[];
+	/** Clients nothing told the conversation of while this one had it open: not it, then. */
+	unknown: ProcessRun[];
 }
 
+const CLIENT_NAME: Record<string, string> = { claude: 'Claude', codex: 'Codex', agy: 'Agy' };
+/** The tab as Herdr shows it; its pane's ID when it has no name. */
+const tabOf = (agent: HerdrAgent) => `Herdr ${agent.workspaceLabel ? `工作區「${agent.workspaceLabel}」的` : ''}分頁「${agent.tabPlace?.label || agent.pane}」`;
+/** Where a process runs and since when, or that it cannot be read (it may have ended meanwhile). */
+function folderOf(pid: number, { trustFiles: { home } }: BoardConfig): string {
+	try {
+		const folder = readlinkSync(`/proc/${pid}/cwd`);
+		return `資料夾 ${home && (folder === home || folder.startsWith(`${home}/`)) ? `~${folder.slice(home.length)}` : folder}`;
+	} catch {
+		return '資料夾讀不到';
+	}
+}
+function startOf(pid: number): string {
+	try {
+		return new Date(startedAt(pid)).toLocaleString('zh-TW', { timeZone: TIME_ZONE, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+	} catch {
+		return '時間不明';
+	}
+}
 const pidsOf = (clients: ProcessRun[]) => clients.map(({ pid }) => pid).join('、');
 /** hcom's entries of the conversation on its link: name and pane. */
 const linksOf = (agents: HcomAgent[], id: string) => agents.filter((agent) => agent.sessionId === id && isConnected(agent)).map((agent) => `${agent.name} ${agent.pane ?? ''}`).sort();
@@ -147,11 +194,11 @@ export const sameClient = (one: HeldClient, other: HeldClient) => {
  */
 export async function findHeld(board: Board, target: Target, act: Act): Promise<HeldClient | { gone: true } | { refuse: string }> {
 	const { config } = board;
-	const refuse = (why: string, next = UNSURE_PLACE) => ({ refuse: tell(why, act, next) });
-	if (!CLIENTS.includes(target.client)) return refuse(`看板認不出 ${target.client || '這個 client'} 在跑哪段對話`);
+	const refuse = (why: string, next = RETRY) => ({ refuse: tell(why, act, next) });
+	if (!CLIENTS.includes(target.client)) return { refuse: `看板認不出 ${target.client || '這個 client'} 在跑哪段對話，所以沒有關閉。請自己結束它；回報滿 7 天封存後，卡片會自己離開。` };
 	const [herdr, hcom, { paused }] = await Promise.all([listHerdrAgents(config), listAgents(config), board.sources()]);
-	if (!herdr.ok) return refuse(herdr.reason, RETRY);
-	if (!hcom.ok) return refuse(hcom.reason, RETRY);
+	if (!herdr.ok) return refuse(herdr.reason);
+	if (!hcom.ok) return refuse(hcom.reason);
 	const infos = await Promise.all(herdr.agents.filter((agent) => agent.client === target.client).map(async (agent) => ({ agent, info: await paneProcess(config, agent.pane) })));
 	let onHost: Map<number, ClientProcess>;
 	const places: { agent: HerdrAgent; shellPid: number | null; pids: number[] }[] = [];
@@ -181,33 +228,40 @@ export async function findHeld(board: Board, target: Target, act: Act): Promise<
 			places.push({ agent, shellPid: info.shellPid, pids });
 		}
 	} catch (error) {
-		return refuse(`看不出它的程序還在不在（${(error as Error).message}）`, RETRY);
+		return refuse(`看不出它的程序還在不在（${(error as Error).message}）`);
 	}
 	const clients = [...onHost.values()];
 	const holders = clients.filter(({ state }) => state === 'holds');
-	const named = clients.filter(({ state }) => state === 'named');
-	if (named.length) return refuse(`有程序可能還在跑這段對話，但確認不了（PID ${pidsOf(named)}）`);
+	/** A process as the user can recognise it. */
+	const about = ({ pid }: ProcessRun) => {
+		const place = places.find(({ pids }) => pids.includes(pid));
+		return `${folderOf(pid, config)}，${startOf(pid)} 啟動，${place ? `在 ${tabOf(place.agent)}` : '不在 Herdr 的分頁裡'}（PID ${pid}）`;
+	};
+	const unsure = clients.filter(({ state }) => state === 'named' || (!holders.length && state === 'unknown'));
+	if (unsure.length) {
+		return { refuse: `有 ${unsure.length} 個 ${CLIENT_NAME[target.client]} 看不出在跑哪段對話，可能就是它，所以沒有關閉：${unsure.map(about).join('；')}。是你開的，就讓它正常結束，再按一次關閉；不確定就別動它，卡片先留著。` };
+	}
 	if (!holders.length) {
-		const unknown = clients.filter(({ state }) => state === 'unknown');
-		if (unknown.length) return refuse(`有 ${target.client} 程序看不出在跑哪段對話（PID ${pidsOf(unknown)}），不能確定不是它`);
-		if (linksOf(hcom.agents, target.id).length) return refuse('hcom 說這段對話還在執行，但找不到它的程序');
-		if (herdr.agents.some((agent) => agent.sessionId === target.id)) return refuse('Herdr 說這段對話還在執行，但找不到它的程序');
-		if (paused.has(target.id)) return refuse('它暫停通訊中，窗格還在，但找不到它的程序');
+		const linked = hcom.agents.find((agent) => agent.sessionId === target.id && isConnected(agent));
+		if (linked) return { refuse: `hcom 還列著這段對話，但找不到它的程序，所以沒有關閉。請稍後再按一次關閉；一直這樣，就在終端機執行 hcom stop ${linked.name}，再按一次關閉。` };
+		const shown = herdr.agents.find((agent) => agent.sessionId === target.id);
+		if (shown) return { refuse: `${tabOf(shown)}還列著這段對話，但找不到它的程序，所以沒有關閉。請看那個分頁，確定結束了就自己關掉它，再按一次關閉。` };
+		if (paused.has(target.id)) return { refuse: `它暫停通訊中，但找不到它的程序，所以沒有關閉。請到 Herdr 看它原本的分頁，確定結束了就自己關掉它，再按一次關閉。` };
 		return { gone: true };
 	}
-	const which = `它的程序還在執行（PID ${pidsOf(holders)}）`;
 	const mine = places.filter(({ pids }) => holders.some(({ pid }) => pids.includes(pid)));
-	const panes = mine.map(({ agent }) => agent.pane);
-	if (holders.length > 1 || mine.length > 1) return refuse(`有 ${holders.length} 個程序在跑這段對話（PID ${pidsOf(holders)}${panes.length ? `，窗格 ${panes.join('、')}` : ''}）`);
+	if (mine.some(({ agent }) => isOwnPane(config, agent.pane))) return refuse('它在看板自己所在的窗格裡', (again) => `不要結束它或關掉看板的窗格，看板會一起停。請先把看板改到別的窗格執行，${again}`);
+	if (holders.length > 1 || mine.length > 1) return { refuse: `這段對話同時有 ${holders.length} 個程序在跑，所以沒有關閉：${holders.map(about).join('；')}。請把多開的正常結束，只留一個或全部結束，再按一次關閉。` };
 	const [holder] = holders;
-	if (holder.open.length > 1) return refuse(`${which}，但同一個程序還開著別的對話`);
 	if (!mine.length) {
-		if (unreadPanes.length) return refuse(`${which}，但有窗格讀不到（${unreadPanes[0]}）`, RETRY);
-		return refuse(`${which}，但不在 Herdr 的任何窗格裡`, (again) => `請到執行它的終端機結束它，${again}`);
+		if (unreadPanes.length) return refuse(`它的程序還在執行（PID ${holder.pid}），但有窗格讀不到（${unreadPanes[0]}）`);
+		return { refuse: `它還在執行，但看板找不到能關的分頁，所以沒有關閉：${about(holder)}。請到執行它的地方讓它正常結束，再按一次關閉。` };
 	}
 	const [{ agent, shellPid, pids }] = mine;
 	const { pane } = agent;
-	if (isOwnPane(config, pane)) return refuse('它在看板自己所在的窗格裡', (again) => `不要結束它或關掉看板的窗格，看板會一起停。請先把看板改到別的窗格執行，${again}`);
+	const tab = `${tabOf(agent)}（PID ${holder.pid}）`;
+	const closeItself = '請自己在 Herdr 關掉那個分頁，再按一次關閉。';
+	if (holder.open.length > 1) return { refuse: `${tab}除了這段對話，還開著別的對話，所以沒有關閉。等裡面的對話都做完，${closeItself}` };
 	let others: boolean;
 	try {
 		// Another client of the same kind may have a conversation of its own, whoever started it; one of
@@ -217,7 +271,7 @@ export async function findHeld(board: Board, target: Target, act: Act): Promise<
 			if (pid === holder.pid) return false;
 			try {
 				const client = onHost.get(pid);
-				if (client) return client.state !== 'launcher' || !tree(pid).includes(holder.pid);
+				if (client) return client.runs !== holder.pid;
 				if (under.includes(pid)) return false;
 				const argv = argvOf(pid);
 				return CLIENTS.some((kind) => isClient(argv, kind));
@@ -228,21 +282,21 @@ export async function findHeld(board: Board, target: Target, act: Act): Promise<
 			}
 		});
 	} catch (error) {
-		return refuse(`看不出窗格 ${pane} 裡有哪些程序（${(error as Error).message}）`, RETRY);
+		return refuse(`看不出 ${tab}裡有哪些程序（${(error as Error).message}）`);
 	}
 	const shared =
 		others ||
 		(agent.sessionId !== null && agent.sessionId !== target.id) ||
 		herdr.agents.some((other) => other !== agent && other.pane === pane) ||
 		hcom.agents.some((other) => other.pane === pane && other.sessionId !== target.id && isConnected(other));
-	if (shared) return refuse(`${which}，但它的窗格 ${pane} 裡還有別的對話`);
+	if (shared) return { refuse: `${tab}裡還有別的 Agent，所以沒有關閉。等裡面都做完，${closeItself}` };
 	const processes = pids.flatMap((pid) => onHost.get(pid) ?? []).map(({ pid, ticks }) => ({ pid, ticks }));
-	return { pane, shellPid, processes, linked: linksOf(hcom.agents, target.id) };
+	return { pane, shellPid, processes, linked: linksOf(hcom.agents, target.id), unknown: clients.filter(({ state }) => state === 'unknown').map(({ pid, ticks }) => ({ pid, ticks })) };
 }
 
 /** Whether no client may have the conversation open now that `closed` has ended: null then, otherwise
  *  why that cannot be said. hcom and Herdr go on listing an ended client for seconds, so what they
- *  list as before does not count; anything new does. */
+ *  list as before does not count, nor does a client unknown before; anything new does. */
 export async function whyNotOver(board: Board, target: Target, closed: HeldClient): Promise<string | null> {
 	const [herdr, hcom] = await Promise.all([listHerdrAgents(board.config), listAgents(board.config)]);
 	if (!herdr.ok) return herdr.reason;
@@ -250,7 +304,9 @@ export async function whyNotOver(board: Board, target: Target, closed: HeldClien
 	if (linksOf(hcom.agents, target.id).some((entry) => !closed.linked.includes(entry))) return 'hcom 說這段對話又在別處執行';
 	if (herdr.agents.some((agent) => agent.sessionId === target.id && agent.pane !== closed.pane)) return 'Herdr 說這段對話又在別的窗格執行';
 	try {
-		const left = [...clientsOnHost(target, board.config).values()].filter(({ state }) => ['holds', 'named', 'unknown'].includes(state));
+		const left = [...clientsOnHost(target, board.config).values()].filter(
+			({ state, pid, ticks }) => state === 'holds' || state === 'named' || (state === 'unknown' && !closed.unknown.some((before) => before.pid === pid && before.ticks === ticks))
+		);
 		return left.length ? `還有程序在跑這段對話，或看不出在跑哪段（PID ${pidsOf(left)}）` : null;
 	} catch (error) {
 		return `看不出還有沒有程序在跑它（${(error as Error).message}）`;

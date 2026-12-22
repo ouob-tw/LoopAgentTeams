@@ -75,6 +75,42 @@ for (const state of ['idle', 'closed'] as const) {
 	}, 60_000);
 }
 
+test.skipIf(!CHROME)('a close stopped by a client nothing tells the conversation of says so on the page, and works once that client ended', async () => {
+	fixture = await startFixture({});
+	const cookie = await fixture.login();
+	const id = randomUUID();
+	const { workspace } = fixture.bound('proj', 'mimi');
+	fixture.report(id, { tag: 'DONE', summary: '做完了', hcom_name: 'mimi', client: 'agy', workspace });
+	fixture.setHcom({ agents: [] });
+	mkdirSync(join(fixture.dir, 'bin'));
+	writeFileSync(join(fixture.dir, 'bin', 'agy'), `console.log('up'); setInterval(() => {}, 1e6);`);
+	agy = spawn(NODE, [join(fixture.dir, 'bin', 'agy')], { stdio: ['ignore', 'pipe', 'ignore'] });
+	let up = false;
+	agy.stdout!.on('data', () => (up = true));
+	await until(() => up, 5_000, 'the stand-in agy');
+	symlinkSync(`/proc/${agy.pid}`, join(fixture.dir, 'processes', String(agy.pid)));
+	await fixture.refresh(cookie);
+	const tab = await open(fixture, cookie, id);
+	const press = async () => {
+		await tab.until(`!!document.querySelector('${CLOSE}')`, 'its close');
+		await tab.eval(`document.querySelector('${CLOSE}').click()`);
+		await tab.until(`!!document.querySelector('.detail [data-action="confirm-close"]')`, 'the confirmation');
+		await tab.eval(`document.querySelector('.detail [data-action="confirm-close"]').click()`);
+	};
+	await press();
+	await tab.until(`document.querySelector('.toast[data-kind="failed"]')?.innerText.includes('PID ${agy.pid}')`, 'the reason');
+	for (const width of [1280, 390]) {
+		await tab.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 761 });
+		await shot(tab, `unknown-client-${width}`);
+		expect(await tab.eval(`(() => { const box = document.querySelector('.toast[data-kind="failed"]').getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight; })()`)).toBe(true);
+	}
+	await tab.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 844, deviceScaleFactor: 1, mobile: false });
+	agy.kill();
+	await until(() => agy!.signalCode !== null, 5_000, 'the agy to end');
+	await press();
+	await tab.until(`!document.querySelector('.people [data-controller="mimi"]')`, 'its card to leave');
+}, 60_000);
+
 test.skipIf(!CHROME)('a report-only controller closed for its event task offers no close', async () => {
 	const s = await setup({ LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS: '0.1' });
 	await closedForTask(s, { name: '等檔案' });

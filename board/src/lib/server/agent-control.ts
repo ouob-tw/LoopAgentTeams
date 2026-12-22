@@ -32,7 +32,7 @@ import { clearOrdinaryPause, clearPause, isConnected, linkedAgain, pausing, read
 import { judgeHooks, relinkable } from './process-hooks.ts';
 import { inject, queued, typedText } from './send.ts';
 import { appendSent } from './sent-log.ts';
-import { endUntracked, findUntracked, noTrackedPid, pidLook, RETRY, takeBackTab, tell, UNSURE_PLACE, type Act, type BeforeClose } from './untracked-stop.ts';
+import { endUntracked, findUntracked, noTrackedPid, pidLook, RETRY, takeBackTab, tell, type Act, type BeforeClose } from './untracked-stop.ts';
 
 export const AGENT_GONE_REASON = '這個 Agent 已不在 Herdr 的清單上，沒有執行。';
 
@@ -403,8 +403,7 @@ async function closeUnlisted(board: Board, controller: Controller, finish: () =>
 	const now = await findHeld(board, target, CLOSE_ACT);
 	if ('refuse' in now) return refused(now.refuse);
 	if ('gone' in now) return refused(tell('它的程序剛剛結束了', CLOSE_ACT, RETRY));
-	if (now.pane !== pane) return refused(paneChanged(pane, now.pane));
-	if (!sameClient(found, now) || runsLeft(now.processes).length !== now.processes.length) return refused(tell(`窗格 ${pane} 裡的程序剛剛換了`, CLOSE_ACT, UNSURE_PLACE));
+	if (!sameClient(found, now) || runsLeft(now.processes).length !== now.processes.length) return refused('它剛剛換了分頁或程序，所以沒有關閉。請再按一次關閉。');
 	const failed = (reason: string): ActionResult => ({ route: 'herdr', pane, reason: reason + cmdTabNote });
 	const act = await closePane(config, pane);
 	if (!act.ok) return failed(herdrReason(act, 'close'));
