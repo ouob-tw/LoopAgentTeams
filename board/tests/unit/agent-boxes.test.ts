@@ -117,7 +117,7 @@ test("another tab's change is taken in only over what this tab has", () => {
 test("another tab's change takes away only files it saw: one attached here and not sent stays", () => {
 	const boxes = new Boxes();
 	boxes.open();
-	const file = (name: string) => ({ name, size: 1, path: `/tmp/up/${name}` });
+	const file = (name: string) => ({ name, size: 1, path: `/up/${name}` });
 	const event = (id: string, newValue: string | null) => heard.forEach((listener) => listener({ key: AGENT_BOX_PREFIX + id, oldValue: saved(id) ?? null, newValue }));
 	const names = (id: string) => attaching.list(`agent:${id}`).map((one) => one.name);
 	attaching.show('agent:runs', [file('here.png')], []);

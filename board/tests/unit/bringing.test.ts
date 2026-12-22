@@ -6,7 +6,7 @@ import { CLOSED_KEEP_MS, closedResumeText } from '../../src/lib/board/closed-age
 import { RESUME_PENDING_TEXT } from '../../src/lib/board/wake.ts';
 
 const NOW = Date.parse('2026-12-22T10:00:00Z');
-const file = { name: 'a.png', size: 3, path: '/tmp/up/a.png' };
+const file = { name: 'a.png', size: 3, path: '/up/a.png' };
 const attempt = (id: string, text = id): Attempt => ({ id, text, files: [file] });
 const wake = (id: string, fields: object) => ({ id, kind: 'wake', route: 'resume', open: false, closed: null, ...fields }) as unknown as SentEntry;
 
