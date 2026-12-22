@@ -29,6 +29,15 @@
 	let savedFrom: QuotaAccount | null = null;
 	let counted: QuotaAccount | null = null;
 	let agreeing = 0;
+	// Readings that keep disagreeing (or that do not change at all) end it too: judged on the clock every second.
+	$effect(() => {
+		if (!saved) return;
+		const limit = saved.until;
+		const timer = setInterval(() => {
+			if (Date.now() > limit) saved = null;
+		}, 1000);
+		return () => clearInterval(timer);
+	});
 	$effect(() => {
 		if (!saved) return;
 		const agrees = (saved.weight === undefined || saved.weight === cpaWeight) && (saved.enabled === undefined || saved.enabled === cpaOn);
@@ -36,7 +45,8 @@
 			counted = account;
 			agreeing = agrees ? agreeing + 1 : 0;
 		}
-		if (agreeing >= AGREEING || now > saved.until) saved = null;
+		// `now` is the tab's clock, which moves every 30 s: the limit is judged on the clock itself, at each reading.
+		if (agreeing >= AGREEING || Date.now() > saved.until) saved = null;
 	});
 	const weight = $derived(saved?.weight !== undefined ? saved.weight : cpaWeight);
 	const on = $derived(saved?.enabled !== undefined ? saved.enabled : cpaOn);
@@ -104,6 +114,7 @@
 		savedFrom = account;
 		counted = null;
 		agreeing = 0;
+
 	}
 
 	async function saveReserve() {

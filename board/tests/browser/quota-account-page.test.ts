@@ -138,6 +138,33 @@ test.skipIf(!CHROME)('an older CPA reading arriving after a saved switch change 
 	}
 }, TEST_MS);
 
+// What was just saved stays on the switch while readings disagree, but only for 30 s: then CPA's own
+// state shows again, within one poll (a clock that moves every 30 s once left it there for good).
+test.skipIf(!CHROME)('a saved switch change is let go 30 seconds after, once the next reading comes', async () => {
+	cpa.patch = null;
+	START.forEach((each, index) => Object.assign(cpa.accounts[index], { ...each }));
+	cpa.calls.length = 0;
+	fixture.setClock(Date.now());
+	await visit(1280);
+	await tab.until(`document.querySelector('${B} input').value === '5'`, 'the weights read');
+	try {
+		await press(`${B} .switch`);
+		await tab.until(`document.querySelector('${B} .switch').getAttribute('aria-checked') === 'false' && document.querySelector('${B} .result')?.innerText.includes('已停用')`, 'the second account off');
+		// CPA goes on reporting the old state, as one that did not keep the change would.
+		cpa.accounts[1].disabled = false;
+		cpa.accounts[1].status = 'active';
+		const reads = () => cpa.calls.filter((call) => call.path === '/v8/management/credentials').length;
+		const seen = reads();
+		for (let waited = 0; reads() < seen + 3 && waited < 100; waited++) await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(await on(B)).toBe(false);
+		// 31 s later by the page's clock: the next reading lets it go.
+		await tab.eval(`(() => { const real = Date.now.bind(Date); Date.now = () => real() + 31_000; })()`);
+		await tab.until(`document.querySelector('${B} .switch').getAttribute('aria-checked') === 'true'`, "CPA's state shown again after the limit", 5_000);
+	} finally {
+		Object.assign(cpa.accounts[1], { ...START[1] });
+	}
+}, TEST_MS);
+
 const WIDTHS = [1280, 390, 375];
 for (const [round, width] of WIDTHS.entries()) {
 	test.skipIf(!CHROME)(`${width}px: weights shown and saved, bad ones held back, accounts off and on, the last one asked, failures shown and undone`, async () => {
