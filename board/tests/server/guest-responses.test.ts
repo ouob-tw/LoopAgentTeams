@@ -30,7 +30,17 @@ const PLANTED = {
 	LAT_BOARD_TRUSTED_PROXIES: '127.0.0.1'
 };
 
-const word = (text: string) => new RegExp(`(?<![\\w$.-])${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$-])`);
+const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const word = (text: string) => new RegExp(`(?<![\\w$.-])${escapeRegex(text)}(?![\\w$-])`);
+// Match the repository root itself or a path under it, not a route with the same prefix.
+const hostRoot = (path: string) => new RegExp(`${escapeRegex(path)}(?![\\w-])`);
+
+test('the host root is recognized before sentence punctuation and in child paths', () => {
+	const check = hostRoot('/work');
+	expect(check.test('Error in /work. Please retry.')).toBe(true);
+	expect(check.test('Cannot open /work/board.')).toBe(true);
+	expect(check.test('POST /workspace/close')).toBe(false);
+});
 
 /** What no guest answer may carry, by kind. */
 function forbidden(fixture: Fixture): [string, RegExp | string][] {
@@ -40,7 +50,7 @@ function forbidden(fixture: Fixture): [string, RegExp | string][] {
 		['host command', /\bLAT_BOARD_\w+/],
 		['host command', /\b(systemctl|journalctl)\b/],
 		['host path', BOARD_DIR],
-		['host path', dirname(BOARD_DIR)],
+		['host path', hostRoot(dirname(BOARD_DIR))],
 		['host path', homedir()],
 		['host path', fixture.dir],
 		['account name', word(userInfo().username)],

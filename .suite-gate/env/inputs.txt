@@ -1,0 +1,5 @@
+# Inputs installed in the remote test image.
+board/package.json
+board/bun.lock
+# Changes to the build-context exclusions also change the environment version.
+.suite-gate/env/.dockerignore

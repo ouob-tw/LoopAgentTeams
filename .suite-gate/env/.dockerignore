@@ -1,0 +1,6 @@
+# secrets (added by dockerignore-env hook)
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example

@@ -498,7 +498,7 @@ export interface Started {
  * gone test processes left (see `sweepLeftovers`). `profile` is one to open again, of a Chrome
  * already killed (not closed, which removes it).
  */
-export function startChrome(flags: string[], { dbus = false, profile: kept }: { dbus?: boolean; profile?: string } = {}): Started {
+export function startChrome(flags: string[], { dbus = false, profile: kept, env = process.env }: { dbus?: boolean; profile?: string; env?: NodeJS.ProcessEnv } = {}): Started {
 	if (!swept) {
 		swept = true;
 		sweepLeftovers();
@@ -515,8 +515,8 @@ export function startChrome(flags: string[], { dbus = false, profile: kept }: { 
 	mark(owner);
 	const command = [CHROME, ...flags, `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank'];
 	if (SETPRIV) command.unshift(SETPRIV, '--pdeathsig', 'KILL');
-	const env = dbus ? process.env : { ...process.env, DBUS_SESSION_BUS_ADDRESS: 'disabled:' };
-	const chrome = spawn(command[0], command.slice(1), { stdio: ['ignore', 'ignore', 'pipe'], detached: true, env });
+	const chromeEnv = dbus ? env : { ...env, DBUS_SESSION_BUS_ADDRESS: 'disabled:' };
+	const chrome = spawn(command[0], command.slice(1), { stdio: ['ignore', 'ignore', 'pipe'], detached: true, env: chromeEnv });
 	if (chrome.pid !== undefined) mark({ ...owner, chrome: chrome.pid, chromeStart: startTime(chrome.pid) });
 	// The end of what Chrome wrote to stderr, to say why it ended.
 	let stderr = '';
@@ -541,8 +541,8 @@ export function startChrome(flags: string[], { dbus = false, profile: kept }: { 
  * `screen` is what `Tab.until` reports when a wait times out; `args` are more Chrome flags;
  * `profile` as in `startChrome`.
  */
-export async function launchChrome(options: { scripts?: string[]; screen?: string; args?: string[]; profile?: string } = {}): Promise<Browser> {
-	const { chrome, profile, tail, end } = startChrome([...CHROME_FLAGS, ...(options.args ?? [])], { profile: options.profile });
+export async function launchChrome(options: { scripts?: string[]; screen?: string; args?: string[]; profile?: string; env?: NodeJS.ProcessEnv } = {}): Promise<Browser> {
+	const { chrome, profile, tail, end } = startChrome([...CHROME_FLAGS, ...(options.args ?? [])], { profile: options.profile, env: options.env });
 	const exited = new Promise<void>((resolve) => chrome.once('exit', () => resolve()));
 	const ended = async () => {
 		await Promise.race([exited, sleep(EXIT_MS)]);

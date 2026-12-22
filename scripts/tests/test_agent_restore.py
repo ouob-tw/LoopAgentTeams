@@ -458,13 +458,14 @@ class SocketTests(unittest.TestCase):
                 herdr.report('w1:p1', 'claude', ['claude', '--resume', 'S'])
             self.assertEqual(caught.exception.code, 'resume_not_accepted')
             connection, rest = restore.Watcher(herdr).subscribe()
-            connection.close()
+            with connection:
+                event, _ = restore.read_line(connection, rest)
             thread.join(2)
             server.close()
         self.assertEqual(seen[0]['params']['source'], 'lat:restore')
         self.assertEqual(seen[0]['params']['resume_argv'], ['claude', '--resume', 'S'])
         self.assertEqual({s['type'] for s in seen[1]['params']['subscriptions']}, set(restore.EVENTS))
-        self.assertIn(b'agent_detected', rest)
+        self.assertEqual(event['event'], 'pane.agent_detected')
 
 
 class LegacyTests(unittest.TestCase):
@@ -725,10 +726,13 @@ class StaleRowTests(unittest.TestCase):
 
     def test_named_processes_reads_environment(self):
         root = Path(self.dir) / 'proc'
-        for pid, env in ((11, b'A=1\0HCOM_INSTANCE_NAME=tugi\0'), (12, b'HCOM_INSTANCE_NAME=tugix\0'), (13, b'')):
+        # The test runner itself can have PID 11 in a container's PID namespace.
+        other_pid = os.getpid() + 1
+        for pid, env in ((other_pid, b'A=1\0HCOM_INSTANCE_NAME=tugi\0'),
+                         (other_pid + 1, b'HCOM_INSTANCE_NAME=tugix\0'), (other_pid + 2, b'')):
             (root / str(pid)).mkdir(parents=True)
             (root / str(pid) / 'environ').write_bytes(env)
-        self.assertEqual(restore.named_processes('tugi', root=str(root)), [11])
+        self.assertEqual(restore.named_processes('tugi', root=str(root)), [other_pid])
 
 
 class InstallTests(unittest.TestCase):

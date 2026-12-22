@@ -72,8 +72,13 @@
     "*svelte-check *"
   ],
   "integration_branch": "dev",
+  "time_limit_minutes": { "board": 70 },
+  "local_only": {
+    "paths": ["board/local-tests/browser/attachment-pdf.test.ts"]
+  },
   "full_suites": [
     {"cwd": "board", "command": "bun run test:all", "depends_on": ["skills/local/lat/herdr-panel/**", "skills/local/lat/scripts/**"]},
+    {"cwd": "board/local-tests/browser", "command": "cd ../.. && bun install --frozen-lockfile && bun run build:test && bun test --timeout 30000 ./local-tests/browser/attachment-pdf.test.ts", "local_only": true, "depends_on": ["board/package.json", "board/bun.lock", "board/src/**", "board/tests/browser.ts", "board/tests/harness.ts", "board/tests/fake-inject.mjs"]},
     {"cwd": "skills/local/host-guard", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": ["skills/local/vm/scripts/vm.py", "skills/local/lat/scripts/**", "skills/local/hcom-spawn/scripts/block-broadcast.py"]},
     {"cwd": "skills/local/ui-choice-demo", "command": "uv run --no-project python -m unittest discover -s tests", "depends_on": []},
     {"cwd": "skills/local/vm", "command": "uv run --no-project --with 'ruamel.yaml>=0.18' python -m unittest discover -s tests", "depends_on": []},
@@ -92,6 +97,7 @@
     "full_suite_share": 0.5,
     "commands": {
       "board": "if printf '%s\\n' {tests} | grep -qv '^tests/unit/'; then bun run build:test || exit; fi; bun test --timeout 30000 --parallel=6 $(printf './%s\\n' {tests})",
+      "board/local-tests/browser": "cd ../.. && bun install --frozen-lockfile && bun run build:test && bun test --timeout 30000 $(printf './local-tests/browser/%s\\n' {tests})",
       "skills/local/host-guard/tests": "uv run --no-project python -m unittest {tests}",
       "skills/local/ui-choice-demo/tests": "uv run --no-project python -m unittest {tests}",
       "skills/local/vm/tests": "uv run --no-project --with 'ruamel.yaml>=0.18' python -m unittest {tests}",
@@ -305,6 +311,8 @@
        "tests": ["board/tests/browser/transcript-attachments.test.ts"]},
       {"paths": ["board/tests/browser/attachment-preview.test.ts"],
        "tests": ["board/tests/browser/attachment-preview.test.ts"]},
+      {"paths": ["board/local-tests/browser/attachment-pdf.test.ts", "board/tests/browser.ts", "board/tests/harness.ts", "board/tests/fake-inject.mjs", "board/src/lib/board/attachments.ts", "board/src/lib/components/AttachmentList.svelte", "board/src/lib/components/SentText.svelte", "board/src/lib/server/uploads.ts", "board/src/routes/api/uploads/**"],
+       "tests": ["board/local-tests/browser/attachment-pdf.test.ts"]},
       {"paths": ["board/src/lib/board/skills.ts"],
        "tests": ["board/tests/unit/skill-hints.test.ts", "board/tests/unit/skill-sources.test.ts", "board/tests/server/skills.test.ts", "board/tests/browser/skill-hints-page.test.ts"]},
       {"paths": ["board/src/lib/board/skill-hints.svelte.ts"],
@@ -470,6 +478,7 @@
     ],
     "shared": [
       ".suite-gate.json",
+      ".suite-gate/env/**",
       ".suite-gate.d/**",
       ".gitignore",
       "board/package.json",
