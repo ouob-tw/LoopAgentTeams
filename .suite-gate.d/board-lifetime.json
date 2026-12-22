@@ -1,0 +1,5 @@
+{"map": [
+  {"paths": ["board/tests/with-owner.ts", "board/tests/server/board-owner-case.ts", "board/tests/server/board-lifetime.test.ts"],
+   "tests": ["board/tests/server/board-lifetime.test.ts", "board/tests/browser/chrome-lifetime.test.ts", "board/tests/server/runtime.test.ts", "board/tests/server/demo-board.test.ts",
+             "board/tests/server/close-moved-pane.test.ts", "board/tests/server/untracked-pid.test.ts", "board/tests/browser/close-unbound-page.test.ts"]}
+]}

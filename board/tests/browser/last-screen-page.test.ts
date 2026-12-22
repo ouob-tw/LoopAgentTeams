@@ -9,7 +9,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { DAY, question, sleep, startFixture, type Fixture } from '../harness.ts';
-import { CHROME, launchChrome, shot, startTime, Tab, TEST_MS, type Browser } from '../browser.ts';
+import { CHROME, launchChrome, shot, Tab, TEST_MS, type Browser } from '../browser.ts';
+import { startTime } from '../with-owner.ts';
 
 const SCREEN = `({ path: location.pathname, search: location.search, detail: document.querySelector('.detail')?.innerText.slice(0, 300) ?? '' })`;
 /** Run `use` on the board's record of the last screen, in its database, made here as the board makes it. */
