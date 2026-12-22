@@ -667,8 +667,10 @@ test('the launch records are the same on every device and are still there after 
 	herdrPlan({ panes: [{ workspace_id: 'wA', cwd: repo }], workspaces: [['wA', 1, 'a']] });
 	hcomPlan({ names: ['keta'] });
 	const waiting = (await launch({ folder: repo })).body.entry!;
-	// Every launch is followed in the background, this one and earlier tests' too, and each writes
-	// its follow-up line when it gives up. Read the lists once none is left to write.
+	// The board follows every launch in the background and writes a follow-up line when it gives up
+	// (about 3 s after the launch here: hcom never lists these names). That line changes the
+	// launch's `follow`, so it must not land between the two reads. It is this launch's own, and the
+	// one of the earlier tests' launches whose line is still to come. Read once none is left.
 	await settled();
 
 	const phone = await fixture.login('phone');
