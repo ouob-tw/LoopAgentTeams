@@ -3,6 +3,10 @@ FROM oven/bun:1.4.5 AS bun
 FROM node:22.17.0-bookworm-slim AS node
 FROM python:3.13.3-slim-bookworm
 
+# The base image ships no compiled standard library and the test user cannot write one,
+# so every Python start would recompile its imports (132 ms against 48 ms).
+RUN python3 -m compileall -q -j 4 /usr/local/lib/python3.13
+
 COPY --from=uv /uv /usr/local/bin/uv
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
@@ -47,7 +51,7 @@ RUN bun install --frozen-lockfile --ignore-scripts \
 
 # Browser processes and Bun workers share the container's PID budget.
 ENV CHROME=/usr/local/bin/suite-gate-chrome \
-    LAT_BOARD_TEST_WORKERS=2 \
+    LAT_BOARD_TEST_WORKERS=4 \
     PATH=/opt/suite-gate/board/node_modules/.bin:${PATH} \
     UV_CACHE_DIR=/opt/suite-gate/uv-cache \
     UV_LINK_MODE=copy \
@@ -57,6 +61,7 @@ ENV CHROME=/usr/local/bin/suite-gate-chrome \
 # layer and can update cache entries regardless of its host UID or GID.
 RUN uv run --no-project --with 'ruamel.yaml>=0.18' python -c 'import ruamel.yaml' \
  && uv run --no-project --with textual==8.2.8 python -c 'import textual' \
+ && python3 -m compileall -q -j 4 /opt/suite-gate/uv-cache \
  && chmod -R a+rwX /opt/suite-gate/uv-cache
 
 # The composer checks terminal font geometry without changing font selection in other tests.
