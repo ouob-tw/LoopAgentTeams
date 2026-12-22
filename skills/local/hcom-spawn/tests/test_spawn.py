@@ -73,26 +73,26 @@ printf "%s\n" "$@"
         for options, expected in [
             ('qa', 'gpt-6.1-terra medium'),
             ('advisor-codex', 'gpt-6.3-astra medium'),
-            ('advisor-claude', 'claude-opus-5-5 high'),
+            ('advisor-claude', 'claude-opus-5-6 high'),
             ('advisor-claude-unattended', 'claude-fable-5-2 medium'),
-            ('backend --vendor claude --skill-model gpt-6.3-astra', 'claude-sonnet-5-5 medium'),
-            ('backend-complex --vendor claude --complex-reason modules', 'claude-opus-5-5 medium'),
+            ('backend --vendor claude --skill-model gpt-6.3-astra', 'claude-sonnet-5-6 medium'),
+            ('backend-complex --vendor claude --complex-reason modules', 'claude-opus-5-6 medium'),
             ('review --vendor codex', 'gpt-6.3-astra medium'),
-            ('review --vendor claude', 'claude-opus-5-5 medium'),
+            ('review --vendor claude', 'claude-opus-5-6 medium'),
             ('security --vendor codex', 'gpt-6.1-sol medium'),
-            ('mechanical --vendor claude', 'claude-sonnet-5-5 low'),
+            ('mechanical --vendor claude', 'claude-sonnet-5-6 low'),
             ('review --skill-model gpt-6.2-sol', 'gpt-6.2-sol medium'),
             ('review --model gpt-special --skill-model gpt-6.2-sol', 'gpt-special medium'),
             ('analyst --unavailable', 'gpt-6.3-astra medium'),
-            ('security --cap medium', 'claude-opus-5-5 medium'),
+            ('security --cap medium', 'claude-opus-5-6 medium'),
         ]:
             with self.subTest(options=options):
                 self.assertEqual(json.loads(self.cli('plan', *options.split())[0])[0], expected.split())
         for options, expected in [
-            ('backend', [['gpt-6.2-sol', 'medium'], ['claude-opus-5-5', 'medium'],
-                         ['claude-opus-5-5', 'high'], ['gpt-6.3-astra', 'high'],
+            ('backend', [['gpt-6.2-sol', 'medium'], ['claude-opus-5-6', 'medium'],
+                         ['claude-opus-5-6', 'high'], ['gpt-6.3-astra', 'high'],
                          ['claude-fable-5-2', 'medium'], ['claude-fable-5-2', 'high']]),
-            ('backend-complex --complex-reason interface', [['claude-opus-5-5', 'medium'], ['claude-opus-5-5', 'high'],
+            ('backend-complex --complex-reason interface', [['claude-opus-5-6', 'medium'], ['claude-opus-5-6', 'high'],
                                  ['gpt-6.3-astra', 'high'], ['claude-fable-5-2', 'medium'],
                                  ['claude-fable-5-2', 'high']]),
             ('backend --vendor codex', [['gpt-6.2-sol', 'medium'], ['gpt-6.3-astra', 'high']]),
@@ -110,8 +110,8 @@ printf "%s\n" "$@"
 
     def test_vendor_and_model_selection_reach_both_clients(self):
         for options, tool, model, level in [
-            ('backend --skill-model gpt-6.3-astra --vendor claude', 'claude', 'claude-sonnet-5-5', 'medium'),
-            ('security --cap low', 'claude', 'claude-opus-5-5', 'low'),
+            ('backend --skill-model gpt-6.3-astra --vendor claude', 'claude', 'claude-sonnet-5-6', 'medium'),
+            ('security --cap low', 'claude', 'claude-opus-5-6', 'low'),
             ('qa --qa passkey', 'codex', 'gpt-6.1-sol', 'medium'),
             ('review --model gpt-custom --skill-model gpt-6.2-sol', 'codex', 'gpt-custom', 'medium'),
         ]:
@@ -132,10 +132,10 @@ printf "%s\n" "$@"
     def test_agy_gets_its_flag_only_when_host_guard_watches_it(self):
         brief = self.root / 'job.md'
         brief.touch()
-        launch = ['spawn', 'backend', '--vendor', 'agy', '--model', 'claude-opus-5-5',
+        launch = ['spawn', 'backend', '--vendor', 'agy', '--model', 'claude-opus-5-6',
                   '--name', 'me', '--tag', 'me-job', '--brief', str(brief)]
         head = ['1', 'antigravity', '--tag', 'me-job', '--go', '--name', 'me', '--model',
-                'claude-opus-5-5', '--effort', 'medium']
+                'claude-opus-5-6', '--effort', 'medium']
         self.assertEqual(self.cli(*launch)[:12], [*head, '--hcom-prompt'])
         flags = ['--model', 'gemini-4-neon', '--dangerously-skip-permissions']
         self.env['EVENT'] = json.dumps({'data': {'snapshot': {'tool': 'antigravity',
@@ -166,7 +166,7 @@ printf "%s\n" "$@"
         for prefix, model, code in [
             ('HCOM_TASK=review ', 'gpt-6.3-astra', 0),
             ('HCOM_TASK=review ', 'gpt-6.2-sol', 2),
-            ('', 'claude-opus-5-5', 2),
+            ('', 'claude-opus-5-6', 2),
             ('', 'gpt-unlisted', 2),
             ('HCOM_USER_MODEL=gpt-unlisted ', 'gpt-unlisted', 0),
             ('HCOM_USER_MODEL=gpt-other ', 'gpt-unlisted', 2),
@@ -179,8 +179,8 @@ printf "%s\n" "$@"
         for tool, flags in [
             ('codex', ['--model', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="medium"', '--yolo']),
             ('codex', ['--model', 'gpt-6.3-astra', '--sandbox', 'read-only']),
-            ('claude', ['--model', 'claude-opus-5-5', '--effort', 'medium']),
-            ('claude', ['--model', 'claude-opus-5-5', '--dangerously-skip-permissions']),
+            ('claude', ['--model', 'claude-opus-5-6', '--effort', 'medium']),
+            ('claude', ['--model', 'claude-opus-5-6', '--dangerously-skip-permissions']),
         ]:
             snapshot = dict(tool=tool, launch_args=json.dumps(flags))
             self.env['EVENT'] = json.dumps({'data': {'snapshot': snapshot}})

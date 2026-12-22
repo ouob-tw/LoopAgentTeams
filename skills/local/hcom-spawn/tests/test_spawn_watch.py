@@ -323,8 +323,8 @@ class CapacityWatchTests(unittest.TestCase):
         fake = FakeHcom(screens=[CLAUDE_START, CAPACITY_SCREEN], stop_after=400)
         watch.hcom, watch.clock, watch.sleep = fake, fake.clock, fake.sleep
         watch.process_ids = lambda: {'kilo': 'kilo'}
-        watch.launched_with = lambda tool, process_id: ('claude-sonnet-5-5', 'low')
-        watch.main(['--spawner', 'vare', '--tool', 'claude', '--model', 'claude-sonnet-5-5',
+        watch.launched_with = lambda tool, process_id: ('claude-sonnet-5-6', 'low')
+        watch.main(['--spawner', 'vare', '--tool', 'claude', '--model', 'claude-sonnet-5-6',
                     '--effort', 'low', '--after-id', '99'])
         self.assertEqual(fake.injected, [])
         self.assertEqual(list((Path(self.state.name) / 'hcom-spawn/capacity').iterdir()), [])

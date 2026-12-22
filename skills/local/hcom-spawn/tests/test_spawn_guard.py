@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/spawn-guard.py'
-CLAUDE = ('hcom 1 claude --tag vare-review --go --name vare --model claude-opus-5-5 '
+CLAUDE = ('hcom 1 claude --tag vare-review --go --name vare --model claude-opus-5-6 '
           '--effort medium --dangerously-skip-permissions')
 CODEX = ("hcom 1 codex --tag vare-review --go --name vare --model gpt-6.1-sol "
          "-c 'model_reasoning_effort=\"medium\"' --yolo")
@@ -113,21 +113,21 @@ class SpawnGuardTests(unittest.TestCase):
     def test_launch_missing_a_flag_is_blocked_with_the_gap_and_an_example(self):
         for command, gap in (
             (CLAUDE.replace(' --dangerously-skip-permissions', ''), '--dangerously-skip-permissions'),
-            (CLAUDE.replace(' --model claude-opus-5-5', ''), '--model <id>'),
+            (CLAUDE.replace(' --model claude-opus-5-6', ''), '--model <id>'),
             (CLAUDE.replace(' --effort medium', ''), '--effort <level>'),
             (CODEX.replace(' --yolo', ''), '--yolo'),
             (CODEX.replace(' --model gpt-6.1-sol', ''), '--model <id>'),
             (CODEX.replace(" -c 'model_reasoning_effort=\"medium\"'", ''),
              'model_reasoning_effort'),
             ('hcom claude --go --name vare', '--dangerously-skip-permissions'),
-            ('HERDR_WORKSPACE_ID=w1 hcom 1 claude --terminal herdr --model claude-opus-5-5 '
+            ('HERDR_WORKSPACE_ID=w1 hcom 1 claude --terminal herdr --model claude-opus-5-6 '
              '--effort medium', '--dangerously-skip-permissions'),
             ('cd /repo && env X=1 hcom 2 codex --model gpt-6.1-sol --yolo',
              'model_reasoning_effort'),
-            ("bash -lc 'hcom 1 claude --model claude-opus-5-5 --effort low'",
+            ("bash -lc 'hcom 1 claude --model claude-opus-5-6 --effort low'",
              '--dangerously-skip-permissions'),
             (['bash', '-c', 'hcom 1 codex --yolo -m gpt-6.1-sol'], 'model_reasoning_effort'),
-            ("hcom 1 claude --model claude-opus-5-5 --effort medium "
+            ("hcom 1 claude --model claude-opus-5-6 --effort medium "
              "--hcom-prompt 'remember --dangerously-skip-permissions'",
              '--dangerously-skip-permissions'),
             ('hcom 1 codex --model gpt-6.1-sol --yolo -c model_reasoning_effort=', 'model_reasoning_effort'),
@@ -170,7 +170,7 @@ class SpawnGuardTests(unittest.TestCase):
         for command in (
             CLAUDE,
             CODEX,
-            CLAUDE.replace('--model claude-opus-5-5', '--model=claude-opus-5-5')
+            CLAUDE.replace('--model claude-opus-5-6', '--model=claude-opus-5-6')
                   .replace('--effort medium', '--effort=high'),
             CODEX.replace('--yolo', '--dangerously-bypass-approvals-and-sandbox')
                  .replace('--model gpt-6.1-sol', '-m gpt-6.1-sol'),
@@ -189,7 +189,7 @@ class SpawnGuardTests(unittest.TestCase):
             'hcom --tag claude 1 ' + CODEX[7:],
             'hcom --hcom-prompt codex 1 ' + CLAUDE[7:],
             'hcom --name claude send @luna -- hi',
-            'hcom --tag codex 1 claude --go --model claude-opus-5-5 --effort medium '
+            'hcom --tag codex 1 claude --go --model claude-opus-5-6 --effort medium '
             '--dangerously-skip-permissions',
             'hcom --name claude ' + CODEX[5:],
             'hcom list --name vare',
