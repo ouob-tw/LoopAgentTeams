@@ -261,7 +261,7 @@ function closeRefusal(board: Board, agent: Agent): string | null {
 	return name !== null && (name === 'all' || name.startsWith('tag:')) ? `HCOM 名稱 ${name} 會被 hcom kill 當成多個 Agent，沒有關閉。` : null;
 }
 
-/** What `closeAgent` with `userClose` is known to come to, from every source read now, for an agent
+/** What `closeAgent` with `userClose` and `ownClose` is known to come to, from every source read now, for an agent
  *  asking the board to close it (#1021): why it would not be closed, or the pane it is in (null: a
  *  controller Herdr's list does not have) and whether it is a controller whose card is to go too. */
 export async function closeOutlook(board: Board, agentId: string): Promise<{ refuse: string } | { pane: string | null; controller: boolean }> {
@@ -281,7 +281,7 @@ export async function closeOutlook(board: Board, agentId: string): Promise<{ ref
 	return { pane: agent.herdr.pane, controller };
 }
 
-/** Whether the user's close of it ends a controller too: bound, or on the roster by its reports
+/** Whether its own close of it ends a controller too: bound, or on the roster by its reports
  *  alone, and not waiting for its event task (its binding and record stay then). */
 async function closesAsController(board: Board, agentId: string): Promise<boolean> {
 	if (eventRecordNow(board, agentId)) return false;
@@ -310,9 +310,12 @@ async function hcomTarget(board: Board, name: string, pane: string): Promise<{ p
  * checks made again. One taken off hcom by such an ending that did not finish needs no kill: its tab
  * is opened only once its client has ended, right before its pane is closed. Done only once its
  * pane is gone; the list is read again then, so it leaves the tab at once. Queued like a send, and
- * with every other close that may take a workspace's last pane.
+ * with every other close that may take a workspace's last pane. With `userClose` a bound controller's
+ * LAT binding ends too and its card goes. One on the roster by its reports alone keeps its card, which
+ * the user takes off with a second close (#1008); with `ownClose` (it closes itself, #1021) that card
+ * goes at once, as nobody is there to close it again.
  */
-export function closeAgent(board: Board, agentId: string, { userClose = false } = {}) {
+export function closeAgent(board: Board, agentId: string, { userClose = false, ownClose = false } = {}) {
 	return queued(agentId, async () => {
 		const finishController = async (): Promise<Pick<ActionResult, 'reason' | 'controllerClosed'>> => {
 			const result = await closeLatController(board.config, agentId);
@@ -320,7 +323,11 @@ export function closeAgent(board: Board, agentId: string, { userClose = false } 
 				? { reason: `LAT 主控關閉失敗：${result.reason ?? '未知錯誤'}` }
 				: { reason: null, controllerClosed: true };
 		};
-		const endsController = async () => !(await board.sources()).helperError && (await closesAsController(board, agentId));
+		const endsController = async () => {
+			const { helperError, active } = await board.sources();
+			if (helperError || eventRecordNow(board, agentId)) return false;
+			return ownClose ? closesAsController(board, agentId) : active.some((binding) => binding.session_id === agentId);
+		};
 		const result = await attempt(board, agentId, 'close', null, async (agent) => {
 			const pane = agent.herdr.pane;
 			const refusal = closeRefusal(board, agent);

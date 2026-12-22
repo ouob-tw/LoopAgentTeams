@@ -138,6 +138,11 @@ test('only the sender itself: one not verified, one in another agent\'s identity
 	await refused(luna, '另一段對話', { under: ['/usr/bin/env', 'PROPOSAL_HAND_DOWN=CLAUDE_CODE_SESSION_ID=session-child', clientBinary(board, 'claude')] });
 	// An agent of another kind started inside luna's, with an HCOM identity of its own.
 	await refused(luna, '另一個 Agent', { under: ['/usr/bin/env', 'HCOM_INSTANCE_NAME=agyo', 'HCOM_PROCESS_ID=process-agyo'] });
+	// An Agy started there without hcom: nothing but its process tells it from luna.
+	const agy = join(board.dir, 'agent-bin/agy');
+	writeFileSync(agy, '#!/bin/sh\n"$@"\n');
+	chmodSync(agy, 0o755);
+	await refused(luna, 'Agy', { under: [agy] });
 	await refused(orin, '看板自己所在');
 	await refused(gone, 'Herdr');
 	await sleep(500);

@@ -528,7 +528,7 @@ function createBoard(): Board {
 	async function closeAsked(name: string, sessionId: string, { pane, controller }: { pane: string | null; controller: boolean }) {
 		let reason: string | null = null;
 		try {
-			const { body } = await closeAgent(board, sessionId, { userClose: true });
+			const { body } = await closeAgent(board, sessionId, { userClose: true, ownClose: true });
 			if (!body.ok) {
 				reason = body.reason ?? '原因不明';
 				// Closed by someone else meanwhile: its pane is gone, as it asked.

@@ -228,7 +228,10 @@ def hcom_record(command, env_name, client, process_id, session_id):
 def own_request(chain, env, record, handed_down):
     """Raise Refused unless the request is the verified agent's own. A client started inside an
     agent has that agent's HCOM identity in its environment, but another conversation, or another
-    HCOM identity set below it: closing "itself" would close the agent it was started in."""
+    HCOM identity set below it: closing "itself" would close the agent it was started in. An Agy started
+    there without hcom has no identity of its own to tell it by, only its process on the way up."""
+    if any(taken[3] == 'agy' for taken in chain):
+        raise Refused(f'送出的是在 {record["name"]} 裡啟動的 Agy，不是 {record["name"]} 自己')
     session_id = record.get('session_id')
     if not label(session_id):
         raise Refused(f'hcom 的名單裡沒有 {record["name"]} 的對話編號，無法確認要關閉的是你自己')
