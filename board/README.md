@@ -86,6 +86,7 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 | `LAT_BOARD_PD_SECONDS` | pd 待核准請求多久讀一次，所有瀏覽器共用 | `5` |
 | `LAT_BOARD_RESIDENTS_SECONDS` | 有頁面開著時多久檢查一次常駐 Agent，也是 API 讀取時資料的有效期 | `10` |
 | `LAT_BOARD_SYSTEMCTL_COMMAND` | 查詢與重新啟動常駐 Agent 服務的指令（JSON 字串陣列） | `["systemctl"]` |
+| `LAT_BOARD_LINE_EXPIRY_CHECK_SECONDS` | 多久檢查一次 LINE agent 通行證超過 30 天的請求紀錄；測試用較短的值 | `3600` |
 | `LAT_BOARD_AUTOMATION_TICK_SECONDS` | 「自動化」排程多久檢查一次（到點的任務、結束的期別、執行上限）；測試用較短的值 | `60` |
 | `LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS` | 主控執行「為事件任務暫停並關閉自己」後，看板回覆完隔多久關掉它；測試用較短的值 | `3` |
 | `LAT_BOARD_AUTOMATION_AGENT_POLL_SECONDS` | 執行中的 Agent 任務多久看一次（hcom 清單、最後一則回覆、Codex 畫面）；測試用較短的值 | `10` |
@@ -179,7 +180,7 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 
 - 兩張通行證共用 `src/lib/server/morari-pass.ts` 的儲存（`MORARI_PASS`、`LINE_PASS` 各有標頭、檔案與開頭字串）與 `pass-gate.ts` 的驗證 `admitPass`；`hooks.server.ts` 先看 LINE agent 的標頭，兩個標頭都帶就回 401。
 - `line-gate.ts` 依 `line-pass-rules.ts` 的清單放行：`read` 直接進接口；`act` 先讀內容（複本）核對 `requestId` 與 `ownerConsent`，在 `line-requests.ts` 登記後才檢查 `lineLimit`、`needsConsent` 並進接口，結束時記下狀態與內容。登記與查重在同一段同步程式裡完成，中間不等待任何東西。
-- `line-requests.ts` 把 `start`、`end` 兩種行附加到狀態目錄的 `line-agent-requests.jsonl`，第一次用到時讀進記憶體；只有 `start` 的編號在重啟後是 `unknown`。超過 30 天的在讀檔時與之後每小時（`sweep`）改寫成一行 `used`（只留編號、接口、時間、雜湊、同意標記與狀態），記憶體裡的內容也清掉，狀態是 `expired`，編號仍算用過。`line-codes.ts` 依接口回的原因常數替傳話、喚醒與新建的拒絕加上 `code`：閘門對這四個接口的每個回應都經 `coded` 送出，存進紀錄前也先加好；喚醒要重新啟動 client 時，`wake.ts` 的 `resume` 在開工作區前先查 `folderIsTrusted`；文字上限在 `line-pass-rules.ts` 的 `LINE_TEXT_MAX_BYTES`。
+- `line-requests.ts` 把 `start`、`end` 兩種行附加到狀態目錄的 `line-agent-requests.jsonl`，第一次用到時讀進記憶體；只有 `start` 的編號在重啟後是 `unknown`。超過 30 天的在看板啟動時與之後每小時（`board.ts` 的計時器呼叫 `expireLineRequests`，間隔是 `LAT_BOARD_LINE_EXPIRY_CHECK_SECONDS`；寫檔失敗的下次檢查重寫）改寫成一行 `used`（只留編號、接口、時間、雜湊、同意標記與狀態），記憶體裡的內容也清掉，狀態是 `expired`，編號仍算用過。`line-codes.ts` 依接口回的原因常數替傳話、喚醒與新建的拒絕加上 `code`：閘門對這四個接口的每個回應都經 `coded` 送出，存進紀錄前也先加好；喚醒要重新啟動 client 時，`wake.ts` 的 `resume` 在開工作區前先查 `folderIsTrusted`；文字上限在 `line-pass-rules.ts` 的 `LINE_TEXT_MAX_BYTES`。
 - `locals.via` 是 `'morari'`、`'line'` 或 `null`；`acting.ts` 另帶同意標記，`sent-log.ts` 寫 `via` 與 `ownerConsent`。新建主控經 `startLaunch` 的 `existingOnly` 擋下不存在或無法確認已信任的資料夾（`trust-gate.ts` 的 `folderIsTrusted`，只讀設定）：請求進來時、排隊輪到時（`attempt`）各查一次，`launchAgent` 的 `noTrust` 在啟動 client 前再查一次，而且不經過會寫入信任的 `ensureFolderTrust`。
 - 題目分類由面板輔助工具算（`skills/local/lat/herdr-panel/questions.py` 的 `consent_class`）：`board list` 每題帶 `consent_class`，`board answer` 收 `--expected-class` 與 `--owner-consent`，在問題檔的鎖內、寫入前重算。看板對沒帶分類的題目補上 `unclassified`（`model.ts`）。
 - 測試：`tests/server/line-agent-pass.test.ts`（產生、停用、互不影響、允許清單、未登入者的回應、鎖定）、`tests/server/line-agent-actions.test.ts`（請求編號、同意標記、分類、重啟）、`tests/server/launch.test.ts` 與 `tests/server/wake.test.ts` 的 LINE agent 測試、`tests/unit/line-requests.test.ts`、`tests/unit/line-codes.test.ts`、`tests/unit/fake-helper-strict.test.ts`、`tests/browser/morari-pass-settings-page.test.ts`（兩個設定區塊）；輔助工具在 `skills/local/lat/tests/panel/test_autorecord.py`。

@@ -1,10 +1,10 @@
 // The LINE agent pass's request record (line-requests.ts) past its 30 days: what a request asked and
 // was answered is dropped, but its ID stays used, so a late retry cannot run it again.
 import { afterAll, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { endRequest, findRequest, LINE_REQUESTS_FILE, requestHash, takeRequest } from '../../src/lib/server/line-requests.ts';
+import { endRequest, expireLineRequests, findRequest, LINE_REQUESTS_FILE, requestHash, takeRequest } from '../../src/lib/server/line-requests.ts';
 
 const dirs: string[] = [];
 afterAll(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -103,4 +103,48 @@ test('a board that keeps running expires a request on day 31 too: status kept, t
 	expect(takeRequest(again, day31, asked)).toMatchObject({ fresh: false, request: { state: 'expired' } });
 	expect(findRequest(again, day31, 'kept-open')).toMatchObject({ state: 'expired', status: null, body: null, request: null });
 	expect(readFileSync(join(again, LINE_REQUESTS_FILE), 'utf8')).not.toContain('只留三十天的話');
+});
+
+/** A request taken and ended at `T0` in a new state directory. */
+function ended(id: string, text: string, T0: number) {
+	const dir = mkdtempSync(join(tmpdir(), 'lat-line-requests-'));
+	dirs.push(dir);
+	const body = { controllerId: 'c', text, requestId: id };
+	const asked = { id, action: 'POST /api/messages', hash: requestHash('POST /api/messages', body), ownerConsent: false, request: body };
+	expect(takeRequest(dir, T0, asked)).toEqual({ fresh: true });
+	endRequest(dir, T0 + 1000, id, 200, { ok: true, entry: { text } });
+	return { dir, file: join(dir, LINE_REQUESTS_FILE), asked };
+}
+
+test('the board\u2019s own check expires a request with no request or lookup of the pass arriving (ouob-tw/LoopAgentTeams-work#1020)', () => {
+	const T0 = Date.parse('2026-02-01T00:00:00Z');
+	const { dir, file } = ended('quiet-1', '沒有人再來問的話', T0);
+	expireLineRequests(dir, T0 + 30 * DAY);
+	expect(readFileSync(file, 'utf8')).toContain('沒有人再來問的話');
+	expireLineRequests(dir, T0 + 31 * DAY);
+	const kept = readFileSync(file, 'utf8');
+	expect(kept).not.toContain('沒有人再來問的話');
+	expect(kept.trim().split('\n').map((line) => JSON.parse(line))).toMatchObject([{ kind: 'used', id: 'quiet-1', status: 200 }]);
+});
+
+// A read-only directory does not stop root.
+(process.getuid?.() === 0 ? test.skip : test)('an expiry that could not be written is written at the next check, with nothing new expiring (ouob-tw/LoopAgentTeams-work#1020)', () => {
+	const T0 = Date.parse('2026-03-01T00:00:00Z');
+	const { dir, file, asked } = ended('retry-1', '第一次沒寫成的話', T0);
+	const day31 = T0 + 31 * DAY;
+	chmodSync(dir, 0o500);
+	try {
+		expireLineRequests(dir, day31);
+		// Answered as expired already, though the file still has the text.
+		expect(findRequest(dir, day31, 'retry-1')).toMatchObject({ state: 'expired', body: null, request: null });
+		expect(takeRequest(dir, day31, asked)).toMatchObject({ fresh: false, request: { state: 'expired' } });
+		expect(readFileSync(file, 'utf8')).toContain('第一次沒寫成的話');
+	} finally {
+		chmodSync(dir, 0o700);
+	}
+	// The next check, a minute later: nothing else is past its 30 days, and the write is tried again.
+	expireLineRequests(dir, day31 + 60_000);
+	const kept = readFileSync(file, 'utf8');
+	expect(kept).not.toContain('第一次沒寫成的話');
+	expect(kept.trim().split('\n').map((line) => JSON.parse(line))).toMatchObject([{ kind: 'used', id: 'retry-1' }]);
 });

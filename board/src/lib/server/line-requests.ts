@@ -53,6 +53,8 @@ const ragged = new Set<string>();
 /** When each state directory's requests were last looked through for those past their 30 days. */
 const sweptAt = new Map<string, number>();
 const SWEEP_EVERY_MS = 60 * 60 * 1000;
+/** The state directories whose file still holds what was expired here: the write failed. */
+const unwritten = new Set<string>();
 const path = (stateDir: string) => join(stateDir, LINE_REQUESTS_FILE);
 
 /** The same value with every object's keys in order, so two bodies that say the same hash alike. */
@@ -109,18 +111,20 @@ function read(stateDir: string): Map<string, LineRequest> {
 
 /** Past its 30 days a request keeps only that its ID was used, here and in the file: what it asked
  *  and was answered is dropped from both. One still running is left as it is. The file is written
- *  again whole, from the requests as they are; when that fails it keeps its lines until the next
- *  time, and what is answered is the same. */
+ *  again whole, from the requests as they are; when that fails it keeps its lines and every later
+ *  check writes it again until one does, and what is answered is the same meanwhile. */
 function sweep(stateDir: string, known: Map<string, LineRequest>, now: number): void {
 	sweptAt.set(stateDir, now);
 	const old = [...known.values()].filter((request) => (request.state === 'done' || request.state === 'unknown') && now - Date.parse(request.endedAt ?? request.time) > RETENTION_MS);
-	if (!old.length) return;
+	if (!old.length && !unwritten.has(stateDir)) return;
 	for (const request of old) Object.assign(request, { state: 'expired', request: null, body: null });
+	unwritten.add(stateDir);
 	try {
 		writeAtomic(path(stateDir), [...known.values()].flatMap(linesOf).map((line) => JSON.stringify(line) + '\n').join(''));
 		ragged.delete(stateDir);
+		unwritten.delete(stateDir);
 	} catch {
-		// Kept whole until the next sweep or start, which expire the same requests again.
+		// The next check or request writes it again.
 		sweptAt.delete(stateDir);
 	}
 }
@@ -134,6 +138,20 @@ function requests(stateDir: string, now: number): Map<string, LineRequest> {
 	const swept = sweptAt.get(stateDir);
 	if (swept === undefined || now - swept >= SWEEP_EVERY_MS) sweep(stateDir, known, now);
 	return known;
+}
+
+/** The board's own check, whether or not a request of the pass ever arrives: expire what is past
+ *  its 30 days, and write again an expiry that could not be written. Returns why it could not, or
+ *  null. */
+export function expireLineRequests(stateDir: string, now: number): string | null {
+	try {
+		let known = loaded.get(stateDir);
+		if (!known) loaded.set(stateDir, (known = read(stateDir)));
+		sweep(stateDir, known, now);
+		return unwritten.has(stateDir) ? 'the request record could not be written' : null;
+	} catch (error) {
+		return (error as Error).message;
+	}
 }
 
 function append(stateDir: string, line: Start | End): void {

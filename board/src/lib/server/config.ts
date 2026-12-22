@@ -161,6 +161,8 @@ export interface BoardConfig {
 	systemctlCommand: string[];
 	/** How often the 自動化 scheduler checks for tasks due, ended periods and run limits. */
 	automationTickMs: number;
+	/** How often the board looks for requests of the LINE agent pass past their 30 days. */
+	lineExpiryCheckMs: number;
 	/** How long after answering 為事件任務暫停並關閉自己 the board closes the controller (#764), so the
 	 *  answer reaches its command first. */
 	eventAwayCloseMs: number;
@@ -466,6 +468,7 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 		residentsIntervalMs: seconds(env.LAT_BOARD_RESIDENTS_SECONDS, 10_000),
 		systemctlCommand: commandFrom(env, 'LAT_BOARD_SYSTEMCTL_COMMAND') ?? ['systemctl'],
 		automationTickMs: seconds(env.LAT_BOARD_AUTOMATION_TICK_SECONDS, 60_000),
+		lineExpiryCheckMs: seconds(env.LAT_BOARD_LINE_EXPIRY_CHECK_SECONDS, 60 * 60 * 1000),
 		eventAwayCloseMs: seconds(env.LAT_BOARD_EVENT_AWAY_CLOSE_SECONDS, 3_000),
 		automationAgentPollMs: seconds(env.LAT_BOARD_AUTOMATION_AGENT_POLL_SECONDS, 10_000),
 		launchRetryWaitsMs: (env.LAT_BOARD_LAUNCH_RETRY_WAITS_SECONDS || '1,3,6').split(',').map((value) => seconds(value, 0)),

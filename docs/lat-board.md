@@ -257,7 +257,7 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 - Morari 通行證的 `GET /api/answers/request` 只找經 Morari 送的答覆；兩邊剛好用了同一個編號也不會查到對方的。
 - 查詢 `GET /api/line-agent/requests?id=<請求編號>`：`{"requestId", "found": false}` 表示看板沒收過這個編號，也就是沒有執行；找到時回 `state`（`running` 執行中、`done` 已結束、`unknown` 結果不明、`expired` 超過 30 天）、`action`、`ownerConsent`、`time`、`endedAt`，以及結束時的 `status` 與 `body`。`done` 但 `status` 是 500 以上時，無法確定有沒有做。讀不出紀錄時回 500 `lookup_failed`。
 - 逾時或斷線後先查詢：`found: false` 可以用同一個編號重送；`unknown` 請告訴擁有者結果不明。
-- 紀錄在看板狀態目錄的 `line-agent-requests.jsonl`（只有看板的使用者可讀）；同意標記與請求內容都記在裡面。請求內容與回應保留 30 天，之後只留編號、接口、開始與結束時間、狀態與同意標記（查詢回 `state: "expired"`、`body: null`；檔案裡另留一個內容雜湊）：編號永遠算用過，再送回 409 `request_expired`。看板啟動時與執行中每小時檢查一次，不必重啟就會過期。所以 `found: false` 不論隔多久都表示沒執行過。帶同意標記的動作，送出紀錄那一筆另有 `ownerConsent: true`，待決紀錄的答覆段落多一行「擁有者同意」。
+- 紀錄在看板狀態目錄的 `line-agent-requests.jsonl`（只有看板的使用者可讀）；同意標記與請求內容都記在裡面。請求內容與回應保留 30 天，之後只留編號、接口、開始與結束時間、狀態與同意標記（查詢回 `state: "expired"`、`body: null`；檔案裡另留一個內容雜湊）：編號永遠算用過，再送回 409 `request_expired`。看板啟動時與執行中每小時自己檢查一次，不必重啟、也不必有 LINE agent 的請求進來就會過期；清除寫不進檔案時記一筆 `line_request_expiry_failed`，之後每次檢查都重寫，直到寫成功。所以 `found: false` 不論隔多久都表示沒執行過。帶同意標記的動作，送出紀錄那一筆另有 `ownerConsent: true`，待決紀錄的答覆段落多一行「擁有者同意」。
 
 ## 通知點開定位
 

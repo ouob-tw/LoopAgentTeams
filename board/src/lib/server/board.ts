@@ -34,6 +34,7 @@ import { createHookWatch, relinking } from './process-hooks.ts';
 import { EMPTY_CLOSED } from '../board/closed-agents.ts';
 import { helperDirectories } from './sources.ts';
 import { addFile, addMatching, createSourceWatcher, type WatchTargets } from './watch.ts';
+import { expireLineRequests } from './line-requests.ts';
 import { HEARTBEAT_MS as ASK_HEARTBEAT_MS, isAskFile, notifyExecuted, readAsks, settleAsks, touchHeartbeat } from './board-asks.ts';
 import type { BoardAsk } from '../board/board-asks.ts';
 import { isRequestFile, openRequests } from './demo-share-requests.ts';
@@ -509,6 +510,18 @@ function createBoard(): Board {
 	// Tells the board-ask hook a board runs: without it the hook leaves the client's own menu.
 	touchHeartbeat(config.asksDir);
 	const askHeartbeat = setInterval(() => touchHeartbeat(config.asksDir), ASK_HEARTBEAT_MS);
+
+	// The LINE agent pass's requests lose their text after 30 days whether or not the pass is used
+	// (ADR 0018): looked at now and at every check. One that fails is logged once, until it works.
+	let lineExpiryFailed = false;
+	const expireLine = () => {
+		const reason = expireLineRequests(config.stateDir, config.now());
+		if (reason && !lineExpiryFailed) log('ERROR', 'board.line', 'line_request_expiry_failed', { reason });
+		lineExpiryFailed = reason !== null;
+	};
+	expireLine();
+	const lineExpiry = setInterval(expireLine, config.lineExpiryCheckMs);
+	lineExpiry.unref?.();
 
 	const heartbeat = setInterval(() => {
 		dropRevoked();
@@ -1109,6 +1122,7 @@ function createBoard(): Board {
 			clearTimeout(confirmTimer);
 			clearInterval(heartbeat);
 			clearInterval(askHeartbeat);
+			clearInterval(lineExpiry);
 			sourceWatcher.close();
 			deviceWatcher.close();
 			for (const stream of streams) stream.close();

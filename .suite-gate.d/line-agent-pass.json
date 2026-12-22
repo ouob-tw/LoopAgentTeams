@@ -23,9 +23,11 @@
         "board/tests/server/line-agent-actions.test.ts",
         "board/tests/unit/line-requests.test.ts",
         "board/tests/unit/line-codes.test.ts",
-        "board/tests/unit/fake-helper-strict.test.ts"
+        "board/tests/unit/fake-helper-strict.test.ts",
+        "board/tests/server/line-agent-expiry.test.ts"
       ],
       "tests": [
+        "board/tests/server/line-agent-expiry.test.ts",
         "board/tests/server/line-agent-pass.test.ts",
         "board/tests/server/line-agent-actions.test.ts",
         "board/tests/unit/line-requests.test.ts",
