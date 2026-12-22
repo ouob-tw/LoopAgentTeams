@@ -626,21 +626,21 @@ test.skipIf(!CHROME)("after a switch a controller's information page shows what 
 		const response = await fixture.fetch('/api/model', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ controllerId: 's-clio', model: 'claude-sonnet-5-5', effort: null }),
+			body: JSON.stringify({ controllerId: 's-clio', model: 'claude-sonnet-5-6', effort: null }),
 			cookie
 		});
 		expect(response.status).toBe(200);
 		await fixture.refresh(cookie);
 
 		await visit(1280, '?controller=s-clio');
-		await tab.until(`${modelPart}?.title.includes('claude-sonnet-5-5')`, 'the model sent');
+		await tab.until(`${modelPart}?.title.includes('claude-sonnet-5-6')`, 'the model sent');
 		expect(await tab.eval<string>(`${modelPart}.title`)).toContain('已送出切換，等下一回合確認');
 
 		// Its first turn after the switch: that turn now.
-		current('claude-sonnet-5-5', new Date(Date.now() + 1000).toISOString());
+		current('claude-sonnet-5-6', new Date(Date.now() + 1000).toISOString());
 		writeFileSync(join(fixture.dir, 'transcripts', 's-clio.jsonl'), JSON.stringify({ kind: 'user', time: new Date().toISOString(), text: '繼續' }) + '\n');
 		await tab.until(`!${modelPart}.title.includes('等下一回合確認')`, 'the new turn');
-		expect(await tab.eval<string>(`${modelPart}.title`)).toContain('claude-sonnet-5-5');
+		expect(await tab.eval<string>(`${modelPart}.title`)).toContain('claude-sonnet-5-6');
 	} finally {
 		rmSync(join(fixture.dir, 'hcom-added.json'), { force: true });
 		fixture.setHcom({ agents: HCOM_AGENTS });
