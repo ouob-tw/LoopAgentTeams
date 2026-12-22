@@ -129,6 +129,13 @@ test('a wake stays open until a line closes it, takes its result and pane from l
 	expect(openResume(lines, 'session-b', NOW, WAIT_MS)).toBeNull();
 });
 
+test("a wake takes why its tab was not renamed from the resume-tab line (#1001)", () => {
+	const lines: Line[] = [wake('w1'), { kind: 'resume-tab', wakeId: 'w1', error: '改分頁名稱失敗：x', time: at(80) }, wake('w2')];
+	const [first, second] = wakesOf(lines, NOW, WAIT_MS);
+	expect(first.tabError).toBe('改分頁名稱失敗：x');
+	expect(second.tabError).toBeNull();
+});
+
 test('a switch moves on with its steps and, once stopped, stands by its resume', () => {
 	const lines: Line[] = [
 		switched('s1'),

@@ -293,6 +293,14 @@ export function renameTab(config: BoardConfig, tabId: string, label: string): Pr
 	return herdrAct(config, ['tab', 'rename', tabId, label]);
 }
 
+/** Give a resumed client's new tab the label its tab had before it closed. Returns why it was not
+ *  renamed, or null. */
+export async function restoreTabLabel(config: BoardConfig, tabId: string, label: string | null): Promise<string | null> {
+	if (!label) return null;
+	const renamed = await renameTab(config, tabId, label);
+	return renamed.ok ? null : `改分頁名稱失敗：${renamed.reason}`;
+}
+
 /** One agent Herdr detects in a pane, with the names of its workspace and tab. */
 export interface HerdrAgent {
 	/** Null while Herdr does not know the client's session yet. */
