@@ -155,9 +155,9 @@ async function deliver(board: Board, controller: Controller | undefined, request
 		}
 		// Without a message it comes back to wait, not to work.
 		const withMessage = entry.text.trim() !== '';
-		if (withMessage) board.sentTo(controller.id, Date.now(), true);
+		if (withMessage) board.sentTo(controller.id, Date.now(), entry.id);
 		const delivery = await resume(board, controller, entry);
-		if (withMessage && (entry.outcome === 'failed' || entry.outcome === 'refused')) board.sentToFailed(controller.id);
+		if (withMessage && (entry.outcome === 'failed' || entry.outcome === 'refused')) board.resumeTold(controller.id, entry.id, false);
 		return delivery;
 	}
 	// A running client keeps its settings: the information page's 修改 changes them.

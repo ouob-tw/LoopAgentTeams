@@ -65,6 +65,7 @@ async function look(board: Board, wake: WakeView): Promise<boolean | null> {
 	const has = await arrived(board, wake);
 	if (has && viewOf(board, wake)?.message !== 'delivered') {
 		appendMessage(appendTo(board.config.stateDir), wake.id, 'delivered', board.config.now());
+		board.resumeTold(wake.controllerId, wake.id, true);
 		// Open pages read the record again, so a box still holding the text is cleared.
 		board.agentActed(wake.controllerId);
 	}
@@ -145,6 +146,10 @@ export function followMessage(board: Board, wake: Pick<WakeView, 'id' | 'control
 		}
 	};
 	const started = follow()
+		// Lost here, ended by a later check or given up by the user: its controller does not go to work for it.
+		.then(() => {
+			if (viewOf(board, wake)?.message === 'lost') board.resumeTold(wake.controllerId, wake.id, false);
+		})
 		.catch((error) => log('ERROR', 'board.wake', 'message_follow_failed', { session_id: wake.controllerId, ...exceptionFields(error) }))
 		.finally(() => following.delete(wake.id));
 	following.set(wake.id, started);

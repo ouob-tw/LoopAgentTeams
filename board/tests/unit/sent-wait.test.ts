@@ -18,7 +18,7 @@ const lists = (status: 'working' | 'idle' | null, running = status !== null) =>
 function start(resuming: boolean) {
 	let now = 1_000_000;
 	const wait = createSentWait(RESUME_MS, () => now);
-	wait.add('s-lead', resuming, SINCE);
+	wait.add('s-lead', SINCE, resuming ? 'w-1' : undefined);
 	/** This many milliseconds after the message, with lists asked for `age` before that. */
 	const at = (ms: number, from: Sources, age = 0) => ((now = 1_000_000 + ms), wait.settle(from, now - age).has('s-lead'));
 	const looks = (ms: number, from: Sources, age = 0) => ((now = 1_000_000 + ms), wait.toLookUp(from, now - age));
@@ -55,15 +55,34 @@ test('a resume counts until its client is seen at work, however long after hcom 
 	expect(never.at(RESUME_MS, lists(null))).toBe(false);
 });
 
-test('a resume that failed is dropped at once', () => {
+test('a resume whose message will not arrive is dropped at once, not by what is told of an earlier one', () => {
 	const { wait, at } = start(true);
-	expect(wait.drop('s-lead')).toBe(true);
-	expect(wait.drop('s-lead')).toBe(false);
-	expect(at(1, lists(null))).toBe(false);
+	expect(wait.told('s-lead', 'w-0', false)).toBe(false);
+	expect(at(1, lists(null))).toBe(true);
+	expect(wait.told('s-lead', 'w-1', false)).toBe(true);
+	expect(wait.told('s-lead', 'w-1', false)).toBe(false);
+	expect(at(2, lists(null))).toBe(false);
+	// A message typed in meanwhile is no wake's.
+	wait.add('s-lead', SINCE);
+	expect(wait.told('s-lead', 'w-1', false)).toBe(false);
+	expect(at(3, lists('idle'))).toBe(true);
+});
+
+test("a resume's turn is looked up only once its message is in the conversation; its client gone after that ends it", () => {
+	const { wait, at, looks } = start(true);
+	expect(looks(5_000, lists('idle'))).toEqual([]);
+	expect(at(6_000, lists(null))).toBe(true);
+	expect(wait.told('s-lead', 'w-1', true)).toBe(false);
+	// Lists from before it arrived may lack a client just starting.
+	expect(looks(7_000, lists('idle'), 2_000)).toEqual([]);
+	expect(at(7_000, lists(null), 2_000)).toBe(true);
+	expect(looks(8_000, lists('idle'))).toHaveLength(1);
+	expect(at(9_000, lists(null))).toBe(false);
 });
 
 test('a turn no list showed is looked up while hcom lists the client idle, at growing gaps, and not once it is over', () => {
 	const { wait, looks } = start(true);
+	wait.told('s-lead', 'w-1', true);
 	// Closed yet, at work, or lists from before the message: nothing to look up.
 	expect(looks(100, lists(null))).toEqual([]);
 	expect(looks(200, lists('working'))).toEqual([]);
@@ -78,7 +97,7 @@ test('a turn no list showed is looked up while hcom lists the client idle, at gr
 
 test('the turn of an earlier message does not end the wait for a later one', () => {
 	const { wait, at } = start(false);
-	wait.add('s-lead', false, SINCE + 5_000);
+	wait.add('s-lead', SINCE + 5_000);
 	expect(wait.ended('s-lead', SINCE)).toBe(false);
 	expect(at(1_000, lists('idle'))).toBe(true);
 });

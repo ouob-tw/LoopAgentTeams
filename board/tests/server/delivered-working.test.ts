@@ -163,3 +163,31 @@ for (const [client, herdr] of [['claude', true], ['codex', true], ['agy', true],
 		await Bun.file(join(board.dir, 'hcom-added.json')).delete().catch(() => {});
 	}, 60_000);
 }
+
+test('a resume whose client ends before it has the message puts 已交付 back, though hcom called it ready; one still waiting for it stays 進行中 and only its conversation is read', async () => {
+	const lead = delivered(board, 'claude');
+	const back = {
+		resumed: { name: 'lead', session_id: lead.session_id, status: 'listening', process_bound: true, created_at: Date.now() / 1000, launch_context: { pane_id: 'wA:p-new' } },
+		resumedHerdr: { agent: 'claude', agent_status: 'idle', cwd: lead.workspace, pane_id: 'wA:p-new', tab_id: 'wA:t-new', workspace_id: 'wA', agent_session: { kind: 'id', value: lead.session_id } }
+	};
+	lists(board, lead, { lead: null, worker: 'listening' }, { ...back, prompt: { lost: true, afterMs: 3_000 } });
+	await board.refresh(cookie);
+	const { page, now, of, seen } = follow(lead.session_id);
+	await until(() => now() === 'delivered', 5_000, 'delivered');
+	expect((await post('/api/wake', { controllerId: lead.session_id, text: '會丟掉' })).status).toBe(200);
+	await until(() => of()?.running === true, 5_000, 'its client back');
+	expect(now()).toBe('working');
+	await until(() => now() === 'delivered', 15_000, 'its message lost');
+	expect(seen()).toEqual(['delivered', 'working', 'delivered']);
+
+	lists(board, lead, { lead: null, worker: 'listening' }, { ...back, prompt: { silent: true } });
+	const statusReads = () => jsonLines(join(board.dir, 'hcom-events-calls.jsonl')).filter((args: string[]) => args.includes('status')).length;
+	const before = statusReads();
+	expect((await post('/api/wake', { controllerId: lead.session_id, text: '還沒讀' })).status).toBe(200);
+	await until(() => of()?.running === true, 5_000, 'its client back');
+	await sleep(4_000);
+	expect(now()).toBe('working');
+	expect(statusReads()).toBe(before);
+	page.close();
+	await Bun.file(join(board.dir, 'hcom-added.json')).delete().catch(() => {});
+}, 60_000);

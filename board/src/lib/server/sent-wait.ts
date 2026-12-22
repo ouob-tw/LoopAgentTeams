@@ -7,16 +7,19 @@ import { isClosed, type Sources } from './model.ts';
 const SENT_WAIT_MS = 15_000;
 
 export interface SentWait {
-	/** A message reached this controller's client, or (`resuming`) its closed client is being resumed
-	 *  with one. `since`: just before it was typed in, as its turn may start before that returns. */
-	add(id: string, resuming: boolean, since: number): void;
-	/** It does not come with the message after all. Whether it was waited for. */
-	drop(id: string): boolean;
+	/** A message reached this controller's client, or its closed client is being resumed with one by the
+	 *  wake `wakeId`. `since`: just before it was typed in, as its turn may start before that returns. */
+	add(id: string, since: number, wakeId?: string): void;
+	/** What became of that wake's message (`wake-message.ts`): it is in the conversation (`arrived`), or it
+	 *  will not be, and is waited for no more. Whether this ended a wait. */
+	told(id: string, wakeId: string, arrived: boolean): boolean;
 	/** Drop those over by these sources, whose hcom and Herdr lists were both asked for at `listedAt` or
 	 *  later: seen at work since the message, closed since, or waited for long enough. Returns the rest. */
 	settle(from: Sources, listedAt: number): Set<string>;
 	/** Those to look up now for a turn that came and went between two reads: listed by hcom and not at
-	 *  work, by an hcom list asked for (at `listedAt`) after the message. Each is given again only after a while, longer each time. */
+	 *  work, by an hcom list asked for (at `listedAt`) after the message arrived; before that only its
+	 *  conversation is looked at, by `wake-message.ts`. Each is given again only after a while, longer
+	 *  each time. */
 	toLookUp(from: Sources, listedAt: number): { id: string; name: string; since: number }[];
 	/** Its turn is over; nothing when another message went to it after `since`. Whether it was waited for. */
 	ended(id: string, since: number): boolean;
@@ -30,18 +33,26 @@ const LOOK_AGAIN_MAX_MS = 10_000;
  *  Codex reads its first message some 10 s after hcom lists it (#1007), more on a busy host, so
  *  being listed ends nothing. */
 export function createSentWait(resumeWaitMs: number, now: () => number = Date.now): SentWait {
-	const waiting = new Map<string, { at: number; since: number; resuming: boolean; lookAt: number; gap: number }>();
+	const waiting = new Map<string, { at: number; since: number; wakeId?: string; arrivedAt: number | null; lookAt: number; gap: number }>();
 	return {
-		add: (id, resuming, since) => void waiting.set(id, { at: now(), since, resuming, lookAt: 0, gap: LOOK_AGAIN_MS }),
-		drop: (id) => waiting.delete(id),
+		add: (id, since, wakeId) => void waiting.set(id, { at: now(), since, wakeId, arrivedAt: wakeId ? null : now(), lookAt: 0, gap: LOOK_AGAIN_MS }),
+		told(id, wakeId, arrived) {
+			const sent = waiting.get(id);
+			if (sent?.wakeId !== wakeId) return false;
+			if (!arrived) return waiting.delete(id);
+			sent.arrivedAt ??= now();
+			return false;
+		},
 		settle(from, listedAt) {
 			const working = new Set(sessionsAtWork(from));
 			const inHerdr = (id: string) => from.agents.some((agent) => agent.id === id && agent.inHerdr);
-			for (const [id, { at, resuming }] of waiting) {
-				const over = now() - at >= (resuming ? resumeWaitMs : SENT_WAIT_MS);
+			for (const [id, { at, wakeId, arrivedAt }] of waiting) {
+				const over = now() - at >= (wakeId ? resumeWaitMs : SENT_WAIT_MS);
 				// Lists from before the message may still show the turn before it.
-				const seen = listedAt > at && (working.has(id) || (!resuming && isClosed(from, id) && !inHerdr(id)));
-				if (over || seen) waiting.delete(id);
+				const seen = listedAt > at && working.has(id);
+				// A client being resumed is on no list yet; one that had its message and is gone has ended.
+				const ended = arrivedAt !== null && listedAt > arrivedAt && isClosed(from, id) && !inHerdr(id);
+				if (over || seen || ended) waiting.delete(id);
 			}
 			return new Set(waiting.keys());
 		},
@@ -49,7 +60,7 @@ export function createSentWait(resumeWaitMs: number, now: () => number = Date.no
 			const working = new Set(sessionsAtWork(from));
 			return [...waiting].flatMap(([id, sent]) => {
 				const name = from.hcomAgents?.find((agent) => agent.sessionId === id)?.name;
-				if (!name || working.has(id) || listedAt <= sent.at || now() < sent.lookAt) return [];
+				if (!name || working.has(id) || sent.arrivedAt === null || listedAt <= sent.arrivedAt || now() < sent.lookAt) return [];
 				sent.lookAt = now() + sent.gap;
 				sent.gap = Math.min(sent.gap * 2, LOOK_AGAIN_MAX_MS);
 				return [{ id, name, since: sent.since }];

@@ -26,6 +26,8 @@
         "board/src/lib/server/model.ts",
         "board/src/lib/server/send.ts",
         "board/src/lib/server/wake.ts",
+        "board/src/lib/server/wake-message.ts",
+        "board/tests/fake-prompt.mjs",
         "board/src/lib/server/board.ts",
         "board/src/lib/server/hcom.ts",
         "board/src/lib/server/agent-control.ts",

@@ -113,12 +113,13 @@ export interface Board {
 	/** Read the agents' statuses once more soon (within `statusAfterActionMs`): an agent takes a moment
 	 *  to start or end a turn after the board sent to it or interrupted it. */
 	pollSoon(): void;
-	/** A message reached this controller's client, or (`resuming`) its closed client is being resumed
-	 *  with one: it shows 進行中 from now, until it is seen at work, its turn is known to be
+	/** A message reached this controller's client, or its closed client is being resumed with one by the
+	 *  wake `wakeId`: it shows 進行中 from now, until it is seen at work, its turn is known to be
 	 *  over or it takes too long (#1017). `since`: just before the message was typed in. */
-	sentTo(controllerId: string, since: number, resuming?: boolean): void;
-	/** That resume failed: it does not come back with the message. */
-	sentToFailed(controllerId: string): void;
+	sentTo(controllerId: string, since: number, wakeId?: string): void;
+	/** What became of that wake's message: the conversation has it (`arrived`), or it never will, and the
+	 *  controller no longer counts as at work for it. */
+	resumeTold(controllerId: string, wakeId: string, arrived: boolean): void;
 	/** Tell every open page that a Herdr tab moved: nothing in the snapshot shows tab order. */
 	tabMoved(): void;
 	/** Tell every open page that an agent's operation record grew: the snapshot does not hold it,
@@ -1081,12 +1082,12 @@ function createBoard(): Board {
 				void pollStatus();
 			}, config.statusAfterActionMs);
 		},
-		sentTo(controllerId, since, resuming = false) {
-			sentWait.add(controllerId, resuming, since);
+		sentTo(controllerId, since, wakeId) {
+			sentWait.add(controllerId, since, wakeId);
 			if (!closed && sources) publish(sources);
 		},
-		sentToFailed(controllerId) {
-			if (sentWait.drop(controllerId) && !closed && sources) publish(sources);
+		resumeTold(controllerId, wakeId, arrived) {
+			if (sentWait.told(controllerId, wakeId, arrived) && !closed && sources) publish(sources);
 		},
 		tabMoved,
 		launchBegun(launch) {
