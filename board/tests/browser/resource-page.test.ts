@@ -1,5 +1,5 @@
 // The 資源 tab in a real browser: headless Chrome over its DevTools protocol, on the built board
-// reading a fixture /proc whose ticks the test moves on while it runs, with seven agents in the fake
+// reading a fixture /proc whose ticks the test moves on between the page's requests, with seven agents in the fake
 // Herdr's list. At a phone's width and a wide window: the tab beside 自動化, the bars with their
 // numbers and colours, five agents and the fold, new numbers while it is open and no request once
 // another tab is chosen. Frames go to LAT_BOARD_SHOTS when it is set. Skipped when the host has no Chrome.
@@ -37,8 +37,8 @@ let cookie: string;
 let browser: Browser | undefined;
 let tab: Tab;
 let procDir: string;
-let ticker: ReturnType<typeof setInterval> | undefined;
-const started = Date.now();
+/** How far the fixture /proc has been moved on. It stands still but for `step`. */
+let seconds = 0;
 
 /** Write the fixture /proc as it stands `seconds` after the start. */
 function writeProc(seconds: number) {
@@ -72,8 +72,7 @@ beforeAll(async () => {
 	writeFileSync(join(procDir, 'self/mounts'), '/dev/root / ext4 rw 0 0\n');
 	// The disk as the test sets it, not the host's own `/`: half of 1 TiB used, a fine level.
 	writeFileSync(join(procDir, 'statfs.json'), JSON.stringify({ '/': { bsize: 4096, blocks: 2 ** 28, bfree: 2 ** 27, bavail: 2 ** 27 } }));
-	writeProc(0);
-	ticker = setInterval(() => writeProc((Date.now() - started) / 1000), 100);
+	writeProc(seconds);
 	fixture = await startFixture({ env: { LAT_BOARD_PROC_ROOT: procDir, LAT_BOARD_STATFS_FILE: join(procDir, 'statfs.json') } });
 	cookie = await fixture.login();
 	writeFileSync(
@@ -98,7 +97,6 @@ afterEach(async () => {
 	await browser?.close();
 });
 afterAll(async () => {
-	clearInterval(ticker);
 	await fixture?.cleanup();
 	if (procDir) rmSync(procDir, { recursive: true, force: true });
 });
@@ -108,7 +106,8 @@ async function visit(width: number) {
 	browser = await launchChrome({
 		screen: SCREEN,
 		scripts: [
-			`window.__resourceAsks = 0; const send = window.fetch; window.fetch = (input, init) => { if (String(input).includes('/api/resources')) window.__resourceAsks++; return send(input, init); };`
+			// Every request after the first waits for the test, so no reading is taken while /proc is written.
+			`window.__resourceAsks = 0; window.__gated = true; window.__release = null; const send = window.fetch; window.fetch = async (input, init) => { if (String(input).includes('/api/resources') && ++window.__resourceAsks > 1 && window.__gated) await new Promise((release) => (window.__release = release)); return send(input, init); };`
 		]
 	});
 	tab = browser.tab;
@@ -119,6 +118,15 @@ async function visit(width: number) {
 	await tab.boardStarted();
 	await tab.eval(`document.querySelector('[data-middle="resource"]').click()`);
 	await tab.until(`!!document.querySelector('.resource [data-part="agents"] .agents')`, 'the 資源 tab with its agents');
+}
+
+/** Move /proc on by exactly one second between two of the page's requests, and leave the page showing
+ *  the reading over it: the request after that one is held. */
+async function step() {
+	await tab.until(`!!window.__release`, 'the next request held');
+	writeProc(++seconds);
+	await tab.eval(`window.__release(); window.__release = null`);
+	await tab.until(`!!window.__release`, 'the reading shown and the request after it held', 15_000);
 }
 
 const meters = () =>
@@ -143,7 +151,7 @@ for (const width of [390, 1400]) {
 			expect(await tab.eval(`(() => { const row = document.querySelector('.middle-tabs').getBoundingClientRect(); const picked = document.querySelector('[data-middle="resource"]').getBoundingClientRect(); return picked.left >= row.left - 0.5 && picked.right <= row.right + 0.5; })()`)).toBe(true);
 			expect(await tab.eval(`location.search`)).toBe('?tab=resource');
 
-			await tab.until(`[...document.querySelectorAll('.resource .agents li')][0]?.innerText.includes('%') && !document.querySelector('.resource .agents li')?.innerText.includes(' 0%')`, 'CPU counted');
+			await step();
 			const rows = await meters();
 			expect(rows.map((row) => row.label)).toEqual(['CPU', '負載', '記憶體', '/']);
 			// CPU 85% warns, 92% of memory is danger, a load of 6.2 on 8 cores is fine.
@@ -186,15 +194,16 @@ for (const width of [390, 1400]) {
 			await tab.eval(`document.querySelector('.resource .fold').click()`);
 			await tab.until(`document.querySelectorAll('.resource .agents li').length === 5`, 'folded again');
 
-			// Asked again every few seconds while open.
-			const asked = await tab.eval<number>(`window.__resourceAsks`);
-			await tab.until(`window.__resourceAsks >= ${asked + 2}`, 'two more readings', 10_000);
-
 			// A click on a row opens that agent.
 			await tab.eval(`document.querySelector('.resource .agents li button').click()`);
 			await tab.until(`location.search.includes('agent=s-heavy')`, 'the agent opened');
 			if (width < 761) await tab.eval(`history.back()`);
 			await tab.until(`!!document.querySelector('.resource')`, 'the tab again');
+
+			// Asked again every few seconds while open.
+			await tab.eval(`window.__gated = false; window.__release?.()`);
+			const asked = await tab.eval<number>(`window.__resourceAsks`);
+			await tab.until(`window.__resourceAsks >= ${asked + 2}`, 'two more readings', 10_000);
 
 			// Another tab: no more requests.
 			await tab.eval(`document.querySelector('[data-middle="quota"]').click()`);

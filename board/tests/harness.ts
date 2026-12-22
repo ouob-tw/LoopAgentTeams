@@ -547,7 +547,7 @@ export async function startFixture(
 	let url = '';
 	const reportsDir = join(dir, 'reports');
 	const configDir = join(dir, 'herdr-config');
-	for (const name of ['reports', 'herdr-config', 'herdr-state', 'home']) mkdirSync(join(dir, name));
+	for (const name of ['reports', 'herdr-config', 'herdr-state', 'home', 'processes']) mkdirSync(join(dir, name));
 
 	const socketPath = join(dir, 'herdr.sock');
 	const herdrCommand = options.env?.LAT_BOARD_HERDR_COMMAND;
@@ -581,6 +581,8 @@ export async function startFixture(
 		LAT_HCOM_PAUSED_DIR: join(dir, 'hcom-paused'),
 		// The board-ask folder and its heartbeat; never the real one the hook reads.
 		LAT_BOARD_ASKS_DIR: join(dir, 'board-asks'),
+		// No client of the host's, or of another test's, is this board's: a test links its own here.
+		LAT_BOARD_PROCESSES_DIR: join(dir, 'processes'),
 		LAT_BOARD_HELPER_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-helper.mjs'), dir]),
 		// Every read asks hcom which clients still run; never the real one.
 		LAT_BOARD_HCOM_COMMAND: JSON.stringify([NODE, join(ROOT, 'tests/fake-hcom.mjs'), dir]),

@@ -255,8 +255,8 @@ function expectUntouched(reason: string | null) {
 
 for (const [what, model, effort, args] of [
 	['effort', null, 'high', ['--effort', 'high']],
-	['model', 'claude-opus-5-5', null, ['--model', 'claude-opus-5-5', '--effort', 'medium']],
-	['model and effort', 'claude-opus-5-5', 'high', ['--model', 'claude-opus-5-5', '--effort', 'high']]
+	['model', 'claude-opus-5-6', null, ['--model', 'claude-opus-5-6', '--effort', 'medium']],
+	['model and effort', 'claude-opus-5-6', 'high', ['--model', 'claude-opus-5-6', '--effort', 'high']]
 ] as const) {
 	test(`a Claude agent with no tracked PID: switching its ${what} ends it first, then resumes it once with its own arguments and the new ones`, async () => {
 		await claude();

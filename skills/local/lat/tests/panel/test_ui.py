@@ -23,10 +23,21 @@ HAS_TEXTUAL = importlib.util.find_spec("textual") is not None
 HCOM_SHIM = """#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 root = pathlib.Path(os.environ["LAT_TEST_HCOM_DIR"])
+# Every controller these tests bind is listed.
+bound = json.loads((pathlib.Path(os.environ["HERDR_PLUGIN_CONFIG_DIR"]) / "bindings.json").read_text())
+listed = [dict(name=item["hcom_name"], tool=item["client"], session_id=item["session_id"], status="listening")
+          for item in bound["bindings"].values()]
+if sys.argv[1] == "list":
+    if sys.argv[2:] != ["--json"]:
+        sys.exit("unexpected list arguments")
+    print(json.dumps(listed))
+    sys.exit()
 with (root / "calls.jsonl").open("a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 mode = (root / "mode").read_text().strip()
 target = sys.argv[2].removeprefix("@")
+if target not in [agent["name"] for agent in listed]:
+    mode = "offline"
 if mode == "deliver":
     print(json.dumps({"delivered_to": [target]}))
 elif mode == "undelivered":
@@ -94,6 +105,10 @@ class PanelTestCase(unittest.IsolatedAsyncioTestCase):
         self.questions = self.project / ".lat/questions/ctl-a.md"
         self.questions.parent.mkdir(parents=True)
         self.questions.write_text(QUESTIONS)
+        # Old-format records: no session, and no status, so an answer stays submitted.
+        (self.project / ".lat/decisions").mkdir()
+        for question_id in ("Q1", "Q2", "Q3"):
+            (self.project / f".lat/decisions/{question_id}.md").write_text(f"# {question_id}\n")
         self.hcom_dir = self.root / "hcom"
         (self.hcom_dir / "bin").mkdir(parents=True)
         shim = self.hcom_dir / "bin/hcom"
@@ -126,7 +141,7 @@ class PanelTestCase(unittest.IsolatedAsyncioTestCase):
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
     def make_app(self, error="", **timing):
-        attributes = {"NOTIFY_DELAY": 0.3, "POLL_INTERVAL": 0.1, "NOTIFY_TIMEOUT": 1, **timing}
+        attributes = {"NOTIFY_DELAY": 0.3, "POLL_INTERVAL": 0.1, "NOTIFY_TIMEOUT": 3, **timing}
         app_class = type("TestPanel", (self.panel.Panel,), attributes)
         return app_class(str(self.questions), "ws-a", error, session_id="s-a")
 
@@ -811,7 +826,7 @@ class NotificationTests(PanelTestCase):
                 app = self.make_app()
                 async with app.run_test() as pilot:
                     await self.submit_first_option(app, pilot)
-                    await self.settle(app, pilot, 0.2 if mode != "hang" else 1.2)
+                    await self.settle(app, pilot, 0.2 if mode != "hang" else 3.2)
                     self.assertEqual(self.status(app), expected + FAILURE_SUFFIX)
                     self.assertTrue(self.pending())
                     self.set_hcom("deliver")

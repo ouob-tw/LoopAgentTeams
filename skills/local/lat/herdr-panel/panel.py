@@ -102,8 +102,8 @@ def notify_failure_text(reason, target):
         cause = f"{target} 不在線"
     elif binding_error_text(reason) == NO_BINDING:
         cause = NO_BINDING
-    elif "binding does not match" in reason:
-        cause = "目前綁定的問題檔已不是這個檔案"
+    elif reason.endswith("答覆保留待送"):
+        cause = reason
     else:
         cause = f"HCOM 錯誤：{reason}"
     return notify_failure_line(cause)
@@ -1670,6 +1670,7 @@ class Panel(App):
                 self.ARCHIVE_AFTER,
                 expected_text=self.saved,
                 now=self.archive_now(),
+                keep=lat_panel.bindings.held_question_ids(self.path),
             )
             if archived:
                 self.load(self.path.read_text(encoding="utf-8"))
@@ -1767,8 +1768,8 @@ class Panel(App):
                     lat_panel.resolve_session_binding, self.session_id
                 )
                 target = binding.get("hcom_name", "")
-                ok, reason = await asyncio.to_thread(
-                    lat_panel.send_pending_notification, self.path, binding,
+                ok, reason, _ = await asyncio.to_thread(
+                    lat_panel.send_pending_notification, self.path,
                     timeout=self.NOTIFY_TIMEOUT,
                 )
             except (OSError, ValueError) as error:

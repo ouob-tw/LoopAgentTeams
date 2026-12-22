@@ -44,6 +44,10 @@ export interface BoardConfig {
 	/** The clients' settings files an agent task's folder trust is read from, never written (#703):
 	 *  `$CLAUDE_CONFIG_DIR/.claude.json` or `~/.claude.json`, `$CODEX_HOME/config.toml` or `~/.codex/config.toml`. */
 	trustFiles: { claude: string; codex: string; agy?: string; home?: string };
+	/** Where each running Claude writes which conversation it has open, as `<pid>.json`. */
+	claudeSessionsDir: string;
+	/** Where the processes that may have a conversation open are listed, by PID: `/proc`, but for a test's own. */
+	processesDir: string;
 	/** agy's hooks, where host-guard must be for agy to start with its approvals off (`agy-guard.ts`). */
 	agyHooksFile: string;
 	/** Command that runs agy, for `agy models` and the 額度 tab (`agy-quota.ts`); null when there is none to run (`agy-models.ts`). */
@@ -388,6 +392,8 @@ export function loadConfig(env: Env = process.env): BoardConfig {
 			agy: join(env.HOME || homedir(), '.gemini/antigravity-cli/settings.json'),
 			home: env.HOME || homedir()
 		},
+		claudeSessionsDir: join(env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), '.claude'), 'sessions'),
+		processesDir: env.LAT_BOARD_PROCESSES_DIR || '/proc',
 		agyHooksFile: join(env.HOME || homedir(), '.gemini/config/hooks.json'),
 		agyCommand: agyCommand(env),
 		agyModelsFixed: agyModelsFixed(env.LAT_BOARD_MODEL_OPTIONS),

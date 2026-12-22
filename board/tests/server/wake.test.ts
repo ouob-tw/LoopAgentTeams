@@ -736,15 +736,21 @@ test('a browser that is not logged in can neither wake nor give up an attempt', 
 
 // A delivered controller (still bound, LAT ended) whose client runs without an entry in hcom's list
 // (#1006): the message reaches it through Herdr, and no second process of the conversation is made.
-for (const client of ['claude', 'codex', 'agy']) {
-	test(`a delivered ${client} controller running off hcom's list is typed into through Herdr, never resumed`, async () => {
+// The board reads the client process's environment, so which process the fake pane names is part of
+// the case: a pid that cannot exist tells nothing, a process of ours without hcom's has no hooks.
+for (const client of ['claude', 'codex', 'agy']) for (const hooks of ['unknown', 'none'] as const) {
+	test(`a delivered ${client} controller running off hcom's list (hooks ${hooks}) is typed into through Herdr, never resumed`, async () => {
+		const own = hooks === 'none' ? Bun.spawn(['sleep', '60'], { env: {} }) : null;
+		const pid = own?.pid ?? 2 ** 30;
 		const n = ++controllers;
+		// A pane of its own: the board keeps a pane's last verdict when it cannot tell.
+		const pane = `wP:p${n}`;
 		const binding = fixture.bound(`d${n}`, `ctl${n}`, { client, session_status: 'inactive' });
 		fixture.list([binding]);
-		herdrPlan({ panes: [{ workspace_id: 'wP', cwd: binding.workspace, pane_id: 'wP:p1' }], workspaces: [['wP', 1, `d${n}`]] });
+		herdrPlan({ panes: [{ workspace_id: 'wP', cwd: binding.workspace, pane_id: pane }], workspaces: [['wP', 1, `d${n}`]] });
 		const herdr = JSON.parse(readFileSync(join(commandDir, 'herdr.json'), 'utf8'));
-		const running = { agent: client, agent_status: 'idle', cwd: binding.workspace, pane_id: 'wP:p1', tab_id: 'wP:t1', workspace_id: 'wP', agent_session: { value: binding.session_id } };
-		writeFileSync(join(commandDir, 'herdr.json'), JSON.stringify({ ...herdr, agents: [running], processes: { 'wP:p1': { pane_id: 'wP:p1', shell_pid: 1, foreground_process_group_id: 7, foreground_processes: [{ pid: 7, name: client, argv: [client] }] } } }));
+		const running = { agent: client, agent_status: 'idle', cwd: binding.workspace, pane_id: pane, tab_id: 'wP:t1', workspace_id: 'wP', agent_session: { value: binding.session_id } };
+		writeFileSync(join(commandDir, 'herdr.json'), JSON.stringify({ ...herdr, agents: [running], processes: { [pane]: { pane_id: pane, shell_pid: 1, foreground_process_group_id: pid, foreground_processes: [{ pid, name: client, argv: [client] }] } } }));
 		hcomPlan({ agents: [agent('other', 'someone-else')] });
 		await fixture.refresh(cookie);
 
@@ -754,6 +760,7 @@ for (const client of ['claude', 'codex', 'agy']) {
 		expect(status).toBe(200);
 		expect(body.entry).toMatchObject({ route: 'inject', outcome: 'sent' });
 		expect(resumes()).toEqual([]);
-		expect(readLog<string[]>('herdr-calls.jsonl').filter((call) => call[0] === 'agent' && call[1] === 'prompt')).toEqual([['agent', 'prompt', 'wP:p1', '再改一下']]);
+		expect(readLog<string[]>('herdr-calls.jsonl').filter((call) => call[0] === 'agent' && call[1] === 'prompt')).toEqual([['agent', 'prompt', pane, '再改一下']]);
+		own?.kill();
 	});
 }

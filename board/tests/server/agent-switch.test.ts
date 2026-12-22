@@ -124,12 +124,12 @@ test('with hcom\'s herdr-reuse preset a shell is held in the agent\'s tab before
 	hcomPlan({ holdTerminal: true, resumed: hcomAgent('clio', 's-claude', 'listening', 'wA:p-new'), resumedHerdr: { ...herdrAgent('s-claude', 'wA:p-new'), tab_id: 'wA:t-new' } });
 	const tabsBefore = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8')).tabs;
 
-	const switched = await change('s-claude', 'claude-sonnet-5-5', 'high');
+	const switched = await change('s-claude', 'claude-sonnet-5-6', 'high');
 	expect(switched.status).toBe(200);
 	expect(herdrActs()).toEqual([['pane', 'split', 'wA:p-s-claude', '--direction', 'right', '--no-focus']]);
 	const [kill, resume] = hcomCalls();
 	expect(kill).toEqual(['kill', 'clio']);
-	expect(resume).toEqual(['r', 's-claude', '--terminal', 'herdr-reuse', '--no-run-here', '--go', '--model', 'claude-sonnet-5-5', '--effort', 'high']);
+	expect(resume).toEqual(['r', 's-claude', '--terminal', 'herdr-reuse', '--no-run-here', '--go', '--model', 'claude-sonnet-5-6', '--effort', 'high']);
 	expect(resumeWorkspaces()).toEqual(['wA']);
 	// The shell is in the log before the stop, so a board restarted meanwhile still finds it.
 	expect(sentLog().find((line) => line.kind === 'switch' && line.id === switched.body.entry!.id)).toMatchObject({ state: 'stopping', holdPane: 'wA:p-s-claude-split' });
@@ -153,7 +153,7 @@ function splitPlan(plan: { slowMs?: number; fail?: boolean }) {
 test('an agent that starts working while its shell is split off is not stopped, and the shell is closed again', async () => {
 	hcomPlan({ holdTerminal: true });
 	splitPlan({ slowMs: 1500 });
-	const switching = change('s-claude', 'claude-sonnet-5-5', 'high');
+	const switching = change('s-claude', 'claude-sonnet-5-6', 'high');
 	await new Promise((resolve) => setTimeout(resolve, 500));
 	hcomPlan({ holdTerminal: true, agents: [hcomAgent('clio', 's-claude', 'active'), hcomAgent('coxa', 's-codex')] });
 
@@ -190,13 +190,13 @@ test('a held shell is not used on a retry once hcom no longer has the herdr-reus
 
 test('a listening agent linked to hcom is stopped and resumed in its own workspace with the new settings', async () => {
 	hcomPlan({ resumed: hcomAgent('clio', 's-claude', 'listening', 'wA:p-new'), resumedHerdr: herdrAgent('s-claude', 'wA:p-new') });
-	const switched = await change('s-claude', 'claude-sonnet-5-5', 'high');
+	const switched = await change('s-claude', 'claude-sonnet-5-6', 'high');
 	expect(switched.status).toBe(200);
-	expect(switched.body.entry).toMatchObject({ route: 'restart', controllerId: 's-claude', to: { model: 'claude-sonnet-5-5', effort: 'high' }, from: { model: 'claude-opus-5-5', effort: 'medium' } });
+	expect(switched.body.entry).toMatchObject({ route: 'restart', controllerId: 's-claude', to: { model: 'claude-sonnet-5-6', effort: 'high' }, from: { model: 'claude-opus-5-5', effort: 'medium' } });
 	const [kill, resume] = hcomCalls();
 	expect(kill).toEqual(['kill', 'clio']);
 	expect(resume.slice(0, 2)).toEqual(['r', 's-claude']);
-	expect(resume.slice(-4)).toEqual(['--model', 'claude-sonnet-5-5', '--effort', 'high']);
+	expect(resume.slice(-4)).toEqual(['--model', 'claude-sonnet-5-6', '--effort', 'high']);
 	expect(resumeWorkspaces()).toEqual(['wA']);
 	// Nothing is typed into the conversation, and without hcom's herdr-reuse preset no shell is held.
 	expect(herdrActs().filter((call) => call[0] === 'agent' || call[0] === 'pane')).toEqual([]);
@@ -216,16 +216,16 @@ test("a switch keeps the Claude session's permission mode, which hcom's stored a
 		resumed: hcomAgent('clio', 's-claude', 'listening', 'wA:p-new'),
 		resumedHerdr: herdrAgent('s-claude', 'wA:p-new')
 	});
-	expect((await change('s-claude', 'claude-sonnet-5-5', 'high')).status).toBe(200);
-	expect(hcomCalls()[1].slice(6)).toEqual(['--permission-mode', 'bypassPermissions', '--model', 'claude-sonnet-5-5', '--effort', 'high']);
+	expect((await change('s-claude', 'claude-sonnet-5-6', 'high')).status).toBe(200);
+	expect(hcomCalls()[1].slice(6)).toEqual(['--permission-mode', 'bypassPermissions', '--model', 'claude-sonnet-5-6', '--effort', 'high']);
 });
 
 test('a switch adds no permission argument when the stored ones keep the mode, and never turns another mode into bypass permissions', async () => {
 	writeFileSync(join(fixture.dir, 'transcripts', 's-claude.permission.json'), JSON.stringify({ mode: 'bypassPermissions' }));
 	const stored = (args: string[]) => ({ ...hcomAgent('clio', 's-claude'), launch_args: JSON.stringify(args) });
 	hcomPlan({ agents: [stored(['--dangerously-skip-permissions']), hcomAgent('coxa', 's-codex')], resumed: hcomAgent('clio', 's-claude', 'listening', 'wA:p-new'), resumedHerdr: herdrAgent('s-claude', 'wA:p-new') });
-	expect((await change('s-claude', 'claude-sonnet-5-5', null)).status).toBe(200);
-	expect(hcomCalls()[1].slice(6)).toEqual(['--model', 'claude-sonnet-5-5', '--effort', 'medium']);
+	expect((await change('s-claude', 'claude-sonnet-5-6', null)).status).toBe(200);
+	expect(hcomCalls()[1].slice(6)).toEqual(['--model', 'claude-sonnet-5-6', '--effort', 'medium']);
 
 	// In auto mode now, though its last launch was in bypass permissions by `--permission-mode`.
 	rmSync(join(fixture.dir, 'hcom-calls.jsonl'), { force: true });
@@ -234,8 +234,8 @@ test('a switch adds no permission argument when the stored ones keep the mode, a
 	hcomPlan({ agents: [stored(['--permission-mode', 'bypassPermissions']), hcomAgent('coxa', 's-codex')], resumed: hcomAgent('clio', 's-claude', 'listening', 'wA:p-new'), resumedHerdr: herdrAgent('s-claude', 'wA:p-new') });
 	rmSync(join(fixture.dir, 'hcom-added.json'), { force: true });
 	await fixture.refresh(cookie);
-	expect((await change('s-claude', 'claude-opus-5-5', null)).status).toBe(200);
-	expect(hcomCalls()[1].slice(6)).toEqual(['--permission-mode', 'auto', '--model', 'claude-opus-5-5', '--effort', 'medium']);
+	expect((await change('s-claude', 'claude-opus-5-6', null)).status).toBe(200);
+	expect(hcomCalls()[1].slice(6)).toEqual(['--permission-mode', 'auto', '--model', 'claude-opus-5-6', '--effort', 'medium']);
 });
 
 test("the resumed tab goes to the front of its workspace once Herdr runs it, though hcom still lists the session in the pane the stop closed", async () => {
@@ -243,7 +243,7 @@ test("the resumed tab goes to the front of its workspace once Herdr runs it, tho
 	const tabs = () => JSON.parse(readFileSync(herdrFile, 'utf8')).tabs.map((tab: { tab_id: string }) => tab.tab_id);
 	const before = tabs();
 	hcomPlan({ resumed: hcomAgent('clio', 's-claude'), resumedHerdr: { ...herdrAgent('s-claude', 'wA:p-new'), tab_id: 'wA:t-new' } });
-	expect((await change('s-claude', 'claude-sonnet-5-5', 'high')).status).toBe(200);
+	expect((await change('s-claude', 'claude-sonnet-5-6', 'high')).status).toBe(200);
 	await fixture.refresh(cookie);
 	const moves = () => lines(join(fixture.dir, 'herdr-socket-calls.jsonl')).filter((call: string[]) => call[0] === 'tab' && call[1] === 'move');
 	await until(() => moves().length > 0 && tabs()[0] === 'wA:t-new', 5000, 'the tab moved');

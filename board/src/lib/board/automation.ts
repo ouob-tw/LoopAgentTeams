@@ -87,7 +87,7 @@ export const defaultReviewClient = (kind: 'command' | 'agent', agentClient?: Age
 	kind === 'agent' && agentClient === 'codex' ? 'claude' : 'codex';
 
 /** Each client's model a checking agent starts with until one is chosen. */
-export const DEFAULT_REVIEW_MODEL: Record<AgentClient, string> = { claude: 'claude-opus-5-5', codex: 'gpt-6.1-sol' };
+export const DEFAULT_REVIEW_MODEL: Record<AgentClient, string> = { claude: 'claude-opus-5-6', codex: 'gpt-6.1-sol' };
 
 export const EFFORT_TEXT: Record<AgentEffort, string> = { low: '低', medium: '中', high: '高' };
 export const clientName = (client: AgentClient) => (client === 'codex' ? 'Codex' : 'Claude');

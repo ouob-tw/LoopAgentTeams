@@ -113,20 +113,23 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	// hcom's list cannot tell that it runs, so a resume would make a second process, and its input does not reach it.
 	await board.refresh();
 	const { agents } = await board.sources();
-	if (runsWithoutHooks({ agents }, controller.id)) return refuse(AGENT_NO_HOOKS_WAKE_REASON);
+	const hookless = runsWithoutHooks({ agents }, controller.id);
 	// Herdr may go on listing a closed session in its old pane, so its list alone does not say it
 	// runs. Asked of that pane now; one that cannot be told is taken to run.
-	const listed = plan.agent ? undefined : agents.find((agent) => agent.id === controller.id && agent.inHerdr);
+	const listed = plan.agent && !hookless ? undefined : agents.find((agent) => agent.id === controller.id && agent.inHerdr);
 	if (listed && !(await clientGone(board.config, listed.herdr.pane))) {
-		// A delivered controller whose client runs off hcom's list (#1006): the message goes to it through
-		// Herdr, as for one hcom does not reach; a second process of the conversation is never made.
-		if (controller.session_status !== 'inactive' || chose(choice) || !typedText(request.text).trim()) return refuse(AGENT_RUNNING_WAKE_REASON);
+		// A delivered controller whose client runs off hcom's list, or without its hooks (#1006): the
+		// message goes to it through Herdr, as `send.ts` does; a second process is never made.
+		if (controller.session_status !== 'inactive' || chose(choice) || !typedText(request.text).trim()) {
+			return refuse(hookless ? AGENT_NO_HOOKS_WAKE_REASON : AGENT_RUNNING_WAKE_REASON);
+		}
 		const typed = await agentCommand(board.config, ['prompt', listed.herdr.pane, entry.text]);
 		entry.route = 'inject';
 		entry.outcome = typed.ok ? 'sent' : 'failed';
 		entry.error = typed.ok ? null : `hcom 的清單上沒有它，改由 Herdr 輸入也沒有送出：${typed.reason}`;
 		return { abandon: null, logged: false, logError: null };
 	}
+	if (hookless) return refuse(AGENT_NO_HOOKS_WAKE_REASON);
 	if (!plan.agent) {
 		// A model switch that stopped this client without seeing it gone may have left it running:
 		// resuming now could make a second copy, so 繼續切換 has to settle it first.

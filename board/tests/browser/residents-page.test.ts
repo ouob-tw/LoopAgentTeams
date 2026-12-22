@@ -108,7 +108,7 @@ test.skipIf(!CHROME || !process.env.LAT_BOARD_SHOTS)('screenshots of each state'
 		['paused', { paused: true, waiting: 3 }],
 		['pausing', { paused: true, activity: 'working' }],
 		['quota', { activity: 'blocked', reason: 'quota', retryAt: iso(-20 * 60_000) }],
-		['login', { activity: 'blocked', reason: 'login' }],
+		['login', { activity: 'blocked', reason: 'login', retryAt: iso(-20 * 60_000) }],
 		['disconnected', { connections: [{ name: 'LINE 連線', ok: false, since: iso(10 * 60_000) }], waiting: null }],
 		['stopped', {}, undefined, 'inactive'],
 		['unreadable', {}, { status: { fail: 'x' } }]

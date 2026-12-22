@@ -1,6 +1,6 @@
 """Stall watch timelines through the CLI."""
 from contextlib import redirect_stdout, redirect_stderr
-from datetime import datetime
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -15,6 +15,11 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 import lat
 
+sys.path.insert(0, str(SCRIPTS.parent / 'herdr-panel'))
+import bindings
+import board
+import questions
+
 
 class Watch(unittest.TestCase):
     def setUp(self):
@@ -23,7 +28,9 @@ class Watch(unittest.TestCase):
         self.root = Path(tmp.name)
         self.watch = self.root / '.lat/v2/watch'
         self.enterContext(patch.dict(os.environ, dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name,
-            PATH=tmp.name, CODEX_THREAD_ID='sid', HCOM_INSTANCE_NAME='owner'), clear=True))
+            PATH=tmp.name, CODEX_THREAD_ID='sid', HCOM_INSTANCE_NAME='owner',
+            HERDR_PLUGIN_CONFIG_DIR=str(self.root / 'panel')), clear=True))
+        self.panes, self.moved, self.herdr_reads = [], {}, []
         self.agents = [dict(name='owner', session_id='sid', tool='codex', status='listening')]
         self.term = dict(ready=True, prompt_empty=True, input_text='', lines=[])
         self.events, self.calls = [], []
@@ -34,15 +41,21 @@ class Watch(unittest.TestCase):
         self.enterContext(patch('time.time', lambda: self.now))
 
     def fake(self, args, **kwargs):
-        names = {a['name'] for a in self.agents} | {'owner'}
-        names.update(a['base_name'] for a in self.agents if a.get('base_name'))
+        def called(agents):
+            return {a[key] for a in agents for key in ('name', 'base_name') if a.get(key)}
+        names = called(self.agents)
+        # HCOM acts for the controller only under a name its session holds now.
+        mine = called(a for a in self.agents if a['session_id'] == 'sid' or '/brain/sid/' in (a.get('transcript_path') or ''))
+        for asked in ([args[-1]] if args[-2:-1] == ['--name'] else []) + (
+                [args[args.index('--name') + 1], args[2][1:]] if args[:2] == ['hcom', 'send'] and '--name' in args else []):
+            if asked not in names:
+                raise subprocess.CalledProcessError(1, args, '', f"Error: Instance '{asked}' not found.")
+            if args[1] in ('term', 'send'):
+                self.assertIn(asked, mine)
         if args[0] == 'gh':
             self.assertEqual(args, ['gh', 'issue', 'view', '1', '--json', 'body,state,labels'])
             out = '{"body":"- [ ] test"}'
-        elif args[:2] == ['hcom', 'list']:
-            self.assertEqual(args[2:4], ['--json', '--name'])
-            self.assertEqual(len(args), 5)
-            self.assertIn(args[-1], names)
+        elif args[:3] == ['hcom', 'list', '--json'] and (args[3:4], len(args)) in (([], 3), (['--name'], 5)):
             out = json.dumps(self.agents)
         elif args[:2] == ['hcom', 'events']:
             self.assertEqual(args[-3:-1], ['--full', '--name'])
@@ -60,9 +73,18 @@ class Watch(unittest.TestCase):
                 else:
                     self.assertEqual(args[4:-3], ['--last', '1'])
             out = '\n'.join(map(json.dumps, self.events))
+        elif args[:2] == ['hcom', 'send'] and args[4] == 'lat-panel':
+            self.assertEqual(args[3:-1], ['--from', 'lat-panel', '--intent', 'inform', '--json', '--'])
+            target = next((a for a in self.agents if args[2] in ('@' + a['name'], f"@{a.get('base_name')}")), None)
+            if not target:
+                return subprocess.CompletedProcess(args, 1, '', f'Error: No active agent for {args[2]}')
+            target['unread_count'] = target.get('unread_count', 0) + 1
+            out = json.dumps(dict(delivered_to=[target['name']]))
+        elif args[:2] == ['herdr', 'pane']:
+            return self.fake_pane(args)
         elif args[:2] == ['hcom', 'term'] and args[2] != 'inject':
             self.assertIn(args[2], names)
-            self.assertEqual(args[3:], ['--json', '--name', 'owner'])
+            self.assertEqual(args[3:-1], ['--json', '--name'])
             if getattr(self, 'change_prompt', False):
                 self.change_prompt = False
                 out = json.dumps(self.term)
@@ -73,11 +95,12 @@ class Watch(unittest.TestCase):
             if args[:3] == ['hcom', 'term', 'inject']:
                 self.assertIn(args[3], names)
                 self.assertTrue(args[4])
-                self.assertEqual(args[5:], ['--enter', '--name', 'owner'])
+                self.assertEqual(args[5:-1], ['--enter', '--name'])
             elif args[:2] == ['hcom', 'send']:
                 self.assertIn(args[4], ('inform', 'request'))
-                self.assertEqual(args[2:-1], ['@owner', '--intent', args[4], '--from', 'lat-watch',
-                                             '--name', 'owner', '--'])
+                self.assertIn(args[6], ('lat-watch', 'lat-ask'))
+                self.assertEqual(args[2:-1], [args[2], '--intent', args[4], '--from', args[6],
+                                             '--name', args[2][1:], '--'])
                 self.assertTrue(args[-1])
             else:
                 self.assertEqual(args[:3], ['herdr', 'notification', 'show'])
@@ -88,8 +111,27 @@ class Watch(unittest.TestCase):
             out = ''
         return subprocess.CompletedProcess(args, 0, out)
 
+    def fake_pane(self, args):
+        """Herdr 0.9.5: a move gives the pane a new ID, `list` shows only that one and `get`
+        still finds the pane by its old ID."""
+        self.herdr_reads.append(args[1:])
+        if self.panes is None:
+            return subprocess.CompletedProcess(args, 1, '', 'cannot connect to herdr')
+        if args[2:] == ['list']:
+            result = dict(panes=self.panes, type='pane_list')
+        else:
+            self.assertEqual((args[2], len(args)), ('get', 4))
+            pane = next((p for p in self.panes if p['pane_id'] == self.moved.get(args[3], args[3])), None)
+            if not pane:
+                error = dict(code='pane_not_found', message=f'pane {args[3]} not found')
+                return subprocess.CompletedProcess(args, 1, json.dumps(dict(error=error, id='cli:pane:get')), '')
+            result = dict(pane=pane, type='pane_info')
+        return subprocess.CompletedProcess(args, 0, json.dumps(dict(id='cli:pane:' + args[2], result=result)), '')
+
     def cli(self, *args, fail=False):
         out, err = io.StringIO(), io.StringIO()
+        if args[0] == 'ledger' and self.record.name.startswith('agy-'):
+            args += ('--client', 'agy')
         with patch.object(sys, 'argv', ['lat.py', *map(str, args)]), redirect_stdout(out), redirect_stderr(err):
             if fail:
                 with self.assertRaises(SystemExit):
@@ -104,7 +146,28 @@ class Watch(unittest.TestCase):
         self.cli('watch', 'run', '--workspace', self.root, '--orchestrator', 'owner', '--once')
         return [a[1:] for a in self.calls]
 
+    def client(self, client):
+        """Run the controller's session in this client."""
+        record = json.loads(self.record.read_text())
+        self.record.unlink()
+        self.record = self.record.with_name(f'{client}-sid.json')
+        self.record.write_text(json.dumps(dict(record, client=client)))
+        self.agents[0]['tool'] = client
+
+    def dispatched(self):
+        """Give the round one closed row."""
+        self.cli('ledger', 'add', '--ticket', '1', '--stage', 'other')
+        self.cli('ledger', 'cancel', '1', '--reason', 'finished')
+
+    def test_controller_without_a_dispatch_is_not_nudged_while_the_user_thinks(self):
+        for _ in range(4):
+            self.assertEqual(self.tick(1200), [])
+        self.declare('alarm', '--after', '2')
+        self.assertEqual(self.tick(60), [])
+        self.assertIn('Alarm: resume work', self.tick(60)[0][3])
+
     def test_idle_nudged_once_after_ten_minutes_then_user_notified(self):
+        self.dispatched()
         self.assertEqual(self.tick(), [])
         self.assertEqual(self.tick(599), [])
         self.assertEqual(self.tick(1)[0][:3], ['term', 'inject', 'owner'])
@@ -181,8 +244,9 @@ class Watch(unittest.TestCase):
     def agy_owner(self):
         """An idle agy controller as hcom shows it: its empty input box holds a greyed hint."""
         self.record.unlink()
-        with patch.dict(os.environ, ANTIGRAVITY_CONVERSATION_ID='sid'), patch('lat_watch.ensure_running') as started:
-            self.cli('session', 'activate', '--client', 'agy', '--workspace', self.root)
+        self.enterContext(patch.dict(os.environ, ANTIGRAVITY_CONVERSATION_ID='sid'))
+        with patch('lat_watch.ensure_running') as started:
+            self.record = Path(self.cli('session', 'activate', '--client', 'agy', '--workspace', self.root).strip())
         self.assertEqual(started.call_args.args[0]['agent'], 'owner')  # Nothing else wakes an idle agy.
         self.agents[0].update(tool='antigravity', session_id=None, unread_count=0,
                               transcript_path=str(self.root / 'brain/sid/.system_generated/logs/transcript_full.jsonl'))
@@ -219,6 +283,133 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.tick(300), [])
         self.declare('alarm', '--after', '1')
         self.assertIn('Alarm', self.tick(60)[0][3])
+
+    def renamed(self, taken=False):
+        """Stop the agy controller and resume its session as `renamed`; a stranger may hold its old name."""
+        self.agy_owner()
+        self.tick()
+        controller = self.agents.pop()
+        self.tick(60)
+        # hcom keeps a stopped entry of the same conversation for a while.
+        self.agents = [dict(controller, name='between', status='inactive'), dict(controller, name='renamed')]
+        if taken:
+            self.agents.insert(0, dict(name='owner', session_id='stranger', tool='antigravity', status='listening',
+                                       unread_count=3, transcript_path=str(self.root / 'brain/stranger/t.jsonl')))
+        return self.agents[-1]
+
+    def test_agy_resumed_under_another_name_is_woken_for_an_answer(self):
+        for taken in (False, True):
+            with self.subTest(taken=taken):
+                self.setUp()
+                controller = self.renamed(taken)
+                self.assertEqual(self.tick(60), [])
+                self.assertNotIn('failure', self.status())
+                self.assertEqual(self.status()['checked'], self.now)
+                controller['unread_count'] = 1
+                self.assertEqual(self.tick(60), [['term', 'inject', 'renamed', '<hcom>', '--enter', '--name', 'renamed']])
+                self.assertTrue((self.watch / 'owner/state.json').exists())
+                self.assertFalse((self.watch / 'renamed/state.json').exists())
+
+    def test_answer_lands_with_the_resumed_agy_and_its_unread_message_wakes_it(self):
+        for taken in (False, True):
+            with self.subTest(taken=taken):
+                self.setUp()
+                controller = self.renamed(taken)
+                bindings.bind_controller('owner', 'agy', 'sid', self.root, 'w', 't', 'p')
+                file = self.root / '.lat/questions/owner.md'
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text('## Why?\nQ1 · r1 · 待答\n\nSay.\n\n答覆：\n\n- [ ] 送出\n')
+                (self.root / '.lat/decisions').mkdir(exist_ok=True)
+                (self.root / '.lat/decisions/Q1.md').write_text('- status: pending\n- version: r1\n- session: sid\n')
+                section, = questions.parse_questions(file.read_text())
+                away = [a for a in self.agents if a['name'] == 'owner']
+                here, self.agents = self.agents, away
+                before = [a['unread_count'] for a in away]
+                result = board.answer_and_notify(
+                    file, 'Q1', 1, questions.question_section_sha256(section), text='Because')
+                self.assertEqual((result['status'], result['notified']), ('submitted', False))
+                self.assertIn('No active agent for @owner', result['reason'])
+                self.agents = here
+                self.assertEqual(self.tick(60), [])  # Nothing unread yet, so nothing to wake it for.
+                self.assertEqual(board.notify_controller(file), dict(status='delivered'))
+                self.assertEqual(controller['unread_count'], 1)
+                self.assertEqual([a['unread_count'] for a in away], before)
+                self.assertEqual(self.tick(60), [['term', 'inject', 'renamed', '<hcom>', '--enter', '--name', 'renamed']])
+
+    def test_pause_of_the_same_session_id_in_another_client_does_not_silence_a_wake(self):
+        self.agy_owner()
+        self.tick()
+        self.agents[0]['unread_count'] = 1
+        folder = self.root / 'lat/hcom-paused'
+        folder.mkdir(parents=True)
+        pause = dict(session_id='sid', hcom_name='foreign', client='claude', pane=None, paused_at='2026-12-13T00:00:00Z')
+        (folder / 'sid.json').write_text(json.dumps(pause))
+        self.assertEqual(self.tick(60)[0][3], '<hcom>')
+        (folder / 'sid.json').write_text(json.dumps(dict(pause, client='agy')))
+        self.assertEqual(self.tick(600), [])
+
+    def test_agy_away_for_hours_is_still_woken_once_it_is_back(self):
+        # agy reports no resume, so nothing would start another watcher before its first prompt.
+        controller = self.renamed()
+        back, self.agents = self.agents, []
+        self.tick(60)
+        self.tick(7200)
+        self.assertTrue(self.status()['running'])
+        self.agents, controller['unread_count'] = back, 1
+        self.assertEqual(self.tick(60)[0][2:4], ['renamed', '<hcom>'])
+
+    def test_renamed_controller_keeps_its_waits_alarms_and_stall_notices(self):
+        for taken in (False, True):
+            with self.subTest(taken=taken):
+                self.setUp()
+                self.renamed(taken)
+                self.worker('--agent', 'tag-worker')
+                self.cli('ledger', 'start', '1', '--by', 'tag-worker', '--eta', '+9h')
+                self.tick(60)
+                self.cli('watch', 'wait', '--workspace', self.root, '--agent', 'renamed', '--for', 'worker',
+                         '--reason', 'resume work')
+                self.assertEqual(self.mine()[0]['target'], 'tag-worker')
+                if taken:  # A reply to the stranger is not a reply to the controller.
+                    self.msg(2, 'tag-worker', 'request', 'owner')
+                    self.tick(1)
+                    self.assertEqual(len(self.mine()), 1)
+                self.msg(3, 'tag-worker', 'request', 'renamed')
+                self.tick(1)
+                self.assertEqual(self.mine(), [])
+                self.cli('watch', 'alarm', '--workspace', self.root, '--agent', 'renamed', '--after', '1',
+                         '--reason', 'resume work')
+                self.assertEqual(self.tick(60)[0][:4],
+                                 ['term', 'inject', 'renamed', '[lat-watch] Alarm: resume work'])
+                self.agents = [a for a in self.agents if a['name'] != 'tag-worker']
+                self.tick(60)
+                self.assertIn(['send', '@renamed', '--intent', 'request'], [c[:4] for c in self.tick(60)])
+
+    def test_settled_card_reaches_the_renamed_controller(self):
+        self.renamed(taken=True)
+        card = self.root / '.lat/decisions/D1.md'
+        card.parent.mkdir(exist_ok=True)
+        card.write_text('# D1 Pick\n\n- status: advisor-resolved\n- session: sid\n- version: r1\n- question: Pick\n'
+                        '- label-card: x\n- settled-by: advisors\n- choice: A\n- delivery: r1\n')
+        self.assertEqual([c[:2] + c[4:6] for c in self.tick(60)], [['send', '@renamed', '--from', 'lat-ask']])
+        self.assertNotIn('- delivery:', card.read_text())
+
+    def test_stranger_under_the_old_name_is_never_the_controller(self):
+        self.renamed(taken=True)
+        self.declare('alarm', '--after', '1', fail=True)  # Declared by the stranger, as `owner`.
+        self.agents = self.agents[:1]
+        self.agents[0]['session_id'] = 'stranger'
+        self.assertEqual(self.tick(600), [])
+        self.assertEqual(self.status()['failure'], 'Controller HCOM session mismatch')
+        self.agents.append(dict(name='same-id', session_id='sid', tool='claude', status='listening', unread_count=1))
+        self.assertEqual(self.tick(600), [])  # The same session ID in another client is another conversation.
+
+    def test_pause_of_the_stranger_does_not_silence_the_renamed_controller(self):
+        self.renamed(taken=True)['unread_count'] = 1
+        folder = self.root / 'lat/hcom-paused'
+        folder.mkdir(parents=True)
+        (folder / 'stranger.json').write_text(json.dumps(dict(session_id='stranger', hcom_name='owner',
+            client='agy', pane=None, paused_at='2026-12-13T00:00:00Z')))
+        self.assertEqual(self.tick(60)[0][2:4], ['renamed', '<hcom>'])
 
     def test_agy_watcher_requires_matching_session_identity(self):
         self.agy_owner()
@@ -263,6 +454,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.tick(1), [])
 
     def test_blocked_busy_and_stale_active(self):
+        self.dispatched()
         self.agents[0]['status'] = 'blocked'
         self.tick()
         self.assertIn('approval', self.tick(600)[0][-1])
@@ -277,7 +469,8 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.tick(1)[0][1], 'inject')
 
     def test_login_quota_capacity_and_crash(self):
-        self.agents[0]['tool'] = 'claude'
+        self.dispatched()
+        self.client('claude')
         self.agents[0]['transcript_path'] = str(self.root / 'missing-claude.jsonl')
         self.term['lines'] = ['Login expired · Please run /login']
         self.assertIn('login', self.tick()[0][-1])
@@ -285,7 +478,7 @@ class Watch(unittest.TestCase):
         self.term['lines'] = ['Login expired · Please run /login', '● New reply']
         self.assertEqual(self.tick(), [])
         self.assertEqual(self.tick(600)[0][1], 'inject')
-        self.agents[0]['tool'] = 'codex'
+        self.client('codex')
         self.term['lines'] = ['■ Quota exceeded']
         self.assertIn('usage-limit', self.tick()[0][-1])
         self.term['lines'] = ['■ Selected model is at capacity']
@@ -347,7 +540,7 @@ class Watch(unittest.TestCase):
 
     def test_separate_warmer_once_per_expiry_then_alarm_without_warmer(self):
         import runpy
-        self.agents[0]['tool'] = 'claude'
+        self.client('claude')
         self.now = 1800000000  # 16:00 in Taipei
         self.tick()
         self.declare('alarm', '--after', '5')
@@ -364,6 +557,7 @@ class Watch(unittest.TestCase):
         self.assertIn('Alarm', self.tick(299)[0][3])
 
     def test_pause_and_old_cards_and_rules_are_ignored(self):
+        self.dispatched()
         self.tick()
         folder = self.root / 'lat/hcom-paused'
         folder.mkdir(parents=True)
@@ -403,6 +597,7 @@ class Watch(unittest.TestCase):
         self.assertIn('Alarm', self.tick(1)[0][3])
 
     def test_live_turn_defers_alarm_and_real_work_resets_nudge(self):
+        self.dispatched()
         log = self.root / 'turn.jsonl'
         self.agents[0]['transcript_path'] = str(log)
         def append(kind, **data):
@@ -449,7 +644,7 @@ class Watch(unittest.TestCase):
     def test_working_screen_defers_alarm_despite_ready_empty_prompt(self):
         for client, line in [('codex', 'Working (56s • esc to interrupt) · 1 background terminal running'),
                              ('claude', '✻ Working… (56s · esc to interrupt)')]:
-            self.agents[0]['tool'] = client
+            self.client(client)
             self.tick()
             self.declare('alarm', '--after', '1')
             self.term['lines'] = [line]
@@ -458,6 +653,7 @@ class Watch(unittest.TestCase):
             self.assertIn('Alarm', self.tick(1)[0][3])
 
     def test_typing_after_observation_prevents_submission(self):
+        self.dispatched()
         self.tick()
         self.change_prompt = True
         self.assertEqual(self.tick(600), [])
@@ -673,6 +869,122 @@ class Watch(unittest.TestCase):
         self.tick(1)
         self.tick(3600)
         self.assertTrue(self.status()['running'])
+
+    def pane(self, workspace, number, sid='sid', agent='codex'):
+        pane = dict(pane_id=f'{workspace}:p{number}', tab_id=f'{workspace}:t{number}', workspace_id=workspace,
+                    terminal_id='term_1', focused=False, agent_status='idle', revision=1)
+        if agent:
+            pane['agent'] = agent
+        if sid:
+            pane['agent_session'] = dict(agent=agent, kind='id', source=f'herdr:{agent}', value=sid)
+        return pane
+
+    def bind(self, client='codex', **changes):
+        path = self.root / 'panel/bindings.json'
+        path.parent.mkdir(exist_ok=True)
+        entry = dict(hcom_name='owner', client=client, session_id='sid', workspace=str(self.root),
+                     questions_path='q.md', herdr_workspace='w1', herdr_tab='w1:t1', herdr_pane='w1:p1')
+        other = dict(entry, hcom_name='other', session_id='other-sid', herdr_pane='w1:p7')
+        path.write_text(json.dumps(dict(version=2, bindings={'sid': entry | changes, 'other-sid': other})))
+        return entry, other
+
+    def bound(self):
+        return json.loads((self.root / 'panel/bindings.json').read_text())['bindings']
+
+    def test_binding_follows_controller_pane_moved_to_another_workspace(self):
+        entry, other = self.bind()
+        self.panes = [self.pane('w1', 1), self.pane('w1', 7, 'other-sid')]
+        def confirmed():
+            return datetime.fromtimestamp(self.now, timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+        self.tick()
+        # The entry comes from a version without launch_pane, which always stored the launch IDs.
+        entry['launch_pane'] = 'w1:p1'
+        self.assertEqual(self.bound(), {'sid': dict(entry, pane_confirmed_at=confirmed()), 'other-sid': other})
+        self.panes[0] = self.pane('w2', 5)
+        self.tick(60)
+        moved = dict(entry, herdr_workspace='w2', herdr_tab='w2:t5', herdr_pane='w2:p5', pane_confirmed_at=confirmed())
+        self.assertEqual(self.bound(), {'sid': moved, 'other-sid': other})
+
+    def test_binding_keeps_last_pane_once_the_controller_stopped(self):
+        entry, _ = self.bind()
+        for agents in ([], [dict(self.agents[0], status='inactive')]):
+            with self.subTest(agents=agents):
+                self.agents, self.panes = agents, [self.pane('w3', 9)]
+                self.tick(1)
+                self.assertEqual(self.bound()['sid'], entry)
+
+    def test_binding_unchanged_without_one_certain_pane(self):
+        entry, _ = self.bind()
+        nested = self.pane('w3', 9)
+        for panes in ([], [self.pane('w2', 5), nested], [self.pane('w2', 5, agent=None)],
+                      [self.pane('w2', 5, 'unrelated')]):
+            with self.subTest(panes=panes):
+                self.panes, self.moved = panes, {'w1:p1': 'w2:p5'}
+                self.tick(1)
+                self.assertEqual(self.bound()['sid'], entry)
+
+    def test_binding_of_agy_follows_the_old_pane_id(self):
+        # Herdr reports no agent_session for agy.
+        self.agents[0].update(tool='antigravity')
+        record = json.loads(self.record.read_text())
+        self.record.unlink()
+        self.record = self.record.with_name('agy-sid.json')
+        self.record.write_text(json.dumps(dict(record, client='agy')))
+        self.bind(client='agy')
+        self.panes, self.moved = [self.pane('w2', 5, None, 'agy')], {'w1:p1': 'w2:p5'}
+        self.tick()
+        self.assertEqual(self.bound()['sid']['herdr_pane'], 'w2:p5')
+
+    def test_binding_follows_the_session_after_a_resume_under_another_name(self):
+        entry, _ = self.bind()
+        transcript = str(self.root / 'brain/sid/.system_generated/logs/transcript_full.jsonl')
+        stale = dict(name='between', session_id='', tool='antigravity', status='inactive', transcript_path=transcript)
+        for client, agent in (('codex', dict(session_id='sid', tool='codex')),
+                              ('claude', dict(session_id='sid', tool='claude')),
+                              ('agy', dict(session_id='', tool='antigravity', transcript_path=transcript))):
+            with self.subTest(client=client):
+                record = json.loads(self.record.read_text())
+                self.record.unlink()
+                self.record = self.record.with_name(f'{client}-sid.json')
+                self.record.write_text(json.dumps(dict(record, client=client)))
+                self.bind(client=client)
+                self.agents = [stale, dict(agent, name='renamed', status='listening')]
+                self.panes = [self.pane('w2', 5, None if client == 'agy' else 'sid', client)]
+                self.moved = {'w1:p1': 'w2:p5'}
+                self.assertEqual(self.tick(60), [])  # Nothing is typed or sent on the strength of a session.
+                self.assertEqual(self.bound()['sid']['herdr_pane'], 'w2:p5')
+                self.panes, self.moved = [self.pane('w3', 6, None if client == 'agy' else 'sid', client)], {'w2:p5': 'w3:p6'}
+                self.tick(60)
+                self.assertEqual(self.bound()['sid']['herdr_pane'], 'w3:p6')
+                self.tick(3700)  # A controller that still runs is not given up as missing.
+                self.assertTrue(self.status()['running'])
+        self.agents[1].update(transcript_path=transcript.replace('/sid/', '/unrelated/'))
+        self.panes, self.moved = [self.pane('w4', 7, None, 'agy')], {'w3:p6': 'w4:p7'}
+        self.tick(60)
+        self.assertEqual(self.bound()['sid']['herdr_pane'], 'w3:p6')
+
+    def test_another_session_under_the_controller_name_does_not_move_the_binding(self):
+        entry, _ = self.bind()
+        self.agents[0].update(session_id='different')
+        self.panes = [self.pane('w2', 5)]
+        self.tick()
+        self.assertEqual(self.bound()['sid'], entry)
+
+    def test_binding_failure_is_reported_without_stopping_the_watch(self):
+        self.dispatched()
+        entry, _ = self.bind()
+        self.panes = None
+        self.tick()
+        self.assertIn('cannot connect to herdr', self.status()['binding_failure'])
+        self.assertEqual(self.tick(600)[0][:3], ['term', 'inject', 'owner'])
+        self.assertEqual(self.bound()['sid'], entry)
+        self.panes = [self.pane('w1', 1)]
+        self.tick(1)
+        self.assertNotIn('binding_failure', self.status())
+
+    def test_controller_without_binding_never_asks_herdr_for_panes(self):
+        self.tick()
+        self.assertEqual(self.herdr_reads, [])
 
 
 if __name__ == '__main__':

@@ -635,10 +635,10 @@ def answer_question(
 
 
 def notify_controller(questions_path, *, config_dir=None, state_dir=None):
-    """Send the pending notification of one questions file to its bound controller.
+    """Send the pending answers of one questions file, each to the controller that asked.
 
-    Returns ``delivered``, ``no_pending``, or ``failed`` with a ``reason``; a
-    failed notification stays pending. A submitted answer that no delivered
+    Returns ``delivered``, ``no_pending``, or ``failed`` with a ``reason`` and the
+    ``held`` question IDs; those stay pending, the others were delivered. A submitted answer that no delivered
     notification covers is notified even when no pending notification was
     stored for it; that one is owed only until the answer is recorded or the
     question is asked again, so nothing is stored for it here either.
@@ -646,20 +646,10 @@ def notify_controller(questions_path, *, config_dir=None, state_dir=None):
     pending = notification_is_pending(questions_path, state_dir=state_dir)
     if not pending and not _undelivered_answers(questions_path, state_dir=state_dir):
         return {"status": "no_pending"}
-    questions_key = _question_key(questions_path)
-    binding = next(
-        (
-            binding for binding in list_bindings(config_dir=config_dir)
-            if _question_key(binding["questions_path"]) == questions_key
-        ),
-        None,
-    )
-    if binding is None:
-        return {"status": "failed", "reason": "no LAT controller is bound to this questions file"}
     send = send_pending_notification if pending else _send_notification
-    ok, reason = send(questions_path, binding, state_dir=state_dir)
+    ok, reason, held = send(questions_path, state_dir=state_dir, config_dir=config_dir)
     if not ok:
-        return {"status": "failed", "reason": reason}
+        return {"status": "failed", "reason": reason, "held": held}
     return {"status": "delivered" if reason == "delivered" else "no_pending"}
 
 
@@ -691,7 +681,9 @@ def answer_and_notify(
         notice = notify_controller(questions_path, config_dir=config_dir, state_dir=state_dir)
     except (OSError, ValueError) as error:
         notice = {"status": "failed", "reason": str(error)}
-    result["notified"] = notice["status"] != "failed"
+    # An answer to another controller's question in the same file may be the one still held.
+    held = notice.get("held")
+    result["notified"] = notice["status"] != "failed" or bool(held) and question_id not in held
     if not result["notified"]:
         result["reason"] = notice["reason"]
     return result

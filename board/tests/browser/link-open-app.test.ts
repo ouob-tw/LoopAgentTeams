@@ -141,7 +141,9 @@ const away = async () => {
 	await tab.until(`location.pathname === '/manifest.webmanifest'`, 'this window to show the file');
 	await tab.eval(`history.back()`);
 	await tab.boardStarted();
-	await tab.until(`!window.__old && document.querySelectorAll('.questions .row a.visual').length === 4`, 'the board again');
+	// The list of questions shows for a moment only, until the page opens the card its address names:
+	// either is the board, and a slow check may find the card alone.
+	await tab.until(`!window.__old && (document.querySelectorAll('.questions .row a.visual').length === 4 || !!document.querySelector('[data-content^="q:"]'))`, 'the board again');
 };
 
 test.skipIf(!CHROME)('installed app: an answer typed on a card no longer shown goes along and is there after coming back', async () => {
