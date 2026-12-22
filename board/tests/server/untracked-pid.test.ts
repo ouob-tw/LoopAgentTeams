@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
 import type { SwitchResponse } from '../../src/lib/board/models.ts';
 import { startFixture, until, type Fixture } from '../harness.ts';
+import { withOwner } from '../with-owner.ts';
 
 let fixture: Fixture;
 let cookie: string;
@@ -54,7 +55,7 @@ const integrations = () => join(fixture.dir, 'home', '.hcom', 'integrations');
 let ptys: ChildProcess[] = [];
 /** A client under `hcom pty`, as hcom starts one: their PIDs. */
 async function startClient(client: string, args: string[]): Promise<{ pty: number; client: number }> {
-	const pty = spawn('node', [join(fixture.dir, 'bin', 'hcom'), 'pty', client, ...args], {
+	const pty = spawn(...withOwner(['node', join(fixture.dir, 'bin', 'hcom'), 'pty', client, ...args], 'TERM'), {
 		env: { PATH: process.env.PATH ?? '', HCOM_PROCESS_ID: 'some-process' },
 		stdio: ['ignore', 'pipe', 'ignore']
 	});
@@ -69,7 +70,7 @@ async function startClient(client: string, args: string[]): Promise<{ pty: numbe
 /** A real process to stand in for a pane's shell; with a stand-in client under it when `job`. */
 async function startShell(job = false): Promise<{ pid: number }> {
 	const shell = job
-		? spawn('node', [join(fixture.dir, 'bin', 'hcom'), 'pty', 'claude'], { env: { PATH: process.env.PATH ?? '' }, stdio: ['ignore', 'pipe', 'ignore'] })
+		? spawn(...withOwner(['node', join(fixture.dir, 'bin', 'hcom'), 'pty', 'claude'], 'TERM'), { env: { PATH: process.env.PATH ?? '' }, stdio: ['ignore', 'pipe', 'ignore'] })
 		: spawn('sleep', ['600'], { stdio: 'ignore' });
 	ptys.push(shell);
 	if (job) {
@@ -416,7 +417,7 @@ test('繼續切換 after the client ended but its pane stayed resumes without ty
 	expect(resumes()).toEqual([]);
 
 	// One whose launcher ended is not under the shell any more: told by the pane it was started in.
-	const orphan = spawn('node', [join(fixture.dir, 'bin', 'claude')], { env: { PATH: process.env.PATH ?? '', HERDR_PANE_ID: PANE }, stdio: 'ignore' });
+	const orphan = spawn(...withOwner(['node', join(fixture.dir, 'bin', 'claude')]), { env: { PATH: process.env.PATH ?? '', HERDR_PANE_ID: PANE }, stdio: 'ignore' });
 	ptys.push(orphan);
 	await until(() => readFileSync(`/proc/${orphan.pid}/cmdline`, 'utf8').includes('/bin/claude'), 5_000, 'the orphan client');
 	setHerdr({ processes: shellOnly, agents: [] });
@@ -429,7 +430,7 @@ test('繼續切換 after the client ended but its pane stayed resumes without ty
 	// The same pane ID on another Herdr server is another pane: it does not stand in the way below.
 	const elsewhere = join(fixture.dir, 'other-herdr.sock');
 	writeFileSync(elsewhere, '');
-	const unrelated = spawn('node', [join(fixture.dir, 'bin', 'claude')], { env: { PATH: process.env.PATH ?? '', HERDR_PANE_ID: PANE, HERDR_SOCKET_PATH: elsewhere }, stdio: 'ignore' });
+	const unrelated = spawn(...withOwner(['node', join(fixture.dir, 'bin', 'claude')]), { env: { PATH: process.env.PATH ?? '', HERDR_PANE_ID: PANE, HERDR_SOCKET_PATH: elsewhere }, stdio: 'ignore' });
 	ptys.push(unrelated);
 	await until(() => readFileSync(`/proc/${unrelated.pid}/cmdline`, 'utf8').includes('/bin/claude'), 5_000, 'the unrelated client');
 

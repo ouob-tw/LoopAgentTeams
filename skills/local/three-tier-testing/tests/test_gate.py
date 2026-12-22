@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -71,6 +72,39 @@ def mapped_reply(stderr):
 def rev(cwd, name):
     return subprocess.run(['git', 'rev-parse', name], cwd=cwd, capture_output=True,
                           text=True).stdout.strip()
+
+
+def until_released(release):
+    """A suite that runs until the file exists, or this test process is gone (#1019)."""
+    return f'while [ ! -f {release} ] && kill -0 {os.getpid()} 2>/dev/null; do sleep 0.05; done'
+
+
+def processes_with_tmpdir(root):
+    """{(pid, start time): command} of this user's running processes with TMPDIR at or in root."""
+    found = {}
+    for entry in Path('/proc').iterdir():
+        try:
+            if not entry.name.isdigit():
+                continue
+            env = (entry / 'environ').read_bytes().split(b'\0')
+            if not any(v == f'TMPDIR={root}'.encode() or v.startswith(f'TMPDIR={root}/'.encode())
+                       for v in env):
+                continue
+            fields = (entry / 'stat').read_text().rpartition(') ')[2].split()
+            command = (entry / 'cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace')
+        except OSError:
+            continue
+        if fields[0] != 'Z':
+            found[int(entry.name), int(fields[19])] = command
+    return found
+
+
+def end_processes_with_tmpdir(root):
+    for pid, _ in processes_with_tmpdir(root):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 class GateCase(unittest.TestCase):
@@ -310,7 +344,7 @@ if not (root / 'hcom-unconfirmed').exists():
         directory = self.tmp / f'plain-{name}'
         directory.mkdir()
         release = self.tmp / f'release-{name}'
-        proc = self.start('run', '--', f'while [ ! -f {release} ]; do sleep 0.05; done',
+        proc = self.start('run', '--', until_released(release),
                           cwd=directory)
         return proc, release
 
@@ -1048,7 +1082,11 @@ elif args[0] in ('kill', 'rm'):
 elif args[0] == 'events':
     name = next(a.removeprefix('container=') for a in args if a.startswith('container='))
     assert re.fullmatch(r'suite-gate-job-[0-9a-f]{{8}}-[0-9]+', name)
+    # The watchdog that reads the events is gone when a test that failed removed its folder.
+    watchdog = os.getppid()
     while not (base / f'{{name}}.oom').exists():
+        if os.getppid() != watchdog:
+            sys.exit(1)
         time.sleep(0.05)
     print('oom', flush=True)
 elif args[0] == 'ps':
@@ -1200,7 +1238,7 @@ else:
         linked = self.tmp / 'linked'
         git(self.repo, 'worktree', 'add', '-qb', 'linked', str(linked))
         release = self.tmp / 'release'
-        first = self.start('run', '--', f'while [ ! -f {release} ]; do sleep 0.05; done')
+        first = self.start('run', '--', until_released(release))
         try:
             self.wait_until(lambda: any(c[0] == 'run' for c in self.docker_calls()))
             second = self.gate('run', '--', 'echo concurrent', cwd=linked)
@@ -1482,13 +1520,14 @@ else:
         self.brake_here(remote_lost_seconds=2, remote_heartbeat_seconds=0.15,
                         remote_retry_seconds=0.1)
         # The fake SSH client checks "down" at connect time. Close existing
-        # followers too so the simulated disconnect stops their heartbeats.
+        # followers too so the simulated disconnect stops their heartbeats. Like the real one it
+        # ends with the process --pid names, so none outlives the test (#1019).
         self.host_tool('s3', 'tail', '''for output do :; done
 for arg do
     case "$arg" in
         --pid=*)
             [ -f "${output%.*}.container" ] || break
-            while [ ! -f "$HOME/../down" ]; do sleep 0.05; done
+            while [ ! -f "$HOME/../down" ] && kill -0 "${arg#--pid=}" 2>/dev/null; do sleep 0.05; done
             exit 0 ;;
     esac
 done
@@ -1512,6 +1551,51 @@ exec /usr/bin/tail "$@"''')
         self.assertTrue(unrelated.exists())
         proc.terminate()
         self.finish(proc)
+
+    def test_the_reconnecting_test_leaves_no_process_however_it_ends(self):
+        # The test above in a process of its own. Everything it starts, the simulated host's
+        # processes included, has its TMPDIR, by which they are found here.
+        name = 'test_reconnecting_gate_removes_only_the_unconfirmed_container'
+        for ending in ('passes', 'fails', 'killed'):
+            with self.subTest(ending=ending):
+                root = self.tmp / f'run-{ending}'
+                root.mkdir()
+                stage = root / 'stage'
+                code = ('import sys, time, unittest\nfrom pathlib import Path\n'
+                        f'sys.path.insert(0, {str(Path(__file__).parent)!r})\nimport test_gate\n'
+                        f'case = test_gate.ContainerOffloadTests({name!r})\n'
+                        'wait, calls = case.wait_until, []\n'
+                        'def wait_until(*args, **kwargs):\n'
+                        '    wait(*args, **kwargs)\n'
+                        '    calls.append(1)\n'
+                        # Its second wait ends with the container running; "down" is not there yet.
+                        f'    if len(calls) == 2 and {ending!r} != "passes":\n'
+                        "        wait(lambda: '/tail' in ''.join(test_gate.processes_with_tmpdir("
+                        f'{str(root)!r}).values()))\n'
+                        f'        Path({str(stage)!r}).touch()\n'
+                        f'        if {ending!r} == "killed": time.sleep(600)\n'
+                        "        case.fail('on purpose')\n"
+                        'case.wait_until = wait_until\n'
+                        'result = unittest.TextTestRunner().run(case)\n'
+                        'sys.exit(not result.wasSuccessful())\n')
+                run = subprocess.Popen([sys.executable, '-c', code], cwd=root, text=True,
+                                       env=dict(os.environ, TMPDIR=str(root)), start_new_session=True,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                self.addCleanup(end_processes_with_tmpdir, root)
+                if ending == 'killed':
+                    self.wait_until(lambda: stage.exists() or run.poll() is not None, timeout=120)
+                    self.assertTrue(stage.exists(), 'the test ended before it was killed')
+                    os.killpg(run.pid, signal.SIGKILL)
+                    run.wait()
+                    run.stderr.close()
+                else:
+                    _, err = run.communicate(timeout=180)
+                    self.assertEqual(run.returncode, ending == 'fails', err)
+                    self.assertEqual('on purpose' in err, ending == 'fails', err)
+                deadline = time.monotonic() + 30
+                while (left := processes_with_tmpdir(root)) and time.monotonic() < deadline:
+                    time.sleep(0.2)
+                self.assertEqual(left, {}, "\n".join(left.values()))
 
 
 class OffloadTests(RemoteMixin, GateCase):
@@ -1615,7 +1699,7 @@ else:
         self.add_host('s3')
         self.brake_here()
         release = self.tmp / 'release'
-        suite = f'echo run >> {self.counter}; while [ ! -f {release} ]; do sleep 0.05; done'
+        suite = f'echo run >> {self.counter}; {until_released(release)}'
         proc = self.start('run', '--', suite)
         self.wait_until(lambda: [h.get('phase') for h in self.status()['remote']] == ['running'],
                         message='running on s3')

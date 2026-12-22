@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BUILD_DIR, sleep } from '../harness.ts';
+import { withOwner } from '../with-owner.ts';
 
 const ROOT = join(import.meta.dir, '../..');
 const nodeBinary = Bun.which('node');
@@ -65,7 +66,8 @@ for (const host of hosts) {
 
 		test('start serves the board', async () => {
 			// Port 0: the system picks one, and the server says which on its standard output.
-			server = spawn(run, command('start', '--host', '127.0.0.1', '--port', '0'), {
+			// TERM when this test process is killed too: the command passes it on (see afterAll).
+			server = spawn(...withOwner([run, ...command('start', '--host', '127.0.0.1', '--port', '0')], 'TERM'), {
 				env,
 				stdio: ['ignore', 'pipe', 'pipe']
 			});
