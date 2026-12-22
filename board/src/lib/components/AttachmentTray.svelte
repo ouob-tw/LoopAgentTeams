@@ -9,7 +9,7 @@
 	import { fileSize } from '#lib/board/attachments.ts';
 	import AttachmentPreview from './AttachmentPreview.svelte';
 
-	let { owner }: { owner: string } = $props();
+	let { owner, locked = false }: { owner: string; /** On their way: shown, and not to be removed. */ locked?: boolean } = $props();
 
 	const files = $derived(attaching.list(owner));
 	let preview = $state<AttachmentPreview>();
@@ -36,7 +36,7 @@
 				<span class="state" role="status">
 					{file.error ?? (file.path ? fileSize(file.size) : `上傳中 ${file.size ? Math.floor((file.received / file.size) * 100) : 0}%`)}
 				</span>
-				<button type="button" class="remove" aria-label="移除 {file.name}" title="移除" onclick={() => attaching.remove(owner, file.key)}>
+				<button type="button" class="remove" aria-label="移除 {file.name}" title="移除" disabled={locked} onclick={() => attaching.remove(owner, file.key)}>
 					<X size="0.9em" />
 				</button>
 			</li>

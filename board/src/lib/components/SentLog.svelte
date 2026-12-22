@@ -98,8 +98,10 @@
 							<ViaMark via={entry.via} />
 							{#if entry.outcome === 'failed' || entry.outcome === 'refused'}
 								<span class="failed">✗ {entry.outcome === 'refused' ? entry.error : `沒有送達：${entry.error}`}</span>
+							{:else if entry.message === 'lost'}
+								<span class="failed">✗ 沒有送達{entry.messageReason ? `：${entry.messageReason}` : ''}</span>
 							{:else}
-								<span>✓ {wakeText(entry)}</span>
+								<span>{entry.message === 'waiting' || entry.message === 'unknown' ? '' : '✓ '}{wakeText(entry)}</span>
 							{/if}
 							{#if entry.closed}
 								<span>{RESUME_CLOSE_TEXT[entry.closed]}</span>
