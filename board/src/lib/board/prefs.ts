@@ -41,6 +41,8 @@ export const COMMAND_DRAFT_KEY = 'lat-board-command-draft';
 
 /** The same for each agent's own draft, as JSON from agent ID to text. */
 export const AGENT_DRAFTS_KEY = 'lat-board-agent-drafts';
+/** Before an agent's session ID: its box (agent-boxes.svelte.ts). The key above is an earlier build's, moved here. */
+export const AGENT_BOX_PREFIX = 'lat-board-agent-box:';
 
 /** Which list the middle column shows: the inbox, or the Herdr 分頁. */
 export const MIDDLE_TAB_KEY = 'lat-board-middle-tab';
@@ -91,11 +93,14 @@ export function rememberedText(key: string): string {
 	}
 }
 
-export function remember(key: string, value: string): void {
+/** Whether it is saved now. */
+export function remember(key: string, value: string): boolean {
 	try {
 		localStorage.setItem(key, value);
+		return true;
 	} catch {
-		// Private mode or blocked storage.
+		// Private mode, or storage full or blocked.
+		return false;
 	}
 }
 

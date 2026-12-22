@@ -391,7 +391,7 @@ test('an unpaired browser can neither send nor read the sent log', async () => {
 // A delivered controller (LAT ended, still bound, #985) is sent to (#1006): typed into while its
 // client runs, and told it is closed (the page then brings it back) once it is gone.
 for (const client of ['claude', 'codex', 'agy'] as const) {
-	test(`a delivered ${client} controller still running is typed into, and stays delivered`, async () => {
+	test(`a delivered ${client} controller still running is typed into and shows 進行中 at once, its LAT round still over`, async () => {
 		const luna = fixture.bound('alpha', 'luna', { client, session_status: 'inactive' });
 		fixture.list([luna]);
 		fixture.setHcom({ agents: [{ name: 'vezi', session_id: luna.session_id }] });
@@ -401,7 +401,7 @@ for (const client of ['claude', 'codex', 'agy'] as const) {
 		expect(body.reason).toBeNull();
 		expect(status).toBe(200);
 		expect(calls()).toEqual([['vezi', '再改一下', '--enter']]);
-		expect(named(await fixture.refresh(cookie), 'luna')?.status).toBe('delivered');
+		expect(named(await fixture.refresh(cookie), 'luna')).toMatchObject({ status: 'working', session_status: 'inactive' });
 	});
 
 	test(`a delivered ${client} controller with its client gone is answered as closed, typing nothing`, async () => {

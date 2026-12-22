@@ -4,6 +4,11 @@
 //   - `names`: the agent name each call in turn reports (default `agent<n>`); null prints no `Names:` line.
 //   - `stdout`, `stderr`, `exit`: replace the launch output, add an error, set the exit code.
 //   - `sleepMs`: wait this long after printing, before exiting.
+//   - `prompt`: what becomes of a resume's first message once its client is up (`resumed`): recorded in
+//     <dir>/transcripts/<session>.jsonl at once, as a real client does; `{ delayMs }` that much later;
+//     `{ lost: true, afterMs }` never: the client is gone from both lists after `afterMs`, with hcom's
+//     "database is locked" in its log; `{ silent: true }` never, the client running on.
+//   - `sessionLateMs`: Herdr lists the resumed client without its session for that long, as a slow Codex.
 //   - `listDelayMs`: `list` waits this long before printing, holding back a read of the board.
 //   - `resumed`: an agent a resume adds to the agent list, as `list --json` prints one.
 //   - `resumedHerdr`: an agent a resume adds to the fake Herdr's <dir>/herdr.json, as `agent list`
@@ -72,10 +77,13 @@
 // `events` (the board asks for `stopped` and `batch_launched` life events in full form, `--after` a time) prints the
 // events of <dir>/hcom-events.jsonl, one JSON object per line as `hcom events --full` does, those
 // at or after `--after` with one of the `--action`s asked for alone; it is logged to <dir>/hcom-events-calls.jsonl. `eventsFail:
-// { exit, stderr }` acts out a failure; `eventsRaw` is printed instead of the events.
+// { exit, stderr }` acts out a failure; `eventsRaw` is printed instead of the events. With `--type status --agent
+// <name>` it prints that agent's status events of the same file.
 import { appendFileSync, chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { spawn } from 'node:child_process';
 import { closePanes } from './fake-herdr.mjs';
+import { promptArrives } from './fake-prompt.mjs';
 
 /** Write a file whole, so a fake run alongside (the board reads the lists while a switch is
  *  followed) never reads it half written. */
@@ -170,8 +178,14 @@ if (args[0] === 'events') {
 	const zoned = (/** @type {string} */ ts) => (/[zZ]|[+-]\d\d:?\d\d$/.test(ts) ? ts : `${ts}Z`);
 	// As hcom: repeated `--action`s are one filter, any of them; events with no action are not filtered.
 	const actions = args.flatMap((arg, index) => (args[index - 1] === '--action' ? [arg] : []));
+	const option = (/** @type {string} */ name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+	const [type, agent] = [option('--type'), option('--agent')];
 	for (const line of lines) {
 		const event = JSON.parse(line);
+		// Some tests write their life events without a type.
+		if (type && (event.type ?? 'life') !== type) continue;
+		// As hcom: an agent's events are under its name without the tag.
+		if (type === 'status' && agent && event.instance !== agent.split('-').at(-1)) continue;
 		if (actions.length && event.data?.action && !actions.includes(event.data.action)) continue;
 		if (Date.parse(zoned(event.ts)) >= after) process.stdout.write(line + '\n');
 	}
@@ -317,7 +331,9 @@ if (args[0] === 'stop') {
 	if (args[0] === 'r' && resumedHerdr) {
 		const herdrFile = join(dir, 'herdr.json');
 		const herdr = existsSync(herdrFile) ? JSON.parse(readFileSync(herdrFile, 'utf8')) : {};
-		const resumed = intoHeld(herdr, resumedHerdr);
+		const known = intoHeld(herdr, resumedHerdr);
+		const resumed = plan.sessionLateMs ? { ...known, agent_session: undefined } : known;
+		if (plan.sessionLateMs) spawn(process.execPath, [new URL('./fake-prompt.mjs', import.meta.url).pathname, JSON.stringify({ known, herdrFile, waitMs: plan.sessionLateMs })], { detached: true, stdio: 'ignore' }).unref();
 		herdr.agents = [...(herdr.agents ?? []), resumed];
 		herdr.panes = [...(herdr.panes ?? []), { pane_id: resumed.pane_id, workspace_id: resumed.workspace_id, cwd: resumed.cwd, tab_id: resumed.tab_id }];
 		// Its new tab goes last, as Herdr adds one.
@@ -325,6 +341,18 @@ if (args[0] === 'stop') {
 			herdr.tabs = [...herdr.tabs, { tab_id: resumed.tab_id, workspace_id: resumed.workspace_id, label: 'resumed' }];
 		}
 		write(herdrFile, JSON.stringify(herdr));
+	}
+	const promptAt = args.indexOf('--hcom-prompt');
+	const up = plan.resumed ? plan.resumed.session_id && !plan.resumedExits : !plan.exit && !plan.sleepMs;
+	if (args[0] === 'r' && up && promptAt >= 0) {
+		const { delayMs = 0, lost = false, afterMs = 0, silent = false } = plan.prompt ?? {};
+		const session = plan.resumed?.session_id ?? args[1];
+		// By a process of its own, as the client's own work outlives hcom's command.
+		if (!silent) {
+			const job = { dir: process.env.LAT_BOARD_CLOCK_FILE ? dirname(process.env.LAT_BOARD_CLOCK_FILE) : dir, lists: dir, session, name: plan.resumed?.name, text: args[promptAt + 1], lost, waitMs: lost ? afterMs : delayMs, hcomDir: process.env.HCOM_DIR || join(process.env.HOME ?? dir, '.hcom') };
+			if (!job.waitMs && !lost) promptArrives(job);
+			else spawn(process.execPath, [new URL('./fake-prompt.mjs', import.meta.url).pathname, JSON.stringify(job)], { detached: true, stdio: 'ignore' }).unref();
+		}
 	}
 	if (args[0] === 'r' && plan.resumedProcess) {
 		const herdrFile = join(dir, 'herdr.json');

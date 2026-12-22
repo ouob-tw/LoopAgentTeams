@@ -13,8 +13,9 @@
 //
 // 接回 of a plain agent resumes the same conversation with `hcom r` in a new tab of its old Herdr
 // workspace, or of the one its folder picks when that is gone, and moves the tab to the front once
-// Herdr runs it. Its hcom run waits its turn in the queue of new agents. A controller's is a controller wake,
-// with the wake's options and an optional first message. One closed for its event task is listed
+// Herdr runs it. Its hcom run waits its turn in the queue of new agents, and is recorded
+// and checked against an earlier one as a wake is (`resumePlain`). A controller's is a controller
+// wake, with the wake's options. Either takes an optional first message. One closed for its event task is listed
 // without a 接回: only the task brings it back (`event-wait.ts`).
 import { writeJson } from './state-file.ts';
 import { randomUUID } from 'node:crypto';
@@ -22,22 +23,27 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentAction } from '../board/agent-actions.ts';
 import { TIME_ZONE } from '../board/automation.ts';
-import { lastSegment } from '../board/agents.ts';
 import { CLOSED_KEEP_MS, type ClosedAgent, type ClosedList, type ClosedResume, type ClosedResumeResponse } from '../board/closed-agents.ts';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
 import type { Agent } from '../board/types.ts';
-import type { WakeRequest } from '../board/wake.ts';
+import { MESSAGE_TEXT, type SentWake, type WakeRequest } from '../board/wake.ts';
 import { waitToAppear } from './appear.ts';
 import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
-import { eventRecordNow, eventWaitRead } from './event-wait.ts';
-import { listStops, resumeAgent, type HcomLaunch, type HcomStop, type StopList } from './hcom.ts';
+import { eventWaitRead } from './event-wait.ts';
+import { listStops, type HcomLaunch, type HcomStop, type StopList } from './hcom.ts';
+import { LAUNCH_AFTER_MS, launcherOf } from './launched-by.ts';
 import { readTranscript } from './helper.ts';
 import { chooseWorkspace, restoreTabLabel } from './herdr.ts';
 import { frontTab, frontWhileLaunching, inLaunchQueue, tabsBefore } from './launch.ts';
 import { keepPermission } from './permission.ts';
-import { appendSent } from './sent-log.ts';
-import { wakeController } from './wake.ts';
+import { appendSent, readLines } from './sent-log.ts';
+import { resumePlain, wakeController } from './wake.ts';
+import { messageOutcome } from './wake-message.ts';
+
+/** How often, and how long apart, Herdr is asked for the session of an agent that took its message. */
+const HERDR_LOOKS = 10;
+const HERDR_LOOK_MS = 500;
 
 /** Who may have stopped an agent for it to be listed. */
 const LISTED_BY = new Set(['cli', 'pty', 'session', 'system']);
@@ -71,33 +77,6 @@ export interface Present {
 	inHerdr: Set<string>;
 	running: Set<string>;
 	switching: Set<string>;
-}
-
-/** How far hcom's launch record may be from when the run it launched began, as hcom records them:
- *  the record comes a moment after the start, and a resumed client may start a little before it. */
-const LAUNCH_BEFORE_MS = 30 * 1000;
-const LAUNCH_AFTER_MS = 120 * 1000;
-
-/** Who launched the run a stop ended, by hcom's launch records of its name (they hold names
- *  without a tag): the one nearest the run's start. hcom may record a run as started again later
- *  without a launch (when it registers the running agents anew): then the newest record before the
- *  start, unless another session ran under that name since. Null when the stop does not say when
- *  the run began, or no record fits (one older than the stops read, or a client started outside hcom). */
-export function launcherOf(stop: Pick<HcomStop, 'name' | 'createdAt' | 'sessionId'>, launches: HcomLaunch[], stops: HcomStop[] = []): string | null {
-	if (stop.createdAt === null) return null;
-	const start = stop.createdAt;
-	const name = lastSegment(stop.name);
-	const ofName = launches.filter((launch) => launch.time <= start + LAUNCH_AFTER_MS && launch.names.some((launched) => lastSegment(launched) === name));
-	let nearest: HcomLaunch | null = null;
-	for (const launch of ofName) {
-		if (launch.time < start - LAUNCH_BEFORE_MS) continue;
-		if (!nearest || Math.abs(launch.time - start) < Math.abs(nearest.time - start)) nearest = launch;
-	}
-	if (nearest) return nearest.by;
-	const before = ofName.reduce<HcomLaunch | null>((newest, launch) => (!newest || launch.time > newest.time ? launch : newest), null);
-	if (!before) return null;
-	const reused = stops.some((other) => lastSegment(other.name) === name && other.sessionId !== null && other.sessionId !== stop.sessionId && other.time >= before.time && other.time <= start);
-	return reused ? null : before.by;
 }
 
 /** The last stop of each session among these. */
@@ -166,7 +145,7 @@ async function hasConversation(config: BoardConfig, client: string, sessionId: s
 const resumes = new Map<string, ClosedResume>();
 
 interface ClosedRoster {
-	readStops(): Promise<StopList>;
+	readStops(timeoutMs?: number): Promise<StopList>;
 	/** Record the agents Herdr lists now, between full reads: one that leaves before the next one is
 	 *  still known (#869). */
 	see(agents: Agent[], now: number): void;
@@ -175,6 +154,10 @@ interface ClosedRoster {
 	seen(sessionId: string): SeenAgent | null;
 	/** When hcom last recorded each session's stop (milliseconds), as the last list read and kept has it. */
 	stoppedAt(): Map<string, number>;
+	/** Keep the records of a `readStops` made between two updates. */
+	learn(read: StopList): void;
+	/** hcom's launch and stop records of the last 7 days, as last read and kept. */
+	records(): { launches: HcomLaunch[]; stops: HcomStop[] };
 	/** Record the agents Herdr lists now and work out the closed ones. `agents` is null while no
 	 *  Herdr list has been read, `running` while no hcom list has: then none is listed. */
 	update(input: {
@@ -240,6 +223,13 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 		return changed;
 	}
 
+	function learn(read: StopList): void {
+		if (!read.ok) return;
+		for (const event of [...read.stops, ...read.launches]) latestEventTime = Math.max(latestEventTime ?? event.time, event.time);
+		lastStopList = [...new Map([...(lastStopList ?? []), ...read.stops].map((stop) => [stop.id, stop])).values()];
+		lastLaunchList = [...new Map([...lastLaunchList, ...read.launches].map((launch) => [launch.id, launch])).values()];
+	}
+
 	/** Why the list may be out of date or short, after this read's stop list. */
 	function errorText(stops: StopList): string | null {
 		const errors = [fileError];
@@ -258,6 +248,8 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 	}
 
 	return {
+		learn,
+		records: () => ({ launches: lastLaunchList, stops: lastStopList ?? [] }),
 		stoppedAt: () => new Map([...lastStops(lastStopList ?? [])].map(([id, stop]) => [id, stop.time])),
 		see(agents, now) {
 			if (remember(agents, now) || unsaved) save();
@@ -268,14 +260,10 @@ export function createClosedRoster(config: BoardConfig): ClosedRoster {
 			const stop = agent && lastStops(lastStopList ?? []).get(sessionId);
 			return agent && config.now() - (stop?.time ?? agent.seenAt) < CLOSED_KEEP_MS ? agent : null;
 		},
-		readStops: () => listStops(config, latestEventTime === null ? config.now() - CLOSED_KEEP_MS : latestEventTime - 1000),
+		readStops: (timeoutMs = config.hcomListTimeoutMs) => listStops({ ...config, hcomListTimeoutMs: timeoutMs }, latestEventTime === null ? config.now() - CLOSED_KEEP_MS : latestEventTime - 1000),
 		async update({ agents, controllers = [], running, stops, switching, now }) {
 			if (agents && remember(agents, now)) unsaved = true;
-			if (stops.ok) {
-				for (const event of [...stops.stops, ...stops.launches]) latestEventTime = Math.max(latestEventTime ?? event.time, event.time);
-				lastStopList = [...new Map([...(lastStopList ?? []), ...stops.stops].map((stop) => [stop.id, stop])).values()];
-				lastLaunchList = [...new Map([...lastLaunchList, ...stops.launches].map((launch) => [launch.id, launch])).values()];
-			}
+			learn(stops);
 			if (!agents || !running || !lastStopList) {
 				if (unsaved) save();
 				return { agents: [], error: errorText(stops), timeZone: TIME_ZONE };
@@ -355,9 +343,9 @@ export const CLOSED_GONE_REASON = '它已不在「已關閉」清單上（可能
 const CLOSED_BUSY_REASON = '它正在接回，請稍候。';
 export const CLOSED_LISTED_REASON = 'hcom 的清單上還有它（可能仍在啟動，或卡住了），請到 Herdr 分頁查看，沒有再接回。';
 
-/** What a controller's 接回 is woken with, as its wake options give it: a first message (may be
- *  empty), a model and effort (null keeps the current one). */
-type ClosedWake = Pick<WakeRequest, 'text' | 'model' | 'effort'>;
+/** What a 接回 goes with: a first message (may be empty) and, for a controller only, a model and
+ *  effort (null keeps the current one). */
+type ClosedWake = Pick<WakeRequest, 'text' | 'model' | 'effort' | 'id'>;
 
 /** Bring a closed agent back (see the top of this file). A plain agent's answers once hcom has run;
  *  the rest is followed in the background. A controller is woken (`wakeController`). Either's
@@ -384,6 +372,8 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 	const last = lastStops(stops.ok ? stops.stops : []).get(sessionId);
 	if (`${last && new Date(last.time).toISOString()}` !== row.stoppedAt || !closesAgent(last!)) return refuse(CLOSED_GONE_REASON);
 	if (row.resume?.state === 'resuming') return refuse(CLOSED_BUSY_REASON);
+	// The same request again: its attempt was made.
+	if (wake.id && readLines(config.stateDir, config.now()).some((line) => line.kind === 'wake' && line.id === wake.id)) return refuse(CLOSED_BUSY_REASON);
 	// Kept on its row after a 接回 that hcom still lists: running, or stuck starting.
 	if ((await board.sources()).running?.has(sessionId)) return refuse(CLOSED_LISTED_REASON);
 
@@ -397,47 +387,77 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 		return { status: 502, body: { ok: false, reason, logError, abandon } };
 	};
 
+	/** hcom could not tell that it is ready: its row says so until it shows up or the wait is over. */
+	const uncertain = () => {
+		resumes.set(sessionId, { state: 'resuming', time: new Date(started).toISOString(), uncertain: true });
+		void board.refresh();
+	};
+
 	/** Wait until Herdr runs it, then log it back; or log why not. With `front` (`frontTab`), its tab
 	 *  goes first as soon as hcom lists its pane. */
-	const followBack = async (where: string, front: ReturnType<typeof frontTab> | null, tabLabel: string | null = null) => {
+	const followBack = async (where: string, front: ReturnType<typeof frontTab> | null, sent: Pick<SentWake, 'id' | 'controllerId' | 'messageClient'> | null, tabLabel: string | null = null) => {
 		let appeared: Awaited<ReturnType<typeof waitToAppear>>;
 		try {
 			appeared = await waitToAppear(config, { sessionId }, started + config.launchWaitMs, `@${row.hcomName}`, front ?? undefined);
 		} catch (error) {
 			appeared = { found: null, reason: `確認不了它有沒有在執行：${(error as Error).message}` };
 		}
-		if (!appeared.found) return void fail(`接回後${appeared.reason}`, 'hcom');
+		const awaited = async () => (sent ? messageOutcome(board, sent) : null);
+		if (!appeared.found) {
+			// hcom's list can lack a client that runs: with a message out, whether it arrived tells.
+			if (sent?.messageClient) uncertain();
+			const told = await awaited();
+			if (told?.message !== 'delivered') return void fail(`接回後${told?.messageReason ?? appeared.reason}`, 'hcom');
+			resumes.delete(sessionId);
+			logResume(board, row, 'hcom', where, null);
+			return void (await board.refresh());
+		}
 		const moveError = front ? await front.atAppear(appeared.found) : null;
 		// The agent is running; a tab that keeps its default name is noted, not a failure.
 		const renameError = await restoreTabLabel(config, appeared.found.tab, tabLabel);
-		resumes.delete(sessionId);
+		if (front) board.tabMoved();
+		// It runs; its message may still not get there.
+		// Until then its row stays as it is while Herdr does not know its session yet (a Codex takes a while).
+		const told = await awaited();
+		if (told?.message === 'lost') return void fail(`接回後${told.messageReason}`, 'hcom');
+		if (told?.message === 'unknown') where += `（${MESSAGE_TEXT.unknown}）`;
 		const notes = [moveError, renameError && `沒有改回原本的分頁名稱「${tabLabel}」（${renameError}）`].filter(Boolean);
 		logResume(board, row, 'hcom', notes.length ? `${where}；${notes.join('；')}` : where, null);
+		// A read that finds it in Herdr ends its row; before that its page would be gone for a moment. One Herdr
+		// never lists is not waited for long.
 		await board.refresh();
-		if (front) board.tabMoved();
+		for (let look = 0; told && resumes.has(sessionId) && look < HERDR_LOOKS; look++) {
+			await new Promise((resolve) => setTimeout(resolve, HERDR_LOOK_MS));
+			await board.refresh();
+		}
+		if (resumes.delete(sessionId)) await board.refresh();
 	};
 
 	if (row.controller) {
 		const woken = await wakeController(board, { controllerId: sessionId, ...wake });
 		const { entry } = woken.body;
 		if (!woken.body.ok) return { value: fail(woken.body.reason ?? '喚醒失敗', entry?.route === 'resume' ? 'hcom' : null, woken.body.abandon) };
+		if (entry?.outcome === 'pending') uncertain();
 		const body = { ok: true, reason: entry?.outcome === 'pending' ? entry.error : null, logError: woken.body.logError, abandon: null };
 		// The wake's resume moves its tab to the front itself.
 		const where = `以主控喚醒接回${entry?.herdrWorkspaceLabel ? `，開在工作區「${entry.herdrWorkspaceLabel}」` : ''}`;
-		return { value: { status: 200, body }, follow: followBack(where, null) };
+		return { value: { status: 200, body }, follow: followBack(where, null, entry) };
 	}
 
 	const workspace = await chooseWorkspace(config, row.folder, row.workspace);
 	if (!workspace.ok) return { value: fail(`沒有接回：${workspace.reason}`) };
 	const extraArgs = await keepPermission(config, row.client, sessionId);
 	const front = frontTab(config, workspace.id, await tabsBefore(config, workspace.id));
-	// Written since the checks above: it is left to its event task.
-	if (eventRecordNow(board, sessionId)) return { value: fail(EVENT_WAIT_REASON) };
-	const resuming = resumeAgent(config, { sessionId, herdrWorkspace: workspace.id, prompt: '', extraArgs });
+	const resuming = resumePlain(board, { sessionId, hcomName: row.hcomName, client: row.client }, wake, workspace, extraArgs);
 	// hcom's command waits until the client is ready; its tab goes first before that.
 	const early = frontWhileLaunching(config, () => ({ sessionId }), front, resuming);
-	const resumed = await resuming;
-	if (resumed.outcome === 'failed') return { value: fail(resumed.reason ?? '接回失敗', 'hcom') };
-	const body = { ok: true, reason: resumed.outcome === 'pending' ? resumed.reason : null, logError: null, abandon: null };
-	return { value: { status: 200, body }, follow: early.then(() => followBack(`開在工作區「${workspace.label}」`, front, row.tab)) };
+	const { entry, abandon, logError, settled } = await resuming;
+	if (entry.outcome === 'failed' || entry.outcome === 'refused') {
+		settled();
+		return { value: fail(entry.error ?? '接回失敗', entry.route === 'resume' ? 'hcom' : null, abandon) };
+	}
+	if (entry.outcome === 'pending') uncertain();
+	const body = { ok: true, reason: entry.outcome === 'pending' ? entry.error : null, logError, abandon: null };
+	const where = `開在工作區「${workspace.label}」${entry.text ? `；第一則訊息：${entry.text}` : ''}`;
+	return { value: { status: 200, body }, follow: early.then(() => followBack(where, front, entry, row.tab)).finally(settled) };
 }
