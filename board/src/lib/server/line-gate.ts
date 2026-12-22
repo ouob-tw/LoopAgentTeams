@@ -6,7 +6,8 @@
 import { json, type RequestEvent } from '@sveltejs/kit';
 import { REQUEST_ID, REQUEST_ID_REFUSAL } from '../board/answers.ts';
 import { getBoard } from './board.ts';
-import { LINE_PASS_REFUSALS, lineLimit, lineRule, needsConsent } from './line-pass-rules.ts';
+import { lineCode } from './line-codes.ts';
+import { LINE_PASS_REFUSALS, LINE_TEXT_MAX_BYTES, lineLimit, lineRule, lineTextTooLong, needsConsent } from './line-pass-rules.ts';
 import { endRequest, requestHash, takeRequest, type LineRequest } from './line-requests.ts';
 import { exceptionFields, log } from './log.ts';
 import { LINE_PASS, notePassUse, type PassResult } from './morari-pass.ts';
@@ -18,12 +19,15 @@ const EVENT = 'line_agent_pass';
 export const REPLAYED_HEADER = 'x-lat-replayed';
 
 const refusal = (status: number, error: string, reason: string) => json({ error, reason }, { status });
+/** The routes whose refusals get a `code` (line-codes.ts); an answer's `status` is its own. */
+const CODED = new Set(['POST /api/messages', 'POST /api/agents/send', 'POST /api/wake', 'POST /api/launches']);
 
 /** The answer to an ID that was taken before: what it was answered then, or why there is none. */
 function again(request: LineRequest, hash: string): Response {
 	if (request.hash !== hash) return refusal(409, 'request_id_reused', '這個請求編號已用在另一個請求，沒有執行。');
 	if (request.state === 'running') return refusal(409, 'request_running', '這個請求編號的請求還在執行，沒有再執行一次。');
 	if (request.state === 'unknown') return refusal(409, 'request_unknown', '這個請求編號的請求結果不明：看板在它執行時停止了，沒有再執行一次。');
+	if (request.state === 'expired') return refusal(409, 'request_expired', '這個請求編號在 30 天前用過，沒有再執行一次。');
 	return json(request.body, { status: request.status!, headers: { [REPLAYED_HEADER]: '1' } });
 }
 
@@ -32,9 +36,10 @@ async function once(event: RequestEvent, action: string, resolve: (ownerConsent:
 	const { config } = getBoard();
 	const body: unknown = await event.request.clone().json().catch(() => null);
 	if (!body || typeof body !== 'object' || Array.isArray(body)) return refusal(400, 'invalid_request', '請求內容不是 JSON 物件。');
-	const { requestId, ownerConsent = false } = body as Record<string, unknown>;
+	const { requestId, ownerConsent: mark = false } = body as Record<string, unknown>;
+	// Without a usable ID nothing can be written down: only then is a refusal not the ID's answer.
 	if (typeof requestId !== 'string' || !REQUEST_ID.test(requestId)) return json(REQUEST_ID_REFUSAL, { status: 400 });
-	if (typeof ownerConsent !== 'boolean') return refusal(400, 'invalid_owner_consent', 'ownerConsent 只能是 true 或 false。');
+	const ownerConsent = mark === true;
 
 	const hash = requestHash(action, body);
 	let taken: ReturnType<typeof takeRequest>;
@@ -51,12 +56,21 @@ async function once(event: RequestEvent, action: string, resolve: (ownerConsent:
 	let kept: unknown = null;
 	try {
 		const limit = lineLimit(action, body as Record<string, unknown>);
-		response = limit
+		response = typeof mark !== 'boolean'
+			? refusal(400, 'invalid_owner_consent', 'ownerConsent 只能是 true 或 false。')
+			: lineTextTooLong(body as Record<string, unknown>)
+			? refusal(413, 'text_too_long', `文字太長，沒有送出：上限是 ${LINE_TEXT_MAX_BYTES} 位元組（UTF-8）。`)
+			: limit
 			? refusal(403, 'line_pass_limit', limit)
 			: needsConsent(action, body as Record<string, unknown>) && !ownerConsent
 				? refusal(403, 'consent_required', LINE_PASS_REFUSALS.consent)
 				: withoutCookies(await resolve(ownerConsent));
 		kept = response.headers.get('content-type')?.includes('application/json') ? await response.clone().json().catch(() => null) : null;
+		const code = CODED.has(action) ? lineCode(kept) : null;
+		if (code && !('code' in (kept as object))) {
+			kept = { ...(kept as object), code };
+			response = json(kept, { status: response.status });
+		}
 	} catch (error) {
 		// Whether anything ran is not known; the ID still must not run again.
 		response = refusal(500, 'request_failed', '請求執行時出錯，結果不明。');

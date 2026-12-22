@@ -5,7 +5,9 @@
 // end was never written (the board stopped meanwhile) stays `unknown`: it may or may not have run,
 // and is not run again.
 //
-// The board is the only writer. Lines older than 30 days are dropped when the file is first read.
+// The board is the only writer. When the file is first read, a request older than 30 days keeps
+// only that its ID was used (`used` line: no request, no body): it is `expired`, and still never
+// run again.
 import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -15,8 +17,9 @@ export const LINE_REQUESTS_FILE = 'line-agent-requests.jsonl';
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** `running`: taken, not ended yet. `done`: ended, with the status and body it was answered.
- *  `unknown`: taken before the board last started, and never ended. */
-export type LineRequestState = 'running' | 'done' | 'unknown';
+ *  `unknown`: taken before the board last started, and never ended. `expired`: taken more than 30
+ *  days ago; what it asked and was answered is no longer kept, only its status. */
+export type LineRequestState = 'running' | 'done' | 'unknown' | 'expired';
 
 export interface LineRequest {
 	id: string;
@@ -39,6 +42,8 @@ export interface LineRequest {
 
 type Start = { kind: 'start' } & Pick<LineRequest, 'id' | 'action' | 'time' | 'hash' | 'ownerConsent' | 'request'>;
 type End = { kind: 'end'; id: string; time: string; status: number; body: unknown };
+/** All that is kept of a request past its 30 days. */
+type Used = { kind: 'used' } & Pick<LineRequest, 'id' | 'action' | 'time' | 'hash' | 'ownerConsent' | 'endedAt' | 'status'>;
 
 const loaded = new Map<string, Map<string, LineRequest>>();
 /** The state directories whose file may end with a line cut short: the next line starts on a new
@@ -72,7 +77,7 @@ function requests(stateDir: string, now: number): Map<string, LineRequest> {
 	const rows: { raw: string; id: string | null; time: number }[] = [];
 	for (const raw of text.split('\n')) {
 		if (!raw.trim()) continue;
-		let line: Start | End | null = null;
+		let line: Start | End | Used | null = null;
 		try {
 			line = JSON.parse(raw);
 		} catch {
@@ -86,14 +91,20 @@ function requests(stateDir: string, now: number): Map<string, LineRequest> {
 			found.set(id, { ...line, state: 'unknown', endedAt: null, status: null, body: null });
 		} else if (line.kind === 'end') {
 			const request = found.get(id);
-			if (request) Object.assign(request, { state: 'done', endedAt: line.time, status: line.status, body: line.body });
+			if (request && request.state !== 'expired') Object.assign(request, { state: 'done', endedAt: line.time, status: line.status, body: line.body });
+		} else if (line.kind === 'used') {
+			found.set(id, { ...line, state: 'expired', request: null, body: null });
 		}
 	}
-	const old = new Set([...found.values()].filter((request) => now - Date.parse(request.endedAt ?? request.time) > RETENTION_MS).map((request) => request.id));
-	if (old.size) {
-		for (const id of old) found.delete(id);
+	const old = [...found.values()].filter((request) => request.state !== 'expired' && now - Date.parse(request.endedAt ?? request.time) > RETENTION_MS);
+	if (old.length) {
+		const ids = new Set(old.map((request) => request.id));
+		const used = old.map(({ id, action, time, hash, ownerConsent, endedAt, status }): Used => ({ kind: 'used', id, action, time, hash, ownerConsent, endedAt, status }));
+		for (const request of old) Object.assign(request, { state: 'expired', request: null, body: null });
 		try {
-			writeAtomic(path(stateDir), rows.filter((row) => row.id === null || !old.has(row.id)).map((row) => row.raw + '\n').join(''));
+			// The used IDs first, in the order they were taken, then every line of the requests still kept.
+			const lines = [...used.map((line) => JSON.stringify(line)), ...rows.filter((row) => row.id === null || !ids.has(row.id)).map((row) => row.raw)];
+			writeAtomic(path(stateDir), lines.map((raw) => raw + '\n').join(''));
 			ragged.delete(stateDir);
 		} catch {
 			// The file stays whole until the next start; what is read from it is the same.

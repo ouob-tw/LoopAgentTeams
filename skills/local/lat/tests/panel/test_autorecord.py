@@ -369,6 +369,33 @@ class LineAgentAnswerTests(AutoRecordTestCase):
         self.assertEqual((result["status"], result["consent_class"]), ("question_changed", "ordinary"))
         self.assert_nothing_written(before)
 
+    def test_a_question_that_changed_says_the_class_of_what_is_there_now(self):
+        before = self.questions.read_text()
+        # Asked again as r2 since it was shown as r1: the class of r2 comes with the refusal.
+        self.decision("Q1").write_text(PENDING.format(id="Q1", revision=2) + "- subject: spend\n")
+        result = self.answer(self.questions, "Q1", 1, "--select", "1", *self.via("line-7"), code=1)
+        self.assertEqual((result["status"], result["consent_class"]), ("question_changed", "consent"))
+        # Its text changed within the revision.
+        result = self.answer(self.questions, "Q3", 1, "--text", "想法", *self.via("line-7"), code=1, section_hash="0" * 64)
+        self.assertEqual((result["status"], result["consent_class"]), ("question_changed", "ordinary"))
+        # No longer in the file: there is no class to give.
+        result = self.answer(self.questions, "Q9", 1, "--text", "想法", *self.via("line-7"), code=1, section_hash="0" * 64)
+        self.assertEqual((result["status"], result["consent_class"]), ("question_changed", None))
+        # Another caller's refusal says nothing of a class.
+        result = self.answer(self.questions, "Q1", 1, "--select", "1", "--via=morari", "--request-id=m-7", code=1)
+        self.assertNotIn("consent_class", result)
+        self.assert_nothing_written(before)
+
+    def test_an_answer_is_found_only_by_the_service_that_sent_it(self):
+        self.answer(self.questions, "Q1", 2, "--select", "2", *self.via("same-id"))
+        self.answer(self.questions, "Q2", 1, "--select", "1", "--via=morari", "--request-id=same-id")
+        self.assertEqual(self.board("find-answer", "--request-id=same-id", "--via=line")["id"], "Q1")
+        self.assertEqual(self.board("find-answer", "--request-id=same-id", "--via=morari")["id"], "Q2")
+        self.answer(self.questions, "Q3", 1, "--text", "想法", *self.via("line-only"))
+        self.assertEqual(self.board("find-answer", "--request-id=line-only", "--via=morari"),
+                         {"status": "not_found", "unreadable": []})
+        self.assertEqual(self.board("find-answer", "--request-id=line-only", "--via=line")["source"], "經 LINE agent")
+
     def test_the_line_agent_cannot_answer_without_saying_the_class_it_was_shown(self):
         before = self.questions.read_text()
         result = self.answer(self.questions, "Q3", 1, "--text", "想法", "--via=line", "--request-id=line-6", code=1)

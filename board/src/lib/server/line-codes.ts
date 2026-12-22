@@ -1,0 +1,42 @@
+// A stable word for each refusal the LINE agent pass gets from a message, a wake or a launch
+// (ADR 0018): the routes answer a device with a sentence (`reason`), which the LINE side cannot go
+// by. The gate adds `code` to those answers alone; a device and the Morari pass get what they got.
+import { AGENT_NO_HOOKS_WAKE_REASON, AGENT_RUNNING_WAKE_REASON } from '../board/agent-actions.ts';
+import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
+import { FOLDER_MISSING_REASON, FOLDER_UNTRUSTED_REASON, NOT_GIT_REASON } from '../board/launch.ts';
+import { CLOSED_REASON, ENDED_REASON, UNKNOWN_CONTROLLER_REASON } from '../board/messages.ts';
+import { RESUME_BUSY_REASON, RESUME_UNCONFIRMED_REASON, WAKE_UNKNOWN_REASON } from '../board/wake.ts';
+import { AGENT_GONE_REASON } from './agent-control.ts';
+import { AGY_OUTSIDE_HOME_REASON } from './trust-gate.ts';
+
+/** The reasons with a code of their own, by the sentence the route gives. */
+const CODES = new Map<string, string>([
+	[ENDED_REASON, 'controller_ended'],
+	[CLOSED_REASON, 'controller_closed'],
+	[UNKNOWN_CONTROLLER_REASON, 'controller_unknown'],
+	[EVENT_WAIT_REASON, 'event_wait'],
+	[AGENT_GONE_REASON, 'agent_gone'],
+	[AGENT_RUNNING_WAKE_REASON, 'controller_running'],
+	[AGENT_NO_HOOKS_WAKE_REASON, 'controller_running'],
+	[RESUME_BUSY_REASON, 'wake_busy'],
+	[RESUME_UNCONFIRMED_REASON, 'wake_busy'],
+	[WAKE_UNKNOWN_REASON, 'state_unknown'],
+	[FOLDER_MISSING_REASON, 'folder_missing'],
+	[FOLDER_UNTRUSTED_REASON, 'folder_untrusted'],
+	[AGY_OUTSIDE_HOME_REASON, 'folder_untrusted'],
+	[NOT_GIT_REASON, 'not_git']
+]);
+
+/** The code of an answer's body, or null for one that refuses nothing. A body with an `error` word
+ *  has that word; one with `ok: false` the code of its reason, else `refused` when nothing was
+ *  tried (no log entry) and `failed` when the attempt was made and logged. */
+export function lineCode(body: unknown): string | null {
+	if (!body || typeof body !== 'object') return null;
+	const { ok, error, reason, entry } = body as Record<string, unknown>;
+	if (typeof error === 'string') return error;
+	if (ok !== false) return null;
+	return (typeof reason === 'string' && CODES.get(reason)) || (entry ? 'failed' : 'refused');
+}
+
+/** Every code `lineCode` gives for an `ok: false` body, for the usage doc's list. */
+export const LINE_CODES = [...new Set(CODES.values()), 'refused', 'failed'];

@@ -797,19 +797,25 @@ test('through the LINE agent pass only a controller starts, where nothing is cre
 	let ids = 0;
 	const send = (body: object) => agent.post('/api/launches', { ...form, ...body, requestId: `line-launch-${++ids}` });
 
-	// Claude's settings list the folders it trusts, and this one is not among them: the pass trusts
-	// none, so nothing starts.
+	// The pass starts only where Claude's settings say the folder is trusted. Settings that are not
+	// there, or cannot be read, do not say so: refused, and nothing is written to them.
 	const settings = join(fixture.dir, 'home', CLAUDE_SETTINGS);
 	mkdirSync(join(fixture.dir, 'home'), { recursive: true });
+	rmSync(settings, { force: true });
+	expect(await send({})).toMatchObject({ status: 409, body: { ok: false, entry: null, code: 'folder_untrusted' } });
+	expect(existsSync(settings)).toBe(false);
+	writeFileSync(settings, 'not json');
+	expect(await send({})).toMatchObject({ status: 409, body: { ok: false, entry: null, code: 'folder_untrusted' } });
+	expect(readFileSync(settings, 'utf8')).toBe('not json');
+	// They list the folders it trusts, and this one is not among them.
 	writeFileSync(settings, JSON.stringify({ projects: {} }));
 	const untrusted = await send({});
 	expect(readFileSync(settings, 'utf8')).toBe(JSON.stringify({ projects: {} }));
-	expect(untrusted).toMatchObject({ status: 409, body: { ok: false, entry: null } });
-	expect(untrusted.body.reason).toContain('尚未信任');
+	expect(untrusted).toMatchObject({ status: 409, body: { ok: false, entry: null, code: 'folder_untrusted' } });
 	// What the route takes from a device, the pass may not ask for.
 	const missing = join(fixture.dir, 'projects', 'line-not-there');
 	for (const [body, error] of [
-		[{ folder: missing }, null],
+		[{ folder: missing }, 'folder_missing'],
 		[{ gitInit: true }, 'line_pass_limit'],
 		[{ agent: { tabName: '一般 Agent' }, text: '', workspace: { kind: 'existing', id: 'wL' } }, 'line_pass_limit'],
 		[{ workspace: { kind: 'new', label: '新的' } }, 'line_pass_limit'],
@@ -820,7 +826,7 @@ test('through the LINE agent pass only a controller starts, where nothing is cre
 		[{ mode: 'unattended', ownerConsent: false }, 'consent_required']
 	] as const) {
 		const refused = await send(body);
-		expect([body, refused.status, refused.body.error ?? null]).toEqual([body, error ? 403 : 409, error]);
+		expect([body, refused.status, refused.body.code]).toEqual([body, error === 'folder_missing' ? 409 : 403, error]);
 	}
 	expect(existsSync(missing)).toBe(false);
 	expect(hcomCalls()).toEqual([]);
@@ -855,20 +861,33 @@ test('through the LINE agent pass only a controller starts, where nothing is cre
 	const listed = (await (await agent.fetch('/api/launches')).json()) as LaunchList;
 	expect(listed.launches.filter((entry) => entry.folder === repo)).toHaveLength(3);
 
-	// Held in the queue behind another launch, its folder goes: nothing is created in its place.
+	// Held in the queue behind another launch, the folder is asked about again once its turn comes.
 	const ahead = folder('line-ahead', true);
 	herdrPlan({ panes: [{ workspace_id: 'wL', cwd: repo }, { workspace_id: 'wL', cwd: ahead }], workspaces: [['wL', 1, 'line']] });
-	hcomPlan({ names: ['ahead', 'never'], sleepMs: 900 });
 	const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-	const first = launch({ folder: ahead });
-	await pause(250);
-	const queued = send({});
-	await pause(250);
-	rmSync(repo, { recursive: true });
-	expect(await queued).toMatchObject({ status: 409, body: { ok: false, entry: null } });
-	expect(existsSync(repo)).toBe(false);
-	expect((await first).body.ok).toBe(true);
+	/** A device's slow launch, the pass's launch queued behind it, and `change` made while it waits. */
+	const behind = async (names: string[], change: () => void) => {
+		hcomPlan({ names, sleepMs: 900 });
+		const first = launch({ folder: ahead });
+		await pause(250);
+		const queued = send({});
+		await pause(250);
+		change();
+		const answer = await queued;
+		expect((await first).body.ok).toBe(true);
+		return answer;
+	};
+	// Its trust is gone meanwhile: refused, and nothing puts the trust back.
+	const emptied = JSON.stringify({ projects: {} });
+	expect(await behind(['ahead-a', 'never-a'], () => writeFileSync(settings, emptied))).toMatchObject({ status: 409, body: { ok: false, entry: null, code: 'folder_untrusted' } });
+	expect(readFileSync(settings, 'utf8')).toBe(emptied);
 	expect(hcomCalls()).toHaveLength(4);
+	// The folder itself is gone meanwhile: refused, and nothing is created in its place.
+	hcomPlan({ names: ['own-again'] });
+	expect((await launch({ folder: repo })).body.ok).toBe(true);
+	expect(await behind(['ahead-b', 'never-b'], () => rmSync(repo, { recursive: true }))).toMatchObject({ status: 409, body: { ok: false, entry: null, code: 'folder_missing' } });
+	expect(existsSync(repo)).toBe(false);
+	expect(hcomCalls()).toHaveLength(6);
 	rmSync(settings);
 });
 

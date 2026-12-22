@@ -175,9 +175,9 @@ test('another’s answer is not found by any ID; a lookup that could not look ev
 
 	expect((await lookup('bad id')).status).toBe(400);
 	expect(fixture.helperArgs('find-answer')).toEqual([
-		['board', 'find-answer', '--request-id=req-device'],
-		['board', 'find-answer', '--request-id=req-nowhere'],
-		['board', 'find-answer', '--request-id=req-nowhere']
+		['board', 'find-answer', '--request-id=req-device', '--via=morari'],
+		['board', 'find-answer', '--request-id=req-nowhere', '--via=morari'],
+		['board', 'find-answer', '--request-id=req-nowhere', '--via=morari']
 	]);
 });
 

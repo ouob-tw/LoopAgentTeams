@@ -296,6 +296,9 @@ export interface LaunchResponse {
 	logError: string | null;
 }
 
+/** Why a launch that may create and trust nothing (the LINE agent pass, ADR 0018) did not start. */
+export const FOLDER_MISSING_REASON = '資料夾不存在；這個請求不能建立資料夾，沒有啟動。';
+export const FOLDER_UNTRUSTED_REASON = '無法確認這個資料夾已受信任；這個請求不能信任資料夾，沒有啟動。請先在看板上從這個資料夾新建一次。';
 export const NOT_GIT_REASON = '這個資料夾不在 Git 專案裡，主控在這裡不能啟用；勾選「先 git init 再開」才能送出。';
 
 /** One folder a search lists under the typed level. */

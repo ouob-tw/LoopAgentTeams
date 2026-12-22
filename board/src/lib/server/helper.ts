@@ -227,8 +227,8 @@ export type FoundAnswer =
 	| { ok: true; found: { id: string; revision: number; answer: string; note: string; sessionId: string; hcomName: string } | null; unreadable: number }
 	| { ok: false; reason: string };
 
-export async function findAnswer(config: BoardConfig, requestId: string): Promise<FoundAnswer> {
-	const read = await run(config, ['find-answer', `--request-id=${requestId}`]);
+export async function findAnswer(config: BoardConfig, requestId: string, via: ActingVia): Promise<FoundAnswer> {
+	const read = await run(config, ['find-answer', `--request-id=${requestId}`, `--via=${via}`]);
 	const parsed = parseJsonOutput<Record<string, unknown> | null>(read, '輔助工具的輸出不是 JSON');
 	if (!parsed.ok) return parsed;
 	const out = parsed.value;

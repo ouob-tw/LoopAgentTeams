@@ -25,6 +25,7 @@ from questions import (
     _sections,
     _submit_question_answers_locked,
     _write_question_answer_locked,
+    ANSWER_SOURCES,
     CLASS_CHECKED_SOURCES,
     CONSENT_CLASSES,
     answer_via,
@@ -557,8 +558,9 @@ def answer_question(
     ``expected_class`` is the ``consent_class`` the caller was shown; a source of
     ``CLASS_CHECKED_SOURCES`` must give it. The class is read again here, with the revision,
     right before the write: another class now is ``question_changed``, and one other than
-    ``ordinary`` without ``owner_consent`` is ``consent_required``; both add the
-    ``consent_class`` found and write nothing. The class and the consent mark go into the
+    ``ordinary`` without ``owner_consent`` is ``consent_required``; nothing is written. Every
+    refusal of such a caller adds ``consent_class``: the class of the question's revision as it
+    is now, or None when the question is no longer in the file. The class and the consent mark go into the
     journal entry with the source.
     """
     questions_path = Path(questions_path)
@@ -568,8 +570,20 @@ def answer_question(
     if expected_class is not None and expected_class not in CONSENT_CLASSES:
         raise ValueError(f"unknown consent class: {expected_class}")
 
-    def refused(status, reason):
-        return {"status": status, "id": question_id, "reason": reason}
+    def decisions():
+        try:
+            return _bound_decisions_path(questions_path, config_dir=config_dir)
+        except ValueError:
+            return None
+
+    def refused(status, reason, current=None):
+        """A refusal. A caller that gave a class also learns the class of the question as it
+        is now (``current``: its revision), or None when it is no longer in the file."""
+        result = {"status": status, "id": question_id, "reason": reason}
+        if expected_class is not None:
+            result["consent_class"] = (
+                None if current is None else consent_class(decisions(), question_id, current))
+        return result
 
     with _path_lock(questions_path):
         document = _read_text_exact(questions_path)
@@ -580,29 +594,22 @@ def answer_question(
         if not matches:
             return refused("question_changed", "question is no longer in the file")
         section = matches[0]
-        if section["revision"] != revision:
-            return refused(
-                "question_changed", f"question is now at revision {section['revision']}"
-            )
+        current = section["revision"]
+        if current != revision:
+            return refused("question_changed", f"question is now at revision {current}", current)
         if section["status_label"] != "待答" or section["checked"]:
-            return refused("not_pending", "question is already submitted or recorded")
+            return refused("not_pending", "question is already submitted or recorded", current)
         if _section_sha256(section) != expected_section_sha256:
-            return refused("question_changed", "question changed since it was loaded")
+            return refused("question_changed", "question changed since it was loaded", current)
         if section["answer_start"] is None:
             raise ValueError(f"question has no writable answer area: {question_id}")
         if expected_class is not None:
-            try:
-                decisions = _bound_decisions_path(questions_path, config_dir=config_dir)
-            except ValueError:
-                decisions = None
-            actual = consent_class(decisions, question_id, revision)
+            actual = consent_class(decisions(), question_id, revision)
             if actual != expected_class:
-                return {**refused("question_changed", f"question is now classed {actual}"),
-                        "consent_class": actual}
+                return refused("question_changed", f"question is now classed {actual}", current)
             if actual != "ordinary" and not owner_consent:
-                return {**refused("consent_required",
-                                  f"a question classed {actual} takes the owner's consent"),
-                        "consent_class": actual}
+                return refused("consent_required",
+                               f"a question classed {actual} takes the owner's consent", current)
             sent_by = {**sent_by, "consent_class": actual, "owner_consent": bool(owner_consent)}
         try:
             answer = _board_answer(section, tuple(selections), text, note)
@@ -612,7 +619,7 @@ def answer_question(
             if parse_question_answer(_question_section(draft, question_id)) is None:
                 raise ValueError("answer would be read back as empty")
         except ValueError as error:
-            return refused("invalid_answer", str(error))
+            return refused("invalid_answer", str(error), current)
         saved = _write_question_answer_locked(
             questions_path, question_id, revision, expected_section_sha256, answer
         )
@@ -690,8 +697,10 @@ def answer_and_notify(
     return result
 
 
-def board_find_answer(request_id, *, config_dir=None):
-    """The answer the bound controllers' decision records keep under ``request_id``.
+def board_find_answer(request_id, *, via=None, config_dir=None):
+    """The answer the bound controllers' decision records keep under ``request_id``; with
+    ``via`` (a service of ``ANSWER_SOURCES``) only one that service sent, since two services may
+    give the same ID.
 
     ``found`` adds the record's ``id``, ``revision``, ``answer``, ``note`` and ``source``, and the
     controller's ``session_id`` and ``hcom_name``; ``not_found`` when no record keeps it. A
@@ -710,7 +719,7 @@ def board_find_answer(request_id, *, config_dir=None):
         if decisions in seen:
             continue
         seen.add(decisions)
-        found, missed = find_request_answer(decisions, request_id)
+        found, missed = find_request_answer(decisions, request_id, source=ANSWER_SOURCES.get(via))
         name = binding.get("hcom_name", "")
         unreadable += [name if record == "*" else f"{name}:{record}" for record in missed]
         if found:

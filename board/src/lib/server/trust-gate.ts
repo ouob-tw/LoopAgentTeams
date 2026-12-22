@@ -446,10 +446,20 @@ function trustReader(files: BoardConfig['trustFiles']) {
 	return trustOf;
 }
 
-/** Whether `ensureFolderTrust` would trust this folder now, or ask the user whether to: a launch
- *  that may trust nothing (the LINE agent pass) does not start in such a folder. */
-export const wouldTrustFolder = (config: Pick<BoardConfig, 'trustFiles' | 'trustWrite'>, client: TrustClient, folder: string): boolean =>
-	config.trustWrite && isAbsolute(folder) && trustReader(config.trustFiles)(client, resolve(folder)) === 'untrusted';
+/** Whether the client's own settings say, as they are now, that it trusts this folder: a launch
+ *  that may trust nothing (the LINE agent pass, ADR 0018) starts only then. Settings that cannot be
+ *  read, or do not tell, are not a yes; neither is a folder agy would ask about in its own tab.
+ *  Reads only: nothing is written and nothing asked. */
+export function folderIsTrusted(config: Pick<BoardConfig, 'trustFiles'>, client: TrustClient, folder: string): boolean {
+	if (!isAbsolute(folder)) return false;
+	const where = resolve(folder);
+	if (client === 'agy' && !insideHome(where, config.trustFiles.home)) return false;
+	try {
+		return trustReader(config.trustFiles)(client, where) === 'trusted';
+	} catch {
+		return false;
+	}
+}
 
 /**
  * Make the folder trusted before a client starts in it. `ok: true` means start the client:

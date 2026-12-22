@@ -119,8 +119,10 @@ export interface AnswerResponse {
 	entry: SentAnswer | null;
 	/** Set when a submitted answer could not be written to the sent log. */
 	logError: string | null;
-	/** The question's class now, when the helper refused the answer for it (LINE agent pass). */
-	consentClass?: ConsentClass;
+	/** Only through the LINE agent pass, on an answer the helper refused: the class of the
+	 *  question's version as it is now, or null when the question is no longer in its file. Absent
+	 *  when the helper was not asked (the controller has ended) or could not tell. */
+	consentClass?: ConsentClass | null;
 }
 
 /** Whether the controller was told of an answer, as far as the board knows. `read_on_return`: not

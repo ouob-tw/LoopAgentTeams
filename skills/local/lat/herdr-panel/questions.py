@@ -1022,12 +1022,13 @@ def _list_item_value(lines, at, prefix):
     return "\n".join(value)
 
 
-def find_request_answer(decisions_path, request_id):
+def find_request_answer(decisions_path, request_id, source=None):
     """The answer a decision record in ``decisions_path`` keeps under ``request_id``, and the
     names of the records that could not be read, as ``(found, unreadable)``.
 
     ``found`` is None, or ``id``, ``revision``, ``answer``, ``note`` and ``source`` (the
-    channel); the latest such answer section wins. A directory that is not there is unreadable
+    channel); the latest such answer section wins. With ``source`` (a channel of
+    ``ANSWER_SOURCES``) only an answer of that channel counts. A directory that is not there is unreadable
     as a whole (``["*"]``): it may hold the answer.
     """
     if not _REQUEST_ID.fullmatch(request_id or ""):
@@ -1051,7 +1052,7 @@ def find_request_answer(decisions_path, request_id):
         for start, end in zip(starts, starts[1:]):
             match = heading.match(lines[start])
             section = lines[start:end]
-            if not match or wanted not in section:
+            if not match or wanted not in section or (source and match["channel"] != source):
                 continue
             answer = note = ""
             for at, line in enumerate(section):

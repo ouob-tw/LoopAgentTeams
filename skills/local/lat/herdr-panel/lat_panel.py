@@ -72,7 +72,7 @@ def _run_board(args):
             )
             code = 0 if result["status"] == "submitted" else 1
         elif args.board_command == "find-answer":
-            result, code = board_find_answer(args.request_id), 0
+            result, code = board_find_answer(args.request_id, via=args.via), 0
         elif args.board_command == "transcript":
             try:
                 result = board_transcript(args.client, args.session_id, before=args.before)
@@ -197,6 +197,8 @@ def _build_parser():
     answer.add_argument("--owner-consent", action="store_true")
     find_answer = board_commands.add_parser("find-answer")
     find_answer.add_argument("--request-id", required=True)
+    # Only an answer this service sent: two services may give the same ID.
+    find_answer.add_argument("--via", choices=sorted(ANSWER_SOURCES))
     notify = board_commands.add_parser("notify")
     notify.add_argument("--questions", required=True, type=Path)
     transcript = board_commands.add_parser("transcript")

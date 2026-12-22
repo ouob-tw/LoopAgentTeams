@@ -191,10 +191,14 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 | `POST /api/messages` | `controllerId`、`text` | |
 | `POST /api/agents/send` | `session`、`text` | |
 | `POST /api/wake` | `controllerId`、`text` | 不能帶 `model`、`effort` |
-| `POST /api/launches` | `client`（`claude`、`codex`、`agy`）、`folder`（絕對路徑）、`text`、`gitInit: false`、`mode`（`manual` 或 `unattended`，預設 `manual`） | 只能新建主控（不能帶 `agent`）；不能帶 `workspace`、`model`、`effort`；`gitInit` 必須是 `false`；資料夾必須已存在，而且該 client 已信任；`mode: "unattended"` 必須帶 `ownerConsent: true` |
+| `POST /api/launches` | `client`（`claude`、`codex`、`agy`）、`folder`（絕對路徑）、`text`、`gitInit: false`、`mode`（`manual` 或 `unattended`，預設 `manual`） | 只能新建主控（不能帶 `agent`）；不能帶 `workspace`、`model`、`effort`；`gitInit` 必須是 `false`；資料夾必須已存在，而且看板能從該 client 的設定確認它已受信任；`mode: "unattended"` 必須帶 `ownerConsent: true` |
 | `POST /api/answers` | `controllerId`、`questionId`、`revision`、`sectionSha256`、`select`（選項位置，從 1 起）、`text`、`note`、`consentClass`（讀到題目時的 `consent_class`） | `consentClass` 不是 `ordinary` 時必須帶 `ownerConsent: true` |
 
-新建主控時看板照平常的做法把主控放進該專案的 Herdr 工作區，專案還沒有工作區時由看板開一個；通行證不能自己選或新建。資料夾尚未信任時回 409，請先在看板上從那個資料夾新建一次。
+新建主控時看板照平常的做法把主控放進該專案的 Herdr 工作區，專案還沒有工作區時由看板開一個；通行證不能自己選或新建。
+
+資料夾的信任只讀不寫：該 client 的設定寫明已信任才啟動；設定讀不出來、無法判斷或沒有信任時都回 409（`folder_untrusted`），看板不會替它信任，也不會跳出確認。請求進來時查一次，輪到它啟動前再查一次。要用這個資料夾，請先在看板上從它新建一次。
+
+`text`（與回答的 `note`）最長 100,000 位元組（UTF-8，中文一字 3 位元組），超過回 413 `text_too_long`。看板把文字當成一個指令參數交給 client，作業系統對單一參數的上限是 131,072 位元組；從看板頁面或 Morari 通行證送的文字沒有這道檢查，超過系統上限時送出失敗。整個請求另受 `BODY_SIZE_LIMIT` 限制（預設 512K）。
 
 回答待決題時，輔助工具在寫入答案的同一次讀取中再核對一次題號、版本與分類：分類已和 `consentClass` 不同就拒絕，帶了同意標記也一樣。
 
@@ -204,25 +208,54 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 |---|---|---|
 | 400 | `invalid_request` | 內容不是 JSON 物件 |
 | 400 | `invalid_request_id` | 沒帶 `requestId` 或格式錯誤 |
-| 400 | `invalid_owner_consent` | `ownerConsent` 不是布林值 |
+| 400 | `invalid_owner_consent` | `ownerConsent` 不是布林值（編號可用時，這次拒絕也用掉編號） |
+| 413 | `text_too_long` | `text` 或 `note` 超過 100,000 位元組 |
 | 400 | `invalid_consent_class` | 回答時沒帶有效的 `consentClass` |
 | 403 | `line_pass_limit` | 帶了上表「限制」不允許的內容 |
 | 403 | `consent_required` | 無人模式新建主控沒帶同意標記 |
 | 403 | `status: "consent_required"`（附 `consentClass`） | 回答「需要同意」或「無法分類」的題目沒帶同意標記 |
-| 409 | `status: "question_changed"`（附 `consentClass`） | 題目的分類、版本或內容已和送來的不同，什麼都沒寫 |
+| 409 | `status: "question_changed"`（附 `consentClass`） | 題目的分類、版本或內容已和送來的不同，什麼都沒寫。`consentClass` 是題目目前這一版的分類；題目已不在問題檔時是 `null` |
+| 409 | `status: "not_pending"`、422 `status: "invalid_answer"`（附 `consentClass`） | 已有人答過，或答案不符題型；`consentClass` 同上 |
+| 409 | `status: "ended"` | 主控已停用或關閉；沒有問輔助工具，所以不帶 `consentClass` |
 | 409 | `request_id_reused` | 這個請求編號已用在另一個請求 |
 | 409 | `request_running` | 這個編號的請求還在執行 |
 | 409 | `request_unknown` | 看板在那個請求執行時停止了，結果不明，不會重做 |
+| 409 | `request_expired` | 這個編號在 30 天前用過，不會重做 |
 | 500 | `request_log_failed` | 請求紀錄讀寫失敗，沒有執行 |
 | 500 | `request_failed` | 執行時出錯，結果不明 |
 
+傳話、喚醒與新建（`/api/messages`、`/api/agents/send`、`/api/wake`、`/api/launches`）被拒或失敗時，回應除了原本給人看的 `reason`，多一個固定的 `code`；有 `error` 的回應，`code` 與 `error` 相同。Morari 通行證與看板頁面的回應沒有這個欄位。
+
+| `code` | 意思 |
+|---|---|
+| `controller_ended` | 主控已停用 LAT |
+| `controller_closed` | 主控已關閉 |
+| `controller_unknown` | 看板的資料裡沒有這個主控 |
+| `controller_running` | 主控還在執行，沒有接回 |
+| `event_wait` | 主控在等事件任務 |
+| `wake_busy` | 前一次接回還沒結束，或無法確認已結束 |
+| `state_unknown` | 無法確認主控是否還在 |
+| `agent_gone` | 這個 Agent 已不在 Herdr 的清單上 |
+| `folder_missing` | 資料夾不存在 |
+| `folder_untrusted` | 無法確認資料夾已受信任 |
+| `not_git` | 資料夾不在 Git 專案裡 |
+| `refused` | 其他拒絕：沒有執行，也沒有寫進送出紀錄（`entry` 是 `null`） |
+| `failed` | 其他失敗：試過了，寫進了送出紀錄（`entry` 有內容），`reason` 說明原因 |
+
+怎麼判斷有沒有執行：
+
+- 一定沒有執行：401、429、403（`pass_refused`、`line_pass_limit`、`consent_required`）、400、413、409 的 `request_id_reused` 與 `request_expired`、500 的 `pass_unreadable` 與 `request_log_failed`，以及上表 `failed` 以外的 `code`。
+- 結果不明：其他 500 以上的狀態，以及 409 `request_unknown`。
+- 409 `request_running`：還在執行，稍後再查詢。
+
 ### 請求編號
 
-- 看板在執行前先寫下編號與請求內容，所以同一個編號只執行一次，看板重啟後仍然有效。被拒絕、失敗或接口回 4xx 的請求也用掉編號；要再試請換新編號。
+- 看板在執行前先寫下編號與請求內容，所以同一個編號只執行一次，看板重啟後仍然有效。被拒絕、失敗或接口回 4xx 的請求也用掉編號；要再試請換新編號。只有編號本身無法登記時不算用掉：內容不是 JSON 物件（`invalid_request`）、沒帶或格式錯誤的編號（`invalid_request_id`），以及通行證驗證沒過。
 - 同一編號、同一接口、同樣內容（鍵的順序不拘）再送一次，回上次的狀態與內容，並帶標頭 `X-Lat-Replayed: 1`，不會再執行。
-- 查詢 `GET /api/line-agent/requests?id=<請求編號>`：`{"requestId", "found": false}` 表示看板沒收過這個編號，也就是沒有執行；找到時回 `state`（`running` 執行中、`done` 已結束、`unknown` 結果不明）、`action`、`ownerConsent`、`time`、`endedAt`，以及結束時的 `status` 與 `body`。`done` 但 `status` 是 500 以上時，無法確定有沒有做。讀不出紀錄時回 500 `lookup_failed`。
+- Morari 通行證的 `GET /api/answers/request` 只找經 Morari 送的答覆；兩邊剛好用了同一個編號也不會查到對方的。
+- 查詢 `GET /api/line-agent/requests?id=<請求編號>`：`{"requestId", "found": false}` 表示看板沒收過這個編號，也就是沒有執行；找到時回 `state`（`running` 執行中、`done` 已結束、`unknown` 結果不明、`expired` 超過 30 天）、`action`、`ownerConsent`、`time`、`endedAt`，以及結束時的 `status` 與 `body`。`done` 但 `status` 是 500 以上時，無法確定有沒有做。讀不出紀錄時回 500 `lookup_failed`。
 - 逾時或斷線後先查詢：`found: false` 可以用同一個編號重送；`unknown` 請告訴擁有者結果不明。
-- 紀錄在看板狀態目錄的 `line-agent-requests.jsonl`（只有看板的使用者可讀），保留 30 天；同意標記與請求內容都記在裡面。帶同意標記的動作，送出紀錄那一筆另有 `ownerConsent: true`，待決紀錄的答覆段落多一行「擁有者同意」。
+- 紀錄在看板狀態目錄的 `line-agent-requests.jsonl`（只有看板的使用者可讀）；同意標記與請求內容都記在裡面。請求內容與回應保留 30 天，之後只留編號、接口、時間與狀態（`expired`，`body` 是 `null`）：編號永遠算用過，再送回 409 `request_expired`。所以 `found: false` 不論隔多久都表示沒執行過。帶同意標記的動作，送出紀錄那一筆另有 `ownerConsent: true`，待決紀錄的答覆段落多一行「擁有者同意」。
 
 ## 通知點開定位
 

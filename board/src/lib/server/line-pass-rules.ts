@@ -196,6 +196,15 @@ const LIMITS: Record<string, (body: Body) => string | null> = {
 };
 export const lineLimit = (action: string, body: Body): string | null => LIMITS[action]?.(body) ?? null;
 
+/** The most a text of the pass may be, in UTF-8 bytes. The board types a text into a client, or
+ *  hands it to the helper, as one command argument, of which the system takes 131072 bytes; past
+ *  that the command cannot start. A device's text has no limit of the board's and fails there. */
+export const LINE_TEXT_MAX_BYTES = 100_000;
+
+/** Whether a text of this body (`text`, an answer's `note`) is longer than the pass may send. */
+export const lineTextTooLong = (body: Body): boolean =>
+	[body.text, body.note].some((value) => typeof value === 'string' && Buffer.byteLength(value, 'utf8') > LINE_TEXT_MAX_BYTES);
+
 /** Whether this body asks for something only the owner's consent opens, as far as the request
  *  itself tells: a controller started unattended. A question's class is read with the answer
  *  (answer.ts): one that needs consent or cannot be classed takes it too. */

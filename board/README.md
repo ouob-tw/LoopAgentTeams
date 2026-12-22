@@ -179,10 +179,10 @@ LAT 看板的開發者說明：設定變數、各功能的實作細節、錯誤�
 
 - 兩張通行證共用 `src/lib/server/morari-pass.ts` 的儲存（`MORARI_PASS`、`LINE_PASS` 各有標頭、檔案與開頭字串）與 `pass-gate.ts` 的驗證 `admitPass`；`hooks.server.ts` 先看 LINE agent 的標頭，兩個標頭都帶就回 401。
 - `line-gate.ts` 依 `line-pass-rules.ts` 的清單放行：`read` 直接進接口；`act` 先讀內容（複本）核對 `requestId` 與 `ownerConsent`，在 `line-requests.ts` 登記後才檢查 `lineLimit`、`needsConsent` 並進接口，結束時記下狀態與內容。登記與查重在同一段同步程式裡完成，中間不等待任何東西。
-- `line-requests.ts` 把 `start`、`end` 兩種行附加到狀態目錄的 `line-agent-requests.jsonl`，第一次用到時讀進記憶體；只有 `start` 的編號在重啟後是 `unknown`。超過 30 天的在讀檔時清掉。
-- `locals.via` 是 `'morari'`、`'line'` 或 `null`；`acting.ts` 另帶同意標記，`sent-log.ts` 寫 `via` 與 `ownerConsent`。新建主控經 `startLaunch` 的 `existingOnly` 擋下不存在或未信任的資料夾（`trust-gate.ts` 的 `wouldTrustFolder`）。
+- `line-requests.ts` 把 `start`、`end` 兩種行附加到狀態目錄的 `line-agent-requests.jsonl`，第一次用到時讀進記憶體；只有 `start` 的編號在重啟後是 `unknown`。超過 30 天的在讀檔時改寫成一行 `used`（只留編號、接口、時間、雜湊與狀態），狀態是 `expired`，編號仍算用過。`line-codes.ts` 依接口回的原因常數替傳話、喚醒與新建的拒絕加上 `code`；文字上限在 `line-pass-rules.ts` 的 `LINE_TEXT_MAX_BYTES`。
+- `locals.via` 是 `'morari'`、`'line'` 或 `null`；`acting.ts` 另帶同意標記，`sent-log.ts` 寫 `via` 與 `ownerConsent`。新建主控經 `startLaunch` 的 `existingOnly` 擋下不存在或無法確認已信任的資料夾（`trust-gate.ts` 的 `folderIsTrusted`，只讀設定）：請求進來時、排隊輪到時（`attempt`）各查一次，`launchAgent` 的 `noTrust` 在啟動 client 前再查一次，而且不經過會寫入信任的 `ensureFolderTrust`。
 - 題目分類由面板輔助工具算（`skills/local/lat/herdr-panel/questions.py` 的 `consent_class`）：`board list` 每題帶 `consent_class`，`board answer` 收 `--expected-class` 與 `--owner-consent`，在問題檔的鎖內、寫入前重算。看板對沒帶分類的題目補上 `unclassified`（`model.ts`）。
-- 測試：`tests/server/line-agent-pass.test.ts`（產生、停用、互不影響、允許清單、未登入者的回應、鎖定）、`tests/server/line-agent-actions.test.ts`（請求編號、同意標記、分類、重啟）、`tests/server/launch.test.ts` 與 `tests/server/wake.test.ts` 的 LINE agent 測試、`tests/browser/morari-pass-settings-page.test.ts`（兩個設定區塊）；輔助工具在 `skills/local/lat/tests/panel/test_autorecord.py`。
+- 測試：`tests/server/line-agent-pass.test.ts`（產生、停用、互不影響、允許清單、未登入者的回應、鎖定）、`tests/server/line-agent-actions.test.ts`（請求編號、同意標記、分類、重啟）、`tests/server/launch.test.ts` 與 `tests/server/wake.test.ts` 的 LINE agent 測試、`tests/unit/line-requests.test.ts`、`tests/unit/line-codes.test.ts`、`tests/unit/fake-helper-strict.test.ts`、`tests/browser/morari-pass-settings-page.test.ts`（兩個設定區塊）；輔助工具在 `skills/local/lat/tests/panel/test_autorecord.py`。
 
 ## 部署
 

@@ -142,7 +142,7 @@ export async function submitAnswer(board: Board, request: AnswerRequest, via: Ac
 	} else {
 		const status = result.status in ANSWER_HTTP ? (result.status as AnswerStatus) : 'error';
 		body = refused(status, result.reason ?? `輔助工具回報 ${result.status}`);
-		if (isConsentClass(result.consent_class)) body.consentClass = result.consent_class;
+		if (isConsentClass(result.consent_class) || result.consent_class === null) body.consentClass = result.consent_class;
 	}
 	// Whatever happened, the pages get the question as it is now: the answer just sent, the newer
 	// version that refused it, or what a failed write left behind. This read also notes in the sent
@@ -166,17 +166,18 @@ export async function submitAnswer(board: Board, request: AnswerRequest, via: Ac
 }
 
 /**
- * The answer sent with this request ID through the Morari pass, as the board recorded it: from the
+ * The answer sent with this request ID through the pass `via` (the Morari pass), as the board
+ * recorded it; another pass's answer with the same ID is not it: from the
  * sent log, else (its line was not written) from the bound controllers' decision records, which the
  * helper writes the ID into with the answer. Whether the controller was told: `notificationOf`.
  * `null` when the records could not be looked in: not known.
  */
-export async function findRequestAnswer(board: Board, requestId: string): Promise<RequestLookup | null> {
+export async function findRequestAnswer(board: Board, requestId: string, via: ActingVia = 'morari'): Promise<RequestLookup | null> {
 	let line: StoredAnswer | undefined;
 	let state: AnswerState | null = null;
 	try {
 		const lines = readLines(board.config.stateDir, board.config.now());
-		line = lines.findLast((candidate): candidate is StoredAnswer & { kind: 'answer' } => candidate.kind === 'answer' && candidate.via !== undefined && candidate.requestId === requestId);
+		line = lines.findLast((candidate): candidate is StoredAnswer & { kind: 'answer' } => candidate.kind === 'answer' && candidate.via === via && candidate.requestId === requestId);
 		if (line) state = marksOf(lines).get(line.id)?.state ?? 'waiting';
 	} catch (error) {
 		// The decision records still tell.
@@ -186,7 +187,7 @@ export async function findRequestAnswer(board: Board, requestId: string): Promis
 	if (line) {
 		found = { controllerId: line.controllerId, hcomName: line.hcomName, questionId: line.questionId, revision: line.revision, answer: line.answer, note: line.note };
 	} else {
-		const kept = await findAnswer(board.config, requestId);
+		const kept = await findAnswer(board.config, requestId, via);
 		if (!kept.ok) return null;
 		if (!kept.found) return { requestId, found: false, complete: kept.unreadable === 0 };
 		const { id, revision, answer, note, sessionId, hcomName } = kept.found;

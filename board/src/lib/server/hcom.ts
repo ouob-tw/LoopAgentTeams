@@ -1,7 +1,8 @@
 // Starting agents through hcom, in a Herdr tab of a workspace the board picks.
 import type { LaunchClient, LaunchOutcome } from '../board/launch.ts';
 import type { BoardConfig } from './config.ts';
-import { ensureFolderTrust, wouldTrustFolder } from './trust-gate.ts';
+import { ensureFolderTrust, folderIsTrusted } from './trust-gate.ts';
+import { FOLDER_UNTRUSTED_REASON } from '../board/launch.ts';
 import { parseJsonOutput, runCommand, type ExternalResult } from './external.ts';
 
 interface LaunchResult {
@@ -113,13 +114,14 @@ export async function launchAgent(
 	config: BoardConfig,
 	launch: { client: LaunchClient; folder: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; tag?: string; onName?: (name: string) => void; /** Start only in a folder the client trusts already: nothing is trusted or asked (the LINE agent pass, ADR 0018). */ noTrust?: boolean }
 ): Promise<LaunchResult> {
-	// Looked at here, with nothing awaited before the trust step below: the launch may have waited in the queue.
-	if (launch.noTrust && wouldTrustFolder(config, launch.client, launch.folder)) {
-		return { outcome: 'failed', hcomName: null, reason: '這個資料夾尚未信任；這個請求不能信任資料夾，沒有啟動。' };
+	if (launch.noTrust) {
+		// Looked at here, right before the client starts, and never through the step that writes trust.
+		if (!folderIsTrusted(config, launch.client, launch.folder)) return { outcome: 'failed', hcomName: null, reason: FOLDER_UNTRUSTED_REASON };
+	} else {
+		// Before any client starts: the folder's trust, or the user's answer about what it holds (#775).
+		const trusted = await ensureFolderTrust(config, launch.client, launch.folder);
+		if (!trusted.ok) return { outcome: 'failed', hcomName: null, reason: trusted.reason };
 	}
-	// Before any client starts: the folder's trust, or the user's answer about what it holds (#775).
-	const trusted = await ensureFolderTrust(config, launch.client, launch.folder);
-	if (!trusted.ok) return { outcome: 'failed', hcomName: null, reason: trusted.reason };
 	const prompt = promptArgs(launch.prompt);
 	const tag = launch.tag ? ['--tag', launch.tag] : [];
 	const args = [launch.client, '--dir', launch.folder, ...tag, ...terminalArgs(launch.intoPane), '--go', ...prompt, ...launch.extraArgs];

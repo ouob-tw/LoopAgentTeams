@@ -11,7 +11,7 @@
 // moved to the front of its workspace, as soon as hcom lists its pane.
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
-import { ensureFolderTrust, wouldTrustFolder } from './trust-gate.ts';
+import { ensureFolderTrust, folderIsTrusted } from './trust-gate.ts';
 import type { TrustOrigin } from '../board/trust-confirm.ts';
 import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -27,8 +27,7 @@ import {
 	type LaunchView,
 	type Project,
 	type SentLaunch,
-	type WorkspacePick
-} from '../board/launch.ts';
+	type WorkspacePick, FOLDER_MISSING_REASON, FOLDER_UNTRUSTED_REASON } from '../board/launch.ts';
 import type { HelperController } from '../board/types.ts';
 import type { Board } from './board.ts';
 import type { BoardConfig } from './config.ts';
@@ -213,17 +212,15 @@ export async function frontWhileLaunching(
 	}
 }
 
-const EXISTING_ONLY_MISSING = '資料夾不存在；這個請求不能建立資料夾，沒有啟動。';
-
 /** Why a launch that may create and trust nothing (`existingOnly`) cannot start here, or null: the
- *  folder must be there already, and trusted by the client already. An early answer only: the
- *  launch may wait in the queue after it, so `attempt` and `launchAgent` look again right before
- *  they would create or trust. */
+ *  folder must be there already, and the client's settings must say it trusts it (`folderIsTrusted`:
+ *  not known is a no). Asked when the request comes in and again by `attempt`, once the launch has
+ *  waited its turn in the queue; `launchAgent` looks a last time right before the client starts. */
 function existingOnlyStop(config: BoardConfig, request: LaunchRequest): string | null {
-	if (!isFolderThere(request.folder)) return EXISTING_ONLY_MISSING;
+	if (!isFolderThere(request.folder)) return FOLDER_MISSING_REASON;
 	const resolved = resolveFolder(request.folder);
-	if ('reason' in resolved) return resolved.reason;
-	return wouldTrustFolder(config, request.client, resolved.folder) ? '這個資料夾尚未信任；這個請求不能信任資料夾，沒有啟動。請先在看板上從這個資料夾新建一次。' : null;
+	if ('reason' in resolved) return FOLDER_MISSING_REASON;
+	return folderIsTrusted(config, request.client, resolved.folder) ? null : FOLDER_UNTRUSTED_REASON;
 }
 
 /** Start a launch. A test device's request makes it the owner of the agent once it runs.
@@ -315,8 +312,9 @@ async function attempt(
 	// A folder that is not there is created only once the launch is about to go ahead.
 	const create = !isFolderThere(request.folder);
 	const refused = create ? cannotCreate(normalizePath(request.folder)) : null;
-	const prepared: Stop | Prepared = create && existingOnly
-		? { reason: EXISTING_ONLY_MISSING, refused: true }
+	const stopped = existingOnly ? existingOnlyStop(config, request) : null;
+	const prepared: Stop | Prepared = stopped
+		? { reason: stopped, refused: true }
 		: trustStop
 		? { reason: trustStop }
 		: refused

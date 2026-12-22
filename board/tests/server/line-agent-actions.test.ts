@@ -119,9 +119,15 @@ test('an action without a usable request ID is refused before anything runs, and
 	}
 	const notObject = await fixture.fetch('/api/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-line-agent-pass': line.pass }, body: '[1]' });
 	expect([notObject.status, (await notObject.json()).error]).toEqual([400, 'invalid_request']);
+	expect(submits()).toBe(0);
+	// With a usable ID, a field that is not right uses the ID up like any other refusal: sent again
+	// with the field put right, it is another request under a used ID.
 	const badMark = await line.post('/api/messages', { controllerId: luna.session_id, text: '嗨', requestId: 'line-mark-1', ownerConsent: 'yes' });
-	expect([badMark.status, badMark.body.error]).toEqual([400, 'invalid_owner_consent']);
-	expect((await line.lookup('line-mark-1')).body).toEqual({ requestId: 'line-mark-1', found: false });
+	expect([badMark.status, badMark.body.error, badMark.body.code]).toEqual([400, 'invalid_owner_consent', 'invalid_owner_consent']);
+	expect((await line.lookup('line-mark-1')).body).toMatchObject({ found: true, state: 'done', status: 400, ownerConsent: false, body: { error: 'invalid_owner_consent' } });
+	expect(await line.post('/api/messages', { controllerId: luna.session_id, text: '嗨', requestId: 'line-mark-1', ownerConsent: 'yes' })).toEqual({ ...badMark, replayed: true });
+	const corrected = await line.post('/api/messages', { controllerId: luna.session_id, text: '嗨', requestId: 'line-mark-1', ownerConsent: true });
+	expect([corrected.status, corrected.body.error]).toEqual([409, 'request_id_reused']);
 	expect(submits()).toBe(0);
 
 	// An ID that was used says so when another request comes with it, whatever the other is.
@@ -141,7 +147,20 @@ test('a refused or failed action uses its ID up too: asked again, it gets the sa
 	const luna = await running();
 	writeFileSync(join(injectDir, 'inject.json'), JSON.stringify({ [luna.hcom_name]: { exit: 1, stderr: 'pane is gone' } }));
 	const failed = await line.post('/api/messages', { controllerId: luna.session_id, text: '會失敗', requestId: 'line-fail-1' });
-	expect(failed.body.ok).toBe(false);
+	// Tried and logged: the generic code of a failure. The Morari pass gets no code for the same.
+	expect(failed.body).toMatchObject({ ok: false, code: 'failed', entry: { ok: false } });
+	const morari = await (await morariPass(fixture, cookie)).post('/api/messages', { controllerId: luna.session_id, text: '會失敗' });
+	expect([morari.body.ok, 'code' in morari.body]).toEqual([false, false]);
+	// Nothing tried: each refusal has a word the LINE side can go by.
+	const nobody = await line.post('/api/messages', { controllerId: 'no-such-controller', text: '嗨', requestId: 'line-code-1' });
+	expect(nobody.body).toMatchObject({ ok: false, code: 'controller_unknown' });
+	const noAgent = await line.post('/api/agents/send', { session: 'no-such-session', text: '有人嗎', requestId: 'line-code-2' });
+	expect(noAgent.body).toMatchObject({ ok: false, code: 'agent_gone' });
+	const noWake = await line.post('/api/wake', { controllerId: 'no-such-controller', text: '嗨', requestId: 'line-code-3' });
+	expect(noWake.body).toMatchObject({ ok: false, code: 'controller_unknown' });
+	const limited = await line.post('/api/wake', { controllerId: luna.session_id, text: '嗨', model: 'opus', requestId: 'line-code-4' });
+	expect(limited.body).toMatchObject({ error: 'line_pass_limit', code: 'line_pass_limit' });
+	expect((await line.lookup('line-code-1')).body).toMatchObject({ state: 'done', body: { code: 'controller_unknown' } });
 	// The client can be reached again; the same ID still is the failed request.
 	writeFileSync(join(injectDir, 'inject.json'), '{}');
 	rmSync(typedLog, { force: true });
@@ -154,9 +173,34 @@ test('a refused or failed action uses its ID up too: asked again, it gets the sa
 
 	// A body the route refuses is that ID's answer as well.
 	const bad = await line.post('/api/messages', { controllerId: luna.session_id, text: '   ', requestId: 'line-bad-1' });
-	expect([bad.status, bad.body]).toEqual([400, { error: 'invalid_message' }]);
+	expect([bad.status, bad.body]).toEqual([400, { error: 'invalid_message', code: 'invalid_message' }]);
 	expect(await line.post('/api/messages', { controllerId: luna.session_id, text: '   ', requestId: 'line-bad-1' })).toEqual({ ...bad, replayed: true });
-	expect((await line.lookup('line-bad-1')).body).toMatchObject({ state: 'done', status: 400, body: { error: 'invalid_message' } });
+	expect((await line.lookup('line-bad-1')).body).toMatchObject({ state: 'done', status: 400, body: { error: 'invalid_message', code: 'invalid_message' } });
+});
+
+test('a text of up to 100,000 UTF-8 bytes is sent; a longer one is refused before anything runs, in every action', async () => {
+	const plain = asked('LONG-1', 'ordinary');
+	const luna = await running([plain]);
+	// Bytes count, not characters: 33,333 of these are 99,999 bytes.
+	const fits = await line.post('/api/messages', { controllerId: luna.session_id, text: '字'.repeat(33_333), requestId: 'line-long-1' });
+	expect(fits.body.ok).toBe(true);
+	expect(submits()).toBe(1);
+	const long = '字'.repeat(33_334);
+	let longs = 0;
+	for (const [path, body] of [
+		['/api/messages', { controllerId: luna.session_id, text: long }],
+		['/api/messages', { controllerId: luna.session_id, text: 'a'.repeat(100_001) }],
+		['/api/agents/send', { session: luna.session_id, text: long }],
+		['/api/wake', { controllerId: luna.session_id, text: long }],
+		['/api/launches', { client: 'claude', folder: luna.workspace, text: long, gitInit: false }],
+		['/api/answers', answerBody(luna, plain, { consentClass: 'ordinary', select: [], text: long })],
+		['/api/answers', answerBody(luna, plain, { consentClass: 'ordinary', note: long })]
+	] as const) {
+		const refused = await line.post(path, { ...body, requestId: `line-long-n${++longs}` });
+		expect([path, refused.status, refused.body.error]).toEqual([path, 413, 'text_too_long']);
+	}
+	expect(submits()).toBe(1);
+	expect(fixture.helperArgs('answer')).toEqual([]);
 });
 
 test('the same ID sent again while its request still runs is told so, and runs nothing', async () => {
@@ -242,10 +286,21 @@ test('a class that changed since the question was shown refuses the answer, with
 		const answer = await line.post('/api/answers', answerBody(luna, shown, { requestId: `line-turn-${ownerConsent}`, consentClass: 'ordinary', ownerConsent }));
 		expect([ownerConsent, answer.status, answer.body]).toMatchObject([ownerConsent, 409, { status: 'question_changed', consentClass: 'consent', entry: null }]);
 	}
-	// And a newer version of the question, as for anyone.
-	fixture.list([{ ...luna, questions: [{ ...shown, revision: 2 }] }]);
+	// A newer version of the question: refused as for anyone, with the class of that version.
+	fixture.list([{ ...luna, questions: [{ ...shown, revision: 2, consent_class: 'consent' }] }]);
 	const stale = await line.post('/api/answers', answerBody(luna, shown, { requestId: 'line-turn-r2', consentClass: 'ordinary' }));
-	expect([stale.status, stale.body.status, stale.body.reason]).toEqual([409, 'question_changed', 'question is now at revision 2']);
+	expect([stale.status, stale.body.status, stale.body.reason, stale.body.consentClass]).toEqual([409, 'question_changed', 'question is now at revision 2', 'consent']);
+	// Its text changed within the version.
+	fixture.list([{ ...luna, questions: [{ ...shown, section_sha256: 'b'.repeat(64), consent_class: 'unclassified' }] }]);
+	const edited = await line.post('/api/answers', answerBody(luna, shown, { requestId: 'line-turn-text', consentClass: 'ordinary' }));
+	expect([edited.status, edited.body.status, edited.body.consentClass]).toEqual([409, 'question_changed', 'unclassified']);
+	// Taken out of the file: no question, so no class.
+	fixture.list([{ ...luna, questions: [] }]);
+	const gone = await line.post('/api/answers', answerBody(luna, shown, { requestId: 'line-turn-gone', consentClass: 'ordinary' }));
+	expect([gone.status, gone.body.status, gone.body.consentClass]).toEqual([409, 'question_changed', null]);
+	// A device's refusal carries no class.
+	const own = await fixture.fetch('/api/answers', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(answerBody(luna, shown, {})), cookie });
+	expect('consentClass' in (await own.json())).toBe(false);
 });
 
 test('a device and the Morari pass answer a question that needs consent as before, and are asked for no class', async () => {
@@ -259,6 +314,22 @@ test('a device and the Morari pass answer a question that needs consent as befor
 	expect(fixture.helperArgs('answer').map((args) => args.slice(7))).toEqual([[], ['--via=morari', '--request-id=morari-1']]);
 	// The Morari pass's ID is not in the LINE agent's record, and the other way round.
 	expect((await line.lookup('morari-1')).body).toEqual({ requestId: 'morari-1', found: false });
+});
+
+test('the two passes may give the same request ID: each lookup finds only its own answer', async () => {
+	const first = asked('SAME-1', 'ordinary');
+	const second = asked('SAME-2', 'ordinary');
+	const luna = await running([first, second]);
+	const assistant = await morariPass(fixture, cookie);
+	const morariLookup = async (id: string) => (await (await assistant.fetch(`/api/answers/request?id=${id}`)).json()) as { found: boolean; questionId?: string };
+	// Only the LINE agent has used it: the Morari lookup finds nothing, in the log or the records.
+	expect((await line.post('/api/answers', answerBody(luna, first, { requestId: 'same-1', consentClass: 'ordinary' }))).body.status).toBe('submitted');
+	expect(await morariLookup('same-1')).toMatchObject({ found: false });
+	expect(fixture.helperArgs('find-answer').at(-1)).toEqual(['board', 'find-answer', '--request-id=same-1', '--via=morari']);
+	// Both have: each finds its own.
+	expect((await assistant.post('/api/answers', answerBody(luna, second, { requestId: 'same-1' }))).body.status).toBe('submitted');
+	expect(await morariLookup('same-1')).toMatchObject({ found: true, questionId: 'SAME-2' });
+	expect((await line.lookup('same-1')).body).toMatchObject({ found: true, body: { entry: { questionId: 'SAME-1' } } });
 });
 
 // Last: it restarts the board.
