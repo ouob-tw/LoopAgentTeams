@@ -4,7 +4,9 @@ import { expect, test } from 'bun:test';
 import { EMPTY_CLOSED } from '../../src/lib/board/closed-agents.ts';
 import { needsWake, takesAnswers, type Agent, type AgentStatus, type HelperController } from '../../src/lib/board/types.ts';
 import type { HcomAgent, HcomLaunch, HcomStop } from '../../src/lib/server/hcom.ts';
+import { awaitsRecord } from '../../src/lib/server/launched-by.ts';
 import { buildSnapshot, type Sources } from '../../src/lib/server/model.ts';
+import { question } from '../harness.ts';
 
 const NOW = Date.parse('2026-12-22T12:00:00Z');
 const at = (minutes: number) => NOW + minutes * 60_000;
@@ -126,4 +128,19 @@ test('an idle controller, off its LAT binding, is 進行中 by its own work only
 	expect(status({ ...idle, agents: [listed('s-lead', 'working')] })?.status).toBe('working');
 	expect(status({ ...idle, agents: [listed('s-lead', 'idle'), listed('s-worker', 'working')], hcomAgents: [LEAD, WORKER], launches: [LAUNCHED] })?.status).toBe('idle');
 	expect(status({ ...idle, sentTo: new Set(['s-lead']) })?.status).toBe('idle');
+});
+
+test('a delivered controller at work lists none of its old questions as waiting on the user', () => {
+	const controller = status({ active: [{ ...bound('s-lead', 'lead'), questions: [question()] }], agents: [listed('s-lead', 'working')] });
+	expect(controller).toMatchObject({ status: 'working', pendingCount: 0 });
+});
+
+test('the launch records are read again only for an agent started in the last 2 minutes with none that fits its start', () => {
+	const fresh = linked('s-worker', 'lead-r1-worker', 'active', -1);
+	expect(awaitsRecord([LEAD, fresh], [], NOW)).toBe(true);
+	expect(awaitsRecord([LEAD, fresh], [launch('lead', 'worker', -1)], NOW)).toBe(false);
+	// Its name's record is of an earlier run: it was resumed, and by whom is not known yet.
+	expect(awaitsRecord([fresh], [launch('lead', 'worker', -30)], NOW)).toBe(true);
+	// Started outside hcom: no record comes.
+	expect(awaitsRecord([linked('s-own', 'own', 'active', -3), LEAD], [], NOW)).toBe(false);
 });

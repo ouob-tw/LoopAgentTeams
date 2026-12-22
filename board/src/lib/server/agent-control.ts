@@ -189,6 +189,7 @@ export function relayToAgent(board: Board, agentId: string, action: AgentActionK
 /** Type the text the user wrote on the agent's page into its input box and submit it. */
 export async function sendToAgent(board: Board, agentId: string, rawText: string) {
 	const { status, body } = await relayToAgent(board, agentId, 'send', rawText);
+	if (body.ok) board.sentTo(agentId);
 	return { status, body };
 }
 

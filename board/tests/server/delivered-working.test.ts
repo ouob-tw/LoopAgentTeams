@@ -1,7 +1,7 @@
 // A delivered controller is sent to and works again (#1017): 進行中 from the moment the message is
 // accepted until it and the agents it launched have stopped, then 已交付; LAT is not started again.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { delivered, lists, type Client } from '../delivered-working-fixture.ts';
+import { delivered, lists, recordLaunch, type Client } from '../delivered-working-fixture.ts';
 import { jsonLines, NODE, sleep, startFixture, until, type Fixture } from '../harness.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -90,3 +90,36 @@ for (const client of ['claude', 'codex', 'agy'] as Client[]) {
 		expect(jsonLines(join(board.dir, 'hcom-calls.jsonl')).length).toBeGreaterThan(0);
 	}, 40_000);
 }
+
+test('an agent launched after the last full read counts within seconds, its launch record written after hcom lists it; then the records are left alone', async () => {
+	const lead = delivered(board, 'claude', false);
+	lists(board, lead, { lead: 'listening', worker: null });
+	await board.refresh(cookie);
+	const { page, now, seen, reads } = follow(lead.session_id);
+	await until(() => now() === 'delivered', 5_000, 'delivered');
+
+	// It launches the agent in its turn, which then ends; the record comes a moment later.
+	lists(board, lead, { lead: 'active', worker: 'active', workerAgo: 0 });
+	await reads('s-worker', 'working');
+	await until(() => now() === 'working', 5_000, 'its own turn');
+	recordLaunch(board, 0);
+	await sleep(1_500);
+	lists(board, lead, { lead: 'listening', worker: 'active', workerAgo: 2 });
+	await reads(lead.session_id, 'idle');
+	await sleep(1_500);
+	expect(seen()).toEqual(['delivered', 'working']);
+
+	// Its record known, no poll reads them again.
+	const calls = () => jsonLines(join(board.dir, 'hcom-events-calls.jsonl')).length;
+	const before = calls();
+	await sleep(2_000);
+	expect(calls()).toBe(before);
+
+	// A list that cannot be read leaves the last status.
+	board.setHcom({ listFail: { exit: 1, stderr: 'database is locked' } });
+	await sleep(1_000);
+	expect(now()).toBe('working');
+	lists(board, lead, { lead: 'listening', worker: 'listening', workerAgo: 8 });
+	await until(() => now() === 'delivered', 5_000, 'delivered again');
+	page.close();
+}, 40_000);

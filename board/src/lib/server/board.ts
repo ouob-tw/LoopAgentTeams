@@ -12,7 +12,7 @@ import { createFileCache } from './read-cache.ts';
 import { loadInboxState, saveInboxState, type InboxState } from './inbox-state.ts';
 import { loadDelegatedSeen, markDelegatedSeen, type DelegatedSeen } from './delegated-state.ts';
 import { delegatedOf, reviewCardsOf, seenKey, withSeen } from '../board/delegated.ts';
-import { answeredOf, answeredSources, archiveDue, buildSnapshot, dropSessions, expiredSessions, isClosed, ledgerSources, mark, processedPage, recentReports, type MarkResult, type RecentReport, type Sources, unattendedSources, withRecorded } from './model.ts';
+import { answeredOf, answeredSources, archiveDue, buildSnapshot, dropSessions, expiredSessions, ledgerSources, mark, processedPage, recentReports, type MarkResult, type RecentReport, type Sources, unattendedSources, withRecorded } from './model.ts';
 import type { UnattendedView } from '../board/unattended.ts';
 import { createReportReader, type ReportFile } from './reports.ts';
 import { listAgents, type AgentList } from './hcom.ts';
@@ -28,7 +28,8 @@ import { settleAnswers } from './answer.ts';
 import { settleRelaunches } from './relaunch.ts';
 import { resumeActions } from './wake.ts';
 import { createAgentRoster, LAG_CONFIRM_MS } from './agents.ts';
-import { sessionsAtWork } from './launched-by.ts';
+import { awaitsRecord } from './launched-by.ts';
+import { createSentWait } from './sent-wait.ts';
 import { createClosedRoster } from './closed-agents.ts';
 import { linkedAgain, ordinaryPauses, settlePauses } from './paused.ts';
 import { createHookWatch, relinking } from './process-hooks.ts';
@@ -72,9 +73,6 @@ interface TranslateModeState {
 }
 
 const HEARTBEAT_MS = 15_000;
-/** How long a controller just sent to is taken to be at work without being seen so: a client takes a
- *  moment to start its turn, and a short turn may be over between two reads. */
-const SENT_WAIT_MS = 15_000;
 /** How many of each controller's newest reports `GET /api/reports` gives. */
 const RECENT_REPORTS = 10;
 
@@ -702,6 +700,7 @@ function createBoard(): Board {
 			hcomAgents: newest.agents?.list.agents,
 			...closedRoster.records()
 		};
+		sourcesListedAt = listedSince();
 
 		if (!closed) sourceWatcher.sync(watchTargets());
 
@@ -711,20 +710,27 @@ function createBoard(): Board {
 		return snapshot!;
 	}
 
-	/** The controllers of `sentTo`, each until when it is taken to be at work without being seen so. */
-	const sentUntil = new Map<string, { until: number; resuming: boolean }>();
-	/** Those still waited for: not one seen at work since, gone, or whose time is up. One being resumed
-	 *  has the short time only once hcom lists its client. */
-	function sentWaiting(from: Sources): Set<string> {
-		const now = Date.now();
-		const working = new Set(sessionsAtWork(from));
-		for (const [id, sent] of sentUntil) {
-			const running = from.running?.has(id) ?? false;
-			if (now >= sent.until || working.has(id)) sentUntil.delete(id);
-			else if (sent.resuming && running) sentUntil.set(id, { until: Math.min(sent.until, now + SENT_WAIT_MS), resuming: false });
-			else if (!sent.resuming && isClosed(from, id) && !from.agents.some((agent) => agent.id === id && agent.inHerdr)) sentUntil.delete(id);
+	const sentWait = createSentWait(config.launchWaitMs);
+	/** When the older of the hcom and Herdr lists in `sources` was asked for. */
+	let sourcesListedAt = 0;
+	const listedSince = () => Math.min(newest.agents?.at ?? 0, newest.herdr?.at ?? 0);
+
+	let learning = false;
+	/** hcom lists an agent whose launch record is not read yet: read the records now, not at the next
+	 *  full read, so the controller that launched it is known to be at work (#1017). Beside the status
+	 *  poll, which does not wait for it, one read at a time, and only while such an agent is new. */
+	async function learnLaunches(): Promise<void> {
+		if (learning || !sources?.hcomAgents || !awaitsRecord(sources.hcomAgents, closedRoster.records().launches, Date.now())) return;
+		learning = true;
+		try {
+			const read = await closedRoster.readStops(config.statusPollTimeoutMs);
+			if (closed || !read.ok) return;
+			closedRoster.learn(read);
+			sources = { ...sources, ...closedRoster.records() };
+			publish(sources);
+		} finally {
+			learning = false;
 		}
-		return new Set(sentUntil.keys());
 	}
 
 	/** Bring the archive up to date, optionally mark one report read or unread, and push the result. */
@@ -758,7 +764,7 @@ function createBoard(): Board {
 
 		if (!problem) lastState = state;
 
-		const built = buildSnapshot({ ...from, sentTo: sentWaiting(from) }, state, now);
+		const built = buildSnapshot({ ...from, sentTo: sentWait.settle(from, sourcesListedAt) }, state, now);
 		try {
 			lastSeen = loadDelegatedSeen(config.stateDir);
 		} catch (error) {
@@ -918,7 +924,9 @@ function createBoard(): Board {
 			const back = lastRunning ?? new Set<string>();
 			const stoppedAt = new Map([...(sources.stoppedAt ?? [])].filter(([id]) => !back.has(id)));
 			sources = { ...sources, agents: rostered.agents, workspaces: rostered.workspaces, running: lastRunning, aways, stoppedAt, hcomAgents: newest.agents?.list.agents };
+			sourcesListedAt = listedSince();
 			publish(sources);
+			void learnLaunches();
 			confirmLater();
 			if (left) void refresh();
 		} catch {
@@ -1055,11 +1063,11 @@ function createBoard(): Board {
 			}, config.statusAfterActionMs);
 		},
 		sentTo(controllerId, resuming = false) {
-			sentUntil.set(controllerId, { until: Date.now() + (resuming ? config.launchWaitMs : SENT_WAIT_MS), resuming });
+			sentWait.add(controllerId, resuming);
 			if (!closed && sources) publish(sources);
 		},
 		sentToFailed(controllerId) {
-			if (sentUntil.delete(controllerId) && !closed && sources) publish(sources);
+			if (sentWait.drop(controllerId) && !closed && sources) publish(sources);
 		},
 		tabMoved,
 		launchBegun(launch) {

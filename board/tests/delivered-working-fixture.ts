@@ -1,6 +1,6 @@
 // A delivered controller (LAT over, still bound) and an agent it launched, in fake Herdr and hcom
 // lists, for the tests of its status (#1017).
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HelperController } from '../src/lib/board/types.ts';
 import type { Fixture } from './harness.ts';
@@ -8,21 +8,27 @@ import type { Fixture } from './harness.ts';
 export type Client = 'claude' | 'codex' | 'agy';
 type State = 'active' | 'listening';
 
-/** Bind the controller `lead`, delivered, and record that it launched `worker`. */
-export function delivered(board: Fixture, client: Client): HelperController {
+/** Write hcom's record that `lead` launched `worker`, so long ago. */
+export function recordLaunch(board: Fixture, agoMs: number): void {
+	const launched = { id: 1, ts: new Date(Date.now() - agoMs).toISOString(), instance: 'lead', type: 'life', data: { action: 'batch_launched', by: 'lead', instances: ['worker'], tag: 'lead-r1', tool: 'claude' } };
+	writeFileSync(join(board.dir, 'hcom-events.jsonl'), JSON.stringify(launched) + '\n');
+}
+
+/** Bind the controller `lead`, delivered, and (unless `launched` is false) record that it launched `worker`. */
+export function delivered(board: Fixture, client: Client, launched = true): HelperController {
 	const lead = board.bound('proj', 'lead', { client, session_id: `s-lead-${client}`, session_status: 'inactive', herdr_pane: 'wA:p-lead' });
 	board.list([lead]);
 	board.report(lead.session_id, { tag: 'DONE', summary: '交付完成', hcom_name: 'lead', client, workspace: lead.workspace });
-	const launched = { id: 1, ts: new Date(Date.now() - 60_000).toISOString(), instance: 'lead', type: 'life', data: { action: 'batch_launched', by: 'lead', instances: ['worker'], tag: 'lead-r1', tool: 'claude' } };
-	writeFileSync(join(board.dir, 'hcom-events.jsonl'), JSON.stringify(launched) + '\n');
+	if (launched) recordLaunch(board, 60_000);
+	else rmSync(join(board.dir, 'hcom-events.jsonl'), { force: true });
 	return lead;
 }
 
 /** What hcom and Herdr list now; a null `lead` has its client closed. */
-export function lists(board: Fixture, lead: HelperController, states: { lead: State | null; worker: State }, plan: object = {}): void {
+export function lists(board: Fixture, lead: HelperController, states: { lead: State | null; worker: State | null; workerAgo?: number }, plan: object = {}): void {
 	const agents = [
 		{ session: lead.session_id, name: 'lead', client: lead.client, pane: 'wA:p-lead', state: states.lead, startedAgo: 600 },
-		{ session: 's-worker', name: 'lead-r1-worker', client: 'claude', pane: 'wA:p-worker', state: states.worker, startedAgo: 60 }
+		{ session: 's-worker', name: 'lead-r1-worker', client: 'claude', pane: 'wA:p-worker', state: states.worker, startedAgo: states.workerAgo ?? 60 }
 	].filter((agent) => agent.state !== null);
 	board.setHcom({
 		...plan,

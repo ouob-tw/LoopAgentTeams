@@ -31,6 +31,15 @@ export function launcherOf(stop: Pick<HcomStop, 'name' | 'createdAt' | 'sessionI
 	return reused ? null : before.by;
 }
 
+/** Whether hcom lists an agent that started so lately that its launch record may still come, and none
+ *  read so far fits its start. One started outside hcom never has one, so it is waited for no longer. */
+export function awaitsRecord(agents: HcomAgent[], launches: HcomLaunch[], now: number): boolean {
+	return agents.some(({ name, createdAt }) => {
+		if (createdAt === undefined || now - createdAt > LAUNCH_AFTER_MS) return false;
+		return !launches.some((launch) => launch.time >= createdAt - LAUNCH_BEFORE_MS && launch.names.some((launched) => lastSegment(launched) === lastSegment(name)));
+	});
+}
+
 /** What tells who is at work and who launched them: Herdr's agents, and hcom's list and records. */
 export interface WorkRecords {
 	agents: Agent[];
