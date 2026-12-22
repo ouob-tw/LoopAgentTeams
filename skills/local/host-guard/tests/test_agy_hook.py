@@ -192,6 +192,23 @@ class AnswerTests(Case):
 class RealHookTests(Case):
     """The repo's own hooks, unchanged, answering agy payloads through the adapter."""
 
+    def test_host_guard_blocks_hcom_incident_through_agy(self):
+        self.env['HERDR_SOCKET_PATH'] = '/tmp/live-herdr.sock'
+        for command, reason in [
+            ('HOME=/tmp/x HCOM_DIR=/tmp/y $B kill all', 'HERDR_'),
+            ('cp ~/.hcom/hcom.db /tmp/copy.db', 'copy-hcom-db.py'),
+            ('hcom stop', None),
+        ]:
+            with self.subTest(command):
+                payload = agy_payload('PreToolUse', self.tmp,
+                                      **tool_call('run_command', CommandLine=command))
+                result = self.run_hook(payload, HOST_GUARD, 'hook')
+                if reason:
+                    self.assertEqual(result['decision'], 'deny')
+                    self.assertIn(reason, result['reason'])
+                else:
+                    self.assertEqual(result, {})
+
     def test_host_guard_blocks_and_allows(self):
         def shell(command):
             payload = agy_payload('PreToolUse', self.tmp, **tool_call('run_command', CommandLine=command))

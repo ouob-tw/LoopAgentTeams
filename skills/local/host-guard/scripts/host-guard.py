@@ -23,6 +23,8 @@ Rules, for Claude Code (Bash, Grep, Glob, Read, Write, Edit, NotebookEdit) and C
   timeout: a runaway test can take all the memory of the host;
 - pkill -f and killall are blocked: they reach every process that matches, including the
   caller's own shell, other agents and live services. Kill by PID instead;
+- changing HOME or HCOM_DIR does not disconnect a test command from live Herdr panes.
+  Block destructive hcom/Herdr commands in that environment and raw copies of the live DB;
 - going around `vm` borrowing of host VMs (the vm skill) is blocked: docker power actions on
   a listed VM container, writes to the vm state files under $VM_HOME (default ~/vm, also
   through Claude's file tools), VM power schedules (systemd, at, crontab), docker run with
@@ -51,6 +53,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.parse
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve()
@@ -692,7 +695,7 @@ def live_expansions(text, quote=''):
     return found
 
 
-def shell_tokens(text):
+def shell_tokens(text, include_heredocs=False):
     """Words (quotes removed, as Word) and operators (1-tuples) of shell text. An operator is only
     an unquoted, unescaped character of OPERATORS; `#` starting a word comments out the
     rest of the line. An unclosed quote runs to the end of the text. Heredoc bodies are
@@ -734,7 +737,12 @@ def shell_tokens(text):
         opener = HEREDOC_START.match(text, i) if char == '<' and not arithmetic else None
         if opener:
             end_word()
-            bodies.append(opener)
+            body = None
+            if include_heredocs:
+                body = Word('')
+                body.heredoc = ''
+                tokens.append(body)
+            bodies.append((opener, body))
             i = opener.end()
             continue
         if char == '&' and word[-1:] in (['>'], ['<']):
@@ -746,8 +754,10 @@ def shell_tokens(text):
                 tokens[-1].fed = True  # `cat `printf x``: cat gets the output as words
             tokens.append((char,))
             if char == '\n':
-                for body in bodies:
-                    end = heredoc_end(text, body, i + 1)
+                for opener, body in bodies:
+                    end = heredoc_end(text, opener, i + 1)
+                    if body is not None:
+                        body.heredoc = text[i + 1:end.start() if end else len(text)]
                     i = end.end() if end else len(text)
                 bodies = []
         elif char in ' \t\r':
@@ -1143,6 +1153,207 @@ def split_redirections(words):
             kept.append(word)
         i += 1
     return kept, targets
+
+
+HCOM_STOP_MESSAGE = (
+    'Blocked: this command changes HOME or HCOM_DIR while still connected to Herdr. '
+    'A test database can point at live processes or panes. Use a scrubbed copy made '
+    'with copy-hcom-db.py and clear every HERDR_* variable in the test environment.'
+)
+HCOM_COPY_MESSAGE = (
+    'Blocked: copying the live hcom database preserves live process and pane references. '
+    'Use uv run --no-project python ' + str(Path(__file__).with_name('copy-hcom-db.py')) +
+    ' <new-test-db> to make a scrubbed copy.'
+)
+HCOM_SHELL_VAR = re.compile(r'\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)')
+SQLITE_COPY = re.compile(r'(?:^|[;\n])\s*(?:\.(?:backup|save)\b|VACUUM\s+(?:\w+\s+)?INTO\b)',
+                         re.IGNORECASE)
+
+
+def hcom_expand(word, env):
+    """Expand simple path variables from the hook environment or the same command."""
+    live = getattr(word, 'live', ())
+
+    def value(match):
+        name = match[1] or match[2]
+        return env.get(name, match[0]) if name in live else match[0]
+
+    expanded = HCOM_SHELL_VAR.sub(value, word)
+    if expanded == '~' or expanded.startswith('~/'):
+        expanded = env.get('HOME', '') + expanded[1:]
+    return expanded
+
+
+def hcom_set(words, env, expansion_env):
+    for word in words:
+        if ASSIGNMENT.match(word):
+            name, value = hcom_expand(word, expansion_env).split('=', 1)
+            if value == '~' or value.startswith('~/'):
+                value = expansion_env.get('HOME', '') + value[1:]
+            env[name] = value
+
+
+def hcom_command_env(prefix, inherited):
+    env = inherited.copy()
+    in_env = False
+    i = 0
+    while i < len(prefix):
+        word = prefix[i]
+        name = os.path.basename(word)
+        if name in PREFIXES:
+            in_env = name == 'env'
+        elif in_env and word in ('-i', '--ignore-environment', '-'):
+            env.clear()
+        elif in_env and word in ('-u', '--unset') and i + 1 < len(prefix):
+            i += 1
+            env.pop(prefix[i], None)
+        elif in_env and (word.startswith('--unset=') or word.startswith('-u')):
+            env.pop(word.split('=', 1)[1] if word.startswith('--') else word[2:], None)
+        else:
+            hcom_set([word], env, inherited)
+        i += 1
+    return env
+
+
+def hcom_dir(env, cwd):
+    directory = env.get('HCOM_DIR') or os.path.join(env.get('HOME', ''), '.hcom')
+    if directory.startswith('~/') and env.get('HOME'):
+        directory = env['HOME'] + directory[1:]
+    return os.path.realpath(os.path.join(cwd, directory))
+
+
+def hcom_destructive(rest, env):
+    binary, *args = rest
+    name = os.path.basename(hcom_expand(binary, env))
+    if name == 'herdr':
+        return any(args[i:i + 2] == ['pane', 'close'] for i in range(len(args) - 1))
+    # Builds can be invoked through a variable the shell set before this hook call.
+    variable_binary = binary.live and HCOM_SHELL_VAR.fullmatch(os.path.basename(binary))
+    possible_hcom = name == 'hcom' or name.startswith(('hcom-', 'hcom_')) or variable_binary
+    subcommand = next(iter(operands(rest, ('--name',))), '')
+    return possible_hcom and subcommand in ('kill', 'stop')
+
+
+def hcom_copy_problem(rest, words, cwd, shell, live_databases, piped_text, copies_stdout):
+    name, *args = rest
+    name = os.path.basename(name)
+    if name not in ('cp', 'rsync', 'scp', 'install', 'sqlite3', 'cat', 'dd'):
+        return False
+
+    def live_source(word, directory=False):
+        path = hcom_expand(word, shell)
+        if name == 'sqlite3' and path.startswith('file:'):
+            path = urllib.parse.unquote(path[5:].split('?', 1)[0])
+        path = os.path.realpath(os.path.join(cwd, path))
+        return bool(path_hits(path, live_databases)) or (
+            directory and any(path == os.path.dirname(db) for db in live_databases)
+        )
+
+    if name == 'sqlite3':
+        if not any(live_source(word) for word in args):
+            return False
+        sql = [*args, piped_text]
+        for i, word in enumerate(words):
+            if hasattr(word, 'heredoc'):
+                sql.append(word.heredoc)
+            elif match := re.fullmatch(r'0?<<<(.*)', word):
+                sql.append(match[1] or next(iter(words[i + 1:i + 2]), ''))
+        return any(SQLITE_COPY.search(text) for text in sql)
+
+    if name == 'dd':
+        return any(live_source(hcom_expand(word, shell)[3:])
+                   for word in args if word.startswith('if='))
+    if name == 'cat':
+        return copies_stdout and any(live_source(word) for word in args)
+
+    sources = []
+    explicit_target = False
+    i = 0
+    while i < len(args):
+        word = args[i]
+        if word == '--':
+            sources.extend(args[i + 1:])
+            break
+        if name in ('cp', 'install') and (word in ('-t', '--target-directory')
+                or word.startswith(('-t', '--target-directory='))):
+            explicit_target = True
+            i += word in ('-t', '--target-directory')
+        elif not word.startswith('-'):
+            sources.append(word)
+        i += 1
+    if not explicit_target:
+        sources = sources[:-1]
+    return any(live_source(word, directory=True) for word in sources)
+
+
+def hcom_problem(command, cwd, live, shell=None, depth=0):
+    """Inspect command-local overrides and shell assignments without running the command."""
+    if depth > 4:
+        return None
+    shell = (live if shell is None else shell).copy()
+    live_dir = hcom_dir(live, cwd) if depth == 0 else live['HCOM_DIR']
+    live = dict(live, HCOM_DIR=live_dir)
+    live_databases = {os.path.realpath(os.path.join(base, 'hcom.db'))
+                      for base in (live_dir, os.path.join(live['HOME'], '.hcom'))}
+    words, scopes = [], []
+    piped_text, in_pipeline, in_backticks = '', False, False
+    tokens = [*shell_tokens(command, include_heredocs=True), (';',)]
+    for i, token in enumerate(tokens):
+        if isinstance(token, str):
+            words.append(token)
+            continue
+        if token in (('|',), ('&',)) and token == tokens[i + 1]:
+            continue  # the second token of || or && terminates the statement
+        if token in (('|',), ('&',)) and i and token == tokens[i - 1]:
+            token = (token[0] * 2,)
+        plain, outputs = split_redirections([word for word in words if not hasattr(word, 'heredoc')])
+        rest = after_prefixes(plain)
+        local_change = not in_pipeline and token not in (('|',), ('&',))
+        if rest:
+            prefix = plain[:len(plain) - len(rest)]
+            env = hcom_command_env(prefix, shell)
+            name = os.path.basename(rest[0])
+            if hcom_copy_problem(rest, words, cwd, shell, live_databases, piped_text,
+                                 copies_stdout=bool(outputs) or token == ('|',)):
+                return HCOM_COPY_MESSAGE
+            if hcom_destructive(rest, env) and any(
+                    value for key, value in env.items() if key.startswith('HERDR_')):
+                home = os.path.realpath(os.path.join(cwd, env.get('HOME', '')))
+                home_changed = home != live['HOME']
+                if home_changed or hcom_dir(env, cwd) != live_dir:
+                    return HCOM_STOP_MESSAGE
+            script = inner_script(rest)
+            if script and (problem := hcom_problem(script, cwd, live, env, depth + 1)):
+                return problem
+            if name == 'cd' and local_change:
+                target = hcom_expand(cd_target(rest), shell)
+                if '$' not in target:
+                    cwd = os.path.realpath(os.path.join(cwd, target))
+            elif name in ASSIGNING_BUILTINS and local_change:
+                hcom_set(rest[1:], shell, shell.copy())
+            elif name == 'unset' and '-f' not in rest[1:] and local_change:
+                for key in rest[1:]:
+                    shell.pop(key, None)
+        elif local_change and plain and all(ASSIGNMENT.match(word) for word in plain):
+            hcom_set(plain, shell, shell.copy())
+        piped_text = (
+            '\n'.join(rest[1:]) if token == ('|',) and rest and name in ('echo', 'printf') else ''
+        )
+        in_pipeline = token == ('|',)
+        for word in words:
+            if {'$(', '`'} & word.live:
+                for script in substitutions(word):
+                    if problem := hcom_problem(script, cwd, live, shell, depth + 1):
+                        return problem
+        opening = token == ('(',) or token == ('`',) and not in_backticks
+        if token == ('`',):
+            in_backticks = not in_backticks
+        if opening:
+            scopes.append((cwd, shell.copy()))
+        elif token in ((')',), ('`',)) and scopes:
+            cwd, shell = scopes.pop()
+        words = []
+    return None
 
 
 def file_text(path, limit=SCRIPT_MAX_BYTES):
@@ -3422,6 +3633,10 @@ def cmd_hook():
     killer = pattern_kill(command)
     if killer:
         print(KILL_MESSAGE.format(tool=killer), file=sys.stderr)
+        return 2
+    live = dict(os.environ, HOME=os.path.realpath(Path.home()))
+    if hcom := hcom_problem(command, cwd, live):
+        print(hcom, file=sys.stderr)
         return 2
     vm = vm_problem(command, cwd)
     if vm:
