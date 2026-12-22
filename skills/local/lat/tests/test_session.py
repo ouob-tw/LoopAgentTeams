@@ -1,5 +1,6 @@
 """Session CLI and hook cases. No host hooks."""
 from datetime import datetime, timedelta, timezone
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -686,6 +687,13 @@ class BoardBinding(unittest.TestCase):
 
     def in_herdr(self):
         self.env.update(HERDR_WORKSPACE_ID='w1', HERDR_TAB_ID='t1', HERDR_PANE_ID='p1')
+        # Activation starts a real watcher here. It exits at once while its lock is held.
+        for owner in ('ctl', 'ctl2', 'session1', 'session2'):
+            folder = self.home / '.lat/v2/watch' / owner
+            folder.mkdir(parents=True, exist_ok=True)
+            lock = (folder / 'run.lock').open('a')
+            self.addCleanup(lock.close)
+            fcntl.flock(lock, fcntl.LOCK_EX)
 
     def names(self):
         out = subprocess.run([sys.executable, SKILL / 'herdr-panel/lat_panel.py', 'board', 'list'],
@@ -693,6 +701,14 @@ class BoardBinding(unittest.TestCase):
         data = json.loads(out)
         items = data if isinstance(data, list) else next(v for v in data.values() if isinstance(v, list))
         return [item.get('hcom_name') or item.get('name') for item in items]
+
+    def test_activation_warns_when_another_controller_has_the_name(self):
+        self.in_herdr()
+        self.assertNotIn('警告', self.cli_full('activate').stderr)
+        self.env['CODEX_THREAD_ID'] = 'session2'
+        result = self.cli_full('activate')
+        self.assertIn('session session1 在這個工作區也以 ctl 啟用中', result.stderr)
+        self.assertEqual(json.loads(Path(result.stdout.split()[-1]).read_text())['agent'], 'ctl')
 
     def test_inside_herdr_activate_keeps_binding_after_deactivate_until_board_close(self):
         self.in_herdr()
@@ -902,6 +918,79 @@ class BoardBinding(unittest.TestCase):
         subprocess.run([sys.executable, CLI, 'session', 'hook', '--client', 'codex'], env=self.env,
                        cwd=self.home, input=payload, text=True, capture_output=True, check=True)
         self.assertEqual(self.bound()['session1']['herdr_pane'], 'p2')
+
+    def test_compact_or_resume_in_the_launch_pane_keeps_a_refreshed_location(self):
+        self.in_herdr()
+        self.cli_full('activate')
+        file = self.config / 'bindings.json'
+        moved = dict(herdr_workspace='w9', herdr_tab='w9:t9', herdr_pane='w9:p9',
+                     pane_confirmed_at='2026-12-22T00:00:00Z')
+        def hook(source):
+            payload = json.dumps(dict(hook_event_name='SessionStart', source=source,
+                                      session_id='session1', cwd=str(self.home)))
+            subprocess.run([sys.executable, CLI, 'session', 'hook', '--client', 'codex'], env=self.env,
+                           cwd=self.home, input=payload, text=True, capture_output=True, check=True)
+        data = json.loads(file.read_text())
+        data['bindings']['session1'].update(moved)
+        file.write_text(json.dumps(data))
+        for refresh in (lambda: hook('compact'), lambda: hook('resume'), lambda: self.cli_full('activate')):
+            refresh()
+            self.assertEqual(self.bound()['session1'], data['bindings']['session1'])
+        # A binding from before launch panes were stored: a compaction is never a new launch.
+        del data['bindings']['session1']['launch_pane']
+        file.write_text(json.dumps(data))
+        hook('compact')
+        self.assertEqual(self.bound()['session1']['herdr_pane'], 'w9:p9')
+        self.env.update(HERDR_WORKSPACE_ID='w3', HERDR_TAB_ID='w3:t3', HERDR_PANE_ID='w3:p3')
+        hook('resume')
+        bound = self.bound()['session1']
+        self.assertEqual((bound['herdr_workspace'], bound['herdr_pane']), ('w3', 'w3:p3'))
+        self.assertNotIn('pane_confirmed_at', bound)
+
+    def test_confirmed_move_of_an_older_binding_survives_reactivation_in_the_same_launch(self):
+        self.in_herdr()
+        for client, variable in (('codex', 'CODEX_THREAD_ID'), ('claude', 'CLAUDE_CODE_SESSION_ID'),
+                                 ('agy', 'ANTIGRAVITY_CONVERSATION_ID')):
+            with self.subTest(client=client):
+                sid = client + '-old'
+                self.env[variable] = sid
+                self.cli_full('activate', '--client', client)
+                file = self.config / 'bindings.json'
+                data = json.loads(file.read_text())
+                del data['bindings'][sid]['launch_pane']  # Written by an earlier version.
+                file.write_text(json.dumps(data))
+                pane = dict(workspace_id='w9', tab_id='w9:t9', pane_id='w9:p9')
+                subprocess.run([sys.executable, '-c', '''
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import bindings
+before = bindings.resolve_session_binding(sys.argv[2])
+assert bindings.record_pane(sys.argv[2], json.loads(sys.argv[3]), expected=before) == "recorded"
+''', str(SKILL / 'herdr-panel'), sid, json.dumps(pane)], env=self.env, check=True)
+                self.cli_full('activate', '--client', client)
+                bound = self.bound()[sid]
+                self.assertEqual((bound['herdr_workspace'], bound['herdr_pane']), ('w9', 'w9:p9'))
+                self.assertIn('pane_confirmed_at', bound)
+
+    def test_activation_inside_herdr_starts_the_watcher_for_every_client(self):
+        import shutil
+        cli = self.home / 'copy/lat/scripts/lat.py'
+        shutil.copytree(CLI.parent, cli.parent, ignore=shutil.ignore_patterns('__pycache__'))
+        shutil.copytree(SKILL / 'herdr-panel', self.home / 'copy/lat/herdr-panel',
+                        ignore=shutil.ignore_patterns('__pycache__'))
+        with (cli.parent / 'lat_watch.py').open('a') as script:
+            script.write("\ndef ensure_running(record):\n    with open('starts', 'a') as f: print(record['client'], file=f)\n")
+        def activate(client, sid):
+            self.env.update({'codex': dict(CODEX_THREAD_ID=sid), 'claude': dict(CLAUDE_CODE_SESSION_ID=sid),
+                             'agy': dict(ANTIGRAVITY_CONVERSATION_ID=sid)}[client])
+            subprocess.run([sys.executable, cli, 'session', 'activate', '--client', client], env=self.env,
+                           cwd=self.home, text=True, capture_output=True, check=True)
+        activate('codex', 'outside')
+        self.assertFalse((self.home / 'starts').exists())
+        self.in_herdr()
+        for client in ('codex', 'claude', 'agy'):
+            activate(client, client + '1')
+        self.assertEqual((self.home / 'starts').read_text().split(), ['codex', 'claude', 'agy'])
 
     def test_outside_herdr_activate_succeeds_with_hint(self):
         result = self.cli_full('activate')

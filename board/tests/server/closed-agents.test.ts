@@ -398,10 +398,10 @@ test("a closed controller's 接回 takes the model and effort chosen, and the ro
 	await closedController();
 	// hcom lists it once resumed, but nothing runs in Herdr: the outcome comes once the wait is out.
 	fixture.setHcom({ agents: [], resumedExits: true, resumed: { name: 'lead', session_id: 's-lead', status: 'listening', launch_context: { pane_id: 'ws-lat:p-gone' } } });
-	const answer = await resume('s-lead', { text: '', model: 'claude-sonnet-5-5', effort: 'high' });
+	const answer = await resume('s-lead', { text: '', model: 'claude-sonnet-5-6', effort: 'high' });
 	expect(answer.status).toBe(200);
 	expect(hcomCalls().filter((call) => call.args[0] === 'r').at(-1)?.args).toEqual([
-		'r', 's-lead', '--terminal', 'herdr', '--no-run-here', '--go', '--model', 'claude-sonnet-5-5', '--effort', 'high'
+		'r', 's-lead', '--terminal', 'herdr', '--no-run-here', '--go', '--model', 'claude-sonnet-5-6', '--effort', 'high'
 	]);
 	// Not logged as back before Herdr runs it, and its row says it is on the way although hcom
 	// lists it already.

@@ -883,7 +883,7 @@ class SubmitTests(SelectorTestCase):
             [call] = self.calls()
             self.assertEqual(call[:2], ["send", "@ctl-a"])
             self.assertFalse(self.pending())
-            # No decision records here, so the submit could not record them and says why.
+            # The decision records have no status, so the submit could not record them and says why.
             self.assertEqual(
                 [entry["kind"] for entry in self.journal()[-2:]], ["batch-submit", "auto-record"]
             )
@@ -909,7 +909,7 @@ class SubmitTests(SelectorTestCase):
 
     def pending_decision(self):
         decisions = self.project / ".lat/decisions"
-        decisions.mkdir()
+        decisions.mkdir(exist_ok=True)
         (decisions / "Q1.md").write_text("- status: pending\n- advisor: needs-human\n")
         write_session(self.root / "state", self.project, "s-a", "ctl-a")
         return decisions

@@ -192,7 +192,7 @@ test('a listening Claude is stopped, seen gone, and resumed by session with --mo
 	const target = await running('claude');
 	hcomPlan({ agents: [target.self], resumed: agent(target.name, target.id, 'listening', 'wP:new') });
 
-	const { status, body } = await change(target.id, 'claude-sonnet-5-5', 'high');
+	const { status, body } = await change(target.id, 'claude-sonnet-5-6', 'high');
 
 	expect(status).toBe(200);
 	expect(body.entry).toMatchObject({
@@ -200,13 +200,13 @@ test('a listening Claude is stopped, seen gone, and resumed by session with --mo
 		state: 'resuming',
 		open: true,
 		pane: target.pane,
-		to: { model: 'claude-sonnet-5-5', effort: 'high' },
+		to: { model: 'claude-sonnet-5-6', effort: 'high' },
 		from: { model: 'claude-opus-5-5', effort: 'medium' }
 	});
 	expect(typed()).toEqual([]);
 	expect(kills()).toEqual([['kill', target.name]]);
 	expect(resumes()).toEqual([
-		['r', target.id, '--terminal', 'herdr', '--no-run-here', '--go', '--model', 'claude-sonnet-5-5', '--effort', 'high']
+		['r', target.id, '--terminal', 'herdr', '--no-run-here', '--go', '--model', 'claude-sonnet-5-6', '--effort', 'high']
 	]);
 	await fixture.refresh(cookie);
 	expect((await switches(target.id))[0]).toMatchObject({ state: 'done', open: false });
@@ -259,7 +259,7 @@ test('a Claude started with an explicit model can still switch its model: Claude
 test('a Claude stop that fails stays open; once client and pane are gone, 繼續切換 resumes with --model', async () => {
 	const target = await running('claude');
 	hcomPlan({ agents: [target.self], kill: { exit: 1, stderr: 'no such process' } });
-	const first = await change(target.id, 'claude-sonnet-5-5', 'low');
+	const first = await change(target.id, 'claude-sonnet-5-6', 'low');
 	expect(first.body.entry).toMatchObject({ state: 'stop-failed', open: true });
 
 	// Still running and working: refused, the attempt kept.
@@ -270,7 +270,7 @@ test('a Claude stop that fails stays open; once client and pane are gone, 繼續
 	herdrPanes([{ workspace_id: 'wP', cwd: target.workspace, pane_id: 'wP:shell' }]);
 	const continued = await resumeSwitch(target.id);
 	expect(continued.body.entry).toMatchObject({ id: first.body.entry!.id, state: 'resuming' });
-	expect(resumes()).toEqual([['r', target.id, '--terminal', 'herdr', '--no-run-here', '--go', '--model', 'claude-sonnet-5-5', '--effort', 'low']]);
+	expect(resumes()).toEqual([['r', target.id, '--terminal', 'herdr', '--no-run-here', '--go', '--model', 'claude-sonnet-5-6', '--effort', 'low']]);
 	expect(typed()).toEqual([]);
 });
 
@@ -820,12 +820,12 @@ test('an open switch is read back after the board restarts', async () => {
 test('two switches, and a switch and a message, are handled one after another', async () => {
 	const claude = await running('claude');
 	hcomPlan({ agents: [claude.self], resumed: agent(claude.name, claude.id, 'listening', 'wP:new'), kill: { sleepMs: 150 } });
-	await Promise.all([change(claude.id, 'claude-haiku-5-5', 'low'), change(claude.id, 'claude-opus-5-5', 'high')]);
+	await Promise.all([change(claude.id, 'claude-haiku-5-5', 'low'), change(claude.id, 'claude-opus-5-6', 'high')]);
 	// The second waited for the first: it found the client resumed, ended that switch and ran its own.
 	expect(kills()).toEqual([['kill', claude.name], ['kill', claude.name]]);
 	expect(resumes().map((args) => args.slice(6))).toEqual([
 		['--model', 'claude-haiku-5-5', '--effort', 'low'],
-		['--model', 'claude-opus-5-5', '--effort', 'high']
+		['--model', 'claude-opus-5-6', '--effort', 'high']
 	]);
 
 	const codex = await running('codex');
@@ -894,15 +894,15 @@ async function wake(controllerId: string, model: string | null, effort: string |
 test('a resume on wake carries the chosen model and effort: Claude --model and --effort last, Codex -c only', async () => {
 	const claude = await ended('claude');
 	hcomPlan({});
-	expect((await wake(claude.id, 'claude-sonnet-5-5', 'high')).body.entry).toMatchObject({
+	expect((await wake(claude.id, 'claude-sonnet-5-6', 'high')).body.entry).toMatchObject({
 		route: 'resume',
-		choice: { model: 'claude-sonnet-5-5', effort: 'high' }
+		choice: { model: 'claude-sonnet-5-6', effort: 'high' }
 	});
 	const codex = await ended('codex');
 	await wake(codex.id, 'gpt-6-astra', null);
 
 	expect(resumes()).toEqual([
-		['r', claude.id, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '接著做', '--model', 'claude-sonnet-5-5', '--effort', 'high'],
+		['r', claude.id, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '接著做', '--model', 'claude-sonnet-5-6', '--effort', 'high'],
 		['r', codex.id, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '接著做', '-c', 'model="gpt-6-astra"']
 	]);
 });
@@ -971,12 +971,12 @@ test('a wake with a new model and the effort kept carries the latest turn\'s eff
 	const unknown = await ended('claude');
 	hcomPlan({});
 
-	expect((await wake(claude.id, 'claude-sonnet-5-5', null)).body.entry).toMatchObject({ choice: { model: 'claude-sonnet-5-5', effort: null }, carriedEffort: 'xhigh' });
+	expect((await wake(claude.id, 'claude-sonnet-5-6', null)).body.entry).toMatchObject({ choice: { model: 'claude-sonnet-5-6', effort: null }, carriedEffort: 'xhigh' });
 	await wake(codex.id, 'gpt-6-astra', null);
 	expect((await wake(unknown.id, 'claude-haiku-5-5', null)).body.entry).toMatchObject({ carriedEffort: null });
 
 	expect(resumes().map((args) => args.slice(8))).toEqual([
-		['--model', 'claude-sonnet-5-5', '--effort', 'xhigh'],
+		['--model', 'claude-sonnet-5-6', '--effort', 'xhigh'],
 		['-c', 'model="gpt-6-astra"', '-c', 'model_reasoning_effort="low"'],
 		['--model', 'claude-haiku-5-5']
 	]);

@@ -75,7 +75,7 @@ export function startTicks(pid: number): { ticks: number; state: string } {
 }
 
 /** The same as board clock milliseconds. */
-function startedAt(pid: number): number {
+export function startedAt(pid: number): number {
 	const boot = Number(/^btime (\d+)$/m.exec(readFileSync('/proc/stat', 'latin1'))?.[1]);
 	if (!Number.isFinite(boot)) throw new Error('/proc 的格式不是預期的');
 	return (boot + startTicks(pid).ticks / 100) * 1000;
