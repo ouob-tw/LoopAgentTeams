@@ -115,7 +115,9 @@ export class LiveBoard {
 			onProposals: (proposals) => (this.proposals = proposals),
 			onTrust: (waiting) => (this.trust = waiting),
 			onUsageStyle: (style) => (appearance.usageStyle = style),
-			onResidents: (residents) => (this.residents = residents),
+			onResidents: (residents) => {
+				if (residents.revision > this.residents.revision) this.residents = residents;
+			},
 			onAlerts: (alerts) => {
 				if (alerts.revision > this.alerts.revision) this.alerts = alerts;
 			},

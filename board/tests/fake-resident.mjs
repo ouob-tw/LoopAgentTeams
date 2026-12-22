@@ -17,7 +17,7 @@ const fail = (words) => {
 
 if (kind === 'systemctl') {
 	const [user, verb, service, property] = args;
-	if (user !== '--user' || !service?.endsWith('.service')) fail(`unexpected systemctl: ${args.join(' ')}`);
+	if (args.length !== (verb === 'restart' ? 3 : 4) || user !== '--user' || !service?.endsWith('.service')) fail(`unexpected systemctl: ${args.join(' ')}`);
 	const services = read('services.json', {});
 	if (verb === 'show' && property === '--property=LoadState') console.log(`LoadState=${service in services ? 'loaded' : 'not-found'}`);
 	else if (verb === 'show' && property === '--property=ActiveState') console.log(`ActiveState=${services[service] ?? 'inactive'}`);
@@ -38,4 +38,5 @@ if (kind === 'systemctl') {
 	if (plan.fail) fail(plan.fail);
 	if (kind === 'status') process.stdout.write(plan.bytes ? 'x'.repeat(plan.bytes) : text);
 	else if (!plan.ignore) save(`${name}.json`, { ...read(`${name}.json`, {}), paused: kind === 'pause' });
+	if (plan.exit) process.exit(plan.exit);
 }

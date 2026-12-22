@@ -69,7 +69,7 @@ test('the first state that holds is shown: down, unreadable, paused, blocked, wo
 	const cases: [Record<string, unknown>, string][] = [
 		[{ ...needs, connections: [{ name: 'LINE 連線', ok: false, since: '2026-11-28T00:00:00Z' }], paused: true }, 'down'],
 		[{ ...needs, paused: true, activity: 'blocked', reason: 'quota', retryAt: '2026-11-28T09:55:00Z' }, 'paused'],
-		[{ ...needs, activity: 'blocked', reason: 'login' }, 'blocked'],
+		[{ ...needs, activity: 'blocked', reason: 'login', retryAt: '2026-11-28T09:55:00Z' }, 'blocked'],
 		[{ ...needs, activity: 'working' }, 'working'],
 		[needs, 'needs'],
 		[{}, 'idle']
@@ -94,6 +94,7 @@ test('a status that fails, is too large, is malformed or takes over 5 s reads as
 		[{ print: 'not json' }, '回報的格式不符'],
 		[{ print: JSON.stringify(status({ version: 2 })) }, '回報的版本不是 1'],
 		[{ print: JSON.stringify(status({ activity: 'sleeping' })) }, '回報的格式不符'],
+		[{ print: JSON.stringify(status({ activity: 'blocked', reason: 'login' })) }, '回報的格式不符'],
 		[{ sleepMs: 8000 }, '狀態指令超過 5 秒沒回應']
 	] as const) {
 		f.write('line.plan', { status: plan });
@@ -105,6 +106,23 @@ test('a status that fails, is too large, is malformed or takes over 5 s reads as
 	}
 	f.write('line.plan', {});
 }, 40_000);
+
+test('every connection and every draft counts, however many are reported', async () => {
+	const connections = Array.from({ length: 9 }, (_, index) => ({ name: `連線 ${index + 1}`, ok: index < 8, since: null }));
+	f.write('line.json', status({ connections, needsYou: { drafts: Array.from({ length: 101 }, (_, index) => index + 1), gaveUp: 0 } }));
+	await stale();
+	const view = await one('line');
+	expect(residentState(view).label).toBe('異常：連線 9中斷');
+	expect(view.status!.needsYou.drafts.length).toBe(101);
+	f.write('line.json', status());
+});
+
+test('the host command refuses a registration too large to read back', async () => {
+	f.write('big.json', { ...f.registration('big', 'Big'), statusCommand: [...f.registration('big', 'Big').statusCommand, 'x'.repeat(17_000)] });
+	f.service('big.service', 'active');
+	expect((await f.cli('add', join(f.dir, 'big.json'))).code).not.toBe(0);
+	expect((await read()).residents.map((view) => view.id)).not.toContain('big');
+});
 
 test('a broken registration file is its own error card and leaves the others', async () => {
 	await stale();
@@ -139,6 +157,11 @@ test('pause, resume and restart answer from a check made after them, one at a ti
 	f.write('line.plan', { pause: { fail: '暗號' } });
 	expect((await (await act('line', 'pause')).json()).message).toBe('暫停失敗：指令執行失敗');
 
+	// The request is saved, but the command says it failed.
+	f.write('line.plan', { pause: { exit: 3 } });
+	const failed = await act('line', 'pause');
+	expect([failed.status, (await failed.json()).message]).toEqual([502, '暫停失敗：指令執行失敗']);
+
 	f.write('line.plan', {});
 	f.service('line.service', 'inactive');
 	const before = f.calls().length;
@@ -149,7 +172,7 @@ test('pause, resume and restart answer from a check made after them, one at a ti
 	f.write('restart.plan', {});
 	expect((await act('nobody', 'pause')).status).toBe(404);
 
-	expect(records().map((entry) => [entry.action, entry.ok])).toEqual([['暫停', true], ['恢復', true], ['暫停', false], ['暫停', false], ['啟動', true], ['重新啟動', false]]);
+	expect(records().map((entry) => [entry.action, entry.ok])).toEqual([['暫停', true], ['恢復', true], ['暫停', false], ['暫停', false], ['暫停', false], ['啟動', true], ['重新啟動', false]]);
 	expect(records()[0].source).toContain('test-device');
 	expect(JSON.stringify(records())).not.toContain('暗號');
 }, 30_000);

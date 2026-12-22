@@ -108,12 +108,13 @@ export function residentLine(view: ResidentView, time: (iso: string) => string, 
 	if (!status) return '';
 	if (kind === 'down') {
 		const lost = status.connections.find((connection) => !connection.ok);
-		return lost?.since ? `${time(lost.since)} 起中斷` : view.statusAt ? `最後成功檢查 ${time(view.statusAt)}` : '';
+		if (lost) return lost.since ? `${time(lost.since)} 起中斷` : '中斷時間不明';
+		return view.statusAt ? `最後成功檢查 ${time(view.statusAt)}` : '';
 	}
 	if (kind === 'paused') return '恢復後處理';
 	if (kind === 'blocked') return status.retryAt ? `${time(status.retryAt)} 再試` : '';
-	if (kind === 'working') return status.since ? `已 ${duration(now - Date.parse(status.since))}` : '';
-	return status.lastDoneAt ? `${time(status.lastDoneAt)} 處理` : '還沒有處理紀錄';
+	if (kind === 'working') return status.since ? `已 ${duration(now - Date.parse(status.since))}` : '開始時間不明';
+	return status.lastDoneAt ? `${time(status.lastDoneAt)} 處理` : '上次處理時間不明';
 }
 
 export function duration(ms: number): string {

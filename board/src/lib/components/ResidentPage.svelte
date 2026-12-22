@@ -61,7 +61,7 @@
 			<p class="warn" data-stale>最後檢查 {time(view.checkedAt)}</p>
 		{/if}
 		{#if status?.needsYou.drafts.length}
-			<p class="warn" data-needs="drafts">! 草稿 {status.needsYou.drafts.join('、')} 請到聊天軟體同意</p>
+			<p class="warn" data-needs="drafts">! 草稿 {status.needsYou.drafts.length} 則（{status.needsYou.drafts.slice(0, 20).join('、')}{status.needsYou.drafts.length > 20 ? '…' : ''}）請到聊天軟體同意</p>
 		{/if}
 		{#if status?.needsYou.gaveUp}
 			<p class="warn" data-needs="gave-up">! 放棄重試 {status.needsYou.gaveUp} 次</p>
@@ -88,7 +88,7 @@
 				{#each status?.connections ?? [] as connection (connection.name)}
 					<div class="row">
 						<dt>{connection.name}</dt>
-						<dd class={connection.ok ? 'ok' : 'bad'}>{connection.ok ? '✓ 正常' : `✕ 中斷${connection.since ? `（${time(connection.since)} 起）` : ''}`}</dd>
+						<dd class={connection.ok ? 'ok' : 'bad'}>{connection.ok ? '✓ 正常' : `✕ 中斷（${connection.since ? `${time(connection.since)} 起` : '開始時間不明'}）`}</dd>
 						<dd class="right">{checkedAgo}</dd>
 					</div>
 				{/each}
@@ -96,7 +96,7 @@
 			<div class="row">
 				<dt>Agent 服務</dt>
 				<dd class={view.serviceActive === false ? 'bad' : view.serviceActive ? 'ok' : 'muted'}>{view.serviceActive === null ? '… 讀取中' : view.serviceActive ? '✓ 執行中' : '✕ 沒在跑'}</dd>
-				<dd class="right">{status?.model ?? ''}</dd>
+				<dd class="right">{status ? (status.model ?? '模型不明') : ''}</dd>
 			</div>
 			{#if status && (status.paused || status.waiting !== 0)}
 				<div class="row">
@@ -116,7 +116,7 @@
 					<li class="row">
 						<time datetime={item.at}>{time(item.at)}</time>
 						<span class={tone}><span aria-hidden="true">{icon}</span> {resultText(item.result, item.draft)}</span>
-						<span class="right">{item.ms === null ? '' : duration(item.ms)}</span>
+						<span class="right">{item.ms === null ? '耗時不明' : duration(item.ms)}</span>
 						{#if item.failure}
 							<details><summary>查看原因</summary><code>{item.failure}</code></details>
 						{/if}

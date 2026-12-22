@@ -60,6 +60,7 @@ export async function addResident(stateDir: string, systemctl: string[], value: 
 	const shown = await runCommand(systemctl, ['--user', 'show', entry.service, '--property=LoadState'], { timeoutMs: SYSTEMD_TIMEOUT_MS });
 	if (shown.failure) throw new Error(`查不到使用者服務：${shown.failure}`);
 	if (shown.stdout.trim() !== 'LoadState=loaded') throw new Error(`找不到使用者服務 ${entry.service}`);
+	if (Buffer.byteLength(JSON.stringify(entry, null, 2)) + 1 > MAX_REGISTRATION_BYTES) throw new Error('登記內容超過 16 KB');
 	ensureStateDir(residentsDir(stateDir));
 	writeJson(fileOf(stateDir, entry.id), entry, 2);
 	return entry;
@@ -96,7 +97,7 @@ export function listRegistrations(stateDir: string): Listed[] {
 				const file = join(residentsDir(stateDir), name);
 				const info = statSync(file);
 				if (!info.isFile() || info.size > MAX_REGISTRATION_BYTES) throw new Error('不是一般檔案或太大');
-				if (info.mode & 0o077) throw new Error('權限要是 0600');
+				if ((info.mode & 0o777) !== 0o600) throw new Error('權限要是 0600');
 				let value: unknown;
 				try {
 					value = JSON.parse(readFileSync(file, 'utf8'));
@@ -139,16 +140,15 @@ export function parseStatus(text: string): ResidentStatus {
 		activity,
 		since: time(data.since),
 		reason,
-		retryAt: activity === 'blocked' ? time(data.retryAt) : null,
+		retryAt: activity === 'blocked' ? (time(data.retryAt) ?? bad()) : null,
 		paused: typeof data.paused === 'boolean' ? data.paused : bad(),
 		waiting: data.waiting === null ? null : count(data.waiting),
-		needsYou: { drafts: list(needs.drafts).slice(0, 100).map(count), gaveUp: count(needs.gaveUp) },
-		connections: list(data.connections)
-			.slice(0, 8)
-			.map((value) => {
-				const connection = record(value) ?? bad();
-				return { name: short(connection.name), ok: typeof connection.ok === 'boolean' ? connection.ok : bad(), since: time(connection.since) };
-			}),
+		needsYou: { drafts: list(needs.drafts).map(count), gaveUp: count(needs.gaveUp) },
+		// Every one is judged (the size limit bounds them): a ninth that is down is down.
+		connections: list(data.connections).map((value) => {
+			const connection = record(value) ?? bad();
+			return { name: short(connection.name), ok: typeof connection.ok === 'boolean' ? connection.ok : bad(), since: time(connection.since) };
+		}),
 		model: data.model === undefined || data.model === null ? null : short(data.model),
 		lastDoneAt: time(data.lastDoneAt),
 		recent: list(data.recent)
@@ -169,11 +169,10 @@ export function parseStatus(text: string): ResidentStatus {
 }
 
 export class ResidentError extends Error {
-	constructor(
-		readonly status: 404 | 409 | 502,
-		message: string
-	) {
+	readonly status: 404 | 409 | 502;
+	constructor(status: 404 | 409 | 502, message: string) {
 		super(message);
+		this.status = status;
 	}
 }
 
@@ -335,6 +334,9 @@ export function createResidents(options: {
 				publish();
 				if (action === 'restart') {
 					if (!(await serviceActive(entry.service))) name = '啟動';
+					// The registration may have been removed or changed during that look: check, then act at once.
+					const current = registrations().find((listed) => listed.id === id)?.entry;
+					if (JSON.stringify(current) !== JSON.stringify(entry)) throw new ResidentError(409, '登記剛剛改了，沒有重新啟動。');
 					const run = await runCommand(systemctl, ['--user', 'restart', entry.service], { timeoutMs: ACTION_TIMEOUT_MS });
 					if (run.failure) reason = run.ended === 'timeout' ? '超過 10 秒沒回應' : 'systemd 回報失敗';
 				} else {
@@ -350,9 +352,9 @@ export function createResidents(options: {
 					if (!reason && !after?.serviceActive) reason = '服務沒有跑起來';
 				} else {
 					const wanted = action === 'pause';
+					// A command that failed stays a failure, whatever the check reads.
 					const done = after && !after.readError && after.status?.paused === wanted;
-					if (done) reason = null;
-					else reason ??= after?.readError ?? `重新檢查後仍${wanted ? '沒有暫停' : '是暫停'}`;
+					if (!done) reason ??= after?.readError ?? `重新檢查後仍${wanted ? '沒有暫停' : '是暫停'}`;
 				}
 			} finally {
 				busy.delete(id);

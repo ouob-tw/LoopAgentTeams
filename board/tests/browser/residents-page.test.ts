@@ -67,7 +67,7 @@ test.skipIf(!CHROME)('cards and page follow the agent; pause, resume and start w
 	await shows('[data-resident="other"]', '待命');
 	expect(await tab.eval(`document.querySelector('[data-middle="residents"] small')?.firstChild.textContent`)).toBe('1');
 	await press('[data-resident="line"]');
-	await shows('[data-resident-page="line"]', '草稿 1、2 請到聊天軟體同意');
+	await shows('[data-resident-page="line"]', '草稿 2 則（1、2）請到聊天軟體同意');
 	await shows('[data-resident-page="line"]', '放棄重試 1 次');
 	await shows('[data-resident-page="line"]', '草稿 2 待同意');
 	expect(await tab.eval(FITS)).toBe(true);
@@ -84,6 +84,20 @@ test.skipIf(!CHROME)('cards and page follow the agent; pause, resume and start w
 	await press('[data-action="pause"]');
 	await shows('[data-resident-page="line"] [role="alert"]', '暫停失敗');
 	f.write('line.plan', {});
+}, TEST_MS);
+
+test.skipIf(!CHROME)('what the agent cannot know reads as unknown, and drafts are counted in any state', async () => {
+	f.write('line.json', reported({ activity: 'working', since: null, model: null, needsYou: { drafts: [4, 5], gaveUp: 0 }, recent: [{ at: iso(1000), result: 'replied', draft: null, ms: null, failure: null }] }));
+	f.write('other.json', reported({ lastDoneAt: null }));
+	await visit(1280, '?resident=line');
+	await shows('[data-resident-page="line"]', '草稿 2 則（4、5）請到聊天軟體同意');
+	await shows('[data-resident-page="line"]', '模型不明');
+	await shows('[data-resident-page="line"]', '耗時不明');
+	await shows('[data-resident="line"]', '開始時間不明');
+	await shows('[data-resident="other"]', '上次處理時間不明');
+	f.write('line.json', reported({ connections: [{ name: 'LINE 連線', ok: false, since: null }] }));
+	await shows('[data-resident-page="line"]', '中斷（開始時間不明）');
+	await shows('[data-resident="line"]', '中斷時間不明');
 }, TEST_MS);
 
 test.skipIf(!CHROME || !process.env.LAT_BOARD_SHOTS)('screenshots of each state', async () => {
