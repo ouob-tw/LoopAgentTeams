@@ -148,7 +148,7 @@ beforeAll(async () => {
 			hcomName: 'n-s-switch',
 			client: 'claude',
 			from: null,
-			to: { model: 'claude-sonnet-5-6', effort: null },
+			to: { model: 'claude-sonnet-5-5', effort: null },
 			route: 'restart',
 			state: 'resume-failed',
 			error: '接回失敗',

@@ -200,7 +200,7 @@ test('a mode the round never shows leaves the agent in its starting mode, and is
 });
 
 /** The stored arguments of a Claude agent hcom started in auto mode. */
-const AUTO_STORED = ['--permission-mode', 'auto', '--model', 'claude-sonnet-5-6'];
+const AUTO_STORED = ['--permission-mode', 'auto', '--model', 'claude-sonnet-5-5'];
 /** The Claude agent started by hcom with `args`: what the helper reads, and what its stop records. */
 function claudeLaunched(args: string[], listed = true) {
 	writeFileSync(join(fixture.dir, 'launch-args.json'), JSON.stringify({ 's-claude': args }));
@@ -209,7 +209,7 @@ function claudeLaunched(args: string[], listed = true) {
 
 test('bypass permissions a whole round never shows restarts the agent at once with it added, the same conversation resumed', async () => {
 	setHerdr({ screens: { [pane('s-claude')]: claudeScreens(['auto', 'manual', 'acceptEdits', 'plan']) } });
-	lastTurn('s-claude', 'claude-sonnet-5-6');
+	lastTurn('s-claude', 'claude-sonnet-5-5');
 	claudeLaunched(AUTO_STORED);
 	await fixture.refresh(cookie);
 
@@ -230,7 +230,7 @@ test('bypass permissions a whole round never shows restarts the agent at once wi
 
 test('bypass permissions a past round left out is offered with a note, and a round is pressed again before the restart', async () => {
 	setHerdr({ screens: { [pane('s-claude')]: claudeScreens(['auto', 'manual', 'acceptEdits', 'plan']) } });
-	lastTurn('s-claude', 'claude-sonnet-5-6');
+	lastTurn('s-claude', 'claude-sonnet-5-5');
 	// A round found it missing before, while hcom did not list it, so nothing restarted it.
 	claudeLaunched(AUTO_STORED, false);
 	await fixture.refresh(cookie);
@@ -250,7 +250,7 @@ test('bypass permissions a past round left out is offered with a note, and a rou
 
 test('bypass permissions the launch settings turn off is not pressed for: the agent restarts with the setting lifted', async () => {
 	setHerdr({ screens: { [pane('s-claude')]: claudeScreens(['auto', 'manual', 'acceptEdits', 'plan']) } });
-	lastTurn('s-claude', 'claude-sonnet-5-6');
+	lastTurn('s-claude', 'claude-sonnet-5-5');
 	claudeLaunched(['--dangerously-skip-permissions', '--settings', '{"permissions":{"disableBypassPermissionsMode":"disable"}}']);
 	await fixture.refresh(cookie);
 	expect((await permission('s-claude')).modes[0]).toEqual({ id: 'bypassPermissions', label: 'bypass permissions', reason: null, restart: BYPASS_RESTART_NOTE });
@@ -266,7 +266,7 @@ test('bypass permissions the launch settings turn off is not pressed for: the ag
 
 test('bypass permissions turned off and not restartable is still refused, no key pressed', async () => {
 	setHerdr({ screens: { [pane('s-claude')]: claudeScreens(['auto', 'manual', 'acceptEdits', 'plan']) } });
-	lastTurn('s-claude', 'claude-sonnet-5-6');
+	lastTurn('s-claude', 'claude-sonnet-5-5');
 	claudeLaunched(['--restricted', '--settings', '{"permissions":{"disableBypassPermissionsMode":"disable"}}']);
 	await fixture.refresh(cookie);
 	const refused = await post({ session: 's-claude', mode: 'bypassPermissions' });

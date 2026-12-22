@@ -198,7 +198,7 @@ async function agent(client: 'claude' | 'codex', args: string[]) {
 	writeFileSync(join(transcripts, `${SESSION}.current.json`), JSON.stringify({ model: 'the-model', effort: 'medium', time: '2026-01-01T00:00:00Z' }));
 	await fixture.refresh(cookie);
 }
-const claude = (args = ['--model', 'claude-sonnet-5-6', '--effort', 'low', '--append-system-prompt', 'Be brief.'], merged = {}) =>
+const claude = (args = ['--model', 'claude-sonnet-5-5', '--effort', 'low', '--append-system-prompt', 'Be brief.'], merged = {}) =>
 	agent('claude', [...args, '--resume', SESSION, ...claudeTail(merged)]);
 const codex = () => agent('codex', ['resume', SESSION, '--no-daemon', '--add-dir', '/shared', ...CODEX_TAIL]);
 
@@ -255,15 +255,15 @@ function expectUntouched(reason: string | null) {
 
 for (const [what, model, effort, args] of [
 	['effort', null, 'high', ['--effort', 'high']],
-	['model', 'claude-opus-5-6', null, ['--model', 'claude-opus-5-6', '--effort', 'medium']],
-	['model and effort', 'claude-opus-5-6', 'high', ['--model', 'claude-opus-5-6', '--effort', 'high']]
+	['model', 'claude-opus-5-6', null, ['--model', 'claude-opus-5-5', '--effort', 'medium']],
+	['model and effort', 'claude-opus-5-6', 'high', ['--model', 'claude-opus-5-5', '--effort', 'high']]
 ] as const) {
 	test(`a Claude agent with no tracked PID: switching its ${what} ends it first, then resumes it once with its own arguments and the new ones`, async () => {
 		await claude();
 		const { status, body } = await change(model, effort);
 		expect(body.reason).toBeNull();
 		expect(status).toBe(200);
-		expectSwitched(['--model', 'claude-sonnet-5-6', '--effort', 'low', '--append-system-prompt', 'Be brief.', ...args]);
+		expectSwitched(['--model', 'claude-sonnet-5-5', '--effort', 'low', '--append-system-prompt', 'Be brief.', ...args]);
 	}, 20_000);
 }
 
@@ -307,14 +307,14 @@ test('a Codex relaunched by a permission switch, in a mode the board does not kn
 }, 20_000);
 
 test('switching to bypass permissions restarts it with bypass on, though its own settings turned it off', async () => {
-	await claude(['--model', 'claude-sonnet-5-6', '--permission-mode', 'default'], { permissions: { disableBypassPermissionsMode: 'disable' } });
+	await claude(['--model', 'claude-sonnet-5-5', '--permission-mode', 'default'], { permissions: { disableBypassPermissionsMode: 'disable' } });
 	// Its screen never reaches bypass permissions: a whole round of Shift+Tab leads to the restart.
 	setHerdr({ screens: { [PANE]: [claudeScreen(), claudeScreen().replace('⏸ manual mode', '⏵⏵ auto mode')] } });
 	const { status, body } = await post<SwitchResponse>('/api/agents/permission', { mode: 'bypassPermissions' });
 	expect(body.reason).toBeNull();
 	expect(status).toBe(200);
 	expectSwitched([
-		...['--model', 'claude-sonnet-5-6', '--permission-mode', 'default', '--settings', '{"permissions":{"disableBypassPermissionsMode":"disable"}}'],
+		...['--model', 'claude-sonnet-5-5', '--permission-mode', 'default', '--settings', '{"permissions":{"disableBypassPermissionsMode":"disable"}}'],
 		...['--settings', '{"permissions":{}}', '--dangerously-skip-permissions']
 	]);
 }, 30_000);
@@ -342,7 +342,7 @@ test('an agent with no conversation yet starts afresh with its own arguments, wh
 	expect(body.reason).toBeNull();
 	expect(alive(running.client)).toBe(false);
 	expect(hcomCalls().map((call) => call[0])).toEqual(['kill', 'stop', 'claude']);
-	expect(hcomCalls().at(-1)!.slice(-8)).toEqual(['--model', 'claude-sonnet-5-6', '--effort', 'low', '--append-system-prompt', 'Be brief.', '--effort', 'high']);
+	expect(hcomCalls().at(-1)!.slice(-8)).toEqual(['--model', 'claude-sonnet-5-5', '--effort', 'low', '--append-system-prompt', 'Be brief.', '--effort', 'high']);
 }, 20_000);
 
 test('a Codex started with --model, which hcom forgot, is not ended for a model it could not take', async () => {
@@ -377,7 +377,7 @@ test('繼續切換 recovers a switch an earlier board left stop-failed, also aft
 	expect(body.reason).toBeNull();
 	expect(status).toBe(200);
 	expect(body.entry).toMatchObject({ id: 'ada44c6f' });
-	expectSwitched(['--model', 'claude-sonnet-5-6', '--effort', 'low', '--append-system-prompt', 'Be brief.', '--effort', 'high']);
+	expectSwitched(['--model', 'claude-sonnet-5-5', '--effort', 'low', '--append-system-prompt', 'Be brief.', '--effort', 'high']);
 }, 30_000);
 
 test('繼續切換 after the user ran hcom stop by hand ends the client still running, and only then resumes', async () => {
@@ -1070,7 +1070,7 @@ for (const [what, arrange, why] of REFUSALS) {
 }
 
 test('arguments that cannot be told: a switch and 繼續切換 give the steps only for the pane and processes they found, and first not to end it', async () => {
-	await agent('claude', ['--model', 'claude-sonnet-5-6']);
+	await agent('claude', ['--model', 'claude-sonnet-5-5']);
 	const steps = (orGiveUp = '', thenGiveUp = '') =>
 		`沒有切換；先用 herdr pane process-info --pane ${PANE} 找齊它自己的啟動參數（Claude 的 --settings 在命令列上 --settings 指的檔案裡），有一項找不齊就不要結束它${orGiveUp}。` +
 		`找齊了才在它的輸入框輸入 /exit，用 ps -p ${running.client} 確認它結束、也沒有別的窗格在跑這段對話，再到窗格 ${PANE} 執行 hcom r ${SESSION} --go，後面加上那些參數（值用引號包好）和新設定${thenGiveUp}。`;
@@ -1082,7 +1082,7 @@ test('arguments that cannot be told: a switch and 繼續切換 give the steps on
 }, 20_000);
 
 test('a switch whose running arguments cannot be told from hcom\'s own changes nothing', async () => {
-	await agent('claude', ['--model', 'claude-sonnet-5-6']);
+	await agent('claude', ['--model', 'claude-sonnet-5-5']);
 	const { status, body } = await change(null, 'high');
 	expect(status).toBe(409);
 	expect(body.reason).toContain('啟動參數');
@@ -1118,7 +1118,7 @@ test('an agent that starts working while hcom takes it off is not ended; the swi
 	const { status, body } = await carryOn();
 	expect(body.reason).toBeNull();
 	expect(status).toBe(200);
-	expectSwitched(['--model', 'claude-sonnet-5-6', '--effort', 'low', '--append-system-prompt', 'Be brief.', '--effort', 'high']);
+	expectSwitched(['--model', 'claude-sonnet-5-5', '--effort', 'low', '--append-system-prompt', 'Be brief.', '--effort', 'high']);
 }, 20_000);
 
 test('a client that does not end after /exit is never joined by a second one', async () => {
@@ -1380,7 +1380,7 @@ test('no PID in hcom\'s record and its pane\'s processes or its record cannot be
 }, 60_000);
 
 test('no PID in hcom\'s record and arguments the board cannot account for, a model it could not take or bypass its arguments rule out: refused before anything is held', async () => {
-	await agent('claude', ['--model', 'claude-sonnet-5-6']);
+	await agent('claude', ['--model', 'claude-sonnet-5-5']);
 	pidRecord('none');
 	await refusedUnchanged(() => change(null, 'high'), (reason) => expect(reason).toContain(`，有一項找不齊就不要結束它。找齊了才在它的輸入框輸入 /exit`));
 	oldFailure();
@@ -1455,7 +1455,7 @@ const acting = (): string[] =>
 /** The agent as hcom tracks it: started by hcom, its PID known, its own launch arguments stored. */
 function tracked(fields: object = {}) {
 	setHcom({ agents: [untracked({ untracked: false, launch_context: { pane_id: PANE } })], mustBeGone: [], ...fields });
-	writeFileSync(join(fixture.dir, 'launch-args.json'), JSON.stringify({ [SESSION]: ['--model', 'claude-sonnet-5-6'] }));
+	writeFileSync(join(fixture.dir, 'launch-args.json'), JSON.stringify({ [SESSION]: ['--model', 'claude-sonnet-5-5'] }));
 }
 const otherFailure = () => writeSwitch({ ...oldEntry(), error: '停止失敗，沒有接回：it was busy' });
 const TRACKED: [string, () => void, () => Promise<Acted>, string[]][] = [

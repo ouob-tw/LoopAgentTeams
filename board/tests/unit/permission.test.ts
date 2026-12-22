@@ -4,7 +4,7 @@ import { bypassArgs, codexKeepArgs, permissionArgs } from '../../src/lib/server/
 
 test('the mode is added when the stored arguments leave it to the default or give another', () => {
 	expect(permissionArgs([], 'bypassPermissions')).toEqual(['--permission-mode', 'bypassPermissions']);
-	expect(permissionArgs(['--model', 'claude-opus-5-6', '--effort', 'medium'], 'bypassPermissions')).toEqual(['--permission-mode', 'bypassPermissions']);
+	expect(permissionArgs(['--model', 'claude-opus-5-5', '--effort', 'medium'], 'bypassPermissions')).toEqual(['--permission-mode', 'bypassPermissions']);
 	expect(permissionArgs([], 'auto')).toEqual(['--permission-mode', 'auto']);
 	// The last `--permission-mode` is the one Claude takes.
 	expect(permissionArgs(['--permission-mode', 'auto', '--permission-mode', 'plan'], 'auto')).toEqual(['--permission-mode', 'auto']);
@@ -26,7 +26,7 @@ test('nothing is added for a mode not known, or not recorded', () => {
 const DISABLE_BYPASS = '{"permissions":{"disableBypassPermissionsMode":"disable"}}';
 
 test('stored with the bypass flag, another mode also turns bypass permissions off, which lets the mode win', () => {
-	const forced = ['--dangerously-skip-permissions', '--model', 'claude-opus-5-6'];
+	const forced = ['--dangerously-skip-permissions', '--model', 'claude-opus-5-5'];
 	expect(permissionArgs(forced, 'auto')).toEqual(['--settings', DISABLE_BYPASS, '--permission-mode', 'auto']);
 	expect(permissionArgs(forced, 'plan')).toEqual(['--settings', DISABLE_BYPASS, '--permission-mode', 'plan']);
 	// Resumed so before: hcom stored those too; only a changed mode is added again.

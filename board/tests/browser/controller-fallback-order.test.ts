@@ -45,7 +45,7 @@ beforeAll(async () => {
 		method: 'POST',
 		cookie,
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ name: '整理信件', schedule: { type: 'monthly', fromDay: 28, toDay: 28 }, time: '09:00', limitMinutes: 30, kind: 'agent', agent: { client: 'claude', model: 'claude-opus-5-6', effort: 'medium', folder: work, brief: 'brief.md' }, review: { enabled: false, checklist: [] } })
+		body: JSON.stringify({ name: '整理信件', schedule: { type: 'monthly', fromDay: 28, toDay: 28 }, time: '09:00', limitMinutes: 30, kind: 'agent', agent: { client: 'claude', model: 'claude-opus-5-5', effort: 'medium', folder: work, brief: 'brief.md' }, review: { enabled: false, checklist: [] } })
 	});
 	const task: AutomationTask = await response.json();
 	mkdirSync(join(fixture.dir, 'transcripts'), { recursive: true });

@@ -792,7 +792,7 @@ test('an unattended task needs a goal and at least one done condition', async ()
 		time: '03:00',
 		limitMinutes: 360,
 		kind: 'agent',
-		agent: { client: 'claude', model: 'claude-opus-5-6', effort: 'medium', folder: work, brief: 'docs/brief.md', unattended: { goal: ' ', done: '\n ', scope: {} } },
+		agent: { client: 'claude', model: 'claude-opus-5-5', effort: 'medium', folder: work, brief: 'docs/brief.md', unattended: { goal: ' ', done: '\n ', scope: {} } },
 		review: { enabled: false, checklist: [] }
 	});
 	expect(response.status).toBe(400);

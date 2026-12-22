@@ -159,7 +159,7 @@ function watched(clock: { now: number }, client: 'claude' | 'codex' = 'claude'):
 	const run: AutomationRun = { id: 'mwv02jtv-5bea28b918', taskId: 'a60ed939a0', trigger: 'auto', period: 'p', startedAt: START, status: 'running', agentName: NAME, sessionId: 's1', launchedAt: START };
 	return {
 		run,
-		spec: { client, model: 'claude-sonnet-5-6', effort: 'low', folder: '/work', brief: 'brief.md' },
+		spec: { client, model: 'claude-sonnet-5-5', effort: 'low', folder: '/work', brief: 'brief.md' },
 		limitMinutes: 60,
 		now: () => clock.now,
 		cut: () => null,

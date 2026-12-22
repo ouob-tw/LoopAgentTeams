@@ -53,7 +53,7 @@ beforeAll(async () => {
 	commandTask = await create({ name: '備份資料庫', schedule, time: '03:00', limitMinutes: 30, kind: 'command', command: { command: 'false', folder: work, checks: [] }, review: { enabled: false, checklist: [] } });
 	const base = { taskId: agentTask.id, trigger: 'auto', period: '2026-12' };
 	const runs = [
-		{ ...base, id: 'r-old', period: '2026-10', startedAt: at(60 * 24 * 40), endedAt: at(60 * 24 * 40 - 20), status: 'success', agentName: 'auto-old', sessionId: 's-old', review: { status: 'fail', client: 'claude', model: 'claude-opus-5-6', effort: 'medium', startedAt: at(60 * 24 * 40 - 20), endedAt: at(60 * 24 * 40 - 25), sessionId: 's-old-chk', items: [{ label: '每封信都已分類', ok: false, reason: '還有 3 封沒分類' }] } },
+		{ ...base, id: 'r-old', period: '2026-10', startedAt: at(60 * 24 * 40), endedAt: at(60 * 24 * 40 - 20), status: 'success', agentName: 'auto-old', sessionId: 's-old', review: { status: 'fail', client: 'claude', model: 'claude-opus-5-5', effort: 'medium', startedAt: at(60 * 24 * 40 - 20), endedAt: at(60 * 24 * 40 - 25), sessionId: 's-old-chk', items: [{ label: '每封信都已分類', ok: false, reason: '還有 3 封沒分類' }] } },
 		// Newer runs, so the old one is past the latest the pages get.
 		...Array.from({ length: 22 }, (_, index) => ({ ...base, id: `r-fill-${index}`, period: `2026-11-${index}`, startedAt: at(60 * 24 * 30 - index * 60), endedAt: at(60 * 24 * 30 - index * 60 - 10), status: 'success', agentName: `auto-fill-${index}`, sessionId: `s-fill-${index}` })),
 		{ ...base, id: 'r-nosession', startedAt: at(300), endedAt: at(290), status: 'failed', agentName: 'auto-nosession', launchedAt: at(300), reason: 'Agent 開了，但沒有在時限內出現對話紀錄' },

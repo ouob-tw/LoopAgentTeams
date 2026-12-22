@@ -132,10 +132,10 @@ printf "%s\n" "$@"
     def test_agy_gets_its_flag_only_when_host_guard_watches_it(self):
         brief = self.root / 'job.md'
         brief.touch()
-        launch = ['spawn', 'backend', '--vendor', 'agy', '--model', 'claude-opus-5-6',
+        launch = ['spawn', 'backend', '--vendor', 'agy', '--model', 'claude-opus-5-5',
                   '--name', 'me', '--tag', 'me-job', '--brief', str(brief)]
         head = ['1', 'antigravity', '--tag', 'me-job', '--go', '--name', 'me', '--model',
-                'claude-opus-5-6', '--effort', 'medium']
+                'claude-opus-5-5', '--effort', 'medium']
         self.assertEqual(self.cli(*launch)[:12], [*head, '--hcom-prompt'])
         flags = ['--model', 'gemini-4-neon', '--dangerously-skip-permissions']
         self.env['EVENT'] = json.dumps({'data': {'snapshot': {'tool': 'antigravity',

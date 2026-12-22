@@ -61,7 +61,7 @@ beforeAll(async () => {
 	).json();
 	// Two runs as the record keeps them: one from before #690 with one check, one whose round got no reply.
 	const now = Date.now();
-	const review = { client: 'claude', model: 'claude-opus-5-6', effort: 'medium' };
+	const review = { client: 'claude', model: 'claude-opus-5-5', effort: 'medium' };
 	const items = [
 		{ label: CHECKLIST[0], ok: true, reason: '有' },
 		{ label: CHECKLIST[1], ok: false, reason: '找不到開立紀錄' },

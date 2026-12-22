@@ -63,7 +63,7 @@ beforeAll(async () => {
 	if (!CHROME) return;
 	fixture = await startFixture();
 	cookie = await fixture.login('model-defaults');
-	write(join(home(), '.claude/settings.json'), { model: 'opus', effortLevel: 'medium', modelSettings: { 'claude-sonnet-5-6': { effortLevel: 'low' } } });
+	write(join(home(), '.claude/settings.json'), { model: 'opus', effortLevel: 'medium', modelSettings: { 'claude-sonnet-5-5': { effortLevel: 'low' } } });
 	write(join(home(), '.codex/config.toml'), 'model = "gpt-6.1-sol"\nmodel_reasoning_effort = "medium"\n');
 	// Two projects controllers have reported from: one with its own Claude settings.
 	luna = fixture.bound('own', 'luna');
@@ -92,12 +92,12 @@ test.skipIf(!CHROME)("the new-controller form names each client's defaults, the 
 	await filledIn();
 	// No folder: the user's settings alone.
 	await pickFolder('');
-	await shows(marked('claude-opus-5-6'), marked('medium'));
+	await shows(marked('claude-opus-5-5'), marked('medium'));
 	// The marked option is the initial selection and the only one that reads as that value or as a 預設 line.
-	await noDuplicateDefault(0, 'claude-opus-5-6');
+	await noDuplicateDefault(0, 'claude-opus-5-5');
 	await noDuplicateDefault(1, 'medium');
 	expect(await evaluate<string>(`JSON.stringify([...document.querySelectorAll('.settings select')].map((select) => [select.value, select.selectedOptions[0].text]))`)).toBe(
-		JSON.stringify([['', marked('claude-opus-5-6')], ['', marked('medium')]])
+		JSON.stringify([['', marked('claude-opus-5-5')], ['', marked('medium')]])
 	);
 	// An effort chosen explicitly that then becomes the default folds into the marked option.
 	await evaluate(`(() => { const s = document.querySelectorAll('.settings select')[1]; s.value = 'high'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
@@ -105,7 +105,7 @@ test.skipIf(!CHROME)("the new-controller form names each client's defaults, the 
 	await shows(marked('claude-haiku-5-5'), marked('high'));
 	expect(await evaluate<string>(`document.querySelectorAll('.settings select')[1].value`)).toBe('');
 	await pickFolder(plain);
-	await shows(marked('claude-opus-5-6'), marked('medium'));
+	await shows(marked('claude-opus-5-5'), marked('medium'));
 	// A default that is not in the list keeps the single first option with its own text.
 	write(join(own, '.claude/settings.local.json'), { model: 'claude-future-9', effortLevel: 'ultra' });
 	await pickFolder(own + '/');
@@ -116,12 +116,12 @@ test.skipIf(!CHROME)("the new-controller form names each client's defaults, the 
 	await pickFolder(own);
 	await shows(marked('claude-haiku-5-5'), marked('high'));
 	await pickFolder(plain);
-	await shows(marked('claude-opus-5-6'), marked('medium'));
+	await shows(marked('claude-opus-5-5'), marked('medium'));
 	// Only the model chosen: the effort it gets is what modelSettings gives that model.
-	await pickModel('claude-sonnet-5-6');
-	await shows(marked('claude-opus-5-6'), marked('low'));
+	await pickModel('claude-sonnet-5-5');
+	await shows(marked('claude-opus-5-5'), marked('low'));
 	await pickModel('claude-fable-5-2');
-	await shows(marked('claude-opus-5-6'), marked('medium'));
+	await shows(marked('claude-opus-5-5'), marked('medium'));
 	await choose('codex');
 	await shows(marked('gpt-6.1-sol'), marked('medium'));
 
@@ -190,7 +190,7 @@ test.skipIf(!CHROME)('the marked default option launches with no model and no ef
 	await send('Page.navigate', { url: `${fixture.url}/?launch` });
 	await filledIn();
 	await pickFolder(plain);
-	await shows(marked('claude-opus-5-6'), marked('medium'));
+	await shows(marked('claude-opus-5-5'), marked('medium'));
 	await catchLaunch();
 	const byDefault = await submitWith('用預設');
 	expect([byDefault.model, byDefault.effort]).toEqual([null, null]);
@@ -198,19 +198,19 @@ test.skipIf(!CHROME)('the marked default option launches with no model and no ef
 	await send('Page.navigate', { url: `${fixture.url}/?launch` });
 	await filledIn();
 	await pickFolder(plain);
-	await shows(marked('claude-opus-5-6'), marked('medium'));
-	await pickModel('claude-sonnet-5-6');
+	await shows(marked('claude-opus-5-5'), marked('medium'));
+	await pickModel('claude-sonnet-5-5');
 	await evaluate(`(() => { const s = document.querySelectorAll('.settings select')[1]; s.value = 'high'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
 	await catchLaunch();
 	const chosen = await submitWith('自己選');
-	expect([chosen.model, chosen.effort]).toEqual(['claude-sonnet-5-6', 'high']);
+	expect([chosen.model, chosen.effort]).toEqual(['claude-sonnet-5-5', 'high']);
 }, 30_000);
 
 test.skipIf(!CHROME)('while the defaults load, the single 預設：讀取中… option shows, then the marked one; a chosen model that becomes the default folds into it', async () => {
 	await send('Page.navigate', { url: `${fixture.url}/?launch` });
 	await filledIn();
 	await pickFolder(plain);
-	await shows(marked('claude-opus-5-6'), marked('medium'));
+	await shows(marked('claude-opus-5-5'), marked('medium'));
 	await evaluate(holdRequests('/api/launches/defaults'));
 	await pickFolder(own);
 	await shows('預設：讀取中…', '預設：讀取中…');
@@ -218,7 +218,7 @@ test.skipIf(!CHROME)('while the defaults load, the single 預設：讀取中… 
 	await shows(marked('claude-haiku-5-5'), marked('high'));
 	// A model chosen explicitly that becomes the default: the folder's own default is haiku.
 	await pickFolder(plain);
-	await shows(marked('claude-opus-5-6'), marked('medium'));
+	await shows(marked('claude-opus-5-5'), marked('medium'));
 	await pickModel('claude-haiku-5-5');
 	await pickFolder(own);
 	await shows(marked('claude-haiku-5-5'), marked('high'));
@@ -233,7 +233,7 @@ test.skipIf(!CHROME)("the command line's label shows a new controller's settings
 	// Hydrated: the form has read the defaults.
 	await filledIn();
 	await pickFolder(plain);
-	await shows(marked('claude-opus-5-6'), marked('medium'));
+	await shows(marked('claude-opus-5-5'), marked('medium'));
 	await evaluate(`document.querySelector('textarea[aria-label^="指令列"]').focus()`);
 	await send('Input.insertText', { text: '@luna 你好' });
 	const parts = `JSON.stringify([...document.querySelectorAll('.picker .part')].map((part) => part.textContent.trim()))`;
@@ -249,9 +249,9 @@ test.skipIf(!CHROME)("the command line's label shows a new controller's settings
 
 	writeFileSync(
 		join(fixture.dir, 'transcripts', `${luna.session_id}.current.json`),
-		JSON.stringify({ model: 'claude-opus-5-6', effort: 'high', time: '2026-10-20T01:00:00.000Z' })
+		JSON.stringify({ model: 'claude-opus-5-5', effort: 'high', time: '2026-10-20T01:00:00.000Z' })
 	);
 	fixture.report(luna.session_id, { tag: 'HELP', summary: '第一回合開始了', hcom_name: 'luna', workspace: own });
 	await fixture.refresh(cookie);
-	await until(`${parts} === '["Opus 5.6","H"]'`);
+	await until(`${parts} === '["Opus 5.5","H"]'`);
 }, 30_000);

@@ -379,7 +379,7 @@ test('the Morari pass rejects as a device does, named in place of a device; appr
 /** An unattended agent task with its brief in the agent's folder. */
 function unattendedTask(folder: string) {
 	const task = agentTask(folder);
-	return { ...task, agent: { ...task.agent, client: 'claude', model: 'claude-opus-5-6', unattended: { goal: '整理 issue', done: ['needs-triage 清空'], scope: { ticket_confirmation: true } } } };
+	return { ...task, agent: { ...task.agent, client: 'claude', model: 'claude-opus-5-5', unattended: { goal: '整理 issue', done: ['needs-triage 清空'], scope: { ticket_confirmation: true } } } };
 }
 
 test('a board stopped after 核准中, or after the task and before 已核准, finishes at its next start from the saved record alone: one task, 已核准', async () => {

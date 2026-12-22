@@ -119,8 +119,8 @@ test('Codex: no config, one without the values, a profile it does not define, or
 
 test('the command line reads the settings again while none were read, and while a switch waits', () => {
 	expect(readsCurrentAgain(null, false)).toBe(true);
-	expect(readsCurrentAgain({ model: 'claude-opus-5-6', effort: 'medium', time: '2026-10-20T00:00:00Z' }, false)).toBe(false);
-	expect(readsCurrentAgain({ model: 'claude-opus-5-6', effort: 'medium', time: '2026-10-20T00:00:00Z' }, true)).toBe(true);
+	expect(readsCurrentAgain({ model: 'claude-opus-5-5', effort: 'medium', time: '2026-10-20T00:00:00Z' }, false)).toBe(false);
+	expect(readsCurrentAgain({ model: 'claude-opus-5-5', effort: 'medium', time: '2026-10-20T00:00:00Z' }, true)).toBe(true);
 	// Never read yet: the first read is the one made when the recipient is shown.
 	expect(readsCurrentAgain(undefined, false)).toBe(false);
 });

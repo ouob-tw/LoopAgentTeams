@@ -115,7 +115,7 @@ const relaunch: SentSwitch = {
 	hcomName: 'nova',
 	client: 'claude',
 	from: null,
-	to: { model: 'claude-opus-5-6', effort: null },
+	to: { model: 'claude-opus-5-5', effort: null },
 	route: 'restart',
 	state: 'stopping',
 	error: null,

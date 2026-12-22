@@ -120,14 +120,14 @@ class SpawnGuardTests(unittest.TestCase):
             (CODEX.replace(" -c 'model_reasoning_effort=\"medium\"'", ''),
              'model_reasoning_effort'),
             ('hcom claude --go --name vare', '--dangerously-skip-permissions'),
-            ('HERDR_WORKSPACE_ID=w1 hcom 1 claude --terminal herdr --model claude-opus-5-6 '
+            ('HERDR_WORKSPACE_ID=w1 hcom 1 claude --terminal herdr --model claude-opus-5-5 '
              '--effort medium', '--dangerously-skip-permissions'),
             ('cd /repo && env X=1 hcom 2 codex --model gpt-6.1-sol --yolo',
              'model_reasoning_effort'),
-            ("bash -lc 'hcom 1 claude --model claude-opus-5-6 --effort low'",
+            ("bash -lc 'hcom 1 claude --model claude-opus-5-5 --effort low'",
              '--dangerously-skip-permissions'),
             (['bash', '-c', 'hcom 1 codex --yolo -m gpt-6.1-sol'], 'model_reasoning_effort'),
-            ("hcom 1 claude --model claude-opus-5-6 --effort medium "
+            ("hcom 1 claude --model claude-opus-5-5 --effort medium "
              "--hcom-prompt 'remember --dangerously-skip-permissions'",
              '--dangerously-skip-permissions'),
             ('hcom 1 codex --model gpt-6.1-sol --yolo -c model_reasoning_effort=', 'model_reasoning_effort'),

@@ -69,7 +69,7 @@ async function saveNew(name: string, client: 'claude' | 'codex') {
 	await click('.detail form [data-kind=agent]');
 	await tab.until(`!!document.querySelector('.detail form [name=model]')`, 'the agent fields');
 	await click(`.detail form [data-client=${client}]`);
-	await type('.detail form [name=model]', client === 'claude' ? 'claude-sonnet-5-6' : 'gpt-6.1-sol');
+	await type('.detail form [name=model]', client === 'claude' ? 'claude-sonnet-5-5' : 'gpt-6.1-sol');
 	await type('.detail form [name=folder]', work);
 	await type('.detail form [name=brief]', 'brief.md');
 	await click('.detail form [name=review]');

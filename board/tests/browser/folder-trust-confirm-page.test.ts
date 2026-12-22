@@ -70,7 +70,7 @@ beforeAll(async () => {
 			time: '02:00',
 			limitMinutes: 30,
 			kind: 'agent',
-			agent: { client: 'claude', model: 'claude-sonnet-5-6', effort: 'medium', folder: taskFolder, brief: 'brief.md' },
+			agent: { client: 'claude', model: 'claude-sonnet-5-5', effort: 'medium', folder: taskFolder, brief: 'brief.md' },
 			review: { enabled: false, checklist: [] }
 		})
 	).json();

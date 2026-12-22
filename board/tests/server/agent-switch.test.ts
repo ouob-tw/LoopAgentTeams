@@ -43,7 +43,7 @@ beforeEach(async () => {
 	fixture.list([]);
 	setHerdr(['s-claude', 's-codex', 's-plain', 's-board']);
 	fixture.setHcom({ agents: [hcomAgent('clio', 's-claude'), hcomAgent('coxa', 's-codex'), hcomAgent('boro', 's-board')] });
-	for (const session of ['s-claude', 's-codex']) lastTurn(session, session === 's-codex' ? 'gpt-6.1-sol' : 'claude-opus-5-6');
+	for (const session of ['s-claude', 's-codex']) lastTurn(session, session === 's-codex' ? 'gpt-6.1-sol' : 'claude-opus-5-5');
 	rmSync(join(fixture.dir, 'transcripts', 's-claude.permission.json'), { force: true });
 	await fixture.refresh(cookie);
 });
@@ -212,7 +212,7 @@ test("a switch keeps the Claude session's permission mode, which hcom's stored a
 	writeFileSync(join(fixture.dir, 'transcripts', 's-claude.permission.json'), JSON.stringify({ mode: 'bypassPermissions' }));
 	// Started outside hcom: the arguments hcom stored for it are only the last switch's.
 	hcomPlan({
-		agents: [{ ...hcomAgent('clio', 's-claude'), launch_args: JSON.stringify(['--model', 'claude-opus-5-6']) }, hcomAgent('coxa', 's-codex')],
+		agents: [{ ...hcomAgent('clio', 's-claude'), launch_args: JSON.stringify(['--model', 'claude-opus-5-5']) }, hcomAgent('coxa', 's-codex')],
 		resumed: hcomAgent('clio', 's-claude', 'listening', 'wA:p-new'),
 		resumedHerdr: herdrAgent('s-claude', 'wA:p-new')
 	});

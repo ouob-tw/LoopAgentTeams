@@ -64,7 +64,7 @@ describe('ownLaunchArgs', () => {
 	const claude = (...args: string[]) => ownLaunchArgs('claude', ['/home/user/.local/bin/claude', ...args], hcomDir);
 
 	test("gives a launched Claude's, without hcom's part or the first message", () => {
-		const own = ['--model', 'claude-opus-5-6', '--effort', 'high', '--dangerously-skip-permissions'];
+		const own = ['--model', 'claude-opus-5-5', '--effort', 'high', '--dangerously-skip-permissions'];
 		expect(claude(...own, ...tail(), '--', 'Your task --model x')).toEqual({ args: own });
 	});
 	test('leaves out the conversation a resumed or forked Claude names, in every form', () => {
@@ -110,8 +110,8 @@ describe('ownLaunchArgs', () => {
 	test('tells the arguments of the launches the board, hcom and the agents that start others make', () => {
 		const added = (words: string[]) => [...words, ...tail()];
 		for (const own of [
-			['--dangerously-skip-permissions', ...modelArgs('claude', { model: 'claude-opus-5-6', effort: 'high' })],
-			['--model', 'claude-opus-5-6', '--effort', 'medium', '--dangerously-skip-permissions'],
+			['--dangerously-skip-permissions', ...modelArgs('claude', { model: 'claude-opus-5-5', effort: 'high' })],
+			['--model', 'claude-opus-5-5', '--effort', 'medium', '--dangerously-skip-permissions'],
 			[...permissionArgs(['--dangerously-skip-permissions'], 'auto').slice(2)]
 		]) {
 			expect(claude(...added(own))).toEqual({ args: own });

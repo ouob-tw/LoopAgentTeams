@@ -128,7 +128,7 @@ async function running(client: 'claude' | 'codex', status = 'listening') {
 		{ workspace_id: 'wP', cwd: binding.workspace, pane_id: pane },
 		{ workspace_id: 'wP', cwd: binding.workspace, pane_id: `wP:shell${n}` }
 	]);
-	lastTurn(binding.session_id, { model: client === 'codex' ? 'gpt-6.1-sol' : 'claude-opus-5-6', effort: 'medium', time: '2026-10-14T09:00:00Z' });
+	lastTurn(binding.session_id, { model: client === 'codex' ? 'gpt-6.1-sol' : 'claude-opus-5-5', effort: 'medium', time: '2026-10-14T09:00:00Z' });
 	await fixture.refresh(cookie);
 	return { id: binding.session_id, name: binding.hcom_name, workspace: binding.workspace, pane, self };
 }
@@ -201,7 +201,7 @@ test('a listening Claude is stopped, seen gone, and resumed by session with --mo
 		open: true,
 		pane: target.pane,
 		to: { model: 'claude-sonnet-5-6', effort: 'high' },
-		from: { model: 'claude-opus-5-6', effort: 'medium' }
+		from: { model: 'claude-opus-5-5', effort: 'medium' }
 	});
 	expect(typed()).toEqual([]);
 	expect(kills()).toEqual([['kill', target.name]]);
@@ -246,7 +246,7 @@ test('a Claude that is working, blocked, gone, in the board\'s own pane, or whos
 
 test('a Claude started with an explicit model can still switch its model: Claude takes the last --model', async () => {
 	const target = await running('claude');
-	launchArgs(target.id, ['--model', 'claude-opus-5-6']);
+	launchArgs(target.id, ['--model', 'claude-opus-5-5']);
 	hcomPlan({ agents: [target.self], resumed: agent(target.name, target.id) });
 	expect((await offer(target.id)).lock).toBe(null);
 
@@ -965,7 +965,7 @@ test('a wake of a Codex started with an explicit model refuses a model change an
 
 test('a wake with a new model and the effort kept carries the latest turn\'s effort, or nothing when it is not known', async () => {
 	const claude = await ended('claude');
-	lastTurn(claude.id, { model: 'claude-opus-5-6', effort: 'xhigh', time: '2026-10-14T09:00:00Z' });
+	lastTurn(claude.id, { model: 'claude-opus-5-5', effort: 'xhigh', time: '2026-10-14T09:00:00Z' });
 	const codex = await ended('codex');
 	lastTurn(codex.id, { model: 'gpt-6.1-sol', effort: 'low', time: '2026-10-14T09:00:00Z' });
 	const unknown = await ended('claude');
@@ -997,9 +997,9 @@ test('a switch waits for the next turn, then clears when it took and says so whe
 	const applied = { time: '2026-10-14T10:00:00.000Z', to: { model: 'claude-haiku-5-5', effort: 'low' } };
 	expect(switchCheck(null, null)).toBe(null);
 	expect(switchCheck(applied, null)).toBe('waiting');
-	expect(switchCheck(applied, { model: 'claude-opus-5-6', effort: 'high', time: '2026-10-14T09:59:00Z' })).toBe('waiting');
+	expect(switchCheck(applied, { model: 'claude-opus-5-5', effort: 'high', time: '2026-10-14T09:59:00Z' })).toBe('waiting');
 	expect(switchCheck(applied, { model: 'claude-haiku-5-5', effort: 'low', time: '2026-10-14T10:01:00Z' })).toBe('took');
-	expect(switchCheck(applied, { model: 'claude-opus-5-6', effort: 'low', time: '2026-10-14T10:01:00Z' })).toBe('missed');
+	expect(switchCheck(applied, { model: 'claude-opus-5-5', effort: 'low', time: '2026-10-14T10:01:00Z' })).toBe('missed');
 	// What was kept is not compared.
 	expect(switchCheck({ ...applied, to: { model: null, effort: 'low' } }, { model: 'x', effort: 'low', time: '2026-10-14T10:01:00Z' })).toBe('took');
 });

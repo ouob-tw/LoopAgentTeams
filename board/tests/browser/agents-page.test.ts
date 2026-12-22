@@ -703,12 +703,12 @@ test.skipIf(!CHROME)('after a switch the parts show what it sent until the resum
 		resumed: { name: 'lino', session_id: 's-link', status: 'listening', launch_context: { pane_id: 'wA:p-new' } },
 		resumedHerdr: { ...LINKED, pane_id: 'wA:p-new', tab_id: 'wA:t-new' }
 	});
-	current('claude-opus-5-6', 'medium', '2026-10-19T09:00:00.000Z');
+	current('claude-opus-5-5', 'medium', '2026-10-19T09:00:00.000Z');
 	await fixture.refresh(cookie);
 	try {
 		await visit(1280, '?agent=s-link');
-		await tab.until(`${pickable('model')} && document.querySelector(${JSON.stringify(part('model'))}).title.includes('claude-opus-5-6')`, 'the latest turn');
-		await pickSetting('model', 'claude-sonnet-5-6');
+		await tab.until(`${pickable('model')} && document.querySelector(${JSON.stringify(part('model'))}).title.includes('claude-opus-5-5')`, 'the latest turn');
+		await pickSetting('model', 'claude-sonnet-5-5');
 		await click(APPLY);
 		await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
 		await click('.dock [data-action="confirm-switch"]');
@@ -716,16 +716,16 @@ test.skipIf(!CHROME)('after a switch the parts show what it sent until the resum
 		expect(hcomCalls().map((args) => args[0])).toEqual(['kill', 'r']);
 
 		// Back, and no turn yet: what the switch sent, the effort the one before used.
-		await tab.until(`document.querySelector(${JSON.stringify(part('model'))})?.title.includes('claude-sonnet-5-6')`, 'the model sent');
+		await tab.until(`document.querySelector(${JSON.stringify(part('model'))})?.title.includes('claude-sonnet-5-5')`, 'the model sent');
 		expect(await partTitle('model')).toContain('已送出切換，等下一回合確認');
 		expect(await partTitle('effort')).toContain('medium');
 		expect(await tab.eval(`document.querySelector(${JSON.stringify(part('model'))}).classList.contains('waiting')`)).toBe(true);
 
 		// Its first turn after the switch, which the conversation's live feed reads: that turn now.
-		current('claude-sonnet-5-6', 'medium', new Date(Date.now() + 1000).toISOString());
+		current('claude-sonnet-5-5', 'medium', new Date(Date.now() + 1000).toISOString());
 		record('s-link', ['你好', '好的', '繼續', '收到']);
 		await tab.until(`!document.querySelector(${JSON.stringify(part('model'))}).title.includes('等下一回合確認')`, 'the new turn');
-		expect(await partTitle('model')).toContain('claude-sonnet-5-6');
+		expect(await partTitle('model')).toContain('claude-sonnet-5-5');
 	} finally {
 		rmSync(join(fixture.dir, 'transcripts', 's-link.current.json'), { force: true });
 		setHerdr(AGENTS);
@@ -793,7 +793,7 @@ test.skipIf(!CHROME)('繼續切換 asks first and resumes an unfinished switch; 
 	try {
 		await visit(390, '?agent=s-link');
 		await tab.until(pickable('model'), 'the switch parts');
-		await pickSetting('model', 'claude-sonnet-5-6');
+		await pickSetting('model', 'claude-sonnet-5-5');
 		await click(APPLY);
 		await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
 		await click('.dock [data-action="confirm-switch"]');
@@ -809,7 +809,7 @@ test.skipIf(!CHROME)('繼續切換 asks first and resumes an unfinished switch; 
 		await click('.dock [data-action="confirm-continue"]');
 		await tab.until(`document.querySelector('.dock')?.innerText.includes('已繼續切換 lino')`, 'the continue notice');
 		expect(hcomCalls().map((args) => args[0])).toEqual(['kill', 'r', 'r']);
-		expect(hcomCalls()[2]).toContain('claude-sonnet-5-6');
+		expect(hcomCalls()[2]).toContain('claude-sonnet-5-5');
 		await fixture.refresh(cookie);
 		await tab.until(`${pickable('effort')} && document.querySelector(${JSON.stringify(BOX)})?.disabled === false`, 'the page as usual');
 
