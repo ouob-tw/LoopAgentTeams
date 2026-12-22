@@ -14,7 +14,7 @@ import { reviewFrom, type Review } from '../board/review.ts';
 import { unattendedFrom, type UnattendedSettings, type UnattendedView } from '../board/unattended.ts';
 import type { BoardConfig } from './config.ts';
 import { parseJsonOutput, runCommand } from './external.ts';
-import type { FileCache } from './read-cache.ts';
+import { CACHE_MAX_AGE_MS, type FileCache } from './read-cache.ts';
 
 type HelperList =
 	| { ok: true; controllers: HelperController[] }
@@ -646,24 +646,54 @@ export async function writePreauth(
 
 type HelperUnattended = { ok: true; views: Map<string, { view: UnattendedView; files: string[] }> } | { ok: false; reason: string };
 
+/** One controller's entry as `board unattended` prints it. */
+export type UnattendedEntry = { session_id: string; status?: unknown; files?: unknown; ends_at?: unknown; review?: unknown };
+
+/** How long what was printed of a controller may be kept while its files stay as they are: not past
+ *  the end of its grant. Null for one that was not read whole or names no files. */
+function unattendedMaxAge(entry: UnattendedEntry, now: number): number | null {
+	if (entry.status !== 'ok' || !Array.isArray(entry.files) || !entry.files.length) return null;
+	if ((entry.review as { state?: unknown } | undefined)?.state === 'error') return null;
+	if (typeof entry.ends_at !== 'string') return CACHE_MAX_AGE_MS;
+	const left = Date.parse(entry.ends_at) - now;
+	return Number.isNaN(left) ? null : Math.min(CACHE_MAX_AGE_MS, left);
+}
+
 /** These controllers' unattended mode and grant, by session ID, in one run of the helper, with the
- *  files each depends on, for the board to watch. */
-export async function readUnattended(config: BoardConfig, controllers: { workspace: string; sessionId: string }[]): Promise<HelperUnattended> {
-	if (!controllers.length) return { ok: true, views: new Map() };
+ *  files each depends on, for the board to watch. With `cache`, a controller whose files have not
+ *  changed is not asked for again: the helper starts two programs for each. */
+export async function readUnattended(config: BoardConfig, controllers: { workspace: string; sessionId: string }[], cache?: FileCache<UnattendedEntry>): Promise<HelperUnattended> {
+	const startedAt = Date.now();
+	const keyOf = (controller: { workspace: string; sessionId: string }) => `${controller.workspace}\n${controller.sessionId}`;
+	cache?.keepOnly(controllers.map(keyOf));
+	const kept = new Map(controllers.flatMap((controller) => {
+		const hit = cache?.get(keyOf(controller), startedAt);
+		return hit ? [[controller.sessionId, hit] as const] : [];
+	}));
+	const files = (value: unknown) => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []);
+	const views = (entries: UnattendedEntry[]): HelperUnattended => ({ ok: true, views: new Map(entries.map((entry) => [entry.session_id, { view: unattendedFrom(entry), files: files(entry.files) }])) });
+	const asked = controllers.filter((controller) => !kept.has(controller.sessionId));
+	if (!asked.length) return views([...kept.values()]);
 	const read = await run(config, [
 		'unattended',
 		`--seconds=${config.helperTimeoutMs / 2000}`,
-		...controllers.flatMap((controller) => [`--workspace=${controller.workspace}`, `--session-id=${controller.sessionId}`])
+		...asked.flatMap((controller) => [`--workspace=${controller.workspace}`, `--session-id=${controller.sessionId}`])
 	]);
 	const parsed = parseJsonOutput<{ unattended?: unknown; reason?: unknown } | null>(read, '輔助工具的輸出不是 JSON');
 	if (!parsed.ok) return parsed;
 	const entries = parsed.value?.unattended;
-	const usable = (entry: unknown): entry is { session_id: string; files?: unknown } => typeof (entry as { session_id?: unknown })?.session_id === 'string';
+	const usable = (entry: unknown): entry is UnattendedEntry => typeof (entry as { session_id?: unknown })?.session_id === 'string';
 	if (read.failure || !Array.isArray(entries) || !entries.every(usable)) {
 		return { ok: false, reason: textOrNull(parsed.value?.reason) ?? read.failure ?? '輔助工具的輸出缺少無人模式' };
 	}
-	const files = (value: unknown) => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []);
-	return { ok: true, views: new Map(entries.map((entry) => [entry.session_id, { view: unattendedFrom(entry), files: files(entry.files) }])) };
+	if (cache) {
+		for (const controller of asked) {
+			const entry = entries.find((one) => one.session_id === controller.sessionId);
+			const maxAgeMs = entry ? unattendedMaxAge(entry, startedAt) : null;
+			if (entry && maxAgeMs !== null) cache.set(keyOf(controller), entry, files(entry.files), startedAt, maxAgeMs);
+		}
+	}
+	return views([...kept.values(), ...entries]);
 }
 
 /** What a write through lat-unattended answers: `ok`, or why not with the tool's own status. */
