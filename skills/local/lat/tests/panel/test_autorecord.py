@@ -442,7 +442,7 @@ class ConsentClassTests(AutoRecordTestCase):
         self.record("Q1", 2, "subject: none")
         other = self.bind("ctl-b", "s-b", "project-b")
         other.write_text(TEXT)
-        (self.root / "project-b/.lat/decisions").mkdir()
+        (self.root / "project-b/.lat/decisions").mkdir(exist_ok=True)
         (self.root / "project-b/.lat/decisions/Q3.md").write_text(PENDING.format(id="Q3", revision=1) + "- subject: none\n")
         listed = {item["hcom_name"]: item for item in self.board("list")["controllers"]}
         self.assertEqual([item["consent_class"] for item in listed["ctl-b"]["questions"]], ["ordinary"])
@@ -497,11 +497,15 @@ class LineAgentAnswerTests(AutoRecordTestCase):
         submit = json.loads(self.journal().splitlines()[self.journal_line("batch-submit") - 1])
         self.assertEqual((submit["answer_via"], submit["consent_class"], submit["owner_consent"]), ("line", "consent", True))
 
-    def test_an_unclassified_question_is_answered_with_consent_even_without_a_record(self):
+    def test_an_unclassified_question_without_a_record_is_written_with_consent_and_held(self):
         self.decision("Q3").unlink()
         result = self.answer(self.questions, "Q3", 1, "--text", "想法", *self.via("line-4", "unclassified", "--owner-consent"))
-        self.assertEqual((result["status"], result["recorded"]), ("submitted", False))
-        self.assertIn("sent by 經 LINE agent (request ID line-4)", self.message())
+        # Written, and said to be held: without a record nobody knows which session asked
+        # (ouob-tw/LoopAgentTeams-work#1013), so no controller is told.
+        self.assertEqual((result["status"], result["recorded"], result["notified"]), ("submitted", False, False))
+        self.assertIn("答覆保留待送", result["reason"])
+        self.assertIn("答覆：想法", self.questions.read_text())
+        self.assertEqual(self.calls(), [])
 
     def test_a_class_that_changed_since_it_was_shown_is_refused_either_way(self):
         before = self.questions.read_text()

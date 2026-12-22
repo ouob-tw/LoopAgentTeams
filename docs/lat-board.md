@@ -204,6 +204,8 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 
 回答待決題時，輔助工具在寫入答案的同一次讀取中再核對一次題號、版本與分類：分類已和 `consentClass` 不同就拒絕，帶了同意標記也一樣。
 
+答案寫入了但主控沒收到通知時，回應仍是 200 `status: "submitted"`，另有 `notified: false`、`outcome: "answered_with_problems"`、`problems` 含 `notify_failed`，`reason` 是原因；例如題目沒有待決紀錄、無法確認是哪個 session 問的，答覆會保留待送（`reason` 以「答覆保留待送」結尾）。請求紀錄照樣是 `done`、200，所以要看 `notified` 才知道主控有沒有收到。通行證不能重新通知，請告訴擁有者到看板按「重新通知」或直接告訴主控。
+
 這張通行證另外會回的錯誤（接口原本的回應不變）：
 
 | 狀態 | 代碼 | 意思 |
