@@ -431,8 +431,8 @@ def controller_bindings(herdr_workspace=None, *, config_dir=None, include_inacti
                 binding = {**binding, "session_status": "inactive"}
         except (OSError, ValueError):
             pass
-        # The watcher renews this every minute; board pages must not reload for it.
-        kept.append({key: value for key, value in binding.items() if key != CONFIRMED})
+        # Only the current location belongs on the board. Keep launch and poll metadata internal.
+        kept.append({key: value for key, value in binding.items() if key not in ("launch_pane", CONFIRMED)})
     return kept
 
 
