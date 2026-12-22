@@ -863,15 +863,15 @@ bun run board resident remove <id>
 
 `service` 是 systemd 使用者服務；指令是參數陣列，不經 shell，執行檔寫完整路徑。同一個 `id` 再 `add` 一次是更新。登記檔壞掉或權限不是 0600 時，只有它自己的卡片顯示錯誤。
 
-**狀態指令**在 5 秒內印出一份 JSON 並以 0 結束（服務停著時也一樣）；暫停與恢復指令存下要求就以 0 結束，10 秒內。時間一律 UTC（`2026-01-02T03:04:05Z`），看板顯示台灣時間。`null` 表示 agent 無法得知。
+**狀態指令**在 5 秒內印出一份 JSON 並以 0 結束（服務停著時也一樣）；暫停與恢復指令存下要求就以 0 結束，10 秒內。時間一律 UTC（`2026-01-02T03:04:05Z`），看板顯示台灣時間。`null` 表示 agent 無法得知；只有 `since`、`waiting`、`model`、`lastDoneAt`、各連線的 `since`，以及 `recent` 每筆的 `draft`、`ms`、`failure` 可以是 `null`。`activity` 為 `blocked` 時 `reason` 與 `retryAt` 都要有值，否則卡片顯示「無法讀取」。
 
 ```json
 {
   "version": 1,
   "activity": "idle | working | blocked",
   "since": "UTC 時間或 null",
-  "reason": "quota | login（只在 blocked）",
-  "retryAt": "UTC 時間或 null（只在 blocked）",
+  "reason": "quota | login（只在 blocked，必填）",
+  "retryAt": "UTC 時間（只在 blocked，必填）",
   "paused": false,
   "waiting": 0,
   "needsYou": { "drafts": [1, 2], "gaveUp": 0 },

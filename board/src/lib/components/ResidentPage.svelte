@@ -68,10 +68,10 @@
 		{/if}
 
 		<div class="buttons">
-			{#if !status || status.paused}
+			{#if status?.paused}
 				<button type="button" data-action="resume" disabled={busy !== null || testing} onclick={() => act('resume')}>▶ {busy === 'resume' ? '恢復中…' : '恢復'}</button>
 			{/if}
-			{#if !status?.paused}
+			{#if status && !status.paused}
 				<button type="button" data-action="pause" disabled={busy !== null || testing} onclick={() => act('pause')}>‖ {busy === 'pause' ? '暫停中…' : '暫停'}</button>
 			{/if}
 			<button type="button" data-action="restart" disabled={busy !== null || testing || view.serviceActive === null} onclick={() => act('restart')}
@@ -185,12 +185,13 @@
 		color: var(--muted);
 	}
 	details {
-		margin-left: auto;
+		flex-basis: 100%;
 	}
 	summary {
 		min-height: 44px;
 		display: flex;
 		align-items: center;
+		justify-content: flex-end;
 		color: var(--accent);
 	}
 	.ok {
@@ -207,5 +208,10 @@
 	}
 	.muted {
 		color: var(--muted);
+	}
+	@media (max-width: 760px) {
+		.resident {
+			padding-inline: 13px;
+		}
 	}
 </style>
