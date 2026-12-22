@@ -89,7 +89,8 @@ class RecordedTests(AutoRecordTestCase):
         self.assertIn("- 答覆：想法\n", self.decision("Q3").read_text())
         self.assertNotIn("## 答覆", self.decision("Q2").read_text())
         [binding] = self.core.list_bindings(config_dir=self.config)
-        self.core.send_pending_notification(self.questions, binding, state_dir=self.state, env=self.env)
+        self.core.send_pending_notification(self.questions, binding, state_dir=self.state,
+                                            config_dir=self.config, env=self.env)
         message = self.message()
         self.assertIn('Q1 r2: answer "A. 合併到 dev，不推送"; Q3 r1: answer "想法"', message)
         self.assertIn('Q2 r1: answer "封存"; not recorded: decision record is not pending '

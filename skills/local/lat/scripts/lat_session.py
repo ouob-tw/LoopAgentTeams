@@ -266,6 +266,18 @@ def board_unbind(sid):
         print(f'Retired, but board unbinding failed: {error!r}', file=sys.stderr)
 
 
+def own_name(client, sid, workspace, name):
+    """The name for this session's files: its HCOM name, unless another session's files have it. HCOM can
+    give a controller's old name to someone else, and `/clear` starts a new session under the same one."""
+    try:
+        bindings = _bindings()
+        taken = bindings.claimants(bindings.controller_questions_path(workspace, name)) - {(client, sid)}
+    except (ImportError, OSError, ValueError) as error:
+        print(f'Names of other controllers were not checked: {error}', file=sys.stderr)
+        return name
+    return f's{sid[-8:]}-{name}' if taken else name
+
+
 def user_close(path, record):
     """End an active controller under its session lock."""
     if record.get('status') != 'active':
@@ -318,19 +330,24 @@ def session_change(args, sid, path):
         duty = lat_duty.checked(*pair) if pair != (None, None) else None
         workspace = args.workspace.resolve(strict=True)
         if record.get('status') != 'active':
-            from lat_unattended_start import prepare
-            agent = os.environ.get('HCOM_INSTANCE_NAME', sid)
+            called = os.environ.get('HCOM_INSTANCE_NAME', sid)
             new_record = dict(version=2, client=args.client, session_id=sid, status='active',
-                              workspace=str(workspace), agent=agent)
+                              workspace=str(workspace), agent=called)
             if args.client == 'agy' and (process := agy_process()):
                 new_record['process'] = process
-            try:
-                prepare(path, new_record, not record)
-            except (OSError, ValueError) as error:
-                print(f'無法套用無人啟動設定，先以人工確認開始：{error}', file=sys.stderr)
-            number, ledger = lat_ledger.activate(workspace, sid, agent, args.integration_branch)
-            record = dict(new_record, round=number, ledger=ledger, started_at_utc=lat_ledger.now())
-            write(path, record)
+            from lat_ask import locked
+            from lat_unattended_start import prepare
+            with locked(path.parent / 'names'):  # Two sessions activating at once must not both take a name.
+                agent = own_name(args.client, sid, workspace, called)
+                if agent != called:
+                    new_record.update(agent=agent, hcom_name=called)
+                try:
+                    prepare(path, new_record, not record)
+                except (OSError, ValueError) as error:
+                    print(f'無法套用無人啟動設定，先以人工確認開始：{error}', file=sys.stderr)
+                number, ledger = lat_ledger.activate(workspace, sid, agent, args.integration_branch)
+                record = dict(new_record, round=number, ledger=ledger, started_at_utc=lat_ledger.now())
+                write(path, record)
             clear_start(path)
             activation_setup(workspace, sid)
         elif record['workspace'] != str(workspace):

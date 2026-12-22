@@ -612,7 +612,7 @@ def notify_controller(questions_path, *, config_dir=None, state_dir=None):
     if binding is None:
         return {"status": "failed", "reason": "no LAT controller is bound to this questions file"}
     send = send_pending_notification if pending else _send_notification
-    ok, reason = send(questions_path, binding, state_dir=state_dir)
+    ok, reason = send(questions_path, binding, state_dir=state_dir, config_dir=config_dir)
     if not ok:
         return {"status": "failed", "reason": reason}
     return {"status": "delivered" if reason == "delivered" else "no_pending"}

@@ -702,6 +702,33 @@ class BoardBinding(unittest.TestCase):
         items = data if isinstance(data, list) else next(v for v in data.values() if isinstance(v, list))
         return [item.get('hcom_name') or item.get('name') for item in items]
 
+    def test_second_session_under_a_recorded_name_gets_its_own_files(self):
+        self.in_herdr()
+        for held in ('active', 'delivered'):
+            with self.subTest(held=held):
+                self.env['CODEX_THREAD_ID'] = f'session1-{held}'
+                self.env['HCOM_INSTANCE_NAME'] = name = f'ctl-{held}'
+                second = f'ssession2-{name}'
+                for owner in (name, second):  # As in in_herdr: a held lock keeps real watchers out.
+                    folder = self.home / '.lat/v2/watch' / owner
+                    folder.mkdir(parents=True, exist_ok=True)
+                    lock = (folder / 'run.lock').open('a')
+                    self.addCleanup(lock.close)
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                self.cli_full('activate')
+                if held == 'delivered':
+                    self.cli_full('deactivate')
+                self.env['CODEX_THREAD_ID'] = f'a-{held}-session2'
+                record = json.loads(Path(self.cli_full('activate').stdout.split()[-1]).read_text())
+                self.assertEqual((record['agent'], record['hcom_name']), (second, name))
+                bound = self.bound()
+                self.assertEqual([Path(bound[sid]['questions_path']).name for sid in
+                                  (f'session1-{held}', f'a-{held}-session2')], [f'{name}.md', f'{second}.md'])
+                # Its own name again is no claim by another session.
+                self.env['CODEX_THREAD_ID'] = f'session1-{held}'
+                record = json.loads(Path(self.cli_full('activate').stdout.split()[-1]).read_text())
+                self.assertEqual((record['agent'], 'hcom_name' in record), (name, False))
+
     def test_inside_herdr_activate_keeps_binding_after_deactivate_until_board_close(self):
         self.in_herdr()
         self.cli_full('activate')

@@ -15,6 +15,11 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
 import lat
 
+sys.path.insert(0, str(SCRIPTS.parent / 'herdr-panel'))
+import bindings
+import board
+import questions
+
 
 class Watch(unittest.TestCase):
     def setUp(self):
@@ -42,7 +47,7 @@ class Watch(unittest.TestCase):
         # HCOM acts for the controller only under a name its session holds now.
         mine = called(a for a in self.agents if a['session_id'] == 'sid' or '/brain/sid/' in (a.get('transcript_path') or ''))
         for asked in ([args[-1]] if args[-2:-1] == ['--name'] else []) + (
-                [args[args.index('--name') + 1], args[2][1:]] if args[:2] == ['hcom', 'send'] else []):
+                [args[args.index('--name') + 1], args[2][1:]] if args[:2] == ['hcom', 'send'] and '--name' in args else []):
             if asked not in names:
                 raise subprocess.CalledProcessError(1, args, '', f"Error: Instance '{asked}' not found.")
             if args[1] in ('term', 'send'):
@@ -50,7 +55,7 @@ class Watch(unittest.TestCase):
         if args[0] == 'gh':
             self.assertEqual(args, ['gh', 'issue', 'view', '1', '--json', 'body,state,labels'])
             out = '{"body":"- [ ] test"}'
-        elif args[:3] == ['hcom', 'list', '--json'] and args[3:] in ([], args[-2:]):
+        elif args[:3] == ['hcom', 'list', '--json'] and (args[3:4], len(args)) in (([], 3), (['--name'], 5)):
             out = json.dumps(self.agents)
         elif args[:2] == ['hcom', 'events']:
             self.assertEqual(args[-3:-1], ['--full', '--name'])
@@ -68,6 +73,13 @@ class Watch(unittest.TestCase):
                 else:
                     self.assertEqual(args[4:-3], ['--last', '1'])
             out = '\n'.join(map(json.dumps, self.events))
+        elif args[:2] == ['hcom', 'send'] and args[4] == 'lat-panel':
+            self.assertEqual(args[3:-1], ['--from', 'lat-panel', '--intent', 'inform', '--json', '--'])
+            target = next((a for a in self.agents if args[2] in ('@' + a['name'], f"@{a.get('base_name')}")), None)
+            if not target:
+                return subprocess.CompletedProcess(args, 1, '', f'Error: No active agent for {args[2]}')
+            target['unread_count'] = target.get('unread_count', 0) + 1
+            out = json.dumps(dict(delivered_to=[target['name']]))
         elif args[:2] == ['herdr', 'pane']:
             return self.fake_pane(args)
         elif args[:2] == ['hcom', 'term'] and args[2] != 'inject':
@@ -297,6 +309,42 @@ class Watch(unittest.TestCase):
                 self.assertEqual(self.tick(60), [['term', 'inject', 'renamed', '<hcom>', '--enter', '--name', 'renamed']])
                 self.assertTrue((self.watch / 'owner/state.json').exists())
                 self.assertFalse((self.watch / 'renamed/state.json').exists())
+
+    def test_answer_lands_with_the_resumed_agy_and_its_unread_message_wakes_it(self):
+        for taken in (False, True):
+            with self.subTest(taken=taken):
+                self.setUp()
+                controller = self.renamed(taken)
+                bindings.bind_controller('owner', 'agy', 'sid', self.root, 'w', 't', 'p')
+                file = self.root / '.lat/questions/owner.md'
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text('## Why?\nQ1 · r1 · 待答\n\nSay.\n\n答覆：\n\n- [ ] 送出\n')
+                section, = questions.parse_questions(file.read_text())
+                away = [a for a in self.agents if a['name'] == 'owner']
+                here, self.agents = self.agents, away
+                before = [a['unread_count'] for a in away]
+                result = board.answer_and_notify(
+                    file, 'Q1', 1, questions.question_section_sha256(section), text='Because')
+                self.assertEqual((result['status'], result['notified']), ('submitted', False))
+                self.assertIn('No active agent for @owner', result['reason'])
+                self.agents = here
+                self.assertEqual(self.tick(60), [])  # Nothing unread yet, so nothing to wake it for.
+                self.assertEqual(board.notify_controller(file), dict(status='delivered'))
+                self.assertEqual(controller['unread_count'], 1)
+                self.assertEqual([a['unread_count'] for a in away], before)
+                self.assertEqual(self.tick(60), [['term', 'inject', 'renamed', '<hcom>', '--enter', '--name', 'renamed']])
+
+    def test_pause_of_the_same_session_id_in_another_client_does_not_silence_a_wake(self):
+        self.agy_owner()
+        self.tick()
+        self.agents[0]['unread_count'] = 1
+        folder = self.root / 'lat/hcom-paused'
+        folder.mkdir(parents=True)
+        pause = dict(session_id='sid', hcom_name='foreign', client='claude', pane=None, paused_at='2026-12-13T00:00:00Z')
+        (folder / 'sid.json').write_text(json.dumps(pause))
+        self.assertEqual(self.tick(60)[0][3], '<hcom>')
+        (folder / 'sid.json').write_text(json.dumps(dict(pause, client='agy')))
+        self.assertEqual(self.tick(600), [])
 
     def test_agy_away_for_hours_is_still_woken_once_it_is_back(self):
         # agy reports no resume, so nothing would start another watcher before its first prompt.

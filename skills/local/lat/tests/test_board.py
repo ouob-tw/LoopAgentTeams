@@ -27,9 +27,11 @@ class Board(unittest.TestCase):
         shim = self.root / 'hcom'
         shim.write_text("""#!/bin/sh
 if test "$#" = 2 && test "$1 $2" = "list --json"; then cat "$HOME/hcom-list.json"; exit; fi
-test "$#" = 9 && test "$1 $2 $3 $4 $5 $6 $7 $8" = "send @orch --from lat-panel --intent inform --json --" || exit 91
+test "$#" = 9 && test "$1 $3 $4 $5 $6 $7 $8" = "send --from lat-panel --intent inform --json --" || exit 91
+name="${2#@}"
+grep -q "\\"name\\": \\"$name\\"" "$HOME/hcom-list.json" || { echo "No active agent for $2" >&2; exit 1; }
 case "$9" in "Questions file changed: $HOME/.lat/questions/orch.md."*) ;; *) exit 92 ;; esac
-echo '{"delivered_to":["orch"]}'
+echo "{\\"delivered_to\\":[\\"$name\\"]}"
 """)
         shim.chmod(0o755)
         listing = self.root / "agents.json"

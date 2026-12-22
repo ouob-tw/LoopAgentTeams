@@ -20,6 +20,8 @@ HCOM_SHIM = """#!/usr/bin/env python3
 import json, os, pathlib, sys
 root = pathlib.Path(os.environ["LAT_TEST_HCOM_DIR"])
 if sys.argv[1] == "list":
+    if sys.argv[2:] != ["--json"]:
+        sys.exit("unexpected list arguments")
     print((root / "agents.json").read_text())
     sys.exit()
 with (root / "calls.jsonl").open("a") as log:
@@ -491,6 +493,8 @@ class NotificationTests(BoardTestCase):
                 self.assertEqual(self.calls()[-1][1], "@renamed")
 
     def test_answer_reaches_an_agy_controller_hcom_lists_without_a_session(self):
+        next(Path(self.env["XDG_STATE_HOME"]).glob("lat2/sessions/claude-s-a.json")).unlink()
+        write_session(self.env["XDG_STATE_HOME"], self.root / "project-a", "s-a", "ctl-a", client="agy")
         self.core.bind_controller("ctl-a", "agy", "s-a", self.root / "project-a", "ws-1", "tab-1", "pane-1",
                                   config_dir=self.config)
         self.list_agents(
@@ -511,6 +515,26 @@ class NotificationTests(BoardTestCase):
                 self.assertIn("No active agent for @ctl-a", result["reason"])
                 self.assertEqual(self.calls(), [])
                 self.assertTrue(self.pending())
+
+    def test_answer_stays_pending_while_two_sessions_claim_the_questions_file(self):
+        real = dict(name="renamed", tool="claude", session_id="s-a", status="listening")
+        for other in ("a-first", "z-last"):  # Bindings are read in session order.
+            for present in (True, False):
+                with self.subTest(other=other, present=present):
+                    self.questions.write_text(FOUR_KINDS)
+                    self.bind("ctl-a", other, "project-a")
+                    stranger = dict(name="ctl-a", tool="claude", session_id=other, status="listening")
+                    self.list_agents(stranger, *([real] if present else []))
+                    result = self.answer(self.questions, "Q3", 1, "--text", "想法")
+                    self.assertFalse(result["notified"])
+                    self.assertIn("2 controllers claim this questions file", result["reason"])
+                    self.assertEqual(self.calls(), [])
+                    self.assertTrue(self.pending())
+                    self.board("close-controller", "--session-id", other)
+                    self.list_agents(real)
+                    self.assertEqual(self.board("notify", "--questions", self.questions), {"status": "delivered"})
+                    self.assertEqual(self.calls()[-1][1], "@renamed")
+                    (self.hcom_dir / "calls.jsonl").unlink()
 
     def test_answer_for_a_questions_file_without_a_controller_reports_the_failure(self):
         self.core.unbind_controller("s-a", config_dir=self.config)
@@ -668,7 +692,7 @@ class DeliveredNotificationTests(BoardTestCase):
         [binding] = self.core.list_bindings(config_dir=self.config)
         self.assertEqual(
             self.core.send_pending_notification(
-                self.questions, binding, state_dir=self.state, env=self.env
+                self.questions, binding, state_dir=self.state, config_dir=self.config, env=self.env
             ),
             (True, "delivered"),
         )

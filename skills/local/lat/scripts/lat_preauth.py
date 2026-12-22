@@ -21,7 +21,7 @@ try:
     from lat_session import CLIENTS, session_path
 except ModuleNotFoundError:
     from lat import CLIENTS, session_path
-from _lat_common import run_cli, shared_lat_dir
+from _lat_common import hcom_name, run_cli, shared_lat_dir
 
 _UNSET = object()
 
@@ -507,7 +507,7 @@ def round_ledger(top, session):
 
 
 def session_name(top, session):
-    return next((r.get('agent') for r in session_records(top, session)
+    return next((hcom_name(r) for r in session_records(top, session)
                  if r.get('status') == 'active'), None) if session else None
 
 
@@ -1406,8 +1406,8 @@ def other_controllers(workspace, session, action_repo=None):
     own = session_name(workspace, session)
     others = []
     for top in filter(None, (workspace, action_repo)):
-        others.extend(r['agent'] for r in session_records(top) if r.get('status') == 'active'
-                      and r.get('agent') and r['agent'] != own)
+        others.extend(hcom_name(r) for r in session_records(top) if r.get('status') == 'active'
+                      and r.get('agent') and hcom_name(r) != own)
     return own, others
 
 

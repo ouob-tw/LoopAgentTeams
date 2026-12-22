@@ -139,6 +139,29 @@ def controller_questions_path(workspace, hcom_name):
     return shared_lat_dir(workspace) / QUESTIONS_DIR / f"{_safe_controller_name(hcom_name)}.md"
 
 
+def claimants(questions_path, *, config_dir=None):
+    """The ``(client, session ID)`` of every controller whose questions belong in this file.
+
+    A delivered controller keeps its binding, so it keeps its file too; closing it on the board
+    frees the file."""
+    key = _question_key(questions_path)
+    found = {
+        (item.get("client"), item["session_id"])
+        for item in controller_bindings(config_dir=config_dir, include_inactive=True)
+        if _question_key(item.get("questions_path", "")) == key
+    }
+    for path in session_path("codex", "sid").parent.glob("*.json"):
+        try:
+            record = json.loads(path.read_text())
+            if (record.get("version") == 2 and record.get("status") == "active"
+                    and f"{_safe_controller_name(record['agent'])}.md" == Path(key).name
+                    and _question_key(controller_questions_path(record["workspace"], record["agent"])) == key):
+                found.add((record["client"], record["session_id"]))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return found
+
+
 def bind_controller(
     hcom_name, client, session_id, workspace, herdr_workspace, herdr_tab, herdr_pane,
     *, same_launch=False, config_dir=None,
@@ -788,7 +811,7 @@ def _current_name(binding, env, timeout):
     return current
 
 
-def send_pending_notification(questions_path, binding, *, state_dir=None, env=None, timeout=10):
+def send_pending_notification(questions_path, binding, *, state_dir=None, config_dir=None, env=None, timeout=10):
     """Send one persisted notification; return ``(ok, reason)`` and clear on success."""
     state_path = _notification_path(state_dir)
     with _path_lock(state_path):
@@ -796,7 +819,7 @@ def send_pending_notification(questions_path, binding, *, state_dir=None, env=No
     if not pending:
         return True, "no pending notification"
     ok, reason = _send_notification(
-        questions_path, binding, state_dir=state_dir, env=env, timeout=timeout
+        questions_path, binding, state_dir=state_dir, config_dir=config_dir, env=env, timeout=timeout
     )
     if ok:
         clear_pending_notification(
@@ -851,7 +874,7 @@ def _notification_message(questions_key, owed, delivered):
     return " ".join(parts)
 
 
-def _send_notification(questions_path, binding, *, state_dir=None, env=None, timeout=10):
+def _send_notification(questions_path, binding, *, state_dir=None, config_dir=None, env=None, timeout=10):
     """Tell the bound controller to re-read its questions file; return ``(ok, reason)``.
 
     A delivery is noted with the submitted answers it covered.
@@ -864,8 +887,14 @@ def _send_notification(questions_path, binding, *, state_dir=None, env=None, tim
     env = os.environ if env is None else env
     deadline = time.monotonic() + timeout
     try:
+        claims = claimants(questions_path, config_dir=config_dir) | {(binding.get("client"), binding.get("session_id"))}
+        if len(claims) > 1:
+            # Whose question it was cannot be told, so nobody is sent the answer.
+            sessions = ", ".join(sorted(f"{client} {session}" for client, session in claims))
+            return False, (f"{len(claims)} controllers claim this questions file ({sessions}); "
+                           "close the one it does not belong to on the board, then notify again")
         target = _current_name(binding, env, timeout)
-    except (ValueError, KeyError, TypeError, AttributeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         return False, str(error) or repr(error)
     # Read before sending: an answer submitted while the message is under way is not covered.
     owed = _owed_answers(questions_path)

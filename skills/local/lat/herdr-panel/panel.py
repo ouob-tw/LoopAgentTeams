@@ -102,6 +102,8 @@ def notify_failure_text(reason, target):
         cause = f"{target} 不在線"
     elif binding_error_text(reason) == NO_BINDING:
         cause = NO_BINDING
+    elif "claim this questions file" in reason:
+        cause = "有多個主控共用這個問題檔，請先在看板關閉不屬於它的主控"
     elif "binding does not match" in reason:
         cause = "目前綁定的問題檔已不是這個檔案"
     else:

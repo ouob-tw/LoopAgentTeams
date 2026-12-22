@@ -42,11 +42,12 @@ function tools(): { path: string; wrapper: string } {
 		join(bin, 'fake.mjs'),
 		`import { appendFileSync, existsSync } from 'node:fs';
 const [name, ...args] = process.argv.slice(2);
+const listed = existsSync(${JSON.stringify(join(bin, 'closed'))}) ? [] : [{ name: 'grp-ctrl', tool: 'claude', session_id: 'session-ctrl', status: 'listening' }];
 appendFileSync(${JSON.stringify(join(bin, 'calls.jsonl'))}, JSON.stringify([name, ...args]) + '\\n');
 if (name === 'herdr' && args[1] === 'report-metadata' && existsSync(${JSON.stringify(join(bin, 'herdr-fails'))})) { console.error('pane_not_found'); process.exit(1); }
 else if (name === 'herdr') console.log(JSON.stringify(args[0] === 'plugin' ? { plugins: [{ plugin_id: 'lat.panel', enabled: true }] } : {}));
-else if (args[0] === 'list') console.log(JSON.stringify(existsSync(${JSON.stringify(join(bin, 'closed'))}) ? [] : [{ name: 'grp-ctrl', tool: 'claude', session_id: 'session-ctrl', status: 'listening' }]));
-else if (args[0] !== 'send' || existsSync(${JSON.stringify(join(bin, 'closed'))})) { console.error('No active agent for ' + args[1]); process.exit(1); }
+else if (args.join(' ') === 'list --json') console.log(JSON.stringify(listed));
+else if (args[0] !== 'send' || !listed.some(({ name }) => args[1] === '@' + name)) { console.error('No active agent for ' + args[1]); process.exit(1); }
 else console.log(JSON.stringify({ delivered_to: [args[1].slice(1)] }));
 `
 	);

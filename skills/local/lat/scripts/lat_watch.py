@@ -433,7 +433,8 @@ def paused(record):
             pause = read(path)
             if pause.get('session_id') == path.stem and pause.get('paused_at'):
                 # The controller goes by its session: another agent may hold its name by now.
-                own = pause['session_id'] == record['session_id']
+                own = (pause['session_id'] == record['session_id']
+                       and pause.get('client') in (None, record['client']))
                 if own or pause['hcom_name'] != record['agent']:
                     result.add(record['agent'] if own else pause['hcom_name'])
         except (OSError, ValueError, KeyError):
@@ -461,7 +462,9 @@ def monitor(args):
         except BlockingIOError:
             return
         state = read(path)
-        record = next((r for r in sessions(args.workspace.resolve()) if r['agent'] == owner), None)
+        records = [r for r in sessions(args.workspace.resolve()) if r['agent'] == owner]
+        # Records from before names were kept apart can share one: go on with the controller this state is of.
+        record = next((r for r in records if r['ledger'] == state.get('ledger')), records[0] if records else None)
         if not record:
             raise ValueError('No active controller in this workspace')
         if state.get('ledger') != record['ledger']:
