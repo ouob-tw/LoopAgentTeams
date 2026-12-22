@@ -229,6 +229,8 @@ def cmd_run(argv):
         print(json.dumps(empty_output(event)))
         return 0
     try:
+        # Preserve the client's environment. Host-guard compares shell overrides against
+        # the inherited HOME, HCOM_DIR and HERDR_* values.
         done = subprocess.run([sys.executable, args.script, *args.args], input=json.dumps(payload),
                               capture_output=True, text=True, timeout=args.timeout,
                               cwd=cwd if cwd and os.path.isdir(cwd) else None)
