@@ -123,6 +123,13 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
                                *args], cwd=self.tmp, env=self.env, capture_output=True,
                               text=True)
 
+    def install_host_problems(self):
+        source = REPO / 'skills/local/lat/scripts'
+        with mock.patch.object(sys, 'path', [str(source), *sys.path]), \
+                mock.patch.dict(os.environ, self.env, clear=True):
+            import lat_preauth
+            return lat_preauth.install_gate_problems(self.repo, 'HEAD')
+
     def bunx_args(self):
         return self.bunx_log.read_text().splitlines() if self.bunx_log.exists() else None
 
@@ -220,6 +227,120 @@ for name in args[args.index('--skill') + 1:args.index('--global')]:
                               SUITE], cwd=cwd, env=self.env, capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assert_installed(self.install('--skill', 'alpha'), ['alpha'])
+
+    def test_real_scoped_records_install_after_another_suite_covers_an_out_of_scope_change(self):
+        folder = 'skills/local/alpha'
+        panel = f'{folder}/tests/panel'
+        panel_command = 'uv run --no-project python -m unittest discover'
+        self.write(f'{panel}/test_panel.py', 'import unittest\n\nclass Panel(unittest.TestCase):\n'
+                                            '    def test_ok(self):\n        pass\n')
+        self.write('.suite-gate.json', json.dumps({'full_suites': [
+            {'cwd': folder, 'command': SUITE, 'depends_on': []},
+            {'cwd': panel, 'command': panel_command, 'depends_on': [f'{folder}/scripts/**', 'shared.txt']},
+        ]}))
+        self.write('shared.txt', 'shared\n')
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'register panel suite')
+
+        def run(cwd, command):
+            result = subprocess.run([sys.executable, str(GATE), 'run', '--purpose', 'release', '--', command],
+                                    cwd=self.repo / cwd, env=self.env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        run(panel, panel_command)
+        self.write(f'{folder}/SKILL.md', '---\nname: alpha\ndescription: revised\n---\n')
+        self.git('commit', '-qam', 'change only the parent suite scope')
+        run(folder, SUITE)
+        self.assert_installed(self.install('--skill', 'alpha'), ['alpha'])
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            registry = gate.load_registry(self.repo)
+            _, lacking = gate.lacking_folder_suites(self.repo, registry, [folder], 'HEAD')
+            self.assertEqual(lacking, [])
+            # The two consumers check different sources: the committed install target
+            # and the full working snapshot the installer is about to archive.
+            self.write(f'{panel}/test_panel.py', 'pass\n')
+            _, committed = gate.lacking_folder_suites(self.repo, registry, [folder], 'HEAD')
+            _, changed = gate.lacking_folder_suites(self.repo, registry, [folder])
+            self.assertEqual(committed, [])
+            self.assertEqual([(s['cwd'], why) for _, s, why in changed],
+                             [(folder, 'missing'), (panel, 'missing')])
+        self.git('restore', f'{panel}/test_panel.py')
+
+        self.write('shared.txt', 'changed dependency outside the installed folder\n')
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            _, lacking = gate.lacking_folder_suites(self.repo, registry, [folder])
+        self.assertEqual([(s['cwd'], result) for _, s, result in lacking], [(panel, 'missing')])
+
+    def test_legacy_whole_tree_records_still_match_a_suite_with_dependencies(self):
+        folder = 'skills/local/alpha'
+        self.write('.suite-gate.json', json.dumps({'full_suites': [
+            {'cwd': folder, 'command': SUITE, 'depends_on': ['shared.txt']},
+        ]}))
+        self.write('shared.txt', 'dependency\n')
+        self.record()
+        self.write('README.md', 'outside the suite scope\n')
+        self.assert_installed(self.install('--skill', 'alpha'), ['alpha'])
+        self.bunx_log.unlink()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            scoped = gate.fingerprint(self.repo / folder, [SUITE])
+        self.record(reusable=False, **scoped)
+        self.assert_refused(self.install('--skill', 'alpha'), 'the latest run of this content failed')
+        self.write('shared.txt', 'changed dependency\n')
+        self.assert_refused(self.install('--skill', 'alpha'), 'no run of this content')
+
+    def test_a_partial_suite_cannot_certify_files_outside_every_registered_scope(self):
+        folder = 'skills/local/alpha'
+        panel = f'{folder}/tests'
+        self.write('.suite-gate.json', json.dumps({'full_suites': [
+            {'cwd': panel, 'command': SUITE, 'depends_on': []},
+        ]}))
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            scoped = gate.fingerprint(self.repo / panel, [SUITE])
+        self.record(**scoped)
+        result = self.install('--skill', 'alpha')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIsNone(self.bunx_args())
+        self.assertIn('alpha: registered full-suite scopes do not cover every file', result.stderr)
+        self.assertNotIn('run --registered', result.stderr)
+
+    def test_scoped_pass_cannot_certify_an_unscoped_registration(self):
+        folder = 'skills/local/alpha'
+        registered = {'cwd': folder, 'command': SUITE, 'depends_on': ['shared.txt']}
+        self.write('.suite-gate.json', json.dumps({'full_suites': [registered]}))
+        self.write('shared.txt', 'dependency\n')
+        run = subprocess.run([sys.executable, str(GATE), 'run', '--purpose', 'release', '--', SUITE],
+                             cwd=self.repo / folder, env=self.env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.write('shared.txt', 'untested dependency change\n')
+        del registered['depends_on']
+        self.write('.suite-gate.json', json.dumps({'full_suites': [registered]}))
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'expand the scope')
+
+        def assert_refused_by_both():
+            problems, folders = self.install_host_problems()
+            self.assertIn(folder, folders)
+            self.assertTrue(any(f'skill folder {folder}' in p[1] for p in problems), problems)
+            self.assert_refused(self.install('--skill', 'alpha'), 'no run of this content')
+
+        ledger = self.state / 'ledger.jsonl'
+        records = [json.loads(line) for line in ledger.read_text().splitlines()]
+        with self.subTest(record_format='explicit scope'):
+            self.assertTrue(any('shared.txt' in (r.get('scope') or []) for r in records))
+            assert_refused_by_both()
+        for record in records:
+            record.pop('scope', None)
+        ledger.write_text(''.join(json.dumps(record) + '\n' for record in records))
+        with self.subTest(record_format='scope inferred from the old tree'):
+            assert_refused_by_both()
+
+    def test_install_host_checks_skills_in_the_target_commit_despite_a_local_rename(self):
+        folder = 'skills/local/alpha'
+        manifest = self.repo / folder / 'SKILL.md'
+        manifest.rename(manifest.with_name('SKILL.md.off'))
+        problems, folders = self.install_host_problems()
+        self.assertCountEqual(folders, [folder, 'skills/matt/beta'])
+        self.assertTrue(any(f'skill folder {folder}' in p[1] for p in problems), problems)
 
     def test_no_record_refuses_and_lists_the_suite_to_run(self):
         result = self.install()
