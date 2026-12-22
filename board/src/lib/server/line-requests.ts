@@ -5,9 +5,10 @@
 // end was never written (the board stopped meanwhile) stays `unknown`: it may or may not have run,
 // and is not run again.
 //
-// The board is the only writer. When the file is first read, a request older than 30 days keeps
-// only that its ID was used (`used` line: no request, no body): it is `expired`, and still never
-// run again.
+// The board is the only writer. A request older than 30 days keeps only that its ID was used, with
+// its route, times, status, hash and consent mark (`used` line: no request, no body): it is
+// `expired`, and still never run again. That is looked at when the file is first read and every hour
+// the board runs.
 import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -49,6 +50,9 @@ const loaded = new Map<string, Map<string, LineRequest>>();
 /** The state directories whose file may end with a line cut short: the next line starts on a new
  *  one, or it would be joined to the fragment and lost at the next start. */
 const ragged = new Set<string>();
+/** When each state directory's requests were last looked through for those past their 30 days. */
+const sweptAt = new Map<string, number>();
+const SWEEP_EVERY_MS = 60 * 60 * 1000;
 const path = (stateDir: string) => join(stateDir, LINE_REQUESTS_FILE);
 
 /** The same value with every object's keys in order, so two bodies that say the same hash alike. */
@@ -61,11 +65,16 @@ function ordered(value: unknown): unknown {
 export const requestHash = (action: string, body: unknown): string =>
 	createHash('sha256').update(`${action}\n${JSON.stringify(ordered(body))}`).digest('hex');
 
-/** The requests of this state directory, read from the file the first time. Throws when the file
- *  cannot be read: nothing may run under an ID the board cannot look up. */
-function requests(stateDir: string, now: number): Map<string, LineRequest> {
-	const known = loaded.get(stateDir);
-	if (known) return known;
+/** The lines that hold a request as it is now. */
+function linesOf(request: LineRequest): (Start | End | Used)[] {
+	const { id, action, time, hash, ownerConsent, endedAt, status } = request;
+	if (request.state === 'expired') return [{ kind: 'used', id, action, time, hash, ownerConsent, endedAt, status }];
+	const start: Start = { kind: 'start', id, action, time, hash, ownerConsent, request: request.request };
+	return request.state === 'done' ? [start, { kind: 'end', id, time: endedAt!, status: status!, body: request.body }] : [start];
+}
+
+/** Read the file into requests. Throws when it cannot be read. */
+function read(stateDir: string): Map<string, LineRequest> {
 	let text = '';
 	try {
 		text = readFileSync(path(stateDir), 'utf8');
@@ -74,7 +83,6 @@ function requests(stateDir: string, now: number): Map<string, LineRequest> {
 	}
 	if (text && !text.endsWith('\n')) ragged.add(stateDir);
 	const found = new Map<string, LineRequest>();
-	const rows: { raw: string; id: string | null; time: number }[] = [];
 	for (const raw of text.split('\n')) {
 		if (!raw.trim()) continue;
 		let line: Start | End | Used | null = null;
@@ -83,35 +91,49 @@ function requests(stateDir: string, now: number): Map<string, LineRequest> {
 		} catch {
 			// One cut short by a failed write: its request, if it was a start, never ran.
 		}
-		const id = line && typeof line.id === 'string' ? line.id : null;
-		rows.push({ raw, id, time: line ? Date.parse(line.time) : NaN });
-		if (!line || !id) continue;
+		if (!line || typeof line.id !== 'string') continue;
 		if (line.kind === 'start') {
 			// Taken by a board that has stopped since: unknown until an end line says otherwise.
-			found.set(id, { ...line, state: 'unknown', endedAt: null, status: null, body: null });
+			const { kind: _kind, ...kept } = line;
+			found.set(line.id, { ...kept, state: 'unknown', endedAt: null, status: null, body: null });
 		} else if (line.kind === 'end') {
-			const request = found.get(id);
+			const request = found.get(line.id);
 			if (request && request.state !== 'expired') Object.assign(request, { state: 'done', endedAt: line.time, status: line.status, body: line.body });
 		} else if (line.kind === 'used') {
-			found.set(id, { ...line, state: 'expired', request: null, body: null });
+			const { kind: _kind, ...kept } = line;
+			found.set(line.id, { ...kept, state: 'expired', request: null, body: null });
 		}
 	}
-	const old = [...found.values()].filter((request) => request.state !== 'expired' && now - Date.parse(request.endedAt ?? request.time) > RETENTION_MS);
-	if (old.length) {
-		const ids = new Set(old.map((request) => request.id));
-		const used = old.map(({ id, action, time, hash, ownerConsent, endedAt, status }): Used => ({ kind: 'used', id, action, time, hash, ownerConsent, endedAt, status }));
-		for (const request of old) Object.assign(request, { state: 'expired', request: null, body: null });
-		try {
-			// The used IDs first, in the order they were taken, then every line of the requests still kept.
-			const lines = [...used.map((line) => JSON.stringify(line)), ...rows.filter((row) => row.id === null || !ids.has(row.id)).map((row) => row.raw)];
-			writeAtomic(path(stateDir), lines.map((raw) => raw + '\n').join(''));
-			ragged.delete(stateDir);
-		} catch {
-			// The file stays whole until the next start; what is read from it is the same.
-		}
-	}
-	loaded.set(stateDir, found);
 	return found;
+}
+
+/** Past its 30 days a request keeps only that its ID was used, here and in the file: what it asked
+ *  and was answered is dropped from both. One still running is left as it is. The file is written
+ *  again whole, from the requests as they are; when that fails it keeps its lines until the next
+ *  time, and what is answered is the same. */
+function sweep(stateDir: string, known: Map<string, LineRequest>, now: number): void {
+	sweptAt.set(stateDir, now);
+	const old = [...known.values()].filter((request) => (request.state === 'done' || request.state === 'unknown') && now - Date.parse(request.endedAt ?? request.time) > RETENTION_MS);
+	if (!old.length) return;
+	for (const request of old) Object.assign(request, { state: 'expired', request: null, body: null });
+	try {
+		writeAtomic(path(stateDir), [...known.values()].flatMap(linesOf).map((line) => JSON.stringify(line) + '\n').join(''));
+		ragged.delete(stateDir);
+	} catch {
+		// Kept whole until the next sweep or start, which expire the same requests again.
+		sweptAt.delete(stateDir);
+	}
+}
+
+/** The requests of this state directory, read from the file the first time, with those past their
+ *  30 days expired then and every hour after. Throws when the file cannot be read: nothing may run
+ *  under an ID the board cannot look up. */
+function requests(stateDir: string, now: number): Map<string, LineRequest> {
+	let known = loaded.get(stateDir);
+	if (!known) loaded.set(stateDir, (known = read(stateDir)));
+	const swept = sweptAt.get(stateDir);
+	if (swept === undefined || now - swept >= SWEEP_EVERY_MS) sweep(stateDir, known, now);
+	return known;
 }
 
 function append(stateDir: string, line: Start | End): void {

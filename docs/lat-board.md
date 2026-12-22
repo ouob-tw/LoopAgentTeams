@@ -200,6 +200,8 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 
 `text`（與回答的 `note`）最長 100,000 位元組（UTF-8，中文一字 3 位元組），超過回 413 `text_too_long`。看板把文字當成一個指令參數交給 client，作業系統對單一參數的上限是 131,072 位元組；從看板頁面或 Morari 通行證送的文字沒有這道檢查，超過系統上限時送出失敗。整個請求另受 `BODY_SIZE_LIMIT` 限制（預設 512K）。
 
+喚醒已關閉的主控會在它的資料夾重新啟動 client，所以同樣要能確認資料夾已受信任，否則拒絕（`folder_untrusted`），而且不會為它開工作區；主控的 client 還在執行、只是把文字打進去時不檢查。
+
 回答待決題時，輔助工具在寫入答案的同一次讀取中再核對一次題號、版本與分類：分類已和 `consentClass` 不同就拒絕，帶了同意標記也一樣。
 
 這張通行證另外會回的錯誤（接口原本的回應不變）：
@@ -224,7 +226,7 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 | 500 | `request_log_failed` | 請求紀錄讀寫失敗，沒有執行 |
 | 500 | `request_failed` | 執行時出錯，結果不明 |
 
-傳話、喚醒與新建（`/api/messages`、`/api/agents/send`、`/api/wake`、`/api/launches`）被拒或失敗時，回應除了原本給人看的 `reason`，多一個固定的 `code`；有 `error` 的回應，`code` 與 `error` 相同。Morari 通行證與看板頁面的回應沒有這個欄位。
+傳話、喚醒與新建（`/api/messages`、`/api/agents/send`、`/api/wake`、`/api/launches`）被拒或失敗時，回應除了原本給人看的 `reason`，多一個固定的 `code`；有 `error` 的回應，`code` 與 `error` 相同。通行證驗證通過後，這四個接口的每一種拒絕都帶 `code`，包括上表的 `invalid_request`、`invalid_request_id`、`request_id_reused`、`request_running`、`request_unknown`、`request_expired`、`request_log_failed` 與 `request_failed`，重送同一編號得到的舊回應也一樣。驗證沒過的固定回應（`unpaired`、`pass_invalid`、`locked`、`pass_unreadable`）與 `pass_refused` 只有 `error`。Morari 通行證與看板頁面的回應沒有這個欄位。
 
 | `code` | 意思 |
 |---|---|
@@ -237,7 +239,7 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 | `state_unknown` | 無法確認主控是否還在 |
 | `agent_gone` | 這個 Agent 已不在 Herdr 的清單上 |
 | `folder_missing` | 資料夾不存在 |
-| `folder_untrusted` | 無法確認資料夾已受信任 |
+| `folder_untrusted` | 無法確認資料夾已受信任（新建，或喚醒時要重新啟動 client） |
 | `not_git` | 資料夾不在 Git 專案裡 |
 | `refused` | 其他拒絕（狀態低於 500）：沒有執行，`reason` 說明原因 |
 | `failed` | 其他失敗（狀態 500 以上）：試過了但沒成功，`reason` 說明原因 |
@@ -255,7 +257,7 @@ bun run board revoke <裝置 ID>   # 撤銷一台裝置，它會回到登入畫�
 - Morari 通行證的 `GET /api/answers/request` 只找經 Morari 送的答覆；兩邊剛好用了同一個編號也不會查到對方的。
 - 查詢 `GET /api/line-agent/requests?id=<請求編號>`：`{"requestId", "found": false}` 表示看板沒收過這個編號，也就是沒有執行；找到時回 `state`（`running` 執行中、`done` 已結束、`unknown` 結果不明、`expired` 超過 30 天）、`action`、`ownerConsent`、`time`、`endedAt`，以及結束時的 `status` 與 `body`。`done` 但 `status` 是 500 以上時，無法確定有沒有做。讀不出紀錄時回 500 `lookup_failed`。
 - 逾時或斷線後先查詢：`found: false` 可以用同一個編號重送；`unknown` 請告訴擁有者結果不明。
-- 紀錄在看板狀態目錄的 `line-agent-requests.jsonl`（只有看板的使用者可讀）；同意標記與請求內容都記在裡面。請求內容與回應保留 30 天，之後只留編號、接口、時間與狀態（`expired`，`body` 是 `null`）：編號永遠算用過，再送回 409 `request_expired`。所以 `found: false` 不論隔多久都表示沒執行過。帶同意標記的動作，送出紀錄那一筆另有 `ownerConsent: true`，待決紀錄的答覆段落多一行「擁有者同意」。
+- 紀錄在看板狀態目錄的 `line-agent-requests.jsonl`（只有看板的使用者可讀）；同意標記與請求內容都記在裡面。請求內容與回應保留 30 天，之後只留編號、接口、開始與結束時間、狀態與同意標記（查詢回 `state: "expired"`、`body: null`；檔案裡另留一個內容雜湊）：編號永遠算用過，再送回 409 `request_expired`。看板啟動時與執行中每小時檢查一次，不必重啟就會過期。所以 `found: false` 不論隔多久都表示沒執行過。帶同意標記的動作，送出紀錄那一筆另有 `ownerConsent: true`，待決紀錄的答覆段落多一行「擁有者同意」。
 
 ## 通知點開定位
 

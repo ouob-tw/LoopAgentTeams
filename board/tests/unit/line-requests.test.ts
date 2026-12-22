@@ -4,7 +4,7 @@ import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { findRequest, LINE_REQUESTS_FILE, requestHash, takeRequest } from '../../src/lib/server/line-requests.ts';
+import { endRequest, findRequest, LINE_REQUESTS_FILE, requestHash, takeRequest } from '../../src/lib/server/line-requests.ts';
 
 const dirs: string[] = [];
 afterAll(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
@@ -57,4 +57,50 @@ test('after 30 days a request keeps only that its ID was used: found as expired,
 	expect(takeRequest(again, late, asked('old-done'))).toMatchObject({ fresh: false, request: { state: 'expired', status: 200 } });
 	expect(findRequest(again, late, 'recent')).toMatchObject({ state: 'expired', status: 200, body: null });
 	expect(takeRequest(again, late, asked('never-used'))).toEqual({ fresh: true });
+});
+
+test('a board that keeps running expires a request on day 31 too: status kept, text gone from memory and disk, the ID still used', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'lat-line-requests-'));
+	dirs.push(dir);
+	const file = join(dir, LINE_REQUESTS_FILE);
+	const body = { controllerId: 'c', text: '只留三十天的話', requestId: 'kept-30' };
+	const asked = { id: 'kept-30', action: 'POST /api/messages', hash: requestHash('POST /api/messages', body), ownerConsent: true, request: body };
+	const T0 = Date.parse('2026-01-01T00:00:00Z');
+	expect(takeRequest(dir, T0, asked)).toEqual({ fresh: true });
+	endRequest(dir, T0 + 1000, 'kept-30', 200, { ok: true, entry: { text: '只留三十天的話' } });
+	// One the board never ended, and one taken later, which is not old yet on day 31.
+	expect(takeRequest(dir, T0, { ...asked, id: 'kept-open', request: { requestId: 'kept-open' } })).toEqual({ fresh: true });
+	expect(takeRequest(dir, T0 + 20 * DAY, { ...asked, id: 'kept-later', request: { requestId: 'kept-later' } })).toEqual({ fresh: true });
+	endRequest(dir, T0 + 20 * DAY, 'kept-later', 200, { ok: true });
+
+	// Day 30: as it was.
+	expect(findRequest(dir, T0 + 30 * DAY, 'kept-30')).toMatchObject({ state: 'done', status: 200, body: { ok: true } });
+	expect(readFileSync(file, 'utf8')).toContain('只留三十天的話');
+
+	// Day 31, the same process: expired, and exactly these fields are kept.
+	const day31 = T0 + 31 * DAY + 2000;
+	const expired = { id: 'kept-30', action: 'POST /api/messages', time: new Date(T0).toISOString(), endedAt: new Date(T0 + 1000).toISOString(), hash: asked.hash, ownerConsent: true, status: 200 };
+	expect(findRequest(dir, day31, 'kept-30')).toEqual({ ...expired, state: 'expired', request: null, body: null });
+	expect(takeRequest(dir, day31, asked)).toMatchObject({ fresh: false, request: { state: 'expired', body: null } });
+	const kept = readFileSync(file, 'utf8');
+	expect(kept).not.toContain('只留三十天的話');
+	const lines = kept.trim().split('\n').map((line) => JSON.parse(line));
+	expect(lines[0]).toEqual({ kind: 'used', ...expired });
+	expect(lines.map((line) => [line.kind, line.id])).toEqual([
+		['used', 'kept-30'],
+		// Still running as far as this board knows: left until it ends or the board starts again.
+		['start', 'kept-open'],
+		['start', 'kept-later'],
+		['end', 'kept-later']
+	]);
+	expect(findRequest(dir, day31, 'kept-later')).toMatchObject({ state: 'done', body: { ok: true } });
+
+	// Read again by another start of the board: the same, and the one never ended is expired too.
+	const again = mkdtempSync(join(tmpdir(), 'lat-line-requests-'));
+	dirs.push(again);
+	writeFileSync(join(again, LINE_REQUESTS_FILE), kept);
+	expect(findRequest(again, day31, 'kept-30')).toEqual({ ...expired, state: 'expired', request: null, body: null });
+	expect(takeRequest(again, day31, asked)).toMatchObject({ fresh: false, request: { state: 'expired' } });
+	expect(findRequest(again, day31, 'kept-open')).toMatchObject({ state: 'expired', status: null, body: null, request: null });
+	expect(readFileSync(join(again, LINE_REQUESTS_FILE), 'utf8')).not.toContain('只留三十天的話');
 });

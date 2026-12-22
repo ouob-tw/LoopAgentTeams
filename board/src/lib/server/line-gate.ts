@@ -6,7 +6,7 @@
 import { json, type RequestEvent } from '@sveltejs/kit';
 import { REQUEST_ID, REQUEST_ID_REFUSAL } from '../board/answers.ts';
 import { getBoard } from './board.ts';
-import { lineCode } from './line-codes.ts';
+import { coded } from './line-codes.ts';
 import { LINE_PASS_REFUSALS, LINE_TEXT_MAX_BYTES, lineLimit, lineRule, lineTextTooLong, needsConsent } from './line-pass-rules.ts';
 import { endRequest, requestHash, takeRequest, type LineRequest } from './line-requests.ts';
 import { exceptionFields, log } from './log.ts';
@@ -19,8 +19,6 @@ const EVENT = 'line_agent_pass';
 export const REPLAYED_HEADER = 'x-lat-replayed';
 
 const refusal = (status: number, error: string, reason: string) => json({ error, reason }, { status });
-/** The routes whose refusals get a `code` (line-codes.ts); an answer's `status` is its own. */
-const CODED = new Set(['POST /api/messages', 'POST /api/agents/send', 'POST /api/wake', 'POST /api/launches']);
 
 /** The answer to an ID that was taken before: what it was answered then, or why there is none. */
 function again(request: LineRequest, hash: string): Response {
@@ -65,15 +63,12 @@ async function once(event: RequestEvent, action: string, resolve: (ownerConsent:
 			: needsConsent(action, body as Record<string, unknown>) && !ownerConsent
 				? refusal(403, 'consent_required', LINE_PASS_REFUSALS.consent)
 				: withoutCookies(await resolve(ownerConsent));
+		// Coded before it is kept, so the record and a replay hold what was answered.
+		response = await coded(action, response);
 		kept = response.headers.get('content-type')?.includes('application/json') ? await response.clone().json().catch(() => null) : null;
-		const code = CODED.has(action) ? lineCode(kept, response.status) : null;
-		if (code && !('code' in (kept as object))) {
-			kept = { ...(kept as object), code };
-			response = json(kept, { status: response.status });
-		}
 	} catch (error) {
 		// Whether anything ran is not known; the ID still must not run again.
-		response = refusal(500, 'request_failed', '請求執行時出錯，結果不明。');
+		response = await coded(action, refusal(500, 'request_failed', '請求執行時出錯，結果不明。'));
 		kept = await response.clone().json();
 		log('ERROR', 'board.pass', 'line_request_threw', exceptionFields(error));
 	}
@@ -101,7 +96,8 @@ export async function linePassRequest(event: RequestEvent, pass: string, resolve
 		response = refusal(403, 'pass_refused', LINE_PASS_REFUSALS.refused);
 		result = 'refused';
 	} else {
-		response = rule === 'read' ? withoutCookies(await resolve(event, false)) : await once(event, action, (ownerConsent) => resolve(event, ownerConsent));
+		// Every answer to an action leaves through `coded`: the route's, the record's and the gate's own.
+		response = rule === 'read' ? withoutCookies(await resolve(event, false)) : await coded(action, await once(event, action, (ownerConsent) => resolve(event, ownerConsent)));
 		result = response.status < 400 ? 'ok' : 'failed';
 	}
 	const use = { at: new Date(config.now()).toISOString(), action: passActionName(action), result, status: response.status };

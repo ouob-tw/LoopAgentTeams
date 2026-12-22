@@ -39,5 +39,20 @@ export function lineCode(body: unknown, status: number): string | null {
 	return (typeof reason === 'string' && CODES.get(reason)) || (status >= 500 ? 'failed' : 'refused');
 }
 
+/** The routes whose refusals get a `code`; an answer's `status` is its own. */
+const CODED = new Set(['POST /api/messages', 'POST /api/agents/send', 'POST /api/wake', 'POST /api/launches']);
+
+/** The response with its `code`, for an answer of one of the four routes that refuses: every
+ *  answer the gate gives the admitted pass on them goes out through here, whoever made it. */
+export async function coded(action: string, response: Response): Promise<Response> {
+	if (!CODED.has(action) || !response.headers.get('content-type')?.includes('application/json')) return response;
+	const body: unknown = await response.clone().json().catch(() => null);
+	const code = lineCode(body, response.status);
+	if (!code || (body as Record<string, unknown>).code !== undefined) return response;
+	const headers = new Headers(response.headers);
+	headers.delete('content-length');
+	return new Response(JSON.stringify({ ...(body as object), code }), { status: response.status, headers });
+}
+
 /** Every code `lineCode` gives for an `ok: false` body, for the usage doc's list. */
 export const LINE_CODES = [...new Set(CODES.values()), 'refused', 'failed'];

@@ -6,7 +6,9 @@
 // twice. Wakes share the per-controller queue of messages, and an event task's hand-back is in it
 // too; a controller closed for its event task is not woken (`event-wait.ts`).
 import { randomUUID } from 'node:crypto';
-import { isSwitchClient } from '../board/launch.ts';
+import { FOLDER_UNTRUSTED_REASON, isLaunchClient, isSwitchClient } from '../board/launch.ts';
+import { actingVia } from './acting.ts';
+import { folderIsTrusted } from './trust-gate.ts';
 import {
 	chose,
 	FIXED_MODEL_REASON,
@@ -271,6 +273,14 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 	const { stateDir } = board.config;
 	entry.route = 'resume';
 	entry.outcome = 'failed';
+	// The LINE agent pass (ADR 0018) resumes only where the client's settings say, as they are now,
+	// that the folder is trusted: asked before a workspace may be opened for it.
+	if (actingVia() === 'line' && !(isLaunchClient(controller.client) && folderIsTrusted(board.config, controller.client, controller.workspace))) {
+		entry.route = null;
+		entry.outcome = 'refused';
+		entry.error = FOLDER_UNTRUSTED_REASON;
+		return { abandon: null, logged: false, logError: null };
+	}
 	const workspace = await chooseWorkspace(board.config, controller.workspace, prefer);
 	if (!workspace.ok) {
 		entry.error = workspace.reason;

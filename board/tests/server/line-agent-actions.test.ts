@@ -3,7 +3,7 @@
 // each is marked LINE agent where it is written down; and a question that needs the owner's consent,
 // or cannot be classed, is not answered without the owner's consent mark.
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AnswerRequest, SentAnswer, SentEntry } from '../../src/lib/board/answers.ts';
@@ -114,11 +114,12 @@ test('an action without a usable request ID is refused before anything runs, and
 			['/api/answers', answerBody(luna, asked('NOID-1', 'ordinary'), { consentClass: 'ordinary' })]
 		] as const) {
 			const { status, body: answer } = await line.post(path, { ...body, requestId });
-			expect([path, requestId, status, answer.error]).toEqual([path, requestId, 400, 'invalid_request_id']);
+			// The four coded routes say the word as `code` too; an answer has its own `status` words.
+			expect([path, requestId, status, answer.error, answer.code]).toEqual([path, requestId, 400, 'invalid_request_id', path === '/api/answers' ? undefined : 'invalid_request_id']);
 		}
 	}
 	const notObject = await fixture.fetch('/api/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-line-agent-pass': line.pass }, body: '[1]' });
-	expect([notObject.status, (await notObject.json()).error]).toEqual([400, 'invalid_request']);
+	expect([notObject.status, await notObject.json()]).toMatchObject([400, { error: 'invalid_request', code: 'invalid_request' }]);
 	expect(submits()).toBe(0);
 	// With a usable ID, a field that is not right uses the ID up like any other refusal: sent again
 	// with the field put right, it is another request under a used ID.
@@ -137,7 +138,7 @@ test('an action without a usable request ID is refused before anything runs, and
 		['/api/wake', { controllerId: luna.session_id, text: '第一句' }]
 	] as const) {
 		const reused = await line.post(path, { ...body, requestId: 'line-reuse-1' });
-		expect([path, reused.status, reused.body.error, reused.replayed]).toEqual([path, 409, 'request_id_reused', false]);
+		expect([path, reused.status, reused.body.error, reused.body.code, reused.replayed]).toEqual([path, 409, 'request_id_reused', 'request_id_reused', false]);
 	}
 	expect(submits()).toBe(1);
 	expect((await line.lookup('line-reuse-1')).body).toMatchObject({ state: 'done', status: 200, body: { entry: { text: '第一句' } } });
@@ -203,6 +204,25 @@ test('a text of up to 100,000 UTF-8 bytes is sent; a longer one is refused befor
 	expect(fixture.helperArgs('answer')).toEqual([]);
 });
 
+// A read-only file does not stop root.
+(process.getuid?.() === 0 ? test.skip : test)('when the request record cannot be written nothing runs, and the answer says so with its code', async () => {
+	const luna = await running();
+	expect((await line.post('/api/messages', { controllerId: luna.session_id, text: '先寫一筆', requestId: 'line-ro-0' })).body.ok).toBe(true);
+	rmSync(typedLog, { force: true });
+	chmodSync(requestsFile(), 0o444);
+	let refused: Awaited<ReturnType<typeof line.post>>;
+	try {
+		refused = await line.post('/api/messages', { controllerId: luna.session_id, text: '寫不進紀錄', requestId: 'line-ro-1' });
+	} finally {
+		chmodSync(requestsFile(), 0o600);
+	}
+	expect([refused.status, refused.body.error, refused.body.code]).toEqual([500, 'request_log_failed', 'request_log_failed']);
+	expect(submits()).toBe(0);
+	// Not written down, so the same ID is still free and runs once the record can be written.
+	expect((await line.post('/api/messages', { controllerId: luna.session_id, text: '寫不進紀錄', requestId: 'line-ro-1' })).body.ok).toBe(true);
+	expect(submits()).toBe(1);
+});
+
 test('the same ID sent again while its request still runs is told so, and runs nothing', async () => {
 	const luna = await running();
 	writeFileSync(join(injectDir, 'inject.json'), JSON.stringify({ [luna.hcom_name]: { sleepMs: 700 } }));
@@ -211,7 +231,7 @@ test('the same ID sent again while its request still runs is told so, and runs n
 	await new Promise((resolve) => setTimeout(resolve, 200));
 	expect((await line.lookup('line-slow-1')).body).toMatchObject({ found: true, state: 'running', status: null, body: null });
 	const second = await line.post('/api/messages', body);
-	expect([second.status, second.body.error, second.replayed]).toEqual([409, 'request_running', false]);
+	expect([second.status, second.body.error, second.body.code, second.replayed]).toEqual([409, 'request_running', 'request_running', false]);
 	expect((await first).body.ok).toBe(true);
 	expect(submits()).toBe(1);
 	expect(await line.post('/api/messages', body)).toEqual({ ...(await first), replayed: true });
@@ -341,7 +361,10 @@ test('after a restart a used ID still answers from the record, and one cut short
 	// One the board took and never ended: it stopped while the request ran.
 	const cut = { controllerId: luna.session_id, text: '做到一半', requestId: 'line-cut-1' };
 	const taken = jsonLines(requestsFile()).find((entry) => entry.kind === 'start' && entry.id === 'line-restart-1');
-	writeFileSync(requestsFile(), readFileSync(requestsFile(), 'utf8') + JSON.stringify({ ...taken, id: 'line-cut-1', request: cut, hash: requestHash('POST /api/messages', cut) }) + '\n{"kind":"start","id":"line-torn');
+	// One used long ago, of which only the ID's line is kept.
+	const old = { controllerId: luna.session_id, text: '很久以前', requestId: 'line-old-1' };
+	const used = { kind: 'used', id: 'line-old-1', action: 'POST /api/messages', time: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T00:00:01.000Z', hash: requestHash('POST /api/messages', old), ownerConsent: false, status: 200 };
+	writeFileSync(requestsFile(), readFileSync(requestsFile(), 'utf8') + JSON.stringify(used) + '\n' + JSON.stringify({ ...taken, id: 'line-cut-1', request: cut, hash: requestHash('POST /api/messages', cut) }) + '\n{"kind":"start","id":"line-torn');
 
 	await fixture.stop();
 	await fixture.start();
@@ -351,7 +374,10 @@ test('after a restart a used ID still answers from the record, and one cut short
 	expect((await line.lookup('line-restart-1')).body).toMatchObject({ found: true, state: 'done', status: 200, body: first.body });
 	expect((await line.lookup('line-cut-1')).body).toMatchObject({ found: true, state: 'unknown', status: null, body: null, endedAt: null });
 	const unknown = await line.post('/api/messages', cut);
-	expect([unknown.status, unknown.body.error, unknown.replayed]).toEqual([409, 'request_unknown', false]);
+	expect([unknown.status, unknown.body.error, unknown.body.code, unknown.replayed]).toEqual([409, 'request_unknown', 'request_unknown', false]);
+	const expired = await line.post('/api/messages', old);
+	expect([expired.status, expired.body.error, expired.body.code]).toEqual([409, 'request_expired', 'request_expired']);
+	expect((await line.lookup('line-old-1')).body).toEqual({ requestId: 'line-old-1', found: true, state: 'expired', action: 'POST /api/messages', ownerConsent: false, time: '2026-01-01T00:00:00.000Z', endedAt: '2026-01-01T00:00:01.000Z', status: 200, body: null });
 	expect(submits()).toBe(0);
 
 	// The file ends with a line cut short: a request taken now is still found after the next start.
