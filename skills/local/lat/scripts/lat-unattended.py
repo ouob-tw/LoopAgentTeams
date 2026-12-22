@@ -8,7 +8,6 @@ from pathlib import Path
 import subprocess
 import sys
 
-from _lat_common import hcom_name
 from lat_session import CLIENTS, session_path
 
 TASK_EVIDENCE = 'board-task:'
@@ -125,14 +124,14 @@ def board_task(evidence):
         if (record['version'], record['client'], record['session_id']) != (2, client, sid):
             raise ValueError('Invalid controller identity')
         workspace = Path(record['workspace'])
-        if workspace != Path.cwd() or hcom_name(record) != os.environ.get('HCOM_INSTANCE_NAME'):
+        if workspace != Path.cwd() or record['agent'] != os.environ.get('HCOM_INSTANCE_NAME'):
             raise ValueError('Run the board command from the active controller and workspace')
         path = grants.file(workspace, sid, record['round'])
         with lat_ask.locked(path):
             if json.loads(state.read_text()) != record or grants.read(path):
                 raise ValueError('Session changed or this round already had a grant')
             shared = lat_ask.shared(workspace)
-            version = dict(task_grant(shared, full_name(sid, hcom_name(record)), evidence),
+            version = dict(task_grant(shared, full_name(sid, record['agent']), evidence),
                            version=1, source='board-task', evidence=evidence,
                            started_at=grants.now().isoformat(), ended_at=None, end_reason=None)
             receipt = task_receipt(shared, evidence)

@@ -266,16 +266,18 @@ def board_unbind(sid):
         print(f'Retired, but board unbinding failed: {error!r}', file=sys.stderr)
 
 
-def own_name(client, sid, workspace, name):
-    """The name for this session's files: its HCOM name, unless another session's files have it. HCOM can
-    give a controller's old name to someone else, and `/clear` starts a new session under the same one."""
-    try:
-        bindings = _bindings()
-        taken = bindings.claimants(bindings.controller_questions_path(workspace, name)) - {(client, sid)}
-    except (ImportError, OSError, ValueError) as error:
-        print(f'Names of other controllers were not checked: {error}', file=sys.stderr)
-        return name
-    return f's{sid[-8:]}-{name}' if taken else name
+def warn_shared_name(client, sid, workspace, agent):
+    """The watcher's lock and state go by name, so of two controllers with one name only the first is watched."""
+    for path in session_path(client, sid).parent.glob('*.json'):
+        try:
+            other = json.loads(path.read_text())
+            same = (other['version'], other['status'], other['workspace'], other['agent']) == (
+                2, 'active', str(workspace), agent)
+            if same and (other['client'], other['session_id']) != (client, sid):
+                print(f"警告：{other['client']} session {other['session_id']} 在這個工作區也以 {agent} 啟用中，"
+                      '監控只能看顧其中一個；它不再使用時請在看板關閉它，再重新啟用這個主控。', file=sys.stderr)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
 
 
 def user_close(path, record):
@@ -330,25 +332,21 @@ def session_change(args, sid, path):
         duty = lat_duty.checked(*pair) if pair != (None, None) else None
         workspace = args.workspace.resolve(strict=True)
         if record.get('status') != 'active':
-            called = os.environ.get('HCOM_INSTANCE_NAME', sid)
+            from lat_unattended_start import prepare
+            agent = os.environ.get('HCOM_INSTANCE_NAME', sid)
             new_record = dict(version=2, client=args.client, session_id=sid, status='active',
-                              workspace=str(workspace), agent=called)
+                              workspace=str(workspace), agent=agent)
             if args.client == 'agy' and (process := agy_process()):
                 new_record['process'] = process
-            from lat_ask import locked
-            from lat_unattended_start import prepare
-            with locked(path.parent / 'names'):  # Two sessions activating at once must not both take a name.
-                agent = own_name(args.client, sid, workspace, called)
-                if agent != called:
-                    new_record.update(agent=agent, hcom_name=called)
-                try:
-                    prepare(path, new_record, not record)
-                except (OSError, ValueError) as error:
-                    print(f'無法套用無人啟動設定，先以人工確認開始：{error}', file=sys.stderr)
-                number, ledger = lat_ledger.activate(workspace, sid, agent, args.integration_branch)
-                record = dict(new_record, round=number, ledger=ledger, started_at_utc=lat_ledger.now())
-                write(path, record)
+            try:
+                prepare(path, new_record, not record)
+            except (OSError, ValueError) as error:
+                print(f'無法套用無人啟動設定，先以人工確認開始：{error}', file=sys.stderr)
+            number, ledger = lat_ledger.activate(workspace, sid, agent, args.integration_branch)
+            record = dict(new_record, round=number, ledger=ledger, started_at_utc=lat_ledger.now())
+            write(path, record)
             clear_start(path)
+            warn_shared_name(args.client, sid, workspace, agent)
             activation_setup(workspace, sid)
         elif record['workspace'] != str(workspace):
             raise ValueError('Deactivate the current workspace first')

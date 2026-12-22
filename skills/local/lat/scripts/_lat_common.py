@@ -17,12 +17,6 @@ def run_cli(command, *, timeout, failure=None, env=None):
     return result.stdout
 
 
-def hcom_name(record):
-    """The HCOM name a controller had when it activated. `agent`, which names its files, differs from
-    it when another session already had files under that name."""
-    return record.get('hcom_name') or record.get('agent')
-
-
 def shared_lat_dir(workspace):
     """One .lat per repository, in the main checkout; linked worktrees share it."""
     workspace = Path(workspace)

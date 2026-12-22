@@ -12,7 +12,6 @@ import tempfile
 import _journal
 import lat_ledger as ledger
 import lat_session as session
-from _lat_common import hcom_name
 
 HERE = Path(__file__).resolve().parent
 SPAWN = HERE.parents[1] / 'hcom-spawn/scripts/spawn.py'
@@ -26,7 +25,7 @@ def before_spawn(name):
         sid = os.environ.get(key)
         if sid and (path := session.session_path(client, sid)).is_file():
             record = json.loads(path.read_text())
-            if hcom_name(record) in (name, os.environ.get('HCOM_INSTANCE_NAME')):
+            if record.get('agent') in (name, os.environ.get('HCOM_INSTANCE_NAME')):
                 controller(client)
                 return
 
@@ -74,7 +73,7 @@ def plan(args):
 def brief(row, record):
     cli = shlex.join(['uv', 'run', '--no-project', 'python', str(HERE / 'lat.py')])
     workspace = shlex.quote(record['workspace'])
-    owner = hcom_name(record)
+    owner = record['agent']
     target = shlex.quote(record['ledger'])
     report = shlex.quote(row['brief'] + '.report.md')
     fields = '\n'.join(f"- {key}: {row[key.replace('-', '_')] or 'none'}" for key in ledger.CARD)
@@ -182,10 +181,10 @@ def dispatch(args):
             output.write(brief(row, record))
         doc['updated_at'] = ledger.now()
         _journal.append(path, tip, doc, 'dispatch')
-    prompt = f"Your task from {hcom_name(record)} is in {row['brief']}. Read that file and follow it."
+    prompt = f"Your task from {record['agent']} is in {row['brief']}. Read that file and follow it."
     print('--hcom-prompt', shlex.quote(prompt), flush=True)
     print('cd ' + shlex.quote(args.worktree) + ' && ' + prefix + shlex.join(['uv', 'run', '--no-project', 'python', str(SPAWN), 'spawn',
-                               *flags, '--name', hcom_name(record), '--tag', args.tag, '--brief', row['brief']]))
+                               *flags, '--name', record['agent'], '--tag', args.tag, '--brief', row['brief']]))
 
 
 def register(groups):

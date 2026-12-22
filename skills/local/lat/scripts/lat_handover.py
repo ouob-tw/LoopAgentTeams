@@ -7,7 +7,6 @@ import subprocess
 import sys
 
 import lat_ledger
-from _lat_common import hcom_name
 from lat_session import CLIENTS, board_unbind, session_path, write
 
 
@@ -38,7 +37,7 @@ def verify_successor(agent, record):
         successor = json.loads(path.read_text())
     except FileNotFoundError:
         successor = {}
-    if (hcom_name(successor) not in (agent['name'], agent.get('base_name', agent['name']))
+    if (successor.get('agent') not in (agent['name'], agent.get('base_name', agent['name']))
             or (successor.get('version'), successor.get('client'), successor.get('session_id'),
                 successor.get('workspace'), successor.get('status')) != (
                     2, client, sid, record['workspace'], 'active')):
@@ -47,7 +46,7 @@ def verify_successor(agent, record):
 
 def handover(args):
     path, record = controller(args.client)
-    sender = hcom_name(record)
+    sender = record['agent']
     target = args.successor
     pane = os.getenv('HERDR_PANE_ID')
     if args.close_self and not pane:
@@ -121,7 +120,7 @@ def retro_done(args):
             raise ValueError('Use --skip-retro only with a nonempty --reason.')
         retro = dict(skipped=True, reason=reason)
     else:
-        if not by or by.lstrip('@') in (hcom_name(record), hcom_name(record).rsplit('-', 1)[-1]) or not summary or reason:
+        if not by or by.lstrip('@') in (record['agent'], record['agent'].rsplit('-', 1)[-1]) or not summary or reason:
             raise ValueError('Give another agent’s --by name and --summary, without --reason.')
         retro = dict(by=by, summary=summary, issues=args.issue, entries=args.entry)
     record['retro'] = dict(retro, at=datetime.now(timezone.utc).isoformat())

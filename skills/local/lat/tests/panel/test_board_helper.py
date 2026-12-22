@@ -516,26 +516,6 @@ class NotificationTests(BoardTestCase):
                 self.assertEqual(self.calls(), [])
                 self.assertTrue(self.pending())
 
-    def test_answer_stays_pending_while_two_sessions_claim_the_questions_file(self):
-        real = dict(name="renamed", tool="claude", session_id="s-a", status="listening")
-        for other in ("a-first", "z-last"):  # Bindings are read in session order.
-            for present in (True, False):
-                with self.subTest(other=other, present=present):
-                    self.questions.write_text(FOUR_KINDS)
-                    self.bind("ctl-a", other, "project-a")
-                    stranger = dict(name="ctl-a", tool="claude", session_id=other, status="listening")
-                    self.list_agents(stranger, *([real] if present else []))
-                    result = self.answer(self.questions, "Q3", 1, "--text", "想法")
-                    self.assertFalse(result["notified"])
-                    self.assertIn("2 controllers claim this questions file", result["reason"])
-                    self.assertEqual(self.calls(), [])
-                    self.assertTrue(self.pending())
-                    self.board("close-controller", "--session-id", other)
-                    self.list_agents(real)
-                    self.assertEqual(self.board("notify", "--questions", self.questions), {"status": "delivered"})
-                    self.assertEqual(self.calls()[-1][1], "@renamed")
-                    (self.hcom_dir / "calls.jsonl").unlink()
-
     def test_answer_for_a_questions_file_without_a_controller_reports_the_failure(self):
         self.core.unbind_controller("s-a", config_dir=self.config)
         result = self.answer(self.questions, "Q3", 1, "--text", "想法")
@@ -689,12 +669,11 @@ class DeliveredNotificationTests(BoardTestCase):
             self.questions, {"Q3": (1, saved["section_sha256"])}
         )
         self.core.mark_submit_notification_pending(self.questions, submitted, state_dir=self.state)
-        [binding] = self.core.list_bindings(config_dir=self.config)
         self.assertEqual(
             self.core.send_pending_notification(
-                self.questions, binding, state_dir=self.state, config_dir=self.config, env=self.env
+                self.questions, state_dir=self.state, config_dir=self.config, env=self.env
             ),
-            (True, "delivered"),
+            (True, "delivered", []),
         )
 
         [controller] = self.board("list")["controllers"]

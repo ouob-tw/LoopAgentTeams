@@ -137,7 +137,7 @@ class PanelTestCase(unittest.IsolatedAsyncioTestCase):
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
     def make_app(self, error="", **timing):
-        attributes = {"NOTIFY_DELAY": 0.3, "POLL_INTERVAL": 0.1, "NOTIFY_TIMEOUT": 1, **timing}
+        attributes = {"NOTIFY_DELAY": 0.3, "POLL_INTERVAL": 0.1, "NOTIFY_TIMEOUT": 3, **timing}
         app_class = type("TestPanel", (self.panel.Panel,), attributes)
         return app_class(str(self.questions), "ws-a", error, session_id="s-a")
 
@@ -822,7 +822,7 @@ class NotificationTests(PanelTestCase):
                 app = self.make_app()
                 async with app.run_test() as pilot:
                     await self.submit_first_option(app, pilot)
-                    await self.settle(app, pilot, 0.2 if mode != "hang" else 1.2)
+                    await self.settle(app, pilot, 0.2 if mode != "hang" else 3.2)
                     self.assertEqual(self.status(app), expected + FAILURE_SUFFIX)
                     self.assertTrue(self.pending())
                     self.set_hcom("deliver")

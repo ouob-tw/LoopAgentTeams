@@ -1,10 +1,12 @@
 """Submitting an answer records it in the decision record; HCOM is stubbed, files are disposable."""
+from datetime import datetime, timedelta, timezone
 import json
 import os
+from pathlib import Path
 import re
 import unittest
 
-from agent_writes import questions as questions_module
+from agent_writes import questions as questions_module, write_session
 from test_board_helper import BoardTestCase, FOUR_KINDS, TEXT
 
 PENDING = "# {id}: 題目\n\n- status: pending\n- advisor: needs-human\n- version: r{revision} (panel)\n"
@@ -88,13 +90,121 @@ class RecordedTests(AutoRecordTestCase):
         self.assertIn("- 答覆：A. 合併到 dev，不推送\n", self.decision("Q1").read_text())
         self.assertIn("- 答覆：想法\n", self.decision("Q3").read_text())
         self.assertNotIn("## 答覆", self.decision("Q2").read_text())
-        [binding] = self.core.list_bindings(config_dir=self.config)
-        self.core.send_pending_notification(self.questions, binding, state_dir=self.state,
+        self.core.send_pending_notification(self.questions, state_dir=self.state,
                                             config_dir=self.config, env=self.env)
         message = self.message()
         self.assertIn('Q1 r2: answer "A. 合併到 dev，不推送"; Q3 r1: answer "想法"', message)
         self.assertIn('Q2 r1: answer "封存"; not recorded: decision record is not pending '
                       "(status: approved)", message)
+
+
+class AskerTests(AutoRecordTestCase):
+    """An answer goes to the session its decision record names, whoever else uses the name or the file."""
+
+    def setUp(self):
+        super().setUp()
+        for question_id in ("Q1", "Q2", "Q3", "Q4"):
+            self.asked_by("s-a", question_id)
+
+    def asked_by(self, session, question_id):
+        path = self.decision(question_id)
+        text = re.sub(r"^- session: .*\n", "", path.read_text(), flags=re.M)
+        path.write_text(text.replace("- version:", f"- session: {session}\n- version:", 1))
+
+    def agent(self, name, session, tool="claude"):
+        return dict(name=name, tool=tool, session_id=session, status="listening")
+
+    def sent(self):
+        return [(call[1], re.findall(r"(Q\d) r", call[-1])) for call in self.calls()]
+
+    def session(self, session, **changes):
+        path = Path(self.env["XDG_STATE_HOME"]) / f"lat2/sessions/claude-{session}.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), **changes)))
+
+    def notify(self, code=0):
+        return self.board("notify", "--questions", self.questions, code=code)
+
+    def test_shared_file_in_either_binding_order_with_the_asker_present_or_absent(self):
+        for other in ("a-first", "z-last"):
+            self.setUp()
+            self.bind("ctl-a", other, "project-a")
+            with self.subTest(other=other):
+                self.list_agents(self.agent("ctl-a", other))
+                result = self.answer(self.questions, "Q3", 1, "--text", "想法")
+                self.assertEqual((result["recorded"], result["notified"]), (True, False))
+                self.assertIn("session s-a", result["reason"])
+                self.assertEqual(self.sent(), [])
+                self.assertTrue(self.pending())
+                self.list_agents(self.agent("ctl-a", other), self.agent("renamed", "s-a"))
+                self.assertEqual(self.notify(), {"status": "delivered"})
+                self.assertEqual(self.sent(), [("@renamed", ["Q3"])])
+                self.assertFalse(self.pending())
+
+    def test_closed_asker_keeps_its_answer_when_the_name_is_reused(self):
+        self.list_agents()
+        self.assertFalse(self.answer(self.questions, "Q3", 1, "--text", "想法", "--note", "私下")["notified"])
+        self.board("close-controller", "--session-id", "s-a")
+        self.bind("ctl-a", "s-new", "project-a")
+        failed = self.notify(code=1)
+        self.assertEqual(failed["held"], ["Q3"])
+        self.assertIn("@ctl-a （session s-a）已關閉", failed["reason"])
+        self.asked_by("s-new", "Q4")
+        self.assertTrue(self.answer(self.questions, "Q4", 1, "--text", "名稱")["notified"])
+        self.assertEqual(self.notify(code=1)["held"], ["Q3"])
+        self.assertEqual(self.sent(), [("@ctl-a", ["Q4"])])
+        self.assertNotIn("私下", self.message())
+        self.assertTrue(self.pending())
+        later = datetime.now(timezone.utc) + timedelta(days=30)
+        self.assertEqual(self.core.archive_recorded_questions(
+            self.questions, 60, now=later,
+            keep=self.core.bindings.held_question_ids(self.questions, state_dir=self.state)), ["Q4"])
+
+    def test_two_askers_in_one_file_each_get_their_own_answers(self):
+        self.bind("ctl-a", "s-new", "project-a")
+        self.asked_by("s-new", "Q4")
+        self.list_agents()
+        self.answer(self.questions, "Q3", 1, "--text", "想法")
+        self.answer(self.questions, "Q4", 1, "--text", "名稱")
+        self.list_agents(self.agent("one", "s-a"), self.agent("ctl-a", "s-new"))
+        self.assertEqual(self.notify(), {"status": "delivered"})
+        self.assertEqual(sorted(self.sent()), [("@ctl-a", ["Q4"]), ("@one", ["Q3"])])
+        self.assertEqual(self.notify(), {"status": "no_pending"})
+
+    def test_answer_follows_a_handover_to_the_successor(self):
+        self.bind("ctl-b", "s-b", "project-a")
+        self.list_agents(self.agent("ctl-b", "s-b"), self.agent("ctl-a", "s-new"))
+        self.answer(self.questions, "Q3", 1, "--text", "想法")
+        self.session("s-a", status="inactive", successor="ctl-b", successor_session="s-b")
+        self.core.unbind_controller("s-a", config_dir=self.config)
+        self.assertEqual(self.notify(), {"status": "delivered"})
+        self.assertEqual(self.sent(), [("@ctl-b", ["Q3"])])
+
+    def test_clear_leaves_the_answer_with_the_old_session(self):
+        # `/clear` keeps the HCOM name and starts another session; LAT records no link between them.
+        self.bind("ctl-a", "s-cleared", "project-a")
+        self.list_agents(self.agent("ctl-a", "s-cleared"))
+        result = self.answer(self.questions, "Q3", 1, "--text", "想法")
+        self.assertFalse(result["notified"])
+        self.assertIn("session s-a", result["reason"])
+        self.assertEqual(self.sent(), [])
+
+    def test_session_id_in_two_clients_is_nobodys(self):
+        write_session(self.env["XDG_STATE_HOME"], self.root / "project-a", "s-a", "ctl-x", client="agy")
+        result = self.answer(self.questions, "Q3", 1, "--text", "想法")
+        self.assertIn("多個用戶端", result["reason"])
+        self.assertEqual(self.sent(), [])
+
+    def test_record_without_a_session_needs_a_sole_controller(self):
+        path = self.decision("Q3")
+        path.write_text(path.read_text().replace("- session: s-a\n", ""))
+        self.bind("ctl-a", "s-new", "project-a")
+        result = self.answer(self.questions, "Q3", 1, "--text", "想法")
+        self.assertIn("2 個主控共用", result["reason"])
+        self.assertEqual(self.sent(), [])
+        self.board("close-controller", "--session-id", "s-new")
+        self.list_agents(self.agent("ctl-a", "s-a"))
+        self.assertEqual(self.notify(), {"status": "delivered"})
+        self.assertEqual(self.sent(), [("@ctl-a", ["Q3"])])
 
 
 class NotRecordedTests(AutoRecordTestCase):

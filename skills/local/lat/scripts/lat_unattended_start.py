@@ -108,7 +108,7 @@ def prepare(state, record, first_activation):
     from lat_autostart import automated
     if automated():  # Scheduled runs bring their own goal, scope and evidence.
         return
-    if first_activation and (choice := launch_choice(preauth.hcom_name(record))) and claim_choice(state, choice):
+    if first_activation and (choice := launch_choice(record['agent'])) and claim_choice(state, choice):
         record['unattended'] = choice
     lat = preauth.shared_lat_dir(record['workspace'])
     values, problems, _ = resolve_mode(lat, record)
