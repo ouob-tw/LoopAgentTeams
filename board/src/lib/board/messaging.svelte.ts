@@ -5,7 +5,7 @@ import type { SentEntry } from './answers.ts';
 import { request } from './api.ts';
 import { CLOSED_REASON, ENTER_NEWLINE_QUERY, type SendResponse } from './messages.ts';
 import { NO_CHOICE, type ModelChoice } from './models.ts';
-import { MESSAGE_TEXT, RESUME_PENDING_TEXT, wakeText, type AbandonResponse, type WakeResponse, type WakeView } from './wake.ts';
+import { CHECK_FIRST_TEXT, MESSAGE_TEXT, RESUME_PENDING_TEXT, wakeText, type AbandonResponse, type WakeResponse, type WakeView } from './wake.ts';
 
 /** True when Enter makes a new line and only the button sends. */
 export const enterMakesNewline = new MediaQuery(ENTER_NEWLINE_QUERY, false);
@@ -107,7 +107,7 @@ class Messaging {
 			// One hcom could not tell about may take long: the box is let go at once, its text kept.
 			const entry = body.entry.message === 'waiting' && body.entry.outcome !== 'pending' ? await this.arrival(controllerId, body.entry.id, ARRIVAL_LOOKS) : body.entry;
 			if (entry?.message === 'lost') return { ok: false, reason: entry.messageReason ?? '沒有送達。' };
-			if (!entry || entry.message === 'waiting' || entry.message === 'unknown') return { ok: false, unknown: true, reason: `${body.entry.outcome === 'pending' ? RESUME_PENDING_TEXT : MESSAGE_TEXT.unknown}。`, entryId: body.entry.id };
+			if (!entry || entry.message === 'waiting' || entry.message === 'unknown') return { ok: false, unknown: true, reason: `${body.entry.outcome === 'pending' ? `${RESUME_PENDING_TEXT}；${CHECK_FIRST_TEXT}` : MESSAGE_TEXT.unknown}。`, entryId: body.entry.id };
 			return { ok: true, reason: wakeText(entry) + logNote };
 		}
 		return { ok: false, reason: body.reason + logNote, abandon: body.abandon };
@@ -115,13 +115,13 @@ class Messaging {
 
 	/** Follow a wake's text in the sent log, for so many looks, until it arrived or is lost; its entry as last
 	 *  read, or null when it never was. */
-	async arrival(controllerId: string, entryId: string, looks: number, everyMs = ARRIVAL_MS, wanted = () => true): Promise<WakeView | null> {
+	async arrival(controllerId: string, entryId: string, looks: number): Promise<WakeView | null> {
 		let seen: WakeView | null = null;
-		for (let look = 0; look < looks && wanted(); look++) {
-			await new Promise((resolve) => setTimeout(resolve, everyMs));
+		for (let look = 0; look < looks; look++) {
+			await new Promise((resolve) => setTimeout(resolve, ARRIVAL_MS));
 			const entry = (await this.load(controllerId))?.find((one) => one.kind === 'wake' && one.id === entryId);
 			if (entry?.kind === 'wake') seen = entry;
-			if (seen && seen.message !== 'waiting' && seen.message !== 'unknown') return seen;
+			if (seen && seen.message !== 'waiting') return seen;
 		}
 		return seen;
 	}

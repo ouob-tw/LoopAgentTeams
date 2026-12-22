@@ -71,6 +71,27 @@ for (const mode of ['writes', 'all'] as const) {
 	});
 }
 
+test('a send the user was told of stays when its box is moved out, over a reload too; any other goes with it', () => {
+	const boxes = new Boxes();
+	boxes.open();
+	for (const id of ['a', 'b']) {
+		boxes.write(id, '字');
+		boxes.send(id, attempt(id));
+	}
+	boxes.told('a');
+	boxes.take('a');
+	boxes.take('b');
+	expect(boxes.text).toEqual({});
+	expect(Object.keys(boxes.pending)).toEqual(['a']);
+	expect(saved('b')).toBeUndefined();
+	const again = new Boxes();
+	again.open();
+	expect(again.pending.a).toMatchObject({ id: 'a', told: true });
+	expect(again.text).toEqual({});
+	again.settled('a');
+	expect(saved('a')).toBeUndefined();
+});
+
 test('a refused send leaves the earlier one followed; without one it is followed itself', () => {
 	const boxes = new Boxes();
 	boxes.open();

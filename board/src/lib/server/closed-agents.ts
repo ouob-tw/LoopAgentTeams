@@ -41,6 +41,10 @@ import { appendSent, readLines } from './sent-log.ts';
 import { resumePlain, wakeController } from './wake.ts';
 import { messageOutcome } from './wake-message.ts';
 
+/** How often, and how long apart, Herdr is asked for the session of an agent that took its message. */
+const HERDR_LOOKS = 10;
+const HERDR_LOOK_MS = 500;
+
 /** Who may have stopped an agent for it to be listed. */
 const LISTED_BY = new Set(['cli', 'pty', 'session', 'system']);
 /** A stop that closes an agent for the list: by the host, or by the agent itself. */
@@ -433,12 +437,18 @@ async function attempt(board: Board, sessionId: string, wake: ClosedWake): Promi
 		// It runs; its message may still not get there.
 		// Until then its row stays as it is while Herdr does not know its session yet (a Codex takes a while).
 		const told = await awaited();
-		resumes.delete(sessionId);
 		if (told?.message === 'lost') return void fail(`接回後${told.messageReason}`, 'hcom');
 		if (told?.message === 'unknown') where += `（${MESSAGE_TEXT.unknown}）`;
 		const notes = [moveError, renameError && `沒有改回原本的分頁名稱「${tabLabel}」（${renameError}）`].filter(Boolean);
 		logResume(board, row, 'hcom', notes.length ? `${where}；${notes.join('；')}` : where, null);
+		// A read that finds it in Herdr ends its row; before that its page would be gone for a moment. One Herdr
+		// never lists is not waited for long.
 		await board.refresh();
+		for (let look = 0; told && resumes.has(sessionId) && look < HERDR_LOOKS; look++) {
+			await new Promise((resolve) => setTimeout(resolve, HERDR_LOOK_MS));
+			await board.refresh();
+		}
+		if (resumes.delete(sessionId)) await board.refresh();
 	};
 
 	if (row.controller) {

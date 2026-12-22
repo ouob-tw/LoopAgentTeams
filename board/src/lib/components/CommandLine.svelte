@@ -39,7 +39,7 @@
 	import { withAttachments } from '#lib/board/attachments.ts';
 	import { lastSegment, shortName } from '#lib/board/agents.ts';
 	import { agentBoxes, boxOf } from '#lib/board/agent-boxes.svelte.ts';
-	import { outcomeOf, unedited } from '#lib/board/bringing.ts';
+	import { outcomeOf, unedited, type KeptFile } from '#lib/board/bringing.ts';
 	import { newId } from '#lib/board/new-id.ts';
 	import { closedResumeText, CLOSED_SEND_LABEL, CLOSED_SEND_TEXT, type LineClosed } from '#lib/board/closed-agents.ts';
 	import { EVENT_WAIT_REASON } from '#lib/board/event-tasks.ts';
@@ -51,7 +51,7 @@
 	import { toasts } from '#lib/board/toasts.svelte.ts';
 	import { AGENT_SWITCH_UNFINISHED_TEXT, NO_CHOICE, wakeChoice } from '#lib/board/models.ts';
 	import { needsWake, type Agent, type Controller, type KnownAgent } from '#lib/board/types.ts';
-	import { ABANDON_CONFIRM_TEXT } from '#lib/board/wake.ts';
+	import { ABANDON_CONFIRM_TEXT, MESSAGE_TEXT } from '#lib/board/wake.ts';
 	import { voice } from '#lib/board/voice.svelte.ts';
 	import { screenView } from '#lib/board/screen-view.svelte.ts';
 	import { directTyping } from '#lib/board/direct-typing.svelte.ts';
@@ -136,14 +136,14 @@
 	 *  so nothing is moved twice. Nothing is sent. */
 	function adoptDraft(id: string) {
 		// One on its way to it is cleared or left first (`settleBringing`).
-		if (!restored || agentSending[id] || agentBoxes.pending[id]) return;
+		if (!restored || agentSending[id] || locked(id)) return;
 		const old = agentBoxes.text[id];
 		const both = old && text ? `${text}\n\n${old}` : old || text;
 		// The saved copy goes only once the text is saved in the other box.
 		const saved = !old || remember(COMMAND_DRAFT_KEY, both);
 		text = both;
-		agentBoxes.take(id, !saved);
 		attaching.move(boxOf(id), 'controllers');
+		agentBoxes.take(id, !saved);
 	}
 
 	/** A text whose wake was lost, with the controller it was for. */
@@ -228,9 +228,8 @@
 	$effect(() => {
 		if (closedFailed) untrack(() => void attaching.check(attachOwner));
 	});
-	/** Boxes let go after a while, though still looked up: one that hcom never lists stays unsettled. */
-	let released = $state<Record<string, boolean>>({});
-	const locked = (id: string) => agentBoxes.pending[id] !== undefined && !released[id];
+	/** What is in its box went out, and may still arrive. */
+	const locked = (id: string) => agentBoxes.pending[id] !== undefined && !agentBoxes.pending[id].told;
 	/** The open agent is back, and whether the message in its box brought it is being looked up. */
 	const settling = $derived(toAgent && agent !== undefined && locked(agent.id));
 	const boxDisabled = $derived((toAgent && agentBlocked !== null) || (toClosed && closedBlocked !== null) || settling || testLocked !== null);
@@ -336,8 +335,9 @@
 		const attached = attaching.ready(files);
 		if (!attached.ok) return toasts.show('failed', attached.reason);
 		const paths = attached.paths;
+		const went = attaching.list(files).map(({ name, size, path }) => ({ name, size, path: path! }));
 		if (toAgent && agent) return sendAgent(agent.id, sentText, files, paths);
-		if (toClosed && closed) return sendClosed(closed, sentText, files, paths);
+		if (toClosed && closed) return sendClosed(closed, sentText, went, paths);
 		if (sending) return;
 		// Names are checked against the board's data at the moment of sending.
 		const parsed = paths.length ? parseCommand(withAttachments(sentText, paths), controllers, target, true) : command;
@@ -371,13 +371,8 @@
 			if (wake && !result.abandon && from === null) lostFor = { id: to.id, text: sentText };
 			return;
 		}
-		// It may still arrive: then what is left in the box, if not edited, is not the user's to send again.
-		const same = () => read(from) === sentText && attaching.list(files).map((file) => file.path).join('\n') === paths.join('\n');
-		const late = await messaging.arrival(to.id, result.entryId, LATE_LOOKS, SETTLE_SLOW_MS, () => same() && !sending);
-		if (late?.message !== 'delivered' || !same() || sending) return;
-		write(from, '');
-		attaching.sent(files, paths);
-		sent++;
+		// It may still arrive: cleared then, if nothing was changed (`clearSent`).
+		agentBoxes.send(to.id, { id: result.entryId, text: sentText, files: went, told: true });
 	}
 
 	async function sendAgent(id: string, sentText: string, files: string, paths: string[]) {
@@ -396,14 +391,14 @@
 	}
 
 	/** Bring the closed agent back with the message as its first one. */
-	async function sendClosed(to: LineClosed, sentText: string, files: string, paths: string[]) {
+	async function sendClosed(to: LineClosed, sentText: string, went: KeptFile[], paths: string[]) {
 		const id = to.id;
 		if (agentSending[id] || closedBlocked) return;
 		const whole = withAttachments(sentText, paths);
 		const parsed = named ? parseCommand(whole, controllers, undefined, true) : null;
 		if (parsed && !parsed.ok) return toasts.show('failed', parsed.reason);
 		const choice = wakeChoice(status, model[id], effort[id]);
-		const attempt = { id: newId(), text: sentText, files: attaching.list(files).map(({ name, size, path }) => ({ name, size, path: path! })) };
+		const attempt = { id: newId(), text: sentText, files: went };
 		const before = agentBoxes.send(id, attempt);
 		agentSending[id] = true;
 		const result = await agentControl.resumeClosed(to, { text: parsed ? parsed.text : whole, id: attempt.id, ...choice });
@@ -421,55 +416,86 @@
 		toasts.show('failed', `${result.reason}（文字還在輸入框裡）`);
 	}
 
-	/** How often the record is looked at, and more seldom once that many looks did not settle it. */
+	/** How often the record is looked at, and how many times before the user is told that nobody can tell. */
 	const SETTLE_MS = 1_000;
 	const SETTLE_LOOKS = 30;
-	const SETTLE_SLOW_MS = 10_000;
-	/** For how many slow looks a wake's text is still looked for: an hour. */
-	const LATE_LOOKS = 360;
+	/** An old "unknown" is looked at this often first: the board looks again as it is asked, at most every 5 s. */
+	const UNKNOWN_LOOKS = 8;
 	const looking = new Set<string>();
+	const inHerdr = (id: string) => agents.some((one) => one.inHerdr && one.id === id);
 	/** Herdr runs it, or its open page says it is on its way: Herdr may not know its session yet. */
-	const runs = (id: string) => agents.some((one) => one.inHerdr && one.id === id) || (closed?.id === id && closedResuming);
+	const runs = (id: string) => inHerdr(id) || (closed?.id === id && closedResuming);
 	// Once an agent a message was sent to while closed is coming back.
 	$effect(() => {
-		for (const id of Object.keys(agentBoxes.pending)) if (runs(id) && !looking.has(id)) void settleBringing(id);
+		for (const id of Object.keys(agentBoxes.pending)) if (locked(id) && runs(id) && !looking.has(id)) void settleBringing(id);
 	});
-	/** Clear the agent's box if its message is what brought it back and is still all it holds; else
-	 *  it stays, the user's to send. Only the board's own record decides: one that cannot be read, or is
-	 *  not settled, is looked at again for as long as the agent runs. */
+	/** Empty the box that holds just what went with this send: the agent's own, or the controllers', where a
+	 *  running controller's is. False when the user has changed it since. */
+	function clearSent(id: string): boolean {
+		const went = agentBoxes.pending[id];
+		const boxes = controllers.some((one) => one.id === id) ? [id, null] : [id];
+		for (const from of boxes) {
+			const files = from === null ? 'controllers' : boxOf(from);
+			if (!unedited(went, read(from), attaching.list(files).map((file) => file.path))) continue;
+			agentBoxes.settled(id);
+			if (from === null) text = '';
+			else agentBoxes.take(id);
+			attaching.sent(files, went.files.map((file) => file.path));
+			if (agent?.id === id || target?.id === id) sent++;
+			return true;
+		}
+		return false;
+	}
+	/** Clear the agent's box if its message is what brought it back and is still all it holds; else it
+	 *  stays, the user's to send. Only the board's own record decides. Not told by it after a while, the
+	 *  user is told so and gets the box back. */
 	async function settleBringing(id: string) {
 		looking.add(id);
-		for (let looks = 1; agentBoxes.pending[id] && runs(id); looks++) {
+		// Only looks while Herdr runs it count: until then its closed page says how it goes, and an agent that
+		// shows up late is looked at anew before its box is let go.
+		let looks = 0;
+		while (locked(id) && runs(id)) {
 			const sentId = agentBoxes.pending[id].id;
 			const entries = await messaging.load(id);
 			// Closed again, settled by another tab or sent anew meanwhile: this read does not tell of it.
-			const now = agentBoxes.pending[id];
-			if (now?.id !== sentId || !runs(id)) continue;
+			if (agentBoxes.pending[id]?.id !== sentId || !runs(id)) continue;
+			if (inHerdr(id)) looks++;
 			const outcome = entries ? outcomeOf(entries, sentId) : 'waiting';
 			// With its request still out, its entry may not be written yet.
-			if (outcome === 'waiting' || (outcome === 'not' && agentSending[id])) {
-				if (looks === SETTLE_LOOKS) released[id] = true;
-				await new Promise((resolve) => setTimeout(resolve, looks < SETTLE_LOOKS ? SETTLE_MS : SETTLE_SLOW_MS));
-				continue;
-			}
-			const box = boxOf(id);
-			if (outcome === 'delivered' && unedited(now, agentBoxes.text[id] ?? '', attaching.list(box).map((file) => file.path))) {
-				agentBoxes.take(id);
-				attaching.sent(box, now.files.map((file) => file.path));
-				if (agent?.id === id || target?.id === id) sent++;
-			} else {
+			const waiting = outcome === 'waiting' || outcome === 'unknown' || (outcome === 'not' && agentSending[id]);
+			if (waiting && looks >= (outcome === 'unknown' ? UNKNOWN_LOOKS : SETTLE_LOOKS)) {
+				agentBoxes.told(id);
+				const name = agents.find((one) => one.id === id)?.hcomName;
+				toasts.show('failed', `${name ? `@${lastSegment(name)}：` : ''}${MESSAGE_TEXT.unknown}。（文字還在輸入框裡）`);
+			} else if (waiting) {
+				await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+			} else if (outcome === 'not' || !clearSent(id)) {
 				agentBoxes.settled(id);
 				const lost = entries?.find((one) => one.kind === 'wake' && one.id === sentId);
 				if (lost?.kind === 'wake' && lost.message === 'lost' && lost.messageReason) toasts.show('failed', `${lost.messageReason}（文字還在輸入框裡）`);
 			}
 		}
 		looking.delete(id);
-		delete released[id];
 		if (!runs(id)) return;
 		agentSending[id] = false;
 		// Its page is the running controller's by now, written to from the controllers' draft.
 		if (adopt === id) adoptDraft(id);
 	}
+	// A send the user was told of is asked about only once each time its agent is seen running: the board
+	// tells open pages when it finds the message after all, and any other read of the record will do.
+	const asked = new Set<string>();
+	$effect(() => {
+		for (const [id, went] of Object.entries(agentBoxes.pending)) {
+			if (!went.told) continue;
+			if (!runs(id)) asked.delete(id);
+			else if (!asked.has(id)) {
+				asked.add(id);
+				void messaging.load(id);
+			}
+			const outcome = outcomeOf(messaging.sent[id] ?? [], went.id);
+			if (outcome === 'delivered') untrack(() => !clearSent(id) && agentBoxes.settled(id));
+		}
+	});
 
 	async function interrupt() {
 		if (!stopping) return;

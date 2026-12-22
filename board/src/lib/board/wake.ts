@@ -138,10 +138,12 @@ export const RESUME_CLOSE_TEXT: Record<ResumeClose, string> = {
 	abandoned: '使用者放棄'
 };
 
+/** Said with every text not known to have arrived: sending it again may make it two. */
+export const CHECK_FIRST_TEXT = '重送前請先看對話裡有沒有這則訊息';
 export const MESSAGE_TEXT: Record<Exclude<WakeMessage, 'lost'>, string> = {
 	waiting: '已接回，等它收到訊息…',
 	delivered: '已喚醒，訊息已送達',
-	unknown: '已接回，但無法確定它有沒有收到訊息，請到 Herdr 分頁查看'
+	unknown: `已接回，但無法確定它有沒有收到訊息，${CHECK_FIRST_TEXT}`
 };
 
 /** What the sent log shows for a wake that went through. */

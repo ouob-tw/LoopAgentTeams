@@ -111,15 +111,24 @@ class AgentBoxes {
 		this.#save(id);
 	}
 
+	/** Nobody can tell whether it arrived: the user was told, and nothing waits for it. */
+	told(id: string): void {
+		if (!this.pending[id]) return;
+		this.pending[id].told = true;
+		this.#save(id);
+	}
+
 	/** The outcome is known: no more to follow. The text and files stay. */
 	settled(id: string): void {
 		delete this.pending[id];
 		this.#save(id);
 	}
 
-	/** Empty the box but for its files, the caller's to move or drop; `keepCopy` leaves what is saved. */
+	/** Empty the box but for its files, the caller's to move or drop first; `keepCopy` leaves what is saved. A
+	 *  send the user was told of (`told`) stays with it, to be seen if it arrives after all. */
 	take(id: string, keepCopy = false): void {
 		delete this.text[id];
+		if (this.pending[id]?.told) return void (!keepCopy && this.#save(id));
 		delete this.pending[id];
 		delete this.#at[id];
 		if (!keepCopy) forget(AGENT_BOX_PREFIX + id);

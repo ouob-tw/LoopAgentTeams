@@ -13,7 +13,7 @@ const wake = (id: string, fields: object) => ({ id, kind: 'wake', route: 'resume
 test("a send's own entry decides: text seen in the conversation or typed into the client is delivered, a client that only started is not", () => {
 	expect(outcomeOf([wake('two', { route: null, outcome: 'refused' }), wake('one', { message: 'delivered' })], 'one')).toBe('delivered');
 	expect(outcomeOf([wake('one', { closed: 'succeeded', message: 'lost' })], 'one')).toBe('not');
-	for (const message of ['waiting', 'unknown']) expect(outcomeOf([wake('one', { closed: 'succeeded', message })], 'one')).toBe('waiting');
+	for (const message of ['waiting', 'unknown'] as const) expect(outcomeOf([wake('one', { closed: 'succeeded', message })], 'one')).toBe(message);
 	expect(outcomeOf([wake('one', { route: 'inject', outcome: 'sent' })], 'one')).toBe('delivered');
 	for (const entry of [{ closed: 'abandoned' }, { outcome: 'failed' }, { route: 'inject', outcome: 'failed' }]) expect(outcomeOf([wake('one', entry)], 'one')).toBe('not');
 	expect(outcomeOf([wake('other', { message: 'delivered' })], 'one')).toBe('not');

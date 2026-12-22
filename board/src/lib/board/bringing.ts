@@ -18,15 +18,18 @@ export interface Attempt {
 	id: string;
 	text: string;
 	files: KeptFile[];
+	/** The user was told that nobody can tell whether it arrived: not waited for any more, only cleared
+	 *  when a later read of the record says it did. */
+	told?: true;
 }
 
 /** What the board's record of the session says of the send with this ID, now that Herdr runs it:
  *  delivered only once the conversation has it, or typed into the client, found running after all. */
-export function outcomeOf(entries: SentEntry[], id: string): 'delivered' | 'waiting' | 'not' {
+export function outcomeOf(entries: SentEntry[], id: string): 'delivered' | 'waiting' | 'unknown' | 'not' {
 	const entry = entries.find((one) => one.kind === 'wake' && one.id === id);
 	if (entry?.kind !== 'wake') return 'not';
 	if (entry.message === 'delivered' || (entry.route === 'inject' && entry.outcome === 'sent')) return 'delivered';
-	return entry.message === 'waiting' || entry.message === 'unknown' ? 'waiting' : 'not';
+	return entry.message === 'waiting' || entry.message === 'unknown' ? entry.message : 'not';
 }
 
 /** Whether the box still holds just what went with the attempt. */

@@ -15,7 +15,10 @@ import { appendMessage, resumedIn } from './resume-record.ts';
 import { appendTo, readLines } from './sent-log.ts';
 import { wakesOf } from './wake-record.ts';
 
+/** How often the record is looked at: a client takes its first message within seconds, or late. */
 const POLL_MS = 1_000;
+const SOON_MS = 30_000;
+const POLL_LATE_MS = 5_000;
 /** How many reads in a row may show the client nowhere before it counts as gone. */
 const GONE_AFTER = 3;
 /** A page that asks again after the follower is over makes at most one look per this long. */
@@ -60,7 +63,11 @@ async function arrived(board: Board, wake: WakeView): Promise<boolean | null> {
 /** Look once, and note it if it arrived. */
 async function look(board: Board, wake: WakeView): Promise<boolean | null> {
 	const has = await arrived(board, wake);
-	if (has && viewOf(board, wake)?.message !== 'delivered') appendMessage(appendTo(board.config.stateDir), wake.id, 'delivered', board.config.now());
+	if (has && viewOf(board, wake)?.message !== 'delivered') {
+		appendMessage(appendTo(board.config.stateDir), wake.id, 'delivered', board.config.now());
+		// Open pages read the record again, so a box still holding the text is cleared.
+		board.agentActed(wake.controllerId);
+	}
 	return has;
 }
 
@@ -108,13 +115,19 @@ const following = new Map<string, Promise<void>>();
 /** Watch a resume just made until its text arrived, its client is gone or the wait is over. */
 export function followMessage(board: Board, wake: Pick<WakeView, 'id' | 'controllerId'>): Promise<void> {
 	const { config } = board;
+	// A page's read may have started one while hcom still ran.
+	const running = following.get(wake.id);
+	if (running) return running;
 	const follow = async () => {
+		const started = Date.now();
 		let missing = 0;
+		let past = 0;
 		let seen = false;
 		for (;;) {
 			const now = viewOf(board, wake);
-			// A client already missing when the wait runs out is still told gone or not.
-			if (!now || (now.message !== 'waiting' && !(now.message === 'unknown' && missing > 0 && missing < GONE_AFTER))) return;
+			if (!now || (now.message !== 'waiting' && now.message !== 'unknown')) return;
+			// A client already missing when the wait runs out is still told gone or not, if the lists can be read.
+			if (now.message === 'unknown' && (missing === 0 || past++ >= GONE_AFTER)) return;
 			// The lists first: a message that arrived just before the client ended is still found.
 			const left = await gone(board, now);
 			missing = left ? missing + 1 : left === null ? missing : 0;
@@ -128,7 +141,7 @@ export function followMessage(board: Board, wake: Pick<WakeView, 'id' | 'control
 				appendMessage(appendTo(config.stateDir), now.id, 'lost', config.now(), `client 在收到訊息前就結束了${why ? `：${why}` : ''}`);
 				return;
 			}
-			await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+			await new Promise((resolve) => setTimeout(resolve, missing || Date.now() - started < SOON_MS ? POLL_MS : POLL_LATE_MS));
 		}
 	};
 	const started = follow()
@@ -149,12 +162,23 @@ export async function messageOutcome(board: Board, wake: Pick<WakeView, 'id' | '
 export const messageAwaited = (board: Board, sessionId: string): boolean => resumesOf(board, sessionId).at(-1)?.message === 'waiting';
 
 const lookedAt = new Map<string, number>();
+/** Sessions asked for again too soon: looked at once more when it is time. */
+const lookDue = new Set<string>();
 
 /** A page asks for this session's log: look again for a text not seen yet that nothing follows, after a
  *  board restart or once the wait is over. What it finds is in the log by the page's next read. */
 export function lookAgain(board: Board, sessionId: string): void {
 	const last = lookedAt.get(sessionId);
-	if (last !== undefined && Date.now() - last < LOOK_EVERY_MS) return;
+	const left = last === undefined ? 0 : last + LOOK_EVERY_MS - Date.now();
+	if (left > 0) {
+		if (lookDue.has(sessionId)) return;
+		lookDue.add(sessionId);
+		setTimeout(() => {
+			lookDue.delete(sessionId);
+			lookAgain(board, sessionId);
+		}, left).unref();
+		return;
+	}
 	const now = board.config.now();
 	const due = resumesOf(board, sessionId).filter(
 		(wake) => !following.has(wake.id) && wake.message !== 'delivered' && (wake.message !== 'lost' || now - Date.parse(wake.time) < LOST_LOOKED_MS)

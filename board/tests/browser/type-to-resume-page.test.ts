@@ -460,3 +460,33 @@ test.skipIf(!CHROME)('while hcom calls it ready and Herdr does not know its sess
 	expect(await tab.eval(`window.lostSight`)).toBe(0);
 	expect(resumes(session)).toHaveLength(1);
 }, TEST_MS + 20_000);
+
+for (const width of [1280, 375]) {
+	test.skipIf(!CHROME)(`${width}px: a controller back without its message seen says nobody can tell, with text and file in its running page's box; nothing asks on, and a late arrival clears them`, async () => {
+		const session = `s-untold-${width}`;
+		const name = `untold${width}`;
+		fixture.list([fixture.bound('lat', name, { session_id: session })]);
+		fixture.report(session, { tag: 'DONE', hcom_name: name, summary: '完成了' });
+		await closed(session, name);
+		await open(session, width);
+		await attach();
+		await type('卡在啟動畫面');
+		await tab.eval(`(() => { const real = window.fetch; window.reads = 0; window.fetch = (input, init) => { if (String(input).startsWith('/api/messages?')) window.reads++; return real(input, init); }; })()`);
+		// The client runs on and never takes it, as at a question of its own at start-up.
+		fixture.setHcom({ agents: [], resumed: back(session, name), prompt: { silent: true } } as object);
+		await send();
+		await tab.until(`${TOASTS}.includes('@${name}：') && ${TOASTS}.includes('重送前請先看對話')`, 'told that nobody can tell', 40_000);
+		await tab.until(`!document.querySelector('.detail [data-closed-agent]') && ${BOX}?.value === '卡在啟動畫面' && ${TRAY} === 1 && !${BOX}.disabled`, 'text and file in the box shown');
+		expect(await tab.eval(FITS)).toBe(true);
+		await shot(tab, `controller-message-unknown-${width}`);
+		await sleep(1_500);
+		const reads = await tab.eval<number>(`window.reads`);
+		await sleep(3_000);
+		expect(await tab.eval<number>(`window.reads`)).toBe(reads);
+		// The user answered the question: it takes the text now, and somebody reads its record.
+		await runsAgain(session, name, resumes(session)[0].at(-1));
+		await fixture.fetch(`/api/messages?controller=${session}`, { cookie });
+		await tab.until(`${BOX}.value === '' && ${TRAY} === 0`, 'cleared once it arrived', 15_000);
+		expect(resumes(session)).toHaveLength(1);
+	}, TEST_MS + 40_000);
+}
