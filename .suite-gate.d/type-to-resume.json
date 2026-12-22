@@ -1,0 +1,15 @@
+{"map": [
+  {
+    "paths": [
+      "board/src/lib/components/CommandLine.svelte",
+      "board/src/lib/components/ClosedResume.svelte",
+      "board/src/lib/components/ClosedAgentInfo.svelte",
+      "board/src/lib/board/closed-agents.ts",
+      "board/src/lib/server/closed-agents.ts",
+      "board/src/lib/server/wake.ts",
+      "board/src/routes/api/agents/closed/resume/**",
+      "board/tests/browser/type-to-resume-page.test.ts"
+    ],
+    "tests": ["board/tests/browser/type-to-resume-page.test.ts"]
+  }
+]}

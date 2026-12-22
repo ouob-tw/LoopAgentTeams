@@ -1,7 +1,7 @@
 <script lang="ts">
 	// A closed agent's page, opened from the 已關閉 section, laid out like a running agent's: who it
 	// was and where it ran, its 接回 where a running agent's 關閉 sits, then its conversation up to the
-	// stop, and a 終端分頁 that says it has no screen until it is back. Nothing is sent to it from the command line until it is back.
+	// stop, and a 終端分頁 that says it has no screen until it is back. The command line's message brings it back.
 	// An agent that just left Herdr's list while its page was open, and that the section does not list
 	// (yet, or ever), gets the same page from what the page saw of it, without a stop time or 接回 (#869).
 	import { pdLooking } from '#lib/board/pd-look.svelte.ts';

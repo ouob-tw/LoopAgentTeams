@@ -11,7 +11,8 @@
 	// sits beside the send button, whether or not anything is typed.
 	// A controller closed for its event task is sent to as a running one, so one back by then gets it;
 	// the server refuses while it is closed, which a line over the box says beforehand, with the task's link.
-	// A closed agent's page, from the 已關閉 section, says it must be brought back first.
+	// A line for the closed agent whose page is open, from the 已關閉 section, brings its conversation back
+	// with that text as its first message, once; one that then never shows up puts the text back in the box.
 	// A controller's page on the Herdr tab is written to as the controller it is, from the controllers' draft.
 	// A controller in a turn in a Herdr pane is interrupted the same way, while nothing is typed; its
 	// turn is read from the Herdr tab's list of agents, not from its LAT status.
@@ -36,7 +37,7 @@
 	import { attaching } from '#lib/board/attaching.svelte.ts';
 	import { withAttachments } from '#lib/board/attachments.ts';
 	import { lastSegment, shortName } from '#lib/board/agents.ts';
-	import { CLOSED_SEND_TEXT, type ClosedAgent } from '#lib/board/closed-agents.ts';
+	import { CLOSED_RESUMING_TEXT, CLOSED_SEND_LABEL, CLOSED_SEND_TEXT, type LineClosed } from '#lib/board/closed-agents.ts';
 	import { EVENT_WAIT_REASON } from '#lib/board/event-tasks.ts';
 	import { AGENT_DRAFTS_KEY, COMMAND_DRAFT_KEY, COMMAND_HIDDEN_KEY, forget, remember, remembered, rememberedText } from '#lib/board/prefs.ts';
 	import { parseCommand } from '#lib/board/messages.ts';
@@ -58,6 +59,7 @@
 	import DirectSwitch from './DirectSwitch.svelte';
 	import MessageBox from './MessageBox.svelte';
 	import { testDevice } from '#lib/board/test-device.svelte.ts';
+	import { TEST_DEVICE_DENIED } from '#lib/board/test-device.ts';
 	import VoiceButton from './VoiceButton.svelte';
 	import AgentModelPicker from './AgentModelPicker.svelte';
 	import AgentPermissionModes from './AgentPermissionModes.svelte';
@@ -78,8 +80,8 @@
 		controllers: Controller[];
 		target: Controller | undefined;
 		agent?: KnownAgent;
-		/** The closed agent whose page is open: a line without a name would go to it, so none is sent. */
-		closed?: Pick<ClosedAgent, 'id' | 'hcomName' | 'eventWait'>;
+		/** The closed agent whose page is open: a line without a name brings it back. */
+		closed?: LineClosed;
 		/** Every agent Herdr lists: whether a controller is in a turn is read from its own. */
 		agents: Agent[];
 		/** The controller whose page is open on the Herdr tab: what was typed to it as an agent, before
@@ -148,7 +150,8 @@
 	/** Move the agent draft of controller `id` to the end of the controllers' draft, a blank line
 	 *  between when both have text; it is then gone, so it is never moved twice. Nothing is sent. */
 	function adoptDraft(id: string) {
-		if (!restored) return;
+		// One on its way to it is dropped or kept by its answer first (`sendClosed`).
+		if (!restored || agentSending[id]) return;
 		const old = agentDrafts[id];
 		if (old === undefined) return;
 		if (old) text = text ? `${text}\n\n${old}` : old;
@@ -195,15 +198,24 @@
 	let interrupting = $state<Record<string, boolean>>({});
 	const command = $derived(parseCommand(draft, controllers, target, true));
 	/** A line for the closed agent whose page is open, without a name or naming it (a closed
-	 *  controller): not sent; it is brought back from its page. */
+	 *  controller): it is brought back with it. */
 	const toClosed = $derived(closed !== undefined && (!named || (command.ok && command.controller.id === closed.id)));
-	const recipient = $derived(toClosed ? undefined : command.ok ? command.controller : named || toAgent ? undefined : target);
+	const recipient = $derived(toClosed ? controllers.find((candidate) => closed?.controller && candidate.id === closed.id) : command.ok ? command.controller : named || toAgent ? undefined : target);
 	/** Why a test device may not send to whom the line is for: an agent or controller it did not start. */
 	const testLocked = $derived.by(() => {
 		const id = toAgent && agent ? agent.id : (recipient?.id ?? (named ? undefined : (target?.id ?? closed?.id)));
 		return id === undefined ? null : testDevice.lockedReason(id);
 	});
-	const boxDisabled = $derived((toAgent && agentBlocked !== null) || toClosed || testLocked !== null);
+	/** Why the closed agent whose page is open is not brought back by a message now; null when it is.
+	 *  With an event task, its page has the link. */
+	const closedBlocked = $derived.by(() => {
+		if (!closed) return null;
+		if (closed.eventWait) return EVENT_WAIT_REASON;
+		if (!closed.listed) return CLOSED_SEND_TEXT;
+		if (testDevice.view) return TEST_DEVICE_DENIED;
+		return closed.resume?.state === 'resuming' ? CLOSED_RESUMING_TEXT : null;
+	});
+	const boxDisabled = $derived((toAgent && agentBlocked !== null) || (toClosed && closedBlocked !== null) || testLocked !== null);
 	/** Whose turn the stop button interrupts, as the notice names it: the page's own agent or
 	 *  controller, never the one a typed `@name` picks; null when it is not in a turn. */
 	const stopping = $derived(
@@ -214,15 +226,13 @@
 				: null
 	);
 	/** The event task whom the line goes to is closed for. */
-	const eventWait = $derived(recipient?.eventWait);
+	const eventWait = $derived(toClosed ? undefined : recipient?.eventWait);
 	/** It is about whom a message goes to: out of the way while 直打 types to someone else, but never
 	 *  while it says why the agent typed to gets nothing. */
 	const eventWaitShown = $derived(!directTyping.on || recipient?.id === directTyping.agentId);
-	/** Why a closed agent whose page is open gets nothing; with an event task, its page has the link. */
-	const closedText = $derived(closed?.eventWait ? EVENT_WAIT_REASON : CLOSED_SEND_TEXT);
 	/** The line with 直打's unsent text, which is the page's own agent's, at its end; or why not. */
 	const withUnsent = (unsent: string) => {
-		const reason = toClosed || closed ? closedText : (testLocked ?? (toAgent ? agentBlocked : null));
+		const reason = closed ? closedBlocked : (testLocked ?? (toAgent ? agentBlocked : null));
 		return reason ? { reason } : unsentLine(draft, unsent, { controller: agent ? undefined : target, controllers });
 	};
 	export function adding(unsent: string): { names: string | null } | { reason: string } {
@@ -238,8 +248,9 @@
 		return true;
 	}
 	const waking = $derived(recipient !== undefined && needsWake(recipient));
+	const sendLabel = $derived(toClosed ? CLOSED_SEND_LABEL : waking ? '喚醒' : '送出');
 	const skillsFor = $derived(
-		toAgent && agent ? { client: agent.client, folder: agent.folder } : recipient ? { client: recipient.client, folder: recipient.workspace } : null
+		toAgent && agent ? { client: agent.client, folder: agent.folder } : toClosed && closed ? { client: closed.client, folder: closed.folder } : recipient ? { client: recipient.client, folder: recipient.workspace } : null
 	);
 
 	// The wake's options, by controller ID. '' keeps the current model or effort.
@@ -254,7 +265,7 @@
 	 *  Crossing it rebuilds those controls (an open menu closes; a recording goes on, see VoiceButton);
 	 *  the server renders the wide form, so a phone rebuilds them once on load too. */
 	const narrow = new MediaQuery('(max-width: 760px)', false);
-	const id = $derived(recipient?.id ?? '');
+	const id = $derived(recipient?.id ?? (toClosed && closed ? closed.id : ''));
 	/** The page's own controller as Herdr lists it now, not another one an `@name` line names: its permission
 	 *  mode is switched as an agent's. */
 	const recipientAgent = $derived.by((): KnownAgent | undefined => {
@@ -268,7 +279,7 @@
 		return one?.client === 'claude' || one?.client === 'codex' ? one : undefined;
 	});
 	// A wake's only option left to show is giving up the previous resume.
-	const wakeOptions = $derived(waking && !!abandonable[id]);
+	const wakeOptions = $derived((waking || toClosed) && !!abandonable[id]);
 	const combos = $derived(screenView.agentId !== null && !screenView.phone);
 	/** The page's controller, while the line goes to it, with an unattended mode the board read. */
 	const unattendedOf = $derived(!toAgent && recipient && recipient.id === target?.id && recipient.unattended.state !== 'unknown' ? recipient : undefined);
@@ -306,11 +317,12 @@
 		const from = owner;
 		const files = attachOwner;
 		const sentText = draft;
-		if (!filled || toClosed) return;
+		if (!filled) return;
 		const attached = attaching.ready(files);
 		if (!attached.ok) return toasts.show('failed', attached.reason);
 		const paths = attached.paths;
 		if (toAgent && agent) return sendAgent(agent.id, sentText, files, paths);
+		if (toClosed && closed) return sendClosed(closed, sentText, files, paths);
 		if (sending) return;
 		// Names are checked against the board's data at the moment of sending.
 		const parsed = paths.length ? parseCommand(withAttachments(sentText, paths), controllers, target, true) : command;
@@ -358,6 +370,58 @@
 		toasts.show('failed', `${result.reason}（文字還在輸入框裡）`);
 	}
 
+	/** What went with a 接回 that started, by agent, until Herdr runs it: `prior` is when the 接回
+	 *  before it failed, so that one's failure is not taken for this one's. */
+	let bringing = $state<Record<string, { text: string; prior: string | null }>>({});
+	const failedAt = (of: LineClosed | undefined) => (of?.resume?.state === 'failed' ? of.resume.time : null);
+
+	/** Bring the closed agent back with the message as its first one. */
+	async function sendClosed(to: LineClosed, sentText: string, files: string, paths: string[]) {
+		const id = to.id;
+		if (agentSending[id] || closedBlocked) return;
+		const whole = withAttachments(sentText, paths);
+		const parsed = named ? parseCommand(whole, controllers, undefined, true) : null;
+		if (parsed && !parsed.ok) return toasts.show('failed', parsed.reason);
+		const message = parsed ? parsed.text : whole;
+		const prior = failedAt(to);
+		const choice = resumes
+			? { model: status?.lock === 'fixed' ? null : model[id] || null, effort: effort[id] || null }
+			: { model: null, effort: null };
+		agentSending[id] = true;
+		const result = await agentControl.resumeClosed(id, { text: message, ...choice });
+		agentSending[id] = false;
+		if (result.ok) {
+			if (agentDrafts[id] === sentText) agentDrafts[id] = '';
+			attaching.sent(files, paths);
+			bringing[id] = { text: message, prior };
+			for (const option of [model, effort, abandonable]) delete option[id];
+			sent++;
+			if (result.reason) toasts.show('failed', result.reason);
+		} else {
+			if (result.abandon) {
+				abandonable[id] = result.abandon;
+				if (owner === id) optionsOpen = true;
+			}
+			toasts.show('failed', `${result.reason}（文字還在輸入框裡）`);
+		}
+		// Its page may be the running controller's by now.
+		if (adopt === id) adoptDraft(id);
+	}
+	// It started but never showed up: its page says why, and the text is back in the box.
+	$effect(() => {
+		const failed = failedAt(closed);
+		const went = closed && bringing[closed.id];
+		if (!closed || !went || !failed || failed === went.prior) return;
+		const id = closed.id;
+		untrack(() => {
+			agentDrafts[id] = agentDrafts[id] ? `${went.text}\n\n${agentDrafts[id]}` : went.text;
+			delete bringing[id];
+		});
+	});
+	$effect(() => {
+		for (const one of agents) if (one.inHerdr && one.id && bringing[one.id]) delete bringing[one.id];
+	});
+
 	async function interrupt() {
 		if (!stopping) return;
 		// The notice names the one interrupted, even if another one is open by the time it answers.
@@ -374,7 +438,7 @@
 		delete confirming[target];
 		const result = await messaging.abandon(target, wakeId);
 		if (result.ok) delete abandonable[target];
-		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? '已放棄前一次接回，可以再按「喚醒」。' : (result.reason ?? '放棄失敗'));
+		toasts.show(result.ok ? 'ok' : 'failed', result.ok ? `已放棄前一次接回，可以再按「${sendLabel}」。` : (result.reason ?? '放棄失敗'));
 	}
 </script>
 
@@ -390,7 +454,7 @@
 	<div class="pill-slot" inert={testLocked !== null}>
 		<AgentModelPicker {agent} />
 	</div>
-{:else if !toClosed}
+{:else if !toClosed || (recipient && !closedBlocked)}
 	<div class="pill-slot" inert={testLocked !== null}>
 		<ModelPicker
 			controller={recipient}
@@ -404,7 +468,7 @@
 {#snippet optionsButton()}
 <!-- Always there on a wide screen, so the box keeps its width whoever it is for; a phone shows
      it only when it holds something. -->
-{#if !toClosed}
+{#if !toClosed || !closedBlocked}
 	<button
 		type="button"
 		class="options"
@@ -464,21 +528,21 @@
 				<MessageBox
 					bind:this={messageBox}
 					bind:value={() => draft, (value) => write(owner, value)}
-					label={toAgent && agent ? `指令列：傳話給 ${agentName}` : toClosed && closed ? `指令列：@${lastSegment(closed.hcomName)} 已關閉` : recipient ? `指令列：${waking ? '喚醒' : '傳話給'} @${lastSegment(recipient.hcomName)}` : '指令列'}
+					label={toAgent && agent ? `指令列：傳話給 ${agentName}` : toClosed && closed ? `指令列：${closedBlocked ? '' : '接回並傳話給 '}@${lastSegment(closed.hcomName)}${closedBlocked ? ' 已關閉' : ''}` : recipient ? `指令列：${waking ? '喚醒' : '傳話給'} @${lastSegment(recipient.hcomName)}` : '指令列'}
 					placeholder={testLocked
 						? testLocked
 						: toAgent && agentBlocked
 						? agentBlocked
-						: toClosed
-							? closedText
-							: `${agent ? `傳話給 ${agentName}` : '@名稱 指定主控'}・${enterMakesNewline.current ? 'Enter 換行・按鈕送出' : 'Enter 送出・Shift+Enter 換行'}`}
+						: toClosed && closedBlocked
+							? closedBlocked
+							: `${toClosed && closed ? `傳話給 @${lastSegment(closed.hcomName)}` : agent ? `傳話給 ${agentName}` : '@名稱 指定主控'}・${enterMakesNewline.current ? 'Enter 換行・按鈕送出' : 'Enter 送出・Shift+Enter 換行'}`}
 					disabled={boxDisabled}
 					attachTo={attachOwner}
 					tools={false}
 					{skillsFor}
 					onsend={submit}
 				/>
-				<!-- A wake keeps its word: it brings a controller back and spends quota. The stop button, only
+				<!-- A wake or 接回 keeps its word: it brings the recipient back and spends quota. The stop button, only
 				     while a turn runs, sits left of the send button. -->
 				<span class="send-slot" bind:clientWidth={sendWidth}>
 					{#if stopping}
@@ -496,9 +560,9 @@
 					{/if}
 					<SendButton
 						class="send"
-						label={waking ? '喚醒' : '送出'}
-						icon={waking ? undefined : sendIcon}
-						sending={toAgent && agent ? (agentSending[agent.id] ?? false) : sending}
+						label={sendLabel}
+						icon={waking || (toClosed && (!closedBlocked || closedBlocked === CLOSED_RESUMING_TEXT)) ? undefined : sendIcon}
+						sending={(toAgent || toClosed) && owner !== null ? (agentSending[owner] ?? false) : sending}
 						{sent}
 						disabled={!filled || boxDisabled}
 					/>
@@ -527,8 +591,8 @@
 	</button>
 
 	<!-- Said here too, as a draft kept from before hides the placeholder. -->
-	{#if toClosed && draft.trim()}
-		<p class="closed-note" role="status">{closedText}</p>
+	{#if toClosed && closed && closedBlocked && draft.trim() && !agentSending[closed.id]}
+		<p class="closed-note" role="status">{closedBlocked}</p>
 	{/if}
 	{#if optionsOpen && hasOptions}
 		<div bind:this={optionsPopup} class="popup" role="group" aria-label="選項">

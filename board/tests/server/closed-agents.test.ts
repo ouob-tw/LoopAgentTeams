@@ -7,6 +7,7 @@ import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CLOSED_KEEP_MS, closedGroups, stoppedText, type ClosedAgent } from '../../src/lib/board/closed-agents.ts';
+import { RESUME_UNCONFIRMED_REASON } from '../../src/lib/board/wake.ts';
 import { noticeTime } from '../../src/lib/board/format.ts';
 import type { TranscriptUpdate } from '../../src/lib/board/transcript.ts';
 import { CLOSED_GONE_REASON, CLOSED_LISTED_REASON } from '../../src/lib/server/closed-agents.ts';
@@ -590,6 +591,63 @@ test('with its old workspace gone, 接回 opens where its folder is', async () =
 	await until(() => sentLog().find((line) => line.action === 'resume'), 10_000, 'the resume to be logged');
 	expect(sentLog().find((line) => line.action === 'resume')).toMatchObject({ ok: true, text: '開在工作區「Beta」' });
 });
+
+/** A plain agent closed in its Herdr pane, listed in the section. */
+async function closedPlain(session = 's-a', name = 'aaaa') {
+	record(session);
+	await seeThenGone(session);
+	stopEvent(session, 'pty', { name, reason: 'closed' });
+	expect(await ids()).toEqual([session]);
+}
+const resumeCalls = () => hcomCalls().filter((call) => call.args[0] === 'r');
+
+test("a plain agent's 接回 with a message gives it to the resumed client as its first message, once (#1007)", async () => {
+	await closedPlain();
+	fixture.setHcom({ agents: [], resumed: { name: 'aaaa', session_id: 's-a', status: 'listening', launch_context: { pane_id: 'wA:p-new' } } });
+	// Pressed twice: the second finds the first under way or done.
+	const answers = await Promise.all([resume('s-a', { text: '繼續\r\n做完' }), resume('s-a', { text: '繼續\r\n做完' })]);
+	expect(answers.map((answer) => answer.status).sort()).toEqual([200, 409]);
+	expect(resumeCalls()).toEqual([{ args: ['r', 's-a', '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '繼續\n做完'], workspace: 'wA', tag: null }]);
+	const done = await until(() => sentLog().find((line) => line.action === 'resume' && line.ok), 10_000, 'the resume to be logged');
+	expect(done.text).toBe('開在工作區「Alpha」；第一則訊息：繼續\n做完');
+	expect(await ids()).toEqual([]);
+});
+
+test('a message starting with /lat reaches a closed Codex agent as $lat; only white space is no message (#1007)', async () => {
+	await closedPlain('s-a-codex');
+	fixture.setHcom({ agents: [], exit: 1, stderr: 'no' });
+	expect((await resume('s-a-codex', { text: '/lat 繼續' })).status).toBe(502);
+	expect(resumeCalls().at(-1)!.args).toContain('$lat 繼續');
+	expect((await resume('s-a-codex', { text: ' \n' })).status).toBe(502);
+	expect(resumeCalls().at(-1)!.args).not.toContain('--hcom-prompt');
+});
+
+test("a plain agent's 接回 that hcom could not confirm, and never shows up, is not made twice until given up (#1007)", async () => {
+	await closedPlain();
+	// hcom's exit 2: started, not known to be ready; and nothing lists it after.
+	fixture.setHcom({ agents: [], exit: 2, stderr: 'still launching' });
+	const pending = await resume('s-a', { text: '只做一次' });
+	expect(pending.status).toBe(200);
+	expect((await pending.json()).reason).toBeTruthy();
+	await until(() => sentLog().find((line) => line.action === 'resume' && !line.ok), 15_000, 'the wait to run out');
+
+	const again = await resume('s-a', { text: '只做一次' });
+	expect(again.status).toBe(502);
+	const body = await again.json();
+	expect(body.reason).toBe(RESUME_UNCONFIRMED_REASON);
+	expect(resumeCalls()).toHaveLength(1);
+	// Still so after a restart of the board.
+	await fixture.stop();
+	await fixture.start({ anyPort: true });
+	expect((await (await resume('s-a', { text: '只做一次' })).json()).abandon).toBe(body.abandon);
+	expect(resumeCalls()).toHaveLength(1);
+
+	const given = await fixture.fetch('/api/wake/abandon', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ controllerId: 's-a', wakeId: body.abandon }), cookie });
+	expect(given.status).toBe(200);
+	fixture.setHcom({ agents: [], resumed: { name: 'aaaa', session_id: 's-a', status: 'listening', launch_context: { pane_id: 'wA:p-new' } } });
+	expect((await resume('s-a', { text: '只做一次' })).status).toBe(200);
+	expect(resumeCalls()).toHaveLength(2);
+}, 40_000);
 
 test('a 接回 that fails keeps the row with why, and logs it', async () => {
 	record('s-a');

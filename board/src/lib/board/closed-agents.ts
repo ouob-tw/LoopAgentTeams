@@ -63,8 +63,17 @@ export interface ClosedList {
 	timeZone: string;
 }
 
-/** Why nothing is sent to a closed agent from the command line while its page is open. */
-export const CLOSED_SEND_TEXT = '已關閉，先接回才能傳訊息。';
+/** Why nothing is sent to a closed agent the section does not list (yet, or ever): no 接回 either. */
+export const CLOSED_SEND_TEXT = '已關閉，目前無法接回。';
+/** A 接回 under way: on its page, and in the command line, which sends nothing more meanwhile. */
+export const CLOSED_RESUMING_TEXT = '接回中，等它出現在 Herdr…';
+/** The command line's button on a closed agent's page. */
+export const CLOSED_SEND_LABEL = '接回並送出';
+
+/** The closed agent the command line writes to while its page is open: `listed` in the section, so a
+ *  message brings it back, or only seen leaving Herdr by the page. */
+export type LineClosed = Pick<ClosedAgent, 'id' | 'hcomName' | 'client' | 'folder' | 'controller'> &
+	({ listed: true } & Pick<ClosedAgent, 'eventWait' | 'resume'> | { listed: false; eventWait?: undefined; resume?: undefined });
 
 export const EMPTY_CLOSED: ClosedList = { agents: [], error: null, timeZone: TIME_ZONE };
 
