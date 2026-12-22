@@ -37,13 +37,13 @@ import type { Board } from './board.ts';
 import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { findAgent, listAgents, resumeAgent, storedLaunchArgs, type AgentList, type HcomAgent } from './hcom.ts';
 import { runningIn } from './appear.ts';
-import { chooseWorkspace, listHerdrAgents, paneExists, tabToFront, type HerdrAgent } from './herdr.ts';
+import { agentCommand, chooseWorkspace, listHerdrAgents, paneExists, paneTab, restoreTabLabel, tabToFront, type HerdrAgent } from './herdr.ts';
 import { moveToFront } from './launch.ts';
 import { forClient, inject, queued, typedText } from './send.ts';
 import { modelLock, readCurrent } from './helper.ts';
 import { appendTo, readLines } from './sent-log.ts';
 import { appendWake, WAKE } from './wake-record.ts';
-import { appendPane, appendResult, closeResume, openResume, resumedIn, type ResumeResult } from './resume-record.ts';
+import { appendPane, appendResult, appendTabError, closeResume, openResume, resumedIn, type ResumeResult } from './resume-record.ts';
 import { openSwitch } from './switch-record.ts';
 import { runsWithoutHooks } from './model.ts';
 import { clientGone } from './process-hooks.ts';
@@ -115,7 +115,16 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	// Herdr may go on listing a closed session in its old pane, so its list alone does not say it
 	// runs. Asked of that pane now; one that cannot be told is taken to run.
 	const listed = plan.agent ? undefined : agents.find((agent) => agent.id === controller.id && agent.inHerdr);
-	if (listed && !(await clientGone(board.config, listed.herdr.pane))) return refuse(AGENT_RUNNING_WAKE_REASON);
+	if (listed && !(await clientGone(board.config, listed.herdr.pane))) {
+		// A delivered controller whose client runs off hcom's list (#1006): the message goes to it through
+		// Herdr, as for one hcom does not reach; a second process of the conversation is never made.
+		if (controller.session_status !== 'inactive' || chose(choice) || !typedText(request.text).trim()) return refuse(AGENT_RUNNING_WAKE_REASON);
+		const typed = await agentCommand(board.config, ['prompt', listed.herdr.pane, entry.text]);
+		entry.route = 'inject';
+		entry.outcome = typed.ok ? 'sent' : 'failed';
+		entry.error = typed.ok ? null : `hcom 的清單上沒有它，改由 Herdr 輸入也沒有送出：${typed.reason}`;
+		return { abandon: null, logged: false, logError: null };
+	}
 	if (!plan.agent) {
 		// A model switch that stopped this client without seeing it gone may have left it running:
 		// resuming now could make a second copy, so 繼續切換 has to settle it first.
@@ -303,6 +312,8 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 	}
 	// The board's reads leave its tab to this request from now on (`toFront`).
 	fronting.add(entry.id);
+	// Read before hcom runs: the board's record of its tab follows the new tab's default name after.
+	const tabLabel = board.seenAgent(entry.controllerId)?.tab ?? null;
 	const resumed = await resumeAgent(board.config, {
 		sessionId: entry.controllerId,
 		herdrWorkspace: workspace.id,
@@ -335,7 +346,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 		// The attempt stays open as logged; the next wake checks it like any other open one.
 		return { abandon: null, logged: true, logError: (error as Error).message };
 	}
-	toFront(board, entry, resumed.outcome !== 'failed');
+	toFront(board, entry, resumed.outcome !== 'failed', entry.switchId ? null : tabLabel);
 	return { abandon: null, logged: true, logError: null };
 }
 
@@ -351,14 +362,24 @@ const fronting = new Set<string>();
  * do not move the tab again. A model switch's client back in the shell held in its old tab
  * (`holdPane`) is already in its place: that tab is not moved. Not waited for:
  * where it ends up does not change the outcome, and a slow Herdr must not hold up the answer.
- * Open pages hear when it moved.
+ * Open pages hear when it moved. With `tabLabel` (a plain wake of a closed agent), the new tab also gets
+ * the name its tab had before it closed; a failure is noted in the sent log, the resume stays.
  */
-function toFront(board: Board, entry: SentWake, started: boolean): void {
+function toFront(board: Board, entry: SentWake, started: boolean, tabLabel: string | null): void {
 	const { config } = board;
 	if (!started) return void fronting.delete(entry.id);
 	const deadline = config.now() + config.launchWaitMs;
+	const rename = async (tab: string) => {
+		const failed = await restoreTabLabel(config, tab, tabLabel);
+		if (failed) appendTabError(appendTo(config.stateDir), entry.id, failed, config.now());
+	};
 	const follow = async () => {
 		if (entry.pane) {
+			if (tabLabel) {
+				const place = await paneTab(config, entry.pane);
+				if (place && 'tab' in place) await rename(place.tab);
+				else appendTabError(appendTo(config.stateDir), entry.id, `改分頁名稱失敗：${place && 'reason' in place ? place.reason : '找不到窗格所在的分頁'}`, config.now());
+			}
 			if (entry.pane !== entry.holdPane && (await tabToFront(config, entry.pane)) === null) board.tabMoved();
 			return;
 		}
@@ -367,6 +388,7 @@ function toFront(board: Board, entry: SentWake, started: boolean): void {
 			const runs = herdr.ok ? resumedIn(entry, herdr.agents) : undefined;
 			if (runs) {
 				appendPane(appendTo(config.stateDir), entry.id, runs.pane, config.now());
+				await rename(runs.tab);
 				if (runs.pane !== entry.holdPane && (await moveToFront(config, runs.tab)) === null) board.tabMoved();
 				return;
 			}

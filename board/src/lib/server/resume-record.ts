@@ -4,7 +4,7 @@ import type { HcomAgent } from './hcom.ts';
 import type { HerdrAgent } from './herdr.ts';
 import { wakesOf } from './wake-record.ts';
 
-export type ResumeLine = ResumeMark | ResumeResult | ResumePane;
+export type ResumeLine = ResumeMark | ResumeResult | ResumePane | ResumeTab;
 
 /** How an open resume attempt was closed. Written once. */
 export interface ResumeMark {
@@ -36,6 +36,18 @@ interface ResumePane {
 	time: string;
 }
 
+/** Why the resumed client's tab did not get its old name back; written only on failure. */
+interface ResumeTab {
+	kind: 'resume-tab';
+	wakeId: string;
+	error: string;
+	time: string;
+}
+
+export function appendTabError(append: SentLog['append'], wakeId: string, error: string, now: number): void {
+	append({ kind: 'resume-tab', wakeId, error, time: new Date(now).toISOString() });
+}
+
 export function appendResult(append: SentLog['append'], fields: Omit<ResumeResult, 'kind'>): void {
 	append({ kind: 'resume-result', ...fields });
 }
@@ -49,8 +61,10 @@ export function resumeViewOf(lines: readonly Line[], now: number, waitMs: number
 	const closes = new Map<string, ResumeMark>();
 	const panes = new Map<string, string>();
 	const results = new Map<string, ResumeResult>();
+	const tabErrors = new Map<string, string>();
 	for (const line of lines) {
 		if (line.kind === 'resume-closed' && !closes.has(line.wakeId)) closes.set(line.wakeId, line);
+		if (line.kind === 'resume-tab') tabErrors.set(line.wakeId, line.error);
 		if (line.kind === 'resume-pane') panes.set(line.wakeId, line.pane);
 		if (line.kind === 'resume-result' && !results.has(line.wakeId)) results.set(line.wakeId, line);
 	}
@@ -69,6 +83,7 @@ export function resumeViewOf(lines: readonly Line[], now: number, waitMs: number
 			closedAt: close?.time ?? null,
 			closedReason: close?.reason ?? null,
 			resultAt: result?.time ?? null,
+			tabError: tabErrors.get(wake.id) ?? null,
 			overdue: open && now - Date.parse(wake.time) >= waitMs
 		};
 	};

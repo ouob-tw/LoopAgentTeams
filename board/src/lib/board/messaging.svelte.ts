@@ -3,7 +3,7 @@
 import { MediaQuery } from 'svelte/reactivity';
 import type { SentEntry } from './answers.ts';
 import { request } from './api.ts';
-import { ENTER_NEWLINE_QUERY, type SendResponse } from './messages.ts';
+import { CLOSED_REASON, ENTER_NEWLINE_QUERY, type SendResponse } from './messages.ts';
 import { NO_CHOICE, type ModelChoice } from './models.ts';
 import { wakeText, type AbandonResponse, type WakeResponse } from './wake.ts';
 
@@ -63,6 +63,10 @@ class Messaging {
 		const body = (result.ok ? result.value : result.body) as SendResponse | null | undefined;
 		if (!result.ok && result.status === 400) return { ok: false, reason: '看板伺服器不接受這則訊息，沒有送出。' };
 		if (!body?.entry) return this.#unknown(controllerId);
+
+		// Its client is gone (the page had not heard): nothing was typed, so it is brought back with the text,
+		// once (#1006). A refused wake says why, and the caller keeps the text.
+		if (!body.ok && body.reason === CLOSED_REASON) return this.wake(controllerId, text);
 
 		// The server's log is what every device sees, so read it again rather than patch the list.
 		void this.load(controllerId);

@@ -26,6 +26,7 @@ import datetime
 import difflib
 import json
 import os
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -122,6 +123,8 @@ def claude_payload(agy):
                        tool_input=tool_input)
         if event == 'PostToolUse':
             payload['tool_response'] = {'output': agy.get('result', ''), 'error': agy.get('error', '')}
+            if (top := agy.get('rootConversationId')) and top != base['session_id']:
+                payload['agent_id'] = base['session_id']
         return payload
     if event == 'Stop':
         # Claude runs Stop hooks only when the model ends its turn, never on a cancel, an error
@@ -271,11 +274,16 @@ def handler(script, args=(), timeout=30):
 def wanted_hooks(skills=SKILLS, home=None):
     """{hook name: hook spec}: what Claude and Codex run on this host, in agy's terms.
 
-    Left out: board-ask (agy has no PermissionRequest or AskUserQuestion hook) and
+    Left out: board-ask (agy has no PermissionRequest and uses a different question tool) and
     herdr-agent-state (Herdr's own client integration, not part of this repo).
     """
     home = Path(home or Path.home())
     lat = handler(skills / 'lat/scripts/lat.py', ['session', 'hook', '--client', 'agy'], 120)
+    lat_post = [(CHANGES, lat)]
+    autostart = skills / 'lat/scripts/lat_autostart.py'
+    if autostart.is_file():
+        if question_tool := runpy.run_path(str(autostart)).get('QUESTION_TOOLS', {}).get('agy'):
+            lat_post.append((f'^{question_tool}$', lat))
     hooks = {
         'block-broadcast': {'PreToolUse': [
             (BASH, handler(skills / 'hcom-spawn/scripts/block-broadcast.py'))]},
@@ -286,7 +294,7 @@ def wanted_hooks(skills=SKILLS, home=None):
         'host-guard': {'PreToolUse': [
             (FILES, handler(skills / 'host-guard/scripts/host-guard.py', ['hook']))]},
         'lat-session': {'PreInvocation': [lat], 'PreToolUse': [(LAT_TOOLS, lat)],
-                        'PostToolUse': [(CHANGES, lat)], 'Stop': [lat]},
+                        'PostToolUse': lat_post, 'Stop': [lat]},
         'block-start-ack': {'PreToolUse': [
             (BASH, handler(skills / 'hcom-spawn/scripts/block-start-ack.py'))]},
     }

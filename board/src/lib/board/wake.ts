@@ -74,6 +74,8 @@ export interface WakeView extends SentWake {
 	closedReason?: string | null;
 	/** When hcom's run for it ended; null while it has not. */
 	resultAt?: string | null;
+	/** Why the resumed client's tab did not get its old name back; null when it did or was not asked to. */
+	tabError?: string | null;
 	/** Open longer than the wait without its session showing up. */
 	overdue: boolean;
 }
