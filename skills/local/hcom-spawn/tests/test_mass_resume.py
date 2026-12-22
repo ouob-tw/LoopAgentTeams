@@ -21,9 +21,10 @@ def stop(number, name, sid, time=INSIDE, **snapshot):
                 'parent_name': None, 'parent_session_id': None, **snapshot}}}
 
 
-def started(number, name, time='2026-12-22T04:14:43.053998+00:00', action='created'):
-    return {'id': number, 'instance': name, 'ts': time, 'type': 'life',
-            'data': {'action': action, 'by': 'user', 'is_hcom_launched': True}}
+def started(number, name, sid, time='2026-12-22T04:14:43.053998+00:00', context='start'):
+    """HCOM's status row when a client starts or resumes a session. Its `created` row names no session."""
+    return {'id': number, 'instance': name, 'ts': time, 'type': 'status',
+            'data': {'context': context, 'position': 1, 'session': sid, 'status': 'listening'}}
 
 
 def pane(workspace, number, sid=SID):
@@ -31,11 +32,6 @@ def pane(workspace, number, sid=SID):
             'workspace_id': workspace, 'terminal_id': 'term_1', 'focused': False, 'revision': 1,
             'agent_status': 'idle', 'agent': 'claude',
             'agent_session': {'agent': 'claude', 'kind': 'id', 'source': 'herdr:claude', 'value': sid}}
-
-
-def session_status(number, name, sid, time='2026-12-22T06:13:25.603187+00:00'):
-    return {'id': number, 'instance': name, 'ts': time, 'type': 'status',
-            'data': {'context': 'start', 'session': sid, 'status': 'listening'}}
 
 
 class MassResumeTests(unittest.TestCase):
@@ -52,6 +48,8 @@ class MassResumeTests(unittest.TestCase):
         self.resume_failures = []
         self.move_failures = []
         self.unmoved = []
+        self.moved = {}
+        self.new_names = {}
         self.move_result = {}
         self.during_move = None
         self.panes = []
@@ -72,8 +70,12 @@ with Path('calls.jsonl').open('a') as out:
     print(json.dumps([tool, *args]), file=out)
 fixture = json.loads(Path('fixture.json').read_text())
 if tool == 'hcom':
-    assert args[-2:] == ['--name', 'operator'], args
-    args = args[:-2]
+    if args != ['list', '--json']:
+        assert args[-2] == '--name', args
+        if args[-1] != 'operator' and args[-1] not in [row['name'] for row in fixture['running']]:
+            print(f"Error: Instance '{args[-1]}' not found.", file=sys.stderr)
+            sys.exit(1)
+        args = args[:-2]
     if args[:5] == ['events', '--type', 'life', '--action', 'stopped']:
         assert args[:6] == ['events', '--type', 'life', '--action', 'stopped', '--full'], args
         events = [row for row in fixture['events'] if row['data'].get('action') == 'stopped']
@@ -96,26 +98,16 @@ if tool == 'hcom':
             raise AssertionError(args)
         for row in sorted(events, key=lambda event: event['id'])[-limit:]:
             print(json.dumps(row))
-    elif args[:9] == ['events', '--type', 'life', '--action', 'created', '--action', 'ready',
-                      '--action', 'started']:
-        assert len(args) == 14 and args[9] == '--sql' and args[11] == '--last' and args[13] == '--full', args
-        match = re.fullmatch(r"id > (\d+) AND instance IN \(('[A-Za-z0-9_-]+'(?:, '[A-Za-z0-9_-]+')*)\)", args[10])
-        assert match and int(args[12]) > 0, args
-        names = [name.strip("'") for name in match[2].split(', ')]
-        rows = [row for row in sorted(fixture['events'], key=lambda event: event['id'])
-                if row['id'] > int(match[1]) and row['instance'] in names
-                and row['data'].get('action') in ('created', 'ready', 'started')]
-        for row in rows[-int(args[12]):]:
-            print(json.dumps(row))
     elif args[:4] == ['events', '--type', 'status', '--sql']:
         assert len(args) == 8 and args[5] == '--last' and args[7] == '--full' and int(args[6]) > 0, args
-        one = (r"SELECT MIN\(id\) FROM events WHERE type = 'status' AND id > (\d+) AND instance <> '([\w-]+)' "
+        one = (r"SELECT MIN\(id\) FROM events WHERE type = 'status' AND id > (\d+) "
+               r"AND json_extract\(data, '\$\.context'\) = 'start' "
                r"AND json_extract\(data, '\$\.session'\) = '([\w-]+)'")
         assert re.fullmatch(rf"id IN \({one}(?: UNION ALL {one})*\)", args[4]), args
         found = {}
-        for first, name, sid in re.findall(one, args[4]):
+        for first, sid in re.findall(one, args[4]):
             for row in sorted(fixture['events'], key=lambda event: event['id']):
-                if (row['type'] == 'status' and row['id'] > int(first) and row['instance'] != name
+                if (row['type'] == 'status' and row['id'] > int(first) and row['data']['context'] == 'start'
                         and row['data']['session'] == sid):
                     found[row['id']] = row
                     break
@@ -137,9 +129,11 @@ if tool == 'hcom':
         if not snapshot.get('session_id'):
             print('Agent has no session ID', file=sys.stderr)
             sys.exit(1)
-        name = f"{snapshot['tag']}-{args[1]}" if snapshot['tag'] else args[1]
+        base = fixture['new_names'].get(args[1], args[1])
+        name = f"{snapshot['tag']}-{base}" if snapshot['tag'] else base
         fixture['running'].append({
-            'name': name, 'base_name': args[1], 'session_id': snapshot['session_id'],
+            'name': name, 'base_name': base, 'session_id': snapshot['session_id'],
+            'tool': snapshot['tool'], 'status': 'listening',
             'launch_context': {'pane_id': f"new:{args[1]}", 'terminal_preset_effective': 'herdr'}})
         Path('fixture.json').write_text(json.dumps(fixture))
     else:
@@ -168,6 +162,12 @@ elif args[:2] == ['pane', 'move']:
         'previous_pane_id': fixture['move_result'].get('previous_pane_id', args[2]),
         'previous_tab_id': 'new:t1', 'previous_workspace_id': 'new', 'pane': moved,
         'target_layout': {}, 'focused_pane_id': moved['pane_id']}}}))
+elif args[:2] == ['pane', 'get'] and len(args) == 3:
+    found = [row for row in fixture['panes'] if row['pane_id'] == fixture['moved'].get(args[2], args[2])]
+    if not found:
+        print(json.dumps({'error': {'code': 'pane_not_found'}, 'id': 'cli:pane:get'}))
+        sys.exit(1)
+    print(json.dumps({'id': 'cli:pane:get', 'result': {'type': 'pane_info', 'pane': found[0]}}))
 elif args == ['pane', 'list']:
     print(json.dumps({'id': 'cli:pane:list', 'result': {'type': 'pane_list', 'panes': fixture['panes']}}))
 else:
@@ -196,7 +196,7 @@ else:
             'events': self.events, 'running': self.running,
             'starts_during_stop_check': self.starts_during_stop_check,
             'config_dir': str(self.config_dir),
-            'panes': self.panes, 'unmoved': self.unmoved,
+            'panes': self.panes, 'unmoved': self.unmoved, 'moved': self.moved, 'new_names': self.new_names,
             'move_result': self.move_result, 'during_move': self.during_move,
             'resume_failures': self.resume_failures, 'move_failures': self.move_failures}))
         result = subprocess.run([sys.executable, str(SCRIPT), '--from', start, '--to', end, *args],
@@ -229,7 +229,7 @@ else:
         self.assertNotIn('child', controllers)
         self.assertIn('unknown', others)
         self.assertNotIn('outside', result.stdout)
-        self.assertEqual([call[:2] for call in self.calls()], [['hcom', 'events']] * 3)
+        self.assertEqual([call[:2] for call in self.calls()], [['hcom', 'events']] * 2)
 
     def test_resume_skips_live_superseded_and_child_agents_then_moves_the_new_pane(self):
         self.controller('takolu', SID, 'work-a')
@@ -246,7 +246,7 @@ else:
             stop(5, 'native-child', 'child-sid', parent_session_id=SID),
             stop(6, 'older', 'older-sid', '2026-12-21T18:47:07.000000+00:00'),
         ]
-        self.running = [{'name': 'already', 'base_name': 'already', 'session_id': 'running-sid'}]
+        self.running = [{'name': 'already', 'base_name': 'already', 'session_id': 'running-sid', 'tool': 'claude'}]
 
         result = self.cli('--resume')
 
@@ -279,7 +279,7 @@ else:
             **before[SID], 'herdr_workspace': 'work-a', 'herdr_tab': 'work-a:t99',
             'herdr_pane': 'work-a:p99', 'launch_pane': 'new:takolu'}})
         self.bindings = after
-        self.events += [started(2, 'takolu'), stop(3, 'takolu', SID, '2026-12-23T01:00:00+00:00')]
+        self.events += [started(2, 'takolu', SID), stop(3, 'takolu', SID, '2026-12-23T01:00:00+00:00')]
         result = self.cli(start='2026-12-23T00:00:00Z', end='2026-12-23T02:00:00Z')
         self.assertIn('takolu\twork-a\t2026-12-23T01:00:00Z\texit:other\tpending live check', result.stdout)
 
@@ -361,14 +361,14 @@ else:
         self.controller('kelova', SID, 'work-new', client='agy')
         self.controller('takolu', 'claude-sid', 'work-a')
         self.controller('down', 'down-sid', 'work-c')
-        self.events = [session_status(1, 'before', 'down-sid'),
+        self.events = [started(1, 'before', 'down-sid'),
                        stop(2, 'kelova', None, tool='antigravity', transcript_path=transcript),
                        stop(3, 'takolu', 'claude-sid'), stop(4, 'down', 'down-sid'), stop(5, 'plain', 'plain-sid'),
-                       session_status(6, 'down', 'down-sid'),  # A late report of the stopped agent itself.
-                       session_status(7, 'disu', SID), session_status(8, 'verume', SID, '2026-12-22T07:00:00+00:00'),
-                       session_status(9, 'second', 'claude-sid'), session_status(10, 'third', 'plain-sid')]
+                       started(6, 'down', 'down-sid', context='exit:other'),  # A late report of the stopped agent itself.
+                       started(7, 'disu', SID), started(8, 'verume', SID, '2026-12-22T07:00:00+00:00'),
+                       started(9, 'second', 'claude-sid'), started(10, 'third', 'plain-sid')]
         result = self.cli('--resume')
-        note = 'already resumed at 2026-12-22T06:13:25.603187Z as '
+        note = 'already resumed at 2026-12-22T04:14:43.053998Z as '
         for name, later in (('kelova', 'disu'), ('takolu', 'second')):
             self.assertRegex(result.stdout, rf'{name}\t.*{note}{later}, so this workspace may not be the original')
         self.assertRegex(result.stdout, rf'plain\t.*{note}third')
@@ -388,24 +388,103 @@ else:
         self.assertRegex(result.stdout, r'older\twork-b\t.*\tunconfirmed\n')
         self.assertRegex(result.stdout, r'unbound\tunknown\t.*\t-\n')
 
-    def test_full_start_history_warns_that_resumes_may_be_missing(self):
+    def test_later_starts_of_another_session_cannot_hide_a_resume(self):
         self.controller('takolu', SID, 'work-a')
-        self.events = [stop(1, 'takolu', SID), stop(2, 'busy', 'busy-sid'), started(3, 'takolu')]
-        self.assertNotIn('Warning', self.cli().stderr)
-        self.events += [started(4 + n, 'busy', action='ready') for n in range(10_000)]
-        result = self.cli()
-        self.assertIn('Warning: HCOM reached the event limit', result.stderr)
+        self.events = [stop(1, 'takolu', SID), stop(2, 'busy', 'busy-sid'), started(3, 'takolu', SID)]
+        self.events += [started(4 + n, 'busy', 'busy-sid') for n in range(10_000)]
+        self.assertRegex(self.cli().stdout, r'takolu\t.*already resumed at 2026-12-22T04:14:43')
+
+    def test_whole_chain_resume_under_a_new_name_move_poll_and_second_stop(self):
+        workspace = self.root / 'project'
+        (workspace / '.lat').mkdir(parents=True)
+        for tool, client in (('claude', 'claude'), ('codex', 'codex'), ('antigravity', 'agy')):
+            with self.subTest(client=client):
+                sid, old, new = f'{client}-sid', f'{client}old', f'{client}new'
+                self.controller(old, sid, 'work-wrong', client=client, ledger='r1.json')
+                path = self.root / f'lat2/sessions/{client}-{sid}.json'
+                path.write_text(json.dumps(dict(json.loads(path.read_text()), workspace=str(workspace))))
+                self.bindings[sid]['workspace'] = str(workspace)
+                # 1. Stop. HCOM knows only the transcript of an agy conversation here.
+                first = stop(1, old, sid, tool=tool)
+                if client == 'agy':
+                    first['data']['snapshot'].update(session_id=None, transcript_path=
+                        f'/home/u/.gemini/antigravity-cli/brain/{sid}/.system_generated/logs/transcript_full.jsonl')
+                # 2. Resume under a new name. 3. Move by hand.
+                self.events = [first, started(2, new, sid)]
+                self.running = [{'name': new, 'base_name': new, 'tool': tool, 'session_id': sid, 'status': 'listening'}]
+                moved = dict(pane('work-own', 5, sid), agent=client)
+                moved['agent_session'] = dict(moved['agent_session'], agent=client)
+                if client == 'agy':
+                    del moved['agent_session']
+                self.panes, self.moved = [moved], {'old:pane': 'work-own:p5'}
+                self.assertRegex(self.cli().stdout, rf'{old}\twork-wrong\t.*already resumed at .* as {new}')
+                # 4. Watcher poll, started under the old name.
+                poll = subprocess.run([sys.executable, str(PANEL.parent / 'scripts/lat.py'), 'watch', 'run', '--once',
+                                       '--workspace', str(workspace), '--orchestrator', old],
+                                      env=self.env, cwd=self.root, text=True, capture_output=True, timeout=20)
+                self.assertEqual(poll.returncode, 0, poll.stderr)
+                self.bindings = self.saved_bindings()
+                self.assertEqual(self.bindings[sid]['herdr_workspace'], 'work-own')
+                # 5. Second stop, under the new name. 6. Preview.
+                self.running, self.panes = [], []
+                self.events.append(stop(3, new, sid, '2026-12-23T01:00:00+00:00', tool=tool))
+                window = dict(start='2026-12-23T00:00:00Z', end='2026-12-23T02:00:00Z')
+                preview = self.cli(**window).stdout
+                self.assertIn(f'{new}\twork-own\t2026-12-23T01:00:00Z\texit:other\tpending live check\t'
+                              + self.bindings[sid]['pane_confirmed_at'], preview)
+                self.assertNotIn('without a matching LAT', preview)
+                # 7. Recovery.
+                before = len(self.calls())
+                result = self.cli('--resume', **window)
+                self.assertIn(f'{new}: resumed and moved to work-own', result.stdout)
+                self.assertEqual([call for call in self.calls()[before:] if call[1] in ('r', 'pane')], [
+                    ['hcom', 'r', new, '--go', '--name', 'operator'],
+                    ['herdr', 'pane', 'move', f'new:{new}', '--workspace', 'work-own', '--new-tab']])
+                self.bindings = self.saved_bindings()
+                self.assertEqual(self.bindings[sid]['herdr_pane'], 'work-own:p99')
+                self.running = []
+
+    def test_pane_is_found_when_hcom_names_the_resumed_session_anew(self):
+        self.controller('takolu', SID, 'work-a')
+        self.events = [stop(1, 'takolu', SID)]
+        self.new_names = {'takolu': 'fresh'}
+        self.assertIn('takolu: resumed and moved to work-a', self.cli('--resume').stdout)
+
+    def test_both_names_of_one_session_in_a_window_are_one_controller(self):
+        self.controller('first', SID, 'work-a')
+        self.events = [stop(1, 'first', SID), started(2, 'second', SID), stop(3, 'second', SID)]
+        result = self.cli('--resume')
+        self.assertNotIn('first', result.stdout)
+        self.assertIn('second: resumed and moved to work-a', result.stdout)
+
+    def test_another_session_reusing_a_controller_name_does_not_match(self):
+        self.controller('takolu', SID, 'work-a')
+        self.events = [stop(1, 'takolu', SID), started(2, 'takolu', 'other-sid'), stop(3, 'takolu', 'other-sid'),
+                       stop(4, 'reused', 'one-sid'), stop(5, 'reused', 'two-sid')]
+        result = self.cli('--resume')
+        controllers, others = result.stdout.split('Top-level agents without a matching LAT session record')
+        self.assertIn('takolu\twork-a\t2026-12-21T18:45:42.025000Z\texit:other\tpending live check', controllers)
+        self.assertEqual(controllers.count('takolu\t'), 1)
+        self.assertRegex(others, r'takolu\t.*\thcom r takolu --go\t\n')
+        self.assertRegex(others, r'reused\t.*\t-\ta newer stop of this name belongs to another session')
+        self.assertRegex(others, r'reused\t.*\thcom r reused --go\t\n')
+        self.assertIn('takolu: skipped (a newer stop exists)', others)
+        self.events = self.events[:2]
+        self.running = [{'name': 'takolu', 'base_name': 'takolu', 'tool': 'claude', 'session_id': 'other-sid'}]
+        result = self.cli('--resume', code=1)
+        self.assertIn('takolu: not resumed (another session now uses this HCOM name)', result.stdout)
+        self.assertFalse(any(call[1] in ('r', 'pane') for call in self.calls()))
 
     def test_controller_resumed_after_the_listed_stop_has_an_uncertain_workspace(self):
         self.controller('takolu', SID, 'work-a')
         self.controller('older', 'older-sid', 'work-b')
         self.controller('down', 'down-sid', 'work-c')
-        self.events = [started(1, 'down', '2026-12-21T10:00:00+00:00'), stop(2, 'takolu', SID),
+        self.events = [started(1, 'down', 'down-sid', '2026-12-21T10:00:00+00:00'), stop(2, 'takolu', SID),
                        stop(3, 'older', 'older-sid'), stop(4, 'down', 'down-sid'),
-                       started(5, 'takolu'), started(6, 'takolu', '2026-12-22T04:14:49+00:00', 'ready'),
-                       started(7, 'older', action='ready'),
+                       started(5, 'takolu', SID), started(6, 'takolu', SID, '2026-12-22T04:14:49+00:00'),
+                       started(7, 'older', 'older-sid'),
                        stop(8, 'older', 'older-sid', '2026-12-22T05:00:00+00:00')]
-        self.running = [{'name': 'takolu', 'base_name': 'takolu', 'session_id': SID}]
+        self.running = [{'name': 'takolu', 'base_name': 'takolu', 'session_id': SID, 'tool': 'claude'}]
 
         result = self.cli()
 
@@ -419,7 +498,7 @@ else:
     def test_top_level_agents_without_lat_record_are_listed_apart_and_never_touched(self):
         self.controller('takolu', SID, 'work-a')
         self.events = [stop(1, 'takolu', SID), stop(2, 'plain', 'plain-sid'),
-                       stop(3, 'again', 'again-sid'), started(4, 'again'),
+                       stop(3, 'again', 'again-sid'), started(4, 'again', 'again-sid'),
                        stop(5, 'worker', 'worker-sid', tag='takolu-r1-2'),
                        stop(6, 'sub', 'sub-sid', parent_name='plain'),
                        stop(7, 'nosid', None, tool='codex'), stop(8, 'script', None, tool='adhoc')]
@@ -477,7 +556,7 @@ else:
         self.controller('takolu', SID, 'work-a')
         self.events = [stop(1, 'takolu', SID)]
         self.starts_during_stop_check['takolu'] = {
-            'name': 'takolu', 'base_name': 'takolu', 'session_id': SID}
+            'name': 'takolu', 'base_name': 'takolu', 'session_id': SID, 'tool': 'claude'}
 
         result = self.cli('--resume')
 

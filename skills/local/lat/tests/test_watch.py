@@ -813,6 +813,13 @@ class Watch(unittest.TestCase):
         self.tick(60)
         self.assertEqual(self.bound()['sid']['herdr_pane'], 'w3:p6')
 
+    def test_another_session_under_the_controller_name_does_not_move_the_binding(self):
+        entry, _ = self.bind()
+        self.agents[0].update(session_id='different')
+        self.panes = [self.pane('w2', 5)]
+        self.tick()
+        self.assertEqual(self.bound()['sid'], entry)
+
     def test_binding_failure_is_reported_without_stopping_the_watch(self):
         self.dispatched()
         entry, _ = self.bind()

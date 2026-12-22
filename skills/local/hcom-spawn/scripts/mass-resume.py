@@ -1,4 +1,8 @@
-"""List LAT controllers stopped in a UTC window and optionally resume them."""
+"""List LAT controllers stopped in a UTC window and optionally resume them.
+
+A controller is its client and session ID. HCOM can give a resumed session another name and give a
+name to another session, so names only label rows and address HCOM commands.
+"""
 import argparse
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -14,7 +18,6 @@ CLIENTS = {'claude': 'claude', 'codex': 'codex', 'antigravity': 'agy'}
 IDENTIFIER = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}')
 AGY_TRANSCRIPT = re.compile(r'/brain/([A-Za-z0-9_-]+)/\.system_generated/logs/transcript_full\.jsonl$')
 STOP_EVENTS = ('events', '--type', 'life', '--action', 'stopped', '--full')
-START_EVENTS = ('events', '--type', 'life', '--action', 'created', '--action', 'ready', '--action', 'started')
 EVENT_LIMIT = 10_000
 
 
@@ -31,6 +34,7 @@ class Stop:
     confirmed: str | None = None
     client: str | None = None
     later_name: str | None = None
+    command: str = '-'
 
 
 def cli(*args, timeout=30):
@@ -92,13 +96,17 @@ def session_id(record):
     return sid if isinstance(sid, str) and IDENTIFIER.fullmatch(sid) else None
 
 
-def original_workspace(binding, record, name, display_name):
+def identity(record):
+    """Return the client and session of an HCOM row or stop snapshot; either can be None."""
+    return CLIENTS.get(record.get('tool')), session_id(record)
+
+
+def original_workspace(binding, record, name):
     if not isinstance(binding, dict):
         print(f'Warning: invalid Herdr workspace binding for {name}', file=sys.stderr)
         return None
     workspace = binding.get('herdr_workspace')
     if (binding.get('session_id') == record['session_id'] and binding.get('client') == record['client']
-            and binding.get('hcom_name') in (name, display_name)
             and binding.get('workspace') == record.get('workspace')
             and isinstance(workspace, str) and workspace):
         return workspace
@@ -130,13 +138,14 @@ def newest(stops, key, stop):
         stops[key] = stop
 
 
-def renamed_starts(name, stops):
-    """Return the first status after each stop that another HCOM name reported for the same session."""
+def session_starts(name, stops):
+    """Return the first start of each stopped session after its stop, under any HCOM name."""
     found = []
     for index in range(0, len(stops), 100):  # SQLite limits the terms of one compound SELECT.
         first = ' UNION ALL '.join(
-            f"SELECT MIN(id) FROM events WHERE type = 'status' AND id > {stop.event_id} AND instance <> "
-            f"'{stop.name}' AND json_extract(data, '$.session') = '{stop.session_id}'"
+            f"SELECT MIN(id) FROM events WHERE type = 'status' AND id > {stop.event_id} "
+            f"AND json_extract(data, '$.context') = 'start' "
+            f"AND json_extract(data, '$.session') = '{stop.session_id}'"
             for stop in stops[index:index + 100])
         lines = query_hcom(name, 'events', '--type', 'status', '--sql', f'id IN ({first})',
                            '--last', '100', '--full').splitlines()
@@ -150,23 +159,11 @@ def resumed_note(stop):
 
 def mark_resumed(name, *groups):
     """Order each group by stop time and note the first start after each stop."""
-    names = sorted({stop.name for group in groups for stop in group})
-    renamed = renamed_starts(name, [stop for group in groups for stop in group if stop.session_id])
-    starts = []
-    if names:
-        first = min(stop.event_id for group in groups for stop in group)
-        quoted = ', '.join(f"'{item}'" for item in names)
-        lines = query_hcom(name, *START_EVENTS, '--sql', f'id > {first} AND instance IN ({quoted})',
-                           '--last', str(EVENT_LIMIT), '--full').splitlines()
-        if len(lines) >= EVENT_LIMIT:
-            print('Warning: HCOM reached the event limit, so some agents resumed after their stop may not '
-                  'be marked. Use a shorter window.', file=sys.stderr)
-        starts = [json.loads(line) for line in lines]
+    starts = session_starts(name, [stop for group in groups for stop in group if stop.session_id])
 
     def marked(stop):
-        found = [event for event in starts if event['instance'] == stop.name and event['id'] > stop.event_id]
-        found += [event for event in renamed if event['data']['session'] == stop.session_id
-                  and event['instance'] != stop.name and event['id'] > stop.event_id]
+        found = [event for event in starts
+                 if event['data']['session'] == stop.session_id and event['id'] > stop.event_id]
         if not found:
             return stop
         first = min(found, key=lambda event: event['id'])
@@ -190,7 +187,7 @@ def window_stops(name, start, end):
         raise ValueError('HCOM reached the event limit. Use a shorter window.')
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
     bindings = panel_bindings()
-    stops, others = {}, {}
+    stops, others, holders = {}, {}, {}
     for line in lines:
         event = json.loads(line)
         time = utc(event['ts'])
@@ -199,27 +196,32 @@ def window_stops(name, start, end):
         data = event['data']
         snapshot = data.get('snapshot') or {}
         base = event['instance']
-        sid, client = session_id(snapshot), CLIENTS.get(snapshot.get('tool'))
+        client, sid = identity(snapshot)
         if (not isinstance(base, str) or not IDENTIFIER.fullmatch(base)
                 or snapshot.get('parent_name') or snapshot.get('parent_session_id')):
             continue
         tag = snapshot.get('tag')
-        display = f'{tag}-{base}' if tag else base
+        holders[base] = max(event['id'], holders.get(base, 0))
         reason = data.get('reason') or 'unknown'
         record = json_file(state / 'lat2/sessions' / f'{client}-{sid}.json') if sid and client else {}
         if (not record or record.get('version') != 2 or record.get('session_id') != sid
-                or record.get('client') != client or record.get('agent') not in (base, display)):
+                or record.get('client') != client):
             if snapshot.get('tool') not in (None, 'adhoc'):
                 notes = [f'uncertain: tagged {tag}, so another agent may have started it'] if tag else []
                 if not snapshot.get('session_id'):
                     notes.append('HCOM stop record has no session ID')
-                newest(others, base, Stop(event['id'], base, sid, time, reason, None, '; '.join(notes)))
+                newest(others, (client, sid) if sid else base, Stop(event['id'], base, sid, time, reason, None, '; '.join(notes)))
             continue
-        workspace = original_workspace(bindings.get(sid, {}), record, base, display)
-        newest(stops, (base, sid), Stop(event['id'], base, sid, time, reason, workspace,
+        workspace = original_workspace(bindings.get(sid, {}), record, base)
+        newest(stops, (client, sid), Stop(event['id'], base, sid, time, reason, workspace,
                                         skip_reason(record, snapshot), client=client, confirmed=
                                         workspace and bindings[sid].get('pane_confirmed_at') or None))
-    return mark_resumed(name, stops.values(), others.values())
+    # `hcom r NAME` resumes the newest stop of that name.
+    listed = [replace(stop, command=f'hcom r {stop.name} --go') if stop.event_id == holders[stop.name] else
+              replace(stop, skip='; '.join(filter(None, [
+                  stop.skip, 'a newer stop of this name belongs to another session'])))
+              for stop in others.values()]
+    return mark_resumed(name, stops.values(), listed)
 
 
 def instances(name):
@@ -234,7 +236,7 @@ def find_pane(stop, operator):
     deadline = time.monotonic() + 10
     while True:
         for row in instances(operator):
-            if row.get('base_name', row['name']) != stop.name or session_id(row) != stop.session_id:
+            if identity(row) != (stop.client, stop.session_id):
                 continue
             context = row.get('launch_context') or {}
             pane = context.get('pane_id')
@@ -261,9 +263,11 @@ def recover(stop, operator):
         return True, 'skipped (a newer stop exists)'
 
     # A controller can start while the event lookup is in flight.
-    if any(row.get('base_name', row['name']) == stop.name or session_id(row) == stop.session_id
-           for row in instances(operator)):
+    rows = instances(operator)
+    if any(identity(row) == (stop.client, stop.session_id) for row in rows):
         return True, 'skipped (already running)'
+    if any(row.get('base_name', row['name']) == stop.name for row in rows):
+        return False, 'not resumed (another session now uses this HCOM name)'
     try:
         query_hcom(operator, 'r', stop.name, '--go')
     except (OSError, subprocess.SubprocessError) as error:
@@ -308,11 +312,11 @@ def print_others(others):
         notes = [stop.skip] if stop.skip else []
         if stop.resumed:
             notes.append(resumed_note(stop))
-        print(f'{stop.name}\t{shown(stop.time)}\t{stop.reason}\thcom r {stop.name} --go\t{"; ".join(notes)}')
+        print(f'{stop.name}\t{shown(stop.time)}\t{stop.reason}\t{stop.command}\t{"; ".join(notes)}')
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     parser.add_argument('--from', dest='start', type=utc, required=True, help='inclusive UTC start')
     parser.add_argument('--to', dest='end', type=utc, required=True, help='exclusive UTC end')
     parser.add_argument('--resume', action='store_true', help='launch and move controllers from the listed stops')

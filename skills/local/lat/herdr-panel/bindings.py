@@ -174,7 +174,7 @@ def bind_controller(
     with _path_lock(path):
         bindings = _read_bindings(path)
         replaced = bindings.get(session_id)
-        if (isinstance(replaced, dict) and all(replaced.get(key) for key in LOCATION)
+        if (isinstance(replaced, dict) and replaced.get("client") == client and all(replaced.get(key) for key in LOCATION)
                 and (same_launch or replaced.get("launch_pane") == herdr_pane)):
             binding.update({key: replaced[key] for key in (*LOCATION, CONFIRMED) if key in replaced})
         bindings[session_id] = binding
