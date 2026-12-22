@@ -141,9 +141,14 @@ def controller_questions_path(workspace, hcom_name):
 
 def bind_controller(
     hcom_name, client, session_id, workspace, herdr_workspace, herdr_tab, herdr_pane,
-    *, config_dir=None,
+    *, same_launch=False, config_dir=None,
 ):
-    """Bind one controller session and return its binding and prior state."""
+    """Bind one controller session and return its binding and prior state.
+
+    A client keeps the Herdr IDs of its launch in its environment after its pane moves. The
+    location already bound therefore stays when these IDs are from the launch it was bound in, or
+    when the caller knows that with ``same_launch``.
+    """
     missing = [
         label for label, value in (
             ("HCOM name", hcom_name), ("client", client), ("session ID", session_id),
@@ -163,14 +168,89 @@ def bind_controller(
         "herdr_workspace": herdr_workspace,
         "herdr_tab": herdr_tab,
         "herdr_pane": herdr_pane,
+        "launch_pane": herdr_pane,
     }
     path = _bindings_path(config_dir)
     with _path_lock(path):
         bindings = _read_bindings(path)
         replaced = bindings.get(session_id)
+        if (isinstance(replaced, dict) and replaced.get("client") == client and all(replaced.get(key) for key in LOCATION)
+                and (same_launch or replaced.get("launch_pane") == herdr_pane)):
+            binding.update({key: replaced[key] for key in (*LOCATION, CONFIRMED) if key in replaced})
         bindings[session_id] = binding
         _write_bindings(path, bindings)
     return binding, replaced
+
+
+LOCATION = ("herdr_workspace", "herdr_tab", "herdr_pane")
+CONFIRMED = "pane_confirmed_at"
+
+
+def _same(one, other):
+    """Whether two bindings agree on everything but when the pane was last seen."""
+    return ({**one, CONFIRMED: None} == {**other, CONFIRMED: None}
+            if isinstance(one, dict) and isinstance(other, dict) else one == other)
+
+
+def record_pane(session_id, pane, *, expected, source=None, config_dir=None):
+    """Store ``pane``, one of Herdr's pane records, as the confirmed location of a controller.
+
+    ``expected`` is the binding the caller read before asking Herdr. A binding changed since then is
+    newer and stays, unless it still names ``source``, the launch pane the caller has just moved.
+    Return ``recorded``, ``kept`` or ``missing``; a missing binding is never created.
+    """
+    location = dict(zip(LOCATION, (pane["workspace_id"], pane["tab_id"], pane["pane_id"])))
+    if not all(isinstance(value, str) and value for value in location.values()):
+        raise ValueError("Herdr returned an incomplete pane record")
+    path = _bindings_path(config_dir)
+    with _path_lock(path):
+        bindings = _read_bindings(path)
+        binding = bindings.get(session_id)
+        if not isinstance(binding, dict):
+            return "missing"
+        if not _same(binding, expected) and not (source and binding.get("herdr_pane") == source):
+            return "kept"
+        # Entries from before launch panes were stored hold the launch IDs until their first refresh.
+        location["launch_pane"] = source or binding.get("launch_pane") or binding.get("herdr_pane")
+        seen = datetime.fromtimestamp(time.time(), timezone.utc).isoformat(timespec="seconds")
+        bindings[session_id] = {**binding, **location, CONFIRMED: seen.replace("+00:00", "Z")}
+        _write_bindings(path, bindings)
+    return "recorded"
+
+
+def _herdr_result(*arguments):
+    ok, output = _run_herdr(arguments)
+    if not ok:
+        raise ValueError(output)
+    return json.loads(output)["result"]
+
+
+def follow_pane(session_id, *, config_dir=None):
+    """Update a running controller's binding after its pane moved.
+
+    A move gives the pane a new ID, so look the pane up by the agent session Herdr reports. The
+    binding stays as it is unless exactly one pane matches. Call this only while the controller
+    runs: its last location is what a later resume goes back to.
+    """
+    path = _bindings_path(config_dir)
+    with _path_lock(path):
+        binding = _read_bindings(path).get(session_id)
+    if not isinstance(binding, dict):
+        return False
+    client = binding["client"]
+    live = [pane for pane in _herdr_result("pane", "list")["panes"] if pane.get("agent") == client]
+    matches = [pane for pane in live if (pane.get("agent_session") or {}).get("value") == session_id]
+    if not matches and any(not pane.get("agent_session") for pane in live):
+        # Herdr reports no session for agy. The old ID still finds a moved pane, and Herdr never
+        # gives the ID to another pane.
+        try:
+            pane = _herdr_result("pane", "get", binding["herdr_pane"])["pane"]
+        except ValueError:
+            return False
+        if pane.get("agent") == client and not pane.get("agent_session"):
+            matches = [pane]
+    return len(matches) == 1 and record_pane(
+        session_id, matches[0], expected=binding, config_dir=config_dir) == "recorded"
 
 
 def unbind_controller(session_id, *, config_dir=None):
@@ -203,7 +283,7 @@ def close_controller(session_id, *, config_dir=None):
     # Activation also takes the session lock before writing its binding.
     with locked(state), _path_lock(path):
         bindings = _read_bindings(path)
-        if bindings.get(session_id) != binding:
+        if not _same(bindings.get(session_id), binding):
             raise ValueError("controller binding changed during close")
         record = json.loads(state.read_text()) if state.exists() else {}
         if record and (record.get("session_id"), record.get("workspace")) != (
@@ -351,7 +431,8 @@ def controller_bindings(herdr_workspace=None, *, config_dir=None, include_inacti
                 binding = {**binding, "session_status": "inactive"}
         except (OSError, ValueError):
             pass
-        kept.append(binding)
+        # Only the current location belongs on the board. Keep launch and poll metadata internal.
+        kept.append({key: value for key, value in binding.items() if key not in ("launch_pane", CONFIRMED)})
     return kept
 
 

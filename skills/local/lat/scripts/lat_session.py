@@ -244,7 +244,7 @@ def _bindings():
     return bindings
 
 
-def board_bind(client, sid, agent, workspace, hint=True):
+def board_bind(client, sid, agent, workspace, hint=True, same_launch=False):
     """Register the controller in the board's binding list; never fail the caller."""
     ids = [os.environ.get(name) for name in ('HERDR_WORKSPACE_ID', 'HERDR_TAB_ID', 'HERDR_PANE_ID')]
     if not all(ids):
@@ -253,7 +253,7 @@ def board_bind(client, sid, agent, workspace, hint=True):
                   '--help inside Herdr to register it.', file=sys.stderr)
         return
     try:
-        _bindings().bind_controller(agent, client, sid, workspace, *ids)
+        _bindings().bind_controller(agent, client, sid, workspace, *ids, same_launch=same_launch)
     except Exception as error:  # A damaged binding file must not undo an activation.
         print(f'Active, but board binding failed: {error!r}', file=sys.stderr)
 
@@ -348,8 +348,8 @@ def session_change(args, sid, path):
             print(f'Register board duty with session duty --client {args.client} --workspace '
                   f'{shlex.quote(str(workspace))} --text TEXT --expected RESULT', file=sys.stderr)
         start_grant(record, duty)
-        if args.client == 'agy' and os.environ.get('HCOM_INSTANCE_NAME'):
-            # Other clients get the watcher at the first dispatch; only it can wake an idle agy for an answer.
+        if os.environ.get('HCOM_INSTANCE_NAME') and (args.client == 'agy' or os.environ.get('HERDR_PANE_ID')):
+            # Only the watcher can wake an idle agy for an answer, and it follows any client's Herdr pane.
             import lat_watch
             try:
                 lat_watch.ensure_running(record)
@@ -584,7 +584,8 @@ def route(client, payload):
     if (payload.get('hook_event_name') == 'SessionStart' and payload.get('source') in ('compact', 'resume')
             or client == 'agy' and payload.get('hook_event_name') == 'UserPromptSubmit' and agy_resumed(path, record)):
         # A resumed session may sit in a new Herdr pane; keep the board pointing at it.
-        board_bind(client, sid, record['agent'], record['workspace'], hint=False)
+        board_bind(client, sid, record['agent'], record['workspace'], hint=False,
+                   same_launch=payload.get('source') == 'compact')
         return recover(record)
     if payload.get('hook_event_name') == 'PreToolUse' and payload.get('tool_name', 'Bash') == 'Bash':
         from lat_close import close_check

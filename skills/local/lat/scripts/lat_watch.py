@@ -13,7 +13,7 @@ import time
 
 from _journal import locked
 import lat_ledger
-from lat_session import session_path, write
+from lat_session import _bindings, session_path, write
 
 
 def read(path):
@@ -36,8 +36,8 @@ def command(*args):
         raise ValueError(f'{args[0]} {args[1]} failed') from error
 
 
-def roster(owner):
-    agents = json.loads(command('hcom', 'list', '--json', '--name', name(owner)))
+def roster(owner=None):
+    agents = json.loads(command('hcom', 'list', '--json', *(('--name', name(owner)) if owner else ())))
     if not isinstance(agents, list):
         raise ValueError('Invalid HCOM list')
     return {name(a['name']): agy_entry(a) if a.get('tool') == 'antigravity' else a for a in agents}
@@ -303,7 +303,7 @@ def capacity(root, owner, info, state, now, term):
         os.close(fd)
 
 
-def observe(root, owner, agent, agents, state, now, ledger, rows):
+def observe(root, owner, agent, agents, state, now, ledger, rows, quiet=False):
     info = agents.get(agent)
     pending = ledger_due(owner, agent, rows, state, now)
     if info:
@@ -360,8 +360,30 @@ def observe(root, owner, agent, agents, state, now, ledger, rows):
         inject(root, owner, agent, info, now, 'ledger-reminder', text)
         state['sent'][key] = now
         stall['nudged'] = now
-    elif status in ('listening', 'active', 'blocked'):
+    elif status in ('listening', 'active', 'blocked') and not quiet:
         stalled(root, owner, agent, info, stall, status, empty, now)
+
+
+@cache
+def panel():
+    return _bindings()
+
+
+def follow_binding(record, agents, state):
+    """Keep the board binding on the controller's pane, which mass-resume.py reads after a stop.
+
+    Return whether HCOM lists the session as running. A resume can give the controller another name,
+    so only the session counts here; nothing is typed or sent on that ground.
+    """
+    if not any((agent.get('tool'), agent.get('session_id')) == (record['client'], record['session_id'])
+               and agent.get('status') != 'inactive' for agent in agents.values()):
+        return False
+    try:
+        panel().follow_pane(record['session_id'])
+        state.pop('binding_failure', None)
+    except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        state['binding_failure'] = str(error) or repr(error)
+    return True
 
 
 def paused(record):
@@ -421,7 +443,13 @@ def monitor(args):
             try:
                 from lat_stop_card import recover_cards
                 recover_cards(Path(record['workspace']), record['session_id'])
-                agents = roster(owner)
+                try:
+                    agents = roster(owner)
+                except ValueError:
+                    # HCOM refuses a name it no longer lists.
+                    follow_binding(record, roster(), state)
+                    raise
+                running = follow_binding(record, agents, state)
                 bind_owner(agents, owner)
                 if owner in agents:
                     controller = agents[owner]
@@ -433,7 +461,7 @@ def monitor(args):
                 pauses = paused(record)
                 if agents.get(owner, {}).get('name') in pauses:
                     pauses.add(owner)
-                if owner in agents or owner in pauses:
+                if running or owner in agents or owner in pauses:
                     state.pop('gone', None)
                 elif now - state.setdefault('gone', now) >= 3600:
                     state.update(running=False, reason='controller missing for one hour')
@@ -441,6 +469,8 @@ def monitor(args):
                     return
                 rows = workers(record, agents)
                 rows.setdefault(owner, [])
+                # Before the first dispatch the controller is usually talking with the user.
+                talking = record['client'] != 'agy' and not lat_ledger.read(Path(record['ledger']))['items']
                 state.update(running=True, checked=now, pid=os.getpid(), start=process_start(os.getpid()),
                              agents={a: state['agents'].get(a, {}) for a in rows})
                 for agent, saved in state['agents'].items():
@@ -448,7 +478,8 @@ def monitor(args):
                         if agent in pauses:
                             saved.pop('marker', None)
                             continue
-                        observe(root, owner, agent, agents, saved, now, record['ledger'], rows[agent])
+                        observe(root, owner, agent, agents, saved, now, record['ledger'], rows[agent],
+                                quiet=talking and agent == owner)
                         if saved.get('stall', {}).get('nudged') == now:
                             saved['echo_offset'] = saved['marker'][1]
                         saved.pop('failure', None)
