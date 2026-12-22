@@ -184,12 +184,12 @@ async function defaultsFor(folder: string | null, as = cookie): Promise<LaunchDe
 
 test("the defaults are what the user's settings give, then the folder's, for each client", async () => {
 	homeSettings({
-		claude: { model: 'opus', effortLevel: 'medium', modelSettings: { 'claude-sonnet-5-6': { effortLevel: 'low' } } },
+		claude: { model: 'opus', effortLevel: 'medium', modelSettings: { 'claude-sonnet-5-5': { effortLevel: 'low' } } },
 		codex: 'model = "gpt-6.1-sol"\nmodel_reasoning_effort = "medium"\n'
 	});
 	try {
 		expect(await defaultsFor(null)).toEqual({
-			claude: { model: 'claude-opus-5-6', effort: 'medium', modelEfforts: { 'claude-sonnet-5-6': 'low' } },
+			claude: { model: 'claude-opus-5-6', effort: 'medium', modelEfforts: { 'claude-sonnet-5-5': 'low' } },
 			codex: { model: 'gpt-6.1-sol', effort: 'medium', modelEfforts: {} },
 			agy: { model: null, effort: null, modelEfforts: {} }
 		});

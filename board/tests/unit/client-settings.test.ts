@@ -34,17 +34,17 @@ test('aliases stand for the full model ID; a full ID or an unknown name stays as
 
 test("Claude: the user's settings, with the alias as its full ID and modelSettings by model", () => {
 	const home = tree({
-		'.claude/settings.json': { model: 'opus', effortLevel: 'medium', modelSettings: { 'claude-sonnet-5-6': { effortLevel: 'low' }, haiku: { effortLevel: 'high' } } }
+		'.claude/settings.json': { model: 'opus', effortLevel: 'medium', modelSettings: { 'claude-sonnet-5-5': { effortLevel: 'low' }, haiku: { effortLevel: 'high' } } }
 	});
 	const defaults = claudeDefaults(null, home);
 	expect(defaults).toEqual({
 		model: 'claude-opus-5-6',
 		effort: 'medium',
-		modelEfforts: { 'claude-sonnet-5-6': 'low', 'claude-haiku-5-5': 'high' }
+		modelEfforts: { 'claude-sonnet-5-5': 'low', 'claude-haiku-5-5': 'high' }
 	});
 	// Only the model chosen: its effort is what modelSettings gives it, otherwise the effortLevel.
 	expect(defaultEffort(defaults, null)).toBe('medium');
-	expect(defaultEffort(defaults, 'claude-sonnet-5-6')).toBe('low');
+	expect(defaultEffort(defaults, 'claude-sonnet-5-5')).toBe('low');
 	expect(defaultEffort(defaults, 'claude-haiku-5-5')).toBe('high');
 	expect(defaultEffort(defaults, 'claude-fable-5-2')).toBe('medium');
 });
