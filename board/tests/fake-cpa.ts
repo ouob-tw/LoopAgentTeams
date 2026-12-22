@@ -106,6 +106,12 @@ export interface FakeCpa {
 	list: { status: number; body: unknown } | null;
 	/** Hold the answer to the credentials list until this is done. */
 	listGate: Promise<void> | null;
+	/** The credentials as they were at some earlier moment (`staleNow()`): the list answer after `skip` more ones is
+	 *  these, once. It stands for a reading taken before a change that reaches the board after the board's own read
+	 *  back of the change. */
+	staleList: { files: unknown[]; skip: number } | null;
+	/** The list entries as CPA shows them now, to keep for `staleList`. */
+	staleNow(): unknown[];
 	/** The same for api-call. */
 	apiCallGate: Promise<void> | null;
 	/** Answer the cooldown reset with this management status and body instead of clearing. */
@@ -228,6 +234,8 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 		apiCallStatus: null,
 		list: null,
 		listGate: null,
+		staleList: null,
+		staleNow: () => fake.accounts.map(entry),
 		apiCallGate: null,
 		reset: null,
 		resetGate: null,
@@ -262,6 +270,11 @@ export async function startFakeCpa(accounts: FakeCpaAccount[] = []): Promise<Fak
 		if (authorization !== `Bearer ${fake.key}`) return send(401, { error: 'invalid management key' });
 		if (request.method === 'GET' && path === '/v8/management/credentials') {
 			await fake.listGate;
+			if (fake.staleList && fake.staleList.skip-- <= 0) {
+				const { files } = fake.staleList;
+				fake.staleList = null;
+				return send(200, { files, observed_at: new Date().toISOString() });
+			}
 			return fake.list ? send(fake.list.status, fake.list.body) : send(200, { files: fake.accounts.map(entry), observed_at: new Date().toISOString() });
 		}
 		if (request.method === 'POST' && path === '/v8/management/requests/api-call') {

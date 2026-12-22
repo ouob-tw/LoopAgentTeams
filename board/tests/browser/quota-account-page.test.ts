@@ -100,6 +100,44 @@ const SMALLEST = `Math.min(...[...document.querySelectorAll('.quota [data-accoun
 const ONE_ROW = (box: string) =>
 	`(() => { const q = (s) => document.querySelector('${box} ' + s).getBoundingClientRect(); const i = q('input'), s = q('.switch'), c = document.querySelector('${box}').getBoundingClientRect(); return Math.abs((i.top + i.bottom) / 2 - (s.top + s.bottom) / 2) < 2 && c.right - s.right < 2 })()`;
 
+// The board reads CPA every second, so a reading taken before a change can reach the page after it
+// and after a later reading that already has the change. The switch must keep what was just saved
+// and never show the old state again, not even for a moment (a click in that moment did the wrong
+// thing: #999).
+test.skipIf(!CHROME)('an older CPA reading arriving after a saved switch change does not flip the switch back', async () => {
+	cpa.patch = null;
+	START.forEach((each, index) => Object.assign(cpa.accounts[index], { ...each }));
+	cpa.calls.length = 0;
+	fixture.setClock(Date.now());
+	await visit(1280);
+	await tab.until(`document.querySelector('${B} input').value === '5'`, 'the weights read');
+	try {
+		const before = cpa.staleNow();
+		const reads = () => cpa.calls.filter((call) => call.path === '/v8/management/credentials').length;
+		await tab.eval(`(() => { window.__states = []; const note = () => window.__states.push(document.querySelector(${JSON.stringify(B + ' .switch')}).getAttribute('aria-checked')); new MutationObserver(note).observe(document.querySelector(${JSON.stringify(B)}), { subtree: true, attributes: true, childList: true, characterData: true }); note(); })()`);
+		// Off. The board reads CPA back once the change is in; the next reading is one taken before it, the
+		// way a read that was already under way reaches the board late.
+		await press(`${B} .switch`);
+		for (let waited = 0; cpa.patches().length === 0 && waited < 100; waited++) await new Promise((resolve) => setTimeout(resolve, 20));
+		cpa.staleList = { files: before, skip: 1 };
+		await tab.until(`document.querySelector('${B} .switch').getAttribute('aria-checked') === 'false' && document.querySelector('${B} .result')?.innerText.includes('已停用')`, 'the second account off');
+		expect(cpa.accounts[1].disabled).toBe(true);
+		const asked = reads();
+		for (let waited = 0; (cpa.staleList || reads() < asked + 2) && waited < 100; waited++) await new Promise((resolve) => setTimeout(resolve, 100));
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		// On until the change is answered, then off, and off for good: no reading brings the old state back.
+		const states = await tab.eval<string[]>('window.__states');
+		expect(states.at(-1)).toBe('false');
+		expect(states.slice(states.indexOf('false'))).not.toContain('true');
+		expect(await on(B)).toBe(false);
+	} finally {
+		cpa.staleList = null;
+		// Put CPA back for the next test, and wait until the board has read it so that test starts from it.
+		Object.assign(cpa.accounts[1], { ...START[1] });
+		await tab.until(`document.querySelector('${B} .switch').getAttribute('aria-checked') === 'true'`, 'the second account read on again').catch(() => undefined);
+	}
+}, TEST_MS);
+
 const WIDTHS = [1280, 390, 375];
 for (const [round, width] of WIDTHS.entries()) {
 	test.skipIf(!CHROME)(`${width}px: weights shown and saved, bad ones held back, accounts off and on, the last one asked, failures shown and undone`, async () => {
