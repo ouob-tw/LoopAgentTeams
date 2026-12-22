@@ -12,6 +12,16 @@ import type { HelperController, HelperQuestion } from '../../src/lib/board/types
 import { requestHash } from '../../src/lib/server/line-requests.ts';
 import { jsonLines, linePass, morariPass, NODE, question, startFixture, type Fixture } from '../harness.ts';
 
+/** Wait until `read` gives something. */
+async function until<T>(read: () => Promise<T>, timeoutMs: number, what: string): Promise<T> {
+	for (const end = Date.now() + timeoutMs; ; ) {
+		const value = await read();
+		if (value) return value;
+		if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+}
+
 const injectDir = mkdtempSync(join(tmpdir(), 'lat-board-line-inject-'));
 const typedLog = join(injectDir, 'inject-typed.jsonl');
 
@@ -21,7 +31,7 @@ let line: Awaited<ReturnType<typeof linePass>>;
 
 beforeAll(async () => {
 	fixture = await startFixture({
-		env: { LAT_BOARD_INJECT_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-inject.mjs'), injectDir]), LAT_BOARD_INJECT_TIMEOUT_SECONDS: '1' }
+		env: { LAT_BOARD_INJECT_COMMAND: JSON.stringify([NODE, join(import.meta.dir, '../fake-inject.mjs'), injectDir]), LAT_BOARD_INJECT_TIMEOUT_SECONDS: '15' }
 	});
 	cookie = await fixture.login();
 	line = await linePass(fixture, cookie);
@@ -225,10 +235,11 @@ test('a text of up to 100,000 UTF-8 bytes is sent; a longer one is refused befor
 
 test('the same ID sent again while its request still runs is told so, and runs nothing', async () => {
 	const luna = await running();
-	writeFileSync(join(injectDir, 'inject.json'), JSON.stringify({ [luna.hcom_name]: { sleepMs: 700 } }));
+	writeFileSync(join(injectDir, 'inject.json'), JSON.stringify({ [luna.hcom_name]: { sleepMs: 1500 } }));
 	const body = { controllerId: luna.session_id, text: '慢慢送', requestId: 'line-slow-1' };
 	const first = line.post('/api/messages', body);
-	await new Promise((resolve) => setTimeout(resolve, 200));
+	// Taken as soon as the board has the request, however busy the host is.
+	await until(async () => (await line.lookup('line-slow-1')).body.found, 10_000, 'the request to be taken');
 	expect((await line.lookup('line-slow-1')).body).toMatchObject({ found: true, state: 'running', status: null, body: null });
 	const second = await line.post('/api/messages', body);
 	expect([second.status, second.body.error, second.body.code, second.replayed]).toEqual([409, 'request_running', 'request_running', false]);
