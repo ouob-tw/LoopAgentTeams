@@ -26,9 +26,9 @@ On Stop the router also holds a reply to the user that names tickets (`#N`) with
 
 Also register the hcom-spawn hooks (see that skill) and suite-gate's hook with `suite-gate.py install --client claude` and `--client codex`. Projects without the gate's pre-push hook get it with `suite-gate.py install-pre-push --repo <path>`.
 
-## Restart an agy watcher after upgrading
+## Restart a watcher after upgrading
 
-An existing watcher keeps running the code it loaded at startup. After installing the update, set `workspace` and `owner` to the active controller's workspace and HCOM name. Use the lock to identify the old watcher even when its first poll failed before it could save its PID.
+An existing watcher keeps running the code it loaded at startup. This also applies to other clients: only a restarted watcher keeps the Herdr binding on a controller's pane after the pane moves. After installing the update, set `workspace` and `owner` to the active controller's workspace and HCOM name. Use the lock to identify the old watcher even when its first poll failed before it could save its PID.
 
 ```sh
 lat="$HOME/.agents/skills/lat/scripts/lat.py"

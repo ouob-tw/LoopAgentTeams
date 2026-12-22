@@ -23,7 +23,9 @@ class Watch(unittest.TestCase):
         self.root = Path(tmp.name)
         self.watch = self.root / '.lat/v2/watch'
         self.enterContext(patch.dict(os.environ, dict(HOME=tmp.name, XDG_STATE_HOME=tmp.name,
-            PATH=tmp.name, CODEX_THREAD_ID='sid', HCOM_INSTANCE_NAME='owner'), clear=True))
+            PATH=tmp.name, CODEX_THREAD_ID='sid', HCOM_INSTANCE_NAME='owner',
+            HERDR_PLUGIN_CONFIG_DIR=str(self.root / 'panel')), clear=True))
+        self.panes, self.moved, self.herdr_reads = [], {}, []
         self.agents = [dict(name='owner', session_id='sid', tool='codex', status='listening')]
         self.term = dict(ready=True, prompt_empty=True, input_text='', lines=[])
         self.events, self.calls = [], []
@@ -60,6 +62,8 @@ class Watch(unittest.TestCase):
                 else:
                     self.assertEqual(args[4:-3], ['--last', '1'])
             out = '\n'.join(map(json.dumps, self.events))
+        elif args[:2] == ['herdr', 'pane']:
+            return self.fake_pane(args)
         elif args[:2] == ['hcom', 'term'] and args[2] != 'inject':
             self.assertIn(args[2], names)
             self.assertEqual(args[3:], ['--json', '--name', 'owner'])
@@ -87,6 +91,23 @@ class Watch(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, args)
             out = ''
         return subprocess.CompletedProcess(args, 0, out)
+
+    def fake_pane(self, args):
+        """Herdr 0.9.5: a move gives the pane a new ID, `list` shows only that one and `get`
+        still finds the pane by its old ID."""
+        self.herdr_reads.append(args[1:])
+        if self.panes is None:
+            return subprocess.CompletedProcess(args, 1, '', 'cannot connect to herdr')
+        if args[2:] == ['list']:
+            result = dict(panes=self.panes, type='pane_list')
+        else:
+            self.assertEqual((args[2], len(args)), ('get', 4))
+            pane = next((p for p in self.panes if p['pane_id'] == self.moved.get(args[3], args[3])), None)
+            if not pane:
+                error = dict(code='pane_not_found', message=f'pane {args[3]} not found')
+                return subprocess.CompletedProcess(args, 1, json.dumps(dict(error=error, id='cli:pane:get')), '')
+            result = dict(pane=pane, type='pane_info')
+        return subprocess.CompletedProcess(args, 0, json.dumps(dict(id='cli:pane:' + args[2], result=result)), '')
 
     def cli(self, *args, fail=False):
         out, err = io.StringIO(), io.StringIO()
@@ -673,6 +694,82 @@ class Watch(unittest.TestCase):
         self.tick(1)
         self.tick(3600)
         self.assertTrue(self.status()['running'])
+
+    def pane(self, workspace, number, sid='sid', agent='codex'):
+        pane = dict(pane_id=f'{workspace}:p{number}', tab_id=f'{workspace}:t{number}', workspace_id=workspace,
+                    terminal_id='term_1', focused=False, agent_status='idle', revision=1)
+        if agent:
+            pane['agent'] = agent
+        if sid:
+            pane['agent_session'] = dict(agent=agent, kind='id', source=f'herdr:{agent}', value=sid)
+        return pane
+
+    def bind(self, client='codex', **changes):
+        path = self.root / 'panel/bindings.json'
+        path.parent.mkdir(exist_ok=True)
+        entry = dict(hcom_name='owner', client=client, session_id='sid', workspace=str(self.root),
+                     questions_path='q.md', herdr_workspace='w1', herdr_tab='w1:t1', herdr_pane='w1:p1')
+        other = dict(entry, hcom_name='other', session_id='other-sid', herdr_pane='w1:p7')
+        path.write_text(json.dumps(dict(version=2, bindings={'sid': entry | changes, 'other-sid': other})))
+        return entry, other
+
+    def bound(self):
+        return json.loads((self.root / 'panel/bindings.json').read_text())['bindings']
+
+    def test_binding_follows_controller_pane_moved_to_another_workspace(self):
+        entry, other = self.bind()
+        self.panes = [self.pane('w1', 1), self.pane('w1', 7, 'other-sid')]
+        self.tick()
+        self.assertEqual(self.bound(), {'sid': entry, 'other-sid': other})
+        self.panes[0] = self.pane('w2', 5)
+        self.tick(60)
+        moved = dict(entry, herdr_workspace='w2', herdr_tab='w2:t5', herdr_pane='w2:p5')
+        self.assertEqual(self.bound(), {'sid': moved, 'other-sid': other})
+
+    def test_binding_keeps_last_pane_once_the_controller_stopped(self):
+        entry, _ = self.bind()
+        for agents in ([], [dict(self.agents[0], status='inactive')]):
+            with self.subTest(agents=agents):
+                self.agents, self.panes = agents, [self.pane('w3', 9)]
+                self.tick(1)
+                self.assertEqual(self.bound()['sid'], entry)
+
+    def test_binding_unchanged_without_one_certain_pane(self):
+        entry, _ = self.bind()
+        nested = self.pane('w3', 9)
+        for panes in ([], [self.pane('w2', 5), nested], [self.pane('w2', 5, agent=None)],
+                      [self.pane('w2', 5, 'unrelated')]):
+            with self.subTest(panes=panes):
+                self.panes, self.moved = panes, {'w1:p1': 'w2:p5'}
+                self.tick(1)
+                self.assertEqual(self.bound()['sid'], entry)
+
+    def test_binding_of_agy_follows_the_old_pane_id(self):
+        # Herdr reports no agent_session for agy.
+        self.agents[0].update(tool='antigravity')
+        record = json.loads(self.record.read_text())
+        self.record.unlink()
+        self.record = self.record.with_name('agy-sid.json')
+        self.record.write_text(json.dumps(dict(record, client='agy')))
+        self.bind(client='agy')
+        self.panes, self.moved = [self.pane('w2', 5, None, 'agy')], {'w1:p1': 'w2:p5'}
+        self.tick()
+        self.assertEqual(self.bound()['sid']['herdr_pane'], 'w2:p5')
+
+    def test_binding_failure_is_reported_without_stopping_the_watch(self):
+        entry, _ = self.bind()
+        self.panes = None
+        self.tick()
+        self.assertIn('cannot connect to herdr', self.status()['binding_failure'])
+        self.assertEqual(self.tick(600)[0][:3], ['term', 'inject', 'owner'])
+        self.assertEqual(self.bound()['sid'], entry)
+        self.panes = [self.pane('w1', 1)]
+        self.tick(1)
+        self.assertNotIn('binding_failure', self.status())
+
+    def test_controller_without_binding_never_asks_herdr_for_panes(self):
+        self.tick()
+        self.assertEqual(self.herdr_reads, [])
 
 
 if __name__ == '__main__':

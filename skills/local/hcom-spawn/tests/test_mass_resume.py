@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/mass-resume.py'
+PANEL = Path(__file__).resolve().parents[2] / 'lat/herdr-panel'
 START = '2026-12-21T18:45:42Z'
 END = '2026-12-21T18:46:07Z'
 INSIDE = '2026-12-21T18:45:42.025000+00:00'
@@ -17,6 +18,18 @@ def stop(number, name, sid, time=INSIDE, **snapshot):
             'data': {'action': 'stopped', 'reason': 'exit:other', 'snapshot': {
                 'name': name, 'session_id': sid, 'tool': 'claude', 'tag': None,
                 'parent_name': None, 'parent_session_id': None, **snapshot}}}
+
+
+def started(number, name, time='2026-12-22T04:14:43.053998+00:00', action='created'):
+    return {'id': number, 'instance': name, 'ts': time, 'type': 'life',
+            'data': {'action': action, 'by': 'user', 'is_hcom_launched': True}}
+
+
+def pane(workspace, number, sid=SID):
+    return {'pane_id': f'{workspace}:p{number}', 'tab_id': f'{workspace}:t{number}',
+            'workspace_id': workspace, 'terminal_id': 'term_1', 'focused': False, 'revision': 1,
+            'agent_status': 'idle', 'agent': 'claude',
+            'agent_session': {'agent': 'claude', 'kind': 'id', 'source': 'herdr:claude', 'value': sid}}
 
 
 class MassResumeTests(unittest.TestCase):
@@ -32,6 +45,8 @@ class MassResumeTests(unittest.TestCase):
         self.running = []
         self.resume_failures = []
         self.move_failures = []
+        self.unmoved = []
+        self.panes = []
         self.starts_during_stop_check = {}
         self.bindings_text = None
         self.config_dir = self.root
@@ -53,7 +68,7 @@ if tool == 'hcom':
     args = args[:-2]
     if args[:5] == ['events', '--type', 'life', '--action', 'stopped']:
         assert args[:6] == ['events', '--type', 'life', '--action', 'stopped', '--full'], args
-        events = fixture['events']
+        events = [row for row in fixture['events'] if row['data']['action'] == 'stopped']
         if len(args) == 12 and args[6:12:2] == ['--after', '--before', '--last']:
             start, end, count = args[7:12:2]
             assert all(re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}', value)
@@ -73,6 +88,16 @@ if tool == 'hcom':
             raise AssertionError(args)
         for row in sorted(events, key=lambda event: event['id'])[-limit:]:
             print(json.dumps(row))
+    elif args[:9] == ['events', '--type', 'life', '--action', 'created', '--action', 'ready',
+                      '--action', 'started']:
+        assert len(args) == 14 and args[9] == '--sql' and args[11] == '--last' and args[13] == '--full', args
+        match = re.fullmatch(r"id > (\d+) AND instance IN \(('[A-Za-z0-9_-]+'(?:, '[A-Za-z0-9_-]+')*)\)", args[10])
+        assert match and int(args[12]) > 0, args
+        names = [name.strip("'") for name in match[2].split(', ')]
+        for row in sorted(fixture['events'], key=lambda event: event['id']):
+            if (row['id'] > int(match[1]) and row['instance'] in names
+                    and row['data']['action'] in ('created', 'ready', 'started')):
+                print(json.dumps(row))
     elif args == ['list', '--json']:
         print(json.dumps(fixture['running']))
     elif len(args) == 3 and args[0] == 'r' and args[2] == '--go':
@@ -82,7 +107,8 @@ if tool == 'hcom':
         if args[1] in fixture['resume_failures']:
             print('resume error', file=sys.stderr)
             sys.exit(1)
-        row = max((row for row in fixture['events'] if row['instance'] == args[1]),
+        row = max((row for row in fixture['events']
+                   if row['instance'] == args[1] and row['data']['action'] == 'stopped'),
                   key=lambda event: event['id'])
         snapshot = row['data']['snapshot']
         if not snapshot.get('session_id'):
@@ -102,6 +128,16 @@ elif args[:2] == ['pane', 'move']:
     if args[4] in fixture['move_failures']:
         print('workspace not found', file=sys.stderr)
         sys.exit(1)
+    # Response shape of herdr 0.9.5 (`herdr api schema --json`): the pane gets a new ID.
+    workspace = 'elsewhere' if args[4] in fixture['unmoved'] else args[4]
+    moved = {'pane_id': f'{workspace}:p99', 'tab_id': f'{workspace}:t99', 'workspace_id': workspace,
+             'terminal_id': 'term_9', 'focused': False, 'agent_status': 'idle', 'revision': 1}
+    print(json.dumps({'id': 'cli:pane:move', 'result': {'type': 'pane_move', 'move_result': {
+        'changed': workspace == args[4], 'reason': None, 'previous_pane_id': args[2],
+        'previous_tab_id': 'new:t1', 'previous_workspace_id': 'new', 'pane': moved,
+        'target_layout': {}, 'focused_pane_id': moved['pane_id']}}}))
+elif args == ['pane', 'list']:
+    print(json.dumps({'id': 'cli:pane:list', 'result': {'type': 'pane_list', 'panes': fixture['panes']}}))
 else:
     raise AssertionError(args)
 ''')
@@ -128,6 +164,7 @@ else:
             'events': self.events, 'running': self.running,
             'starts_during_stop_check': self.starts_during_stop_check,
             'config_dir': str(self.config_dir),
+            'panes': self.panes, 'unmoved': self.unmoved,
             'resume_failures': self.resume_failures, 'move_failures': self.move_failures}))
         result = subprocess.run([sys.executable, str(SCRIPT), '--from', start, '--to', end, *args],
                                 env=self.env, cwd=self.root, text=True, capture_output=True, timeout=10)
@@ -153,11 +190,13 @@ else:
         result = self.cli()
 
         self.assertIn('takolu\twork-a\t2026-12-21T18:45:42.025000Z\texit:other', result.stdout)
+        controllers, others = result.stdout.split('Top-level agents without')
+        self.assertNotIn('unknown', controllers)
+        self.assertEqual(controllers.count('takolu'), 1)
         self.assertNotIn('child', result.stdout)
-        self.assertNotIn('unknown', result.stdout)
+        self.assertIn('unknown', others)
         self.assertNotIn('outside', result.stdout)
-        self.assertEqual(result.stdout.count('takolu'), 1)
-        self.assertEqual([call[:2] for call in self.calls()], [['hcom', 'events']])
+        self.assertEqual([call[:2] for call in self.calls()], [['hcom', 'events']] * 2)
 
     def test_resume_skips_live_superseded_and_child_agents_then_moves_the_new_pane(self):
         self.controller('takolu', SID, 'work-a')
@@ -188,6 +227,100 @@ else:
         self.assertIn('already: skipped (already running)', result.stdout)
         self.assertIn('older: skipped (a newer stop exists)', result.stdout)
         self.assertIn('unbound: resumed (original workspace unknown)', result.stdout)
+
+    def saved_bindings(self):
+        return json.loads((self.config_dir / 'bindings.json').read_text())['bindings']
+
+    def test_moving_a_resumed_controller_updates_its_binding_for_the_next_stop(self):
+        self.controller('takolu', SID, 'work-a')
+        self.controller('other', 'other-sid', 'work-b')
+        before = {sid: dict(entry) for sid, entry in self.bindings.items()}
+        self.events = [stop(1, 'takolu', SID)]
+
+        self.cli('--resume')
+
+        after = self.saved_bindings()
+        self.assertEqual(after, {'other-sid': before['other-sid'], SID: {
+            **before[SID], 'herdr_workspace': 'work-a', 'herdr_tab': 'work-a:t99',
+            'herdr_pane': 'work-a:p99'}})
+        self.bindings = after
+        self.events += [started(2, 'takolu'), stop(3, 'takolu', SID, '2026-12-23T01:00:00+00:00')]
+        result = self.cli(start='2026-12-23T00:00:00Z', end='2026-12-23T02:00:00Z')
+        self.assertIn('takolu\twork-a\t2026-12-23T01:00:00Z\texit:other\tpending live check', result.stdout)
+
+    def test_pane_moved_by_hand_and_then_stopped_goes_back_to_the_new_workspace(self):
+        # The incident: resumed into one workspace, moved by hand to another, stopped again.
+        self.controller('takolu', SID, 'work-wrong')
+        self.panes = [pane('work-own', 5), pane('work-wrong', 6, 'someone-else')]
+        self.events = [stop(1, 'takolu', SID)]
+        self.assertIn('takolu\twork-wrong\t', self.cli().stdout)
+        subprocess.run([sys.executable, '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import bindings; '
+                        'assert bindings.follow_pane(sys.argv[2])', str(PANEL), SID],
+                       env=self.env, cwd=self.root, check=True, timeout=10)
+        self.bindings, self.panes = self.saved_bindings(), []
+
+        result = self.cli('--resume')
+
+        self.assertIn('takolu: resumed and moved to work-own', result.stdout)
+        self.assertIn(['herdr', 'pane', 'move', 'new:takolu', '--workspace', 'work-own', '--new-tab'],
+                      self.calls())
+
+    def test_pane_left_in_another_workspace_is_a_failure_and_keeps_the_binding(self):
+        self.controller('takolu', SID, 'work-a')
+        self.events = [stop(1, 'takolu', SID)]
+        self.unmoved = ['work-a']
+
+        result = self.cli('--resume', code=1)
+
+        self.assertIn('takolu: resumed, but could not move to work-a', result.stdout)
+        self.assertEqual(self.saved_bindings(), self.bindings)
+
+    def test_controller_resumed_after_the_listed_stop_has_an_uncertain_workspace(self):
+        self.controller('takolu', SID, 'work-a')
+        self.controller('older', 'older-sid', 'work-b')
+        self.controller('down', 'down-sid', 'work-c')
+        self.events = [started(1, 'down', '2026-12-21T10:00:00+00:00'), stop(2, 'takolu', SID),
+                       stop(3, 'older', 'older-sid'), stop(4, 'down', 'down-sid'),
+                       started(5, 'takolu'), started(6, 'takolu', '2026-12-22T04:14:49+00:00', 'ready'),
+                       started(7, 'older', action='ready'),
+                       stop(8, 'older', 'older-sid', '2026-12-22T05:00:00+00:00')]
+        self.running = [{'name': 'takolu', 'base_name': 'takolu', 'session_id': SID}]
+
+        result = self.cli()
+
+        note = 'already resumed at 2026-12-22T04:14:43.053998Z, so this workspace may not be the original'
+        for name, workspace in (('takolu', 'work-a'), ('older', 'work-b')):
+            self.assertIn(f'{name}\t{workspace}\t2026-12-21T18:45:42.025000Z\texit:other\t{note}', result.stdout)
+        self.controller('takolu', SID, 'work-a', status='inactive')
+        self.assertIn(f'exit:other\tskipped (LAT session deactivated); {note}', self.cli().stdout)
+        self.assertIn('down\twork-c\t2026-12-21T18:45:42.025000Z\texit:other\tpending live check', result.stdout)
+
+    def test_top_level_agents_without_lat_record_are_listed_apart_and_never_touched(self):
+        self.controller('takolu', SID, 'work-a')
+        self.events = [stop(1, 'takolu', SID), stop(2, 'plain', 'plain-sid'),
+                       stop(3, 'again', 'again-sid'), started(4, 'again'),
+                       stop(5, 'worker', 'worker-sid', tag='takolu-r1-2'),
+                       stop(6, 'sub', 'sub-sid', parent_name='plain'),
+                       stop(7, 'nosid', None, tool='codex'), stop(8, 'script', None, tool='adhoc')]
+        for args in ((), ('--resume',)):
+            with self.subTest(args=args):
+                result = self.cli(*args)
+                controllers, others = result.stdout.split('Top-level agents without a matching LAT session record')
+                self.assertNotIn('plain', controllers)
+                self.assertIn('plain\t2026-12-21T18:45:42.025000Z\texit:other\thcom r plain --go\t', others)
+                self.assertRegex(others, r'again\t.*\thcom r again --go\talready resumed at 2026-12-22T04:14:43')
+                self.assertRegex(others, r'nosid\t.*\tHCOM stop record has no session ID')
+                self.assertIn('1 tagged agent ', others)
+                for hidden in ('worker', 'sub\t', 'script'):
+                    self.assertNotIn(hidden, result.stdout)
+        self.assertEqual([call[2] for call in self.calls() if call[:2] == ['hcom', 'r']], ['takolu'])
+
+    def test_window_with_only_plain_agents_still_lists_them(self):
+        self.events = [stop(1, 'plain', 'plain-sid')]
+        result = self.cli('--resume')
+        self.assertIn('No LAT controllers stopped in this window.', result.stdout)
+        self.assertIn('hcom r plain --go', result.stdout)
+        self.assertFalse(any(call[1] == 'r' for call in self.calls()))
 
     def test_failed_resume_and_failed_move_are_reported_and_recovery_continues(self):
         self.controller('wrong', 'wrong-sid', 'work-missing')

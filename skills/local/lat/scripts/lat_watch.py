@@ -13,7 +13,7 @@ import time
 
 from _journal import locked
 import lat_ledger
-from lat_session import session_path, write
+from lat_session import _bindings, session_path, write
 
 
 def read(path):
@@ -364,6 +364,20 @@ def observe(root, owner, agent, agents, state, now, ledger, rows):
         stalled(root, owner, agent, info, stall, status, empty, now)
 
 
+@cache
+def panel():
+    return _bindings()
+
+
+def follow_binding(record, state):
+    """Keep the board binding on the controller's pane. mass-resume.py reads it after a stop."""
+    try:
+        panel().follow_pane(record['session_id'])
+        state.pop('binding_failure', None)
+    except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        state['binding_failure'] = str(error) or repr(error)
+
+
 def paused(record):
     base = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
     folder = Path(os.environ.get('LAT_HCOM_PAUSED_DIR', base / 'lat/hcom-paused'))
@@ -430,6 +444,8 @@ def monitor(args):
                         raise ValueError('Controller agy session ID unavailable')
                     if sid != record['session_id']:
                         raise ValueError('Controller HCOM session mismatch')
+                    if controller.get('status') != 'inactive':
+                        follow_binding(record, state)
                 pauses = paused(record)
                 if agents.get(owner, {}).get('name') in pauses:
                     pauses.add(owner)

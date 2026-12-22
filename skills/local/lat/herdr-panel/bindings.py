@@ -173,6 +173,63 @@ def bind_controller(
     return binding, replaced
 
 
+def record_pane(session_id, pane, *, expected=None, config_dir=None):
+    """Store ``pane``, one of Herdr's pane records, as the location of a bound controller.
+
+    With ``expected``, a binding that has changed since it was read is left alone.
+    Return whether the binding holds this location afterwards.
+    """
+    location = {"herdr_workspace": pane["workspace_id"], "herdr_tab": pane["tab_id"],
+                "herdr_pane": pane["pane_id"]}
+    if not all(isinstance(value, str) and value for value in location.values()):
+        raise ValueError("Herdr returned an incomplete pane record")
+    path = _bindings_path(config_dir)
+    with _path_lock(path):
+        bindings = _read_bindings(path)
+        binding = bindings.get(session_id)
+        if not isinstance(binding, dict) or expected is not None and binding != expected:
+            return False
+        if binding != {**binding, **location}:
+            bindings[session_id] = {**binding, **location}
+            _write_bindings(path, bindings)
+    return True
+
+
+def _herdr_result(*arguments):
+    ok, output = _run_herdr(arguments)
+    if not ok:
+        raise ValueError(output)
+    return json.loads(output)["result"]
+
+
+def follow_pane(session_id, *, config_dir=None):
+    """Update a running controller's binding after its pane moved.
+
+    A move gives the pane a new ID, so look the pane up by the agent session Herdr reports. The
+    binding stays as it is unless exactly one pane matches. Call this only while the controller
+    runs: its last location is what a later resume goes back to.
+    """
+    path = _bindings_path(config_dir)
+    with _path_lock(path):
+        binding = _read_bindings(path).get(session_id)
+    if not isinstance(binding, dict):
+        return False
+    client = binding["client"]
+    live = [pane for pane in _herdr_result("pane", "list")["panes"] if pane.get("agent") == client]
+    matches = [pane for pane in live if (pane.get("agent_session") or {}).get("value") == session_id]
+    if not matches and any(not pane.get("agent_session") for pane in live):
+        # Herdr reports no session for agy. The old ID still finds a moved pane, and Herdr never
+        # gives the ID to another pane.
+        try:
+            pane = _herdr_result("pane", "get", binding["herdr_pane"])["pane"]
+        except ValueError:
+            return False
+        if pane.get("agent") == client and not pane.get("agent_session"):
+            matches = [pane]
+    return len(matches) == 1 and record_pane(
+        session_id, matches[0], expected=binding, config_dir=config_dir)
+
+
 def unbind_controller(session_id, *, config_dir=None):
     """Remove only bindings owned by ``session_id`` and return their count."""
     path = _bindings_path(config_dir)
