@@ -47,7 +47,10 @@ def recover_cards(workspace, sid):
 
 def wake(sid, text):
     import lat_watch
-    owner = lat_watch.name(lat_ask.controller(sid)[0])
+    from lat_session import CLIENTS, session_path
+    known, sid = lat_ask.controller(sid)
+    client = next((c for c in CLIENTS if lat_watch.read(session_path(c, sid)).get('agent') == known), None)
+    owner = lat_watch.address(client, sid, known)
     lat_watch.command('hcom', 'send', '@' + owner, '--intent', 'inform', '--from', 'lat-ask', '--name', owner, '--', text)
 
 

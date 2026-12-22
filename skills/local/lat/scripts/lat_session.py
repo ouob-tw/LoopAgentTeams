@@ -244,7 +244,7 @@ def _bindings():
     return bindings
 
 
-def board_bind(client, sid, agent, workspace, hint=True):
+def board_bind(client, sid, agent, workspace, hint=True, same_launch=False):
     """Register the controller in the board's binding list; never fail the caller."""
     ids = [os.environ.get(name) for name in ('HERDR_WORKSPACE_ID', 'HERDR_TAB_ID', 'HERDR_PANE_ID')]
     if not all(ids):
@@ -253,7 +253,7 @@ def board_bind(client, sid, agent, workspace, hint=True):
                   '--help inside Herdr to register it.', file=sys.stderr)
         return
     try:
-        _bindings().bind_controller(agent, client, sid, workspace, *ids)
+        _bindings().bind_controller(agent, client, sid, workspace, *ids, same_launch=same_launch)
     except Exception as error:  # A damaged binding file must not undo an activation.
         print(f'Active, but board binding failed: {error!r}', file=sys.stderr)
 
@@ -264,6 +264,20 @@ def board_unbind(sid):
         _bindings().unbind_controller(sid)
     except Exception as error:
         print(f'Retired, but board unbinding failed: {error!r}', file=sys.stderr)
+
+
+def warn_shared_name(client, sid, workspace, agent):
+    """The watcher's lock and state go by name, so of two controllers with one name only the first is watched."""
+    for path in session_path(client, sid).parent.glob('*.json'):
+        try:
+            other = json.loads(path.read_text())
+            same = (other['version'], other['status'], other['workspace'], other['agent']) == (
+                2, 'active', str(workspace), agent)
+            if same and (other['client'], other['session_id']) != (client, sid):
+                print(f"警告：{other['client']} session {other['session_id']} 在這個工作區也以 {agent} 啟用中，"
+                      '監控只能看顧其中一個；它不再使用時請在看板關閉它，再重新啟用這個主控。', file=sys.stderr)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
 
 
 def user_close(path, record):
@@ -332,6 +346,7 @@ def session_change(args, sid, path):
             record = dict(new_record, round=number, ledger=ledger, started_at_utc=lat_ledger.now())
             write(path, record)
             clear_start(path)
+            warn_shared_name(args.client, sid, workspace, agent)
             activation_setup(workspace, sid)
         elif record['workspace'] != str(workspace):
             raise ValueError('Deactivate the current workspace first')
@@ -348,8 +363,8 @@ def session_change(args, sid, path):
             print(f'Register board duty with session duty --client {args.client} --workspace '
                   f'{shlex.quote(str(workspace))} --text TEXT --expected RESULT', file=sys.stderr)
         start_grant(record, duty)
-        if args.client == 'agy' and os.environ.get('HCOM_INSTANCE_NAME'):
-            # Other clients get the watcher at the first dispatch; only it can wake an idle agy for an answer.
+        if os.environ.get('HCOM_INSTANCE_NAME') and (args.client == 'agy' or os.environ.get('HERDR_PANE_ID')):
+            # Only the watcher can wake an idle agy for an answer, and it follows any client's Herdr pane.
             import lat_watch
             try:
                 lat_watch.ensure_running(record)
@@ -584,7 +599,8 @@ def route(client, payload):
     if (payload.get('hook_event_name') == 'SessionStart' and payload.get('source') in ('compact', 'resume')
             or client == 'agy' and payload.get('hook_event_name') == 'UserPromptSubmit' and agy_resumed(path, record)):
         # A resumed session may sit in a new Herdr pane; keep the board pointing at it.
-        board_bind(client, sid, record['agent'], record['workspace'], hint=False)
+        board_bind(client, sid, record['agent'], record['workspace'], hint=False,
+                   same_launch=payload.get('source') == 'compact')
         return recover(record)
     if payload.get('hook_event_name') == 'PreToolUse' and payload.get('tool_name', 'Bash') == 'Bash':
         from lat_close import close_check

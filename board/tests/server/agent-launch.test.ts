@@ -201,7 +201,7 @@ test('a plain Claude opens in the chosen workspace through hcom, without the LAT
 	const { status, body } = await launch({
 		folder: repo,
 		text: '看一下\r\n測試',
-		model: 'claude-sonnet-5-5',
+		model: 'claude-sonnet-5-6',
 		effort: 'high',
 		workspace: { kind: 'existing', id: 'wA' }, agent: { tabName: '' }
 	});
@@ -210,7 +210,7 @@ test('a plain Claude opens in the chosen workspace through hcom, without the LAT
 	expect(body.entry).toMatchObject({ role: 'agent', state: 'starting', hcomName: 'nova', herdrWorkspace: 'wA', herdrWorkspaceLabel: 'Alpha', workspaceCreated: false, gitInit: false, text: '看一下\n測試' });
 	expect(hcomCalls()).toEqual([
 		expect.objectContaining({
-			args: ['claude', '--dir', repo, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '看一下\n測試', '--dangerously-skip-permissions', '--model', 'claude-sonnet-5-5', '--effort', 'high'],
+			args: ['claude', '--dir', repo, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '看一下\n測試', '--dangerously-skip-permissions', '--model', 'claude-sonnet-5-6', '--effort', 'high'],
 			workspace: 'wA'
 		})
 	]);

@@ -603,11 +603,17 @@ test.skipIf(!CHROME)("an idle controller's information page closes it as the 所
 		// The close waits for the board's re-read and for Herdr to drop the pane, which a busy host slows.
 		await tab.until(`document.querySelector('.dock')?.innerText.includes('已關閉 idol')`, 'the result', 30_000);
 		expect(hcomCalls()).toEqual([['kill', 'idol']]);
-		await tab.until(`(${header}).includes('已關閉') && !document.querySelector('.detail [data-action="close"]')`, 'the controller, now 已關閉');
+		// Its card stays, for the report, with a close of its own: that one takes the card off (#1008).
+		await tab.until(`(${header}).includes('已關閉') && !!document.querySelector('.detail [data-action="close"]')`, 'the controller, now 已關閉');
 		// 已關閉 is the square on its corner, no other mark's shape; 閒置 was the circle.
 		const mark = `document.querySelector('.detail .profile .mark')`;
 		expect(await tab.eval(`${mark}.dataset.status`)).toBe('closed');
 		expect(await tab.eval(`getComputedStyle(${mark}).transform`)).not.toBe('none');
+		await click('.detail [data-action="close"]');
+		await tab.until(`!!document.querySelector('.detail [data-action="confirm-close"]')`, 'the confirmation to take the card off');
+		await click('.detail [data-action="confirm-close"]');
+		await tab.until(`!document.querySelector('.people [data-controller="idol"]')`, 'its card to leave', 30_000);
+		expect(hcomCalls()).toEqual([['kill', 'idol']]);
 	} finally {
 		rmSync(join(fixture.reportsDir, 's-idle.jsonl'), { force: true });
 		setHerdr(AGENTS);
@@ -707,7 +713,7 @@ test.skipIf(!CHROME)('after a switch the parts show what it sent until the resum
 	try {
 		await visit(1280, '?agent=s-link');
 		await tab.until(`${pickable('model')} && document.querySelector(${JSON.stringify(part('model'))}).title.includes('claude-opus-5-5')`, 'the latest turn');
-		await pickSetting('model', 'claude-sonnet-5-5');
+		await pickSetting('model', 'claude-sonnet-5-6');
 		await click(APPLY);
 		await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
 		await click('.dock [data-action="confirm-switch"]');
@@ -715,16 +721,16 @@ test.skipIf(!CHROME)('after a switch the parts show what it sent until the resum
 		expect(hcomCalls().map((args) => args[0])).toEqual(['kill', 'r']);
 
 		// Back, and no turn yet: what the switch sent, the effort the one before used.
-		await tab.until(`document.querySelector(${JSON.stringify(part('model'))})?.title.includes('claude-sonnet-5-5')`, 'the model sent');
+		await tab.until(`document.querySelector(${JSON.stringify(part('model'))})?.title.includes('claude-sonnet-5-6')`, 'the model sent');
 		expect(await partTitle('model')).toContain('已送出切換，等下一回合確認');
 		expect(await partTitle('effort')).toContain('medium');
 		expect(await tab.eval(`document.querySelector(${JSON.stringify(part('model'))}).classList.contains('waiting')`)).toBe(true);
 
 		// Its first turn after the switch, which the conversation's live feed reads: that turn now.
-		current('claude-sonnet-5-5', 'medium', new Date(Date.now() + 1000).toISOString());
+		current('claude-sonnet-5-6', 'medium', new Date(Date.now() + 1000).toISOString());
 		record('s-link', ['你好', '好的', '繼續', '收到']);
 		await tab.until(`!document.querySelector(${JSON.stringify(part('model'))}).title.includes('等下一回合確認')`, 'the new turn');
-		expect(await partTitle('model')).toContain('claude-sonnet-5-5');
+		expect(await partTitle('model')).toContain('claude-sonnet-5-6');
 	} finally {
 		rmSync(join(fixture.dir, 'transcripts', 's-link.current.json'), { force: true });
 		setHerdr(AGENTS);
@@ -792,7 +798,7 @@ test.skipIf(!CHROME)('繼續切換 asks first and resumes an unfinished switch; 
 	try {
 		await visit(390, '?agent=s-link');
 		await tab.until(pickable('model'), 'the switch parts');
-		await pickSetting('model', 'claude-sonnet-5-5');
+		await pickSetting('model', 'claude-sonnet-5-6');
 		await click(APPLY);
 		await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
 		await click('.dock [data-action="confirm-switch"]');
@@ -808,7 +814,7 @@ test.skipIf(!CHROME)('繼續切換 asks first and resumes an unfinished switch; 
 		await click('.dock [data-action="confirm-continue"]');
 		await tab.until(`document.querySelector('.dock')?.innerText.includes('已繼續切換 lino')`, 'the continue notice');
 		expect(hcomCalls().map((args) => args[0])).toEqual(['kill', 'r', 'r']);
-		expect(hcomCalls()[2]).toContain('claude-sonnet-5-5');
+		expect(hcomCalls()[2]).toContain('claude-sonnet-5-6');
 		await fixture.refresh(cookie);
 		await tab.until(`${pickable('effort')} && document.querySelector(${JSON.stringify(BOX)})?.disabled === false`, 'the page as usual');
 

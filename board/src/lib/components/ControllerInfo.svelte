@@ -115,6 +115,10 @@
 	/** On a 終端分頁 with a screen, the status card, its buttons and its questions fold into one line. */
 	const folded = $derived(tab === 'screen' && !!paneAgent?.inHerdr);
 	let unfolded = $state(false);
+	/** Delivered by its binding, or with no place of LAT's own any more: on the roster by its reports alone, or its client gone. */
+	const closableHere = $derived(
+		!agent && !idleAgent && !controller.eventWait && (controller.session_status === 'inactive' || (controller.session_status === undefined && !controller.herdr))
+	);
 	let confirmInactive = $state<string | null>(null);
 	let closingInactive = $state(false);
 	async function closeInactiveController() {
@@ -194,8 +198,9 @@
 <ControllerHeader {controller} {tabMoves} usage={shown} />
 
 <!-- An ended controller (idle, or at work again with LAT off): no pane of LAT's own. Opened from the
-     Herdr tab, the agent's own close below stands for this one. -->
-{#if controller.session_status === 'inactive' && !agent && !idleAgent}
+     Herdr tab, the agent's own close below stands for this one. A delivered one Herdr does not list
+     has its close here: the board looks for its client itself (#1008). -->
+{#if closableHere}
 	<section class="controls" aria-label="操作">
 		{#if confirmInactive === controller.id}
 			<button type="button" class="danger" data-action="confirm-close" disabled={closingInactive} onclick={closeInactiveController}>確認關閉</button>

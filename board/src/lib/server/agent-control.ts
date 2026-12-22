@@ -17,12 +17,13 @@ import {
 	type PermissionSwitch
 } from '../board/agent-actions.ts';
 import { EVENT_WAIT_REASON } from '../board/event-tasks.ts';
-import type { Agent } from '../board/types.ts';
+import { everyController, type Agent, type Controller } from '../board/types.ts';
 import type { Board } from './board.ts';
 import { afterStop, ONE_AGENT_NAME } from './client-exit.ts';
 import { isOwnPane } from './config.ts';
 import { eventRecordNow, eventWaitNow, eventWaitRead } from './event-wait.ts';
 import { killAgent, listAgents, stopAgent, type HcomAgent } from './hcom.ts';
+import { findHeld, runsLeft, sameClient, whyNotOver } from './held-conversation.ts';
 import { countKeys, type KeyCounts, type KeyInput, type KeyResult, type KeysResponse } from '../board/screen.ts';
 import { agentCommand, closePane, HERDR_CLOSES, keepWorkspaceOpen, listHerdrAgents, paneExists, paneProcess, sendPaneInput, type HerdrAct } from './herdr.ts';
 import { recover, readScreenSoon } from './screen.ts';
@@ -31,7 +32,7 @@ import { clearOrdinaryPause, clearPause, isConnected, linkedAgain, pausing, read
 import { judgeHooks, relinkable } from './process-hooks.ts';
 import { inject, queued, typedText } from './send.ts';
 import { appendSent } from './sent-log.ts';
-import { closeOpened, endUntracked, findUntracked, noTrackedPid, pidLook, type Act, type BeforeClose } from './untracked-stop.ts';
+import { endUntracked, findUntracked, noTrackedPid, pidLook, RETRY, takeBackTab, tell, type Act, type BeforeClose } from './untracked-stop.ts';
 
 export const AGENT_GONE_REASON = '這個 Agent 已不在 Herdr 的清單上，沒有執行。';
 
@@ -88,7 +89,7 @@ function herdrReason(act: Extract<HerdrAct, { ok: false }>, action: Exclude<Agen
 /** One action on an agent listed in Herdr's list as read now, logged in the sent log either way.
  *  Refused while the agent has a model switch open. Every source is read again first (`listedNow`),
  *  but for `keys`, which reads only Herdr's agent list (`inHerdrNow`): presses come fast, one after another. */
-type ActionResult = { route: AgentAction['route']; reason: string | null; text?: string; permission?: PermissionSwitch; keys?: KeyCounts; controllerClosed?: true };
+type ActionResult = { route: AgentAction['route']; /** The pane it was done in, when not the listed one. */ pane?: string; reason: string | null; text?: string; permission?: PermissionSwitch; keys?: KeyCounts; controllerClosed?: true };
 
 export async function attempt(
 	board: Board,
@@ -105,11 +106,13 @@ export async function attempt(
 	let permission: PermissionSwitch | undefined;
 	let keys: KeyCounts | undefined;
 	let controllerClosed: true | undefined;
+	let pane = listed.agent?.herdr.pane ?? null;
 	if ('reason' in listed) {
 		reason = listed.reason;
 		const done = reason === AGENT_GONE_REASON && !listed.agent?.switch ? await onGone?.() : null;
 		if (done) {
-			({ reason, controllerClosed } = done);
+			({ route, reason, controllerClosed } = done);
+			pane = done.pane ?? pane;
 			status = reason ? 502 : 200;
 		}
 	}
@@ -130,7 +133,7 @@ export async function attempt(
 		agentId,
 		name: listed.agent?.name ?? '',
 		route,
-		pane: listed.agent?.herdr.pane ?? null,
+		pane,
 		text,
 		ok: reason === null,
 		error: reason,
@@ -315,7 +318,7 @@ export function closeAgent(board: Board, agentId: string, { userClose = false } 
 				 *  null once done. Refused with nothing done, the tab opened for its close goes too. */
 				const endHere = async (listed: HcomAgent | null, beforeClose?: BeforeClose): Promise<{ route: AgentAction['route']; reason: string } | null> => {
 					const refused = async (why: string) => {
-						const tookBack = kept.pane ? await closeOpened(board, kept.pane) : !kept.opened;
+						const tookBack = kept.pane ? await takeBackTab(board, kept.pane) : !kept.opened;
 						return { route: null, reason: why + (tookBack ? '' : cmdTabNote) };
 					};
 					const found = await findUntracked(board, { id: agentId, client: agent.client }, listed, CLOSE_ACT);
@@ -365,17 +368,64 @@ export function closeAgent(board: Board, agentId: string, { userClose = false } 
 				return { route, ...controller };
 			});
 		}, userClose ? async () => {
-			const binding = await bindingForClose();
-			if (!binding || isOwnPane(board.config, binding.herdr_pane)) return null;
-			const sources = await board.sources();
-			if (sources.hcomError || sources.running?.has(agentId) || sources.paused.has(agentId)) return null;
-			const pane = await paneExists(board.config, binding.herdr_pane);
-			if ('reason' in pane || pane.exists) return null;
-			return { route: null, ...await finishController() };
+			const controller = everyController(await board.current()).find((known) => known.id === agentId);
+			if (!controller || eventRecordNow(board, agentId)) return null;
+			const { helperError } = await board.sources();
+			if (helperError) return { route: null, reason: tell(`讀不到 LAT 主控的資料（${helperError}）`, CLOSE_ACT, RETRY) };
+			return queued(HERDR_CLOSES, () => closeUnlisted(board, controller, finishController));
 		} : undefined);
 		if (result.body.entry.controllerClosed) await board.refresh();
 		return result;
 	});
+}
+
+/**
+ * Close a controller Herdr's list does not have by its session (#1008): its client ended, or runs in
+ * a pane the board cannot pair with it (Herdr reports no session for agy, and a pane moved to another
+ * workspace has another ID than hcom keeps). The process that has the conversation open tells which
+ * (`findHeld`), asked again right before its pane is closed. `hcom kill` is not used: it would close
+ * the pane hcom knows. `finish` ends its LAT binding, only once no client of it is left.
+ */
+async function closeUnlisted(board: Board, controller: Controller, finish: () => Promise<Pick<ActionResult, 'reason' | 'controllerClosed'>>): Promise<ActionResult> {
+	const { config } = board;
+	const target = { id: controller.id, client: controller.client };
+	const found = await findHeld(board, target, CLOSE_ACT);
+	if ('refuse' in found) return { route: null, reason: found.refuse };
+	if ('gone' in found) return { route: null, ...(await finish()) };
+	const { pane } = found;
+	const kept = await keepWorkspaceOpen(config, pane, controller.workspace);
+	if ('reason' in kept) return { route: null, reason: `${kept.reason}，沒有關閉，以免工作區跟著關掉。` };
+	const cmdTabNote = kept.opened ? '（已先開好 CMD 分頁，它會留在工作區裡）' : '';
+	const refused = async (why: string): Promise<ActionResult> => {
+		const tookBack = kept.pane ? await takeBackTab(board, kept.pane) : !kept.opened;
+		return { route: null, reason: why + (tookBack ? '' : cmdTabNote) };
+	};
+	const now = await findHeld(board, target, CLOSE_ACT);
+	if ('refuse' in now) return refused(now.refuse);
+	if ('gone' in now) return refused(tell('它的程序剛剛結束了', CLOSE_ACT, RETRY));
+	if (!sameClient(found, now) || runsLeft(now.processes).length !== now.processes.length) return refused('它剛剛換了分頁或程序，所以沒有關閉。請再按一次關閉。');
+	const failed = (reason: string): ActionResult => ({ route: 'herdr', pane, reason: reason + cmdTabNote });
+	const act = await closePane(config, pane);
+	if (!act.ok) return failed(herdrReason(act, 'close'));
+	const closed = await paneGone(board, pane);
+	if (closed !== true) return failed(`已送出關閉指令，但無法確認已關閉：${closed}；請到 Herdr 查看。`);
+	let left = runsLeft(now.processes);
+	for (let check = 1; left.length && check < CLOSE_CHECKS; check++) {
+		await sleep(CLOSE_CHECK_MS);
+		left = runsLeft(now.processes);
+	}
+	if (left.length) return failed(`它的窗格已經關掉，但程序還在執行（PID ${left.map(({ pid }) => pid).join('、')}）；請稍後再關閉一次，還是一樣就自己結束這個程序。`);
+	// Someone may have resumed it elsewhere meanwhile: its LAT binding is that one's then.
+	const again = await whyNotOver(board, target, now);
+	if (again) return failed(`它的窗格已經關掉，但${again}，所以主控沒有標成已關閉；請重新整理後看它的狀態，要關再關閉一次。`);
+	const done = await finish();
+	if (done.reason) return failed(done.reason);
+	try {
+		clearOrdinaryPause(config.pausedDir, controller.id);
+	} catch {
+		// Its pane is gone, so a later read removes it.
+	}
+	return { route: 'herdr', pane, ...done };
 }
 
 /** Why a close of one hcom has no PID for stops when Herdr has it in another pane than it was asked for. */

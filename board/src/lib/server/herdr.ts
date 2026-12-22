@@ -560,7 +560,7 @@ export const KEEP_TAB_LABEL = 'CMD';
 
 /** The workspace of the pane with this ID and how many panes it has, plain terminals the board
  *  does not show included; null when Herdr does not list the pane; or why that cannot be told. */
-async function paneWorkspace(config: BoardConfig, paneId: string): Promise<{ workspace: string; panes: number } | null | { reason: string }> {
+export async function paneWorkspace(config: BoardConfig, paneId: string): Promise<{ workspace: string; panes: number } | null | { reason: string }> {
 	const panes = await herdr(config, ['pane', 'list']);
 	if ('reason' in panes) return { reason: `讀不到 Herdr 的窗格清單：${panes.reason}` };
 	const paneList = panes.result.panes;

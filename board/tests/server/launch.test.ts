@@ -132,14 +132,14 @@ test('a chosen model and effort go to Claude as --model and --effort after hcom\
 	const repo = folder('modelled', true);
 	herdrPlan({ panes: [{ workspace_id: 'wM', cwd: repo }], workspaces: [['wM', 1, 'modelled']] });
 
-	const { status, body } = await launch({ client: 'claude', folder: repo, model: 'claude-sonnet-5-5', effort: 'xhigh' });
+	const { status, body } = await launch({ client: 'claude', folder: repo, model: 'claude-sonnet-5-6', effort: 'xhigh' });
 
 	expect(status).toBe(200);
-	expect(body.entry).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'xhigh' });
+	expect(body.entry).toMatchObject({ model: 'claude-sonnet-5-6', effort: 'xhigh' });
 	expect(hcomCalls().map((call) => call.args)).toEqual([
-		['claude', '--dir', repo, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '/lat 做一件事', '--dangerously-skip-permissions', '--model', 'claude-sonnet-5-5', '--effort', 'xhigh']
+		['claude', '--dir', repo, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '/lat 做一件事', '--dangerously-skip-permissions', '--model', 'claude-sonnet-5-6', '--effort', 'xhigh']
 	]);
-	expect((await launchOf(body.entry!.id))).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'xhigh' });
+	expect((await launchOf(body.entry!.id))).toMatchObject({ model: 'claude-sonnet-5-6', effort: 'xhigh' });
 });
 
 test('Codex gets the model and effort only as -c overrides, never --model or -m', async () => {
@@ -189,7 +189,7 @@ test("the defaults are what the user's settings give, then the folder's, for eac
 	});
 	try {
 		expect(await defaultsFor(null)).toEqual({
-			claude: { model: 'claude-opus-5-5', effort: 'medium', modelEfforts: { 'claude-sonnet-5-5': 'low' } },
+			claude: { model: 'claude-opus-5-6', effort: 'medium', modelEfforts: { 'claude-sonnet-5-5': 'low' } },
 			codex: { model: 'gpt-6.1-sol', effort: 'medium', modelEfforts: {} },
 			agy: { model: null, effort: null, modelEfforts: {} }
 		});
@@ -198,7 +198,7 @@ test("the defaults are what the user's settings give, then the folder's, for eac
 		writeFileSync(join(project, '.claude/settings.local.json'), JSON.stringify({ model: 'haiku', effortLevel: 'high' }));
 		expect((await defaultsFor(project)).claude).toMatchObject({ model: 'claude-haiku-5-5', effort: 'high' });
 		// Another folder is back to the user's.
-		expect((await defaultsFor(folder('plain-settings', true))).claude).toMatchObject({ model: 'claude-opus-5-5', effort: 'medium' });
+		expect((await defaultsFor(folder('plain-settings', true))).claude).toMatchObject({ model: 'claude-opus-5-6', effort: 'medium' });
 		expect((await fixture.fetch('/api/launches/defaults?folder=relative', { cookie })).status).toBe(400);
 		expect((await fixture.fetch('/api/launches/defaults')).status).toBe(401);
 	} finally {
@@ -210,27 +210,27 @@ test('a launch left to the defaults runs as before and logs the defaults its set
 	const repo = folder('defaults-logged', true);
 	herdrPlan({ panes: [{ workspace_id: 'wD', cwd: repo }], workspaces: [['wD', 1, 'defaults-logged']] });
 	homeSettings({
-		claude: { model: 'opus', effortLevel: 'medium', modelSettings: { 'claude-sonnet-5-5': { effortLevel: 'low' } } },
+		claude: { model: 'opus', effortLevel: 'medium', modelSettings: { 'claude-sonnet-5-6': { effortLevel: 'low' } } },
 		codex: 'profile = "deep"\nmodel = "gpt-6.1-sol"\n[profiles.deep]\nmodel_reasoning_effort = "xhigh"\n'
 	});
 	try {
 		const claude = await launch({ client: 'claude', folder: repo, model: null, effort: null });
-		const sonnet = await launch({ client: 'claude', folder: repo, model: 'claude-sonnet-5-5', effort: null });
+		const sonnet = await launch({ client: 'claude', folder: repo, model: 'claude-sonnet-5-6', effort: null });
 		const codex = await launch({ client: 'codex', folder: repo, model: null, effort: null });
 		expect(hcomCalls().map((call) => call.args.slice(8))).toEqual([
 			['/lat 做一件事', '--dangerously-skip-permissions'],
-			['/lat 做一件事', '--dangerously-skip-permissions', '--model', 'claude-sonnet-5-5'],
+			['/lat 做一件事', '--dangerously-skip-permissions', '--model', 'claude-sonnet-5-6'],
 			['$lat 做一件事']
 		]);
-		expect(claude.body.entry).toMatchObject({ model: null, effort: null, defaults: { model: 'claude-opus-5-5', effort: 'medium' } });
+		expect(claude.body.entry).toMatchObject({ model: null, effort: null, defaults: { model: 'claude-opus-5-6', effort: 'medium' } });
 		// The effort left to the client is the one its settings give the model chosen.
-		expect(sonnet.body.entry).toMatchObject({ model: 'claude-sonnet-5-5', effort: null, defaults: { model: 'claude-opus-5-5', effort: 'low' } });
+		expect(sonnet.body.entry).toMatchObject({ model: 'claude-sonnet-5-6', effort: null, defaults: { model: 'claude-opus-5-6', effort: 'low' } });
 		expect(codex.body.entry).toMatchObject({ defaults: { model: 'gpt-6.1-sol', effort: 'xhigh' } });
 		// What was read then stays, whatever the settings say later.
 		homeSettings({ claude: { model: 'haiku' } });
-		expect(await launchOf(claude.body.entry!.id)).toMatchObject({ defaults: { model: 'claude-opus-5-5', effort: 'medium' } });
-		expect(launchSettingsText(claude.body.entry!)).toBe('模型 claude-opus-5-5（預設）・思考強度 medium（預設）');
-		expect(launchSettingsText(sonnet.body.entry!)).toBe('模型 claude-sonnet-5-5・思考強度 low（預設）');
+		expect(await launchOf(claude.body.entry!.id)).toMatchObject({ defaults: { model: 'claude-opus-5-6', effort: 'medium' } });
+		expect(launchSettingsText(claude.body.entry!)).toBe('模型 claude-opus-5-6（預設）・思考強度 medium（預設）');
+		expect(launchSettingsText(sonnet.body.entry!)).toBe('模型 claude-sonnet-5-6・思考強度 low（預設）');
 
 		// Settings that cannot be read are not guessed at.
 		homeSettings({ claude: '{ broken', codex: null });
@@ -259,12 +259,12 @@ test('a launch logged before the defaults were kept reads as it did', () => {
 test('the lists are offered with the launches, and a value they do not offer is rejected without running anything', async () => {
 	const repo = folder('unlisted', true);
 	const { modelOptions } = await list();
-	expect(modelOptions.claude.models).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']);
+	expect(modelOptions.claude.models).toEqual(['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2']);
 	expect(modelOptions.codex).toEqual({ models: ['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-astra', 'gpt-6.2-sol', 'gpt-6.2-astra'], efforts: ['low', 'medium', 'high', 'xhigh'] });
 
 	for (const body of [
 		{ client: 'claude', model: 'gpt-6-astra' },
-		{ client: 'codex', model: 'claude-opus-5-5' },
+		{ client: 'codex', model: 'claude-opus-5-6' },
 		{ client: 'codex', effort: 'max' },
 		{ client: 'claude', model: 3 }
 	]) {
@@ -817,7 +817,7 @@ test('LAT_BOARD_MODEL_OPTIONS replaces the lists it names and keeps the others',
 		const otherCookie = await other.login();
 		const listed: LaunchList = await (await other.fetch('/api/launches', { cookie: otherCookie })).json();
 		expect(listed.modelOptions.codex).toEqual({ models: ['gpt-test-1'], efforts: ['low', 'medium', 'high', 'xhigh'] });
-		expect(listed.modelOptions.claude.models).toContain('claude-opus-5-5');
+		expect(listed.modelOptions.claude.models).toContain('claude-opus-5-6');
 	} finally {
 		await other.cleanup();
 	}

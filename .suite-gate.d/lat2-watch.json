@@ -1,4 +1,6 @@
 {"map": [
-  {"paths": ["skills/local/lat/scripts/lat_watch.py", "skills/local/lat/scripts/keepalive.py", "skills/local/hcom-spawn/scripts/screen.py", "skills/local/lat/tests/test_watch.py", "docs/adr/0001-lat-stall-watcher.md"],
-   "tests": ["skills/local/lat/tests/test_watch.py"]}
+  {"paths": ["skills/local/lat/scripts/lat_watch.py", "skills/local/lat/scripts/lat_stop_card.py", "skills/local/lat/scripts/keepalive.py", "skills/local/hcom-spawn/scripts/screen.py", "skills/local/lat/tests/test_watch.py", "docs/adr/0001-lat-stall-watcher.md"],
+   "tests": ["skills/local/lat/tests/test_watch.py"]},
+  {"paths": ["skills/local/lat/scripts/lat_watch.py"],
+   "tests": ["skills/local/lat/tests/panel/test_board_helper.py", "skills/local/lat/tests/test_stop_card.py"]}
 ]}
