@@ -499,7 +499,8 @@ for (const size of SIZES) {
 		await tab.until(`${card(kiloraId)}?.dataset.state === 'rejected'`, 'the card rejected');
 		expect(await tab.eval(`${card(kiloraId)}.querySelector('.countdown')`)).toBe(null);
 		await tab.eval(`${card(eventId)}.scrollIntoView({ block: 'center', behavior: 'instant' })`);
-		expect(await tab.eval(`${card(eventId)}.querySelector('.countdown .seconds').textContent`)).toMatch(/^[1-5]$/);
+		// Its countdown is the ring alone, running: no number.
+		expect(await tab.eval(`((button) => ({ written: button.textContent.trim(), ring: button.querySelector('.ring').getAnimations()[0]?.playState }))(${card(eventId)}.querySelector('.countdown'))`)).toEqual({ written: '', ring: 'running' });
 		expect(await tab.eval(LAYOUT)).toEqual([]);
 		// The earlier failure would cover the card in the picture.
 		await tab.eval(`document.querySelector('.toast[data-kind="failed"] button')?.click()`);
