@@ -16,6 +16,16 @@ import { moveFakeWorkspace, NODE, sleep, startFixture, type Fixture } from '../h
 
 const SCREEN = `({ search: location.search, middle: document.querySelector('.inbox')?.innerText ?? '', detail: document.querySelector('.detail')?.innerText ?? '', notices: document.querySelector('.dock .toasts')?.innerText ?? '' })`;
 const screen = () => tab.eval<{ search: string; middle: string; detail: string; notices: string }>(SCREEN);
+/** Each notice the dock shows, in the order shown, kept after it closes: one that succeeded closes by
+ *  itself after CLOSE_MS (5 s), which a wait begun after slower steps, or checks Chrome answers slowly
+ *  on a busy host, would miss. Kept from the start of each document the tab loads. */
+const NOTICES_SHOWN = `window.noticesShown = []; { const known = new WeakSet(); new MutationObserver(() => { for (const toast of document.querySelectorAll('.dock .toast')) if (!known.has(toast)) { known.add(toast); window.noticesShown.push(toast.textContent); } }).observe(document, { subtree: true, childList: true }); }`;
+/** Wait for a notice saying `text` to have been shown, open or closed since, and take it off the
+ *  list, so a later wait for the same words needs a notice of its own. Answers its whole text. */
+async function notice(text: string, what: string, ms?: number) {
+	await tab.until(`(() => { const at = window.noticesShown.findIndex((shown) => shown.includes(${JSON.stringify(text)})); return at >= 0 && !!(window.noticeTaken = window.noticesShown.splice(at, 1)[0]); })()`, what, ms);
+	return tab.eval<string>('window.noticeTaken');
+}
 /** Nothing on the page reaches past the window's width, so nothing scrolls sideways. */
 const FITS = `document.documentElement.scrollWidth <= window.innerWidth`;
 
@@ -139,6 +149,7 @@ async function visit(width: number, search = '') {
 	tab = browser.tab;
 	const [name, value] = cookie.split('=');
 	await tab.send('Network.setCookie', { name, value, url: fixture.url });
+	await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: NOTICES_SHOWN });
 	await tab.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: width < 761 });
 	await tab.send('Page.navigate', { url: `${fixture.url}/${search}` });
 	// Started: the board's first history write is done, so its buttons work.
@@ -365,7 +376,7 @@ for (const width of [1280, 390]) {
 
 		// One press: no confirmation comes up.
 		await click(STOP);
-		await tab.until(`document.querySelector('.dock')?.innerText.includes('已對')`, 'the interrupt notice');
+		await notice('已對', 'the interrupt notice');
 		expect(await tab.eval(`!!document.querySelector('.dock .popup')`)).toBe(false);
 		expect(herdrCalls()).toEqual([
 			['agent', 'prompt', 'wA:p-s-plain', '請先停下來'],
@@ -418,7 +429,7 @@ test.skipIf(!CHROME)('while hcom cannot tell whether an agent is linked, its box
 		// Nor can it be closed: which of hcom and Herdr would close it is not known.
 		expect(await tab.eval(`document.querySelector('.detail [data-action="close"]').disabled`)).toBe(true);
 		await click(STOP);
-		await tab.until(`document.querySelector('.dock')?.innerText.includes('已對')`, 'the interrupt notice');
+		await notice('已對', 'the interrupt notice');
 		expect(herdrCalls()).toEqual([['agent', 'send-keys', 'wA:p-s-new', 'esc']]);
 		expect(await tab.eval(FITS)).toBe(true);
 	} finally {
@@ -459,10 +470,11 @@ test.skipIf(!CHROME)('an interrupt\'s notice names the agent interrupted, even w
 		await openTab();
 		await openAgent('s-other');
 		await tab.until(`location.search === '?agent=s-other'`, 'the other agent');
-		await tab.until(`document.querySelector('.dock')?.innerText.includes('已對')`, 'the interrupt notice');
-		const notices = (await screen()).notices;
-		expect(notices).toContain('已對 分頁-s-plain 送出 Esc');
-		expect(notices).not.toContain('分頁-s-other');
+		const shown = await notice('已對', 'the interrupt notice');
+		expect(shown).toContain('已對 分頁-s-plain 送出 Esc');
+		expect(shown).not.toContain('分頁-s-other');
+		// Nor does any other notice shown meanwhile, closed by now or not.
+		expect(await tab.eval<string>(`window.noticesShown.join('\\n')`)).not.toContain('分頁-s-other');
 		// The second press did nothing: Herdr was asked once.
 		expect(herdrCalls().filter((call) => call[1] === 'send-keys')).toHaveLength(1);
 	} finally {
@@ -483,7 +495,7 @@ for (const width of [1280, 390]) {
 			expect(await tab.eval(FITS)).toBe(true);
 			expect(herdrCalls()).toEqual([]);
 			await click('.detail [data-action="confirm-close"]');
-			await tab.until(`document.querySelector('.dock')?.innerText.includes('已關閉 分頁-s-plain')`, 'the close notice');
+			await notice('已關閉 分頁-s-plain', 'the close notice');
 			expect(herdrCalls()).toEqual([['pane', 'close', 'wA:p-s-plain']]);
 			// Its page stays, a closed agent's with its conversation (#869); not linked to hcom, the 已關閉 section never lists it.
 			await tab.until(`!!document.querySelector('.detail [data-closed-agent="s-plain"][data-left]')`, 'the page showing it closed');
@@ -609,7 +621,7 @@ test.skipIf(!CHROME)("an idle controller's information page closes it as the 所
 		expect(hcomCalls()).toEqual([]);
 		await click('.detail [data-action="confirm-close"]');
 		// The close waits for the board's re-read and for Herdr to drop the pane, which a busy host slows.
-		await tab.until(`document.querySelector('.dock')?.innerText.includes('已關閉 idol')`, 'the result', 30_000);
+		await notice('已關閉 idol', 'the result', 30_000);
 		expect(hcomCalls()).toEqual([['kill', 'idol']]);
 		// Its card stays, for the report, with a close of its own: that one takes the card off (#1008).
 		await tab.until(`(${header}).includes('已關閉') && !!document.querySelector('.detail [data-action="close"]')`, 'the controller, now 已關閉');
@@ -693,7 +705,7 @@ for (const width of [1280, 390]) {
 			await tab.until(`!!document.querySelector('.dock [data-action="confirm-abandon"]')`, 'the give-up confirmation');
 			expect(await tab.eval(FITS)).toBe(true);
 			await click('.dock [data-action="confirm-abandon"]');
-			await tab.until(`document.querySelector('.dock')?.innerText.includes('已放棄 lino 的這次切換')`, 'the give-up notice');
+			await notice('已放棄 lino 的這次切換', 'the give-up notice');
 			expect(hcomCalls().map((args) => args[0])).toEqual(['kill', 'r']);
 			// Not in Herdr: gone from the list, its page now the closed agent's of the 已關閉 section.
 			await tab.until(`!!document.querySelector('.detail [data-closed-agent="s-link"]')`, 'the page of it closed');
@@ -725,7 +737,7 @@ test.skipIf(!CHROME)('after a switch the parts show what it sent until the resum
 		await click(APPLY);
 		await tab.until(`!!document.querySelector('.dock [data-action="confirm-switch"]')`, 'the confirmation');
 		await click('.dock [data-action="confirm-switch"]');
-		await tab.until(`document.querySelector('.dock')?.innerText.includes('已切換 lino')`, 'the switch sent');
+		await notice('已切換 lino', 'the switch sent');
 		expect(hcomCalls().map((args) => args[0])).toEqual(['kill', 'r']);
 
 		// Back, and no turn yet: what the switch sent, the effort the one before used.
@@ -820,7 +832,7 @@ test.skipIf(!CHROME)('繼續切換 asks first and resumes an unfinished switch; 
 		await tab.until(`!!document.querySelector('.dock [data-action="confirm-continue"]')`, 'the continue confirmation');
 		expect(hcomCalls().map((args) => args[0])).toEqual(['kill', 'r']);
 		await click('.dock [data-action="confirm-continue"]');
-		await tab.until(`document.querySelector('.dock')?.innerText.includes('已繼續切換 lino')`, 'the continue notice');
+		await notice('已繼續切換 lino', 'the continue notice');
 		expect(hcomCalls().map((args) => args[0])).toEqual(['kill', 'r', 'r']);
 		expect(hcomCalls()[2]).toContain('claude-sonnet-5-6');
 		await fixture.refresh(cookie);
@@ -1311,7 +1323,7 @@ test.skipIf(!CHROME)('dragging a workspace to the top edge of a long list scroll
 	const from = await point(SPACE_GRIP);
 	const edge = await tab.eval<number>(`document.querySelector('.inbox').getBoundingClientRect().top + 4`);
 	await drag(false, from, { x: from.x, y: edge }, () => tab.until(`document.querySelector('.inbox').scrollTop === 0`, 'the list scrolled to its top'));
-	await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('已調整工作區順序')`, 'the move');
+	await notice('已調整工作區順序', 'the move');
 	expect(await tab.eval(`document.querySelector('.inbox [data-workspace]').dataset.workspace`)).toBe('wB');
 	expect(herdrCalls() as unknown[][]).toEqual([['socket', 'workspace.move', { workspace_id: 'wB', insert_index: 0 }]]);
 }, TEST_MS);
@@ -1332,7 +1344,7 @@ for (const width of [1280, 390]) {
 			expect(await hasClass(CARD('s-plain'), 'dragging')).toBe(true);
 			expect(await hasClass(CARD('s-lead'), 'drop-before')).toBe(true);
 		});
-		await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('已調整分頁順序')`, 'the move');
+		await notice('已調整分頁順序', 'the move');
 		expect(await cardsOf('wA')).toEqual(['s-plain', 's-lead']);
 		expect(herdrCalls() as unknown[][]).toEqual([['socket', 'tab.move', { tab_id: 'wA:t-s-plain', insert_index: 0 }]]);
 		// Dragging by the handle does not open the agent.
@@ -1343,7 +1355,7 @@ for (const width of [1280, 390]) {
 			expect(await hasClass(CARD('s-lead'), 'refused')).toBe(true);
 			expect(await tab.eval(`document.querySelector('.refuse-tip')?.innerText`)).toBe('不能拖到別的工作區');
 		});
-		await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('不能拖到別的工作區')`, 'the notice');
+		await notice('不能拖到別的工作區', 'the notice');
 		expect(await tab.eval(`document.querySelector(${JSON.stringify(CARD('s-lead'))}).style.transform`)).toBe('');
 		expect(await tab.eval(`!!document.querySelector('.refuse-tip')`)).toBe(false);
 		expect(herdrCalls()).toHaveLength(1);
@@ -1370,12 +1382,12 @@ for (const width of [1280, 390]) {
 
 		// A card: from the frame it is let go in, it is shown where it was dropped, and stays there.
 		await drag(touch, await point(GRIP('s-plain')), await point(CARD('s-lead')), () => recordFrames(CARDS));
-		await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('已調整分頁順序')`, 'the move', 10_000);
+		await notice('已調整分頁順序', 'the move', 10_000);
 		expect(await framesAfterDrop()).toEqual(['["s-plain","s-lead"]']);
 
 		// A workspace, the same.
 		await drag(touch, await point(`${HEAD('wB')} .workspace-grip`), await point(CARD('s-plain')), () => recordFrames(SPACES));
-		await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('已調整工作區順序')`, 'the workspace move', 10_000);
+		await notice('已調整工作區順序', 'the workspace move', 10_000);
 		expect(await framesAfterDrop()).toEqual(['["wB","wA"]']);
 
 		// Herdr refuses, slowly: shown where it was dropped until then, then back in Herdr's order, with the reason.
@@ -1416,7 +1428,7 @@ for (const width of [1280, 390]) {
 			expect(await hasClass(HEAD('wB'), 'dragging')).toBe(true);
 			expect(await hasClass(HEAD('wA'), 'drop-before')).toBe(true);
 		});
-		await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('已調整工作區順序')`, 'the move');
+		await notice('已調整工作區順序', 'the move');
 		expect(await order()).toEqual(['wB', 'wA']);
 		expect(herdrCalls() as unknown[][]).toEqual([['socket', 'workspace.move', { workspace_id: 'wB', insert_index: 0 }]]);
 		expect(await tab.eval(`document.querySelector(${JSON.stringify(HEAD('wB'))}).style.transform`)).toBe('');
@@ -1486,7 +1498,7 @@ for (const width of [1280, 390]) {
 			await tab.until(`!!document.querySelector(${JSON.stringify(CARD('s-c29'))}).classList.contains('drop-after')`, 'the line under the last card');
 			expect(Math.abs((await point(GRIP('s-c00'))).y - end.y)).toBeLessThan(30);
 		});
-		await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('已調整分頁順序')`, 'the move');
+		await notice('已調整分頁順序', 'the move');
 		const calls = herdrCalls() as unknown[][];
 		expect(calls).toHaveLength(1);
 		expect(calls[0]).toEqual(['socket', 'tab.move', { tab_id: 'wC:t-s-c00', insert_index: 30 }]);
@@ -1547,7 +1559,7 @@ for (const width of [1280, 390]) {
 		// A blank name is not sent; Esc leaves the name as it was.
 		await tab.eval(`document.querySelector(${JSON.stringify(RENAME)}).value = '   '`);
 		await key('Enter');
-		await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('分頁名稱不能空白')`, 'the blank notice');
+		await notice('分頁名稱不能空白', 'the blank notice');
 		expect(await tab.eval(`!!document.querySelector(${JSON.stringify(RENAME)})`)).toBe(true);
 		await key('Escape');
 		await tab.until(`!document.querySelector(${JSON.stringify(RENAME)})`, 'the box gone');
@@ -1619,7 +1631,7 @@ for (const [width, touch] of [
 			await shot(tab, `menu-closing-${width}`);
 			await click(CLOSE_ITEM);
 			await key('Escape');
-			await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('已關閉 分頁-s-plain')`, 'the close notice');
+			await notice('已關閉 分頁-s-plain', 'the close notice');
 			await tab.until(`!document.querySelector(${JSON.stringify(CARD('s-plain'))})`, 'the card gone');
 			expect(herdrCalls()).toEqual([['pane', 'close', 'wA:p-s-plain']]);
 
@@ -1817,7 +1829,7 @@ test.skipIf(!CHROME)('the pause of the HCOM link shows for a linked agent, its r
 		expect(await tab.eval(`!!document.querySelector('.detail [data-action="unpause"]')`)).toBe(false);
 		expect(await tab.eval(`!!document.querySelector('.detail [aria-label="暫停通訊說明"]')`)).toBe(true);
 		await click('.detail [data-action="pause"]');
-		await tab.until(`document.querySelector('.dock')?.innerText.includes('已暫停 lead 的 HCOM 通訊')`, 'the pause notice');
+		await notice('已暫停 lead 的 HCOM 通訊', 'the pause notice');
 		await tab.until(`!!document.querySelector('.detail [data-action="unpause"]')`, 'its resume');
 		expect(JSON.parse(readFileSync(join(pausedDir, 's-lead.json'), 'utf8'))).toMatchObject({ hcom_name: 'lead', pane: 'wA:p-s-lead' });
 		// Still a controller at work, marked paused, not closed.
@@ -1860,7 +1872,7 @@ test.skipIf(!CHROME)('a Claude agent\'s options pop-up shows the mode its screen
 		expect(herdrCalls()).toEqual([]);
 		await click(`${MODES} button[data-mode="manual"]`);
 		expect(await tab.eval(`!!document.querySelector('[data-action="confirm-permission"]')`)).toBe(false);
-		await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('已把 ')`, 'the switch notice');
+		await notice('已把 ', 'the switch notice');
 		await tab.until(`${CURRENT} === 'manual mode'`, 'the new mode shown in the pop-up');
 		expect(herdrCalls()).toEqual([
 			['agent', 'send-keys', 'wB:p-s-long', 'shift+tab'],
@@ -1906,7 +1918,7 @@ test.skipIf(!CHROME)('a Claude agent whose launch turned bypass permissions off 
 		await shot(tab, '1280-permission-bypass-restart');
 		await click(bypass);
 		// No confirmation: the restart goes at once.
-		await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('已重新啟動 ')`, 'the restart notice', 15_000);
+		await notice('已重新啟動 ', 'the restart notice', 15_000);
 		expect(hcomCalls()).toEqual([
 			['kill', 'lonq'],
 			['r', 's-long', '--terminal', 'herdr', '--no-run-here', '--go', '--settings', '{"permissions":{}}']
