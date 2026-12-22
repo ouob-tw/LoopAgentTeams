@@ -166,7 +166,7 @@ printf "%s\n" "$@"
         for prefix, model, code in [
             ('HCOM_TASK=review ', 'gpt-6.3-astra', 0),
             ('HCOM_TASK=review ', 'gpt-6.2-sol', 2),
-            ('', 'claude-opus-5-6', 2),
+            ('', 'claude-opus-5-5', 2),
             ('', 'gpt-unlisted', 2),
             ('HCOM_USER_MODEL=gpt-unlisted ', 'gpt-unlisted', 0),
             ('HCOM_USER_MODEL=gpt-other ', 'gpt-unlisted', 2),
