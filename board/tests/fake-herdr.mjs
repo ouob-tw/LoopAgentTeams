@@ -36,6 +36,10 @@
 // listing an ended client for seconds (seen with a disposable agent).
 // `onClose: { <pane>: [agent, ...] }` lists these agents once that pane is closed, as when someone
 // resumes a session by hand at that moment.
+// `endOnClose: { <pane>: <pid> }` ends that process (one the test started) when `pane close` closes it.
+// `linkOnClose: { <pane>: [target, path] }` makes that link then, as when a process appears meanwhile.
+// `afterTabCreate: { panes, ... }` takes the place of these lists once `tab create` made its tab;
+// `swapLinks: { remove, add: [target, path] }` then also takes one link away and makes another.
 // `slowMs: { <command>: ms }` makes a command wait that long before it answers.
 // `fail: { <command>: { signal } }` has the command killed by that signal instead; an input over the
 // socket (`pane send-text`, `pane send-keys`, logged as the command's call) then gets no answer.
@@ -43,7 +47,7 @@
 // to <dir>/external-calls.jsonl.
 // `failSeries: { <command>: [...] }` gives that command's next calls in turn: an entry `{ exit, stderr }`
 // acts out a failure, null answers as usual; once the series is used up, `fail` applies again.
-import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -113,6 +117,8 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		stdout += JSON.stringify({ id: 'cli:workspace:create', result: { workspace, tab: { tab_id: `${id}:t1` }, root_pane: { pane_id: `${id}:p1` } } });
 	} else if (command === 'pane close') {
 		closePanes(plan, [args[2]]);
+		if (plan.endOnClose?.[args[2]]) process.kill(plan.endOnClose[args[2]], 'SIGTERM');
+		if (plan.linkOnClose?.[args[2]]) symlinkSync(plan.linkOnClose[args[2]][0], plan.linkOnClose[args[2]][1]);
 		plan.agents = [...(plan.agents ?? []), ...(plan.onClose?.[args[2]] ?? [])];
 		write(planFile, JSON.stringify(plan));
 		stdout += JSON.stringify({ id: 'cli:pane:close', result: { type: 'ok' } });
@@ -159,6 +165,15 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 			plan.tabs = [...(plan.tabs ?? []), tab];
 			plan.panes = [...(plan.panes ?? []), pane];
 			write(planFile, JSON.stringify(plan));
+			if (plan.swapLinks) {
+				rmSync(plan.swapLinks.remove);
+				symlinkSync(plan.swapLinks.add[0], plan.swapLinks.add[1]);
+			}
+			if (plan.afterTabCreate) {
+				// What someone else did to the lists meanwhile.
+				const { afterTabCreate, ...rest } = plan;
+				write(planFile, JSON.stringify({ ...rest, ...afterTabCreate, panes: [...afterTabCreate.panes, pane], tabs: plan.tabs }));
+			}
 			stdout += JSON.stringify({ id: 'cli:tab:create', result: { type: 'tab_created', tab, root_pane: pane } });
 		}
 	} else if (command === 'workspace close') {
