@@ -5,6 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renam
 import { createServer } from 'node:net';
 import { runHerdr } from './fake-herdr.mjs';
 import { freshFetch } from './fresh-fetch.ts';
+import { withOwner } from './with-owner.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ArchivePage } from '../src/lib/board/archive.ts';
@@ -783,7 +784,7 @@ export async function startFixture(
 			return watch;
 		},
 		async start({ anyPort = false, build = BUILD } = {}) {
-			server = spawn(options.runtime ?? NODE, [build], { cwd: ROOT, env: { ...env, PORT: String(anyPort ? 0 : port) }, stdio: ['ignore', 'pipe', 'pipe'] });
+			server = spawn(...withOwner([options.runtime ?? NODE, build]), { cwd: ROOT, env: { ...env, PORT: String(anyPort ? 0 : port) }, stdio: ['ignore', 'pipe', 'pipe'] });
 			const child = server;
 			let heard = '';
 			child.stderr!.on('data', (chunk) => ((output += chunk), echo('stderr', chunk)));

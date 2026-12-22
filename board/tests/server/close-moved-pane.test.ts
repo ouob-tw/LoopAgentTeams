@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 import { NODE, startFixture, until, type Fixture } from '../harness.ts';
+import { withOwner } from '../with-owner.ts';
 
 type Client = 'claude' | 'codex' | 'agy';
 const CLIENTS: Client[] = ['claude', 'codex', 'agy'];
@@ -92,7 +93,7 @@ function claudeRecord(pid: number, fields: object) {
  *  which), with `files` open too; `hidden`: the board does not see it yet. */
 async function startClient(client: Client, args: string[], conversation: string | null, { files = [] as string[], hidden = false } = {}): Promise<{ pty: number; client: number }> {
 	const held = [conversation && heldFile(client, conversation), ...files].filter(Boolean).join(':');
-	const pty = spawn(NODE, [join(fixture.dir, 'bin', 'hcom'), 'pty', client, ...args], { env: { PATH: process.env.PATH ?? '', HOLD: held }, stdio: ['ignore', 'pipe', 'ignore'] });
+	const pty = spawn(...withOwner([NODE, join(fixture.dir, 'bin', 'hcom'), 'pty', client, ...args], 'TERM'), { env: { PATH: process.env.PATH ?? '', HOLD: held }, stdio: ['ignore', 'pipe', 'ignore'] });
 	ptys.push(pty);
 	let printed = '';
 	pty.stdout!.on('data', (chunk) => (printed += chunk));
@@ -307,7 +308,7 @@ test('a client of another kind beside it in the pane: it is not closed', async (
 
 /** A client under a parent of its own kind that names the controller's conversation; the client has `conversation` open. */
 async function nested(client: 'codex' | 'agy', conversation: string, extra = ''): Promise<{ parent: number; child: number }> {
-	const parent = spawn(NODE, [join(fixture.dir, 'bin', 'launch', client), join(fixture.dir, 'bin', client), ...resuming(client, controller.session_id)], { env: { PATH: process.env.PATH ?? '', HOLD: heldFile(client, conversation)!, EXTRA: extra }, stdio: ['ignore', 'pipe', 'ignore'] });
+	const parent = spawn(...withOwner([NODE, join(fixture.dir, 'bin', 'launch', client), join(fixture.dir, 'bin', client), ...resuming(client, controller.session_id)], 'TERM'), { env: { PATH: process.env.PATH ?? '', HOLD: heldFile(client, conversation)!, EXTRA: extra }, stdio: ['ignore', 'pipe', 'ignore'] });
 	ptys.push(parent);
 	let printed = '';
 	parent.stdout!.on('data', (chunk) => (printed += chunk));
