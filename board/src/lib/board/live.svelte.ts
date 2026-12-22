@@ -24,13 +24,18 @@ import type { BoardSnapshot, InboxQuestion } from './types.ts';
 
 /** One turn of the refresh icon: the page's `spin` animation. */
 const TURN_MS = 1_000;
-/** The animation starts a frame or so after the refresh does. */
-const TURN_START_MS = 50;
+/** How long past the end of its turn the icon is given to end it by itself. The icon stops when its
+ *  animation says a turn is over (`turnEnded`); this only stops one that has none to end: a button
+ *  out of sight, or a page nobody is looking at. */
+const TURN_GRACE_MS = 1_000;
 
 export class LiveBoard {
 	snapshot: BoardSnapshot;
 	link = $state<LinkState>('connecting');
 	refreshing = $state(false);
+	/** Refreshes under way; the icon may stop only when none is. */
+	#refreshesOpen = 0;
+	#stopIcon: ReturnType<typeof setTimeout> | undefined;
 	/** Counts the Herdr tab moves the server announced, so pages showing a position read it again. */
 	tabMoves = $state(0);
 	/** The 額度 tab's accounts as the server last read them; null until it sends them. */
@@ -238,15 +243,35 @@ export class LiveBoard {
 
 	async refresh(): Promise<void> {
 		this.refreshing = true;
+		this.#refreshesOpen++;
+		clearTimeout(this.#stopIcon);
 		const started = performance.now();
 		try {
 			await this.#connection?.refresh();
 		} catch {
 			toasts.readFailed('重新整理失敗，請稍後再試。');
 		} finally {
-			// The icon stops at the end of a turn, at least one, so a quick answer still shows.
-			const elapsed = performance.now() - started;
-			setTimeout(() => (this.refreshing = false), Math.max(1, Math.ceil(elapsed / TURN_MS)) * TURN_MS + TURN_START_MS - elapsed);
+			this.#refreshesOpen--;
+			if (this.#refreshesOpen === 0) {
+				// The icon stops at the end of a turn, at least one, so a quick answer still shows: when its
+				// animation ends the turn (`turnEnded`), not by a clock of this page, which the animation does
+				// not follow when its first frame is late. Where nothing turns (reduced motion) the busy state
+				// still lasts to the end of the same whole turn, so a quick answer is seen, with no grace.
+				const elapsed = performance.now() - started;
+				const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+				const end = Math.max(1, Math.ceil(elapsed / TURN_MS)) * TURN_MS;
+				this.#stopIcon = setTimeout(() => this.#stopRefreshing(), Math.max(1, end + (reduced ? 0 : TURN_GRACE_MS) - elapsed));
+			}
 		}
+	}
+
+	/** The refresh icon came to the end of a turn: it stops here once every refresh is answered. */
+	turnEnded(): void {
+		if (this.#refreshesOpen === 0) this.#stopRefreshing();
+	}
+
+	#stopRefreshing(): void {
+		clearTimeout(this.#stopIcon);
+		if (this.#refreshesOpen === 0) this.refreshing = false;
 	}
 }

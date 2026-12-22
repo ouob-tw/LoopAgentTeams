@@ -25,7 +25,7 @@ const idle = () => tab.until(`!document.querySelector('button.tool.spinning')`, 
  * turn is read when the button loses `spinning`, as the time since the animation started: a
  * sample per frame can land up to a frame before the stop, short of a turn the icon did make.
  */
-const spin = () =>
+const spin = (hold = 0) =>
 	tab.eval<Promise<{ turned: number; turning: number }>>(`new Promise((resolve) => {
 		const b = ${SHOWN}[0];
 		let animation = null, turned = 0;
@@ -37,6 +37,8 @@ const spin = () =>
 		});
 		stop.observe(b, { attributes: true, attributeFilter: ['class'] });
 		b.click();
+		// The page is busy right after the tap: its first frame, where the icon starts, comes late.
+		for (const end = performance.now() + ${hold}; performance.now() < end; );
 		const started = performance.now();
 		const look = () => {
 			const running = b.querySelector('svg').getAnimations()[0];
@@ -86,11 +88,41 @@ test('the icon makes at least a whole turn for a quick answer, and stops; with r
 	expect(turning).toBe(0);
 
 	await tab.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-	await tab.eval(`${SHOWN}[0].click()`);
+	// Nothing turns, but the busy state (spinning, off, 讀取中) still lasts a whole turn's time for a quick answer.
+	await tab.eval(`(() => {
+		const b = ${SHOWN}[0];
+		const start = performance.now();
+		window.busyFor = new Promise((resolve) => {
+			const stop = new MutationObserver(() => b.classList.contains('spinning') || (stop.disconnect(), resolve(performance.now() - start)));
+			stop.observe(b, { attributes: true, attributeFilter: ['class'] });
+		});
+		b.click();
+	})()`);
 	await tab.until(`document.querySelector('button.tool.spinning')`, 'the refresh under reduced motion');
 	expect(await tab.eval<number>(`${SHOWN}[0].querySelector('svg').getAnimations().length`)).toBe(0);
+	expect(await tab.eval(`[${SHOWN}[0].ariaLabel, ${SHOWN}[0].disabled]`)).toEqual(['讀取中', true]);
+	const busyFor = await tab.eval<number>(`window.busyFor`);
+	expect(busyFor).toBeGreaterThanOrEqual(1_000);
+	expect(busyFor).toBeLessThan(1_500);
 	await idle();
 	await tab.send('Emulation.setEmulatedMedia', { features: [] });
+}, TEST_MS);
+
+test('a late first frame does not shorten the turn: the icon still makes a whole one', async () => {
+	await idle();
+	const { turned } = await spin(150);
+	expect(turned).toBeGreaterThanOrEqual(1_000);
+}, TEST_MS);
+
+test('an icon that is taken out of sight while it turns still stops once the answer is in', async () => {
+	await idle();
+	await tab.eval(`window.slowRefresh = 600`);
+	await tab.eval(`${SHOWN}[0].click()`);
+	await tab.until(`document.querySelector('button.tool.spinning')`, 'the icon turning');
+	await tab.eval(`document.querySelectorAll('button.tool.icon').forEach((button) => (button.style.display = 'none'))`);
+	await tab.until(`!document.querySelector('button.tool.spinning')`, 'the icon to stop with nothing turning', 8_000);
+	await tab.eval(`document.querySelectorAll('button.tool.icon').forEach((button) => (button.style.display = ''))`);
+	await tab.eval(`window.slowRefresh = undefined`);
 }, TEST_MS);
 
 test('a slow refresh stops the icon at the end of a turn', async () => {
