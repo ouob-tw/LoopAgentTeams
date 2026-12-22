@@ -998,31 +998,48 @@ class Questions(unittest.TestCase):
         self.cli('ask', '--subject', 'none', '--category', 'other', card='## 要通知你嗎？\n\n- [ ] 通知我')
         self.assertEqual(self.decision_fields('D3')['options'], '多選：通知我')
 
-    def test_help_cards_get_the_done_option(self):
+    def test_help_cards_require_outcomes_or_explicit_action_only(self):
         self.votes(['human'] * 40)
-        for i, card in enumerate(('## 請登入後台\n請在瀏覽器登入。',
-                                  '## 請登入後台\n請在瀏覽器登入。\n\n- 已完成',
-                                  '## 請登入後台\n請在瀏覽器登入。\n\n【詳細資訊】\n網址見下\n【詳細資訊結束】'), 1):
-            self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh', card=card)
-            self.assertEqual(self.decision_fields(f'D{i}')['options'], 'A 已完成')
-            question = questions.parse_questions(self.panel.read_text())[-1]
-            options = questions.parse_question_options(question)
-            self.assertEqual([(o.key, o.label) for o in options.options], [('A', '已完成')])
-        self.assertEqual(questions.question_details(question), '網址見下')
-        # The option goes before the ➡️ paragraph and the 【示意】 links, where the board reads options;
-        # done lines quoted in the details stay as written.
-        cards = {'## 請登入\n請登入後台。\n\n➡️ 登入之後告訴我。\n\n【示意】https://example.com/a':
-                     ('➡️ 登入之後告訴我。', None),
-                 '## 請登入\n請登入後台。\n\n- B. 已完成\n\n【詳細資訊】\n清單：\n- [ ] 已完成\n【詳細資訊結束】':
-                     ('', '清單：\n- [ ] 已完成')}
-        for i, (card, (recommendation, details)) in enumerate(cards.items(), 4):
-            self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh', card=card)
-            self.assertEqual(self.decision_fields(f'D{i}')['options'], 'A 已完成')
-            question = questions.parse_questions(self.panel.read_text())[-1]
-            options = questions.parse_question_options(question)
-            self.assertEqual([(o.key, o.label) for o in options.options], [('A', '已完成')])
-            self.assertTrue(questions.question_recommendation(question).startswith(recommendation))
-            self.assertEqual(questions.question_details(question), details)
-        for card in ('## 請登入\n\n- A. 已完成\n- B. 做不到', '## 請登入\n\n- A. 好了'):
-            with self.assertRaisesRegex(ValueError, 'help card'):
+        for card in ('## 請登入後台\n請在瀏覽器登入。',
+                     '## 請登入後台\n請在瀏覽器登入。\n\n- 已完成',
+                     '## 請登入後台\n請在瀏覽器登入。\n\n【詳細資訊】\n網址見下\n【詳細資訊結束】'):
+            with self.assertRaisesRegex(ValueError, 'outcome options.*action-only'):
                 self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh', card=card)
+        self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh', '--action-only',
+                 card=('## 請登入後台\n請在瀏覽器登入。\n\n➡️ 登入後再回覆。'
+                       '\n\n【詳細資訊】\n清單：\n- [ ] 已完成\n【詳細資訊結束】'
+                       '\n\n【示意】https://example.com/a'))
+        self.assertEqual(self.decision_fields('D1')['options'], 'A 已完成')
+        question = questions.parse_questions(self.panel.read_text())[-1]
+        self.assertEqual([(o.key, o.label) for o in questions.parse_question_options(question).options],
+                         [('A', '已完成')])
+        self.assertTrue(questions.question_recommendation(question).startswith('➡️ 登入後再回覆。'))
+        self.assertEqual(questions.question_details(question), '清單：\n- [ ] 已完成')
+        self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh', card=(
+            '## 請登入後台\n請在瀏覽器登入。\n\n- A. 測試過沒問題\n- B. 測試過有問題（請寫哪裡）'))
+        self.assertEqual(self.decision_fields('D2')['options'], 'A 測試過沒問題 / B 測試過有問題（請寫哪裡）')
+        question = questions.parse_questions(self.panel.read_text())[-1]
+        self.assertEqual([(o.key, o.label) for o in questions.parse_question_options(question).options],
+                         [('A', '測試過沒問題'), ('B', '測試過有問題（請寫哪裡）')])
+        for label in ('已完成', '完成', '好了', 'OK', '已處理', '繼續', '已完成（建議）'):
+            with self.assertRaisesRegex(ValueError, 'Bare status labels'):
+                self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh',
+                         card=f'## 請登入\n\n- A. 測試過沒問題\n- B. {label}')
+        with self.assertRaisesRegex(ValueError, 'outcome options'):
+            self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh',
+                     card='## 請登入\n\n- A. 已完成')
+        with self.assertRaisesRegex(ValueError, 'mixes single'):
+            self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh',
+                     card='## 請登入\n\n- A. 可以\n- B. 不可以\n- [ ] 也許')
+        with self.assertRaisesRegex(ValueError, 'own letter'):
+            self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh',
+                     card='## 請登入\n\n- A. 可以\n- A. 不可以')
+        with self.assertRaisesRegex(ValueError, 'no options'):
+            self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh', '--action-only',
+                     card='## 請登入\n\n- A. 測試過沒問題\n- B. 測試過有問題')
+        with self.assertRaisesRegex(ValueError, 'no options'):
+            self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh', '--action-only',
+                     card='## 請登入\n\n- A. 已完成')
+        with self.assertRaisesRegex(ValueError, 'only valid with --category help'):
+            self.cli('ask', '--subject', 'none', '--category', 'other', '--action-only',
+                     card='## 選哪個？\n\n- A. 甲\n- B. 乙')

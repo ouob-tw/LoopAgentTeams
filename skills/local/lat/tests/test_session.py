@@ -589,8 +589,11 @@ cat body
 
     def test_help_and_spec_from_ask_through_stop(self):
         self.cli('activate')
-        def ask(*args, card='## 請確認\n\n- A. 已完成'):
-            return subprocess.run([sys.executable, CLI, 'ask', '--subject', 'spend', '--category', *args],
+        def ask(*args, card='## 請確認'):
+            command = [sys.executable, CLI, 'ask', '--subject', 'spend', '--category', *args]
+            if args and args[0] == 'help':
+                command.append('--action-only')
+            return subprocess.run(command,
                                   env=self.env, cwd=self.home, text=True, capture_output=True, input=card)
         self.assertIn('--tried', ask('help').stderr)
         self.assertIn('DECIDE: D1 r1', ask('help', '--tried', '已檢查').stdout)
