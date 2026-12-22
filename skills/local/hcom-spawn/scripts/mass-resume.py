@@ -25,7 +25,7 @@ EVENT_LIMIT = 10_000
 class Stop:
     event_id: int
     name: str
-    session_id: str
+    session_id: str | None
     time: datetime
     reason: str
     workspace: str | None
@@ -187,7 +187,7 @@ def window_stops(name, start, end):
         raise ValueError('HCOM reached the event limit. Use a shorter window.')
     state = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state')
     bindings = panel_bindings()
-    stops, others, holders = {}, {}, {}
+    stops, others = {}, {}
     for line in lines:
         event = json.loads(line)
         time = utc(event['ts'])
@@ -201,34 +201,98 @@ def window_stops(name, start, end):
                 or snapshot.get('parent_name') or snapshot.get('parent_session_id')):
             continue
         tag = snapshot.get('tag')
-        holders[base] = max(event['id'], holders.get(base, 0))
         reason = data.get('reason') or 'unknown'
         record = json_file(state / 'lat2/sessions' / f'{client}-{sid}.json') if sid and client else {}
         if (not record or record.get('version') != 2 or record.get('session_id') != sid
                 or record.get('client') != client):
             if snapshot.get('tool') not in (None, 'adhoc'):
                 notes = [f'uncertain: tagged {tag}, so another agent may have started it'] if tag else []
-                if not snapshot.get('session_id'):
-                    notes.append('HCOM stop record has no session ID')
-                newest(others, (client, sid) if sid else base, Stop(event['id'], base, sid, time, reason, None, '; '.join(notes)))
+                newest(others, (client, sid) if sid else base,
+                       Stop(event['id'], base, sid, time, reason, None, '; '.join(notes), client=client))
             continue
         workspace = original_workspace(bindings.get(sid, {}), record, base)
         newest(stops, (client, sid), Stop(event['id'], base, sid, time, reason, workspace,
                                         skip_reason(record, snapshot), client=client, confirmed=
                                         workspace and bindings[sid].get('pane_confirmed_at') or None))
-    # `hcom r NAME` resumes the newest stop of that name.
-    listed = [replace(stop, command=f'hcom r {stop.name} --go') if stop.event_id == holders[stop.name] else
-              replace(stop, skip='; '.join(filter(None, [
-                  stop.skip, 'a newer stop of this name belongs to another session'])))
-              for stop in others.values()]
-    return mark_resumed(name, stops.values(), listed)
+    controllers, others = mark_resumed(name, stops.values(), others.values())
+    return controllers, manual_commands(others, name)
+
+
+def latest_stop(operator, name):
+    """HCOM resumes the newest stop by name, including children and stops outside the window."""
+    output = query_hcom(operator, *STOP_EVENTS, '--sql', f"instance = '{name}'", '--last', '1')
+    if not output.strip():
+        return None
+    event = json.loads(output)
+    if (event['instance'] != name or not isinstance(event['id'], int)
+            or event['data']['action'] != 'stopped' or not isinstance(event['data'].get('snapshot'), dict)):
+        raise ValueError('Unexpected stop record')
+    return event
+
+
+def stop_conflict(stop, event):
+    """Return (safe to skip, reason) for a blocked resume, or None if the stop matches."""
+    if not event:
+        return False, 'stop record no longer available'
+    if event['id'] != stop.event_id:
+        return True, 'a newer stop exists'
+    snapshot = event['data']['snapshot']
+    if not snapshot.get('session_id'):
+        return False, 'HCOM stop record has no session ID'
+    if not stop.client or not stop.session_id or identity(snapshot) != (stop.client, stop.session_id):
+        return False, 'cannot verify the client and session of the newest stop'
+    return None
+
+
+def live_conflict(stop, rows):
+    if any(identity(row) == (stop.client, stop.session_id) for row in rows):
+        return True, 'already running'
+    if any(stop.name in (row['name'], row['base_name']) for row in rows):
+        return False, 'another session now uses this HCOM name'
+    return None
+
+
+def manual_commands(stops, operator):
+    if not stops:
+        return []
+    latest = {}
+    for name in dict.fromkeys(s.name for s in stops):
+        try:
+            latest[name] = latest_stop(operator, name)
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+            continue
+    # Take one roster snapshot after the history lookups. Recovery checks again just before launch.
+    try:
+        rows = instances(operator)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        rows = None
+    listed = []
+    for stop in stops:
+        if stop.name not in latest:
+            note = 'cannot verify the newest stop'
+        elif conflict := stop_conflict(stop, latest[stop.name]):
+            note = conflict[1]
+        elif rows is None:
+            note = 'cannot verify running agents'
+        elif conflict := live_conflict(stop, rows):
+            note = conflict[1]
+        else:
+            listed.append(replace(stop, command=f'hcom r {stop.name} --go'))
+            continue
+        listed.append(replace(stop, skip='; '.join(filter(None, [stop.skip, note]))))
+    return listed
 
 
 def instances(name):
     rows = json.loads(query_hcom(name, 'list', '--json', timeout=5))
-    if not isinstance(rows, list) or any(not isinstance(row, dict) or not row.get('name')
-                                        for row in rows):
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ValueError('Unexpected format from hcom list --json')
+    for row in rows:
+        # A tagged display name alone cannot establish that the base name is free.
+        if isinstance(row.get('name'), str) and '-' not in row['name']:
+            row.setdefault('base_name', row['name'])
+        if not all(isinstance(row.get(key), str) and row[key] for key in ('name', 'base_name')):
+            raise ValueError('Unexpected name from hcom list --json')
     return rows
 
 
@@ -254,20 +318,11 @@ def recover(stop, operator):
     if stop.later_name:
         return True, f'skipped (resumed later as {stop.later_name})'
 
-    # Resuming by name uses HCOM's newest stopped snapshot. Verify it before launch
-    # so an older stop in the requested window cannot select a new one.
-    latest = query_hcom(operator, *STOP_EVENTS, '--sql', f"instance = '{stop.name}'", '--last', '1')
-    if not latest.strip():
-        return False, 'resume skipped (stop record no longer available)'
-    if json.loads(latest)['id'] != stop.event_id:
-        return True, 'skipped (a newer stop exists)'
-
     # A controller can start while the event lookup is in flight.
-    rows = instances(operator)
-    if any(identity(row) == (stop.client, stop.session_id) for row in rows):
-        return True, 'skipped (already running)'
-    if any(row.get('base_name', row['name']) == stop.name for row in rows):
-        return False, 'not resumed (another session now uses this HCOM name)'
+    conflict = stop_conflict(stop, latest_stop(operator, stop.name)) or live_conflict(stop, instances(operator))
+    if conflict:
+        success, note = conflict
+        return success, f'skipped ({note})' if success else f'not resumed ({note})'
     try:
         query_hcom(operator, 'r', stop.name, '--go')
     except (OSError, subprocess.SubprocessError) as error:

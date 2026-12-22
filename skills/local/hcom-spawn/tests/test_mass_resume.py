@@ -54,6 +54,8 @@ class MassResumeTests(unittest.TestCase):
         self.during_move = None
         self.panes = []
         self.starts_during_stop_check = {}
+        self.missing_stops = []
+        self.stop_errors = []
         self.bindings_text = None
         self.config_dir = self.root
         for tool in ('hcom', 'herdr'):
@@ -89,7 +91,10 @@ if tool == 'hcom':
         elif len(args) == 10 and args[6] == '--sql' and args[8:] == ['--last', '1']:
             match = re.fullmatch(r"instance = '([A-Za-z0-9_-]+)'", args[7])
             assert match, args
-            events = [row for row in events if row['instance'] == match[1]]
+            if match[1] in fixture['stop_errors']:
+                sys.exit(1)
+            events = [] if match[1] in fixture['missing_stops'] else [
+                row for row in events if row['instance'] == match[1]]
             limit = 1
             if row := fixture['starts_during_stop_check'].pop(match[1], None):
                 fixture['running'].append(row)
@@ -114,6 +119,8 @@ if tool == 'hcom':
         for number in sorted(found)[-int(args[6]):]:
             print(json.dumps(found[number]))
     elif args == ['list', '--json']:
+        if fixture['running'] is None:
+            sys.exit(1)
         print(json.dumps(fixture['running']))
     elif len(args) == 3 and args[0] == 'r' and args[2] == '--go':
         if any(row.get('base_name', row['name']) == args[1] for row in fixture['running']):
@@ -193,7 +200,8 @@ else:
             binding_path.write_text(self.bindings_text if self.bindings_text is not None else
                                     json.dumps({'version': 2, 'bindings': self.bindings}))
         (self.root / 'fixture.json').write_text(json.dumps({
-            'events': self.events, 'running': self.running,
+            'events': self.events, 'running': self.running, 'missing_stops': self.missing_stops,
+            'stop_errors': self.stop_errors,
             'starts_during_stop_check': self.starts_during_stop_check,
             'config_dir': str(self.config_dir),
             'panes': self.panes, 'unmoved': self.unmoved, 'moved': self.moved, 'new_names': self.new_names,
@@ -229,7 +237,7 @@ else:
         self.assertNotIn('child', controllers)
         self.assertIn('unknown', others)
         self.assertNotIn('outside', result.stdout)
-        self.assertEqual([call[:2] for call in self.calls()], [['hcom', 'events']] * 2)
+        self.assertTrue(all(call[:2] in (['hcom', 'events'], ['hcom', 'list']) for call in self.calls()))
 
     def test_resume_skips_live_superseded_and_child_agents_then_moves_the_new_pane(self):
         self.controller('takolu', SID, 'work-a')
@@ -466,7 +474,7 @@ else:
         self.assertIn('takolu\twork-a\t2026-12-21T18:45:42.025000Z\texit:other\tpending live check', controllers)
         self.assertEqual(controllers.count('takolu\t'), 1)
         self.assertRegex(others, r'takolu\t.*\thcom r takolu --go\t\n')
-        self.assertRegex(others, r'reused\t.*\t-\ta newer stop of this name belongs to another session')
+        self.assertRegex(others, r'reused\t.*\t-\ta newer stop exists')
         self.assertRegex(others, r'reused\t.*\thcom r reused --go\t\n')
         self.assertIn('takolu: skipped (a newer stop exists)', others)
         self.events = self.events[:2]
@@ -474,6 +482,63 @@ else:
         result = self.cli('--resume', code=1)
         self.assertIn('takolu: not resumed (another session now uses this HCOM name)', result.stdout)
         self.assertFalse(any(call[1] in ('r', 'pane') for call in self.calls()))
+
+    def test_manual_command_checks_name_reuse_after_the_window(self):
+        self.events = [stop(1, 'reused', 'plain-sid'), started(2, 'reused', 'other-sid', END),
+                       stop(3, 'reused', 'other-sid', '2026-12-21T18:47:00Z', tool='codex')]
+
+        result = self.cli()
+
+        self.assertNotIn('hcom r reused --go', result.stdout)
+        self.assertIn('reused\t2026-12-21T18:45:42.025000Z\texit:other\t-\ta newer stop', result.stdout)
+        self.assertNotIn('18:47:00', result.stdout)
+
+    def test_manual_commands_check_excluded_stops_and_current_holders(self):
+        self.events = [stop(1, 'parent', 'plain'), stop(2, 'parent', 'child', parent_session_id=SID),
+                       stop(3, 'busy', 'old'), stop(4, 'renamed', 'live'), stop(5, 'free', 'free-sid'),
+                       stop(6, 'hidden', 'hidden-sid'), stop(7, 'hidden', None, tool='adhoc')]
+        self.running = [{'name': 'new', 'base_name': 'new', 'tool': 'claude', 'session_id': 'live'}]
+        self.starts_during_stop_check['busy'] = {
+            'name': 'tag-busy', 'base_name': 'busy', 'tool': 'codex', 'session_id': 'different'}
+
+        result = self.cli()
+
+        self.assertRegex(result.stdout, r'parent\t.*\t-\ta newer stop')
+        self.assertRegex(result.stdout, r'hidden\t.*\t-\ta newer stop')
+        self.assertRegex(result.stdout, r'busy\t.*\t-\tanother session now uses this HCOM name')
+        self.assertRegex(result.stdout, r'renamed\t.*\t-\talready running')
+        self.assertIn('hcom r free --go', result.stdout)
+        self.assertEqual(result.stdout.count('hcom r '), 1)
+
+    def test_manual_commands_require_verifiable_stops_and_live_list(self):
+        self.events = [stop(1, 'missing', 'gone'), stop(2, 'nosid', None, tool='codex'),
+                       stop(3, 'unknown', 'sid', tool='unknown'), stop(4, 'plain', 'valid'),
+                       stop(5, 'same', 'repeat'), stop(6, 'same', 'repeat', END),
+                       stop(7, 'failed', 'err')]
+        self.missing_stops = ['missing']
+        self.stop_errors = ['failed']
+        result = self.cli()
+        self.assertRegex(result.stdout, r'missing\t.*\t-\tstop record no longer available')
+        self.assertRegex(result.stdout, r'failed\t.*\t-\tcannot verify the newest stop')
+        self.assertRegex(result.stdout, r'nosid\t.*\t-\tHCOM stop record has no session ID')
+        self.assertRegex(result.stdout, r'unknown\t.*\t-\tcannot verify')
+        self.assertRegex(result.stdout, r'same\t.*\t-\ta newer stop exists')
+        self.assertIn('hcom r plain --go', result.stdout)
+        self.assertEqual(result.stdout.count('hcom r '), 1)
+
+        self.running = None
+        result = self.cli()
+        self.assertRegex(result.stdout, r'plain\t.*\t-\tcannot verify running agents')
+        self.assertNotIn('hcom r ', result.stdout)
+
+    def test_manual_command_requires_a_valid_live_name(self):
+        self.events = [stop(1, 'busy', 'one')]
+        for fields in ({'base_name': None}, {}):
+            with self.subTest(fields=fields):
+                self.running = [{'name': 'tag-busy', 'session_id': 'two', 'tool': 'codex', **fields}]
+                result = self.cli()
+                self.assertNotIn('hcom r busy --go', result.stdout)
+                self.assertIn('cannot verify running agents', result.stdout)
 
     def test_controller_resumed_after_the_listed_stop_has_an_uncertain_workspace(self):
         self.controller('takolu', SID, 'work-a')
