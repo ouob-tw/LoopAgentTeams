@@ -24,8 +24,8 @@ interface Target {
 
 /** What a client process is to the conversation: `holds` it open (and maybe others too, `open`), has
  *  only `other` ones open, is the `launcher` of a Codex (`launcherOf`), or a
- *  `service` with no conversation of its own (`codex app-server`, which opens the file of one it
- *  runs like any other). `named`: only its command line or an unknown file of its names it.
+ *  `service` with no saved conversation of its own (`codex exec --ephemeral`, and `codex app-server`,
+ *  which opens the file of one it runs like any other). `named`: only its command line or an unknown file of its names it.
  *  `unknown`: nothing tells which it runs. */
 type State = 'holds' | 'other' | 'launcher' | 'service' | 'named' | 'unknown';
 interface ClientProcess extends ProcessRun {
@@ -80,15 +80,26 @@ function conversationsOf({ pid, ticks }: ProcessRun, { id, client }: Target, cla
 	return { open: [...open], named };
 }
 
-/** Whether this Codex command line runs `app-server`: its first word after Codex's own options. One
- *  with an option not known here is not taken for it. */
-export function isAppServer(argv: string[]): boolean {
+/** A Codex command line from its first word after Codex's own options on. With an option not known here
+ *  that word is not told, so it is empty. */
+function codexCommand(argv: string[]): string[] {
 	const words = argv.slice(basename(argv[0] ?? '') === 'codex' ? 1 : 2);
 	for (let at = 0; at < words.length; at++) {
 		if (['-c', '--config', '--enable', '--disable'].includes(words[at])) at++;
-		else if (!/^--(?:config|enable|disable)=/.test(words[at])) return words[at] === 'app-server';
+		else if (!/^--(?:config|enable|disable)=/.test(words[at])) return words[at].startsWith('-') ? [] : words.slice(at);
 	}
-	return false;
+	return [];
+}
+
+/** Whether this Codex command line runs `app-server`. */
+export const isAppServer = (argv: string[]): boolean => codexCommand(argv)[0] === 'app-server';
+
+/** Whether it is a `codex exec --ephemeral`, which saves no conversation and so has none of ours, however
+ *  long it runs (47 at once here, 2026-12-23). One that resumes or forks a saved one is not taken for it. */
+export function isEphemeral(argv: string[]): boolean {
+	const [command, ...rest] = codexCommand(argv);
+	const options = rest.includes('--') ? rest.slice(0, rest.indexOf('--')) : rest;
+	return command === 'exec' && options.includes('--ephemeral') && !rest.includes('resume') && !rest.includes('fork');
 }
 
 /** The client this process is the launcher of: Codex's program under Node or Bun, whose one child is
@@ -116,7 +127,7 @@ function look(pid: number, argv: string[], target: Target, claudeSessionsDir: st
 		return { ...run, open: [], state: byName ? 'named' : 'unknown' };
 	}
 	if (byName) return { ...run, open: [], state: 'named' };
-	return { ...run, open: [], state: target.client === 'codex' && isAppServer(argv) ? 'service' : 'unknown' };
+	return { ...run, open: [], state: target.client === 'codex' && (isAppServer(argv) || isEphemeral(argv)) ? 'service' : 'unknown' };
 }
 
 /** Every process of this client on the host, this user's. Throws when that cannot be told. */
@@ -192,10 +203,26 @@ export const sameClient = (one: HeldClient, other: HeldClient) => {
  * The pane is one Herdr lists this client in, with one process that has this conversation open, and
  * no other, and no other client in it but its launcher and what it started. The host is looked at last.
  */
-export async function findHeld(board: Board, target: Target, act: Act): Promise<HeldClient | { gone: true } | { refuse: string }> {
+export const findHeld = (board: Board, target: Target, act: Act): Promise<HeldClient | { gone: true } | { refuse: string }> => find(board, target, act);
+
+/**
+ * The same for a message (#1014): the pane to type it into, `gone` when the conversation may be resumed,
+ * or why neither can be told. What only hcom or Herdr still lists does not count here: the wake has
+ * asked them itself.
+ */
+export async function findRunning(board: Board, target: Target): Promise<{ pane: string } | { gone: true } | { unsure: string }> {
+	if (!CLIENTS.includes(target.client)) return { gone: true };
+	const found = await find(board, target, null);
+	return 'refuse' in found ? { unsure: found.why } : found;
+}
+
+const NOT_SEEN = '找不到它的程序';
+
+/** `act` null: for a message. `why` is the reason alone, without what a close tells to do. */
+async function find(board: Board, target: Target, act: Act | null): Promise<HeldClient | { gone: true } | { refuse: string; why: string }> {
 	const { config } = board;
-	const refuse = (why: string, next = RETRY) => ({ refuse: tell(why, act, next) });
-	if (!CLIENTS.includes(target.client)) return { refuse: `看板認不出 ${target.client || '這個 client'} 在跑哪段對話，所以沒有關閉。請自己結束它；回報滿 7 天封存後，卡片會自己離開。` };
+	const refuse = (why: string, next = RETRY) => ({ refuse: act ? tell(why, act, next) : why, why });
+	if (!CLIENTS.includes(target.client)) return { why: '看板認不出這個 client 在跑哪段對話', refuse: `看板認不出 ${target.client || '這個 client'} 在跑哪段對話，所以沒有關閉。請自己結束它；回報滿 7 天封存後，卡片會自己離開。` };
 	const [herdr, hcom, { paused }] = await Promise.all([listHerdrAgents(config), listAgents(config), board.sources()]);
 	if (!herdr.ok) return refuse(herdr.reason);
 	if (!hcom.ok) return refuse(hcom.reason);
@@ -239,29 +266,30 @@ export async function findHeld(board: Board, target: Target, act: Act): Promise<
 	};
 	const unsure = clients.filter(({ state }) => state === 'named' || (!holders.length && state === 'unknown'));
 	if (unsure.length) {
-		return { refuse: `有 ${unsure.length} 個 ${CLIENT_NAME[target.client]} 看不出在跑哪段對話，可能就是它，所以沒有關閉：${unsure.map(about).join('；')}。是你開的，就讓它正常結束，再按一次關閉；不確定就別動它，卡片先留著。` };
+		return { why: `有 ${unsure.length} 個 ${CLIENT_NAME[target.client]} 看不出在跑哪段對話，可能就是它：${unsure.map(about).join('；')}`, refuse: `有 ${unsure.length} 個 ${CLIENT_NAME[target.client]} 看不出在跑哪段對話，可能就是它，所以沒有關閉：${unsure.map(about).join('；')}。是你開的，就讓它正常結束，再按一次關閉；不確定就別動它，卡片先留著。` };
 	}
 	if (!holders.length) {
+		if (!act) return { gone: true };
 		const linked = hcom.agents.find((agent) => agent.sessionId === target.id && isConnected(agent));
-		if (linked) return { refuse: `hcom 還列著這段對話，但找不到它的程序，所以沒有關閉。請稍後再按一次關閉；一直這樣，就在終端機執行 hcom stop ${linked.name}，再按一次關閉。` };
+		if (linked) return { why: NOT_SEEN, refuse: `hcom 還列著這段對話，但找不到它的程序，所以沒有關閉。請稍後再按一次關閉；一直這樣，就在終端機執行 hcom stop ${linked.name}，再按一次關閉。` };
 		const shown = herdr.agents.find((agent) => agent.sessionId === target.id);
-		if (shown) return { refuse: `${tabOf(shown)}還列著這段對話，但找不到它的程序，所以沒有關閉。請看那個分頁，確定結束了就自己關掉它，再按一次關閉。` };
-		if (paused.has(target.id)) return { refuse: `它暫停通訊中，但找不到它的程序，所以沒有關閉。請到 Herdr 看它原本的分頁，確定結束了就自己關掉它，再按一次關閉。` };
+		if (shown) return { why: NOT_SEEN, refuse: `${tabOf(shown)}還列著這段對話，但找不到它的程序，所以沒有關閉。請看那個分頁，確定結束了就自己關掉它，再按一次關閉。` };
+		if (paused.has(target.id)) return { why: NOT_SEEN, refuse: `它暫停通訊中，但找不到它的程序，所以沒有關閉。請到 Herdr 看它原本的分頁，確定結束了就自己關掉它，再按一次關閉。` };
 		return { gone: true };
 	}
 	const mine = places.filter(({ pids }) => holders.some(({ pid }) => pids.includes(pid)));
 	if (mine.some(({ agent }) => isOwnPane(config, agent.pane))) return refuse('它在看板自己所在的窗格裡', (again) => `不要結束它或關掉看板的窗格，看板會一起停。請先把看板改到別的窗格執行，${again}`);
-	if (holders.length > 1 || mine.length > 1) return { refuse: `這段對話同時有 ${holders.length} 個程序在跑，所以沒有關閉：${holders.map(about).join('；')}。請把多開的正常結束，只留一個或全部結束，再按一次關閉。` };
+	if (holders.length > 1 || mine.length > 1) return { why: `這段對話同時有 ${holders.length} 個程序在跑：${holders.map(about).join('；')}`, refuse: `這段對話同時有 ${holders.length} 個程序在跑，所以沒有關閉：${holders.map(about).join('；')}。請把多開的正常結束，只留一個或全部結束，再按一次關閉。` };
 	const [holder] = holders;
 	if (!mine.length) {
 		if (unreadPanes.length) return refuse(`它的程序還在執行（PID ${holder.pid}），但有窗格讀不到（${unreadPanes[0]}）`);
-		return { refuse: `它還在執行，但看板找不到能關的分頁，所以沒有關閉：${about(holder)}。請到執行它的地方讓它正常結束，再按一次關閉。` };
+		return { why: `它還在執行，但不在 Herdr 的分頁裡：${about(holder)}`, refuse: `它還在執行，但看板找不到能關的分頁，所以沒有關閉：${about(holder)}。請到執行它的地方讓它正常結束，再按一次關閉。` };
 	}
 	const [{ agent, shellPid, pids }] = mine;
 	const { pane } = agent;
 	const tab = `${tabOf(agent)}（PID ${holder.pid}）`;
 	const closeItself = '請自己在 Herdr 關掉那個分頁，再按一次關閉。';
-	if (holder.open.length > 1) return { refuse: `${tab}除了這段對話，還開著別的對話，所以沒有關閉。等裡面的對話都做完，${closeItself}` };
+	if (holder.open.length > 1) return { why: `${tab}除了這段對話，還開著別的對話`, refuse: `${tab}除了這段對話，還開著別的對話，所以沒有關閉。等裡面的對話都做完，${closeItself}` };
 	let others: boolean;
 	try {
 		// Another client of the same kind may have a conversation of its own, whoever started it; one of
@@ -289,7 +317,7 @@ export async function findHeld(board: Board, target: Target, act: Act): Promise<
 		(agent.sessionId !== null && agent.sessionId !== target.id) ||
 		herdr.agents.some((other) => other !== agent && other.pane === pane) ||
 		hcom.agents.some((other) => other.pane === pane && other.sessionId !== target.id && isConnected(other));
-	if (shared) return { refuse: `${tab}裡還有別的 Agent，所以沒有關閉。等裡面都做完，${closeItself}` };
+	if (shared) return { why: `${tab}裡還有別的 Agent`, refuse: `${tab}裡還有別的 Agent，所以沒有關閉。等裡面都做完，${closeItself}` };
 	const processes = pids.flatMap((pid) => onHost.get(pid) ?? []).map(({ pid, ticks }) => ({ pid, ticks }));
 	return { pane, shellPid, processes, linked: linksOf(hcom.agents, target.id), unknown: clients.filter(({ state }) => state === 'unknown').map(({ pid, ticks }) => ({ pid, ticks })) };
 }

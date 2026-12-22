@@ -2,7 +2,7 @@
 // once Herdr no longer does, what it keeps of them, and 接回. hcom, Herdr and the helper are the
 // harness's fakes; the fake hcom's `stopped` events stand in for hcom's.
 import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -601,6 +601,28 @@ async function closedPlain(session = 's-a', name = 'aaaa') {
 }
 const wakesOf = async (session: string): Promise<any[]> => (await (await fixture.fetch(`/api/messages?controller=${session}`, { cookie })).json()).entries.filter((entry: any) => entry.kind === 'wake');
 const resumeCalls = () => hcomCalls().filter((call) => call.args[0] === 'r');
+
+test("a plain agent whose client still has the conversation open is not resumed beside it (#1014)", async () => {
+	await closedPlain();
+	const own = Bun.spawn(['bash', '-c', 'exec -a claude sleep 60'], { env: { PATH: process.env.PATH ?? '' } });
+	await until(() => readFileSync(`/proc/${own.pid}/cmdline`, 'utf8').startsWith('claude'), 5_000, 'the stand-in client');
+	const ticks = readFileSync(`/proc/${own.pid}/stat`, 'latin1').split(') ')[1].split(' ')[19];
+	const sessions = join(fixture.dir, 'home', '.claude', 'sessions');
+	mkdirSync(sessions, { recursive: true });
+	writeFileSync(join(sessions, `${own.pid}.json`), JSON.stringify({ pid: own.pid, sessionId: 's-a', procStart: ticks }));
+	mkdirSync(join(fixture.dir, 'processes'), { recursive: true });
+	const link = join(fixture.dir, 'processes', String(own.pid));
+	symlinkSync(`/proc/${own.pid}`, link);
+	try {
+		const answer = await resume('s-a', { text: '繼續' });
+		expect(answer.status).not.toBe(200);
+		expect((await answer.json()).reason).toContain('沒有送出');
+		expect(resumeCalls()).toEqual([]);
+	} finally {
+		own.kill();
+		rmSync(link);
+	}
+});
 
 test("a plain agent's 接回 with a message gives it to the resumed client as its first message, once (#1007)", async () => {
 	await closedPlain();

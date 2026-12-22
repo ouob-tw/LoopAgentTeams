@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentActionResponse } from '../../src/lib/board/agent-actions.ts';
+import { WAKE_RUNNING_CHOICE_REASON } from '../../src/lib/board/models.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 import { NODE, startFixture, until, type Fixture } from '../harness.ts';
 import { withOwner } from '../with-owner.ts';
@@ -424,6 +425,35 @@ function other(name: string, dir = 'other'): string {
 	return join(fixture.dir, dir, name);
 }
 
+test('a codex exec --ephemeral, which saves no conversation, does not stop closing a controller whose client ended, nor one that runs', async () => {
+	const ephemeral = () => startClient('codex', ['exec', '--ephemeral', '--skip-git-repo-check', '-'], null);
+	await delivered('codex');
+	const one = await ephemeral();
+	setHerdr([]);
+	const { status, body } = await close();
+	expect(body.reason).toBeNull();
+	expect(status).toBe(200);
+	expect(await onRoster()).toBe(false);
+	expect(alive(one.client)).toBe(true);
+
+	await delivered('codex');
+	const own = await startClient('codex', resuming('codex', controller.session_id), controller.session_id);
+	setHerdr([{ pane: PANE, client: 'codex', pty: own.pty }]);
+	expect((await close()).body.reason).toBeNull();
+	expect(alive(own.client)).toBe(false);
+	expect(alive(one.client)).toBe(true);
+});
+
+for (const args of [[], ['exec', 'say --ephemeral'], ['exec', 'resume', '--last', '--ephemeral'], ['exec', '--ephemeral', 'fork', 'x'], ['tell', 'exec', '--ephemeral']]) {
+	test(`codex ${args.join(' ')}: may have the conversation, so it stops a close and a resume`, async () => {
+		await delivered('codex');
+		const unknown = await startClient('codex', args, null);
+		setHerdr([]);
+		await expectRefused(await close(), unknown.client);
+		expectNotSent(await wake());
+	});
+}
+
 test('Codex\'s background service, which runs no conversation, does not stop a close', async () => {
 	await delivered('codex');
 	const service = await startClient('codex', ['app-server', '--listen', 'x'], null);
@@ -493,4 +523,85 @@ test('another run took its place in the same pane between the two looks: refused
 	expect(panesNow()).not.toContain('wC:p-new3');
 	expect(alive(next.client)).toBe(true);
 	expect(await onRoster()).toBe(true);
+});
+
+// A message to such a controller (#1014): it goes to the client that has the conversation open, and the
+// conversation is not resumed beside it.
+async function wake(text = '再改一下', choice: object = {}) {
+	await fixture.refresh(cookie);
+	const response = await fixture.fetch('/api/wake', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ controllerId: controller.session_id, text, ...choice }), cookie });
+	return { status: response.status, body: await response.json() };
+}
+const prompts = () => lines('herdr-calls.jsonl').filter((call) => call[1] === 'prompt');
+const resumes = () => lines('hcom-calls.jsonl').filter((call) => (call.args ?? call)[0] === 'r');
+/** Neither typed nor resumed, and said so. */
+function expectNotSent({ status, body }: Awaited<ReturnType<typeof wake>>) {
+	expect(body.ok).toBe(false);
+	expect(status).toBe(409);
+	expect(body.reason).toContain('沒有送出');
+	expect(body.reason).not.toContain('關閉');
+	expect(prompts()).toEqual([]);
+	expect(resumes()).toEqual([]);
+}
+
+for (const client of CLIENTS) {
+	test(`a message to a delivered ${client} controller running in a moved pane with no session told is typed there once, never resumed`, async () => {
+		await delivered(client);
+		const own = await startClient(client, resuming(client, controller.session_id), controller.session_id);
+		const twin = randomUUID();
+		const other = await startClient(client, resuming(client, twin), twin);
+		setHerdr([{ pane: OTHER_PANE, client, pty: other.pty }, { pane: PANE, client, pty: own.pty }]);
+		const { status, body } = await wake();
+		expect(body.reason).toBeNull();
+		expect(status).toBe(200);
+		expect(body.entry).toMatchObject({ route: 'inject', outcome: 'sent' });
+		expect(prompts()).toEqual([['agent', 'prompt', PANE, '再改一下']]);
+		expect(resumes()).toEqual([]);
+	});
+
+	test(`a ${client} in a pane that nothing tells the conversation of: the message is neither typed nor resumed`, async () => {
+		await delivered(client);
+		const unknown = await startClient(client, [], null);
+		setHerdr([{ pane: PANE, client, pty: unknown.pty }]);
+		expectNotSent(await wake());
+	});
+
+	test(`a ${client} controller whose process runs in no pane Herdr lists gets no message and is not resumed`, async () => {
+		await delivered(client);
+		await startClient(client, resuming(client, controller.session_id), controller.session_id);
+		setHerdr([]);
+		expectNotSent(await wake());
+	});
+
+	test(`a ${client} controller whose client ended is resumed with the message, whatever others run`, async () => {
+		await delivered(client);
+		const twin = randomUUID();
+		const other = await startClient(client, resuming(client, twin), twin);
+		setHerdr([{ pane: OTHER_PANE, client, pty: other.pty }]);
+		const { body } = await wake();
+		expect(body.reason).toBeNull();
+		expect(body.entry.route).toBe('resume');
+		expect(prompts()).toEqual([]);
+		expect(resumes()).toHaveLength(1);
+	});
+}
+
+test('codex exec --ephemeral keeps no conversation, so one running somewhere does not stop a resume', async () => {
+	await delivered('codex');
+	await startClient('codex', ['exec', '--ephemeral', '--skip-git-repo-check'], null);
+	setHerdr([]);
+	const { body } = await wake();
+	expect(body.reason).toBeNull();
+	expect(resumes()).toHaveLength(1);
+});
+
+test('a message that also chooses an effort is refused for a client running in a moved pane, as for any running one', async () => {
+	await delivered('claude');
+	const own = await startClient('claude', [], controller.session_id);
+	setHerdr([{ pane: PANE, client: 'claude', pty: own.pty }]);
+	const { body } = await wake('再改一下', { effort: 'low' });
+	expect(body.ok).toBe(false);
+	expect(body.reason).toBe(WAKE_RUNNING_CHOICE_REASON);
+	expect(prompts()).toEqual([]);
+	expect(resumes()).toEqual([]);
 });
