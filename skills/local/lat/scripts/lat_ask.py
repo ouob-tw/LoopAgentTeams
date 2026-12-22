@@ -68,12 +68,15 @@ MULTI = r'^- \[[ xX]\][^\S\n]+(\S.*)$'
 RECOMMENDATION = r'(?:\A|\n[ \t]*\n)(?=➡)'
 VISUALS = r'(?:^【示意】.*\n*)+\Z'
 DONE = '已完成'
-BARE_HELP_STATUS = {DONE, '完成', '好了', 'OK', '已處理', '繼續'}
+BARE_HELP_STATUS = {DONE, '完成', '好了', '已處理', '繼續', '已確認', '確認',
+                    'done', 'ok', 'finished', 'completed'}
+RECOMMENDATION_SUFFIX = re.compile(r'(?:[^\S\n]*(?:（建議）|\(建議\)))+\Z')
 CHOICE_HELP = ('Write a multiple-choice card: single choice as "- A. <option>" lines (at least two), '
                'or multiple choice as "- [ ] <option>" lines, never both. ')
 HELP_OPTIONS = ('A help card needs at least two outcome options, for example '
                 '"- A. 測試過沒問題" and "- B. 測試過有問題（請寫哪裡）". '
-                'For a plain one-action card with no options, pass --action-only.')
+                'For a plain one-action card with no options, pass --action-only. '
+                'If the user must type a value, pass --free-text and omit the options.')
 
 
 def regions(card):
@@ -114,11 +117,13 @@ def listed_options(card):
     return '多選：' + ' / '.join(multi) if multi else '自由作答'
 
 
-def help_card(card, action_only=False):
-    """Validate help outcomes, or add the done option for an explicitly plain action."""
+def help_card(card, action_only=False, free_text=False):
+    """Validate help outcomes and handle explicit completion or typed input."""
     title, selectable, recommendation, details, visuals = regions(card)
     single, multi = found(selectable)
     if not single and not multi:
+        if free_text:
+            return card
         if not action_only:
             raise ValueError(HELP_OPTIONS)
         fixed = selectable.rstrip('\n') + f'\n\n- A. {DONE}'
@@ -132,7 +137,8 @@ def help_card(card, action_only=False):
         raise ValueError(HELP_OPTIONS)
     if single and len(dict(single)) != len(single):
         raise ValueError(CHOICE_HELP + 'Give each option its own letter.')
-    if any(label.strip().removesuffix('（建議）').rstrip().upper() in BARE_HELP_STATUS for label in options):
+    if any(RECOMMENDATION_SUFFIX.sub('', label.strip()).strip().casefold() in BARE_HELP_STATUS
+           for label in options):
         raise ValueError(HELP_OPTIONS + ' Bare status labels cannot be options when the card lists its own outcomes.')
     return card
 
@@ -140,7 +146,7 @@ def help_card(card, action_only=False):
 def choices(card, category, free_text, action_only=False):
     """Make a new card a choice question the board can answer."""
     if category == 'help':
-        return help_card(card, action_only)
+        return help_card(card, action_only, free_text)
     if action_only:
         raise ValueError('--action-only is only valid with --category help')
     single, multi = found(regions(card)[1])
@@ -1039,10 +1045,11 @@ def register(subparsers):
     ask.add_argument('--ticket')
     ask.add_argument('--spec', type=Path, help='Spec with consensus block for spec-confirmation')
     ask.add_argument('--tried', type=line, help='Required for --category help')
-    ask.add_argument('--action-only', action='store_true',
-                     help='For --category help, mark a plain one-action card with 已完成')
-    ask.add_argument('--free-text', action='store_true',
-                     help='Allow a card without options when the user must type the answer, e.g. an account name')
+    answer = ask.add_mutually_exclusive_group()
+    answer.add_argument('--action-only', action='store_true',
+                        help='For --category help, mark a plain one-action card with 已完成')
+    answer.add_argument('--free-text', action='store_true',
+                        help='Allow a card without options when the user must type the answer, e.g. an account name')
     ask.add_argument('--action', type=line, help='Preauthorization action requiring a human')
     ask.add_argument('--match', action='append', type=line)
     ask.add_argument('--assume-class', choices=('naming', 'ui-detail', 'test', 'setting-default', 'ordering'))

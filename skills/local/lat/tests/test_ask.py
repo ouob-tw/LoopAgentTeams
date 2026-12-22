@@ -1021,10 +1021,13 @@ class Questions(unittest.TestCase):
         question = questions.parse_questions(self.panel.read_text())[-1]
         self.assertEqual([(o.key, o.label) for o in questions.parse_question_options(question).options],
                          [('A', '測試過沒問題'), ('B', '測試過有問題（請寫哪裡）')])
-        for label in ('已完成', '完成', '好了', 'OK', '已處理', '繼續', '已完成（建議）'):
-            with self.assertRaisesRegex(ValueError, 'Bare status labels'):
-                self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh',
-                         card=f'## 請登入\n\n- A. 測試過沒問題\n- B. {label}')
+        for label in ('已完成', '完成', '好了', 'OK', '已處理', '繼續', '已確認', '確認',
+                      'DoNe', 'ok', 'Finished', 'COMPLETED', '已完成（建議）', '已完成(建議)',
+                      'Done　(建議) （建議）　'):
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(ValueError, 'Bare status labels'):
+                    self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh',
+                             card=f'## 請登入\n\n- A. 測試過沒問題\n- B. {label}')
         with self.assertRaisesRegex(ValueError, 'outcome options'):
             self.cli('ask', '--subject', 'none', '--category', 'help', '--tried', 'ssh',
                      card='## 請登入\n\n- A. 已完成')
@@ -1043,3 +1046,19 @@ class Questions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'only valid with --category help'):
             self.cli('ask', '--subject', 'none', '--category', 'other', '--action-only',
                      card='## 選哪個？\n\n- A. 甲\n- B. 乙')
+
+    def test_help_value_request_uses_free_text(self):
+        args = ('ask', '--subject', 'publish', '--category', 'help', '--tried', '已檢查設定')
+        card = '## 測試站帳號叫什麼？\n請輸入測試站帳號名稱。'
+        with self.assertRaisesRegex(ValueError, 'type a value.*--free-text'):
+            self.cli(*args, card=card)
+        self.assertFalse(self.decisions.exists())
+        self.assertFalse(self.panel.exists())
+
+        self.assertIn('DECIDE: D1 r1', self.cli(*args, '--free-text', card=card))
+        self.assertEqual(self.decision_fields('D1')['kind'], 'help')
+        self.assertEqual(self.decision_fields('D1')['options'], '自由作答')
+        question, = questions.parse_questions(self.panel.read_text())
+        self.assertFalse(questions.parse_question_options(question).options)
+        questions.record_chat_answer(self.panel, self.decisions, 'D1', 'test-account', 'chat')
+        self.assertTrue(ask.answered(self.root, 'sid', 'D1'))
