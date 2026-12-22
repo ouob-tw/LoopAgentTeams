@@ -53,6 +53,9 @@ export interface SentWake {
 	outcome: WakeOutcome;
 	/** Why it failed or was refused, or what hcom said about a resume not known to be ready. */
 	error: string | null;
+	/** The client whose conversation record tells whether a resume's text arrived. Missing without a
+	 *  text, for a model switch, and on entries logged before that was looked up. */
+	messageClient?: string;
 	/** Set when the Morari pass made it for the user (ADR 0017); absent for the user's own. */
 	via?: ActingVia;
 }
@@ -65,7 +68,18 @@ export interface SentWake {
  */
 export type ResumeClose = 'succeeded' | 'ended' | 'failed' | 'abandoned';
 
+/**
+ * What became of the text a resume went with: `delivered` only once the conversation's own record has
+ * it, however late; `lost` the client is gone without it; `unknown` neither by the end of the wait.
+ * A client that started, or that hcom calls ready, proves nothing: it can end before it reads its text.
+ */
+export type WakeMessage = 'waiting' | 'delivered' | 'lost' | 'unknown';
+
 export interface WakeView extends SentWake {
+	/** Null where there is no text to follow (`messageClient`). */
+	message?: WakeMessage | null;
+	/** Why it was `lost`. */
+	messageReason?: string | null;
 	/** A resume whose result is not settled yet: another resume is checked against it first. */
 	open: boolean;
 	closed: ResumeClose | null;
@@ -88,6 +102,8 @@ export interface WakeRequest {
 	/** Used only when the conversation is resumed; null keeps what the controller had. */
 	model: string | null;
 	effort: string | null;
+	/** The ID its sent-log entry gets, when the page chose one to find it by (`bringing.ts`). */
+	id?: string;
 }
 
 /** What `POST /api/wake` answers. */
@@ -122,7 +138,16 @@ export const RESUME_CLOSE_TEXT: Record<ResumeClose, string> = {
 	abandoned: '使用者放棄'
 };
 
+/** Said with every text not known to have arrived: sending it again may make it two. */
+export const CHECK_FIRST_TEXT = '重送前請先看對話裡有沒有這則訊息';
+export const MESSAGE_TEXT: Record<Exclude<WakeMessage, 'lost'>, string> = {
+	waiting: '已接回，等它收到訊息…',
+	delivered: '已喚醒，訊息已送達',
+	unknown: `已接回，但無法確定它有沒有收到訊息，${CHECK_FIRST_TEXT}`
+};
+
 /** What the sent log shows for a wake that went through. */
-export function wakeText(wake: Pick<SentWake, 'outcome'>): string {
+export function wakeText(wake: Pick<WakeView, 'outcome' | 'message'>): string {
+	if (wake.message === 'delivered' || (wake.message && wake.message !== 'lost' && wake.outcome !== 'pending')) return MESSAGE_TEXT[wake.message];
 	return wake.outcome === 'pending' ? RESUME_PENDING_TEXT : '已喚醒';
 }

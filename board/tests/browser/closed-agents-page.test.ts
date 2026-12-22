@@ -1,5 +1,5 @@
 import { answerHerdrList } from '../harness.ts';
-import { BOARD_STARTED, CHROME, fakeMic, launchChrome, micIconOff, micOf, shot, speak, TEST_MS, type Browser, type Tab } from '../browser.ts';
+import { BOARD_STARTED, CHROME, launchChrome, shot, TEST_MS, type Browser, type Tab } from '../browser.ts';
 // The Herdr tab's 已關閉 section in a real browser: headless Chrome driven over its DevTools
 // protocol, on the built board with fake hcom, Herdr and helper, wide and at a phone's width. The
 // board runs in Taipei time, so its calendar days are not the test host's. Skipped when the host
@@ -168,8 +168,8 @@ afterAll(async () => {
 });
 
 /** A new Chrome on the board's Herdr tab in a window `width` wide. */
-async function visit(width: number, search = '?tab=agents', { voice = false } = {}) {
-	browser = await launchChrome({ screen: SCREEN, scripts: voice ? [`localStorage.setItem('lat-board-voice', '1')`] : [] });
+async function visit(width: number, search = '?tab=agents') {
+	browser = await launchChrome({ screen: SCREEN });
 	tab = browser.tab;
 	const [name, value] = cookie.split('=');
 	await tab.send('Network.setCookie', { name, value, url: fixture.url });
@@ -332,10 +332,10 @@ for (const width of [1280, 390]) {
 		await tab.eval(`document.querySelector('.detail .history .earlier')?.click()`);
 		await tab.until(`document.querySelectorAll('.detail .history .said').length === 60`, 'the earlier page');
 		expect(await tab.eval(`document.querySelector('.detail .history').innerText.includes('幫我看一下')`)).toBe(true);
-		// Nothing is sent to it from the command line, which says why.
+		// Written to from the command line, which brings it back (#1007).
 		const box = `.dock textarea`;
-		expect(await tab.eval(`document.querySelector('${box}').disabled`)).toBe(true);
-		expect(await tab.eval(`document.querySelector('${box}').placeholder`)).toBe('已關閉，先接回才能傳訊息。');
+		expect(await tab.eval(`document.querySelector('${box}').disabled`)).toBe(false);
+		expect(await tab.eval(`document.querySelector('${box}').placeholder`)).toContain('傳話給 @yesterday');
 		expect(await tab.eval(`!document.querySelector('.dock .to')`)).toBe(true);
 		expect(await tab.eval(FITS)).toBe(true);
 
@@ -404,7 +404,7 @@ test.skipIf(!CHROME)("390px: a closed agent's address opens its page, with the l
 	expect(await tab.eval(`getComputedStyle(document.querySelector('.detail')).display`)).toBe('none');
 }, TEST_MS);
 
-test.skipIf(!CHROME)("a draft kept from before is not sent to the closed agent, named or not, and the reason still shows", async () => {
+test.skipIf(!CHROME)("a draft kept from before waits in the closed agent's box, named or not, and is sent only by the user's press (#1007)", async () => {
 	await visit(1280);
 	await tab.eval(`localStorage.setItem('lat-board-agent-drafts', JSON.stringify({ 's-lead': '@lead 繼續', 's-yesterday': '還沒送出' }))`);
 	await tab.eval('window.beforeReload = true');
@@ -418,17 +418,13 @@ test.skipIf(!CHROME)("a draft kept from before is not sent to the closed agent, 
 	);
 	const wakes = () => sentLog().filter((line) => line.kind === 'wake').length;
 	const before = wakes();
-	for (const [session, draft, to] of [['s-yesterday', '還沒送出', '@yesterday'], ['s-lead', '@lead 繼續', '@lead']]) {
+	for (const [session, draft] of [['s-yesterday', '還沒送出'], ['s-lead', '@lead 繼續']]) {
 		await openClosed(session);
 		await tab.until(`document.querySelector('.dock textarea').value === ${JSON.stringify(draft)}`, 'the kept draft');
-		expect(await tab.eval(`document.querySelector('.dock textarea').disabled`)).toBe(true);
-		expect(await tab.eval(`!document.querySelector('.dock .to')`)).toBe(true);
-		expect(await tab.eval(`document.querySelector('.dock .closed-note')?.innerText`)).toBe('已關閉，先接回才能傳訊息。');
-		expect(await tab.eval(`document.querySelector('.dock button[type="submit"], .dock .send')?.disabled`)).toBe(true);
-		await tab.eval(`document.querySelector('.dock form').requestSubmit()`);
+		expect(await tab.eval(`document.querySelector('.dock textarea').disabled`)).toBe(false);
+		expect(await tab.eval(`document.querySelector('.dock .send').innerText`)).toBe('接回並送出');
 		await sleep(300);
 		expect(wakes()).toBe(before);
-		expect(await tab.eval(`document.querySelector('.dock textarea').value`)).toBe(draft);
 	}
 }, TEST_MS);
 
@@ -446,11 +442,11 @@ test.skipIf(!CHROME)("a closed controller's 接回 stopped by an earlier resume 
 	const WAKE = '.detail [data-wake="s-lead"]';
 	await tab.until(`!!document.querySelector('${WAKE} [data-action="wake"]')`, "the wake's options");
 	await tab.eval(`document.querySelector('${WAKE} [data-action="wake"]').click()`);
-	await tab.until(`!!document.querySelector('${WAKE} [data-action="abandon"]')`, 'the offer to give the earlier one up');
+	await tab.until(`!!document.querySelector('.detail .controls [data-action="abandon"]')`, 'the offer to give the earlier one up');
 	await tab.until(`document.querySelector('.detail .controls').innerText.includes('接回失敗')`, 'the failure on the page');
-	await tab.eval(`document.querySelector('${WAKE} [data-action="abandon"]').click()`);
+	await tab.eval(`document.querySelector('.detail .controls [data-action="abandon"]').click()`);
 	await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('已放棄前一次接回')`, 'the notice');
-	await tab.until(`!document.querySelector('${WAKE} [data-action="abandon"]')`, 'the offer to go');
+	await tab.until(`!document.querySelector('.detail .controls [data-action="abandon"]')`, 'the offer to go');
 }, TEST_MS);
 
 test.skipIf(!CHROME)('a 接回 that fails stays on the page and the row with why, logged', async () => {
@@ -489,22 +485,6 @@ test.skipIf(!CHROME)("390px: 接回 from the page brings the agent back to its w
 	expect(await tab.eval(`document.querySelector('.dock textarea').disabled`)).toBe(false);
 }, TEST_MS);
 
-test.skipIf(!CHROME)("390px, voice input on: the wake's first message has a mic that puts what was said at the cursor", async () => {
-	await visit(390, '?tab=agents', { voice: true });
-	await unfold();
-	await openClosed('s-lead');
-	await tab.eval(`document.querySelector(${JSON.stringify(RESUME)}).click()`);
-	const box = '.detail [data-wake="s-lead"] textarea';
-	await tab.until(`!!document.querySelector('${box}')`, "the wake's options");
-	await tab.eval(fakeMic('繼續'));
-	expect(await tab.eval<number>(micIconOff(box))).toBeLessThanOrEqual(1);
-	await tab.eval(`(() => { const box = document.querySelector('${box}'); box.value = '/lat '; box.dispatchEvent(new Event('input', { bubbles: true })); box.setSelectionRange(5, 5); })()`);
-	await speak(tab, box);
-	await tab.until(`document.querySelector('${box}').value === '/lat 繼續'`, 'the speech at the cursor');
-	await shot(tab, 'wake-first-message-voice-on', { phone: true, box, back: { width: 390, height: 800, mobile: true } });
-	expect(tab.errors).toEqual([]);
-}, TEST_MS);
-
 test.skipIf(!CHROME)("390px: a closed controller's page shows its conversation, and its 接回 opens the wake's options and wakes it with them", async () => {
 	fixture.setHcom({ agents: [], resumed: { name: 'lead', session_id: 's-lead', status: 'listening', launch_context: { pane_id: 'ws-lat:p-back' } } });
 	await visit(390);
@@ -512,27 +492,23 @@ test.skipIf(!CHROME)("390px: a closed controller's page shows its conversation, 
 	await openClosed('s-lead');
 	expect(await tab.eval(`document.querySelector('.detail [data-closed-agent]').innerText`)).toContain('LAT 主控');
 	await tab.until(`(document.querySelector('.detail .history')?.innerText ?? '').includes('回覆 1')`, 'its conversation');
-	expect(await tab.eval(`document.querySelector('.dock textarea').disabled`)).toBe(true);
 	await tab.eval(`document.querySelector(${JSON.stringify(RESUME)}).click()`);
 	const WAKE = '.detail [data-wake="s-lead"]';
 	await tab.until(`!!document.querySelector('${WAKE}')`, "the wake's options");
-	// The controller's model and effort parts, and a first message that may stay empty.
+	// The controller's model and effort parts; a message goes from the command line instead (#1007).
+	expect(await tab.eval(`!!document.querySelector('${WAKE} textarea')`)).toBe(false);
 	await tab.until(`document.querySelectorAll('${WAKE} .pills button').length > 0`, 'the model parts');
 	expect(await tab.eval(`document.querySelector('${WAKE}').innerText.includes('開新一輪 LAT')`)).toBe(false);
 	expect(await tab.eval(`!!document.querySelector('${WAKE} input[type="checkbox"]')`)).toBe(false);
 	expect(await tab.eval(`document.querySelectorAll('${WAKE} .pills button').length`)).toBeGreaterThan(0);
 	expect(await tab.eval(FITS)).toBe(true);
-	// Voice input is off on this browser: no mic beside the first message.
-	expect(await tab.eval(`!${micOf(`${WAKE} textarea`)}`)).toBe(true);
-	await shot(tab, 'wake-first-message-voice-off', { phone: true, box: `${WAKE} textarea`, back: { width: 390, height: 800, mobile: true } });
-	await tab.eval(`(() => { const box = document.querySelector('${WAKE} textarea'); box.value = '/lat 繼續'; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 	await tab.eval(`document.querySelector('${WAKE} [data-action="wake"]').click()`);
 	await tab.until(`!document.querySelector('.detail [data-closed-agent]')`, 'the page to change');
 	await tab.until(`!document.querySelector('[data-closed="s-lead"]')`, 'the row to leave');
 	await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('已開始接回 @lead')`, 'the notice');
 	const resumed = readFileSync(join(fixture.dir, 'hcom-calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((call) => call.args[0] === 'r');
-	expect(resumed.at(-1).args).toEqual(['r', 's-lead', '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '/lat 繼續']);
-	expect(sentLog().find((line) => line.kind === 'wake' && line.text === '/lat 繼續')).toMatchObject({ controllerId: 's-lead', route: 'resume' });
+	expect(resumed.at(-1).args).toEqual(['r', 's-lead', '--terminal', 'herdr', '--no-run-here', '--go']);
+	expect(sentLog().find((line) => line.kind === 'wake' && line.controllerId === 's-lead' && line.outcome === 'pending' && line.id !== 'wake-earlier')).toMatchObject({ text: '', route: 'resume' });
 }, TEST_MS);
 
 test.skipIf(!CHROME)('once its model switch is given up, the agent moves to the section', async () => {
@@ -605,7 +581,7 @@ for (const width of [1280, 390]) {
 		expect(await tab.eval(`!!document.querySelector(${JSON.stringify(RESUME)})`)).toBe(false);
 		expect(await tab.eval(`!!document.querySelector('[data-closed="${session}"]')`)).toBe(false);
 		expect(await tab.eval(`document.querySelector('.dock textarea').disabled`)).toBe(true);
-		expect(await tab.eval(`document.querySelector('.dock textarea').placeholder`)).toBe('已關閉，先接回才能傳訊息。');
+		expect(await tab.eval(`document.querySelector('.dock textarea').placeholder`)).toBe('已關閉，目前無法接回。');
 		expect(await tab.eval(FITS)).toBe(true);
 		await shot(tab, `${width}-left-1-gap`);
 

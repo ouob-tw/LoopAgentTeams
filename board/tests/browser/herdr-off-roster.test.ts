@@ -211,7 +211,6 @@ for (const width of [1280, 390]) {
 		const session = `s-gone-${width}`;
 		const ROW = `[data-closed="${session}"]`;
 		const WAKE = `[data-wake="${session}"]`;
-		const text = `接回 ${width}`;
 		await visit(width);
 		await tab.eval(`document.querySelector('[data-middle="agents"]').click()`);
 		await tab.until(`!!document.querySelector('.inbox .closed .trigger')`, 'the 已關閉 section');
@@ -222,15 +221,14 @@ for (const width of [1280, 390]) {
 		await tab.eval(`document.querySelector('${ROW}').click()`);
 		await tab.until(`!!document.querySelector('.detail [data-closed-agent="${session}"]')`, 'its page');
 		await tab.eval(`document.querySelector('.detail [data-action="resume"]').click()`);
-		await tab.until(`!!document.querySelector('${WAKE} textarea')`, "the wake's options");
+		await tab.until(`!!document.querySelector('${WAKE} [data-action="wake"]')`, "the wake's options");
 		expect(await tab.eval(`document.querySelectorAll('${WAKE} .pills button').length`)).toBeGreaterThan(0);
 		expect(await tab.eval(FITS)).toBe(true);
-		await tab.eval(`(() => { const box = document.querySelector('${WAKE} textarea'); box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 		await tab.eval(`document.querySelector('${WAKE} [data-action="wake"]').click()`);
 		await tab.until(`document.querySelector('.dock .toasts')?.innerText.includes('已開始接回 @${width}')`, 'the notice');
-		// A controller wake: resumed with its text, in its sent log, not as an agent.
-		expect(resumes()).toEqual([['r', session, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', text]]);
-		const wake = (await sentLog(session)).find((entry) => 'text' in entry && entry.text === text);
+		// A controller wake without a message (#1007): resumed, in its sent log, not as an agent.
+		expect(resumes()).toEqual([['r', session, '--terminal', 'herdr', '--no-run-here', '--go']]);
+		const wake = (await sentLog(session)).find((entry) => entry.kind === 'wake');
 		expect(wake).toMatchObject({ kind: 'wake', route: 'resume' });
 		expect((await fixture.board(cookie)).controllers).toEqual([]);
 	}, 60_000);

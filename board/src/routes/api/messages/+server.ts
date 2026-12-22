@@ -2,6 +2,7 @@ import { json } from '@sveltejs/kit';
 import { getBoard } from '#lib/server/board.ts';
 import { sendMessage, typedText } from '#lib/server/send.ts';
 import { readLines } from '#lib/server/sent-log.ts';
+import { lookAgain } from '#lib/server/wake-message.ts';
 import { readSent } from '#lib/server/sent-views.ts';
 import type { RequestHandler } from './$types';
 
@@ -23,6 +24,7 @@ export const GET: RequestHandler = ({ url }) => {
 	const controllerId = url.searchParams.get('controller');
 	if (!controllerId) return json({ error: 'missing_controller' }, { status: 400 });
 	const board = getBoard();
+	lookAgain(board, controllerId);
 	const now = board.config.now();
 	return json({ entries: readSent(readLines(board.config.stateDir, now), controllerId, now, board.config.launchWaitMs), logError: board.sentLogError() });
 };

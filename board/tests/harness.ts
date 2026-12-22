@@ -278,6 +278,15 @@ export async function until<T>(read: () => T | undefined | false | null, timeout
 	}
 }
 
+/** `until` for a check that has to ask the board. */
+export async function untilTold(check: () => Promise<boolean>, timeoutMs: number, what: string): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (!(await check())) {
+		if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
+		await sleep(100);
+	}
+}
+
 /** A Morari pass made in the logged-in device's settings, and requests sent with it as the assistant
  *  sends them: the pass, no cookie. `uses` are the pass's uses the server logged since it was made. */
 export async function morariPass(fixture: Fixture, cookie: string) {
