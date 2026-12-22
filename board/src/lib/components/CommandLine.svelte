@@ -38,11 +38,12 @@
 	import { attaching } from '#lib/board/attaching.svelte.ts';
 	import { withAttachments } from '#lib/board/attachments.ts';
 	import { lastSegment, shortName } from '#lib/board/agents.ts';
-	import { broughtBack, savedBringing, unedited, withAttempt, type Bringing } from '#lib/board/bringing.ts';
+	import { agentBoxes, boxOf } from '#lib/board/agent-boxes.svelte.ts';
+	import { broughtBack, unedited } from '#lib/board/bringing.ts';
 	import { newId } from '#lib/board/new-id.ts';
 	import { closedResumeText, CLOSED_SEND_LABEL, CLOSED_SEND_TEXT, type LineClosed } from '#lib/board/closed-agents.ts';
 	import { EVENT_WAIT_REASON } from '#lib/board/event-tasks.ts';
-	import { AGENT_DRAFTS_KEY, BRINGING_KEY, COMMAND_DRAFT_KEY, COMMAND_HIDDEN_KEY, forget, remember, remembered, rememberedText } from '#lib/board/prefs.ts';
+	import { COMMAND_DRAFT_KEY, COMMAND_HIDDEN_KEY, forget, remember, remembered, rememberedText } from '#lib/board/prefs.ts';
 	import { parseCommand } from '#lib/board/messages.ts';
 	import { unsentLine } from '#lib/board/unsent-line.ts';
 	import { enterMakesNewline, messaging } from '#lib/board/messaging.svelte.ts';
@@ -96,12 +97,6 @@
 
 	/** The controllers' draft. */
 	let text = $state('');
-	// What was typed, by agent, so text meant for one is never sent to another opened meanwhile.
-	let agentDrafts = $state<Record<string, string>>({});
-	/** Messages sent to closed agents, by agent, until the board's record tells what became of them. */
-	let bringing = $state<Record<string, Bringing>>({});
-	/** An agent's box, as its attachments' owner. */
-	const boxOf = (id: string) => `agent:${id}`;
 	let sending = $state(false);
 	let agentSending = $state<Record<string, boolean>>({});
 	let sent = $state(0);
@@ -121,13 +116,10 @@
 	onMount(() => {
 		hidden = remembered(COMMAND_HIDDEN_KEY, ['1', '0'], '0') === '1';
 		text = rememberedText(COMMAND_DRAFT_KEY);
-		agentDrafts = savedAgentDrafts();
-		for (const [id, { files, ...sends }] of Object.entries(savedBringing(rememberedText(BRINGING_KEY), Date.now()))) {
-			bringing[id] = sends;
-			attaching.restore(boxOf(id), files);
-		}
+		const stop = agentBoxes.open();
 		restored = true;
 		if (adopt) adoptDraft(adopt);
+		return stop;
 	});
 	$effect(() => {
 		const id = adopt;
@@ -139,45 +131,23 @@
 		if (draft) remember(COMMAND_DRAFT_KEY, draft);
 		else forget(COMMAND_DRAFT_KEY);
 	});
+	// Files added to or removed from a box whose files are kept.
 	$effect(() => {
-		// Only agents with something typed are kept, so the saved drafts do not grow with every agent opened.
-		const kept = Object.entries(agentDrafts).filter(([, draft]) => draft);
-		if (!restored) return;
-		if (kept.length) remember(AGENT_DRAFTS_KEY, JSON.stringify(Object.fromEntries(kept)));
-		else forget(AGENT_DRAFTS_KEY);
-	});
-
-	$effect(() => {
-		// With the files in each box now, which nothing else keeps over a reload.
-		const kept = Object.entries(bringing).map(([id, sends]) => [
-			id,
-			{ ...sends, files: attaching.list(boxOf(id)).flatMap(({ name, size, path }) => (path ? [{ name, size, path }] : [])) }
-		]);
-		if (!restored) return;
-		if (kept.length) remember(BRINGING_KEY, JSON.stringify(Object.fromEntries(kept)));
-		else forget(BRINGING_KEY);
-	});
-
-	/** The agents' saved drafts; whatever is not a map of text is dropped. */
-	function savedAgentDrafts(): Record<string, string> {
-		try {
-			const saved: unknown = JSON.parse(rememberedText(AGENT_DRAFTS_KEY) || '{}');
-			if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return {};
-			return Object.fromEntries(Object.entries(saved).filter(([, draft]) => typeof draft === 'string'));
-		} catch {
-			return {};
+		for (const id of Object.keys(agentBoxes.kept)) {
+			void attaching.list(boxOf(id)).map((file) => file.path);
+			untrack(() => agentBoxes.sync(id));
 		}
-	}
+	});
 
-	/** Move the agent draft of controller `id` to the end of the controllers' draft, a blank line
-	 *  between when both have text; it is then gone, so it is never moved twice. Nothing is sent. */
+	/** Move what the agent box of controller `id` holds into the controllers' one: the text to its end, a
+	 *  blank line between when both have some, the files after its own. The agent box is then empty,
+	 *  so nothing is moved twice. Nothing is sent. */
 	function adoptDraft(id: string) {
 		// One on its way to it is cleared or left first (`settleBringing`).
-		if (!restored || agentSending[id] || bringing[id]) return;
-		const old = agentDrafts[id];
-		if (old === undefined) return;
+		if (!restored || agentSending[id] || agentBoxes.sends[id]) return;
+		const old = agentBoxes.take(id);
 		if (old) text = text ? `${text}\n\n${old}` : old;
-		delete agentDrafts[id];
+		attaching.move(boxOf(id), 'controllers');
 	}
 
 	async function setHidden(next: boolean) {
@@ -191,10 +161,10 @@
 		form.querySelector('textarea')?.focus();
 	}
 	/** The draft of `owner`, whose box it is: an agent's ID, or null for the controllers'. */
-	const read = (owner: string | null) => (owner === null ? text : (agentDrafts[owner] ?? ''));
+	const read = (owner: string | null) => (owner === null ? text : (agentBoxes.text[owner] ?? ''));
 	function write(owner: string | null, value: string) {
 		if (owner === null) text = value;
-		else agentDrafts[owner] = value;
+		else agentBoxes.write(owner, value);
 	}
 	const owner = $derived(agent?.id ?? closed?.id ?? null);
 	const draft = $derived(read(owner));
@@ -230,18 +200,22 @@
 	});
 	/** Why the closed agent whose page is open is not brought back by a message now; null when it is.
 	 *  With an event task, its page has the link. */
+	const closedResume = $derived(closed ? agentControl.resumeOf(closed) : null);
 	const closedBlocked = $derived.by(() => {
 		if (!closed) return null;
 		if (closed.eventWait) return EVENT_WAIT_REASON;
 		if (!closed.listed) return CLOSED_SEND_TEXT;
 		if (testDevice.view) return TEST_DEVICE_DENIED;
-		return closed.resume?.state === 'resuming' ? closedResumeText(closed.resume) : null;
+		return closedResume?.state === 'resuming' ? closedResumeText(closedResume) : null;
 	});
 	/** A 接回 of the closed agent whose page is open is under way; `closedUncertain`: whether it works is not known. */
-	const closedResuming = $derived(closed?.resume?.state === 'resuming');
-	const closedUncertain = $derived(closed?.resume?.state === 'resuming' && !!closed.resume.uncertain);
+	const closedResuming = $derived(closedResume?.state === 'resuming');
+	const closedUncertain = $derived(closedResume?.state === 'resuming' && !!closedResume.uncertain);
+	/** Boxes let go after a while, though still looked up: one that hcom never lists stays unsettled. */
+	let released = $state<Record<string, boolean>>({});
+	const locked = (id: string) => agentBoxes.sends[id] !== undefined && !released[id];
 	/** The open agent is back, and whether the message in its box brought it is being looked up. */
-	const settling = $derived(toAgent && agent !== undefined && bringing[agent.id] !== undefined);
+	const settling = $derived(toAgent && agent !== undefined && locked(agent.id));
 	const boxDisabled = $derived((toAgent && agentBlocked !== null) || (toClosed && closedBlocked !== null) || settling || testLocked !== null);
 	/** Whose turn the stop button interrupts, as the notice names it: the page's own agent or
 	 *  controller, never the one a typed `@name` picks; null when it is not in a turn. */
@@ -337,11 +311,21 @@
 		return () => removeEventListener('pointerdown', outside, true);
 	});
 
+	/** The files of a send are being looked for on the board. */
+	let checking = false;
 	async function submit() {
 		const from = owner;
 		const files = attachOwner;
 		const sentText = draft;
 		if (!filled) return;
+		if (attaching.list(files).length) {
+			if (checking) return;
+			checking = true;
+			await attaching.check(files);
+			checking = false;
+			// Another page or text by now: nothing is sent, and what was typed stays.
+			if (owner !== from || draft !== sentText) return;
+		}
 		const attached = attaching.ready(files);
 		if (!attached.ok) return toasts.show('failed', attached.reason);
 		const paths = attached.paths;
@@ -378,11 +362,11 @@
 	}
 
 	async function sendAgent(id: string, sentText: string, files: string, paths: string[]) {
-		if (agentSending[id] || agentBlocked || bringing[id]) return;
+		if (agentSending[id] || agentBlocked || locked(id)) return;
 		agentSending[id] = true;
 		const result = await agentControl.send(id, withAttachments(sentText, paths));
 		agentSending[id] = false;
-		if (result.ok && agentDrafts[id] === sentText) agentDrafts[id] = '';
+		if (result.ok && agentBoxes.text[id] === sentText) agentBoxes.write(id, '');
 		if (result.ok) attaching.sent(files, paths);
 		if (result.ok) {
 			sent++;
@@ -401,15 +385,16 @@
 		if (parsed && !parsed.ok) return toasts.show('failed', parsed.reason);
 		const choice = wakeChoice(status, model[id], effort[id]);
 		const attempt = { id: newId(), text: sentText, files: attaching.list(files).map(({ name, size, path }) => ({ name, size, path: path! })) };
-		bringing[id] = withAttempt(bringing[id], attempt, Date.now());
+		agentBoxes.send(id, attempt);
 		agentSending[id] = true;
-		const result = await agentControl.resumeClosed(id, { text: parsed ? parsed.text : whole, id: attempt.id, ...choice });
+		const result = await agentControl.resumeClosed(to, { text: parsed ? parsed.text : whole, id: attempt.id, ...choice });
 		agentSending[id] = false;
 		if (result.ok) {
 			for (const option of [model, effort, abandonable]) delete option[id];
 			if (result.reason) toasts.show('failed', result.reason);
 			return;
 		}
+		if (!result.unknown) agentBoxes.over(id, attempt.id);
 		if (result.abandon) {
 			abandonable[id] = result.abandon;
 			if (owner === id) optionsOpen = true;
@@ -417,40 +402,47 @@
 		toasts.show('failed', `${result.reason}（文字還在輸入框裡）`);
 	}
 
+	/** How often the record is looked at, and more seldom once that many looks did not settle it. */
 	const SETTLE_MS = 1_000;
-	/** How many looks at the record before the box is left as it is. */
 	const SETTLE_LOOKS = 30;
+	const SETTLE_SLOW_MS = 10_000;
 	const looking = new Set<string>();
+	const runs = (id: string) => agents.some((one) => one.inHerdr && one.id === id);
 	// Once Herdr runs an agent a message was sent to while closed.
 	$effect(() => {
-		for (const one of agents) if (one.inHerdr && one.id && bringing[one.id] && !looking.has(one.id)) void settleBringing(one.id);
+		for (const id of Object.keys(agentBoxes.sends)) if (runs(id) && !looking.has(id)) void settleBringing(id);
 	});
 	/** Clear the agent's box if its message is what brought it back and is still all it holds; else
-	 *  it stays, the user's to send. */
+	 *  it stays, the user's to send. Only the board's own record decides: one that cannot be read, or is
+	 *  not settled, is looked at again for as long as the agent runs. */
 	async function settleBringing(id: string) {
 		looking.add(id);
-		let back: ReturnType<typeof broughtBack> = 'waiting';
-		for (let looks = 0; looks < SETTLE_LOOKS && bringing[id]; looks++) {
-			await messaging.load(id);
-			if (!messaging.loadFailed[id] && bringing[id]) back = broughtBack(messaging.sent[id] ?? [], bringing[id]);
-			// Its request is still out: its entry may not be written yet.
-			if (back !== 'waiting' && (back || !agentSending[id])) break;
-			await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+		for (let looks = 1; agentBoxes.sends[id] && runs(id); looks++) {
+			const entries = await messaging.load(id);
+			// Another tab may have settled it, or this one's text have changed.
+			agentBoxes.sync(id);
+			const sends = agentBoxes.sends[id];
+			if (!sends) break;
+			const back = entries ? broughtBack(entries, sends) : 'waiting';
+			// With its request still out, its entry may not be written yet.
+			if (back === 'waiting' || (!back && agentSending[id])) {
+				if (looks === SETTLE_LOOKS) released[id] = true;
+				await new Promise((resolve) => setTimeout(resolve, looks < SETTLE_LOOKS ? SETTLE_MS : SETTLE_SLOW_MS));
+				continue;
+			}
+			const box = boxOf(id);
+			if (back && unedited(back, agentBoxes.text[id] ?? '', attaching.list(box).map((file) => file.path))) {
+				agentBoxes.take(id);
+				attaching.sent(box, back.files.map((file) => file.path));
+				if (agent?.id === id || target?.id === id) sent++;
+			} else agentBoxes.settled(id);
 		}
 		looking.delete(id);
-		const box = boxOf(id);
-		if (back && back !== 'waiting' && unedited(back, agentDrafts[id] ?? '', attaching.list(box).map((file) => file.path))) {
-			delete agentDrafts[id];
-			attaching.sent(box, back.files.map((file) => file.path));
-			if (agent?.id === id || target?.id === id) sent++;
-		}
-		delete bringing[id];
+		delete released[id];
+		if (!runs(id)) return;
 		agentSending[id] = false;
 		// Its page is the running controller's by now, written to from the controllers' draft.
-		if (adopt === id) {
-			adoptDraft(id);
-			attaching.move(box, 'controllers');
-		}
+		if (adopt === id) adoptDraft(id);
 	}
 
 	async function interrupt() {

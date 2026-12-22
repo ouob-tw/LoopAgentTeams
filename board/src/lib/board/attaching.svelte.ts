@@ -4,6 +4,7 @@
 // They are not kept across a reload, but for those sent to a closed agent (bringing.ts).
 import { request } from './api.ts';
 import { attachmentKind, attachmentUrl, CHUNK_BYTES, type AttachmentKind } from './attachments.ts';
+import type { KeptFile } from './bringing.ts';
 import { holdsUnsent } from './build-update.ts';
 import { holdsLoose } from './link-open.ts';
 
@@ -20,6 +21,9 @@ export interface Attachment {
 	path: string | null;
 	error: string | null;
 }
+
+/** An uploaded file the board no longer has. */
+const GONE_TEXT = '已不在主機上，請移除後重新附上。';
 
 /** Why a request failed, as the server worded it when it did. */
 function failure(result: { message: string; body?: unknown }, fallback: string): string {
@@ -38,6 +42,8 @@ class Attaching {
 	/** The paths to send, or why the message has to wait. */
 	ready(owner: string): { ok: true; paths: string[] } | { ok: false; reason: string } {
 		const list = this.list(owner);
+		const gone = list.find((file) => file.error === GONE_TEXT);
+		if (gone) return { ok: false, reason: `附件「${gone.name}」${GONE_TEXT}` };
 		if (list.some((file) => file.error)) return { ok: false, reason: '有附件上傳失敗，請先移除。' };
 		if (list.some((file) => !file.path)) return { ok: false, reason: '附件還在上傳，請稍候再送出。' };
 		return { ok: true, paths: list.map((file) => file.path as string) };
@@ -70,9 +76,24 @@ class Attaching {
 	}
 
 	/** Put files the board already has back in a box that lost them to a reload, shown from the board. */
-	restore(owner: string, files: { name: string; size: number; path: string }[]): void {
+	restore(owner: string, files: KeptFile[]): void {
+		if (!files.length) return;
 		const back = files.map(({ name, size, path }) => ({ key: ++this.#next, name, size, kind: attachmentKind(name), preview: attachmentUrl(path), received: size, path, error: null }));
 		this.byOwner[owner] = [...back, ...this.list(owner)];
+		void this.check(owner);
+	}
+
+	/** Mark the uploaded files the board no longer has (its upload folder was emptied), so their
+	 *  paths are never sent. One that cannot be told is left as it is. */
+	async check(owner: string): Promise<void> {
+		await Promise.all(
+			this.list(owner).map(async ({ key, path, error }) => {
+				if (!path || error) return;
+				const response = await fetch(attachmentUrl(path), { headers: { range: 'bytes=0-0' }, cache: 'no-store' }).catch(() => null);
+				void response?.body?.cancel();
+				if (response?.status === 404) this.#fail(owner, key, GONE_TEXT);
+			})
+		);
 	}
 
 	/** Move the files of one box to another's, after its own. */

@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
-import { BOARD_STARTED, CHROME, launchChrome, shot, TEST_MS, type Browser, type Tab } from '../browser.ts';
+import { BOARD_STARTED, CHROME, launchChrome, shot, Tab, TEST_MS, type Browser } from '../browser.ts';
 import { sleep, startFixture, until, type Fixture } from '../harness.ts';
 
 let fixture: Fixture;
@@ -56,6 +56,10 @@ const FITS = `document.documentElement.scrollWidth <= window.innerWidth`;
 async function open(session: string, width: number) {
 	browser = await launchChrome();
 	tab = browser.tab;
+	await show(session, width);
+}
+/** Load the closed agent's page in the tab at hand. */
+async function show(session: string, width: number) {
 	const [name, value] = cookie.split('=');
 	await tab.send('Network.setCookie', { name, value, url: fixture.url });
 	await tab.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: width < 761 });
@@ -77,6 +81,17 @@ async function attach() {
 	await tab.until(`document.querySelector('.dock .tray li')?.innerText.includes(' B')`, 'the file uploaded');
 }
 const TRAY = `document.querySelectorAll('.dock .tray li').length`;
+async function reload() {
+	await tab.eval('window.beforeReload = true');
+	await tab.send('Page.reload');
+	await tab.boardStarted({ started: `!window.beforeReload && ${BOARD_STARTED}`, what: 'the board to start again' });
+}
+/** Herdr and hcom run it, without the board having brought it back. */
+async function runsAgain(session: string, name: string) {
+	fixture.setHcom({ agents: [back(session, name)] });
+	setHerdr([session]);
+	await fixture.refresh(cookie);
+}
 const send = () => tab.eval(`${SEND}.click()`);
 const back = (session: string, name: string) => ({ name, session_id: session, status: 'listening', launch_context: { pane_id: `wA:p-${session}` } });
 
@@ -116,7 +131,7 @@ for (const width of [1280, 375]) {
 		await tab.until(`!!document.querySelector('.detail [data-agent="${session}"]')`, "the running agent's page", 15_000);
 		await tab.until(`${BOX}.value === '' && !${BOX}.disabled`, 'an empty box to write on in');
 		expect(resumes(session)).toEqual([['r', session, '--terminal', 'herdr', '--no-run-here', '--go', '--hcom-prompt', '把剩下的改完']]);
-		expect(await tab.eval(`(localStorage.getItem('lat-board-agent-drafts') ?? '').includes('把剩下的改完')`)).toBe(false);
+		expect(await tab.eval(`JSON.stringify({ ...localStorage }).includes('把剩下的改完')`)).toBe(false);
 		expect(tab.errors).toEqual([]);
 	}, TEST_MS);
 
@@ -165,10 +180,10 @@ for (const width of [1280, 375]) {
 	}, TEST_MS);
 }
 
-for (const width of [1280, 375]) for (const reload of [false, true]) {
-	test.skipIf(!CHROME)(`${width}px: one that hcom could not confirm says so, never 已送出, and when it does not show up its text and file are still in the box${reload ? ', also after a reload' : ', also after another page was open'}`, async () => {
-		const session = `s-lost-${width}-${reload}`;
-		await closed(session, `lost${width}${reload ? 'r' : ''}`);
+for (const width of [1280, 375]) for (const reloaded of [false, true]) {
+	test.skipIf(!CHROME)(`${width}px: one that hcom could not confirm says so, never 已送出, and when it does not show up its text and file are still in the box${reloaded ? ', also after a reload' : ', also after another page was open'}`, async () => {
+		const session = `s-lost-${width}-${reloaded}`;
+		await closed(session, `lost${width}${reloaded ? 'r' : ''}`);
 		await open(session, width);
 		await attach();
 		await type('只做一次');
@@ -178,12 +193,10 @@ for (const width of [1280, 375]) for (const reload of [false, true]) {
 		await tab.until(`${CONTROLS}.includes('已開始接回，結果尚未確定，請到 Herdr 分頁查看')`, 'the uncertain state');
 		expect(await tab.eval(`${BOX}.disabled && ${BOX}.value === '只做一次' && ${TRAY} === 1 && document.querySelector('.dock .tray .remove').disabled`)).toBe(true);
 		expect(await tab.eval(FITS)).toBe(true);
-		if (!reload) await shot(tab, `closed-agent-uncertain-${width}`);
+		if (!reloaded) await shot(tab, `closed-agent-uncertain-${width}`);
 		expect(await tab.eval(`window.sentShown`)).toBe(false);
-		if (reload) {
-			await tab.eval('window.beforeReload = true');
-			await tab.send('Page.reload');
-			await tab.boardStarted({ started: `!window.beforeReload && ${BOARD_STARTED}`, what: 'the board to start again' });
+		if (reloaded) {
+			await reload();
 		} else {
 			await tab.eval(`history.back()`);
 			await tab.until(`!document.querySelector('.detail [data-closed-agent]')`, 'another page');
@@ -198,22 +211,20 @@ for (const width of [1280, 375]) for (const reload of [false, true]) {
 		await tab.until(`!!document.querySelector('dialog[open] img')`, 'the preview');
 		await tab.eval(`document.querySelector('dialog[open]').close()`);
 		expect(await tab.eval(FITS)).toBe(true);
-		if (!reload) await shot(tab, `closed-agent-delayed-failure-${width}`);
+		if (!reloaded) await shot(tab, `closed-agent-delayed-failure-${width}`);
 
 		// Sent again: refused, not made twice, until the earlier one is given up.
 		await send();
 		await tab.until(`document.querySelector('.dock .popup')?.innerText.includes('放棄前一次接回')`, 'the offer to give the earlier one up');
 		expect(resumes(session)).toHaveLength(1);
-		if (width === 375 || reload) {
+		if (width === 375 || reloaded) {
 			// It shows up after all: what it was sent is not left to be sent twice, unless edited since.
-			if (reload) await type('只做一次，改過了');
-			fixture.setHcom({ agents: [back(session, `lost${width}${reload ? 'r' : ''}`)] });
-			setHerdr([session]);
-			await fixture.refresh(cookie);
+			if (reloaded) await type('只做一次，改過了');
+			await runsAgain(session, `lost${width}${reloaded ? 'r' : ''}`);
 			await tab.until(`!!document.querySelector('.detail [data-agent="${session}"]') && !${BOX}.disabled`, "the running agent's page", 15_000);
-			expect(await tab.eval(`${BOX}.value`)).toBe(reload ? '只做一次，改過了' : '');
-			expect(await tab.eval(TRAY)).toBe(reload ? 1 : 0);
-			expect(await tab.eval(`localStorage.getItem('lat-board-bringing-back')`)).toBeNull();
+			expect(await tab.eval(`${BOX}.value`)).toBe(reloaded ? '只做一次，改過了' : '');
+			expect(await tab.eval(TRAY)).toBe(reloaded ? 1 : 0);
+			expect(await tab.eval(`(localStorage.getItem('lat-board-agent-box:${session}') ?? '').includes('attempts":[{')`)).toBe(false);
 			expect(resumes(session)).toHaveLength(1);
 			return;
 		}
@@ -244,3 +255,108 @@ test.skipIf(!CHROME)('接回 without a message after a failed send leaves the te
 	await tab.until(`!!document.querySelector('.detail [data-agent="${session}"]') && !${BOX}.disabled`, 'the running agent', 15_000);
 	expect(await tab.eval(`${BOX}.value`)).toBe('還沒送到');
 }, TEST_MS);
+
+test.skipIf(!CHROME)("two tabs open before either sends: each one's failed draft and file outlive the other's sends and a reload, and a sent one does not come back", async () => {
+	const [one, two] = ['s-tab-one', 's-tab-two'];
+	await closed(one, 'tabone');
+	await closed(two, 'tabtwo');
+	await open(one, 1280);
+	const first = tab;
+	const second = await Tab.open(browser!.debugPort);
+	try {
+		tab = second;
+		await show(two, 1280);
+		fixture.setHcom({ agents: [], exit: 1, stderr: 'no saved conversation' });
+		for (const [at, session, text] of [[first, one, '給第一個'], [second, two, '給第二個']] as const) {
+			tab = at;
+			await tab.send('Page.bringToFront');
+			await attach();
+			await type(text);
+			await send();
+			await tab.until(`${CONTROLS}.includes('接回失敗') && !${BOX}.disabled`, `the failure of ${session}`);
+		}
+		tab = first;
+		await tab.send('Page.bringToFront');
+		await reload();
+		await tab.until(`${BOX}?.value === '給第一個' && ${TRAY} === 1`, 'the first draft and its file after the second one was sent');
+
+		// Brought back from the first tab: gone in both, and the second tab's typing does not write it back.
+		fixture.setHcom({ agents: [], resumed: back(one, 'tabone') });
+		await tab.until(`!${SEND}.disabled`, 'the send button ready');
+		await send();
+		await tab.until(`!!document.querySelector('.detail [data-agent="${one}"]') && ${BOX}.value === '' && ${TRAY} === 0 && !${BOX}.disabled`, 'the first one back', 15_000);
+		tab = second;
+		await tab.send('Page.bringToFront');
+		await type('給第二個，改過了');
+		const saved = `Object.fromEntries(Object.entries(localStorage).filter(([key]) => key.startsWith('lat-board-agent-box:')).map(([key, raw]) => [key.slice(20), JSON.parse(raw).text]))`;
+		expect(await tab.eval<object>(saved)).toEqual({ [two]: '給第二個，改過了' });
+		await reload();
+		await tab.until(`${BOX}?.value === '給第二個，改過了' && ${TRAY} === 1`, 'the second draft and its file');
+	} finally {
+		second.close();
+	}
+}, TEST_MS + 30_000);
+
+for (const text of ['給主控的話', '']) {
+	test.skipIf(!CHROME)(`a closed controller brought back elsewhere while its page was left: ${text ? 'text and file' : 'a file without text'} go to its running page's box`, async () => {
+		const session = `s-away-${text ? 'both' : 'file'}`;
+		const name = text ? 'awayboth' : 'awayfile';
+		fixture.list([fixture.bound('lat', name, { session_id: session })]);
+		fixture.report(session, { tag: 'DONE', hcom_name: name, summary: '完成了' });
+		await closed(session, name);
+		await open(session, 1280);
+		await attach();
+		if (text) await type(text);
+		fixture.setHcom({ agents: [], exit: 1, stderr: 'no saved conversation' });
+		await tab.until(`!${SEND}.disabled`, 'the send button ready');
+		await send();
+		await tab.until(`${CONTROLS}.includes('接回失敗') && !${BOX}.disabled`, 'the failure');
+		await tab.eval(`history.back()`);
+		await tab.until(`!document.querySelector('.detail [data-closed-agent]')`, 'another page');
+		await runsAgain(session, name);
+		// Looked up and found not to be this message's doing, with its page not open, and over a reload.
+		await tab.until(`JSON.parse(localStorage.getItem('lat-board-agent-box:${session}') ?? '{}').attempts?.length === 0`, 'the outcome looked up', 15_000);
+		await tab.send('Page.navigate', { url: `${fixture.url}/?agent=${session}` });
+		await tab.boardStarted();
+		await tab.until(`!document.querySelector('.detail [data-closed-agent]') && ${BOX}?.value === ${JSON.stringify(text)} && ${TRAY} === 1`, 'the draft and the file in the controllers\' box', 15_000);
+		expect(await tab.eval(`localStorage.getItem('lat-board-agent-box:${session}')`)).toBeNull();
+		expect(resumes(session)).toHaveLength(1);
+		await tab.eval(`document.querySelector('.dock .tray .remove').click()`);
+		await type('x');
+		await tab.eval(`(() => { const box = ${BOX}; box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+	}, TEST_MS);
+}
+
+test.skipIf(!CHROME)('a file the host no longer has is said so and never sent', async () => {
+	const session = 's-nofile';
+	await closed(session, 'nofile');
+	await open(session, 1280);
+	await attach();
+	await type('看這張圖');
+	fixture.setHcom({ agents: [], exit: 1, stderr: 'no saved conversation' });
+	await send();
+	await tab.until(`${CONTROLS}.includes('接回失敗') && !${BOX}.disabled`, 'the failure');
+	rmSync(join(fixture.dir, 'uploads'), { recursive: true, force: true });
+	await send();
+	await tab.until(`${TOASTS}.includes('已不在主機上，請移除後重新附上')`, 'the notice');
+	await reload();
+	await tab.until(`document.querySelector('.dock .tray li')?.innerText.includes('已不在主機上')`, 'the file marked after a reload');
+	expect(await tab.eval(`${BOX}.value`)).toBe('看這張圖');
+	expect(resumes(session)).toHaveLength(1);
+}, TEST_MS);
+
+test.skipIf(!CHROME)('from the press on the box is locked and reads 接回中, though the board has not said so; a record that cannot be read at first is asked again', async () => {
+	const session = 's-slow';
+	await closed(session, 'slow');
+	await open(session, 1280);
+	await type('馬上鎖住');
+	await tab.eval(`(() => { const real = window.fetch; window.failed = 0; window.fetch = (input, init) => { if (String(input).startsWith('/api/messages?') && window.failed < 3) { window.failed++; return Promise.resolve(new Response('{}', { status: 500 })); } return real(input, init); }; })()`);
+	// Every list of hcom takes long: no snapshot tells of the resume for a while.
+	fixture.setHcom({ agents: [], listDelayMs: 1_500, resumed: back(session, 'slow') });
+	const now = await tab.eval(`new Promise((done) => { ${SEND}.click(); setTimeout(() => done({ locked: ${BOX}.disabled, row: ${CONTROLS}, spin: !!document.querySelector('.dock .send [aria-label="送出中"]') }), 150); })`);
+	expect(now).toMatchObject({ locked: true, spin: true });
+	expect((now as { row: string }).row).toContain('接回中，等它出現在 Herdr…');
+	await tab.until(`!!document.querySelector('.detail [data-agent="${session}"]') && ${BOX}.value === '' && !${BOX}.disabled`, 'back, the box empty', 30_000);
+	expect(await tab.eval(`window.failed`)).toBe(3);
+	expect(resumes(session)).toHaveLength(1);
+}, TEST_MS + 20_000);

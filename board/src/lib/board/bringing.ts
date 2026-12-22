@@ -18,6 +18,8 @@ export interface Attempt {
 	id: string;
 	text: string;
 	files: KeptFile[];
+	/** The board answered that it did not bring the agent back. */
+	over?: true;
 }
 
 /** What is known of one agent's sends, oldest first, since it was last seen running. */
@@ -30,10 +32,12 @@ export interface Bringing {
 /** How many attempts are kept: an earlier one may be what shows up after a later one was refused. */
 const ATTEMPTS_KEPT = 5;
 
-export const withAttempt = (before: Bringing | undefined, attempt: Attempt, now: number): Bringing => ({
-	at: now,
-	attempts: [...(before?.attempts ?? []), attempt].slice(-ATTEMPTS_KEPT)
-});
+/** With one more attempt; past the limit the oldest that is over goes first. */
+export function withAttempt(before: Bringing | undefined, attempt: Attempt, now: number): Bringing {
+	const attempts = [...(before?.attempts ?? []), attempt];
+	if (attempts.length > ATTEMPTS_KEPT) attempts.splice(Math.max(0, attempts.findIndex((one) => one.over)), 1);
+	return { at: now, attempts };
+}
 
 /** What the board's record of the session, newest first, says now that Herdr runs it: the attempt
  *  that brought it back; `waiting` while that is not settled; null when none of these did. */
@@ -48,22 +52,45 @@ export function broughtBack(entries: SentEntry[], { attempts }: Bringing): Attem
 export const unedited = (attempt: Attempt, text: string, paths: (string | null)[]): boolean =>
 	text === attempt.text && paths.length === attempt.files.length && attempt.files.every((file) => paths.includes(file.path));
 
-export type SavedBringing = Record<string, Bringing & { files: KeptFile[] }>;
+/** One agent's box as this browser keeps it, under a key of its own: a tab writes no other agent's.
+ *  Files are kept only once sent to it while closed. */
+export interface SavedBox extends Bringing {
+	text: string;
+	files: KeptFile[];
+}
+export const EMPTY_BOX: SavedBox = { text: '', files: [], at: 0, attempts: [] };
 
 const isFile = (file: any): file is KeptFile => typeof file?.name === 'string' && typeof file.size === 'number' && typeof file.path === 'string';
 const isAttempt = (one: any): one is Attempt => typeof one?.id === 'string' && typeof one.text === 'string' && Array.isArray(one.files) && one.files.every(isFile);
 
-/** The saved sends with the files in each box then, without those too old for a 接回; whatever is
- *  not in that form is dropped. */
-export function savedBringing(saved: string, now: number): SavedBringing {
+/** A saved box; its sends and files are left out once too old for a 接回, or not in that form. */
+export function readBox(raw: string | null, now: number): SavedBox {
 	try {
-		const all: Record<string, any> = JSON.parse(saved || '{}');
-		return Object.fromEntries(
-			Object.entries(all).filter(
-				([, one]) => typeof one?.at === 'number' && now - one.at < CLOSED_KEEP_MS && Array.isArray(one.attempts) && one.attempts.every(isAttempt) && Array.isArray(one.files) && one.files.every(isFile)
-			)
-		);
+		const { text, files, at, attempts } = JSON.parse(raw ?? '{}');
+		const box = { ...EMPTY_BOX, text: typeof text === 'string' ? text : '' };
+		const usable = typeof at === 'number' && now - at < CLOSED_KEEP_MS && Array.isArray(attempts) && attempts.every(isAttempt) && Array.isArray(files) && files.every(isFile);
+		return usable ? { ...box, files, at, attempts } : box;
 	} catch {
-		return {};
+		return EMPTY_BOX;
 	}
+}
+
+/** How a box is saved; null when it holds nothing. */
+export const writeBox = ({ text, files, at, attempts }: SavedBox): string | null =>
+	text || files.length || attempts.length ? JSON.stringify({ text, ...(files.length || attempts.length ? { files, at, attempts } : {}) }) : null;
+
+/** This tab's box after another tab saved `theirs` over `seen`, the one both had: what this tab
+ *  changed since stays, everything else is theirs, so nothing cleared there comes back. */
+export function mergeBox(mine: SavedBox, seen: SavedBox, theirs: SavedBox): SavedBox {
+	const has = (files: KeptFile[], file: KeptFile) => files.some((one) => one.path === file.path);
+	const knows = (attempts: Attempt[], attempt: Attempt) => attempts.some((one) => one.id === attempt.id);
+	return {
+		text: mine.text === seen.text ? theirs.text : mine.text,
+		files: [
+			...theirs.files.filter((file) => !has(seen.files, file) || has(mine.files, file)),
+			...mine.files.filter((file) => !has(seen.files, file) && !has(theirs.files, file))
+		],
+		at: Math.max(mine.at, theirs.at),
+		attempts: [...theirs.attempts, ...mine.attempts.filter((one) => !knows(seen.attempts, one) && !knows(theirs.attempts, one))]
+	};
 }

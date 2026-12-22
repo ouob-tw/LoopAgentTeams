@@ -41,8 +41,8 @@ export const COMMAND_DRAFT_KEY = 'lat-board-command-draft';
 
 /** The same for each agent's own draft, as JSON from agent ID to text. */
 export const AGENT_DRAFTS_KEY = 'lat-board-agent-drafts';
-/** Messages sent to closed agents whose outcome is not known yet (bringing.ts). */
-export const BRINGING_KEY = 'lat-board-bringing-back';
+/** Before an agent's session ID: its box (agent-boxes.svelte.ts). The key above is an earlier build's, moved here. */
+export const AGENT_BOX_PREFIX = 'lat-board-agent-box:';
 
 /** Which list the middle column shows: the inbox, or the Herdr 分頁. */
 export const MIDDLE_TAB_KEY = 'lat-board-middle-tab';

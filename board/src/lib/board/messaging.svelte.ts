@@ -15,6 +15,8 @@ export interface Outcome {
 	reason: string | null;
 	/** After a refused wake: the open resume attempt the user may give up. */
 	abandon?: string | null;
+	/** No usable answer came: it may have been done. */
+	unknown?: true;
 	/** A permission pick only: the agent was restarted for it (a switch or a relink), not switched in place. */
 	restarted?: boolean;
 }
@@ -32,17 +34,20 @@ class Messaging {
 	/** The latest load started per controller; an older one that answers later is dropped. */
 	#loads: Record<string, number> = {};
 
-	async load(controllerId: string): Promise<void> {
+	/** The log as this read had it, also when a newer read has taken over what is shown; null when it
+	 *  could not be read. */
+	async load(controllerId: string): Promise<SentEntry[] | null> {
 		const load = (this.#loads[controllerId] = (this.#loads[controllerId] ?? 0) + 1);
 		const result = await request<{ entries?: SentEntry[]; logError?: string | null }>(`/api/messages?controller=${encodeURIComponent(controllerId)}`);
-		if (!result.ok && result.unpaired) return;
+		if (!result.ok && result.unpaired) return null;
 		// A failure is reported below, unless a newer load has taken over.
 		const entries = result.ok ? result.value.entries : undefined;
 		const logError = result.ok ? (result.value.logError ?? null) : null;
-		if (load !== this.#loads[controllerId]) return;
+		if (load !== this.#loads[controllerId]) return entries ?? null;
 		if (entries) this.sent[controllerId] = entries;
 		this.logError[controllerId] = entries ? logError : null;
 		this.loadFailed[controllerId] = !entries;
+		return entries ?? null;
 	}
 
 	#unknown(controllerId: string): Outcome {

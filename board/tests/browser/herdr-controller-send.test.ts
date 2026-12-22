@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import type { SentEntry } from '../../src/lib/board/answers.ts';
-import { AGENT_DRAFTS_KEY, COMMAND_DRAFT_KEY } from '../../src/lib/board/prefs.ts';
+import { AGENT_BOX_PREFIX, AGENT_DRAFTS_KEY, COMMAND_DRAFT_KEY } from '../../src/lib/board/prefs.ts';
 import { DAY, jsonLines, NODE, question, sleep, startFixture, type Fixture } from '../harness.ts';
 import { CHROME, launchChrome, TEST_MS, type Browser, type Tab } from '../browser.ts';
 
@@ -695,8 +695,9 @@ for (const width of [1280, 390]) {
 test.skipIf(!CHROME)("a draft typed to a controller as an agent before is taken into the empty controllers' draft once", async () => {
 	await visit(1280, '?agent=s-lead', { [AGENT_DRAFTS_KEY]: JSON.stringify({ 's-lead': '升級前的話', 's-plain': '別人的話' }) });
 	await tab.until(`${pageOf('lat')} && document.querySelector(${JSON.stringify(BOX)})?.value === '升級前的話'`, 'the old draft taken in');
-	await until(async () => JSON.parse((await stored(AGENT_DRAFTS_KEY)) ?? '{}')['s-lead'] === undefined, 'the old draft gone');
-	expect(JSON.parse((await stored(AGENT_DRAFTS_KEY))!)).toEqual({ 's-plain': '別人的話' });
+	await until(async () => (await stored(`${AGENT_BOX_PREFIX}s-lead`)) === null, 'the old draft gone');
+	expect(await stored(AGENT_DRAFTS_KEY)).toBeNull();
+	expect(JSON.parse((await stored(`${AGENT_BOX_PREFIX}s-plain`))!)).toEqual({ text: '別人的話' });
 	expect(await stored(COMMAND_DRAFT_KEY)).toBe('升級前的話');
 	// Read back after a reload: not taken in twice.
 	await tab.navigate(`${fixture.url}/?agent=s-lead`);
@@ -711,7 +712,7 @@ test.skipIf(!CHROME)("a draft typed to a controller as an agent before is taken 
 test.skipIf(!CHROME)("with text in both, the old draft goes after the controllers' draft, a blank line between, once", async () => {
 	await visit(1280, '?agent=s-lead', { [COMMAND_DRAFT_KEY]: '共用的話', [AGENT_DRAFTS_KEY]: JSON.stringify({ 's-lead': '升級前的話' }) });
 	await tab.until(`${pageOf('lat')} && document.querySelector(${JSON.stringify(BOX)})?.value === '共用的話\\n\\n升級前的話'`, 'both drafts joined');
-	await until(async () => (await stored(AGENT_DRAFTS_KEY)) === null, 'the old draft gone');
+	await until(async () => (await stored(`${AGENT_BOX_PREFIX}s-lead`)) === null && (await stored(AGENT_DRAFTS_KEY)) === null, 'the old draft gone');
 	await tab.navigate(`${fixture.url}/?agent=s-lead`);
 	await started();
 	await tab.until(pageOf('lat'), "the controller's page again");
@@ -732,7 +733,8 @@ test.skipIf(!CHROME)("opened from the list, each controller's old draft is taken
 	await tab.until(`${pageOf('lat')} && document.querySelector(${JSON.stringify(BOX)})?.value === '給 lead 的舊話'`, "lead's old draft taken in");
 	await openFromList('s-gone');
 	await tab.until(`${pageOf('dusk')} && document.querySelector(${JSON.stringify(BOX)})?.value === '給 lead 的舊話\\n\\n給 gone 的舊話'`, "gone's old draft after it");
-	await until(async () => JSON.stringify(JSON.parse((await stored(AGENT_DRAFTS_KEY)) ?? '{}')) === JSON.stringify({ 's-plain': '別人的話' }), 'only the agent draft left');
+	await until(async () => (await stored(`${AGENT_BOX_PREFIX}s-lead`)) === null && (await stored(`${AGENT_BOX_PREFIX}s-gone`)) === null, 'only the agent draft left');
+	expect(JSON.parse((await stored(`${AGENT_BOX_PREFIX}s-plain`))!)).toEqual({ text: '別人的話' });
 	// Back and forth: nothing taken in again, and the agent keeps its own.
 	await openFromList('s-lead');
 	await tab.until(pageOf('lat'), "lead's page again");

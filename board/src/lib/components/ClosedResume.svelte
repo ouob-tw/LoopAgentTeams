@@ -39,14 +39,15 @@
 	let abandonable = $state<Record<string, string>>({});
 
 	const id = $derived(agent.id);
-	const busy = $derived(asking[id] || agent.resume?.state === 'resuming');
+	const resume = $derived(agentControl.resumeOf(agent));
+	const busy = $derived(asking[id] || resume?.state === 'resuming');
 	const controller = $derived(controllers.find((candidate) => candidate.id === id));
 
-	async function resume(agent: ClosedAgent) {
+	async function bringBack(agent: ClosedAgent) {
 		const id = agent.id;
 		const wake = agent.controller ? wakeChoice(switching.status[id], model[id], effort[id]) : {};
 		asking[id] = true;
-		const outcome = await agentControl.resumeClosed(id, wake);
+		const outcome = await agentControl.resumeClosed(agent, wake);
 		delete asking[id];
 		if (agent.controller) void messaging.load(id);
 		if (outcome.ok) {
@@ -72,8 +73,8 @@
 </script>
 
 <section class="controls" aria-label="操作">
-	{#if agent.resume}
-		<p class={agent.resume.state === 'failed' ? 'failed' : 'progress'}>{closedResumeText(agent.resume)}</p>
+	{#if resume}
+		<p class={resume.state === 'failed' ? 'failed' : 'progress'}>{closedResumeText(resume)}</p>
 	{/if}
 	{#if agent.eventWait}
 		<!-- Only its event task brings it back; the server refuses the rest too. -->
@@ -87,7 +88,7 @@
 			disabled={busy || testDevice.view !== null}
 			aria-expanded={agent.controller ? !!waking[id] : undefined}
 			title={agent.controller ? '以主控喚醒接回，先選喚醒選項' : '接回同一段對話，開在原工作區的新分頁'}
-			onclick={() => (agent.controller ? toggleWake() : void resume(agent))}>{busy ? '接回中…' : '接回'}</button
+			onclick={() => (agent.controller ? toggleWake() : void bringBack(agent))}>{busy ? '接回中…' : '接回'}</button
 		>
 	</div>
 	{#if abandonable[id]}
@@ -101,7 +102,7 @@
 			<div class="pills">
 				<ModelPicker {controller} chosen={{ model: model[id] ?? '', effort: effort[id] ?? '' }} onchoose={(kind, value) => ((kind === 'model' ? model : effort)[id] = value)} />
 			</div>
-			<button type="button" data-action="wake" disabled={busy} onclick={() => void resume(agent)}>{busy ? '接回中…' : '喚醒接回'}</button>
+			<button type="button" data-action="wake" disabled={busy} onclick={() => void bringBack(agent)}>{busy ? '接回中…' : '喚醒接回'}</button>
 		</div>
 	{/if}
 	{/if}

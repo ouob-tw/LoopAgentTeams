@@ -10,7 +10,6 @@ import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
 import { AGENT_HCOM_UNKNOWN_REASON } from '../../src/lib/board/agent-actions.ts';
 import { AGENT_FIXED_MODEL_REASON, AGENT_HCOM_UNKNOWN_SWITCH_REASON, AGENT_NOT_LINKED_SWITCH_REASON, LOCK_UNKNOWN_TEXT } from '../../src/lib/board/models.ts';
 import { BYPASS_RESTART_NOTE, PERMISSION_NOT_LINKED_REASON } from '../../src/lib/board/permissions.ts';
-import { AGENT_DRAFTS_KEY } from '../../src/lib/board/prefs.ts';
 import { moveFakeWorkspace, NODE, sleep, startFixture, type Fixture } from '../harness.ts';
 
 
@@ -1001,7 +1000,7 @@ test.skipIf(!CHROME)('text typed for one agent stays with it: another agent open
 		await tab.until(shown('s-plain'), 'the first agent again');
 		expect(await boxText()).toBe('只給 plain 的話');
 		// Herdr answers the send meanwhile: the other one's text, kept until then, goes.
-		await tab.until(`!(localStorage.getItem(${JSON.stringify(AGENT_DRAFTS_KEY)}) ?? '').includes('給 other 的話')`, "the other agent's send answered");
+		await tab.until(`!JSON.stringify({ ...localStorage }).includes('給 other 的話')`, "the other agent's send answered");
 		expect(herdrCalls()).toEqual([['agent', 'prompt', 'wB:p-s-other', '給 other 的話']]);
 		expect(await boxText()).toBe('只給 plain 的話');
 

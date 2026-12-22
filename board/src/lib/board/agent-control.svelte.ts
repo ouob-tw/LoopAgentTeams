@@ -3,13 +3,16 @@
 // time of sending text, interrupting, closing, pausing or resuming its HCOM link, or switching.
 import type { AgentAction, AgentActionResponse, WorkspaceContents } from './agent-actions.ts';
 import { request } from './api.ts';
-import type { ClosedResumeResponse } from './closed-agents.ts';
+import type { ClosedAgent, ClosedResume, ClosedResumeResponse } from './closed-agents.ts';
 import type { Outcome } from './messaging.svelte.ts';
 import type { AgentModelStatus, ModelChoice, SwitchResponse, SwitchView } from './models.ts';
 import type { PermissionStatus } from './permissions.ts';
 
 /** No answer came back, so the action may or may not have been done. */
 const UNKNOWN_OUTCOME = '沒有收到看板伺服器的回應，不確定有沒有執行；再試之前請先看操作紀錄。';
+
+/** How long a started 接回 reads as under way without the board saying so. */
+const ASKED_KEPT_MS = 10_000;
 
 class AgentControl {
 	/** Operation record by session ID, newest first; an agent is missing until its record is loaded. */
@@ -61,13 +64,13 @@ class AgentControl {
 		});
 		if (!result.ok && result.kind === 'network') {
 			if (agentId !== null) void this.load(agentId);
-			return { ok: false, reason: UNKNOWN_OUTCOME };
+			return { ok: false, reason: UNKNOWN_OUTCOME, unknown: true };
 		}
 		if (!result.ok && result.unpaired) return { ok: false, reason: '這台裝置已不是登入狀態，沒有執行。' };
 		const answer = (result.ok ? result.value : result.body) as AgentActionResponse | SwitchResponse | ClosedResumeResponse | null | undefined;
 		if (!result.ok && result.status === 400) return { ok: false, reason: '看板伺服器不接受這個請求，沒有執行。' };
 		if (agentId !== null) void this.load(agentId);
-		if (typeof answer?.ok !== 'boolean') return { ok: false, reason: UNKNOWN_OUTCOME };
+		if (typeof answer?.ok !== 'boolean') return { ok: false, reason: UNKNOWN_OUTCOME, unknown: true };
 		const logNote = answer.logError ? `（送出紀錄寫入失敗：${answer.logError}）` : '';
 		const abandon = answer && 'abandon' in answer ? answer.abandon : null;
 		// A switch's entry has the settings it went to; a relink is an action of its own.
@@ -168,8 +171,24 @@ class AgentControl {
 
 	/** Bring back a closed agent of the 已關閉 section, a controller with its wake's options; its
 	 *  row shows how it goes on. */
-	resumeClosed(agentId: string, wake: object): Promise<Outcome> {
-		return this.#post('/api/agents/closed/resume', agentId, wake);
+	async resumeClosed(agent: Pick<ClosedAgent, 'id'> & { resume?: ClosedResume | null }, wake: object): Promise<Outcome> {
+		const { id } = agent;
+		const asked = { prior: agent.resume?.time ?? null };
+		this.#asked[id] = asked;
+		const outcome = await this.#post('/api/agents/closed/resume', id, wake);
+		// Once it started, the board's own word for it may still be on its way.
+		setTimeout(() => this.#asked[id]?.prior === asked.prior && delete this.#asked[id], outcome.ok ? ASKED_KEPT_MS : 0);
+		return outcome;
+	}
+
+	/** 接回s this page asked for, with the time of what the row said before. */
+	#asked = $state<Record<string, { prior: string | null }>>({});
+
+	/** How the closed agent's 接回 stands: under way from the press on, until the board says more. */
+	resumeOf(agent: Pick<ClosedAgent, 'id'> & { resume?: ClosedResume | null }): ClosedResume | null {
+		const asked = this.#asked[agent.id];
+		if (asked && (agent.resume?.time ?? null) === asked.prior) return { state: 'resuming', time: '' };
+		return agent.resume ?? null;
 	}
 
 	/** Give up the open switch as a whole, after the user confirmed it. */

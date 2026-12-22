@@ -7,6 +7,7 @@
 	// with no launch record) and 主控開的; each shows its count, and 我開的 is open first.
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import { folderName, lastSegment } from '#lib/board/agents.ts';
+	import { agentControl } from '#lib/board/agent-control.svelte.ts';
 	import { closedResumeText, CLOSED_TABS, closedGroups, closedTab, stoppedText, type ClosedList, type ClosedTab } from '#lib/board/closed-agents.ts';
 	import StatusMark from './StatusMark.svelte';
 
@@ -92,6 +93,7 @@
 			{#each groups as group (group.label)}
 				<p class="age">{group.label}</p>
 				{#each group.agents as agent (agent.id)}
+					{@const resume = agentControl.resumeOf(agent)}
 					<button type="button" class="row" class:current={agent.id === currentId} data-closed={agent.id} onclick={() => onopen(agent.id)}>
 						<span class="who">
 							<strong class="tab" title={agent.tab ? undefined : `@${agent.hcomName}`}>{agent.tab ?? `@${lastSegment(agent.hcomName)}`}</strong>
@@ -104,8 +106,8 @@
 							<span title="原工作區">{agent.workspaceLabel ?? agent.workspace}</span>
 							<time datetime={agent.stoppedAt}>{stoppedText(agent.stoppedAt, now, closed.timeZone)}</time>
 						</span>
-						{#if agent.resume}
-							<span class={agent.resume.state === 'failed' ? 'failed' : 'progress'}>{closedResumeText(agent.resume)}</span>
+						{#if resume}
+							<span class={resume.state === 'failed' ? 'failed' : 'progress'}>{closedResumeText(resume)}</span>
 						{/if}
 					</button>
 				{/each}
