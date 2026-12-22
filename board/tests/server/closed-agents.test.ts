@@ -332,6 +332,12 @@ test("a closed controller is marked, and its 接回 is the controller's wake wit
 	expect(back).toMatchObject({ agentId: 's-lead', ok: true, route: 'hcom' });
 	expect(back.text).toContain('以主控喚醒接回');
 	expect(await ids()).toEqual([]);
+	// The wake gives its new tab back the name the tab had before it closed (#1001).
+	const calls = await until(() => {
+		const all = readFileSync(join(fixture.dir, 'herdr-calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+		return all.some((call) => call[0] === 'tab' && call[1] === 'rename') ? all : null;
+	}, 10_000, 'the new tab renamed');
+	expect(calls.filter((call: string[]) => call[0] === 'tab' && call[1] === 'rename')).toHaveLength(1);
 });
 
 test("a closed controller's 接回 may go without a message, and a failed one stays on the row", async () => {

@@ -37,13 +37,13 @@ import type { Board } from './board.ts';
 import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { findAgent, listAgents, resumeAgent, storedLaunchArgs, type AgentList, type HcomAgent } from './hcom.ts';
 import { runningIn } from './appear.ts';
-import { chooseWorkspace, listHerdrAgents, paneExists, tabToFront, type HerdrAgent } from './herdr.ts';
+import { chooseWorkspace, listHerdrAgents, paneExists, paneTab, restoreTabLabel, tabToFront, type HerdrAgent } from './herdr.ts';
 import { moveToFront } from './launch.ts';
 import { forClient, inject, queued, typedText } from './send.ts';
 import { modelLock, readCurrent } from './helper.ts';
 import { appendTo, readLines } from './sent-log.ts';
 import { appendWake, WAKE } from './wake-record.ts';
-import { appendPane, appendResult, closeResume, openResume, resumedIn, type ResumeResult } from './resume-record.ts';
+import { appendPane, appendResult, appendTabError, closeResume, openResume, resumedIn, type ResumeResult } from './resume-record.ts';
 import { openSwitch } from './switch-record.ts';
 import { runsWithoutHooks } from './model.ts';
 import { clientGone } from './process-hooks.ts';
@@ -303,6 +303,8 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 	}
 	// The board's reads leave its tab to this request from now on (`toFront`).
 	fronting.add(entry.id);
+	// Read before hcom runs: the board's record of its tab follows the new tab's default name after.
+	const tabLabel = board.seenAgent(entry.controllerId)?.tab ?? null;
 	const resumed = await resumeAgent(board.config, {
 		sessionId: entry.controllerId,
 		herdrWorkspace: workspace.id,
@@ -335,7 +337,7 @@ export async function resume(board: Board, controller: Pick<Controller, 'workspa
 		// The attempt stays open as logged; the next wake checks it like any other open one.
 		return { abandon: null, logged: true, logError: (error as Error).message };
 	}
-	toFront(board, entry, resumed.outcome !== 'failed');
+	toFront(board, entry, resumed.outcome !== 'failed', entry.switchId ? null : tabLabel);
 	return { abandon: null, logged: true, logError: null };
 }
 
@@ -351,14 +353,24 @@ const fronting = new Set<string>();
  * do not move the tab again. A model switch's client back in the shell held in its old tab
  * (`holdPane`) is already in its place: that tab is not moved. Not waited for:
  * where it ends up does not change the outcome, and a slow Herdr must not hold up the answer.
- * Open pages hear when it moved.
+ * Open pages hear when it moved. With `tabLabel` (a plain wake of a closed agent), the new tab also gets
+ * the name its tab had before it closed; a failure is noted in the sent log, the resume stays.
  */
-function toFront(board: Board, entry: SentWake, started: boolean): void {
+function toFront(board: Board, entry: SentWake, started: boolean, tabLabel: string | null): void {
 	const { config } = board;
 	if (!started) return void fronting.delete(entry.id);
 	const deadline = config.now() + config.launchWaitMs;
+	const rename = async (tab: string) => {
+		const failed = await restoreTabLabel(config, tab, tabLabel);
+		if (failed) appendTabError(appendTo(config.stateDir), entry.id, failed, config.now());
+	};
 	const follow = async () => {
 		if (entry.pane) {
+			if (tabLabel) {
+				const place = await paneTab(config, entry.pane);
+				if (place && 'tab' in place) await rename(place.tab);
+				else appendTabError(appendTo(config.stateDir), entry.id, `改分頁名稱失敗：${place && 'reason' in place ? place.reason : '找不到窗格所在的分頁'}`, config.now());
+			}
 			if (entry.pane !== entry.holdPane && (await tabToFront(config, entry.pane)) === null) board.tabMoved();
 			return;
 		}
@@ -367,6 +379,7 @@ function toFront(board: Board, entry: SentWake, started: boolean): void {
 			const runs = herdr.ok ? resumedIn(entry, herdr.agents) : undefined;
 			if (runs) {
 				appendPane(appendTo(config.stateDir), entry.id, runs.pane, config.now());
+				await rename(runs.tab);
 				if (runs.pane !== entry.holdPane && (await moveToFront(config, runs.tab)) === null) board.tabMoved();
 				return;
 			}

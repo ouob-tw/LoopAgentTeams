@@ -89,7 +89,7 @@ export interface Board {
 	refresh(): Promise<BoardSnapshot>;
 	/** The board's own record of an agent it saw in Herdr (`seen-agents.json`, kept 7×24 hours after
 	 *  its stop); null for one it never saw or no longer keeps. */
-	seenAgent(sessionId: string): { client: string } | null;
+	seenAgent(sessionId: string): { client: string; tab: string | null } | null;
 	/** Why the last read could not bring the sent log up to date, or null. */
 	sentLogError(): string | null;
 	/** The sources as last read, reading them first if nothing has been read yet. */

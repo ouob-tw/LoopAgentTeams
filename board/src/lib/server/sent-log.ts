@@ -222,6 +222,7 @@ function keysOf(line: Line): string[] {
 		case 'resume-closed':
 		case 'resume-result':
 		case 'resume-pane':
+		case 'resume-tab':
 			return [line.wakeId];
 		case 'switch-step':
 			return [line.switchId];
