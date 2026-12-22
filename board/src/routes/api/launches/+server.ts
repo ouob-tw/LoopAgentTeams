@@ -41,7 +41,7 @@ function workspacePart(value: unknown): WorkspacePick | null | undefined {
 
 /** Start a new controller, or a plain agent in a Herdr workspace. Every attempt that was made
  *  answers with its sent-log entry. */
-export const POST: RequestHandler = async ({ request }) => {
+export const POST: RequestHandler = async ({ request, locals }) => {
 	const body: Partial<Record<keyof LaunchRequest, unknown>> | null = await request.json().catch(() => null);
 	const { client, folder, text, gitInit, model = null, effort = null, mode = null } = body ?? {};
 	const agent = agentPart(body?.agent);
@@ -69,7 +69,9 @@ export const POST: RequestHandler = async ({ request }) => {
 	) {
 		return json({ error: 'invalid_launch' }, { status: 400 });
 	}
-	const result = await startLaunch(board, {
+	const result = await startLaunch(
+		board,
+		{
 		client,
 		folder,
 		text,
@@ -80,7 +82,10 @@ export const POST: RequestHandler = async ({ request }) => {
 		workspace: workspace ?? { kind: 'auto' },
 		// A controller sent without one starts manual.
 		...(agent ? {} : { mode: (mode ?? 'manual') as UnattendedMode })
-	});
+		},
+		// The LINE agent pass starts controllers only where nothing has to be created or trusted.
+		{ existingOnly: locals.via === 'line' }
+	);
 	return json(result.body, { status: result.status });
 };
 

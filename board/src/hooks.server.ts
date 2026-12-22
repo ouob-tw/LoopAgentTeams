@@ -16,8 +16,10 @@ import { DEMO_MARK } from '#lib/server/demo-address.ts';
 import { testDeviceRefusal } from '#lib/server/test-device.ts';
 import { exceptionFields, log, withRequestId } from '#lib/server/log.ts';
 import { redact, secretsOf } from '#lib/server/redact.ts';
-import { PASS_HEADER } from '#lib/server/morari-pass.ts';
+import { LINE_PASS, PASS_HEADER } from '#lib/server/morari-pass.ts';
 import { passRequest } from '#lib/server/pass-gate.ts';
+import { linePassRequest } from '#lib/server/line-gate.ts';
+import { LINE_PASS_REFUSALS } from '#lib/server/line-pass-rules.ts';
 
 export const init: ServerInit = () => {
 	const board = getBoard();
@@ -67,9 +69,10 @@ const MAX_REASON = 2000;
 function redactorFor(event: RequestEvent): (text: string) => Promise<string> {
 	const token = event.cookies.get(DEVICE_COOKIE);
 	const pass = event.request.headers.get(PASS_HEADER) ?? undefined;
+	const linePass = event.request.headers.get(LINE_PASS.header) ?? undefined;
 	const copy = event.request.body ? event.request.clone() : null;
 	let secrets: Promise<string[]> | undefined;
-	const secretsIn = (body: string | null) => [...secretsOf(body, token), ...secretsOf(null, pass)].sort((a, b) => b.length - a.length);
+	const secretsIn = (body: string | null) => [...secretsOf(body, token), ...secretsOf(null, pass), ...secretsOf(null, linePass)].sort((a, b) => b.length - a.length);
 	return async (text) => redact(text, await (secrets ??= (copy ? copy.text().catch(() => null) : Promise.resolve(null)).then(secretsIn)));
 }
 
@@ -197,11 +200,22 @@ const handleAllowed: Handle = ({ event, resolve }) => {
 	event.locals.requestId = requestIdOf(event);
 	event.locals.redact = redactorFor(event);
 	event.locals.viaPass = false;
+	event.locals.via = null;
 	return withRequestId(event.locals.requestId, async () => {
 		let response: Response;
 		try {
-			// The Morari pass stands in for a login; the cookie is not looked at.
+			// A pass stands in for a login; the cookie is not looked at. The LINE agent pass has a header
+			// of its own; a request with both headers is neither's.
 			const pass = event.request.headers.get(PASS_HEADER);
+			const linePass = event.request.headers.get(LINE_PASS.header);
+			if (linePass !== null) {
+				response =
+					pass !== null
+						? json({ error: 'pass_invalid', reason: LINE_PASS_REFUSALS.invalid }, { status: 401 })
+						: await linePassRequest(event, linePass, (passing, ownerConsent) => actingAs(null, () => resolve(passing), 'line', ownerConsent));
+				if (response.status >= 500) await logFailure(event, response);
+				return response;
+			}
 			if (pass !== null) {
 				response = await passRequest(event, pass, (passing) => actingAs(null, () => resolve(passing), 'morari'));
 				if (response.status >= 500) await logFailure(event, response);

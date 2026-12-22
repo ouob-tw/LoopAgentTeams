@@ -76,13 +76,19 @@ const refused = (status, id, reason) => ({ output: { status, id, reason }, exit:
 
 /** As the real `answer_via`: a source and a well-formed request ID together, or neither. */
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const SOURCES = { morari: 'Morari 助理', line: '經 LINE agent' };
+const CLASSES = ['ordinary', 'consent', 'unclassified'];
 const badVia = (/** @type {Record<string, string[]>} */ given) =>
-	(given.via || given['request-id']) && (given.via?.[0] !== 'morari' || !REQUEST_ID.test(given['request-id']?.[0] ?? ''));
+	(given.via || given['request-id']) && (!Object.hasOwn(SOURCES, given.via?.[0] ?? '') || !REQUEST_ID.test(given['request-id']?.[0] ?? ''));
+/** As the real `answer_question`: the LINE agent must say the class it was shown, and a class is one of three. */
+const badClass = (/** @type {Record<string, string[]>} */ given) =>
+	given['expected-class'] ? !CLASSES.includes(given['expected-class'][0]) : given.via?.[0] === 'line';
 
 async function answer() {
 	const given = options();
 	const id = given.id?.[0];
 	if (badVia(given)) return { output: { status: 'error', reason: 'an answer sent through a service needs a request ID' }, exit: 1 };
+	if (badClass(given)) return { output: { status: 'error', reason: 'an answer sent by line must say the consent class it was shown' }, exit: 1 };
 	const controller = listed(given.questions?.[0]);
 	if (!controller) return { output: { status: 'error', reason: 'questions file not found' }, exit: 1 };
 	const question = controller.questions.find((/** @type {any} */ candidate) => candidate.id === id);
@@ -93,6 +99,14 @@ async function answer() {
 	if (question.status !== 'pending') return refused('not_pending', id, 'question is already submitted or recorded');
 	if (question.section_sha256 !== given['expected-section-sha256']?.[0]) {
 		return refused('question_changed', id, 'question changed since it was loaded');
+	}
+	// As the real helper: the class is read again here; a question that names none is unclassified.
+	const shown = given['expected-class']?.[0];
+	if (shown) {
+		const actual = question.consent_class ?? 'unclassified';
+		const classed = (/** @type {string} */ status, /** @type {string} */ reason) => ({ output: { status, id, reason, consent_class: actual }, exit: 1 });
+		if (actual !== shown) return classed('question_changed', `question is now classed ${actual}`);
+		if (actual !== 'ordinary' && !given['owner-consent']) return classed('consent_required', `a question classed ${actual} takes the owner's consent`);
 	}
 
 	const select = (given.select ?? []).map(Number);
@@ -130,7 +144,7 @@ async function answer() {
 	}
 	const requestId = given['request-id']?.[0];
 	if (requestId) {
-		plan.requests = { ...plan.requests, [requestId]: { id, revision: question.revision, answer: question.answer, note: question.note, source: 'Morari 助理', session_id: controller.session_id, hcom_name: controller.hcom_name } };
+		plan.requests = { ...plan.requests, [requestId]: { id, revision: question.revision, answer: question.answer, note: question.note, source: SOURCES[/** @type {keyof typeof SOURCES} */ (given.via[0])], session_id: controller.session_id, hcom_name: controller.hcom_name } };
 	}
 	save();
 	return { output, sleepMs: await late(controller.questions_path) };

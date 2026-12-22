@@ -19,14 +19,30 @@ export interface AnswerRequest {
 	/** The answer of a text question; the 其他 text of a choice question. */
 	text: string;
 	note: string;
-	/** Only from the Morari pass, and required there: the ID the assistant gave this answer, which
-	 *  `GET /api/answers/request` finds it by. */
+	/** Only from a pass, and required there: the ID the sender gave this answer. The Morari pass
+	 *  finds it again with `GET /api/answers/request`, the LINE agent pass with
+	 *  `GET /api/line-agent/requests`. */
 	requestId?: string;
+	/** Only from the LINE agent pass, and required there: the class the question was shown with
+	 *  (`HelperQuestion.consent_class`). The answer is refused when the class is another now. */
+	consentClass?: ConsentClass;
+	/** Only from the LINE agent pass: the owner agreed to this answer. A question whose class is
+	 *  not `ordinary` is not answered without it. */
+	ownerConsent?: boolean;
 }
 
-/** Who sent an answer on the user's behalf, when not the user on the board (ADR 0017). */
-export type ActingVia = 'morari';
-export const ACTING_VIA_TEXT: Record<ActingVia, string> = { morari: 'Morari 助理' };
+/** Whether answering a question needs the owner's consent when the LINE agent pass sends the
+ *  answer, as the helper reads it from the question's decision record (ADR 0018). `ordinary`: the
+ *  record says `subject: none` and names no action. `consent`: another subject, or an action such
+ *  as a merge, push, deploy or install. `unclassified`: the record does not tell, which is handled
+ *  as `consent`. */
+export const CONSENT_CLASSES = ['ordinary', 'consent', 'unclassified'] as const;
+export type ConsentClass = (typeof CONSENT_CLASSES)[number];
+export const isConsentClass = (value: unknown): value is ConsentClass => CONSENT_CLASSES.includes(value as ConsentClass);
+
+/** Who sent an answer on the user's behalf, when not the user on the board (ADR 0017, ADR 0018). */
+export type ActingVia = 'morari' | 'line';
+export const ACTING_VIA_TEXT: Record<ActingVia, string> = { morari: 'Morari 助理', line: 'LINE agent' };
 
 /** A request ID the assistant may give: letters, digits and `. _ : -`, as the helper takes it. */
 export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -60,6 +76,8 @@ export interface SentAnswer {
 	/** Sent through the Morari pass, with the request ID it came with; absent for the user's own. */
 	via?: ActingVia;
 	requestId?: string;
+	/** Sent through the LINE agent pass with the owner's consent mark. */
+	ownerConsent?: true;
 	/** Whether the controller was told when it was sent; absent in lines from before #873. */
 	notified?: boolean;
 	state: AnswerState;
@@ -71,8 +89,10 @@ export interface SentAnswer {
  *  action is an interrupt of its turn. */
 export type SentEntry = SentMessage | SentAnswer | LaunchView | WakeView | SwitchView | AgentAction;
 
-/** The helper's own statuses, plus `ended` when the controller is no longer bound. */
-export type AnswerStatus = 'submitted' | 'question_changed' | 'not_pending' | 'invalid_answer' | 'error' | 'ended';
+/** The helper's own statuses, plus `ended` when the controller is no longer bound.
+ *  `consent_required`: only through the LINE agent pass, for a question whose class is not
+ *  `ordinary` answered without the owner's consent mark; `consentClass` says which it is. */
+export type AnswerStatus = 'submitted' | 'question_changed' | 'not_pending' | 'invalid_answer' | 'consent_required' | 'error' | 'ended';
 
 /** How an answer came out, in one word for a caller that is not the page (the Morari assistant):
  *  `answered`; `answered_with_problems` (written, but see `problems`); `refused`, with `reason`,
@@ -99,6 +119,8 @@ export interface AnswerResponse {
 	entry: SentAnswer | null;
 	/** Set when a submitted answer could not be written to the sent log. */
 	logError: string | null;
+	/** The question's class now, when the helper refused the answer for it (LINE agent pass). */
+	consentClass?: ConsentClass;
 }
 
 /** Whether the controller was told of an answer, as far as the board knows. `read_on_return`: not

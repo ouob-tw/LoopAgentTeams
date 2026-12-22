@@ -15,7 +15,7 @@ import type { ProposalsSnapshot } from '../src/lib/board/task-proposals.ts';
 import type { QuotaSnapshot } from '../src/lib/board/quota.ts';
 import type { TranslateMode } from '../src/lib/board/translate-mode.ts';
 import type { UsageStyle } from '../src/lib/board/usage.ts';
-import { PASS_HEADER } from '../src/lib/server/morari-pass.ts';
+import { LINE_PASS, PASS_HEADER } from '../src/lib/server/morari-pass.ts';
 import { saveTotp, totpCode } from '../src/lib/server/totp.ts';
 import type { PassUse } from '../src/lib/board/morari-pass.ts';
 import type {
@@ -275,6 +275,29 @@ export async function until<T>(read: () => T | undefined | false | null, timeout
 		if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
 		await sleep(25);
 	}
+}
+
+/** A LINE agent pass made in the logged-in device's settings, and requests sent with it as the
+ *  LINE agent sends them: the pass, no cookie. `post` answers with the `x-lat-replayed` header too. */
+export async function linePass(fixture: Fixture, cookie: string) {
+	const made = await fixture.fetch('/api/line-agent-pass', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', cookie });
+	if (!made.ok) throw new Error(`linePass: ${made.status}`);
+	const { pass } = (await made.json()) as { pass: string };
+	const get = (path: string) => fixture.fetch(path, { headers: { [LINE_PASS.header]: pass } });
+	return {
+		pass,
+		fetch: get,
+		post: async (path: string, body: object) => {
+			const response = await fixture.fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', [LINE_PASS.header]: pass }, body: JSON.stringify(body) });
+			return { status: response.status, body: await response.json(), replayed: response.headers.get('x-lat-replayed') === '1' };
+		},
+		/** What became of the request sent with this ID. */
+		lookup: async (id: string) => {
+			const response = await get(`/api/line-agent/requests?id=${encodeURIComponent(id)}`);
+			return { status: response.status, body: await response.json() };
+		},
+		lastUse: async (): Promise<PassUse | null> => (await (await fixture.fetch('/api/line-agent-pass', { cookie })).json()).lastUse
+	};
 }
 
 /** A Morari pass made in the logged-in device's settings, and requests sent with it as the assistant

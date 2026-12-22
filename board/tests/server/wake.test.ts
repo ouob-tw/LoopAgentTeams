@@ -16,7 +16,7 @@ import {
 	type WakeResponse,
 	type WakeView
 } from '../../src/lib/board/wake.ts';
-import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, morariPass, named, NODE, startFixture, until, type Fixture } from '../harness.ts';
+import { AGENT_SHELL_ENV, checkRunHere, keptAgentShellEnv, linePass, morariPass, named, NODE, startFixture, until, type Fixture } from '../harness.ts';
 
 const commandDir = mkdtempSync(join(tmpdir(), 'lat-board-wake-'));
 const commandEnv = {
@@ -238,6 +238,27 @@ test('through the Morari pass a running client is typed into and a gone one resu
 	expect((await wakes(gone.id)).map((entry) => entry.via)).toEqual(['morari']);
 	expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual(Array(2).fill(['喚醒主控', 'ok']));
 	expect(JSON.stringify(assistant.uses())).not.toContain('接著做');
+});
+
+test('through the LINE agent pass a controller is woken once for a request ID, with no model of its own, marked LINE agent (ouob-tw/LoopAgentTeams-work#1015)', async () => {
+	const agentPass = await linePass(fixture, cookie);
+	const gone = await ended();
+	hcomPlan({ agents: [agent('other', 'someone-else')], resumed: agent(gone.name, null, 'wP:p7') });
+
+	for (const more of [{ model: 'opus' }, { effort: 'high' }]) {
+		const refused = await agentPass.post('/api/wake', { controllerId: gone.id, text: '接著做', requestId: `line-wake-${Object.keys(more)[0]}`, ...more });
+		expect([more, refused.status, refused.body.error]).toEqual([more, 403, 'line_pass_limit']);
+	}
+	expect(resumes()).toEqual([]);
+
+	const body = { controllerId: gone.id, text: '接著做', requestId: 'line-wake-1' };
+	const resumed = await agentPass.post('/api/wake', body);
+	expect(resumed).toMatchObject({ status: 200, replayed: false, body: { ok: true, entry: { route: 'resume', outcome: 'started', pane: 'wP:p7' } } });
+	expect(await agentPass.post('/api/wake', body)).toEqual({ ...resumed, replayed: true });
+	expect(resumes()).toHaveLength(1);
+	expect((await wakes(gone.id)).map((entry) => entry.via)).toEqual(['line']);
+	expect((await agentPass.lookup('line-wake-1')).body).toMatchObject({ found: true, state: 'done', action: 'POST /api/wake', status: 200 });
+	expect(await agentPass.lastUse()).toMatchObject({ action: '依請求編號查 LINE agent 的請求', result: 'ok' });
 });
 
 /** The session's record, last with this permission mode; and the arguments hcom kept from its

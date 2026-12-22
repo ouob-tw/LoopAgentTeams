@@ -7,7 +7,7 @@ import { basename, join } from 'node:path';
 import { launchSettingsText, type LaunchList, type LaunchResponse, type LaunchView } from '../../src/lib/board/launch.ts';
 import { DEFAULT_UNREADABLE_TEXT, type LaunchDefaults } from '../../src/lib/board/models.ts';
 import { gitRoot } from '../../src/lib/server/git.ts';
-import { AGENT_SHELL_ENV, checkRunHere, DAY, keptAgentShellEnv, morariPass, NODE, startFixture, type Fixture } from '../harness.ts';
+import { AGENT_SHELL_ENV, checkRunHere, DAY, keptAgentShellEnv, linePass, morariPass, NODE, startFixture, type Fixture } from '../harness.ts';
 
 // The fakes' plans and call logs live outside the fixture directory, because the command lines
 // have to be known before the fixture creates its own.
@@ -25,6 +25,8 @@ const needsPlain = test.skipIf(plainDir === null);
 
 let fixture: Fixture;
 let cookie: string;
+/** Claude's settings file in the fixture's home, which lists the folders it trusts. */
+const CLAUDE_SETTINGS = '.claude.json';
 
 beforeAll(async () => {
 	// Started as from inside an agent's shell, the way QA starts a test board.
@@ -783,6 +785,76 @@ test('through the Morari pass a controller starts manual or unattended, and a pl
 		['pass-agent', 'morari']
 	]);
 	expect(assistant.uses().map(({ action, result }) => [action, result])).toEqual(Array(3).fill(['新建主控或 Agent', 'ok']));
+});
+
+test('through the LINE agent pass only a controller starts, where nothing is created or trusted, and unattended only with the owner’s consent (ouob-tw/LoopAgentTeams-work#1015)', async () => {
+	const repo = folder('line', true);
+	herdrPlan({ panes: [{ workspace_id: 'wL', cwd: repo }], workspaces: [['wL', 1, 'line']] });
+	hcomPlan({ names: ['own-first', 'line-manual', 'line-unattended'] });
+	const agent = await linePass(fixture, cookie);
+	const before = modeLines().length;
+	const form = { client: 'claude', folder: repo, text: '做一件事', gitInit: false };
+	let ids = 0;
+	const send = (body: object) => agent.post('/api/launches', { ...form, ...body, requestId: `line-launch-${++ids}` });
+
+	// Claude's settings list the folders it trusts, and this one is not among them: the pass trusts
+	// none, so nothing starts.
+	const settings = join(fixture.dir, 'home', CLAUDE_SETTINGS);
+	mkdirSync(join(fixture.dir, 'home'), { recursive: true });
+	writeFileSync(settings, JSON.stringify({ projects: {} }));
+	const untrusted = await send({});
+	expect(readFileSync(settings, 'utf8')).toBe(JSON.stringify({ projects: {} }));
+	expect(untrusted).toMatchObject({ status: 409, body: { ok: false, entry: null } });
+	expect(untrusted.body.reason).toContain('尚未信任');
+	// What the route takes from a device, the pass may not ask for.
+	const missing = join(fixture.dir, 'projects', 'line-not-there');
+	for (const [body, error] of [
+		[{ folder: missing }, null],
+		[{ gitInit: true }, 'line_pass_limit'],
+		[{ agent: { tabName: '一般 Agent' }, text: '', workspace: { kind: 'existing', id: 'wL' } }, 'line_pass_limit'],
+		[{ workspace: { kind: 'new', label: '新的' } }, 'line_pass_limit'],
+		[{ workspace: { kind: 'existing', id: 'wL' } }, 'line_pass_limit'],
+		[{ model: 'opus' }, 'line_pass_limit'],
+		[{ effort: 'high' }, 'line_pass_limit'],
+		[{ mode: 'unattended' }, 'consent_required'],
+		[{ mode: 'unattended', ownerConsent: false }, 'consent_required']
+	] as const) {
+		const refused = await send(body);
+		expect([body, refused.status, refused.body.error ?? null]).toEqual([body, error ? 403 : 409, error]);
+	}
+	expect(existsSync(missing)).toBe(false);
+	expect(hcomCalls()).toEqual([]);
+	expect(herdrCalls().filter((args) => args.includes('create'))).toEqual([]);
+
+	// Once the owner started one there from the board, the folder is trusted and the pass may too.
+	expect((await launch({ folder: repo })).body.ok).toBe(true);
+	const manual = await send({});
+	expect(manual).toMatchObject({ status: 200, replayed: false, body: { ok: true, entry: { folder: repo, herdrWorkspace: 'wL', workspaceCreated: false, folderCreated: false, gitInit: false } } });
+	const unattended = await send({ mode: 'unattended', ownerConsent: true });
+	expect(unattended).toMatchObject({ status: 200, body: { ok: true } });
+	// The same ID again starts nothing more.
+	expect(await agent.post('/api/launches', { ...form, mode: 'unattended', ownerConsent: true, requestId: `line-launch-${ids}` })).toEqual({ ...unattended, replayed: true });
+	expect(hcomCalls()).toHaveLength(3);
+	expect(modeLines().slice(before).map((line) => [line.hcomName, line.mode])).toEqual([
+		['own-first', 'manual'],
+		['line-manual', 'manual'],
+		['line-unattended', 'unattended']
+	]);
+	const launches = readFileSync(join(fixture.dir, 'board-state', 'sent-log.jsonl'), 'utf8')
+		.trim()
+		.split('\n')
+		.map((line) => JSON.parse(line))
+		.filter((line) => line.kind === 'launch' && line.folder === repo);
+	expect(launches.map((line) => [line.hcomName, line.via ?? 'device', line.ownerConsent ?? false])).toEqual([
+		['own-first', 'device', false],
+		['line-manual', 'line', false],
+		['line-unattended', 'line', true]
+	]);
+	expect((await agent.lookup(`line-launch-${ids}`)).body).toMatchObject({ state: 'done', action: 'POST /api/launches', ownerConsent: true, status: 200 });
+	// The launches it may read list what it started.
+	const listed = (await (await agent.fetch('/api/launches')).json()) as LaunchList;
+	expect(listed.launches.filter((entry) => entry.folder === repo)).toHaveLength(3);
+	rmSync(settings);
 });
 
 test('malformed launch requests are rejected without running anything', async () => {

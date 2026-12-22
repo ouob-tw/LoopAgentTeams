@@ -11,7 +11,7 @@
 // moved to the front of its workspace, as soon as hcom lists its pane.
 import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
-import { ensureFolderTrust } from './trust-gate.ts';
+import { ensureFolderTrust, wouldTrustFolder } from './trust-gate.ts';
 import type { TrustOrigin } from '../board/trust-confirm.ts';
 import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -213,9 +213,22 @@ export async function frontWhileLaunching(
 	}
 }
 
+/** Why a launch that may create and trust nothing (`existingOnly`) cannot start here, or null: the
+ *  folder must be there already, and trusted by the client already. */
+function existingOnlyStop(config: BoardConfig, request: LaunchRequest): string | null {
+	if (!isFolderThere(request.folder)) return '資料夾不存在；這個請求不能建立資料夾，沒有啟動。';
+	const resolved = resolveFolder(request.folder);
+	if ('reason' in resolved) return resolved.reason;
+	return wouldTrustFolder(config, request.client, resolved.folder) ? '這個資料夾尚未信任；這個請求不能信任資料夾，沒有啟動。請先在看板上從這個資料夾新建一次。' : null;
+}
+
 /** Start a launch. A test device's request makes it the owner of the agent once it runs.
- *  `retryWaitsMs`: the waits before each retry of one hcom failed for a moment, else the board's. */
-export async function startLaunch(board: Board, request: LaunchRequest, from: { taskId?: string; retryWaitsMs?: readonly number[] } = {}): Promise<{ status: number; body: LaunchResponse }> {
+ *  `retryWaitsMs`: the waits before each retry of one hcom failed for a moment, else the board's.
+ *  `existingOnly` (the LINE agent pass, ADR 0018): refused, with nothing started or logged, unless
+ *  the folder is there and already trusted, so the launch creates no folder and trusts none. */
+export async function startLaunch(board: Board, request: LaunchRequest, from: { taskId?: string; retryWaitsMs?: readonly number[]; existingOnly?: boolean } = {}): Promise<{ status: number; body: LaunchResponse }> {
+	const stop = from.existingOnly ? existingOnlyStop(board.config, request) : null;
+	if (stop) return { status: 409, body: { ok: false, reason: stop, entry: null, logError: null } };
 	const owner = actingTestDevice()?.id ?? null;
 	const id = randomUUID();
 	// A controller's card is on the roster from the moment it is sent (#689), also while launches
