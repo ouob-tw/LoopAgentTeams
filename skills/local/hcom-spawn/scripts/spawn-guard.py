@@ -25,7 +25,7 @@ HCOM_VALUE_OPTIONS = {'--tag', '--terminal', '--dir', '--hcom-prompt', '--hcom-s
                       '--device', '--name'}
 EXAMPLES = {
     'claude': ('hcom 1 claude --tag <name>-<topic> --go --name <name> '
-               '--model claude-opus-5-5 --effort medium --dangerously-skip-permissions'),
+               '--model claude-opus-5-6 --effort medium --dangerously-skip-permissions'),
     'codex': ('hcom 1 codex --tag <name>-<topic> --go --name <name> '
               "--model gpt-6.1-sol -c 'model_reasoning_effort=\"medium\"' --yolo"),
     'antigravity': ('hcom 1 agy --tag <name>-<topic> --go --name <name> '
