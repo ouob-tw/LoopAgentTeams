@@ -29,6 +29,9 @@ let socket: Server;
 let moveFails: string | null = null;
 /** How long the fake Herdr takes to answer a move, as a slow Herdr would. */
 let moveDelay = 0;
+/** Tabs asked to move that the fake Herdr does not have: a wrong ID from the board, or a move that
+ *  outlived its test. Either fails the test that sees it. */
+const unknownTabs: string[] = [];
 let browser: Browser | undefined;
 let tab: Tab;
 
@@ -93,6 +96,10 @@ beforeAll(async () => {
 			const plan = JSON.parse(readFileSync(planFile, 'utf8'));
 			// As Herdr 0.9.5 does: before the tab at insert_index among the workspace's tabs as they are.
 			const moved = plan.tabs.find((candidate: { tab_id: string }) => candidate.tab_id === request.params.tab_id);
+			if (!moved) {
+				unknownTabs.push(request.params.tab_id);
+				return connection.write(JSON.stringify({ id: request.id, error: { code: 'tab_not_found', message: `tab ${request.params.tab_id} not found` } }) + '\n');
+			}
 			const before = plan.tabs.filter((candidate: { workspace_id: string }) => candidate.workspace_id === moved.workspace_id)[request.params.insert_index];
 			const others = plan.tabs.filter((candidate: object) => candidate !== moved);
 			const own = others.filter((candidate: { workspace_id: string }) => candidate.workspace_id === moved.workspace_id);
@@ -118,6 +125,7 @@ beforeAll(async () => {
 }, 30_000);
 afterEach(async () => {
 	await browser?.close();
+	expect(unknownTabs.splice(0)).toEqual([]);
 });
 afterAll(async () => {
 	await fixture?.cleanup();
@@ -1514,6 +1522,9 @@ for (const width of [1280, 390]) {
 		await sleep(300);
 		expect(await scrolled()).toBe(rest);
 		expect(await tab.eval(FITS)).toBe(true);
+		// That drop moved the tab too: its tab stays in Herdr until the move is over.
+		await tab.until(`!document.querySelector('.inbox .card.busy')`, 'the last move to finish');
+		for (const call of (herdrCalls() as unknown[][]).slice(2)) expect(call).toMatchObject(['socket', 'tab.move', { tab_id: `wC:t-${bottomCard}` }]);
 		setHerdr(AGENTS);
 	}, TEST_MS);
 
