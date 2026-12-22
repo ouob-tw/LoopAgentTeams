@@ -77,10 +77,10 @@ export function stillRuns({ pid, ticks }: ProcessRun): boolean {
 	}
 }
 
-const argvOf = (pid: number) => readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').slice(0, -1);
+export const argvOf = (pid: number) => readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').slice(0, -1);
 
 /** A process and all under it. `hcom pty` starts its client from a thread, so every one is asked. */
-function tree(pid: number): number[] {
+export function tree(pid: number): number[] {
 	const children = readdirSync(`/proc/${pid}/task`).flatMap((thread) => readFileSync(`/proc/${pid}/task/${thread}/children`, 'utf8').split(' ').filter(Boolean).map(Number));
 	return [pid, ...children.flatMap((child) => {
 		try {
@@ -129,7 +129,7 @@ function clientLeft(target: { id: string; client: string }, pane: string, shellP
 
 /** The client's processes in the pane, its own first: `hcom pty` runs it on a terminal of its own, so
  *  the pane's foreground does not list it; Codex is one under Node and one under that. */
-function clientsIn(info: PaneProcess, client: string): { pid: number; ticks: number; argv: string[] }[] {
+export function clientsIn(info: PaneProcess, client: string): { pid: number; ticks: number; argv: string[] }[] {
 	const pids = [...new Set(info.foreground.flatMap(({ pid }) => {
 		try {
 			return tree(pid);

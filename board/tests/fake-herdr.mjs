@@ -36,6 +36,7 @@
 // listing an ended client for seconds (seen with a disposable agent).
 // `onClose: { <pane>: [agent, ...] }` lists these agents once that pane is closed, as when someone
 // resumes a session by hand at that moment.
+// `endOnClose: { <pane>: <pid> }` ends that process (one the test started) when `pane close` closes it.
 // `slowMs: { <command>: ms }` makes a command wait that long before it answers.
 // `fail: { <command>: { signal } }` has the command killed by that signal instead; an input over the
 // socket (`pane send-text`, `pane send-keys`, logged as the command's call) then gets no answer.
@@ -113,6 +114,7 @@ export async function runHerdr(/** @type {string} */ dir, /** @type {string[]} *
 		stdout += JSON.stringify({ id: 'cli:workspace:create', result: { workspace, tab: { tab_id: `${id}:t1` }, root_pane: { pane_id: `${id}:p1` } } });
 	} else if (command === 'pane close') {
 		closePanes(plan, [args[2]]);
+		if (plan.endOnClose?.[args[2]]) process.kill(plan.endOnClose[args[2]], 'SIGTERM');
 		plan.agents = [...(plan.agents ?? []), ...(plan.onClose?.[args[2]] ?? [])];
 		write(planFile, JSON.stringify(plan));
 		stdout += JSON.stringify({ id: 'cli:pane:close', result: { type: 'ok' } });

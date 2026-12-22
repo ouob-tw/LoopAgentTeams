@@ -1,0 +1,18 @@
+{
+  "map": [
+    {
+      "paths": [
+        "board/src/lib/server/held-conversation.ts",
+        "board/src/lib/server/agent-control.ts",
+        "board/src/lib/server/untracked-stop.ts",
+        "board/src/lib/server/process-hooks.ts",
+        "board/tests/fake-herdr.mjs"
+      ],
+      "tests": ["board/tests/server/close-moved-pane.test.ts"]
+    },
+    {
+      "paths": ["board/src/lib/server/held-conversation.ts"],
+      "tests": ["board/tests/server/agent-close.test.ts", "board/tests/server/closed.test.ts"]
+    }
+  ]
+}
