@@ -224,7 +224,7 @@ for (const width of [1280, 375]) for (const reloaded of [false, true]) {
 			await tab.until(`!!document.querySelector('.detail [data-agent="${session}"]') && !${BOX}.disabled`, "the running agent's page", 15_000);
 			expect(await tab.eval(`${BOX}.value`)).toBe(reloaded ? '只做一次，改過了' : '');
 			expect(await tab.eval(TRAY)).toBe(reloaded ? 1 : 0);
-			expect(await tab.eval(`(localStorage.getItem('lat-board-agent-box:${session}') ?? '').includes('attempts":[{')`)).toBe(false);
+			expect(await tab.eval(`(localStorage.getItem('lat-board-agent-box:${session}') ?? '').includes('"pending":{')`)).toBe(false);
 			expect(resumes(session)).toHaveLength(1);
 			return;
 		}
@@ -315,7 +315,7 @@ for (const text of ['給主控的話', '']) {
 		await tab.until(`!document.querySelector('.detail [data-closed-agent]')`, 'another page');
 		await runsAgain(session, name);
 		// Looked up and found not to be this message's doing, with its page not open, and over a reload.
-		await tab.until(`JSON.parse(localStorage.getItem('lat-board-agent-box:${session}') ?? '{}').attempts?.length === 0`, 'the outcome looked up', 15_000);
+		await tab.until(`JSON.parse(localStorage.getItem('lat-board-agent-box:${session}') ?? '{}').pending === null`, 'the outcome looked up', 15_000);
 		await tab.send('Page.navigate', { url: `${fixture.url}/?agent=${session}` });
 		await tab.boardStarted();
 		await tab.until(`!document.querySelector('.detail [data-closed-agent]') && ${BOX}?.value === ${JSON.stringify(text)} && ${TRAY} === 1`, 'the draft and the file in the controllers\' box', 15_000);
@@ -327,7 +327,7 @@ for (const text of ['給主控的話', '']) {
 	}, TEST_MS);
 }
 
-test.skipIf(!CHROME)('a file the host no longer has is said so and never sent', async () => {
+test.skipIf(!CHROME)('a file the host no longer has is said so after a failure or a reload, and then not sent', async () => {
 	const session = 's-nofile';
 	await closed(session, 'nofile');
 	await open(session, 1280);
@@ -337,12 +337,19 @@ test.skipIf(!CHROME)('a file the host no longer has is said so and never sent', 
 	await send();
 	await tab.until(`${CONTROLS}.includes('接回失敗') && !${BOX}.disabled`, 'the failure');
 	rmSync(join(fixture.dir, 'uploads'), { recursive: true, force: true });
+	const marked = `document.querySelector('.dock .tray li')?.innerText.includes('已不在主機上')`;
+	// Found missing once a 接回 fails with it, or on a reload; from then on it is not sent.
+	await send();
+	await tab.until(marked, 'the file marked after the failure');
+	// The first failure's own look may mark it already, with this send still out: counted once that answered.
+	await tab.until(`!${SEND}.disabled && !${BOX}.disabled`, 'the send button ready');
+	const made = resumes(session).length;
 	await send();
 	await tab.until(`${TOASTS}.includes('已不在主機上，請移除後重新附上')`, 'the notice');
 	await reload();
-	await tab.until(`document.querySelector('.dock .tray li')?.innerText.includes('已不在主機上')`, 'the file marked after a reload');
+	await tab.until(marked, 'the file marked after a reload');
 	expect(await tab.eval(`${BOX}.value`)).toBe('看這張圖');
-	expect(resumes(session)).toHaveLength(1);
+	expect(resumes(session)).toHaveLength(made);
 }, TEST_MS);
 
 test.skipIf(!CHROME)('from the press on the box is locked and reads 接回中, though the board has not said so; a record that cannot be read at first is asked again', async () => {
@@ -360,3 +367,51 @@ test.skipIf(!CHROME)('from the press on the box is locked and reads 接回中, t
 	expect(await tab.eval(`window.failed`)).toBe(3);
 	expect(resumes(session)).toHaveLength(1);
 }, TEST_MS + 20_000);
+
+test.skipIf(!CHROME)('with storage blocked, what is typed to an agent stays when another is opened and written to', async () => {
+	const [one, two] = ['s-block-one', 's-block-two'];
+	await closed(one, 'blockone');
+	await closed(two, 'blocktwo');
+	await open(one, 1280);
+	await tab.eval(`(() => { const blocked = () => { throw new DOMException('blocked', 'SecurityError'); }; Storage.prototype.setItem = blocked; Storage.prototype.getItem = blocked; Storage.prototype.removeItem = blocked; })()`);
+	await type('給第一個');
+	const go = async (session: string) => {
+		await tab.eval(`history.pushState({}, '', '/?agent=${session}'); dispatchEvent(new PopStateEvent('popstate', { state: {} }))`);
+		await tab.until(`!!document.querySelector('.detail [data-closed-agent="${session}"]')`, `the page of ${session}`);
+	};
+	await go(two);
+	expect(await tab.eval(`${BOX}.value`)).toBe('');
+	await type('給第二個');
+	await tab.eval(`dispatchEvent(new Event('focus'))`);
+	await go(one);
+	expect(await tab.eval(`${BOX}.value`)).toBe('給第一個');
+	fixture.setHcom({ agents: [], exit: 1, stderr: 'no saved conversation' });
+	await send();
+	await tab.until(`${CONTROLS}.includes('接回失敗') && !${BOX}.disabled`, 'the failure');
+	expect(await tab.eval(`${BOX}.value`)).toBe('給第一個');
+}, TEST_MS);
+
+test.skipIf(!CHROME)('a log read that was out when another send took over does not decide about it', async () => {
+	const session = 's-swap';
+	await closed(session, 'swap');
+	await open(session, 1280);
+	// The first read of the log is held; later ones have the newer send, delivered.
+	await tab.eval(`(() => { const real = window.fetch; window.reads = 0; window.fetch = async (input, init) => {
+		if (!String(input).startsWith('/api/messages?')) return real(input, init);
+		const first = window.reads++ === 0;
+		if (first) await new Promise((done) => (window.answer = done));
+		const answer = await (await real(input, init)).json();
+		if (!first) answer.entries.unshift({ ...answer.entries.find((entry) => entry.kind === 'wake'), id: 'newer', closed: 'succeeded', open: false });
+		return Response.json(answer);
+	}; })()`);
+	fixture.setHcom({ agents: [], resumed: back(session, 'swap') });
+	await type('同一段字');
+	await send();
+	await tab.until(`!!window.answer`, 'the first read out', 15_000);
+	// What another tab writes as it sends anew; the record holds the send as this and the build before it keep it.
+	await tab.eval(`(() => { const key = 'lat-board-agent-box:${session}'; const oldValue = localStorage.getItem(key); const box = JSON.parse(oldValue);
+		const pending = { id: 'newer', text: box.text, files: [] }; const newValue = JSON.stringify({ ...box, pending, attempts: [pending] });
+		localStorage.setItem(key, newValue); dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue })); window.answer(); })()`);
+	await tab.until(`window.reads > 1`, 'the log read again', 15_000);
+	await tab.until(`${BOX}.value === '' && !${BOX}.disabled`, 'the newer send seen delivered', 15_000);
+}, TEST_MS);

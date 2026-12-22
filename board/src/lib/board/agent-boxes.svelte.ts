@@ -1,15 +1,14 @@
-// What is typed to each agent, and for a closed one its files and sends until their outcome is known
-// (bringing.ts): one record per agent in this browser's storage. Every change is saved at once, over
-// what is saved now and not over what this tab last read, and other tabs' changes are taken in as
-// they happen or when this tab is shown again, so tabs neither lose nor bring back each other's text.
+// What is typed to each agent, and for a closed one its files and the send whose outcome is not known
+// yet (bringing.ts). What this page holds is the truth; browser storage is a copy, one record per
+// agent, read once when the page loads and written when this tab changes that agent's box. A copy that
+// cannot be read or written never changes the page. Another tab's change is taken in only while this
+// tab's box is what that tab changed; the browser tells of it only once it was written.
 import { attaching } from './attaching.svelte.ts';
-import { EMPTY_BOX, mergeBox, readBox, withAttempt, writeBox, type Attempt, type Bringing, type SavedBox } from './bringing.ts';
+import { readBox, writeBox, type Attempt, type SavedBox } from './bringing.ts';
 import { AGENT_BOX_PREFIX, AGENT_DRAFTS_KEY, forget, remember, rememberedText } from './prefs.ts';
 
 /** An agent's box, as its attachments' owner. */
 export const boxOf = (id: string) => `agent:${id}`;
-
-const stored = (id: string): string | null => rememberedText(AGENT_BOX_PREFIX + id) || null;
 
 function savedIds(): string[] {
 	try {
@@ -21,124 +20,109 @@ function savedIds(): string[] {
 
 class AgentBoxes {
 	text = $state<Record<string, string>>({});
-	/** The sends whose outcome is not known, by agent; none left, none here. */
-	sends = $state<Record<string, Bringing>>({});
-	/** Agents whose files are kept over a reload: sent once while closed, and not gone from the box. */
-	kept = $state<Record<string, true>>({});
-	/** What storage held for each agent when this tab last looked. */
-	#seen = new Map<string, string | null>();
+	/** The send whose outcome is not known, by agent. */
+	pending = $state<Record<string, Attempt>>({});
+	/** When each was last sent to while closed, until its box is empty: its files are kept too. */
+	#at: Record<string, number> = {};
 
 	/** Read what is saved, and follow other tabs; returns how to stop. */
 	open(): () => void {
+		for (const id of savedIds()) this.#show(id, readBox(rememberedText(AGENT_BOX_PREFIX + id), Date.now()));
 		this.#takeOld();
-		const all = () => {
-			for (const id of new Set([...savedIds(), ...this.#seen.keys()])) this.sync(id);
+		attaching.changed = (owner) => {
+			const id = Object.keys(this.#at).find((one) => boxOf(one) === owner);
+			if (id !== undefined) this.#save(id);
 		};
-		const changed = (event: StorageEvent) => {
-			if (event.key === null) all();
-			else if (event.key.startsWith(AGENT_BOX_PREFIX)) this.sync(event.key.slice(AGENT_BOX_PREFIX.length));
+		const changed = ({ key, oldValue, newValue }: StorageEvent) => {
+			if (!key?.startsWith(AGENT_BOX_PREFIX)) return;
+			const id = key.slice(AGENT_BOX_PREFIX.length);
+			if (oldValue === writeBox(this.#box(id))) this.#show(id, readBox(newValue, Date.now()));
 		};
-		all();
 		addEventListener('storage', changed);
-		addEventListener('focus', all);
-		addEventListener('pageshow', all);
-		document.addEventListener('visibilitychange', all);
 		return () => {
 			removeEventListener('storage', changed);
-			removeEventListener('focus', all);
-			removeEventListener('pageshow', all);
-			document.removeEventListener('visibilitychange', all);
+			attaching.changed = null;
 		};
 	}
 
-	/** Drafts an earlier build kept in one map, each moved to its own record. */
+	/** Drafts an earlier build kept in one map: each gets a record of its own, and the map goes only
+	 *  once all of them are read back as they were. */
 	#takeOld(): void {
+		let old: unknown;
 		try {
-			const old: unknown = JSON.parse(rememberedText(AGENT_DRAFTS_KEY) || '{}');
-			for (const [id, text] of Object.entries(old ?? {})) {
-				if (typeof text === 'string' && text && stored(id) === null) remember(AGENT_BOX_PREFIX + id, writeBox({ ...EMPTY_BOX, text })!);
-			}
+			old = JSON.parse(rememberedText(AGENT_DRAFTS_KEY) || 'null');
 		} catch {
-			// Not a map of text: dropped.
+			return;
 		}
-		forget(AGENT_DRAFTS_KEY);
+		if (!old || typeof old !== 'object') return;
+		let copied = true;
+		for (const [id, text] of Object.entries(old)) {
+			if (typeof text !== 'string' || !text || this.text[id] !== undefined) continue;
+			this.text[id] = text;
+			this.#save(id);
+			if (readBox(rememberedText(AGENT_BOX_PREFIX + id), Date.now()).text !== text) copied = false;
+		}
+		if (copied) forget(AGENT_DRAFTS_KEY);
 	}
 
-	#mine(id: string): SavedBox {
-		const files = this.kept[id] ? attaching.list(boxOf(id)).flatMap(({ name, size, path }) => (path ? [{ name, size, path }] : [])) : [];
-		const { at, attempts } = this.sends[id] ?? { at: files.length ? this.#at(id) : 0, attempts: [] };
-		return { text: this.text[id] ?? '', files, at, attempts: [...attempts] };
+	#box(id: string): SavedBox {
+		const at = this.#at[id] ?? 0;
+		const files = at ? attaching.list(boxOf(id)).flatMap(({ name, size, path }) => (path ? [{ name, size, path }] : [])) : [];
+		return { text: this.text[id] ?? '', files, at, pending: this.pending[id] ?? null };
 	}
 
-	#at = (id: string) => readBox(this.#seen.get(id) ?? null, Date.now()).at || Date.now();
-
-	/** Take in what another tab saved for this agent, then save what this tab has of its own. */
-	sync(id: string): void {
-		const raw = stored(id);
-		const seenRaw = this.#seen.get(id) ?? null;
-		if (raw !== seenRaw) {
-			const now = Date.now();
-			const seen = readBox(seenRaw, now);
-			this.#show(id, mergeBox(this.#mine(id), seen, readBox(raw, now)), seen);
-		}
-		const next = writeBox(this.#mine(id));
-		if (next !== raw) {
-			if (next) remember(AGENT_BOX_PREFIX + id, next);
-			else forget(AGENT_BOX_PREFIX + id);
-		}
-		this.#seen.set(id, next);
-		if (next === null || !next.includes('"files"')) delete this.kept[id];
+	#save(id: string): void {
+		if (!this.text[id] && !this.pending[id] && !attaching.list(boxOf(id)).length) delete this.#at[id];
+		const value = writeBox(this.#box(id));
+		if (value === null) forget(AGENT_BOX_PREFIX + id);
+		else remember(AGENT_BOX_PREFIX + id, value);
 	}
 
-	#show(id: string, box: SavedBox, seen: SavedBox): void {
-		if (box.text) this.text[id] = box.text;
+	#show(id: string, { text, files, at, pending }: SavedBox): void {
+		const had = this.#box(id).files;
+		if (text) this.text[id] = text;
 		else delete this.text[id];
-		if (box.attempts.length) this.sends[id] = { at: box.at, attempts: box.attempts };
-		else delete this.sends[id];
-		const has = (path: string | null) => box.files.some((file) => file.path === path);
-		for (const file of [...attaching.list(boxOf(id))]) {
-			if (!has(file.path) && seen.files.some((one) => one.path === file.path)) attaching.remove(boxOf(id), file.key);
-		}
-		const here = attaching.list(boxOf(id)).map((file) => file.path);
-		attaching.restore(boxOf(id), box.files.filter((file) => !here.includes(file.path)));
-		if (box.files.length || box.attempts.length) this.kept[id] = true;
+		if (pending) this.pending[id] = pending;
+		else delete this.pending[id];
+		if (at) this.#at[id] = at;
+		else delete this.#at[id];
+		attaching.show(boxOf(id), files, had);
 	}
 
 	write(id: string, text: string): void {
 		if (text) this.text[id] = text;
 		else delete this.text[id];
-		this.sync(id);
+		this.#save(id);
 	}
 
-	send(id: string, attempt: Attempt): void {
-		this.sync(id);
-		this.sends[id] = withAttempt(this.sends[id], attempt, Date.now());
-		this.kept[id] = true;
-		this.sync(id);
+	/** A message goes out to it while closed; gives the send that was pending, for `refused`. */
+	send(id: string, attempt: Attempt): Attempt | null {
+		const before = this.pending[id] ?? null;
+		this.pending[id] = attempt;
+		this.#at[id] = Date.now();
+		this.#save(id);
+		return before;
 	}
 
-	/** The board answered that this attempt did not bring it back. */
-	over(id: string, attemptId: string): void {
-		const attempt = this.sends[id]?.attempts.find((one) => one.id === attemptId);
-		if (attempt) attempt.over = true;
-		this.sync(id);
+	/** The board answered that this send did not bring it back: an earlier one still may. */
+	refused(id: string, attemptId: string, before: Attempt | null): void {
+		if (!before || this.pending[id]?.id !== attemptId) return;
+		this.pending[id] = before;
+		this.#save(id);
 	}
 
 	/** The outcome is known: no more to follow. The text and files stay. */
 	settled(id: string): void {
-		delete this.sends[id];
-		this.sync(id);
+		delete this.pending[id];
+		this.#save(id);
 	}
 
-	/** Empty the box, its sends with it, and give what it held. */
-	take(id: string): string {
-		this.sync(id);
-		const text = this.text[id] ?? '';
+	/** Empty the box but for its files, the caller's to move or drop; `keepCopy` leaves what is saved. */
+	take(id: string, keepCopy = false): void {
 		delete this.text[id];
-		delete this.sends[id];
-		delete this.kept[id];
-		this.sync(id);
-		return text;
+		delete this.pending[id];
+		delete this.#at[id];
+		if (!keepCopy) forget(AGENT_BOX_PREFIX + id);
 	}
 }
 

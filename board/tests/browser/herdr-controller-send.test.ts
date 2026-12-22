@@ -692,6 +692,32 @@ for (const width of [1280, 390]) {
 	}, 60_000);
 }
 
+test.skipIf(!CHROME)('a message with a file goes to the controller open at the press, though another is opened at once', async () => {
+	await visit(1280, '?agent=s-lead');
+	await tab.until(pageOf('lat'), "lead's page");
+	const file = join(injectDir, 'note.txt');
+	writeFileSync(file, 'note');
+	const { root } = (await tab.send('DOM.getDocument')) as { root: { nodeId: number } };
+	const { nodeId } = (await tab.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.dock input[type=file]' })) as { nodeId: number };
+	await tab.send('DOM.setFileInputFiles', { nodeId, files: [file] });
+	await tab.until(`document.querySelector('.dock .tray li')?.innerText.includes(' B')`, 'the file uploaded');
+	await type('給 lead 的檔案');
+	await tab.eval(`document.querySelector('[data-middle="agents"]').click()`);
+	await tab.until(`!!document.querySelector('.inbox button.agent[data-agent="s-gone"]')`, 'the list of agents');
+	// Whatever asks the board about the file takes long, as on a slow link.
+	await tab.eval(`(() => { const real = window.fetch; window.fetch = async (input, init) => { if (String(input).includes('/api/uploads')) await new Promise((done) => setTimeout(done, 1_500)); return real(input, init); };
+		document.querySelector(${JSON.stringify(SEND)}).click(); document.querySelector('.inbox button.agent[data-agent="s-gone"]').click(); })()`);
+	await tab.until(pageOf('dusk'), "gone's page");
+	await until(async () => injects().length + resumes().length > 0, 'the message sent');
+	await sleep(2_000);
+	// Not a wake of the one opened after the press.
+	expect(resumes()).toEqual([]);
+	expect(injects()).toHaveLength(1);
+	expect(injects()[0][0]).toBe('lead');
+	expect(injects()[0][1]).toMatch(/^給 lead 的檔案\n[\s\S]*note\.txt/);
+	await tab.until(`document.querySelector(${JSON.stringify(BOX)}).value === '' && !document.querySelector('.dock .tray li')`, 'the box emptied');
+}, 60_000);
+
 test.skipIf(!CHROME)("a draft typed to a controller as an agent before is taken into the empty controllers' draft once", async () => {
 	await visit(1280, '?agent=s-lead', { [AGENT_DRAFTS_KEY]: JSON.stringify({ 's-lead': '升級前的話', 's-plain': '別人的話' }) });
 	await tab.until(`${pageOf('lat')} && document.querySelector(${JSON.stringify(BOX)})?.value === '升級前的話'`, 'the old draft taken in');

@@ -13,6 +13,8 @@ const UNKNOWN_OUTCOME = '沒有收到看板伺服器的回應，不確定有沒�
 
 /** How long a started 接回 reads as under way without the board saying so. */
 const ASKED_KEPT_MS = 10_000;
+/** With no answer to a 接回 by then, its outcome is unknown: past the server's own waits, which add up. */
+const RESUME_MS = 300_000;
 
 class AgentControl {
 	/** Operation record by session ID, newest first; an agent is missing until its record is loaded. */
@@ -56,11 +58,12 @@ class AgentControl {
 	}
 
 	/** An agent Herdr has no session for yet (null) has no record to load. */
-	async #post(path: string, agentId: string | null, body: object): Promise<Outcome> {
+	async #post(path: string, agentId: string | null, body: object, signal?: AbortSignal): Promise<Outcome> {
 		const result = await request<AgentActionResponse | SwitchResponse | ClosedResumeResponse>(path, {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ session: agentId, ...body })
+			body: JSON.stringify({ session: agentId, ...body }),
+			signal
 		});
 		if (!result.ok && result.kind === 'network') {
 			if (agentId !== null) void this.load(agentId);
@@ -175,7 +178,7 @@ class AgentControl {
 		const { id } = agent;
 		const asked = { prior: agent.resume?.time ?? null };
 		this.#asked[id] = asked;
-		const outcome = await this.#post('/api/agents/closed/resume', id, wake);
+		const outcome = await this.#post('/api/agents/closed/resume', id, wake, AbortSignal.timeout(RESUME_MS));
 		// Once it started, the board's own word for it may still be on its way.
 		setTimeout(() => this.#asked[id]?.prior === asked.prior && delete this.#asked[id], outcome.ok ? ASKED_KEPT_MS : 0);
 		return outcome;

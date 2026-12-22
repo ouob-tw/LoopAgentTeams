@@ -34,6 +34,8 @@ function failure(result: { message: string; body?: unknown }, fallback: string):
 class Attaching {
 	byOwner = $state<Record<string, Attachment[]>>({});
 	#next = 0;
+	/** Told when the uploaded files of a box change by the user or a send (agent-boxes.svelte.ts). */
+	changed: ((owner: string) => void) | null = null;
 
 	list(owner: string): Attachment[] {
 		return this.byOwner[owner] ?? [];
@@ -73,18 +75,23 @@ class Attaching {
 		const file = list.find((item) => item.key === key);
 		if (file) URL.revokeObjectURL(file.preview);
 		this.byOwner[owner] = list.filter((item) => item.key !== key);
+		this.changed?.(owner);
 	}
 
-	/** Put files the board already has back in a box that lost them to a reload, shown from the board. */
-	restore(owner: string, files: KeptFile[]): void {
-		if (!files.length) return;
-		const back = files.map(({ name, size, path }) => ({ key: ++this.#next, name, size, kind: attachmentKind(name), preview: attachmentUrl(path), received: size, path, error: null }));
-		this.byOwner[owner] = [...back, ...this.list(owner)];
+	/** Show these files, which the board has, in the box in place of those of `had`, from the board where
+	 *  this page has no copy of its own; any other one in the box stays. */
+	show(owner: string, files: KeptFile[], had: KeptFile[]): void {
+		const here = this.list(owner);
+		if (!files.length && !had.length) return;
+		const among = (list: KeptFile[], file: Attachment) => list.some((one) => one.path === file.path);
+		for (const file of here) if (among(had, file) && !among(files, file)) URL.revokeObjectURL(file.preview);
+		const shown = files.map(({ name, size, path }) => here.find((file) => file.path === path) ?? { key: ++this.#next, name, size, kind: attachmentKind(name), preview: attachmentUrl(path), received: size, path, error: null });
+		this.byOwner[owner] = [...shown, ...here.filter((file) => !among(had, file) && !among(files, file))];
 		void this.check(owner);
 	}
 
-	/** Mark the uploaded files the board no longer has (its upload folder was emptied), so their
-	 *  paths are never sent. One that cannot be told is left as it is. */
+	/** Mark the uploaded files the board no longer has (its upload folder was emptied), so
+	 *  that they are attached again. One that cannot be told is left as it is. */
 	async check(owner: string): Promise<void> {
 		await Promise.all(
 			this.list(owner).map(async ({ key, path, error }) => {
@@ -132,7 +139,9 @@ class Attaching {
 			if (entry) entry.received = Math.min(file.size, offset + CHUNK_BYTES);
 		}
 		const entry = this.#find(owner, key);
-		if (entry) entry.path = started.value.path;
+		if (!entry) return;
+		entry.path = started.value.path;
+		this.changed?.(owner);
 	}
 
 	#fail(owner: string, key: number, reason: string): void {

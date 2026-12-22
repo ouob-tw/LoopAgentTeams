@@ -17,8 +17,9 @@
       "board/src/lib/board/bringing.ts",
       "board/src/lib/board/agent-boxes.svelte.ts",
       "board/src/lib/board/attaching.svelte.ts",
+      "board/tests/unit/agent-boxes.test.ts",
       "board/tests/unit/bringing.test.ts"
     ],
-    "tests": ["board/tests/unit/bringing.test.ts", "board/tests/browser/type-to-resume-page.test.ts"]
+    "tests": ["board/tests/unit/agent-boxes.test.ts", "board/tests/unit/bringing.test.ts", "board/tests/browser/type-to-resume-page.test.ts"]
   }
 ]}

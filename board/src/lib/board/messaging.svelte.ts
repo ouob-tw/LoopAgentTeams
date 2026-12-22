@@ -24,6 +24,9 @@ export interface Outcome {
 /** No answer came back, so the message may or may not have been typed into the client. */
 const UNKNOWN_OUTCOME = '沒有收到看板伺服器的回應，不確定有沒有送出；重送前請先看該主控的送出紀錄。';
 
+/** A log read with no answer by then has failed. */
+const LOAD_MS = 30_000;
+
 class Messaging {
 	/** Sent log by controller ID, newest first; a controller is missing until its log is loaded. */
 	sent = $state<Record<string, SentEntry[]>>({});
@@ -38,7 +41,7 @@ class Messaging {
 	 *  could not be read. */
 	async load(controllerId: string): Promise<SentEntry[] | null> {
 		const load = (this.#loads[controllerId] = (this.#loads[controllerId] ?? 0) + 1);
-		const result = await request<{ entries?: SentEntry[]; logError?: string | null }>(`/api/messages?controller=${encodeURIComponent(controllerId)}`);
+		const result = await request<{ entries?: SentEntry[]; logError?: string | null }>(`/api/messages?controller=${encodeURIComponent(controllerId)}`, { signal: AbortSignal.timeout(LOAD_MS) });
 		if (!result.ok && result.unpaired) return null;
 		// A failure is reported below, unless a newer load has taken over.
 		const entries = result.ok ? result.value.entries : undefined;

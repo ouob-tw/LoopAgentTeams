@@ -93,11 +93,14 @@ export function rememberedText(key: string): string {
 	}
 }
 
-export function remember(key: string, value: string): void {
+/** Whether it is saved now. */
+export function remember(key: string, value: string): boolean {
 	try {
 		localStorage.setItem(key, value);
+		return true;
 	} catch {
-		// Private mode or blocked storage.
+		// Private mode, or storage full or blocked.
+		return false;
 	}
 }
 

@@ -1,8 +1,8 @@
 // A message sent to a closed agent (#1007) stays in the box, text and files, until the board's
-// record shows what became of it: each attempt has an ID of the page's own, the server's wake entry
-// carries it, and only the entry of a resume that succeeded, the newest of its session, clears the
-// box, and only while what is in it is what went with that attempt. Kept across a reload; an answer
-// that never came, a resume given up as failed and one that shows up late all end the same way.
+// record shows what became of it: each send has an ID of the page's own, which the server's wake entry
+// carries. Only that entry, once it was delivered, clears the box, and only while what is in it is what
+// went with that send. Kept across a reload; an answer that never came, a resume given up as failed
+// and one that shows up late all end the same way.
 import { CLOSED_KEEP_MS } from './closed-agents.ts';
 import type { SentEntry } from './answers.ts';
 
@@ -18,79 +18,47 @@ export interface Attempt {
 	id: string;
 	text: string;
 	files: KeptFile[];
-	/** The board answered that it did not bring the agent back. */
-	over?: true;
 }
 
-/** What is known of one agent's sends, oldest first, since it was last seen running. */
-export interface Bringing {
-	/** Browser clock milliseconds of the latest send. */
-	at: number;
-	attempts: Attempt[];
-}
-
-/** How many attempts are kept: an earlier one may be what shows up after a later one was refused. */
-const ATTEMPTS_KEPT = 5;
-
-/** With one more attempt; past the limit the oldest that is over goes first. */
-export function withAttempt(before: Bringing | undefined, attempt: Attempt, now: number): Bringing {
-	const attempts = [...(before?.attempts ?? []), attempt];
-	if (attempts.length > ATTEMPTS_KEPT) attempts.splice(Math.max(0, attempts.findIndex((one) => one.over)), 1);
-	return { at: now, attempts };
-}
-
-/** What the board's record of the session, newest first, says now that Herdr runs it: the attempt
- *  that brought it back; `waiting` while that is not settled; null when none of these did. */
-export function broughtBack(entries: SentEntry[], { attempts }: Bringing): Attempt | 'waiting' | null {
-	const newest = entries.find((entry) => entry.kind === 'wake' && entry.route === 'resume');
-	const attempt = newest && attempts.find((one) => one.id === newest.id);
-	if (!attempt || newest.kind !== 'wake') return null;
-	return newest.closed === 'succeeded' ? attempt : newest.open ? 'waiting' : null;
+/** What the board's record of the session says of the send with this ID, now that Herdr runs it. One
+ *  typed into the client, found running after all, is delivered as one a resume started with. */
+export function outcomeOf(entries: SentEntry[], id: string): 'delivered' | 'waiting' | 'not' {
+	const entry = entries.find((one) => one.kind === 'wake' && one.id === id);
+	if (entry?.kind !== 'wake') return 'not';
+	if (entry.closed === 'succeeded' || (entry.route === 'inject' && entry.outcome === 'sent')) return 'delivered';
+	return entry.open ? 'waiting' : 'not';
 }
 
 /** Whether the box still holds just what went with the attempt. */
 export const unedited = (attempt: Attempt, text: string, paths: (string | null)[]): boolean =>
 	text === attempt.text && paths.length === attempt.files.length && attempt.files.every((file) => paths.includes(file.path));
 
-/** One agent's box as this browser keeps it, under a key of its own: a tab writes no other agent's.
- *  Files are kept only once sent to it while closed. */
-export interface SavedBox extends Bringing {
+/** One agent's box as this browser keeps it. Files are kept only once sent to it while closed. */
+export interface SavedBox {
 	text: string;
 	files: KeptFile[];
+	/** Browser clock milliseconds of the latest send to it while closed; 0 without one. */
+	at: number;
+	/** The send whose outcome is not known. */
+	pending: Attempt | null;
 }
-export const EMPTY_BOX: SavedBox = { text: '', files: [], at: 0, attempts: [] };
 
 const isFile = (file: any): file is KeptFile => typeof file?.name === 'string' && typeof file.size === 'number' && typeof file.path === 'string';
 const isAttempt = (one: any): one is Attempt => typeof one?.id === 'string' && typeof one.text === 'string' && Array.isArray(one.files) && one.files.every(isFile);
 
-/** A saved box; its sends and files are left out once too old for a 接回, or not in that form. */
+/** A saved box; its send and files are left out once too old for a 接回, or not in that form. */
 export function readBox(raw: string | null, now: number): SavedBox {
+	const empty = { text: '', files: [], at: 0, pending: null };
 	try {
-		const { text, files, at, attempts } = JSON.parse(raw ?? '{}');
-		const box = { ...EMPTY_BOX, text: typeof text === 'string' ? text : '' };
-		const usable = typeof at === 'number' && now - at < CLOSED_KEEP_MS && Array.isArray(attempts) && attempts.every(isAttempt) && Array.isArray(files) && files.every(isFile);
-		return usable ? { ...box, files, at, attempts } : box;
+		const { text, files, at, pending } = JSON.parse(raw || '{}');
+		const box = { ...empty, text: typeof text === 'string' ? text : '' };
+		const usable = typeof at === 'number' && now - at < CLOSED_KEEP_MS && Array.isArray(files) && files.every(isFile);
+		return usable ? { ...box, files, at, pending: isAttempt(pending) ? pending : null } : box;
 	} catch {
-		return EMPTY_BOX;
+		return empty;
 	}
 }
 
 /** How a box is saved; null when it holds nothing. */
-export const writeBox = ({ text, files, at, attempts }: SavedBox): string | null =>
-	text || files.length || attempts.length ? JSON.stringify({ text, ...(files.length || attempts.length ? { files, at, attempts } : {}) }) : null;
-
-/** This tab's box after another tab saved `theirs` over `seen`, the one both had: what this tab
- *  changed since stays, everything else is theirs, so nothing cleared there comes back. */
-export function mergeBox(mine: SavedBox, seen: SavedBox, theirs: SavedBox): SavedBox {
-	const has = (files: KeptFile[], file: KeptFile) => files.some((one) => one.path === file.path);
-	const knows = (attempts: Attempt[], attempt: Attempt) => attempts.some((one) => one.id === attempt.id);
-	return {
-		text: mine.text === seen.text ? theirs.text : mine.text,
-		files: [
-			...theirs.files.filter((file) => !has(seen.files, file) || has(mine.files, file)),
-			...mine.files.filter((file) => !has(seen.files, file) && !has(theirs.files, file))
-		],
-		at: Math.max(mine.at, theirs.at),
-		attempts: [...theirs.attempts, ...mine.attempts.filter((one) => !knows(seen.attempts, one) && !knows(theirs.attempts, one))]
-	};
-}
+export const writeBox = ({ text, files, at, pending }: SavedBox): string | null =>
+	text || files.length || pending ? JSON.stringify({ text, ...(at ? { files, at, pending } : {}) }) : null;
