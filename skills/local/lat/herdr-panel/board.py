@@ -25,7 +25,10 @@ from questions import (
     _sections,
     _submit_question_answers_locked,
     _write_question_answer_locked,
+    CLASS_CHECKED_SOURCES,
+    CONSENT_CLASSES,
     answer_via,
+    consent_class,
     find_request_answer,
     panel_journal_path,
     parse_question_answer,
@@ -38,6 +41,7 @@ from questions import (
 )
 from bindings import (
     _binding_decisions_path,
+    _bound_decisions_path,
     _notification_path,
     _read_pending,
     _send_notification,
@@ -228,6 +232,8 @@ def board_controllers(*, config_dir=None, state_dir=None):
     ``notification_pending`` is true for a stored pending notification and for
     a submitted answer that no delivered notification covers, so an answer
     whose pending notification could not be stored still shows as not notified.
+    Each question carries its ``consent_class`` (``questions.consent_class``), read here with
+    its revision; without a session record every one is ``unclassified``.
     """
     state_path = _notification_path(state_dir)
     try:
@@ -254,6 +260,12 @@ def board_controllers(*, config_dir=None, state_dir=None):
             controller["questions"] = board_questions(binding["questions_path"])
         except (OSError, ValueError) as error:
             controller["error"] = str(error)
+        try:
+            decisions = _binding_decisions_path(binding)
+        except (KeyError, TypeError, ValueError, OSError):
+            decisions = None
+        for question in controller["questions"]:
+            question["consent_class"] = consent_class(decisions, question["id"], question["revision"])
         controllers.append(controller)
     return controllers
 
@@ -530,6 +542,7 @@ def _board_answer(section, selections, text, note):
 def answer_question(
     questions_path, question_id, revision, expected_section_sha256,
     *, selections=(), text="", note="", via=None, request_id=None,
+    expected_class=None, owner_consent=False, config_dir=None,
 ):
     """Write and submit one answer exactly as the Herdr panel would.
 
@@ -540,9 +553,20 @@ def answer_question(
     ``submitted``, or refuses without writing as ``question_changed`` (stale
     revision or section hash), ``not_pending`` (already submitted or recorded)
     or ``invalid_answer`` (does not fit the question kind).
+
+    ``expected_class`` is the ``consent_class`` the caller was shown; a source of
+    ``CLASS_CHECKED_SOURCES`` must give it. The class is read again here, with the revision,
+    right before the write: another class now is ``question_changed``, and one other than
+    ``ordinary`` without ``owner_consent`` is ``consent_required``; both add the
+    ``consent_class`` found and write nothing. The class and the consent mark go into the
+    journal entry with the source.
     """
     questions_path = Path(questions_path)
     sent_by = answer_via(via, request_id)
+    if expected_class is None and via in CLASS_CHECKED_SOURCES:
+        raise ValueError(f"an answer sent by {via} must say the consent class it was shown")
+    if expected_class is not None and expected_class not in CONSENT_CLASSES:
+        raise ValueError(f"unknown consent class: {expected_class}")
 
     def refused(status, reason):
         return {"status": status, "id": question_id, "reason": reason}
@@ -566,6 +590,20 @@ def answer_question(
             return refused("question_changed", "question changed since it was loaded")
         if section["answer_start"] is None:
             raise ValueError(f"question has no writable answer area: {question_id}")
+        if expected_class is not None:
+            try:
+                decisions = _bound_decisions_path(questions_path, config_dir=config_dir)
+            except ValueError:
+                decisions = None
+            actual = consent_class(decisions, question_id, revision)
+            if actual != expected_class:
+                return {**refused("question_changed", f"question is now classed {actual}"),
+                        "consent_class": actual}
+            if actual != "ordinary" and not owner_consent:
+                return {**refused("consent_required",
+                                  f"a question classed {actual} takes the owner's consent"),
+                        "consent_class": actual}
+            sent_by = {**sent_by, "consent_class": actual, "owner_consent": bool(owner_consent)}
         try:
             answer = _board_answer(section, tuple(selections), text, note)
             start = section["start"] + section["answer_start"]
@@ -621,7 +659,7 @@ def notify_controller(questions_path, *, config_dir=None, state_dir=None):
 def answer_and_notify(
     questions_path, question_id, revision, expected_section_sha256,
     *, selections=(), text="", note="", via=None, request_id=None, config_dir=None,
-    state_dir=None,
+    state_dir=None, expected_class=None, owner_consent=False,
 ):
     """Answer, record and notify one question, as a panel submit does.
 
@@ -633,6 +671,7 @@ def answer_and_notify(
     result = answer_question(
         questions_path, question_id, revision, expected_section_sha256,
         selections=selections, text=text, note=note, via=via, request_id=request_id,
+        expected_class=expected_class, owner_consent=owner_consent, config_dir=config_dir,
     )
     if result["status"] != "submitted":
         return result

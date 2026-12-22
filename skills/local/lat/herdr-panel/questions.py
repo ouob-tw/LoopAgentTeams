@@ -854,6 +854,9 @@ def question_provenance(
         # Who sent it, when not the panel itself: see ``answer_via``.
         "via": entry.get("answer_via"),
         "request_id": entry.get("request_id"),
+        # The class it was answered under and the owner's consent mark: see ``consent_class``.
+        "consent_class": entry.get("consent_class"),
+        "owner_consent": entry.get("owner_consent") is True,
     }
 
 
@@ -904,8 +907,14 @@ def _set_recorded_locked(
 
 ANSWERED_STATUS = "answered"
 # An answer sent through the board on the user's behalf by a service: what its record calls the
-# source (the board's Morari pass), and the request ID that service gave it, which it looks the answer up by.
-ANSWER_SOURCES = {"morari": "Morari 助理"}
+# source (the board's Morari pass, or its LINE agent pass), and the request ID that service gave it,
+# which it looks the answer up by.
+ANSWER_SOURCES = {"morari": "Morari 助理", "line": "經 LINE agent"}
+# Whether answering a question needs the owner's consent when a service with less authority than
+# the owner's own (the LINE agent pass) sends the answer: see ``consent_class``.
+CONSENT_CLASSES = {"ordinary": "一般", "consent": "需要同意", "unclassified": "無法分類"}
+# The sources that must say which class the question was shown as.
+CLASS_CHECKED_SOURCES = ("line",)
 REQUEST_ID_LINE = "- 請求編號："
 _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
@@ -922,18 +931,46 @@ def answer_via(via, request_id):
     return {"answer_via": via, "request_id": request_id}
 
 
+def consent_class(decisions_path, question_id, revision):
+    """The class of question ``question_id`` at ``revision``, as its decision record tells.
+
+    ``ordinary``: the record of that revision says ``- subject: none`` and names no action.
+    ``consent``: it names another subject (spending, deleting data, an account or quota,
+    publishing, or any subject of the user's own list) or records an action (merge, push,
+    deploy, install). ``unclassified``: there is no record, it cannot be read, it is of another
+    revision or it names no subject; such a question is handled as one that needs consent.
+    Only the record's own fields count, not text under a heading.
+    """
+    if decisions_path is None:
+        return "unclassified"
+    try:
+        text = (Path(decisions_path) / f"{question_id}.md").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return "unclassified"
+    head = re.split(r"^## ", text, maxsplit=1, flags=re.MULTILINE)[0]
+    if _record_revision(head) != revision:
+        return "unclassified"
+    found = re.findall(r"^- (subject|action):[ \t]*(.*)$", head, re.MULTILINE | re.IGNORECASE)
+    subjects = [value.strip() for name, value in found if name.lower() == "subject"]
+    if any(name.lower() == "action" for name, _ in found) or any(value not in ("", "none") for value in subjects):
+        return "consent"
+    return "ordinary" if subjects and all(value == "none" for value in subjects) else "unclassified"
+
+
 def _indented(text):
     """Continuation lines of a list item, so none of them reads as a record field."""
     return re.sub(r"\n(?=[^\n])", "\n  ", text)
 
 
 def _write_decision_answer(decision_path, section, answer, note, *, channel, source,
-                           recorded_by, now=None, statuses=("pending",), request_id=None):
+                           recorded_by, now=None, statuses=("pending",), request_id=None,
+                           consented=None):
     """Append one answer to a decision record in one of ``statuses`` and mark it answered.
 
     ``channel`` (面板, 聊天, or a service of ``ANSWER_SOURCES``) heads the section and the
     source line; every channel shares the other lines. A service's answer also keeps its
-    ``request_id``. Returns the record's ``(previous, written)`` text, for ``_restore_decision``.
+    ``request_id``, and ``consented`` (a class of ``CONSENT_CLASSES``) when it came with the
+    owner's consent mark. Returns the record's ``(previous, written)`` text, for ``_restore_decision``.
     """
     if not decision_path.parent.is_dir():
         raise ValueError(f"decisions directory does not exist: {decision_path.parent}")
@@ -964,6 +1001,8 @@ def _write_decision_answer(decision_path, section, answer, note, *, channel, sou
         lines += [
             f"- 來源：{channel}，{source}",
             *([f"{REQUEST_ID_LINE}{request_id}"] if request_id else []),
+            *([f"- 擁有者同意：已帶同意標記（題目分類：{CONSENT_CLASSES[consented]}）"]
+              if consented in CONSENT_CLASSES else []),
             f"- 記錄：{recorded_by}；答覆的意思與核准範圍由主控判斷後補寫",
         ]
         updated = (
@@ -1154,7 +1193,8 @@ def _record_answer_locked(questions_path, journal_path, question_id, decisions_p
             source=f"{proof['journal_path']} 第 {proof['journal_line']} 行，"
                    f"time {proof['time']}，section_sha256 {proof['section_sha256']}",
             recorded_by="送出時由 lat-panel 自動記錄", now=now,
-            request_id=proof.get("request_id") if via in ANSWER_SOURCES else None)
+            request_id=proof.get("request_id") if via in ANSWER_SOURCES else None,
+            consented=proof.get("consent_class") if proof.get("owner_consent") else None)
     except (OSError, ValueError, AttributeError, TypeError) as error:
         # The last two: a journal line that is JSON but not an entry.
         outcome["reason"] = str(error)

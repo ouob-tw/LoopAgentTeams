@@ -14,7 +14,7 @@ from bindings import (bind_controller, unbind_controller, close_controller, reso
                       controller_bindings, list_bindings, mark_notification_pending, mark_submit_notification_pending,
                       notification_is_pending, record_submitted_answers, refresh_status_display,
                       send_pending_notification)
-from questions import (ANSWER_SOURCES, QuestionAnswer, AnswerFormatError, parse_questions,
+from questions import (ANSWER_SOURCES, CONSENT_CLASSES, QuestionAnswer, AnswerFormatError, parse_questions,
                        malformed_submission_ids, question_section_sha256, parse_question_options,
                        question_context, question_details, question_visuals, question_recommendation,
                        parse_question_answer, render_answer_area, write_question_answer,
@@ -68,6 +68,7 @@ def _run_board(args):
                 args.questions, args.id, args.revision, args.expected_section_sha256,
                 selections=args.select, text=args.text, note=args.note,
                 via=args.via, request_id=args.request_id,
+                expected_class=args.expected_class, owner_consent=args.owner_consent,
             )
             code = 0 if result["status"] == "submitted" else 1
         elif args.board_command == "find-answer":
@@ -186,9 +187,14 @@ def _build_parser():
     answer.add_argument("--select", type=int, action="append", default=[])
     answer.add_argument("--text", default="")
     answer.add_argument("--note", default="")
-    # An answer a service sent on the user's behalf through the board (the Morari pass).
+    # An answer a service sent on the user's behalf through the board (the Morari pass or the
+    # LINE agent pass).
     answer.add_argument("--via", choices=sorted(ANSWER_SOURCES))
     answer.add_argument("--request-id")
+    # The consent class the sender was shown, checked again with the revision; the LINE agent
+    # must give it, and the owner's consent for any class but ordinary.
+    answer.add_argument("--expected-class", choices=sorted(CONSENT_CLASSES))
+    answer.add_argument("--owner-consent", action="store_true")
     find_answer = board_commands.add_parser("find-answer")
     find_answer.add_argument("--request-id", required=True)
     notify = board_commands.add_parser("notify")

@@ -250,5 +250,137 @@ class MorariAnswerTests(AutoRecordTestCase):
         self.assertEqual(self.status("Q3"), "pending")
 
 
+class ConsentClassTests(AutoRecordTestCase):
+    """Each listed question says whether answering it needs the owner's consent, as its decision
+    record tells for that revision (ouob-tw/LoopAgentTeams-work#1015)."""
+
+    def classes(self):
+        [controller] = self.board("list")["controllers"]
+        return {item["id"]: item["consent_class"] for item in controller["questions"]}
+
+    def record(self, question_id, revision, *lines):
+        self.decision(question_id).write_text(
+            PENDING.format(id=question_id, revision=revision) + "".join(f"- {line}\n" for line in lines))
+
+    def test_only_an_explicit_subject_none_without_an_action_is_ordinary(self):
+        self.record("Q1", 2, "subject: none")
+        self.record("Q2", 1, "subject: none", "action: merge dev abc123")
+        self.record("Q3", 1, "subject: spend")
+        # Q4 keeps the record of setUp: no subject line at all.
+        self.assertEqual(self.classes(), {"Q1": "ordinary", "Q2": "consent", "Q3": "consent", "Q4": "unclassified"})
+
+    def test_every_other_subject_and_every_recorded_action_needs_consent(self):
+        for subject in ("spend", "delete-user-data", "account-quota", "publish", "sign-contract"):
+            with self.subTest(subject=subject):
+                self.record("Q3", 1, f"subject: {subject}")
+                self.assertEqual(self.classes()["Q3"], "consent")
+        for action in ("merge dev abc", "push dev abc", "deploy-test abc", "deploy-prod abc",
+                       "install-host abc", "appearance", ""):
+            with self.subTest(action=action):
+                self.record("Q3", 1, "subject: none", f"action: {action}".rstrip())
+                self.assertEqual(self.classes()["Q3"], "consent")
+
+    def test_a_record_that_does_not_tell_is_unclassified(self):
+        self.decision("Q1").unlink()
+        self.record("Q2", 2, "subject: none")  # the record of another revision
+        self.decision("Q3").write_text("# Q3\n\n- status: pending\n- subject: none\n")  # no version
+        self.decision("Q4").write_bytes(b"\xff\xfe- subject: none\n")
+        self.assertEqual(self.classes(), dict.fromkeys(("Q1", "Q2", "Q3", "Q4"), "unclassified"))
+        # A subject named only in the text under a heading is not the record's own.
+        self.decision("Q3").write_text(PENDING.format(id="Q3", revision=1) + "\n## Card\n\n- subject: none\n")
+        self.assertEqual(self.classes()["Q3"], "unclassified")
+
+    def test_each_controller_is_classed_from_its_own_decision_records(self):
+        self.record("Q1", 2, "subject: none")
+        other = self.bind("ctl-b", "s-b", "project-b")
+        other.write_text(TEXT)
+        (self.root / "project-b/.lat/decisions").mkdir()
+        (self.root / "project-b/.lat/decisions/Q3.md").write_text(PENDING.format(id="Q3", revision=1) + "- subject: none\n")
+        listed = {item["hcom_name"]: item for item in self.board("list")["controllers"]}
+        self.assertEqual([item["consent_class"] for item in listed["ctl-b"]["questions"]], ["ordinary"])
+        self.assertEqual(listed["ctl-a"]["questions"][0]["consent_class"], "ordinary")
+
+
+class LineAgentAnswerTests(AutoRecordTestCase):
+    """An answer the LINE agent sent through the board (ouob-tw/LoopAgentTeams-work#1015): the
+    question's class is read again with its revision, one that needs consent takes the owner's,
+    and the record names the source 經 LINE agent."""
+
+    def setUp(self):
+        super().setUp()
+        for question_id, revision in (("Q1", 2), ("Q2", 1), ("Q3", 1)):
+            self.decision(question_id).write_text(PENDING.format(id=question_id, revision=revision) + "- subject: none\n")
+
+    def via(self, request_id, shown="ordinary", *more):
+        return ("--via=line", f"--request-id={request_id}", f"--expected-class={shown}", *more)
+
+    def assert_nothing_written(self, before):
+        self.assertEqual(self.questions.read_text(), before)
+        self.assertEqual(self.calls(), [])
+        self.assertNotIn("## 答覆", self.decision("Q3").read_text())
+
+    def test_an_ordinary_question_is_answered_and_its_record_names_the_line_agent(self):
+        result = self.answer(self.questions, "Q1", 2, "--select", "2", *self.via("line-1"))
+        self.assertTrue(result["recorded"], result)
+        record = self.decision("Q1").read_text()
+        self.assertRegex(record, r"\n## 答覆（r2，經 LINE agent，[^）]+）\n")
+        self.assertIn("- 來源：經 LINE agent，", record)
+        self.assertIn("- 請求編號：line-1\n- 記錄：", record)
+        self.assertNotIn("擁有者同意", record)
+        self.assertEqual(self.board("find-answer", "--request-id=line-1")["source"], "經 LINE agent")
+
+    def test_a_question_that_needs_consent_is_refused_without_the_owners(self):
+        for lines in ("- subject: spend\n", "- subject: none\n- action: push dev abc\n", ""):
+            shown = "consent" if lines else "unclassified"
+            with self.subTest(shown=shown, lines=lines):
+                self.decision("Q3").write_text(PENDING.format(id="Q3", revision=1) + lines)
+                before = self.questions.read_text()
+                result = self.answer(self.questions, "Q3", 1, "--text", "想法", *self.via("line-2", shown), code=1)
+                self.assertEqual((result["status"], result["consent_class"]), ("consent_required", shown))
+                self.assert_nothing_written(before)
+
+    def test_with_the_owners_consent_it_is_answered_and_the_record_says_so(self):
+        self.decision("Q3").write_text(PENDING.format(id="Q3", revision=1) + "- subject: spend\n")
+        result = self.answer(self.questions, "Q3", 1, "--text", "買", *self.via("line-3", "consent", "--owner-consent"))
+        self.assertTrue(result["recorded"], result)
+        record = self.decision("Q3").read_text()
+        self.assertIn("- 來源：經 LINE agent，", record)
+        self.assertIn("- 請求編號：line-3\n- 擁有者同意：已帶同意標記（題目分類：需要同意）\n- 記錄：", record)
+        submit = json.loads(self.journal().splitlines()[self.journal_line("batch-submit") - 1])
+        self.assertEqual((submit["answer_via"], submit["consent_class"], submit["owner_consent"]), ("line", "consent", True))
+
+    def test_an_unclassified_question_is_answered_with_consent_even_without_a_record(self):
+        self.decision("Q3").unlink()
+        result = self.answer(self.questions, "Q3", 1, "--text", "想法", *self.via("line-4", "unclassified", "--owner-consent"))
+        self.assertEqual((result["status"], result["recorded"]), ("submitted", False))
+        self.assertIn("sent by 經 LINE agent (request ID line-4)", self.message())
+
+    def test_a_class_that_changed_since_it_was_shown_is_refused_either_way(self):
+        before = self.questions.read_text()
+        # Shown as ordinary, now needing consent: refused even with the owner's consent to hand.
+        self.decision("Q3").write_text(PENDING.format(id="Q3", revision=1) + "- subject: publish\n")
+        for more in ((), ("--owner-consent",)):
+            result = self.answer(self.questions, "Q3", 1, "--text", "想法", *self.via("line-5", "ordinary", *more), code=1)
+            self.assertEqual((result["status"], result["consent_class"]), ("question_changed", "consent"))
+            self.assertIn("consent", result["reason"])
+        # Shown as needing consent, now ordinary: what the owner agreed to is not this question.
+        self.decision("Q3").write_text(PENDING.format(id="Q3", revision=1) + "- subject: none\n")
+        result = self.answer(self.questions, "Q3", 1, "--text", "想法", *self.via("line-5", "consent", "--owner-consent"), code=1)
+        self.assertEqual((result["status"], result["consent_class"]), ("question_changed", "ordinary"))
+        self.assert_nothing_written(before)
+
+    def test_the_line_agent_cannot_answer_without_saying_the_class_it_was_shown(self):
+        before = self.questions.read_text()
+        result = self.answer(self.questions, "Q3", 1, "--text", "想法", "--via=line", "--request-id=line-6", code=1)
+        self.assertEqual(result["status"], "error")
+        self.assertIn("class", result["reason"])
+        self.assert_nothing_written(before)
+
+    def test_other_callers_are_not_asked_for_a_class(self):
+        self.decision("Q3").write_text(PENDING.format(id="Q3", revision=1) + "- subject: spend\n")
+        self.assertTrue(self.answer(self.questions, "Q3", 1, "--text", "買", "--via=morari", "--request-id=m-1")["recorded"])
+        self.assertTrue(self.answer(self.questions, "Q2", 1, "--select", "1")["recorded"])
+
+
 if __name__ == "__main__":
     unittest.main()

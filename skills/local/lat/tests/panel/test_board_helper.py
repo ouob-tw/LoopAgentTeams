@@ -103,6 +103,11 @@ class BoardCli:
         )
 
 
+def listed_questions(controller):
+    """A listed controller's questions without the class `board list` alone adds (test_autorecord.py)."""
+    return [{key: value for key, value in item.items() if key != "consent_class"} for item in controller["questions"]]
+
+
 class BoardTestCase(BoardCli, unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -187,7 +192,8 @@ class ListTests(BoardTestCase):
             "notification_pending": False,
             "error": None,
         })
-        self.assertEqual(first["questions"], [
+        self.assertEqual({item["consent_class"] for item in first["questions"]}, {"unclassified"})
+        self.assertEqual(listed_questions(first), [
             {
                 "id": "Q1",
                 "revision": 2,
@@ -683,7 +689,7 @@ class QuestionsTests(BoardTestCase):
         [controller] = self.board("list")["controllers"]
         self.assertEqual(
             self.board("questions", "--questions", self.questions),
-            {"questions": controller["questions"]},
+            {"questions": listed_questions(controller)},
         )
 
     def test_questions_file_of_an_unbound_controller_can_still_be_read(self):
@@ -726,7 +732,7 @@ class AnsweredTests(BoardTestCase):
         self.assertEqual(entry["questions_path"], str(self.questions))
         self.assertIsNone(entry["error"])
         self.assertEqual([item["id"] for item in entry["questions"]], ["Q8", "Q0"])
-        self.assertEqual(entry["questions"][1], self.board("list")["controllers"][0]["questions"][0])
+        self.assertEqual(entry["questions"][1], listed_questions(self.board("list")["controllers"][0])[0])
         self.assertEqual(entry["questions"][0]["answer"], "A. Done")
         self.assertEqual(entry["questions"][0]["recorded_at"], "2026-10-02T09:00:00+00:00")
 
