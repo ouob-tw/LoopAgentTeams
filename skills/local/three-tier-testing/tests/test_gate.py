@@ -75,8 +75,18 @@ def rev(cwd, name):
 
 
 def until_released(release):
-    """A suite that runs until the file exists, or this test process is gone (#1019)."""
-    return f'while [ ! -f {release} ] && kill -0 {os.getpid()} 2>/dev/null; do sleep 0.05; done'
+    """A suite that runs until the file exists, or its folder or this test process is gone (#1019)."""
+    return (f'while [ -d {release.parent} ] && [ ! -f {release} ] && kill -0 {os.getpid()} 2>/dev/null; '
+            'do sleep 0.05; done')
+
+
+def running_since(pid):
+    """The start time of a process that runs (not a zombie), else None."""
+    try:
+        fields = Path(f'/proc/{pid}/stat').read_text().rpartition(') ')[2].split()
+    except OSError:
+        return None
+    return None if fields[0] == 'Z' else int(fields[19])
 
 
 def processes_with_tmpdir(root):
@@ -90,19 +100,19 @@ def processes_with_tmpdir(root):
             if not any(v == f'TMPDIR={root}'.encode() or v.startswith(f'TMPDIR={root}/'.encode())
                        for v in env):
                 continue
-            fields = (entry / 'stat').read_text().rpartition(') ')[2].split()
             command = (entry / 'cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace')
         except OSError:
             continue
-        if fields[0] != 'Z':
-            found[int(entry.name), int(fields[19])] = command
+        if (since := running_since(entry.name)) is not None:
+            found[int(entry.name), since] = command
     return found
 
 
 def end_processes_with_tmpdir(root):
-    for pid, _ in processes_with_tmpdir(root):
+    for pid, since in processes_with_tmpdir(root):
         try:
-            os.kill(pid, signal.SIGKILL)
+            if running_since(pid) == since:
+                os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
 
@@ -1532,7 +1542,8 @@ for arg do
     esac
 done
 exec /usr/bin/tail "$@"''')
-        proc = self.start('run', '--', 'sleep 30')
+        # Never released: the lost connection ends it, or the end of this test, however that comes.
+        proc = self.start('run', '--', until_released(self.tmp / 'release'))
         self.wait_until(lambda: any(c[0] == 'run' for c in self.docker_calls()))
         [run] = [c for c in self.docker_calls() if c[0] == 'run']
         name = run[run.index('--name') + 1]
@@ -1556,9 +1567,9 @@ exec /usr/bin/tail "$@"''')
         # The test above in a process of its own. Everything it starts, the simulated host's
         # processes included, has its TMPDIR, by which they are found here.
         name = 'test_reconnecting_gate_removes_only_the_unconfirmed_container'
-        for ending in ('passes', 'fails', 'killed'):
+        for ending in ('passes', 'fails', 'killed', 'killed with its group'):
             with self.subTest(ending=ending):
-                root = self.tmp / f'run-{ending}'
+                root = self.tmp / f'run-{ending.replace(" ", "-")}'
                 root.mkdir()
                 stage = root / 'stage'
                 code = ('import sys, time, unittest\nfrom pathlib import Path\n'
@@ -1573,7 +1584,7 @@ exec /usr/bin/tail "$@"''')
                         "        wait(lambda: '/tail' in ''.join(test_gate.processes_with_tmpdir("
                         f'{str(root)!r}).values()))\n'
                         f'        Path({str(stage)!r}).touch()\n'
-                        f'        if {ending!r} == "killed": time.sleep(600)\n'
+                        f'        if {ending!r} != "fails": time.sleep(600)\n'
                         "        case.fail('on purpose')\n"
                         'case.wait_until = wait_until\n'
                         'result = unittest.TextTestRunner().run(case)\n'
@@ -1582,10 +1593,10 @@ exec /usr/bin/tail "$@"''')
                                        env=dict(os.environ, TMPDIR=str(root)), start_new_session=True,
                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 self.addCleanup(end_processes_with_tmpdir, root)
-                if ending == 'killed':
+                if ending.startswith('killed'):
                     self.wait_until(lambda: stage.exists() or run.poll() is not None, timeout=120)
                     self.assertTrue(stage.exists(), 'the test ended before it was killed')
-                    os.killpg(run.pid, signal.SIGKILL)
+                    (os.kill if ending == 'killed' else os.killpg)(run.pid, signal.SIGKILL)
                     run.wait()
                     run.stderr.close()
                 else:

@@ -15,32 +15,39 @@ afterEach(async () => {
 	while (cleanups.length) await cleanups.pop()!();
 });
 
-/** Whether a process still runs, by its PID and start time: a PID given out again is not it. */
+/** A process by its PID and start time: a PID given out again is not it. */
 function known(pid: number) {
 	const started = startTime(pid);
 	if (started === undefined) throw new Error(`process ${pid} is not running`);
 	const alive = () => startTime(pid) === started;
-	cleanups.push(() => alive() && process.kill(pid, 'SIGKILL'));
-	return alive;
+	return { alive, kill: () => alive() && process.kill(pid, 'SIGKILL') };
 }
 
-/** A test process holding a board, and whether each of the board's two processes runs. */
+/** A test process holding a board, and the board's two processes. */
 async function owner() {
 	const run = spawn(process.execPath, [CASE], { stdio: ['pipe', 'pipe', 'inherit'] });
 	const exited = new Promise<void>((resolve) => run.once('exit', () => resolve()));
+	const board: ReturnType<typeof known>[] = [];
+	let dir = '';
+	// Before any wait, so a board that never came up is cleared too: the case ends its own first.
+	cleanups.push(async () => {
+		run.stdin!.end();
+		const late = setTimeout(() => run.kill('SIGKILL'), 20_000);
+		await exited;
+		clearTimeout(late);
+		for (const { kill } of board) kill();
+		if (dir) rmSync(dir, { recursive: true, force: true });
+	});
+	run.stdin!.on('error', () => {});
 	let out = '';
 	run.stdout!.on('data', (chunk: Buffer) => (out += chunk));
 	const line = await until(() => {
 		if (run.exitCode !== null || run.signalCode !== null) throw new Error(`the case ended before its board ran: ${out}`);
 		return out.split('\n').slice(0, -1).find((text) => text.startsWith('{"server"'));
 	}, 90_000, 'the case’s board');
-	const { server, acceptor, dir } = JSON.parse(line) as { server: number; acceptor: number; dir: string };
-	cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-	const board = [known(server), known(acceptor)];
-	cleanups.push(async () => {
-		run.stdin!.end();
-		await exited;
-	});
+	const said = JSON.parse(line) as { server: number; acceptor: number; dir: string };
+	dir = said.dir;
+	for (const pid of [said.server, said.acceptor]) board.push(known(pid));
 	return { run, exited, board };
 }
 
@@ -50,8 +57,8 @@ for (const signal of ['SIGKILL', 'SIGTERM'] as const) {
 		const { run, exited, board } = await owner();
 		run.kill(signal);
 		await exited;
-		await until(() => board.every((alive) => !alive()), 30_000, 'the board of the ended test process to end');
-		expect(other.board.map((alive) => alive())).toEqual([true, true]);
+		await until(() => board.every(({ alive }) => !alive()), 30_000, 'the board of the ended test process to end');
+		expect(other.board.map(({ alive }) => alive())).toEqual([true, true]);
 	}, 240_000);
 }
 

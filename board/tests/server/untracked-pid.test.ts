@@ -84,6 +84,8 @@ async function startShell(job = false): Promise<{ pid: number }> {
 /** The recorded command line after the program, with this fixture's hcom folder, changed by `by`. */
 const recorded = (real: string[], hcomDir: string, by: (words: string[]) => string[]) =>
 	by(real.slice(real.indexOf('/usr/bin/codex') + 1).map((word) => word.replaceAll('/hcom-dir', hcomDir)));
+/** Whether the process is the stand-in itself: `withOwner`'s steps before it name it in their arguments too. */
+const runsClaude = (pid: number) => /^node\0[^\0]*\/bin\/claude\0/.test(readFileSync(`/proc/${pid}/cmdline`, 'utf8'));
 const alive = (pid: number) => existsSync(`/proc/${pid}`) && !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'));
 
 /** The settings file hcom writes for an ordinary Claude, as recorded (see its `about`). */
@@ -419,7 +421,7 @@ test('繼續切換 after the client ended but its pane stayed resumes without ty
 	// One whose launcher ended is not under the shell any more: told by the pane it was started in.
 	const orphan = spawn(...withOwner(['node', join(fixture.dir, 'bin', 'claude')]), { env: { PATH: process.env.PATH ?? '', HERDR_PANE_ID: PANE }, stdio: 'ignore' });
 	ptys.push(orphan);
-	await until(() => readFileSync(`/proc/${orphan.pid}/cmdline`, 'utf8').includes('/bin/claude'), 5_000, 'the orphan client');
+	await until(() => runsClaude(orphan.pid!), 5_000, 'the orphan client');
 	setHerdr({ processes: shellOnly, agents: [] });
 	for (let press = 0; press < 2; press++) {
 		expect((await carryOn()).status).toBe(409);
@@ -432,7 +434,7 @@ test('繼續切換 after the client ended but its pane stayed resumes without ty
 	writeFileSync(elsewhere, '');
 	const unrelated = spawn(...withOwner(['node', join(fixture.dir, 'bin', 'claude')]), { env: { PATH: process.env.PATH ?? '', HERDR_PANE_ID: PANE, HERDR_SOCKET_PATH: elsewhere }, stdio: 'ignore' });
 	ptys.push(unrelated);
-	await until(() => readFileSync(`/proc/${unrelated.pid}/cmdline`, 'utf8').includes('/bin/claude'), 5_000, 'the unrelated client');
+	await until(() => runsClaude(unrelated.pid!), 5_000, 'the unrelated client');
 
 	// A shell whose processes cannot be read shows nothing.
 	setHerdr({ processes: { [PANE]: { ...shellOnly[PANE], shell_pid: 2 ** 30 } }, agents: [] });
