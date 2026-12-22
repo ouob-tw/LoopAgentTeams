@@ -3,6 +3,7 @@
 // agent by the board's close flow, and reads which provider a Codex run's own session goes through
 // (CPA or not, #710), through the helper. It never touches a Codex account.
 import { readFile } from 'node:fs/promises';
+import { isAssistantReply } from '../board/transcript.ts';
 import { closeAgent, sendToAgent } from './agent-control.ts';
 import type { AgentHost, Cut } from './automation-agent.ts';
 import type { Board } from './board.ts';
@@ -78,14 +79,14 @@ export function boardAgentHost(config: BoardConfig, board: () => Board, retry: {
 			const read = await readTranscript(config, client, sessionId);
 			if (!read.ok) return { ok: false, reason: read.reason };
 			const items = read.page.items;
-			const reply = items.findLast((item) => item.kind === 'assistant');
+			const reply = items.findLast(isAssistantReply);
 			const time = reply?.time ? Date.parse(reply.time) : NaN;
-			return { ok: true, text: reply && 'text' in reply ? reply.text : null, seq: reply?.seq ?? -1, time: Number.isNaN(time) ? null : time };
+			return { ok: true, text: reply?.text ?? null, seq: reply?.seq ?? -1, time: Number.isNaN(time) ? null : time };
 		},
 		async repliesAfter(client, sessionId, seq) {
 			const read = await readTranscript(config, client, sessionId);
 			if (!read.ok) return { ok: false, reason: read.reason };
-			return { ok: true, replies: read.page.items.flatMap((item) => (item.kind === 'assistant' && item.seq > seq && 'text' in item ? [{ text: item.text, seq: item.seq }] : [])) };
+			return { ok: true, replies: read.page.items.flatMap((item) => (isAssistantReply(item) && item.seq > seq ? [{ text: item.text, seq: item.seq }] : [])) };
 		},
 		async position(client, sessionId) {
 			const read = await readTranscript(config, client, sessionId);
