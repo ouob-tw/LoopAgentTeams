@@ -160,6 +160,22 @@ test('one closed in its Herdr pane is listed with what the board saw of it and i
 	expect(snapshot.closed.timeZone).toBe('Asia/Taipei');
 });
 
+test("a read whose tab list no longer has a closing agent's tab keeps the tab name seen before", async () => {
+	await fixture.stop();
+	await fixture.start({ anyPort: true });
+	record('s-a');
+	setHerdr([herdrAgent('s-a')]);
+	await fixture.refresh(cookie);
+	// Its tab closes between Herdr's answers to the agent list and the tab list: one read lists the
+	// agent without its tab.
+	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ agents: [herdrAgent('s-a')], workspaces: WORKSPACES, panes: [], tabs: [] }));
+	await fixture.refresh(cookie);
+	setHerdr([]);
+	stopEvent('s-a', 'pty', { name: 'aaaa', reason: 'closed', ts: '2026-10-20T05:46:07' });
+	fixture.setClock(Date.parse('2026-10-20T06:00:00Z'));
+	expect((await closedOf()).map((agent) => [agent.id, agent.tab, agent.workspaceLabel])).toEqual([['s-a', '分頁-s-a', 'Alpha']]);
+});
+
 test("each row says who launched it, by hcom's launch records read with the stops: the user, an agent, or none found", async () => {
 	const sessions = ['s-user', 's-lead', 's-sub', 's-herdr'];
 	for (const session of sessions) record(session);
