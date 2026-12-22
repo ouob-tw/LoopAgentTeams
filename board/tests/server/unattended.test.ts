@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from 'bun:test';
-import { morariPass, named, startFixture, until, uvPython, type Fixture } from '../harness.ts';
+import { morariPass, named, sleep, startFixture, until, uvPython, type Fixture } from '../harness.ts';
 import { writeSession } from '../lat-session.ts';
 import type { HelperController } from '../../src/lib/board/types.ts';
 
@@ -184,40 +184,80 @@ test('a refusal of the tool is the outcome logged and shown', async () => {
 	expect(existsSync(grantFile)).toBe(false);
 });
 
-test('a grant write pushes the new mode at once, and a full read begun before it does not put the old mode back', async () => {
-	expect(await lunaNow()).toMatchObject({ state: 'none' });
-	const page = fixture.watch(cookie);
-	await until(() => page.latest(), 5_000, 'the first snapshot');
-	const hcomFile = join(fixture.dir, 'hcom.json');
-	const hcomPlan = existsSync(hcomFile) ? readFileSync(hcomFile, 'utf8') : null;
-	// hcom's list holds the full read back after it has read the controller's mode, still manual.
-	fixture.setHcom({ ...(hcomPlan ? JSON.parse(hcomPlan) : {}), listDelayMs: 6_000 });
-	try {
-		const reads = fixture.helperArgs('unattended').length;
-		const older = fixture.refresh(cookie);
-		await until(() => fixture.helperArgs('unattended').length > reads, 5_000, 'the full read reading the modes');
-		// The real helper's read of the mode has had time to finish.
-		await new Promise((resolve) => setTimeout(resolve, 1_500));
-		const at = Date.now();
-		const created = await grant({ op: 'create', ...FORM });
-		expect(created.status).toBe(200);
-		const { revision } = await created.json();
-		expect(typeof revision).toBe('number');
-		// Pushed by the write itself, not by the held full read.
-		const pushed = await until(() => page.snapshots.find((snapshot) => snapshot.revision === revision), 2_000, 'the push of the new mode');
-		expect(named(pushed, 'luna')?.unattended.state).toBe('active');
-		expect(Date.now() - at).toBeLessThan(5_000);
-		const sent = page.snapshots.length;
-		// The full read ends with the mode it read before the write; the page keeps the new one.
-		expect(named(await older, 'luna')?.unattended.state).toBe('active');
-		const after = page.snapshots.slice(sent);
-		expect(after.every((snapshot) => named(snapshot, 'luna')?.unattended.state === 'active')).toBe(true);
-	} finally {
-		if (hcomPlan === null) rmSync(hcomFile, { force: true });
-		else writeFileSync(hcomFile, hcomPlan);
-		page.close();
+/** Refresh until a full read takes luna's mode from what the last one read, without the helper. */
+async function untilKept(): Promise<void> {
+	for (const from = Date.now(); Date.now() - from < 15_000; await sleep(300)) {
+		const calls = fixture.helperArgs('unattended').length;
+		await fixture.refresh(cookie);
+		if (fixture.helperArgs('unattended').length === calls) return;
 	}
-});
+	throw new Error('every full read asked the helper for the mode');
+}
+
+// The older mode a held full read has comes from the helper, or is the one kept from an earlier read
+// while no file of it changed (#1025). Either way a grant or a revoke after it must stand.
+for (const from of ['the helper', 'an earlier read'] as const) {
+	for (const [what, old, wanted] of [['a grant', 'none', 'active'], ['a revoke', 'active', 'none']] as const) {
+		test(`${what} pushes the new mode at once, and a full read begun before it, with the old mode from ${from}, does not put that back`, async () => {
+			if (old === 'active') expect((await grant({ op: 'create', ...FORM })).status).toBe(200);
+			await untilKept();
+			expect(await lunaNow()).toMatchObject({ state: old });
+			const page = fixture.watch(cookie);
+			await until(() => page.latest(), 5_000, 'the first snapshot');
+			const hcomFile = join(fixture.dir, 'hcom.json');
+			const hcomPlan = existsSync(hcomFile) ? readFileSync(hcomFile, 'utf8') : null;
+			const restore = () => (hcomPlan === null ? rmSync(hcomFile, { force: true }) : writeFileSync(hcomFile, hcomPlan));
+			// hcom's list holds the full read back after it has read the controller's mode, still the old one.
+			fixture.setHcom({ ...(hcomPlan ? JSON.parse(hcomPlan) : {}), listDelayMs: 6_000 });
+			try {
+				// A file the mode depends on is written: the next full read has to ask the helper.
+				if (from === 'the helper') writeSession(fixture, { sessionId: luna.session_id, workspace: luna.workspace, agent: 'luna' });
+				const lists = fixture.helperArgs('list').length;
+				const reads = fixture.helperArgs('unattended').length;
+				const older = fixture.refresh(cookie);
+				await until(() => fixture.helperArgs('list').length > lists, 5_000, 'the full read');
+				if (from === 'the helper') await until(() => fixture.helperArgs('unattended').length > reads, 5_000, 'the full read reading the modes');
+				// The full read has had time to have the mode, from either.
+				await sleep(1_500);
+				if (from === 'an earlier read') expect(fixture.helperArgs('unattended').length).toBe(reads);
+				const at = Date.now();
+				const written = await grant(old === 'none' ? { op: 'create', ...FORM } : { op: 'close' });
+				expect(written.status).toBe(200);
+				const { revision } = await written.json();
+				expect(typeof revision).toBe('number');
+				// Pushed by the write itself, not by the held full read.
+				const pushed = await until(() => page.snapshots.find((snapshot) => snapshot.revision === revision), 2_000, 'the push of the new mode');
+				expect(named(pushed, 'luna')?.unattended.state).toBe(wanted);
+				expect(Date.now() - at).toBeLessThan(4_000);
+				const sent = page.snapshots.length;
+				// The full read ends with the mode from before the write; the page keeps the new one.
+				expect(named(await older, 'luna')?.unattended.state).toBe(wanted);
+				// So does the full read after it, no longer held.
+				restore();
+				expect(await lunaNow()).toMatchObject({ state: wanted });
+				expect(page.snapshots.slice(sent).map((snapshot) => named(snapshot, 'luna')?.unattended.state).filter((state) => state !== wanted)).toEqual([]);
+			} finally {
+				restore();
+				page.close();
+			}
+		}, 60_000);
+	}
+}
+
+test('a grant or a revoke written outside the board, by LAT itself, is shown though the mode was kept from an earlier read', async () => {
+	expect((await grant({ op: 'create', ...FORM })).status).toBe(200);
+	const active = readFileSync(grantFile, 'utf8');
+	expect((await grant({ op: 'close' })).status).toBe(200);
+	const closed = readFileSync(grantFile, 'utf8');
+	for (const [text, state] of [[active, 'active'], [closed, 'none'], [active, 'active']] as const) {
+		await untilKept();
+		writeFileSync(grantFile, text);
+		expect(await lunaNow()).toMatchObject({ state });
+	}
+	await untilKept();
+	rmSync(grantFile);
+	expect(await lunaNow()).toMatchObject({ state: 'none' });
+}, 60_000);
 
 test('a read of the controller alone that comes back after a newer mode was applied does not put its older mode back', async () => {
 	const page = fixture.watch(cookie);
