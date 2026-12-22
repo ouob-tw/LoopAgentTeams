@@ -302,6 +302,7 @@ test('an agent with an open model switch is not listed, until the switch is give
 });
 
 /** A bound controller with a report, seen in Herdr, then closed by the board. */
+const LABEL_OF_LEAD = '分頁-s-lead';
 async function closedController() {
 	const lead = fixture.bound('lat', 'lead', { session_id: 's-lead' });
 	fixture.list([lead]);
@@ -337,7 +338,47 @@ test("a closed controller is marked, and its 接回 is the controller's wake wit
 		const all = readFileSync(join(fixture.dir, 'herdr-calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
 		return all.some((call) => call[0] === 'tab' && call[1] === 'rename') ? all : null;
 	}, 10_000, 'the new tab renamed');
-	expect(calls.filter((call: string[]) => call[0] === 'tab' && call[1] === 'rename')).toHaveLength(1);
+	const renames = calls.filter((call: string[]) => call[0] === 'tab' && call[1] === 'rename');
+	expect(renames).toHaveLength(1);
+	expect(renames[0][3]).toBe(LABEL_OF_LEAD);
+});
+
+/** Herdr cannot rename the new tab: the 接回 still succeeds, and the record says the tab was not renamed (#1001). */
+function failRenames() {
+	const plan = JSON.parse(readFileSync(join(fixture.dir, 'herdr.json'), 'utf8'));
+	writeFileSync(join(fixture.dir, 'herdr.json'), JSON.stringify({ ...plan, fail: { ...plan.fail, 'tab rename': { exit: 1, stderr: 'rename refused' } } }));
+}
+
+test('a plain 接回 whose tab cannot be renamed still succeeds, and its log says so (#1001)', async () => {
+	record('s-a');
+	await seeThenGone('s-a');
+	stopEvent('s-a', 'pty', { name: 'aaaa', reason: 'closed' });
+	expect(await ids()).toEqual(['s-a']);
+	fixture.setHcom({ agents: [], resumed: { name: 'aaaa', session_id: 's-a', status: 'listening', launch_context: { pane_id: 'wA:p-new' } } });
+	failRenames();
+
+	const answer = await resume('s-a');
+	expect(answer.status).toBe(200);
+	const done = await until(() => sentLog().find((line) => line.kind === 'agent-action' && line.action === 'resume'), 10_000, 'the resume to be logged');
+	expect(done).toMatchObject({ agentId: 's-a', route: 'hcom', ok: true, error: null });
+	expect(done.text).toContain('沒有改回原本的分頁名稱「分頁-s-a」');
+	expect(done.text).toContain('rename refused');
+});
+
+test("a closed controller's 接回 whose tab cannot be renamed still succeeds, and the sent log says so (#1001)", async () => {
+	await closedController();
+	fixture.setHcom({ agents: [], resumed: { name: 'lead', session_id: 's-lead', status: 'listening', launch_context: { pane_id: 'ws-lat:p-back' } } });
+	failRenames();
+
+	const answer = await resume('s-lead', { text: '/lat 繼續', model: null, effort: null });
+	expect(answer.status).toBe(200);
+	expect(await answer.json()).toMatchObject({ ok: true });
+	const back = await until(() => sentLog().find((line) => line.action === 'resume'), 10_000, 'the resume logged');
+	expect(back).toMatchObject({ agentId: 's-lead', ok: true, route: 'hcom' });
+	const note = await until(() => sentLog().find((line) => line.kind === 'resume-tab'), 10_000, 'the rename failure noted');
+	expect(note.error).toContain('改分頁名稱失敗');
+	expect(note.error).toContain('rename refused');
+	expect(await ids()).toEqual([]);
 });
 
 test("a closed controller's 接回 may go without a message, and a failed one stays on the row", async () => {
