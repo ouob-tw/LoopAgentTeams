@@ -5,6 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renam
 import { createServer } from 'node:net';
 import { runHerdr } from './fake-herdr.mjs';
 import { freshFetch } from './fresh-fetch.ts';
+import { withOwner } from './with-owner.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ArchivePage } from '../src/lib/board/archive.ts';
@@ -274,6 +275,15 @@ export async function until<T>(read: () => T | undefined | false | null, timeout
 		if (value) return value;
 		if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
 		await sleep(25);
+	}
+}
+
+/** `until` for a check that has to ask the board. */
+export async function untilTold(check: () => Promise<boolean>, timeoutMs: number, what: string): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (!(await check())) {
+		if (Date.now() > deadline) throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
+		await sleep(100);
 	}
 }
 
@@ -774,7 +784,7 @@ export async function startFixture(
 			return watch;
 		},
 		async start({ anyPort = false, build = BUILD } = {}) {
-			server = spawn(options.runtime ?? NODE, [build], { cwd: ROOT, env: { ...env, PORT: String(anyPort ? 0 : port) }, stdio: ['ignore', 'pipe', 'pipe'] });
+			server = spawn(...withOwner([options.runtime ?? NODE, build]), { cwd: ROOT, env: { ...env, PORT: String(anyPort ? 0 : port) }, stdio: ['ignore', 'pipe', 'pipe'] });
 			const child = server;
 			let heard = '';
 			child.stderr!.on('data', (chunk) => ((output += chunk), echo('stderr', chunk)));

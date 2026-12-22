@@ -114,6 +114,7 @@ async function attempt(board: Board, controllerId: string, rawText: string) {
 	if (delivered && list.ok && !findAgent(list.agents, controllerId, [])) await board.refresh();
 
 	let status = 409;
+	let typedAt = 0;
 	let reason: string | null;
 	if (!registry.ok) {
 		reason = `無法確認主控是否仍啟用，沒有送出：${registry.reason}`;
@@ -132,6 +133,7 @@ async function attempt(board: Board, controllerId: string, rawText: string) {
 		const sources = await board.sources();
 		const listed = sources.agents.find((agent) => agent.id === controllerId);
 		const pane = listed?.herdr.pane || binding.herdr_pane;
+		typedAt = Date.now();
 		const act = await agentCommand(board.config, ['prompt', pane, text]);
 		reason = act.ok ? null : `${listed?.noHooks ? '它沒有經 hcom 啟動' : 'HCOM 通訊暫停中'}，改由 Herdr 輸入也沒有送出：${act.reason}`;
 		status = reason ? 502 : 200;
@@ -154,6 +156,7 @@ async function attempt(board: Board, controllerId: string, rawText: string) {
 		else if (waits && !now.ok && !known) reason = `無法確認主控現在的 HCOM 名稱，沒有送出：${now.reason}`;
 		else {
 			hcomName = known || hcomName;
+			typedAt = Date.now();
 			reason = await inject(board.config, hcomName, text);
 			status = reason ? 502 : 200;
 		}
@@ -169,6 +172,7 @@ async function attempt(board: Board, controllerId: string, rawText: string) {
 		ok: reason === null,
 		error: reason
 	};
+	if (entry.ok) board.sentTo(controllerId, typedAt);
 	let logError: string | null = null;
 	try {
 		appendSent(board.config.stateDir, entry);

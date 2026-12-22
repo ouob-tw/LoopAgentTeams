@@ -57,6 +57,10 @@ test.each(SENDERS)('%s: a request sent as the server closes the idle connection 
 	await until(() => seen('holding').length, 5_000, 'the server to stop reading');
 	const result = await outcome(send('/echo', { method: 'POST' }));
 	await until(() => seen('held').length, 5_000, 'the server to go on');
+	// The server's lines come over a pipe, so the answer may be here before the request's line; one
+	// sent twice would have come before this request too (#1019).
+	await outcome(send('/after-echo'));
+	await until(() => seen('request', '/after-echo').length, 5_000, 'the last request to be logged');
 	expect({ result, handled: seen('request', '/echo').length, arrivedInTime: seen('held')[0].arrivedInTime }).toEqual({ result: 200, handled: 1, arrivedInTime: true });
 });
 

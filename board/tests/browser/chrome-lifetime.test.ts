@@ -5,8 +5,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
-import { OWNER_FILE, PROFILE_PREFIX, startChrome, startTime, sweepLeftovers } from '../browser.ts';
+import { OWNER_FILE, PROFILE_PREFIX, startChrome, sweepLeftovers } from '../browser.ts';
 import { sleep } from '../harness.ts';
+import { startTime } from '../with-owner.ts';
 
 const CASE = join(import.meta.dir, 'chrome-owner-case.ts');
 const PARALLEL_CASE = join(import.meta.dir, 'chrome-parallel-case.ts');

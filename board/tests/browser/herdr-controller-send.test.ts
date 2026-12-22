@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
 import type { SentEntry } from '../../src/lib/board/answers.ts';
-import { AGENT_DRAFTS_KEY, COMMAND_DRAFT_KEY } from '../../src/lib/board/prefs.ts';
+import { AGENT_BOX_PREFIX, AGENT_DRAFTS_KEY, COMMAND_DRAFT_KEY } from '../../src/lib/board/prefs.ts';
 import { DAY, jsonLines, NODE, question, sleep, startFixture, type Fixture } from '../harness.ts';
 import { CHROME, launchChrome, TEST_MS, type Browser, type Tab } from '../browser.ts';
 
@@ -563,6 +563,32 @@ test.skipIf(!CHROME)('an ended controller still running in its pane is woken by 
 	expect((await sentLog('s-luna')).find((entry) => said(entry, '還在嗎'))).toMatchObject({ kind: 'wake', route: 'inject', outcome: 'sent' });
 }, 60_000);
 
+test.skipIf(!CHROME)("a controller's wake whose client dies before its text keeps the text and the file, says why, and a press sends it again", async () => {
+	const again = { agents: HCOM_AGENTS, resumed: { ...hcomAgent('gone', 's-gone'), launch_context: { pane_id: 'wA:p-again' } } };
+	fixture.setHcom({ ...again, prompt: { lost: true, afterMs: 1_500 } });
+	try {
+		await visit(1280, '?agent=s-gone');
+		await tab.until(`${pageOf('dusk')} && document.querySelector(${JSON.stringify(SEND)})?.innerText.trim() === '喚醒'`, "the closed controller's page");
+		await type('主控別弄丟');
+		await tab.eval(`document.querySelector(${JSON.stringify(SEND)}).click()`);
+		await tab.until(`document.querySelector('.dock').innerText.includes('client 在收到訊息前就結束了') && document.querySelector('.dock').innerText.includes('文字還在輸入框裡')`, 'the loss told', 25_000);
+		expect(await boxText()).toBe('主控別弄丟');
+		expect(resumes()).toHaveLength(1);
+		setHerdr();
+		fixture.setHcom({ ...again, prompt: { delayMs: 1_500 } });
+		await fixture.refresh(cookie);
+		await tab.until(`document.querySelector(${JSON.stringify(SEND)})?.innerText.trim() === '喚醒' && !document.querySelector(${JSON.stringify(SEND)}).disabled`, 'the wake button again');
+		await tab.eval(`document.querySelector(${JSON.stringify(SEND)}).click()`);
+		await tab.until(`document.querySelector(${JSON.stringify(BOX)}).value === ''`, 'delivered', 25_000);
+		expect(resumes()).toHaveLength(2);
+	} finally {
+		rmSync(join(fixture.dir, 'hcom-added.json'), { force: true });
+		fixture.setHcom({ agents: HCOM_AGENTS });
+		setHerdr();
+		await fixture.refresh(cookie);
+	}
+}, 90_000);
+
 test.skipIf(!CHROME)('a resume that is still open refuses a second wake, and can be given up from the wake options', async () => {
 	// The resume runs past hcom's time limit: open, its pane unknown.
 	fixture.setHcom({ agents: HCOM_AGENTS, sleepMs: 2_000 });
@@ -571,7 +597,9 @@ test.skipIf(!CHROME)('a resume that is still open refuses a second wake, and can
 		await tab.until(`${pageOf('dusk')} && document.querySelector(${JSON.stringify(SEND)})?.innerText.trim() === '喚醒'`, "the closed controller's page");
 		await type('第一次');
 		await tab.eval(`document.querySelector(${JSON.stringify(SEND)}).click()`);
-		await tab.until(`document.querySelector(${JSON.stringify(BOX)}).value === ''`, 'the first wake');
+		await tab.until(`document.querySelector('.dock').innerText.includes('結果尚未確定')`, 'the first wake told uncertain');
+		// Not known to have arrived: it stays.
+		expect(await boxText()).toBe('第一次');
 		await type('第二次');
 		await tab.eval(`document.querySelector(${JSON.stringify(SEND)}).click()`);
 		// Refused: the text stays and the options open on the give-up.
@@ -692,11 +720,38 @@ for (const width of [1280, 390]) {
 	}, 60_000);
 }
 
+test.skipIf(!CHROME)('a message with a file goes to the controller open at the press, though another is opened at once', async () => {
+	await visit(1280, '?agent=s-lead');
+	await tab.until(pageOf('lat'), "lead's page");
+	const file = join(injectDir, 'note.txt');
+	writeFileSync(file, 'note');
+	const { root } = (await tab.send('DOM.getDocument')) as { root: { nodeId: number } };
+	const { nodeId } = (await tab.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.dock input[type=file]' })) as { nodeId: number };
+	await tab.send('DOM.setFileInputFiles', { nodeId, files: [file] });
+	await tab.until(`document.querySelector('.dock .tray li')?.innerText.includes(' B')`, 'the file uploaded');
+	await type('給 lead 的檔案');
+	await tab.eval(`document.querySelector('[data-middle="agents"]').click()`);
+	await tab.until(`!!document.querySelector('.inbox button.agent[data-agent="s-gone"]')`, 'the list of agents');
+	// Whatever asks the board about the file takes long, as on a slow link.
+	await tab.eval(`(() => { const real = window.fetch; window.fetch = async (input, init) => { if (String(input).includes('/api/uploads')) await new Promise((done) => setTimeout(done, 1_500)); return real(input, init); };
+		document.querySelector(${JSON.stringify(SEND)}).click(); document.querySelector('.inbox button.agent[data-agent="s-gone"]').click(); })()`);
+	await tab.until(pageOf('dusk'), "gone's page");
+	await until(async () => injects().length + resumes().length > 0, 'the message sent');
+	await sleep(2_000);
+	// Not a wake of the one opened after the press.
+	expect(resumes()).toEqual([]);
+	expect(injects()).toHaveLength(1);
+	expect(injects()[0][0]).toBe('lead');
+	expect(injects()[0][1]).toMatch(/^給 lead 的檔案\n[\s\S]*note\.txt/);
+	await tab.until(`document.querySelector(${JSON.stringify(BOX)}).value === '' && !document.querySelector('.dock .tray li')`, 'the box emptied');
+}, 60_000);
+
 test.skipIf(!CHROME)("a draft typed to a controller as an agent before is taken into the empty controllers' draft once", async () => {
 	await visit(1280, '?agent=s-lead', { [AGENT_DRAFTS_KEY]: JSON.stringify({ 's-lead': '升級前的話', 's-plain': '別人的話' }) });
 	await tab.until(`${pageOf('lat')} && document.querySelector(${JSON.stringify(BOX)})?.value === '升級前的話'`, 'the old draft taken in');
-	await until(async () => JSON.parse((await stored(AGENT_DRAFTS_KEY)) ?? '{}')['s-lead'] === undefined, 'the old draft gone');
-	expect(JSON.parse((await stored(AGENT_DRAFTS_KEY))!)).toEqual({ 's-plain': '別人的話' });
+	await until(async () => (await stored(`${AGENT_BOX_PREFIX}s-lead`)) === null, 'the old draft gone');
+	expect(await stored(AGENT_DRAFTS_KEY)).toBeNull();
+	expect(JSON.parse((await stored(`${AGENT_BOX_PREFIX}s-plain`))!)).toEqual({ text: '別人的話' });
 	expect(await stored(COMMAND_DRAFT_KEY)).toBe('升級前的話');
 	// Read back after a reload: not taken in twice.
 	await tab.navigate(`${fixture.url}/?agent=s-lead`);
@@ -711,7 +766,7 @@ test.skipIf(!CHROME)("a draft typed to a controller as an agent before is taken 
 test.skipIf(!CHROME)("with text in both, the old draft goes after the controllers' draft, a blank line between, once", async () => {
 	await visit(1280, '?agent=s-lead', { [COMMAND_DRAFT_KEY]: '共用的話', [AGENT_DRAFTS_KEY]: JSON.stringify({ 's-lead': '升級前的話' }) });
 	await tab.until(`${pageOf('lat')} && document.querySelector(${JSON.stringify(BOX)})?.value === '共用的話\\n\\n升級前的話'`, 'both drafts joined');
-	await until(async () => (await stored(AGENT_DRAFTS_KEY)) === null, 'the old draft gone');
+	await until(async () => (await stored(`${AGENT_BOX_PREFIX}s-lead`)) === null && (await stored(AGENT_DRAFTS_KEY)) === null, 'the old draft gone');
 	await tab.navigate(`${fixture.url}/?agent=s-lead`);
 	await started();
 	await tab.until(pageOf('lat'), "the controller's page again");
@@ -732,7 +787,8 @@ test.skipIf(!CHROME)("opened from the list, each controller's old draft is taken
 	await tab.until(`${pageOf('lat')} && document.querySelector(${JSON.stringify(BOX)})?.value === '給 lead 的舊話'`, "lead's old draft taken in");
 	await openFromList('s-gone');
 	await tab.until(`${pageOf('dusk')} && document.querySelector(${JSON.stringify(BOX)})?.value === '給 lead 的舊話\\n\\n給 gone 的舊話'`, "gone's old draft after it");
-	await until(async () => JSON.stringify(JSON.parse((await stored(AGENT_DRAFTS_KEY)) ?? '{}')) === JSON.stringify({ 's-plain': '別人的話' }), 'only the agent draft left');
+	await until(async () => (await stored(`${AGENT_BOX_PREFIX}s-lead`)) === null && (await stored(`${AGENT_BOX_PREFIX}s-gone`)) === null, 'only the agent draft left');
+	expect(JSON.parse((await stored(`${AGENT_BOX_PREFIX}s-plain`))!)).toEqual({ text: '別人的話' });
 	// Back and forth: nothing taken in again, and the agent keeps its own.
 	await openFromList('s-lead');
 	await tab.until(pageOf('lat'), "lead's page again");
@@ -846,7 +902,7 @@ for (const width of [1280, 390]) {
 			if (!left) {
 				await type('第一次');
 				await send();
-				await tab.until(`document.querySelector(${JSON.stringify(BOX)}).value === ''`, 'the first wake');
+				await tab.until(`document.querySelector('.dock').innerText.includes('結果尚未確定')`, 'the first wake told uncertain');
 			}
 			await type('第二次');
 			await tab.eval(`(() => { const d = new DataTransfer(); d.items.add(new File(['kept'], 'keep.txt')); document.querySelector(${JSON.stringify(BOX)}).dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); })()`);
