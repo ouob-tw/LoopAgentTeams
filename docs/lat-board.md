@@ -280,7 +280,7 @@ systemctl --user show lat-board.service -p CPUWeight
 
 ## 新建主控
 
-按名冊頂端的「新建」（收起的名冊是底部的 ＋ 圖示），表單由上而下是資料夾、Herdr 工作區、第一句話、一列設定（client：Claude、Codex 或 Antigravity、模型、思考強度、模式：手動或無人）、送出鈕，最下面是最近新建的紀錄。資料夾預先帶入最近用的那個，只打第一句話就能送出。看板會在該專案的 Herdr 工作區開一個新分頁，用 hcom 在那個資料夾啟動 client，第一則訊息是 LAT 啟動指令加上你的話：Claude 與 Antigravity 是 `/lat 你的話`，Codex 是 `$lat 你的話`。「模型」「思考強度」兩欄的第一項寫出不選時會用的值（例如「預設：Opus 5.5（claude-opus-5-5）」「預設：medium」），是看板從該 client 的設定檔讀到的，Claude 會疊上所選資料夾的專案設定；讀不到時寫「讀不到 client 設定，交給 client 內建預設」。不選就不帶參數，用該 client 平常的設定（選項見[模型與思考強度](#模型與思考強度)）。送出的同時名冊最上面多一張虛線框的「啟動中」卡（收起的名冊是一個轉動的虛線圓），主控啟用後換成它自己的卡。從看板新建的 Claude 主控會以 `--dangerously-skip-permissions`（bypass permissions）啟動。喚醒、換模型或從「已關閉」接回 Claude 時，看板保持它接回前的權限模式（以對話紀錄最後一則使用者訊息的模式為準），不在看板啟動的主控也一樣。以 `--dangerously-skip-permissions` 啟動（例如從看板新建）、後來在對話裡改成別的模式的主控，接回後維持那個模式，但這段對話之後就不能再用 Shift+Tab 切回免確認模式。Codex 不受影響。
+按名冊頂端的「新建」（收起的名冊是底部的 ＋ 圖示），表單由上而下是資料夾、Herdr 工作區、第一句話、一列設定（client：Claude、Codex 或 Antigravity、模型、思考強度、模式：手動或無人）、送出鈕，最下面是最近新建的紀錄。資料夾預先帶入最近用的那個，只打第一句話就能送出。看板會在該專案的 Herdr 工作區開一個新分頁，用 hcom 在那個資料夾啟動 client，第一則訊息是 LAT 啟動指令加上你的話：Claude 與 Antigravity 是 `/lat 你的話`，Codex 是 `$lat 你的話`。「模型」「思考強度」兩欄的第一項寫出不選時會用的值（例如「預設：Opus 5.5（claude-opus-5-6）」「預設：medium」），是看板從該 client 的設定檔讀到的，Claude 會疊上所選資料夾的專案設定；讀不到時寫「讀不到 client 設定，交給 client 內建預設」。不選就不帶參數，用該 client 平常的設定（選項見[模型與思考強度](#模型與思考強度)）。送出的同時名冊最上面多一張虛線框的「啟動中」卡（收起的名冊是一個轉動的虛線圓），主控啟用後換成它自己的卡。從看板新建的 Claude 主控會以 `--dangerously-skip-permissions`（bypass permissions）啟動。喚醒、換模型或從「已關閉」接回 Claude 時，看板保持它接回前的權限模式（以對話紀錄最後一則使用者訊息的模式為準），不在看板啟動的主控也一樣。以 `--dangerously-skip-permissions` 啟動（例如從看板新建）、後來在對話裡改成別的模式的主控，接回後維持那個模式，但這段對話之後就不能再用 Shift+Tab 切回免確認模式。Codex 不受影響。
 
 - **Antigravity（agy）主控**（#968）：主機要先用 host-guard 技能的 `agy-hook.py install` 裝好 hooks，`/lat` 才會啟動 LAT，回合結束的檢查也靠它；資料夾要在家目錄底下。提問、回報、對話紀錄、喚醒與接回都和其他主控一樣。和 Claude、Codex 不同的地方：
   - 主控閒著時，別人的訊息和你的答覆由 LAT 的看門狗送達，最慢約一分鐘。輸入框裡有沒送出的草稿時不會送，等草稿清空。
@@ -341,7 +341,7 @@ systemctl --user show lat-board.service -p CPUWeight
 
 底部指令列送出按鈕旁的標籤顯示對象主控上一回合使用的模型與思考強度，以縮寫表示（例如「Opus 5.5・M」，強度 L／M／H／XH／MX；滑鼠停留看完整名稱），是從主控自己的對話紀錄讀出來的；讀不到時顯示「模型」「強度」。
 
-- **選項**：Claude 有 `claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`、`claude-fable-5-2`，Codex 有 `gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6-astra`、`gpt-6.2-sol`、`gpt-6.2-astra`，思考強度都是 `low`、`medium`、`high`、`xhigh`。清單可用環境變數 `LAT_BOARD_MODEL_OPTIONS` 改（見開發者說明）；看板只照清單顯示選項，不檢查模型是否真的能用。
+- **選項**：Claude 有 `claude-opus-5-6`、`claude-sonnet-5-6`、`claude-haiku-5-5`、`claude-fable-5-2`，Codex 有 `gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6-astra`、`gpt-6.2-sol`、`gpt-6.2-astra`，思考強度都是 `low`、`medium`、`high`、`xhigh`。清單可用環境變數 `LAT_BOARD_MODEL_OPTIONS` 改（見開發者說明）；看板只照清單顯示選項，不檢查模型是否真的能用。
 - **修改**：點標籤的模型或思考強度選新值，改過的部分變成強調色，再按 ✓ 一次套用（模型與強度一起改只會重開一次），✕ 取消。只改你選的那一項，不能選「回到 client 預設」。
 - **怎麼換**：Claude 與 Codex 主控都一樣：看板會停掉它（`hcom kill`，原本的 Herdr 分頁會被關掉），確認停掉後再用新設定把同一段對話在新分頁接回來（Claude 用 `--model`、`--effort`，Codex 用 `-c`），和傳話排在同一個隊伍。只有 hcom 顯示它在等待（`listening`）時才會動手，正在工作、等你處理或狀態不明時，看板會請你等這回合結束再改。
 - **不在對話裡打指令**：看板不會在 Claude 對話裡打 `/model` 或 `/effort`，因為 Claude Code 會把這兩個指令的選擇存成你之後新對話的預設，還可能跳出確認框。用接回時的參數換，只影響這一個主控，不會改你的設定檔。
