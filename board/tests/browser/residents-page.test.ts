@@ -100,6 +100,50 @@ test.skipIf(!CHROME)('what the agent cannot know reads as unknown, and drafts ar
 	await shows('[data-resident="line"]', '中斷時間不明');
 }, TEST_MS);
 
+for (const width of [390, 1280]) {
+	test.skipIf(!CHROME)(`${width}px: durations keep the right column, and the page has room at its sides`, async () => {
+		f.write('line.plan', {});
+		f.service('line.service', 'active');
+		f.write('line.json', reported());
+		await visit(width, '?resident=line');
+		await shows('[data-resident-page="line"]', '查看原因');
+		const rows = await tab.eval<{ right: number; edge: number; top: number; link: number | null; tap: number | null }[]>(
+			`[...document.querySelectorAll('[data-resident-page] li.row')].map((row) => { const time = row.querySelector('.right').getBoundingClientRect(); const link = row.querySelector('summary')?.getBoundingClientRect(); return { right: time.right, edge: row.getBoundingClientRect().right, top: time.bottom, link: link ? link.top : null, tap: link ? link.height : null }; })`
+		);
+		expect(rows.filter((row) => row.link !== null).length).toBeGreaterThan(0);
+		for (const row of rows) {
+			expect(Math.abs(row.right - row.edge)).toBeLessThan(1);
+			if (row.link === null) continue;
+			expect(row.link).toBeGreaterThanOrEqual(row.top);
+			expect(row.tap!).toBeGreaterThanOrEqual(44);
+		}
+		if (width === 390) {
+			const box = await tab.eval<{ left: number; right: number }>(`(() => { const b = document.querySelector('[data-resident-page] li.row').getBoundingClientRect(); return { left: b.left, right: window.innerWidth - b.right }; })()`);
+			expect(box.left).toBeGreaterThanOrEqual(15);
+			expect(box.right).toBeGreaterThanOrEqual(15);
+		}
+		for (const scheme of ['dark', 'light']) {
+			await tab.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+			await shot(tab, `fixed-rows-${width}-${scheme}`);
+		}
+	}, TEST_MS);
+
+	test.skipIf(!CHROME)(`${width}px: before a status was ever read neither pause nor resume is offered`, async () => {
+		const id = `never${width}`;
+		f.write(`${id}.plan`, { status: { fail: 'x' } });
+		await f.register(id, '還沒讀到');
+		await visit(width, `?resident=${id}`);
+		await shows(`[data-resident-page="${id}"]`, '無法讀取');
+		const offered = await tab.eval<string[]>(`[...document.querySelectorAll('[data-resident-page] [data-action]')].filter((b) => !b.disabled).map((b) => b.dataset.action)`);
+		expect(offered).toEqual(['restart']);
+		for (const scheme of ['dark', 'light']) {
+			await tab.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+			await shot(tab, `fixed-never-${width}-${scheme}`);
+		}
+		await f.cli('remove', id);
+	}, TEST_MS);
+}
+
 test.skipIf(!CHROME || !process.env.LAT_BOARD_SHOTS)('screenshots of each state', async () => {
 	const states: [string, Record<string, unknown>, Record<string, unknown>?, string?][] = [
 		['working', { activity: 'working' }],
