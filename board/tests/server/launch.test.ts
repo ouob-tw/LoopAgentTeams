@@ -854,6 +854,21 @@ test('through the LINE agent pass only a controller starts, where nothing is cre
 	// The launches it may read list what it started.
 	const listed = (await (await agent.fetch('/api/launches')).json()) as LaunchList;
 	expect(listed.launches.filter((entry) => entry.folder === repo)).toHaveLength(3);
+
+	// Held in the queue behind another launch, its folder goes: nothing is created in its place.
+	const ahead = folder('line-ahead', true);
+	herdrPlan({ panes: [{ workspace_id: 'wL', cwd: repo }, { workspace_id: 'wL', cwd: ahead }], workspaces: [['wL', 1, 'line']] });
+	hcomPlan({ names: ['ahead', 'never'], sleepMs: 900 });
+	const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+	const first = launch({ folder: ahead });
+	await pause(250);
+	const queued = send({});
+	await pause(250);
+	rmSync(repo, { recursive: true });
+	expect(await queued).toMatchObject({ status: 409, body: { ok: false, entry: null } });
+	expect(existsSync(repo)).toBe(false);
+	expect((await first).body.ok).toBe(true);
+	expect(hcomCalls()).toHaveLength(4);
 	rmSync(settings);
 });
 

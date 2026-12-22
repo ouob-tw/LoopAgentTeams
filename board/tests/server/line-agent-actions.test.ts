@@ -282,4 +282,12 @@ test('after a restart a used ID still answers from the record, and one cut short
 	const unknown = await line.post('/api/messages', cut);
 	expect([unknown.status, unknown.body.error, unknown.replayed]).toEqual([409, 'request_unknown', false]);
 	expect(submits()).toBe(0);
+
+	// The file ends with a line cut short: a request taken now is still found after the next start.
+	const after = await line.post('/api/messages', { controllerId: luna.session_id, text: '斷行之後', requestId: 'line-after-torn' });
+	expect(after.body.ok).toBe(true);
+	await fixture.stop();
+	await fixture.start();
+	expect((await line.lookup('line-after-torn')).body).toMatchObject({ found: true, state: 'done', status: 200, body: after.body });
+	expect((await line.lookup('line-restart-1')).body).toMatchObject({ found: true, state: 'done' });
 });

@@ -213,10 +213,14 @@ export async function frontWhileLaunching(
 	}
 }
 
+const EXISTING_ONLY_MISSING = '資料夾不存在；這個請求不能建立資料夾，沒有啟動。';
+
 /** Why a launch that may create and trust nothing (`existingOnly`) cannot start here, or null: the
- *  folder must be there already, and trusted by the client already. */
+ *  folder must be there already, and trusted by the client already. An early answer only: the
+ *  launch may wait in the queue after it, so `attempt` and `launchAgent` look again right before
+ *  they would create or trust. */
 function existingOnlyStop(config: BoardConfig, request: LaunchRequest): string | null {
-	if (!isFolderThere(request.folder)) return '資料夾不存在；這個請求不能建立資料夾，沒有啟動。';
+	if (!isFolderThere(request.folder)) return EXISTING_ONLY_MISSING;
 	const resolved = resolveFolder(request.folder);
 	if ('reason' in resolved) return resolved.reason;
 	return wouldTrustFolder(config, request.client, resolved.folder) ? '這個資料夾尚未信任；這個請求不能信任資料夾，沒有啟動。請先在看板上從這個資料夾新建一次。' : null;
@@ -246,9 +250,10 @@ export async function startLaunch(board: Board, request: LaunchRequest, from: { 
 			: controller
 				? { kind: 'controller', launchId: id }
 				: { kind: 'agent', launchId: id, workspace: request.agent?.from ?? (request.workspace?.kind === 'existing' ? request.workspace.id : null) };
-		const trustStop = await askTrustFirst(board, request, origin);
+		// One that may trust nothing asks nothing either.
+		const trustStop = from.existingOnly ? null : await askTrustFirst(board, request, origin);
 		return await inLaunchQueue(async () => {
-			const made = await attempt(board, request, owner, id, from.retryWaitsMs ?? board.config.launchRetryWaitsMs, trustStop);
+			const made = await attempt(board, request, owner, id, from.retryWaitsMs ?? board.config.launchRetryWaitsMs, trustStop, from.existingOnly === true);
 			return { value: { status: made.status, body: made.body }, follow: made.follow };
 		});
 	} finally {
@@ -274,7 +279,9 @@ async function attempt(
 	owner: string | null,
 	id: string,
 	retryWaitsMs: readonly number[],
-	trustStop: string | null = null
+	trustStop: string | null = null,
+	/** Create no folder and trust none (`startLaunch`). */
+	existingOnly = false
 ): Promise<{ status: number; body: LaunchResponse; follow?: Promise<void> }> {
 	const config = board.config;
 	const agent = request.agent ?? null;
@@ -308,7 +315,9 @@ async function attempt(
 	// A folder that is not there is created only once the launch is about to go ahead.
 	const create = !isFolderThere(request.folder);
 	const refused = create ? cannotCreate(normalizePath(request.folder)) : null;
-	const prepared: Stop | Prepared = trustStop
+	const prepared: Stop | Prepared = create && existingOnly
+		? { reason: EXISTING_ONLY_MISSING, refused: true }
+		: trustStop
 		? { reason: trustStop }
 		: refused
 			? { reason: `資料夾不存在，${refused}；沒有建立資料夾，也沒有${agent ? '開新 Agent' : '啟動主控'}。`, refused: true }
@@ -346,6 +355,7 @@ async function attempt(
 				herdrWorkspace: workspace,
 				prompt: agent ? entry.text : latCommand(entry.client, entry.text),
 				...(agent?.tag ? { tag: agent.tag } : {}),
+				noTrust: existingOnly,
 				// A new Claude starts in bypass-permissions mode, and agy with its approvals off when host-guard watches it. Not in modelArgs: hcom repeats it on resumes (see permission.ts).
 				extraArgs: [...(skipApprovals ? ['--dangerously-skip-permissions'] : []), ...modelArgs(entry.client, request)],
 				onName: (name) => {

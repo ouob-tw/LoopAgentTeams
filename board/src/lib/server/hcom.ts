@@ -1,7 +1,7 @@
 // Starting agents through hcom, in a Herdr tab of a workspace the board picks.
 import type { LaunchClient, LaunchOutcome } from '../board/launch.ts';
 import type { BoardConfig } from './config.ts';
-import { ensureFolderTrust } from './trust-gate.ts';
+import { ensureFolderTrust, wouldTrustFolder } from './trust-gate.ts';
 import { parseJsonOutput, runCommand, type ExternalResult } from './external.ts';
 
 interface LaunchResult {
@@ -111,8 +111,12 @@ export async function holdTerminal(config: BoardConfig): Promise<boolean | { rea
  *  name as soon as it is printed. */
 export async function launchAgent(
 	config: BoardConfig,
-	launch: { client: LaunchClient; folder: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; tag?: string; onName?: (name: string) => void }
+	launch: { client: LaunchClient; folder: string; herdrWorkspace: string; prompt: string; extraArgs: string[]; intoPane?: string; tag?: string; onName?: (name: string) => void; /** Start only in a folder the client trusts already: nothing is trusted or asked (the LINE agent pass, ADR 0018). */ noTrust?: boolean }
 ): Promise<LaunchResult> {
+	// Looked at here, with nothing awaited before the trust step below: the launch may have waited in the queue.
+	if (launch.noTrust && wouldTrustFolder(config, launch.client, launch.folder)) {
+		return { outcome: 'failed', hcomName: null, reason: '這個資料夾尚未信任；這個請求不能信任資料夾，沒有啟動。' };
+	}
 	// Before any client starts: the folder's trust, or the user's answer about what it holds (#775).
 	const trusted = await ensureFolderTrust(config, launch.client, launch.folder);
 	if (!trusted.ok) return { outcome: 'failed', hcomName: null, reason: trusted.reason };

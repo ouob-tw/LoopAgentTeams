@@ -41,6 +41,9 @@ type Start = { kind: 'start' } & Pick<LineRequest, 'id' | 'action' | 'time' | 'h
 type End = { kind: 'end'; id: string; time: string; status: number; body: unknown };
 
 const loaded = new Map<string, Map<string, LineRequest>>();
+/** The state directories whose file may end with a line cut short: the next line starts on a new
+ *  one, or it would be joined to the fragment and lost at the next start. */
+const ragged = new Set<string>();
 const path = (stateDir: string) => join(stateDir, LINE_REQUESTS_FILE);
 
 /** The same value with every object's keys in order, so two bodies that say the same hash alike. */
@@ -64,6 +67,7 @@ function requests(stateDir: string, now: number): Map<string, LineRequest> {
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 	}
+	if (text && !text.endsWith('\n')) ragged.add(stateDir);
 	const found = new Map<string, LineRequest>();
 	const rows: { raw: string; id: string | null; time: number }[] = [];
 	for (const raw of text.split('\n')) {
@@ -90,6 +94,7 @@ function requests(stateDir: string, now: number): Map<string, LineRequest> {
 		for (const id of old) found.delete(id);
 		try {
 			writeAtomic(path(stateDir), rows.filter((row) => row.id === null || !old.has(row.id)).map((row) => row.raw + '\n').join(''));
+			ragged.delete(stateDir);
 		} catch {
 			// The file stays whole until the next start; what is read from it is the same.
 		}
@@ -101,7 +106,11 @@ function requests(stateDir: string, now: number): Map<string, LineRequest> {
 function append(stateDir: string, line: Start | End): void {
 	ensureStateDir(stateDir);
 	// A request's text may hold what the sent log holds: only the board's user reads it.
-	appendFileSync(path(stateDir), JSON.stringify(line) + '\n', { mode: 0o600 });
+	const lead = ragged.has(stateDir) ? '\n' : '';
+	// A write that fails may have left part of the line behind.
+	ragged.add(stateDir);
+	appendFileSync(path(stateDir), lead + JSON.stringify(line) + '\n', { mode: 0o600 });
+	ragged.delete(stateDir);
 }
 
 /** Take a request under its ID: `fresh` when no request had it, and it is written down before
