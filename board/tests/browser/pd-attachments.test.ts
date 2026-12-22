@@ -86,6 +86,8 @@ for (const [label, width, height, mobile] of [['phone', 390, 900, true], ['deskt
 		await tab.send('Network.setCookie', { name, value, url: fixture.url });
 		await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
 		await tab.navigate(`${fixture.url}/`);
+		// The server draws the cards with their details folded; they open when the page's scripts start.
+		await tab.boardStarted();
 		await tab.until(`document.querySelectorAll('.inbox .pd .card').length === ${ALL.length} && ${SETTLED}`, 'six cards');
 
 		const chip = (id: number) => tab.eval<string>(`${card(id)}.querySelector('.action').innerText`);
