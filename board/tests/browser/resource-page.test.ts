@@ -161,6 +161,9 @@ for (const width of [390, 1400]) {
 			expect(await tab.eval(`[...document.querySelectorAll('.resource .value svg')].map((icon) => icon.getAttribute('aria-label'))`)).toEqual(['偏高', '過高']);
 
 			// Five agents, the heaviest first, named; the other two behind the fold.
+			// The first reading spans half a second of a fixture that moves every 100 ms: one step read late
+			// puts a share out by a sixth on a loaded host (#1011). Later readings span seconds.
+			await tab.until(`/ (3[6-9]|40)% /.test(document.querySelector('.resource .agents li')?.innerText.replace(/\\s+/g, ' '))`, 'a reading over a longer span', 20_000);
 			let agents = await agentRows();
 			expect(agents.length).toBe(5);
 			expect(agents[0]).toMatch(/^dazire-impl696-a-rather-long-agent-name (3[6-9]|40)% 2\.3G$/);
