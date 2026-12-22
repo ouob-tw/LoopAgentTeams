@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,152 @@ class HookCase(unittest.TestCase):
 
     def assert_allowed(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class HcomIsolationTests(HookCase):
+    def setUp(self):
+        super().setUp()
+        self.env = {key: value for key, value in os.environ.items()
+                    if not key.startswith('HERDR_') and key != 'HCOM_DIR'}
+        self.env.update(HOME=str(self.tmp), HOST_GUARD_CONFIG=str(self.config),
+                        HERDR_SOCKET_PATH='/tmp/live-herdr.sock')
+
+    def hook(self, payload):
+        return run_hook(payload, self.env)
+
+    def test_incident_command_is_blocked_in_claude_and_codex(self):
+        command = 'HOME=/tmp/x HCOM_DIR=/tmp/y $B kill all'
+        self.assert_blocked(self.bash(command), 'HERDR_')
+        self.assert_blocked(self.bash(['bash', '-lc', command]), 'HERDR_')
+
+    def test_normal_hcom_commands_pass(self):
+        for command in ['hcom kill luna', 'hcom stop', 'hcom list',
+                        'HOME="$HOME" HCOM_DIR=~/.hcom hcom kill luna',
+                        'HOME=~ hcom kill luna']:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command))
+
+    def test_isolated_stop_and_pane_close_require_all_herdr_vars_cleared(self):
+        self.env['HERDR_PANE_ID'] = 'test-pane'
+        for command in [
+            'env HCOM_DIR=/tmp/test ./target/release/hcom stop',
+            'export HCOM_DIR=/tmp/test && timeout 10s /opt/hcom kill luna',
+            'B=./target/release/hcom; HOME=/tmp/test "$B" kill luna',
+            'HOME=/tmp/test ./hcom-debug --name luna --go stop',
+            "env HOME=/tmp/test bash -lc 'herdr pane close test-pane'",
+            'HCOM_DIR=/tmp/test env -u HERDR_SOCKET_PATH hcom stop',
+            '(unset HERDR_PANE_ID HERDR_SOCKET_PATH); HCOM_DIR=/tmp/test hcom stop',
+            'ignored=`unset HERDR_PANE_ID HERDR_SOCKET_PATH`; HCOM_DIR=/tmp/test hcom stop',
+            'true | unset HERDR_PANE_ID HERDR_SOCKET_PATH; HCOM_DIR=/tmp/test hcom stop',
+        ]:
+            with self.subTest(command):
+                self.assert_blocked(self.bash(command), 'HERDR_')
+        for command in [
+            'env -u HERDR_SOCKET_PATH --unset=HERDR_PANE_ID HCOM_DIR=/tmp/test hcom stop',
+            'HOME=/tmp/test HERDR_SOCKET_PATH= HERDR_PANE_ID= ./target/release/hcom kill luna',
+            'env -i PATH="$PATH" HOME=/tmp/test HCOM_DIR=/tmp/test ./target/release/hcom kill luna',
+            'unset HERDR_SOCKET_PATH HERDR_PANE_ID; HOME=/tmp/test herdr pane close test-pane',
+            'HOME=/tmp/test hcom list',
+            'HOME=/tmp/test echo "herdr pane close test-pane"',
+        ]:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command))
+
+    def test_live_database_copies_are_blocked(self):
+        (self.tmp / '.hcom').mkdir()
+        self.env['HCOM_DIR'] = str(self.tmp / 'custom-hcom')
+        for command in [
+            'cp ~/.hcom/hcom.db /tmp/copy.db',
+            'cp -t /tmp "$HCOM_DIR/hcom.db"',
+            'rsync -a "$HOME/.hcom/" /tmp/fixture/',
+            'cat ~/.hcom/hcom.db > /tmp/copy.db',
+            'dd if="$HCOM_DIR/hcom.db" of=/tmp/copy.db',
+            'cd ~/.hcom && cp hcom.db /tmp/copy.db',
+            'DB=~/.hcom/hcom.db; cp "$DB" /tmp/copy.db',
+            """sqlite3 -readonly ~/.hcom/hcom.db ".backup '/tmp/copy.db'" """,
+            """sqlite3 -readonly ~/.hcom/hcom.db ".save '/tmp/copy.db'" """,
+            """sqlite3 -cmd "VACUUM INTO '/tmp/copy.db'" "$HCOM_DIR/hcom.db" """,
+            """sqlite3 ~/.hcom/hcom.db <<< ".backup /tmp/copy.db" """,
+            """sqlite3 ~/.hcom/hcom.db <<'SQL'\n.backup /tmp/copy.db\nSQL""",
+            """printf '%s\\n' '.backup /tmp/copy.db' | sqlite3 ~/.hcom/hcom.db""",
+        ]:
+            with self.subTest(command):
+                self.assert_blocked(self.bash(command), 'copy-hcom-db.py')
+        for command in [
+            "sqlite3 -readonly ~/.hcom/hcom.db '.schema'",
+            """sqlite3 -readonly /tmp/fixture.db ".backup '/tmp/copy.db'" """,
+            'cp /tmp/fixture.db /tmp/copy.db',
+            'cp /tmp/fixture.db ~/.hcom/hcom.db.example',
+            'uv run --no-project python scripts/copy-hcom-db.py /tmp/fixture.db',
+        ]:
+            with self.subTest(command):
+                self.assert_allowed(self.bash(command))
+
+
+class HcomCopyTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='host-guard-hcom-copy-')
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.source = self.root / '.hcom' / 'hcom.db'
+        self.source.parent.mkdir()
+        self.copy = self.root / 'fixture' / 'hcom.db'
+        self.copy.parent.mkdir()
+        self.db = sqlite3.connect(self.source)
+        self.addCleanup(self.db.close)
+        self.db.executescript("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE instances (name TEXT, pid INTEGER, launch_context TEXT,
+              terminal_preset_requested TEXT, terminal_preset_effective TEXT,
+              origin_device_id TEXT, tcp_mode INTEGER);
+            CREATE TABLE process_bindings (process_id TEXT);
+            CREATE TABLE notify_endpoints (port INTEGER);
+            CREATE TABLE events (id INTEGER, data TEXT);
+            CREATE TABLE kv (key TEXT, value TEXT);
+            INSERT INTO instances VALUES
+              ('fixture', 1234, '{"pane_id":"live-pane","socket":"live-socket"}',
+              'herdr', 'herdr', 'peer-device', 1);
+            INSERT INTO process_bindings VALUES ('1234');
+            INSERT INTO notify_endpoints VALUES (4567);
+            INSERT INTO kv VALUES ('relay_daemon_port', '4568'), ('fixture', 'keep');
+            INSERT INTO events VALUES (1, 'fixture history');
+        """)
+
+    def run_copy(self):
+        return subprocess.run(
+            [sys.executable, SCRIPT.with_name('copy-hcom-db.py'), self.copy],
+            env=dict(os.environ, HOME=str(self.root), HCOM_DIR=str(self.source.parent)),
+            text=True, capture_output=True,
+        )
+
+    def test_snapshot_includes_wal_data_and_scrubs_only_the_copy(self):
+        result = self.run_copy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with sqlite3.connect(self.copy.as_uri() + '?mode=ro', uri=True) as snapshot:
+            self.assertEqual(snapshot.execute('SELECT * FROM instances').fetchall(),
+                             [('fixture', None, '', '', '', '', 0)])
+            for table in ('process_bindings', 'notify_endpoints'):
+                self.assertEqual(snapshot.execute(f'SELECT COUNT(*) FROM {table}').fetchone(), (0,))
+            self.assertEqual(snapshot.execute('SELECT * FROM events').fetchall(), [(1, 'fixture history')])
+            self.assertEqual(snapshot.execute('SELECT * FROM kv').fetchall(), [('fixture', 'keep')])
+        self.assertEqual(self.copy.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.db.execute('SELECT pid FROM instances').fetchone(), (1234,))
+        self.assertEqual(self.db.execute('SELECT * FROM process_bindings').fetchall(), [('1234',)])
+        review = run_hook({'tool_name': 'Bash', 'cwd': str(self.root), 'tool_input': {
+            'command': 'env -i PATH="$PATH" HOME=./fixture HCOM_DIR=./fixture hcom stop',
+        }}, dict(os.environ, HOME=str(self.root), HCOM_DIR=str(self.source.parent),
+                 HERDR_SOCKET_PATH='/tmp/live-herdr.sock'))
+        self.assertEqual(review.returncode, 0, review.stderr)
+
+    def test_existing_destination_and_unrecognized_schema_are_not_published(self):
+        self.copy.write_bytes(b'existing destination')
+        self.assertNotEqual(self.run_copy().returncode, 0)
+        self.assertEqual(self.copy.read_bytes(), b'existing destination')
+        self.copy = self.root / 'other.db'
+        self.db.execute('DROP TABLE process_bindings')
+        self.db.commit()
+        self.assertNotEqual(self.run_copy().returncode, 0)
+        self.assertFalse(self.copy.exists())
 
 
 class ScanTests(HookCase):

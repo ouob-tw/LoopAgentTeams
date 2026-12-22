@@ -5,7 +5,13 @@ description: Use when a command was blocked by host-guard, or before reading a .
 
 # 共用主機保護（host-guard）
 
-多個 Agent 共用同一台主機時，一個人的指令就能拖慢所有人。`scripts/host-guard.py hook` 是 Claude 與 Codex 的 PreToolUse hook，擋下十一類指令。以下 `<skill>` 指本技能安裝後的目錄。只用標準函式庫。
+多個 Agent 共用同一台主機時，一個人的指令就能拖慢所有人。`scripts/host-guard.py hook` 在 Claude、Codex 與 agy 執行工具前檢查指令。以下 `<skill>` 指本技能安裝後的目錄。只用標準函式庫。
+
+## 隔離 hcom 測試
+
+指令改用其他 `HOME` 或 `HCOM_DIR`，卻保留任何非空白的 `HERDR_*` 變數時，hook 會擋下 `hcom kill`、`hcom stop`（含測試版）及 `herdr pane close`。設定測試目錄時可用 `env -i PATH="$PATH" HOME=… HCOM_DIR=…` 啟動指令，確保不繼承原本的 Herdr 環境。
+
+用 `uv run --no-project python <skill>/scripts/copy-hcom-db.py <測試目錄>/hcom.db` 建立測試副本。先建立隔離的測試目錄，目的檔必須是新檔。工具以唯讀方式開啟目前的資料庫（`HCOM_DIR` 優先，預設 `~/.hcom`），清除副本的 `instances.pid`、含分頁與 socket 資訊的 `launch_context`、terminal preset、遠端裝置與 TCP 路由、`process_bindings`、`notify_endpoints` 與 `kv.relay_daemon_port`。hook 會擋下 `cp`、`rsync` 和 SQLite `.backup` 或 `VACUUM INTO` 等原樣複製。使用空的測試目錄，避免帶入其他狀態檔。副本仍有歷史紀錄，留在本機測試目錄。
 
 ## 讀取金鑰檔的內容
 
