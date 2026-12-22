@@ -37,7 +37,7 @@ import type { Board } from './board.ts';
 import { eventRecordNow, eventWaitNow } from './event-wait.ts';
 import { findAgent, listAgents, resumeAgent, storedLaunchArgs, type AgentList, type HcomAgent } from './hcom.ts';
 import { runningIn } from './appear.ts';
-import { chooseWorkspace, listHerdrAgents, paneExists, paneTab, restoreTabLabel, tabToFront, type HerdrAgent } from './herdr.ts';
+import { agentCommand, chooseWorkspace, listHerdrAgents, paneExists, paneTab, restoreTabLabel, tabToFront, type HerdrAgent } from './herdr.ts';
 import { moveToFront } from './launch.ts';
 import { forClient, inject, queued, typedText } from './send.ts';
 import { modelLock, readCurrent } from './helper.ts';
@@ -115,7 +115,16 @@ async function deliver(board: Board, controller: Controller | undefined, request
 	// Herdr may go on listing a closed session in its old pane, so its list alone does not say it
 	// runs. Asked of that pane now; one that cannot be told is taken to run.
 	const listed = plan.agent ? undefined : agents.find((agent) => agent.id === controller.id && agent.inHerdr);
-	if (listed && !(await clientGone(board.config, listed.herdr.pane))) return refuse(AGENT_RUNNING_WAKE_REASON);
+	if (listed && !(await clientGone(board.config, listed.herdr.pane))) {
+		// A delivered controller whose client runs off hcom's list (#1006): the message goes to it through
+		// Herdr, as for one hcom does not reach; a second process of the conversation is never made.
+		if (controller.session_status !== 'inactive' || chose(choice) || !typedText(request.text).trim()) return refuse(AGENT_RUNNING_WAKE_REASON);
+		const typed = await agentCommand(board.config, ['prompt', listed.herdr.pane, entry.text]);
+		entry.route = 'inject';
+		entry.outcome = typed.ok ? 'sent' : 'failed';
+		entry.error = typed.ok ? null : `hcom 的清單上沒有它，改由 Herdr 輸入也沒有送出：${typed.reason}`;
+		return { abandon: null, logged: false, logError: null };
+	}
 	if (!plan.agent) {
 		// A model switch that stopped this client without seeing it gone may have left it running:
 		// resuming now could make a second copy, so 繼續切換 has to settle it first.
